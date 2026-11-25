@@ -19,6 +19,10 @@ tapa --work-dir work.out \
   pack -o vadd.xo
 ```
 
+TAPA parses the whole chain before it creates the work directory or loads
+remote settings. For example, ending the chain above with `pack --help`
+prints the packaging options and exits before analysis starts.
+
 This page lists every flag, including a few for build-system plumbing and internal testing; `tapa <subcommand> --help` prints the same surface from the installed binary.
 
 ## Global Options

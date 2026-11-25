@@ -1,6 +1,5 @@
 //! `tapa` binary entry point. Parses globals + chained subcommands via
-//! clap, applies remote-config bootstrap, and walks the chained-step
-//! linked list.
+//! clap, applies remote-config bootstrap, and runs the steps in order.
 
 use std::process::ExitCode;
 
@@ -29,14 +28,15 @@ fn run() -> Result<(), CliError> {
 
     // A bare `tapa` invocation with no subcommand prints `--help`
     // and exits non-zero.
-    if cli.step.is_none() {
+    let Some(first_step) = cli.step else {
         use clap::CommandFactory;
         let _ = Cli::command().print_help();
         eprintln!();
         return Err(CliError::InvalidArg(
             "no subcommand supplied — see `tapa --help`".to_string(),
         ));
-    }
+    };
+    let steps = first_step.parse_chain()?;
 
     logging::install(cli.globals.verbose, cli.globals.quiet);
 
@@ -46,15 +46,15 @@ fn run() -> Result<(), CliError> {
     // automatic release check (the worker would recurse; `update` would
     // warn about the very release it just installed).
     let is_update_flow = matches!(
-        cli.step,
-        Some(Step::Update { .. } | Step::UpdateCheck { .. })
+        steps.as_slice(),
+        [Step::Update { .. } | Step::UpdateCheck { .. }]
     );
 
     let mut ctx = CliContext::from_globals(&cli.globals);
     // Only the compiler steps keep state in the work directory; creating it
     // for `version`, `g++` or `update` would litter `./work.out` into the
     // user's cwd.
-    if cli.step.as_ref().is_some_and(Step::uses_work_dir) {
+    if steps.iter().any(Step::uses_work_dir) {
         let work_dir = ctx.work_dir.clone();
         ctx.switch_work_dir(&work_dir)
             .map_err(|e| CliError::WorkDir(work_dir.clone(), e.to_string()))?;
@@ -71,8 +71,8 @@ fn run() -> Result<(), CliError> {
         ctx.remote_config = bootstrap_remote(&cli.globals)?;
     }
 
-    if let Some(step) = cli.step {
-        step.execute(&mut ctx)?;
+    for step in steps {
+        step.run(&mut ctx)?;
     }
 
     // Cached, non-blocking release check: prints last, never fails.

@@ -188,28 +188,21 @@ struct ChainParser {
 }
 
 impl Step {
-    /// Walk the chained-step linked list: parse the *entire* chain
-    /// first, then validate and execute each step in order (precondition
-    /// validation is deliberately per-step, immediately before each
-    /// dispatch). A parse error or `--help` on a later token
-    /// (e.g. `tapa analyze … synth --help`) must surface before any
-    /// step mutates `work_dir` or shells out to a missing tool.
-    pub fn execute(self, ctx: &mut CliContext) -> Result<()> {
-        let mut steps: Vec<Self> = Vec::new();
-        let mut current: Option<Self> = Some(self);
-        while let Some(step) = current {
-            let (head, tail) = step.split_chain();
+    /// Parse the whole chain before creating the work directory or
+    /// bootstrapping remote tools, including when a later step requests help.
+    pub fn parse_chain(mut self) -> Result<Vec<Self>> {
+        let mut steps = Vec::new();
+        loop {
+            let (head, tail) = self.split_chain();
             steps.push(head);
-            current = if tail.is_empty() {
-                None
-            } else {
-                Some(parse_chain_tail(&tail)?)
-            };
+            if tail.is_empty() {
+                break;
+            }
+            self = parse_chain_tail(&tail)?;
         }
         // Replacing the running tool cannot compose with compiler work:
         // a step chained after `update` would run under the binary image
-        // the update just replaced (and with remote bootstrap skipped,
-        // since that keys off the first step), and one chained before it
+        // the update just replaced, and one chained before it
         // makes the same commands position-dependent. `g++` sets the
         // precedent for a terminal step.
         if steps.len() > 1
@@ -221,10 +214,7 @@ impl Step {
                 "`tapa update` cannot be chained with other steps; run it alone".to_owned(),
             ));
         }
-        for step in steps {
-            step.run_one(ctx)?;
-        }
-        Ok(())
+        Ok(steps)
     }
 
     /// Whether this step keeps state in the work directory, which `main`
@@ -273,7 +263,7 @@ impl Step {
 
     /// Dispatch a single step's side-effecting body. Called only
     /// after the whole chain has been parsed and validated.
-    fn run_one(self, ctx: &mut CliContext) -> Result<()> {
+    pub fn run(self, ctx: &mut CliContext) -> Result<()> {
         match self {
             Self::Link { args, .. } => link::run(&args, ctx),
             Self::Analyze { args, .. } => run_pipeline_step(PipelineStep::Analyze(&args), ctx),
