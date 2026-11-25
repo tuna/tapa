@@ -42,12 +42,12 @@ This installs the latest release. With root privileges, installs to
 and updates your shell `PATH`.
 
 **Requirements:** Linux (Ubuntu 18.04+, Debian 10+, RHEL 9+, Fedora 34+, Amazon
-Linux 2023) and `g++` 7.5.0+ for software simulation. Floorplanning also needs
+Linux 2023) and `g++` 7.5.0+ are sufficient for software simulation. Floorplanning also needs
 the [CBC](https://github.com/coin-or/Cbc) ILP solver (`coinor-cbc` on
 Ubuntu/Debian, `coin-or-Cbc` on Fedora/EPEL). RTL synthesis and bitstream
-generation need Vitis 2022.2 or newer; hardware emulation and on-board
-execution need XRT. None of these additional tools is needed for software
-simulation.
+generation need Vitis 2022.2 or newer. Running a Vitis `.xclbin` in hardware
+emulation or on the board requires XRT. The Alveo V80 uses the SLASH runtime
+for `.vbin` files. See the [V80 prerequisites](docs/src/howto/v80.md#prerequisites).
 
 To install a specific version:
 

@@ -11,7 +11,8 @@
 | GNU C++ Compiler (`g++`) | 7.5.0 or newer | Required for software simulation and host builds |
 | Xilinx Vitis | 2022.2 or newer | Required for RTL synthesis and bitstream generation, not software simulation |
 | CBC | Any compatible release | Required only for floorplanning; install the `cbc` binary on `PATH` |
-| XRT | Match your platform | Required for hardware emulation and on-board execution, not software simulation or fast cosimulation |
+| XRT | Match your Vitis platform | Runs a Vitis `.xclbin` in hardware emulation or on the board |
+| SLASH runtime | See [V80 prerequisites](../howto/v80.md#prerequisites) | A hardware `.vbin` uses the SLASH driver, `vrtd`, and `libvrtd`. A simulation `.vbin` uses `libzmq.so.5`. |
 | Verilator | 5.044 or newer | Optional fast-cosimulation backend; xsim is the default |
 
 TAPA has been tested on the following operating systems:
@@ -145,9 +146,8 @@ docker run -it \
 source /opt/Xilinx/Vitis/<version>/settings64.sh
 ```
 
-Running a design on hardware or in hardware emulation additionally needs XRT
-installed inside the container; software simulation and fast cosimulation do
-not. Download the XRT `.deb`/`.rpm` for your distribution from the
+To run a Vitis `.xclbin` on hardware or in hardware emulation, install XRT
+inside the container. Download the XRT `.deb`/`.rpm` for your distribution from the
 [Xilinx download center](https://www.xilinx.com/support/download.html)
 (bundled with the Vitis/XRT unified installer downloads) and install it with
 your package manager, for example `apt-get install ./xrt_*-xrt.deb`.
