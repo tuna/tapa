@@ -213,7 +213,9 @@ The other end of the stream may be a frame port or an ordinary `istream` /
 `ostream`, which sees the frames' elements in order. The stream is still a
 `tapa::stream<T, Depth>`, or a stream port the invoking upper task takes and
 hands on, up to the stream's declaration or the kernel's own stream
-argument.
+argument. A leaf can take both ends of a feedback stream through separate
+input and output ports. For example, it can release a frame on its output
+and then read the elements back through its input.
 
 - **On PL** the stream becomes a frame channel: `max(2, Depth / N)` banks of
   `N` elements in one memory, handed between the two ends in turn. A frame

@@ -2,6 +2,26 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::port::ArgCategory;
+
+/// Which end of a FIFO a child port drives or drains.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EndpointRole {
+    /// The port that reads from the FIFO.
+    Consumer,
+    /// The port that writes to the FIFO.
+    Producer,
+}
+
+impl EndpointRole {
+    pub(crate) fn matches(self, cat: ArgCategory) -> bool {
+        match self {
+            Self::Consumer => cat.is_input_stream(),
+            Self::Producer => cat.is_output_stream(),
+        }
+    }
+}
+
 /// Producer or consumer reference: `[task_name, instance_index]`.
 ///
 /// In the JSON this is a two-element array `["TaskName", 0]`.

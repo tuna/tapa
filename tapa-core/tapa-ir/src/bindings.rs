@@ -1,5 +1,6 @@
 //! Borrowed logical connections shared by graph consumers.
 
+use crate::interconnect::EndpointRole;
 use crate::{Arg, EndpointRef, Port, Task, TaskGraph, TaskInstance};
 
 /// A child's bound argument and its declaration, when metadata is available.
@@ -45,7 +46,8 @@ impl TaskGraph {
         })
     }
 
-    /// Resolve one FIFO endpoint's instance argument. `None` denotes an
+    /// Resolve the argument that drives or drains this FIFO, even when both
+    /// endpoints belong to the same instance. `None` denotes an
     /// external end; a present reference remains present even when metadata
     /// cannot be resolved, so consumers can apply their own error/fallback policy.
     #[must_use]
@@ -53,17 +55,22 @@ impl TaskGraph {
         &'a self,
         parent: &'a Task,
         fifo_name: &str,
-        reference: Option<&'a EndpointRef>,
+        role: EndpointRole,
     ) -> Option<FifoEndpoint<'a>> {
-        let reference = reference?;
+        let fifo = parent.fifos.get(fifo_name)?;
+        let reference = match role {
+            EndpointRole::Producer => fifo.produced_by.as_ref(),
+            EndpointRole::Consumer => fifo.consumed_by.as_ref(),
+        }?;
         let task = self.tasks.get(&reference.0);
         let binding = parent
             .tasks
             .get(&reference.0)
             .and_then(|instances| instances.get(reference.1 as usize))
             .and_then(|instance| {
-                instance_bindings(task, instance)
-                    .find(|binding| binding.argument.name() == Some(fifo_name))
+                instance_bindings(task, instance).find(|binding| {
+                    binding.argument.name() == Some(fifo_name) && role.matches(binding.argument.cat)
+                })
             });
         Some(FifoEndpoint {
             reference,

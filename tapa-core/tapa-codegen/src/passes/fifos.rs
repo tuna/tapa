@@ -3,6 +3,7 @@
 use crate::error::CodegenError;
 use crate::rtl_state::routing_id_bits;
 use crate::state::views::{DesignView, ModuleTable};
+use tapa_ir::interconnect::EndpointRole;
 use tapa_ir::{floorplanned_fifo_storage_depth, FloorplanResult, RoutedChannel, Target};
 
 use super::frames::{
@@ -299,7 +300,7 @@ pub fn instantiate_fifos(
     for (fifo_name, fifo) in &task.fifos {
         let producer = design
             .design()
-            .fifo_endpoint(task, fifo_name, fifo.produced_by.as_ref());
+            .fifo_endpoint(task, fifo_name, EndpointRole::Producer);
         if let Some(channel) = frame_channel(design.design(), modules, task, fifo_name, fifo)? {
             let crossing_level = stream_crossing_body_level(design.floorplan(), fifo_name);
             if let Some(mm) = modules.get_mut(task_name) {
@@ -429,7 +430,7 @@ pub fn connect_fifos(
 
     for (fifo_name, fifo) in &task.fifos {
         let has_consumer = fifo.consumed_by.is_some();
-        let producer = design_data.fifo_endpoint(task, fifo_name, fifo.produced_by.as_ref());
+        let producer = design_data.fifo_endpoint(task, fifo_name, EndpointRole::Producer);
         let sanitized_fifo_name = tapa_rtl::module::sanitize_array_name(fifo_name);
 
         let channel = frame_channel(design_data, modules, task, fifo_name, fifo)?;
@@ -791,18 +792,10 @@ mod tests {
         let design = &state.design;
         let top = &design.tasks["top"];
         let narrow = design
-            .fifo_endpoint(
-                top,
-                "narrow_fifo",
-                top.fifos["narrow_fifo"].produced_by.as_ref(),
-            )
+            .fifo_endpoint(top, "narrow_fifo", EndpointRole::Producer)
             .unwrap();
         let wide = design
-            .fifo_endpoint(
-                top,
-                "wide_fifo",
-                top.fifos["wide_fifo"].produced_by.as_ref(),
-            )
+            .fifo_endpoint(top, "wide_fifo", EndpointRole::Producer)
             .unwrap();
         assert_eq!(
             fifo_width(&mut state.module_map, &narrow, "narrow_fifo").unwrap(),
@@ -891,11 +884,7 @@ mod tests {
         let top = &state.design.tasks["top"];
         let producer = state
             .design
-            .fifo_endpoint(
-                top,
-                "orphan_fifo",
-                top.fifos["orphan_fifo"].produced_by.as_ref(),
-            )
+            .fifo_endpoint(top, "orphan_fifo", EndpointRole::Producer)
             .unwrap();
         let err = fifo_width(&mut state.module_map, &producer, "orphan_fifo")
             .expect_err("mmap-only producer has no stream width");

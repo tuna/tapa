@@ -12,6 +12,7 @@
 //! A channel whose ends the floorplan puts in different slots is copied
 //! (see [`Part`]).
 
+use tapa_ir::interconnect::EndpointRole;
 use tapa_ir::port::ArgCategory;
 use tapa_ir::{frame_channel_half_instance_names, InterconnectDefinition, Task, TaskGraph};
 use tapa_protocol::{
@@ -62,8 +63,8 @@ pub(super) fn frame_channel(
         return Ok(None);
     };
     let ports: Vec<FramePort<'_>> = [
-        (shape.producer_view, fifo.produced_by.as_ref()),
-        (shape.consumer_view, fifo.consumed_by.as_ref()),
+        (shape.producer_view, EndpointRole::Producer),
+        (shape.consumer_view, EndpointRole::Consumer),
     ]
     .into_iter()
     .filter(|(view, _)| *view)

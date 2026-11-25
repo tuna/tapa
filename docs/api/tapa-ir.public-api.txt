@@ -2096,7 +2096,7 @@ pub tapa_ir::graph::TaskGraph::tasks: alloc::collections::btree::map::BTreeMap<a
 pub tapa_ir::graph::TaskGraph::top: alloc::string::String
 impl tapa_ir::graph::TaskGraph
 pub fn tapa_ir::graph::TaskGraph::bindings<'a>(&'a self, &'a tapa_ir::task::Task) -> impl core::iter::traits::iterator::Iterator<Item = tapa_ir::bindings::PortBinding<'a>>
-pub fn tapa_ir::graph::TaskGraph::fifo_endpoint<'a>(&'a self, &'a tapa_ir::task::Task, &str, core::option::Option<&'a tapa_ir::interconnect::EndpointRef>) -> core::option::Option<tapa_ir::bindings::FifoEndpoint<'a>>
+pub fn tapa_ir::graph::TaskGraph::fifo_endpoint<'a>(&'a self, &'a tapa_ir::task::Task, &str, tapa_ir::interconnect::EndpointRole) -> core::option::Option<tapa_ir::bindings::FifoEndpoint<'a>>
 impl tapa_ir::graph::TaskGraph
 pub fn tapa_ir::graph::TaskGraph::frame_channel(&self, &tapa_ir::task::Task, &str) -> core::option::Option<tapa_ir::graph::FrameChannel>
 pub fn tapa_ir::graph::TaskGraph::from_json(&str) -> core::result::Result<Self, tapa_ir::ParseError>
@@ -2368,6 +2368,51 @@ impl<T> core::convert::From<T> for tapa_ir::instance::WireValue
 pub fn tapa_ir::instance::WireValue::from(T) -> T
 impl<T> serde_core::de::DeserializeOwned for tapa_ir::instance::WireValue where T: for<'de> serde_core::de::Deserialize<'de>
 pub mod tapa_ir::interconnect
+pub enum tapa_ir::interconnect::EndpointRole
+pub tapa_ir::interconnect::EndpointRole::Consumer
+pub tapa_ir::interconnect::EndpointRole::Producer
+impl core::clone::Clone for tapa_ir::interconnect::EndpointRole
+pub fn tapa_ir::interconnect::EndpointRole::clone(&self) -> tapa_ir::interconnect::EndpointRole
+impl core::cmp::Eq for tapa_ir::interconnect::EndpointRole
+impl core::cmp::PartialEq for tapa_ir::interconnect::EndpointRole
+pub fn tapa_ir::interconnect::EndpointRole::eq(&self, &tapa_ir::interconnect::EndpointRole) -> bool
+impl core::fmt::Debug for tapa_ir::interconnect::EndpointRole
+pub fn tapa_ir::interconnect::EndpointRole::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for tapa_ir::interconnect::EndpointRole
+impl core::marker::StructuralPartialEq for tapa_ir::interconnect::EndpointRole
+impl core::marker::Freeze for tapa_ir::interconnect::EndpointRole
+impl core::marker::Send for tapa_ir::interconnect::EndpointRole
+impl core::marker::Sync for tapa_ir::interconnect::EndpointRole
+impl core::marker::Unpin for tapa_ir::interconnect::EndpointRole
+impl core::marker::UnsafeUnpin for tapa_ir::interconnect::EndpointRole
+impl core::panic::unwind_safe::RefUnwindSafe for tapa_ir::interconnect::EndpointRole
+impl core::panic::unwind_safe::UnwindSafe for tapa_ir::interconnect::EndpointRole
+impl<Q, K> equivalent::Equivalent<K> for tapa_ir::interconnect::EndpointRole where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
+pub fn tapa_ir::interconnect::EndpointRole::equivalent(&self, &K) -> bool
+impl<Q, K> hashbrown::Equivalent<K> for tapa_ir::interconnect::EndpointRole where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
+pub fn tapa_ir::interconnect::EndpointRole::equivalent(&self, &K) -> bool
+impl<T, U> core::convert::Into<U> for tapa_ir::interconnect::EndpointRole where U: core::convert::From<T>
+pub fn tapa_ir::interconnect::EndpointRole::into(self) -> U
+impl<T, U> core::convert::TryFrom<U> for tapa_ir::interconnect::EndpointRole where U: core::convert::Into<T>
+pub type tapa_ir::interconnect::EndpointRole::Error = core::convert::Infallible
+pub fn tapa_ir::interconnect::EndpointRole::try_from(U) -> core::result::Result<T, <T as core::convert::TryFrom<U>>::Error>
+impl<T, U> core::convert::TryInto<U> for tapa_ir::interconnect::EndpointRole where U: core::convert::TryFrom<T>
+pub type tapa_ir::interconnect::EndpointRole::Error = <U as core::convert::TryFrom<T>>::Error
+pub fn tapa_ir::interconnect::EndpointRole::try_into(self) -> core::result::Result<U, <U as core::convert::TryFrom<T>>::Error>
+impl<T> alloc::borrow::ToOwned for tapa_ir::interconnect::EndpointRole where T: core::clone::Clone
+pub type tapa_ir::interconnect::EndpointRole::Owned = T
+pub fn tapa_ir::interconnect::EndpointRole::clone_into(&self, &mut T)
+pub fn tapa_ir::interconnect::EndpointRole::to_owned(&self) -> T
+impl<T> core::any::Any for tapa_ir::interconnect::EndpointRole where T: 'static + ?core::marker::Sized
+pub fn tapa_ir::interconnect::EndpointRole::type_id(&self) -> core::any::TypeId
+impl<T> core::borrow::Borrow<T> for tapa_ir::interconnect::EndpointRole where T: ?core::marker::Sized
+pub fn tapa_ir::interconnect::EndpointRole::borrow(&self) -> &T
+impl<T> core::borrow::BorrowMut<T> for tapa_ir::interconnect::EndpointRole where T: ?core::marker::Sized
+pub fn tapa_ir::interconnect::EndpointRole::borrow_mut(&mut self) -> &mut T
+impl<T> core::clone::CloneToUninit for tapa_ir::interconnect::EndpointRole where T: core::clone::Clone
+pub unsafe fn tapa_ir::interconnect::EndpointRole::clone_to_uninit(&self, *mut u8)
+impl<T> core::convert::From<T> for tapa_ir::interconnect::EndpointRole
+pub fn tapa_ir::interconnect::EndpointRole::from(T) -> T
 pub struct tapa_ir::interconnect::EndpointRef(pub alloc::string::String, pub u32)
 impl core::clone::Clone for tapa_ir::interconnect::EndpointRef
 pub fn tapa_ir::interconnect::EndpointRef::clone(&self) -> tapa_ir::interconnect::EndpointRef
@@ -5089,7 +5134,7 @@ pub tapa_ir::Design::tasks: alloc::collections::btree::map::BTreeMap<alloc::stri
 pub tapa_ir::Design::top: alloc::string::String
 impl tapa_ir::graph::TaskGraph
 pub fn tapa_ir::graph::TaskGraph::bindings<'a>(&'a self, &'a tapa_ir::task::Task) -> impl core::iter::traits::iterator::Iterator<Item = tapa_ir::bindings::PortBinding<'a>>
-pub fn tapa_ir::graph::TaskGraph::fifo_endpoint<'a>(&'a self, &'a tapa_ir::task::Task, &str, core::option::Option<&'a tapa_ir::interconnect::EndpointRef>) -> core::option::Option<tapa_ir::bindings::FifoEndpoint<'a>>
+pub fn tapa_ir::graph::TaskGraph::fifo_endpoint<'a>(&'a self, &'a tapa_ir::task::Task, &str, tapa_ir::interconnect::EndpointRole) -> core::option::Option<tapa_ir::bindings::FifoEndpoint<'a>>
 impl tapa_ir::graph::TaskGraph
 pub fn tapa_ir::graph::TaskGraph::frame_channel(&self, &tapa_ir::task::Task, &str) -> core::option::Option<tapa_ir::graph::FrameChannel>
 pub fn tapa_ir::graph::TaskGraph::from_json(&str) -> core::result::Result<Self, tapa_ir::ParseError>
@@ -5441,7 +5486,7 @@ pub tapa_ir::Graph::tasks: alloc::collections::btree::map::BTreeMap<alloc::strin
 pub tapa_ir::Graph::top: alloc::string::String
 impl tapa_ir::graph::TaskGraph
 pub fn tapa_ir::graph::TaskGraph::bindings<'a>(&'a self, &'a tapa_ir::task::Task) -> impl core::iter::traits::iterator::Iterator<Item = tapa_ir::bindings::PortBinding<'a>>
-pub fn tapa_ir::graph::TaskGraph::fifo_endpoint<'a>(&'a self, &'a tapa_ir::task::Task, &str, core::option::Option<&'a tapa_ir::interconnect::EndpointRef>) -> core::option::Option<tapa_ir::bindings::FifoEndpoint<'a>>
+pub fn tapa_ir::graph::TaskGraph::fifo_endpoint<'a>(&'a self, &'a tapa_ir::task::Task, &str, tapa_ir::interconnect::EndpointRole) -> core::option::Option<tapa_ir::bindings::FifoEndpoint<'a>>
 impl tapa_ir::graph::TaskGraph
 pub fn tapa_ir::graph::TaskGraph::frame_channel(&self, &tapa_ir::task::Task, &str) -> core::option::Option<tapa_ir::graph::FrameChannel>
 pub fn tapa_ir::graph::TaskGraph::from_json(&str) -> core::result::Result<Self, tapa_ir::ParseError>
@@ -6241,7 +6286,7 @@ pub tapa_ir::TaskGraph::tasks: alloc::collections::btree::map::BTreeMap<alloc::s
 pub tapa_ir::TaskGraph::top: alloc::string::String
 impl tapa_ir::graph::TaskGraph
 pub fn tapa_ir::graph::TaskGraph::bindings<'a>(&'a self, &'a tapa_ir::task::Task) -> impl core::iter::traits::iterator::Iterator<Item = tapa_ir::bindings::PortBinding<'a>>
-pub fn tapa_ir::graph::TaskGraph::fifo_endpoint<'a>(&'a self, &'a tapa_ir::task::Task, &str, core::option::Option<&'a tapa_ir::interconnect::EndpointRef>) -> core::option::Option<tapa_ir::bindings::FifoEndpoint<'a>>
+pub fn tapa_ir::graph::TaskGraph::fifo_endpoint<'a>(&'a self, &'a tapa_ir::task::Task, &str, tapa_ir::interconnect::EndpointRole) -> core::option::Option<tapa_ir::bindings::FifoEndpoint<'a>>
 impl tapa_ir::graph::TaskGraph
 pub fn tapa_ir::graph::TaskGraph::frame_channel(&self, &tapa_ir::task::Task, &str) -> core::option::Option<tapa_ir::graph::FrameChannel>
 pub fn tapa_ir::graph::TaskGraph::from_json(&str) -> core::result::Result<Self, tapa_ir::ParseError>

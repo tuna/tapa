@@ -13,6 +13,7 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 
 use crate::error::ParseError;
+use crate::interconnect::EndpointRole;
 use crate::port::{ArgCategory, Port};
 use crate::target::Target;
 use crate::task::Task;
@@ -350,8 +351,8 @@ impl TaskGraph {
                     ));
                 }
             }
-            for (stream, fifo) in &task.fifos {
-                let ends = [fifo.produced_by.as_ref(), fifo.consumed_by.as_ref()]
+            for stream in task.fifos.keys() {
+                let ends = [EndpointRole::Producer, EndpointRole::Consumer]
                     .map(|end| self.fifo_endpoint(task, stream, end));
                 let frames = ends.each_ref().map(|end| {
                     let end = end.as_ref()?;
@@ -417,8 +418,8 @@ impl TaskGraph {
             let end = self.fifo_endpoint(task, fifo_name, end)?;
             self.view_frame(&end.reference.0, end.binding?.port_name)
         };
-        let producer = view(fifo.produced_by.as_ref());
-        let consumer = view(fifo.consumed_by.as_ref());
+        let producer = view(EndpointRole::Producer);
+        let consumer = view(EndpointRole::Consumer);
         let frame = producer.or(consumer)?;
         Some(FrameChannel {
             frame,
@@ -1108,6 +1109,44 @@ mod tests {
         for width in [8, 128, 512] {
             TaskGraph::from_json(&graph(width)).expect("a power of two of bytes");
         }
+    }
+
+    #[test]
+    fn feedback_fifo_resolves_both_ports_of_one_instance() {
+        // The graph for invoke(Feedback, q, q). Only the writer moves frames.
+        let graph = |input: ArgCategory, frame: Option<u32>| {
+            serde_json::json!({
+                "schema_version": SCHEMA_VERSION, "top": "Top", "target": "xilinx-hls",
+                "tasks": {
+                    "Top": {"level": "upper", "srcs": [], "include_dirs": [], "defines": [],
+                        "synth": "hls", "readable_name": "Top",
+                        "tasks": {"Feedback": [{"args": {
+                            "in": {"arg": "q", "cat": input}, "out": {"arg": "q", "cat": "oframes"}
+                        }}]},
+                        "fifos": {"q": {"depth": 16, "produced_by": ["Feedback", 0],
+                                                     "consumed_by": ["Feedback", 0]}}},
+                    "Feedback": {"level": "lower", "srcs": [], "include_dirs": [], "defines": [],
+                        "synth": "hls", "readable_name": "Feedback", "ports": [
+                            {"name": "in", "cat": input, "type": "int", "width": 32, "frame": frame},
+                            {"name": "out", "cat": "oframes", "type": "int", "width": 32, "frame": 8}
+                        ]}
+                }
+            }).to_string()
+        };
+        let mixed = TaskGraph::from_json(&graph(ArgCategory::Istream, None)).expect("feedback");
+        assert_eq!(
+            mixed.frame_channel(&mixed.tasks["Top"], "q"),
+            Some(FrameChannel {
+                frame: 8,
+                banks: 2,
+                producer_view: true,
+                consumer_view: false
+            }),
+            "the writer's frame view and reader's element port share one channel",
+        );
+        let error = TaskGraph::from_json(&graph(ArgCategory::Iframes, Some(4)))
+            .expect_err("the reader and writer of a feedback FIFO must agree on frame size");
+        assert!(matches!(error, ParseError::FrameChannel { .. }), "{error}");
     }
 
     #[test]

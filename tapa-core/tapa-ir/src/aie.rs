@@ -17,7 +17,7 @@ use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::instance::{Arg, ArgSource, TaskInstance, WireValue};
-use crate::interconnect::{EndpointRef, InterconnectDefinition};
+use crate::interconnect::{EndpointRef, EndpointRole, InterconnectDefinition};
 use crate::port::{sanitize_identifier_name, ArgCategory, Port};
 use crate::synth_target::SynthTarget;
 use crate::task::{Task, TaskLevel};
@@ -348,22 +348,22 @@ impl AiePartition {
                 continue;
             };
             fifo.depth = None;
-            let endpoint = if input {
+            let role = if input {
                 fifo.consumed_by = None;
-                fifo.produced_by.clone()
+                EndpointRole::Producer
             } else {
                 fifo.produced_by = None;
-                fifo.consumed_by.clone()
+                EndpointRole::Consumer
             };
-            let endpoint = endpoint.ok_or_else(|| {
-                AieError(format!(
-                    "the PL side of stream `{}` is not connected",
-                    stream.fifo
-                ))
-            })?;
-            let port_name =
-                child_port_for(original, &endpoint.0, endpoint.1, &stream.fifo).unwrap_or_default();
-            let pl_port = stream_port(graph, &endpoint.0, &port_name)?;
+            let endpoint = graph
+                .fifo_endpoint(original, &stream.fifo, role)
+                .ok_or_else(|| {
+                    AieError(format!(
+                        "the PL side of stream `{}` is not connected",
+                        stream.fifo
+                    ))
+                })?;
+            let pl_port = endpoint_port(endpoint, &stream.fifo)?;
             top.ports.push(plio_port(
                 stream.fifo.clone(),
                 input,
@@ -1164,11 +1164,13 @@ impl Builder<'_> {
         // either those nets or the bindings of the upper task's own ports.
         let mut inner: BTreeMap<String, Binding> = BTreeMap::new();
         for (fifo_name, fifo) in &def.fifos {
-            let Some(endpoint) = fifo.produced_by.as_ref().or(fifo.consumed_by.as_ref()) else {
+            let Some(endpoint) = graph
+                .fifo_endpoint(def, fifo_name, EndpointRole::Producer)
+                .or_else(|| graph.fifo_endpoint(def, fifo_name, EndpointRole::Consumer))
+            else {
                 continue;
             };
-            let port = child_port_for(def, &endpoint.0, endpoint.1, fifo_name).unwrap_or_default();
-            let aie_port = stream_port(graph, &endpoint.0, &port)?;
+            let aie_port = endpoint_port(endpoint, fifo_name)?;
             let words = aie_port.width.div_ceil(32);
             let frame = aie_port.frame;
             let stream = self.push_stream(
@@ -1396,16 +1398,16 @@ fn plio_port(name: String, input: bool, ctype: String, width: u32, plio: u32) ->
     }
 }
 
-/// The child port of `parent`'s instance `child[index]` bound to `fifo`.
-fn child_port_for(parent: &Task, child: &str, index: u32, fifo: &str) -> Option<String> {
-    parent
-        .tasks
-        .get(child)?
-        .get(index as usize)?
-        .args
-        .iter()
-        .find(|(_, arg)| arg.name() == Some(fifo))
-        .map(|(port, _)| port.clone())
+fn endpoint_port<'a>(endpoint: crate::FifoEndpoint<'a>, fifo: &str) -> Result<&'a Port, AieError> {
+    endpoint
+        .binding
+        .and_then(|binding| binding.port)
+        .ok_or_else(|| {
+            AieError(format!(
+                "the task `{}` has no port bound to stream `{fifo}`",
+                endpoint.reference.0
+            ))
+        })
 }
 
 /// The stream port `port` of `task` (a channel name like `a[2]` resolves to

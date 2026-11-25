@@ -14,8 +14,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::graph::TaskGraph;
 use crate::instance::{Arg, ArgSource, TaskInstance};
-use crate::interconnect::{EndpointRef, InterconnectDefinition};
-use crate::port::ArgCategory;
+use crate::interconnect::{EndpointRef, EndpointRole, InterconnectDefinition};
 use crate::task::{Task, TaskLevel};
 
 /// Index of one original task occurrence in [`FlatProjection::occurrences`].
@@ -554,21 +553,6 @@ fn offset_array_binding(bound: &str, offset: u32) -> String {
         return format!("{base}[{}]{suffix}", base_idx + offset);
     }
     format!("{bound}[{offset}]")
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum EndpointRole {
-    Consumer,
-    Producer,
-}
-
-impl EndpointRole {
-    fn matches(self, cat: ArgCategory) -> bool {
-        match self {
-            Self::Consumer => cat.is_input_stream(),
-            Self::Producer => cat.is_output_stream(),
-        }
-    }
 }
 
 /// Re-resolves the endpoints of every FIFO in `fifos` against
