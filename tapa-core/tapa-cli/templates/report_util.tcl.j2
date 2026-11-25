@@ -18,6 +18,6 @@ if { $ip_files ne "" } {
   set_property generate_synth_checkpoint false $ip_files
   generate_target synthesis $ip_files
 }
-synth_design {{ synth_args }}
+synth_design -mode out_of_context -top {{ module_name }} -part {{ part_num }}
 opt_design
-report_utilization -file $rpt_file {{ report_util_args }}
+report_utilization -file $rpt_file -hierarchical
