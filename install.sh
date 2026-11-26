@@ -293,10 +293,17 @@ create_symlinks() {
       if [ "$VERBOSE" = "yes" ]; then
         echo "Writing \"/etc/profile.d/tapa.sh\"..."
       fi
-      echo "export TAPA_HOME=\"$TAPA_INSTALL_DIR\"" >/etc/profile.d/tapa.sh
+      quoted_home=$(shell_quote "$TAPA_INSTALL_DIR")
+      printf 'export TAPA_HOME=%s\n' "$quoted_home" >/etc/profile.d/tapa.sh
       chmod 644 /etc/profile.d/tapa.sh
     fi
   fi
+}
+
+shell_quote() {
+  printf "'"
+  printf '%s' "$1" | sed "s/'/'\\\\''/g"
+  printf "'"
 }
 
 modify_profile_path_in_file() {
@@ -315,8 +322,10 @@ modify_profile_path_in_file() {
   # file on that basis would leave TAPA_HOME unset for exactly the users
   # the variable was added for. -F because an install dir is a path, not a
   # regular expression.
-  path_line="export PATH=\"\$PATH:$TAPA_INSTALL_DIR/usr/bin\""
-  home_line="export TAPA_HOME=\"$TAPA_INSTALL_DIR\""
+  quoted_bin=$(shell_quote "$TAPA_INSTALL_DIR/usr/bin")
+  quoted_home=$(shell_quote "$TAPA_INSTALL_DIR")
+  path_line="export PATH=\"\$PATH\":$quoted_bin"
+  home_line="export TAPA_HOME=$quoted_home"
   added=no
 
   for line in "$path_line" "$home_line"; do
