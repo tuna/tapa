@@ -663,6 +663,16 @@ impl TaskGraph {
                                     ),
                                 });
                             }
+                            if value.width != port.width {
+                                return Err(ParseError::Schema {
+                                    path,
+                                    message: format!(
+                                        "constant {value} is {} bits wide, but the scalar port \
+                                         `{child_name}.{port_name}` is {} bits wide",
+                                        value.width, port.width
+                                    ),
+                                });
+                            }
                         }
                     }
                 }
@@ -765,6 +775,10 @@ mod tests {
         cases.push((
             "wrong child port name",
             serde_json::to_string(&wrong_port).expect("serialize wrong child port name"),
+        ));
+        cases.push((
+            "literal width mismatch",
+            valid.replacen(r#""width": 32"#, r#""width": 8"#, 1),
         ));
         for name in ["n[0]", "n[bad]"] {
             let mut indexed_port = state.graph.clone();
