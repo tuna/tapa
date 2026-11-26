@@ -162,6 +162,15 @@ TEST(InvokeParser, ReplicatedExplicitNameIsUniquePerLane) {
   EXPECT_EQ(instances[2].name, "worker_2");
 }
 
+TEST(InvokeParser, NonpositiveReplicationCountCreatesNoInstances) {
+  constexpr char kCode[] = R"cpp(
+    void Worker(int value) {}
+    void Top() { tapa::task().invoke<-1, -1>(Worker, 1).invoke<-1, 0>(Worker, 2); }
+  )cpp";
+  auto p = ParseCode(kCode, "Top");
+  EXPECT_TRUE(p.Task("Top").instances.empty());
+}
+
 // A host program running an upper task's body finds each invoke by where
 // it sits in the chain, so positions follow the source across task names
 // and count every lane of a vectorized invoke.

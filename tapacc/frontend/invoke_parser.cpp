@@ -112,7 +112,7 @@ bool CanForwardScalar(const clang::ASTContext& ctx, clang::QualType source,
 // name is present, from the invoke method's template specialization arguments.
 struct InvokeMode {
   int64_t step = 0;
-  uint64_t vec_length = 1;
+  int64_t vec_length = 1;
   bool has_name = false;
 };
 
@@ -152,7 +152,7 @@ InvokeMode GetInvokeMode(const clang::CXXMemberCallExpr* invoke) {
           mode.step = args[pos].getAsIntegral().getSExtValue();
           step_seen = true;
         } else {
-          mode.vec_length = args[pos].getAsIntegral().getZExtValue();
+          mode.vec_length = args[pos].getAsIntegral().getSExtValue();
         }
       }
     }
@@ -480,7 +480,7 @@ void ParseInvocations(
     std::string task_name;
     const clang::FunctionDecl* callee = nullptr;
 
-    for (uint64_t i_vec = 0; i_vec < mode.vec_length; ++i_vec) {
+    for (int64_t i_vec = 0; i_vec < mode.vec_length; ++i_vec) {
       for (unsigned i = 0; i < invoke->getNumArgs(); ++i) {
         const clang::Expr* arg = invoke->getArg(i);
 
