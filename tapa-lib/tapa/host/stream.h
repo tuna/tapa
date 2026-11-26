@@ -1430,11 +1430,13 @@ struct accessor<ostream<T>&, ostream<T>&> {
         streams<T, arg_length, depth>& arg) {                                  \
       return arg.template access_as_##io##streams<param_length>();             \
     }                                                                          \
-    static void access(frt::Instance& instance, int& idx,                      \
+    template <typename Instance>                                               \
+    static void access(Instance& instance, int& idx,                           \
                        streams<T, arg_length, depth>& arg) {                   \
-      for (int i = 0; i < param_length; ++i) {                                 \
+      auto slice = arg.template access_as_##io##streams<param_length>();       \
+      for (uint64_t i = 0; i < param_length; ++i) {                            \
         instance.SetStreamArg(idx++,                                           \
-                              arg[i].get_queue().get_frt_stream().path());     \
+                              slice[i].get_queue().get_frt_stream().path());   \
       }                                                                        \
     }                                                                          \
   };                                                                           \

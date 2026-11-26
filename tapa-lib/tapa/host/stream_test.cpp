@@ -13,6 +13,8 @@
 #include <ostream>
 #include <string>
 #include <string_view>
+#include <utility>
+#include <vector>
 
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
@@ -242,6 +244,40 @@ TEST(StreamNameTest, StreamsHaveIndexedNames) {
   EXPECT_EQ(data_q[0].get_name(), "data[0]");
   EXPECT_EQ(data_q[1].get_name(), "data[1]");
   EXPECT_EQ(data_q[2].get_name(), "data[2]");
+}
+
+struct StreamRecorder {
+  std::vector<std::pair<int, std::string>> streams;
+
+  void SetStreamArg(int index, const std::string& path) {
+    streams.emplace_back(index, path);
+  }
+};
+
+TEST(StreamAccessorTest, BitstreamArraySlicesAdvance) {
+  tapa::streams<int, 4> data_q("data");
+  std::vector<std::string> expected;
+  for (int i = 0; i < 4; ++i) {
+    expected.push_back(
+        internal::stream_access::use(data_q[i], true).frt_path());
+  }
+
+  StreamRecorder instance;
+  int index = 0;
+  using InputAccessor =
+      internal::accessor<tapa::istreams<int, 2>&, tapa::streams<int, 4>&>;
+  using OutputAccessor =
+      internal::accessor<tapa::ostreams<int, 2>&, tapa::streams<int, 4>&>;
+  InputAccessor::access(instance, index, data_q);
+  InputAccessor::access(instance, index, data_q);
+  OutputAccessor::access(instance, index, data_q);
+  OutputAccessor::access(instance, index, data_q);
+
+  ASSERT_EQ(instance.streams.size(), 8);
+  for (int i = 0; i < 8; ++i) {
+    EXPECT_EQ(instance.streams[i].first, i);
+    EXPECT_EQ(instance.streams[i].second, expected[i % 4]);
+  }
 }
 
 template <typename T>
