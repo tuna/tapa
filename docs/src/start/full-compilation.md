@@ -87,7 +87,8 @@ reaching for it.
 The Vitis `v++` and XRT stages below are for U-series Alveo cards. The V80
 goes through SLASH instead: select the `xilinx-slash` target at analysis,
 synthesize against the chosen shell, and link the `.zip` package with
-`tapa link`:
+`tapa link`. Save the example [v80.cfg](https://github.com/tuna/tapa/blob/main/tests/apps/vadd/v80.cfg)
+beside `vadd.cpp` for the floorplan and link commands below.
 
 ```bash
 tapa -w work analyze --top VecAdd --input vadd.cpp \
