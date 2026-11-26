@@ -531,11 +531,12 @@ pub extern "C" fn frt_instance_kill(handle: *mut std::ffi::c_void) -> c_int {
     instance_method_call(handle, |device| device.kill())
 }
 
+/// Returns 1 when execution finished, 0 while it is running, or -1 on error.
 #[no_mangle]
 pub extern "C" fn frt_instance_is_finished(handle: *mut std::ffi::c_void) -> c_int {
     clear_last_error();
     let Some(h) = with_handle_mut(handle) else {
-        return 0;
+        return -1;
     };
     match h.device.is_finished() {
         Ok(done) => i32::from(done),
@@ -595,5 +596,16 @@ mod tests {
             err,
             "unknown simulator `not-a-simulator`; expected `xsim` or `verilator`"
         );
+    }
+
+    #[test]
+    fn is_finished_rejects_a_null_handle() {
+        assert_eq!(frt_instance_is_finished(std::ptr::null_mut()), -1);
+        let error = frt_last_error_message();
+        assert!(!error.is_null());
+        // SAFETY: the FFI error slot owns a NUL-terminated string until the
+        // next FRT call on this thread.
+        let error = unsafe { CStr::from_ptr(error) };
+        assert_eq!(error.to_str(), Ok("handle is null"));
     }
 }

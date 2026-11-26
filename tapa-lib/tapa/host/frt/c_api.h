@@ -140,6 +140,7 @@ int frt_instance_finish(void *handle);
 
 int frt_instance_kill(void *handle);
 
+/// Returns 1 when execution finished, 0 while it is running, or -1 on error.
 int frt_instance_is_finished(void *handle);
 
 /// The launched compute's duration; an invalid handle maps to 0 (the error
