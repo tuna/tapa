@@ -27,6 +27,7 @@ set -ue
 TAPA_LOCAL_PACKAGE="${TAPA_LOCAL_PACKAGE:-}"
 TAPA_VERSION="${TAPA_VERSION:-latest}"
 TAPA_DOWNLOAD_TMPFILE=""
+TAPA_STAGE=""
 # Set when --no-modify-path is passed. Distinct from MODIFY_PROFILE_PATH,
 # which is already "no" by default for root because a root install reaches
 # TAPA through symlinks and edits no user profile.
@@ -80,6 +81,8 @@ EOF
 main() {
   # Parse the command-line arguments.
   parse_args "$@"
+  trap cleanup EXIT
+  trap 'exit 1' HUP INT TERM
 
   if [ -z "$TAPA_LOCAL_PACKAGE" ]; then
     download_tapa_package
@@ -96,16 +99,14 @@ main() {
     read -r _
   fi
 
-  # Check if the installation directory exists.
-  check_install_dir
+  confirm_replacement
 
   # Display the installation message.
   if [ "$QUIET" = "no" ]; then
     echo "Installing TAPA to \"$TAPA_INSTALL_DIR\"..."
   fi
 
-  # Extract the TAPA package.
-  extract_tapa_package
+  install_tapa_package
 
   # Create symbolic links in the system path.
   create_symlinks
@@ -165,33 +166,14 @@ parse_args() {
   done
 }
 
-# Check if the installation directory exists. If so, prompt the user to confirm.
-check_install_dir() {
-  # If the installation directory exists
-  if [ -d "$TAPA_INSTALL_DIR" ]; then
-
-    # If the user does not enable the auto-confirm option
-    if [ "$VERBOSE" = "yes" ]; then
-      # Prompt the user to confirm
-      printf "The installation directory already exists. Do you want to overwrite it? [y/N]: "
-      read -r answer
-
-      # If the user does not confirm
-      if [ "$answer" != "y" ] && [ "$answer" != "Y" ]; then
-        # Abort the installation
-        echo "Aborted. No changes were made."
-        exit 1
-      fi
-    fi
-
-    # If the user enables the auto-confirm option or confirms the prompt,
-    # show the message that the installation directory will be overwritten.
-    if [ "$QUIET" = "no" ]; then
-      echo "Overwriting the installation directory: \"$TAPA_INSTALL_DIR\"..."
-    fi
-
-    # Remove the existing installation directory
-    rm -rf "$TAPA_INSTALL_DIR"
+confirm_replacement() {
+  if [ "$VERBOSE" = "yes" ] && [ -d "$TAPA_INSTALL_DIR" ]; then
+    printf "The installation directory already exists. Do you want to overwrite it? [y/N]: "
+    read -r answer
+    case "$answer" in
+      y | Y) ;;
+      *) echo "Aborted. No changes were made."; exit 1 ;;
+    esac
   fi
 }
 
@@ -210,7 +192,6 @@ download_tapa_package() {
     echo "Downloading TAPA ${TAPA_VERSION} from: ${TAPA_URL}..."
   fi
   TAPA_DOWNLOAD_TMPFILE="$(mktemp /tmp/tapa-XXXXXX.tar.gz)"
-  trap 'rm -f "$TAPA_DOWNLOAD_TMPFILE"' EXIT INT TERM
   if command -v curl > /dev/null 2>&1; then
     if [ "$QUIET" = "yes" ]; then
       curl -fsSL -o "$TAPA_DOWNLOAD_TMPFILE" "$TAPA_URL"
@@ -226,8 +207,25 @@ download_tapa_package() {
   TAPA_LOCAL_PACKAGE="$TAPA_DOWNLOAD_TMPFILE"
 }
 
-# Extract the TAPA package from the local tarball.
-extract_tapa_package() {
+cleanup() {
+  if [ -n "$TAPA_DOWNLOAD_TMPFILE" ]; then
+    rm -f -- "$TAPA_DOWNLOAD_TMPFILE"
+  fi
+  if [ -z "$TAPA_STAGE" ]; then
+    return
+  fi
+  # An interruption or failed rename between the two moves leaves both
+  # trees in staging. Restore the previous entry, including a symlink.
+  if [ -d "$TAPA_STAGE/new" ] && { [ -e "$TAPA_STAGE/old" ] || [ -L "$TAPA_STAGE/old" ]; }; then
+    if [ -e "$TAPA_INSTALL_DIR" ] || [ -L "$TAPA_INSTALL_DIR" ] || ! mv -T -- "$TAPA_STAGE/old" "$TAPA_INSTALL_DIR"; then
+      echo "Previous installation retained at \"$TAPA_STAGE/old\"." >&2
+      return
+    fi
+  fi
+  rm -rf -- "$TAPA_STAGE"
+}
+
+install_tapa_package() {
   if [ ! -f "$TAPA_LOCAL_PACKAGE" ]; then
     echo "Error: Local package not found: \"$TAPA_LOCAL_PACKAGE\""
     exit 1
@@ -239,8 +237,27 @@ extract_tapa_package() {
   elif [ "$QUIET" = "no" ]; then
     echo "Extracting TAPA..."
   fi
-  mkdir -p "$TAPA_INSTALL_DIR"
-  tar -xzf "$TAPA_LOCAL_PACKAGE" -C "$TAPA_INSTALL_DIR" --overwrite
+  target_name=$(basename -- "$TAPA_INSTALL_DIR")
+  case "$target_name" in
+    "" | / | . | ..) echo "Invalid installation directory: \"$TAPA_INSTALL_DIR\"" >&2; exit 1 ;;
+  esac
+  parent=$(dirname -- "$TAPA_INSTALL_DIR")
+  mkdir -p -- "$parent"
+  parent=$(CDPATH= cd -P -- "$parent" && pwd -P)
+  TAPA_INSTALL_DIR="${parent%/}/$target_name"
+  TAPA_STAGE=$(mktemp -d -- "$parent/.tapa-install.XXXXXXXX")
+  mkdir "$TAPA_STAGE/new"
+  tar -xzf "$TAPA_LOCAL_PACKAGE" -C "$TAPA_STAGE/new"
+  binary="$TAPA_STAGE/new/usr/bin/tapa"
+  if [ ! -f "$binary" ] || [ -L "$binary" ] || [ ! -x "$binary" ] || [ ! -d "$TAPA_STAGE/new/usr/share/tapa" ]; then
+    echo "Error: Expected an executable usr/bin/tapa and a usr/share/tapa directory in the archive." >&2
+    exit 1
+  fi
+
+  if [ -d "$TAPA_INSTALL_DIR" ]; then
+    mv -T -- "$TAPA_INSTALL_DIR" "$TAPA_STAGE/old"
+  fi
+  mv -T -- "$TAPA_STAGE/new" "$TAPA_INSTALL_DIR"
 }
 
 # Create symbolic links in the system path.

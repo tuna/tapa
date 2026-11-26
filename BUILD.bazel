@@ -1,6 +1,7 @@
 """Build rules for the final package."""
 
 load("@rules_pkg//pkg:tar.bzl", "pkg_tar")
+load("@rules_shell//shell:sh_test.bzl", "sh_test")
 load("//bazel:test_tool_rules.bzl", "test_tool_test")
 
 # Expose `VERSION` so `//tapa-core` Cargo-backed Bazel rules can include it in
@@ -29,5 +30,12 @@ test_tool_test(
     name = "tapa-pkg-layout-test",
     command = "check-package-layout",
     data_args = [":tapa-pkg-tar"],
+    target_compatible_with = ["@platforms//os:linux"],
+)
+
+sh_test(
+    name = "install-test",
+    srcs = ["install_test.sh"],
+    data = ["install.sh"],
     target_compatible_with = ["@platforms//os:linux"],
 )

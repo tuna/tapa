@@ -35,7 +35,9 @@ This installs the latest release. With root privileges, TAPA installs to
 `/opt/tapa` with symlinks in `/usr/local/bin`. Otherwise it installs to
 `~/.tapa` and adds itself to your `PATH` via your shell profile. To update to
 the latest release, run `tapa update` (with `sudo` for a root installation),
-or run the script again — it overwrites the existing installation.
+or run the script again. The script extracts the archive beside the
+installation and checks for the executable and its resource directory.
+If extraction or either check fails, you can keep using the installed release.
 
 To install a specific version:
 
