@@ -2,7 +2,7 @@
 
 # Getting Started
 
-- [Welcome](start/welcome.md)
+- [Welcome](README.md)
 - [Installation](start/installation.md)
 - [Your First Run](start/first-run.md)
 - [Your First Debug Cycle](start/first-debug.md)
