@@ -131,7 +131,7 @@ pub fn load_spec(path: &Path) -> Result<(KernelSpec, tempfile::TempDir)> {
 
     match path.extension().and_then(|e| e.to_str()) {
         Some("xo") => load_xo_spec(&mut zip, path),
-        Some("zip") if zip_contains_kernel_xml(&mut zip)? => load_xo_spec(&mut zip, path),
+        Some("zip") if zip_contains_root_kernel_xml(&mut zip)? => load_xo_spec(&mut zip, path),
         Some("zip") => load_zip_spec(&mut zip, path),
         other => Err(CosimError::Metadata(format!(
             "unsupported cosim package extension: {other:?}"
@@ -145,13 +145,15 @@ fn has_file_name(entry: &str, file_name: &str) -> bool {
     Path::new(entry).file_name().and_then(|name| name.to_str()) == Some(file_name)
 }
 
-/// `.zip` is used by both the HLS and SLASH pack flows. SLASH carries the
-/// same kernel.xml + RTL contract as an XO, so content, not the suffix, picks
-/// the metadata reader and leaves existing fast-cosim setup unchanged.
-fn zip_contains_kernel_xml<R: Read + std::io::Seek>(zip: &mut zip::ZipArchive<R>) -> Result<bool> {
+/// `.zip` is used by both the HLS and SLASH pack flows. A SLASH package has
+/// `kernel.xml` at its root; a nested file with that basename can belong to
+/// the HLS archive's RTL tree and is not the format discriminator.
+fn zip_contains_root_kernel_xml<R: Read + std::io::Seek>(
+    zip: &mut zip::ZipArchive<R>,
+) -> Result<bool> {
     for index in 0..zip.len() {
         let entry = zip.by_index(index).map_err(CosimError::metadata)?;
-        if has_file_name(&entry.name().map_err(CosimError::metadata)?, "kernel.xml") {
+        if entry.name().map_err(CosimError::metadata)? == "kernel.xml" {
             return Ok(true);
         }
     }

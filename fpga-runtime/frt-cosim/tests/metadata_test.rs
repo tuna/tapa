@@ -482,14 +482,18 @@ fn slash_zip_dispatches_to_the_xo_loader_by_content() {
 }
 
 #[test]
-fn similarly_named_kernel_xml_does_not_select_the_xo_loader() {
+fn only_root_kernel_xml_selects_the_xo_loader() {
     let dir = tempfile::tempdir().expect("tempdir");
     let path = dir.path().join("vadd.zip");
     let state = tapa_ir::WorkState::new(task_graph(vec![]));
     let state_json = serde_json::to_string(&state).expect("state JSON");
     write_archive(
         &path,
-        &[("mykernel.xml", KERNEL_XML), ("tapa.json", &state_json)],
+        &[
+            ("mykernel.xml", KERNEL_XML),
+            ("rtl/vendor/kernel.xml", KERNEL_XML),
+            ("tapa.json", &state_json),
+        ],
     );
 
     let (spec, _) = metadata::load_spec(&path).expect("load HLS package");
