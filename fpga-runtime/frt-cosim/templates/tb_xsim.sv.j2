@@ -363,8 +363,13 @@ always @(posedge ap_clk) begin
 {% for arg in mmap_args %}
   // ---- AR channel: accept into queue (up to 16 outstanding) ----
   m_axi_{{ arg.ident }}_ARREADY <= (axi_{{ arg.ident }}_rd_q.size() < 16) && !(m_axi_{{ arg.ident }}_ARVALID && m_axi_{{ arg.ident }}_ARREADY);
-  if (m_axi_{{ arg.ident }}_ARVALID && m_axi_{{ arg.ident }}_ARREADY) begin
-    axi_{{ arg.ident }}_rd_q.push_back('{m_axi_{{ arg.ident }}_ARADDR, m_axi_{{ arg.ident }}_ARLEN, m_axi_{{ arg.ident }}_ARID, m_axi_{{ arg.ident }}_ARSIZE});
+  if (m_axi_{{ arg.ident }}_ARVALID && m_axi_{{ arg.ident }}_ARREADY) begin : ar_{{ arg.ident }}_blk
+    automatic axi_{{ arg.ident }}_rd_req_t req;
+    req.addr = m_axi_{{ arg.ident }}_ARADDR;
+    req.len = m_axi_{{ arg.ident }}_ARLEN;
+    req.id = m_axi_{{ arg.ident }}_ARID;
+    req.size = m_axi_{{ arg.ident }}_ARSIZE;
+    axi_{{ arg.ident }}_rd_q.push_back(req);
   end
 
   // ---- R channel: serve data from queue head ----
@@ -423,8 +428,12 @@ always @(posedge ap_clk) begin
 
   // ---- AW channel: accept into queue (up to 16 outstanding) ----
   m_axi_{{ arg.ident }}_AWREADY <= (axi_{{ arg.ident }}_wr_q.size() < 16) && !(m_axi_{{ arg.ident }}_AWVALID && m_axi_{{ arg.ident }}_AWREADY);
-  if (m_axi_{{ arg.ident }}_AWVALID && m_axi_{{ arg.ident }}_AWREADY) begin
-    axi_{{ arg.ident }}_wr_q.push_back('{m_axi_{{ arg.ident }}_AWADDR, m_axi_{{ arg.ident }}_AWID, m_axi_{{ arg.ident }}_AWSIZE});
+  if (m_axi_{{ arg.ident }}_AWVALID && m_axi_{{ arg.ident }}_AWREADY) begin : aw_{{ arg.ident }}_blk
+    automatic axi_{{ arg.ident }}_wr_req_t req;
+    req.addr = m_axi_{{ arg.ident }}_AWADDR;
+    req.id = m_axi_{{ arg.ident }}_AWID;
+    req.size = m_axi_{{ arg.ident }}_AWSIZE;
+    axi_{{ arg.ident }}_wr_q.push_back(req);
   end
 
   // ---- W channel: match data with head AW entry ----
