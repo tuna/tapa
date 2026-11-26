@@ -5,7 +5,7 @@
 //! `tapa_xilinx::pack_xo` against `<work_dir>/rtl` to produce the
 //! `.xo`. One optional overlay is applied around the core pack:
 //! `--custom-rtl <PATH>` (may repeat) validates user-supplied Verilog
-//! files against `<work_dir>/templates_info.json` and copies them into
+//! files against the generated shells in `<work_dir>/template/` and copies them into
 //! `<work_dir>/rtl` before Vivado runs; an active floorplan rejects
 //! this late RTL mutation.
 //!
@@ -81,7 +81,7 @@ pub fn run(args: &PackArgs, ctx: &CliContext) -> Result<()> {
 fn apply_pack_overlays(args: &PackArgs, ctx: &CliContext, rtl_dir: &Path) -> Result<()> {
     let templates = load_templates_info(&ctx.work_dir)?;
     if !args.custom_rtl.is_empty() {
-        apply_custom_rtl(rtl_dir, &args.custom_rtl, &templates)?;
+        apply_custom_rtl(&ctx.work_dir, &args.custom_rtl, &templates)?;
     }
     warn_unimplemented_templates(&ctx.work_dir, rtl_dir, &templates);
     Ok(())

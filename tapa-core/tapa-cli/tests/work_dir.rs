@@ -1,6 +1,4 @@
-//! Commands that compile nothing must not create the work directory: a
-//! `tapa version` or `tapa g++` run in a source tree would otherwise leave a
-//! `./work.out` behind.
+//! CLI behavior across invocations in the same work directory.
 
 use std::process::{Command, Output};
 
@@ -47,4 +45,45 @@ fn chained_help_and_parse_errors_precede_compiler_setup() {
         "{error:?}"
     );
     assert!(!dir.path().join("work.out").exists());
+}
+
+#[test]
+fn repacking_custom_rtl_checks_the_original_shell_each_time() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let work = dir.path().join("work.out");
+    for subdir in ["rtl", "template"] {
+        std::fs::create_dir_all(work.join(subdir)).unwrap();
+    }
+
+    let mut graph =
+        tapa_ir::TaskGraph::from_json(include_str!("../../testdata/task-graph/vadd.json")).unwrap();
+    let task = graph.tasks.get_mut("Add").unwrap();
+    task.synth = tapa_ir::SynthTarget::Ignore;
+    std::fs::write(
+        work.join("templates_info.json"),
+        serde_json::json!({"Add": task.ports}).to_string(),
+    )
+    .unwrap();
+    let mut state = tapa_ir::WorkState::new(graph);
+    state.flow.synthed = true;
+    tapa_cli::state::work::store(&work, &state).unwrap();
+
+    let shell = "module Add(input wire clk); endmodule";
+    let replacement = "module Add(output wire clk); endmodule";
+    std::fs::write(work.join("template/Add.v"), shell).unwrap();
+    std::fs::write(work.join("rtl/Add.v"), shell).unwrap();
+    std::fs::write(dir.path().join("Add.v"), replacement).unwrap();
+
+    for _ in 0..2 {
+        let result = tapa_in(dir.path(), &["pack", "--custom-rtl", "Add.v"]);
+        assert!(result.status.success(), "{result:?}");
+        assert!(
+            String::from_utf8_lossy(&result.stderr).contains("does not match template Add ports"),
+            "{result:?}"
+        );
+        assert_eq!(
+            std::fs::read_to_string(work.join("rtl/Add.v")).unwrap(),
+            replacement
+        );
+    }
 }

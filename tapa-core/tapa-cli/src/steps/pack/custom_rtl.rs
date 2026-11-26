@@ -6,7 +6,7 @@
 //!    are globbed recursively.
 //! 2. For each `.v` file whose module name appears in
 //!    `templates_info.json`, compare the parsed port set with the generated
-//!    `<work_dir>/rtl/<module>.v` placeholder. Mismatches log a warning;
+//!    `<work_dir>/template/<module>.v` placeholder. Mismatches log a warning;
 //!    unknown modules are accepted as helpers.
 //! 3. Copy every collected file into `<work_dir>/rtl` (overwriting
 //!    generated templates when names collide). A source that is already
@@ -128,7 +128,7 @@ fn expand_custom_rtl_paths(rtl_paths: &[PathBuf]) -> Result<Vec<PathBuf>> {
 /// Unknown module names are copied as helpers; port-shape mismatches
 /// against known templates only log a warning.
 pub(super) fn apply_custom_rtl(
-    rtl_dir: &Path,
+    work_dir: &Path,
     custom_rtl_paths: &[PathBuf],
     templates_info: &TemplatesInfo,
 ) -> Result<()> {
@@ -136,6 +136,7 @@ pub(super) fn apply_custom_rtl(
     if files.is_empty() {
         return Ok(());
     }
+    let rtl_dir = work_dir.join("rtl");
     if !rtl_dir.is_dir() {
         return Err(CliError::InvalidArg(format!(
             "--custom-rtl requires the RTL directory `{}` to exist",
@@ -143,7 +144,7 @@ pub(super) fn apply_custom_rtl(
         )));
     }
 
-    check_custom_rtl_format(&files, rtl_dir, templates_info);
+    check_custom_rtl_format(&files, &work_dir.join("template"), templates_info);
 
     for src in &files {
         let file_name = src.file_name().ok_or_else(|| {
@@ -206,7 +207,11 @@ fn module_port_shape(
 ///   `templates_info` are silently accepted as helper modules.
 /// * Port-signature mismatches against a known template key log a
 ///   warning and proceed.
-fn check_custom_rtl_format(rtl_files: &[PathBuf], rtl_dir: &Path, templates_info: &TemplatesInfo) {
+fn check_custom_rtl_format(
+    rtl_files: &[PathBuf],
+    template_dir: &Path,
+    templates_info: &TemplatesInfo,
+) {
     for path in rtl_files {
         if path.extension().and_then(|s| s.to_str()) != Some("v") {
             log::warn!(
@@ -234,7 +239,7 @@ fn check_custom_rtl_format(rtl_files: &[PathBuf], rtl_dir: &Path, templates_info
         if !templates_info.contains_key(&module.name) {
             continue;
         }
-        let placeholder_path = rtl_dir.join(format!("{}.v", module.name));
+        let placeholder_path = template_dir.join(format!("{}.v", module.name));
         let Ok(placeholder_source) = fs_err::read_to_string(&placeholder_path) else {
             log::warn!(
                 "custom-rtl: cannot check {} because placeholder {} is missing",
@@ -321,36 +326,6 @@ mod tests {
         assert_eq!(fs_err::read_to_string(&dest).unwrap(), "second");
     }
 
-    #[test]
-    fn pack_custom_rtl_replaces_placeholder() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let rtl_dir = dir.path().join("rtl");
-        fs_err::create_dir_all(&rtl_dir).expect("mkdir rtl");
-
-        let seed = rtl_dir.join("Foo.v");
-        write(
-            &seed,
-            "module Foo(input wire clk, input wire rst); endmodule\n",
-        );
-
-        let src = dir.path().join("overlay").join("Foo.v");
-        write(
-            &src,
-            "module Foo(input wire clk, input wire rst); endmodule\n",
-        );
-
-        let mut templates = TemplatesInfo::new();
-        templates.insert("Foo".to_string(), Vec::new());
-
-        apply_custom_rtl(&rtl_dir, std::slice::from_ref(&src), &templates).expect("apply");
-
-        let copied = fs_err::read_to_string(rtl_dir.join("Foo.v")).expect("read");
-        assert!(
-            copied.contains("rst"),
-            "placeholder template must be overwritten by the overlay"
-        );
-    }
-
     #[cfg(unix)]
     #[test]
     fn pack_custom_rtl_preserves_in_place_overlay() {
@@ -368,8 +343,12 @@ mod tests {
         std::os::unix::fs::symlink(&src, &symbolic_link).expect("symbolic link");
 
         for path in [&src, &hard_link, &symbolic_link, &rtl_dir] {
-            apply_custom_rtl(&rtl_dir, std::slice::from_ref(path), &TemplatesInfo::new())
-                .expect("apply in-place overlay");
+            apply_custom_rtl(
+                dir.path(),
+                std::slice::from_ref(path),
+                &TemplatesInfo::new(),
+            )
+            .expect("apply in-place overlay");
             assert_eq!(
                 fs_err::read_to_string(&src).expect("read custom RTL"),
                 body,
@@ -412,7 +391,7 @@ mod tests {
         let mut templates = TemplatesInfo::new();
         templates.insert("Foo".to_string(), Vec::new());
 
-        apply_custom_rtl(&rtl_dir, &[src], &templates)
+        apply_custom_rtl(dir.path(), &[src], &templates)
             .expect("unknown helper module must be copied through, not rejected");
         assert!(
             rtl_dir.join("Helper.v").is_file(),
@@ -428,6 +407,6 @@ mod tests {
         let src = dir.path().join("Anything.v");
         write(&src, "module Anything(); endmodule\n");
         let templates = BTreeMap::new();
-        apply_custom_rtl(&rtl_dir, &[src], &templates).expect("no templates → no check");
+        apply_custom_rtl(dir.path(), &[src], &templates).expect("no templates → no check");
     }
 }

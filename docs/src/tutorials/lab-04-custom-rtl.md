@@ -97,7 +97,7 @@ The XO this step packs still holds the empty template for `Rsqrt`, so `tapa` war
 
 ### Step 5: Implement the RTL
 
-Write or adapt your RTL files so their port declarations match the generated templates. When you run `tapa pack --custom-rtl` in the next step, TAPA performs advisory port checking on `.v` files: it warns on mismatches but does not abort the build. Resolve any reported mismatches before moving to hardware.
+Write or adapt your RTL files so their port declarations match the generated templates. Each time you run `tapa pack --custom-rtl`, TAPA checks the ports in replacement `.v` modules against the shells in `work.out/template/`. It warns about mismatches and continues packaging. Resolve any reported mismatches before moving to hardware.
 
 For stream ports, a write transfers data on a rising clock edge only when
 both `*_write` and `*_full_n` are asserted. A producer may hold a pending
