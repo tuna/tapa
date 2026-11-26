@@ -116,6 +116,10 @@ pub trait Device: Send {
     fn write_to_device(&mut self) -> Result<()>;
     fn read_from_device(&mut self) -> Result<()>;
     fn exec(&mut self) -> Result<()>;
+    /// Whether the last launch prepared a cosim work directory for a manual run.
+    fn cosim_setup_only(&self) -> bool {
+        false
+    }
     fn finish(&mut self) -> Result<()>;
     fn kill(&mut self) -> Result<()>;
     /// Whether the launched compute has completed.

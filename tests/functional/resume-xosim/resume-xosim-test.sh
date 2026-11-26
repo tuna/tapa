@@ -8,7 +8,7 @@
 
 set -ex
 
-"$@" --cosim_work_dir="${TEST_TMPDIR}" --cosim_setup_only
+FRT_COSIM_SETUP_ONLY=1 "$@" --cosim_work_dir="${TEST_TMPDIR}"
 TAPA_DPI_CONFIG=$(cat "${TEST_TMPDIR}/dpi_config.json") \
   HOME="${TEST_TMPDIR}/run" \
   vivado -mode batch -source "${TEST_TMPDIR}/run_cosim.tcl"

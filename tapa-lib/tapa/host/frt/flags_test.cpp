@@ -6,6 +6,7 @@
 #include "tapa/scoped_set_env.h"
 
 DECLARE_bool(xsim_save_waveform);
+DECLARE_bool(cosim_setup_only);
 DECLARE_uint64(cosim_timeout_seconds);
 DECLARE_string(cosim_work_dir);
 DECLARE_string(cosim_simulator);
@@ -36,13 +37,17 @@ TEST(FrtFlagsTest, DefaultFlagsDoNotClearExistingCosimEnv) {
   EXPECT_STREQ(std::getenv("FRT_COSIM_TIMEOUT_SECONDS"), "17");
 }
 
-TEST(FrtFlagsTest, PositiveTimeoutIsForwarded) {
+TEST(FrtFlagsTest, NondefaultCosimFlagsAreForwarded) {
   tapa_testing::ScopedSetEnv timeout("FRT_COSIM_TIMEOUT_SECONDS", nullptr);
+  tapa_testing::ScopedSetEnv setup_only("FRT_COSIM_SETUP_ONLY", nullptr);
   FLAGS_cosim_timeout_seconds = 42;
+  FLAGS_cosim_setup_only = true;
   tapa::internal::frt::ForwardFlagsToEnv();
   ASSERT_NE(std::getenv("FRT_COSIM_TIMEOUT_SECONDS"), nullptr);
   EXPECT_STREQ(std::getenv("FRT_COSIM_TIMEOUT_SECONDS"), "42");
+  EXPECT_STREQ(std::getenv("FRT_COSIM_SETUP_ONLY"), "1");
   FLAGS_cosim_timeout_seconds = 0;
+  FLAGS_cosim_setup_only = false;
 }
 
 TEST(FrtFlagsTest, SimulatorFlagIsTheUsersChoiceOrNothing) {

@@ -21,7 +21,6 @@ namespace frt {
 // `DEFINE_*` registrations survive.
 void ForwardFlagsToEnv();
 const char* SimulatorFlag();
-bool CosimSetupOnly();
 
 namespace {
 
@@ -149,11 +148,15 @@ void Instance::ReadFromDevice() {
   CheckFfi(frt_instance_read_from_device(impl_->handle), "read_from_device");
 }
 
-void Instance::Exec() { CheckFfi(frt_instance_exec(impl_->handle), "exec"); }
+void Instance::Exec() {
+  CheckFfi(frt_instance_exec(impl_->handle), "exec");
+  const int setup_only = frt_instance_cosim_setup_only(impl_->handle);
+  CHECK_GE(setup_only, 0) << "cosim_setup_only failed: " << LastErr();
+  if (setup_only) std::exit(0);
+}
 
 void Instance::Finish() {
   CheckFfi(frt_instance_finish(impl_->handle), "finish");
-  if (CosimSetupOnly()) std::exit(0);
 }
 
 void Instance::Kill() { CheckFfi(frt_instance_kill(impl_->handle), "kill"); }

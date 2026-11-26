@@ -57,6 +57,8 @@ struct RunningSimulation {
 
 enum SimulationState {
     Idle,
+    /// The host can exit now that the manual simulator inputs are on disk.
+    SetupOnly,
     Running(RunningSimulation),
     /// Completed simulation data awaiting the normal poll/finish boundary.
     Resuming,
@@ -244,7 +246,7 @@ impl CosimDevice {
         }
         match &mut self.simulation_state {
             SimulationState::Idle => Ok(false),
-            SimulationState::Finished(_) => Ok(true),
+            SimulationState::SetupOnly | SimulationState::Finished(_) => Ok(true),
             SimulationState::Resuming => {
                 self.complete_simulation(None);
                 Ok(true)
@@ -815,7 +817,7 @@ impl Device for CosimDevice {
             let config_path = self.tb_dir.path().join("dpi_config.json");
             std::fs::write(&config_path, self.ctx.dpi_config_json())?;
             self.compute_ns = 0;
-            self.simulation_state = SimulationState::Finished(None);
+            self.simulation_state = SimulationState::SetupOnly;
             return Ok(());
         }
         if let Some(control) = &self.ctx.control {
@@ -836,6 +838,10 @@ impl Device for CosimDevice {
             }
         }
         Ok(())
+    }
+
+    fn cosim_setup_only(&self) -> bool {
+        matches!(self.simulation_state, SimulationState::SetupOnly)
     }
 
     fn finish(&mut self) -> Result<()> {
@@ -867,7 +873,7 @@ impl Device for CosimDevice {
             SimulationState::Idle | SimulationState::Resuming => {
                 self.complete_simulation(None);
             }
-            SimulationState::Finished(_) => {}
+            SimulationState::SetupOnly | SimulationState::Finished(_) => {}
         }
         // A host may exit right after a kill without dropping the device,
         // as its SIGINT handler does: remove the files it would leave in

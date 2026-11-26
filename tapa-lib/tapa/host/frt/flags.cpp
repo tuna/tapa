@@ -79,8 +79,6 @@ void ForwardFlagsToEnv() {
                FLAGS_cosim_resume_from_post_sim);
 }
 
-bool CosimSetupOnly() { return FLAGS_cosim_setup_only; }
-
 }  // namespace frt
 }  // namespace internal
 }  // namespace tapa

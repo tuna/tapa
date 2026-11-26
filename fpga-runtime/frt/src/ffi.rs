@@ -514,6 +514,13 @@ pub extern "C" fn frt_instance_exec(handle: *mut std::ffi::c_void) -> c_int {
     instance_method_call(handle, |device| device.exec())
 }
 
+/// Returns 1 if exec prepared a manual cosim run, 0 otherwise, or -1 for a null handle.
+#[no_mangle]
+pub extern "C" fn frt_instance_cosim_setup_only(handle: *const std::ffi::c_void) -> c_int {
+    clear_last_error();
+    with_handle_ref(handle).map_or(-1, |h| c_int::from(h.device.cosim_setup_only()))
+}
+
 #[no_mangle]
 pub extern "C" fn frt_instance_finish(handle: *mut std::ffi::c_void) -> c_int {
     instance_method_call(handle, |device| device.finish())

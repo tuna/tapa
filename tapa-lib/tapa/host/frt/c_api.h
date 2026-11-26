@@ -133,6 +133,9 @@ int frt_instance_read_from_device(void *handle);
 
 int frt_instance_exec(void *handle);
 
+/// Returns 1 if exec prepared a manual cosim run, 0 otherwise, or -1 for a null handle.
+int frt_instance_cosim_setup_only(const void *handle);
+
 int frt_instance_finish(void *handle);
 
 int frt_instance_kill(void *handle);
