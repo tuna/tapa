@@ -201,12 +201,12 @@ impl TaskGraph {
     ///
     /// # Errors
     ///
-    /// A schema version other than [`SCHEMA_VERSION`], a task named after
-    /// a [support module](SUPPORT_MODULES), an invalid invoke-site constant,
-    /// an argument bound to a port its child lacks or of another category,
-    /// a stream of depth 0, a frame of 0 elements, an `async_mmap` element
-    /// that is not a power of two of at least 8 bits, or a stream shallower
-    /// than a frame it carries.
+    /// A schema version other than [`SCHEMA_VERSION`], a missing top task, a
+    /// task named after a [support module](SUPPORT_MODULES), an invalid
+    /// invoke-site constant, an argument bound to a port its child lacks or
+    /// of another category, a stream of depth 0, a frame of 0 elements, an
+    /// `async_mmap` element that is not a power of two of at least 8 bits, or
+    /// a stream shallower than a frame it carries.
     pub fn validate(&self) -> Result<(), ParseError> {
         if self.schema_version > SCHEMA_VERSION {
             return Err(ParseError::UnsupportedSchemaVersion {
@@ -218,6 +218,12 @@ impl TaskGraph {
             return Err(ParseError::OutdatedSchemaVersion {
                 found: self.schema_version,
                 supported: SCHEMA_VERSION,
+            });
+        }
+        if !self.tasks.contains_key(&self.top) {
+            return Err(ParseError::Schema {
+                path: "top".to_string(),
+                message: format!("top task `{}` is not declared in `tasks`", self.top),
             });
         }
         self.validate_task_names()?;
@@ -785,10 +791,38 @@ mod tests {
     #[test]
     fn current_schema_version_is_accepted() {
         let g = TaskGraph::from_json(
-            r#"{"schema_version": 4, "top": "T", "target": "xilinx-hls", "tasks": {}}"#,
+            r#"{"schema_version": 4, "top": "T", "target": "xilinx-hls", "tasks": {
+                "T": {"level": "lower", "srcs": [], "include_dirs": [], "defines": [],
+                      "readable_name": "T", "synth": "hls"}
+            }}"#,
         )
         .unwrap();
         assert_eq!(g.schema_version, SCHEMA_VERSION);
+    }
+
+    #[test]
+    fn declared_top_must_name_a_task() {
+        let graph = r#"{"schema_version": 4, "top": "T", "target": "xilinx-hls", "tasks": {}}"#;
+        let error = TaskGraph::from_json(graph).expect_err("an absent top task must fail");
+        assert!(
+            error
+                .to_string()
+                .contains("at top: top task `T` is not declared"),
+            "{error}"
+        );
+
+        let state = format!(
+            r#"{{"version": {}, "graph": {graph}, "flow": {{}}}}"#,
+            crate::work_state::VERSION
+        );
+        let error = crate::WorkState::from_json(&state)
+            .expect_err("persisting the graph must not bypass top validation");
+        assert!(
+            error
+                .to_string()
+                .contains("at graph.top: top task `T` is not declared"),
+            "{error}"
+        );
     }
 
     #[test]
