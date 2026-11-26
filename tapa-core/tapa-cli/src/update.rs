@@ -317,79 +317,61 @@ fn is_release_root(root: &Path) -> bool {
     root.parent().is_some() && root.join("usr").join("share").join("tapa").is_dir()
 }
 
-/// A sibling of `root` named `.<root><suffix>`.
-///
-/// Sibling rather than `$TMPDIR` so the swap below is a rename within
-/// one filesystem, which is atomic and cannot half-copy.
-fn sibling(root: &Path, suffix: &str) -> Result<PathBuf> {
-    let name = root.file_name().ok_or_else(|| {
+/// Validate a release in a unique sibling directory before replacing the
+/// installation. Both renames stay on the install filesystem. If restoring
+/// the previous tree fails, keep it and report its recovery path.
+fn install_tarball(tarball: &Path, root: &Path) -> Result<()> {
+    let parent = root.parent().ok_or_else(|| {
         CliError::Update(format!(
             "cannot stage an update beside `{}`",
             root.display()
         ))
     })?;
-    let mut staged = std::ffi::OsString::from(".");
-    staged.push(name);
-    staged.push(suffix);
-    Ok(root.with_file_name(staged))
-}
-
-/// Replace the tree at `root` with the contents of `tarball`.
-///
-/// The archive is unpacked into a staging sibling and checked for the
-/// release layout *before* anything is removed: `download_tarball`
-/// validates nothing, so a body that transfers completely but is not a
-/// valid gzip tar (a CDN error page, a corrupted mirror) is rejected before
-/// touching the installed tree. Without this staging, extraction could empty
-/// the installation, leaving no `tapa` binary to retry with. The swap is
-/// two renames with a rollback, so an *error return* leaves either the
-/// old tree or the new one; a crash between the two renames leaves the
-/// root absent, recoverable by renaming `.tapa.old` back by hand.
-fn install_tarball(tarball: &Path, root: &Path) -> Result<()> {
-    let staging = sibling(root, ".new")?;
-    let previous = sibling(root, ".old")?;
-    let _ = std::fs::remove_dir_all(&staging);
-    std::fs::create_dir_all(&staging).map_err(|e| {
+    let mut builder = tempfile::Builder::new();
+    builder.prefix(".tapa-update-");
+    #[cfg(unix)]
+    builder.permissions(std::os::unix::fs::PermissionsExt::from_mode(0o700));
+    let workspace = builder.tempdir_in(parent).map_err(|e| {
         CliError::Update(format!(
             "cannot stage an update in `{}`: {e} — retry with elevated \
              privileges (e.g. `sudo tapa update`) if it is not writable",
-            staging.display(),
+            parent.display(),
         ))
     })?;
+    let staging = workspace.path().join("new");
+    let previous = workspace.path().join("old");
+    unpack_release(tarball, &staging)?;
 
-    let unpacked = (|| -> Result<()> {
-        let file = std::fs::File::open(tarball)?;
-        tar::Archive::new(flate2::read::GzDecoder::new(file)).unpack(&staging)?;
-        if !staging.join("usr").join("bin").join("tapa").is_file() {
-            return Err(CliError::Update(
-                "the downloaded archive does not contain `usr/bin/tapa`".to_string(),
-            ));
+    fs_err::rename(root, &previous)?;
+    if let Err(error) = fs_err::rename(&staging, root) {
+        if let Err(rollback) = fs_err::rename(&previous, root) {
+            let saved = workspace.keep().join("old");
+            return Err(CliError::Update(format!(
+                "{error}; rollback failed: {rollback}; the previous installation is at `{}`",
+                saved.display()
+            )));
         }
-        Ok(())
-    })();
-    if let Err(e) = unpacked {
-        let _ = std::fs::remove_dir_all(&staging);
-        return Err(e);
+        return Err(error.into());
     }
+    Ok(())
+}
 
-    let _ = std::fs::remove_dir_all(&previous);
-    std::fs::rename(root, &previous).map_err(|e| {
-        let _ = std::fs::remove_dir_all(&staging);
-        CliError::Update(format!(
-            "cannot replace `{}`: {e} — retry with elevated privileges \
-             (e.g. `sudo tapa update`) if it is not writable",
-            root.display(),
-        ))
-    })?;
-    if let Err(e) = std::fs::rename(&staging, root) {
-        let _ = std::fs::rename(&previous, root);
-        let _ = std::fs::remove_dir_all(&staging);
-        return Err(CliError::Update(format!(
-            "cannot move the new release into `{}`: {e}",
-            root.display(),
-        )));
+fn unpack_release(tarball: &Path, staging: &Path) -> Result<()> {
+    let mut decoder = flate2::read::MultiGzDecoder::new(fs_err::File::open(tarball)?);
+    tar::Archive::new(&mut decoder).unpack(staging)?;
+    // tar stops at its end marker. Read through the gzip trailer to check
+    // its length and checksum before accepting the extracted files.
+    std::io::copy(&mut decoder, &mut std::io::sink())?;
+    let binary = fs_err::symlink_metadata(staging.join("usr/bin/tapa"))?;
+    #[cfg(unix)]
+    if std::os::unix::fs::PermissionsExt::mode(&binary.permissions()) & 0o100 == 0 {
+        return Err(CliError::Update("usr/bin/tapa is not executable".into()));
     }
-    let _ = std::fs::remove_dir_all(&previous);
+    if !binary.is_file() || !is_release_root(staging) {
+        return Err(CliError::Update(
+            "expected a release containing usr/bin/tapa and usr/share/tapa".into(),
+        ));
+    }
     Ok(())
 }
 
@@ -483,22 +465,52 @@ mod tests {
         assert!(is_release_root(&root));
     }
 
-    #[test]
-    fn a_corrupt_archive_leaves_the_installation_intact() {
-        // The download is unvalidated, so a complete-but-corrupt body
-        // reaches the installer; it must not cost the user the binary
-        // they would retry with.
-        let dir = tempfile::tempdir().expect("tempdir");
-        let root = dir.path().join("tapa");
-        let binary = root.join("usr").join("bin").join("tapa");
-        std::fs::create_dir_all(binary.parent().expect("bin")).expect("mkdir");
-        std::fs::write(&binary, b"old").expect("binary");
-        let tarball = dir.path().join("tapa.tar.gz");
-        std::fs::write(&tarball, b"a CDN error page, not a gzip tarball").expect("tarball");
+    fn release_archive(mode: u32) -> Vec<u8> {
+        let gzip = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+        let mut archive = tar::Builder::new(gzip);
+        for (path, contents, mode) in [
+            ("usr/bin/tapa", &b"new"[..], mode),
+            ("usr/share/tapa/resource", &b""[..], 0o644),
+        ] {
+            let mut header = tar::Header::new_gnu();
+            header.set_size(contents.len() as u64);
+            header.set_mode(mode);
+            archive.append_data(&mut header, path, contents).unwrap();
+        }
+        archive.into_inner().unwrap().finish().unwrap()
+    }
 
-        assert!(install_tarball(&tarball, &root).is_err());
-        assert_eq!(std::fs::read(&binary).expect("still installed"), b"old");
-        assert!(!sibling(&root, ".new").expect("staging").exists());
+    #[cfg(unix)]
+    #[test]
+    fn update_validates_the_archive_and_replaces_only_the_installation() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("tapa");
+        let binary = root.join("usr/bin/tapa");
+        fs_err::create_dir_all(binary.parent().unwrap()).unwrap();
+        fs_err::write(&binary, b"old").unwrap();
+        let neighbors = [dir.path().join(".tapa.old"), dir.path().join(".tapa.new")];
+        for neighbor in &neighbors {
+            fs_err::create_dir(neighbor).unwrap();
+            fs_err::write(neighbor.join("keep"), b"unrelated").unwrap();
+        }
+
+        let tarball = dir.path().join("tapa.tar.gz");
+        let valid = release_archive(0o755);
+        for invalid in [
+            &b"a CDN error page"[..],
+            &valid[..valid.len() - 4],
+            &release_archive(0o644),
+        ] {
+            fs_err::write(&tarball, invalid).unwrap();
+            assert!(install_tarball(&tarball, &root).is_err());
+            assert_eq!(fs_err::read(&binary).unwrap(), b"old");
+        }
+        fs_err::write(&tarball, valid).unwrap();
+        install_tarball(&tarball, &root).unwrap();
+        assert_eq!(fs_err::read(&binary).unwrap(), b"new");
+        for neighbor in neighbors {
+            assert_eq!(fs_err::read(neighbor.join("keep")).unwrap(), b"unrelated");
+        }
     }
 
     #[test]

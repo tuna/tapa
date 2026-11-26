@@ -432,9 +432,11 @@ tapa version
 ## tapa update
 
 Update TAPA to the latest release, replacing the current installation in
-place. `tapa upgrade` is an alias. You need write permission for the
-installation directory; use `sudo` for a system-wide install. It cannot be
-chained with other subcommands.
+place. `tapa upgrade` is an alias. The updater extracts the download beside
+the installation and checks the gzip archive and release layout before
+replacing it. An invalid download leaves the installed release available
+for a retry. You need write permission in the parent directory. Use `sudo`
+for a system-wide install. Run the update as a standalone command.
 
 ```bash
 tapa update
