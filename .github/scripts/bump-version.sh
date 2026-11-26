@@ -43,7 +43,8 @@ function main() {
   # `install.sh` at a download that 404s and then aborted this script every
   # night once the propagation started verifying itself.
   git add -- VERSION
-  git commit --no-verify --message "build: bump version to ${new_version}"
+  git commit --no-verify --message "build: bump version to ${new_version}" \
+    --message "Co-Authored-By: Kimi K3.1 Pro <noreply@moonshot.ai>"
 }
 
 main "$@"
