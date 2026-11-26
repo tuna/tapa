@@ -396,6 +396,17 @@ const TERMINATE_GRACE: Duration = Duration::from_secs(5);
 /// same way; the host still sees only its own bytes.
 const BUFFER_GRANULE: usize = 4096;
 
+fn padded_buffer_bytes(bytes: usize) -> Result<usize> {
+    bytes
+        .checked_add(BUFFER_GRANULE - 1)
+        .map(|size| size & !(BUFFER_GRANULE - 1))
+        .ok_or_else(|| {
+            FrtError::MetadataParse(format!(
+                "cosimulation buffer size {bytes} is too large to page-align"
+            ))
+        })
+}
+
 fn terminate_running_simulation(run: &mut RunningSimulation) -> Result<()> {
     if let Err(err) = signal_child_group(&run.child, libc::SIGINT) {
         tracing::warn!("failed to send SIGINT to simulator process group: {err}");
@@ -671,8 +682,7 @@ impl Device for CosimDevice {
                 "arg '{name}' is not an mmap buffer"
             )));
         }
-        self.ctx
-            .resize_buffer(name, bytes.next_multiple_of(BUFFER_GRANULE))?;
+        self.ctx.resize_buffer(name, padded_buffer_bytes(bytes)?)?;
         self.pending_buffers
             .insert(index, BufferBinding { ptr, bytes, access });
         Ok(())
@@ -1274,6 +1284,16 @@ mod tests {
         assert_eq!(buf.as_slice().len(), padded);
         assert_eq!(buf.as_slice()[0], 0x11);
         assert_eq!(buf.as_slice()[bytes - 1], 0x22);
+    }
+
+    #[test]
+    fn oversized_buffer_is_rejected_instead_of_wrapping_its_allocation() {
+        let mut dev = make_test_device_with_mmap(false);
+        let ptr = std::ptr::NonNull::<u8>::dangling().as_ptr();
+        let err = dev
+            .set_buffer_arg(0, ptr, usize::MAX, BufferAccess::ReadWrite)
+            .expect_err("page alignment overflows");
+        assert!(err.to_string().contains("too large to page-align"), "{err}");
     }
 
     #[test]
