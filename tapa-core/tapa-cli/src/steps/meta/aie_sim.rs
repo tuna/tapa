@@ -125,13 +125,43 @@ pub fn package(
 /// The build wipes its directory, so it may only replace what a build wrote:
 /// a package, or the remains of a build that failed.
 fn check_replaceable(output: &Path) -> Result<()> {
-    if output.exists() && !output.join(MANIFEST).is_file() && !output.join(BUILD_MARKER).is_file() {
+    if output.exists() && !output.join(BUILD_MARKER).is_file() && !is_legacy_package(output) {
         return Err(CliError::InvalidArg(format!(
             "`{}` exists and is not an AI Engine simulation package; name a new path",
             output.display()
         )));
     }
     Ok(())
+}
+
+/// A package written before [`BUILD_MARKER`] was introduced. Its compiled
+/// graph and manifest together distinguish it from an unrelated directory
+/// that merely happens to contain a file named `manifest.json`.
+fn is_legacy_package(output: &Path) -> bool {
+    if !output.join("Work").is_dir() {
+        return false;
+    }
+    let Ok(text) = std::fs::read_to_string(output.join(MANIFEST)) else {
+        return false;
+    };
+    let Ok(serde_json::Value::Object(manifest)) = serde_json::from_str(&text) else {
+        return false;
+    };
+    matches!(
+        manifest
+            .get("simulator")
+            .and_then(serde_json::Value::as_str),
+        Some("x86sim" | "aiesim")
+    ) && ["scalars", "runtime_parameters", "plios", "inlined"]
+        .iter()
+        .all(|field| {
+            manifest
+                .get(*field)
+                .is_some_and(serde_json::Value::is_array)
+        })
+        && ["gmios", "memories"]
+            .iter()
+            .all(|field| manifest.get(*field).is_none_or(serde_json::Value::is_array))
 }
 
 fn manifest(sim: AieSim, graph: &tapa_ir::Graph, partition: &AiePartition) -> Result<Manifest> {
@@ -177,6 +207,24 @@ mod tests {
         check_replaceable(&output).expect("a failed build");
         std::fs::remove_file(output.join(BUILD_MARKER)).expect("rm marker");
         std::fs::write(output.join(MANIFEST), "{}").expect("manifest");
-        check_replaceable(&output).expect("a package");
+        check_replaceable(&output).expect_err("an arbitrary manifest is not a package");
+        assert_eq!(
+            std::fs::read_to_string(output.join("notes.txt")).expect("sentinel"),
+            "mine",
+        );
+
+        std::fs::create_dir(output.join("Work")).expect("legacy graph");
+        std::fs::write(
+            output.join(MANIFEST),
+            r#"{
+              "simulator": "x86sim",
+              "scalars": [],
+              "runtime_parameters": [],
+              "plios": [],
+              "inlined": []
+            }"#,
+        )
+        .expect("legacy manifest");
+        check_replaceable(&output).expect("a legacy package");
     }
 }
