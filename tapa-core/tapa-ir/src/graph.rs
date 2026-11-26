@@ -206,9 +206,9 @@ impl TaskGraph {
     /// an undeclared task, a cycle in the task hierarchy, an invalid
     /// invoke-site constant, an argument bound to a port its child lacks or to
     /// an incompatible parent-scope port/FIFO, a zero-width port, a stream of
-    /// depth 0, a frame of 0 elements, a ring whose slot count is not a
-    /// nonzero power of two, an `async_mmap` element that is not a power of
-    /// two of at least 8 bits, or a stream shallower than a frame it carries.
+    /// depth 0, a misplaced ring or one whose slot count is not a nonzero
+    /// power of two, an `async_mmap` element that is not a power of two of at
+    /// least 8 bits, or a stream shallower than a frame it carries.
     pub fn validate(&self) -> Result<(), ParseError> {
         if self.schema_version > SCHEMA_VERSION {
             return Err(ParseError::UnsupportedSchemaVersion {
@@ -235,7 +235,7 @@ impl TaskGraph {
         self.validate_hierarchy()?;
         self.validate_stream_depths()?;
         self.validate_frame_sizes()?;
-        self.validate_ring_slots()?;
+        self.validate_rings()?;
         self.validate_async_mmap_widths()?;
         self.validate_frame_depths()?;
         self.validate_frame_channels()
@@ -293,16 +293,42 @@ impl TaskGraph {
         Ok(())
     }
 
-    /// A ring holds a nonzero power-of-two number of frames. Both sides count
-    /// frames modulo 2^32: the host selects `count % slots`, while the RTL
-    /// advances through slots in order, so only a power of two keeps them in
-    /// step when the counter wraps.
-    fn validate_ring_slots(&self) -> Result<(), ParseError> {
+    /// A ring belongs only to a Vitis graph and a single stream port of the
+    /// upper top that reaches a frame port. Its slot count is a nonzero power
+    /// of two: both sides count frames modulo 2^32, but the host selects
+    /// `count % slots` while the RTL advances through slots in order, so only
+    /// a power of two keeps them in step when the counter wraps.
+    fn validate_rings(&self) -> Result<(), ParseError> {
         for (task_name, task) in &self.tasks {
             for (index, port) in task.ports.iter().enumerate() {
                 let Some(slots) = port.ring else {
                     continue;
                 };
+                if self.target != Target::XilinxVitis {
+                    return Err(ParseError::Schema {
+                        path: format!("tasks.{task_name}.ports[{index}].ring"),
+                        message: format!(
+                            "ring port `{}` of task `{task_name}` appears in target `{}`; rings \
+                             exist only in `xilinx-vitis` graphs",
+                            port.name,
+                            self.target.as_str()
+                        ),
+                    });
+                }
+                let is_top_frame_stream = task_name == &self.top
+                    && task.level == crate::task::TaskLevel::Upper
+                    && matches!(port.cat, ArgCategory::Istream | ArgCategory::Ostream)
+                    && self.reached_frame(task_name, &port.name, true).is_some();
+                if !is_top_frame_stream {
+                    return Err(ParseError::Schema {
+                        path: format!("tasks.{task_name}.ports[{index}].ring"),
+                        message: format!(
+                            "ring annotation on port `{}` of task `{task_name}`; only a stream \
+                             port of the upper top task `{}` that reaches a frame port has a ring",
+                            port.name, self.top
+                        ),
+                    });
+                }
                 if !slots.is_power_of_two() {
                     return Err(ParseError::Schema {
                         path: format!("tasks.{task_name}.ports[{index}].ring"),
@@ -1417,7 +1443,7 @@ mod tests {
     }
 
     #[test]
-    fn ring_slots_are_a_nonzero_power_of_two() {
+    fn rings_require_a_top_frame_stream_and_power_of_two_slots() {
         let graph = |slots: u32| {
             serde_json::json!({
                 "schema_version": SCHEMA_VERSION,
@@ -1449,13 +1475,10 @@ mod tests {
             .to_string()
         };
 
-        for slots in [0, 3] {
-            let malformed = graph(slots);
-            let error = TaskGraph::from_json(&malformed)
-                .expect_err("a ring's slot count must be a nonzero power of two");
+        let reject = |malformed: &str, path: &str, detail: &str| {
+            let error = TaskGraph::from_json(malformed).expect_err("a malformed ring must fail");
             assert!(
-                error.to_string().contains("tasks.Top.ports[0].ring")
-                    && error.to_string().contains(&format!("has {slots} slots")),
+                error.to_string().contains(path) && error.to_string().contains(detail),
                 "{error}"
             );
 
@@ -1465,10 +1488,66 @@ mod tests {
             );
             let error = crate::WorkState::from_json(&state)
                 .expect_err("persisted state must not bypass ring validation");
-            assert!(error.to_string().contains("graph.tasks.Top.ports[0].ring"));
+            assert!(error.to_string().contains(&format!("graph.{path}")));
+        };
+
+        for slots in [0, 3] {
+            let malformed = graph(slots);
+            reject(
+                &malformed,
+                "tasks.Top.ports[0].ring",
+                &format!("has {slots} slots"),
+            );
         }
         for slots in [1, 4] {
             TaskGraph::from_json(&graph(slots)).expect("a power-of-two ring size");
+        }
+
+        let mut non_top: serde_json::Value = serde_json::from_str(&graph(4)).expect("ring graph");
+        non_top["tasks"]["Top"]["ports"][0]
+            .as_object_mut()
+            .expect("top port")
+            .remove("ring");
+        non_top["tasks"]["Leaf"]["ports"][0]["ring"] = serde_json::json!(4);
+        reject(
+            &non_top.to_string(),
+            "tasks.Leaf.ports[0].ring",
+            "only a stream port of the upper top task",
+        );
+
+        let mut no_frame: serde_json::Value = serde_json::from_str(&graph(4)).expect("ring graph");
+        no_frame["tasks"]["Leaf"]["ports"][0]
+            .as_object_mut()
+            .expect("leaf port")
+            .remove("frame");
+        reject(
+            &no_frame.to_string(),
+            "tasks.Top.ports[0].ring",
+            "reaches a frame port",
+        );
+
+        let mut upper_frame: serde_json::Value =
+            serde_json::from_str(&graph(4)).expect("ring graph");
+        upper_frame["tasks"]["Leaf"]["ports"][0]
+            .as_object_mut()
+            .expect("leaf port")
+            .remove("frame");
+        upper_frame["tasks"]["Top"]["ports"][0]["frame"] = serde_json::json!(8);
+        reject(
+            &upper_frame.to_string(),
+            "tasks.Top.ports[0].ring",
+            "reaches a frame port",
+        );
+
+        for target in ["xilinx-hls", "xilinx-slash"] {
+            let mut non_vitis: serde_json::Value =
+                serde_json::from_str(&graph(4)).expect("ring graph");
+            non_vitis["target"] = serde_json::json!(target);
+            reject(
+                &non_vitis.to_string(),
+                "tasks.Top.ports[0].ring",
+                "rings exist only in `xilinx-vitis` graphs",
+            );
         }
     }
 
