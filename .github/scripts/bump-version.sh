@@ -9,29 +9,33 @@ set -e
 # Creates a new commit with the patch version being the current date, if there
 # are changes since the last version change.
 function main() {
-  readonly repo="$(realpath "${0%/*}"/../..)"
+  repo="$(realpath "${0%/*}"/../..)"
+  readonly repo
   cd "${repo}"
 
-  readonly old_version="$(cat VERSION)"
+  old_version="$(cat VERSION)"
+  readonly old_version
   if [[ "${old_version}" != *.*.???????? ]]; then
     echo >&2 "Unexpected version string: ${old_version}"
     return 1
   fi
 
-  readonly old_commit="$(git log --format=%H -1 -- VERSION)"
+  old_commit="$(git log --format=%H -1 -- VERSION)"
+  readonly old_commit
   if git diff --quiet "${old_commit}" -- . :^docs/ :^tests/ :^README.md; then
     echo >&2 "No change since commit ${old_commit}"
     return 0
   fi
 
   readonly old_version_patch="${old_version##*.}"
-  readonly new_version_patch="$(date +%Y%m%d)"
+  new_version_patch="$(date +%Y%m%d)"
+  readonly new_version_patch
   if ((new_version_patch <= old_version_patch)); then
     echo >&2 "Unexpected date: ${new_version_patch} <= ${old_version_patch}"
     return 1
   fi
 
-  readonly old_version_major_minor="${old_version%${old_version_patch}}"
+  readonly old_version_major_minor="${old_version%"${old_version_patch}"}"
   readonly new_version="${old_version_major_minor}${new_version_patch}"
   echo "${new_version}" >VERSION
 
