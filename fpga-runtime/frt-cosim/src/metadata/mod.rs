@@ -139,17 +139,19 @@ pub fn load_spec(path: &Path) -> Result<(KernelSpec, tempfile::TempDir)> {
     }
 }
 
+/// Whether the final path component of an archive entry is exactly `file_name`.
+/// Vivado nests `kernel.xml` in its XO, so the full entry path is not fixed.
+fn has_file_name(entry: &str, file_name: &str) -> bool {
+    Path::new(entry).file_name().and_then(|name| name.to_str()) == Some(file_name)
+}
+
 /// `.zip` is used by both the HLS and SLASH pack flows. SLASH carries the
 /// same kernel.xml + RTL contract as an XO, so content, not the suffix, picks
 /// the metadata reader and leaves existing fast-cosim setup unchanged.
 fn zip_contains_kernel_xml<R: Read + std::io::Seek>(zip: &mut zip::ZipArchive<R>) -> Result<bool> {
     for index in 0..zip.len() {
         let entry = zip.by_index(index).map_err(CosimError::metadata)?;
-        if entry
-            .name()
-            .map_err(CosimError::metadata)?
-            .ends_with("kernel.xml")
-        {
+        if has_file_name(&entry.name().map_err(CosimError::metadata)?, "kernel.xml") {
             return Ok(true);
         }
     }
@@ -168,11 +170,11 @@ fn load_xo_spec<R: Read + std::io::Seek>(
     let mut scalar_register_map = HashMap::new();
 
     let (extract_dir, files) = extract_archive(zip, "xo", |name, path, files| {
-        if name.ends_with("kernel.xml") {
+        if has_file_name(name, "kernel.xml") {
             xml_text = Some(std::fs::read_to_string(path)?);
             return Ok(());
         }
-        if name.ends_with(tapa_ir::work_state::FILE_NAME) {
+        if has_file_name(name, tapa_ir::work_state::FILE_NAME) {
             let state = tapa_ir::WorkState::from_json(&std::fs::read_to_string(path)?)
                 .map_err(CosimError::metadata)?;
             part_num = state.flow.part_num;
@@ -223,7 +225,7 @@ fn load_zip_spec<R: Read + std::io::Seek>(
     let mut state_json = None;
 
     let (extract_dir, files) = extract_archive(zip, "zip", |name, path, files| {
-        if name.ends_with(tapa_ir::work_state::FILE_NAME) {
+        if has_file_name(name, tapa_ir::work_state::FILE_NAME) {
             state_json = Some(std::fs::read_to_string(path)?);
             return Ok(());
         }

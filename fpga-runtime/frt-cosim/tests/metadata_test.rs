@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::path::Path;
 
 use frt_cosim::metadata::{self, ArgKind, Mode, StreamDir, StreamProtocol};
 use tapa_ir::port::{ArgCategory, Port};
@@ -14,6 +15,18 @@ const KERNEL_XML: &str = r#"<?xml version="1.0"?>
     </args>
   </kernel>
 </root>"#;
+
+fn write_archive(path: &Path, entries: &[(&str, &str)]) {
+    use std::io::Write as _;
+
+    let mut archive = zip::ZipWriter::new(std::fs::File::create(path).expect("create archive"));
+    let options = zip::write::SimpleFileOptions::default();
+    for &(name, contents) in entries {
+        archive.start_file(name, options).expect("start entry");
+        archive.write_all(contents.as_bytes()).expect("write entry");
+    }
+    archive.finish().expect("finish archive");
+}
 
 #[test]
 fn parse_vitis_kernel_xml() {
@@ -466,6 +479,36 @@ fn slash_zip_dispatches_to_the_xo_loader_by_content() {
     assert_eq!(spec.part_num.as_deref(), Some("xcv80-lsva4737-2MHP-e-S"));
     assert_eq!(spec.verilog_files.len(), 1);
     assert!(spec.verilog_files[0].starts_with(extracted.path()));
+}
+
+#[test]
+fn similarly_named_kernel_xml_does_not_select_the_xo_loader() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("vadd.zip");
+    let state = tapa_ir::WorkState::new(task_graph(vec![]));
+    let state_json = serde_json::to_string(&state).expect("state JSON");
+    write_archive(
+        &path,
+        &[("mykernel.xml", KERNEL_XML), ("tapa.json", &state_json)],
+    );
+
+    let (spec, _) = metadata::load_spec(&path).expect("load HLS package");
+    assert_eq!(spec.mode, Mode::Hls);
+}
+
+#[test]
+fn similarly_named_tapa_json_is_not_accepted_as_state() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("vadd.zip");
+    let state = tapa_ir::WorkState::new(task_graph(vec![]));
+    let state_json = serde_json::to_string(&state).expect("state JSON");
+    write_archive(&path, &[("nottapa.json", &state_json)]);
+
+    let error = metadata::load_spec(&path).expect_err("package has no tapa.json");
+    assert!(
+        error.to_string().contains("no tapa.json"),
+        "unexpected error: {error}"
+    );
 }
 
 /// XRT writes an argument at its `kernel.xml` offset and the testbench where
