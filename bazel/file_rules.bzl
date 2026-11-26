@@ -60,8 +60,11 @@ cp "$MDBOOK" "$BIN_DIR/mdbook"
 cp "$MDBOOK_ADMONISH" "$BIN_DIR/mdbook-admonish"
 chmod +x "$BIN_DIR/mdbook" "$BIN_DIR/mdbook-admonish"
 
-PATH="$BIN_DIR:/usr/bin:/bin" "$BIN_DIR/mdbook-admonish" install "$WORK"
-PATH="$BIN_DIR:/usr/bin:/bin" "$BIN_DIR/mdbook" build "$WORK" --dest-dir "$WORK_OUT/book"
+(
+  cd "$WORK"
+  PATH="$BIN_DIR:/usr/bin:/bin" "$BIN_DIR/mdbook-admonish" install .
+  PATH="$BIN_DIR:/usr/bin:/bin" "$BIN_DIR/mdbook" build . --dest-dir "$WORK_OUT/book"
+)
 tar -czf "$OUT" -C "$WORK_OUT" book
 """,
         mnemonic = "MdbookBuild",
