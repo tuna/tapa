@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::ParseError;
 use crate::interconnect::EndpointRole;
-use crate::port::{ArgCategory, Port};
+use crate::port::ArgCategory;
 use crate::target::Target;
 use crate::task::Task;
 
@@ -204,9 +204,9 @@ impl TaskGraph {
     /// A schema version other than [`SCHEMA_VERSION`], a missing top task, a
     /// task named after a [support module](SUPPORT_MODULES), an invalid
     /// invoke-site constant, an argument bound to a port its child lacks or
-    /// of another category, a stream of depth 0, a frame of 0 elements, an
-    /// `async_mmap` element that is not a power of two of at least 8 bits, or
-    /// a stream shallower than a frame it carries.
+    /// to an incompatible parent-scope port/FIFO, a stream of depth 0, a frame
+    /// of 0 elements, an `async_mmap` element that is not a power of two of at
+    /// least 8 bits, or a stream shallower than a frame it carries.
     pub fn validate(&self) -> Result<(), ParseError> {
         if self.schema_version > SCHEMA_VERSION {
             return Err(ParseError::UnsupportedSchemaVersion {
@@ -528,12 +528,13 @@ impl TaskGraph {
         frames
     }
 
-    /// Every argument an invoke binds by name binds a port the child
-    /// declares, of a category that takes it: the same category, or one
-    /// channel of a stream array. Codegen would otherwise connect a port the
-    /// child's RTL lacks and leave the declared one unbound. An upper task's
-    /// hmap port takes the parent's hmap of the same shape, whose channels
-    /// it shares.
+    /// Every argument an invoke binds by name binds a port the child declares
+    /// and a compatible port or FIFO in the parent. Codegen would otherwise
+    /// connect a port the child's RTL lacks or a parent wire that does not
+    /// exist. Stream ports preserve their direction, including frame views;
+    /// only streams bind FIFOs. An `mmap` promotes to an `async_mmap`, but not
+    /// the reverse. An upper task's hmap port takes the parent's hmap of the
+    /// same shape, whose channels it shares.
     fn validate_named_args(&self) -> Result<(), ParseError> {
         let binds = |arg: ArgCategory, port: ArgCategory| {
             arg == port
@@ -543,6 +544,13 @@ impl TaskGraph {
                         | (ArgCategory::Ostream, ArgCategory::Ostreams)
                 )
         };
+        let binds_parent_port = |arg: ArgCategory, port: ArgCategory| {
+            (arg.is_input_stream() && port.is_input_stream())
+                || (arg.is_output_stream() && port.is_output_stream())
+                || (arg == ArgCategory::Scalar && port == ArgCategory::Scalar)
+                || (arg == ArgCategory::Mmap && port == ArgCategory::Mmap)
+                || (arg == ArgCategory::AsyncMmap && port.is_mmap_like())
+        };
         for (task_name, task) in &self.tasks {
             for (child_name, instances) in &task.tasks {
                 let child = self.tasks.get(child_name);
@@ -550,6 +558,8 @@ impl TaskGraph {
                     let Some(bound) = arg.name() else {
                         continue;
                     };
+                    let parent_port = task.port(bound);
+                    let parent_fifo = task.fifos.contains_key(bound);
                     let problem = match child.map(|child| child.port(port_name)) {
                         None => format!("no task `{child_name}` is declared"),
                         Some(None) => format!("`{child_name}` declares no port `{port_name}`"),
@@ -559,22 +569,34 @@ impl TaskGraph {
                             port.cat.as_str(),
                             port.name
                         ),
-                        Some(Some(port))
-                            if port.cat == ArgCategory::Mmap
-                                && port.chan_count.is_some()
-                                && task.port(bound).is_none_or(|memory| {
-                                    let shape =
-                                        |port: &Port| (port.width, port.chan_count, port.chan_size);
-                                    shape(memory) != shape(port)
-                                }) =>
-                        {
-                            format!(
-                                "the hmap port `{child_name}.{}` takes an hmap of its own \
+                        Some(Some(port)) => match parent_port {
+                            Some(parent) if !binds_parent_port(arg.cat, parent.cat) => format!(
+                                "a `{}` argument cannot bind the `{}` parent port \
+                                 `{task_name}.{bound}`",
+                                arg.cat.as_str(),
+                                parent.cat.as_str()
+                            ),
+                            Some(parent)
+                                if port.cat == ArgCategory::Mmap
+                                    && port.chan_count.is_some()
+                                    && (parent.width, parent.chan_count, parent.chan_size)
+                                        != (port.width, port.chan_count, port.chan_size) =>
+                            {
+                                format!(
+                                    "the hmap port `{child_name}.{}` takes an hmap of its own \
                                  shape, which `{task_name}.{bound}` is not",
-                                port.name
-                            )
-                        }
-                        Some(Some(_)) => continue,
+                                    port.name
+                                )
+                            }
+                            None if !parent_fifo => {
+                                format!("`{task_name}` declares no port or FIFO `{bound}`")
+                            }
+                            None if !arg.cat.is_stream() => format!(
+                                "a `{}` argument cannot bind the FIFO `{task_name}.{bound}`",
+                                arg.cat.as_str()
+                            ),
+                            Some(_) | None => continue,
+                        },
                     };
                     return Err(ParseError::Schema {
                         path: format!("tasks.{task_name}.tasks.{child_name}.args.{port_name}"),
@@ -964,8 +986,8 @@ mod tests {
     #[test]
     fn a_named_argument_binds_a_declared_port_of_its_category() {
         // `Child` takes the scalar `n` and the stream array `in`; `T` binds
-        // `bind` to `child_port` with category `cat`.
-        let graph = |child_port: &str, cat: &str, chan_count: &str| {
+        // `bound` to `child_port` with category `cat`.
+        let graph = |child_port: &str, bound: &str, cat: &str, chan_count: &str| {
             format!(
                 r#"{{"schema_version": {SCHEMA_VERSION}, "top": "T", "target": "xilinx-hls",
                     "cflags": [], "tasks": {{
@@ -973,31 +995,64 @@ mod tests {
                         "synth": "hls", "readable_name": "",
                         "ports": [{{"cat": "istream", "name": "s", "type": "int", "width": 32}}],
                         "tasks": {{"Child": [{{"args": {{
-                            "{child_port}": {{"arg": "s", "cat": "{cat}"}}}}}}]}},
-                        "fifos": {{"s": {{"consumed_by": ["Child", 0]}}}}}},
+                            "{child_port}": {{"arg": "{bound}", "cat": "{cat}"}}}}}}]}},
+                        "fifos": {{
+                            "s": {{"consumed_by": ["Child", 0]}},
+                            "q": {{"depth": 2}}}}}},
                     "Child": {{"level": "lower", "srcs": [], "include_dirs": [], "defines": [],
                         "synth": "hls", "readable_name": "", "ports": [
                             {{"cat": "scalar", "name": "n", "type": "int", "width": 32}},
                             {{"cat": "istreams", "name": "in", "type": "int", "width": 32
-                              {chan_count}}}],
+                              {chan_count}}},
+                            {{"cat": "ostream", "name": "out", "type": "int", "width": 32}}],
                         "tasks": {{}}, "fifos": {{}}}}}}}}"#
             )
         };
-        TaskGraph::from_json(&graph("in[1]", "istream", r#", "chan_count": 2"#))
+        TaskGraph::from_json(&graph("in[1]", "s", "istream", r#", "chan_count": 2"#))
             .expect("an in-range channel of `in`");
-        TaskGraph::from_json(&graph("in[0]", "istream", ""))
+        TaskGraph::from_json(&graph("in[0]", "s", "istream", ""))
             .expect("an archived stream array without a count has one channel");
-        for (port, cat, problem) in [
-            ("in[2]", "istream", "`Child` declares no port `in[2]`"),
-            ("in[bad]", "istream", "`Child` declares no port `in[bad]`"),
-            ("m", "scalar", "`Child` declares no port `m`"),
+        for (port, bound, cat, problem) in [
+            ("in[2]", "s", "istream", "`Child` declares no port `in[2]`"),
+            (
+                "in[bad]",
+                "s",
+                "istream",
+                "`Child` declares no port `in[bad]`",
+            ),
+            ("m", "s", "scalar", "`Child` declares no port `m`"),
             (
                 "n",
+                "s",
                 "istream",
                 "a `istream` argument cannot bind the `scalar` port `Child.n`",
             ),
+            (
+                "in[0]",
+                "missing",
+                "istream",
+                "`T` declares no port or FIFO `missing`",
+            ),
+            (
+                "n",
+                "s",
+                "scalar",
+                "a `scalar` argument cannot bind the `istream` parent port `T.s`",
+            ),
+            (
+                "n",
+                "q",
+                "scalar",
+                "a `scalar` argument cannot bind the FIFO `T.q`",
+            ),
+            (
+                "out",
+                "s",
+                "ostream",
+                "a `ostream` argument cannot bind the `istream` parent port `T.s`",
+            ),
         ] {
-            let message = TaskGraph::from_json(&graph(port, cat, r#", "chan_count": 2"#))
+            let message = TaskGraph::from_json(&graph(port, bound, cat, r#", "chan_count": 2"#))
                 .expect_err(port)
                 .to_string();
             assert!(
@@ -1354,8 +1409,7 @@ mod tests {
         assert_eq!(g.view_frame("Src", "out"), None);
         rejects(
             through("z"),
-            "stream `z` of task `Dst` cannot be a frame channel: frame port `in` must bind a \
-             stream the task declares or one of its stream ports",
+            "`z` is bound to `in`, but `Dst` declares no port or FIFO `z`",
         );
 
         // A leaf top has no task to hold a frame channel.
