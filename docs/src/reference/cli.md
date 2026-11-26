@@ -324,6 +324,11 @@ packaged IP directory, `kernel.xml`, and `hls_data.json` for slashkit, and
 fast cosim loads it unchanged. The packaged artifact feeds `tapa link`,
 which produces the `.xclbin` (or `.vbin`) bitstream.
 
+For ZIP outputs, `pack` replaces the destination only after writing the
+complete archive. If a repack fails, the previous ZIP remains available.
+TAPA reserves directories named `.tapa-pack-*.partial` for ZIPs in progress
+and skips them when collecting files for a package.
+
 ### Optional flags
 
 | Flag | Description |

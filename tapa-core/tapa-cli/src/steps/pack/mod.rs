@@ -175,21 +175,70 @@ fn add_cosim_state_entry<W: std::io::Write + std::io::Seek>(
     )
 }
 
-/// Create a deflated zip writer at `path`, creating the parent directory.
-fn create_zip(path: &Path) -> Result<zip::ZipWriter<std::io::BufWriter<fs_err::File>>> {
-    if let Some(parent) = path.parent() {
-        if !parent.as_os_str().is_empty() {
-            fs_err::create_dir_all(parent)?;
-        }
-    }
-    let file = fs_err::File::create(path)?;
-    Ok(zip::ZipWriter::new(std::io::BufWriter::new(file)))
-}
+const ZIP_STAGING_PREFIX: &str = ".tapa-pack-";
+const ZIP_STAGING_SUFFIX: &str = ".partial";
+type PackageZip = zip::ZipWriter<std::io::BufWriter<fs_err::File>>;
 
-/// Finalize the archive, mapping a writer failure to an archive error.
-fn finish_zip<W: std::io::Write + std::io::Seek>(z: zip::ZipWriter<W>) -> Result<()> {
-    z.finish()
-        .map_err(|e| CliError::Archive(format!("cannot finalize the archive: {e}")))?;
+/// Publish the ZIP only after every entry and its central directory are on disk.
+fn write_zip(
+    path: &Path,
+    add_entries: impl FnOnce(&mut PackageZip, &Path) -> Result<()>,
+) -> Result<()> {
+    use std::io::Write as _;
+
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    fs_err::create_dir_all(parent)?;
+    let (destination, permissions) = match fs_err::symlink_metadata(path) {
+        Ok(link) if link.is_symlink() && !path.try_exists()? => {
+            let target = path.with_file_name(fs_err::read_link(path)?);
+            return write_zip(&target, add_entries);
+        }
+        Ok(_) => {
+            let destination = fs_err::canonicalize(path)?;
+            let metadata = fs_err::metadata(&destination)?;
+            if !metadata.is_file() {
+                return Err(CliError::InvalidArg(format!(
+                    "ZIP output `{}` must be a regular file",
+                    path.display()
+                )));
+            }
+            let existing = fs_err::OpenOptions::new().write(true).open(&destination)?;
+            (destination, Some(existing.metadata()?.permissions()))
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            let name = path.file_name().ok_or_else(|| {
+                CliError::InvalidArg(format!(
+                    "missing ZIP output filename in `{}`",
+                    path.display()
+                ))
+            })?;
+            (fs_err::canonicalize(parent)?.join(name), None)
+        }
+        Err(error) => return Err(error.into()),
+    };
+    // A sibling directory keeps the final rename on the destination filesystem.
+    // The RTL walk skips these directories, including those of concurrent packs.
+    let mut staging = tempfile::Builder::new();
+    staging
+        .prefix(ZIP_STAGING_PREFIX)
+        .suffix(ZIP_STAGING_SUFFIX);
+    #[cfg(unix)]
+    staging.permissions(std::os::unix::fs::PermissionsExt::from_mode(0o700));
+    let staging = staging.tempdir_in(destination.parent().expect("absolute file path"))?;
+    let staged = staging.path().join("package.zip");
+    let file = fs_err::File::create(&staged)?;
+    let mut zip = zip::ZipWriter::new(std::io::BufWriter::new(file));
+    add_entries(&mut zip, &destination)?;
+    zip.finish()
+        .map_err(|e| CliError::Archive(format!("cannot finalize the archive: {e}")))?
+        .flush()?;
+    if let Some(permissions) = permissions {
+        fs_err::set_permissions(&staged, permissions)?;
+    }
+    fs_err::rename(staged, destination)?;
     Ok(())
 }
 
@@ -201,15 +250,24 @@ fn zip_entry_options() -> zip::write::FileOptions<'static, 'static, ()> {
 /// Every file under `dir`, sorted by path, added under the archive's
 /// `<prefix>/` tree.
 fn add_dir_to_zip(
-    z: &mut zip::ZipWriter<std::io::BufWriter<fs_err::File>>,
+    z: &mut PackageZip,
     opts: zip::write::FileOptions<'_, '_, ()>,
     dir: &Path,
     prefix: &str,
+    destination: &Path,
 ) -> Result<()> {
     let mut files: Vec<PathBuf> = Vec::new();
-    for entry in walkdir::WalkDir::new(dir) {
+    for entry in walkdir::WalkDir::new(dir)
+        .into_iter()
+        .filter_entry(|entry| {
+            let name = entry.file_name().to_string_lossy();
+            !(entry.file_type().is_dir()
+                && name.starts_with(ZIP_STAGING_PREFIX)
+                && name.ends_with(ZIP_STAGING_SUFFIX))
+        })
+    {
         let entry = entry.map_err(std::io::Error::other)?;
-        if entry.file_type().is_file() {
+        if entry.file_type().is_file() && entry.path() != destination {
             files.push(entry.path().to_path_buf());
         }
     }
@@ -248,35 +306,37 @@ fn pack_hls_zip(args: &PackArgs, ctx: &CliContext, state: &WorkState) -> Result<
     }
     apply_pack_overlays(args, ctx, &rtl_dir)?;
     let output_path = enforce_zip_suffix(args.output.as_ref());
-    let mut z = create_zip(&output_path)?;
-    let opts = zip_entry_options();
+    let rtl_dir = fs_err::canonicalize(rtl_dir)?;
+    write_zip(&output_path, |z, destination| {
+        let opts = zip_entry_options();
 
-    add_dir_to_zip(&mut z, opts, &rtl_dir, "rtl")?;
+        add_dir_to_zip(z, opts, &rtl_dir, "rtl", destination)?;
 
-    // Include the TAPA report at archive root when synth emitted it.
-    // Its absence does not make an otherwise complete RTL archive
-    // invalid.
-    let report_yaml = work_dir.join("report.yaml");
-    if report_yaml.is_file() {
-        add_zip_entry(&mut z, opts, "report.yaml", &fs_err::read(&report_yaml)?)?;
-    }
+        // Include the TAPA report at archive root when synth emitted it.
+        // Its absence does not make an otherwise complete RTL archive
+        // invalid.
+        let report_yaml = work_dir.join("report.yaml");
+        if report_yaml.is_file() {
+            add_zip_entry(z, opts, "report.yaml", &fs_err::read(&report_yaml)?)?;
+        }
 
-    add_cosim_state_entry(&mut z, opts, state)?;
+        add_cosim_state_entry(z, opts, state)?;
 
-    // Store the curated per-task HLS `_csynth.rpt` files under
-    // `report/<task>/<file>` and replace the per-run `Date:` line with the fixed
-    // 1980-01-01 stamp so re-running HLS produces a byte-identical
-    // archive (the same redaction `program.pack_xo` applies to xo).
-    let rpt_files = collect_hls_reports(work_dir, |path| {
-        path.file_name()
-            .and_then(|s| s.to_str())
-            .is_some_and(|n| n.ends_with("_csynth.rpt"))
-    })?;
-    for (rpt, name) in &rpt_files {
-        add_zip_entry(&mut z, opts, name, &redact_rpt(&fs_err::read(rpt)?))?;
-    }
+        // Store the curated per-task HLS `_csynth.rpt` files under
+        // `report/<task>/<file>` and replace the per-run `Date:` line with the fixed
+        // 1980-01-01 stamp so re-running HLS produces a byte-identical
+        // archive (the same redaction `program.pack_xo` applies to xo).
+        let rpt_files = collect_hls_reports(work_dir, |path| {
+            path.file_name()
+                .and_then(|s| s.to_str())
+                .is_some_and(|n| n.ends_with("_csynth.rpt"))
+        })?;
+        for (rpt, name) in &rpt_files {
+            add_zip_entry(z, opts, name, &redact_rpt(&fs_err::read(rpt)?))?;
+        }
 
-    finish_zip(z)
+        Ok(())
+    })
 }
 
 /// Replace the per-HLS-run `Date:` line with a fixed 1980 stamp so
@@ -468,7 +528,7 @@ mod tests {
         )
         .expect("write project report stub");
 
-        let output_path = dir.path().join("work.zip");
+        let output_path = rtl_dir.join("work.zip");
         let output_str = output_path.to_str().expect("utf-8 output");
         let ctx = ctx_at(dir.path());
         run(&parse_pack(&["--output", output_str]), &ctx).expect("xilinx-hls pack must succeed");
@@ -477,10 +537,17 @@ mod tests {
         // Inspect the archive: the state snapshot is present and the
         // csynth report has the redacted reproducible Date.
         let zip_bytes = fs_err::read(&output_path).expect("read zip");
+        run(&parse_pack(&["--output", output_str]), &ctx).expect("repack nested output");
+        assert_eq!(fs_err::read(&output_path).unwrap(), zip_bytes);
         let mut zr = zip::ZipArchive::new(std::io::Cursor::new(zip_bytes)).expect("open zip");
         let names: Vec<String> = (0..zr.len())
             .map(|i| zr.by_index(i).unwrap().name().unwrap().into_owned())
             .collect();
+        assert_eq!(
+            names.iter().filter(|name| name.starts_with("rtl/")).count(),
+            1,
+            "only the RTL input belongs in the archive: {names:?}"
+        );
         assert!(
             names.iter().any(|n| n == "tapa.json"),
             "tapa.json missing: {names:?}"

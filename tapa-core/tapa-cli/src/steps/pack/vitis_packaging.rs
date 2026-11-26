@@ -97,27 +97,28 @@ fn pack_aie_zip(
     }
     let output = enforce_zip_suffix(args.output.as_ref());
     let arguments = crate::aie::arguments_json(&state.graph, partition)?;
-    let mut zip = super::create_zip(&output)?;
-    let opts = super::zip_entry_options();
-    super::add_zip_entry(
-        &mut zip,
-        opts,
-        crate::state::work::FILE_NAME,
-        &crate::state::work::to_bytes(state)?,
-    )?;
-    super::add_zip_entry(
-        &mut zip,
-        opts,
-        crate::aie::PACKAGE_LIBADF,
-        &fs_err::read(&libadf)?,
-    )?;
-    super::add_zip_entry(
-        &mut zip,
-        opts,
-        crate::aie::PACKAGE_ARGUMENTS,
-        arguments.as_bytes(),
-    )?;
-    super::finish_zip(zip)?;
+    super::write_zip(&output, |zip, _| {
+        let opts = super::zip_entry_options();
+        super::add_zip_entry(
+            zip,
+            opts,
+            crate::state::work::FILE_NAME,
+            &crate::state::work::to_bytes(state)?,
+        )?;
+        super::add_zip_entry(
+            zip,
+            opts,
+            crate::aie::PACKAGE_LIBADF,
+            &fs_err::read(&libadf)?,
+        )?;
+        super::add_zip_entry(
+            zip,
+            opts,
+            crate::aie::PACKAGE_ARGUMENTS,
+            arguments.as_bytes(),
+        )?;
+        Ok(())
+    })?;
     log::info!("AI Engine graph, with no PL kernel: {}", output.display());
     Ok(())
 }
@@ -294,19 +295,20 @@ fn write_slash_zip(
     work_dir: &Path,
     state: &WorkState,
 ) -> Result<()> {
-    let mut zip = super::create_zip(output_path)?;
-    let options = super::zip_entry_options();
-    super::add_dir_to_zip(&mut zip, options, ip_dir, "impl/ip")?;
-    super::add_zip_entry(&mut zip, options, "hls_data.json", hls_data.as_bytes())?;
-    super::add_zip_entry(&mut zip, options, "kernel.xml", kernel_xml.as_bytes())?;
-    super::add_zip_entry(
-        &mut zip,
-        options,
-        "report.yaml",
-        &fs_err::read(work_dir.join("report.yaml"))?,
-    )?;
-    super::add_cosim_state_entry(&mut zip, options, state)?;
-    super::finish_zip(zip)
+    super::write_zip(output_path, |zip, destination| {
+        let options = super::zip_entry_options();
+        super::add_dir_to_zip(zip, options, ip_dir, "impl/ip", destination)?;
+        super::add_zip_entry(zip, options, "hls_data.json", hls_data.as_bytes())?;
+        super::add_zip_entry(zip, options, "kernel.xml", kernel_xml.as_bytes())?;
+        super::add_zip_entry(
+            zip,
+            options,
+            "report.yaml",
+            &fs_err::read(work_dir.join("report.yaml"))?,
+        )?;
+        super::add_cosim_state_entry(zip, options, state)?;
+        Ok(())
+    })
 }
 
 fn resolve_top_task(design: &Design) -> Result<&tapa_ir::Task> {
@@ -1000,15 +1002,25 @@ SOURCE=\"/home/tapa/execroot/_main/bazel-out/bin/tests/apps/vadd/vadd-xo.tapa/re
         top.ports[0].ctype = "int*".into();
         let output = dir.path().join("vadd.zip");
 
-        write_slash_zip(
-            &output,
-            &ip_dir,
-            "{\"Args\":{}}\n",
-            "<root/>\n",
-            dir.path(),
-            &state,
-        )
-        .expect("write SLASH zip");
+        let pack = || {
+            write_slash_zip(
+                &output,
+                &ip_dir,
+                "{\"Args\":{}}\n",
+                "<root/>\n",
+                dir.path(),
+                &state,
+            )
+        };
+        pack().expect("write SLASH zip");
+        let previous = fs_err::read(&output).unwrap();
+        let report = dir.path().join("report.yaml");
+        fs_err::remove_file(&report).unwrap();
+        pack().expect_err("the required synthesis report is missing");
+        assert_eq!(fs_err::read(&output).unwrap(), previous);
+        fs_err::write(report, "clock: 4.0\n").unwrap();
+        pack().expect("retry after repairing the report");
+        assert_ne!(fs_err::read(&output).unwrap(), previous);
 
         let mut archive =
             zip::ZipArchive::new(fs_err::File::open(output).expect("open zip")).expect("parse zip");
