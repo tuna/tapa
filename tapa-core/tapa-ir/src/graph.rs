@@ -8,7 +8,7 @@
 //! deterministically; `tasks` uses [`BTreeMap`] so keys come out
 //! alphabetically, matching the sorted order `tapa analyze` writes.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
@@ -202,11 +202,13 @@ impl TaskGraph {
     /// # Errors
     ///
     /// A schema version other than [`SCHEMA_VERSION`], a missing top task, a
-    /// task named after a [support module](SUPPORT_MODULES), an invalid
-    /// invoke-site constant, an argument bound to a port its child lacks or
-    /// to an incompatible parent-scope port/FIFO, a stream of depth 0, a frame
-    /// of 0 elements, an `async_mmap` element that is not a power of two of at
-    /// least 8 bits, or a stream shallower than a frame it carries.
+    /// task named after a [support module](SUPPORT_MODULES), an invocation of
+    /// an undeclared task, a cycle in the task hierarchy, an invalid
+    /// invoke-site constant, an argument bound to a port its child lacks or to
+    /// an incompatible parent-scope port/FIFO, a zero-width port, a stream of
+    /// depth 0, a frame of 0 elements, an `async_mmap` element that is not a
+    /// power of two of at least 8 bits, or a stream shallower than a frame it
+    /// carries.
     pub fn validate(&self) -> Result<(), ParseError> {
         if self.schema_version > SCHEMA_VERSION {
             return Err(ParseError::UnsupportedSchemaVersion {
@@ -227,8 +229,10 @@ impl TaskGraph {
             });
         }
         self.validate_task_names()?;
+        self.validate_port_widths()?;
         self.validate_literals()?;
-        self.validate_named_args()?;
+        self.validate_invocations()?;
+        self.validate_hierarchy()?;
         self.validate_stream_depths()?;
         self.validate_frame_sizes()?;
         self.validate_async_mmap_widths()?;
@@ -249,6 +253,25 @@ impl TaskGraph {
             }),
             None => Ok(()),
         }
+    }
+
+    /// Every port carries at least one bit. RTL declarations use `width - 1`
+    /// as their most-significant index, so accepting zero here would either
+    /// underflow during codegen or silently turn a zero-width scalar into one
+    /// bit, depending on which projection sees it first.
+    fn validate_port_widths(&self) -> Result<(), ParseError> {
+        for (task_name, task) in &self.tasks {
+            if let Some(index) = task.ports.iter().position(|port| port.width == 0) {
+                return Err(ParseError::Schema {
+                    path: format!("tasks.{task_name}.ports[{index}].width"),
+                    message: format!(
+                        "port `{}` of task `{task_name}` has width 0; a port carries at least one bit",
+                        task.ports[index].name
+                    ),
+                });
+            }
+        }
+        Ok(())
     }
 
     /// A frame holds at least one element; the frame channel's bank count
@@ -279,14 +302,16 @@ impl TaskGraph {
                 if port.cat != ArgCategory::AsyncMmap || (width >= 8 && width.is_power_of_two()) {
                     continue;
                 }
+                let guidance = width.max(8).checked_next_power_of_two().map_or_else(
+                    || "use a power-of-two width representable in 32 bits".to_string(),
+                    |padded| format!("pad the element type to {padded} bits"),
+                );
                 return Err(ParseError::Schema {
                     path: format!("tasks.{task_name}.ports[{index}].width"),
                     message: format!(
                         "async_mmap port `{}` of task `{task_name}` has {width}-bit elements; \
-                         an async_mmap element is a power of two of at least 8 bits, so pad \
-                         the element type to {} bits",
-                        port.name,
-                        width.max(8).next_power_of_two()
+                         an async_mmap element is a power of two of at least 8 bits; {guidance}",
+                        port.name
                     ),
                 });
             }
@@ -528,14 +553,15 @@ impl TaskGraph {
         frames
     }
 
-    /// Every argument an invoke binds by name binds a port the child declares
-    /// and a compatible port or FIFO in the parent. Codegen would otherwise
-    /// connect a port the child's RTL lacks or a parent wire that does not
+    /// Every invocation names a declared child task. Every argument it binds
+    /// by name binds a port the child declares and a compatible port or FIFO
+    /// in the parent. Codegen would otherwise index a missing child, connect a
+    /// port the child's RTL lacks, or connect a parent wire that does not
     /// exist. Stream ports preserve their direction, including frame views;
     /// only streams bind FIFOs. An `mmap` promotes to an `async_mmap`, but not
     /// the reverse. An upper task's hmap port takes the parent's hmap of the
     /// same shape, whose channels it shares.
-    fn validate_named_args(&self) -> Result<(), ParseError> {
+    fn validate_invocations(&self) -> Result<(), ParseError> {
         let binds = |arg: ArgCategory, port: ArgCategory| {
             arg == port
                 || matches!(
@@ -553,23 +579,30 @@ impl TaskGraph {
         };
         for (task_name, task) in &self.tasks {
             for (child_name, instances) in &task.tasks {
-                let child = self.tasks.get(child_name);
+                let child = self
+                    .tasks
+                    .get(child_name)
+                    .ok_or_else(|| ParseError::Schema {
+                        path: format!("tasks.{task_name}.tasks.{child_name}"),
+                        message: format!(
+                            "task `{task_name}` invokes undeclared task `{child_name}`"
+                        ),
+                    })?;
                 for (port_name, arg) in instances.iter().flat_map(|instance| &instance.args) {
                     let Some(bound) = arg.name() else {
                         continue;
                     };
                     let parent_port = task.port(bound);
                     let parent_fifo = task.fifos.contains_key(bound);
-                    let problem = match child.map(|child| child.port(port_name)) {
-                        None => format!("no task `{child_name}` is declared"),
-                        Some(None) => format!("`{child_name}` declares no port `{port_name}`"),
-                        Some(Some(port)) if !binds(arg.cat, port.cat) => format!(
+                    let problem = match child.port(port_name) {
+                        None => format!("`{child_name}` declares no port `{port_name}`"),
+                        Some(port) if !binds(arg.cat, port.cat) => format!(
                             "a `{}` argument cannot bind the `{}` port `{child_name}.{}`",
                             arg.cat.as_str(),
                             port.cat.as_str(),
                             port.name
                         ),
-                        Some(Some(port)) => match parent_port {
+                        Some(port) => match parent_port {
                             Some(parent) if !binds_parent_port(arg.cat, parent.cat) => format!(
                                 "a `{}` argument cannot bind the `{}` parent port \
                                  `{task_name}.{bound}`",
@@ -604,6 +637,48 @@ impl TaskGraph {
                     });
                 }
             }
+        }
+        Ok(())
+    }
+
+    /// Task containment is a hierarchy, not a recursive call graph. Recursive
+    /// consumers such as frame propagation and flattening cannot assign a
+    /// finite hardware instance tree to a cycle.
+    fn validate_hierarchy(&self) -> Result<(), ParseError> {
+        fn visit<'a>(
+            graph: &'a TaskGraph,
+            name: &'a str,
+            active: &mut Vec<&'a str>,
+            complete: &mut BTreeSet<&'a str>,
+        ) -> Result<(), ParseError> {
+            if complete.contains(name) {
+                return Ok(());
+            }
+            if let Some(start) = active.iter().position(|ancestor| *ancestor == name) {
+                let parent = active.last().copied().unwrap_or(name);
+                let mut cycle = active[start..].to_vec();
+                cycle.push(name);
+                return Err(ParseError::Schema {
+                    path: format!("tasks.{parent}.tasks.{name}"),
+                    message: format!("task hierarchy contains a cycle: {}", cycle.join(" -> ")),
+                });
+            }
+
+            active.push(name);
+            if let Some(task) = graph.tasks.get(name) {
+                for child in task.tasks.keys() {
+                    visit(graph, child, active, complete)?;
+                }
+            }
+            active.pop();
+            complete.insert(name);
+            Ok(())
+        }
+
+        let mut active = Vec::new();
+        let mut complete = BTreeSet::new();
+        for name in self.tasks.keys() {
+            visit(self, name, &mut active, &mut complete)?;
         }
         Ok(())
     }
@@ -909,6 +984,95 @@ mod tests {
     }
 
     #[test]
+    fn every_invoked_task_must_be_declared_even_without_arguments() {
+        let graph = serde_json::json!({
+            "schema_version": SCHEMA_VERSION,
+            "top": "Top",
+            "target": "xilinx-hls",
+            "tasks": {
+                "Top": {
+                    "level": "upper",
+                    "srcs": [],
+                    "include_dirs": [],
+                    "defines": [],
+                    "readable_name": "Top",
+                    "synth": "hls",
+                    "tasks": {"Missing": [{"args": {}}]}
+                }
+            }
+        })
+        .to_string();
+        let error = TaskGraph::from_json(&graph)
+            .expect_err("an argument-less invocation must still resolve its child task");
+        assert!(
+            error.to_string().contains(
+                "at tasks.Top.tasks.Missing: task `Top` invokes undeclared task `Missing`"
+            ),
+            "{error}"
+        );
+
+        let state = format!(
+            r#"{{"version": {}, "graph": {graph}, "flow": {{}}}}"#,
+            crate::work_state::VERSION
+        );
+        let error = crate::WorkState::from_json(&state)
+            .expect_err("persisted state must not bypass child-task validation");
+        assert!(
+            error
+                .to_string()
+                .contains("at graph.tasks.Top.tasks.Missing"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn recursive_task_hierarchies_are_rejected() {
+        let graph = |edges: &[(&str, &str)]| {
+            let mut tasks = serde_json::Map::new();
+            for &(name, child) in edges {
+                let mut children = serde_json::Map::new();
+                children.insert(child.to_string(), serde_json::json!([{"args": {}}]));
+                tasks.insert(
+                    name.to_string(),
+                    serde_json::json!({
+                        "level": "upper",
+                        "srcs": [],
+                        "include_dirs": [],
+                        "defines": [],
+                        "readable_name": name,
+                        "synth": "hls",
+                        "tasks": children
+                    }),
+                );
+            }
+            serde_json::json!({
+                "schema_version": SCHEMA_VERSION,
+                "top": "A",
+                "target": "xilinx-hls",
+                "tasks": tasks
+            })
+            .to_string()
+        };
+
+        for (name, edges, cycle) in [
+            ("self cycle", vec![("A", "A")], "A -> A"),
+            (
+                "multi-task cycle",
+                vec![("A", "B"), ("B", "A")],
+                "A -> B -> A",
+            ),
+        ] {
+            let error = TaskGraph::from_json(&graph(&edges)).expect_err(name);
+            assert!(
+                error
+                    .to_string()
+                    .contains(&format!("task hierarchy contains a cycle: {cycle}")),
+                "{name}: {error}"
+            );
+        }
+    }
+
+    #[test]
     fn missing_root_target_rejected() {
         // The flow target is required at the root now that it is the single
         // home for the vendor flow (analyze injects it before parsing).
@@ -1123,6 +1287,39 @@ mod tests {
     }
 
     #[test]
+    fn a_port_of_width_zero_is_rejected() {
+        let graph = |width: u32| {
+            serde_json::json!({
+                "schema_version": SCHEMA_VERSION,
+                "top": "T",
+                "target": "xilinx-hls",
+                "tasks": {
+                    "T": {
+                        "level": "lower",
+                        "srcs": [],
+                        "include_dirs": [],
+                        "defines": [],
+                        "readable_name": "T",
+                        "synth": "hls",
+                        "ports": [{"cat": "scalar", "name": "n", "type": "int", "width": width}]
+                    }
+                }
+            })
+            .to_string()
+        };
+        let error = TaskGraph::from_json(&graph(0))
+            .expect_err("a zero-width port cannot be represented in RTL");
+        assert!(
+            error.to_string().contains("at tasks.T.ports[0].width")
+                && error
+                    .to_string()
+                    .contains("port `n` of task `T` has width 0"),
+            "{error}"
+        );
+        TaskGraph::from_json(&graph(1)).expect("a one-bit port");
+    }
+
+    #[test]
     fn a_stream_of_depth_zero_is_rejected() {
         let graph = |depth: u32| {
             let task = |level: &str, cat: &str, tasks: &str, fifos: &str| {
@@ -1214,6 +1411,14 @@ mod tests {
                 "{message}"
             );
         }
+        let message = TaskGraph::from_json(&graph(u32::MAX))
+            .expect_err("an unrepresentable next power of two must be rejected without a panic")
+            .to_string();
+        assert!(
+            message.contains("tasks.L.ports[0].width")
+                && message.contains("power-of-two width representable in 32 bits"),
+            "{message}"
+        );
         for width in [8, 128, 512] {
             TaskGraph::from_json(&graph(width)).expect("a power of two of bytes");
         }

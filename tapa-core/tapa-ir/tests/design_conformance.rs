@@ -226,9 +226,13 @@ fn negative_step_accepted() {
     let json = r#"{
         "schema_version": 4,
         "cflags": [], "top": "T", "target": "xilinx-hls",
-        "tasks": {"T": {"srcs": ["T.cpp"], "include_dirs": [], "defines": [], "level": "upper", "synth": "hls",
-            "readable_name": "T",
-            "tasks": {"C": [{"args": {}, "step": -1}]}, "fifos": {}, "ports": []}}
+        "tasks": {
+            "T": {"srcs": ["T.cpp"], "include_dirs": [], "defines": [], "level": "upper", "synth": "hls",
+                "readable_name": "T",
+                "tasks": {"C": [{"args": {}, "step": -1}]}, "fifos": {}, "ports": []},
+            "C": {"srcs": ["C.cpp"], "include_dirs": [], "defines": [], "level": "lower", "synth": "hls",
+                "readable_name": "C", "tasks": {}, "fifos": {}, "ports": []}
+        }
     }"#;
     let g = TaskGraph::from_json(json).expect("parse negative step");
     assert_eq!(g.tasks["T"].tasks["C"][0].step, -1, "negative step");
