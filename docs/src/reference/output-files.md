@@ -132,6 +132,9 @@ work.out/
 
 - **`rewritten/`** contains the sources used for synthesis. Regenerate it with
   `tapa analyze` after changing kernel sources instead of editing it manually.
+  Once the frontend starts updating this tree, analysis must succeed before
+  later stages can use the work directory. After an analysis error, correct
+  the input and rerun `tapa analyze`, then `tapa synth`.
 - **`rtl/`** contains the RTL prepared for packaging. Custom RTL overlays are
   applied here by `tapa pack --custom-rtl`.
 - **`tapa.json`** carries the task graph and compilation settings between

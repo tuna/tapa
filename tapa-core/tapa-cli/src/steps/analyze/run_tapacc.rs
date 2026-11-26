@@ -52,6 +52,13 @@ pub(super) fn run_tapacc(
     cmd.arg("-include");
     cmd.arg(&shim);
     cmd.args(["-DTAPA_TARGET_DEVICE_", "-DTAPA_TARGET_STUB_"]);
+    // tapacc rewrites sources in place. A failed or interrupted analysis
+    // would otherwise leave the previous graph paired with those sources.
+    match fs_err::remove_file(crate::state::work::path_in(work_dir)) {
+        Ok(()) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error.into()),
+    }
     let output = cmd.output().map_err(|e| CliError::TapaccNotExecutable {
         path: tapacc.to_path_buf(),
         reason: e.to_string(),

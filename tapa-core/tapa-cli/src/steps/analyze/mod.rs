@@ -465,7 +465,20 @@ mod tests {
             "tapacc.json must hold tapacc's stdout verbatim",
         );
 
+        // A rejected reanalysis can already have replaced the mirrored
+        // sources. A later synth or pack must not use the previous graph.
+        let mut synthesized = state.clone();
+        synthesized.flow.synthed = true;
+        work_io::store(&ctx.work_dir, &synthesized).unwrap();
         let mut flattened_args = args;
+        flattened_args.aie_locations = vec![parse_aie_location("Missing:1,1").unwrap()];
+        let error = run(&flattened_args, &ctx).expect_err("unknown AI Engine task");
+        assert!(error.to_string().contains("names no task"), "{error}");
+        assert!(matches!(
+            work_io::load(&ctx.work_dir),
+            Err(CliError::MissingState { .. })
+        ));
+        flattened_args.aie_locations.clear();
         flattened_args.flatten_hierarchy = true;
         run(&flattened_args, &ctx).expect("analyze with flat RTL should succeed");
         let flat_state = work_io::load(&ctx.work_dir).expect("load flat-emission state");
