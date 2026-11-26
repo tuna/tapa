@@ -10,15 +10,18 @@ pub struct MmapSegment {
 
 impl MmapSegment {
     pub fn create(name: &str, size_bytes: usize) -> std::io::Result<Self> {
-        let path = shm_path(name);
+        Self::create_at(shm_path(name), size_bytes)
+    }
+
+    fn create_at(path: PathBuf, size_bytes: usize) -> std::io::Result<Self> {
         let file = std::fs::OpenOptions::new()
             .read(true)
             .write(true)
-            .create(true)
-            .truncate(true)
+            .create_new(true)
             .open(&path)?;
         file.set_len(size_bytes as u64)?;
-        // SAFETY: The file was just created, truncated, and sized; we hold the only handle.
+        // SAFETY: The file was atomically created and sized. TAPA shares its
+        // path only after this mapping succeeds, and peer processes do not resize it.
         let mmap = unsafe { MmapMut::map_mut(&file)? };
         Ok(Self {
             path,
@@ -146,5 +149,30 @@ mod tests {
         let path = seg.path().to_str().expect("utf8").to_owned();
         let mapped = MmapSegment::open(&path).expect("open");
         assert_eq!(mapped.as_slice().len(), 32);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn create_refuses_an_existing_symlink_without_touching_its_target() {
+        let target = shm_path("test_collision_target");
+        let link = shm_path("test_collision_link");
+        std::fs::write(&target, b"keep me").expect("write target");
+        std::os::unix::fs::symlink(&target, &link).expect("create symlink");
+
+        let result = MmapSegment::create_at(link.clone(), 4096);
+        let error_kind = result.as_ref().err().map(std::io::Error::kind);
+        let target_contents = std::fs::read(&target).expect("read target");
+        let link_is_symlink = std::fs::symlink_metadata(&link)
+            .expect("inspect symlink")
+            .file_type()
+            .is_symlink();
+
+        drop(result);
+        let _ = std::fs::remove_file(&link);
+        let _ = std::fs::remove_file(&target);
+
+        assert_eq!(error_kind, Some(std::io::ErrorKind::AlreadyExists));
+        assert_eq!(target_contents, b"keep me");
+        assert!(link_is_symlink);
     }
 }
