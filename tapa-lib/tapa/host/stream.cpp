@@ -4,6 +4,7 @@
 
 #include "tapa/host/stream.h"
 
+#include <charconv>
 #include <cstdlib>
 
 #include <memory>
@@ -23,7 +24,13 @@ constexpr char kLeftoverLogCountEnvVar[] = "TAPA_STREAM_LEFTOVER_LOG_COUNT";
 int GetLeftoverLogCount() {
   constexpr int kDefault = 10;
   if (const char* env = getenv(kLeftoverLogCountEnvVar); env != nullptr) {
-    if (const int n = atoi(env); n > 0) return n;
+    const std::string_view value(env);
+    int n = 0;
+    const auto [end, error] =
+        std::from_chars(value.data(), value.data() + value.size(), n);
+    if (error == std::errc{} && end == value.data() + value.size() && n > 0) {
+      return n;
+    }
     LOG(ERROR) << "invalid " << kLeftoverLogCountEnvVar << " value '" << env
                << "'; expected a positive integer, logging up to " << kDefault;
   }

@@ -449,14 +449,15 @@ TEST(LeftoverLogTest, ExcessiveLeftoverIsOmitted) {
 
 TEST(LeftoverLogTest, InvalidLeftoverLogCountIsReported) {
   NiceMock<ScopedLogSinkMock> log;
-  ScopedSetEnv env("TAPA_STREAM_LEFTOVER_LOG_COUNT", "x");
+  ScopedSetEnv env("TAPA_STREAM_LEFTOVER_LOG_COUNT", "3x");
 
   tapa::stream<int> stream("foo");
   stream.write(2333);
 
   EXPECT_CALL(
-      log, Error("invalid TAPA_STREAM_LEFTOVER_LOG_COUNT value 'x'; expected a "
-                 "positive integer, logging up to 10"));
+      log,
+      Error("invalid TAPA_STREAM_LEFTOVER_LOG_COUNT value '3x'; expected a "
+            "positive integer, logging up to 10"));
   EXPECT_CALL(log, Warning(_)).Times(AnyNumber());
   EXPECT_CALL(log, Warning(HasSubstr("'foo' leftover: 2333")));
 }
