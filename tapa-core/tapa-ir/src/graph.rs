@@ -965,7 +965,7 @@ mod tests {
     fn a_named_argument_binds_a_declared_port_of_its_category() {
         // `Child` takes the scalar `n` and the stream array `in`; `T` binds
         // `bind` to `child_port` with category `cat`.
-        let graph = |child_port: &str, cat: &str| {
+        let graph = |child_port: &str, cat: &str, chan_count: &str| {
             format!(
                 r#"{{"schema_version": {SCHEMA_VERSION}, "top": "T", "target": "xilinx-hls",
                     "cflags": [], "tasks": {{
@@ -978,13 +978,18 @@ mod tests {
                     "Child": {{"level": "lower", "srcs": [], "include_dirs": [], "defines": [],
                         "synth": "hls", "readable_name": "", "ports": [
                             {{"cat": "scalar", "name": "n", "type": "int", "width": 32}},
-                            {{"cat": "istreams", "name": "in", "type": "int", "width": 32,
-                              "chan_count": 2}}],
+                            {{"cat": "istreams", "name": "in", "type": "int", "width": 32
+                              {chan_count}}}],
                         "tasks": {{}}, "fifos": {{}}}}}}}}"#
             )
         };
-        TaskGraph::from_json(&graph("in[1]", "istream")).expect("a channel of `in`");
+        TaskGraph::from_json(&graph("in[1]", "istream", r#", "chan_count": 2"#))
+            .expect("an in-range channel of `in`");
+        TaskGraph::from_json(&graph("in[0]", "istream", ""))
+            .expect("an archived stream array without a count has one channel");
         for (port, cat, problem) in [
+            ("in[2]", "istream", "`Child` declares no port `in[2]`"),
+            ("in[bad]", "istream", "`Child` declares no port `in[bad]`"),
             ("m", "scalar", "`Child` declares no port `m`"),
             (
                 "n",
@@ -992,7 +997,7 @@ mod tests {
                 "a `istream` argument cannot bind the `scalar` port `Child.n`",
             ),
         ] {
-            let message = TaskGraph::from_json(&graph(port, cat))
+            let message = TaskGraph::from_json(&graph(port, cat, r#", "chan_count": 2"#))
                 .expect_err(port)
                 .to_string();
             assert!(

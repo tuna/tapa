@@ -629,7 +629,8 @@ fn flatten_resolves_indexed_stream_bundle_args_through_parent_binding() {
                 "readable_name": "Stage",
                 "srcs": ["Stage.cpp"], "include_dirs": [], "defines": [], "level": "upper", "synth": "hls",
                 "ports": [
-                    {"cat": "istreams", "name": "in_q", "type": "uint64_t", "width": 64}
+                    {"cat": "istreams", "name": "in_q", "type": "uint64_t", "width": 64,
+                     "chan_count": 4}
                 ],
                 "tasks": {"Leaf": [{"step": 0, "args": {
                     "pkt_in": {"arg": "in_q[3]", "cat": "istream"}

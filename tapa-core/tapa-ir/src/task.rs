@@ -8,7 +8,7 @@ use crate::clock::ClockPeriod;
 use crate::floorplan::Area;
 use crate::instance::TaskInstance;
 use crate::interconnect::InterconnectDefinition;
-use crate::port::Port;
+use crate::port::{parse_array_channel_name, ArgCategory, Port};
 use crate::synth_target::SynthTarget;
 
 /// Level of a task in the hierarchy.
@@ -111,18 +111,22 @@ pub struct Task {
 }
 
 impl Task {
-    /// Resolve an instance's port name to its declaration, preferring an exact
-    /// channel declaration over the base declaration of an array interface.
+    /// Resolve an instance's port name to its declaration. Exact declarations
+    /// win (notably the expanded ports of `mmaps`); otherwise `name[index]`
+    /// resolves an in-range channel of an `istreams` / `ostreams` declaration.
+    /// A missing channel count is the historical one-channel stream-array form.
     #[must_use]
     pub fn port(&self, name: &str) -> Option<&Port> {
         self.ports
             .iter()
             .find(|port| port.name == name)
             .or_else(|| {
-                let (base, _) = name.split_once('[')?;
-                self.ports
-                    .iter()
-                    .find(|port| !base.is_empty() && port.name == base)
+                let (base, index) = parse_array_channel_name(name)?;
+                self.ports.iter().find(|port| {
+                    port.name == base
+                        && matches!(port.cat, ArgCategory::Istreams | ArgCategory::Ostreams)
+                        && index < port.chan_count.unwrap_or(1)
+                })
             })
     }
 }

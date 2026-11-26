@@ -9,6 +9,19 @@ use strum::{EnumString, IntoStaticStr};
 static ARRAY_NAME_WITH_SUFFIX_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^([a-zA-Z_]\w*)\[(\d+)\]([a-zA-Z_]\w*)?$").unwrap());
 
+/// Parse an exact array channel name (`name[index]`). Names with a suffix
+/// after the closing bracket belong to RTL projections, not task ports.
+pub(crate) fn parse_array_channel_name(name: &str) -> Option<(&str, u32)> {
+    let captures = ARRAY_NAME_WITH_SUFFIX_RE.captures(name)?;
+    if captures.get(3).is_some() {
+        return None;
+    }
+    Some((
+        captures.get(1)?.as_str(),
+        captures.get(2)?.as_str().parse().ok()?,
+    ))
+}
+
 /// Collapse `name[idx]` into `name_{idx}`.
 ///
 /// The frontend spells the channels of an array interface (`mmaps`,
