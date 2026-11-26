@@ -107,6 +107,7 @@ sh_test(
         "$(rootpath vadd-host)",
         "--bitstream=$(rootpath vadd-fixture-zip)",
         "--cosim_simulator=verilator",
+        "--check_sigint_restore",
         "1000",
     ],
     data = [

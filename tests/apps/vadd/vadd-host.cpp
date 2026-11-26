@@ -2,6 +2,7 @@
 // All rights reserved. The contributor(s) of this file has/have agreed to the
 // RapidStream Contributor License Agreement.
 
+#include <csignal>
 #include <iostream>
 #include <limits>
 #include <vector>
@@ -15,6 +16,16 @@ using std::endl;
 using std::vector;
 
 DEFINE_string(bitstream, "", "path to bitstream file, run csim if empty");
+DEFINE_bool(check_sigint_restore, false,
+            "raise SIGINT after invoke to check that its handler was restored");
+
+namespace {
+
+volatile std::sig_atomic_t interrupted = 0;
+
+void OnInterrupt(int) { interrupted = 1; }
+
+}  // namespace
 
 // What the kernel writes to c[i]; a kernel that computes it otherwise, such as
 // template-tasks', defines this in its vadd.h.
@@ -33,10 +44,26 @@ int main(int argc, char* argv[]) {
     a[i] = static_cast<float>(i);
     b[i] = static_cast<float>(i) * 2;
   }
+  void (*previous_sigint)(int) = SIG_DFL;
+  if (FLAGS_check_sigint_restore) {
+    previous_sigint = std::signal(SIGINT, OnInterrupt);
+    if (previous_sigint == SIG_ERR) {
+      clog << "failed to install test SIGINT handler" << endl;
+      return 1;
+    }
+  }
   int64_t kernel_time_ns = tapa::invoke(
       VecAdd, FLAGS_bitstream, tapa::read_only_mmap<const float>(a),
       tapa::read_only_mmap<const float>(b), tapa::write_only_mmap<float>(c), n);
   clog << "kernel time: " << kernel_time_ns * 1e-9 << " s" << endl;
+  if (FLAGS_check_sigint_restore) {
+    const int raise_result = std::raise(SIGINT);
+    std::signal(SIGINT, previous_sigint);
+    if (raise_result != 0 || !interrupted) {
+      clog << "invoke did not restore the program's SIGINT handler" << endl;
+      return 1;
+    }
+  }
 
   clog.precision(std::numeric_limits<float>::max_digits10);
   uint64_t num_errors = 0;

@@ -35,6 +35,34 @@ namespace internal {
 extern frt::Instance* frt_sync_kernel_instance;
 extern "C" void kill_frt_sync_kernel(int);
 
+// Installs TAPA's handler only while a synchronous FRT instance exists, then
+// puts the program's handler back before the instance can be destroyed.
+class scoped_frt_sigint_handler {
+ public:
+  explicit scoped_frt_sigint_handler(frt::Instance& instance)
+      : instance_(&instance) {
+    CHECK(frt_sync_kernel_instance == nullptr)
+        << "kernel instance already exists";
+    frt_sync_kernel_instance = instance_;
+    previous_sigint_ = signal(SIGINT, &kill_frt_sync_kernel);
+    CHECK(previous_sigint_ != SIG_ERR) << "failed to install SIGINT handler";
+  }
+
+  scoped_frt_sigint_handler(const scoped_frt_sigint_handler&) = delete;
+  scoped_frt_sigint_handler& operator=(const scoped_frt_sigint_handler&) =
+      delete;
+
+  ~scoped_frt_sigint_handler() {
+    signal(SIGINT, previous_sigint_);
+    CHECK(frt_sync_kernel_instance == instance_) << "kernel instance mismatch";
+    frt_sync_kernel_instance = nullptr;
+  }
+
+ private:
+  frt::Instance* instance_;
+  void (*previous_sigint_)(int) = SIG_DFL;
+};
+
 template <typename Param, typename Arg>
 struct accessor {
   static Param access(Arg&& arg) { return arg; }
@@ -378,11 +406,7 @@ struct invoker {
                             Args&&... args) {
     auto instance = frt::Instance(bitstream);
 
-    // Register SIGINT handler to kill the kernel.
-    CHECK(frt_sync_kernel_instance == nullptr)
-        << "kernel instance already exists";
-    frt_sync_kernel_instance = &instance;
-    signal(SIGINT, &kill_frt_sync_kernel);
+    scoped_frt_sigint_handler sigint_handler(instance);
 
     std::map<int, stream_use> streams;
     const int bound =
@@ -408,11 +432,6 @@ struct invoker {
       instance.ReadFromDevice();
       instance.Finish();
     }
-
-    // Unregister SIGINT handler.
-    signal(SIGINT, SIG_DFL);
-    CHECK(frt_sync_kernel_instance == &instance) << "kernel instance mismatch";
-    frt_sync_kernel_instance = nullptr;
 
     return instance.ComputeTimeNanoSeconds();
   }
