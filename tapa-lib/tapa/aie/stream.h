@@ -176,8 +176,8 @@ struct frame_cursor {
 // `TAPA_AIE_PHASE_ORDERED_STREAMS` to drop these per-write fences.
 // The AI Engine compiler otherwise issues a read of another port ahead of an
 // earlier write, which such a cycle turns into a deadlock where software
-// simulation, running in program order, makes progress. Elsewhere the
-// overlap is safe and worth keeping: the fence makes each element of a
+// simulation preserves the task's program order and makes progress. Elsewhere
+// the overlap is safe and worth keeping: the fence makes each element of a
 // pipelined read-compute-write loop take about 60% longer.
 TAPA_AIE_INLINE void after_write() {
 #if defined(__AIENGINE__) && defined(TAPA_AIE_ORDERED_STREAMS) && \

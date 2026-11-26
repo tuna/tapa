@@ -32,7 +32,8 @@
 
 namespace tapa {
 
-// Software simulation runs every task in program order.
+// Software simulation preserves each task's program order, so the fence is a
+// no-op; sibling tasks still run concurrently.
 inline void fence() {}
 
 template <typename T>
