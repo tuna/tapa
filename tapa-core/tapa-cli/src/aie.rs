@@ -235,14 +235,6 @@ pub fn prepare(
         .build())
 }
 
-/// The PL clock in MHz a synthesized design runs its PLIOs at.
-pub fn pl_freq_mhz(state: &tapa_ir::WorkState) -> Option<f64> {
-    state
-        .flow
-        .clock_period
-        .map(|period| 1000.0 / period.nanoseconds())
-}
-
 /// `<work_dir>/aie/<name>`.
 pub fn dir(work_dir: &Path, name: &str) -> Utf8PathBuf {
     crate::util::utf8(work_dir.join("aie").join(name))

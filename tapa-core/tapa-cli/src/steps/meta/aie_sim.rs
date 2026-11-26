@@ -11,11 +11,11 @@
 use std::path::Path;
 
 use serde::Serialize;
-use tapa_ir::AiePartition;
+use tapa_ir::{AiePartition, ClockPeriod};
 use tapa_xilinx::tools::aie::graph::{runtime_parameters, SimMain};
-use tapa_xilinx::tools::aie::AieTarget;
+use tapa_xilinx::tools::aie::{AieDevice, AieTarget};
 
-use crate::aie::{device, host_streams, kernel_args, pl_freq_mhz, prepare, GraphBuild, HostStream};
+use crate::aie::{device, host_streams, kernel_args, prepare, GraphBuild, HostStream};
 use crate::context::CliContext;
 use crate::error::{CliError, Result};
 use crate::state::work as work_io;
@@ -73,6 +73,7 @@ pub fn package(
     sim: AieSim,
     platform: Option<&str>,
     part: Option<&str>,
+    clock_period: Option<ClockPeriod>,
     output: Option<&Path>,
     ctx: &CliContext,
 ) -> Result<()> {
@@ -93,19 +94,7 @@ pub fn package(
         &ctx.work_dir,
         &state.graph,
         &partition,
-        GraphBuild {
-            dir: crate::util::utf8(&output),
-            target: match sim {
-                AieSim::X86sim => AieTarget::X86sim,
-                AieSim::Aiesim => AieTarget::Hw,
-            },
-            device: device(platform, part)?,
-            pl_freq_mhz: pl_freq_mhz(&state),
-            pl_control: false,
-            sim: Some(SimMain {
-                cycles: RUN_FOREVER_CYCLES,
-            }),
-        },
+        simulator_graph_build(sim, &output, device(platform, part)?, clock_period),
     )?;
     std::fs::write(output.join(BUILD_MARKER), b"")?;
     ctx.with_tool_runner(|runner| -> Result<()> {
@@ -120,6 +109,27 @@ pub fn package(
         output.display()
     );
     Ok(())
+}
+
+fn simulator_graph_build(
+    sim: AieSim,
+    output: &Path,
+    device: AieDevice,
+    clock_period: Option<ClockPeriod>,
+) -> GraphBuild {
+    GraphBuild {
+        dir: crate::util::utf8(output),
+        target: match sim {
+            AieSim::X86sim => AieTarget::X86sim,
+            AieSim::Aiesim => AieTarget::Hw,
+        },
+        device,
+        pl_freq_mhz: clock_period.map(|period| 1000.0 / period.nanoseconds()),
+        pl_control: false,
+        sim: Some(SimMain {
+            cycles: RUN_FOREVER_CYCLES,
+        }),
+    }
 }
 
 /// The build wipes its directory, so it may only replace what a build wrote:
@@ -191,6 +201,17 @@ fn manifest(sim: AieSim, graph: &tapa_ir::Graph, partition: &AiePartition) -> Re
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn explicit_clock_sets_the_simulator_graph_plio_frequency() {
+        let build = simulator_graph_build(
+            AieSim::X86sim,
+            Path::new("package"),
+            AieDevice::Part("xcvc1902-test".to_string()),
+            Some(ClockPeriod::from_picoseconds(3_200)),
+        );
+        assert_eq!(build.pl_freq_mhz, Some(312.5));
+    }
 
     /// A build replaces only what a build wrote: a finished package, or the
     /// remains of one that failed (a kernel that did not compile), which the

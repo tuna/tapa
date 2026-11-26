@@ -44,6 +44,7 @@ pub fn run_compile_composite(args: &CompileArgs, ctx: &mut CliContext) -> Result
             sim,
             args.synth.platform.as_deref(),
             args.synth.part_num.as_deref(),
+            args.synth.clock_period,
             args.pack.output.as_deref(),
             ctx,
         );

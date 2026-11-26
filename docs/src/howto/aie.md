@@ -302,7 +302,8 @@ host program against it:
 
 ```bash
 tapa --work-dir work.out compile -f vadd.cpp -t VecAdd \
-  --part-num xcvc1902-vsva2197-2MP-e-S --aie-sim x86sim -o vadd.x86sim
+  --part-num xcvc1902-vsva2197-2MP-e-S --clock-period 3.2 \
+  --aie-sim x86sim -o vadd.x86sim
 ./vadd-host --bitstream=vadd.x86sim 256
 ```
 
@@ -316,6 +317,11 @@ arrives. The scalars the AI Engine tasks read come from
 the host's arguments. Software simulation remains the run without a
 bitstream. Running a package needs the simulators on `PATH`: source the
 Vitis `settings64.sh`.
+
+`--clock-period` sets the simulator graph's PLIO frequency: a period of 3.2 ns
+requests 312.5 MHz in the generated graph and from `aiecompiler`. When the
+flag is omitted, TAPA leaves the simulator toolchain's PLIO frequency at its
+default.
 
 `--part-num` reaches `aiecompiler` as `--part`, which older releases lack:
 Vitis 2022.2, the only one that targets the VCK5000, rejects it. There, name
