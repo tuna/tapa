@@ -53,6 +53,15 @@ updated `PATH` and `TAPA_HOME` take effect. You can also apply them to the
 current shell with `export PATH="$PATH:$HOME/.tapa/usr/bin"` and
 `export TAPA_HOME="$HOME/.tapa"`.
 
+### Recover an interrupted upgrade
+
+If the installer process is killed between moving the old release aside and
+moving the new one into place, the installation path can be missing on restart.
+Once the process has stopped, look in the installation's parent directory
+for `.tapa-install.*/old` (shell installer) or `.tapa-update-*/old`
+(`tapa update`). If the installation path is still missing, move the matching
+`old` directory back to that path. Then retry the upgrade.
+
 ## Install g++
 
 Install `g++` using the package manager for your OS.
