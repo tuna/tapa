@@ -69,10 +69,12 @@ artifact by hand.
 
 ## Reproducibility
 
-TAPA removes timestamps, absolute paths, and random IDs from final artifacts.
-Given the same sources, compiler options, and tool versions, repeated builds
-produce byte-identical output. Vendor-tool upgrades can change the artifact
-contents even when your source does not change.
+`tapa pack` removes timestamps, absolute paths, and random IDs from the `.xo`
+and `.zip` packages it writes. Given the same sources, compiler options, and
+tool versions, repeated packaging produces byte-identical archives. This
+guarantee does not cover vendor-produced `tapa link` outputs (`.xclbin`,
+`.xsa`, or `.vbin`) or AI Engine sidecars copied beside a package. Vendor-tool
+upgrades can change artifact contents even when your source does not change.
 
 ## Work-directory contents
 
