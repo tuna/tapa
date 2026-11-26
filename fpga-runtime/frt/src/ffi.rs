@@ -196,6 +196,7 @@ pub extern "C" fn frt_instance_open(
 
 #[no_mangle]
 pub extern "C" fn frt_instance_close(handle: *mut std::ffi::c_void) {
+    clear_last_error();
     if handle.is_null() {
         return;
     }
@@ -551,12 +552,63 @@ pub extern "C" fn frt_instance_is_finished(handle: *mut std::ffi::c_void) -> c_i
 /// is still recorded for `frt_last_error_message`).
 #[no_mangle]
 pub extern "C" fn frt_instance_compute_ns(handle: *mut std::ffi::c_void) -> u64 {
+    clear_last_error();
     with_handle_ref(handle.cast_const()).map_or(0, |h| h.device.compute_ns())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    struct ComputeDevice;
+
+    impl Device for ComputeDevice {
+        fn set_scalar_arg(&mut self, _: u32, _: &[u8]) -> crate::error::Result<()> {
+            unreachable!()
+        }
+
+        fn set_buffer_arg(
+            &mut self,
+            _: u32,
+            _: *mut u8,
+            _: usize,
+            _: BufferAccess,
+        ) -> crate::error::Result<()> {
+            unreachable!()
+        }
+
+        fn set_stream_arg(&mut self, _: u32, _: &str) -> crate::error::Result<()> {
+            unreachable!()
+        }
+
+        fn write_to_device(&mut self) -> crate::error::Result<()> {
+            unreachable!()
+        }
+
+        fn read_from_device(&mut self) -> crate::error::Result<()> {
+            unreachable!()
+        }
+
+        fn exec(&mut self) -> crate::error::Result<()> {
+            unreachable!()
+        }
+
+        fn finish(&mut self) -> crate::error::Result<()> {
+            unreachable!()
+        }
+
+        fn kill(&mut self) -> crate::error::Result<()> {
+            unreachable!()
+        }
+
+        fn is_finished(&mut self) -> crate::error::Result<bool> {
+            Ok(true)
+        }
+
+        fn compute_ns(&self) -> u64 {
+            17
+        }
+    }
 
     #[test]
     fn simulator_names_parse() {
@@ -607,5 +659,21 @@ mod tests {
         // next FRT call on this thread.
         let error = unsafe { CStr::from_ptr(error) };
         assert_eq!(error.to_str(), Ok("handle is null"));
+    }
+
+    #[test]
+    fn successful_completion_queries_and_close_clear_stale_errors() {
+        set_last_error("stale");
+        frt_instance_close(std::ptr::null_mut());
+        assert!(frt_last_error_message().is_null());
+
+        let handle = Box::into_raw(Box::new(FrtInstanceHandle {
+            device: Box::new(ComputeDevice),
+        }))
+        .cast::<std::ffi::c_void>();
+        set_last_error("stale");
+        assert_eq!(frt_instance_compute_ns(handle), 17);
+        assert!(frt_last_error_message().is_null());
+        frt_instance_close(handle);
     }
 }
