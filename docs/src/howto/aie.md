@@ -345,9 +345,10 @@ from `tapa::invoke`; the host fills the input streams before it and drains
 the outputs after it, so they must hold a whole run. An `async_mmap` port's
 channels are copied too: the requests and writes the kernel makes must
 match those of software simulation, which hands it the data that software
-simulation read. Each output it writes must match what software simulation
-wrote to that stream, padding aside, or the run fails at the first differing
-word. Each output is printed with the simulated time of its beats:
+simulation read. Each output must match the words software simulation wrote
+to that stream. The simulator may append zeros up to the end of the final
+transfer. A mismatch reports the first differing, missing, or extra word.
+Each output is printed with the simulated time of its beats:
 
 ```text
 dst_q: 256 of 256 words, beats at 256.0..656.0 ns (6.35 ns apart)

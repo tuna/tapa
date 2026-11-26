@@ -116,19 +116,15 @@ impl LineParser {
 /// pushed on it: the same words, then only the zero padding that rounds
 /// the last transfer up, are a match.
 pub fn first_mismatch(got: &[u32], want: &[u32], transfer_words: usize) -> Option<usize> {
-    if let Some(index) = got.iter().zip(want).position(|(got, want)| got != want) {
+    let padded = want.len().next_multiple_of(transfer_words.max(1));
+    let expected = want.iter().chain(std::iter::repeat(&0)).take(padded);
+    if let Some(index) = got.iter().zip(expected).position(|(got, want)| got != want) {
         return Some(index);
     }
-    let padded = want.len().next_multiple_of(transfer_words.max(1));
     if got.len() < want.len() {
         Some(got.len())
-    } else if got.len() > padded {
-        Some(padded)
     } else {
-        got[want.len()..]
-            .iter()
-            .position(|word| *word != 0)
-            .map(|index| want.len() + index)
+        (got.len() > padded).then_some(padded)
     }
 }
 
@@ -194,6 +190,11 @@ mod tests {
             first_mismatch(&[1, 2, 0, 0, 0], &[1, 2], 4),
             Some(4),
             "one transfer only"
+        );
+        assert_eq!(
+            first_mismatch(&[1, 2, 9, 0, 0], &[1, 2], 4),
+            Some(2),
+            "nonzero padding precedes the surplus transfer"
         );
         let padded = [1, 2, 0, 0, 0, 0, 0, 0];
         assert_eq!(
