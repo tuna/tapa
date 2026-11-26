@@ -43,12 +43,13 @@ fits the workload:
 ./app --bitstream=kernel.xo -cosim_timeout_seconds=3600
 ```
 
-When the limit expires, the runtime terminates the xsim or Verilator process
-group and reports an explicit wall-clock-timeout error. Retry with a small
-input before treating the timeout as a design bug. If the small case also
-stalls, keep a `-cosim_work_dir`, inspect the stream-progress diagnostics
-below, and debug the saved waveform. The timeout itself cannot identify which
-task or protocol is blocked.
+When the limit expires, the runtime sends SIGINT to the xsim or Verilator
+process group. It gives the launcher and its workers five seconds to flush
+waveforms, then sends SIGKILL to the group and reports the timeout. Retry
+with a small input before treating the timeout as a design bug. If the small
+case also stalls, keep a `-cosim_work_dir`, inspect the stream-progress
+diagnostics below, and debug the saved waveform. The timeout itself cannot
+identify which task or protocol is blocked.
 
 ---
 

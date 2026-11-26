@@ -401,26 +401,14 @@ fn terminate_running_simulation(run: &mut RunningSimulation) -> Result<()> {
         tracing::warn!("failed to send SIGINT to simulator process group: {err}");
     }
 
-    let deadline = Instant::now() + TERMINATE_GRACE;
-    loop {
-        match run.child.try_wait() {
-            Ok(Some(_)) => return Ok(()),
-            Ok(None) => {}
-            Err(err) => return Err(err.into()),
-        }
-        if Instant::now() >= deadline {
-            break;
-        }
-        std::thread::sleep(Duration::from_millis(50));
-    }
-
-    // The grace gave well-behaved processes their chance at the waveform;
-    // escalate to the whole group: a simulator that ignored SIGINT leaves
-    // its workers holding the shm queues and the work directory otherwise.
+    // A launcher can exit while its waveform writer is still flushing.
+    // Give every worker the grace period, keeping the leader unreaped so its
+    // process group ID cannot be reused before the final signal.
+    std::thread::sleep(TERMINATE_GRACE);
     if let Err(err) = signal_child_group(&run.child, libc::SIGKILL) {
         tracing::warn!("failed to send SIGKILL to simulator process group: {err}");
     }
-    let _ = run.child.wait();
+    run.child.wait()?;
     Ok(())
 }
 
@@ -1013,12 +1001,33 @@ mod tests {
 
     #[test]
     fn wall_clock_timeout_stops_the_simulator_and_surfaces_an_error() {
-        let mut dev = make_test_device(5.0);
+        use std::io::Read as _;
+        use std::os::unix::process::{CommandExt as _, ExitStatusExt as _};
+        use std::process::Stdio;
+
+        let mut dev = make_test_device(30.0);
         dev.timeout_seconds = Some(1);
         dev.exec().expect("spawn simulation");
         let SimulationState::Running(run) = &mut dev.simulation_state else {
             panic!("simulation must be running");
         };
+        // Join the simulator's group as a separate child so the test can
+        // observe the worker's exit status after its launcher is reaped.
+        let mut worker = Command::new("/bin/sh")
+            .args([
+                "-c",
+                "trap '' INT; printf r; sleep 1; printf w; exec sleep 15",
+            ])
+            .process_group(run.child.id() as i32)
+            .stdout(Stdio::piped())
+            .spawn()
+            .expect("start simulator worker");
+        worker
+            .stdout
+            .as_mut()
+            .expect("worker pipe")
+            .read_exact(&mut [0])
+            .expect("worker installed its signal handler");
         run.started_at = Instant::now()
             .checked_sub(Duration::from_secs(2))
             .expect("earlier instant");
@@ -1026,6 +1035,9 @@ mod tests {
         assert!(dev.is_finished().expect("timeout poll completes"));
         let err = dev.finish().expect_err("timeout must fail finish");
         assert!(matches!(err, FrtError::CosimTimeout { timeout_secs: 1 }));
+        let output = worker.wait_with_output().expect("wait for worker");
+        assert_eq!(output.stdout, b"w", "the worker had time to flush");
+        assert_eq!(output.status.signal(), Some(libc::SIGKILL));
     }
 
     #[test]
