@@ -154,20 +154,15 @@ pub fn parse_csynth_xml(bytes: &[u8]) -> Result<CsynthReport> {
     let parsed: CsynthXml = quick_xml::de::from_reader(bytes)
         .map_err(|e| XilinxError::HlsReportParse(format!("invalid csynth.xml: {e}")))?;
 
-    let top = parsed
-        .user_assignments
-        .top_model_name
-        .or(parsed.user_assignments.top_module_name)
-        .filter(|s| !s.trim().is_empty())
+    let nonempty = |value: Option<String>| value.filter(|text| !text.trim().is_empty());
+    let top = nonempty(parsed.user_assignments.top_model_name)
+        .or_else(|| nonempty(parsed.user_assignments.top_module_name))
         .ok_or_else(|| {
             XilinxError::HlsReportParse("csynth.xml does not declare a top module name".into())
         })?;
 
-    let target_cp = parsed
-        .user_assignments
-        .target_clock_period
-        .or(parsed.user_assignments.c_target_clock_period)
-        .filter(|s| !s.trim().is_empty())
+    let target_cp = nonempty(parsed.user_assignments.target_clock_period)
+        .or_else(|| nonempty(parsed.user_assignments.c_target_clock_period))
         .ok_or_else(|| {
             XilinxError::HlsReportParse("csynth.xml: TargetClockPeriod not found".into())
         })?;
@@ -317,6 +312,23 @@ mod tests {
         assert_eq!(r.target_clock_period_ns, "3.333");
         assert_eq!(r.estimated_clock_period_ns, "2.871");
         assert_eq!(r.area, Area::default(), "fixture has no AreaEstimates");
+    }
+
+    #[test]
+    fn blank_preferred_fields_use_legacy_fallbacks() {
+        let xml = CSYNTH
+            .replace(
+                "<TopModelName>vadd</TopModelName>",
+                "<TopModelName> </TopModelName><TopModuleName>legacy_top</TopModuleName>",
+            )
+            .replace(
+                "<TargetClockPeriod>3.333</TargetClockPeriod>",
+                "<TargetClockPeriod> </TargetClockPeriod>\
+                 <CTargetClockPeriod>4.5</CTargetClockPeriod>",
+            );
+        let report = parse_csynth_xml(xml.as_bytes()).expect("legacy fields are valid fallbacks");
+        assert_eq!(report.top, "legacy_top");
+        assert_eq!(report.target_clock_period_ns, "4.5");
     }
 
     #[test]
