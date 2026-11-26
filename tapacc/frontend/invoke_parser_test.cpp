@@ -205,6 +205,29 @@ TEST(InvokeParser, NameOnlyInvokeNamesOneInstance) {
   EXPECT_EQ(instances[0].name, "worker");
 }
 
+TEST(InvokeParser, ParenthesesDoNotChangeInvokeBindings) {
+  constexpr char kCode[] = R"cpp(
+    void Source(tapa::ostream<int>& out, int n) {}
+    void Sink(tapa::istream<int>& in, tapa::mmap<int> mem, int n) {}
+    void Top(tapa::mmap<int> mem, int n) {
+      tapa::streams<int, 1> q;
+      tapa::task()
+          .invoke((Source), ("source"), (q[0]), (n))
+          .invoke((Sink), (q[0]), (mem), (n));
+    }
+  )cpp";
+  auto p = ParseCode(kCode, "Top");
+  const TaskModel& top = p.Task("Top");
+  const Instance& source = top.instances.at("Source").at(0);
+  EXPECT_EQ(source.name, "source");
+  EXPECT_EQ(source.args.at("out").arg, "q[0]");
+  EXPECT_EQ(source.args.at("n").arg, "n");
+  const Instance& sink = top.instances.at("Sink").at(0);
+  EXPECT_EQ(sink.args.at("in").arg, "q[0]");
+  EXPECT_EQ(sink.args.at("mem").arg, "mem");
+  EXPECT_EQ(sink.args.at("n").arg, "n");
+}
+
 TEST(InvokeParser, ModeWithNameKeepsBoth) {
   constexpr char kCode[] = R"cpp(
     void Worker(int value) {}

@@ -30,7 +30,7 @@ namespace {
 std::optional<std::string> ArrayElementArg(
     const clang::ASTContext& ctx, const clang::CXXOperatorCallExpr* op) {
   const auto* base =
-      llvm::dyn_cast<clang::DeclRefExpr>(op->getArg(0)->IgnoreImplicit());
+      llvm::dyn_cast<clang::DeclRefExpr>(op->getArg(0)->IgnoreParenImpCasts());
   if (base == nullptr || op->getNumArgs() != 2) return std::nullopt;
   const std::optional<llvm::APSInt> index =
       op->getArg(1)->getIntegerConstantExpr(ctx);
@@ -483,16 +483,20 @@ void ParseInvocations(
     for (int64_t i_vec = 0; i_vec < mode.vec_length; ++i_vec) {
       for (unsigned i = 0; i < invoke->getNumArgs(); ++i) {
         const clang::Expr* arg = invoke->getArg(i);
+        const clang::Expr* unparenthesized = arg->IgnoreParens();
+        const clang::Expr* core = unparenthesized->IgnoreImpCasts();
 
         if (ClassifyTapaType(arg->getType()) == TapaKind::kExecutable) {
           has_executable = true;
           continue;
         }
 
-        const auto* decl_ref = llvm::dyn_cast<clang::DeclRefExpr>(arg);
-        const auto* mat = llvm::dyn_cast<clang::MaterializeTemporaryExpr>(arg);
+        const auto* decl_ref = llvm::dyn_cast<clang::DeclRefExpr>(core);
+        const auto* mat =
+            llvm::dyn_cast<clang::MaterializeTemporaryExpr>(unparenthesized);
         const auto* op_call =
-            mat ? llvm::dyn_cast<clang::CXXOperatorCallExpr>(mat->getSubExpr())
+            mat ? llvm::dyn_cast<clang::CXXOperatorCallExpr>(
+                      mat->getSubExpr()->IgnoreParenImpCasts())
                 : nullptr;
         const bool is_seq = ClassifyTapaType(arg->getType()) == TapaKind::kSeq;
         clang::Expr::EvalResult int_eval;
@@ -712,7 +716,7 @@ void ParseInvocations(
           continue;
         }
 
-        if (const auto* str = llvm::dyn_cast<clang::StringLiteral>(arg)) {
+        if (const auto* str = llvm::dyn_cast<clang::StringLiteral>(core)) {
           if (i == 1 && mode.has_name && !task_name.empty()) {
             std::string name = str->getString().str();
             if (mode.vec_length > 1) {
@@ -725,7 +729,7 @@ void ParseInvocations(
 
         // `mmaps::operator[]` hands out a reference, so an indexed region
         // arrives here, not as an indexed stream does.
-        if (const auto* op = llvm::dyn_cast<clang::CXXOperatorCallExpr>(arg);
+        if (const auto* op = llvm::dyn_cast<clang::CXXOperatorCallExpr>(core);
             op != nullptr && op->getOperator() == clang::OO_Subscript &&
             ClassifyTapaType(op->getArg(0)->getType()) == TapaKind::kMmaps) {
           ReportCustomDiag(uc.ctx, clang::DiagnosticsEngine::Error,

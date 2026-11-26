@@ -25,8 +25,8 @@ namespace {
 // casts, `operator[]`, and local stream aliases.
 std::optional<std::string> PortOf(
     const clang::Expr* expr,
-    const std::map<std::string, std::string>& aliases) {
-  expr = expr->IgnoreImplicit();
+    const std::map<const clang::VarDecl*, std::string>& aliases) {
+  expr = expr->IgnoreParenImpCasts();
   if (const auto* call = llvm::dyn_cast<clang::CXXOperatorCallExpr>(expr)) {
     if (call->getOperator() == clang::OO_Subscript && call->getNumArgs() > 0) {
       return PortOf(call->getArg(0), aliases);
@@ -38,8 +38,7 @@ std::optional<std::string> PortOf(
       return param->getNameAsString();
     }
     if (const auto* var = llvm::dyn_cast<clang::VarDecl>(ref->getDecl())) {
-      if (const auto it = aliases.find(var->getNameAsString());
-          it != aliases.end()) {
+      if (const auto it = aliases.find(var); it != aliases.end()) {
         return it->second;
       }
     }
@@ -61,21 +60,22 @@ class CloseAnalysis {
     if (const auto it = cache_.find(key); it != cache_.end()) return it->second;
     if (!active_.insert(key).second) return {};
 
-    std::map<std::string, std::string> aliases;
+    std::map<const clang::VarDecl*, std::string> aliases;
     std::set<std::string> closed;
     struct Visitor : public clang::RecursiveASTVisitor<Visitor> {
-      Visitor(CloseAnalysis& self, std::map<std::string, std::string>& aliases,
+      Visitor(CloseAnalysis& self,
+              std::map<const clang::VarDecl*, std::string>& aliases,
               std::set<std::string>& closed)
           : self(self), aliases(aliases), closed(closed) {}
 
       CloseAnalysis& self;
-      std::map<std::string, std::string>& aliases;
+      std::map<const clang::VarDecl*, std::string>& aliases;
       std::set<std::string>& closed;
 
       bool VisitVarDecl(clang::VarDecl* var) {
         if (const clang::Expr* init = var->getInit()) {
           if (auto name = PortOf(init, aliases)) {
-            aliases[var->getNameAsString()] = *name;
+            aliases[var] = *name;
           }
         }
         return true;
@@ -290,8 +290,8 @@ class MemoryUseVisitor : public clang::RecursiveASTVisitor<MemoryUseVisitor> {
   explicit MemoryUseVisitor(const clang::ParmVarDecl* param) : param_(param) {}
 
   bool VisitMemberExpr(clang::MemberExpr* member) {
-    const auto* ref =
-        llvm::dyn_cast<clang::DeclRefExpr>(member->getBase()->IgnoreImplicit());
+    const auto* ref = llvm::dyn_cast<clang::DeclRefExpr>(
+        member->getBase()->IgnoreParenImpCasts());
     if (ref == nullptr || ref->getDecl() != param_) return true;
     through_member_.insert(ref);
     const std::string name = member->getMemberDecl()->getNameAsString();

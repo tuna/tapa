@@ -140,10 +140,10 @@ TEST(AieTest, AnAsyncMmapGetsAMoverPerDirectionItsBodyUses) {
     void Scale(tapa::async_mmap<float>& src, tapa::async_mmap<float>& dst,
                int n) {
       float tile[16];
-      src.read_addr.write({0, n});
-      src.read_data.read(tile, 16);
-      dst.write_addr.write({0, 16});
-      dst.write_data.write(tile, 16);
+      (src).read_addr.write({0, n});
+      (src).read_data.read(tile, 16);
+      (dst).write_addr.write({0, 16});
+      (dst).write_data.write(tile, 16);
     }
     void Top(tapa::mmap<float> a, tapa::mmap<float> c, int n) {
       tapa::task().invoke(Scale, a, c, n);
@@ -691,7 +691,21 @@ TEST(AieTest, APlTaskMustNotCloseThroughHelpersAliasesOrUpperTasks) {
                    tapa::ostream<float>& out) {
            for (int i = 0; i < n; ++i) out.write(mem[i]);
            auto& alias = out;
+           (alias).close();
+         })cpp"},
+      {"shadowed_alias_eot", R"cpp(
+         void Finish(tapa::ostream<float>& out, tapa::ostream<float>& other) {
+           auto& alias = out;
+           {
+             auto& alias = other;
+             (void)alias;
+           }
            alias.close();
+         }
+         void Load(tapa::mmap<const float> mem, int n, tapa::ostream<float>& out) {
+           tapa::stream<float> spare;
+           for (int i = 0; i < n; ++i) out.write(mem[i]);
+           Finish(out, spare);
          })cpp"},
       {"upper_eot", R"cpp(
          void Leaf(tapa::ostream<float>& out) { out.close(); }

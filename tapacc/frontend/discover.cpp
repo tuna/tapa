@@ -114,7 +114,7 @@ std::vector<const clang::CXXMemberCallExpr*> GetInvokes(
 const clang::FunctionDecl* InvokeCallee(
     const clang::CXXMemberCallExpr* invoke) {
   if (invoke->getNumArgs() == 0) return nullptr;
-  const clang::Expr* arg0 = invoke->getArg(0)->IgnoreImplicit();
+  const clang::Expr* arg0 = invoke->getArg(0)->IgnoreParenImpCasts();
   const auto* ref = llvm::dyn_cast<clang::DeclRefExpr>(arg0);
   if (ref == nullptr) return nullptr;
   return llvm::dyn_cast<clang::FunctionDecl>(ref->getDecl());

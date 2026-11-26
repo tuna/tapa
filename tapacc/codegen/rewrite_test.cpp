@@ -167,11 +167,11 @@ TEST(Rewrite, TopFrameArgumentsBecomeRings) {
       for (int i = 0; i < n * 64; ++i) out.write(in.read());
     }
     void Mid(tapa::istream<float>& in, tapa::ostream<float>& out, int n) {
-      tapa::task().invoke(Turn, in, out, n);
+      tapa::task().invoke((Turn), (in), (out), (n));
     }
     void Top(tapa::istream<float>& rows,
              [[tapa::ring(8)]] tapa::ostream<float>& cols, int n) {
-      tapa::task().invoke(Mid, rows, cols, n);
+      tapa::task().invoke((Mid), (rows), (cols), (n));
     }
   )cpp";
   const TreePipelineRun run = test_support::RunTreePipeline(

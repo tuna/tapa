@@ -435,7 +435,7 @@ ProgramBuilder::TuIndex ProgramBuilder::IndexTuImpl(
       edge.loc = PresumedLocString(ctx, invoke->getBeginLoc());
       for (const auto& [param, arg] : InvokePortArgs(invoke)) {
         const auto* ref =
-            llvm::dyn_cast<clang::DeclRefExpr>(arg->IgnoreImplicit());
+            llvm::dyn_cast<clang::DeclRefExpr>(arg->IgnoreParenImpCasts());
         const auto* own =
             ref == nullptr ? nullptr
                            : llvm::dyn_cast<clang::ParmVarDecl>(ref->getDecl());
