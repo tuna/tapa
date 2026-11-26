@@ -206,9 +206,9 @@ impl TaskGraph {
     /// an undeclared task, a cycle in the task hierarchy, an invalid
     /// invoke-site constant, an argument bound to a port its child lacks or to
     /// an incompatible parent-scope port/FIFO, a zero-width port, a stream of
-    /// depth 0, a frame of 0 elements, an `async_mmap` element that is not a
-    /// power of two of at least 8 bits, or a stream shallower than a frame it
-    /// carries.
+    /// depth 0, a frame of 0 elements, a ring whose slot count is not a
+    /// nonzero power of two, an `async_mmap` element that is not a power of
+    /// two of at least 8 bits, or a stream shallower than a frame it carries.
     pub fn validate(&self) -> Result<(), ParseError> {
         if self.schema_version > SCHEMA_VERSION {
             return Err(ParseError::UnsupportedSchemaVersion {
@@ -235,6 +235,7 @@ impl TaskGraph {
         self.validate_hierarchy()?;
         self.validate_stream_depths()?;
         self.validate_frame_sizes()?;
+        self.validate_ring_slots()?;
         self.validate_async_mmap_widths()?;
         self.validate_frame_depths()?;
         self.validate_frame_channels()
@@ -287,6 +288,31 @@ impl TaskGraph {
                         task.ports[index].name
                     ),
                 });
+            }
+        }
+        Ok(())
+    }
+
+    /// A ring holds a nonzero power-of-two number of frames. Both sides count
+    /// frames modulo 2^32: the host selects `count % slots`, while the RTL
+    /// advances through slots in order, so only a power of two keeps them in
+    /// step when the counter wraps.
+    fn validate_ring_slots(&self) -> Result<(), ParseError> {
+        for (task_name, task) in &self.tasks {
+            for (index, port) in task.ports.iter().enumerate() {
+                let Some(slots) = port.ring else {
+                    continue;
+                };
+                if !slots.is_power_of_two() {
+                    return Err(ParseError::Schema {
+                        path: format!("tasks.{task_name}.ports[{index}].ring"),
+                        message: format!(
+                            "ring port `{}` of task `{task_name}` has {slots} slots; a ring holds \
+                             a nonzero power-of-two number of frames",
+                            port.name
+                        ),
+                    });
+                }
             }
         }
         Ok(())
@@ -1388,6 +1414,62 @@ mod tests {
             .frame_channel(&graph.tasks["T"], "q")
             .expect("a channel");
         assert_eq!((channel.frame, channel.banks), (2, 2));
+    }
+
+    #[test]
+    fn ring_slots_are_a_nonzero_power_of_two() {
+        let graph = |slots: u32| {
+            serde_json::json!({
+                "schema_version": SCHEMA_VERSION,
+                "top": "Top",
+                "target": "xilinx-vitis",
+                "tasks": {
+                    "Top": {
+                        "level": "upper", "srcs": [], "include_dirs": [], "defines": [],
+                        "synth": "hls", "readable_name": "Top",
+                        "ports": [{
+                            "cat": "istream", "name": "in", "type": "int", "width": 32,
+                            "ring": slots
+                        }],
+                        "tasks": {"Leaf": [{"args": {
+                            "in": {"arg": "in", "cat": "istream"}
+                        }}]},
+                        "fifos": {"in": {"consumed_by": ["Leaf", 0]}}
+                    },
+                    "Leaf": {
+                        "level": "lower", "srcs": [], "include_dirs": [], "defines": [],
+                        "synth": "hls", "readable_name": "Leaf",
+                        "ports": [{
+                            "cat": "istream", "name": "in", "type": "int", "width": 32,
+                            "frame": 8
+                        }]
+                    }
+                }
+            })
+            .to_string()
+        };
+
+        for slots in [0, 3] {
+            let malformed = graph(slots);
+            let error = TaskGraph::from_json(&malformed)
+                .expect_err("a ring's slot count must be a nonzero power of two");
+            assert!(
+                error.to_string().contains("tasks.Top.ports[0].ring")
+                    && error.to_string().contains(&format!("has {slots} slots")),
+                "{error}"
+            );
+
+            let state = format!(
+                r#"{{"version": {}, "graph": {malformed}, "flow": {{}}}}"#,
+                crate::work_state::VERSION
+            );
+            let error = crate::WorkState::from_json(&state)
+                .expect_err("persisted state must not bypass ring validation");
+            assert!(error.to_string().contains("graph.tasks.Top.ports[0].ring"));
+        }
+        for slots in [1, 4] {
+            TaskGraph::from_json(&graph(slots)).expect("a power-of-two ring size");
+        }
     }
 
     #[test]
