@@ -53,7 +53,7 @@ To install a specific version:
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/tuna/tapa/main/install.sh \
-  | TAPA_VERSION=0.1.20260921 sh -s -- -q
+  | TAPA_VERSION=0.1.20261115 sh -s -- -q
 ```
 
 Releases: [github.com/tuna/tapa/releases](https://github.com/tuna/tapa/releases)
