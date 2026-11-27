@@ -69,7 +69,7 @@ class tapa_stream {
 
   T peek(bool& is_success) const {
 #pragma HLS inline
-    T val;
+    T val{};
     is_success = try_peek(val);
     return val;
   }
@@ -95,9 +95,9 @@ class tapa_stream {
 
   bool try_read(T& value) {
 #pragma HLS inline
-    internal::elem_t<T> elem;
+    internal::elem_t<T> elem{};
     const bool is_success = _.read_nb(elem);
-    value = elem.val;
+    if (is_success) value = elem.val;
     return is_success;
   }
 
@@ -114,9 +114,9 @@ class tapa_stream {
 
   T read(bool& is_success) {
 #pragma HLS inline
-    internal::elem_t<T> elem;
-    is_success = _.read_nb(elem);
-    return elem.val;
+    T val{};
+    is_success = try_read(val);
+    return val;
   }
 
   T read(std::nullptr_t) {
@@ -183,7 +183,7 @@ class tapa_stream {
 
   void close() {
 #pragma HLS inline
-    internal::elem_t<T> elem;
+    internal::elem_t<T> elem{};
     elem.eot = true;
     _.write(elem);
   }

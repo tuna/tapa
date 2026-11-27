@@ -505,7 +505,7 @@ class istream : virtual public internal::basic_stream<T> {
 
   /// Returns next token value and sets @p is_success (non-blocking, non-EoT).
   T peek(bool& is_success) const {
-    T val;
+    T val{};
     is_success = try_peek(val);
     return val;
   }
@@ -554,7 +554,7 @@ class istream : virtual public internal::basic_stream<T> {
 
   /// Non-blocking read; returns value and sets @p is_success.
   T read(bool& is_success) {
-    T val;
+    T val{};
     is_success = try_read(val);
     return val;
   }

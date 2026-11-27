@@ -12,6 +12,15 @@ TEST(VendorStreamTest, EmptyReadsReturnDefaultAfterDrainingATransaction) {
   const auto& observer = data_q;
   EXPECT_TRUE(observer.empty());
   EXPECT_FALSE(observer.full());
+  bool ok = true;
+  EXPECT_EQ(observer.peek(ok), 0);
+  EXPECT_FALSE(ok);
+  ok = true;
+  EXPECT_EQ(data_q.read(ok), 0);
+  EXPECT_FALSE(ok);
+  int unchanged = 42;
+  EXPECT_FALSE(data_q.try_read(unchanged));
+  EXPECT_EQ(unchanged, 42);
   EXPECT_EQ(data_q.read(nullptr), 0);
   EXPECT_EQ(observer.peek(nullptr), 0);
 

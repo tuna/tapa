@@ -136,12 +136,12 @@ Read-only view of a stream. Always passed by reference in task signatures: `tapa
 | Method | Blocking | Destructive | Description |
 |--------|----------|-------------|-------------|
 | `read()` | yes | yes | Blocks until an element is available, then returns it. |
-| `read(bool& ok)` | no | yes | Non-blocking read; sets `ok` to true if an element was consumed. |
+| `read(bool& ok)` | no | yes | Non-blocking read; sets `ok` to whether an element was consumed and returns that element, or `T()` when the stream is empty. |
 | `read(nullptr)` | no | yes | Non-blocking read that discards the success flag; returns `T()` when the stream is empty. Use after an `empty()` / `try_eot()` check has already established that data is there. |
 | `read(U* dst, int n)` | yes | yes | Reads `n` values of `U` into `dst`. The sizes of `U` and `T` must divide one another, and the values line up with the elements byte for byte: a wider `U` takes `sizeof(U) / sizeof(T)` elements per value, and a narrower one takes `sizeof(T) / sizeof(U)` values from each element, so `n` must then be a multiple of that. A `U` that is itself an array, such as a row of a two-dimensional array, follows the same size rule, including elements that span multiple rows: pass the array, `read(rows, n)`, rather than a pointer to its first element, which HLS takes to cover only the first row. On an AI Engine frame port (`[[tapa::frame(N)]]`) it copies whole runs of a frame. In HLS, independent bulk transfers run concurrently. |
-| `try_read(T& val)` | no | yes | Non-blocking read; returns true and writes to `val` if successful. |
+| `try_read(T& val)` | no | yes | Non-blocking read; on success, consumes an element, writes it to `val`, and returns true; on failure, returns false and leaves `val` unchanged. |
 | `operator>>(T& val)` | yes | yes | Blocking read into `val`; returns the stream so reads can be chained. Equivalent to `val = read()`. |
-| `peek(bool& ok)` | no | no | Returns the next element without consuming it; sets `ok` to whether one was available. |
+| `peek(bool& ok)` | no | no | Returns the next element without consuming it and sets `ok` to true, or returns `T()` and sets `ok` to false when the stream is empty. |
 | `peek(nullptr)` | no | no | Peek that discards the success flag; returns `T()` when the stream is empty. |
 | `peek(bool& ok, bool& is_eot)` | no | no | Peek that also reports whether the head element is the EoT marker. |
 | `try_peek(T& val)` | no | no | Non-blocking peek; returns true if data was available. |

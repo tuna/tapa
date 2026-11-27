@@ -286,6 +286,15 @@ void CheckEmptyStreamReads(const T& value) {
   // Observing a stream does not change it, so it works through a const
   // reference, as on the other targets.
   const tapa::istream<T>& observer = data_q;
+  bool ok = true;
+  EXPECT_EQ(observer.peek(ok), T{});
+  EXPECT_FALSE(ok);
+  ok = true;
+  EXPECT_EQ(data_q.read(ok), T{});
+  EXPECT_FALSE(ok);
+  T unchanged = value;
+  EXPECT_FALSE(data_q.try_read(unchanged));
+  EXPECT_EQ(unchanged, value);
   EXPECT_EQ(observer.peek(nullptr), T{});
   EXPECT_EQ(data_q.read(nullptr), T{});
 
