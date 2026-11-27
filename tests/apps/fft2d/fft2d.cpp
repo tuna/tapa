@@ -81,44 +81,78 @@ RowTwiddles MakeRowTwiddles() {
   return tw;
 }
 
-// The lane stages from `kStep` apart down to neighbours, on the `2 * kLanes`
-// elements of `x` and `y`.
 template <int kStep>
-inline void LaneStages(cvec& x, cvec& y, const RowTwiddles& tw) {
+inline void LaneButterfly(cvec& a, cvec& b, const RowTwiddles& tw) {
+  Butterfly(a, b, tw.cos_l[kStep], tw.sin_l[kStep]);
+}
+
+template <>
+inline void LaneButterfly<1>(cvec& a, cvec& b, const RowTwiddles&) {
+  Butterfly(a, b);
+}
+
+template <int kStep>
+inline void LaneStage(cvec& x, cvec& y, const RowTwiddles& tw) {
   auto re = tapa::interleave_unzip<kStep>(x.re, y.re);
   auto im = tapa::interleave_unzip<kStep>(x.im, y.im);
   cvec a = {re.first, im.first};
   cvec b = {re.second, im.second};
-  if constexpr (kStep == 1) {
-    Butterfly(a, b);
-  } else {
-    Butterfly(a, b, tw.cos_l[kStep], tw.sin_l[kStep]);
-  }
+  LaneButterfly<kStep>(a, b, tw);
   re = tapa::interleave_zip<kStep>(a.re, b.re);
   im = tapa::interleave_zip<kStep>(a.im, b.im);
   x = {re.first, im.first};
   y = {re.second, im.second};
-  if constexpr (kStep > 1) LaneStages<kStep / 2>(x, y, tw);
 }
+
+// The lane stages from `kStep` apart down to neighbours, on the `2 * kLanes`
+// elements of `x` and `y`.
+template <int kStep>
+struct LaneStages {
+  static inline void Run(cvec& x, cvec& y, const RowTwiddles& tw) {
+    LaneStage<kStep>(x, y, tw);
+    LaneStages<kStep / 2>::Run(x, y, tw);
+  }
+};
+
+template <>
+struct LaneStages<1> {
+  static inline void Run(cvec& x, cvec& y, const RowTwiddles& tw) {
+    LaneStage<1>(x, y, tw);
+  }
+};
 
 // The whole-vector stages from `kDv` vectors apart down to neighbours. Each
 // stage has a constant trip count, which the AI Engine compiler needs to
 // unroll it.
 template <int kDv>
-inline void VectorStages(cvec x[kGroups], const RowTwiddles& tw) {
+inline void VectorStage(cvec x[kGroups], const RowTwiddles& tw) {
   for (int s = 0; s < kGroups; s += 2 * kDv) {
     for (int j = 0; j < kDv; ++j) {
       Butterfly(x[s + j], x[s + j + kDv], tw.cos_v[kDv - 1 + j],
                 tw.sin_v[kDv - 1 + j]);
     }
   }
-  if constexpr (kDv > 1) VectorStages<kDv / 2>(x, tw);
 }
 
+template <int kDv>
+struct VectorStages {
+  static inline void Run(cvec x[kGroups], const RowTwiddles& tw) {
+    VectorStage<kDv>(x, tw);
+    VectorStages<kDv / 2>::Run(x, tw);
+  }
+};
+
+template <>
+struct VectorStages<1> {
+  static inline void Run(cvec x[kGroups], const RowTwiddles& tw) {
+    VectorStage<1>(x, tw);
+  }
+};
+
 inline void RowFft(cvec x[kGroups], const RowTwiddles& tw) {
-  VectorStages<kGroups / 2>(x, tw);
+  VectorStages<kGroups / 2>::Run(x, tw);
   for (int p = 0; p < kGroups; p += 2) {
-    LaneStages<kLanes / 2>(x[p], x[p + 1], tw);
+    LaneStages<kLanes / 2>::Run(x[p], x[p + 1], tw);
   }
 }
 
@@ -126,7 +160,7 @@ inline void RowFft(cvec x[kGroups], const RowTwiddles& tw) {
 // one pipelined loop over its 16 butterflies: one twiddle per butterfly,
 // broadcast to every lane.
 template <int kD>
-inline void ColFft(cvec x[kEdge]) {
+inline void ColStage(cvec x[kEdge]) {
   [[tapa::pipeline(1)]] [[tapa::dependence(
       "x", "", "inter")]] for (int b = 0; b < kEdge / 2; ++b) {
     const int j = b % kD;
@@ -134,8 +168,20 @@ inline void ColFft(cvec x[kEdge]) {
     const int k = j * (kEdge / 2) / kD;
     Butterfly(x[s + j], x[s + j + kD], kCos[k], kSin[k]);
   }
-  if constexpr (kD > 1) ColFft<kD / 2>(x);
 }
+
+template <int kD>
+struct ColFft {
+  static inline void Run(cvec x[kEdge]) {
+    ColStage<kD>(x);
+    ColFft<kD / 2>::Run(x);
+  }
+};
+
+template <>
+struct ColFft<1> {
+  static inline void Run(cvec x[kEdge]) { ColStage<1>(x); }
+};
 
 }  // namespace
 
@@ -175,7 +221,7 @@ void ColPass(tapa::iframes<vec, kFrame>& in, tapa::oframes<vec, kFrame>& out,
       [[tapa::pipeline(1)]] for (int r = 0; r < kEdge; ++r) {
         x[r] = {src[r * 2 * kGroups + h], src[r * 2 * kGroups + kGroups + h]};
       }
-      ColFft<kEdge / 2>(x);
+      ColFft<kEdge / 2>::Run(x);
       [[tapa::pipeline(1)]] for (int r = 0; r < kEdge; ++r) {
         dst[(h * kEdge + r) * 2] = x[r].re;
         dst[(h * kEdge + r) * 2 + 1] = x[r].im;
