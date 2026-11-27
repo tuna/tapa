@@ -205,10 +205,11 @@ impl TaskGraph {
     /// task named after a [support module](SUPPORT_MODULES), an invocation of
     /// an undeclared task, a cycle in the task hierarchy, an invalid
     /// invoke-site constant, an argument bound to a port its child lacks or to
-    /// an incompatible parent-scope port/FIFO, a zero-width port, a stream of
-    /// depth 0, a misplaced ring or one whose slot count is not a nonzero
-    /// power of two, an `async_mmap` element that is not a power of two of at
-    /// least 8 bits, or a stream shallower than a frame it carries.
+    /// an incompatible parent-scope port/FIFO, stream endpoints of different
+    /// element widths, a zero-width port, a stream of depth 0, a misplaced
+    /// ring or one whose slot count is not a nonzero power of two, an
+    /// `async_mmap` element that is not a power of two of at least 8 bits, or
+    /// a stream shallower than a frame it carries.
     pub fn validate(&self) -> Result<(), ParseError> {
         if self.schema_version > SCHEMA_VERSION {
             return Err(ParseError::UnsupportedSchemaVersion {
@@ -609,10 +610,12 @@ impl TaskGraph {
     /// by name binds a port the child declares and a compatible port or FIFO
     /// in the parent. Codegen would otherwise index a missing child, connect a
     /// port the child's RTL lacks, or connect a parent wire that does not
-    /// exist. Stream ports preserve their direction, including frame views;
-    /// only streams bind FIFOs. An `mmap` promotes to an `async_mmap`, but not
-    /// the reverse. An upper task's hmap port takes the parent's hmap of the
-    /// same shape, whose channels it shares.
+    /// exist. Stream ports preserve their direction and element width,
+    /// including arrays and frame views; only streams bind FIFOs, and all
+    /// endpoints of one local FIFO have the same element width. An `mmap`
+    /// promotes to an `async_mmap`, but not the reverse. An upper task's hmap
+    /// port takes the parent's hmap of the same shape, whose channels it
+    /// shares.
     fn validate_invocations(&self) -> Result<(), ParseError> {
         let binds = |arg: ArgCategory, port: ArgCategory| {
             arg == port
@@ -662,6 +665,18 @@ impl TaskGraph {
                                 parent.cat.as_str()
                             ),
                             Some(parent)
+                                if port.cat.is_stream()
+                                    && parent.cat.is_stream()
+                                    && port.width != parent.width =>
+                            {
+                                format!(
+                                    "the stream port `{child_name}.{port_name}` has {}-bit \
+                                     elements, but the parent stream port `{task_name}.{bound}` \
+                                     has {}-bit elements",
+                                    port.width, parent.width
+                                )
+                            }
+                            Some(parent)
                                 if port.cat == ArgCategory::Mmap
                                     && port.chan_count.is_some()
                                     && (parent.width, parent.chan_count, parent.chan_size)
@@ -688,6 +703,42 @@ impl TaskGraph {
                         message: format!("`{bound}` is bound to `{port_name}`, but {problem}"),
                     });
                 }
+            }
+
+            self.validate_local_fifo_widths(task_name, task)?;
+        }
+        Ok(())
+    }
+
+    /// Every child port bound to one locally declared FIFO has the same
+    /// element width. Use the bindings themselves: endpoint metadata is a
+    /// projection of those bindings, not an authority for their shape.
+    fn validate_local_fifo_widths(&self, task_name: &str, task: &Task) -> Result<(), ParseError> {
+        let mut widths = BTreeMap::new();
+        for binding in self.bindings(task) {
+            let (Some(stream), Some(port)) = (binding.argument.name(), binding.port) else {
+                continue;
+            };
+            if task
+                .fifos
+                .get(stream)
+                .is_none_or(|fifo| fifo.depth.is_none())
+            {
+                continue;
+            }
+            if let Some(&width) = widths.get(stream) {
+                if width != port.width {
+                    return Err(ParseError::Schema {
+                        path: format!("tasks.{task_name}.fifos.{stream}"),
+                        message: format!(
+                            "stream `{stream}` of task `{task_name}` binds both {width}-bit and \
+                             {}-bit child ports; every endpoint of a stream has one element width",
+                            port.width
+                        ),
+                    });
+                }
+            } else {
+                widths.insert(stream, port.width);
             }
         }
         Ok(())
@@ -1291,6 +1342,99 @@ mod tests {
                 "{message}"
             );
         }
+    }
+
+    #[test]
+    fn stream_bindings_have_one_element_width() {
+        let graph = || {
+            serde_json::json!({
+                "schema_version": SCHEMA_VERSION,
+                "top": "Top",
+                "target": "xilinx-hls",
+                "tasks": {
+                    "Top": {
+                        "level": "upper", "srcs": [], "include_dirs": [], "defines": [],
+                        "synth": "hls", "readable_name": "Top",
+                        "ports": [{"cat": "istreams", "name": "arrays", "type": "int",
+                                   "width": 32, "chan_count": 1}],
+                        "tasks": {
+                            "FrameSink": [{"args": {
+                                "in": {"arg": "arrays[0]", "cat": "iframes"}
+                            }}],
+                            "Producer": [{"args": {
+                                "out": {"arg": "q", "cat": "ostream"}
+                            }}],
+                            "Sink": [{"args": {
+                                "in": {"arg": "q", "cat": "istream"}
+                            }}]
+                        },
+                        "fifos": {
+                            "arrays[0]": {"consumed_by": ["FrameSink", 0]},
+                            "q": {"depth": 4, "produced_by": ["Producer", 0],
+                                  "consumed_by": ["Sink", 0]}
+                        }
+                    },
+                    "FrameSink": {
+                        "level": "lower", "srcs": [], "include_dirs": [], "defines": [],
+                        "synth": "hls", "readable_name": "FrameSink",
+                        "ports": [{"cat": "iframes", "name": "in", "type": "int",
+                                   "width": 32, "frame": 4}]
+                    },
+                    "Producer": {
+                        "level": "lower", "srcs": [], "include_dirs": [], "defines": [],
+                        "synth": "hls", "readable_name": "Producer",
+                        "ports": [{"cat": "ostream", "name": "out", "type": "int",
+                                   "width": 32}]
+                    },
+                    "Sink": {
+                        "level": "lower", "srcs": [], "include_dirs": [], "defines": [],
+                        "synth": "hls", "readable_name": "Sink",
+                        "ports": [{"cat": "istream", "name": "in", "type": "int",
+                                   "width": 32}]
+                    }
+                }
+            })
+        };
+        TaskGraph::from_json(&graph().to_string()).expect("matching stream widths");
+
+        let reject = |malformed: serde_json::Value, path: &str, detail: &str| {
+            let raw = malformed.to_string();
+            let error = TaskGraph::from_json(&raw).expect_err("stream widths must agree");
+            assert!(
+                error.to_string().contains(path) && error.to_string().contains(detail),
+                "{error}"
+            );
+
+            let state = serde_json::json!({
+                "version": crate::work_state::VERSION,
+                "graph": malformed,
+                "flow": {}
+            })
+            .to_string();
+            let error = crate::WorkState::from_json(&state)
+                .expect_err("persisted state must not bypass stream width validation");
+            assert!(
+                error.to_string().contains(&format!("graph.{path}"))
+                    && error.to_string().contains(detail),
+                "{error}"
+            );
+        };
+
+        let mut frame = graph();
+        frame["tasks"]["FrameSink"]["ports"][0]["width"] = serde_json::json!(64);
+        reject(
+            frame,
+            "tasks.Top.tasks.FrameSink.args.in",
+            "`FrameSink.in` has 64-bit elements",
+        );
+
+        let mut fifo = graph();
+        fifo["tasks"]["Sink"]["ports"][0]["width"] = serde_json::json!(64);
+        reject(
+            fifo,
+            "tasks.Top.fifos.q",
+            "binds both 32-bit and 64-bit child ports",
+        );
     }
 
     #[test]

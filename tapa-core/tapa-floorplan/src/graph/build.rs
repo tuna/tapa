@@ -742,10 +742,11 @@ mod tests {
                 "A": {"readable_name": "A", "srcs": ["A.cpp"], "include_dirs": [], "defines": [], "level": "lower", "synth": "hls",
                     "ports": [{"cat": "ostream", "name": "out", "type": "uint32", "width": 32}]},
                 "B": {"readable_name": "B", "srcs": ["B.cpp"], "include_dirs": [], "defines": [], "level": "lower", "synth": "hls",
-                    "ports": [{"cat": "istream", "name": "in", "type": "uint64", "width": 64}]}
+                    "ports": [{"cat": "istream", "name": "in", "type": "uint32", "width": 32}]}
             }
         }"#;
-        let design = TaskGraph::from_json(json).expect("parse");
+        let mut design = TaskGraph::from_json(json).expect("parse");
+        design.tasks.get_mut("B").expect("consumer").ports[0].width = 64;
         let flat = tapa_ir::flatten(&design).expect("flatten");
         let error = FloorGraph::build(&flat).expect_err("32 vs 64 must fail");
         assert!(
