@@ -694,6 +694,77 @@ TEST(Rewrite, AttrThatCannotLowerIsAnError) {
   }
 }
 
+// Attribute brackets and namespace separators are token sequences, so
+// whitespace may separate them; an attribute list may also put an unrelated
+// attribute before the TAPA one. None of those C++ spellings may hide a
+// directive that the vendor would ignore.
+TEST(Rewrite, AttrWhitespaceAndListsDoNotHideALeak) {
+  struct Case {
+    const char* name;
+    const char* attr;
+    unsigned line;
+  };
+  const std::vector<Case> cases = {
+      {"spaced", "[ [ tapa :: partition(\"complete\") ] ]", 1},
+      {"multiline", R"tapa([
+  [
+    tapa
+    ::
+    partition("complete")
+  ]
+])tapa",
+       3},
+      {"combined", R"tapa([[maybe_unused,
+  tapa :: partition("complete")]])tapa",
+       2},
+  };
+  unsigned source_prefix_lines = 0;
+  for (const Case& test : cases) {
+    std::string code = test.attr;
+    code += R"tapa( void Helper(float a[4]) { a[0] = 1; }
+      void Leaf(tapa::istream<int>& in) {
+        float buf[4];
+        Helper(buf);
+        in.read();
+      }
+      void Top(tapa::istream<int>& in) { tapa::task().invoke(Leaf, in); }
+    )tapa";
+    const std::string filename = std::string(test.name) + ".cpp";
+    const TreePipelineRun run = test_support::RunTreePipeline(
+        {VirtualTu{"/proj/src/" + filename, code}}, "Top",
+        TempRoot("rewrite", test.name), {"-std=c++17"});
+    EXPECT_FALSE(run.ok) << test.name;
+    ASSERT_EQ(run.diags.size(), 1u) << test.name << ": " << run.json;
+    EXPECT_TRUE(Contains(run.diags.front(), "[[tapa::partition]]"))
+        << test.name << ": " << run.diags.front();
+    const size_t line_begin = run.diags.front().find("(line ");
+    ASSERT_NE(line_begin, std::string::npos) << test.name;
+    const unsigned line = std::stoul(run.diags.front().substr(line_begin + 6));
+    ASSERT_GE(line, test.line) << test.name;
+    const unsigned prefix = line - test.line;
+    if (source_prefix_lines == 0) source_prefix_lines = prefix;
+    EXPECT_EQ(prefix, source_prefix_lines) << test.name;
+  }
+}
+
+// A qualified name inside another attribute's balanced argument tokens is an
+// expression, not an attribute-list entry of its own.
+TEST(Rewrite, TapaNameInsideAnotherAttrArgumentIsNotALeak) {
+  constexpr char kNested[] = R"tapa(
+    namespace tapa {
+    constexpr int partition = 16;
+    constexpr int alignment(int, int value) { return value; }
+    }
+    [[gnu::aligned(tapa::alignment(0, tapa::partition))]] int aligned_value;
+    void Leaf(tapa::istream<int>& in) { in.read(); }
+    void Top(tapa::istream<int>& in) { tapa::task().invoke(Leaf, in); }
+  )tapa";
+  const TreePipelineRun run = test_support::RunTreePipeline(
+      {VirtualTu{"/proj/src/nested_attr.cpp", kNested}}, "Top",
+      TempRoot("rewrite", "nested_attr"), {"-std=c++17"});
+  EXPECT_TRUE(run.ok) << (run.diags.empty() ? run.json : run.diags.front());
+}
+
 // A C++14 digit separator is no character literal: blanking from it to
 // the next quote used to hide a leaked attribute in between.
 TEST(Rewrite, DigitSeparatorsDoNotHideALeak) {

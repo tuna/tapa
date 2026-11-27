@@ -289,7 +289,7 @@ void LowerParamAttrs(const clang::FunctionDecl* func, const Backend& backend,
   RemoveParamAttrs(func, edits);
 }
 
-// Report any `[[tapa::...]]` text that survived into the emitted source.
+// Report any TAPA attribute text that survived into the emitted source.
 //
 // Every TAPA attribute is meant to leave the generated code as a backend
 // pragma, or not at all. One that reaches the vendor verbatim is a
@@ -315,6 +315,12 @@ void LowerParamAttrs(const clang::FunctionDecl* func, const Backend& backend,
 // as an attribute). The scan must not report those. Blanking them (every
 // non-newline byte, so line numbers still match) keeps the guard about
 // actual attribute text.
+//
+// The brackets and namespace separator are C++ tokens, so whitespace may
+// separate them, and a TAPA attribute may follow another attribute in the
+// same comma-separated list. Only inspect top-level list entries: a qualified
+// name inside another attribute's argument is ordinary C++ text, not a TAPA
+// attribute.
 // Whether the quote at `i` separates digits (`1'000`, C++14) rather than
 // opening a character literal: the token it is in starts as a number, not
 // as an encoding prefix such as `u8`.
@@ -437,22 +443,79 @@ void ReportLeakedAttrs(llvm::StringRef code, llvm::StringRef file,
                        std::set<std::string>& reported) {
   const std::string scannable = BlankCommentsAndStrings(code);
   code = scannable;
-  constexpr llvm::StringLiteral kMarker("[[tapa::");
-  for (size_t pos = code.find(kMarker); pos != llvm::StringRef::npos;
-       pos = code.find(kMarker, pos + kMarker.size())) {
-    const llvm::StringRef rest = code.substr(pos + kMarker.size());
-    const size_t end = rest.find_first_not_of(
-        "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_");
-    const llvm::StringRef name =
-        end == llvm::StringRef::npos ? rest : rest.substr(0, end);
-    if (name == "target") continue;
-    if (!reported.insert((file + ":" + name).str()).second) continue;
-    const unsigned line = code.substr(0, pos).count('\n') + 1;
+
+  const auto skip_space = [code](size_t pos, size_t end) {
+    while (pos < end &&
+           std::isspace(static_cast<unsigned char>(code[pos])) != 0) {
+      ++pos;
+    }
+    return pos;
+  };
+  const auto is_name_char = [](char c) {
+    return std::isalnum(static_cast<unsigned char>(c)) != 0 || c == '_';
+  };
+  const auto report_entry = [&](size_t begin, size_t end) {
+    const size_t tapa = skip_space(begin, end);
+    if (tapa + 4 > end || code.substr(tapa, 4) != "tapa" ||
+        (tapa + 4 < end && is_name_char(code[tapa + 4]))) {
+      return;
+    }
+    const size_t scope = skip_space(tapa + 4, end);
+    if (scope + 2 > end || code.substr(scope, 2) != "::") return;
+    const size_t name_begin = skip_space(scope + 2, end);
+    if (name_begin == end ||
+        (std::isalpha(static_cast<unsigned char>(code[name_begin])) == 0 &&
+         code[name_begin] != '_')) {
+      return;
+    }
+    size_t name_end = name_begin + 1;
+    while (name_end < end && is_name_char(code[name_end])) ++name_end;
+    const llvm::StringRef name = code.slice(name_begin, name_end);
+    if (name == "target") return;
+    if (!reported.insert((file + ":" + name).str()).second) return;
+    const unsigned line = code.substr(0, tapa).count('\n') + 1;
     ReportCustomDiag(ctx, clang::DiagnosticsEngine::Error, {},
                      "[[tapa::%0]] was not lowered and would reach the vendor "
                      "verbatim in the mirrored file '%1' (line %2); "
                      "it is on a subject no pragma is emitted for")
         << name << file << line;
+  };
+
+  for (size_t pos = 0; pos < code.size();) {
+    if (code[pos] != '[') {
+      ++pos;
+      continue;
+    }
+    const size_t second_open = skip_space(pos + 1, code.size());
+    if (second_open == code.size() || code[second_open] != '[') {
+      ++pos;
+      continue;
+    }
+
+    size_t entry = second_open + 1;
+    unsigned depth = 0;
+    bool closed = false;
+    for (size_t i = entry; i < code.size(); ++i) {
+      const char c = code[i];
+      if (depth == 0 && c == ']') {
+        const size_t second_close = skip_space(i + 1, code.size());
+        if (second_close < code.size() && code[second_close] == ']') {
+          report_entry(entry, i);
+          pos = second_close + 1;
+          closed = true;
+          break;
+        }
+      }
+      if (depth == 0 && c == ',') {
+        report_entry(entry, i);
+        entry = i + 1;
+      } else if (c == '(' || c == '[' || c == '{') {
+        ++depth;
+      } else if (depth != 0 && (c == ')' || c == ']' || c == '}')) {
+        --depth;
+      }
+    }
+    if (!closed) ++pos;
   }
 }
 
