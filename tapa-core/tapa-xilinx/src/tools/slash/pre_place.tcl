@@ -9,7 +9,7 @@ if {[llength $tapa_hbm_bridges]} {
 }
 
 # Check the optimized netlist against the actual RM inventory before placement.
-set tapa_rm_urams [get_cells -quiet -hierarchical -regexp -filter {IS_PRIMITIVE == 1 && REF_NAME =~ "^URAM288.*$" && NAME =~ "^(.*/)?slash/.*$"}]
+set tapa_rm_urams [get_cells -quiet -hierarchical -filter {REF_NAME =~ "URAM288*" && IS_PRIMITIVE == 1 && (NAME =~ "*/slash/*" || NAME =~ "slash/*")}]
 set tapa_rm_uram_sites [get_sites -of_objects [get_pblocks pblock_slash] -filter {SITE_TYPE =~ URAM288*}]
 set tapa_rm_uram_used [llength $tapa_rm_urams]
 set tapa_rm_uram_capacity [llength $tapa_rm_uram_sites]

@@ -4,11 +4,11 @@ set out [open [file join $tapa_place_hook_dir control-coverage.tsv] w]
 puts $out "net\ttype\tlogical_fanout\tdriver\tdriver_ref\tcontrol_loads\taction"
 set seen [dict create]
 set tapa_control_enabled 0
-set candidates [get_nets -hierarchical -regexp -filter {FLAT_PIN_COUNT > 128 && NAME =~ "^(.*/)?slash/.*$" && TYPE == SIGNAL}]
-foreach candidate $candidates {
-  set nets [get_nets -top_net_of_hierarchical_group -segments $candidate]
-  if {[llength $nets] != 1} {error "ambiguous physical net for $candidate"}
-  set net [lindex $nets 0]
+# Collapse hierarchical aliases to unique physical top nets in C++ first;
+# passing `-filter` directly to `get_nets -hierarchical` evaluates
+# `FLAT_PIN_COUNT` on every submodule alias before collapsing.
+set candidates [filter [get_nets -quiet -hierarchical -top_net_of_hierarchical_group] {TYPE == SIGNAL && FLAT_PIN_COUNT > 128}]
+foreach net $candidates {
   set name [get_property NAME $net]
   if {[dict exists $seen $name]} {continue}
   dict set seen $name 1
@@ -20,10 +20,10 @@ foreach candidate $candidates {
   set cell [get_cells -of_objects $driver]
   set cell_name [get_property NAME $cell]
   set ref [get_property REF_NAME $cell]
-  set controls [get_pins -quiet -leaf -of_objects $segments -filter {DIRECTION == IN && (IS_ENABLE == 1 || IS_RESET == 1 || IS_SET == 1 || IS_CLEAR == 1 || IS_PRESET == 1 || IS_SETRESET == 1)}]
   if {![regexp {^(FD(RE|SE|CE|PE)|LUT[1-6](_2)?)$} $ref]} {continue}
   if {![regexp {(^|/)slash/} $cell_name]} {continue}
   if {[get_property DONT_TOUCH $cell] in {1 true}} {continue}
+  set controls [get_pins -quiet -leaf -of_objects $segments -filter {DIRECTION == IN && (IS_ENABLE == 1 || IS_RESET == 1 || IS_SET == 1 || IS_CLEAR == 1 || IS_PRESET == 1 || IS_SETRESET == 1)}]
   if {![llength $controls]} {
     set strobe 0
     foreach segment $segments {

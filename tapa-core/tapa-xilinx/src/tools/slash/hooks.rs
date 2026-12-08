@@ -66,6 +66,10 @@ mod tests {
         let placement = pre_place_hook(true, true);
         assert!(placement.contains("USER_SLR_ASSIGNMENT SLR2"));
         assert!(placement.contains("tapa_rm_uram_used > $tapa_rm_uram_capacity"));
+        assert!(placement.contains("REF_NAME =~ \"URAM288*\" && IS_PRIMITIVE == 1"));
+        assert!(placement.contains(
+            "filter [get_nets -quiet -hierarchical -top_net_of_hierarchical_group] {TYPE == SIGNAL && FLAT_PIN_COUNT > 128}"
+        ));
         assert!(placement.contains("control-coverage.tsv"));
         assert!(placement.contains("FORCE_MAX_FANOUT 64"));
         assert!(placement.ends_with(include_str!("control_replication.tcl")));
