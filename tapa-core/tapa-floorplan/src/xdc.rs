@@ -405,13 +405,15 @@ fn add_cell_matches(lines: &mut Vec<String>, matches: &[CellMatch], placement: C
 
     for cell_match in matches {
         // PBlocks include descendants; SLR assignments belong on roots only.
+        // Put the cheap boolean property before `NAME =~` so Vivado's
+        // left-to-right `-filter` short-circuits primitive cells first.
         let hierarchy_filter = if placement.hierarchical_cells_only() {
-            " && IS_PRIMITIVE == 0"
+            "IS_PRIMITIVE == 0 && "
         } else {
             ""
         };
         lines.push(format!(
-            "set cells [get_cells -quiet -hierarchical -regexp -filter {{NAME =~ \"{}\"{hierarchy_filter}}}]",
+            "set cells [get_cells -quiet -hierarchical -regexp -filter {{{hierarchy_filter}NAME =~ \"{}\"}}]",
             placement.pattern(&cell_match.pattern)
         ));
         lines.push(format!(
@@ -431,14 +433,14 @@ fn add_cell_matches(lines: &mut Vec<String>, matches: &[CellMatch], placement: C
 
 fn add_single_sll_register_match(lines: &mut Vec<String>, cell_match: &CellMatch) {
     lines.push(format!(
-        "set sll_cells [get_cells -quiet -hierarchical -regexp -filter {{NAME =~ \"{}\"}}]",
+        "set sll_regs [get_cells -quiet -hierarchical -regexp -filter {{IS_SEQUENTIAL == 1 && NAME =~ \"{}\"}}]",
         cell_match.pattern
     ));
     lines.push(format!(
-        "if {{![llength $sll_cells]}} {{ error \"TAPA floorplan ERROR: expected pipeline cells in `{}` were not found\" }}",
+        "if {{![llength $sll_regs]}} {{ error \"TAPA floorplan ERROR: expected sequential cells in `{}` were not found\" }}",
         tcl_double_quote_escape(&cell_match.description),
     ));
-    add_sll_register_mark(lines, "sll_cells", &cell_match.description);
+    lines.push("set_property USER_SLL_REG TRUE $sll_regs".to_string());
 }
 
 /// Mark the sequential cells in `source_variable` as SLL crossing registers,
@@ -472,7 +474,9 @@ fn add_batched_cell_matches(
         lines,
         "cells",
         &patterns,
-        placement.hierarchical_cells_only(),
+        placement
+            .hierarchical_cells_only()
+            .then_some("IS_PRIMITIVE == 0"),
     );
     lines.push(
         "if {![llength $cells]} { error \"TAPA floorplan ERROR: no expected cells were found\" }"
@@ -502,9 +506,7 @@ fn add_batched_cell_matches(
         return;
     }
 
-    append_batched_cell_query(lines, "sll_cells", &sll_patterns, false);
-    lines.push("if {![llength $sll_cells]} { error \"TAPA floorplan ERROR: no expected SLL pipeline cells were found\" }".to_string());
-    lines.push("set sll_regs [filter $sll_cells {IS_SEQUENTIAL == 1}]".to_string());
+    append_batched_cell_query(lines, "sll_regs", &sll_patterns, Some("IS_SEQUENTIAL == 1"));
     lines.push("if {![llength $sll_regs]} { error \"TAPA floorplan ERROR: expected sequential pipeline cells were not found\" }".to_string());
     lines.push("set sll_reg_names [get_property NAME $sll_regs]".to_string());
     lines.push(format!(
@@ -526,17 +528,44 @@ fn append_batched_cell_query(
     lines: &mut Vec<String>,
     variable: &str,
     patterns: &[&str],
-    hierarchical_only: bool,
+    pre_filter: Option<&str>,
 ) {
-    let hierarchy_filter = if hierarchical_only {
-        " && IS_PRIMITIVE == 0"
-    } else {
-        ""
-    };
+    let prefix = pre_filter.map_or_else(String::new, |clause| format!("{clause} && "));
+    let combined = combine_cell_regexes(patterns);
     lines.push(format!(
-        "set {variable} [get_cells -quiet -hierarchical -regexp -filter {{NAME =~ \"({})\"{hierarchy_filter}}}]",
-        patterns.join("|")
+        "set {variable} [get_cells -quiet -hierarchical -regexp -filter {{{prefix}NAME =~ \"{combined}\"}}]"
     ));
+}
+
+/// Factor common `^(.*/)?` prefix and `(/.*)?$` or `$` suffix across `patterns`
+/// so Vivado's backtracking regex engine scans each path prefix once instead of
+/// backtracking separately per alternation branch.
+fn combine_cell_regexes(patterns: &[&str]) -> String {
+    const PREFIX: &str = "^(.*/)?";
+    const DESCENDANT_SUFFIX: &str = "(/.*)?$";
+    const ROOT_SUFFIX: &str = "$";
+
+    for suffix in [DESCENDANT_SUFFIX, ROOT_SUFFIX] {
+        if let Some(bodies) = patterns
+            .iter()
+            .map(|pattern| {
+                pattern
+                    .strip_prefix(PREFIX)
+                    .and_then(|rest| rest.strip_suffix(suffix))
+            })
+            .collect::<Option<Vec<_>>>()
+        {
+            return format!("{PREFIX}({}){suffix}", bodies.join("|"));
+        }
+    }
+    if let Some(bodies) = patterns
+        .iter()
+        .map(|pattern| pattern.strip_prefix(PREFIX))
+        .collect::<Option<Vec<_>>>()
+    {
+        return format!("{PREFIX}({})", bodies.join("|"));
+    }
+    format!("({})", patterns.join("|"))
 }
 
 fn tcl_pattern_list(patterns: &[&str]) -> String {
@@ -908,7 +937,7 @@ set_false_path -quiet -through [get_nets -quiet -hier -filter {NAME =~ \"*periph
 
         let xdc = emit_xdc(&result, &device).expect("render V80 constraints");
 
-        assert!(xdc.contains("IS_PRIMITIVE == 0"));
+        assert!(xdc.contains("-filter {IS_PRIMITIVE == 0 && NAME =~ \""));
         assert!(xdc.contains("set_property USER_SLR_ASSIGNMENT SLR2 $cells"));
         let query = xdc
             .lines()
@@ -958,12 +987,24 @@ set_false_path -quiet -through [get_nets -quiet -hier -filter {NAME =~ \"*periph
         }
         assert!(xdc.contains("set_property USER_SLL_REG TRUE $sll_regs"));
         for line in xdc.lines().filter(|line| line.starts_with("set cells ")) {
+            assert!(
+                line.contains("-filter {IS_PRIMITIVE == 0 && NAME =~ \""),
+                "{line}"
+            );
             assert!(!line.contains("(/.*)?$"), "stage roots only: {line}");
         }
-        assert!(xdc
+        let sll_queries: Vec<_> = xdc
             .lines()
-            .filter(|line| line.starts_with("set sll_cells "))
-            .all(|line| line.contains("(/.*)?$")));
+            .filter(|line| line.starts_with("set sll_regs "))
+            .collect();
+        assert!(!sll_queries.is_empty(), "{xdc}");
+        for line in sll_queries {
+            assert!(
+                line.contains("-filter {IS_SEQUENTIAL == 1 && NAME =~ \""),
+                "{line}"
+            );
+            assert!(line.contains("(/.*)?$"), "{line}");
+        }
         assert!(!xdc.contains("create_pblock"));
         assert!(!xdc.contains("resize_pblock"));
     }
@@ -1006,6 +1047,16 @@ set_false_path -quiet -through [get_nets -quiet -hier -filter {NAME =~ \"*periph
         let section = pblock_section(&xdc, "SLOT_X0Y0_TO_SLOT_X0Y0");
 
         assert_eq!(section.matches("set cells [get_cells ").count(), 1);
+        let query = section
+            .lines()
+            .find(|line| line.starts_with("set cells [get_cells "))
+            .expect("batched cell query");
+        assert_eq!(
+            query.matches("^(.*/)?").count(),
+            1,
+            "common hierarchy prefix must be factored once: {query}"
+        );
+        assert!(query.ends_with("(/.*)?$\"}]"), "{query}");
         assert!(section.contains(&cell_name_regex("Worker_39")));
         assert!(section.contains("set expected_patterns [list "));
         assert!(section.contains("lsearch -regexp $cell_names $pattern"));
@@ -1035,7 +1086,17 @@ set_false_path -quiet -through [get_nets -quiet -hier -filter {NAME =~ \"*periph
                 .count(),
             2
         );
-        assert!(xdc.contains("set sll_regs [filter $sll_cells {IS_SEQUENTIAL == 1}]"));
+        assert!(!xdc.contains("sll_cells"), "{xdc}");
+        let sll_query = xdc
+            .lines()
+            .find(|line| line.starts_with("set sll_regs [get_cells "))
+            .expect("batched SLL query");
+        assert!(
+            sll_query.contains("-filter {IS_SEQUENTIAL == 1 && NAME =~ \"^(.*/)?("),
+            "{sll_query}"
+        );
+        assert_eq!(sll_query.matches("^(.*/)?").count(), 1, "{sll_query}");
+        assert!(sll_query.ends_with("(/.*)?$\"}]"), "{sll_query}");
         assert!(xdc.contains("lsearch -regexp $sll_reg_names $pattern"));
         let validate = xdc
             .find("lsearch -regexp $sll_reg_names $pattern")
@@ -1044,6 +1105,25 @@ set_false_path -quiet -through [get_nets -quiet -hier -filter {NAME =~ \"*periph
             .find("set_property USER_SLL_REG TRUE $sll_regs")
             .expect("SLL cells marked");
         assert!(validate < mark, "{xdc}");
+
+        let mut hierarchy_lines = Vec::new();
+        add_batched_cell_matches(&mut hierarchy_lines, &matches, CellPlacement::Slr(2));
+        let hierarchy_xdc = hierarchy_lines.join("\n");
+        let hierarchy_query = hierarchy_xdc
+            .lines()
+            .find(|line| line.starts_with("set cells [get_cells "))
+            .expect("batched SLR query");
+        assert!(
+            hierarchy_query.contains("-filter {IS_PRIMITIVE == 0 && NAME =~ \"^(.*/)?("),
+            "{hierarchy_query}"
+        );
+        assert_eq!(
+            hierarchy_query.matches("^(.*/)?").count(),
+            1,
+            "{hierarchy_query}"
+        );
+        assert!(hierarchy_query.ends_with(")$\"}]"), "{hierarchy_query}");
+        assert!(!hierarchy_query.contains("(/.*)?$"), "{hierarchy_query}");
     }
 
     #[test]
