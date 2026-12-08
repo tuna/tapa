@@ -305,18 +305,18 @@ fn restore_platform_pblock_parents() -> [String; 5] {
 ///
 /// These are emitted verbatim after the placement constraints. They are plain Tcl
 /// (no design-specific interpolation) so they are easy to audit and disable.
-fn reset_timing_constraints() -> [String; 2] {
+fn reset_timing_constraints() -> [String; 4] {
     [
-        // TAPA's own reset driver net, platform-agnostic.
-        "set_false_path -quiet -through [get_nets -quiet -hier \
-         -filter {NAME =~ \"*__tapa_control_fabric_reset_n*\"}]"
+        // Match TAPA's own fabric-reset net and any Vitis-shell reset
+        // synchronizer net that feeds it, then resolve each hierarchical group
+        // to its unique top net so Vivado records one `-through` exception per
+        // reset tree instead of one per submodule alias.
+        "set tapa_reset_nets [get_nets -quiet -hierarchical {*__tapa_control_fabric_reset_n* *peripheral_aresetn*}]"
             .to_string(),
-        // The platform reset synchronizer output that feeds it. The net name is
-        // Vitis-shell-specific, so `-quiet` makes this a harmless no-op on shells
-        // that do not expose it.
-        "set_false_path -quiet -through [get_nets -quiet -hier \
-         -filter {NAME =~ \"*peripheral_aresetn*\"}]"
+        "if {[llength $tapa_reset_nets]} {".to_string(),
+        "  set_false_path -quiet -through [get_nets -quiet -top_net_of_hierarchical_group -segments $tapa_reset_nets]"
             .to_string(),
+        "}".to_string(),
     ]
 }
 
@@ -508,14 +508,20 @@ fn add_batched_cell_matches(
 
     append_batched_cell_query(lines, "sll_regs", &sll_patterns, Some("IS_SEQUENTIAL == 1"));
     lines.push("if {![llength $sll_regs]} { error \"TAPA floorplan ERROR: expected sequential pipeline cells were not found\" }".to_string());
-    lines.push("set sll_reg_names [get_property NAME $sll_regs]".to_string());
+    lines.extend([
+        "set sll_reg_parent_set [dict create]".to_string(),
+        "foreach name [get_property NAME $sll_regs] {".to_string(),
+        "  dict set sll_reg_parent_set [regsub {/[^/]*$} $name {}] 1".to_string(),
+        "}".to_string(),
+        "set sll_reg_parents [dict keys $sll_reg_parent_set]".to_string(),
+    ]);
     lines.push(format!(
         "set expected_sll_patterns [list {}]",
         tcl_pattern_list(&sll_patterns)
     ));
     lines.extend([
         "foreach pattern $expected_sll_patterns {".to_string(),
-        "  if {[lsearch -regexp $sll_reg_names $pattern] < 0} {".to_string(),
+        "  if {[lsearch -regexp $sll_reg_parents $pattern] < 0} {".to_string(),
         "    error \"TAPA floorplan ERROR: expected sequential cells matching `$pattern` were not found\""
             .to_string(),
         "  }".to_string(),
@@ -857,8 +863,10 @@ add_cells_to_pblock SLOT_X0Y0_TO_SLOT_X0Y0 $cells
 set cells [get_cells -quiet -hierarchical -regexp -filter {NAME =~ \"^(.*/)?fifo_VecAdd(_fifo)?(/.*)?$\"}]
 if {![llength $cells]} { error \"TAPA floorplan ERROR: expected cell `fifo_VecAdd` was not found\" }
 add_cells_to_pblock SLOT_X0Y0_TO_SLOT_X0Y0 $cells
-set_false_path -quiet -through [get_nets -quiet -hier -filter {NAME =~ \"*__tapa_control_fabric_reset_n*\"}]
-set_false_path -quiet -through [get_nets -quiet -hier -filter {NAME =~ \"*peripheral_aresetn*\"}]
+set tapa_reset_nets [get_nets -quiet -hierarchical {*__tapa_control_fabric_reset_n* *peripheral_aresetn*}]
+if {[llength $tapa_reset_nets]} {
+  set_false_path -quiet -through [get_nets -quiet -top_net_of_hierarchical_group -segments $tapa_reset_nets]
+}
 ";
         assert_eq!(emit_xdc(&result, &device).expect("render"), expected);
     }
@@ -917,8 +925,10 @@ dict for {pblock parent} $tapa_platform_pblocks {
     set_property PARENT $parent [get_pblocks $pblock]
   }
 }
-set_false_path -quiet -through [get_nets -quiet -hier -filter {NAME =~ \"*__tapa_control_fabric_reset_n*\"}]
-set_false_path -quiet -through [get_nets -quiet -hier -filter {NAME =~ \"*peripheral_aresetn*\"}]
+set tapa_reset_nets [get_nets -quiet -hierarchical {*__tapa_control_fabric_reset_n* *peripheral_aresetn*}]
+if {[llength $tapa_reset_nets]} {
+  set_false_path -quiet -through [get_nets -quiet -top_net_of_hierarchical_group -segments $tapa_reset_nets]
+}
 ";
         let device = select_device("u280").expect("u280");
         assert_eq!(emit_xdc(&result, &device).expect("render"), expected);
@@ -1097,9 +1107,18 @@ set_false_path -quiet -through [get_nets -quiet -hier -filter {NAME =~ \"*periph
         );
         assert_eq!(sll_query.matches("^(.*/)?").count(), 1, "{sll_query}");
         assert!(sll_query.ends_with("(/.*)?$\"}]"), "{sll_query}");
-        assert!(xdc.contains("lsearch -regexp $sll_reg_names $pattern"));
+        assert!(
+            xdc.contains("dict set sll_reg_parent_set [regsub {/[^/]*$} $name {}] 1"),
+            "{xdc}"
+        );
+        assert!(
+            xdc.contains("set sll_reg_parents [dict keys $sll_reg_parent_set]"),
+            "{xdc}"
+        );
+        assert!(!xdc.contains("lmap "), "{xdc}");
+        assert!(xdc.contains("lsearch -regexp $sll_reg_parents $pattern"));
         let validate = xdc
-            .find("lsearch -regexp $sll_reg_names $pattern")
+            .find("lsearch -regexp $sll_reg_parents $pattern")
             .expect("sequential matches validated");
         let mark = xdc
             .find("set_property USER_SLL_REG TRUE $sll_regs")
