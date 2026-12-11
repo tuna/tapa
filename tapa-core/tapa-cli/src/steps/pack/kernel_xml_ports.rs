@@ -56,24 +56,16 @@ pub(super) fn build_kernel_xml_ports(
 }
 
 /// Add `HAS_BURST=0` and `SUPPORTS_NARROW_BURST=0` to each `m_axi` port.
-pub(super) fn m_axi_param_block(
-    ports: &[Port],
-    m_axi_bases: &BTreeMap<String, Option<u32>>,
-) -> Vec<(String, Vec<(String, String)>)> {
-    let mut out = Vec::<(String, Vec<(String, String)>)>::new();
-    let kv = vec![
+pub(super) fn m_axi_param_block(ports: &[KernelXmlPort]) -> Vec<(String, Vec<(String, String)>)> {
+    let params = vec![
         ("HAS_BURST".to_string(), "0".to_string()),
         ("SUPPORTS_NARROW_BURST".to_string(), "0".to_string()),
     ];
-    for port in ports {
-        if !port.cat.is_mmap_like() && port.ring.is_none() {
-            continue;
-        }
-        for name in projected_port_names(port, m_axi_bases) {
-            out.push((name, kv.clone()));
-        }
-    }
-    out
+    ports
+        .iter()
+        .filter(|port| port.category == PortCategory::MAxi)
+        .map(|port| (port.name.clone(), params.clone()))
+        .collect()
 }
 
 /// The registers of the top's rings, after every argument, at the offsets
@@ -104,24 +96,17 @@ pub(super) fn ring_register_ports(
 }
 
 fn projected_port_names(port: &Port, m_axi_bases: &BTreeMap<String, Option<u32>>) -> Vec<String> {
-    let base = sanitize_array_name(&port.name);
-    let default_names = port.kernel_arg_names(Target::XilinxVitis);
-    if !port.cat.is_mmap_like() {
-        return default_names;
+    if port.cat.is_mmap_like() {
+        let base = sanitize_array_name(&port.name);
+        if m_axi_bases.contains_key(&base) {
+            return vec![base];
+        }
     }
-    if m_axi_bases.contains_key(&base) {
-        return vec![base];
+    let mut names = port.kernel_arg_names(Target::XilinxVitis);
+    if port.cat.is_mmap_like() && names.iter().any(|name| m_axi_bases.contains_key(name)) {
+        names.retain(|name| m_axi_bases.contains_key(name));
     }
-    let present: Vec<String> = default_names
-        .iter()
-        .filter(|name| m_axi_bases.contains_key(*name))
-        .cloned()
-        .collect();
-    if present.is_empty() {
-        default_names
-    } else {
-        present
-    }
+    names
 }
 
 #[cfg(test)]
@@ -162,7 +147,7 @@ mod tests {
         let ports = vec![port("chan[0]", ArgCategory::Mmap, "int*", 64)];
         let out = build_kernel_xml_ports(&ports, &BTreeMap::new());
         assert_eq!(out[0].name, "chan_0");
-        let block = m_axi_param_block(&ports, &BTreeMap::new());
+        let block = m_axi_param_block(&out);
         assert_eq!(block[0].0, "chan_0");
     }
 
@@ -178,7 +163,7 @@ mod tests {
         assert_eq!(xml_ports.len(), 1);
         assert_eq!(xml_ports[0].name, "mat_a");
 
-        let block = m_axi_param_block(&ports, &m_axi_bases);
+        let block = m_axi_param_block(&xml_ports);
         assert_eq!(block.len(), 1);
         assert_eq!(block[0].0, "mat_a");
     }
@@ -198,7 +183,7 @@ mod tests {
             port("n", ArgCategory::Scalar, "int", 32),
             port("gmem", ArgCategory::Mmap, "int*", 512),
         ];
-        let block = m_axi_param_block(&ports, &BTreeMap::new());
+        let block = m_axi_param_block(&build_kernel_xml_ports(&ports, &BTreeMap::new()));
         assert_eq!(block.len(), 1);
         assert_eq!(block[0].0, "gmem");
         assert!(block[0].1.iter().any(|(k, v)| k == "HAS_BURST" && v == "0"));

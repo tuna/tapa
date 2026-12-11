@@ -29,6 +29,14 @@ pub fn top_frames(platform: Option<&str>) -> TopFrames {
     }
 }
 
+/// Reconstruct the partition using the platform selected at synthesis.
+pub fn partition(state: &tapa_ir::WorkState) -> Result<Option<AiePartition>> {
+    Ok(AiePartition::derive(
+        &state.graph,
+        top_frames(state.flow.platform.as_deref()),
+    )?)
+}
+
 /// The device an AI Engine graph compiles for. A platform installed here
 /// wins: its `.xpfm` carries the part, and every `aiecompiler` takes
 /// `--platform`, while older ones have no `--part` (2022.2, the only Vitis

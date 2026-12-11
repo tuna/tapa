@@ -12,7 +12,7 @@
 
 use camino::Utf8PathBuf;
 use std::path::Path;
-use tapa_ir::{ClockPeriod, Design, WorkState};
+use tapa_ir::{AiePartition, ClockPeriod, Design, WorkState};
 // Share the M-AXI suffix vocabulary with the other protocol readers.
 use tapa_protocol::m_axi_suffixes;
 use tapa_xilinx::{
@@ -28,20 +28,18 @@ use super::kernel_xml_ports::{build_kernel_xml_ports, m_axi_param_block, ring_re
 use super::{enforce_xo_suffix, enforce_zip_suffix, PackArgs};
 
 pub(super) fn pack_vitis(args: &PackArgs, ctx: &CliContext, state: &WorkState) -> Result<()> {
-    let design = &state.graph;
-    let top_frames = crate::aie::top_frames(state.flow.platform.as_deref());
-    if let Some(partition) =
-        tapa_ir::AiePartition::derive(design, top_frames)?.filter(crate::aie::graph_only)
-    {
-        return pack_aie_zip(args, ctx, state, &partition);
+    let partition = crate::aie::partition(state)?;
+    if let Some(graph) = partition.as_ref().filter(|p| crate::aie::graph_only(p)) {
+        return pack_aie_zip(args, ctx, state, graph);
     }
     // Keep state validation ahead of custom-RTL overlays: malformed persisted
     // state must not mutate the canonical RTL tree before packaging fails.
-    resolve_top_task(design)?;
+    resolve_top_task(&state.graph)?;
     let (_, clock_period) = resolve_device_settings(&ctx.work_dir, &state.flow)?;
     let target_mhz = tapa_xilinx::tools::vitis::target_frequency_mhz(clock_period.nanoseconds())?;
 
-    let hdl_dir = ctx.work_dir.join("rtl");
+    let work = &ctx.work_dir;
+    let hdl_dir = work.join("rtl");
     if !hdl_dir.is_dir() {
         return Err(CliError::MissingState {
             name: "RTL directory (run `tapa synth` first, or chain \
@@ -53,27 +51,19 @@ pub(super) fn pack_vitis(args: &PackArgs, ctx: &CliContext, state: &WorkState) -
 
     super::apply_pack_overlays(args, ctx, &hdl_dir)?;
 
-    let output_path = enforce_xo_suffix(args.output.as_ref());
+    let xo = enforce_xo_suffix(args.output.as_ref());
     ctx.with_tool_runner(|runner| {
-        package_prepared_vitis_rtl(runner, state, &hdl_dir, &output_path, Some(&ctx.work_dir))?;
-        let platform = state.flow.platform.as_deref().unwrap_or_default();
-        if let Some(partition) = write_aie_sidecars(
-            &ctx.work_dir,
-            design,
-            state.flow.skip_aie,
-            platform,
-            &output_path,
-        )? {
+        package_prepared_vitis_rtl(runner, state, partition.as_ref(), &hdl_dir, &xo, Some(work))?;
+        if let Some(partition) = write_aie_sidecars(work, state, partition, &xo)? {
+            let platform = state.flow.platform.as_deref().unwrap_or_default();
             write_aie_pl_control(
                 runner,
-                &ctx.work_dir,
+                work,
                 platform,
                 target_mhz,
                 partition.run_forever,
-                &output_path,
+                &xo,
             )?;
-        } else {
-            remove_aie_control(&output_path)?;
         }
         Ok(())
     })
@@ -132,11 +122,12 @@ fn pack_aie_zip(
 pub fn package_prepared_vitis_rtl(
     runner: &dyn ToolRunner,
     state: &WorkState,
+    partition: Option<&AiePartition>,
     rtl_dir: &Path,
     xo_path: &Path,
     report_work_dir: Option<&Path>,
 ) -> Result<Utf8PathBuf> {
-    let inputs = prepare_package_inputs(state, rtl_dir, xo_path, report_work_dir)?;
+    let inputs = prepare_package_inputs(state, partition, rtl_dir, xo_path, report_work_dir)?;
     Ok(xilinx_pack_xo(runner, &inputs)?)
 }
 
@@ -188,7 +179,8 @@ pub fn package_prepared_slash_zip(
 
     let staging = tempfile::tempdir()?;
     let unused_xo = staging.path().join("unused.xo");
-    let inputs = prepare_package_inputs(state, rtl_dir, &unused_xo, None)?;
+    let partition = crate::aie::partition(state)?;
+    let inputs = prepare_package_inputs(state, partition.as_ref(), rtl_dir, &unused_xo, None)?;
     let hls_data = emit_slash_hls_data(&inputs.kernel_xml)?;
     let kernel_xml = emit_kernel_xml(&inputs.kernel_xml)?;
     let ip_dir = staging.path().join("impl/ip");
@@ -234,14 +226,15 @@ fn validate_slash_top(state: &WorkState) -> Result<()> {
 
 fn prepare_package_inputs(
     state: &WorkState,
+    partition: Option<&AiePartition>,
     rtl_dir: &Path,
     output_path: &Path,
     report_work_dir: Option<&Path>,
 ) -> Result<PackageXoInputs> {
-    let design = &crate::aie::pl_graph(
-        &state.graph,
-        crate::aie::top_frames(state.flow.platform.as_deref()),
-    )?;
+    let projected = partition
+        .map(|p| p.pl_projection(&state.graph))
+        .transpose()?;
+    let design = projected.as_ref().unwrap_or(&state.graph);
     let flow = &state.flow;
     let top_task = resolve_top_task(design)?;
     let state_root = report_work_dir
@@ -277,12 +270,12 @@ fn prepare_package_inputs(
             part_num,
             clock_period: clock_period.to_string(),
         })
+        .m_axi_params(m_axi_param_block(&kernel_ports))
         .kernel_xml(KernelXmlArgs {
             top_name: design.top.clone(),
             ports: kernel_ports,
         })
         .kernel_out_path(crate::util::utf8(output_path))
-        .m_axi_params(m_axi_param_block(&top_task.ports, &top_m_axi_bases))
         .report_paths(report_paths)
         .build())
 }
@@ -519,12 +512,10 @@ fn remove_aie_control(xo: &Path) -> Result<()> {
 }
 
 fn remove_aie_sidecars(xo: &Path) -> Result<()> {
-    let (libadf, cfg) = crate::aie::sidecars(xo);
-    if libadf.exists() {
-        fs_err::remove_file(libadf)?;
-    }
-    if cfg.exists() {
-        fs_err::remove_file(cfg)?;
+    for path in <[_; 2]>::from(crate::aie::sidecars(xo)) {
+        if path.exists() {
+            fs_err::remove_file(path)?;
+        }
     }
     remove_aie_control(xo)
 }
@@ -570,21 +561,18 @@ fn write_aie_pl_control(
 /// returns the partition packaged, if any.
 fn write_aie_sidecars(
     work_dir: &Path,
-    design: &Design,
-    skip_aie: bool,
-    platform: &str,
+    state: &WorkState,
+    partition: Option<AiePartition>,
     xo: &Path,
-) -> Result<Option<tapa_ir::AiePartition>> {
-    let Some(partition) =
-        tapa_ir::AiePartition::derive(design, crate::aie::top_frames(Some(platform)))?
-    else {
+) -> Result<Option<AiePartition>> {
+    let Some(partition) = partition else {
         remove_aie_sidecars(xo)?;
         return Ok(None);
     };
     let libadf = crate::aie::dir(work_dir, "hw").join("libadf.a");
     if !libadf.is_file() {
         remove_aie_sidecars(xo)?;
-        if skip_aie {
+        if state.flow.skip_aie {
             log::warn!(
                 "no AI Engine graph to package (synthesized with `--skip-aie`): the .xo serves \
                  hybrid cosimulation only"
@@ -597,14 +585,12 @@ fn write_aie_sidecars(
         });
     }
     let (libadf_out, cfg_out) = crate::aie::sidecars(xo);
+    let platform = state.flow.platform.as_deref().unwrap_or_default();
+    let control = tapa_xilinx::tools::aie::pl_control::required(platform);
     fs_err::copy(&libadf, &libadf_out)?;
     fs_err::write(
         &cfg_out,
-        crate::aie::link_config(
-            &design.top,
-            &partition,
-            tapa_xilinx::tools::aie::pl_control::required(platform),
-        ),
+        crate::aie::link_config(&state.graph.top, &partition, control),
     )?;
     log::info!(
         "AI Engine graph: {} and {}",
@@ -709,6 +695,10 @@ mod tests {
         state
     }
 
+    fn write_sidecars(work: &Path, state: &WorkState, xo: &Path) -> Result<Option<AiePartition>> {
+        write_aie_sidecars(work, state, crate::aie::partition(state)?, xo)
+    }
+
     fn write_stale_sidecars(xo: &Path) {
         let (libadf, cfg) = crate::aie::sidecars(xo);
         fs_err::write(libadf, "stale graph").expect("write stale graph");
@@ -731,7 +721,7 @@ mod tests {
             let xo = dir.path().join("k.xo");
             write_stale_sidecars(&xo);
             let state = aie_state(skip_aie);
-            let result = write_aie_sidecars(dir.path(), &state.graph, skip_aie, "", &xo);
+            let result = write_sidecars(dir.path(), &state, &xo);
             if skip_aie {
                 assert!(result.expect("intentional skip").is_none());
             } else {
@@ -746,7 +736,7 @@ mod tests {
         let xo = dir.path().join("k.xo");
         write_stale_sidecars(&xo);
         let state = pl_only_state();
-        assert!(write_aie_sidecars(dir.path(), &state.graph, false, "", &xo)
+        assert!(write_sidecars(dir.path(), &state, &xo)
             .expect("PL-only package")
             .is_none());
         let (libadf, cfg) = crate::aie::sidecars(&xo);
@@ -762,7 +752,7 @@ mod tests {
         fs_err::write(graph_dir.join("libadf.a"), "current graph").expect("write graph");
         let xo = dir.path().join("k.xo");
         let state = aie_state(false);
-        assert!(write_aie_sidecars(dir.path(), &state.graph, false, "", &xo)
+        assert!(write_sidecars(dir.path(), &state, &xo)
             .expect("package graph")
             .is_some());
         let (libadf, cfg) = crate::aie::sidecars(&xo);
@@ -784,16 +774,11 @@ mod tests {
         fs_err::create_dir_all(&graph_dir).expect("create graph directory");
         fs_err::write(graph_dir.join("libadf.a"), "current graph").expect("write graph");
         let xo = dir.path().join("k.xo");
-        let state = aie_state(false);
-        assert!(write_aie_sidecars(
-            dir.path(),
-            &state.graph,
-            false,
-            "xilinx_vck5000_gen4x8_qdma_2_202220_1",
-            &xo,
-        )
-        .expect("package graph")
-        .is_some());
+        let mut state = aie_state(false);
+        state.flow.platform = Some("xilinx_vck5000_gen4x8_qdma_2_202220_1".into());
+        assert!(write_sidecars(dir.path(), &state, &xo)
+            .expect("package graph")
+            .is_some());
         let (_, cfg) = crate::aie::sidecars(&xo);
         assert_eq!(
             fs_err::read_to_string(cfg).expect("read connectivity"),
@@ -847,7 +832,7 @@ mod tests {
         let runner = mock_pack_runner(dir.path(), &xo_path, "candidate-seed.xo");
 
         let output =
-            package_prepared_vitis_rtl(&runner, &packaging_state(), &rtl_dir, &xo_path, None)
+            package_prepared_vitis_rtl(&runner, &packaging_state(), None, &rtl_dir, &xo_path, None)
                 .expect("package candidate");
 
         assert_eq!(output.as_std_path(), xo_path);
@@ -881,6 +866,7 @@ mod tests {
         package_prepared_vitis_rtl(
             &runner,
             &packaging_state(),
+            None,
             &rtl_dir,
             &xo_path,
             Some(dir.path()),

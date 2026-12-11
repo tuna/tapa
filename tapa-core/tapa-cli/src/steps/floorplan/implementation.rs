@@ -452,9 +452,15 @@ fn package_candidate(
     match flow {
         Target::XilinxVitis => {
             log::info!("floorplan candidate [2/3]: packaging XO with Vivado");
-            Ok(package_prepared_vitis_rtl(
-                runner, state, &paths.rtl, &paths.xo, None,
-            )?)
+            let partition = crate::aie::partition(state)?;
+            package_prepared_vitis_rtl(
+                runner,
+                state,
+                partition.as_ref(),
+                &paths.rtl,
+                &paths.xo,
+                None,
+            )
         }
         Target::XilinxSlash => {
             log::info!("floorplan candidate [2/3]: packaging SLASH ZIP with Vivado");
