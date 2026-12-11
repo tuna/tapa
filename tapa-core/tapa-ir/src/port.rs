@@ -100,6 +100,24 @@ impl ArgCategory {
         self.into()
     }
 
+    /// An invocation can bind one channel of a plural stream parameter.
+    pub(crate) fn matches_child_port(self, port: Self) -> bool {
+        self == port
+            || matches!(
+                (self, port),
+                (Self::Istream, Self::Istreams) | (Self::Ostream, Self::Ostreams)
+            )
+    }
+
+    /// Forwarded streams keep their direction across array and frame views.
+    /// A parent `mmap` can supply an `async_mmap` through the PL bridge.
+    pub(crate) fn matches_parent_port(self, port: Self) -> bool {
+        self == port
+            || (self.is_input_stream() && port.is_input_stream())
+            || (self.is_output_stream() && port.is_output_stream())
+            || (self == Self::AsyncMmap && port == Self::Mmap)
+    }
+
     /// Whether this is an input (consumer) stream port.
     #[must_use]
     pub const fn is_input_stream(self) -> bool {

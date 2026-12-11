@@ -13,8 +13,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::{Deserialize, Serialize};
 
 use crate::error::ParseError;
+use crate::instance::ArgSource;
 use crate::interconnect::EndpointRole;
-use crate::port::ArgCategory;
+use crate::port::{ArgCategory, Port};
 use crate::target::Target;
 use crate::task::Task;
 
@@ -234,12 +235,29 @@ impl TaskGraph {
             });
         }
         self.validate_task_names()?;
-        self.validate_port_widths()?;
+        // RTL declarations use width - 1 as their most-significant index.
+        self.validate_port_field("width", |task, _, port| {
+            (port.width == 0).then(|| {
+                format!(
+                    "port `{}` of task `{task}` has width 0; a port carries at least one bit",
+                    port.name
+                )
+            })
+        })?;
         self.validate_literals()?;
         self.validate_invocations()?;
         let frames = self.summarize_hierarchy(Task::port_frames)?;
         self.validate_stream_depths()?;
-        self.validate_frame_sizes()?;
+        // The channel's bank count divides by its frame size.
+        self.validate_port_field("frame", |task, _, port| {
+            (port.frame == Some(0)).then(|| {
+                format!(
+                    "port `{}` of task `{task}` moves frames of 0 elements; a frame \
+                     holds at least one",
+                    port.name
+                )
+            })
+        })?;
         self.validate_rings()?;
         self.validate_async_mmap_widths()?;
         self.validate_frame_depths(&frames)?;
@@ -261,38 +279,20 @@ impl TaskGraph {
         }
     }
 
-    /// Every port carries at least one bit. RTL declarations use `width - 1`
-    /// as their most-significant index, so accepting zero here would either
-    /// underflow during codegen or silently turn a zero-width scalar into one
-    /// bit, depending on which projection sees it first.
-    fn validate_port_widths(&self) -> Result<(), ParseError> {
-        for (task_name, task) in &self.tasks {
-            if let Some(index) = task.ports.iter().position(|port| port.width == 0) {
-                return Err(ParseError::Schema {
-                    path: format!("tasks.{task_name}.ports[{index}].width"),
-                    message: format!(
-                        "port `{}` of task `{task_name}` has width 0; a port carries at least one bit",
-                        task.ports[index].name
-                    ),
-                });
-            }
-        }
-        Ok(())
-    }
-
-    /// A frame holds at least one element; the frame channel's bank count
-    /// and its memory port's width divide by and count down from the size.
-    fn validate_frame_sizes(&self) -> Result<(), ParseError> {
-        for (task_name, task) in &self.tasks {
-            if let Some(index) = task.ports.iter().position(|port| port.frame == Some(0)) {
-                return Err(ParseError::Schema {
-                    path: format!("tasks.{task_name}.ports[{index}].frame"),
-                    message: format!(
-                        "port `{}` of task `{task_name}` moves frames of 0 elements; a frame \
-                         holds at least one",
-                        task.ports[index].name
-                    ),
-                });
+    /// Keep the schema path and declaration order common to every port check.
+    fn validate_port_field(
+        &self,
+        field: &str,
+        problem: impl Fn(&str, &Task, &Port) -> Option<String>,
+    ) -> Result<(), ParseError> {
+        for (name, task) in &self.tasks {
+            for (index, port) in task.ports.iter().enumerate() {
+                if let Some(message) = problem(name, task, port) {
+                    return Err(ParseError::Schema {
+                        path: format!("tasks.{name}.ports[{index}].{field}"),
+                        message,
+                    });
+                }
             }
         }
         Ok(())
@@ -304,76 +304,56 @@ impl TaskGraph {
     /// `count % slots` while the RTL advances through slots in order, so only
     /// a power of two keeps them in step when the counter wraps.
     fn validate_rings(&self) -> Result<(), ParseError> {
-        for (task_name, task) in &self.tasks {
-            for (index, port) in task.ports.iter().enumerate() {
-                let Some(slots) = port.ring else {
-                    continue;
-                };
-                if self.target != Target::XilinxVitis {
-                    return Err(ParseError::Schema {
-                        path: format!("tasks.{task_name}.ports[{index}].ring"),
-                        message: format!(
-                            "ring port `{}` of task `{task_name}` appears in target `{}`; rings \
-                             exist only in `xilinx-vitis` graphs",
-                            port.name,
-                            self.target.as_str()
-                        ),
-                    });
-                }
-                let is_top_frame_stream = task_name == &self.top
-                    && task.level == crate::task::TaskLevel::Upper
-                    && matches!(port.cat, ArgCategory::Istream | ArgCategory::Ostream)
-                    && self.reached_frame(task_name, &port.name, true).is_some();
-                if !is_top_frame_stream {
-                    return Err(ParseError::Schema {
-                        path: format!("tasks.{task_name}.ports[{index}].ring"),
-                        message: format!(
-                            "ring annotation on port `{}` of task `{task_name}`; only a stream \
-                             port of the upper top task `{}` that reaches a frame port has a ring",
-                            port.name, self.top
-                        ),
-                    });
-                }
-                if !slots.is_power_of_two() {
-                    return Err(ParseError::Schema {
-                        path: format!("tasks.{task_name}.ports[{index}].ring"),
-                        message: format!(
-                            "ring port `{}` of task `{task_name}` has {slots} slots; a ring holds \
-                             a nonzero power-of-two number of frames",
-                            port.name
-                        ),
-                    });
-                }
+        self.validate_port_field("ring", |name, task, port| {
+            let slots = port.ring?;
+            if self.target != Target::XilinxVitis {
+                return Some(format!(
+                    "ring port `{}` of task `{name}` appears in target `{}`; rings \
+                     exist only in `xilinx-vitis` graphs",
+                    port.name,
+                    self.target.as_str()
+                ));
             }
-        }
-        Ok(())
+            let is_top_frame_stream = name == self.top
+                && task.level == crate::task::TaskLevel::Upper
+                && matches!(port.cat, ArgCategory::Istream | ArgCategory::Ostream)
+                && self.reached_frame(name, &port.name, true).is_some();
+            if !is_top_frame_stream {
+                return Some(format!(
+                    "ring annotation on port `{}` of task `{name}`; only a stream \
+                     port of the upper top task `{}` that reaches a frame port has a ring",
+                    port.name, self.top
+                ));
+            }
+            (!slots.is_power_of_two()).then(|| {
+                format!(
+                    "ring port `{}` of task `{name}` has {slots} slots; a ring holds \
+                     a nonzero power-of-two number of frames",
+                    port.name
+                )
+            })
+        })
     }
 
     /// An `async_mmap` element is a power of two of at least 8 bits: its
     /// bridge moves one element per AXI beat, and an AXI beat is a power of
     /// two of bytes.
     fn validate_async_mmap_widths(&self) -> Result<(), ParseError> {
-        for (task_name, task) in &self.tasks {
-            for (index, port) in task.ports.iter().enumerate() {
-                let width = port.width;
-                if port.cat != ArgCategory::AsyncMmap || (width >= 8 && width.is_power_of_two()) {
-                    continue;
-                }
-                let guidance = width.max(8).checked_next_power_of_two().map_or_else(
-                    || "use a power-of-two width representable in 32 bits".to_string(),
-                    |padded| format!("pad the element type to {padded} bits"),
-                );
-                return Err(ParseError::Schema {
-                    path: format!("tasks.{task_name}.ports[{index}].width"),
-                    message: format!(
-                        "async_mmap port `{}` of task `{task_name}` has {width}-bit elements; \
-                         an async_mmap element is a power of two of at least 8 bits; {guidance}",
-                        port.name
-                    ),
-                });
+        self.validate_port_field("width", |name, _, port| {
+            let width = port.width;
+            if port.cat != ArgCategory::AsyncMmap || (width >= 8 && width.is_power_of_two()) {
+                return None;
             }
-        }
-        Ok(())
+            let guidance = width.max(8).checked_next_power_of_two().map_or_else(
+                || "use a power-of-two width representable in 32 bits".to_string(),
+                |padded| format!("pad the element type to {padded} bits"),
+            );
+            Some(format!(
+                "async_mmap port `{}` of task `{name}` has {width}-bit elements; \
+                 an async_mmap element is a power of two of at least 8 bits; {guidance}",
+                port.name
+            ))
+        })
     }
 
     /// A stream a task declares holds at least one element. With a depth of
@@ -589,21 +569,6 @@ impl TaskGraph {
     /// port takes the parent's hmap of the same shape, whose channels it
     /// shares.
     fn validate_invocations(&self) -> Result<(), ParseError> {
-        let binds = |arg: ArgCategory, port: ArgCategory| {
-            arg == port
-                || matches!(
-                    (arg, port),
-                    (ArgCategory::Istream, ArgCategory::Istreams)
-                        | (ArgCategory::Ostream, ArgCategory::Ostreams)
-                )
-        };
-        let binds_parent_port = |arg: ArgCategory, port: ArgCategory| {
-            (arg.is_input_stream() && port.is_input_stream())
-                || (arg.is_output_stream() && port.is_output_stream())
-                || (arg == ArgCategory::Scalar && port == ArgCategory::Scalar)
-                || (arg == ArgCategory::Mmap && port == ArgCategory::Mmap)
-                || (arg == ArgCategory::AsyncMmap && port.is_mmap_like())
-        };
         for (task_name, task) in &self.tasks {
             for (child_name, instances) in &task.tasks {
                 let child = self
@@ -619,61 +584,51 @@ impl TaskGraph {
                     let Some(bound) = arg.name() else {
                         continue;
                     };
-                    let parent_port = task.port(bound);
-                    let parent_fifo = task.fifos.contains_key(bound);
-                    let problem = match child.port(port_name) {
-                        None => format!("`{child_name}` declares no port `{port_name}`"),
-                        Some(port) if !binds(arg.cat, port.cat) => format!(
-                            "a `{}` argument cannot bind the `{}` port `{child_name}.{}`",
-                            arg.cat.as_str(),
-                            port.cat.as_str(),
-                            port.name
-                        ),
-                        Some(port) => match parent_port {
-                            Some(parent) if !binds_parent_port(arg.cat, parent.cat) => format!(
-                                "a `{}` argument cannot bind the `{}` parent port \
-                                 `{task_name}.{bound}`",
-                                arg.cat.as_str(),
-                                parent.cat.as_str()
-                            ),
-                            Some(parent)
-                                if port.cat.is_stream()
-                                    && parent.cat.is_stream()
-                                    && port.width != parent.width =>
-                            {
-                                format!(
-                                    "the stream port `{child_name}.{port_name}` has {}-bit \
-                                     elements, but the parent stream port `{task_name}.{bound}` \
-                                     has {}-bit elements",
-                                    port.width, parent.width
-                                )
-                            }
-                            Some(parent)
-                                if port.cat == ArgCategory::Mmap
-                                    && port.chan_count.is_some()
-                                    && (parent.width, parent.chan_count, parent.chan_size)
-                                        != (port.width, port.chan_count, port.chan_size) =>
-                            {
-                                format!(
-                                    "the hmap port `{child_name}.{}` takes an hmap of its own \
-                                 shape, which `{task_name}.{bound}` is not",
-                                    port.name
-                                )
-                            }
-                            None if !parent_fifo => {
-                                format!("`{task_name}` declares no port or FIFO `{bound}`")
-                            }
-                            None if !arg.cat.is_stream() => format!(
-                                "a `{}` argument cannot bind the FIFO `{task_name}.{bound}`",
-                                arg.cat.as_str()
-                            ),
-                            Some(_) | None => continue,
-                        },
-                    };
-                    return Err(ParseError::Schema {
+                    let error = |problem: String| ParseError::Schema {
                         path: format!("tasks.{task_name}.tasks.{child_name}.args.{port_name}"),
                         message: format!("`{bound}` is bound to `{port_name}`, but {problem}"),
-                    });
+                    };
+                    let Some(port) = child.port(port_name) else {
+                        return Err(error(format!(
+                            "`{child_name}` declares no port `{port_name}`"
+                        )));
+                    };
+                    let problem = match task.port(bound) {
+                        _ if !arg.cat.matches_child_port(port.cat) => format!(
+                            "a `{}` argument cannot bind the `{}` port `{child_name}.{}`",
+                            arg.cat.as_str(), port.cat.as_str(), port.name
+                        ),
+                        Some(parent) if !arg.cat.matches_parent_port(parent.cat) => format!(
+                            "a `{}` argument cannot bind the `{}` parent port `{task_name}.{bound}`",
+                            arg.cat.as_str(), parent.cat.as_str()
+                        ),
+                        Some(parent) if port.cat.is_stream() && port.width != parent.width => format!(
+                            "the stream port `{child_name}.{port_name}` has {}-bit elements, \
+                             but the parent stream port `{task_name}.{bound}` has {}-bit elements",
+                            port.width, parent.width
+                        ),
+                        Some(parent)
+                            if port.cat == ArgCategory::Mmap
+                                && port.chan_count.is_some()
+                                && (parent.width, parent.chan_count, parent.chan_size)
+                                    != (port.width, port.chan_count, port.chan_size) =>
+                        {
+                            format!(
+                                "the hmap port `{child_name}.{}` takes an hmap of its own \
+                                 shape, which `{task_name}.{bound}` is not",
+                                port.name
+                            )
+                        }
+                        None if !task.fifos.contains_key(bound) => {
+                            format!("`{task_name}` declares no port or FIFO `{bound}`")
+                        }
+                        None if !arg.cat.is_stream() => format!(
+                            "a `{}` argument cannot bind the FIFO `{task_name}.{bound}`",
+                            arg.cat.as_str()
+                        ),
+                        Some(_) | None => continue,
+                    };
+                    return Err(error(problem));
                 }
             }
 
@@ -698,19 +653,16 @@ impl TaskGraph {
             {
                 continue;
             }
-            if let Some(&width) = widths.get(stream) {
-                if width != port.width {
-                    return Err(ParseError::Schema {
-                        path: format!("tasks.{task_name}.fifos.{stream}"),
-                        message: format!(
-                            "stream `{stream}` of task `{task_name}` binds both {width}-bit and \
-                             {}-bit child ports; every endpoint of a stream has one element width",
-                            port.width
-                        ),
-                    });
-                }
-            } else {
-                widths.insert(stream, port.width);
+            let width = *widths.entry(stream).or_insert(port.width);
+            if width != port.width {
+                return Err(ParseError::Schema {
+                    path: format!("tasks.{task_name}.fifos.{stream}"),
+                    message: format!(
+                        "stream `{stream}` of task `{task_name}` binds both {width}-bit and \
+                         {}-bit child ports; every endpoint of a stream has one element width",
+                        port.width
+                    ),
+                });
             }
         }
         Ok(())
@@ -765,70 +717,44 @@ impl TaskGraph {
     /// ports at the boundary, before they render invalid Verilog downstream.
     fn validate_literals(&self) -> Result<(), ParseError> {
         for (task_name, task) in &self.tasks {
-            for (child_name, instances) in &task.tasks {
-                for instance in instances {
-                    for (port_name, arg) in &instance.args {
-                        if let crate::instance::ArgSource::Literal(value) = &arg.arg {
-                            let path =
-                                format!("tasks.{task_name}.tasks.{child_name}.args.{port_name}");
-                            if !value.is_valid() {
-                                return Err(ParseError::Schema {
-                                    path,
-                                    message: format!(
-                                        "invalid constant {value}: the value must fit \
-                                         a width of 1..=64 bits"
-                                    ),
-                                });
-                            }
-                            // Only a scalar port can take a constant. Every
-                            // stream/mmap consumer resolves args by name and
-                            // would silently skip the binding, leaving a
-                            // child port unconnected.
-                            if arg.cat != crate::port::ArgCategory::Scalar {
-                                return Err(ParseError::Schema {
-                                    path,
-                                    message: format!(
-                                        "constant {value} bound to a `{}` port; only \
-                                         scalar ports take constants",
-                                        arg.cat.as_str()
-                                    ),
-                                });
-                            }
-                            let port = self
-                                .tasks
-                                .get(child_name)
-                                .and_then(|child| child.port(port_name))
-                                .filter(|port| port.name == *port_name)
-                                .ok_or_else(|| ParseError::Schema {
-                                    path: path.clone(),
-                                    message: format!(
-                                        "constant {value} has no declared child port \
-                                         `{child_name}.{port_name}`"
-                                    ),
-                                })?;
-                            if !port.cat.is_scalar() {
-                                return Err(ParseError::Schema {
-                                    path,
-                                    message: format!(
-                                        "constant {value} bound to a declared `{}` port; \
-                                         only scalar ports take constants",
-                                        port.cat.as_str()
-                                    ),
-                                });
-                            }
-                            if value.width != port.width {
-                                return Err(ParseError::Schema {
-                                    path,
-                                    message: format!(
-                                        "constant {value} is {} bits wide, but the scalar port \
-                                         `{child_name}.{port_name}` is {} bits wide",
-                                        value.width, port.width
-                                    ),
-                                });
-                            }
-                        }
+            for (child, port_name, arg) in task.arguments() {
+                let ArgSource::Literal(value) = &arg.arg else {
+                    continue;
+                };
+                // Only exact scalar ports take constants. Stream/mmap consumers
+                // resolve their bindings by name and would skip a literal.
+                let port = self
+                    .tasks
+                    .get(child)
+                    .and_then(|task| task.port(port_name))
+                    .filter(|port| port.name == port_name);
+                let message = match port {
+                    _ if !value.is_valid() => format!(
+                        "invalid constant {value}: the value must fit a width of 1..=64 bits"
+                    ),
+                    _ if !arg.cat.is_scalar() => format!(
+                        "constant {value} bound to a `{}` port; only scalar ports take constants",
+                        arg.cat.as_str()
+                    ),
+                    None => {
+                        format!("constant {value} has no declared child port `{child}.{port_name}`")
                     }
-                }
+                    Some(port) if !port.cat.is_scalar() => format!(
+                        "constant {value} bound to a declared `{}` port; only scalar \
+                         ports take constants",
+                        port.cat.as_str()
+                    ),
+                    Some(port) if value.width != port.width => format!(
+                        "constant {value} is {} bits wide, but the scalar port \
+                         `{child}.{port_name}` is {} bits wide",
+                        value.width, port.width
+                    ),
+                    Some(_) => continue,
+                };
+                return Err(ParseError::Schema {
+                    path: format!("tasks.{task_name}.tasks.{child}.args.{port_name}"),
+                    message,
+                });
             }
         }
         Ok(())
