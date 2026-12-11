@@ -130,13 +130,21 @@ pub fn kernel_graph<'a>(
 /// comes after the top's own arguments, or a PL-less top's own.
 pub fn kernel_args(graph: &Graph, partition: &AiePartition) -> Result<Vec<(u32, tapa_ir::Port)>> {
     let kernel = kernel_graph(graph, partition)?;
-    let top = &kernel.tasks[&kernel.top];
-    let mut args = Vec::new();
-    let mut next = 0u32;
-    for port in &top.ports {
-        let names = port.kernel_arg_names(tapa_ir::Target::XilinxVitis);
-        args.push((next, port.clone()));
-        next += u32::try_from(names.len()).unwrap_or(u32::MAX);
+    indexed_ports(&kernel.tasks[&kernel.top].ports)
+}
+
+fn indexed_ports(ports: &[tapa_ir::Port]) -> Result<Vec<(u32, tapa_ir::Port)>> {
+    let mut args = Vec::with_capacity(ports.len());
+    let mut next = 0_u64;
+    for port in ports {
+        let index = u32::try_from(next).map_err(|_| {
+            CliError::Codegen(format!(
+                "kernel argument index {next} for `{}` exceeds 32 bits",
+                port.name
+            ))
+        })?;
+        args.push((index, port.clone()));
+        next += u64::from(port.kernel_arg_count(tapa_ir::Target::XilinxVitis));
     }
     Ok(args)
 }
@@ -283,7 +291,7 @@ pub fn warn_narrow_boundaries(partition: &AiePartition) {
         if responses.contains(&index) || stream.ring == Some(tapa_ir::RingPlio::Count) {
             continue;
         }
-        let bits = stream.words * 32;
+        let bits = u64::from(stream.words) * 32;
         if matches!(stream.kind, tapa_ir::AieStreamKind::Plio { .. }) && bits < 128 {
             log::warn!(
                 "AI Engine boundary stream `{}` moves {bits} bits per PL cycle, {}% of a \
@@ -391,7 +399,7 @@ pub fn host_streams(
     };
     let (mut plios, mut gmios) = (Vec::new(), Vec::new());
     for stream in &partition.streams {
-        let frame_words = stream.frame.map_or(1, |frame| frame * stream.words);
+        let frame_words = stream.frame_words()?.unwrap_or(1);
         let (list, input, beat_words) = match stream.kind {
             AieStreamKind::Plio { input, width } => (&mut plios, input, width / 32),
             AieStreamKind::Gmio { input } => (&mut gmios, input, frame_words),
@@ -403,19 +411,24 @@ pub fn host_streams(
             input,
             element_words: stream.words,
             beat_words,
-            transfer_words: lcm(beat_words, frame_words),
+            transfer_words: lcm(beat_words, frame_words).ok_or_else(|| {
+                CliError::Codegen(format!(
+                    "a whole transfer on `{}` with {beat_words}-word beats and {frame_words}-word frames exceeds {} words",
+                    stream.name, u32::MAX
+                ))
+            })?,
         });
     }
     Ok((plios, gmios))
 }
 
 /// The least common multiple, or 0 when either is 0.
-fn lcm(first: u32, second: u32) -> u32 {
+fn lcm(first: u32, second: u32) -> Option<u32> {
     let (mut gcd, mut rest) = (first, second);
     while rest != 0 {
         (gcd, rest) = (rest, gcd % rest);
     }
-    first.checked_div(gcd).map_or(0, |part| part * second)
+    first.checked_div(gcd).unwrap_or(0).checked_mul(second)
 }
 
 /// The package of a top on the AI Engine (`tapa pack` writes a `.zip`, as
@@ -459,6 +472,29 @@ pub fn pl_control_sidecar(xo: &Path) -> std::path::PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn channel_counts_reach_the_last_index_without_expanding_names_or_wrapping() {
+        use crate::testutil::port;
+        use tapa_ir::ArgCategory;
+        let mut memory = port("memory", ArgCategory::Mmap, "int*", 32);
+        memory.chan_count = Some(u32::MAX);
+        let scalar = port("n", ArgCategory::Scalar, "int", 32);
+        let ports = [memory, scalar, port("m", ArgCategory::Scalar, "int", 32)];
+        assert_eq!(
+            indexed_ports(&ports[..2]).expect("last index")[1].0,
+            u32::MAX
+        );
+        let err = indexed_ports(&ports).expect_err("unrepresentable index");
+        assert!(err.to_string().contains("4294967296 for `m`"));
+    }
+
+    #[test]
+    fn transfers_must_fit_whole_frames_and_beats_without_wrapping() {
+        assert_eq!(lcm(4, 6), Some(12));
+        assert_eq!(lcm(4, u32::MAX - 3), Some(u32::MAX - 3));
+        assert_eq!(lcm(4, u32::MAX), None);
+    }
 
     /// An installed platform wins over a part, since `aiecompiler` 2022.2 (the
     /// VCK5000's) has no `--part`; a part still serves when the platform is
