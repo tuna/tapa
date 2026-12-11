@@ -9,7 +9,7 @@
 use std::path::{Path, PathBuf};
 
 use clap::{Parser, ValueEnum};
-use tapa_codegen::rtl_state::{DirectMmapInterface, TopologyWithRtl};
+use tapa_codegen::rtl_state::DirectMmapInterface;
 use tapa_floorplan::{
     dse::{explore, DseCandidate, DseOptions},
     plan_with_inputs, render_xdc, ControlInterface, MemoryInterface, PartitionStrategy, PlanInputs,
@@ -23,7 +23,7 @@ use crate::context::CliContext;
 use crate::error::{CliError, Result};
 use crate::state::{json, work as work_io};
 use crate::steps::synth::rtl_codegen::{
-    collect_hdl_inputs, emit_prepared_rtl_tree, prepare_rtl_state, TaskHdlInputs,
+    collect_hdl_inputs, emit_prepared_rtl_tree, prepare_rtl_state,
 };
 
 mod implementation;
@@ -372,34 +372,6 @@ fn plan_implementation_candidates(
     Ok((candidates, infeasible))
 }
 
-fn publish_implementation_winner(
-    work_dir: &Path,
-    state: &mut WorkState,
-    rtl_state: &mut TopologyWithRtl,
-    hdl_inputs: &TaskHdlInputs,
-    connectivity: Option<&ConnectivityInput>,
-    target_mhz: u32,
-    winner: &implementation::ImplementationWinner,
-) -> Result<()> {
-    let result = winner.floorplan().clone();
-    let xdc = render_xdc(&result).map_err(|error| CliError::Floorplan(error.to_string()))?;
-    publish_floorplan_after_update(
-        work_dir,
-        &xdc,
-        connectivity.map(|input| input.bytes.as_slice()),
-        || {
-            rtl_state.floorplan = Some(result.clone());
-            emit_prepared_rtl_tree(work_dir, rtl_state, hdl_inputs)?;
-
-            state.floorplan = Some(result);
-            work_io::store(work_dir, state)?;
-            winner.publish_artifacts(work_dir, target_mhz)
-        },
-    )?;
-    winner.log_selection(work_dir);
-    Ok(())
-}
-
 #[allow(
     clippy::too_many_lines,
     reason = "the floorplan step keeps planning, optional DSE, and publication in one transaction"
@@ -478,61 +450,54 @@ pub fn run(args: &FloorplanArgs, ctx: &CliContext) -> Result<()> {
         read_connectivity(args.connectivity.as_deref(), parse_vitis_config)?
     };
     let mut inputs = memory_plan_inputs(&projection.flat.top, &interfaces, connectivity.as_ref())?;
-    inputs.projection = Some(projection.clone());
+    inputs.projection = Some(projection);
     inputs.control = rtl_state
         .supports_distributed_control()
         .then(|| ControlInterface {
             has_s_axi_control: rtl_state.top_instantiates_control_s_axi(),
         });
 
-    if let Some(target) = implementation_target.as_ref() {
+    let connectivity = connectivity.as_ref().map(|input| input.bytes.as_slice());
+    let (result, implemented) = if let Some(target) = implementation_target.as_ref() {
         let (candidates, infeasible) =
             plan_implementation_candidates(args, &state, &options, &inputs, &dse_options)?;
-        let jobs = if args.dse { args.dse_jobs } else { 1 };
-        let implementation_state = state.clone();
-        return ctx.with_tool_runner(|runner| {
-            implementation::implement_and_publish(
+        let winner = ctx.with_tool_runner(|runner| {
+            implementation::Implementation {
                 runner,
-                &ctx.work_dir,
-                &implementation_state,
-                &projection,
-                &hdl_inputs,
-                connectivity.as_ref().map(|input| input.bytes.as_slice()),
+                work_dir: &ctx.work_dir,
+                state: &state,
+                rtl: &rtl_state,
+                hdl_inputs: &hdl_inputs,
+                connectivity,
                 target,
-                candidates,
-                &infeasible,
-                jobs,
-                |winner| {
-                    publish_implementation_winner(
-                        &ctx.work_dir,
-                        &mut state,
-                        &mut rtl_state,
-                        &hdl_inputs,
-                        connectivity.as_ref(),
-                        target.target_mhz(),
-                        winner,
-                    )
-                },
-            )
-        });
-    }
-
-    let result = plan_with_inputs(&state, &options, &inputs)
-        .map_err(|e| CliError::Floorplan(e.to_string()))?;
+            }
+            .run(candidates, &infeasible, args.dse_jobs)
+        })?;
+        (
+            winner.floorplan().clone(),
+            Some((winner, target.target_mhz())),
+        )
+    } else {
+        let plan = plan_with_inputs(&state, &options, &inputs)
+            .map_err(|e| CliError::Floorplan(e.to_string()))?;
+        (plan, None)
+    };
     let xdc = render_xdc(&result).map_err(|e| CliError::Floorplan(e.to_string()))?;
 
-    publish_floorplan_after_update(
-        &ctx.work_dir,
-        &xdc,
-        connectivity.as_ref().map(|input| input.bytes.as_slice()),
-        || {
-            rtl_state.floorplan = Some(result.clone());
-            emit_prepared_rtl_tree(&ctx.work_dir, &mut rtl_state, &hdl_inputs)?;
-
-            state.floorplan = Some(result);
-            work_io::store(&ctx.work_dir, &state)
-        },
-    )
+    publish_floorplan_after_update(&ctx.work_dir, &xdc, connectivity, || {
+        rtl_state.floorplan = Some(result.clone());
+        emit_prepared_rtl_tree(&ctx.work_dir, &mut rtl_state, &hdl_inputs)?;
+        state.floorplan = Some(result);
+        work_io::store(&ctx.work_dir, &state)?;
+        if let Some((winner, target_mhz)) = &implemented {
+            winner.publish_artifacts(&ctx.work_dir, *target_mhz)?;
+        }
+        Ok(())
+    })?;
+    if let Some((winner, _)) = implemented {
+        winner.log_selection(&ctx.work_dir);
+    }
+    Ok(())
 }
 
 #[cfg(test)]

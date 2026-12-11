@@ -74,6 +74,7 @@ static AP_HANDSHAKE_ASSIGN_PATTERN: LazyLock<Regex> = LazyLock::new(|| {
 /// `cleanup_hls_artifacts`/`demote_*` already operate). Only append-only
 /// fragments with no parsed original — instances, assigns, and always
 /// blocks — are tracked separately.
+#[derive(Clone)]
 pub struct MutableModule {
     /// The parsed module; its `ports`/`signals`/`parameters` are mutated
     /// in place as the upper-task instrumentation adds/removes them.

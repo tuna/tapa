@@ -21,6 +21,7 @@ use tapa_rtl::VerilogModule;
 use crate::error::CodegenError;
 
 /// Enriched state combining topology with RTL modules.
+#[derive(Clone)]
 pub struct TopologyWithRtl {
     /// The design model.
     pub design: Design,

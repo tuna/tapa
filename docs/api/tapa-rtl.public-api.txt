@@ -553,6 +553,8 @@ pub fn tapa_rtl::mutation::MutableModule::demote_output_port_regs_to_wires(&mut 
 pub fn tapa_rtl::mutation::MutableModule::emit(&self) -> core::result::Result<alloc::string::String, tapa_rtl::BuilderError>
 pub fn tapa_rtl::mutation::MutableModule::from_parsed(tapa_rtl::module::VerilogModule) -> Self
 pub fn tapa_rtl::mutation::MutableModule::remove_port(&mut self, &str)
+impl core::clone::Clone for tapa_rtl::mutation::MutableModule
+pub fn tapa_rtl::mutation::MutableModule::clone(&self) -> tapa_rtl::mutation::MutableModule
 impl core::marker::Freeze for tapa_rtl::mutation::MutableModule
 impl core::marker::Send for tapa_rtl::mutation::MutableModule
 impl core::marker::Sync for tapa_rtl::mutation::MutableModule
@@ -568,12 +570,18 @@ pub fn tapa_rtl::mutation::MutableModule::try_from(U) -> core::result::Result<T,
 impl<T, U> core::convert::TryInto<U> for tapa_rtl::mutation::MutableModule where U: core::convert::TryFrom<T>
 pub type tapa_rtl::mutation::MutableModule::Error = <U as core::convert::TryFrom<T>>::Error
 pub fn tapa_rtl::mutation::MutableModule::try_into(self) -> core::result::Result<U, <U as core::convert::TryFrom<T>>::Error>
+impl<T> alloc::borrow::ToOwned for tapa_rtl::mutation::MutableModule where T: core::clone::Clone
+pub type tapa_rtl::mutation::MutableModule::Owned = T
+pub fn tapa_rtl::mutation::MutableModule::clone_into(&self, &mut T)
+pub fn tapa_rtl::mutation::MutableModule::to_owned(&self) -> T
 impl<T> core::any::Any for tapa_rtl::mutation::MutableModule where T: 'static + ?core::marker::Sized
 pub fn tapa_rtl::mutation::MutableModule::type_id(&self) -> core::any::TypeId
 impl<T> core::borrow::Borrow<T> for tapa_rtl::mutation::MutableModule where T: ?core::marker::Sized
 pub fn tapa_rtl::mutation::MutableModule::borrow(&self) -> &T
 impl<T> core::borrow::BorrowMut<T> for tapa_rtl::mutation::MutableModule where T: ?core::marker::Sized
 pub fn tapa_rtl::mutation::MutableModule::borrow_mut(&mut self) -> &mut T
+impl<T> core::clone::CloneToUninit for tapa_rtl::mutation::MutableModule where T: core::clone::Clone
+pub unsafe fn tapa_rtl::mutation::MutableModule::clone_to_uninit(&self, *mut u8)
 impl<T> core::convert::From<T> for tapa_rtl::mutation::MutableModule
 pub fn tapa_rtl::mutation::MutableModule::from(T) -> T
 pub fn tapa_rtl::mutation::reg(impl core::convert::Into<alloc::string::String>) -> tapa_rtl::signal::Signal

@@ -4,9 +4,9 @@ use std::path::{Path, PathBuf};
 
 use rayon::prelude::*;
 use serde::Serialize;
+use tapa_codegen::rtl_state::TopologyWithRtl;
 use tapa_floorplan::device::select::select_device;
 use tapa_floorplan::ExactDseResourceCaps;
-use tapa_ir::transforms::FlatProjection;
 use tapa_ir::{FloorplanResult, Target, WorkState};
 use tapa_xilinx::{
     run_vitis_link, target_frequency_mhz, KernelTiming, LinkOutput, ToolRunner, VitisLinkJob,
@@ -16,7 +16,7 @@ use tapa_xilinx::{
 use crate::error::{CliError, Result};
 use crate::state::json;
 use crate::steps::pack::vitis_packaging::{package_prepared_slash_zip, package_prepared_vitis_rtl};
-use crate::steps::synth::rtl_codegen::{emit_prepared_rtl_tree, prepare_rtl_state, TaskHdlInputs};
+use crate::steps::synth::rtl_codegen::{emit_prepared_rtl_tree, TaskHdlInputs};
 
 use super::{FLOORPLAN_CONNECTIVITY, FLOORPLAN_XDC};
 
@@ -217,194 +217,155 @@ fn is_logical_platform_name(platform: &str) -> bool {
         && !platform.to_ascii_lowercase().ends_with(".xpfm")
 }
 
-/// Implement candidates in a bounded pool, then invoke `publish` exactly once
-/// for the highest-frequency success. The callback is never invoked when all
-/// candidates fail.
-#[allow(
-    clippy::too_many_arguments,
-    reason = "candidate execution needs the immutable design, generated-input, target, and publication boundaries explicitly"
-)]
-pub(super) fn implement_and_publish(
-    runner: &dyn ToolRunner,
-    work_dir: &Path,
-    state: &WorkState,
-    projection: &FlatProjection,
-    hdl_inputs: &TaskHdlInputs,
-    connectivity: Option<&[u8]>,
-    target: &ImplementationTarget,
-    candidates: Vec<PlannedCandidate>,
-    infeasible: &[InfeasibleCandidate],
-    jobs: usize,
-    publish: impl FnOnce(&ImplementationWinner) -> Result<()>,
-) -> Result<()> {
-    let worker_count = candidate_worker_count(jobs, candidates.len());
-    recreate_candidate_root(work_dir)?;
-
-    log::info!(
-        "floorplan implementation: {} feasible and {} infeasible candidate(s), {} worker(s)",
-        candidates.len(),
-        infeasible.len(),
-        worker_count,
-    );
-    let run = |candidate: PlannedCandidate| {
-        implement_one(
-            runner,
-            work_dir,
-            state,
-            projection,
-            hdl_inputs,
-            connectivity,
-            target,
-            candidate,
-        )
-    };
-    let outcomes = match worker_count {
-        0 => Vec::new(),
-        1 => candidates.into_iter().map(run).collect(),
-        _ => crate::util::run_in_pool(
-            worker_count,
-            "DSE implementation",
-            CliError::Floorplan,
-            || candidates.into_par_iter().map(run).collect::<Vec<_>>(),
-        )?,
-    };
-
-    persist_diagnostics(work_dir, &outcomes, infeasible)?;
-    finish_with_winner(outcomes, infeasible, runner, publish)
-}
-
 fn candidate_worker_count(requested_jobs: usize, candidate_count: usize) -> usize {
     requested_jobs.min(candidate_count)
 }
 
-#[allow(
-    clippy::too_many_arguments,
-    reason = "the per-candidate boundary keeps every filesystem and tool input explicit"
-)]
-fn implement_one(
-    runner: &dyn ToolRunner,
-    work_dir: &Path,
-    state: &WorkState,
-    projection: &FlatProjection,
-    hdl_inputs: &TaskHdlInputs,
-    connectivity: Option<&[u8]>,
-    target: &ImplementationTarget,
-    candidate: PlannedCandidate,
-) -> CandidateOutcome {
-    let outcome = match try_implement_one(
-        runner,
-        work_dir,
-        state,
-        projection,
-        hdl_inputs,
-        connectivity,
-        target,
-        &candidate,
-    ) {
-        Ok((output, vitis_job)) => {
-            ImplementationWinner::from_link(candidate, output, target.flow, vitis_job)
-        }
-        Err(error) => CandidateOutcome::Failure {
-            candidate,
-            error: error.to_string(),
-        },
-    };
-    match &outcome {
-        CandidateOutcome::Success(success) => log::info!(
-            "floorplan candidate_{:03}: implementation completed at {:.3} MHz",
-            success.candidate.index,
-            success.timing.fmax_mhz,
-        ),
-        CandidateOutcome::Failure { candidate, .. } => log::warn!(
-            "floorplan candidate_{:03}: implementation failed; diagnostics will be stored in {}",
-            candidate.index,
-            candidate_root(work_dir, candidate.index).display(),
-        ),
-    }
-    outcome
+/// The same parsed modules, interfaces and tool settings serve the whole
+/// sweep. Each worker instruments a private copy of the prepared RTL.
+pub(super) struct Implementation<'a> {
+    pub runner: &'a dyn ToolRunner,
+    pub work_dir: &'a Path,
+    pub state: &'a WorkState,
+    pub rtl: &'a TopologyWithRtl,
+    pub hdl_inputs: &'a TaskHdlInputs,
+    pub connectivity: Option<&'a [u8]>,
+    pub target: &'a ImplementationTarget,
 }
 
-#[allow(
-    clippy::too_many_arguments,
-    reason = "the per-candidate boundary keeps every filesystem and tool input explicit"
-)]
-fn try_implement_one(
-    runner: &dyn ToolRunner,
-    work_dir: &Path,
-    state: &WorkState,
-    projection: &FlatProjection,
-    hdl_inputs: &TaskHdlInputs,
-    connectivity: Option<&[u8]>,
-    target: &ImplementationTarget,
-    candidate: &PlannedCandidate,
-) -> Result<(LinkOutput, Option<Box<VitisLinkJob>>)> {
-    let paths = CandidatePaths::new(work_dir, candidate.index, &projection.flat.top);
-    paths.recreate()?;
+impl Implementation<'_> {
+    pub(super) fn run(
+        &self,
+        candidates: Vec<PlannedCandidate>,
+        infeasible: &[InfeasibleCandidate],
+        jobs: usize,
+    ) -> Result<ImplementationWinner> {
+        let worker_count = candidate_worker_count(jobs, candidates.len());
+        recreate_candidate_root(self.work_dir)?;
 
-    log::info!(
-        "floorplan candidate_{:03} [1/3]: preparing RTL ({}, realized max utilization {:.3})",
-        candidate.index,
-        candidate.caps.summary(3),
-        candidate.realized_max_utilization,
-    );
-    let mut rtl_state = prepare_rtl_state(&state.graph, hdl_inputs, Some(projection))?;
-    rtl_state.floorplan = Some(candidate.floorplan.clone());
-    emit_prepared_rtl_tree(&paths.root, &mut rtl_state, hdl_inputs)?;
-
-    let xdc = tapa_floorplan::render_xdc(&candidate.floorplan)
-        .map_err(|error| CliError::Floorplan(error.to_string()))?;
-    json::write_bytes_atomic(&paths.constraints, FLOORPLAN_XDC, xdc.as_bytes())?;
-    if let Some(bytes) = connectivity {
-        json::write_bytes_atomic(&paths.constraints, FLOORPLAN_CONNECTIVITY, bytes)?;
-    }
-
-    let mut candidate_state = state.clone();
-    candidate_state.floorplan = Some(candidate.floorplan.clone());
-    let package = package_candidate(runner, &candidate_state, &paths, work_dir, target.flow)?;
-
-    if target.flow == Target::XilinxSlash {
         log::info!(
-            "floorplan candidate_{:03} [3/3]: running SLASH implementation for {}",
-            candidate.index,
-            target.platform,
+            "floorplan implementation: {} feasible and {} infeasible candidate(s), {} worker(s)",
+            candidates.len(),
+            infeasible.len(),
+            worker_count,
         );
-        connectivity.ok_or_else(|| {
-            CliError::InvalidArg(
-                "V80 SLASH implementation requires floorplan connectivity".to_string(),
-            )
-        })?;
-        let output = tapa_xilinx::tools::slash::link(
-            runner,
-            &tapa_xilinx::tools::slash::SlashLinkJob {
-                platform: crate::steps::link::slash_platform(&candidate_state)?,
-                package,
-                config: crate::util::utf8(paths.constraints.join(FLOORPLAN_CONNECTIVITY)),
-                output: crate::util::utf8(paths.vbin.clone()),
-                work_dir: crate::util::utf8(paths.link.clone()),
-                slashkit: target.slashkit.clone(),
-                vivado: target.vivado.clone(),
-                jobs: target.vivado_threads,
-                target_mhz: target.target_mhz,
-                floorplan_xdc: Some(crate::util::utf8(paths.constraints.join(FLOORPLAN_XDC))),
-                mode: tapa_xilinx::tools::slash::SlashLinkMode::Hardware,
-            },
-        )?;
-        return Ok((output, None));
+        let run = |candidate| self.implement_one(candidate);
+        let outcomes = match worker_count {
+            0 => Vec::new(),
+            1 => candidates.into_iter().map(run).collect(),
+            _ => crate::util::run_in_pool(
+                worker_count,
+                "DSE implementation",
+                CliError::Floorplan,
+                || candidates.into_par_iter().map(run).collect::<Vec<_>>(),
+            )?,
+        };
+
+        persist_diagnostics(self.work_dir, &outcomes, infeasible)?;
+        finish_with_winner(outcomes, infeasible, self.runner)
     }
 
-    log::info!(
-        "floorplan candidate_{:03} [3/3]: running Vitis implementation",
-        candidate.index,
-    );
-    let job = vitis_candidate_job(
-        &projection.flat.top,
-        package,
-        target,
-        &paths,
-        connectivity.is_some(),
-    );
-    let output = run_vitis_link(runner, &job)?;
-    Ok((output, Some(Box::new(job))))
+    fn implement_one(&self, candidate: PlannedCandidate) -> CandidateOutcome {
+        let outcome = match self.try_implement_one(&candidate) {
+            Ok((output, vitis_job)) => {
+                ImplementationWinner::from_link(candidate, output, self.target.flow, vitis_job)
+            }
+            Err(error) => CandidateOutcome::Failure {
+                candidate,
+                error: error.to_string(),
+            },
+        };
+        match &outcome {
+            CandidateOutcome::Success(success) => log::info!(
+                "floorplan candidate_{:03}: implementation completed at {:.3} MHz",
+                success.candidate.index,
+                success.timing.fmax_mhz,
+            ),
+            CandidateOutcome::Failure { candidate, .. } => log::warn!(
+                "floorplan candidate_{:03}: implementation failed. Diagnostics in {}",
+                candidate.index,
+                candidate_root(self.work_dir, candidate.index).display(),
+            ),
+        }
+        outcome
+    }
+
+    fn try_implement_one(
+        &self,
+        candidate: &PlannedCandidate,
+    ) -> Result<(LinkOutput, Option<Box<VitisLinkJob>>)> {
+        let Self {
+            runner,
+            work_dir,
+            state,
+            rtl,
+            hdl_inputs,
+            connectivity,
+            target,
+        } = *self;
+        let top = &state.graph.top;
+        let paths = CandidatePaths::new(work_dir, candidate.index, top);
+        paths.recreate()?;
+
+        log::info!(
+            "floorplan candidate_{:03} [1/3]: preparing RTL ({}, realized max utilization {:.3})",
+            candidate.index,
+            candidate.caps.summary(3),
+            candidate.realized_max_utilization,
+        );
+        let mut rtl_state = rtl.clone();
+        rtl_state.floorplan = Some(candidate.floorplan.clone());
+        emit_prepared_rtl_tree(&paths.root, &mut rtl_state, hdl_inputs)?;
+
+        let xdc = tapa_floorplan::render_xdc(&candidate.floorplan)
+            .map_err(|error| CliError::Floorplan(error.to_string()))?;
+        json::write_bytes_atomic(&paths.constraints, FLOORPLAN_XDC, xdc.as_bytes())?;
+        if let Some(bytes) = connectivity {
+            json::write_bytes_atomic(&paths.constraints, FLOORPLAN_CONNECTIVITY, bytes)?;
+        }
+
+        let mut candidate_state = state.clone();
+        candidate_state.floorplan = Some(candidate.floorplan.clone());
+        let package = package_candidate(runner, &candidate_state, &paths, work_dir, target.flow)?;
+
+        if target.flow == Target::XilinxSlash {
+            log::info!(
+                "floorplan candidate_{:03} [3/3]: running SLASH implementation for {}",
+                candidate.index,
+                target.platform,
+            );
+            connectivity.ok_or_else(|| {
+                CliError::InvalidArg(
+                    "V80 SLASH implementation requires floorplan connectivity".to_string(),
+                )
+            })?;
+            let output = tapa_xilinx::tools::slash::link(
+                runner,
+                &tapa_xilinx::tools::slash::SlashLinkJob {
+                    platform: crate::steps::link::slash_platform(&candidate_state)?,
+                    package,
+                    config: crate::util::utf8(paths.constraints.join(FLOORPLAN_CONNECTIVITY)),
+                    output: crate::util::utf8(paths.vbin.clone()),
+                    work_dir: crate::util::utf8(paths.link.clone()),
+                    slashkit: target.slashkit.clone(),
+                    vivado: target.vivado.clone(),
+                    jobs: target.vivado_threads,
+                    target_mhz: target.target_mhz,
+                    floorplan_xdc: Some(crate::util::utf8(paths.constraints.join(FLOORPLAN_XDC))),
+                    mode: tapa_xilinx::tools::slash::SlashLinkMode::Hardware,
+                },
+            )?;
+            return Ok((output, None));
+        }
+
+        log::info!(
+            "floorplan candidate_{:03} [3/3]: running Vitis implementation",
+            candidate.index,
+        );
+        let job = vitis_candidate_job(top, package, target, &paths, connectivity.is_some());
+        let output = run_vitis_link(runner, &job)?;
+        Ok((output, Some(Box::new(job))))
+    }
 }
 
 /// The exploration link of one Vitis candidate: up to post-route timing, in
@@ -591,14 +552,12 @@ fn finish_with_winner(
     mut outcomes: Vec<CandidateOutcome>,
     infeasible: &[InfeasibleCandidate],
     runner: &dyn ToolRunner,
-    publish: impl FnOnce(&ImplementationWinner) -> Result<()>,
-) -> Result<()> {
+) -> Result<ImplementationWinner> {
     let winner = winner_index(&outcomes).ok_or_else(|| all_failed_error(&outcomes, infeasible))?;
     let CandidateOutcome::Success(winner) = outcomes.swap_remove(winner) else {
         unreachable!("winner selection only returns successful candidates")
     };
-    let winner = winner.run_final_vitis_link(runner)?;
-    publish(&winner)
+    winner.run_final_vitis_link(runner)
 }
 
 fn winner_index(outcomes: &[CandidateOutcome]) -> Option<usize> {
@@ -1058,22 +1017,17 @@ ap_clk              0.400        0.000
 "
             .to_vec(),
         );
-        let published = std::cell::Cell::new(false);
-
         let outcomes = vec![
             CandidateOutcome::Success(loser),
             CandidateOutcome::Success(winner),
         ];
         persist_diagnostics(dir.path(), &outcomes, &[]).expect("exploration diagnostics");
-        finish_with_winner(outcomes, &[], &runner, |winner| {
-            published.set(true);
-            assert_eq!(winner.candidate.index, 1);
-            assert!((winner.timing.fmax_mhz - final_fmax).abs() < f64::EPSILON);
-            winner.publish_artifacts(dir.path(), 300)
-        })
-        .expect("winner final link and publication");
-
-        assert!(published.get());
+        let winner = finish_with_winner(outcomes, &[], &runner).expect("winner final link");
+        assert_eq!(winner.candidate.index, 1);
+        assert!((winner.timing.fmax_mhz - final_fmax).abs() < f64::EPSILON);
+        winner
+            .publish_artifacts(dir.path(), 300)
+            .expect("publication");
         let calls = runner.calls();
         assert_eq!(calls.len(), 1, "only the winner gets a final link");
         let args = calls[0].local_args();
@@ -1130,14 +1084,15 @@ ap_clk              0.400        0.000
         )];
         let published = std::cell::Cell::new(false);
 
-        let error = finish_with_winner(outcomes, &[], &SlashZipPackRunner, |_| {
-            published.set(true);
-            fs_err::write(&active, "new floorplan")?;
-            fs_err::write(&state_path, "new state")?;
-            fs_err::write(&rtl_path, "new RTL")?;
-            Ok(())
-        })
-        .expect_err("all failures must reject publication");
+        let error = finish_with_winner(outcomes, &[], &SlashZipPackRunner)
+            .and_then(|_| {
+                published.set(true);
+                fs_err::write(&active, "new floorplan")?;
+                fs_err::write(&state_path, "new state")?;
+                fs_err::write(&rtl_path, "new RTL")?;
+                Ok(())
+            })
+            .expect_err("all failures must reject publication");
 
         assert!(!published.get());
         assert!(error.to_string().contains("candidate_000"));
