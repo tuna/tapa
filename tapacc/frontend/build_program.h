@@ -9,22 +9,17 @@
 
 namespace tapa::cc {
 
-// True when `loc` belongs to the selected source files — the rewritten-tree
-// mirror closure, matched by FileID.
-bool IsInSourceFiles(const clang::ASTContext& ctx, clang::SourceLocation loc,
-                     const std::set<clang::FileID>& files);
+struct Program;
 
-// Global function definitions in the selected files, in source order. Fills
-// `Program::file_funcs` for codegen's source assembly; task discovery runs on
-// MainFileFuncs instead.
-std::vector<const clang::FunctionDecl*> CollectFileFuncs(
-    const clang::ASTContext& ctx, const std::set<clang::FileID>& files);
+// Only a free function with external linkage can be a task.
+bool IsExternalFreeFunction(const clang::FunctionDecl* func);
 
-// Selected-file definitions with internal linkage (`static`, anonymous
-// namespace) and methods — everything `CollectFileFuncs` leaves out. Helpers
-// for codegen's purposes, but kept out of task discovery.
-std::vector<const clang::FunctionDecl*> CollectLocalFuncs(
-    const clang::ASTContext& ctx, const std::set<clang::FileID>& files);
+// All written declarations and definitions in the mirrored files, in source
+// order. In the rewrite pass, also collect the functions to edit in `view`.
+// Implicit template instantiations are discovered through their invokes.
+std::vector<const clang::FunctionDecl*> CollectSourceFunctions(
+    const clang::ASTContext& ctx, const std::set<clang::FileID>& files,
+    Program* view = nullptr);
 
 }  // namespace tapa::cc
 

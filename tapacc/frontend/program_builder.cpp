@@ -6,7 +6,6 @@
 #include <set>
 
 #include "clang/AST/Mangle.h"
-#include "clang/AST/RecursiveASTVisitor.h"
 #include "clang/Basic/SourceManager.h"
 #include "llvm/Support/ErrorHandling.h"
 
@@ -76,43 +75,6 @@ std::string CanonicalSignature(const clang::FunctionDecl* func) {
         func->getParamDecl(i)->getType().getCanonicalType().getAsString(policy);
   }
   return signature;
-}
-
-// Every function declaration written in the main file, in source order —
-// declarations and definitions both; the builder keys them by identity.
-// RecursiveASTVisitor does not descend into implicit template
-// instantiations, so a specialization is sighted only through the invoke
-// that instantiated it.
-class MainFileFuncs : public clang::RecursiveASTVisitor<MainFileFuncs> {
- public:
-  MainFileFuncs(const clang::ASTContext& ctx,
-                const std::set<clang::FileID>& files)
-      : ctx_(ctx), files_(files) {}
-
-  bool VisitFunctionDecl(clang::FunctionDecl* func) {
-    if (!IsInSourceFiles(ctx_, func->getLocation(), files_)) return true;
-    if (!func->isImplicit() && !func->isDefaulted() && !func->isDeleted()) {
-      funcs_.push_back(func);
-    }
-    return true;
-  }
-
-  std::vector<const clang::FunctionDecl*> TakeFuncs() {
-    return std::move(funcs_);
-  }
-
- private:
-  const clang::ASTContext& ctx_;
-  const std::set<clang::FileID>& files_;
-  std::vector<const clang::FunctionDecl*> funcs_;
-};
-
-std::vector<const clang::FunctionDecl*> CollectMainFileFuncs(
-    const clang::ASTContext& ctx, const std::set<clang::FileID>& files) {
-  MainFileFuncs collector(ctx, files);
-  // TraverseDecl mutates nothing but is non-const in the API.
-  collector.TraverseDecl(ctx.getTranslationUnitDecl());
-  return collector.TakeFuncs();
 }
 
 const char* LevelStr(TaskLevel level) {
@@ -344,8 +306,7 @@ ProgramBuilder::DefSighting ProgramBuilder::MakeFacts(
           << sighting.fqn << PresumedLocString(ctx, target->getLocation());
     }
   }
-  // isGlobal() holds for a static member function, which is no task either.
-  sighting.internal = !def->isGlobal() || llvm::isa<clang::CXXMethodDecl>(def);
+  sighting.internal = !IsExternalFreeFunction(def);
   sighting.level = LevelOf(def);
   sighting.target = ResolveTarget(def, default_target_);
   sighting.loc = PresumedLocString(ctx, def->getLocation());
@@ -360,14 +321,15 @@ ProgramBuilder::DefSighting ProgramBuilder::MakeFacts(
 // rewrite pass resolves tasks through; the index pass needs the full
 // sighting and edge index on top (IndexTuImpl).
 std::map<std::string, const clang::FunctionDecl*> ProgramBuilder::VisibleDecls(
-    clang::ASTContext& ctx, const std::set<clang::FileID>& files) const {
+    clang::ASTContext& ctx, const std::set<clang::FileID>& files,
+    Program& view) const {
   std::map<std::string, const clang::FunctionDecl*> visible;
   const auto mangler = CreateMangleContext(ctx);
   auto record = [&](const clang::FunctionDecl* func) {
     RecordVisibleDecl(visible, KeyOf(*mangler, func), func);
   };
   std::vector<const clang::FunctionDecl*> uppers;
-  for (const clang::FunctionDecl* func : CollectMainFileFuncs(ctx, files)) {
+  for (const auto* func : CollectSourceFunctions(ctx, files, &view)) {
     record(func);
     if (func->isThisDeclarationADefinition() &&
         LevelOf(func) == TaskLevel::kUpper) {
@@ -391,7 +353,7 @@ ProgramBuilder::TuIndex ProgramBuilder::IndexTuImpl(
   TuIndex index;
   const auto mangler = CreateMangleContext(ctx);
   const std::vector<const clang::FunctionDecl*> funcs =
-      CollectMainFileFuncs(ctx, files);
+      CollectSourceFunctions(ctx, files);
   const int tu = static_cast<int>(tu_files_.size());  // provisional id
 
   std::set<std::string> sighted;
@@ -990,13 +952,9 @@ bool ProgramBuilder::MergeAndDiscover() {
 
 Program ProgramBuilder::TuView(clang::ASTContext& ctx,
                                const std::vector<IncludeDirective>& log) {
-  const std::set<clang::FileID> files = TreeFiles(ctx, log);
-  const std::map<std::string, const clang::FunctionDecl*> visible =
-      VisibleDecls(ctx, files);
   Program view;
   view.top = top_;
-  view.file_funcs = CollectFileFuncs(ctx, files);
-  view.local_funcs = CollectLocalFuncs(ctx, files);
+  const auto visible = VisibleDecls(ctx, TreeFiles(ctx, log), view);
   for (const auto& [key, task] : tasks_) {
     // This TU's best decl for the task: the definition when it is visible
     // here, else a visible redeclaration (the shared header announcing a

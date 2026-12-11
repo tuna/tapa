@@ -163,11 +163,10 @@ struct Mover {
   const clang::FunctionDecl* after = nullptr;
 };
 
-// The whole program: the top-level task name, the ordered list of global
-// functions defined in the main file (drives codegen's per-task file assembly),
-// and every TAPA task reachable from the top, keyed by name.
+// One TU's view of the reachable tasks and the functions to rewrite.
 struct Program {
   std::string top;
+  // Global free functions with bodies, including their forward declarations.
   std::vector<const clang::FunctionDecl*> file_funcs;
   // Internal-linkage helpers and methods: not tasks, but they still take the
   // inline policy so the vendor cannot choose their hierarchy for us.
