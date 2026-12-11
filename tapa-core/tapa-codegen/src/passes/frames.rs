@@ -147,7 +147,7 @@ impl FrameChannel {
     /// The width of the element stream between the halves: an element and
     /// the end-of-transmission bit of the channel's element side.
     pub(super) const fn copy_width(&self) -> u32 {
-        self.data_width + 1
+        tapa_protocol::stream_data_wire_width(self.data_width)
     }
 }
 

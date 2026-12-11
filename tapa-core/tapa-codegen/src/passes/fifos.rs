@@ -145,85 +145,51 @@ fn build_internal_fifo_instance(
 
 /// Build an AXIS-to-stream or stream-to-AXIS adapter instance.
 ///
-/// `is_input`: true for `axis_to_stream_adapter`, false for `stream_to_axis_adapter`.
-fn build_axis_adapter(fifo_name: &str, data_width: u32, is_input: bool) -> ModuleInstance {
+/// Inputs write the stream. A PLIO supplies its own TLAST connection.
+fn build_axis_adapter(
+    fifo_name: &str,
+    data_width: u32,
+    is_input: bool,
+    tlast: Option<Expr>,
+) -> ModuleInstance {
     let fifo_name = sanitize_array_name(fifo_name);
-    let module_name = if is_input {
-        "axis_to_stream_adapter"
+    let (module_name, axis_side, stream_side, suffixes) = if is_input {
+        ("axis_to_stream_adapter", "s", "m", ISTREAM_SUFFIXES)
     } else {
-        "stream_to_axis_adapter"
+        ("stream_to_axis_adapter", "m", "s", OSTREAM_SUFFIXES)
     };
     let instance_name = format!("tapa_axis_{fifo_name}");
-
     let mut ports = vec![
         PortArg::new("clk", Expr::ident(HANDSHAKE_CLK)),
         PortArg::new("reset", Expr::ident(HANDSHAKE_RST)),
     ];
-
+    let pin = |name: &str, signal| PortArg::new(format!("{axis_side}_axis_{name}"), signal);
+    let wire = |suffix: &str| Expr::ident(format!("{fifo_name}_{suffix}"));
+    let axis = [
+        pin("tdata", wire("TDATA")),
+        pin("tvalid", wire("TVALID")),
+        pin("tready", wire("TREADY")),
+        pin("tlast", tlast.unwrap_or_else(|| wire("TLAST"))),
+    ];
+    let stream = suffixes.iter().map(|suffix| {
+        PortArg::new(
+            format!("{stream_side}_stream{suffix}"),
+            Expr::ident(format!("{fifo_name}{suffix}")),
+        )
+    });
     if is_input {
-        ports.extend([
-            PortArg::new("s_axis_tdata", Expr::ident(format!("{fifo_name}_TDATA"))),
-            PortArg::new("s_axis_tvalid", Expr::ident(format!("{fifo_name}_TVALID"))),
-            PortArg::new("s_axis_tready", Expr::ident(format!("{fifo_name}_TREADY"))),
-            PortArg::new("s_axis_tlast", Expr::ident(format!("{fifo_name}_TLAST"))),
-            PortArg::new("m_stream_dout", Expr::ident(format!("{fifo_name}_dout"))),
-            PortArg::new(
-                "m_stream_empty_n",
-                Expr::ident(format!("{fifo_name}_empty_n")),
-            ),
-            PortArg::new("m_stream_read", Expr::ident(format!("{fifo_name}_read"))),
-        ]);
+        ports.extend(axis);
+        ports.extend(stream);
     } else {
-        ports.extend([
-            PortArg::new("s_stream_din", Expr::ident(format!("{fifo_name}_din"))),
-            PortArg::new(
-                "s_stream_full_n",
-                Expr::ident(format!("{fifo_name}_full_n")),
-            ),
-            PortArg::new("s_stream_write", Expr::ident(format!("{fifo_name}_write"))),
-            PortArg::new("m_axis_tdata", Expr::ident(format!("{fifo_name}_TDATA"))),
-            PortArg::new("m_axis_tvalid", Expr::ident(format!("{fifo_name}_TVALID"))),
-            PortArg::new("m_axis_tready", Expr::ident(format!("{fifo_name}_TREADY"))),
-            PortArg::new("m_axis_tlast", Expr::ident(format!("{fifo_name}_TLAST"))),
-        ]);
+        ports.extend(stream);
+        ports.extend(axis);
     }
-
     ModuleInstance::new(module_name, instance_name)
         .with_params(vec![ParamArg::new(
             "DATA_WIDTH",
             Expr::int(u64::from(data_width)),
         )])
         .with_ports(ports)
-}
-
-/// A lone 32-bit word without TLAST waits in the AI Engine interface's
-/// 32-to-64-bit upsizer for a second one, in either direction. AI Engine
-/// streams carry no end-of-transmission token, so every beat of the PLIO
-/// `name` into the AI Engine asserts TLAST and the `adapter`'s own TLAST
-/// goes unused.
-fn assert_tlast_toward_aie(mm: &mut MutableModule, adapter: &mut ModuleInstance, name: &str) {
-    let unused = format!("{name}_eot_unused");
-    for port in &mut adapter.ports {
-        if port.port_name == "m_axis_tlast" {
-            port.connection = Expr::ident(&unused);
-        }
-    }
-    let _ = mm.add_signal(tapa_rtl::mutation::wire(&unused));
-    mm.add_assign(ContinuousAssign::new(
-        Expr::ident(format!("{name}_TLAST")),
-        Expr::lit("1'b1"),
-    ));
-}
-
-/// Every element an AI Engine task writes toward the PL ends with TLAST (see
-/// `assert_tlast_toward_aie`), which is no end-of-transmission token: the
-/// `adapter` from the AI Engine reads none.
-fn ignore_tlast_from_aie(adapter: &mut ModuleInstance) {
-    for port in &mut adapter.ports {
-        if port.port_name == "s_axis_tlast" {
-            port.connection = Expr::lit("1'b0");
-        }
-    }
 }
 
 /// The AXIS ports of the PLIO `name`, `width` bits, in the top `mm`, and its
@@ -248,16 +214,25 @@ pub(super) fn add_plio_adapter(mm: &mut MutableModule, name: &str, width: u32, f
 /// A PLIO has no corresponding HLS port. Supply its AXIS pins and
 /// translate between the two conventions for TLAST.
 fn add_axis_adapter(mm: &mut MutableModule, name: &str, width: u32, input: bool, plio: bool) {
-    let mut adapter = build_axis_adapter(name, width, input);
-    if plio {
+    // PLIO beats carry TLAST so a lone 32-bit word need not wait for
+    // another in the upsizer. This marks a beat, never stream termination.
+    let tlast = if plio {
         add_plio_axis_ports(mm, name, width, input);
         if input {
-            ignore_tlast_from_aie(&mut adapter);
+            Some(Expr::lit("1'b0"))
         } else {
-            assert_tlast_toward_aie(mm, &mut adapter, name);
+            let unused = format!("{name}_eot_unused");
+            let _ = mm.add_signal(tapa_rtl::mutation::wire(&unused));
+            mm.add_assign(ContinuousAssign::new(
+                Expr::ident(format!("{name}_TLAST")),
+                Expr::lit("1'b1"),
+            ));
+            Some(Expr::ident(unused))
         }
-    }
-    mm.add_instance(adapter);
+    } else {
+        None
+    };
+    mm.add_instance(build_axis_adapter(name, width, input, tlast));
 }
 
 /// The AXIS ports of a top-level stream wired to an AI Engine PLIO; the
@@ -376,46 +351,36 @@ fn resolve_fifo_width(
     producer: &tapa_ir::FifoEndpoint<'_>,
     fifo_name: &str,
 ) -> Result<u32, CodegenError> {
-    // Check attached RTL module for producer port width
-    if let Some(mm) = modules.get(&producer.reference.0) {
+    let rtl = modules.get(&producer.reference.0).and_then(|module| {
+        let header = &module.inner;
         if let Some(binding) = producer.binding {
-            let port_name = binding.port_name;
-            for suffix in ["_din", "_dout"] {
-                if let Some(port) = mm.inner.get_port_of(port_name, suffix) {
-                    if let Some(width) = port.bit_width() {
-                        return Ok(width);
-                    }
-                }
-            }
+            ["_din", "_dout"]
+                .into_iter()
+                .find_map(|suffix| header.get_port_of(binding.port_name, suffix)?.bit_width())
         } else {
-            // Incomplete external topology may not identify the logical port;
-            // use the first matching stream signal as a best-effort width.
-            for port in &mm.inner.ports {
-                if STREAM_DATA_SUFFIXES
-                    .iter()
-                    .any(|suffix| port.name.ends_with(suffix))
-                {
-                    if let Some(width) = port.bit_width() {
-                        return Ok(width);
-                    }
-                }
-            }
+            // Incomplete external topology may lack a logical port. Use
+            // the first stream data signal with a known width.
+            header
+                .ports
+                .iter()
+                .filter(|port| {
+                    STREAM_DATA_SUFFIXES
+                        .iter()
+                        .any(|suffix| port.name.ends_with(suffix))
+                })
+                .find_map(tapa_rtl::port::Port::bit_width)
         }
-    }
-    // Otherwise use the topology port definitions for the producer task.
-    if let Some(task) = producer.task {
-        if let Some(binding) = producer.binding {
-            if let Some(port) = binding.port.filter(|port| port.cat.is_output_stream()) {
-                return Ok(tapa_protocol::stream_data_wire_width(port.width));
-            }
-        }
-        for port in &task.ports {
-            if port.cat.is_output_stream() {
-                return Ok(tapa_protocol::stream_data_wire_width(port.width));
-            }
-        }
-    }
-    Err(CodegenError::FifoWidthUnresolved(fifo_name.to_owned()))
+    });
+    rtl.or_else(|| {
+        let task = producer.task?;
+        let port = producer
+            .binding
+            .and_then(|binding| binding.port)
+            .filter(|port| port.cat.is_output_stream())
+            .or_else(|| task.ports.iter().find(|port| port.cat.is_output_stream()))?;
+        Some(tapa_protocol::stream_data_wire_width(port.width))
+    })
+    .ok_or_else(|| CodegenError::FifoWidthUnresolved(fifo_name.to_owned()))
 }
 
 /// Declare one side of an element stream. Only its data includes the
@@ -657,7 +622,7 @@ mod tests {
 
     #[test]
     fn axis_input_adapter() {
-        let inst = build_axis_adapter("data_in", 32, true);
+        let inst = build_axis_adapter("data_in", 32, true, None);
         assert_eq!(inst.module_name, "axis_to_stream_adapter");
         let text = inst.to_string();
         assert!(text.contains(".DATA_WIDTH(32)"), "got:\n{text}");
@@ -673,7 +638,7 @@ mod tests {
 
     #[test]
     fn axis_output_adapter() {
-        let inst = build_axis_adapter("data_out", 64, false);
+        let inst = build_axis_adapter("data_out", 64, false, None);
         assert_eq!(inst.module_name, "stream_to_axis_adapter");
         let text = inst.to_string();
         assert!(text.contains(".DATA_WIDTH(64)"), "got:\n{text}");
