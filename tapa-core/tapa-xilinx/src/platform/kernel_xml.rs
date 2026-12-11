@@ -152,7 +152,14 @@ fn project_kernel_xml(args: &KernelXmlArgs) -> Result<(Vec<XmlPort>, Vec<XmlArg>
             PortCategory::Register { offset: at } => {
                 has_s_axi_control = true;
                 let host_size = u64::from(port.width) / 8;
-                (0u8, host_size.max(4), host_size, S_AXI_NAME.to_string(), at)
+                let size = host_size.max(4);
+                if at.checked_add(size - 1).is_none() {
+                    return Err(XilinxError::KernelXml(format!(
+                        "control register `{}` at {at:#x} ({size} bytes) exceeds u64",
+                        port.name
+                    )));
+                }
+                (0u8, size, host_size, S_AXI_NAME.to_string(), at)
             }
             PortCategory::IStream | PortCategory::OStream => {
                 let size = 8u64;
@@ -572,6 +579,25 @@ mod tests {
                 },
             ],
         }
+    }
+
+    #[test]
+    fn control_registers_must_fit_at_their_explicit_offset() {
+        let mut args = slash_test_args();
+        args.ports[1].category = PortCategory::Register {
+            offset: u64::MAX - 7,
+        };
+        let registers = render_slash_registers(&args).unwrap();
+        assert!(registers.contains(&format!("{{n_1 {}}}", u64::MAX - 3)));
+
+        args.ports[1].category = PortCategory::Register {
+            offset: u64::MAX - 3,
+        };
+        let error = render_slash_registers(&args).unwrap_err().to_string();
+        assert!(error.contains("control register `n`"), "{error}");
+        assert!(error.contains("exceeds u64"), "{error}");
+        assert_eq!(emit_kernel_xml(&args).unwrap_err().to_string(), error);
+        assert_eq!(emit_slash_hls_data(&args).unwrap_err().to_string(), error);
     }
 
     #[test]
