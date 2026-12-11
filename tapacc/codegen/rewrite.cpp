@@ -750,14 +750,9 @@ void RewriteTreeFiles(const Program& program, SynthTarget default_target,
     const bool task_redecl = spec == specs.end() &&
                              task != program.tasks.end() &&
                              !task->second.is_template_spec;
-    // A forward declaration of a task, a template task or an unreachable
-    // upper task takes its own attribute lowering only. The definition takes
-    // the rest, some of which walks the whole redeclaration chain or reaches
-    // the body through any declaration: applied per declaration, it would
-    // guard a forward declaration or rename a parameter twice.
-    if (!func->isThisDeclarationADefinition() &&
-        (task_redecl || spec != specs.end() ||
-         GetTapaTaskObject(func->getBody()) != nullptr)) {
+    // Every declaration consumes its own attributes. The definition owns
+    // the body and the signature rewrites that walk redeclarations.
+    if (!func->isThisDeclarationADefinition()) {
       if (task_redecl) RemoveInline(func, edits);
       LowerFuncAttrs(func, shared, edits);
       LowerParamAttrs(func, shared, edits);
@@ -803,16 +798,13 @@ void RewriteTreeFiles(const Program& program, SynthTarget default_target,
       shared.StripOtherTask(func, edits);
     } else {
       edits.Describe("helper function '" + func->getNameAsString() + "'");
-      if (target_defines.size() > 1 && func->isThisDeclarationADefinition()) {
+      if (target_defines.size() > 1) {
         guard_helper_definition(func);
       } else {
         shared.RewriteHelperFunc(func, edits);
         LowerFuncAttrs(func, shared, edits);
-        if (func->isThisDeclarationADefinition()) {
-          LowerParamAttrs(func, shared, edits);
-          LowerAttrs(func->getBody(), ctx, shared, edits,
-                     /*in_block=*/false);
-        }
+        LowerParamAttrs(func, shared, edits);
+        LowerAttrs(func->getBody(), ctx, shared, edits, /*in_block=*/false);
       }
     }
   }

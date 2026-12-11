@@ -268,6 +268,8 @@ void Top([[tapa::ring(SLOTS)]] tapa::istream<float>& in,
 }
 
 constexpr char kAttrs[] = R"cpp(
+  void Clear([[tapa::partition("complete")]] int values[4]);
+  void Clear([[tapa::partition("complete")]] int values[4]) { values[0] = 0; }
   float DeclFirst(int);
   inline float DeclFirst(int x) { return x + 1; }
   inline int Second(int);
@@ -380,6 +382,8 @@ TEST(Rewrite, StmtAttrsLowerToPragmas) {
 
 TEST(Rewrite, DeclAttrsAndInlineRuleLowerToPragmas) {
   const std::string code = Rewrite("attrs", kAttrs, "Top");
+  EXPECT_TRUE(Contains(
+      code, "#pragma HLS array_partition variable = values type = complete"));
   EXPECT_TRUE(Contains(code,
                        "#pragma HLS array_partition variable = a type = cyclic "
                        "factor = 32"));
