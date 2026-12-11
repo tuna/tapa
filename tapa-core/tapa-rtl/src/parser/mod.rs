@@ -241,6 +241,15 @@ endmodule
     }
 
     #[test]
+    fn literal_range_span_must_fit_in_a_port_width() {
+        let module =
+            parse_module("module Wide(input [4294967295:0] a, output [1:4294967295] b); endmodule")
+                .expect("valid literal endpoints");
+        assert_eq!(port(&module, "a").bit_width(), None);
+        assert_eq!(port(&module, "b").bit_width(), Some(u32::MAX));
+    }
+
+    #[test]
     fn parse_ansi_ports() {
         let src = "\
 module AnsiMod (

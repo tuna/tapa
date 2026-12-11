@@ -1,6 +1,6 @@
 //! Port types for Verilog module interfaces.
 
-use crate::expression::Expression;
+use crate::expression::{expression_as_u32, Expression};
 
 /// Direction of a port.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -19,17 +19,6 @@ pub struct Width {
     pub lsb: Expression,
 }
 
-impl Width {
-    /// Number of bits spanned, when both endpoints are integer
-    /// literals; `None` for symbolic widths.
-    #[must_use]
-    fn bit_count(&self) -> Option<u32> {
-        let msb = crate::expression::expression_as_u32(&self.msb)?;
-        let lsb = crate::expression::expression_as_u32(&self.lsb)?;
-        Some(msb.abs_diff(lsb) + 1)
-    }
-}
-
 /// A port extracted from a Verilog module declaration.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Port {
@@ -40,13 +29,15 @@ pub struct Port {
 }
 
 impl Port {
-    /// Bit width of the port: 1 when no width is declared, the literal
-    /// span when both endpoints are integers, `None` when symbolic.
+    /// The inclusive bit span, or one bit when no range is declared.
+    /// Symbolic ranges and spans beyond `u32` return `None`.
     #[must_use]
     pub fn bit_width(&self) -> Option<u32> {
-        match self.width.as_ref() {
-            None => Some(1),
-            Some(w) => w.bit_count(),
-        }
+        let Some(width) = &self.width else {
+            return Some(1);
+        };
+        let msb = expression_as_u32(&width.msb)?;
+        let lsb = expression_as_u32(&width.lsb)?;
+        msb.abs_diff(lsb).checked_add(1)
     }
 }
