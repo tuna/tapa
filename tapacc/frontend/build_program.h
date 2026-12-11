@@ -9,17 +9,13 @@
 
 namespace tapa::cc {
 
-struct Program;
-
 // Only a free function with external linkage can be a task.
 bool IsExternalFreeFunction(const clang::FunctionDecl* func);
 
-// All written declarations and definitions in the mirrored files, in source
-// order. In the rewrite pass, also collect the functions to edit in `view`.
+// All written declarations and definitions in mirrored files, in source order.
 // Implicit template instantiations are discovered through their invokes.
 std::vector<const clang::FunctionDecl*> CollectSourceFunctions(
-    const clang::ASTContext& ctx, const std::set<clang::FileID>& files,
-    Program* view = nullptr);
+    const clang::ASTContext& ctx, const std::set<clang::FileID>& files);
 
 }  // namespace tapa::cc
 

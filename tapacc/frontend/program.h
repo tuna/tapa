@@ -170,11 +170,10 @@ struct Mover {
 // One TU's view of the reachable tasks and the functions to rewrite.
 struct Program {
   std::string top;
-  // Global free functions with bodies, including their forward declarations.
+  // Every written function in the mirror, including forward declarations,
+  // methods and internal-linkage helpers. Template instantiations have no
+  // spelling of their own.
   std::vector<const clang::FunctionDecl*> file_funcs;
-  // Internal-linkage helpers and methods: not tasks, but they still take the
-  // inline policy so the vendor cannot choose their hierarchy for us.
-  std::vector<const clang::FunctionDecl*> local_funcs;
   std::map<std::string, TaskModel> tasks;
   // Helpers can live in a TU that cannot see the tasks that call them.
   // One guard set per backend in the graph. An empty set denotes the

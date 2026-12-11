@@ -205,10 +205,7 @@ cc_library(
     srcs = ["build_program.cpp"],
     hdrs = ["build_program.h"],
     copts = TAPACC_COPTS,
-    deps = [
-        ":program",
-        CLANG_TOOLING,
-    ],
+    deps = [CLANG_TOOLING],
 )
 
 # The multi-TU merge: index every TU, merge + discover on pure data, apply

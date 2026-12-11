@@ -105,8 +105,7 @@ class ProgramBuilder {
                      const std::vector<clang::SourceRange>& skipped,
                      const std::vector<ExpansionPragma>& pragmas);
 
-  // The per-TU Program view of the merged task set: `file_funcs` /
-  // `local_funcs` of the TU's mirrored files, plus one TaskModel per merged
+  // The written functions of the TU's mirrored files, plus one TaskModel per
   // task visible in this TU — the definition if owned here, else a visible
   // redeclaration, else omitted since its text does not exist in this TU's
   // selected source files. The rewriter only needs signatures and AST
@@ -221,8 +220,8 @@ class ProgramBuilder {
                         int tu) const;
 
   std::map<std::string, const clang::FunctionDecl*> VisibleDecls(
-      clang::ASTContext& ctx, const std::set<clang::FileID>& files,
-      Program& view) const;
+      clang::ASTContext& ctx,
+      std::vector<const clang::FunctionDecl*> funcs) const;
   std::set<clang::FileID> TreeFiles(
       clang::ASTContext& ctx, const std::vector<IncludeDirective>& log) const;
   void FillOwnedTasks(int tu, Program& view, clang::ASTContext& ctx);

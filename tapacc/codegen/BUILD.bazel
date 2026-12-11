@@ -197,6 +197,7 @@ cc_library(
         ":macro_splice",
         ":tree_writer",
         ":wrapper",
+        "//tapacc/frontend:build_program",
         "//tapacc/frontend:diag",
         "//tapacc/frontend:discover",
         "//tapacc/frontend:program",

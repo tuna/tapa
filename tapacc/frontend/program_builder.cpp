@@ -301,11 +301,10 @@ ProgramBuilder::DefSighting ProgramBuilder::MakeFacts(
 // through the invoke that instantiated it -- the invoke chain of every
 // upper-shaped definition is walked for exactly that.
 std::map<std::string, const clang::FunctionDecl*> ProgramBuilder::VisibleDecls(
-    clang::ASTContext& ctx, const std::set<clang::FileID>& files,
-    Program& view) const {
+    clang::ASTContext& ctx,
+    std::vector<const clang::FunctionDecl*> funcs) const {
   std::map<std::string, const clang::FunctionDecl*> visible;
   const auto mangler = CreateMangleContext(ctx);
-  auto funcs = CollectSourceFunctions(ctx, files, &view);
   for (size_t i = 0; i < funcs.size(); ++i) {
     const auto* func = funcs[i];
     auto [it, inserted] = visible.try_emplace(KeyOf(*mangler, func), func);
@@ -847,7 +846,8 @@ Program ProgramBuilder::TuView(clang::ASTContext& ctx,
                                const std::vector<IncludeDirective>& log) {
   Program view;
   view.top = top_;
-  const auto visible = VisibleDecls(ctx, TreeFiles(ctx, log), view);
+  view.file_funcs = CollectSourceFunctions(ctx, TreeFiles(ctx, log));
+  const auto visible = VisibleDecls(ctx, view.file_funcs);
   for (const auto& [key, task] : tasks_) {
     if (!defs_.count(key)) continue;  // generated movers have no user source
     const auto& graph = task.model;

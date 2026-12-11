@@ -271,6 +271,8 @@ void Top([[tapa::ring(SLOTS)]] tapa::istream<float>& in,
 constexpr char kAttrs[] = R"cpp(
   void Clear([[tapa::partition("complete")]] int values[4]);
   void Clear([[tapa::partition("complete")]] int values[4]) { values[0] = 0; }
+  static void Reset([[tapa::partition("complete")]] int data[4]);
+  static void Reset(int data[4]) { Clear(data); }
   float DeclFirst(int);
   inline float DeclFirst(int x) { return x + 1; }
   inline int Second(int);

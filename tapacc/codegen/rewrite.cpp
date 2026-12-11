@@ -23,6 +23,7 @@
 #include "tree_writer.h"
 #include "wrapper.h"
 
+#include "frontend/build_program.h"
 #include "frontend/diag.h"
 #include "frontend/discover.h"
 
@@ -688,18 +689,6 @@ void RewriteTreeFiles(const Program& program, SynthTarget default_target,
   // every helper's edits composed into the same expansion.
   std::map<clang::SourceLocation, std::vector<const clang::FunctionDecl*>>
       mixed_helpers;
-  const auto rewrite_helper = [&](const clang::FunctionDecl* func, bool local) {
-    if (guards.size() > 1) {
-      const auto begin =
-          edits.getSourceMgr().getExpansionLoc(func->getBeginLoc());
-      mixed_helpers[begin].push_back(func);
-    } else {
-      RewriteHelper(
-          func,
-          guards.empty() ? shared : BackendFor(guards.begin()->first, backends),
-          edits, local);
-    }
-  };
 
   using MixedVariant = std::pair<TaskModel, std::vector<std::string>>;
   const auto guard_mixed_task = [&](const std::vector<MixedVariant>& variants) {
@@ -800,13 +789,16 @@ void RewriteTreeFiles(const Program& program, SynthTarget default_target,
       shared.RewriteSignature(model, /*is_top=*/false, edits);
       RemoveFuncAttrs(func, edits);
       shared.StripOtherTask(func, edits);
+    } else if (guards.size() > 1) {
+      const auto begin =
+          edits.getSourceMgr().getExpansionLoc(func->getBeginLoc());
+      mixed_helpers[begin].push_back(func);
     } else {
-      rewrite_helper(func, /*local=*/false);
+      RewriteHelper(
+          func,
+          guards.empty() ? shared : BackendFor(guards.begin()->first, backends),
+          edits, /*params_first=*/!IsExternalFreeFunction(func));
     }
-  }
-
-  for (const auto* func : program.local_funcs) {
-    rewrite_helper(func, /*local=*/true);
   }
 
   for (const auto& group : mixed_helpers) {
