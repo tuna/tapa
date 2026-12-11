@@ -5,7 +5,7 @@
 //! placement ILP be reused for the row-level and column-level passes of
 //! multilevel placement.
 
-use crate::device::model::{bounded_border_capacity, Coor, Device, Slot};
+use crate::device::model::{Coor, Device};
 
 /// A clean bipartition of the current candidate regions.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -23,128 +23,44 @@ pub struct Cut {
 
 /// Enumerate every straight guillotine cut that does not split any region.
 ///
-/// The capacity of each neighboring region pair is computed over only their
-/// *shared* border interval, with each cell pair contributing
-/// [`bounded_border_capacity`] of its two facing declarations — the same
-/// per-boundary budget the routing MILP enforces. A cut with even one
-/// unconstrained cell pair cannot bind (wires would simply flow there), so it
-/// is omitted rather than given a huge finite budget.
+/// Sum the router's facing slot-pair capacities across a cut. Both cells
+/// must lie in the supplied regions, so partially aligned borders contribute
+/// only their shared interval. A shell-only slot can hold neither a route end
+/// nor a pipeline register. Its borders contribute no capacity even when
+/// unconstrained. Any other unconstrained pair makes the cut nonbinding.
 #[must_use]
 pub fn find_cuts_for_regions(device: &Device, regions: &[Coor]) -> Vec<Cut> {
-    let max_x = regions.iter().map(|region| region.ur_x).max().unwrap_or(0);
-    let max_y = regions.iter().map(|region| region.ur_y).max().unwrap_or(0);
-    let mut cuts = Vec::new();
-
-    for y in 0..max_y {
-        let lhs: Vec<Coor> = regions
-            .iter()
-            .copied()
-            .filter(|region| region.ur_y <= y)
-            .collect();
-        let rhs: Vec<Coor> = regions
-            .iter()
-            .copied()
-            .filter(|region| region.dl_y > y)
-            .collect();
-        push_if_clean_and_binding(device, regions, &mut cuts, format!("y={y}"), lhs, rhs);
-    }
-
-    for x in 0..max_x {
-        let lhs: Vec<Coor> = regions
-            .iter()
-            .copied()
-            .filter(|region| region.ur_x <= x)
-            .collect();
-        let rhs: Vec<Coor> = regions
-            .iter()
-            .copied()
-            .filter(|region| region.dl_x > x)
-            .collect();
-        push_if_clean_and_binding(device, regions, &mut cuts, format!("x={x}"), lhs, rhs);
-    }
-
-    cuts
-}
-
-fn push_if_clean_and_binding(
-    device: &Device,
-    all_regions: &[Coor],
-    cuts: &mut Vec<Cut>,
-    name: String,
-    lhs: Vec<Coor>,
-    rhs: Vec<Coor>,
-) {
-    if lhs.len() + rhs.len() != all_regions.len() {
-        return;
-    }
-
-    let capacity: Option<u64> = lhs
-        .iter()
-        .flat_map(|left| rhs.iter().map(move |right| (left, right)))
-        .filter(|(left, right)| left.is_neighbor(right))
-        .map(|(left, right)| border_capacity(device, left, right))
-        .sum();
-    if let Some(capacity) = capacity {
-        cuts.push(Cut {
-            name,
-            lhs,
-            rhs,
-            capacity,
-        });
-    }
-}
-
-/// Sum the per-cell-pair effective capacities along the *shared* border
-/// interval of two neighboring regions. Cells without a facing partner
-/// (partially overlapping borders) contribute nothing to this pair's border,
-/// so the cut never credits capacity the crossing wires cannot physically use.
-///
-/// A cell pair with a slot that has no fabric ([`Slot::has_fabric`])
-/// contributes nothing: a route across it would end in that slot or, passing
-/// through, leave a Body register there, and the router admits neither (its
-/// register budget for such a slot is zero). Counting the pair would let
-/// placement plan crossings no route can carry, e.g. through U250's
-/// shell-only `X1Y1`.
-///
-/// `None` when any cell pair on the shared border is unconstrained, or when
-/// the bounded pairs sum past `u64` — either way the pair cannot bind.
-fn border_capacity(device: &Device, lhs: &Coor, rhs: &Coor) -> Option<u64> {
-    let shared_x = lhs.dl_x.max(rhs.dl_x)..=lhs.ur_x.min(rhs.ur_x);
-    let shared_y = lhs.dl_y.max(rhs.dl_y)..=lhs.ur_y.min(rhs.ur_y);
-    // Each arm names one cell pair and its two facing declarations: the side
-    // `lhs` presents to `rhs`, then the side `rhs` presents back.
-    let facing: Vec<(&Slot, &Slot, u64, u64)> = if lhs.is_south_neighbor_of(rhs) {
-        shared_x
-            .filter_map(|x| device.slot(x, lhs.ur_y).zip(device.slot(x, rhs.dl_y)))
-            .map(|(near, far)| (near, far, near.wire_cap.north, far.wire_cap.south))
-            .collect()
-    } else if lhs.is_north_neighbor_of(rhs) {
-        shared_x
-            .filter_map(|x| device.slot(x, lhs.dl_y).zip(device.slot(x, rhs.ur_y)))
-            .map(|(near, far)| (near, far, near.wire_cap.south, far.wire_cap.north))
-            .collect()
-    } else if lhs.is_west_neighbor_of(rhs) {
-        shared_y
-            .filter_map(|y| device.slot(lhs.ur_x, y).zip(device.slot(rhs.dl_x, y)))
-            .map(|(near, far)| (near, far, near.wire_cap.east, far.wire_cap.west))
-            .collect()
-    } else {
-        shared_y
-            .filter_map(|y| device.slot(lhs.dl_x, y).zip(device.slot(rhs.ur_x, y)))
-            .map(|(near, far)| (near, far, near.wire_cap.west, far.wire_cap.east))
-            .collect()
+    let borders = device.boundaries();
+    let contains = |side: &[Coor], (x, y)| {
+        let cell = Coor::slot(x, y);
+        side.iter().any(|region| cell.is_inside(region))
     };
-
-    facing
-        .into_iter()
-        .try_fold(0_u64, |total, (near, far, near_cap, far_cap)| {
-            let capacity = if !near.has_fabric() || !far.has_fabric() {
-                0
-            } else {
-                bounded_border_capacity(near_cap, far_cap)?
-            };
-            total.checked_add(capacity)
-        })
+    let mut cuts = Vec::new();
+    let mut along = |axis: char, span: fn(&Coor) -> (u32, u32)| {
+        let end = regions.iter().map(|r| span(r).1).max().unwrap_or(0);
+        for line in 0..end {
+            let (lhs, rhs): (Vec<_>, Vec<_>) =
+                regions.iter().copied().partition(|r| span(r).1 <= line);
+            if rhs.iter().any(|r| span(r).0 <= line) {
+                continue;
+            }
+            let capacity = borders
+                .iter()
+                .filter(|b| b.has_fabric && contains(&lhs, b.a) && contains(&rhs, b.b))
+                .try_fold(0_u64, |sum, b| sum.checked_add(b.capacity?));
+            if let Some(capacity) = capacity {
+                cuts.push(Cut {
+                    name: format!("{axis}={line}"),
+                    lhs,
+                    rhs,
+                    capacity,
+                });
+            }
+        }
+    };
+    along('y', |r| (r.dl_y, r.ur_y));
+    along('x', |r| (r.dl_x, r.ur_x));
+    cuts
 }
 
 #[cfg(test)]
@@ -284,8 +200,8 @@ mod tests {
         let narrow = Coor::span(1, 0, 1, 0);
         let wide = Coor::span(0, 1, 2, 1);
         assert_eq!(
-            border_capacity(&device, &narrow, &wide),
-            Some(7),
+            find_cuts_for_regions(&device, &[narrow, wide])[0].capacity,
+            7,
             "only the aligned slot pair contributes: round(10 * 0.7)",
         );
     }

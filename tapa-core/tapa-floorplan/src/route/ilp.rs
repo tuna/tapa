@@ -3,7 +3,7 @@
 //!
 //! Each net selects exactly one candidate path. Every bounded boundary
 //! contributes a *hard* `sum(width * selected_path) <= capacity` row, using
-//! the same per-boundary [`bounded_border_capacity`] budget the placement
+//! the same per-boundary [`Device::boundaries`] budget the placement
 //! cuts model, so a time-limited incumbent is always a physically legal
 //! route. The objective minimizes the worst normalized utilization over the
 //! positive-capacity boundaries; on a device with no bounded boundary at all
@@ -14,7 +14,7 @@
 
 use std::collections::BTreeSet;
 
-use crate::device::model::{bounded_border_capacity, Device};
+use crate::device::model::{Boundary, Device};
 use crate::route::paths::{enumerate_paths, Cell};
 use crate::solver::assign::{add_one_of_k_row, read_one_of_k, OneOfKError};
 use crate::solver::sparse::SparseRow;
@@ -83,47 +83,6 @@ pub enum RouteError {
     /// capacity-respecting selected-path assignment.
     #[error("invalid routing solution: {0}")]
     InvalidSolution(String),
-}
-
-/// One inter-slot boundary and its usable crossing capacity, if bounded.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct Boundary {
-    a: Cell,
-    b: Cell,
-    /// Usable wire budget across this boundary; `None` when both facing
-    /// declarations are unconstrained.
-    capacity: Option<u64>,
-}
-
-/// Collect every adjacent-grid boundary in deterministic row-major order.
-fn boundaries(device: &Device) -> Vec<Boundary> {
-    let mut out = Vec::new();
-    for y in 0..device.rows {
-        for x in 0..device.cols {
-            let Some(slot) = device.slot(x, y) else {
-                continue;
-            };
-            if x + 1 < device.cols {
-                if let Some(right) = device.slot(x + 1, y) {
-                    out.push(Boundary {
-                        a: (x, y),
-                        b: (x + 1, y),
-                        capacity: bounded_border_capacity(slot.wire_cap.east, right.wire_cap.west),
-                    });
-                }
-            }
-            if y + 1 < device.rows {
-                if let Some(up) = device.slot(x, y + 1) {
-                    out.push(Boundary {
-                        a: (x, y),
-                        b: (x, y + 1),
-                        capacity: bounded_border_capacity(slot.wire_cap.north, up.wire_cap.south),
-                    });
-                }
-            }
-        }
-    }
-    out
 }
 
 /// Whether `path` uses the hop across `boundary` (in either direction).
@@ -506,7 +465,7 @@ pub fn route_nets(
     }
     validate_nets(nets, device)?;
     let candidates = candidates_for(nets, device)?;
-    let limits = boundaries(device);
+    let limits = device.boundaries();
 
     let mut lp = LpModel::new();
     // Created first so it stays `x0` whenever the balancing objective applies.

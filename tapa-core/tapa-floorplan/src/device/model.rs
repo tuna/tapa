@@ -124,6 +124,16 @@ impl Slot {
     }
 }
 
+/// Each adjacent slot pair, oriented east or north. Routing uses the wire
+/// capacity directly. Placement also requires fabric on both sides.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Boundary {
+    pub a: (u32, u32),
+    pub b: (u32, u32),
+    pub capacity: Option<u64>,
+    pub has_fabric: bool,
+}
+
 /// Physical terminal location in the planner's quarter-unit metric.
 ///
 /// The anchor remains tied to the slot carrying its tag; it refines wirelength
@@ -585,6 +595,31 @@ impl Device {
     #[must_use]
     pub fn slot(&self, x: u32, y: u32) -> Option<&Slot> {
         self.slots.iter().find(|s| s.x == x && s.y == y)
+    }
+
+    /// Row-major order, east before north, fixes the routing model's row order.
+    pub(crate) fn boundaries(&self) -> Vec<Boundary> {
+        let mut out = Vec::new();
+        for y in 0..self.rows {
+            for x in 0..self.cols {
+                let Some(a) = self.slot(x, y) else { continue };
+                let mut add = |b: &Slot, near, far| {
+                    out.push(Boundary {
+                        a: (x, y),
+                        b: (b.x, b.y),
+                        capacity: bounded_border_capacity(near, far),
+                        has_fabric: a.has_fabric() && b.has_fabric(),
+                    });
+                };
+                if let Some(b) = self.slot(x + 1, y) {
+                    add(b, a.wire_cap.east, b.wire_cap.west);
+                }
+                if let Some(b) = self.slot(x, y + 1) {
+                    add(b, a.wire_cap.north, b.wire_cap.south);
+                }
+            }
+        }
+        out
     }
 
     /// All slots carrying an exact device tag such as `HBM[7]` or
