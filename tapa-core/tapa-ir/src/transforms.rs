@@ -271,25 +271,48 @@ pub(crate) fn inline_uppers(
     graph: &TaskGraph,
     inline: &BTreeSet<&str>,
 ) -> Result<TaskGraph, TransformError> {
-    let mut out = graph.clone();
-    while let Some((parent, child)) = out.tasks.iter().find_map(|(parent, def)| {
-        def.tasks
-            .keys()
-            .find(|child| {
-                inline.contains(child.as_str())
-                    && out
-                        .tasks
-                        .get(*child)
-                        .is_some_and(|task| task.level == TaskLevel::Upper)
-            })
-            .map(|child| (parent.clone(), child.clone()))
-    }) {
-        inline_into(&mut out, &parent, &child)?;
+    // An earlier caller inlines the original definition. A later
+    // caller sees its already expanded children. Preserve that ordering
+    // without expanding owners only ever used in their original form.
+    let mut last_caller = BTreeMap::new();
+    for (parent, task) in &graph.tasks {
+        for (child, calls) in &task.tasks {
+            if !calls.is_empty() && inline.contains(child.as_str()) {
+                last_caller.insert(child.as_str(), parent.as_str());
+            }
+        }
     }
-    let mut reachable = BTreeSet::from([out.top.clone()]);
+    let mut out = graph.clone();
+    let mut tasks = BTreeMap::new();
+    for (parent, mut owner) in std::mem::take(&mut out.tasks) {
+        let name = parent.as_str();
+        if last_caller.get(name).is_some_and(|&last| last < name) {
+            continue;
+        }
+        let mut changed = false;
+        while let Some(&child) = owner
+            .tasks
+            .keys()
+            .find_map(|name| inline.get(name.as_str()))
+        {
+            let def = tasks.get(child).unwrap_or_else(|| &graph.tasks[child]);
+            expand(name, &mut owner, child, def)?;
+            changed = true;
+            // Any caller lifting this reference indirectly must have
+            // processed it before the last direct caller.
+            if last_caller.get(child) == Some(&name) {
+                tasks.remove(child);
+            }
+        }
+        if changed {
+            backfill_endpoints(&owner.tasks, &mut owner.fifos);
+        }
+        tasks.insert(parent, owner);
+    }
+
     let mut work = vec![out.top.clone()];
     while let Some(name) = work.pop() {
-        let Some(task) = out.tasks.get(&name) else {
+        let Some(task) = tasks.remove(&name) else {
             continue;
         };
         // PL projection instantiates these after inlining. Until then a
@@ -299,35 +322,21 @@ pub(crate) fn inline_uppers(
             .iter()
             .filter_map(|port| port.aie_movers.as_ref())
             .flat_map(|m| m.reads.iter().chain(&m.writes));
-        for child in task.tasks.keys().chain(movers) {
-            if reachable.insert(child.clone()) {
-                work.push(child.clone());
-            }
-        }
+        work.extend(task.tasks.keys().chain(movers).cloned());
+        out.tasks.insert(name, task);
     }
-    out.tasks.retain(|name, _| reachable.contains(name));
     Ok(out)
 }
 
 /// Inlines every instance of `child` that `parent` invokes.
-fn inline_into(graph: &mut TaskGraph, parent: &str, child: &str) -> Result<(), TransformError> {
-    let def = graph.tasks[child].clone();
-    let owner = graph
-        .tasks
-        .get_mut(parent)
-        .expect("the parent was found in this graph");
+fn expand(parent: &str, owner: &mut Task, child: &str, def: &Task) -> Result<(), TransformError> {
     let refuse = |reason: String| TransformError::Inline {
         parent: parent.to_string(),
         task: child.to_string(),
         reason,
     };
-    for (index, instance) in owner
-        .tasks
-        .remove(child)
-        .unwrap_or_default()
-        .iter()
-        .enumerate()
-    {
+    let calls = owner.tasks.remove(child).expect("selected child");
+    for (index, instance) in calls.iter().enumerate() {
         if instance.step > 0 {
             return Err(refuse(format!(
                 "it is invoked sequentially (step {})",
@@ -335,7 +344,7 @@ fn inline_into(graph: &mut TaskGraph, parent: &str, child: &str) -> Result<(), T
             )));
         }
         let scope = instance.canonical_name(child, index);
-        let fifos = scoped_fifos(&def, false, |name| scoped_name(&scope, name));
+        let fifos = scoped_fifos(def, false, |name| scoped_name(&scope, name));
         for (grandchild, inner_index, inner_instance) in def.invocations() {
             if inner_instance.step > 0 {
                 return Err(refuse(format!(
@@ -359,9 +368,8 @@ fn inline_into(graph: &mut TaskGraph, parent: &str, child: &str) -> Result<(), T
                     position: instance.position,
                 });
         }
-        lift_fifos(&def, fifos, &mut owner.fifos)?;
+        lift_fifos(def, fifos, &mut owner.fifos)?;
     }
-    backfill_endpoints(&owner.tasks, &mut owner.fifos);
     Ok(())
 }
 
