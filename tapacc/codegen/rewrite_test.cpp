@@ -85,7 +85,7 @@ TEST(Rewrite, VitisStreamsUseByteAlignedPayloadForSignatureAndWrites) {
 #include "stream.h"
                    void Copy(tapa::istream<Word>& in, tapa::ostream<Word>& out,
                              tapa::ostream<tapa::i<17>>& narrow) {
-                     out.write(in.read());
+                     out.write(CopyWord(in.read()));
                    }
                    void Top(tapa::istream<Word>& in, tapa::ostream<Word>& out,
                             tapa::ostream<tapa::i<17>>& narrow) {
@@ -105,6 +105,7 @@ TEST(Rewrite, VitisStreamsUseByteAlignedPayloadForSignatureAndWrites) {
           };
           }  // namespace tapa
           using Word = tapa::u<544>;
+          static Word CopyWord(Word word) { return word; }
           void Top(tapa::istream<Word>& in, tapa::ostream<Word>& out,
                    tapa::ostream<tapa::i<17>>& narrow);
         )cpp"}},
@@ -112,6 +113,9 @@ TEST(Rewrite, VitisStreamsUseByteAlignedPayloadForSignatureAndWrites) {
   ASSERT_TRUE(run.ok) << (run.diags.empty() ? run.json : run.diags.front());
   const auto& code = run.files.at("stream.cpp");
   const auto& header = run.files.at("stream.h");
+  // The Vitis top and its HLS child share one unguarded helper.
+  EXPECT_TRUE(Contains(header, "noinline)) static Word CopyWord")) << header;
+  EXPECT_FALSE(Contains(header, "#else")) << header;
   EXPECT_TRUE(Contains(header, "hls::stream<qdma_axis<544, 0, 0, 0> >& in"));
   EXPECT_TRUE(Contains(header, "hls::stream<qdma_axis<24, 0, 0, 0> >& narrow"));
   for (const auto* file : {&code, &header}) {

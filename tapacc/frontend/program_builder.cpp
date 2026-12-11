@@ -852,13 +852,14 @@ Program ProgramBuilder::TuView(clang::ASTContext& ctx,
     if (!defs_.count(key)) continue;  // generated movers have no user source
     const auto& graph = task.model;
     // The AI Engine compiler sets this target macro for every kernel.
-    // PL is the fallback, including generated movers and ring kernels.
-    auto& guards = view.helper_guards[graph.target];
+    // All Xilinx flows share one PL helper policy and therefore one
+    // unconditional fallback, including generated movers and ring kernels.
     if (graph.target == SynthTarget::kIgnore) {
-      guards.push_back(TaskGuardDefine(graph.name));
-    } else if (graph.target == SynthTarget::kAie) {
-      if (guards.empty()) guards.push_back("TAPA_TARGET_AIE_");
-      if (graph.HasPlKernelVariant())
+      view.helper_guards[graph.target].push_back(TaskGuardDefine(graph.name));
+    } else {
+      if (graph.target == SynthTarget::kAie)
+        view.helper_guards.try_emplace(graph.target, 1, "TAPA_TARGET_AIE_");
+      if (graph.target != SynthTarget::kAie || graph.HasPlKernelVariant())
         view.helper_guards.try_emplace(default_target_);
     }
     // This TU's best decl for the task: the definition when it is visible
