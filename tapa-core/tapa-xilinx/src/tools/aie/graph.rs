@@ -208,10 +208,8 @@ fn memory_arg(channels: &BTreeMap<&str, String>) -> String {
 
 /// The stack a kernel whose task has `locals` bytes of local variables
 /// needs, kept 16-byte aligned.
-const fn stack_size(locals: u32) -> u32 {
-    DEFAULT_STACK_BYTES
-        .saturating_add(locals)
-        .next_multiple_of(16)
+fn stack_size(locals: u32) -> u64 {
+    (u64::from(DEFAULT_STACK_BYTES) + u64::from(locals)).next_multiple_of(16)
 }
 
 /// The NoC burst of every GMIO, the longest there is.
@@ -328,12 +326,14 @@ fn kernel_params(kernel: &AieKernel, streams: &[AieStream], drain: bool) -> Resu
                 input,
                 streams: channels,
                 plural,
-                words,
-                frame,
+                ..
             } => {
                 let dir = if *input { "input" } else { "output" };
-                let ty = match frame {
-                    Some(n) => format!("tapa::aie::{dir}_frame<int32, {}>&", n * words),
+                let ty = match port
+                    .frame_words()
+                    .map_err(|err| XilinxError::AieGraph(err.0))?
+                {
+                    Some(words) => format!("tapa::aie::{dir}_frame<int32, {words}>&"),
                     None => format!("{dir}_stream<int32>*"),
                 };
                 let names: Vec<String> = channels
@@ -949,7 +949,7 @@ fn sim_main(
     } else if gmios.is_empty() {
         let _ = writeln!(out, "  {graph}.run(1);");
     } else {
-        out.push_str(&gmio_run(graph, &gmios));
+        out.push_str(&gmio_run(graph, &gmios)?);
     }
     let _ = writeln!(out, "  {graph}.end();\n  return 0;\n}}\n#endif");
     Ok(out)
@@ -957,12 +957,17 @@ fn sim_main(
 
 /// One run of a graph with GMIOs: live on x86sim, a replay on aiesim. Each
 /// waits until every output has the frames the kernels report writing.
-fn gmio_run(graph: &str, gmios: &[(&AieStream, bool)]) -> String {
-    let words = |stream: &AieStream| stream.frame.unwrap_or(1) * stream.words;
+fn gmio_run(graph: &str, gmios: &[(&AieStream, bool)]) -> Result<String> {
     let mut live = String::new();
     let mut replay = format!("  std::ifstream expected(\"{GMIO_FRAMES_FILE}\");\n");
+    let mut live_wait = String::new();
+    let mut replay_wait = String::new();
     for (stream, input) in gmios {
-        let (name, words) = (&stream.name, words(stream));
+        let name = &stream.name;
+        let words = stream
+            .frame_words()
+            .map_err(|err| XilinxError::AieGraph(err.0))?
+            .unwrap_or(stream.words);
         if *input {
             let _ = writeln!(
                 live,
@@ -973,40 +978,31 @@ fn gmio_run(graph: &str, gmios: &[(&AieStream, bool)]) -> String {
                 replay,
                 "  tapa_feed({graph}.g_{name}, \"data/{name}.txt\");"
             );
-        } else {
-            let _ = writeln!(
-                live,
-                "  std::atomic<int> done_{name}{{0}};\n  \
-                 std::thread(tapa_drain, std::ref({graph}.g_{name}), \"data/{name}.txt\", \
-                 size_t{{{words}}}, std::ref(done_{name})).detach();"
-            );
-            let _ = writeln!(
-                replay,
-                "  long expected_{name} = 0;\n  expected >> expected_{name};\n  \
-                 int32_t* out_{name} = nullptr;\n  \
-                 if (expected_{name} != 0) {{\n    \
-                 out_{name} = static_cast<int32_t*>(\n        \
-                 adf::GMIO::malloc(expected_{name} * {bytes}));\n    \
-                 {graph}.g_{name}.aie2gm_nb(out_{name}, expected_{name} * {bytes});\n  }}",
-                bytes = words * 4
-            );
-        }
-    }
-    let run = format!("  {graph}.run(1);\n  {graph}.wait();\n");
-    live.push_str(&run);
-    replay.push_str(&run);
-    for (stream, input) in gmios {
-        if *input {
             continue;
         }
-        let (name, words) = (&stream.name, words(stream));
         let _ = writeln!(
             live,
+            "  std::atomic<int> done_{name}{{0}};\n  \
+             std::thread(tapa_drain, std::ref({graph}.g_{name}), \"data/{name}.txt\", \
+             size_t{{{words}}}, std::ref(done_{name})).detach();"
+        );
+        let _ = writeln!(
+            replay,
+            "  long expected_{name} = 0;\n  expected >> expected_{name};\n  \
+             int32_t* out_{name} = nullptr;\n  \
+             if (expected_{name} != 0) {{\n    \
+             out_{name} = static_cast<int32_t*>(\n        \
+             adf::GMIO::malloc(expected_{name} * {bytes}));\n    \
+             {graph}.g_{name}.aie2gm_nb(out_{name}, expected_{name} * {bytes});\n  }}",
+            bytes = u64::from(words) * 4
+        );
+        let _ = writeln!(
+            live_wait,
             "  {{\n    int32 frames = 0;\n    {graph}.read({graph}.frames_{name}, frames);\n    \
              while (done_{name}.load() < frames) std::this_thread::yield();\n  }}"
         );
         let _ = writeln!(
-            replay,
+            replay_wait,
             "  {{\n    int32 frames = 0;\n    {graph}.read({graph}.frames_{name}, frames);\n    \
              if (frames != expected_{name}) {{\n      \
              std::printf(\"TAPA: the graph wrote %d frame(s) to `{name}`; software \
@@ -1018,9 +1014,12 @@ fn gmio_run(graph: &str, gmios: &[(&AieStream, bool)]) -> String {
              tapa_put(out, out_{name} + f * {words}, {words});\n  }}"
         );
     }
+    let run = format!("  {graph}.run(1);\n  {graph}.wait();\n");
     // Feeds and drains still wait on transfers no run will fill.
-    live.push_str("  std::fflush(nullptr);\n  std::_Exit(0);\n");
-    format!("#if defined(__X86SIM__)\n{live}#else\n{replay}#endif\n")
+    live_wait.push_str("  std::fflush(nullptr);\n  std::_Exit(0);\n");
+    Ok(format!(
+        "#if defined(__X86SIM__)\n{live}{run}{live_wait}#else\n{replay}{run}{replay_wait}#endif\n"
+    ))
 }
 
 #[cfg(test)]
@@ -1423,6 +1422,27 @@ mod tests {
                  tapa_arg3 = tapa_frames0;\n}"
             ),
             "{kernel}"
+        );
+
+        // A frame fitting in u32 words can still exceed u32 bytes. The
+        // stack allowance and alignment may cross that boundary too.
+        let mut partition = partition;
+        let elements = 1 << 28;
+        partition.kernels[0].stack_bytes = Some(u32::MAX);
+        partition.kernels[0].ports[1].kind = streams(false, vec![1], Some(elements));
+        partition.streams[1].frame = Some(elements);
+        let files = render_graph(&partition, &options).expect("large frame");
+        let graph = &files["graph.cpp"];
+        assert!(graph.contains("expected_dst * 4294967296"));
+        assert!(graph.contains("adf::stack_size(k_Pass_0) = 4294968320;"));
+
+        partition.kernels[0].ports[1].kind = streams(false, vec![1], Some(1 << 30));
+        let error = render_graph(&partition, &options).expect_err("frame exceeds u32 words");
+        assert!(
+            error
+                .to_string()
+                .contains("exceeding the representable size"),
+            "{error}"
         );
     }
 
