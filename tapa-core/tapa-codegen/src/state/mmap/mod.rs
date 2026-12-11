@@ -117,10 +117,8 @@ pub struct MMapSlave {
     /// The channel of the child's hmap port this slave carries: an upper
     /// child takes its parent's hmap through one M-AXI interface a channel.
     pub channel: Option<u32>,
-    /// Aggregated AXI thread count this port presents: a leaf child
-    /// contributes 1; an upper child that internally shares the mmap
-    /// contributes its own aggregated total, so the crossbar's
-    /// `S*_THREADS` can track every outstanding ID.
+    /// The 32-bit `S*_THREADS` parameter for this port. A leaf presents
+    /// one thread, an upper child presents the aggregate of its slaves.
     pub threads: u32,
     /// AXI ID width the child port presents (from its RTL module and
     /// any nested aggregation).
@@ -172,10 +170,18 @@ impl MMapConnection {
         self.geometry.channel_count()
     }
 
-    /// Sum of the per-slave aggregated thread counts.
+    /// Sum of the per-slave thread parameters, before packing this
+    /// interface into one lane of its parent's crossbar.
     #[must_use]
-    pub fn total_threads(&self) -> u32 {
-        self.slaves.iter().map(|s| s.threads).sum()
+    pub fn total_threads(&self) -> u64 {
+        self.slaves.iter().map(|s| u64::from(s.threads)).sum()
+    }
+
+    /// `axi_crossbar_{rd,wr}.v` slices 32 bits per slave. Larger counts
+    /// have the same effect as the largest encodable one because
+    /// `axi_crossbar_addr.v` limits active threads to `S_ACCEPT`.
+    fn parent_threads(&self) -> u32 {
+        u32::try_from(self.total_threads()).unwrap_or(u32::MAX)
     }
 }
 
@@ -281,8 +287,8 @@ impl TopologyWithRtl {
         // would need per-channel routing of an already-multiplexed ID
         // stream, which the crossbar wrapper does not implement.
         for conn in connections.values() {
-            let total_threads = conn.total_threads();
             if let [slave] = conn.slaves.as_slice() {
+                let total_threads = slave.threads;
                 if conn.geometry.is_hmap() && total_threads > 1 {
                     return Err(CodegenError::InvalidMmapConnection(format!(
                         "hmap argument `{}` is driven only by `{}.{}`, which \
@@ -344,7 +350,7 @@ impl TopologyWithRtl {
                 .map_or((1, 1, None), |conn| {
                     (
                         conn.id_width(),
-                        conn.total_threads(),
+                        conn.parent_threads(),
                         Some(conn.geometry.data_width()),
                     )
                 })
@@ -555,59 +561,48 @@ mod tests {
         );
     }
 
+    fn nested_mmap(levels: usize, fanout: usize) -> TopologyWithRtl {
+        let mut graph = mmap_design(&[mmap_port("elems")], &[("leaf", mmap_port("elems"))]);
+        let mut upper = graph.tasks.remove("top").unwrap();
+        let args = upper.tasks.remove("leaf").unwrap().pop().unwrap();
+        graph.top = "leaf".to_owned();
+        for i in 1..=levels {
+            let mut task = upper.clone();
+            task.tasks.insert(graph.top, vec![args.clone(); fanout]);
+            graph.top = format!("layer{i}");
+            graph.tasks.insert(graph.top.clone(), task);
+        }
+        TopologyWithRtl::new(graph)
+    }
+
+    #[test]
+    fn nested_threads_fit_each_crossbar_lane_without_wrapping() {
+        // The sum reaches 2^32 with only 32 distinct upper tasks.
+        let state = nested_mmap(33, 2);
+        let inner = state.aggregate_mmap_connections("layer32").unwrap();
+        assert_eq!(inner["elems"].total_threads(), 1_u64 << 32);
+        assert_eq!(inner["elems"].slaves[0].threads, 1_u32 << 31);
+        let outer = state.aggregate_mmap_connections("layer33").unwrap();
+        assert_eq!(outer["elems"].slaves[0].threads, u32::MAX);
+        assert_eq!(outer["elems"].id_width(), 34);
+    }
+
     #[test]
     fn aggregate_propagates_nested_slave_threads() {
-        // top shares `elems` between a leaf child and an upper child
-        // (`mid`) that internally shares its `data` port between two
-        // leaves. The parent-facing connection must report the
-        // aggregated per-slave thread counts, not a flat 1.
-        let program = crate::design_from_fixture_json(serde_json::json!({
-            "top": "top",
-            "target": "xilinx-hls",
-            "tasks": {
-                "top": {
-                    "readable_name": "top",
-                    "level": "upper",
-                    "srcs": ["top.cpp"], "include_dirs": [], "defines": [],
-                    "synth": "hls",
-                    "ports": [
-                        {"cat": "mmap", "name": "elems", "type": "float*", "width": 32}
-                    ],
-                    "tasks": {
-                        "leaf": [{"args": {"d": {"arg": "elems", "cat": "mmap"}}}],
-                        "mid": [{"args": {"data": {"arg": "elems", "cat": "mmap"}}}]
-                    },
-                    "fifos": {}
-                },
-                "mid": {
-                    "readable_name": "mid",
-                    "level": "upper",
-                    "srcs": ["mid.cpp"], "include_dirs": [], "defines": [],
-                    "synth": "hls",
-                    "ports": [
-                        {"cat": "mmap", "name": "data", "type": "float*", "width": 32}
-                    ],
-                    "tasks": {
-                        "leaf": [
-                            {"args": {"d": {"arg": "data", "cat": "mmap"}}},
-                            {"args": {"d": {"arg": "data", "cat": "mmap"}}}
-                        ]
-                    },
-                    "fifos": {}
-                },
-                "leaf": {
-                    "readable_name": "leaf",
-                    "level": "lower",
-                    "srcs": ["leaf.cpp"], "include_dirs": [], "defines": [],
-                    "synth": "hls",
-                    "ports": [
-                        {"cat": "mmap", "name": "d", "type": "float*", "width": 32}
-                    ],
-                    "tasks": {},
-                    "fifos": {}
-                }
-            }
-        }));
+        // Top shares elems between a leaf and an upper child which
+        // internally shares its data port between two leaves.
+        let mut program = mmap_design(
+            &[mmap_port("elems")],
+            &[("leaf", mmap_port("d")), ("mid", mmap_port("data"))],
+        );
+        let mut leaf = program.tasks["top"].tasks["leaf"][0].clone();
+        leaf.args.insert(
+            "d".into(),
+            tapa_ir::Arg::named("data", tapa_ir::ArgCategory::Mmap),
+        );
+        let mid = program.tasks.get_mut("mid").unwrap();
+        mid.level = TaskLevel::Upper;
+        mid.tasks.insert("leaf".into(), vec![leaf; 2]);
         let state = TopologyWithRtl::new(program);
 
         let mid_conns = state.aggregate_mmap_connections("mid").unwrap();

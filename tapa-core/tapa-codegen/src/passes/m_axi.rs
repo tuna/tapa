@@ -137,7 +137,7 @@ pub(crate) fn build_crossbar_params(conn: &MMapConnection) -> Vec<ParamArg> {
     for (idx, slave) in conn.slaves.iter().enumerate() {
         params.push(ParamArg::new(
             format!("S{idx:02}_THREADS"),
-            Expr::int(u64::from(slave.threads)),
+            Expr::int_const(u32::BITS, u64::from(slave.threads)),
         ));
     }
 
@@ -255,7 +255,7 @@ pub(crate) fn generate_crossbar_rtl(conn: &MMapConnection) -> String {
         ));
     }
     for idx in 0..slaves {
-        params.push(format!("parameter S{idx:02}_THREADS = 1"));
+        params.push(format!("parameter S{idx:02}_THREADS = 32'd1"));
     }
 
     let mut ports: Vec<String> = vec!["input wire clk".to_string(), "input wire rst".to_string()];
@@ -589,11 +589,11 @@ mod tests {
         let params = build_crossbar_params(&conn);
         let rendered: Vec<String> = params.iter().map(|p| format!("{p}")).collect();
         assert!(
-            rendered.iter().any(|p| p.contains("S00_THREADS(1)")),
+            rendered.iter().any(|p| p.contains("S00_THREADS(32'd1)")),
             "got: {rendered:?}"
         );
         assert!(
-            rendered.iter().any(|p| p.contains("S01_THREADS(2)")),
+            rendered.iter().any(|p| p.contains("S01_THREADS(32'd2)")),
             "got: {rendered:?}"
         );
     }

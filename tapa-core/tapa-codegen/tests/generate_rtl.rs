@@ -1798,12 +1798,12 @@ fn test_generate_rtl_nested_shared_mmap_threads() {
 
     // mid's own crossbar arbitrates two leaves, 1 thread each.
     let mid_v = rtl_file(&manifest, "mid.v");
-    check(mid_v, &["S00_THREADS(1)", "S01_THREADS(1)"], &[]);
+    check(mid_v, &["S00_THREADS(32'd1)", "S01_THREADS(32'd1)"], &[]);
 
     // top's crossbar: slave 0 = leaf (1 thread), slave 1 = mid
     // (2 aggregated threads). Task iteration is alphabetical.
     let top_v = rtl_file(&manifest, "top.v");
-    check(top_v, &["S00_THREADS(1)", "S01_THREADS(2)"], &[]);
+    check(top_v, &["S00_THREADS(32'd1)", "S01_THREADS(32'd2)"], &[]);
 }
 
 /// An upper task hands its `mmaps` whole to another, whose regions (`m[0]`)
@@ -1912,9 +1912,9 @@ fn test_generate_rtl_upper_child_takes_whole_hmap() {
         rtl_file(&manifest, "top.v"),
         &[
             "axi_crossbar_3x2",
-            "S00_THREADS(1)",
-            "S01_THREADS(2)",
-            "S02_THREADS(2)",
+            "S00_THREADS(32'd1)",
+            "S01_THREADS(32'd2)",
+            "S02_THREADS(32'd2)",
             ".m_axi_d_ARADDR(m_axi_h_s0_ARADDR)",
             ".m_axi_g_0_ARADDR(m_axi_h_s1_ARADDR)",
             ".m_axi_g_1_ARADDR(m_axi_h_s2_ARADDR)",
