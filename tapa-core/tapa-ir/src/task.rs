@@ -29,7 +29,8 @@ pub struct AieLocation {
     pub col: u32,
     /// Tile row.
     pub row: u32,
-    /// Instance index within the invoking task, when several exist.
+    /// Zero-based index among this task's kernels in [`crate::AiePartition`]
+    /// order, including invocations under different parent instances.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub instance: Option<u32>,
 }

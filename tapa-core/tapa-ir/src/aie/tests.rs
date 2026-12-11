@@ -271,6 +271,27 @@ fn an_upper_task_flattens_into_kernels_and_nets() {
 }
 
 #[test]
+fn tile_pins_select_one_occurrence_across_reused_upper_tasks() {
+    let mut g = graph(json!({
+        "Top": {"level": "upper", "synth": "aie",
+            "tasks": {"Mid": [{"args": {}}, {"args": {}, "position": 1}]}},
+        "Mid": {"level": "upper", "synth": "aie", "tasks": {"Leaf": [{"args": {}}]}},
+        "Leaf": {"level": "lower", "synth": "aie",
+            "aie_location": [{"col": 22, "row": 0, "instance": 1}]}
+    }));
+    let derive = |g: &TaskGraph| AiePartition::derive(g, TopFrames::Gmio);
+    let partition = derive(&g).expect("derive").expect("AI Engine");
+    assert_eq!(partition.kernels[0].location, None);
+    assert_eq!(partition.kernels[1].name, "Mid_1_Leaf_0");
+    assert_eq!(partition.kernels[1].location, Some((22, 0)));
+
+    let pins = &mut g.tasks.get_mut("Leaf").expect("leaf").aie_location;
+    pins.push(crate::task::AieLocation { col: 23, ..pins[0] });
+    let error = derive(&g).expect_err("one occurrence cannot be pinned to two tiles");
+    assert!(error.0.contains("pinned to both"), "{error}");
+}
+
+#[test]
 fn an_upper_task_rejects_sequential_children() {
     let mut g = upper_task_graph();
     g.tasks

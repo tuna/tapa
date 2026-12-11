@@ -301,11 +301,11 @@ impl AiePartition {
         {
             return Ok(None);
         }
-        let graph = &*by_fabric(graph)?;
-        let top = task(graph, &graph.top)?;
+        let projected = by_fabric(graph)?;
+        let top = task(&projected, &graph.top)?;
         let pl_less = top.synth == SynthTarget::Aie;
         let mut builder = Builder {
-            graph,
+            graph: &projected,
             partition: Self {
                 kernels: Vec::new(),
                 streams: Vec::new(),
@@ -315,9 +315,9 @@ impl AiePartition {
             top_frames,
         };
         builder.visit(top)?;
-        builder.check_locations()?;
+        builder.partition.assign_locations(graph)?;
         builder.partition.check_top_frames(&graph.top)?;
-        builder.partition.mark_cycles(graph, top);
+        builder.partition.mark_cycles(&projected, top);
         Ok(Some(builder.partition))
     }
 
@@ -576,6 +576,73 @@ impl AiePartition {
                      detached; the host learns how many frames a run wrote when every kernel \
                      returns, so invoke each task joined"
                 )));
+            }
+        }
+        Ok(())
+    }
+
+    /// Match each pin to one occurrence in partition order. A parent's
+    /// local invocation indices repeat whenever the parent itself repeats.
+    fn assign_locations(&mut self, graph: &TaskGraph) -> Result<(), AieError> {
+        let mut pinned: BTreeMap<_, Vec<_>> = graph
+            .tasks
+            .iter()
+            .filter(|(_, task)| !task.aie_location.is_empty())
+            .map(|(name, _)| (name, Vec::new()))
+            .collect();
+        if pinned.is_empty() {
+            return Ok(());
+        }
+        for kernel in &mut self.kernels {
+            if let Some(locations) = pinned.get_mut(&kernel.task) {
+                locations.push(&mut kernel.location);
+            }
+        }
+        for (name, mut locations) in pinned {
+            let instances = locations.len();
+            for pin in &graph.tasks[name].aie_location {
+                let (col, row) = (pin.col, pin.row);
+                let index = match pin.instance {
+                    Some(i) => i,
+                    None if instances == 1 => 0,
+                    None if instances == 0 => {
+                        return Err(AieError(format!(
+                            "`--aie-location {name}:{col},{row}` names a task with no \
+                             kernel instances"
+                        )));
+                    }
+                    None => {
+                        return Err(AieError(format!(
+                            "`--aie-location {name}:{col},{row}` names no instance, but the task \
+                             has {instances}; add the instance index as a third number"
+                        )));
+                    }
+                };
+                let Some(location) = locations.get_mut(index as usize) else {
+                    return Err(AieError(format!(
+                        "`--aie-location {name}:{col},{row},{index}` names instance {index}, \
+                         but the task has {instances}"
+                    )));
+                };
+                let previous = location.get_or_insert((col, row));
+                if *previous != (col, row) {
+                    return Err(AieError(format!(
+                        "instance {index} of the AI Engine task `{name}` is pinned to both \
+                         {previous:?} and ({col}, {row})"
+                    )));
+                }
+            }
+        }
+        let mut tiles = BTreeMap::new();
+        for kernel in &self.kernels {
+            if let Some(tile) = kernel.location {
+                if let Some(other) = tiles.insert(tile, &kernel.name) {
+                    return Err(AieError(format!(
+                        "the AI Engine kernels `{other}` and `{}` are both pinned to tile \
+                         ({}, {})",
+                        kernel.name, tile.0, tile.1
+                    )));
+                }
             }
         }
         Ok(())
@@ -1211,7 +1278,7 @@ impl<'g> Builder<'g> {
         }
         let def = task(self.graph, child)?;
         if def.level == TaskLevel::Lower {
-            let kernel = self.kernel(def, index, scope)?;
+            let kernel = self.kernel(def, scope)?;
             self.partition.kernels.push(kernel);
             Ok(None)
         } else {
@@ -1246,12 +1313,7 @@ impl<'g> Builder<'g> {
         Ok(())
     }
 
-    fn kernel(
-        &mut self,
-        def: &Task,
-        index: usize,
-        scope: Scope<'_>,
-    ) -> Result<AieKernel, AieError> {
+    fn kernel(&mut self, def: &Task, scope: Scope<'_>) -> Result<AieKernel, AieError> {
         let Scope {
             task: task_name,
             path,
@@ -1314,68 +1376,15 @@ impl<'g> Builder<'g> {
                 kind,
             });
         }
-        let location = def
-            .aie_location
-            .iter()
-            .find(|pin| pin.instance.is_none_or(|i| i as usize == index))
-            .map(|pin| (pin.col, pin.row));
         Ok(AieKernel {
             name: path,
             task: task_name.to_string(),
             call: def.readable_name.clone(),
             ports,
-            location,
+            location: None,
             stack_bytes: def.aie_stack_bytes,
             ordered: false,
         })
-    }
-
-    /// A pin without an instance index must name a task with one instance,
-    /// and no two kernels may share a tile.
-    fn check_locations(&self) -> Result<(), AieError> {
-        for (name, def) in &self.graph.tasks {
-            if def.aie_location.is_empty() {
-                continue;
-            }
-            let instances = self
-                .partition
-                .kernels
-                .iter()
-                .filter(|k| &k.task == name)
-                .count();
-            for pin in &def.aie_location {
-                match pin.instance {
-                    None if instances > 1 => {
-                        return Err(AieError(format!(
-                            "`--aie-location {name}:{},{}` names no instance, but the task \
-                             has {instances}; add the instance index as a third number",
-                            pin.col, pin.row
-                        )))
-                    }
-                    Some(i) if i as usize >= instances => {
-                        return Err(AieError(format!(
-                            "`--aie-location {name}:{},{},{i}` names instance {i}, but the \
-                             task has {instances}",
-                            pin.col, pin.row
-                        )))
-                    }
-                    _ => {}
-                }
-            }
-        }
-        let mut tiles = BTreeMap::new();
-        for kernel in &self.partition.kernels {
-            if let Some(tile) = kernel.location {
-                if let Some(other) = tiles.insert(tile, &kernel.name) {
-                    return Err(AieError(format!(
-                        "the AI Engine kernels `{other}` and `{}` are both pinned to tile \
-                         ({}, {})",
-                        kernel.name, tile.0, tile.1
-                    )));
-                }
-            }
-        }
-        Ok(())
     }
 }
 
