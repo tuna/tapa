@@ -627,7 +627,7 @@ pub struct InlinedInstance {
 /// A parent whose invokes do not have distinct positions: the task graph
 /// is older than invoke positions.
 pub fn inlined_instances(graph: &TaskGraph) -> Result<Vec<InlinedInstance>, AieError> {
-    let mixed = recorded_uppers(graph);
+    let expanded = expanded_uppers(graph, true)?;
     let mut inlined = Vec::new();
     let mut scopes = vec![(String::new(), graph.top.as_str())];
     while let Some((scope, task)) = scopes.pop() {
@@ -646,7 +646,7 @@ pub fn inlined_instances(graph: &TaskGraph) -> Result<Vec<InlinedInstance>, AieE
         for (child, instances) in def
             .tasks
             .iter()
-            .filter(|(child, _)| mixed.contains(child.as_str()))
+            .filter(|(child, _)| expanded.contains(child.as_str()))
         {
             for (index, instance) in instances.iter().enumerate() {
                 let name = scoped_name(&scope, &instance.canonical_name(child, index));
@@ -710,7 +710,7 @@ pub fn memory_crossings(graph: &TaskGraph) -> Result<Vec<MemoryCrossing>, AieErr
     };
     // Kernel name -> where the host invokes it, walking the bodies the host
     // records: the top's and every inlined upper task's.
-    let mixed = recorded_uppers(graph);
+    let expanded = expanded_uppers(graph, true)?;
     let mut sites = BTreeMap::new();
     let mut scopes = vec![(String::new(), graph.top.as_str())];
     while let Some((scope, task_name)) = scopes.pop() {
@@ -718,7 +718,7 @@ pub fn memory_crossings(graph: &TaskGraph) -> Result<Vec<MemoryCrossing>, AieErr
         for (child, instances) in &def.tasks {
             for (index, instance) in instances.iter().enumerate() {
                 let name = scoped_name(&scope, &instance.canonical_name(child, index));
-                if mixed.contains(child.as_str()) {
+                if expanded.contains(child.as_str()) {
                     scopes.push((name, child.as_str()));
                 } else if task(graph, child)?.synth == SynthTarget::Aie {
                     sites.insert(
@@ -757,65 +757,56 @@ pub fn memory_crossings(graph: &TaskGraph) -> Result<Vec<MemoryCrossing>, AieErr
     Ok(crossings)
 }
 
-/// The upper tasks below the top whose bodies a host program makes invoke
-/// by invoke (see [`InlinedInstance`]): the mixed ones, and the AI Engine
-/// ones with an `async_mmap` port below them.
-fn recorded_uppers(graph: &TaskGraph) -> BTreeSet<&str> {
-    let mut recorded = mixed_uppers(graph);
-    let mut memo = BTreeMap::new();
-    for (name, def) in &graph.tasks {
-        if name != &graph.top
-            && def.level == TaskLevel::Upper
-            && def.synth == SynthTarget::Aie
-            && holds_memory(graph, name, &mut memo)
-        {
-            recorded.insert(name.as_str());
-        }
+/// Every mixed upper task expands into its parent. The host also records
+/// AI Engine upper tasks that reach memory served at the invoke site.
+fn expanded_uppers(graph: &TaskGraph, host: bool) -> Result<BTreeSet<&str>, AieError> {
+    #[derive(Default)]
+    struct Leaves {
+        pl: bool,
+        aie: bool,
+        memory: bool,
     }
-    recorded
-}
 
-/// Whether the task `name` is, or invokes below it, a leaf with an
-/// `async_mmap` port.
-fn holds_memory<'a>(
-    graph: &'a TaskGraph,
-    name: &'a str,
-    memo: &mut BTreeMap<&'a str, bool>,
-) -> bool {
-    if let Some(&known) = memo.get(name) {
-        return known;
-    }
-    let holds = graph.tasks.get(name).is_some_and(|def| {
-        if def.level == TaskLevel::Lower {
-            def.ports
-                .iter()
-                .any(|port| port.cat == ArgCategory::AsyncMmap)
-        } else {
-            def.tasks
+    let leaves = graph
+        .summarize_hierarchy(|task, descendants: &BTreeMap<_, Leaves>| {
+            if task.level == TaskLevel::Lower {
+                let aie = task.synth == SynthTarget::Aie;
+                return Leaves {
+                    pl: !aie,
+                    aie,
+                    memory: task
+                        .ports
+                        .iter()
+                        .any(|port| port.cat == ArgCategory::AsyncMmap),
+                };
+            }
+            let mut leaves = Leaves::default();
+            for child in task
+                .tasks
                 .keys()
-                .any(|child| holds_memory(graph, child, memo))
-        }
-    });
-    memo.insert(name, holds);
-    holds
-}
-
-/// The upper tasks below the top whose leaves are not all on their own
-/// fabric.
-fn mixed_uppers(graph: &TaskGraph) -> BTreeSet<&str> {
-    let mut leaves = BTreeMap::new();
-    graph
+                .filter_map(|name| descendants.get(name.as_str()))
+            {
+                leaves.pl |= child.pl;
+                leaves.aie |= child.aie;
+                leaves.memory |= child.memory;
+            }
+            leaves
+        })
+        .map_err(|error| AieError(error.to_string()))?;
+    Ok(graph
         .tasks
         .iter()
         .filter(|(name, def)| *name != &graph.top && def.level == TaskLevel::Upper)
         .filter(|(name, def)| {
-            let aie = def.synth == SynthTarget::Aie;
-            leaf_fabrics(graph, name, &mut leaves)
-                .iter()
-                .any(|&leaf| leaf != aie)
+            let below = &leaves[name.as_str()];
+            if def.synth == SynthTarget::Aie {
+                below.pl || (host && below.memory)
+            } else {
+                below.aie
+            }
         })
         .map(|(name, _)| name.as_str())
-        .collect()
+        .collect())
 }
 
 /// `graph` with every non-top upper task whose leaves are not all on its own
@@ -823,7 +814,7 @@ fn mixed_uppers(graph: &TaskGraph) -> BTreeSet<&str> {
 /// top is purely PL or purely AI Engine. An upper task's tag is only the
 /// default its leaves inherit; the leaves decide where the work runs.
 fn by_fabric(graph: &TaskGraph) -> Result<Cow<'_, TaskGraph>, AieError> {
-    let mixed = mixed_uppers(graph);
+    let mixed = expanded_uppers(graph, false)?;
     if mixed.is_empty() {
         return Ok(Cow::Borrowed(graph));
     }
@@ -835,32 +826,6 @@ fn by_fabric(graph: &TaskGraph) -> Result<Cow<'_, TaskGraph>, AieError> {
                  into its parent, so it and its children must be invoked joined or detached"
             ))
         })
-}
-
-/// Whether each leaf below `name` (or `name` itself, for a leaf) is on the
-/// AI Engine; memoized in `memo`.
-fn leaf_fabrics(
-    graph: &TaskGraph,
-    name: &str,
-    memo: &mut BTreeMap<String, BTreeSet<bool>>,
-) -> BTreeSet<bool> {
-    if let Some(known) = memo.get(name) {
-        return known.clone();
-    }
-    let Some(def) = graph.tasks.get(name) else {
-        return BTreeSet::new();
-    };
-    let fabrics = if def.level == TaskLevel::Lower {
-        BTreeSet::from([def.synth == SynthTarget::Aie])
-    } else {
-        let mut all = BTreeSet::new();
-        for child in def.tasks.keys() {
-            all.extend(leaf_fabrics(graph, child, memo));
-        }
-        all
-    };
-    memo.insert(name.to_string(), fabrics.clone());
-    fabrics
 }
 
 fn reaches_itself(edges: &BTreeMap<Node, BTreeSet<Node>>, start: &Node) -> bool {

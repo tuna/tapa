@@ -189,6 +189,10 @@ const fn default_schema_version() -> u32 {
     1
 }
 
+/// Largest frame in elements per task and forwarded port. A task's entry
+/// appears once all of its children have been resolved.
+type PortFrames<'g> = BTreeMap<&'g str, BTreeMap<&'g str, u32>>;
+
 impl TaskGraph {
     /// Parse one JSON task-graph document with field-path error diagnostics.
     pub fn from_json(json: &str) -> Result<Self, ParseError> {
@@ -233,13 +237,13 @@ impl TaskGraph {
         self.validate_port_widths()?;
         self.validate_literals()?;
         self.validate_invocations()?;
-        self.validate_hierarchy()?;
+        let frames = self.summarize_hierarchy(Task::port_frames)?;
         self.validate_stream_depths()?;
         self.validate_frame_sizes()?;
         self.validate_rings()?;
         self.validate_async_mmap_widths()?;
-        self.validate_frame_depths()?;
-        self.validate_frame_channels()
+        self.validate_frame_depths(&frames)?;
+        self.validate_frame_channels(&frames)
     }
 
     /// No task takes the name of a module TAPA ships with the design: one
@@ -396,18 +400,16 @@ impl TaskGraph {
     /// frame port's stream reaches a frame channel: one its invoker declares,
     /// or one of the invoker's stream ports, which the channel is behind. A
     /// leaf top has no invoker to hold the channel.
-    fn validate_frame_channels(&self) -> Result<(), ParseError> {
-        let mut memo = BTreeMap::new();
-        if let Some(top) = self.tasks.get(&self.top) {
-            if let Some(port) = top.ports.iter().find(|port| port.cat.is_frames()) {
-                return Err(ParseError::FrameChannel {
-                    task: self.top.clone(),
-                    stream: port.name.clone(),
-                    problem: "a top task's frame port has no task to hold its frame \
-                              channel; invoke the leaf from an upper top task"
-                        .to_string(),
-                });
-            }
+    fn validate_frame_channels(&self, frames: &PortFrames<'_>) -> Result<(), ParseError> {
+        let top = &self.tasks[&self.top];
+        if let Some(port) = top.ports.iter().find(|port| port.cat.is_frames()) {
+            return Err(ParseError::FrameChannel {
+                task: self.top.clone(),
+                stream: port.name.clone(),
+                problem: "a top task's frame port has no task to hold its frame \
+                          channel; invoke the leaf from an upper top task"
+                    .to_string(),
+            });
         }
         for (task_name, task) in &self.tasks {
             let error = |stream: &str, problem: String| ParseError::FrameChannel {
@@ -415,36 +417,33 @@ impl TaskGraph {
                 stream: stream.to_string(),
                 problem,
             };
-            for binding in self.bindings(task) {
-                let Some(stream) = binding.argument.name() else {
+            for (_, port, arg) in task.arguments().filter(|(_, _, arg)| arg.cat.is_frames()) {
+                let Some(stream) = arg.name() else {
                     continue;
                 };
                 let declared = task
                     .fifos
                     .get(stream)
                     .is_some_and(|fifo| fifo.depth.is_some());
-                let passed_on = task.port(stream).is_some_and(|port| port.cat.is_stream());
-                if binding.argument.cat.is_frames() && !declared && !passed_on {
+                let passed_on = task.port(stream).is_some_and(|p| p.cat.is_stream());
+                if !declared && !passed_on {
                     return Err(error(
                         stream,
                         format!(
-                            "frame port `{}` must bind a stream the task declares or one of \
-                             its stream ports",
-                            binding.port_name
+                            "frame port `{port}` must bind a stream the task declares or one of \
+                             its stream ports"
                         ),
                     ));
                 }
             }
             for stream in task.fifos.keys() {
-                let ends = [EndpointRole::Producer, EndpointRole::Consumer]
-                    .map(|end| self.fifo_endpoint(task, stream, end));
-                let frames = ends.each_ref().map(|end| {
-                    let end = end.as_ref()?;
-                    self.port_frames(&end.reference.0, &mut memo)
+                let ends = [EndpointRole::Producer, EndpointRole::Consumer].map(|role| {
+                    let end = self.fifo_endpoint(task, stream, role)?;
+                    frames
+                        .get(end.reference.0.as_str())?
                         .get(end.binding?.port_name)
-                        .copied()
                 });
-                if let [Some(a), Some(b)] = frames {
+                if let [Some(a), Some(b)] = ends {
                     if a != b {
                         return Err(error(
                             stream,
@@ -473,22 +472,35 @@ impl TaskGraph {
     /// leaf's `[[tapa::frame(N)]]` stream port, on the PL or the AI Engine,
     /// which a ring moves whole as it does a view's.
     fn reached_frame(&self, task: &str, port: &str, leaf_streams: bool) -> Option<u32> {
-        let def = self.tasks.get(task)?;
-        let own = def.port(port)?;
-        let leaf = def.level != crate::task::TaskLevel::Upper;
-        if own.cat.is_frames() || (leaf_streams && leaf) {
-            return own.frame;
+        let mut pending = vec![(task, port)];
+        let mut visited = BTreeSet::new();
+        while let Some((task, port)) = pending.pop() {
+            let Some(def) = self.tasks.get(task) else {
+                continue;
+            };
+            let Some(own) = def.port(port) else {
+                continue;
+            };
+            let leaf = def.level == crate::task::TaskLevel::Lower;
+            if own.cat.is_frames() || (leaf_streams && leaf) {
+                if own.frame.is_some() {
+                    return own.frame;
+                }
+            } else if !leaf
+                && matches!(own.cat, ArgCategory::Istream | ArgCategory::Ostream)
+                && visited.insert((task, port))
+            {
+                // Preserve definition order and the first binding in each.
+                pending.extend(def.tasks.iter().rev().filter_map(|(child, instances)| {
+                    let (name, _) = instances
+                        .iter()
+                        .flat_map(|instance| &instance.args)
+                        .find(|(_, arg)| arg.name() == Some(port))?;
+                    Some((child.as_str(), name.as_str()))
+                }));
+            }
         }
-        if leaf || !matches!(own.cat, ArgCategory::Istream | ArgCategory::Ostream) {
-            return None;
-        }
-        def.tasks.iter().find_map(|(child, instances)| {
-            instances
-                .iter()
-                .flat_map(|instance| &instance.args)
-                .find(|(_, arg)| arg.arg.name() == Some(port))
-                .and_then(|(child_port, _)| self.reached_frame(child, child_port, leaf_streams))
-        })
+        None
     }
 
     /// The frame channel the stream `fifo_name` of `task` becomes on the PL,
@@ -524,6 +536,7 @@ impl TaskGraph {
         top.ports
             .iter()
             .filter_map(|port| {
+                let slots = port.ring?;
                 Some(Ring {
                     port: port.name.clone(),
                     input: port.cat == ArgCategory::Istream,
@@ -532,7 +545,7 @@ impl TaskGraph {
                     frame: self
                         .reached_frame(&self.top, &port.name, true)
                         .or(port.frame)?,
-                    slots: port.ring?,
+                    slots,
                 })
             })
             .collect()
@@ -542,68 +555,27 @@ impl TaskGraph {
     /// whole frame, on every target: the AI Engine fills a frame before its
     /// reader sees any of it, so a shallower channel on PL or in software
     /// simulation could deadlock a design the AI Engine runs.
-    fn validate_frame_depths(&self) -> Result<(), ParseError> {
-        let mut memo = BTreeMap::new();
+    fn validate_frame_depths(&self, frames: &PortFrames<'_>) -> Result<(), ParseError> {
         for (task_name, task) in &self.tasks {
-            for (child_name, instances) in &task.tasks {
-                let frames = self.port_frames(child_name, &mut memo);
-                for instance in instances {
-                    for (port_name, arg) in &instance.args {
-                        let (Some(&frame), Some(stream)) = (frames.get(port_name), arg.arg.name())
-                        else {
-                            continue;
-                        };
-                        let Some(depth) = task.fifos.get(stream).and_then(|fifo| fifo.depth) else {
-                            continue;
-                        };
-                        if depth < frame {
-                            return Err(ParseError::FrameDepth {
-                                task: task_name.clone(),
-                                stream: stream.to_string(),
-                                depth,
-                                port: format!("{child_name}.{port_name}"),
-                                frame,
-                            });
-                        }
-                    }
+            for (child, port, arg) in task.arguments() {
+                let (Some(&frame), Some(stream)) = (frames[child].get(port), arg.name()) else {
+                    continue;
+                };
+                let Some(depth) = task.fifos.get(stream).and_then(|fifo| fifo.depth) else {
+                    continue;
+                };
+                if depth < frame {
+                    return Err(ParseError::FrameDepth {
+                        task: task_name.clone(),
+                        stream: stream.to_string(),
+                        depth,
+                        port: format!("{child}.{port}"),
+                        frame,
+                    });
                 }
             }
         }
         Ok(())
-    }
-
-    /// The largest frame each stream port of task `name` moves: a leaf's own
-    /// `[[tapa::frame(N)]]`, and for an upper task the frames of the child
-    /// ports bound to that port.
-    fn port_frames(
-        &self,
-        name: &str,
-        memo: &mut BTreeMap<String, BTreeMap<String, u32>>,
-    ) -> BTreeMap<String, u32> {
-        if let Some(known) = memo.get(name) {
-            return known.clone();
-        }
-        let mut frames = BTreeMap::new();
-        if let Some(task) = self.tasks.get(name) {
-            for port in &task.ports {
-                if let Some(frame) = port.frame {
-                    frames.insert(port.name.clone(), frame);
-                }
-            }
-            for (child_name, instances) in &task.tasks {
-                let child = self.port_frames(child_name, memo);
-                for (port_name, arg) in instances.iter().flat_map(|instance| &instance.args) {
-                    if let (Some(&frame), Some(outer)) = (child.get(port_name), arg.arg.name()) {
-                        if task.port(outer).is_some() {
-                            let entry = frames.entry(outer.to_string()).or_insert(0);
-                            *entry = (*entry).max(frame);
-                        }
-                    }
-                }
-            }
-        }
-        memo.insert(name.to_string(), frames.clone());
-        frames
     }
 
     /// Every invocation names a declared child task. Every argument it binds
@@ -744,46 +716,49 @@ impl TaskGraph {
         Ok(())
     }
 
-    /// Task containment is a hierarchy, not a recursive call graph. Recursive
-    /// consumers such as frame propagation and flattening cannot assign a
-    /// finite hardware instance tree to a cycle.
-    fn validate_hierarchy(&self) -> Result<(), ParseError> {
-        fn visit<'a>(
-            graph: &'a TaskGraph,
-            name: &'a str,
-            active: &mut Vec<&'a str>,
-            complete: &mut BTreeSet<&'a str>,
-        ) -> Result<(), ParseError> {
-            if complete.contains(name) {
-                return Ok(());
+    /// Visit each task after its children, including unreachable declarations.
+    /// The active path detects containment cycles independently of stream loops.
+    /// An explicit stack keeps deeply nested input off the process stack.
+    pub(crate) fn summarize_hierarchy<'g, T>(
+        &'g self,
+        summarize: impl Fn(&'g Task, &BTreeMap<&'g str, T>) -> T,
+    ) -> Result<BTreeMap<&'g str, T>, ParseError> {
+        let mut complete = BTreeMap::new();
+        for root in self.tasks.keys().map(String::as_str) {
+            if complete.contains_key(root) {
+                continue;
             }
-            if let Some(start) = active.iter().position(|ancestor| *ancestor == name) {
-                let parent = active.last().copied().unwrap_or(name);
-                let mut cycle = active[start..].to_vec();
-                cycle.push(name);
-                return Err(ParseError::Schema {
-                    path: format!("tasks.{parent}.tasks.{name}"),
-                    message: format!("task hierarchy contains a cycle: {}", cycle.join(" -> ")),
-                });
-            }
-
-            active.push(name);
-            if let Some(task) = graph.tasks.get(name) {
-                for child in task.tasks.keys() {
-                    visit(graph, child, active, complete)?;
+            let mut path = vec![(root, self.tasks[root].tasks.keys())];
+            let mut active = BTreeMap::from([(root, 0)]);
+            while let Some((parent, children)) = path.last_mut() {
+                let parent = *parent;
+                let Some(child) = children.next().map(String::as_str) else {
+                    let task = &self.tasks[parent];
+                    complete.insert(parent, summarize(task, &complete));
+                    active.remove(parent);
+                    path.pop();
+                    continue;
+                };
+                // Invocation validation diagnoses missing definitions. The AI
+                // Engine projection can also query a graph before validation.
+                let Some(task) = self.tasks.get(child) else {
+                    continue;
+                };
+                if complete.contains_key(child) {
+                    continue;
                 }
+                if let Some(start) = active.insert(child, path.len()) {
+                    let mut cycle: Vec<_> = path[start..].iter().map(|(name, _)| *name).collect();
+                    cycle.push(child);
+                    return Err(ParseError::Schema {
+                        path: format!("tasks.{parent}.tasks.{child}"),
+                        message: format!("task hierarchy contains a cycle: {}", cycle.join(" -> ")),
+                    });
+                }
+                path.push((child, task.tasks.keys()));
             }
-            active.pop();
-            complete.insert(name);
-            Ok(())
         }
-
-        let mut active = Vec::new();
-        let mut complete = BTreeSet::new();
-        for name in self.tasks.keys() {
-            visit(self, name, &mut active, &mut complete)?;
-        }
-        Ok(())
+        Ok(complete)
     }
 
     /// Reject invalid invoke-site constants and undeclared or non-scalar child
@@ -857,6 +832,27 @@ impl TaskGraph {
             }
         }
         Ok(())
+    }
+}
+
+impl Task {
+    /// A port carries the largest of its own frame and any child frames
+    /// forwarded through it. Local streams terminate at their declaring task.
+    fn port_frames<'g>(&'g self, complete: &PortFrames<'g>) -> BTreeMap<&'g str, u32> {
+        let mut frames: BTreeMap<_, _> = self
+            .ports
+            .iter()
+            .filter_map(|port| Some((port.name.as_str(), port.frame?)))
+            .collect();
+        for (child, port, arg) in self.arguments() {
+            if let (Some(&frame), Some(outer)) = (complete[child].get(port), arg.name()) {
+                if self.port(outer).is_some() {
+                    let entry = frames.entry(outer).or_default();
+                    *entry = (*entry).max(frame);
+                }
+            }
+        }
+        frames
     }
 }
 

@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::clock::ClockPeriod;
 use crate::floorplan::Area;
-use crate::instance::TaskInstance;
+use crate::instance::{Arg, TaskInstance};
 use crate::interconnect::InterconnectDefinition;
 use crate::port::{parse_array_channel_name, ArgCategory, Port};
 use crate::synth_target::SynthTarget;
@@ -111,6 +111,17 @@ pub struct Task {
 }
 
 impl Task {
+    /// Arguments in definition, instance and port order, with the child
+    /// definition and port name as written at the invocation.
+    pub(crate) fn arguments(&self) -> impl Iterator<Item = (&str, &str, &Arg)> {
+        self.tasks.iter().flat_map(|(child, instances)| {
+            instances
+                .iter()
+                .flat_map(|instance| &instance.args)
+                .map(move |(port, arg)| (child.as_str(), port.as_str(), arg))
+        })
+    }
+
     /// Resolve an instance's port name to its declaration. Exact declarations
     /// win (notably the expanded ports of `mmaps`); otherwise `name[index]`
     /// resolves an in-range channel of an `istreams` / `ostreams` declaration.
