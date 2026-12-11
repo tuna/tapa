@@ -74,6 +74,8 @@ TEST(BuildProgram, UpperStreamsAndInstances) {
   const TaskModel& top = *b.builder.FindTask("VecAdd");
 
   ASSERT_EQ(top.streams.size(), 3u);
+  EXPECT_EQ(top.def, nullptr);
+  EXPECT_EQ(top.streams.at("a_q").decl, nullptr);
   EXPECT_EQ(top.streams.at("a_q").depth, 8u);
 
   EXPECT_EQ(top.instances.at("Mmap2Stream").size(), 2u);

@@ -109,16 +109,14 @@ class ProgramBuilder {
   // `local_funcs` of the TU's mirrored files, plus one TaskModel per merged
   // task visible in this TU — the definition if owned here, else a visible
   // redeclaration, else omitted since its text does not exist in this TU's
-  // selected source files. Ports and instances are filled only for owned
-  // tasks (BuildPorts and ParseUpperTask need the definition), which the
-  // rewrite pass does. Valid only while `ctx` is alive.
+  // selected source files. The rewriter only needs signatures and AST
+  // bindings. Valid only while `ctx` is alive.
   Program TuView(clang::ASTContext& ctx,
                  const std::vector<IncludeDirective>& log);
 
   // The merged model of a task by graph name (the JSON `tasks` key), or
   // nullptr. Ports/instances/streams are filled once the owning TU has gone
-  // through RewriteTreeTu; the model's AST pointers are TU-local to that
-  // call and only its pointer-free fields are read afterwards.
+  // through RewriteTreeTu. AST pointers are null in the retained graph.
   const TaskModel* FindTask(const std::string& name) const;
 
   // Materializes the guarded mirror accumulated by RewriteTreeTu.

@@ -940,8 +940,9 @@ void ProgramBuilder::FillOwnedTasks(int tu, Program& view,
   std::vector<MergedTask> movers;
   for (auto& [key, task] : tasks_) {
     if (task.owner_tu != tu) continue;
-    TaskModel& model = view.tasks.at(task.model.name);
-    // Ports, instances, and streams exist only where the definition is.
+    // The rewriter needs just the signature and its live AST bindings.
+    // Keep that small view separate from the graph being built here.
+    TaskModel model = view.tasks.at(task.model.name);
     model.ports = BuildPorts(ctx, model.def);
     ReadFrameAttrs(ctx, model);
     if (model.target == SynthTarget::kAie) {
@@ -961,7 +962,11 @@ void ProgramBuilder::FillOwnedTasks(int tu, Program& view,
       ParseUpperTask(ctx, model, /*is_top=*/model.name == top_, parameter_name,
                      returning_pl_leaf);
     }
-    task.model = model;
+    // The graph outlives this translation unit.
+    model.def = nullptr;
+    model.invoker = nullptr;
+    for (auto& [name, stream] : model.streams) stream.decl = nullptr;
+    task.model = std::move(model);
   }
   for (MergedTask& mover : movers) {
     tasks_.emplace(mover.model.name, std::move(mover));
@@ -973,9 +978,8 @@ void ProgramBuilder::AddMovers(int tu, TaskModel& model, Program& view,
   for (const clang::ParmVarDecl* param : model.def->parameters()) {
     if (!IsAsyncMmap(ClassifyTapaType(param))) continue;
     const std::string name = param->getNameAsString();
-    auto port = std::find_if(model.ports.begin(), model.ports.end(),
-                             [&](const Port& p) { return p.name == name; });
-    if (port == model.ports.end()) continue;
+    Port* port = FindPort(model, name);
+    if (port == nullptr) continue;
     const MemoryUse use = UsedDirections(model.def, param);
     for (const bool writes : {false, true}) {
       if (!(writes ? use.writes : use.reads)) continue;

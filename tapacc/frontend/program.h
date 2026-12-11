@@ -87,9 +87,9 @@ struct Endpoint {
 };
 
 // A FIFO inside an upper task: either a declared `tapa::stream`/`tapa::streams`
-// (depth set, `decl` points at the VarDecl) or, at the top level only, a stream
-// port of the top task bound to a child (no depth, null `decl`) — an "external"
-// FIFO whose other endpoint is the kernel boundary.
+// (depth set) or a top-level stream port bound to a child (no depth) whose
+// other endpoint is the kernel boundary. A local FIFO's declaration is
+// available during analysis for diagnostics in its translation unit.
 struct StreamDecl {
   std::optional<uint64_t> depth;
   const clang::VarDecl* decl = nullptr;
