@@ -101,28 +101,23 @@ impl<'a> FsmTable<'a> {
         Self { map }
     }
 
-    /// Mutable lookup by task name.
-    pub fn get_mut(&mut self, task_name: &str) -> Option<&mut MutableModule> {
-        self.map.get_mut(task_name)
-    }
-
     /// Iterate all FSM modules in key order.
     pub fn iter(&self) -> impl Iterator<Item = (&String, &MutableModule)> {
         self.map.iter()
     }
 
     /// Create an FSM module for an upper-level task.
-    pub fn create_fsm_module(&mut self, task_name: &str) -> Result<(), CodegenError> {
-        // Create an empty FSM module with the standard TAPA handshake ports.
-        // The generated top-level RTL wires ap_start / ap_done / ap_ready /
-        // ap_idle to this FSM, so they must be present on the FSM module
-        // definition.
-        let fsm_name = format!("{task_name}_fsm");
-        let fsm_source = render_fsm_module(&fsm_name);
-        let parsed = VerilogModule::parse(&fsm_source)?;
-        self.map
-            .insert(task_name.to_owned(), MutableModule::from_parsed(parsed));
-        Ok(())
+    pub fn create_fsm_module(
+        &mut self,
+        task_name: &str,
+    ) -> Result<&mut MutableModule, CodegenError> {
+        let source = render_fsm_module(&format!("{task_name}_fsm"));
+        let module = MutableModule::from_parsed(VerilogModule::parse(&source)?);
+        Ok(self
+            .map
+            .entry(task_name.to_owned())
+            .insert_entry(module)
+            .into_mut())
     }
 }
 

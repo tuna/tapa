@@ -155,6 +155,12 @@ pub fn ignore_task_shells(ctx: &mut DesignPassCtx<'_>) -> Result<(), CodegenErro
     Ok(())
 }
 
+/// One controller owns a task's launches and completions throughout wiring.
+enum TaskControl<'a> {
+    Local(&'a mut tapa_rtl::mutation::MutableModule),
+    Distributed(&'a DistributedControlPlan),
+}
+
 /// Instrument one upper task in emission order. Distributed control owns
 /// the handshake in place of a per-task FSM. Both consume the completion
 /// signals produced by the child wiring.
@@ -174,17 +180,13 @@ pub fn instrument_task(
     if !inputs.is_top_task {
         frames::thread_views(ctx.design.design(), &mut ctx.modules, name);
     }
-    if control.is_none() {
-        ctx.fsms.create_fsm_module(name)?;
-    }
+    let mut control = match control {
+        Some(plan) => TaskControl::Distributed(plan),
+        None => TaskControl::Local(ctx.fsms.create_fsm_module(name)?),
+    };
 
-    let is_done = children::generate_child_signals(
-        ctx.design,
-        &mut ctx.modules,
-        &mut ctx.fsms,
-        name,
-        inputs,
-    )?;
+    let is_done =
+        children::generate_child_signals(ctx.design, &mut ctx.modules, &mut control, name, inputs)?;
     fifos::instantiate_fifos(ctx.design, &mut ctx.modules, name)?;
     fifos::connect_fifos(ctx.design, &mut ctx.modules, name)?;
     if inputs.is_top_task {
@@ -195,10 +197,11 @@ pub fn instrument_task(
     if let Some(plan) = &inputs.axi_pipeline_plan {
         plan.instantiate(&mut ctx.modules, name)?;
     }
-    if let Some(plan) = control {
-        plan.instantiate_global(&mut ctx.modules, name, &is_done)?;
-    } else if let Some(fsm) = ctx.fsms.get_mut(name) {
-        crate::program::apply_global_fsm(fsm, &is_done);
+    match control {
+        TaskControl::Distributed(plan) => {
+            plan.instantiate_global(&mut ctx.modules, name, &is_done)?;
+        }
+        TaskControl::Local(fsm) => crate::program::apply_global_fsm(fsm, &is_done),
     }
     if inputs.top_instantiates_control_s_axi {
         s_axi::instantiate_top_control_s_axi(ctx.design, &mut ctx.modules, name);

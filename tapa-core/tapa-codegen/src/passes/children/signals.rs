@@ -1,13 +1,15 @@
 //! Child instance signal and wiring generation: the per-task
 //! `generate_child_signals` stage and its pipeline helpers.
 
-use tapa_ir::port::ArgCategory;
+use std::collections::BTreeMap;
+
+use tapa_ir::{ArgCategory, Design};
 use tapa_protocol::{
     HANDSHAKE_CLK, HANDSHAKE_DONE, HANDSHAKE_IDLE, HANDSHAKE_READY, HANDSHAKE_RST, HANDSHAKE_RST_N,
     HANDSHAKE_START,
 };
 use tapa_rtl::builder::{AlwaysBlock, ContinuousAssign, Expr, PortArg, Statement};
-use tapa_rtl::mutation::{reg, simple_port, wire};
+use tapa_rtl::mutation::{reg, simple_port, wire, MutableModule};
 use tapa_rtl::port::{Direction, Port, Width};
 use tapa_rtl::signal::Signal;
 
@@ -17,29 +19,30 @@ use super::fsm::{
 use super::instance::{ChildInstance, ChildMmapBinding, ChildMmapBindings};
 use crate::instance_signals::InstanceSignals;
 use crate::passes::async_mmap;
-use crate::passes::{bit_range, control_signals, distributed_control, TaskStageInputs};
-use crate::state::views::{DesignView, FsmTable, ModuleTable};
+use crate::passes::{
+    bit_range, control_signals, distributed_control, TaskControl, TaskStageInputs,
+};
+use crate::rtl_state::MMapConnection;
+use crate::state::views::{DesignView, ModuleTable};
 use crate::{m_axi, program};
 
-/// Staging context for the per-task child-signal stage.
-///
-/// Bundles the three narrowed state views with the task identity, the
-/// validated plans, and the `is_done` nets and FSM portargs in RTL order.
+/// The parent task and connections shared by its child instances.
 struct ChildStageCtx<'ctx, 'a> {
-    /// Read access to the design model.
-    design: DesignView<'ctx>,
-    /// Mutable access to the attached HLS module table.
+    design: &'ctx Design,
     modules: &'a mut ModuleTable<'ctx>,
-    /// Mutable access to the per-task FSM module table.
-    fsms: &'a mut FsmTable<'ctx>,
-    /// The upper-level task currently being instrumented.
     task_name: &'a str,
-    /// The task's validated plans and mmap bindings.
-    inputs: &'a TaskStageInputs,
-    /// `is_done` nets accumulated per non-autorun instance, in instance order.
+    mmap_conns: &'a BTreeMap<String, MMapConnection>,
     is_done_signals: Vec<String>,
-    /// FSM module instantiation portargs, in per-instance emission order.
     fsm_portargs: Vec<PortArg>,
+}
+
+impl ChildStageCtx<'_, '_> {
+    /// The FSM interface and its parent connection use the same identifier.
+    fn forward(&mut self, fsm: &mut MutableModule, port: Port) {
+        self.fsm_portargs
+            .push(PortArg::new(&port.name, Expr::ident(&port.name)));
+        let _ = fsm.add_port(port);
+    }
 }
 
 /// Generate child instance signals, FSM/autorun logic, and actual child module instances.
@@ -49,20 +52,19 @@ struct ChildStageCtx<'ctx, 'a> {
 pub fn generate_child_signals<'ctx>(
     design: DesignView<'ctx>,
     modules: &mut ModuleTable<'ctx>,
-    fsms: &mut FsmTable<'ctx>,
+    control: &mut TaskControl<'_>,
     task_name: &str,
     inputs: &TaskStageInputs,
 ) -> Result<Vec<String>, crate::error::CodegenError> {
+    let design = design.design();
     let mut stage = ChildStageCtx {
         design,
         modules,
-        fsms,
         task_name,
-        inputs,
+        mmap_conns: &inputs.mmap_conns,
         is_done_signals: Vec::new(),
         fsm_portargs: Vec::new(),
     };
-    let design = stage.design.design();
     let task = &design.tasks[stage.task_name];
     let bindings = ChildMmapBindings::by_instance(task, inputs);
     let direct = ChildMmapBindings::default();
@@ -80,164 +82,139 @@ pub fn generate_child_signals<'ctx>(
                 args: &instance.args,
             };
             let memory = bindings.get(&(child_name.as_str(), idx)).unwrap_or(&direct);
-            wire_child_instance(&mut stage, &inst, memory)?;
+            wire_child_instance(&mut stage, control, &inst, memory)?;
         }
     }
 
-    // An output ring holds the top's done until its frames are in memory;
-    // the ring pass declares and drives the net. A distributed control plan
-    // gates its root controller's done on the net itself.
-    if stage.task_name == design.top && stage.inputs.control_plan.is_none() {
-        for ring in design.rings().iter().filter(|ring| !ring.input) {
-            let drained = crate::passes::rings::drained_name(&ring.port);
-            stage.is_done_signals.push(drained.clone());
-            if let Some(fsm_mm) = stage.fsms.get_mut(stage.task_name) {
-                let _ = fsm_mm.add_port(simple_port(&drained, Direction::Input));
+    if let TaskControl::Local(fsm) = control {
+        // Output rings hold done until their frames are in memory. A
+        // distributed plan gates its own root controller on these wires.
+        if inputs.is_top_task {
+            for ring in design.rings().iter().filter(|ring| !ring.input) {
+                let drained = crate::passes::rings::drained_name(&ring.port);
+                stage.is_done_signals.push(drained.clone());
+                stage.forward(fsm, simple_port(drained, Direction::Input));
             }
-            stage
-                .fsm_portargs
-                .push(PortArg::new(&drained, Expr::ident(&drained)));
+        }
+        if let Some(parent) = stage.modules.get_mut(task_name) {
+            let mut ports: Vec<_> = [
+                HANDSHAKE_CLK,
+                HANDSHAKE_RST_N,
+                HANDSHAKE_START,
+                HANDSHAKE_DONE,
+                HANDSHAKE_IDLE,
+                HANDSHAKE_READY,
+            ]
+            .into_iter()
+            .map(|name| PortArg::new(name, Expr::ident(name)))
+            .collect();
+            ports.extend(stage.fsm_portargs);
+            parent.add_instance(
+                tapa_rtl::builder::ModuleInstance::new(&fsm.inner.name, "__tapa_fsm_unit")
+                    .with_ports(ports),
+            );
         }
     }
-
-    instantiate_fsm_module(&mut stage);
     Ok(stage.is_done_signals)
 }
 
 /// Wire one child instance: handshake, FSM logic, pipelines, mmap, instance.
 fn wire_child_instance(
     stage: &mut ChildStageCtx<'_, '_>,
+    control: &mut TaskControl<'_>,
     inst: &ChildInstance<'_>,
     mmap_bindings: &ChildMmapBindings<'_>,
 ) -> Result<(), crate::error::CodegenError> {
-    declare_parent_handshake_wires(stage, inst.sig);
-    register_fsm_handshake_ports(stage, inst.sig);
-    add_fsm_control_logic(stage, inst.sig);
-    if let Some(plan) = &stage.inputs.control_plan {
-        plan.instantiate_child(
-            stage.modules,
-            stage.task_name,
-            inst.logical_inst_name,
-            inst.sig,
-        )?;
-    } else {
-        pipeline_instance_signals(stage, inst);
+    let sig = inst.sig;
+    let distributed = matches!(control, TaskControl::Distributed(_));
+    if !sig.is_autorun() {
+        stage.is_done_signals.push(sig.is_done_name());
     }
-    let (reset_n, bridge_reset) =
-        instance_reset_exprs(stage.inputs.control_plan.is_some(), inst.logical_inst_name);
+    if let Some(parent) = stage.modules.get_mut(stage.task_name) {
+        declare_parent_handshake_wires(parent, sig, distributed);
+    }
+    match control {
+        TaskControl::Distributed(plan) => {
+            plan.instantiate_child(stage.modules, stage.task_name, inst.logical_inst_name, sig)?;
+        }
+        TaskControl::Local(fsm) => {
+            for port in sig.fsm_ports() {
+                stage.forward(fsm, port);
+            }
+            if !sig.is_autorun() {
+                stage.forward(fsm, simple_port(sig.is_done_name(), Direction::Output));
+            }
+            add_fsm_control_logic(fsm, sig);
+            pipeline_instance_signals(stage, fsm, inst);
+        }
+    }
+    let (reset_n, bridge_reset) = instance_reset_exprs(distributed, inst.logical_inst_name);
     add_async_mmap_bridges(stage, inst, mmap_bindings, &bridge_reset);
     add_child_instance(stage, inst, mmap_bindings, reset_n);
     Ok(())
 }
 
 /// Declare the parent-side handshake wires for one child instance.
-fn declare_parent_handshake_wires(stage: &mut ChildStageCtx<'_, '_>, sig: &InstanceSignals) {
-    // Parent task module: only declare handshake WIRES (not state regs)
-    // The parent sees start/done/idle/ready/is_done as wires connected to FSM
-    // ports; a detached child's controller sees only its start and ready.
-    if let Some(mm) = stage.modules.get_mut(stage.task_name) {
-        if sig.is_autorun() {
-            for name in [sig.start_name(), sig.ready_name()] {
-                let _ = mm.add_signal(wire(name));
-            }
-        } else if stage.inputs.control_plan.is_some() {
-            for name in [
-                sig.start_name(),
-                sig.done_name(),
-                sig.idle_name(),
-                sig.ready_name(),
-                sig.is_done_name(),
-            ] {
-                let _ = mm.add_signal(wire(name));
-            }
-        } else {
-            for signal in sig.all_signals() {
-                let _ = mm.add_signal(signal);
-            }
+fn declare_parent_handshake_wires(
+    mm: &mut MutableModule,
+    sig: &InstanceSignals,
+    distributed: bool,
+) {
+    if sig.is_autorun() {
+        for name in [sig.start_name(), sig.ready_name()] {
+            let _ = mm.add_signal(wire(name));
         }
-    }
-}
-
-/// Register FSM handshake ports and instantiation portargs for one child.
-///
-/// Also registers the `is_done` output port (and its portarg) for
-/// non-autorun instances. Called for every instance; the port/portarg
-/// mutations are skipped when a distributed control plan owns the wiring.
-fn register_fsm_handshake_ports(stage: &mut ChildStageCtx<'_, '_>, sig: &InstanceSignals) {
-    if stage.inputs.control_plan.is_none() {
-        // FSM module interface: add handshake ports, and build the FSM module
-        // instantiation portargs using child-specific port names.
-        // FSM module ports are child-specific (e.g., child_0__ap_start),
-        // parent wires have the same names — so both sides match.
-        for port in sig.fsm_ports() {
-            let portarg = PortArg::new(&port.name, Expr::ident(&port.name));
-            if let Some(fsm_mm) = stage.fsms.get_mut(stage.task_name) {
-                let _ = fsm_mm.add_port(port);
-            }
-            stage.fsm_portargs.push(portarg);
+    } else if distributed {
+        for name in [
+            sig.start_name(),
+            sig.done_name(),
+            sig.idle_name(),
+            sig.ready_name(),
+            sig.is_done_name(),
+        ] {
+            let _ = mm.add_signal(wire(name));
         }
-    }
-
-    if !sig.is_autorun() {
-        stage.is_done_signals.push(sig.is_done_name());
-
-        if stage.inputs.control_plan.is_none() {
-            // Add is_done port to FSM module interface
-            if let Some(fsm_mm) = stage.fsms.get_mut(stage.task_name) {
-                let _ = fsm_mm.add_port(simple_port(sig.is_done_name(), Direction::Output));
-            }
-            // Add is_done portarg for FSM instantiation
-            stage.fsm_portargs.push(PortArg::new(
-                sig.is_done_name(),
-                Expr::ident(sig.is_done_name()),
-            ));
-        }
-    }
-}
-
-/// Add the FSM/autorun start logic, owned by the per-task FSM module.
-fn add_fsm_control_logic(stage: &mut ChildStageCtx<'_, '_>, sig: &InstanceSignals) {
-    // FSM/autorun logic goes into the FSM MODULE
-    if stage.inputs.control_plan.is_some() {
-        return;
-    }
-    if let Some(fsm_mm) = stage.fsms.get_mut(stage.task_name) {
+    } else {
         for signal in sig.all_signals() {
-            let _ = fsm_mm.add_signal(signal);
+            let _ = mm.add_signal(signal);
         }
-        if sig.is_autorun() {
-            fsm_mm.add_always(generate_autorun_start(sig, program::launch()));
-        } else {
-            // State register and FSM logic owned by FSM module
-            // Use pipelined start_q/done_q from global FSM
-            let start_input = Expr::ident(program::START_Q);
-            let done_release = Expr::ident(program::DONE_Q);
-            fsm_mm.add_always(generate_child_fsm(sig, start_input, done_release));
-            // ap_start output: combinationally driven from state
-            fsm_mm.add_assign(generate_start_assign(sig));
-            // is_done: driven from state inside FSM module
-            fsm_mm.add_assign(generate_is_done_assign(sig));
-        }
+    }
+}
+
+fn add_fsm_control_logic(fsm: &mut MutableModule, sig: &InstanceSignals) {
+    for signal in sig.all_signals() {
+        let _ = fsm.add_signal(signal);
+    }
+    if sig.is_autorun() {
+        fsm.add_always(generate_autorun_start(sig, program::launch()));
+    } else {
+        fsm.add_always(generate_child_fsm(
+            sig,
+            Expr::ident(program::START_Q),
+            Expr::ident(program::DONE_Q),
+        ));
+        fsm.add_assign(generate_start_assign(sig));
+        fsm.add_assign(generate_is_done_assign(sig));
     }
 }
 
 /// Register each control value for one cycle in the FSM module.
-fn pipeline_instance_signals(stage: &mut ChildStageCtx<'_, '_>, inst: &ChildInstance<'_>) {
-    let child = stage.design.design().tasks.get(inst.child_name);
+fn pipeline_instance_signals(
+    stage: &mut ChildStageCtx<'_, '_>,
+    fsm: &mut MutableModule,
+    inst: &ChildInstance<'_>,
+) {
+    let child = stage.design.tasks.get(inst.child_name);
     for (port, arg) in inst.args {
-        for (output, driver) in control_signals(
-            child,
-            inst.sig.instance_name(),
-            port,
-            arg,
-            &stage.inputs.mmap_conns,
-        ) {
+        for (output, driver) in
+            control_signals(child, inst.sig.instance_name(), port, arg, stage.mmap_conns)
+        {
             let width = if arg.cat.is_scalar() {
                 resolve_child_scalar_width(stage, inst.child_name, port)
             } else {
                 bit_range(tapa_protocol::AXI_ADDR_WIDTH)
             };
-            add_pipeline_stage(stage, &output, driver, width);
+            add_pipeline_stage(stage, fsm, &output, driver, width);
         }
     }
 }
@@ -245,6 +222,7 @@ fn pipeline_instance_signals(stage: &mut ChildStageCtx<'_, '_>, inst: &ChildInst
 /// All four declarations use the same range, including symbolic HLS widths.
 fn add_pipeline_stage(
     stage: &mut ChildStageCtx<'_, '_>,
+    fsm: &mut MutableModule,
     output: &str,
     driver: Expr,
     width: Option<Width>,
@@ -257,33 +235,31 @@ fn add_pipeline_stage(
             ..wire(output)
         });
     }
-    if let Some(fsm) = stage.fsms.get_mut(stage.task_name) {
-        for (name, direction) in [
-            (input.as_str(), Direction::Input),
-            (output, Direction::Output),
-        ] {
-            let _ = fsm.add_port(Port {
-                name: name.to_owned(),
-                direction,
-                width: width.clone(),
-            });
-        }
-        let _ = fsm.add_signal(Signal {
-            width,
-            ..reg(&register)
+    for (name, direction) in [
+        (input.as_str(), Direction::Input),
+        (output, Direction::Output),
+    ] {
+        let _ = fsm.add_port(Port {
+            name: name.to_owned(),
+            direction,
+            width: width.clone(),
         });
-        fsm.add_always(AlwaysBlock::posedge(
-            HANDSHAKE_CLK,
-            vec![Statement::NonblockingAssign {
-                lhs: Expr::ident(&register),
-                rhs: Expr::ident(&input),
-            }],
-        ));
-        fsm.add_assign(ContinuousAssign::new(
-            Expr::ident(output),
-            Expr::ident(register),
-        ));
     }
+    let _ = fsm.add_signal(Signal {
+        width,
+        ..reg(&register)
+    });
+    fsm.add_always(AlwaysBlock::posedge(
+        HANDSHAKE_CLK,
+        vec![Statement::NonblockingAssign {
+            lhs: Expr::ident(&register),
+            rhs: Expr::ident(&input),
+        }],
+    ));
+    fsm.add_assign(ContinuousAssign::new(
+        Expr::ident(output),
+        Expr::ident(register),
+    ));
     stage.fsm_portargs.push(PortArg::new(input, driver));
     stage
         .fsm_portargs
@@ -343,7 +319,6 @@ fn add_async_mmap_bridges(
         // Aggregation already derived the width with the same
         // parent-then-child port precedence.
         let data_width = stage
-            .inputs
             .mmap_conns
             .get(parent)
             .map_or(64, |c| c.geometry.data_width());
@@ -390,7 +365,7 @@ fn add_child_instance(
     mmap_bindings: &ChildMmapBindings<'_>,
     reset_n: Expr,
 ) {
-    let graph = stage.design.design();
+    let graph = stage.design;
     let parent_fifos = &graph.tasks[stage.task_name].fifos;
     let child_rtl = stage.modules.get(inst.child_name).map(|mm| &mm.inner);
     let child_inst = inst.build(
@@ -410,32 +385,6 @@ fn add_child_instance(
     }
 }
 
-/// Instantiate the per-task FSM module into the parent task module.
-fn instantiate_fsm_module(stage: &mut ChildStageCtx<'_, '_>) {
-    if stage.inputs.control_plan.is_some() {
-        return;
-    }
-    // Instantiate FSM module into parent task module
-    let task_name = stage.task_name;
-    let fsm_module_name = format!("{task_name}_fsm");
-    let mut fsm_inst_ports = vec![
-        PortArg::new(HANDSHAKE_CLK, Expr::ident(HANDSHAKE_CLK)),
-        PortArg::new(HANDSHAKE_RST_N, Expr::ident(HANDSHAKE_RST_N)),
-        // Top-level handshake ports
-        PortArg::new(HANDSHAKE_START, Expr::ident(HANDSHAKE_START)),
-        PortArg::new(HANDSHAKE_DONE, Expr::ident(HANDSHAKE_DONE)),
-        PortArg::new(HANDSHAKE_IDLE, Expr::ident(HANDSHAKE_IDLE)),
-        PortArg::new(HANDSHAKE_READY, Expr::ident(HANDSHAKE_READY)),
-    ];
-    // Add child-specific handshake portargs (child_0__ap_start, etc.)
-    fsm_inst_ports.append(&mut stage.fsm_portargs);
-    let fsm_inst = tapa_rtl::builder::ModuleInstance::new(&fsm_module_name, "__tapa_fsm_unit")
-        .with_ports(fsm_inst_ports);
-    if let Some(mm) = stage.modules.get_mut(task_name) {
-        mm.add_instance(fsm_inst);
-    }
-}
-
 /// Resolve the scalar port width from the child module header or the design.
 fn resolve_child_scalar_width(
     stage: &ChildStageCtx<'_, '_>,
@@ -451,7 +400,6 @@ fn resolve_child_scalar_width(
     }
     stage
         .design
-        .design()
         .tasks
         .get(child_name)?
         .ports
