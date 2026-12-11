@@ -13,7 +13,7 @@
 //! Both parse *these* types, so a field rename is a compile error on both
 //! sides of the workspace boundary rather than a runtime surprise in cosim.
 
-use serde::{Deserialize, Serialize};
+use serde::{de::IgnoredAny, Deserialize, Serialize};
 
 use crate::clock::ClockPeriod;
 use crate::error::ParseError;
@@ -72,20 +72,34 @@ impl WorkState {
     /// so any key the model does not know is an error rather than something
     /// silently carried along.
     pub fn from_json(json: &str) -> Result<Self, ParseError> {
-        // Probe only the stamp first: an incompatible graph may not deserialize.
-        #[derive(Deserialize)]
-        struct VersionProbe {
-            version: Option<u32>,
-        }
-        if let Ok(probe) = serde_json::from_str::<VersionProbe>(json) {
-            if probe.version != Some(VERSION) {
-                return Err(ParseError::WorkStateVersion {
-                    found: probe.version,
-                    supported: VERSION,
-                });
+        let parsed = crate::error::parse_json::<Self>(json);
+        let found = if let Ok(state) = &parsed {
+            Some(state.version)
+        } else {
+            // Incompatible fields can prevent decoding the state. Recover
+            // its version from either the object or positional form.
+            #[derive(Deserialize)]
+            struct VersionProbe {
+                version: Option<u32>,
+                #[serde(default)]
+                _graph: IgnoredAny,
+                #[serde(default)]
+                _flow: IgnoredAny,
+                #[serde(default)]
+                _floorplan: IgnoredAny,
             }
+            let Ok(probe) = serde_json::from_str::<VersionProbe>(json) else {
+                return parsed;
+            };
+            probe.version
+        };
+        if found != Some(VERSION) {
+            return Err(ParseError::WorkStateVersion {
+                found,
+                supported: VERSION,
+            });
         }
-        let state: Self = crate::error::parse_json(json)?;
+        let state = parsed?;
         state.graph.validate().map_err(|mut error| {
             if let ParseError::Schema { path, .. } = &mut error {
                 *path = format!("graph.{path}");
@@ -271,6 +285,31 @@ mod tests {
                 WorkState::from_json(&format!("{json}{suffix}")).expect_err(&format!(
                     "trailing data must not admit state version {version}"
                 ));
+            }
+        }
+    }
+
+    #[test]
+    fn positional_states_check_the_stamp_even_with_incompatible_fields() {
+        let state = sample_state();
+        let positional = |version| {
+            serde_json::to_string(&(version, &state.graph, &state.flow)).expect("positional state")
+        };
+        assert_eq!(
+            WorkState::from_json(&positional(VERSION)).expect("current state"),
+            state
+        );
+        for version in [VERSION - 1, VERSION + 1] {
+            for json in [
+                positional(version),
+                format!("[{version},null,null,null]"),
+                format!(r#"{{"graph":null,"version":{version}}}"#),
+            ] {
+                let err = WorkState::from_json(&json).expect_err("unsupported state version");
+                assert!(
+                    matches!(err, ParseError::WorkStateVersion { found: Some(n), .. } if n == version),
+                    "{err}"
+                );
             }
         }
     }
