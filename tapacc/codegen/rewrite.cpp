@@ -693,6 +693,20 @@ void RewriteTreeFiles(const Program& program, SynthTarget default_target,
     guard_mixed_definition(variants, func, rewrite_helper);
   };
 
+  // A mixed definition's stub and each variant use independent source
+  // copies. Consume signature attributes in every one, including template
+  // primaries shared by AI Engine and HLS instantiations.
+  const auto rewrite_variant = [&](const TaskModel& model,
+                                   const Backend& backend, EditSink& sink) {
+    RemoveParamAttrs(model.def, sink);
+    RemoveFuncAttrs(model.def, sink);
+    if (model.name == program.top && model.target != SynthTarget::kAie) {
+      backend.RewritePlKernel(model, sink);
+    } else {
+      rewrite_task(model, backend, sink);
+    }
+  };
+
   // Plain task definitions: unconditional signatures, one guarded body each.
   for (const auto& [name, model] : program.tasks) {
     if (model.is_template_spec) continue;
@@ -719,20 +733,9 @@ void RewriteTreeFiles(const Program& program, SynthTarget default_target,
       // builds is synth's choice.
       TaskModel pl = model;
       pl.target = default_target;
-      const auto rewrite_top = [&](const TaskModel& variant,
-                                   const Backend& backend,
-                                   EditSink& variant_edits) {
-        RemoveParamAttrs(variant.def, variant_edits);
-        RemoveFuncAttrs(variant.def, variant_edits);
-        if (variant.target != SynthTarget::kAie) {
-          backend.RewritePlKernel(variant, variant_edits);
-          return;
-        }
-        rewrite_task(variant, backend, variant_edits);
-      };
       guard_mixed_definition({{model, {TaskGuardDefine(model.name)}},
                               {pl, {PlKernelGuardDefine(model.name)}}},
-                             model.def, rewrite_top);
+                             model.def, rewrite_variant);
       continue;
     }
     guard_definition(model, {TaskGuardDefine(model.name)});
@@ -788,7 +791,7 @@ void RewriteTreeFiles(const Program& program, SynthTarget default_target,
       if (variants.size() == 1) {
         guard_definition(variants.front().first, variants.front().second);
       } else {
-        guard_mixed_definition(variants, func, rewrite_task);
+        guard_mixed_definition(variants, func, rewrite_variant);
       }
     } else if (GetTapaTaskObject(func->getBody()) != nullptr) {
       TaskModel model;

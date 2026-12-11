@@ -599,7 +599,7 @@ TEST(AieTest, BulkReadsBlockWhereNonBlockingReadsAreRejected) {
 TEST(AieTest, MixedTemplateTargetsGetIndependentBackends) {
   const TreePipelineRun run = Analyze("mixed_template", R"cpp(
     template <typename T>
-    void Pass(tapa::istream<T>& in, tapa::ostream<T>& out) {
+    [[tapa::pipeline]] void Pass(tapa::istream<T>& in, tapa::ostream<T>& out) {
       [[tapa::pipeline]] for (int i = 0; i < 1; ++i)
         out.write(in.read());
     }
@@ -626,6 +626,7 @@ TEST(AieTest, MixedTemplateTargetsGetIndependentBackends) {
   ASSERT_TRUE(run.ok) << (run.diags.empty() ? "" : run.diags.front());
   const std::string& tu = run.files.at("mixed_template.cpp");
   EXPECT_NE(tu.find("#elif "), std::string::npos) << tu;
+  EXPECT_EQ(tu.find("[[tapa::pipeline"), std::string::npos) << tu;
   EXPECT_NE(tu.find("TAPA_AIE_INLINE void Pass"), std::string::npos) << tu;
   EXPECT_NE(tu.find("chess_prepare_for_pipelining"), std::string::npos) << tu;
   EXPECT_NE(tu.find("_Pragma(\"HLS pipeline\")"), std::string::npos) << tu;
