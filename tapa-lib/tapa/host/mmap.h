@@ -17,6 +17,7 @@
 
 #include <string>
 #include <type_traits>
+#include <utility>
 #include <vector>
 
 #include "tapa/base/mmap.h"
@@ -430,54 +431,45 @@ class hmap : public mmap<T> {
   }
 };
 
-// Every buffer-access tag gets a subclass of `mmap` that keeps the tag
-// through `vectorized()` and `reinterpret()`.
-#define TAPA_DEFINE_TAGGED_MMAP(tag)                            \
-  template <typename T>                                         \
-  class tag##_mmap : public mmap<T> {                           \
-   public:                                                      \
-    using mmap<T>::mmap;                                        \
-    tag##_mmap(const mmap<T>& base) : mmap<T>(base) {}          \
-                                                                \
-    template <uint64_t N>                                       \
-    tag##_mmap<vec_t<T, N>> vectorized() const {                \
-      const auto view = mmap<T>::template vectorized<N>();      \
-      return tag##_mmap<vec_t<T, N>>(view.data(), view.size()); \
-    }                                                           \
-    template <typename U>                                       \
-    tag##_mmap<U> reinterpret() const {                         \
-      const auto view = mmap<T>::template reinterpret<U>();     \
-      return tag##_mmap<U>(view.data(), view.size());           \
-    }                                                           \
+// A buffer's direction travels with both kinds of host view, including
+// when reinterpretation changes the element type.
+#define TAPA_DEFINE_MMAP_TAG(tag, mode)                             \
+  template <typename T>                                             \
+  class tag##_mmap : public mmap<T> {                               \
+   public:                                                          \
+    using mmap<T>::mmap;                                            \
+    tag##_mmap(const mmap<T>& base) : mmap<T>(base) {}              \
+    static constexpr auto access_mode = BufferAccess::mode;         \
+    template <uint64_t N>                                           \
+    tag##_mmap<vec_t<T, N>> vectorized() const {                    \
+      return reinterpret<vec_t<T, N>>();                            \
+    }                                                               \
+    template <typename U>                                           \
+    tag##_mmap<U> reinterpret() const {                             \
+      return mmap<T>::template reinterpret<U>();                    \
+    }                                                               \
+  };                                                                \
+  template <typename T, uint64_t S>                                 \
+  class tag##_mmaps : public mmaps<T, S> {                          \
+   public:                                                          \
+    using mmaps<T, S>::mmaps;                                       \
+    tag##_mmaps(mmaps<T, S> base) : mmaps<T, S>(std::move(base)) {} \
+    static constexpr auto access_mode = BufferAccess::mode;         \
+    template <uint64_t N>                                           \
+    tag##_mmaps<vec_t<T, N>, S> vectorized() const {                \
+      return reinterpret<vec_t<T, N>>();                            \
+    }                                                               \
+    template <typename U>                                           \
+    tag##_mmaps<U, S> reinterpret() const {                         \
+      return mmaps<T, S>::template reinterpret<U>();                \
+    }                                                               \
   }
-TAPA_DEFINE_TAGGED_MMAP(placeholder);
-TAPA_DEFINE_TAGGED_MMAP(read_only);
-TAPA_DEFINE_TAGGED_MMAP(write_only);
-TAPA_DEFINE_TAGGED_MMAP(read_write);
-#undef TAPA_DEFINE_TAGGED_MMAP
 
-// `mmaps` carries an extra size parameter, so it does not fit the macro above.
-#define TAPA_DEFINE_MMAPS(tag)                                  \
-  template <typename T, uint64_t S>                             \
-  class tag##_mmaps : public mmaps<T, S> {                      \
-   public:                                                      \
-    using mmaps<T, S>::mmaps;                                   \
-    tag##_mmaps(const mmaps<T, S>& base) : mmaps<T, S>(base) {} \
-                                                                \
-    template <uint64_t N>                                       \
-    tag##_mmaps<vec_t<T, N>, S> vectorized() const {            \
-      return mmaps<T, S>::template vectorized<N>();             \
-    }                                                           \
-    template <typename U>                                       \
-    tag##_mmaps<U, S> reinterpret() const {                     \
-      return mmaps<T, S>::template reinterpret<U>();            \
-    }                                                           \
-  }
-TAPA_DEFINE_MMAPS(placeholder);
-TAPA_DEFINE_MMAPS(read_only);
-TAPA_DEFINE_MMAPS(write_only);
-TAPA_DEFINE_MMAPS(read_write);
-#undef TAPA_DEFINE_MMAPS
+TAPA_DEFINE_MMAP_TAG(placeholder, PlaceHolder);
+TAPA_DEFINE_MMAP_TAG(read_only, ReadOnly);
+TAPA_DEFINE_MMAP_TAG(write_only, WriteOnly);
+TAPA_DEFINE_MMAP_TAG(read_write, ReadWrite);
+#undef TAPA_DEFINE_MMAP_TAG
 
 namespace internal {
 
@@ -528,24 +520,8 @@ struct accessor<async_mmap<T>&, mmaps<T, S>&> {
 
 // Direction is a property of the argument, independently of the formal
 // port shape. A named untagged handle permits reads and writes.
-template <typename V>
-struct buffer_mode;
-#define TAPA_BUFFER_MODE(tag, mode)                                  \
-  template <typename T>                                              \
-  struct buffer_mode<tag##_mmap<T>>                                  \
-      : std::integral_constant<BufferAccess, BufferAccess::mode> {}; \
-  template <typename T, uint64_t S>                                  \
-  struct buffer_mode<tag##_mmaps<T, S>> : buffer_mode<tag##_mmap<T>> {}
-
-TAPA_BUFFER_MODE(read_only, ReadOnly);
-TAPA_BUFFER_MODE(write_only, WriteOnly);
-TAPA_BUFFER_MODE(read_write, ReadWrite);
-TAPA_BUFFER_MODE(placeholder, PlaceHolder);
-#undef TAPA_BUFFER_MODE
-
 template <typename Arg>
-inline constexpr BufferAccess buffer_access =
-    buffer_mode<std::decay_t<Arg>>::value;
+inline constexpr BufferAccess buffer_access = std::decay_t<Arg>::access_mode;
 template <typename T>
 inline constexpr BufferAccess buffer_access<mmap<T>&> = BufferAccess::ReadWrite;
 template <typename T, uint64_t S>
