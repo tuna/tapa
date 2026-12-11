@@ -499,17 +499,20 @@ namespace internal {
 // chooses who serves each async_mmap.
 bool recording_invokes();
 
-// A memory parameter, which binds only through a buffer accessor below.
+// Memory handles bind by value. An async_mmap is a set of channels.
 template <typename T>
-struct is_memory_param : std::false_type {};
+inline constexpr bool is_memory_handle = false;
 template <typename T>
-struct is_memory_param<mmap<T>> : std::true_type {};
+inline constexpr bool is_memory_handle<mmap<T>> = true;
 template <typename T, uint64_t S>
-struct is_memory_param<mmaps<T, S>> : std::true_type {};
-template <typename T, int chan_count, int64_t chan_size>
-struct is_memory_param<hmap<T, chan_count, chan_size>> : std::true_type {};
+inline constexpr bool is_memory_handle<mmaps<T, S>> = true;
+template <typename T, int C, int64_t N>
+inline constexpr bool is_memory_handle<hmap<T, C, N>> = true;
+
 template <typename T>
-struct is_memory_param<async_mmap<T>> : std::true_type {};
+inline constexpr bool is_async_mmap = false;
+template <typename T>
+inline constexpr bool is_async_mmap<async_mmap<T>> = true;
 
 template <typename T>
 struct accessor<async_mmap<T>&, mmap<T>&> {
@@ -630,87 +633,6 @@ TAPA_FORWARD_TAGGED_MMAP_FAMILY(read_write);
 
 #undef TAPA_FORWARD_TAGGED_MMAP_FAMILY
 #undef TAPA_FORWARD_TAGGED_MMAP_ACCESSOR
-
-// An async_mmap parameter names five channel endpoints with identity; a
-// formal task parameter must take it by lvalue reference. The same
-// catch-all trick as the stream accessors: any use fires the static_assert
-// at the offending `tapa::task().invoke(...)` site.
-template <typename T, typename Arg>
-struct accessor<async_mmap<T>, Arg> {
-  static async_mmap<T> access(Arg&&) {
-    static_assert(dependent_false<Arg>(),
-                  "tapa::async_mmap<T>& must be passed by reference as a "
-                  "TAPA task parameter");
-  }
-  static void access(frt::Instance&, int&, Arg&&) {
-    static_assert(dependent_false<Arg>(),
-                  "tapa::async_mmap<T>& must be passed by reference as a "
-                  "TAPA task parameter");
-  }
-};
-template <typename T, typename Arg>
-struct accessor<async_mmap<T>&&, Arg> {
-  static async_mmap<T>&& access(Arg&&) {
-    static_assert(dependent_false<Arg>(),
-                  "tapa::async_mmap<T>& must be passed by reference as a "
-                  "TAPA task parameter");
-  }
-  static void access(frt::Instance&, int&, Arg&&) {
-    static_assert(dependent_false<Arg>(),
-                  "tapa::async_mmap<T>& must be passed by reference as a "
-                  "TAPA task parameter");
-  }
-};
-
-// mmap-family parameters are pointer-like handles: the kernel receives the
-// base address by value. A formal task parameter by (rvalue or lvalue)
-// reference is rejected here for every arg kind.
-#define TAPA_DISALLOWED_VALUE_PARAM_BODY(name)                          \
-  static Self access(Arg&&) {                                           \
-    static_assert(dependent_false<Arg>(),                               \
-                  "tapa::" name                                         \
-                  " must be passed by value as a TAPA task parameter"); \
-  }                                                                     \
-  static void access(frt::Instance&, int&, Arg&&) {                     \
-    static_assert(dependent_false<Arg>(),                               \
-                  "tapa::" name                                         \
-                  " must be passed by value as a TAPA task parameter"); \
-  }
-
-// `Self` carries the comma-bearing specialized param type outside macro
-// argument lists.
-template <typename T, typename Arg>
-struct accessor<mmap<T>&, Arg> {
-  using Self = mmap<T>&;
-  TAPA_DISALLOWED_VALUE_PARAM_BODY("mmap<T>")
-};
-template <typename T, typename Arg>
-struct accessor<mmap<T>&&, Arg> {
-  using Self = mmap<T>&&;
-  TAPA_DISALLOWED_VALUE_PARAM_BODY("mmap<T>")
-};
-template <typename T, uint64_t S, typename Arg>
-struct accessor<mmaps<T, S>&, Arg> {
-  using Self = mmaps<T, S>&;
-  TAPA_DISALLOWED_VALUE_PARAM_BODY("mmaps<T, S>")
-};
-template <typename T, uint64_t S, typename Arg>
-struct accessor<mmaps<T, S>&&, Arg> {
-  using Self = mmaps<T, S>&&;
-  TAPA_DISALLOWED_VALUE_PARAM_BODY("mmaps<T, S>")
-};
-template <typename T, int chan_count, int64_t chan_size, typename Arg>
-struct accessor<hmap<T, chan_count, chan_size>&, Arg> {
-  using Self = hmap<T, chan_count, chan_size>&;
-  TAPA_DISALLOWED_VALUE_PARAM_BODY("hmap<T, chan_count, chan_size>")
-};
-template <typename T, int chan_count, int64_t chan_size, typename Arg>
-struct accessor<hmap<T, chan_count, chan_size>&&, Arg> {
-  using Self = hmap<T, chan_count, chan_size>&&;
-  TAPA_DISALLOWED_VALUE_PARAM_BODY("hmap<T, chan_count, chan_size>")
-};
-
-#undef TAPA_DISALLOWED_VALUE_PARAM_BODY
 
 // Passing mmap/mmaps by value in tapa::invoke is an error; must use typed
 // variants.

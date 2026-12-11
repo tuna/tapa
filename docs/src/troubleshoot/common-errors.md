@@ -8,7 +8,7 @@ Symptom descriptions and fixes for the most common compile-time and runtime erro
 
 ## Stream passed by value
 
-**Symptom:** `tapacc` reports `tapa::istream parameter 'in' must be passed by reference` (or `tapa::ostream`), and `tapa g++` stops at a `static_assert`: `tapa::istream<T>& must be passed by reference as a TAPA task parameter`.
+`tapacc` reports `tapa::istream parameter 'in' must be passed by reference` (or `tapa::ostream`). The corresponding `tapa g++` diagnostic is `stream, frame and async_mmap task parameters must be passed by lvalue reference`.
 
 **Cause:** The stream parameter is declared without `&`. A TAPA task port
 must preserve the endpoint's reference identity; passing it by value is
@@ -28,7 +28,7 @@ void Task(tapa::istream<int>& in, tapa::ostream<int>& out) { ... }
 
 ## `mmap` passed by reference
 
-**Symptom:** `tapacc` reports `tapa::mmap parameter 'mem' must be passed by value (not by reference)`, and `tapa g++` stops at a `static_assert`: `tapa::mmap<T> must be passed by value as a TAPA task parameter`.
+`tapacc` reports `tapa::mmap parameter 'mem' must be passed by value (not by reference)`. The corresponding `tapa g++` diagnostic is `mmap, mmaps and hmap task parameters must be passed by value`.
 
 **Cause:** `tapa::mmap<T>` is essentially a pointer to a memory region and must be passed by value, not by reference.
 
@@ -68,7 +68,7 @@ void Load(tapa::mmap<const int> mem, tapa::ostream<int>& out) { /* ... */ }
 
 ## `async_mmap` passed by value
 
-**Symptom:** `tapacc` reports `tapa::async_mmap parameter 'mem' must be passed by reference`, and `tapa g++` stops at `tapa::async_mmap<T>& must be passed by reference as a TAPA task parameter`.
+`tapacc` reports `tapa::async_mmap parameter 'mem' must be passed by reference`. The corresponding `tapa g++` diagnostic is `stream, frame and async_mmap task parameters must be passed by lvalue reference`.
 
 **Cause:** `tapa::async_mmap<T>` is a set of streams that controls memory access. Like regular streams, it must be passed by reference.
 

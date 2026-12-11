@@ -1006,56 +1006,6 @@ constexpr bool dependent_false() {
   return false;
 }
 
-// A stream parameter names a channel endpoint with identity, so only an
-// lvalue reference may be a formal stream parameter of a TAPA task. These
-// catch-all specializations subsume every (param, arg) combination whose
-// param is a by-value or rvalue-reference stream or stream array; any use
-// fires the static_assert at the offending `tapa::task().invoke(...)` site.
-// More specialized allowed accessors (param = lvalue reference) win by
-// partial ordering.
-#define TAPA_DISALLOWED_REFERENCE_PARAM_BODY(name)                          \
-  static Self access(Arg&&) {                                               \
-    static_assert(dependent_false<Arg>(),                                   \
-                  "tapa::" name                                             \
-                  " must be passed by reference as a TAPA task parameter"); \
-  }                                                                         \
-  static void access(frt::Instance&, int&, Arg&&) {                         \
-    static_assert(dependent_false<Arg>(),                                   \
-                  "tapa::" name                                             \
-                  " must be passed by reference as a TAPA task parameter"); \
-  }
-
-template <typename T, typename Arg>
-struct accessor<istream<T>, Arg> {
-  using Self = istream<T>;
-  TAPA_DISALLOWED_REFERENCE_PARAM_BODY("istream<T>&")
-};
-template <typename T, typename Arg>
-struct accessor<istream<T>&&, Arg> {
-  using Self = istream<T>&&;
-  TAPA_DISALLOWED_REFERENCE_PARAM_BODY("istream<T>&")
-};
-template <typename T, typename Arg>
-struct accessor<ostream<T>, Arg> {
-  using Self = ostream<T>;
-  TAPA_DISALLOWED_REFERENCE_PARAM_BODY("ostream<T>&")
-};
-template <typename T, typename Arg>
-struct accessor<ostream<T>&&, Arg> {
-  using Self = ostream<T>&&;
-  TAPA_DISALLOWED_REFERENCE_PARAM_BODY("ostream<T>&")
-};
-template <typename T, uint64_t L, typename Arg>
-struct accessor<istreams<T, L>, Arg> {
-  using Self = istreams<T, L>;
-  TAPA_DISALLOWED_REFERENCE_PARAM_BODY("istreams<T, L>&")
-};
-template <typename T, uint64_t L, typename Arg>
-struct accessor<ostreams<T, L>, Arg> {
-  using Self = ostreams<T, L>;
-  TAPA_DISALLOWED_REFERENCE_PARAM_BODY("ostreams<T, L>&")
-};
-
 // The copy of a stream an AI Engine replay binds (see `hybrid_run`): every
 // element pushed on the stream, or popped from it (see `stream_use`),
 // without its end-of-transmission tokens,
@@ -1227,49 +1177,44 @@ struct stream_factory {
   }
 };
 
-// The streams one task argument touches; none for a non-stream argument.
-template <typename V, typename = void>
-struct stream_uses {
-  static void collect(const V&, std::vector<stream_use>&) {}
+// Direction belongs to the formal port. A frame view touches the same
+// queue as an element view, and each lane of a bundle has that direction.
+template <typename V>
+struct stream_port : std::false_type {};
+
+template <typename T, bool Reads>
+struct stream_direction : std::true_type {
+  using element_type = T;
+  static stream_use use(const basic_stream<T>& stream) {
+    return stream_access::use(stream, Reads);
+  }
 };
+
 template <typename T>
-struct stream_uses<istream<T>> {
-  static void collect(const istream<T>& v, std::vector<stream_use>& out) {
-    out.push_back(stream_access::use(v, /*task_reads=*/true));
-  }
-};
+struct stream_port<istream<T>> : stream_direction<T, true> {};
 template <typename T>
-struct stream_uses<ostream<T>> {
-  static void collect(const ostream<T>& v, std::vector<stream_use>& out) {
-    out.push_back(stream_access::use(v, /*task_reads=*/false));
-  }
-};
+struct stream_port<ostream<T>> : stream_direction<T, false> {};
 template <typename T, uint64_t N>
-struct stream_uses<iframes<T, N>> {
-  static void collect(const iframes<T, N>& v, std::vector<stream_use>& out) {
-    out.push_back(stream_access::use(v, /*task_reads=*/true));
-  }
-};
+struct stream_port<iframes<T, N>> : stream_port<istream<T>> {};
 template <typename T, uint64_t N>
-struct stream_uses<oframes<T, N>> {
-  static void collect(const oframes<T, N>& v, std::vector<stream_use>& out) {
-    out.push_back(stream_access::use(v, /*task_reads=*/false));
-  }
-};
+struct stream_port<oframes<T, N>> : stream_port<ostream<T>> {};
 template <typename T, uint64_t S>
-struct stream_uses<istreams<T, S>> {
-  static void collect(const istreams<T, S>& v, std::vector<stream_use>& out) {
-    for (uint64_t i = 0; i < S; ++i)
-      stream_uses<istream<T>>::collect(v[i], out);
-  }
-};
+struct stream_port<istreams<T, S>> : stream_port<istream<T>> {};
 template <typename T, uint64_t S>
-struct stream_uses<ostreams<T, S>> {
-  static void collect(const ostreams<T, S>& v, std::vector<stream_use>& out) {
-    for (uint64_t i = 0; i < S; ++i)
-      stream_uses<ostream<T>>::collect(v[i], out);
+struct stream_port<ostreams<T, S>> : stream_port<ostream<T>> {};
+
+template <typename V>
+void record_streams(const V& value, std::vector<stream_use>& out) {
+  using Port = stream_port<V>;
+  if constexpr (Port::value) {
+    if constexpr (std::is_base_of_v<basic_streams<typename Port::element_type>,
+                                    V>) {
+      for (int i = 0; i < V::length; ++i) out.push_back(Port::use(value[i]));
+    } else {
+      out.push_back(Port::use(value));
+    }
   }
-};
+}
 
 // Any simulation depth: a `tapa::hls::stream` must reach `get_frt_stream`,
 // which rejects it, rather than bind as a scalar.

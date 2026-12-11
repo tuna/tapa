@@ -67,7 +67,8 @@ template <typename Param, typename Arg>
 struct accessor {
   static Param access(Arg&& arg) { return arg; }
   static void access(frt::Instance& instance, int& idx, Arg&& arg) {
-    static_assert(!is_memory_param<std::decay_t<Param>>::value,
+    static_assert(!is_memory_handle<std::decay_t<Param>> &&
+                      !is_async_mmap<std::decay_t<Param>>,
                   "a kernel's memory parameter takes a tapa::read_only_mmap, "
                   "write_only_mmap, read_write_mmap or placeholder_mmap of its "
                   "element type (or mmaps of its count)");
@@ -293,45 +294,31 @@ bool hybrid_run(frt::Instance& instance, int bound_args,
                 const std::map<int, stream_use>& top_streams,
                 const std::function<void()>& top_body);
 
-// The stream a top's stream argument binds, kept by its argument index (see
-// `hybrid_run`): one stream passed whole, which a channel of `streams` is
-// not; none for any other argument.
-template <typename V>
-struct top_stream_use {
-  template <typename Arg>
-  static void collect(int, const Arg&, std::map<int, stream_use>&) {}
-};
-template <typename T, bool kReads>
-struct top_stream_use_of {
-  template <typename Arg>
-  static void collect(int index, const Arg& arg,
-                      std::map<int, stream_use>& out) {
-    if constexpr (std::is_base_of_v<basic_stream<T>, Arg>) {
-      out.emplace(index, stream_access::use<T>(arg, kReads));
-    }
-  }
-};
-template <typename T>
-struct top_stream_use<istream<T>> : top_stream_use_of<T, true> {};
-template <typename T>
-struct top_stream_use<ostream<T>> : top_stream_use_of<T, false> {};
-template <typename T, uint64_t N>
-struct top_stream_use<iframes<T, N>> : top_stream_use_of<T, true> {};
-template <typename T, uint64_t N>
-struct top_stream_use<oframes<T, N>> : top_stream_use_of<T, false> {};
+// Check the formal type once, independently of the actual argument,
+// accessor specialization and execution backend.
+template <typename Param>
+constexpr bool check_task_parameter() {
+  using V = std::decay_t<Param>;
+  static_assert(!(stream_port<V>::value || is_async_mmap<V>) ||
+                    std::is_lvalue_reference_v<Param>,
+                "stream, frame and async_mmap task parameters must be passed "
+                "by lvalue reference");
+  static_assert(!is_memory_handle<V> || !std::is_reference_v<Param>,
+                "mmap, mmaps and hmap task parameters must be passed by value");
+  return true;
+}
 
 template <typename T>
 struct function_traits : public function_traits<decltype(&T::operator())> {};
 template <typename R, typename... Args>
 struct function_traits<R (*)(Args...)> {
+  static_assert((check_task_parameter<Args>() && ...));
   using return_type = R;
   using params = std::tuple<Args...>;
 };
 template <typename C, typename R, typename... Args>
-struct function_traits<R (C::*)(Args...) const> {
-  using return_type = R;
-  using params = std::tuple<Args...>;
-};
+struct function_traits<R (C::*)(Args...) const>
+    : function_traits<R (*)(Args...)> {};
 
 template <typename F, typename = void>
 struct is_callable : std::is_function<F> {};
@@ -390,17 +377,28 @@ struct invoker {
                            std::map<int, stream_use>* streams,
                            std::index_sequence<Is...>, CapturedArgs&&... args) {
     int idx = 0;
-    ((streams == nullptr
-          ? void()
-          : top_stream_use<std::decay_t<std::tuple_element_t<Is, Params>>>::
-                collect(idx, args, *streams),
-      accessor<std::tuple_element_t<Is, Params>, CapturedArgs>::access(
-          instance, idx, std::forward<CapturedArgs>(args))),
+    (set_fpga_arg<std::tuple_element_t<Is, Params>>(
+         instance, idx, streams, std::forward<CapturedArgs>(args)),
      ...);
     return idx;
   }
 
  private:
+  template <typename Param, typename Arg>
+  static void set_fpga_arg(frt::Instance& instance, int& idx,
+                           std::map<int, stream_use>* streams, Arg&& arg) {
+    // A host stream passed whole has a stable argument index. An array
+    // slice selects its channels only as the accessor advances its cursor.
+    using Port = stream_port<std::decay_t<Param>>;
+    if constexpr (Port::value) {
+      using T = typename Port::element_type;
+      if constexpr (std::is_base_of_v<basic_stream<T>, std::decay_t<Arg>>) {
+        if (streams != nullptr) streams->emplace(idx, Port::use(arg));
+      }
+    }
+    accessor<Param, Arg>::access(instance, idx, std::forward<Arg>(arg));
+  }
+
   template <typename... Args>
   static int64_t invoke_frt(F&& f, const std::string& bitstream,
                             Args&&... args) {
@@ -475,9 +473,7 @@ struct invoker {
             std::forward<CapturedArgs>(args))...};
     recorded_invoke invoke;
     invoke.detach = mode == InvokeMode::kDetach;
-    (stream_uses<std::decay_t<std::tuple_element_t<Is, Params>>>::collect(
-         std::get<Is>(values), invoke.uses),
-     ...);
+    (record_streams(std::get<Is>(values), invoke.uses), ...);
     (memory_uses<std::decay_t<std::tuple_element_t<Is, Params>>>::collect(
          Is, std::get<Is>(values), invoke.memories),
      ...);
