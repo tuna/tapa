@@ -123,7 +123,7 @@ pub(crate) fn build_crossbar_params(conn: &MMapConnection) -> Vec<ParamArg> {
     // Per-slave thread parameters: a leaf slave tracks 1 in-flight
     // thread; an upper child that internally shares the mmap needs its
     // aggregated total so the crossbar can track every outstanding ID.
-    for (idx, slave) in conn.slaves().iter().enumerate() {
+    for (idx, (slave, _)) in conn.slaves().enumerate() {
         params.push(ParamArg::new(
             format!("S{idx:02}_THREADS"),
             Expr::int_const(u32::BITS, u64::from(slave.threads)),
@@ -187,7 +187,7 @@ fn add_crossbar(module: &mut MutableModule, conn: &MMapConnection) {
         }
     }
     let id_width = conn.slave_id_width();
-    for idx in 0..conn.slaves().len() {
+    for (idx, _) in conn.slaves().enumerate() {
         let prefix = crossbar_slave_prefix(&conn.arg_name, idx);
         for (suffix, width) in compact_widths(conn.geometry.data_width(), id_width) {
             let signal = format!("{prefix}{suffix}");
@@ -206,7 +206,6 @@ fn add_crossbar(module: &mut MutableModule, conn: &MMapConnection) {
     );
 }
 
-/// Validate an mmap connection before crossbar generation.
 /// Address bits of the smallest region `axi_crossbar_addr.v` decodes: it
 /// rejects an `M_ADDR_WIDTH` below 12, and one of 0 disables the region.
 const CROSSBAR_MIN_ADDR_WIDTH: u32 = 12;
@@ -261,7 +260,7 @@ pub(crate) fn generate_crossbar_rtl(conn: &MMapConnection) -> String {
     let m_addr_width = indexed_list("M", channels, "_ADDR_WIDTH");
     let m_issue = indexed_list("M", channels, "_ISSUE");
     let s_threads = indexed_list("S", slaves, "_THREADS");
-    let connect_bits = channels * slaves;
+    let connect_bits = conn.connect_bits();
 
     let axi_params: Vec<String> = vec![
         format!(".S_COUNT({slaves})"),
@@ -498,7 +497,7 @@ mod tests {
                 task: "child".into(),
                 inst_idx,
                 port: "data".into(),
-                channel: None,
+                channels: None,
                 threads,
                 id_width,
             })

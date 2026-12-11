@@ -209,12 +209,12 @@ fn direct_mmap_child_instance<'task, 'connection>(
     connection: &'connection MMapConnection,
     interface: &str,
 ) -> Result<(&'connection MMapSlave, &'task tapa_ir::TaskInstance), CodegenError> {
-    let [slave] = connection.slaves.as_slice() else {
+    let [slave] = connection.ports.as_slice() else {
         return Err(invalid_direct_mmap(
             interface,
             &format!(
                 "is shared by {} child ports; shared memory interfaces are not supported",
-                connection.slaves.len()
+                connection.slave_count()
             ),
         ));
     };

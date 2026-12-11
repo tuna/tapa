@@ -278,7 +278,7 @@ impl ControlSource<'_> {
             return Ok(Vec::new());
         };
         let declaration = child.and_then(|task| task.port(port));
-        crate::rtl_state::child_memory_channels(declaration)
+        crate::rtl_state::child_memory_channels(declaration.and_then(|port| port.chan_count))
             .map(|channel| {
                 Ok((
                     child_offset_wire(instance, port, channel),
@@ -308,15 +308,14 @@ impl ControlSource<'_> {
                     (Some(connection), _) => Some(connection.geometry),
                     // An unused upper hmap has no physical connection after
                     // flattening, but still has logical control registers.
-                    (None, Some(port)) if port.chan_count.is_some() => Some(
-                        MemoryGeometry::new(port.width, port.chan_count, port.chan_size).map_err(
-                            |err| {
-                                CodegenError::InvalidMmapConnection(format!(
-                                    "hmap `{parent}`: {err}"
-                                ))
-                            },
-                        )?,
-                    ),
+                    (None, Some(port)) if port.chan_count.is_some() => {
+                        Some(MMapConnection::axi_geometry(
+                            format_args!("hmap `{parent}`"),
+                            port.width,
+                            port.chan_count,
+                            port.chan_size,
+                        )?)
+                    }
                     _ => None,
                 };
                 match geometry.and_then(MemoryGeometry::channel_addr_width) {

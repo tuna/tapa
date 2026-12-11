@@ -54,7 +54,7 @@ impl<'a> ChildMmapBindings<'a> {
         for conn in inputs.mmap_conns.values() {
             let crossbar = conn.needs_crossbar();
             let wire_id_width = conn.slave_id_width();
-            for (slave_index, slave) in conn.slaves().iter().enumerate() {
+            for (slave_index, (slave, channel)) in conn.slaves().enumerate() {
                 let idx = slave.inst_idx;
                 let binding = if crossbar {
                     ChildMmapBinding::Crossbar {
@@ -81,7 +81,7 @@ impl<'a> ChildMmapBindings<'a> {
                     .or_insert_with(Self::default);
                 child
                     .bindings
-                    .insert((&slave.port, slave.channel), (&conn.arg_name, binding));
+                    .insert((&slave.port, channel), (&conn.arg_name, binding));
             }
         }
         bindings
