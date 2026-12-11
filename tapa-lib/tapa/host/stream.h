@@ -341,29 +341,33 @@ class basic_streams {
            std::to_string(ptr->pos + length) + ")";
   }
 
-  // Hands out the channel at `pos` and advances it. `accessed()` describes
-  // the access for the out-of-range error, e.g. "istream slice 'q[0:2)'
-  // accessed" or "channels 'q' accessed as istream"; it runs only on error.
-  template <typename Describe>
-  basic_stream<T> access_next(uint64_t& pos, const Describe& accessed) {
+  // A concrete array and a directional slice each have their own cursors.
+  // Only slices carry the original position into a nested slice's name.
+  basic_stream<T> access_next(uint64_t& pos, const char* direction,
+                              std::optional<int> slice_length = {}) {
+    CHECK_NOTNULL(ptr.get());
     CHECK_LT(pos, ptr->refs.size())
-        << accessed() << " for " << pos + 1 << " times but it only contains "
+        << (slice_length
+                ? std::string(direction) + " slice '" +
+                      get_slice_name(*slice_length) + "' accessed"
+                : "channels '" + ptr->name + "' accessed as " + direction)
+        << " for " << pos + 1 << " times but it only contains "
         << ptr->refs.size() << " channels";
     return ptr->refs[pos++];
   }
 
-  // Builds the metadata of a slice of the next `length` channels, named at
-  // `slice_pos`, handing the channels out from `pos` as in `access_next`.
-  template <typename Describe>
-  std::shared_ptr<metadata_t> access_slice(uint64_t& pos, int slice_pos,
-                                           uint64_t length,
-                                           const Describe& accessed) {
-    auto slice = std::make_shared<metadata_t>(ptr->name, slice_pos);
-    slice->refs.reserve(length);
-    for (uint64_t i = 0; i < length; ++i) {
-      slice->refs.emplace_back(access_next(pos, accessed));
+  template <template <typename, uint64_t> class View, uint64_t Length>
+  View<T, Length> access_slice(uint64_t& pos, const char* direction,
+                               std::optional<int> slice_length = {}) {
+    CHECK_NOTNULL(ptr.get());
+    const int start = (slice_length ? ptr->pos : 0) + static_cast<int>(pos);
+    View<T, Length> result;
+    result.ptr = std::make_shared<metadata_t>(ptr->name, start);
+    result.ptr->refs.reserve(Length);
+    for (uint64_t i = 0; i < Length; ++i) {
+      result.ptr->refs.emplace_back(access_next(pos, direction, slice_length));
     }
-    return slice;
+    return result;
   }
 
   std::shared_ptr<metadata_t> ptr;
@@ -899,36 +903,15 @@ class istreams : virtual public internal::basic_streams<T> {
  protected:
   istreams() : internal::basic_streams<T>(nullptr) {}
 
-  template <typename U, uint64_t friend_length, uint64_t friend_depth,
-            uint64_t friend_simulation_depth>
-  friend class streams;
-
-  template <typename U, uint64_t friend_length>
-  friend class istreams;
-
  private:
+  friend class internal::basic_streams<T>;
   template <typename Param, typename Arg>
   friend struct internal::accessor;
 
   uint64_t access_pos_ = 0;
 
   istream<T> access() {
-    return this->access_next(access_pos_, [&] {
-      return "istream slice '" + this->get_slice_name(length) + "' accessed";
-    });
-  }
-  template <uint64_t length>
-  istreams<T, length> access() {
-    CHECK_NOTNULL(this->ptr.get());
-    istreams<T, length> result;
-    // Named where it starts in the original streams.
-    result.ptr = this->access_slice(
-        access_pos_, this->ptr->pos + static_cast<int>(access_pos_), length,
-        [&] {
-          return "istream slice '" + this->get_slice_name(istreams::length) +
-                 "' accessed";
-        });
-    return result;
+    return this->access_next(access_pos_, "istream", length);
   }
 };
 
@@ -945,36 +928,15 @@ class ostreams : virtual public internal::basic_streams<T> {
  protected:
   ostreams() : internal::basic_streams<T>(nullptr) {}
 
-  template <typename U, uint64_t friend_length, uint64_t friend_depth,
-            uint64_t friend_simulation_depth>
-  friend class streams;
-
-  template <typename U, uint64_t friend_length>
-  friend class ostreams;
-
  private:
+  friend class internal::basic_streams<T>;
   template <typename Param, typename Arg>
   friend struct internal::accessor;
 
   uint64_t access_pos_ = 0;
 
   ostream<T> access() {
-    return this->access_next(access_pos_, [&] {
-      return "ostream slice '" + this->get_slice_name(length) + "' accessed";
-    });
-  }
-  template <uint64_t length>
-  ostreams<T, length> access() {
-    CHECK_NOTNULL(this->ptr.get());
-    ostreams<T, length> result;
-    // Named where it starts in the original streams.
-    result.ptr = this->access_slice(
-        access_pos_, this->ptr->pos + static_cast<int>(access_pos_), length,
-        [&] {
-          return "ostream slice '" + this->get_slice_name(ostreams::length) +
-                 "' accessed";
-        });
-    return result;
+    return this->access_next(access_pos_, "ostream", length);
   }
 };
 
@@ -1026,34 +988,10 @@ class streams : public internal::unbound_streams<T, S> {
   uint64_t ostream_access_pos_ = 0;
 
   istream<T> access_as_istream() {
-    return this->access_next(istream_access_pos_, [&] {
-      return "channels '" + this->ptr->name + "' accessed as istream";
-    });
+    return this->access_next(istream_access_pos_, "istream");
   }
   ostream<T> access_as_ostream() {
-    return this->access_next(ostream_access_pos_, [&] {
-      return "channels '" + this->ptr->name + "' accessed as ostream";
-    });
-  }
-  template <uint64_t length>
-  istreams<T, length> access_as_istreams() {
-    CHECK_NOTNULL(this->ptr.get());
-    istreams<T, length> result;
-    result.ptr = this->access_slice(
-        istream_access_pos_, istream_access_pos_, length, [&] {
-          return "channels '" + this->ptr->name + "' accessed as istream";
-        });
-    return result;
-  }
-  template <uint64_t length>
-  ostreams<T, length> access_as_ostreams() {
-    CHECK_NOTNULL(this->ptr.get());
-    ostreams<T, length> result;
-    result.ptr = this->access_slice(
-        ostream_access_pos_, ostream_access_pos_, length, [&] {
-          return "channels '" + this->ptr->name + "' accessed as ostream";
-        });
-    return result;
+    return this->access_next(ostream_access_pos_, "ostream");
   }
 };
 
@@ -1399,62 +1337,62 @@ struct accessor<ostream<T>&, ostream<T>&> {
   }
 };
 
-#define TAPA_DEFINE_ACCESSOR(io, reference) /********************************/ \
-  /* param = i/ostream, arg = streams */                                       \
-  template <typename T, uint64_t length, uint64_t depth>                       \
-  struct accessor<io##stream<T> reference, streams<T, length, depth>&> {       \
-    static io##stream<T> access(streams<T, length, depth>& arg) {              \
-      return arg.access_as_##io##stream();                                     \
-    }                                                                          \
-    static void access(frt::Instance& instance, int& idx,                      \
-                       streams<T, length, depth>& arg) {                       \
-      return instance.SetStreamArg(                                            \
-          idx++,                                                               \
-          arg.access_as_##io##stream().get_queue().get_frt_stream().path());   \
-    }                                                                          \
-  };                                                                           \
-                                                                               \
-  /* param = i/ostream, arg = i/ostreams */                                    \
-  template <typename T, uint64_t length>                                       \
-  struct accessor<io##stream<T> reference, io##streams<T, length>&> {          \
-    static io##stream<T> access(io##streams<T, length>& arg) {                 \
-      return arg.access();                                                     \
-    }                                                                          \
-  };                                                                           \
-                                                                               \
-  /* param = i/ostreams, arg = streams */                                      \
-  template <typename T, uint64_t param_length, uint64_t arg_length,            \
-            uint64_t depth>                                                    \
-  struct accessor<io##streams<T, param_length> reference,                      \
-                  streams<T, arg_length, depth>&> {                            \
-    static io##streams<T, param_length> access(                                \
-        streams<T, arg_length, depth>& arg) {                                  \
-      return arg.template access_as_##io##streams<param_length>();             \
-    }                                                                          \
-    template <typename Instance>                                               \
-    static void access(Instance& instance, int& idx,                           \
-                       streams<T, arg_length, depth>& arg) {                   \
-      auto slice = arg.template access_as_##io##streams<param_length>();       \
-      for (uint64_t i = 0; i < param_length; ++i) {                            \
-        instance.SetStreamArg(idx++,                                           \
-                              slice[i].get_queue().get_frt_stream().path());   \
-      }                                                                        \
-    }                                                                          \
-  };                                                                           \
-                                                                               \
-  /* param = i/ostreams, arg = i/ostreams */                                   \
-  template <typename T, uint64_t param_length, uint64_t arg_length>            \
-  struct accessor<io##streams<T, param_length> reference,                      \
-                  io##streams<T, arg_length>&> {                               \
-    static io##streams<T, param_length> access(                                \
-        io##streams<T, arg_length>& arg) {                                     \
-      return arg.template access<param_length>();                              \
-    }                                                                          \
+#define TAPA_DEFINE_ACCESSOR(io)                                             \
+  /* param = i/ostream, arg = streams */                                     \
+  template <typename T, uint64_t length, uint64_t depth>                     \
+  struct accessor<io##stream<T>&, streams<T, length, depth>&> {              \
+    static io##stream<T> access(streams<T, length, depth>& arg) {            \
+      return arg.access_as_##io##stream();                                   \
+    }                                                                        \
+    static void access(frt::Instance& instance, int& idx,                    \
+                       streams<T, length, depth>& arg) {                     \
+      return instance.SetStreamArg(                                          \
+          idx++, access(arg).get_queue().get_frt_stream().path());           \
+    }                                                                        \
+  };                                                                         \
+                                                                             \
+  /* param = i/ostream, arg = i/ostreams */                                  \
+  template <typename T, uint64_t length>                                     \
+  struct accessor<io##stream<T>&, io##streams<T, length>&> {                 \
+    static io##stream<T> access(io##streams<T, length>& arg) {               \
+      return arg.access();                                                   \
+    }                                                                        \
+  };                                                                         \
+                                                                             \
+  /* param = i/ostreams, arg = streams */                                    \
+  template <typename T, uint64_t param_length, uint64_t arg_length,          \
+            uint64_t depth>                                                  \
+  struct accessor<io##streams<T, param_length>&,                             \
+                  streams<T, arg_length, depth>&> {                          \
+    static io##streams<T, param_length> access(                              \
+        streams<T, arg_length, depth>& arg) {                                \
+      return arg.template access_slice<io##streams, param_length>(           \
+          arg.io##stream_access_pos_, #io "stream");                         \
+    }                                                                        \
+    template <typename Instance>                                             \
+    static void access(Instance& instance, int& idx,                         \
+                       streams<T, arg_length, depth>& arg) {                 \
+      auto slice = access(arg);                                              \
+      for (uint64_t i = 0; i < param_length; ++i) {                          \
+        instance.SetStreamArg(idx++,                                         \
+                              slice[i].get_queue().get_frt_stream().path()); \
+      }                                                                      \
+    }                                                                        \
+  };                                                                         \
+                                                                             \
+  /* param = i/ostreams, arg = i/ostreams */                                 \
+  template <typename T, uint64_t param_length, uint64_t arg_length>          \
+  struct accessor<io##streams<T, param_length>&,                             \
+                  io##streams<T, arg_length>&> {                             \
+    static io##streams<T, param_length> access(                              \
+        io##streams<T, arg_length>& arg) {                                   \
+      return arg.template access_slice<io##streams, param_length>(           \
+          arg.access_pos_, #io "stream", arg.length);                        \
+    }                                                                        \
   };
 
-TAPA_DEFINE_ACCESSOR(i, &)
-
-TAPA_DEFINE_ACCESSOR(o, &)
+TAPA_DEFINE_ACCESSOR(i)
+TAPA_DEFINE_ACCESSOR(o)
 
 #undef TAPA_DEFINE_ACCESSOR
 
