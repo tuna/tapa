@@ -199,12 +199,7 @@ impl Coor {
     /// The one-slot region at grid `(x, y)`.
     #[must_use]
     pub fn slot(x: u32, y: u32) -> Self {
-        Self {
-            dl_x: x,
-            dl_y: y,
-            ur_x: x,
-            ur_y: y,
-        }
+        Self::span(x, y, x, y)
     }
 
     /// The region spanning `(dl_x, dl_y)` to `(ur_x, ur_y)` inclusive.
@@ -234,25 +229,27 @@ impl Coor {
     /// with overlapping x-extent.
     #[must_use]
     pub fn is_south_neighbor_of(&self, other: &Self) -> bool {
-        self.ur_y + 1 == other.dl_y && self.dl_x.max(other.dl_x) <= self.ur_x.min(other.ur_x)
+        self.ur_y.checked_add(1) == Some(other.dl_y)
+            && self.dl_x.max(other.dl_x) <= self.ur_x.min(other.ur_x)
     }
 
     /// `self` sits directly *north* of `other`.
     #[must_use]
     pub fn is_north_neighbor_of(&self, other: &Self) -> bool {
-        self.dl_y == other.ur_y + 1 && self.dl_x.max(other.dl_x) <= self.ur_x.min(other.ur_x)
+        other.is_south_neighbor_of(self)
     }
 
     /// `self` sits directly *east* of `other`.
     #[must_use]
     pub fn is_east_neighbor_of(&self, other: &Self) -> bool {
-        self.dl_x == other.ur_x + 1 && self.dl_y.max(other.dl_y) <= self.ur_y.min(other.ur_y)
+        other.is_west_neighbor_of(self)
     }
 
     /// `self` sits directly *west* of `other`.
     #[must_use]
     pub fn is_west_neighbor_of(&self, other: &Self) -> bool {
-        self.ur_x + 1 == other.dl_x && self.dl_y.max(other.dl_y) <= self.ur_y.min(other.ur_y)
+        self.ur_x.checked_add(1) == Some(other.dl_x)
+            && self.dl_y.max(other.dl_y) <= self.ur_y.min(other.ur_y)
     }
 
     /// The two regions share an edge (in any of the four directions).
@@ -667,6 +664,15 @@ mod tests {
         assert!(a.is_neighbor(&b) && a.is_neighbor(&c));
         // Diagonal slots share only a corner, so they are not neighbors.
         assert!(!Coor::slot(0, 0).is_neighbor(&Coor::slot(1, 1)));
+
+        // The last slot still has a predecessor and never wraps to zero.
+        for (edge, previous) in [
+            (Coor::slot(u32::MAX, 0), Coor::slot(u32::MAX - 1, 0)),
+            (Coor::slot(0, u32::MAX), Coor::slot(0, u32::MAX - 1)),
+        ] {
+            assert!(edge.is_neighbor(&previous) && previous.is_neighbor(&edge));
+            assert!(!a.is_neighbor(&edge) && !edge.is_neighbor(&a));
+        }
     }
 
     #[test]
