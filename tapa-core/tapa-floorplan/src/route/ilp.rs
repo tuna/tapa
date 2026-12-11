@@ -14,7 +14,7 @@
 
 use std::collections::BTreeSet;
 
-use crate::device::model::{Boundary, Device};
+use crate::device::model::Device;
 use crate::route::paths::{enumerate_paths, Cell};
 use crate::solver::assign::{add_one_of_k_row, read_one_of_k, OneOfKError};
 use crate::solver::sparse::SparseRow;
@@ -85,14 +85,6 @@ pub enum RouteError {
     InvalidSolution(String),
 }
 
-/// Whether `path` uses the hop across `boundary` (in either direction).
-fn path_crosses(path: &[Cell], boundary: &Boundary) -> bool {
-    path.windows(2).any(|hop| {
-        (hop[0] == boundary.a && hop[1] == boundary.b)
-            || (hop[0] == boundary.b && hop[1] == boundary.a)
-    })
-}
-
 /// Check endpoint, grid, simplicity, and adjacency invariants for a route.
 fn validate_path(
     net_index: usize,
@@ -153,6 +145,22 @@ fn validate_nets(nets: &[RouteNet], device: &Device) -> Result<(), RouteError> {
     Ok(())
 }
 
+/// A hard routing constraint. Only positive wire budgets participate in
+/// balancing, while both kinds constrain the chosen paths.
+#[derive(Debug, Clone, Copy)]
+enum Limit {
+    Registers(Cell),
+    Wires(usize, Cell, Cell),
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct Candidate {
+    cells: Vec<Cell>,
+    /// Units of each limited resource per bit, in constraint order. Computed
+    /// once per path and shared by all nets with the same endpoints.
+    loads: Vec<u64>,
+}
+
 /// Candidate paths for every net, sharing one enumeration per distinct
 /// `(src, dst)` pair.
 ///
@@ -161,26 +169,45 @@ fn validate_nets(nets: &[RouteNet], device: &Device) -> Result<(), RouteError> {
 /// the same paths.
 struct Candidates {
     /// One path set per distinct endpoint pair, in first-use order.
-    sets: Vec<Vec<Vec<Cell>>>,
+    sets: Vec<Vec<Candidate>>,
+    limits: Vec<(Limit, u64)>,
     /// Which set each net uses, in net input order.
     of_net: Vec<usize>,
 }
 
 impl Candidates {
     /// The candidate paths of one net.
-    fn paths(&self, net_index: usize) -> &[Vec<Cell>] {
+    fn paths(&self, net_index: usize) -> &[Candidate] {
         &self.sets[self.of_net[net_index]]
     }
 
     /// Every net's candidate paths, in net input order.
-    fn iter(&self) -> impl Iterator<Item = &[Vec<Cell>]> {
+    fn iter(&self) -> impl Iterator<Item = &[Candidate]> {
         self.of_net.iter().map(|&set| self.sets[set].as_slice())
     }
 }
 
 /// Build the generated candidates in net input order.
-fn candidates_for(nets: &[RouteNet], device: &Device) -> Result<Candidates, RouteError> {
-    let mut sets: Vec<Vec<Vec<Cell>>> = Vec::new();
+fn candidates_for(
+    nets: &[RouteNet],
+    device: &Device,
+    budget: Option<&RegisterBudget<'_>>,
+) -> Result<Candidates, RouteError> {
+    let mut limits = Vec::new();
+    if let Some(budget) = budget {
+        limits.extend(
+            budget
+                .available
+                .iter()
+                .map(|(&slot, &cap)| (Limit::Registers(slot), cap)),
+        );
+    }
+    for (index, b) in device.boundaries().into_iter().enumerate() {
+        if let Some(capacity) = b.capacity {
+            limits.push((Limit::Wires(index, b.a, b.b), capacity));
+        }
+    }
+    let mut sets = Vec::new();
     let mut of_pair = std::collections::BTreeMap::<(Cell, Cell), usize>::new();
     let mut of_net = Vec::with_capacity(nets.len());
 
@@ -199,14 +226,33 @@ fn candidates_for(nets: &[RouteNet], device: &Device) -> Result<Candidates, Rout
         // Every invariant `validate_path` checks — endpoints, in-grid, simple,
         // adjacent — depends only on the pair and the device, so validating the
         // first net that uses a set covers every later net that shares it.
-        for path in &paths {
-            validate_path(net_index, net, path, device)?;
+        let mut set = Vec::with_capacity(paths.len());
+        for cells in paths {
+            validate_path(net_index, net, &cells, device)?;
+            let bodies = budget.map_or_else(Vec::new, |b| (b.bodies)(&cells));
+            let loads = limits
+                .iter()
+                .map(|&(limit, _)| match limit {
+                    Limit::Registers(cell) => {
+                        u64::try_from(bodies.iter().filter(|&&c| c == cell).count())
+                            .expect("register count fits u64")
+                    }
+                    Limit::Wires(_, a, b) => {
+                        u64::from(cells.windows(2).any(|hop| hop == [a, b] || hop == [b, a]))
+                    }
+                })
+                .collect();
+            set.push(Candidate { cells, loads });
         }
-        sets.push(paths);
+        sets.push(set);
         of_pair.insert((net.src, net.dst), sets.len() - 1);
         of_net.push(sets.len() - 1);
     }
-    Ok(Candidates { sets, of_net })
+    Ok(Candidates {
+        sets,
+        limits,
+        of_net,
+    })
 }
 
 /// What each slot can still spend on the Body registers a route leaves there.
@@ -223,48 +269,38 @@ pub struct RegisterBudget<'a> {
     pub available: std::collections::BTreeMap<Cell, u64>,
 }
 
-/// Bound the Body registers each slot receives by what it can still afford.
-fn add_register_budget_rows(
+/// Keep the exact model row order: available registers by slot, then
+/// facing wire budgets in physical order. Zero-capacity rows stay binding.
+fn add_capacity_rows(
     lp: &mut LpModel,
     nets: &[RouteNet],
     candidates: &Candidates,
-    path_vars: &[Vec<LpVar>],
-    budget: &RegisterBudget<'_>,
+    vars: &[Vec<LpVar>],
+    balance: Option<LpVar>,
 ) {
-    // One evaluation per distinct candidate path, not per net that shares it.
-    let bodies: Vec<Vec<std::collections::BTreeMap<Cell, u64>>> = candidates
-        .sets
-        .iter()
-        .map(|paths| {
-            paths
-                .iter()
-                .map(|path| {
-                    let mut counts = std::collections::BTreeMap::<Cell, u64>::new();
-                    for cell in (budget.bodies)(path) {
-                        *counts.entry(cell).or_default() += 1;
-                    }
-                    counts
-                })
-                .collect()
-        })
-        .collect();
-
-    for (&cell, &available) in &budget.available {
+    for (row, &(limit, capacity)) in candidates.limits.iter().enumerate() {
         let mut terms = SparseRow::new();
-        for (net_index, net) in nets.iter().enumerate() {
-            for (path_index, counts) in bodies[candidates.of_net[net_index]].iter().enumerate() {
-                let registers = counts.get(&cell).copied().unwrap_or(0) * u64::from(net.width);
-                if registers > 0 {
-                    terms.push(registers.as_f64(), path_vars[net_index][path_index]);
+        for ((net, paths), choices) in nets.iter().zip(candidates.iter()).zip(vars) {
+            for (path, &var) in paths.iter().zip(choices) {
+                let units = path.loads[row];
+                if units > 0 && net.width > 0 {
+                    terms.push(units.as_f64() * f64::from(net.width), var);
                 }
             }
         }
-        lp.add_constraint(
-            format!("slot_{}_{}_registers", cell.0, cell.1),
-            terms.into_expr(),
-            Comparison::Le,
-            available.as_f64(),
-        );
+        let name = match limit {
+            Limit::Registers((x, y)) => format!("slot_{x}_{y}_registers"),
+            Limit::Wires(i, ..) => format!("bound_{i}_capacity"),
+        };
+        let normalized = match limit {
+            Limit::Wires(i, ..) if capacity > 0 => balance.map(|max| (i, max, terms.clone())),
+            Limit::Registers(_) | Limit::Wires(..) => None,
+        };
+        lp.add_constraint(name, terms.into_expr(), Comparison::Le, capacity.as_f64());
+        if let Some((i, max, mut row)) = normalized {
+            row.push(-capacity.as_f64(), max);
+            lp.add_constraint(format!("bound_{i}"), row.into_expr(), Comparison::Le, 0.0);
+        }
     }
 }
 
@@ -304,6 +340,7 @@ fn add_symmetry_rows(lp: &mut LpModel, nets: &[RouteNet], path_vars: &[Vec<LpVar
 /// Read exactly one integral path choice for each net. Every path variable
 /// must be present; there is no implicit-zero or path-zero fallback.
 fn selected_routes(
+    nets: &[RouteNet],
     candidates: &Candidates,
     path_vars: &[Vec<LpVar>],
     solution: &crate::solver::LpSolution,
@@ -326,106 +363,60 @@ fn selected_routes(
                 "more than one path selected for net {net_index}"
             )),
         })?;
-        routes.push(paths[path_index].clone());
+        routes.push(&paths[path_index]);
     }
-    Ok(routes)
-}
-
-/// Defensive recount: selected paths must respect every bounded capacity.
-///
-/// Solution validation in the solver backend already checks each hard
-/// capacity row; this integer recount keeps the guarantee independent of
-/// solver floating-point tolerances (and of test doubles).
-fn validate_within_capacity(
-    nets: &[RouteNet],
-    routes: &[Vec<Cell>],
-    limits: &[Boundary],
-) -> Result<(), RouteError> {
-    for boundary in limits {
-        let Some(capacity) = boundary.capacity else {
-            continue;
+    if let Some((limit, demand, capacity)) = overloads(nets, &routes, candidates).next() {
+        let what = match limit {
+            Limit::Registers(cell) => format!("slot {cell:?} holds {demand} pipeline registers"),
+            Limit::Wires(_, a, b) => format!("boundary {a:?}->{b:?} carries {demand} wires"),
         };
-        let crossing: u64 = nets
-            .iter()
-            .zip(routes)
-            .filter(|(_, path)| path_crosses(path, boundary))
-            .map(|(net, _)| u64::from(net.width))
-            .sum();
-        if crossing > capacity {
-            return Err(RouteError::InvalidSolution(format!(
-                "boundary {:?}->{:?} carries {crossing} wires, exceeding its capacity {capacity}",
-                boundary.a, boundary.b,
-            )));
-        }
+        return Err(RouteError::InvalidSolution(format!(
+            "{what}, exceeding its capacity {capacity}"
+        )));
     }
-    Ok(())
+    Ok(routes.into_iter().map(|p| p.cells.clone()).collect())
 }
 
-/// Name the boundary that is most over-subscribed when every net takes its
-/// shortest path, so an infeasible route says which wall it hit.
-///
-/// Candidates are enumerated shortest-first, so path zero is a shortest path.
-/// The router may spread traffic better than this, which is exactly why the
-/// message reports the shortest-path demand as evidence rather than as proof.
-fn describe_congestion(
-    nets: &[RouteNet],
-    candidates: &Candidates,
-    limits: &[Boundary],
-    budget: Option<&RegisterBudget<'_>>,
-) -> String {
-    let worst = limits
+/// Integer accounting is independent of solver tolerances. Use the same
+/// recount on shortest paths to explain an infeasible solve.
+fn overloads<'a>(
+    nets: &'a [RouteNet],
+    routes: &'a [&Candidate],
+    candidates: &'a Candidates,
+) -> impl Iterator<Item = (Limit, u128, u128)> + 'a {
+    candidates
+        .limits
         .iter()
-        .filter_map(|boundary| {
-            let capacity = boundary.capacity?;
-            let demand: u64 = nets
+        .enumerate()
+        .filter_map(move |(row, &(limit, cap))| {
+            let demand = nets
                 .iter()
-                .zip(candidates.iter())
-                .filter(|(_, paths)| path_crosses(&paths[0], boundary))
-                .map(|(net, _)| u64::from(net.width))
-                .sum();
-            (demand > capacity).then_some((demand, capacity, boundary))
+                .zip(routes)
+                .map(|(net, path)| u128::from(path.loads[row]) * u128::from(net.width))
+                .sum::<u128>();
+            (demand > u128::from(cap)).then_some((limit, demand, u128::from(cap)))
         })
-        .max_by_key(|(demand, capacity, _)| (demand - capacity, *demand));
+}
 
+fn describe_congestion(nets: &[RouteNet], candidates: &Candidates) -> String {
+    let shortest: Vec<_> = candidates.iter().map(|paths| &paths[0]).collect();
+    // Path zero is a shortest path. A single bottleneck on these paths
+    // explains the pressure without claiming it persists on all detours.
+    // Prefer an overloaded wire boundary to register pressure.
+    let worst = overloads(nets, &shortest, candidates).max_by_key(|(limit, demand, capacity)| {
+        (
+            matches!(limit, Limit::Wires(..)),
+            demand - capacity,
+            *demand,
+        )
+    });
     match worst {
-        Some((demand, capacity, boundary)) => format!(
-            "with every net on a shortest path the {:?}-{:?} boundary carries {demand} wires \
+        Some((Limit::Wires(_, a, b), demand, capacity)) => format!(
+            "with every net on a shortest path the {a:?}-{b:?} boundary carries {demand} wires \
              against a budget of {capacity}; place the endpoints closer together, or widen the \
              boundary's declared wire capacity",
-            boundary.a, boundary.b,
         ),
-        None => describe_register_pressure(nets, candidates, budget),
-    }
-}
-
-/// The fallback explanation when no boundary is the wall: a slot with no room
-/// left for the Body registers the shortest paths would leave there.
-fn describe_register_pressure(
-    nets: &[RouteNet],
-    candidates: &Candidates,
-    budget: Option<&RegisterBudget<'_>>,
-) -> String {
-    let worst = budget.and_then(|budget| {
-        budget
-            .available
-            .iter()
-            .filter_map(|(&cell, &available)| {
-                let demand: u64 = nets
-                    .iter()
-                    .zip(candidates.iter())
-                    .map(|(net, paths)| {
-                        let bodies = (budget.bodies)(&paths[0]);
-                        let count = bodies.iter().filter(|body| **body == cell).count();
-                        u64::try_from(count).expect("body count fits u64") * u64::from(net.width)
-                    })
-                    .sum();
-                (demand > available).then_some((demand, available, cell))
-            })
-            .max_by_key(|(demand, available, _)| (demand - available, *demand))
-    });
-
-    match worst {
-        Some((demand, available, cell)) => format!(
+        Some((Limit::Registers(cell), demand, available)) => format!(
             "no boundary is over-subscribed, but on shortest paths slot {cell:?} would hold \
              {demand} pipeline registers with only {available} flip-flops left; place the \
              endpoints closer together, lower --usage-limit, or choose a lighter --pp-scheme"
@@ -442,7 +433,8 @@ fn hop_objective(candidates: &Candidates, path_vars: &[Vec<LpVar>]) -> LinExpr {
     let mut terms = SparseRow::new();
     for (paths, vars) in candidates.iter().zip(path_vars) {
         for (path, &var) in paths.iter().zip(vars) {
-            let hops = u32::try_from(path.len().saturating_sub(1)).expect("hop count fits u32");
+            let hops =
+                u32::try_from(path.cells.len().saturating_sub(1)).expect("hop count fits u32");
             if hops > 0 {
                 terms.push(f64::from(hops), var);
             }
@@ -464,14 +456,14 @@ pub fn route_nets(
         return Ok(Vec::new());
     }
     validate_nets(nets, device)?;
-    let candidates = candidates_for(nets, device)?;
-    let limits = device.boundaries();
+    let candidates = candidates_for(nets, device, budget)?;
 
     let mut lp = LpModel::new();
     // Created first so it stays `x0` whenever the balancing objective applies.
-    let max_crossings = limits
+    let max_crossings = candidates
+        .limits
         .iter()
-        .any(|boundary| boundary.capacity.is_some_and(|capacity| capacity > 0))
+        .any(|&(limit, capacity)| matches!(limit, Limit::Wires(..)) && capacity > 0)
         .then(|| lp.add_continuous("max_crossings", 0.0, f64::INFINITY));
 
     // One binary per candidate path; exactly one per net.
@@ -485,45 +477,7 @@ pub fn route_nets(
         ));
     }
     add_symmetry_rows(&mut lp, nets, &path_vars);
-    if let Some(budget) = budget {
-        add_register_budget_rows(&mut lp, nets, &candidates, &path_vars, budget);
-    }
-
-    // Per bounded boundary: a hard capacity row, so every incumbent — even a
-    // time-limited one — is a physically legal route; plus, when balancing,
-    // the normalization row bounding `max_crossings`.
-    for (boundary_index, boundary) in limits.iter().enumerate() {
-        let Some(capacity) = boundary.capacity else {
-            continue;
-        };
-        let mut crossings = SparseRow::new();
-        for (net_index, paths) in candidates.iter().enumerate() {
-            for (path_index, path) in paths.iter().enumerate() {
-                if path_crosses(path, boundary) {
-                    crossings.push(
-                        f64::from(nets[net_index].width),
-                        path_vars[net_index][path_index],
-                    );
-                }
-            }
-        }
-        let mut normalization = crossings.clone();
-        lp.add_constraint(
-            format!("bound_{boundary_index}_capacity"),
-            crossings.into_expr(),
-            Comparison::Le,
-            capacity.as_f64(),
-        );
-        if let (Some(max_crossings), true) = (max_crossings, capacity > 0) {
-            normalization.push(-capacity.as_f64(), max_crossings);
-            lp.add_constraint(
-                format!("bound_{boundary_index}"),
-                normalization.into_expr(),
-                Comparison::Le,
-                0.0,
-            );
-        }
-    }
+    add_capacity_rows(&mut lp, nets, &candidates, &path_vars, max_crossings);
 
     // Balance bounded-boundary utilization when one exists; otherwise prefer
     // short routes so unconstrained devices still get deterministic answers.
@@ -538,9 +492,7 @@ pub fn route_nets(
     let solution = solver.solve(&lp, &route_opts)?;
     if !solution.is_found() {
         return Err(match solution.status {
-            LpStatus::Infeasible => {
-                RouteError::Infeasible(describe_congestion(nets, &candidates, &limits, budget))
-            }
+            LpStatus::Infeasible => RouteError::Infeasible(describe_congestion(nets, &candidates)),
             LpStatus::NotSolved | LpStatus::Unbounded => RouteError::NoIncumbent(solution.status),
             LpStatus::Optimal | LpStatus::Feasible => {
                 unreachable!("found incumbents are handled above")
@@ -567,9 +519,7 @@ pub fn route_nets(
         );
     }
     let solution = refined.as_ref().unwrap_or(&solution);
-    let routes = selected_routes(&candidates, &path_vars, solution)?;
-    validate_within_capacity(nets, &routes, &limits)?;
-    Ok(routes)
+    selected_routes(nets, &candidates, &path_vars, solution)
 }
 
 /// The short slot tag `SLOT_X{x}Y{y}` a route step carries (distinct from a
@@ -985,6 +935,33 @@ mod tests {
     }
 
     #[test]
+    fn a_selected_route_must_fit_repeated_body_registers_in_a_slot() {
+        // The direct path fits the wire budget, but two banks of 8 registers
+        // at its source exceed the 15 flip-flops left after placement.
+        let budget = RegisterBudget {
+            bodies: &|path| vec![path[0], path[0]],
+            available: std::collections::BTreeMap::from([((0, 0), 15)]),
+        };
+        let err = route_nets(
+            &[RouteNet {
+                src: (0, 0),
+                dst: (1, 0),
+                width: 8,
+            }],
+            &toy_device(100),
+            Some(&budget),
+            &DictatedSolver {
+                objective: 0.0,
+                value: 0.0,
+                selected: Some(LpVar(1)),
+            },
+            &SolveOpts::default(),
+        )
+        .expect_err("solver must not overcommit a slot");
+        assert!(err.to_string().contains("16 pipeline registers"), "{err}");
+    }
+
+    #[test]
     fn zero_capacity_forbids_any_crossing() {
         let device = toy_device(0);
         // x0 is max_crossings; x1 is the direct path's variable.
@@ -1153,7 +1130,7 @@ mod tests {
             net((0, 0), (1, 1), 9),
             net((1, 1), (0, 0), 8),
         ];
-        let candidates = candidates_for(&nets, &device).expect("candidates");
+        let candidates = candidates_for(&nets, &device, None).expect("candidates");
 
         assert_eq!(
             candidates.sets.len(),
@@ -1230,7 +1207,7 @@ mod tests {
         let routes = route_with_cbc(&nets, &device);
         assert_eq!(routes.len(), 3);
 
-        let candidates = candidates_for(&nets, &device).expect("candidates");
+        let candidates = candidates_for(&nets, &device, None).expect("candidates");
         let chosen: Vec<usize> = routes
             .iter()
             .enumerate()
@@ -1238,7 +1215,7 @@ mod tests {
                 candidates
                     .paths(net_index)
                     .iter()
-                    .position(|path| path == route)
+                    .position(|path| &path.cells == route)
                     .expect("a routed path is one of the net's candidates")
             })
             .collect();
