@@ -54,10 +54,11 @@ struct aligned_allocator {
     ::new (static_cast<void*>(ptr)) U(std::forward<Args>(args)...);
   }
   T* allocate(size_t count) {
-    return reinterpret_cast<T*>(internal::allocate(count * sizeof(T)));
+    return reinterpret_cast<T*>(
+        internal::allocate(internal::byte_count<T>(count)));
   }
   void deallocate(T* ptr, std::size_t count) {
-    internal::deallocate(ptr, count * sizeof(T));
+    internal::deallocate(ptr, internal::byte_count<T>(count));
   }
   template <typename U>
   constexpr bool operator==(const aligned_allocator<U>&) const noexcept {

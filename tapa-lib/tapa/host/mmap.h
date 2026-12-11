@@ -4,12 +4,15 @@
 
 #pragma once
 
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <limits>
 #include <memory>
+#include <new>
 #include <ostream>
 
 #include <string>
@@ -29,45 +32,13 @@ namespace internal {
 template <typename Param, typename Arg>
 struct accessor;
 
-/// Validates one buffer's reinterpretation from @c T to @c U and returns the
-/// converted pointer. Shared by `mmap<T>::reinterpret` and
-/// `mmaps<T, S>::reinterpret`, whose elements are each one buffer.
-template <typename T, typename U>
-U* checked_reinterpret(T* ptr, uint64_t size) {
-  static_assert(std::is_standard_layout<T>::value,
-                "T must have standard layout");
-  static_assert(std::is_standard_layout<U>::value,
-                "U must have standard layout");
-
-  if (sizeof(U) > sizeof(T)) {
-    constexpr auto N = sizeof(U) / sizeof(T);
-    CHECK_EQ(sizeof(U) % sizeof(T), 0)
-        << "sizeof(U) must be a multiple of sizeof(T) when mmap<T> is "
-           "reinterpreted as mmap<U> (i.e., `reinterpret<U>()` or "
-           "`vectorized<N>()`); got "
-           "sizeof(U) = "
-        << sizeof(U) << ", sizeof(T) = " << sizeof(T);
-    CHECK_EQ(size % N, 0)
-        << "size of mmap<T> must be a multiple of N (= sizeof(U)/sizeof(T)) "
-           "when reinterpreted as mmap<U> (i.e., `reinterpret<U>()` or "
-           "`vectorized<N>()`); got "
-           "size = "
-        << size << ", N = " << sizeof(U) << " / " << sizeof(T) << " = " << N
-        << ", but " << size << " % " << N << " != 0";
-  } else if (sizeof(U) < sizeof(T)) {
-    CHECK_EQ(sizeof(T) % sizeof(U), 0)
-        << "sizeof(T) must be a multiple of sizeof(U) when mmap<T> is "
-           "reinterpreted as mmap<U> (i.e., `reinterpret<U>()` or "
-           "`vectorized<N>()`); got "
-           "sizeof(T) = "
-        << sizeof(T) << ", sizeof(U) = " << sizeof(U);
+// A wrapped byte count would describe a different allocation to the device.
+template <typename T>
+size_t byte_count(uint64_t count) {
+  if (count > std::numeric_limits<size_t>::max() / sizeof(T)) {
+    throw std::bad_array_new_length();
   }
-  CHECK_EQ(reinterpret_cast<std::size_t>(ptr) % alignof(U), 0)
-      << "data of mmap<T> must be " << alignof(U)
-      << "-byte aligned when reinterpreted as mmap<U> (i.e., "
-         "`reinterpret<U>()` or `vectorized<N>()`) because alignof(U) = "
-      << alignof(U) << "; allocate it with tapa::aligned_allocator";
-  return reinterpret_cast<U*>(ptr);
+  return count * sizeof(T);
 }
 
 }  // namespace internal
@@ -126,8 +97,20 @@ class mmap {
   /// layout; pointer must be properly aligned.
   template <typename U>
   mmap<U> reinterpret() const {
-    return mmap<U>(internal::checked_reinterpret<T, U>(get(), size()),
-                   size() * sizeof(T) / sizeof(U));
+    static_assert(std::is_standard_layout_v<T> && std::is_standard_layout_v<U>,
+                  "both mmap element types must have standard layout");
+    const auto bytes = internal::byte_count<T>(size());
+    CHECK_EQ(std::max(sizeof(T), sizeof(U)) % std::min(sizeof(T), sizeof(U)), 0)
+        << "mmap element sizes must be multiples of one another, got "
+        << sizeof(T) << " and " << sizeof(U);
+    CHECK_EQ(bytes % sizeof(U), 0)
+        << "cannot reinterpret " << size() << " elements of " << sizeof(T)
+        << " bytes as whole elements of " << sizeof(U) << " bytes";
+    CHECK_EQ(reinterpret_cast<std::uintptr_t>(get()) % alignof(U), 0)
+        << "data of mmap<T> must be " << alignof(U)
+        << "-byte aligned for mmap<U>. Allocate it with "
+           "tapa::aligned_allocator";
+    return {reinterpret_cast<U*>(get()), bytes / sizeof(U)};
   }
 
  protected:
@@ -410,9 +393,9 @@ class mmaps {
     std::array<U*, S> ptrs;
     std::array<uint64_t, S> sizes;
     for (uint64_t i = 0; i < S; ++i) {
-      ptrs[i] = internal::checked_reinterpret<T, U>(mmaps_[i].get(),
-                                                    mmaps_[i].size());
-      sizes[i] = mmaps_[i].size() * sizeof(T) / sizeof(U);
+      const auto view = mmaps_[i].template reinterpret<U>();
+      ptrs[i] = view.data();
+      sizes[i] = view.size();
     }
     return mmaps<U, S>(ptrs, sizes);
   }
@@ -438,6 +421,9 @@ class hmap : public mmap<T> {
 
  public:
   hmap(const super& mem) : super(mem) {
+    static_assert(chan_count > 0 && chan_size > 0 &&
+                      chan_size <= std::numeric_limits<uint32_t>::max(),
+                  "hmap requires positive 32-bit channel dimensions");
     CHECK_EQ(chan_size * chan_count, this->size())
         << "hmap<T, " << chan_count << ", " << chan_size
         << "> must have size = " << chan_size * chan_count << ", got "
@@ -575,8 +561,9 @@ struct accessor<mmap<T>, Arg> {
   template <typename Instance>
   static void access(Instance& instance, int& idx, const Arg& arg) {
     const auto mem = access(arg);
-    instance.SetBufferArg(idx++, mem.get(), mem.size() * sizeof(T),
+    instance.SetBufferArg(idx, mem.get(), byte_count<T>(mem.size()),
                           buffer_access<Arg>);
+    ++idx;
   }
 };
 
@@ -589,8 +576,9 @@ struct accessor<mmaps<T, S>, Arg> {
   template <typename Instance>
   static void access(Instance& instance, int& idx, const mmaps<T, S>& arg) {
     for (uint64_t i = 0; i < S; ++i) {
-      instance.SetBufferArg(idx++, arg[i].get(), arg[i].size() * sizeof(T),
+      instance.SetBufferArg(idx, arg[i].get(), byte_count<T>(arg[i].size()),
                             buffer_access<Arg>);
+      ++idx;
     }
   }
 };
@@ -601,8 +589,9 @@ struct accessor<hmap<T, C, N>, Arg> {
   template <typename Instance>
   static void access(Instance& instance, int& idx, const Arg& arg) {
     const auto mem = access(arg);  // validates the complete buffer size
+    const auto channel_bytes = byte_count<T>(mem.size()) / C;
     for (int i = 0; i < C; ++i) {
-      instance.SetBufferArg(idx++, mem.data() + i * N, N * sizeof(T),
+      instance.SetBufferArg(idx++, mem.data() + i * N, channel_bytes,
                             buffer_access<Arg>);
     }
   }

@@ -3,6 +3,8 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <limits>
+#include <new>
 
 #include <type_traits>
 #include <utility>
@@ -106,6 +108,20 @@ struct BufferRecorder {
     buffers.push_back({index, ptr, bytes, access});
   }
 };
+
+TEST(MmapAccessorTest, OversizedViewCannotWrapToASmallTransfer) {
+  uint32_t word = 0;
+  mmap<uint32_t> region(&word,
+                        std::numeric_limits<size_t>::max() / sizeof(word) + 2);
+  BufferRecorder instance;
+  int index = 0;
+  using Binding = internal::accessor<mmap<uint32_t>, mmap<uint32_t>&>;
+  EXPECT_THROW(region.reinterpret<char>(), std::bad_array_new_length);
+  EXPECT_THROW(Binding::access(instance, index, region),
+               std::bad_array_new_length);
+  EXPECT_TRUE(instance.buffers.empty());
+  EXPECT_EQ(index, 0);
+}
 
 TEST(MmapAccessorTest, HybridBodyCanReuseTemporaryBufferArray) {
   std::array<std::vector<int>, 2> data = {std::vector<int>(2),

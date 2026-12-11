@@ -244,6 +244,12 @@ class mmap {
 };
 ```
 
+The size counts elements. Reinterpreting the view, binding a device buffer,
+and allocating with `tapa::aligned_allocator` throw `std::bad_array_new_length`
+if the byte count exceeds `size_t`. For `reinterpret<U>()`, the larger element
+size must be a multiple of the smaller one. The view must contain a whole
+number of `U` elements and its address must satisfy `alignof(U)`.
+
 This is the host's class. In HLS a task's `tapa::mmap<T>` parameter is a
 plain `T*`, so task code uses only subscripts (`mem[i]`) and pointer
 arithmetic on it. A `tapa::mmap<const T>` parameter takes a `tapa::mmap<T>`,
@@ -298,9 +304,11 @@ channel. It checks the size first, in software simulation and with a
 bitstream alike (`hmap<T, 2, 1024> must have size = 2048, got ...`). The
 kernel has one M-AXI port per channel, `<name>_0` to
 `<name>_<chan_count - 1>`, behind a crossbar that every task taking the hmap
-shares, an upper task through one M-AXI port per channel of its own. `tapa analyze` rejects a `chan_size` of 2^32 or more, and `tapa synth`
-requires `chan_size * sizeof(T)` to be a power of two of at least 4096 bytes,
-the smallest channel the crossbar decodes. `tapa floorplan` rejects an hmap,
+shares, an upper task through one M-AXI port per channel of its own.
+Both dimensions must be positive. The host and `tapa analyze` reject a
+`chan_size` of 2^32 or more, and `tapa synth` requires `chan_size * sizeof(T)`
+to be a power of two of at least 4096 bytes, the smallest channel the crossbar
+decodes. `tapa floorplan` rejects an hmap,
 and an AI Engine task cannot take one. `tests/apps/gemv` spreads its matrix
 over two channels this way.
 
