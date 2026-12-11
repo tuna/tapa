@@ -81,18 +81,6 @@ const char* LevelStr(TaskLevel level) {
   return level == TaskLevel::kUpper ? "upper" : "lower";
 }
 
-// Record `func` under `key` in a TU's visible-decl map: a definition
-// outranks a bare declaration when both are visible.
-void RecordVisibleDecl(
-    std::map<std::string, const clang::FunctionDecl*>& visible,
-    const std::string& key, const clang::FunctionDecl* func) {
-  auto [it, inserted] = visible.try_emplace(key, func);
-  if (!inserted && !it->second->isThisDeclarationADefinition() &&
-      func->isThisDeclarationADefinition()) {
-    it->second = func;
-  }
-}
-
 // Maps the per-task synthesis policy to its wire string. tapa-ir's SynthTarget
 // is closed over {"hls", "ignore", "aie"}, so both HLS and Vitis tasks
 // collapse to "hls": the per-task field only says how to build the task. The
@@ -253,7 +241,7 @@ std::string ProgramBuilder::KeyOf(clang::MangleContext& mangler,
 
 ProgramBuilder::DefSighting ProgramBuilder::MakeFacts(
     clang::MangleContext& mangler, const clang::FunctionDecl* def,
-    int tu) const {
+    const std::string& key, int tu) const {
   DefSighting sighting;
   const clang::ASTContext& ctx = def->getASTContext();
   sighting.tu = tu;
@@ -280,7 +268,7 @@ ProgramBuilder::DefSighting ProgramBuilder::MakeFacts(
       sighting.is_spec &&
       def->getTemplateSpecializationKind() == clang::TSK_ImplicitInstantiation;
   sighting.pattern = def->isDependentContext();
-  sighting.key = KeyOf(mangler, def);
+  sighting.key = key;
   sighting.site = DefinitionSite(def);
   if (sighting.is_spec) {
     if (const clang::FunctionDecl* pattern =
@@ -317,16 +305,18 @@ ProgramBuilder::DefSighting ProgramBuilder::MakeFacts(
 // visible in this TU, a definition outranking a bare declaration. A
 // template specialization is never RAV-visited, so it enters visibility
 // through the invoke that instantiated it -- the invoke chain of every
-// upper-shaped definition is walked for exactly that. This is all the
-// rewrite pass resolves tasks through; the index pass needs the full
-// sighting and edge index on top (IndexTuImpl).
+// upper-shaped definition is walked for exactly that.
 std::map<std::string, const clang::FunctionDecl*> ProgramBuilder::VisibleDecls(
     clang::ASTContext& ctx, const std::set<clang::FileID>& files,
     Program& view) const {
   std::map<std::string, const clang::FunctionDecl*> visible;
   const auto mangler = CreateMangleContext(ctx);
   auto record = [&](const clang::FunctionDecl* func) {
-    RecordVisibleDecl(visible, KeyOf(*mangler, func), func);
+    auto [it, inserted] = visible.try_emplace(KeyOf(*mangler, func), func);
+    if (!inserted && !it->second->isThisDeclarationADefinition() &&
+        func->isThisDeclarationADefinition()) {
+      it->second = func;
+    }
   };
   std::vector<const clang::FunctionDecl*> uppers;
   for (const auto* func : CollectSourceFunctions(ctx, files, &view)) {
@@ -346,67 +336,6 @@ std::map<std::string, const clang::FunctionDecl*> ProgramBuilder::VisibleDecls(
     }
   }
   return visible;
-}
-
-ProgramBuilder::TuIndex ProgramBuilder::IndexTuImpl(
-    clang::ASTContext& ctx, const std::set<clang::FileID>& files) const {
-  TuIndex index;
-  const auto mangler = CreateMangleContext(ctx);
-  const std::vector<const clang::FunctionDecl*> funcs =
-      CollectSourceFunctions(ctx, files);
-  const int tu = static_cast<int>(tu_files_.size());  // provisional id
-
-  std::set<std::string> sighted;
-  auto record_sighting = [&](const clang::FunctionDecl* func,
-                             const std::string& key) {
-    RecordVisibleDecl(index.visible, key, func);
-    if (!func->isThisDeclarationADefinition()) return;
-    if (!sighted.insert(key).second) return;  // one sighting per key per TU
-    index.defs.push_back(MakeFacts(*mangler, func, tu));
-  };
-  for (const clang::FunctionDecl* func : funcs) {
-    record_sighting(func, KeyOf(*mangler, func));
-  }
-
-  // Invoke edges, from every upper-shaped definition (discovery filters
-  // them later; the callee is resolved through the declaration visible
-  // here, so a cross-TU invoke sees only a declaration). A specialization
-  // callee is also the specialization's only definition sighting in a TU
-  // that never names it outside an invoke.
-  for (size_t i = 0; i < index.defs.size(); ++i) {
-    // By value: recording a specialization callee below can grow `defs`.
-    const DefSighting caller = index.defs[i];
-    if (caller.level != TaskLevel::kUpper) continue;
-    const clang::FunctionDecl* def = index.visible.at(caller.key);
-    const clang::Expr* task_obj = GetTapaTaskObject(def->getBody());
-    for (const clang::CXXMemberCallExpr* invoke : GetInvokes(task_obj)) {
-      const clang::FunctionDecl* callee = InvokeCallee(invoke);
-      if (callee == nullptr) continue;
-      const std::string callee_key = KeyOf(*mangler, callee);
-      // A specialization is never RAV-visited, so it enters visibility and
-      // the definition index through the invoke that instantiated it.
-      record_sighting(callee, callee_key);
-      InvokeEdge edge;
-      edge.caller_key = caller.key;
-      edge.callee_key = callee_key;
-      edge.callee_fqn = callee->getQualifiedNameAsString();
-      edge.callee_name = callee->getNameAsString();
-      edge.caller_name = caller.plain_name;
-      edge.loc = PresumedLocString(ctx, invoke->getBeginLoc());
-      for (const auto& [param, arg] : InvokePortArgs(invoke)) {
-        const auto* ref =
-            llvm::dyn_cast<clang::DeclRefExpr>(arg->IgnoreParenImpCasts());
-        const auto* own =
-            ref == nullptr ? nullptr
-                           : llvm::dyn_cast<clang::ParmVarDecl>(ref->getDecl());
-        if (own != nullptr) {
-          edge.bindings.emplace_back(param, own->getFunctionScopeIndex());
-        }
-      }
-      index.invokes.push_back(std::move(edge));
-    }
-  }
-  return index;
 }
 
 int ProgramBuilder::RegisterTu(const std::string& file) {
@@ -451,16 +380,47 @@ std::set<clang::FileID> ProgramBuilder::TreeFiles(
 
 void ProgramBuilder::IndexTu(clang::ASTContext& ctx,
                              const std::vector<IncludeDirective>& log) {
-  const std::set<clang::FileID> files = TreeFiles(ctx, log);
-  TuIndex index = IndexTuImpl(ctx, files);
   const int tu = RegisterTu(MainFilePath(ctx));
-  for (DefSighting& sighting : index.defs) {
-    sighting.tu = tu;
-    defs_[sighting.key].push_back(std::move(sighting));
+  const auto mangler = CreateMangleContext(ctx);
+  std::set<std::string> sighted;
+  std::queue<std::pair<const clang::FunctionDecl*, DefSighting*>> uppers;
+  auto record = [&](const clang::FunctionDecl* func, const std::string& key) {
+    // At most one insertion per key in this TU keeps the queued sightings
+    // stable, including when an invoke instantiates another upper task.
+    if (!sighted.insert(key).second) return;
+    auto& def = defs_[key].emplace_back(MakeFacts(*mangler, func, key, tu));
+    if (def.level == TaskLevel::kUpper) uppers.emplace(func, &def);
+  };
+  for (const auto* func : CollectSourceFunctions(ctx, TreeFiles(ctx, log))) {
+    if (func->isThisDeclarationADefinition()) {
+      record(func, KeyOf(*mangler, func));
+    }
   }
-  for (InvokeEdge& edge : index.invokes) {
-    edge.tu = tu;
-    edges_.emplace(edge.caller_key, std::move(edge));
+
+  while (!uppers.empty()) {
+    const auto [func, caller] = uppers.front();
+    uppers.pop();
+    for (const auto* invoke : GetInvokes(GetTapaTaskObject(func->getBody()))) {
+      const auto* callee = InvokeCallee(invoke);
+      if (callee == nullptr) continue;
+      auto& edge = caller->invokes.emplace_back();
+      edge.callee_key = KeyOf(*mangler, callee);
+      edge.callee_fqn = callee->getQualifiedNameAsString();
+      edge.callee_name = callee->getNameAsString();
+      edge.loc = PresumedLocString(ctx, invoke->getBeginLoc());
+      // Implicit specializations are only visible through their invokes.
+      if (callee->isThisDeclarationADefinition())
+        record(callee, edge.callee_key);
+      for (const auto& [param, arg] : InvokePortArgs(invoke)) {
+        const auto* ref =
+            llvm::dyn_cast<clang::DeclRefExpr>(arg->IgnoreParenImpCasts());
+        if (ref == nullptr) continue;
+        if (const auto* own =
+                llvm::dyn_cast<clang::ParmVarDecl>(ref->getDecl())) {
+          edge.bindings.emplace_back(param, own->getFunctionScopeIndex());
+        }
+      }
+    }
   }
 }
 
@@ -514,8 +474,9 @@ bool ProgramBuilder::PropagateAie(const std::string& top_key, bool aie_top) {
   std::function<bool(const std::string&)> has_cycle =
       [&](const std::string& key) {
         state[key] = 1;
-        for (auto [it, end] = edges_.equal_range(key); it != end; ++it) {
-          const std::string& child = it->second.callee_key;
+        for (const auto& edge : FirstSighting(key).invokes) {
+          const auto& child = edge.callee_key;
+          if (defs_.count(child) == 0) continue;
           if (state[child] == 1) return true;
           if (state[child] == 0 && has_cycle(child)) return true;
         }
@@ -547,8 +508,8 @@ bool ProgramBuilder::PropagateAie(const std::string& top_key, bool aie_top) {
   while (!work.empty()) {
     const std::string key = work.front();
     work.pop();
-    for (auto [it, end] = edges_.equal_range(key); it != end; ++it) {
-      const std::string& callee = it->second.callee_key;
+    for (const auto& edge : FirstSighting(key).invokes) {
+      const auto& callee = edge.callee_key;
       MergedTask& child = tasks_.at(callee);
       if (FirstSighting(callee).explicit_target ||
           child.model.target == SynthTarget::kAie) {
@@ -561,18 +522,19 @@ bool ProgramBuilder::PropagateAie(const std::string& top_key, bool aie_top) {
   }
   // One task runs on one fabric: inheriting the AI Engine from one invoker
   // while a PL task also invokes it leaves no answer.
-  for (const auto& [caller, edge] : edges_) {
-    const auto inherited = inherited_from.find(edge.callee_key);
-    if (inherited == inherited_from.end() ||
-        tasks_.find(caller) == tasks_.end() || aie_scope(caller)) {
-      continue;
+  for (const auto& [key, task] : tasks_) {
+    if (aie_scope(key)) continue;
+    const auto& caller = FirstSighting(key);
+    for (const auto& edge : caller.invokes) {
+      const auto inherited = inherited_from.find(edge.callee_key);
+      if (inherited == inherited_from.end()) continue;
+      Fail("task '" + tasks_.at(edge.callee_key).model.name +
+           "' inherits the AI Engine from '" + inherited->second +
+           "' but is also invoked by the PL task '" + caller.plain_name +
+           "' at " + edge.loc + "; give it a target with [[tapa::target]] " +
+           "or --target so it runs on one fabric");
+      return false;
     }
-    Fail("task '" + tasks_.at(edge.callee_key).model.name +
-         "' inherits the AI Engine from '" + inherited->second +
-         "' but is also invoked by the PL task '" + edge.caller_name + "' at " +
-         edge.loc + "; give it a target with [[tapa::target]] " +
-         "or --target so it runs on one fabric");
-    return false;
   }
   // An AI Engine top needs no PL kernel when no task below it runs on the
   // PL and it takes no memory, which only PL movers serve: it stays on the
@@ -598,21 +560,22 @@ bool ProgramBuilder::ComputeRings(const std::string& top_key) {
         auto [it, inserted] = memo.emplace(std::make_pair(key, index), false);
         if (!inserted) return it->second;
         const DefSighting& def = FirstSighting(key);
-        bool reaches =
-            index < def.frame_params.size() && def.frame_params[index];
-        for (auto [edge, end] = edges_.equal_range(key);
-             !reaches && edge != end; ++edge) {
-          if (defs_.count(edge->second.callee_key) == 0) continue;
-          for (const auto& [callee, caller] : edge->second.bindings) {
-            if (caller == index &&
-                reaches_frame(edge->second.callee_key, callee)) {
-              reaches = true;
-              break;
+        if (index < def.frame_params.size() && def.frame_params[index]) {
+          return it->second = true;
+        }
+        // All sightings agree on callee order, but their forwarded
+        // parameter positions can differ.
+        for (const auto& sighting : defs_.at(key)) {
+          for (const auto& edge : sighting.invokes) {
+            if (defs_.count(edge.callee_key) == 0) continue;
+            for (const auto& [callee, caller] : edge.bindings) {
+              if (caller == index && reaches_frame(edge.callee_key, callee)) {
+                return it->second = true;
+              }
             }
           }
         }
-        memo[{key, index}] = reaches;
-        return reaches;
+        return false;
       };
   const auto top_frame_stream = [&](const std::string& key, unsigned index) {
     const DefSighting& def = FirstSighting(key);
@@ -671,19 +634,12 @@ bool ProgramBuilder::MergeAndDiscover() {
   // sightings -- and identical rewritten bytes, the upper body being a
   // shell -- so only comparing the sighted invoke structure keeps the
   // merge from silently unioning two different graphs.
-  auto sighted_invokes = [this](const DefSighting& sighting) {
-    std::vector<const InvokeEdge*> invokes;
-    for (auto [it, end] = edges_.equal_range(sighting.key); it != end; ++it) {
-      if (it->second.tu == sighting.tu) invokes.push_back(&it->second);
-    }
-    return invokes;
-  };
-  auto invoke_list = [](const std::vector<const InvokeEdge*>& invokes) {
+  auto invoke_list = [](const std::vector<InvokeEdge>& invokes) {
     if (invokes.empty()) return std::string("no tasks");
     std::string list;
-    for (const InvokeEdge* invoke : invokes) {
+    for (const auto& invoke : invokes) {
       if (!list.empty()) list += ", ";
-      list += "'" + invoke->callee_name + "'";
+      list += "'" + invoke.callee_name + "'";
     }
     return list;
   };
@@ -707,22 +663,17 @@ bool ProgramBuilder::MergeAndDiscover() {
              "units must be identical in each");
         return false;
       }
-      const std::vector<const InvokeEdge*> first_invokes =
-          sighted_invokes(first);
-      const std::vector<const InvokeEdge*> other_invokes =
-          sighted_invokes(other);
-      bool same_graph = first_invokes.size() == other_invokes.size();
-      for (size_t e = 0; same_graph && e < first_invokes.size(); ++e) {
-        same_graph =
-            first_invokes[e]->callee_key == other_invokes[e]->callee_key;
-      }
-      if (!same_graph) {
+      if (!std::equal(first.invokes.begin(), first.invokes.end(),
+                      other.invokes.begin(), other.invokes.end(),
+                      [](const InvokeEdge& a, const InvokeEdge& b) {
+                        return a.callee_key == b.callee_key;
+                      })) {
         Fail("task '" + first.name +
              "' builds a different task graph in two "
              "translation units: " +
-             sighting_loc(other) + " invokes " + invoke_list(other_invokes) +
+             sighting_loc(other) + " invokes " + invoke_list(other.invokes) +
              " but " + sighting_loc(first) + " invokes " +
-             invoke_list(first_invokes) +
+             invoke_list(first.invokes) +
              "; a task sighted in several translation "
              "units must build the same task graph in each");
         return false;
@@ -793,40 +744,35 @@ bool ProgramBuilder::MergeAndDiscover() {
   }
 
   // Discovery: breadth-first over the merged invoke edges.
-  std::queue<std::string> work;
-  auto discover = [&](const DefSighting& sighting,
-                      std::optional<std::string> invoker_key) {
-    auto [it, inserted] = tasks_.emplace(sighting.key, MergedTask{});
+  std::queue<const DefSighting*> work;
+  auto discover = [&](const DefSighting& sighting, const DefSighting* invoker) {
+    auto [it, inserted] = tasks_.try_emplace(sighting.key);
     if (!inserted) return;
     MergedTask& task = it->second;
     task.owner_tu = sighting.tu;
-    task.invoker_key = std::move(invoker_key);
+    if (invoker != nullptr && sighting.is_spec) task.invoker_key = invoker->key;
     task.primary_key = sighting.primary_key;
     task.model.is_template_spec = sighting.is_spec;
     task.model.name = sighting.name;
     task.model.readable_name = sighting.readable_name;
     task.model.level = sighting.level;
     task.model.target = sighting.target;
-    work.push(sighting.key);
+    work.push(&sighting);
   };
-  discover(top, std::nullopt);
+  discover(top, nullptr);
   if (aie_top) tasks_.at(top_key).model.target = default_target_;
   while (!work.empty()) {
-    const std::string key = work.front();
+    const auto& caller = *work.front();
     work.pop();
-    const MergedTask& task = tasks_.at(key);
-    // Only an upper task's body holds invokes to descend into; an ignored
-    // one is lower-level by definition.
-    if (task.model.level != TaskLevel::kUpper) continue;
-    for (auto [edge_it, end] = edges_.equal_range(key); edge_it != end;
-         ++edge_it) {
-      const InvokeEdge& edge = edge_it->second;
+    // A target override can make an upper task an ignored leaf.
+    if (caller.level != TaskLevel::kUpper) continue;
+    for (const auto& edge : caller.invokes) {
       auto found = defs_.find(edge.callee_key);
       // Rule 1: every invoke must resolve to a definition somewhere.
       if (found == defs_.end()) {
         std::string message =
             "task '" + edge.callee_name + "' is invoked by '" +
-            edge.caller_name + "' at " + edge.loc +
+            caller.plain_name + "' at " + edge.loc +
             " but has no definition in any scanned translation unit (" +
             ScannedTus() + ")";
         for (const auto& [key2, sightings] : defs_) {
@@ -844,14 +790,13 @@ bool ProgramBuilder::MergeAndDiscover() {
       // Rule 4 (invoked half).
       const DefSighting& callee = found->second.front();
       if (callee.internal) {
-        Fail("task '" + callee.name + "' invoked by '" + edge.caller_name +
+        Fail("task '" + callee.name + "' invoked by '" + caller.plain_name +
              "' at " + edge.loc +
              " is not an externally linked free function (static, "
              "anonymous namespace, or a member function); tasks must be");
         return false;
       }
-      discover(callee,
-               callee.is_spec ? std::optional<std::string>(key) : std::nullopt);
+      discover(callee, &caller);
     }
   }
   // A mapping must name a task of this graph: one naming a helper or a

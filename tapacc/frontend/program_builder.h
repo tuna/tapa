@@ -132,6 +132,17 @@ class ProgramBuilder {
   const std::vector<std::string>& errors() const { return errors_; }
 
  private:
+  // A call in an upper definition, in invoke order. The callee may be
+  // defined in another translation unit.
+  struct InvokeEdge {
+    std::string callee_key;
+    std::string callee_fqn;
+    std::string callee_name;
+    std::string loc;
+    // Direct parameter forwarding, as (callee, caller) index pairs.
+    std::vector<std::pair<unsigned, unsigned>> bindings;
+  };
+
   // One function definition sighted in one TU, as pure data: AST pointers
   // are dropped at the end of IndexTu, so the merge never touches dead state.
   struct DefSighting {
@@ -145,6 +156,7 @@ class ProgramBuilder {
     // key sighted at two distinct sites is one function defined twice,
     // which a single mirrored tree cannot honor.
     std::string site;
+    std::vector<InvokeEdge> invokes;
     // For a template specialization: the identity key of its primary
     // template pattern, so a TU that never instantiates the task can still
     // find (and identically guard) the shared header that defines the
@@ -181,30 +193,6 @@ class ProgramBuilder {
     SynthTarget target = SynthTarget::kXilinxHls;
   };
 
-  // One invoke edge, pure data: the caller and callee identity keys plus the
-  // rendered invoke site for diagnostics.
-  struct InvokeEdge {
-    std::string caller_key;
-    std::string callee_key;
-    std::string callee_fqn;
-    std::string callee_name;
-    std::string caller_name;
-    std::string loc;
-    int tu = 0;
-    // The caller parameters passed straight to the callee: pairs of callee
-    // and caller parameter index.
-    std::vector<std::pair<unsigned, unsigned>> bindings;
-  };
-
-  // The per-TU index, transient to one AST.
-  struct TuIndex {
-    // Identity key -> a decl visible in this TU; a definition outranks a
-    // declaration when both exist.
-    std::map<std::string, const clang::FunctionDecl*> visible;
-    std::vector<DefSighting> defs;  // in source order
-    std::vector<InvokeEdge> invokes;
-  };
-
   // One merged task: the sightings agreed on one definition (the first, in
   // TU order, owns the model), plus the graph data pass 2 computes there.
   struct MergedTask {
@@ -222,10 +210,9 @@ class ProgramBuilder {
                     const clang::FunctionDecl* func) const;
   // The facts of one definition, pure data with locations pre-rendered.
   DefSighting MakeFacts(clang::MangleContext& mangler,
-                        const clang::FunctionDecl* def, int tu) const;
+                        const clang::FunctionDecl* def, const std::string& key,
+                        int tu) const;
 
-  TuIndex IndexTuImpl(clang::ASTContext& ctx,
-                      const std::set<clang::FileID>& files) const;
   std::map<std::string, const clang::FunctionDecl*> VisibleDecls(
       clang::ASTContext& ctx, const std::set<clang::FileID>& files,
       Program& view) const;
@@ -254,8 +241,6 @@ class ProgramBuilder {
 
   // key -> sightings, in TU order.
   std::map<std::string, std::vector<DefSighting>> defs_;
-  // caller key -> its invoke edges.
-  std::multimap<std::string, InvokeEdge> edges_;
   // merged task key -> the task (discovered only).
   std::map<std::string, MergedTask> tasks_;
   std::vector<std::string> errors_;
