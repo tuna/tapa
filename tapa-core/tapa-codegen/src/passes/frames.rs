@@ -45,8 +45,10 @@ impl FramePort<'_> {
 /// One frame channel: its shape, and the widths of its memory.
 pub(super) struct FrameChannel {
     shape: tapa_ir::FrameChannel,
-    data_width: u32,
+    pub(super) data_width: u32,
     addr_width: u32,
+    /// Element side of the channel, including the end-of-transmission bit.
+    pub(super) copy_width: u32,
 }
 
 /// The frame channel `fifo_name` of `task` is, or `None` for a FIFO (see
@@ -100,6 +102,7 @@ pub(super) fn frame_channel(
         shape,
         data_width,
         addr_width,
+        copy_width: crate::stream_wire_width(fifo_name, data_width)?,
     }))
 }
 
@@ -137,17 +140,6 @@ impl FrameChannel {
         .into_iter()
         .filter_map(|(view, part)| view.then_some(part))
         .collect()
-    }
-
-    /// The width of an element.
-    pub(super) const fn data_width(&self) -> u32 {
-        self.data_width
-    }
-
-    /// The width of the element stream between the halves: an element and
-    /// the end-of-transmission bit of the channel's element side.
-    pub(super) const fn copy_width(&self) -> u32 {
-        tapa_protocol::stream_data_wire_width(self.data_width)
     }
 }
 
@@ -233,7 +225,7 @@ pub(super) fn declare_frame_channel_wires(
 ) {
     let base = sanitize_array_name(name);
     let elements = |mm: &mut MutableModule, wires: &str, suffixes: &[&str]| {
-        super::fifos::declare_stream_wires(mm, wires, channel.copy_width(), suffixes);
+        super::fifos::declare_stream_wires(mm, wires, channel.copy_width, suffixes);
     };
     for (view, cat, stream_suffixes) in [
         (

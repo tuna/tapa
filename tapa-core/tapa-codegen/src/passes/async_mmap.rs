@@ -49,7 +49,8 @@ fn tag_data_width(tag: &str, suffix: &str, data_width: u32, request_width: u32) 
         (WRITE_RESP, _) => 8,
         // `tapa::ostream<T>` carries EoT in the MSB. The AXI bridge consumes
         // only T, but the child-facing wire must retain the complete port.
-        (WRITE_DATA, "_din") => data_width.saturating_add(1),
+        (WRITE_DATA, "_din") => tapa_protocol::stream_data_wire_width(data_width)
+            .expect("byte-aligned width fits the EoT bit"),
         _ => data_width,
     }
 }

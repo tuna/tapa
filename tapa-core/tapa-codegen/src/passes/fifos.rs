@@ -7,7 +7,7 @@ use crate::rtl_state::routing_id_bits;
 use crate::state::views::{DesignView, ModuleTable};
 use tapa_ir::interconnect::EndpointRole;
 use tapa_ir::{
-    floorplanned_fifo_storage_depth, FloorplanResult, InterconnectDefinition, RoutedChannel, Target,
+    floorplanned_fifo_storage_depth, FloorplanResult, InterconnectDefinition, RoutedChannel,
 };
 
 use super::frames::{
@@ -205,7 +205,7 @@ pub(super) fn add_plio_adapter(mm: &mut MutableModule, name: &str, width: u32, f
     declare_stream_wires(
         mm,
         &name,
-        tapa_protocol::stream_data_wire_width(width),
+        tapa_protocol::stream_data_wire_width(width).expect("ring PLIO width is at most 512 bits"),
         suffixes,
     );
     add_axis_adapter(mm, &name, width, from_aie, true);
@@ -262,7 +262,7 @@ fn add_plio_axis_ports(mm: &mut MutableModule, fifo_name: &str, width: u32, is_i
 pub(super) enum Channel {
     Frame { channel: FrameChannel, split: bool },
     Buffered { wire_width: u32 },
-    Ring { element_width: u32 },
+    Ring { element_width: u32, wire_width: u32 },
     External,
 }
 
@@ -301,7 +301,7 @@ pub(super) fn instantiate_fifos<'a>(
                     mm.add_instance(build_hs_pipeline_instance(
                         name,
                         Expr::ident(HANDSHAKE_RST),
-                        Expr::int(u64::from(channel.copy_width())),
+                        Expr::int(u64::from(channel.copy_width)),
                         tapa_ir::FrameChannel::COPY_DEPTH,
                         level,
                     ));
@@ -316,14 +316,11 @@ pub(super) fn instantiate_fifos<'a>(
             .filter(|p| task_name == graph.top && p.ring.is_some())
         {
             // The ring mover supplies the other end of this ordinary FIFO.
-            add_fifo(
-                modules,
-                tapa_protocol::stream_data_wire_width(port.width),
-                super::rings::RING_FIFO_DEPTH,
-                None,
-            );
+            let wire_width = crate::stream_wire_width(name, port.width)?;
+            add_fifo(modules, wire_width, super::rings::RING_FIFO_DEPTH, None);
             Channel::Ring {
                 element_width: port.width,
+                wire_width,
             }
         } else if let Some(depth) = fifo.depth {
             let producer = graph
@@ -378,7 +375,7 @@ fn resolve_fifo_width(
             .and_then(|binding| binding.port)
             .filter(|port| port.cat.is_output_stream())
             .or_else(|| task.ports.iter().find(|port| port.cat.is_output_stream()))?;
-        Some(tapa_protocol::stream_data_wire_width(port.width))
+        tapa_protocol::stream_data_wire_width(port.width)
     })
     .ok_or_else(|| CodegenError::FifoWidthUnresolved(fifo_name.to_owned()))
 }
@@ -411,15 +408,13 @@ pub(super) fn connect_fifos(
     let graph = design.design();
     let task = &graph.tasks[task_name];
     let top = task_name == graph.top;
-    let axis = top && matches!(graph.target, Target::XilinxVitis | Target::XilinxSlash);
+    let axis = crate::uses_axis(graph, task_name);
     for (&name, (fifo, channel)) in channels {
         let input = fifo.consumed_by.is_some();
         let base = sanitize_array_name(name);
         let width = match channel {
             Channel::Buffered { wire_width } => input.then_some(*wire_width),
-            Channel::Ring { element_width } => {
-                Some(tapa_protocol::stream_data_wire_width(*element_width))
-            }
+            Channel::Ring { wire_width, .. } => Some(*wire_width),
             Channel::Frame { channel, split } => {
                 if let Some(mm) = modules.get_mut(task_name) {
                     declare_frame_channel_wires(mm, name, channel, *split);
@@ -447,12 +442,18 @@ pub(super) fn connect_fifos(
         let Some(mm) = modules.get_mut(task_name) else {
             continue;
         };
-        connect_external(mm, name, &base, port.width, input);
+        connect_external(
+            mm,
+            name,
+            &base,
+            crate::stream_wire_width(name, port.width)?,
+            input,
+        );
         if axis {
             add_axis_adapter(mm, &base, port.width, input, port.aie_plio.is_some());
             let keep = format!("{base}_TKEEP");
             if !input && mm.inner.find_port(&keep).is_some() {
-                let keep_width = (tapa_protocol::axis_data_width(port.width) / 8).max(1);
+                let keep_width = port.width.div_ceil(u8::BITS).max(1);
                 mm.add_assign(ContinuousAssign::new(
                     Expr::ident(keep),
                     Expr::lit(format!("{keep_width}'b{}", "1".repeat(keep_width as usize))),
@@ -473,12 +474,7 @@ fn connect_external(mm: &mut MutableModule, name: &str, base: &str, width: u32, 
     } else {
         OSTREAM_SUFFIXES
     };
-    declare_stream_wires(
-        mm,
-        base,
-        tapa_protocol::stream_data_wire_width(width),
-        suffixes,
-    );
+    declare_stream_wires(mm, base, width, suffixes);
     for suffix in suffixes {
         let canonical = format!("{base}{suffix}");
         let Some(port) = mm.inner.get_port_of(name, suffix) else {

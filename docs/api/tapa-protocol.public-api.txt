@@ -220,7 +220,7 @@ pub const tapa_protocol::S_AXI_LITE_CTRL_PORTS: &[&str]
 pub const tapa_protocol::S_AXI_NAME: &str
 pub fn tapa_protocol::axi_subport_from_suffix(&str) -> &str
 pub fn tapa_protocol::axi_subport_width(&str, u32, u32, u32) -> u32
-pub const fn tapa_protocol::axis_data_width(u32) -> u32
+pub const fn tapa_protocol::axis_data_width(u32) -> core::option::Option<u32>
 pub fn tapa_protocol::control_register_offsets(&str) -> alloc::collections::btree::map::BTreeMap<alloc::string::String, u32>
 pub const fn tapa_protocol::frame_signal_width(tapa_protocol::FrameSignal, u32, u32) -> u32
 pub const fn tapa_protocol::frame_signals(bool) -> &'static [(&'static str, tapa_protocol::PortDir, tapa_protocol::FrameSignal)]
@@ -230,7 +230,7 @@ pub fn tapa_protocol::m_axi_compact_suffixes() -> impl core::iter::traits::itera
 pub fn tapa_protocol::m_axi_port_direction(&str) -> core::option::Option<tapa_protocol::PortDir>
 pub fn tapa_protocol::m_axi_ports() -> impl core::iter::traits::iterator::Iterator<Item = &'static tapa_protocol::AxiPort>
 pub fn tapa_protocol::m_axi_suffixes() -> impl core::iter::traits::iterator::Iterator<Item = &'static str>
-pub const fn tapa_protocol::stream_data_wire_width(u32) -> u32
+pub const fn tapa_protocol::stream_data_wire_width(u32) -> core::option::Option<u32>
 pub fn tapa_protocol::stream_peek_port_name(&str, &str) -> alloc::string::String
 pub fn tapa_protocol::stream_port_direction(&str) -> core::option::Option<tapa_protocol::PortDir>
 pub fn tapa_protocol::stream_port_name(&str, &str) -> alloc::string::String

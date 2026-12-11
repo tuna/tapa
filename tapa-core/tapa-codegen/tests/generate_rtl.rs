@@ -528,6 +528,26 @@ fn test_generate_rtl_external_istream_aliases_hls_s_ports() {
 }
 
 #[test]
+fn stream_wire_widths_must_fit_before_rtl_mutation() {
+    for (target, width) in [("xilinx-vitis", u32::MAX - 6), ("xilinx-hls", u32::MAX)] {
+        let top = task("top", "upper", |t| {
+            t["ports"] = serde_json::json!([
+                {"cat": "ostream", "name": "out", "type": "T", "width": width}
+            ]);
+        });
+        let mut state = TopologyWithRtl::new(design("top", target, &[("top", top)]));
+        attach_basic_modules(&mut state, &["top"]);
+        let before = state.module_map["top"].emit().unwrap();
+        let error = generate_rtl(&mut state).unwrap_err().to_string();
+        assert!(
+            error.contains("top.out") && error.contains("exceeds u32"),
+            "{error}"
+        );
+        assert_eq!(state.module_map["top"].emit().unwrap(), before);
+    }
+}
+
+#[test]
 #[allow(
     clippy::too_many_lines,
     reason = "integration test with many assertions"

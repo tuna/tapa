@@ -212,8 +212,8 @@ fn ring_width(
     channel: Option<&Channel>,
 ) -> Result<u32, CodegenError> {
     let width = match channel {
-        Some(Channel::Frame { channel, .. }) => channel.data_width(),
-        Some(Channel::Ring { element_width }) => *element_width,
+        Some(Channel::Frame { channel, .. }) => channel.data_width,
+        Some(Channel::Ring { element_width, .. }) => *element_width,
         Some(Channel::Buffered { .. } | Channel::External) => {
             return Err(CodegenError::FifoWidthUnresolved(ring.port.clone()));
         }

@@ -25,6 +25,9 @@ pub enum CodegenError {
     )]
     FifoWidthUnresolved(String),
 
+    #[error("the wire width for stream `{name}` with {width}-bit elements exceeds u32")]
+    StreamWidthOverflow { name: String, width: u32 },
+
     #[error("cannot build the frame channel `{fifo}`: {problem}")]
     FrameChannel { fifo: String, problem: String },
 

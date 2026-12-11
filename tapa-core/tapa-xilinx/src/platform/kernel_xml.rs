@@ -167,7 +167,12 @@ fn project_kernel_xml(args: &KernelXmlArgs) -> Result<(Vec<XmlPort>, Vec<XmlArg>
                     name: port.name.clone(),
                     mode: mode.into(),
                     range: None,
-                    data_width: axis_data_width(port.width),
+                    data_width: axis_data_width(port.width).ok_or_else(|| {
+                        XilinxError::KernelXml(format!(
+                            "byte-aligned AXI4-Stream width for `{}` ({} bits) exceeds u32",
+                            port.name, port.width
+                        ))
+                    })?,
                     port_type: "stream".into(),
                     base: None,
                 });
@@ -361,7 +366,7 @@ mod tests {
 
     #[test]
     fn streams_emit_axis_port_and_no_s_axi() {
-        let args = KernelXmlArgs {
+        let mut args = KernelXmlArgs {
             top_name: "k".into(),
             ports: vec![
                 KernelXmlPort {
@@ -387,6 +392,17 @@ mod tests {
         assert!(!xml.contains("s_axi_control"));
         assert!(xml.contains("dataWidth=\"24\""));
         assert!(xml.contains("dataWidth=\"544\""));
+
+        args.ports[1].width = u32::MAX - 7;
+        assert!(emit_kernel_xml(&args)
+            .unwrap()
+            .contains("dataWidth=\"4294967288\""));
+        args.ports[1].width += 1;
+        let error = emit_kernel_xml(&args).unwrap_err().to_string();
+        assert!(
+            error.contains("o0") && error.contains("exceeds u32"),
+            "{error}"
+        );
     }
 
     #[test]

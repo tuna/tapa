@@ -37,15 +37,14 @@ pub const ISTREAM_SUFFIXES: &[&str] = &["_dout", "_empty_n", "_read"];
 pub const OSTREAM_SUFFIXES: &[&str] = &["_din", "_full_n", "_write"];
 pub const STREAM_DATA_SUFFIXES: &[&str] = &["_dout", "_din"];
 
-/// Width of a stream's data wire for a given element width; the stream
-/// payload is widened by one bit.
-pub const fn stream_data_wire_width(elem_width: u32) -> u32 {
-    elem_width.saturating_add(1)
+/// An element and the end-of-transmission bit, when the wire width fits.
+pub const fn stream_data_wire_width(elem_width: u32) -> Option<u32> {
+    elem_width.checked_add(1)
 }
 
-/// AXI4-Stream TDATA is byte-aligned.
-pub const fn axis_data_width(elem_width: u32) -> u32 {
-    elem_width.div_ceil(8) * 8
+/// Byte-aligned AXI4-Stream TDATA width, when representable.
+pub const fn axis_data_width(elem_width: u32) -> Option<u32> {
+    elem_width.div_ceil(8).checked_mul(8)
 }
 
 /// Scalar-stream data/flow port name: `{base}_s{suffix}`.

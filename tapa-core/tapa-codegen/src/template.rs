@@ -39,7 +39,7 @@ fn stream_names(name: &str, cat: ArgCategory, chan_count: Option<u32>) -> Vec<(S
 }
 
 fn add_istream_ports(ports: &mut Vec<Port>, name: &str, peek: &str, width: u32) {
-    let stream_width = stream_data_wire_width(width);
+    let stream_width = stream_data_wire_width(width).expect("checked stream port");
     ports.extend([
         port_with_width(
             stream_port_name(name, "_dout"),
@@ -55,7 +55,7 @@ fn add_istream_ports(ports: &mut Vec<Port>, name: &str, peek: &str, width: u32) 
 }
 
 fn add_ostream_ports(ports: &mut Vec<Port>, name: &str, peek: &str, width: u32) {
-    let stream_width = stream_data_wire_width(width);
+    let stream_width = stream_data_wire_width(width).expect("checked stream port");
     ports.extend([
         port_with_width(
             stream_port_name(name, "_din"),

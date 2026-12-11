@@ -16,11 +16,22 @@ pub use artifact::ArtifactManifest;
 pub use passes::m_axi;
 pub use state::rtl_state;
 
-use tapa_ir::{task::TaskLevel, SynthTarget};
+use tapa_ir::{task::TaskLevel, ArgCategory, Design, SynthTarget, Target};
 
 use crate::error::CodegenError;
 use crate::passes::{DesignPassCtx, TaskStageInputs};
 use crate::rtl_state::TopologyWithRtl;
+
+fn uses_axis(graph: &Design, task: &str) -> bool {
+    task == graph.top && matches!(graph.target, Target::XilinxVitis | Target::XilinxSlash)
+}
+
+fn stream_wire_width(name: &str, width: u32) -> Result<u32, CodegenError> {
+    tapa_protocol::stream_data_wire_width(width).ok_or_else(|| CodegenError::StreamWidthOverflow {
+        name: name.to_owned(),
+        width,
+    })
+}
 
 /// Run the full RTL codegen pipeline and return
 /// the complete [`ArtifactManifest`].
@@ -33,7 +44,29 @@ use crate::rtl_state::TopologyWithRtl;
 /// maps remain public; consumers must not re-derive the shipped
 /// set from them.
 pub fn generate_rtl(state: &mut TopologyWithRtl) -> Result<ArtifactManifest, CodegenError> {
-    let task_names: Vec<String> = state.data_design().tasks.keys().cloned().collect();
+    let graph = state.data_design();
+    let mut task_names = Vec::with_capacity(graph.tasks.len());
+    for (name, task) in &graph.tasks {
+        // Check wire shapes before building custom RTL shells or mutating HLS modules.
+        for port in &task.ports {
+            let width = match port.cat {
+                cat if cat.is_stream() && uses_axis(graph, name) && port.ring.is_none() => {
+                    tapa_protocol::axis_data_width(port.width)
+                }
+                cat if cat.is_stream() || cat == ArgCategory::AsyncMmap => {
+                    tapa_protocol::stream_data_wire_width(port.width)
+                }
+                _ => continue,
+            };
+            if width.is_none() {
+                return Err(CodegenError::StreamWidthOverflow {
+                    name: format!("{name}.{}", port.name),
+                    width: port.width,
+                });
+            }
+        }
+        task_names.push(name.clone());
+    }
 
     passes::ignore_task_shells(&mut DesignPassCtx::new(state))?;
 
