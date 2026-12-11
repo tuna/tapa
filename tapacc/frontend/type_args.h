@@ -12,7 +12,7 @@
 
 namespace tapa::cc {
 
-// Strip references and template-parameter substitutions to a fixpoint,
+// Strip references, template-parameter substitutions, and alias templates,
 // so that `tapa::mmap<T>&`, `const tapa::mmap<T>&&`, and a substituted `T` all
 // reduce to the underlying type. This is the one definition of "normalize a
 // QualType before inspecting it"; classification and template-argument lookup

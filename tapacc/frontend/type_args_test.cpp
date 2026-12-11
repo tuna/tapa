@@ -30,6 +30,19 @@ Built BuildParam(const std::string& signature) {
 TEST(TypeArgs, ElementTypeName) {
   auto b = BuildParam("void probe(tapa::mmap<const float> a);");
   EXPECT_EQ(ElementTypeName(b.param), "const float");
+
+  auto alias = BuildParam(
+      "using Word = unsigned; "
+      "template<class T> using Read = tapa::mmap<const T>; "
+      "void probe(Read<Word> m);");
+  EXPECT_EQ(ElementTypeName(alias.param), "const Word");
+
+  auto stream = BuildParam(
+      "template<int N> using In = tapa::istreams<float, N>; "
+      "void probe(In<3>& input);");
+  EXPECT_EQ(ElementTypeName(stream.param), "float");
+  EXPECT_EQ(StreamElementWidth(stream.param), 32u);
+  EXPECT_EQ(ArraySize(stream.param), 3);
 }
 
 TEST(TypeArgs, IntegralArgs) {

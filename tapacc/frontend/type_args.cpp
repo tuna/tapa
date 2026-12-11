@@ -7,58 +7,55 @@
 
 namespace tapa::cc {
 
+namespace {
+
+const clang::TemplateArgument* CanonicalArg(clang::QualType type,
+                                            unsigned idx) {
+  const auto* spec =
+      llvm::dyn_cast_or_null<clang::ClassTemplateSpecializationDecl>(
+          type->getAsRecordDecl());
+  if (spec == nullptr) return nullptr;
+  const auto args = spec->getTemplateArgs().asArray();
+  return idx < args.size() ? &args[idx] : nullptr;
+}
+
+}  // namespace
+
 clang::QualType PeelType(clang::QualType type) {
-  for (bool changed = true; changed;) {
-    changed = false;
+  for (;;) {
     if (const auto* ref = type->getAs<clang::ReferenceType>()) {
       type = ref->getPointeeType();
-      changed = true;
-    }
-    if (const auto* subst = type->getAs<clang::SubstTemplateTypeParmType>()) {
+    } else if (const auto* subst =
+                   type->getAs<clang::SubstTemplateTypeParmType>()) {
       type = subst->getReplacementType();
-      changed = true;
+    } else if (const auto* spec =
+                   type->getAs<clang::TemplateSpecializationType>();
+               spec != nullptr && spec->isTypeAlias()) {
+      // An alias may add qualifiers or rearrange its arguments.
+      type = spec->getAliasedType();
+    } else {
+      return type;
     }
   }
-  return type;
 }
 
 const clang::TemplateArgument* GetTemplateArg(clang::QualType type,
                                               unsigned idx) {
   type = PeelType(type);
-
-  // Prefer the as-written specialization type so type arguments keep their
-  // source spelling (e.g. a typedef stays a typedef).
+  // Keep the element's source spelling, including typedefs.
   if (const auto* spec = type->getAs<clang::TemplateSpecializationType>()) {
     const auto args = spec->template_arguments();
     if (idx < args.size()) return &args[idx];
   }
-  if (const auto* record = type->getAs<clang::RecordType>()) {
-    if (const auto* decl =
-            llvm::dyn_cast<clang::ClassTemplateSpecializationDecl>(
-                record->getDecl())) {
-      const auto& args = decl->getTemplateArgs();
-      if (idx < args.size()) return &args[idx];
-    }
-  }
-  return nullptr;
+  return CanonicalArg(type, idx);
 }
 
 std::optional<int64_t> IntTemplateArg(clang::QualType type, unsigned idx) {
-  // Resolve via the canonical class-template specialization: unlike the
-  // as-written `TemplateSpecializationType`, its arguments have non-type
-  // parameters already evaluated to `Integral` (the as-written form stores
-  // them as unevaluated `Expression`s).
-  type = PeelType(type);
-  const auto* record = type->getAs<clang::RecordType>();
-  if (record == nullptr) return std::nullopt;
-  const auto* spec =
-      llvm::dyn_cast<clang::ClassTemplateSpecializationDecl>(record->getDecl());
-  if (spec == nullptr) return std::nullopt;
-  const auto& args = spec->getTemplateArgs();
-  if (idx >= args.size()) return std::nullopt;
-  const clang::TemplateArgument& arg = args[idx];
-  if (arg.getKind() != clang::TemplateArgument::Integral) return std::nullopt;
-  return arg.getAsIntegral().getSExtValue();
+  // Only the canonical specialization has evaluated non-type arguments.
+  const auto* arg = CanonicalArg(PeelType(type), idx);
+  if (arg == nullptr || arg->getKind() != clang::TemplateArgument::Integral)
+    return std::nullopt;
+  return arg->getAsIntegral().getSExtValue();
 }
 
 std::string TemplateArgName(const clang::TemplateArgument& arg) {
