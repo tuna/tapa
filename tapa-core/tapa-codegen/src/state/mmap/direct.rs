@@ -79,8 +79,7 @@ impl TopologyWithRtl {
     ) -> Result<DirectMmapInterface, CodegenError> {
         let qualified_port = format!("{task_name}.{}", connection.arg_name);
         validate_plain_parent_mmap(task, connection, &qualified_port)?;
-        let (slave, instance_index, instance) =
-            direct_mmap_child_instance(task, connection, &qualified_port)?;
+        let (slave, instance) = direct_mmap_child_instance(task, connection, &qualified_port)?;
         let child_category =
             validate_direct_child_mmap(self.data_design(), instance, slave, &qualified_port)?;
         let module = self.module_map.get(&slave.task).ok_or_else(|| {
@@ -101,7 +100,7 @@ impl TopologyWithRtl {
         Ok(DirectMmapInterface {
             endpoint: AxiEndpoint {
                 instance: instance
-                    .canonical_name(&slave.task, instance_index)
+                    .canonical_name(&slave.task, slave.inst_idx)
                     .into_owned(),
                 port: slave.port.clone(),
                 top_port: connection.arg_name.clone(),
@@ -209,7 +208,7 @@ fn direct_mmap_child_instance<'task, 'connection>(
     task: &'task tapa_ir::Task,
     connection: &'connection MMapConnection,
     interface: &str,
-) -> Result<(&'connection MMapSlave, usize, &'task tapa_ir::TaskInstance), CodegenError> {
+) -> Result<(&'connection MMapSlave, &'task tapa_ir::TaskInstance), CodegenError> {
     let [slave] = connection.slaves.as_slice() else {
         return Err(invalid_direct_mmap(
             interface,
@@ -219,19 +218,13 @@ fn direct_mmap_child_instance<'task, 'connection>(
             ),
         ));
     };
-    let instance_index = usize::try_from(slave.inst_idx).map_err(|_| {
-        invalid_direct_mmap(
-            interface,
-            &format!("has an invalid child instance index {}", slave.inst_idx),
-        )
-    })?;
     let child_instances = task.tasks.get(&slave.task).ok_or_else(|| {
         invalid_direct_mmap(
             interface,
             &format!("references missing child task definition `{}`", slave.task),
         )
     })?;
-    let instance = child_instances.get(instance_index).ok_or_else(|| {
+    let instance = child_instances.get(slave.inst_idx).ok_or_else(|| {
         invalid_direct_mmap(
             interface,
             &format!(
@@ -240,7 +233,7 @@ fn direct_mmap_child_instance<'task, 'connection>(
             ),
         )
     })?;
-    Ok((slave, instance_index, instance))
+    Ok((slave, instance))
 }
 
 fn validate_direct_child_mmap(

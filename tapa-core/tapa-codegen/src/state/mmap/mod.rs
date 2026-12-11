@@ -111,7 +111,7 @@ pub struct MMapSlave {
     /// Child task name.
     pub task: String,
     /// Instance index within the child task's instantiation list.
-    pub inst_idx: u32,
+    pub inst_idx: usize,
     /// Child-side port name.
     pub port: String,
     /// The channel of the child's hmap port this slave carries: an upper
@@ -130,38 +130,90 @@ pub struct MMapSlave {
 pub struct MMapConnection {
     /// Argument name.
     pub arg_name: String,
-    /// The child ports sharing this argument, one crossbar slave each.
-    pub slaves: Vec<MMapSlave>,
     /// Validated data width and optional hmap channel shape.
     pub geometry: MemoryGeometry,
+    slaves: Vec<MMapSlave>,
+    slave_count: u32,
+    slave_id_width: u32,
+    id_width: u32,
+    total_threads: u64,
 }
 
 impl MMapConnection {
-    /// Parent-facing AXI ID width: the widest child ID plus enough
-    /// routing bits to identify the originating slave.
+    /// Size the crossbar once, before any enclosing task consumes its IDs.
+    pub(crate) fn new(
+        arg_name: &str,
+        geometry: MemoryGeometry,
+        slaves: Vec<MMapSlave>,
+    ) -> Result<Self, CodegenError> {
+        let invalid = |reason: &str| {
+            CodegenError::InvalidMmapConnection(format!("{reason} for argument `{arg_name}`"))
+        };
+        let slave_count =
+            u32::try_from(slaves.len()).map_err(|_| invalid("M-AXI slave count exceeds u32"))?;
+        if slave_count == 0 && geometry.is_hmap() {
+            return Err(invalid("crossbar has no downstream connections"));
+        }
+        // A sole, internally shared child would need per-channel routing
+        // of an already-multiplexed ID stream, unsupported by this wrapper.
+        if let [slave] = slaves.as_slice() {
+            if geometry.is_hmap() && slave.threads > 1 {
+                return Err(CodegenError::InvalidMmapConnection(format!(
+                    "hmap argument `{arg_name}` is driven only by `{}.{}`, which \
+                     internally shares the mmap ({} threads); \
+                     this combination is not supported",
+                    slave.task, slave.port, slave.threads
+                )));
+            }
+        }
+        let mut slave_id_width = 1;
+        let mut total_threads = 0;
+        for slave in &slaves {
+            if slave.threads == 0 {
+                return Err(invalid("M-AXI slave thread count is 0"));
+            }
+            slave_id_width = slave_id_width.max(slave.id_width);
+            // At most u32::MAX slaves, each with a u32 thread count.
+            total_threads += u64::from(slave.threads);
+        }
+        let id_width = id_width_for_slaves(slave_id_width, slave_count)
+            .ok_or_else(|| invalid("M-AXI ID width including routing bits exceeds u32"))?;
+        Ok(Self {
+            arg_name: arg_name.to_owned(),
+            geometry,
+            slaves,
+            slave_count,
+            slave_id_width,
+            id_width,
+            total_threads,
+        })
+    }
+
+    /// Sharing and all hmaps (including single-channel ones) need a crossbar.
+    pub(crate) fn needs_crossbar(&self) -> bool {
+        self.slave_count > 1 || self.geometry.is_hmap()
+    }
+
+    /// Child ports in the crossbar's slave order.
+    pub fn slaves(&self) -> &[MMapSlave] {
+        &self.slaves
+    }
+
+    /// Parent-facing AXI ID width, including the routing bits.
     #[must_use]
     pub fn id_width(&self) -> u32 {
-        id_width_for_child_threads(self.slave_id_width(), self.thread_count())
+        self.id_width
     }
 
-    /// All slave wires carry the widest child ID, before the crossbar
-    /// adds its routing bits.
+    /// All slave wires carry the widest child ID.
     pub fn slave_id_width(&self) -> u32 {
-        self.slaves
-            .iter()
-            .map(|s| s.id_width)
-            .max()
-            .unwrap_or(1)
-            .max(1)
+        self.slave_id_width
     }
 
-    /// Crossbar slave count.
+    /// Crossbar slave count, independent of each slave's thread count.
     #[must_use]
-    pub fn thread_count(&self) -> u32 {
-        #[allow(clippy::cast_possible_truncation, reason = "slave count fits in u32")]
-        {
-            self.slaves.len() as u32
-        }
+    pub fn slave_count(&self) -> u32 {
+        self.slave_count
     }
 
     /// Upstream channel count; a plain mmap behaves as one channel.
@@ -174,7 +226,7 @@ impl MMapConnection {
     /// interface into one lane of its parent's crossbar.
     #[must_use]
     pub fn total_threads(&self) -> u64 {
-        self.slaves.iter().map(|s| u64::from(s.threads)).sum()
+        self.total_threads
     }
 
     /// `axi_crossbar_{rd,wr}.v` slices 32 bits per slave. Larger counts
@@ -217,7 +269,7 @@ impl TopologyWithRtl {
         task: &tapa_ir::Task,
         done: &MmapPlans<'_>,
     ) -> Result<BTreeMap<String, MMapConnection>, CodegenError> {
-        let mut connections: BTreeMap<String, MMapConnection> = BTreeMap::new();
+        let mut groups = BTreeMap::new();
 
         for (child_task_name, inst_idx, child_port_name, arg) in task.arguments() {
             if !arg.cat.is_mmap_like() {
@@ -249,36 +301,27 @@ impl TopologyWithRtl {
                 port,
                 child_bus_width,
             )?;
-            let conn = connections
-                .entry(parent_arg_name.to_owned())
-                .or_insert_with(|| MMapConnection {
-                    arg_name: parent_arg_name.to_owned(),
-                    slaves: Vec::new(),
-                    geometry,
-                });
-            if conn.geometry.data_width() != geometry.data_width() {
+            let (existing, slaves) = groups
+                .entry(parent_arg_name)
+                .or_insert_with(|| (geometry, Vec::new()));
+            if existing.data_width() != geometry.data_width() {
                 return Err(CodegenError::InvalidMmapConnection(format!(
                     "mmap argument `{task_name}.{parent_arg_name}` has conflicting data \
                      widths: {} vs {} at `{child_task_name}.{child_port_name}`",
-                    conn.geometry.data_width(),
+                    existing.data_width(),
                     geometry.data_width()
                 )));
             }
-            if conn.geometry.channels() != geometry.channels() {
+            if existing.channels() != geometry.channels() {
                 return Err(CodegenError::InvalidMmapConnection(format!(
                     "mmap argument `{task_name}.{parent_arg_name}` has conflicting \
                      channel shapes: {:?} vs {:?} at `{child_task_name}.{child_port_name}`",
-                    conn.geometry.channels(),
+                    existing.channels(),
                     geometry.channels()
                 )));
             }
-            let inst_idx = u32::try_from(inst_idx).map_err(|_| {
-                CodegenError::InvalidMmapConnection(format!(
-                    "instance index {inst_idx} of `{child_task_name}` in `{task_name}` exceeds u32"
-                ))
-            })?;
             for channel in child_memory_channels(port) {
-                conn.slaves.push(MMapSlave {
+                slaves.push(MMapSlave {
                     task: child_task_name.to_owned(),
                     inst_idx,
                     port: child_port_name.to_owned(),
@@ -289,24 +332,13 @@ impl TopologyWithRtl {
             }
         }
 
-        // An hmap whose single child port internally shares the mmap
-        // would need per-channel routing of an already-multiplexed ID
-        // stream, which the crossbar wrapper does not implement.
-        for conn in connections.values() {
-            if let [slave] = conn.slaves.as_slice() {
-                let total_threads = slave.threads;
-                if conn.geometry.is_hmap() && total_threads > 1 {
-                    return Err(CodegenError::InvalidMmapConnection(format!(
-                        "hmap argument `{}` is driven only by `{}.{}`, which \
-                         internally shares the mmap ({total_threads} threads); \
-                         this combination is not supported",
-                        conn.arg_name, slave.task, slave.port
-                    )));
-                }
-            }
-        }
-
-        Ok(connections)
+        groups
+            .into_iter()
+            .map(|(name, (geometry, slaves))| {
+                let conn = MMapConnection::new(name, geometry, slaves)?;
+                Ok((name.to_owned(), conn))
+            })
+            .collect()
     }
 
     /// The `(id_width, threads, bus_width)` a child port presents to its
@@ -362,9 +394,9 @@ impl TopologyWithRtl {
 
 /// Compute the parent-facing AXI ID width: the child's own ID width
 /// (`child_id_width`, at least 1) plus the routing bits needed to
-/// distinguish the `n` aggregated child threads.
-fn id_width_for_child_threads(child_id_width: u32, n: u32) -> u32 {
-    child_id_width + routing_id_bits(n)
+/// distinguish the `n` crossbar slaves.
+fn id_width_for_slaves(child_id_width: u32, n: u32) -> Option<u32> {
+    child_id_width.checked_add(routing_id_bits(n))
 }
 
 /// The ID ports declared on `module` under the compact M-AXI `prefix`, each
@@ -491,13 +523,28 @@ mod tests {
 
     #[test]
     fn id_width_calculation() {
-        assert_eq!(id_width_for_child_threads(1, 0), 1);
-        assert_eq!(id_width_for_child_threads(1, 1), 1);
-        assert_eq!(id_width_for_child_threads(1, 2), 2);
-        assert_eq!(id_width_for_child_threads(1, 3), 3);
-        assert_eq!(id_width_for_child_threads(1, 4), 3);
-        assert_eq!(id_width_for_child_threads(1, 7), 4);
-        assert_eq!(id_width_for_child_threads(1, 8), 4);
+        for (count, width) in [(0, 1), (1, 1), (2, 2), (3, 3), (4, 3), (7, 4), (8, 4)] {
+            assert_eq!(id_width_for_slaves(1, count), Some(width));
+        }
+    }
+
+    #[test]
+    fn shared_mmap_rejects_unrepresentable_routing_id_width() {
+        let design = mmap_design(
+            &[mmap_port("elems")],
+            &[("wide", mmap_port("data")), ("other", mmap_port("data"))],
+        );
+        let mut state = TopologyWithRtl::new(design);
+        let rtl = "module wide(output wire [4294967294:0] m_axi_data_ARID); endmodule";
+        state
+            .attach_module("wide", VerilogModule::parse(rtl).unwrap())
+            .unwrap();
+        let err = state.aggregate_mmap_connections("top").unwrap_err();
+        assert!(
+            matches!(err, CodegenError::InvalidMmapConnection(ref message)
+                  if message.contains("ID width") && message.contains("`elems`")),
+            "{err}"
+        );
     }
 
     #[test]
@@ -613,7 +660,7 @@ mod tests {
 
         let top_conns = state.aggregate_mmap_connections("top").unwrap();
         let conn = &top_conns["elems"];
-        assert_eq!(conn.thread_count(), 2, "two slave ports at top level");
+        assert_eq!(conn.slave_count(), 2, "two slave ports at top level");
         // Task iteration is alphabetical: `leaf` (1 thread) then `mid`
         // (2 aggregated threads).
         let threads: Vec<u32> = conn.slaves.iter().map(|s| s.threads).collect();

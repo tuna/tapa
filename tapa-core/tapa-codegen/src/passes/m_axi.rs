@@ -59,18 +59,11 @@ pub(crate) fn build_m_axi_ports(
     })
 }
 
-/// Determine if an AXI crossbar is needed for an mmap connection:
-/// multiple child ports share the argument, or the port is an hmap
-/// (any explicit channel count, including 1).
-pub(crate) fn needs_crossbar(conn: &MMapConnection) -> bool {
-    conn.thread_count() > 1 || conn.geometry.is_hmap()
-}
-
 /// Build crossbar module name: `axi_crossbar_{slaves}x{channels}`.
 pub(crate) fn crossbar_module_name(conn: &MMapConnection) -> String {
     format!(
         "axi_crossbar_{}x{}",
-        conn.thread_count(),
+        conn.slave_count(),
         conn.channel_count()
     )
 }
@@ -130,7 +123,7 @@ pub(crate) fn build_crossbar_params(conn: &MMapConnection) -> Vec<ParamArg> {
     // Per-slave thread parameters: a leaf slave tracks 1 in-flight
     // thread; an upper child that internally shares the mmap needs its
     // aggregated total so the crossbar can track every outstanding ID.
-    for (idx, slave) in conn.slaves.iter().enumerate() {
+    for (idx, slave) in conn.slaves().iter().enumerate() {
         params.push(ParamArg::new(
             format!("S{idx:02}_THREADS"),
             Expr::int_const(u32::BITS, u64::from(slave.threads)),
@@ -194,7 +187,7 @@ fn add_crossbar(module: &mut MutableModule, conn: &MMapConnection) {
         }
     }
     let id_width = conn.slave_id_width();
-    for idx in 0..conn.slaves.len() {
+    for idx in 0..conn.slaves().len() {
         let prefix = crossbar_slave_prefix(&conn.arg_name, idx);
         for (suffix, width) in compact_widths(conn.geometry.data_width(), id_width) {
             let signal = format!("{prefix}{suffix}");
@@ -219,18 +212,6 @@ fn add_crossbar(module: &mut MutableModule, conn: &MMapConnection) {
 const CROSSBAR_MIN_ADDR_WIDTH: u32 = 12;
 
 pub(crate) fn validate_mmap_connection(conn: &MMapConnection) -> Result<(), CodegenError> {
-    if conn.slaves.iter().any(|slave| slave.threads == 0) {
-        return Err(CodegenError::InvalidMmapConnection(format!(
-            "M-AXI slave thread count is 0 for argument `{}`",
-            conn.arg_name
-        )));
-    }
-    if needs_crossbar(conn) && conn.slaves.is_empty() {
-        return Err(CodegenError::InvalidMmapConnection(format!(
-            "crossbar has no downstream connections for argument `{}`",
-            conn.arg_name
-        )));
-    }
     // The crossbar decodes each hmap channel as one region.
     if let Some(width) = conn.geometry.channel_addr_width() {
         if width < CROSSBAR_MIN_ADDR_WIDTH {
@@ -252,7 +233,7 @@ pub(crate) fn validate_mmap_connection(conn: &MMapConnection) -> Result<(), Code
 /// for all upstream master and downstream slave AXI channels.
 pub(crate) fn generate_crossbar_rtl(conn: &MMapConnection) -> String {
     let module_name = crossbar_module_name(conn);
-    let slaves = conn.thread_count();
+    let slaves = conn.slave_count();
     let channels = conn.channel_count();
 
     let mut params: Vec<String> = vec![
@@ -473,7 +454,7 @@ pub(crate) fn add_m_axi_and_crossbars(
     mmap_conns: &std::collections::BTreeMap<String, crate::rtl_state::MMapConnection>,
 ) {
     for conn in mmap_conns.values() {
-        let crossbar = needs_crossbar(conn);
+        let crossbar = conn.needs_crossbar();
         if let Some(mm) = modules.get_mut(task_name) {
             let id_width = conn.id_width();
             for (_, port) in master_ports(conn) {
@@ -502,6 +483,29 @@ mod tests {
     use super::*;
     use crate::rtl_state::MMapSlave;
 
+    fn connection(
+        name: &str,
+        width: u32,
+        channels: Option<u32>,
+        threads_and_ids: &[(u32, u32)],
+    ) -> Result<MMapConnection, CodegenError> {
+        let geometry =
+            tapa_ir::MemoryGeometry::new(width, channels, channels.map(|_| 1024)).unwrap();
+        let slaves = threads_and_ids
+            .iter()
+            .enumerate()
+            .map(|(inst_idx, &(threads, id_width))| MMapSlave {
+                task: "child".into(),
+                inst_idx,
+                port: "data".into(),
+                channel: None,
+                threads,
+                id_width,
+            })
+            .collect();
+        MMapConnection::new(name, geometry, slaves)
+    }
+
     fn crossbar_text(conn: &MMapConnection) -> String {
         let mut module = empty_module();
         add_crossbar(&mut module, conn);
@@ -514,60 +518,29 @@ mod tests {
         )
     }
 
-    fn slave_w(task: &str, inst_idx: u32, port: &str, threads: u32, id_width: u32) -> MMapSlave {
-        MMapSlave {
-            task: task.into(),
-            inst_idx,
-            port: port.into(),
-            channel: None,
-            threads,
-            id_width,
-        }
-    }
-
-    fn slave(task: &str, inst_idx: u32, port: &str, threads: u32) -> MMapSlave {
-        slave_w(task, inst_idx, port, threads, 1)
-    }
-
     #[test]
     fn crossbar_needed_for_multiple_threads() {
-        let conn = MMapConnection {
-            arg_name: "mem".into(),
-            slaves: vec![slave("task_a", 0, "data", 1), slave("task_b", 0, "data", 1)],
-            geometry: tapa_ir::MemoryGeometry::new(32, None, None).unwrap(),
-        };
-        assert!(needs_crossbar(&conn));
+        let conn = connection("mem", 32, None, &[(1, 1), (1, 1)]).unwrap();
+        assert!(conn.needs_crossbar());
     }
 
     #[test]
     fn no_crossbar_for_single_thread() {
-        let conn = MMapConnection {
-            arg_name: "mem".into(),
-            slaves: vec![slave("task_a", 0, "data", 1)],
-            geometry: tapa_ir::MemoryGeometry::new(32, None, None).unwrap(),
-        };
-        assert!(!needs_crossbar(&conn));
+        let conn = connection("mem", 32, None, &[(1, 1)]).unwrap();
+        assert!(!conn.needs_crossbar());
     }
 
     #[test]
     fn crossbar_needed_for_single_channel_hmap() {
         // chan_count = Some(1) is still an hmap and needs the crossbar
         // (a plain mmap has chan_count = None).
-        let conn = MMapConnection {
-            arg_name: "mem".into(),
-            slaves: vec![slave("task_a", 0, "data", 1)],
-            geometry: tapa_ir::MemoryGeometry::new(32, Some(1), Some(1024)).unwrap(),
-        };
-        assert!(needs_crossbar(&conn));
+        let conn = connection("mem", 32, Some(1), &[(1, 1)]).unwrap();
+        assert!(conn.needs_crossbar());
     }
 
     #[test]
     fn crossbar_params_use_nested_slave_threads() {
-        let conn = MMapConnection {
-            arg_name: "mem".into(),
-            slaves: vec![slave_w("leaf", 0, "d", 1, 2), slave("mid", 0, "data", 2)],
-            geometry: tapa_ir::MemoryGeometry::new(32, None, None).unwrap(),
-        };
+        let conn = connection("mem", 32, None, &[(1, 2), (2, 1)]).unwrap();
         let params = build_crossbar_params(&conn);
         let rendered: Vec<String> = params.iter().map(|p| format!("{p}")).collect();
         assert!(
@@ -582,21 +555,13 @@ mod tests {
 
     #[test]
     fn crossbar_needed_for_hmap_channels() {
-        let conn = MMapConnection {
-            arg_name: "mem".into(),
-            slaves: vec![slave("task_a", 0, "data", 1), slave("task_a", 1, "data", 1)],
-            geometry: tapa_ir::MemoryGeometry::new(32, Some(2), Some(1024)).unwrap(),
-        };
-        assert!(needs_crossbar(&conn));
+        let conn = connection("mem", 32, Some(2), &[(1, 1), (1, 1)]).unwrap();
+        assert!(conn.needs_crossbar());
     }
 
     #[test]
     fn crossbar_params_structure() {
-        let conn = MMapConnection {
-            arg_name: "mem".into(),
-            slaves: vec![slave("task_a", 0, "data", 1), slave("task_b", 0, "data", 1)],
-            geometry: tapa_ir::MemoryGeometry::new(64, None, None).unwrap(),
-        };
+        let conn = connection("mem", 64, None, &[(1, 1), (1, 1)]).unwrap();
         let params = build_crossbar_params(&conn);
         assert!(
             params.len() >= 4,
@@ -607,15 +572,7 @@ mod tests {
 
     #[test]
     fn crossbar_params_expand_master_id_width_for_slave_routing() {
-        let conn = MMapConnection {
-            arg_name: "mem".into(),
-            slaves: vec![
-                slave("task_a", 0, "data", 1),
-                slave("task_b", 0, "data", 1),
-                slave("task_c", 0, "data", 1),
-            ],
-            geometry: tapa_ir::MemoryGeometry::new(64, None, None).unwrap(),
-        };
+        let conn = connection("mem", 64, None, &[(1, 1), (1, 1), (1, 1)]).unwrap();
         let text = crossbar_text(&conn);
         assert!(text.contains(".S_ID_WIDTH(1)"), "got:\n{text}");
         assert!(text.contains(".M_ID_WIDTH(3)"), "got:\n{text}");
@@ -623,15 +580,7 @@ mod tests {
 
     #[test]
     fn crossbar_module_name_format() {
-        let conn = MMapConnection {
-            arg_name: "mem".into(),
-            slaves: vec![
-                slave_w("a", 0, "d", 1, 0),
-                slave("b", 0, "d", 1),
-                slave("c", 0, "d", 1),
-            ],
-            geometry: tapa_ir::MemoryGeometry::new(32, Some(2), Some(1024)).unwrap(),
-        };
+        let conn = connection("mem", 32, Some(2), &[(1, 0), (1, 1), (1, 1)]).unwrap();
         assert_eq!(crossbar_module_name(&conn), "axi_crossbar_3x2");
     }
 
@@ -648,14 +597,7 @@ mod tests {
 
     #[test]
     fn crossbar_slave_suffix_width_only_widens_id_ports() {
-        let conn = MMapConnection {
-            arg_name: "mem".into(),
-            slaves: vec![
-                slave_w("task_a", 0, "data", 1, 2),
-                slave("task_b", 0, "data", 1),
-            ],
-            geometry: tapa_ir::MemoryGeometry::new(32, None, None).unwrap(),
-        };
+        let conn = connection("mem", 32, None, &[(1, 2), (1, 1)]).unwrap();
 
         let widths = compact_widths(conn.geometry.data_width(), conn.slave_id_width())
             .collect::<std::collections::BTreeMap<_, _>>();
@@ -702,11 +644,7 @@ mod tests {
 
     #[test]
     fn crossbar_instance_sanitizes_indexed_names() {
-        let conn = MMapConnection {
-            arg_name: "chan[0]".into(),
-            slaves: vec![slave("task_a", 0, "mem", 1)],
-            geometry: tapa_ir::MemoryGeometry::new(32, None, None).unwrap(),
-        };
+        let conn = connection("chan[0]", 32, None, &[(1, 1)]).unwrap();
         let text = crossbar_text(&conn);
         assert!(text.contains("axi_crossbar__chan_0"), "got:\n{text}");
         assert!(text.contains("m_axi_chan_0_ARADDR"), "got:\n{text}");
@@ -715,11 +653,7 @@ mod tests {
 
     #[test]
     fn crossbar_instance_connects_multiple_parent_channels() {
-        let conn = MMapConnection {
-            arg_name: "mat_a".into(),
-            slaves: vec![slave("task_a", 0, "mem", 1), slave("task_a", 1, "mem", 1)],
-            geometry: tapa_ir::MemoryGeometry::new(512, Some(2), Some(1024)).unwrap(),
-        };
+        let conn = connection("mat_a", 512, Some(2), &[(1, 1), (1, 1)]).unwrap();
         let text = crossbar_text(&conn);
         assert!(
             text.contains(".m00_ARADDR(m_axi_mat_a_0_ARADDR_raw)"),
@@ -738,24 +672,14 @@ mod tests {
 
     #[test]
     fn validate_rejects_zero_slave_threads() {
-        let conn = MMapConnection {
-            arg_name: "mem".into(),
-            slaves: vec![slave("task_a", 0, "data", 0)],
-            geometry: tapa_ir::MemoryGeometry::new(32, None, None).unwrap(),
-        };
-        let err = validate_mmap_connection(&conn).expect_err("thread count must be nonzero");
+        let err = connection("mem", 32, None, &[(0, 1)]).expect_err("thread count must be nonzero");
         assert!(err.to_string().contains("thread count is 0"), "got: {err}");
     }
 
     #[test]
     fn validate_rejects_empty_crossbar_downstream() {
         // An hmap port with no downstream child connections.
-        let conn = MMapConnection {
-            arg_name: "mem".into(),
-            slaves: vec![],
-            geometry: tapa_ir::MemoryGeometry::new(32, Some(1), Some(1024)).unwrap(),
-        };
-        let err = validate_mmap_connection(&conn).unwrap_err();
+        let err = connection("mem", 32, Some(1), &[]).unwrap_err();
         assert!(
             err.to_string().contains("no downstream connections"),
             "{err}"
@@ -764,11 +688,7 @@ mod tests {
 
     #[test]
     fn crossbar_rtl_generation() {
-        let conn = MMapConnection {
-            arg_name: "mem".into(),
-            slaves: vec![slave("task_a", 0, "data", 1), slave("task_b", 0, "data", 1)],
-            geometry: tapa_ir::MemoryGeometry::new(32, None, None).unwrap(),
-        };
+        let conn = connection("mem", 32, None, &[(1, 1), (1, 1)]).unwrap();
         let rtl = generate_crossbar_rtl(&conn);
         assert!(rtl.contains("module axi_crossbar_2x1"), "got:\n{rtl}");
         assert!(rtl.contains("axi_crossbar #("), "got:\n{rtl}");
@@ -783,11 +703,7 @@ mod tests {
 
     #[test]
     fn crossbar_rtl_exposes_multi_channel_base_addresses() {
-        let conn = MMapConnection {
-            arg_name: "mem".into(),
-            slaves: vec![slave("task_a", 0, "data", 1), slave("task_b", 0, "data", 1)],
-            geometry: tapa_ir::MemoryGeometry::new(32, Some(2), Some(1024)).unwrap(),
-        };
+        let conn = connection("mem", 32, Some(2), &[(1, 1), (1, 1)]).unwrap();
         let rtl = generate_crossbar_rtl(&conn);
         assert!(rtl.contains("parameter M01_BASE_ADDR = 0,"), "got:\n{rtl}");
         assert!(

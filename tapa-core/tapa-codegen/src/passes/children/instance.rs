@@ -52,10 +52,10 @@ impl<'a> ChildMmapBindings<'a> {
     ) -> BTreeMap<(&'a str, usize), Self> {
         let mut bindings = BTreeMap::new();
         for conn in inputs.mmap_conns.values() {
-            let crossbar = m_axi::needs_crossbar(conn);
+            let crossbar = conn.needs_crossbar();
             let wire_id_width = conn.slave_id_width();
-            for (slave_index, slave) in conn.slaves.iter().enumerate() {
-                let idx = usize::try_from(slave.inst_idx).expect("index came from enumerate");
+            for (slave_index, slave) in conn.slaves().iter().enumerate() {
+                let idx = slave.inst_idx;
                 let binding = if crossbar {
                     ChildMmapBinding::Crossbar {
                         slave_index,
@@ -422,7 +422,7 @@ fn direct_mmap_connection_expr(
 fn mmap_wire_prefix(arg_name: &str, slave_index: Option<usize>) -> String {
     let sanitized_arg = sanitize_array_name(arg_name);
     match slave_index {
-        Some(slave_idx) => crate::m_axi::crossbar_slave_prefix(&sanitized_arg, slave_idx),
+        Some(slave_idx) => m_axi::crossbar_slave_prefix(&sanitized_arg, slave_idx),
         None => format!("{M_AXI_PREFIX}{sanitized_arg}"),
     }
 }
