@@ -57,12 +57,6 @@ impl<'a> DesignPassCtx<'a> {
     }
 }
 
-/// A crossbar slave: `(parent_arg, child_task, inst_idx, child_port,
-/// channel)`, the channel of an upper child's hmap port
-/// (`MMapSlave::channel`). Each port of a task taking one memory through
-/// several is a slave of its own.
-type SlaveKey = (String, String, usize, String, Option<u32>);
-
 /// Precomputed per-task inputs the pass group consumes.
 ///
 /// Everything here is a pure function of the design/floorplan state as it
@@ -73,8 +67,6 @@ pub struct TaskStageInputs {
     is_top_task: bool,
     /// Aggregated + validated mmap connections for the task.
     mmap_conns: BTreeMap<String, MMapConnection>,
-    /// Crossbar slave indices for crossbar-connected mmaps.
-    mmap_slave_map: BTreeMap<SlaveKey, usize>,
     /// Floorplan-routed direct M-AXI pipeline plan (top task only).
     axi_pipeline_plan: Option<DirectAxiPipelinePlan>,
     /// Distributed control plan (top task only).
@@ -118,7 +110,7 @@ impl TaskStageInputs {
                 .as_ref()
                 .map(|floorplan| {
                     DirectAxiPipelinePlan::from_floorplan(
-                        state.direct_mmap_interfaces(task_name)?,
+                        state.catalog_direct_interfaces(task_name, &mmap_conns)?,
                         floorplan,
                     )
                 })
@@ -132,31 +124,9 @@ impl TaskStageInputs {
             None
         };
 
-        // Pre-compute M-AXI slave indices for crossbar-connected mmaps
-        let mut mmap_slave_map: BTreeMap<SlaveKey, usize> = BTreeMap::new();
-        for conn in mmap_conns.values() {
-            if crate::m_axi::needs_crossbar(conn) {
-                for (slave_idx, slave) in conn.slaves.iter().enumerate() {
-                    #[allow(clippy::cast_possible_truncation, reason = "index fits")]
-                    let idx_usize = slave.inst_idx as usize;
-                    mmap_slave_map.insert(
-                        (
-                            conn.arg_name.clone(),
-                            slave.task.clone(),
-                            idx_usize,
-                            slave.port.clone(),
-                            slave.channel,
-                        ),
-                        slave_idx,
-                    );
-                }
-            }
-        }
-
         Ok(Self {
             is_top_task,
             mmap_conns,
-            mmap_slave_map,
             axi_pipeline_plan,
             control_plan,
             top_instantiates_control_s_axi: is_top_task && state.top_instantiates_control_s_axi(),

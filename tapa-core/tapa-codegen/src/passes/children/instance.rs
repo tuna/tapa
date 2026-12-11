@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 
 use tapa_ir::port::ArgCategory;
-use tapa_ir::Arg;
+use tapa_ir::{Arg, AxiEndpoint, Task};
 use tapa_protocol::{
     frame_signals, stream_peek_port_name, stream_port_name, HANDSHAKE_CLK, HANDSHAKE_RST_N,
     ISTREAM_SUFFIXES, M_AXI_PREFIX, OSTREAM_SUFFIXES,
@@ -15,14 +15,16 @@ use tapa_rtl::VerilogModule;
 
 use crate::instance_signals::InstanceSignals;
 use crate::passes::frames::frame_wire;
-use crate::passes::{async_mmap, child_memory_interface, child_offset_wire};
+use crate::passes::{
+    async_mmap, child_memory_interface, child_offset_wire, m_axi, TaskStageInputs,
+};
 
 /// Per-instance routing for child mmap arguments, by child port and channel
 /// of an upper child's hmap port (`rtl_state::child_memory_channels`), each
 /// with the parent argument it binds; absent entries are direct.
 #[derive(Debug, Default)]
-pub struct ChildMmapBindings {
-    bindings: BTreeMap<(String, Option<u32>), (String, ChildMmapBinding)>,
+pub struct ChildMmapBindings<'a> {
+    bindings: BTreeMap<(&'a str, Option<u32>), (&'a str, ChildMmapBinding)>,
 }
 
 /// How one child mmap argument reaches the parent AXI wires.
@@ -40,44 +42,76 @@ pub enum ChildMmapBinding {
     },
 }
 
-impl ChildMmapBindings {
-    pub fn insert(
-        &mut self,
-        port: String,
-        channel: Option<u32>,
-        arg_name: String,
-        binding: ChildMmapBinding,
-    ) {
-        self.bindings.insert((port, channel), (arg_name, binding));
+impl<'a> ChildMmapBindings<'a> {
+    /// Invert the validated parent connections once, preserving each
+    /// crossbar's slave order and the child port's hmap channel indices.
+    pub(super) fn by_instance(
+        parent: &Task,
+        inputs: &'a TaskStageInputs,
+    ) -> BTreeMap<(&'a str, usize), Self> {
+        let mut bindings = BTreeMap::new();
+        for conn in inputs.mmap_conns.values() {
+            let crossbar = m_axi::needs_crossbar(conn);
+            let wire_id_width = m_axi::crossbar_slave_id_width(conn);
+            for (slave_index, slave) in conn.slaves.iter().enumerate() {
+                let idx = usize::try_from(slave.inst_idx).expect("index came from enumerate");
+                let binding = if crossbar {
+                    ChildMmapBinding::Crossbar {
+                        slave_index,
+                        wire_id_width,
+                        child_id_width: slave.id_width,
+                    }
+                } else {
+                    // Only direct connections can have routed pipelines.
+                    let prefix = inputs.axi_pipeline_plan.as_ref().and_then(|plan| {
+                        let instance = &parent.tasks[&slave.task][idx];
+                        plan.child_wire_prefix(&AxiEndpoint {
+                            instance: instance.canonical_name(&slave.task, idx).into_owned(),
+                            port: slave.port.clone(),
+                            top_port: conn.arg_name.clone(),
+                        })
+                    });
+                    prefix.map_or(ChildMmapBinding::Direct, |wire_prefix| {
+                        ChildMmapBinding::Pipelined { wire_prefix }
+                    })
+                };
+                let child = bindings
+                    .entry((slave.task.as_str(), idx))
+                    .or_insert_with(Self::default);
+                child
+                    .bindings
+                    .insert((&slave.port, slave.channel), (&conn.arg_name, binding));
+            }
+        }
+        bindings
     }
 
-    pub fn get(&self, port: &str, channel: Option<u32>) -> &ChildMmapBinding {
+    pub fn get<'b>(&'b self, port: &'b str, channel: Option<u32>) -> &'b ChildMmapBinding {
         self.bindings
-            .get(&(port.to_owned(), channel))
+            .get(&(port, channel))
             .map_or(&ChildMmapBinding::Direct, |(_, binding)| binding)
     }
 
-    /// The channels the child port `port` reaches memory through: `None`
-    /// alone for a port that is one M-AXI interface.
-    pub fn channels(&self, port: &str) -> Vec<Option<u32>> {
-        let channels: Vec<Option<u32>> = self
+    /// The channels the child port reaches memory through, in channel order.
+    fn channels<'b>(
+        &'b self,
+        port: &'b str,
+    ) -> impl Iterator<Item = (Option<u32>, &'b ChildMmapBinding)> {
+        let mut channels = self
             .bindings
-            .keys()
-            .filter(|(bound, _)| bound == port)
-            .map(|&(_, channel)| channel)
-            .collect();
-        if channels.is_empty() {
-            vec![None]
-        } else {
-            channels
-        }
+            .range((port, None)..=(port, Some(u32::MAX)))
+            .map(|(&(_, channel), (_, binding))| (channel, binding))
+            .peekable();
+        let direct = channels
+            .peek()
+            .is_none()
+            .then_some((None, &ChildMmapBinding::Direct));
+        direct.into_iter().chain(channels)
     }
 
     /// Every binding, with the parent argument it routes.
     pub fn iter(&self) -> impl Iterator<Item = (&str, &ChildMmapBinding)> {
-        self.bindings
-            .values()
-            .map(|(arg, binding)| (arg.as_str(), binding))
+        self.bindings.values().map(|(arg, binding)| (*arg, binding))
     }
 }
 
@@ -122,7 +156,7 @@ pub(super) struct ChildInstance<'a> {
 impl ChildInstance<'_> {
     pub(super) fn build(
         &self,
-        mmap_bindings: &ChildMmapBindings,
+        mmap_bindings: &ChildMmapBindings<'_>,
         is_fifo: impl Fn(&str) -> bool,
         view_frame: impl Fn(&str) -> Option<u32>,
         parent_rtl: Option<&VerilogModule>,
@@ -185,8 +219,7 @@ impl ChildInstance<'_> {
                     // connects to its per-instance pipeline offset, and to the
                     // crossbar's downstream wires when it has a slave index,
                     // else straight to the parent's M-AXI signals.
-                    for channel in mmap_bindings.channels(child_port) {
-                        let binding = mmap_bindings.get(child_port, channel);
+                    for (channel, binding) in mmap_bindings.channels(child_port) {
                         add_direct_mmap_portargs(
                             &mut port_args,
                             &child_memory_interface(child_port, channel),

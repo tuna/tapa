@@ -46,20 +46,24 @@ impl TopologyWithRtl {
     /// Catalog child M-AXI interfaces connected directly to ports of
     /// `task_name`.
     ///
-    /// The first floorplanned implementation intentionally accepts only
-    /// shared mmap; hmap interfaces are rejected. A FIFO-style async mmap
+    /// A direct interface reaches one child. Shared mmaps and hmaps
+    /// require a crossbar and are rejected. A FIFO-style async mmap
     /// is represented by its generated bridge and only the AXI directions
     /// that survive conservative RTL tie-off analysis.
     pub fn direct_mmap_interfaces(
         &self,
         task_name: &str,
     ) -> Result<Vec<DirectMmapInterface>, CodegenError> {
-        let task = self
-            .data_design()
-            .tasks
-            .get(task_name)
-            .ok_or_else(|| CodegenError::TaskNotFound(task_name.to_owned()))?;
-        let connections = self.aggregate_mmap_connections(task_name)?;
+        self.catalog_direct_interfaces(task_name, &self.aggregate_mmap_connections(task_name)?)
+    }
+
+    /// Codegen already has the validated connection set for this task.
+    pub(crate) fn catalog_direct_interfaces(
+        &self,
+        task_name: &str,
+        connections: &std::collections::BTreeMap<String, MMapConnection>,
+    ) -> Result<Vec<DirectMmapInterface>, CodegenError> {
+        let task = &self.data_design().tasks[task_name];
         connections
             .values()
             .map(|connection| self.direct_mmap_interface(task_name, task, connection))

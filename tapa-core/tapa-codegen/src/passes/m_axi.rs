@@ -465,7 +465,7 @@ fn concat_ports(prefix: &str, count: u32, suffix: &str) -> String {
 pub(crate) fn add_crossbar_slave_id_padding(
     modules: &mut ModuleTable<'_>,
     task_name: &str,
-    mmap_bindings: &children::ChildMmapBindings,
+    mmap_bindings: &children::ChildMmapBindings<'_>,
 ) {
     let mut assigns = Vec::new();
     for (parent, binding) in mmap_bindings.iter() {

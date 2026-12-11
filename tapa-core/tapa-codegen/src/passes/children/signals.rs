@@ -18,7 +18,6 @@ use super::instance::{ChildInstance, ChildMmapBinding, ChildMmapBindings};
 use crate::instance_signals::InstanceSignals;
 use crate::passes::async_mmap;
 use crate::passes::{bit_range, control_signals, distributed_control, TaskStageInputs};
-use crate::rtl_state::child_memory_channels;
 use crate::state::views::{DesignView, FsmTable, ModuleTable};
 use crate::{m_axi, program};
 
@@ -65,6 +64,8 @@ pub fn generate_child_signals<'ctx>(
     };
     let design = stage.design.design();
     let task = &design.tasks[stage.task_name];
+    let bindings = ChildMmapBindings::by_instance(task, inputs);
+    let direct = ChildMmapBindings::default();
     for (child_name, instances) in &task.tasks {
         for (idx, instance) in instances.iter().enumerate() {
             let name = instance.canonical_name(child_name, idx);
@@ -78,7 +79,8 @@ pub fn generate_child_signals<'ctx>(
                 sig: &sig,
                 args: &instance.args,
             };
-            wire_child_instance(&mut stage, &inst, idx)?;
+            let memory = bindings.get(&(child_name.as_str(), idx)).unwrap_or(&direct);
+            wire_child_instance(&mut stage, &inst, memory)?;
         }
     }
 
@@ -106,7 +108,7 @@ pub fn generate_child_signals<'ctx>(
 fn wire_child_instance(
     stage: &mut ChildStageCtx<'_, '_>,
     inst: &ChildInstance<'_>,
-    idx: usize,
+    mmap_bindings: &ChildMmapBindings<'_>,
 ) -> Result<(), crate::error::CodegenError> {
     declare_parent_handshake_wires(stage, inst.sig);
     register_fsm_handshake_ports(stage, inst.sig);
@@ -121,11 +123,10 @@ fn wire_child_instance(
     } else {
         pipeline_instance_signals(stage, inst);
     }
-    let mmap_bindings = build_mmap_bindings(stage, inst, idx);
     let (reset_n, bridge_reset) =
         instance_reset_exprs(stage.inputs.control_plan.is_some(), inst.logical_inst_name);
-    add_async_mmap_bridges(stage, inst, &mmap_bindings, &bridge_reset);
-    add_child_instance(stage, inst, &mmap_bindings, reset_n);
+    add_async_mmap_bridges(stage, inst, mmap_bindings, &bridge_reset);
+    add_child_instance(stage, inst, mmap_bindings, reset_n);
     Ok(())
 }
 
@@ -289,69 +290,6 @@ fn add_pipeline_stage(
         .push(PortArg::new(output, Expr::ident(output)));
 }
 
-/// Build the per-instance mmap binding map used for crossbar routing.
-fn build_mmap_bindings(
-    stage: &ChildStageCtx<'_, '_>,
-    inst: &ChildInstance<'_>,
-    idx: usize,
-) -> ChildMmapBindings {
-    // One per-instance binding per M-AXI interface of each mmap argument for
-    // crossbar routing.
-    let mut mmap_bindings = ChildMmapBindings::default();
-    for (child_port, arg) in inst.args {
-        if !arg.cat.is_mmap_like() {
-            continue;
-        }
-        // An mmap always names a parent wire, never a constant.
-        let Some(parent) = arg.name() else { continue };
-        let port = stage
-            .design
-            .design()
-            .tasks
-            .get(inst.child_name)
-            .and_then(|task| task.ports.iter().find(|port| port.name == *child_port));
-        for channel in child_memory_channels(port) {
-            let pipelined = stage
-                .inputs
-                .axi_pipeline_plan
-                .as_ref()
-                .filter(|_| channel.is_none())
-                .and_then(|plan| {
-                    plan.child_wire_prefix(&tapa_ir::AxiEndpoint {
-                        instance: inst.logical_inst_name.to_owned(),
-                        port: child_port.clone(),
-                        top_port: parent.to_owned(),
-                    })
-                });
-            let binding = if let Some(prefix) = pipelined {
-                // The direct-interface catalog rejects shared mmaps and hmaps,
-                // so pipeline plans cannot overlap crossbar routes.
-                ChildMmapBinding::Pipelined {
-                    wire_prefix: prefix,
-                }
-            } else if let Some(&slave_index) = stage.inputs.mmap_slave_map.get(&(
-                parent.to_owned(),
-                inst.child_name.to_owned(),
-                idx,
-                child_port.clone(),
-                channel,
-            )) {
-                // This index was built from the same connection's slave list.
-                let conn = &stage.inputs.mmap_conns[parent];
-                ChildMmapBinding::Crossbar {
-                    slave_index,
-                    wire_id_width: m_axi::crossbar_slave_id_width(conn),
-                    child_id_width: conn.slaves[slave_index].id_width,
-                }
-            } else {
-                ChildMmapBinding::Direct
-            };
-            mmap_bindings.insert(child_port.clone(), channel, parent.to_owned(), binding);
-        }
-    }
-    mmap_bindings
-}
-
 /// Compute the child-local reset and the async-bridge reset for one instance.
 ///
 /// Takes the presence of a distributed control plan rather than the plan
@@ -381,7 +319,7 @@ fn instance_reset_exprs(distributed_control: bool, logical_inst_name: &str) -> (
 fn add_async_mmap_bridges(
     stage: &mut ChildStageCtx<'_, '_>,
     inst: &ChildInstance<'_>,
-    mmap_bindings: &ChildMmapBindings,
+    mmap_bindings: &ChildMmapBindings<'_>,
     bridge_reset: &Expr,
 ) {
     for (child_port, arg) in inst.args {
@@ -449,7 +387,7 @@ fn add_async_mmap_bridges(
 fn add_child_instance(
     stage: &mut ChildStageCtx<'_, '_>,
     inst: &ChildInstance<'_>,
-    mmap_bindings: &ChildMmapBindings,
+    mmap_bindings: &ChildMmapBindings<'_>,
     reset_n: Expr,
 ) {
     let graph = stage.design.design();
@@ -468,7 +406,7 @@ fn add_child_instance(
         mm.add_instance(child_inst);
     }
     if has_child_rtl {
-        crate::m_axi::add_crossbar_slave_id_padding(stage.modules, stage.task_name, mmap_bindings);
+        m_axi::add_crossbar_slave_id_padding(stage.modules, stage.task_name, mmap_bindings);
     }
 }
 
