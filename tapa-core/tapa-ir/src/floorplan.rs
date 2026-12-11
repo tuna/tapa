@@ -369,6 +369,16 @@ pub enum AxiChannel {
 }
 
 impl AxiChannel {
+    /// Whether the payload and VALID travel from the task to the memory
+    /// terminal. READY always travels in the opposite direction.
+    #[must_use]
+    pub const fn flows_to_memory(self) -> bool {
+        match self {
+            Self::ReadAddress | Self::WriteAddress | Self::WriteData => true,
+            Self::ReadData | Self::WriteResponse => false,
+        }
+    }
+
     /// Stable short name used in generated AXI pipeline hierarchy.
     #[must_use]
     pub const fn rtl_name(self) -> &'static str {

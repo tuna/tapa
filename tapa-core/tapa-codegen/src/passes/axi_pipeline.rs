@@ -6,7 +6,7 @@ use tapa_ir::floorplan::Coor;
 use tapa_ir::{
     axi_pipeline_instance_name, AxiChannel, AxiEndpoint, FloorplanResult, MemoryBank, RoutedChannel,
 };
-use tapa_protocol::{m_axi_channel, HANDSHAKE_CLK, HANDSHAKE_RST, M_AXI_PREFIX};
+use tapa_protocol::{m_axi_channel, AxiChannelInfo, HANDSHAKE_CLK, HANDSHAKE_RST, M_AXI_PREFIX};
 use tapa_rtl::builder::{Expr, ModuleInstance, ParamArg, PortArg};
 use tapa_rtl::module::{sanitize_array_name, sanitize_identifier_name};
 
@@ -205,11 +205,9 @@ impl DirectAxiPipelinePlan {
             );
 
             for (channel, _) in interface.channel_widths.enabled_channels() {
-                let channel_name = channel_rtl_name(channel);
-                for port in m_axi_channel(channel_name)
-                    .expect("known AXI channel")
-                    .compact_ports()
-                {
+                let info = m_axi_channel(&channel.rtl_name().to_ascii_uppercase())
+                    .expect("known AXI channel");
+                for port in info.compact_ports() {
                     let suffix = port.suffix;
                     let width = port.width(
                         interface.data_width,
@@ -223,6 +221,7 @@ impl DirectAxiPipelinePlan {
                 module.add_instance(build_channel_instance(
                     interface,
                     channel,
+                    info,
                     body_level,
                     &child_prefix,
                     &top_prefix,
@@ -265,28 +264,16 @@ fn validate_channel_route(
         .collect::<Result<Vec<_>, _>>()?;
     let source = slots[0];
     let destination = *slots.last().expect("a two-slot route has a destination");
-    let bank_slot = match channel {
-        AxiChannel::ReadAddress | AxiChannel::WriteAddress | AxiChannel::WriteData => {
-            if source != child_slot {
-                return Err(invalid_route_direction(
-                    endpoint, channel, "start", source, child_slot,
-                ));
-            }
-            destination
-        }
-        AxiChannel::ReadData | AxiChannel::WriteResponse => {
-            if destination != child_slot {
-                return Err(invalid_route_direction(
-                    endpoint,
-                    channel,
-                    "end",
-                    destination,
-                    child_slot,
-                ));
-            }
-            source
-        }
+    let (child_end, bank_slot, position) = if channel.flows_to_memory() {
+        (source, destination, "start")
+    } else {
+        (destination, source, "end")
     };
+    if child_end != child_slot {
+        return Err(invalid_route_direction(
+            endpoint, channel, position, child_end, child_slot,
+        ));
+    }
     if bank_slot == child_slot {
         return Err(invalid_floorplan(format!(
             "direct M-AXI endpoint {} {:?} has a route even though both endpoints are in {}",
@@ -325,12 +312,11 @@ fn validate_channel_route(
 fn build_channel_instance(
     interface: &DirectMmapInterface,
     channel: AxiChannel,
+    info: &AxiChannelInfo,
     body_level: u32,
     child_prefix: &str,
     top_prefix: &str,
 ) -> Result<ModuleInstance, CodegenError> {
-    let channel_name = channel_rtl_name(channel);
-    let info = m_axi_channel(channel_name).expect("known AXI channel");
     let payload_ports = info
         .compact_ports()
         .filter(|port| port.suffix != info.valid && port.suffix != info.ready)
@@ -364,11 +350,10 @@ fn build_channel_instance(
         )));
     }
 
-    let (source_prefix, destination_prefix) = match channel {
-        AxiChannel::ReadAddress | AxiChannel::WriteAddress | AxiChannel::WriteData => {
-            (child_prefix, top_prefix)
-        }
-        AxiChannel::ReadData | AxiChannel::WriteResponse => (top_prefix, child_prefix),
+    let (source_prefix, destination_prefix) = if channel.flows_to_memory() {
+        (child_prefix, top_prefix)
+    } else {
+        (top_prefix, child_prefix)
     };
     let concat_payload = |prefix: &str| {
         Expr::concat(
@@ -412,16 +397,6 @@ fn build_channel_instance(
         ),
         PortArg::new("if_dout", concat_payload(destination_prefix)),
     ]))
-}
-
-const fn channel_rtl_name(channel: AxiChannel) -> &'static str {
-    match channel {
-        AxiChannel::ReadAddress => "AR",
-        AxiChannel::ReadData => "R",
-        AxiChannel::WriteAddress => "AW",
-        AxiChannel::WriteData => "W",
-        AxiChannel::WriteResponse => "B",
-    }
 }
 
 fn display_endpoint(endpoint: &AxiEndpoint) -> String {

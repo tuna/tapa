@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, HashMap};
 use tapa_ir::transforms::FlatProjection;
 use tapa_ir::{
     floorplanned_fifo_storage_depth, global_controller_instance_name,
-    local_controller_instance_name, scope_controller_instance_name, Area, AxiChannel, AxiEndpoint,
+    local_controller_instance_name, scope_controller_instance_name, Area, AxiEndpoint,
     ControlChannel, FrameChannel, MemoryBank, TaskGraph,
 };
 
@@ -345,11 +345,10 @@ impl FloorGraphBuilder {
                         width,
                     });
                 };
-                let (src, dst) = match channel {
-                    AxiChannel::ReadAddress | AxiChannel::WriteAddress | AxiChannel::WriteData => {
-                        (task_vertex, terminal)
-                    }
-                    AxiChannel::ReadData | AxiChannel::WriteResponse => (terminal, task_vertex),
+                let (src, dst) = if channel.flows_to_memory() {
+                    (task_vertex, terminal)
+                } else {
+                    (terminal, task_vertex)
                 };
                 self.add_placement_width(src, dst, width).ok_or_else(|| {
                     GraphError::PlacementWidthOverflow(format!(

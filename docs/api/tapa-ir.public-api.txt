@@ -1308,6 +1308,7 @@ pub tapa_ir::floorplan::AxiChannel::WriteAddress
 pub tapa_ir::floorplan::AxiChannel::WriteData
 pub tapa_ir::floorplan::AxiChannel::WriteResponse
 impl tapa_ir::floorplan::AxiChannel
+pub const fn tapa_ir::floorplan::AxiChannel::flows_to_memory(self) -> bool
 pub const fn tapa_ir::floorplan::AxiChannel::rtl_name(self) -> &'static str
 impl core::clone::Clone for tapa_ir::floorplan::AxiChannel
 pub fn tapa_ir::floorplan::AxiChannel::clone(&self) -> tapa_ir::floorplan::AxiChannel
@@ -3603,6 +3604,7 @@ pub tapa_ir::AxiChannel::WriteAddress
 pub tapa_ir::AxiChannel::WriteData
 pub tapa_ir::AxiChannel::WriteResponse
 impl tapa_ir::floorplan::AxiChannel
+pub const fn tapa_ir::floorplan::AxiChannel::flows_to_memory(self) -> bool
 pub const fn tapa_ir::floorplan::AxiChannel::rtl_name(self) -> &'static str
 impl core::clone::Clone for tapa_ir::floorplan::AxiChannel
 pub fn tapa_ir::floorplan::AxiChannel::clone(&self) -> tapa_ir::floorplan::AxiChannel
