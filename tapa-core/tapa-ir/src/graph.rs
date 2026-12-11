@@ -207,14 +207,14 @@ impl TaskGraph {
     /// # Errors
     ///
     /// A schema version other than [`SCHEMA_VERSION`], a missing top task, a
-    /// task named after a [support module](SUPPORT_MODULES), an invocation of
-    /// an undeclared task, a cycle in the task hierarchy, an invalid
-    /// invoke-site constant, an argument bound to a port its child lacks or to
-    /// an incompatible parent-scope port/FIFO, stream endpoints of different
-    /// element widths, a zero-width port, a stream of depth 0, a misplaced
-    /// ring or one whose slot count is not a nonzero power of two, an
-    /// `async_mmap` element that is not a power of two of at least 8 bits, or
-    /// a stream shallower than a frame it carries.
+    /// task named after a [support module](SUPPORT_MODULES), duplicate port
+    /// names within a task, an invocation of an undeclared task, a cycle in
+    /// the task hierarchy, an invalid invoke-site constant, an argument bound
+    /// to a port its child lacks or to an incompatible parent-scope port/FIFO,
+    /// stream endpoints of different element widths, a zero-width port,
+    /// a stream of depth 0, a misplaced ring or one whose slot count is not a
+    /// nonzero power of two, an `async_mmap` element that is not a power of two
+    /// of at least 8 bits, or a stream shallower than a frame it carries.
     pub fn validate(&self) -> Result<(), ParseError> {
         if self.schema_version > SCHEMA_VERSION {
             return Err(ParseError::UnsupportedSchemaVersion {
@@ -234,7 +234,7 @@ impl TaskGraph {
                 message: format!("top task `{}` is not declared in `tasks`", self.top),
             });
         }
-        self.validate_task_names()?;
+        self.validate_names()?;
         // RTL declarations use width - 1 as their most-significant index.
         self.validate_port_field("width", |task, _, port| {
             (port.width == 0).then(|| {
@@ -264,19 +264,29 @@ impl TaskGraph {
         self.validate_frame_channels(&frames)
     }
 
-    /// No task takes the name of a module TAPA ships with the design: one
-    /// of the two would replace the other in the generated RTL.
-    fn validate_task_names(&self) -> Result<(), ParseError> {
-        match self.tasks.keys().find(|name| is_support_module(name)) {
-            Some(name) => Err(ParseError::Schema {
-                path: format!("tasks.{name}"),
-                message: format!(
-                    "task `{name}` has the name of the Verilog module `{name}` that TAPA \
-                     ships with the generated RTL; rename the task"
-                ),
-            }),
-            None => Ok(()),
+    /// RTL modules and invocation arguments are both keyed by name.
+    fn validate_names(&self) -> Result<(), ParseError> {
+        for (name, task) in &self.tasks {
+            if is_support_module(name) {
+                return Err(ParseError::Schema {
+                    path: format!("tasks.{name}"),
+                    message: format!(
+                        "task `{name}` has the name of the Verilog module `{name}` that TAPA \
+                         ships with the generated RTL; rename the task"
+                    ),
+                });
+            }
+            let mut seen = BTreeSet::new();
+            for (index, port) in task.ports.iter().enumerate() {
+                if !seen.insert(&port.name) {
+                    return Err(ParseError::Schema {
+                        path: format!("tasks.{name}.ports[{index}].name"),
+                        message: format!("task `{name}` declares port `{}` twice", port.name),
+                    });
+                }
+            }
         }
+        Ok(())
     }
 
     /// Keep the schema path and declaration order common to every port check.

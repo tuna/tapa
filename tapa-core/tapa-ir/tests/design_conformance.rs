@@ -197,6 +197,17 @@ fn vadd_instance_args() {
 }
 
 #[test]
+fn one_binding_cannot_name_two_declared_ports() {
+    let mut graph = TaskGraph::from_json(&fixture("task-graph", "vadd.json")).expect("parse");
+    let ports = &mut graph.tasks.get_mut("Add").expect("child").ports;
+    ports.push(ports[0].clone());
+    let error = TaskGraph::from_json(&to_json(&graph)).expect_err("duplicate input");
+    let message = error.to_string();
+    assert!(message.contains("tasks.Add.ports[4].name"), "{message}");
+    assert!(message.contains("declares port `a` twice"), "{message}");
+}
+
+#[test]
 fn channelized_mmap_port_deserializes() {
     let g = TaskGraph::from_json(&fixture("task-graph", "mmap_ports.json")).expect("parse");
     let top = &g.tasks["Top"];
