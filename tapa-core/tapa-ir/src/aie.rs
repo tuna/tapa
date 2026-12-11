@@ -302,19 +302,24 @@ impl AiePartition {
         let pl_less = top.synth == SynthTarget::Aie;
         let mut builder = Builder {
             graph: &projected,
-            partition: Self {
-                kernels: Vec::new(),
-                streams: Vec::new(),
-                run_forever: false,
-                pl_less,
-            },
             top_frames,
+            run_forever: false,
+            path: String::new(),
+            source: String::new(),
+            kernels: Vec::new(),
+            streams: Vec::new(),
         };
         builder.visit(top)?;
-        builder.partition.assign_locations(graph)?;
-        builder.partition.check_top_frames(&graph.top)?;
-        builder.partition.mark_cycles(&projected, top);
-        Ok(Some(builder.partition))
+        let mut partition = Self {
+            kernels: unique("kernel", builder.kernels, |k| &k.name)?,
+            streams: unique("stream", builder.streams, |s| &s.name)?,
+            run_forever: builder.run_forever,
+            pl_less,
+        };
+        partition.assign_locations(graph)?;
+        partition.check_top_frames(&graph.top)?;
+        partition.mark_cycles(&projected, top);
+        Ok(Some(partition))
     }
 
     /// Bind the original host invoke sites to this partition's memory channels.
@@ -1046,16 +1051,42 @@ enum Binding<'g> {
     Memory(&'g str),
 }
 
+/// ADF declares one kernel member and source file per kernel name, and
+/// one connection per stream name. Their prefixes are distinct.
+fn unique<T>(
+    kind: &str,
+    items: Vec<(T, String)>,
+    identifier: impl Fn(&T) -> &str,
+) -> Result<Vec<T>, AieError> {
+    let mut used = BTreeMap::new();
+    for (item, source) in &items {
+        let name = identifier(item);
+        if let Some(previous) = used.insert(name, source) {
+            return Err(AieError(format!(
+                "AI Engine {kind}s `{previous}` and `{source}` both produce identifier `{name}`"
+            )));
+        }
+    }
+    Ok(items.into_iter().map(|(item, _)| item).collect())
+}
+
 struct Scope<'g> {
     task: &'g str,
-    path: String,
+    path_end: usize,
+    source_end: usize,
     bindings: BTreeMap<&'g str, Binding<'g>>,
 }
 
 struct Builder<'g> {
     graph: &'g TaskGraph,
-    partition: AiePartition,
+    run_forever: bool,
     top_frames: TopFrames,
+    // Retain only the active paths. Nested scopes remember where each
+    // prefix ends, so even a deep hierarchy needs one copy of its names.
+    path: String,
+    source: String,
+    kernels: Vec<(AieKernel, String)>,
+    streams: Vec<(AieStream, String)>,
 }
 
 impl<'g> Builder<'g> {
@@ -1117,7 +1148,7 @@ impl<'g> Builder<'g> {
         let fifo = top.fifos.get(name).filter(|fifo| fifo.depth.is_some());
         let external = top
             .port(name)
-            .filter(|p| p.cat.is_stream() && self.partition.pl_less);
+            .filter(|p| p.cat.is_stream() && top.synth == SynthTarget::Aie);
         if fifo.is_none() && external.is_none() {
             return Err(AieError(format!(
                 "port `{port}` of the AI Engine task `{child}` is bound to the top \
@@ -1225,15 +1256,21 @@ impl<'g> Builder<'g> {
         frame: Option<u32>,
         kind: AieStreamKind,
     ) -> usize {
-        self.partition.streams.push(AieStream {
+        let source = if self.source.is_empty() {
+            fifo.to_owned()
+        } else {
+            format!("{}/{fifo}", self.source)
+        };
+        let stream = AieStream {
             name,
             fifo: fifo.to_string(),
             words,
             frame,
             kind,
             ring: None,
-        });
-        self.partition.streams.len() - 1
+        };
+        self.streams.push((stream, source));
+        self.streams.len() - 1
     }
 
     /// The PLIOs of the ring of the PL-less top's stream argument `name`,
@@ -1257,7 +1294,7 @@ impl<'g> Builder<'g> {
         }
         let mut push = |plio: String, words, frame, kind, role| {
             let index = self.push_stream(plio, name, words, frame, kind);
-            self.partition.streams[index].ring = Some(role);
+            self.streams[index].0.ring = Some(role);
             index
         };
         let frames = push(
@@ -1290,7 +1327,8 @@ impl<'g> Builder<'g> {
     fn visit(&mut self, top: &'g Task) -> Result<(), AieError> {
         let mut root = Scope {
             task: &self.graph.top,
-            path: String::new(),
+            path_end: 0,
+            source_end: 0,
             bindings: BTreeMap::new(),
         };
         for (child, instances) in &top.tasks {
@@ -1322,22 +1360,29 @@ impl<'g> Builder<'g> {
                  AI Engine kernels run concurrently, so invoke it joined or detached"
             )));
         }
-        self.partition.run_forever |= step < 0;
+        self.run_forever |= step < 0;
+        self.path.truncate(parent.path_end);
+        self.source.truncate(parent.source_end);
+        let mut bindings = BTreeMap::new();
+        for (port, arg) in &instance.args {
+            bindings.insert(port.as_str(), self.binding(parent, child, port, arg)?);
+        }
         let name = instance.canonical_name(child, index);
+        self.path = sanitize_identifier_name(&scoped_name(&self.path, &name));
+        if !self.source.is_empty() {
+            self.source.push('/');
+        }
+        self.source.push_str(&name);
         let mut scope = Scope {
             task: child,
-            path: sanitize_identifier_name(&scoped_name(&parent.path, &name)),
-            bindings: BTreeMap::new(),
+            path_end: self.path.len(),
+            source_end: self.source.len(),
+            bindings,
         };
-        for (port, arg) in &instance.args {
-            scope
-                .bindings
-                .insert(port, self.binding(parent, child, port, arg)?);
-        }
         let def = task(self.graph, child)?;
         if def.level == TaskLevel::Lower {
             let kernel = self.kernel(def, scope)?;
-            self.partition.kernels.push(kernel);
+            self.kernels.push((kernel, self.source.clone()));
             Ok(None)
         } else {
             self.bind_nets(def, &mut scope)?;
@@ -1360,7 +1405,7 @@ impl<'g> Builder<'g> {
             let words = aie_port.width.div_ceil(32);
             let frame = aie_port.frame;
             let stream = self.push_stream(
-                sanitize_identifier_name(&scoped_name(&scope.path, fifo_name)),
+                sanitize_identifier_name(&scoped_name(&self.path, fifo_name)),
                 fifo_name,
                 words,
                 frame,
@@ -1372,11 +1417,9 @@ impl<'g> Builder<'g> {
     }
 
     fn kernel(&mut self, def: &Task, scope: Scope<'_>) -> Result<AieKernel, AieError> {
-        let Scope {
-            task: task_name,
-            path,
-            bindings,
-        } = scope;
+        let task_name = scope.task;
+        let bindings = scope.bindings;
+        let path = self.path.clone();
         let mut ports = Vec::new();
         for port in &def.ports {
             let kind = if port.cat.is_stream() {

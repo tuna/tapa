@@ -632,20 +632,42 @@ fn kernels_on_a_stream_cycle_are_ordered() {
     assert!(partition.kernels[0].ordered);
 
     // Two kernels exchanging over nets, as cannon's PEs do.
-    let ring = graph(json!({
-        "Top": {"level": "upper", "synth": "hls", "ports": [],
-            "tasks": {"Pe": [
-                {"args": {"out": arg("x", "ostream"), "in": arg("y", "istream")}},
-                {"args": {"out": arg("y", "ostream"), "in": arg("x", "istream")}}]},
-            "fifos": {
-                "x": {"depth": 2, "produced_by": ["Pe", 0], "consumed_by": ["Pe", 1]},
-                "y": {"depth": 2, "produced_by": ["Pe", 1], "consumed_by": ["Pe", 0]}}},
-        "Pe": leaf(&json!([stream("ostream", "out", 32), stream("istream", "in", 32)]), "aie"),
-    }));
+    let ring = pe_ring("x", "y");
     let partition = AiePartition::derive(&ring, TopFrames::Gmio)
         .expect("derive")
         .expect("aie");
     assert!(partition.kernels.iter().all(|kernel| kernel.ordered));
+}
+
+fn pe_ring(x: &str, y: &str) -> TaskGraph {
+    graph(json!({
+        "Top": {"level": "upper", "synth": "hls", "ports": [],
+            "tasks": {"Pe": [
+                {"args": {"out": arg(x, "ostream"), "in": arg(y, "istream")}},
+                {"args": {"out": arg(y, "ostream"), "in": arg(x, "istream")}}]},
+            "fifos": {
+                (x): {"depth": 2, "produced_by": ["Pe", 0], "consumed_by": ["Pe", 1]},
+                (y): {"depth": 2, "produced_by": ["Pe", 1], "consumed_by": ["Pe", 0]}}},
+        "Pe": leaf(&json!([stream("ostream", "out", 32), stream("istream", "in", 32)]), "aie"),
+    }))
+}
+
+#[test]
+fn aie_identifiers_distinguish_kernel_files_and_stream_connections() {
+    let mut g = pe_ring("x", "y");
+    let top = g.tasks.get_mut("Top").expect("top");
+    let kernels = top.tasks.get_mut("Pe").expect("PEs");
+    kernels[0].name = Some("a-b".into());
+    kernels[1].name = Some("a_b".into());
+    g.validate()
+        .expect("distinct instance names before lowering");
+    let err = AiePartition::derive(&g, TopFrames::Gmio).expect_err("duplicate a_b.cc");
+    assert!(err.0.contains("kernels `a-b` and `a_b`"), "{err}");
+
+    let g = pe_ring("x[0]", "x_0");
+    g.validate().expect("distinct stream names before lowering");
+    let err = AiePartition::derive(&g, TopFrames::Gmio).expect_err("duplicate n_x_0");
+    assert!(err.0.contains("`x_0`") && err.0.contains("`x[0]`"), "{err}");
 }
 
 /// The AI Engine task `Scale` reads and writes the top's memory `buf`

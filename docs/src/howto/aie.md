@@ -54,6 +54,12 @@ own tasks joined or detached. Hybrid cosimulation and a simulator package
 run the body of such a task on the host and split the run among the tasks
 it invokes, so a crossing may be declared at any level.
 
+Each AI Engine kernel needs a unique generated name, as does each stream
+in the AI Engine graph. TAPA joins instance names with underscores and
+converts them to identifiers. For example, `"a-b"` and `"a_b"` would both
+generate `a_b.cc`, and `x[0]` and `x_0` would both name the connection
+`n_x_0`. TAPA diagnoses such collisions before generating the graph.
+
 A hybrid top must also keep at least one scalar or memory (`mmap`) argument,
 or a stream argument carried by a ring ([Frames from and to the
 host](../concepts/streams.md#frames-from-and-to-the-host)), which XRT sees
