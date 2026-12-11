@@ -3,7 +3,7 @@
 //! the kernel include paths and definitions, the device `aiecompiler`
 //! targets, and the streams the host moves to and from the graph.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::fs;
 use std::num::NonZeroU32;
@@ -86,6 +86,10 @@ fn kernel_sources(
 ) -> Result<BTreeMap<String, KernelSource>> {
     let mut sources = BTreeMap::new();
     for kernel in &partition.kernels {
+        let std::collections::btree_map::Entry::Vacant(source) = sources.entry(kernel.task.clone())
+        else {
+            continue;
+        };
         let task = &graph.tasks[&kernel.task];
         let mut chosen = task.srcs.first().cloned();
         for src in &task.srcs {
@@ -105,13 +109,10 @@ fn kernel_sources(
                 kernel.task
             ))
         })?;
-        sources.insert(
-            kernel.task.clone(),
-            KernelSource {
-                tu,
-                defines: task.defines.clone(),
-            },
-        );
+        source.insert(KernelSource {
+            tu,
+            defines: task.defines.clone(),
+        });
     }
     Ok(sources)
 }
@@ -299,21 +300,21 @@ pub fn warn_narrow_boundaries(partition: &AiePartition) {
 /// Logs every stream that crosses between the PL and the AI Engine: each
 /// one costs a PLIO channel of the array's interface.
 pub fn report_crossings(partition: &AiePartition) {
-    for (index, stream) in partition.streams.iter().enumerate() {
-        let tapa_ir::AieStreamKind::Plio { input, width } = stream.kind else {
+    let mut owners = vec![Vec::new(); partition.streams.len()];
+    for kernel in &partition.kernels {
+        let channels: BTreeSet<_> = kernel
+            .ports
+            .iter()
+            .flat_map(|port| port.kind.streams())
+            .collect();
+        for channel in channels {
+            owners[channel].push(kernel.name.as_str());
+        }
+    }
+    for (stream, kernels) in partition.streams.iter().zip(owners) {
+        let AieStreamKind::Plio { input, width } = stream.kind else {
             continue;
         };
-        let kernels: Vec<&str> = partition
-            .kernels
-            .iter()
-            .filter(|kernel| {
-                kernel
-                    .ports
-                    .iter()
-                    .any(|port| port.kind.streams().contains(&index))
-            })
-            .map(|kernel| kernel.name.as_str())
-            .collect();
         let (direction, verb) = if input {
             ("PL -> AI Engine", "feeds")
         } else {

@@ -60,7 +60,7 @@ pub fn package(
     let projected = crate::aie::project_kernel(&state.graph, Some(&partition))?;
     let args = kernel_args(projected.as_ref().unwrap_or(&state.graph))?;
     let (plios, gmios) = host_streams(&partition, &args)?;
-    let (inlined, memories) = tapa_ir::aie_host_bindings(&state.graph)?;
+    let (inlined, memories) = partition.host_bindings(&state.graph)?;
     let (job, runtime_parameters) = prepare(
         &ctx.work_dir,
         &state.graph,

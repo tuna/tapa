@@ -119,20 +119,24 @@ pub enum AiePortKind {
 impl AiePortKind {
     /// The indices into [`AiePartition::streams`] the parameter reads or
     /// writes: its stream channels, or every channel of a memory port.
-    #[must_use]
-    pub fn streams(&self) -> Vec<usize> {
-        match self {
-            Self::Streams { streams, .. } => streams.clone(),
-            Self::Scalar { .. } => Vec::new(),
-            Self::Memory(memory) => {
-                let reads = memory.reads.iter().flat_map(|r| [r.requests, r.data]);
-                let writes = memory
-                    .writes
-                    .iter()
-                    .flat_map(|w| std::iter::once(w.requests).chain(w.responses));
-                reads.chain(writes).collect()
-            }
-        }
+    pub fn streams(&self) -> impl Iterator<Item = usize> + '_ {
+        let (channels, memory) = match self {
+            Self::Streams { streams, .. } => (streams.as_slice(), None),
+            Self::Scalar { .. } => (&[][..], None),
+            Self::Memory(memory) => (&[][..], Some(memory)),
+        };
+        let reads = memory.and_then(|m| m.reads.as_ref());
+        let writes = memory.and_then(|m| m.writes.as_ref());
+        channels.iter().copied().chain(
+            [
+                reads.map(|r| r.requests),
+                reads.map(|r| r.data),
+                writes.map(|w| w.requests),
+                writes.and_then(|w| w.responses),
+            ]
+            .into_iter()
+            .flatten(),
+        )
     }
 }
 
@@ -319,6 +323,17 @@ impl AiePartition {
         builder.partition.check_top_frames(&graph.top)?;
         builder.partition.mark_cycles(&projected, top);
         Ok(Some(builder.partition))
+    }
+
+    /// Bind the original host invoke sites to this partition's memory channels.
+    pub fn host_bindings(
+        &self,
+        graph: &TaskGraph,
+    ) -> Result<(Vec<InlinedInstance>, Vec<MemoryCrossing>), AieError> {
+        let mut inlined = Vec::new();
+        let mut sites = KernelSites::new();
+        host_invocations(graph, Some(&mut inlined), Some(&mut sites))?;
+        Ok((inlined, crossings(self, &sites)?))
     }
 
     /// TAPA builds a PL kernel for this PL-less top, holding its rings
@@ -780,14 +795,10 @@ pub fn memory_crossings(graph: &TaskGraph) -> Result<Vec<MemoryCrossing>, AieErr
 pub fn aie_host_bindings(
     graph: &TaskGraph,
 ) -> Result<(Vec<InlinedInstance>, Vec<MemoryCrossing>), AieError> {
-    let mut inlined = Vec::new();
-    let mut sites = KernelSites::new();
-    host_invocations(graph, Some(&mut inlined), Some(&mut sites))?;
-    let memories = match AiePartition::derive(graph, TopFrames::Gmio)? {
-        Some(partition) => crossings(&partition, &sites)?,
-        None => Vec::new(),
-    };
-    Ok((inlined, memories))
+    match AiePartition::derive(graph, TopFrames::Gmio)? {
+        Some(partition) => partition.host_bindings(graph),
+        None => Ok((Vec::new(), Vec::new())),
+    }
 }
 
 /// Kernel name to its invoking scope and position in the host program.
@@ -852,7 +863,13 @@ fn crossings(
     partition: &AiePartition,
     sites: &KernelSites,
 ) -> Result<Vec<MemoryCrossing>, AieError> {
-    let name = |index: usize| partition.streams[index].name.clone();
+    let name = |index: usize| {
+        partition
+            .streams
+            .get(index)
+            .map(|stream| stream.name.clone())
+            .ok_or_else(|| AieError(format!("no AI Engine memory stream at index {index}")))
+    };
     let mut crossings = Vec::new();
     for kernel in &partition.kernels {
         for (param, port) in kernel.ports.iter().enumerate() {
@@ -870,10 +887,23 @@ fn crossings(
                 parent: parent.clone(),
                 position: *position,
                 param: u32::try_from(param).unwrap_or(u32::MAX),
-                read_requests: memory.reads.as_ref().map(|r| name(r.requests)),
-                read_data: memory.reads.as_ref().map(|r| name(r.data)),
-                write_requests: memory.writes.as_ref().map(|w| name(w.requests)),
-                write_responses: memory.writes.as_ref().and_then(|w| w.responses).map(name),
+                read_requests: memory
+                    .reads
+                    .as_ref()
+                    .map(|r| name(r.requests))
+                    .transpose()?,
+                read_data: memory.reads.as_ref().map(|r| name(r.data)).transpose()?,
+                write_requests: memory
+                    .writes
+                    .as_ref()
+                    .map(|w| name(w.requests))
+                    .transpose()?,
+                write_responses: memory
+                    .writes
+                    .as_ref()
+                    .and_then(|w| w.responses)
+                    .map(name)
+                    .transpose()?,
             });
         }
     }
