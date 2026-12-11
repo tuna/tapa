@@ -849,10 +849,14 @@ fn an_ai_engine_upper_task_hands_memory_to_its_tasks() {
         ]
     );
     // Each Scale gets its own movers on the one memory.
-    let partition = AiePartition::derive(&g, TopFrames::Gmio)
-        .expect("derive")
-        .expect("aie");
-    let pl = partition.pl_projection(&g).expect("projection");
+    let project = |g: &TaskGraph| {
+        AiePartition::derive(g, TopFrames::Gmio)
+            .expect("derive")
+            .expect("aie")
+            .pl_projection(g)
+            .expect("projection")
+    };
+    let pl = project(&g);
     let reads = &pl.tasks["Top"].tasks["Reads"];
     assert_eq!(reads.len(), 2);
     assert!(reads
@@ -865,6 +869,13 @@ fn an_ai_engine_upper_task_hands_memory_to_its_tasks() {
         .iter()
         .filter(|p| p.aie_plio.is_some())
         .all(|p| !p.name.contains("__")));
+
+    // Dissolving a PL upper with AI Engine children must retain the
+    // same mover definitions and produce the same PL invocations.
+    g.tasks.get_mut("Split").expect("upper").synth = SynthTarget::Hls;
+    g.validate().expect("valid mixed graph");
+    let mixed = project(&g);
+    assert_eq!(mixed.tasks["Top"], pl.tasks["Top"]);
 }
 
 /// A top on the AI Engine whose stream arguments reach the frame ports of

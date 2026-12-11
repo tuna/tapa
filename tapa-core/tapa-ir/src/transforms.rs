@@ -265,8 +265,8 @@ pub(crate) fn scoped_name(scope: &str, local: &str) -> String {
 /// instance declares becomes `<instance>_<fifo>` in the parent, and an
 /// inlined child is named `<instance>_<child instance>` ([`scoped_name`]).
 /// A detached instance's children are detached; a sequential invoke on
-/// either level is an error. Tasks no longer invoked are dropped; the top
-/// always stays.
+/// either level is an error. Tasks no longer reachable are dropped. The top
+/// and any PL movers its AI Engine kernels require stay.
 pub(crate) fn inline_uppers(
     graph: &TaskGraph,
     inline: &BTreeSet<&str>,
@@ -286,21 +286,26 @@ pub(crate) fn inline_uppers(
     }) {
         inline_into(&mut out, &parent, &child)?;
     }
-    let mut invoked = BTreeSet::from([out.top.clone()]);
+    let mut reachable = BTreeSet::from([out.top.clone()]);
     let mut work = vec![out.top.clone()];
     while let Some(name) = work.pop() {
-        for child in out
-            .tasks
-            .get(&name)
-            .into_iter()
-            .flat_map(|t| t.tasks.keys())
-        {
-            if invoked.insert(child.clone()) {
+        let Some(task) = out.tasks.get(&name) else {
+            continue;
+        };
+        // PL projection instantiates these after inlining. Until then a
+        // kernel's memory port is the only reference to its movers.
+        let movers = task
+            .ports
+            .iter()
+            .filter_map(|port| port.aie_movers.as_ref())
+            .flat_map(|m| m.reads.iter().chain(&m.writes));
+        for child in task.tasks.keys().chain(movers) {
+            if reachable.insert(child.clone()) {
                 work.push(child.clone());
             }
         }
     }
-    out.tasks.retain(|name, _| invoked.contains(name));
+    out.tasks.retain(|name, _| reachable.contains(name));
     Ok(out)
 }
 
