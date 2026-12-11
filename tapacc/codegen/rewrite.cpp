@@ -738,22 +738,22 @@ void RewriteTreeFiles(const Program& program, SynthTarget default_target,
         task.def);
   };
 
-  // Plain task definitions: unconditional signatures, one guarded body each.
+  // Own the whole redeclaration chain once, including in a TU that
+  // sees several forward declarations but no definition.
+  std::set<const clang::FunctionDecl*> plain_tasks;
   for (const auto& [name, model] : program.tasks) {
     if (model.is_template_spec) continue;
-    if (!model.def->isThisDeclarationADefinition()) {
-      const auto& backend = BackendFor(model.target, backends);
-      // A TU holding only a declaration of the task (the shared header
-      // announcing a task another TU defines) takes the declaration-level
-      // rewrites the defining TU applies to that same declaration through
-      // its redeclaration chain: the signature rewrite, and the extern "C"
-      // wrap of the Vitis top. Guards and bodies exist only at the
-      // definition, which this TU cannot see.
+    plain_tasks.insert(model.def->getCanonicalDecl());
+    const auto& backend = BackendFor(model.target, backends);
+    for (const auto* decl : model.def->getMostRecentDecl()->redecls()) {
+      if (decl->isThisDeclarationADefinition()) continue;
       edits.Describe("declaration of task '" + model.name + "'");
+      RemoveInline(decl, edits);
+      LowerFuncAttrs(decl, backend, edits);
+      LowerParamAttrs(decl, backend, edits);
+    }
+    if (!model.def->isThisDeclarationADefinition()) {
       backend.RewriteSignature(model, name == program.top, edits);
-      backend.RewriteTaskFunc(model, name == program.top, edits);
-      LowerFuncAttrs(model.def, backend, edits);
-      LowerParamAttrs(model.def, backend, edits);
       continue;
     }
     if (name == program.top && model.HasPlKernelVariant()) {
@@ -770,25 +770,17 @@ void RewriteTreeFiles(const Program& program, SynthTarget default_target,
     guard_definition(model, {TaskGuardDefine(model.name)});
   }
 
-  // Remaining source functions: template-task primaries, task redeclarations,
-  // unreachable upper tasks, and helpers, classified per decl and rewritten
-  // unconditionally -- the rewrites are identical for every task variant.
-  for (const clang::FunctionDecl* func : program.file_funcs) {
-    const auto spec = specs.find(func->getCanonicalDecl());
-    const auto task = program.tasks.find(func->getNameAsString());
-    const bool task_redecl = spec == specs.end() &&
-                             task != program.tasks.end() &&
-                             !task->second.is_template_spec;
-    // Every declaration consumes its own attributes. The definition owns
-    // the body and the signature rewrites that walk redeclarations.
+  // A helper and a task can share an unqualified name. Only the
+  // canonical declaration identifies a task in this TU.
+  for (const auto* func : program.file_funcs) {
+    const auto* canonical = func->getCanonicalDecl();
+    if (plain_tasks.count(canonical)) continue;
     if (!func->isThisDeclarationADefinition()) {
-      if (task_redecl) RemoveInline(func, edits);
       LowerFuncAttrs(func, shared, edits);
       LowerParamAttrs(func, shared, edits);
       continue;
     }
-    if (task_redecl) continue;  // the definition is guarded above
-
+    const auto spec = specs.find(canonical);
     if (spec != specs.end() &&
         spec->second.front()->level == TaskLevel::kUpper) {
       // An explicitly specialized upper task: its wrapper is the whole

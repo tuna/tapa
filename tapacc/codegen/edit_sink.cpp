@@ -110,13 +110,14 @@ bool EditSink::ViaSplice(clang::SourceLocation begin, clang::SourceLocation end,
 }
 
 llvm::ArrayRef<clang::syntax::Token> EditSink::TokensAt(
-    clang::SourceLocation loc) {
+    clang::SourceLocation loc, bool expanded) {
+  if (expanded && splices_) return splices_->tokens().expandedTokens();
   if (loc.isMacroID()) {
     if (auto* splice = MacroSide(loc)) return splice->tokens();
     return {};
   }
   const auto file = getSourceMgr().getFileID(loc);
-  if (splices_) return splices_->SpelledTokens(file);
+  if (splices_) return splices_->tokens().spelledTokens(file);
   // A session without a preprocessor recording still edits file source.
   auto [it, inserted] = unrecorded_.try_emplace(file);
   if (inserted)
@@ -246,10 +247,11 @@ bool EditSink::RemoveText(clang::SourceRange range) {
                                               {}, why);
                      });
   }
-  if (!CanEdit(range.getBegin(), range.getEnd())) return true;
-  const unsigned length =
-      OriginalLength(clang::CharSourceRange::getTokenRange(range));
-  return Finish(range.getBegin(), length, {}, rewriter_.RemoveText(range));
+  // Remove original tokens only. Rewriter's range overload would count
+  // insertions at the same offset, including the task guard and extern "C".
+  return RemoveText(
+      range.getBegin(),
+      OriginalLength(clang::CharSourceRange::getTokenRange(range)));
 }
 
 std::string EditSink::getRewrittenText(clang::SourceRange range) const {

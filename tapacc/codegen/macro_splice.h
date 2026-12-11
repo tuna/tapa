@@ -133,9 +133,7 @@ class MacroSplices {
   // expansion.
   ExpansionSplice* SpliceFor(clang::SourceLocation loc, std::string* why);
 
-  llvm::ArrayRef<clang::syntax::Token> SpelledTokens(clang::FileID file) const {
-    return tokens_.spelledTokens(file);
-  }
+  const clang::syntax::TokenBuffer& tokens() const { return tokens_; }
 
   // The splices carrying edits, in invocation source order.
   std::vector<ExpansionSplice*> Edited();

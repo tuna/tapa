@@ -6,6 +6,7 @@
 // C++ language and reflows their content, and no language is mapped to
 // `tapa`.
 
+#include <algorithm>
 #include <map>
 #include <string>
 #include <vector>
@@ -1039,17 +1040,31 @@ TEST(Rewrite, ForwardDeclaredHelperGetsOneStreamPragma) {
 // consuming either an adjacent declaration or a following blank line.
 TEST(Rewrite, VitisDeclarationOnlyTuClosesExternCAtSemicolon) {
   const TreePipelineRun run = test_support::RunTreePipeline(
-      {VirtualTu{"/proj/src/def.cpp",
-                 "void Top(tapa::mmap<const float> mem) { tapa::task(); }\n"},
+      {VirtualTu{
+           "/proj/src/def.cpp",
+           "#include \"top.h\"\n"
+           "void inline Top(tapa::mmap<const float> mem) { tapa::task(); }\n"},
+       VirtualTu{"/proj/src/decls.cpp", "#include \"top.h\"\n"},
        VirtualTu{"/proj/src/adjacent.cpp",
                  "void Top(tapa::mmap<const float> mem);\n"
                  "int Next();\n"},
        VirtualTu{"/proj/src/blank.cpp",
                  "void Top(tapa::mmap<const float> mem);\n\n"
                  "int Next();\n"}},
-      "Top", TempRoot("rewrite", "decl_only_extern_c"), {"-std=c++17"}, {},
+      "Top", TempRoot("rewrite", "decl_only_extern_c"), {"-std=c++17"},
+      {{"/proj/src/top.h",
+        "inline void Top(tapa::mmap<const float> mem);\n"
+        "void inline Top(tapa::mmap<const float> mem);\n"}},
       {{"Top", SynthTarget::kXilinxVitis}});
   ASSERT_TRUE(run.ok) << (run.diags.empty() ? run.json : run.diags.front());
+  // Both TUs must emit both declarations, each once with C linkage.
+  const auto& header = run.files.at("top.h");
+  EXPECT_FALSE(Contains(header, "inline")) << header;
+  const auto first = header.find("extern \"C\" {");
+  ASSERT_NE(first, std::string::npos) << header;
+  EXPECT_NE(header.find("extern \"C\" {", first + 1), std::string::npos)
+      << header;
+  EXPECT_EQ(std::count(header.begin(), header.end(), ';'), 2) << header;
   const auto suffix = [](const std::string& code) {
     const size_t begin = code.find("extern \"C\" {");
     EXPECT_NE(begin, std::string::npos) << code;

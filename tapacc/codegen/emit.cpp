@@ -4,7 +4,7 @@
 #include <string>
 
 #include "clang/AST/Stmt.h"
-#include "clang/Lex/Lexer.h"
+#include "clang/Basic/TokenKinds.h"
 #include "edit_sink.h"
 
 #include "conventions.h"
@@ -83,17 +83,35 @@ void AddPragmaAfterStmt(EditSink& edits, const clang::Stmt* stmt,
   edits.InsertTextAfterToken(stmt->getEndLoc(), "\n#pragma " + pragma + "\n");
 }
 
+namespace {
+
+size_t TokenIndex(const clang::SourceManager& sm,
+                  llvm::ArrayRef<clang::syntax::Token> tokens,
+                  clang::SourceLocation loc) {
+  const auto* it = std::lower_bound(
+      tokens.begin(), tokens.end(), loc, [&](const auto& t, auto l) {
+        return sm.isBeforeInTranslationUnit(t.location(), l);
+      });
+  return it != tokens.end() && it->location() == loc ? it - tokens.begin()
+                                                     : tokens.size();
+}
+
+}  // namespace
+
 void RemoveInline(const clang::FunctionDecl* func, EditSink& edits) {
   if (!func->isInlineSpecified()) return;
-  clang::Token token;
-  clang::Lexer::getRawToken(func->getBeginLoc(), token, edits.getSourceMgr(),
-                            edits.getLangOpts());
-  if (token.getRawIdentifier().str() == "inline") {
-    edits.RemoveText(token.getLocation(), token.getLength());
-  } else {
-    llvm::errs() << "Warning: expected 'inline' at the start of a task; not "
-                    "removed. Vitis HLS does not support inline tasks.\n";
+  const auto& sm = edits.getSourceMgr();
+  const auto tokens = edits.TokensAt(func->getBeginLoc(), /*expanded=*/true);
+  const auto start = TokenIndex(sm, tokens, func->getBeginLoc());
+  for (const auto& token : tokens.drop_front(start)) {
+    if (!sm.isBeforeInTranslationUnit(token.location(), func->getLocation()))
+      break;
+    if (token.kind() != clang::tok::kw_inline) continue;
+    edits.RemoveText(clang::SourceRange(token.location()));
+    return;
   }
+  llvm::errs() << "Warning: expected 'inline' at the start of a task; not "
+                  "removed. Vitis HLS does not support inline tasks.\n";
 }
 
 void RemoveLoweredAttrs(EditSink& edits,
@@ -110,13 +128,8 @@ void RemoveLoweredAttrs(EditSink& edits,
     const auto range = ranges[i];
     const auto tokens = edits.TokensAt(range.getBegin());
     if (tokens.empty()) continue;
-    const auto index = [&](clang::SourceLocation loc) -> size_t {
-      const auto* it = std::lower_bound(
-          tokens.begin(), tokens.end(), loc, [&](const auto& t, auto l) {
-            return sm.isBeforeInTranslationUnit(t.location(), l);
-          });
-      return it != tokens.end() && it->location() == loc ? it - tokens.begin()
-                                                         : tokens.size();
+    const auto index = [&](clang::SourceLocation loc) {
+      return TokenIndex(sm, tokens, loc);
     };
     size_t first = index(range.getBegin()), last = index(range.getEnd());
     if (first > last || last == tokens.size()) {

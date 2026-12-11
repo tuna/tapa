@@ -326,9 +326,14 @@ void XilinxBackend::RewriteSignature(const TaskModel& task, bool is_top,
 
   // Middle/top: replace mmap parameters with 64-bit base addresses, on every
   // declaration of the function (the forward declaration and the definition),
-  // so the emitted signatures agree.
-  for (const clang::FunctionDecl* decl : task.def->redecls()) {
+  // so the emitted signatures agree. Walk backwards from the last one:
+  // adjacent declarations share line-marker anchors, so the relative edit
+  // order in a header must be independent of which declaration this TU owns.
+  for (const auto* decl : task.def->getMostRecentDecl()->redecls()) {
     RewriteDeclSignature(task, lvl, decl, edits);
+    if (lvl == Lvl::kTop && !decl->isThisDeclarationADefinition()) {
+      WrapTaskDeclExternC(decl, edits);
+    }
   }
 }
 
@@ -341,22 +346,13 @@ void XilinxBackend::WrapTaskDeclExternC(const clang::FunctionDecl* decl,
       edits.getLangOpts(), /*SkipTrailingWhitespaceAndNewLine=*/false);
   edits.InsertTextAfter(decl->getBeginLoc(), "extern \"C\" {\n\n");
   edits.InsertTextBefore(after_semi, "\n\n}  // extern \"C\"\n");
-  RemoveInline(decl, edits);
 }
 
 bool XilinxBackend::RewriteTaskFunc(const TaskModel& task, bool is_top,
                                     EditSink& edits) const {
   const clang::FunctionDecl* func = task.def;
   const Lvl lvl = LvlOf(task.level, is_top, is_vitis_);
-  if (!func->hasBody()) {
-    // A TU holding only declarations of the task (the shared header
-    // announcing a task another TU defines) still takes the one
-    // declaration-level rewrite the defining TU applies to that same
-    // declaration through its redeclaration chain; without it the header
-    // would rewrite differently in the two translation units including it.
-    if (lvl == Lvl::kTop) WrapTaskDeclExternC(func, edits);
-    return false;
-  }
+  if (!func->isThisDeclarationADefinition()) return false;
   const std::string lines = InterfaceLines(task, is_top);
 
   if (lvl == Lvl::kLower) {
@@ -376,15 +372,8 @@ bool XilinxBackend::RewriteTaskFunc(const TaskModel& task, bool is_top,
     return false;
   }
 
-  // Top level in Vitis mode: every declaration (forward decl + definition)
-  // is wrapped in extern "C" (Vitis only links extern-C kernels).
-  for (const clang::FunctionDecl* decl : func->redecls()) {
-    if (decl->isThisDeclarationADefinition()) {
-      WrapTopDefinition(decl, lines, edits);
-    } else {
-      WrapTaskDeclExternC(decl, edits);
-    }
-  }
+  // The Vitis top's other declarations were wrapped with their signatures.
+  WrapTopDefinition(func, lines, edits);
   return false;
 }
 

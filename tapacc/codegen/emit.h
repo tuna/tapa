@@ -41,7 +41,7 @@ void AddPragmaToBody(EditSink& edits, const clang::Stmt* body,
 void AddPragmaAfterStmt(EditSink& edits, const clang::Stmt* stmt,
                         const std::string& pragma);
 
-// Vitis HLS rejects `inline` on task functions; strips the leading keyword
+// Vitis HLS rejects `inline` on task functions; strips the keyword
 // from this declaration's spelling (call for every redeclaration).
 void RemoveInline(const clang::FunctionDecl* func, EditSink& edits);
 
