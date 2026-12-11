@@ -790,7 +790,43 @@ impl Task {
 
 #[cfg(test)]
 mod tests {
+    use serde_json::{json, Value};
+
     use super::*;
+    use crate::fixtures::{self, arg, hls};
+
+    fn parse(graph: &Value) -> Result<TaskGraph, ParseError> {
+        TaskGraph::from_json(&graph.to_string())
+    }
+
+    /// The same invalid graph must fail both at analysis and when the
+    /// compiler or runtime reads a persisted work state.
+    fn reject(graph: &Value, path: &str, detail: &str) {
+        let state = json!({"version": crate::work_state::VERSION, "graph": graph, "flow": {}});
+        for (prefix, error) in [
+            ("", parse(graph).expect_err("invalid graph")),
+            (
+                "graph.",
+                crate::WorkState::from_json(&state.to_string()).expect_err("invalid state"),
+            ),
+        ] {
+            let message = error.to_string();
+            assert!(
+                message.contains(&format!("at {prefix}{path}:")) && message.contains(detail),
+                "{message} for {graph}"
+            );
+        }
+    }
+
+    fn port(name: &str, cat: &str) -> Value {
+        json!({"cat": cat, "name": name, "type": "int", "width": 32})
+    }
+
+    fn framed(name: &str, cat: &str, frame: u32) -> Value {
+        let mut port = port(name, cat);
+        port["frame"] = json!(frame);
+        port
+    }
 
     #[test]
     fn missing_schema_version_is_rejected_as_pre_versioning() {
@@ -806,47 +842,32 @@ mod tests {
         assert!(err.to_string().contains("regenerate"), "{err}");
     }
 
+    fn constant_graph(ctype: &str, width: u32, value: u64) -> Value {
+        hls(
+            "T",
+            json!({
+                "T": {"level": "upper", "tasks": {"A": [{"args": {
+                    "n": {"arg": {"width": width, "value": value}, "cat": "scalar"}
+                }}]}},
+                "A": {"level": "lower", "ports": [
+                    {"cat": "scalar", "name": "n", "type": ctype, "width": width}]}
+            }),
+        )
+    }
+
     #[test]
     fn invalid_invoke_constant_is_rejected_at_the_boundary() {
-        let payload = r#"{
-            "schema_version": 4, "top": "T", "target": "xilinx-hls", "cflags": [],
-            "tasks": {
-                "T": {"level": "upper", "srcs": ["T.cpp"], "include_dirs": [], "defines": [], "readable_name": "T", "synth": "hls",
-                    "ports": [], "fifos": {},
-                    "tasks": {"A": [{"args": {
-                        "n": {"arg": {"width": 8, "value": 300}, "cat": "scalar"}
-                    }, "step": 0}]}},
-                "A": {"level": "lower", "srcs": ["A.cpp"], "include_dirs": [], "defines": [], "readable_name": "A", "synth": "hls",
-                    "ports": [{"cat": "scalar", "name": "n", "type": "uint8_t", "width": 8}]}
-            }
-        }"#;
-        let err = TaskGraph::from_json(payload).expect_err("8'd300 must not parse");
-        assert!(err.to_string().contains("invalid constant"), "{err}");
-        let state = format!(
-            r#"{{"version": {}, "graph": {payload}, "flow": {{}}}}"#,
-            crate::work_state::VERSION
+        reject(
+            &constant_graph("uint8_t", 8, 300),
+            "tasks.T.tasks.A.args.n",
+            "invalid constant",
         );
-        let err = crate::WorkState::from_json(&state)
-            .expect_err("archiving a graph must not bypass literal validation");
-        assert!(err.to_string().contains("invalid constant"), "{err}");
-        assert!(err.to_string().contains("graph.tasks.T"), "{err}");
     }
 
     #[test]
     fn invoke_constant_must_match_declared_scalar_port() {
-        let payload = r#"{
-            "schema_version": 4, "top": "T", "target": "xilinx-hls",
-            "tasks": {
-                "T": {"level": "upper", "srcs": ["T.cpp"], "include_dirs": [], "defines": [], "readable_name": "T", "synth": "hls",
-                    "tasks": {"A": [{"args": {
-                        "n": {"arg": {"width": 32, "value": 1}, "cat": "scalar"}
-                    }}]}},
-                "A": {"level": "lower", "srcs": ["A.cpp"], "include_dirs": [], "defines": [], "readable_name": "A", "synth": "hls",
-                    "ports": [{"cat": "declared_category", "name": "n", "type": "int", "width": 32}]}
-            }
-        }"#;
-        let valid = payload.replace("declared_category", "scalar");
-        let graph = TaskGraph::from_json(&valid).expect("constant binds to an actual scalar port");
+        let valid = constant_graph("int", 32, 1);
+        let graph = parse(&valid).expect("constant binds to an actual scalar port");
         let state = crate::WorkState::new(graph);
         assert_eq!(
             crate::WorkState::from_json(&serde_json::to_string(&state).expect("serialize state"))
@@ -855,79 +876,41 @@ mod tests {
             "an actual scalar constant must survive archived-state parsing",
         );
 
-        let mut cases: Vec<_> = ["istream", "ostream", "mmap", "async_mmap"]
-            .into_iter()
-            .map(|category| (category, payload.replace("declared_category", category)))
-            .collect();
-        let mut missing_task = state.graph.clone();
-        missing_task.tasks.remove("A");
-        cases.push((
-            "missing child task",
-            serde_json::to_string(&missing_task).expect("serialize missing child task"),
-        ));
-        let mut missing_port = state.graph.clone();
-        missing_port
-            .tasks
-            .get_mut("A")
-            .expect("child task")
-            .ports
-            .clear();
-        cases.push((
-            "missing child port",
-            serde_json::to_string(&missing_port).expect("serialize missing child port"),
-        ));
-        let mut wrong_port = state.graph.clone();
-        wrong_port.tasks.get_mut("A").expect("child task").ports[0].name = "other".into();
-        cases.push((
-            "wrong child port name",
-            serde_json::to_string(&wrong_port).expect("serialize wrong child port name"),
-        ));
-        cases.push((
-            "literal width mismatch",
-            valid.replacen(r#""width": 32"#, r#""width": 8"#, 1),
-        ));
-        for name in ["n[0]", "n[bad]"] {
-            let mut indexed_port = state.graph.clone();
-            let child = &mut indexed_port
-                .tasks
-                .get_mut("T")
-                .expect("parent task")
-                .tasks
-                .get_mut("A")
-                .expect("child instances")[0];
-            let arg = child.args.remove("n").expect("constant binding");
-            child.args.insert(name.into(), arg);
-            cases.push((
-                name,
-                serde_json::to_string(&indexed_port).expect("serialize indexed scalar port"),
-            ));
+        let path = "tasks.T.tasks.A.args.n";
+        for category in ["istream", "ostream", "mmap", "async_mmap"] {
+            let mut wrong_type = valid.clone();
+            wrong_type["tasks"]["A"]["ports"][0]["cat"] = json!(category);
+            reject(&wrong_type, path, "only scalar ports take constants");
         }
+        let mut missing_task = valid.clone();
+        missing_task["tasks"]
+            .as_object_mut()
+            .expect("tasks")
+            .remove("A");
+        reject(&missing_task, path, "no declared child port");
 
-        let mut accepted = Vec::new();
-        for (case, malformed) in cases {
-            match TaskGraph::from_json(&malformed) {
-                Ok(_) => accepted.push((case, "graph")),
-                Err(error) => assert!(
-                    error.to_string().contains("tasks.T.tasks.A.args.n"),
-                    "{case}: {error}"
-                ),
-            }
-            let state = format!(
-                r#"{{"version": {}, "graph": {malformed}, "flow": {{}}}}"#,
-                crate::work_state::VERSION
+        let mut missing_port = valid.clone();
+        missing_port["tasks"]["A"]["ports"] = json!([]);
+        reject(&missing_port, path, "no declared child port");
+
+        let mut wrong_port = valid.clone();
+        wrong_port["tasks"]["A"]["ports"][0]["name"] = json!("other");
+        reject(&wrong_port, path, "no declared child port");
+
+        let mut wrong_width = valid.clone();
+        wrong_width["tasks"]["T"]["tasks"]["A"][0]["args"]["n"]["arg"]["width"] = json!(8);
+        reject(&wrong_width, path, "is 8 bits wide");
+
+        for name in ["n[0]", "n[bad]"] {
+            let mut indexed = valid.clone();
+            let args = &mut indexed["tasks"]["T"]["tasks"]["A"][0]["args"];
+            *args = json!({(name): args["n"]});
+            reject(
+                &indexed,
+                &format!("tasks.T.tasks.A.args.{name}"),
+                "no declared child port",
             );
-            match crate::WorkState::from_json(&state) {
-                Ok(_) => accepted.push((case, "state")),
-                Err(error) => assert!(
-                    error.to_string().contains("graph.tasks.T.tasks.A.args.n"),
-                    "{case}: {error}"
-                ),
-            }
         }
-        assert!(
-            accepted.is_empty(),
-            "constants must require declared scalar ports; accepted: {accepted:?}"
-        );
     }
 
     #[test]
@@ -944,27 +927,7 @@ mod tests {
 
     #[test]
     fn declared_top_must_name_a_task() {
-        let graph = r#"{"schema_version": 4, "top": "T", "target": "xilinx-hls", "tasks": {}}"#;
-        let error = TaskGraph::from_json(graph).expect_err("an absent top task must fail");
-        assert!(
-            error
-                .to_string()
-                .contains("at top: top task `T` is not declared"),
-            "{error}"
-        );
-
-        let state = format!(
-            r#"{{"version": {}, "graph": {graph}, "flow": {{}}}}"#,
-            crate::work_state::VERSION
-        );
-        let error = crate::WorkState::from_json(&state)
-            .expect_err("persisting the graph must not bypass top validation");
-        assert!(
-            error
-                .to_string()
-                .contains("at graph.top: top task `T` is not declared"),
-            "{error}"
-        );
+        reject(&hls("T", json!({})), "top", "top task `T` is not declared");
     }
 
     #[test]
@@ -979,110 +942,40 @@ mod tests {
 
     #[test]
     fn parses_named_child_instances() {
-        TaskGraph::from_json(
-            r#"{
-              "schema_version": 4,
-        "cflags": [],
-              "top": "Top",
-              "target": "xilinx-hls",
-              "tasks": {
-                "Leaf": {
-                    "readable_name": "Leaf",
-                  "srcs": ["Leaf.cpp"], "include_dirs": [], "defines": [],
-                  "level": "lower",
-                  "synth": "hls",
-                  "ports": [],
-                  "tasks": {},
-                  "fifos": {}
-                },
-                "Top": {
-                    "readable_name": "Top",
-                  "srcs": ["Top.cpp"], "include_dirs": [], "defines": [],
-                  "level": "upper",
-                  "synth": "hls",
-                  "ports": [],
-                  "tasks": {
-                    "Leaf": [
-                      {"name": "Leaf_0", "args": {}, "step": 0}
-                    ]
-                  },
-                  "fifos": {}
-                }
-              }
-            }"#,
-        )
-        .expect("graph parses");
+        let graph = hls(
+            "Top",
+            json!({
+                "Leaf": {"level": "lower", "ports": [], "tasks": {}, "fifos": {}},
+                "Top": {"level": "upper", "ports": [], "fifos": {},
+                    "tasks": {"Leaf": [{"name": "Leaf_0", "args": {}, "step": 0}]}}
+            }),
+        );
+        parse(&graph).expect("graph parses");
     }
 
     #[test]
     fn every_invoked_task_must_be_declared_even_without_arguments() {
-        let graph = serde_json::json!({
-            "schema_version": SCHEMA_VERSION,
-            "top": "Top",
-            "target": "xilinx-hls",
-            "tasks": {
-                "Top": {
-                    "level": "upper",
-                    "srcs": [],
-                    "include_dirs": [],
-                    "defines": [],
-                    "readable_name": "Top",
-                    "synth": "hls",
-                    "tasks": {"Missing": [{"args": {}}]}
-                }
-            }
-        })
-        .to_string();
-        let error = TaskGraph::from_json(&graph)
-            .expect_err("an argument-less invocation must still resolve its child task");
-        assert!(
-            error.to_string().contains(
-                "at tasks.Top.tasks.Missing: task `Top` invokes undeclared task `Missing`"
-            ),
-            "{error}"
+        let graph = hls(
+            "Top",
+            json!({
+                "Top": {"level": "upper", "tasks": {"Missing": [{"args": {}}]}}
+            }),
         );
-
-        let state = format!(
-            r#"{{"version": {}, "graph": {graph}, "flow": {{}}}}"#,
-            crate::work_state::VERSION
-        );
-        let error = crate::WorkState::from_json(&state)
-            .expect_err("persisted state must not bypass child-task validation");
-        assert!(
-            error
-                .to_string()
-                .contains("at graph.tasks.Top.tasks.Missing"),
-            "{error}"
+        reject(
+            &graph,
+            "tasks.Top.tasks.Missing",
+            "task `Top` invokes undeclared task `Missing`",
         );
     }
 
     #[test]
     fn recursive_task_hierarchies_are_rejected() {
         let graph = |edges: &[(&str, &str)]| {
-            let mut tasks = serde_json::Map::new();
+            let mut tasks = json!({});
             for &(name, child) in edges {
-                let mut children = serde_json::Map::new();
-                children.insert(child.to_string(), serde_json::json!([{"args": {}}]));
-                tasks.insert(
-                    name.to_string(),
-                    serde_json::json!({
-                        "level": "upper",
-                        "srcs": [],
-                        "include_dirs": [],
-                        "defines": [],
-                        "readable_name": name,
-                        "synth": "hls",
-                        "tasks": children
-                    }),
-                );
+                tasks[name] = json!({"level": "upper", "tasks": {(child): [{"args": {}}]}});
             }
-            serde_json::json!({
-                "schema_version": SCHEMA_VERSION,
-                "top": "A",
-                "target": "xilinx-hls",
-                "tasks": tasks
-            })
-            .to_string()
+            hls("A", tasks)
         };
 
         for (name, edges, cycle) in [
@@ -1093,7 +986,7 @@ mod tests {
                 "A -> B -> A",
             ),
         ] {
-            let error = TaskGraph::from_json(&graph(&edges)).expect_err(name);
+            let error = parse(&graph(&edges)).expect_err(name);
             assert!(
                 error
                     .to_string()
@@ -1121,74 +1014,40 @@ mod tests {
     fn a_stream_must_hold_a_whole_frame_through_upper_tasks() {
         // Leaf's frame reaches T's stream `q` through Mid's port `out`.
         let graph = |depth: u32| {
-            let task = |level: &str, ports: &str, tasks: &str| {
-                format!(
-                    r#"{{"level": "{level}", "srcs": [], "include_dirs": [], "defines": [],
-                        "synth": "hls", "readable_name": "", "ports": [{ports}],
-                        "tasks": {{{tasks}}}, "fifos": {{}}}}"#
-                )
-            };
-            let out = r#"{"cat": "ostream", "name": "out", "type": "int", "width": 32}"#;
-            let framed =
-                r#"{"cat": "ostream", "name": "out", "type": "int", "width": 32, "frame": 8}"#;
-            let top = task(
-                "upper",
-                "",
-                r#""Mid": [{"step": 0, "args": {"out": {"arg": "q", "cat": "ostream"}}}],
-                   "Sink": [{"step": 0, "args": {"in": {"arg": "q", "cat": "istream"}}}]"#,
-            )
-            .replace(
-                r#""fifos": {}"#,
-                &format!(
-                    r#""fifos": {{"q": {{"depth": {depth}, "produced_by": ["Mid", 0],
-                                         "consumed_by": ["Sink", 0]}}}}"#
-                ),
-            );
-            let mid = task(
-                "upper",
-                out,
-                r#""Leaf": [{"step": 0, "args": {"out": {"arg": "out", "cat": "ostream"}}}]"#,
-            );
-            let leaf = task("lower", framed, "");
-            let sink = task(
-                "lower",
-                r#"{"cat": "istream", "name": "in", "type": "int", "width": 32}"#,
-                "",
-            );
-            format!(
-                r#"{{"schema_version": {SCHEMA_VERSION}, "top": "T", "target": "xilinx-hls",
-                    "cflags": [], "tasks": {{"T": {top}, "Mid": {mid}, "Leaf": {leaf},
-                    "Sink": {sink}}}}}"#
+            hls(
+                "T",
+                json!({
+                    "T": {"level": "upper", "tasks": {
+                        "Mid": [{"args": {"out": arg("q", "ostream")}}],
+                        "Sink": [{"args": {"in": arg("q", "istream")}}]
+                    }, "fifos": {"q": {"depth": depth, "produced_by": ["Mid", 0],
+                                       "consumed_by": ["Sink", 0]}}},
+                    "Mid": {"level": "upper", "ports": [port("out", "ostream")],
+                        "tasks": {"Leaf": [{"args": {"out": arg("out", "ostream")}}]}},
+                    "Leaf": {"level": "lower", "ports": [framed("out", "ostream", 8)]},
+                    "Sink": {"level": "lower", "ports": [port("in", "istream")]}
+                }),
             )
         };
-        let error = TaskGraph::from_json(&graph(4)).expect_err("a frame of 8 in depth 4");
+        let error = parse(&graph(4)).expect_err("a frame of 8 in depth 4");
         let message = error.to_string();
         assert!(
             message.contains("stream `q` of task `T` has depth 4"),
             "{message}"
         );
         assert!(message.contains("`Mid.out` moves frames of 8"), "{message}");
-        TaskGraph::from_json(&graph(8)).expect("depth 8 holds a frame of 8");
+        parse(&graph(8)).expect("depth 8 holds a frame of 8");
     }
 
     #[test]
     fn a_task_named_after_a_support_module_is_rejected() {
-        let graph = |name: &str| {
-            format!(
-                r#"{{"schema_version": {SCHEMA_VERSION}, "top": "{name}", "target": "xilinx-hls",
-                    "cflags": [], "tasks": {{"{name}": {{"level": "lower", "srcs": [],
-                    "include_dirs": [], "defines": [], "synth": "hls", "readable_name": "",
-                    "ports": [], "tasks": {{}}, "fifos": {{}}}}}}}}"#
-            )
-        };
+        let graph = |name: &str| hls(name, json!({(name): {"level": "lower"}}));
         for name in ["fifo", "relay_station", "axi_crossbar_2x1"] {
-            let message = TaskGraph::from_json(&graph(name))
-                .expect_err(name)
-                .to_string();
+            let message = parse(&graph(name)).expect_err(name).to_string();
             assert!(message.contains(&format!("module `{name}`")), "{message}");
         }
         for name in ["fifos", "axi_crossbar_2", "axi_crossbar_axb"] {
-            TaskGraph::from_json(&graph(name)).expect(name);
+            parse(&graph(name)).expect(name);
         }
     }
 
@@ -1196,30 +1055,24 @@ mod tests {
     fn a_named_argument_binds_a_declared_port_of_its_category() {
         // `Child` takes the scalar `n` and the stream array `in`; `T` binds
         // `bound` to `child_port` with category `cat`.
-        let graph = |child_port: &str, bound: &str, cat: &str, chan_count: &str| {
-            format!(
-                r#"{{"schema_version": {SCHEMA_VERSION}, "top": "T", "target": "xilinx-hls",
-                    "cflags": [], "tasks": {{
-                    "T": {{"level": "upper", "srcs": [], "include_dirs": [], "defines": [],
-                        "synth": "hls", "readable_name": "",
-                        "ports": [{{"cat": "istream", "name": "s", "type": "int", "width": 32}}],
-                        "tasks": {{"Child": [{{"args": {{
-                            "{child_port}": {{"arg": "{bound}", "cat": "{cat}"}}}}}}]}},
-                        "fifos": {{
-                            "s": {{"consumed_by": ["Child", 0]}},
-                            "q": {{"depth": 2}}}}}},
-                    "Child": {{"level": "lower", "srcs": [], "include_dirs": [], "defines": [],
-                        "synth": "hls", "readable_name": "", "ports": [
-                            {{"cat": "scalar", "name": "n", "type": "int", "width": 32}},
-                            {{"cat": "istreams", "name": "in", "type": "int", "width": 32
-                              {chan_count}}},
-                            {{"cat": "ostream", "name": "out", "type": "int", "width": 32}}],
-                        "tasks": {{}}, "fifos": {{}}}}}}}}"#
+        let graph = |child_port: &str, bound: &str, cat: &str, count: Option<u32>| {
+            let mut channels = port("in", "istreams");
+            if let Some(count) = count {
+                channels["chan_count"] = json!(count);
+            }
+            hls(
+                "T",
+                json!({
+                    "T": {"level": "upper", "ports": [port("s", "istream")],
+                        "tasks": {"Child": [{"args": {(child_port): arg(bound, cat)}}]},
+                        "fifos": {"s": {"consumed_by": ["Child", 0]}, "q": {"depth": 2}}},
+                    "Child": {"level": "lower", "ports": [
+                        port("n", "scalar"), channels, port("out", "ostream")]}
+                }),
             )
         };
-        TaskGraph::from_json(&graph("in[1]", "s", "istream", r#", "chan_count": 2"#))
-            .expect("an in-range channel of `in`");
-        TaskGraph::from_json(&graph("in[0]", "s", "istream", ""))
+        parse(&graph("in[1]", "s", "istream", Some(2))).expect("an in-range channel of `in`");
+        parse(&graph("in[0]", "s", "istream", None))
             .expect("an archived stream array without a count has one channel");
         for (port, bound, cat, problem) in [
             ("in[2]", "s", "istream", "`Child` declares no port `in[2]`"),
@@ -1261,7 +1114,7 @@ mod tests {
                 "a `ostream` argument cannot bind the `istream` parent port `T.s`",
             ),
         ] {
-            let message = TaskGraph::from_json(&graph(port, bound, cat, r#", "chan_count": 2"#))
+            let message = parse(&graph(port, bound, cat, Some(2)))
                 .expect_err(port)
                 .to_string();
             assert!(
@@ -1275,91 +1128,41 @@ mod tests {
     #[test]
     fn stream_bindings_have_one_element_width() {
         let graph = || {
-            serde_json::json!({
-                "schema_version": SCHEMA_VERSION,
-                "top": "Top",
-                "target": "xilinx-hls",
-                "tasks": {
-                    "Top": {
-                        "level": "upper", "srcs": [], "include_dirs": [], "defines": [],
-                        "synth": "hls", "readable_name": "Top",
+            hls(
+                "Top",
+                json!({
+                    "Top": {"level": "upper",
                         "ports": [{"cat": "istreams", "name": "arrays", "type": "int",
                                    "width": 32, "chan_count": 1}],
                         "tasks": {
-                            "FrameSink": [{"args": {
-                                "in": {"arg": "arrays[0]", "cat": "iframes"}
-                            }}],
-                            "Producer": [{"args": {
-                                "out": {"arg": "q", "cat": "ostream"}
-                            }}],
-                            "Sink": [{"args": {
-                                "in": {"arg": "q", "cat": "istream"}
-                            }}]
+                            "FrameSink": [{"args": {"in": arg("arrays[0]", "iframes")}}],
+                            "Producer": [{"args": {"out": arg("q", "ostream")}}],
+                            "Sink": [{"args": {"in": arg("q", "istream")}}]
                         },
                         "fifos": {
                             "arrays[0]": {"consumed_by": ["FrameSink", 0]},
-                            "q": {"depth": 4, "produced_by": ["Producer", 0],
-                                  "consumed_by": ["Sink", 0]}
-                        }
-                    },
-                    "FrameSink": {
-                        "level": "lower", "srcs": [], "include_dirs": [], "defines": [],
-                        "synth": "hls", "readable_name": "FrameSink",
-                        "ports": [{"cat": "iframes", "name": "in", "type": "int",
-                                   "width": 32, "frame": 4}]
-                    },
-                    "Producer": {
-                        "level": "lower", "srcs": [], "include_dirs": [], "defines": [],
-                        "synth": "hls", "readable_name": "Producer",
-                        "ports": [{"cat": "ostream", "name": "out", "type": "int",
-                                   "width": 32}]
-                    },
-                    "Sink": {
-                        "level": "lower", "srcs": [], "include_dirs": [], "defines": [],
-                        "synth": "hls", "readable_name": "Sink",
-                        "ports": [{"cat": "istream", "name": "in", "type": "int",
-                                   "width": 32}]
-                    }
-                }
-            })
+                            "q": {"depth": 4, "produced_by": ["Producer", 0], "consumed_by": ["Sink", 0]}
+                        }},
+                    "FrameSink": {"level": "lower", "ports": [framed("in", "iframes", 4)]},
+                    "Producer": {"level": "lower", "ports": [port("out", "ostream")]},
+                    "Sink": {"level": "lower", "ports": [port("in", "istream")]}
+                }),
+            )
         };
-        TaskGraph::from_json(&graph().to_string()).expect("matching stream widths");
-
-        let reject = |malformed: serde_json::Value, path: &str, detail: &str| {
-            let raw = malformed.to_string();
-            let error = TaskGraph::from_json(&raw).expect_err("stream widths must agree");
-            assert!(
-                error.to_string().contains(path) && error.to_string().contains(detail),
-                "{error}"
-            );
-
-            let state = serde_json::json!({
-                "version": crate::work_state::VERSION,
-                "graph": malformed,
-                "flow": {}
-            })
-            .to_string();
-            let error = crate::WorkState::from_json(&state)
-                .expect_err("persisted state must not bypass stream width validation");
-            assert!(
-                error.to_string().contains(&format!("graph.{path}"))
-                    && error.to_string().contains(detail),
-                "{error}"
-            );
-        };
+        parse(&graph()).expect("matching stream widths");
 
         let mut frame = graph();
-        frame["tasks"]["FrameSink"]["ports"][0]["width"] = serde_json::json!(64);
+        frame["tasks"]["FrameSink"]["ports"][0]["width"] = json!(64);
         reject(
-            frame,
+            &frame,
             "tasks.Top.tasks.FrameSink.args.in",
             "`FrameSink.in` has 64-bit elements",
         );
 
         let mut fifo = graph();
-        fifo["tasks"]["Sink"]["ports"][0]["width"] = serde_json::json!(64);
+        fifo["tasks"]["Sink"]["ports"][0]["width"] = json!(64);
         reject(
-            fifo,
+            &fifo,
             "tasks.Top.fifos.q",
             "binds both 32-bit and 64-bit child ports",
         );
@@ -1370,33 +1173,28 @@ mod tests {
         // `T` hands its mmaps `a` (2 regions) and its hmap `h` (2 channels of
         // 1024 elements) to the upper task `Mid`, whose hmap port `g` has
         // `chan_size` elements a channel.
-        let graph = |h_bound: &str, chan_size: u32| {
-            format!(
-                r#"{{"schema_version": {SCHEMA_VERSION}, "top": "T", "target": "xilinx-hls",
-                    "cflags": [], "tasks": {{
-                    "T": {{"level": "upper", "srcs": [], "include_dirs": [], "defines": [],
-                        "synth": "hls", "readable_name": "", "ports": [
-                            {{"cat": "mmap", "name": "a[0]", "type": "int*", "width": 32}},
-                            {{"cat": "mmap", "name": "a[1]", "type": "int*", "width": 32}},
-                            {{"cat": "mmap", "name": "h", "type": "int*", "width": 32,
-                              "chan_count": 2, "chan_size": 1024}}],
-                        "tasks": {{"Mid": [{{"args": {{
-                            "m[0]": {{"arg": "a[0]", "cat": "mmap"}},
-                            "m[1]": {{"arg": "a[1]", "cat": "mmap"}},
-                            "g": {{"arg": "{h_bound}", "cat": "mmap"}}}}}}]}},
-                        "fifos": {{}}}},
-                    "Mid": {{"level": "upper", "srcs": [], "include_dirs": [], "defines": [],
-                        "synth": "hls", "readable_name": "", "ports": [
-                            {{"cat": "mmap", "name": "m[0]", "type": "int*", "width": 32}},
-                            {{"cat": "mmap", "name": "m[1]", "type": "int*", "width": 32}},
-                            {{"cat": "mmap", "name": "g", "type": "int*", "width": 32,
-                              "chan_count": 2, "chan_size": {chan_size}}}],
-                        "tasks": {{}}, "fifos": {{}}}}}}}}"#
+        let mmap = |name: &str| json!({"cat": "mmap", "name": name, "type": "int*", "width": 32});
+        let hmap = |name: &str, size: u32| {
+            let mut p = mmap(name);
+            p["chan_count"] = json!(2);
+            p["chan_size"] = json!(size);
+            p
+        };
+        let graph = |bound: &str, size: u32| {
+            hls(
+                "T",
+                json!({
+                    "T": {"level": "upper", "ports": [mmap("a[0]"), mmap("a[1]"), hmap("h", 1024)],
+                        "tasks": {"Mid": [{"args": {
+                            "m[0]": arg("a[0]", "mmap"), "m[1]": arg("a[1]", "mmap"), "g": arg(bound, "mmap")
+                        }}]}},
+                    "Mid": {"level": "upper", "ports": [mmap("m[0]"), mmap("m[1]"), hmap("g", size)]}
+                }),
             )
         };
-        TaskGraph::from_json(&graph("h", 1024)).expect("an mmaps and an hmap of its shape");
+        parse(&graph("h", 1024)).expect("an mmaps and an hmap of its shape");
         for (bound, chan_size) in [("h", 2048), ("a[0]", 1024)] {
-            let message = TaskGraph::from_json(&graph(bound, chan_size))
+            let message = parse(&graph(bound, chan_size))
                 .expect_err(bound)
                 .to_string();
             assert!(
@@ -1413,26 +1211,15 @@ mod tests {
     #[test]
     fn a_port_of_width_zero_is_rejected() {
         let graph = |width: u32| {
-            serde_json::json!({
-                "schema_version": SCHEMA_VERSION,
-                "top": "T",
-                "target": "xilinx-hls",
-                "tasks": {
-                    "T": {
-                        "level": "lower",
-                        "srcs": [],
-                        "include_dirs": [],
-                        "defines": [],
-                        "readable_name": "T",
-                        "synth": "hls",
-                        "ports": [{"cat": "scalar", "name": "n", "type": "int", "width": width}]
-                    }
-                }
-            })
-            .to_string()
+            hls(
+                "T",
+                json!({
+                    "T": {"level": "lower", "ports": [
+                        {"cat": "scalar", "name": "n", "type": "int", "width": width}]}
+                }),
+            )
         };
-        let error = TaskGraph::from_json(&graph(0))
-            .expect_err("a zero-width port cannot be represented in RTL");
+        let error = parse(&graph(0)).expect_err("a zero-width port cannot be represented in RTL");
         assert!(
             error.to_string().contains("at tasks.T.ports[0].width")
                 && error
@@ -1440,74 +1227,52 @@ mod tests {
                     .contains("port `n` of task `T` has width 0"),
             "{error}"
         );
-        TaskGraph::from_json(&graph(1)).expect("a one-bit port");
+        parse(&graph(1)).expect("a one-bit port");
     }
 
     #[test]
     fn a_stream_of_depth_zero_is_rejected() {
         let graph = |depth: u32| {
-            let task = |level: &str, cat: &str, tasks: &str, fifos: &str| {
-                format!(
-                    r#"{{"level": "{level}", "srcs": [], "include_dirs": [], "defines": [],
-                        "synth": "hls", "readable_name": "",
-                        "ports": [{{"cat": "{cat}", "name": "s", "type": "int", "width": 32}}],
-                        "tasks": {{{tasks}}}, "fifos": {{{fifos}}}}}"#
-                )
-            };
-            let top = task(
-                "upper",
-                "scalar",
-                r#""P": [{"args": {"s": {"arg": "q", "cat": "ostream"}}}],
-                   "C": [{"args": {"s": {"arg": "q", "cat": "istream"}}}]"#,
-                &format!(
-                    r#""q": {{"depth": {depth}, "produced_by": ["P", 0],
-                              "consumed_by": ["C", 0]}}"#
-                ),
-            );
-            let producer = task("lower", "ostream", "", "");
-            let consumer = task("lower", "istream", "", "");
-            format!(
-                r#"{{"schema_version": {SCHEMA_VERSION}, "top": "T", "target": "xilinx-hls",
-                    "cflags": [], "tasks": {{"T": {top}, "P": {producer}, "C": {consumer}}}}}"#
+            hls(
+                "T",
+                json!({
+                    "T": {"level": "upper", "ports": [port("s", "scalar")],
+                        "tasks": {"P": [{"args": {"s": arg("q", "ostream")}}],
+                                  "C": [{"args": {"s": arg("q", "istream")}}]},
+                        "fifos": {"q": {"depth": depth, "produced_by": ["P", 0], "consumed_by": ["C", 0]}}},
+                    "P": {"level": "lower", "ports": [port("s", "ostream")]},
+                    "C": {"level": "lower", "ports": [port("s", "istream")]}
+                }),
             )
         };
-        let message = TaskGraph::from_json(&graph(0))
+        let message = parse(&graph(0))
             .expect_err("a stream of depth 0")
             .to_string();
         assert!(
             message.contains("tasks.T.fifos.q.depth") && message.contains("depth 0"),
             "{message}"
         );
-        TaskGraph::from_json(&graph(1)).expect("a stream of depth 1");
+        parse(&graph(1)).expect("a stream of depth 1");
     }
 
     #[test]
     fn a_frame_of_zero_elements_is_rejected() {
         let graph = |frame: u32| {
-            format!(
-                r#"{{"schema_version": {SCHEMA_VERSION}, "top": "T", "target": "xilinx-hls",
-                    "cflags": [], "tasks": {{
-                    "T": {{"level": "upper", "srcs": [], "include_dirs": [], "defines": [],
-                        "synth": "hls", "readable_name": "", "ports": [],
-                        "tasks": {{"P": [{{"args": {{"o": {{"arg": "q", "cat": "oframes"}}}}}}],
-                                  "C": [{{"args": {{"i": {{"arg": "q", "cat": "istream"}}}}}}]}},
-                        "fifos": {{"q": {{"depth": 2, "produced_by": ["P", 0],
-                                         "consumed_by": ["C", 0]}}}}}},
-                    "P": {{"level": "lower", "srcs": [], "include_dirs": [], "defines": [],
-                        "synth": "hls", "readable_name": "", "ports": [{{"cat": "oframes",
-                        "name": "o", "type": "int", "width": 32, "frame": {frame}}}],
-                        "tasks": {{}}, "fifos": {{}}}},
-                    "C": {{"level": "lower", "srcs": [], "include_dirs": [], "defines": [],
-                        "synth": "hls", "readable_name": "", "ports": [{{"cat": "istream",
-                        "name": "i", "type": "int", "width": 32}}],
-                        "tasks": {{}}, "fifos": {{}}}}}}}}"#
+            hls(
+                "T",
+                json!({
+                    "T": {"level": "upper",
+                        "tasks": {"P": [{"args": {"o": arg("q", "oframes")}}],
+                                  "C": [{"args": {"i": arg("q", "istream")}}]},
+                        "fifos": {"q": {"depth": 2, "produced_by": ["P", 0], "consumed_by": ["C", 0]}}},
+                    "P": {"level": "lower", "ports": [framed("o", "oframes", frame)]},
+                    "C": {"level": "lower", "ports": [port("i", "istream")]}
+                }),
             )
         };
-        let message = TaskGraph::from_json(&graph(0))
-            .expect_err("a frame of 0")
-            .to_string();
+        let message = parse(&graph(0)).expect_err("a frame of 0").to_string();
         assert!(message.contains("tasks.P.ports[0].frame"), "{message}");
-        let graph = TaskGraph::from_json(&graph(2)).expect("a frame of 2");
+        let graph = parse(&graph(2)).expect("a frame of 2");
         let channel = graph
             .frame_channel(&graph.tasks["T"], "q")
             .expect("a channel");
@@ -1517,50 +1282,18 @@ mod tests {
     #[test]
     fn rings_require_a_top_frame_stream_and_power_of_two_slots() {
         let graph = |slots: u32| {
-            serde_json::json!({
-                "schema_version": SCHEMA_VERSION,
-                "top": "Top",
-                "target": "xilinx-vitis",
-                "tasks": {
-                    "Top": {
-                        "level": "upper", "srcs": [], "include_dirs": [], "defines": [],
-                        "synth": "hls", "readable_name": "Top",
-                        "ports": [{
-                            "cat": "istream", "name": "in", "type": "int", "width": 32,
-                            "ring": slots
-                        }],
-                        "tasks": {"Leaf": [{"args": {
-                            "in": {"arg": "in", "cat": "istream"}
-                        }}]},
-                        "fifos": {"in": {"consumed_by": ["Leaf", 0]}}
-                    },
-                    "Leaf": {
-                        "level": "lower", "srcs": [], "include_dirs": [], "defines": [],
-                        "synth": "hls", "readable_name": "Leaf",
-                        "ports": [{
-                            "cat": "istream", "name": "in", "type": "int", "width": 32,
-                            "frame": 8
-                        }]
-                    }
-                }
-            })
-            .to_string()
-        };
-
-        let reject = |malformed: &str, path: &str, detail: &str| {
-            let error = TaskGraph::from_json(malformed).expect_err("a malformed ring must fail");
-            assert!(
-                error.to_string().contains(path) && error.to_string().contains(detail),
-                "{error}"
-            );
-
-            let state = format!(
-                r#"{{"version": {}, "graph": {malformed}, "flow": {{}}}}"#,
-                crate::work_state::VERSION
-            );
-            let error = crate::WorkState::from_json(&state)
-                .expect_err("persisted state must not bypass ring validation");
-            assert!(error.to_string().contains(&format!("graph.{path}")));
+            let mut input = port("in", "istream");
+            input["ring"] = json!(slots);
+            fixtures::graph(
+                "Top",
+                Target::XilinxVitis,
+                json!({
+                    "Top": {"level": "upper", "ports": [input],
+                        "tasks": {"Leaf": [{"args": {"in": arg("in", "istream")}}]},
+                        "fifos": {"in": {"consumed_by": ["Leaf", 0]}}},
+                    "Leaf": {"level": "lower", "ports": [framed("in", "istream", 8)]}
+                }),
+            )
         };
 
         for slots in [0, 3] {
@@ -1572,51 +1305,41 @@ mod tests {
             );
         }
         for slots in [1, 4] {
-            TaskGraph::from_json(&graph(slots)).expect("a power-of-two ring size");
+            parse(&graph(slots)).expect("a power-of-two ring size");
         }
 
-        let mut non_top: serde_json::Value = serde_json::from_str(&graph(4)).expect("ring graph");
+        let mut non_top = graph(4);
         non_top["tasks"]["Top"]["ports"][0]
             .as_object_mut()
             .expect("top port")
             .remove("ring");
-        non_top["tasks"]["Leaf"]["ports"][0]["ring"] = serde_json::json!(4);
+        non_top["tasks"]["Leaf"]["ports"][0]["ring"] = json!(4);
         reject(
-            &non_top.to_string(),
+            &non_top,
             "tasks.Leaf.ports[0].ring",
             "only a stream port of the upper top task",
         );
 
-        let mut no_frame: serde_json::Value = serde_json::from_str(&graph(4)).expect("ring graph");
+        let mut no_frame = graph(4);
         no_frame["tasks"]["Leaf"]["ports"][0]
             .as_object_mut()
             .expect("leaf port")
             .remove("frame");
-        reject(
-            &no_frame.to_string(),
-            "tasks.Top.ports[0].ring",
-            "reaches a frame port",
-        );
+        reject(&no_frame, "tasks.Top.ports[0].ring", "reaches a frame port");
 
-        let mut upper_frame: serde_json::Value =
-            serde_json::from_str(&graph(4)).expect("ring graph");
-        upper_frame["tasks"]["Leaf"]["ports"][0]
-            .as_object_mut()
-            .expect("leaf port")
-            .remove("frame");
-        upper_frame["tasks"]["Top"]["ports"][0]["frame"] = serde_json::json!(8);
+        let mut upper_frame = no_frame;
+        upper_frame["tasks"]["Top"]["ports"][0]["frame"] = json!(8);
         reject(
-            &upper_frame.to_string(),
+            &upper_frame,
             "tasks.Top.ports[0].ring",
             "reaches a frame port",
         );
 
         for target in ["xilinx-hls", "xilinx-slash"] {
-            let mut non_vitis: serde_json::Value =
-                serde_json::from_str(&graph(4)).expect("ring graph");
-            non_vitis["target"] = serde_json::json!(target);
+            let mut non_vitis = graph(4);
+            non_vitis["target"] = json!(target);
             reject(
-                &non_vitis.to_string(),
+                &non_vitis,
                 "tasks.Top.ports[0].ring",
                 "rings exist only in `xilinx-vitis` graphs",
             );
@@ -1626,16 +1349,16 @@ mod tests {
     #[test]
     fn an_async_mmap_element_is_a_power_of_two_of_bytes() {
         let graph = |width: u32| {
-            format!(
-                r#"{{"schema_version": {SCHEMA_VERSION}, "top": "L", "target": "xilinx-hls",
-                    "cflags": [], "tasks": {{"L": {{"level": "lower", "srcs": [],
-                    "include_dirs": [], "defines": [], "synth": "hls", "readable_name": "",
-                    "ports": [{{"cat": "async_mmap", "name": "mem", "type": "Elem",
-                    "width": {width}}}], "tasks": {{}}, "fifos": {{}}}}}}}}"#
+            hls(
+                "L",
+                json!({
+                    "L": {"level": "lower", "ports": [
+                        {"cat": "async_mmap", "name": "mem", "type": "Elem", "width": width}]}
+                }),
             )
         };
         for (width, padded) in [(96, 128), (24, 32), (1, 8)] {
-            let message = TaskGraph::from_json(&graph(width))
+            let message = parse(&graph(width))
                 .expect_err("not a power of two of bytes")
                 .to_string();
             assert!(
@@ -1644,7 +1367,7 @@ mod tests {
                 "{message}"
             );
         }
-        let message = TaskGraph::from_json(&graph(u32::MAX))
+        let message = parse(&graph(u32::MAX))
             .expect_err("an unrepresentable next power of two must be rejected without a panic")
             .to_string();
         assert!(
@@ -1653,7 +1376,7 @@ mod tests {
             "{message}"
         );
         for width in [8, 128, 512] {
-            TaskGraph::from_json(&graph(width)).expect("a power of two of bytes");
+            parse(&graph(width)).expect("a power of two of bytes");
         }
     }
 
@@ -1661,25 +1384,20 @@ mod tests {
     fn feedback_fifo_resolves_both_ports_of_one_instance() {
         // The graph for invoke(Feedback, q, q). Only the writer moves frames.
         let graph = |input: ArgCategory, frame: Option<u32>| {
-            serde_json::json!({
-                "schema_version": SCHEMA_VERSION, "top": "Top", "target": "xilinx-hls",
-                "tasks": {
-                    "Top": {"level": "upper", "srcs": [], "include_dirs": [], "defines": [],
-                        "synth": "hls", "readable_name": "Top",
-                        "tasks": {"Feedback": [{"args": {
-                            "in": {"arg": "q", "cat": input}, "out": {"arg": "q", "cat": "oframes"}
-                        }}]},
-                        "fifos": {"q": {"depth": 16, "produced_by": ["Feedback", 0],
-                                                     "consumed_by": ["Feedback", 0]}}},
-                    "Feedback": {"level": "lower", "srcs": [], "include_dirs": [], "defines": [],
-                        "synth": "hls", "readable_name": "Feedback", "ports": [
-                            {"name": "in", "cat": input, "type": "int", "width": 32, "frame": frame},
-                            {"name": "out", "cat": "oframes", "type": "int", "width": 32, "frame": 8}
-                        ]}
-                }
-            }).to_string()
+            hls(
+                "Top",
+                json!({
+                    "Top": {"level": "upper", "tasks": {"Feedback": [{"args": {
+                        "in": {"arg": "q", "cat": input}, "out": arg("q", "oframes")
+                    }}]}, "fifos": {"q": {"depth": 16, "produced_by": ["Feedback", 0],
+                                         "consumed_by": ["Feedback", 0]}}},
+                    "Feedback": {"level": "lower", "ports": [
+                        {"name": "in", "cat": input, "type": "int", "width": 32, "frame": frame},
+                        framed("out", "oframes", 8)]}
+                }),
+            )
         };
-        let mixed = TaskGraph::from_json(&graph(ArgCategory::Istream, None)).expect("feedback");
+        let mixed = parse(&graph(ArgCategory::Istream, None)).expect("feedback");
         assert_eq!(
             mixed.frame_channel(&mixed.tasks["Top"], "q"),
             Some(FrameChannel {
@@ -1690,7 +1408,7 @@ mod tests {
             }),
             "the writer's frame view and reader's element port share one channel",
         );
-        let error = TaskGraph::from_json(&graph(ArgCategory::Iframes, Some(4)))
+        let error = parse(&graph(ArgCategory::Iframes, Some(4)))
             .expect_err("the reader and writer of a feedback FIFO must agree on frame size");
         assert!(matches!(error, ParseError::FrameChannel { .. }), "{error}");
     }
@@ -1699,55 +1417,27 @@ mod tests {
     fn a_ring_reaches_a_pl_leafs_frame_port_through_upper_tasks() {
         // What tapacc emits for a Vitis top whose stream arguments reach a PL
         // leaf's `[[tapa::frame(64)]]` stream ports through `Mid`.
-        let task = |level: &str, ports: &str, tasks: &str| {
-            format!(
-                r#"{{"level": "{level}", "srcs": [], "include_dirs": [], "defines": [],
-                    "synth": "hls", "readable_name": "", "ports": [{ports}],
-                    "tasks": {{{tasks}}}, "fifos": {{}}}}"#
-            )
+        let invoke = |input: &str, output: &str| {
+            json!([{"args": {
+                "in": arg(input, "istream"), "out": arg(output, "ostream")
+            }}])
         };
-        let port = |cat: &str, name: &str, extra: &str| {
-            format!(r#"{{"cat": "{cat}", "name": "{name}", "type": "float", "width": 32{extra}}}"#)
-        };
-        let invoke = |child: &str, input: &str, output: &str| {
-            format!(
-                r#""{child}": [{{"step": 0, "args": {{
-                    "in": {{"arg": "{input}", "cat": "istream"}},
-                    "out": {{"arg": "{output}", "cat": "ostream"}}}}}}]"#
-            )
-        };
-        let top = task(
-            "upper",
-            &format!(
-                "{}, {}",
-                port("istream", "rows", r#", "ring": 4"#),
-                port("ostream", "cols", r#", "ring": 8"#)
-            ),
-            &invoke("Mid", "rows", "cols"),
+        let graph = fixtures::graph(
+            "Top",
+            Target::XilinxVitis,
+            json!({
+                "Top": {"level": "upper", "tasks": {"Mid": invoke("rows", "cols")}, "ports": [
+                    {"cat": "istream", "name": "rows", "type": "float", "width": 32, "ring": 4},
+                    {"cat": "ostream", "name": "cols", "type": "float", "width": 32, "ring": 8}]},
+                "Mid": {"level": "upper", "tasks": {"Turn": invoke("in", "out")}, "ports": [
+                    {"cat": "istream", "name": "in", "type": "float", "width": 32},
+                    {"cat": "ostream", "name": "out", "type": "float", "width": 32}]},
+                "Turn": {"level": "lower", "ports": [
+                    {"cat": "istream", "name": "in", "type": "float", "width": 32, "frame": 64},
+                    {"cat": "ostream", "name": "out", "type": "float", "width": 32, "frame": 64}]}
+            }),
         );
-        let mid = task(
-            "upper",
-            &format!(
-                "{}, {}",
-                port("istream", "in", ""),
-                port("ostream", "out", "")
-            ),
-            &invoke("Turn", "in", "out"),
-        );
-        let turn = task(
-            "lower",
-            &format!(
-                "{}, {}",
-                port("istream", "in", r#", "frame": 64"#),
-                port("ostream", "out", r#", "frame": 64"#)
-            ),
-            "",
-        );
-        let graph = TaskGraph::from_json(&format!(
-            r#"{{"schema_version": {SCHEMA_VERSION}, "top": "Top", "target": "xilinx-vitis",
-                "cflags": [], "tasks": {{"Top": {top}, "Mid": {mid}, "Turn": {turn}}}}}"#
-        ))
-        .expect("graph");
+        let graph = parse(&graph).expect("graph");
         let rings: Vec<_> = graph
             .rings()
             .into_iter()
@@ -1764,99 +1454,43 @@ mod tests {
 
     #[test]
     fn a_frame_port_reaches_a_frame_channel_whose_ends_agree_on_the_frame() {
-        // A port spec is `cat` or `cat:frame`.
-        let port = |name: &str, spec: &str| {
-            let (cat, frame) = spec.split_once(':').unwrap_or((spec, ""));
-            let frame = if frame.is_empty() {
-                String::new()
-            } else {
-                format!(r#", "frame": {frame}"#)
-            };
-            format!(r#"{{"cat": "{cat}", "name": "{name}", "type": "int", "width": 32{frame}}}"#)
-        };
-        let bind = |child: &str, port: &str, arg: &str, spec: &str| {
-            let cat = spec.split(':').next().unwrap_or(spec);
-            format!(
-                r#""{child}": [{{"step": 0, "args": {{"{port}": {{"arg": "{arg}", "cat": "{cat}"}}}}}}]"#
-            )
-        };
-        let task = |level: &str, synth: &str, ports: &str, tasks: &str, fifos: &str| {
-            format!(
-                r#"{{"level": "{level}", "srcs": [], "include_dirs": [], "defines": [],
-                    "synth": "{synth}", "readable_name": "", "ports": [{ports}],
-                    "tasks": {{{tasks}}}, "fifos": {{{fifos}}}}}"#
-            )
-        };
-        let graph = |tasks: &[(&str, String)]| {
-            let tasks: Vec<String> = tasks
-                .iter()
-                .map(|(n, t)| format!(r#""{n}": {t}"#))
-                .collect();
-            format!(
-                r#"{{"schema_version": {SCHEMA_VERSION}, "top": "T", "target": "xilinx-hls",
-                    "cflags": [], "tasks": {{{}}}}}"#,
-                tasks.join(", ")
-            )
-        };
         // T streams `q` from `Src.out` to `Dst.in`.
-        let pair = |out: &str, input: &str, dst_synth: &str| {
-            let q = r#""q": {"depth": 16, "produced_by": ["Src", 0], "consumed_by": ["Dst", 0]}"#;
-            let tasks = format!(
-                "{}, {}",
-                bind("Src", "out", "q", out),
-                bind("Dst", "in", "q", input)
-            );
-            graph(&[
-                ("T", task("upper", "hls", "", &tasks, q)),
-                ("Src", task("lower", "hls", &port("out", out), "", "")),
-                ("Dst", task("lower", dst_synth, &port("in", input), "", "")),
-            ])
+        let pair = |out: Value, input: Value, synth: &str| {
+            json!({
+                "T": {"level": "upper", "tasks": {
+                    "Src": [{"args": {"out": {"arg": "q", "cat": out["cat"]}}}],
+                    "Dst": [{"args": {"in": {"arg": "q", "cat": input["cat"]}}}]
+                }, "fifos": {"q": {"depth": 16, "produced_by": ["Src", 0], "consumed_by": ["Dst", 0]}}},
+                "Src": {"level": "lower", "ports": [out]},
+                "Dst": {"level": "lower", "synth": synth, "ports": [input]}
+            })
         };
-        let rejects = |json: String, needle: &str| {
-            let message = TaskGraph::from_json(&json)
-                .expect_err("rejected")
-                .to_string();
+        let check = |tasks| parse(&hls("T", tasks));
+        let rejects = |tasks, needle: &str| {
+            let message = check(tasks).expect_err("rejected").to_string();
             assert!(message.contains(needle), "{message}");
         };
-        TaskGraph::from_json(&pair("oframes:8", "istream", "hls")).expect("view to stream");
-        TaskGraph::from_json(&pair("ostream", "iframes:8", "aie")).expect("PLIO into an AIE view");
+        let writer = || framed("out", "oframes", 8);
+        let reader = || framed("in", "iframes", 8);
+        check(pair(writer(), port("in", "istream"), "hls")).expect("view to stream");
+        check(pair(port("out", "ostream"), reader(), "aie")).expect("PLIO into an AIE view");
         rejects(
-            pair("oframes:8", "iframes:4", "hls"),
+            pair(writer(), framed("in", "iframes", 4), "hls"),
             "stream `q` of task `T` cannot be a frame channel: its producer moves frames of 8 \
              elements and its consumer frames of 4",
         );
         // A PL frame port at a PLIO gets its channel in the PL kernel's top.
-        TaskGraph::from_json(&pair("oframes:8", "istream", "aie")).expect("PL view into a PLIO");
+        check(pair(writer(), port("in", "istream"), "aie")).expect("PL view into a PLIO");
 
-        // `Dst` is an upper task handing its own port `in` to `View`'s frame
-        // port `in`, or `z`, which it neither declares nor takes.
-        let through = |arg: &str| {
-            let q = r#""q": {"depth": 16, "produced_by": ["Src", 0], "consumed_by": ["Dst", 0]}"#;
-            let tasks = format!(
-                "{}, {}",
-                bind("Src", "out", "q", "ostream"),
-                bind("Dst", "in", "q", "istream")
-            );
-            graph(&[
-                ("T", task("upper", "hls", "", &tasks, q)),
-                ("Src", task("lower", "hls", &port("out", "ostream"), "", "")),
-                (
-                    "Dst",
-                    task(
-                        "upper",
-                        "hls",
-                        &port("in", "istream"),
-                        &bind("View", "in", arg, "iframes"),
-                        "",
-                    ),
-                ),
-                (
-                    "View",
-                    task("lower", "hls", &port("in", "iframes:8"), "", ""),
-                ),
-            ])
+        // `Dst` hands its own port to `View`, or a stream it never declares.
+        let through = |stream: &str| {
+            let mut tasks = pair(port("out", "ostream"), port("in", "istream"), "hls");
+            tasks["Dst"]["level"] = json!("upper");
+            tasks["Dst"]["tasks"] = json!({"View": [{"args": {"in": arg(stream, "iframes")}}]});
+            tasks["View"] = json!({"level": "lower", "ports": [reader()]});
+            tasks
         };
-        let g = TaskGraph::from_json(&through("in")).expect("a view through an upper task");
+        let g = check(through("in")).expect("a view through an upper task");
         assert_eq!(g.view_frame("Dst", "in"), Some(8));
         assert_eq!(g.view_frame("Src", "out"), None);
         rejects(
@@ -1866,7 +1500,7 @@ mod tests {
 
         // A leaf top has no task to hold a frame channel.
         rejects(
-            graph(&[("T", task("lower", "hls", &port("in", "iframes:8"), "", ""))]),
+            json!({"T": {"level": "lower", "ports": [reader()]}}),
             "a top task's frame port has no task to hold its frame channel",
         );
     }
