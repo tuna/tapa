@@ -309,27 +309,19 @@ std::map<std::string, const clang::FunctionDecl*> ProgramBuilder::VisibleDecls(
     Program& view) const {
   std::map<std::string, const clang::FunctionDecl*> visible;
   const auto mangler = CreateMangleContext(ctx);
-  auto record = [&](const clang::FunctionDecl* func) {
+  auto funcs = CollectSourceFunctions(ctx, files, &view);
+  for (size_t i = 0; i < funcs.size(); ++i) {
+    const auto* func = funcs[i];
     auto [it, inserted] = visible.try_emplace(KeyOf(*mangler, func), func);
-    if (!inserted && !it->second->isThisDeclarationADefinition() &&
-        func->isThisDeclarationADefinition()) {
-      it->second = func;
-    }
-  };
-  std::vector<const clang::FunctionDecl*> uppers;
-  for (const auto* func : CollectSourceFunctions(ctx, files, &view)) {
-    record(func);
-    if (func->isThisDeclarationADefinition() &&
-        LevelOf(func) == TaskLevel::kUpper) {
-      uppers.push_back(func);
-    }
-  }
-  for (const clang::FunctionDecl* upper : uppers) {
-    const clang::Expr* task_obj = GetTapaTaskObject(upper->getBody());
-    for (const clang::CXXMemberCallExpr* invoke : GetInvokes(task_obj)) {
-      const clang::FunctionDecl* callee = InvokeCallee(invoke);
+    if (!func->isThisDeclarationADefinition()) continue;
+    if (!inserted && it->second->isThisDeclarationADefinition()) continue;
+    it->second = func;
+    // A mapping can re-enable a source-ignored upper, including a template
+    // that instantiates another task. Walk the same bodies as IndexTu.
+    for (const auto* invoke : GetInvokes(GetTapaTaskObject(func->getBody()))) {
+      const auto* callee = InvokeCallee(invoke);
       if (callee != nullptr && callee->isFunctionTemplateSpecialization()) {
-        record(callee);
+        funcs.push_back(callee);
       }
     }
   }
@@ -387,7 +379,8 @@ void ProgramBuilder::IndexTu(clang::ASTContext& ctx,
     // stable, including when an invoke instantiates another upper task.
     if (!sighted.insert(key).second) return;
     auto& def = defs_[key].emplace_back(MakeFacts(*mangler, func, key, tu));
-    if (def.Level() == TaskLevel::kUpper) uppers.emplace(func, &def);
+    // An ignored task can be re-enabled by a target mapping at merge.
+    if (def.task_shaped) uppers.emplace(func, &def);
   };
   for (const auto* func : CollectSourceFunctions(ctx, TreeFiles(ctx, log))) {
     if (func->isThisDeclarationADefinition()) {
@@ -455,6 +448,13 @@ bool ProgramBuilder::ApplyTaskTargets() {
       return false;
     }
   }
+  // An ignored task's body serves only as its software model. Neither
+  // discovery nor any graph check may follow its invokes.
+  for (auto& [key, sightings] : defs_) {
+    for (auto& def : sightings) {
+      if (def.ignored) def.invokes.clear();
+    }
+  }
   return true;
 }
 
@@ -467,7 +467,6 @@ bool ProgramBuilder::PropagateAie(const std::string& top_key, bool aie_top) {
         state[key] = 1;
         for (const auto& edge : FirstSighting(key).invokes) {
           const auto& child = edge.callee_key;
-          if (defs_.count(child) == 0) continue;
           if (state[child] == 1) return true;
           if (state[child] == 0 && has_cycle(child)) return true;
         }
@@ -558,7 +557,6 @@ bool ProgramBuilder::ComputeRings(const std::string& top_key) {
         // parameter positions can differ.
         for (const auto& sighting : defs_.at(key)) {
           for (const auto& edge : sighting.invokes) {
-            if (defs_.count(edge.callee_key) == 0) continue;
             for (const auto& [callee, caller] : edge.bindings) {
               if (caller == index && reaches_frame(edge.callee_key, callee)) {
                 return it->second = true;
@@ -747,8 +745,6 @@ bool ProgramBuilder::MergeAndDiscover() {
   while (!work.empty()) {
     const auto& caller = *work.front();
     work.pop();
-    // A target override can make an upper task an ignored leaf.
-    if (caller.Level() != TaskLevel::kUpper) continue;
     for (const auto& edge : caller.invokes) {
       auto found = defs_.find(edge.callee_key);
       // Rule 1: every invoke must resolve to a definition somewhere.

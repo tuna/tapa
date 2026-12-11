@@ -430,6 +430,24 @@ TEST(AieTest, AnUpperTaskTargetIsItsSubtreesDefault) {
   EXPECT_FALSE(both.ok);
   EXPECT_TRUE(AnyDiagContains(both, "inherits the AI Engine from 'Add'"));
 
+  // Swap which upper is an ignored software model. Only the re-enabled
+  // one supplies a target for their shared child.
+  const TreePipelineRun swapped = Analyze(
+      "swap_ignored", leaves + upper + R"cpp(
+        [[tapa::target("ignore")]]
+        void Model(tapa::istream<float>& a, tapa::ostream<float>& c, int n) {
+          tapa::task().invoke(Inc, a, c, n);
+        }
+        void Top(tapa::istream<float>& a, tapa::ostream<float>& c, int n) {
+          tapa::stream<float> mid;
+          tapa::task().invoke(Add, a, mid, n).invoke(Model, mid, c, n);
+        }
+      )cpp",
+      {{"Add", SynthTarget::kIgnore}, {"Model", SynthTarget::kAie}});
+  ASSERT_TRUE(swapped.ok) << swapped.json;
+  EXPECT_EQ(nlohmann::json::parse(swapped.json)["tasks"]["Inc"]["synth"],
+            "aie");
+
   // An AI Engine top sets the default and stays the PL kernel itself.
   const TreePipelineRun aie_top = Analyze("aie_top", leaves + R"cpp(
     [[tapa::target("hls")]]
