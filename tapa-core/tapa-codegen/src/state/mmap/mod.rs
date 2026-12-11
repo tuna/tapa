@@ -611,36 +611,8 @@ mod tests {
 
     #[test]
     fn aggregate_mmap_connections_preserves_child_axi_id_width() {
-        let program = crate::design_from_fixture_json(serde_json::json!({
-            "top": "top",
-            "target": "xilinx-hls",
-            "tasks": {
-                "top": {
-                    "readable_name": "top",
-                    "level": "upper",
-                    "srcs": ["top.cpp"], "include_dirs": [], "defines": [],
-                    "synth": "hls",
-                    "ports": [
-                        {"cat": "mmap", "name": "elems", "type": "float*", "width": 32}
-                    ],
-                    "tasks": {
-                        "mid": [{"args": {"data": {"arg": "elems", "cat": "mmap"}}}]
-                    },
-                    "fifos": {}
-                },
-                "mid": {
-                    "readable_name": "mid",
-                    "level": "upper",
-                    "srcs": ["mid.cpp"], "include_dirs": [], "defines": [],
-                    "synth": "hls",
-                    "ports": [
-                        {"cat": "mmap", "name": "data", "type": "float*", "width": 32}
-                    ],
-                    "tasks": {},
-                    "fifos": {}
-                }
-            }
-        }));
+        let mut program = mmap_design(&[mmap_port("elems")], &[("mid", mmap_port("data"))]);
+        program.tasks.get_mut("mid").unwrap().level = TaskLevel::Upper;
         let mut state = TopologyWithRtl::new(program);
         state
             .attach_module(
@@ -698,22 +670,27 @@ mod tests {
         assert_eq!(outer["elems"].id_width(), 34);
     }
 
-    #[test]
-    fn aggregate_propagates_nested_slave_threads() {
-        // Top shares elems between a leaf and an upper child which
-        // internally shares its data port between two leaves.
+    /// Top binds the same mmap to a leaf and an upper child. The upper
+    /// child forwards its data port to two instances of that leaf.
+    fn shared_child_design(parent_port: serde_json::Value, leaf_port: &str) -> Design {
         let mut program = mmap_design(
-            &[mmap_port("elems")],
-            &[("leaf", mmap_port("d")), ("mid", mmap_port("data"))],
+            &[parent_port],
+            &[("leaf", mmap_port(leaf_port)), ("mid", mmap_port("data"))],
         );
         let mut leaf = program.tasks["top"].tasks["leaf"][0].clone();
         leaf.args.insert(
-            "d".into(),
+            leaf_port.into(),
             tapa_ir::Arg::named("data", tapa_ir::ArgCategory::Mmap),
         );
         let mid = program.tasks.get_mut("mid").unwrap();
         mid.level = TaskLevel::Upper;
         mid.tasks.insert("leaf".into(), vec![leaf; 2]);
+        program
+    }
+
+    #[test]
+    fn aggregate_propagates_nested_slave_threads() {
+        let program = shared_child_design(mmap_port("elems"), "d");
         let state = TopologyWithRtl::new(program);
 
         let mid_conns = state.aggregate_mmap_connections("mid").unwrap();
@@ -733,53 +710,11 @@ mod tests {
     fn aggregate_rejects_hmap_with_internally_shared_child() {
         // A single hmap child port whose task internally shares the
         // mmap: unsupported, rejected at aggregation time.
-        let program = crate::design_from_fixture_json(serde_json::json!({
-            "top": "top",
-            "target": "xilinx-hls",
-            "tasks": {
-                "top": {
-                    "readable_name": "top",
-                    "level": "upper",
-                    "srcs": ["top.cpp"], "include_dirs": [], "defines": [],
-                    "synth": "hls",
-                    "ports": [
-                        {"cat": "mmap", "name": "elems", "type": "float*", "width": 32,
-                         "chan_count": 2, "chan_size": 1024}
-                    ],
-                    "tasks": {
-                        "mid": [{"args": {"data": {"arg": "elems", "cat": "mmap"}}}]
-                    },
-                    "fifos": {}
-                },
-                "mid": {
-                    "readable_name": "mid",
-                    "level": "upper",
-                    "srcs": ["mid.cpp"], "include_dirs": [], "defines": [],
-                    "synth": "hls",
-                    "ports": [
-                        {"cat": "mmap", "name": "data", "type": "float*", "width": 32}
-                    ],
-                    "tasks": {
-                        "leaf": [
-                            {"args": {"d": {"arg": "data", "cat": "mmap"}}},
-                            {"args": {"d": {"arg": "data", "cat": "mmap"}}}
-                        ]
-                    },
-                    "fifos": {}
-                },
-                "leaf": {
-                    "readable_name": "leaf",
-                    "level": "lower",
-                    "srcs": ["leaf.cpp"], "include_dirs": [], "defines": [],
-                    "synth": "hls",
-                    "ports": [
-                        {"cat": "mmap", "name": "d", "type": "float*", "width": 32}
-                    ],
-                    "tasks": {},
-                    "fifos": {}
-                }
-            }
-        }));
+        let mut port = mmap_port("elems");
+        port["chan_count"] = 2.into();
+        port["chan_size"] = 1024.into();
+        let mut program = shared_child_design(port, "d");
+        program.tasks.get_mut("top").unwrap().tasks.remove("leaf");
         let state = TopologyWithRtl::new(program);
         let result = state.aggregate_mmap_connections("top");
         assert!(
@@ -860,52 +795,8 @@ mod tests {
 
     #[test]
     fn aggregate_mmap_connections_preserves_nested_child_crossbar_id_width() {
-        let program = crate::design_from_fixture_json(serde_json::json!({
-            "top": "top",
-            "target": "xilinx-hls",
-            "tasks": {
-                "top": {
-                    "readable_name": "top",
-                    "level": "upper",
-                    "srcs": ["top.cpp"], "include_dirs": [], "defines": [],
-                    "synth": "hls",
-                    "ports": [
-                        {"cat": "mmap", "name": "elems", "type": "float*", "width": 32}
-                    ],
-                    "tasks": {
-                        "mid": [{"args": {"data": {"arg": "elems", "cat": "mmap"}}}]
-                    },
-                    "fifos": {}
-                },
-                "mid": {
-                    "readable_name": "mid",
-                    "level": "upper",
-                    "srcs": ["mid.cpp"], "include_dirs": [], "defines": [],
-                    "synth": "hls",
-                    "ports": [
-                        {"cat": "mmap", "name": "data", "type": "float*", "width": 32}
-                    ],
-                    "tasks": {
-                        "leaf": [
-                            {"args": {"mmap": {"arg": "data", "cat": "mmap"}}},
-                            {"args": {"mmap": {"arg": "data", "cat": "mmap"}}}
-                        ]
-                    },
-                    "fifos": {}
-                },
-                "leaf": {
-                    "readable_name": "leaf",
-                    "level": "lower",
-                    "srcs": ["leaf.cpp"], "include_dirs": [], "defines": [],
-                    "synth": "hls",
-                    "ports": [
-                        {"cat": "mmap", "name": "mmap", "type": "float*", "width": 32}
-                    ],
-                    "tasks": {},
-                    "fifos": {}
-                }
-            }
-        }));
+        let mut program = shared_child_design(mmap_port("elems"), "mmap");
+        program.tasks.get_mut("top").unwrap().tasks.remove("leaf");
         let state = TopologyWithRtl::new(program);
 
         let conns = state.aggregate_mmap_connections("top").unwrap();
@@ -918,53 +809,7 @@ mod tests {
 
     #[test]
     fn aggregate_mmap_connections_expands_wide_child_id_for_parent_crossbar() {
-        let program = crate::design_from_fixture_json(serde_json::json!({
-            "top": "top",
-            "target": "xilinx-hls",
-            "tasks": {
-                "top": {
-                    "readable_name": "top",
-                    "level": "upper",
-                    "srcs": ["top.cpp"], "include_dirs": [], "defines": [],
-                    "synth": "hls",
-                    "ports": [
-                        {"cat": "mmap", "name": "elems", "type": "float*", "width": 32}
-                    ],
-                    "tasks": {
-                        "mid": [{"args": {"data": {"arg": "elems", "cat": "mmap"}}}],
-                        "leaf": [{"args": {"mmap": {"arg": "elems", "cat": "mmap"}}}]
-                    },
-                    "fifos": {}
-                },
-                "mid": {
-                    "readable_name": "mid",
-                    "level": "upper",
-                    "srcs": ["mid.cpp"], "include_dirs": [], "defines": [],
-                    "synth": "hls",
-                    "ports": [
-                        {"cat": "mmap", "name": "data", "type": "float*", "width": 32}
-                    ],
-                    "tasks": {
-                        "leaf": [
-                            {"args": {"mmap": {"arg": "data", "cat": "mmap"}}},
-                            {"args": {"mmap": {"arg": "data", "cat": "mmap"}}}
-                        ]
-                    },
-                    "fifos": {}
-                },
-                "leaf": {
-                    "readable_name": "leaf",
-                    "level": "lower",
-                    "srcs": ["leaf.cpp"], "include_dirs": [], "defines": [],
-                    "synth": "hls",
-                    "ports": [
-                        {"cat": "mmap", "name": "mmap", "type": "float*", "width": 32}
-                    ],
-                    "tasks": {},
-                    "fifos": {}
-                }
-            }
-        }));
+        let program = shared_child_design(mmap_port("elems"), "mmap");
         let state = TopologyWithRtl::new(program);
 
         let conns = state.aggregate_mmap_connections("top").unwrap();
