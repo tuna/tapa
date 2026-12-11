@@ -8,16 +8,10 @@ use tapa_protocol::{
     HANDSHAKE_IDLE, HANDSHAKE_READY, HANDSHAKE_RST_N, HANDSHAKE_START,
 };
 use tapa_rtl::module::sanitize_array_name;
-use tapa_rtl::mutation::{simple_port, wide_port};
+use tapa_rtl::mutation::simple_port;
 use tapa_rtl::port::{Direction, Port};
 
-fn port_with_width(name: impl Into<String>, direction: Direction, width: u32) -> Port {
-    if width > 1 {
-        wide_port(name, direction, &(width - 1).to_string(), "0")
-    } else {
-        simple_port(name, direction)
-    }
-}
+use crate::passes::port_with_width;
 
 fn add_m_axi_ports(ports: &mut Vec<Port>, name: &str, data_width: u32) {
     ports.extend(crate::m_axi::build_m_axi_ports(

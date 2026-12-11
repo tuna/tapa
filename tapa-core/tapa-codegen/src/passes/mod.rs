@@ -19,6 +19,7 @@ use tapa_ir::floorplan::Coor;
 use tapa_ir::{Arg, SynthTarget, Task};
 use tapa_rtl::builder::Expr;
 use tapa_rtl::module::sanitize_array_name;
+use tapa_rtl::port::{Direction, Port, Width};
 
 use self::axi_pipeline::DirectAxiPipelinePlan;
 use self::distributed_control::DistributedControlPlan;
@@ -320,11 +321,19 @@ fn mmap_offset_source(parent: &str, mmap_connections: &BTreeMap<String, MMapConn
 }
 
 /// An explicit Verilog range for a vector. Single-bit signals are scalar.
-fn bit_range(width: u32) -> Option<tapa_rtl::port::Width> {
-    (width > 1).then(|| tapa_rtl::port::Width {
+fn bit_range(width: u32) -> Option<Width> {
+    (width > 1).then(|| Width {
         msb: vec![(width - 1).to_string()],
         lsb: vec!["0".to_owned()],
     })
+}
+
+pub fn port_with_width(name: impl Into<String>, direction: Direction, width: u32) -> Port {
+    Port {
+        name: name.into(),
+        direction,
+        width: bit_range(width),
+    }
 }
 
 fn width_wire(name: &str, width: u32) -> tapa_rtl::signal::Signal {

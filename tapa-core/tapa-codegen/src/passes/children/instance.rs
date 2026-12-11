@@ -6,8 +6,8 @@ use std::collections::BTreeMap;
 use tapa_ir::port::ArgCategory;
 use tapa_ir::{Arg, AxiEndpoint, Task};
 use tapa_protocol::{
-    frame_signals, stream_peek_port_name, stream_port_name, HANDSHAKE_CLK, HANDSHAKE_RST_N,
-    ISTREAM_SUFFIXES, M_AXI_PREFIX, OSTREAM_SUFFIXES,
+    frame_signals, m_axi_compact_ports, stream_peek_port_name, stream_port_name, AxiWidth,
+    HANDSHAKE_CLK, HANDSHAKE_RST_N, ISTREAM_SUFFIXES, M_AXI_PREFIX, OSTREAM_SUFFIXES,
 };
 use tapa_rtl::builder::{Expr, ModuleInstance, PortArg};
 use tapa_rtl::module::sanitize_array_name;
@@ -52,7 +52,7 @@ impl<'a> ChildMmapBindings<'a> {
         let mut bindings = BTreeMap::new();
         for conn in inputs.mmap_conns.values() {
             let crossbar = m_axi::needs_crossbar(conn);
-            let wire_id_width = m_axi::crossbar_slave_id_width(conn);
+            let wire_id_width = conn.slave_id_width();
             for (slave_index, slave) in conn.slaves.iter().enumerate() {
                 let idx = usize::try_from(slave.inst_idx).expect("index came from enumerate");
                 let binding = if crossbar {
@@ -387,13 +387,14 @@ fn add_direct_mmap_portargs(
     if child_rtl_filter.is_none_or(|module| module.find_port(&offset_port).is_some()) {
         port_args.push(PortArg::new(offset_port, Expr::ident(offset_sig)));
     }
-    for suffix in tapa_protocol::m_axi_compact_suffixes() {
+    for entry in m_axi_compact_ports() {
+        let suffix = entry.suffix;
         let child_axi_port = format!("m_axi_{child_port}{suffix}");
         if child_rtl_filter.is_none_or(|module| module.find_port(&child_axi_port).is_some()) {
             let wire_name = format!("{m_axi_wire_prefix}{suffix}");
             port_args.push(PortArg::new(
                 child_axi_port.as_str(),
-                direct_mmap_connection_expr(&wire_name, suffix, id_widths),
+                direct_mmap_connection_expr(&wire_name, entry.width_rule(), id_widths),
             ));
         }
     }
@@ -401,14 +402,13 @@ fn add_direct_mmap_portargs(
 
 fn direct_mmap_connection_expr(
     wire_name: &str,
-    suffix: &str,
+    width: AxiWidth,
     id_widths: Option<(u32, u32)>,
 ) -> Expr {
-    let is_id = matches!(suffix, "_ARID" | "_AWID" | "_BID" | "_RID");
-    let Some((target_width, child_width)) = id_widths else {
+    let (AxiWidth::Id, Some((target_width, child_width))) = (width, id_widths) else {
         return Expr::ident(wire_name);
     };
-    if !is_id || target_width <= 1 || child_width >= target_width {
+    if target_width <= 1 || child_width >= target_width {
         return Expr::ident(wire_name);
     }
     Expr::range(

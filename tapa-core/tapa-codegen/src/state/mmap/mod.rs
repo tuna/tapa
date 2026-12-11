@@ -143,8 +143,18 @@ impl MMapConnection {
     /// routing bits to identify the originating slave.
     #[must_use]
     pub fn id_width(&self) -> u32 {
-        let widest_child = self.slaves.iter().map(|s| s.id_width).max().unwrap_or(1);
-        id_width_for_child_threads(widest_child, self.thread_count())
+        id_width_for_child_threads(self.slave_id_width(), self.thread_count())
+    }
+
+    /// All slave wires carry the widest child ID, before the crossbar
+    /// adds its routing bits.
+    pub fn slave_id_width(&self) -> u32 {
+        self.slaves
+            .iter()
+            .map(|s| s.id_width)
+            .max()
+            .unwrap_or(1)
+            .max(1)
     }
 
     /// Crossbar slave count.
@@ -356,7 +366,7 @@ impl TopologyWithRtl {
 /// (`child_id_width`, at least 1) plus the routing bits needed to
 /// distinguish the `n` aggregated child threads.
 fn id_width_for_child_threads(child_id_width: u32, n: u32) -> u32 {
-    child_id_width.max(1) + routing_id_bits(n)
+    child_id_width + routing_id_bits(n)
 }
 
 /// The ID ports declared on `module` under the compact M-AXI `prefix`, each

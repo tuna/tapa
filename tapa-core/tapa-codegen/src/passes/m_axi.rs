@@ -7,13 +7,13 @@ use tapa_protocol::{
 };
 use tapa_rtl::builder::{ContinuousAssign, Expr, ModuleInstance, ParamArg, PortArg};
 use tapa_rtl::module::sanitize_array_name;
-use tapa_rtl::mutation::{simple_port, wide_port, MutableModule};
+use tapa_rtl::mutation::MutableModule;
 use tapa_rtl::port::{Direction, Port};
 
-use super::{width_wire, OPTIONAL_AXI_ADDRESS_PORTS};
+use super::{port_with_width, width_wire, OPTIONAL_AXI_ADDRESS_PORTS};
 use crate::error::CodegenError;
 use crate::passes::children;
-use crate::rtl_state::{routing_id_bits, MMapConnection};
+use crate::rtl_state::MMapConnection;
 use crate::state::views::{ModuleTable, OutputSet};
 
 /// Add M-AXI ports for a single memory-mapped argument to a module.
@@ -59,11 +59,7 @@ pub(crate) fn build_m_axi_ports(
             PortDir::Input => Direction::Input,
         };
         let width = entry.width(data_width, addr_width, id_width);
-        ports.push(if width > 1 {
-            wide_port(&port_name, direction, &(width - 1).to_string(), "0")
-        } else {
-            simple_port(&port_name, direction)
-        });
+        ports.push(port_with_width(port_name, direction, width));
     }
     ports
 }
@@ -109,10 +105,7 @@ pub(crate) fn build_crossbar_params(conn: &MMapConnection) -> Vec<ParamArg> {
             Expr::int(u64::from(conn.geometry.data_width())),
         ),
         ParamArg::new("ADDR_WIDTH", Expr::int(u64::from(AXI_ADDR_WIDTH))),
-        ParamArg::new(
-            "S_ID_WIDTH",
-            Expr::int(u64::from(crossbar_slave_id_width(conn))),
-        ),
+        ParamArg::new("S_ID_WIDTH", Expr::int(u64::from(conn.slave_id_width()))),
         ParamArg::new("M_ID_WIDTH", Expr::int(u64::from(conn.id_width()))),
     ];
 
@@ -150,18 +143,14 @@ pub(crate) fn build_crossbar_params(conn: &MMapConnection) -> Vec<ParamArg> {
     params
 }
 
-pub(crate) fn crossbar_slave_id_width(conn: &MMapConnection) -> u32 {
-    conn.id_width()
-        .saturating_sub(routing_id_bits(conn.thread_count()))
-        .max(1)
-}
-
-pub(crate) fn crossbar_slave_suffix_width(conn: &MMapConnection, suffix: &str) -> u32 {
-    if matches!(suffix, "_ARID" | "_AWID" | "_BID" | "_RID") {
-        crossbar_slave_id_width(conn)
-    } else {
-        resolve_suffix_width(suffix, conn.geometry.data_width())
-    }
+/// Downstream crossbar wires use the compact interface with the slave ID width.
+fn compact_widths(data_width: u32, id_width: u32) -> impl Iterator<Item = (&'static str, u32)> {
+    m_axi_compact_ports().map(move |port| {
+        (
+            port.suffix,
+            port.width(data_width, AXI_ADDR_WIDTH, id_width),
+        )
+    })
 }
 
 /// Build a crossbar instance for a validated connection.
@@ -185,8 +174,9 @@ pub(crate) fn build_crossbar_instance(conn: &MMapConnection) -> ModuleInstance {
         } else {
             format!("{M_AXI_PREFIX}{arg_name}")
         };
-        for suffix in m_axi_compact_suffixes() {
-            let signal = if is_hmap && suffix.ends_with("ADDR") {
+        for port in m_axi_compact_ports() {
+            let suffix = port.suffix;
+            let signal = if is_hmap && matches!(port.width_rule(), AxiWidth::Address) {
                 crossbar_master_addr_raw(&arg_name, channel_idx, suffix)
             } else {
                 format!("{m_prefix}{suffix}")
@@ -212,21 +202,6 @@ pub(crate) fn build_crossbar_instance(conn: &MMapConnection) -> ModuleInstance {
     ModuleInstance::new(module_name, instance_name)
         .with_params(params)
         .with_ports(ports)
-}
-
-/// Resolve the width of an M-AXI suffix from the protocol port-width
-/// table.
-///
-/// Uses the default address/ID widths ([`AXI_ADDR_WIDTH`],
-/// [`AXI_ID_WIDTH`]); unknown subports yield 1 via
-/// [`tapa_protocol::axi_subport_width`].
-pub(crate) fn resolve_suffix_width(suffix: &str, data_width: u32) -> u32 {
-    tapa_protocol::axi_subport_width(
-        tapa_protocol::axi_subport_from_suffix(suffix),
-        data_width,
-        tapa_protocol::AXI_ADDR_WIDTH,
-        tapa_protocol::AXI_ID_WIDTH,
-    )
 }
 
 /// Validate an mmap connection before crossbar generation.
@@ -467,7 +442,9 @@ pub(crate) fn add_crossbar_slave_id_padding(
     task_name: &str,
     mmap_bindings: &children::ChildMmapBindings<'_>,
 ) {
-    let mut assigns = Vec::new();
+    let Some(mm) = modules.get_mut(task_name) else {
+        return;
+    };
     for (parent, binding) in mmap_bindings.iter() {
         let &children::ChildMmapBinding::Crossbar {
             slave_index,
@@ -481,9 +458,11 @@ pub(crate) fn add_crossbar_slave_id_padding(
             continue;
         }
         let wire_prefix = crossbar_slave_prefix(parent, slave_index);
-        for suffix in ["_ARID", "_AWID"] {
-            let wire_name = format!("{wire_prefix}{suffix}");
-            assigns.push(ContinuousAssign::new(
+        for port in m_axi_compact_ports()
+            .filter(|p| p.direction == PortDir::Output && matches!(p.width_rule(), AxiWidth::Id))
+        {
+            let wire_name = format!("{wire_prefix}{}", port.suffix);
+            mm.add_assign(ContinuousAssign::new(
                 Expr::range(
                     Expr::ident(wire_name),
                     Expr::int(u64::from(target_width - 1)),
@@ -491,11 +470,6 @@ pub(crate) fn add_crossbar_slave_id_padding(
                 ),
                 Expr::int_const(target_width - child_width, 0),
             ));
-        }
-    }
-    if let Some(mm) = modules.get_mut(task_name) {
-        for assign in assigns {
-            mm.add_assign(assign);
         }
     }
 }
@@ -560,11 +534,13 @@ pub(crate) fn add_m_axi_and_crossbars(
                             tapa_rtl::module::sanitize_array_name(&conn.arg_name),
                             channel_idx
                         );
-                        for suffix in ["_ARADDR", "_AWADDR"] {
+                        for port in m_axi_compact_ports()
+                            .filter(|p| matches!(p.width_rule(), AxiWidth::Address))
+                        {
+                            let suffix = port.suffix;
                             let raw = crossbar_master_addr_raw(&conn.arg_name, channel_idx, suffix);
-                            let msb = (AXI_ADDR_WIDTH - 1).to_string();
-                            let _ = mm.add_signal(tapa_rtl::mutation::wide_wire(&raw, &msb, "0"));
-                            let local_addr = if addr_width >= 64 {
+                            let _ = mm.add_signal(width_wire(&raw, AXI_ADDR_WIDTH));
+                            let local_addr = if addr_width >= AXI_ADDR_WIDTH {
                                 Expr::ident(&raw)
                             } else {
                                 Expr::range(
@@ -582,12 +558,11 @@ pub(crate) fn add_m_axi_and_crossbars(
                     }
                 }
 
+                let id_width = conn.slave_id_width();
                 for slave_idx in 0..conn.slaves.len() {
                     let wire_prefix = crossbar_slave_prefix(&conn.arg_name, slave_idx);
-                    for suffix in tapa_protocol::m_axi_compact_suffixes() {
+                    for (suffix, width) in compact_widths(conn.geometry.data_width(), id_width) {
                         let wire_name = format!("{wire_prefix}{suffix}");
-                        // Resolve width from suffix name using protocol constants
-                        let width = crossbar_slave_suffix_width(conn, suffix);
                         let _ = mm.add_signal(width_wire(&wire_name, width));
                     }
                 }
@@ -738,12 +713,14 @@ mod tests {
     }
 
     #[test]
-    fn resolve_suffix_width_extracts_axi_subport_names() {
-        assert_eq!(resolve_suffix_width("_ARADDR", 512), 64);
-        assert_eq!(resolve_suffix_width("_AWADDR", 512), 64);
-        assert_eq!(resolve_suffix_width("_WDATA", 512), 512);
-        assert_eq!(resolve_suffix_width("_WSTRB", 512), 64);
-        assert_eq!(resolve_suffix_width("_RID", 512), 1);
+    fn compact_widths_follow_axi_subports() {
+        let widths =
+            compact_widths(512, AXI_ID_WIDTH).collect::<std::collections::BTreeMap<_, _>>();
+        assert_eq!(widths["_ARADDR"], 64);
+        assert_eq!(widths["_AWADDR"], 64);
+        assert_eq!(widths["_WDATA"], 512);
+        assert_eq!(widths["_WSTRB"], 64);
+        assert_eq!(widths["_RID"], 1);
     }
 
     #[test]
@@ -757,10 +734,12 @@ mod tests {
             geometry: tapa_ir::MemoryGeometry::new(32, None, None).unwrap(),
         };
 
-        assert_eq!(crossbar_slave_suffix_width(&conn, "_ARID"), 2);
-        assert_eq!(crossbar_slave_suffix_width(&conn, "_ARVALID"), 1);
-        assert_eq!(crossbar_slave_suffix_width(&conn, "_AWVALID"), 1);
-        assert_eq!(crossbar_slave_suffix_width(&conn, "_WDATA"), 32);
+        let widths = compact_widths(conn.geometry.data_width(), conn.slave_id_width())
+            .collect::<std::collections::BTreeMap<_, _>>();
+        assert_eq!(widths["_ARID"], 2);
+        assert_eq!(widths["_ARVALID"], 1);
+        assert_eq!(widths["_AWVALID"], 1);
+        assert_eq!(widths["_WDATA"], 32);
     }
 
     #[test]
