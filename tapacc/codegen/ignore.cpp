@@ -31,15 +31,16 @@ void IgnoreBackend::EmitScalarPort(const PortContext& p, CodeSink& out) const {
   EmitMmapPort(p, out);
 }
 
-void IgnoreBackend::RewriteTaskFunc(const TaskModel& task, bool /*is_top*/,
+bool IgnoreBackend::RewriteTaskFunc(const TaskModel& task, bool /*is_top*/,
                                     EditSink& edits) const {
   const clang::FunctionDecl* func = task.def;
-  if (!func->hasBody()) return;
+  if (!func->hasBody()) return false;
   // Replace the body with a shell of dummy port reads/writes only.
   CodeSink sink;
   EmitPortPreambles(task, /*is_top=*/false, sink);
   edits.ReplaceText(func->getBody()->getSourceRange(),
                     "{\n" + sink.Str() + "}\n");
+  return false;
 }
 
 void IgnoreBackend::StripOtherTask(const clang::FunctionDecl* /*func*/,
@@ -48,12 +49,13 @@ void IgnoreBackend::StripOtherTask(const clang::FunctionDecl* /*func*/,
   // backend); only the ignored task becomes a shell and helpers are cleared.
 }
 
-void IgnoreBackend::RewriteHelperFunc(const clang::FunctionDecl* func,
+bool IgnoreBackend::RewriteHelperFunc(const clang::FunctionDecl* func,
                                       EditSink& edits) const {
   // Clear non-task helper bodies in the ignore shell.
   if (func->hasBody()) {
     edits.ReplaceText(func->getBody()->getSourceRange(), "{}\n");
   }
+  return false;
 }
 
 }  // namespace tapa::cc

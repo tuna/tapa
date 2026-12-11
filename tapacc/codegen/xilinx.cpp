@@ -344,7 +344,7 @@ void XilinxBackend::WrapTaskDeclExternC(const clang::FunctionDecl* decl,
   RemoveInline(decl, edits);
 }
 
-void XilinxBackend::RewriteTaskFunc(const TaskModel& task, bool is_top,
+bool XilinxBackend::RewriteTaskFunc(const TaskModel& task, bool is_top,
                                     EditSink& edits) const {
   const clang::FunctionDecl* func = task.def;
   const Lvl lvl = LvlOf(task.level, is_top, is_vitis_);
@@ -355,7 +355,7 @@ void XilinxBackend::RewriteTaskFunc(const TaskModel& task, bool is_top,
     // declaration through its redeclaration chain; without it the header
     // would rewrite differently in the two translation units including it.
     if (lvl == Lvl::kTop) WrapTaskDeclExternC(func, edits);
-    return;
+    return false;
   }
   const std::string lines = InterfaceLines(task, is_top);
 
@@ -364,7 +364,7 @@ void XilinxBackend::RewriteTaskFunc(const TaskModel& task, bool is_top,
     edits.InsertTextAfterToken(func->getBody()->getBeginLoc(), "\n" + lines);
     RewriteStreamDefinitions(func, edits);
     RemoveInline(func, edits);
-    return;
+    return true;
   }
 
   // Middle level (and top level in non-Vitis mode, which LvlOf maps to
@@ -373,7 +373,7 @@ void XilinxBackend::RewriteTaskFunc(const TaskModel& task, bool is_top,
   if (lvl == Lvl::kMiddle) {
     edits.ReplaceText(func->getBody()->getSourceRange(), "{\n" + lines + "}\n");
     RemoveInline(func, edits);
-    return;
+    return false;
   }
 
   // Top level in Vitis mode: every declaration (forward decl + definition)
@@ -385,6 +385,7 @@ void XilinxBackend::RewriteTaskFunc(const TaskModel& task, bool is_top,
       WrapTaskDeclExternC(decl, edits);
     }
   }
+  return false;
 }
 
 void XilinxBackend::RewritePlKernel(const TaskModel& top,
@@ -426,14 +427,14 @@ void XilinxBackend::StripOtherTask(const clang::FunctionDecl* func,
   }
 }
 
-void XilinxBackend::RewriteHelperFunc(const clang::FunctionDecl* func,
+bool XilinxBackend::RewriteHelperFunc(const clang::FunctionDecl* func,
                                       EditSink& edits) const {
   // Only definitions are rewritten: a redeclaration shares the
   // definition's body (`hasBody()` looks through the chain), so rewriting
   // one too would insert every stream pragma a second time at the same
   // point, and the redeclaration's own inline keyword would emit the
   // opposite pragma at the definition.
-  if (!func->isThisDeclarationADefinition()) return;
+  if (!func->isThisDeclarationADefinition()) return false;
   // Non-task helpers keep their body; only stream declarations get depth
   // pragmas.
   RewriteStreamDefinitions(func, edits);
@@ -470,9 +471,10 @@ void XilinxBackend::RewriteHelperFunc(const clang::FunctionDecl* func,
   if (sm.isMacroBodyExpansion(body->getBeginLoc())) {
     llvm::errs() << "Warning: helper " << func->getNameAsString()
                  << " has a macro body; inline pragma not emitted\n";
-    return;
+    return true;
   }
   AddPragmaToBody(edits, body, is_inline ? "HLS inline" : "HLS inline off");
+  return true;
 }
 
 void XilinxBackend::LowerPipeline(int ii, const std::string& style,

@@ -13,11 +13,11 @@ class XilinxBackend final : public Backend {
 
   void RewriteSignature(const TaskModel& task, bool is_top,
                         EditSink& edits) const override;
-  void RewriteTaskFunc(const TaskModel& task, bool is_top,
+  bool RewriteTaskFunc(const TaskModel& task, bool is_top,
                        EditSink& edits) const override;
   void StripOtherTask(const clang::FunctionDecl* func,
                       EditSink& edits) const override;
-  void RewriteHelperFunc(const clang::FunctionDecl* func,
+  bool RewriteHelperFunc(const clang::FunctionDecl* func,
                          EditSink& edits) const override;
   void LowerPipeline(int ii, const std::string& style, const clang::Stmt* body,
                      EditSink& edits) const override;

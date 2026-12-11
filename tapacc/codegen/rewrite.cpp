@@ -142,14 +142,17 @@ void LowerFuncAttrs(const clang::FunctionDecl* func, const Backend& backend,
 
 // Lower every [[tapa::*]] loop and variable attribute in a function body to
 // backend pragmas and remove the attribute text. Walks only this body.
-void LowerAttrs(const clang::Stmt* stmt, clang::ASTContext& ctx,
-                const Backend& backend, EditSink& edits, bool in_block) {
+// A shell replaces the body wholesale. Keep diagnostics on its original
+// statements, but never edit a source range the backend already replaced.
+void LowerAttrs(const clang::Stmt* stmt, const Backend& backend,
+                EditSink& edits, bool keep_body, bool in_block = false) {
   if (stmt == nullptr) return;
+  auto& ctx = edits.getASTContext();
   // A DeclStmt is "in a block" exactly when its parent statement is one;
   // the recursion knows the parent, so no parent-map query is needed.
   const bool children_in_block = llvm::isa<clang::CompoundStmt>(stmt);
   for (const clang::Stmt* child : stmt->children()) {
-    LowerAttrs(child, ctx, backend, edits, children_in_block);
+    LowerAttrs(child, backend, edits, keep_body, children_in_block);
   }
 
   if (const auto* decls = llvm::dyn_cast<clang::DeclStmt>(stmt)) {
@@ -177,6 +180,7 @@ void LowerAttrs(const clang::Stmt* stmt, clang::ASTContext& ctx,
               .AddString(attr->getSpelling());
           continue;
         }
+        if (!keep_body) continue;
         backend.LowerDeclAttr(*attr, *var, *decls, edits);
         const clang::SourceRange r = attr->getRange();
         if (lowered
@@ -221,6 +225,7 @@ void LowerAttrs(const clang::Stmt* stmt, clang::ASTContext& ctx,
       return;
     }
   }
+  if (!keep_body) return;
   const clang::Stmt* body = LoopBody(sub);
   if (body == nullptr) body = GetRegionBody(sub);
   if (body == nullptr) body = sub;
@@ -550,6 +555,17 @@ std::string GuardStubClosing(const std::string& stub) {
   return "\n#else\n" + stub + ";\n#endif\n";
 }
 
+void RewriteHelper(const clang::FunctionDecl* func, const Backend& backend,
+                   EditSink& sink, bool params_first = false) {
+  sink.Describe("helper function '" + func->getNameAsString() + "'");
+  const bool keep_body = backend.RewriteHelperFunc(func, sink);
+  // Preserve pragma order at the common body insertion point.
+  if (params_first) LowerParamAttrs(func, backend, sink);
+  LowerFuncAttrs(func, backend, sink);
+  if (!params_first) LowerParamAttrs(func, backend, sink);
+  LowerAttrs(func->getBody(), backend, sink, keep_body);
+}
+
 }  // namespace
 
 void RewriteTreeFiles(const Program& program, SynthTarget default_target,
@@ -588,10 +604,11 @@ void RewriteTreeFiles(const Program& program, SynthTarget default_target,
 
   const auto rewrite_task = [&](const TaskModel& model, const Backend& backend,
                                 EditSink& sink) {
-    backend.RewriteTaskFunc(model, model.name == program.top, sink);
+    const bool keep_body =
+        backend.RewriteTaskFunc(model, model.name == program.top, sink);
     LowerParamAttrPragmas(model.def, backend, sink);
     LowerFuncAttrPragmas(model.def, backend, sink);
-    LowerAttrs(model.def->getBody(), ctx, backend, sink, /*in_block=*/false);
+    LowerAttrs(model.def->getBody(), backend, sink, keep_body);
   };
 
   const auto guard_definition = [&](const TaskModel& model,
@@ -684,11 +701,7 @@ void RewriteTreeFiles(const Program& program, SynthTarget default_target,
     }
     const auto rewrite_helper = [func](const TaskModel&, const Backend& backend,
                                        EditSink& variant_edits) {
-      backend.RewriteHelperFunc(func, variant_edits);
-      LowerFuncAttrs(func, backend, variant_edits);
-      LowerParamAttrs(func, backend, variant_edits);
-      LowerAttrs(func->getBody(), variant_edits.getASTContext(), backend,
-                 variant_edits, /*in_block=*/false);
+      RewriteHelper(func, backend, variant_edits);
     };
     guard_mixed_definition(variants, func, rewrite_helper);
   };
@@ -797,28 +810,19 @@ void RewriteTreeFiles(const Program& program, SynthTarget default_target,
       RemoveFuncAttrs(func, edits);
       shared.StripOtherTask(func, edits);
     } else {
-      edits.Describe("helper function '" + func->getNameAsString() + "'");
       if (target_defines.size() > 1) {
         guard_helper_definition(func);
       } else {
-        shared.RewriteHelperFunc(func, edits);
-        LowerFuncAttrs(func, shared, edits);
-        LowerParamAttrs(func, shared, edits);
-        LowerAttrs(func->getBody(), ctx, shared, edits, /*in_block=*/false);
+        RewriteHelper(func, shared, edits);
       }
     }
   }
 
   for (const clang::FunctionDecl* func : program.local_funcs) {
-    edits.Describe("helper function '" + func->getNameAsString() + "'");
     if (target_defines.size() > 1) {
       guard_helper_definition(func);
     } else {
-      shared.RewriteHelperFunc(func, edits);
-      LowerParamAttrs(func, shared, edits);
-      LowerFuncAttrs(func, shared, edits);
-      LowerAttrs(func->getBody(), ctx, shared, edits,
-                 /*in_block=*/false);
+      RewriteHelper(func, shared, edits, /*params_first=*/true);
     }
   }
 

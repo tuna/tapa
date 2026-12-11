@@ -1092,10 +1092,15 @@ int Next();
 // never reported as a leak. Left in place it would precede the
 // `extern "C"` a Vitis top's definition gains, which does not parse.
 constexpr char kTargetAttr[] = R"cpp(
+  static void Fill(float x, tapa::ostream<float>& out) {
+    [[tapa::pipeline]] for (int i = 0; i < 2; ++i)
+      out.write(x);
+  }
   [[tapa::target("ignore")]] void TargetTask(tapa::mmap<const float> mem,
                                              tapa::ostream<float>& out,
                                              unsigned long long n) {
-    for (unsigned long long i = 0; i < n; ++i) out.write(mem[i]);
+    [[tapa::pipeline]] for (unsigned long long i = 0; i < n; ++i)
+      Fill(mem[i], out);
   }
   void TargetTop(tapa::mmap<const float> mem, tapa::ostream<float>& out,
                  unsigned long long n) {
@@ -1112,6 +1117,12 @@ TEST(Rewrite, TargetAttrIsDroppedOnceConsumed) {
       << code;
   EXPECT_FALSE(Contains(code, "[[tapa::target")) << code;
   EXPECT_FALSE(Contains(code, "[[#ifdef")) << code;
+  // Only the HLS helper still has its loop. Its ignored variant and
+  // TargetTask both have shells, with no loop left to lower.
+  const auto pipeline = code.find("HLS pipeline");
+  ASSERT_NE(pipeline, std::string::npos) << code;
+  EXPECT_EQ(code.find("HLS pipeline", pipeline + 1), std::string::npos) << code;
+  EXPECT_FALSE(Contains(code, "[[tapa::pipeline")) << code;
 }
 
 }  // namespace

@@ -64,6 +64,8 @@ class Backend {
   // applied to every task in a file, not just the current one.
   //  - RewriteSignature: rewrite the parameter list (mmap -> uint64 offset,
   //    Vitis stream -> qdma_axis). Applied to every task func in the file.
+  //  - RewriteTaskFunc and RewriteHelperFunc return true when the
+  //    original body remains available for further edits.
   //  - RewriteTaskFunc: rewrite the body/shell of the *current* task (top-level
   //    extern-C shell, middle-level connection shell, lower-level preamble).
   //  - StripOtherTask: reduce a non-current task in this file to a signature.
@@ -72,11 +74,11 @@ class Backend {
   //  - LowerPipeline/LowerUnroll: lower a loop attribute to backend pragmas.
   virtual void RewriteSignature(const TaskModel& task, bool is_top,
                                 EditSink& edits) const = 0;
-  virtual void RewriteTaskFunc(const TaskModel& task, bool is_top,
+  virtual bool RewriteTaskFunc(const TaskModel& task, bool is_top,
                                EditSink& edits) const = 0;
   virtual void StripOtherTask(const clang::FunctionDecl* func,
                               EditSink& edits) const = 0;
-  virtual void RewriteHelperFunc(const clang::FunctionDecl* func,
+  virtual bool RewriteHelperFunc(const clang::FunctionDecl* func,
                                  EditSink& edits) const = 0;
   virtual void LowerPipeline(int ii, const std::string& style,
                              const clang::Stmt* body,

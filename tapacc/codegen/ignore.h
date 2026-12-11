@@ -12,11 +12,11 @@ class IgnoreBackend final : public Backend {
  public:
   // Ignore never rewrites signatures (no mmap -> offset).
   void RewriteSignature(const TaskModel&, bool, EditSink&) const override {}
-  void RewriteTaskFunc(const TaskModel& task, bool is_top,
+  bool RewriteTaskFunc(const TaskModel& task, bool is_top,
                        EditSink& edits) const override;
   void StripOtherTask(const clang::FunctionDecl* func,
                       EditSink& edits) const override;
-  void RewriteHelperFunc(const clang::FunctionDecl* func,
+  bool RewriteHelperFunc(const clang::FunctionDecl* func,
                          EditSink& edits) const override;
   // Loop attributes vanish with the replaced body; nothing to lower.
   void LowerPipeline(int, const std::string&, const clang::Stmt*,

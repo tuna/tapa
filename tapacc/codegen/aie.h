@@ -13,11 +13,12 @@ namespace tapa::cc {
 class AieBackend final : public Backend {
  public:
   void RewriteSignature(const TaskModel&, bool, EditSink&) const override {}
-  void RewriteTaskFunc(const TaskModel& task, bool is_top,
+  bool RewriteTaskFunc(const TaskModel& task, bool is_top,
                        EditSink& edits) const override;
   // Never the flow-wide backend: the flow is always a PL one.
   void StripOtherTask(const clang::FunctionDecl*, EditSink&) const override {}
-  void RewriteHelperFunc(const clang::FunctionDecl*, EditSink&) const override {
+  bool RewriteHelperFunc(const clang::FunctionDecl*, EditSink&) const override {
+    return true;
   }
   void LowerPipeline(int ii, const std::string& style, const clang::Stmt* body,
                      EditSink& edits) const override;
