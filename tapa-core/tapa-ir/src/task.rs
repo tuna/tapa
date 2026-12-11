@@ -110,15 +110,50 @@ pub struct Task {
     pub total_area: Option<Area>,
 }
 
+/// A child definition, the invocation's index under that name and its arguments.
+type Invocation<'g> = (&'g str, usize, &'g TaskInstance);
+
 impl Task {
-    /// Arguments in definition, instance and port order, with the child
-    /// definition and port name as written at the invocation.
-    pub(crate) fn arguments(&self) -> impl Iterator<Item = (&str, &str, &Arg)> {
+    /// Each invocation in graph order, indexed within its child definition.
+    pub(crate) fn invocations(&self) -> impl Iterator<Item = Invocation<'_>> {
         self.tasks.iter().flat_map(|(child, instances)| {
             instances
                 .iter()
-                .flat_map(|instance| &instance.args)
-                .map(move |(port, arg)| (child.as_str(), port.as_str(), arg))
+                .enumerate()
+                .map(move |(index, instance)| (child.as_str(), index, instance))
+        })
+    }
+
+    /// Walk invocations in preorder. Returning a child task and a new
+    /// scope descends into that instance before its next sibling. Finish
+    /// each scope after its children, including the root scope.
+    pub(crate) fn visit_instances<'g, S, E>(
+        &'g self,
+        root: S,
+        mut visit: impl FnMut(&mut S, Invocation<'g>) -> Result<Option<(&'g Self, S)>, E>,
+        mut finish: impl FnMut(&'g Self, S) -> Result<(), E>,
+    ) -> Result<(), E> {
+        let mut stack = vec![(self, root, self.invocations())];
+        while let Some((_, scope, children)) = stack.last_mut() {
+            if let Some(invocation) = children.next() {
+                if let Some((task, next)) = visit(scope, invocation)? {
+                    stack.push((task, next, task.invocations()));
+                }
+            } else if let Some((task, scope, _)) = stack.pop() {
+                finish(task, scope)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Arguments in definition, instance and port order, with the child
+    /// definition and port name as written at the invocation.
+    pub(crate) fn arguments(&self) -> impl Iterator<Item = (&str, &str, &Arg)> {
+        self.invocations().flat_map(|(child, _, instance)| {
+            instance
+                .args
+                .iter()
+                .map(move |(port, arg)| (child, port.as_str(), arg))
         })
     }
 

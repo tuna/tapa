@@ -310,23 +310,9 @@ impl AiePartition {
                 run_forever: false,
                 pl_less,
             },
-            top_streams: BTreeMap::new(),
             top_frames,
         };
-        for (child, instances) in &top.tasks {
-            if task(graph, child)?.synth != SynthTarget::Aie {
-                continue;
-            }
-            for (index, instance) in instances.iter().enumerate() {
-                check_invoke_step(child, instance.step, &mut builder.partition.run_forever)?;
-                let name = instance.canonical_name(child, index).into_owned();
-                let mut scope = BTreeMap::new();
-                for (port, arg) in &instance.args {
-                    scope.insert(port.clone(), builder.top_binding(child, port, arg)?);
-                }
-                builder.visit(child, index, &sanitize_identifier_name(&name), &scope)?;
-            }
-        }
+        builder.visit(top)?;
         builder.check_locations()?;
         builder.partition.check_top_frames(&graph.top)?;
         builder.partition.mark_cycles(graph, top);
@@ -678,32 +664,28 @@ pub fn inlined_instances(graph: &TaskGraph) -> Result<Vec<InlinedInstance>, AieE
         let Some(def) = graph.tasks.get(task) else {
             continue;
         };
+        let mut found = false;
+        for (child, index, instance) in def.invocations() {
+            if !expanded.contains(child) {
+                continue;
+            }
+            let name = scoped_name(&scope, &instance.canonical_name(child, index));
+            inlined.push(InlinedInstance {
+                parent: scope.clone(),
+                position: instance.position,
+                name: name.clone(),
+            });
+            scopes.push((name, child));
+            found = true;
+        }
         let mut positions = BTreeSet::new();
-        let total: usize = def.tasks.values().map(Vec::len).sum();
-        positions.extend(
-            def.tasks
+        if found
+            && def
+                .tasks
                 .values()
                 .flatten()
-                .map(|instance| instance.position),
-        );
-        let mut found = false;
-        for (child, instances) in def
-            .tasks
-            .iter()
-            .filter(|(child, _)| expanded.contains(child.as_str()))
+                .any(|instance| !positions.insert(instance.position))
         {
-            for (index, instance) in instances.iter().enumerate() {
-                let name = scoped_name(&scope, &instance.canonical_name(child, index));
-                inlined.push(InlinedInstance {
-                    parent: scope.clone(),
-                    position: instance.position,
-                    name: name.clone(),
-                });
-                scopes.push((name, child.as_str()));
-                found = true;
-            }
-        }
-        if found && positions.len() != total {
             return Err(AieError(format!(
                 "`{task}` has invokes at the same position; re-run `tapa analyze` so the task \
                  graph records where each invoke sits"
@@ -759,17 +741,15 @@ pub fn memory_crossings(graph: &TaskGraph) -> Result<Vec<MemoryCrossing>, AieErr
     let mut scopes = vec![(String::new(), graph.top.as_str())];
     while let Some((scope, task_name)) = scopes.pop() {
         let def = task(graph, task_name)?;
-        for (child, instances) in &def.tasks {
-            for (index, instance) in instances.iter().enumerate() {
-                let name = scoped_name(&scope, &instance.canonical_name(child, index));
-                if expanded.contains(child.as_str()) {
-                    scopes.push((name, child.as_str()));
-                } else if task(graph, child)?.synth == SynthTarget::Aie {
-                    sites.insert(
-                        sanitize_identifier_name(&name),
-                        (scope.clone(), instance.position),
-                    );
-                }
+        for (child, index, instance) in def.invocations() {
+            let name = scoped_name(&scope, &instance.canonical_name(child, index));
+            if expanded.contains(child) {
+                scopes.push((name, child));
+            } else if task(graph, child)?.synth == SynthTarget::Aie {
+                sites.insert(
+                    sanitize_identifier_name(&name),
+                    (scope.clone(), instance.position),
+                );
             }
         }
     }
@@ -913,108 +893,122 @@ fn endpoint_is_aie(graph: &TaskGraph, endpoint: Option<&EndpointRef>) -> bool {
         .is_some_and(|t| t.synth == SynthTarget::Aie)
 }
 
-/// What a name in a task's scope is bound to.
-#[derive(Debug, Clone)]
-enum Binding {
+/// Forward references to the original top argument or invoke-site constant
+/// until a kernel consumes them. Streams already have a partition index.
+#[derive(Clone, Copy)]
+enum Binding<'g> {
     Stream(usize),
-    Scalar(ScalarBinding),
-    /// A memory argument of the top, bound to an `async_mmap` port.
-    Memory(String),
-    /// That memory, once a leaf's port has its PLIO channels.
-    MemoryPort(AieMemoryPort),
+    Scalar(&'g ArgSource),
+    Memory(&'g str),
 }
+
+type Scope<'g> = BTreeMap<&'g str, Binding<'g>>;
 
 struct Builder<'g> {
     graph: &'g TaskGraph,
     partition: AiePartition,
-    /// Top-level FIFO name → stream index, created on first use.
-    top_streams: BTreeMap<String, usize>,
     top_frames: TopFrames,
 }
 
-impl Builder<'_> {
-    /// What one argument of a top-level AI Engine invoke is bound to.
-    fn top_binding(&mut self, child: &str, port: &str, arg: &Arg) -> Result<Binding, AieError> {
-        let graph = self.graph;
-        let top = task(graph, &graph.top)?;
-        match &arg.arg {
-            ArgSource::Literal(value) => Ok(Binding::Scalar(ScalarBinding::Constant(*value))),
-            ArgSource::Name(name) if arg.cat.is_scalar() => {
-                Ok(Binding::Scalar(ScalarBinding::Runtime(name.clone())))
-            }
-            ArgSource::Name(name) if arg.cat.is_stream() => {
-                if let Some(index) = self.top_streams.get(name) {
-                    return Ok(Binding::Stream(*index));
-                }
-                let fifo = top.fifos.get(name).filter(|fifo| fifo.depth.is_some());
-                let top_port = top.port(name).filter(|port| port.cat.is_stream());
-                if let (None, Some(top_port), true) = (fifo, top_port, self.partition.pl_less) {
-                    let aie_port = stream_port(graph, child, port)?;
-                    let frame = aie_port.frame;
-                    let words = aie_port.width.div_ceil(32);
-                    let input = top_port.cat.is_input_stream();
-                    let index = match self.top_frames {
-                        TopFrames::Gmio => self.push_stream(
-                            sanitize_identifier_name(name),
-                            name,
-                            words,
-                            frame,
-                            AieStreamKind::Gmio { input },
-                        ),
-                        TopFrames::Rings => self.push_ring(child, name, words, frame, input)?,
-                    };
-                    self.top_streams.insert(name.clone(), index);
-                    return Ok(Binding::Stream(index));
-                }
-                let Some(fifo) = fifo else {
-                    return Err(AieError(format!(
-                        "port `{port}` of the AI Engine task `{child}` is bound to the top \
-                         task's port `{name}`; connect an AI Engine task to the PL through a \
-                         stream the top declares"
-                    )));
-                };
-                let producer_aie = endpoint_is_aie(graph, fifo.produced_by.as_ref());
-                let consumer_aie = endpoint_is_aie(graph, fifo.consumed_by.as_ref());
-                let aie_port = stream_port(graph, child, port)?;
-                let words = aie_port.width.div_ceil(32);
-                let frame = aie_port.frame;
-                let kind = if producer_aie && consumer_aie {
-                    AieStreamKind::net(name, fifo, words)?
-                } else {
-                    let bits = u64::from(words) * 32;
-                    let width = aie_port.aie_plio.map_or(bits, u64::from);
-                    if bits > MAX_PLIO_BITS {
-                        return Err(AieError(format!(
-                            "stream `{name}` between the PL and the AI Engine task `{child}` \
-                             carries {bits}-bit elements; a PL↔AI Engine stream carries at most \
-                             {MAX_PLIO_BITS} bits per element, so split it into \
-                             tapa::vec_t<T, 4> elements of 32-bit T"
-                        )));
-                    }
-                    AieStreamKind::Plio {
-                        input: !producer_aie,
-                        width: plio_width(width),
-                    }
-                };
-                let index =
-                    self.push_stream(sanitize_identifier_name(name), name, words, frame, kind);
-                self.top_streams.insert(name.clone(), index);
-                Ok(Binding::Stream(index))
-            }
-            // An upper task's `mmap` reaches each of its tasks as their own
-            // `async_mmap`, as on the PL.
-            ArgSource::Name(name)
-                if matches!(arg.cat, ArgCategory::AsyncMmap | ArgCategory::Mmap)
-                    && top.port(name).is_some_and(|p| p.cat.is_mmap_like()) =>
-            {
-                Ok(Binding::Memory(name.clone()))
-            }
-            ArgSource::Name(name) => Err(AieError(format!(
-                "port `{port}` of the AI Engine task `{child}` is bound to the memory `{name}`; \
-                 an AI Engine task reaches memory only through a `tapa::async_mmap<T>&` port \
-                 (or an upper task's `tapa::mmap<T>`) bound to a memory argument of the top"
-            ))),
+impl<'g> Builder<'g> {
+    /// Resolve a single invoke argument. Inside an upper task all names
+    /// already have bindings. Top-level streams get indices on first use.
+    fn binding(
+        &mut self,
+        parent: &str,
+        child: &str,
+        port: &str,
+        arg: &'g Arg,
+        scope: &mut Scope<'g>,
+    ) -> Result<Binding<'g>, AieError> {
+        let Some(name) = arg.name() else {
+            return Ok(Binding::Scalar(&arg.arg));
+        };
+        if parent != self.graph.top {
+            return scope.get(name).copied().ok_or_else(|| {
+                AieError(format!(
+                    "`{name}` bound to `{child}.{port}` in the AI Engine task \
+                     `{parent}` is neither a stream it declares nor one of its ports"
+                ))
+            });
         }
+        if arg.cat.is_scalar() {
+            return Ok(Binding::Scalar(&arg.arg));
+        }
+        let top = task(self.graph, parent)?;
+        if arg.cat.is_stream() {
+            if let Some(&binding) = scope.get(name) {
+                return Ok(binding);
+            }
+            let binding = Binding::Stream(self.top_stream(top, child, port, name)?);
+            scope.insert(name, binding);
+            return Ok(binding);
+        }
+        // An upper task's `mmap` reaches each of its tasks as their own
+        // `async_mmap`, as on the PL.
+        if arg.cat.is_mmap_like() && top.port(name).is_some_and(|p| p.cat.is_mmap_like()) {
+            return Ok(Binding::Memory(name));
+        }
+        Err(AieError(format!(
+            "port `{port}` of the AI Engine task `{child}` is bound to the memory `{name}`; \
+             an AI Engine task reaches memory only through a `tapa::async_mmap<T>&` port \
+             (or an upper task's `tapa::mmap<T>`) bound to a memory argument of the top"
+        )))
+    }
+
+    /// A FIFO at the top can cross fabrics. An external stream of a
+    /// PL-less top carries frames over GMIO or a ring.
+    fn top_stream(
+        &mut self,
+        top: &Task,
+        child: &str,
+        port: &str,
+        name: &str,
+    ) -> Result<usize, AieError> {
+        let graph = self.graph;
+        let fifo = top.fifos.get(name).filter(|fifo| fifo.depth.is_some());
+        let external = top
+            .port(name)
+            .filter(|p| p.cat.is_stream() && self.partition.pl_less);
+        if fifo.is_none() && external.is_none() {
+            return Err(AieError(format!(
+                "port `{port}` of the AI Engine task `{child}` is bound to the top \
+                 task's port `{name}`; connect an AI Engine task to the PL through a \
+                 stream the top declares"
+            )));
+        }
+        let aie_port = stream_port(graph, child, port)?;
+        let words = aie_port.width.div_ceil(32);
+        let frame = aie_port.frame;
+        let kind = if let Some(fifo) = fifo {
+            let producer_aie = endpoint_is_aie(graph, fifo.produced_by.as_ref());
+            let consumer_aie = endpoint_is_aie(graph, fifo.consumed_by.as_ref());
+            if producer_aie && consumer_aie {
+                AieStreamKind::net(name, fifo, words)?
+            } else {
+                let bits = u64::from(words) * 32;
+                let width = aie_port.aie_plio.map_or(bits, u64::from);
+                if bits > MAX_PLIO_BITS {
+                    return Err(AieError(format!(
+                        "stream `{name}` between the PL and the AI Engine task `{child}` \
+                         carries {bits}-bit elements; a PL↔AI Engine stream carries at most \
+                         {MAX_PLIO_BITS} bits per element, so split it into \
+                         tapa::vec_t<T, 4> elements of 32-bit T"
+                    )));
+                }
+                AieStreamKind::Plio {
+                    input: !producer_aie,
+                    width: plio_width(width),
+                }
+            }
+        } else {
+            let input = external.is_some_and(|p| p.cat.is_input_stream());
+            match self.top_frames {
+                TopFrames::Gmio => AieStreamKind::Gmio { input },
+                TopFrames::Rings => return self.push_ring(child, name, words, frame, input),
+            }
+        };
+        Ok(self.push_stream(sanitize_identifier_name(name), name, words, frame, kind))
     }
 
     /// The PLIO channels of a leaf's `async_mmap` port, one set per
@@ -1143,33 +1137,45 @@ impl Builder<'_> {
         Ok(frames)
     }
 
-    /// Flattens one AI Engine task instance whose ports are bound by `scope`.
-    fn visit(
+    /// Flatten the AI Engine subtree in graph order.
+    fn visit(&mut self, top: &'g Task) -> Result<(), AieError> {
+        let graph = self.graph;
+        top.visit_instances(
+            (graph.top.as_str(), String::new(), Scope::new()),
+            |(parent, path, scope), (child, index, instance)| {
+                let def = task(graph, child)?;
+                if *parent == graph.top && def.synth != SynthTarget::Aie {
+                    return Ok(None);
+                }
+                check_invoke_step(child, instance.step, &mut self.partition.run_forever)?;
+                let mut bindings = Scope::new();
+                for (port, arg) in &instance.args {
+                    bindings.insert(port, self.binding(parent, child, port, arg, scope)?);
+                }
+                let name = instance.canonical_name(child, index);
+                let path = sanitize_identifier_name(&scoped_name(path, &name));
+                if def.level == TaskLevel::Lower {
+                    let kernel = self.kernel(child, index, &path, def, &bindings)?;
+                    self.partition.kernels.push(kernel);
+                    Ok(None)
+                } else {
+                    self.bind_nets(def, &path, &mut bindings)?;
+                    Ok(Some((def, (child, path, bindings))))
+                }
+            },
+            |_, _| Ok(()),
+        )
+    }
+
+    /// Each FIFO declared inside an AI Engine upper task is a local net.
+    /// Its children see that net before a forwarded port of the same name.
+    fn bind_nets(
         &mut self,
-        task_name: &str,
-        index: usize,
+        def: &'g Task,
         path: &str,
-        scope: &BTreeMap<String, Binding>,
+        scope: &mut Scope<'g>,
     ) -> Result<(), AieError> {
         let graph = self.graph;
-        let def = task(graph, task_name)?;
-        if def.level == TaskLevel::Lower {
-            let mut scope = Cow::Borrowed(scope);
-            for port in def.ports.iter().filter(|p| p.cat == ArgCategory::AsyncMmap) {
-                if let Some(Binding::Memory(memory)) = scope.get(&port.name).cloned() {
-                    let bound = self.memory_port(task_name, path, port, memory)?;
-                    scope
-                        .to_mut()
-                        .insert(port.name.clone(), Binding::MemoryPort(bound));
-                }
-            }
-            let kernel = Self::kernel(task_name, index, path, def, &scope)?;
-            self.partition.kernels.push(kernel);
-            return Ok(());
-        }
-        // An AI Engine upper task: its FIFOs are nets; its children see
-        // either those nets or the bindings of the upper task's own ports.
-        let mut inner: BTreeMap<String, Binding> = BTreeMap::new();
         for (fifo_name, fifo) in &def.fifos {
             let Some(endpoint) = graph
                 .fifo_endpoint(def, fifo_name, EndpointRole::Producer)
@@ -1187,45 +1193,18 @@ impl Builder<'_> {
                 frame,
                 AieStreamKind::net(fifo_name, fifo, words)?,
             );
-            inner.insert(fifo_name.clone(), Binding::Stream(stream));
-        }
-        for (child, instances) in &def.tasks {
-            for (child_index, instance) in instances.iter().enumerate() {
-                check_invoke_step(child, instance.step, &mut self.partition.run_forever)?;
-                let mut child_scope = BTreeMap::new();
-                for (port, arg) in &instance.args {
-                    let binding = match &arg.arg {
-                        ArgSource::Literal(value) => {
-                            Binding::Scalar(ScalarBinding::Constant(*value))
-                        }
-                        ArgSource::Name(name) => inner
-                            .get(name)
-                            .or_else(|| scope.get(name))
-                            .cloned()
-                            .ok_or_else(|| {
-                                AieError(format!(
-                                    "`{name}` bound to `{child}.{port}` in the AI Engine task \
-                                     `{task_name}` is neither a stream it declares nor one of \
-                                     its ports"
-                                ))
-                            })?,
-                    };
-                    child_scope.insert(port.clone(), binding);
-                }
-                let child_name = instance.canonical_name(child, child_index);
-                let child_path = sanitize_identifier_name(&scoped_name(path, &child_name));
-                self.visit(child, child_index, &child_path, &child_scope)?;
-            }
+            scope.insert(fifo_name, Binding::Stream(stream));
         }
         Ok(())
     }
 
     fn kernel(
+        &mut self,
         task_name: &str,
         index: usize,
         path: &str,
         def: &Task,
-        scope: &BTreeMap<String, Binding>,
+        scope: &Scope<'_>,
     ) -> Result<AieKernel, AieError> {
         let mut ports = Vec::new();
         for port in &def.ports {
@@ -1252,7 +1231,7 @@ impl Builder<'_> {
                     frame: port.frame,
                 }
             } else if port.cat.is_scalar() {
-                let Some(Binding::Scalar(value)) = scope.get(&port.name) else {
+                let Some(Binding::Scalar(value)) = scope.get(port.name.as_str()) else {
                     return Err(AieError(format!(
                         "scalar port `{}` of the AI Engine task `{task_name}` is not bound to \
                          a top-task scalar or a constant",
@@ -1262,10 +1241,15 @@ impl Builder<'_> {
                 AiePortKind::Scalar {
                     ctype: port.ctype.clone(),
                     width: port.width,
-                    value: value.clone(),
+                    value: match value {
+                        ArgSource::Name(name) => ScalarBinding::Runtime(name.clone()),
+                        ArgSource::Literal(value) => ScalarBinding::Constant(*value),
+                    },
                 }
-            } else if let Some(Binding::MemoryPort(memory)) = scope.get(&port.name) {
-                AiePortKind::Memory(memory.clone())
+            } else if let (ArgCategory::AsyncMmap, Some(Binding::Memory(memory))) =
+                (port.cat, scope.get(port.name.as_str()))
+            {
+                AiePortKind::Memory(self.memory_port(task_name, path, port, memory.to_string())?)
             } else {
                 return Err(AieError(format!(
                     "the AI Engine task `{task_name}` takes the memory port `{}`; an AI Engine \
@@ -1299,6 +1283,9 @@ impl Builder<'_> {
     /// and no two kernels may share a tile.
     fn check_locations(&self) -> Result<(), AieError> {
         for (name, def) in &self.graph.tasks {
+            if def.aie_location.is_empty() {
+                continue;
+            }
             let instances = self
                 .partition
                 .kernels

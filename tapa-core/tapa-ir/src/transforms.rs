@@ -1,6 +1,6 @@
 //! Task-graph transforms: hierarchy flattening and global naming.
 //!
-//! - [`flatten`] recursively lifts every leaf-task instance under the
+//! - [`flatten`] lifts every leaf-task instance under the
 //!   top task while preserving FIFO connectivity and global names.
 //! - [`flatten_with_origins`] also retains original instance ownership as
 //!   typed references for control lowering, without copying invocation policy.
@@ -84,7 +84,6 @@ impl FlatProjection {
 
 struct FlatInstances {
     leaves: BTreeMap<String, Vec<TaskInstance>>,
-    fifos: BTreeMap<String, InterconnectDefinition>,
     occurrences: Vec<TaskOccurrence>,
 }
 
@@ -136,8 +135,7 @@ pub enum TransformError {
 /// Build a fresh [`TaskGraph`] with all leaf-task instances re-parented
 /// under the top task.
 ///
-/// Upper-level descendants are traversed recursively; their leaf tasks and
-/// FIFO connections are rewritten into the top task's scope.
+/// Each leaf and its FIFO connections are rewritten into the top task's scope.
 pub fn flatten(graph: &TaskGraph) -> Result<TaskGraph, TransformError> {
     Ok(flatten_with_origins(graph)?.flat)
 }
@@ -157,13 +155,8 @@ pub fn flatten_with_origins(graph: &TaskGraph) -> Result<FlatProjection, Transfo
         return Err(TransformError::TopIsLeaf(top_name.clone()));
     }
 
-    // Recursively inline every upper descendant: leaf instantiations
-    // float up to the top, FIFOs that live inside nested upper tasks
-    // are rewritten to their global names (`<fifo>_<inst_path>_<top>`)
-    // and stitched back together against the collected leaves.
     let mut collected = FlatInstances {
         leaves: BTreeMap::new(),
-        fifos: BTreeMap::new(),
         occurrences: vec![TaskOccurrence {
             parent: None,
             source: None,
@@ -171,18 +164,58 @@ pub fn flatten_with_origins(graph: &TaskGraph) -> Result<FlatProjection, Transfo
             flat_endpoint: None,
         }],
     };
-    collect_leaves_recursive(
-        graph,
-        top_def,
-        top_name,
-        &BTreeMap::new(),
-        OccurrenceId(0),
-        &mut collected,
+    let mut fifos = BTreeMap::new();
+    let names = scoped_fifos(top_def, true, |name| format!("{name}_{top_name}"));
+    top_def.visit_instances(
+        (OccurrenceId(0), names, BTreeMap::new()),
+        |(owner, names, bindings), (child, index, instance)| {
+            let def = graph
+                .tasks
+                .get(child)
+                .ok_or_else(|| TransformError::MissingTop(child.to_owned()))?;
+            let source = EndpointRef(
+                child.to_owned(),
+                u32::try_from(index).expect("instance count fits u32"),
+            );
+            let args = scoped_args(instance, names, bindings);
+            let path = &collected.occurrences[owner.0].global_name;
+            let qualify = |name: &str| format!("{name}_{path}");
+            if def.level == TaskLevel::Lower {
+                // Only explicit names nested below the top need a scope.
+                let name = if *owner == OccurrenceId(0) {
+                    instance.name.clone()
+                } else {
+                    instance.name.as_deref().map(qualify)
+                };
+                collected.push_leaf(
+                    *owner,
+                    source,
+                    TaskInstance {
+                        name,
+                        args,
+                        step: instance.step,
+                        position: instance.position,
+                    },
+                );
+                return Ok(None);
+            }
+            let path = qualify(&instance.canonical_name(child, index));
+            let names = scoped_fifos(def, false, |name| format!("{name}_{path}"));
+            let id = OccurrenceId(collected.occurrences.len());
+            collected.occurrences.push(TaskOccurrence {
+                parent: Some(*owner),
+                source: Some(source),
+                global_name: path,
+                flat_endpoint: None,
+            });
+            Ok(Some((def, (id, names, args))))
+        },
+        |task, (_, names, _)| lift_fifos(task, names, &mut fifos),
     )?;
 
     // Endpoints resolve only once every instantiation's argument
     // bindings are final.
-    backfill_endpoints(&collected.leaves, &mut collected.fifos);
+    backfill_endpoints(&collected.leaves, &mut fifos);
 
     let mut new_tasks = BTreeMap::new();
     for child_name in collected.leaves.keys() {
@@ -192,7 +225,7 @@ pub fn flatten_with_origins(graph: &TaskGraph) -> Result<FlatProjection, Transfo
     }
     let mut new_top_def = top_def.clone();
     new_top_def.tasks = collected.leaves;
-    new_top_def.fifos = collected.fifos;
+    new_top_def.fifos = fifos;
     new_tasks.insert(top_name.clone(), new_top_def);
 
     Ok(FlatProjection {
@@ -293,102 +326,33 @@ fn inline_into(graph: &mut TaskGraph, parent: &str, child: &str) -> Result<(), T
         }
         let scope = instance.canonical_name(child, index);
         let fifos = scoped_fifos(&def, false, |name| scoped_name(&scope, name));
-        for (grandchild, inner) in &def.tasks {
-            for (inner_index, inner_instance) in inner.iter().enumerate() {
-                if inner_instance.step > 0 {
-                    return Err(refuse(format!(
-                        "it invokes `{grandchild}` sequentially (step {})",
-                        inner_instance.step
-                    )));
-                }
-                let name = inner_instance.canonical_name(grandchild, inner_index);
-                owner
-                    .tasks
-                    .entry(grandchild.clone())
-                    .or_default()
-                    .push(TaskInstance {
-                        name: Some(scoped_name(&scope, &name)),
-                        args: scoped_args(inner_instance, &fifos, &instance.args),
-                        step: if instance.step < 0 {
-                            -1
-                        } else {
-                            inner_instance.step
-                        },
-                        position: instance.position,
-                    });
+        for (grandchild, inner_index, inner_instance) in def.invocations() {
+            if inner_instance.step > 0 {
+                return Err(refuse(format!(
+                    "it invokes `{grandchild}` sequentially (step {})",
+                    inner_instance.step
+                )));
             }
+            let name = inner_instance.canonical_name(grandchild, inner_index);
+            owner
+                .tasks
+                .entry(grandchild.to_owned())
+                .or_default()
+                .push(TaskInstance {
+                    name: Some(scoped_name(&scope, &name)),
+                    args: scoped_args(inner_instance, &fifos, &instance.args),
+                    step: if instance.step < 0 {
+                        -1
+                    } else {
+                        inner_instance.step
+                    },
+                    position: instance.position,
+                });
         }
         lift_fifos(&def, fifos, &mut owner.fifos)?;
     }
     backfill_endpoints(&owner.tasks, &mut owner.fifos);
     Ok(())
-}
-
-/// Collect leaves in preorder, resolving each invocation against its
-/// owner's FIFO names and already resolved port bindings. The scope path
-/// starts at the top and gains an instance prefix at each descent.
-fn collect_leaves_recursive(
-    graph: &TaskGraph,
-    def: &Task,
-    scope_path: &str,
-    bindings: &BTreeMap<String, Arg>,
-    owner: OccurrenceId,
-    collected: &mut FlatInstances,
-) -> Result<(), TransformError> {
-    let is_top_scope = owner == OccurrenceId(0);
-    let fifos = scoped_fifos(def, is_top_scope, |name| format!("{name}_{scope_path}"));
-
-    for (child_def_name, instances) in &def.tasks {
-        for (idx, inst) in instances.iter().enumerate() {
-            let resolved_args = scoped_args(inst, &fifos, bindings);
-            let child_def = graph
-                .tasks
-                .get(child_def_name)
-                .ok_or_else(|| TransformError::MissingTop(child_def_name.clone()))?;
-            let source = EndpointRef(
-                child_def_name.clone(),
-                u32::try_from(idx).expect("instance count fits u32"),
-            );
-            if child_def.level == TaskLevel::Lower {
-                let instance = TaskInstance {
-                    // Explicit names are local to an upper instance;
-                    // promoted leaves need the ancestor path. Direct top
-                    // names and globally indexed automatic names stay intact.
-                    name: inst.name.as_ref().map(|name| {
-                        if is_top_scope {
-                            name.clone()
-                        } else {
-                            format!("{name}_{scope_path}")
-                        }
-                    }),
-                    args: resolved_args,
-                    step: inst.step,
-                    position: inst.position,
-                };
-                collected.push_leaf(owner, source, instance);
-            } else {
-                let inst_name = inst.canonical_name(child_def_name, idx);
-                let child_scope = format!("{inst_name}_{scope_path}");
-                let child_occurrence = OccurrenceId(collected.occurrences.len());
-                collected.occurrences.push(TaskOccurrence {
-                    parent: Some(owner),
-                    source: Some(source),
-                    global_name: child_scope.clone(),
-                    flat_endpoint: None,
-                });
-                collect_leaves_recursive(
-                    graph,
-                    child_def,
-                    &child_scope,
-                    &resolved_args,
-                    child_occurrence,
-                    collected,
-                )?;
-            }
-        }
-    }
-
-    lift_fifos(def, fifos, &mut collected.fifos)
 }
 
 /// Nested external FIFOs resolve through their owner's port bindings.
