@@ -66,22 +66,20 @@ pub fn generate_child_signals<'ctx>(
     let task = &design.tasks[stage.task_name];
     let bindings = ChildMmapBindings::by_instance(task, inputs);
     let direct = ChildMmapBindings::default();
-    for (child_name, instances) in &task.tasks {
-        for (idx, instance) in instances.iter().enumerate() {
-            let name = instance.canonical_name(child_name, idx);
-            let sig = InstanceSignals::new(
-                tapa_rtl::module::sanitize_identifier_name(&name),
-                instance.step < 0,
-            );
-            let inst = ChildInstance {
-                child_name,
-                logical_inst_name: &name,
-                sig: &sig,
-                args: &instance.args,
-            };
-            let memory = bindings.get(&(child_name.as_str(), idx)).unwrap_or(&direct);
-            wire_child_instance(&mut stage, control, &inst, memory)?;
-        }
+    for (child_name, idx, instance) in task.invocations() {
+        let name = instance.canonical_name(child_name, idx);
+        let sig = InstanceSignals::new(
+            tapa_rtl::module::sanitize_identifier_name(&name),
+            instance.step < 0,
+        );
+        let inst = ChildInstance {
+            child_name,
+            logical_inst_name: &name,
+            sig: &sig,
+            args: &instance.args,
+        };
+        let memory = bindings.get(&(child_name, idx)).unwrap_or(&direct);
+        wire_child_instance(&mut stage, control, &inst, memory)?;
     }
 
     if let TaskControl::Local(fsm) = control {

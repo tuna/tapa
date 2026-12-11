@@ -298,18 +298,16 @@ pub(super) fn thread_views(graph: &TaskGraph, modules: &mut ModuleTable<'_>, tas
     // Bindings name each channel of an array separately. Only a channel
     // forwarded to a view changes interface, even in a mixed array.
     let mut views = BTreeMap::<&str, Vec<_>>::new();
-    for (child, instances) in &task.tasks {
-        for (child_port, arg) in instances.iter().flat_map(|instance| &instance.args) {
-            let Some(name) = arg.name() else { continue };
-            if !arg.cat.is_stream() || task.fifos.contains_key(name) {
-                continue;
-            }
-            let Some(frame) = graph.view_frame(child, child_port) else {
-                continue;
-            };
-            if let Some(port) = task.port(name) {
-                views.entry(&port.name).or_default().push((name, frame));
-            }
+    for (child, _, child_port, arg) in task.arguments() {
+        let Some(name) = arg.name() else { continue };
+        if !arg.cat.is_stream() || task.fifos.contains_key(name) {
+            continue;
+        }
+        let Some(frame) = graph.view_frame(child, child_port) else {
+            continue;
+        };
+        if let Some(port) = task.port(name) {
+            views.entry(&port.name).or_default().push((name, frame));
         }
     }
     // Keep the upper task's declaration order independent of its invocations.

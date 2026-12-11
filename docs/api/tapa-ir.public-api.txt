@@ -3242,6 +3242,8 @@ pub tapa_ir::task::Task::synth: tapa_ir::synth_target::SynthTarget
 pub tapa_ir::task::Task::tasks: alloc::collections::btree::map::BTreeMap<alloc::string::String, alloc::vec::Vec<tapa_ir::instance::TaskInstance>>
 pub tapa_ir::task::Task::total_area: core::option::Option<tapa_ir::floorplan::Area>
 impl tapa_ir::task::Task
+pub fn tapa_ir::task::Task::arguments(&self) -> impl core::iter::traits::iterator::Iterator<Item = (&str, usize, &str, &tapa_ir::instance::Arg)>
+pub fn tapa_ir::task::Task::invocations(&self) -> impl core::iter::traits::iterator::Iterator<Item = tapa_ir::task::Invocation<'_>>
 pub fn tapa_ir::task::Task::port(&self, &str) -> core::option::Option<&tapa_ir::port::Port>
 impl core::clone::Clone for tapa_ir::task::Task
 pub fn tapa_ir::task::Task::clone(&self) -> tapa_ir::task::Task
@@ -3289,6 +3291,7 @@ pub unsafe fn tapa_ir::task::Task::clone_to_uninit(&self, *mut u8)
 impl<T> core::convert::From<T> for tapa_ir::task::Task
 pub fn tapa_ir::task::Task::from(T) -> T
 impl<T> serde_core::de::DeserializeOwned for tapa_ir::task::Task where T: for<'de> serde_core::de::Deserialize<'de>
+pub type tapa_ir::task::Invocation<'g> = (&'g str, usize, &'g tapa_ir::instance::TaskInstance)
 pub mod tapa_ir::transforms
 pub enum tapa_ir::transforms::TransformError
 pub tapa_ir::transforms::TransformError::FifoNameCollision(alloc::string::String)
@@ -6473,6 +6476,8 @@ pub tapa_ir::Task::synth: tapa_ir::synth_target::SynthTarget
 pub tapa_ir::Task::tasks: alloc::collections::btree::map::BTreeMap<alloc::string::String, alloc::vec::Vec<tapa_ir::instance::TaskInstance>>
 pub tapa_ir::Task::total_area: core::option::Option<tapa_ir::floorplan::Area>
 impl tapa_ir::task::Task
+pub fn tapa_ir::task::Task::arguments(&self) -> impl core::iter::traits::iterator::Iterator<Item = (&str, usize, &str, &tapa_ir::instance::Arg)>
+pub fn tapa_ir::task::Task::invocations(&self) -> impl core::iter::traits::iterator::Iterator<Item = tapa_ir::task::Invocation<'_>>
 pub fn tapa_ir::task::Task::port(&self, &str) -> core::option::Option<&tapa_ir::port::Port>
 impl core::clone::Clone for tapa_ir::task::Task
 pub fn tapa_ir::task::Task::clone(&self) -> tapa_ir::task::Task

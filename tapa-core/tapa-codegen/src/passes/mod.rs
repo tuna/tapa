@@ -86,18 +86,14 @@ impl TaskStageInputs {
         let is_top_task = task_name == state.design.top;
 
         let mut instance_names = BTreeMap::new();
-        for (child_name, instances) in &state.data_design().tasks[task_name].tasks {
-            for (index, instance) in instances.iter().enumerate() {
-                let logical_name = instance.canonical_name(child_name, index);
-                let rtl_name = tapa_rtl::module::sanitize_identifier_name(&logical_name);
-                if let Some(previous) =
-                    instance_names.insert(rtl_name.clone(), logical_name.clone())
-                {
-                    return Err(CodegenError::InvalidChildInstanceNames(format!(
-                        "task `{task_name}`: `{previous}` and `{logical_name}` both \
-                         produce RTL identifier `{rtl_name}`"
-                    )));
-                }
+        for (child_name, index, instance) in state.data_design().tasks[task_name].invocations() {
+            let logical_name = instance.canonical_name(child_name, index);
+            let rtl_name = tapa_rtl::module::sanitize_identifier_name(&logical_name);
+            if let Some(previous) = instance_names.insert(rtl_name.clone(), logical_name.clone()) {
+                return Err(CodegenError::InvalidChildInstanceNames(format!(
+                    "task `{task_name}`: `{previous}` and `{logical_name}` both \
+                     produce RTL identifier `{rtl_name}`"
+                )));
             }
         }
 

@@ -111,12 +111,12 @@ pub struct Task {
     pub total_area: Option<Area>,
 }
 
-/// A child definition, the invocation's index under that name and its arguments.
-pub(crate) type Invocation<'g> = (&'g str, usize, &'g TaskInstance);
+/// A child definition name, the invocation's index under that name and the instance.
+pub type Invocation<'g> = (&'g str, usize, &'g TaskInstance);
 
 impl Task {
     /// Each invocation in graph order, indexed within its child definition.
-    pub(crate) fn invocations(&self) -> impl Iterator<Item = Invocation<'_>> {
+    pub fn invocations(&self) -> impl Iterator<Item = Invocation<'_>> {
         self.tasks.iter().flat_map(|(child, instances)| {
             instances
                 .iter()
@@ -147,8 +147,9 @@ impl Task {
         Ok(())
     }
 
-    /// Arguments in definition, instance and port order.
-    pub(crate) fn arguments(&self) -> impl Iterator<Item = (&str, usize, &str, &Arg)> {
+    /// Each binding as (child name, instance index, child port, argument),
+    /// in definition, instance and port order.
+    pub fn arguments(&self) -> impl Iterator<Item = (&str, usize, &str, &Arg)> {
         self.invocations().flat_map(|(child, index, instance)| {
             instance
                 .args

@@ -194,19 +194,17 @@ impl DistributedControlPlan {
             .get(&state.design.top)
             .ok_or_else(|| CodegenError::TaskNotFound(state.design.top.clone()))?;
         let mut physical = PhysicalChildren::new();
-        for (definition, instances) in &task.tasks {
-            for (index, invocation) in instances.iter().enumerate() {
-                let instance = invocation.canonical_name(definition, index).into_owned();
-                match physical.entry(instance) {
-                    Entry::Vacant(entry) => {
-                        entry.insert((definition, invocation));
-                    }
-                    Entry::Occupied(entry) => {
-                        return Err(invalid_floorplan(format!(
-                            "flattened child instance `{}` is not unique",
-                            entry.key()
-                        )));
-                    }
+        for (definition, index, invocation) in task.invocations() {
+            let instance = invocation.canonical_name(definition, index).into_owned();
+            match physical.entry(instance) {
+                Entry::Vacant(entry) => {
+                    entry.insert((definition, invocation));
+                }
+                Entry::Occupied(entry) => {
+                    return Err(invalid_floorplan(format!(
+                        "flattened child instance `{}` is not unique",
+                        entry.key()
+                    )));
                 }
             }
         }

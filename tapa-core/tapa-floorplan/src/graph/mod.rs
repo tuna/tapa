@@ -19,15 +19,13 @@ pub use floor_graph::{
 /// so every pass resolves canonical names and `u32` indices identically.
 fn child_instances(
     top: &tapa_ir::Task,
-) -> impl Iterator<Item = (&String, String, u32, &tapa_ir::TaskInstance)> + '_ {
-    top.tasks.iter().flat_map(|(definition, instances)| {
-        instances.iter().enumerate().map(move |(index, instance)| {
-            (
-                definition,
-                instance.canonical_name(definition, index).into_owned(),
-                u32::try_from(index).expect("instance count fits u32"),
-                instance,
-            )
-        })
+) -> impl Iterator<Item = (&str, String, u32, &tapa_ir::TaskInstance)> + '_ {
+    top.invocations().map(|(definition, index, instance)| {
+        (
+            definition,
+            instance.canonical_name(definition, index).into_owned(),
+            u32::try_from(index).expect("instance count fits u32"),
+            instance,
+        )
     })
 }

@@ -34,11 +34,11 @@ impl<'a> PortBinding<'a> {
 impl TaskGraph {
     /// Child bindings in definition, instance, and argument order.
     pub fn bindings<'a>(&'a self, parent: &'a Task) -> impl Iterator<Item = PortBinding<'a>> {
-        parent.tasks.iter().flat_map(|(name, instances)| {
-            let definition = self.tasks.get(name);
-            instances
+        parent.invocations().flat_map(move |(child, _, instance)| {
+            let definition = self.tasks.get(child);
+            instance
+                .args
                 .iter()
-                .flat_map(|instance| &instance.args)
                 .map(move |(port, arg)| PortBinding::new(definition, port, arg))
         })
     }

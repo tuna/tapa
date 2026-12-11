@@ -207,76 +207,73 @@ impl TopologyWithRtl {
 
         let mut connections: BTreeMap<String, MMapConnection> = BTreeMap::new();
 
-        for (child_task_name, instances) in &task.tasks {
-            for (inst_idx, instance) in instances.iter().enumerate() {
-                for (child_port_name, arg) in &instance.args {
-                    if !arg.cat.is_mmap_like() {
-                        continue;
-                    }
+        for (child_task_name, inst_idx, child_port_name, arg) in task.arguments() {
+            if !arg.cat.is_mmap_like() {
+                continue;
+            }
 
-                    // Look up child port metadata using the child's port name
-                    let child_task = self.data_design().tasks.get(child_task_name.as_str());
-                    let port = child_task
-                        .and_then(|t| t.ports.iter().find(|p| p.name == *child_port_name));
-                    let (child_id_width, child_threads, child_bus_width) =
-                        self.child_mmap_summary(child_task_name, child_port_name, cache)?;
+            let port = self
+                .data_design()
+                .tasks
+                .get(child_task_name)
+                .and_then(|task| task.port(child_port_name));
+            let (child_id_width, child_threads, child_bus_width) =
+                self.child_mmap_summary(child_task_name, child_port_name, cache)?;
 
-                    // Group by parent scope arg name, not child port name. An
-                    // mmap never binds a constant, so an unnamed one has no
-                    // connection to record.
-                    let Some(parent_arg_name) = arg.name() else {
-                        continue;
-                    };
-                    let parent_port = task.ports.iter().find(|p| p.name == *parent_arg_name);
+            // Group by parent scope arg name, not child port name. An
+            // mmap never binds a constant, so an unnamed one has no
+            // connection to record.
+            let Some(parent_arg_name) = arg.name() else {
+                continue;
+            };
+            let parent_port = task.port(parent_arg_name);
 
-                    let geometry = merge_mmap_port_metadata(
-                        task_name,
-                        parent_arg_name,
-                        parent_port,
-                        child_task_name,
-                        child_port_name,
-                        port,
-                        child_bus_width,
-                    )?;
-                    let conn = connections
-                        .entry(parent_arg_name.to_owned())
-                        .or_insert_with(|| MMapConnection {
-                            arg_name: parent_arg_name.to_owned(),
-                            slaves: Vec::new(),
-                            geometry,
-                        });
-                    if conn.geometry.data_width() != geometry.data_width() {
-                        return Err(CodegenError::InvalidMmapConnection(format!(
-                            "mmap argument `{task_name}.{parent_arg_name}` has conflicting data \
-                             widths: {} vs {} at `{child_task_name}.{child_port_name}`",
-                            conn.geometry.data_width(),
-                            geometry.data_width()
-                        )));
-                    }
-                    if conn.geometry.channels() != geometry.channels() {
-                        return Err(CodegenError::InvalidMmapConnection(format!(
-                            "mmap argument `{task_name}.{parent_arg_name}` has conflicting \
-                             channel shapes: {:?} vs {:?} at `{child_task_name}.{child_port_name}`",
-                            conn.geometry.channels(),
-                            geometry.channels()
-                        )));
-                    }
-                    #[allow(
-                        clippy::cast_possible_truncation,
-                        reason = "instance index fits in u32"
-                    )]
-                    let idx = inst_idx as u32;
-                    for channel in child_memory_channels(port) {
-                        conn.slaves.push(MMapSlave {
-                            task: child_task_name.clone(),
-                            inst_idx: idx,
-                            port: child_port_name.clone(),
-                            channel,
-                            threads: child_threads,
-                            id_width: child_id_width,
-                        });
-                    }
-                }
+            let geometry = merge_mmap_port_metadata(
+                task_name,
+                parent_arg_name,
+                parent_port,
+                child_task_name,
+                child_port_name,
+                port,
+                child_bus_width,
+            )?;
+            let conn = connections
+                .entry(parent_arg_name.to_owned())
+                .or_insert_with(|| MMapConnection {
+                    arg_name: parent_arg_name.to_owned(),
+                    slaves: Vec::new(),
+                    geometry,
+                });
+            if conn.geometry.data_width() != geometry.data_width() {
+                return Err(CodegenError::InvalidMmapConnection(format!(
+                    "mmap argument `{task_name}.{parent_arg_name}` has conflicting data \
+                     widths: {} vs {} at `{child_task_name}.{child_port_name}`",
+                    conn.geometry.data_width(),
+                    geometry.data_width()
+                )));
+            }
+            if conn.geometry.channels() != geometry.channels() {
+                return Err(CodegenError::InvalidMmapConnection(format!(
+                    "mmap argument `{task_name}.{parent_arg_name}` has conflicting \
+                     channel shapes: {:?} vs {:?} at `{child_task_name}.{child_port_name}`",
+                    conn.geometry.channels(),
+                    geometry.channels()
+                )));
+            }
+            let inst_idx = u32::try_from(inst_idx).map_err(|_| {
+                CodegenError::InvalidMmapConnection(format!(
+                    "instance index {inst_idx} of `{child_task_name}` in `{task_name}` exceeds u32"
+                ))
+            })?;
+            for channel in child_memory_channels(port) {
+                conn.slaves.push(MMapSlave {
+                    task: child_task_name.to_owned(),
+                    inst_idx,
+                    port: child_port_name.to_owned(),
+                    channel,
+                    threads: child_threads,
+                    id_width: child_id_width,
+                });
             }
         }
 

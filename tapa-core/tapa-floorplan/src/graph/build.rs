@@ -75,7 +75,7 @@ impl FloorGraphBuilder {
             let def = flat
                 .tasks
                 .get(def_name)
-                .ok_or_else(|| GraphError::MissingTaskDef(def_name.clone()))?;
+                .ok_or_else(|| GraphError::MissingTaskDef(def_name.to_owned()))?;
             // One policy for a missing annotation, everywhere: no area means
             // no resources. `synth: ignore` tasks (custom RTL) never get an
             // HLS estimate, and refusing to plan them would be worse than
@@ -91,7 +91,7 @@ impl FloorGraphBuilder {
             }
             self.index.insert(name.clone(), vertex_index);
             self.task_endpoints
-                .insert((def_name.clone(), inst_idx), vertex_index);
+                .insert((def_name.to_owned(), inst_idx), vertex_index);
             self.vertices.push(Vertex {
                 name,
                 area,
@@ -442,8 +442,8 @@ impl FloorGraphBuilder {
             let task = flat
                 .tasks
                 .get(definition)
-                .ok_or_else(|| GraphError::MissingTaskDef(definition.clone()))?;
-            let child = self.task_endpoints[&(definition.clone(), endpoint_index)];
+                .ok_or_else(|| GraphError::MissingTaskDef(definition.to_owned()))?;
+            let child = self.task_endpoints[&(definition.to_owned(), endpoint_index)];
             self.co_located.push(CoLocatedInstance {
                 name: local_controller_instance_name(&canonical),
                 host: child,

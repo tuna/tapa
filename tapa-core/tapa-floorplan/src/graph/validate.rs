@@ -305,8 +305,8 @@ pub(super) fn expected_memory_interfaces(
         let task = flat
             .tasks
             .get(definition)
-            .ok_or_else(|| GraphError::MissingTaskDef(definition.clone()))?;
-        let task_vertex = task_endpoints[&(definition.clone(), endpoint_index)];
+            .ok_or_else(|| GraphError::MissingTaskDef(definition.to_owned()))?;
+        let task_vertex = task_endpoints[&(definition.to_owned(), endpoint_index)];
         for (child_port, argument) in &instance.args {
             if !argument.cat.is_mmap_like() {
                 continue;
