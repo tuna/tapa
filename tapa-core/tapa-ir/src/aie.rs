@@ -233,8 +233,52 @@ pub enum AieStreamKind {
     Gmio { input: bool },
 }
 
+/// ADF counts both FIFO depths and frame sizes in 32-bit words.
+fn word_count(what: &str, name: &str, elements: u32, words: u32) -> Result<u32, AieError> {
+    elements.checked_mul(words).ok_or_else(|| {
+        AieError(format!(
+            "AI Engine {what} `{name}` holds {elements} elements of {words} words each, \
+             exceeding the representable size of {} 32-bit words",
+            u32::MAX
+        ))
+    })
+}
+
+impl AieStreamKind {
+    fn net(name: &str, fifo: &InterconnectDefinition, words: u32) -> Result<Self, AieError> {
+        Ok(Self::Net {
+            depth_words: word_count("FIFO", name, fifo.depth.unwrap_or(0), words)?,
+        })
+    }
+}
+
+impl AieStream {
+    /// 32-bit words per frame, or `None` for an unframed stream.
+    pub fn frame_words(&self) -> Result<Option<u32>, AieError> {
+        self.frame
+            .map(|n| word_count("frame on", &self.name, n, self.words))
+            .transpose()
+    }
+}
+
+impl AieKernelPort {
+    /// 32-bit words per frame, or `None` for a parameter without frames.
+    pub fn frame_words(&self) -> Result<Option<u32>, AieError> {
+        match self.kind {
+            AiePortKind::Streams {
+                frame: Some(n),
+                words,
+                ..
+            } => word_count("frame on", &self.name, n, words).map(Some),
+            AiePortKind::Streams { frame: None, .. }
+            | AiePortKind::Scalar { .. }
+            | AiePortKind::Memory(_) => Ok(None),
+        }
+    }
+}
+
 /// Widest boundary element: one 128-bit PLIO beat.
-const MAX_PLIO_BITS: u32 = 128;
+const MAX_PLIO_BITS: u64 = 128;
 
 /// A node of the stream graph cycles are found on: a kernel, or an instance
 /// of a PL task the top invokes (a PL upper task counts as one node).
@@ -935,12 +979,10 @@ impl Builder<'_> {
                 let words = aie_port.width.div_ceil(32);
                 let frame = aie_port.frame;
                 let kind = if producer_aie && consumer_aie {
-                    AieStreamKind::Net {
-                        depth_words: fifo.depth.unwrap_or(0) * words,
-                    }
+                    AieStreamKind::net(name, fifo, words)?
                 } else {
-                    let width = aie_port.aie_plio.unwrap_or(words * 32);
-                    let bits = words * 32;
+                    let bits = u64::from(words) * 32;
+                    let width = aie_port.aie_plio.map_or(bits, u64::from);
                     if bits > MAX_PLIO_BITS {
                         return Err(AieError(format!(
                             "stream `{name}` between the PL and the AI Engine task `{child}` \
@@ -1006,7 +1048,7 @@ impl Builder<'_> {
                 sanitize_identifier_name(&scoped_name(path, &format!("{}_{channel}", port.name)));
             let kind = AieStreamKind::Plio {
                 input,
-                width: plio_width(words * 32),
+                width: plio_width(u64::from(words) * 32),
             };
             self.push_stream(name.clone(), &name, words, None, kind)
         };
@@ -1063,7 +1105,7 @@ impl Builder<'_> {
         frame: Option<u32>,
         input: bool,
     ) -> Result<usize, AieError> {
-        let bits = words * 32;
+        let bits = u64::from(words) * 32;
         if bits > MAX_PLIO_BITS {
             return Err(AieError(format!(
                 "the stream argument `{name}` of the top carries {bits}-bit elements to the AI \
@@ -1143,9 +1185,7 @@ impl Builder<'_> {
                 fifo_name,
                 words,
                 frame,
-                AieStreamKind::Net {
-                    depth_words: fifo.depth.unwrap_or(0) * words,
-                },
+                AieStreamKind::net(fifo_name, fifo, words)?,
             );
             inner.insert(fifo_name.clone(), Binding::Stream(stream));
         }
@@ -1382,7 +1422,7 @@ fn stream_port<'g>(
 }
 
 /// The PLIO width carrying `bits`-bit beats: 32, 64 or 128.
-const fn plio_width(bits: u32) -> u32 {
+const fn plio_width(bits: u64) -> u32 {
     if bits <= 32 {
         32
     } else if bits <= 64 {

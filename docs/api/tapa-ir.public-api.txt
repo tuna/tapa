@@ -338,6 +338,8 @@ pub fn tapa_ir::aie::AieKernel::from(T) -> T
 pub struct tapa_ir::aie::AieKernelPort
 pub tapa_ir::aie::AieKernelPort::kind: tapa_ir::aie::AiePortKind
 pub tapa_ir::aie::AieKernelPort::name: alloc::string::String
+impl tapa_ir::aie::AieKernelPort
+pub fn tapa_ir::aie::AieKernelPort::frame_words(&self) -> core::result::Result<core::option::Option<u32>, tapa_ir::aie::AieError>
 impl core::clone::Clone for tapa_ir::aie::AieKernelPort
 pub fn tapa_ir::aie::AieKernelPort::clone(&self) -> tapa_ir::aie::AieKernelPort
 impl core::cmp::Eq for tapa_ir::aie::AieKernelPort
@@ -571,6 +573,8 @@ pub tapa_ir::aie::AieStream::kind: tapa_ir::aie::AieStreamKind
 pub tapa_ir::aie::AieStream::name: alloc::string::String
 pub tapa_ir::aie::AieStream::ring: core::option::Option<tapa_ir::aie::RingPlio>
 pub tapa_ir::aie::AieStream::words: u32
+impl tapa_ir::aie::AieStream
+pub fn tapa_ir::aie::AieStream::frame_words(&self) -> core::result::Result<core::option::Option<u32>, tapa_ir::aie::AieError>
 impl core::clone::Clone for tapa_ir::aie::AieStream
 pub fn tapa_ir::aie::AieStream::clone(&self) -> tapa_ir::aie::AieStream
 impl core::cmp::Eq for tapa_ir::aie::AieStream
@@ -4441,6 +4445,8 @@ pub fn tapa_ir::aie::AieKernel::from(T) -> T
 pub struct tapa_ir::AieKernelPort
 pub tapa_ir::AieKernelPort::kind: tapa_ir::aie::AiePortKind
 pub tapa_ir::AieKernelPort::name: alloc::string::String
+impl tapa_ir::aie::AieKernelPort
+pub fn tapa_ir::aie::AieKernelPort::frame_words(&self) -> core::result::Result<core::option::Option<u32>, tapa_ir::aie::AieError>
 impl core::clone::Clone for tapa_ir::aie::AieKernelPort
 pub fn tapa_ir::aie::AieKernelPort::clone(&self) -> tapa_ir::aie::AieKernelPort
 impl core::cmp::Eq for tapa_ir::aie::AieKernelPort
@@ -4725,6 +4731,8 @@ pub tapa_ir::AieStream::kind: tapa_ir::aie::AieStreamKind
 pub tapa_ir::AieStream::name: alloc::string::String
 pub tapa_ir::AieStream::ring: core::option::Option<tapa_ir::aie::RingPlio>
 pub tapa_ir::AieStream::words: u32
+impl tapa_ir::aie::AieStream
+pub fn tapa_ir::aie::AieStream::frame_words(&self) -> core::result::Result<core::option::Option<u32>, tapa_ir::aie::AieError>
 impl core::clone::Clone for tapa_ir::aie::AieStream
 pub fn tapa_ir::aie::AieStream::clone(&self) -> tapa_ir::aie::AieStream
 impl core::cmp::Eq for tapa_ir::aie::AieStream

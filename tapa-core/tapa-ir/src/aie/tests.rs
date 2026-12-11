@@ -133,6 +133,22 @@ fn boundary_streams_become_plios_and_scalars_runtime_parameters() {
         ]
     );
     assert!(!partition.run_forever);
+
+    // Both the host transfer and ADF kernel parameter must fit in words.
+    assert_eq!(partition.streams[0].frame_words(), Ok(Some(256)));
+    assert_eq!(kernel.ports[0].frame_words(), Ok(Some(256)));
+    assert_eq!(partition.streams[1].frame_words(), Ok(None));
+    assert_eq!(kernel.ports[1].frame_words(), Ok(None));
+
+    let mut huge = add;
+    huge["ports"][0]["frame"] = json!(1 << 30);
+    let p = AiePartition::derive(&vadd(&huge, 32), TopFrames::Gmio)
+        .expect("derive")
+        .expect("aie");
+    p.streams[0].frame_words().expect_err("host frame overflow");
+    p.kernels[0].ports[0]
+        .frame_words()
+        .expect_err("kernel frame overflow");
 }
 
 #[test]
@@ -172,10 +188,10 @@ fn upper_task_graph() -> TaskGraph {
             "fifos": {
                 "a_q": {"depth": 2, "produced_by": ["Load", 0], "consumed_by": ["Pipe", 0]},
                 "c_q": {"depth": 2, "produced_by": ["Pipe", 0], "consumed_by": ["Store", 0]}}},
-        "Load": leaf(&json!([stream("ostream", "out", 32)]), "hls"),
-        "Store": leaf(&json!([stream("istream", "in", 32)]), "hls"),
+        "Load": leaf(&json!([stream("ostream", "out", 64)]), "hls"),
+        "Store": leaf(&json!([stream("istream", "in", 64)]), "hls"),
         "Pipe": {"level": "upper", "synth": "aie",
-            "ports": [stream("istream", "a", 32), stream("ostream", "c", 32)],
+            "ports": [stream("istream", "a", 64), stream("ostream", "c", 64)],
             "tasks": {"Inc": [
                 {"args": {"in": arg("a", "istream"), "out": arg("mid", "ostream"),
                           "k": {"arg": {"width": 32, "value": 1}, "cat": "scalar"}}},
@@ -270,17 +286,31 @@ fn an_upper_task_rejects_sequential_children() {
 
 #[test]
 fn unsupported_shapes_are_rejected_with_the_reason() {
-    let wide = leaf(
-        &json!([
-            stream("istream", "a", 256),
-            stream("ostream", "c", 256),
-            scalar("n")
-        ]),
-        "aie",
+    for bits in [256, u32::MAX] {
+        let wide = leaf(
+            &json!([
+                stream("istream", "a", bits),
+                stream("ostream", "c", bits),
+                scalar("n")
+            ]),
+            "aie",
+        );
+        let err =
+            AiePartition::derive(&vadd(&wide, bits), TopFrames::Gmio).expect_err("wide boundary");
+        assert!(err.0.contains("at most 128 bits"), "{err}");
+    }
+
+    // The two-word net would wrap to zero, silently dropping its depth.
+    let mut g = upper_task_graph();
+    let pipe = g.tasks.get_mut("Pipe").expect("pipe");
+    pipe.fifos.get_mut("mid").expect("internal FIFO").depth = Some(1 << 31);
+    g.validate()
+        .expect("valid stream widths before lowering to words");
+    let err = AiePartition::derive(&g, TopFrames::Gmio).expect_err("overflowing depth");
+    assert!(
+        err.0.contains("`mid`") && err.0.contains("32-bit words"),
+        "{err}"
     );
-    let err =
-        AiePartition::derive(&vadd(&wide, 256), TopFrames::Gmio).expect_err("256-bit boundary");
-    assert!(err.0.contains("at most 128 bits"), "{err}");
 }
 
 /// `vadd` with its whole body moved into the PL upper task `Mid`.
