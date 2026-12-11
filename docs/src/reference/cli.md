@@ -69,7 +69,7 @@ documented for those three stages.
 | `--target {xilinx-vitis,xilinx-slash,xilinx-hls}` | Output target (default: `xilinx-vitis`). Also takes `TASK:TARGET` mappings, see `analyze`. |
 | `-j N` / `--jobs N` | Number of parallel HLS jobs. |
 | `--custom-rtl PATH` | Custom RTL file or directory to include in the output archive. Repeatable. |
-| `--aie-sim {x86sim,aiesim}` | Build only the AI Engine graph, with no HLS run, as a package directory at `--output` (required: a new path, an earlier package, or what a failed `--aie-sim` build left there) for `x86simulator` or the cycle-approximate `aiesimulator`. The host program runs it with `--bitstream=<package>`: against `x86simulator` live, its PL tasks in software; against `aiesimulator` as a replay of a software run, checked and timed. See [AI Engine Tasks](../howto/aie.md). |
+| `--aie-sim {x86sim,aiesim}` | Build only the AI Engine graph, with no HLS run, as a package directory at `--output` (a new path or a directory marked by an earlier `--aie-sim` build) for `x86simulator` or the cycle-approximate `aiesimulator`. The host program runs it with `--bitstream=<package>`: against `x86simulator` live, its PL tasks in software; against `aiesimulator` as a replay of a software run, checked and timed. See [AI Engine Tasks](../howto/aie.md). |
 
 ### Example
 

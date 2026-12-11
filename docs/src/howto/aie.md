@@ -307,6 +307,11 @@ tapa --work-dir work.out compile -f vadd.cpp -t VecAdd \
 ./vadd-host --bitstream=vadd.x86sim 256
 ```
 
+Choose a new output directory for the first build. Rebuilding replaces the
+whole directory, including any files you added. TAPA only replaces an existing
+directory if it contains the `.tapa-aie-sim-build` marker from a previous
+build, even if that build failed.
+
 `--aie-sim x86sim` builds the ADF graph for `x86simulator` into the package
 directory and nothing else: there is no HLS run. Given the package, the host
 program runs every PL task in software, starts the simulator, and relays each
