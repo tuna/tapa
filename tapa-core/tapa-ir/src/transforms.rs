@@ -173,7 +173,7 @@ pub fn flatten_with_origins(graph: &TaskGraph) -> Result<FlatProjection, Transfo
     };
     collect_leaves_recursive(
         graph,
-        top_name,
+        top_def,
         top_name,
         &BTreeMap::new(),
         OccurrenceId(0),
@@ -291,18 +291,8 @@ fn inline_into(graph: &mut TaskGraph, parent: &str, child: &str) -> Result<(), T
                 instance.step
             )));
         }
-        let scope = instance.canonical_name(child, index).into_owned();
-        let fifos: BTreeMap<String, String> = def
-            .fifos
-            .iter()
-            .filter(|(_, fifo)| fifo.depth.is_some())
-            .map(|(name, _)| (name.clone(), scoped_name(&scope, name)))
-            .collect();
-        let bindings: BTreeMap<String, ArgSource> = instance
-            .args
-            .iter()
-            .map(|(port, arg)| (port.clone(), arg.arg.clone()))
-            .collect();
+        let scope = instance.canonical_name(child, index);
+        let fifos = scoped_fifos(&def, false, |name| scoped_name(&scope, name));
         for (grandchild, inner) in &def.tasks {
             for (inner_index, inner_instance) in inner.iter().enumerate() {
                 if inner_instance.step > 0 {
@@ -311,23 +301,6 @@ fn inline_into(graph: &mut TaskGraph, parent: &str, child: &str) -> Result<(), T
                         inner_instance.step
                     )));
                 }
-                let args = inner_instance
-                    .args
-                    .iter()
-                    .map(|(port, arg)| {
-                        let source = match &arg.arg {
-                            ArgSource::Literal(value) => ArgSource::Literal(*value),
-                            ArgSource::Name(name) => resolve_scoped_arg(name, &fifos, &bindings),
-                        };
-                        (
-                            port.clone(),
-                            Arg {
-                                arg: source,
-                                cat: arg.cat,
-                            },
-                        )
-                    })
-                    .collect();
                 let name = inner_instance.canonical_name(grandchild, inner_index);
                 owner
                     .tasks
@@ -335,7 +308,7 @@ fn inline_into(graph: &mut TaskGraph, parent: &str, child: &str) -> Result<(), T
                     .or_default()
                     .push(TaskInstance {
                         name: Some(scoped_name(&scope, &name)),
-                        args,
+                        args: scoped_args(inner_instance, &fifos, &instance.args),
                         step: if instance.step < 0 {
                             -1
                         } else {
@@ -345,84 +318,29 @@ fn inline_into(graph: &mut TaskGraph, parent: &str, child: &str) -> Result<(), T
                     });
             }
         }
-        for (local, global) in fifos {
-            if owner.fifos.contains_key(&global) {
-                return Err(TransformError::FifoNameCollision(global));
-            }
-            owner.fifos.insert(global, def.fifos[&local].clone());
-        }
+        lift_fifos(&def, fifos, &mut owner.fifos)?;
     }
     backfill_endpoints(&owner.tasks, &mut owner.fifos);
     Ok(())
 }
 
-/// Recursive hierarchy-flattening helper. Walks from `task_name`
-/// (starting at the top) and collects every leaf instantiation it
-/// encounters into `leaves`, rewriting args according to FIFO
-/// remapping at this level and the `arg_bindings` handed down from
-/// the parent. FIFOs at this scope are renamed to their global form
-/// and added to `fifos`. Recurses into upper-level children.
-///
-/// `scope_path` is the `parent.global_name` for this call site: the
-/// top-level call uses `top_name`, and each upper-child instantiation
-/// descends with `<inst_name>_<scope_path>`.
-///
-/// `arg_bindings` maps *this task's port names* to the globally-
-/// resolved arg names in the caller's scope — that's how leaf
-/// instances deep in the tree pick up their ancestor's FIFO /
-/// external-port bindings.
+/// Collect leaves in preorder, resolving each invocation against its
+/// owner's FIFO names and already resolved port bindings. The scope path
+/// starts at the top and gains an instance prefix at each descent.
 fn collect_leaves_recursive(
     graph: &TaskGraph,
-    task_name: &str,
+    def: &Task,
     scope_path: &str,
-    arg_bindings: &BTreeMap<String, ArgSource>,
+    bindings: &BTreeMap<String, Arg>,
     owner: OccurrenceId,
     collected: &mut FlatInstances,
 ) -> Result<(), TransformError> {
-    let def = graph
-        .tasks
-        .get(task_name)
-        .ok_or_else(|| TransformError::MissingTop(task_name.to_string()))?;
-
-    // Internal FIFOs declared at this scope get renamed to their global form.
-    // Top-level internal FIFOs match the single-level shape
-    // (`<name>_<top>`); nested FIFOs additionally embed the ancestor
-    // instance path (`<name>_<inst_0>_..._<top>`). External top-level FIFOs
-    // keep their kernel port names; their declarations are not renamed.
-    let mut fifo_global_map: BTreeMap<String, String> = BTreeMap::new();
-    let is_top_scope = task_name == graph.top && scope_path == graph.top;
-    for (fifo_name, fifo_def) in &def.fifos {
-        if !should_materialize_fifo(fifo_def, is_top_scope) {
-            continue;
-        }
-        let global = if fifo_def.depth.is_none() {
-            fifo_name.clone()
-        } else {
-            format!("{fifo_name}_{scope_path}")
-        };
-        fifo_global_map.insert(fifo_name.clone(), global);
-    }
+    let is_top_scope = owner == OccurrenceId(0);
+    let fifos = scoped_fifos(def, is_top_scope, |name| format!("{name}_{scope_path}"));
 
     for (child_def_name, instances) in &def.tasks {
         for (idx, inst) in instances.iter().enumerate() {
-            let mut resolved_args: BTreeMap<String, Arg> = BTreeMap::new();
-            for (port_name, arg) in &inst.args {
-                let resolved = match &arg.arg {
-                    // A constant has no parent scope to resolve against.
-                    ArgSource::Literal(value) => ArgSource::Literal(*value),
-                    ArgSource::Name(name) => {
-                        resolve_scoped_arg(name, &fifo_global_map, arg_bindings)
-                    }
-                };
-                resolved_args.insert(
-                    port_name.clone(),
-                    Arg {
-                        arg: resolved,
-                        cat: arg.cat,
-                    },
-                );
-            }
-
+            let resolved_args = scoped_args(inst, &fifos, bindings);
             let child_def = graph
                 .tasks
                 .get(child_def_name)
@@ -449,10 +367,6 @@ fn collect_leaves_recursive(
                 };
                 collected.push_leaf(owner, source, instance);
             } else {
-                // Upper child → descend. Its port bindings become
-                // the `arg_bindings` the recursion uses to resolve
-                // its own sub-instances' args. Its scope path is
-                // prepended with this instance's name.
                 let inst_name = inst.canonical_name(child_def_name, idx);
                 let child_scope = format!("{inst_name}_{scope_path}");
                 let child_occurrence = OccurrenceId(collected.occurrences.len());
@@ -462,19 +376,11 @@ fn collect_leaves_recursive(
                     global_name: child_scope.clone(),
                     flat_endpoint: None,
                 });
-                // Constants bind too: a leaf below this child may name the
-                // child's port, and the literal is the only value it can
-                // take. Dropping them (name-only bindings) leaves a dangling
-                // wire named after the child's port.
-                let child_bindings: BTreeMap<String, ArgSource> = resolved_args
-                    .iter()
-                    .map(|(p, a)| (p.clone(), a.arg.clone()))
-                    .collect();
                 collect_leaves_recursive(
                     graph,
-                    child_def_name,
+                    child_def,
                     &child_scope,
-                    &child_bindings,
+                    &resolved_args,
                     child_occurrence,
                     collected,
                 )?;
@@ -482,70 +388,84 @@ fn collect_leaves_recursive(
         }
     }
 
-    // Register this scope's FIFOs now that recursion filled `leaves`.
-    // We can't set `consumed_by` / `produced_by` yet because a FIFO
-    // introduced at this scope may only acquire its endpoints once
-    // deeper recursion adds the leaves that reference it; the caller
-    // (`flatten`) runs a final pass to fill them in.
-    for (local_name, global_name) in &fifo_global_map {
-        let fifo_def = def.fifos.get(local_name).expect("local fifo present");
-        if collected.fifos.contains_key(global_name) {
-            return Err(TransformError::FifoNameCollision(global_name.clone()));
-        }
-        collected.fifos.insert(
-            global_name.clone(),
-            InterconnectDefinition {
-                depth: fifo_def.depth,
-                // Keep the original `Some(_)` presence so the
-                // endpoint-fill pass knows which side to resolve.
-                // Actual endpoint is overwritten there.
-                consumed_by: fifo_def.consumed_by.clone(),
-                produced_by: fifo_def.produced_by.clone(),
-            },
-        );
-    }
+    lift_fifos(def, fifos, &mut collected.fifos)
+}
 
+/// Nested external FIFOs resolve through their owner's port bindings.
+/// At the kernel boundary the external declarations keep their names.
+fn scoped_fifos(task: &Task, top: bool, rename: impl Fn(&str) -> String) -> BTreeMap<&str, String> {
+    task.fifos
+        .iter()
+        .filter_map(|(name, fifo)| {
+            let global = match fifo.depth {
+                Some(_) => rename(name),
+                None if top => name.clone(),
+                None => return None,
+            };
+            Some((name.as_str(), global))
+        })
+        .collect()
+}
+
+/// Preserve each end's presence until backfill can resolve its new index.
+fn lift_fifos(
+    task: &Task,
+    names: BTreeMap<&str, String>,
+    destination: &mut BTreeMap<String, InterconnectDefinition>,
+) -> Result<(), TransformError> {
+    for (local, global) in names {
+        if destination.contains_key(&global) {
+            return Err(TransformError::FifoNameCollision(global));
+        }
+        destination.insert(global, task.fifos[local].clone());
+    }
     Ok(())
 }
 
-fn should_materialize_fifo(fifo: &InterconnectDefinition, is_top_scope: bool) -> bool {
-    is_top_scope || fifo.depth.is_some()
-}
-
-fn resolve_scoped_arg(
-    local_name: &str,
-    fifo_global_map: &BTreeMap<String, String>,
-    arg_bindings: &BTreeMap<String, ArgSource>,
-) -> ArgSource {
-    if let Some(global) = fifo_global_map.get(local_name) {
-        return ArgSource::Name(global.clone());
-    }
-    if let Some(bound) = arg_bindings.get(local_name) {
-        return bound.clone();
-    }
-
-    if let Some((base, idx, suffix)) = split_array_index(local_name) {
-        if suffix.is_empty() {
-            // Only a name binding can be array-indexed; a constant has no
-            // lanes to offset into.
-            if let Some(ArgSource::Name(bound)) = arg_bindings.get(base) {
-                return ArgSource::Name(offset_array_binding(bound, idx));
-            }
-            if let Some(bound) = fifo_global_map.get(base) {
-                return ArgSource::Name(offset_array_binding(bound, idx));
+/// Both physical flattening and selective inlining substitute one scope at
+/// a time. A constant must survive any number of forwarded port bindings.
+fn scoped_args(
+    instance: &TaskInstance,
+    fifos: &BTreeMap<&str, String>,
+    bindings: &BTreeMap<String, Arg>,
+) -> BTreeMap<String, Arg> {
+    let resolve = |source: &ArgSource| {
+        let ArgSource::Name(name) = source else {
+            return source.clone();
+        };
+        if let Some(global) = fifos.get(name.as_str()) {
+            return ArgSource::Name(global.clone());
+        }
+        if let Some(bound) = bindings.get(name) {
+            return bound.arg.clone();
+        }
+        if let Some((base, index, "")) = split_array_index(name) {
+            // A literal cannot provide an array base.
+            let bound = bindings
+                .get(base)
+                .and_then(Arg::name)
+                .or_else(|| fifos.get(base).map(String::as_str));
+            if let Some(bound) = bound {
+                return ArgSource::Name(offset_array_binding(bound, index));
             }
         }
-    }
-
-    ArgSource::Name(local_name.to_owned())
+        source.clone()
+    };
+    instance
+        .args
+        .iter()
+        .map(|(port, binding)| {
+            let arg = resolve(&binding.arg);
+            let cat = binding.cat;
+            (port.clone(), Arg { arg, cat })
+        })
+        .collect()
 }
 
 fn split_array_index(name: &str) -> Option<(&str, u32, &str)> {
-    let open = name.find('[')?;
-    let close_rel = name[open + 1..].find(']')?;
-    let close = open + 1 + close_rel;
-    let idx = name[open + 1..close].parse().ok()?;
-    Some((&name[..open], idx, &name[close + 1..]))
+    let (base, rest) = name.split_once('[')?;
+    let (index, suffix) = rest.split_once(']')?;
+    Some((base, index.parse().ok()?, suffix))
 }
 
 fn offset_array_binding(bound: &str, offset: u32) -> String {
