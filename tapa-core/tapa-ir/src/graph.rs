@@ -570,6 +570,8 @@ impl TaskGraph {
     /// shares.
     fn validate_invocations(&self) -> Result<(), ParseError> {
         for (task_name, task) in &self.tasks {
+            let mut widths = BTreeMap::new();
+            let mut conflict = None;
             for (child_name, instances) in &task.tasks {
                 let child = self
                     .tasks
@@ -593,6 +595,16 @@ impl TaskGraph {
                             "`{child_name}` declares no port `{port_name}`"
                         )));
                     };
+                    // Check each local FIFO against its first binding while
+                    // the child port is available. Report disagreements only
+                    // after the task's individual bindings have been checked.
+                    let fifo = task.fifos.get(bound);
+                    if conflict.is_none() && fifo.is_some_and(|fifo| fifo.depth.is_some()) {
+                        let width = *widths.entry(bound).or_insert(port.width);
+                        if width != port.width {
+                            conflict = Some((bound, width, port.width));
+                        }
+                    }
                     let problem = match task.port(bound) {
                         _ if !arg.cat.matches_child_port(port.cat) => format!(
                             "a `{}` argument cannot bind the `{}` port `{child_name}.{}`",
@@ -619,7 +631,7 @@ impl TaskGraph {
                                 port.name
                             )
                         }
-                        None if !task.fifos.contains_key(bound) => {
+                        None if fifo.is_none() => {
                             format!("`{task_name}` declares no port or FIFO `{bound}`")
                         }
                         None if !arg.cat.is_stream() => format!(
@@ -632,35 +644,12 @@ impl TaskGraph {
                 }
             }
 
-            self.validate_local_fifo_widths(task_name, task)?;
-        }
-        Ok(())
-    }
-
-    /// Every child port bound to one locally declared FIFO has the same
-    /// element width. Use the bindings themselves: endpoint metadata is a
-    /// projection of those bindings, not an authority for their shape.
-    fn validate_local_fifo_widths(&self, task_name: &str, task: &Task) -> Result<(), ParseError> {
-        let mut widths = BTreeMap::new();
-        for binding in self.bindings(task) {
-            let (Some(stream), Some(port)) = (binding.argument.name(), binding.port) else {
-                continue;
-            };
-            if task
-                .fifos
-                .get(stream)
-                .is_none_or(|fifo| fifo.depth.is_none())
-            {
-                continue;
-            }
-            let width = *widths.entry(stream).or_insert(port.width);
-            if width != port.width {
+            if let Some((stream, first, second)) = conflict {
                 return Err(ParseError::Schema {
                     path: format!("tasks.{task_name}.fifos.{stream}"),
                     message: format!(
-                        "stream `{stream}` of task `{task_name}` binds both {width}-bit and \
-                         {}-bit child ports; every endpoint of a stream has one element width",
-                        port.width
+                        "stream `{stream}` of task `{task_name}` binds both {first}-bit and \
+                         {second}-bit child ports; every endpoint of a stream has one element width"
                     ),
                 });
             }
