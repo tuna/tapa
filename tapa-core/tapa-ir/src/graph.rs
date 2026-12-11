@@ -211,10 +211,11 @@ impl TaskGraph {
     /// names within a task, an invocation of an undeclared task, a cycle in
     /// the task hierarchy, an invalid invoke-site constant, an argument bound
     /// to a port its child lacks or to an incompatible parent-scope port/FIFO,
-    /// stream endpoints of different element widths, a zero-width port,
-    /// a stream of depth 0, a misplaced ring or one whose slot count is not a
-    /// nonzero power of two, an `async_mmap` element that is not a power of two
-    /// of at least 8 bits, or a stream shallower than a frame it carries.
+    /// a stream with duplicate readers or writers or mismatched element
+    /// widths, a zero-width port, a stream of depth 0, a misplaced ring or
+    /// one whose slot count is not a nonzero power of two, an `async_mmap`
+    /// element that is not a power of two of at least 8 bits, or a stream
+    /// shallower than a frame it carries.
     pub fn validate(&self) -> Result<(), ParseError> {
         if self.schema_version > SCHEMA_VERSION {
             return Err(ParseError::UnsupportedSchemaVersion {
@@ -261,7 +262,7 @@ impl TaskGraph {
         self.validate_rings()?;
         self.validate_async_mmap_widths()?;
         self.validate_frame_depths(&frames)?;
-        self.validate_frame_channels(&frames)
+        self.validate_stream_channels(&frames)
     }
 
     /// RTL modules and invocation arguments are both keyed by name.
@@ -386,11 +387,11 @@ impl TaskGraph {
         Ok(())
     }
 
-    /// Both ends of a stream agree on the frame where both move frames, and a
-    /// frame port's stream reaches a frame channel: one its invoker declares,
-    /// or one of the invoker's stream ports, which the channel is behind. A
-    /// leaf top has no invoker to hold the channel.
-    fn validate_frame_channels(&self, frames: &PortFrames<'_>) -> Result<(), ParseError> {
+    /// A stream has at most one binding per end in this scope. Where both
+    /// ends move frames, they agree on the size. A frame port must reach a
+    /// stream its invoker declares or one of the invoker's stream ports.
+    /// A leaf top has no invoker to hold the channel.
+    fn validate_stream_channels(&self, frames: &PortFrames<'_>) -> Result<(), ParseError> {
         let top = &self.tasks[&self.top];
         if let Some(port) = top.ports.iter().find(|port| port.cat.is_frames()) {
             return Err(ParseError::FrameChannel {
@@ -425,22 +426,25 @@ impl TaskGraph {
                         ),
                     ));
                 }
-                let child_frames = &frames[child];
-                if child_frames.is_empty()
-                    || !fifo
-                        .and_then(|fifo| fifo.endpoint(role))
+                // Record a binding even when this end moves elements, or
+                // when a forwarded stream has no local FIFO declaration.
+                let frame = frames[child].get(port).filter(|_| {
+                    fifo.and_then(|fifo| fifo.endpoint(role))
                         .is_some_and(|end| end.0 == child && end.1 as usize == index)
-                {
-                    continue;
-                }
-                // As in fifo_endpoint, the first binding of this end wins,
-                // even if it carries elements rather than frames.
+                });
                 let (producer, consumer) = channels.entry(stream).or_insert((None, None));
-                role.select(producer, consumer).get_or_insert((child, port));
+                if role.select(producer, consumer).replace(frame).is_some() {
+                    let action = role.select("produced", "consumed");
+                    return Err(ParseError::Schema {
+                        path: format!("tasks.{task_name}.tasks.{child}[{index}].args.{port}"),
+                        message: format!(
+                            "stream `{stream}` of task `{task_name}` is {action} more than once"
+                        ),
+                    });
+                }
             }
-            let frame = |(child, port): (&str, &str)| frames[child].get(port);
             for (stream, (producer, consumer)) in channels {
-                if let (Some(a), Some(b)) = (producer.and_then(frame), consumer.and_then(frame)) {
+                if let (Some(a), Some(b)) = (producer.flatten(), consumer.flatten()) {
                     if a != b {
                         return Err(error(
                             stream,
@@ -1124,7 +1128,7 @@ mod tests {
     }
 
     #[test]
-    fn stream_bindings_have_one_element_width() {
+    fn stream_bindings_have_one_reader_writer_and_element_width() {
         let graph = || {
             hls(
                 "Top",
@@ -1148,6 +1152,24 @@ mod tests {
             )
         };
         parse(&graph()).expect("matching stream widths");
+
+        // A second invoke cannot reuse the same channel, including a
+        // stream-array element already bound to a frame view.
+        for (task, port, cat, stream, action) in [
+            ("Sink", "in", "istream", "arrays[0]", "consumed"),
+            ("Producer", "out", "ostream", "q", "produced"),
+        ] {
+            let mut extra = graph();
+            extra["tasks"]["Top"]["tasks"][task]
+                .as_array_mut()
+                .unwrap()
+                .push(json!({"args": {port: arg(stream, cat)}}));
+            reject(
+                &extra,
+                &format!("tasks.Top.tasks.{task}[1].args.{port}"),
+                &format!("stream `{stream}` of task `Top` is {action} more than once"),
+            );
+        }
 
         let mut frame = graph();
         frame["tasks"]["FrameSink"]["ports"][0]["width"] = json!(64);
