@@ -230,15 +230,19 @@ pub struct AieMovers {
 }
 
 impl Port {
+    /// Number of indexed stream channels. Archives without a channel count
+    /// describe one indexed channel for a plural stream port.
+    pub(crate) fn stream_channels(&self) -> Option<u32> {
+        matches!(self.cat, ArgCategory::Istreams | ArgCategory::Ostreams)
+            .then_some(self.chan_count.unwrap_or(1))
+    }
+
     /// A numbered argument per channel, or a single unnumbered argument.
     fn kernel_channels(&self, target: crate::Target) -> Option<u32> {
         use crate::Target::{XilinxHls, XilinxSlash, XilinxVitis};
         match target {
             XilinxHls if self.cat.is_mmap_like() => self.chan_count,
-            XilinxHls if matches!(self.cat, ArgCategory::Istreams | ArgCategory::Ostreams) => {
-                Some(self.chan_count.unwrap_or(1))
-            }
-            XilinxHls => None,
+            XilinxHls => self.stream_channels(),
             XilinxVitis | XilinxSlash => self.chan_count.filter(|count| *count > 0),
         }
     }

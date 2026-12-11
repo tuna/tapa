@@ -135,6 +135,32 @@ fn boundary_streams_become_plios_and_scalars_runtime_parameters() {
     assert!(!partition.run_forever);
 }
 
+#[test]
+fn archived_plural_port_without_a_count_keeps_channel_zero() {
+    let add = leaf(
+        &json!([
+            stream("istreams", "a", 32),
+            stream("ostream", "c", 32),
+            scalar("n")
+        ]),
+        "aie",
+    );
+    let mut g = vadd(&add, 32);
+    let top = g.tasks.get_mut("Top").expect("top");
+    let args = &mut top.tasks.get_mut("Add").expect("Add")[0].args;
+    let input = args.remove("a").expect("input");
+    args.insert("a[0]".into(), input);
+    g.validate().expect("archived single-channel array");
+    let partition = AiePartition::derive(&g, TopFrames::Gmio)
+        .expect("derive")
+        .expect("aie");
+    assert!(
+        matches!(&partition.kernels[0].ports[0].kind,
+            AiePortKind::Streams { plural: true, streams, .. } if streams == &[0]),
+        "the indexed parameter must carry the PLIO for a_q"
+    );
+}
+
 fn upper_task_graph() -> TaskGraph {
     graph(json!({
         "Top": {"level": "upper", "synth": "hls", "ports": [scalar("n")],

@@ -1190,29 +1190,23 @@ impl Builder<'_> {
         let mut ports = Vec::new();
         for port in &def.ports {
             let kind = if port.cat.is_stream() {
-                let plural = matches!(port.cat, ArgCategory::Istreams | ArgCategory::Ostreams);
-                let channels: Vec<String> = if plural {
-                    (0..port.chan_count.unwrap_or(0))
-                        .map(|i| format!("{}[{i}]", port.name))
-                        .collect()
-                } else {
-                    vec![port.name.clone()]
+                let stream = |channel: &str| match scope.get(channel) {
+                    Some(Binding::Stream(stream)) => Ok(*stream),
+                    _ => Err(AieError(format!(
+                        "stream port `{channel}` of the AI Engine task `{task_name}` \
+                         is not bound to a stream"
+                    ))),
                 };
-                let mut streams = Vec::new();
-                for channel in &channels {
-                    match scope.get(channel) {
-                        Some(Binding::Stream(stream)) => streams.push(*stream),
-                        _ => {
-                            return Err(AieError(format!(
-                                "stream port `{channel}` of the AI Engine task `{task_name}` \
-                                 is not bound to a stream"
-                            )))
-                        }
-                    }
-                }
+                let channels = port.stream_channels();
+                let streams = match channels {
+                    Some(count) => (0..count)
+                        .map(|i| stream(&format!("{}[{i}]", port.name)))
+                        .collect::<Result<_, _>>()?,
+                    None => vec![stream(&port.name)?],
+                };
                 AiePortKind::Streams {
                     input: port.cat.is_input_stream(),
-                    plural,
+                    plural: channels.is_some(),
                     streams,
                     words: port.width.div_ceil(32),
                     frame: port.frame,
