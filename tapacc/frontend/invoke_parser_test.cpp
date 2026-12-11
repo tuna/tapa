@@ -154,14 +154,23 @@ TEST(InvokeParser, ProducerConsumerEndpoints) {
 TEST(InvokeParser, ReplicatedExplicitNameIsUniquePerLane) {
   constexpr char kCode[] = R"cpp(
     void Worker(int value) {}
-    void Top() { tapa::task().invoke<-1, 3>(Worker, "worker", 42); }
+    void Top() {
+      tapa::task()
+          .invoke<-1, 3>(Worker, "worker", 42)
+          .invoke<-1, 1>(Worker, "solo", 42)
+          .invoke<-1, 1>(Worker, 42)
+          .invoke<-1, 1>(Worker, "", 42);
+    }
   )cpp";
   auto p = ParseCode(kCode, "Top");
   const auto& instances = p.Task("Top").instances.at("Worker");
-  ASSERT_EQ(instances.size(), 3u);
+  ASSERT_EQ(instances.size(), 6u);
   EXPECT_EQ(instances[0].name, "worker_0");
   EXPECT_EQ(instances[1].name, "worker_1");
   EXPECT_EQ(instances[2].name, "worker_2");
+  EXPECT_EQ(instances[3].name, "solo_0");
+  EXPECT_FALSE(instances[4].name);
+  EXPECT_FALSE(instances[5].name);
 }
 
 TEST(InvokeParser, NonpositiveReplicationCountCreatesNoInstances) {

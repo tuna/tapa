@@ -102,55 +102,30 @@ bool CanForwardScalar(const clang::ASTContext& ctx, clang::QualType source,
   return from && to && *from == *to;
 }
 
-// step (bulk-synchronous mode), vector length, and whether an explicit instance
-// name is present, from the invoke method's template specialization arguments.
 struct InvokeMode {
   int64_t step = 0;
-  int64_t vec_length = 1;
-  bool has_name = false;
+  // An explicit repeat count names each lane, even the only lane.
+  std::optional<int64_t> repeat;
 };
 
 InvokeMode GetInvokeMode(const clang::CXXMemberCallExpr* invoke) {
-  InvokeMode mode;
-  const auto* method =
-      llvm::dyn_cast_or_null<clang::CXXMethodDecl>(invoke->getCalleeDecl());
-  if (method == nullptr) return mode;
-  const auto* spec_args = method->getTemplateSpecializationArgs();
-  if (spec_args == nullptr) return mode;
-  const auto args = spec_args->asArray();
-  using TA = clang::TemplateArgument;
-
-  // Key the mode off the overload's own shape, never off flat
-  // template-argument positions: an empty Args pack contributes nothing to
-  // the flat list, so a name-only invoke's name_size would otherwise be
-  // misread as the vector length — spawning one instance per name
-  // character instead of one instance, named.
-  if (const auto* fun_template = method->getPrimaryTemplate()) {
-    bool step_seen = false;
-    const auto params = fun_template->getTemplateParameters()->asArray();
-    for (unsigned pos = 0; pos < params.size() && pos < args.size(); ++pos) {
-      const auto* nttp =
-          llvm::dyn_cast<clang::NonTypeTemplateParmDecl>(params[pos]);
-      if (nttp == nullptr || args[pos].getKind() != TA::Integral) continue;
-      const clang::QualType type = nttp->getType();
-      // The mode is an enum (int in tests), followed by an optional int
-      // lane count. A size_t non-type parameter is the name length.
-      if (!type->isEnumeralType() &&
-          !type->isSpecificBuiltinType(clang::BuiltinType::Int)) {
-        continue;
-      }
-      const int64_t value = args[pos].getAsIntegral().getSExtValue();
-      if (step_seen) {
-        mode.vec_length = value;
-      } else {
-        mode.step = value;
-        step_seen = true;
-      }
-    }
-  }
-
-  mode.has_name = InvokeNamesInstance(invoke);
-  return mode;
+  const auto* method = invoke->getMethodDecl();
+  const auto* primary = method ? method->getPrimaryTemplate() : nullptr;
+  const auto* spec = method ? method->getTemplateSpecializationArgs() : nullptr;
+  if (!primary || !spec) return {};
+  // Only mode and count precede the callable type. Inspect the overload's
+  // parameters: with an empty Args pack, a name length in the flattened
+  // argument list can otherwise look like an explicit count.
+  const auto params = primary->getTemplateParameters()->asArray();
+  const auto args = spec->asArray();
+  const auto number = [&](unsigned i) -> std::optional<int64_t> {
+    if (i >= params.size() || i >= args.size() ||
+        !llvm::isa<clang::NonTypeTemplateParmDecl>(params[i]) ||
+        args[i].getKind() != clang::TemplateArgument::Integral)
+      return std::nullopt;
+    return args[i].getAsIntegral().getSExtValue();
+  };
+  return {number(0).value_or(0), number(1)};
 }
 
 // Distribute an array over scalar ports in order of use, wrapping at its
@@ -548,23 +523,26 @@ void ParseInvocations(UpperTaskContext& uc, const clang::Expr* task_obj,
                        "never return")
           << task_fn->getNameAsString() << uc.task.def->getNameAsString();
     }
-    if (mode.vec_length <= 0) continue;
+    const int64_t count = mode.repeat.value_or(1);
+    if (count <= 0) continue;
+    std::optional<std::string> name;
+    if (InvokeNamesInstance(invoke)) {
+      const auto* arg = invoke->getArg(1);
+      const auto* core = arg->IgnoreParenImpCasts();
+      if (const auto* str = llvm::dyn_cast<clang::StringLiteral>(core)) {
+        if (!str->getString().empty()) name = str->getString().str();
+      } else if (!llvm::isa<clang::DeclRefExpr>(core)) {
+        DiagnoseUnbound(uc.ctx, arg);
+      }
+    }
     auto& instances = uc.task.instances[target.name];
-    for (int64_t lane = 0; lane < mode.vec_length; ++lane) {
+    for (int64_t lane = 0; lane < count; ++lane) {
       const Endpoint endpoint{target.name,
                               static_cast<uint32_t>(instances.size())};
-      Instance& instance = instances.emplace_back(
-          Instance{mode.step, std::nullopt, {}, position++});
-      if (mode.has_name) {
-        const auto* arg = invoke->getArg(1);
-        const auto* core = arg->IgnoreParenImpCasts();
-        if (const auto* str = llvm::dyn_cast<clang::StringLiteral>(core)) {
-          instance.name = str->getString().str();
-          if (mode.vec_length > 1) *instance.name += "_" + std::to_string(lane);
-        } else if (!llvm::isa<clang::DeclRefExpr>(core)) {
-          DiagnoseUnbound(uc.ctx, arg);
-        }
-      }
+      Instance& instance =
+          instances.emplace_back(Instance{mode.step, name, {}, position++});
+      if (instance.name && mode.repeat)
+        *instance.name += "_" + std::to_string(lane);
       for (const auto& [index, arg] : port_args) {
         BindPort(uc, instance, endpoint, task_fn->getParamDecl(index),
                  target.ports.at(index), arg, lane);
