@@ -43,47 +43,11 @@ pub enum ConnectivityParseError {
     },
 }
 
-/// One non-blank line of a Vitis `.ini` after comment stripping, with its
-/// 1-based line number. [`scan_ini`] is the single strip-comment /
-/// `[section]` / `key=value` pass shared by the Vitis connectivity parser
-/// and the SLASH wrappers; each consumer applies its own section
-/// acceptance and error rules to the items.
-#[derive(Clone, Copy)]
-enum IniLine<'a> {
-    /// Starts with `[` — a section-header candidate.
-    Section(&'a str),
-    /// Contains `=` — the raw halves around the first `=`.
-    Entry {
-        text: &'a str,
-        key: &'a str,
-        value: &'a str,
-    },
-    /// Anything else.
-    Malformed(&'a str),
-}
-
-impl<'a> IniLine<'a> {
-    fn text(self) -> &'a str {
-        match self {
-            Self::Section(text) | Self::Malformed(text) | Self::Entry { text, .. } => text,
-        }
-    }
-}
-
-fn scan_ini(input: &str) -> impl Iterator<Item = (usize, IniLine<'_>)> {
+/// Nonempty INI lines after comments, with their original one-based positions.
+fn scan_ini(input: &str) -> impl Iterator<Item = (usize, &str)> {
     input.lines().enumerate().filter_map(|(index, raw)| {
         let text = strip_comment(raw).trim();
-        if text.is_empty() {
-            return None;
-        }
-        let item = if text.starts_with('[') {
-            IniLine::Section(text)
-        } else if let Some((key, value)) = text.split_once('=') {
-            IniLine::Entry { text, key, value }
-        } else {
-            IniLine::Malformed(text)
-        };
-        Some((index + 1, item))
+        (!text.is_empty()).then_some((index + 1, text))
     })
 }
 
@@ -129,54 +93,110 @@ fn sp_endpoint(text: &str) -> Option<(&str, &str, &str)> {
     Some((kernel.trim(), port.trim(), target.trim()))
 }
 
+/// Both config formats allow repeated bindings to the same bank. Report
+/// conflicts against the original line, keeping first-occurrence order.
+#[derive(Default)]
+struct ParsedBindings {
+    bindings: Vec<MemoryBinding>,
+    sources: BTreeMap<MemoryEndpoint, (usize, MemoryBank)>,
+}
+
+impl ParsedBindings {
+    fn add(
+        &mut self,
+        line: usize,
+        kernel: &str,
+        port: &str,
+        target: &str,
+    ) -> Result<(), ConnectivityParseError> {
+        if target.contains("]:") {
+            return Err(ConnectivityParseError::MalformedBinding {
+                line,
+                value: format!("{kernel}.{port}:{target}"),
+            });
+        }
+        if !is_identifier(kernel.trim()) || !is_port_name(port.trim()) {
+            return Err(ConnectivityParseError::MalformedEndpoint {
+                line,
+                endpoint: format!("{kernel}.{port}").trim().into(),
+            });
+        }
+        let endpoint = MemoryEndpoint {
+            kernel: kernel.trim().into(),
+            port: port.trim().into(),
+        };
+        let target = target.trim();
+        let bank = target
+            .parse()
+            .map_err(|_| ConnectivityParseError::UnknownTarget {
+                line,
+                target: target.into(),
+            })?;
+        if let Some(&(first_line, first_bank)) = self.sources.get(&endpoint) {
+            if first_bank != bank {
+                return Err(ConnectivityParseError::ConflictingBinding {
+                    line,
+                    endpoint,
+                    first_line,
+                    first_bank,
+                    second_bank: bank,
+                });
+            }
+        } else {
+            self.sources.insert(endpoint.clone(), (line, bank));
+            self.bindings.push(MemoryBinding { endpoint, bank });
+        }
+        Ok(())
+    }
+
+    fn finish(self) -> MemoryBindings {
+        MemoryBindings::try_from_bindings(self.bindings)
+            .expect("parser deduplicates memory endpoints")
+    }
+}
+
 /// Parse memory assignments from a Vitis configuration string.
 pub fn parse_vitis_config(input: &str) -> Result<MemoryBindings, ConnectivityParseError> {
     let mut in_connectivity = false;
-    let mut bindings = Vec::<MemoryBinding>::new();
-    let mut endpoint_indices = BTreeMap::<MemoryEndpoint, (usize, usize)>::new();
+    let mut bindings = ParsedBindings::default();
 
-    for (line_number, item) in scan_ini(input) {
-        let text = item.text();
+    for (line, text) in scan_ini(input) {
         // A line ending in `]` outside `[connectivity]` (e.g.
         // `connectivity]`) is a malformed section header, not an entry;
         // `sp=k.p:HBM[0]` values only end in `]` inside the section.
-        if matches!(item, IniLine::Section(_)) || (!in_connectivity && text.ends_with(']')) {
-            in_connectivity = parse_section(text, line_number)? == "connectivity";
+        if text.starts_with('[') || (!in_connectivity && text.ends_with(']')) {
+            in_connectivity = parse_section(text, line)? == "connectivity";
             continue;
         }
         if !in_connectivity {
             continue;
         }
-        let IniLine::Entry { key, value, .. } = item else {
+        let Some((key, value)) = text.split_once('=') else {
             return Err(ConnectivityParseError::MalformedEntry {
-                line: line_number,
-                text: text.to_string(),
+                line,
+                text: text.into(),
             });
         };
         if key.trim() != "sp" {
             continue;
         }
-
-        let binding = parse_binding(value.trim(), line_number)?;
-        if let Some(&(binding_index, first_line)) = endpoint_indices.get(&binding.endpoint) {
-            let first_binding = &bindings[binding_index];
-            if first_binding.bank != binding.bank {
-                return Err(ConnectivityParseError::ConflictingBinding {
-                    line: line_number,
-                    endpoint: binding.endpoint,
-                    first_line,
-                    first_bank: first_binding.bank,
-                    second_bank: binding.bank,
-                });
-            }
-            continue;
-        }
-
-        endpoint_indices.insert(binding.endpoint.clone(), (bindings.len(), line_number));
-        bindings.push(binding);
+        let value = value.trim();
+        let Some((endpoint, target)) = value.split_once(':') else {
+            return Err(ConnectivityParseError::MalformedBinding {
+                line,
+                value: value.into(),
+            });
+        };
+        let Some((kernel, port)) = endpoint.split_once('.') else {
+            return Err(ConnectivityParseError::MalformedEndpoint {
+                line,
+                endpoint: endpoint.trim().into(),
+            });
+        };
+        bindings.add(line, kernel, port, target)?;
     }
 
-    Ok(MemoryBindings::try_from_bindings(bindings).expect("parser deduplicates memory endpoints"))
+    Ok(bindings.finish())
 }
 
 /// Resolve a single-kernel SLASH configuration to TAPA's logical top ports.
@@ -218,7 +238,7 @@ pub fn prepare_slash_config(
 /// `[connectivity]`, and the stripped lines of every `[clock]` section.
 struct SlashConfig<'a> {
     instance: &'a str,
-    entries: Vec<&'a str>,
+    entries: Vec<(usize, &'a str)>,
     clocks: Vec<Vec<&'a str>>,
     has_shell: bool,
 }
@@ -229,57 +249,52 @@ fn parse_slash<'a>(
     platform: &SlashPlatform,
 ) -> Result<SlashConfig<'a>, String> {
     let mut in_connectivity = false;
-    let mut in_clock = false;
-    let mut clock_lines: Vec<&'a str> = Vec::new();
+    let mut clock_lines = None;
     let mut clocks = Vec::new();
     let mut instance = None;
     let mut entries = Vec::new();
     let mut has_shell = false;
-    for (_, item) in scan_ini(input) {
-        let text = item.text();
-        match item {
-            IniLine::Section(_) => {
-                if in_clock {
-                    clocks.push(std::mem::take(&mut clock_lines));
+    for (line, text) in scan_ini(input) {
+        if text.starts_with('[') {
+            clocks.extend(clock_lines.take());
+            in_connectivity = text == "[connectivity]";
+            clock_lines = text.eq_ignore_ascii_case("[clock]").then(Vec::new);
+            continue;
+        }
+        if let Some(lines) = &mut clock_lines {
+            lines.push(text);
+        }
+        if !in_connectivity {
+            continue;
+        }
+        let (key, value) = text
+            .split_once('=')
+            .ok_or_else(|| format!("invalid SLASH entry `{text}`"))?;
+        let value = value.trim();
+        match key.trim() {
+            "shell" => {
+                if has_shell || value != platform.shell {
+                    return Err(format!(
+                        "expected at most one `shell={}` for `{}`",
+                        platform.shell, platform.name
+                    ));
                 }
-                in_connectivity = text == "[connectivity]";
-                in_clock = text.eq_ignore_ascii_case("[clock]");
+                has_shell = true;
             }
-            IniLine::Malformed(_) | IniLine::Entry { .. } if in_clock => clock_lines.push(text),
-            IniLine::Malformed(_) if in_connectivity => {
-                return Err(format!("invalid SLASH entry `{text}`"));
+            "nk" => {
+                let name = value
+                    .split_once(':')
+                    .filter(|(kernel, _)| *kernel == top)
+                    .and_then(|(_, rest)| rest.strip_prefix("1:"))
+                    .filter(|name| instance.is_none() && is_identifier(name))
+                    .ok_or_else(|| format!("expected one SLASH `nk={top}:1:<instance>`"))?;
+                instance = Some(name);
             }
-            IniLine::Entry { key, value, .. } if in_connectivity => match key.trim() {
-                "shell" => {
-                    if has_shell || value.trim() != platform.shell {
-                        return Err(format!(
-                            "expected at most one `shell={}` for `{}`",
-                            platform.shell, platform.name
-                        ));
-                    }
-                    has_shell = true;
-                }
-                "nk" => {
-                    let fields: Vec<_> = value.trim().split(':').collect();
-                    if instance.is_some()
-                        || fields.len() != 3
-                        || fields[0] != top
-                        || fields[1] != "1"
-                        || !is_identifier(fields[2])
-                    {
-                        return Err(format!("expected one SLASH `nk={top}:1:<instance>`"));
-                    }
-                    instance = Some(fields[2]);
-                }
-                "sp" => entries.push(value.trim()),
-                _ => {}
-            },
+            "sp" => entries.push((line, value)),
             _ => {}
         }
     }
-    if in_clock {
-        clocks.push(clock_lines);
-    }
+    clocks.extend(clock_lines);
     let instance = instance.ok_or_else(|| format!("missing SLASH `nk={top}:1:<instance>`"))?;
     Ok(SlashConfig {
         instance,
@@ -297,19 +312,24 @@ fn slash_bindings(
     ports: &[KernelXmlPort],
     platform: &SlashPlatform,
 ) -> Result<MemoryBindings, String> {
-    let mut normalized = String::from("[connectivity]\n");
-    for entry in &parsed.entries {
+    let mut interfaces = BTreeMap::new();
+    for port in ports.iter().filter(|p| p.category == PortCategory::MAxi) {
+        interfaces
+            .entry(port.compiled_port())
+            .or_insert(port.name.as_str());
+    }
+    let prefix = format!("{}.", parsed.instance);
+    let mut bindings = ParsedBindings::default();
+    for &(line, entry) in &parsed.entries {
         let (endpoint, target) = entry
             .split_once(':')
             .ok_or_else(|| format!("invalid SLASH sp `{entry}`"))?;
         let physical = endpoint
             .trim()
-            .strip_prefix(&format!("{}.", parsed.instance))
+            .strip_prefix(&prefix)
             .ok_or_else(|| format!("unknown kernel instance in `{entry}`"))?;
-        let logical = ports
-            .iter()
-            .find(|port| port.category == PortCategory::MAxi && port.compiled_port() == physical)
-            .map(|port| &port.name)
+        let logical = interfaces
+            .get(physical)
             .ok_or_else(|| format!("SLASH port `{physical}` is not a compiled top interface"))?;
         let (kind, index) = target
             .trim()
@@ -317,11 +337,12 @@ fn slash_bindings(
             .map(|v| ("HBM", v))
             .or_else(|| target.trim().strip_prefix("DDR").map(|v| ("DDR", v)))
             .ok_or_else(|| format!("unsupported SLASH memory `{target}`"))?;
-        writeln!(normalized, "sp={top}.{logical}:{kind}[{index}]").expect("write String");
+        bindings
+            .add(line, top, logical, &format!("{kind}[{index}]"))
+            .map_err(|error| error.to_string())?;
     }
-    let bindings = parse_vitis_config(&normalized).map_err(|error| error.to_string())?;
+    let bindings = bindings.finish();
     for binding in bindings.iter() {
-        // The normalized entries above are all indexed `HBM` or `DDR`.
         let available = match (binding.bank.kind, binding.bank.index) {
             (MemoryKind::Hbm, Some(index)) => index < platform.hbm_ports,
             (MemoryKind::Ddr, Some(index)) => index < platform.ddr_ports,
@@ -420,67 +441,18 @@ fn validate_clock_section(
 }
 
 fn strip_comment(line: &str) -> &str {
-    let comment_start = line
-        .char_indices()
-        .filter_map(|(index, character)| matches!(character, '#' | ';').then_some(index))
-        .min();
-    comment_start.map_or(line, |index| &line[..index])
+    line.split(['#', ';']).next().unwrap_or_default()
 }
 
 fn parse_section(line: &str, line_number: usize) -> Result<&str, ConnectivityParseError> {
-    let Some(section) = line
-        .strip_prefix('[')
+    line.strip_prefix('[')
         .and_then(|line| line.strip_suffix(']'))
-    else {
-        return Err(ConnectivityParseError::MalformedSection {
+        .map(str::trim)
+        .filter(|section| !section.is_empty() && !section.contains(['[', ']']))
+        .ok_or_else(|| ConnectivityParseError::MalformedSection {
             line: line_number,
             text: line.to_string(),
-        });
-    };
-    let section = section.trim();
-    if section.is_empty() || section.contains(['[', ']']) {
-        return Err(ConnectivityParseError::MalformedSection {
-            line: line_number,
-            text: line.to_string(),
-        });
-    }
-    Ok(section)
-}
-
-fn parse_binding(value: &str, line: usize) -> Result<MemoryBinding, ConnectivityParseError> {
-    let Some((endpoint, target)) = value.split_once(':') else {
-        return Err(ConnectivityParseError::MalformedBinding {
-            line,
-            value: value.to_string(),
-        });
-    };
-    if target.contains("]:") {
-        return Err(ConnectivityParseError::MalformedBinding {
-            line,
-            value: value.to_string(),
-        });
-    }
-
-    Ok(MemoryBinding {
-        endpoint: parse_endpoint(endpoint.trim(), line)?,
-        bank: parse_bank(target.trim(), line)?,
-    })
-}
-
-fn parse_endpoint(value: &str, line: usize) -> Result<MemoryEndpoint, ConnectivityParseError> {
-    let mut parts = value.split('.');
-    let kernel = parts.next().unwrap_or_default().trim();
-    let port = parts.next().unwrap_or_default().trim();
-    if parts.next().is_some() || !is_identifier(kernel) || !is_port_name(port) {
-        return Err(ConnectivityParseError::MalformedEndpoint {
-            line,
-            endpoint: value.to_string(),
-        });
-    }
-    Ok(MemoryEndpoint {
-        kernel: kernel.to_string(),
-        port: port.to_string(),
-    })
+        })
 }
 
 fn is_identifier(value: &str) -> bool {
@@ -496,35 +468,12 @@ fn is_identifier(value: &str) -> bool {
 /// argument are named with brackets, and the connectivity file must reference
 /// them by that exact name (just as the memory bank uses `HBM[0]`).
 fn is_port_name(value: &str) -> bool {
-    let Some(base_end) = value.find('[') else {
-        return is_identifier(value);
-    };
-    let base = &value[..base_end];
-    if base.is_empty() || !is_identifier(base) {
-        return false;
-    }
-    let mut rest = &value[base_end..];
-    let mut saw_index = false;
-    while let Some(inner) = rest.strip_prefix('[') {
-        match inner.split_once(']') {
-            Some((digits, after))
-                if !digits.is_empty() && digits.bytes().all(|byte| byte.is_ascii_digit()) =>
-            {
-                rest = after;
-                saw_index = true;
-            }
-            _ => return false,
-        }
-    }
-    saw_index && rest.is_empty()
-}
-
-fn parse_bank(value: &str, line: usize) -> Result<MemoryBank, ConnectivityParseError> {
-    value
-        .parse()
-        .map_err(|_| ConnectivityParseError::UnknownTarget {
-            line,
-            target: value.to_string(),
+    let mut parts = value.split('[');
+    is_identifier(parts.next().unwrap_or_default())
+        && parts.all(|index| {
+            index.strip_suffix(']').is_some_and(|digits| {
+                !digits.is_empty() && digits.bytes().all(|byte| byte.is_ascii_digit())
+            })
         })
 }
 
@@ -618,6 +567,16 @@ mod tests {
                 index: Some(0),
             })
         );
+    }
+
+    #[test]
+    fn slash_conflicts_keep_source_locations_and_logical_port_names() {
+        let input = "# header\n[connectivity]\nnk=Top:1:Top_0\n\n\
+                     sp=Top_0.m_axi_arr_0:DDR0\n# other bank\nsp=Top_0.m_axi_arr_0:HBM3\n";
+        let error =
+            parse_slash_config(input, "Top", &[slash_port("arr[0]")], service()).unwrap_err();
+        assert_eq!(error,
+            "line 7: conflicting binding for `Top.arr[0]`: line 5 assigns DDR[0], but this entry assigns HBM[3]");
     }
 
     #[test]
