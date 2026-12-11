@@ -10,8 +10,7 @@
 
 use std::collections::BTreeSet;
 
-/// A grid coordinate `(x, y)`.
-pub type Cell = (u32, u32);
+pub use tapa_ir::floorplan::Slot as Cell;
 
 /// Manhattan distance in hops between two cells.
 fn manhattan(a: Cell, b: Cell) -> usize {

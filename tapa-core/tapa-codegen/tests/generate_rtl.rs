@@ -785,7 +785,7 @@ fn test_generate_rtl_with_fifo() {
 fn test_generate_rtl_floorplan_crossing_becomes_head_body_tail_pipeline() {
     let top_v = generate_floorplanned_stream_pipeline(
         tapa_ir::PipelineScheme::Double,
-        vec!["SLOT_X0Y0", "SLOT_X0Y1"],
+        vec![(0, 0), (0, 1)],
     );
 
     check(
@@ -810,7 +810,7 @@ fn test_generate_rtl_adjacent_single_crossing_keeps_head_and_tail() {
 
 fn generate_floorplanned_stream_pipeline(
     scheme: tapa_ir::PipelineScheme,
-    reg_regions: Vec<&str>,
+    reg_regions: Vec<tapa_ir::floorplan::Slot>,
 ) -> String {
     use std::collections::BTreeMap;
     use tapa_ir::{FloorplanResult, PipelineRoute, RoutedChannel};
@@ -845,9 +845,9 @@ fn generate_floorplanned_stream_pipeline(
             channel: RoutedChannel::Stream {
                 fifo: "fifo_0".to_string(),
             },
-            route: vec!["SLOT_X0Y0".to_string(), "SLOT_X0Y1".to_string()],
+            route: vec![(0, 0), (0, 1)],
             scheme,
-            reg_regions: reg_regions.into_iter().map(str::to_string).collect(),
+            reg_regions,
         }],
         slot_usage: BTreeMap::new(),
     });
@@ -941,8 +941,8 @@ fn distributed_control_state() -> TopologyWithRtl {
 
     let worker = "worker#0";
     let daemon = "daemon#0";
-    let forward = vec!["SLOT_X0Y0".to_string(), "SLOT_X1Y0".to_string()];
-    let reverse = vec!["SLOT_X1Y0".to_string(), "SLOT_X0Y0".to_string()];
+    let forward = vec![(0, 0), (1, 0)];
+    let reverse = vec![(1, 0), (0, 0)];
     state.floorplan = Some(FloorplanResult {
         device: "u280".to_string(),
         grid: (2, 1),
@@ -970,7 +970,7 @@ fn distributed_control_state() -> TopologyWithRtl {
                 },
                 route: forward.clone(),
                 scheme: PipelineScheme::Double,
-                reg_regions: vec!["SLOT_X0Y0".to_string()],
+                reg_regions: vec![(0, 0)],
             },
             PipelineRoute {
                 channel: RoutedChannel::Control {
@@ -979,7 +979,7 @@ fn distributed_control_state() -> TopologyWithRtl {
                 },
                 route: forward,
                 scheme: PipelineScheme::Double,
-                reg_regions: vec!["SLOT_X0Y0".to_string()],
+                reg_regions: vec![(0, 0)],
             },
             PipelineRoute {
                 channel: RoutedChannel::Control {
@@ -988,7 +988,7 @@ fn distributed_control_state() -> TopologyWithRtl {
                 },
                 route: reverse,
                 scheme: PipelineScheme::Double,
-                reg_regions: vec!["SLOT_X1Y0".to_string(), "SLOT_X0Y0".to_string()],
+                reg_regions: vec![(1, 0), (0, 0)],
             },
         ],
         slot_usage: BTreeMap::new(),
@@ -1219,7 +1219,7 @@ fn test_generate_rtl_control_launch_packs_direct_mmap_offset() {
                 instance: "reader#0".to_string(),
                 channel,
             },
-            route: vec!["SLOT_X1Y0".to_string(), "SLOT_X0Y0".to_string()],
+            route: vec![(1, 0), (0, 0)],
             scheme: PipelineScheme::Single,
             reg_regions: Vec::new(),
         });
@@ -1229,7 +1229,7 @@ fn test_generate_rtl_control_launch_packs_direct_mmap_offset() {
             instance: "reader#0".to_string(),
             channel: ControlChannel::Completion,
         },
-        route: vec!["SLOT_X0Y0".to_string(), "SLOT_X1Y0".to_string()],
+        route: vec![(0, 0), (1, 0)],
         scheme: PipelineScheme::Single,
         reg_regions: Vec::new(),
     });
@@ -1278,12 +1278,12 @@ fn direct_axi_routes() -> Vec<tapa_ir::PipelineRoute> {
                 channel,
             },
             route: if outgoing {
-                vec!["SLOT_X0Y0".to_string(), "SLOT_X1Y0".to_string()]
+                vec![(0, 0), (1, 0)]
             } else {
-                vec!["SLOT_X1Y0".to_string(), "SLOT_X0Y0".to_string()]
+                vec![(1, 0), (0, 0)]
             },
             scheme: PipelineScheme::Double,
-            reg_regions: (0..index).map(|_| "SLOT_X0Y0".to_string()).collect(),
+            reg_regions: vec![(0, 0); index],
         }
     })
     .collect()
@@ -2373,9 +2373,9 @@ fn async_mmap_state(floorplanned: bool) -> TopologyWithRtl {
                         channel,
                     },
                     route: if outgoing {
-                        vec!["SLOT_X0Y0".to_string(), "SLOT_X1Y0".to_string()]
+                        vec![(0, 0), (1, 0)]
                     } else {
-                        vec!["SLOT_X1Y0".to_string(), "SLOT_X0Y0".to_string()]
+                        vec![(1, 0), (0, 0)]
                     },
                     scheme: PipelineScheme::Single,
                     reg_regions: Vec::new(),
@@ -2388,7 +2388,7 @@ fn async_mmap_state(floorplanned: bool) -> TopologyWithRtl {
                     instance: endpoint.instance.clone(),
                     channel,
                 },
-                route: vec!["SLOT_X1Y0".to_string(), "SLOT_X0Y0".to_string()],
+                route: vec![(1, 0), (0, 0)],
                 scheme: PipelineScheme::Single,
                 reg_regions: Vec::new(),
             });
@@ -2398,7 +2398,7 @@ fn async_mmap_state(floorplanned: bool) -> TopologyWithRtl {
                 instance: endpoint.instance.clone(),
                 channel: ControlChannel::Completion,
             },
-            route: vec!["SLOT_X0Y0".to_string(), "SLOT_X1Y0".to_string()],
+            route: vec![(0, 0), (1, 0)],
             scheme: PipelineScheme::Single,
             reg_regions: Vec::new(),
         });

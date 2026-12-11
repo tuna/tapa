@@ -522,13 +522,6 @@ pub fn route_nets(
     selected_routes(nets, &candidates, &path_vars, solution)
 }
 
-/// The short slot tag `SLOT_X{x}Y{y}` a route step carries (distinct from a
-/// multi-slot region's `_TO_` tag).
-#[must_use]
-pub fn slot_tag(cell: Cell) -> String {
-    format!("SLOT_X{}Y{}", cell.0, cell.1)
-}
-
 #[cfg(test)]
 mod tests {
     use std::collections::HashMap;
@@ -1227,10 +1220,5 @@ mod tests {
             chosen.iter().any(|index| *index > 0),
             "balancing still spreads them across boundaries: {routes:?}",
         );
-    }
-
-    #[test]
-    fn slot_tag_is_the_short_form() {
-        assert_eq!(slot_tag((1, 2)), "SLOT_X1Y2");
     }
 }

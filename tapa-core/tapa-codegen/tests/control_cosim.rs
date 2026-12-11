@@ -602,9 +602,9 @@ fn scope_floorplan() -> tapa_ir::FloorplanResult {
             ControlChannel::Completion,
         ] {
             let route = if channel == ControlChannel::Completion {
-                vec![remote.to_owned(), central.to_owned()]
+                vec![(1, 0), (0, 0)]
             } else {
-                vec![central.to_owned(), remote.to_owned()]
+                vec![(0, 0), (1, 0)]
             };
             routes.push(PipelineRoute {
                 channel: RoutedChannel::Control {
@@ -613,7 +613,7 @@ fn scope_floorplan() -> tapa_ir::FloorplanResult {
                 },
                 route,
                 scheme: PipelineScheme::Double,
-                reg_regions: vec![central.to_owned()],
+                reg_regions: vec![(0, 0)],
             });
         }
     }
@@ -879,9 +879,9 @@ fn detached_floorplan() -> tapa_ir::FloorplanResult {
         }
         for channel in channels {
             let route = if channel == ControlChannel::Completion {
-                vec![remote.to_owned(), central.to_owned()]
+                vec![(1, 0), (0, 0)]
             } else {
-                vec![central.to_owned(), remote.to_owned()]
+                vec![(0, 0), (1, 0)]
             };
             routes.push(PipelineRoute {
                 channel: RoutedChannel::Control {
@@ -890,7 +890,7 @@ fn detached_floorplan() -> tapa_ir::FloorplanResult {
                 },
                 route,
                 scheme: PipelineScheme::Double,
-                reg_regions: vec![central.to_owned()],
+                reg_regions: vec![(0, 0)],
             });
         }
     }
@@ -1136,9 +1136,9 @@ fn ring_state(floorplanned: bool, flattened: bool) -> tapa_codegen::rtl_state::T
                 channel,
             },
             route: if channel == ControlChannel::Completion {
-                vec![remote.clone(), central.clone()]
+                vec![(1, 0), (0, 0)]
             } else {
-                vec![central.clone(), remote.clone()]
+                vec![(0, 0), (1, 0)]
             },
             scheme: PipelineScheme::Single,
             reg_regions: Vec::new(),
@@ -1322,9 +1322,9 @@ fn scalar_state(floorplanned: bool, flattened: bool) -> tapa_codegen::rtl_state:
                 channel,
             },
             route: if channel == ControlChannel::Completion {
-                vec![remote.clone(), central.clone()]
+                vec![(1, 0), (0, 0)]
             } else {
-                vec![central.clone(), remote.clone()]
+                vec![(0, 0), (1, 0)]
             },
             scheme: PipelineScheme::Single,
             reg_regions: Vec::new(),

@@ -2098,8 +2098,8 @@ pub fn tapa_ir::floorplan::FloorplanResult::from(T) -> T
 impl<T> serde_core::de::DeserializeOwned for tapa_ir::floorplan::FloorplanResult where T: for<'de> serde_core::de::Deserialize<'de>
 pub struct tapa_ir::floorplan::PipelineRoute
 pub tapa_ir::floorplan::PipelineRoute::channel: tapa_ir::floorplan::RoutedChannel
-pub tapa_ir::floorplan::PipelineRoute::reg_regions: alloc::vec::Vec<alloc::string::String>
-pub tapa_ir::floorplan::PipelineRoute::route: alloc::vec::Vec<alloc::string::String>
+pub tapa_ir::floorplan::PipelineRoute::reg_regions: alloc::vec::Vec<tapa_ir::floorplan::Slot>
+pub tapa_ir::floorplan::PipelineRoute::route: alloc::vec::Vec<tapa_ir::floorplan::Slot>
 pub tapa_ir::floorplan::PipelineRoute::scheme: tapa_ir::floorplan::PipelineScheme
 impl core::clone::Clone for tapa_ir::floorplan::PipelineRoute
 pub fn tapa_ir::floorplan::PipelineRoute::clone(&self) -> tapa_ir::floorplan::PipelineRoute
@@ -2155,6 +2155,8 @@ pub fn tapa_ir::floorplan::frame_channel_half_instance_names(&str) -> [alloc::st
 pub const fn tapa_ir::floorplan::global_controller_instance_name() -> &'static str
 pub fn tapa_ir::floorplan::local_controller_instance_name(&str) -> alloc::string::String
 pub fn tapa_ir::floorplan::scope_controller_instance_name(&str) -> alloc::string::String
+pub fn tapa_ir::floorplan::slot_tag(tapa_ir::floorplan::Slot) -> alloc::string::String
+pub type tapa_ir::floorplan::Slot = (u32, u32)
 pub mod tapa_ir::graph
 pub struct tapa_ir::graph::FrameChannel
 pub tapa_ir::graph::FrameChannel::banks: u32
@@ -6191,8 +6193,8 @@ impl<T> core::convert::From<T> for tapa_ir::memory::MemoryGeometry
 pub fn tapa_ir::memory::MemoryGeometry::from(T) -> T
 pub struct tapa_ir::PipelineRoute
 pub tapa_ir::PipelineRoute::channel: tapa_ir::floorplan::RoutedChannel
-pub tapa_ir::PipelineRoute::reg_regions: alloc::vec::Vec<alloc::string::String>
-pub tapa_ir::PipelineRoute::route: alloc::vec::Vec<alloc::string::String>
+pub tapa_ir::PipelineRoute::reg_regions: alloc::vec::Vec<tapa_ir::floorplan::Slot>
+pub tapa_ir::PipelineRoute::route: alloc::vec::Vec<tapa_ir::floorplan::Slot>
 pub tapa_ir::PipelineRoute::scheme: tapa_ir::floorplan::PipelineScheme
 impl core::clone::Clone for tapa_ir::floorplan::PipelineRoute
 pub fn tapa_ir::floorplan::PipelineRoute::clone(&self) -> tapa_ir::floorplan::PipelineRoute

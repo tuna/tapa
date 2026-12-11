@@ -169,10 +169,8 @@ impl Resource {
 ///
 /// The geometry behind the region tags that are the wire format of
 /// [`FloorplanResult::regions`] and the slot paths of [`PipelineRoute`]:
-/// the planner encodes a rectangle with [`region_name`](Coor::region_name)
-/// and codegen decodes it with the `from_*_name` parsers, so the two
-/// engines agree on the tags without depending on each other. `Coor`
-/// itself has no serde form — only its string tag crosses the wire.
+/// placement uses [`region_name`](Coor::region_name), while routes use
+/// [`slot_tag`] for each atomic coordinate. Route tags are decoded on input.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct Coor {
     pub dl_x: u32,
@@ -531,6 +529,38 @@ pub enum RoutedChannel {
     },
 }
 
+/// One physical grid location, in (column, row) order.
+pub type Slot = (u32, u32);
+
+/// The short tag carried by a route step in the work state.
+#[must_use]
+pub fn slot_tag((x, y): Slot) -> String {
+    format!("SLOT_X{x}Y{y}")
+}
+
+/// Only the JSON boundary handles route tags. The planner, RTL, and XDC
+/// all consume the same ordered coordinates, including repeated registers.
+mod slot_path {
+    use serde::{Deserialize, Deserializer, Serializer};
+
+    use super::{slot_tag, Coor, Slot};
+
+    pub fn serialize<S: Serializer>(path: &[Slot], serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_seq(path.iter().copied().map(slot_tag))
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(de: D) -> Result<Vec<Slot>, D::Error> {
+        Vec::<String>::deserialize(de)?
+            .into_iter()
+            .map(|name| {
+                Coor::from_atomic_region_name(&name)
+                    .map(|c| (c.dl_x, c.dl_y))
+                    .ok_or_else(|| serde::de::Error::custom(format!("invalid slot `{name}`")))
+            })
+            .collect()
+    }
+}
+
 /// Physical route and register placement for one typed channel.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -539,11 +569,13 @@ pub struct PipelineRoute {
     pub channel: RoutedChannel,
     /// The slot path the channel takes, head to tail, e.g.
     /// `["SLOT_X0Y0", "SLOT_X0Y1"]`.
-    pub route: Vec<String>,
+    #[serde(with = "slot_path")]
+    pub route: Vec<Slot>,
     /// How registers are distributed across the route's hops.
     pub scheme: PipelineScheme,
     /// Ordered per-Body-cell slot assignment (one entry per Body cell).
-    pub reg_regions: Vec<String>,
+    #[serde(with = "slot_path")]
+    pub reg_regions: Vec<Slot>,
 }
 
 /// How pipeline registers are distributed across a route's hops.
@@ -798,9 +830,9 @@ mod tests {
                     channel: RoutedChannel::Stream {
                         fifo: "fifo_a_b".to_string(),
                     },
-                    route: vec!["SLOT_X0Y0".to_string(), "SLOT_X1Y2".to_string()],
+                    route: vec![(0, 0), (1, 2)],
                     scheme: PipelineScheme::Double,
-                    reg_regions: vec!["SLOT_X0Y1".to_string(), "SLOT_X1Y1".to_string()],
+                    reg_regions: vec![(0, 1), (1, 1)],
                 },
                 PipelineRoute {
                     channel: RoutedChannel::Axi {
@@ -815,18 +847,18 @@ mod tests {
                         },
                         channel: AxiChannel::ReadData,
                     },
-                    route: vec!["SLOT_X1Y2".to_string(), "SLOT_X1Y0".to_string()],
+                    route: vec![(1, 2), (1, 0)],
                     scheme: PipelineScheme::SingleHDoubleV,
-                    reg_regions: vec!["SLOT_X1Y1".to_string()],
+                    reg_regions: vec![(1, 1)],
                 },
                 PipelineRoute {
                     channel: RoutedChannel::Control {
                         instance: "reader_0".to_string(),
                         channel: ControlChannel::Launch,
                     },
-                    route: vec!["SLOT_X0Y0".to_string(), "SLOT_X1Y2".to_string()],
+                    route: vec![(0, 0), (1, 2)],
                     scheme: PipelineScheme::Double,
-                    reg_regions: vec!["SLOT_X0Y1".to_string()],
+                    reg_regions: vec![(0, 1)],
                 },
             ],
             slot_usage: BTreeMap::from([(
@@ -848,6 +880,26 @@ mod tests {
         let json = serde_json::to_string(&result).expect("serialize");
         let back: FloorplanResult = serde_json::from_str(&json).expect("parse");
         assert_eq!(back, result, "the contract must survive a JSON round trip");
+    }
+
+    #[test]
+    fn both_route_paths_require_atomic_slots() {
+        let mut route = serde_json::to_value(&sample_result().routes[0]).unwrap();
+        assert_eq!(route["route"][1], "SLOT_X1Y2");
+        for field in ["route", "reg_regions"] {
+            let saved = route[field][1].clone();
+            for stage in [
+                "NOT_A_SLOT",
+                "SLOT_X1Y0_TO_SLOT_X1Y1",
+                "SLOT_X0Y0_TO_SLOT_X4294967295Y0",
+                "SLOT_X0Y0_TO_SLOT_X0Y4294967295",
+            ] {
+                route[field][1] = stage.into();
+                let err = serde_json::from_value::<PipelineRoute>(route.clone()).unwrap_err();
+                assert!(err.to_string().contains(stage), "{field}: {err}");
+            }
+            route[field][1] = saved;
+        }
     }
 
     #[test]

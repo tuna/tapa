@@ -2,7 +2,7 @@
 
 use std::collections::{btree_map::Entry, BTreeMap, BTreeSet};
 
-use tapa_ir::floorplan::{Coor, FloorplanResult};
+use tapa_ir::floorplan::{slot_tag, FloorplanResult};
 use tapa_ir::transforms::{FlatProjection, OccurrenceId};
 use tapa_ir::{
     control_pipeline_instance_name, global_controller_instance_name,
@@ -57,9 +57,9 @@ type PhysicalChildren<'a> = BTreeMap<String, (&'a str, &'a TaskInstance)>;
 
 #[derive(PartialEq, Eq)]
 struct FeedForwardRoute<'a> {
-    path: &'a [String],
+    path: &'a [Slot],
     scheme: PipelineScheme,
-    reg_regions: &'a [String],
+    reg_regions: &'a [Slot],
     body_level: u32,
     latency: u32,
 }
@@ -822,14 +822,10 @@ fn validate_route(
         )));
     }
     for region in route.reg_regions {
-        if Coor::from_slot_name(region).is_none() {
-            return Err(invalid_floorplan(format!(
-                "child `{instance}` {channel:?} has invalid Body region `{region}`",
-            )));
-        }
         if !route.path.contains(region) {
             return Err(invalid_floorplan(format!(
-                "child `{instance}` {channel:?} Body region `{region}` is not on its route",
+                "child `{instance}` {channel:?} Body region `{}` is not on its route",
+                slot_tag(*region),
             )));
         }
     }

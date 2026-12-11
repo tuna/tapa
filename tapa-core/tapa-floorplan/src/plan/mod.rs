@@ -290,7 +290,7 @@ fn finish_plan(
         device: device.key.clone(),
         grid: (device.cols, device.rows),
         regions,
-        routes: routes.into_iter().map(Into::into).collect(),
+        routes,
         slot_usage: slot_usage
             .into_iter()
             .map(|((x, y), area)| (tapa_ir::Coor::slot(x, y).region_name(), area))

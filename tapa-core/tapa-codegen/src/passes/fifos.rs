@@ -756,9 +756,9 @@ mod tests {
                 channel: RoutedChannel::Stream {
                     fifo: "data_q".to_string(),
                 },
-                route: vec!["SLOT_X0Y0".to_string(), "SLOT_X0Y1".to_string()],
+                route: vec![(0, 0), (0, 1)],
                 scheme: PipelineScheme::Double,
-                reg_regions: vec!["SLOT_X0Y0".to_string(), "SLOT_X0Y1".to_string()],
+                reg_regions: vec![(0, 0), (0, 1)],
             }],
             slot_usage: BTreeMap::new(),
         };

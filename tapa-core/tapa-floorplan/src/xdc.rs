@@ -6,6 +6,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use tapa_ir::floorplan::slot_tag;
 use tapa_ir::port::{sanitize_array_name, sanitize_identifier_name};
 use tapa_ir::{
     axi_pipeline_instance_name, control_pipeline_instance_name, FloorplanResult, PipelineRoute,
@@ -86,21 +87,24 @@ pub fn emit_xdc(result: &FloorplanResult, device: &Device) -> Result<String, Xdc
 
     // Group cell matches by physical region so each placement constraint is emitted once.
     let mut by_region: BTreeMap<String, Vec<CellMatch>> = BTreeMap::new();
-    let mut add_cell = |region: &str, pattern: String, description: String, user_sll_reg: bool| {
-        by_region
-            .entry(canonical_pblock_name(region))
-            .or_default()
-            .push(CellMatch {
+    let mut add_cell =
+        |region: String, pattern: String, description: String, user_sll_reg: bool| {
+            by_region.entry(region).or_default().push(CellMatch {
                 pattern,
                 description,
                 user_sll_reg,
             });
-    };
+        };
     for (instance, region) in &result.regions {
         if routed_streams.contains(instance.as_str()) {
             continue;
         }
-        add_cell(region, cell_name_regex(instance), instance.clone(), false);
+        add_cell(
+            canonical_pblock_name(region),
+            cell_name_regex(instance),
+            instance.clone(),
+            false,
+        );
     }
 
     for route in &result.routes {
@@ -132,21 +136,21 @@ pub fn emit_xdc(result: &FloorplanResult, device: &Device) -> Result<String, Xdc
             .expect("validate_result rejects a route with no slots");
 
         add_cell(
-            head_region,
+            Coor::slot(head_region.0, head_region.1).region_name(),
             pipeline_head_regex(&pipeline_instance),
             format!("{description} Head"),
             false,
         );
         for (index, region) in route.reg_regions.iter().enumerate() {
             add_cell(
-                region,
+                Coor::slot(region.0, region.1).region_name(),
                 pipeline_body_regex(&pipeline_instance, index),
                 format!("{description} Body {index}"),
                 user_sll_body_indices.contains(&index),
             );
         }
         add_cell(
-            tail_region,
+            Coor::slot(tail_region.0, tail_region.1).region_name(),
             pipeline_tail_regex(&pipeline_instance),
             format!("{description} Tail"),
             false,
@@ -217,15 +221,10 @@ fn validate_result(result: &FloorplanResult, device: &Device) -> Result<(), XdcE
                 channel: format!("{:?}", route.channel),
             });
         }
-        for stage in route.route.iter().chain(&route.reg_regions) {
-            let coor =
-                Coor::from_atomic_region_name(stage).ok_or_else(|| XdcError::InvalidRegion {
-                    region: stage.clone(),
-                    detail: "route stages must be atomic slots".to_string(),
-                })?;
-            if device.slot(coor.dl_x, coor.dl_y).is_none() {
+        for &(x, y) in route.route.iter().chain(&route.reg_regions) {
+            if device.slot(x, y).is_none() {
                 return Err(XdcError::InvalidRegion {
-                    region: stage.clone(),
+                    region: slot_tag((x, y)),
                     detail: format!("slot is outside device `{}`", device.key),
                 });
             }
@@ -597,11 +596,7 @@ fn user_sll_body_indices(route: &PipelineRoute) -> BTreeSet<usize> {
         .reg_regions
         .windows(2)
         .enumerate()
-        .filter_map(|(index, regions)| {
-            let source = Coor::from_region_or_slot_name(&regions[0])?;
-            let destination = Coor::from_region_or_slot_name(&regions[1])?;
-            (source.dl_y != destination.dl_y).then_some([index, index + 1])
-        })
+        .filter_map(|(index, regions)| (regions[0].1 != regions[1].1).then_some([index, index + 1]))
         .flatten()
         .collect()
 }
@@ -792,8 +787,7 @@ fn clip_step(lines: &mut Vec<String>, source: &str, target: &str, operation: &st
     lines.push('}'.to_string());
 }
 
-/// Pipeline routes use compact `SLOT_XxYy` tags while placement uses rectangle
-/// tags. Canonicalizing both to the rectangle spelling prevents duplicate,
+/// Use the same rectangle spelling as routed slots to avoid duplicate,
 /// overlapping pblocks for the same atomic slot.
 fn canonical_pblock_name(region: &str) -> String {
     Coor::from_region_or_slot_name(region)
@@ -970,17 +964,9 @@ if {[llength $tapa_reset_nets]} {
                 channel: RoutedChannel::Stream {
                     fifo: "crossing_fifo".to_string(),
                 },
-                route: vec![
-                    "SLOT_X0Y0".to_string(),
-                    "SLOT_X0Y1".to_string(),
-                    "SLOT_X0Y2".to_string(),
-                ],
+                route: vec![(0, 0), (0, 1), (0, 2)],
                 scheme: PipelineScheme::Double,
-                reg_regions: vec![
-                    "SLOT_X0Y0".to_string(),
-                    "SLOT_X0Y1".to_string(),
-                    "SLOT_X0Y2".to_string(),
-                ],
+                reg_regions: vec![(0, 0), (0, 1), (0, 2)],
             }],
             slot_usage: Map::new(),
         };
@@ -1337,13 +1323,9 @@ if {[llength $tapa_reset_nets]} {
                 channel: RoutedChannel::Stream {
                     fifo: "fifo_0".to_string(),
                 },
-                route: vec![
-                    "SLOT_X0Y0".to_string(),
-                    "SLOT_X1Y0".to_string(),
-                    "SLOT_X1Y1".to_string(),
-                ],
+                route: vec![(0, 0), (1, 0), (1, 1)],
                 scheme: PipelineScheme::Double,
-                reg_regions: vec!["SLOT_X0Y0".to_string(), "SLOT_X1Y0".to_string()],
+                reg_regions: vec![(0, 0), (1, 0)],
             }],
             slot_usage: Map::new(),
         };
@@ -1399,7 +1381,7 @@ if {[llength $tapa_reset_nets]} {
                 channel: RoutedChannel::Stream {
                     fifo: "fifo_adjacent".to_string(),
                 },
-                route: vec!["SLOT_X0Y0".to_string(), "SLOT_X0Y1".to_string()],
+                route: vec![(0, 0), (0, 1)],
                 scheme: PipelineScheme::Single,
                 reg_regions: Vec::new(),
             }],
@@ -1429,37 +1411,25 @@ if {[llength $tapa_reset_nets]} {
                     channel: RoutedChannel::Stream {
                         fifo: "double_vertical".to_string(),
                     },
-                    route: vec!["SLOT_X0Y0".to_string(), "SLOT_X0Y1".to_string()],
+                    route: vec![(0, 0), (0, 1)],
                     scheme: PipelineScheme::Double,
-                    reg_regions: vec!["SLOT_X0Y0".to_string(), "SLOT_X0Y1".to_string()],
+                    reg_regions: vec![(0, 0), (0, 1)],
                 },
                 PipelineRoute {
                     channel: RoutedChannel::Stream {
                         fifo: "mixed".to_string(),
                     },
-                    route: vec![
-                        "SLOT_X0Y0".to_string(),
-                        "SLOT_X1Y0".to_string(),
-                        "SLOT_X1Y1".to_string(),
-                    ],
+                    route: vec![(0, 0), (1, 0), (1, 1)],
                     scheme: PipelineScheme::SingleHDoubleV,
-                    reg_regions: vec![
-                        "SLOT_X1Y0".to_string(),
-                        "SLOT_X1Y0".to_string(),
-                        "SLOT_X1Y1".to_string(),
-                    ],
+                    reg_regions: vec![(1, 0), (1, 0), (1, 1)],
                 },
                 PipelineRoute {
                     channel: RoutedChannel::Stream {
                         fifo: "single_vertical".to_string(),
                     },
-                    route: vec![
-                        "SLOT_X0Y0".to_string(),
-                        "SLOT_X0Y1".to_string(),
-                        "SLOT_X0Y2".to_string(),
-                    ],
+                    route: vec![(0, 0), (0, 1), (0, 2)],
                     scheme: PipelineScheme::Single,
-                    reg_regions: vec!["SLOT_X0Y1".to_string()],
+                    reg_regions: vec![(0, 1)],
                 },
             ],
             slot_usage: Map::new(),
@@ -1530,9 +1500,9 @@ if {[llength $tapa_reset_nets]} {
                     channel: AxiChannel::ReadData,
                 },
                 // Read data runs from the bank to the child.
-                route: vec!["SLOT_X0Y0".to_string(), "SLOT_X1Y0".to_string()],
+                route: vec![(0, 0), (1, 0)],
                 scheme: PipelineScheme::Double,
-                reg_regions: vec!["SLOT_X0Y0".to_string(), "SLOT_X1Y0".to_string()],
+                reg_regions: vec![(0, 0), (1, 0)],
             }],
             slot_usage: Map::new(),
         };
@@ -1578,13 +1548,9 @@ if {[llength $tapa_reset_nets]} {
                     instance: instance.to_string(),
                     channel: ControlChannel::Launch,
                 },
-                route: vec![
-                    "SLOT_X0Y0".to_string(),
-                    "SLOT_X0Y1".to_string(),
-                    "SLOT_X0Y2".to_string(),
-                ],
+                route: vec![(0, 0), (0, 1), (0, 2)],
                 scheme: PipelineScheme::Single,
-                reg_regions: vec!["SLOT_X0Y1".to_string()],
+                reg_regions: vec![(0, 1)],
             }],
             slot_usage: Map::new(),
         };
@@ -1699,28 +1665,21 @@ if {[llength $tapa_reset_nets]} {
                 channel: RoutedChannel::Stream {
                     fifo: "fifo_0".to_string(),
                 },
-                route: vec![
-                    "SLOT_X0Y0".to_string(),
-                    "SLOT_X1Y0_TO_SLOT_X1Y1".to_string(),
-                ],
+                route: vec![(0, 0), (9, 9)],
                 scheme: PipelineScheme::Double,
                 reg_regions: Vec::new(),
             }],
         );
-        for stage in [
-            "SLOT_X1Y0_TO_SLOT_X1Y1",
-            "SLOT_X0Y0_TO_SLOT_X4294967295Y0",
-            "SLOT_X0Y0_TO_SLOT_X0Y4294967295",
-        ] {
-            bad_stage.routes[0].route[1] = stage.to_string();
-            assert!(
-                matches!(
-                    emit_xdc(&bad_stage, &device),
-                    Err(XdcError::InvalidRegion { .. })
-                ),
-                "a multi-slot route stage must fail: {stage}",
-            );
-        }
+        assert!(matches!(
+            emit_xdc(&bad_stage, &device),
+            Err(XdcError::InvalidRegion { .. })
+        ));
+        bad_stage.routes[0].route[1] = (0, 1);
+        bad_stage.routes[0].reg_regions.push((9, 9));
+        assert!(matches!(
+            emit_xdc(&bad_stage, &device),
+            Err(XdcError::InvalidRegion { .. })
+        ));
 
         let ambiguous = minimal_result(&[("foo", slot), ("foo_fifo", slot)], Vec::new());
         assert!(matches!(

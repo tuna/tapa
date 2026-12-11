@@ -1,7 +1,7 @@
 //! The pipeline plan.
 //!
 //! From a placement, find the stream channels that cross slot boundaries,
-//! route them, and turn each path into a typed [`PlannedRoute`] with a
+//! route them, and turn each path into a typed [`PipelineRoute`] with a
 //! distribution scheme and exact per-register slot regions.
 //!
 //! `Single` places one Body register per intermediate slot, `Double` two per
@@ -23,7 +23,7 @@ use crate::graph::floor_graph::{fifo_area, FloorGraph};
 use crate::partition::ilp::scaled_area;
 #[cfg(test)]
 use crate::partition::ilp::MAX_USAGE_LIMIT;
-use crate::route::ilp::{route_nets, slot_tag, RegisterBudget, RouteError, RouteNet};
+use crate::route::ilp::{route_nets, RegisterBudget, RouteError, RouteNet};
 use crate::route::paths::Cell;
 use crate::solver::{SolveOpts, Solver};
 
@@ -57,17 +57,6 @@ pub enum PipelineError {
 /// - Double places one cell on each side of every boundary.
 /// - Single-H/Double-V adds one cell at each endpoint of every vertical
 ///   boundary to Single's intermediate cells.
-#[cfg(test)]
-#[must_use]
-fn pipeline_reg_regions(route: &[Cell], scheme: PipelineScheme) -> Vec<String> {
-    pipeline_reg_cells(route, scheme)
-        .into_iter()
-        .map(slot_tag)
-        .collect()
-}
-
-/// The Body-cell regions as grid cells, for the routing budget that has to
-/// count how many Body registers a candidate path would leave in each slot.
 fn pipeline_reg_cells(route: &[Cell], scheme: PipelineScheme) -> Vec<Cell> {
     let mut cells = Vec::with_capacity(route.len());
     for (index, hop) in route.windows(2).enumerate() {
@@ -85,26 +74,6 @@ fn pipeline_reg_cells(route: &[Cell], scheme: PipelineScheme) -> Vec<Cell> {
         }
     }
     cells
-}
-
-/// Physical route and Body-cell slots before publishing the floorplan.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PlannedRoute {
-    pub channel: RoutedChannel,
-    pub route: Vec<Cell>,
-    pub scheme: PipelineScheme,
-    pub reg_regions: Vec<Cell>,
-}
-
-impl From<PlannedRoute> for PipelineRoute {
-    fn from(route: PlannedRoute) -> Self {
-        Self {
-            channel: route.channel,
-            route: route.route.into_iter().map(slot_tag).collect(),
-            scheme: route.scheme,
-            reg_regions: route.reg_regions.into_iter().map(slot_tag).collect(),
-        }
-    }
 }
 
 /// A cross-slot typed channel awaiting the shared routing solve.
@@ -230,7 +199,7 @@ pub fn plan_routes(
     logic_capacity_limit: f64,
     solver: &dyn Solver,
     opts: &SolveOpts,
-) -> Result<Vec<PlannedRoute>, PipelineError> {
+) -> Result<Vec<PipelineRoute>, PipelineError> {
     if regions.len() != graph.vertices().len() {
         return Err(accounting_error(
             "placement",
@@ -260,14 +229,14 @@ pub fn plan_routes(
     let mut pipeline_routes = Vec::new();
     for (net, route) in nets.into_iter().zip(routes) {
         let reg_regions = pipeline_reg_cells(&route, scheme);
-        let planned = PlannedRoute {
+        let planned = PipelineRoute {
             channel: net.channel,
             route,
             scheme,
             reg_regions,
         };
         if let Some(channel) = net.shared_channels {
-            let shared = PlannedRoute {
+            let shared = PipelineRoute {
                 channel,
                 route: planned.route.clone(),
                 scheme,
@@ -317,7 +286,7 @@ pub(crate) fn realize_slot_usage(
     graph: &FloorGraph,
     regions: &[Cell],
     baseline: &BTreeMap<Cell, Area>,
-    routes: &[PlannedRoute],
+    routes: &[PipelineRoute],
     device: &Device,
     logic_capacity_limit: f64,
     block_capacity_limit: f64,
@@ -401,7 +370,7 @@ pub(crate) fn realize_slot_usage(
 /// `tapa_hs_pipeline` provisions `DEPTH + (2 * BODY_LEVEL + 2) + 4`
 /// entries. AXI uses `DEPTH=2` and streams use their requested depth.
 fn handshake_tail_area(
-    route: &PlannedRoute,
+    route: &PipelineRoute,
     width: u32,
     depth: u32,
     link: &str,
@@ -448,7 +417,7 @@ fn account_head_and_body(
 fn route_endpoints(
     graph: &FloorGraph,
     regions: &[Cell],
-    route: &PlannedRoute,
+    route: &PipelineRoute,
     src: usize,
     dst: usize,
     link: &str,
@@ -739,8 +708,8 @@ mod tests {
         usage
     }
 
-    fn stream_route(route: &[Cell], reg_regions: &[Cell]) -> PlannedRoute {
-        PlannedRoute {
+    fn stream_route(route: &[Cell], reg_regions: &[Cell]) -> PipelineRoute {
+        PipelineRoute {
             channel: RoutedChannel::Stream {
                 fifo: "q_Top".to_string(),
             },
@@ -828,7 +797,7 @@ mod tests {
             .iter()
             .find(|net| net.channel == tapa_ir::AxiChannel::ReadData)
             .expect("read data");
-        let route = PlannedRoute {
+        let route = PipelineRoute {
             channel: RoutedChannel::Axi {
                 endpoint: read_data.endpoint.clone(),
                 bank: read_data.bank,
@@ -1095,7 +1064,7 @@ mod tests {
                 ("worker#0".to_string(), destination),
             ]),
         );
-        let control_route = |channel, reverse: bool| PlannedRoute {
+        let control_route = |channel, reverse: bool| PipelineRoute {
             channel: RoutedChannel::Control {
                 instance: "worker#0".to_string(),
                 channel,
@@ -1411,7 +1380,7 @@ mod tests {
     fn single_scheme_levels_by_intermediate_slots() {
         let route = vec![(0, 0), (0, 1), (0, 2)];
         assert_eq!(
-            pipeline_reg_regions(&route, PipelineScheme::Single).len(),
+            pipeline_reg_cells(&route, PipelineScheme::Single).len(),
             1,
             "one intermediate"
         );
@@ -1421,7 +1390,7 @@ mod tests {
     fn double_scheme_two_per_hop() {
         let route = vec![(0, 0), (0, 1), (0, 2)];
         assert_eq!(
-            pipeline_reg_regions(&route, PipelineScheme::Double).len(),
+            pipeline_reg_cells(&route, PipelineScheme::Double).len(),
             4,
             "two hops * 2"
         );
@@ -1432,7 +1401,7 @@ mod tests {
         // One vertical hop (y changes) then one horizontal hop (x changes).
         let route = vec![(0, 0), (0, 1), (1, 1)];
         assert_eq!(
-            pipeline_reg_regions(&route, PipelineScheme::SingleHDoubleV).len(),
+            pipeline_reg_cells(&route, PipelineScheme::SingleHDoubleV).len(),
             3,
             "2 + 1"
         );
@@ -1442,29 +1411,29 @@ mod tests {
     fn double_regions_put_one_body_cell_on_each_side_of_every_boundary() {
         let route = vec![(0, 0), (0, 1), (0, 2)];
         assert_eq!(
-            pipeline_reg_regions(&route, PipelineScheme::Double),
-            ["SLOT_X0Y0", "SLOT_X0Y1", "SLOT_X0Y1", "SLOT_X0Y2"]
+            pipeline_reg_cells(&route, PipelineScheme::Double),
+            [(0, 0), (0, 1), (0, 1), (0, 2)]
         );
     }
 
     #[test]
     fn adjacent_single_crossing_has_head_and_tail_but_no_body() {
         let route = [(0, 0), (1, 0)];
-        assert!(pipeline_reg_regions(&route, PipelineScheme::Single).is_empty());
+        assert!(pipeline_reg_cells(&route, PipelineScheme::Single).is_empty());
     }
 
     #[test]
     fn hybrid_horizontal_crossing_has_no_body() {
         let route = [(0, 0), (1, 0)];
-        assert!(pipeline_reg_regions(&route, PipelineScheme::SingleHDoubleV).is_empty());
+        assert!(pipeline_reg_cells(&route, PipelineScheme::SingleHDoubleV).is_empty());
     }
 
     #[test]
     fn hybrid_duplicates_slots_incident_to_vertical_hops() {
         let route = [(0, 0), (1, 0), (1, 1), (0, 1)];
         assert_eq!(
-            pipeline_reg_regions(&route, PipelineScheme::SingleHDoubleV),
-            ["SLOT_X1Y0", "SLOT_X1Y0", "SLOT_X1Y1", "SLOT_X1Y1"]
+            pipeline_reg_cells(&route, PipelineScheme::SingleHDoubleV),
+            [(1, 0), (1, 0), (1, 1), (1, 1)]
         );
     }
 
@@ -1472,14 +1441,8 @@ mod tests {
     fn hybrid_consecutive_vertical_hops_each_add_endpoint_registers() {
         let route = [(0, 0), (0, 1), (0, 2)];
         assert_eq!(
-            pipeline_reg_regions(&route, PipelineScheme::SingleHDoubleV),
-            [
-                "SLOT_X0Y0",
-                "SLOT_X0Y1",
-                "SLOT_X0Y1",
-                "SLOT_X0Y1",
-                "SLOT_X0Y2",
-            ],
+            pipeline_reg_cells(&route, PipelineScheme::SingleHDoubleV),
+            [(0, 0), (0, 1), (0, 1), (0, 1), (0, 2),],
             "the middle slot needs its Single register and one for each vertical hop",
         );
     }
@@ -1595,7 +1558,7 @@ mod tests {
             .iter()
             .find(|net| net.channel == tapa_ir::AxiChannel::ReadData)
             .expect("read data");
-        let route = PlannedRoute {
+        let route = PipelineRoute {
             channel: RoutedChannel::Axi {
                 endpoint: read_data.endpoint.clone(),
                 bank: read_data.bank,

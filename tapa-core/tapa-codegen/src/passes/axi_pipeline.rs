@@ -2,7 +2,6 @@
 
 use std::collections::BTreeMap;
 
-use tapa_ir::floorplan::Coor;
 use tapa_ir::{
     axi_pipeline_instance_name, AxiChannel, AxiEndpoint, FloorplanResult, MemoryBank,
     PipelineRoute, RoutedChannel,
@@ -143,15 +142,6 @@ impl DirectAxiPipelinePlan {
                         channel,
                     ))
                 })?;
-                for region in &route.reg_regions {
-                    if Coor::from_slot_name(region).is_none() {
-                        return Err(invalid_floorplan(format!(
-                            "direct M-AXI endpoint {} {:?} has invalid Body region `{region}`",
-                            display_endpoint(&endpoint),
-                            channel,
-                        )));
-                    }
-                }
                 body_levels.insert(channel, body_level);
             }
             routed.insert(
@@ -226,7 +216,7 @@ fn validate_channel_route(
     endpoint: &AxiEndpoint,
     channel: AxiChannel,
     bank: MemoryBank,
-    path: &[String],
+    path: &[Slot],
     child_slot: Slot,
     common_bank: &mut Option<(MemoryBank, Slot)>,
 ) -> Result<(), CodegenError> {
@@ -413,15 +403,7 @@ mod tests {
         }
     }
 
-    fn slot((x, y): (u32, u32)) -> String {
-        format!("SLOT_X{x}Y{y}")
-    }
-
-    fn route(slots: &[Slot]) -> Vec<String> {
-        slots.iter().copied().map(slot).collect()
-    }
-
-    fn check(channel: AxiChannel, path: &[String]) -> Result<(), CodegenError> {
+    fn check(channel: AxiChannel, path: &[Slot]) -> Result<(), CodegenError> {
         validate_channel_route(&endpoint(), channel, bank(0), path, CHILD, &mut None)
     }
 
@@ -437,7 +419,7 @@ mod tests {
             AxiChannel::WriteAddress,
             AxiChannel::WriteData,
         ] {
-            check(channel, &route(&[CHILD, BANK_SIDE]))
+            check(channel, &[CHILD, BANK_SIDE])
                 .unwrap_or_else(|e| panic!("{channel:?} should validate: {e}"));
         }
     }
@@ -446,7 +428,7 @@ mod tests {
     fn return_channels_start_at_the_bank_and_end_at_the_child() {
         // R/B carry a response back, so the child is the destination.
         for channel in [AxiChannel::ReadData, AxiChannel::WriteResponse] {
-            check(channel, &route(&[BANK_SIDE, CHILD]))
+            check(channel, &[BANK_SIDE, CHILD])
                 .unwrap_or_else(|e| panic!("{channel:?} should validate: {e}"));
         }
     }
@@ -455,7 +437,7 @@ mod tests {
     fn a_forward_channel_routed_backwards_is_rejected() {
         // The direction check is the one thing standing between a mirrored
         // floorplan and RTL that wires a request channel the wrong way.
-        let error = check(AxiChannel::ReadAddress, &route(&[BANK_SIDE, CHILD]))
+        let error = check(AxiChannel::ReadAddress, &[BANK_SIDE, CHILD])
             .expect_err("a backwards AR route must be rejected");
         assert!(
             message(&error).contains("must start at child slot"),
@@ -465,7 +447,7 @@ mod tests {
 
     #[test]
     fn a_return_channel_routed_backwards_is_rejected() {
-        let error = check(AxiChannel::ReadData, &route(&[CHILD, BANK_SIDE]))
+        let error = check(AxiChannel::ReadData, &[CHILD, BANK_SIDE])
             .expect_err("a backwards R route must be rejected");
         assert!(
             message(&error).contains("must end at child slot"),
@@ -475,7 +457,7 @@ mod tests {
 
     #[test]
     fn a_route_must_cross_at_least_two_slots() {
-        let error = check(AxiChannel::ReadAddress, &route(&[CHILD]))
+        let error = check(AxiChannel::ReadAddress, &[CHILD])
             .expect_err("a single-slot route must be rejected");
         assert!(
             message(&error).contains("must cross at least two slots"),
@@ -484,21 +466,10 @@ mod tests {
     }
 
     #[test]
-    fn an_unparsable_slot_name_is_rejected() {
-        let bad = [slot(CHILD), "NOT_A_SLOT".to_owned()];
-        let error = check(AxiChannel::ReadAddress, &bad)
-            .expect_err("an invalid slot name must be rejected");
-        assert!(
-            message(&error).contains("invalid slot `NOT_A_SLOT`"),
-            "{error}"
-        );
-    }
-
-    #[test]
     fn a_route_that_never_leaves_the_child_slot_is_rejected() {
         // Co-located endpoints are meant to be absent from the plan
         // entirely, so a route whose two ends agree is a contradiction.
-        let error = check(AxiChannel::ReadAddress, &route(&[CHILD, CHILD]))
+        let error = check(AxiChannel::ReadAddress, &[CHILD, CHILD])
             .expect_err("a route within one slot must be rejected");
         assert!(message(&error).contains("both endpoints are in"), "{error}");
     }
@@ -510,7 +481,7 @@ mod tests {
             &endpoint(),
             AxiChannel::ReadAddress,
             bank(0),
-            &route(&[CHILD, BANK_SIDE]),
+            &[CHILD, BANK_SIDE],
             CHILD,
             &mut common_bank,
         )
@@ -520,7 +491,7 @@ mod tests {
             &endpoint(),
             AxiChannel::ReadData,
             bank(1),
-            &route(&[BANK_SIDE, CHILD]),
+            &[BANK_SIDE, CHILD],
             CHILD,
             &mut common_bank,
         )
@@ -538,7 +509,7 @@ mod tests {
             &endpoint(),
             AxiChannel::ReadAddress,
             bank(0),
-            &route(&[CHILD, BANK_SIDE]),
+            &[CHILD, BANK_SIDE],
             CHILD,
             &mut common_bank,
         )
@@ -549,7 +520,7 @@ mod tests {
             &endpoint(),
             AxiChannel::ReadData,
             bank(0),
-            &route(&[(2, 2), CHILD]),
+            &[(2, 2), CHILD],
             CHILD,
             &mut common_bank,
         )
@@ -574,7 +545,7 @@ mod tests {
                 &endpoint(),
                 channel,
                 bank(0),
-                &route(&slots),
+                &slots,
                 CHILD,
                 &mut common_bank,
             )
