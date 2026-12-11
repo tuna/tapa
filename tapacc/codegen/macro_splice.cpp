@@ -145,10 +145,6 @@ std::optional<size_t> ExpansionSplice::IndexAtOrBefore(
   return *after - 1;
 }
 
-llvm::StringRef ExpansionSplice::TokenText(size_t index) const {
-  return tokens_[index].text(sm_);
-}
-
 bool ExpansionSplice::InsertBefore(clang::SourceLocation loc,
                                    llvm::StringRef text, std::string* why) {
   const std::optional<size_t> at = IndexAtOrAfter(loc);
@@ -260,7 +256,7 @@ ExpansionSplice* MacroSplices::SpliceFor(clang::SourceLocation loc,
   if (it != splices_.end()) return it->second.get();
   auto splice = std::make_unique<ExpansionSplice>(
       sm_, invocation, ExpansionOf(tokens_, sm_, invocation));
-  if (splice->size() == 0) {
+  if (splice->tokens().empty()) {
     *why = "the token stream records no expansion for its invocation";
     return nullptr;
   }

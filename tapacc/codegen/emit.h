@@ -45,10 +45,10 @@ void AddPragmaAfterStmt(EditSink& edits, const clang::Stmt* stmt,
 // from this declaration's spelling (call for every redeclaration).
 void RemoveInline(const clang::FunctionDecl* func, EditSink& edits);
 
-// Remove a lowered `[[tapa::...]]` attribute's source text, swallowing the
-// surrounding whitespace, a trailing/leading comma, or an enclosing `[[ ]]` so
-// the result is clean. Takes the attribute's own source range.
-void RemoveLoweredAttr(EditSink& edits, clang::SourceRange attr_range);
+// Remove consumed entries together so adjacent attributes own a separator
+// only once. Preserve other entries in the same list.
+void RemoveLoweredAttrs(EditSink& edits,
+                        std::vector<clang::SourceRange> ranges);
 
 }  // namespace tapa::cc
 

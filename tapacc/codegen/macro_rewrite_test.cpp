@@ -159,7 +159,7 @@ void Top(tapa::mmap<const float> a, tapa::mmap<float> c,
 TEST(MacroRewrite, MacroOwnedAttributeIsRemovedByTokens) {
   const std::string code = std::string(R"tapa(
 #define ATTR_LOOP(i, n) \
-  [[tapa::pipeline(1)]] for (unsigned long long i = 0; i < n; ++i)
+  [[tapa::pipeline(1), tapa::tripcount(1, 800)]] for (unsigned long long i = 0; i < n; ++i)
 )tapa") + kLeafTask + kProdTask +
                            R"tapa(
 void AttrTask(tapa::istream<float>& in, tapa::mmap<float> mem,
@@ -183,6 +183,11 @@ void AttrTop(tapa::mmap<const float> a, tapa::mmap<float> c,
   // line sits between the `{` and the pragma.
   ASSERT_NE(file.find("for ( unsigned long long i = 0 ; i < n ; ++ i ) {"),
             std::string::npos);
+  EXPECT_NE(file.find("#pragma HLS loop_tripcount min = 1 max = 800"),
+            std::string::npos)
+      << file;
+  EXPECT_NE(file.find("#pragma HLS pipeline II = 1"), std::string::npos)
+      << file;
   EXPECT_GT(file.find("#pragma HLS pipeline II = 1"),
             file.find("for ( unsigned long long i = 0 ; i < n ; ++ i ) {"))
       << file;

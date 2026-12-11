@@ -94,18 +94,7 @@ class ExpansionSplice {
   bool Replace(clang::SourceLocation begin, clang::SourceLocation end,
                llvm::StringRef text, std::string* why);
 
-  // Drop tokens [first, last] inclusive, substituting `text`: the
-  // coordinates callers work in after inspecting neighbor tokens
-  // themselves (macro-owned attribute removal).
-  bool DropTokens(size_t first, size_t last, llvm::StringRef text,
-                  std::string* why);
-
-  // Token introspection in invocation coordinates; nullopt when `loc` is
-  // outside the invocation's recorded tokens.
-  std::optional<size_t> IndexAtOrAfter(clang::SourceLocation loc) const;
-  std::optional<size_t> IndexAtOrBefore(clang::SourceLocation loc) const;
-  llvm::StringRef TokenText(size_t index) const;
-  size_t size() const { return tokens_.size(); }
+  llvm::ArrayRef<clang::syntax::Token> tokens() const { return tokens_; }
 
   std::string Render() const;
 
@@ -115,6 +104,10 @@ class ExpansionSplice {
   void KeepPragma(clang::SourceLocation loc, llvm::StringRef text);
 
  private:
+  bool DropTokens(size_t first, size_t last, llvm::StringRef text,
+                  std::string* why);
+  std::optional<size_t> IndexAtOrAfter(clang::SourceLocation loc) const;
+  std::optional<size_t> IndexAtOrBefore(clang::SourceLocation loc) const;
   void Append(size_t slot, llvm::StringRef text);
 
   const clang::SourceManager& sm_;
@@ -139,6 +132,10 @@ class MacroSplices {
   // Nullptr and a precise `why` when the invocation has no recorded
   // expansion.
   ExpansionSplice* SpliceFor(clang::SourceLocation loc, std::string* why);
+
+  llvm::ArrayRef<clang::syntax::Token> SpelledTokens(clang::FileID file) const {
+    return tokens_.spelledTokens(file);
+  }
 
   // The splices carrying edits, in invocation source order.
   std::vector<ExpansionSplice*> Edited();

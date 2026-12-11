@@ -292,7 +292,7 @@ constexpr char kAttrs[] = R"cpp(
   void AttrTask(tapa::mmap<const float> mem, tapa::ostream<float>& out,
                 unsigned long long n) {
     float buf[64];
-    [[tapa::partition("cyclic", 32)]] float a[32];
+    [[maybe_unused, tapa::partition("cyclic", 32)]] float a[32];
     [[tapa::partition("complete", -1, 0)]] float stencil[3][3];  // dim 0 = all
     [[tapa::storage("RAM_2P", "URAM")]] float local_c[128];
     [[tapa::aggregate]] float tmpv[4];
@@ -384,6 +384,7 @@ TEST(Rewrite, DeclAttrsAndInlineRuleLowerToPragmas) {
   const std::string code = Rewrite("attrs", kAttrs, "Top");
   EXPECT_TRUE(Contains(
       code, "#pragma HLS array_partition variable = values type = complete"));
+  EXPECT_TRUE(Contains(code, "[[maybe_unused]] float a[32]")) << code;
   EXPECT_TRUE(Contains(code,
                        "#pragma HLS array_partition variable = a type = cyclic "
                        "factor = 32"));

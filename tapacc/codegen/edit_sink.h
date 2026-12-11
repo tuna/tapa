@@ -5,6 +5,7 @@
 #include <map>
 #include <string>
 #include <utility>
+#include <vector>
 
 #include "clang/AST/ASTContext.h"
 #include "clang/Basic/LangOptions.h"
@@ -63,14 +64,9 @@ class EditSink {
   bool RemoveText(clang::SourceLocation start, unsigned length);
   bool RemoveText(clang::SourceRange range);
 
-  // The splice owning `loc` (a macro location), for rewrite rules that work
-  // on the recorded tokens themselves (macro-owned attribute removal).
-  // Nullptr after reporting why the edit has no home.
-  ExpansionSplice* MacroSpliceFor(clang::SourceLocation loc);
-  // Drops tokens [first, last] of `splice` (from MacroSpliceFor),
-  // substituting `text`; reports and returns true (rejected) on failure.
-  bool DropSpliceTokens(ExpansionSplice* splice, size_t first, size_t last,
-                        llvm::StringRef text);
+  // Neighbors in the same editable source: the spelled file or the
+  // expansion of one macro invocation, never across that boundary.
+  llvm::ArrayRef<clang::syntax::Token> TokensAt(clang::SourceLocation loc);
 
   clang::ASTContext& getASTContext() const { return ctx_; }
   std::string getRewrittenText(clang::SourceRange range) const;
@@ -105,6 +101,7 @@ class EditSink {
   clang::Rewriter& rewriter_;
   MacroSplices* splices_ = nullptr;
   std::map<clang::FileID, Resnap> resnaps_;
+  std::map<clang::FileID, std::vector<clang::syntax::Token>> unrecorded_;
   Lead lead_;
   std::string construct_ = "source construct";
 };

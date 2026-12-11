@@ -1,7 +1,6 @@
 #include "emit.h"
 
-#include <cctype>
-#include <optional>
+#include <algorithm>
 #include <string>
 
 #include "clang/AST/Stmt.h"
@@ -97,85 +96,62 @@ void RemoveInline(const clang::FunctionDecl* func, EditSink& edits) {
   }
 }
 
-namespace {
-
-// The token-based twin for an attribute spelled by a macro: character
-// arithmetic (getLocWithOffset) is meaningless inside an expansion, so the
-// attribute's own tokens are dropped, and a neighbouring comma or an
-// enclosing `[[ ]]` pair swallowed only when those tokens belong to the same
-// invocation -- a bracket in user source stays (that edit would have to span
-// the file/expansion boundary).
-void RemoveMacroAttrTokens(EditSink& edits, clang::SourceRange attr_range) {
-  edits.Describe("lowered attribute");
-  const clang::SourceLocation begin = attr_range.getBegin();
-  ExpansionSplice* const splice =
-      edits.MacroSpliceFor(begin.isMacroID() ? begin : attr_range.getEnd());
-  if (splice == nullptr) return;
-  const std::optional<size_t> first = splice->IndexAtOrAfter(begin);
-  const std::optional<size_t> last =
-      splice->IndexAtOrBefore(attr_range.getEnd());
-  if (!first || !last || *first > *last) {
-    edits.RemoveText(attr_range);  // reports the precise reason
-    return;
+void RemoveLoweredAttrs(EditSink& edits,
+                        std::vector<clang::SourceRange> ranges) {
+  if (ranges.empty()) return;
+  const auto& sm = edits.getSourceMgr();
+  // Several declarators can share one attribute spelling.
+  std::sort(ranges.begin(), ranges.end(), [&](auto a, auto b) {
+    return sm.isBeforeInTranslationUnit(a.getBegin(), b.getBegin());
+  });
+  ranges.erase(std::unique(ranges.begin(), ranges.end()), ranges.end());
+  namespace tok = clang::tok;
+  for (size_t i = 0; i < ranges.size(); ++i) {
+    const auto range = ranges[i];
+    const auto tokens = edits.TokensAt(range.getBegin());
+    if (tokens.empty()) continue;
+    const auto index = [&](clang::SourceLocation loc) -> size_t {
+      const auto* it = std::lower_bound(
+          tokens.begin(), tokens.end(), loc, [&](const auto& t, auto l) {
+            return sm.isBeforeInTranslationUnit(t.location(), l);
+          });
+      return it != tokens.end() && it->location() == loc ? it - tokens.begin()
+                                                         : tokens.size();
+    };
+    size_t first = index(range.getBegin()), last = index(range.getEnd());
+    if (first > last || last == tokens.size()) {
+      edits.RemoveText(range);  // report a range crossing an expansion boundary
+      continue;
+    }
+    // A run is one entry for delimiter selection. Never claim an unrelated
+    // attribute, or step out of the file or invocation owning the tokens.
+    while (i + 1 < ranges.size() && last + 2 < tokens.size() &&
+           tokens[last + 1].kind() == tok::comma &&
+           tokens[last + 2].location() == ranges[i + 1].getBegin()) {
+      const auto end = index(ranges[i + 1].getEnd());
+      if (end == tokens.size()) break;
+      ++i;
+      last = end;
+    }
+    if (last + 2 < tokens.size() && tokens[last + 1].kind() == tok::comma &&
+        tokens[last + 2].kind() == tok::r_square) {
+      ++last;
+    }
+    if (first > 0 && tokens[first - 1].kind() == tok::comma) {
+      --first;
+    } else if (last + 1 < tokens.size() &&
+               tokens[last + 1].kind() == tok::comma) {
+      ++last;
+    } else if (first >= 2 && last + 2 < tokens.size() &&
+               tokens[first - 2].kind() == tok::l_square &&
+               tokens[first - 1].kind() == tok::l_square &&
+               tokens[last + 1].kind() == tok::r_square &&
+               tokens[last + 2].kind() == tok::r_square) {
+      first -= 2;
+      last += 2;
+    }
+    edits.RemoveText({tokens[first].location(), tokens[last].location()});
   }
-  size_t lo = *first;
-  size_t hi = *last;
-  const auto token = [&](size_t i) { return splice->TokenText(i); };
-  if (lo > 0 && token(lo - 1) == ",") {
-    lo -= 1;
-  } else if (hi + 1 < splice->size() && token(hi + 1) == ",") {
-    hi += 1;
-  } else if (lo >= 2 && hi + 2 < splice->size() && token(lo - 2) == "[" &&
-             token(lo - 1) == "[" && token(hi + 1) == "]" &&
-             token(hi + 2) == "]") {
-    lo -= 2;
-    hi += 2;
-  }
-  edits.DropSpliceTokens(splice, lo, hi, {});
-}
-
-}  // namespace
-
-void RemoveLoweredAttr(EditSink& edits, clang::SourceRange attr_range) {
-  if (attr_range.getBegin().isMacroID() || attr_range.getEnd().isMacroID()) {
-    RemoveMacroAttrTokens(edits, attr_range);
-    return;
-  }
-  auto begin = attr_range.getBegin();
-  auto end = attr_range.getEnd();
-  auto at = [&](clang::SourceLocation a, clang::SourceLocation b) {
-    return edits.getRewrittenText(clang::SourceRange(a, b));
-  };
-  auto is_space = [&](const std::string& s) {
-    return s.empty() || std::isspace(static_cast<unsigned char>(s[0]));
-  };
-  auto is_alpha = [&](const std::string& s) {
-    return !s.empty() && std::isalpha(static_cast<unsigned char>(s[0]));
-  };
-
-  // Find the true end of the token.
-  for (; is_alpha(at(end.getLocWithOffset(1), end.getLocWithOffset(1)));
-       end = end.getLocWithOffset(1)) {
-  }
-  // Swallow surrounding whitespace.
-  for (; is_space(at(begin.getLocWithOffset(-1), begin.getLocWithOffset(-1)));
-       begin = begin.getLocWithOffset(-1)) {
-  }
-  for (; is_space(at(end.getLocWithOffset(1), end.getLocWithOffset(1)));
-       end = end.getLocWithOffset(1)) {
-  }
-  // Swallow a neighbouring comma, or an enclosing [[ ]].
-  if (at(begin.getLocWithOffset(-1), begin.getLocWithOffset(-1)) == ",") {
-    begin = begin.getLocWithOffset(-1);
-  } else if (at(end.getLocWithOffset(1), end.getLocWithOffset(1)) == ",") {
-    end = end.getLocWithOffset(1);
-  } else if (at(begin.getLocWithOffset(-2), begin.getLocWithOffset(-1)) ==
-                 "[[" &&
-             at(end.getLocWithOffset(1), end.getLocWithOffset(2)) == "]]") {
-    begin = begin.getLocWithOffset(-2);
-    end = end.getLocWithOffset(2);
-  }
-  edits.RemoveText(clang::SourceRange(begin, end));
 }
 
 }  // namespace tapa::cc

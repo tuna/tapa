@@ -109,17 +109,19 @@ bool EditSink::ViaSplice(clang::SourceLocation begin, clang::SourceLocation end,
   return true;
 }
 
-ExpansionSplice* EditSink::MacroSpliceFor(clang::SourceLocation loc) {
-  if (!loc.isMacroID()) return nullptr;
-  return MacroHome(loc, loc);
-}
-
-bool EditSink::DropSpliceTokens(ExpansionSplice* splice, size_t first,
-                                size_t last, llvm::StringRef text) {
-  std::string why;
-  if (splice->DropTokens(first, last, text, &why)) return false;
-  ReportSpliceReject(splice->invocation().getBegin(), why);
-  return true;
+llvm::ArrayRef<clang::syntax::Token> EditSink::TokensAt(
+    clang::SourceLocation loc) {
+  if (loc.isMacroID()) {
+    if (auto* splice = MacroSide(loc)) return splice->tokens();
+    return {};
+  }
+  const auto file = getSourceMgr().getFileID(loc);
+  if (splices_) return splices_->SpelledTokens(file);
+  // A session without a preprocessor recording still edits file source.
+  auto [it, inserted] = unrecorded_.try_emplace(file);
+  if (inserted)
+    it->second = clang::syntax::tokenize(file, getSourceMgr(), getLangOpts());
+  return it->second;
 }
 
 bool EditSink::Finish(clang::SourceLocation begin, unsigned length,

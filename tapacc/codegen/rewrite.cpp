@@ -59,7 +59,7 @@ const clang::Stmt* GetRegionBody(const clang::Stmt* stmt) {
 // spelling. A future attribute sorting outside those endpoints — or one
 // derived from InheritableAttr, which moves it to another group — would
 // silently not be a TAPA attribute here, so LowerAttrs would skip it and
-// RemoveLoweredAttr would leave the raw `[[tapa::...]]` text in the
+// RemoveLoweredAttrs would leave the raw `[[tapa::...]]` text in the
 // generated source for the vendor to reject.
 constexpr bool IsTapaAttr(clang::attr::Kind kind) {
   switch (kind) {
@@ -110,12 +110,14 @@ void LowerFuncAttrPragmas(const clang::FunctionDecl* func,
 // [[tapa::target]] was read by discovery. Neither may reach the vendor; a
 // target left in front of a Vitis top would precede its `extern "C"`.
 void RemoveFuncAttrs(const clang::FunctionDecl* func, EditSink& edits) {
+  std::vector<clang::SourceRange> lowered;
   for (const clang::Attr* attr : func->attrs()) {
     if (attr->getKind() == clang::attr::TapaPipeline ||
         attr->getKind() == clang::attr::TapaTarget) {
-      RemoveLoweredAttr(edits, attr->getRange());
+      lowered.push_back(attr->getRange());
     }
   }
+  RemoveLoweredAttrs(edits, std::move(lowered));
 }
 
 // On a definition: lower the pragma, then drop the attribute text. On a
@@ -163,8 +165,7 @@ void LowerAttrs(const clang::Stmt* stmt, const Backend& backend,
     // One spelling serves every declarator it announces (int a[4], b[4];
     // attaches to both VarDecls): emit one pragma per variable, but remove
     // each source range exactly once.
-    std::set<std::pair<unsigned, unsigned>> lowered;
-    const clang::SourceManager& sm = edits.getSourceMgr();
+    std::vector<clang::SourceRange> lowered;
     for (const clang::Decl* decl : decls->decls()) {
       const auto* var = llvm::dyn_cast<clang::VarDecl>(decl);
       if (var == nullptr) continue;
@@ -182,15 +183,10 @@ void LowerAttrs(const clang::Stmt* stmt, const Backend& backend,
         }
         if (!keep_body) continue;
         backend.LowerDeclAttr(*attr, *var, *decls, edits);
-        const clang::SourceRange r = attr->getRange();
-        if (lowered
-                .insert({sm.getFileOffset(r.getBegin()),
-                         sm.getFileOffset(r.getEnd())})
-                .second) {
-          RemoveLoweredAttr(edits, r);
-        }
+        lowered.push_back(attr->getRange());
       }
     }
+    RemoveLoweredAttrs(edits, std::move(lowered));
   }
 
   const auto* attributed = llvm::dyn_cast<clang::AttributedStmt>(stmt);
@@ -229,6 +225,7 @@ void LowerAttrs(const clang::Stmt* stmt, const Backend& backend,
   const clang::Stmt* body = LoopBody(sub);
   if (body == nullptr) body = GetRegionBody(sub);
   if (body == nullptr) body = sub;
+  std::vector<clang::SourceRange> lowered;
   for (const clang::Attr* attr : attributed->getAttrs()) {
     if (!IsTapaAttr(attr->getKind())) continue;
     switch (attr->getKind()) {
@@ -245,8 +242,9 @@ void LowerAttrs(const clang::Stmt* stmt, const Backend& backend,
         backend.LowerStmtAttr(*attr, body, edits);
         break;
     }
-    RemoveLoweredAttr(edits, attr->getRange());
+    lowered.push_back(attr->getRange());
   }
+  RemoveLoweredAttrs(edits, std::move(lowered));
 }
 // Lower [[tapa::*]] variable attributes on function parameters (array
 // ports): the pragma goes at the top of the body.
@@ -265,13 +263,15 @@ void LowerParamAttrPragmas(const clang::FunctionDecl* func,
 }
 
 void RemoveParamAttrs(const clang::FunctionDecl* func, EditSink& edits) {
+  std::vector<clang::SourceRange> lowered;
   for (const clang::ParmVarDecl* param : func->parameters()) {
     for (const clang::Attr* attr : param->attrs()) {
       if (IsTapaDeclAttr(attr->getKind())) {
-        RemoveLoweredAttr(edits, attr->getRange());
+        lowered.push_back(attr->getRange());
       }
     }
   }
+  RemoveLoweredAttrs(edits, std::move(lowered));
 }
 
 void LowerParamAttrs(const clang::FunctionDecl* func, const Backend& backend,
