@@ -17,7 +17,6 @@
 #include "codegen/conventions.h"
 #include "diag.h"
 #include "discover.h"
-#include "names.h"
 #include "type_args.h"
 
 namespace tapa::cc {
@@ -508,12 +507,8 @@ void BindPort(UpperTaskContext& uc, Instance& instance,
 }
 
 // Resolve each invoke once, then bind its ports in source order for each lane.
-void ParseInvocations(
-    UpperTaskContext& uc, const clang::Expr* task_obj,
-    llvm::function_ref<std::string(const clang::FunctionDecl*, unsigned)>
-        parameter_name,
-    llvm::function_ref<bool(const clang::FunctionDecl*)> returning_pl_leaf) {
-  const auto mangler = CreateMangleContext(uc.ctx);
+void ParseInvocations(UpperTaskContext& uc, const clang::Expr* task_obj,
+                      ResolveInvoke resolve) {
   uint32_t position = 0;
   for (const clang::CXXMemberCallExpr* invoke : GetInvokes(task_obj)) {
     const clang::FunctionDecl* task_fn = InvokeCallee(invoke);
@@ -541,10 +536,11 @@ void ParseInvocations(
           << std::to_string(task_fn->getNumParams());
       continue;
     }
+    const auto target = resolve(task_fn);
     const InvokeMode mode = GetInvokeMode(invoke);
     // Hardware starts a detached task once per invocation of its parent, so
     // one that returns does not keep running.
-    if (mode.step < 0 && returning_pl_leaf(task_fn)) {
+    if (mode.step < 0 && target.returning_pl_leaf) {
       ReportCustomDiag(uc.ctx, clang::DiagnosticsEngine::Warning,
                        invoke->getArg(0)->getBeginLoc(),
                        "detached task '%0' can return: in hardware it runs "
@@ -554,10 +550,9 @@ void ParseInvocations(
           << task_fn->getNameAsString() << uc.task.def->getNameAsString();
     }
     if (mode.vec_length <= 0) continue;
-    const std::string task_name = TaskName(*mangler, task_fn);
-    auto& instances = uc.task.instances[task_name];
+    auto& instances = uc.task.instances[target.name];
     for (int64_t lane = 0; lane < mode.vec_length; ++lane) {
-      const Endpoint endpoint{task_name,
+      const Endpoint endpoint{target.name,
                               static_cast<uint32_t>(instances.size())};
       Instance& instance = instances.emplace_back(
           Instance{mode.step, std::nullopt, {}, position++});
@@ -573,7 +568,7 @@ void ParseInvocations(
       }
       for (const auto& [index, arg] : port_args) {
         BindPort(uc, instance, endpoint, task_fn->getParamDecl(index),
-                 parameter_name(task_fn, index), arg, lane);
+                 target.ports.at(index), arg, lane);
       }
     }
   }
@@ -625,11 +620,8 @@ void DiagnoseStrayInvokes(clang::ASTContext& ctx,
   }
 }
 
-void ParseUpperTask(
-    clang::ASTContext& ctx, TaskModel& task, bool is_top,
-    llvm::function_ref<std::string(const clang::FunctionDecl*, unsigned)>
-        parameter_name,
-    llvm::function_ref<bool(const clang::FunctionDecl*)> returning_pl_leaf) {
+void ParseUpperTask(clang::ASTContext& ctx, TaskModel& task, bool is_top,
+                    ResolveInvoke resolve) {
   const clang::FunctionDecl* func = task.def;
   if (func == nullptr || !func->hasBody()) return;
   const clang::Expr* task_obj = GetTapaTaskObject(func->getBody());
@@ -640,7 +632,7 @@ void ParseUpperTask(
   for (const clang::Stmt* stmt : func->getBody()->children()) {
     CollectStreamDecls(uc, stmt, /*nested=*/false);
   }
-  ParseInvocations(uc, task_obj, parameter_name, returning_pl_leaf);
+  ParseInvocations(uc, task_obj, resolve);
   ValidateStreams(uc);
 }
 

@@ -170,7 +170,6 @@ cc_library(
         ":classify",
         ":diag",
         ":discover",
-        ":names",
         ":program",
         ":type_args",
         "//tapacc/codegen:conventions",

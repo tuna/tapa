@@ -2,6 +2,7 @@
 #define TAPA_FRONTEND_INVOKE_PARSER_H_
 
 #include <string>
+#include <vector>
 
 #include "clang/AST/ASTContext.h"
 #include "llvm/ADT/STLFunctionalExtras.h"
@@ -9,6 +10,16 @@
 #include "program.h"
 
 namespace tapa::cc {
+
+// Resolve a callee once per invoke. The caller may see a declaration
+// that renames or omits parameters, so take names from the definition.
+struct InvokeTarget {
+  std::string name;
+  std::vector<std::string> ports;
+  bool returning_pl_leaf = false;
+};
+using ResolveInvoke =
+    llvm::function_ref<InvokeTarget(const clang::FunctionDecl*)>;
 
 // Parse an upper task's `tapa::stream` declarations and `tapa::task::invoke`
 // calls into `task.streams` (depth + producer/consumer endpoints) and
@@ -20,16 +31,10 @@ namespace tapa::cc {
 // single endpoint, so the kernel-boundary streams appear in the task graph.
 // Reports stream wiring errors (double produce/consume, half-connected) and
 // prunes unused streams via `ctx` diagnostics. A no-op for a leaf task.
-// `parameter_name` resolves a callee's original definition formal by position;
-// caller-visible declarations may rename or omit it. The callback stays
-// TU-local. A detached invoke of a callee `returning_pl_leaf` accepts (a PL
-// leaf whose body can return) gets a warning: hardware runs it once per
-// invocation of the task, not continuously.
-void ParseUpperTask(
-    clang::ASTContext& ctx, TaskModel& task, bool is_top,
-    llvm::function_ref<std::string(const clang::FunctionDecl*, unsigned)>
-        parameter_name,
-    llvm::function_ref<bool(const clang::FunctionDecl*)> returning_pl_leaf);
+// Warn on returning PL leaves invoked detached: hardware runs them once
+// per invocation of the parent, so they do not keep running.
+void ParseUpperTask(clang::ASTContext& ctx, TaskModel& task, bool is_top,
+                    ResolveInvoke resolve);
 
 // Report every `tapa::task::invoke` in a task's body that the task graph
 // would not hold: one outside the first `tapa::task()` statement written

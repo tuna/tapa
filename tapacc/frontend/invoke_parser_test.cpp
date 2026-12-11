@@ -119,12 +119,14 @@ TEST(InvokeParser, NonTopStreamPortsDoNotBecomeFifos) {
   ASSERT_TRUE(builder.MergeAndDiscover());
   TaskModel model = builder.TuView(ast->getASTContext(), log).tasks.at("Top");
   model.ports = BuildPorts(ast->getASTContext(), model.def);
-  ParseUpperTask(
-      ast->getASTContext(), model, /*is_top=*/false,
-      [](const clang::FunctionDecl* callee, unsigned index) {
-        return callee->getParamDecl(index)->getNameAsString();
-      },
-      [](const clang::FunctionDecl*) { return false; });
+  ParseUpperTask(ast->getASTContext(), model, /*is_top=*/false,
+                 [](const clang::FunctionDecl* callee) {
+                   InvokeTarget target{callee->getNameAsString(), {}};
+                   for (const auto* param : callee->parameters()) {
+                     target.ports.push_back(param->getNameAsString());
+                   }
+                   return target;
+                 });
   EXPECT_TRUE(model.streams.empty());
 }
 

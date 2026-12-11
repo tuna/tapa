@@ -905,20 +905,18 @@ Program ProgramBuilder::TuView(clang::ASTContext& ctx,
 void ProgramBuilder::FillOwnedTasks(int tu, Program& view,
                                     clang::ASTContext& ctx) {
   const auto mangler = CreateMangleContext(ctx);
-  const auto parameter_name = [&](const clang::FunctionDecl* callee,
-                                  unsigned index) {
-    return FirstSighting(KeyOf(*mangler, callee)).parameters.at(index).name;
-  };
-  // A PL leaf whose body can return, which hardware runs once per invocation
-  // of its parent when detached.
-  const auto returning_pl_leaf = [&](const clang::FunctionDecl* callee) {
-    const std::string key = KeyOf(*mangler, callee);
-    const auto task = tasks_.find(key);
-    return task != tasks_.end() &&
-           task->second.model.level == TaskLevel::kLower &&
-           task->second.model.target != SynthTarget::kAie &&
-           task->second.model.target != SynthTarget::kIgnore &&
-           FirstSighting(key).returns;
+  const auto resolve = [&](const clang::FunctionDecl* callee) {
+    const auto key = KeyOf(*mangler, callee);
+    const auto& def = FirstSighting(key);
+    const auto& model = tasks_.at(key).model;
+    InvokeTarget target{model.name, {}};
+    target.ports.reserve(def.parameters.size());
+    for (const auto& param : def.parameters) target.ports.push_back(param.name);
+    target.returning_pl_leaf = def.returns &&
+                               model.level == TaskLevel::kLower &&
+                               model.target != SynthTarget::kAie &&
+                               model.target != SynthTarget::kIgnore;
+    return target;
   };
   std::vector<MergedTask> movers;
   for (auto& [key, task] : tasks_) {
@@ -942,8 +940,7 @@ void ProgramBuilder::FillOwnedTasks(int tu, Program& view,
       DiagnoseStrayInvokes(ctx, model.def);
     }
     if (model.level == TaskLevel::kUpper) {
-      ParseUpperTask(ctx, model, /*is_top=*/model.name == top_, parameter_name,
-                     returning_pl_leaf);
+      ParseUpperTask(ctx, model, /*is_top=*/model.name == top_, resolve);
     }
     // The graph outlives this translation unit.
     model.def = nullptr;
