@@ -29,9 +29,10 @@ namespace {
 // the array, or nullopt.
 std::optional<std::string> ArrayElementArg(
     const clang::ASTContext& ctx, const clang::CXXOperatorCallExpr* op) {
+  if (op->getNumArgs() != 2) return std::nullopt;
   const auto* base =
       llvm::dyn_cast<clang::DeclRefExpr>(op->getArg(0)->IgnoreParenImpCasts());
-  if (base == nullptr || op->getNumArgs() != 2) return std::nullopt;
+  if (base == nullptr) return std::nullopt;
   const std::optional<llvm::APSInt> index =
       op->getArg(1)->getIntegerConstantExpr(ctx);
   const int64_t length = IntTemplateArg(base->getType(), 1).value_or(0);
@@ -77,13 +78,9 @@ uint64_t ConvertToPortType(const clang::ASTContext& ctx,
       width && *width <= 64) {
     return value.extOrTrunc(*width).getZExtValue();
   }
-  const uint64_t bits = value.extOrTrunc(64).getZExtValue();
-  if (!type->isIntegralOrEnumerationType()) return bits;
-  llvm::APSInt converted(llvm::APInt(/*numBits=*/64, bits),
-                         /*isUnsigned=*/true);
-  converted = converted.extOrTrunc(ctx.getIntWidth(type));
-  converted.setIsSigned(type->isSignedIntegerOrEnumerationType());
-  return converted.getZExtValue();
+  const unsigned width =
+      type->isIntegralOrEnumerationType() ? ctx.getIntWidth(type) : 64;
+  return value.extOrTrunc(width).getZExtValue();
 }
 
 // The width of an integer whose bits forward raw: a non-boolean builtin
@@ -139,21 +136,18 @@ InvokeMode GetInvokeMode(const clang::CXXMemberCallExpr* invoke) {
           llvm::dyn_cast<clang::NonTypeTemplateParmDecl>(params[pos]);
       if (nttp == nullptr || args[pos].getKind() != TA::Integral) continue;
       const clang::QualType type = nttp->getType();
-      if (type->isEnumeralType()) {
-        // The InvokeMode argument (join/detach/sequential).
-        mode.step = args[pos].getAsIntegral().getSExtValue();
+      // The mode is an enum (int in tests), followed by an optional int
+      // lane count. A size_t non-type parameter is the name length.
+      if (!type->isEnumeralType() &&
+          !type->isSpecificBuiltinType(clang::BuiltinType::Int)) {
+        continue;
+      }
+      const int64_t value = args[pos].getAsIntegral().getSExtValue();
+      if (step_seen) {
+        mode.vec_length = value;
+      } else {
+        mode.step = value;
         step_seen = true;
-      } else if (type->isSpecificBuiltinType(clang::BuiltinType::Int)) {
-        // The stub spells the mode int and follows it with n; the real
-        // headers spell it InvokeMode and follow it with n. Either way the
-        // first int non-type parameter is the mode and the second is n; a
-        // size_t parameter is the name length and carries no mode.
-        if (!step_seen) {
-          mode.step = args[pos].getAsIntegral().getSExtValue();
-          step_seen = true;
-        } else {
-          mode.vec_length = args[pos].getAsIntegral().getSExtValue();
-        }
       }
     }
   }
@@ -340,24 +334,192 @@ void CollectStreamDecls(UpperTaskContext& uc, const clang::Stmt* stmt,
   }
 }
 
-// Walk `task_obj`'s `tapa::task::invoke(...)` chain: resolve the callee task,
-// push one `Instance` per vector lane, and bind each argument to its callee
-// port — distributing array arguments across scalar ports by access position
-// and marking each stream endpoint as it is bound.
+void DiagnoseUnbound(const clang::ASTContext& ctx, const clang::Expr* arg) {
+  // mmaps::operator[] returns a reference, unlike an indexed stream.
+  if (const auto* op = llvm::dyn_cast<clang::CXXOperatorCallExpr>(
+          arg->IgnoreParenImpCasts());
+      op != nullptr && op->getOperator() == clang::OO_Subscript &&
+      ClassifyTapaType(op->getArg(0)->getType()) == TapaKind::kMmaps) {
+    ReportCustomDiag(ctx, clang::DiagnosticsEngine::Error, arg->getBeginLoc(),
+                     "a region of tapa::mmaps cannot be bound by index; "
+                     "pass the whole mmaps, which hands each invocation "
+                     "its next region");
+    return;
+  }
+  ReportCustomDiag(
+      ctx, clang::DiagnosticsEngine::Error, arg->getBeginLoc(),
+      "cannot bind a %0 here; each invoke argument after the task must "
+      "be a stream or mmap channel, a scalar naming a parent task "
+      "parameter, or an integer constant")
+      << arg->getStmtClassName();
+}
+
+// Bind a scalar after resolving its name or value. invoke takes Args&&...,
+// so Clang has not inserted a conversion to the child port's type.
+void BindScalar(const clang::ASTContext& ctx, Instance& instance,
+                const std::string& port, clang::QualType type,
+                const clang::Expr* arg, const std::string& name,
+                bool parent_param, const std::optional<llvm::APSInt>& value) {
+  const auto loc = arg->getBeginLoc();
+  constexpr auto error = clang::DiagnosticsEngine::Error;
+  if (value) {
+    const uint32_t width = ScalarWidth(ctx, type);
+    if (width > 64) {
+      ReportCustomDiag(ctx, error, loc,
+                       "integer constant bound to the %0-bit task "
+                       "port '%1' does not fit the task graph's "
+                       "64-bit constant form")
+          << std::to_string(width) << port;
+      return;
+    }
+    instance.args[port] = Arg::Constant(ConvertToPortType(ctx, *value, type),
+                                        width, TapaKind::kNotTapa);
+  } else if (arg->getType()->isFloatingType() && !parent_param) {
+    ReportCustomDiag(
+        ctx, error, loc,
+        "floating-point argument '%0' for task port '%1' must name "
+        "a parent task parameter; floating-point constants are "
+        "unsupported")
+        << name << port;
+  } else if (!CanForwardScalar(ctx, arg->getType(), type)) {
+    ReportCustomDiag(
+        ctx, error, loc,
+        "unsupported runtime scalar conversion from '%0' to '%1' "
+        "for task port '%2'; use matching scalar types and convert "
+        "inside a leaf task")
+        << arg->getType().getAsString() << type.getAsString() << port;
+  } else if (!parent_param) {
+    ReportCustomDiag(
+        ctx, error, loc,
+        "runtime scalar argument '%0' for task port '%1' must name "
+        "a parent task parameter")
+        << name << port;
+  } else {
+    instance.args[port] = Arg::Named(name, TapaKind::kNotTapa);
+  }
+}
+
+void BindPort(UpperTaskContext& uc, Instance& instance,
+              const Endpoint& endpoint, const clang::ParmVarDecl* param,
+              const std::string& port, const clang::Expr* arg, int64_t lane) {
+  const auto loc = arg->getBeginLoc();
+  constexpr auto error = clang::DiagnosticsEngine::Error;
+  const auto* ref =
+      llvm::dyn_cast<clang::DeclRefExpr>(arg->IgnoreParenImpCasts());
+  const auto* mat =
+      llvm::dyn_cast<clang::MaterializeTemporaryExpr>(arg->IgnoreParens());
+  const auto* op = mat ? llvm::dyn_cast<clang::CXXOperatorCallExpr>(
+                             mat->getSubExpr()->IgnoreParenImpCasts())
+                       : nullptr;
+  clang::Expr::EvalResult eval;
+  std::optional<llvm::APSInt> value;
+  std::string name;
+  if (ClassifyTapaType(arg->getType()) == TapaKind::kSeq) {
+    // A fresh seq{} starts at zero and advances once per replica.
+    value.emplace(llvm::APInt(64, lane));
+  } else if (op != nullptr) {
+    const auto element = ArrayElementArg(uc.ctx, op);
+    if (!element) {
+      ReportCustomDiag(uc.ctx, error, loc,
+                       "a channel array element bound to a task port "
+                       "needs an integer constant index inside the "
+                       "array; hardware binds one fixed channel");
+      return;
+    }
+    name = *element;
+  } else if ((!ref || arg->isIntegerConstantExpr(uc.ctx)) &&
+             arg->EvaluateAsInt(eval, uc.ctx)) {
+    // Only language constants may fold from a named declaration.
+    if (!FitsIn64Bits(eval)) {
+      ReportCustomDiag(uc.ctx, error, loc,
+                       "integer constant bound to a task port does not "
+                       "fit the task graph's 64-bit constant form");
+      return;
+    }
+    value = eval.Val.getInt();
+  } else if (ref != nullptr) {
+    name = ref->getNameInfo().getAsString();
+  } else {
+    DiagnoseUnbound(uc.ctx, arg);
+    return;
+  }
+
+  const TapaKind kind = ClassifyTapaType(param);
+  if (IsStreamInterface(kind)) {
+    const bool input = IsInputStream(kind);
+    const bool array = IsStreamArrayPort(kind);
+    const TapaKind channel =
+        array ? (input ? TapaKind::kIStream : TapaKind::kOStream) : kind;
+    auto& positions = input ? uc.istreams_pos : uc.ostreams_pos;
+    const int64_t n = array ? ArraySize(param) : 1;
+    for (int64_t i = 0; i < n; ++i) {
+      const std::string element = NextElement(name, ref, positions);
+      uc.MarkEndpoint(element, input, endpoint, loc);
+      instance.args[array ? ArrayNameAt(port, i) : port] =
+          Arg::Named(element, channel);
+    }
+    return;
+  }
+
+  // A local copy or a same-named global cannot stand in for the parent
+  // task's own parameter.
+  const bool parent_param = ref &&
+                            llvm::isa<clang::ParmVarDecl>(ref->getDecl()) &&
+                            ref->getDecl()->getDeclContext() == uc.task.def;
+  const clang::QualType type = param->getType();
+  if (IsMmapArray(kind)) {
+    // A whole memory passes through in place. The child starts distributing
+    // its regions afresh from the first.
+    if (!parent_param ||
+        !uc.ctx.hasSameUnqualifiedType(ref->getType().getNonReferenceType(),
+                                       type.getNonReferenceType())) {
+      ReportCustomDiag(uc.ctx, error, loc,
+                       "memory argument '%0' for task port '%1' must "
+                       "name a parent task parameter of type '%2'")
+          << name << port
+          << type.getNonReferenceType().getAsString(uc.ctx.getPrintingPolicy());
+      return;
+    }
+    if (kind == TapaKind::kHmap) {
+      instance.args[port] = Arg::Named(name, TapaKind::kMmap);
+    } else {
+      const int64_t n = ArraySize(param);
+      for (int64_t i = 0; i < n; ++i) {
+        instance.args[ArrayNameAt(port, i)] =
+            Arg::Named(ArrayNameAt(name, i), TapaKind::kMmap);
+      }
+    }
+  } else if (IsMmapInterface(kind)) {
+    if (!parent_param) {
+      ReportCustomDiag(uc.ctx, error, loc,
+                       "memory argument '%0' for task port '%1' must "
+                       "name a parent task parameter")
+          << name << port;
+      return;
+    }
+    if (IsAsyncMmap(ClassifyTapaType(ref->getType()))) {
+      uc.MarkHandedOn(name, loc);
+    }
+    instance.args[port] =
+        Arg::Named(NextElement(name, ref, uc.mmaps_pos), kind);
+  } else {
+    BindScalar(uc.ctx, instance, port, type, arg, name, parent_param, value);
+  }
+}
+
+// Resolve each invoke once, then bind its ports in source order for each lane.
 void ParseInvocations(
     UpperTaskContext& uc, const clang::Expr* task_obj,
     llvm::function_ref<std::string(const clang::FunctionDecl*, unsigned)>
         parameter_name,
     llvm::function_ref<bool(const clang::FunctionDecl*)> returning_pl_leaf) {
   const auto mangler = CreateMangleContext(uc.ctx);
-  std::map<const clang::Expr*, int> seq_pos;
   uint32_t position = 0;
-
   for (const clang::CXXMemberCallExpr* invoke : GetInvokes(task_obj)) {
     const clang::FunctionDecl* task_fn = InvokeCallee(invoke);
     // The graph instantiates a task by its function; a callable reached
     // any other way would silently drop out of it.
-    if (invoke->getNumArgs() == 0 || task_fn == nullptr) {
+    if (task_fn == nullptr) {
       const clang::Expr* what =
           invoke->getNumArgs() == 0 ? invoke : invoke->getArg(0);
       ReportCustomDiag(uc.ctx, clang::DiagnosticsEngine::Error,
@@ -369,15 +531,14 @@ void ParseInvocations(
     }
     // `invoke` forwards its arguments to the task through a function
     // reference, which applies no default argument: one per parameter.
-    if (const unsigned params = task_fn->getNumParams(),
-        bound = static_cast<unsigned>(InvokePortArgs(invoke).size());
-        bound != params) {
+    const auto port_args = InvokePortArgs(invoke);
+    if (port_args.size() != task_fn->getNumParams()) {
       ReportCustomDiag(uc.ctx, clang::DiagnosticsEngine::Error,
                        invoke->getArg(0)->getBeginLoc(),
                        "invoke binds %0 port arguments to task '%1', which "
                        "has %2 parameters; bind every parameter once")
-          << std::to_string(bound) << task_fn->getNameAsString()
-          << std::to_string(params);
+          << std::to_string(port_args.size()) << task_fn->getNameAsString()
+          << std::to_string(task_fn->getNumParams());
       continue;
     }
     const InvokeMode mode = GetInvokeMode(invoke);
@@ -392,262 +553,27 @@ void ParseInvocations(
                        "never return")
           << task_fn->getNameAsString() << uc.task.def->getNameAsString();
     }
-    bool has_executable = false;
-    std::string task_name;
-    const clang::FunctionDecl* callee = nullptr;
-
-    for (int64_t i_vec = 0; i_vec < mode.vec_length; ++i_vec) {
-      for (unsigned i = 0; i < invoke->getNumArgs(); ++i) {
-        const clang::Expr* arg = invoke->getArg(i);
-        const clang::Expr* unparenthesized = arg->IgnoreParens();
-        const clang::Expr* core = unparenthesized->IgnoreImpCasts();
-
-        if (ClassifyTapaType(arg->getType()) == TapaKind::kExecutable) {
-          has_executable = true;
-          continue;
-        }
-
-        const auto* decl_ref = llvm::dyn_cast<clang::DeclRefExpr>(core);
-        const auto* mat =
-            llvm::dyn_cast<clang::MaterializeTemporaryExpr>(unparenthesized);
-        const auto* op_call =
-            mat ? llvm::dyn_cast<clang::CXXOperatorCallExpr>(
-                      mat->getSubExpr()->IgnoreParenImpCasts())
-                : nullptr;
-        const bool is_seq = ClassifyTapaType(arg->getType()) == TapaKind::kSeq;
-        clang::Expr::EvalResult int_eval;
-        // Named integers must be language constants; a read-only runtime
-        // parameter cannot be folded from its declaration alone.
-        const bool evaluates_to_int =
-            !op_call && !is_seq &&
-            (!decl_ref || arg->isIntegerConstantExpr(uc.ctx)) &&
-            arg->EvaluateAsInt(int_eval, uc.ctx);
-        std::optional<llvm::APSInt> as_int;
-        bool too_wide = false;
-        if (evaluates_to_int) {
-          if (FitsIn64Bits(int_eval)) {
-            as_int = int_eval.Val.getInt();
-          } else {
-            too_wide = true;
-          }
-        }
-        const bool is_int_constant = evaluates_to_int && !too_wide;
-
-        std::string arg_name;
-        // Set instead of `arg_name` when the argument is an integer constant.
-        std::optional<llvm::APSInt> arg_value;
-        if (too_wide) {
-          ReportCustomDiag(uc.ctx, clang::DiagnosticsEngine::Error,
-                           arg->getBeginLoc(),
-                           "integer constant bound to a task port does not "
-                           "fit the task graph's 64-bit constant form");
-          continue;
-        } else if (is_int_constant) {
-          arg_value = *as_int;
-        } else if (decl_ref != nullptr) {
-          arg_name = decl_ref->getNameInfo().getAsString();
-        } else if (op_call != nullptr) {
-          const std::optional<std::string> element =
-              ArrayElementArg(uc.ctx, op_call);
-          if (!element) {
-            ReportCustomDiag(uc.ctx, clang::DiagnosticsEngine::Error,
-                             arg->getBeginLoc(),
-                             "a channel array element bound to a task port "
-                             "needs an integer constant index inside the "
-                             "array; hardware binds one fixed channel");
-            continue;
-          }
-          arg_name = *element;
-        }
-
-        if (decl_ref != nullptr || op_call != nullptr || is_int_constant ||
-            is_seq) {
-          if (i == 0) {
-            callee = decl_ref == nullptr
-                         ? nullptr
-                         : llvm::dyn_cast_or_null<clang::FunctionDecl>(
-                               decl_ref->getDecl()->getAsFunction());
-            if (callee == nullptr) break;  // not a task reference
-            task_name = TaskName(*mangler, callee);
-            uc.task.instances[task_name].push_back(
-                Instance{mode.step, std::nullopt, {}, position++});
-            continue;
-          }
-          if (callee == nullptr) continue;
-
-          const int skip = (mode.has_name ? 1 : 0) + (has_executable ? 1 : 0);
-          const int param_idx = static_cast<int>(i) - 1 - skip;
-          if (param_idx < 0 ||
-              param_idx >= static_cast<int>(callee->getNumParams())) {
-            continue;
-          }
-          const clang::ParmVarDecl* param = callee->getParamDecl(param_idx);
-          const std::string port = parameter_name(callee, param_idx);
-          const TapaKind pk = ClassifyTapaType(param);
-
-          std::vector<Instance>& insts = uc.task.instances[task_name];
-          const uint32_t inst_index = static_cast<uint32_t>(insts.size() - 1);
-
-          auto set_arg = [&](const std::string& a, const std::string& p,
-                             TapaKind cat) {
-            insts.back().args[p] = Arg::Named(a, cat);
-          };
-          // Constants are sized to the child scalar port. `invoke` binds its
-          // arguments to `Args&&...`, so the AST never holds an implicit
-          // conversion to the child's parameter type -- the frontend has to
-          // ask clang for one.
-          auto set_const = [&](const llvm::APSInt& v, const std::string& p) {
-            const clang::QualType type = param->getType();
-            const uint32_t width = ScalarWidth(uc.ctx, type);
-            if (width > 64) {
-              ReportCustomDiag(uc.ctx, clang::DiagnosticsEngine::Error,
-                               arg->getBeginLoc(),
-                               "integer constant bound to the %0-bit task "
-                               "port '%1' does not fit the task graph's "
-                               "64-bit constant form")
-                  << std::to_string(width) << p;
-              return;
-            }
-            insts.back().args[p] = Arg::Constant(
-                ConvertToPortType(uc.ctx, v, type), width, TapaKind::kNotTapa);
-          };
-
-          if (pk == TapaKind::kMmap || pk == TapaKind::kAsyncMmap) {
-            // Memory reaches a task through the parent's own port; a local
-            // copy of the parent's mmap names no port the graph can wire.
-            if (decl_ref == nullptr ||
-                !llvm::isa<clang::ParmVarDecl>(decl_ref->getDecl()) ||
-                decl_ref->getDecl()->getDeclContext() != uc.task.def) {
-              ReportCustomDiag(uc.ctx, clang::DiagnosticsEngine::Error,
-                               arg->getBeginLoc(),
-                               "memory argument '%0' for task port '%1' must "
-                               "name a parent task parameter")
-                  << arg_name << port;
-              continue;
-            }
-            if (ClassifyTapaType(decl_ref->getType()) == TapaKind::kAsyncMmap) {
-              uc.MarkHandedOn(arg_name, arg->getBeginLoc());
-            }
-            set_arg(NextElement(arg_name, decl_ref, uc.mmaps_pos), port, pk);
-          } else if (IsMmapArray(pk)) {
-            // An upper task hands its whole mmaps or hmap on to another
-            // upper task: each port of the child binds the parent's port in
-            // the same place, and the child hands its regions out afresh
-            // from the first, as software simulation does.
-            if (decl_ref == nullptr ||
-                !llvm::isa<clang::ParmVarDecl>(decl_ref->getDecl()) ||
-                decl_ref->getDecl()->getDeclContext() != uc.task.def ||
-                !uc.ctx.hasSameUnqualifiedType(
-                    decl_ref->getType().getNonReferenceType(),
-                    param->getType().getNonReferenceType())) {
-              ReportCustomDiag(uc.ctx, clang::DiagnosticsEngine::Error,
-                               arg->getBeginLoc(),
-                               "memory argument '%0' for task port '%1' must "
-                               "name a parent task parameter of type '%2'")
-                  << arg_name << port
-                  << param->getType().getNonReferenceType().getAsString(
-                         uc.ctx.getPrintingPolicy());
-              continue;
-            }
-            if (pk == TapaKind::kHmap) {
-              set_arg(arg_name, port, TapaKind::kMmap);
-            } else {
-              const int64_t n = IntTemplateArg(param->getType(), 1).value_or(0);
-              for (int64_t j = 0; j < n; ++j) {
-                set_arg(ArrayNameAt(arg_name, static_cast<int>(j)),
-                        ArrayNameAt(port, static_cast<int>(j)),
-                        TapaKind::kMmap);
-              }
-            }
-          } else if (IsStreamInterface(pk)) {
-            const bool input = IsInputStream(pk);
-            const bool array = IsStreamArrayPort(pk);
-            const TapaKind channel =
-                array ? (input ? TapaKind::kIStream : TapaKind::kOStream) : pk;
-            auto& positions = input ? uc.istreams_pos : uc.ostreams_pos;
-            const int64_t n = array ? ArraySize(param) : 1;
-            for (int64_t j = 0; j < n; ++j) {
-              const std::string element =
-                  NextElement(arg_name, decl_ref, positions);
-              uc.MarkEndpoint(element, input, Endpoint{task_name, inst_index},
-                              arg->getBeginLoc());
-              set_arg(element, array ? ArrayNameAt(port, j) : port, channel);
-            }
-          } else if (is_seq) {
-            set_const(llvm::APSInt(llvm::APInt(64, seq_pos[arg]++)), port);
-          } else if (arg_value) {
-            set_const(*arg_value, port);
-          } else {
-            // Names identify parent ports, not arbitrary scalar variables
-            // whose unqualified names might collide with those ports.
-            const bool names_parent_parameter =
-                decl_ref &&
-                llvm::isa<clang::ParmVarDecl>(decl_ref->getDecl()) &&
-                decl_ref->getDecl()->getDeclContext() == uc.task.def;
-            if (arg->getType()->isFloatingType() && !names_parent_parameter) {
-              auto diag = ReportCustomDiag(
-                  uc.ctx, clang::DiagnosticsEngine::Error, arg->getBeginLoc(),
-                  "floating-point argument '%0' for task port '%1' must name "
-                  "a parent task parameter; floating-point constants are "
-                  "unsupported");
-              diag.AddString(arg_name);
-              diag.AddString(port);
-              continue;
-            }
-            if (!CanForwardScalar(uc.ctx, arg->getType(), param->getType())) {
-              auto diag = ReportCustomDiag(
-                  uc.ctx, clang::DiagnosticsEngine::Error, arg->getBeginLoc(),
-                  "unsupported runtime scalar conversion from '%0' to '%1' "
-                  "for task port '%2'; use matching scalar types and convert "
-                  "inside a leaf task");
-              diag.AddString(arg->getType().getAsString());
-              diag.AddString(param->getType().getAsString());
-              diag.AddString(port);
-              continue;
-            }
-            if (!names_parent_parameter) {
-              auto diag = ReportCustomDiag(
-                  uc.ctx, clang::DiagnosticsEngine::Error, arg->getBeginLoc(),
-                  "runtime scalar argument '%0' for task port '%1' must name "
-                  "a parent task parameter");
-              diag.AddString(arg_name);
-              diag.AddString(port);
-              continue;
-            }
-            set_arg(arg_name, port, TapaKind::kNotTapa);  // scalar
-          }
-          continue;
-        }
-
+    if (mode.vec_length <= 0) continue;
+    const std::string task_name = TaskName(*mangler, task_fn);
+    auto& instances = uc.task.instances[task_name];
+    for (int64_t lane = 0; lane < mode.vec_length; ++lane) {
+      const Endpoint endpoint{task_name,
+                              static_cast<uint32_t>(instances.size())};
+      Instance& instance = instances.emplace_back(
+          Instance{mode.step, std::nullopt, {}, position++});
+      if (mode.has_name) {
+        const auto* arg = invoke->getArg(1);
+        const auto* core = arg->IgnoreParenImpCasts();
         if (const auto* str = llvm::dyn_cast<clang::StringLiteral>(core)) {
-          if (i == 1 && mode.has_name && !task_name.empty()) {
-            std::string name = str->getString().str();
-            if (mode.vec_length > 1) {
-              name += "_" + std::to_string(i_vec);
-            }
-            uc.task.instances[task_name].back().name = std::move(name);
-            continue;
-          }
+          instance.name = str->getString().str();
+          if (mode.vec_length > 1) *instance.name += "_" + std::to_string(lane);
+        } else if (!llvm::isa<clang::DeclRefExpr>(core)) {
+          DiagnoseUnbound(uc.ctx, arg);
         }
-
-        // `mmaps::operator[]` hands out a reference, so an indexed region
-        // arrives here, not as an indexed stream does.
-        if (const auto* op = llvm::dyn_cast<clang::CXXOperatorCallExpr>(core);
-            op != nullptr && op->getOperator() == clang::OO_Subscript &&
-            ClassifyTapaType(op->getArg(0)->getType()) == TapaKind::kMmaps) {
-          ReportCustomDiag(uc.ctx, clang::DiagnosticsEngine::Error,
-                           arg->getBeginLoc(),
-                           "a region of tapa::mmaps cannot be bound by index; "
-                           "pass the whole mmaps, which hands each invocation "
-                           "its next region");
-          continue;
-        }
-        ReportCustomDiag(
-            uc.ctx, clang::DiagnosticsEngine::Error, arg->getBeginLoc(),
-            "cannot bind a %0 here; each invoke argument after the task must "
-            "be a stream or mmap channel, a scalar naming a parent task "
-            "parameter, or an integer constant")
-            .AddString(arg->getStmtClassName());
+      }
+      for (const auto& [index, arg] : port_args) {
+        BindPort(uc, instance, endpoint, task_fn->getParamDecl(index),
+                 parameter_name(task_fn, index), arg, lane);
       }
     }
   }
