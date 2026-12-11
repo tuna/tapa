@@ -76,14 +76,22 @@ TEST(MmapsTest, SlicesPreserveRegionsAndIncludeTheLastChannel) {
       std::vector<int>{30, 31, 32}, std::vector<int>{40, 41, 42, 43}};
   mmaps<int, 4> memory(buffers);
 
+  using Region = internal::accessor<mmap<int>, mmaps<int, 4>&>;
+  EXPECT_EQ(Region::access(memory).data(), buffers[0].data());
   auto middle = memory.slice<1, 2>();
   auto tail = memory.slice<2, 2>();
   auto whole = memory.slice<0, 4>();
+  EXPECT_EQ(Region::access(whole).data(), buffers[0].data());
+  EXPECT_EQ(Region::access(memory).data(), buffers[1].data());
+  const auto bytes = tail.reinterpret<unsigned char>();
   for (int i = 0; i < 2; ++i) {
     EXPECT_EQ(middle[i].data(), buffers[i + 1].data());
     EXPECT_EQ(middle[i].size(), buffers[i + 1].size());
     EXPECT_EQ(tail[i].data(), buffers[i + 2].data());
     EXPECT_EQ(tail[i].size(), buffers[i + 2].size());
+    EXPECT_EQ(bytes[i].data(),
+              reinterpret_cast<unsigned char*>(tail[i].data()));
+    EXPECT_EQ(bytes[i].size(), tail[i].size() * sizeof(int));
   }
   for (int i = 0; i < 4; ++i) {
     EXPECT_EQ(whole[i].data(), buffers[i].data());

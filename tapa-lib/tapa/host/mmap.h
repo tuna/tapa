@@ -352,32 +352,29 @@ class mmaps {
 
  public:
   template <typename PtrContainer, typename SizeContainer>
-  mmaps(const PtrContainer& pointers, const SizeContainer& sizes) {
+  mmaps(const PtrContainer& pointers, const SizeContainer& sizes) : mmaps() {
     for (uint64_t i = 0; i < S; ++i) {
       mmaps_.emplace_back(pointers[i], sizes[i]);
     }
   }
 
   template <typename Container>
-  explicit mmaps(Container& container) {
+  explicit mmaps(Container& container) : mmaps() {
     for (uint64_t i = 0; i < S; ++i) {
       mmaps_.emplace_back(container[i]);
     }
   }
 
-  mmap<T>& operator[](int idx) { return mmaps_[idx]; }
-  const mmap<T>& operator[](int idx) const { return mmaps_[idx]; }
+  mmap<T>& operator[](uint64_t idx) { return mmaps_[idx]; }
+  const mmap<T>& operator[](uint64_t idx) const { return mmaps_[idx]; }
 
   template <uint64_t offset, uint64_t length>
   mmaps<T, length> slice() const {
     static_assert(offset <= S && length <= S - offset, "invalid slice");
-    std::array<T*, length> pointers;
-    std::array<uint64_t, length> sizes;
-    for (uint64_t i = 0; i < length; ++i) {
-      pointers[i] = mmaps_[offset + i].data();
-      sizes[i] = mmaps_[offset + i].size();
-    }
-    return mmaps<T, length>(pointers, sizes);
+    mmaps<T, length> result;
+    const auto first = mmaps_.begin() + offset;
+    result.mmaps_.assign(first, first + length);
+    return result;
   }
 
   /// Reinterprets each element as @c vec_t<T,N>. Each size must be a multiple
@@ -390,17 +387,19 @@ class mmaps {
   /// Reinterprets each element type as @c U.
   template <typename U>
   mmaps<U, S> reinterpret() const {
-    std::array<U*, S> ptrs;
-    std::array<uint64_t, S> sizes;
-    for (uint64_t i = 0; i < S; ++i) {
-      const auto view = mmaps_[i].template reinterpret<U>();
-      ptrs[i] = view.data();
-      sizes[i] = view.size();
+    mmaps<U, S> result;
+    for (const auto& region : mmaps_) {
+      result.mmaps_.push_back(region.template reinterpret<U>());
     }
-    return mmaps<U, S>(ptrs, sizes);
+    return result;
   }
 
  private:
+  // Views build their destination directly, with a fresh invocation cursor.
+  template <typename U, uint64_t N>
+  friend class mmaps;
+  mmaps() { mmaps_.reserve(S); }
+
   template <typename Param, typename Arg>
   friend struct internal::accessor;
 
