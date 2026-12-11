@@ -437,12 +437,11 @@ fn wrapper(
     for (_, local, ..) in &params.counted {
         let _ = writeln!(out, "  int32 {local} = 0;");
     }
-    let _ = writeln!(
-        out,
-        "  tapa::aie::invoke({}, {});",
-        kernel.call,
-        params.args.join(", ")
-    );
+    let _ = write!(out, "  tapa::aie::invoke({}", kernel.call);
+    for arg in &params.args {
+        let _ = write!(out, ", {arg}");
+    }
+    out.push_str(");\n");
     for (_, local, report, plio) in &params.counted {
         let _ = if *plio {
             // With TLAST: the interface to the PL holds a lone 32-bit word
@@ -1238,6 +1237,17 @@ mod tests {
              output_stream<int32>* tapa_arg1 /* out[0] */, \
              output_stream<int32>* tapa_arg2 /* out[1] */);"
         ));
+    }
+
+    #[test]
+    fn parameterless_task_is_the_only_argument_to_invoke() {
+        let mut graph = partition();
+        graph.kernels.truncate(1);
+        graph.kernels[0].ports.clear();
+        graph.streams.clear();
+        let files = render_with_control(&graph, None, false);
+        assert!(files["kernels/Fan_0.cc"]
+            .contains("void tapa_aie_Fan_0() {\n  tapa::aie::invoke(Fan);\n}"));
     }
 
     #[test]
