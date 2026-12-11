@@ -328,48 +328,38 @@ fn plan_implementation_candidates(
     options: &PlanOptions,
     inputs: &PlanInputs,
     dse_options: &DseOptions,
-) -> Result<(
-    Vec<implementation::PlannedCandidate>,
-    Vec<implementation::InfeasibleCandidate>,
-)> {
+) -> Result<Vec<implementation::Attempt<implementation::PlannedCandidate>>> {
+    use implementation::{CandidateCaps, CandidateDiagnostic, PlannedCandidate};
     if !args.dse {
         let floorplan = plan_with_inputs(state, options, inputs)
             .map_err(|error| CliError::Floorplan(error.to_string()))?;
-        let realized_max_utilization = implementation::realized_max_utilization(&floorplan)?;
-        return Ok((
-            vec![implementation::PlannedCandidate {
-                index: 0,
-                caps: implementation::CandidateCaps::relaxing(args.usage_limit),
-                realized_max_utilization,
-                floorplan,
-            }],
-            Vec::new(),
-        ));
+        return Ok(vec![Ok(PlannedCandidate {
+            index: 0,
+            caps: CandidateCaps::relaxing(args.usage_limit),
+            realized_max_utilization: implementation::realized_max_utilization(&floorplan)?,
+            floorplan,
+        })]);
     }
 
     let explored = explore(state, options, inputs, dse_options)
         .map_err(|error| CliError::Floorplan(error.to_string()))?;
-    let mut candidates = Vec::new();
-    let mut infeasible = Vec::new();
-    for (index, candidate) in explored.into_iter().enumerate() {
-        let caps = implementation::CandidateCaps::exact(candidate.caps());
-        match candidate {
+    Ok(explored
+        .into_iter()
+        .enumerate()
+        .map(|(index, candidate)| match candidate {
             DseCandidate::Feasible {
+                caps,
                 max_utilization,
                 floorplan,
-                ..
-            } => candidates.push(implementation::PlannedCandidate {
+            } => Ok(PlannedCandidate {
                 index,
-                caps,
+                caps: CandidateCaps::exact(caps),
                 realized_max_utilization: max_utilization,
                 floorplan,
             }),
-            DseCandidate::Infeasible { .. } => {
-                infeasible.push(implementation::InfeasibleCandidate { index, caps });
-            }
-        }
-    }
-    Ok((candidates, infeasible))
+            DseCandidate::Infeasible { caps } => Err(CandidateDiagnostic::infeasible(index, caps)),
+        })
+        .collect())
 }
 
 #[allow(
@@ -459,7 +449,7 @@ pub fn run(args: &FloorplanArgs, ctx: &CliContext) -> Result<()> {
 
     let connectivity = connectivity.as_ref().map(|input| input.bytes.as_slice());
     let (result, implemented) = if let Some(target) = implementation_target.as_ref() {
-        let (candidates, infeasible) =
+        let candidates =
             plan_implementation_candidates(args, &state, &options, &inputs, &dse_options)?;
         let winner = ctx.with_tool_runner(|runner| {
             implementation::Implementation {
@@ -471,7 +461,7 @@ pub fn run(args: &FloorplanArgs, ctx: &CliContext) -> Result<()> {
                 connectivity,
                 target,
             }
-            .run(candidates, &infeasible, args.dse_jobs)
+            .run(candidates, args.dse_jobs)
         })?;
         (
             winner.floorplan().clone(),

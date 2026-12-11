@@ -109,12 +109,9 @@ impl UtilizationCapPolicy {
     }
 }
 
-/// A planning rejection retained in the deterministic diagnostic sequence.
-#[derive(Debug, Clone, Copy)]
-pub(super) struct InfeasibleCandidate {
-    pub index: usize,
-    pub caps: CandidateCaps,
-}
+/// Planning and implementation keep the sweep order. Rejections retain
+/// their diagnostic and bypass the remaining work for that candidate.
+pub(super) type Attempt<T> = std::result::Result<T, CandidateDiagnostic>;
 
 /// Inputs validated once before any solver or implementation process starts.
 #[derive(Debug, Clone)]
@@ -236,23 +233,22 @@ pub(super) struct Implementation<'a> {
 impl Implementation<'_> {
     pub(super) fn run(
         &self,
-        candidates: Vec<PlannedCandidate>,
-        infeasible: &[InfeasibleCandidate],
+        candidates: Vec<Attempt<PlannedCandidate>>,
         jobs: usize,
     ) -> Result<ImplementationWinner> {
-        let worker_count = candidate_worker_count(jobs, candidates.len());
+        let feasible = candidates.iter().filter(|c| c.is_ok()).count();
+        let worker_count = candidate_worker_count(jobs, feasible);
         recreate_candidate_root(self.work_dir)?;
 
         log::info!(
             "floorplan implementation: {} feasible and {} infeasible candidate(s), {} worker(s)",
-            candidates.len(),
-            infeasible.len(),
+            feasible,
+            candidates.len() - feasible,
             worker_count,
         );
-        let run = |candidate| self.implement_one(candidate);
+        let run = |plan: Attempt<PlannedCandidate>| plan.and_then(|c| self.implement_one(c));
         let outcomes = match worker_count {
-            0 => Vec::new(),
-            1 => candidates.into_iter().map(run).collect(),
+            0 | 1 => candidates.into_iter().map(run).collect(),
             _ => crate::util::run_in_pool(
                 worker_count,
                 "DSE implementation",
@@ -261,27 +257,23 @@ impl Implementation<'_> {
             )?,
         };
 
-        persist_diagnostics(self.work_dir, &outcomes, infeasible)?;
-        finish_with_winner(outcomes, infeasible, self.runner)
+        finish_with_winner(self.work_dir, outcomes, self.runner)
     }
 
-    fn implement_one(&self, candidate: PlannedCandidate) -> CandidateOutcome {
+    fn implement_one(&self, candidate: PlannedCandidate) -> Attempt<ImplementationWinner> {
         let outcome = match self.try_implement_one(&candidate) {
             Ok((output, vitis_job)) => {
                 ImplementationWinner::from_link(candidate, output, self.target.flow, vitis_job)
             }
-            Err(error) => CandidateOutcome::Failure {
-                candidate,
-                error: error.to_string(),
-            },
+            Err(error) => Err(CandidateDiagnostic::failed(&candidate, error.to_string())),
         };
         match &outcome {
-            CandidateOutcome::Success(success) => log::info!(
+            Ok(success) => log::info!(
                 "floorplan candidate_{:03}: implementation completed at {:.3} MHz",
                 success.candidate.index,
                 success.timing.fmax_mhz,
             ),
-            CandidateOutcome::Failure { candidate, .. } => log::warn!(
+            Err(candidate) => log::warn!(
                 "floorplan candidate_{:03}: implementation failed. Diagnostics in {}",
                 candidate.index,
                 candidate_root(self.work_dir, candidate.index).display(),
@@ -433,15 +425,6 @@ fn package_candidate(
     }
 }
 
-#[derive(Debug)]
-enum CandidateOutcome {
-    Success(ImplementationWinner),
-    Failure {
-        candidate: PlannedCandidate,
-        error: String,
-    },
-}
-
 /// Winning plan and its implementation artifacts.
 #[derive(Debug)]
 pub(super) struct ImplementationWinner {
@@ -464,14 +447,14 @@ impl ImplementationWinner {
         output: LinkOutput,
         flow: Target,
         vitis_job: Option<Box<VitisLinkJob>>,
-    ) -> CandidateOutcome {
+    ) -> Attempt<Self> {
         let error = match output.hardware_timing() {
             Ok(timing) if !timing.fmax_mhz.is_finite() => format!(
                 "implementation reported non-finite Fmax `{}` MHz",
                 timing.fmax_mhz
             ),
             Ok(timing) if flow == Target::XilinxSlash || timing.wns_ns >= 0.0 => {
-                return CandidateOutcome::Success(Self {
+                return Ok(Self {
                     timing: *timing,
                     candidate,
                     output,
@@ -484,7 +467,15 @@ impl ImplementationWinner {
             ),
             Err(error) => error.to_string(),
         };
-        CandidateOutcome::Failure { candidate, error }
+        Err(CandidateDiagnostic::failed(&candidate, error))
+    }
+
+    fn outranks(&self, other: &Self) -> bool {
+        self.timing
+            .fmax_mhz
+            .total_cmp(&other.timing.fmax_mhz)
+            .then(other.candidate.index.cmp(&self.candidate.index))
+            .is_gt()
     }
 
     pub(super) fn floorplan(&self) -> &FloorplanResult {
@@ -548,64 +539,64 @@ impl ImplementationWinner {
     }
 }
 
+/// Persist exploration measurements before the final full Vitis link.
+/// Both Vec iterators (sequential and Rayon) preserve the original order.
 fn finish_with_winner(
-    mut outcomes: Vec<CandidateOutcome>,
-    infeasible: &[InfeasibleCandidate],
+    work_dir: &Path,
+    outcomes: Vec<Attempt<ImplementationWinner>>,
     runner: &dyn ToolRunner,
 ) -> Result<ImplementationWinner> {
-    let winner = winner_index(&outcomes).ok_or_else(|| all_failed_error(&outcomes, infeasible))?;
-    let CandidateOutcome::Success(winner) = outcomes.swap_remove(winner) else {
-        unreachable!("winner selection only returns successful candidates")
-    };
-    winner.run_final_vitis_link(runner)
+    let dse_root = work_dir.join(CANDIDATE_ROOT);
+    fs_err::create_dir_all(&dse_root)?;
+    let mut diagnostics = Vec::with_capacity(outcomes.len());
+    let mut winner: Option<ImplementationWinner> = None;
+    for outcome in outcomes {
+        let (diagnostic, success) = match outcome {
+            Ok(success) => (CandidateDiagnostic::succeeded(&success), Some(success)),
+            Err(rejection) => (rejection, None),
+        };
+        if diagnostic.status != CandidateStatus::Infeasible {
+            let root = candidate_root(work_dir, diagnostic.index);
+            fs_err::create_dir_all(&root)?;
+            write_json(&root, CANDIDATE_DIAGNOSTIC, &diagnostic)?;
+            if let Some(success) = success {
+                json::write_bytes_atomic(
+                    &root,
+                    "vitis.stdout.log",
+                    success.output.stdout.as_bytes(),
+                )?;
+                json::write_bytes_atomic(
+                    &root,
+                    "vitis.stderr.log",
+                    success.output.stderr.as_bytes(),
+                )?;
+                if winner
+                    .as_ref()
+                    .is_none_or(|current| success.outranks(current))
+                {
+                    winner = Some(success);
+                }
+            }
+        }
+        diagnostics.push(diagnostic);
+    }
+    write_json(&dse_root, CANDIDATE_DIAGNOSTICS, &diagnostics)?;
+    winner
+        .ok_or_else(|| all_failed_error(&diagnostics))?
+        .run_final_vitis_link(runner)
 }
 
-fn winner_index(outcomes: &[CandidateOutcome]) -> Option<usize> {
-    outcomes
+fn all_failed_error(diagnostics: &[CandidateDiagnostic]) -> CliError {
+    let details = diagnostics
         .iter()
-        .enumerate()
-        .filter_map(|(position, outcome)| match outcome {
-            CandidateOutcome::Success(success) => Some((position, success)),
-            CandidateOutcome::Failure { .. } => None,
+        .filter_map(|d| {
+            let error = d.error.as_ref()?;
+            Some(format!(
+                "candidate_{:03} ({}): {error}",
+                d.index,
+                d.caps.summary(9)
+            ))
         })
-        .max_by(|(_, left), (_, right)| {
-            left.timing
-                .fmax_mhz
-                .total_cmp(&right.timing.fmax_mhz)
-                .then(right.candidate.index.cmp(&left.candidate.index))
-        })
-        .map(|(position, _)| position)
-}
-
-fn all_failed_error(outcomes: &[CandidateOutcome], infeasible: &[InfeasibleCandidate]) -> CliError {
-    let mut failures = outcomes
-        .iter()
-        .filter_map(|outcome| match outcome {
-            CandidateOutcome::Success(_) => None,
-            CandidateOutcome::Failure { candidate, error } => Some((
-                candidate.index,
-                format!(
-                    "candidate_{:03} ({}): {error}",
-                    candidate.index,
-                    candidate.caps.summary(9),
-                ),
-            )),
-        })
-        .chain(infeasible.iter().map(|candidate| {
-            (
-                candidate.index,
-                format!(
-                    "candidate_{:03} ({}): exact planning infeasible",
-                    candidate.index,
-                    candidate.caps.summary(9),
-                ),
-            )
-        }))
-        .collect::<Vec<_>>();
-    failures.sort_by_key(|(index, _)| *index);
-    let details = failures
-        .into_iter()
-        .map(|(_, message)| message)
         .collect::<Vec<_>>()
         .join("; ");
     CliError::Floorplan(if details.is_empty() {
@@ -613,55 +604,6 @@ fn all_failed_error(outcomes: &[CandidateOutcome], infeasible: &[InfeasibleCandi
     } else {
         format!("no floorplan candidate completed implementation: {details}")
     })
-}
-
-fn persist_diagnostics(
-    work_dir: &Path,
-    outcomes: &[CandidateOutcome],
-    infeasible: &[InfeasibleCandidate],
-) -> Result<()> {
-    let dse_root = work_dir.join(CANDIDATE_ROOT);
-    fs_err::create_dir_all(&dse_root)?;
-    let mut diagnostics = outcomes
-        .iter()
-        .map(CandidateDiagnostic::from_outcome)
-        .chain(infeasible.iter().map(CandidateDiagnostic::from_infeasible))
-        .collect::<Vec<_>>();
-    diagnostics.sort_by_key(|diagnostic| diagnostic.index);
-
-    for diagnostic in diagnostics
-        .iter()
-        .filter(|diagnostic| diagnostic.status != CandidateStatus::Infeasible)
-    {
-        let candidate_root = candidate_root(work_dir, diagnostic.index);
-        fs_err::create_dir_all(&candidate_root)?;
-        write_json(&candidate_root, CANDIDATE_DIAGNOSTIC, diagnostic)?;
-        if let Some(CandidateOutcome::Success(success)) = outcomes
-            .iter()
-            .find(|outcome| outcome.candidate().index == diagnostic.index)
-        {
-            json::write_bytes_atomic(
-                &candidate_root,
-                "vitis.stdout.log",
-                success.output.stdout.as_bytes(),
-            )?;
-            json::write_bytes_atomic(
-                &candidate_root,
-                "vitis.stderr.log",
-                success.output.stderr.as_bytes(),
-            )?;
-        }
-    }
-    write_json(&dse_root, CANDIDATE_DIAGNOSTICS, &diagnostics)
-}
-
-impl CandidateOutcome {
-    fn candidate(&self) -> &PlannedCandidate {
-        match self {
-            Self::Success(success) => &success.candidate,
-            Self::Failure { candidate, .. } => candidate,
-        }
-    }
 }
 
 fn write_json(root: &Path, name: &str, value: &impl Serialize) -> Result<()> {
@@ -679,7 +621,7 @@ enum CandidateStatus {
 }
 
 #[derive(Debug, Serialize)]
-struct CandidateDiagnostic {
+pub(super) struct CandidateDiagnostic {
     index: usize,
     #[serde(flatten)]
     caps: CandidateCaps,
@@ -692,35 +634,36 @@ struct CandidateDiagnostic {
 }
 
 impl CandidateDiagnostic {
-    fn from_outcome(outcome: &CandidateOutcome) -> Self {
-        match outcome {
-            CandidateOutcome::Success(success) => Self {
-                index: success.candidate.index,
-                caps: success.candidate.caps,
-                realized_max_utilization: Some(success.candidate.realized_max_utilization),
-                status: CandidateStatus::Succeeded,
-                fmax_mhz: Some(success.timing.fmax_mhz),
-                achieved_period_ns: Some(success.timing.achieved_period_ns),
-                timing_closed: Some(success.timing.wns_ns >= 0.0),
-                error: None,
-            },
-            CandidateOutcome::Failure { candidate, error } => Self {
-                index: candidate.index,
-                caps: candidate.caps,
-                realized_max_utilization: Some(candidate.realized_max_utilization),
-                status: CandidateStatus::Failed,
-                fmax_mhz: None,
-                achieved_period_ns: None,
-                timing_closed: None,
-                error: Some(error.clone()),
-            },
+    fn succeeded(success: &ImplementationWinner) -> Self {
+        Self {
+            index: success.candidate.index,
+            caps: success.candidate.caps,
+            realized_max_utilization: Some(success.candidate.realized_max_utilization),
+            status: CandidateStatus::Succeeded,
+            fmax_mhz: Some(success.timing.fmax_mhz),
+            achieved_period_ns: Some(success.timing.achieved_period_ns),
+            timing_closed: Some(success.timing.wns_ns >= 0.0),
+            error: None,
         }
     }
 
-    fn from_infeasible(candidate: &InfeasibleCandidate) -> Self {
+    fn failed(candidate: &PlannedCandidate, error: String) -> Self {
         Self {
             index: candidate.index,
             caps: candidate.caps,
+            realized_max_utilization: Some(candidate.realized_max_utilization),
+            status: CandidateStatus::Failed,
+            fmax_mhz: None,
+            achieved_period_ns: None,
+            timing_closed: None,
+            error: Some(error),
+        }
+    }
+
+    pub(super) fn infeasible(index: usize, caps: ExactDseResourceCaps) -> Self {
+        Self {
+            index,
+            caps: CandidateCaps::exact(caps),
             realized_max_utilization: None,
             status: CandidateStatus::Infeasible,
             fmax_mhz: None,
@@ -862,6 +805,14 @@ mod tests {
         }
     }
 
+    fn read_diagnostics(dir: &Path) -> serde_json::Value {
+        serde_json::from_slice(
+            &fs_err::read(dir.join(CANDIDATE_ROOT).join(CANDIDATE_DIAGNOSTICS))
+                .expect("read diagnostics"),
+        )
+        .expect("parse diagnostics")
+    }
+
     fn exact_caps(logic: f64, block: f64) -> CandidateCaps {
         CandidateCaps::exact(ExactDseResourceCaps {
             logic_utilization_cap: logic,
@@ -880,7 +831,7 @@ mod tests {
         }
     }
 
-    fn success(index: usize, fmax_mhz: f64) -> CandidateOutcome {
+    fn success(index: usize, fmax_mhz: f64) -> ImplementationWinner {
         let timing = KernelTiming {
             reported_target_period_ns: 3.0,
             reported_target_mhz: 333.0,
@@ -888,7 +839,7 @@ mod tests {
             achieved_period_ns: 1000.0 / fmax_mhz,
             fmax_mhz,
         };
-        CandidateOutcome::Success(ImplementationWinner {
+        ImplementationWinner {
             candidate: PlannedCandidate {
                 index,
                 caps: exact_caps(0.9, 1.0),
@@ -906,7 +857,7 @@ mod tests {
             },
             vitis_job: None,
             timing,
-        })
+        }
     }
 
     fn vitis_target(versal: bool) -> ImplementationTarget {
@@ -981,13 +932,9 @@ ap_clk              0.400        0.000
     #[test]
     fn vitis_winner_runs_one_full_link_and_publishes_its_output() {
         let dir = tempfile::tempdir().expect("tempdir");
-        let CandidateOutcome::Success(mut loser) = success(0, 350.0) else {
-            unreachable!("success helper returns a winner")
-        };
+        let mut loser = success(0, 350.0);
         loser.vitis_job = Some(Box::new(vitis_job(dir.path(), 0)));
-        let CandidateOutcome::Success(mut winner) = success(1, 360.0) else {
-            unreachable!("success helper returns a winner")
-        };
+        let mut winner = success(1, 360.0);
         winner.vitis_job = Some(Box::new(vitis_job(dir.path(), 1)));
         let final_paths = CandidatePaths::new(dir.path(), 1, "Top");
         let final_fmax = 1000.0 / (3.333 - 0.4);
@@ -1017,12 +964,8 @@ ap_clk              0.400        0.000
 "
             .to_vec(),
         );
-        let outcomes = vec![
-            CandidateOutcome::Success(loser),
-            CandidateOutcome::Success(winner),
-        ];
-        persist_diagnostics(dir.path(), &outcomes, &[]).expect("exploration diagnostics");
-        let winner = finish_with_winner(outcomes, &[], &runner).expect("winner final link");
+        let outcomes = vec![Ok(loser), Ok(winner)];
+        let winner = finish_with_winner(dir.path(), outcomes, &runner).expect("winner final link");
         assert_eq!(winner.candidate.index, 1);
         assert!((winner.timing.fmax_mhz - final_fmax).abs() < f64::EPSILON);
         winner
@@ -1047,19 +990,20 @@ ap_clk              0.400        0.000
         assert_eq!(metrics["candidate_index"], 1);
         assert_eq!(metrics["fmax_mhz"], final_fmax);
         assert_ne!(metrics["fmax_mhz"], 360.0);
-        let diagnostics: serde_json::Value = serde_json::from_slice(
-            &fs_err::read(dir.path().join(CANDIDATE_ROOT).join(CANDIDATE_DIAGNOSTICS))
-                .expect("read exploration diagnostics"),
-        )
-        .expect("parse exploration diagnostics");
+        let diagnostics = read_diagnostics(dir.path());
         assert_eq!(diagnostics[1]["fmax_mhz"], 360.0);
     }
 
     #[test]
     fn equal_fmax_prefers_lower_candidate_index() {
-        let outcomes = vec![success(4, 350.0), success(1, 350.0), success(0, 349.0)];
-        let winner = winner_index(&outcomes).expect("winner");
-        assert_eq!(outcomes[winner].candidate().index, 1);
+        let dir = tempfile::tempdir().expect("tempdir");
+        let outcomes = vec![
+            Ok(success(4, 350.0)),
+            Ok(success(1, 350.0)),
+            Ok(success(0, 349.0)),
+        ];
+        let winner = finish_with_winner(dir.path(), outcomes, &SlashZipPackRunner).expect("winner");
+        assert_eq!(winner.candidate.index, 1);
     }
 
     #[test]
@@ -1072,9 +1016,7 @@ ap_clk              0.400        0.000
         fs_err::write(&active, "previous floorplan").expect("write active marker");
         fs_err::write(&state_path, "previous state").expect("write state");
         fs_err::write(&rtl_path, "previous RTL").expect("write RTL");
-        let CandidateOutcome::Success(mut slow) = success(0, 320.0) else {
-            unreachable!()
-        };
+        let mut slow = success(0, 320.0);
         slow.output.timing.as_mut().expect("timing").wns_ns = -0.125;
         let outcomes = vec![ImplementationWinner::from_link(
             slow.candidate,
@@ -1084,7 +1026,7 @@ ap_clk              0.400        0.000
         )];
         let published = std::cell::Cell::new(false);
 
-        let error = finish_with_winner(outcomes, &[], &SlashZipPackRunner)
+        let error = finish_with_winner(dir.path(), outcomes, &SlashZipPackRunner)
             .and_then(|_| {
                 published.set(true);
                 fs_err::write(&active, "new floorplan")?;
@@ -1204,20 +1146,33 @@ ap_clk              0.400        0.000
 
     #[test]
     fn exact_candidate_diagnostics_record_effective_block_cap() {
-        let outcome = success(0, 350.0);
-        let feasible = serde_json::to_value(CandidateDiagnostic::from_outcome(&outcome))
-            .expect("serialize feasible diagnostic");
+        let dir = tempfile::tempdir().expect("tempdir");
+        let infeasible = CandidateDiagnostic::infeasible(
+            1,
+            ExactDseResourceCaps {
+                logic_utilization_cap: 0.8,
+                effective_block_utilization_cap: 0.9,
+                multilevel_block_margin_applied: true,
+            },
+        );
+        let outcomes = vec![
+            Ok(success(0, 350.0)),
+            Err(infeasible),
+            Ok(success(2, 360.0)),
+        ];
+        let winner = finish_with_winner(dir.path(), outcomes, &SlashZipPackRunner).expect("winner");
+        assert_eq!(winner.candidate.index, 2);
+        assert!(!candidate_root(dir.path(), 1).exists());
+        let diagnostics = read_diagnostics(dir.path());
+        assert_eq!(diagnostics[2]["index"], 2);
+        let feasible = &diagnostics[0];
         assert_eq!(feasible["requested_utilization_cap"], 0.9);
         assert_eq!(feasible["effective_block_utilization_cap"], 1.0);
         assert_eq!(feasible["multilevel_block_margin_applied"], true);
         assert!(feasible.get("xclbin").is_none());
 
-        let infeasible = InfeasibleCandidate {
-            index: 1,
-            caps: exact_caps(0.8, 0.9),
-        };
-        let infeasible = serde_json::to_value(CandidateDiagnostic::from_infeasible(&infeasible))
-            .expect("serialize infeasible diagnostic");
+        let infeasible = &diagnostics[1];
+        assert_eq!(infeasible["status"], "infeasible");
         assert_eq!(infeasible["requested_utilization_cap"], 0.8);
         assert_eq!(infeasible["effective_block_utilization_cap"], 0.9);
         assert_eq!(infeasible["multilevel_block_margin_applied"], true);
@@ -1231,9 +1186,7 @@ ap_clk              0.400        0.000
         fs_err::write(&source_timing, "timing").expect("write timing");
         let source_bitstream = dir.path().join("candidate.vbin");
         fs_err::write(&source_bitstream, "vbin").expect("write bitstream");
-        let CandidateOutcome::Success(mut winner) = success(0, 350.0) else {
-            unreachable!("success helper returns a winner")
-        };
+        let mut winner = success(0, 350.0);
         winner.candidate.caps = CandidateCaps::relaxing(0.7);
         winner.candidate.realized_max_utilization = 0.82;
         winner.output.timing_report = Some(crate::util::utf8(source_timing));
