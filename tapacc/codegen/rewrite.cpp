@@ -1,6 +1,5 @@
 #include "rewrite.h"
 
-#include <cctype>
 #include <map>
 #include <optional>
 #include <set>
@@ -13,7 +12,9 @@
 #include "clang/AST/DeclTemplate.h"
 #include "clang/AST/Stmt.h"
 #include "clang/Basic/SourceManager.h"
+#include "clang/Lex/Lexer.h"
 #include "edit_sink.h"
+#include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/StringRef.h"
 
 #include "conventions.h"
@@ -289,110 +290,79 @@ void LowerParamAttrs(const clang::FunctionDecl* func, const Backend& backend,
   RemoveParamAttrs(func, edits);
 }
 
-// Report any TAPA attribute text that survived into the emitted source.
-//
-// Every TAPA attribute is meant to leave the generated code as a backend
-// pragma, or not at all. One that reaches the vendor verbatim is a
-// directive the user wrote and the toolchain will silently ignore --
-// unknown attributes are not an error in C++ -- so the design synthesizes
-// with a constraint quietly missing and nothing anywhere says so.
-//
-// It happens when an attribute lands on a syntactic subject no lowering
-// pass visits. A function-level `[[tapa::partition]]` is the worked
-// example: Clang drops it (the attribute applies to variables), so it is
-// absent from the AST and no removal pass can even see it, while its text
-// sits in the buffer the rewriter copies out.
-//
-// `[[tapa::target]]` is not in that class and is not reported. It picks the
-// backend for a task, which discovery reads and acts on before any of this
-// runs; it has no pragma form to be lowered to, and reaching the vendor
-// changes nothing because the decision it carried has already been made.
-// Comments and string literals copied into the emitted buffer may QUOTE an
-// attribute spelling (`// migrate to [[tapa::pipeline]]`, a doc string)
-// without being one, and preprocessor directives may DEFINE one (a macro
-// whose body builds a `[[tapa::...]]` that selective expansion splices
-// into user source -- the definition text itself never reaches the vendor
-// as an attribute). The scan must not report those. Blanking them (every
-// non-newline byte, so line numbers still match) keeps the guard about
-// actual attribute text.
-//
-// The brackets and namespace separator are C++ tokens, so whitespace may
-// separate them, and a TAPA attribute may follow another attribute in the
-// same comma-separated list. Only inspect top-level list entries: a qualified
-// name inside another attribute's argument is ordinary C++ text, not a TAPA
-// attribute.
-// Whether the quote at `i` separates digits (`1'000`, C++14) rather than
-// opening a character literal: the token it is in starts as a number, not
-// as an encoding prefix such as `u8`.
-bool IsDigitSeparator(const std::string& code, size_t i) {
-  size_t begin = i;
-  while (begin > 0 &&
-         (std::isalnum(static_cast<unsigned char>(code[begin - 1])) != 0 ||
-          code[begin - 1] == '_' || code[begin - 1] == '.' ||
-          code[begin - 1] == '\'')) {
-    --begin;
-  }
-  const auto digit = [&](size_t at) {
-    return at < i && std::isdigit(static_cast<unsigned char>(code[at])) != 0;
-  };
-  return digit(begin) || (code[begin] == '.' && digit(begin + 1));
-}
+// In skipped source and in the final mirror, an attribute can have no AST
+// node. Use Clang's raw lexer so comments, quoted text, digit separators and
+// escaped newlines have the same boundaries as in the original parse.
+struct AttributeEntry {
+  unsigned begin;
+  unsigned end;
+  llvm::StringRef name;  // Empty for entries outside the tapa namespace.
+  unsigned scope;        // Offset of "tapa" for the mirror line diagnostic.
+};
 
-std::string BlankCommentsAndStrings(llvm::StringRef code) {
-  std::string out = code.str();
-  const size_t n = out.size();
-  // One preprocessor directive, backslash continuations included.
-  const auto directive_end = [&out, n](size_t i) {
-    size_t end = out.find('\n', i);
-    end = end == std::string::npos ? n : end;
-    while (end > 0 && end < n && out[end - 1] == '\\') {
-      const size_t next = out.find('\n', end + 1);
-      end = next == std::string::npos ? n : next;
-    }
-    return end;
+template <typename Visit>
+void VisitAttributeLists(llvm::StringRef code, const clang::LangOptions& lang,
+                         Visit visit) {
+  if (!code.contains("tapa")) return;
+  namespace tok = clang::tok;
+  // A skipped range need not end at the original buffer's NUL sentinel.
+  const std::string buffer = code.str();
+  clang::Lexer lexer({}, lang, buffer.data(), buffer.data(),
+                     buffer.data() + buffer.size());
+  bool directive = false;
+  const auto next = [&]() {
+    clang::Token token;
+    do {
+      lexer.LexFromRawLexer(token);
+      // Macro definitions may quote attributes. Only expanded code counts.
+      if (token.isAtStartOfLine()) directive = token.is(tok::hash);
+    } while (directive && token.isNot(tok::eof));
+    return token;
   };
-  for (size_t i = 0; i < n;) {
-    size_t end = n;
-    size_t first = i;
-    while (first < n && (out[first] == ' ' || out[first] == '\t')) ++first;
-    if (first < n && out[first] == '#') {
-      end = directive_end(first);
-    } else if (out[i] == '/' && i + 1 < n && out[i + 1] == '/') {
-      end = out.find('\n', i);
-      end = end == std::string::npos ? n : end;
-    } else if (out[i] == '/' && i + 1 < n && out[i + 1] == '*') {
-      end = out.find("*/", i + 2);
-      end = end == std::string::npos ? n : end + 2;
-    } else if (out[i] == '\'' && IsDigitSeparator(out, i)) {
-      ++i;
-      continue;
-    } else if (out[i] == '"' || out[i] == '\'') {
-      const char quote = out[i];
-      end = i + 1;
-      while (end < n && out[end] != quote) {
-        end += out[end] == '\\' ? 2 : 1;
-      }
-      end = end < n ? end + 1 : n;
-    } else if (out[i] == 'R' && i + 1 < n && out[i + 1] == '"') {
-      // Raw string literal: R"delim( ... )delim".
-      const size_t open = out.find('(', i + 2);
-      if (open == std::string::npos) {
-        ++i;
+  const auto offset = [&](const clang::Token& current) {
+    return lexer.getCurrentBufferOffset() - current.getLength();
+  };
+
+  for (auto first = next(); first.isNot(tok::eof); first = next()) {
+    if (first.isNot(tok::l_square)) continue;
+    const unsigned open = offset(first);
+    if (next().isNot(tok::l_square)) continue;
+
+    std::vector<AttributeEntry> entries;
+    llvm::SmallVector<clang::Token, 3> prefix;
+    unsigned begin = lexer.getCurrentBufferOffset();
+    unsigned depth = 0;
+    for (auto token = next(); token.isNot(tok::eof); token = next()) {
+      // A qualified name inside another attribute's arguments is just C++.
+      if (depth == 0 && token.isOneOf(tok::comma, tok::r_square)) {
+        AttributeEntry entry{begin, offset(token), {}, 0};
+        if (prefix.size() == 3 && prefix[0].is(tok::raw_identifier) &&
+            prefix[0].getRawIdentifier() == "tapa" &&
+            prefix[1].is(tok::coloncolon) &&
+            prefix[2].is(tok::raw_identifier)) {
+          entry.name = prefix[2].getRawIdentifier();
+          entry.scope = prefix[0].getRawIdentifier().data() - buffer.data();
+        }
+        entries.push_back(entry);
+        if (token.is(tok::r_square)) {
+          if (next().is(tok::r_square)) {
+            visit(open, lexer.getCurrentBufferOffset(), entries);
+          }
+          break;
+        }
+        prefix.clear();
+        begin = lexer.getCurrentBufferOffset();
         continue;
       }
-      const std::string close = ")" + out.substr(i + 2, open - (i + 2)) + "\"";
-      end = out.find(close, open + 1);
-      end = end == std::string::npos ? n : end + close.size();
-    } else {
-      ++i;
-      continue;
+      if (prefix.size() < 3) prefix.push_back(token);
+      if (token.isOneOf(tok::l_paren, tok::l_square, tok::l_brace)) {
+        ++depth;
+      } else if (depth &&
+                 token.isOneOf(tok::r_paren, tok::r_square, tok::r_brace)) {
+        --depth;
+      }
     }
-    for (size_t j = i; j < end; ++j) {
-      if (out[j] != '\n') out[j] = ' ';
-    }
-    i = end;
   }
-  return out;
 }
 
 }  // namespace
@@ -406,117 +376,61 @@ void StripSkippedAttrs(const std::vector<clang::SourceRange>& skipped,
     if (!begin.isFileID() || mirrored.count(sm.getFileID(begin)) == 0) {
       continue;
     }
-    bool invalid = false;
-    const char* data = sm.getCharacterData(begin, &invalid);
-    if (invalid) continue;
-    const std::string text = BlankCommentsAndStrings(llvm::StringRef(
-        data, sm.getFileOffset(range.getEnd()) - sm.getFileOffset(begin)));
-    for (size_t pos = text.find("[["); pos != std::string::npos;
-         pos = text.find("[[", pos + 2)) {
-      const size_t name = text.find_first_not_of(" \t\n", pos + 2);
-      if (name == std::string::npos || text.compare(name, 6, "tapa::") != 0) {
-        continue;
-      }
-      // The group runs to the `]]` that closes it.
-      int depth = 0;
-      size_t end = pos;
-      for (; end < text.size(); ++end) {
-        if (text[end] == '[' || text[end] == '(') ++depth;
-        if ((text[end] == ']' || text[end] == ')') && --depth == 0) break;
-      }
-      if (end == text.size()) break;  // unclosed: the leak scan reports it
-      const llvm::StringRef spelling = llvm::StringRef(text).substr(name + 6);
-      const clang::SourceLocation at = begin.getLocWithOffset(pos);
-      ReportCustomDiag(ctx, clang::DiagnosticsEngine::Remark, at,
-                       "[[tapa::%0]] is in code the preprocessor skips and "
-                       "takes no effect")
-          << spelling.take_while(
-                 [](char c) { return std::isalnum(c) != 0 || c == '_'; });
-      edits.RemoveText(at, static_cast<unsigned>(end + 1 - pos));
-      pos = end;
-    }
+    const auto code = clang::Lexer::getSourceText(
+        clang::CharSourceRange::getCharRange(range), sm, ctx.getLangOpts());
+    VisitAttributeLists(
+        code, ctx.getLangOpts(),
+        [&](unsigned open, unsigned end, const auto& entries) {
+          const auto at = begin.getLocWithOffset(open);
+          // Keep non-TAPA entries in a mixed list, including the original
+          // brackets, whitespace and argument text.
+          bool changed = false;
+          std::string kept;
+          for (const auto& entry : entries) {
+            if (entry.name.empty()) {
+              if (!kept.empty()) kept += ',';
+              kept += code.slice(entry.begin, entry.end).str();
+              continue;
+            }
+            changed = true;
+            ReportCustomDiag(
+                ctx, clang::DiagnosticsEngine::Remark, at,
+                "[[tapa::%0]] is in code the preprocessor skips and "
+                "takes no effect")
+                << entry.name;
+          }
+          if (!changed) return;
+          if (!kept.empty()) {
+            kept = (code.slice(open, entries.front().begin) + kept +
+                    code.slice(entries.back().end, end))
+                       .str();
+          }
+          edits.ReplaceText(at, end - open, kept);
+        });
   }
 }
 
 void ReportLeakedAttrs(llvm::StringRef code, llvm::StringRef file,
                        clang::ASTContext& ctx,
                        std::set<std::string>& reported) {
-  const std::string scannable = BlankCommentsAndStrings(code);
-  code = scannable;
-
-  const auto skip_space = [code](size_t pos, size_t end) {
-    while (pos < end &&
-           std::isspace(static_cast<unsigned char>(code[pos])) != 0) {
-      ++pos;
-    }
-    return pos;
-  };
-  const auto is_name_char = [](char c) {
-    return std::isalnum(static_cast<unsigned char>(c)) != 0 || c == '_';
-  };
-  const auto report_entry = [&](size_t begin, size_t end) {
-    const size_t tapa = skip_space(begin, end);
-    if (tapa + 4 > end || code.substr(tapa, 4) != "tapa" ||
-        (tapa + 4 < end && is_name_char(code[tapa + 4]))) {
-      return;
-    }
-    const size_t scope = skip_space(tapa + 4, end);
-    if (scope + 2 > end || code.substr(scope, 2) != "::") return;
-    const size_t name_begin = skip_space(scope + 2, end);
-    if (name_begin == end ||
-        (std::isalpha(static_cast<unsigned char>(code[name_begin])) == 0 &&
-         code[name_begin] != '_')) {
-      return;
-    }
-    size_t name_end = name_begin + 1;
-    while (name_end < end && is_name_char(code[name_end])) ++name_end;
-    const llvm::StringRef name = code.slice(name_begin, name_end);
-    if (name == "target") return;
-    if (!reported.insert((file + ":" + name).str()).second) return;
-    const unsigned line = code.substr(0, tapa).count('\n') + 1;
-    ReportCustomDiag(ctx, clang::DiagnosticsEngine::Error, {},
-                     "[[tapa::%0]] was not lowered and would reach the vendor "
-                     "verbatim in the mirrored file '%1' (line %2); "
-                     "it is on a subject no pragma is emitted for")
-        << name << file << line;
-  };
-
-  for (size_t pos = 0; pos < code.size();) {
-    if (code[pos] != '[') {
-      ++pos;
-      continue;
-    }
-    const size_t second_open = skip_space(pos + 1, code.size());
-    if (second_open == code.size() || code[second_open] != '[') {
-      ++pos;
-      continue;
-    }
-
-    size_t entry = second_open + 1;
-    unsigned depth = 0;
-    bool closed = false;
-    for (size_t i = entry; i < code.size(); ++i) {
-      const char c = code[i];
-      if (depth == 0 && c == ']') {
-        const size_t second_close = skip_space(i + 1, code.size());
-        if (second_close < code.size() && code[second_close] == ']') {
-          report_entry(entry, i);
-          pos = second_close + 1;
-          closed = true;
-          break;
+  // Clang can drop an attribute on an unsupported subject. The vendor
+  // would then silently ignore a directive the user expects to take effect.
+  // The target attribute is consumed by discovery and has no pragma form.
+  VisitAttributeLists(
+      code, ctx.getLangOpts(), [&](unsigned, unsigned, const auto& entries) {
+        for (const auto& entry : entries) {
+          const auto name = entry.name;
+          if (name.empty() || name == "target") continue;
+          if (!reported.insert((file + ":" + name).str()).second) continue;
+          const unsigned line = code.substr(0, entry.scope).count('\n') + 1;
+          ReportCustomDiag(
+              ctx, clang::DiagnosticsEngine::Error, {},
+              "[[tapa::%0]] was not lowered and would reach the vendor "
+              "verbatim in the mirrored file '%1' (line %2); "
+              "it is on a subject no pragma is emitted for")
+              << name << file << line;
         }
-      }
-      if (depth == 0 && c == ',') {
-        report_entry(entry, i);
-        entry = i + 1;
-      } else if (c == '(' || c == '[' || c == '{') {
-        ++depth;
-      } else if (depth != 0 && (c == ')' || c == ']' || c == '}')) {
-        --depth;
-      }
-    }
-    if (!closed) ++pos;
-  }
+      });
 }
 
 namespace {

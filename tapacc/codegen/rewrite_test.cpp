@@ -926,10 +926,12 @@ TEST(Rewrite, AttrSpellingInCommentIsNotALeak) {
 // attribute there; it removes it rather than hand it to a vendor that
 // compiles the branch (chess defines TAPA_TARGET_AIE_, tapacc does not).
 TEST(Rewrite, AttrInSkippedCodeIsRemoved) {
-  constexpr char kGuarded[] = R"cpp(
+  constexpr char kGuarded[] = R"tapa(
     void GuardedTask(tapa::mmap<const float> mem, tapa::ostream<float>& out,
                      unsigned long long n) {
 #if defined(TAPA_TARGET_AIE_)
+      [[tapa::partition("complete"),maybe_unused]] int first[4];
+      [ [maybe_unused, tapa :: partition("complete"), gnu::aligned(16)] ] int second[4];
       [[tapa::pipeline(1)]] for (unsigned long long i = 0; i < n; ++i)
         out.write(mem[i] * 2);  // keeps [[tapa::unroll]] in a comment
 #else
@@ -941,8 +943,12 @@ TEST(Rewrite, AttrInSkippedCodeIsRemoved) {
                     unsigned long long n) {
       tapa::task().invoke(GuardedTask, mem, out, n);
     }
-  )cpp";
+  )tapa";
   const std::string code = Rewrite("guarded", kGuarded, "GuardedTop");
+  EXPECT_TRUE(Contains(code, "[[maybe_unused]] int first[4]")) << code;
+  EXPECT_TRUE(
+      Contains(code, "[ [maybe_unused, gnu::aligned(16)] ] int second[4]"))
+      << code;
   EXPECT_TRUE(Contains(code, "HLS pipeline II = 1")) << code;
   EXPECT_FALSE(Contains(code, "[[tapa::pipeline")) << code;
   EXPECT_TRUE(Contains(code, "keeps [[tapa::unroll]] in a comment")) << code;
