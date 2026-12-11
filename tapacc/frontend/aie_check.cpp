@@ -3,7 +3,6 @@
 #include <algorithm>
 #include <cstdint>
 #include <map>
-#include <optional>
 #include <set>
 #include <string>
 #include <utility>
@@ -21,105 +20,85 @@ namespace tapa::cc {
 
 namespace {
 
-// The task parameter a stream expression names, seeing through implicit
-// casts, `operator[]`, and local stream aliases.
-std::optional<std::string> PortOf(
-    const clang::Expr* expr,
-    const std::map<const clang::VarDecl*, std::string>& aliases) {
-  expr = expr->IgnoreParenImpCasts();
-  if (const auto* call = llvm::dyn_cast<clang::CXXOperatorCallExpr>(expr)) {
-    if (call->getOperator() == clang::OO_Subscript && call->getNumArgs() > 0) {
-      return PortOf(call->getArg(0), aliases);
-    }
-  }
-  if (const auto* ref = llvm::dyn_cast<clang::DeclRefExpr>(expr)) {
-    if (const auto* param =
-            llvm::dyn_cast<clang::ParmVarDecl>(ref->getDecl())) {
-      return param->getNameAsString();
-    }
-    if (const auto* var = llvm::dyn_cast<clang::VarDecl>(ref->getDecl())) {
-      if (const auto it = aliases.find(var); it != aliases.end()) {
-        return it->second;
-      }
-    }
-  }
-  return std::nullopt;
-}
-
-// Closed stream parameters of a task and its ordinary C++ helpers. A helper
-// summary is mapped back through each call's actual arguments, so analysis
-// stays on the TAPA stream that reaches the boundary rather than rejecting
-// every unrelated close in the translation unit.
+// Map helpers' closed parameters back through the actual arguments at each
+// call. Only the function definition owns the names: a forward declaration
+// can rename or omit every parameter.
 class CloseAnalysis {
- public:
-  std::set<std::string> Closed(const clang::FunctionDecl* def) {
-    if (def == nullptr) return {};
-    def = def->getDefinition();
-    if (def == nullptr || !def->hasBody()) return {};
-    const clang::FunctionDecl* key = def->getCanonicalDecl();
-    if (const auto it = cache_.find(key); it != cache_.end()) return it->second;
-    if (!active_.insert(key).second) return {};
+  using Parameters = std::set<const clang::ParmVarDecl*>;
 
-    std::map<const clang::VarDecl*, std::string> aliases;
-    std::set<std::string> closed;
+ public:
+  const Parameters& Closed(const clang::FunctionDecl* func) {
+    const auto* def = func == nullptr ? nullptr : func->getDefinition();
+    // A recursive call sees the empty summary until this visit finishes.
+    auto [entry, fresh] = cache_.try_emplace(def);
+    if (!fresh || def == nullptr || !def->hasBody()) return entry->second;
+
     struct Visitor : public clang::RecursiveASTVisitor<Visitor> {
-      Visitor(CloseAnalysis& self,
-              std::map<const clang::VarDecl*, std::string>& aliases,
-              std::set<std::string>& closed)
-          : self(self), aliases(aliases), closed(closed) {}
+      explicit Visitor(CloseAnalysis& self) : self(self) {}
 
       CloseAnalysis& self;
-      std::map<const clang::VarDecl*, std::string>& aliases;
-      std::set<std::string>& closed;
+      std::map<const clang::ValueDecl*, const clang::ParmVarDecl*> aliases;
+      Parameters closed;
 
-      bool VisitVarDecl(clang::VarDecl* var) {
-        if (const clang::Expr* init = var->getInit()) {
-          if (auto name = PortOf(init, aliases)) {
-            aliases[var] = *name;
+      // Follow casts, stream subscripts and local aliases by declaration.
+      const clang::ParmVarDecl* PortOf(const clang::Expr* expr) const {
+        if (expr == nullptr) return nullptr;
+        expr = expr->IgnoreParenImpCasts();
+        if (const auto* call =
+                llvm::dyn_cast<clang::CXXOperatorCallExpr>(expr)) {
+          if (call->getOperator() == clang::OO_Subscript &&
+              call->getNumArgs()) {
+            return PortOf(call->getArg(0));
           }
         }
+        const auto* ref = llvm::dyn_cast<clang::DeclRefExpr>(expr);
+        if (ref == nullptr) return nullptr;
+        const auto it = aliases.find(ref->getDecl());
+        return it == aliases.end() ? nullptr : it->second;
+      }
+
+      bool VisitVarDecl(clang::VarDecl* var) {
+        if (const auto* port = PortOf(var->getInit())) aliases[var] = port;
         return true;
       }
 
+      void Close(const clang::Expr* expr) {
+        if (const auto* port = PortOf(expr)) closed.insert(port);
+      }
+
       bool VisitCXXMemberCallExpr(clang::CXXMemberCallExpr* call) {
-        const clang::CXXMethodDecl* method = call->getMethodDecl();
+        const auto* method = call->getMethodDecl();
         if (method != nullptr && method->getDeclName().isIdentifier()) {
-          const llvm::StringRef op = method->getName();
+          const auto op = method->getName();
           if (op == "close" || op == "try_close") {
-            if (auto name =
-                    PortOf(call->getImplicitObjectArgument(), aliases)) {
-              closed.insert(*name);
-            }
+            Close(call->getImplicitObjectArgument());
           }
         }
         return true;
       }
 
       bool VisitCallExpr(clang::CallExpr* call) {
-        const clang::FunctionDecl* callee = call->getDirectCallee();
+        const auto* callee = call->getDirectCallee();
         if (callee == nullptr) return true;
-        const auto helper = self.Closed(callee);
-        for (unsigned index = 0; index < callee->getNumParams(); ++index) {
-          const clang::ParmVarDecl* formal = callee->getParamDecl(index);
-          if (helper.count(formal->getNameAsString()) == 0 ||
-              index >= call->getNumArgs()) {
-            continue;
-          }
-          if (auto name = PortOf(call->getArg(index), aliases)) {
-            closed.insert(*name);
-          }
+        // A member operator (including a lambda call) puts its implicit
+        // object before its parameters in the argument list.
+        const auto* method = llvm::dyn_cast<clang::CXXMethodDecl>(callee);
+        const bool object = llvm::isa<clang::CXXOperatorCallExpr>(call) &&
+                            method && method->isImplicitObjectMemberFunction();
+        for (const auto* param : self.Closed(callee)) {
+          const unsigned i = param->getFunctionScopeIndex() + object;
+          if (i < call->getNumArgs()) Close(call->getArg(i));
         }
         return true;
       }
-    } visitor{*this, aliases, closed};
+    } visitor(*this);
+    for (const auto* param : def->parameters()) visitor.aliases[param] = param;
     visitor.TraverseStmt(def->getBody());
-    active_.erase(key);
-    return cache_[key] = std::move(closed);
+    return entry->second = std::move(visitor.closed);
   }
 
  private:
-  std::map<const clang::FunctionDecl*, std::set<std::string>> cache_;
-  std::set<const clang::FunctionDecl*> active_;
+  std::map<const clang::FunctionDecl*, Parameters> cache_;
 };
 
 // Why a stream operation has no AI Engine form, or null when it has one.
@@ -346,7 +325,11 @@ uint32_t LocalBytes(const clang::ASTContext& ctx,
 
 std::set<std::string> ClosedPorts(const clang::FunctionDecl* def) {
   CloseAnalysis analysis;
-  return analysis.Closed(def);
+  std::set<std::string> ports;
+  for (const auto* param : analysis.Closed(def)) {
+    ports.insert(param->getNameAsString());
+  }
+  return ports;
 }
 
 }  // namespace tapa::cc

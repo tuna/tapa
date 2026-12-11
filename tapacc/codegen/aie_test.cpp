@@ -686,6 +686,21 @@ TEST(AieTest, APlTaskMustNotCloseThroughHelpersAliasesOrUpperTasks) {
            for (int i = 0; i < n; ++i) out.write(mem[i]);
            Finish(out);
          })cpp"},
+      {"helper_decl_eot", R"cpp(
+         void Finish(tapa::ostream<float>&, tapa::ostream<float>& out);
+         void Load(tapa::mmap<const float> mem, int n, tapa::ostream<float>& out) {
+           tapa::stream<float> spare;
+           Finish(out, spare);
+         }
+         void Finish(tapa::ostream<float>& out, tapa::ostream<float>& spare) {
+           out.close();
+         })cpp"},
+      {"lambda_eot", R"cpp(
+         void Load(tapa::mmap<const float> mem, int n,
+                   tapa::ostream<float>& out) {
+           auto finish = [](tapa::ostream<float>& stream) { stream.close(); };
+           finish(out);
+         })cpp"},
       {"alias_eot", R"cpp(
          void Load(tapa::mmap<const float> mem, int n,
                    tapa::ostream<float>& out) {
