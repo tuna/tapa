@@ -210,9 +210,38 @@ pub fn instrument_task(
     Ok(())
 }
 
+type Slot = (u32, u32);
+
 /// The (`dl_x`, `dl_y`) slot of an atomic-region name, when it parses.
-fn parse_atomic_region(region: &str) -> Option<(u32, u32)> {
+fn parse_atomic_region(region: &str) -> Option<Slot> {
     Coor::from_atomic_region_name(region).map(|coor| (coor.dl_x, coor.dl_y))
+}
+
+/// Validate every slot, retaining only the two endpoints needed for
+/// direction and placement checks.
+fn route_endpoints(
+    path: &[String],
+    describe: impl Fn() -> String,
+) -> Result<(Slot, Slot), CodegenError> {
+    if path.len() < 2 {
+        return Err(invalid_floorplan(format!(
+            "{} route must cross at least two slots",
+            describe()
+        )));
+    }
+    let parse = |name: &str| {
+        Coor::from_slot_name(name)
+            .map(|coor| (coor.dl_x, coor.dl_y))
+            .ok_or_else(|| {
+                invalid_floorplan(format!("{} route has invalid slot `{name}`", describe()))
+            })
+    };
+    let source = parse(&path[0])?;
+    let mut destination = source;
+    for name in &path[1..] {
+        destination = parse(name)?;
+    }
+    Ok((source, destination))
 }
 
 /// A floorplan-consistency failure, shared by the placement-reading passes.

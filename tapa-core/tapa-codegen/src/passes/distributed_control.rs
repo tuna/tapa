@@ -19,7 +19,9 @@ use tapa_rtl::builder::{
 use tapa_rtl::module::sanitize_identifier_name;
 use tapa_rtl::mutation::{reg, wide_reg, wire};
 
-use super::{invalid_floorplan, parse_atomic_region, width_wire, ControlSource};
+use super::{
+    invalid_floorplan, parse_atomic_region, route_endpoints, width_wire, ControlSource, Slot,
+};
 use crate::error::CodegenError;
 use crate::instance_signals::InstanceSignals;
 use crate::rtl_state::{MMapConnection, TopologyWithRtl};
@@ -56,18 +58,18 @@ struct ChildEntry<'a> {
     invocation: &'a TaskInstance,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct FeedForwardRoute {
-    path: Vec<String>,
+#[derive(PartialEq, Eq)]
+struct FeedForwardRoute<'a> {
+    path: &'a [String],
     scheme: PipelineScheme,
-    reg_regions: Vec<String>,
+    reg_regions: &'a [String],
     body_level: u32,
     latency: u32,
 }
 
 /// The floorplan's control routes keyed by (child instance, channel); each
 /// child consumes its entries as planning validates them.
-type PlannedRoutes = BTreeMap<(String, ControlChannel), FeedForwardRoute>;
+type PlannedRoutes<'a> = BTreeMap<(&'a str, ControlChannel), FeedForwardRoute<'a>>;
 
 #[derive(Debug)]
 struct PayloadField {
@@ -84,9 +86,10 @@ struct ChildControlPlan {
     is_autorun: bool,
     launch_width: u32,
     payload: Vec<PayloadField>,
-    launch: Option<FeedForwardRoute>,
-    reset: Option<FeedForwardRoute>,
-    completion: Option<FeedForwardRoute>,
+    // Launch and Reset must follow the same route. Some(0) still has
+    // Head and Tail stages, whereas None is a direct connection.
+    launch_reset_body_level: Option<u32>,
+    completion_body_level: Option<u32>,
 }
 
 #[derive(Debug)]
@@ -190,7 +193,7 @@ impl DistributedControlPlan {
         let (children, mut flush_cycles, max_reset_latency) = plan_children(
             state,
             floorplan,
-            child_entries,
+            &child_entries,
             &mut planned_routes,
             global_slot,
             mmap_connections,
@@ -248,9 +251,8 @@ impl DistributedControlPlan {
                         is_autorun,
                         launch_width,
                         payload,
-                        launch: None,
-                        reset: None,
-                        completion: None,
+                        launch_reset_body_level: None,
+                        completion_body_level: None,
                     },
                 );
             }
@@ -339,9 +341,8 @@ impl DistributedControlPlan {
                         is_autorun,
                         launch_width,
                         payload,
-                        launch: None,
-                        reset: None,
-                        completion: None,
+                        launch_reset_body_level: None,
+                        completion_body_level: None,
                     },
                 );
                 self.scopes.push(ScopeControlPlan {
@@ -415,7 +416,7 @@ impl DistributedControlPlan {
             module,
             logical_instance,
             ControlChannel::Launch,
-            child.launch.as_ref(),
+            child.launch_reset_body_level,
             child.launch_width,
             Expr::ident(&launch_input),
             Expr::ident(&launch_output),
@@ -424,7 +425,7 @@ impl DistributedControlPlan {
             module,
             logical_instance,
             ControlChannel::Reset,
-            child.reset.as_ref(),
+            child.launch_reset_body_level,
             1,
             Expr::ident(HANDSHAKE_RST_N),
             Expr::ident(&reset_n),
@@ -501,7 +502,7 @@ impl DistributedControlPlan {
                 module,
                 logical_instance,
                 ControlChannel::Completion,
-                child.completion.as_ref(),
+                child.completion_body_level,
                 1,
                 Expr::ident(&local_completion),
                 Expr::ident(signals.is_done_name()),
@@ -666,10 +667,10 @@ fn validate_control_axi_placement(
 /// rejecting routes that name unknown instances or duplicate a channel. The
 /// second return value is the maximum latency over the non-control (data)
 /// routes, which bounds the fabric reset flush.
-fn collect_control_routes(
-    floorplan: &FloorplanResult,
+fn collect_control_routes<'a>(
+    floorplan: &'a FloorplanResult,
     known_instances: &BTreeSet<String>,
-) -> Result<(PlannedRoutes, u32), CodegenError> {
+) -> Result<(PlannedRoutes<'a>, u32), CodegenError> {
     let mut planned_routes = PlannedRoutes::new();
     let mut max_data_latency = 0_u32;
     for route in &floorplan.routes {
@@ -688,14 +689,14 @@ fn collect_control_routes(
             )));
         }
         let planned = FeedForwardRoute {
-            path: route.route.clone(),
+            path: &route.route,
             scheme: route.scheme,
-            reg_regions: route.reg_regions.clone(),
+            reg_regions: &route.reg_regions,
             body_level,
             latency,
         };
         if planned_routes
-            .insert((instance.clone(), *channel), planned)
+            .insert((instance, *channel), planned)
             .is_some()
         {
             return Err(invalid_floorplan(format!(
@@ -711,12 +712,12 @@ fn collect_control_routes(
 /// returned latencies are the flush-cycle bound over per-child reset +
 /// completion latencies and the maximum reset latency; the caller folds in
 /// the data-fabric latency.
-fn plan_children(
+fn plan_children<'a>(
     state: &TopologyWithRtl,
     floorplan: &FloorplanResult,
-    child_entries: Vec<ChildEntry<'_>>,
-    planned_routes: &mut PlannedRoutes,
-    global_slot: (u32, u32),
+    child_entries: &'a [ChildEntry<'_>],
+    planned_routes: &mut PlannedRoutes<'a>,
+    global_slot: Slot,
     mmap_connections: &BTreeMap<String, MMapConnection>,
 ) -> Result<(BTreeMap<String, ChildControlPlan>, u32, u32), CodegenError> {
     let mut children = BTreeMap::new();
@@ -729,27 +730,24 @@ fn plan_children(
     } in child_entries
     {
         let is_autorun = invocation.step < 0;
-        let child_slot = child_placement_slot(floorplan, &instance)?;
+        let child_slot = child_placement_slot(floorplan, instance)?;
 
-        let crossing = child_slot != global_slot;
         let launch = take_expected_route(
             planned_routes,
-            &instance,
+            instance,
             ControlChannel::Launch,
-            crossing,
             global_slot,
             child_slot,
         )?;
         let reset = take_expected_route(
             planned_routes,
-            &instance,
+            instance,
             ControlChannel::Reset,
-            crossing,
             global_slot,
             child_slot,
         )?;
         if is_autorun
-            && planned_routes.contains_key(&(instance.clone(), ControlChannel::Completion))
+            && planned_routes.contains_key(&(instance.as_str(), ControlChannel::Completion))
         {
             return Err(invalid_floorplan(format!(
                 "autorun child `{instance}` must not have a Completion route",
@@ -760,25 +758,22 @@ fn plan_children(
         } else {
             take_expected_route(
                 planned_routes,
-                &instance,
+                instance,
                 ControlChannel::Completion,
-                crossing,
                 child_slot,
                 global_slot,
             )?
         };
-        if let (Some(launch), Some(reset)) = (&launch, &reset) {
-            if launch != reset {
-                return Err(invalid_floorplan(format!(
-                    "child `{instance}` Launch and Reset routes must be identical",
-                )));
-            }
+        if launch != reset {
+            return Err(invalid_floorplan(format!(
+                "child `{instance}` Launch and Reset routes must be identical",
+            )));
         }
 
         let (payload, launch_width) = build_payload_fields(
             state,
             definition,
-            &instance,
+            instance,
             invocation,
             ControlSource::Parent(mmap_connections),
         )?;
@@ -793,16 +788,15 @@ fn plan_children(
             },
         )?);
         children.insert(
-            instance,
+            instance.clone(),
             ChildControlPlan {
                 owner: None,
                 register_payload: false,
                 is_autorun,
                 launch_width,
                 payload,
-                launch,
-                reset,
-                completion,
+                launch_reset_body_level: launch.map(|route| route.body_level),
+                completion_body_level: completion.map(|route| route.body_level),
             },
         );
     }
@@ -811,10 +805,7 @@ fn plan_children(
 
 /// The child's placement slot, checked to be atomic and co-located with its
 /// local controller.
-fn child_placement_slot(
-    floorplan: &FloorplanResult,
-    instance: &str,
-) -> Result<(u32, u32), CodegenError> {
+fn child_placement_slot(floorplan: &FloorplanResult, instance: &str) -> Result<Slot, CodegenError> {
     let child_region = floorplan.regions.get(instance).ok_or_else(|| {
         invalid_floorplan(format!("child `{instance}` has no instance placement"))
     })?;
@@ -869,17 +860,15 @@ fn validate_scope_inventory(
     Ok(())
 }
 
-fn take_expected_route(
-    routes: &mut PlannedRoutes,
-    instance: &str,
+fn take_expected_route<'a>(
+    routes: &mut PlannedRoutes<'a>,
+    instance: &'a str,
     channel: ControlChannel,
-    expected: bool,
-    source: (u32, u32),
-    destination: (u32, u32),
-) -> Result<Option<FeedForwardRoute>, CodegenError> {
-    let key = (instance.to_owned(), channel);
-    let route = routes.remove(&key);
-    match (expected, route) {
+    source: Slot,
+    destination: Slot,
+) -> Result<Option<FeedForwardRoute<'a>>, CodegenError> {
+    let route = routes.remove(&(instance, channel));
+    match (source != destination, route) {
         (false, None) => Ok(None),
         (false, Some(_)) => Err(invalid_floorplan(format!(
             "child `{instance}` has a {channel:?} route despite co-located endpoints",
@@ -897,34 +886,17 @@ fn take_expected_route(
 fn validate_route(
     instance: &str,
     channel: ControlChannel,
-    route: &FeedForwardRoute,
-    source: (u32, u32),
-    destination: (u32, u32),
+    route: &FeedForwardRoute<'_>,
+    source: Slot,
+    destination: Slot,
 ) -> Result<(), CodegenError> {
-    if route.path.len() < 2 {
-        return Err(invalid_floorplan(format!(
-            "child `{instance}` {channel:?} route must cross at least two slots",
-        )));
-    }
-    let slots = route
-        .path
-        .iter()
-        .map(|region| {
-            Coor::from_slot_name(region)
-                .map(|coor| (coor.dl_x, coor.dl_y))
-                .ok_or_else(|| {
-                    invalid_floorplan(format!(
-                        "child `{instance}` {channel:?} route has invalid slot `{region}`",
-                    ))
-                })
-        })
-        .collect::<Result<Vec<_>, _>>()?;
-    if slots.first() != Some(&source) || slots.last() != Some(&destination) {
+    let endpoints = route_endpoints(route.path, || format!("child `{instance}` {channel:?}"))?;
+    if endpoints != (source, destination) {
         return Err(invalid_floorplan(format!(
             "child `{instance}` {channel:?} route has inconsistent direction",
         )));
     }
-    for region in &route.reg_regions {
+    for region in route.reg_regions {
         if Coor::from_slot_name(region).is_none() {
             return Err(invalid_floorplan(format!(
                 "child `{instance}` {channel:?} has invalid Body region `{region}`",
@@ -1028,12 +1000,12 @@ fn instantiate_or_connect_pipeline(
     module: &mut tapa_rtl::mutation::MutableModule,
     instance: &str,
     channel: ControlChannel,
-    route: Option<&FeedForwardRoute>,
+    body_level: Option<u32>,
     width: u32,
     input: Expr,
     output: Expr,
 ) {
-    if let Some(route) = route {
+    if let Some(body_level) = body_level {
         module.add_instance(
             ModuleInstance::new(
                 "tapa_control_pipeline",
@@ -1041,7 +1013,7 @@ fn instantiate_or_connect_pipeline(
             )
             .with_params(vec![
                 ParamArg::new("WIDTH", Expr::int(u64::from(width))),
-                ParamArg::new("BODY_LEVEL", Expr::int(u64::from(route.body_level))),
+                ParamArg::new("BODY_LEVEL", Expr::int(u64::from(body_level))),
             ])
             .with_ports(vec![
                 PortArg::new("clk", Expr::ident(HANDSHAKE_CLK)),
