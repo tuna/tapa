@@ -5,7 +5,7 @@ use std::fmt::Write as _;
 
 use tapa_ir::{MemoryBank, MemoryBinding, MemoryBindings, MemoryEndpoint, MemoryKind};
 
-use crate::platform::kernel_xml::KernelXmlPort;
+use crate::platform::kernel_xml::{KernelXmlPort, PortCategory};
 use crate::SlashPlatform;
 
 /// Errors produced while extracting memory assignments from a connectivity
@@ -308,7 +308,7 @@ fn slash_bindings(
             .ok_or_else(|| format!("unknown kernel instance in `{entry}`"))?;
         let logical = ports
             .iter()
-            .find(|port| port.compiled_m_axi_name().as_deref() == Some(physical))
+            .find(|port| port.category == PortCategory::MAxi && port.compiled_port() == physical)
             .map(|port| &port.name)
             .ok_or_else(|| format!("SLASH port `{physical}` is not a compiled top interface"))?;
         let (kind, index) = target

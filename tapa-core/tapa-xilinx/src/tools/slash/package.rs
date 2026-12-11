@@ -220,10 +220,8 @@ mod tests {
         .expect("extract K5 package");
         assert_eq!(metadata.top_name, "VecAdd");
         assert_eq!(metadata.ports.len(), 3);
-        assert_eq!(
-            metadata.ports[0].compiled_m_axi_name().as_deref(),
-            Some("m_axi_a")
-        );
+        assert_eq!(metadata.ports[0].category, PortCategory::MAxi);
+        assert_eq!(metadata.ports[0].compiled_port(), "m_axi_a");
         assert!(work.join("ip").join("component.xml").is_file());
         assert!(work.join("ip").join("VecAdd.v").is_file());
         assert!(!stale.exists(), "a new link replaces the earlier IP");

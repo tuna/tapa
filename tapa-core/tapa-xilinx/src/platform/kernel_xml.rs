@@ -4,6 +4,9 @@
 //! `package_xo`, so the emitted text follows the `kernel.xml.j2`
 //! template byte-for-byte (modulo XML-escaping invariants).
 
+use std::borrow::Cow;
+use std::fmt::Write as _;
+
 use tapa_protocol::{axis_data_width, M_AXI_PREFIX, S_AXI_NAME};
 
 use crate::error::{Result, XilinxError};
@@ -46,16 +49,18 @@ pub struct KernelXmlArgs {
 }
 
 impl KernelXmlPort {
-    /// Physical M-AXI interface name emitted into `kernel.xml`.
-    pub(crate) fn compiled_m_axi_name(&self) -> Option<String> {
-        (self.category == PortCategory::MAxi).then(|| {
-            let base = if self.port.is_empty() {
-                &self.name
-            } else {
-                &self.port
-            };
-            format!("{M_AXI_PREFIX}{}", tapa_ir::port::sanitize_array_name(base))
-        })
+    /// The argument's interface in `kernel.xml`, including any port override.
+    pub(crate) fn compiled_port(&self) -> Cow<'_, str> {
+        let user = (!self.port.is_empty()).then_some(self.port.as_str());
+        match self.category {
+            PortCategory::Scalar => user.unwrap_or(S_AXI_NAME).into(),
+            PortCategory::Register { .. } => S_AXI_NAME.into(),
+            PortCategory::IStream | PortCategory::OStream => user.unwrap_or(&self.name).into(),
+            PortCategory::MAxi => {
+                let base = tapa_ir::port::sanitize_array_name(user.unwrap_or(&self.name));
+                format!("{M_AXI_PREFIX}{base}").into()
+            }
+        }
     }
 }
 
@@ -63,194 +68,135 @@ fn xml_escape(s: &str) -> String {
     quick_xml::escape::escape(s).into_owned()
 }
 
-#[derive(Debug, Clone)]
-struct XmlPort {
-    name: String,
-    mode: String,
-    range: Option<String>,
-    data_width: u32,
-    port_type: String,
-    base: Option<String>,
+#[derive(askama::Template)]
+#[template(path = "kernel.xml.j2", escape = "none")]
+struct KernelAbi<'a> {
+    name: &'a str,
+    control: Option<&'static str>,
+    args: Vec<XmlArg<'a>>,
 }
 
-#[derive(Debug, Clone)]
-struct XmlArg {
-    name: String,
-    addr_qualifier: u8,
+struct XmlArg<'a> {
+    source: &'a KernelXmlPort,
     id: usize,
-    port: String,
-    size: String,
-    offset: String,
-    host_offset: String,
-    host_size: String,
-    arg_type: String,
+    port: Cow<'a, str>,
+    axis: Option<(&'static str, u32)>,
     size_bytes: u64,
     offset_bytes: u64,
     host_size_bytes: u64,
 }
 
-#[allow(
-    clippy::too_many_lines,
-    reason = "kernel.xml emission is inherently sequential; \
-              splitting would fragment the element tree construction"
-)]
-fn project_kernel_xml(args: &KernelXmlArgs) -> Result<(Vec<XmlPort>, Vec<XmlArg>)> {
-    if args.ports.is_empty() {
+impl XmlArg<'_> {
+    fn is_mmap(&self) -> bool {
+        self.source.category == PortCategory::MAxi
+    }
+
+    fn addr_qualifier(&self) -> u8 {
+        match self.source.category {
+            PortCategory::Scalar | PortCategory::Register { .. } => 0,
+            PortCategory::MAxi => 1,
+            PortCategory::IStream | PortCategory::OStream => 4,
+        }
+    }
+
+    fn registers(&self) -> impl Iterator<Item = (String, u64)> + '_ {
+        (0..self.size_bytes / 4).map(|word| {
+            (
+                format!("{}_{word}", self.source.name),
+                self.offset_bytes + word * 4,
+            )
+        })
+    }
+}
+
+fn project_kernel_xml(kernel: &KernelXmlArgs) -> Result<KernelAbi<'_>> {
+    if kernel.ports.is_empty() {
         return Err(XilinxError::KernelXml(format!(
             "no ports supplied for kernel `{}`",
-            args.top_name
+            kernel.top_name
         )));
     }
 
-    let mut ports: Vec<XmlPort> = Vec::new();
-    let mut xml_args: Vec<XmlArg> = Vec::new();
-    let mut offset: u64 = 0x10;
-    let mut has_s_axi_control = false;
-
-    for (arg_id, port) in args.ports.iter().enumerate() {
-        let user_port = if port.port.is_empty() {
-            None
-        } else {
-            Some(port.port.as_str())
-        };
-        let (addr_qualifier, size, host_size, port_name, arg_offset) = match port.category {
+    let mut args = Vec::with_capacity(kernel.ports.len());
+    // HLS starts after four control registers. Each host argument takes
+    // its data words followed by one control word.
+    let mut next = 0x10;
+    let mut allocate = |size: u64| {
+        let offset = next;
+        next += size + 4;
+        offset
+    };
+    for (id, source) in kernel.ports.iter().enumerate() {
+        let mut axis = None;
+        let width = u64::from(source.width);
+        let (size_bytes, host_size_bytes, offset_bytes) = match source.category {
             PortCategory::Scalar => {
-                has_s_axi_control = true;
-                // HLS gives a W-bit scalar ceil(W/32) data words and then one
-                // control word: an `ap_uint<80>` takes three, an `ap_uint<12>`
-                // one. `hostSize` is the host object the value arrives in,
-                // which rounds to a power of two for the builtin and the
-                // arbitrary-precision integers alike (`tapa::u<80>` is 16
-                // bytes, `tapa::u<24>` 4).
-                let host_size = u64::from(port.width).div_ceil(8).max(1).next_power_of_two();
-                let size = u64::from(port.width).div_ceil(32).max(1) * 4;
-                let pname = user_port.unwrap_or(S_AXI_NAME).to_string();
-                let off = offset;
-                offset += size + 4;
-                (0u8, size, host_size, pname, off)
+                // HLS gives an 80-bit scalar three data words, but its host
+                // object occupies a power of two bytes (16 for tapa::u<80>).
+                let host_size = width.div_ceil(8).max(1).next_power_of_two();
+                let size = width.div_ceil(32).max(1) * 4;
+                (size, host_size, allocate(size))
             }
-            PortCategory::MAxi => {
-                has_s_axi_control = true;
-                let size = 8u64;
-                let host_size = 8u64;
-                let compiled_name = port
-                    .compiled_m_axi_name()
-                    .expect("M-AXI ports always have a compiled name");
-                ports.push(XmlPort {
-                    name: compiled_name.clone(),
-                    mode: "master".into(),
-                    range: Some("0xFFFFFFFFFFFFFFFF".into()),
-                    data_width: port.width,
-                    port_type: "addressable".into(),
-                    base: Some("0x0".into()),
-                });
-                let pname = compiled_name;
-                let off = offset;
-                offset += size + 4;
-                (1u8, size, host_size, pname, off)
-            }
-            PortCategory::Register { offset: at } => {
-                has_s_axi_control = true;
-                let host_size = u64::from(port.width) / 8;
+            PortCategory::MAxi => (8, 8, allocate(8)),
+            PortCategory::Register { offset } => {
+                let host_size = width / 8;
                 let size = host_size.max(4);
-                if at.checked_add(size - 1).is_none() {
+                if offset.checked_add(size - 1).is_none() {
                     return Err(XilinxError::KernelXml(format!(
-                        "control register `{}` at {at:#x} ({size} bytes) exceeds u64",
-                        port.name
+                        "control register `{}` at {offset:#x} ({size} bytes) exceeds u64",
+                        source.name
                     )));
                 }
-                (0u8, size, host_size, S_AXI_NAME.to_string(), at)
+                (size, host_size, offset)
             }
             PortCategory::IStream | PortCategory::OStream => {
-                let size = 8u64;
-                let host_size = 8u64;
-                let pname = user_port.unwrap_or(port.name.as_str()).to_string();
-                let mode = if matches!(port.category, PortCategory::IStream) {
+                let mode = if source.category == PortCategory::IStream {
                     "read_only"
                 } else {
                     "write_only"
                 };
-                ports.push(XmlPort {
-                    name: port.name.clone(),
-                    mode: mode.into(),
-                    range: None,
-                    data_width: axis_data_width(port.width).ok_or_else(|| {
-                        XilinxError::KernelXml(format!(
-                            "byte-aligned AXI4-Stream width for `{}` ({} bits) exceeds u32",
-                            port.name, port.width
-                        ))
-                    })?,
-                    port_type: "stream".into(),
-                    base: None,
-                });
-                (4u8, size, host_size, pname, 0u64)
+                let data_width = axis_data_width(source.width).ok_or_else(|| {
+                    XilinxError::KernelXml(format!(
+                        "byte-aligned AXI4-Stream width for `{}` ({} bits) exceeds u32",
+                        source.name, source.width
+                    ))
+                })?;
+                axis = Some((mode, data_width));
+                (8, 8, 0)
             }
         };
-        xml_args.push(XmlArg {
-            name: port.name.clone(),
-            addr_qualifier,
-            id: arg_id,
-            port: port_name,
-            size: format!("{size:#x}"),
-            offset: format!("{arg_offset:#x}"),
-            host_offset: "0x0".into(),
-            host_size: format!("{host_size:#x}"),
-            arg_type: xml_escape(&port.ctype),
-            size_bytes: size,
-            offset_bytes: arg_offset,
-            host_size_bytes: host_size,
+        args.push(XmlArg {
+            source,
+            id,
+            port: source.compiled_port(),
+            axis,
+            size_bytes,
+            offset_bytes,
+            host_size_bytes,
         });
     }
-
-    if has_s_axi_control {
-        ports.push(XmlPort {
-            name: S_AXI_NAME.into(),
-            mode: "slave".into(),
-            range: Some("0x1000".into()),
-            data_width: 32,
-            port_type: "addressable".into(),
-            base: Some("0x0".into()),
-        });
-    }
-
-    Ok((ports, xml_args))
+    let control = args
+        .iter()
+        .any(|arg| arg.axis.is_none())
+        .then_some(S_AXI_NAME);
+    Ok(KernelAbi {
+        name: &kernel.top_name,
+        control,
+        args,
+    })
 }
 
 pub fn emit_kernel_xml(args: &KernelXmlArgs) -> Result<String> {
-    #[derive(askama::Template)]
-    #[template(path = "kernel.xml.j2", escape = "none")]
-    struct Template<'a> {
-        name: &'a str,
-        hw_ctrl_protocol: &'a str,
-        ports: &'a [XmlPort],
-        args: &'a [XmlArg],
-    }
-    let (ports, xml_args) = project_kernel_xml(args)?;
-    let hw_ctrl_protocol = if xml_args.iter().any(|arg| arg.addr_qualifier != 4) {
-        "ap_ctrl_hs"
-    } else {
-        "ap_ctrl_none"
-    };
-
-    askama::Template::render(&Template {
-        name: &args.top_name,
-        hw_ctrl_protocol,
-        ports: &ports,
-        args: &xml_args,
-    })
-    .map_err(|e| XilinxError::KernelXml(e.to_string()))
+    askama::Template::render(&project_kernel_xml(args)?)
+        .map_err(|e| XilinxError::KernelXml(e.to_string()))
 }
 
-struct SlashAbi {
-    ports: Vec<XmlPort>,
-    args: Vec<XmlArg>,
-}
-
-fn slash_abi(args: &KernelXmlArgs) -> Result<SlashAbi> {
-    let (ports, xml_args) = project_kernel_xml(args)?;
-    if xml_args
+fn slash_abi(args: &KernelXmlArgs) -> Result<KernelAbi<'_>> {
+    let abi = project_kernel_xml(args)?;
+    if abi
+        .args
         .iter()
-        .any(|arg| !matches!(arg.addr_qualifier, 0 | 1) || !matches!(arg.size_bytes, 4 | 8))
+        .any(|arg| arg.axis.is_some() || !matches!(arg.size_bytes, 4 | 8))
     {
         return Err(XilinxError::KernelXml(
             "SLASH packaging requires an ap_ctrl_hs kernel with only 32- or 64-bit \
@@ -258,34 +204,20 @@ fn slash_abi(args: &KernelXmlArgs) -> Result<SlashAbi> {
                 .into(),
         ));
     }
-    Ok(SlashAbi {
-        ports,
-        args: xml_args,
-    })
+    Ok(abi)
 }
 
 /// Render the SLASH IP-XACT register map from the kernel.xml ABI projection.
 pub fn render_slash_registers(args: &KernelXmlArgs) -> Result<String> {
     let abi = slash_abi(args)?;
-    let mut registers = vec![
-        ("CTRL".to_string(), 0),
-        ("GIER".to_string(), 4),
-        ("IP_IER".to_string(), 8),
-        ("IP_ISR".to_string(), 12),
-    ];
-    for arg in &abi.args {
-        for word in 0..arg.size_bytes / 4 {
-            registers.push((format!("{}_{word}", arg.name), arg.offset_bytes + word * 4));
-        }
+
+    let mut entries = String::from("{CTRL 0} {GIER 4} {IP_IER 8} {IP_ISR 12}");
+    for (name, offset) in abi.args.iter().flat_map(XmlArg::registers) {
+        write!(entries, " {{{name} {offset}}}").expect("write String");
     }
-    let entries = registers
-        .iter()
-        .map(|(name, offset)| format!("{{{name} {offset}}}"))
-        .collect::<Vec<_>>()
-        .join(" ");
     Ok(format!(
         "set tapa_control_block [ipx::get_address_blocks reg0 -of_objects \
-         [ipx::get_memory_maps s_axi_control -of_objects [ipx::current_core]]]\n\
+         [ipx::get_memory_maps {S_AXI_NAME} -of_objects [ipx::current_core]]]\n\
          foreach tapa_register_entry {{{entries}}} {{\n\
          \x20 lassign $tapa_register_entry tapa_register_name tapa_register_offset\n\
          \x20 set tapa_register [ipx::add_register $tapa_register_name $tapa_control_block]\n\
@@ -301,33 +233,27 @@ pub fn render_slash_registers(args: &KernelXmlArgs) -> Result<String> {
 pub fn emit_slash_hls_data(args: &KernelXmlArgs) -> Result<String> {
     let abi = slash_abi(args)?;
     let mut metadata = serde_json::Map::new();
-    for (arg, source) in abi.args.iter().zip(&args.ports) {
+    for arg in &abi.args {
         let mut refs = Vec::new();
-        for word in 0..arg.size_bytes / 4 {
+        for (name, _) in arg.registers() {
             refs.push(serde_json::json!({
                 "type": "register",
-                "interface": "s_axi_control",
-                "name": format!("{}_{word}", arg.name),
-                "usage": if arg.addr_qualifier == 1 { "address" } else { "data" },
+                "interface": S_AXI_NAME,
+                "name": name,
+                "usage": if arg.is_mmap() { "address" } else { "data" },
             }));
         }
-        if arg.addr_qualifier == 1 {
-            if !abi.ports.iter().any(|p| p.name == arg.port) {
-                return Err(XilinxError::KernelXml(format!(
-                    "SLASH argument `{}` refers to missing interface `{}`",
-                    arg.name, arg.port
-                )));
-            }
+        if arg.is_mmap() {
             refs.push(serde_json::json!({
                 "type": "interface",
                 "interface": arg.port,
             }));
         }
         metadata.insert(
-            arg.name.clone(),
+            arg.source.name.clone(),
             serde_json::json!({
                 "index": arg.id,
-                "srcType": source.ctype,
+                "srcType": arg.source.ctype,
                 "srcSize": arg.host_size_bytes * 8,
                 "hwRefs": refs,
             }),
@@ -456,19 +382,19 @@ mod tests {
                 port("f", PortCategory::Scalar, 80, "tapa::i<80>"),
             ],
         };
-        let (_, xml_args) = project_kernel_xml(&args).expect("project");
+        let xml_args = project_kernel_xml(&args).expect("project").args;
         let offsets = tapa_protocol::control_register_offsets(hls);
         for arg in &xml_args {
-            let data = if arg.addr_qualifier == 1 {
-                format!("{}_offset", arg.name)
+            let data = if arg.is_mmap() {
+                format!("{}_offset", arg.source.name)
             } else {
-                arg.name.clone()
+                arg.source.name.clone()
             };
             assert_eq!(
                 Some(&u32::try_from(arg.offset_bytes).expect("offset")),
                 offsets.get(&data),
                 "offset of `{}`",
-                arg.name
+                arg.source.name
             );
             // The address `localparam`s: `ADDR_<NAME>_DATA_<k> = 7'h1c,`.
             let prefix = format!("ADDR_{}_DATA_", data.to_uppercase());
@@ -486,7 +412,7 @@ mod tests {
                 arg.size_bytes,
                 u64::try_from(words * 4).expect("size"),
                 "data words of `{}`",
-                arg.name
+                arg.source.name
             );
         }
         let host_sizes: Vec<u64> = xml_args.iter().map(|arg| arg.host_size_bytes).collect();
