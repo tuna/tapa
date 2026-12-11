@@ -709,8 +709,11 @@ bool AbsorbRenamingTu(TreeWriter* writer, const std::string& code,
   class RenameAction : public clang::ASTFrontendAction {
    public:
     RenameAction(TreeWriter* writer, llvm::StringRef replacement,
-                 std::string* error)
-        : writer_(writer), replacement_(replacement), error_(error) {}
+                 std::string* error, bool& absorbed)
+        : writer_(writer),
+          replacement_(replacement),
+          error_(error),
+          absorbed_(absorbed) {}
 
     bool BeginSourceFileAction(clang::CompilerInstance& ci) override {
       ci.getPreprocessor().addPPCallbacks(
@@ -764,22 +767,20 @@ bool AbsorbRenamingTu(TreeWriter* writer, const std::string& code,
       return std::make_unique<Consumer>(this);
     }
 
-    bool absorbed() const { return absorbed_; }
-
    private:
     TreeWriter* writer_;
     llvm::StringRef replacement_;
     std::string* error_;
-    bool absorbed_ = false;
+    bool& absorbed_;
     std::vector<IncludeDirective> log_;
   };
 
-  auto action = std::make_unique<RenameAction>(writer, replacement, error);
-  RenameAction* const handle = action.get();
+  bool absorbed = false;
   const bool parsed = clang::tooling::runToolOnCodeWithArgs(
-      std::move(action), code, args, main_file, "tree_writer_test",
+      std::make_unique<RenameAction>(writer, replacement, error, absorbed),
+      code, args, main_file, "tree_writer_test",
       std::make_shared<clang::PCHContainerOperations>(), virtual_files);
-  return parsed && handle->absorbed();
+  return parsed && absorbed;
 }
 
 TEST(TreeWriter, TwoTusShareTheTreeAndTheirHeaders) {

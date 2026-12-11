@@ -49,7 +49,7 @@ bool RunRecorded(const std::string& code, const std::vector<std::string>& args,
                  clang::tooling::FileContentMappings mapped = {}) {
   class Action : public clang::ASTFrontendAction {
    public:
-    explicit Action(F body) : body_(body) {}
+    Action(F body, bool& ok) : body_(body), ok_(ok) {}
 
     bool BeginSourceFileAction(clang::CompilerInstance& ci) override {
       recorded_ = std::make_unique<TokenRecorder>(ci.getPreprocessor());
@@ -71,22 +71,18 @@ bool RunRecorded(const std::string& code, const std::vector<std::string>& args,
       return std::make_unique<Consumer>(*this);
     }
 
-    bool ok() const { return ok_; }
-
    private:
     F body_;
     std::unique_ptr<TokenRecorder> recorded_;
-
-   public:
-    bool ok_ = false;
+    bool& ok_;
   };
 
-  auto action = std::make_unique<Action>(body);
-  Action* raw = action.get();
+  bool ok = false;
   const bool ran = clang::tooling::runToolOnCodeWithArgs(
-      std::move(action), code, args, file_name, "expansion-splice-test",
+      std::make_unique<Action>(body, ok), code, args, file_name,
+      "expansion-splice-test",
       std::make_shared<clang::PCHContainerOperations>(), mapped);
-  return ran && raw->ok_;
+  return ran && ok;
 }
 
 // The first statement of kind S whose begin location is inside a macro
