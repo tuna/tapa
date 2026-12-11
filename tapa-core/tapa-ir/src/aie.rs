@@ -20,7 +20,7 @@ use crate::instance::{Arg, ArgSource, TaskInstance, WireValue};
 use crate::interconnect::{EndpointRef, EndpointRole, InterconnectDefinition};
 use crate::port::{sanitize_identifier_name, ArgCategory, Port};
 use crate::synth_target::SynthTarget;
-use crate::task::{Task, TaskLevel};
+use crate::task::{Invocation, Task, TaskLevel};
 use crate::transforms::{inline_uppers, scoped_name};
 use crate::{ring_count_plio, ring_plio, TaskGraph};
 
@@ -903,19 +903,6 @@ fn task<'g>(graph: &'g TaskGraph, name: &str) -> Result<&'g Task, AieError> {
         .ok_or_else(|| AieError(format!("the task graph has no task `{name}`")))
 }
 
-/// AI Engine kernels run concurrently: a sequential invoke is an error, and a
-/// detached invoke means the graph runs until the host ends it.
-fn check_invoke_step(child: &str, step: i64, run_forever: &mut bool) -> Result<(), AieError> {
-    if step > 0 {
-        return Err(AieError(format!(
-            "the AI Engine task `{child}` is invoked sequentially (step {step}); \
-             AI Engine kernels run concurrently, so invoke it joined or detached"
-        )));
-    }
-    *run_forever |= step < 0;
-    Ok(())
-}
-
 /// Whether the endpoint resolves to a task synthesized for the AI Engine.
 fn endpoint_is_aie(graph: &TaskGraph, endpoint: Option<&EndpointRef>) -> bool {
     endpoint
@@ -932,7 +919,11 @@ enum Binding<'g> {
     Memory(&'g str),
 }
 
-type Scope<'g> = BTreeMap<&'g str, Binding<'g>>;
+struct Scope<'g> {
+    task: &'g str,
+    path: String,
+    bindings: BTreeMap<&'g str, Binding<'g>>,
+}
 
 struct Builder<'g> {
     graph: &'g TaskGraph,
@@ -945,17 +936,17 @@ impl<'g> Builder<'g> {
     /// already have bindings. Top-level streams get indices on first use.
     fn binding(
         &mut self,
-        parent: &str,
+        scope: &mut Scope<'g>,
         child: &str,
         port: &str,
         arg: &'g Arg,
-        scope: &mut Scope<'g>,
     ) -> Result<Binding<'g>, AieError> {
         let Some(name) = arg.name() else {
             return Ok(Binding::Scalar(&arg.arg));
         };
+        let parent = scope.task;
         if parent != self.graph.top {
-            return scope.get(name).copied().ok_or_else(|| {
+            return scope.bindings.get(name).copied().ok_or_else(|| {
                 AieError(format!(
                     "`{name}` bound to `{child}.{port}` in the AI Engine task \
                      `{parent}` is neither a stream it declares nor one of its ports"
@@ -967,11 +958,11 @@ impl<'g> Builder<'g> {
         }
         let top = task(self.graph, parent)?;
         if arg.cat.is_stream() {
-            if let Some(&binding) = scope.get(name) {
+            if let Some(&binding) = scope.bindings.get(name) {
                 return Ok(binding);
             }
             let binding = Binding::Stream(self.top_stream(top, child, port, name)?);
-            scope.insert(name, binding);
+            scope.bindings.insert(name, binding);
             return Ok(binding);
         }
         // An upper task's `mmap` reaches each of its tasks as their own
@@ -1167,44 +1158,69 @@ impl<'g> Builder<'g> {
         Ok(frames)
     }
 
-    /// Flatten the AI Engine subtree in graph order.
+    /// Select top-level AI Engine definitions before visiting their
+    /// instances, including declarations with no instances.
     fn visit(&mut self, top: &'g Task) -> Result<(), AieError> {
-        let graph = self.graph;
-        top.visit_instances(
-            (graph.top.as_str(), String::new(), Scope::new()),
-            |(parent, path, scope), (child, index, instance)| {
-                let def = task(graph, child)?;
-                if *parent == graph.top && def.synth != SynthTarget::Aie {
-                    return Ok(None);
+        let mut root = Scope {
+            task: &self.graph.top,
+            path: String::new(),
+            bindings: BTreeMap::new(),
+        };
+        for (child, instances) in &top.tasks {
+            if task(self.graph, child)?.synth != SynthTarget::Aie {
+                continue;
+            }
+            for (index, instance) in instances.iter().enumerate() {
+                if let Some((def, scope)) = self.invoke(&mut root, (child, index, instance))? {
+                    def.visit_instances(
+                        scope,
+                        |parent, invocation| self.invoke(parent, invocation),
+                        |_, _| Ok(()),
+                    )?;
                 }
-                check_invoke_step(child, instance.step, &mut self.partition.run_forever)?;
-                let mut bindings = Scope::new();
-                for (port, arg) in &instance.args {
-                    bindings.insert(port, self.binding(parent, child, port, arg, scope)?);
-                }
-                let name = instance.canonical_name(child, index);
-                let path = sanitize_identifier_name(&scoped_name(path, &name));
-                if def.level == TaskLevel::Lower {
-                    let kernel = self.kernel(child, index, &path, def, &bindings)?;
-                    self.partition.kernels.push(kernel);
-                    Ok(None)
-                } else {
-                    self.bind_nets(def, &path, &mut bindings)?;
-                    Ok(Some((def, (child, path, bindings))))
-                }
-            },
-            |_, _| Ok(()),
-        )
+            }
+        }
+        Ok(())
+    }
+
+    fn invoke(
+        &mut self,
+        parent: &mut Scope<'g>,
+        (child, index, instance): Invocation<'g>,
+    ) -> Result<Option<(&'g Task, Scope<'g>)>, AieError> {
+        let step = instance.step;
+        if step > 0 {
+            return Err(AieError(format!(
+                "the AI Engine task `{child}` is invoked sequentially (step {step}); \
+                 AI Engine kernels run concurrently, so invoke it joined or detached"
+            )));
+        }
+        self.partition.run_forever |= step < 0;
+        let name = instance.canonical_name(child, index);
+        let mut scope = Scope {
+            task: child,
+            path: sanitize_identifier_name(&scoped_name(&parent.path, &name)),
+            bindings: BTreeMap::new(),
+        };
+        for (port, arg) in &instance.args {
+            scope
+                .bindings
+                .insert(port, self.binding(parent, child, port, arg)?);
+        }
+        let def = task(self.graph, child)?;
+        if def.level == TaskLevel::Lower {
+            let kernel = self.kernel(def, index, scope)?;
+            self.partition.kernels.push(kernel);
+            Ok(None)
+        } else {
+            self.bind_nets(def, &mut scope)?;
+            Ok(Some((def, scope)))
+        }
     }
 
     /// Each FIFO declared inside an AI Engine upper task is a local net.
     /// Its children see that net before a forwarded port of the same name.
-    fn bind_nets(
-        &mut self,
-        def: &'g Task,
-        path: &str,
-        scope: &mut Scope<'g>,
-    ) -> Result<(), AieError> {
+    fn bind_nets(&mut self, def: &'g Task, scope: &mut Scope<'g>) -> Result<(), AieError> {
         let graph = self.graph;
         for (fifo_name, fifo) in &def.fifos {
             let Some(endpoint) = graph
@@ -1217,29 +1233,32 @@ impl<'g> Builder<'g> {
             let words = aie_port.width.div_ceil(32);
             let frame = aie_port.frame;
             let stream = self.push_stream(
-                sanitize_identifier_name(&scoped_name(path, fifo_name)),
+                sanitize_identifier_name(&scoped_name(&scope.path, fifo_name)),
                 fifo_name,
                 words,
                 frame,
                 AieStreamKind::net(fifo_name, fifo, words)?,
             );
-            scope.insert(fifo_name, Binding::Stream(stream));
+            scope.bindings.insert(fifo_name, Binding::Stream(stream));
         }
         Ok(())
     }
 
     fn kernel(
         &mut self,
-        task_name: &str,
-        index: usize,
-        path: &str,
         def: &Task,
-        scope: &Scope<'_>,
+        index: usize,
+        scope: Scope<'_>,
     ) -> Result<AieKernel, AieError> {
+        let Scope {
+            task: task_name,
+            path,
+            bindings,
+        } = scope;
         let mut ports = Vec::new();
         for port in &def.ports {
             let kind = if port.cat.is_stream() {
-                let stream = |channel: &str| match scope.get(channel) {
+                let stream = |channel: &str| match bindings.get(channel) {
                     Some(Binding::Stream(stream)) => Ok(*stream),
                     _ => Err(AieError(format!(
                         "stream port `{channel}` of the AI Engine task `{task_name}` \
@@ -1261,7 +1280,7 @@ impl<'g> Builder<'g> {
                     frame: port.frame,
                 }
             } else if port.cat.is_scalar() {
-                let Some(Binding::Scalar(value)) = scope.get(port.name.as_str()) else {
+                let Some(Binding::Scalar(value)) = bindings.get(port.name.as_str()) else {
                     return Err(AieError(format!(
                         "scalar port `{}` of the AI Engine task `{task_name}` is not bound to \
                          a top-task scalar or a constant",
@@ -1277,9 +1296,9 @@ impl<'g> Builder<'g> {
                     },
                 }
             } else if let (ArgCategory::AsyncMmap, Some(Binding::Memory(memory))) =
-                (port.cat, scope.get(port.name.as_str()))
+                (port.cat, bindings.get(port.name.as_str()))
             {
-                AiePortKind::Memory(self.memory_port(task_name, path, port, memory.to_string())?)
+                AiePortKind::Memory(self.memory_port(task_name, &path, port, memory.to_string())?)
             } else {
                 return Err(AieError(format!(
                     "the AI Engine task `{task_name}` takes the memory port `{}`; an AI Engine \
@@ -1299,7 +1318,7 @@ impl<'g> Builder<'g> {
             .find(|pin| pin.instance.is_none_or(|i| i as usize == index))
             .map(|pin| (pin.col, pin.row));
         Ok(AieKernel {
-            name: path.to_string(),
+            name: path,
             task: task_name.to_string(),
             call: def.readable_name.clone(),
             ports,

@@ -111,7 +111,7 @@ pub struct Task {
 }
 
 /// A child definition, the invocation's index under that name and its arguments.
-type Invocation<'g> = (&'g str, usize, &'g TaskInstance);
+pub(crate) type Invocation<'g> = (&'g str, usize, &'g TaskInstance);
 
 impl Task {
     /// Each invocation in graph order, indexed within its child definition.
