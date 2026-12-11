@@ -280,6 +280,33 @@ TEST(StreamAccessorTest, BitstreamArraySlicesAdvance) {
   }
 }
 
+void ReverseFrame(tapa::iframes<int, 2>& in, tapa::oframes<int, 2>& out) {
+  auto src = in.acquire();
+  auto dst = out.acquire();
+  dst[0] = src[1];
+  dst[1] = src[0];
+}
+
+void ReverseLanes(tapa::istreams<int, 3>& in, tapa::ostreams<int, 3>& out) {
+  // Explicit lanes leave the cursors for the two replicas untouched.
+  tapa::task()
+      .invoke(ReverseFrame, in[2], out[2])
+      .invoke<tapa::join, 2>(ReverseFrame, in, out);
+}
+
+TEST(StreamAccessorTest, FrameViewsFollowIndexedAndSequentialLanes) {
+  tapa::streams<int, 3, 2, 4> in, out;
+  for (int i = 0; i < 3; ++i) {
+    in[i].write(2 * i);
+    in[i].write(2 * i + 1);
+  }
+  tapa::task().invoke(ReverseLanes, in, out);
+  for (int i = 0; i < 3; ++i) {
+    EXPECT_EQ(out[i].read(), 2 * i + 1);
+    EXPECT_EQ(out[i].read(), 2 * i);
+  }
+}
+
 template <typename T>
 void CheckEmptyStreamReads(const T& value) {
   tapa::stream<T, 1> data_q("empty_reads");

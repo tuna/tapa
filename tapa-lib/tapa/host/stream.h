@@ -1290,35 +1290,6 @@ TAPA_DEFINE_DEVICE_ACCESSOR(o, )
 TAPA_DEFINE_DEVICE_ACCESSOR(o, &)
 #undef TAPA_DEFINE_DEVICE_ACCESSOR
 
-// param = i/oframes, arg = stream: a frame port of a leaf task.
-#define TAPA_DEFINE_FRAMES_ACCESSOR(io, arg_ref)                   \
-  template <typename T, uint64_t F, uint64_t D, uint64_t SD>       \
-  struct accessor<io##frames<T, F>&, stream<T, D, SD> arg_ref> {   \
-    static io##frames<T, F> access(stream<T, D, SD> arg_ref arg) { \
-      return io##frames<T, F>(arg);                                \
-    }                                                              \
-  };
-
-TAPA_DEFINE_FRAMES_ACCESSOR(i, )
-TAPA_DEFINE_FRAMES_ACCESSOR(i, &)
-TAPA_DEFINE_FRAMES_ACCESSOR(o, )
-TAPA_DEFINE_FRAMES_ACCESSOR(o, &)
-#undef TAPA_DEFINE_FRAMES_ACCESSOR
-
-// param = i/oframes, arg = an upper task's own stream port: a frame port
-// whose stream the upper task takes from its invoker.
-#define TAPA_DEFINE_PORT_FRAMES_ACCESSOR(io)             \
-  template <typename T, uint64_t F>                      \
-  struct accessor<io##frames<T, F>&, io##stream<T>&> {   \
-    static io##frames<T, F> access(io##stream<T>& arg) { \
-      return io##frames<T, F>(arg);                      \
-    }                                                    \
-  };
-
-TAPA_DEFINE_PORT_FRAMES_ACCESSOR(i)
-TAPA_DEFINE_PORT_FRAMES_ACCESSOR(o)
-#undef TAPA_DEFINE_PORT_FRAMES_ACCESSOR
-
 // Pass-through accessors: underlying mechanism differs per io type.
 
 template <typename T>
@@ -1338,14 +1309,27 @@ struct accessor<ostream<T>&, ostream<T>&> {
 };
 
 #define TAPA_DEFINE_ACCESSOR(io)                                             \
+  /* A frame view takes exactly the lane an element port would bind. */      \
+  template <typename T, uint64_t F, typename Arg>                            \
+  struct accessor<io##frames<T, F>&, Arg> {                                  \
+    static io##frames<T, F> access(Arg&& arg) {                              \
+      if constexpr (std::is_same_v<std::decay_t<Arg>, io##frames<T, F>>) {   \
+        return arg;                                                          \
+      } else {                                                               \
+        return io##frames<T, F>(                                             \
+            accessor<io##stream<T>&, Arg>::access(std::forward<Arg>(arg)));  \
+      }                                                                      \
+    }                                                                        \
+  };                                                                         \
+                                                                             \
   /* param = i/ostream, arg = streams */                                     \
-  template <typename T, uint64_t length, uint64_t depth>                     \
-  struct accessor<io##stream<T>&, streams<T, length, depth>&> {              \
-    static io##stream<T> access(streams<T, length, depth>& arg) {            \
+  template <typename T, uint64_t length, uint64_t depth, uint64_t SD>        \
+  struct accessor<io##stream<T>&, streams<T, length, depth, SD>&> {          \
+    static io##stream<T> access(streams<T, length, depth, SD>& arg) {        \
       return arg.access_as_##io##stream();                                   \
     }                                                                        \
     static void access(frt::Instance& instance, int& idx,                    \
-                       streams<T, length, depth>& arg) {                     \
+                       streams<T, length, depth, SD>& arg) {                 \
       return instance.SetStreamArg(                                          \
           idx++, access(arg).get_queue().get_frt_stream().path());           \
     }                                                                        \
@@ -1361,17 +1345,17 @@ struct accessor<ostream<T>&, ostream<T>&> {
                                                                              \
   /* param = i/ostreams, arg = streams */                                    \
   template <typename T, uint64_t param_length, uint64_t arg_length,          \
-            uint64_t depth>                                                  \
+            uint64_t depth, uint64_t SD>                                     \
   struct accessor<io##streams<T, param_length>&,                             \
-                  streams<T, arg_length, depth>&> {                          \
+                  streams<T, arg_length, depth, SD>&> {                      \
     static io##streams<T, param_length> access(                              \
-        streams<T, arg_length, depth>& arg) {                                \
+        streams<T, arg_length, depth, SD>& arg) {                            \
       return arg.template access_slice<io##streams, param_length>(           \
           arg.io##stream_access_pos_, #io "stream");                         \
     }                                                                        \
     template <typename Instance>                                             \
     static void access(Instance& instance, int& idx,                         \
-                       streams<T, arg_length, depth>& arg) {                 \
+                       streams<T, arg_length, depth, SD>& arg) {             \
       auto slice = access(arg);                                              \
       for (uint64_t i = 0; i < param_length; ++i) {                          \
         instance.SetStreamArg(idx++,                                         \
