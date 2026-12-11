@@ -14,6 +14,7 @@ use std::time::Duration;
 use tapa_ir::transforms::{flatten_with_origins, FlatProjection};
 use tapa_ir::{FloorplanResult, WorkState};
 
+use crate::device::model::Device;
 use crate::device::select::select_device;
 use crate::error::{PlanError, RenderXdcError};
 use crate::graph::{ControlInterface, FloorGraph, MemoryInterface};
@@ -22,7 +23,7 @@ use crate::partition::ilp::{
 };
 use crate::partition::PartitionStrategy;
 use crate::pipeline::plan::{plan_routes, realize_slot_usage};
-use crate::solver::{CbcSolver, SolveOpts};
+use crate::solver::{CbcSolver, SolveOpts, Solver};
 use crate::xdc;
 
 pub const EXACT_DSE_CAP_SCALE: u32 = 1_000_000_000;
@@ -36,25 +37,25 @@ pub struct ExactDseResourceCaps {
     pub multilevel_block_margin_applied: bool,
 }
 
-pub struct ExactDsePlanAttempt {
-    pub caps: ExactDseResourceCaps,
-    pub result: Result<FloorplanResult, PlanError>,
-}
-
 impl ExactDseResourceCaps {
-    pub(crate) fn for_strategy(logic_utilization_cap: f64, strategy: PartitionStrategy) -> Self {
-        let multilevel_block_margin_applied = strategy == PartitionStrategy::MultiLevel;
-        let effective_block_utilization_cap = if multilevel_block_margin_applied {
-            let scale = f64::from(EXACT_DSE_CAP_SCALE);
-            let margin = f64::from(MULTILEVEL_BLOCK_RESOURCE_MARGIN_UNITS) / scale;
-            ((logic_utilization_cap + margin).min(1.0) * scale).round() / scale
-        } else {
-            logic_utilization_cap
-        };
+    fn uniform(cap: f64) -> Self {
         Self {
-            logic_utilization_cap,
-            effective_block_utilization_cap,
-            multilevel_block_margin_applied,
+            logic_utilization_cap: cap,
+            effective_block_utilization_cap: cap,
+            multilevel_block_margin_applied: false,
+        }
+    }
+
+    pub(crate) fn for_strategy(cap: f64, strategy: PartitionStrategy) -> Self {
+        if strategy != PartitionStrategy::MultiLevel {
+            return Self::uniform(cap);
+        }
+        let scale = f64::from(EXACT_DSE_CAP_SCALE);
+        let margin = f64::from(MULTILEVEL_BLOCK_RESOURCE_MARGIN_UNITS) / scale;
+        Self {
+            logic_utilization_cap: cap,
+            effective_block_utilization_cap: ((cap + margin).min(1.0) * scale).round() / scale,
+            multilevel_block_margin_applied: true,
         }
     }
 }
@@ -79,103 +80,19 @@ pub fn plan_with_inputs(
     options: &PlanOptions,
     inputs: &PlanInputs,
 ) -> Result<FloorplanResult, PlanError> {
-    let retry_ceiling = table_retry_ceiling(state, options);
-    plan_with_retry_ceiling(state, options, inputs, retry_ceiling)
-}
-
-/// The planner's retry ceiling: a table that pins a
-/// [`Device::usage_ceiling`](crate::device::model::Device::usage_ceiling) overrides
-/// the caller-derived cap (see that field for V80's rationale).
-fn table_retry_ceiling(state: &WorkState, options: &PlanOptions) -> f64 {
-    device_for_state(state)
-        .ok()
-        .and_then(|device| device.usage_ceiling)
-        .unwrap_or_else(|| options.usage_limit.max(MAX_USAGE_LIMIT))
-}
-
-fn plan_with_retry_ceiling(
-    state: &WorkState,
-    options: &PlanOptions,
-    inputs: &PlanInputs,
-    retry_ceiling: f64,
-) -> Result<FloorplanResult, PlanError> {
     let solver = CbcSolver::new();
-    plan_with_retry_ceiling_and_solvers(state, options, inputs, retry_ceiling, &solver, &solver)
+    PreparedPlan::new(state, *options, inputs)?.solve(&solver, &solver)
 }
 
-/// [`plan_with_retry_ceiling`] with explicit solvers for the two solve
-/// phases, so fingerprint instrumentation can record the placement-phase
-/// and finish-phase models separately. Production callers pass one CBC
-/// instance twice.
-#[allow(
-    clippy::too_many_arguments,
-    reason = "mirrors plan_with_retry_ceiling plus the two phase solvers"
-)]
-pub fn plan_with_retry_ceiling_and_solvers(
-    state: &WorkState,
-    options: &PlanOptions,
-    inputs: &PlanInputs,
-    retry_ceiling: f64,
-    placement_solver: &dyn crate::solver::Solver,
-    finish_solver: &dyn crate::solver::Solver,
-) -> Result<FloorplanResult, PlanError> {
-    options.validate()?;
-    let (device, graph) = prepare_plan(state, inputs)?;
-    log::info!(
-        "floorplanning {} vertices on {} with usage limit {:.2} (ceiling {:.2}), strategy {:?}",
-        graph.vertices().len(),
-        device.key,
-        options.usage_limit,
-        retry_ceiling,
-        options.partition_strategy,
-    );
-    let opts = solve_options(options);
-    // `max_seconds` bounds one invocation, so report how many a plan actually
-    // took: the total solver time is that count times the limit, not the limit.
-    let placement_solver = CountingSolver::new(placement_solver);
-    let finish_solver = CountingSolver::new(finish_solver);
-    let result = (|| {
-        let assignment = floorplan_with_strategy(
-            &graph,
-            &device,
-            options.usage_limit,
-            retry_ceiling,
-            options.partition_strategy,
-            &placement_solver,
-            &opts,
-        )?;
-        finish_plan(
-            &graph,
-            &device,
-            options,
-            &finish_solver,
-            &opts,
-            assignment,
-            ExactDseResourceCaps {
-                logic_utilization_cap: retry_ceiling,
-                effective_block_utilization_cap: retry_ceiling,
-                multilevel_block_margin_applied: false,
-            },
-        )
-    })();
-    log::info!(
-        "floorplan issued {} placement and {} routing solves, each capped at {}s",
-        placement_solver.count(),
-        finish_solver.count(),
-        options.max_seconds,
-    );
-    result
-}
-
-/// A pass-through [`Solver`](crate::solver::Solver) that counts invocations, so
+/// A pass-through [`Solver`](Solver) that counts invocations, so
 /// a plan can report how many times it paid `max_seconds`.
 struct CountingSolver<'a> {
-    inner: &'a dyn crate::solver::Solver,
+    inner: &'a dyn Solver,
     calls: std::cell::Cell<usize>,
 }
 
 impl<'a> CountingSolver<'a> {
-    fn new(inner: &'a dyn crate::solver::Solver) -> Self {
+    fn new(inner: &'a dyn Solver) -> Self {
         Self {
             inner,
             calls: std::cell::Cell::new(0),
@@ -187,7 +104,7 @@ impl<'a> CountingSolver<'a> {
     }
 }
 
-impl crate::solver::Solver for CountingSolver<'_> {
+impl Solver for CountingSolver<'_> {
     fn solve(
         &self,
         model: &crate::solver::LpModel,
@@ -198,107 +115,154 @@ impl crate::solver::Solver for CountingSolver<'_> {
     }
 }
 
-pub fn plan_with_inputs_at_usage_limit_and_caps(
-    state: &WorkState,
-    options: &PlanOptions,
-    inputs: &PlanInputs,
-) -> Result<ExactDsePlanAttempt, PlanError> {
-    options.validate()?;
-    let (device, graph) = prepare_plan(state, inputs)?;
-    let strategy = resolve_strategy(&graph, &device, options.partition_strategy);
-    let caps = ExactDseResourceCaps::for_strategy(options.usage_limit, strategy);
-    log::info!(
-        "floorplanning {} vertices on {} at exact usage limit {:.2} (block cap {:.2}), strategy {:?}",
-        graph.vertices().len(),
-        device.key,
-        caps.logic_utilization_cap,
-        caps.effective_block_utilization_cap,
-        strategy,
-    );
-    let solver = CbcSolver::new();
-    let opts = solve_options(options);
-    let result = (|| {
+/// Immutable inputs shared by placement and routing across all caps.
+pub struct PreparedPlan {
+    pub device: Device,
+    graph: FloorGraph,
+    options: PlanOptions,
+    solve_opts: SolveOpts,
+}
+
+impl PreparedPlan {
+    pub fn new(
+        state: &WorkState,
+        mut options: PlanOptions,
+        inputs: &PlanInputs,
+    ) -> Result<Self, PlanError> {
+        options.validate()?;
+        let (device, graph) = prepare_plan(state, inputs)?;
+        options.partition_strategy = resolve_strategy(&graph, &device, options.partition_strategy);
+        let solve_opts = SolveOpts {
+            time_limit: Some(Duration::from_secs(options.max_seconds)),
+            threads: Some(options.threads),
+            mip_gap_abs: None,
+        };
+        Ok(Self {
+            device,
+            graph,
+            options,
+            solve_opts,
+        })
+    }
+
+    pub fn strategy(&self) -> PartitionStrategy {
+        self.options.partition_strategy
+    }
+
+    // Fingerprint instrumentation records the two phases separately.
+    fn solve(
+        &self,
+        placement: &dyn Solver,
+        routing: &dyn Solver,
+    ) -> Result<FloorplanResult, PlanError> {
+        let base = self.options.usage_limit;
+        let ceiling = self
+            .device
+            .usage_ceiling
+            .unwrap_or_else(|| base.max(MAX_USAGE_LIMIT));
+        log::info!(
+            "floorplanning {} vertices on {} with usage limit {base:.2} (ceiling {ceiling:.2}), strategy {:?}",
+            self.graph.vertices().len(), self.device.key, self.strategy(),
+        );
+        // The time limit applies to each invocation, including retries.
+        let placement = CountingSolver::new(placement);
+        let routing = CountingSolver::new(routing);
+        let result = floorplan_with_strategy(
+            &self.graph,
+            &self.device,
+            base,
+            ceiling,
+            self.strategy(),
+            &placement,
+            &self.solve_opts,
+        )
+        .map_err(PlanError::from)
+        .and_then(|assignment| {
+            // A relaxed placement can absorb pipeline resources up to the
+            // retry ceiling, including when its first cap was feasible.
+            self.finish(&routing, assignment, ExactDseResourceCaps::uniform(ceiling))
+        });
+        log::info!(
+            "floorplan issued {} placement and {} routing solves, each capped at {}s",
+            placement.count(),
+            routing.count(),
+            self.options.max_seconds,
+        );
+        result
+    }
+
+    pub fn exact(
+        &self,
+        caps: ExactDseResourceCaps,
+        solver: &dyn Solver,
+    ) -> Result<FloorplanResult, PlanError> {
+        log::info!(
+            "floorplanning {} vertices on {} at exact usage limit {:.2} (block cap {:.2}), strategy {:?}",
+            self.graph.vertices().len(), self.device.key, caps.logic_utilization_cap,
+            caps.effective_block_utilization_cap, self.strategy(),
+        );
         let assignment = floorplan_with_exact_resource_caps(
-            &graph,
-            &device,
+            &self.graph,
+            &self.device,
             caps.logic_utilization_cap,
             caps.effective_block_utilization_cap,
-            strategy,
-            &solver,
-            &opts,
+            self.strategy(),
+            solver,
+            &self.solve_opts,
         )?;
-        finish_plan(&graph, &device, options, &solver, &opts, assignment, caps)
-    })();
-    Ok(ExactDsePlanAttempt { caps, result })
-}
-
-fn solve_options(options: &PlanOptions) -> SolveOpts {
-    SolveOpts {
-        time_limit: Some(Duration::from_secs(options.max_seconds)),
-        threads: Some(options.threads),
-        mip_gap_abs: None,
+        self.finish(solver, assignment, caps)
     }
-}
 
-#[allow(
-    clippy::too_many_arguments,
-    reason = "the completed plan keeps its graph, device, solver, and exact resource limits explicit"
-)]
-fn finish_plan(
-    graph: &FloorGraph,
-    device: &crate::device::model::Device,
-    options: &PlanOptions,
-    solver: &dyn crate::solver::Solver,
-    opts: &SolveOpts,
-    assignment: crate::partition::Assignment,
-    realized_caps: ExactDseResourceCaps,
-) -> Result<FloorplanResult, PlanError> {
-    let routes = plan_routes(
-        graph,
-        &assignment.regions,
-        &assignment.slot_usage,
-        device,
-        options.scheme,
-        realized_caps.logic_utilization_cap,
-        solver,
-        opts,
-    )?;
-    // Deliberate headroom: the relaxed `plan` path validates the *realized*
-    // usage — placement plus pipeline registers — against the retry ceiling
-    // (`MAX_USAGE_LIMIT`), not the cap the placement was found at, so a
-    // placement at 0.6 may absorb registers up to the ceiling. The exact
-    // DSE path validates against its per-candidate logic/block caps instead.
-    let slot_usage = realize_slot_usage(
-        graph,
-        &assignment.regions,
-        &assignment.slot_usage,
-        &routes,
-        device,
-        realized_caps.logic_utilization_cap,
-        realized_caps.effective_block_utilization_cap,
-    )?;
-    let mut regions = graph
-        .vertices()
-        .iter()
-        .zip(assignment.regions)
-        .map(|(vertex, (x, y))| (vertex.name.clone(), tapa_ir::Coor::slot(x, y)))
-        .collect();
-    graph.materialize_co_locations(&mut regions)?;
-    graph.remove_transient_regions(&mut regions);
+    fn finish(
+        &self,
+        solver: &dyn Solver,
+        assignment: crate::partition::Assignment,
+        realized_caps: ExactDseResourceCaps,
+    ) -> Result<FloorplanResult, PlanError> {
+        let graph = &self.graph;
+        let device = &self.device;
+        let routes = plan_routes(
+            graph,
+            &assignment.regions,
+            &assignment.slot_usage,
+            device,
+            self.options.scheme,
+            realized_caps.logic_utilization_cap,
+            solver,
+            &self.solve_opts,
+        )?;
+        let slot_usage = realize_slot_usage(
+            graph,
+            &assignment.regions,
+            &assignment.slot_usage,
+            &routes,
+            device,
+            realized_caps.logic_utilization_cap,
+            realized_caps.effective_block_utilization_cap,
+        )?;
+        let mut regions = graph
+            .vertices()
+            .iter()
+            .zip(assignment.regions)
+            .map(|(vertex, (x, y))| (vertex.name.clone(), tapa_ir::Coor::slot(x, y)))
+            .collect();
+        graph.materialize_co_locations(&mut regions)?;
+        graph.remove_transient_regions(&mut regions);
 
-    Ok(FloorplanResult {
-        device: device.key.clone(),
-        grid: (device.cols, device.rows),
-        regions,
-        routes,
-        slot_usage,
-    })
+        Ok(FloorplanResult {
+            device: device.key.clone(),
+            grid: (device.cols, device.rows),
+            regions,
+            routes,
+            slot_usage,
+        })
+    }
 }
 
 /// The table for the synthesized part, refined to a SLASH shell when the
 /// platform names one (`slash_v80_service` → `service`). Other platforms
 /// leave the part-only default: the service shell on V80.
-fn device_for_state(state: &WorkState) -> Result<crate::device::model::Device, PlanError> {
+fn device_for_state(state: &WorkState) -> Result<Device, PlanError> {
     let part = state.flow.part_num.as_deref().ok_or(PlanError::NoPartNum)?;
     let shell = state
         .flow
@@ -309,10 +273,7 @@ fn device_for_state(state: &WorkState) -> Result<crate::device::model::Device, P
     Ok(crate::device::select_device_with_shell(part, shell)?)
 }
 
-fn prepare_plan(
-    state: &WorkState,
-    inputs: &PlanInputs,
-) -> Result<(crate::device::model::Device, FloorGraph), PlanError> {
+fn prepare_plan(state: &WorkState, inputs: &PlanInputs) -> Result<(Device, FloorGraph), PlanError> {
     let device = device_for_state(state)?;
     validate_platform(state, &device, !inputs.memory.is_empty())?;
     // A bank the platform reaches through the NoC from every slot anchors
@@ -361,7 +322,7 @@ fn prepare_plan(
 }
 
 fn select_control_anchor(
-    device: &crate::device::model::Device,
+    device: &Device,
     control: ControlInterface,
 ) -> Result<Option<&'static str>, PlanError> {
     let tag = if control.has_s_axi_control {
@@ -384,7 +345,7 @@ fn select_control_anchor(
 /// bank locations belong to the table's shell.
 fn validate_platform(
     state: &WorkState,
-    device: &crate::device::model::Device,
+    device: &Device,
     has_memory: bool,
 ) -> Result<(), PlanError> {
     let Some(expected) = device.platform_name.as_deref() else {

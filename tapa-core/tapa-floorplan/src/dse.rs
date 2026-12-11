@@ -1,20 +1,15 @@
 //! Deterministic utilization-cap exploration around the exact-cap planner.
 
-use std::collections::{BTreeMap, BTreeSet};
-
 use tapa_ir::{FloorplanResult, WorkState};
 
 use crate::device::model::{Coor, Device, Resource};
-use crate::device::select::select_device;
 use crate::partition::ilp::IlpError;
 use crate::pipeline::plan::PipelineError;
-use crate::plan::{
-    plan_with_inputs_at_usage_limit_and_caps, EXACT_DSE_CAP_SCALE,
-    MULTILEVEL_BLOCK_RESOURCE_MARGIN_UNITS,
-};
+use crate::plan::{PreparedPlan, EXACT_DSE_CAP_SCALE, MULTILEVEL_BLOCK_RESOURCE_MARGIN_UNITS};
 use crate::route::ilp::RouteError;
+use crate::solver::CbcSolver;
 use crate::ExactInt;
-use crate::{ExactDseResourceCaps, PlanError, PlanInputs, PlanOptions};
+use crate::{ExactDseResourceCaps, PartitionStrategy, PlanError, PlanInputs, PlanOptions};
 
 const ADAPTIVE_MARGIN: u32 = EXACT_DSE_CAP_SCALE / 100;
 
@@ -120,70 +115,18 @@ pub fn explore(
     options: &DseOptions,
 ) -> Result<Vec<DseCandidate>, DseError> {
     let options = ValidatedOptions::try_from(*options)?;
-    let attempts = sweep_with(options, |logic_utilization_cap| {
-        log::info!("trying DSE candidate at logic utilization cap {logic_utilization_cap:.3}");
-        let exact_options = PlanOptions {
-            usage_limit: logic_utilization_cap,
-            ..*plan_options
-        };
-        let planned = plan_with_inputs_at_usage_limit_and_caps(state, &exact_options, inputs)
-            .map_err(|source| DseError::Plan {
-                logic_utilization_cap,
-                source,
-            })?;
-        match planned.result {
-            Ok(floorplan) => {
-                let device = select_device(&floorplan.device).map_err(|source| DseError::Plan {
-                    logic_utilization_cap,
-                    source: PlanError::from(source),
-                })?;
-                let realized = realized_utilization(&floorplan, &device)?;
-                Ok(Attempt::Feasible {
-                    regions: floorplan.regions.clone(),
-                    max_utilization: realized.maximum(),
-                    binding_logic_cap: realized.binding_logic_cap_units(planned.caps),
-                    value: floorplan,
-                    metadata: planned.caps,
-                })
-            }
-            Err(error) => match rejection_kind(&error) {
-                Some(kind) => Ok(Attempt::Infeasible {
-                    kind,
-                    metadata: planned.caps,
-                }),
-                None => Err(DseError::Plan {
-                    logic_utilization_cap,
-                    source: error,
-                }),
-            },
-        }
+    let initial = PlanOptions {
+        usage_limit: cap_value(options.max),
+        ..*plan_options
+    };
+    let plan = PreparedPlan::new(state, initial, inputs).map_err(|source| DseError::Plan {
+        logic_utilization_cap: initial.usage_limit,
+        source,
     })?;
-
-    Ok(candidates_from_sweep(attempts))
-}
-
-fn candidates_from_sweep(
-    attempts: Vec<Swept<FloorplanResult, ExactDseResourceCaps>>,
-) -> Vec<DseCandidate> {
-    attempts
-        .into_iter()
-        .map(|attempt| {
-            let caps = attempt.metadata;
-            debug_assert_eq!(
-                caps.logic_utilization_cap.to_bits(),
-                cap_value(attempt.cap).to_bits(),
-                "candidate metadata must describe the swept logic cap",
-            );
-            match attempt.value {
-                Some((floorplan, max_utilization)) => DseCandidate::Feasible {
-                    caps,
-                    max_utilization,
-                    floorplan,
-                },
-                None => DseCandidate::Infeasible { caps },
-            }
-        })
-        .collect()
+    let solver = CbcSolver::new();
+    sweep_with(options, &plan.device, plan.strategy(), |caps| {
+        plan.exact(caps, &solver)
+    })
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -244,20 +187,6 @@ fn cap_value(units: u32) -> f64 {
     f64::from(units) / f64::from(EXACT_DSE_CAP_SCALE)
 }
 
-enum Attempt<T, M> {
-    Feasible {
-        value: T,
-        regions: BTreeMap<String, Coor>,
-        max_utilization: f64,
-        binding_logic_cap: u32,
-        metadata: M,
-    },
-    Infeasible {
-        kind: RejectionKind,
-        metadata: M,
-    },
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum RejectionKind {
     /// Placement itself is infeasible, so every tighter cap is redundant.
@@ -266,59 +195,55 @@ enum RejectionKind {
     Retryable,
 }
 
-#[derive(Debug)]
-struct Swept<T, M> {
-    cap: u32,
-    value: Option<(T, f64)>,
-    metadata: M,
-}
-
-fn sweep_with<T, M, E>(
+fn sweep_with(
     options: ValidatedOptions,
-    mut attempt: impl FnMut(f64) -> Result<Attempt<T, M>, E>,
-) -> Result<Vec<Swept<T, M>>, E> {
+    device: &Device,
+    strategy: PartitionStrategy,
+    mut attempt: impl FnMut(ExactDseResourceCaps) -> Result<FloorplanResult, PlanError>,
+) -> Result<Vec<DseCandidate>, DseError> {
     let mut cap = options.max;
-    let mut visited = BTreeSet::new();
     let mut candidates = Vec::new();
-
     while cap >= options.min {
-        let next_cap = match attempt(cap_value(cap))? {
-            Attempt::Feasible {
-                value,
-                regions,
-                max_utilization,
-                binding_logic_cap,
-                metadata,
-            } => {
-                if visited.insert(regions) {
-                    candidates.push(Swept {
-                        cap,
-                        value: Some((value, max_utilization)),
-                        metadata,
+        let caps = ExactDseResourceCaps::for_strategy(cap_value(cap), strategy);
+        let mut next = cap.saturating_sub(options.step);
+        match attempt(caps) {
+            Ok(floorplan) => {
+                let usage = realized_utilization(&floorplan, device)?;
+                // Even a repeated placement may route differently and must
+                // contribute its realized usage to the next cap.
+                next = next.min(
+                    usage
+                        .binding_logic_cap_units(caps)
+                        .saturating_sub(ADAPTIVE_MARGIN),
+                );
+                if !candidates.iter().any(|candidate| {
+                    matches!(
+                        candidate, DseCandidate::Feasible { floorplan: prior, .. }
+                            if prior.regions == floorplan.regions
+                    )
+                }) {
+                    candidates.push(DseCandidate::Feasible {
+                        caps,
+                        max_utilization: usage.maximum(),
+                        floorplan,
                     });
                 }
-                let nominal = cap.saturating_sub(options.step);
-                let adaptive = binding_logic_cap.saturating_sub(ADAPTIVE_MARGIN);
-                nominal.min(adaptive)
             }
-            Attempt::Infeasible { kind, metadata } => {
-                candidates.push(Swept {
-                    cap,
-                    value: None,
-                    metadata,
-                });
+            Err(source) => {
+                let Some(kind) = rejection_kind(&source) else {
+                    return Err(DseError::Plan {
+                        logic_utilization_cap: caps.logic_utilization_cap,
+                        source,
+                    });
+                };
+                candidates.push(DseCandidate::Infeasible { caps });
                 if kind == RejectionKind::Terminal {
                     break;
                 }
-                cap.saturating_sub(options.step)
             }
-        };
-        if next_cap >= cap {
-            break;
         }
-        cap = next_cap;
+        cap = next;
     }
-
     Ok(candidates)
 }
 
@@ -364,9 +289,8 @@ fn rejection_kind(error: &PlanError) -> Option<RejectionKind> {
 ///
 /// # Errors
 ///
-/// Returns [`DseError::InvalidFloorplan`] when a usage entry is not an atomic
-/// slot, lies outside the device, consumes an unavailable resource, or exceeds
-/// device capacity.
+/// Returns [`DseError::InvalidFloorplan`] on a mismatched device, a missing
+/// slot, or resource usage above device capacity.
 pub fn maximum_realized_utilization(
     floorplan: &FloorplanResult,
     device: &Device,
@@ -456,7 +380,10 @@ fn resource_ratio(used: u64, available: u64) -> f64 {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeMap;
+
     use super::*;
+    use crate::device::select::select_device;
     use crate::solver::LpStatus;
     use tapa_ir::Area;
 
@@ -495,34 +422,58 @@ mod tests {
         ));
     }
 
-    #[test]
-    fn candidate_metadata_distinguishes_logic_and_block_caps() {
-        let logic_cap = 0.9;
-        let multilevel_caps =
-            ExactDseResourceCaps::for_strategy(logic_cap, crate::PartitionStrategy::MultiLevel);
-        let floorplan = FloorplanResult {
+    // Scale the fixture so each LUT and DSP represents one percent. Exercise
+    // the same utilization and candidate accounting as a real solver result.
+    fn sweep(
+        options: ValidatedOptions,
+        strategy: PartitionStrategy,
+        mut attempt: impl FnMut(f64) -> Result<FloorplanResult, PlanError>,
+    ) -> Result<Vec<DseCandidate>, DseError> {
+        let mut device = select_device("u280").unwrap();
+        for slot in &mut device.slots {
+            slot.area.lut = 100;
+            slot.area.dsp = 100;
+        }
+        sweep_with(options, &device, strategy, |caps| {
+            attempt(caps.logic_utilization_cap)
+        })
+    }
+
+    fn placement(x: u32, lut: u64, dsp: u64) -> FloorplanResult {
+        FloorplanResult {
             device: "u280".to_string(),
             grid: (2, 3),
-            regions: BTreeMap::new(),
+            regions: BTreeMap::from([("task".to_string(), Coor::slot(x, 0))]),
             routes: Vec::new(),
-            slot_usage: BTreeMap::new(),
-        };
-        let candidates = candidates_from_sweep(vec![
-            Swept {
-                cap: cap_units("candidate", logic_cap).expect("cap"),
-                value: Some((floorplan, 0.75)),
-                metadata: multilevel_caps,
-            },
-            Swept {
-                cap: cap_units("candidate", 0.85).expect("cap"),
-                value: None,
-                metadata: ExactDseResourceCaps::for_strategy(
-                    0.85,
-                    crate::PartitionStrategy::MultiLevel,
-                ),
-            },
-        ]);
+            slot_usage: BTreeMap::from([(
+                (x, 0),
+                Area {
+                    lut,
+                    dsp,
+                    ..Area::default()
+                },
+            )]),
+        }
+    }
 
+    fn route_rejection() -> PlanError {
+        PlanError::Pipeline(PipelineError::Route(RouteError::Infeasible(String::new())))
+    }
+
+    #[test]
+    fn candidate_metadata_distinguishes_logic_and_block_caps() {
+        let candidates = sweep(
+            options(0.85, 0.9, 0.05),
+            PartitionStrategy::MultiLevel,
+            |cap| {
+                if cap > 0.85 {
+                    Ok(placement(0, 86, 75))
+                } else {
+                    Err(route_rejection())
+                }
+            },
+        )
+        .unwrap();
         assert!(matches!(
             candidates[0],
             DseCandidate::Feasible {
@@ -531,7 +482,7 @@ mod tests {
                     effective_block_utilization_cap: 1.0,
                     multilevel_block_margin_applied: true,
                 },
-                max_utilization: 0.75,
+                max_utilization: 0.86,
                 ..
             }
         ));
@@ -546,7 +497,7 @@ mod tests {
             }
         ));
 
-        let flat_caps = ExactDseResourceCaps::for_strategy(0.9, crate::PartitionStrategy::Flat);
+        let flat_caps = ExactDseResourceCaps::for_strategy(0.9, PartitionStrategy::Flat);
         assert_eq!(
             flat_caps.effective_block_utilization_cap.to_bits(),
             0.9_f64.to_bits(),
@@ -555,7 +506,7 @@ mod tests {
         assert!(!flat_caps.multilevel_block_margin_applied);
 
         let quantized_caps =
-            ExactDseResourceCaps::for_strategy(0.57, crate::PartitionStrategy::MultiLevel);
+            ExactDseResourceCaps::for_strategy(0.57, PartitionStrategy::MultiLevel);
         assert_eq!(
             quantized_caps.effective_block_utilization_cap.to_bits(),
             0.67_f64.to_bits(),
@@ -566,57 +517,39 @@ mod tests {
     #[test]
     fn sweep_is_descending_without_accumulated_float_drift() {
         let mut called = Vec::new();
-        let candidates = sweep_with(options(0.6, 0.9, 0.1), |cap| {
+        let candidates = sweep(options(0.6, 0.9, 0.1), PartitionStrategy::Flat, |cap| {
             called.push(cap);
-            Ok::<_, ()>(Attempt::<(), ()>::Infeasible {
-                kind: RejectionKind::Retryable,
-                metadata: (),
-            })
+            Err(route_rejection())
         })
         .expect("sweep");
-
         assert_eq!(called, vec![0.9, 0.8, 0.7, 0.6]);
         assert_eq!(
             candidates
                 .iter()
-                .map(|candidate| cap_value(candidate.cap))
+                .map(|candidate| candidate.caps().logic_utilization_cap)
                 .collect::<Vec<_>>(),
             called
         );
-        assert!(candidates.iter().all(|candidate| candidate.value.is_none()));
+        assert!(candidates
+            .iter()
+            .all(|c| matches!(c, DseCandidate::Infeasible { .. })));
     }
 
     #[test]
     fn realized_utilization_skips_loose_caps_only_when_useful() {
         let mut called = Vec::new();
-        let candidates = sweep_with(options(0.71, 0.9, 0.05), |cap| {
+        let candidates = sweep(options(0.71, 0.9, 0.05), PartitionStrategy::Flat, |cap| {
             called.push(cap);
-            Ok::<_, ()>(Attempt::Feasible {
-                value: (),
-                regions: BTreeMap::from([("task".to_string(), Coor::slot(0, 0))]),
-                max_utilization: 0.72,
-                binding_logic_cap: utilization_units(0.72),
-                metadata: (),
-            })
+            Ok(placement(0, 72, 0))
         })
         .expect("sweep");
-
         assert_eq!(called, vec![0.9, 0.71]);
         assert_eq!(candidates.len(), 1, "the duplicate is not returned");
 
         let mut called = Vec::new();
-        let _ = sweep_with(options(0.7, 0.9, 0.1), |cap| {
+        sweep(options(0.7, 0.9, 0.1), PartitionStrategy::Flat, |cap| {
             called.push(cap);
-            Ok::<_, ()>(Attempt::Feasible {
-                value: (),
-                regions: BTreeMap::from([(
-                    "task".to_string(),
-                    Coor::slot(utilization_units(cap), 0),
-                )]),
-                max_utilization: 0.89,
-                binding_logic_cap: utilization_units(0.89),
-                metadata: (),
-            })
+            Ok(placement(0, 89, 0))
         })
         .expect("sweep");
         assert_eq!(called, vec![0.9, 0.8, 0.7]);
@@ -624,42 +557,26 @@ mod tests {
 
     #[test]
     fn duplicate_placement_is_omitted_without_ending_the_sweep() {
-        let mut call = 0;
         let mut called = Vec::new();
-        let candidates = sweep_with(options(0.75, 0.9, 0.05), |cap| {
-            call += 1;
+        let candidates = sweep(options(0.75, 0.9, 0.05), PartitionStrategy::Flat, |cap| {
             called.push(cap);
-            // Exercise the defensive path where the same published placement
-            // has a different routed resource realization at the tighter cap.
-            let slot = if call < 3 {
-                Coor::slot(0, 0)
-            } else {
-                Coor::slot(1, 0)
-            };
-            let binding_logic_cap = match call {
-                1 => 0.86,
-                2 => 0.81,
-                _ => 0.75,
-            };
-            Ok::<_, ()>(Attempt::Feasible {
-                value: call,
-                regions: BTreeMap::from([("task".to_string(), slot)]),
-                max_utilization: binding_logic_cap,
-                binding_logic_cap: utilization_units(binding_logic_cap),
-                metadata: (),
+            Ok(match called.len() {
+                1 => placement(0, 86, 0),
+                2 => placement(0, 81, 0),
+                _ => placement(1, 75, 0),
             })
         })
         .expect("sweep");
-
         assert_eq!(called, vec![0.9, 0.85, 0.8]);
-        assert_eq!(candidates.len(), 2);
-        assert_eq!(candidates[0].value, Some((1, 0.86)));
-        assert_eq!(candidates[1].value, Some((3, 0.75)));
+        assert!(matches!(&candidates[..], [
+            DseCandidate::Feasible { max_utilization: 0.86, floorplan: first, .. },
+            DseCandidate::Feasible { max_utilization: 0.75, floorplan: third, .. },
+        ] if *first == placement(0,86,0) && *third == placement(1,75,0)));
     }
 
     #[test]
     fn multilevel_block_usage_adapts_in_the_logic_cap_domain() {
-        let caps = ExactDseResourceCaps::for_strategy(0.9, crate::PartitionStrategy::MultiLevel);
+        let caps = ExactDseResourceCaps::for_strategy(0.9, PartitionStrategy::MultiLevel);
         let block_bound = RealizedUtilization {
             logic: 0.4,
             block: 0.89,
@@ -669,36 +586,26 @@ mod tests {
             utilization_units(0.79),
         );
 
-        let flat_caps = ExactDseResourceCaps::for_strategy(0.9, crate::PartitionStrategy::Flat);
+        let flat_caps = ExactDseResourceCaps::for_strategy(0.9, PartitionStrategy::Flat);
         assert_eq!(
             block_bound.binding_logic_cap_units(flat_caps),
             utilization_units(0.89),
         );
 
         let mut called = Vec::new();
-        let candidates = sweep_with(options(0.55, 0.9, 0.05), |cap| {
-            called.push(cap);
-            let (slot, utilization) = if called.len() == 1 {
-                (Coor::slot(0, 0), block_bound)
-            } else {
-                (
-                    Coor::slot(1, 0),
-                    RealizedUtilization {
-                        logic: 0.55,
-                        block: 0.0,
-                    },
-                )
-            };
-            Ok::<_, ()>(Attempt::Feasible {
-                value: (),
-                regions: BTreeMap::from([("task".to_string(), slot)]),
-                max_utilization: utilization.maximum(),
-                binding_logic_cap: utilization.binding_logic_cap_units(caps),
-                metadata: (),
-            })
-        })
+        let candidates = sweep(
+            options(0.55, 0.9, 0.05),
+            PartitionStrategy::MultiLevel,
+            |cap| {
+                called.push(cap);
+                Ok(if called.len() == 1 {
+                    placement(0, 40, 89)
+                } else {
+                    placement(1, 55, 0)
+                })
+            },
+        )
         .expect("sweep");
-
         assert_eq!(called, vec![0.9, 0.78]);
         assert_eq!(candidates.len(), 2);
     }
@@ -706,35 +613,35 @@ mod tests {
     #[test]
     fn retryable_rejections_are_recorded_and_callback_errors_abort() {
         let mut call = 0;
-        let result = sweep_with(options(0.6, 0.8, 0.1), |_| {
+        let result = sweep(options(0.6, 0.8, 0.1), PartitionStrategy::Flat, |_| {
             call += 1;
             if call == 3 {
-                return Err("timeout");
+                return Err(PlanError::Ilp(IlpError::NoIncumbent(LpStatus::NotSolved)));
             }
-            Ok(Attempt::<(), ()>::Infeasible {
-                kind: RejectionKind::Retryable,
-                metadata: (),
-            })
+            Err(route_rejection())
         });
-        assert_eq!(result.expect_err("third attempt must abort"), "timeout");
+        assert!(matches!(
+            result,
+            Err(DseError::Plan {
+                logic_utilization_cap: 0.6,
+                source: PlanError::Ilp(IlpError::NoIncumbent(LpStatus::NotSolved)),
+            })
+        ));
         assert_eq!(call, 3);
     }
 
     #[test]
     fn terminal_rejection_stops_after_recording_the_proof() {
         let mut call = 0;
-        let candidates = sweep_with(options(0.5, 0.8, 0.1), |_| {
+        let candidates = sweep(options(0.5, 0.8, 0.1), PartitionStrategy::Flat, |_| {
             call += 1;
-            Ok::<_, ()>(Attempt::<(), ()>::Infeasible {
-                kind: RejectionKind::Terminal,
-                metadata: (),
-            })
+            Err(PlanError::Ilp(IlpError::NoCandidates {
+                vertex: "task".to_string(),
+            }))
         })
         .expect("sweep");
-
         assert_eq!(call, 1);
-        assert_eq!(candidates.len(), 1);
-        assert!(candidates[0].value.is_none());
+        assert!(matches!(&candidates[..], [DseCandidate::Infeasible { .. }]));
     }
 
     #[test]

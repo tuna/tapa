@@ -15,7 +15,7 @@
 use serde_json::{json, Value};
 use tapa_ir::WorkState;
 
-use super::{plan_with_retry_ceiling_and_solvers, PlanInputs, PlanOptions};
+use super::{PlanInputs, PlanOptions, PreparedPlan};
 use crate::error::PlanError;
 use crate::solver::fingerprint::{RecordingSolver, SolveFingerprint};
 use crate::solver::CbcSolver;
@@ -32,14 +32,7 @@ pub fn fingerprint_plan_models_json(
 ) -> Result<String, PlanError> {
     let placement = RecordingSolver::new(CbcSolver::new());
     let finish = RecordingSolver::new(CbcSolver::new());
-    plan_with_retry_ceiling_and_solvers(
-        state,
-        options,
-        inputs,
-        super::table_retry_ceiling(state, options),
-        &placement,
-        &finish,
-    )?;
+    PreparedPlan::new(state, *options, inputs)?.solve(&placement, &finish)?;
     let mut models = Vec::new();
     for (phase, records) in [
         ("partition", placement.records()),
