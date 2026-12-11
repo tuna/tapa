@@ -8,6 +8,7 @@
 #include "code_sink.h"
 #include "conventions.h"
 #include "frontend/classify.h"
+#include "frontend/names.h"
 #include "frontend/type_args.h"
 
 namespace tapa::cc {
@@ -27,7 +28,7 @@ std::string GenerateWrapper(const TaskModel& task, const Backend& backend,
   std::string code = "\n\nvoid " + task.name + "(";
   for (unsigned i = 0; i < params.size(); ++i) {
     if (i > 0) code += ", ";
-    const std::string name = params[i]->getNameAsString();
+    const std::string name = TaskPortName(params[i]);
     const TapaKind kind = ClassifyTapaType(params[i]);
     if (upper && (kind == TapaKind::kMmap || kind == TapaKind::kAsyncMmap)) {
       code += "uint64_t " + OffsetName(name);
@@ -59,7 +60,7 @@ std::string GenerateWrapper(const TaskModel& task, const Backend& backend,
   code += "  " + task.readable_name + "(";
   for (unsigned i = 0; i < params.size(); ++i) {
     if (i > 0) code += ", ";
-    code += params[i]->getNameAsString();
+    code += TaskPortName(params[i]);
   }
   code += ");\n}\n";
   return code;

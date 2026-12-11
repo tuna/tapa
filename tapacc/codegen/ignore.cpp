@@ -8,6 +8,7 @@
 #include "code_sink.h"
 #include "emit.h"
 #include "frontend/classify.h"
+#include "frontend/names.h"
 
 namespace tapa::cc {
 
@@ -17,7 +18,7 @@ void IgnoreBackend::EmitStreamPort(const PortContext& p, CodeSink& out) const {
 
 void IgnoreBackend::EmitMmapPort(const PortContext& p, CodeSink& out) const {
   // The ignored task keeps its original signature, including memory ports.
-  EmitDummyRead(p.param->getNameAsString(), out,
+  EmitDummyRead(TaskPortName(p.param), out,
                 p.param->getType().getNonReferenceType().isConstQualified());
 }
 

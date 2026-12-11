@@ -9,6 +9,7 @@
 #include "edit_sink.h"
 
 #include "conventions.h"
+#include "frontend/names.h"
 #include "frontend/type_args.h"
 
 namespace tapa::cc {
@@ -22,7 +23,7 @@ void EmitDummyStreamRW(const clang::ParmVarDecl* param, TapaKind kind,
              " not supported for qdma-based tasks");
     return;
   }
-  const std::string name = param->getNameAsString();
+  const std::string name = TaskPortName(param);
   const int64_t count = array ? ArraySize(param) : 1;
   std::string type;
   if (!IsInputStream(kind)) {
@@ -43,7 +44,7 @@ void EmitDummyStreamRW(const clang::ParmVarDecl* param, TapaKind kind,
 
 std::vector<std::string> ControlPortNames(const clang::ParmVarDecl* param,
                                           TapaKind kind) {
-  const std::string name = param->getNameAsString();
+  const std::string name = TaskPortName(param);
   if (!IsMmapArray(kind))
     return {IsMmapInterface(kind) ? OffsetName(name) : name};
   std::vector<std::string> names;

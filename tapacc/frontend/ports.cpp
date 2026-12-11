@@ -12,6 +12,7 @@
 #include "classify.h"
 #include "codegen/conventions.h"
 #include "diag.h"
+#include "names.h"
 #include "type_args.h"
 
 namespace tapa::cc {
@@ -90,7 +91,7 @@ std::vector<Port> BuildPorts(const clang::ASTContext& ctx,
   for (const clang::ParmVarDecl* param : task->parameters()) {
     const TapaKind kind = ClassifyTapaType(param);
     CheckParamShape(ctx, param, kind);
-    const std::string name = param->getNameAsString();
+    const std::string name = TaskPortName(param);
     if (name.empty()) {
       // A port is known by its parameter's name, in the graph and in the
       // vendor's RTL alike.
@@ -155,7 +156,7 @@ void ReadFrameAttrs(const clang::ASTContext& ctx, TaskModel& task) {
   // A declaration can rename or omit a parameter. Resolve attributes by
   // position before looking up the definition's port (mmaps may expand).
   const auto port_at = [&](unsigned index) {
-    return FindPort(task, task.def->getParamDecl(index)->getNameAsString());
+    return FindPort(task, TaskPortName(task.def->getParamDecl(index)));
   };
   for (const auto& [index, slots] : task.rings) {
     if (Port* port = port_at(index)) port->ring = slots;

@@ -251,7 +251,7 @@ ProgramBuilder::DefSighting ProgramBuilder::MakeFacts(
   for (const clang::ParmVarDecl* param : def->parameters()) {
     const unsigned index = param->getFunctionScopeIndex();
     auto& formal = sighting.parameters.emplace_back();
-    formal.name = param->getNameAsString();
+    formal.name = TaskPortName(param);
     formal.kind = ClassifyTapaType(param);
     if (IsMmapInterface(formal.kind)) sighting.takes_memory = true;
     formal.frame = IsFramesPort(formal.kind) ||
@@ -948,7 +948,7 @@ void ProgramBuilder::AddMovers(int tu, TaskModel& model, Program& view,
                                std::vector<MergedTask>& movers) const {
   for (const clang::ParmVarDecl* param : model.def->parameters()) {
     if (!IsAsyncMmap(ClassifyTapaType(param))) continue;
-    const std::string name = param->getNameAsString();
+    const std::string name = TaskPortName(param);
     Port* port = FindPort(model, name);
     if (port == nullptr) continue;
     const MemoryUse use = UsedDirections(model.def, param);

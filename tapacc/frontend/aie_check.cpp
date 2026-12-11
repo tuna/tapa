@@ -15,6 +15,7 @@
 
 #include "classify.h"
 #include "diag.h"
+#include "names.h"
 
 namespace tapa::cc {
 
@@ -223,7 +224,7 @@ void CheckAieTask(const clang::ASTContext& ctx, const TaskModel& task) {
           << task.name << param->getNameAsString();
       continue;
     }
-    const Port* port = FindPort(task, param->getNameAsString());
+    const Port* port = FindPort(task, TaskPortName(param));
     if (IsAsyncMmap(kind)) {
       if (port != nullptr && port->width != 32 && port->width != 64 &&
           port->width != 128) {
@@ -327,7 +328,7 @@ std::set<std::string> ClosedPorts(const clang::FunctionDecl* def) {
   CloseAnalysis analysis;
   std::set<std::string> ports;
   for (const auto* param : analysis.Closed(def)) {
-    ports.insert(param->getNameAsString());
+    ports.insert(TaskPortName(param));
   }
   return ports;
 }

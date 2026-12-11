@@ -17,6 +17,7 @@
 #include "conventions.h"
 #include "emit.h"
 #include "frontend/classify.h"
+#include "frontend/names.h"
 #include "frontend/type_args.h"
 
 namespace tapa::cc {
@@ -145,21 +146,21 @@ void XilinxBackend::EmitStreamPort(const PortContext& p, CodeSink& out) const {
   const Lvl lvl = LvlOf(p.level, p.is_top, is_vitis_);
   if (lvl == Lvl::kTop && p.ring) {
     // The ring's base address; its counters follow the last parameter.
-    const std::string offset = OffsetName(p.param->getNameAsString());
+    const std::string offset = OffsetName(TaskPortName(p.param));
     EmitControl(offset, lvl, out);
     EmitDummyRead(offset, out);
     return;
   }
   if (lvl == Lvl::kTop) {
-    out.Pragma({"HLS interface axis port =", p.param->getNameAsString()});
+    out.Pragma({"HLS interface axis port =", TaskPortName(p.param)});
     EmitDummyStreamRW(p.param, p.kind, out, /*qdma=*/true);
     return;
   }
   if (IsFramesPort(p.kind)) {  // only on a leaf: tapacc rejects the rest
-    EmitLowerFrames(p.param->getNameAsString(), out);
+    EmitLowerFrames(TaskPortName(p.param), out);
     return;
   }
-  EmitLowerStream(p.param->getNameAsString(), p.kind,
+  EmitLowerStream(TaskPortName(p.param), p.kind,
                   IsStreamArrayPort(p.kind) ? ArraySize(p.param) : 1, out);
   if (lvl != Lvl::kLower) {  // middle / top-non-vitis also need anti-DCE reads
     EmitDummyStreamRW(p.param, p.kind, out, /*qdma=*/false);
@@ -173,7 +174,7 @@ void XilinxBackend::EmitMmapPort(const PortContext& p, CodeSink& out) const {
              " not supported for lower level tasks");
     return;
   }
-  const std::string name = p.param->getNameAsString();
+  const std::string name = TaskPortName(p.param);
   out.Pragma(
       {"HLS interface m_axi port =", name, "offset = direct bundle =", name});
 }
@@ -181,7 +182,7 @@ void XilinxBackend::EmitMmapPort(const PortContext& p, CodeSink& out) const {
 void XilinxBackend::EmitAsyncMmapPort(const PortContext& p,
                                       CodeSink& out) const {
   if (p.level == TaskLevel::kUpper) return EmitScalarPort(p, out);
-  EmitLowerAsyncMmap(p.param->getNameAsString(), out);
+  EmitLowerAsyncMmap(TaskPortName(p.param), out);
 }
 
 std::string XilinxBackend::GenerateMover(const Mover& mover) const {

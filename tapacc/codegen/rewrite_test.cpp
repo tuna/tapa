@@ -596,6 +596,40 @@ void Top(tapa::istream<int>& in, tapa::ostream<int>& out) {
   EXPECT_FALSE(Contains(code, "m_offset_offset")) << code;
 }
 
+// Clang gives every element of an expanded pack the same source name.
+// The graph, invoke bindings and concrete HLS wrapper need distinct ports.
+TEST(Rewrite, ExpandedPacksHaveDistinctPorts) {
+  const auto run = test_support::RunTreePipeline(
+      {VirtualTu{"/proj/src/packs.cpp", R"tapa(
+template <class... T>
+void Leaf(int values_1, tapa::istream<T>&... values, int sep,
+          tapa::ostream<T>&... rhs, int tail) {}
+void Top(tapa::istream<int>& a, tapa::istream<int>& b,
+         tapa::ostream<int>& c, tapa::ostream<int>& d) {
+  tapa::task().invoke(Leaf<int, int>, 7, a, b, 3, c, d, 4);
+}
+)tapa"}},
+      "Top", TempRoot("rewrite", "packs"), {"-std=c++17"});
+  ASSERT_TRUE(run.ok) << (run.diags.empty() ? run.json : run.diags.front());
+  const auto& children = run.builder.FindTask("Top")->instances;
+  ASSERT_EQ(children.size(), 1u);
+  const auto& [leaf, calls] = *children.begin();
+  ASSERT_EQ(calls.size(), 1u);
+  const auto& args = calls.front().args;
+  const auto& ports = run.builder.FindTask(leaf)->ports;
+  ASSERT_EQ(ports.size(), 7u);
+  ASSERT_EQ(args.size(), ports.size());
+  EXPECT_EQ(args.at(ports[1].name).arg, "a");
+  EXPECT_EQ(args.at(ports[2].name).arg, "b");
+  EXPECT_EQ(args.at(ports[4].name).arg, "c");
+  EXPECT_EQ(args.at(ports[5].name).arg, "d");
+  const auto& code = run.files.at("packs.cpp");
+  EXPECT_TRUE(Contains(code,
+                       "Leaf<int, int>(values_1, tapa_values_1, values_2, sep, "
+                       "rhs_4, rhs_5, tail);"));
+  EXPECT_TRUE(Contains(code, "ap_fifo port = tapa_values_1._"));
+}
+
 // An explicit specialization of a leaf template task is a task body of
 // its own, next to the primary template it specializes: guarded under its
 // own define with the task's interface preamble, and reached through the

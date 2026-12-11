@@ -108,7 +108,11 @@ terminate on program completion.
 - Leaf tasks receive streams by reference (`istream<T>&`, `ostream<T>&`) and
   mmap interfaces by value (`mmap<T>`).
 - Every parameter of a task definition is a port named after the parameter,
-  so `tapa analyze` rejects an unnamed one.
+  so `tapa analyze` rejects an unnamed one. When a parameter pack expands to
+  several ports, each name gains the parameter's zero-based position in the
+  full signature. For example, `int n, T... values` with two values gives
+  `n`, `values_1`, and `values_2`. If a generated name is already taken,
+  `tapa analyze` prefixes it with `tapa_` until it is unique.
 - A task built with HLS must not have a name beginning with `_`: Vitis HLS
   renames such a module, so `tapa analyze` rejects it.
 - An upper-level task body must contain only channel declarations,
