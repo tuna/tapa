@@ -142,10 +142,13 @@ Review:
 - `work.out/floorplan.xclbin` (Vitis) or `work.out/floorplan.vbin` (SLASH),
   the implemented bitstream of the measured plan.
 
-For Vitis, candidate exploration stops after post-route timing. After selecting
-the winner, TAPA runs one additional full `v++ --link` with that candidate's
-prepared package and constraints to produce `floorplan.xclbin`. The top-level
-metrics and timing report come from this final link; `dse/candidates.json`
+For Vitis, candidate exploration stops after post-route timing. A candidate
+must meet setup timing to enter the ranking. SLASH ranks by achieved frequency
+even when the requested clock was missed.
+
+TAPA runs one full `v++ --link` with the winning Vitis candidate's prepared
+package and constraints to produce `floorplan.xclbin`. The top-level metrics
+and timing report come from this final link. `dse/candidates.json`
 retains the exploration measurements used for ranking. SLASH already completes
 its hardware implementation during exploration and needs no additional link.
 

@@ -505,10 +505,11 @@ impl ImplementationWinner {
         vitis_job: Option<Box<VitisLinkJob>>,
     ) -> CandidateOutcome {
         let error = match output.hardware_timing() {
-            Ok(timing)
-                if timing.fmax_mhz.is_finite()
-                    && (flow == Target::XilinxSlash || timing.wns_ns >= 0.0) =>
-            {
+            Ok(timing) if !timing.fmax_mhz.is_finite() => format!(
+                "implementation reported non-finite Fmax `{}` MHz",
+                timing.fmax_mhz
+            ),
+            Ok(timing) if flow == Target::XilinxSlash || timing.wns_ns >= 0.0 => {
                 return CandidateOutcome::Success(Self {
                     timing: *timing,
                     candidate,
@@ -517,8 +518,8 @@ impl ImplementationWinner {
                 });
             }
             Ok(timing) => format!(
-                "implementation reported non-finite Fmax `{}` MHz",
-                timing.fmax_mhz
+                "Vitis candidate missed setup timing (WNS {} ns, Fmax {} MHz)",
+                timing.wns_ns, timing.fmax_mhz
             ),
             Err(error) => error.to_string(),
         };
@@ -1117,16 +1118,16 @@ ap_clk              0.400        0.000
         fs_err::write(&active, "previous floorplan").expect("write active marker");
         fs_err::write(&state_path, "previous state").expect("write state");
         fs_err::write(&rtl_path, "previous RTL").expect("write RTL");
-        let candidate = PlannedCandidate {
-            index: 0,
-            caps: exact_caps(0.9, 1.0),
-            realized_max_utilization: 0.8,
-            floorplan: floorplan(),
+        let CandidateOutcome::Success(mut slow) = success(0, 320.0) else {
+            unreachable!()
         };
-        let outcomes = vec![CandidateOutcome::Failure {
-            candidate,
-            error: "injected link failure".to_string(),
-        }];
+        slow.output.timing.as_mut().expect("timing").wns_ns = -0.125;
+        let outcomes = vec![ImplementationWinner::from_link(
+            slow.candidate,
+            slow.output,
+            Target::XilinxVitis,
+            None,
+        )];
         let published = std::cell::Cell::new(false);
 
         let error = finish_with_winner(outcomes, &[], &SlashZipPackRunner, |_| {
@@ -1140,6 +1141,7 @@ ap_clk              0.400        0.000
 
         assert!(!published.get());
         assert!(error.to_string().contains("candidate_000"));
+        assert!(error.to_string().contains("WNS -0.125 ns, Fmax 320 MHz"));
         assert!(error.to_string().contains("exact logic cap 0.900000000"));
         assert!(error
             .to_string()
