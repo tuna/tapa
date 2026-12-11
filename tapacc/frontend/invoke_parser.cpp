@@ -162,149 +162,78 @@ InvokeMode GetInvokeMode(const clang::CXXMemberCallExpr* invoke) {
   return mode;
 }
 
-// True when `arg` (possibly an array element like `q[0]`) names one of the
-// task's own stream ports — an external FIFO at the kernel boundary.
-bool IsStreamPortArg(const TaskModel& task, const std::string& arg) {
-  const Port* port = FindPort(task, ArrayBaseName(arg));
-  return port != nullptr && IsStreamInterface(port->kind);
-}
-
-// Look up a stream argument in `task.streams`; for the top task, a stream
-// argument that names one of the task's own ports (rather than a locally
-// declared FIFO) yields a fresh depth-less entry — an external FIFO whose
-// other endpoint is the kernel boundary.
-std::map<std::string, StreamDecl>::iterator FindOrExternalStream(
-    TaskModel& task, const std::string& arg, bool is_top) {
-  auto it = task.streams.find(arg);
-  if (it == task.streams.end() && is_top && IsStreamPortArg(task, arg)) {
-    it = task.streams.emplace(arg, StreamDecl{}).first;
-  }
-  return it;
-}
-
-// Map an array argument to its i-th element name (wrapping on the array
-// length); a scalar argument is returned unchanged.
-std::string ArrayElement(const std::string& name, int pos,
-                         const clang::DeclRefExpr* ref) {
+// Distribute an array over scalar ports in order of use, wrapping at its
+// length. An explicitly indexed channel already names a single element.
+std::string NextElement(const std::string& name, const clang::DeclRefExpr* ref,
+                        std::map<std::string, int64_t>& positions) {
   if (ref == nullptr) return name;
-  const TapaKind rk = ClassifyTapaType(ref->getType());
-  if (rk == TapaKind::kMmaps || rk == TapaKind::kIStreams ||
-      rk == TapaKind::kOStreams || rk == TapaKind::kStreams) {
-    const int64_t len = IntTemplateArg(ref->getType(), 1).value_or(0);
-    if (len <= 0) return name;
-    return ArrayNameAt(name, pos % len);
+  const TapaKind kind = ClassifyTapaType(ref->getType());
+  if (kind != TapaKind::kMmaps && kind != TapaKind::kStreams &&
+      !IsStreamArrayPort(kind)) {
+    return name;
   }
-  return name;
+  const int64_t len = IntTemplateArg(ref->getType(), 1).value_or(0);
+  return len > 0 ? ArrayNameAt(name, positions[name]++ % len) : name;
 }
 
-// Shared state for one upper-task parse: the AST/diagnostic context and the
-// task model being filled. Endpoint marking lives here (hoisted out of the
-// per-argument loop) so the double-consume / double-produce checks sit next
-// to the stream map they mutate. Invocation-only state (the child-name
-// mangler and the access positions) stays local to `ParseInvocations`.
+// Access positions belong to the whole upper task. A stream array hands out
+// its read and write ends independently.
 struct UpperTaskContext {
   clang::ASTContext& ctx;
   TaskModel& task;
   const bool is_top;
+  std::map<std::string, int64_t> istreams_pos;
+  std::map<std::string, int64_t> ostreams_pos;
+  std::map<std::string, int64_t> mmaps_pos;
 
   UpperTaskContext(clang::ASTContext& ctx, TaskModel& task, bool is_top)
       : ctx(ctx), task(task), is_top(is_top) {}
 
-  // Record FIFO `a` as consumed by instance `inst_index` of `task_name`,
-  // reporting a double-consume at `loc`.
-  void MarkConsumer(const std::string& a, const std::string& task_name,
-                    uint32_t inst_index, clang::SourceLocation loc) {
-    if (MarkPassedPort(a, loc)) return;
-    auto it = FindOrExternalStream(task, a, is_top);
-    if (it == task.streams.end()) return;
-    if (it->second.consumed_by.has_value()) {
-      ReportCustomDiag(ctx, clang::DiagnosticsEngine::Error, loc,
-                       "tapa::stream '%0' consumed more than once")
-          .AddString(a);
+  void MarkEndpoint(const std::string& name, bool input,
+                    const Endpoint& endpoint, clang::SourceLocation loc) {
+    auto it = task.streams.find(name);
+    if (it == task.streams.end()) {
+      const Port* port = FindPort(task, ArrayBaseName(name));
+      if (port == nullptr || !IsStreamInterface(port->kind)) return;
+      // A middle task passes its port through by name to exactly one child.
+      // At the top the port is an external FIFO without a depth.
+      if (!is_top) {
+        if (!passed_ports.insert(name).second) {
+          ReportCustomDiag(
+              ctx, clang::DiagnosticsEngine::Error, loc,
+              "stream port '%0' is passed to more than one task; a "
+              "stream has exactly one reader and one writer")
+              << name;
+        }
+        return;
+      }
+      it = task.streams.try_emplace(name).first;
     }
-    it->second.consumed_by = Endpoint{task_name, inst_index};
+    auto& side = input ? it->second.consumed_by : it->second.produced_by;
+    if (side) {
+      ReportCustomDiag(ctx, clang::DiagnosticsEngine::Error, loc,
+                       "tapa::stream '%0' %1 more than once")
+          << name << (input ? "consumed" : "produced");
+    }
+    side = endpoint;
   }
 
-  // Record FIFO `a` as produced by instance `inst_index` of `task_name`,
-  // reporting a double-produce at `loc`.
-  void MarkProducer(const std::string& a, const std::string& task_name,
-                    uint32_t inst_index, clang::SourceLocation loc) {
-    if (MarkPassedPort(a, loc)) return;
-    auto it = FindOrExternalStream(task, a, is_top);
-    if (it == task.streams.end()) return;
-    if (it->second.produced_by.has_value()) {
-      ReportCustomDiag(ctx, clang::DiagnosticsEngine::Error, loc,
-                       "tapa::stream '%0' produced more than once")
-          .AddString(a);
-    }
-    it->second.produced_by = Endpoint{task_name, inst_index};
-  }
-
-  // Record that the task hands its own async_mmap parameter `a` to a task
-  // port, reporting a second hand-off at `loc`: ports sharing one async_mmap
-  // would share its channels in software simulation, but each gets its own
-  // on hardware. The ports may belong to one task or to several.
-  void MarkHandedOn(const std::string& a, clang::SourceLocation loc) {
-    if (handed_on.insert(a).second) return;
+  // Sharing one async_mmap between child ports shares its channels only in
+  // simulation. In hardware each port gets its own channels.
+  void MarkHandedOn(const std::string& name, clang::SourceLocation loc) {
+    if (handed_on.insert(name).second) return;
     ReportCustomDiag(ctx, clang::DiagnosticsEngine::Error, loc,
                      "tapa::async_mmap '%0' is handed on more than once; "
                      "take a tapa::mmap<T> instead, which each port takes "
                      "as its own async_mmap")
-        .AddString(a);
+        << name;
   }
 
  private:
-  // A non-top task's own stream port `a` is wired through to its task by
-  // name rather than as a FIFO, yet it is still one stream with one reader
-  // and one writer; report a second task taking it at `loc`. False when
-  // `a` is no such port.
-  bool MarkPassedPort(const std::string& a, clang::SourceLocation loc) {
-    if (is_top || !IsStreamPortArg(task, a)) return false;
-    if (!passed_ports.insert(a).second) {
-      ReportCustomDiag(ctx, clang::DiagnosticsEngine::Error, loc,
-                       "stream port '%0' is passed to more than one task; a "
-                       "stream has exactly one reader and one writer")
-          .AddString(a);
-    }
-    return true;
-  }
-
   std::set<std::string> handed_on;
   std::set<std::string> passed_ports;
 };
 
-// Recursively reject stream declarations below the top level of the task
-// body. `CollectStreamDecls` only sees direct children, so a stream
-// declared inside an `if`/loop/lambda would otherwise be invisible to
-// codegen — its invokes then failing in confusing downstream ways or not
-// at all.
-void DiagnoseNestedStreamDecls(UpperTaskContext& uc, const clang::Stmt* stmt) {
-  if (stmt == nullptr) return;
-  if (const auto* decl_stmt = llvm::dyn_cast<clang::DeclStmt>(stmt)) {
-    for (const clang::Decl* d : decl_stmt->decls()) {
-      const auto* var = llvm::dyn_cast<clang::VarDecl>(d);
-      if (var == nullptr) continue;
-      switch (ClassifyTapaType(var->getType())) {
-        case TapaKind::kStream:
-        case TapaKind::kStreams:
-          ReportCustomDiag(uc.ctx, clang::DiagnosticsEngine::Error,
-                           var->getLocation(),
-                           "tapa::stream '%0' must be declared at the top "
-                           "level of the task body")
-              .AddString(var->getNameAsString());
-          break;
-        default:
-          break;
-      }
-    }
-    return;
-  }
-  for (const clang::Stmt* child : stmt->children()) {
-    DiagnoseNestedStreamDecls(uc, child);
-  }
-}
-
-// --- 0. The body's shape. ---
 // Hardware keeps only an upper task's channel declarations and invokes, so a
 // statement that computes would run in software simulation and silently
 // vanish from the RTL; an upper task instantiated from a template is not
@@ -366,58 +295,51 @@ void DiagnoseUpperBody(UpperTaskContext& uc, const clang::FunctionDecl* func) {
   }
 }
 
-// --- 1. Stream (FIFO) declarations. ---
-// Scan the task body for `tapa::stream` / `tapa::streams` declarations and
-// record each (array elements expanded to `name[i]` entries) in
-// `task.streams` with its depth and VarDecl. Multi-declarator statements
-// (`tapa::stream<float> a("a"), b("b");`) contribute one entry per
-// declarator; the conformance corpus exercises that form.
-void CollectStreamDecls(UpperTaskContext& uc, const clang::FunctionDecl* func) {
-  for (const clang::Stmt* child : func->getBody()->children()) {
-    const auto* decl_stmt = llvm::dyn_cast<clang::DeclStmt>(child);
-    if (decl_stmt == nullptr) {
-      // Any stream declared inside this non-declaration statement's
-      // subtree is invisible to the collector below; diagnose it.
-      DiagnoseNestedStreamDecls(uc, child);
+// Each declarator of a top-level statement can introduce a FIFO or a FIFO
+// array. A nested declaration is invisible to hardware.
+void CollectStreamDecls(UpperTaskContext& uc, const clang::Stmt* stmt,
+                        bool nested) {
+  if (stmt == nullptr) return;
+  const auto* decls = llvm::dyn_cast<clang::DeclStmt>(stmt);
+  if (decls == nullptr) {
+    for (const clang::Stmt* child : stmt->children()) {
+      CollectStreamDecls(uc, child, /*nested=*/true);
+    }
+    return;
+  }
+  for (const clang::Decl* decl : decls->decls()) {
+    const auto* var = llvm::dyn_cast<clang::VarDecl>(decl);
+    if (var == nullptr) continue;
+    const TapaKind kind = ClassifyTapaType(var->getType());
+    if (!IsStreamInstance(kind)) continue;
+    const std::string name = var->getNameAsString();
+    if (nested) {
+      ReportCustomDiag(uc.ctx, clang::DiagnosticsEngine::Error,
+                       var->getLocation(),
+                       "tapa::stream '%0' must be declared at the top "
+                       "level of the task body")
+          << name;
       continue;
     }
-    for (const clang::Decl* d : decl_stmt->decls()) {
-      const auto* var = llvm::dyn_cast<clang::VarDecl>(d);
-      if (var == nullptr) continue;
-      const std::string name = var->getNameAsString();
-      // A FIFO holds at least one element (a writer of an empty one blocks
-      // forever), and the graph records its depth in 32 bits.
-      const auto depth_of = [&](unsigned index) -> uint64_t {
-        const int64_t depth = IntTemplateArg(var->getType(), index).value_or(0);
-        if (depth < 1 || depth > std::numeric_limits<uint32_t>::max()) {
-          ReportCustomDiag(uc.ctx, clang::DiagnosticsEngine::Error,
-                           var->getLocation(),
-                           "stream '%0' has depth %1; a stream holds 1 to "
-                           "2^32 - 1 elements")
-              << name << std::to_string(static_cast<uint64_t>(depth));
-        }
-        return static_cast<uint64_t>(depth);
-      };
-      switch (ClassifyTapaType(var->getType())) {
-        case TapaKind::kStream:
-          uc.task.streams[name] = StreamDecl{depth_of(1), var};
-          break;
-        case TapaKind::kStreams: {
-          const uint64_t depth = depth_of(2);
-          const int64_t n = IntTemplateArg(var->getType(), 1).value_or(0);
-          for (int64_t i = 0; i < n; ++i) {
-            uc.task.streams[ArrayNameAt(name, i)] = StreamDecl{depth, var};
-          }
-          break;
-        }
-        default:
-          break;
-      }
+    const bool array = kind == TapaKind::kStreams;
+    const int64_t depth =
+        IntTemplateArg(var->getType(), array ? 2 : 1).value_or(0);
+    // A zero-depth FIFO would block its writer forever.
+    if (depth < 1 || depth > std::numeric_limits<uint32_t>::max()) {
+      ReportCustomDiag(uc.ctx, clang::DiagnosticsEngine::Error,
+                       var->getLocation(),
+                       "stream '%0' has depth %1; a stream holds 1 to "
+                       "2^32 - 1 elements")
+          << name << std::to_string(static_cast<uint64_t>(depth));
+    }
+    const int64_t n = array ? IntTemplateArg(var->getType(), 1).value_or(0) : 1;
+    for (int64_t i = 0; i < n; ++i) {
+      uc.task.streams[array ? ArrayNameAt(name, i) : name] =
+          StreamDecl{static_cast<uint64_t>(depth), var};
     }
   }
 }
 
-// --- 2. Invocations. ---
 // Walk `task_obj`'s `tapa::task::invoke(...)` chain: resolve the callee task,
 // push one `Instance` per vector lane, and bind each argument to its callee
 // port — distributing array arguments across scalar ports by access position
@@ -427,13 +349,7 @@ void ParseInvocations(
     llvm::function_ref<std::string(const clang::FunctionDecl*, unsigned)>
         parameter_name,
     llvm::function_ref<bool(const clang::FunctionDecl*)> returning_pl_leaf) {
-  // The child-name mangler and the access positions, which distribute an
-  // array argument (streams/mmaps) across the scalar ports it feeds, in
-  // order of appearance.
   const auto mangler = CreateMangleContext(uc.ctx);
-  std::map<std::string, int> istreams_pos;
-  std::map<std::string, int> ostreams_pos;
-  std::map<std::string, int> mmaps_pos;
   std::map<const clang::Expr*, int> seq_pos;
   uint32_t position = 0;
 
@@ -612,8 +528,7 @@ void ParseInvocations(
             if (ClassifyTapaType(decl_ref->getType()) == TapaKind::kAsyncMmap) {
               uc.MarkHandedOn(arg_name, arg->getBeginLoc());
             }
-            set_arg(ArrayElement(arg_name, mmaps_pos[arg_name]++, decl_ref),
-                    port, pk);
+            set_arg(NextElement(arg_name, decl_ref, uc.mmaps_pos), port, pk);
           } else if (IsMmapArray(pk)) {
             // An upper task hands its whole mmaps or hmap on to another
             // upper task: each port of the child binds the parent's port in
@@ -644,31 +559,19 @@ void ParseInvocations(
                         TapaKind::kMmap);
               }
             }
-          } else if (pk == TapaKind::kIStream || pk == TapaKind::kIFrames) {
-            const std::string a =
-                ArrayElement(arg_name, istreams_pos[arg_name]++, decl_ref);
-            uc.MarkConsumer(a, task_name, inst_index, arg->getBeginLoc());
-            set_arg(a, port, pk);
-          } else if (pk == TapaKind::kOStream || pk == TapaKind::kOFrames) {
-            const std::string a =
-                ArrayElement(arg_name, ostreams_pos[arg_name]++, decl_ref);
-            uc.MarkProducer(a, task_name, inst_index, arg->getBeginLoc());
-            set_arg(a, port, pk);
-          } else if (pk == TapaKind::kIStreams) {
-            const int64_t n = IntTemplateArg(param->getType(), 1).value_or(0);
+          } else if (IsStreamInterface(pk)) {
+            const bool input = IsInputStream(pk);
+            const bool array = IsStreamArrayPort(pk);
+            const TapaKind channel =
+                array ? (input ? TapaKind::kIStream : TapaKind::kOStream) : pk;
+            auto& positions = input ? uc.istreams_pos : uc.ostreams_pos;
+            const int64_t n = array ? ArraySize(param) : 1;
             for (int64_t j = 0; j < n; ++j) {
-              const std::string a =
-                  ArrayElement(arg_name, istreams_pos[arg_name]++, decl_ref);
-              uc.MarkConsumer(a, task_name, inst_index, arg->getBeginLoc());
-              set_arg(a, ArrayNameAt(port, j), TapaKind::kIStream);
-            }
-          } else if (pk == TapaKind::kOStreams) {
-            const int64_t n = IntTemplateArg(param->getType(), 1).value_or(0);
-            for (int64_t j = 0; j < n; ++j) {
-              const std::string a =
-                  ArrayElement(arg_name, ostreams_pos[arg_name]++, decl_ref);
-              uc.MarkProducer(a, task_name, inst_index, arg->getBeginLoc());
-              set_arg(a, ArrayNameAt(port, j), TapaKind::kOStream);
+              const std::string element =
+                  NextElement(arg_name, decl_ref, positions);
+              uc.MarkEndpoint(element, input, Endpoint{task_name, inst_index},
+                              arg->getBeginLoc());
+              set_arg(element, array ? ArrayNameAt(port, j) : port, channel);
             }
           } else if (is_seq) {
             set_const(llvm::APSInt(llvm::APInt(64, seq_pos[arg]++)), port);
@@ -750,39 +653,29 @@ void ParseInvocations(
   }
 }
 
-// --- 3. Stream validation. ---
-// Post-pass over the collected streams: prune unused FIFOs (warning) and
-// report declared FIFOs with an unbalanced producer/consumer (error).
+// Prune unused FIFOs and report unbalanced producer/consumer pairs.
 void ValidateStreams(UpperTaskContext& uc) {
   for (auto it = uc.task.streams.begin(); it != uc.task.streams.end();) {
-    if (it->second.decl == nullptr) {
-      // External top-level stream port: exactly one endpoint by construction
-      // (the other side is the kernel boundary), so nothing to validate.
-      ++it;
+    const auto& [name, stream] = *it;
+    if (stream.decl == nullptr) {
+      ++it;  // The kernel boundary provides the other endpoint.
       continue;
     }
-    const bool produced = it->second.produced_by.has_value();
-    const bool consumed = it->second.consumed_by.has_value();
-    const clang::SourceLocation loc = it->second.decl->getBeginLoc();
-    if (!produced && !consumed) {
+    const auto loc = stream.decl->getBeginLoc();
+    if (!stream.produced_by && !stream.consumed_by) {
       ReportCustomDiag(uc.ctx, clang::DiagnosticsEngine::Warning, loc,
                        "stream '%0' is declared but never used")
-          .AddString(it->first);
+          << name;
       it = uc.task.streams.erase(it);
-    } else {
-      if (produced != consumed) {
-        if (consumed) {
-          ReportCustomDiag(uc.ctx, clang::DiagnosticsEngine::Error, loc,
-                           "stream '%0' is consumed but never produced")
-              .AddString(it->first);
-        } else {
-          ReportCustomDiag(uc.ctx, clang::DiagnosticsEngine::Error, loc,
-                           "stream '%0' is produced but never consumed")
-              .AddString(it->first);
-        }
-      }
-      ++it;
+      continue;
     }
+    if (!stream.produced_by || !stream.consumed_by) {
+      ReportCustomDiag(uc.ctx, clang::DiagnosticsEngine::Error, loc,
+                       "stream '%0' is %1 but never %2")
+          << name << (stream.consumed_by ? "consumed" : "produced")
+          << (stream.consumed_by ? "produced" : "consumed");
+    }
+    ++it;
   }
 }
 
@@ -818,7 +711,9 @@ void ParseUpperTask(
 
   UpperTaskContext uc(ctx, task, is_top);
   DiagnoseUpperBody(uc, func);
-  CollectStreamDecls(uc, func);
+  for (const clang::Stmt* stmt : func->getBody()->children()) {
+    CollectStreamDecls(uc, stmt, /*nested=*/false);
+  }
   ParseInvocations(uc, task_obj, parameter_name, returning_pl_leaf);
   ValidateStreams(uc);
 }
