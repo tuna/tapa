@@ -212,6 +212,25 @@ pub struct AieMovers {
 }
 
 impl Port {
+    /// A numbered argument per channel, or a single unnumbered argument.
+    fn kernel_channels(&self, target: crate::Target) -> Option<u32> {
+        use crate::Target::{XilinxHls, XilinxSlash, XilinxVitis};
+        match target {
+            XilinxHls if self.cat.is_mmap_like() => self.chan_count,
+            XilinxHls if matches!(self.cat, ArgCategory::Istreams | ArgCategory::Ostreams) => {
+                Some(self.chan_count.unwrap_or(1))
+            }
+            XilinxHls => None,
+            XilinxVitis | XilinxSlash => self.chan_count.filter(|count| *count > 0),
+        }
+    }
+
+    /// Number of arguments in [`Self::kernel_arg_names`] without allocating names.
+    #[must_use]
+    pub fn kernel_arg_count(&self, target: crate::Target) -> u32 {
+        self.kernel_channels(target).unwrap_or(1)
+    }
+
     /// Kernel argument names in declaration order, before synthesized RTL overrides.
     ///
     /// HLS single streams bind to `ap_fifo` names ending in `_s`; plural streams
@@ -219,22 +238,14 @@ impl Port {
     /// keeps the boundary name unless a nonzero channel count requests fan-out.
     #[must_use]
     pub fn kernel_arg_names(&self, target: crate::Target) -> Vec<String> {
-        use crate::Target::{XilinxHls, XilinxSlash, XilinxVitis};
         let base = sanitize_array_name(&self.name);
-        let channels = match (target, self.cat) {
-            // A frame port never reaches a kernel boundary (graph validation).
-            (XilinxHls, ArgCategory::Scalar | ArgCategory::Iframes | ArgCategory::Oframes) => None,
-            (XilinxHls, ArgCategory::Istream | ArgCategory::Ostream) => {
-                return vec![format!("{base}_s")];
-            }
-            (XilinxHls, ArgCategory::Istreams | ArgCategory::Ostreams) => {
-                Some(self.chan_count.unwrap_or(1))
-            }
-            (XilinxHls, ArgCategory::Mmap | ArgCategory::AsyncMmap) => self.chan_count,
-            (XilinxVitis | XilinxSlash, _) => self.chan_count.filter(|count| *count > 0),
-        };
-        match channels {
+        match self.kernel_channels(target) {
             Some(count) => (0..count).map(|i| format!("{base}_{i}")).collect(),
+            None if target == crate::Target::XilinxHls
+                && matches!(self.cat, ArgCategory::Istream | ArgCategory::Ostream) =>
+            {
+                vec![format!("{base}_s")]
+            }
             None => vec![base],
         }
     }

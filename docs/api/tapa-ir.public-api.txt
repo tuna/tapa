@@ -2735,6 +2735,7 @@ pub tapa_ir::port::Port::ring: core::option::Option<u32>
 pub tapa_ir::port::Port::stream_depth: core::option::Option<u32>
 pub tapa_ir::port::Port::width: u32
 impl tapa_ir::port::Port
+pub fn tapa_ir::port::Port::kernel_arg_count(&self, tapa_ir::target::Target) -> u32
 pub fn tapa_ir::port::Port::kernel_arg_names(&self, tapa_ir::target::Target) -> alloc::vec::Vec<alloc::string::String>
 impl core::clone::Clone for tapa_ir::port::Port
 pub fn tapa_ir::port::Port::clone(&self) -> tapa_ir::port::Port
@@ -6038,6 +6039,7 @@ pub tapa_ir::Port::ring: core::option::Option<u32>
 pub tapa_ir::Port::stream_depth: core::option::Option<u32>
 pub tapa_ir::Port::width: u32
 impl tapa_ir::port::Port
+pub fn tapa_ir::port::Port::kernel_arg_count(&self, tapa_ir::target::Target) -> u32
 pub fn tapa_ir::port::Port::kernel_arg_names(&self, tapa_ir::target::Target) -> alloc::vec::Vec<alloc::string::String>
 impl core::clone::Clone for tapa_ir::port::Port
 pub fn tapa_ir::port::Port::clone(&self) -> tapa_ir::port::Port
