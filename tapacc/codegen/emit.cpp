@@ -23,15 +23,15 @@ void EmitDummyStreamRW(const clang::ParmVarDecl* param, TapaKind kind,
     return;
   }
   const std::string name = TaskPortName(param);
-  const int64_t count = array ? ArraySize(param) : 1;
+  const uint32_t count = array ? ArraySize(param) : 1;
   std::string type;
   if (!IsInputStream(kind)) {
     type = qdma ? "qdma_axis<" + std::to_string(AxisDataWidth(param)) +
                       ", 0, 0, 0>"
                 : ElementTypeName(param);
   }
-  for (int64_t i = 0; i < count; ++i) {
-    const std::string n = array ? ArrayNameAt(name, static_cast<int>(i)) : name;
+  for (uint32_t i = 0; i < count; ++i) {
+    const std::string n = array ? ArrayNameAt(name, i) : name;
     if (IsInputStream(kind)) {
       out.Line("{ auto val = " + n + ".read(); }");
       if (!qdma) out.Line("{ auto val = " + n + ".peek(nullptr); }");
@@ -47,9 +47,9 @@ std::vector<std::string> ControlPortNames(const clang::ParmVarDecl* param,
   if (!IsMmapArray(kind))
     return {IsMmapInterface(kind) ? OffsetName(name) : name};
   std::vector<std::string> names;
-  const int64_t count = ArraySize(param);
-  for (int64_t i = 0; i < count; ++i) {
-    names.push_back(ArrayElemOffset(name, static_cast<int>(i)));
+  const uint32_t count = ArraySize(param);
+  for (uint32_t i = 0; i < count; ++i) {
+    names.push_back(ArrayElemOffset(name, i));
   }
   return names;
 }

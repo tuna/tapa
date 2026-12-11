@@ -51,6 +51,15 @@ TEST(TypeArgs, IntegralArgs) {
   // the as-written path stores them as unevaluated expressions.
   EXPECT_EQ(IntTemplateArg(b.param->getType(), 1), 2);
   EXPECT_EQ(IntTemplateArg(b.param->getType(), 2), 8);
+
+  // Expansion sites must keep the full unsigned range but skip a count
+  // the graph cannot represent, even before the owner diagnoses it.
+  auto counts = ParseProbe(
+      "template<class, unsigned long long> struct Channels {}; "
+      "void probe(Channels<int, 4294967295ULL>& ok, "
+      "Channels<int, 4294967296ULL>& overflow);");
+  EXPECT_EQ(ArraySize(counts.fn->getParamDecl(0)), 4294967295u);
+  EXPECT_EQ(ArraySize(counts.fn->getParamDecl(1)), 0u);
 }
 
 TEST(TypeArgs, IntArgMissingIsNullopt) {

@@ -34,13 +34,11 @@ std::optional<std::string> ArrayElementArg(
   if (base == nullptr) return std::nullopt;
   const std::optional<llvm::APSInt> index =
       op->getArg(1)->getIntegerConstantExpr(ctx);
-  const int64_t length = IntTemplateArg(base->getType(), 1).value_or(0);
-  if (!index || index->isNegative() || index->getActiveBits() > 63 ||
-      index->getExtValue() >= length) {
+  if (!index || index->isNegative() || index->getActiveBits() > 32 ||
+      index->getZExtValue() >= ArraySize(base->getDecl())) {
     return std::nullopt;
   }
-  return ArrayNameAt(base->getNameInfo().getAsString(),
-                     static_cast<int>(index->getExtValue()));
+  return ArrayNameAt(base->getNameInfo().getAsString(), index->getZExtValue());
 }
 
 // Whether an evaluated value survives the task graph's 64-bit constant
@@ -165,7 +163,7 @@ std::string NextElement(const std::string& name, const clang::DeclRefExpr* ref,
       !IsStreamArrayPort(kind)) {
     return name;
   }
-  const int64_t len = IntTemplateArg(ref->getType(), 1).value_or(0);
+  const uint32_t len = ArraySize(ref->getDecl());
   return len > 0 ? ArrayNameAt(name, positions[name]++ % len) : name;
 }
 
@@ -325,8 +323,9 @@ void CollectStreamDecls(UpperTaskContext& uc, const clang::Stmt* stmt,
                        "2^32 - 1 elements")
           << name << std::to_string(static_cast<uint64_t>(depth));
     }
-    const int64_t n = array ? IntTemplateArg(var->getType(), 1).value_or(0) : 1;
-    for (int64_t i = 0; i < n; ++i) {
+    const uint32_t n =
+        array ? GraphSizeArg(var, 1, "channel count").value_or(0) : 1;
+    for (uint32_t i = 0; i < n; ++i) {
       uc.task.streams[array ? ArrayNameAt(name, i) : name] =
           StreamDecl{static_cast<uint64_t>(depth), var};
     }
@@ -450,8 +449,8 @@ void BindPort(UpperTaskContext& uc, Instance& instance,
     const TapaKind channel =
         array ? (input ? TapaKind::kIStream : TapaKind::kOStream) : kind;
     auto& positions = input ? uc.istreams_pos : uc.ostreams_pos;
-    const int64_t n = array ? ArraySize(param) : 1;
-    for (int64_t i = 0; i < n; ++i) {
+    const uint32_t n = array ? ArraySize(param) : 1;
+    for (uint32_t i = 0; i < n; ++i) {
       const std::string element = NextElement(name, ref, positions);
       uc.MarkEndpoint(element, input, endpoint, loc);
       instance.args[array ? ArrayNameAt(port, i) : port] =
@@ -482,8 +481,8 @@ void BindPort(UpperTaskContext& uc, Instance& instance,
     if (kind == TapaKind::kHmap) {
       instance.args[port] = Arg::Named(name, TapaKind::kMmap);
     } else {
-      const int64_t n = ArraySize(param);
-      for (int64_t i = 0; i < n; ++i) {
+      const uint32_t n = ArraySize(param);
+      for (uint32_t i = 0; i < n; ++i) {
         instance.args[ArrayNameAt(port, i)] =
             Arg::Named(ArrayNameAt(name, i), TapaKind::kMmap);
       }

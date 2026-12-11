@@ -1,6 +1,7 @@
 #ifndef TAPA_CODEGEN_CONVENTIONS_H_
 #define TAPA_CODEGEN_CONVENTIONS_H_
 
+#include <cstdint>
 #include <map>
 #include <optional>
 #include <string>
@@ -35,12 +36,12 @@ inline std::string RingShapeName(std::string_view base) {
 
 // The i-th channel of an `mmaps` port as a flat offset parameter:
 // "<base>_<i>_offset".
-inline std::string ArrayElemOffset(std::string_view base, int i) {
+inline std::string ArrayElemOffset(std::string_view base, uint32_t i) {
   return std::string(base) + "_" + std::to_string(i) + "_offset";
 }
 
 // The i-th element of an array interface as a C++ subscript: "<base>[<i>]".
-inline std::string ArrayNameAt(std::string_view base, int i) {
+inline std::string ArrayNameAt(std::string_view base, uint32_t i) {
   return std::string(base) + "[" + std::to_string(i) + "]";
 }
 

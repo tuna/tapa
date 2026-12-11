@@ -54,7 +54,10 @@ cc_library(
     srcs = ["type_args.cpp"],
     hdrs = ["type_args.h"],
     copts = TAPACC_COPTS,
-    deps = [CLANG_TOOLING],
+    deps = [
+        ":diag",
+        CLANG_TOOLING,
+    ],
 )
 
 cc_library(

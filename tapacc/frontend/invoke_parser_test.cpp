@@ -877,6 +877,7 @@ TEST(InvokeParser, AStreamHoldsAtLeastOneElement) {
     void Top() {
       tapa::stream<int, 0> q;
       tapa::streams<int, 2, 0> qs;
+      tapa::streams<int, -1> invalid;
       tapa::stream<int, 1> ok;
       tapa::task()
           .invoke(Src, q)
@@ -890,11 +891,14 @@ TEST(InvokeParser, AStreamHoldsAtLeastOneElement) {
   const test_support::TreePipelineRun run = test_support::RunTreePipeline(
       {test_support::VirtualTu{"/proj/depth.cpp", kCode}}, "Top",
       testing::TempDir() + "/depth", {"-std=c++17"});
-  ASSERT_EQ(run.diags.size(), 2u) << run.json;
+  ASSERT_EQ(run.diags.size(), 3u) << run.json;
   EXPECT_NE(run.diags[0].find("stream 'q' has depth 0"), std::string::npos)
       << run.diags[0];
   EXPECT_NE(run.diags[1].find("stream 'qs' has depth 0"), std::string::npos)
       << run.diags[1];
+  EXPECT_NE(run.diags[2].find("stream 'invalid' has channel count -1"),
+            std::string::npos)
+      << run.diags[2];
 }
 
 TEST(InvokeParser, AnMmapsRegionIsNotBoundByIndex) {

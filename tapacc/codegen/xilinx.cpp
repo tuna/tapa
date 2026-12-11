@@ -45,7 +45,7 @@ void EmitControl(const std::string& name, Lvl level, CodeSink& out) {
 
 // HLS interface pragmas for the FIFO(s) of the stream port `name`: one, or
 // `channels` of an istreams/ostreams port.
-void EmitLowerStream(const std::string& name, TapaKind kind, int64_t channels,
+void EmitLowerStream(const std::string& name, TapaKind kind, uint32_t channels,
                      CodeSink& out) {
   out.Pragma({"HLS disaggregate variable =", name});
 
@@ -55,9 +55,8 @@ void EmitLowerStream(const std::string& name, TapaKind kind, int64_t channels,
   }
 
   const bool is_input = IsInputStream(kind);
-  for (int64_t i = 0; i < channels; ++i) {
-    const std::string n =
-        is_array ? ArrayNameAt(name, static_cast<int>(i)) : name;
+  for (uint32_t i = 0; i < channels; ++i) {
+    const std::string n = is_array ? ArrayNameAt(name, i) : name;
     const std::string fifo = FifoVar(n);
     out.Pragma({"HLS interface ap_fifo port =", fifo});
     out.Pragma({"HLS aggregate variable =", fifo, "bit"});

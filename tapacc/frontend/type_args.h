@@ -61,8 +61,16 @@ uint32_t ScalarWidth(const clang::ASTContext& ctx, clang::QualType type);
 // Byte-aligned TDATA width of the unsigned QDMA envelope at the Vitis top.
 uint32_t AxisDataWidth(const clang::ParmVarDecl* param);
 
-// Channel count (template arg at index 1) of an array-interface port, or 0.
-int64_t ArraySize(const clang::ParmVarDecl* param);
+// A dimension in the task graph's unsigned 32-bit range. Its owner names
+// the field to diagnose an overflow. Later expansion sites skip invalid
+// dimensions even when processing another translation unit first.
+std::optional<uint32_t> GraphSizeArg(const clang::ValueDecl* decl, unsigned idx,
+                                     const char* what = nullptr);
+
+// Channel count of an array-interface port or channel declaration, or 0.
+inline uint32_t ArraySize(const clang::ValueDecl* decl) {
+  return GraphSizeArg(decl, 1).value_or(0);
+}
 
 }  // namespace tapa::cc
 

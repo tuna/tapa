@@ -1,8 +1,6 @@
 #include "ports.h"
 
 #include <cstdint>
-#include <limits>
-#include <optional>
 #include <string>
 #include <utility>
 
@@ -18,24 +16,6 @@
 namespace tapa::cc {
 
 namespace {
-
-// An integral template argument at `idx`, which the task graph records in
-// 32 bits, or nullopt when the argument is absent. One that does not fit is
-// an error rather than a wrapped value.
-std::optional<uint32_t> IntArg(const clang::ASTContext& ctx,
-                               const clang::ParmVarDecl* param, unsigned idx,
-                               const char* what) {
-  const auto n = IntTemplateArg(param->getType(), idx);
-  if (!n) return std::nullopt;
-  if (*n < 0 || *n > std::numeric_limits<uint32_t>::max()) {
-    ReportCustomDiag(ctx, clang::DiagnosticsEngine::Error, param->getLocation(),
-                     "parameter '%0' has %1 %2; the task graph records it in "
-                     "32 bits")
-        << param->getNameAsString() << what << std::to_string(*n);
-    return std::nullopt;
-  }
-  return static_cast<uint32_t>(*n);
-}
 
 // Stream channels and async_mmap have connection identity. Other memory
 // interfaces are pointer-like handles, passed by value like scalars.
@@ -131,21 +111,21 @@ std::vector<Port> BuildPorts(const clang::ASTContext& ctx,
     }
     if (kind == TapaKind::kMmaps) {
       // Expand to one mmap port per channel.
-      const uint32_t n = IntArg(ctx, param, 1, "channel count").value_or(0);
+      const uint32_t n = GraphSizeArg(param, 1, "channel count").value_or(0);
       for (uint32_t i = 0; i < n; ++i) {
-        ports.push_back(Port{ArrayNameAt(name, static_cast<int>(i)),
-                             TapaKind::kMmap, elem + "*", width});
+        ports.push_back(
+            Port{ArrayNameAt(name, i), TapaKind::kMmap, elem + "*", width});
       }
       continue;
     }
     Port port{name, kind, stream ? elem : elem + "*", width};
     if (IsStreamArrayPort(kind)) {
-      port.chan_count = IntArg(ctx, param, 1, "channel count");
+      port.chan_count = GraphSizeArg(param, 1, "channel count");
     } else if (IsFramesPort(kind)) {
-      port.frame = IntArg(ctx, param, 1, "frame size");
+      port.frame = GraphSizeArg(param, 1, "frame size");
     } else if (kind == TapaKind::kHmap) {
-      port.chan_count = IntArg(ctx, param, 1, "chan_count");
-      port.chan_size = IntArg(ctx, param, 2, "chan_size");
+      port.chan_count = GraphSizeArg(param, 1, "chan_count");
+      port.chan_size = GraphSizeArg(param, 2, "chan_size");
     }
     ports.push_back(std::move(port));
   }

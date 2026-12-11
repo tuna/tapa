@@ -119,7 +119,7 @@ TEST(Ports, HmapChanSizeFitsIn32Bits) {
 TEST(Ports, IntegralArgsFitIn32Bits) {
   for (const char* signature : {
            "void probe(tapa::hmap<char, -1, 8> h);",
-           "void probe(tapa::istreams<float, -1> s);",
+           "void probe(tapa::istreams<float, -1>& s);",
            "void probe(tapa::mmaps<float, -2> m);",
        }) {
     auto b = ParseProbe(signature);

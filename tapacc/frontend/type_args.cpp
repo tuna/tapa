@@ -3,7 +3,10 @@
 #include "clang/AST/Decl.h"
 #include "clang/AST/DeclTemplate.h"
 #include "clang/Basic/LangOptions.h"
+#include "llvm/ADT/StringExtras.h"
 #include "llvm/Support/raw_ostream.h"
+
+#include "diag.h"
 
 namespace tapa::cc {
 
@@ -90,8 +93,22 @@ uint32_t ElementWidth(const clang::ParmVarDecl* param) {
   return 0;
 }
 
-int64_t ArraySize(const clang::ParmVarDecl* param) {
-  return IntTemplateArg(param->getType(), 1).value_or(0);
+std::optional<uint32_t> GraphSizeArg(const clang::ValueDecl* decl, unsigned idx,
+                                     const char* what) {
+  const auto* arg = CanonicalArg(PeelType(decl->getType()), idx);
+  if (!arg || arg->getKind() != clang::TemplateArgument::Integral)
+    return std::nullopt;
+  const auto& n = arg->getAsIntegral();
+  if (!n.isNegative() && n.getActiveBits() <= 32)
+    return static_cast<uint32_t>(n.getZExtValue());
+  if (what) {
+    ReportCustomDiag(decl->getASTContext(), clang::DiagnosticsEngine::Error,
+                     decl->getLocation(),
+                     "%0 '%1' has %2 %3; the task graph records it in 32 bits")
+        << (llvm::isa<clang::ParmVarDecl>(decl) ? "parameter" : "stream")
+        << decl->getNameAsString() << what << llvm::toString(n, 10);
+  }
+  return std::nullopt;
 }
 
 std::optional<uint32_t> ArbitraryIntWidth(clang::QualType type) {
