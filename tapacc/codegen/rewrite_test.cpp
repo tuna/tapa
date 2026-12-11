@@ -522,6 +522,17 @@ TEST(Rewrite, UpperTaskBecomesShellWithOffsets) {
   // Middle-level scalar/offset ports get ap_none register pragmas.
   EXPECT_TRUE(Contains(code, "#pragma HLS interface ap_none port = a_offset"));
   EXPECT_TRUE(Contains(code, "#pragma HLS interface ap_none port = n"));
+
+  const std::string forwarded = Rewrite("forward_async", R"tapa(
+void Leaf(tapa::async_mmap<int>& mem) {}
+void Forward(tapa::async_mmap<int>& addr) { tapa::task().invoke(Leaf, addr); }
+)tapa",
+                                        "Forward");
+  EXPECT_TRUE(Contains(forwarded, "void Forward(uint64_t addr_offset)"));
+  EXPECT_TRUE(Contains(
+      forwarded, "#pragma HLS interface ap_none port = addr_offset register"));
+  EXPECT_TRUE(
+      Contains(forwarded, "reinterpret_cast<volatile uint8_t&>(addr_offset)"));
 }
 
 // A declaration may leave its parameters unnamed. The offset rename used
@@ -1057,6 +1068,9 @@ constexpr char kTargetAttr[] = R"cpp(
 TEST(Rewrite, TargetAttrIsDroppedOnceConsumed) {
   const std::string code = Rewrite("target", kTargetAttr, "TargetTop");
   ASSERT_NE(code.find("#ifdef TAPA_TASK_DEF_TargetTask"), std::string::npos)
+      << code;
+  // The ignored task keeps its mmap parameter, unlike its upper caller.
+  EXPECT_TRUE(Contains(code, "reinterpret_cast<volatile uint8_t&>(mem)"))
       << code;
   EXPECT_FALSE(Contains(code, "[[tapa::target")) << code;
   EXPECT_FALSE(Contains(code, "[[#ifdef")) << code;

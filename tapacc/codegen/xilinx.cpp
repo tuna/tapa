@@ -34,6 +34,14 @@ Lvl LvlOf(TaskLevel level, bool is_top, bool is_vitis) {
   return Lvl::kMiddle;
 }
 
+void EmitControl(const std::string& name, Lvl level, CodeSink& out) {
+  if (level == Lvl::kTop) {
+    out.Pragma({"HLS interface s_axilite port =", name, "bundle = control"});
+  } else {
+    out.Pragma({"HLS interface ap_none port =", name, "register"});
+  }
+}
+
 // HLS interface pragmas for the FIFO(s) of the stream port `name`: one, or
 // `channels` of an istreams/ostreams port.
 void EmitLowerStream(const std::string& name, TapaKind kind, int64_t channels,
@@ -138,9 +146,8 @@ void XilinxBackend::EmitStreamPort(const PortContext& p, CodeSink& out) const {
   if (lvl == Lvl::kTop && p.ring) {
     // The ring's base address; its counters follow the last parameter.
     const std::string offset = OffsetName(p.param->getNameAsString());
-    out.Pragma({"HLS interface s_axilite port =", offset, "bundle = control"});
-    out.Line("{ auto val = reinterpret_cast<volatile uint8_t&>(" + offset +
-             "); }");
+    EmitControl(offset, lvl, out);
+    EmitDummyRead(offset, out);
     return;
   }
   if (lvl == Lvl::kTop) {
@@ -160,56 +167,21 @@ void XilinxBackend::EmitStreamPort(const PortContext& p, CodeSink& out) const {
 }
 
 void XilinxBackend::EmitMmapPort(const PortContext& p, CodeSink& out) const {
-  const Lvl lvl = LvlOf(p.level, p.is_top, is_vitis_);
-  const std::string name = p.param->getNameAsString();
-  switch (lvl) {
-    case Lvl::kLower:
-      if (p.kind == TapaKind::kMmaps) {
-        out.Line("#error mmaps not supported for lower level tasks");
-      } else if (p.kind == TapaKind::kHmap) {
-        out.Line("#error hmap not supported for lower level tasks");
-      } else {
-        out.Pragma({"HLS interface m_axi port =", name,
-                    "offset = direct bundle =", name});
-      }
-      break;
-    case Lvl::kMiddle:
-      if (IsMmapArray(p.kind)) {
-        for (int64_t i = 0; i < ArraySize(p.param); ++i) {
-          out.Pragma({"HLS interface ap_none port =",
-                      ArrayElemOffset(name, static_cast<int>(i)), "register"});
-        }
-      } else {
-        out.Pragma(
-            {"HLS interface ap_none port =", OffsetName(name), "register"});
-      }
-      EmitDummyMmapOrScalarRW(p.param, p.kind, out);
-      break;
-    case Lvl::kTop:
-      if (IsMmapArray(p.kind)) {
-        for (int64_t i = 0; i < ArraySize(p.param); ++i) {
-          out.Pragma({"HLS interface s_axilite port =",
-                      ArrayElemOffset(name, static_cast<int>(i)),
-                      "bundle = control"});
-        }
-      } else {
-        out.Pragma({"HLS interface s_axilite port =", OffsetName(name),
-                    "bundle = control"});
-      }
-      EmitDummyMmapOrScalarRW(p.param, p.kind, out);
-      break;
+  if (p.level == TaskLevel::kUpper) return EmitScalarPort(p, out);
+  if (IsMmapArray(p.kind)) {
+    out.Line(std::string("#error ") + TapaTypeName(p.kind) +
+             " not supported for lower level tasks");
+    return;
   }
+  const std::string name = p.param->getNameAsString();
+  out.Pragma(
+      {"HLS interface m_axi port =", name, "offset = direct bundle =", name});
 }
 
 void XilinxBackend::EmitAsyncMmapPort(const PortContext& p,
                                       CodeSink& out) const {
-  const Lvl lvl = LvlOf(p.level, p.is_top, is_vitis_);
-  if (lvl == Lvl::kLower) {
-    EmitLowerAsyncMmap(p.param->getNameAsString(), out);
-  } else {
-    // Middle/top async_mmap is handled like a scalar offset register.
-    EmitScalarPort(p, out);
-  }
+  if (p.level == TaskLevel::kUpper) return EmitScalarPort(p, out);
+  EmitLowerAsyncMmap(p.param->getNameAsString(), out);
 }
 
 std::string XilinxBackend::GenerateMover(const Mover& mover) const {
@@ -245,21 +217,11 @@ std::string XilinxBackend::GenerateMover(const Mover& mover) const {
 
 void XilinxBackend::EmitScalarPort(const PortContext& p, CodeSink& out) const {
   const Lvl lvl = LvlOf(p.level, p.is_top, is_vitis_);
-  const std::string name = p.param->getNameAsString();
-  switch (lvl) {
-    case Lvl::kLower:
-      break;  // no interface pragma for lower-level scalars
-    case Lvl::kMiddle:
-    case Lvl::kTop:
-      if (lvl == Lvl::kTop) {
-        out.Pragma(
-            {"HLS interface s_axilite port =", name, "bundle = control"});
-      } else {
-        out.Pragma({"HLS interface ap_none port =", name, "register"});
-      }
-      EmitDummyMmapOrScalarRW(p.param, p.kind, out);
-      break;
+  if (lvl == Lvl::kLower) return;
+  for (const auto& name : ControlPortNames(p.param, p.kind)) {
+    EmitControl(name, lvl, out);
   }
+  EmitDummyMmapOrScalarRW(p.param, p.kind, out);
 }
 
 namespace {
@@ -296,9 +258,9 @@ void RewriteDeclSignature(const TaskModel& task, Lvl lvl,
       }
     } else if (IsMmapArray(kind)) {
       std::string text;
-      for (int64_t i = 0; i < ArraySize(param); ++i) {
+      for (const auto& offset : ControlPortNames(param, kind)) {
         if (!text.empty()) text += ", ";
-        text += "uint64_t" + named(ArrayElemOffset(name, static_cast<int>(i)));
+        text += "uint64_t" + named(offset);
       }
       edits.ReplaceText(param->getSourceRange(), text);
     } else if (lvl == Lvl::kTop && IsSingleStreamPort(kind)) {
@@ -443,17 +405,13 @@ std::string XilinxBackend::InterfaceLines(const TaskModel& task,
     }
     for (const std::string& name : ring_names) {
       const std::string host = RingHostFramesName(name);
-      const std::string kernel = RingKernelFramesName(name);
-      sink.Pragma({"HLS interface s_axilite port =", host, "bundle = control"});
-      sink.Line("{ auto val = reinterpret_cast<volatile uint8_t&>(" + host +
-                "); }");
-      sink.Pragma(
-          {"HLS interface s_axilite port =", kernel, "bundle = control"});
-      sink.Line(kernel + " = 0;");
-      const std::string shape = RingShapeName(name);
-      sink.Pragma(
-          {"HLS interface s_axilite port =", shape, "bundle = control"});
-      sink.Line(shape + " = 0;");
+      EmitControl(host, lvl, sink);
+      EmitDummyRead(host, sink);
+      for (const auto& output :
+           {RingKernelFramesName(name), RingShapeName(name)}) {
+        EmitControl(output, lvl, sink);
+        sink.Line(output + " = 0;");
+      }
       sink.Line("");
     }
   }

@@ -2,6 +2,7 @@
 #define TAPA_CODEGEN_EMIT_H_
 
 #include <string>
+#include <vector>
 
 #include "clang/AST/Decl.h"
 #include "clang/AST/Stmt.h"
@@ -17,6 +18,14 @@ namespace tapa::cc {
 // (no peek; a qdma_axis write type).
 void EmitDummyStreamRW(const clang::ParmVarDecl* param, TapaKind kind,
                        CodeSink& out, bool qdma);
+
+// Upper-task control registers, in signature order. A memory interface
+// contributes its base address or one address per channel.
+std::vector<std::string> ControlPortNames(const clang::ParmVarDecl* param,
+                                          TapaKind kind);
+
+void EmitDummyRead(const std::string& name, CodeSink& out,
+                   bool is_const = false);
 
 // Emit a dummy volatile read of an mmap offset / scalar (or each channel of an
 // mmap array) so the port survives dead-code elimination.

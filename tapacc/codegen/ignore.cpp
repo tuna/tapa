@@ -16,7 +16,9 @@ void IgnoreBackend::EmitStreamPort(const PortContext& p, CodeSink& out) const {
 }
 
 void IgnoreBackend::EmitMmapPort(const PortContext& p, CodeSink& out) const {
-  EmitDummyMmapOrScalarRW(p.param, p.kind, out);
+  // The ignored task keeps its original signature, including memory ports.
+  EmitDummyRead(p.param->getNameAsString(), out,
+                p.param->getType().getNonReferenceType().isConstQualified());
 }
 
 void IgnoreBackend::EmitAsyncMmapPort(const PortContext& p,

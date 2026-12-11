@@ -41,20 +41,30 @@ void EmitDummyStreamRW(const clang::ParmVarDecl* param, TapaKind kind,
   }
 }
 
+std::vector<std::string> ControlPortNames(const clang::ParmVarDecl* param,
+                                          TapaKind kind) {
+  const std::string name = param->getNameAsString();
+  if (!IsMmapArray(kind))
+    return {IsMmapInterface(kind) ? OffsetName(name) : name};
+  std::vector<std::string> names;
+  const int64_t count = ArraySize(param);
+  for (int64_t i = 0; i < count; ++i) {
+    names.push_back(ArrayElemOffset(name, static_cast<int>(i)));
+  }
+  return names;
+}
+
+void EmitDummyRead(const std::string& name, CodeSink& out, bool is_const) {
+  const std::string qual = is_const ? "const " : "";
+  out.Line("{ auto val = reinterpret_cast<volatile " + qual + "uint8_t&>(" +
+           name + "); }");
+}
+
 void EmitDummyMmapOrScalarRW(const clang::ParmVarDecl* param, TapaKind kind,
                              CodeSink& out) {
-  const std::string name = param->getNameAsString();
-  if (IsMmapArray(kind)) {
-    for (int64_t i = 0; i < ArraySize(param); ++i) {
-      out.Line("{ auto val = reinterpret_cast<volatile uint8_t&>(" +
-               ArrayElemOffset(name, static_cast<int>(i)) + "); }");
-    }
-  } else {
-    const std::string ref = kind == TapaKind::kMmap ? OffsetName(name) : name;
-    const std::string qual =
-        param->getType().isConstQualified() ? "const " : "";
-    out.Line("{ auto val = reinterpret_cast<volatile " + qual + "uint8_t&>(" +
-             ref + "); }");
+  for (const auto& name : ControlPortNames(param, kind)) {
+    EmitDummyRead(name, out,
+                  !IsMmapArray(kind) && param->getType().isConstQualified());
   }
 }
 
