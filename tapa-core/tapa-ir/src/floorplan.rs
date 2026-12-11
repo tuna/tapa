@@ -10,6 +10,7 @@
 //! constraints.
 
 use std::collections::BTreeMap;
+use std::convert::Infallible;
 
 use serde::{Deserialize, Serialize};
 
@@ -44,17 +45,12 @@ pub const fn floorplanned_fifo_storage_depth(logical_depth: u32) -> u32 {
 /// upstream `RESOURCES` iteration order is `FF, LUT, BRAM_18K, DSP, URAM`,
 /// which consumers reproduce where solver parity matters.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(default, deny_unknown_fields)]
 pub struct Area {
-    #[serde(default)]
     pub lut: u64,
-    #[serde(default)]
     pub ff: u64,
-    #[serde(default)]
     pub bram_18k: u64,
-    #[serde(default)]
     pub dsp: u64,
-    #[serde(default)]
     pub uram: u64,
 }
 
@@ -74,13 +70,7 @@ impl Area {
     /// can name the accounting invariant that broke.
     #[must_use]
     pub fn checked_sub(self, other: Self) -> Option<Self> {
-        Some(Self {
-            lut: self.lut.checked_sub(other.lut)?,
-            ff: self.ff.checked_sub(other.ff)?,
-            bram_18k: self.bram_18k.checked_sub(other.bram_18k)?,
-            dsp: self.dsp.checked_sub(other.dsp)?,
-            uram: self.uram.checked_sub(other.uram)?,
-        })
+        self.checked_combine(other, u64::checked_sub)
     }
 
     /// Add `count` instances' worth of `other`, refusing to wrap.
@@ -89,25 +79,21 @@ impl Area {
     /// aggregate blew up.
     #[must_use]
     pub fn checked_add_scaled(self, other: Self, count: u64) -> Option<Self> {
-        let add = |a: u64, b: u64| a.checked_add(b.checked_mul(count)?);
-        Some(Self {
-            lut: add(self.lut, other.lut)?,
-            ff: add(self.ff, other.ff)?,
-            bram_18k: add(self.bram_18k, other.bram_18k)?,
-            dsp: add(self.dsp, other.dsp)?,
-            uram: add(self.uram, other.uram)?,
-        })
+        self.checked_combine(other, |a, b| a.checked_add(b.checked_mul(count)?))
+    }
+
+    fn checked_combine(
+        self,
+        other: Self,
+        combine: impl Fn(u64, u64) -> Option<u64>,
+    ) -> Option<Self> {
+        Self::try_from_amounts(|r| combine(r.amount(&self), r.amount(&other)).ok_or(())).ok()
     }
 
     /// Build an area by asking `amount` for each resource class.
     pub fn from_amounts(mut amount: impl FnMut(Resource) -> u64) -> Self {
-        Self {
-            lut: amount(Resource::Lut),
-            ff: amount(Resource::Ff),
-            bram_18k: amount(Resource::Bram18k),
-            dsp: amount(Resource::Dsp),
-            uram: amount(Resource::Uram),
-        }
+        let Ok(area) = Self::try_from_amounts::<Infallible>(|r| Ok(amount(r)));
+        area
     }
 
     /// [`Area::from_amounts`] for a fallible source, such as a report whose
