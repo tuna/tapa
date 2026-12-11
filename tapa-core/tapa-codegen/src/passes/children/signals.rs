@@ -19,9 +19,7 @@ use super::fsm::{
 use super::instance::{ChildInstance, ChildMmapBinding, ChildMmapBindings};
 use crate::instance_signals::InstanceSignals;
 use crate::passes::async_mmap;
-use crate::passes::{
-    bit_range, control_signals, distributed_control, TaskControl, TaskStageInputs,
-};
+use crate::passes::{bit_range, distributed_control, ControlSource, TaskControl, TaskStageInputs};
 use crate::rtl_state::MMapConnection;
 use crate::state::views::{DesignView, ModuleTable};
 use crate::{m_axi, program};
@@ -145,7 +143,7 @@ fn wire_child_instance(
                 stage.forward(fsm, simple_port(sig.is_done_name(), Direction::Output));
             }
             add_fsm_control_logic(fsm, sig);
-            pipeline_instance_signals(stage, fsm, inst);
+            pipeline_instance_signals(stage, fsm, inst)?;
         }
     }
     let (reset_n, bridge_reset) = instance_reset_exprs(distributed, inst.logical_inst_name);
@@ -203,12 +201,11 @@ fn pipeline_instance_signals(
     stage: &mut ChildStageCtx<'_, '_>,
     fsm: &mut MutableModule,
     inst: &ChildInstance<'_>,
-) {
+) -> Result<(), crate::error::CodegenError> {
     let child = stage.design.tasks.get(inst.child_name);
+    let source = ControlSource::Parent(stage.mmap_conns);
     for (port, arg) in inst.args {
-        for (output, driver) in
-            control_signals(child, inst.sig.instance_name(), port, arg, stage.mmap_conns)
-        {
+        for (output, driver) in source.signals(child, inst.sig.instance_name(), port, arg)? {
             let width = if arg.cat.is_scalar() {
                 resolve_child_scalar_width(stage, inst.child_name, port)
             } else {
@@ -217,6 +214,7 @@ fn pipeline_instance_signals(
             add_pipeline_stage(stage, fsm, &output, driver, width);
         }
     }
+    Ok(())
 }
 
 /// All four declarations use the same range, including symbolic HLS widths.

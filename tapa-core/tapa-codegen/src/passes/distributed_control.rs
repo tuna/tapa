@@ -7,7 +7,7 @@ use tapa_ir::transforms::{FlatProjection, OccurrenceId};
 use tapa_ir::{
     control_pipeline_instance_name, global_controller_instance_name,
     local_controller_instance_name, scope_controller_instance_name, ControlChannel, PipelineScheme,
-    RoutedChannel,
+    RoutedChannel, TaskInstance,
 };
 use tapa_protocol::{
     HANDSHAKE_CLK, HANDSHAKE_DONE, HANDSHAKE_IDLE, HANDSHAKE_READY, HANDSHAKE_RST_N,
@@ -16,10 +16,10 @@ use tapa_protocol::{
 use tapa_rtl::builder::{
     AlwaysBlock, ContinuousAssign, Expr, ModuleInstance, ParamArg, PortArg, Statement,
 };
-use tapa_rtl::module::{sanitize_array_name, sanitize_identifier_name};
+use tapa_rtl::module::sanitize_identifier_name;
 use tapa_rtl::mutation::{reg, wide_reg, wire};
 
-use super::{control_signals, invalid_floorplan, parse_atomic_region, width_wire};
+use super::{invalid_floorplan, parse_atomic_region, width_wire, ControlSource};
 use crate::error::CodegenError;
 use crate::instance_signals::InstanceSignals;
 use crate::rtl_state::{MMapConnection, TopologyWithRtl};
@@ -50,11 +50,10 @@ pub fn fabric_reset_signal(distributed_control: bool) -> tapa_rtl::signal::Signa
     signal
 }
 
-struct ChildEntry {
+struct ChildEntry<'a> {
     instance: String,
-    definition: String,
-    is_autorun: bool,
-    args: BTreeMap<String, tapa_ir::Arg>,
+    definition: &'a str,
+    invocation: &'a TaskInstance,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -180,9 +179,8 @@ impl DistributedControlPlan {
                 }
                 child_entries.push(ChildEntry {
                     instance: logical_name,
-                    definition: child_name.clone(),
-                    is_autorun: instance.step < 0,
-                    args: instance.args.clone(),
+                    definition: child_name,
+                    invocation: instance,
                 });
             }
         }
@@ -239,9 +237,8 @@ impl DistributedControlPlan {
                     state,
                     definition,
                     &instance,
-                    is_autorun,
-                    &invocation.args,
-                    mmap_connections,
+                    invocation,
+                    ControlSource::Parent(mmap_connections),
                 )?;
                 plan.children.insert(
                     instance,
@@ -304,30 +301,22 @@ impl DistributedControlPlan {
                 .then(|| projection.occurrences[parent.0].global_name.clone());
             let instance = &occurrence.global_name;
             let is_autorun = invocation.step < 0;
-            let args = invocation
-                .args
-                .iter()
-                .map(|(port, arg)| {
-                    let mut arg = arg.clone();
-                    if let (Some(owner), tapa_ir::ArgSource::Name(name)) = (&owner, &arg.arg) {
-                        // Original bindings resolve against the immediate scope's
-                        // formal forwarding register, rather than the flat top.
-                        arg.arg = tapa_ir::ArgSource::Name(format!(
-                            "{}__{}",
-                            sanitize_identifier_name(owner),
-                            sanitize_array_name(name)
-                        ));
-                    }
-                    (port.clone(), arg)
-                })
-                .collect();
+            let owner_rtl = owner.as_deref().map(sanitize_identifier_name);
+            let source = match owner_rtl.as_deref() {
+                None => ControlSource::Parent(mmap_connections),
+                Some(instance) => ControlSource::Scope {
+                    instance,
+                    task: projection
+                        .source_task(&state.design, parent)
+                        .expect("resolved invocation has an owner task"),
+                },
+            };
             let (payload, launch_width) = build_payload_fields(
                 state,
                 &occurrence.source.as_ref().expect("child definition").0,
                 instance,
-                is_autorun,
-                &args,
-                mmap_connections,
+                invocation,
+                source,
             )?;
             if occurrence.flat_endpoint.is_some() {
                 let child = self.children.get_mut(instance).ok_or_else(|| {
@@ -725,7 +714,7 @@ fn collect_control_routes(
 fn plan_children(
     state: &TopologyWithRtl,
     floorplan: &FloorplanResult,
-    child_entries: Vec<ChildEntry>,
+    child_entries: Vec<ChildEntry<'_>>,
     planned_routes: &mut PlannedRoutes,
     global_slot: (u32, u32),
     mmap_connections: &BTreeMap<String, MMapConnection>,
@@ -736,10 +725,10 @@ fn plan_children(
     for ChildEntry {
         instance,
         definition,
-        is_autorun,
-        args,
+        invocation,
     } in child_entries
     {
+        let is_autorun = invocation.step < 0;
         let child_slot = child_placement_slot(floorplan, &instance)?;
 
         let crossing = child_slot != global_slot;
@@ -788,11 +777,10 @@ fn plan_children(
 
         let (payload, launch_width) = build_payload_fields(
             state,
-            &definition,
+            definition,
             &instance,
-            is_autorun,
-            &args,
-            mmap_connections,
+            invocation,
+            ControlSource::Parent(mmap_connections),
         )?;
         let reset_latency = reset.as_ref().map_or(0, |route| route.latency);
         let completion_latency = completion.as_ref().map_or(0, |route| route.latency);
@@ -955,10 +943,10 @@ fn build_payload_fields(
     state: &TopologyWithRtl,
     child_name: &str,
     instance: &str,
-    is_autorun: bool,
-    args: &BTreeMap<String, tapa_ir::Arg>,
-    mmap_connections: &BTreeMap<String, MMapConnection>,
+    invocation: &TaskInstance,
+    source: ControlSource<'_>,
 ) -> Result<(Vec<PayloadField>, u32), CodegenError> {
+    let args = &invocation.args;
     let child = state.design.tasks.get(child_name);
     if let Some(child) = child {
         for port in child.ports.iter().filter(|port| port.cat.is_scalar()) {
@@ -973,14 +961,12 @@ fn build_payload_fields(
             }
         }
     }
-    let control_width = if is_autorun { 1 } else { 2 };
+    let control_width = if invocation.step < 0 { 1 } else { 2 };
     let mut next_lsb = control_width;
     let mut fields = Vec::new();
     let rtl_instance = sanitize_identifier_name(instance);
     for (port_name, arg) in args {
-        for (output, source) in
-            control_signals(child, &rtl_instance, port_name, arg, mmap_connections)
-        {
+        for (output, source) in source.signals(child, &rtl_instance, port_name, arg)? {
             let width = if arg.cat.is_scalar() {
                 resolve_scalar_width(state, child_name, port_name)?
             } else {

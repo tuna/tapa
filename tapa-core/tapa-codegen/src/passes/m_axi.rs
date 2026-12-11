@@ -101,6 +101,13 @@ fn crossbar_master_addr_raw(port: &str, suffix: &str) -> String {
     format!("{M_AXI_PREFIX}{port}{suffix}_raw")
 }
 
+/// The start of this region in the parent's zero-based address space.
+/// A plain mmap uses one region covering the entire address bus.
+pub(super) fn channel_base(channel: u32, addr_width: u32) -> Expr {
+    let base = u64::from(channel).checked_shl(addr_width).unwrap_or(0);
+    Expr::lit(format!("{AXI_ADDR_WIDTH}'d{base}"))
+}
+
 /// Build crossbar parameter arguments for a validated connection.
 pub(crate) fn build_crossbar_params(conn: &MMapConnection) -> Vec<ParamArg> {
     let addr_width = conn.geometry.channel_addr_width().unwrap_or(AXI_ADDR_WIDTH);
@@ -115,15 +122,9 @@ pub(crate) fn build_crossbar_params(conn: &MMapConnection) -> Vec<ParamArg> {
     ];
 
     for idx in 0..conn.channel_count() {
-        let base = if u64::from(addr_width) >= u64::from(tapa_protocol::AXI_ADDR_WIDTH) {
-            format!("{}'d0", tapa_protocol::AXI_ADDR_WIDTH)
-        } else {
-            let base = u64::from(idx) << addr_width;
-            format!("{}'d{base}", tapa_protocol::AXI_ADDR_WIDTH)
-        };
         params.push(ParamArg::new(
             format!("M{idx:02}_BASE_ADDR"),
-            Expr::lit(base),
+            channel_base(idx, addr_width),
         ));
         params.push(ParamArg::new(
             format!("M{idx:02}_ADDR_WIDTH"),

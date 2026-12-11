@@ -1762,28 +1762,32 @@ fn test_generate_rtl_upper_child_takes_whole_mmaps() {
     );
 }
 
+fn hmap_port(name: &str) -> serde_json::Value {
+    serde_json::json!({"cat": "mmap", "name": name, "type": "float*", "width": 32,
+                       "chan_count": 2, "chan_size": 1024})
+}
+
+fn mmap_arg(name: &str) -> serde_json::Value {
+    serde_json::json!({"arg": name, "cat": "mmap"})
+}
+
 /// An upper task takes its parent's hmap whole, through one M-AXI port a
 /// channel: each is a slave of the parent's crossbar, based where its
 /// channel starts in the hmap the parent's tasks address from 0, beside a
 /// task of the parent's taking the hmap whole as one memory.
 #[test]
 fn test_generate_rtl_upper_child_takes_whole_hmap() {
-    let hmap = |name: &str| {
-        serde_json::json!({"cat": "mmap", "name": name, "type": "float*", "width": 32,
-                           "chan_count": 2, "chan_size": 1024})
-    };
-    let bind = |arg: &str| serde_json::json!({"arg": arg, "cat": "mmap"});
     let top = task("top", "upper", |t| {
-        t["ports"] = serde_json::json!([hmap("h")]);
+        t["ports"] = serde_json::json!([hmap_port("h")]);
         t["tasks"] = serde_json::json!({
-            "leaf": [{"args": {"d": bind("h")}}],
-            "mid": [{"args": {"g": bind("h")}}]
+            "leaf": [{"args": {"d": mmap_arg("h")}}],
+            "mid": [{"args": {"g": mmap_arg("h")}}]
         });
     });
     let mid = task("mid", "upper", |t| {
-        t["ports"] = serde_json::json!([hmap("g")]);
+        t["ports"] = serde_json::json!([hmap_port("g")]);
         t["tasks"] = serde_json::json!({
-            "leaf": [{"args": {"d": bind("g")}}, {"args": {"d": bind("g")}}]
+            "leaf": [{"args": {"d": mmap_arg("g")}}, {"args": {"d": mmap_arg("g")}}]
         });
     });
     let leaf = task("leaf", "lower", |t| {
@@ -1822,6 +1826,54 @@ fn test_generate_rtl_upper_child_takes_whole_hmap() {
             "assign m_axi_g_1_ARADDR = (g_1_offset + m_axi_g_1_ARADDR_raw[11:0]);",
         ],
         &[],
+    );
+}
+
+/// Flattening keeps each upper task's control registers, even for a
+/// memory with no physical users. A leaf mmap addresses the hmap from zero.
+#[test]
+fn flattened_hmap_offsets_follow_the_original_control_scopes() {
+    let top = task("top", "upper", |t| {
+        t["ports"] = serde_json::json!([hmap_port("h"), hmap_port("spare")]);
+        t["tasks"] = serde_json::json!({
+            "outer": [{"args": {"s": mmap_arg("h"), "unused": mmap_arg("spare")}}]
+        });
+    });
+    let outer = task("outer", "upper", |t| {
+        t["ports"] = serde_json::json!([hmap_port("s"), hmap_port("unused")]);
+        t["tasks"] = serde_json::json!({"mid": [{"args": {"g": mmap_arg("s")}}]});
+    });
+    let mid = task("mid", "upper", |t| {
+        t["ports"] = serde_json::json!([hmap_port("g")]);
+        t["tasks"] = serde_json::json!({"leaf": [{"args": {"d": mmap_arg("g")}}]});
+    });
+    let leaf = task("leaf", "lower", |t| {
+        t["ports"] =
+            serde_json::json!([{"cat": "mmap", "name": "d", "type": "float*", "width": 32}]);
+    });
+    let mut prog = design(
+        "top",
+        "xilinx-hls",
+        &[("top", top), ("outer", outer), ("mid", mid), ("leaf", leaf)],
+    );
+    prog.schema_version = tapa_ir::graph::SCHEMA_VERSION;
+    prog.validate().unwrap();
+    let mut state = TopologyWithRtl::new(prog);
+    state.flat_projection = Some(tapa_ir::transforms::flatten_with_origins(&state.design).unwrap());
+    state.data_design().validate().unwrap();
+    attach_basic_modules(&mut state, &["top", "outer", "mid", "leaf"]);
+
+    check(
+        rtl_file(&generate_manifest(&mut state), "top.v"),
+        &[
+            "outer_0_top__s_0_offset <= 64'd0;",
+            "outer_0_top__s_1_offset <= 64'd4096;",
+            "outer_0_top__unused_1_offset <= 64'd4096;",
+            "mid_0_outer_0_top__g_0_offset <= outer_0_top__s_0_offset;",
+            "mid_0_outer_0_top__g_1_offset <= outer_0_top__s_1_offset;",
+            "assign __tapa_control_leaf_0__field0 = 64'd0;",
+        ],
+        &["mid_0_outer_0_top__g_offset"],
     );
 }
 

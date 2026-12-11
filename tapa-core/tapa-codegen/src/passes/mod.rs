@@ -16,7 +16,7 @@ mod s_axi;
 use std::collections::BTreeMap;
 
 use tapa_ir::floorplan::Coor;
-use tapa_ir::{Arg, SynthTarget, Task};
+use tapa_ir::{Arg, ArgSource, MemoryGeometry, SynthTarget, Task};
 use tapa_rtl::builder::Expr;
 use tapa_rtl::module::sanitize_array_name;
 use tapa_rtl::port::{Direction, Port, Width};
@@ -234,40 +234,91 @@ const OPTIONAL_AXI_ADDRESS_PORTS: [(&str, &str); 8] = [
     ("arqos", "4'b0000"),
 ];
 
-/// The control wires and drivers for one instance argument. Both the
-/// local FSM and a distributed Launch bundle carry scalar values and one
-/// base address per M-AXI interface. Streams have no control payload.
-fn control_signals(
-    child: Option<&Task>,
-    instance: &str,
-    port: &str,
-    arg: &Arg,
-    connections: &BTreeMap<String, MMapConnection>,
-) -> Vec<(String, Expr)> {
-    if arg.cat.is_scalar() {
-        return vec![(format!("{instance}__{port}"), scalar_driver(&arg.arg))];
-    }
-    let Some(parent) = arg.name().filter(|_| arg.cat.is_mmap_like()) else {
-        return Vec::new();
-    };
-    let declaration = child.and_then(|task| task.ports.iter().find(|p| p.name == port));
-    crate::rtl_state::child_memory_channels(declaration)
-        .map(|channel| {
-            (
-                child_offset_wire(instance, port, channel),
-                child_offset_source(parent, channel, connections),
-            )
-        })
-        .collect()
+/// A control argument comes either from this module's physical connections
+/// or from the forwarding registers of a retained upper-task invocation.
+#[derive(Clone, Copy)]
+enum ControlSource<'a> {
+    Parent(&'a BTreeMap<String, MMapConnection>),
+    Scope { instance: &'a str, task: &'a Task },
 }
 
-/// The driver expression for a scalar argument binding: a scalar is the one
-/// binding that can be a constant rather than a parent wire; this is where
-/// the constant becomes Verilog.
-fn scalar_driver(source: &tapa_ir::ArgSource) -> Expr {
-    match source {
-        tapa_ir::ArgSource::Name(name) => Expr::ident(sanitize_array_name(name)),
-        tapa_ir::ArgSource::Literal(value) => Expr::lit(value.to_string()),
+impl ControlSource<'_> {
+    /// The local FSM and distributed Launch bundle carry the same scalars
+    /// and base addresses. Streams have no control payload.
+    fn signals(
+        self,
+        child: Option<&Task>,
+        instance: &str,
+        port: &str,
+        arg: &Arg,
+    ) -> Result<Vec<(String, Expr)>, CodegenError> {
+        if arg.cat.is_scalar() {
+            let driver = match &arg.arg {
+                ArgSource::Literal(value) => Expr::lit(value.to_string()),
+                ArgSource::Name(name) => {
+                    let name = sanitize_array_name(name);
+                    Expr::ident(match self {
+                        Self::Parent(_) => name,
+                        Self::Scope { instance, .. } => format!("{instance}__{name}"),
+                    })
+                }
+            };
+            return Ok(vec![(format!("{instance}__{port}"), driver)]);
+        }
+        let Some(parent) = arg.name().filter(|_| arg.cat.is_mmap_like()) else {
+            return Ok(Vec::new());
+        };
+        let declaration = child.and_then(|task| task.port(port));
+        crate::rtl_state::child_memory_channels(declaration)
+            .map(|channel| {
+                Ok((
+                    child_offset_wire(instance, port, channel),
+                    self.offset(parent, declaration, channel)?,
+                ))
+            })
+            .collect()
+    }
+
+    /// A child hmap receives each channel's base, while a single mmap
+    /// addressing the whole hmap always starts at zero.
+    fn offset(
+        self,
+        parent: &str,
+        port: Option<&tapa_ir::Port>,
+        channel: Option<u32>,
+    ) -> Result<Expr, CodegenError> {
+        match self {
+            Self::Scope { instance, task } => {
+                if channel.is_none() && task.port(parent).is_some_and(|p| p.chan_count.is_some()) {
+                    return Ok(Expr::lit("64'd0"));
+                }
+                Ok(Expr::ident(child_offset_wire(instance, parent, channel)))
+            }
+            Self::Parent(connections) => {
+                let geometry = match (connections.get(parent), port) {
+                    (Some(connection), _) => Some(connection.geometry),
+                    // An unused upper hmap has no physical connection after
+                    // flattening, but still has logical control registers.
+                    (None, Some(port)) if port.chan_count.is_some() => Some(
+                        MemoryGeometry::new(port.width, port.chan_count, port.chan_size).map_err(
+                            |err| {
+                                CodegenError::InvalidMmapConnection(format!(
+                                    "hmap `{parent}`: {err}"
+                                ))
+                            },
+                        )?,
+                    ),
+                    _ => None,
+                };
+                match geometry.and_then(MemoryGeometry::channel_addr_width) {
+                    Some(width) => Ok(m_axi::channel_base(channel.unwrap_or(0), width)),
+                    None => Ok(Expr::ident(format!(
+                        "{}_offset",
+                        sanitize_array_name(parent)
+                    ))),
+                }
+            }
+        }
     }
 }
 
@@ -290,34 +341,6 @@ fn child_offset_wire(instance: &str, port: &str, channel: Option<u32>) -> String
         "{instance}__{}_offset",
         child_memory_interface(port, channel)
     )
-}
-
-/// What drives that wire for a port bound to `parent`: the parent's own
-/// base address of it, or, for channel `i` of an upper task's hmap port,
-/// where that channel starts in the hmap the parent's tasks address from 0.
-fn child_offset_source(
-    parent: &str,
-    channel: Option<u32>,
-    mmap_connections: &BTreeMap<String, MMapConnection>,
-) -> Expr {
-    let Some(channel) = channel else {
-        return mmap_offset_source(parent, mmap_connections);
-    };
-    let width = mmap_connections
-        .get(parent)
-        .and_then(|connection| connection.geometry.channel_addr_width())
-        .expect("graph validation binds an hmap port to an hmap of its shape");
-    Expr::lit(format!("64'd{}", u64::from(channel) << width))
-}
-
-/// The offset source for a direct-mmap argument bound to `parent`: the
-/// parent's `<arg>_offset` wire, or `64'd0` for hmap connections.
-fn mmap_offset_source(parent: &str, mmap_connections: &BTreeMap<String, MMapConnection>) -> Expr {
-    let parent_name = sanitize_array_name(parent);
-    match mmap_connections.get(parent) {
-        Some(connection) if connection.geometry.is_hmap() => Expr::lit("64'd0"),
-        _ => Expr::ident(format!("{parent_name}_offset")),
-    }
 }
 
 /// An explicit Verilog range for a vector. Single-bit signals are scalar.
