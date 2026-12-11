@@ -849,6 +849,18 @@ Program ProgramBuilder::TuView(clang::ASTContext& ctx,
   view.top = top_;
   const auto visible = VisibleDecls(ctx, TreeFiles(ctx, log), view);
   for (const auto& [key, task] : tasks_) {
+    if (!defs_.count(key)) continue;  // generated movers have no user source
+    const auto& graph = task.model;
+    // The AI Engine compiler sets this target macro for every kernel.
+    // PL is the fallback, including generated movers and ring kernels.
+    auto& guards = view.helper_guards[graph.target];
+    if (graph.target == SynthTarget::kIgnore) {
+      guards.push_back(TaskGuardDefine(graph.name));
+    } else if (graph.target == SynthTarget::kAie) {
+      if (guards.empty()) guards.push_back("TAPA_TARGET_AIE_");
+      if (graph.HasPlKernelVariant())
+        view.helper_guards.try_emplace(default_target_);
+    }
     // This TU's best decl for the task: the definition when it is visible
     // here, else a visible redeclaration (the shared header announcing a
     // task another TU defines). A template specialization is only declared
@@ -859,7 +871,7 @@ Program ProgramBuilder::TuView(clang::ASTContext& ctx,
     const clang::FunctionDecl* def = nullptr;
     if (auto visible_it = visible.find(key); visible_it != visible.end()) {
       def = visible_it->second;
-    } else if (task.model.is_template_spec && !task.primary_key.empty()) {
+    } else if (graph.is_template_spec && !task.primary_key.empty()) {
       if (auto primary_it = visible.find(task.primary_key);
           primary_it != visible.end()) {
         def = primary_it->second;
@@ -868,12 +880,12 @@ Program ProgramBuilder::TuView(clang::ASTContext& ctx,
     if (def == nullptr) continue;
     TaskModel model;
     model.def = def;
-    model.is_template_spec = task.model.is_template_spec;
-    model.name = task.model.name;
-    model.readable_name = task.model.readable_name;
-    model.level = task.model.level;
-    model.target = task.model.target;
-    model.rings = task.model.rings;
+    model.is_template_spec = graph.is_template_spec;
+    model.name = graph.name;
+    model.readable_name = graph.readable_name;
+    model.level = graph.level;
+    model.target = graph.target;
+    model.rings = graph.rings;
     // The mangled wrapper is spliced after its invoker's definition; a TU
     // holding only the invoker's declaration must not splice anything into
     // it, or the header holding that declaration would render differently
@@ -1125,7 +1137,7 @@ nlohmann::json ProgramBuilder::EmitJson() const {
     t[kFieldSrcs] = tree_srcs;
     t[kFieldIncludeDirs] = tree_include_dirs;
     t[kFieldDefines] = nlohmann::json::array({TaskGuardDefine(model.name)});
-    if (model.target == SynthTarget::kAie && !model.rings.empty()) {
+    if (model.HasPlKernelVariant()) {
       t[kFieldPlKernelDefines] =
           nlohmann::json::array({PlKernelGuardDefine(model.name)});
     }

@@ -646,9 +646,54 @@ TEST(AieTest, HelpersGetTargetVariants) {
       )cpp"));
   ASSERT_TRUE(run.ok) << (run.diags.empty() ? "" : run.diags.front());
   const std::string& tu = run.files.at("helper_pipeline.cpp");
-  EXPECT_NE(tu.find("#elif "), std::string::npos) << tu;
-  EXPECT_NE(tu.find("__attribute__((noinline))"), std::string::npos) << tu;
-  EXPECT_NE(tu.find("chess_prepare_for_pipelining"), std::string::npos) << tu;
+  const auto guard = tu.find("#ifdef TAPA_TARGET_AIE_");
+  const auto fallback = tu.find("#else", guard);
+  const auto end = tu.find("#endif", fallback);
+  const auto chess = tu.find("chess_prepare_for_pipelining");
+  const auto pl = tu.find("__attribute__((noinline))");
+  EXPECT_LT(guard, chess) << tu;
+  EXPECT_LT(chess, fallback) << tu;
+  EXPECT_LT(fallback, pl) << tu;
+  EXPECT_LT(pl, end) << tu;
+  EXPECT_EQ(CountOccurrences(tu, "void Copy("), 2u) << tu;
+}
+
+// The leaf TU sees no top declaration. Both TUs still need the same
+// helper variants in their shared header, even when every task is on AIE.
+TEST(AieTest, SharedHelpersUseWholeProgramTargets) {
+  for (const auto target : {SynthTarget::kXilinxHls, SynthTarget::kAie}) {
+    const auto run = test_support::RunTreePipeline(
+        {VirtualTu{"/proj/src/top.cpp", R"tapa(
+          #include "copy.h"
+          void Leaf(tapa::istream<int>&, tapa::ostream<int>&, int);
+          void Top(tapa::istream<int>& in, tapa::ostream<int>& out, int n) {
+            tapa::task().invoke(Leaf, in, out, n);
+          }
+        )tapa"},
+         VirtualTu{"/proj/src/leaf.cpp", R"tapa(
+          #include "copy.h"
+          [[tapa::target("aie")]]
+          void Leaf(tapa::istream<int>& in, tapa::ostream<int>& out, int n) {
+            Copy(in, out, n);
+          }
+        )tapa"}},
+        "Top", testing::TempDir() + "/aie_shared_helper", {"-std=c++17"},
+        {{"/proj/src/copy.h", R"cpp(
+            inline void Copy(tapa::istream<int>& in, tapa::ostream<int>& out,
+                             int n) {
+              [[tapa::pipeline]] for (int i = 0; i < n; ++i)
+                out.write(in.read());
+            }
+          )cpp"}},
+        {{"Top", target}});
+    ASSERT_TRUE(run.ok) << (run.diags.empty() ? run.json : run.diags.front());
+    const auto& header = run.files.at("copy.h");
+    EXPECT_NE(header.find("chess_prepare_for_pipelining"), std::string::npos)
+        << header;
+    EXPECT_EQ(header.find("HLS pipeline") != std::string::npos,
+              target == SynthTarget::kXilinxHls)
+        << header;
+  }
 }
 
 TEST(AieTest, RecursiveUpperTasksAreRejectedInsteadOfLooping) {
@@ -667,9 +712,17 @@ TEST(AieTest, RecursiveUpperTasksAreRejectedInsteadOfLooping) {
 // token stream"): the copies now compose macro edits into splices of their
 // own.
 TEST(AieTest, HelperVariantsRewriteThroughMacros) {
-  const TreePipelineRun run = Analyze(
-      "helper_macro", Design(R"cpp(
+  const TreePipelineRun run = Analyze("helper_macro", Design(R"tapa(
 #define PIPE [[tapa::pipeline]]
+#define VALUE(name) int name() { return 1; }
+#define BOTH VALUE(First) VALUE(Second)
+#define BODY { return First() + Second(); }
+        BOTH
+        int Sum() BODY
+        struct Counter {
+          int value;
+          Counter() : value(Sum()) {}
+        };
         void Copy(tapa::istream<float>& in, tapa::ostream<float>& out, int n) {
           PIPE for (int i = 0; i < n; ++i) out.write(in.read());
         }
@@ -677,13 +730,19 @@ TEST(AieTest, HelperVariantsRewriteThroughMacros) {
         void Add(tapa::istream<float>& a, tapa::ostream<float>& c, int n) {
           Copy(a, c, n);
         }
-      )cpp"));
+      )tapa"));
   ASSERT_TRUE(run.ok) << (run.diags.empty() ? "" : run.diags.front());
   const std::string& tu = run.files.at("helper_macro.cpp");
-  EXPECT_NE(tu.find("#elif "), std::string::npos) << tu;
+  // First and Second come from one invocation and share one guard.
+  // A constructor initializer list needs a body in every branch.
+  EXPECT_EQ(CountOccurrences(tu, "#ifdef TAPA_TARGET_AIE_"), 4u) << tu;
   EXPECT_NE(tu.find("chess_prepare_for_pipelining"), std::string::npos) << tu;
   EXPECT_NE(tu.find("_Pragma(\"HLS pipeline\")"), std::string::npos) << tu;
   EXPECT_EQ(tu.find("PIPE for"), std::string::npos) << tu;
+  EXPECT_EQ(CountOccurrences(tu, "int First ( ) {"), 1u) << tu;
+  EXPECT_EQ(CountOccurrences(tu, "int Second ( ) {"), 1u) << tu;
+  EXPECT_EQ(CountOccurrences(tu, "int Sum() BODY"), 2u) << tu;
+  EXPECT_EQ(CountOccurrences(tu, "Counter() : value(Sum()) {"), 2u) << tu;
 }
 
 TEST(AieTest, APlTaskMustNotCloseThroughHelpersAliasesOrUpperTasks) {

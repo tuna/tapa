@@ -477,8 +477,8 @@ std::string CaptureStub(const clang::FunctionDecl* func,
     // where that invocation begins (the splice replaces the rest).
     end = OutermostInvocation(edits.getSourceMgr(), end).getBegin();
   }
-  return edits.getRewrittenText(
-      clang::CharSourceRange::getCharRange(begin, end));
+  auto signature = clang::CharSourceRange::getCharRange(begin, end);
+  return edits.getRewrittenText(signature) + ";";
 }
 
 clang::SourceRange DefinitionRange(const clang::FunctionDecl* func,
@@ -549,10 +549,55 @@ std::string GuardElif(const std::vector<std::string>& defines) {
   return "#elif " + DefinedAny(defines) + "\n";
 }
 
-// The `#else` branch closing a guarded definition: the signature-only stub
-// declaration, then `#endif`.
-std::string GuardStubClosing(const std::string& stub) {
-  return "\n#else\n" + stub + ";\n#endif\n";
+std::string GuardClosing(const std::string& fallback) {
+  return "\n#else\n" + fallback + "\n#endif\n";
+}
+
+template <typename Variants, typename Rewrite>
+void GuardVariants(TreeSession& session, clang::SourceRange definition,
+                   const Variants& variants, const Rewrite& rewrite,
+                   const clang::FunctionDecl* task = nullptr) {
+  auto& edits = session.edits();
+  // Rewrite the entire spelled range once, including a macro spelling the
+  // body. Each variant and the stub compose their own edits independently.
+  const auto& sm = edits.getSourceMgr();
+  const auto source = sm.getExpansionRange(definition);
+  const auto render = [&](const auto& apply) {
+    clang::Rewriter rewriter(edits.getSourceMgr(), edits.getLangOpts());
+    std::optional<MacroSplices> splices;
+    EditSink sink(edits.getASTContext(), rewriter);
+    sink.TrackFile(
+        sm.getFileID(source.getBegin()),
+        [](clang::SourceLocation, unsigned, llvm::StringRef) { return true; });
+    session.ScratchSplices(splices);
+    if (splices) sink.RouteMacroEdits(&*splices);
+    return apply(sink);
+  };
+  // Inactive tasks need a declaration. A helper is available to every
+  // task, so its fallback is a full definition for the default backend.
+  std::string guarded, fallback;
+  if (task != nullptr) {
+    fallback = render([&](EditSink& sink) {
+      return CaptureStub(task, source.getBegin(), sink);
+    });
+  }
+  for (const auto& entry : variants) {
+    auto text = render([&](EditSink& sink) {
+      rewrite(entry.first, sink);
+      return sink.getRewrittenText(source);
+    });
+    const auto& defines = entry.second;
+    if (defines.empty()) {
+      fallback = std::move(text);
+      continue;
+    }
+    guarded += guarded.empty() ? GuardOpening(defines) : GuardElif(defines);
+    guarded += text + "\n";
+  }
+  guarded += GuardClosing(fallback);
+  if (TreeFileBuffer* buffer = session.BufferForLocation(source.getBegin())) {
+    buffer->ReplaceWithLineResnap(source, "\n" + guarded);
+  }
 }
 
 void RewriteHelper(const clang::FunctionDecl* func, const Backend& backend,
@@ -630,94 +675,47 @@ void RewriteTreeFiles(const Program& program, SynthTarget default_target,
     }
     edits.Describe(construct);
     rewrite_task(model, backend, edits);
-    session.InsertGuardClosing(definition, GuardStubClosing(stub), construct);
+    session.InsertGuardClosing(definition, GuardClosing(stub), construct);
+  };
+
+  // A shared header must render identically even when its including TUs see
+  // different subsets of the tasks. Select helpers by the whole graph.
+  const auto& guards = program.helper_guards;
+  // One macro invocation can spell several helpers. Rewrite it once with
+  // every helper's edits composed into the same expansion.
+  std::map<clang::SourceLocation, std::vector<const clang::FunctionDecl*>>
+      mixed_helpers;
+  const auto rewrite_helper = [&](const clang::FunctionDecl* func, bool local) {
+    if (guards.size() > 1) {
+      const auto begin =
+          edits.getSourceMgr().getExpansionLoc(func->getBeginLoc());
+      mixed_helpers[begin].push_back(func);
+    } else {
+      RewriteHelper(
+          func,
+          guards.empty() ? shared : BackendFor(guards.begin()->first, backends),
+          edits, local);
+    }
   };
 
   using MixedVariant = std::pair<TaskModel, std::vector<std::string>>;
-  auto guard_mixed_definition = [&](const std::vector<MixedVariant>& variants,
-                                    const clang::FunctionDecl* func,
-                                    const auto& rewrite_body) {
-    const clang::SourceRange definition = DefinitionRange(func, edits);
-    if (reject_macro_owned_definition(definition,
-                                      variants.front().first.name)) {
-      return;
-    }
-    // Each variant, and the stub, is rewritten on its own copy of the
-    // definition, which then replaces it whole: an edit of the main sink
-    // inside it (a removed attribute) would shift the replaced range.
-    // Each copy composes its macro edits into splices of its own, which
-    // its rewritten text then renders.
-    const auto render = [&](const auto& apply) {
-      clang::Rewriter rewriter(edits.getSourceMgr(), edits.getLangOpts());
-      std::optional<MacroSplices> splices;
-      EditSink sink(ctx, rewriter);
-      sink.TrackFile(edits.getSourceMgr().getFileID(definition.getBegin()),
-                     [](clang::SourceLocation, unsigned, llvm::StringRef) {
-                       return true;
-                     });
-      session.ScratchSplices(splices);
-      if (splices) sink.RouteMacroEdits(&*splices);
-      return apply(sink);
-    };
-    const auto stub = render([&](EditSink& sink) {
-      return CaptureStub(func, definition.getBegin(), sink);
-    });
-    std::string guarded;
-    for (const auto& variant : variants) {
-      const auto& model = variant.first;
-      guarded += guarded.empty() ? GuardOpening(variant.second)
-                                 : GuardElif(variant.second);
-      guarded += render([&](EditSink& sink) {
-        rewrite_body(model, BackendFor(model.target, backends), sink);
-        return sink.getRewrittenText(
-            clang::CharSourceRange::getTokenRange(definition));
-      });
-      guarded += "\n";
-    }
-    guarded += GuardStubClosing(stub);
-    if (TreeFileBuffer* buffer =
-            session.BufferForLocation(definition.getBegin())) {
-      (void)buffer->ReplaceWithLineResnap(
-          clang::CharSourceRange::getTokenRange(definition), guarded);
-    }
-  };
-
-  std::map<SynthTarget, std::vector<std::string>> target_defines;
-  for (const auto& [name, model] : program.tasks) {
-    (void)name;
-    target_defines[model.target].push_back(TaskGuardDefine(model.name));
-  }
-
-  // A helper shared by several targets gets one guarded definition variant
-  // per target.
-  auto guard_helper_definition = [&](const clang::FunctionDecl* func) {
-    std::vector<MixedVariant> variants;
-    for (const auto& [target, defines] : target_defines) {
-      TaskModel model;
-      model.name = func->getNameAsString();
-      model.def = func;
-      model.target = target;
-      variants.emplace_back(std::move(model), defines);
-    }
-    const auto rewrite_helper = [func](const TaskModel&, const Backend& backend,
-                                       EditSink& variant_edits) {
-      RewriteHelper(func, backend, variant_edits);
-    };
-    guard_mixed_definition(variants, func, rewrite_helper);
-  };
-
-  // A mixed definition's stub and each variant use independent source
-  // copies. Consume signature attributes in every one, including template
-  // primaries shared by AI Engine and HLS instantiations.
-  const auto rewrite_variant = [&](const TaskModel& model,
-                                   const Backend& backend, EditSink& sink) {
-    RemoveParamAttrs(model.def, sink);
-    RemoveFuncAttrs(model.def, sink);
-    if (model.name == program.top && model.target != SynthTarget::kAie) {
-      backend.RewritePlKernel(model, sink);
-    } else {
-      rewrite_task(model, backend, sink);
-    }
+  const auto guard_mixed_task = [&](const std::vector<MixedVariant>& variants) {
+    const auto& task = variants.front().first;
+    const auto definition = DefinitionRange(task.def, edits);
+    if (reject_macro_owned_definition(definition, task.name)) return;
+    GuardVariants(
+        session, definition, variants,
+        [&](const TaskModel& model, EditSink& sink) {
+          const auto& backend = BackendFor(model.target, backends);
+          RemoveParamAttrs(model.def, sink);
+          RemoveFuncAttrs(model.def, sink);
+          if (model.name == program.top && model.target != SynthTarget::kAie) {
+            backend.RewritePlKernel(model, sink);
+          } else {
+            rewrite_task(model, backend, sink);
+          }
+        },
+        task.def);
   };
 
   // Plain task definitions: unconditional signatures, one guarded body each.
@@ -738,17 +736,15 @@ void RewriteTreeFiles(const Program& program, SynthTarget default_target,
       LowerParamAttrs(model.def, backend, edits);
       continue;
     }
-    if (name == program.top && model.target == SynthTarget::kAie &&
-        !model.rings.empty()) {
+    if (name == program.top && model.HasPlKernelVariant()) {
       // An AI Engine top whose frame arguments have rings: its graph's
       // definition, and the PL kernel carrying those arguments where only
       // PL drives the graph (see PlKernelGuardDefine); which one a platform
       // builds is synth's choice.
       TaskModel pl = model;
       pl.target = default_target;
-      guard_mixed_definition({{model, {TaskGuardDefine(model.name)}},
-                              {pl, {PlKernelGuardDefine(model.name)}}},
-                             model.def, rewrite_variant);
+      guard_mixed_task({{model, {TaskGuardDefine(model.name)}},
+                        {pl, {PlKernelGuardDefine(model.name)}}});
       continue;
     }
     guard_definition(model, {TaskGuardDefine(model.name)});
@@ -799,7 +795,7 @@ void RewriteTreeFiles(const Program& program, SynthTarget default_target,
       if (variants.size() == 1) {
         guard_definition(variants.front().first, variants.front().second);
       } else {
-        guard_mixed_definition(variants, func, rewrite_variant);
+        guard_mixed_task(variants);
       }
     } else if (GetTapaTaskObject(func->getBody()) != nullptr) {
       TaskModel model;
@@ -810,20 +806,23 @@ void RewriteTreeFiles(const Program& program, SynthTarget default_target,
       RemoveFuncAttrs(func, edits);
       shared.StripOtherTask(func, edits);
     } else {
-      if (target_defines.size() > 1) {
-        guard_helper_definition(func);
-      } else {
-        RewriteHelper(func, shared, edits);
-      }
+      rewrite_helper(func, /*local=*/false);
     }
   }
 
-  for (const clang::FunctionDecl* func : program.local_funcs) {
-    if (target_defines.size() > 1) {
-      guard_helper_definition(func);
-    } else {
-      RewriteHelper(func, shared, edits, /*params_first=*/true);
-    }
+  for (const auto* func : program.local_funcs) {
+    rewrite_helper(func, /*local=*/true);
+  }
+
+  for (const auto& group : mixed_helpers) {
+    const auto& funcs = group.second;
+    GuardVariants(session, DefinitionRange(funcs.front(), edits), guards,
+                  [&](SynthTarget target, EditSink& sink) {
+                    const auto& backend = BackendFor(target, backends);
+                    for (const auto* func : funcs) {
+                      RewriteHelper(func, backend, sink);
+                    }
+                  });
   }
 
   // Insert wrappers only after every definition guard is in place. A wrapper

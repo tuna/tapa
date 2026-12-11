@@ -27,9 +27,8 @@ struct Backends {
 
 // Apply the per-decl rewrite rules once across the mirrored files of one
 // TU: each task definition is wrapped in its sanitized guard with an exact
-// rewritten-signature stub in the else branch, helpers and unreachable tasks
-// are rewritten unconditionally, and loop attributes are lowered to backend
-// pragmas.
+// rewritten-signature stub in the else branch. Helpers follow the targets
+// of the whole program so shared headers carry identical variants.
 void RewriteTreeFiles(const Program& program, SynthTarget default_target,
                       const Backends& backends, clang::ASTContext& ctx,
                       TreeSession& session);

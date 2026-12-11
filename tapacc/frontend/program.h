@@ -125,6 +125,10 @@ struct TaskModel {
   // parameter names differ or are absent.
   std::map<unsigned, uint32_t> rings;
 
+  bool HasPlKernelVariant() const {
+    return target == SynthTarget::kAie && !rings.empty();
+  }
+
   // Upper tasks only: child instantiations keyed by child task name, and FIFOs
   // keyed by variable name. Ordered maps -> deterministic output (§8.5), never
   // pointer-keyed.
@@ -172,6 +176,10 @@ struct Program {
   // inline policy so the vendor cannot choose their hierarchy for us.
   std::vector<const clang::FunctionDecl*> local_funcs;
   std::map<std::string, TaskModel> tasks;
+  // Helpers can live in a TU that cannot see the tasks that call them.
+  // One guard set per backend in the graph. An empty set denotes the
+  // fallback backend, including generated movers and a top's PL variant.
+  std::map<SynthTarget, std::vector<std::string>> helper_guards;
   // The movers of the AI Engine tasks this TU defines.
   std::vector<Mover> movers;
 };
