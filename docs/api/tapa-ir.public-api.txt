@@ -3117,6 +3117,7 @@ pub tapa_ir::transforms::FlatProjection::flat: tapa_ir::graph::TaskGraph
 pub tapa_ir::transforms::FlatProjection::occurrences: alloc::vec::Vec<tapa_ir::transforms::TaskOccurrence>
 impl tapa_ir::transforms::FlatProjection
 pub fn tapa_ir::transforms::FlatProjection::source_invocation<'g>(&self, &'g tapa_ir::graph::TaskGraph, tapa_ir::transforms::OccurrenceId) -> core::option::Option<&'g tapa_ir::instance::TaskInstance>
+pub fn tapa_ir::transforms::FlatProjection::source_task<'g>(&self, &'g tapa_ir::graph::TaskGraph, tapa_ir::transforms::OccurrenceId) -> core::option::Option<&'g tapa_ir::task::Task>
 impl core::clone::Clone for tapa_ir::transforms::FlatProjection
 pub fn tapa_ir::transforms::FlatProjection::clone(&self) -> tapa_ir::transforms::FlatProjection
 impl core::cmp::Eq for tapa_ir::transforms::FlatProjection
