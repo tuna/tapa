@@ -1,7 +1,7 @@
 //! Child instance signal and wiring generation: the per-task
 //! `generate_child_signals` stage and its pipeline helpers.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 use tapa_ir::port::ArgCategory;
 use tapa_ir::Arg;
@@ -14,7 +14,7 @@ use tapa_rtl::builder::{ContinuousAssign, Expr};
 use super::fsm::{
     generate_autorun_start, generate_child_fsm, generate_is_done_assign, generate_start_assign,
 };
-use super::instance::{build_child_instance_with_reset, ChildMmapBinding, ChildMmapBindings};
+use super::instance::{ChildInstance, ChildMmapBinding, ChildMmapBindings};
 use crate::instance_signals::InstanceSignals;
 use crate::passes::async_mmap;
 use crate::passes::{
@@ -47,53 +47,6 @@ struct ChildStageCtx<'ctx, 'a> {
     fsm_portargs: Vec<tapa_rtl::builder::PortArg>,
 }
 
-/// One child task instance staged for wiring.
-///
-/// Carries the instance identity (task name, logical/sanitized instance
-/// names), its handshake signal handles, its argument map, and the cloned
-/// child module header shared across sibling instances.
-struct ChildInstance<'a> {
-    /// The child task name this instance instantiates.
-    child_name: &'a str,
-    /// The explicit instance name, or the `{child}_{idx}` fallback.
-    logical_inst_name: String,
-    /// The sanitized instance name used in generated identifiers.
-    inst_name: String,
-    /// Whether the instance auto-starts (negative step).
-    is_autorun: bool,
-    /// Handshake signals for this instance.
-    sig: InstanceSignals,
-    /// The instance's argument bindings (child port -> parent arg).
-    args: &'a BTreeMap<String, Arg>,
-    /// The cloned child module header, when the child RTL is attached.
-    child_rtl: Option<&'a tapa_rtl::VerilogModule>,
-}
-
-impl<'a> ChildInstance<'a> {
-    /// Stage one child instance: resolve names and handshake signal handles.
-    fn new(
-        child_name: &'a str,
-        idx: usize,
-        explicit_name: Option<String>,
-        is_autorun: bool,
-        args: &'a BTreeMap<String, Arg>,
-        child_rtl: Option<&'a tapa_rtl::VerilogModule>,
-    ) -> Self {
-        let logical_inst_name = explicit_name.unwrap_or_else(|| format!("{child_name}_{idx}"));
-        let inst_name = tapa_rtl::module::sanitize_identifier_name(&logical_inst_name);
-        let sig = InstanceSignals::new(&inst_name, is_autorun);
-        Self {
-            child_name,
-            logical_inst_name,
-            inst_name,
-            is_autorun,
-            sig,
-            args,
-            child_rtl,
-        }
-    }
-}
-
 /// Generate child instance signals, FSM/autorun logic, and actual child module instances.
 ///
 /// FSM/start logic goes into the FSM module (not the parent task module).
@@ -105,8 +58,6 @@ pub fn generate_child_signals<'ctx>(
     task_name: &str,
     inputs: &TaskStageInputs,
 ) -> Result<Vec<String>, crate::error::CodegenError> {
-    type ChildEntry = (usize, Option<String>, bool, BTreeMap<String, Arg>);
-
     let mut stage = ChildStageCtx {
         design,
         modules,
@@ -118,35 +69,19 @@ pub fn generate_child_signals<'ctx>(
     };
     let design = stage.design.design();
     let task = &design.tasks[stage.task_name];
-    let child_entries: Vec<(String, Vec<ChildEntry>)> = task
-        .tasks
-        .iter()
-        .map(|(name, insts)| {
-            let entries: Vec<_> = insts
-                .iter()
-                .enumerate()
-                .map(|(idx, inst)| (idx, inst.name.clone(), inst.step < 0, inst.args.clone()))
-                .collect();
-            (name.clone(), entries)
-        })
-        .collect();
-
-    for (child_name, entries) in child_entries {
-        // One clone per distinct child task (shared across instances):
-        // `VerilogModule` carries the full RTL source text.
-        let child_rtl = stage
-            .modules
-            .get(&child_name)
-            .map(|module| module.inner.clone());
-        for (idx, explicit_name, is_autorun, args) in entries {
-            let inst = ChildInstance::new(
-                &child_name,
-                idx,
-                explicit_name,
-                is_autorun,
-                &args,
-                child_rtl.as_ref(),
+    for (child_name, instances) in &task.tasks {
+        for (idx, instance) in instances.iter().enumerate() {
+            let name = instance.canonical_name(child_name, idx);
+            let sig = InstanceSignals::new(
+                tapa_rtl::module::sanitize_identifier_name(&name),
+                instance.step < 0,
             );
+            let inst = ChildInstance {
+                child_name,
+                logical_inst_name: &name,
+                sig: &sig,
+                args: &instance.args,
+            };
             wire_child_instance(&mut stage, &inst, idx)?;
         }
     }
@@ -181,38 +116,34 @@ fn wire_child_instance(
     inst: &ChildInstance<'_>,
     idx: usize,
 ) -> Result<(), crate::error::CodegenError> {
-    declare_parent_handshake_wires(stage, &inst.sig, inst.is_autorun);
-    register_fsm_handshake_ports(stage, &inst.sig, inst.is_autorun);
-    add_fsm_control_logic(stage, &inst.sig, inst.is_autorun);
+    declare_parent_handshake_wires(stage, inst.sig);
+    register_fsm_handshake_ports(stage, inst.sig);
+    add_fsm_control_logic(stage, inst.sig);
     if let Some(plan) = &stage.inputs.control_plan {
         plan.instantiate_child(
             stage.modules,
             stage.task_name,
-            &inst.logical_inst_name,
-            &inst.sig,
+            inst.logical_inst_name,
+            inst.sig,
         )?;
     } else {
-        pipeline_instance_signals(stage, inst.child_name, &inst.inst_name, inst.args);
+        pipeline_instance_signals(stage, inst.child_name, inst.sig.instance_name(), inst.args);
     }
     let mmap_bindings = build_mmap_bindings(stage, inst, idx);
     let (reset_n, bridge_reset) =
-        instance_reset_exprs(stage.inputs.control_plan.is_some(), &inst.logical_inst_name);
+        instance_reset_exprs(stage.inputs.control_plan.is_some(), inst.logical_inst_name);
     add_async_mmap_bridges(stage, inst, &mmap_bindings, &bridge_reset);
     add_child_instance(stage, inst, &mmap_bindings, reset_n);
     Ok(())
 }
 
 /// Declare the parent-side handshake wires for one child instance.
-fn declare_parent_handshake_wires(
-    stage: &mut ChildStageCtx<'_, '_>,
-    sig: &InstanceSignals,
-    is_autorun: bool,
-) {
+fn declare_parent_handshake_wires(stage: &mut ChildStageCtx<'_, '_>, sig: &InstanceSignals) {
     // Parent task module: only declare handshake WIRES (not state regs)
     // The parent sees start/done/idle/ready/is_done as wires connected to FSM
     // ports; a detached child's controller sees only its start and ready.
     if let Some(mm) = stage.modules.get_mut(stage.task_name) {
-        if is_autorun {
+        if sig.is_autorun() {
             for name in [sig.start_name(), sig.ready_name()] {
                 let _ = mm.add_signal(tapa_rtl::mutation::wire(name));
             }
@@ -239,11 +170,7 @@ fn declare_parent_handshake_wires(
 /// Also registers the `is_done` output port (and its portarg) for
 /// non-autorun instances. Called for every instance; the port/portarg
 /// mutations are skipped when a distributed control plan owns the wiring.
-fn register_fsm_handshake_ports(
-    stage: &mut ChildStageCtx<'_, '_>,
-    sig: &InstanceSignals,
-    is_autorun: bool,
-) {
+fn register_fsm_handshake_ports(stage: &mut ChildStageCtx<'_, '_>, sig: &InstanceSignals) {
     if stage.inputs.control_plan.is_none() {
         // FSM module interface: add handshake ports, and build the FSM module
         // instantiation portargs using child-specific port names.
@@ -258,7 +185,7 @@ fn register_fsm_handshake_ports(
         }
     }
 
-    if !is_autorun {
+    if !sig.is_autorun() {
         stage.is_done_signals.push(sig.is_done_name());
 
         if stage.inputs.control_plan.is_none() {
@@ -279,11 +206,7 @@ fn register_fsm_handshake_ports(
 }
 
 /// Add the FSM/autorun start logic, owned by the per-task FSM module.
-fn add_fsm_control_logic(
-    stage: &mut ChildStageCtx<'_, '_>,
-    sig: &InstanceSignals,
-    is_autorun: bool,
-) {
+fn add_fsm_control_logic(stage: &mut ChildStageCtx<'_, '_>, sig: &InstanceSignals) {
     // FSM/autorun logic goes into the FSM MODULE
     if stage.inputs.control_plan.is_some() {
         return;
@@ -292,7 +215,7 @@ fn add_fsm_control_logic(
         for signal in sig.all_signals() {
             let _ = fsm_mm.add_signal(signal);
         }
-        if is_autorun {
+        if sig.is_autorun() {
             fsm_mm.add_always(generate_autorun_start(sig, program::launch()));
         } else {
             // State register and FSM logic owned by FSM module
@@ -458,7 +381,7 @@ fn build_mmap_bindings(
                 .filter(|_| channel.is_none())
                 .and_then(|plan| {
                     plan.child_wire_prefix(&tapa_ir::AxiEndpoint {
-                        instance: inst.logical_inst_name.clone(),
+                        instance: inst.logical_inst_name.to_owned(),
                         port: child_port.clone(),
                         top_port: parent.to_owned(),
                     })
@@ -524,14 +447,15 @@ fn add_async_mmap_bridges(
     mmap_bindings: &ChildMmapBindings,
     bridge_reset: &Expr,
 ) {
-    let Some(child_rtl) = inst.child_rtl else {
-        return;
-    };
     for (child_port, arg) in inst.args {
-        if !matches!(arg.cat, tapa_ir::port::ArgCategory::AsyncMmap) {
+        if !matches!(arg.cat, ArgCategory::AsyncMmap) {
             continue;
         }
         let Some(parent) = arg.name() else { continue };
+        let Some(module) = stage.modules.get(inst.child_name) else {
+            return;
+        };
+        let child_rtl = &module.inner;
         let active_tags = async_mmap::active_tags(child_rtl, child_port);
         if active_tags.is_empty() {
             continue;
@@ -591,47 +515,22 @@ fn add_child_instance(
     mmap_bindings: &ChildMmapBindings,
     reset_n: Expr,
 ) {
-    let parent_fifos: BTreeSet<String> = stage.design.design().tasks[stage.task_name]
-        .fifos
-        .keys()
-        .cloned()
-        .collect();
-
-    // An upper task's stream port carrying a view below it binds like the
-    // view's own frame port.
     let graph = stage.design.design();
-    let args: BTreeMap<String, Arg> = inst
-        .args
-        .iter()
-        .map(|(port, arg)| {
-            let mut arg = arg.clone();
-            if graph.view_frame(inst.child_name, port).is_some() {
-                arg.cat = if arg.cat.is_input_stream() {
-                    ArgCategory::Iframes
-                } else {
-                    ArgCategory::Oframes
-                };
-            }
-            (port.clone(), arg)
-        })
-        .collect();
-
-    // Build and add the actual child module instance to parent
-    let child_inst = build_child_instance_with_reset(
-        inst.child_name,
-        &inst.inst_name,
-        &inst.sig,
-        &args,
+    let parent_fifos = &graph.tasks[stage.task_name].fifos;
+    let child_rtl = stage.modules.get(inst.child_name).map(|mm| &mm.inner);
+    let child_inst = inst.build(
         mmap_bindings,
-        &parent_fifos,
+        |name| parent_fifos.contains_key(name),
+        |port| graph.view_frame(inst.child_name, port),
         stage.modules.get(stage.task_name).map(|mm| &mm.inner),
-        inst.child_rtl,
+        child_rtl,
         reset_n,
     );
+    let has_child_rtl = child_rtl.is_some();
     if let Some(mm) = stage.modules.get_mut(stage.task_name) {
         mm.add_instance(child_inst);
     }
-    if inst.child_rtl.is_some() {
+    if has_child_rtl {
         crate::m_axi::add_crossbar_slave_id_padding(stage.modules, stage.task_name, mmap_bindings);
     }
 }

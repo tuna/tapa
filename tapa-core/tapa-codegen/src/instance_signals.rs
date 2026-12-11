@@ -30,6 +30,15 @@ impl InstanceSignals {
         }
     }
 
+    /// The sanitized RTL identifier shared by all the instance's wires.
+    pub fn instance_name(&self) -> &str {
+        &self.instance_name
+    }
+
+    pub fn is_autorun(&self) -> bool {
+        self.is_autorun
+    }
+
     /// Instance state register name: `{instance}__state`.
     pub fn state_name(&self) -> String {
         format!("{}__state", self.instance_name)

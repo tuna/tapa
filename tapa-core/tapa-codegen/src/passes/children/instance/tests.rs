@@ -1,35 +1,25 @@
 // In-src unit tests for child `ModuleInstance` assembly.
 
 use super::*;
+
 fn build_child_instance_test(
-    child_task_name: &str,
-    instance_name: &str,
+    child_name: &str,
     sig: &InstanceSignals,
     args: &BTreeMap<String, Arg>,
-    mmap_bindings: &ChildMmapBindings,
+    parent_rtl: Option<&VerilogModule>,
     child_rtl: Option<&VerilogModule>,
 ) -> ModuleInstance {
-    let parent_fifos: BTreeSet<String> = args
-        .values()
-        .filter(|a| {
-            matches!(
-                a.cat,
-                ArgCategory::Istream
-                    | ArgCategory::Istreams
-                    | ArgCategory::Ostream
-                    | ArgCategory::Ostreams
-            )
-        })
-        .filter_map(|a| a.name().map(str::to_owned))
-        .collect();
-    build_child_instance_with_reset(
-        child_task_name,
-        instance_name,
+    ChildInstance {
+        child_name,
+        logical_inst_name: sig.instance_name(),
         sig,
         args,
-        mmap_bindings,
-        &parent_fifos,
-        None,
+    }
+    .build(
+        &ChildMmapBindings::default(),
+        |_| parent_rtl.is_none(),
+        |_| None,
+        parent_rtl,
         child_rtl,
         Expr::ident(HANDSHAKE_RST_N),
     )
@@ -37,7 +27,6 @@ fn build_child_instance_test(
 
 #[test]
 fn build_child_instance_has_handshake_and_args() {
-    use std::collections::BTreeMap;
     let sig = InstanceSignals::new("worker_0", false);
     let mut args = BTreeMap::new();
     args.insert(
@@ -48,14 +37,7 @@ fn build_child_instance_has_handshake_and_args() {
         "size".to_owned(),
         Arg::named("n".to_owned(), ArgCategory::Scalar),
     );
-    let inst = build_child_instance_test(
-        "worker",
-        "worker_0",
-        &sig,
-        &args,
-        &ChildMmapBindings::default(),
-        None,
-    );
+    let inst = build_child_instance_test("worker", &sig, &args, None, None);
     let text = inst.to_string();
     // Should have module name and instance name
     assert!(text.contains("worker worker_0"), "got:\n{text}");
@@ -73,7 +55,6 @@ fn build_child_instance_has_handshake_and_args() {
 
 #[test]
 fn build_child_instance_uses_hls_stream_names_without_child_rtl() {
-    use std::collections::BTreeMap;
     let sig = InstanceSignals::new("worker_0", false);
     let mut args = BTreeMap::new();
     args.insert(
@@ -84,14 +65,7 @@ fn build_child_instance_uses_hls_stream_names_without_child_rtl() {
         "data_out".to_owned(),
         Arg::named("fifo_1".to_owned(), ArgCategory::Ostream),
     );
-    let inst = build_child_instance_test(
-        "worker",
-        "worker_0",
-        &sig,
-        &args,
-        &ChildMmapBindings::default(),
-        None,
-    );
+    let inst = build_child_instance_test("worker", &sig, &args, None, None);
     let text = inst.to_string();
     assert!(
         text.contains(".data_in_s_dout(fifo_0_dout)"),
@@ -102,7 +76,6 @@ fn build_child_instance_uses_hls_stream_names_without_child_rtl() {
 
 #[test]
 fn build_child_instance_ties_off_ostream_peek_artifact() {
-    use std::collections::BTreeMap;
     let sig = InstanceSignals::new("worker_0", false);
     let child_rtl = VerilogModule::parse(concat!(
         "module worker(input wire ap_clk, output wire [32:0] data_out_s_din, ",
@@ -115,21 +88,13 @@ fn build_child_instance_ties_off_ostream_peek_artifact() {
         "data_out".to_owned(),
         Arg::named("fifo_1".to_owned(), ArgCategory::Ostream),
     );
-    let inst = build_child_instance_test(
-        "worker",
-        "worker_0",
-        &sig,
-        &args,
-        &ChildMmapBindings::default(),
-        Some(&child_rtl),
-    );
+    let inst = build_child_instance_test("worker", &sig, &args, None, Some(&child_rtl));
     let text = inst.to_string();
     assert!(text.contains(".data_out_peek('d0)"), "got:\n{text}");
 }
 
 #[test]
 fn build_child_instance_sanitizes_indexed_stream_names() {
-    use std::collections::BTreeMap;
     let sig = InstanceSignals::new("worker_0", false);
     let child_rtl = VerilogModule::parse(
             "module worker(input wire ap_clk, input wire qs_24_Network_s_dout, input wire qs_24_Network_s_empty_n, output wire qs_24_Network_s_read); endmodule",
@@ -140,14 +105,7 @@ fn build_child_instance_sanitizes_indexed_stream_names() {
         "qs[24]_Network".to_owned(),
         Arg::named("qs[24]_Network".to_owned(), ArgCategory::Istream),
     );
-    let inst = build_child_instance_test(
-        "worker",
-        "worker_0",
-        &sig,
-        &args,
-        &ChildMmapBindings::default(),
-        Some(&child_rtl),
-    );
+    let inst = build_child_instance_test("worker", &sig, &args, None, Some(&child_rtl));
     let text = inst.to_string();
     assert!(
         text.contains(".qs_24_Network_s_dout(qs_24_Network_dout)"),
@@ -161,7 +119,6 @@ fn build_child_instance_sanitizes_indexed_stream_names() {
 
 #[test]
 fn build_child_instance_connects_istream_peek_inputs() {
-    use std::collections::BTreeMap;
     let sig = InstanceSignals::new("switch_0", false);
     let child_rtl = VerilogModule::parse(
         "module switch(\n\
@@ -179,14 +136,7 @@ fn build_child_instance_connects_istream_peek_inputs() {
         "pkt_in_q0".to_owned(),
         Arg::named("fifo_0".to_owned(), ArgCategory::Istream),
     );
-    let inst = build_child_instance_test(
-        "switch",
-        "switch_0",
-        &sig,
-        &args,
-        &ChildMmapBindings::default(),
-        Some(&child_rtl),
-    );
+    let inst = build_child_instance_test("switch", &sig, &args, None, Some(&child_rtl));
     let text = inst.to_string();
     assert!(
         text.contains(".pkt_in_q0_peek_dout(fifo_0_dout)"),
@@ -200,7 +150,6 @@ fn build_child_instance_connects_istream_peek_inputs() {
 
 #[test]
 fn build_child_instance_connects_array_istream_peek_inputs() {
-    use std::collections::BTreeMap;
     let sig = InstanceSignals::new("stage_0", false);
     let child_rtl = VerilogModule::parse(
         "module stage(\n\
@@ -218,14 +167,7 @@ fn build_child_instance_connects_array_istream_peek_inputs() {
         "in_q[0]".to_owned(),
         Arg::named("fifo[0]".to_owned(), ArgCategory::Istream),
     );
-    let inst = build_child_instance_test(
-        "stage",
-        "stage_0",
-        &sig,
-        &args,
-        &ChildMmapBindings::default(),
-        Some(&child_rtl),
-    );
+    let inst = build_child_instance_test("stage", &sig, &args, None, Some(&child_rtl));
     let text = inst.to_string();
     assert!(
         text.contains(".in_q_peek_0_dout(fifo_0_dout)"),
@@ -242,7 +184,6 @@ fn build_child_instance_connects_array_istream_peek_inputs() {
 /// ports, so they must be bound as the `_s` ones are.
 #[test]
 fn build_child_instance_connects_one_channel_array_istream_peek_inputs() {
-    use std::collections::BTreeMap;
     let sig = InstanceSignals::new("one_0", false);
     let child_rtl = VerilogModule::parse(
         "module one(\n\
@@ -261,15 +202,7 @@ fn build_child_instance_connects_one_channel_array_istream_peek_inputs() {
         "in[0]".to_owned(),
         Arg::named("q[0]".to_owned(), ArgCategory::Istream),
     );
-    let text = build_child_instance_test(
-        "one",
-        "one_0",
-        &sig,
-        &args,
-        &ChildMmapBindings::default(),
-        Some(&child_rtl),
-    )
-    .to_string();
+    let text = build_child_instance_test("one", &sig, &args, None, Some(&child_rtl)).to_string();
     for binding in [
         ".in_s_dout(q_0_dout)",
         ".in_peek_dout(q_0_dout)",
@@ -286,7 +219,6 @@ fn build_child_instance_passes_stream_ports_through_with_s_infix() {
     // ports to the parent's identically-named ports. The signal must NOT use
     // the bare `{name}{suffix}` FIFO-wire spelling (which would be an
     // undeclared 1-bit implicit net and silently drop the stream data).
-    use std::collections::{BTreeMap, BTreeSet};
     let child_rtl = VerilogModule::parse(
         "module Add(\n\
              input wire ap_clk,\n\
@@ -325,18 +257,7 @@ fn build_child_instance_passes_stream_ports_through_with_s_infix() {
              ); endmodule",
     )
     .unwrap();
-    let parent_fifos: BTreeSet<String> = BTreeSet::new();
-    let inst = build_child_instance_with_reset(
-        "Add",
-        "Add_0",
-        &sig,
-        &args,
-        &ChildMmapBindings::default(),
-        &parent_fifos,
-        Some(&parent_rtl),
-        Some(&child_rtl),
-        Expr::ident(HANDSHAKE_RST_N),
-    );
+    let inst = build_child_instance_test("Add", &sig, &args, Some(&parent_rtl), Some(&child_rtl));
     let text = inst.to_string();
     // istream passthrough -> parent port `a_ext_s_dout` (with `_s`).
     assert!(
@@ -366,7 +287,6 @@ fn build_child_instance_passes_array_stream_ports_through_without_infix() {
     // `_peek` convention. A passthrough must resolve to those exact
     // parent port names; the hardcoded `_s`/`_peek` spelling would be an
     // undeclared implicit net and deadlock the simulation.
-    use std::collections::{BTreeMap, BTreeSet};
     let child_rtl = VerilogModule::parse(
         "module Inner(\n\
              input wire ap_clk,\n\
@@ -405,18 +325,7 @@ fn build_child_instance_passes_array_stream_ports_through_without_infix() {
         "out_q[0]".to_owned(),
         Arg::named("out_q[0]".to_owned(), ArgCategory::Ostream),
     );
-    let parent_fifos: BTreeSet<String> = BTreeSet::new();
-    let inst = build_child_instance_with_reset(
-        "Inner",
-        "Inner_0",
-        &sig,
-        &args,
-        &ChildMmapBindings::default(),
-        &parent_fifos,
-        Some(&parent_rtl),
-        Some(&child_rtl),
-        Expr::ident(HANDSHAKE_RST_N),
-    );
+    let inst = build_child_instance_test("Inner", &sig, &args, Some(&parent_rtl), Some(&child_rtl));
     let text = inst.to_string();
     assert!(
         text.contains(".in_q0_0_dout(in_q_0_dout)"),
@@ -438,21 +347,13 @@ fn build_child_instance_passes_array_stream_ports_through_without_infix() {
 
 #[test]
 fn build_child_instance_sanitizes_indexed_mmap_signals() {
-    use std::collections::BTreeMap;
     let sig = InstanceSignals::new("worker_0", false);
     let mut args = BTreeMap::new();
     args.insert(
         "mem".to_owned(),
         Arg::named("chan[0]".to_owned(), ArgCategory::Mmap),
     );
-    let inst = build_child_instance_test(
-        "worker",
-        "worker_0",
-        &sig,
-        &args,
-        &ChildMmapBindings::default(),
-        None,
-    );
+    let inst = build_child_instance_test("worker", &sig, &args, None, None);
     let text = inst.to_string();
     assert!(
         text.contains(".m_axi_mem_ARADDR(m_axi_chan_0_ARADDR)"),
@@ -463,7 +364,6 @@ fn build_child_instance_sanitizes_indexed_mmap_signals() {
 
 #[test]
 fn build_child_instance_connects_async_mmap_stream_ports() {
-    use std::collections::BTreeMap;
     let sig = InstanceSignals::new("copy_0", false);
     let child_rtl = VerilogModule::parse(
         "module copy(\n\
@@ -492,14 +392,7 @@ fn build_child_instance_connects_async_mmap_stream_ports() {
         "mem".to_owned(),
         Arg::named("chan[0]".to_owned(), ArgCategory::AsyncMmap),
     );
-    let inst = build_child_instance_test(
-        "copy",
-        "copy_0",
-        &sig,
-        &args,
-        &ChildMmapBindings::default(),
-        Some(&child_rtl),
-    );
+    let inst = build_child_instance_test("copy", &sig, &args, None, Some(&child_rtl));
     let text = inst.to_string();
     assert!(
         text.contains(".mem_read_addr_s_din(chan_0_read_addr__din)"),
@@ -533,7 +426,6 @@ fn build_child_instance_connects_async_mmap_stream_ports() {
 
 #[test]
 fn build_child_instance_connects_async_mmap_slot_axi_ports() {
-    use std::collections::BTreeMap;
     let sig = InstanceSignals::new("SLOT_X0Y2_SLOT_X0Y2_0", false);
     let child_rtl = VerilogModule::parse(
         "module SLOT_X0Y2_SLOT_X0Y2(\n\
@@ -547,14 +439,8 @@ fn build_child_instance_connects_async_mmap_slot_axi_ports() {
         "mem_Copy_0".to_owned(),
         Arg::named("chan[0]".to_owned(), ArgCategory::AsyncMmap),
     );
-    let inst = build_child_instance_test(
-        "SLOT_X0Y2_SLOT_X0Y2",
-        "SLOT_X0Y2_SLOT_X0Y2_0",
-        &sig,
-        &args,
-        &ChildMmapBindings::default(),
-        Some(&child_rtl),
-    );
+    let inst =
+        build_child_instance_test("SLOT_X0Y2_SLOT_X0Y2", &sig, &args, None, Some(&child_rtl));
     let text = inst.to_string();
     assert!(
         text.contains(".mem_Copy_0_offset(SLOT_X0Y2_SLOT_X0Y2_0__mem_Copy_0_offset)"),
@@ -572,7 +458,6 @@ fn build_child_instance_connects_async_mmap_slot_axi_ports() {
 
 #[test]
 fn build_child_instance_uses_vitis_2025_offset_spelling_when_present() {
-    use std::collections::BTreeMap;
     // Vitis HLS 2025.1+ names the `offset=direct` scalar `<port>_r`
     // where every earlier version emitted `<port>_offset`. The pin name
     // must follow the parsed child RTL, while the parent-side wire
@@ -588,14 +473,7 @@ fn build_child_instance_uses_vitis_2025_offset_spelling_when_present() {
         "mmap".to_owned(),
         Arg::named("a".to_owned(), ArgCategory::Mmap),
     );
-    let inst = build_child_instance_test(
-        "Mmap2Stream",
-        "Mmap2Stream_0",
-        &sig,
-        &args,
-        &ChildMmapBindings::default(),
-        Some(&child_rtl),
-    );
+    let inst = build_child_instance_test("Mmap2Stream", &sig, &args, None, Some(&child_rtl));
     let text = inst.to_string();
     assert!(
         text.contains(".mmap_r(Mmap2Stream_0__mmap_offset)"),
@@ -662,7 +540,6 @@ fn direct_mmap_offset_port_follows_naming_fixture() {
 
 #[test]
 fn build_child_instance_keeps_conventional_offset_spelling() {
-    use std::collections::BTreeMap;
     let sig = InstanceSignals::new("Mmap2Stream_0", false);
     let child_rtl = VerilogModule::parse(
         "module Mmap2Stream(input wire ap_clk, input wire [63:0] mmap_offset, \
@@ -674,14 +551,7 @@ fn build_child_instance_keeps_conventional_offset_spelling() {
         "mmap".to_owned(),
         Arg::named("a".to_owned(), ArgCategory::Mmap),
     );
-    let inst = build_child_instance_test(
-        "Mmap2Stream",
-        "Mmap2Stream_0",
-        &sig,
-        &args,
-        &ChildMmapBindings::default(),
-        Some(&child_rtl),
-    );
+    let inst = build_child_instance_test("Mmap2Stream", &sig, &args, None, Some(&child_rtl));
     let text = inst.to_string();
     assert!(
         text.contains(".mmap_offset(Mmap2Stream_0__mmap_offset)"),

@@ -1,7 +1,7 @@
 //! Child `ModuleInstance` assembly: handshake, scalar, stream, and mmap
 //! port-arg wiring for one child task instance.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 use tapa_ir::port::ArgCategory;
 use tapa_ir::Arg;
@@ -111,192 +111,204 @@ impl ChildMmapBinding {
     }
 }
 
-#[allow(
-    clippy::too_many_lines,
-    reason = "child instance assembly is inherently sequential; \
-              splitting would fragment the port-arg wiring logic"
-)]
-#[allow(
-    clippy::too_many_arguments,
-    reason = "child instance assembly needs the parent and child module \
-              headers alongside the signal/binding contexts plus an \
-              explicit local reset on the distributed path"
-)]
-pub(super) fn build_child_instance_with_reset(
-    child_task_name: &str,
-    instance_name: &str,
-    sig: &InstanceSignals,
-    args: &BTreeMap<String, Arg>,
-    mmap_bindings: &ChildMmapBindings,
-    parent_fifos: &BTreeSet<String>,
-    parent_rtl: Option<&VerilogModule>,
-    child_rtl: Option<&VerilogModule>,
-    reset_n: Expr,
-) -> ModuleInstance {
-    let mut port_args = Vec::new();
+/// One invocation with its borrowed bindings, logical name and RTL signals.
+pub(super) struct ChildInstance<'a> {
+    pub child_name: &'a str,
+    pub logical_inst_name: &'a str,
+    pub sig: &'a InstanceSignals,
+    pub args: &'a BTreeMap<String, Arg>,
+}
 
-    // Clock and reset
-    port_args.push(PortArg::new(HANDSHAKE_CLK, Expr::ident(HANDSHAKE_CLK)));
-    port_args.push(PortArg::new(HANDSHAKE_RST_N, reset_n));
+impl ChildInstance<'_> {
+    pub(super) fn build(
+        &self,
+        mmap_bindings: &ChildMmapBindings,
+        is_fifo: impl Fn(&str) -> bool,
+        view_frame: impl Fn(&str) -> Option<u32>,
+        parent_rtl: Option<&VerilogModule>,
+        child_rtl: Option<&VerilogModule>,
+        reset_n: Expr,
+    ) -> ModuleInstance {
+        let instance_name = self.sig.instance_name();
+        let mut port_args = Vec::new();
 
-    // Handshake signals from InstanceSignals
-    port_args.extend(sig.instance_portargs());
+        // Clock and reset
+        port_args.push(PortArg::new(HANDSHAKE_CLK, Expr::ident(HANDSHAKE_CLK)));
+        port_args.push(PortArg::new(HANDSHAKE_RST_N, reset_n));
 
-    let resolve_child_stream_port =
-        |name: &str, suffix: &str| resolve_stream_port(child_rtl, name, suffix);
-    let resolve_child_stream_peek_port =
-        |name: &str, suffix: &str| resolve_peek_port_name(child_rtl?, name, suffix);
-    // A stream argument binds to either a FIFO declared in the parent task
-    // (signal wires are named `{fifo}{suffix}`, e.g. `a_q_dout`) or, for a
-    // passthrough, the parent's own stream port. The parent port name is
-    // resolved against the parent's RTL module: Vitis HLS spells it
-    // `{port}_s{suffix}` for scalar streams but `{port}{suffix}` for array
-    // elements (and `{base}_peek_{idx}{suffix}` for array peeks), so a fixed
-    // `_s`/`_peek` infix does not fit all cases. The `{port}_s{suffix}` /
-    // `{port}_peek{suffix}` spellings apply when the parent module is
-    // unavailable. The leaf module port itself is resolved separately by
-    // `resolve_child_stream_port`.
-    let stream_signal = |name: &str, suffix: &str| {
-        let base = sanitize_array_name(name);
-        if parent_fifos.contains(name) {
-            return format!("{base}{suffix}");
-        }
-        resolve_stream_port(parent_rtl, name, suffix)
-    };
-    let peek_signal = |name: &str, suffix: &str| {
-        let base = sanitize_array_name(name);
-        if parent_fifos.contains(name) {
-            return format!("{base}{suffix}");
-        }
-        parent_rtl
-            .and_then(|module| resolve_peek_port_name(module, name, suffix))
-            .unwrap_or_else(|| stream_peek_port_name(&base, suffix))
-    };
+        // Handshake signals from InstanceSignals
+        port_args.extend(self.sig.instance_portargs());
 
-    // Argument port bindings
-    for (child_port, arg) in args {
-        if arg.cat.is_scalar() {
-            // Scalar: connect to per-instance pipeline signal, whichever
-            // parent wire or constant feeds it.
-            let pipeline_name = format!("{instance_name}__{child_port}");
-            port_args.push(PortArg::new(
-                child_port.as_str(),
-                Expr::ident(pipeline_name),
-            ));
-            continue;
-        }
-        // Every other category binds a named parent wire; a constant there
-        // has nothing to connect to.
-        let Some(parent) = arg.name() else { continue };
-        match arg.cat {
-            ArgCategory::Scalar => unreachable!("handled above"),
-            ArgCategory::Istream | ArgCategory::Istreams => {
-                // Input stream: connect with ISTREAM_SUFFIXES
-                for suffix in ISTREAM_SUFFIXES {
-                    let signal = Expr::ident(stream_signal(parent, suffix));
-                    port_args.push(PortArg::new(
-                        resolve_child_stream_port(child_port, suffix),
-                        signal,
-                    ));
-                    if matches!(*suffix, "_dout" | "_empty_n") {
-                        if let Some(peek_port) = resolve_child_stream_peek_port(child_port, suffix)
-                        {
-                            port_args.push(PortArg::new(
-                                peek_port,
-                                Expr::ident(peek_signal(parent, suffix)),
-                            ));
-                        }
-                    }
+        // Argument port bindings
+        for (child_port, arg) in self.args {
+            // An upper stream port carrying a frame view below it binds like the view itself.
+            let cat = if view_frame(child_port).is_some() {
+                if arg.cat.is_input_stream() {
+                    ArgCategory::Iframes
+                } else {
+                    ArgCategory::Oframes
                 }
+            } else {
+                arg.cat
+            };
+            if cat.is_scalar() {
+                // Scalar: connect to per-instance pipeline signal, whichever
+                // parent wire or constant feeds it.
+                let pipeline_name = format!("{instance_name}__{child_port}");
+                port_args.push(PortArg::new(
+                    child_port.as_str(),
+                    Expr::ident(pipeline_name),
+                ));
+                continue;
             }
-            ArgCategory::Iframes | ArgCategory::Oframes => {
-                // Graph validation binds a frame port to a frame channel in
-                // this parent or to the parent's own port, which carries the
-                // view's signals from a channel further up.
-                let base = sanitize_array_name(child_port);
-                for &(suffix, _, _) in frame_signals(arg.cat.is_output_stream()) {
-                    let signal = if parent_fifos.contains(parent) {
-                        frame_wire(parent, arg.cat, suffix)
-                    } else {
-                        format!("{}{suffix}", sanitize_array_name(parent))
-                    };
-                    port_args.push(PortArg::new(format!("{base}{suffix}"), Expr::ident(signal)));
-                }
-            }
-            ArgCategory::Ostream | ArgCategory::Ostreams => {
-                // Output stream: connect with OSTREAM_SUFFIXES. Vitis HLS also
-                // emits the unified stream type's input-only peek member even
-                // though an ostream cannot use it; tie that artifact off.
-                for suffix in OSTREAM_SUFFIXES {
-                    port_args.push(PortArg::new(
-                        resolve_child_stream_port(child_port, suffix),
-                        Expr::ident(stream_signal(parent, suffix)),
-                    ));
-                }
-                if let Some(peek_port) = resolve_child_stream_peek_port(child_port, "") {
-                    port_args.push(PortArg::new(peek_port, Expr::lit("'d0")));
-                }
-            }
-            ArgCategory::Mmap => {
-                // Each M-AXI interface the port reaches memory through
-                // connects to its per-instance pipeline offset, and to the
-                // crossbar's downstream wires when it has a slave index,
-                // else straight to the parent's M-AXI signals.
-                for channel in mmap_bindings.channels(child_port) {
-                    let binding = mmap_bindings.get(child_port, channel);
-                    add_direct_mmap_portargs(
-                        &mut port_args,
-                        &child_memory_interface(child_port, channel),
-                        &child_offset_wire(instance_name, child_port, channel),
-                        &binding.wire_prefix(parent),
-                        binding.id_widths(),
-                        None,
-                        child_rtl,
-                    );
-                }
-            }
-            ArgCategory::AsyncMmap => {
-                // Connect to per-instance pipeline offset
-                let offset_sig = child_offset_wire(instance_name, child_port, None);
-                // Bind M-AXI channel ports:
-                // If crossbar exists (slave index present), bind to downstream wires
-                // Otherwise bind directly to upstream parent m_axi signals
-                let binding = mmap_bindings.get(child_port, None);
-                let m_axi_wire_prefix = binding.wire_prefix(parent);
-                match child_rtl {
-                    Some(module) if async_mmap::has_direct_m_axi_ports(module, child_port) => {
-                        // Without its own offset port, the child binds
-                        // only the ports it declares.
-                        let has_offset = module
-                            .find_port(&direct_mmap_offset_port(child_rtl, child_port))
-                            .is_some();
+            // Every other category binds a named parent wire; a constant there
+            // has nothing to connect to.
+            let Some(parent) = arg.name() else { continue };
+            match cat {
+                ArgCategory::Scalar => unreachable!("handled above"),
+                ArgCategory::Istream
+                | ArgCategory::Istreams
+                | ArgCategory::Ostream
+                | ArgCategory::Ostreams
+                | ArgCategory::Iframes
+                | ArgCategory::Oframes => add_stream_portargs(
+                    &mut port_args,
+                    child_port,
+                    parent,
+                    cat,
+                    is_fifo(parent),
+                    parent_rtl,
+                    child_rtl,
+                ),
+                ArgCategory::Mmap => {
+                    // Each M-AXI interface the port reaches memory through
+                    // connects to its per-instance pipeline offset, and to the
+                    // crossbar's downstream wires when it has a slave index,
+                    // else straight to the parent's M-AXI signals.
+                    for channel in mmap_bindings.channels(child_port) {
+                        let binding = mmap_bindings.get(child_port, channel);
                         add_direct_mmap_portargs(
                             &mut port_args,
-                            child_port,
-                            &offset_sig,
-                            &m_axi_wire_prefix,
+                            &child_memory_interface(child_port, channel),
+                            &child_offset_wire(instance_name, child_port, channel),
+                            &binding.wire_prefix(parent),
                             binding.id_widths(),
-                            (!has_offset).then_some(module),
+                            None,
                             child_rtl,
                         );
                     }
-                    Some(module) => {
-                        let bridge_base =
-                            async_mmap::bridge_base_from_m_axi_prefix(&m_axi_wire_prefix);
-                        port_args.extend(async_mmap::child_portargs(
-                            module,
-                            child_port,
-                            &bridge_base,
-                            &offset_sig,
-                        ));
+                }
+                ArgCategory::AsyncMmap => {
+                    // Connect to per-instance pipeline offset
+                    let offset_sig = child_offset_wire(instance_name, child_port, None);
+                    // Bind M-AXI channel ports:
+                    // If crossbar exists (slave index present), bind to downstream wires
+                    // Otherwise bind directly to upstream parent m_axi signals
+                    let binding = mmap_bindings.get(child_port, None);
+                    let m_axi_wire_prefix = binding.wire_prefix(parent);
+                    match child_rtl {
+                        Some(module) if async_mmap::has_direct_m_axi_ports(module, child_port) => {
+                            // Without its own offset port, the child binds
+                            // only the ports it declares.
+                            let has_offset = module
+                                .find_port(&direct_mmap_offset_port(child_rtl, child_port))
+                                .is_some();
+                            add_direct_mmap_portargs(
+                                &mut port_args,
+                                child_port,
+                                &offset_sig,
+                                &m_axi_wire_prefix,
+                                binding.id_widths(),
+                                (!has_offset).then_some(module),
+                                child_rtl,
+                            );
+                        }
+                        Some(module) => {
+                            let bridge_base =
+                                async_mmap::bridge_base_from_m_axi_prefix(&m_axi_wire_prefix);
+                            port_args.extend(async_mmap::child_portargs(
+                                module,
+                                child_port,
+                                &bridge_base,
+                                &offset_sig,
+                            ));
+                        }
+                        None => {}
                     }
-                    None => {}
                 }
             }
         }
+
+        ModuleInstance::new(self.child_name, instance_name).with_ports(port_args)
+    }
+}
+
+/// A local FIFO uses its data wires for both reads and peeks. Passthrough
+/// ports follow each module's HLS spellings, including scalar/array peeks.
+fn add_stream_portargs(
+    port_args: &mut Vec<PortArg>,
+    child: &str,
+    parent: &str,
+    cat: ArgCategory,
+    local: bool,
+    parent_rtl: Option<&VerilogModule>,
+    child_rtl: Option<&VerilogModule>,
+) {
+    let base = sanitize_array_name(parent);
+    let output = cat.is_output_stream();
+    if cat.is_frames() {
+        // A local frame view binds to a channel of banks. A passthrough
+        // forwards the view's wires from a channel higher up the graph.
+        let child = sanitize_array_name(child);
+        for &(suffix, _, _) in frame_signals(output) {
+            let signal = if local {
+                frame_wire(parent, cat, suffix)
+            } else {
+                format!("{base}{suffix}")
+            };
+            port_args.push(PortArg::new(
+                format!("{child}{suffix}"),
+                Expr::ident(signal),
+            ));
+        }
+        return;
     }
 
-    ModuleInstance::new(child_task_name, instance_name).with_ports(port_args)
+    let signal = |suffix: &str, peek: bool| {
+        if local {
+            return format!("{base}{suffix}");
+        }
+        if peek {
+            return parent_rtl
+                .and_then(|module| resolve_peek_port_name(module, parent, suffix))
+                .unwrap_or_else(|| stream_peek_port_name(&base, suffix));
+        }
+        resolve_stream_port(parent_rtl, parent, suffix)
+    };
+    let peek_port = |suffix: &str| resolve_peek_port_name(child_rtl?, child, suffix);
+    let suffixes = if output {
+        OSTREAM_SUFFIXES
+    } else {
+        ISTREAM_SUFFIXES
+    };
+    for &suffix in suffixes {
+        port_args.push(PortArg::new(
+            resolve_stream_port(child_rtl, child, suffix),
+            Expr::ident(signal(suffix, false)),
+        ));
+        if !output && matches!(suffix, "_dout" | "_empty_n") {
+            if let Some(port) = peek_port(suffix) {
+                port_args.push(PortArg::new(port, Expr::ident(signal(suffix, true))));
+            }
+        }
+    }
+    // HLS can emit the unified stream's input-only peek member for an
+    // ostream, which cannot use it.
+    if output {
+        if let Some(port) = peek_port("") {
+            port_args.push(PortArg::new(port, Expr::lit("'d0")));
+        }
+    }
 }
 
 /// Resolve a stream port against the parsed module, falling back to the
