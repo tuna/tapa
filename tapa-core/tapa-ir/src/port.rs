@@ -1,25 +1,35 @@
 //! Port and category types.
 
-use regex_lite::Regex;
 use serde::{Deserialize, Serialize};
 use std::str::FromStr;
-use std::sync::LazyLock;
 use strum::{EnumString, IntoStaticStr};
 
-static ARRAY_NAME_WITH_SUFFIX_RE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"^([a-zA-Z_]\w*)\[(\d+)\]([a-zA-Z_]\w*)?$").unwrap());
+/// Split the first index from a binding. Hierarchy transforms can
+/// forward an indexed expression even when it is not an identifier.
+pub(crate) fn array_parts(name: &str) -> Option<(&str, &str, &str)> {
+    let (base, rest) = name.split_once('[')?;
+    let (index, suffix) = rest.split_once(']')?;
+    Some((base, index, suffix))
+}
 
-/// Parse an exact array channel name (`name[index]`). Names with a suffix
-/// after the closing bracket belong to RTL projections, not task ports.
-pub(crate) fn parse_array_channel_name(name: &str) -> Option<(&str, u32)> {
-    let captures = ARRAY_NAME_WITH_SUFFIX_RE.captures(name)?;
-    if captures.get(3).is_some() {
-        return None;
-    }
-    Some((
-        captures.get(1)?.as_str(),
-        captures.get(2)?.as_str().parse().ok()?,
-    ))
+/// The frontend spells an array channel as `identifier[digits]`. RTL
+/// projections may add a suffix and preserve the index's original digits.
+pub(crate) fn array_channel(name: &str) -> Option<(&str, &str, &str)> {
+    let (base, index, suffix) = array_parts(name)?;
+    let identifier = |s: &str| {
+        s.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
+            && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+    };
+    (identifier(base)
+        && !index.is_empty()
+        && index.bytes().all(|b| b.is_ascii_digit())
+        && (suffix.is_empty() || identifier(suffix)))
+    .then_some((base, index, suffix))
+}
+
+fn rtl_array_name(name: &str) -> Option<String> {
+    let (base, index, suffix) = array_channel(name)?;
+    Some(format!("{base}_{index}{suffix}"))
 }
 
 /// Collapse `name[idx]` into `name_{idx}`.
@@ -32,17 +42,7 @@ pub(crate) fn parse_array_channel_name(name: &str) -> Option<(&str, u32)> {
 /// `tapa pack` and `frt-cosim` must all agree on the name a port binds to.
 #[must_use]
 pub fn sanitize_array_name(name: &str) -> String {
-    ARRAY_NAME_WITH_SUFFIX_RE.captures(name).map_or_else(
-        || name.to_owned(),
-        |caps| {
-            format!(
-                "{}_{}{}",
-                &caps[1],
-                &caps[2],
-                caps.get(3).map_or("", |m| m.as_str())
-            )
-        },
-    )
+    rtl_array_name(name).unwrap_or_else(|| name.to_owned())
 }
 
 /// Convert a frontend name into a plain Verilog identifier.
@@ -51,7 +51,9 @@ pub fn sanitize_array_name(name: &str) -> String {
 /// remaining characters that Verilog identifiers cannot contain become `_`.
 #[must_use]
 pub fn sanitize_identifier_name(name: &str) -> String {
-    let name = sanitize_array_name(name);
+    if let Some(rtl) = rtl_array_name(name) {
+        return rtl;
+    }
     let mut out = String::with_capacity(name.len());
     for (index, character) in name.chars().enumerate() {
         let valid = character.is_ascii_alphanumeric() || matches!(character, '_' | '$');

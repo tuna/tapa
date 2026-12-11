@@ -8,7 +8,7 @@ use crate::clock::ClockPeriod;
 use crate::floorplan::Area;
 use crate::instance::{Arg, TaskInstance};
 use crate::interconnect::InterconnectDefinition;
-use crate::port::{parse_array_channel_name, Port};
+use crate::port::{array_channel, Port};
 use crate::synth_target::SynthTarget;
 
 /// Level of a task in the hierarchy.
@@ -167,7 +167,10 @@ impl Task {
             .iter()
             .find(|port| port.name == name)
             .or_else(|| {
-                let (base, index) = parse_array_channel_name(name)?;
+                let (base, index, "") = array_channel(name)? else {
+                    return None;
+                };
+                let index = index.parse::<u32>().ok()?;
                 self.ports.iter().find(|port| {
                     port.name == base && port.stream_channels().is_some_and(|count| index < count)
                 })

@@ -4,7 +4,6 @@ version = "0.1.0"
 edition = "2021"
 
 [dependencies]
-regex-lite = { workspace = true }
 serde = { workspace = true }
 # `preserve_order` keeps `serde_json::Value` map keys in insertion order.
 # Nothing in this crate is `Value`-typed any more (areas, wire values and

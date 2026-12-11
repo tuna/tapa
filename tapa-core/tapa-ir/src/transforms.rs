@@ -432,8 +432,7 @@ fn scoped_args(
 }
 
 fn split_array_index(name: &str) -> Option<(&str, u32, &str)> {
-    let (base, rest) = name.split_once('[')?;
-    let (index, suffix) = rest.split_once(']')?;
+    let (base, index, suffix) = crate::port::array_parts(name)?;
     Some((base, index.parse().ok()?, suffix))
 }
 
