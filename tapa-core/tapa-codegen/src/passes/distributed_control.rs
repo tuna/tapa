@@ -19,13 +19,10 @@ use tapa_rtl::builder::{
 use tapa_rtl::module::{sanitize_array_name, sanitize_identifier_name};
 use tapa_rtl::mutation::{reg, wide_reg, wire};
 
-use super::{
-    child_offset_source, child_offset_wire, invalid_floorplan, parse_atomic_region, scalar_driver,
-    width_wire,
-};
+use super::{control_signals, invalid_floorplan, parse_atomic_region, width_wire};
 use crate::error::CodegenError;
 use crate::instance_signals::InstanceSignals;
-use crate::rtl_state::{child_memory_channels, MMapConnection, TopologyWithRtl};
+use crate::rtl_state::{MMapConnection, TopologyWithRtl};
 use crate::state::views::ModuleTable;
 
 const GLOBAL_START: &str = "__tapa_control_start";
@@ -962,7 +959,8 @@ fn build_payload_fields(
     args: &BTreeMap<String, tapa_ir::Arg>,
     mmap_connections: &BTreeMap<String, MMapConnection>,
 ) -> Result<(Vec<PayloadField>, u32), CodegenError> {
-    if let Some(child) = state.design.tasks.get(child_name) {
+    let child = state.design.tasks.get(child_name);
+    if let Some(child) = child {
         for port in child.ports.iter().filter(|port| port.cat.is_scalar()) {
             if args
                 .get(&port.name)
@@ -980,36 +978,14 @@ fn build_payload_fields(
     let mut fields = Vec::new();
     let rtl_instance = sanitize_identifier_name(instance);
     for (port_name, arg) in args {
-        // A scalar carries its value; an mmap the base address of each M-AXI
-        // interface its port reaches memory through.
-        let carried = if arg.cat.is_scalar() {
-            vec![(
-                format!("{rtl_instance}__{port_name}"),
-                scalar_driver(&arg.arg),
-                resolve_scalar_width(state, child_name, port_name)?,
-            )]
-        } else if arg.cat.is_mmap_like() {
-            // An mmap always names a parent wire, never a constant.
-            let Some(parent) = arg.name() else { continue };
-            let port = state
-                .design
-                .tasks
-                .get(child_name)
-                .and_then(|task| task.ports.iter().find(|port| port.name == *port_name));
-            child_memory_channels(port)
-                .into_iter()
-                .map(|channel| {
-                    (
-                        child_offset_wire(&rtl_instance, port_name, channel),
-                        child_offset_source(parent, channel, mmap_connections),
-                        64,
-                    )
-                })
-                .collect()
-        } else {
-            continue;
-        };
-        for (output, source, width) in carried {
+        for (output, source) in
+            control_signals(child, &rtl_instance, port_name, arg, mmap_connections)
+        {
+            let width = if arg.cat.is_scalar() {
+                resolve_scalar_width(state, child_name, port_name)?
+            } else {
+                tapa_protocol::AXI_ADDR_WIDTH
+            };
             if width == 0 {
                 return Err(invalid_floorplan(format!(
                     "child `{instance}` argument `{port_name}` has zero width",

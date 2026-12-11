@@ -99,12 +99,9 @@ fn merge_mmap_port_metadata(
 /// The M-AXI interfaces through which the child port `port` reaches the
 /// memory bound to it: the port itself (`None`), or each channel of an
 /// upper task's hmap port, which carries that channel of the parent's hmap.
-#[must_use]
-pub fn child_memory_channels(port: Option<&IrPort>) -> Vec<Option<u32>> {
-    match port.and_then(|port| port.chan_count) {
-        Some(count) => (0..count).map(Some).collect(),
-        None => vec![None],
-    }
+pub fn child_memory_channels(port: Option<&IrPort>) -> impl Iterator<Item = Option<u32>> {
+    let count = port.and_then(|port| port.chan_count);
+    (0..count.unwrap_or(1)).map(move |i| count.map(|_| i))
 }
 
 /// One crossbar slave: a child port bound to a shared mmap argument, or one

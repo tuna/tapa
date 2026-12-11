@@ -16,7 +16,7 @@ mod s_axi;
 use std::collections::BTreeMap;
 
 use tapa_ir::floorplan::Coor;
-use tapa_ir::SynthTarget;
+use tapa_ir::{Arg, SynthTarget, Task};
 use tapa_rtl::builder::Expr;
 use tapa_rtl::module::sanitize_array_name;
 
@@ -260,6 +260,33 @@ const OPTIONAL_AXI_ADDRESS_PORTS: [(&str, &str); 8] = [
     ("arqos", "4'b0000"),
 ];
 
+/// The control wires and drivers for one instance argument. Both the
+/// local FSM and a distributed Launch bundle carry scalar values and one
+/// base address per M-AXI interface. Streams have no control payload.
+fn control_signals(
+    child: Option<&Task>,
+    instance: &str,
+    port: &str,
+    arg: &Arg,
+    connections: &BTreeMap<String, MMapConnection>,
+) -> Vec<(String, Expr)> {
+    if arg.cat.is_scalar() {
+        return vec![(format!("{instance}__{port}"), scalar_driver(&arg.arg))];
+    }
+    let Some(parent) = arg.name().filter(|_| arg.cat.is_mmap_like()) else {
+        return Vec::new();
+    };
+    let declaration = child.and_then(|task| task.ports.iter().find(|p| p.name == port));
+    crate::rtl_state::child_memory_channels(declaration)
+        .map(|channel| {
+            (
+                child_offset_wire(instance, port, channel),
+                child_offset_source(parent, channel, connections),
+            )
+        })
+        .collect()
+}
+
 /// The driver expression for a scalar argument binding: a scalar is the one
 /// binding that can be a constant rather than a parent wire; this is where
 /// the constant becomes Verilog.
@@ -319,11 +346,17 @@ fn mmap_offset_source(parent: &str, mmap_connections: &BTreeMap<String, MMapConn
     }
 }
 
-/// A wire named `name` of `width` bits; a 1-bit wire carries no range.
+/// An explicit Verilog range for a vector. Single-bit signals are scalar.
+fn bit_range(width: u32) -> Option<tapa_rtl::port::Width> {
+    (width > 1).then(|| tapa_rtl::port::Width {
+        msb: vec![(width - 1).to_string()],
+        lsb: vec!["0".to_owned()],
+    })
+}
+
 fn width_wire(name: &str, width: u32) -> tapa_rtl::signal::Signal {
-    if width > 1 {
-        tapa_rtl::mutation::wide_wire(name, &(width - 1).to_string(), "0")
-    } else {
-        tapa_rtl::mutation::wire(name)
+    tapa_rtl::signal::Signal {
+        width: bit_range(width),
+        ..tapa_rtl::mutation::wire(name)
     }
 }
