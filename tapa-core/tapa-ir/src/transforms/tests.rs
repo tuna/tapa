@@ -1,71 +1,45 @@
 //! Unit tests for the flattening transforms.
 
+use serde_json::{json, Value};
+
 use super::{flatten, flatten_with_origins, OccurrenceId};
+use crate::fixtures::{arg, hls};
 use crate::graph::TaskGraph;
 use crate::interconnect::EndpointRef;
 use crate::synth_target::SynthTarget;
 use crate::task::TaskLevel;
 
-fn vadd_two_level_graph_json() -> &'static str {
-    r#"{
-        "schema_version": 4,
-        "cflags": ["-std=c++14"],
-        "top": "VecAdd",
-        "target": "xilinx-hls",
-        "tasks": {
-            "VecAdd": {
-                "readable_name": "VecAdd",
-                "srcs": ["VecAdd.cpp"], "include_dirs": [], "defines": [],
-                "level": "upper",
-                "synth": "hls",
-                "ports": [
-                    {"cat": "scalar", "name": "n", "type": "uint64_t", "width": 64}
-                ],
+fn parse(graph: &Value) -> TaskGraph {
+    TaskGraph::from_json(&graph.to_string()).expect("parse")
+}
+
+fn scalar(name: &str) -> Value {
+    json!({"cat": "scalar", "name": name, "type": "uint64_t", "width": 64})
+}
+
+fn vadd_two_level_graph() -> TaskGraph {
+    let mut graph = hls(
+        "VecAdd",
+        json!({
+            "VecAdd": {"level": "upper", "ports": [scalar("n")],
                 "tasks": {
-                    "A": [{"args": {
-                        "n": {"arg": "n", "cat": "scalar"},
-                        "out": {"arg": "fifo", "cat": "ostream"}
-                    }, "step": 0}],
-                    "B": [{"args": {
-                        "n": {"arg": "n", "cat": "scalar"},
-                        "in": {"arg": "fifo", "cat": "istream"}
-                    }, "step": 0}]
+                    "A": [{"args": {"n": arg("n", "scalar"), "out": arg("fifo", "ostream")}}],
+                    "B": [{"args": {"n": arg("n", "scalar"), "in": arg("fifo", "istream")}}]
                 },
-                "fifos": {
-                    "fifo": {
-                        "depth": 2,
-                        "consumed_by": ["B", 0],
-                        "produced_by": ["A", 0]
-                    }
-                }
-            },
-            "A": {
-                "readable_name": "A",
-                "srcs": ["A.cpp"], "include_dirs": [], "defines": [],
-                "level": "lower",
-                "synth": "hls",
-                "ports": [
-                    {"cat": "scalar", "name": "n", "type": "uint64_t", "width": 64},
-                    {"cat": "ostream", "name": "out", "type": "float", "width": 32}
-                ]
-            },
-            "B": {
-                "readable_name": "B",
-                "srcs": ["B.cpp"], "include_dirs": [], "defines": [],
-                "level": "lower",
-                "synth": "hls",
-                "ports": [
-                    {"cat": "scalar", "name": "n", "type": "uint64_t", "width": 64},
-                    {"cat": "istream", "name": "in", "type": "float", "width": 32}
-                ]
-            }
-        }
-    }"#
+                "fifos": {"fifo": {"depth": 2, "consumed_by": ["B", 0], "produced_by": ["A", 0]}}},
+            "A": {"level": "lower", "ports": [
+                scalar("n"), {"cat": "ostream", "name": "out", "type": "float", "width": 32}]},
+            "B": {"level": "lower", "ports": [
+                scalar("n"), {"cat": "istream", "name": "in", "type": "float", "width": 32}]}
+        }),
+    );
+    graph["cflags"] = json!(["-std=c++14"]);
+    parse(&graph)
 }
 
 #[test]
 fn flatten_collapses_two_level_hierarchy() {
-    let g = TaskGraph::from_json(vadd_two_level_graph_json()).expect("parse");
+    let g = vadd_two_level_graph();
     let out = flatten(&g).expect("flatten ok");
     assert_eq!(out.top, "VecAdd");
     let new_top = out.tasks.get("VecAdd").expect("top survives");
@@ -85,7 +59,7 @@ fn flatten_collapses_two_level_hierarchy() {
 #[test]
 fn flatten_preserves_external_stream_boundary_names() {
     for is_array in [false, true] {
-        let mut graph = TaskGraph::from_json(vadd_two_level_graph_json()).expect("parse");
+        let mut graph = vadd_two_level_graph();
         let input_name = if is_array { "input[0]" } else { "input" };
         let output_name = if is_array { "output[0]" } else { "output" };
         let top = graph.tasks.get_mut("VecAdd").expect("top task");
@@ -152,7 +126,7 @@ fn flatten_preserves_external_stream_boundary_names() {
 /// flattening must report the collision before it overwrites either connection.
 #[test]
 fn flatten_rejects_external_internal_fifo_name_collision() {
-    let mut graph = TaskGraph::from_json(vadd_two_level_graph_json()).expect("parse");
+    let mut graph = vadd_two_level_graph();
     let boundary_name = "fifo_VecAdd";
     let mut external_port = graph.tasks["B"].port("in").expect("consumer port").clone();
     external_port.name = boundary_name.into();
@@ -181,7 +155,7 @@ fn flatten_rejects_external_internal_fifo_name_collision() {
 
 #[test]
 fn flatten_preserves_top_metadata() {
-    let g = TaskGraph::from_json(vadd_two_level_graph_json()).expect("parse");
+    let g = vadd_two_level_graph();
     let out = flatten(&g).expect("flatten ok");
     let top = out.tasks.get("VecAdd").expect("top survives");
     assert_eq!(top.ports.len(), 1);
@@ -200,54 +174,17 @@ fn flatten_preserves_top_metadata() {
 /// `Name` of the middle task's port — a wire that exists nowhere.
 #[test]
 fn flatten_propagates_constants_through_upper_tasks() {
-    let g = TaskGraph::from_json(
-        r#"{
-        "schema_version": 4,
-        "cflags": [],
-        "top": "Top",
-        "target": "xilinx-hls",
-        "tasks": {
-            "Top": {
-                "readable_name": "Top",
-                "srcs": ["Top.cpp"], "include_dirs": [], "defines": [],
-                "level": "upper",
-                "synth": "hls",
-                "ports": [],
-                "tasks": {
-                    "Mid": [{"args": {
-                        "n": {"arg": {"width": 64, "value": 16}, "cat": "scalar"}
-                    }, "step": 0}]
-                },
-                "fifos": {}
-            },
-            "Mid": {
-                "readable_name": "Mid",
-                "srcs": ["Mid.cpp"], "include_dirs": [], "defines": [],
-                "level": "upper",
-                "synth": "hls",
-                "ports": [
-                    {"cat": "scalar", "name": "n", "type": "uint64_t", "width": 64}
-                ],
-                "tasks": {
-                    "Leaf": [{"args": {
-                        "n": {"arg": "n", "cat": "scalar"}
-                    }, "step": 0}]
-                },
-                "fifos": {}
-            },
-            "Leaf": {
-                "readable_name": "Leaf",
-                "srcs": ["Leaf.cpp"], "include_dirs": [], "defines": [],
-                "level": "lower",
-                "synth": "hls",
-                "ports": [
-                    {"cat": "scalar", "name": "n", "type": "uint64_t", "width": 64}
-                ]
-            }
-        }
-    }"#,
-    )
-    .expect("parse");
+    let g = parse(&hls(
+        "Top",
+        json!({
+            "Top": {"level": "upper", "tasks": {"Mid": [{"args": {
+                "n": {"arg": {"width": 64, "value": 16}, "cat": "scalar"}
+            }}]}},
+            "Mid": {"level": "upper", "ports": [scalar("n")],
+                "tasks": {"Leaf": [{"args": {"n": arg("n", "scalar")}}]}},
+            "Leaf": {"level": "lower", "ports": [scalar("n")]}
+        }),
+    ));
     let out = flatten(&g).expect("flatten ok");
     let top = out.tasks.get("Top").expect("top survives");
     let leaf = &top.tasks["Leaf"][0];
@@ -264,28 +201,13 @@ fn flatten_propagates_constants_through_upper_tasks() {
 /// Even an empty nested upper task must flatten without an error.
 #[test]
 fn flatten_accepts_nested_upper_without_error() {
-    let json = r#"{
-        "schema_version": 4,
-        "cflags": [],
-        "top": "Outer",
-        "target": "xilinx-hls",
-        "tasks": {
-            "Outer": {
-                "readable_name": "Outer",
-                "srcs": ["Outer.cpp"], "include_dirs": [], "defines": [], "level": "upper", "synth": "hls",
-                "ports": [],
-                "tasks": {"Inner": [{"args": {}, "step": 0}]},
-                "fifos": {}
-            },
-            "Inner": {
-                "readable_name": "Inner",
-                "srcs": ["Inner.cpp"], "include_dirs": [], "defines": [], "level": "upper", "synth": "hls",
-                "ports": [],
-                "tasks": {}, "fifos": {}
-            }
-        }
-    }"#;
-    let g = TaskGraph::from_json(json).expect("parse");
+    let g = parse(&hls(
+        "Outer",
+        json!({
+            "Outer": {"level": "upper", "tasks": {"Inner": [{"args": {}}]}},
+            "Inner": {"level": "upper", "tasks": {}, "fifos": {}}
+        }),
+    ));
     let out = flatten(&g).expect("recursive flatten ok");
     assert_eq!(out.top, "Outer");
     // Inner has no tasks → no leaves, top's `tasks` map is empty.
@@ -298,44 +220,16 @@ fn flatten_accepts_nested_upper_without_error() {
 /// `get_leaf_tasks_insts` shape.
 #[test]
 fn flatten_hoists_leaf_under_nested_upper() {
-    let json = r#"{
-        "schema_version": 4,
-        "cflags": [],
-        "top": "Outer",
-        "target": "xilinx-hls",
-        "tasks": {
-            "Outer": {
-                "readable_name": "Outer",
-                "srcs": ["Outer.cpp"], "include_dirs": [], "defines": [], "level": "upper", "synth": "hls",
-                "ports": [
-                    {"cat": "scalar", "name": "n", "type": "uint64_t", "width": 64}
-                ],
-                "tasks": {"Inner": [{"step": 0, "args": {
-                    "p": {"arg": "n", "cat": "scalar"}
-                }}]},
-                "fifos": {}
-            },
-            "Inner": {
-                "readable_name": "Inner",
-                "srcs": ["Inner.cpp"], "include_dirs": [], "defines": [], "level": "upper", "synth": "hls",
-                "ports": [
-                    {"cat": "scalar", "name": "p", "type": "uint64_t", "width": 64}
-                ],
-                "tasks": {"Leaf": [{"step": 0, "args": {
-                    "q": {"arg": "p", "cat": "scalar"}
-                }}]},
-                "fifos": {}
-            },
-            "Leaf": {
-                "readable_name": "Leaf",
-                "srcs": ["Leaf.cpp"], "include_dirs": [], "defines": [], "level": "lower", "synth": "hls",
-                "ports": [
-                    {"cat": "scalar", "name": "q", "type": "uint64_t", "width": 64}
-                ]
-            }
-        }
-    }"#;
-    let g = TaskGraph::from_json(json).expect("parse");
+    let g = parse(&hls(
+        "Outer",
+        json!({
+            "Outer": {"level": "upper", "ports": [scalar("n")],
+                "tasks": {"Inner": [{"args": {"p": arg("n", "scalar")}}]}},
+            "Inner": {"level": "upper", "ports": [scalar("p")],
+                "tasks": {"Leaf": [{"args": {"q": arg("p", "scalar")}}]}},
+            "Leaf": {"level": "lower", "ports": [scalar("q")]}
+        }),
+    ));
     let projection = flatten_with_origins(&g).expect("recursive flatten");
     let top = projection.flat.tasks.get("Outer").expect("top");
     let leaf_insts = top.tasks.get("Leaf").expect("leaf hoisted under top");
@@ -369,68 +263,37 @@ fn flatten_hoists_leaf_under_nested_upper() {
     assert_eq!(projection.occurrences[2].parent, Some(OccurrenceId(1)));
 }
 
-const NESTED_CLUSTERS_GRAPH_JSON: &str = r#"{
-        "schema_version": 4,
-        "cflags": [],
-        "top": "Outer",
-        "target": "xilinx-hls",
-        "tasks": {
-            "Outer": {
-                "readable_name": "Outer",
-                "srcs": ["Outer.cpp"], "include_dirs": [], "defines": [], "level": "upper", "synth": "hls",
-                "ports": [],
-                "tasks": {"Cluster": [
-                    {"name": "west_cluster", "step": 0, "args": {}},
-                    {"name": "east_cluster", "step": 0, "args": {}}
-                ]},
-                "fifos": {}
-            },
-            "Cluster": {
-                "readable_name": "Cluster",
-                "srcs": ["Cluster.cpp"], "include_dirs": [], "defines": [], "level": "upper", "synth": "hls",
-                "ports": [],
-                "tasks": {"compute_stage_west_cluster_Outer": [{
-                    "name": "compute_stage", "step": 0, "args": {}
-                }]},
-                "fifos": {}
-            },
-            "compute_stage_west_cluster_Outer": {
-                "readable_name": "compute_stage_west_cluster_Outer",
-                "srcs": ["Stage.cpp"], "include_dirs": [], "defines": [], "level": "upper", "synth": "hls",
-                "ports": [],
+fn nested_clusters() -> TaskGraph {
+    parse(&hls(
+        "Outer",
+        json!({
+            "Outer": {"level": "upper", "tasks": {"Cluster": [
+                {"name": "west_cluster", "args": {}},
+                {"name": "east_cluster", "args": {}}
+            ]}},
+            "Cluster": {"level": "upper", "tasks": {
+                "compute_stage_west_cluster_Outer": [{"name": "compute_stage", "args": {}}]
+            }},
+            "compute_stage_west_cluster_Outer": {"level": "upper", "srcs": ["Stage.cpp"],
                 "tasks": {
-                    "Source": [{"name": "worker", "step": 0, "args": {
-                        "out": {"arg": "q", "cat": "ostream"}
-                    }}],
-                    "Sink": [{"step": 0, "args": {
-                        "in": {"arg": "q", "cat": "istream"}
-                    }}]
+                    "Source": [{"name": "worker", "args": {"out": arg("q", "ostream")}}],
+                    "Sink": [{"args": {"in": arg("q", "istream")}}]
                 },
-                "fifos": {"q": {
-                    "depth": 4,
-                    "consumed_by": ["Sink", 0],
-                    "produced_by": ["Source", 0]
-                }}
-            },
-            "Source": {
-                "readable_name": "Source",
-                "srcs": ["Source.cpp"], "include_dirs": [], "defines": [], "level": "lower", "synth": "hls",
-                "ports": [{"cat": "ostream", "name": "out", "type": "int", "width": 32}]
-            },
-            "Sink": {
-                "readable_name": "Sink",
-                "srcs": ["Sink.cpp"], "include_dirs": [], "defines": [], "level": "lower", "synth": "hls",
-                "ports": [{"cat": "istream", "name": "in", "type": "int", "width": 32}]
-            }
-        }
-    }"#;
+                "fifos": {"q": {"depth": 4, "consumed_by": ["Sink", 0], "produced_by": ["Source", 0]}}},
+            "Source": {"level": "lower", "ports": [
+                {"cat": "ostream", "name": "out", "type": "int", "width": 32}]},
+            "Sink": {"level": "lower", "ports": [
+                {"cat": "istream", "name": "in", "type": "int", "width": 32}]}
+        }),
+    ))
+}
 
 /// Reused upper definitions have separate original owners even though their
 /// local child references are identical. Detach belongs to the immediate
 /// invocation; it must not replace the joined children inside that scope.
 #[test]
 fn flat_projection_preserves_repeated_upper_control_ownership() {
-    let mut graph = TaskGraph::from_json(NESTED_CLUSTERS_GRAPH_JSON).expect("parse");
+    let mut graph = nested_clusters();
     graph
         .tasks
         .get_mut("Outer")
@@ -535,7 +398,7 @@ fn flat_projection_preserves_repeated_upper_control_ownership() {
 fn flatten_uses_instance_paths_for_nested_fifos_and_named_leaves() {
     // The nested definition equals its west instance's full scope path;
     // only graph.top identifies the root scope.
-    let mut graph = TaskGraph::from_json(NESTED_CLUSTERS_GRAPH_JSON).expect("parse");
+    let mut graph = nested_clusters();
     let mut direct = graph.tasks["compute_stage_west_cluster_Outer"].tasks["Source"][0].clone();
     direct.args.get_mut("out").expect("output binding").arg =
         crate::ArgSource::Name("direct_out".into());
@@ -602,56 +465,36 @@ fn flatten_uses_instance_paths_for_nested_fifos_and_named_leaves() {
 
 #[test]
 fn flatten_resolves_indexed_stream_bundle_args_through_parent_binding() {
-    let json = r#"{
-        "schema_version": 4,
-        "cflags": [],
-        "top": "Outer",
-        "target": "xilinx-hls",
-        "tasks": {
-            "Outer": {
-                "readable_name": "Outer",
-                "srcs": ["Outer.cpp"], "include_dirs": [], "defines": [], "level": "upper", "synth": "hls",
-                "ports": [],
-                "tasks": {"Stage": [{"step": 0, "args": {
-                    "in_q[0]": {"arg": "qs[4]", "cat": "istream"},
-                    "in_q[1]": {"arg": "qs[5]", "cat": "istream"},
-                    "in_q[2]": {"arg": "qs[6]", "cat": "istream"},
-                    "in_q[3]": {"arg": "qs[7]", "cat": "istream"}
+    let g = parse(&hls(
+        "Outer",
+        json!({
+            "Outer": {"level": "upper",
+                "tasks": {"Stage": [{"args": {
+                    "in_q[0]": arg("qs[4]", "istream"),
+                    "in_q[1]": arg("qs[5]", "istream"),
+                    "in_q[2]": arg("qs[6]", "istream"),
+                    "in_q[3]": arg("qs[7]", "istream")
                 }}]},
                 "fifos": {
                     "qs[4]": {"depth": 2, "consumed_by": ["Stage", 0]},
                     "qs[5]": {"depth": 2, "consumed_by": ["Stage", 0]},
                     "qs[6]": {"depth": 2, "consumed_by": ["Stage", 0]},
                     "qs[7]": {"depth": 2, "consumed_by": ["Stage", 0]}
-                }
-            },
-            "Stage": {
-                "readable_name": "Stage",
-                "srcs": ["Stage.cpp"], "include_dirs": [], "defines": [], "level": "upper", "synth": "hls",
-                "ports": [
-                    {"cat": "istreams", "name": "in_q", "type": "uint64_t", "width": 64,
-                     "chan_count": 4}
-                ],
-                "tasks": {"Leaf": [{"step": 0, "args": {
-                    "pkt_in": {"arg": "in_q[3]", "cat": "istream"}
-                }}]},
+                }},
+            "Stage": {"level": "upper",
+                "ports": [{"cat": "istreams", "name": "in_q", "type": "uint64_t",
+                           "width": 64, "chan_count": 4}],
+                "tasks": {"Leaf": [{"args": {"pkt_in": arg("in_q[3]", "istream")}}]},
                 "fifos": {
                     "in_q[0]": {"consumed_by": ["Leaf", 0]},
                     "in_q[1]": {"consumed_by": ["Leaf", 0]},
                     "in_q[2]": {"consumed_by": ["Leaf", 0]},
                     "in_q[3]": {"consumed_by": ["Leaf", 0]}
-                }
-            },
-            "Leaf": {
-                "readable_name": "Leaf",
-                "srcs": ["Leaf.cpp"], "include_dirs": [], "defines": [], "level": "lower", "synth": "hls",
-                "ports": [
-                    {"cat": "istream", "name": "pkt_in", "type": "uint64_t", "width": 64}
-                ]
-            }
-        }
-    }"#;
-    let g = TaskGraph::from_json(json).expect("parse");
+                }},
+            "Leaf": {"level": "lower", "ports": [
+                {"cat": "istream", "name": "pkt_in", "type": "uint64_t", "width": 64}]}
+        }),
+    ));
     let out = flatten(&g).expect("flatten");
     let top = out.tasks.get("Outer").expect("top survives");
     let leaf = &top.tasks["Leaf"][0];

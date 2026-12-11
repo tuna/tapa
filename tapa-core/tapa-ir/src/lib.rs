@@ -25,6 +25,9 @@ pub mod work_state;
 
 mod error;
 
+#[cfg(test)]
+mod fixtures;
+
 pub use aie::{
     aie_host_bindings, inlined_instances, memory_crossings, AieError, AieKernel, AieKernelPort,
     AieMemoryPort, AieMemoryReads, AieMemoryWrites, AiePartition, AiePortKind, AieStream,

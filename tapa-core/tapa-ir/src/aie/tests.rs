@@ -1,10 +1,10 @@
 use super::*;
+use crate::fixtures::{self, arg};
 
 use serde_json::{json, Value};
 
 fn leaf(ports: &Value, synth: &str) -> Value {
-    json!({"level": "lower", "srcs": ["d.cpp"], "include_dirs": [], "defines": [],
-           "readable_name": "", "synth": synth, "ports": ports})
+    json!({"level": "lower", "synth": synth, "ports": ports})
 }
 
 fn stream(cat: &str, name: &str, width: u32) -> Value {
@@ -16,22 +16,8 @@ fn scalar(name: &str) -> Value {
 }
 
 fn graph(tasks: Value) -> TaskGraph {
-    let mut tasks = tasks;
-    for (name, task) in tasks.as_object_mut().expect("tasks") {
-        task["readable_name"] = json!(name);
-        if task.get("srcs").is_none() {
-            task["srcs"] = json!(["d.cpp"]);
-            task["include_dirs"] = json!([]);
-            task["defines"] = json!([]);
-        }
-    }
-    serde_json::from_value(json!({"schema_version": 4, "top": "Top",
-        "target": "xilinx-vitis", "tasks": tasks}))
-    .expect("graph fixture")
-}
-
-fn arg(name: &str, cat: &str) -> Value {
-    json!({"arg": name, "cat": cat})
+    serde_json::from_value(fixtures::graph("Top", crate::Target::XilinxVitis, tasks))
+        .expect("graph fixture")
 }
 
 /// A PL loader feeds the AI Engine task `add`; a PL storer drains it.
