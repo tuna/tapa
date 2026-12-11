@@ -51,6 +51,7 @@ pub struct HostStream {
 
 /// The ring a [`HostStream`] is a PLIO of.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[repr(C)]
 pub struct HostRing {
     /// The top's argument the ring carries.
     pub arg: u32,
@@ -79,13 +80,13 @@ pub trait Device: Send {
     /// The upper task instances the device was built with inlined, whose
     /// bodies the host runs itself to bind the streams inside them; none
     /// for a device without host streams.
-    fn inlined_instances(&self) -> Vec<tapa_ir::InlinedInstance> {
-        Vec::new()
+    fn inlined_instances(&self) -> &[tapa_ir::InlinedInstance] {
+        &[]
     }
     /// The AI Engine tasks' `async_mmap` ports whose channels are host
     /// streams; none for a device without host streams.
-    fn memory_crossings(&self) -> Vec<tapa_ir::MemoryCrossing> {
-        Vec::new()
+    fn memory_crossings(&self) -> &[tapa_ir::MemoryCrossing] {
+        &[]
     }
     /// How the device meets the host's software tasks when it runs only a
     /// design's AI Engine graph; `None` for any other device.

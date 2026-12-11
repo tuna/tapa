@@ -1,8 +1,8 @@
-use crate::device::{BufferAccess, Device};
+use crate::device::{BufferAccess, Device, HostRing};
 use crate::env_bool;
 use crate::instance::{open, ExecutionMode, Simulator};
 use std::cell::RefCell;
-use std::ffi::{CStr, CString};
+use std::ffi::{c_void, CStr, CString};
 use std::os::raw::{c_char, c_int};
 use std::path::Path;
 
@@ -13,7 +13,7 @@ struct FrtInstanceHandle {
 /// Obtain a shared reference to the `FrtInstanceHandle` behind an opaque pointer.
 ///
 /// Returns `None` (and sets the last-error message) when `handle` is null.
-fn with_handle_ref(handle: *const std::ffi::c_void) -> Option<&'static FrtInstanceHandle> {
+fn with_handle_ref(handle: *const c_void) -> Option<&'static FrtInstanceHandle> {
     if handle.is_null() {
         set_last_error("handle is null");
         return None;
@@ -27,7 +27,7 @@ fn with_handle_ref(handle: *const std::ffi::c_void) -> Option<&'static FrtInstan
 /// Obtain an exclusive reference to the `FrtInstanceHandle` behind an opaque pointer.
 ///
 /// Returns `None` (and sets the last-error message) when `handle` is null.
-fn with_handle_mut(handle: *mut std::ffi::c_void) -> Option<&'static mut FrtInstanceHandle> {
+fn with_handle_mut(handle: *mut c_void) -> Option<&'static mut FrtInstanceHandle> {
     if handle.is_null() {
         set_last_error("handle is null");
         return None;
@@ -41,7 +41,7 @@ fn with_handle_mut(handle: *mut std::ffi::c_void) -> Option<&'static mut FrtInst
 /// argument-free `Device` methods: a null handle or an error is recorded
 /// via `set_last_error` and mapped to `-1`, success to `0`.
 fn instance_method_call(
-    handle: *mut std::ffi::c_void,
+    handle: *mut c_void,
     method: impl FnOnce(&mut dyn Device) -> crate::error::Result<()>,
 ) -> c_int {
     clear_last_error();
@@ -159,10 +159,7 @@ pub extern "C" fn frt_last_error_message() -> *const c_char {
 }
 
 #[no_mangle]
-pub extern "C" fn frt_instance_open(
-    path: *const c_char,
-    simulator: *const c_char,
-) -> *mut std::ffi::c_void {
+pub extern "C" fn frt_instance_open(path: *const c_char, simulator: *const c_char) -> *mut c_void {
     clear_last_error();
     let path = match to_str(path, "path") {
         Ok(Some(s)) => s,
@@ -191,11 +188,11 @@ pub extern "C" fn frt_instance_open(
         }
     };
     let handle = FrtInstanceHandle { device };
-    Box::into_raw(Box::new(handle)).cast::<std::ffi::c_void>()
+    Box::into_raw(Box::new(handle)).cast::<c_void>()
 }
 
 #[no_mangle]
-pub extern "C" fn frt_instance_close(handle: *mut std::ffi::c_void) {
+pub extern "C" fn frt_instance_close(handle: *mut c_void) {
     clear_last_error();
     if handle.is_null() {
         return;
@@ -211,7 +208,7 @@ pub extern "C" fn frt_instance_close(handle: *mut std::ffi::c_void) {
 
 #[no_mangle]
 pub extern "C" fn frt_instance_set_scalar_bytes(
-    handle: *mut std::ffi::c_void,
+    handle: *mut c_void,
     index: u32,
     value: *const u8,
     size: usize,
@@ -240,7 +237,7 @@ pub extern "C" fn frt_instance_set_scalar_bytes(
 
 #[no_mangle]
 pub extern "C" fn frt_instance_set_buffer_arg_typed(
-    handle: *mut std::ffi::c_void,
+    handle: *mut c_void,
     index: u32,
     ptr: *mut u8,
     bytes: usize,
@@ -267,7 +264,7 @@ pub extern "C" fn frt_instance_set_buffer_arg_typed(
 
 #[no_mangle]
 pub extern "C" fn frt_instance_set_stream_arg(
-    handle: *mut std::ffi::c_void,
+    handle: *mut c_void,
     index: u32,
     shm_path: *const c_char,
 ) -> c_int {
@@ -290,195 +287,71 @@ pub extern "C" fn frt_instance_set_stream_arg(
     0
 }
 
-/// The number of stream arguments the host binds, which
-/// [`frt_instance_host_stream`] enumerates; -1 on an invalid handle.
-#[no_mangle]
-pub extern "C" fn frt_instance_host_stream_count(handle: *const std::ffi::c_void) -> c_int {
-    clear_last_error();
-    let Some(h) = with_handle_ref(handle) else {
-        return -1;
-    };
-    c_int::try_from(h.device.host_streams().len()).unwrap_or(-1)
+/// A UTF-8 name borrowed for the duration of one binding callback.
+#[repr(C)]
+pub struct FrtName {
+    data: *const c_char,
+    len: usize,
 }
 
-/// The `nth` stream argument the host binds, as its argument index.
-///
-/// Its NUL-terminated name goes to `name_out` (truncated to `name_len`
-/// bytes) and `*kernel_reads` says whether the kernel reads it. Returns -1
-/// when `nth` is out of range or the handle is invalid.
-#[no_mangle]
-pub extern "C" fn frt_instance_host_stream(
-    handle: *const std::ffi::c_void,
-    nth: u32,
-    name_out: *mut c_char,
-    name_len: usize,
-    kernel_reads: *mut c_int,
-) -> c_int {
-    clear_last_error();
-    let Some(h) = with_handle_ref(handle) else {
-        return -1;
-    };
-    let streams = h.device.host_streams();
-    let Some(stream) = streams.get(nth as usize) else {
-        set_last_error(format!(
-            "host stream {nth} out of range ({} declared)",
-            streams.len()
-        ));
-        return -1;
-    };
-    write_c_string(name_out, name_len, &stream.name);
-    if !kernel_reads.is_null() {
-        // SAFETY: the caller provides a writable `c_int`.
-        unsafe { *kernel_reads = c_int::from(stream.kernel_reads) };
-    }
-    c_int::try_from(stream.index).unwrap_or(-1)
-}
-
-/// Whether the `nth` stream argument the host binds is a PLIO of the ring
-/// of an AI Engine top's stream argument (see `HostStream::ring`): 1 with
-/// that argument's index in `*arg`, 1 in `*count` for the frame-count PLIO,
-/// and the frame's elements in `*frame`; 0 when it is not; -1 when `nth` is
-/// out of range or the handle is invalid.
-#[no_mangle]
-pub extern "C" fn frt_instance_host_stream_ring(
-    handle: *const std::ffi::c_void,
-    nth: u32,
-    arg: *mut c_int,
-    count: *mut c_int,
-    frame: *mut c_int,
-) -> c_int {
-    clear_last_error();
-    let Some(h) = with_handle_ref(handle) else {
-        return -1;
-    };
-    let streams = h.device.host_streams();
-    let Some(stream) = streams.get(nth as usize) else {
-        set_last_error(format!(
-            "host stream {nth} out of range ({} declared)",
-            streams.len()
-        ));
-        return -1;
-    };
-    let Some(ring) = stream.ring else {
-        return 0;
-    };
-    for (out, value) in [
-        (arg, c_int::try_from(ring.arg).unwrap_or(-1)),
-        (count, c_int::from(ring.count)),
-        (frame, c_int::try_from(ring.frame).unwrap_or(-1)),
-    ] {
-        if !out.is_null() {
-            // SAFETY: the caller provides a writable `c_int`.
-            unsafe { *out = value };
+impl From<&str> for FrtName {
+    fn from(name: &str) -> Self {
+        Self {
+            data: name.as_ptr().cast(),
+            len: name.len(),
         }
     }
-    1
 }
 
-/// The number of upper task instances the instance was built with inlined,
-/// which [`frt_instance_inlined`] enumerates; -1 on an invalid handle.
+/// Visit the immutable hybrid bindings once when the host opens the device.
+/// Callbacks copy borrowed names and the optional ring before returning.
+/// The memory channels are read requests, read data, write requests and
+/// write responses. An unused channel has an empty name.
 #[no_mangle]
-pub extern "C" fn frt_instance_inlined_count(handle: *const std::ffi::c_void) -> c_int {
-    clear_last_error();
-    let Some(h) = with_handle_ref(handle) else {
-        return -1;
-    };
-    c_int::try_from(h.device.inlined_instances().len()).unwrap_or(-1)
-}
-
-/// The `nth` upper task instance the instance was built with inlined, as
-/// its position among its parent's invokes.
-///
-/// The NUL-terminated name of the inlined instance that invokes it (empty
-/// for the top) goes to `parent_out`, and its own to `name_out`, each
-/// truncated to its length. Returns -1 when `nth` is out of range or the
-/// handle is invalid.
-#[no_mangle]
-pub extern "C" fn frt_instance_inlined(
-    handle: *const std::ffi::c_void,
-    nth: u32,
-    parent_out: *mut c_char,
-    parent_len: usize,
-    name_out: *mut c_char,
-    name_len: usize,
+pub extern "C" fn frt_instance_bindings(
+    handle: *const c_void,
+    context: *mut c_void,
+    stream: extern "C" fn(*mut c_void, u32, FrtName, bool, *const HostRing),
+    inlined: extern "C" fn(*mut c_void, FrtName, u32, FrtName),
+    memory: extern "C" fn(*mut c_void, FrtName, u32, u32, FrtName, FrtName, FrtName, FrtName),
 ) -> c_int {
     clear_last_error();
     let Some(h) = with_handle_ref(handle) else {
         return -1;
     };
-    let inlined = h.device.inlined_instances();
-    let Some(instance) = inlined.get(nth as usize) else {
-        set_last_error(format!(
-            "inlined instance {nth} out of range ({} declared)",
-            inlined.len()
-        ));
-        return -1;
-    };
-    write_c_string(parent_out, parent_len, &instance.parent);
-    write_c_string(name_out, name_len, &instance.name);
-    c_int::try_from(instance.position).unwrap_or(-1)
-}
-
-/// The number of AI Engine `async_mmap` ports whose channels the instance
-/// leaves to the host, which [`frt_instance_memory`] enumerates; -1 on an
-/// invalid handle.
-#[no_mangle]
-pub extern "C" fn frt_instance_memory_count(handle: *const std::ffi::c_void) -> c_int {
-    clear_last_error();
-    let Some(h) = with_handle_ref(handle) else {
-        return -1;
-    };
-    c_int::try_from(h.device.memory_crossings().len()).unwrap_or(-1)
-}
-
-/// The `nth` AI Engine `async_mmap` port whose channels the instance leaves
-/// to the host, as the position of its invoke among its parent's invokes.
-///
-/// The parameter's index goes to `param_out`. `names_out` holds five
-/// NUL-terminated names of `name_len` bytes each, in order: the inlined
-/// instance that makes the invoke (empty for the top), then the channels of
-/// read requests, read data, write requests and write responses (empty when
-/// the body does not use one), each truncated to `name_len`. Returns -1
-/// when `nth` is out of range or the handle is invalid.
-#[no_mangle]
-pub extern "C" fn frt_instance_memory(
-    handle: *const std::ffi::c_void,
-    nth: u32,
-    param_out: *mut c_int,
-    names_out: *mut c_char,
-    name_len: usize,
-) -> c_int {
-    clear_last_error();
-    let Some(h) = with_handle_ref(handle) else {
-        return -1;
-    };
-    let memories = h.device.memory_crossings();
-    let Some(memory) = memories.get(nth as usize) else {
-        set_last_error(format!(
-            "memory port {nth} out of range ({} declared)",
-            memories.len()
-        ));
-        return -1;
-    };
-    if !param_out.is_null() {
-        // SAFETY: the caller provides a writable `c_int`.
-        unsafe { *param_out = c_int::try_from(memory.param).unwrap_or(-1) };
+    for port in h.device.host_streams() {
+        stream(
+            context,
+            port.index,
+            port.name.as_str().into(),
+            port.kernel_reads,
+            port.ring
+                .as_ref()
+                .map_or(std::ptr::null(), std::ptr::from_ref),
+        );
     }
-    let names = [
-        Some(&memory.parent),
-        memory.read_requests.as_ref(),
-        memory.read_data.as_ref(),
-        memory.write_requests.as_ref(),
-        memory.write_responses.as_ref(),
-    ];
-    if !names_out.is_null() {
-        for (index, name) in names.into_iter().enumerate() {
-            // SAFETY: the caller provides five buffers of `name_len` bytes.
-            let out = unsafe { names_out.add(index * name_len) };
-            write_c_string(out, name_len, name.map_or("", String::as_str));
-        }
+    for task in h.device.inlined_instances() {
+        inlined(
+            context,
+            task.parent.as_str().into(),
+            task.position,
+            task.name.as_str().into(),
+        );
     }
-    c_int::try_from(memory.position).unwrap_or(-1)
+    for port in h.device.memory_crossings() {
+        let channel = |name: &Option<String>| FrtName::from(name.as_deref().unwrap_or_default());
+        memory(
+            context,
+            port.parent.as_str().into(),
+            port.position,
+            port.param,
+            channel(&port.read_requests),
+            channel(&port.read_data),
+            channel(&port.write_requests),
+            channel(&port.write_responses),
+        );
+    }
+    0
 }
 
 /// How the instance meets the host's software tasks when it runs only the
@@ -488,7 +361,7 @@ pub extern "C" fn frt_instance_memory(
 /// the whole design and binds a copy of each stream, closed once the
 /// software run ends. 0 for any other instance; -1 on an invalid handle.
 #[no_mangle]
-pub extern "C" fn frt_instance_aie_simulation(handle: *const std::ffi::c_void) -> c_int {
+pub extern "C" fn frt_instance_aie_simulation(handle: *const c_void) -> c_int {
     clear_last_error();
     let Some(h) = with_handle_ref(handle) else {
         return -1;
@@ -501,40 +374,40 @@ pub extern "C" fn frt_instance_aie_simulation(handle: *const std::ffi::c_void) -
 }
 
 #[no_mangle]
-pub extern "C" fn frt_instance_write_to_device(handle: *mut std::ffi::c_void) -> c_int {
+pub extern "C" fn frt_instance_write_to_device(handle: *mut c_void) -> c_int {
     instance_method_call(handle, |device| device.write_to_device())
 }
 
 #[no_mangle]
-pub extern "C" fn frt_instance_read_from_device(handle: *mut std::ffi::c_void) -> c_int {
+pub extern "C" fn frt_instance_read_from_device(handle: *mut c_void) -> c_int {
     instance_method_call(handle, |device| device.read_from_device())
 }
 
 #[no_mangle]
-pub extern "C" fn frt_instance_exec(handle: *mut std::ffi::c_void) -> c_int {
+pub extern "C" fn frt_instance_exec(handle: *mut c_void) -> c_int {
     instance_method_call(handle, |device| device.exec())
 }
 
 /// Returns 1 if exec prepared a manual cosim run, 0 otherwise, or -1 for a null handle.
 #[no_mangle]
-pub extern "C" fn frt_instance_cosim_setup_only(handle: *const std::ffi::c_void) -> c_int {
+pub extern "C" fn frt_instance_cosim_setup_only(handle: *const c_void) -> c_int {
     clear_last_error();
     with_handle_ref(handle).map_or(-1, |h| c_int::from(h.device.cosim_setup_only()))
 }
 
 #[no_mangle]
-pub extern "C" fn frt_instance_finish(handle: *mut std::ffi::c_void) -> c_int {
+pub extern "C" fn frt_instance_finish(handle: *mut c_void) -> c_int {
     instance_method_call(handle, |device| device.finish())
 }
 
 #[no_mangle]
-pub extern "C" fn frt_instance_kill(handle: *mut std::ffi::c_void) -> c_int {
+pub extern "C" fn frt_instance_kill(handle: *mut c_void) -> c_int {
     instance_method_call(handle, |device| device.kill())
 }
 
 /// Returns 1 when execution finished, 0 while it is running, or -1 on error.
 #[no_mangle]
-pub extern "C" fn frt_instance_is_finished(handle: *mut std::ffi::c_void) -> c_int {
+pub extern "C" fn frt_instance_is_finished(handle: *mut c_void) -> c_int {
     clear_last_error();
     let Some(h) = with_handle_mut(handle) else {
         return -1;
@@ -551,7 +424,7 @@ pub extern "C" fn frt_instance_is_finished(handle: *mut std::ffi::c_void) -> c_i
 /// The launched compute's duration; an invalid handle maps to 0 (the error
 /// is still recorded for `frt_last_error_message`).
 #[no_mangle]
-pub extern "C" fn frt_instance_compute_ns(handle: *mut std::ffi::c_void) -> u64 {
+pub extern "C" fn frt_instance_compute_ns(handle: *mut c_void) -> u64 {
     clear_last_error();
     with_handle_ref(handle.cast_const()).map_or(0, |h| h.device.compute_ns())
 }
@@ -670,7 +543,7 @@ mod tests {
         let handle = Box::into_raw(Box::new(FrtInstanceHandle {
             device: Box::new(ComputeDevice),
         }))
-        .cast::<std::ffi::c_void>();
+        .cast::<c_void>();
         set_last_error("stale");
         assert_eq!(frt_instance_compute_ns(handle), 17);
         assert!(frt_last_error_message().is_null());

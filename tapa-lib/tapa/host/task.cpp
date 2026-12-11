@@ -348,11 +348,11 @@ std::vector<recorded_invoke> flatten(
   for (size_t i = 0; i < invokes.size(); ++i) {
     const auto task = std::find_if(
         inlined.begin(), inlined.end(), [&](const frt::InlinedTask& task) {
-          return task.parent == scope && task.position == static_cast<int>(i);
+          return task.parent == scope && task.position == i;
         });
     if (task == inlined.end()) {
       invokes[i].scope = scope;
-      invokes[i].position = static_cast<int>(i);
+      invokes[i].position = i;
       flat.push_back(std::move(invokes[i]));
       continue;
     }
@@ -375,8 +375,7 @@ std::vector<recorded_invoke> flatten(
     }
   }
   for (const frt::InlinedTask& task : inlined) {
-    LOG_IF(FATAL, task.parent == scope &&
-                      task.position >= static_cast<int>(invokes.size()))
+    LOG_IF(FATAL, task.parent == scope && task.position >= invokes.size())
         << "the kernel inlines '" << task.name << "', invoke " << task.position
         << " of " << (scope.empty() ? "the top" : scope)
         << ", which makes only " << invokes.size() << " invokes; rebuild "
@@ -408,11 +407,9 @@ std::vector<bool> cross_memories(
     LOG_IF(FATAL, i == original)
         << "the kernel serves the memory of " << invoke << ", which this "
         << "program does not make; rebuild the kernel from this source";
-    auto use =
-        std::find_if(invokes[i].memories.begin(), invokes[i].memories.end(),
-                     [&](const memory_use& use) {
-                       return use.param == static_cast<size_t>(memory.param);
-                     });
+    auto use = std::find_if(
+        invokes[i].memories.begin(), invokes[i].memories.end(),
+        [&](const memory_use& use) { return use.param == memory.param; });
     LOG_IF(FATAL, use == invokes[i].memories.end() || !use->cross)
         << "the kernel serves parameter " << memory.param << " of " << invoke
         << " as an AI Engine async_mmap, which it is not here; rebuild the "
@@ -535,7 +532,7 @@ bool hybrid_run(frt::Instance& instance, int bound_args,
   hybrid_recorder recorder;
   std::vector<recorded_invoke> invokes =
       flatten(recorder.run(top_body), "", instance.InlinedTasks());
-  const std::vector<frt::MemoryCrossing> memories = instance.MemoryCrossings();
+  const auto& memories = instance.MemoryCrossings();
 
   // An AI Engine task's async_mmap meets its channels through software
   // tasks: replaying, both ends of each run, joined by the streams the
@@ -618,16 +615,17 @@ bool hybrid_run(frt::Instance& instance, int bound_args,
   std::vector<std::function<void()>> forwards;
   for (const auto& [name, port] : ports) {
     // A ring's frame count goes with its frames, below.
-    if (port.ring_count) continue;
+    if (port.ring && port.ring->count) continue;
     const auto [producer, bound] = find_binding(invokes, software, name);
-    if (port.kernel_reads && port.ring >= 0) {
+    if (port.kernel_reads && port.ring) {
       // The frames software releases on an AI Engine top's output ring,
       // counted, then their count once the writer returns, which the AI
       // Engine kernel sends on its own (see `HostStream::ring`).
-      const int ring = port.ring;
+      const auto ring = port.ring->arg;
       const auto count =
           std::find_if(ports.begin(), ports.end(), [ring](const auto& other) {
-            return other.second.ring_count && other.second.ring == ring;
+            const auto& peer = other.second.ring;
+            return peer && peer->count && peer->arg == ring;
           });
       LOG_IF(FATAL, count == ports.end())
           << "the ring of the kernel's argument " << ring
@@ -645,7 +643,7 @@ bool hybrid_run(frt::Instance& instance, int bound_args,
           bound->frt_path_counting(
               forwards.back(),
               [written] { return written->load(std::memory_order_acquire); },
-              [counts, frame = port.frame](uint64_t moved) {
+              [counts, frame = port.ring->frame](uint64_t moved) {
                 counts->push({static_cast<uint32_t>(moved / frame), false});
               }));
       continue;

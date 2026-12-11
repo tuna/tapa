@@ -151,7 +151,10 @@ workspaces. It does not depend on compiler engines or the CLI.
 `tapa-ir::aie::package` defines the AI Engine simulator manifest and the
 top-level GMIO arguments shared by `tapa-cli` and `frt`. The graph renderer
 records host argument indices in the order its entry point reads parameters.
-The runtime writes `rtp.txt` in that same order.
+The runtime writes `rtp.txt` in that same order. When tapa-lib opens a
+device, `frt_instance_bindings` visits its host streams, inlined tasks, and
+memory crossings once. The C++ instance copies the length-delimited names
+and optional ring information during each callback.
 
 The generated C header is another guarded boundary:
 `frt/tests/c_api_header_test.rs` compares the checked-in `c_api.h` with fresh

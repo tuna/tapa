@@ -688,11 +688,11 @@ impl Device for CosimDevice {
         Ok(())
     }
 
-    fn inlined_instances(&self) -> Vec<tapa_ir::InlinedInstance> {
-        self.spec.inlined.clone()
+    fn inlined_instances(&self) -> &[tapa_ir::InlinedInstance] {
+        &self.spec.inlined
     }
-    fn memory_crossings(&self) -> Vec<tapa_ir::MemoryCrossing> {
-        self.spec.memories.clone()
+    fn memory_crossings(&self) -> &[tapa_ir::MemoryCrossing] {
+        &self.spec.memories
     }
 
     fn host_streams(&self) -> Vec<crate::device::HostStream> {

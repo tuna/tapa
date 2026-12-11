@@ -27,6 +27,22 @@ enum class BufferAccess : int32_t {
   ReadWrite = 3,
 };
 
+/// A UTF-8 name borrowed for the duration of one binding callback.
+struct FrtName {
+  const char *data;
+  uintptr_t len;
+};
+
+/// The ring a [`HostStream`] is a PLIO of.
+struct HostRing {
+  /// The top's argument the ring carries.
+  uint32_t arg;
+  /// The stream carries the frame count of a run, not the frames.
+  bool count;
+  /// Elements in a frame.
+  uint32_t frame;
+};
+
 extern "C" {
 
 /// Return the error message recorded by the most recent failed `frt_*`
@@ -55,69 +71,22 @@ int frt_instance_set_buffer_arg_typed(void *handle,
 
 int frt_instance_set_stream_arg(void *handle, uint32_t index, const char *shm_path);
 
-/// The number of stream arguments the host binds, which
-/// [`frt_instance_host_stream`] enumerates; -1 on an invalid handle.
-int frt_instance_host_stream_count(const void *handle);
-
-/// The `nth` stream argument the host binds, as its argument index.
-///
-/// Its NUL-terminated name goes to `name_out` (truncated to `name_len`
-/// bytes) and `*kernel_reads` says whether the kernel reads it. Returns -1
-/// when `nth` is out of range or the handle is invalid.
-int frt_instance_host_stream(const void *handle,
-                             uint32_t nth,
-                             char *name_out,
-                             uintptr_t name_len,
-                             int *kernel_reads);
-
-/// Whether the `nth` stream argument the host binds is a PLIO of the ring
-/// of an AI Engine top's stream argument (see `HostStream::ring`): 1 with
-/// that argument's index in `*arg`, 1 in `*count` for the frame-count PLIO,
-/// and the frame's elements in `*frame`; 0 when it is not; -1 when `nth` is
-/// out of range or the handle is invalid.
-int frt_instance_host_stream_ring(const void *handle,
-                                  uint32_t nth,
-                                  int *arg,
-                                  int *count,
-                                  int *frame);
-
-/// The number of upper task instances the instance was built with inlined,
-/// which [`frt_instance_inlined`] enumerates; -1 on an invalid handle.
-int frt_instance_inlined_count(const void *handle);
-
-/// The `nth` upper task instance the instance was built with inlined, as
-/// its position among its parent's invokes.
-///
-/// The NUL-terminated name of the inlined instance that invokes it (empty
-/// for the top) goes to `parent_out`, and its own to `name_out`, each
-/// truncated to its length. Returns -1 when `nth` is out of range or the
-/// handle is invalid.
-int frt_instance_inlined(const void *handle,
-                         uint32_t nth,
-                         char *parent_out,
-                         uintptr_t parent_len,
-                         char *name_out,
-                         uintptr_t name_len);
-
-/// The number of AI Engine `async_mmap` ports whose channels the instance
-/// leaves to the host, which [`frt_instance_memory`] enumerates; -1 on an
-/// invalid handle.
-int frt_instance_memory_count(const void *handle);
-
-/// The `nth` AI Engine `async_mmap` port whose channels the instance leaves
-/// to the host, as the position of its invoke among its parent's invokes.
-///
-/// The parameter's index goes to `param_out`. `names_out` holds five
-/// NUL-terminated names of `name_len` bytes each, in order: the inlined
-/// instance that makes the invoke (empty for the top), then the channels of
-/// read requests, read data, write requests and write responses (empty when
-/// the body does not use one), each truncated to `name_len`. Returns -1
-/// when `nth` is out of range or the handle is invalid.
-int frt_instance_memory(const void *handle,
-                        uint32_t nth,
-                        int *param_out,
-                        char *names_out,
-                        uintptr_t name_len);
+/// Visit the immutable hybrid bindings once when the host opens the device.
+/// Callbacks copy borrowed names and the optional ring before returning.
+/// The memory channels are read requests, read data, write requests and
+/// write responses. An unused channel has an empty name.
+int frt_instance_bindings(const void *handle,
+                          void *context,
+                          void (*stream)(void*, uint32_t, FrtName, bool, const HostRing*),
+                          void (*inlined)(void*, FrtName, uint32_t, FrtName),
+                          void (*memory)(void*,
+                                         FrtName,
+                                         uint32_t,
+                                         uint32_t,
+                                         FrtName,
+                                         FrtName,
+                                         FrtName,
+                                         FrtName));
 
 /// How the instance meets the host's software tasks when it runs only the
 /// design's AI Engine graph: 1 relays every stream live, so the host runs

@@ -121,7 +121,7 @@ struct recorded_invoke {
   // Where it is made: the inlined instance whose body makes it (empty: the
   // top), and its index among that body's invokes (see `flatten`).
   std::string scope;
-  int position = -1;
+  size_t position = 0;
 };
 
 // Which end of an AI Engine task's async_mmap runs in software.
@@ -414,10 +414,10 @@ struct invoker {
     // stream arguments through rings to PLIOs: the top's tasks, which run in
     // software, take streams named after the PLIOs in place of the host's,
     // which feed the rings (see `hybrid_run`).
-    std::map<int, std::string> plios;
+    std::map<size_t, std::string> plios;
     for (const frt::HostStream& stream : instance.HostStreams()) {
-      if (stream.ring >= 0 && !stream.ring_count) {
-        plios.emplace(stream.ring, stream.name);
+      if (stream.ring && !stream.ring->count) {
+        plios.emplace(stream.ring->arg, stream.name);
       }
     }
     std::vector<std::shared_ptr<void>> substitutes;
@@ -439,15 +439,15 @@ struct invoker {
   // top of such a kernel takes no memory, so an argument's position is its
   // index.
   template <size_t... Is, typename... CapturedArgs>
-  static void on_plios(F& f, const std::map<int, std::string>& plios,
+  static void on_plios(F& f, const std::map<size_t, std::string>& plios,
                        std::vector<std::shared_ptr<void>>& substitutes,
                        std::index_sequence<Is...>, CapturedArgs&... args) {
-    f(on_plio<std::tuple_element_t<Is, Params>>(static_cast<int>(Is), plios,
-                                                substitutes, args)...);
+    f(on_plio<std::tuple_element_t<Is, Params>>(Is, plios, substitutes,
+                                                args)...);
   }
 
   template <typename Param, typename Arg>
-  static Param on_plio(int index, const std::map<int, std::string>& plios,
+  static Param on_plio(size_t index, const std::map<size_t, std::string>& plios,
                        std::vector<std::shared_ptr<void>>& substitutes,
                        Arg& arg) {
     if constexpr (is_tapa_stream<std::decay_t<Arg>>::value) {

@@ -360,11 +360,11 @@ impl Device for AieSimDevice {
             .collect()
     }
 
-    fn inlined_instances(&self) -> Vec<tapa_ir::InlinedInstance> {
-        self.manifest.inlined.clone()
+    fn inlined_instances(&self) -> &[tapa_ir::InlinedInstance] {
+        &self.manifest.inlined
     }
-    fn memory_crossings(&self) -> Vec<tapa_ir::MemoryCrossing> {
-        self.manifest.memories.clone()
+    fn memory_crossings(&self) -> &[tapa_ir::MemoryCrossing] {
+        &self.manifest.memories
     }
 
     fn aie_simulation(&self) -> Option<AieSimulation> {

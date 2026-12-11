@@ -6,6 +6,8 @@
 
 #include <atomic>
 #include <chrono>
+#include <filesystem>
+#include <fstream>
 #include <future>
 #include <memory>
 #include <thread>
@@ -17,6 +19,37 @@
 
 namespace tapa {
 namespace {
+
+TEST(HybridBindings, LongScopedNamesReachEveryHostBindingIntact) {
+  const auto package =
+      std::filesystem::path(testing::TempDir()) / "hybrid-names";
+  std::filesystem::create_directories(package);
+  const std::string scope(1024, 'a');
+  const auto requests = scope + "_requests";
+  const auto data = scope + "_data";
+  std::ofstream(package / "manifest.json")
+      << R"({"simulator":"aiesim","runtime_parameters":[],"gmios":[],)"
+      << R"("inlined":[{"parent":"","position":2,"name":")" << scope
+      << R"("}],)"
+      << R"("memories":[{"parent":")" << scope
+      << R"(","position":3,"param":7,"read_requests":")" << requests
+      << R"(","read_data":")" << data << R"("}],)"
+      << R"("plios":[{"index":5,"name":")" << requests
+      << R"(","input":true,"element_words":1,"beat_words":2,"transfer_words":2}]})";
+  internal::frt::Instance instance(package.string());
+  std::filesystem::remove(package / "manifest.json");
+  std::filesystem::remove(package);
+  ASSERT_EQ(instance.InlinedTasks().size(), 1u);
+  ASSERT_EQ(instance.HostStreams().size(), 1u);
+  ASSERT_EQ(instance.MemoryCrossings().size(), 1u);
+  const auto& memory = instance.MemoryCrossings().front();
+  EXPECT_EQ(instance.InlinedTasks().front().name, scope);
+  EXPECT_EQ(instance.HostStreams().front().name, requests);
+  EXPECT_EQ(memory.parent, scope);
+  EXPECT_EQ(memory.read_requests, requests);
+  EXPECT_EQ(memory.read_data, data);
+  EXPECT_TRUE(memory.write_requests.empty());
+}
 
 constexpr int kN = 5000;
 

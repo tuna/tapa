@@ -3,6 +3,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -17,19 +18,15 @@ struct HostStream {
   int index;
   std::string name;
   bool kernel_reads;  // the host writes it
-  // A PLIO of the ring of the AI Engine top's stream argument `ring` (-1:
-  // none), in the PL kernel TAPA builds for the top: its frames of `frame`
-  // elements, or with `ring_count` the frames a run released.
-  int ring = -1;
-  bool ring_count = false;
-  int frame = 0;
+  // A frame or count PLIO of an AI Engine top's ring in the PL kernel.
+  std::optional<HostRing> ring;
 };
 
 // An upper task instance the instance was built with inlined: the host
 // runs its body itself to bind the streams inside it (see `hybrid_run`).
 struct InlinedTask {
   std::string parent;  // the inlined instance that invokes it; empty: the top
-  int position;        // where it sits among the parent's invokes
+  uint32_t position;   // where it sits among the parent's invokes
   std::string name;    // its name once inlined, which prefixes its streams
 };
 
@@ -39,8 +36,8 @@ struct InlinedTask {
 // `hybrid_run`).
 struct MemoryCrossing {
   std::string parent;  // the inlined instance that invokes it; empty: the top
-  int position;        // where it sits among the parent's invokes
-  int param;           // the parameter's index
+  uint32_t position;   // where it sits among the parent's invokes
+  uint32_t param;      // the parameter's index
   std::string read_requests;
   std::string read_data;
   std::string write_requests;  // each followed by its data
@@ -75,13 +72,13 @@ class Instance {
   void SetStreamArg(int index, const std::string& path);
   // The stream arguments the host binds, in argument order; none on
   // hardware.
-  std::vector<HostStream> HostStreams() const;
+  const std::vector<HostStream>& HostStreams() const;
   // The upper task instances the instance was built with inlined, each
   // after its parent; none on hardware.
-  std::vector<InlinedTask> InlinedTasks() const;
+  const std::vector<InlinedTask>& InlinedTasks() const;
   // The AI Engine tasks' async_mmap ports the host serves; none on
   // hardware.
-  std::vector<MemoryCrossing> MemoryCrossings() const;
+  const std::vector<MemoryCrossing>& MemoryCrossings() const;
   // How the instance meets the host's software tasks if it runs only the
   // design's AI Engine graph. Live, the host runs every task off the
   // graph's side in software and closes each stream the instance reads
