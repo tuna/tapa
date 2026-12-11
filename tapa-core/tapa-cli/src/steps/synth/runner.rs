@@ -6,7 +6,7 @@
 //! owns the unsupported-flag gating and the HLS cflag construction; the
 //! recursive Verilog-file walker feeding codegen lives in `hls_run`.
 
-use tapa_ir::{ClockPeriod, Task, WorkState};
+use tapa_ir::{ClockPeriod, Graph, Task};
 use tapa_xilinx::{CsynthReport, ToolRunner};
 
 use crate::context::CliContext;
@@ -26,24 +26,112 @@ use super::SynthArgs;
 /// Validate the flag surface, resolve the device, persist settings,
 /// then drive manifest staging → HLS for every HLS-targeted task (upper
 /// shells included) → RTL codegen.
-#[allow(
-    clippy::too_many_lines,
-    reason = "orchestrator function; refactored extract would bounce values through another builder without adding clarity"
-)]
 pub fn run_native(args: &SynthArgs, ctx: &CliContext, runner: &dyn ToolRunner) -> Result<()> {
-    // The flow target is typed and validated by the state parse itself;
-    // synthesis is Xilinx HLS for every supported flow, and the target's
-    // only other say is which platform shell device resolution accepts.
     let mut state = work_io::load(&ctx.work_dir)?;
+    let partition = synth_partition(args, &state.graph)?;
+    let device = resolve_device_info(args, state.graph.target)?;
+    // The vendor tools speak nanoseconds in text; this is the one place
+    // that reading becomes our own typed quantity.
+    let clock_period = ClockPeriod::from_nanoseconds_str(&device.clock_period)
+        .map_err(|error| CliError::InvalidArg(format!("invalid synthesis target: {error}")))?;
+    // Persist invalidation before either build. A graph-only rebuild may
+    // reuse PL results only for the exact same device and requested clock.
+    if !args.aie_only
+        || state.flow.part_num.as_deref() != Some(device.part_num.as_str())
+        || state.flow.platform != args.platform
+        || state.flow.clock_period != Some(clock_period)
+    {
+        state.flow.synthed = false;
+        state.floorplan = None;
+    }
+    state.flow.part_num = Some(device.part_num.clone());
+    state.flow.platform.clone_from(&args.platform);
+    state.flow.clock_period = Some(clock_period);
+    // Keep the previous skip policy until an AIE-only rebuild succeeds.
+    if !args.aie_only {
+        state.flow.skip_aie = args.skip_aie;
+    }
+    work_io::store(&ctx.work_dir, &state)?;
+
+    let build = partition
+        .as_ref()
+        .filter(|_| !args.skip_aie || args.aie_only);
+    let graph_dir = crate::aie::dir(&ctx.work_dir, "hw");
+    if build.is_none() && graph_dir.exists() {
+        // A graph left from an earlier run must not be packed with this one.
+        fs_err::remove_dir_all(&graph_dir)?;
+    }
+    let mut projected = crate::aie::project_kernel(&state.graph, partition.as_ref())?;
+    let kernel = projected.as_ref().unwrap_or(&state.graph);
+    let aie_report = build
+        .map(|p| build_aie(args, ctx, runner, &state.graph, kernel, p, clock_period))
+        .transpose()?;
+    let report = |kernel: &Graph| {
+        write_top_report(
+            &ctx.work_dir,
+            kernel,
+            &args.override_report_schema_version,
+            aie_report.as_ref().zip(partition.as_ref()),
+        )
+    };
+    if args.aie_only {
+        state.flow.skip_aie = false;
+        work_io::store(&ctx.work_dir, &state)?;
+        if state.flow.synthed
+            && ["report.json", "report.yaml"]
+                .iter()
+                .any(|file| ctx.work_dir.join(file).exists())
+        {
+            report(kernel)?;
+            log::info!("refreshed the root report with the new AI Engine mapping");
+        }
+        return Ok(());
+    }
+    let has_pl = !partition.as_ref().is_some_and(crate::aie::graph_only);
+    let kernel = projected.as_mut().unwrap_or(&mut state.graph);
+    if has_pl {
+        build_pl(
+            args,
+            ctx,
+            runner,
+            kernel,
+            device.part_num,
+            clock_period,
+            state.flow.flatten_hierarchy,
+        )?;
+    }
+    report(kernel)?;
+    if has_pl {
+        write_templates_info(&ctx.work_dir, kernel)?;
+    }
+    if let Some(projected) = &projected {
+        // Persist measurements, never the physical projection.
+        for (name, task) in &projected.tasks {
+            if let Some(original) = state.graph.tasks.get_mut(name) {
+                original.clock_period = task.clock_period;
+                original.self_area = task.self_area;
+                original.total_area = task.total_area;
+            }
+        }
+    }
+    state.flow.synthed = true;
+    work_io::store(&ctx.work_dir, &state)?;
+    if has_pl {
+        report_timing_summary(clock_period, projected.as_ref().unwrap_or(&state.graph));
+    }
+    Ok(())
+}
+
+fn synth_partition(args: &SynthArgs, graph: &Graph) -> Result<Option<tapa_ir::AiePartition>> {
     let top_frames = crate::aie::top_frames(args.platform.as_deref());
-    let partition = tapa_ir::AiePartition::derive(&state.graph, top_frames)?;
+    let partition = tapa_ir::AiePartition::derive(graph, top_frames)?;
     if args.aie_only && partition.is_none() {
         return Err(CliError::InvalidArg(
             "`--aie-only` requires an AI Engine partition, but the design has no AI Engine task"
                 .to_string(),
         ));
     }
-    if partition.is_some() && state.graph.target != tapa_ir::Target::XilinxVitis {
+    if partition.is_some() && graph.target != tapa_ir::Target::XilinxVitis {
         return Err(CliError::InvalidArg(
             "AI Engine tasks are linked by `v++`; analyze with `--target xilinx-vitis`".to_string(),
         ));
@@ -58,73 +146,23 @@ pub fn run_native(args: &SynthArgs, ctx: &CliContext, runner: &dyn ToolRunner) -
             ));
         }
     }
+    Ok(partition)
+}
 
-    let device = resolve_device_info(args, state.graph.target)?;
-    // The vendor tools speak nanoseconds in text; this is the one place
-    // that reading becomes our own typed quantity.
-    let clock_period = ClockPeriod::from_nanoseconds_str(&device.clock_period)
-        .map_err(|error| CliError::InvalidArg(format!("invalid synthesis target: {error}")))?;
-    if args.aie_only {
-        return run_aie_only(
-            args,
-            ctx,
-            runner,
-            state,
-            partition.as_ref().expect("checked above"),
-            &device.part_num,
-            clock_period,
-        );
-    }
-    state.flow.part_num = Some(device.part_num.clone());
-    state.flow.platform.clone_from(&args.platform);
-    state.flow.clock_period = Some(clock_period);
-    // A synthesis rerun may change RTL, area, device, or timing inputs. Make
-    // every result derived from the previous RTL inactive before the long HLS
-    // runs, so an interrupted rerun cannot be packed or floorplanned as if it
-    // had completed successfully.
-    state.flow.synthed = false;
-    state.flow.skip_aie = args.skip_aie;
-    state.floorplan = None;
-    work_io::store(&ctx.work_dir, &state)?;
-
-    let graph_dir = crate::aie::dir(&ctx.work_dir, "hw");
-    let aie_report = match &partition {
-        Some(partition) if !args.skip_aie => Some(build_aie(
-            args,
-            ctx,
-            runner,
-            &state,
-            partition,
-            clock_period,
-        )?),
-        // A graph left from an earlier run must not be packed with this one.
-        _ if graph_dir.exists() => {
-            fs_err::remove_dir_all(&graph_dir)?;
-            None
-        }
-        _ => None,
-    };
-    // A top on the AI Engine has no PL half, unless TAPA builds its rings'
-    // PL kernel: the graph is the design.
-    if let (Some(partition), Some(report)) = (&partition, &aie_report) {
-        if crate::aie::graph_only(partition) {
-            write_top_report(
-                &ctx.work_dir,
-                &state.graph,
-                &args.override_report_schema_version,
-                Some((report, partition)),
-            )?;
-            state.flow.synthed = true;
-            work_io::store(&ctx.work_dir, &state)?;
-            return Ok(());
-        }
-    }
-    // HLS and codegen see the PL half only; the state keeps the whole graph.
-    let mut pl_graph = crate::aie::pl_graph(&state.graph, top_frames)?;
-    let sources = stage_hls_sources(&ctx.work_dir, &pl_graph)?;
+/// HLS, RTL and optional utilization operate on the same physical graph.
+fn build_pl(
+    args: &SynthArgs,
+    ctx: &CliContext,
+    runner: &dyn ToolRunner,
+    pl_graph: &mut Graph,
+    part_num: String,
+    clock_period: ClockPeriod,
+    flatten_hierarchy: bool,
+) -> Result<()> {
+    let sources = stage_hls_sources(&ctx.work_dir, pl_graph)?;
 
     let opts = HlsRunOptions {
-        part_num: device.part_num.clone(),
+        part_num,
         clock_period,
         other_configs: args.other_hls_configs.clone(),
         cflags: build_hls_cflags(ctx.remote_config.is_some()),
@@ -140,31 +178,24 @@ pub fn run_native(args: &SynthArgs, ctx: &CliContext, runner: &dyn ToolRunner) -
         jobs: args.jobs,
         keep_work_dir: args.keep_hls_work_dir,
     };
-    let hls_results = run_hls_for_tasks(runner, &ctx.work_dir, &pl_graph, &sources, &opts)?;
+    let hls_results = run_hls_for_tasks(runner, &ctx.work_dir, pl_graph, &sources, &opts)?;
 
     let mut hdl_inputs: TaskHdlInputs = TaskHdlInputs::new();
-    for (task_name, layout, out) in &hls_results {
-        let mut files = out.verilog_files.clone();
+    for (task_name, layout, out) in hls_results {
+        let mut files = out.verilog_files;
         files.extend(super::hls_run::list_hdl_files(&layout.hdl_dir)?);
         files.sort();
         files.dedup();
-        hdl_inputs.insert(task_name.clone(), files);
-
-        // The report reads the PL projection; the state persists the whole
-        // graph. Both carry the same metrics.
-        for graph in [&mut pl_graph, &mut state.graph] {
-            if let Some(task) = graph.tasks.get_mut(task_name) {
-                apply_hls_metrics(task_name, task, &out.csynth)?;
-            }
+        if let Some(task) = pl_graph.tasks.get_mut(&task_name) {
+            apply_hls_metrics(&task_name, task, &out.csynth)?;
         }
+        hdl_inputs.insert(task_name, files);
     }
-    let projection = state
-        .flow
-        .flatten_hierarchy
-        .then(|| tapa_ir::transforms::flatten_with_origins(&pl_graph))
+    let projection = flatten_hierarchy
+        .then(|| tapa_ir::transforms::flatten_with_origins(pl_graph))
         .transpose()
         .map_err(|error| CliError::Codegen(format!("cannot flatten the task graph: {error}")))?;
-    generate_rtl_tree(&ctx.work_dir, &pl_graph, &hdl_inputs, projection.as_ref())?;
+    generate_rtl_tree(&ctx.work_dir, pl_graph, &hdl_inputs, projection.as_ref())?;
 
     // Per-task OOC Vivado synth → hierarchical utilization → `total_area`.
     // When disabled (the default), the report derives effective totals
@@ -172,80 +203,13 @@ pub fn run_native(args: &SynthArgs, ctx: &CliContext, runner: &dyn ToolRunner) -
     if args.enable_synth_util {
         emit_post_synth_util(
             &ctx.work_dir,
-            &mut pl_graph,
-            &device.part_num,
+            pl_graph,
+            &opts.part_num,
             args.jobs,
             runner,
             &sources,
             projection.as_ref().map(|projection| &projection.flat),
         )?;
-        for (name, task) in &pl_graph.tasks {
-            if let Some(original) = state.graph.tasks.get_mut(name) {
-                original.total_area.clone_from(&task.total_area);
-            }
-        }
-    }
-
-    // Emit `report.{json,yaml}` at the work-dir root once area data is
-    // final. Both pack paths (`xilinx-vitis` `.xo` and `xilinx-hls`
-    // `.zip`) bundle the YAML at archive root.
-    write_top_report(
-        &ctx.work_dir,
-        &pl_graph,
-        &args.override_report_schema_version,
-        aie_report.as_ref().zip(partition.as_ref()),
-    )?;
-
-    write_templates_info(&ctx.work_dir, &pl_graph)?;
-    state.flow.synthed = true;
-    work_io::store(&ctx.work_dir, &state)?;
-
-    report_timing_summary(clock_period, &pl_graph);
-
-    Ok(())
-}
-
-/// Rebuild only the AI Engine graph. PL results remain reusable only while
-/// all inputs that produced them are unchanged; this path never creates PL
-/// results or promotes an analyzed/failed state to synthesized.
-fn run_aie_only(
-    args: &SynthArgs,
-    ctx: &CliContext,
-    runner: &dyn ToolRunner,
-    mut state: WorkState,
-    partition: &tapa_ir::AiePartition,
-    part_num: &str,
-    clock_period: ClockPeriod,
-) -> Result<()> {
-    let pl_inputs_unchanged = state.flow.part_num.as_deref() == Some(part_num)
-        && state.flow.platform == args.platform
-        && state.flow.clock_period == Some(clock_period);
-    if !pl_inputs_unchanged {
-        state.flow.synthed = false;
-        state.floorplan = None;
-    }
-    state.flow.part_num = Some(part_num.to_string());
-    state.flow.platform.clone_from(&args.platform);
-    state.flow.clock_period = Some(clock_period);
-    // Persist invalidation before the build, but keep the previous skip
-    // policy until a replacement AI Engine graph has actually been built.
-    work_io::store(&ctx.work_dir, &state)?;
-
-    let aie_report = build_aie(args, ctx, runner, &state, partition, clock_period)?;
-    state.flow.skip_aie = false;
-    work_io::store(&ctx.work_dir, &state)?;
-
-    let report_exists =
-        ctx.work_dir.join("report.json").exists() || ctx.work_dir.join("report.yaml").exists();
-    if state.flow.synthed && report_exists {
-        let kernel = crate::aie::kernel_graph(&state.graph, partition)?;
-        write_top_report(
-            &ctx.work_dir,
-            &kernel,
-            &args.override_report_schema_version,
-            Some((&aie_report, partition)),
-        )?;
-        log::info!("refreshed the root report with the new AI Engine mapping");
     }
     Ok(())
 }
@@ -256,15 +220,17 @@ fn build_aie(
     args: &SynthArgs,
     ctx: &CliContext,
     runner: &dyn ToolRunner,
-    state: &WorkState,
+    graph: &Graph,
+    kernel: &Graph,
     partition: &tapa_ir::AiePartition,
     clock_period: ClockPeriod,
 ) -> Result<tapa_xilinx::tools::aie::report::AieReport> {
     use crate::aie::{device, dir, prepare, GraphBuild};
     let job = prepare(
         &ctx.work_dir,
-        &state.graph,
+        graph,
         partition,
+        &crate::aie::kernel_args(kernel)?,
         GraphBuild {
             dir: dir(&ctx.work_dir, "hw"),
             target: tapa_xilinx::tools::aie::AieTarget::Hw,
@@ -504,7 +470,9 @@ mod tests {
         let partition = tapa_ir::AiePartition::derive(&state.graph, tapa_ir::TopFrames::Gmio)
             .expect("derive partition")
             .expect("AIE partition");
-        let kernel = crate::aie::kernel_graph(&state.graph, &partition).expect("kernel graph");
+        let projected =
+            crate::aie::project_kernel(&state.graph, Some(&partition)).expect("kernel graph");
+        let kernel = projected.as_ref().unwrap_or(&state.graph);
         let aie = AieReport {
             tiles_used: 1,
             plio_map: BTreeMap::new(),
@@ -516,7 +484,7 @@ mod tests {
                 },
             )]),
         };
-        write_top_report(work, &kernel, "", Some((&aie, &partition))).expect("write report");
+        write_top_report(work, kernel, "", Some((&aie, &partition))).expect("write report");
     }
 
     #[test]

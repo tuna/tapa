@@ -231,9 +231,7 @@ fn prepare_package_inputs(
     output_path: &Path,
     report_work_dir: Option<&Path>,
 ) -> Result<PackageXoInputs> {
-    let projected = partition
-        .map(|p| p.pl_projection(&state.graph))
-        .transpose()?;
+    let projected = crate::aie::project_kernel(&state.graph, partition)?;
     let design = projected.as_ref().unwrap_or(&state.graph);
     let flow = &state.flow;
     let top_task = resolve_top_task(design)?;

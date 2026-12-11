@@ -121,27 +121,23 @@ pub fn graph_only(partition: &AiePartition) -> bool {
     partition.pl_less && !partition.has_rings()
 }
 
-/// The graph whose top supplies the kernel arguments and root report.
-pub fn kernel_graph<'a>(
-    graph: &'a Graph,
-    partition: &AiePartition,
-) -> Result<std::borrow::Cow<'a, Graph>> {
-    if graph_only(partition) {
-        Ok(std::borrow::Cow::Borrowed(graph))
-    } else {
-        Ok(std::borrow::Cow::Owned(partition.pl_projection(graph)?))
-    }
+/// Only a mixed or ring-backed design needs a physical graph separate
+/// from the task graph persisted by analysis.
+pub fn project_kernel(graph: &Graph, partition: Option<&AiePartition>) -> Result<Option<Graph>> {
+    Ok(partition
+        .filter(|p| !graph_only(p))
+        .map(|p| p.pl_projection(graph))
+        .transpose()?)
 }
 
 /// Each port of the kernel's top with the index of its first argument,
 /// as `kernel.xml` numbers them: the PL kernel's, where a PLIO's AXIS port
 /// comes after the top's own arguments, or a PL-less top's own.
-pub fn kernel_args(graph: &Graph, partition: &AiePartition) -> Result<Vec<(u32, tapa_ir::Port)>> {
-    let kernel = kernel_graph(graph, partition)?;
+pub fn kernel_args(kernel: &Graph) -> Result<Vec<(u32, &tapa_ir::Port)>> {
     indexed_ports(&kernel.tasks[&kernel.top].ports)
 }
 
-fn indexed_ports(ports: &[tapa_ir::Port]) -> Result<Vec<(u32, tapa_ir::Port)>> {
+fn indexed_ports(ports: &[tapa_ir::Port]) -> Result<Vec<(u32, &tapa_ir::Port)>> {
     let mut args = Vec::with_capacity(ports.len());
     let mut next = 0_u64;
     for port in ports {
@@ -151,20 +147,10 @@ fn indexed_ports(ports: &[tapa_ir::Port]) -> Result<Vec<(u32, tapa_ir::Port)>> {
                 port.name
             ))
         })?;
-        args.push((index, port.clone()));
+        args.push((index, port));
         next += u64::from(port.kernel_arg_count(tapa_ir::Target::XilinxVitis));
     }
     Ok(args)
-}
-
-/// Each top scalar argument's index among the PL kernel's arguments: the
-/// runtime finds a runtime parameter's value by that index.
-fn rtp_args(graph: &Graph, partition: &AiePartition) -> Result<BTreeMap<String, u32>> {
-    Ok(kernel_args(graph, partition)?
-        .into_iter()
-        .filter(|(_, port)| port.cat.is_scalar())
-        .map(|(index, port)| (port.name, index))
-        .collect())
 }
 
 /// One graph build: where, for which target and device, at which PL clock,
@@ -184,6 +170,7 @@ pub fn prepare(
     work_dir: &Path,
     graph: &Graph,
     partition: &AiePartition,
+    args: &[(u32, &tapa_ir::Port)],
     build: GraphBuild,
 ) -> Result<AieCompileJob> {
     let GraphBuild {
@@ -198,7 +185,11 @@ pub fn prepare(
     let tree = crate::util::utf8(work_dir.join(crate::tapacc::REWRITTEN_DIR));
     let options = GraphOptions {
         sources: kernel_sources(&tree, graph, partition)?,
-        rtp_args: rtp_args(graph, partition)?,
+        rtp_args: args
+            .iter()
+            .filter(|(_, port)| port.cat.is_scalar())
+            .map(|(index, port)| (port.name.clone(), *index))
+            .collect(),
         plio_mhz: pl_freq_mhz,
         pl_control,
         sim,
@@ -267,15 +258,6 @@ pub fn prepare(
 /// `<work_dir>/aie/<name>`.
 pub fn dir(work_dir: &Path, name: &str) -> Utf8PathBuf {
     crate::util::utf8(work_dir.join("aie").join(name))
-}
-
-/// The design `tapa synth` builds as RTL: the PL projection when some task
-/// is on the AI Engine, else the graph itself.
-pub fn pl_graph(graph: &Graph, top_frames: TopFrames) -> Result<Graph> {
-    match AiePartition::derive(graph, top_frames)? {
-        Some(partition) => Ok(partition.pl_projection(graph)?),
-        None => Ok(graph.clone()),
-    }
 }
 
 /// Warns about each PL↔AI Engine stream whose elements are narrower than
@@ -397,14 +379,12 @@ pub struct HostStream {
 /// in `args` (see [`kernel_args`]).
 pub fn host_streams(
     partition: &AiePartition,
-    args: &[(u32, tapa_ir::Port)],
+    args: &[(u32, &tapa_ir::Port)],
 ) -> Result<(Vec<HostStream>, Vec<HostStream>)> {
-    let index_of = |name: &str| {
-        args.iter()
-            .find(|(_, port)| port.name == name)
-            .map(|(index, _)| *index)
-            .ok_or_else(|| CliError::InvalidArg(format!("the kernel has no argument `{name}`")))
-    };
+    let mut indices = BTreeMap::new();
+    for &(index, port) in args {
+        indices.entry(port.name.as_str()).or_insert(index);
+    }
     let (mut plios, mut gmios) = (Vec::new(), Vec::new());
     for stream in &partition.streams {
         let frame_words = stream.frame_words()?.unwrap_or(1);
@@ -414,15 +394,19 @@ pub fn host_streams(
             AieStreamKind::Net { .. } => continue,
         };
         list.push(HostStream {
-            index: index_of(&stream.fifo)?,
+            index: *indices.get(stream.fifo.as_str()).ok_or_else(|| {
+                CliError::InvalidArg(format!("the kernel has no argument `{}`", stream.fifo))
+            })?,
             name: stream.name.clone(),
             input,
             element_words: stream.words,
             beat_words,
             transfer_words: lcm(beat_words, frame_words).ok_or_else(|| {
                 CliError::Codegen(format!(
-                    "a whole transfer on `{}` with {beat_words}-word beats and {frame_words}-word frames exceeds {} words",
-                    stream.name, u32::MAX
+                    "a whole transfer on `{}` with {beat_words}-word beats and \
+                     {frame_words}-word frames exceeds {} words",
+                    stream.name,
+                    u32::MAX
                 ))
             })?,
         });
@@ -457,7 +441,7 @@ pub struct Arguments {
 
 /// [`Arguments`] of a top on the AI Engine, as JSON.
 pub fn arguments_json(graph: &Graph, partition: &AiePartition) -> Result<String> {
-    let (_, gmios) = host_streams(partition, &kernel_args(graph, partition)?)?;
+    let (_, gmios) = host_streams(partition, &kernel_args(graph)?)?;
     let arguments = Arguments {
         top: graph.top.clone(),
         gmios,

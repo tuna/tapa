@@ -89,11 +89,14 @@ pub fn package(
             CliError::InvalidArg("`--aie-sim` needs an AI Engine task; the design has none".into())
         })?;
     // Before the build: it wipes `output` and takes minutes.
-    let manifest = manifest(sim, &state.graph, &partition)?;
+    let projected = crate::aie::project_kernel(&state.graph, Some(&partition))?;
+    let args = kernel_args(projected.as_ref().unwrap_or(&state.graph))?;
+    let manifest = manifest(sim, &state.graph, &partition, &args)?;
     let job = prepare(
         &ctx.work_dir,
         &state.graph,
         &partition,
+        &args,
         simulator_graph_build(sim, &output, device(platform, part)?, clock_period),
     )?;
     std::fs::write(output.join(BUILD_MARKER), b"")?;
@@ -174,9 +177,13 @@ fn is_legacy_package(output: &Path) -> bool {
             .all(|field| manifest.get(*field).is_none_or(serde_json::Value::is_array))
 }
 
-fn manifest(sim: AieSim, graph: &tapa_ir::Graph, partition: &AiePartition) -> Result<Manifest> {
-    let args = kernel_args(graph, partition)?;
-    let (plios, gmios) = host_streams(partition, &args)?;
+fn manifest(
+    sim: AieSim,
+    graph: &tapa_ir::Graph,
+    partition: &AiePartition,
+    args: &[(u32, &tapa_ir::Port)],
+) -> Result<Manifest> {
+    let (plios, gmios) = host_streams(partition, args)?;
     Ok(Manifest {
         simulator: match sim {
             AieSim::X86sim => "x86sim",
