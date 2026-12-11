@@ -4,6 +4,9 @@ use thiserror::Error;
 
 #[derive(Debug, Error)]
 pub enum CodegenError {
+    #[error(transparent)]
+    Graph(#[from] tapa_ir::ParseError),
+
     #[error("task `{0}` not found in the topology")]
     TaskNotFound(String),
 

@@ -676,25 +676,43 @@ impl TaskGraph {
         Ok(())
     }
 
-    /// Visit each task after its children, including unreachable declarations.
-    /// The active path detects containment cycles independently of stream loops.
-    /// An explicit stack keeps deeply nested input off the process stack.
+    /// Include unreachable declarations in graph-wide checks.
     pub(crate) fn summarize_hierarchy<'g, T>(
         &'g self,
         summarize: impl Fn(&'g Task, &BTreeMap<&'g str, T>) -> T,
     ) -> Result<BTreeMap<&'g str, T>, ParseError> {
+        self.try_summarize_hierarchy(self.tasks.keys().map(String::as_str), |_, task, done| {
+            Ok(summarize(task, done))
+        })
+    }
+
+    /// Summarize each definition reachable from `roots` once, after its
+    /// children. The callback receives the definition name, task and all
+    /// completed summaries. Missing definitions are left to invocation
+    /// validation. An explicit stack keeps deep hierarchies off the call stack.
+    ///
+    /// # Errors
+    /// Returns the callback's first error or a hierarchy cycle diagnostic.
+    pub fn try_summarize_hierarchy<'g, T, E: From<ParseError>>(
+        &'g self,
+        roots: impl IntoIterator<Item = &'g str>,
+        mut summarize: impl FnMut(&'g str, &'g Task, &BTreeMap<&'g str, T>) -> Result<T, E>,
+    ) -> Result<BTreeMap<&'g str, T>, E> {
         let mut complete = BTreeMap::new();
-        for root in self.tasks.keys().map(String::as_str) {
+        for root in roots {
             if complete.contains_key(root) {
                 continue;
             }
-            let mut path = vec![(root, self.tasks[root].tasks.keys())];
+            let Some(task) = self.tasks.get(root) else {
+                continue;
+            };
+            let mut path = vec![(root, task.tasks.keys())];
             let mut active = BTreeMap::from([(root, 0)]);
             while let Some((parent, children)) = path.last_mut() {
                 let parent = *parent;
                 let Some(child) = children.next().map(String::as_str) else {
                     let task = &self.tasks[parent];
-                    complete.insert(parent, summarize(task, &complete));
+                    complete.insert(parent, summarize(parent, task, &complete)?);
                     active.remove(parent);
                     path.pop();
                     continue;
@@ -713,7 +731,8 @@ impl TaskGraph {
                     return Err(ParseError::Schema {
                         path: format!("tasks.{parent}.tasks.{child}"),
                         message: format!("task hierarchy contains a cycle: {}", cycle.join(" -> ")),
-                    });
+                    }
+                    .into());
                 }
                 path.push((child, task.tasks.keys()));
             }

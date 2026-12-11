@@ -185,6 +185,8 @@ impl MMapConnection {
     }
 }
 
+type MmapPlans<'g> = BTreeMap<&'g str, BTreeMap<String, MMapConnection>>;
+
 impl TopologyWithRtl {
     /// Aggregate M-AXI `MMapConnection` data from topology instances.
     ///
@@ -194,23 +196,27 @@ impl TopologyWithRtl {
         &self,
         task_name: &str,
     ) -> Result<BTreeMap<String, MMapConnection>, CodegenError> {
-        self.aggregate_mmap_connections_cached(task_name, &mut BTreeMap::new())
+        self.plan_mmaps([task_name])?
+            .remove(task_name)
+            .ok_or_else(|| CodegenError::TaskNotFound(task_name.to_owned()))
     }
 
-    /// Recursive worker for [`Self::aggregate_mmap_connections`]. The
-    /// cache holds each upper task's finished aggregation so nested
-    /// hierarchies are aggregated once per task, not once per lookup.
-    fn aggregate_mmap_connections_cached(
+    /// Aggregate each task once from the original HLS interfaces, before
+    /// generation replaces any of the upper modules.
+    pub(crate) fn plan_mmaps<'g>(
+        &'g self,
+        roots: impl IntoIterator<Item = &'g str>,
+    ) -> Result<MmapPlans<'g>, CodegenError> {
+        self.data_design()
+            .try_summarize_hierarchy(roots, |name, task, done| self.task_mmaps(name, task, done))
+    }
+
+    fn task_mmaps(
         &self,
         task_name: &str,
-        cache: &mut BTreeMap<String, BTreeMap<String, MMapConnection>>,
+        task: &tapa_ir::Task,
+        done: &MmapPlans<'_>,
     ) -> Result<BTreeMap<String, MMapConnection>, CodegenError> {
-        let task = self
-            .data_design()
-            .tasks
-            .get(task_name)
-            .ok_or_else(|| CodegenError::TaskNotFound(task_name.to_owned()))?;
-
         let mut connections: BTreeMap<String, MMapConnection> = BTreeMap::new();
 
         for (child_task_name, inst_idx, child_port_name, arg) in task.arguments() {
@@ -218,13 +224,13 @@ impl TopologyWithRtl {
                 continue;
             }
 
-            let port = self
-                .data_design()
-                .tasks
-                .get(child_task_name)
-                .and_then(|task| task.port(child_port_name));
+            let child = self.data_design().tasks.get(child_task_name);
+            let port = child.and_then(|task| task.port(child_port_name));
+            let upper = child
+                .filter(|task| task.level == TaskLevel::Upper)
+                .and_then(|_| done.get(child_task_name));
             let (child_id_width, child_threads, child_bus_width) =
-                self.child_mmap_summary(child_task_name, child_port_name, cache)?;
+                self.child_mmap_summary(child_task_name, child_port_name, upper);
 
             // Group by parent scope arg name, not child port name. An
             // mmap never binds a constant, so an unnamed one has no
@@ -316,8 +322,8 @@ impl TopologyWithRtl {
         &self,
         child_task_name: &str,
         child_port_name: &str,
-        cache: &mut BTreeMap<String, BTreeMap<String, MMapConnection>>,
-    ) -> Result<(u32, u32, Option<u32>), CodegenError> {
+        upper: Option<&BTreeMap<String, MMapConnection>>,
+    ) -> (u32, u32, Option<u32>) {
         let child_port = sanitize_array_name(child_port_name);
         let prefix = format!("m_axi_{child_port}");
         // Planning policy: fold the ID-port widths with `max` for a safe
@@ -335,25 +341,14 @@ impl TopologyWithRtl {
             })
             .unwrap_or(1);
 
-        let is_upper = self
-            .data_design()
-            .tasks
-            .get(child_task_name)
-            .is_some_and(|task| task.level == TaskLevel::Upper);
-        let (nested_id_width, threads, bus_width) = if is_upper {
-            if !cache.contains_key(child_task_name) {
-                let conns = self.aggregate_mmap_connections_cached(child_task_name, cache)?;
-                cache.insert(child_task_name.to_owned(), conns);
-            }
-            cache[child_task_name]
-                .get(child_port_name)
-                .map_or((1, 1, None), |conn| {
-                    (
-                        conn.id_width(),
-                        conn.parent_threads(),
-                        Some(conn.geometry.data_width()),
-                    )
-                })
+        let (nested_id_width, threads, bus_width) = if let Some(upper) = upper {
+            upper.get(child_port_name).map_or((1, 1, None), |conn| {
+                (
+                    conn.id_width(),
+                    conn.parent_threads(),
+                    Some(conn.geometry.data_width()),
+                )
+            })
         } else {
             let bus_width = self
                 .module_map
@@ -361,7 +356,7 @@ impl TopologyWithRtl {
                 .and_then(|module| rtl_m_axi_data_width(&module.inner, &prefix));
             (1, 1, bus_width)
         };
-        Ok((module_id_width.max(nested_id_width), threads, bus_width))
+        (module_id_width.max(nested_id_width), threads, bus_width)
     }
 }
 
@@ -573,6 +568,13 @@ mod tests {
             graph.tasks.insert(graph.top.clone(), task);
         }
         TopologyWithRtl::new(graph)
+    }
+
+    #[test]
+    fn deeply_forwarded_memory_keeps_its_leaf_threads() {
+        let state = nested_mmap(4096, 1);
+        let connections = state.aggregate_mmap_connections(&state.design.top).unwrap();
+        assert_eq!(connections["elems"].total_threads(), 1);
     }
 
     #[test]

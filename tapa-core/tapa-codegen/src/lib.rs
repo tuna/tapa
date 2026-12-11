@@ -45,7 +45,6 @@ fn stream_wire_width(name: &str, width: u32) -> Result<u32, CodegenError> {
 /// set from them.
 pub fn generate_rtl(state: &mut TopologyWithRtl) -> Result<ArtifactManifest, CodegenError> {
     let graph = state.data_design();
-    let mut task_names = Vec::with_capacity(graph.tasks.len());
     for (name, task) in &graph.tasks {
         // Check wire shapes before building custom RTL shells or mutating HLS modules.
         for port in &task.ports {
@@ -65,18 +64,22 @@ pub fn generate_rtl(state: &mut TopologyWithRtl) -> Result<ArtifactManifest, Cod
                 });
             }
         }
-        task_names.push(name.clone());
     }
 
     passes::ignore_task_shells(&mut DesignPassCtx::new(state))?;
 
-    for task_name in &task_names {
-        let task = &state.data_design().tasks[task_name];
+    let graph = state.data_design();
+    let mut stages = Vec::new();
+    for (name, connections) in state.plan_mmaps(graph.tasks.keys().map(String::as_str))? {
+        let task = &graph.tasks[name];
         if task.synth == SynthTarget::Ignore || task.level != TaskLevel::Upper {
             continue;
         }
-        let inputs = TaskStageInputs::prepare(state, task_name)?;
-        passes::instrument_task(&mut DesignPassCtx::new(state), task_name, &inputs)?;
+        let inputs = TaskStageInputs::prepare(state, name, connections)?;
+        stages.push((name.to_owned(), inputs));
+    }
+    for (name, inputs) in stages {
+        passes::instrument_task(&mut DesignPassCtx::new(state), &name, &inputs)?;
     }
 
     emit::collect_outputs(&mut DesignPassCtx::new(state))?;

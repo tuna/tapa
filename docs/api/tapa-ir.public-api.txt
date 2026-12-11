@@ -2322,6 +2322,7 @@ impl tapa_ir::graph::TaskGraph
 pub fn tapa_ir::graph::TaskGraph::frame_channel(&self, &tapa_ir::task::Task, &str) -> core::option::Option<tapa_ir::graph::FrameChannel>
 pub fn tapa_ir::graph::TaskGraph::from_json(&str) -> core::result::Result<Self, tapa_ir::ParseError>
 pub fn tapa_ir::graph::TaskGraph::rings(&self) -> alloc::vec::Vec<tapa_ir::graph::Ring>
+pub fn tapa_ir::graph::TaskGraph::try_summarize_hierarchy<'g, T, E: core::convert::From<tapa_ir::ParseError>>(&'g self, impl core::iter::traits::collect::IntoIterator<Item = &'g str>, impl core::ops::function::FnMut(&'g str, &'g tapa_ir::task::Task, &alloc::collections::btree::map::BTreeMap<&'g str, T>) -> core::result::Result<T, E>) -> core::result::Result<alloc::collections::btree::map::BTreeMap<&'g str, T>, E>
 pub fn tapa_ir::graph::TaskGraph::validate(&self) -> core::result::Result<(), tapa_ir::ParseError>
 pub fn tapa_ir::graph::TaskGraph::view_frame(&self, &str, &str) -> core::option::Option<u32>
 impl core::clone::Clone for tapa_ir::graph::TaskGraph
@@ -5383,6 +5384,7 @@ impl tapa_ir::graph::TaskGraph
 pub fn tapa_ir::graph::TaskGraph::frame_channel(&self, &tapa_ir::task::Task, &str) -> core::option::Option<tapa_ir::graph::FrameChannel>
 pub fn tapa_ir::graph::TaskGraph::from_json(&str) -> core::result::Result<Self, tapa_ir::ParseError>
 pub fn tapa_ir::graph::TaskGraph::rings(&self) -> alloc::vec::Vec<tapa_ir::graph::Ring>
+pub fn tapa_ir::graph::TaskGraph::try_summarize_hierarchy<'g, T, E: core::convert::From<tapa_ir::ParseError>>(&'g self, impl core::iter::traits::collect::IntoIterator<Item = &'g str>, impl core::ops::function::FnMut(&'g str, &'g tapa_ir::task::Task, &alloc::collections::btree::map::BTreeMap<&'g str, T>) -> core::result::Result<T, E>) -> core::result::Result<alloc::collections::btree::map::BTreeMap<&'g str, T>, E>
 pub fn tapa_ir::graph::TaskGraph::validate(&self) -> core::result::Result<(), tapa_ir::ParseError>
 pub fn tapa_ir::graph::TaskGraph::view_frame(&self, &str, &str) -> core::option::Option<u32>
 impl core::clone::Clone for tapa_ir::graph::TaskGraph
@@ -5735,6 +5737,7 @@ impl tapa_ir::graph::TaskGraph
 pub fn tapa_ir::graph::TaskGraph::frame_channel(&self, &tapa_ir::task::Task, &str) -> core::option::Option<tapa_ir::graph::FrameChannel>
 pub fn tapa_ir::graph::TaskGraph::from_json(&str) -> core::result::Result<Self, tapa_ir::ParseError>
 pub fn tapa_ir::graph::TaskGraph::rings(&self) -> alloc::vec::Vec<tapa_ir::graph::Ring>
+pub fn tapa_ir::graph::TaskGraph::try_summarize_hierarchy<'g, T, E: core::convert::From<tapa_ir::ParseError>>(&'g self, impl core::iter::traits::collect::IntoIterator<Item = &'g str>, impl core::ops::function::FnMut(&'g str, &'g tapa_ir::task::Task, &alloc::collections::btree::map::BTreeMap<&'g str, T>) -> core::result::Result<T, E>) -> core::result::Result<alloc::collections::btree::map::BTreeMap<&'g str, T>, E>
 pub fn tapa_ir::graph::TaskGraph::validate(&self) -> core::result::Result<(), tapa_ir::ParseError>
 pub fn tapa_ir::graph::TaskGraph::view_frame(&self, &str, &str) -> core::option::Option<u32>
 impl core::clone::Clone for tapa_ir::graph::TaskGraph
@@ -6538,6 +6541,7 @@ impl tapa_ir::graph::TaskGraph
 pub fn tapa_ir::graph::TaskGraph::frame_channel(&self, &tapa_ir::task::Task, &str) -> core::option::Option<tapa_ir::graph::FrameChannel>
 pub fn tapa_ir::graph::TaskGraph::from_json(&str) -> core::result::Result<Self, tapa_ir::ParseError>
 pub fn tapa_ir::graph::TaskGraph::rings(&self) -> alloc::vec::Vec<tapa_ir::graph::Ring>
+pub fn tapa_ir::graph::TaskGraph::try_summarize_hierarchy<'g, T, E: core::convert::From<tapa_ir::ParseError>>(&'g self, impl core::iter::traits::collect::IntoIterator<Item = &'g str>, impl core::ops::function::FnMut(&'g str, &'g tapa_ir::task::Task, &alloc::collections::btree::map::BTreeMap<&'g str, T>) -> core::result::Result<T, E>) -> core::result::Result<alloc::collections::btree::map::BTreeMap<&'g str, T>, E>
 pub fn tapa_ir::graph::TaskGraph::validate(&self) -> core::result::Result<(), tapa_ir::ParseError>
 pub fn tapa_ir::graph::TaskGraph::view_frame(&self, &str, &str) -> core::option::Option<u32>
 impl core::clone::Clone for tapa_ir::graph::TaskGraph

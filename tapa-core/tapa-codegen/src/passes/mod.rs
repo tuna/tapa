@@ -82,7 +82,11 @@ pub struct TaskStageInputs {
 impl TaskStageInputs {
     /// Compute every per-task plan up front so ambiguous child identities and
     /// malformed memory geometry are rejected before RTL state is mutated.
-    pub fn prepare(state: &TopologyWithRtl, task_name: &str) -> Result<Self, CodegenError> {
+    pub fn prepare(
+        state: &TopologyWithRtl,
+        task_name: &str,
+        mmap_conns: BTreeMap<String, MMapConnection>,
+    ) -> Result<Self, CodegenError> {
         let is_top_task = task_name == state.design.top;
 
         let mut instance_names = BTreeMap::new();
@@ -98,7 +102,6 @@ impl TaskStageInputs {
         }
 
         // Reject malformed memory geometry before mutating any RTL state.
-        let mmap_conns = state.aggregate_mmap_connections(task_name)?;
         for conn in mmap_conns.values() {
             crate::m_axi::validate_mmap_connection(conn)?;
         }
