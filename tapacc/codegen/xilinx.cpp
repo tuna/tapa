@@ -1,5 +1,6 @@
 #include "xilinx.h"
 
+#include <set>
 #include <string>
 
 #include "clang/AST/Attr.h"
@@ -276,35 +277,23 @@ void RewriteDeclSignature(const TaskModel& task, Lvl lvl,
     const auto named = [&name](const std::string& spelled) {
       return name.empty() ? std::string() : " " + spelled;
     };
-    const auto rename_offset = [&] {
+    const TapaKind kind = ClassifyTapaType(param);
+    const bool ring = lvl == Lvl::kTop &&
+                      task.rings.count(param->getFunctionScopeIndex()) != 0;
+    if (ring || kind == TapaKind::kMmap || IsAsyncMmap(kind)) {
+      edits.ReplaceText(
+          param->getTypeSourceInfo()->getTypeLoc().getSourceRange(),
+          "uint64_t");
       if (!name.empty()) {
         edits.ReplaceText(param->getLocation(), OffsetName(name));
       }
-    };
-    const TapaKind kind = ClassifyTapaType(param);
-    // Rings are keyed by the parameter's name, which any redeclaration
-    // may be the one to spell.
-    std::string ring = name;
-    for (const clang::FunctionDecl* other : decl->redecls()) {
-      if (!ring.empty()) break;
-      ring = other->getParamDecl(param->getFunctionScopeIndex())
-                 ->getNameAsString();
-    }
-    if (lvl == Lvl::kTop && task.rings.count(ring) != 0) {
-      // A ring: its base address in place, its registers after the last
-      // parameter, so the host's argument indices stay the parameters'.
-      edits.ReplaceText(
-          param->getTypeSourceInfo()->getTypeLoc().getSourceRange(),
-          "uint64_t");
-      rename_offset();
-      counters += ", uint32_t" + named(RingHostFramesName(name)) +
-                  ", uint32_t&" + named(RingKernelFramesName(name)) +
-                  ", uint64_t&" + named(RingShapeName(name));
-    } else if (kind == TapaKind::kMmap || kind == TapaKind::kAsyncMmap) {
-      edits.ReplaceText(
-          param->getTypeSourceInfo()->getTypeLoc().getSourceRange(),
-          "uint64_t");
-      rename_offset();
+      if (ring) {
+        // Keep the base address in place and append all registers after
+        // the last parameter to preserve the host's argument indices.
+        counters += ", uint32_t" + named(RingHostFramesName(name)) +
+                    ", uint32_t&" + named(RingKernelFramesName(name)) +
+                    ", uint64_t&" + named(RingShapeName(name));
+      }
     } else if (IsMmapArray(kind)) {
       std::string text;
       for (int64_t i = 0; i < ArraySize(param); ++i) {
@@ -445,9 +434,14 @@ std::string XilinxBackend::InterfaceLines(const TaskModel& task,
                                           bool is_top) const {
   const Lvl lvl = LvlOf(task.level, is_top, is_vitis_);
   CodeSink sink;
-  EmitPortPreambles(task.def, task.level, is_top, sink, &task.rings);
+  EmitPortPreambles(task, is_top, sink);
   if (lvl == Lvl::kTop) {
-    for (const auto& [name, slots] : task.rings) {
+    // The generated pragmas are ordered by name, the signature by position.
+    std::set<std::string> ring_names;
+    for (const auto& [index, slots] : task.rings) {
+      ring_names.insert(task.def->getParamDecl(index)->getNameAsString());
+    }
+    for (const std::string& name : ring_names) {
       const std::string host = RingHostFramesName(name);
       const std::string kernel = RingKernelFramesName(name);
       sink.Pragma({"HLS interface s_axilite port =", host, "bundle = control"});

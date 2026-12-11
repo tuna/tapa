@@ -156,6 +156,14 @@ std::vector<Port> BuildPorts(const clang::ASTContext& ctx,
 }
 
 void ReadFrameAttrs(const clang::ASTContext& ctx, TaskModel& task) {
+  // A declaration can rename or omit a parameter. Resolve attributes by
+  // position before looking up the definition's port (mmaps may expand).
+  const auto port_at = [&](unsigned index) {
+    return FindPort(task, task.def->getParamDecl(index)->getNameAsString());
+  };
+  for (const auto& [index, slots] : task.rings) {
+    if (Port* port = port_at(index)) port->ring = slots;
+  }
   const bool leaf = task.level == TaskLevel::kLower;
   for (const clang::FunctionDecl* decl : task.def->redecls()) {
     for (const clang::ParmVarDecl* param : decl->parameters()) {
@@ -177,7 +185,7 @@ void ReadFrameAttrs(const clang::ASTContext& ctx, TaskModel& task) {
                          "tapa::istream or tapa::ostream parameter of a leaf "
                          "task ('%0' of task '%1')")
             << param->getNameAsString() << task.name;
-      } else if (Port* port = FindPort(task, param->getNameAsString())) {
+      } else if (Port* port = port_at(param->getFunctionScopeIndex())) {
         port->frame = static_cast<uint32_t>(frame->getSize());
       }
     }

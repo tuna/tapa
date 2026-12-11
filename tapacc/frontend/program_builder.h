@@ -174,8 +174,8 @@ class ProgramBuilder {
     std::vector<bool> stream_params;
     std::vector<bool> frame_params;
     // [[tapa::ring(S)]] parameters: index -> S, and where each sits.
-    std::map<int, uint32_t> ring_slots;
-    std::map<int, std::string> ring_locs;
+    std::map<unsigned, uint32_t> ring_slots;
+    std::map<unsigned, std::string> ring_locs;
     bool internal = false;  // static / anonymous namespace / a method
     TaskLevel level = TaskLevel::kLower;
     SynthTarget target = SynthTarget::kXilinxHls;
@@ -193,7 +193,7 @@ class ProgramBuilder {
     int tu = 0;
     // The caller parameters passed straight to the callee: pairs of callee
     // and caller parameter index.
-    std::vector<std::pair<int, int>> bindings;
+    std::vector<std::pair<unsigned, unsigned>> bindings;
   };
 
   // The per-TU index, transient to one AST.

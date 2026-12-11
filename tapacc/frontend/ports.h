@@ -17,8 +17,8 @@ namespace tapa::cc {
 std::vector<Port> BuildPorts(const clang::ASTContext& ctx,
                              const clang::FunctionDecl* task);
 
-// Reads `[[tapa::frame(N)]]` onto a leaf task's stream ports on every target,
-// from every redeclaration so a forward declaration and its definition agree.
+// Applies the merged rings to the top and reads a leaf task's frame sizes
+// from every declaration, matching parameters by position on every target.
 // Reports an error for a frame on another kind of task or port, or with a
 // non-positive N, and for a frame port (`tapa::iframes`/`oframes`, whose type
 // sets its frame) on an upper task.

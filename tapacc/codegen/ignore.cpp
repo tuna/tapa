@@ -34,7 +34,7 @@ void IgnoreBackend::RewriteTaskFunc(const TaskModel& task, bool /*is_top*/,
   if (!func->hasBody()) return;
   // Replace the body with a shell of dummy port reads/writes only.
   CodeSink sink;
-  EmitPortPreambles(func, TaskLevel::kLower, false, sink);
+  EmitPortPreambles(task, /*is_top=*/false, sink);
   edits.ReplaceText(func->getBody()->getSourceRange(),
                     "{\n" + sink.Str() + "}\n");
 }

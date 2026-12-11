@@ -309,9 +309,8 @@ ProgramBuilder::DefSighting ProgramBuilder::MakeFacts(
         IsFramesPort(kind) ||
         (stream && ParamAttr<clang::TapaFrameAttr>(def, index) != nullptr));
     if (const auto* ring = ParamAttr<clang::TapaRingAttr>(def, index)) {
-      sighting.ring_slots[static_cast<int>(index)] = ring->getSlots();
-      sighting.ring_locs[static_cast<int>(index)] =
-          PresumedLocString(ctx, ring->getLocation());
+      sighting.ring_slots[index] = ring->getSlots();
+      sighting.ring_locs[index] = PresumedLocString(ctx, ring->getLocation());
     }
   }
   sighting.is_spec = def->isFunctionTemplateSpecialization();
@@ -439,9 +438,7 @@ ProgramBuilder::TuIndex ProgramBuilder::IndexTuImpl(
             ref == nullptr ? nullptr
                            : llvm::dyn_cast<clang::ParmVarDecl>(ref->getDecl());
         if (own != nullptr) {
-          edge.bindings.emplace_back(
-              static_cast<int>(param),
-              static_cast<int>(own->getFunctionScopeIndex()));
+          edge.bindings.emplace_back(param, own->getFunctionScopeIndex());
         }
       }
       index.invokes.push_back(std::move(edge));
@@ -633,14 +630,14 @@ bool ProgramBuilder::PropagateAie(const std::string& top_key, bool aie_top) {
 bool ProgramBuilder::ComputeRings(const std::string& top_key) {
   // Whether parameter `index` of the task `key` is a frame port, or reaches
   // one through the invokes that pass it on.
-  std::map<std::pair<std::string, int>, bool> memo;
-  std::function<bool(const std::string&, int)> reaches_frame =
-      [&](const std::string& key, int index) {
+  std::map<std::pair<std::string, unsigned>, bool> memo;
+  std::function<bool(const std::string&, unsigned)> reaches_frame =
+      [&](const std::string& key, unsigned index) {
         auto [it, inserted] = memo.emplace(std::make_pair(key, index), false);
         if (!inserted) return it->second;
         const DefSighting& def = FirstSighting(key);
-        bool reaches = index < static_cast<int>(def.frame_params.size()) &&
-                       def.frame_params[index];
+        bool reaches =
+            index < def.frame_params.size() && def.frame_params[index];
         for (auto [edge, end] = edges_.equal_range(key);
              !reaches && edge != end; ++edge) {
           if (defs_.count(edge->second.callee_key) == 0) continue;
@@ -655,7 +652,7 @@ bool ProgramBuilder::ComputeRings(const std::string& top_key) {
         memo[{key, index}] = reaches;
         return reaches;
       };
-  const auto top_frame_stream = [&](const std::string& key, int index) {
+  const auto top_frame_stream = [&](const std::string& key, unsigned index) {
     const DefSighting& def = FirstSighting(key);
     return key == top_key && def.level == TaskLevel::kUpper &&
            def.stream_params[index] && reaches_frame(key, index);
@@ -693,12 +690,10 @@ bool ProgramBuilder::ComputeRings(const std::string& top_key) {
                              default_target_ == SynthTarget::kXilinxVitis);
   if (!vitis_kernel) return true;
   const DefSighting& def = FirstSighting(top_key);
-  for (int index = 0; index < static_cast<int>(def.stream_params.size());
-       ++index) {
+  for (unsigned index = 0; index < def.stream_params.size(); ++index) {
     if (!top_frame_stream(top_key, index)) continue;
     auto slots = def.ring_slots.find(index);
-    top.model.rings[def.parameter_names[index]] =
-        slots == def.ring_slots.end() ? 4 : slots->second;
+    top.model.rings[index] = slots == def.ring_slots.end() ? 4 : slots->second;
   }
   return true;
 }
@@ -1069,11 +1064,6 @@ void ProgramBuilder::FillOwnedTasks(int tu, Program& view,
     // Ports, instances, and streams exist only where the definition is.
     model.ports = BuildPorts(ctx, model.def);
     ReadFrameAttrs(ctx, model);
-    for (Port& port : model.ports) {
-      if (auto ring = model.rings.find(port.name); ring != model.rings.end()) {
-        port.ring = ring->second;
-      }
-    }
     if (model.target == SynthTarget::kAie) {
       CheckAieTask(ctx, model);
       if (model.level == TaskLevel::kLower) {

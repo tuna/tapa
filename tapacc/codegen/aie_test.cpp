@@ -750,8 +750,9 @@ TEST(AieTest, APlTaskMustNotCloseIntoAPlUpperTaskOfAnAiEngineTask) {
 
 TEST(AieTest, ForwardDeclarationsCarryFramesWithoutLeaking) {
   const std::string code = Design(R"cpp(
-    void Add([[tapa::frame(64)]] tapa::istream<float>& a,
-             tapa::ostream<float>& c, int n);
+    // The declaration swaps the names. The first parameter has the frame.
+    void Add([[tapa::frame(64)]] tapa::istream<float>& c,
+             tapa::ostream<float>& a, int n);
     [[tapa::target("aie")]]
     void Add(tapa::istream<float>& a, tapa::ostream<float>& c, int n) {
       for (int i = 0; i < n; ++i) c.write(a.read());
@@ -761,6 +762,7 @@ TEST(AieTest, ForwardDeclarationsCarryFramesWithoutLeaking) {
   ASSERT_TRUE(aie.ok) << (aie.diags.empty() ? "" : aie.diags.front());
   const nlohmann::json add = nlohmann::json::parse(aie.json)["tasks"]["Add"];
   EXPECT_EQ(add["ports"][0]["frame"], 64);
+  EXPECT_FALSE(add["ports"][1].contains("frame"));
   const std::string& tu = aie.files.at("decl_aie.cpp");
   EXPECT_NE(tu.find("tapa::aie::frame_t<tapa::istream<float>, 64>& a"),
             std::string::npos)

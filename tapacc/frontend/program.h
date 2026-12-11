@@ -120,10 +120,10 @@ struct TaskModel {
   // Stream ports the body closes (`close()`/`try_close()`): an end-of-
   // transmission token must never cross into an AI Engine task.
   std::set<std::string> closed_ports;
-  // The top only: the stream parameters a device-memory ring carries, with
-  // their slots (see Port::ring). Merged before pass 2, so a TU that sees
-  // only the top's declaration rewrites it the same way.
-  std::map<std::string, uint32_t> rings;
+  // The top's ring slots by parameter index (see Port::ring). Every TU
+  // rewrites the same positions even if it sees only a declaration whose
+  // parameter names differ or are absent.
+  std::map<unsigned, uint32_t> rings;
 
   // Upper tasks only: child instantiations keyed by child task name, and FIFOs
   // keyed by variable name. Ordered maps -> deterministic output (§8.5), never

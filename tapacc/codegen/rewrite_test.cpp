@@ -162,6 +162,7 @@ TEST(Rewrite, VitisStreamHeadersGoAtFileScope) {
 // parameter so the host's argument indices stay the parameters'.
 TEST(Rewrite, TopFrameArgumentsBecomeRings) {
   constexpr char kRing[] = R"cpp(
+#include "ring.h"
     void Turn([[tapa::frame(64)]] tapa::istream<float>& in,
               [[tapa::frame(64)]] tapa::ostream<float>& out, int n) {
       for (int i = 0; i < n * 64; ++i) out.write(in.read());
@@ -175,8 +176,12 @@ TEST(Rewrite, TopFrameArgumentsBecomeRings) {
     }
   )cpp";
   const TreePipelineRun run = test_support::RunTreePipeline(
-      {VirtualTu{"/proj/src/ring.cpp", kRing}}, "Top",
-      TempRoot("rewrite", "ring"), {"-std=c++17"}, {},
+      {VirtualTu{"/proj/src/ring.cpp", kRing},
+       VirtualTu{"/proj/src/other.cpp", "#include \"ring.h\"\n"}},
+      "Top", TempRoot("rewrite", "ring"), {"-std=c++17"},
+      {{"/proj/src/ring.h",
+        "void Top(tapa::istream<float>& input, "
+        "tapa::ostream<float>&, int);\n"}},
       {{"Top", SynthTarget::kXilinxVitis}});
   ASSERT_TRUE(run.ok) << (run.diags.empty() ? run.json : run.diags.front());
   const nlohmann::json ports =
@@ -184,6 +189,14 @@ TEST(Rewrite, TopFrameArgumentsBecomeRings) {
   EXPECT_EQ(ports[0]["ring"], 4);
   EXPECT_EQ(ports[1]["ring"], 8);
   EXPECT_FALSE(ports[2].contains("ring"));
+  // Both TUs rewrite the renamed and unnamed parameters identically.
+  const auto& header = run.files.at("ring.h");
+  EXPECT_TRUE(
+      Contains(header,
+               "void Top(uint64_t input_offset, uint64_t, int, "
+               "uint32_t input_host_frames, uint32_t& input_kernel_frames, "
+               "uint64_t& input_ring_shape, uint32_t, uint32_t&, uint64_t&);"))
+      << header;
   const std::string& code = run.files.at("ring.cpp");
   // The rewrite keeps the source's line break between the parameters.
   EXPECT_TRUE(Contains(code, "void Top(uint64_t rows_offset,\n")) << code;

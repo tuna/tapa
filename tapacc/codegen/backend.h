@@ -1,8 +1,6 @@
 #ifndef TAPA_CODEGEN_BACKEND_H_
 #define TAPA_CODEGEN_BACKEND_H_
 
-#include <cstdint>
-#include <map>
 #include <string>
 
 #include "clang/AST/Decl.h"
@@ -50,15 +48,12 @@ class Backend {
 
   // The per-parameter form of the router above: every parameter's preamble,
   // blank-line separated (the lower-level body preamble / ignore shell).
-  void EmitPortPreambles(
-      const clang::FunctionDecl* func, TaskLevel level, bool is_top,
-      CodeSink& out,
-      const std::map<std::string, uint32_t>* rings = nullptr) const {
-    for (const clang::ParmVarDecl* param : func->parameters()) {
-      const bool ring =
-          rings != nullptr && rings->count(param->getNameAsString()) != 0;
+  void EmitPortPreambles(const TaskModel& task, bool is_top,
+                         CodeSink& out) const {
+    for (const clang::ParmVarDecl* param : task.def->parameters()) {
+      const bool ring = task.rings.count(param->getFunctionScopeIndex()) != 0;
       EmitPortPreamble(
-          PortContext{param, ClassifyTapaType(param), level, is_top, ring},
+          PortContext{param, ClassifyTapaType(param), task.level, is_top, ring},
           out);
       out.Line("");  // blank line between parameters
     }
