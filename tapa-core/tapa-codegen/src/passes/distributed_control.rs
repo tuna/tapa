@@ -19,9 +19,7 @@ use tapa_rtl::builder::{
 use tapa_rtl::module::sanitize_identifier_name;
 use tapa_rtl::mutation::{reg, wide_reg, wire};
 
-use super::{
-    invalid_floorplan, parse_atomic_region, route_endpoints, width_wire, ControlSource, Slot,
-};
+use super::{invalid_floorplan, route_endpoints, width_wire, ControlSource, Slot};
 use crate::error::CodegenError;
 use crate::instance_signals::InstanceSignals;
 use crate::rtl_state::{MMapConnection, TopologyWithRtl};
@@ -149,7 +147,7 @@ impl DistributedControlPlan {
         }
 
         validate_control_axi_placement(state, floorplan, global_region)?;
-        let global_slot = parse_atomic_region(global_region).ok_or_else(|| {
+        let global_slot = global_region.atomic_slot().ok_or_else(|| {
             invalid_floorplan(format!(
                 "global controller has non-atomic placement `{global_region}`",
             ))
@@ -594,7 +592,7 @@ fn drained_signals(state: &TopologyWithRtl) -> Vec<String> {
 fn validate_control_axi_placement(
     state: &TopologyWithRtl,
     floorplan: &FloorplanResult,
-    global_region: &str,
+    global_region: &tapa_ir::Coor,
 ) -> Result<(), CodegenError> {
     match (
         state.top_instantiates_control_s_axi(),
@@ -734,7 +732,7 @@ fn child_placement_slot(floorplan: &FloorplanResult, instance: &str) -> Result<S
     let child_region = floorplan.regions.get(instance).ok_or_else(|| {
         invalid_floorplan(format!("child `{instance}` has no instance placement"))
     })?;
-    let child_slot = parse_atomic_region(child_region).ok_or_else(|| {
+    let child_slot = child_region.atomic_slot().ok_or_else(|| {
         invalid_floorplan(format!(
             "child `{instance}` has non-atomic placement `{child_region}`",
         ))

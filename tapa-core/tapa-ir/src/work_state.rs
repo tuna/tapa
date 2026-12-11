@@ -232,10 +232,10 @@ mod tests {
         state.floorplan = Some(FloorplanResult {
             device: "u280".to_string(),
             grid: (2, 3),
-            regions: BTreeMap::from([("Top".to_string(), "SLOT_X0Y0_TO_SLOT_X0Y0".to_string())]),
+            regions: BTreeMap::from([("Top".to_string(), crate::Coor::slot(0, 0))]),
             routes: Vec::new(),
             slot_usage: BTreeMap::from([(
-                "SLOT_X0Y0_TO_SLOT_X0Y0".to_string(),
+                (0, 0),
                 Area {
                     lut: 1,
                     ff: 2,

@@ -8,7 +8,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use tapa_ir::transforms::FlatProjection;
-use tapa_ir::{MemoryBank, TaskGraph};
+use tapa_ir::{Coor, MemoryBank, TaskGraph};
 
 use super::build::FloorGraphBuilder;
 use super::validate::{occupied_rtl_names, validate_sanitized_instance_names};
@@ -71,14 +71,14 @@ impl FloorGraph {
     /// utilization.
     pub(crate) fn materialize_co_locations(
         &self,
-        regions: &mut BTreeMap<String, String>,
+        regions: &mut BTreeMap<String, Coor>,
     ) -> Result<(), GraphError> {
         for instance in &self.co_located {
             let host = &self.vertices[instance.host].name;
             let region =
                 regions
                     .get(host)
-                    .cloned()
+                    .copied()
                     .ok_or_else(|| GraphError::MissingHostRegion {
                         instance: instance.name.clone(),
                         host: host.clone(),
@@ -103,7 +103,7 @@ impl FloorGraph {
     }
 
     /// Remove transient external terminals before publishing placement data.
-    pub(crate) fn remove_transient_regions(&self, regions: &mut BTreeMap<String, String>) {
+    pub(crate) fn remove_transient_regions(&self, regions: &mut BTreeMap<String, Coor>) {
         regions.retain(|name, _| {
             self.index
                 .get(name)
@@ -448,9 +448,9 @@ pub mod tests {
         );
 
         let mut regions = BTreeMap::from([
-            (graph.vertex(global).name.clone(), "SLOT_X1Y1".to_string()),
-            (graph.vertex(worker).name.clone(), "SLOT_X0Y0".to_string()),
-            (graph.vertex(ticker).name.clone(), "SLOT_X0Y1".to_string()),
+            (graph.vertex(global).name.clone(), Coor::slot(1, 1)),
+            (graph.vertex(worker).name.clone(), Coor::slot(0, 0)),
+            (graph.vertex(ticker).name.clone(), Coor::slot(0, 1)),
         ]);
         graph
             .materialize_co_locations(&mut regions)
@@ -577,13 +577,13 @@ pub mod tests {
         // Result/XDC still names and locates the actual FIFO/relay at the
         // destination that owns its area.
         let mut regions = BTreeMap::from([
-            ("A_0".to_string(), "SLOT_X0Y0".to_string()),
-            ("B_0".to_string(), "SLOT_X1Y0".to_string()),
+            ("A_0".to_string(), Coor::slot(0, 0)),
+            ("B_0".to_string(), Coor::slot(1, 0)),
         ]);
         graph
             .materialize_co_locations(&mut regions)
             .expect("materialize FIFO placement");
-        assert_eq!(regions["fifo_VecAdd"], "SLOT_X1Y0");
+        assert_eq!(regions["fifo_VecAdd"], Coor::slot(1, 0));
     }
 
     #[test]
@@ -691,13 +691,13 @@ pub mod tests {
         );
 
         let mut regions = BTreeMap::from([
-            ("Reader_0".to_string(), "SLOT_X1Y1".to_string()),
-            ("__tapa_bank_hbm_0".to_string(), "SLOT_X0Y0".to_string()),
+            ("Reader_0".to_string(), Coor::slot(1, 1)),
+            ("__tapa_bank_hbm_0".to_string(), Coor::slot(0, 0)),
         ]);
         graph.remove_transient_regions(&mut regions);
         assert_eq!(
             regions,
-            BTreeMap::from([("Reader_0".to_string(), "SLOT_X1Y1".to_string())])
+            BTreeMap::from([("Reader_0".to_string(), Coor::slot(1, 1))])
         );
     }
 
@@ -724,8 +724,8 @@ pub mod tests {
             }));
 
             let mut regions = BTreeMap::from([
-                ("Reader_0".to_string(), "SLOT_X1Y1".to_string()),
-                ("__tapa_bank_hbm_0".to_string(), "SLOT_X0Y0".to_string()),
+                ("Reader_0".to_string(), Coor::slot(1, 1)),
+                ("__tapa_bank_hbm_0".to_string(), Coor::slot(0, 0)),
             ]);
             graph
                 .materialize_co_locations(&mut regions)
@@ -749,10 +749,10 @@ pub mod tests {
         assert!(graph.index_of("__tapa_bank_hbm_0").is_none());
         assert!(graph.axi_nets().is_empty());
         assert!(graph.placement_edges().is_empty());
-        let mut regions = BTreeMap::from([("Reader_0".to_string(), "SLOT_X1Y1".to_string())]);
+        let mut regions = BTreeMap::from([("Reader_0".to_string(), Coor::slot(1, 1))]);
         graph
             .materialize_co_locations(&mut regions)
             .expect("materialize unused bridge");
-        assert_eq!(regions["mem__m_axi"], "SLOT_X1Y1");
+        assert_eq!(regions["mem__m_axi"], Coor::slot(1, 1));
     }
 }

@@ -15,7 +15,7 @@ mod s_axi;
 
 use std::collections::BTreeMap;
 
-use tapa_ir::floorplan::{Coor, Slot};
+use tapa_ir::floorplan::Slot;
 use tapa_ir::{Arg, ArgSource, MemoryGeometry, SynthTarget, Task};
 use tapa_rtl::builder::Expr;
 use tapa_rtl::module::sanitize_array_name;
@@ -208,11 +208,6 @@ pub fn instrument_task(
         s_axi::instantiate_top_control_s_axi(ctx.design, &mut ctx.modules, name);
     }
     Ok(())
-}
-
-/// The (`dl_x`, `dl_y`) slot of an atomic-region name, when it parses.
-fn parse_atomic_region(region: &str) -> Option<Slot> {
-    Coor::from_atomic_region_name(region).map(|coor| (coor.dl_x, coor.dl_y))
 }
 
 /// Routed AXI and control bundles must span at least one hop.

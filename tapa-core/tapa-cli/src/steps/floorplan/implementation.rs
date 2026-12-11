@@ -1305,7 +1305,7 @@ ap_clk              0.400        0.000
     fn realized_utilization_uses_the_most_constrained_resource() {
         let mut floorplan = floorplan();
         floorplan.slot_usage.insert(
-            tapa_floorplan::device::Coor::slot(0, 0).region_name(),
+            (0, 0),
             tapa_ir::Area {
                 lut: 110_400,
                 ff: 110_400,

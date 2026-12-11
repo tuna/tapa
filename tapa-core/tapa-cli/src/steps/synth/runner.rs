@@ -800,9 +800,9 @@ mod tests {
         state.floorplan = Some(FloorplanResult {
             device: "u280".to_string(),
             grid: (2, 3),
-            regions: BTreeMap::from([("Add_0".to_string(), "SLOT_X0Y0_TO_SLOT_X0Y0".to_string())]),
+            regions: BTreeMap::from([("Add_0".to_string(), tapa_ir::Coor::slot(0, 0))]),
             routes: Vec::new(),
-            slot_usage: BTreeMap::from([("SLOT_X0Y0_TO_SLOT_X0Y0".to_string(), Area::default())]),
+            slot_usage: BTreeMap::from([((0, 0), Area::default())]),
         });
         work_io::store(work, &state).expect("store state");
 

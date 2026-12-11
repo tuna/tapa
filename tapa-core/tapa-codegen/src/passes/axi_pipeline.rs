@@ -10,10 +10,11 @@ use tapa_protocol::{m_axi_channel, AxiChannelInfo, HANDSHAKE_CLK, HANDSHAKE_RST,
 use tapa_rtl::builder::{Expr, ModuleInstance, ParamArg, PortArg};
 use tapa_rtl::module::{sanitize_array_name, sanitize_identifier_name};
 
-use super::{invalid_floorplan, parse_atomic_region, route_endpoints, Slot};
+use super::{invalid_floorplan, route_endpoints, Slot};
 use crate::error::CodegenError;
 use crate::rtl_state::DirectMmapInterface;
 use crate::state::views::ModuleTable;
+use tapa_ir::floorplan::slot_tag;
 
 type ChannelRoutes<'a> = BTreeMap<AxiChannel, (MemoryBank, &'a PipelineRoute)>;
 
@@ -95,7 +96,7 @@ impl DirectAxiPipelinePlan {
                     display_endpoint(&endpoint),
                 ))
             })?;
-            let child_slot = parse_atomic_region(child_region).ok_or_else(|| {
+            let child_slot = child_region.atomic_slot().ok_or_else(|| {
                 invalid_floorplan(format!(
                     "direct M-AXI endpoint {} has non-atomic instance placement `{child_region}`",
                     display_endpoint(&endpoint),
@@ -241,7 +242,7 @@ fn validate_channel_route(
             "direct M-AXI endpoint {} {:?} has a route even though both endpoints are in {}",
             display_endpoint(endpoint),
             channel,
-            display_slot(child_slot),
+            slot_tag(child_slot),
         )));
     }
 
@@ -256,8 +257,8 @@ fn validate_channel_route(
         return Err(invalid_floorplan(format!(
             "direct M-AXI endpoint {} routes channels to different bank-side slots ({}, {})",
             display_endpoint(endpoint),
-            display_slot(expected_slot),
-            display_slot(bank_slot),
+            slot_tag(expected_slot),
+            slot_tag(bank_slot),
         )));
     }
     Ok(())
@@ -360,10 +361,6 @@ fn display_endpoint(endpoint: &AxiEndpoint) -> String {
     )
 }
 
-fn display_slot(slot: (u32, u32)) -> String {
-    format!("SLOT_X{}Y{}", slot.0, slot.1)
-}
-
 fn invalid_route_direction(
     endpoint: &AxiEndpoint,
     channel: AxiChannel,
@@ -375,8 +372,8 @@ fn invalid_route_direction(
         "direct M-AXI endpoint {} {:?} route must {endpoint_name} at child slot {}, got {}",
         display_endpoint(endpoint),
         channel,
-        display_slot(expected),
-        display_slot(actual),
+        slot_tag(expected),
+        slot_tag(actual),
     ))
 }
 

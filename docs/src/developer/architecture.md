@@ -107,6 +107,11 @@ selects physical RTL lowering without replacing that semantic graph. Generated
 RTL, constraints, reports, and metadata are fixed-name artifacts around the
 state file, not additional task-graph schemas.
 
+In `FloorplanResult`, placement regions are inclusive `Coor` rectangles and
+route stages are individual `Slot` coordinates. The state file encodes them
+as tags. An instance placed at `SLOT_X1Y0` shares a region with one placed at
+`SLOT_X1Y0_TO_SLOT_X1Y0`. Both serialize as the full rectangle.
+
 The CLI writes the state file and its small JSON side artifacts atomically
 through `tapa-core/tapa-cli/src/state/json.rs`. Vendor tools still write their
 own reports and projects directly.

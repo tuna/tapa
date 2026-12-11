@@ -247,7 +247,7 @@ fn cap_value(units: u32) -> f64 {
 enum Attempt<T, M> {
     Feasible {
         value: T,
-        regions: BTreeMap<String, String>,
+        regions: BTreeMap<String, Coor>,
         max_utilization: f64,
         binding_logic_cap: u32,
         metadata: M,
@@ -407,13 +407,9 @@ fn realized_utilization(
         )));
     }
     let mut utilization = RealizedUtilization::default();
-    for (region, usage) in &floorplan.slot_usage {
-        let coor = Coor::from_region_name(region)
-            .filter(|coor| coor.width() == 1 && coor.height() == 1)
-            .ok_or_else(|| {
-                DseError::InvalidFloorplan(format!("usage key `{region}` is not an atomic slot"))
-            })?;
-        let slot = device.slot(coor.dl_x, coor.dl_y).ok_or_else(|| {
+    for (&(x, y), usage) in &floorplan.slot_usage {
+        let region = Coor::slot(x, y);
+        let slot = device.slot(x, y).ok_or_else(|| {
             DseError::InvalidFloorplan(format!(
                 "usage key `{region}` is outside device `{}`",
                 device.key
@@ -597,7 +593,7 @@ mod tests {
             called.push(cap);
             Ok::<_, ()>(Attempt::Feasible {
                 value: (),
-                regions: BTreeMap::from([("task".to_string(), "slot-a".to_string())]),
+                regions: BTreeMap::from([("task".to_string(), Coor::slot(0, 0))]),
                 max_utilization: 0.72,
                 binding_logic_cap: utilization_units(0.72),
                 metadata: (),
@@ -613,7 +609,10 @@ mod tests {
             called.push(cap);
             Ok::<_, ()>(Attempt::Feasible {
                 value: (),
-                regions: BTreeMap::from([("task".to_string(), format!("slot-{cap}"))]),
+                regions: BTreeMap::from([(
+                    "task".to_string(),
+                    Coor::slot(utilization_units(cap), 0),
+                )]),
                 max_utilization: 0.89,
                 binding_logic_cap: utilization_units(0.89),
                 metadata: (),
@@ -632,7 +631,11 @@ mod tests {
             called.push(cap);
             // Exercise the defensive path where the same published placement
             // has a different routed resource realization at the tighter cap.
-            let slot = if call < 3 { "slot-a" } else { "slot-b" };
+            let slot = if call < 3 {
+                Coor::slot(0, 0)
+            } else {
+                Coor::slot(1, 0)
+            };
             let binding_logic_cap = match call {
                 1 => 0.86,
                 2 => 0.81,
@@ -640,7 +643,7 @@ mod tests {
             };
             Ok::<_, ()>(Attempt::Feasible {
                 value: call,
-                regions: BTreeMap::from([("task".to_string(), slot.to_string())]),
+                regions: BTreeMap::from([("task".to_string(), slot)]),
                 max_utilization: binding_logic_cap,
                 binding_logic_cap: utilization_units(binding_logic_cap),
                 metadata: (),
@@ -676,10 +679,10 @@ mod tests {
         let candidates = sweep_with(options(0.55, 0.9, 0.05), |cap| {
             called.push(cap);
             let (slot, utilization) = if called.len() == 1 {
-                ("slot-a", block_bound)
+                (Coor::slot(0, 0), block_bound)
             } else {
                 (
-                    "slot-b",
+                    Coor::slot(1, 0),
                     RealizedUtilization {
                         logic: 0.55,
                         block: 0.0,
@@ -688,7 +691,7 @@ mod tests {
             };
             Ok::<_, ()>(Attempt::Feasible {
                 value: (),
-                regions: BTreeMap::from([("task".to_string(), slot.to_string())]),
+                regions: BTreeMap::from([("task".to_string(), slot)]),
                 max_utilization: utilization.maximum(),
                 binding_logic_cap: utilization.binding_logic_cap_units(caps),
                 metadata: (),
@@ -780,14 +783,13 @@ mod tests {
     fn realized_utilization_uses_every_slot_and_resource() {
         let device = select_device("u280").expect("u280");
         let slot = &device.slots[0];
-        let region = slot.coor().region_name();
         let floorplan = FloorplanResult {
             device: device.key.clone(),
             grid: (device.cols, device.rows),
             regions: BTreeMap::new(),
             routes: Vec::new(),
             slot_usage: BTreeMap::from([(
-                region,
+                (slot.x, slot.y),
                 Area {
                     lut: slot.area.lut / 2,
                     ff: slot.area.ff / 4,

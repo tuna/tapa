@@ -1979,6 +1979,7 @@ pub tapa_ir::floorplan::Coor::ur_x: u32
 pub tapa_ir::floorplan::Coor::ur_y: u32
 impl tapa_ir::floorplan::Coor
 pub fn tapa_ir::floorplan::Coor::all_slot_coors(&self) -> alloc::vec::Vec<(u32, u32)>
+pub fn tapa_ir::floorplan::Coor::atomic_slot(self) -> core::option::Option<tapa_ir::floorplan::Slot>
 pub fn tapa_ir::floorplan::Coor::from_atomic_region_name(&str) -> core::option::Option<Self>
 pub fn tapa_ir::floorplan::Coor::from_region_name(&str) -> core::option::Option<Self>
 pub fn tapa_ir::floorplan::Coor::from_region_or_slot_name(&str) -> core::option::Option<Self>
@@ -2006,10 +2007,16 @@ impl core::cmp::PartialOrd for tapa_ir::floorplan::Coor
 pub fn tapa_ir::floorplan::Coor::partial_cmp(&self, &tapa_ir::floorplan::Coor) -> core::option::Option<core::cmp::Ordering>
 impl core::fmt::Debug for tapa_ir::floorplan::Coor
 pub fn tapa_ir::floorplan::Coor::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::fmt::Display for tapa_ir::floorplan::Coor
+pub fn tapa_ir::floorplan::Coor::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 impl core::hash::Hash for tapa_ir::floorplan::Coor
 pub fn tapa_ir::floorplan::Coor::hash<__H: core::hash::Hasher>(&self, &mut __H)
 impl core::marker::Copy for tapa_ir::floorplan::Coor
 impl core::marker::StructuralPartialEq for tapa_ir::floorplan::Coor
+impl serde_core::ser::Serialize for tapa_ir::floorplan::Coor
+pub fn tapa_ir::floorplan::Coor::serialize<S: serde_core::ser::Serializer>(&self, S) -> core::result::Result<<S as serde_core::ser::Serializer>::Ok, <S as serde_core::ser::Serializer>::Error>
+impl<'de> serde_core::de::Deserialize<'de> for tapa_ir::floorplan::Coor
+pub fn tapa_ir::floorplan::Coor::deserialize<D: serde_core::de::Deserializer<'de>>(D) -> core::result::Result<Self, <D as serde_core::de::Deserializer>::Error>
 impl core::marker::Freeze for tapa_ir::floorplan::Coor
 impl core::marker::Send for tapa_ir::floorplan::Coor
 impl core::marker::Sync for tapa_ir::floorplan::Coor
@@ -2035,6 +2042,8 @@ impl<T> alloc::borrow::ToOwned for tapa_ir::floorplan::Coor where T: core::clone
 pub type tapa_ir::floorplan::Coor::Owned = T
 pub fn tapa_ir::floorplan::Coor::clone_into(&self, &mut T)
 pub fn tapa_ir::floorplan::Coor::to_owned(&self) -> T
+impl<T> alloc::string::ToString for tapa_ir::floorplan::Coor where T: core::fmt::Display + ?core::marker::Sized
+pub fn tapa_ir::floorplan::Coor::to_string(&self) -> alloc::string::String
 impl<T> core::any::Any for tapa_ir::floorplan::Coor where T: 'static + ?core::marker::Sized
 pub fn tapa_ir::floorplan::Coor::type_id(&self) -> core::any::TypeId
 impl<T> core::borrow::Borrow<T> for tapa_ir::floorplan::Coor where T: ?core::marker::Sized
@@ -2045,12 +2054,13 @@ impl<T> core::clone::CloneToUninit for tapa_ir::floorplan::Coor where T: core::c
 pub unsafe fn tapa_ir::floorplan::Coor::clone_to_uninit(&self, *mut u8)
 impl<T> core::convert::From<T> for tapa_ir::floorplan::Coor
 pub fn tapa_ir::floorplan::Coor::from(T) -> T
+impl<T> serde_core::de::DeserializeOwned for tapa_ir::floorplan::Coor where T: for<'de> serde_core::de::Deserialize<'de>
 pub struct tapa_ir::floorplan::FloorplanResult
 pub tapa_ir::floorplan::FloorplanResult::device: alloc::string::String
 pub tapa_ir::floorplan::FloorplanResult::grid: (u32, u32)
-pub tapa_ir::floorplan::FloorplanResult::regions: alloc::collections::btree::map::BTreeMap<alloc::string::String, alloc::string::String>
+pub tapa_ir::floorplan::FloorplanResult::regions: alloc::collections::btree::map::BTreeMap<alloc::string::String, tapa_ir::floorplan::Coor>
 pub tapa_ir::floorplan::FloorplanResult::routes: alloc::vec::Vec<tapa_ir::floorplan::PipelineRoute>
-pub tapa_ir::floorplan::FloorplanResult::slot_usage: alloc::collections::btree::map::BTreeMap<alloc::string::String, tapa_ir::floorplan::Area>
+pub tapa_ir::floorplan::FloorplanResult::slot_usage: alloc::collections::btree::map::BTreeMap<tapa_ir::floorplan::Slot, tapa_ir::floorplan::Area>
 impl core::clone::Clone for tapa_ir::floorplan::FloorplanResult
 pub fn tapa_ir::floorplan::FloorplanResult::clone(&self) -> tapa_ir::floorplan::FloorplanResult
 impl core::cmp::Eq for tapa_ir::floorplan::FloorplanResult
@@ -5280,6 +5290,7 @@ pub tapa_ir::Coor::ur_x: u32
 pub tapa_ir::Coor::ur_y: u32
 impl tapa_ir::floorplan::Coor
 pub fn tapa_ir::floorplan::Coor::all_slot_coors(&self) -> alloc::vec::Vec<(u32, u32)>
+pub fn tapa_ir::floorplan::Coor::atomic_slot(self) -> core::option::Option<tapa_ir::floorplan::Slot>
 pub fn tapa_ir::floorplan::Coor::from_atomic_region_name(&str) -> core::option::Option<Self>
 pub fn tapa_ir::floorplan::Coor::from_region_name(&str) -> core::option::Option<Self>
 pub fn tapa_ir::floorplan::Coor::from_region_or_slot_name(&str) -> core::option::Option<Self>
@@ -5307,10 +5318,16 @@ impl core::cmp::PartialOrd for tapa_ir::floorplan::Coor
 pub fn tapa_ir::floorplan::Coor::partial_cmp(&self, &tapa_ir::floorplan::Coor) -> core::option::Option<core::cmp::Ordering>
 impl core::fmt::Debug for tapa_ir::floorplan::Coor
 pub fn tapa_ir::floorplan::Coor::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::fmt::Display for tapa_ir::floorplan::Coor
+pub fn tapa_ir::floorplan::Coor::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 impl core::hash::Hash for tapa_ir::floorplan::Coor
 pub fn tapa_ir::floorplan::Coor::hash<__H: core::hash::Hasher>(&self, &mut __H)
 impl core::marker::Copy for tapa_ir::floorplan::Coor
 impl core::marker::StructuralPartialEq for tapa_ir::floorplan::Coor
+impl serde_core::ser::Serialize for tapa_ir::floorplan::Coor
+pub fn tapa_ir::floorplan::Coor::serialize<S: serde_core::ser::Serializer>(&self, S) -> core::result::Result<<S as serde_core::ser::Serializer>::Ok, <S as serde_core::ser::Serializer>::Error>
+impl<'de> serde_core::de::Deserialize<'de> for tapa_ir::floorplan::Coor
+pub fn tapa_ir::floorplan::Coor::deserialize<D: serde_core::de::Deserializer<'de>>(D) -> core::result::Result<Self, <D as serde_core::de::Deserializer>::Error>
 impl core::marker::Freeze for tapa_ir::floorplan::Coor
 impl core::marker::Send for tapa_ir::floorplan::Coor
 impl core::marker::Sync for tapa_ir::floorplan::Coor
@@ -5336,6 +5353,8 @@ impl<T> alloc::borrow::ToOwned for tapa_ir::floorplan::Coor where T: core::clone
 pub type tapa_ir::floorplan::Coor::Owned = T
 pub fn tapa_ir::floorplan::Coor::clone_into(&self, &mut T)
 pub fn tapa_ir::floorplan::Coor::to_owned(&self) -> T
+impl<T> alloc::string::ToString for tapa_ir::floorplan::Coor where T: core::fmt::Display + ?core::marker::Sized
+pub fn tapa_ir::floorplan::Coor::to_string(&self) -> alloc::string::String
 impl<T> core::any::Any for tapa_ir::floorplan::Coor where T: 'static + ?core::marker::Sized
 pub fn tapa_ir::floorplan::Coor::type_id(&self) -> core::any::TypeId
 impl<T> core::borrow::Borrow<T> for tapa_ir::floorplan::Coor where T: ?core::marker::Sized
@@ -5346,6 +5365,7 @@ impl<T> core::clone::CloneToUninit for tapa_ir::floorplan::Coor where T: core::c
 pub unsafe fn tapa_ir::floorplan::Coor::clone_to_uninit(&self, *mut u8)
 impl<T> core::convert::From<T> for tapa_ir::floorplan::Coor
 pub fn tapa_ir::floorplan::Coor::from(T) -> T
+impl<T> serde_core::de::DeserializeOwned for tapa_ir::floorplan::Coor where T: for<'de> serde_core::de::Deserialize<'de>
 pub struct tapa_ir::Design
 pub tapa_ir::Design::cflags: alloc::vec::Vec<alloc::string::String>
 pub tapa_ir::Design::schema_version: u32
@@ -5545,9 +5565,9 @@ pub fn tapa_ir::bindings::FifoEndpoint<'a>::from(T) -> T
 pub struct tapa_ir::FloorplanResult
 pub tapa_ir::FloorplanResult::device: alloc::string::String
 pub tapa_ir::FloorplanResult::grid: (u32, u32)
-pub tapa_ir::FloorplanResult::regions: alloc::collections::btree::map::BTreeMap<alloc::string::String, alloc::string::String>
+pub tapa_ir::FloorplanResult::regions: alloc::collections::btree::map::BTreeMap<alloc::string::String, tapa_ir::floorplan::Coor>
 pub tapa_ir::FloorplanResult::routes: alloc::vec::Vec<tapa_ir::floorplan::PipelineRoute>
-pub tapa_ir::FloorplanResult::slot_usage: alloc::collections::btree::map::BTreeMap<alloc::string::String, tapa_ir::floorplan::Area>
+pub tapa_ir::FloorplanResult::slot_usage: alloc::collections::btree::map::BTreeMap<tapa_ir::floorplan::Slot, tapa_ir::floorplan::Area>
 impl core::clone::Clone for tapa_ir::floorplan::FloorplanResult
 pub fn tapa_ir::floorplan::FloorplanResult::clone(&self) -> tapa_ir::floorplan::FloorplanResult
 impl core::cmp::Eq for tapa_ir::floorplan::FloorplanResult

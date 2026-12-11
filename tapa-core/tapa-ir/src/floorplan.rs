@@ -11,6 +11,7 @@
 
 use std::collections::BTreeMap;
 use std::convert::Infallible;
+use std::fmt;
 
 use serde::{Deserialize, Serialize};
 
@@ -179,6 +180,30 @@ pub struct Coor {
     pub ur_y: u32,
 }
 
+impl fmt::Display for Coor {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "SLOT_X{}Y{}_TO_SLOT_X{}Y{}",
+            self.dl_x, self.dl_y, self.ur_x, self.ur_y
+        )
+    }
+}
+
+impl Serialize for Coor {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_str(self)
+    }
+}
+
+impl<'de> Deserialize<'de> for Coor {
+    fn deserialize<D: serde::Deserializer<'de>>(de: D) -> Result<Self, D::Error> {
+        let name = String::deserialize(de)?;
+        Self::from_region_or_slot_name(&name)
+            .ok_or_else(|| serde::de::Error::custom(format!("invalid region `{name}`")))
+    }
+}
+
 impl Coor {
     /// The one-slot region at grid `(x, y)`.
     #[must_use]
@@ -270,10 +295,13 @@ impl Coor {
     /// as a [`FloorplanResult`] key and pblock name.
     #[must_use]
     pub fn region_name(&self) -> String {
-        format!(
-            "SLOT_X{}Y{}_TO_SLOT_X{}Y{}",
-            self.dl_x, self.dl_y, self.ur_x, self.ur_y
-        )
+        self.to_string()
+    }
+
+    /// The one slot covered by a placement, if it is atomic.
+    #[must_use]
+    pub fn atomic_slot(self) -> Option<Slot> {
+        (self.dl_x == self.ur_x && self.dl_y == self.ur_y).then_some((self.dl_x, self.dl_y))
     }
 
     /// Parse a region tag produced by [`region_name`](Coor::region_name) back
@@ -314,8 +342,7 @@ impl Coor {
     /// reversed ranges are rejected.
     #[must_use]
     pub fn from_atomic_region_name(name: &str) -> Option<Self> {
-        let coor = Self::from_region_or_slot_name(name)?;
-        (coor.dl_x == coor.ur_x && coor.dl_y == coor.ur_y).then_some(coor)
+        Self::from_region_or_slot_name(name).filter(|coor| coor.atomic_slot().is_some())
     }
 }
 
@@ -561,6 +588,48 @@ mod slot_path {
     }
 }
 
+// Usage is per slot. Keep the rectangle spelling on disk and reject
+// repeated keys even when two spellings designate the same coordinate.
+mod slot_usage {
+    use std::{collections::BTreeMap, fmt};
+
+    use serde::{de, Deserializer, Serializer};
+
+    use super::{Area, Coor, Slot};
+
+    pub fn serialize<S: Serializer>(
+        usage: &BTreeMap<Slot, Area>,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        serializer.collect_map(usage.iter().map(|(&(x, y), area)| (Coor::slot(x, y), area)))
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(de: D) -> Result<BTreeMap<Slot, Area>, D::Error> {
+        struct Usage;
+        impl<'de> de::Visitor<'de> for Usage {
+            type Value = BTreeMap<Slot, Area>;
+
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("per-slot resource usage")
+            }
+
+            fn visit_map<M: de::MapAccess<'de>>(self, mut map: M) -> Result<Self::Value, M::Error> {
+                let mut usage = BTreeMap::new();
+                while let Some((region, area)) = map.next_entry::<Coor, Area>()? {
+                    let slot = region.atomic_slot().ok_or_else(|| {
+                        de::Error::custom(format!("usage key `{region}` is not an atomic slot"))
+                    })?;
+                    if usage.insert(slot, area).is_some() {
+                        return Err(de::Error::custom(format!("duplicate usage for `{region}`")));
+                    }
+                }
+                Ok(usage)
+            }
+        }
+        de.deserialize_map(Usage)
+    }
+}
+
 /// Physical route and register placement for one typed channel.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -604,19 +673,20 @@ pub struct FloorplanResult {
     pub device: String,
     /// Floorplan grid as `(cols, rows)`.
     pub grid: (u32, u32),
-    /// Flattened instance canonical name → region tag, e.g.
+    /// Flattened instance canonical name → physical region, serialized as e.g.
     /// `"SLOT_X0Y0_TO_SLOT_X1Y0"`.
     ///
     /// A stream that also appears in [`routes`](Self::routes) is *split* across
     /// that route: its entry here names only where its Tail storage lives, and
     /// `routes` is authoritative for where each Head/Body/Tail stage goes. Do
     /// not read a routed stream's entry as the placement of the whole channel.
-    pub regions: BTreeMap<String, String>,
+    pub regions: BTreeMap<String, Coor>,
     /// One entry per pipelined channel.
     pub routes: Vec<PipelineRoute>,
     /// Achieved per-slot resource usage, including generated stream pipeline
-    /// storage and registers; keyed by region tag for reporting and DRCs.
-    pub slot_usage: BTreeMap<String, Area>,
+    /// storage and registers, keyed by slot for reporting and DRCs.
+    #[serde(with = "slot_usage")]
+    pub slot_usage: BTreeMap<Slot, Area>,
 }
 
 #[cfg(test)]
@@ -822,8 +892,8 @@ mod tests {
             device: "u280".to_string(),
             grid: (2, 3),
             regions: BTreeMap::from([
-                ("Top/a".to_string(), "SLOT_X0Y0_TO_SLOT_X0Y0".to_string()),
-                ("Top/b".to_string(), "SLOT_X1Y2_TO_SLOT_X1Y2".to_string()),
+                ("Top/a".to_string(), Coor::slot(0, 0)),
+                ("Top/b".to_string(), Coor::slot(1, 2)),
             ]),
             routes: vec![
                 PipelineRoute {
@@ -862,7 +932,7 @@ mod tests {
                 },
             ],
             slot_usage: BTreeMap::from([(
-                "SLOT_X0Y0_TO_SLOT_X0Y0".to_string(),
+                (0, 0),
                 Area {
                     lut: 100,
                     ff: 200,
@@ -880,6 +950,16 @@ mod tests {
         let json = serde_json::to_string(&result).expect("serialize");
         let back: FloorplanResult = serde_json::from_str(&json).expect("parse");
         assert_eq!(back, result, "the contract must survive a JSON round trip");
+        let mut wire = serde_json::to_value(&result).unwrap();
+        wire["slot_usage"]["SLOT_X0Y0"] = wire["slot_usage"]["SLOT_X0Y0_TO_SLOT_X0Y0"].clone();
+        let err = serde_json::from_value::<FloorplanResult>(wire).unwrap_err();
+        assert!(err.to_string().contains("duplicate usage"), "{err}");
+        for bad in ["NOT_A_REGION", "SLOT_X1Y1_TO_SLOT_X0Y1"] {
+            let mut wire = serde_json::to_value(&result).unwrap();
+            wire["regions"]["Top/a"] = bad.into();
+            let err = serde_json::from_value::<FloorplanResult>(wire).unwrap_err();
+            assert!(err.to_string().contains(bad), "{err}");
+        }
     }
 
     #[test]

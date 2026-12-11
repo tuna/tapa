@@ -580,20 +580,17 @@ fn scope_floorplan() -> tapa_ir::FloorplanResult {
         scope_controller_instance_name, ControlChannel, FloorplanResult, PipelineRoute,
         PipelineScheme, RoutedChannel,
     };
-    let central = "SLOT_X0Y0";
-    let remote = "SLOT_X1Y0";
+    let central = tapa_ir::Coor::slot(0, 0);
+    let remote = tapa_ir::Coor::slot(1, 0);
     let mut regions = BTreeMap::from([
-        (
-            global_controller_instance_name().to_owned(),
-            central.to_owned(),
-        ),
-        (scope_controller_instance_name("bg_Top"), central.to_owned()),
-        (local_controller_instance_name("bg_Top"), central.to_owned()),
+        (global_controller_instance_name().to_owned(), central),
+        (scope_controller_instance_name("bg_Top"), central),
+        (local_controller_instance_name("bg_Top"), central),
     ]);
     let mut routes = Vec::new();
     for instance in ["once_bg_Top", "never_bg_Top", "finish"] {
-        regions.insert(instance.to_owned(), remote.to_owned());
-        regions.insert(local_controller_instance_name(instance), remote.to_owned());
+        regions.insert(instance.to_owned(), remote);
+        regions.insert(local_controller_instance_name(instance), remote);
         // Even under a detached ancestor these original joined leaves have
         // held completion routed back to their own central scope controller.
         for channel in [
@@ -859,20 +856,17 @@ fn detached_floorplan() -> tapa_ir::FloorplanResult {
         scope_controller_instance_name, ControlChannel, FloorplanResult, PipelineRoute,
         PipelineScheme, RoutedChannel,
     };
-    let central = "SLOT_X0Y0";
-    let remote = "SLOT_X1Y0";
+    let central = tapa_ir::Coor::slot(0, 0);
+    let remote = tapa_ir::Coor::slot(1, 0);
     let mut regions = BTreeMap::from([
-        (
-            global_controller_instance_name().to_owned(),
-            central.to_owned(),
-        ),
-        (scope_controller_instance_name("g_Top"), central.to_owned()),
-        (local_controller_instance_name("g_Top"), central.to_owned()),
+        (global_controller_instance_name().to_owned(), central),
+        (scope_controller_instance_name("g_Top"), central),
+        (local_controller_instance_name("g_Top"), central),
     ]);
     let mut routes = Vec::new();
     for (instance, joined) in [("w", false), ("inner_g_Top", true), ("f", true)] {
-        regions.insert(instance.to_owned(), remote.to_owned());
-        regions.insert(local_controller_instance_name(instance), remote.to_owned());
+        regions.insert(instance.to_owned(), remote);
+        regions.insert(local_controller_instance_name(instance), remote);
         let mut channels = vec![ControlChannel::Launch, ControlChannel::Reset];
         if joined {
             channels.push(ControlChannel::Completion);
@@ -1123,7 +1117,7 @@ fn ring_state(floorplanned: bool, flattened: bool) -> tapa_codegen::rtl_state::T
     }
     if floorplanned {
         let worker = "worker#0";
-        let (central, remote) = ("SLOT_X0Y0".to_owned(), "SLOT_X1Y0".to_owned());
+        let (central, remote) = (tapa_ir::Coor::slot(0, 0), tapa_ir::Coor::slot(1, 0));
         let routes = [
             ControlChannel::Launch,
             ControlChannel::Reset,
@@ -1149,8 +1143,8 @@ fn ring_state(floorplanned: bool, flattened: bool) -> tapa_codegen::rtl_state::T
             grid: (2, 1),
             regions: BTreeMap::from([
                 (global_controller_instance_name().to_owned(), central),
-                (worker.to_owned(), remote.clone()),
-                (local_controller_instance_name(worker), remote.clone()),
+                (worker.to_owned(), remote),
+                (local_controller_instance_name(worker), remote),
                 ("out".to_owned(), remote),
             ]),
             routes,
@@ -1309,7 +1303,7 @@ fn scalar_state(floorplanned: bool, flattened: bool) -> tapa_codegen::rtl_state:
     }
     if floorplanned {
         let worker = "worker#0";
-        let (central, remote) = ("SLOT_X0Y0".to_owned(), "SLOT_X1Y0".to_owned());
+        let (central, remote) = (tapa_ir::Coor::slot(0, 0), tapa_ir::Coor::slot(1, 0));
         let routes = [
             ControlChannel::Launch,
             ControlChannel::Reset,
@@ -1335,7 +1329,7 @@ fn scalar_state(floorplanned: bool, flattened: bool) -> tapa_codegen::rtl_state:
             grid: (2, 1),
             regions: BTreeMap::from([
                 (global_controller_instance_name().to_owned(), central),
-                (worker.to_owned(), remote.clone()),
+                (worker.to_owned(), remote),
                 (local_controller_instance_name(worker), remote),
             ]),
             routes,

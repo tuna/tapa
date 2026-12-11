@@ -949,17 +949,17 @@ fn distributed_control_state() -> TopologyWithRtl {
         regions: BTreeMap::from([
             (
                 global_controller_instance_name().to_string(),
-                "SLOT_X0Y0".to_string(),
+                tapa_ir::Coor::slot(0, 0),
             ),
-            (worker.to_string(), "SLOT_X1Y0".to_string()),
+            (worker.to_string(), tapa_ir::Coor::slot(1, 0)),
             (
                 local_controller_instance_name(worker),
-                "SLOT_X1Y0".to_string(),
+                tapa_ir::Coor::slot(1, 0),
             ),
-            (daemon.to_string(), "SLOT_X0Y0".to_string()),
+            (daemon.to_string(), tapa_ir::Coor::slot(0, 0)),
             (
                 local_controller_instance_name(daemon),
-                "SLOT_X0Y0".to_string(),
+                tapa_ir::Coor::slot(0, 0),
             ),
         ]),
         routes: vec![
@@ -1046,6 +1046,11 @@ fn lint_distributed_top(state: &TopologyWithRtl) {
 #[test]
 fn test_generate_rtl_distributes_floorplanned_control() {
     let mut state = distributed_control_state();
+    // One slot can be written as either a bare slot or a rectangle. The
+    // local controller and its task must compare equal across spellings.
+    let mut plan = serde_json::to_value(state.floorplan.take()).unwrap();
+    plan["regions"]["worker#0"] = "SLOT_X1Y0".into();
+    state.floorplan = serde_json::from_value(plan).unwrap();
     generate_rtl(&mut state).unwrap();
     let top = &state.generated_files["top.v"];
 
@@ -1140,7 +1145,7 @@ fn test_generate_rtl_rejects_malformed_control_without_mutation() {
         .as_mut()
         .unwrap()
         .regions
-        .insert("control_s_axi_U".to_string(), "SLOT_X0Y0".to_string());
+        .insert("control_s_axi_U".to_string(), tapa_ir::Coor::slot(0, 0));
     cases.push((unexpected_s_axi, "unexpected control_s_axi_U placement"));
 
     let mut missing_s_axi = distributed_control_state();
@@ -1206,11 +1211,11 @@ fn test_generate_rtl_control_launch_packs_direct_mmap_offset() {
     floorplan.regions.extend([
         (
             global_controller_instance_name().to_string(),
-            "SLOT_X1Y0".to_string(),
+            tapa_ir::Coor::slot(1, 0),
         ),
         (
             local_controller_instance_name("reader#0"),
-            "SLOT_X0Y0_TO_SLOT_X0Y0".to_string(),
+            tapa_ir::Coor::slot(0, 0),
         ),
     ]);
     for channel in [ControlChannel::Launch, ControlChannel::Reset] {
@@ -1383,10 +1388,7 @@ fn direct_axi_state_with(
     state.floorplan = routes.map(|routes| FloorplanResult {
         device: "u280".to_string(),
         grid: (2, 1),
-        regions: BTreeMap::from([(
-            direct_axi_endpoint().instance,
-            "SLOT_X0Y0_TO_SLOT_X0Y0".to_string(),
-        )]),
+        regions: BTreeMap::from([(direct_axi_endpoint().instance, tapa_ir::Coor::slot(0, 0))]),
         routes,
         slot_usage: BTreeMap::new(),
     });
@@ -2406,18 +2408,18 @@ fn async_mmap_state(floorplanned: bool) -> TopologyWithRtl {
             device: "u280".to_string(),
             grid: (2, 1),
             regions: BTreeMap::from([
-                (endpoint.instance.clone(), "SLOT_X0Y0".to_string()),
+                (endpoint.instance.clone(), tapa_ir::Coor::slot(0, 0)),
                 (
                     async_mmap_bridge_instance_name("chan[0]"),
-                    "SLOT_X0Y0".to_string(),
+                    tapa_ir::Coor::slot(0, 0),
                 ),
                 (
                     global_controller_instance_name().to_string(),
-                    "SLOT_X1Y0".to_string(),
+                    tapa_ir::Coor::slot(1, 0),
                 ),
                 (
                     local_controller_instance_name(&endpoint.instance),
-                    "SLOT_X0Y0".to_string(),
+                    tapa_ir::Coor::slot(0, 0),
                 ),
             ]),
             routes,

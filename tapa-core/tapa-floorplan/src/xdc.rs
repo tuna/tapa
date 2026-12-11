@@ -86,25 +86,19 @@ pub fn emit_xdc(result: &FloorplanResult, device: &Device) -> Result<String, Xdc
         .collect();
 
     // Group cell matches by physical region so each placement constraint is emitted once.
-    let mut by_region: BTreeMap<String, Vec<CellMatch>> = BTreeMap::new();
-    let mut add_cell =
-        |region: String, pattern: String, description: String, user_sll_reg: bool| {
-            by_region.entry(region).or_default().push(CellMatch {
-                pattern,
-                description,
-                user_sll_reg,
-            });
-        };
+    let mut by_region: BTreeMap<Coor, Vec<CellMatch>> = BTreeMap::new();
+    let mut add_cell = |region: Coor, pattern: String, description: String, user_sll_reg: bool| {
+        by_region.entry(region).or_default().push(CellMatch {
+            pattern,
+            description,
+            user_sll_reg,
+        });
+    };
     for (instance, region) in &result.regions {
         if routed_streams.contains(instance.as_str()) {
             continue;
         }
-        add_cell(
-            canonical_pblock_name(region),
-            cell_name_regex(instance),
-            instance.clone(),
-            false,
-        );
+        add_cell(*region, cell_name_regex(instance), instance.clone(), false);
     }
 
     for route in &result.routes {
@@ -136,21 +130,21 @@ pub fn emit_xdc(result: &FloorplanResult, device: &Device) -> Result<String, Xdc
             .expect("validate_result rejects a route with no slots");
 
         add_cell(
-            Coor::slot(head_region.0, head_region.1).region_name(),
+            Coor::slot(head_region.0, head_region.1),
             pipeline_head_regex(&pipeline_instance),
             format!("{description} Head"),
             false,
         );
         for (index, region) in route.reg_regions.iter().enumerate() {
             add_cell(
-                Coor::slot(region.0, region.1).region_name(),
+                Coor::slot(region.0, region.1),
                 pipeline_body_regex(&pipeline_instance, index),
                 format!("{description} Body {index}"),
                 user_sll_body_indices.contains(&index),
             );
         }
         add_cell(
-            Coor::slot(tail_region.0, tail_region.1).region_name(),
+            Coor::slot(tail_region.0, tail_region.1),
             pipeline_tail_regex(&pipeline_instance),
             format!("{description} Tail"),
             false,
@@ -163,7 +157,7 @@ pub fn emit_xdc(result: &FloorplanResult, device: &Device) -> Result<String, Xdc
     if nests_in_platform {
         lines.extend(record_platform_pblock_parents());
     }
-    for (region, matches) in &by_region {
+    for (&region, matches) in &by_region {
         match device.placement {
             PlacementStyle::SlrAssignment => {
                 add_region_slr_assignment(&mut lines, region, matches);
@@ -203,16 +197,13 @@ fn validate_result(result: &FloorplanResult, device: &Device) -> Result<(), XdcE
             device: (device.cols, device.rows),
         });
     }
-    for region in result.regions.values() {
+    for &region in result.regions.values() {
         validate_region_rectangle(device, region)?;
-        if device.placement == PlacementStyle::SlrAssignment {
-            let coor = Coor::from_region_or_slot_name(region).expect("validated region");
-            if coor.width() != 1 || coor.height() != 1 {
-                return Err(XdcError::InvalidRegion {
-                    region: region.clone(),
-                    detail: "SLR-only placement requires one atomic SLR per instance".to_string(),
-                });
-            }
+        if device.placement == PlacementStyle::SlrAssignment && region.atomic_slot().is_none() {
+            return Err(XdcError::InvalidRegion {
+                region: region.to_string(),
+                detail: "SLR-only placement requires one atomic SLR per instance".to_string(),
+            });
         }
     }
     for route in &result.routes {
@@ -248,15 +239,17 @@ fn validate_result(result: &FloorplanResult, device: &Device) -> Result<(), XdcE
     Ok(())
 }
 
-/// A placement region must parse and cover only slots that exist.
-fn validate_region_rectangle(device: &Device, region: &str) -> Result<(), XdcError> {
-    let coor = Coor::from_region_or_slot_name(region).ok_or_else(|| XdcError::InvalidRegion {
-        region: region.to_string(),
-        detail: "not a region or slot tag".to_string(),
-    })?;
+/// A placement region must cover only slots that exist.
+fn validate_region_rectangle(device: &Device, coor: Coor) -> Result<(), XdcError> {
+    if coor.dl_x > coor.ur_x || coor.dl_y > coor.ur_y {
+        return Err(XdcError::InvalidRegion {
+            region: coor.to_string(),
+            detail: "reversed rectangle".into(),
+        });
+    }
     if coor.ur_x >= device.cols || coor.ur_y >= device.rows {
         return Err(XdcError::InvalidRegion {
-            region: region.to_string(),
+            region: coor.to_string(),
             detail: format!(
                 "slot ({}, {}) is outside device `{}`",
                 coor.ur_x, coor.ur_y, device.key,
@@ -266,7 +259,7 @@ fn validate_region_rectangle(device: &Device, region: &str) -> Result<(), XdcErr
     for (x, y) in coor.slot_coors() {
         if device.slot(x, y).is_none() {
             return Err(XdcError::InvalidRegion {
-                region: region.to_string(),
+                region: coor.to_string(),
                 detail: format!("slot ({x}, {y}) is outside device `{}`", device.key),
             });
         }
@@ -361,13 +354,9 @@ impl CellPlacement<'_> {
     }
 }
 
-fn add_region_pblock(
-    lines: &mut Vec<String>,
-    region: &str,
-    matches: &[CellMatch],
-    device: &Device,
-) {
-    let slot_ranges = region_slot_pblock_ranges(device, region);
+fn add_region_pblock(lines: &mut Vec<String>, coor: Coor, matches: &[CellMatch], device: &Device) {
+    let region = &coor.region_name();
+    let slot_ranges = region_slot_pblock_ranges(device, coor);
     lines.push(format!("create_pblock {region}"));
     lines.extend([
         format!("set_property EXCLUDE_PLACEMENT 0 [get_pblocks {region}]"),
@@ -389,8 +378,7 @@ fn add_region_pblock(
 
 /// Assign V80 task and pipeline hierarchies to an SLR without creating a
 /// slot `PBlock`, which would restrict the RM's usable resource capacity.
-fn add_region_slr_assignment(lines: &mut Vec<String>, region: &str, matches: &[CellMatch]) {
-    let coor = Coor::from_region_or_slot_name(region).expect("validated region");
+fn add_region_slr_assignment(lines: &mut Vec<String>, coor: Coor, matches: &[CellMatch]) {
     debug_assert_eq!(coor.width(), 1, "V80 placement regions cover one SLR");
     debug_assert_eq!(coor.height(), 1, "V80 placement regions cover one SLR");
     add_cell_matches(lines, matches, CellPlacement::Slr(coor.dl_y));
@@ -693,8 +681,7 @@ fn regex_escape(s: &str) -> String {
 }
 
 /// The pblock operations for every atomic slot a region covers.
-fn region_slot_pblock_ranges<'a>(device: &'a Device, region: &str) -> Vec<&'a [String]> {
-    let coor = Coor::from_region_or_slot_name(region).expect("validated region");
+fn region_slot_pblock_ranges(device: &Device, coor: Coor) -> Vec<&[String]> {
     coor.slot_coors()
         .map(|(x, y)| {
             device
@@ -787,14 +774,6 @@ fn clip_step(lines: &mut Vec<String>, source: &str, target: &str, operation: &st
     lines.push('}'.to_string());
 }
 
-/// Use the same rectangle spelling as routed slots to avoid duplicate,
-/// overlapping pblocks for the same atomic slot.
-fn canonical_pblock_name(region: &str) -> String {
-    Coor::from_region_or_slot_name(region)
-        .expect("validated region")
-        .region_name()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -816,16 +795,13 @@ mod tests {
             device: "u250".to_string(),
             grid: (2, 4),
             regions: Map::from([
-                ("A_0".to_string(), "SLOT_X0Y0_TO_SLOT_X0Y0".to_string()),
-                ("B_0".to_string(), "SLOT_X0Y0_TO_SLOT_X0Y0".to_string()),
-                (
-                    "fifo_VecAdd".to_string(),
-                    "SLOT_X0Y0_TO_SLOT_X0Y0".to_string(),
-                ),
+                ("A_0".to_string(), Coor::slot(0, 0)),
+                ("B_0".to_string(), Coor::slot(0, 0)),
+                ("fifo_VecAdd".to_string(), Coor::slot(0, 0)),
             ]),
             routes: Vec::new(),
             slot_usage: Map::from([(
-                "SLOT_X0Y0_TO_SLOT_X0Y0".to_string(),
+                (0, 0),
                 Area {
                     lut: 150,
                     ff: 260,
@@ -873,7 +849,7 @@ if {[llength $tapa_reset_nets]} {
         let result = FloorplanResult {
             device: "u280".to_string(),
             grid: (2, 3),
-            regions: Map::from([("Worker_0".to_string(), "SLOT_X1Y1_TO_SLOT_X1Y1".to_string())]),
+            regions: Map::from([("Worker_0".to_string(), Coor::slot(1, 1))]),
             routes: Vec::new(),
             slot_usage: Map::new(),
         };
@@ -932,7 +908,7 @@ if {[llength $tapa_reset_nets]} {
         let result = FloorplanResult {
             device: "v80_service".to_string(),
             grid: (1, 3),
-            regions: Map::from([("Worker_0".to_string(), "SLOT_X0Y2_TO_SLOT_X0Y2".to_string())]),
+            regions: Map::from([("Worker_0".to_string(), Coor::slot(0, 2))]),
             routes: Vec::new(),
             slot_usage: Map::new(),
         };
@@ -1009,7 +985,7 @@ if {[llength $tapa_reset_nets]} {
         let result = FloorplanResult {
             device: "v80_service".to_string(),
             grid: (1, 3),
-            regions: Map::from([("Worker_0".to_string(), "SLOT_X0Y1_TO_SLOT_X0Y2".to_string())]),
+            regions: Map::from([("Worker_0".to_string(), Coor::span(0, 1, 0, 2))]),
             routes: Vec::new(),
             slot_usage: Map::new(),
         };
@@ -1026,12 +1002,7 @@ if {[llength $tapa_reset_nets]} {
             device: "u250".to_string(),
             grid: (2, 4),
             regions: (0..40)
-                .map(|index| {
-                    (
-                        format!("Worker_{index}"),
-                        "SLOT_X0Y0_TO_SLOT_X0Y0".to_string(),
-                    )
-                })
+                .map(|index| (format!("Worker_{index}"), Coor::slot(0, 0)))
                 .collect::<Map<_, _>>(),
             routes: Vec::new(),
             slot_usage: Map::new(),
@@ -1136,8 +1107,8 @@ if {[llength $tapa_reset_nets]} {
             device: "u280".to_string(),
             grid: (2, 3),
             regions: Map::from([
-                ("A_0".to_string(), "SLOT_X0Y0_TO_SLOT_X0Y0".to_string()),
-                ("B_0".to_string(), "SLOT_X1Y1_TO_SLOT_X1Y1".to_string()),
+                ("A_0".to_string(), Coor::slot(0, 0)),
+                ("B_0".to_string(), Coor::slot(1, 1)),
             ]),
             routes: Vec::new(),
             slot_usage: Map::new(),
@@ -1269,7 +1240,7 @@ if {[llength $tapa_reset_nets]} {
         let result = FloorplanResult {
             device: "u280".to_string(),
             grid: (2, 3),
-            regions: Map::from([("T".to_string(), "SLOT_X0Y1_TO_SLOT_X1Y1".to_string())]),
+            regions: Map::from([("T".to_string(), Coor::span(0, 1, 1, 1))]),
             routes: Vec::new(),
             slot_usage: Map::new(),
         };
@@ -1308,16 +1279,10 @@ if {[llength $tapa_reset_nets]} {
             device: "u280".to_string(),
             grid: (2, 3),
             regions: Map::from([
-                (
-                    "producer_0".to_string(),
-                    "SLOT_X0Y0_TO_SLOT_X0Y0".to_string(),
-                ),
-                (
-                    "consumer_0".to_string(),
-                    "SLOT_X1Y1_TO_SLOT_X1Y1".to_string(),
-                ),
+                ("producer_0".to_string(), Coor::slot(0, 0)),
+                ("consumer_0".to_string(), Coor::slot(1, 1)),
                 // This old alias must not pin the whole split pipeline.
-                ("fifo_0".to_string(), "SLOT_X1Y1_TO_SLOT_X1Y1".to_string()),
+                ("fifo_0".to_string(), Coor::slot(1, 1)),
             ]),
             routes: vec![PipelineRoute {
                 channel: RoutedChannel::Stream {
@@ -1373,10 +1338,7 @@ if {[llength $tapa_reset_nets]} {
         let result = FloorplanResult {
             device: "u280".to_string(),
             grid: (2, 3),
-            regions: Map::from([(
-                "fifo_adjacent".to_string(),
-                "SLOT_X0Y1_TO_SLOT_X0Y1".to_string(),
-            )]),
+            regions: Map::from([("fifo_adjacent".to_string(), Coor::slot(0, 1))]),
             routes: vec![PipelineRoute {
                 channel: RoutedChannel::Stream {
                     fifo: "fifo_adjacent".to_string(),
@@ -1484,11 +1446,8 @@ if {[llength $tapa_reset_nets]} {
             device: "u280".to_string(),
             grid: (2, 3),
             regions: Map::from([
-                (
-                    endpoint.instance.clone(),
-                    "SLOT_X1Y0_TO_SLOT_X1Y0".to_string(),
-                ),
-                (bridge.clone(), "SLOT_X1Y0_TO_SLOT_X1Y0".to_string()),
+                (endpoint.instance.clone(), Coor::slot(1, 0)),
+                (bridge.clone(), Coor::slot(1, 0)),
             ]),
             routes: vec![PipelineRoute {
                 channel: RoutedChannel::Axi {
@@ -1535,13 +1494,10 @@ if {[llength $tapa_reset_nets]} {
             device: "u280".to_string(),
             grid: (2, 3),
             regions: Map::from([
-                (global.clone(), "SLOT_X0Y0_TO_SLOT_X0Y0".to_string()),
-                (
-                    "control_s_axi_U".to_string(),
-                    "SLOT_X0Y0_TO_SLOT_X0Y0".to_string(),
-                ),
-                (instance.to_string(), "SLOT_X0Y2_TO_SLOT_X0Y2".to_string()),
-                (local.clone(), "SLOT_X0Y2_TO_SLOT_X0Y2".to_string()),
+                (global.clone(), Coor::slot(0, 0)),
+                ("control_s_axi_U".to_string(), Coor::slot(0, 0)),
+                (instance.to_string(), Coor::slot(0, 2)),
+                (local.clone(), Coor::slot(0, 2)),
             ]),
             routes: vec![PipelineRoute {
                 channel: RoutedChannel::Control {
@@ -1587,13 +1543,13 @@ if {[llength $tapa_reset_nets]} {
         }
     }
 
-    fn minimal_result(regions: &[(&str, &str)], routes: Vec<PipelineRoute>) -> FloorplanResult {
+    fn minimal_result(regions: &[(&str, Coor)], routes: Vec<PipelineRoute>) -> FloorplanResult {
         FloorplanResult {
             device: "u280".to_string(),
             grid: (2, 3),
             regions: regions
                 .iter()
-                .map(|(k, v)| ((*k).to_string(), (*v).to_string()))
+                .map(|(k, v)| ((*k).to_string(), *v))
                 .collect(),
             routes,
             slot_usage: Map::new(),
@@ -1603,7 +1559,7 @@ if {[llength $tapa_reset_nets]} {
     #[test]
     fn malformed_results_are_rejected_instead_of_emitted() {
         let device = select_device("u280").expect("u280");
-        let slot = "SLOT_X0Y0_TO_SLOT_X0Y0";
+        let slot = Coor::slot(0, 0);
 
         let wrong_device = FloorplanResult {
             device: "u250".to_string(),
@@ -1627,11 +1583,10 @@ if {[llength $tapa_reset_nets]} {
         ));
 
         for bad in [
-            "NOT_A_REGION",
-            "SLOT_X9Y9_TO_SLOT_X9Y9",          // outside the 2x3 grid
-            "SLOT_X1Y1_TO_SLOT_X0Y1",          // reversed rectangle
-            "SLOT_X0Y0_TO_SLOT_X4294967295Y0", // width overflows a u32
-            "SLOT_X0Y0_TO_SLOT_X0Y4294967295", // height overflows a u32
+            Coor::slot(9, 9),
+            Coor::span(1, 1, 0, 1),
+            Coor::span(0, 0, u32::MAX, 0),
+            Coor::span(0, 0, 0, u32::MAX),
         ] {
             let result = minimal_result(&[("T", bad)], Vec::new());
             assert!(
@@ -1701,7 +1656,7 @@ if {[llength $tapa_reset_nets]} {
             (r"worker\}", r"worker\\\}"),
             (r"worker\\{", r"worker\\\\\{"),
         ] {
-            let result = minimal_result(&[(name, "SLOT_X0Y0")], Vec::new());
+            let result = minimal_result(&[(name, Coor::slot(0, 0))], Vec::new());
             let xdc = emit_xdc(&result, &device).expect("render");
 
             assert_missing_cell_is_fatal(&xdc, name);

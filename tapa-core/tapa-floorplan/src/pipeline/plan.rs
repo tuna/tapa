@@ -733,7 +733,7 @@ mod tests {
             .vertices()
             .iter()
             .zip(&regions)
-            .map(|(vertex, &(x, y))| (vertex.name.clone(), Coor::slot(x, y).region_name()))
+            .map(|(vertex, &(x, y))| (vertex.name.clone(), Coor::slot(x, y)))
             .collect();
         graph
             .materialize_co_locations(&mut published)

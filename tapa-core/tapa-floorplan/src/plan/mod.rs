@@ -281,7 +281,7 @@ fn finish_plan(
         .vertices()
         .iter()
         .zip(assignment.regions)
-        .map(|(vertex, (x, y))| (vertex.name.clone(), tapa_ir::Coor::slot(x, y).region_name()))
+        .map(|(vertex, (x, y))| (vertex.name.clone(), tapa_ir::Coor::slot(x, y)))
         .collect();
     graph.materialize_co_locations(&mut regions)?;
     graph.remove_transient_regions(&mut regions);
@@ -291,10 +291,7 @@ fn finish_plan(
         grid: (device.cols, device.rows),
         regions,
         routes,
-        slot_usage: slot_usage
-            .into_iter()
-            .map(|((x, y), area)| (tapa_ir::Coor::slot(x, y).region_name(), area))
-            .collect(),
+        slot_usage,
     })
 }
 
@@ -603,7 +600,7 @@ mod tests {
         let global = tapa_ir::global_controller_instance_name();
         assert_eq!(
             result.regions[global],
-            crate::device::model::Coor::slot(1, 1).region_name(),
+            crate::device::model::Coor::slot(1, 1),
             "the exact S-AXI controller tag anchors the global controller"
         );
         assert_eq!(result.regions["control_s_axi_U"], result.regions[global]);
@@ -719,8 +716,8 @@ mod tests {
         );
         assert!(graph.control_nets().is_empty(), "there are no leaf routes");
         let global = tapa_ir::global_controller_instance_name();
-        let region = "SLOT_X0Y0";
-        let mut regions = std::collections::BTreeMap::from([(global.into(), region.into())]);
+        let region = tapa_ir::Coor::slot(0, 0);
+        let mut regions = std::collections::BTreeMap::from([(global.into(), region)]);
         graph
             .materialize_co_locations(&mut regions)
             .expect("scope placements");
@@ -1078,7 +1075,7 @@ mod tests {
         };
         let device = select_device("vck190").expect("vck190");
         for slot in &device.slots {
-            let name = tapa_ir::Coor::slot(slot.x, slot.y).region_name();
+            let name = tapa_ir::Coor::slot(slot.x, slot.y);
             let ports = 2 * result
                 .regions
                 .values()
