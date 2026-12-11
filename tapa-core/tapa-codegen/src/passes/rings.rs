@@ -26,7 +26,7 @@ use tapa_rtl::builder::{Expr, ModuleInstance, ParamArg, PortArg};
 use tapa_rtl::module::sanitize_array_name;
 use tapa_rtl::mutation::{wide_wire, wire};
 
-use super::async_mmap::{self, EnabledAxiDirections};
+use super::async_mmap::Bridge;
 use super::fifos::{Channel, Channels};
 use super::frames::frame_wire;
 use crate::error::CodegenError;
@@ -80,23 +80,14 @@ pub(super) fn instantiate_rings(
         let name = sanitize_array_name(&ring.port);
         super::m_axi::add_m_axi_ports(mm, &ring.port, width, AXI_ADDR_WIDTH);
         let bridge = format!("{name}_ring");
-        let tags = async_mmap::one_way_tags(ring.input);
-        let request_width = AXI_ADDR_WIDTH + LEN_WIDTH;
-        async_mmap::add_bridge_signals(mm, &bridge, &tags, width, request_width);
+        let interface = Bridge::ring(ring.input, width, AXI_ADDR_WIDTH + LEN_WIDTH);
+        interface.add_signals(mm, &bridge);
         let m_axi = format!("{M_AXI_PREFIX}{name}");
-        mm.add_instance(async_mmap::build_bridge_instance(
+        mm.add_instance(interface.instance(
             &bridge,
             &format!("{bridge}_mmap"),
             &m_axi,
             &m_axi,
-            &tags,
-            EnabledAxiDirections {
-                read: ring.input,
-                write: !ring.input,
-            },
-            width,
-            request_width,
-            true,
             AXI_ID_WIDTH,
             Expr::ident(HANDSHAKE_RST),
         ));
@@ -149,7 +140,7 @@ pub(super) fn instantiate_rings(
                 Expr::ident(&drained),
             ),
         });
-        ports.extend(async_mmap::user_portargs(&bridge, &tags));
+        ports.extend(interface.user_portargs(&bridge));
         mm.add_instance(
             ModuleInstance::new("frame_ring", format!("{name}_ring"))
                 .with_params(ring_params(&ring, width, plain))

@@ -305,53 +305,39 @@ fn add_async_mmap_bridges(
             return;
         };
         let child_rtl = &module.inner;
-        let active_tags = async_mmap::active_tags(child_rtl, child_port);
-        if active_tags.is_empty() {
-            continue;
-        }
-        let enabled = async_mmap::enabled_axi_directions(child_rtl, child_port, &active_tags);
-        let binding = mmap_bindings.get(child_port, None);
-        let m_axi_wire_prefix = binding.wire_prefix(parent);
-        let upstream_m_axi_prefix = binding.upstream_wire_prefix(parent);
-        let bridge_base = async_mmap::bridge_base_from_m_axi_prefix(&m_axi_wire_prefix);
         // Aggregation already derived the width with the same
         // parent-then-child port precedence.
         let data_width = stage
             .mmap_conns
             .get(parent)
             .map_or(64, |c| c.geometry.data_width());
-        let request_width = async_mmap::request_width(child_rtl, child_port);
+        let Some(bridge) = async_mmap::Bridge::from_child(child_rtl, child_port, data_width) else {
+            continue;
+        };
+        let binding = mmap_bindings.get(child_port, None);
+        let m_axi_wire_prefix = binding.wire_prefix(parent);
+        let upstream_m_axi_prefix = binding.upstream_wire_prefix(parent);
+        let bridge_base = async_mmap::bridge_base_from_m_axi_prefix(&m_axi_wire_prefix);
         let shared = matches!(binding, ChildMmapBinding::Crossbar { .. });
         // A memory several tasks share has a bridge per task, each named
         // after its crossbar slave; an unshared one keeps the name the
         // floorplan constrains.
         let instance_name =
-            tapa_ir::async_mmap_bridge_instance_name(if shared { &bridge_base } else { parent });
+            tapa_ir::async_mmap_bridge_instance_name(if shared { bridge_base } else { parent });
         if let Some(mm) = stage.modules.get_mut(stage.task_name) {
-            async_mmap::add_bridge_signals(
-                mm,
-                &bridge_base,
-                &active_tags,
-                data_width,
-                request_width,
+            bridge.add_signals(mm, bridge_base);
+            mm.add_instance(
+                bridge.instance(
+                    bridge_base,
+                    &instance_name,
+                    &m_axi_wire_prefix,
+                    &upstream_m_axi_prefix,
+                    binding
+                        .id_widths()
+                        .map_or(tapa_protocol::AXI_ID_WIDTH, |(wire, _)| wire),
+                    bridge_reset.clone(),
+                ),
             );
-            mm.add_instance(async_mmap::build_bridge_instance(
-                &bridge_base,
-                &instance_name,
-                &m_axi_wire_prefix,
-                &upstream_m_axi_prefix,
-                &active_tags,
-                enabled,
-                data_width,
-                request_width,
-                // The M-AXI pass drives the memory's optional address
-                // outputs (`m_axi::tie_optional_address_ports`).
-                false,
-                binding
-                    .id_widths()
-                    .map_or(tapa_protocol::AXI_ID_WIDTH, |(wire, _)| wire),
-                bridge_reset.clone(),
-            ));
         }
     }
 }

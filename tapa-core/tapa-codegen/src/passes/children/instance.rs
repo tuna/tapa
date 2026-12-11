@@ -262,7 +262,7 @@ impl ChildInstance<'_> {
                             port_args.extend(async_mmap::child_portargs(
                                 module,
                                 child_port,
-                                &bridge_base,
+                                bridge_base,
                                 &offset_sig,
                             ));
                         }

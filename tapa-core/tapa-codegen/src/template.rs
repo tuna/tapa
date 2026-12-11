@@ -1,7 +1,7 @@
 //! Port-only RTL shells for tasks implemented through custom RTL.
 
 use tapa_ir::port::ArgCategory;
-use tapa_ir::Task;
+use tapa_ir::{AxiChannel, Task};
 use tapa_protocol::{
     frame_signal_width, frame_signals, stream_data_wire_width, stream_peek_port_name,
     stream_port_name, PortDir, AXI_ADDR_WIDTH, AXI_ID_WIDTH, HANDSHAKE_CLK, HANDSHAKE_DONE,
@@ -11,7 +11,7 @@ use tapa_rtl::module::sanitize_array_name;
 use tapa_rtl::mutation::simple_port;
 use tapa_rtl::port::{Direction, Port};
 
-use crate::passes::port_with_width;
+use crate::passes::{async_mmap, port_with_width};
 
 fn add_m_axi_ports(ports: &mut Vec<Port>, name: &str, data_width: u32) {
     ports.extend(crate::m_axi::build_m_axi_ports(
@@ -101,19 +101,18 @@ fn add_addr_ostream_ports(ports: &mut Vec<Port>, name: &str) {
 
 fn add_async_mmap_ports(ports: &mut Vec<Port>, name: &str, data_width: u32) {
     let name = sanitize_array_name(name);
-    let channel = |tag: &str| {
-        let stream = format!("{name}_{tag}");
+    for channel in async_mmap::fifo_channels() {
+        let stream = format!("{name}_{}", async_mmap::fifo_tag(channel));
         let peek = stream_peek_port_name(&stream, "");
-        (stream, peek)
-    };
-    add_addr_ostream_ports(ports, &format!("{name}_read_addr"));
-    let (stream, peek) = channel("read_data");
-    add_istream_ports(ports, &stream, &peek, data_width);
-    add_addr_ostream_ports(ports, &format!("{name}_write_addr"));
-    let (stream, peek) = channel("write_data");
-    add_ostream_ports(ports, &stream, &peek, data_width);
-    let (stream, peek) = channel("write_resp");
-    add_istream_ports(ports, &stream, &peek, 8);
+        match channel {
+            AxiChannel::ReadAddress | AxiChannel::WriteAddress => {
+                add_addr_ostream_ports(ports, &stream);
+            }
+            AxiChannel::ReadData => add_istream_ports(ports, &stream, &peek, data_width),
+            AxiChannel::WriteData => add_ostream_ports(ports, &stream, &peek, data_width),
+            AxiChannel::WriteResponse => add_istream_ports(ports, &stream, &peek, 8),
+        }
+    }
 }
 
 fn add_mmap_ports(ports: &mut Vec<Port>, name: &str, width: u32, chan_count: Option<u32>) {

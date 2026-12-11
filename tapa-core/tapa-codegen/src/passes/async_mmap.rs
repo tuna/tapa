@@ -6,9 +6,11 @@
 
 use std::collections::BTreeSet;
 
+use tapa_ir::AxiChannel::{self, ReadAddress, ReadData, WriteAddress, WriteData, WriteResponse};
 use tapa_protocol::{
-    m_axi_channel, m_axi_compact_suffixes, AxiWidth, AXI_ADDR_WIDTH, AXI_ID_WIDTH, HANDSHAKE_CLK,
-    ISTREAM_SUFFIXES, M_AXI_PREFIX, OSTREAM_SUFFIXES, STREAM_DATA_SUFFIXES,
+    m_axi_channel, m_axi_compact_suffixes, stream_port_direction, AxiWidth, PortDir,
+    AXI_ADDR_WIDTH, AXI_ID_WIDTH, HANDSHAKE_CLK, ISTREAM_SUFFIXES, M_AXI_PREFIX, OSTREAM_SUFFIXES,
+    STREAM_DATA_SUFFIXES,
 };
 use tapa_rtl::builder::{Expr, ModuleInstance, ParamArg, PortArg};
 use tapa_rtl::module::sanitize_array_name;
@@ -17,13 +19,23 @@ use tapa_rtl::VerilogModule;
 
 use crate::rtl_state::routing_id_bits;
 
-const READ_ADDR: &str = "read_addr";
-const READ_DATA: &str = "read_data";
-const WRITE_ADDR: &str = "write_addr";
-const WRITE_DATA: &str = "write_data";
-const WRITE_RESP: &str = "write_resp";
+const READ: [AxiChannel; 2] = [ReadAddress, ReadData];
+const WRITE: [AxiChannel; 3] = [WriteAddress, WriteData, WriteResponse];
 
-const TAGS: &[&str] = &[READ_ADDR, READ_DATA, WRITE_ADDR, WRITE_DATA, WRITE_RESP];
+/// FIFO-side order shared with port-only custom RTL shells.
+pub fn fifo_channels() -> impl Iterator<Item = AxiChannel> {
+    READ.into_iter().chain(WRITE)
+}
+
+pub fn fifo_tag(channel: AxiChannel) -> &'static str {
+    match channel {
+        ReadAddress => "read_addr",
+        ReadData => "read_data",
+        WriteAddress => "write_addr",
+        WriteData => "write_data",
+        WriteResponse => "write_resp",
+    }
+}
 
 /// AXI directions that survive synthesis in one FIFO-style async mmap leaf.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -32,69 +44,39 @@ pub struct EnabledAxiDirections {
     pub write: bool,
 }
 
-fn tag_suffixes(tag: &str) -> &'static [&'static str] {
-    match tag {
-        READ_ADDR | WRITE_ADDR | WRITE_DATA => OSTREAM_SUFFIXES,
-        READ_DATA | WRITE_RESP => ISTREAM_SUFFIXES,
-        _ => &[],
+fn suffixes(channel: AxiChannel) -> &'static [&'static str] {
+    if channel.flows_to_memory() {
+        OSTREAM_SUFFIXES
+    } else {
+        ISTREAM_SUFFIXES
     }
 }
 
-fn tag_data_width(tag: &str, suffix: &str, data_width: u32, request_width: u32) -> u32 {
-    if !STREAM_DATA_SUFFIXES.contains(&suffix) {
-        return 1;
-    }
-    match (tag, suffix) {
-        (READ_ADDR | WRITE_ADDR, _) => request_width,
-        (WRITE_RESP, _) => 8,
-        // `tapa::ostream<T>` carries EoT in the MSB. The AXI bridge consumes
-        // only T, but the child-facing wire must retain the complete port.
-        (WRITE_DATA, "_din") => tapa_protocol::stream_data_wire_width(data_width)
-            .expect("byte-aligned width fits the EoT bit"),
-        _ => data_width,
-    }
-}
-
-fn signal_name(base: &str, tag: &str, suffix: &str) -> String {
+fn signal_name(base: &str, channel: AxiChannel, suffix: &str) -> String {
     let suffix = suffix.trim_start_matches('_');
-    format!("{}_{}__{suffix}", sanitize_array_name(base), tag)
+    format!(
+        "{}_{}__{suffix}",
+        sanitize_array_name(base),
+        fifo_tag(channel)
+    )
 }
 
-/// The connections of an RTL user of a bridge whose ports are the bridge's
-/// FIFO side, named `{tag}{suffix}` (as `frame_ring` names them): `active`
-/// tags reach the bridge's wires, the others' inputs are tied off.
-pub(super) fn user_portargs(bridge_base: &str, active: &BTreeSet<&'static str>) -> Vec<PortArg> {
+/// The bridge and its user have opposite FIFO port directions.
+fn fifo_portargs(mut connect: impl FnMut(AxiChannel, &str) -> Expr) -> Vec<PortArg> {
     let mut ports = Vec::new();
-    for &tag in TAGS {
-        for &suffix in tag_suffixes(tag) {
-            let user_input = matches!(suffix, "_full_n" | "_dout" | "_empty_n");
-            let connection = if active.contains(tag) {
-                Expr::ident(signal_name(bridge_base, tag, suffix))
-            } else if user_input {
-                Expr::lit("'d0")
-            } else {
-                Expr::lit("")
-            };
-            ports.push(PortArg::new(format!("{tag}{suffix}"), connection));
+    for channel in fifo_channels() {
+        for &suffix in suffixes(channel) {
+            ports.push(PortArg::new(
+                format!("{}{suffix}", fifo_tag(channel)),
+                connect(channel, suffix),
+            ));
         }
     }
     ports
 }
 
-/// The tags of a bridge that only reads (`read`) or only writes.
-pub(super) fn one_way_tags(read: bool) -> BTreeSet<&'static str> {
-    if read {
-        [READ_ADDR, READ_DATA].into()
-    } else {
-        [WRITE_ADDR, WRITE_DATA, WRITE_RESP].into()
-    }
-}
-
-pub fn bridge_base_from_m_axi_prefix(prefix: &str) -> String {
-    prefix
-        .strip_prefix(M_AXI_PREFIX)
-        .unwrap_or(prefix)
-        .to_owned()
+pub fn bridge_base_from_m_axi_prefix(prefix: &str) -> &str {
+    prefix.strip_prefix(M_AXI_PREFIX).unwrap_or(prefix)
 }
 
 /// A peek pin shares the main channel's prefix and suffix. Distinguish
@@ -113,15 +95,14 @@ fn primary_pins<'a>(
 
 /// The FIFO channels that need a bridge. A direct M-AXI binding already
 /// drives the bus, even if the child also retained FIFO-shaped pins.
-pub fn active_tags(child_rtl: &VerilogModule, child_port: &str) -> BTreeSet<&'static str> {
+fn active_channels(child_rtl: &VerilogModule, child_port: &str) -> BTreeSet<AxiChannel> {
     if has_direct_m_axi_ports(child_rtl, child_port) {
         return BTreeSet::new();
     }
-    TAGS.iter()
-        .copied()
-        .filter(|tag| {
-            let prefix = format!("{child_port}_{tag}");
-            tag_suffixes(tag)
+    fifo_channels()
+        .filter(|&channel| {
+            let prefix = format!("{child_port}_{}", fifo_tag(channel));
+            suffixes(channel)
                 .iter()
                 .chain(std::iter::once(&"_offset"))
                 .any(|suffix| child_rtl.find_port_by_affixes(&prefix, suffix).is_some())
@@ -133,12 +114,12 @@ pub fn active_tags(child_rtl: &VerilogModule, child_port: &str) -> BTreeSet<&'st
 /// address, or `{count, address}` when the task's TAPA headers issue bursts.
 /// Read from the child's own ports, so RTL built before bursts keeps
 /// one-address requests.
-pub fn request_width(child_rtl: &VerilogModule, child_port: &str) -> u32 {
-    [READ_ADDR, WRITE_ADDR]
-        .iter()
-        .filter_map(|tag| {
+fn request_width(child_rtl: &VerilogModule, child_port: &str) -> u32 {
+    [ReadAddress, WriteAddress]
+        .into_iter()
+        .filter_map(|channel| {
             child_rtl
-                .find_port_by_affixes(&format!("{child_port}_{tag}"), "_din")
+                .find_port_by_affixes(&format!("{child_port}_{}", fifo_tag(channel)), "_din")
                 .and_then(tapa_rtl::port::Port::bit_width)
         })
         .max()
@@ -151,30 +132,31 @@ pub fn request_width(child_rtl: &VerilogModule, child_port: &str) -> u32 {
 /// unused. A direction is disabled only when every present activity output in
 /// that group is an unconditional continuous assignment to zero. Missing or
 /// otherwise ambiguous activity outputs keep a present group enabled.
-pub fn enabled_axi_directions(
+fn enabled_axi_directions(
     child_rtl: &VerilogModule,
     child_port: &str,
-    tags: &BTreeSet<&'static str>,
+    channels: &BTreeSet<AxiChannel>,
 ) -> EnabledAxiDirections {
     let zero_driven = child_rtl.unconditionally_zero_driven_names();
-    let group_enabled = |group: &[(&str, &str)]| {
-        group.iter().any(|&(tag, activity_suffix)| {
-            if !tags.contains(tag) {
+    let group_enabled = |group: &[AxiChannel]| {
+        group.iter().any(|&channel| {
+            if !channels.contains(&channel) {
                 return false;
             }
-            let prefix = format!("{child_port}_{tag}");
-            let mut outputs = primary_pins(child_rtl, &prefix, activity_suffix).peekable();
+            let prefix = format!("{child_port}_{}", fifo_tag(channel));
+            let activity = if channel.flows_to_memory() {
+                "_write"
+            } else {
+                "_read"
+            };
+            let mut outputs = primary_pins(child_rtl, &prefix, activity).peekable();
             outputs.peek().is_none() || outputs.any(|port| !zero_driven.contains(&port.name))
         })
     };
 
     EnabledAxiDirections {
-        read: group_enabled(&[(READ_ADDR, "_write"), (READ_DATA, "_read")]),
-        write: group_enabled(&[
-            (WRITE_ADDR, "_write"),
-            (WRITE_DATA, "_write"),
-            (WRITE_RESP, "_read"),
-        ]),
+        read: group_enabled(&READ),
+        write: group_enabled(&WRITE),
     }
 }
 
@@ -191,18 +173,18 @@ pub fn has_direct_m_axi_ports(child_rtl: &VerilogModule, child_port: &str) -> bo
         })
 }
 
-fn child_connection_expr(base: &str, tag: &str, suffix: &str) -> Expr {
-    let signal = Expr::ident(signal_name(base, tag, suffix));
-    if matches!((tag, suffix), (READ_DATA | WRITE_RESP, "_dout")) {
+fn child_connection_expr(base: &str, channel: AxiChannel, suffix: &str) -> Expr {
+    let signal = Expr::ident(signal_name(base, channel, suffix));
+    if suffix == "_dout" {
         Expr::concat(vec![Expr::lit("1'b0"), signal])
     } else {
         signal
     }
 }
 
-fn bridge_connection_expr(base: &str, tag: &str, suffix: &str, data_width: u32) -> Expr {
-    let signal = Expr::ident(signal_name(base, tag, suffix));
-    if matches!((tag, suffix), (WRITE_DATA, "_din")) {
+fn bridge_connection_expr(base: &str, channel: AxiChannel, suffix: &str, data_width: u32) -> Expr {
+    let signal = Expr::ident(signal_name(base, channel, suffix));
+    if channel == WriteData && suffix == "_din" {
         Expr::range(
             signal,
             Expr::int(u64::from(data_width.saturating_sub(1))),
@@ -220,20 +202,20 @@ pub fn child_portargs(
     offset_signal: &str,
 ) -> Vec<PortArg> {
     let mut ports = Vec::new();
-    for &tag in TAGS {
-        let prefix = format!("{child_port}_{tag}");
+    for channel in fifo_channels() {
+        let prefix = format!("{child_port}_{}", fifo_tag(channel));
         let peek = format!("{prefix}_peek");
-        for &suffix in tag_suffixes(tag) {
+        for &suffix in suffixes(channel) {
             let mut bind = |port: &tapa_rtl::port::Port| {
                 ports.push(PortArg::new(
                     port.name.clone(),
-                    child_connection_expr(bridge_base, tag, suffix),
+                    child_connection_expr(bridge_base, channel, suffix),
                 ));
             };
             if let Some(port) = primary_pins(child_rtl, &prefix, suffix).next() {
                 bind(port);
             }
-            if matches!(tag, READ_DATA | WRITE_RESP) && matches!(suffix, "_dout" | "_empty_n") {
+            if matches!(suffix, "_dout" | "_empty_n") {
                 if let Some(port) = child_rtl.find_port_by_affixes(&peek, suffix) {
                     bind(port);
                 }
@@ -242,12 +224,12 @@ pub fn child_portargs(
         // The unified HLS stream type leaves an input-only peek member on
         // output channels. It has no protocol role for an ostream, but Vitis
         // retains it on some async-mmap channels, so drive the artifact.
-        if matches!(tag, READ_ADDR | WRITE_ADDR | WRITE_DATA) {
+        if channel.flows_to_memory() {
             if let Some(port) = child_rtl.find_port(&peek) {
                 ports.push(PortArg::new(port.name.clone(), Expr::lit("'d0")));
             }
         }
-        if tag.ends_with("_addr") {
+        if matches!(channel, ReadAddress | WriteAddress) {
             if let Some(port) = child_rtl.find_port_by_affixes(&prefix, "_offset") {
                 ports.push(PortArg::new(port.name.clone(), Expr::ident(offset_signal)));
             }
@@ -256,90 +238,135 @@ pub fn child_portargs(
     ports
 }
 
-pub fn add_bridge_signals(
-    module: &mut MutableModule,
-    bridge_base: &str,
-    active_tags: &BTreeSet<&'static str>,
-    data_width: u32,
-    request_width: u32,
-) {
-    for &tag in active_tags {
-        for &suffix in tag_suffixes(tag) {
-            let name = signal_name(bridge_base, tag, suffix);
-            let width = tag_data_width(tag, suffix, data_width, request_width);
-            let _ = module.add_signal(super::width_wire(&name, width));
-        }
-    }
-}
-
-#[allow(
-    clippy::too_many_arguments,
-    reason = "bridge wiring keeps the active and inactive AXI paths explicit"
-)]
-pub fn build_bridge_instance(
-    bridge_base: &str,
-    instance_name: &str,
-    active_m_axi_prefix: &str,
-    inactive_m_axi_prefix: &str,
-    active_tags: &BTreeSet<&'static str>,
-    enabled: EnabledAxiDirections,
+/// Present FIFO pins and enabled AXI halves are separate facts. HLS can
+/// retain the pins for a disabled half with all its activity tied low.
+pub struct Bridge {
+    channels: BTreeSet<AxiChannel>,
+    pub(crate) enabled: EnabledAxiDirections,
     data_width: u32,
     request_width: u32,
     connect_optional_axi_ports: bool,
-    wire_id_width: u32,
-    reset: Expr,
-) -> ModuleInstance {
-    let bytes = data_width / 8;
-    let bytes_log = routing_id_bits(bytes);
-    let max_burst_len = 8192_u32
-        .checked_div(data_width)
-        .unwrap_or(0)
-        .saturating_sub(1);
-    let mut params = vec![
-        ParamArg::new("DataWidth", Expr::int(u64::from(data_width))),
-        ParamArg::new("DataWidthBytesLog", Expr::int(u64::from(bytes_log))),
-        ParamArg::new("AddrWidth", Expr::int(u64::from(AXI_ADDR_WIDTH))),
-        ParamArg::new("WaitTimeWidth", Expr::int(2)),
-        ParamArg::new("MaxWaitTime", Expr::int(3)),
-        ParamArg::new("BurstLenWidth", Expr::int(8)),
-        ParamArg::new("MaxBurstLen", Expr::int(u64::from(max_burst_len))),
-        ParamArg::new(
-            "EnableReadChannel",
-            Expr::int(u64::from(u8::from(enabled.read))),
-        ),
-        ParamArg::new(
-            "EnableWriteChannel",
-            Expr::int(u64::from(u8::from(enabled.write))),
-        ),
-    ];
-    if request_width > AXI_ADDR_WIDTH {
-        params.push(ParamArg::new(
-            "ReqLenWidth",
-            Expr::int(u64::from(request_width - AXI_ADDR_WIDTH)),
-        ));
+}
+
+impl Bridge {
+    pub(crate) fn from_child(module: &VerilogModule, port: &str, data_width: u32) -> Option<Self> {
+        let channels = active_channels(module, port);
+        if channels.is_empty() {
+            return None;
+        }
+        Some(Self {
+            enabled: enabled_axi_directions(module, port, &channels),
+            channels,
+            data_width,
+            request_width: request_width(module, port),
+            // The M-AXI pass drives optional address outputs on child buses.
+            connect_optional_axi_ports: false,
+        })
     }
 
-    let mut ports = vec![
-        PortArg::new("clk", Expr::ident(HANDSHAKE_CLK)),
-        PortArg::new("rst", reset),
-    ];
+    pub(super) fn ring(read: bool, data_width: u32, request_width: u32) -> Self {
+        Self {
+            channels: if read { READ.into() } else { WRITE.into() },
+            enabled: EnabledAxiDirections { read, write: !read },
+            data_width,
+            request_width,
+            connect_optional_axi_ports: true,
+        }
+    }
 
-    for channel in ["AW", "W", "B", "AR", "R"] {
-        let channel_enabled = match channel {
-            "AR" | "R" => enabled.read,
-            "AW" | "W" | "B" => enabled.write,
-            _ => unreachable!("known AXI channel"),
-        };
-        let channel_prefix = if channel_enabled {
-            active_m_axi_prefix
-        } else {
-            inactive_m_axi_prefix
-        };
-        if let Some(info) = m_axi_channel(channel) {
+    pub(super) fn user_portargs(&self, base: &str) -> Vec<PortArg> {
+        fifo_portargs(|channel, suffix| {
+            if self.channels.contains(&channel) {
+                Expr::ident(signal_name(base, channel, suffix))
+            } else if stream_port_direction(suffix) == Some(PortDir::Input) {
+                Expr::lit("'d0")
+            } else {
+                Expr::lit("")
+            }
+        })
+    }
+
+    pub(super) fn add_signals(&self, module: &mut MutableModule, base: &str) {
+        for &channel in &self.channels {
+            let width = match channel {
+                ReadAddress | WriteAddress => self.request_width,
+                ReadData => self.data_width,
+                // The child's write-data stream carries EoT in the MSB.
+                WriteData => tapa_protocol::stream_data_wire_width(self.data_width)
+                    .expect("byte-aligned width fits the EoT bit"),
+                WriteResponse => 8,
+            };
+            for &suffix in suffixes(channel) {
+                let bits = if STREAM_DATA_SUFFIXES.contains(&suffix) {
+                    width
+                } else {
+                    1
+                };
+                let name = signal_name(base, channel, suffix);
+                let _ = module.add_signal(super::width_wire(&name, bits));
+            }
+        }
+    }
+
+    pub(super) fn instance(
+        &self,
+        bridge_base: &str,
+        instance_name: &str,
+        active_m_axi_prefix: &str,
+        inactive_m_axi_prefix: &str,
+        wire_id_width: u32,
+        reset: Expr,
+    ) -> ModuleInstance {
+        let data_width = self.data_width;
+        let request_width = self.request_width;
+        let max_burst_len = 8192_u32
+            .checked_div(data_width)
+            .unwrap_or(0)
+            .saturating_sub(1);
+        let mut params = [
+            ("DataWidth", data_width),
+            ("DataWidthBytesLog", routing_id_bits(data_width / 8)),
+            ("AddrWidth", AXI_ADDR_WIDTH),
+            ("WaitTimeWidth", 2),
+            ("MaxWaitTime", 3),
+            ("BurstLenWidth", 8),
+            ("MaxBurstLen", max_burst_len),
+            ("EnableReadChannel", u32::from(self.enabled.read)),
+            ("EnableWriteChannel", u32::from(self.enabled.write)),
+        ]
+        .into_iter()
+        .map(|(name, value)| ParamArg::new(name, Expr::int(u64::from(value))))
+        .collect::<Vec<_>>();
+        if request_width > AXI_ADDR_WIDTH {
+            params.push(ParamArg::new(
+                "ReqLenWidth",
+                Expr::int(u64::from(request_width - AXI_ADDR_WIDTH)),
+            ));
+        }
+
+        let mut ports = vec![
+            PortArg::new("clk", Expr::ident(HANDSHAKE_CLK)),
+            PortArg::new("rst", reset),
+        ];
+
+        // The bridge's AXI side lists writes first.
+        for channel in WRITE.into_iter().chain(READ) {
+            let channel_enabled = if READ.contains(&channel) {
+                self.enabled.read
+            } else {
+                self.enabled.write
+            };
+            let channel_prefix = if channel_enabled {
+                active_m_axi_prefix
+            } else {
+                inactive_m_axi_prefix
+            };
+            let info =
+                m_axi_channel(&channel.rtl_name().to_ascii_uppercase()).expect("known AXI channel");
             for port in info.ports {
                 let suffix = port.suffix;
                 let wire = Expr::ident(format!("{channel_prefix}{suffix}"));
-                let connection = if !(port.is_compact || connect_optional_axi_ports) {
+                let connection = if !(port.is_compact || self.connect_optional_axi_ports) {
                     Expr::lit("")
                 } else if matches!(port.width_rule(), AxiWidth::Id) && wire_id_width > AXI_ID_WIDTH
                 {
@@ -353,36 +380,31 @@ pub fn build_bridge_instance(
                 ports.push(PortArg::new(format!("m_axi{suffix}"), connection));
             }
         }
-    }
 
-    for &tag in TAGS {
-        for &suffix in tag_suffixes(tag) {
-            let connection = if active_tags.contains(tag) {
-                bridge_connection_expr(bridge_base, tag, suffix, data_width)
-            } else if suffix.ends_with("_read") || suffix.ends_with("_write") {
-                Expr::lit("1'b0")
-            } else if suffix == "_din" {
-                Expr::lit("'d0")
+        ports.extend(fifo_portargs(|channel, suffix| {
+            if self.channels.contains(&channel) {
+                bridge_connection_expr(bridge_base, channel, suffix, data_width)
             } else {
-                Expr::lit("")
-            };
-            ports.push(PortArg::new(format!("{tag}{suffix}"), connection));
-        }
+                match suffix {
+                    "_read" | "_write" => Expr::lit("1'b0"),
+                    "_din" => Expr::lit("'d0"),
+                    _ => Expr::lit(""),
+                }
+            }
+        }));
+        ModuleInstance::new("async_mmap", instance_name)
+            .with_params(params)
+            .with_ports(ports)
     }
-
-    ModuleInstance::new("async_mmap", instance_name)
-        .with_params(params)
-        .with_ports(ports)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::collections::BTreeSet;
     use tapa_rtl::VerilogModule;
 
     #[test]
-    fn active_tags_detects_present_ports() {
+    fn active_channels_detects_present_ports() {
         let module = VerilogModule::parse(
             "module child(\n\
              input wire ap_clk,\n\
@@ -394,18 +416,18 @@ mod tests {
              ); endmodule",
         )
         .unwrap();
-        let tags = active_tags(&module, "mem");
-        assert!(tags.contains(READ_ADDR));
-        assert!(tags.contains(READ_DATA));
-        assert!(tags.contains(WRITE_ADDR));
-        assert!(tags.contains(WRITE_DATA));
-        assert!(tags.contains(WRITE_RESP));
+        let tags = active_channels(&module, "mem");
+        assert!(tags.contains(&ReadAddress));
+        assert!(tags.contains(&ReadData));
+        assert!(tags.contains(&WriteAddress));
+        assert!(tags.contains(&WriteData));
+        assert!(tags.contains(&WriteResponse));
     }
 
     #[test]
-    fn active_tags_empty_when_no_ports() {
+    fn active_channels_empty_when_no_ports() {
         let module = VerilogModule::parse("module child(input wire ap_clk); endmodule").unwrap();
-        let tags = active_tags(&module, "mem");
+        let tags = active_channels(&module, "mem");
         assert!(tags.is_empty());
     }
 
@@ -427,7 +449,7 @@ mod tests {
              endmodule",
         )
         .unwrap();
-        let tags = active_tags(&module, "mem");
+        let tags = active_channels(&module, "mem");
 
         assert_eq!(
             enabled_axi_directions(&module, "mem", &tags),
@@ -453,7 +475,7 @@ mod tests {
              endmodule",
         )
         .unwrap();
-        let tags = active_tags(&module, "mem");
+        let tags = active_channels(&module, "mem");
 
         assert!(enabled_axi_directions(&module, "mem", &tags).read);
     }
@@ -481,7 +503,7 @@ mod tests {
                  );\n{body}\nendmodule"
             );
             let module = VerilogModule::parse(&source).unwrap();
-            let tags = active_tags(&module, "mem");
+            let tags = active_channels(&module, "mem");
             assert!(
                 enabled_axi_directions(&module, "mem", &tags).read,
                 "ambiguous activity must keep reads enabled:\n{source}"
@@ -491,7 +513,7 @@ mod tests {
 
     #[test]
     fn child_connection_expr_prepends_eot_for_data() {
-        let expr = child_connection_expr("base", READ_DATA, "_dout");
+        let expr = child_connection_expr("base", ReadData, "_dout");
         let text = expr.to_string();
         assert!(text.contains("1'b0"), "expected EOT prepend, got: {text}");
         assert!(text.contains("base_read_data__dout"), "got: {text}");
@@ -499,14 +521,14 @@ mod tests {
 
     #[test]
     fn child_connection_expr_no_eot_for_addr() {
-        let expr = child_connection_expr("base", READ_ADDR, "_din");
+        let expr = child_connection_expr("base", ReadAddress, "_din");
         let text = expr.to_string();
         assert_eq!(text, "base_read_addr__din");
     }
 
     #[test]
     fn bridge_discards_write_data_eot_explicitly() {
-        let expr = bridge_connection_expr("base", WRITE_DATA, "_din", 512);
+        let expr = bridge_connection_expr("base", WriteData, "_din", 512);
         assert_eq!(expr.to_string(), "base_write_data__din[511:0]");
     }
 
@@ -542,7 +564,7 @@ mod tests {
                     "mem_read_data_s_read",
                 ]
             );
-            assert!(enabled_axi_directions(&module, "mem", &active_tags(&module, "mem")).read);
+            assert!(enabled_axi_directions(&module, "mem", &active_channels(&module, "mem")).read);
             module.ports.reverse();
         }
     }
@@ -575,22 +597,13 @@ mod tests {
              ); endmodule",
         )
         .unwrap();
-        let width = request_width(&module, "mem");
-        assert_eq!(width, 96);
-        let tags = active_tags(&module, "mem");
-        let inst = build_bridge_instance(
+        let bridge = Bridge::from_child(&module, "mem", 512).unwrap();
+        assert_eq!(bridge.request_width, 96);
+        let inst = bridge.instance(
             "chan",
             "chan__m_axi",
             "m_axi_chan",
             "m_axi_chan",
-            &tags,
-            EnabledAxiDirections {
-                read: true,
-                write: false,
-            },
-            512,
-            width,
-            true,
             AXI_ID_WIDTH,
             Expr::ident("bridge_reset"),
         );
@@ -601,11 +614,11 @@ mod tests {
     fn add_bridge_signals_creates_wires() {
         let module = VerilogModule::parse("module top(); endmodule").unwrap();
         let mut mm = tapa_rtl::mutation::MutableModule::from_parsed(module);
-        let mut tags = BTreeSet::new();
-        tags.insert(READ_ADDR);
-        tags.insert(READ_DATA);
-        tags.insert(WRITE_DATA);
-        add_bridge_signals(&mut mm, "chan", &tags, 64, AXI_ADDR_WIDTH);
+        let bridge = Bridge {
+            channels: [ReadAddress, ReadData, WriteData].into(),
+            ..Bridge::ring(true, 64, AXI_ADDR_WIDTH)
+        };
+        bridge.add_signals(&mut mm, "chan");
         let emitted = mm.emit().unwrap();
         assert!(emitted.contains("chan_read_addr__din"), "got:\n{emitted}");
         assert!(emitted.contains("chan_read_data__dout"), "got:\n{emitted}");
@@ -617,22 +630,16 @@ mod tests {
 
     #[test]
     fn build_bridge_instance_has_async_mmap_params() {
-        let mut tags = BTreeSet::new();
-        tags.insert(READ_ADDR);
-        tags.insert(READ_DATA);
-        let inst = build_bridge_instance(
+        let module = VerilogModule::parse(
+            "module child(output mem_read_addr_s_write, output mem_read_data_s_read); endmodule",
+        )
+        .unwrap();
+        let bridge = Bridge::from_child(&module, "mem", 512).unwrap();
+        let inst = bridge.instance(
             "chan",
             "chan__m_axi",
             "__tapa_axi_chan_child",
             "m_axi_chan",
-            &tags,
-            EnabledAxiDirections {
-                read: true,
-                write: false,
-            },
-            512,
-            AXI_ADDR_WIDTH,
-            false,
             AXI_ID_WIDTH,
             Expr::ident("bridge_reset"),
         );

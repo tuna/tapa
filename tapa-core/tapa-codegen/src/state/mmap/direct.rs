@@ -142,19 +142,17 @@ fn catalog_direct_mmap_rtl(
             ArgCategory::AsyncMmap,
             "direct child validator only permits mmap categories"
         );
-        let tags = async_mmap::active_tags(module, &slave.port);
-        if tags.is_empty() {
-            return Err(invalid_direct_mmap(
+        let bridge = async_mmap::Bridge::from_child(module, &slave.port, data_width)
+            .ok_or_else(|| invalid_direct_mmap(
                 interface,
                 &format!(
                     "has async mmap child `{}.{}` with neither FIFO-style async ports nor a compact M-AXI interface",
                     slave.task, slave.port
                 ),
-            ));
-        }
+            ))?;
         (
             AXI_ID_WIDTH,
-            async_mmap::enabled_axi_directions(module, &slave.port, &tags),
+            bridge.enabled,
             Some(tapa_ir::async_mmap_bridge_instance_name(top_port)),
         )
     };
