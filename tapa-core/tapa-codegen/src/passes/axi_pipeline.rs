@@ -6,9 +6,9 @@ use tapa_ir::{
     axi_pipeline_instance_name, AxiChannel, AxiEndpoint, FloorplanResult, MemoryBank,
     PipelineRoute, RoutedChannel,
 };
-use tapa_protocol::{m_axi_channel, AxiChannelInfo, HANDSHAKE_CLK, HANDSHAKE_RST, M_AXI_PREFIX};
+use tapa_protocol::{m_axi_channel, AxiChannelInfo, HANDSHAKE_CLK, HANDSHAKE_RST};
 use tapa_rtl::builder::{Expr, ModuleInstance, ParamArg, PortArg};
-use tapa_rtl::module::{sanitize_array_name, sanitize_identifier_name};
+use tapa_rtl::module::sanitize_identifier_name;
 
 use super::{invalid_floorplan, route_endpoints, Slot};
 use crate::error::CodegenError;
@@ -21,7 +21,8 @@ type ChannelRoutes<'a> = BTreeMap<AxiChannel, (MemoryBank, &'a PipelineRoute)>;
 #[derive(Debug)]
 struct RoutedEndpoint {
     interface: DirectMmapInterface,
-    body_levels: BTreeMap<AxiChannel, u32>,
+    child_prefix: String,
+    body_levels: Vec<(AxiChannel, u32)>,
 }
 
 /// Validated direct M-AXI routes for one generated top module.
@@ -31,21 +32,20 @@ struct RoutedEndpoint {
 /// channel; read-only and write-only async bridges prune the other group.
 #[derive(Debug)]
 pub struct DirectAxiPipelinePlan {
-    routed: BTreeMap<AxiEndpoint, RoutedEndpoint>,
+    routed: Vec<RoutedEndpoint>,
 }
 
 impl DirectAxiPipelinePlan {
-    #[allow(
-        clippy::too_many_lines,
-        reason = "validation keeps the all-or-none five-channel contract in one pass"
-    )]
     pub(super) fn from_floorplan(
         interfaces: Vec<DirectMmapInterface>,
         floorplan: &FloorplanResult,
     ) -> Result<Self, CodegenError> {
         let mut expected = BTreeMap::new();
         for interface in interfaces {
-            if let Some(duplicate) = expected.insert(interface.endpoint.clone(), interface) {
+            if let Some((duplicate, _)) = expected.insert(
+                interface.endpoint.clone(),
+                (interface, ChannelRoutes::new()),
+            ) {
                 return Err(invalid_floorplan(format!(
                     "direct M-AXI endpoint {} is cataloged more than once",
                     display_endpoint(&duplicate.endpoint),
@@ -53,7 +53,6 @@ impl DirectAxiPipelinePlan {
             }
         }
 
-        let mut planned = BTreeMap::<&AxiEndpoint, ChannelRoutes>::new();
         for route in &floorplan.routes {
             let RoutedChannel::Axi {
                 endpoint,
@@ -63,7 +62,7 @@ impl DirectAxiPipelinePlan {
             else {
                 continue;
             };
-            let Some(interface) = expected.get(endpoint) else {
+            let Some((interface, routes)) = expected.get_mut(endpoint) else {
                 return Err(invalid_floorplan(format!(
                     "AXI route names unknown direct M-AXI endpoint {}",
                     display_endpoint(endpoint),
@@ -75,11 +74,7 @@ impl DirectAxiPipelinePlan {
                     display_endpoint(endpoint),
                 )));
             }
-            let previous = planned
-                .entry(endpoint)
-                .or_default()
-                .insert(*channel, (*bank, route));
-            if previous.is_some() {
+            if routes.insert(*channel, (*bank, route)).is_some() {
                 return Err(invalid_floorplan(format!(
                     "direct M-AXI endpoint {} has more than one {:?} route",
                     display_endpoint(endpoint),
@@ -88,36 +83,21 @@ impl DirectAxiPipelinePlan {
             }
         }
 
-        let mut routed = BTreeMap::new();
-        for (endpoint, interface) in expected {
-            let child_region = floorplan.regions.get(&endpoint.instance).ok_or_else(|| {
-                invalid_floorplan(format!(
-                    "direct M-AXI endpoint {} has no instance placement",
-                    display_endpoint(&endpoint),
-                ))
-            })?;
-            let child_slot = child_region.atomic_slot().ok_or_else(|| {
-                invalid_floorplan(format!(
-                    "direct M-AXI endpoint {} has non-atomic instance placement `{child_region}`",
-                    display_endpoint(&endpoint),
-                ))
-            })?;
-
-            let Some(channel_routes) = planned.remove(&endpoint) else {
+        // Preserve endpoint order for emission and channel order within each endpoint.
+        let mut routed = Vec::new();
+        for (endpoint, (interface, channel_routes)) in expected {
+            let child_slot = endpoint_slot(&endpoint, floorplan)?;
+            if channel_routes.is_empty() {
                 continue;
-            };
-            let enabled_channels = interface
+            }
+            let missing = interface
                 .channel_widths
                 .enabled_channels()
-                .map(|(channel, _)| channel)
+                .filter(|(channel, _)| !channel_routes.contains_key(channel))
+                .map(|(channel, _)| format!("{channel:?}"))
                 .collect::<Vec<_>>();
-            if channel_routes.len() != enabled_channels.len() {
-                let missing = enabled_channels
-                    .iter()
-                    .filter(|channel| !channel_routes.contains_key(channel))
-                    .map(|channel| format!("{channel:?}"))
-                    .collect::<Vec<_>>()
-                    .join(", ");
+            if !missing.is_empty() {
+                let missing = missing.join(", ");
                 return Err(invalid_floorplan(format!(
                     "direct M-AXI endpoint {} has a partial AXI route set; missing {missing}",
                     display_endpoint(&endpoint),
@@ -125,8 +105,8 @@ impl DirectAxiPipelinePlan {
             }
 
             let mut common_bank = None;
-            let mut body_levels = BTreeMap::new();
-            for channel in enabled_channels {
+            let mut body_levels = Vec::new();
+            for (channel, _) in interface.channel_widths.enabled_channels() {
                 let (bank, route) = channel_routes[&channel];
                 validate_channel_route(
                     &endpoint,
@@ -143,25 +123,26 @@ impl DirectAxiPipelinePlan {
                         channel,
                     ))
                 })?;
-                body_levels.insert(channel, body_level);
+                body_levels.push((channel, body_level));
             }
-            routed.insert(
-                endpoint,
-                RoutedEndpoint {
-                    interface,
-                    body_levels,
-                },
-            );
+            routed.push(RoutedEndpoint {
+                child_prefix: format!(
+                    "__tapa_axi_{}_child",
+                    sanitize_identifier_name(&endpoint.top_port)
+                ),
+                interface,
+                body_levels,
+            });
         }
-
         Ok(Self { routed })
     }
 
-    pub(super) fn child_wire_prefix(&self, endpoint: &AxiEndpoint) -> Option<String> {
-        self.routed.contains_key(endpoint).then(|| {
-            format!(
-                "__tapa_axi_{}_child",
-                sanitize_identifier_name(&endpoint.top_port),
+    /// The direct catalog maps each top port to exactly one child interface.
+    pub(super) fn child_wire_prefixes(&self) -> impl Iterator<Item = (&str, &str)> {
+        self.routed.iter().map(|route| {
+            (
+                route.interface.endpoint.top_port.as_str(),
+                route.child_prefix.as_str(),
             )
         })
     }
@@ -175,17 +156,12 @@ impl DirectAxiPipelinePlan {
             return Ok(());
         };
 
-        for routed in self.routed.values() {
+        for routed in &self.routed {
             let interface = &routed.interface;
-            let child_prefix = self
-                .child_wire_prefix(&interface.endpoint)
-                .expect("routed endpoint has a pipeline prefix");
-            let top_prefix = format!(
-                "{M_AXI_PREFIX}{}",
-                sanitize_array_name(&interface.endpoint.top_port),
-            );
+            let child_prefix = &routed.child_prefix;
+            let top_prefix = super::m_axi::wire_prefix(&interface.endpoint.top_port);
 
-            for (channel, _) in interface.channel_widths.enabled_channels() {
+            for &(channel, body_level) in &routed.body_levels {
                 let info = m_axi_channel(&channel.rtl_name().to_ascii_uppercase())
                     .expect("known AXI channel");
                 for port in info.compact_ports() {
@@ -198,19 +174,36 @@ impl DirectAxiPipelinePlan {
                     let name = format!("{child_prefix}{suffix}");
                     module.add_signal(super::width_wire(&name, width))?;
                 }
-                let body_level = routed.body_levels[&channel];
                 module.add_instance(build_channel_instance(
                     interface,
                     channel,
                     info,
                     body_level,
-                    &child_prefix,
+                    child_prefix,
                     &top_prefix,
                 )?);
             }
         }
         Ok(())
     }
+}
+
+fn endpoint_slot(
+    endpoint: &AxiEndpoint,
+    floorplan: &FloorplanResult,
+) -> Result<Slot, CodegenError> {
+    let child_region = floorplan.regions.get(&endpoint.instance).ok_or_else(|| {
+        invalid_floorplan(format!(
+            "direct M-AXI endpoint {} has no instance placement",
+            display_endpoint(endpoint),
+        ))
+    })?;
+    child_region.atomic_slot().ok_or_else(|| {
+        invalid_floorplan(format!(
+            "direct M-AXI endpoint {} has non-atomic instance placement `{child_region}`",
+            display_endpoint(endpoint),
+        ))
+    })
 }
 
 fn validate_channel_route(

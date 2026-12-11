@@ -14,7 +14,6 @@ use tapa_ir::task::TaskLevel;
 use tapa_ir::{MemoryGeometry, Port as IrPort};
 use tapa_protocol::{m_axi_compact_ports, AxiWidth, AXI_ADDR_WIDTH};
 use tapa_rtl::expression::{expression_as_u32, expression_source, Expression};
-use tapa_rtl::module::sanitize_array_name;
 use tapa_rtl::port::Port as RtlPort;
 use tapa_rtl::VerilogModule;
 
@@ -383,8 +382,7 @@ impl TopologyWithRtl {
         child_port_name: &str,
         upper: Option<&BTreeMap<String, MMapConnection>>,
     ) -> (u32, u32, Option<u32>) {
-        let child_port = sanitize_array_name(child_port_name);
-        let prefix = format!("m_axi_{child_port}");
+        let prefix = crate::m_axi::wire_prefix(child_port_name);
         // Planning policy: fold the ID-port widths with `max` for a safe
         // upper estimate (ID wires that are too narrow would corrupt
         // routing; wider ones cost a few bits). Absent modules and symbolic

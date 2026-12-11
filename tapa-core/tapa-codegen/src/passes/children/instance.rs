@@ -1,13 +1,14 @@
 //! Child `ModuleInstance` assembly: handshake, scalar, stream, and mmap
 //! port-arg wiring for one child task instance.
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 
 use tapa_ir::port::ArgCategory;
-use tapa_ir::{Arg, AxiEndpoint, Task};
+use tapa_ir::Arg;
 use tapa_protocol::{
     frame_signals, m_axi_compact_ports, stream_peek_port_name, stream_port_name, AxiWidth,
-    HANDSHAKE_CLK, HANDSHAKE_RST_N, ISTREAM_SUFFIXES, M_AXI_PREFIX, OSTREAM_SUFFIXES,
+    HANDSHAKE_CLK, HANDSHAKE_RST_N, ISTREAM_SUFFIXES, OSTREAM_SUFFIXES,
 };
 use tapa_rtl::builder::{Expr, ModuleInstance, PortArg};
 use tapa_rtl::module::sanitize_array_name;
@@ -20,88 +21,80 @@ use crate::passes::{
     TaskStageInputs,
 };
 
-/// Per-instance routing for child mmap arguments, by child port and channel
-/// of an upper child's hmap port (`rtl_state::child_memory_channels`), each
-/// with the parent argument it binds; absent entries are direct.
+/// Per-instance routes keyed by child port and optional hmap channel.
+/// Ordinary direct connections need no entry.
 #[derive(Debug, Default)]
-pub struct ChildMmapBindings<'a> {
-    bindings: BTreeMap<(&'a str, Option<u32>), (&'a str, ChildMmapBinding)>,
+pub(super) struct ChildMmapBindings<'a> {
+    bindings: BTreeMap<(&'a str, Option<u32>), ChildMmapBinding<'a>>,
 }
 
-/// How one child mmap argument reaches the parent AXI wires.
-/// Only crossbar routes adapt IDs; pipeline routes apply only to direct mmaps.
 #[derive(Debug)]
-pub enum ChildMmapBinding {
+pub(super) enum ChildMmapBinding<'a> {
     Direct,
     Crossbar {
-        slave_index: usize,
+        wire_prefix: String,
         wire_id_width: u32,
         child_id_width: u32,
     },
-    Pipelined {
-        wire_prefix: String,
-    },
+    Pipelined(&'a str),
 }
 
 impl<'a> ChildMmapBindings<'a> {
-    /// Invert the validated parent connections once, preserving each
-    /// crossbar's slave order and the child port's hmap channel indices.
-    pub(super) fn by_instance(
-        parent: &Task,
-        inputs: &'a TaskStageInputs,
-    ) -> BTreeMap<(&'a str, usize), Self> {
+    pub(super) fn by_instance(inputs: &'a TaskStageInputs) -> BTreeMap<(&'a str, usize), Self> {
         let mut bindings = BTreeMap::new();
-        for conn in inputs.mmap_conns.values() {
-            let crossbar = conn.needs_crossbar();
-            let wire_id_width = conn.slave_id_width();
-            for (slave_index, (slave, channel)) in conn.slaves().enumerate() {
-                let idx = slave.inst_idx;
-                let binding = if crossbar {
+        let mut bind = |instance, port, binding| {
+            bindings
+                .entry(instance)
+                .or_insert_with(Self::default)
+                .bindings
+                .insert(port, binding);
+        };
+        for conn in inputs
+            .mmap_conns
+            .values()
+            .filter(|conn| conn.needs_crossbar())
+        {
+            for (idx, (slave, channel)) in conn.slaves().enumerate() {
+                bind(
+                    (slave.task.as_str(), slave.inst_idx),
+                    (slave.port.as_str(), channel),
                     ChildMmapBinding::Crossbar {
-                        slave_index,
-                        wire_id_width,
+                        wire_prefix: m_axi::crossbar_slave_prefix(&conn.arg_name, idx),
+                        wire_id_width: conn.slave_id_width(),
                         child_id_width: slave.id_width,
-                    }
-                } else {
-                    // Only direct connections can have routed pipelines.
-                    let prefix = inputs.axi_pipeline_plan.as_ref().and_then(|plan| {
-                        let instance = &parent.tasks[&slave.task][idx];
-                        plan.child_wire_prefix(&AxiEndpoint {
-                            instance: instance.canonical_name(&slave.task, idx).into_owned(),
-                            port: slave.port.clone(),
-                            top_port: conn.arg_name.clone(),
-                        })
-                    });
-                    prefix.map_or(ChildMmapBinding::Direct, |wire_prefix| {
-                        ChildMmapBinding::Pipelined { wire_prefix }
-                    })
-                };
-                let child = bindings
-                    .entry((slave.task.as_str(), idx))
-                    .or_insert_with(Self::default);
-                child
-                    .bindings
-                    .insert((&slave.port, channel), (&conn.arg_name, binding));
+                    },
+                );
+            }
+        }
+        if let Some(plan) = &inputs.axi_pipeline_plan {
+            for (parent, prefix) in plan.child_wire_prefixes() {
+                for (slave, channel) in inputs.mmap_conns[parent].slaves() {
+                    bind(
+                        (slave.task.as_str(), slave.inst_idx),
+                        (slave.port.as_str(), channel),
+                        ChildMmapBinding::Pipelined(prefix),
+                    );
+                }
             }
         }
         bindings
     }
 
-    pub fn get<'b>(&'b self, port: &'b str, channel: Option<u32>) -> &'b ChildMmapBinding {
+    pub(super) fn get<'b>(&'b self, port: &'b str) -> &'b ChildMmapBinding<'a> {
         self.bindings
-            .get(&(port, channel))
-            .map_or(&ChildMmapBinding::Direct, |(_, binding)| binding)
+            .get(&(port, None))
+            .unwrap_or(&ChildMmapBinding::Direct)
     }
 
     /// The channels the child port reaches memory through, in channel order.
     fn channels<'b>(
         &'b self,
         port: &'b str,
-    ) -> impl Iterator<Item = (Option<u32>, &'b ChildMmapBinding)> {
+    ) -> impl Iterator<Item = (Option<u32>, &'b ChildMmapBinding<'a>)> {
         let mut channels = self
             .bindings
             .range((port, None)..=(port, Some(u32::MAX)))
-            .map(|(&(_, channel), (_, binding))| (channel, binding))
+            .map(|(&(_, channel), binding)| (channel, binding))
             .peekable();
         let direct = channels
             .peek()
@@ -110,30 +103,29 @@ impl<'a> ChildMmapBindings<'a> {
         direct.into_iter().chain(channels)
     }
 
-    /// Every binding, with the parent argument it routes.
-    pub fn iter(&self) -> impl Iterator<Item = (&str, &ChildMmapBinding)> {
-        self.bindings.values().map(|(arg, binding)| (*arg, binding))
+    pub(super) fn pad_ids(&self, module: &mut tapa_rtl::mutation::MutableModule) {
+        for binding in self.bindings.values() {
+            if let ChildMmapBinding::Crossbar {
+                wire_prefix,
+                wire_id_width,
+                child_id_width,
+            } = binding
+            {
+                m_axi::pad_slave_ids(module, wire_prefix, *wire_id_width, *child_id_width);
+            }
+        }
     }
 }
 
-impl ChildMmapBinding {
-    pub fn upstream_wire_prefix(&self, arg_name: &str) -> String {
-        let slave_index = match self {
-            Self::Crossbar { slave_index, .. } => Some(*slave_index),
-            Self::Direct | Self::Pipelined { .. } => None,
-        };
-        mmap_wire_prefix(arg_name, slave_index)
-    }
-
-    pub fn wire_prefix(&self, arg_name: &str) -> String {
+impl ChildMmapBinding<'_> {
+    pub(super) fn wire_prefix(&self, parent: &str) -> Cow<'_, str> {
         match self {
-            Self::Pipelined { wire_prefix } => wire_prefix.clone(),
-            Self::Direct | Self::Crossbar { .. } => self.upstream_wire_prefix(arg_name),
+            Self::Direct => Cow::Owned(m_axi::wire_prefix(parent)),
+            Self::Crossbar { wire_prefix, .. } => Cow::Borrowed(wire_prefix),
+            Self::Pipelined(prefix) => Cow::Borrowed(prefix),
         }
     }
 
-    /// The ID widths of a crossbar route: its slave wires', and the
-    /// child's own.
     pub(super) fn id_widths(&self) -> Option<(u32, u32)> {
         match self {
             Self::Crossbar {
@@ -141,7 +133,7 @@ impl ChildMmapBinding {
                 child_id_width,
                 ..
             } => Some((*wire_id_width, *child_id_width)),
-            Self::Direct | Self::Pipelined { .. } => None,
+            Self::Direct | Self::Pipelined(_) => None,
         }
     }
 }
@@ -238,7 +230,7 @@ impl ChildInstance<'_> {
                     // Bind M-AXI channel ports:
                     // If crossbar exists (slave index present), bind to downstream wires
                     // Otherwise bind directly to upstream parent m_axi signals
-                    let binding = mmap_bindings.get(child_port, None);
+                    let binding = mmap_bindings.get(child_port);
                     let m_axi_wire_prefix = binding.wire_prefix(parent);
                     match child_rtl {
                         Some(module) if async_mmap::has_direct_m_axi_ports(module, child_port) => {
@@ -417,14 +409,6 @@ fn direct_mmap_connection_expr(
         Expr::int(u64::from(child_width - 1)),
         Expr::int(0),
     )
-}
-
-fn mmap_wire_prefix(arg_name: &str, slave_index: Option<usize>) -> String {
-    let sanitized_arg = sanitize_array_name(arg_name);
-    match slave_index {
-        Some(slave_idx) => m_axi::crossbar_slave_prefix(&sanitized_arg, slave_idx),
-        None => format!("{M_AXI_PREFIX}{sanitized_arg}"),
-    }
 }
 
 #[cfg(test)]

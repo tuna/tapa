@@ -7,11 +7,8 @@
 
 use tapa_ir::task::TaskLevel;
 use tapa_ir::{ArgCategory, AxiChannelWidths, AxiEndpoint, Design};
-use tapa_protocol::{
-    m_axi_channel, m_axi_compact_ports, AXI_ADDR_WIDTH, AXI_ID_WIDTH, M_AXI_PREFIX,
-};
+use tapa_protocol::{m_axi_channel, m_axi_compact_ports, AXI_ADDR_WIDTH, AXI_ID_WIDTH};
 use tapa_rtl::expression::expression_source;
-use tapa_rtl::module::sanitize_array_name;
 use tapa_rtl::port::{Direction, Port as RtlPort};
 use tapa_rtl::VerilogModule;
 
@@ -125,7 +122,7 @@ fn catalog_direct_mmap_rtl(
     let (id_width, enabled, bridge) = if child_category == ArgCategory::Mmap
         || async_mmap::has_direct_m_axi_ports(module, &slave.port)
     {
-        let rtl_prefix = format!("{M_AXI_PREFIX}{}", sanitize_array_name(&slave.port));
+        let rtl_prefix = crate::m_axi::wire_prefix(&slave.port);
         let id_width = validate_compact_m_axi_ports(module, interface, &rtl_prefix, data_width)?;
         (
             id_width,

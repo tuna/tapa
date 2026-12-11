@@ -12,7 +12,6 @@ use tapa_rtl::port::Port;
 
 use super::{child_memory_interface, port_with_width, width_wire, OPTIONAL_AXI_ADDRESS_PORTS};
 use crate::error::CodegenError;
-use crate::passes::children;
 use crate::rtl_state::MMapConnection;
 use crate::state::views::{ModuleTable, OutputSet};
 
@@ -49,7 +48,7 @@ pub(crate) fn build_m_axi_ports(
     addr_width: u32,
     id_width: u32,
 ) -> impl Iterator<Item = Port> {
-    let prefix = format!("{M_AXI_PREFIX}{}", sanitize_array_name(name));
+    let prefix = wire_prefix(name);
     m_axi_ports().map(move |entry| {
         port_with_width(
             format!("{prefix}{}", entry.suffix),
@@ -68,12 +67,13 @@ pub(crate) fn crossbar_module_name(conn: &MMapConnection) -> String {
     )
 }
 
+pub(crate) fn wire_prefix(name: &str) -> String {
+    format!("{M_AXI_PREFIX}{}", sanitize_array_name(name))
+}
+
 /// Internal wire prefix for a crossbar slave-side child connection.
-pub(crate) fn crossbar_slave_prefix(arg_name: &str, slave_idx: usize) -> String {
-    format!(
-        "{M_AXI_PREFIX}{}_s{slave_idx}",
-        sanitize_array_name(arg_name)
-    )
+pub(super) fn crossbar_slave_prefix(arg_name: &str, slave_idx: usize) -> String {
+    format!("{}_s{slave_idx}", wire_prefix(arg_name))
 }
 
 /// A plain mmap has one unindexed master. Hmaps index every channel,
@@ -392,40 +392,28 @@ fn concat_ports(prefix: &str, count: u32, suffix: &str) -> String {
     }
 }
 
-pub(crate) fn add_crossbar_slave_id_padding(
-    modules: &mut ModuleTable<'_>,
-    task_name: &str,
-    mmap_bindings: &children::ChildMmapBindings<'_>,
+/// Unused high bits of an output ID are driven low on a wider shared bus.
+pub(super) fn pad_slave_ids(
+    module: &mut MutableModule,
+    wire_prefix: &str,
+    target_width: u32,
+    child_width: u32,
 ) {
-    let Some(mm) = modules.get_mut(task_name) else {
+    if child_width >= target_width {
         return;
-    };
-    for (parent, binding) in mmap_bindings.iter() {
-        let &children::ChildMmapBinding::Crossbar {
-            slave_index,
-            wire_id_width: target_width,
-            child_id_width: child_width,
-        } = binding
-        else {
-            continue;
-        };
-        if child_width >= target_width {
-            continue;
-        }
-        let wire_prefix = crossbar_slave_prefix(parent, slave_index);
-        for port in m_axi_compact_ports()
-            .filter(|p| p.direction == PortDir::Output && matches!(p.width_rule(), AxiWidth::Id))
-        {
-            let wire_name = format!("{wire_prefix}{}", port.suffix);
-            mm.add_assign(ContinuousAssign::new(
-                Expr::range(
-                    Expr::ident(wire_name),
-                    Expr::int(u64::from(target_width - 1)),
-                    Expr::int(u64::from(child_width)),
-                ),
-                Expr::int_const(target_width - child_width, 0),
-            ));
-        }
+    }
+    for port in m_axi_compact_ports()
+        .filter(|p| p.direction == PortDir::Output && matches!(p.width_rule(), AxiWidth::Id))
+    {
+        let wire_name = format!("{wire_prefix}{}", port.suffix);
+        module.add_assign(ContinuousAssign::new(
+            Expr::range(
+                Expr::ident(wire_name),
+                Expr::int(u64::from(target_width - 1)),
+                Expr::int(u64::from(child_width)),
+            ),
+            Expr::int_const(target_width - child_width, 0),
+        ));
     }
 }
 
@@ -434,7 +422,7 @@ pub(crate) fn add_crossbar_slave_id_padding(
 /// The compact interface a task's children connect leaves them out, so this
 /// is the one place every path to memory gets them.
 fn tie_optional_address_ports(module: &mut MutableModule, name: &str) {
-    let prefix = format!("{M_AXI_PREFIX}{}", sanitize_array_name(name));
+    let prefix = wire_prefix(name);
     for (stem, value) in OPTIONAL_AXI_ADDRESS_PORTS {
         module.add_assign(ContinuousAssign::new(
             Expr::ident(format!("{prefix}_{}", stem.to_ascii_uppercase())),

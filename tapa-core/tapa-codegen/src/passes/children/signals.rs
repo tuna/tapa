@@ -64,7 +64,7 @@ pub fn generate_child_signals<'ctx>(
         fsm_portargs: Vec::new(),
     };
     let task = &design.tasks[stage.task_name];
-    let bindings = ChildMmapBindings::by_instance(task, inputs);
+    let bindings = ChildMmapBindings::by_instance(inputs);
     let direct = ChildMmapBindings::default();
     for (child_name, idx, instance) in task.invocations() {
         let name = instance.canonical_name(child_name, idx);
@@ -312,9 +312,11 @@ fn add_async_mmap_bridges(
         let Some(bridge) = async_mmap::Bridge::from_child(child_rtl, child_port, data_width) else {
             continue;
         };
-        let binding = mmap_bindings.get(child_port, None);
+        let binding = mmap_bindings.get(child_port);
         let m_axi_wire_prefix = binding.wire_prefix(parent);
-        let upstream_m_axi_prefix = binding.upstream_wire_prefix(parent);
+        // A pruned channel bypasses the pipeline and drives its parent port.
+        let upstream =
+            matches!(binding, ChildMmapBinding::Pipelined(_)).then(|| m_axi::wire_prefix(parent));
         let bridge_base = async_mmap::bridge_base_from_m_axi_prefix(&m_axi_wire_prefix);
         let shared = matches!(binding, ChildMmapBinding::Crossbar { .. });
         // A memory several tasks share has a bridge per task, each named
@@ -329,7 +331,7 @@ fn add_async_mmap_bridges(
                     bridge_base,
                     &instance_name,
                     &m_axi_wire_prefix,
-                    &upstream_m_axi_prefix,
+                    upstream.as_deref().unwrap_or(&m_axi_wire_prefix),
                     binding
                         .id_widths()
                         .map_or(tapa_protocol::AXI_ID_WIDTH, |(wire, _)| wire),
@@ -361,9 +363,9 @@ fn add_child_instance(
     let has_child_rtl = child_rtl.is_some();
     if let Some(mm) = stage.modules.get_mut(stage.task_name) {
         mm.add_instance(child_inst);
-    }
-    if has_child_rtl {
-        m_axi::add_crossbar_slave_id_padding(stage.modules, stage.task_name, mmap_bindings);
+        if has_child_rtl {
+            mmap_bindings.pad_ids(mm);
+        }
     }
 }
 
