@@ -250,17 +250,16 @@ ProgramBuilder::DefSighting ProgramBuilder::MakeFacts(
   sighting.signature = CanonicalSignature(def);
   for (const clang::ParmVarDecl* param : def->parameters()) {
     const unsigned index = param->getFunctionScopeIndex();
-    sighting.parameter_names.push_back(param->getNameAsString());
-    const TapaKind kind = ClassifyTapaType(param);
-    if (IsMmapInterface(kind)) sighting.takes_memory = true;
-    const bool stream = IsSingleStreamPort(kind);
-    sighting.stream_params.push_back(stream);
-    sighting.frame_params.push_back(
-        IsFramesPort(kind) ||
-        (stream && ParamAttr<clang::TapaFrameAttr>(def, index) != nullptr));
+    auto& formal = sighting.parameters.emplace_back();
+    formal.name = param->getNameAsString();
+    formal.kind = ClassifyTapaType(param);
+    if (IsMmapInterface(formal.kind)) sighting.takes_memory = true;
+    formal.frame = IsFramesPort(formal.kind) ||
+                   (IsSingleStreamPort(formal.kind) &&
+                    ParamAttr<clang::TapaFrameAttr>(def, index) != nullptr);
     if (const auto* ring = ParamAttr<clang::TapaRingAttr>(def, index)) {
-      sighting.ring_slots[index] = ring->getSlots();
-      sighting.ring_locs[index] = PresumedLocString(ctx, ring->getLocation());
+      formal.ring_slots = ring->getSlots();
+      formal.ring_loc = PresumedLocString(ctx, ring->getLocation());
     }
   }
   sighting.is_spec = def->isFunctionTemplateSpecialization();
@@ -295,7 +294,6 @@ ProgramBuilder::DefSighting ProgramBuilder::MakeFacts(
     }
   }
   sighting.internal = !IsExternalFreeFunction(def);
-  sighting.level = LevelOf(def);
   sighting.target = ResolveTarget(def, default_target_);
   sighting.loc = PresumedLocString(ctx, def->getLocation());
   return sighting;
@@ -389,7 +387,7 @@ void ProgramBuilder::IndexTu(clang::ASTContext& ctx,
     // stable, including when an invoke instantiates another upper task.
     if (!sighted.insert(key).second) return;
     auto& def = defs_[key].emplace_back(MakeFacts(*mangler, func, key, tu));
-    if (def.level == TaskLevel::kUpper) uppers.emplace(func, &def);
+    if (def.Level() == TaskLevel::kUpper) uppers.emplace(func, &def);
   };
   for (const auto* func : CollectSourceFunctions(ctx, TreeFiles(ctx, log))) {
     if (func->isThisDeclarationADefinition()) {
@@ -442,18 +440,11 @@ bool ProgramBuilder::ApplyTaskTargets() {
     bool matched = false;
     for (auto& [key, sightings] : defs_) {
       for (DefSighting& sighting : sightings) {
-        if (sighting.internal ||
-            (sighting.plain_name != name && sighting.name != name &&
-             sighting.readable_name != name)) {
-          continue;
-        }
+        if (sighting.internal || !sighting.Matches(name)) continue;
         matched = true;
         sighting.target = target;
         sighting.explicit_target = true;
         sighting.ignored = target == SynthTarget::kIgnore;
-        sighting.level = !sighting.ignored && sighting.task_shaped
-                             ? TaskLevel::kUpper
-                             : TaskLevel::kLower;
       }
     }
     if (!matched) {
@@ -560,7 +551,7 @@ bool ProgramBuilder::ComputeRings(const std::string& top_key) {
         auto [it, inserted] = memo.emplace(std::make_pair(key, index), false);
         if (!inserted) return it->second;
         const DefSighting& def = FirstSighting(key);
-        if (index < def.frame_params.size() && def.frame_params[index]) {
+        if (index < def.parameters.size() && def.parameters[index].frame) {
           return it->second = true;
         }
         // All sightings agree on callee order, but their forwarded
@@ -577,17 +568,23 @@ bool ProgramBuilder::ComputeRings(const std::string& top_key) {
         }
         return false;
       };
-  const auto top_frame_stream = [&](const std::string& key, unsigned index) {
-    const DefSighting& def = FirstSighting(key);
-    return key == top_key && def.level == TaskLevel::kUpper &&
-           def.stream_params[index] && reaches_frame(key, index);
-  };
-  for (const auto& [key, task] : tasks_) {
-    const DefSighting& def = FirstSighting(key);
-    for (const auto& [index, slots] : def.ring_slots) {
-      if (!top_frame_stream(key, index)) {
-        Fail("[[tapa::ring]] at " + def.ring_locs.at(index) + " is on '" +
-             def.parameter_names[index] + "' of '" + def.name +
+  // Validate explicit rings on every target. Only XRT moves frames through
+  // memory, including on an AI Engine top driven by a Vitis PL kernel.
+  const auto target = tasks_.at(top_key).model.target;
+  const bool vitis = target == SynthTarget::kXilinxVitis ||
+                     (target == SynthTarget::kAie &&
+                      default_target_ == SynthTarget::kXilinxVitis);
+  for (auto& [key, task] : tasks_) {
+    const auto& def = FirstSighting(key);
+    const bool upper_top = key == top_key && def.Level() == TaskLevel::kUpper;
+    for (unsigned index = 0; index < def.parameters.size(); ++index) {
+      const auto& param = def.parameters[index];
+      if (!param.ring_slots && !(upper_top && vitis)) continue;
+      if (!upper_top || !IsSingleStreamPort(param.kind) ||
+          !reaches_frame(key, index)) {
+        if (!param.ring_slots) continue;
+        Fail("[[tapa::ring]] at " + param.ring_loc + " is on '" + param.name +
+             "' of '" + def.name +
              "': only a stream argument of the top task that reaches a frame "
              "port has a ring");
         return false;
@@ -595,30 +592,16 @@ bool ProgramBuilder::ComputeRings(const std::string& top_key) {
       // The 32-bit frame counts wrap: the host takes slot `count % S` and
       // the RTL steps its slots round-robin, which agree across the wrap
       // only when S divides 2^32.
+      const uint32_t slots = param.ring_slots.value_or(4);
       if (slots == 0 || (slots & (slots - 1)) != 0) {
         Fail("[[tapa::ring(" + std::to_string(slots) + ")]] at " +
-             def.ring_locs.at(index) +
+             param.ring_loc +
              ": a ring holds a power-of-two number of frames, so its slots "
              "stay in step when the 32-bit frame count wraps");
         return false;
       }
+      if (vitis) task.model.rings[index] = slots;
     }
-  }
-  // A ring carries a stream argument of a PL top on XRT, where the host
-  // moves its frames through device memory; on every other target the
-  // argument stays a stream. An AI Engine top (see PropagateAie) gets its
-  // rings in the PL kernel a platform whose graph only PL drives builds
-  // for it; elsewhere its arguments are GMIOs and the rings go unused.
-  MergedTask& top = tasks_.at(top_key);
-  const bool vitis_kernel = top.model.target == SynthTarget::kXilinxVitis ||
-                            (top.model.target == SynthTarget::kAie &&
-                             default_target_ == SynthTarget::kXilinxVitis);
-  if (!vitis_kernel) return true;
-  const DefSighting& def = FirstSighting(top_key);
-  for (unsigned index = 0; index < def.stream_params.size(); ++index) {
-    if (!top_frame_stream(top_key, index)) continue;
-    auto slots = def.ring_slots.find(index);
-    top.model.rings[index] = slots == def.ring_slots.end() ? 4 : slots->second;
   }
   return true;
 }
@@ -652,7 +635,7 @@ bool ProgramBuilder::MergeAndDiscover() {
     for (size_t i = 1; i < sightings.size(); ++i) {
       const DefSighting& first = sightings.front();
       const DefSighting& other = sightings[i];
-      if (first.level != other.level || first.target != other.target ||
+      if (first.Level() != other.Level() || first.target != other.target ||
           first.readable_name != other.readable_name ||
           first.signature != other.signature) {
         Fail("task '" + first.name +
@@ -736,7 +719,7 @@ bool ProgramBuilder::MergeAndDiscover() {
   // top has nothing to hand the default to, and the PL kernel owns the
   // control interface.
   const bool aie_top = top.target == SynthTarget::kAie;
-  if (aie_top && top.level != TaskLevel::kUpper) {
+  if (aie_top && top.Level() != TaskLevel::kUpper) {
     Fail("top-level task '" + top_ + "' (defined at " + top.loc +
          ") is a leaf and cannot run on the AI Engine: the PL kernel owns the "
          "control interface, so invoke the AI Engine work from an upper top");
@@ -755,7 +738,7 @@ bool ProgramBuilder::MergeAndDiscover() {
     task.model.is_template_spec = sighting.is_spec;
     task.model.name = sighting.name;
     task.model.readable_name = sighting.readable_name;
-    task.model.level = sighting.level;
+    task.model.level = sighting.Level();
     task.model.target = sighting.target;
     work.push(&sighting);
   };
@@ -765,7 +748,7 @@ bool ProgramBuilder::MergeAndDiscover() {
     const auto& caller = *work.front();
     work.pop();
     // A target override can make an upper task an ignored leaf.
-    if (caller.level != TaskLevel::kUpper) continue;
+    if (caller.Level() != TaskLevel::kUpper) continue;
     for (const auto& edge : caller.invokes) {
       auto found = defs_.find(edge.callee_key);
       // Rule 1: every invoke must resolve to a definition somewhere.
@@ -805,9 +788,7 @@ bool ProgramBuilder::MergeAndDiscover() {
     const std::string& name = mapping.first;
     const bool reached =
         std::any_of(tasks_.begin(), tasks_.end(), [&](const auto& entry) {
-          const DefSighting& sighting = FirstSighting(entry.first);
-          return sighting.plain_name == name || sighting.name == name ||
-                 sighting.readable_name == name;
+          return FirstSighting(entry.first).Matches(name);
         });
     if (!reached) {
       Fail("--target maps '" + name +
@@ -947,7 +928,7 @@ void ProgramBuilder::FillOwnedTasks(int tu, Program& view,
   const auto mangler = CreateMangleContext(ctx);
   const auto parameter_name = [&](const clang::FunctionDecl* callee,
                                   unsigned index) {
-    return FirstSighting(KeyOf(*mangler, callee)).parameter_names.at(index);
+    return FirstSighting(KeyOf(*mangler, callee)).parameters.at(index).name;
   };
   // A PL leaf whose body can return, which hardware runs once per invocation
   // of its parent when detached.

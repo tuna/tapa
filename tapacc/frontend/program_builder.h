@@ -3,6 +3,7 @@
 
 #include <map>
 #include <memory>
+#include <optional>
 #include <set>
 #include <string>
 #include <utility>
@@ -143,6 +144,15 @@ class ProgramBuilder {
     std::vector<std::pair<unsigned, unsigned>> bindings;
   };
 
+  // Facts that travel together by parameter position across declarations.
+  struct Parameter {
+    std::string name;
+    TapaKind kind;
+    bool frame;  // iframes/oframes or [[tapa::frame(N)]]
+    std::optional<uint32_t> ring_slots;
+    std::string ring_loc;
+  };
+
   // One function definition sighted in one TU, as pure data: AST pointers
   // are dropped at the end of IndexTu, so the merge never touches dead state.
   struct DefSighting {
@@ -167,8 +177,7 @@ class ProgramBuilder {
     std::string readable_name;
     std::string fqn;
     std::string signature;  // canonical parameter types, joined with ","
-    // Original owning-definition formal names, indexed by parameter position.
-    std::vector<std::string> parameter_names;
+    std::vector<Parameter> parameters;
     std::string loc;  // rendered file:line:col of the definition
     int tu = 0;
     bool is_spec = false;
@@ -181,16 +190,16 @@ class ProgramBuilder {
     bool ignored = false;          // [[tapa::target("ignore")]]
     bool explicit_target = false;  // a target attribute or mapping
     bool takes_memory = false;     // a memory parameter (mmap, async_mmap, ...)
-    // Per parameter: a stream port (istream/ostream), and a frame port
-    // (iframes/oframes or [[tapa::frame(N)]]).
-    std::vector<bool> stream_params;
-    std::vector<bool> frame_params;
-    // [[tapa::ring(S)]] parameters: index -> S, and where each sits.
-    std::map<unsigned, uint32_t> ring_slots;
-    std::map<unsigned, std::string> ring_locs;
-    bool internal = false;  // static / anonymous namespace / a method
-    TaskLevel level = TaskLevel::kLower;
+    bool internal = false;         // static / anonymous namespace / a method
     SynthTarget target = SynthTarget::kXilinxHls;
+
+    TaskLevel Level() const {
+      return task_shaped && !ignored ? TaskLevel::kUpper : TaskLevel::kLower;
+    }
+
+    bool Matches(const std::string& task) const {
+      return plain_name == task || name == task || readable_name == task;
+    }
   };
 
   // One merged task: the sightings agreed on one definition (the first, in
