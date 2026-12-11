@@ -86,39 +86,23 @@ impl<'a> XsimTbGenerator<'a> {
         }
     }
 
-    fn collect_args(&self, verilog_contents: &[String]) -> Result<super::ClassifiedArgs> {
-        let base_addresses = self.base_addresses;
-
-        classify_args(
-            self.spec,
-            self.scalar_values,
-            verilog_contents,
-            |arg, offset| MmapArg {
-                id_width: detect_axi_port_width(
-                    verilog_contents,
-                    &format!("m_axi_{}_ARID", arg.name),
-                ),
-                lock_width: detect_axi_port_width(
-                    verilog_contents,
-                    &format!("m_axi_{}_ARLOCK", arg.name),
-                ),
-                ..super::mmap_arg_from_spec(NAMING, arg, verilog_contents, base_addresses, offset)
-            },
-            |arg, width, offset, bytes| {
-                ScalarArg::new(NAMING, &arg.name, sv_literal(width, bytes), offset, bytes)
-            },
-            |arg, width_bytes, bits, peek, axis| {
-                StreamArg::new(NAMING, &arg.name, width_bytes, bits, peek, axis)
-            },
-        )
-    }
-
     pub fn render_tb(&self) -> Result<String> {
         // Read the packaged RTL once: a large design ships thousands of
         // Verilog files and every probe below scans all of them.
         let verilog_contents = read_verilog_contents(self.spec);
-        let (mmap_args, scalar_args, stream_args, stream_out_args) =
-            self.collect_args(&verilog_contents)?;
+        let (mut mmap_args, scalar_args, stream_args, stream_out_args) = classify_args(
+            self.spec,
+            self.scalar_values,
+            &verilog_contents,
+            self.base_addresses,
+            NAMING,
+            sv_literal,
+        )?;
+        // Only xsim declares AXI signals. Probe the exact names the template drives.
+        for arg in &mut mmap_args {
+            arg.id_width = detect_axi_port_width(&verilog_contents, &arg.axi.arid);
+            arg.lock_width = detect_axi_port_width(&verilog_contents, &arg.axi.arlock);
+        }
         let mode = self.spec.mode.as_str();
         let required_control_width = control_addr_width(&mmap_args, &scalar_args);
         let control_addr_width = match detect_parameter_value(
@@ -224,11 +208,9 @@ fn detect_parameter_value(verilog_contents: &[String], name: &str) -> Option<u32
 }
 
 /// Detect a top-level AXI port width, or one for scalar/absent ports.
-/// Scans for the escaped spelling, which is how the packaged RTL declares
-/// an identifier that needs escaping.
+/// The caller supplies the escaped identifier used by the template.
 fn detect_axi_port_width(verilog_contents: &[String], port_name: &str) -> usize {
-    crate::tb::port_declaration(verilog_contents, &escape_verilog_identifier(port_name))
-        .unwrap_or(1)
+    super::port_declaration(verilog_contents, port_name).unwrap_or(1)
 }
 
 #[cfg(test)]

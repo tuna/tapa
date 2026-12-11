@@ -56,12 +56,7 @@ pub fn infer_peek_name(stream_name: &str) -> String {
     format!("{stream_name}_peek")
 }
 
-pub fn stream_peek_ports_exist(
-    verilog_contents: &[String],
-    top_name: &str,
-    peek_name: &str,
-) -> bool {
-    let top_file = top_module_contents(verilog_contents, top_name);
+pub(super) fn stream_peek_ports_exist(top_file: &[String], peek_name: &str) -> bool {
     crate::tb::port_declaration(top_file, &format!("{peek_name}_dout")).is_some()
         && crate::tb::port_declaration(top_file, &format!("{peek_name}_empty_n")).is_some()
 }
@@ -151,7 +146,7 @@ mod tests {
                 "DUT {module_name} must supply its own stream width"
             );
             assert!(
-                !stream_peek_ports_exist(&rtl, "Top", "stream_peek"),
+                !stream_peek_ports_exist(top_module_contents(&rtl, "Top"), "stream_peek"),
                 "DUT {module_name} must not inherit another module's peek ports"
             );
         }

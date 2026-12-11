@@ -5,9 +5,7 @@ pub mod xsim;
 use std::collections::HashMap;
 
 use crate::error::{CosimError, Result};
-use crate::metadata::{
-    normalized_scalar_bytes, register_offset, ArgKind, ArgSpec, KernelSpec, Mode,
-};
+use crate::metadata::{normalized_scalar_bytes, register_offset, ArgKind, KernelSpec, Mode};
 
 pub(crate) struct ScalarWord {
     pub reg_offset: u32,
@@ -147,13 +145,15 @@ pub(crate) fn classify_args(
     spec: &KernelSpec,
     scalar_values: &HashMap<u32, Vec<u8>>,
     verilog_contents: &[String],
-    make_mmap: impl Fn(&crate::metadata::ArgSpec, u32) -> MmapArg,
-    make_scalar: impl Fn(&crate::metadata::ArgSpec, u32, u32, &[u8]) -> ScalarArg,
-    make_stream: impl Fn(&crate::metadata::ArgSpec, usize, usize, Option<String>, bool) -> StreamArg,
+    base_addresses: &HashMap<String, u64>,
+    naming: Naming,
+    literal: fn(u32, &[u8]) -> String,
 ) -> Result<ClassifiedArgs> {
     use crate::metadata::{StreamDir, StreamProtocol};
     use names::{infer_peek_name, stream_peek_ports_exist, top_module_contents};
 
+    let top_file =
+        std::cell::LazyCell::new(|| top_module_contents(verilog_contents, &spec.top_name));
     let mut mmaps = vec![];
     let mut scalars = vec![];
     let mut streams_in = vec![];
@@ -161,15 +161,28 @@ pub(crate) fn classify_args(
 
     for arg in &spec.args {
         match &arg.kind {
-            ArgKind::Mmap { .. } => {
+            ArgKind::Mmap { data_width, .. } => {
                 let offset = required_register_offset(spec, &arg.name)?;
-                mmaps.push(make_mmap(arg, offset));
+                mmaps.push(MmapArg::new(
+                    naming,
+                    &arg.name,
+                    &direct_offset_port_name(verilog_contents, &arg.name),
+                    (*data_width as usize).div_ceil(8),
+                    base_addresses.get(&arg.name).copied().unwrap_or(0),
+                    offset,
+                ));
             }
             ArgKind::Scalar { width } => {
                 let offset = required_register_offset(spec, &arg.name)?;
                 let bytes =
                     normalized_scalar_bytes(*width, scalar_values.get(&arg.id).map(Vec::as_slice));
-                scalars.push(make_scalar(arg, *width, offset, &bytes));
+                scalars.push(ScalarArg::new(
+                    naming,
+                    &arg.name,
+                    literal(*width, &bytes),
+                    offset,
+                    &bytes,
+                ));
             }
             ArgKind::Stream {
                 width,
@@ -181,9 +194,9 @@ pub(crate) fn classify_args(
                 let axis = *protocol == StreamProtocol::Axis;
                 let peek = (spec.mode == Mode::Hls && *dir == StreamDir::In)
                     .then(|| infer_peek_name(&arg.name))
-                    .filter(|cand| stream_peek_ports_exist(verilog_contents, &spec.top_name, cand));
+                    .filter(|cand| stream_peek_ports_exist(&top_file, cand));
                 let payload_width_bits = if spec.mode == Mode::Hls && !axis {
-                    let top_file = top_module_contents(verilog_contents, &spec.top_name);
+                    let top_file = *top_file;
                     let suffix = if *dir == StreamDir::In {
                         "_dout"
                     } else {
@@ -218,7 +231,7 @@ pub(crate) fn classify_args(
                 } else {
                     w * 8
                 };
-                let s = make_stream(arg, w, payload_width_bits, peek, axis);
+                let s = StreamArg::new(naming, &arg.name, w, payload_width_bits, peek, axis);
                 match dir {
                     StreamDir::In => streams_in.push(s),
                     StreamDir::Out => streams_out.push(s),
@@ -230,9 +243,6 @@ pub(crate) fn classify_args(
 }
 
 /// How one backend spells the two kinds of name a testbench needs.
-///
-/// A backend is fully described by this pair, so adding one is a matter of
-/// supplying it rather than duplicating the argument model below.
 #[derive(Clone, Copy)]
 pub(crate) struct Naming {
     /// A bare identifier safe to embed in generated variable names.
@@ -243,96 +253,37 @@ pub(crate) struct Naming {
 }
 
 impl Naming {
-    /// The backend spelling of the port named `{prefix}{name}{suffix}`.
-    fn signal(self, prefix: &str, name: &str, suffix: &str) -> String {
-        (self.port)(&format!("{prefix}{name}{suffix}"))
+    /// The backend spelling of the port named `{name}{suffix}`.
+    fn signal(self, name: &str, suffix: &str) -> String {
+        (self.port)(&format!("{name}{suffix}"))
     }
 }
 
-/// AXI4 signal names for a single mmap port, in one backend's spelling.
-pub(crate) struct AxiSignals {
-    pub araddr: String,
-    pub arburst: String,
-    pub arcache: String,
-    pub arid: String,
-    pub arlen: String,
-    pub arlock: String,
-    pub arprot: String,
-    pub arqos: String,
-    pub arready: String,
-    pub arsize: String,
-    pub arvalid: String,
-    pub awaddr: String,
-    pub awburst: String,
-    pub awcache: String,
-    pub awid: String,
-    pub awlen: String,
-    pub awlock: String,
-    pub awprot: String,
-    pub awqos: String,
-    pub awready: String,
-    pub awsize: String,
-    pub awvalid: String,
-    pub bid: String,
-    pub bready: String,
-    pub bresp: String,
-    pub bvalid: String,
-    pub rdata: String,
-    pub rid: String,
-    pub rlast: String,
-    pub rready: String,
-    pub rresp: String,
-    pub rvalid: String,
-    pub wdata: String,
-    pub wlast: String,
-    pub wready: String,
-    pub wstrb: String,
-    pub wvalid: String,
-}
-
-impl AxiSignals {
-    fn new(name: &str, naming: Naming) -> Self {
-        let sig = |prefix: &str, name: &str, suffix: &str| naming.signal(prefix, name, suffix);
-        Self {
-            araddr: sig("m_axi_", name, "_ARADDR"),
-            arburst: sig("m_axi_", name, "_ARBURST"),
-            arcache: sig("m_axi_", name, "_ARCACHE"),
-            arid: sig("m_axi_", name, "_ARID"),
-            arlen: sig("m_axi_", name, "_ARLEN"),
-            arlock: sig("m_axi_", name, "_ARLOCK"),
-            arprot: sig("m_axi_", name, "_ARPROT"),
-            arqos: sig("m_axi_", name, "_ARQOS"),
-            arready: sig("m_axi_", name, "_ARREADY"),
-            arsize: sig("m_axi_", name, "_ARSIZE"),
-            arvalid: sig("m_axi_", name, "_ARVALID"),
-            awaddr: sig("m_axi_", name, "_AWADDR"),
-            awburst: sig("m_axi_", name, "_AWBURST"),
-            awcache: sig("m_axi_", name, "_AWCACHE"),
-            awid: sig("m_axi_", name, "_AWID"),
-            awlen: sig("m_axi_", name, "_AWLEN"),
-            awlock: sig("m_axi_", name, "_AWLOCK"),
-            awprot: sig("m_axi_", name, "_AWPROT"),
-            awqos: sig("m_axi_", name, "_AWQOS"),
-            awready: sig("m_axi_", name, "_AWREADY"),
-            awsize: sig("m_axi_", name, "_AWSIZE"),
-            awvalid: sig("m_axi_", name, "_AWVALID"),
-            bid: sig("m_axi_", name, "_BID"),
-            bready: sig("m_axi_", name, "_BREADY"),
-            bresp: sig("m_axi_", name, "_BRESP"),
-            bvalid: sig("m_axi_", name, "_BVALID"),
-            rdata: sig("m_axi_", name, "_RDATA"),
-            rid: sig("m_axi_", name, "_RID"),
-            rlast: sig("m_axi_", name, "_RLAST"),
-            rready: sig("m_axi_", name, "_RREADY"),
-            rresp: sig("m_axi_", name, "_RRESP"),
-            rvalid: sig("m_axi_", name, "_RVALID"),
-            wdata: sig("m_axi_", name, "_WDATA"),
-            wlast: sig("m_axi_", name, "_WLAST"),
-            wready: sig("m_axi_", name, "_WREADY"),
-            wstrb: sig("m_axi_", name, "_WSTRB"),
-            wvalid: sig("m_axi_", name, "_WVALID"),
+// Each template field is the lower-case spelling of its AXI suffix.
+// Derive both together so a field cannot silently bind a different pin.
+macro_rules! axi_signals {
+    ($($field:ident),+ $(,)?) => {
+        pub(crate) struct AxiSignals {
+            $(pub $field: String,)+
         }
-    }
+
+        impl AxiSignals {
+            fn new(name: &str, naming: Naming) -> Self {
+                let prefix = format!("{}{name}_", tapa_protocol::M_AXI_PREFIX);
+                Self {
+                    $($field: naming.signal(&prefix, &stringify!($field).to_ascii_uppercase()),)+
+                }
+            }
+        }
+    };
+}
+
+axi_signals! {
+    araddr, arburst, arcache, arid, arlen, arlock, arprot, arqos, arready, arsize, arvalid,
+    awaddr, awburst, awcache, awid, awlen, awlock, awprot, awqos, awready, awsize, awvalid,
+    bid, bready, bresp, bvalid,
+    rdata, rid, rlast, rready, rresp, rvalid,
+    wdata, wlast, wready, wstrb, wvalid,
 }
 
 /// Stream signal names for a single stream port.
@@ -353,20 +304,19 @@ pub(crate) struct StreamSignals {
 
 impl StreamSignals {
     fn new(name: &str, peek_name: &str, naming: Naming) -> Self {
-        let sig = |prefix: &str, name: &str, suffix: &str| naming.signal(prefix, name, suffix);
         Self {
-            empty_n: sig("", name, "_empty_n"),
-            dout: sig("", name, "_dout"),
-            din: sig("", name, "_din"),
-            read: sig("", name, "_read"),
-            full_n: sig("", name, "_full_n"),
-            write: sig("", name, "_write"),
-            tdata: sig("", name, "_TDATA"),
-            tvalid: sig("", name, "_TVALID"),
-            tready: sig("", name, "_TREADY"),
-            tlast: sig("", name, "_TLAST"),
-            peek_empty_n: sig("", peek_name, "_empty_n"),
-            peek_dout: sig("", peek_name, "_dout"),
+            empty_n: naming.signal(name, "_empty_n"),
+            dout: naming.signal(name, "_dout"),
+            din: naming.signal(name, "_din"),
+            read: naming.signal(name, "_read"),
+            full_n: naming.signal(name, "_full_n"),
+            write: naming.signal(name, "_write"),
+            tdata: naming.signal(name, "_TDATA"),
+            tvalid: naming.signal(name, "_TVALID"),
+            tready: naming.signal(name, "_TREADY"),
+            tlast: naming.signal(name, "_TLAST"),
+            peek_empty_n: naming.signal(peek_name, "_empty_n"),
+            peek_dout: naming.signal(peek_name, "_dout"),
         }
     }
 }
@@ -391,31 +341,6 @@ pub(crate) struct MmapArg {
     /// ARLOCK/AWLOCK width the packaged RTL declares. AXI4 uses one bit while
     /// older AXI3 modules use two; only xsim needs to mirror it.
     pub lock_width: usize,
-}
-
-/// The shared `MmapArg` fields for one spec arg: naming, the direct-offset
-/// port probe, the byte width, the base address. Each backend overlays its
-/// extras (xsim's AXI id/lock widths).
-pub(super) fn mmap_arg_from_spec(
-    naming: Naming,
-    arg: &ArgSpec,
-    verilog_contents: &[String],
-    base_addresses: &HashMap<String, u64>,
-    reg_offset: u32,
-) -> MmapArg {
-    let data_width = match &arg.kind {
-        ArgKind::Mmap { data_width, .. } => *data_width,
-        ArgKind::Scalar { .. } | ArgKind::Stream { .. } => unreachable!(),
-    };
-    let offset_port = direct_offset_port_name(verilog_contents, &arg.name);
-    MmapArg::new(
-        naming,
-        &arg.name,
-        &offset_port,
-        (data_width as usize).div_ceil(8),
-        base_addresses.get(&arg.name).copied().unwrap_or(0),
-        reg_offset,
-    )
 }
 
 impl MmapArg {
@@ -573,13 +498,9 @@ mod tests {
             spec,
             &HashMap::new(),
             &[],
-            |arg, offset| super::MmapArg::new(naming, &arg.name, &arg.name, 4, 0, offset),
-            |arg, _, offset, bytes| {
-                super::ScalarArg::new(naming, &arg.name, String::new(), offset, bytes)
-            },
-            |arg, width, bits, peek, axis| {
-                super::StreamArg::new(naming, &arg.name, width, bits, peek, axis)
-            },
+            &HashMap::new(),
+            naming,
+            |_, _| String::new(),
         )?;
         Ok(scalars
             .iter()

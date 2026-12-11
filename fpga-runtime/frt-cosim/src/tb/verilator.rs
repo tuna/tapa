@@ -49,27 +49,13 @@ impl<'a> VerilatorTbGenerator<'a> {
         let mode_str = self.spec.mode.as_str();
 
         let verilog_contents = read_verilog_contents(self.spec);
-        let base_addresses = self.base_addresses;
-
         let (mmap_args, scalar_args, stream_args, stream_out_args) = classify_args(
             self.spec,
             self.scalar_values,
             &verilog_contents,
-            |arg, offset| {
-                super::mmap_arg_from_spec(NAMING, arg, &verilog_contents, base_addresses, offset)
-            },
-            |arg, _width, offset, bytes| {
-                ScalarArg::new(
-                    NAMING,
-                    &arg.name,
-                    bytes_to_cpp_initializer(bytes),
-                    offset,
-                    bytes,
-                )
-            },
-            |arg, width_bytes, bits, peek, axis| {
-                StreamArg::new(NAMING, &arg.name, width_bytes, bits, peek, axis)
-            },
+            self.base_addresses,
+            NAMING,
+            |_, bytes| bytes_to_cpp_initializer(bytes),
         )?;
 
         let tmpl = TbTemplate {
