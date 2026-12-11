@@ -2,8 +2,8 @@
 //! the package `tapa compile --aie-sim` builds, beside the host program.
 //!
 //! The package holds the compiled graph (`Work/`) and `manifest.json`,
-//! which `tapa-cli` writes (`steps/meta/aie_sim.rs`; the structs below read
-//! that same contract). Each run gets a fresh directory beside the package's
+//! which `tapa-cli` writes using [`tapa_ir::aie::package`].
+//! Each run gets a fresh directory beside the package's
 //! `Work/`: `rtp.txt` holds the runtime parameters the graph's entry point
 //! reads, and each PL <-> AI Engine stream (PLIO) has a file there.
 //!
@@ -40,92 +40,17 @@ use std::thread::JoinHandle;
 use std::time::Instant;
 
 use frt_shm::SharedMemoryQueue;
-use serde::Deserialize;
+use tapa_ir::aie::package::{HostStream as Plio, Manifest, GMIO_FRAMES_FILE, MANIFEST};
 
 use crate::device::{AieSimulation, BufferAccess, Device, HostStream};
 use crate::error::{FrtError, Result};
 use crate::host_frames::POLL;
-
-/// The file that makes a directory a package.
-pub const MANIFEST: &str = "manifest.json";
-
-#[derive(Debug, Deserialize)]
-struct Manifest {
-    simulator: Simulator,
-    /// The top's scalar arguments by kernel argument index.
-    scalars: Vec<ScalarArg>,
-    /// The scalar behind each line of `rtp.txt`, in order.
-    runtime_parameters: Vec<String>,
-    plios: Vec<Plio>,
-    /// The GMIOs of a PL-less top: its own stream arguments.
-    #[serde(default)]
-    gmios: Vec<Plio>,
-    /// The upper task instances the graph was built with inlined.
-    inlined: Vec<tapa_ir::InlinedInstance>,
-    /// The AI Engine tasks' `async_mmap` ports, served over PLIOs.
-    #[serde(default)]
-    memories: Vec<tapa_ir::MemoryCrossing>,
-}
-
-#[derive(Debug, Clone, Copy, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "lowercase")]
-enum Simulator {
-    X86sim,
-    Aiesim,
-}
-
-impl Simulator {
-    const fn program(self) -> &'static str {
-        match self {
-            Self::X86sim => "x86simulator",
-            Self::Aiesim => "aiesimulator",
-        }
-    }
-
-    /// `x86simulator` reads a named pipe as data arrives; `aiesimulator`
-    /// reads each input once, to its end, when it starts, so it can only
-    /// replay a finished software run.
-    const fn mode(self) -> AieSimulation {
-        match self {
-            Self::X86sim => AieSimulation::Live,
-            Self::Aiesim => AieSimulation::Replay,
-        }
-    }
-}
 
 /// Where a run's simulator writes its output PLIO files, under `data/`; its
 /// input files are under `data/` of the run directory itself. Both are
 /// passed explicitly: `aiesimulator` does not find them relative to its
 /// working directory when `Work/` is a link.
 const OUTPUT_DIR: &str = "out";
-
-/// The file of a replay's expected frame count per output GMIO, one line
-/// each in manifest order, which the graph's entry point reads
-/// (`tapa-xilinx`'s `GMIO_FRAMES_FILE`).
-const GMIO_FRAMES_FILE: &str = "frames.txt";
-
-#[derive(Debug, Deserialize)]
-struct ScalarArg {
-    index: u32,
-    name: String,
-}
-
-/// A stream between the host and the graph: a PLIO, or a GMIO whose
-/// beat and transfer are a frame.
-#[derive(Debug, Clone, Deserialize)]
-struct Plio {
-    index: u32,
-    name: String,
-    /// The host side writes it and the AI Engine reads it.
-    input: bool,
-    element_words: u32,
-    beat_words: u32,
-    transfer_words: u32,
-    /// Listed among the GMIOs; its file is the entry point's, under `data/`
-    /// either way.
-    #[serde(skip)]
-    gmio: bool,
-}
 
 pub struct AieSimDevice {
     package: PathBuf,
@@ -135,8 +60,8 @@ pub struct AieSimDevice {
     state: State,
 }
 
-/// A PLIO and the words pushed on it.
-type Recorded = (Plio, Vec<u32>);
+/// An output file and the words recorded on its host stream.
+type Expected = (PathBuf, Plio, Vec<u32>);
 
 enum State {
     Idle,
@@ -145,13 +70,13 @@ enum State {
     /// The host's software run is still pushing on the streams.
     Recording {
         stop: Arc<AtomicBool>,
-        copies: Vec<(Plio, JoinHandle<Result<Vec<u32>>>)>,
+        copies: Vec<JoinHandle<Result<Vec<u32>>>>,
     },
     /// The simulator replays the recorded inputs; the recorded outputs are
     /// what it must write back.
     Replaying {
         run: Run,
-        expected: Vec<Recorded>,
+        expected: Vec<Expected>,
     },
     Finished {
         compute_ns: u64,
@@ -168,7 +93,7 @@ struct Run {
     /// The host killed the run: an output stops waiting for the host to
     /// take its elements, which it may never do.
     killed: Arc<AtomicBool>,
-    relays: Vec<(Plio, JoinHandle<Result<()>>)>,
+    relays: Vec<JoinHandle<Result<()>>>,
 }
 
 impl AieSimDevice {
@@ -179,12 +104,9 @@ impl AieSimDevice {
 
     pub fn open(path: &Path) -> Result<Self> {
         let text = std::fs::read_to_string(path.join(MANIFEST))?;
-        let mut manifest: Manifest = serde_json::from_str(&text).map_err(|e| {
+        let manifest: Manifest = serde_json::from_str(&text).map_err(|e| {
             FrtError::MetadataParse(format!("{}: {e}", path.join(MANIFEST).display()))
         })?;
-        for gmio in &mut manifest.gmios {
-            gmio.gmio = true;
-        }
         Ok(Self {
             package: std::path::absolute(path)?,
             manifest,
@@ -208,19 +130,11 @@ impl AieSimDevice {
         std::os::unix::fs::symlink(self.package.join("Work"), dir.path().join("Work"))?;
         std::fs::create_dir_all(dir.path().join("data"))?;
         let mut rtp = String::new();
-        for name in &self.manifest.runtime_parameters {
-            let index = self
-                .manifest
-                .scalars
-                .iter()
-                .find(|arg| &arg.name == name)
-                .map(|arg| arg.index)
-                .ok_or_else(|| FrtError::AieSim(format!("no scalar argument `{name}`")))?;
-            let bits = self.scalars.get(&index).ok_or_else(|| {
-                FrtError::AieSim(format!("the scalar argument `{name}` was never set"))
+        for arg in &self.manifest.runtime_parameters {
+            let bits = self.scalars.get(&arg.index).ok_or_else(|| {
+                FrtError::AieSim(format!("the scalar argument `{}` was never set", arg.name))
             })?;
-            rtp.push_str(&bits.to_string());
-            rtp.push('\n');
+            let _ = writeln!(rtp, "{bits}");
         }
         std::fs::write(dir.path().join("rtp.txt"), rtp)?;
         Ok(dir)
@@ -232,11 +146,15 @@ impl AieSimDevice {
         let out = File::create(&log)?;
         // The simulator signals its whole process group when it exits, so it
         // gets one of its own instead of the host program's.
-        let mut command = Command::new(simulator.program());
+        let program = match simulator {
+            AieSimulation::Live => "x86simulator",
+            AieSimulation::Replay => "aiesimulator",
+        };
+        let mut command = Command::new(program);
         // x86simulator stops a graph waiting on a GMIO no transfer is posted
         // to, as a deadlock; the graph's entry point posts each input frame
         // from a thread as it arrives, so such waits are not deadlocks.
-        if simulator == Simulator::X86sim && !self.manifest.gmios.is_empty() {
+        if simulator == AieSimulation::Live && !self.manifest.gmios.is_empty() {
             command.arg("--disable-stop-on-deadlock");
         }
         let child = command
@@ -254,8 +172,7 @@ impl AieSimDevice {
             .spawn()
             .map_err(|e| {
                 FrtError::AieSim(format!(
-                    "cannot run `{}` ({e}); source the Vitis `settings64.sh` so it is on PATH",
-                    simulator.program()
+                    "cannot run `{program}` ({e}); source the Vitis `settings64.sh` so it is on PATH"
                 ))
             })?;
         Ok(Run {
@@ -270,19 +187,23 @@ impl AieSimDevice {
     }
 
     /// Every stream the host relays or records.
-    fn streams(&self) -> impl Iterator<Item = &Plio> {
-        self.manifest.plios.iter().chain(&self.manifest.gmios)
+    fn streams(&self) -> impl Iterator<Item = (&Plio, bool)> {
+        self.manifest
+            .plios
+            .iter()
+            .map(|p| (p, false))
+            .chain(self.manifest.gmios.iter().map(|g| (g, true)))
     }
 
     fn start_live(&self) -> Result<Run> {
         let dir = self.run_dir()?;
-        for plio in self.streams().filter(|plio| plio.input) {
-            make_fifo(&plio_file(dir.path(), plio))?;
+        for (plio, gmio) in self.streams().filter(|(plio, _)| plio.input) {
+            make_fifo(&plio_file(dir.path(), plio, gmio))?;
         }
         let mut run = self.spawn(dir)?;
-        for plio in self.streams() {
+        for (plio, gmio) in self.streams() {
             let queue = self.queue(plio)?;
-            let file = plio_file(run.dir.path(), plio);
+            let file = plio_file(run.dir.path(), plio, gmio);
             let (relay, exited, killed) = (
                 plio.clone(),
                 Arc::clone(&run.exited),
@@ -298,7 +219,7 @@ impl AieSimDevice {
                         relay_output(&file, &queue, &relay, &exited, &killed)
                     }
                 })?;
-            run.relays.push((plio.clone(), handle));
+            run.relays.push(handle);
         }
         Ok(run)
     }
@@ -306,33 +227,39 @@ impl AieSimDevice {
     fn start_recording(&self) -> Result<State> {
         let stop = Arc::new(AtomicBool::new(false));
         let mut copies = Vec::new();
-        for plio in self.streams() {
+        for (plio, _) in self.streams() {
             let queue = self.queue(plio)?;
             let (copy, stop) = (plio.clone(), Arc::clone(&stop));
             let handle = std::thread::Builder::new()
                 .name(format!("aiesim-{}", plio.name))
                 .spawn(move || record(&queue, &copy, &stop))?;
-            copies.push((plio.clone(), handle));
+            copies.push(handle);
         }
         Ok(State::Recording { stop, copies })
     }
 
-    fn start_replay(&self, recorded: Vec<Recorded>) -> Result<State> {
+    fn start_replay(&self, copies: Vec<JoinHandle<Result<Vec<u32>>>>) -> Result<State> {
         let dir = self.run_dir()?;
         let mut expected = Vec::new();
         let mut frames = String::new();
-        for (plio, words) in recorded {
+        // Copies and relays are launched in manifest order. Keep the
+        // argument and file location on the manifest throughout the run.
+        for ((plio, gmio), handle) in self.streams().zip(copies) {
+            let words = handle.join().map_err(|_panic| {
+                FrtError::AieSim(format!("the copy of `{}` panicked", plio.name))
+            })??;
+            let file = plio_file(dir.path(), plio, gmio);
             if plio.input {
                 let mut beats = plio::BeatWriter::new(plio.beat_words, plio.transfer_words);
                 let mut text = beats.push(&words);
                 text.push_str(&beats.finish());
-                std::fs::write(plio_file(dir.path(), &plio), text)?;
+                std::fs::write(file, text)?;
             } else {
-                if plio.gmio {
-                    let frame = (plio.transfer_words as usize).max(1);
+                if gmio {
+                    let frame = plio.transfer_words.get() as usize;
                     let _ = writeln!(frames, "{}", words.len().div_ceil(frame));
                 }
-                expected.push((plio, words));
+                expected.push((file, plio.clone(), words));
             }
         }
         std::fs::write(dir.path().join(GMIO_FRAMES_FILE), frames)?;
@@ -342,14 +269,14 @@ impl AieSimDevice {
         })
     }
 
-    fn reap(&mut self, mut run: Run, expected: &[Recorded]) -> Result<()> {
+    fn reap(&mut self, mut run: Run, expected: &[Expected]) -> Result<()> {
         let status = run.child.wait()?;
         run.exited.store(true, Ordering::Release);
         self.state = State::Finished {
             compute_ns: crate::elapsed_ns(run.started),
         };
         let mut failure = (!status.success()).then_some(FrtError::SimFailed(status));
-        for (plio, handle) in run.relays {
+        for ((plio, _), handle) in self.streams().zip(run.relays) {
             let error = match handle.join() {
                 Ok(result) => result.err(),
                 Err(_) => Some(FrtError::AieSim(format!(
@@ -360,7 +287,7 @@ impl AieSimDevice {
             failure = failure.or(error);
         }
         if failure.is_none() && !expected.is_empty() {
-            failure = check_outputs(run.dir.path(), expected).err();
+            failure = check_outputs(expected).err();
         }
         if let Some(error) = failure {
             if let Ok(text) = std::fs::read_to_string(&run.log) {
@@ -375,8 +302,8 @@ impl AieSimDevice {
 
 /// Where a stream's file is in a run directory: the simulator writes a
 /// PLIO output under `out/`, and everything else is under `data/`.
-fn plio_file(dir: &Path, plio: &Plio) -> PathBuf {
-    if plio.input || plio.gmio {
+fn plio_file(dir: &Path, plio: &Plio, gmio: bool) -> PathBuf {
+    if plio.input || gmio {
         dir.join("data")
     } else {
         dir.join(OUTPUT_DIR).join("data")
@@ -384,34 +311,21 @@ fn plio_file(dir: &Path, plio: &Plio) -> PathBuf {
     .join(format!("{}.txt", plio.name))
 }
 
-/// The recorded copies once the host has closed every one.
-fn join_copies(copies: Vec<(Plio, JoinHandle<Result<Vec<u32>>>)>) -> Result<Vec<Recorded>> {
-    copies
-        .into_iter()
-        .map(|(plio, handle)| {
-            let words = handle.join().map_err(|_panic| {
-                FrtError::AieSim(format!("the copy of `{}` panicked", plio.name))
-            })??;
-            Ok((plio, words))
-        })
-        .collect()
-}
-
 /// Compares each output the simulator wrote with what software simulation
 /// pushed on it, printing one line per output with its timing.
-fn check_outputs(dir: &Path, expected: &[Recorded]) -> Result<()> {
+fn check_outputs(expected: &[Expected]) -> Result<()> {
     let mut differing = Vec::new();
-    for (plio, want) in expected {
+    for (file, plio, want) in expected {
         let mut parser = plio::LineParser::default();
         let mut got = Vec::new();
         // An output the graph never wrote to has no file.
-        if let Ok(text) = std::fs::read(plio_file(dir, plio)) {
+        if let Ok(text) = std::fs::read(file) {
             parser.feed(&text, &mut got);
             parser.feed(b"\n", &mut got);
         }
         let mut line = format!("{}: {} of {} words", plio.name, got.len(), want.len());
         line.push_str(&plio::timing(&parser.beat_times_ns));
-        if let Some(index) = plio::first_mismatch(&got, want, plio.transfer_words as usize) {
+        if let Some(index) = plio::first_mismatch(&got, want, plio.transfer_words.get() as usize) {
             differing.push(plio.name.clone());
             let _ = match (got.get(index), want.get(index)) {
                 (Some(got), Some(want)) => write!(
@@ -437,7 +351,7 @@ fn check_outputs(dir: &Path, expected: &[Recorded]) -> Result<()> {
 impl Device for AieSimDevice {
     fn host_streams(&self) -> Vec<HostStream> {
         self.streams()
-            .map(|plio| HostStream {
+            .map(|(plio, _)| HostStream {
                 index: plio.index,
                 name: plio.name.clone(),
                 kernel_reads: plio.input,
@@ -454,7 +368,7 @@ impl Device for AieSimDevice {
     }
 
     fn aie_simulation(&self) -> Option<AieSimulation> {
-        Some(self.manifest.simulator.mode())
+        Some(self.manifest.simulator)
     }
 
     fn set_scalar_arg(&mut self, index: u32, value: &[u8]) -> Result<()> {
@@ -487,7 +401,7 @@ impl Device for AieSimDevice {
     }
 
     fn exec(&mut self) -> Result<()> {
-        self.state = match self.manifest.simulator.mode() {
+        self.state = match self.manifest.simulator {
             AieSimulation::Live => State::Live(self.start_live()?),
             AieSimulation::Replay => self.start_recording()?,
         };
@@ -498,7 +412,7 @@ impl Device for AieSimDevice {
         match std::mem::replace(&mut self.state, State::Finished { compute_ns: 0 }) {
             State::Live(run) => self.reap(run, &[]),
             State::Recording { copies, .. } => {
-                let replay = self.start_replay(join_copies(copies)?)?;
+                let replay = self.start_replay(copies)?;
                 self.state = replay;
                 self.finish()
             }
@@ -529,13 +443,13 @@ impl Device for AieSimDevice {
     // A replay starts its simulator once the host has closed every copy.
     fn is_finished(&mut self) -> Result<bool> {
         if let State::Recording { copies, .. } = &self.state {
-            if copies.iter().all(|(_, handle)| handle.is_finished()) {
+            if copies.iter().all(JoinHandle::is_finished) {
                 let State::Recording { copies, .. } =
                     std::mem::replace(&mut self.state, State::Finished { compute_ns: 0 })
                 else {
                     unreachable!("matched just above")
                 };
-                self.state = self.start_replay(join_copies(copies)?)?;
+                self.state = self.start_replay(copies)?;
             }
         }
         Ok(match &mut self.state {
@@ -606,7 +520,7 @@ fn block_sigpipe() {
 /// of the host's encodings put the flag right after the data, which for an
 /// AI Engine stream element is a whole number of 32-bit words.
 const fn eot_offset(plio: &Plio) -> usize {
-    plio.element_words as usize * 4
+    plio.element_words.get() as usize * 4
 }
 
 /// The element's data as little-endian 32-bit words.
@@ -713,7 +627,7 @@ fn relay_output(
     let mut queue = SharedMemoryQueue::open(queue)?;
     check_width(&queue, plio)?;
     let width = queue.width();
-    let per_element = plio.element_words as usize;
+    let per_element = plio.element_words.get() as usize;
     let mut parser = plio::LineParser::default();
     let mut words = Vec::new();
     let mut input: Option<File> = None;

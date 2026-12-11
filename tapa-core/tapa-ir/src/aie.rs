@@ -13,6 +13,8 @@
 //! PL drives the graph a PLIO to a ring in a PL kernel TAPA builds for the
 //! top ([`TopFrames`]).
 
+pub mod package;
+
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 

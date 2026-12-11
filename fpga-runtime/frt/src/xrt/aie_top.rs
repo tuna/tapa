@@ -27,12 +27,11 @@ use super::api::{
     SYNC_TO_DEVICE,
 };
 use super::device::{bootstrap_emulation_env_once, check, load_xclbin, non_null, update_rtps};
-use super::metadata::{
-    extract_platform_vbnv, parse_aie_graph, xclbin_target, AieGraph, AieTopArguments, GmioArgument,
-};
+use super::metadata::{extract_platform_vbnv, parse_aie_graph, xclbin_target, AieGraph};
 use crate::device::{BufferAccess, Device};
 use crate::error::{FrtError, Result};
 use crate::host_frames::{FrameQueue, HostQueue, POLL};
+use tapa_ir::aie::package::{HostStream, TopArguments};
 
 /// An XRT handle the pumps share with the device.
 #[derive(Clone, Copy)]
@@ -46,7 +45,7 @@ unsafe impl Sync for Shared {}
 
 /// One GMIO and the host queue bound to it for the current run.
 struct Pump {
-    gmio: GmioArgument,
+    gmio: HostStream,
     name: CString,
     frames: FrameQueue,
     /// Output frames delivered so far, over every run.
@@ -76,7 +75,7 @@ pub struct XrtAieTopDevice {
 unsafe impl Send for XrtAieTopDevice {}
 
 impl XrtAieTopDevice {
-    pub fn open(xclbin_path: &Path, bytes: &[u8], arguments: AieTopArguments) -> Result<Self> {
+    pub fn open(xclbin_path: &Path, bytes: &[u8], arguments: TopArguments) -> Result<Self> {
         let meta = parse_aie_graph(bytes)?.ok_or_else(|| {
             FrtError::MetadataParse(format!(
                 "the xclbin of `{}` runs on the AI Engine but carries no TAPA graph",
@@ -113,7 +112,8 @@ impl XrtAieTopDevice {
             .map(|gmio| {
                 let name = CString::new(gmio.name.clone())
                     .map_err(|e| FrtError::Xrt(format!("GMIO name: {e}")))?;
-                let frames = FrameQueue::new(gmio.name.clone(), gmio.element_words as usize * 4);
+                let frames =
+                    FrameQueue::new(gmio.name.clone(), gmio.element_words.get() as usize * 4);
                 Ok(Arc::new(Pump {
                     gmio,
                     name,
@@ -368,7 +368,7 @@ fn set_drains(api: &Api, graph: Shared, drains: &[CString], on: bool) -> Result<
 
 /// Moves one GMIO's frames until the device stops it.
 fn run_pump(api: &Api, gmio: &GmioApi, device: Shared, pump: &Pump) -> Result<()> {
-    let bytes = pump.gmio.transfer_words as usize * 4;
+    let bytes = pump.gmio.transfer_words.get() as usize * 4;
     // SAFETY: live device; default flags in the default memory group.
     let bo = non_null(
         unsafe { (api.bo_alloc)(device.0, bytes, 0, 0) },
@@ -434,7 +434,7 @@ mod tests {
     use frt_shm::SharedMemoryQueue;
 
     /// A top on the AI Engine with the given GMIOs, over `fake`.
-    fn device(fake: &'static Fake, gmios: Vec<GmioArgument>) -> XrtAieTopDevice {
+    fn device(fake: &'static Fake, gmios: Vec<HostStream>) -> XrtAieTopDevice {
         let drains = gmios
             .iter()
             .any(|gmio| !gmio.input)
@@ -482,12 +482,13 @@ mod tests {
     fn a_graph_writing_no_gmio_runs_once_per_invoke() {
         let fake = Fake::leak();
         let queue = SharedMemoryQueue::create("aie_top_input", 4, 5).expect("queue");
-        let input = GmioArgument {
+        let input = HostStream {
             index: 0,
             name: "in".into(),
             input: true,
-            element_words: 1,
-            transfer_words: 4,
+            element_words: std::num::NonZeroU32::MIN,
+            beat_words: 4.try_into().unwrap(),
+            transfer_words: 4.try_into().unwrap(),
         };
         let mut top = device(fake, vec![input]);
         top.set_stream_arg(0, &queue.path().to_string_lossy())

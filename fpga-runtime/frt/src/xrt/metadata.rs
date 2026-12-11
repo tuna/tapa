@@ -7,6 +7,7 @@
 
 use crate::error::{FrtError, Result};
 use std::collections::HashMap;
+use tapa_ir::aie::package::TopArguments;
 
 pub fn extract_embedded_xml(xclbin: &[u8]) -> Result<String> {
     const MAGIC: &[u8; 8] = b"xclbin2\0";
@@ -101,31 +102,8 @@ fn xclbin_section(xclbin: &[u8], kind: u32) -> Option<&[u8]> {
 /// the AI Engine.
 const USER_METADATA: u32 = 16;
 
-/// The arguments of a top on the AI Engine, which has no PL kernel and so
-/// no kernel in the xclbin's embedded metadata (`tapa-cli`'s `Arguments`).
-#[derive(Debug, Clone, serde::Deserialize)]
-pub struct AieTopArguments {
-    pub top: String,
-    pub gmios: Vec<GmioArgument>,
-}
-
-/// A stream argument of a top on the AI Engine: a GMIO moving one frame
-/// per transfer.
-#[derive(Debug, Clone, serde::Deserialize)]
-pub struct GmioArgument {
-    pub index: u32,
-    /// The GMIO's logical name.
-    pub name: String,
-    /// The host writes it and the AI Engine reads it.
-    pub input: bool,
-    /// 32-bit words per stream element.
-    pub element_words: u32,
-    /// 32-bit words per frame, one transfer.
-    pub transfer_words: u32,
-}
-
 /// The arguments of a top on the AI Engine, when the xclbin is one.
-pub fn parse_aie_top_arguments(xclbin: &[u8]) -> Result<Option<AieTopArguments>> {
+pub fn parse_aie_top_arguments(xclbin: &[u8]) -> Result<Option<TopArguments>> {
     let Some(section) = xclbin_section(xclbin, USER_METADATA) else {
         return Ok(None);
     };

@@ -10,6 +10,8 @@
 //! reads both as the data arrives, so each side keeps the partial beat or
 //! line between calls.
 
+use std::num::NonZeroU32;
+
 /// Turns a stream of words into input beat lines.
 pub struct BeatWriter {
     beat_words: usize,
@@ -19,11 +21,10 @@ pub struct BeatWriter {
 }
 
 impl BeatWriter {
-    pub fn new(beat_words: u32, transfer_words: u32) -> Self {
-        let beat_words = (beat_words as usize).max(1);
+    pub fn new(beat_words: NonZeroU32, transfer_words: NonZeroU32) -> Self {
         Self {
-            beat_words,
-            transfer_words: (transfer_words as usize).max(beat_words),
+            beat_words: beat_words.get() as usize,
+            transfer_words: transfer_words.get() as usize,
             pending: Vec::new(),
             words: 0,
         }
@@ -150,16 +151,19 @@ mod tests {
 
     #[test]
     fn input_beats_pad_to_a_whole_transfer_and_output_timestamps_scale() {
-        let mut writer = BeatWriter::new(4, 4);
+        let beats = |beat: u32, transfer: u32| {
+            BeatWriter::new(beat.try_into().unwrap(), transfer.try_into().unwrap())
+        };
+        let mut writer = beats(4, 4);
         assert_eq!(writer.push(&[1, 2, 3]), "");
         assert_eq!(writer.push(&[0xffff_ffff, 5]), "TLAST\n1 2 3 -1\n");
         assert_eq!(writer.finish(), "TLAST\n5 0 0 0\n");
-        let mut frames = BeatWriter::new(2, 4);
+        let mut frames = beats(2, 4);
         assert_eq!(frames.push(&[1, 2]), "TLAST\n1 2\n");
         assert_eq!(frames.finish(), "TLAST\n0 0\n", "a partial frame is padded");
         // aiesimulator applies a `TLAST` line to the beat after it: a lone
         // word with its `TLAST` after it waited forever in the interface.
-        assert_eq!(BeatWriter::new(1, 1).push(&[63]), "TLAST\n63\n");
+        assert_eq!(beats(1, 1).push(&[63]), "TLAST\n63\n");
 
         let mut parser = LineParser::default();
         let mut words = Vec::new();

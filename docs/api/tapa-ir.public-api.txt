@@ -1,5 +1,206 @@
 pub mod tapa_ir
 pub mod tapa_ir::aie
+pub mod tapa_ir::aie::package
+pub enum tapa_ir::aie::package::AieSimulation
+pub tapa_ir::aie::package::AieSimulation::Live
+pub tapa_ir::aie::package::AieSimulation::Replay
+impl core::clone::Clone for tapa_ir::aie::package::AieSimulation
+pub fn tapa_ir::aie::package::AieSimulation::clone(&self) -> tapa_ir::aie::package::AieSimulation
+impl core::cmp::Eq for tapa_ir::aie::package::AieSimulation
+impl core::cmp::PartialEq for tapa_ir::aie::package::AieSimulation
+pub fn tapa_ir::aie::package::AieSimulation::eq(&self, &tapa_ir::aie::package::AieSimulation) -> bool
+impl core::fmt::Debug for tapa_ir::aie::package::AieSimulation
+pub fn tapa_ir::aie::package::AieSimulation::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for tapa_ir::aie::package::AieSimulation
+impl core::marker::StructuralPartialEq for tapa_ir::aie::package::AieSimulation
+impl serde_core::ser::Serialize for tapa_ir::aie::package::AieSimulation
+pub fn tapa_ir::aie::package::AieSimulation::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
+impl<'de> serde_core::de::Deserialize<'de> for tapa_ir::aie::package::AieSimulation
+pub fn tapa_ir::aie::package::AieSimulation::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
+impl core::marker::Freeze for tapa_ir::aie::package::AieSimulation
+impl core::marker::Send for tapa_ir::aie::package::AieSimulation
+impl core::marker::Sync for tapa_ir::aie::package::AieSimulation
+impl core::marker::Unpin for tapa_ir::aie::package::AieSimulation
+impl core::marker::UnsafeUnpin for tapa_ir::aie::package::AieSimulation
+impl core::panic::unwind_safe::RefUnwindSafe for tapa_ir::aie::package::AieSimulation
+impl core::panic::unwind_safe::UnwindSafe for tapa_ir::aie::package::AieSimulation
+impl<Q, K> equivalent::Equivalent<K> for tapa_ir::aie::package::AieSimulation where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
+pub fn tapa_ir::aie::package::AieSimulation::equivalent(&self, &K) -> bool
+impl<Q, K> hashbrown::Equivalent<K> for tapa_ir::aie::package::AieSimulation where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
+pub fn tapa_ir::aie::package::AieSimulation::equivalent(&self, &K) -> bool
+impl<T, U> core::convert::Into<U> for tapa_ir::aie::package::AieSimulation where U: core::convert::From<T>
+pub fn tapa_ir::aie::package::AieSimulation::into(self) -> U
+impl<T, U> core::convert::TryFrom<U> for tapa_ir::aie::package::AieSimulation where U: core::convert::Into<T>
+pub type tapa_ir::aie::package::AieSimulation::Error = core::convert::Infallible
+pub fn tapa_ir::aie::package::AieSimulation::try_from(U) -> core::result::Result<T, <T as core::convert::TryFrom<U>>::Error>
+impl<T, U> core::convert::TryInto<U> for tapa_ir::aie::package::AieSimulation where U: core::convert::TryFrom<T>
+pub type tapa_ir::aie::package::AieSimulation::Error = <U as core::convert::TryFrom<T>>::Error
+pub fn tapa_ir::aie::package::AieSimulation::try_into(self) -> core::result::Result<U, <U as core::convert::TryFrom<T>>::Error>
+impl<T> alloc::borrow::ToOwned for tapa_ir::aie::package::AieSimulation where T: core::clone::Clone
+pub type tapa_ir::aie::package::AieSimulation::Owned = T
+pub fn tapa_ir::aie::package::AieSimulation::clone_into(&self, &mut T)
+pub fn tapa_ir::aie::package::AieSimulation::to_owned(&self) -> T
+impl<T> core::any::Any for tapa_ir::aie::package::AieSimulation where T: 'static + ?core::marker::Sized
+pub fn tapa_ir::aie::package::AieSimulation::type_id(&self) -> core::any::TypeId
+impl<T> core::borrow::Borrow<T> for tapa_ir::aie::package::AieSimulation where T: ?core::marker::Sized
+pub fn tapa_ir::aie::package::AieSimulation::borrow(&self) -> &T
+impl<T> core::borrow::BorrowMut<T> for tapa_ir::aie::package::AieSimulation where T: ?core::marker::Sized
+pub fn tapa_ir::aie::package::AieSimulation::borrow_mut(&mut self) -> &mut T
+impl<T> core::clone::CloneToUninit for tapa_ir::aie::package::AieSimulation where T: core::clone::Clone
+pub unsafe fn tapa_ir::aie::package::AieSimulation::clone_to_uninit(&self, *mut u8)
+impl<T> core::convert::From<T> for tapa_ir::aie::package::AieSimulation
+pub fn tapa_ir::aie::package::AieSimulation::from(T) -> T
+impl<T> serde_core::de::DeserializeOwned for tapa_ir::aie::package::AieSimulation where T: for<'de> serde_core::de::Deserialize<'de>
+pub struct tapa_ir::aie::package::HostStream
+pub tapa_ir::aie::package::HostStream::beat_words: core::num::nonzero::NonZeroU32
+pub tapa_ir::aie::package::HostStream::element_words: core::num::nonzero::NonZeroU32
+pub tapa_ir::aie::package::HostStream::index: u32
+pub tapa_ir::aie::package::HostStream::input: bool
+pub tapa_ir::aie::package::HostStream::name: alloc::string::String
+pub tapa_ir::aie::package::HostStream::transfer_words: core::num::nonzero::NonZeroU32
+impl core::clone::Clone for tapa_ir::aie::package::HostStream
+pub fn tapa_ir::aie::package::HostStream::clone(&self) -> tapa_ir::aie::package::HostStream
+impl core::fmt::Debug for tapa_ir::aie::package::HostStream
+pub fn tapa_ir::aie::package::HostStream::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl serde_core::ser::Serialize for tapa_ir::aie::package::HostStream
+pub fn tapa_ir::aie::package::HostStream::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
+impl<'de> serde_core::de::Deserialize<'de> for tapa_ir::aie::package::HostStream
+pub fn tapa_ir::aie::package::HostStream::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
+impl core::marker::Freeze for tapa_ir::aie::package::HostStream
+impl core::marker::Send for tapa_ir::aie::package::HostStream
+impl core::marker::Sync for tapa_ir::aie::package::HostStream
+impl core::marker::Unpin for tapa_ir::aie::package::HostStream
+impl core::marker::UnsafeUnpin for tapa_ir::aie::package::HostStream
+impl core::panic::unwind_safe::RefUnwindSafe for tapa_ir::aie::package::HostStream
+impl core::panic::unwind_safe::UnwindSafe for tapa_ir::aie::package::HostStream
+impl<T, U> core::convert::Into<U> for tapa_ir::aie::package::HostStream where U: core::convert::From<T>
+pub fn tapa_ir::aie::package::HostStream::into(self) -> U
+impl<T, U> core::convert::TryFrom<U> for tapa_ir::aie::package::HostStream where U: core::convert::Into<T>
+pub type tapa_ir::aie::package::HostStream::Error = core::convert::Infallible
+pub fn tapa_ir::aie::package::HostStream::try_from(U) -> core::result::Result<T, <T as core::convert::TryFrom<U>>::Error>
+impl<T, U> core::convert::TryInto<U> for tapa_ir::aie::package::HostStream where U: core::convert::TryFrom<T>
+pub type tapa_ir::aie::package::HostStream::Error = <U as core::convert::TryFrom<T>>::Error
+pub fn tapa_ir::aie::package::HostStream::try_into(self) -> core::result::Result<U, <U as core::convert::TryFrom<T>>::Error>
+impl<T> alloc::borrow::ToOwned for tapa_ir::aie::package::HostStream where T: core::clone::Clone
+pub type tapa_ir::aie::package::HostStream::Owned = T
+pub fn tapa_ir::aie::package::HostStream::clone_into(&self, &mut T)
+pub fn tapa_ir::aie::package::HostStream::to_owned(&self) -> T
+impl<T> core::any::Any for tapa_ir::aie::package::HostStream where T: 'static + ?core::marker::Sized
+pub fn tapa_ir::aie::package::HostStream::type_id(&self) -> core::any::TypeId
+impl<T> core::borrow::Borrow<T> for tapa_ir::aie::package::HostStream where T: ?core::marker::Sized
+pub fn tapa_ir::aie::package::HostStream::borrow(&self) -> &T
+impl<T> core::borrow::BorrowMut<T> for tapa_ir::aie::package::HostStream where T: ?core::marker::Sized
+pub fn tapa_ir::aie::package::HostStream::borrow_mut(&mut self) -> &mut T
+impl<T> core::clone::CloneToUninit for tapa_ir::aie::package::HostStream where T: core::clone::Clone
+pub unsafe fn tapa_ir::aie::package::HostStream::clone_to_uninit(&self, *mut u8)
+impl<T> core::convert::From<T> for tapa_ir::aie::package::HostStream
+pub fn tapa_ir::aie::package::HostStream::from(T) -> T
+impl<T> serde_core::de::DeserializeOwned for tapa_ir::aie::package::HostStream where T: for<'de> serde_core::de::Deserialize<'de>
+pub struct tapa_ir::aie::package::Manifest
+pub tapa_ir::aie::package::Manifest::gmios: alloc::vec::Vec<tapa_ir::aie::package::HostStream>
+pub tapa_ir::aie::package::Manifest::inlined: alloc::vec::Vec<tapa_ir::aie::InlinedInstance>
+pub tapa_ir::aie::package::Manifest::memories: alloc::vec::Vec<tapa_ir::aie::MemoryCrossing>
+pub tapa_ir::aie::package::Manifest::plios: alloc::vec::Vec<tapa_ir::aie::package::HostStream>
+pub tapa_ir::aie::package::Manifest::runtime_parameters: alloc::vec::Vec<tapa_ir::aie::package::ScalarArg>
+pub tapa_ir::aie::package::Manifest::simulator: tapa_ir::aie::package::AieSimulation
+impl core::fmt::Debug for tapa_ir::aie::package::Manifest
+pub fn tapa_ir::aie::package::Manifest::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl serde_core::ser::Serialize for tapa_ir::aie::package::Manifest
+pub fn tapa_ir::aie::package::Manifest::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
+impl<'de> serde_core::de::Deserialize<'de> for tapa_ir::aie::package::Manifest
+pub fn tapa_ir::aie::package::Manifest::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
+impl core::marker::Freeze for tapa_ir::aie::package::Manifest
+impl core::marker::Send for tapa_ir::aie::package::Manifest
+impl core::marker::Sync for tapa_ir::aie::package::Manifest
+impl core::marker::Unpin for tapa_ir::aie::package::Manifest
+impl core::marker::UnsafeUnpin for tapa_ir::aie::package::Manifest
+impl core::panic::unwind_safe::RefUnwindSafe for tapa_ir::aie::package::Manifest
+impl core::panic::unwind_safe::UnwindSafe for tapa_ir::aie::package::Manifest
+impl<T, U> core::convert::Into<U> for tapa_ir::aie::package::Manifest where U: core::convert::From<T>
+pub fn tapa_ir::aie::package::Manifest::into(self) -> U
+impl<T, U> core::convert::TryFrom<U> for tapa_ir::aie::package::Manifest where U: core::convert::Into<T>
+pub type tapa_ir::aie::package::Manifest::Error = core::convert::Infallible
+pub fn tapa_ir::aie::package::Manifest::try_from(U) -> core::result::Result<T, <T as core::convert::TryFrom<U>>::Error>
+impl<T, U> core::convert::TryInto<U> for tapa_ir::aie::package::Manifest where U: core::convert::TryFrom<T>
+pub type tapa_ir::aie::package::Manifest::Error = <U as core::convert::TryFrom<T>>::Error
+pub fn tapa_ir::aie::package::Manifest::try_into(self) -> core::result::Result<U, <U as core::convert::TryFrom<T>>::Error>
+impl<T> core::any::Any for tapa_ir::aie::package::Manifest where T: 'static + ?core::marker::Sized
+pub fn tapa_ir::aie::package::Manifest::type_id(&self) -> core::any::TypeId
+impl<T> core::borrow::Borrow<T> for tapa_ir::aie::package::Manifest where T: ?core::marker::Sized
+pub fn tapa_ir::aie::package::Manifest::borrow(&self) -> &T
+impl<T> core::borrow::BorrowMut<T> for tapa_ir::aie::package::Manifest where T: ?core::marker::Sized
+pub fn tapa_ir::aie::package::Manifest::borrow_mut(&mut self) -> &mut T
+impl<T> core::convert::From<T> for tapa_ir::aie::package::Manifest
+pub fn tapa_ir::aie::package::Manifest::from(T) -> T
+impl<T> serde_core::de::DeserializeOwned for tapa_ir::aie::package::Manifest where T: for<'de> serde_core::de::Deserialize<'de>
+pub struct tapa_ir::aie::package::ScalarArg
+pub tapa_ir::aie::package::ScalarArg::index: u32
+pub tapa_ir::aie::package::ScalarArg::name: alloc::string::String
+impl core::fmt::Debug for tapa_ir::aie::package::ScalarArg
+pub fn tapa_ir::aie::package::ScalarArg::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl serde_core::ser::Serialize for tapa_ir::aie::package::ScalarArg
+pub fn tapa_ir::aie::package::ScalarArg::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
+impl<'de> serde_core::de::Deserialize<'de> for tapa_ir::aie::package::ScalarArg
+pub fn tapa_ir::aie::package::ScalarArg::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
+impl core::marker::Freeze for tapa_ir::aie::package::ScalarArg
+impl core::marker::Send for tapa_ir::aie::package::ScalarArg
+impl core::marker::Sync for tapa_ir::aie::package::ScalarArg
+impl core::marker::Unpin for tapa_ir::aie::package::ScalarArg
+impl core::marker::UnsafeUnpin for tapa_ir::aie::package::ScalarArg
+impl core::panic::unwind_safe::RefUnwindSafe for tapa_ir::aie::package::ScalarArg
+impl core::panic::unwind_safe::UnwindSafe for tapa_ir::aie::package::ScalarArg
+impl<T, U> core::convert::Into<U> for tapa_ir::aie::package::ScalarArg where U: core::convert::From<T>
+pub fn tapa_ir::aie::package::ScalarArg::into(self) -> U
+impl<T, U> core::convert::TryFrom<U> for tapa_ir::aie::package::ScalarArg where U: core::convert::Into<T>
+pub type tapa_ir::aie::package::ScalarArg::Error = core::convert::Infallible
+pub fn tapa_ir::aie::package::ScalarArg::try_from(U) -> core::result::Result<T, <T as core::convert::TryFrom<U>>::Error>
+impl<T, U> core::convert::TryInto<U> for tapa_ir::aie::package::ScalarArg where U: core::convert::TryFrom<T>
+pub type tapa_ir::aie::package::ScalarArg::Error = <U as core::convert::TryFrom<T>>::Error
+pub fn tapa_ir::aie::package::ScalarArg::try_into(self) -> core::result::Result<U, <U as core::convert::TryFrom<T>>::Error>
+impl<T> core::any::Any for tapa_ir::aie::package::ScalarArg where T: 'static + ?core::marker::Sized
+pub fn tapa_ir::aie::package::ScalarArg::type_id(&self) -> core::any::TypeId
+impl<T> core::borrow::Borrow<T> for tapa_ir::aie::package::ScalarArg where T: ?core::marker::Sized
+pub fn tapa_ir::aie::package::ScalarArg::borrow(&self) -> &T
+impl<T> core::borrow::BorrowMut<T> for tapa_ir::aie::package::ScalarArg where T: ?core::marker::Sized
+pub fn tapa_ir::aie::package::ScalarArg::borrow_mut(&mut self) -> &mut T
+impl<T> core::convert::From<T> for tapa_ir::aie::package::ScalarArg
+pub fn tapa_ir::aie::package::ScalarArg::from(T) -> T
+impl<T> serde_core::de::DeserializeOwned for tapa_ir::aie::package::ScalarArg where T: for<'de> serde_core::de::Deserialize<'de>
+pub struct tapa_ir::aie::package::TopArguments
+pub tapa_ir::aie::package::TopArguments::gmios: alloc::vec::Vec<tapa_ir::aie::package::HostStream>
+pub tapa_ir::aie::package::TopArguments::top: alloc::string::String
+impl core::fmt::Debug for tapa_ir::aie::package::TopArguments
+pub fn tapa_ir::aie::package::TopArguments::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl serde_core::ser::Serialize for tapa_ir::aie::package::TopArguments
+pub fn tapa_ir::aie::package::TopArguments::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
+impl<'de> serde_core::de::Deserialize<'de> for tapa_ir::aie::package::TopArguments
+pub fn tapa_ir::aie::package::TopArguments::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
+impl core::marker::Freeze for tapa_ir::aie::package::TopArguments
+impl core::marker::Send for tapa_ir::aie::package::TopArguments
+impl core::marker::Sync for tapa_ir::aie::package::TopArguments
+impl core::marker::Unpin for tapa_ir::aie::package::TopArguments
+impl core::marker::UnsafeUnpin for tapa_ir::aie::package::TopArguments
+impl core::panic::unwind_safe::RefUnwindSafe for tapa_ir::aie::package::TopArguments
+impl core::panic::unwind_safe::UnwindSafe for tapa_ir::aie::package::TopArguments
+impl<T, U> core::convert::Into<U> for tapa_ir::aie::package::TopArguments where U: core::convert::From<T>
+pub fn tapa_ir::aie::package::TopArguments::into(self) -> U
+impl<T, U> core::convert::TryFrom<U> for tapa_ir::aie::package::TopArguments where U: core::convert::Into<T>
+pub type tapa_ir::aie::package::TopArguments::Error = core::convert::Infallible
+pub fn tapa_ir::aie::package::TopArguments::try_from(U) -> core::result::Result<T, <T as core::convert::TryFrom<U>>::Error>
+impl<T, U> core::convert::TryInto<U> for tapa_ir::aie::package::TopArguments where U: core::convert::TryFrom<T>
+pub type tapa_ir::aie::package::TopArguments::Error = <U as core::convert::TryFrom<T>>::Error
+pub fn tapa_ir::aie::package::TopArguments::try_into(self) -> core::result::Result<U, <U as core::convert::TryFrom<T>>::Error>
+impl<T> core::any::Any for tapa_ir::aie::package::TopArguments where T: 'static + ?core::marker::Sized
+pub fn tapa_ir::aie::package::TopArguments::type_id(&self) -> core::any::TypeId
+impl<T> core::borrow::Borrow<T> for tapa_ir::aie::package::TopArguments where T: ?core::marker::Sized
+pub fn tapa_ir::aie::package::TopArguments::borrow(&self) -> &T
+impl<T> core::borrow::BorrowMut<T> for tapa_ir::aie::package::TopArguments where T: ?core::marker::Sized
+pub fn tapa_ir::aie::package::TopArguments::borrow_mut(&mut self) -> &mut T
+impl<T> core::convert::From<T> for tapa_ir::aie::package::TopArguments
+pub fn tapa_ir::aie::package::TopArguments::from(T) -> T
+impl<T> serde_core::de::DeserializeOwned for tapa_ir::aie::package::TopArguments where T: for<'de> serde_core::de::Deserialize<'de>
+pub const tapa_ir::aie::package::GMIO_FRAMES_FILE: &str
+pub const tapa_ir::aie::package::MANIFEST: &str
 pub enum tapa_ir::aie::AiePortKind
 pub tapa_ir::aie::AiePortKind::Memory(tapa_ir::aie::AieMemoryPort)
 pub tapa_ir::aie::AiePortKind::Scalar

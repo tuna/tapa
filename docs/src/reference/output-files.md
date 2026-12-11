@@ -27,8 +27,11 @@ writes an `.xo` and its sidecars as above.
 
 `tapa compile --aie-sim` writes a directory at `--output` instead: the AI
 Engine graph compiled for the simulator, and `manifest.json`, which tells
-the runtime how the host's arguments and streams reach it. The host
-executable takes the directory as `--bitstream`. See [AI Engine
+the runtime how the host's arguments and streams reach it. The manifest
+lists each runtime parameter's host argument index and name in the order
+the graph reads them, including repeated uses of the same argument. Stream
+element, beat, and transfer sizes count 32-bit words and must be positive.
+The host executable takes the directory as `--bitstream`. See [AI Engine
 Tasks](../howto/aie.md).
 
 ### `xilinx-slash`

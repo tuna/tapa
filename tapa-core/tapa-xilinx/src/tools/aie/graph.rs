@@ -11,6 +11,7 @@
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
+use tapa_ir::aie::package::{ScalarArg, GMIO_FRAMES_FILE};
 use tapa_ir::port::sanitize_identifier_name;
 use tapa_ir::{
     AieKernel, AieMemoryPort, AiePartition, AiePortKind, AieStream, AieStreamKind, RingPlio,
@@ -50,25 +51,6 @@ pub struct SimMain {
     pub cycles: u64,
 }
 
-/// The top scalar argument behind each runtime parameter, in the order a
-/// simulation entry point reads them.
-#[must_use]
-pub fn runtime_parameters(partition: &AiePartition) -> Vec<String> {
-    let mut args = Vec::new();
-    for kernel in &partition.kernels {
-        for port in &kernel.ports {
-            if let AiePortKind::Scalar {
-                value: ScalarBinding::Runtime(arg),
-                ..
-            } = &port.kind
-            {
-                args.push(arg.clone());
-            }
-        }
-    }
-    args
-}
-
 /// Inputs of [`render_graph`] beyond the partition.
 #[derive(Debug, Clone, Default)]
 pub struct GraphOptions {
@@ -103,12 +85,15 @@ fn rtp_arg(options: &GraphOptions, kernel: &str, arg: &str) -> Result<u32> {
     })
 }
 
-/// File name → contents of every generated source, relative to the graph
-/// directory.
-pub fn render_graph(
-    partition: &AiePartition,
-    options: &GraphOptions,
-) -> Result<BTreeMap<String, String>> {
+/// The generated files and the host arguments their entry point reads.
+#[derive(Debug)]
+pub struct GraphSources {
+    pub files: BTreeMap<String, String>,
+    pub runtime_parameters: Vec<ScalarArg>,
+}
+
+/// Render source paths relative to the graph directory.
+pub fn render_graph(partition: &AiePartition, options: &GraphOptions) -> Result<GraphSources> {
     if let Some(stream) = partition.streams.iter().find(|stream| {
         options.pl_control && (stream.name == "tapa_ctrl" || stream.name == "tapa_ctrl_ret")
     }) {
@@ -141,11 +126,12 @@ pub fn render_graph(
         bindings.push(params.bindings);
     }
     files.insert("kernels.h".to_string(), decls);
-    files.insert(
-        "graph.cpp".to_string(),
-        graph(partition, options, drain, &bindings)?,
-    );
-    Ok(files)
+    let (source, runtime_parameters) = graph(partition, options, drain, &bindings)?;
+    files.insert("graph.cpp".to_string(), source);
+    Ok(GraphSources {
+        files,
+        runtime_parameters,
+    })
 }
 
 /// The ADF scalar type a runtime parameter of `ctype` travels as.
@@ -497,7 +483,7 @@ struct GraphText {
     body: String,
     pins: String,
     /// The simulation entry point writes each runtime parameter in graph order.
-    rtps: Vec<(String, &'static str)>,
+    rtps: Vec<(String, &'static str, ScalarArg)>,
     producers: BTreeMap<usize, End>,
     consumers: BTreeMap<usize, End>,
 }
@@ -567,9 +553,19 @@ impl GraphText {
                     table.insert(stream, End { port, frame });
                 }
                 Binding::Scalar { port, arg, ty } => {
-                    let rtp = rtp_name(rtp_arg(options, &kernel.name, arg)?, &kernel.name, port);
+                    let index = rtp_arg(options, &kernel.name, arg)?;
+                    let rtp = rtp_name(index, &kernel.name, port);
                     self.input_parameter(&k, &rtp, inputs, options.pl_control);
-                    self.rtps.push((rtp, ty));
+                    if options.sim.is_some() {
+                        self.rtps.push((
+                            rtp,
+                            ty,
+                            ScalarArg {
+                                index,
+                                name: arg.to_owned(),
+                            },
+                        ));
+                    }
                     inputs += 1;
                 }
                 Binding::Drain => {
@@ -721,7 +717,7 @@ fn graph(
     options: &GraphOptions,
     drain: bool,
     bindings: &[Vec<Binding<'_>>],
-) -> Result<String> {
+) -> Result<(String, Vec<ScalarArg>)> {
     let mut text = GraphText::default();
     // The PL controller restarts a run-forever graph's buffers at each
     // start (`pl_control::reset_steps`).
@@ -766,7 +762,7 @@ fn graph(
             );
         }
     }
-    Ok(out)
+    Ok((out, text.rtps.into_iter().map(|(_, _, arg)| arg).collect()))
 }
 
 /// What a simulator entry point needs to move GMIO frames. A stream file
@@ -838,13 +834,9 @@ void tapa_feed(adf::input_gmio& gmio, const char* path) {
 }  // namespace
 "#;
 
-/// The file of a replay's expected output frame counts, one line per
-/// output GMIO in stream order (frt writes it).
-const GMIO_FRAMES_FILE: &str = "frames.txt";
-
 fn sim_main(
     partition: &AiePartition,
-    rtps: &[(String, &'static str)],
+    rtps: &[(String, &'static str, ScalarArg)],
     sim: &SimMain,
     drain: bool,
 ) -> Result<String> {
@@ -878,7 +870,7 @@ fn sim_main(
             let _ = writeln!(out, "  {graph}.update({graph}.drain_{}, 0);", kernel.name);
         }
     }
-    for (rtp, ty) in rtps {
+    for (rtp, ty, _) in rtps {
         let _ = writeln!(
             out,
             "  {{\n    uint64_t bits = 0;\n    rtp >> bits;\n    {ty} value;\n    \
@@ -1113,7 +1105,7 @@ mod tests {
             pl_control: false,
             sim: None,
         };
-        let files = render_graph(&partition, &options).expect("render");
+        let files = render_graph(&partition, &options).expect("render").files;
         assert!(
             files["kernels/Scale_0.cc"].contains(
                 "void tapa_aie_Scale_0(output_stream<int32>* tapa_arg0 /* mem.read_addr */, \
@@ -1139,7 +1131,7 @@ mod tests {
         partition: &AiePartition,
         sim: Option<SimMain>,
         pl_control: bool,
-    ) -> BTreeMap<String, String> {
+    ) -> GraphSources {
         let source = |task: &str| KernelSource {
             tu: "design.cpp".into(),
             defines: vec![format!("TAPA_TASK_DEF_{task}")],
@@ -1157,13 +1149,13 @@ mod tests {
         render_graph(partition, &options).expect("render")
     }
 
-    fn render(sim: Option<SimMain>) -> BTreeMap<String, String> {
+    fn render(sim: Option<SimMain>) -> GraphSources {
         render_with_control(&partition(), sim, false)
     }
 
     #[test]
     fn kernels_take_word_ports_and_call_the_task() {
-        let files = render(None);
+        let files = render(None).files;
         assert_eq!(
             files["kernels/Join_0.cc"],
             "// Generated by TAPA: AI Engine kernel `Join_0` of task `Join`.\n\
@@ -1189,14 +1181,14 @@ mod tests {
         graph.kernels.truncate(1);
         graph.kernels[0].ports.clear();
         graph.streams.clear();
-        let files = render_with_control(&graph, None, false);
+        let files = render_with_control(&graph, None, false).files;
         assert!(files["kernels/Fan_0.cc"]
             .contains("void tapa_aie_Fan_0() {\n  tapa::aie::invoke(Fan);\n}"));
     }
 
     #[test]
     fn graph_numbers_ports_per_direction_and_wires_every_stream() {
-        let graph = &render(None)["graph.cpp"];
+        let graph = &render(None).files["graph.cpp"];
         for line in [
             "p_a_q = adf::input_plio::create(\"a_q\", adf::plio_128_bits, \"data/a_q.txt\", \
              312.5);",
@@ -1223,7 +1215,7 @@ mod tests {
 
     #[test]
     fn pl_control_reaches_each_kernel_tile_through_its_own_packet_id() {
-        let graph = &render_with_control(&partition(), None, true)["graph.cpp"];
+        let graph = &render_with_control(&partition(), None, true).files["graph.cpp"];
         for line in [
             "p_tapa_ctrl = adf::input_plio::create(\"tapa_ctrl\", adf::plio_32_bits, \
              \"data/tapa_ctrl.txt\", 312.5);",
@@ -1251,7 +1243,7 @@ mod tests {
             !graph.contains("adf::location<adf::buffer>(k_Fan_0"),
             "{graph}"
         );
-        assert!(!render(None)["graph.cpp"].contains("tapa_ctrl"));
+        assert!(!render(None).files["graph.cpp"].contains("tapa_ctrl"));
 
         for name in ["tapa_ctrl", "tapa_ctrl_ret"] {
             let mut reserved = partition();
@@ -1276,7 +1268,7 @@ mod tests {
         let mut forever = partition();
         forever.run_forever = true;
         forever.kernels[0].ports[1].kind = streams(false, vec![1, 2], Some(8));
-        let graph = &render_with_control(&forever, None, true)["graph.cpp"];
+        let graph = &render_with_control(&forever, None, true).files["graph.cpp"];
         let pins: Vec<&str> = graph
             .lines()
             .filter(|line| line.contains("adf::location<adf::buffer>"))
@@ -1294,14 +1286,17 @@ mod tests {
 
     #[test]
     fn simulator_main_reads_every_runtime_parameter_at_run_time() {
-        let graph = &render(Some(SimMain { cycles: 0 }))["graph.cpp"];
+        let sources = render(Some(SimMain { cycles: 0 }));
+        let graph = &sources.files["graph.cpp"];
         assert!(graph.contains(
             "  std::ifstream rtp(\"rtp.txt\");\n  {\n    uint64_t bits = 0;\n    \
              rtp >> bits;\n    uint64 value;\n    std::memcpy(&value, &bits, sizeof value);\n    \
              tapa_aie.update(tapa_aie.rtp_3_Join_0_n, value);\n  }\n  \
              tapa_aie.run(1);\n  tapa_aie.end();"
         ));
-        assert_eq!(runtime_parameters(&partition()), ["n"]);
+        assert!(
+            matches!(&sources.runtime_parameters[..], [arg] if arg.index == 3 && arg.name == "n")
+        );
         let err = render_graph(
             &partition(),
             &GraphOptions {
@@ -1351,7 +1346,7 @@ mod tests {
             sim: Some(SimMain::default()),
             ..GraphOptions::default()
         };
-        let files = render_graph(&partition, &options).expect("render");
+        let files = render_graph(&partition, &options).expect("render").files;
         let graph = &files["graph.cpp"];
         for line in [
             "g_src = adf::input_gmio::create(\"src\", 256, 1000);",
@@ -1385,7 +1380,9 @@ mod tests {
         partition.kernels[0].stack_bytes = Some(u32::MAX);
         partition.kernels[0].ports[1].kind = streams(false, vec![1], Some(elements));
         partition.streams[1].frame = Some(elements);
-        let files = render_graph(&partition, &options).expect("large frame");
+        let files = render_graph(&partition, &options)
+            .expect("large frame")
+            .files;
         let graph = &files["graph.cpp"];
         assert!(graph.contains("expected_dst * 4294967296"));
         assert!(graph.contains("adf::stack_size(k_Pass_0) = 4294968320;"));
@@ -1462,7 +1459,7 @@ mod tests {
             rtp_args: BTreeMap::from([("k".into(), 0), ("m".into(), 1)]),
             ..GraphOptions::default()
         };
-        let files = render_graph(&partition, &options).expect("render");
+        let files = render_graph(&partition, &options).expect("render").files;
         let kernel = &files["kernels/Pass_0.cc"];
         let mut code = String::new();
         for chunk in kernel.split("/*") {
@@ -1531,7 +1528,7 @@ mod tests {
             pl_control: true,
             ..GraphOptions::default()
         };
-        let files = render_graph(&partition, &options).expect("render");
+        let files = render_graph(&partition, &options).expect("render").files;
         let graph = &files["graph.cpp"];
         for line in [
             "p_dst_count = adf::output_plio::create(\"dst_count\", adf::plio_32_bits,",

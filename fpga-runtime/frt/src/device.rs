@@ -68,19 +68,7 @@ pub enum ExecutionState {
     Finished,
 }
 
-/// How a device that runs only a design's AI Engine graph meets the host's
-/// software tasks over the PLIO streams.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum AieSimulation {
-    /// The host runs only the tasks off the graph's side of the streams and
-    /// closes each stream the device reads once its software producer
-    /// returns; the device relays every stream while the simulator runs.
-    Live,
-    /// The host runs the whole design in software and binds to each stream
-    /// a copy of what was pushed on it, closed once the software run ends;
-    /// the device then replays the inputs and checks the outputs.
-    Replay,
-}
+pub use tapa_ir::aie::package::AieSimulation;
 
 pub trait Device: Send {
     /// The stream arguments the host binds, in argument order. A backend

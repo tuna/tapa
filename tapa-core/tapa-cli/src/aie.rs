@@ -6,10 +6,11 @@
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::fs;
+use std::num::NonZeroU32;
 use std::path::Path;
 
 use camino::{Utf8Path, Utf8PathBuf};
-use serde::Serialize;
+use tapa_ir::aie::package::{HostStream, ScalarArg, TopArguments};
 use tapa_ir::{AiePartition, AieStreamKind, Graph, TopFrames};
 use tapa_xilinx::tools::aie::graph::{render_graph, GraphOptions, KernelSource, SimMain};
 use tapa_xilinx::tools::aie::{AieCompileJob, AieDevice, AieTarget};
@@ -165,14 +166,14 @@ pub struct GraphBuild {
 }
 
 /// Writes the graph sources of `partition` into the build directory (wiped
-/// first) and returns the compile job for it.
+/// first) and returns the compile job and its simulator parameter bindings.
 pub fn prepare(
     work_dir: &Path,
     graph: &Graph,
     partition: &AiePartition,
     args: &[(u32, &tapa_ir::Port)],
     build: GraphBuild,
-) -> Result<AieCompileJob> {
+) -> Result<(AieCompileJob, Vec<ScalarArg>)> {
     let GraphBuild {
         dir,
         target,
@@ -194,11 +195,11 @@ pub fn prepare(
         pl_control,
         sim,
     };
-    let files = render_graph(partition, &options)?;
+    let sources = render_graph(partition, &options)?;
     if dir.exists() {
         fs::remove_dir_all(dir)?;
     }
-    for (name, text) in files {
+    for (name, text) in sources.files {
         let path = dir.join(name);
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent)?;
@@ -244,7 +245,7 @@ pub fn prepare(
     if let Ok(lib) = find_resource(Resource::TapaLibInclude) {
         include_dirs.push(crate::util::utf8(lib));
     }
-    Ok(AieCompileJob::builder()
+    let job = AieCompileJob::builder()
         .graph_dir(dir.to_path_buf())
         .target(target)
         .device(device)
@@ -252,7 +253,8 @@ pub fn prepare(
         .defines(defines)
         .pl_freq_mhz(pl_freq_mhz)
         .pl_control(pl_control)
-        .build())
+        .build();
+    Ok((job, sources.runtime_parameters))
 }
 
 /// `<work_dir>/aie/<name>`.
@@ -350,31 +352,6 @@ pub fn link_config(top: &str, partition: &AiePartition, pl_control: bool) -> Str
     out
 }
 
-/// A stream the host moves to or from the graph: a PLIO, which the host
-/// binds as a stream argument after the top's own, or a GMIO of a top on
-/// the AI Engine, one of the top's own stream arguments. The runtime reads
-/// these fields from a simulation package's manifest and, for a GMIO, from
-/// the xclbin.
-#[derive(Debug, Clone, Serialize)]
-pub struct HostStream {
-    /// The kernel argument index the host binds it at.
-    pub index: u32,
-    /// The PLIO or GMIO logical name, which is also its file name under
-    /// `data/` in a simulation.
-    pub name: String,
-    /// The host side (the PL, or the host itself for a GMIO) writes it and
-    /// the AI Engine reads it.
-    pub input: bool,
-    /// 32-bit words per stream element.
-    pub element_words: u32,
-    /// 32-bit words per beat, one line of its simulation file: a PLIO
-    /// beat, or a GMIO frame.
-    pub beat_words: u32,
-    /// 32-bit words in a whole transfer, a whole beat and a whole frame:
-    /// a final partial one is zero-padded on input.
-    pub transfer_words: u32,
-}
-
 /// The PLIOs and the GMIOs of `partition`, by the kernel argument indices
 /// in `args` (see [`kernel_args`]).
 pub fn host_streams(
@@ -393,22 +370,31 @@ pub fn host_streams(
             AieStreamKind::Gmio { input } => (&mut gmios, input, frame_words),
             AieStreamKind::Net { .. } => continue,
         };
+        let words = |count| {
+            NonZeroU32::new(count).ok_or_else(|| {
+                CliError::Codegen(format!(
+                    "AI Engine stream `{}` needs nonzero element, beat and transfer sizes",
+                    stream.name
+                ))
+            })
+        };
+        let transfer_words = lcm(beat_words, frame_words).ok_or_else(|| {
+            CliError::Codegen(format!(
+                "a whole transfer on `{}` with {beat_words}-word beats and \
+                     {frame_words}-word frames exceeds {} words",
+                stream.name,
+                u32::MAX
+            ))
+        })?;
         list.push(HostStream {
             index: *indices.get(stream.fifo.as_str()).ok_or_else(|| {
                 CliError::InvalidArg(format!("the kernel has no argument `{}`", stream.fifo))
             })?,
             name: stream.name.clone(),
             input,
-            element_words: stream.words,
-            beat_words,
-            transfer_words: lcm(beat_words, frame_words).ok_or_else(|| {
-                CliError::Codegen(format!(
-                    "a whole transfer on `{}` with {beat_words}-word beats and \
-                     {frame_words}-word frames exceeds {} words",
-                    stream.name,
-                    u32::MAX
-                ))
-            })?,
+            element_words: words(stream.words)?,
+            beat_words: words(beat_words)?,
+            transfer_words: words(transfer_words)?,
         });
     }
     Ok((plios, gmios))
@@ -429,20 +415,10 @@ fn lcm(first: u32, second: u32) -> Option<u32> {
 pub const PACKAGE_LIBADF: &str = "libadf.a";
 pub const PACKAGE_ARGUMENTS: &str = "arguments.json";
 
-/// The argument list of a top on the AI Engine, which `tapa link` adds to
-/// the xclbin as `USER_METADATA` for the runtime: the top's name and its
-/// GMIOs. Its scalars are runtime parameters, which `AIE_METADATA` names
-/// after their argument indices.
-#[derive(Debug, Serialize)]
-pub struct Arguments {
-    pub top: String,
-    pub gmios: Vec<HostStream>,
-}
-
-/// [`Arguments`] of a top on the AI Engine, as JSON.
+/// [`TopArguments`] of a top on the AI Engine, as JSON.
 pub fn arguments_json(graph: &Graph, partition: &AiePartition) -> Result<String> {
     let (_, gmios) = host_streams(partition, &kernel_args(graph)?)?;
-    let arguments = Arguments {
+    let arguments = TopArguments {
         top: graph.top.clone(),
         gmios,
     };

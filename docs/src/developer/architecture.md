@@ -82,7 +82,7 @@ string-keyed maps or ad hoc JSON.
 | Component | Owns | Must not own |
 |---|---|---|
 | `tapa-protocol` | Port names, directions, widths, and handshake constants | Compiler state or vendor-tool policy |
-| `tapa-ir` | Task-graph and work-state schemas, bindings, transforms, clock/area types, `FloorplanResult` | File layout, RTL text, tool invocation |
+| `tapa-ir` | Task graph, work state, AI Engine package schemas, bindings, transforms, clock/area types, `FloorplanResult` | File layout, RTL text, tool invocation |
 | `tapa-rtl` | Verilog CST/parsing, typed mutation, and emission | Task graph orchestration or packaging |
 | `tapa-floorplan` | Device models, placement, routing, pipelining, DSE, and XDC rendering | Verilog rewriting or CLI policy |
 | `tapa-codegen` | Conversion from IR and parsed modules to a complete RTL artifact manifest | Process execution and output packaging |
@@ -141,6 +141,11 @@ and mmap interfaces for software simulation.
 `frt-cosim` depends on `tapa-ir` and `tapa-protocol` as its contract crates,
 so archive schema changes are checked by Rust types across the two Cargo
 workspaces. It does not depend on compiler engines or the CLI.
+
+`tapa-ir::aie::package` defines the AI Engine simulator manifest and the
+top-level GMIO arguments shared by `tapa-cli` and `frt`. The graph renderer
+records host argument indices in the order its entry point reads parameters.
+The runtime writes `rtp.txt` in that same order.
 
 The generated C header is another guarded boundary:
 `frt/tests/c_api_header_test.rs` compares the checked-in `c_api.h` with fresh

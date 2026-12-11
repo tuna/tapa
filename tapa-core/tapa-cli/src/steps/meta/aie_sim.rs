@@ -6,16 +6,16 @@
 //! point reads the runtime parameters from `rtp.txt`, and `manifest.json`,
 //! which tells the runtime how the host's arguments and streams reach it.
 //! The runtime's AI Engine simulation backend (`frt`) reads the manifest;
-//! the two structs below and its reader are one contract.
+//! [`tapa_ir::aie::package`] defines both ends of this contract.
 
 use std::path::Path;
 
-use serde::Serialize;
+use tapa_ir::aie::package::{AieSimulation, Manifest, MANIFEST};
 use tapa_ir::{AiePartition, ClockPeriod};
-use tapa_xilinx::tools::aie::graph::{runtime_parameters, SimMain};
+use tapa_xilinx::tools::aie::graph::SimMain;
 use tapa_xilinx::tools::aie::{AieDevice, AieTarget};
 
-use crate::aie::{device, host_streams, kernel_args, prepare, GraphBuild, HostStream};
+use crate::aie::{device, host_streams, kernel_args, prepare, GraphBuild};
 use crate::context::CliContext;
 use crate::error::{CliError, Result};
 use crate::state::work as work_io;
@@ -29,44 +29,12 @@ pub enum AieSim {
     Aiesim,
 }
 
-/// The file naming a directory as a package, and what it says.
-const MANIFEST: &str = "manifest.json";
-
 /// Written as a build starts, so that a build that failed partway, which has
 /// already replaced whatever was there, can be rerun into the same path.
 const BUILD_MARKER: &str = ".tapa-aie-sim-build";
 
 /// Cycles a graph that never returns runs before the host ends it.
 const RUN_FOREVER_CYCLES: u64 = 100_000;
-
-#[derive(Serialize)]
-struct Manifest {
-    /// `x86sim` or `aiesim`.
-    simulator: &'static str,
-    /// The top scalar arguments, by the kernel argument index the host
-    /// sets them at.
-    scalars: Vec<ScalarArg>,
-    /// The scalar behind each line of `rtp.txt`, in order.
-    runtime_parameters: Vec<String>,
-    /// The PL <-> AI Engine streams, which the host binds as stream
-    /// arguments after the top's own.
-    plios: Vec<HostStream>,
-    /// The GMIOs of a PL-less top: its own stream arguments, moved a frame
-    /// per beat (`beat_words` and `transfer_words` are a frame's words).
-    gmios: Vec<HostStream>,
-    /// The upper task instances the graph is built with inlined, whose
-    /// bodies the host runs itself to bind the streams inside them.
-    inlined: Vec<tapa_ir::InlinedInstance>,
-    /// The AI Engine tasks' `async_mmap` ports, whose PLIOs the host serves
-    /// from its own memory.
-    memories: Vec<tapa_ir::MemoryCrossing>,
-}
-
-#[derive(Serialize)]
-struct ScalarArg {
-    index: u32,
-    name: String,
-}
 
 /// Build the package for `sim` at `output` from the analyzed work dir.
 pub fn package(
@@ -91,8 +59,9 @@ pub fn package(
     // Before the build: it wipes `output` and takes minutes.
     let projected = crate::aie::project_kernel(&state.graph, Some(&partition))?;
     let args = kernel_args(projected.as_ref().unwrap_or(&state.graph))?;
-    let manifest = manifest(sim, &state.graph, &partition, &args)?;
-    let job = prepare(
+    let (plios, gmios) = host_streams(&partition, &args)?;
+    let (inlined, memories) = tapa_ir::aie_host_bindings(&state.graph)?;
+    let (job, runtime_parameters) = prepare(
         &ctx.work_dir,
         &state.graph,
         &partition,
@@ -103,14 +72,21 @@ pub fn package(
     ctx.with_tool_runner(|runner| -> Result<()> {
         Ok(tapa_xilinx::tools::aie::compile(runner, &job)?)
     })?;
+    let manifest = Manifest {
+        simulator: match sim {
+            AieSim::X86sim => AieSimulation::Live,
+            AieSim::Aiesim => AieSimulation::Replay,
+        },
+        runtime_parameters,
+        plios,
+        gmios,
+        inlined,
+        memories,
+    };
     let text = serde_json::to_string_pretty(&manifest)
         .map_err(|e| CliError::Report(format!("cannot serialize {MANIFEST}: {e}")))?;
     std::fs::write(output.join(MANIFEST), text)?;
-    log::info!(
-        "AI Engine {} package written to {}",
-        manifest.simulator,
-        output.display()
-    );
+    log::info!("AI Engine {sim:?} package written to {}", output.display());
     Ok(())
 }
 
@@ -150,35 +126,6 @@ fn check_replaceable(output: &Path) -> Result<()> {
         )));
     }
     Ok(())
-}
-
-fn manifest(
-    sim: AieSim,
-    graph: &tapa_ir::Graph,
-    partition: &AiePartition,
-    args: &[(u32, &tapa_ir::Port)],
-) -> Result<Manifest> {
-    let (plios, gmios) = host_streams(partition, args)?;
-    let (inlined, memories) = tapa_ir::aie_host_bindings(graph)?;
-    Ok(Manifest {
-        simulator: match sim {
-            AieSim::X86sim => "x86sim",
-            AieSim::Aiesim => "aiesim",
-        },
-        scalars: args
-            .iter()
-            .filter(|(_, port)| port.cat.is_scalar())
-            .map(|(index, port)| ScalarArg {
-                index: *index,
-                name: port.name.clone(),
-            })
-            .collect(),
-        runtime_parameters: runtime_parameters(partition),
-        plios,
-        gmios,
-        inlined,
-        memories,
-    })
 }
 
 #[cfg(test)]

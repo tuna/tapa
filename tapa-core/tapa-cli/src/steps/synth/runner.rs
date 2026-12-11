@@ -226,7 +226,7 @@ fn build_aie(
     clock_period: ClockPeriod,
 ) -> Result<tapa_xilinx::tools::aie::report::AieReport> {
     use crate::aie::{device, dir, prepare, GraphBuild};
-    let job = prepare(
+    let (job, _) = prepare(
         &ctx.work_dir,
         graph,
         partition,

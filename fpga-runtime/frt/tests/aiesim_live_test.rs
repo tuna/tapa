@@ -15,14 +15,36 @@ for arg in \"$@\"; do
   case $arg in --output-dir=*) out=${arg#--output-dir=};; esac
 done
 mkdir -p \"$out/data\"
+test \"$(cat rtp.txt)\" = \"42
+12
+42\" || exit 1
 seq 1 100 > \"$out/data/o.txt\"
 exec sleep 60
 ";
 
-const MANIFEST: &str = r#"{"simulator": "x86sim", "scalars": [],
-  "runtime_parameters": [], "inlined": [],
+const MANIFEST: &str = r#"{"simulator": "x86sim",
+  "runtime_parameters": [{"name": "n", "index": 2}, {"name": "m", "index": 1},
+                         {"name": "n", "index": 2}], "inlined": [], "gmios": [], "memories": [],
   "plios": [{"index": 0, "name": "o", "input": false,
              "element_words": 1, "beat_words": 1, "transfer_words": 1}]}"#;
+
+/// A zero element width would divide by zero in the output relay.
+#[test]
+fn invalid_stream_sizes_fail_when_opening_the_package() {
+    let package = tempfile::tempdir().expect("package");
+    for field in ["element_words", "beat_words", "transfer_words"] {
+        let mut manifest: serde_json::Value = serde_json::from_str(MANIFEST).expect("manifest");
+        manifest["plios"][0][field] = 0.into();
+        std::fs::write(package.path().join("manifest.json"), manifest.to_string()).expect("write");
+        assert!(
+            matches!(
+                frt::open(package.path(), &Simulator::Verilator),
+                Err(frt::FrtError::MetadataParse(_))
+            ),
+            "{field}"
+        );
+    }
+}
 
 /// The host may stop reading an output (it is being interrupted): killing
 /// the run must still return rather than wait for room in the host's queue.
@@ -49,6 +71,12 @@ fn kill_returns_while_the_host_reads_no_more_output() {
     device
         .set_stream_arg(0, &queue.path().to_string_lossy())
         .expect("bind output");
+    device
+        .set_scalar_arg(1, &12u32.to_le_bytes())
+        .expect("bind m");
+    device
+        .set_scalar_arg(2, &42u32.to_le_bytes())
+        .expect("bind n");
     device.exec().expect("exec");
     let deadline = Instant::now() + Duration::from_secs(10);
     while !queue.is_full() {
