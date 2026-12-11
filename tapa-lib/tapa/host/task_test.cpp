@@ -5,8 +5,9 @@
 #include "tapa/host/task.h"
 
 #include <atomic>
-#include <condition_variable>
-#include <mutex>
+#include <chrono>
+#include <future>
+#include <memory>
 #include <thread>
 
 #include <gtest/gtest.h>
@@ -192,168 +193,71 @@ TEST(TaskTest, DetachedInvokeCompletesWithoutWaiting) {
   tapa::task().invoke<tapa::detach>(DetachedNoOp);
 }
 
-// Stands in for frt::Instance: Exec runs `quanta_to_finish` quanta of
-// `run_quantum` each on a worker thread before reporting finished, tracking
-// how many instances run concurrently. Kill() ends the run early.
+// The device releases both kernels only after the scheduler reaches the
+// requested event on each. A timeout diagnoses a deadlock and lets the parent
+// join even when the scheduler is broken.
 struct MockFrtInstance {
-  explicit MockFrtInstance(std::atomic<int>& running_count,
-                           std::atomic<int>& max_running_count,
-                           std::chrono::milliseconds run_quantum,
-                           int quanta_to_finish = 1)
-      : running_count(running_count),
-        max_running_count(max_running_count),
-        run_quantum(run_quantum),
-        remaining_quanta(quanta_to_finish) {}
-
-  ~MockFrtInstance() { Kill(); }
-
   void WriteToDevice() {}
-
-  void Exec() {
-    {
-      std::lock_guard<std::mutex> lock(mtx);
-      exec_started = true;
-      running = true;
-    }
-    TrackRunningProcess();
-    worker = std::thread([this] {
-      std::unique_lock<std::mutex> lock(mtx);
-      while (!killed && !finished) {
-        cv.wait(lock, [this] { return killed || running; });
-        if (killed || finished) break;
-
-        // One quantum of execution; Kill() wakes out of the wait early.
-        const bool interrupted = cv.wait_for(lock, run_quantum, [this] {
-          return killed || finished || !running;
-        });
-        if (interrupted || killed || finished || !running) continue;
-
-        if (--remaining_quanta == 0) {
-          finished = true;
-          running = false;
-          --running_count;
-          cv.notify_all();
-        }
-      }
-    });
-    cv.notify_all();
-  }
-
+  void Exec() { started.set_value(); }
   void ReadFromDevice() {}
-
   bool IsFinished() {
-    std::lock_guard<std::mutex> lock(mtx);
-    return finished;
+    if (++polls == 2) repolled.set_value();
+    return ready;
   }
+  void Finish() { finished = true; }
+  void Kill() { ready = true; }
 
-  void Finish() {
-    {
-      std::unique_lock<std::mutex> lock(mtx);
-      cv.wait(lock, [this] { return finished || killed; });
-    }
-    JoinWorker();
-  }
-
-  void Kill() {
-    {
-      std::lock_guard<std::mutex> lock(mtx);
-      killed = true;
-      if (running) {
-        running = false;
-        if (!finished) {
-          --running_count;
-        }
-      }
-      cv.notify_all();
-    }
-    JoinWorker();
-  }
-
-  void WaitUntilExecStarts() {
-    std::unique_lock<std::mutex> lock(mtx);
-    cv.wait(lock, [this] { return exec_started; });
-  }
-
-  bool HasStarted() const {
-    std::lock_guard<std::mutex> lock(mtx);
-    return exec_started;
-  }
-
- private:
-  void TrackRunningProcess() {
-    const int running_now = ++running_count;
-    int prev = max_running_count.load();
-    while (running_now > prev &&
-           !max_running_count.compare_exchange_weak(prev, running_now)) {
-    }
-  }
-
-  void JoinWorker() {
-    if (worker.joinable()) {
-      worker.join();
-    }
-  }
-
-  std::atomic<int>& running_count;
-  std::atomic<int>& max_running_count;
-  const std::chrono::milliseconds run_quantum;
-  std::thread worker;
-  mutable std::mutex mtx;
-  std::condition_variable cv;
-  bool exec_started = false;
-  bool running = false;
-  bool finished = false;
-  bool killed = false;
-  int remaining_quanta;
+  std::promise<void> started;
+  std::promise<void> repolled;
+  std::atomic<bool> ready{false};
+  std::atomic<bool> finished{false};
+  int polls = 0;
 };
+
+void ExpectProgress(std::promise<void>& event) {
+  EXPECT_EQ(event.get_future().wait_for(std::chrono::seconds(10)),
+            std::future_status::ready);
+}
 
 TEST(TaskTest, TapaConcurrencyOneRunsBothConcurrently) {
   tapa_testing::ScopedSetEnv env("TAPA_CONCURRENCY", "1");
-  std::atomic<int> running_count = 0;
-  std::atomic<int> max_running_count = 0;
-  auto first = std::make_shared<MockFrtInstance>(
-      running_count, max_running_count, std::chrono::milliseconds(5), 20);
-  auto second = std::make_shared<MockFrtInstance>(
-      running_count, max_running_count, std::chrono::milliseconds(5), 20);
-
+  auto first = std::make_shared<MockFrtInstance>();
+  auto second = std::make_shared<MockFrtInstance>();
   {
     tapa::task parent;
     tapa::internal::schedule_frt_instance(first);
     tapa::internal::schedule_frt_instance(second);
-
-    first->WaitUntilExecStarts();
-    std::this_thread::sleep_for(std::chrono::milliseconds(80));
-    EXPECT_TRUE(second->HasStarted());
+    ExpectProgress(first->started);
+    ExpectProgress(second->started);
+    EXPECT_FALSE(first->finished);
+    EXPECT_FALSE(second->finished);
+    first->ready = true;
+    second->ready = true;
   }
-
-  EXPECT_EQ(running_count.load(), 0);
+  EXPECT_TRUE(first->finished);
+  EXPECT_TRUE(second->finished);
 }
 
 TEST(TaskTest, FrtYieldOnlyAllowsConcurrentProgress) {
-  tapa_testing::ScopedSetEnv concurrency_env("TAPA_CONCURRENCY", "1");
-  std::atomic<int> running_count = 0;
-  std::atomic<int> max_running_count = 0;
-  auto first = std::make_shared<MockFrtInstance>(
-      running_count, max_running_count, std::chrono::milliseconds(10));
-  auto second = std::make_shared<MockFrtInstance>(
-      running_count, max_running_count, std::chrono::milliseconds(10));
+  tapa_testing::ScopedSetEnv env("TAPA_CONCURRENCY", "1");
+  auto first = std::make_shared<MockFrtInstance>();
+  auto second = std::make_shared<MockFrtInstance>();
 
-  std::thread watchdog([first, second] {
-    std::this_thread::sleep_for(std::chrono::milliseconds(150));
-    first->Kill();
-    second->Kill();
+  // Each unfinished kernel must yield and resume while the parent joins.
+  std::thread device([&] {
+    ExpectProgress(first->repolled);
+    ExpectProgress(second->repolled);
+    first->ready = true;
+    second->ready = true;
   });
-
-  const auto started = std::chrono::steady_clock::now();
   {
     tapa::task parent;
     tapa::internal::schedule_frt_instance(first);
     tapa::internal::schedule_frt_instance(second);
   }
-  const auto elapsed = std::chrono::steady_clock::now() - started;
-  watchdog.join();
-
-  EXPECT_LT(elapsed, std::chrono::milliseconds(120));
+  device.join();
+  EXPECT_TRUE(first->finished);
+  EXPECT_TRUE(second->finished);
 }
 
 }  // namespace
