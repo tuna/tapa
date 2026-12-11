@@ -19,29 +19,8 @@ pub use state::rtl_state;
 use tapa_ir::{task::TaskLevel, SynthTarget};
 
 use crate::error::CodegenError;
-use crate::passes::{DesignPassCtx, TaskPassCtx, TaskStageInputs};
+use crate::passes::{DesignPassCtx, TaskStageInputs};
 use crate::rtl_state::TopologyWithRtl;
-
-/// A pipeline stage that runs in order for each upper-level, non-`Ignore`
-/// task (in `BTreeMap` task order).
-type TaskPass = fn(&mut TaskPassCtx<'_>) -> Result<(), CodegenError>;
-
-/// The task-scoped passes, in stage order.
-///
-/// They run for each upper-level, non-`Ignore` task (in `BTreeMap` task
-/// order), between the [`passes::ignore_task_shells`] and
-/// [`emit::collect_outputs`] design passes.
-const TASK_PASSES: &[TaskPass] = &[
-    passes::cleanup_hls_artifacts,
-    passes::create_fsm_module,
-    passes::generate_child_signals,
-    passes::fifo_instantiate_connect,
-    passes::frame_rings,
-    passes::m_axi_crossbars,
-    passes::axi_pipeline_instantiate,
-    passes::control_fsm,
-    passes::s_axi_control,
-];
 
 /// Run the full RTL codegen pipeline and return
 /// the complete [`ArtifactManifest`].
@@ -56,20 +35,18 @@ const TASK_PASSES: &[TaskPass] = &[
 pub fn generate_rtl(state: &mut TopologyWithRtl) -> Result<ArtifactManifest, CodegenError> {
     let task_names: Vec<String> = state.data_design().tasks.keys().cloned().collect();
 
-    passes::ignore_task_shells(&mut DesignPassCtx::new(&mut *state))?;
+    passes::ignore_task_shells(&mut DesignPassCtx::new(state))?;
 
     for task_name in &task_names {
         let task = &state.data_design().tasks[task_name];
         if task.synth == SynthTarget::Ignore || task.level != TaskLevel::Upper {
             continue;
         }
-        let mut inputs = TaskStageInputs::prepare(state, task_name)?;
-        for pass in TASK_PASSES {
-            pass(&mut TaskPassCtx::new(&mut *state, task_name, &mut inputs))?;
-        }
+        let inputs = TaskStageInputs::prepare(state, task_name)?;
+        passes::instrument_task(&mut DesignPassCtx::new(state), task_name, &inputs)?;
     }
 
-    emit::collect_outputs(&mut DesignPassCtx::new(&mut *state))?;
+    emit::collect_outputs(&mut DesignPassCtx::new(state))?;
 
     Ok(ArtifactManifest::collect(state))
 }

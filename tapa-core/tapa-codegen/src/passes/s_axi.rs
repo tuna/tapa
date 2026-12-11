@@ -16,13 +16,8 @@ pub fn instantiate_top_control_s_axi(
     design: DesignView<'_>,
     modules: &mut ModuleTable<'_>,
     task_name: &str,
-    top_instantiates_control_s_axi: bool,
 ) {
     let design = design.design();
-    // The pass driver gates on is_top_task already.
-    if !top_instantiates_control_s_axi {
-        return;
-    }
     let Some(task) = design.tasks.get(task_name) else {
         return;
     };

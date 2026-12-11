@@ -1,12 +1,6 @@
-//! The typed pass pipeline.
-//!
-//! Every pass body takes per-concern [`crate::state::views`] borrow views
-//! instead of the whole [`TopologyWithRtl`]; the functions below are the
-//! passes themselves, run in the order `lib.rs` lists them. The driver-side
-//! [`DesignPassCtx`] / [`TaskPassCtx`] carry the views built from disjoint
-//! field borrows of the state. Only the context constructors, the lib.rs
-//! driver, and [`TaskStageInputs::prepare`] (read-only staging) may name the
-//! whole state object.
+//! The typed pass pipeline. The driver prepares and validates each task's
+//! inputs before mutation, then splits the state into disjoint borrow views
+//! for the passes. Only staging and the view constructor need the whole state.
 
 pub mod async_mmap;
 mod axi_pipeline;
@@ -46,75 +40,19 @@ pub struct DesignPassCtx<'a> {
     pub outputs: OutputSet<'a>,
 }
 
-/// Split `state` into the disjoint per-concern views.
-///
-/// Along with the lib.rs driver and [`TaskStageInputs::prepare`]
-/// (read-only staging), this is the only code outside `state/` allowed
-/// to name the whole state object.
-pub fn split_views(
-    state: &mut TopologyWithRtl,
-) -> (DesignView<'_>, ModuleTable<'_>, FsmTable<'_>, OutputSet<'_>) {
-    (
-        DesignView::new(
-            state
-                .flat_projection
-                .as_ref()
-                .map_or(&state.design, |projection| &projection.flat),
-            state.floorplan.as_ref(),
-        ),
-        ModuleTable::new(&mut state.module_map),
-        FsmTable::new(&mut state.fsm_modules),
-        OutputSet::new(&mut state.generated_files, &mut state.template_files),
-    )
-}
-
 impl<'a> DesignPassCtx<'a> {
-    /// Build the design-scope context from the shared view split.
     pub(crate) fn new(state: &'a mut TopologyWithRtl) -> Self {
-        let (design, modules, fsms, outputs) = split_views(state);
         Self {
-            design,
-            modules,
-            fsms,
-            outputs,
-        }
-    }
-}
-
-/// Per-upper-task pass context: the task identity, its driver-precomputed
-/// staged inputs, and the narrowed per-concern views built from the state's
-/// disjoint fields.
-pub struct TaskPassCtx<'a> {
-    /// The upper-level task currently being instrumented.
-    pub name: &'a str,
-    /// Driver-precomputed plans and cross-pass staging for `name`.
-    pub inputs: &'a mut TaskStageInputs,
-    /// Read access to the design model.
-    pub design: DesignView<'a>,
-    /// Mutable access to the attached HLS module table.
-    pub modules: ModuleTable<'a>,
-    /// Mutable access to the per-task FSM module table.
-    pub fsms: FsmTable<'a>,
-    /// Mutable access to the emitted-file outputs.
-    pub outputs: OutputSet<'a>,
-}
-
-impl<'a> TaskPassCtx<'a> {
-    /// Build the task-scope context: the shared view split plus the task
-    /// identity and its staged inputs.
-    pub(crate) fn new(
-        state: &'a mut TopologyWithRtl,
-        name: &'a str,
-        inputs: &'a mut TaskStageInputs,
-    ) -> Self {
-        let (design, modules, fsms, outputs) = split_views(state);
-        Self {
-            name,
-            inputs,
-            design,
-            modules,
-            fsms,
-            outputs,
+            design: DesignView::new(
+                state
+                    .flat_projection
+                    .as_ref()
+                    .map_or(&state.design, |projection| &projection.flat),
+                state.floorplan.as_ref(),
+            ),
+            modules: ModuleTable::new(&mut state.module_map),
+            fsms: FsmTable::new(&mut state.fsm_modules),
+            outputs: OutputSet::new(&mut state.generated_files, &mut state.template_files),
         }
     }
 }
@@ -131,8 +69,7 @@ type SlaveKey = (String, String, usize, String, Option<u32>);
 /// stands when the task's group starts, so computing it up front preserves
 /// the validate-before-mutation ordering.
 pub struct TaskStageInputs {
-    /// Whether this task is the design's top task; staged because two
-    /// passes special-case the top level.
+    /// Whether this task is the design's top task.
     is_top_task: bool,
     /// Aggregated + validated mmap connections for the task.
     mmap_conns: BTreeMap<String, MMapConnection>,
@@ -142,9 +79,6 @@ pub struct TaskStageInputs {
     axi_pipeline_plan: Option<DirectAxiPipelinePlan>,
     /// Distributed control plan (top task only).
     control_plan: Option<DistributedControlPlan>,
-    /// `is_done` nets produced by `generate-child-signals`, consumed by
-    /// `control-fsm`.
-    is_done_signals: Vec<String>,
     /// Value of `TopologyWithRtl::top_instantiates_control_s_axi`, staged
     /// here because the predicate reads across design + module table. The
     /// value is stable: no pass adds or removes `s_axi_control_*` ports.
@@ -225,8 +159,7 @@ impl TaskStageInputs {
             mmap_slave_map,
             axi_pipeline_plan,
             control_plan,
-            is_done_signals: Vec::new(),
-            top_instantiates_control_s_axi: state.top_instantiates_control_s_axi(),
+            top_instantiates_control_s_axi: is_top_task && state.top_instantiates_control_s_axi(),
         })
     }
 }
@@ -252,110 +185,53 @@ pub fn ignore_task_shells(ctx: &mut DesignPassCtx<'_>) -> Result<(), CodegenErro
     Ok(())
 }
 
-/// Task pass: strip HLS artifacts from the task's module and normalize its
-/// reset/handshake wiring before any child or FIFO wiring is added.
-#[allow(
-    clippy::unnecessary_wraps,
-    reason = "every pass shares one signature so the stage table stays uniform"
-)]
-pub fn cleanup_hls_artifacts(ctx: &mut TaskPassCtx<'_>) -> Result<(), CodegenError> {
-    let is_top_task = ctx.inputs.is_top_task;
-    let control_plan = ctx.inputs.control_plan.as_ref();
+/// Instrument one upper task in emission order. Distributed control owns
+/// the handshake in place of a per-task FSM. Both consume the completion
+/// signals produced by the child wiring.
+pub fn instrument_task(
+    ctx: &mut DesignPassCtx<'_>,
+    name: &str,
+    inputs: &TaskStageInputs,
+) -> Result<(), CodegenError> {
+    let control = inputs.control_plan.as_ref();
     cleanup::cleanup_hls_artifacts(
         ctx.design,
         &mut ctx.modules,
-        ctx.name,
-        is_top_task,
-        control_plan,
+        name,
+        inputs.is_top_task,
+        control,
     );
-    if !is_top_task {
-        frames::thread_views(ctx.design.design(), &mut ctx.modules, ctx.name);
+    if !inputs.is_top_task {
+        frames::thread_views(ctx.design.design(), &mut ctx.modules, name);
     }
-    Ok(())
-}
-
-/// Task pass: create the per-task FSM module, unless a distributed control
-/// plan replaces it.
-pub fn create_fsm_module(ctx: &mut TaskPassCtx<'_>) -> Result<(), CodegenError> {
-    if ctx.inputs.control_plan.is_none() {
-        ctx.fsms.create_fsm_module(ctx.name)?;
+    if control.is_none() {
+        ctx.fsms.create_fsm_module(name)?;
     }
-    Ok(())
-}
 
-/// Task pass: generate the child-instance signals and wiring, remembering
-/// the `is_done` nets for the control stage.
-pub fn generate_child_signals(ctx: &mut TaskPassCtx<'_>) -> Result<(), CodegenError> {
-    let is_done_signals = crate::passes::children::generate_child_signals(ctx)?;
-    ctx.inputs.is_done_signals = is_done_signals;
-    Ok(())
-}
-
-/// Task pass: instantiate and connect the task's FIFO storage.
-pub fn fifo_instantiate_connect(ctx: &mut TaskPassCtx<'_>) -> Result<(), CodegenError> {
-    crate::passes::fifos::instantiate_fifos(ctx.design, &mut ctx.modules, ctx.name)?;
-    crate::passes::fifos::connect_fifos(ctx.design, &mut ctx.modules, ctx.name)?;
-    Ok(())
-}
-
-/// Task pass: instantiate the rings of the top's frame arguments.
-pub fn frame_rings(ctx: &mut TaskPassCtx<'_>) -> Result<(), CodegenError> {
-    if ctx.inputs.is_top_task {
-        rings::instantiate_rings(ctx.design, &mut ctx.modules, ctx.name)?;
-    }
-    Ok(())
-}
-
-/// Task pass: add M-AXI ports and crossbars, reusing the precomputed mmap
-/// connections.
-#[allow(
-    clippy::unnecessary_wraps,
-    reason = "every pass shares one signature so the stage table stays uniform"
-)]
-pub fn m_axi_crossbars(ctx: &mut TaskPassCtx<'_>) -> Result<(), CodegenError> {
-    crate::m_axi::add_m_axi_and_crossbars(
+    let is_done = children::generate_child_signals(
+        ctx.design,
         &mut ctx.modules,
-        &mut ctx.outputs,
-        ctx.name,
-        &ctx.inputs.mmap_conns,
-    );
-    Ok(())
-}
-
-/// Task pass: instantiate floorplan-routed direct M-AXI pipelines (top task
-/// only; the plan is `None` otherwise).
-pub fn axi_pipeline_instantiate(ctx: &mut TaskPassCtx<'_>) -> Result<(), CodegenError> {
-    if let Some(plan) = &ctx.inputs.axi_pipeline_plan {
-        plan.instantiate(&mut ctx.modules, ctx.name)?;
+        &mut ctx.fsms,
+        name,
+        inputs,
+    )?;
+    fifos::instantiate_fifos(ctx.design, &mut ctx.modules, name)?;
+    fifos::connect_fifos(ctx.design, &mut ctx.modules, name)?;
+    if inputs.is_top_task {
+        rings::instantiate_rings(ctx.design, &mut ctx.modules, name)?;
     }
-    Ok(())
-}
 
-/// Task pass: apply the global FSM — from the distributed control plan when
-/// one exists, otherwise by programming the per-task FSM module directly.
-pub fn control_fsm(ctx: &mut TaskPassCtx<'_>) -> Result<(), CodegenError> {
-    if let Some(plan) = &ctx.inputs.control_plan {
-        plan.instantiate_global(&mut ctx.modules, ctx.name, &ctx.inputs.is_done_signals)?;
-    } else if let Some(fsm_mm) = ctx.fsms.get_mut(ctx.name) {
-        crate::program::apply_global_fsm(fsm_mm, &ctx.inputs.is_done_signals);
+    m_axi::add_m_axi_and_crossbars(&mut ctx.modules, &mut ctx.outputs, name, &inputs.mmap_conns);
+    if let Some(plan) = &inputs.axi_pipeline_plan {
+        plan.instantiate(&mut ctx.modules, name)?;
     }
-    Ok(())
-}
-
-/// Task pass: instantiate the top-level `s_axi` control slave (top task
-/// only).
-#[allow(
-    clippy::unnecessary_wraps,
-    reason = "every pass shares one signature so the stage table stays uniform"
-)]
-pub fn s_axi_control(ctx: &mut TaskPassCtx<'_>) -> Result<(), CodegenError> {
-    if ctx.inputs.is_top_task {
-        self::s_axi::instantiate_top_control_s_axi(
-            ctx.design,
-            &mut ctx.modules,
-            ctx.name,
-            ctx.inputs.top_instantiates_control_s_axi,
-        );
+    if let Some(plan) = control {
+        plan.instantiate_global(&mut ctx.modules, name, &is_done)?;
+    } else if let Some(fsm) = ctx.fsms.get_mut(name) {
+        crate::program::apply_global_fsm(fsm, &is_done);
+    }
+    if inputs.top_instantiates_control_s_axi {
+        s_axi::instantiate_top_control_s_axi(ctx.design, &mut ctx.modules, name);
     }
     Ok(())
 }
