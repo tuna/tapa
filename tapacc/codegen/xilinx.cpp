@@ -39,8 +39,7 @@ void EmitLowerStream(const std::string& name, TapaKind kind, int64_t channels,
                      CodeSink& out) {
   out.Pragma({"HLS disaggregate variable =", name});
 
-  const bool is_array =
-      kind == TapaKind::kIStreams || kind == TapaKind::kOStreams;
+  const bool is_array = IsStreamArrayPort(kind);
   if (is_array) {
     out.Pragma({"HLS array_partition variable =", name, "complete"});
   }
@@ -152,10 +151,8 @@ void XilinxBackend::EmitStreamPort(const PortContext& p, CodeSink& out) const {
     EmitLowerFrames(p.param->getNameAsString(), out);
     return;
   }
-  const bool plural =
-      p.kind == TapaKind::kIStreams || p.kind == TapaKind::kOStreams;
   EmitLowerStream(p.param->getNameAsString(), p.kind,
-                  plural ? ArraySize(p.param) : 1, out);
+                  IsStreamArrayPort(p.kind) ? ArraySize(p.param) : 1, out);
   if (lvl != Lvl::kLower) {  // middle / top-non-vitis also need anti-DCE reads
     EmitDummyStreamRW(p.param, p.kind, out, /*qdma=*/false);
   }
@@ -315,8 +312,7 @@ void RewriteDeclSignature(const TaskModel& task, Lvl lvl,
         text += "uint64_t" + named(ArrayElemOffset(name, static_cast<int>(i)));
       }
       edits.ReplaceText(param->getSourceRange(), text);
-    } else if (lvl == Lvl::kTop &&
-               (kind == TapaKind::kIStream || kind == TapaKind::kOStream)) {
+    } else if (lvl == Lvl::kTop && IsSingleStreamPort(kind)) {
       // Vitis top-level streams become axis interfaces. Rewrite the type to
       // hls::stream<qdma_axis<W>> so Vitis HLS emits `{name}_TDATA/_TVALID/
       // _TREADY/_TLAST` (what the cosim testbench binds to), instead of the

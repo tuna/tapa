@@ -303,8 +303,7 @@ ProgramBuilder::DefSighting ProgramBuilder::MakeFacts(
     sighting.parameter_names.push_back(param->getNameAsString());
     const TapaKind kind = ClassifyTapaType(param);
     if (IsMmapInterface(kind)) sighting.takes_memory = true;
-    const bool stream =
-        kind == TapaKind::kIStream || kind == TapaKind::kOStream;
+    const bool stream = IsSingleStreamPort(kind);
     sighting.stream_params.push_back(stream);
     sighting.frame_params.push_back(
         IsFramesPort(kind) ||

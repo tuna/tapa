@@ -15,59 +15,36 @@ namespace tapa::cc {
 
 void EmitDummyStreamRW(const clang::ParmVarDecl* param, TapaKind kind,
                        CodeSink& out, bool qdma) {
+  const bool array = IsStreamArrayPort(kind);
+  if (!array && !IsSingleStreamPort(kind)) return;
+  if (qdma && array) {
+    out.Line(std::string("#error ") + TapaTypeName(kind) +
+             " not supported for qdma-based tasks");
+    return;
+  }
   const std::string name = param->getNameAsString();
-
-  auto dummy_read = [&](const std::string& n) {
-    out.Line("{ auto val = " + n + ".read(); }");
-    if (!qdma) {  // non-qdma streams support peek
-      out.Line("{ auto val = " + n + ".peek(nullptr); }");
+  const int64_t count = array ? ArraySize(param) : 1;
+  std::string type;
+  if (!IsInputStream(kind)) {
+    type = qdma ? "qdma_axis<" + std::to_string(AxisDataWidth(param)) +
+                      ", 0, 0, 0>"
+                : ElementTypeName(param);
+  }
+  for (int64_t i = 0; i < count; ++i) {
+    const std::string n = array ? ArrayNameAt(name, static_cast<int>(i)) : name;
+    if (IsInputStream(kind)) {
+      out.Line("{ auto val = " + n + ".read(); }");
+      if (!qdma) out.Line("{ auto val = " + n + ".peek(nullptr); }");
+    } else {
+      out.Line(n + ".write(" + type + "());");
     }
-  };
-  auto dummy_write = [&](const std::string& n, const std::string& type) {
-    out.Line(n + ".write(" + type + "());");
-  };
-
-  switch (kind) {
-    case TapaKind::kIStream:
-      dummy_read(name);
-      break;
-    case TapaKind::kOStream: {
-      std::string type = ElementTypeName(param);
-      if (qdma) {
-        type =
-            "qdma_axis<" + std::to_string(AxisDataWidth(param)) + ", 0, 0, 0>";
-      }
-      dummy_write(name, type);
-      break;
-    }
-    case TapaKind::kIStreams:
-      if (qdma) {
-        out.Line("#error istreams not supported for qdma-based tasks");
-      } else {
-        for (int64_t i = 0; i < ArraySize(param); ++i) {
-          dummy_read(ArrayNameAt(name, static_cast<int>(i)));
-        }
-      }
-      break;
-    case TapaKind::kOStreams:
-      if (qdma) {
-        out.Line("#error ostreams not supported for qdma-based tasks");
-      } else {
-        const std::string type = ElementTypeName(param);
-        for (int64_t i = 0; i < ArraySize(param); ++i) {
-          dummy_write(ArrayNameAt(name, static_cast<int>(i)), type);
-        }
-      }
-      break;
-    default:
-      break;
   }
 }
 
 void EmitDummyMmapOrScalarRW(const clang::ParmVarDecl* param, TapaKind kind,
                              CodeSink& out) {
   const std::string name = param->getNameAsString();
-  if (kind == TapaKind::kMmaps || kind == TapaKind::kHmap) {
+  if (IsMmapArray(kind)) {
     for (int64_t i = 0; i < ArraySize(param); ++i) {
       out.Line("{ auto val = reinterpret_cast<volatile uint8_t&>(" +
                ArrayElemOffset(name, static_cast<int>(i)) + "); }");

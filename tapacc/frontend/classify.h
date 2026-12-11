@@ -51,12 +51,16 @@ inline TapaKind ClassifyTapaType(const clang::ParmVarDecl* param) {
 constexpr bool IsFramesPort(TapaKind k) {
   return k == TapaKind::kIFrames || k == TapaKind::kOFrames;
 }
-// istream / ostream / istreams / ostreams / iframes / oframes (any stream
-// *port*).
+// istream / ostream, distinct from a frame or an array of ports.
+constexpr bool IsSingleStreamPort(TapaKind k) {
+  return k == TapaKind::kIStream || k == TapaKind::kOStream;
+}
+constexpr bool IsStreamArrayPort(TapaKind k) {
+  return k == TapaKind::kIStreams || k == TapaKind::kOStreams;
+}
+// Any directional stream port, including frame ports.
 constexpr bool IsStreamInterface(TapaKind k) {
-  return k == TapaKind::kIStream || k == TapaKind::kOStream ||
-         k == TapaKind::kIStreams || k == TapaKind::kOStreams ||
-         IsFramesPort(k);
+  return IsSingleStreamPort(k) || IsStreamArrayPort(k) || IsFramesPort(k);
 }
 constexpr bool IsInputStream(TapaKind k) {
   return k == TapaKind::kIStream || k == TapaKind::kIStreams ||
@@ -76,6 +80,9 @@ constexpr bool IsAsyncMmap(TapaKind k) { return k == TapaKind::kAsyncMmap; }
 constexpr bool IsMmapArray(TapaKind k) {
   return k == TapaKind::kMmaps || k == TapaKind::kHmap;
 }
+
+// The unqualified C++ spelling of a TAPA record, or "?" for kNotTapa.
+const char* TapaTypeName(TapaKind kind);
 
 // The canonical serialized category ("cat") for a port/arg, e.g. "istream",
 // "mmap", "scalar". Centralized with the enum; the values are the stable
