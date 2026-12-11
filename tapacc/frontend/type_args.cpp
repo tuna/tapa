@@ -73,6 +73,7 @@ std::string TemplateArgName(const clang::TemplateArgument& arg) {
 }
 
 uint32_t BitWidth(const clang::ASTContext& ctx, clang::QualType type) {
+  if (type->isIncompleteType()) return 0;
   return static_cast<uint32_t>(ctx.getTypeSize(type));
 }
 
@@ -115,15 +116,13 @@ uint32_t StreamElementWidth(const clang::ParmVarDecl* param) {
   if (arg == nullptr || arg->getKind() != clang::TemplateArgument::Type) {
     return 0;
   }
-  if (const std::optional<uint32_t> width =
-          ArbitraryIntWidth(arg->getAsType())) {
-    return *width;
-  }
-  return BitWidth(param->getASTContext(), arg->getAsType());
+  return ScalarWidth(param->getASTContext(), arg->getAsType());
 }
 
 uint32_t ScalarWidth(const clang::ASTContext& ctx, clang::QualType type) {
-  return ArbitraryIntWidth(type).value_or(BitWidth(ctx, type));
+  // A declaration can expose W without instantiating the integer's layout.
+  if (const auto width = ArbitraryIntWidth(type)) return *width;
+  return BitWidth(ctx, type);
 }
 
 uint32_t AxisDataWidth(const clang::ParmVarDecl* param) {

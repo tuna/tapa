@@ -34,7 +34,7 @@ std::string TemplateArgName(const clang::TemplateArgument& arg);
 // non-integral. Prefer this over GetTemplateArg + TemplateArgAsInt for ints.
 std::optional<int64_t> IntTemplateArg(clang::QualType type, unsigned idx);
 
-// Bit width of a type per the ASTContext (e.g. 32 for float).
+// Object-layout width in bits, or 0 if the type is incomplete.
 uint32_t BitWidth(const clang::ASTContext& ctx, clang::QualType type);
 
 // The element (0th template arg) type of a stream/mmap port, printed as its
@@ -42,7 +42,7 @@ uint32_t BitWidth(const clang::ASTContext& ctx, clang::QualType type);
 // absent. Shared by the frontend port model and the codegen backends.
 std::string ElementTypeName(const clang::ParmVarDecl* param);
 
-// Bit width of the element (0th template arg) type of a port, or 0 if absent.
+// Object-layout width of the element, or 0 if absent or incomplete.
 uint32_t ElementWidth(const clang::ParmVarDecl* param);
 
 // The declared width W of an arbitrary-precision integer (`tapa::u<W>`,

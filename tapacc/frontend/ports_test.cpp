@@ -158,13 +158,15 @@ TEST(Ports, ScalarsArePassedByValue) {
   }
 }
 
-// A task may see a memory element type only declared, as an upper task in
+// A task may see a port element type only declared, as an upper task in
 // one translation unit of a multi-file design can; its width used to be
 // asked of Clang anyway, which aborts on an incomplete type.
-TEST(Ports, MemoryElementTypeIsComplete) {
+TEST(Ports, ElementTypeIsComplete) {
   for (const char* signature : {
            "struct Opaque; void probe(tapa::mmap<Opaque> m);",
            "struct Opaque; void probe(tapa::mmaps<Opaque, 2> m);",
+           "struct Opaque; void probe(tapa::istream<Opaque>& s);",
+           "struct Opaque; void probe(tapa::ostreams<Opaque, 2>& s);",
        }) {
     auto b = ParseProbe(signature);
     CountingDiags diags;
@@ -207,6 +209,14 @@ TEST(Ports, ArbitraryPrecisionScalarsCarryTheirDeclaredWidth) {
   for (size_t index = 0; index < ports.size(); ++index) {
     EXPECT_EQ(ports[index].width, widths[index]) << ports[index].name;
   }
+
+  auto decl = ParseProbe(
+      "template<int W> struct ap_uint; "
+      "void probe(ap_uint<13> a, tapa::istream<ap_uint<7>>& in);");
+  const auto declared = BuildPorts(decl.ast->getASTContext(), decl.fn);
+  ASSERT_EQ(declared.size(), 2u);
+  EXPECT_EQ(declared[0].width, 13u);
+  EXPECT_EQ(declared[1].width, 7u);
 }
 
 // The graph spells a scalar's type as C++ does: the AI Engine graph

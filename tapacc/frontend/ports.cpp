@@ -101,17 +101,8 @@ std::vector<Port> BuildPorts(const clang::ASTContext& ctx,
           << std::to_string(param->getFunctionScopeIndex() + 1)
           << task->getNameAsString();
     }
-    if (IsStreamInterface(kind)) {
-      Port port{name, kind, ElementTypeName(param), StreamElementWidth(param)};
-      if (IsStreamArrayPort(kind)) {
-        port.chan_count = IntArg(ctx, param, 1, "channel count");
-      } else if (IsFramesPort(kind)) {
-        port.frame = IntArg(ctx, param, 1, "frame size");
-      }
-      ports.push_back(std::move(port));
-      continue;
-    }
-    if (!IsMmapInterface(kind)) {
+    const bool stream = IsStreamInterface(kind);
+    if (!stream && !IsMmapInterface(kind)) {
       // Scalar: the parameter's own type and width, spelled as C++ spells it.
       ports.push_back(
           Port{name, TapaKind::kNotTapa,
@@ -120,21 +111,22 @@ std::vector<Port> BuildPorts(const clang::ASTContext& ctx,
       continue;
     }
 
-    // A memory port's width is its element's, which only a complete type
-    // has. A task taking tapa::mmap<T> may see T only declared.
     const std::string elem = ElementTypeName(param);
-    const auto* arg = GetTemplateArg(param->getType(), 0);
-    uint32_t width = 0;
-    if (arg != nullptr && arg->getKind() == clang::TemplateArgument::Type &&
+    const uint32_t width =
+        stream ? StreamElementWidth(param) : ElementWidth(param);
+    // A task can see only a declaration of its element type. A stream
+    // of arbitrary-precision integers can still carry the declared width.
+    if (const auto* arg = GetTemplateArg(param->getType(), 0);
+        !width && arg != nullptr &&
+        arg->getKind() == clang::TemplateArgument::Type &&
         arg->getAsType()->isIncompleteType()) {
       ReportCustomDiag(ctx, clang::DiagnosticsEngine::Error,
                        param->getLocation(),
-                       "element type '%0' of memory parameter '%1' is "
+                       "element type '%0' of %3 parameter '%1' is "
                        "incomplete where task '%2' is defined; the port's "
                        "width is the element's, so define the type there")
-          << elem << name << task->getNameAsString();
-    } else {
-      width = ElementWidth(param);
+          << elem << name << task->getNameAsString()
+          << (stream ? "stream" : "memory");
     }
     if (kind == TapaKind::kMmaps) {
       // Expand to one mmap port per channel.
@@ -143,14 +135,18 @@ std::vector<Port> BuildPorts(const clang::ASTContext& ctx,
         ports.push_back(Port{ArrayNameAt(name, static_cast<int>(i)),
                              TapaKind::kMmap, elem + "*", width});
       }
-    } else {
-      Port port{name, kind, elem + "*", width};
-      if (kind == TapaKind::kHmap) {
-        port.chan_count = IntArg(ctx, param, 1, "chan_count");
-        port.chan_size = IntArg(ctx, param, 2, "chan_size");
-      }
-      ports.push_back(std::move(port));
+      continue;
     }
+    Port port{name, kind, stream ? elem : elem + "*", width};
+    if (IsStreamArrayPort(kind)) {
+      port.chan_count = IntArg(ctx, param, 1, "channel count");
+    } else if (IsFramesPort(kind)) {
+      port.frame = IntArg(ctx, param, 1, "frame size");
+    } else if (kind == TapaKind::kHmap) {
+      port.chan_count = IntArg(ctx, param, 1, "chan_count");
+      port.chan_size = IntArg(ctx, param, 2, "chan_size");
+    }
+    ports.push_back(std::move(port));
   }
   return ports;
 }
