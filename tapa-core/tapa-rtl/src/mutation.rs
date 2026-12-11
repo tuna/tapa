@@ -168,7 +168,7 @@ impl MutableModule {
             .ports
             .iter()
             .filter(|p| p.direction == Direction::Output)
-            .map(|p| p.name.clone())
+            .map(|p| p.name.as_str())
             .collect();
         self.inner
             .signals
@@ -185,6 +185,24 @@ impl MutableModule {
     /// - Remove HLS-internal inverted-reset declarations and assignments
     /// - Remove placeholder `ap_done`/`ap_ready`/`ap_idle` handshake assigns
     pub fn cleanup_hls_artifacts(&mut self) {
+        // Remove FSM-related signals from the parsed interface
+        self.inner.signals.retain(|s| {
+            !s.name.starts_with(tapa_protocol::HLS_FSM_CS)
+                && !s.name.starts_with(tapa_protocol::HLS_FSM_NS)
+                && !s.name.starts_with("ap_ST_fsm")
+                && !s.name.contains("_blk")
+                && s.name != tapa_protocol::HLS_CE_REG
+                && s.name != tapa_protocol::HLS_RST_INV
+        });
+
+        // Remove FSM-related parameters
+        self.inner
+            .parameters
+            .retain(|p| !p.name.starts_with("ap_ST_fsm"));
+
+        if self.body_text.is_empty() {
+            return;
+        }
         // Use Cow to avoid allocation when pattern has no matches
         for pattern in [
             &*REGSLICE_PATTERN,
@@ -201,21 +219,6 @@ impl MutableModule {
                 self.body_text = s;
             }
         }
-
-        // Also remove FSM-related signals from the parsed interface
-        self.inner.signals.retain(|s| {
-            !s.name.starts_with(tapa_protocol::HLS_FSM_CS)
-                && !s.name.starts_with(tapa_protocol::HLS_FSM_NS)
-                && !s.name.starts_with("ap_ST_fsm")
-                && !s.name.contains("_blk")
-                && s.name != tapa_protocol::HLS_CE_REG
-                && s.name != tapa_protocol::HLS_RST_INV
-        });
-
-        // Remove FSM-related parameters
-        self.inner
-            .parameters
-            .retain(|p| !p.name.starts_with("ap_ST_fsm"));
     }
 
     /// Emit the complete module as Verilog text.
