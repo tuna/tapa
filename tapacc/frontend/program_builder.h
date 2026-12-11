@@ -179,20 +179,20 @@ class ProgramBuilder {
     std::string loc;  // rendered file:line:col of the definition
     int tu = 0;
     bool is_spec = false;
-    bool implicit_spec = false;    // an implicit instantiation, only sighted
-                                   // through the invoke that triggered it
-    bool pattern = false;          // a template pattern, typed by its
-                                   // parameters rather than concrete types
-    bool task_shaped = false;      // the body builds a tapa::task
-    bool returns = false;          // not task-shaped, and CanReturn
-    bool ignored = false;          // [[tapa::target("ignore")]]
-    bool explicit_target = false;  // a target attribute or mapping
-    bool takes_memory = false;     // a memory parameter (mmap, async_mmap, ...)
-    bool internal = false;         // static / anonymous namespace / a method
-    SynthTarget target = SynthTarget::kXilinxHls;
+    bool implicit_spec = false;  // an implicit instantiation, only sighted
+                                 // through the invoke that triggered it
+    bool pattern = false;        // a template pattern, typed by its
+                                 // parameters rather than concrete types
+    bool task_shaped = false;    // the body builds a tapa::task
+    bool returns = false;        // not task-shaped, and CanReturn
+    bool takes_memory = false;   // a memory parameter (mmap, async_mmap, ...)
+    bool internal = false;       // static / anonymous namespace / a method
+    // Only a written target or a command-line mapping blocks inheritance.
+    std::optional<SynthTarget> target;
 
     TaskLevel Level() const {
-      return task_shaped && !ignored ? TaskLevel::kUpper : TaskLevel::kLower;
+      return task_shaped && target != SynthTarget::kIgnore ? TaskLevel::kUpper
+                                                           : TaskLevel::kLower;
     }
 
     bool Matches(const std::string& task) const {

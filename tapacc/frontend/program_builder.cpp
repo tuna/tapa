@@ -277,24 +277,20 @@ ProgramBuilder::DefSighting ProgramBuilder::MakeFacts(
   }
   sighting.name = TaskName(mangler, def);
   sighting.readable_name = ReadableTaskName(ctx, def);
-  sighting.task_shaped = GetTapaTaskObject(def->getBody()) != nullptr;
-  sighting.returns =
-      !sighting.task_shaped && !sighting.pattern && CanReturn(def);
-  sighting.ignored = IsIgnored(def);
-  const auto* target = TargetAttr(def);
-  sighting.explicit_target = target != nullptr;
-  for (const clang::FunctionDecl* decl : def->redecls()) {
-    const auto* attr = decl->getAttr<clang::TapaTargetAttr>();
-    if (attr != nullptr && attr->getTarget() != target->getTarget()) {
-      ReportCustomDiag(ctx, clang::DiagnosticsEngine::Error,
-                       attr->getLocation(),
-                       "[[tapa::target]] of '%0' differs from the one at %1; "
-                       "give every declaration of a task the same target")
-          << sighting.fqn << PresumedLocString(ctx, target->getLocation());
+  if (const auto* target = TargetAttr(def)) {
+    sighting.target = ResolveTarget(def, default_target_);
+    for (const clang::FunctionDecl* decl : def->redecls()) {
+      const auto* attr = decl->getAttr<clang::TapaTargetAttr>();
+      if (attr != nullptr && attr->getTarget() != target->getTarget()) {
+        ReportCustomDiag(ctx, clang::DiagnosticsEngine::Error,
+                         attr->getLocation(),
+                         "[[tapa::target]] of '%0' differs from the one at %1; "
+                         "give every declaration of a task the same target")
+            << sighting.fqn << PresumedLocString(ctx, target->getLocation());
+      }
     }
   }
   sighting.internal = !IsExternalFreeFunction(def);
-  sighting.target = ResolveTarget(def, default_target_);
   sighting.loc = PresumedLocString(ctx, def->getLocation());
   return sighting;
 }
@@ -373,35 +369,30 @@ void ProgramBuilder::IndexTu(clang::ASTContext& ctx,
   const int tu = RegisterTu(MainFilePath(ctx));
   const auto mangler = CreateMangleContext(ctx);
   std::set<std::string> sighted;
-  std::queue<std::pair<const clang::FunctionDecl*, DefSighting*>> uppers;
-  auto record = [&](const clang::FunctionDecl* func, const std::string& key) {
-    // At most one insertion per key in this TU keeps the queued sightings
-    // stable, including when an invoke instantiates another upper task.
-    if (!sighted.insert(key).second) return;
-    auto& def = defs_[key].emplace_back(MakeFacts(*mangler, func, key, tu));
-    // An ignored task can be re-enabled by a target mapping at merge.
-    if (def.task_shaped) uppers.emplace(func, &def);
-  };
-  for (const auto* func : CollectSourceFunctions(ctx, TreeFiles(ctx, log))) {
-    if (func->isThisDeclarationADefinition()) {
-      record(func, KeyOf(*mangler, func));
-    }
-  }
-
-  while (!uppers.empty()) {
-    const auto [func, caller] = uppers.front();
-    uppers.pop();
-    for (const auto* invoke : GetInvokes(GetTapaTaskObject(func->getBody()))) {
+  // Visit written definitions before specializations reached through their
+  // invokes, including source-ignored tasks a target mapping can re-enable.
+  auto funcs = CollectSourceFunctions(ctx, TreeFiles(ctx, log));
+  for (size_t i = 0; i < funcs.size(); ++i) {
+    const auto* func = funcs[i];
+    if (!func->isThisDeclarationADefinition()) continue;
+    const auto key = KeyOf(*mangler, func);
+    if (!sighted.insert(key).second) continue;
+    auto& caller = defs_[key].emplace_back(MakeFacts(*mangler, func, key, tu));
+    const auto* task = GetTapaTaskObject(func->getBody());
+    caller.task_shaped = task != nullptr;
+    caller.returns = !task && !caller.pattern && CanReturn(func);
+    for (const auto* invoke : GetInvokes(task)) {
       const auto* callee = InvokeCallee(invoke);
       if (callee == nullptr) continue;
-      auto& edge = caller->invokes.emplace_back();
+      auto& edge = caller.invokes.emplace_back();
       edge.callee_key = KeyOf(*mangler, callee);
       edge.callee_fqn = callee->getQualifiedNameAsString();
       edge.callee_name = callee->getNameAsString();
       edge.loc = PresumedLocString(ctx, invoke->getBeginLoc());
-      // Implicit specializations are only visible through their invokes.
-      if (callee->isThisDeclarationADefinition())
-        record(callee, edge.callee_key);
+      if (callee->isThisDeclarationADefinition() &&
+          !sighted.count(edge.callee_key)) {
+        funcs.push_back(callee);
+      }
       for (const auto& [param, arg] : InvokePortArgs(invoke)) {
         const auto* ref =
             llvm::dyn_cast<clang::DeclRefExpr>(arg->IgnoreParenImpCasts());
@@ -436,8 +427,6 @@ bool ProgramBuilder::ApplyTaskTargets() {
         if (sighting.internal || !sighting.Matches(name)) continue;
         matched = true;
         sighting.target = target;
-        sighting.explicit_target = true;
-        sighting.ignored = target == SynthTarget::kIgnore;
       }
     }
     if (!matched) {
@@ -452,7 +441,7 @@ bool ProgramBuilder::ApplyTaskTargets() {
   // discovery nor any graph check may follow its invokes.
   for (auto& [key, sightings] : defs_) {
     for (auto& def : sightings) {
-      if (def.ignored) def.invokes.clear();
+      if (def.target == SynthTarget::kIgnore) def.invokes.clear();
     }
   }
   return true;
@@ -501,7 +490,7 @@ bool ProgramBuilder::PropagateAie(const std::string& top_key, bool aie_top) {
     for (const auto& edge : FirstSighting(key).invokes) {
       const auto& callee = edge.callee_key;
       MergedTask& child = tasks_.at(callee);
-      if (FirstSighting(callee).explicit_target ||
+      if (FirstSighting(callee).target ||
           child.model.target == SynthTarget::kAie) {
         continue;
       }
@@ -633,7 +622,9 @@ bool ProgramBuilder::MergeAndDiscover() {
     for (size_t i = 1; i < sightings.size(); ++i) {
       const DefSighting& first = sightings.front();
       const DefSighting& other = sightings[i];
-      if (first.Level() != other.Level() || first.target != other.target ||
+      if (first.Level() != other.Level() ||
+          first.target.value_or(default_target_) !=
+              other.target.value_or(default_target_) ||
           first.readable_name != other.readable_name ||
           first.signature != other.signature) {
         Fail("task '" + first.name +
@@ -662,28 +653,22 @@ bool ProgramBuilder::MergeAndDiscover() {
     }
   }
 
-  // Rule 4 (task-shaped half): a task in an anonymous namespace, declared
-  // `static`, or a member function can never be discovered; saying so at
-  // the definition beats failing far away at link or elaboration time.
+  // Rules 4 and 5. Internal definitions cannot be tasks. The top must
+  // resolve to one external function, and ordinary tasks need unique names.
+  std::vector<const DefSighting*> top_candidates;
+  std::map<std::string, std::vector<const DefSighting*>> by_plain_name;
   for (const auto& [key, sightings] : defs_) {
-    const DefSighting& sighting = sightings.front();
-    if (sighting.internal && sighting.task_shaped) {
-      Fail("'" + sighting.fqn + "' at " + sighting.loc +
+    const auto& def = sightings.front();
+    if (def.internal) {
+      if (!def.task_shaped) continue;
+      Fail("'" + def.fqn + "' at " + def.loc +
            " builds a tapa::task() but is not an externally linked global "
            "function (static, anonymous namespace, or a member function), "
            "so it can never be a task; give it external linkage");
       return false;
     }
-  }
-
-  // Rule 5: the top resolves over every sighted definition. Internal
-  // definitions are not candidates, exactly as discovery never was.
-  std::vector<const DefSighting*> top_candidates;
-  for (const auto& [key, sightings] : defs_) {
-    const DefSighting& sighting = sightings.front();
-    if (!sighting.internal && sighting.plain_name == top_) {
-      top_candidates.push_back(&sighting);
-    }
+    if (def.plain_name == top_) top_candidates.push_back(&def);
+    if (!def.is_spec) by_plain_name[def.plain_name].push_back(&def);
   }
   if (top_candidates.empty()) {
     Fail("top-level task '" + top_ +
@@ -707,7 +692,7 @@ bool ProgramBuilder::MergeAndDiscover() {
          ") is a template; the top must be an ordinary function");
     return false;
   }
-  if (top.ignored) {
+  if (top.target == SynthTarget::kIgnore) {
     Fail("tapa top-level task function cannot be ignored (defined at " +
          top.loc + ")");
     return false;
@@ -716,7 +701,8 @@ bool ProgramBuilder::MergeAndDiscover() {
   // itself is the PL kernel unless it needs none (see PropagateAie). A leaf
   // top has nothing to hand the default to, and the PL kernel owns the
   // control interface.
-  const bool aie_top = top.target == SynthTarget::kAie;
+  const bool aie_top =
+      top.target.value_or(default_target_) == SynthTarget::kAie;
   if (aie_top && top.Level() != TaskLevel::kUpper) {
     Fail("top-level task '" + top_ + "' (defined at " + top.loc +
          ") is a leaf and cannot run on the AI Engine: the PL kernel owns the "
@@ -737,7 +723,7 @@ bool ProgramBuilder::MergeAndDiscover() {
     task.model.name = sighting.name;
     task.model.readable_name = sighting.readable_name;
     task.model.level = sighting.Level();
-    task.model.target = sighting.target;
+    task.model.target = sighting.target.value_or(default_target_);
     work.push(&sighting);
   };
   discover(top, nullptr);
@@ -833,35 +819,20 @@ bool ProgramBuilder::MergeAndDiscover() {
     }
   }
 
-  // The redefinition guard over the merged index: two definitions with one
-  // plain name make the name-keyed task map ambiguous. A specialization,
-  // implicit or explicit, never counts (its task goes by its mangled name,
-  // next to the template it specializes), and neither does an internal
-  // helper.
-  std::map<std::string, std::vector<const DefSighting*>> by_plain_name;
-  for (const auto& [key, sightings] : defs_) {
-    const DefSighting& sighting = sightings.front();
-    if (sighting.internal || sighting.is_spec) continue;
-    by_plain_name[sighting.plain_name].push_back(&sighting);
-  }
-  for (const auto& [key, task] : tasks_) {
-    const std::string plain_name = FirstSighting(key).plain_name;
-    const auto it = by_plain_name.find(plain_name);
-    if (it == by_plain_name.end()) continue;
-    if (it->second.size() > 1) {
-      const DefSighting* a = it->second[0];
-      const DefSighting* b = it->second[1];
-      Fail("task '" + plain_name + "' re-defined: " + sighting_loc(*b) +
-           " and " + sighting_loc(*a) +
-           "; task names must be unique across the "
-           "program");
-      return false;
-    }
-  }
-
+  // A specialization goes by its mangled name. A plain task and a
+  // specialization may therefore share a name, but never a guard.
   std::vector<std::string> task_keys;
   task_keys.reserve(tasks_.size());
   for (const auto& [key, task] : tasks_) {
+    const auto& name = FirstSighting(key).plain_name;
+    const auto it = by_plain_name.find(name);
+    if (it != by_plain_name.end() && it->second.size() > 1) {
+      const auto& defs = it->second;
+      Fail("task '" + name + "' re-defined: " + sighting_loc(*defs[1]) +
+           " and " + sighting_loc(*defs[0]) +
+           "; task names must be unique across the program");
+      return false;
+    }
     task_keys.push_back(task.model.name);
   }
   if (const std::optional<std::string> collision =
