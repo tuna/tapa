@@ -1115,8 +1115,8 @@ nlohmann::json ProgramBuilder::EmitJson() const {
   }
 
   nlohmann::json tree_srcs = nlohmann::json::array();
-  for (const std::string& src : tree_writer_->MainFileKeys()) {
-    tree_srcs.push_back(src);
+  for (const std::string& src : tree_config_.main_files) {
+    tree_srcs.push_back(tree_writer_->MainFileKey(src));
   }
   nlohmann::json tree_include_dirs = nlohmann::json::array();
   tree_include_dirs.push_back("");
@@ -1132,9 +1132,18 @@ nlohmann::json ProgramBuilder::EmitJson() const {
   for (const auto& [name, task] : by_name) {
     const TaskModel& model = task->model;
     nlohmann::json& t = out[kFieldTasks][name];
-    // Every task compiles the same mirrored TUs; one define selects its
-    // full definition while every other task takes its exact signature stub.
-    t[kFieldSrcs] = tree_srcs;
+    // HLS builds the whole tree. An AI Engine kernel includes just the TU
+    // that provides its entry point. A template wrapper is spliced into its
+    // invoker, which need not be where the specialization was first seen.
+    if (model.target == SynthTarget::kAie && model.level == TaskLevel::kLower) {
+      const auto& owner =
+          task->invoker_key ? tasks_.at(*task->invoker_key) : *task;
+      const auto& file = tu_files_.at(owner.owner_tu);
+      t[kFieldSrcs] = nlohmann::json::array(
+          {tree_writer_->MainFileKey(CanonicalPath(file))});
+    } else {
+      t[kFieldSrcs] = tree_srcs;
+    }
     t[kFieldIncludeDirs] = tree_include_dirs;
     t[kFieldDefines] = nlohmann::json::array({TaskGuardDefine(model.name)});
     if (model.HasPlKernelVariant()) {

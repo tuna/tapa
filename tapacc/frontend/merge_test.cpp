@@ -98,6 +98,22 @@ TEST(Merge, CrossTuInvokeTakesBodyFromOwningTu) {
   EXPECT_FALSE(Contains(m.files.at("a.cpp"), "out.write(in.read())"));
 }
 
+TEST(Merge, AieKernelIncludesTheTuThatSeesItsDefinition) {
+  // The first source mentions the guard but never includes the header.
+  const TreePipelineRun m = test_support::RunTreePipeline(
+      {VirtualTu{"/proj/a.cpp",
+                 std::string("// TAPA_TASK_DEF_Worker\n") + kCrossCaller},
+       VirtualTu{"/proj/sub/b.cpp", "#include \"worker.h\"\n"}},
+      "Top", TempRoot("merge", "aie_owner"), {"-std=c++17"},
+      {{"/proj/sub/worker.h", kCrossCallee}}, {{"Worker", SynthTarget::kAie}});
+  ASSERT_TRUE(m.ok) << (m.diags.empty() ? "" : m.diags.front());
+  const auto tasks = nlohmann::json::parse(m.json).at("tasks");
+  EXPECT_EQ(tasks.at("Top").at("srcs"),
+            nlohmann::json::array({"a.cpp", "sub/b.cpp"}));
+  EXPECT_EQ(tasks.at("Worker").at("srcs"),
+            nlohmann::json::array({"sub/b.cpp"}));
+}
+
 TEST(Merge, InvokedTaskWithoutDefinitionAnywhereIsAnError) {
   const TreePipelineRun m = RunTwoTus("nodef", kCrossCaller, "", "Top");
   EXPECT_FALSE(m.ok);

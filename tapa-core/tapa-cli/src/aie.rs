@@ -76,9 +76,7 @@ pub fn device(platform: Option<&str>, part: Option<&str>) -> Result<AieDevice> {
     ))
 }
 
-/// Where each AI Engine task is defined: the first translation unit of its
-/// manifest whose rewritten text carries its guard, else the first one (a
-/// task defined in a shared header is guarded in that header).
+/// Each kernel wrapper includes the translation unit selected by tapacc.
 fn kernel_sources(
     tree: &Utf8Path,
     graph: &Graph,
@@ -91,26 +89,20 @@ fn kernel_sources(
             continue;
         };
         let task = &graph.tasks[&kernel.task];
-        let mut chosen = task.srcs.first().cloned();
-        for src in &task.srcs {
-            let text = fs::read_to_string(tree.join(src))?;
-            if task
-                .defines
-                .iter()
-                .any(|define| text.contains(define.as_str()))
-            {
-                chosen = Some(src.clone());
-                break;
-            }
-        }
-        let tu = chosen.ok_or_else(|| {
-            CliError::Codegen(format!(
-                "task `{}` has an empty `srcs` manifest",
+        let [tu] = task.srcs.as_slice() else {
+            return Err(CliError::Codegen(format!(
+                "AI Engine kernel `{}` needs one source in `srcs`, rerun `tapa analyze`",
                 kernel.task
-            ))
-        })?;
+            )));
+        };
+        if !tree.join(tu).is_file() {
+            return Err(CliError::Codegen(format!(
+                "missing rewritten source `{tu}` for AI Engine kernel `{}`",
+                kernel.task
+            )));
+        }
         source.insert(KernelSource {
-            tu,
+            tu: tu.clone(),
             defines: task.defines.clone(),
         });
     }

@@ -48,9 +48,9 @@ pub struct Task {
     /// Task level: `"lower"` (leaf) or `"upper"` (composite).
     pub level: TaskLevel,
     /// The rewritten translation units this task compiles, as paths
-    /// relative to the work dir's `rewritten/` source tree: the same
-    /// list for every task, with the guard define selecting each
-    /// task's variant. `tapacc` writes the tree at analyze time.
+    /// relative to the work dir's `rewritten/` source tree. An AI Engine
+    /// kernel includes the one unit that owns its entry point. HLS compiles
+    /// every unit in input order with the task's guard define.
     pub srcs: Vec<String>,
     /// Include directories for this task's sources, relative to the
     /// same tree; an empty string is the tree root.

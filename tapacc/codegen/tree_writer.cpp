@@ -545,16 +545,6 @@ bool TreeWriter::AddTu(clang::ASTContext& ctx,
   return true;
 }
 
-std::vector<std::string> TreeWriter::MainFileKeys() const {
-  std::vector<std::string> keys;
-  keys.reserve(main_files_.size());
-  for (const std::string& path : main_files_) {
-    keys.push_back(layout_.InRoot(path) ? layout_.InRootKey(path)
-                                        : TreeLayout::ExternalKey(path));
-  }
-  return keys;
-}
-
 std::vector<std::string> TreeWriter::ExternalBuckets() const {
   std::set<std::string> buckets;
   for (const auto& [path, bytes] : rendered_) {

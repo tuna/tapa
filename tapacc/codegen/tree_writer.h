@@ -269,9 +269,10 @@ class TreeWriter {
   bool AddTu(clang::ASTContext& ctx, std::vector<IncludeDirective> log,
              TreeSession& session, std::string* error);
 
-  // Tree-relative main-file keys in input order: the `srcs` manifest shared
-  // by every task.
-  std::vector<std::string> MainFileKeys() const;
+  // The same tree-relative path used when mirroring a translation unit.
+  std::string MainFileKey(llvm::StringRef path) const {
+    return layout_.TreeKey(path);
+  }
 
   // Every `_external/<digest8>` bucket used by the rendered closure, sorted
   // and deduplicated: the manifest's non-root include dirs.
