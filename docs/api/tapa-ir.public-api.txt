@@ -1781,7 +1781,7 @@ pub fn tapa_ir::floorplan::Coor::from_atomic_region_name(&str) -> core::option::
 pub fn tapa_ir::floorplan::Coor::from_region_name(&str) -> core::option::Option<Self>
 pub fn tapa_ir::floorplan::Coor::from_region_or_slot_name(&str) -> core::option::Option<Self>
 pub fn tapa_ir::floorplan::Coor::from_slot_name(&str) -> core::option::Option<Self>
-pub fn tapa_ir::floorplan::Coor::height(&self) -> u32
+pub fn tapa_ir::floorplan::Coor::height(&self) -> u64
 pub fn tapa_ir::floorplan::Coor::is_east_neighbor_of(&self, &Self) -> bool
 pub fn tapa_ir::floorplan::Coor::is_inside(&self, &Self) -> bool
 pub fn tapa_ir::floorplan::Coor::is_neighbor(&self, &Self) -> bool
@@ -1790,8 +1790,9 @@ pub fn tapa_ir::floorplan::Coor::is_south_neighbor_of(&self, &Self) -> bool
 pub fn tapa_ir::floorplan::Coor::is_west_neighbor_of(&self, &Self) -> bool
 pub fn tapa_ir::floorplan::Coor::region_name(&self) -> alloc::string::String
 pub fn tapa_ir::floorplan::Coor::slot(u32, u32) -> Self
+pub fn tapa_ir::floorplan::Coor::slot_coors(self) -> impl core::iter::traits::iterator::Iterator<Item = (u32, u32)>
 pub fn tapa_ir::floorplan::Coor::span(u32, u32, u32, u32) -> Self
-pub fn tapa_ir::floorplan::Coor::width(&self) -> u32
+pub fn tapa_ir::floorplan::Coor::width(&self) -> u64
 impl core::clone::Clone for tapa_ir::floorplan::Coor
 pub fn tapa_ir::floorplan::Coor::clone(&self) -> tapa_ir::floorplan::Coor
 impl core::cmp::Eq for tapa_ir::floorplan::Coor
@@ -5078,7 +5079,7 @@ pub fn tapa_ir::floorplan::Coor::from_atomic_region_name(&str) -> core::option::
 pub fn tapa_ir::floorplan::Coor::from_region_name(&str) -> core::option::Option<Self>
 pub fn tapa_ir::floorplan::Coor::from_region_or_slot_name(&str) -> core::option::Option<Self>
 pub fn tapa_ir::floorplan::Coor::from_slot_name(&str) -> core::option::Option<Self>
-pub fn tapa_ir::floorplan::Coor::height(&self) -> u32
+pub fn tapa_ir::floorplan::Coor::height(&self) -> u64
 pub fn tapa_ir::floorplan::Coor::is_east_neighbor_of(&self, &Self) -> bool
 pub fn tapa_ir::floorplan::Coor::is_inside(&self, &Self) -> bool
 pub fn tapa_ir::floorplan::Coor::is_neighbor(&self, &Self) -> bool
@@ -5087,8 +5088,9 @@ pub fn tapa_ir::floorplan::Coor::is_south_neighbor_of(&self, &Self) -> bool
 pub fn tapa_ir::floorplan::Coor::is_west_neighbor_of(&self, &Self) -> bool
 pub fn tapa_ir::floorplan::Coor::region_name(&self) -> alloc::string::String
 pub fn tapa_ir::floorplan::Coor::slot(u32, u32) -> Self
+pub fn tapa_ir::floorplan::Coor::slot_coors(self) -> impl core::iter::traits::iterator::Iterator<Item = (u32, u32)>
 pub fn tapa_ir::floorplan::Coor::span(u32, u32, u32, u32) -> Self
-pub fn tapa_ir::floorplan::Coor::width(&self) -> u32
+pub fn tapa_ir::floorplan::Coor::width(&self) -> u64
 impl core::clone::Clone for tapa_ir::floorplan::Coor
 pub fn tapa_ir::floorplan::Coor::clone(&self) -> tapa_ir::floorplan::Coor
 impl core::cmp::Eq for tapa_ir::floorplan::Coor

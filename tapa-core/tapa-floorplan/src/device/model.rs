@@ -652,19 +652,17 @@ impl Device {
     /// Whether any slot `region` covers [has fabric](Slot::has_fabric).
     #[must_use]
     pub fn region_has_fabric(&self, region: &Coor) -> bool {
-        region
-            .all_slot_coors()
-            .into_iter()
-            .any(|(x, y)| self.slot(x, y).is_some_and(Slot::has_fabric))
+        self.slots
+            .iter()
+            .any(|slot| slot.coor().is_inside(region) && slot.has_fabric())
     }
 
     /// The [NMUs](Slot::nmus) of every slot `region` covers.
     #[must_use]
     pub fn region_nmus(&self, region: &Coor) -> u32 {
-        region
-            .all_slot_coors()
-            .into_iter()
-            .filter_map(|(x, y)| self.slot(x, y))
+        self.slots
+            .iter()
+            .filter(|slot| slot.coor().is_inside(region))
             .map(|slot| slot.nmus)
             .sum()
     }
@@ -673,12 +671,11 @@ impl Device {
     /// cell has no slot, or if the table's own areas sum past `u64`.
     #[must_use]
     pub fn island_area(&self, region: &Coor) -> Option<Area> {
-        let mut total = Area::default();
-        for (x, y) in region.all_slot_coors() {
-            let slot = self.slot(x, y)?;
-            total = total.checked_add(slot.area)?;
-        }
-        Some(total)
+        region
+            .slot_coors()
+            .try_fold(Area::default(), |total, (x, y)| {
+                total.checked_add(self.slot(x, y)?.area)
+            })
     }
 }
 
@@ -855,6 +852,10 @@ mod tests {
             device.island_area(&Coor::slot(0, 1)).map(|a| a.lut),
             Some(30),
         );
+        let beyond_grid = Coor::span(0, 0, u32::MAX, u32::MAX);
+        assert_eq!(device.island_area(&beyond_grid), None);
+        assert!(device.region_has_fabric(&beyond_grid));
+        assert_eq!(device.region_nmus(&beyond_grid), 0);
     }
 
     #[test]

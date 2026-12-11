@@ -201,14 +201,14 @@ impl Coor {
 
     /// Slot count along x (inclusive).
     #[must_use]
-    pub fn width(&self) -> u32 {
-        self.ur_x.saturating_sub(self.dl_x) + 1
+    pub fn width(&self) -> u64 {
+        u64::from(self.ur_x.saturating_sub(self.dl_x)) + 1
     }
 
     /// Slot count along y (inclusive).
     #[must_use]
-    pub fn height(&self) -> u32 {
-        self.ur_y.saturating_sub(self.dl_y) + 1
+    pub fn height(&self) -> u64 {
+        u64::from(self.ur_y.saturating_sub(self.dl_y)) + 1
     }
 
     /// `self` sits directly *south* of `other` (shares `other`'s bottom edge)
@@ -256,16 +256,16 @@ impl Coor {
             && self.ur_y <= other.ur_y
     }
 
-    /// Every atomic grid cell `(x, y)` the region covers, row-major.
+    /// Visit atomic grid cells in row-major order without allocating a grid.
+    pub fn slot_coors(self) -> impl Iterator<Item = (u32, u32)> {
+        (self.dl_y..=self.ur_y).flat_map(move |y| (self.dl_x..=self.ur_x).map(move |x| (x, y)))
+    }
+
+    /// Collect every grid cell in a bounded region. For arbitrary ranges,
+    /// iterate with [`Coor::slot_coors`] instead.
     #[must_use]
     pub fn all_slot_coors(&self) -> Vec<(u32, u32)> {
-        let mut cells = Vec::with_capacity((self.width() * self.height()) as usize);
-        for y in self.dl_y..=self.ur_y {
-            for x in self.dl_x..=self.ur_x {
-                cells.push((x, y));
-            }
-        }
-        cells
+        self.slot_coors().collect()
     }
 
     /// The region tag `SLOT_X{dl}Y{dl}_TO_SLOT_X{ur}Y{ur}` this region carries
@@ -677,6 +677,13 @@ mod tests {
             region.all_slot_coors(),
             vec![(0, 0), (1, 0), (0, 1), (1, 1)],
             "cells are enumerated row-major",
+        );
+
+        let full = Coor::span(0, 0, u32::MAX, u32::MAX);
+        assert_eq!((full.width(), full.height()), (1 << 32, 1 << 32));
+        assert_eq!(
+            full.slot_coors().take(2).collect::<Vec<_>>(),
+            [(0, 0), (1, 0)]
         );
     }
 

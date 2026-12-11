@@ -264,7 +264,7 @@ fn validate_region_rectangle(device: &Device, region: &str) -> Result<(), XdcErr
             ),
         });
     }
-    for (x, y) in coor.all_slot_coors() {
+    for (x, y) in coor.slot_coors() {
         if device.slot(x, y).is_none() {
             return Err(XdcError::InvalidRegion {
                 region: region.to_string(),
@@ -700,8 +700,7 @@ fn regex_escape(s: &str) -> String {
 /// The pblock operations for every atomic slot a region covers.
 fn region_slot_pblock_ranges<'a>(device: &'a Device, region: &str) -> Vec<&'a [String]> {
     let coor = Coor::from_region_or_slot_name(region).expect("validated region");
-    coor.all_slot_coors()
-        .into_iter()
+    coor.slot_coors()
         .map(|(x, y)| {
             device
                 .slot(x, y)

@@ -817,11 +817,9 @@ fn candidate_domains(
 }
 
 fn region_has_tag(device: &Device, region: &Coor, required: &str) -> bool {
-    region.all_slot_coors().into_iter().any(|(x, y)| {
-        device
-            .slot(x, y)
-            .is_some_and(|slot| slot.tags.iter().any(|tag| tag == required))
-    })
+    device
+        .slots_with_tag(required)
+        .any(|slot| slot.coor().is_inside(region))
 }
 
 pub(crate) fn scaled_area(area: Area, limit: f64) -> Area {
