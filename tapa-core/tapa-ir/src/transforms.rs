@@ -475,38 +475,36 @@ fn offset_array_binding(bound: &str, offset: u32) -> String {
     format!("{bound}[{offset}]")
 }
 
-/// Re-resolves the endpoints of every FIFO in `fifos` against
-/// `instances`, keeping each side's `Some`/`None` presence: the actual
-/// endpoint is known only once the instantiations' argument bindings
-/// are final.
+/// Index the first binding of each stream end in task, instance and
+/// argument order. Only internal ends need a new instance index.
 fn backfill_endpoints(
     instances: &BTreeMap<String, Vec<TaskInstance>>,
     fifos: &mut BTreeMap<String, InterconnectDefinition>,
 ) {
-    for (name, fifo) in fifos {
-        if fifo.produced_by.is_some() {
-            fifo.produced_by = find_endpoint(instances, name, EndpointRole::Producer);
-        }
-        if fifo.consumed_by.is_some() {
-            fifo.consumed_by = find_endpoint(instances, name, EndpointRole::Consumer);
-        }
-    }
-}
-
-fn find_endpoint(
-    instantiations: &BTreeMap<String, Vec<TaskInstance>>,
-    fifo_global: &str,
-    role: EndpointRole,
-) -> Option<EndpointRef> {
-    for (task_name, insts) in instantiations {
-        for (idx, inst) in insts.iter().enumerate() {
-            for arg in inst.args.values() {
-                if arg.name() == Some(fifo_global) && role.matches(arg.cat) {
-                    let idx_u32 = u32::try_from(idx).expect("instance count fits u32");
-                    return Some(EndpointRef(task_name.clone(), idx_u32));
-                }
+    let mut producers = BTreeMap::new();
+    let mut consumers = BTreeMap::new();
+    for (task, invocations) in instances {
+        for (index, instance) in invocations.iter().enumerate() {
+            for (name, role) in instance.args.values().filter_map(Arg::stream_endpoint) {
+                let endpoints = match role {
+                    EndpointRole::Consumer => &mut consumers,
+                    EndpointRole::Producer => &mut producers,
+                };
+                endpoints.entry(name).or_insert_with(|| {
+                    EndpointRef(
+                        task.clone(),
+                        u32::try_from(index).expect("instance count fits u32"),
+                    )
+                });
             }
         }
     }
-    None
+    for (name, fifo) in fifos {
+        if fifo.produced_by.is_some() {
+            fifo.produced_by = producers.remove(name.as_str());
+        }
+        if fifo.consumed_by.is_some() {
+            fifo.consumed_by = consumers.remove(name.as_str());
+        }
+    }
 }

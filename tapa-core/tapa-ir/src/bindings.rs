@@ -1,7 +1,7 @@
 //! Borrowed logical connections shared by graph consumers.
 
 use crate::interconnect::EndpointRole;
-use crate::{Arg, EndpointRef, Port, Task, TaskGraph, TaskInstance};
+use crate::{Arg, EndpointRef, Port, Task, TaskGraph};
 
 /// A child's bound argument and its declaration, when metadata is available.
 #[derive(Debug, Clone, Copy)]
@@ -21,18 +21,14 @@ pub struct FifoEndpoint<'a> {
     pub binding: Option<PortBinding<'a>>,
 }
 
-fn instance_bindings<'a>(
-    definition: Option<&'a Task>,
-    instance: &'a TaskInstance,
-) -> impl Iterator<Item = PortBinding<'a>> {
-    instance
-        .args
-        .iter()
-        .map(move |(port_name, argument)| PortBinding {
+impl<'a> PortBinding<'a> {
+    fn new(definition: Option<&'a Task>, port_name: &'a str, argument: &'a Arg) -> Self {
+        Self {
             port_name,
             argument,
             port: definition.and_then(|task| task.port(port_name)),
-        })
+        }
+    }
 }
 
 impl TaskGraph {
@@ -42,7 +38,8 @@ impl TaskGraph {
             let definition = self.tasks.get(name);
             instances
                 .iter()
-                .flat_map(move |instance| instance_bindings(definition, instance))
+                .flat_map(|instance| &instance.args)
+                .map(move |(port, arg)| PortBinding::new(definition, port, arg))
         })
     }
 
@@ -68,10 +65,12 @@ impl TaskGraph {
             .get(&reference.0)
             .and_then(|instances| instances.get(reference.1 as usize))
             .and_then(|instance| {
-                instance_bindings(task, instance).find(|binding| {
-                    binding.argument.name() == Some(fifo_name) && role.matches(binding.argument.cat)
-                })
-            });
+                instance
+                    .args
+                    .iter()
+                    .find(|(_, arg)| arg.stream_endpoint() == Some((fifo_name, role)))
+            })
+            .map(|(name, arg)| PortBinding::new(task, name, arg));
         Some(FifoEndpoint {
             reference,
             task,

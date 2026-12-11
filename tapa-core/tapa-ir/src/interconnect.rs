@@ -2,7 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::port::ArgCategory;
+use crate::instance::Arg;
 
 /// Which end of a FIFO a child port drives or drains.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -13,12 +13,18 @@ pub enum EndpointRole {
     Producer,
 }
 
-impl EndpointRole {
-    pub(crate) fn matches(self, cat: ArgCategory) -> bool {
-        match self {
-            Self::Consumer => cat.is_input_stream(),
-            Self::Producer => cat.is_output_stream(),
-        }
+impl Arg {
+    /// A feedback FIFO can bind both sides to the same instance. Include
+    /// direction in its identity both when indexing and resolving bindings.
+    pub(crate) fn stream_endpoint(&self) -> Option<(&str, EndpointRole)> {
+        let role = if self.cat.is_input_stream() {
+            EndpointRole::Consumer
+        } else if self.cat.is_output_stream() {
+            EndpointRole::Producer
+        } else {
+            return None;
+        };
+        Some((self.name()?, role))
     }
 }
 
