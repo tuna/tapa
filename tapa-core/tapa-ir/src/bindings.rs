@@ -54,11 +54,7 @@ impl TaskGraph {
         fifo_name: &str,
         role: EndpointRole,
     ) -> Option<FifoEndpoint<'a>> {
-        let fifo = parent.fifos.get(fifo_name)?;
-        let reference = match role {
-            EndpointRole::Producer => fifo.produced_by.as_ref(),
-            EndpointRole::Consumer => fifo.consumed_by.as_ref(),
-        }?;
+        let reference = parent.fifos.get(fifo_name)?.endpoint(role)?;
         let task = self.tasks.get(&reference.0);
         let binding = parent
             .tasks

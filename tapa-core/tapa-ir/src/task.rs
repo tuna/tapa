@@ -147,14 +147,13 @@ impl Task {
         Ok(())
     }
 
-    /// Arguments in definition, instance and port order, with the child
-    /// definition and port name as written at the invocation.
-    pub(crate) fn arguments(&self) -> impl Iterator<Item = (&str, &str, &Arg)> {
-        self.invocations().flat_map(|(child, _, instance)| {
+    /// Arguments in definition, instance and port order.
+    pub(crate) fn arguments(&self) -> impl Iterator<Item = (&str, usize, &str, &Arg)> {
+        self.invocations().flat_map(|(child, index, instance)| {
             instance
                 .args
                 .iter()
-                .map(move |(port, arg)| (child, port.as_str(), arg))
+                .map(move |(port, arg)| (child, index, port.as_str(), arg))
         })
     }
 

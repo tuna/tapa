@@ -407,16 +407,16 @@ impl TaskGraph {
                 stream: stream.to_string(),
                 problem,
             };
-            for (_, port, arg) in task.arguments().filter(|(_, _, arg)| arg.cat.is_frames()) {
-                let Some(stream) = arg.name() else {
+            let mut channels = BTreeMap::new();
+            for (child, index, port, arg) in task.arguments() {
+                let Some((stream, role)) = arg.stream_endpoint() else {
                     continue;
                 };
-                let declared = task
-                    .fifos
-                    .get(stream)
-                    .is_some_and(|fifo| fifo.depth.is_some());
-                let passed_on = task.port(stream).is_some_and(|p| p.cat.is_stream());
-                if !declared && !passed_on {
+                let fifo = task.fifos.get(stream);
+                if arg.cat.is_frames()
+                    && fifo.is_none_or(|fifo| fifo.depth.is_none())
+                    && !task.port(stream).is_some_and(|p| p.cat.is_stream())
+                {
                     return Err(error(
                         stream,
                         format!(
@@ -425,15 +425,22 @@ impl TaskGraph {
                         ),
                     ));
                 }
+                let child_frames = &frames[child];
+                if child_frames.is_empty()
+                    || !fifo
+                        .and_then(|fifo| fifo.endpoint(role))
+                        .is_some_and(|end| end.0 == child && end.1 as usize == index)
+                {
+                    continue;
+                }
+                // As in fifo_endpoint, the first binding of this end wins,
+                // even if it carries elements rather than frames.
+                let (producer, consumer) = channels.entry(stream).or_insert((None, None));
+                role.select(producer, consumer).get_or_insert((child, port));
             }
-            for stream in task.fifos.keys() {
-                let ends = [EndpointRole::Producer, EndpointRole::Consumer].map(|role| {
-                    let end = self.fifo_endpoint(task, stream, role)?;
-                    frames
-                        .get(end.reference.0.as_str())?
-                        .get(end.binding?.port_name)
-                });
-                if let [Some(a), Some(b)] = ends {
+            let frame = |(child, port): (&str, &str)| frames[child].get(port);
+            for (stream, (producer, consumer)) in channels {
+                if let (Some(a), Some(b)) = (producer.and_then(frame), consumer.and_then(frame)) {
                     if a != b {
                         return Err(error(
                             stream,
@@ -547,7 +554,7 @@ impl TaskGraph {
     /// simulation could deadlock a design the AI Engine runs.
     fn validate_frame_depths(&self, frames: &PortFrames<'_>) -> Result<(), ParseError> {
         for (task_name, task) in &self.tasks {
-            for (child, port, arg) in task.arguments() {
+            for (child, _, port, arg) in task.arguments() {
                 let (Some(&frame), Some(stream)) = (frames[child].get(port), arg.name()) else {
                     continue;
                 };
@@ -716,7 +723,7 @@ impl TaskGraph {
     /// ports at the boundary, before they render invalid Verilog downstream.
     fn validate_literals(&self) -> Result<(), ParseError> {
         for (task_name, task) in &self.tasks {
-            for (child, port_name, arg) in task.arguments() {
+            for (child, _, port_name, arg) in task.arguments() {
                 let ArgSource::Literal(value) = &arg.arg else {
                     continue;
                 };
@@ -769,7 +776,7 @@ impl Task {
             .iter()
             .filter_map(|port| Some((port.name.as_str(), port.frame?)))
             .collect();
-        for (child, port, arg) in self.arguments() {
+        for (child, _, port, arg) in self.arguments() {
             if let (Some(&frame), Some(outer)) = (complete[child].get(port), arg.name()) {
                 if self.port(outer).is_some() {
                     let entry = frames.entry(outer).or_default();

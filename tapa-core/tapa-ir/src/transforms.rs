@@ -14,7 +14,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::graph::TaskGraph;
 use crate::instance::{Arg, ArgSource, TaskInstance};
-use crate::interconnect::{EndpointRef, EndpointRole, InterconnectDefinition};
+use crate::interconnect::{EndpointRef, InterconnectDefinition};
 use crate::task::{Task, TaskLevel};
 
 /// Index of one original task occurrence in [`FlatProjection::occurrences`].
@@ -454,10 +454,7 @@ fn backfill_endpoints(
     for (task, invocations) in instances {
         for (index, instance) in invocations.iter().enumerate() {
             for (name, role) in instance.args.values().filter_map(Arg::stream_endpoint) {
-                let endpoints = match role {
-                    EndpointRole::Consumer => &mut consumers,
-                    EndpointRole::Producer => &mut producers,
-                };
+                let endpoints = role.select(&mut producers, &mut consumers);
                 endpoints.entry(name).or_insert_with(|| {
                     EndpointRef(
                         task.clone(),

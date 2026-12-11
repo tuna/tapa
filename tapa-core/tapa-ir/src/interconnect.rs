@@ -13,6 +13,15 @@ pub enum EndpointRole {
     Producer,
 }
 
+impl EndpointRole {
+    pub(crate) fn select<T>(self, producer: T, consumer: T) -> T {
+        match self {
+            Self::Producer => producer,
+            Self::Consumer => consumer,
+        }
+    }
+}
+
 impl Arg {
     /// A feedback FIFO can bind both sides to the same instance. Include
     /// direction in its identity both when indexing and resolving bindings.
@@ -47,4 +56,10 @@ pub struct InterconnectDefinition {
     /// `[task_name, instance_idx]` of the producer.
     #[serde(default)]
     pub produced_by: Option<EndpointRef>,
+}
+
+impl InterconnectDefinition {
+    pub(crate) fn endpoint(&self, role: EndpointRole) -> Option<&EndpointRef> {
+        role.select(&self.produced_by, &self.consumed_by).as_ref()
+    }
 }
