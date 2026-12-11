@@ -785,8 +785,8 @@ fn an_ai_engine_upper_task_hands_memory_to_its_tasks() {
     }));
     g.tasks.extend(more.tasks);
 
-    let inlined: Vec<(String, u32, String)> = inlined_instances(&g)
-        .expect("inlined")
+    let (inlined, memories) = aie_host_bindings(&g).expect("host bindings");
+    let inlined: Vec<_> = inlined
         .into_iter()
         .map(|i| (i.parent, i.position, i.name))
         .collect();
@@ -797,8 +797,7 @@ fn an_ai_engine_upper_task_hands_memory_to_its_tasks() {
             ("Split_0".to_owned(), 1, "Split_0_Forward_0".to_owned()),
         ]
     );
-    let mut sites: Vec<(String, u32, u32, Option<String>)> = memory_crossings(&g)
-        .expect("crossings")
+    let mut sites: Vec<_> = memories
         .into_iter()
         .map(|c| (c.parent, c.position, c.param, c.read_data))
         .collect();

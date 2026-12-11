@@ -184,6 +184,7 @@ fn manifest(
     args: &[(u32, &tapa_ir::Port)],
 ) -> Result<Manifest> {
     let (plios, gmios) = host_streams(partition, args)?;
+    let (inlined, memories) = tapa_ir::aie_host_bindings(graph)?;
     Ok(Manifest {
         simulator: match sim {
             AieSim::X86sim => "x86sim",
@@ -200,8 +201,8 @@ fn manifest(
         runtime_parameters: runtime_parameters(partition),
         plios,
         gmios,
-        inlined: tapa_ir::inlined_instances(graph)?,
-        memories: tapa_ir::memory_crossings(graph)?,
+        inlined,
+        memories,
     })
 }
 

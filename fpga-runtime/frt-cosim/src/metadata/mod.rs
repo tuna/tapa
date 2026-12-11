@@ -180,8 +180,8 @@ fn load_xo_spec<R: Read + std::io::Seek>(
             let state = tapa_ir::WorkState::from_json(&std::fs::read_to_string(path)?)
                 .map_err(CosimError::metadata)?;
             part_num = state.flow.part_num;
-            inlined = tapa_ir::inlined_instances(&state.graph).map_err(CosimError::metadata)?;
-            memories = tapa_ir::memory_crossings(&state.graph).map_err(CosimError::metadata)?;
+            (inlined, memories) =
+                tapa_ir::aie_host_bindings(&state.graph).map_err(CosimError::metadata)?;
             rings = state.graph.rings();
             return Ok(());
         }
@@ -245,8 +245,8 @@ fn load_zip_spec<R: Read + std::io::Seek>(
     let state = tapa_ir::WorkState::from_json(&json).map_err(CosimError::metadata)?;
     let mut spec = zip_pkg::spec_from_task_graph(&state.graph)?;
     spec.part_num = state.flow.part_num;
-    spec.inlined = tapa_ir::inlined_instances(&state.graph).map_err(CosimError::metadata)?;
-    spec.memories = tapa_ir::memory_crossings(&state.graph).map_err(CosimError::metadata)?;
+    (spec.inlined, spec.memories) =
+        tapa_ir::aie_host_bindings(&state.graph).map_err(CosimError::metadata)?;
     spec.verilog_files = files.verilog;
     spec.tcl_files = files.tcl;
     spec.xci_files = files.xci;

@@ -720,6 +720,7 @@ pub unsafe fn tapa_ir::aie::MemoryCrossing::clone_to_uninit(&self, *mut u8)
 impl<T> core::convert::From<T> for tapa_ir::aie::MemoryCrossing
 pub fn tapa_ir::aie::MemoryCrossing::from(T) -> T
 impl<T> serde_core::de::DeserializeOwned for tapa_ir::aie::MemoryCrossing where T: for<'de> serde_core::de::Deserialize<'de>
+pub fn tapa_ir::aie::aie_host_bindings(&tapa_ir::graph::TaskGraph) -> core::result::Result<(alloc::vec::Vec<tapa_ir::aie::InlinedInstance>, alloc::vec::Vec<tapa_ir::aie::MemoryCrossing>), tapa_ir::aie::AieError>
 pub fn tapa_ir::aie::inlined_instances(&tapa_ir::graph::TaskGraph) -> core::result::Result<alloc::vec::Vec<tapa_ir::aie::InlinedInstance>, tapa_ir::aie::AieError>
 pub fn tapa_ir::aie::memory_crossings(&tapa_ir::graph::TaskGraph) -> core::result::Result<alloc::vec::Vec<tapa_ir::aie::MemoryCrossing>, tapa_ir::aie::AieError>
 pub mod tapa_ir::bindings
@@ -6515,6 +6516,7 @@ impl<T> core::convert::From<T> for tapa_ir::work_state::WorkState
 pub fn tapa_ir::work_state::WorkState::from(T) -> T
 impl<T> serde_core::de::DeserializeOwned for tapa_ir::work_state::WorkState where T: for<'de> serde_core::de::Deserialize<'de>
 pub const tapa_ir::SUPPORT_MODULES: &[&str]
+pub fn tapa_ir::aie_host_bindings(&tapa_ir::graph::TaskGraph) -> core::result::Result<(alloc::vec::Vec<tapa_ir::aie::InlinedInstance>, alloc::vec::Vec<tapa_ir::aie::MemoryCrossing>), tapa_ir::aie::AieError>
 pub fn tapa_ir::async_mmap_bridge_instance_name(&str) -> alloc::string::String
 pub fn tapa_ir::axi_pipeline_instance_name(&tapa_ir::floorplan::AxiEndpoint, tapa_ir::floorplan::AxiChannel) -> alloc::string::String
 pub fn tapa_ir::control_pipeline_instance_name(&str, tapa_ir::floorplan::ControlChannel) -> alloc::string::String

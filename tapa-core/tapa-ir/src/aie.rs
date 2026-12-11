@@ -657,41 +657,8 @@ pub struct InlinedInstance {
 /// A parent whose invokes do not have distinct positions: the task graph
 /// is older than invoke positions.
 pub fn inlined_instances(graph: &TaskGraph) -> Result<Vec<InlinedInstance>, AieError> {
-    let expanded = expanded_uppers(graph, true)?;
     let mut inlined = Vec::new();
-    let mut scopes = vec![(String::new(), graph.top.as_str())];
-    while let Some((scope, task)) = scopes.pop() {
-        let Some(def) = graph.tasks.get(task) else {
-            continue;
-        };
-        let mut found = false;
-        for (child, index, instance) in def.invocations() {
-            if !expanded.contains(child) {
-                continue;
-            }
-            let name = scoped_name(&scope, &instance.canonical_name(child, index));
-            inlined.push(InlinedInstance {
-                parent: scope.clone(),
-                position: instance.position,
-                name: name.clone(),
-            });
-            scopes.push((name, child));
-            found = true;
-        }
-        let mut positions = BTreeSet::new();
-        if found
-            && def
-                .tasks
-                .values()
-                .flatten()
-                .any(|instance| !positions.insert(instance.position))
-        {
-            return Err(AieError(format!(
-                "`{task}` has invokes at the same position; re-run `tapa analyze` so the task \
-                 graph records where each invoke sits"
-            )));
-        }
-    }
+    host_invocations(graph, Some(&mut inlined), None)?;
     Ok(inlined)
 }
 
@@ -734,25 +701,88 @@ pub fn memory_crossings(graph: &TaskGraph) -> Result<Vec<MemoryCrossing>, AieErr
     let Some(partition) = AiePartition::derive(graph, TopFrames::Gmio)? else {
         return Ok(Vec::new());
     };
-    // Kernel name -> where the host invokes it, walking the bodies the host
-    // records: the top's and every inlined upper task's.
+    let mut sites = KernelSites::new();
+    host_invocations(graph, None, Some(&mut sites))?;
+    crossings(&partition, &sites)
+}
+
+/// The inlined instances and memory crossings recorded together in a host
+/// simulation package. Discover both in one walk of the original hierarchy.
+pub fn aie_host_bindings(
+    graph: &TaskGraph,
+) -> Result<(Vec<InlinedInstance>, Vec<MemoryCrossing>), AieError> {
+    let mut inlined = Vec::new();
+    let mut sites = KernelSites::new();
+    host_invocations(graph, Some(&mut inlined), Some(&mut sites))?;
+    let memories = match AiePartition::derive(graph, TopFrames::Gmio)? {
+        Some(partition) => crossings(&partition, &sites)?,
+        None => Vec::new(),
+    };
+    Ok((inlined, memories))
+}
+
+/// Kernel name to its invoking scope and position in the host program.
+type KernelSites = BTreeMap<String, (String, u32)>;
+
+fn host_invocations(
+    graph: &TaskGraph,
+    mut inlined: Option<&mut Vec<InlinedInstance>>,
+    mut sites: Option<&mut KernelSites>,
+) -> Result<(), AieError> {
     let expanded = expanded_uppers(graph, true)?;
-    let mut sites = BTreeMap::new();
     let mut scopes = vec![(String::new(), graph.top.as_str())];
-    while let Some((scope, task_name)) = scopes.pop() {
-        let def = task(graph, task_name)?;
+    while let Some((scope, task)) = scopes.pop() {
+        let Some(def) = graph.tasks.get(task) else {
+            continue;
+        };
+        let mut found = false;
         for (child, index, instance) in def.invocations() {
-            let name = scoped_name(&scope, &instance.canonical_name(child, index));
+            let name = || scoped_name(&scope, &instance.canonical_name(child, index));
             if expanded.contains(child) {
+                let name = name();
+                if let Some(inlined) = &mut inlined {
+                    inlined.push(InlinedInstance {
+                        parent: scope.clone(),
+                        position: instance.position,
+                        name: name.clone(),
+                    });
+                    found = true;
+                }
                 scopes.push((name, child));
-            } else if task(graph, child)?.synth == SynthTarget::Aie {
-                sites.insert(
-                    sanitize_identifier_name(&name),
-                    (scope.clone(), instance.position),
-                );
+            } else if let Some(sites) = &mut sites {
+                if graph
+                    .tasks
+                    .get(child)
+                    .is_some_and(|def| def.synth == SynthTarget::Aie)
+                {
+                    sites.insert(
+                        sanitize_identifier_name(&name()),
+                        (scope.clone(), instance.position),
+                    );
+                }
             }
         }
+        let mut positions = BTreeSet::new();
+        if found
+            && def
+                .tasks
+                .values()
+                .flatten()
+                .any(|instance| !positions.insert(instance.position))
+        {
+            return Err(AieError(format!(
+                "`{task}` has invokes at the same position; re-run `tapa analyze` so the task \
+                 graph records where each invoke sits"
+            )));
+        }
     }
+    Ok(())
+}
+
+fn crossings(
+    partition: &AiePartition,
+    sites: &KernelSites,
+) -> Result<Vec<MemoryCrossing>, AieError> {
     let name = |index: usize| partition.streams[index].name.clone();
     let mut crossings = Vec::new();
     for kernel in &partition.kernels {
