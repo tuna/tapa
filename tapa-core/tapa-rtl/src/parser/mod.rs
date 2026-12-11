@@ -241,6 +241,27 @@ endmodule
     }
 
     #[test]
+    fn declared_ports_exclude_dimension_and_initializer_references() {
+        let source = r"module Body(a, q, r);
+parameter N = 4, \seed.bits = 8'hff;
+input [7:0] a [0:N-1];
+output reg [7:0] q = \seed.bits , r;
+endmodule";
+        let module = parse_module(source).expect("parse non-ANSI declarations");
+        let names: Vec<_> = module.ports.iter().map(|port| port.name.as_str()).collect();
+        assert_eq!(names, ["a", "q", "r"]);
+        assert_eq!(module.parameters[1].name, r"\seed.bits");
+        assert_eq!(module.parameters[1].default, ["8'hff"]);
+
+        let missing = source.replace("a, q, r", "a, q, r, N");
+        let error = parse_module(&missing).unwrap_err().to_string();
+        assert!(
+            error.contains("port `N` listed in header but has no declaration"),
+            "{error}"
+        );
+    }
+
+    #[test]
     fn literal_range_span_must_fit_in_a_port_width() {
         let module =
             parse_module("module Wide(input [4294967295:0] a, output [1:4294967295] b); endmodule")

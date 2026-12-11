@@ -90,51 +90,44 @@ fn parse_constant_range(node: Node, src: &[u8]) -> Option<Width> {
     })
 }
 
-// ── Port extraction ─────────────────────────────────────────────────
+// ── Declaration extraction ─────────────────────────────────────────
+
+/// Only immediate identifier children declare names. References in
+/// dimensions and initializers belong to their own expression nodes.
+fn identifiers<'a>(node: Node<'a>, src: &'a [u8]) -> impl Iterator<Item = String> + 'a {
+    children_of(node)
+        .filter(|child| matches!(child.kind(), "simple_identifier" | "escaped_identifier"))
+        .map(move |child| text_of(child, src).to_owned())
+}
 
 /// Extract ports from a `port_declaration` node (body port, non-ANSI).
 fn extract_ports_from_node(node: Node, src: &[u8]) -> Vec<Port> {
-    let mut direction = Direction::Input;
-    let mut width: Option<Width> = None;
-    let mut names: Vec<String> = Vec::new();
-
-    for child in children_of(node) {
-        if matches!(
-            child.kind(),
-            "input_declaration" | "output_declaration" | "inout_declaration"
-        ) {
-            direction = match child.kind() {
-                "input_declaration" => Direction::Input,
-                "output_declaration" => Direction::Output,
-                _ => Direction::Inout,
-            };
-            // `output reg [3:0] q;` is a variable port: its type and
-            // names come in the variable forms of the two nodes.
-            for c in children_of(child) {
-                if matches!(
-                    c.kind(),
-                    "net_port_type" | "variable_port_type" | "data_type_or_implicit"
-                ) {
-                    width = extract_width(c, src);
+    let mut ports = Vec::new();
+    for declaration in children_of(node) {
+        let direction = match declaration.kind() {
+            "input_declaration" => Direction::Input,
+            "output_declaration" => Direction::Output,
+            "inout_declaration" => Direction::Inout,
+            _ => continue,
+        };
+        let mut width = None;
+        for child in children_of(declaration) {
+            match child.kind() {
+                "net_port_type" | "variable_port_type" | "data_type_or_implicit" => {
+                    width = extract_width(child, src);
                 }
-                if matches!(
-                    c.kind(),
-                    "list_of_port_identifiers" | "list_of_variable_port_identifiers"
-                ) {
-                    names.extend(extract_identifiers(c, src));
+                "list_of_port_identifiers" | "list_of_variable_port_identifiers" => {
+                    ports.extend(identifiers(child, src).map(|name| Port {
+                        name,
+                        direction,
+                        width: width.clone(),
+                    }));
                 }
+                _ => {}
             }
         }
     }
-
-    names
-        .into_iter()
-        .map(|name| Port {
-            name,
-            direction,
-            width: width.clone(),
-        })
-        .collect()
+    ports
 }
 
 /// Extract ports from an `ansi_port_declaration` node (header port, ANSI).
@@ -196,69 +189,27 @@ fn parse_direction(text: &str) -> Direction {
     }
 }
 
-fn extract_identifiers(node: Node, src: &[u8]) -> Vec<String> {
-    fn walk(node: Node, src: &[u8], ids: &mut Vec<String>) {
-        if node.kind() == "simple_identifier" || node.kind() == "escaped_identifier" {
-            ids.push(text_of(node, src).to_owned());
-        }
-        for child in children_of(node) {
-            walk(child, src, ids);
-        }
-    }
-    let mut ids = Vec::new();
-    walk(node, src, &mut ids);
-    ids
-}
-
 // ── Parameter extraction ────────────────────────────────────────────
 
 fn extract_parameters_from_node(node: Node, src: &[u8]) -> Vec<Parameter> {
-    let mut width: Option<Width> = None;
-    let mut params = Vec::new();
-
-    for child in children_of(node) {
-        if child.kind() == "data_type_or_implicit" || child.kind() == "data_type" {
-            width = extract_width(child, src).or(width);
-        }
-        if child.kind() == "list_of_param_assignments" {
-            for c in children_of(child) {
-                if c.kind() == "param_assignment" {
-                    let mut name = None;
-                    let mut default_str = None;
-                    for d in children_of(c) {
-                        match d.kind() {
-                            "simple_identifier" => name = Some(text_of(d, src).to_owned()),
-                            "constant_param_expression"
-                            | "constant_mintypmax_expression"
-                            | "constant_expression"
-                            | "constant_primary"
-                            | "primary_literal"
-                            | "integral_number"
-                            | "decimal_number"
-                            | "octal_number"
-                            | "binary_number"
-                            | "hex_number"
-                            | "real_number"
-                            | "unbased_unsized_literal"
-                                if default_str.is_none() =>
-                            {
-                                default_str = Some(text_of(d, src).trim().to_owned());
-                            }
-                            _ => {}
-                        }
-                    }
-                    if let (Some(n), Some(d)) = (name, default_str) {
-                        params.push(Parameter {
-                            name: n,
-                            default: tokenize_expression(&d),
-                            width: width.clone(),
-                        });
-                    }
-                }
-            }
-        }
-    }
-    params
+    let width = children_of(node)
+        .filter(|child| matches!(child.kind(), "data_type_or_implicit" | "data_type"))
+        .find_map(|child| extract_width(child, src));
+    children_of(node)
+        .filter(|child| child.kind() == "list_of_param_assignments")
+        .flat_map(children_of)
+        .filter(|child| child.kind() == "param_assignment")
+        .filter_map(|assignment| {
+            let name = identifiers(assignment, src).next()?;
+            let value = children_of(assignment)
+                .find(|child| child.kind() == "constant_param_expression")?;
+            Some(Parameter {
+                name,
+                default: tokenize_expression(text_of(value, src)),
+                width: width.clone(),
+            })
+        })
+        .collect()
 }
 
 // ── Error detection ────────────────────────────────────────────────
@@ -331,29 +282,17 @@ fn declarator_names(node: Node, src: &[u8]) -> Vec<String> {
     } else {
         "list_of_variable_decl_assignments"
     };
-    let mut names = Vec::new();
-    for list in children_of(node) {
-        if list.kind() != list_kind {
-            continue;
-        }
-        for assignment in children_of(list) {
-            if !matches!(
-                assignment.kind(),
+    children_of(node)
+        .filter(|child| child.kind() == list_kind)
+        .flat_map(children_of)
+        .filter(|child| {
+            matches!(
+                child.kind(),
                 "net_decl_assignment" | "variable_decl_assignment"
-            ) {
-                continue;
-            }
-            // The declared name is the first identifier child; later
-            // identifiers belong to unpacked dimensions or initializers.
-            for child in children_of(assignment) {
-                if matches!(child.kind(), "simple_identifier" | "escaped_identifier") {
-                    names.push(text_of(child, src).to_owned());
-                    break;
-                }
-            }
-        }
-    }
-    names
+            )
+        })
+        .filter_map(|assignment| identifiers(assignment, src).next())
+        .collect()
 }
 
 /// `ParseFailed` for a malformed wire/reg declaration node.
@@ -515,11 +454,7 @@ fn extract_ports(header: Node, mod_node: Node, src: &[u8]) -> (Vec<Port>, Vec<St
         if child.kind() == "list_of_ports" {
             for c in children_of(child) {
                 if c.kind() == "port" {
-                    for d in children_of(c) {
-                        if d.kind() == "simple_identifier" || d.kind() == "escaped_identifier" {
-                            port_names.push(text_of(d, src).to_owned());
-                        }
-                    }
+                    port_names.extend(identifiers(c, src));
                 }
             }
         }
