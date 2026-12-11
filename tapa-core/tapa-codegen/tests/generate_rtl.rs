@@ -2428,6 +2428,26 @@ fn async_mmap_state(floorplanned: bool) -> TopologyWithRtl {
 }
 
 #[test]
+fn direct_async_mmap_has_one_bus_driver_even_with_a_residual_fifo_pin() {
+    let mut state = async_mmap_state(false);
+    let source = compact_m_axi_child_module_src(512)
+        .replace("module reader", "module copy")
+        .replace("m_axi_data", "m_axi_mem")
+        .replace(
+            "data_offset",
+            "mem_offset, output wire mem_read_addr_s_write",
+        );
+    state.module_map.remove("copy");
+    state.attach_module("copy", parse_module(&source)).unwrap();
+
+    check(
+        rtl_file(&generate_manifest(&mut state), "top.v"),
+        &[".m_axi_mem_ARADDR(m_axi_chan_0_ARADDR)"],
+        &["async_mmap #(", ".m_axi_ARADDR(m_axi_chan_0_ARADDR)"],
+    );
+}
+
+#[test]
 fn test_generate_rtl_instantiates_async_mmap_bridge() {
     let mut state = async_mmap_state(false);
     let manifest = generate_manifest(&mut state);

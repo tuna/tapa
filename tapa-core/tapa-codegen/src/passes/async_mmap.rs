@@ -97,7 +97,12 @@ pub fn bridge_base_from_m_axi_prefix(prefix: &str) -> String {
         .to_owned()
 }
 
+/// The FIFO channels that need a bridge. A direct M-AXI binding already
+/// drives the bus, even if the child also retained FIFO-shaped pins.
 pub fn active_tags(child_rtl: &VerilogModule, child_port: &str) -> BTreeSet<&'static str> {
+    if has_direct_m_axi_ports(child_rtl, child_port) {
+        return BTreeSet::new();
+    }
     TAGS.iter()
         .copied()
         .filter(|tag| {
