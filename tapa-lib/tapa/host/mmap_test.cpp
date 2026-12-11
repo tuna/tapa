@@ -107,6 +107,30 @@ struct BufferRecorder {
   }
 };
 
+TEST(MmapAccessorTest, HybridBodyCanReuseTemporaryBufferArray) {
+  std::array<std::vector<int>, 2> data = {std::vector<int>(2),
+                                          std::vector<int>(3)};
+  BufferRecorder instance;
+  int index = 4;
+  // invoke_frt forwards the wrapper to the device, then reuses it as an
+  // lvalue to record the top body for hybrid simulation.
+  auto run = [&](auto&& arg) {
+    using Accessor =
+        internal::accessor<mmaps<int, 2>, std::decay_t<decltype(arg)>>;
+    Accessor::access(instance, index, std::forward<decltype(arg)>(arg));
+    const mmaps<int, 2> recorded = arg;
+    ASSERT_EQ(instance.buffers.size(), 2u);
+    for (int i = 0; i < 2; ++i) {
+      EXPECT_EQ(instance.buffers[i].index, i + 4);
+      EXPECT_EQ(instance.buffers[i].access, BufferAccess::ReadOnly);
+      EXPECT_EQ(instance.buffers[i].ptr, data[i].data());
+      EXPECT_EQ(instance.buffers[i].bytes, data[i].size() * sizeof(int));
+      EXPECT_EQ(recorded[i].data(), data[i].data());
+    }
+  };
+  run(read_only_mmaps<int, 2>(data));
+}
+
 // With a bitstream the kernel reads every channel of an hmap, so a short
 // buffer must fail the same size check as in software simulation rather
 // than be read past its end.

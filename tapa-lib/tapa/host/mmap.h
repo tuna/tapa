@@ -383,9 +383,10 @@ class mmaps {
   }
 
   mmap<T>& operator[](int idx) { return mmaps_[idx]; }
+  const mmap<T>& operator[](int idx) const { return mmaps_[idx]; }
 
   template <uint64_t offset, uint64_t length>
-  mmaps<T, length> slice() {
+  mmaps<T, length> slice() const {
     static_assert(offset <= S && length <= S - offset, "invalid slice");
     std::array<T*, length> pointers;
     std::array<uint64_t, length> sizes;
@@ -535,104 +536,77 @@ struct accessor<mmap<const T>, mmaps<T, S>&> {
 template <typename T, uint64_t S>
 struct accessor<async_mmap<T>&, mmaps<T, S>&> {
   static async_mmap<T> access(mmaps<T, S>& arg) {
-    return recording_invokes() ? async_mmap<T>::unscheduled(arg.access())
-                               : async_mmap<T>::schedule(arg.access());
+    auto handle = arg.access();
+    return accessor<async_mmap<T>&, mmap<T>&>::access(handle);
   }
 };
 
-// An hmap hands the kernel one buffer per channel, once its constructor has
-// checked the size as software simulation does. The bitstream access takes
-// any instance with `SetBufferArg`, so a test can record the buffers.
-#define TAPA_DEFINE_ACCESSOR(tag, tag_ref, buffer_tag)                        \
-  template <typename T>                                                       \
-  struct accessor<mmap<T>, tag##mmap<T> tag_ref> {                            \
-    static mmap<T> access(tag##mmap<T> tag_ref arg) { return arg; }           \
-    template <typename Instance>                                              \
-    static void access(Instance& instance, int& idx,                          \
-                       tag##mmap<T> tag_ref arg) {                            \
-      instance.SetBufferArg(idx++, arg.get(), arg.size() * sizeof(T),         \
-                            buffer_tag);                                      \
-    }                                                                         \
-  };                                                                          \
-  /* A read-only parameter takes the same buffer, as `T*` converts. */        \
-  template <typename T>                                                       \
-  struct accessor<mmap<const T>, tag##mmap<T> tag_ref>                        \
-      : accessor<mmap<T>, tag##mmap<T> tag_ref> {                             \
-    using accessor<mmap<T>, tag##mmap<T> tag_ref>::access;                    \
-    static mmap<const T> access(tag##mmap<T> tag_ref arg) { return arg; }     \
-  };                                                                          \
-  template <typename T, uint64_t S>                                           \
-  struct accessor<mmaps<T, S>, tag##mmaps<T, S> tag_ref> {                    \
-    /* The whole array, its regions handed out afresh from the first. */      \
-    static mmaps<T, S> access(tag##mmaps<T, S> tag_ref arg) {                 \
-      return arg.template slice<0, S>();                                      \
-    }                                                                         \
-    static void access(frt::Instance& instance, int& idx,                     \
-                       tag##mmaps<T, S> tag_ref arg) {                        \
-      for (uint64_t i = 0; i < S; ++i) {                                      \
-        instance.SetBufferArg(idx++, arg[i].get(), arg[i].size() * sizeof(T), \
-                              buffer_tag);                                    \
-      }                                                                       \
-    }                                                                         \
-  };                                                                          \
-  template <typename T, int chan_count, int64_t chan_size>                    \
-  struct accessor<hmap<T, chan_count, chan_size>, tag##mmap<T> tag_ref> {     \
-    static hmap<T, chan_count, chan_size> access(tag##mmap<T> tag_ref arg) {  \
-      return arg;                                                             \
-    }                                                                         \
-    template <typename Instance>                                              \
-    static void access(Instance& instance, int& idx,                          \
-                       tag##mmap<T> tag_ref arg) {                            \
-      const hmap<T, chan_count, chan_size> mem(arg);                          \
-      for (int i = 0; i < chan_count; ++i) {                                  \
-        instance.SetBufferArg(idx++, mem.data() + i * chan_size,              \
-                              chan_size * sizeof(T), buffer_tag);             \
-      }                                                                       \
-    }                                                                         \
+// Direction is a property of the argument, independently of the formal
+// port shape. A named untagged handle permits reads and writes.
+template <typename V>
+struct buffer_mode;
+#define TAPA_BUFFER_MODE(tag, mode)                                  \
+  template <typename T>                                              \
+  struct buffer_mode<tag##_mmap<T>>                                  \
+      : std::integral_constant<BufferAccess, BufferAccess::mode> {}; \
+  template <typename T, uint64_t S>                                  \
+  struct buffer_mode<tag##_mmaps<T, S>> : buffer_mode<tag##_mmap<T>> {}
+
+TAPA_BUFFER_MODE(read_only, ReadOnly);
+TAPA_BUFFER_MODE(write_only, WriteOnly);
+TAPA_BUFFER_MODE(read_write, ReadWrite);
+TAPA_BUFFER_MODE(placeholder, PlaceHolder);
+#undef TAPA_BUFFER_MODE
+
+template <typename Arg>
+inline constexpr BufferAccess buffer_access =
+    buffer_mode<std::decay_t<Arg>>::value;
+template <typename T>
+inline constexpr BufferAccess buffer_access<mmap<T>&> = BufferAccess::ReadWrite;
+template <typename T, uint64_t S>
+inline constexpr BufferAccess buffer_access<mmaps<T, S>&> =
+    BufferAccess::ReadWrite;
+
+// Borrow even a temporary wrapper. A hybrid run records its software body
+// after setting FPGA arguments and still needs the original array of views.
+template <typename T, typename Arg>
+struct accessor<mmap<T>, Arg> {
+  static mmap<T> access(const Arg& arg) { return arg; }
+  template <typename Instance>
+  static void access(Instance& instance, int& idx, const Arg& arg) {
+    const auto mem = access(arg);
+    instance.SetBufferArg(idx++, mem.get(), mem.size() * sizeof(T),
+                          buffer_access<Arg>);
   }
-// The accessor names and `BufferAccess` share the kernel's view: a
-// `read_only_mmap` is read by the kernel, so the host has to load it.
-TAPA_DEFINE_ACCESSOR(placeholder_, , BufferAccess::PlaceHolder);
+};
 
-// mmap accessors
-TAPA_DEFINE_ACCESSOR(read_only_, , BufferAccess::ReadOnly);
-TAPA_DEFINE_ACCESSOR(write_only_, , BufferAccess::WriteOnly);
-TAPA_DEFINE_ACCESSOR(read_write_, , BufferAccess::ReadWrite);
+template <typename T, uint64_t S, typename Arg>
+struct accessor<mmaps<T, S>, Arg> {
+  // A whole array hands its regions out afresh from the first.
+  static mmaps<T, S> access(const mmaps<T, S>& arg) {
+    return arg.template slice<0, S>();
+  }
+  template <typename Instance>
+  static void access(Instance& instance, int& idx, const mmaps<T, S>& arg) {
+    for (uint64_t i = 0; i < S; ++i) {
+      instance.SetBufferArg(idx++, arg[i].get(), arg[i].size() * sizeof(T),
+                            buffer_access<Arg>);
+    }
+  }
+};
 
-// A named untagged mmap or mmaps, which the kernel may read and write.
-TAPA_DEFINE_ACCESSOR(, &, BufferAccess::ReadWrite);
-
-#undef TAPA_DEFINE_ACCESSOR
-
-// Named directional handles use the same buffer lowering as temporaries.
-// Keep this forwarding specific to mmap handles: stream and seq arguments
-// carry reference identity in their accessor specializations.
-#define TAPA_FORWARD_TAGGED_MMAP_ACCESSOR(tag, qualifier)                  \
-  template <typename T>                                                    \
-  struct accessor<mmap<T>, tag##_mmap<T> qualifier>                        \
-      : accessor<mmap<T>, tag##_mmap<T>> {};                               \
-  template <typename T>                                                    \
-  struct accessor<mmap<const T>, tag##_mmap<T> qualifier>                  \
-      : accessor<mmap<const T>, tag##_mmap<T>> {};                         \
-  template <typename T, uint64_t S>                                        \
-  struct accessor<mmaps<T, S>, tag##_mmaps<T, S> qualifier>                \
-      : accessor<mmaps<T, S>, tag##_mmaps<T, S>> {};                       \
-  template <typename T, int chan_count, int64_t chan_size>                 \
-  struct accessor<hmap<T, chan_count, chan_size>, tag##_mmap<T> qualifier> \
-      : accessor<hmap<T, chan_count, chan_size>, tag##_mmap<T>> {}
-
-#define TAPA_FORWARD_TAGGED_MMAP_FAMILY(tag)      \
-  TAPA_FORWARD_TAGGED_MMAP_ACCESSOR(tag, &);      \
-  TAPA_FORWARD_TAGGED_MMAP_ACCESSOR(tag, const&); \
-  TAPA_FORWARD_TAGGED_MMAP_ACCESSOR(tag, const)
-
-TAPA_FORWARD_TAGGED_MMAP_FAMILY(placeholder);
-TAPA_FORWARD_TAGGED_MMAP_FAMILY(read_only);
-TAPA_FORWARD_TAGGED_MMAP_FAMILY(write_only);
-TAPA_FORWARD_TAGGED_MMAP_FAMILY(read_write);
-
-#undef TAPA_FORWARD_TAGGED_MMAP_FAMILY
-#undef TAPA_FORWARD_TAGGED_MMAP_ACCESSOR
+template <typename T, int C, int64_t N, typename Arg>
+struct accessor<hmap<T, C, N>, Arg> {
+  static hmap<T, C, N> access(const Arg& arg) { return arg; }
+  template <typename Instance>
+  static void access(Instance& instance, int& idx, const Arg& arg) {
+    const auto mem = access(arg);  // validates the complete buffer size
+    for (int i = 0; i < C; ++i) {
+      instance.SetBufferArg(idx++, mem.data() + i * N, N * sizeof(T),
+                            buffer_access<Arg>);
+    }
+  }
+};
 
 // Passing mmap/mmaps by value in tapa::invoke is an error; must use typed
 // variants.
