@@ -1,6 +1,6 @@
 //! Validation and RTL wiring for floorplanned distributed control.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{btree_map::Entry, BTreeMap, BTreeSet};
 
 use tapa_ir::floorplan::{Coor, FloorplanResult};
 use tapa_ir::transforms::{FlatProjection, OccurrenceId};
@@ -52,11 +52,8 @@ pub fn fabric_reset_signal(distributed_control: bool) -> tapa_rtl::signal::Signa
     signal
 }
 
-struct ChildEntry<'a> {
-    instance: String,
-    definition: &'a str,
-    invocation: &'a TaskInstance,
-}
+/// Physical leaves that have not yet been matched to a control owner.
+type PhysicalChildren<'a> = BTreeMap<String, (&'a str, &'a TaskInstance)>;
 
 #[derive(PartialEq, Eq)]
 struct FeedForwardRoute<'a> {
@@ -82,7 +79,7 @@ struct PayloadField {
 #[derive(Debug)]
 struct ChildControlPlan {
     owner: Option<String>,
-    register_payload: bool,
+    is_scope: bool,
     is_autorun: bool,
     launch_width: u32,
     payload: Vec<PayloadField>,
@@ -123,46 +120,34 @@ impl DistributedControlPlan {
     ) -> Result<Option<Self>, CodegenError> {
         let Some(floorplan) = state.floorplan.as_ref() else {
             return if state.flat_projection.is_some() {
-                Self::without_routes(state, mmap_connections).map(Some)
+                Self::from_topology(state, mmap_connections).map(Some)
             } else {
                 Ok(None)
             };
         };
-        let has_marker = floorplan
-            .regions
-            .contains_key(global_controller_instance_name());
-        let has_routes = floorplan
-            .routes
-            .iter()
-            .any(|route| matches!(route.channel, RoutedChannel::Control { .. }));
-        if !has_marker {
+        let Some(global_region) = floorplan.regions.get(global_controller_instance_name()) else {
             if state.flat_projection.is_some() && state.supports_distributed_control() {
                 return Err(invalid_floorplan(
                     "scoped flat control is missing global controller placement",
                 ));
             }
-            if has_routes {
+            if floorplan
+                .routes
+                .iter()
+                .any(|route| matches!(route.channel, RoutedChannel::Control { .. }))
+            {
                 return Err(invalid_floorplan(
                     "control routes are present without a global controller placement",
                 ));
             }
             return Ok(None);
-        }
+        };
         if task_name != state.design.top || !state.supports_distributed_control() {
             return Err(invalid_floorplan(format!(
                 "global controller placement cannot be realized for task `{task_name}`",
             )));
         }
 
-        let task = state
-            .data_design()
-            .tasks
-            .get(task_name)
-            .ok_or_else(|| CodegenError::TaskNotFound(task_name.to_owned()))?;
-        let global_region = floorplan
-            .regions
-            .get(global_controller_instance_name())
-            .expect("marker was checked");
         validate_control_axi_placement(state, floorplan, global_region)?;
         let global_slot = parse_atomic_region(global_region).ok_or_else(|| {
             invalid_floorplan(format!(
@@ -170,57 +155,31 @@ impl DistributedControlPlan {
             ))
         })?;
 
-        let mut child_entries = Vec::<ChildEntry>::new();
-        let mut known_instances = BTreeSet::new();
-        for (child_name, instances) in &task.tasks {
-            for (index, instance) in instances.iter().enumerate() {
-                let logical_name = instance.canonical_name(child_name, index).into_owned();
-                if !known_instances.insert(logical_name.clone()) {
-                    return Err(invalid_floorplan(format!(
-                        "flattened child instance `{logical_name}` is not unique",
-                    )));
-                }
-                child_entries.push(ChildEntry {
-                    instance: logical_name,
-                    definition: child_name,
-                    invocation: instance,
-                });
-            }
-        }
-
+        let mut plan = Self::from_topology(state, mmap_connections)?;
         let (mut planned_routes, max_data_latency) =
-            collect_control_routes(floorplan, &known_instances)?;
-        let (children, mut flush_cycles, max_reset_latency) = plan_children(
-            state,
+            collect_control_routes(floorplan, &plan.children)?;
+        let (flush_cycles, max_reset_latency) = route_children(
+            &mut plan.children,
             floorplan,
-            &child_entries,
             &mut planned_routes,
             global_slot,
-            mmap_connections,
         )?;
-
         if let Some(((instance, channel), _)) = planned_routes.into_iter().next() {
             return Err(invalid_floorplan(format!(
                 "child `{instance}` has unexpected {channel:?} route",
             )));
         }
-        flush_cycles = flush_cycles.max(
+        plan.flush_cycles = flush_cycles.max(
             max_reset_latency
                 .checked_add(max_data_latency)
                 .ok_or_else(|| invalid_floorplan("data-fabric reset latency exceeds u32"))?,
         );
-        let mut plan = Self {
-            children,
-            scopes: Vec::new(),
-            root_completion_signals: None,
-            drained_signals: drained_signals(state),
-            flush_cycles,
-        };
-        plan.retain_scopes(state, mmap_connections)?;
         Ok(Some(plan))
     }
 
-    fn without_routes(
+    /// Build each child's payload from its original invocation exactly once.
+    /// Physical routes supply only the pipeline depths.
+    fn from_topology(
         state: &TopologyWithRtl,
         mmap_connections: &BTreeMap<String, MMapConnection>,
     ) -> Result<Self, CodegenError> {
@@ -231,33 +190,41 @@ impl DistributedControlPlan {
             drained_signals: drained_signals(state),
             flush_cycles: 0,
         };
-        let task = &state.data_design().tasks[&state.design.top];
+        let task = state
+            .data_design()
+            .tasks
+            .get(&state.design.top)
+            .ok_or_else(|| CodegenError::TaskNotFound(state.design.top.clone()))?;
+        let mut physical = PhysicalChildren::new();
         for (definition, instances) in &task.tasks {
             for (index, invocation) in instances.iter().enumerate() {
                 let instance = invocation.canonical_name(definition, index).into_owned();
-                let is_autorun = invocation.step < 0;
-                let (payload, launch_width) = build_payload_fields(
-                    state,
-                    definition,
-                    &instance,
-                    invocation,
-                    ControlSource::Parent(mmap_connections),
-                )?;
-                plan.children.insert(
-                    instance,
-                    ChildControlPlan {
-                        owner: None,
-                        register_payload: false,
-                        is_autorun,
-                        launch_width,
-                        payload,
-                        launch_reset_body_level: None,
-                        completion_body_level: None,
-                    },
-                );
+                match physical.entry(instance) {
+                    Entry::Vacant(entry) => {
+                        entry.insert((definition, invocation));
+                    }
+                    Entry::Occupied(entry) => {
+                        return Err(invalid_floorplan(format!(
+                            "flattened child instance `{}` is not unique",
+                            entry.key()
+                        )));
+                    }
+                }
             }
         }
-        plan.retain_scopes(state, mmap_connections)?;
+        if let Some(projection) = &state.flat_projection {
+            plan.retain_scopes(state, projection, &mut physical, mmap_connections)?;
+        }
+        for (instance, (definition, invocation)) in physical {
+            let child = build_child_plan(
+                state,
+                definition,
+                &instance,
+                invocation,
+                ControlSource::Parent(mmap_connections),
+            )?;
+            plan.children.insert(instance, child);
+        }
         Ok(plan)
     }
 
@@ -265,32 +232,12 @@ impl DistributedControlPlan {
     fn retain_scopes(
         &mut self,
         state: &TopologyWithRtl,
+        projection: &FlatProjection,
+        physical: &mut PhysicalChildren<'_>,
         mmap_connections: &BTreeMap<String, MMapConnection>,
     ) -> Result<(), CodegenError> {
-        let Some(projection) = &state.flat_projection else {
-            return Ok(());
-        };
         validate_scope_inventory(state, projection)?;
         let mut completions = BTreeMap::<OccurrenceId, Vec<String>>::new();
-        for (index, occurrence) in projection.occurrences.iter().enumerate().skip(1) {
-            let invocation = projection
-                .source_invocation(&state.design, OccurrenceId(index))
-                .ok_or_else(|| {
-                    invalid_floorplan("flat projection has an unresolved original invocation")
-                })?;
-            if invocation.step >= 0 {
-                completions
-                    .entry(occurrence.parent.expect("child owner"))
-                    .or_default()
-                    .push(
-                        InstanceSignals::new(
-                            sanitize_identifier_name(&occurrence.global_name),
-                            false,
-                        )
-                        .is_done_name(),
-                    );
-            }
-        }
         for (index, occurrence) in projection.occurrences.iter().enumerate().skip(1) {
             let id = OccurrenceId(index);
             let invocation = projection
@@ -302,7 +249,29 @@ impl DistributedControlPlan {
             let owner = (parent != OccurrenceId(0))
                 .then(|| projection.occurrences[parent.0].global_name.clone());
             let instance = &occurrence.global_name;
-            let is_autorun = invocation.step < 0;
+            let is_scope = occurrence.flat_endpoint.is_none();
+            if is_scope {
+                if physical.contains_key(instance) {
+                    return Err(invalid_floorplan(format!(
+                        "upper scope `{instance}` collides with a physical child"
+                    )));
+                }
+            } else {
+                let (definition, flat_invocation) = physical.remove(instance).ok_or_else(|| {
+                    invalid_floorplan(format!("projected leaf `{instance}` has no control plan"))
+                })?;
+                validate_scalar_arguments(
+                    state.design.tasks.get(definition),
+                    definition,
+                    instance,
+                    flat_invocation,
+                )?;
+            }
+            if invocation.step >= 0 {
+                completions.entry(parent).or_default().push(
+                    InstanceSignals::new(sanitize_identifier_name(instance), false).is_done_name(),
+                );
+            }
             let owner_rtl = owner.as_deref().map(sanitize_identifier_name);
             let source = match owner_rtl.as_deref() {
                 None => ControlSource::Parent(mmap_connections),
@@ -313,41 +282,24 @@ impl DistributedControlPlan {
                         .expect("resolved invocation has an owner task"),
                 },
             };
-            let (payload, launch_width) = build_payload_fields(
+            let mut child = build_child_plan(
                 state,
                 &occurrence.source.as_ref().expect("child definition").0,
                 instance,
                 invocation,
                 source,
             )?;
-            if occurrence.flat_endpoint.is_some() {
-                let child = self.children.get_mut(instance).ok_or_else(|| {
-                    invalid_floorplan(format!("projected leaf `{instance}` has no control plan"))
-                })?;
-                child.owner = owner;
-                child.payload = payload;
-                child.launch_width = launch_width;
-            } else {
-                if self.children.contains_key(instance) {
-                    return Err(invalid_floorplan(format!(
-                        "upper scope `{instance}` collides with a physical child"
-                    )));
-                }
-                self.children.insert(
-                    instance.clone(),
-                    ChildControlPlan {
-                        owner,
-                        register_payload: true,
-                        is_autorun,
-                        launch_width,
-                        payload,
-                        launch_reset_body_level: None,
-                        completion_body_level: None,
-                    },
-                );
+            child.owner = owner;
+            child.is_scope = is_scope;
+            self.children.insert(instance.clone(), child);
+        }
+        for (index, scope) in projection.occurrences.iter().enumerate().skip(1) {
+            if scope.flat_endpoint.is_none() {
                 self.scopes.push(ScopeControlPlan {
-                    instance: instance.clone(),
-                    completion_signals: completions.remove(&id).unwrap_or_default(),
+                    instance: scope.global_name.clone(),
+                    completion_signals: completions
+                        .remove(&OccurrenceId(index))
+                        .unwrap_or_default(),
                 });
             }
         }
@@ -432,7 +384,7 @@ impl DistributedControlPlan {
         );
 
         for field in &child.payload {
-            if child.register_payload {
+            if child.is_scope {
                 module.add_signal(if field.width == 1 {
                     reg(&field.output)
                 } else {
@@ -669,7 +621,7 @@ fn validate_control_axi_placement(
 /// routes, which bounds the fabric reset flush.
 fn collect_control_routes<'a>(
     floorplan: &'a FloorplanResult,
-    known_instances: &BTreeSet<String>,
+    children: &BTreeMap<String, ChildControlPlan>,
 ) -> Result<(PlannedRoutes<'a>, u32), CodegenError> {
     let mut planned_routes = PlannedRoutes::new();
     let mut max_data_latency = 0_u32;
@@ -683,7 +635,7 @@ fn collect_control_routes<'a>(
             max_data_latency = max_data_latency.max(latency);
             continue;
         };
-        if !known_instances.contains(instance) {
+        if children.get(instance).is_none_or(|child| child.is_scope) {
             return Err(invalid_floorplan(format!(
                 "control route names unknown child instance `{instance}`",
             )));
@@ -707,31 +659,21 @@ fn collect_control_routes<'a>(
     Ok((planned_routes, max_data_latency))
 }
 
-/// Build the per-child control plans, consuming each child's expected routes
-/// from `planned_routes` (the caller reports any leftover routes). The
-/// returned latencies are the flush-cycle bound over per-child reset +
-/// completion latencies and the maximum reset latency; the caller folds in
-/// the data-fabric latency.
-fn plan_children<'a>(
-    state: &TopologyWithRtl,
+/// Apply the physical leaf routes. Return the longest reset + completion
+/// path and the longest reset path for the data-fabric flush bound.
+fn route_children<'a>(
+    children: &'a mut BTreeMap<String, ChildControlPlan>,
     floorplan: &FloorplanResult,
-    child_entries: &'a [ChildEntry<'_>],
     planned_routes: &mut PlannedRoutes<'a>,
     global_slot: Slot,
-    mmap_connections: &BTreeMap<String, MMapConnection>,
-) -> Result<(BTreeMap<String, ChildControlPlan>, u32, u32), CodegenError> {
-    let mut children = BTreeMap::new();
+) -> Result<(u32, u32), CodegenError> {
     let mut flush_cycles = 0;
     let mut max_reset_latency = 0;
-    for ChildEntry {
-        instance,
-        definition,
-        invocation,
-    } in child_entries
-    {
-        let is_autorun = invocation.step < 0;
+    for (instance, child) in children {
+        if child.is_scope {
+            continue;
+        }
         let child_slot = child_placement_slot(floorplan, instance)?;
-
         let launch = take_expected_route(
             planned_routes,
             instance,
@@ -746,14 +688,14 @@ fn plan_children<'a>(
             global_slot,
             child_slot,
         )?;
-        if is_autorun
+        if child.is_autorun
             && planned_routes.contains_key(&(instance.as_str(), ControlChannel::Completion))
         {
             return Err(invalid_floorplan(format!(
                 "autorun child `{instance}` must not have a Completion route",
             )));
         }
-        let completion = if is_autorun {
+        let completion = if child.is_autorun {
             None
         } else {
             take_expected_route(
@@ -770,13 +712,6 @@ fn plan_children<'a>(
             )));
         }
 
-        let (payload, launch_width) = build_payload_fields(
-            state,
-            definition,
-            instance,
-            invocation,
-            ControlSource::Parent(mmap_connections),
-        )?;
         let reset_latency = reset.as_ref().map_or(0, |route| route.latency);
         let completion_latency = completion.as_ref().map_or(0, |route| route.latency);
         max_reset_latency = max_reset_latency.max(reset_latency);
@@ -787,20 +722,10 @@ fn plan_children<'a>(
                 ))
             },
         )?);
-        children.insert(
-            instance.clone(),
-            ChildControlPlan {
-                owner: None,
-                register_payload: false,
-                is_autorun,
-                launch_width,
-                payload,
-                launch_reset_body_level: launch.map(|route| route.body_level),
-                completion_body_level: completion.map(|route| route.body_level),
-            },
-        );
+        child.launch_reset_body_level = launch.map(|route| route.body_level);
+        child.completion_body_level = completion.map(|route| route.body_level);
     }
-    Ok((children, flush_cycles, max_reset_latency))
+    Ok((flush_cycles, max_reset_latency))
 }
 
 /// The child's placement slot, checked to be atomic and co-located with its
@@ -911,18 +836,16 @@ fn validate_route(
     Ok(())
 }
 
-fn build_payload_fields(
-    state: &TopologyWithRtl,
+fn validate_scalar_arguments(
+    child: Option<&tapa_ir::Task>,
     child_name: &str,
     instance: &str,
     invocation: &TaskInstance,
-    source: ControlSource<'_>,
-) -> Result<(Vec<PayloadField>, u32), CodegenError> {
-    let args = &invocation.args;
-    let child = state.design.tasks.get(child_name);
+) -> Result<(), CodegenError> {
     if let Some(child) = child {
         for port in child.ports.iter().filter(|port| port.cat.is_scalar()) {
-            if args
+            if invocation
+                .args
                 .get(&port.name)
                 .is_none_or(|argument| !argument.cat.is_scalar())
             {
@@ -933,14 +856,26 @@ fn build_payload_fields(
             }
         }
     }
-    let control_width = if invocation.step < 0 { 1 } else { 2 };
-    let mut next_lsb = control_width;
+    Ok(())
+}
+
+fn build_child_plan(
+    state: &TopologyWithRtl,
+    child_name: &str,
+    instance: &str,
+    invocation: &TaskInstance,
+    source: ControlSource<'_>,
+) -> Result<ChildControlPlan, CodegenError> {
+    let child = state.design.tasks.get(child_name);
+    validate_scalar_arguments(child, child_name, instance, invocation)?;
+    let is_autorun = invocation.step < 0;
+    let mut next_lsb = if is_autorun { 1 } else { 2 };
     let mut fields = Vec::new();
     let rtl_instance = sanitize_identifier_name(instance);
-    for (port_name, arg) in args {
+    for (port_name, arg) in &invocation.args {
         for (output, source) in source.signals(child, &rtl_instance, port_name, arg)? {
             let width = if arg.cat.is_scalar() {
-                resolve_scalar_width(state, child_name, port_name)?
+                resolve_scalar_width(state, child_name, child, port_name)?
             } else {
                 tapa_protocol::AXI_ADDR_WIDTH
             };
@@ -962,12 +897,21 @@ fn build_payload_fields(
             })?;
         }
     }
-    Ok((fields, next_lsb))
+    Ok(ChildControlPlan {
+        owner: None,
+        is_scope: false,
+        is_autorun,
+        launch_width: next_lsb,
+        payload: fields,
+        launch_reset_body_level: None,
+        completion_body_level: None,
+    })
 }
 
 fn resolve_scalar_width(
     state: &TopologyWithRtl,
     child_name: &str,
+    child: Option<&tapa_ir::Task>,
     port_name: &str,
 ) -> Result<u32, CodegenError> {
     let rtl_width = state
@@ -975,11 +919,8 @@ fn resolve_scalar_width(
         .get(child_name)
         .and_then(|module| module.inner.find_port(port_name))
         .and_then(tapa_rtl::port::Port::bit_width);
-    let topology_width = state
-        .design
-        .tasks
-        .get(child_name)
-        .and_then(|task| task.ports.iter().find(|port| port.name == port_name))
+    let topology_width = child
+        .and_then(|task| task.port(port_name))
         .map(|port| port.width);
     let topology_width = topology_width.filter(|width| *width > 0).ok_or_else(|| {
         invalid_floorplan(format!(
