@@ -38,8 +38,7 @@ use std::path::Path;
 
 use indexmap::IndexMap;
 use serde::Serialize;
-use serde_json::Value;
-use tapa_ir::{AiePartition, AieStreamKind, ClockPeriod, Design, TaskLevel};
+use tapa_ir::{AiePartition, AieStreamKind, Area, ClockPeriod, Design, Resource, TaskLevel};
 use tapa_xilinx::tools::aie::report::{AieReport, PlioDirection};
 
 use crate::error::{CliError, Result};
@@ -49,9 +48,9 @@ use super::metrics::{effective_total_area, instantiated_children};
 
 /// Typed report schema mirroring the on-disk format.
 #[derive(Debug, Clone, Serialize)]
-struct Report {
-    schema: String,
-    name: String,
+struct Report<'a> {
+    schema: &'a str,
+    name: &'a str,
     performance: Performance,
     area: AreaSection,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -113,7 +112,8 @@ fn serialize_nanoseconds<S: serde::Serializer>(
 #[derive(Debug, Clone, Serialize)]
 struct AreaSection {
     source: MetricSource,
-    total: IndexMap<String, Value>,
+    #[serde(serialize_with = "serialize_area")]
+    total: Option<Area>,
     #[serde(skip_serializing_if = "Option::is_none")]
     breakdown: Option<IndexMap<String, BreakdownEntry>>,
 }
@@ -122,13 +122,6 @@ struct AreaSection {
 struct BreakdownEntry {
     count: usize,
     area: AreaSection,
-}
-
-struct ChildReport<'a> {
-    name: &'a str,
-    count: usize,
-    clock: ClockPeriod,
-    report: Report,
 }
 
 /// Write `<work_dir>/report.{json,yaml}` for the design's top task.
@@ -145,7 +138,17 @@ pub fn write_top_report(
     } else {
         override_schema
     };
-    let mut report = build_task_report(design, &design.top, schema)?;
+    let top = design.tasks.get(&design.top).ok_or_else(|| {
+        CliError::Report(format!("task `{}` not found in the design", design.top))
+    })?;
+    let (performance, area) = build_task_report(design, &design.top, top)?;
+    let mut report = Report {
+        schema,
+        name: &design.top,
+        performance,
+        area,
+        aie: None,
+    };
     if let Some((aie_report, partition)) = aie {
         let section = build_aie_section(aie_report, partition)?;
         check_aie1_channel_limits(&section)?;
@@ -171,87 +174,54 @@ pub fn write_top_report(
 /// effective values are derived here: an upper task's clock is the maximum
 /// of its own estimate and all descendants, while an empty `total_area` is
 /// computed as `self_area` plus every child instance's effective total.
-fn build_task_report(design: &Design, task_name: &str, schema: &str) -> Result<Report> {
-    let task = design
-        .tasks
-        .get(task_name)
-        .ok_or_else(|| CliError::Report(format!("task `{task_name}` not found in the design")))?;
-
+fn build_task_report(
+    design: &Design,
+    task_name: &str,
+    task: &tapa_ir::Task,
+) -> Result<(Performance, AreaSection)> {
     let area_source = if task.total_area.is_some() {
         MetricSource::Synth
     } else {
         MetricSource::Hls
     };
 
-    let mut child_reports = Vec::new();
-    for (child_name, count) in instantiated_children(design, task) {
-        let report = build_task_report(design, child_name, schema)?;
-        child_reports.push(ChildReport {
-            name: child_name,
-            count,
-            clock: report.performance.clock,
-            report,
-        });
-    }
-
-    // A task with no HLS estimate has no measured period: either `synth`
-    // has not run yet, or it is a `synth: ignore` task that HLS skips
-    // entirely. Such a task contributes zero to the critical path rather
-    // than failing the whole report.
-    let clock = child_reports
-        .iter()
-        .map(|child| child.clock)
-        .chain(task.clock_period)
-        .max()
-        .unwrap_or(ClockPeriod::ZERO);
-
-    let total_area = published_area(effective_total_area(design, task_name)?);
-
-    let (performance, area_breakdown) = if task.level == TaskLevel::Upper {
-        let mut critical_path = IndexMap::new();
-        let mut breakdown = IndexMap::new();
-        for child in child_reports {
-            if child.clock == clock {
-                critical_path.insert(child.name.to_string(), child.report.performance);
-            }
-            breakdown.insert(
-                child.name.to_string(),
-                BreakdownEntry {
-                    count: child.count,
-                    area: child.report.area,
-                },
-            );
+    // Fold both sections over the same child reports. Unmeasured tasks
+    // contribute zero clock delay. Keep every child tied for the maximum.
+    let mut clock = task.clock_period.unwrap_or(ClockPeriod::ZERO);
+    let mut critical_path = IndexMap::new();
+    let mut breakdown = IndexMap::new();
+    for (name, count, child) in instantiated_children(design, task) {
+        let (performance, area) = build_task_report(design, name, child)?;
+        if performance.clock > clock {
+            critical_path.clear();
+            clock = performance.clock;
         }
-        (
-            Performance {
-                source: MetricSource::Hls,
-                clock,
-                critical_path: Some(critical_path),
-            },
-            Some(breakdown),
-        )
-    } else {
-        (
-            Performance {
-                source: MetricSource::Hls,
-                clock,
-                critical_path: None,
-            },
-            None,
-        )
-    };
+        if performance.clock == clock {
+            critical_path.insert(name.to_owned(), performance);
+        }
+        breakdown.insert(name.to_owned(), BreakdownEntry { count, area });
+    }
+    let total = effective_total_area(
+        task_name,
+        task,
+        breakdown
+            .values()
+            .map(|entry| (entry.count, entry.area.total)),
+    )?;
+    let upper = task.level == TaskLevel::Upper;
 
-    Ok(Report {
-        schema: schema.to_string(),
-        name: task_name.to_string(),
-        performance,
-        area: AreaSection {
-            source: area_source,
-            total: total_area,
-            breakdown: area_breakdown,
+    Ok((
+        Performance {
+            source: MetricSource::Hls,
+            clock,
+            critical_path: upper.then_some(critical_path),
         },
-        aie: None,
-    })
+        AreaSection {
+            source: area_source,
+            total,
+            breakdown: upper.then_some(breakdown),
+        },
+    ))
 }
 
 /// Join the compiler's logical PLIO placements to the typed partition's
@@ -380,28 +350,21 @@ fn check_aie1_channel_limits(section: &AieSection) -> Result<()> {
     Ok(())
 }
 
-/// Render a typed area into the report's published resource map.
-///
-/// The report schema is a user-facing document, so the keys and their order
-/// stay what they have always been; the typed [`tapa_ir::Area`] is the
-/// single internal model behind it. An unannotated task publishes an empty
-/// map, as it did when the annotation was missing.
-fn published_area(area: Option<tapa_ir::Area>) -> IndexMap<String, Value> {
-    let Some(area) = area else {
-        return IndexMap::new();
-    };
-    IndexMap::from([
-        ("BRAM_18K".to_string(), Value::from(area.bram_18k)),
-        ("DSP".to_string(), Value::from(area.dsp)),
-        ("FF".to_string(), Value::from(area.ff)),
-        ("LUT".to_string(), Value::from(area.lut)),
-        ("URAM".to_string(), Value::from(area.uram)),
-    ])
+/// Publish resources in alphabetical order and unannotated totals as {}.
+fn serialize_area<'a, S: serde::Serializer>(
+    area: impl IntoIterator<Item = &'a Area>,
+    serializer: S,
+) -> std::result::Result<S::Ok, S::Error> {
+    area.into_iter()
+        .flat_map(|a| Resource::ALL.map(|r| (r.name(), r.amount(a))))
+        .collect::<BTreeMap<_, _>>()
+        .serialize(serializer)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::Value;
     use std::collections::BTreeMap;
 
     use tapa_ir::{AieStream, SynthTarget, Task, TaskInstance, TaskLevel};
