@@ -16,6 +16,7 @@ use tapa_rtl::port::{Direction, Port as RtlPort};
 use tapa_rtl::VerilogModule;
 
 use crate::error::CodegenError;
+use crate::passes::async_mmap::{self, EnabledAxiDirections};
 use crate::state::mmap::{resolve_rtl_port_width, rtl_m_axi_id_widths, MMapConnection, MMapSlave};
 use crate::state::rtl_state::TopologyWithRtl;
 
@@ -122,50 +123,69 @@ fn catalog_direct_mmap_rtl(
     data_width: u32,
     top_port: &str,
 ) -> Result<(u32, AxiChannelWidths, Option<String>), CodegenError> {
-    if child_category == ArgCategory::Mmap
-        || crate::passes::async_mmap::has_direct_m_axi_ports(module, &slave.port)
+    let (id_width, enabled, bridge) = if child_category == ArgCategory::Mmap
+        || async_mmap::has_direct_m_axi_ports(module, &slave.port)
     {
         let rtl_prefix = format!("{M_AXI_PREFIX}{}", sanitize_array_name(&slave.port));
         let id_width = validate_compact_m_axi_ports(module, interface, &rtl_prefix, data_width)?;
-        return Ok((
+        (
             id_width,
-            direct_m_axi_channel_widths(data_width, id_width),
+            EnabledAxiDirections {
+                read: true,
+                write: true,
+            },
             None,
-        ));
-    }
-    debug_assert_eq!(
-        child_category,
-        ArgCategory::AsyncMmap,
-        "direct child validator only permits mmap categories"
-    );
+        )
+    } else {
+        debug_assert_eq!(
+            child_category,
+            ArgCategory::AsyncMmap,
+            "direct child validator only permits mmap categories"
+        );
+        let tags = async_mmap::active_tags(module, &slave.port);
+        if tags.is_empty() {
+            return Err(invalid_direct_mmap(
+                interface,
+                &format!(
+                    "has async mmap child `{}.{}` with neither FIFO-style async ports nor a compact M-AXI interface",
+                    slave.task, slave.port
+                ),
+            ));
+        }
+        (
+            AXI_ID_WIDTH,
+            async_mmap::enabled_axi_directions(module, &slave.port, &tags),
+            Some(tapa_ir::async_mmap_bridge_instance_name(top_port)),
+        )
+    };
 
-    let tags = crate::passes::async_mmap::active_tags(module, &slave.port);
-    if tags.is_empty() {
-        return Err(invalid_direct_mmap(
-            interface,
-            &format!(
-                "has async mmap child `{}.{}` with neither FIFO-style async ports nor a compact M-AXI interface",
-                slave.task, slave.port
-            ),
-        ));
-    }
-    let enabled = crate::passes::async_mmap::enabled_axi_directions(module, &slave.port, &tags);
-    let id_width = AXI_ID_WIDTH;
-    let mut widths = direct_m_axi_channel_widths(data_width, id_width);
-    if !enabled.read {
-        widths.read_address = 0;
-        widths.read_data = 0;
-    }
-    if !enabled.write {
-        widths.write_address = 0;
-        widths.write_data = 0;
-        widths.write_response = 0;
-    }
-    Ok((
-        id_width,
-        widths,
-        Some(tapa_ir::async_mmap_bridge_instance_name(top_port)),
-    ))
+    // A channel bundles the payload, sidebands and handshake. Their sum
+    // can exceed u32 even when every individual port is representable.
+    let width = |channel: &str, active: bool| {
+        if !active {
+            return Ok(0);
+        }
+        m_axi_channel(channel)
+            .expect("known AXI channel")
+            .compact_ports()
+            .try_fold(0u32, |sum, port| {
+                sum.checked_add(port.width(data_width, AXI_ADDR_WIDTH, id_width))
+            })
+            .ok_or_else(|| {
+                invalid_direct_mmap(
+                    interface,
+                    &format!("has a channel width exceeding u32 on {channel}"),
+                )
+            })
+    };
+    let widths = AxiChannelWidths {
+        read_address: width("AR", enabled.read)?,
+        read_data: width("R", enabled.read)?,
+        write_address: width("AW", enabled.write)?,
+        write_data: width("W", enabled.write)?,
+        write_response: width("B", enabled.write)?,
+    };
+    Ok((id_width, widths, bridge))
 }
 
 fn validate_plain_parent_mmap(
@@ -319,24 +339,6 @@ fn validate_plain_mmap_category(
 
 fn invalid_direct_mmap(interface: &str, reason: &str) -> CodegenError {
     CodegenError::InvalidMmapConnection(format!("direct M-AXI interface `{interface}` {reason}"))
-}
-
-fn direct_m_axi_channel_widths(data_width: u32, id_width: u32) -> AxiChannelWidths {
-    let physical_width = |channel: &str| {
-        m_axi_channel(channel)
-            .expect("known AXI channel")
-            .compact_ports()
-            .map(|port| port.width(data_width, AXI_ADDR_WIDTH, id_width))
-            .sum()
-    };
-
-    AxiChannelWidths {
-        read_address: physical_width("AR"),
-        read_data: physical_width("R"),
-        write_address: physical_width("AW"),
-        write_data: physical_width("W"),
-        write_response: physical_width("B"),
-    }
 }
 
 fn validate_compact_m_axi_ports(
@@ -585,6 +587,23 @@ mod tests {
                 bridge_instance: None,
             }
         );
+    }
+
+    #[test]
+    fn direct_mmap_catalog_rejects_an_unrepresentable_channel_bundle() {
+        // With three ID bits the R channel adds eight bits, while W also
+        // carries one strobe bit per byte. Both data widths fit individually.
+        for (width, channel) in [(u32::MAX - 7, "R"), (u32::MAX - 15, "W")] {
+            let mut state = TopologyWithRtl::new(direct_mmap_program(None, 1, "mmap", false));
+            state
+                .attach_module("leaf", compact_m_axi_module(width, 3))
+                .unwrap();
+            let error = state.direct_mmap_interfaces("top").unwrap_err().to_string();
+            assert!(
+                error.contains(&format!("channel width exceeding u32 on {channel}")),
+                "{error}"
+            );
+        }
     }
 
     #[test]
