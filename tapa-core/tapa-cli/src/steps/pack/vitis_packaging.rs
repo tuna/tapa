@@ -31,7 +31,7 @@ pub(super) fn pack_vitis(args: &PackArgs, ctx: &CliContext, state: &WorkState) -
     let design = &state.graph;
     let top_frames = crate::aie::top_frames(state.flow.platform.as_deref());
     if let Some(partition) =
-        tapa_ir::AiePartition::derive(design, top_frames)?.filter(|p| p.pl_less && !p.has_rings())
+        tapa_ir::AiePartition::derive(design, top_frames)?.filter(crate::aie::graph_only)
     {
         return pack_aie_zip(args, ctx, state, &partition);
     }

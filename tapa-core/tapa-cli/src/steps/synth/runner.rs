@@ -50,7 +50,7 @@ pub fn run_native(args: &SynthArgs, ctx: &CliContext, runner: &dyn ToolRunner) -
     }
     if let Some(partition) = &partition {
         crate::aie::warn_narrow_boundaries(partition);
-        if partition.pl_less && !partition.has_rings() && args.skip_aie {
+        if crate::aie::graph_only(partition) && args.skip_aie {
             return Err(CliError::InvalidArg(
                 "`--skip-aie` builds the PL half, but the top runs on the AI Engine and the \
                  design has none"
@@ -107,7 +107,7 @@ pub fn run_native(args: &SynthArgs, ctx: &CliContext, runner: &dyn ToolRunner) -
     // A top on the AI Engine has no PL half, unless TAPA builds its rings'
     // PL kernel: the graph is the design.
     if let (Some(partition), Some(report)) = (&partition, &aie_report) {
-        if partition.pl_less && !partition.has_rings() {
+        if crate::aie::graph_only(partition) {
             write_top_report(
                 &ctx.work_dir,
                 &state.graph,
@@ -238,13 +238,10 @@ fn run_aie_only(
     let report_exists =
         ctx.work_dir.join("report.json").exists() || ctx.work_dir.join("report.yaml").exists();
     if state.flow.synthed && report_exists {
-        let pl_graph = crate::aie::pl_graph(
-            &state.graph,
-            crate::aie::top_frames(args.platform.as_deref()),
-        )?;
+        let kernel = crate::aie::kernel_graph(&state.graph, partition)?;
         write_top_report(
             &ctx.work_dir,
-            &pl_graph,
+            &kernel,
             &args.override_report_schema_version,
             Some((&aie_report, partition)),
         )?;
@@ -507,8 +504,7 @@ mod tests {
         let partition = tapa_ir::AiePartition::derive(&state.graph, tapa_ir::TopFrames::Gmio)
             .expect("derive partition")
             .expect("AIE partition");
-        let pl_graph =
-            crate::aie::pl_graph(&state.graph, tapa_ir::TopFrames::Gmio).expect("PL graph");
+        let kernel = crate::aie::kernel_graph(&state.graph, &partition).expect("kernel graph");
         let aie = AieReport {
             tiles_used: 1,
             plio_map: BTreeMap::new(),
@@ -520,7 +516,7 @@ mod tests {
                 },
             )]),
         };
-        write_top_report(work, &pl_graph, "", Some((&aie, &partition))).expect("write report");
+        write_top_report(work, &kernel, "", Some((&aie, &partition))).expect("write report");
     }
 
     #[test]
@@ -613,6 +609,32 @@ mod tests {
         );
         assert_eq!(report["performance"]["clock_period"], "2");
         assert_eq!(report["area"]["total"]["LUT"], 7);
+    }
+
+    #[test]
+    fn aie_only_refreshes_a_graph_without_a_pl_kernel() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let work = dir.path();
+        let mut state = aie_work_state();
+        state.graph.tasks.get_mut("Top").expect("top").synth = SynthTarget::Aie;
+        prepare_aie_work(work, &state);
+        let args = parse_synth(&["--part-num", AIE_PART, "--clock-period", "3.33"]);
+        run_native(&args, &ctx_at(work), &mock_aie_compile(work, 1)).expect("graph-only synth");
+
+        run_native(
+            &aie_only_args(AIE_PART, "3.33"),
+            &ctx_at(work),
+            &mock_aie_compile(work, 4096),
+        )
+        .expect("refresh graph-only synth");
+        let report: serde_json::Value =
+            serde_json::from_slice(&fs_err::read(work.join("report.json")).expect("read report"))
+                .expect("parse report");
+        assert_eq!(
+            report["aie"]["per_kernel"]["tapa_aie_Add_0"]["program_bytes"],
+            4096
+        );
+        assert!(!work.join("rtl").exists());
     }
 
     #[test]

@@ -107,17 +107,30 @@ fn kernel_sources(
     Ok(sources)
 }
 
+/// Only a top running entirely on the AI Engine without host rings
+/// has no PL kernel. A ring still needs a PL shell to serve it.
+pub fn graph_only(partition: &AiePartition) -> bool {
+    partition.pl_less && !partition.has_rings()
+}
+
+/// The graph whose top supplies the kernel arguments and root report.
+pub fn kernel_graph<'a>(
+    graph: &'a Graph,
+    partition: &AiePartition,
+) -> Result<std::borrow::Cow<'a, Graph>> {
+    if graph_only(partition) {
+        Ok(std::borrow::Cow::Borrowed(graph))
+    } else {
+        Ok(std::borrow::Cow::Owned(partition.pl_projection(graph)?))
+    }
+}
+
 /// Each port of the kernel's top with the index of its first argument,
 /// as `kernel.xml` numbers them: the PL kernel's, where a PLIO's AXIS port
 /// comes after the top's own arguments, or a PL-less top's own.
 pub fn kernel_args(graph: &Graph, partition: &AiePartition) -> Result<Vec<(u32, tapa_ir::Port)>> {
-    let pl;
-    let top = if partition.pl_less && !partition.has_rings() {
-        &graph.tasks[&graph.top]
-    } else {
-        pl = partition.pl_projection(graph)?;
-        &pl.tasks[&pl.top]
-    };
+    let kernel = kernel_graph(graph, partition)?;
+    let top = &kernel.tasks[&kernel.top];
     let mut args = Vec::new();
     let mut next = 0u32;
     for port in &top.ports {

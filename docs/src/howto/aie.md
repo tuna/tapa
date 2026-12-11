@@ -471,12 +471,13 @@ A work directory invalidated by `tapa analyze` is never promoted to synthesized
 by AIE-only. In every case the typed PL metrics already in `tapa.json` are
 preserved rather than replaced with zero or missing measurements.
 
-If valid synthesized PL state and current `report.json` / `report.yaml` files
-exist, AIE-only refreshes them from those preserved metrics and the new hardware
-mapping. Without valid synthesized PL state, AIE-only
-does not invent a PL report or refresh stale reports; it also does not create
-root reports when none exist. The compiler output and console remain available
-until a later full PL synth writes the root report.
+With valid synthesized state and an existing `report.json` or `report.yaml`,
+AIE-only refreshes both reports with the new hardware mapping. For a design
+with a PL kernel, the reports reuse its preserved metrics. For a graph that
+runs entirely on the AI Engine without rings, they use the original top.
+AIE-only leaves stale reports alone and creates no root reports if both are
+absent. The compiler output and console remain available until a full synth
+writes the root report.
 
 ### Mixing Vitis releases
 

@@ -263,7 +263,8 @@ fn plan_aie_link(
 ) -> Result<LinkPlan> {
     let top_frames = crate::aie::top_frames(state.flow.platform.as_deref());
     let pl_less = tapa_ir::AiePartition::derive(&state.graph, top_frames)?
-        .is_some_and(|p| p.pl_less && !p.has_rings());
+        .as_ref()
+        .is_some_and(crate::aie::graph_only);
     if !pl_less {
         return Err(CliError::InvalidArg(format!(
             "`{}` is a Vitis package of a top that is not on the AI Engine; link its `.xo`",
