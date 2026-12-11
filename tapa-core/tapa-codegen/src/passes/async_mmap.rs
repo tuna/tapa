@@ -97,6 +97,20 @@ pub fn bridge_base_from_m_axi_prefix(prefix: &str) -> String {
         .to_owned()
 }
 
+/// A peek pin shares the main channel's prefix and suffix. Distinguish
+/// the two before picking a port, regardless of HLS declaration order.
+fn primary_pins<'a>(
+    module: &'a VerilogModule,
+    prefix: &'a str,
+    suffix: &'a str,
+) -> impl Iterator<Item = &'a tapa_rtl::port::Port> {
+    module.ports.iter().filter(move |port| {
+        port.name
+            .strip_prefix(prefix)
+            .is_some_and(|tail| !tail.starts_with("_peek") && tail.ends_with(suffix))
+    })
+}
+
 /// The FIFO channels that need a bridge. A direct M-AXI binding already
 /// drives the bus, even if the child also retained FIFO-shaped pins.
 pub fn active_tags(child_rtl: &VerilogModule, child_port: &str) -> BTreeSet<&'static str> {
@@ -107,12 +121,10 @@ pub fn active_tags(child_rtl: &VerilogModule, child_port: &str) -> BTreeSet<&'st
         .copied()
         .filter(|tag| {
             let prefix = format!("{child_port}_{tag}");
-            tag_suffixes(tag).iter().any(|suffix| {
-                child_rtl.find_port_by_affixes(&prefix, suffix).is_some()
-                    || child_rtl
-                        .find_port_by_affixes(&format!("{prefix}_peek"), suffix)
-                        .is_some()
-            }) || child_rtl.find_port_by_affixes(&prefix, "_offset").is_some()
+            tag_suffixes(tag)
+                .iter()
+                .chain(std::iter::once(&"_offset"))
+                .any(|suffix| child_rtl.find_port_by_affixes(&prefix, suffix).is_some())
         })
         .collect()
 }
@@ -146,19 +158,14 @@ pub fn enabled_axi_directions(
 ) -> EnabledAxiDirections {
     let zero_driven = child_rtl.unconditionally_zero_driven_names();
     let group_enabled = |group: &[(&str, &str)]| {
-        for &(tag, activity_suffix) in group {
+        group.iter().any(|&(tag, activity_suffix)| {
             if !tags.contains(tag) {
-                continue;
+                return false;
             }
             let prefix = format!("{child_port}_{tag}");
-            let Some(port) = child_rtl.find_port_by_affixes(&prefix, activity_suffix) else {
-                return true;
-            };
-            if !zero_driven.contains(&port.name) {
-                return true;
-            }
-        }
-        false
+            let mut outputs = primary_pins(child_rtl, &prefix, activity_suffix).peekable();
+            outputs.peek().is_none() || outputs.any(|port| !zero_driven.contains(&port.name))
+        })
     };
 
     EnabledAxiDirections {
@@ -215,22 +222,20 @@ pub fn child_portargs(
     let mut ports = Vec::new();
     for &tag in TAGS {
         let prefix = format!("{child_port}_{tag}");
+        let peek = format!("{prefix}_peek");
         for &suffix in tag_suffixes(tag) {
-            if let Some(port) = child_rtl.find_port_by_affixes(&prefix, suffix) {
+            let mut bind = |port: &tapa_rtl::port::Port| {
                 ports.push(PortArg::new(
                     port.name.clone(),
                     child_connection_expr(bridge_base, tag, suffix),
                 ));
+            };
+            if let Some(port) = primary_pins(child_rtl, &prefix, suffix).next() {
+                bind(port);
             }
-            if matches!(tag, READ_DATA | WRITE_RESP) {
-                let peek_prefix = format!("{prefix}_peek");
-                if matches!(suffix, "_dout" | "_empty_n") {
-                    if let Some(port) = child_rtl.find_port_by_affixes(&peek_prefix, suffix) {
-                        ports.push(PortArg::new(
-                            port.name.clone(),
-                            child_connection_expr(bridge_base, tag, suffix),
-                        ));
-                    }
+            if matches!(tag, READ_DATA | WRITE_RESP) && matches!(suffix, "_dout" | "_empty_n") {
+                if let Some(port) = child_rtl.find_port_by_affixes(&peek, suffix) {
+                    bind(port);
                 }
             }
         }
@@ -238,7 +243,7 @@ pub fn child_portargs(
         // output channels. It has no protocol role for an ostream, but Vitis
         // retains it on some async-mmap channels, so drive the artifact.
         if matches!(tag, READ_ADDR | WRITE_ADDR | WRITE_DATA) {
-            if let Some(port) = child_rtl.find_port(&format!("{prefix}_peek")) {
+            if let Some(port) = child_rtl.find_port(&peek) {
                 ports.push(PortArg::new(port.name.clone(), Expr::lit("'d0")));
             }
         }
@@ -507,21 +512,39 @@ mod tests {
 
     #[test]
     fn child_portargs_maps_peek_for_istream() {
-        let module = VerilogModule::parse(
+        let mut module = VerilogModule::parse(
             "module child(\n\
              input wire ap_clk,\n\
              input wire [63:0] mem_read_data_s_dout,\n\
              input wire mem_read_data_s_empty_n,\n\
              output wire mem_read_data_s_read,\n\
              input wire [63:0] mem_read_data_peek_dout,\n\
-             input wire mem_read_data_peek_empty_n\n\
-             ); endmodule",
+             input wire mem_read_data_peek_empty_n,\n\
+             output wire mem_read_data_peek_read\n\
+             );\n\
+             assign mem_read_data_s_read = ap_clk;\n\
+             assign mem_read_data_peek_read = 1'b0;\n\
+             endmodule",
         )
         .unwrap();
-        let ports = child_portargs(&module, "mem", "chan", "chan_offset");
-        let names: Vec<_> = ports.iter().map(|p| p.port_name.clone()).collect();
-        assert!(names.contains(&"mem_read_data_s_dout".to_string()));
-        assert!(names.contains(&"mem_read_data_peek_dout".to_string()));
+        for _ in 0..2 {
+            let ports = child_portargs(&module, "mem", "chan", "chan_offset");
+            assert_eq!(
+                ports
+                    .iter()
+                    .map(|p| p.port_name.as_str())
+                    .collect::<Vec<_>>(),
+                [
+                    "mem_read_data_s_dout",
+                    "mem_read_data_peek_dout",
+                    "mem_read_data_s_empty_n",
+                    "mem_read_data_peek_empty_n",
+                    "mem_read_data_s_read",
+                ]
+            );
+            assert!(enabled_axi_directions(&module, "mem", &active_tags(&module, "mem")).read);
+            module.ports.reverse();
+        }
     }
 
     #[test]
