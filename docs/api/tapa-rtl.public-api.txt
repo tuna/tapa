@@ -638,6 +638,8 @@ pub fn tapa_rtl::port::Direction::clone(&self) -> tapa_rtl::port::Direction
 impl core::cmp::Eq for tapa_rtl::port::Direction
 impl core::cmp::PartialEq for tapa_rtl::port::Direction
 pub fn tapa_rtl::port::Direction::eq(&self, &tapa_rtl::port::Direction) -> bool
+impl core::convert::From<tapa_protocol::PortDir> for tapa_rtl::port::Direction
+pub fn tapa_rtl::port::Direction::from(tapa_protocol::PortDir) -> Self
 impl core::fmt::Debug for tapa_rtl::port::Direction
 pub fn tapa_rtl::port::Direction::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 impl core::fmt::Display for tapa_rtl::port::Direction

@@ -1,5 +1,7 @@
 //! Port types for Verilog module interfaces.
 
+use tapa_protocol::PortDir;
+
 use crate::expression::{expression_as_u32, Expression};
 
 /// Direction of a port.
@@ -8,6 +10,15 @@ pub enum Direction {
     Input,
     Output,
     Inout,
+}
+
+impl From<PortDir> for Direction {
+    fn from(direction: PortDir) -> Self {
+        match direction {
+            PortDir::Input => Self::Input,
+            PortDir::Output => Self::Output,
+        }
+    }
 }
 
 /// Width of a port or signal, represented as `[msb:lsb]`.

@@ -1,11 +1,12 @@
 //! Port-only RTL shells for tasks implemented through custom RTL.
 
 use tapa_ir::port::ArgCategory;
-use tapa_ir::{AxiChannel, Task};
+use tapa_ir::{AxiChannel, Target, Task};
 use tapa_protocol::{
     frame_signal_width, frame_signals, stream_data_wire_width, stream_peek_port_name,
-    stream_port_name, PortDir, AXI_ADDR_WIDTH, AXI_ID_WIDTH, HANDSHAKE_CLK, HANDSHAKE_DONE,
-    HANDSHAKE_IDLE, HANDSHAKE_READY, HANDSHAKE_RST_N, HANDSHAKE_START,
+    stream_port_direction, stream_port_name, AXI_ADDR_WIDTH, AXI_ID_WIDTH, HANDSHAKE_CLK,
+    HANDSHAKE_DONE, HANDSHAKE_IDLE, HANDSHAKE_READY, HANDSHAKE_RST_N, HANDSHAKE_START,
+    ISTREAM_SUFFIXES, OSTREAM_SUFFIXES, STREAM_DATA_SUFFIXES,
 };
 use tapa_rtl::module::sanitize_array_name;
 use tapa_rtl::mutation::simple_port;
@@ -13,59 +14,58 @@ use tapa_rtl::port::{Direction, Port};
 
 use crate::passes::{async_mmap, port_with_width};
 
-fn add_m_axi_ports(ports: &mut Vec<Port>, name: &str, data_width: u32) {
-    ports.extend(crate::m_axi::build_m_axi_ports(
-        name,
-        data_width,
-        AXI_ADDR_WIDTH,
-        AXI_ID_WIDTH,
-    ));
-}
-
-/// The streams of a stream port, each as its name and the base of its peek
-/// ports. Vitis HLS spells channel `idx` of a multi-channel port's peek
-/// ports `{name}_peek_{idx}`, which is where a parent binds them.
-fn stream_names(name: &str, cat: ArgCategory, chan_count: Option<u32>) -> Vec<(String, String)> {
-    let name = sanitize_array_name(name);
-    let chan_count = chan_count.unwrap_or(1);
-    if matches!(cat, ArgCategory::Istreams | ArgCategory::Ostreams) && chan_count > 1 {
-        (0..chan_count)
-            .map(|idx| (format!("{name}_{idx}"), format!("{name}_peek_{idx}")))
-            .collect()
+/// Input streams carry a second FIFO interface for peek. An output's
+/// extra input is either its peek value or an async address offset.
+fn add_stream_ports(ports: &mut Vec<Port>, name: &str, extra: &str, writes: bool, width: u32) {
+    let suffixes = if writes {
+        OSTREAM_SUFFIXES
     } else {
-        let peek = stream_peek_port_name(&name, "");
-        vec![(name, peek)]
+        ISTREAM_SUFFIXES
+    };
+    let mut add_fifo = |base: &str| {
+        for &suffix in suffixes {
+            let direction = stream_port_direction(suffix).expect("protocol stream suffix");
+            let bits = if STREAM_DATA_SUFFIXES.contains(&suffix) {
+                width
+            } else {
+                1
+            };
+            ports.push(port_with_width(
+                format!("{base}{suffix}"),
+                direction.into(),
+                bits,
+            ));
+        }
+    };
+    add_fifo(&stream_port_name(name, ""));
+    if writes {
+        ports.push(port_with_width(extra, Direction::Input, width));
+    } else {
+        add_fifo(extra);
     }
 }
 
-fn add_istream_ports(ports: &mut Vec<Port>, name: &str, peek: &str, width: u32) {
-    let stream_width = stream_data_wire_width(width).expect("checked stream port");
-    ports.extend([
-        port_with_width(
-            stream_port_name(name, "_dout"),
-            Direction::Input,
-            stream_width,
-        ),
-        simple_port(stream_port_name(name, "_empty_n"), Direction::Input),
-        simple_port(stream_port_name(name, "_read"), Direction::Output),
-        port_with_width(format!("{peek}_dout"), Direction::Input, stream_width),
-        simple_port(format!("{peek}_empty_n"), Direction::Input),
-        simple_port(format!("{peek}_read"), Direction::Output),
-    ]);
-}
-
-fn add_ostream_ports(ports: &mut Vec<Port>, name: &str, peek: &str, width: u32) {
-    let stream_width = stream_data_wire_width(width).expect("checked stream port");
-    ports.extend([
-        port_with_width(
-            stream_port_name(name, "_din"),
-            Direction::Output,
-            stream_width,
-        ),
-        simple_port(stream_port_name(name, "_full_n"), Direction::Input),
-        simple_port(stream_port_name(name, "_write"), Direction::Output),
-        port_with_width(peek, Direction::Input, stream_width),
-    ]);
+fn add_streams(ports: &mut Vec<Port>, port: &tapa_ir::Port) {
+    let name = sanitize_array_name(&port.name);
+    let peek = stream_peek_port_name(&name, "");
+    let width = stream_data_wire_width(port.width).expect("checked stream port");
+    let writes = port.cat.is_output_stream();
+    let count = port.kernel_arg_count(Target::XilinxHls);
+    // HLS indexes only multi-channel streams, with the peek index
+    // following the peek marker.
+    if count > 1 {
+        for idx in 0..count {
+            add_stream_ports(
+                ports,
+                &format!("{name}_{idx}"),
+                &format!("{peek}_{idx}"),
+                writes,
+                width,
+            );
+        }
+    } else {
+        add_stream_ports(ports, &name, &peek, writes, width);
+    }
 }
 
 pub fn add_frames_ports(
@@ -77,63 +77,34 @@ pub fn add_frames_ports(
 ) {
     let name = sanitize_array_name(name);
     for &(suffix, dir, signal) in frame_signals(cat.is_output_stream()) {
-        let direction = match dir {
-            PortDir::Input => Direction::Input,
-            PortDir::Output => Direction::Output,
-        };
         let width = frame_signal_width(signal, width, frame);
-        ports.push(port_with_width(format!("{name}{suffix}"), direction, width));
+        ports.push(port_with_width(
+            format!("{name}{suffix}"),
+            dir.into(),
+            width,
+        ));
     }
-}
-
-fn add_addr_ostream_ports(ports: &mut Vec<Port>, name: &str) {
-    ports.extend([
-        port_with_width(
-            stream_port_name(name, "_din"),
-            Direction::Output,
-            AXI_ADDR_WIDTH,
-        ),
-        simple_port(stream_port_name(name, "_full_n"), Direction::Input),
-        simple_port(stream_port_name(name, "_write"), Direction::Output),
-        port_with_width(format!("{name}_offset"), Direction::Input, AXI_ADDR_WIDTH),
-    ]);
 }
 
 fn add_async_mmap_ports(ports: &mut Vec<Port>, name: &str, data_width: u32) {
     let name = sanitize_array_name(name);
     for channel in async_mmap::fifo_channels() {
         let stream = format!("{name}_{}", async_mmap::fifo_tag(channel));
-        let peek = stream_peek_port_name(&stream, "");
-        match channel {
+        let (extra, width) = match channel {
             AxiChannel::ReadAddress | AxiChannel::WriteAddress => {
-                add_addr_ostream_ports(ports, &stream);
+                (format!("{stream}_offset"), AXI_ADDR_WIDTH)
             }
-            AxiChannel::ReadData => add_istream_ports(ports, &stream, &peek, data_width),
-            AxiChannel::WriteData => add_ostream_ports(ports, &stream, &peek, data_width),
-            AxiChannel::WriteResponse => add_istream_ports(ports, &stream, &peek, 8),
-        }
-    }
-}
-
-fn add_mmap_ports(ports: &mut Vec<Port>, name: &str, width: u32, chan_count: Option<u32>) {
-    let name = sanitize_array_name(name);
-    if let Some(chan_count) = chan_count {
-        for idx in 0..chan_count {
-            let indexed_name = format!("{name}_{idx}");
-            ports.push(port_with_width(
-                format!("{indexed_name}_offset"),
-                Direction::Input,
-                AXI_ADDR_WIDTH,
-            ));
-            add_m_axi_ports(ports, &indexed_name, width);
-        }
-    } else {
-        ports.push(port_with_width(
-            format!("{name}_offset"),
-            Direction::Input,
-            AXI_ADDR_WIDTH,
-        ));
-        add_m_axi_ports(ports, &name, width);
+            AxiChannel::ReadData | AxiChannel::WriteData | AxiChannel::WriteResponse => {
+                let bits = if channel == AxiChannel::WriteResponse {
+                    8
+                } else {
+                    data_width
+                };
+                let width = stream_data_wire_width(bits).expect("checked async mmap port");
+                (stream_peek_port_name(&stream, ""), width)
+            }
+        };
+        add_stream_ports(ports, &stream, &extra, channel.flows_to_memory(), width);
     }
 }
 
@@ -160,18 +131,7 @@ pub fn render_task_template(name: &str, task: &Task) -> String {
             ArgCategory::Istream
             | ArgCategory::Istreams
             | ArgCategory::Ostream
-            | ArgCategory::Ostreams => {
-                let add_stream_ports = if task_port.cat.is_input_stream() {
-                    add_istream_ports
-                } else {
-                    add_ostream_ports
-                };
-                for (stream, peek) in
-                    stream_names(&task_port.name, task_port.cat, task_port.chan_count)
-                {
-                    add_stream_ports(&mut ports, &stream, &peek, task_port.width);
-                }
-            }
+            | ArgCategory::Ostreams => add_streams(&mut ports, task_port),
             ArgCategory::Iframes | ArgCategory::Oframes => add_frames_ports(
                 &mut ports,
                 &task_port.name,
@@ -182,12 +142,21 @@ pub fn render_task_template(name: &str, task: &Task) -> String {
             ArgCategory::AsyncMmap => {
                 add_async_mmap_ports(&mut ports, &task_port.name, task_port.width);
             }
-            ArgCategory::Mmap => add_mmap_ports(
-                &mut ports,
-                &task_port.name,
-                task_port.width,
-                task_port.chan_count,
-            ),
+            ArgCategory::Mmap => {
+                for name in task_port.kernel_arg_names(Target::XilinxHls) {
+                    ports.push(port_with_width(
+                        format!("{name}_offset"),
+                        Direction::Input,
+                        AXI_ADDR_WIDTH,
+                    ));
+                    ports.extend(crate::m_axi::build_m_axi_ports(
+                        &name,
+                        task_port.width,
+                        AXI_ADDR_WIDTH,
+                        AXI_ID_WIDTH,
+                    ));
+                }
+            }
         }
     }
 

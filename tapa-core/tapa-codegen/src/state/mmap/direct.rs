@@ -8,7 +8,7 @@
 use tapa_ir::task::TaskLevel;
 use tapa_ir::{ArgCategory, AxiChannelWidths, AxiEndpoint, Design};
 use tapa_protocol::{
-    m_axi_channel, m_axi_compact_ports, PortDir, AXI_ADDR_WIDTH, AXI_ID_WIDTH, M_AXI_PREFIX,
+    m_axi_channel, m_axi_compact_ports, AXI_ADDR_WIDTH, AXI_ID_WIDTH, M_AXI_PREFIX,
 };
 use tapa_rtl::expression::expression_source;
 use tapa_rtl::module::sanitize_array_name;
@@ -357,10 +357,7 @@ fn validate_compact_m_axi_ports(
                 ),
             )
         })?;
-        let expected_direction = match entry.direction {
-            PortDir::Input => Direction::Input,
-            PortDir::Output => Direction::Output,
-        };
+        let expected_direction = Direction::from(entry.direction);
         if port.direction != expected_direction {
             return Err(invalid_direct_mmap(
                 interface,
@@ -452,6 +449,7 @@ fn render_port_width(port: &RtlPort) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use tapa_protocol::PortDir;
 
     fn direct_mmap_program(
         instance_name: Option<&str>,

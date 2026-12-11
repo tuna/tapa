@@ -8,7 +8,7 @@ use tapa_protocol::{
 use tapa_rtl::builder::{ContinuousAssign, Expr, ModuleInstance, ParamArg, PortArg};
 use tapa_rtl::module::sanitize_array_name;
 use tapa_rtl::mutation::MutableModule;
-use tapa_rtl::port::{Direction, Port};
+use tapa_rtl::port::Port;
 
 use super::{child_memory_interface, port_with_width, width_wire, OPTIONAL_AXI_ADDRESS_PORTS};
 use crate::error::CodegenError;
@@ -48,20 +48,15 @@ pub(crate) fn build_m_axi_ports(
     data_width: u32,
     addr_width: u32,
     id_width: u32,
-) -> Vec<Port> {
+) -> impl Iterator<Item = Port> {
     let prefix = format!("{M_AXI_PREFIX}{}", sanitize_array_name(name));
-    let mut ports = Vec::new();
-
-    for entry in m_axi_ports() {
-        let port_name = format!("{prefix}{}", entry.suffix);
-        let direction = match entry.direction {
-            PortDir::Output => Direction::Output,
-            PortDir::Input => Direction::Input,
-        };
-        let width = entry.width(data_width, addr_width, id_width);
-        ports.push(port_with_width(port_name, direction, width));
-    }
-    ports
+    m_axi_ports().map(move |entry| {
+        port_with_width(
+            format!("{prefix}{}", entry.suffix),
+            entry.direction.into(),
+            entry.width(data_width, addr_width, id_width),
+        )
+    })
 }
 
 /// Determine if an AXI crossbar is needed for an mmap connection:
