@@ -129,6 +129,23 @@ TEST(Ports, IntegralArgsFitIn32Bits) {
   }
 }
 
+// Narrowing a large object width before validation produced a legal 8-bit
+// port. Arbitrary integers also need a positive, representable width.
+TEST(Ports, WidthsFitInTheGraphBeforeNarrowing) {
+  auto b = ParseProbe(R"cpp(
+    struct Wide {
+      char data[536870913];
+    };
+    template <int W>
+    struct ap_uint {};
+    void probe(Wide value, tapa::mmap<Wide> mem, tapa::istream<Wide>& in,
+               ap_uint<-1> invalid, ap_uint<0> empty);
+  )cpp");
+  CountingDiags diags;
+  BuildPortsExpectingError(b, diags);
+  EXPECT_EQ(diags.errors, 5u);
+}
+
 // A port is known by its parameter's name: an unnamed parameter used to
 // become a port named "", which no vendor RTL port matches.
 TEST(Ports, EveryParameterIsNamed) {

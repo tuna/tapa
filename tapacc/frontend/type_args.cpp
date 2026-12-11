@@ -72,9 +72,9 @@ std::string TemplateArgName(const clang::TemplateArgument& arg) {
   return name;
 }
 
-uint32_t BitWidth(const clang::ASTContext& ctx, clang::QualType type) {
+uint64_t BitWidth(const clang::ASTContext& ctx, clang::QualType type) {
   if (type->isIncompleteType()) return 0;
-  return static_cast<uint32_t>(ctx.getTypeSize(type));
+  return ctx.getTypeSize(type);
 }
 
 std::string ElementTypeName(const clang::ParmVarDecl* param) {
@@ -84,7 +84,7 @@ std::string ElementTypeName(const clang::ParmVarDecl* param) {
   return "";
 }
 
-uint32_t ElementWidth(const clang::ParmVarDecl* param) {
+uint64_t ElementWidth(const clang::ParmVarDecl* param) {
   if (const auto* arg = GetTemplateArg(param->getType(), 0)) {
     if (arg->getKind() == clang::TemplateArgument::Type) {
       return BitWidth(param->getASTContext(), arg->getAsType());
@@ -122,10 +122,10 @@ std::optional<uint32_t> ArbitraryIntWidth(clang::QualType type) {
   }
   const auto width = IntTemplateArg(type, 0);
   if (!width) return std::nullopt;
-  return static_cast<uint32_t>(*width);
+  return *width > 0 && *width <= UINT32_MAX ? static_cast<uint32_t>(*width) : 0;
 }
 
-uint32_t StreamElementWidth(const clang::ParmVarDecl* param) {
+uint64_t StreamElementWidth(const clang::ParmVarDecl* param) {
   const auto* arg = GetTemplateArg(param->getType(), 0);
   if (arg == nullptr || arg->getKind() != clang::TemplateArgument::Type) {
     return 0;
@@ -133,14 +133,14 @@ uint32_t StreamElementWidth(const clang::ParmVarDecl* param) {
   return ScalarWidth(param->getASTContext(), arg->getAsType());
 }
 
-uint32_t ScalarWidth(const clang::ASTContext& ctx, clang::QualType type) {
+uint64_t ScalarWidth(const clang::ASTContext& ctx, clang::QualType type) {
   // A declaration can expose W without instantiating the integer's layout.
   if (const auto width = ArbitraryIntWidth(type)) return *width;
   return BitWidth(ctx, type);
 }
 
-uint32_t AxisDataWidth(const clang::ParmVarDecl* param) {
-  const uint32_t width = StreamElementWidth(param);
+uint64_t AxisDataWidth(const clang::ParmVarDecl* param) {
+  const uint64_t width = StreamElementWidth(param);
   return (width + 7) / 8 * 8;
 }
 

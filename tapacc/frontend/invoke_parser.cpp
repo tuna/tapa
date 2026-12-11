@@ -336,8 +336,8 @@ void BindScalar(const clang::ASTContext& ctx, Instance& instance,
   const auto loc = arg->getBeginLoc();
   constexpr auto error = clang::DiagnosticsEngine::Error;
   if (value) {
-    const uint32_t width = ScalarWidth(ctx, type);
-    if (width > 64) {
+    const uint64_t width = ScalarWidth(ctx, type);
+    if (width == 0 || width > 64) {
       ReportCustomDiag(ctx, error, loc,
                        "integer constant bound to the %0-bit task "
                        "port '%1' does not fit the task graph's "
@@ -345,8 +345,9 @@ void BindScalar(const clang::ASTContext& ctx, Instance& instance,
           << std::to_string(width) << port;
       return;
     }
-    instance.args[port] = Arg::Constant(ConvertToPortType(ctx, *value, type),
-                                        width, TapaKind::kNotTapa);
+    instance.args[port] =
+        Arg::Constant(ConvertToPortType(ctx, *value, type),
+                      static_cast<uint32_t>(width), TapaKind::kNotTapa);
   } else if (arg->getType()->isFloatingType() && !parent_param) {
     ReportCustomDiag(
         ctx, error, loc,

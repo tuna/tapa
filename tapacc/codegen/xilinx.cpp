@@ -270,7 +270,7 @@ void RewriteDeclSignature(const TaskModel& task, Lvl lvl,
       // `tapa::istream` disaggregated `_s_*` member ports.
       if (const auto* arg = GetTemplateArg(param->getType(), 0)) {
         if (arg->getKind() == clang::TemplateArgument::Type) {
-          const uint32_t w = AxisDataWidth(param);
+          const uint64_t w = AxisDataWidth(param);
           edits.ReplaceText(
               param->getTypeSourceInfo()->getTypeLoc().getSourceRange(),
               "hls::stream<qdma_axis<" + std::to_string(w) + ", 0, 0, 0> >&");

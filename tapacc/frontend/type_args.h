@@ -34,8 +34,9 @@ std::string TemplateArgName(const clang::TemplateArgument& arg);
 // non-integral. Prefer this over GetTemplateArg + TemplateArgAsInt for ints.
 std::optional<int64_t> IntTemplateArg(clang::QualType type, unsigned idx);
 
-// Object-layout width in bits, or 0 if the type is incomplete.
-uint32_t BitWidth(const clang::ASTContext& ctx, clang::QualType type);
+// Keep Clang's full width until the port owner checks it against the graph.
+// An incomplete object has no layout and returns 0.
+uint64_t BitWidth(const clang::ASTContext& ctx, clang::QualType type);
 
 // The element (0th template arg) type of a stream/mmap port, printed as its
 // C++ spelling (e.g. "const float" for `tapa::mmap<const float>`). Empty if
@@ -43,23 +44,24 @@ uint32_t BitWidth(const clang::ASTContext& ctx, clang::QualType type);
 std::string ElementTypeName(const clang::ParmVarDecl* param);
 
 // Object-layout width of the element, or 0 if absent or incomplete.
-uint32_t ElementWidth(const clang::ParmVarDecl* param);
+uint64_t ElementWidth(const clang::ParmVarDecl* param);
 
 // The declared width W of an arbitrary-precision integer (`tapa::u<W>`,
-// `tapa::i<W>`, `ap_uint<W>`, `ap_int<W>`), or nullopt for any other type.
+// `tapa::i<W>`, `ap_uint<W>`, `ap_int<W>`), 0 for an invalid W, or nullopt
+// for any other type.
 std::optional<uint32_t> ArbitraryIntWidth(clang::QualType type);
 
 // Stream payload width: arbitrary-precision integers use their declared W,
 // while other elements retain their object-layout width.
-uint32_t StreamElementWidth(const clang::ParmVarDecl* param);
+uint64_t StreamElementWidth(const clang::ParmVarDecl* param);
 
 // A scalar port's width, as HLS sizes its control register: an
 // arbitrary-precision integer's declared W (its object is wider: a
 // `tapa::u<80>` occupies 128 bits), any other type's object-layout width.
-uint32_t ScalarWidth(const clang::ASTContext& ctx, clang::QualType type);
+uint64_t ScalarWidth(const clang::ASTContext& ctx, clang::QualType type);
 
 // Byte-aligned TDATA width of the unsigned QDMA envelope at the Vitis top.
-uint32_t AxisDataWidth(const clang::ParmVarDecl* param);
+uint64_t AxisDataWidth(const clang::ParmVarDecl* param);
 
 // A dimension in the task graph's unsigned 32-bit range. Its owner names
 // the field to diagnose an overflow. Later expansion sites skip invalid
