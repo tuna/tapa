@@ -3,70 +3,18 @@
 //! All structure comes from a single `tree-sitter-systemverilog` parse
 //! (headers, ports, parameters, signal declarations).
 
-use crate::error::ParseError;
-use crate::module::VerilogModule;
-
 mod inspection;
 mod tree_sitter;
 
 pub use inspection::{original_module_text, unconditionally_zero_driven_names};
-
-// ── Top-level parser ────────────────────────────────────────────────
-
-/// Parse a TAPA-generated Verilog module, extracting all interface elements.
-pub fn parse_module(source: &str) -> Result<VerilogModule, ParseError> {
-    let or_unknown = |name: Option<String>| name.unwrap_or_else(|| "<unknown>".to_owned());
-
-    let info = match tree_sitter::parse_module_info(source)? {
-        tree_sitter::ModuleParse::Ok(info) => *info,
-        tree_sitter::ModuleParse::Issue { issue, name } => {
-            return Err(ParseError::ParseFailed {
-                module: or_unknown(name),
-                message: match issue {
-                    tree_sitter::ParseIssue::MalformedPort => {
-                        "malformed port declaration".to_string()
-                    }
-                    tree_sitter::ParseIssue::MalformedParameter => {
-                        "malformed parameter".to_string()
-                    }
-                },
-            });
-        }
-        tree_sitter::ModuleParse::NoModule => return Err(ParseError::NoModuleFound),
-        tree_sitter::ModuleParse::HeaderFailed { name } => {
-            return Err(ParseError::ParseFailed {
-                module: or_unknown(name),
-                message: "module header: tree-sitter failed to extract header".to_string(),
-            });
-        }
-    };
-
-    // Verify all header-listed ports have declarations.
-    let declared_names: std::collections::HashSet<&str> =
-        info.ports.iter().map(|p| p.name.as_str()).collect();
-    for pname in &info.port_names {
-        if !declared_names.contains(pname.as_str()) {
-            return Err(ParseError::ParseFailed {
-                module: info.name.clone(),
-                message: format!("port `{pname}` listed in header but has no declaration"),
-            });
-        }
-    }
-
-    Ok(VerilogModule {
-        name: info.name,
-        ports: info.ports,
-        parameters: info.params,
-        signals: info.signals,
-        source: source.to_owned(),
-    })
-}
+pub use tree_sitter::parse_module;
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::port::Direction;
     use crate::signal::SignalKind;
+    use crate::{ParseError, VerilogModule};
 
     fn port<'m>(m: &'m VerilogModule, name: &str) -> &'m crate::port::Port {
         m.find_port(name).unwrap_or_else(|| panic!("port {name}"))

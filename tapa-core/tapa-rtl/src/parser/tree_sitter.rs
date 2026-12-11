@@ -3,6 +3,7 @@
 //! Provides CST-based extraction for module headers, port declarations,
 //! and parameter declarations.
 
+use std::collections::HashSet;
 use std::sync::LazyLock;
 
 use streaming_iterator::StreamingIterator;
@@ -13,6 +14,7 @@ use crate::expression::tokenize_expression;
 use crate::param::Parameter;
 use crate::port::{Direction, Port, Width};
 use crate::signal::{Signal, SignalKind};
+use crate::VerilogModule;
 
 pub(super) fn sv_language() -> Language {
     tree_sitter_systemverilog::LANGUAGE.into()
@@ -25,14 +27,12 @@ pub(super) fn sv_parser() -> Parser {
     p
 }
 
-// ── Queries ─────────────────────────────────────────────────────────
-
-static Q_PORTS: LazyLock<Query> = LazyLock::new(|| {
-    Query::new(&sv_language(), "(port_declaration) @port").expect("Q_PORTS parses")
-});
-
-static Q_PARAMS: LazyLock<Query> = LazyLock::new(|| {
-    Query::new(&sv_language(), "(parameter_declaration) @param").expect("Q_PARAMS parses")
+static DECLARATIONS: LazyLock<Query> = LazyLock::new(|| {
+    Query::new(
+        &sv_language(),
+        "[(port_declaration) (parameter_declaration)] @declaration",
+    )
+    .expect("declaration query parses")
 });
 
 // ── Text helpers ────────────────────────────────────────────────────
@@ -46,47 +46,22 @@ pub(super) fn children_of(node: Node<'_>) -> impl Iterator<Item = Node<'_>> {
     (0..node.child_count()).map(move |i| node.child(i).unwrap())
 }
 
-// ── Width extraction ────────────────────────────────────────────────
-
-fn extract_width(node: Node, src: &[u8]) -> Option<Width> {
-    fn find_packed_dimension(node: Node) -> Option<Node> {
-        if node.kind() == "packed_dimension" {
-            return Some(node);
-        }
-        for child in children_of(node) {
-            if let Some(found) = find_packed_dimension(child) {
-                return Some(found);
-            }
-        }
-        None
+fn first_node<'a>(node: Node<'a>, kind: &str) -> Option<Node<'a>> {
+    if node.kind() == kind {
+        return Some(node);
     }
-
-    let pd = find_packed_dimension(node)?;
-    for child in children_of(pd) {
-        if child.kind() == "constant_range" {
-            return parse_constant_range(child, src);
-        }
-    }
-    None
+    children_of(node).find_map(|child| first_node(child, kind))
 }
 
-fn parse_constant_range(node: Node, src: &[u8]) -> Option<Width> {
-    let mut msb_str = None;
-    let mut lsb_str = None;
-    for child in children_of(node) {
-        let text = text_of(child, src).trim();
-        if text == ":" {
-            continue;
-        }
-        if msb_str.is_none() {
-            msb_str = Some(text);
-        } else {
-            lsb_str = Some(text);
-        }
-    }
+fn extract_width(node: Node, src: &[u8]) -> Option<Width> {
+    let dimension = first_node(node, "packed_dimension")?;
+    let range = children_of(dimension).find(|child| child.kind() == "constant_range")?;
+    let mut bounds = children_of(range)
+        .filter(|child| child.kind() == "constant_expression")
+        .map(|child| tokenize_expression(text_of(child, src)));
     Some(Width {
-        msb: tokenize_expression(msb_str?),
-        lsb: tokenize_expression(lsb_str?),
+        msb: bounds.next()?,
+        lsb: bounds.next()?,
     })
 }
 
@@ -139,27 +114,18 @@ fn extract_ansi_port(
     last_dir: &mut Direction,
     last_width: &mut Option<Width>,
 ) -> Option<Port> {
-    let mut direction = *last_dir;
-    let mut width: Option<Width> = None;
-    let mut name: Option<String> = None;
-    let mut has_type_spec = false;
-
+    let mut name = None;
     for child in children_of(node) {
         match child.kind() {
             "net_port_header" | "variable_port_header" => {
-                has_type_spec = true;
-                for c in children_of(child) {
-                    if c.kind() == "port_direction" {
-                        direction = parse_direction(text_of(c, src).trim());
-                    }
-                    if c.kind() == "net_port_type" || c.kind() == "variable_port_type" {
-                        width = extract_width(c, src);
-                    }
+                if let Some(dir) = children_of(child).find(|c| c.kind() == "port_direction") {
+                    *last_dir = parse_direction(text_of(dir, src).trim());
                 }
+                *last_width = extract_width(child, src);
             }
             "port_direction" => {
-                has_type_spec = true;
-                direction = parse_direction(text_of(child, src).trim());
+                *last_dir = parse_direction(text_of(child, src).trim());
+                *last_width = None;
             }
             "port_identifier" | "simple_identifier" | "escaped_identifier" => {
                 name = Some(text_of(child, src).to_owned());
@@ -167,17 +133,10 @@ fn extract_ansi_port(
             _ => {}
         }
     }
-
-    if has_type_spec {
-        *last_dir = direction;
-        *last_width = width;
-    }
-    let final_width = last_width.clone();
-
-    name.map(|name| Port {
-        name,
-        direction,
-        width: final_width,
+    Some(Port {
+        name: name?,
+        direction: *last_dir,
+        width: last_width.clone(),
     })
 }
 
@@ -214,39 +173,23 @@ fn extract_parameters_from_node(node: Node, src: &[u8]) -> Vec<Parameter> {
 
 // ── Error detection ────────────────────────────────────────────────
 
-pub(super) enum ParseIssue {
-    MalformedPort,
-    MalformedParameter,
-}
-
-/// Scan the tree-sitter CST for `ERROR` nodes that correspond to
-/// malformed port/parameter declarations.
-///
-/// Ignores ERROR nodes inside procedural blocks, assignments, and
-/// instantiations — those are skipped by the body walk anyway.
-fn first_issue(root: Node, src: &[u8]) -> Option<ParseIssue> {
-    if root.kind() == "ERROR" || root.is_error() {
-        let text = text_of(root, src);
-        let trimmed = text.trim_start();
-        if trimmed.starts_with("parameter") {
-            return Some(ParseIssue::MalformedParameter);
-        }
-        if trimmed.starts_with("input")
-            || trimmed.starts_with("output")
-            || trimmed.starts_with("inout")
-        {
-            return Some(ParseIssue::MalformedPort);
-        }
-        // Other ERROR nodes (inside procedural blocks, etc.) are
-        // ignored: only the module interface is validated here.
+/// Error recovery may swallow a malformed declaration. Only port and
+/// parameter errors are fatal here. Procedural bodies stay opaque.
+fn interface_issue(node: Node, src: &[u8]) -> Option<&'static str> {
+    if !node.has_error() {
         return None;
     }
-    for child in children_of(root) {
-        if let Some(found) = first_issue(child, src) {
-            return Some(found);
+    if node.is_error() {
+        let text = text_of(node, src).trim_start();
+        if text.starts_with("parameter") {
+            return Some("malformed parameter");
         }
+        if text.starts_with("input") || text.starts_with("output") || text.starts_with("inout") {
+            return Some("malformed port declaration");
+        }
+        return None;
     }
-    None
+    children_of(node).find_map(|child| interface_issue(child, src))
 }
 
 // ── Signal extraction ───────────────────────────────────────────────
@@ -267,11 +210,6 @@ pub(super) fn signal_kind_of(node: Node, src: &[u8]) -> Option<SignalKind> {
     } else {
         None
     }
-}
-
-/// True when the node subtree contains an `ERROR` or `MISSING` node.
-pub(super) fn has_error_node(node: Node) -> bool {
-    node.kind() == "ERROR" || node.is_missing() || children_of(node).any(has_error_node)
 }
 
 /// Declared identifier of each declarator in a wire/reg declaration,
@@ -310,7 +248,7 @@ fn extract_signals(node: Node, src: &[u8], module: &str) -> Result<Vec<Signal>, 
     let Some(kind) = signal_kind_of(node, src) else {
         return Ok(Vec::new());
     };
-    if has_error_node(node) {
+    if node.has_error() {
         return Err(malformed_signal(module, node, src));
     }
     let names = declarator_names(node, src);
@@ -385,15 +323,7 @@ fn walk_module_body(
 
 /// First `module_declaration` in document order, anywhere in the tree.
 pub(super) fn find_first_module(root: Node) -> Option<Node> {
-    if root.kind() == "module_declaration" {
-        return Some(root);
-    }
-    for child in children_of(root) {
-        if let Some(found) = find_first_module(child) {
-            return Some(found);
-        }
-    }
-    None
+    first_node(root, "module_declaration")
 }
 
 pub(super) fn module_header(module: Node) -> Option<Node> {
@@ -418,7 +348,7 @@ fn is_preamble_trivia(node: Node, src: &[u8]) -> bool {
 /// Name from a header too broken for tree-sitter to recover a
 /// `module_declaration`: the first non-trivia node must begin with the
 /// `module` keyword.
-fn broken_header_name(root: Node, src: &[u8]) -> Option<String> {
+fn broken_header_name<'a>(root: Node<'a>, src: &'a [u8]) -> Option<&'a str> {
     let first = children_of(root).find(|node| !is_preamble_trivia(*node, src))?;
     let rest = text_of(first, src).trim_start().strip_prefix("module")?;
     if rest
@@ -430,149 +360,108 @@ fn broken_header_name(root: Node, src: &[u8]) -> Option<String> {
     }
     rest.split_whitespace()
         .next()
-        .map(|name| name.trim_end_matches('(').to_owned())
+        .map(|name| name.trim_end_matches('('))
 }
 
-/// Extract ANSI header ports and non-ANSI body ports.
-fn extract_ports(header: Node, mod_node: Node, src: &[u8]) -> (Vec<Port>, Vec<String>) {
+/// An ANSI header declares its ports. A non-ANSI header lists names
+/// whose declarations follow in the module body.
+fn header_ports(header: Node, src: &[u8]) -> (Vec<Port>, Vec<String>) {
     let mut ports = Vec::new();
-    let mut port_names = Vec::new();
-
-    // ANSI header ports
-    for child in children_of(header) {
-        if child.kind() == "list_of_port_declarations" {
-            let mut last_dir = Direction::Input;
-            let mut last_width: Option<Width> = None;
-            for c in children_of(child) {
-                if c.kind() == "ansi_port_declaration" {
-                    if let Some(port) = extract_ansi_port(c, src, &mut last_dir, &mut last_width) {
-                        ports.push(port);
-                    }
-                }
+    let mut names = Vec::new();
+    for list in children_of(header) {
+        match list.kind() {
+            "list_of_port_declarations" => {
+                let mut direction = Direction::Input;
+                let mut width = None;
+                ports.extend(
+                    children_of(list)
+                        .filter(|node| node.kind() == "ansi_port_declaration")
+                        .filter_map(|node| {
+                            extract_ansi_port(node, src, &mut direction, &mut width)
+                        }),
+                );
             }
-        }
-        if child.kind() == "list_of_ports" {
-            for c in children_of(child) {
-                if c.kind() == "port" {
-                    port_names.extend(identifiers(c, src));
-                }
+            "list_of_ports" => {
+                names.extend(
+                    children_of(list)
+                        .filter(|node| node.kind() == "port")
+                        .flat_map(|node| identifiers(node, src)),
+                );
             }
+            _ => {}
         }
     }
+    (ports, names)
+}
 
-    // Body ports (non-ANSI style with direction in body)
-    let mut port_cursor = QueryCursor::new();
-    let mut port_matches = port_cursor.matches(&Q_PORTS, mod_node, src);
-    while let Some(m) = port_matches.next() {
-        let port_node = m.captures().first().unwrap().node;
-        ports.extend(extract_ports_from_node(port_node, src));
+fn parse_failure(name: Option<&str>, message: impl Into<String>) -> ParseError {
+    ParseError::ParseFailed {
+        module: name.unwrap_or("<unknown>").into(),
+        message: message.into(),
     }
-    (ports, port_names)
 }
 
-// ── Parser entry point ──────────────────────────────────────────────
-
-pub(super) struct ModuleInfo {
-    pub name: String,
-    pub params: Vec<Parameter>,
-    pub ports: Vec<Port>,
-    pub port_names: Vec<String>,
-    pub signals: Vec<Signal>,
-}
-
-/// Module name recovered from a possibly-broken header, for error context.
-/// A module without a header node (e.g. `module M(.*);`) carries its name
-/// directly on the declaration.
-fn recovered_name(mod_node: Node, src: &[u8]) -> Option<String> {
-    children_of(module_header(mod_node).unwrap_or(mod_node))
-        .find(|n| n.kind() == "simple_identifier")
-        .map(|n| text_of(n, src).to_owned())
-}
-
-/// Outcome of extracting a module with tree-sitter; the caller maps the
-/// failure variants onto `ParseError`.
-pub(super) enum ModuleParse {
-    /// No `module_declaration` found anywhere in the tree.
-    NoModule,
-    /// Module found, but the header or module name was not extractable.
-    HeaderFailed { name: Option<String> },
-    /// An `ERROR` node matches a malformed port/parameter declaration.
-    Issue {
-        issue: ParseIssue,
-        name: Option<String>,
-    },
-    /// Everything extracted.
-    Ok(Box<ModuleInfo>),
-}
-
-/// Parse a Verilog module with tree-sitter and extract the name, ports,
-/// parameters, and signals.
-pub(super) fn parse_module_info(source: &str) -> Result<ModuleParse, ParseError> {
+/// Parse a TAPA-generated Verilog module, extracting all interface elements.
+pub fn parse_module(source: &str) -> Result<VerilogModule, ParseError> {
+    const BAD_HEADER: &str = "module header: tree-sitter failed to extract header";
     let src = source.as_bytes();
-    let mut parser = sv_parser();
-    let Some(tree) = parser.parse(src, None) else {
-        return Ok(ModuleParse::NoModule);
-    };
+    let tree = sv_parser()
+        .parse(src, None)
+        .ok_or(ParseError::NoModuleFound)?;
     let root = tree.root_node();
-
-    // Locate the target module, rejecting non-trivia content before it.
-    let Some(mod_node) = find_first_module(root) else {
-        return Ok(match broken_header_name(root, src) {
-            Some(name) => ModuleParse::HeaderFailed { name: Some(name) },
-            None => ModuleParse::NoModule,
+    let Some(module) = find_first_module(root) else {
+        return Err(match broken_header_name(root, src) {
+            Some(name) => parse_failure(Some(name), BAD_HEADER),
+            None => ParseError::NoModuleFound,
         });
     };
-    for child in children_of(root) {
-        if child.end_byte() <= mod_node.start_byte() {
-            if !is_preamble_trivia(child, src) {
-                return Ok(ModuleParse::NoModule);
-            }
+    if children_of(root)
+        .take_while(|child| child.end_byte() <= module.start_byte())
+        .any(|child| !is_preamble_trivia(child, src))
+    {
+        return Err(ParseError::NoModuleFound);
+    }
+
+    // Even a broken header may leave a module name for diagnostics.
+    let header = module_header(module);
+    let name = children_of(header.unwrap_or(module))
+        .find(|node| node.kind() == "simple_identifier")
+        .map(|node| text_of(node, src));
+    if let Some(message) = interface_issue(root, src) {
+        return Err(parse_failure(name, message));
+    }
+    let (Some(header), Some(name)) = (header, name) else {
+        return Err(parse_failure(name, BAD_HEADER));
+    };
+
+    let (mut ports, header_names) = header_ports(header, src);
+    let mut parameters = Vec::new();
+    let mut cursor = QueryCursor::new();
+    let mut declarations = cursor.matches(&DECLARATIONS, module, src);
+    while let Some(found) = declarations.next() {
+        let node = found.captures()[0].node;
+        if node.kind() == "port_declaration" {
+            ports.extend(extract_ports_from_node(node, src));
         } else {
-            break;
+            parameters.extend(extract_parameters_from_node(node, src));
+        }
+    }
+    let signals = walk_module_body(module, header, src, name)?;
+    if !header_names.is_empty() {
+        let declared: HashSet<_> = ports.iter().map(|port| port.name.as_str()).collect();
+        if let Some(missing) = header_names.iter().find(|p| !declared.contains(p.as_str())) {
+            return Err(parse_failure(
+                Some(name),
+                format!("port `{missing}` listed in header but has no declaration"),
+            ));
         }
     }
 
-    // Reject sources that contain tree-sitter ERROR nodes (malformed
-    // declarations that error-recovery would otherwise swallow).
-    if let Some(issue) = first_issue(root, src) {
-        return Ok(ModuleParse::Issue {
-            issue,
-            name: recovered_name(mod_node, src),
-        });
-    }
-
-    let Some(header) = module_header(mod_node) else {
-        return Ok(ModuleParse::HeaderFailed {
-            name: recovered_name(mod_node, src),
-        });
-    };
-
-    let Some(name) = children_of(header)
-        .find(|n| n.kind() == "simple_identifier")
-        .map(|n| text_of(n, src).to_owned())
-    else {
-        return Ok(ModuleParse::HeaderFailed { name: None });
-    };
-
-    // Parameters (header + body)
-    let mut params = Vec::new();
-    let mut param_cursor = QueryCursor::new();
-    let mut param_matches = param_cursor.matches(&Q_PARAMS, mod_node, src);
-    while let Some(m) = param_matches.next() {
-        let param_node = m.captures().first().unwrap().node;
-        params.extend(extract_parameters_from_node(param_node, src));
-    }
-
-    let (ports, port_names) = extract_ports(header, mod_node, src);
-
-    // Body signals (module scope only).
-    let signals = walk_module_body(mod_node, header, src, &name)?;
-
-    Ok(ModuleParse::Ok(Box::new(ModuleInfo {
-        name,
-        params,
+    Ok(VerilogModule {
+        name: name.into(),
+        parameters,
         ports,
-        port_names,
         signals,
-    })))
+        source: source.to_owned(),
+    })
 }

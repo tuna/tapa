@@ -7,8 +7,7 @@ use streaming_iterator::StreamingIterator;
 use tree_sitter::{Node, Query, QueryCursor};
 
 use super::tree_sitter::{
-    children_of, find_first_module, has_error_node, module_header, signal_kind_of, sv_language,
-    sv_parser, text_of,
+    children_of, find_first_module, module_header, signal_kind_of, sv_language, sv_parser, text_of,
 };
 
 static Q_DRIVER_USES: LazyLock<Query> = LazyLock::new(|| {
@@ -115,7 +114,7 @@ pub fn unconditionally_zero_driven_names(source: &str) -> BTreeSet<String> {
     let Some(module) = find_first_module(tree.root_node()) else {
         return BTreeSet::new();
     };
-    if has_error_node(module) {
+    if module.has_error() {
         return BTreeSet::new();
     }
 
