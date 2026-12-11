@@ -357,17 +357,27 @@ void VisitAttributeLists(llvm::StringRef code, const clang::LangOptions& lang,
   }
 }
 
-}  // namespace
+// Apply skipped attributes before a body can be replaced. Each guarded
+// copy of a definition starts with the same edits, without repeating the
+// diagnostic or scanning the skipped source again.
+struct SkippedAttr {
+  clang::SourceLocation begin;
+  unsigned length;
+  std::string replacement;
 
-void StripSkippedAttrs(const std::vector<clang::SourceRange>& skipped,
-                       const std::set<clang::FileID>& mirrored,
-                       clang::ASTContext& ctx, EditSink& edits) {
+  void Apply(EditSink& edits) const {
+    edits.ReplaceText(begin, length, replacement);
+  }
+};
+
+std::vector<SkippedAttr> StripSkippedAttrs(
+    const std::vector<clang::SourceRange>& skipped, TreeSession& session) {
+  std::vector<SkippedAttr> attrs;
+  auto& ctx = session.edits().getASTContext();
   const clang::SourceManager& sm = ctx.getSourceManager();
-  for (const clang::SourceRange& range : skipped) {
-    const clang::SourceLocation begin = range.getBegin();
-    if (!begin.isFileID() || mirrored.count(sm.getFileID(begin)) == 0) {
-      continue;
-    }
+  for (const auto& range : skipped) {
+    const auto begin = range.getBegin();
+    if (!session.BufferForLocation(begin)) continue;
     const auto code = clang::Lexer::getSourceText(
         clang::CharSourceRange::getCharRange(range), sm, ctx.getLangOpts());
     VisitAttributeLists(
@@ -397,10 +407,14 @@ void StripSkippedAttrs(const std::vector<clang::SourceRange>& skipped,
                     code.slice(entries.back().end, end))
                        .str();
           }
-          edits.ReplaceText(at, end - open, kept);
+          attrs.push_back({at, end - open, std::move(kept)});
+          attrs.back().Apply(session.edits());
         });
   }
+  return attrs;
 }
+
+}  // namespace
 
 void ReportLeakedAttrs(llvm::StringRef code, llvm::StringRef file,
                        clang::ASTContext& ctx,
@@ -554,8 +568,9 @@ std::string GuardClosing(const std::string& fallback) {
 }
 
 template <typename Variants, typename Rewrite>
-void GuardVariants(TreeSession& session, clang::SourceRange definition,
-                   const Variants& variants, const Rewrite& rewrite,
+void GuardVariants(TreeSession& session, const std::vector<SkippedAttr>& attrs,
+                   clang::SourceRange definition, const Variants& variants,
+                   const Rewrite& rewrite,
                    const clang::FunctionDecl* task = nullptr) {
   auto& edits = session.edits();
   // Rewrite the entire spelled range once, including a macro spelling the
@@ -571,6 +586,9 @@ void GuardVariants(TreeSession& session, clang::SourceRange definition,
         [](clang::SourceLocation, unsigned, llvm::StringRef) { return true; });
     session.ScratchSplices(splices);
     if (splices) sink.RouteMacroEdits(&*splices);
+    for (const auto& attr : attrs) {
+      if (source.getAsRange().fullyContains(attr.begin)) attr.Apply(sink);
+    }
     return apply(sink);
   };
   // Inactive tasks need a declaration. A helper is available to every
@@ -615,7 +633,9 @@ void RewriteHelper(const clang::FunctionDecl* func, const Backend& backend,
 
 void RewriteTreeFiles(const Program& program, SynthTarget default_target,
                       const Backends& backends, clang::ASTContext& ctx,
-                      TreeSession& session) {
+                      TreeSession& session,
+                      const std::vector<clang::SourceRange>& skipped) {
+  const auto attrs = StripSkippedAttrs(skipped, session);
   EditSink& edits = session.edits();
   const Backend& shared = BackendFor(default_target, backends);
 
@@ -704,7 +724,7 @@ void RewriteTreeFiles(const Program& program, SynthTarget default_target,
     const auto definition = DefinitionRange(task.def, edits);
     if (reject_macro_owned_definition(definition, task.name)) return;
     GuardVariants(
-        session, definition, variants,
+        session, attrs, definition, variants,
         [&](const TaskModel& model, EditSink& sink) {
           const auto& backend = BackendFor(model.target, backends);
           RemoveParamAttrs(model.def, sink);
@@ -816,7 +836,7 @@ void RewriteTreeFiles(const Program& program, SynthTarget default_target,
 
   for (const auto& group : mixed_helpers) {
     const auto& funcs = group.second;
-    GuardVariants(session, DefinitionRange(funcs.front(), edits), guards,
+    GuardVariants(session, attrs, DefinitionRange(funcs.front(), edits), guards,
                   [&](SynthTarget target, EditSink& sink) {
                     const auto& backend = BackendFor(target, backends);
                     for (const auto* func : funcs) {

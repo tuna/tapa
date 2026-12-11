@@ -997,8 +997,7 @@ void ProgramBuilder::RewriteTreeTu(
   const AieBackend aie;
   TreeSession session(ctx, log, tree_config_.main_files, tokens, pragmas);
   RewriteTreeFiles(view, default_target_, Backends{hls, vitis, ignore, aie},
-                   ctx, session);
-  StripSkippedAttrs(skipped, TreeFiles(ctx, log), ctx, session.edits());
+                   ctx, session, skipped);
   session.FlushMacroSplices();
 
   std::string error;

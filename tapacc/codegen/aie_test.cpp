@@ -724,7 +724,12 @@ TEST(AieTest, HelperVariantsRewriteThroughMacros) {
           Counter() : value(Sum()) {}
         };
         void Copy(tapa::istream<float>& in, tapa::ostream<float>& out, int n) {
+#if defined(TAPA_TARGET_AIE_)
+          [[tapa::pipeline(2)]] for (int i = 0; i < n; ++i)
+            out.write(in.read() + 1);
+#else
           PIPE for (int i = 0; i < n; ++i) out.write(in.read());
+#endif
         }
         [[tapa::target("aie")]]
         void Add(tapa::istream<float>& a, tapa::ostream<float>& c, int n) {
@@ -739,6 +744,8 @@ TEST(AieTest, HelperVariantsRewriteThroughMacros) {
   EXPECT_NE(tu.find("chess_prepare_for_pipelining"), std::string::npos) << tu;
   EXPECT_NE(tu.find("_Pragma(\"HLS pipeline\")"), std::string::npos) << tu;
   EXPECT_EQ(tu.find("PIPE for"), std::string::npos) << tu;
+  EXPECT_EQ(tu.find("[[tapa::pipeline(2)]]"), std::string::npos) << tu;
+  EXPECT_EQ(CountOccurrences(tu, "out.write(in.read() + 1)"), 2u) << tu;
   EXPECT_EQ(CountOccurrences(tu, "int First ( ) {"), 1u) << tu;
   EXPECT_EQ(CountOccurrences(tu, "int Second ( ) {"), 1u) << tu;
   EXPECT_EQ(CountOccurrences(tu, "int Sum() BODY"), 2u) << tu;

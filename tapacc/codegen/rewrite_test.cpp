@@ -1091,7 +1091,7 @@ int Next();
 // on, so the mirror drops its text like any consumed attribute, and it is
 // never reported as a leak. Left in place it would precede the
 // `extern "C"` a Vitis top's definition gains, which does not parse.
-constexpr char kTargetAttr[] = R"cpp(
+constexpr char kTargetAttr[] = R"tapa(
   static void Fill(float x, tapa::ostream<float>& out) {
     [[tapa::pipeline]] for (int i = 0; i < 2; ++i)
       out.write(x);
@@ -1099,14 +1099,19 @@ constexpr char kTargetAttr[] = R"cpp(
   [[tapa::target("ignore")]] void TargetTask(tapa::mmap<const float> mem,
                                              tapa::ostream<float>& out,
                                              unsigned long long n) {
+#if defined(TAPA_TARGET_AIE_)
+    [[tapa::pipeline(2)]] for (unsigned long long i = 0; i < n; ++i)
+      out.write(mem[i]);
+#else
     [[tapa::pipeline]] for (unsigned long long i = 0; i < n; ++i)
       Fill(mem[i], out);
+#endif
   }
   void TargetTop(tapa::mmap<const float> mem, tapa::ostream<float>& out,
                  unsigned long long n) {
     tapa::task().invoke(TargetTask, mem, out, n);
   }
-)cpp";
+)tapa";
 
 TEST(Rewrite, TargetAttrIsDroppedOnceConsumed) {
   const std::string code = Rewrite("target", kTargetAttr, "TargetTop");

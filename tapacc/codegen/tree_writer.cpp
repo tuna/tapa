@@ -316,9 +316,17 @@ bool TreeFileBuffer::ApplyEdit(clang::SourceLocation begin, unsigned length,
   // Insertions go through InsertTextAfter, not ReplaceText(len 0): a
   // replace records its delta at an offset the marker's own mapping then
   // excludes, which would place the marker before the inserted text.
-  const bool rejected = length == 0
-                            ? rewriter_.InsertTextAfter(begin, composed)
-                            : rewriter_.ReplaceText(begin, length, composed);
+  // Account for edits inside a definition (such as skipped attributes)
+  // without swallowing line markers at either boundary.
+  clang::Rewriter::RewriteOptions span;
+  span.IncludeInsertsAtBeginOfRange = false;
+  span.IncludeInsertsAtEndOfRange = false;
+  const auto range = clang::CharSourceRange::getCharRange(
+      begin, begin.getLocWithOffset(length));
+  const bool rejected =
+      length == 0 ? rewriter_.InsertTextAfter(begin, composed)
+                  : rewriter_.ReplaceText(
+                        begin, rewriter_.getRangeSize(range, span), composed);
   return !rejected && ResnapAfterEdit(begin, length, composed);
 }
 
