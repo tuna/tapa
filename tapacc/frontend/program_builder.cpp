@@ -1031,97 +1031,79 @@ void ProgramBuilder::RewriteTreeTu(
 bool ProgramBuilder::CheckAieEot() {
   // A PL task that closes a stream feeding an AI Engine task would put an
   // end-of-transmission token on it; the AI Engine reads that as data.
+  if (std::none_of(tasks_.begin(), tasks_.end(), [](const auto& entry) {
+        return entry.second.model.target == SynthTarget::kAie;
+      })) {
+    return true;
+  }
   std::map<std::string, const TaskModel*> by_name;
   for (const auto& [key, task] : tasks_) {
     by_name.emplace(task.model.name, &task.model);
   }
-  std::map<const TaskModel*, std::set<std::string>> close_cache;
-  // Map entries outlive the recursion, so every memoized answer is handed
-  // out as a reference instead of a copy.
-  std::function<const std::set<std::string>&(const TaskModel&)> closed_ports =
-      [&](const TaskModel& task) -> const std::set<std::string>& {
-    if (const auto it = close_cache.find(&task); it != close_cache.end()) {
-      return it->second;
-    }
-    std::set<std::string> closed = task.closed_ports;
-    for (const auto& [child_name, instances] : task.instances) {
-      const auto child = by_name.find(child_name);
-      if (child == by_name.end()) continue;
-      for (const auto& instance : instances) {
-        const auto& child_closed = closed_ports(*child->second);
-        for (const auto& [port, arg] : instance.args) {
-          const std::string child_port = ArrayBaseName(port);
-          if (child_closed.count(child_port) == 0 || arg.arg.empty()) continue;
-          const std::string upper_port = ArrayBaseName(arg.arg);
-          if (FindPort(task, upper_port) != nullptr) closed.insert(upper_port);
-        }
-      }
-    }
-    return close_cache.emplace(&task, std::move(closed)).first->second;
+  // Follow a close and an AI Engine reader through the same forwarding
+  // bindings. Summarize all ports of a task together, once per task.
+  struct PortUse {
+    std::optional<std::string> closed;
+    const TaskModel* reader = nullptr;
   };
-  // The AI Engine task a stream bound to `port` of `task` reaches, the task
-  // itself or one a PL upper task hands the port to, or empty.
-  std::map<std::pair<const TaskModel*, std::string>, std::string> aie_cache;
-  std::function<const std::string&(const TaskModel&, const std::string&)>
-      aie_reader = [&](const TaskModel& task,
-                       const std::string& port) -> const std::string& {
-    if (task.target == SynthTarget::kAie) return task.name;
-    const auto key = std::make_pair(&task, port);
-    if (const auto it = aie_cache.find(key); it != aie_cache.end()) {
-      return it->second;
-    }
-    std::string reader;
+  std::map<const TaskModel*, std::map<std::string, PortUse>> cache;
+  std::function<const PortUse&(const TaskModel&, const std::string&)> use =
+      [&](const TaskModel& task, const std::string& port) -> const PortUse& {
+    auto [it, fresh] = cache.try_emplace(&task);
+    auto& ports = it->second;
+    auto& result = ports[port];
+    if (task.target == SynthTarget::kAie) result.reader = &task;
+    if (!fresh) return result;
+    for (const auto& name : task.closed_ports) ports[name].closed = name;
     for (const auto& [child_name, instances] : task.instances) {
       const auto child = by_name.find(child_name);
       if (child == by_name.end()) continue;
       for (const auto& instance : instances) {
-        for (const auto& [child_port, arg] : instance.args) {
-          if (reader.empty() && !arg.arg.empty() &&
-              ArrayBaseName(arg.arg) == port) {
-            reader = aie_reader(*child->second, ArrayBaseName(child_port));
-          }
+        for (const auto& [formal, arg] : instance.args) {
+          if (arg.arg.empty()) continue;
+          const auto& inner = use(*child->second, ArrayBaseName(formal));
+          const auto name = ArrayBaseName(arg.arg);
+          auto& outer = ports[name];
+          if (inner.closed && FindPort(task, name)) outer.closed = name;
+          if (!outer.reader) outer.reader = inner.reader;
         }
       }
     }
-    return aie_cache.emplace(key, std::move(reader)).first->second;
+    return result;
+  };
+  // At a FIFO endpoint the binding must match the exact instance and lane.
+  const auto endpoint_use = [&](const TaskModel& upper, const std::string& fifo,
+                                const Endpoint& endpoint) {
+    PortUse result;
+    const auto child = by_name.find(endpoint.task);
+    const auto instances = upper.instances.find(endpoint.task);
+    if (child == by_name.end() || instances == upper.instances.end() ||
+        endpoint.index >= instances->second.size()) {
+      return result;
+    }
+    for (const auto& [formal, arg] : instances->second[endpoint.index].args) {
+      if (arg.arg != fifo) continue;
+      const auto& bound = use(*child->second, ArrayBaseName(formal));
+      if (!result.reader) result.reader = bound.reader;
+      if (!result.closed) result.closed = bound.closed;
+    }
+    return result;
   };
   for (const auto& [key, task] : tasks_) {
     const TaskModel& upper = task.model;
     for (const auto& [fifo, stream] : upper.streams) {
       if (!stream.produced_by || !stream.consumed_by) continue;
-      const auto producer = by_name.find(stream.produced_by->task);
-      const auto consumer = by_name.find(stream.consumed_by->task);
-      if (producer == by_name.end() || consumer == by_name.end()) continue;
-      const auto readers = upper.instances.find(consumer->first);
-      if (readers == upper.instances.end() ||
-          stream.consumed_by->index >= readers->second.size()) {
-        continue;
-      }
-      std::string reader;
-      for (const auto& [port, arg] :
-           readers->second[stream.consumed_by->index].args) {
-        if (reader.empty() && arg.arg == fifo) {
-          reader = aie_reader(*consumer->second, ArrayBaseName(port));
-        }
-      }
-      if (reader.empty()) continue;
-      const auto instances = upper.instances.find(producer->first);
-      if (instances == upper.instances.end() ||
-          stream.produced_by->index >= instances->second.size()) {
-        continue;
-      }
-      for (const auto& [port, arg] :
-           instances->second[stream.produced_by->index].args) {
-        if (arg.arg != fifo) continue;
-        const std::string base = ArrayBaseName(port);
-        if (closed_ports(*producer->second).count(base) == 0) continue;
-        Fail("task '" + producer->first + "' closes its stream '" + base +
-             "', which feeds the AI Engine task '" + reader + "' through '" +
-             fifo + "' in '" + upper.name +
-             "'; AI Engine streams carry no end-of-transmission token, so "
-             "send an element count instead of closing the stream");
-        return false;
-      }
+      const auto* reader =
+          endpoint_use(upper, fifo, *stream.consumed_by).reader;
+      if (!reader) continue;
+      const auto closed = endpoint_use(upper, fifo, *stream.produced_by).closed;
+      if (!closed) continue;
+      Fail("task '" + stream.produced_by->task + "' closes its stream '" +
+           *closed + "', which feeds the AI Engine task '" + reader->name +
+           "' through '" + fifo + "' in '" + upper.name +
+           "'; AI Engine streams carry no end-of-transmission token, so "
+           "send an element count instead of closing the stream");
+      return false;
     }
   }
   return true;
