@@ -123,6 +123,7 @@ pub fn render_graph(
          #pragma once\n\n#include <adf.h>\n#include <tapa/aie/frame.h>\n\n",
     );
     let drain = drains(partition);
+    let mut bindings = Vec::new();
     for kernel in &partition.kernels {
         let params = kernel_params(kernel, &partition.streams, drain)?;
         let signature = signature(kernel, &params);
@@ -137,9 +138,13 @@ pub fn render_graph(
             format!("kernels/{}.cc", kernel.name),
             wrapper(kernel, &params, source, &signature),
         );
+        bindings.push(params.bindings);
     }
     files.insert("kernels.h".to_string(), decls);
-    files.insert("graph.cpp".to_string(), graph(partition, options, drain)?);
+    files.insert(
+        "graph.cpp".to_string(),
+        graph(partition, options, drain, &bindings)?,
+    );
     Ok(files)
 }
 
@@ -172,39 +177,6 @@ fn rtp_type(ctype: &str, width: u32) -> Result<&'static str> {
 /// ADF's default kernel stack, which holds the kernel's own frame and
 /// spills; the task's local variables come on top of it.
 const DEFAULT_STACK_BYTES: u32 = 1024;
-
-/// The ADF ports of an `async_mmap` port, in parameter order: the
-/// parameter's name suffix, its stream, and whether the kernel reads it.
-fn memory_channels(memory: &AieMemoryPort) -> Vec<(&'static str, usize, bool)> {
-    let mut channels = Vec::new();
-    if let Some(reads) = &memory.reads {
-        channels.push(("read_addr", reads.requests, false));
-        channels.push(("read_data", reads.data, true));
-    }
-    if let Some(writes) = &memory.writes {
-        channels.push(("write", writes.requests, false));
-        if let Some(responses) = writes.responses {
-            channels.push(("write_resp", responses, true));
-        }
-    }
-    channels
-}
-
-/// The `tapa::aie::memory{read_addr, read_data, write_addr, write_data,
-/// write_resp}` of an `async_mmap` port whose channels are the parameters
-/// `channels` (by [`memory_channels`] suffix): a write request and its data
-/// share one port, and a channel the body never names is null.
-fn memory_arg(channels: &BTreeMap<&str, String>) -> String {
-    let port = |suffix: &str| channels.get(suffix).map_or("nullptr", String::as_str);
-    format!(
-        "tapa::aie::memory{{{}, {}, {}, {}, {}}}",
-        port("read_addr"),
-        port("read_data"),
-        port("write"),
-        port("write"),
-        port("write_resp")
-    )
-}
 
 /// The stack a kernel whose task has `locals` bytes of local variables
 /// needs, kept 16-byte aligned.
@@ -284,14 +256,34 @@ fn drains(partition: &AiePartition) -> bool {
         .any(|stream| matches!(stream.kind, AieStreamKind::Gmio { input: false }))
 }
 
+/// The connection for one parameter in the ADF signature. Constants and
+/// packed arguments are C++ expressions over these parameters, so neither
+/// changes the numbering of ADF inputs, outputs or inouts.
+#[derive(Clone, Copy)]
+enum Binding<'a> {
+    Stream {
+        stream: usize,
+        input: bool,
+        frame: bool,
+    },
+    Scalar {
+        port: &'a str,
+        arg: &'a str,
+        ty: &'static str,
+    },
+    Drain,
+    FrameCount(usize),
+}
+
 /// A kernel wrapper's ADF parameters, each named by its position
 /// (`tapa_arg<i>`, with the port it carries in a comment) so that no port
 /// name, nor a name TAPA derives from one, can collide with another
 /// parameter or with what the wrapper declares.
 #[derive(Default)]
-struct KernelParams {
-    /// Each parameter's declaration.
+struct KernelParams<'a> {
+    /// Each parameter's declaration and graph connection, in lockstep.
     decls: Vec<String>,
+    bindings: Vec<Binding<'a>>,
     /// What the task receives, in its parameter order.
     args: Vec<String>,
     /// The drain flag ([`drains`]).
@@ -302,23 +294,63 @@ struct KernelParams {
     counted: Vec<(String, String, String, bool)>,
 }
 
-impl KernelParams {
-    /// Declare the next parameter, of type `ty`, carrying `what`.
-    fn push(&mut self, ty: &str, what: &str) -> String {
+impl<'a> KernelParams<'a> {
+    fn push(&mut self, ty: &str, what: &str, binding: Binding<'a>) -> String {
         let name = format!("tapa_arg{}", self.decls.len());
         self.decls.push(format!("{ty} {name} /* {what} */"));
+        self.bindings.push(binding);
         name
+    }
+
+    fn stream(&mut self, what: &str, stream: usize, input: bool, words: Option<u32>) -> String {
+        let dir = if input { "input" } else { "output" };
+        let ty = match words {
+            Some(n) => format!("tapa::aie::{dir}_frame<int32, {n}>&"),
+            None => format!("{dir}_stream<int32>*"),
+        };
+        self.push(
+            &ty,
+            what,
+            Binding::Stream {
+                stream,
+                input,
+                frame: words.is_some(),
+            },
+        )
+    }
+
+    /// A write request and its data share one port. A channel the task
+    /// never uses has no ADF parameter and is null in the memory argument.
+    fn memory(&mut self, name: &str, memory: &AieMemoryPort) -> String {
+        let mut channel = |suffix: &str, stream: Option<usize>, input| {
+            stream.map_or_else(
+                || "nullptr".to_owned(),
+                |i| self.stream(&format!("{name}.{suffix}"), i, input, None),
+            )
+        };
+        let reads = memory.reads.as_ref();
+        let writes = memory.writes.as_ref();
+        let address = channel("read_addr", reads.map(|r| r.requests), false);
+        let data = channel("read_data", reads.map(|r| r.data), true);
+        let write = channel("write", writes.map(|w| w.requests), false);
+        let response = channel("write_resp", writes.and_then(|w| w.responses), true);
+        format!("tapa::aie::memory{{{address}, {data}, {write}, {write}, {response}}}")
     }
 }
 
 /// One ADF kernel parameter per stream channel, frame or runtime scalar,
 /// then the drain flag ([`drains`]), then one frame count per GMIO or ring
 /// the kernel writes ([`Counted`]).
-fn kernel_params(kernel: &AieKernel, streams: &[AieStream], drain: bool) -> Result<KernelParams> {
-    let counted = counted_outputs(kernel, streams)?;
+fn kernel_params<'a>(
+    kernel: &'a AieKernel,
+    streams: &[AieStream],
+    drain: bool,
+) -> Result<KernelParams<'a>> {
+    // Counts follow the output streams in parameter order. Keep each
+    // counter with its frame until the trailing report ports are declared.
+    let mut counted = counted_outputs(kernel, streams)?.into_iter().peekable();
+    let mut reports = Vec::new();
     let mut params = KernelParams::default();
-    // The frame parameter of each counted stream.
-    let mut frames = BTreeMap::new();
     for port in &kernel.ports {
         let name = sanitize_identifier_name(&port.name);
         match &port.kind {
@@ -328,14 +360,9 @@ fn kernel_params(kernel: &AieKernel, streams: &[AieStream], drain: bool) -> Resu
                 plural,
                 ..
             } => {
-                let dir = if *input { "input" } else { "output" };
-                let ty = match port
+                let words = port
                     .frame_words()
-                    .map_err(|err| XilinxError::AieGraph(err.0))?
-                {
-                    Some(words) => format!("tapa::aie::{dir}_frame<int32, {words}>&"),
-                    None => format!("{dir}_stream<int32>*"),
-                };
+                    .map_err(|err| XilinxError::AieGraph(err.0))?;
                 let names: Vec<String> = channels
                     .iter()
                     .enumerate()
@@ -345,29 +372,38 @@ fn kernel_params(kernel: &AieKernel, streams: &[AieStream], drain: bool) -> Resu
                         } else {
                             name.clone()
                         };
-                        let param = params.push(&ty, &what);
-                        frames.insert(stream, param.clone());
-                        param
+                        let param = params.stream(&what, stream, *input, words);
+                        if let Some(report) = counted.next_if(|c| !*input && c.stream == stream) {
+                            let local = format!("tapa_frames{}", reports.len());
+                            let arg = format!("tapa::aie::count({param}, {local})");
+                            reports.push((param, local, report));
+                            arg
+                        } else {
+                            param
+                        }
                     })
                     .collect();
                 params.args.push(if *plural {
                     format!("tapa::aie::pack({})", names.join(", "))
                 } else {
-                    let stream = channels[0];
-                    match counted.iter().position(|c| c.stream == stream) {
-                        Some(index) => {
-                            format!("tapa::aie::count({}, tapa_frames{index})", names[0])
-                        }
-                        None => names[0].clone(),
-                    }
+                    names[0].clone()
                 });
             }
             AiePortKind::Scalar {
                 ctype,
                 width,
-                value: ScalarBinding::Runtime(_),
+                value: ScalarBinding::Runtime(arg),
             } => {
-                let param = params.push(rtp_type(ctype, *width)?, &name);
+                let ty = rtp_type(ctype, *width)?;
+                let param = params.push(
+                    ty,
+                    &name,
+                    Binding::Scalar {
+                        port: &port.name,
+                        arg,
+                        ty,
+                    },
+                );
                 params.args.push(param);
             }
             AiePortKind::Scalar {
@@ -377,42 +413,32 @@ fn kernel_params(kernel: &AieKernel, streams: &[AieStream], drain: bool) -> Resu
                 .args
                 .push(format!("tapa::aie::bits{{{:#x}ULL}}", value.value)),
             AiePortKind::Memory(memory) => {
-                let mut channels = BTreeMap::new();
-                for (channel, _, input) in memory_channels(memory) {
-                    let dir = if input { "input" } else { "output" };
-                    let ty = format!("{dir}_stream<int32>*");
-                    channels.insert(channel, params.push(&ty, &format!("{name}.{channel}")));
-                }
-                params.args.push(memory_arg(&channels));
+                let arg = params.memory(&name, memory);
+                params.args.push(arg);
             }
         }
     }
     if drain {
-        params.drain = Some(params.push("int32", "drain"));
+        params.drain = Some(params.push("int32", "drain", Binding::Drain));
     }
-    for (index, Counted { stream, plio, .. }) in counted.into_iter().enumerate() {
+    for (frame, local, Counted { stream, plio }) in reports {
         let what = format!("frames of {}", streams[stream].name);
         let report = match plio {
-            None => params.push("int32 &", &what),
-            Some(_) => params.push("output_stream<int32>*", &what),
+            None => params.push("int32 &", &what, Binding::FrameCount(stream)),
+            Some(index) => params.stream(&what, index, false, None),
         };
-        params.counted.push((
-            frames[&stream].clone(),
-            format!("tapa_frames{index}"),
-            report,
-            plio.is_some(),
-        ));
+        params.counted.push((frame, local, report, plio.is_some()));
     }
     Ok(params)
 }
 
-fn signature(kernel: &AieKernel, params: &KernelParams) -> String {
+fn signature(kernel: &AieKernel, params: &KernelParams<'_>) -> String {
     format!("void tapa_aie_{}({})", kernel.name, params.decls.join(", "))
 }
 
 fn wrapper(
     kernel: &AieKernel,
-    params: &KernelParams,
+    params: &KernelParams<'_>,
     source: &KernelSource,
     signature: &str,
 ) -> String {
@@ -470,6 +496,8 @@ struct GraphText {
     members: String,
     body: String,
     pins: String,
+    /// The simulation entry point writes each runtime parameter in graph order.
+    rtps: Vec<(String, &'static str)>,
     producers: BTreeMap<usize, End>,
     consumers: BTreeMap<usize, End>,
 }
@@ -485,7 +513,7 @@ impl GraphText {
         kernel: &AieKernel,
         streams: &[AieStream],
         options: &GraphOptions,
-        drain: bool,
+        bindings: &[Binding<'_>],
         pin_frames: bool,
     ) -> Result<()> {
         let k = format!("k_{}", kernel.name);
@@ -510,180 +538,110 @@ impl GraphText {
                 stack_size(locals)
             );
         }
-        // ADF numbers a kernel's inputs (streams, buffers, runtime
-        // parameters) and outputs separately, in parameter order.
-        let mut ports = [0, 0];
-        for port in &kernel.ports {
-            match &port.kind {
-                AiePortKind::Streams {
+        // ADF numbers inputs, outputs and inouts separately in declaration order.
+        let (mut inputs, mut outputs, mut frame_counts) = (0, 0, 0);
+        for &binding in bindings {
+            match binding {
+                Binding::Stream {
+                    stream,
                     input,
-                    streams: channels,
                     frame,
-                    ..
                 } => {
-                    for &stream in channels {
-                        let port = self.end(&k, *input, stream, frame.is_some(), &mut ports);
-                        if pin_frames
-                            && frame.is_some()
-                            && !matches!(streams[stream].kind, AieStreamKind::Net { .. })
-                        {
-                            let _ = writeln!(
-                                self.pins,
-                                "    adf::location<adf::buffer>({port}) = \
-                                 adf::location<adf::kernel>({k});"
-                            );
-                        }
-                    }
-                }
-                AiePortKind::Scalar {
-                    value: ScalarBinding::Runtime(arg),
-                    ..
-                } => {
-                    let rtp = rtp_name(
-                        rtp_arg(options, &kernel.name, arg)?,
-                        &kernel.name,
-                        &port.name,
-                    );
-                    let inputs = ports[0];
-                    let _ = writeln!(self.members, "  adf::port<adf::input> {rtp};");
-                    let _ = writeln!(
-                        self.body,
-                        "    adf::connect<adf::parameter>({rtp}, adf::async({k}.in[{inputs}]));"
-                    );
-                    if options.pl_control {
+                    let (table, dir, index) = if input {
+                        (&mut self.consumers, "in", &mut inputs)
+                    } else {
+                        (&mut self.producers, "out", &mut outputs)
+                    };
+                    let port = format!("{k}.{dir}[{index}]");
+                    *index += 1;
+                    if pin_frames
+                        && frame
+                        && !matches!(streams[stream].kind, AieStreamKind::Net { .. })
+                    {
                         let _ = writeln!(
-                            self.body,
-                            "    adf::single_buffer({k}.in[{inputs}]);\n    \
-                             adf::location<adf::buffer>({k}.in[{inputs}]) = \
+                            self.pins,
+                            "    adf::location<adf::buffer>({port}) = \
                              adf::location<adf::kernel>({k});"
                         );
                     }
-                    ports[0] += 1;
+                    table.insert(stream, End { port, frame });
                 }
-                AiePortKind::Scalar { .. } => {}
-                AiePortKind::Memory(memory) => {
-                    for (_, stream, input) in memory_channels(memory) {
-                        self.end(&k, input, stream, false, &mut ports);
-                    }
+                Binding::Scalar { port, arg, ty } => {
+                    let rtp = rtp_name(rtp_arg(options, &kernel.name, arg)?, &kernel.name, port);
+                    self.input_parameter(&k, &rtp, inputs, options.pl_control);
+                    self.rtps.push((rtp, ty));
+                    inputs += 1;
                 }
-            }
-        }
-        let [inputs, outputs] = ports;
-        self.frame_ports(kernel, streams, drain, inputs, outputs)
-    }
-
-    /// Records `stream` at kernel `k`'s next input or output, counted in
-    /// `ports` ([inputs, outputs]), and returns that ADF port.
-    fn end(
-        &mut self,
-        k: &str,
-        input: bool,
-        stream: usize,
-        frame: bool,
-        ports: &mut [usize; 2],
-    ) -> String {
-        let (table, dir, index) = if input {
-            (&mut self.consumers, "in", &mut ports[0])
-        } else {
-            (&mut self.producers, "out", &mut ports[1])
-        };
-        let port = format!("{k}.{dir}[{index}]");
-        table.insert(
-            stream,
-            End {
-                port: port.clone(),
-                frame,
-            },
-        );
-        *index += 1;
-        port
-    }
-
-    /// The drain flag and frame counts added after a kernel's own ports: the
-    /// next input, an output for each ring's count PLIO, and an asynchronous
-    /// inout for each GMIO's count, read once the kernel has returned.
-    fn frame_ports(
-        &mut self,
-        kernel: &AieKernel,
-        streams: &[AieStream],
-        drain: bool,
-        input: usize,
-        mut output: usize,
-    ) -> Result<()> {
-        let k = format!("k_{}", kernel.name);
-        if drain {
-            let rtp = format!("drain_{}", kernel.name);
-            let _ = writeln!(self.members, "  adf::port<adf::input> {rtp};");
-            let _ = writeln!(
-                self.body,
-                "    adf::connect<adf::parameter>({rtp}, adf::async({k}.in[{input}]));"
-            );
-        }
-        let mut inout_index = 0;
-        for counted in counted_outputs(kernel, streams)? {
-            if let Some(plio) = counted.plio {
-                self.producers.insert(
-                    plio,
-                    End {
-                        port: format!("{k}.out[{output}]"),
-                        frame: false,
-                    },
-                );
-                output += 1;
-            } else {
-                let rtp = format!("frames_{}", streams[counted.stream].name);
-                let _ = writeln!(self.members, "  adf::port<adf::inout> {rtp};");
-                let _ = writeln!(
-                    self.body,
-                    "    adf::connect<adf::parameter>(adf::async({k}.inout[{inout_index}]), {rtp});"
-                );
-                inout_index += 1;
+                Binding::Drain => {
+                    self.input_parameter(&k, &format!("drain_{}", kernel.name), inputs, false);
+                    inputs += 1;
+                }
+                Binding::FrameCount(stream) => {
+                    let rtp = format!("frames_{}", streams[stream].name);
+                    let _ = writeln!(self.members, "  adf::port<adf::inout> {rtp};");
+                    let _ = writeln!(
+                        self.body,
+                        "    adf::connect<adf::parameter>(adf::async({k}.inout[{frame_counts}]), {rtp});"
+                    );
+                    frame_counts += 1;
+                }
             }
         }
         Ok(())
     }
 
-    fn plio(&mut self, index: usize, stream: &AieStream, input: bool, width: u32, freq: &str) {
-        let p = format!("p_{}", stream.name);
-        let (class, end, table) = if input {
-            ("input_plio", "out", &mut self.producers)
-        } else {
-            ("output_plio", "in", &mut self.consumers)
-        };
-        let _ = writeln!(self.members, "  adf::{class} {p};");
+    fn input_parameter(&mut self, k: &str, rtp: &str, input: usize, pin: bool) {
+        let _ = writeln!(self.members, "  adf::port<adf::input> {rtp};");
         let _ = writeln!(
             self.body,
-            "    {p} = adf::{class}::create(\"{name}\", adf::plio_{width}_bits, \
-             \"data/{name}.txt\"{freq});",
-            name = stream.name
+            "    adf::connect<adf::parameter>({rtp}, adf::async({k}.in[{input}]));"
         );
-        table.insert(
-            index,
-            End {
-                port: format!("{p}.{end}[0]"),
-                frame: false,
-            },
-        );
+        if pin {
+            let _ = writeln!(
+                self.body,
+                "    adf::single_buffer({k}.in[{input}]);\n    \
+                 adf::location<adf::buffer>({k}.in[{input}]) = \
+                 adf::location<adf::kernel>({k});"
+            );
+        }
     }
 
-    fn gmio(&mut self, index: usize, stream: &AieStream, input: bool) {
-        let g = format!("g_{}", stream.name);
-        let (class, end, table) = if input {
-            ("input_gmio", "out", &mut self.producers)
-        } else {
-            ("output_gmio", "in", &mut self.consumers)
+    /// A PLIO streams one beat at a time. A GMIO transfers whole frames.
+    fn external(&mut self, index: usize, stream: &AieStream, freq: &str) {
+        let name = &stream.name;
+        let (input, kind, id, args, frame) = match stream.kind {
+            AieStreamKind::Net { .. } => return,
+            AieStreamKind::Plio { input, width } => (
+                input,
+                "plio",
+                format!("p_{name}"),
+                format!("adf::plio_{width}_bits, \"data/{name}.txt\"{freq}"),
+                false,
+            ),
+            AieStreamKind::Gmio { input } => (
+                input,
+                "gmio",
+                format!("g_{name}"),
+                format!("{GMIO_BURST_BYTES}, {GMIO_MBPS}"),
+                true,
+            ),
         };
-        let _ = writeln!(self.members, "  adf::{class} {g};");
+        let (direction, end, table) = if input {
+            ("input", "out", &mut self.producers)
+        } else {
+            ("output", "in", &mut self.consumers)
+        };
+        let class = format!("{direction}_{kind}");
+        let _ = writeln!(self.members, "  adf::{class} {id};");
         let _ = writeln!(
             self.body,
-            "    {g} = adf::{class}::create(\"{name}\", {GMIO_BURST_BYTES}, {GMIO_MBPS});",
-            name = stream.name
+            "    {id} = adf::{class}::create(\"{name}\", {args});"
         );
         table.insert(
             index,
             End {
-                port: format!("{g}.{end}[0]"),
-                frame: true,
+                port: format!("{id}.{end}[0]"),
+                frame,
             },
         );
     }
@@ -758,13 +716,18 @@ impl GraphText {
     }
 }
 
-fn graph(partition: &AiePartition, options: &GraphOptions, drain: bool) -> Result<String> {
+fn graph(
+    partition: &AiePartition,
+    options: &GraphOptions,
+    drain: bool,
+    bindings: &[Vec<Binding<'_>>],
+) -> Result<String> {
     let mut text = GraphText::default();
     // The PL controller restarts a run-forever graph's buffers at each
     // start (`pl_control::reset_steps`).
     let pin_frames = options.pl_control && partition.run_forever;
-    for kernel in &partition.kernels {
-        text.kernel(kernel, &partition.streams, options, drain, pin_frames)?;
+    for (kernel, ports) in partition.kernels.iter().zip(bindings) {
+        text.kernel(kernel, &partition.streams, options, ports, pin_frames)?;
     }
     let freq = options
         .plio_mhz
@@ -774,11 +737,7 @@ fn graph(partition: &AiePartition, options: &GraphOptions, drain: bool) -> Resul
         text.pl_control(&partition.kernels, &freq);
     }
     for (index, stream) in partition.streams.iter().enumerate() {
-        match stream.kind {
-            AieStreamKind::Plio { input, width } => text.plio(index, stream, input, width, &freq),
-            AieStreamKind::Gmio { input } => text.gmio(index, stream, input),
-            AieStreamKind::Net { .. } => {}
-        }
+        text.external(index, stream, &freq);
     }
     for (index, stream) in partition.streams.iter().enumerate() {
         text.connect(index, stream)?;
@@ -796,7 +755,7 @@ fn graph(partition: &AiePartition, options: &GraphOptions, drain: bool) -> Resul
     // `aiecompiler --target=hw` builds a simulation model of the PS side
     // too, which needs an entry point even when only `libadf.a` is wanted.
     match &options.sim {
-        Some(sim) => out.push_str(&sim_main(partition, options, sim, drain)?),
+        Some(sim) => out.push_str(&sim_main(partition, &text.rtps, sim, drain)?),
         None => {
             let _ = write!(
                 out,
@@ -885,7 +844,7 @@ const GMIO_FRAMES_FILE: &str = "frames.txt";
 
 fn sim_main(
     partition: &AiePartition,
-    options: &GraphOptions,
+    rtps: &[(String, &'static str)],
     sim: &SimMain,
     drain: bool,
 ) -> Result<String> {
@@ -919,28 +878,13 @@ fn sim_main(
             let _ = writeln!(out, "  {graph}.update({graph}.drain_{}, 0);", kernel.name);
         }
     }
-    for kernel in &partition.kernels {
-        for port in &kernel.ports {
-            if let AiePortKind::Scalar {
-                ctype,
-                width,
-                value: ScalarBinding::Runtime(arg),
-            } = &port.kind
-            {
-                let _ = writeln!(
-                    out,
-                    "  {{\n    uint64_t bits = 0;\n    rtp >> bits;\n    {} value;\n    \
-                     std::memcpy(&value, &bits, sizeof value);\n    \
-                     {graph}.update({graph}.{}, value);\n  }}",
-                    rtp_type(ctype, *width)?,
-                    rtp_name(
-                        rtp_arg(options, &kernel.name, arg)?,
-                        &kernel.name,
-                        &port.name
-                    ),
-                );
-            }
-        }
+    for (rtp, ty) in rtps {
+        let _ = writeln!(
+            out,
+            "  {{\n    uint64_t bits = 0;\n    rtp >> bits;\n    {ty} value;\n    \
+             std::memcpy(&value, &bits, sizeof value);\n    \
+             {graph}.update({graph}.{rtp}, value);\n  }}"
+        );
     }
     // ADF's `run(0)` runs zero iterations; `run()` runs until `end()`.
     if partition.run_forever {
