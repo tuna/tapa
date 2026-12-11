@@ -175,12 +175,10 @@ cc_library(
     deps = [
         ":backend",
         ":code_sink",
-        ":conventions",
-        ":edit_sink",
+        ":emit",
         "//tapacc/frontend:classify",
         "//tapacc/frontend:names",
         "//tapacc/frontend:program",
-        "//tapacc/frontend:type_args",
         CLANG_TOOLING,
     ],
 )
