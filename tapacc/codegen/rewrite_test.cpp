@@ -1112,9 +1112,10 @@ constexpr char kTargetAttr[] = R"tapa(
     [[tapa::pipeline]] for (int i = 0; i < 2; ++i)
       out.write(x);
   }
-  [[tapa::target("ignore")]] void TargetTask(tapa::mmap<const float> mem,
-                                             tapa::ostream<float>& out,
-                                             unsigned long long n) {
+  [[
+    tapa::target("ignore")
+  ]] void TargetTask(tapa::mmap<const float> mem, tapa::ostream<float>& out,
+                     unsigned long long n) {
 #if defined(TAPA_TARGET_AIE_)
     [[tapa::pipeline(2)]] for (unsigned long long i = 0; i < n; ++i)
       out.write(mem[i]);
@@ -1136,8 +1137,8 @@ TEST(Rewrite, TargetAttrIsDroppedOnceConsumed) {
   // The ignored task keeps its mmap parameter, unlike its upper caller.
   EXPECT_TRUE(Contains(code, "reinterpret_cast<volatile uint8_t&>(mem)"))
       << code;
-  EXPECT_FALSE(Contains(code, "[[tapa::target")) << code;
-  EXPECT_FALSE(Contains(code, "[[#ifdef")) << code;
+  EXPECT_FALSE(Contains(code, "tapa::target")) << code;
+  EXPECT_FALSE(Contains(code, "[[")) << code;
   // Only the HLS helper still has its loop. Its ignored variant and
   // TargetTask both have shells, with no loop left to lower.
   const auto pipeline = code.find("HLS pipeline");

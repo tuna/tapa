@@ -4,6 +4,7 @@
 #include <string>
 #include <vector>
 
+#include "clang/AST/Attr.h"
 #include "clang/AST/Decl.h"
 #include "clang/AST/Stmt.h"
 #include "edit_sink.h"
@@ -44,6 +45,11 @@ void AddPragmaAfterStmt(EditSink& edits, const clang::Stmt* stmt,
 // Vitis HLS rejects `inline` on task functions; strips the keyword
 // from this declaration's spelling (call for every redeclaration).
 void RemoveInline(const clang::FunctionDecl* func, EditSink& edits);
+
+// The opening brackets of a standard attribute written in a file.
+// The parser records the attribute name as its first token.
+clang::SourceLocation AttributeListBegin(const clang::Attr& attr,
+                                         EditSink& edits);
 
 // Remove consumed entries together so adjacent attributes own a separator
 // only once. Preserve other entries in the same list.

@@ -496,7 +496,7 @@ std::string CaptureStub(const clang::FunctionDecl* func,
 }
 
 clang::SourceRange DefinitionRange(const clang::FunctionDecl* func,
-                                   const EditSink& edits) {
+                                   EditSink& edits) {
   const clang::SourceManager& sm = edits.getSourceMgr();
   clang::SourceLocation begin = func->getBeginLoc();
   auto take_earlier = [&](clang::SourceLocation candidate) {
@@ -510,24 +510,7 @@ clang::SourceRange DefinitionRange(const clang::FunctionDecl* func,
   }
   for (const clang::Attr* attr : func->attrs()) {
     if (!IsTapaAttr(attr->getKind())) continue;
-    clang::SourceLocation attr_begin = attr->getRange().getBegin();
-    if (attr_begin.isFileID()) {
-      const clang::FileID file = sm.getFileID(attr_begin);
-      const llvm::StringRef source = sm.getBufferData(file);
-      unsigned offset = sm.getFileOffset(attr_begin);
-      // Clang's attribute range starts at `tapa`, not the enclosing `[[`.
-      // Find that introducer on the same source line so a guard directive
-      // never lands in the middle of `[[tapa::...]]`.
-      while (offset >= 2 && source[offset - 1] != '\n') {
-        if (source.substr(offset - 2, 2) == "[[") {
-          attr_begin =
-              sm.getLocForStartOfFile(file).getLocWithOffset(offset - 2);
-          break;
-        }
-        --offset;
-      }
-    }
-    take_earlier(attr_begin);
+    take_earlier(AttributeListBegin(*attr, edits));
   }
   // A macro spelling only a prefix of the definition (a specifier, an
   // attribute: `KERNEL void Leaf(...) {...}`) leaves the rest spelled in

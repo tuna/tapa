@@ -98,6 +98,26 @@ size_t TokenIndex(const clang::SourceManager& sm,
 
 }  // namespace
 
+clang::SourceLocation AttributeListBegin(const clang::Attr& attr,
+                                         EditSink& edits) {
+  const auto begin = attr.getRange().getBegin();
+  if (!begin.isFileID() || !attr.isStandardAttributeSyntax()) return begin;
+  const auto tokens = edits.TokensAt(begin);
+  size_t i = TokenIndex(edits.getSourceMgr(), tokens, begin);
+  if (i == tokens.size()) return begin;
+  // Skip paired brackets inside arguments to earlier attributes in the list.
+  unsigned depth = 0;
+  while (i > 1) {
+    const auto kind = tokens[--i].kind();
+    if (kind == clang::tok::r_square) ++depth;
+    if (kind != clang::tok::l_square) continue;
+    if (depth == 0 && tokens[i - 1].kind() == clang::tok::l_square)
+      return tokens[i - 1].location();
+    if (depth) --depth;
+  }
+  return begin;
+}
+
 void RemoveInline(const clang::FunctionDecl* func, EditSink& edits) {
   if (!func->isInlineSpecified()) return;
   const auto& sm = edits.getSourceMgr();
