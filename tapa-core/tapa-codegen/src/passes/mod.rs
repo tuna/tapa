@@ -188,10 +188,10 @@ pub fn instrument_task(
 
     let is_done =
         children::generate_child_signals(ctx.design, &mut ctx.modules, &mut control, name, inputs)?;
-    fifos::instantiate_fifos(ctx.design, &mut ctx.modules, name)?;
-    fifos::connect_fifos(ctx.design, &mut ctx.modules, name)?;
+    let channels = fifos::instantiate_fifos(ctx.design, &mut ctx.modules, name)?;
+    fifos::connect_fifos(ctx.design, &mut ctx.modules, name, &channels)?;
     if inputs.is_top_task {
-        rings::instantiate_rings(ctx.design, &mut ctx.modules, name)?;
+        rings::instantiate_rings(ctx.design, &mut ctx.modules, name, &channels)?;
     }
 
     m_axi::add_m_axi_and_crossbars(&mut ctx.modules, &mut ctx.outputs, name, &inputs.mmap_conns);

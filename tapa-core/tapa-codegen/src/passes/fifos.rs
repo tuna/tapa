@@ -1,13 +1,18 @@
 //! FIFO instantiation and connection.
 
+use std::collections::BTreeMap;
+
 use crate::error::CodegenError;
 use crate::rtl_state::routing_id_bits;
 use crate::state::views::{DesignView, ModuleTable};
 use tapa_ir::interconnect::EndpointRole;
-use tapa_ir::{floorplanned_fifo_storage_depth, FloorplanResult, RoutedChannel, Target};
+use tapa_ir::{
+    floorplanned_fifo_storage_depth, FloorplanResult, InterconnectDefinition, RoutedChannel, Target,
+};
 
 use super::frames::{
     build_frame_channel_instance, declare_frame_channel_wires, frame_channel, join_streams,
+    FrameChannel,
 };
 use tapa_protocol::{
     stream_port_direction, PortDir, FIFO_READ_PORTS, FIFO_WRITE_PORTS, HANDSHAKE_CLK,
@@ -15,6 +20,7 @@ use tapa_protocol::{
 };
 use tapa_rtl::builder::{ContinuousAssign, Expr, ModuleInstance, ParamArg, PortArg};
 use tapa_rtl::module::sanitize_array_name;
+use tapa_rtl::mutation::MutableModule;
 
 /// The `ADDR_WIDTH` a FIFO of `depth` entries needs: `ceil(log2(depth))`, min 1.
 fn fifo_addr_width(depth: u32) -> u64 {
@@ -195,11 +201,7 @@ fn build_axis_adapter(fifo_name: &str, data_width: u32, is_input: bool) -> Modul
 /// streams carry no end-of-transmission token, so every beat of the PLIO
 /// `name` into the AI Engine asserts TLAST and the `adapter`'s own TLAST
 /// goes unused.
-fn assert_tlast_toward_aie(
-    mm: &mut tapa_rtl::mutation::MutableModule,
-    adapter: &mut ModuleInstance,
-    name: &str,
-) {
+fn assert_tlast_toward_aie(mm: &mut MutableModule, adapter: &mut ModuleInstance, name: &str) {
     let unused = format!("{name}_eot_unused");
     for port in &mut adapter.ports {
         if port.port_name == "m_axis_tlast" {
@@ -227,45 +229,40 @@ fn ignore_tlast_from_aie(adapter: &mut ModuleInstance) {
 /// The AXIS ports of the PLIO `name`, `width` bits, in the top `mm`, and its
 /// adapter onto a stream of the same name: `{name}_dout/_empty_n/_read`
 /// from the AI Engine, `{name}_din/_full_n/_write` toward it.
-pub(super) fn add_plio_adapter(
-    mm: &mut tapa_rtl::mutation::MutableModule,
-    name: &str,
-    width: u32,
-    from_aie: bool,
-) {
+pub(super) fn add_plio_adapter(mm: &mut MutableModule, name: &str, width: u32, from_aie: bool) {
     let name = sanitize_array_name(name);
-    let msb = width.to_string();
     let suffixes = if from_aie {
-        ["_dout", "_empty_n", "_read"]
+        ISTREAM_SUFFIXES
     } else {
-        ["_din", "_full_n", "_write"]
+        OSTREAM_SUFFIXES
     };
-    let _ = mm.add_signal(tapa_rtl::mutation::wide_wire(
-        format!("{name}{}", suffixes[0]),
-        &msb,
-        "0",
-    ));
-    for suffix in &suffixes[1..] {
-        let _ = mm.add_signal(tapa_rtl::mutation::wire(format!("{name}{suffix}")));
-    }
-    add_plio_axis_ports(mm, &name, width, from_aie);
-    let mut adapter = build_axis_adapter(&name, width, from_aie);
-    if from_aie {
-        ignore_tlast_from_aie(&mut adapter);
-    } else {
-        assert_tlast_toward_aie(mm, &mut adapter, &name);
+    declare_stream_wires(
+        mm,
+        &name,
+        tapa_protocol::stream_data_wire_width(width),
+        suffixes,
+    );
+    add_axis_adapter(mm, &name, width, from_aie, true);
+}
+
+/// A PLIO has no corresponding HLS port. Supply its AXIS pins and
+/// translate between the two conventions for TLAST.
+fn add_axis_adapter(mm: &mut MutableModule, name: &str, width: u32, input: bool, plio: bool) {
+    let mut adapter = build_axis_adapter(name, width, input);
+    if plio {
+        add_plio_axis_ports(mm, name, width, input);
+        if input {
+            ignore_tlast_from_aie(&mut adapter);
+        } else {
+            assert_tlast_toward_aie(mm, &mut adapter, name);
+        }
     }
     mm.add_instance(adapter);
 }
 
 /// The AXIS ports of a top-level stream wired to an AI Engine PLIO; the
 /// kernel reads the stream when `is_input`.
-fn add_plio_axis_ports(
-    mm: &mut tapa_rtl::mutation::MutableModule,
-    fifo_name: &str,
-    width: u32,
-    is_input: bool,
-) {
+fn add_plio_axis_ports(mm: &mut MutableModule, fifo_name: &str, width: u32, is_input: bool) {
     use tapa_rtl::mutation::{simple_port, wide_port};
     use tapa_rtl::port::Direction::{Input, Output};
     let base = sanitize_array_name(fifo_name);
@@ -285,31 +282,49 @@ fn add_plio_axis_ports(
     }
 }
 
-/// Instantiate FIFOs for a task.
-///
-/// Internal FIFOs (with depth) get a `fifo` module instance.
-/// External FIFOs (no depth) need no storage instance.
-/// FIFO width is resolved from the producer child's attached RTL module ports.
-pub fn instantiate_fifos(
-    design: DesignView<'_>,
+/// Storage chosen for each FIFO in the parent. Wiring and ring movers
+/// consume that same choice, including widths derived from child RTL.
+pub(super) enum Channel {
+    Frame { channel: FrameChannel, split: bool },
+    Buffered { wire_width: u32 },
+    Ring { element_width: u32 },
+    External,
+}
+
+pub(super) type Channels<'a> = BTreeMap<&'a str, (&'a InterconnectDefinition, Channel)>;
+
+/// Instantiate the storage before any external interface adapters.
+pub(super) fn instantiate_fifos<'a>(
+    design: DesignView<'a>,
     modules: &mut ModuleTable<'_>,
     task_name: &str,
-) -> Result<(), CodegenError> {
-    let task = &design.design().tasks[task_name];
-
-    for (fifo_name, fifo) in &task.fifos {
-        let producer = design
-            .design()
-            .fifo_endpoint(task, fifo_name, EndpointRole::Producer);
-        if let Some(channel) = frame_channel(design.design(), modules, task, fifo_name, fifo)? {
-            let crossing_level = stream_crossing_body_level(design.floorplan(), fifo_name);
+) -> Result<Channels<'a>, CodegenError> {
+    let graph = design.design();
+    let task = &graph.tasks[task_name];
+    let mut channels = Channels::new();
+    for (name, fifo) in &task.fifos {
+        let add_fifo = |modules: &mut ModuleTable<'_>, width: u32, depth, level| {
             if let Some(mm) = modules.get_mut(task_name) {
-                for part in channel.parts(crossing_level.is_some()) {
-                    mm.add_instance(build_frame_channel_instance(fifo_name, &channel, part));
+                mm.add_instance(build_internal_fifo_instance(
+                    name,
+                    Expr::ident(HANDSHAKE_RST),
+                    Expr::int(u64::from(width)),
+                    depth,
+                    design.floorplan().is_some(),
+                    level,
+                ));
+            }
+        };
+        let crossing = || stream_crossing_body_level(design.floorplan(), name);
+        let channel = if let Some(channel) = frame_channel(graph, modules, task, name, fifo)? {
+            let level = crossing();
+            if let Some(mm) = modules.get_mut(task_name) {
+                for part in channel.parts(level.is_some()) {
+                    mm.add_instance(build_frame_channel_instance(name, &channel, part));
                 }
-                if let Some(level) = crossing_level {
+                if let Some(level) = level {
                     mm.add_instance(build_hs_pipeline_instance(
-                        fifo_name,
+                        name,
                         Expr::ident(HANDSHAKE_RST),
                         Expr::int(u64::from(channel.copy_width())),
                         tapa_ir::FrameChannel::COPY_DEPTH,
@@ -317,43 +332,37 @@ pub fn instantiate_fifos(
                     ));
                 }
             }
-        } else if let Some(width) =
-            super::rings::ring_fifo_width(design.design(), task_name, task, fifo_name)
+            Channel::Frame {
+                channel,
+                split: level.is_some(),
+            }
+        } else if let Some(port) = task
+            .port(name)
+            .filter(|p| task_name == graph.top && p.ring.is_some())
         {
-            if let Some(mm) = modules.get_mut(task_name) {
-                mm.add_instance(build_internal_fifo_instance(
-                    fifo_name,
-                    Expr::ident(HANDSHAKE_RST),
-                    Expr::int(u64::from(tapa_protocol::stream_data_wire_width(width))),
-                    super::rings::RING_FIFO_DEPTH,
-                    design.floorplan().is_some(),
-                    None,
-                ));
+            // The ring mover supplies the other end of this ordinary FIFO.
+            add_fifo(
+                modules,
+                tapa_protocol::stream_data_wire_width(port.width),
+                super::rings::RING_FIFO_DEPTH,
+                None,
+            );
+            Channel::Ring {
+                element_width: port.width,
             }
         } else if let Some(depth) = fifo.depth {
-            // Buffered internal FIFOs must have a producer to size the buffer.
-            let producer = producer
-                .as_ref()
-                .ok_or_else(|| CodegenError::FifoWidthUnresolved(fifo_name.clone()))?;
-            let width = resolve_fifo_width(modules, producer, fifo_name)?;
-            // A floorplanned cross-slot stream becomes a named Head/Body/Tail
-            // pipeline; everything else stays a plain FIFO.
-            let crossing_level = stream_crossing_body_level(design.floorplan(), fifo_name);
-            let inst = build_internal_fifo_instance(
-                fifo_name,
-                Expr::ident(HANDSHAKE_RST),
-                Expr::int(u64::from(width)),
-                depth,
-                design.floorplan().is_some(),
-                crossing_level,
-            );
-            if let Some(mm) = modules.get_mut(task_name) {
-                mm.add_instance(inst);
-            }
-        }
+            let producer = graph
+                .fifo_endpoint(task, name, EndpointRole::Producer)
+                .ok_or_else(|| CodegenError::FifoWidthUnresolved(name.clone()))?;
+            let wire_width = resolve_fifo_width(modules, &producer, name)?;
+            add_fifo(modules, wire_width, depth, crossing());
+            Channel::Buffered { wire_width }
+        } else {
+            Channel::External
+        };
+        channels.insert(name.as_str(), (fifo, channel));
     }
-
-    Ok(())
+    Ok(channels)
 }
 
 /// Resolve FIFO width from the producer child's attached RTL module.
@@ -409,168 +418,118 @@ fn resolve_fifo_width(
     Err(CodegenError::FifoWidthUnresolved(fifo_name.to_owned()))
 }
 
-/// Connect FIFOs: declare inter-task wires and connect external FIFOs.
-///
-/// For internal FIFOs (both endpoints in this task): declare wires with
-/// proper width using stream suffixes so child instances can connect.
-/// For external FIFOs: connect to parent module ports, potentially
-/// through AXIS adapters.
-#[allow(
-    clippy::too_many_lines,
-    reason = "FIFO connection orchestration is inherently sequential; \
-              splitting would fragment the wiring logic"
-)]
-pub fn connect_fifos(
+/// Declare one side of an element stream. Only its data includes the
+/// payload and the end-of-transmission bit.
+pub(super) fn declare_stream_wires(
+    mm: &mut MutableModule,
+    name: &str,
+    width: u32,
+    suffixes: &[&str],
+) {
+    for suffix in suffixes {
+        let bits = if STREAM_DATA_SUFFIXES.contains(suffix) {
+            width
+        } else {
+            1
+        };
+        let _ = mm.add_signal(super::width_wire(&format!("{name}{suffix}"), bits));
+    }
+}
+
+/// Connect internal wires and bind the element side of external streams.
+pub(super) fn connect_fifos(
     design: DesignView<'_>,
     modules: &mut ModuleTable<'_>,
     task_name: &str,
+    channels: &Channels<'_>,
 ) -> Result<(), CodegenError> {
-    let design_data = design.design();
-    let task = &design_data.tasks[task_name];
-
-    for (fifo_name, fifo) in &task.fifos {
-        let has_consumer = fifo.consumed_by.is_some();
-        let producer = design_data.fifo_endpoint(task, fifo_name, EndpointRole::Producer);
-        let sanitized_fifo_name = tapa_rtl::module::sanitize_array_name(fifo_name);
-
-        let channel = frame_channel(design_data, modules, task, fifo_name, fifo)?;
-        if let Some(channel) = &channel {
-            let split = stream_crossing_body_level(design.floorplan(), fifo_name).is_some();
+    let graph = design.design();
+    let task = &graph.tasks[task_name];
+    let top = task_name == graph.top;
+    let axis = top && matches!(graph.target, Target::XilinxVitis | Target::XilinxSlash);
+    for (&name, (fifo, channel)) in channels {
+        let input = fifo.consumed_by.is_some();
+        let base = sanitize_array_name(name);
+        let width = match channel {
+            Channel::Buffered { wire_width } => input.then_some(*wire_width),
+            Channel::Ring { element_width } => {
+                Some(tapa_protocol::stream_data_wire_width(*element_width))
+            }
+            Channel::Frame { channel, split } => {
+                if let Some(mm) = modules.get_mut(task_name) {
+                    declare_frame_channel_wires(mm, name, channel, *split);
+                }
+                None
+            }
+            Channel::External => None,
+        };
+        if let Some(width) = width {
             if let Some(mm) = modules.get_mut(task_name) {
-                declare_frame_channel_wires(mm, fifo_name, channel, split);
+                declare_stream_wires(mm, &base, width, ISTREAM_SUFFIXES);
+                declare_stream_wires(mm, &base, width, OSTREAM_SUFFIXES);
+            }
+            continue;
+        }
+        if fifo.depth.is_some() {
+            continue;
+        }
+        let port = task
+            .port(name)
+            .ok_or_else(|| CodegenError::FifoWidthUnresolved(name.to_owned()))?;
+        if top && port.ring.is_some() {
+            continue;
+        }
+        let Some(mm) = modules.get_mut(task_name) else {
+            continue;
+        };
+        connect_external(mm, name, &base, port.width, input);
+        if axis {
+            add_axis_adapter(mm, &base, port.width, input, port.aie_plio.is_some());
+            let keep = format!("{base}_TKEEP");
+            if !input && mm.inner.find_port(&keep).is_some() {
+                let keep_width = (tapa_protocol::axis_data_width(port.width) / 8).max(1);
+                mm.add_assign(ContinuousAssign::new(
+                    Expr::ident(keep),
+                    Expr::lit(format!("{keep_width}'b{}", "1".repeat(keep_width as usize))),
+                ));
             }
         }
-        let internal =
-            channel.is_none() && fifo.depth.is_some() && has_consumer && fifo.produced_by.is_some();
-        // A ring's ordinary FIFO has the mover at its other end.
-        let ring_fifo = channel
-            .is_none()
-            .then(|| super::rings::ring_fifo_width(design_data, task_name, task, fifo_name))
-            .flatten();
-        if internal || ring_fifo.is_some() {
-            // Internal FIFO: declare wires for both read and write sides.
-            // A produced+consumed internal FIFO always has a producer endpoint.
-            let width = if let Some(width) = ring_fifo {
-                tapa_protocol::stream_data_wire_width(width)
-            } else {
-                let producer = producer
-                    .as_ref()
-                    .ok_or_else(|| CodegenError::FifoWidthUnresolved(fifo_name.clone()))?;
-                resolve_fifo_width(modules, producer, fifo_name)?
-            };
-            if let Some(mm) = modules.get_mut(task_name) {
-                // Declare wires for both read and write sides; the data
-                // suffixes (`_dout`/`_din`) carry the FIFO width.
-                for suffix in ISTREAM_SUFFIXES.iter().chain(OSTREAM_SUFFIXES) {
-                    let wire_name = format!("{sanitized_fifo_name}{suffix}");
-                    let sig = super::width_wire(
-                        &wire_name,
-                        if STREAM_DATA_SUFFIXES.contains(suffix) {
-                            width
-                        } else {
-                            1
-                        },
-                    );
-                    let _ = mm.add_signal(sig);
-                }
-            }
-        } else if fifo.depth.is_none()
-            && !(task_name == design_data.top
-                && task.port(fifo_name).is_some_and(|port| port.ring.is_some()))
-        {
-            // External FIFO: parent module ports exist, just need to ensure
-            // wires exist for child instance connections. The stream port with
-            // this FIFO's name carries the payload width; a plural stream FIFO
-            // like `data[0]` maps to the base port `data`. A ring carries
-            // the top's frame argument instead (see `rings`).
-            let stream_width = task
-                .port(fifo_name)
-                .ok_or_else(|| CodegenError::FifoWidthUnresolved(fifo_name.clone()))?
-                .width;
-            let is_vitis_top_axis = task_name == design_data.top
-                && matches!(
-                    design_data.target,
-                    Target::XilinxVitis | Target::XilinxSlash
-                );
-            if let Some(mm) = modules.get_mut(task_name) {
-                let suffixes: &[&str] = if has_consumer {
-                    ISTREAM_SUFFIXES
-                } else {
-                    OSTREAM_SUFFIXES
-                };
-                for suffix in suffixes {
-                    let canonical = format!("{sanitized_fifo_name}{suffix}");
-                    let _ = mm.add_signal(if STREAM_DATA_SUFFIXES.contains(suffix) {
-                        super::width_wire(&canonical, stream_width + 1)
-                    } else {
-                        tapa_rtl::mutation::wire(&canonical)
-                    });
-                    let Some(parent_port) = mm.inner.get_port_of(fifo_name, suffix).cloned() else {
-                        continue;
-                    };
-                    if parent_port.name == canonical {
-                        continue;
-                    }
-                    let parent = Expr::ident(parent_port.name);
-                    let internal = Expr::ident(canonical);
-                    let is_input_dir = stream_port_direction(suffix) == Some(PortDir::Input);
-                    if is_input_dir {
-                        mm.add_assign(ContinuousAssign::new(internal, parent));
-                    } else {
-                        mm.add_assign(ContinuousAssign::new(parent, internal));
-                    }
-                }
-            }
-
-            // A port of the PL projection wired to an AI Engine PLIO: the
-            // top's C++ signature never named it, so HLS made no AXIS ports.
-            let to_aie = task
-                .port(fifo_name)
-                .is_some_and(|port| port.aie_plio.is_some());
-            if is_vitis_top_axis && to_aie {
-                if let Some(mm) = modules.get_mut(task_name) {
-                    add_plio_axis_ports(mm, fifo_name, stream_width, has_consumer);
-                }
-            }
-
-            // Check if this should be an AXIS adapter
-            if is_vitis_top_axis {
-                // Instantiate AXIS adapter
-                let is_input = has_consumer;
-                let mut adapter = build_axis_adapter(fifo_name, stream_width, is_input);
-                if to_aie && is_input {
-                    ignore_tlast_from_aie(&mut adapter);
-                } else if to_aie {
-                    if let Some(mm) = modules.get_mut(task_name) {
-                        assert_tlast_toward_aie(mm, &mut adapter, &sanitized_fifo_name);
-                    }
-                }
-                if let Some(mm) = modules.get_mut(task_name) {
-                    mm.add_instance(adapter);
-                    if !is_input
-                        && mm
-                            .inner
-                            .find_port(&format!("{sanitized_fifo_name}_TKEEP"))
-                            .is_some()
-                    {
-                        let keep_width = (tapa_protocol::axis_data_width(stream_width) / 8).max(1);
-                        mm.add_assign(ContinuousAssign::new(
-                            Expr::ident(format!("{sanitized_fifo_name}_TKEEP")),
-                            Expr::lit(format!("{keep_width}'b{}", "1".repeat(keep_width as usize))),
-                        ));
-                    }
-                }
-            }
-
-            // A frame port bound to the port: its channel's element side.
-            if channel.is_some() {
-                if let Some(mm) = modules.get_mut(task_name) {
-                    join_streams(mm, &sanitized_fifo_name, &sanitized_fifo_name);
-                }
-            }
+        if matches!(channel, Channel::Frame { .. }) {
+            join_streams(mm, &base, &base);
         }
     }
     Ok(())
+}
+
+/// Bridge canonical FIFO wire names to the spelling used in this HLS header.
+fn connect_external(mm: &mut MutableModule, name: &str, base: &str, width: u32, input: bool) {
+    let suffixes = if input {
+        ISTREAM_SUFFIXES
+    } else {
+        OSTREAM_SUFFIXES
+    };
+    declare_stream_wires(
+        mm,
+        base,
+        tapa_protocol::stream_data_wire_width(width),
+        suffixes,
+    );
+    for suffix in suffixes {
+        let canonical = format!("{base}{suffix}");
+        let Some(port) = mm.inner.get_port_of(name, suffix) else {
+            continue;
+        };
+        if port.name == canonical {
+            continue;
+        }
+        let parent = Expr::ident(&port.name);
+        let internal = Expr::ident(canonical);
+        mm.add_assign(if stream_port_direction(suffix) == Some(PortDir::Input) {
+            ContinuousAssign::new(internal, parent)
+        } else {
+            ContinuousAssign::new(parent, internal)
+        });
+    }
 }
 
 #[cfg(test)]

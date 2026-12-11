@@ -4,7 +4,7 @@
 //! `async_mmap` bridge onto the argument's own M-AXI port; its registers
 //! belong to the control slave (see `s_axi`). The channel is the frame
 //! channel of a view, or an ordinary FIFO before a leaf's
-//! `[[tapa::frame(N)]]` stream port (see [`ring_fifo_width`]). An output
+//! `[[tapa::frame(N)]]` stream port (see [`Channel::Ring`]). An output
 //! ring holds the top's done until everything released into its channel is
 //! in memory: its `drained` net gates the top's done beside the children's
 //! `is_done` nets, but not a distributed controller's clear, since a drained
@@ -27,7 +27,8 @@ use tapa_rtl::module::sanitize_array_name;
 use tapa_rtl::mutation::{wide_wire, wire};
 
 use super::async_mmap::{self, EnabledAxiDirections};
-use super::frames::{frame_channel, frame_wire};
+use super::fifos::{Channel, Channels};
+use super::frames::frame_wire;
 use crate::error::CodegenError;
 use crate::state::views::{DesignView, ModuleTable};
 
@@ -37,24 +38,6 @@ const LEN_WIDTH: u32 = 32;
 /// Elements the ordinary FIFO of a ring holds: the mover moves elements as
 /// they come, so it needs no whole frame.
 pub(super) const RING_FIFO_DEPTH: u32 = 2;
-
-/// The element bits of the ordinary FIFO that carries the top's ring
-/// argument `fifo_name` between its mover and a leaf's `[[tapa::frame(N)]]`
-/// stream port, or `None` when the argument has no ring or a view's frame
-/// channel carries it.
-#[must_use]
-pub(super) fn ring_fifo_width(
-    graph: &tapa_ir::TaskGraph,
-    task_name: &str,
-    task: &tapa_ir::Task,
-    fifo_name: &str,
-) -> Option<u32> {
-    let port = task.port(fifo_name)?;
-    (task_name == graph.top
-        && port.ring.is_some()
-        && graph.frame_channel(task, fifo_name).is_none())
-    .then_some(port.width)
-}
 
 /// The control registers of the ring of the top's port `ring`: its base
 /// address, then [`tapa_ir::ring_registers`].
@@ -81,14 +64,16 @@ pub(super) fn instantiate_rings(
     design: DesignView<'_>,
     modules: &mut ModuleTable<'_>,
     task_name: &str,
+    channels: &Channels<'_>,
 ) -> Result<(), CodegenError> {
     let graph = design.design();
     let task = &graph.tasks[task_name];
     for ring in graph.rings() {
         // The argument's frame channel, or for an AI Engine top's PL kernel
         // the argument's PLIO.
-        let plio = (!task.fifos.contains_key(&ring.port)).then(|| tapa_ir::ring_plio(&ring.port));
-        let width = ring_width(graph, modules, task, &ring)?;
+        let channel = channels.get(ring.port.as_str()).map(|(_, channel)| channel);
+        let plio = channel.is_none().then(|| tapa_ir::ring_plio(&ring.port));
+        let width = ring_width(task, &ring, channel)?;
         let Some(mm) = modules.get_mut(task_name) else {
             continue;
         };
@@ -119,7 +104,7 @@ pub(super) fn instantiate_rings(
         if !ring.input {
             let _ = mm.add_signal(wire(&drained));
         }
-        let plain = plio.is_none() && ring_fifo_width(graph, task_name, task, &ring.port).is_some();
+        let plain = matches!(channel, Some(Channel::Ring { .. }));
         if let Some(plio) = &plio {
             super::fifos::add_plio_adapter(mm, plio, width, !ring.input);
         }
@@ -178,7 +163,7 @@ pub(super) fn instantiate_rings(
 }
 
 /// The parameters of `ring`'s `frame_ring` mover; `plain` when its channel
-/// is an ordinary FIFO (see [`ring_fifo_width`]).
+/// is an ordinary FIFO (see [`Channel::Ring`]).
 fn ring_params(ring: &Ring, width: u32, plain: bool) -> Vec<ParamArg> {
     let mut params = vec![
         ParamArg::new("DATA_WIDTH", Expr::int(u64::from(width))),
@@ -222,17 +207,16 @@ fn add_ring_count(mm: &mut tapa_rtl::mutation::MutableModule, ring: &Ring, drain
 /// The bits of an element of `ring`: its channel's, or for an AI Engine
 /// top's PL kernel its argument's.
 fn ring_width(
-    graph: &tapa_ir::TaskGraph,
-    modules: &ModuleTable<'_>,
     task: &tapa_ir::Task,
     ring: &Ring,
+    channel: Option<&Channel>,
 ) -> Result<u32, CodegenError> {
-    let unresolved = || CodegenError::FifoWidthUnresolved(ring.port.clone());
-    let width = match task.fifos.get(&ring.port) {
-        Some(fifo) => match frame_channel(graph, modules, task, &ring.port, fifo)? {
-            Some(channel) => channel.data_width(),
-            None => ring_fifo_width(graph, &graph.top, task, &ring.port).ok_or_else(unresolved)?,
-        },
+    let width = match channel {
+        Some(Channel::Frame { channel, .. }) => channel.data_width(),
+        Some(Channel::Ring { element_width }) => *element_width,
+        Some(Channel::Buffered { .. } | Channel::External) => {
+            return Err(CodegenError::FifoWidthUnresolved(ring.port.clone()));
+        }
         None => task.port(&ring.port).map_or(0, |port| port.width),
     };
     if !(8..=512).contains(&width) || !width.is_power_of_two() {

@@ -21,7 +21,7 @@ use tapa_protocol::{
 };
 use tapa_rtl::builder::{ContinuousAssign, Expr, ModuleInstance, ParamArg, PortArg};
 use tapa_rtl::module::sanitize_array_name;
-use tapa_rtl::mutation::{wire, MutableModule};
+use tapa_rtl::mutation::MutableModule;
 
 use crate::error::CodegenError;
 use crate::state::views::ModuleTable;
@@ -233,14 +233,7 @@ pub(super) fn declare_frame_channel_wires(
 ) {
     let base = sanitize_array_name(name);
     let elements = |mm: &mut MutableModule, wires: &str, suffixes: &[&str]| {
-        for suffix in suffixes {
-            let wire_name = format!("{wires}{suffix}");
-            let _ = mm.add_signal(if matches!(*suffix, "_din" | "_dout") {
-                super::width_wire(&wire_name, channel.data_width + 1)
-            } else {
-                wire(&wire_name)
-            });
-        }
+        super::fifos::declare_stream_wires(mm, wires, channel.copy_width(), suffixes);
     };
     for (view, cat, stream_suffixes) in [
         (
