@@ -20,6 +20,7 @@ use tapa_ir::{Arg, ArgSource, MemoryGeometry, SynthTarget, Task};
 use tapa_rtl::builder::Expr;
 use tapa_rtl::module::sanitize_array_name;
 use tapa_rtl::port::{Direction, Port, Width};
+use tapa_rtl::VerilogModule;
 
 use self::axi_pipeline::DirectAxiPipelinePlan;
 use self::distributed_control::DistributedControlPlan;
@@ -329,6 +330,21 @@ impl ControlSource<'_> {
             }
         }
     }
+}
+
+/// Resolve stream peek ports for both child wiring and upper port replacement.
+/// HLS puts the index before or after `_peek`. The usual stream lookup also
+/// handles scalar infixes and one-channel arrays that drop the index.
+fn resolve_peek_port_name(module: &VerilogModule, name: &str, suffix: &str) -> Option<String> {
+    if let Some((base, index, tail)) = tapa_ir::port::array_parts(name) {
+        let candidate = format!("{base}_peek_{index}{tail}{suffix}");
+        if module.find_port(&candidate).is_some() {
+            return Some(candidate);
+        }
+    }
+    module
+        .get_port_of(name, &format!("_peek{suffix}"))
+        .map(|p| p.name.clone())
 }
 
 /// The child's M-AXI interface through which its port `port` reaches

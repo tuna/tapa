@@ -213,9 +213,14 @@ The other end of the stream may be a frame port or an ordinary `istream` /
 `ostream`, which sees the frames' elements in order. The stream is still a
 `tapa::stream<T, Depth>`, or a stream port the invoking upper task takes and
 hands on, up to the stream's declaration or the kernel's own stream
-argument. A leaf can take both ends of a feedback stream through separate
-input and output ports. If it releases a frame and then reads those elements
-back, call `tapa::fence()` between the release and the first read. This keeps
+argument. Both host simulation and the compiler bind a frame port to one
+channel of a stream array. Pass `streams[i]` to select a channel or
+`streams` to use the next one. Other channels can still carry ordinary
+streams.
+
+A leaf can take both ends of a feedback stream through separate input and
+output ports. If it releases a frame and then reads those elements back,
+call `tapa::fence()` between the release and the first read. This keeps
 HLS from scheduling the read before the frame is available. See the
 [fence reference](../reference/api.md#tapafence).
 

@@ -459,7 +459,8 @@ impl TaskGraph {
     /// The frame size of the port `port` of `task` when the port moves
     /// frames by view: a leaf's `iframes` / `oframes`, or an upper task's
     /// stream port bound to one below it, which then carries the view's
-    /// signals through the upper task.
+    /// signals through the upper task. A stream array forwards each
+    /// channel independently under its indexed name.
     #[must_use]
     pub fn view_frame(&self, task: &str, port: &str) -> Option<u32> {
         self.reached_frame(task, port, false)
@@ -483,10 +484,7 @@ impl TaskGraph {
                 if own.frame.is_some() {
                     return own.frame;
                 }
-            } else if !leaf
-                && matches!(own.cat, ArgCategory::Istream | ArgCategory::Ostream)
-                && visited.insert((task, port))
-            {
+            } else if !leaf && own.cat.is_stream() && visited.insert((task, port)) {
                 // Preserve definition order and the first binding in each.
                 pending.extend(def.tasks.iter().rev().filter_map(|(child, instances)| {
                     let (name, _) = instances

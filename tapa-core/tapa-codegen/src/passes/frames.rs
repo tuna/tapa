@@ -12,12 +12,14 @@
 //! A channel whose ends the floorplan puts in different slots is copied
 //! (see [`Part`]).
 
+use std::collections::BTreeMap;
+
 use tapa_ir::interconnect::EndpointRole;
 use tapa_ir::port::ArgCategory;
 use tapa_ir::{frame_channel_half_instance_names, InterconnectDefinition, Task, TaskGraph};
 use tapa_protocol::{
-    frame_signal_width, frame_signals, stream_peek_port_name, FrameSignal, PortDir,
-    FRAME_BANK_BITS, HANDSHAKE_CLK, HANDSHAKE_RST, ISTREAM_SUFFIXES, OSTREAM_SUFFIXES,
+    frame_signal_width, frame_signals, FrameSignal, PortDir, FRAME_BANK_BITS, HANDSHAKE_CLK,
+    HANDSHAKE_RST, ISTREAM_SUFFIXES, OSTREAM_SUFFIXES,
 };
 use tapa_rtl::builder::{ContinuousAssign, Expr, ModuleInstance, ParamArg, PortArg};
 use tapa_rtl::module::sanitize_array_name;
@@ -293,33 +295,53 @@ pub(super) fn thread_views(graph: &TaskGraph, modules: &mut ModuleTable<'_>, tas
     let (Some(task), Some(mm)) = (graph.tasks.get(task_name), modules.get_mut(task_name)) else {
         return;
     };
+    // Bindings name each channel of an array separately. Only a channel
+    // forwarded to a view changes interface, even in a mixed array.
+    let mut views = BTreeMap::<&str, Vec<_>>::new();
+    for (child, instances) in &task.tasks {
+        for (child_port, arg) in instances.iter().flat_map(|instance| &instance.args) {
+            let Some(name) = arg.name() else { continue };
+            if !arg.cat.is_stream() || task.fifos.contains_key(name) {
+                continue;
+            }
+            let Some(frame) = graph.view_frame(child, child_port) else {
+                continue;
+            };
+            if let Some(port) = task.port(name) {
+                views.entry(&port.name).or_default().push((name, frame));
+            }
+        }
+    }
+    // Keep the upper task's declaration order independent of its invocations.
     for port in &task.ports {
-        let Some(frame) = graph.view_frame(task_name, &port.name) else {
-            continue;
-        };
-        let (cat, suffixes) = if port.cat.is_input_stream() {
-            (ArgCategory::Iframes, ISTREAM_SUFFIXES)
-        } else {
-            (ArgCategory::Oframes, OSTREAM_SUFFIXES)
-        };
-        let base = sanitize_array_name(&port.name);
-        let mut stale: Vec<String> = suffixes
-            .iter()
-            .filter_map(|suffix| mm.inner.get_port_of(&port.name, suffix))
-            .map(|port| port.name.clone())
-            .collect();
-        stale.extend(
-            ISTREAM_SUFFIXES
-                .iter()
-                .map(|suffix| stream_peek_port_name(&base, suffix)),
-        );
-        for name in stale {
-            mm.remove_port(&name);
+        for (name, frame) in views.remove(port.name.as_str()).unwrap_or_default() {
+            thread_view(mm, name, port, frame);
         }
-        let mut ports = Vec::new();
-        crate::template::add_frames_ports(&mut ports, &port.name, cat, port.width, frame);
-        for port in ports {
-            let _ = mm.add_port(port);
-        }
+    }
+}
+
+fn thread_view(mm: &mut MutableModule, name: &str, port: &tapa_ir::Port, frame: u32) {
+    let suffixes = if port.cat.is_input_stream() {
+        ISTREAM_SUFFIXES
+    } else {
+        OSTREAM_SUFFIXES
+    };
+    let data = suffixes
+        .iter()
+        .filter_map(|suffix| mm.inner.get_port_of(name, suffix))
+        .map(|port| port.name.clone());
+    let peek = ISTREAM_SUFFIXES
+        .iter()
+        .copied()
+        .chain([""])
+        .filter_map(|suffix| super::resolve_peek_port_name(&mm.inner, name, suffix));
+    let stale: Vec<_> = data.chain(peek).collect();
+    for name in stale {
+        mm.remove_port(&name);
+    }
+    let mut ports = Vec::new();
+    crate::template::add_frames_ports(&mut ports, name, port.cat, port.width, frame);
+    for port in ports {
+        let _ = mm.add_port(port);
     }
 }

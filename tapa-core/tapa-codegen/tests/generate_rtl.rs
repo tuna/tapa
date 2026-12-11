@@ -412,6 +412,90 @@ fn test_generate_rtl_template_stream_array_peek_ports_are_bound() {
     );
 }
 
+/// A frame view crosses a mixed stream array independently of the
+/// neighboring element stream, even when the output array has one channel.
+#[test]
+fn frame_views_forward_only_their_own_array_channels() {
+    use serde_json::json;
+    let top = task("top", "upper", |t| {
+        t["tasks"] = json!({
+            "source": [{"args": {"out_data": {"arg": "q[0]", "cat": "ostream"}}}],
+            "relay": [{"args": {
+                "i[0]": {"arg": "q[0]", "cat": "istream"},
+                "i[1]": {"arg": "q[1]", "cat": "istream"},
+                "o[0]": {"arg": "q[1]", "cat": "ostream"}
+            }}]
+        });
+        t["fifos"] = json!({
+            "q[0]": {"depth": 8, "produced_by": ["source", 0], "consumed_by": ["relay", 0]},
+            "q[1]": {"depth": 8, "produced_by": ["relay", 0], "consumed_by": ["relay", 0]}
+        });
+    });
+    let source = task("source", "lower", |t| {
+        t["synth"] = json!("ignore");
+        t["ports"] = json!([{"cat": "ostream", "name": "out_data", "type": "int", "width": 32}]);
+    });
+    let relay = task("relay", "upper", |t| {
+        t["ports"] = json!([
+            {"cat": "istreams", "name": "i", "type": "int", "width": 32, "chan_count": 2},
+            {"cat": "ostreams", "name": "o", "type": "int", "width": 32, "chan_count": 1}
+        ]);
+        t["tasks"] = json!({"leaf": [{"args": {
+            "items": {"arg": "i[0]", "cat": "istream"},
+            "reader": {"arg": "i[1]", "cat": "iframes"},
+            "writer": {"arg": "o[0]", "cat": "oframes"}
+        }}]});
+    });
+    let leaf = task("leaf", "lower", |t| {
+        t["synth"] = json!("ignore");
+        t["ports"] = json!([
+            {"cat": "istream", "name": "items", "type": "int", "width": 32, "frame": 4},
+            {"cat": "iframes", "name": "reader", "type": "int", "width": 32, "frame": 4},
+            {"cat": "oframes", "name": "writer", "type": "int", "width": 32, "frame": 4}
+        ]);
+    });
+    let mut prog = design(
+        "top",
+        "xilinx-hls",
+        &[
+            ("source", source),
+            ("top", top),
+            ("relay", relay),
+            ("leaf", leaf),
+        ],
+    );
+    prog.schema_version = tapa_ir::graph::SCHEMA_VERSION;
+    prog.validate().unwrap();
+    let rtl = "module relay(
+        input wire [32:0] i_0_dout, i_peek_0_dout, i_1_dout, i_peek_1_dout, o_peek,
+        input wire i_0_empty_n, i_peek_0_empty_n, i_1_empty_n, i_peek_1_empty_n, o_s_full_n,
+        output wire i_0_read, i_peek_0_read, i_1_read, i_peek_1_read, o_s_write,
+        output wire [32:0] o_s_din
+    ); endmodule";
+    let manifest = run_manifest(prog, &["top"], &[("relay", rtl)]);
+    check(
+        rtl_file(&manifest, "top.v"),
+        &[
+            "frame_channel #(",
+            ".i_1_buf_q0(q_1_r_buf_q0)",
+            ".o_0_buf_d0(q_1_w_buf_d0)",
+            ".i_0_dout(q_0_dout)",
+        ],
+        &["q_0_r_buf_q0", "q_1_din"],
+    );
+    check(
+        rtl_file(&manifest, "relay.v"),
+        &[
+            ".reader_buf_q0(i_1_buf_q0)",
+            ".writer_buf_d0(o_0_buf_d0)",
+            ".items_peek_dout(i_peek_0_dout)",
+            "input wire [31:0] i_1_buf_q0",
+            "output wire [31:0] o_0_buf_d0",
+        ],
+        &["i_1_dout", "i_peek_1", "o_s_din", "o_peek"],
+    );
+}
+
 // ------------------------------------------------------------------
 // 3. Top task removes peek ports from istream
 // ------------------------------------------------------------------

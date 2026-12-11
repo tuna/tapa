@@ -3004,6 +3004,7 @@ pub unsafe fn tapa_ir::port::Port::clone_to_uninit(&self, *mut u8)
 impl<T> core::convert::From<T> for tapa_ir::port::Port
 pub fn tapa_ir::port::Port::from(T) -> T
 impl<T> serde_core::de::DeserializeOwned for tapa_ir::port::Port where T: for<'de> serde_core::de::Deserialize<'de>
+pub fn tapa_ir::port::array_parts(&str) -> core::option::Option<(&str, &str, &str)>
 pub fn tapa_ir::port::sanitize_array_name(&str) -> alloc::string::String
 pub fn tapa_ir::port::sanitize_identifier_name(&str) -> alloc::string::String
 pub mod tapa_ir::synth_target

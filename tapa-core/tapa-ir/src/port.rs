@@ -4,9 +4,11 @@ use serde::{Deserialize, Serialize};
 use std::str::FromStr;
 use strum::{EnumString, IntoStaticStr};
 
-/// Split the first index from a binding. Hierarchy transforms can
-/// forward an indexed expression even when it is not an identifier.
-pub(crate) fn array_parts(name: &str) -> Option<(&str, &str, &str)> {
+/// Split a binding at its first bracketed index into base, index and tail.
+/// This preserves the spelling of all three pieces, even for expressions
+/// that are not identifiers.
+#[must_use]
+pub fn array_parts(name: &str) -> Option<(&str, &str, &str)> {
     let (base, rest) = name.split_once('[')?;
     let (index, suffix) = rest.split_once(']')?;
     Some((base, index, suffix))
