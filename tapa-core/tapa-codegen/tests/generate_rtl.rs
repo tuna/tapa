@@ -837,13 +837,13 @@ fn test_generate_rtl_vitis_top_streams_use_axis_adapters() {
 }
 
 /// A top port the AI Engine PL projection adds has no HLS-made AXIS ports
-/// (the top's C++ never named it): codegen declares them, and a stream into
-/// the AI Engine asserts TLAST on every beat.
+/// (the top's C++ never named it). For a 512-bit element on a 64-bit PLIO,
+/// mark only the final beat and keep all eight bytes of every beat.
 #[test]
-fn test_generate_rtl_plio_ports_get_axis_ports_and_per_beat_tlast() {
+fn test_generate_rtl_plio_ports_mark_the_last_beat_of_each_element() {
     let top = task("top", "upper", |t| {
         t["ports"] = serde_json::json!([
-            {"cat": "ostream", "name": "a_q", "type": "float", "width": 32, "aie_plio": 32},
+            {"cat": "ostream", "name": "a_q", "type": "vec16i", "width": 512, "aie_plio": 64},
             {"cat": "istream", "name": "c_q", "type": "float", "width": 32, "aie_plio": 32}
         ]);
         t["tasks"] = serde_json::json!({
@@ -857,7 +857,7 @@ fn test_generate_rtl_plio_ports_get_axis_ports_and_per_beat_tlast() {
     });
     let load = task("load", "lower", |t| {
         t["ports"] = serde_json::json!([
-            {"cat": "ostream", "name": "out", "type": "float", "width": 32}
+            {"cat": "ostream", "name": "out", "type": "vec16i", "width": 512}
         ]);
     });
     let store = task("store", "lower", |t| {
@@ -887,7 +887,7 @@ fn test_generate_rtl_plio_ports_get_axis_ports_and_per_beat_tlast() {
                 "module load(\n\
                  input wire ap_clk,\n\
                  input wire ap_rst_n,\n\
-                 output wire [32:0] out_s_din,\n\
+                 output wire [512:0] out_s_din,\n\
                  input wire out_s_full_n,\n\
                  output wire out_s_write\n\
                  );\nendmodule",
@@ -908,16 +908,18 @@ fn test_generate_rtl_plio_ports_get_axis_ports_and_per_beat_tlast() {
     check(
         top_v,
         &[
-            "output wire [31:0] a_q_TDATA",
+            "output wire [63:0] a_q_TDATA",
             "input wire a_q_TREADY",
             "output wire a_q_TLAST",
+            "output wire [7:0] a_q_TKEEP",
+            "assign a_q_TKEEP = 8'b11111111;",
             "input wire [31:0] c_q_TDATA",
             "output wire c_q_TREADY",
-            ".m_axis_tlast(a_q_eot_unused)",
-            "assign a_q_TLAST = 1'b1;",
+            ".s_stream_din({1'b1, a_q_din[511:0]})",
+            ".m_axis_tlast(a_q_TLAST)",
             ".s_axis_tlast(1'b0)",
         ],
-        &[".m_axis_tlast(a_q_TLAST)", ".s_axis_tlast(c_q_TLAST)"],
+        &["assign a_q_TLAST", ".s_axis_tlast(c_q_TLAST)"],
     );
 }
 

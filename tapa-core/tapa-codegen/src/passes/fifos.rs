@@ -169,26 +169,37 @@ fn axis_adapter(
         if plio || mm.inner.find_port(&wire).is_some() {
             mm.require_port(Port::new(&wire, direction, Width::bits(bits)))?;
         }
-        // A PLIO marks every beat with TLAST, never a stream termination.
-        let value = match (plio, input, suffix) {
-            (true, true, "TLAST") => Expr::lit("1'b0"),
-            (true, false, "TLAST") => {
-                let unused = format!("{name}_eot_unused");
-                mm.require_wire(&unused, 1)?;
-                mm.drive(wire, Expr::lit("1'b1"));
-                Expr::ident(unused)
-            }
-            _ => Expr::ident(wire),
+        // Incoming PLIO TLAST ends an element, never the stream.
+        let value = if plio && input && suffix == "TLAST" {
+            Expr::lit("1'b0")
+        } else {
+            Expr::ident(wire)
         };
         let pin = format!("{axis_side}_axis_{}", suffix.to_ascii_lowercase());
         axis.push(PortArg::new(pin, value));
     }
+    // Every byte of a PLIO beat belongs to the element, including at TLAST.
+    let keep = format!("{name}_TKEEP");
+    if !input && (plio || mm.inner.find_port(&keep).is_some()) {
+        let bytes = (axis_width / u8::BITS).max(1);
+        mm.require_port(Port::new(&keep, Output, Width::bits(bytes)))?;
+        mm.drive(
+            keep,
+            Expr::lit(format!("{bytes}'b{}", "1".repeat(bytes as usize))),
+        );
+    }
     let stream = stream_ports(!input).iter().map(|pin| {
         let suffix = pin.suffix;
-        PortArg::signal(
-            format!("{stream_side}_stream{suffix}"),
-            format!("{name}{suffix}"),
-        )
+        let signal = Expr::ident(format!("{name}{suffix}"));
+        // Mark every outgoing PLIO element in the adapter FIFO so TLAST
+        // fires on its final beat. Earlier TLAST halts a 128-bit core read.
+        let value = if plio && !input && pin.is_data {
+            let data = Expr::range(signal, Expr::int(u64::from(width - 1)), Expr::int(0));
+            Expr::concat(vec![Expr::lit("1'b1"), data])
+        } else {
+            signal
+        };
+        PortArg::new(format!("{stream_side}_stream{suffix}"), value)
     });
     let mut ports = vec![
         PortArg::signal("clk", HANDSHAKE_CLK),
@@ -377,17 +388,13 @@ fn connect_external(
         }
     }
     let adapter = if axis {
-        let adapter = axis_adapter(mm, &base, port.width, input, port.plio_axis_width())?;
-        let keep = format!("{base}_TKEEP");
-        if !input && mm.inner.find_port(&keep).is_some() {
-            let keep_width = port.width.div_ceil(u8::BITS).max(1);
-            mm.require_port(Port::new(&keep, Output, Width::bits(keep_width)))?;
-            mm.drive(
-                keep,
-                Expr::lit(format!("{keep_width}'b{}", "1".repeat(keep_width as usize))),
-            );
-        }
-        Some(adapter)
+        Some(axis_adapter(
+            mm,
+            &base,
+            port.width,
+            input,
+            port.plio_axis_width(),
+        )?)
     } else {
         None
     };

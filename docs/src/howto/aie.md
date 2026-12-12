@@ -535,10 +535,12 @@ tapa link --package vadd.xo -o vadd.xclbin
 - `tapa link` finds the sidecars next to the `.xo`, links the graph, PL XOs and
   connectivity into an `.xsa`, and packages that into the `.xclbin`.
 
-A stream into the AI Engine asserts TLAST on every beat, and the last word of
-every element an AI Engine task writes toward the PL carries TLAST, which the
-PL ignores. The AI Engine interface would otherwise hold a lone 32-bit word,
-in either direction, until a second one arrives.
+In both directions, TLAST marks the last word of each element. This
+flushes a lone 32-bit word without interrupting a 128-bit vector read,
+which would halt the core. For example, the PL sends a 512-bit element
+on a 64-bit AXIS port in eight beats, with TKEEP set to `0xff` on all
+eight and TLAST asserted only on the eighth. The tasks use their element
+counts to finish the stream.
 
 ### Hardware emulation
 
@@ -569,10 +571,6 @@ cd package && ./launch_hw_emu.sh \
   -run-app "./pipeline-host --bitstream=pipeline.hw_emu.xclbin"
 ```
 
-In this repository, Bazel's `--config=vck190` cross-builds the host and
-`//tests/functional/aie-gmio:aie-gmio-hw-emu` runs the steps above
-(`--test_env=VERSAL_COMMON=<common image>`).
-
 For a mixed PL and AI Engine design, use the `.xo` from
 [building and linking](#building-and-linking), keeping the graph and
 connectivity files next to it. The graph must be compiled for hardware,
@@ -584,9 +582,23 @@ tapa --work-dir work.out link --package vadd.xo --sim -o vadd.hw_emu.xclbin
 
 Use the same SD packaging command with your Arm host, `vadd.hw_emu.xclbin`,
 `vadd.hw_emu.xsa` and `vadd.libadf.a`. The graph is already a separate file.
-`//tests/functional/aie-roundtrip:aie-roundtrip-hw-emu` exercises this path
-with a 512-bit element crossing between PL and AI Engine tasks four times.
 The VCK5000 uses a PL controller and has no embedded host for this flow.
+
+To test both flows in this repository, set `COMMON` to the extracted
+Versal common image directory containing `Image` and `rootfs.ext4`.
+The tests cross-build their Arm hosts automatically. Use `--config=vck190`
+when building a host separately. Allow time for compilation and packaging
+as well as the emulator, which can run for up to two hours per test.
+
+```bash
+bazel test --test_env=VERSAL_COMMON="$COMMON" --test_timeout=10800 \
+  //tests/functional/aie-gmio:aie-gmio-hw-emu \
+  //tests/functional/aie-roundtrip:aie-roundtrip-hw-emu
+```
+
+The GMIO test moves frames over two lanes. The round trip sends each
+512-bit element across the PL and AI Engine boundary four times. Both
+tests run the host twice on the same boot.
 
 ### Iterating on the AI Engine only
 
