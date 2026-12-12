@@ -75,15 +75,37 @@ impl ArgSpec {
             offset: None,
         }
     }
+
+    /// An mmap binds the address pin `<name>_offset`. A scalar can have
+    /// the same base name as an array lane and binds `<name>` itself.
+    pub(crate) fn register_offset(&self, map: &HashMap<String, u32>) -> Option<u32> {
+        let lookup = |key: &str| {
+            map.get(key).copied().or_else(|| {
+                map.iter().find_map(|(candidate, offset)| {
+                    candidate.eq_ignore_ascii_case(key).then_some(*offset)
+                })
+            })
+        };
+        let direct = || lookup(&self.name);
+        let address = || lookup(&format!("{}_offset", self.name));
+        match self.kind {
+            ArgKind::Mmap { .. } => address().or_else(direct),
+            ArgKind::Scalar { .. } => direct().or_else(address),
+            ArgKind::Stream { .. } => None,
+        }
+    }
 }
 
 /// Resolve the XML names referenced by generated ports and registers.
 /// Preserve the first argument in ID order when a name is repeated.
-pub fn args_by_name(args: &[ArgSpec]) -> HashMap<&str, &ArgSpec> {
-    args.iter()
-        .rev()
-        .map(|arg| (arg.name.as_str(), arg))
-        .collect()
+pub fn args_by_name<'a>(
+    args: impl IntoIterator<Item = &'a ArgSpec>,
+) -> HashMap<&'a str, &'a ArgSpec> {
+    let mut by_name = HashMap::new();
+    for arg in args {
+        by_name.entry(arg.name.as_str()).or_insert(arg);
+    }
+    by_name
 }
 
 #[derive(Debug, Clone)]
@@ -123,7 +145,11 @@ impl KernelSpec {
         self.host_tasks = state.host_tasks;
         let rings = state.graph.rings();
         if self.mode == Mode::Vitis && !rings.is_empty() {
-            let args = args_by_name(&self.args);
+            let args = args_by_name(
+                self.args
+                    .iter()
+                    .filter(|arg| matches!(arg.kind, ArgKind::Mmap { .. })),
+            );
             for ring in rings {
                 let name = tapa_ir::port::sanitize_array_name(&ring.port);
                 let arg = args.get(name.as_str()).ok_or_else(|| {
@@ -135,20 +161,6 @@ impl KernelSpec {
         }
         Ok(())
     }
-}
-
-/// An argument's offset in a control slave's register map (see
-/// [`KernelSpec::scalar_register_map`]), matched without case sensitivity;
-/// an mmap's register is its address, spelled `<name>_offset`.
-pub(crate) fn register_offset(map: &HashMap<String, u32>, name: &str) -> Option<u32> {
-    let lookup = |key: &str| {
-        map.get(key).copied().or_else(|| {
-            map.iter().find_map(|(candidate, offset)| {
-                candidate.eq_ignore_ascii_case(key).then_some(*offset)
-            })
-        })
-    };
-    lookup(name).or_else(|| lookup(&format!("{name}_offset")))
 }
 
 /// Normalize a scalar argument's raw bytes to exactly the width declared

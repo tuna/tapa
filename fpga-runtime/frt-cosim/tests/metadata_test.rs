@@ -517,11 +517,13 @@ fn similarly_named_tapa_json_is_not_accepted_as_state() {
 /// pass cosimulation. The slave is HLS's for an mmap, a `tapa::u<80>` (three
 /// data words) and an `int`; the bad `kernel.xml` gives the `tapa::u<80>`
 /// four words, as TAPA once did, which puts the `int` one word too far.
+/// The mmap's address and scalar have separate registers even when their
+/// kernel argument names coincide, as for an array lane and a scalar.
 #[test]
 fn kernel_xml_offsets_must_match_the_control_slave() {
     use std::io::Write as _;
 
-    const SLAVE: &str = "localparam\n    ADDR_RESULT_OFFSET_DATA_0 = 6'h10,\n    \
+    const SLAVE: &str = "localparam\n    ADDR_A_OFFSET_DATA_0 = 6'h10,\n    \
                          ADDR_A_DATA_0 = 6'h1c,\n    ADDR_B_DATA_0 = 6'h2c;\n";
     let dir = tempfile::tempdir().expect("tempdir");
     let package = |b_offset: &str| {
@@ -535,7 +537,7 @@ fn kernel_xml_offsets_must_match_the_control_slave() {
 <root>
   <kernel name="Top">
     <args>
-      <arg name="result" addressQualifier="1" id="0" port="m_axi_result" size="0x8" offset="0x10" hostSize="0x8" type="uint64_t*"/>
+      <arg name="a" addressQualifier="1" id="0" port="m_axi_a" size="0x8" offset="0x10" hostSize="0x8" type="uint64_t*"/>
       <arg name="a" addressQualifier="0" id="1" port="s_axi_control" size="0xc" offset="0x1c" hostSize="0x10" type="tapa::u&lt;80&gt;"/>
       <arg name="b" addressQualifier="0" id="2" port="s_axi_control" size="0x4" offset="{b_offset}" hostSize="0x4" type="int"/>
     </args>

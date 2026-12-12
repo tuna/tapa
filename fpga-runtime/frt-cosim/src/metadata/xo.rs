@@ -1,5 +1,5 @@
 use super::kernel_xml::{self, KernelXml};
-use super::{register_offset, ArgKind, KernelSpec, Mode};
+use super::{KernelSpec, Mode};
 use crate::error::{CosimError, Result};
 use std::collections::HashMap;
 
@@ -25,11 +25,7 @@ pub(super) fn check_register_offsets(
     slave: &HashMap<String, u32>,
 ) -> Result<()> {
     for arg in &parsed.args {
-        if matches!(arg.kind, ArgKind::Stream { .. }) {
-            continue;
-        }
-        let (Some(declared), Some(decoded)) = (arg.offset, register_offset(slave, &arg.name))
-        else {
+        let (Some(declared), Some(decoded)) = (arg.offset, arg.register_offset(slave)) else {
             continue;
         };
         if declared != decoded {

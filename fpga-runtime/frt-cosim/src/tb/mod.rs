@@ -5,7 +5,7 @@ pub mod xsim;
 use std::collections::HashMap;
 
 use crate::error::{CosimError, Result};
-use crate::metadata::{normalized_scalar_bytes, register_offset, ArgKind, KernelSpec, Mode};
+use crate::metadata::{normalized_scalar_bytes, ArgKind, ArgSpec, KernelSpec, Mode};
 
 pub(crate) struct ScalarWord {
     pub reg_offset: u32,
@@ -19,14 +19,15 @@ pub(crate) struct ScalarWord {
 /// would land on offset 0 and silently corrupt the kernel state — hard
 /// error instead. HLS-mode testbenches drive the ports directly and
 /// never touch the register file, so no offset is fine.
-fn required_register_offset(spec: &KernelSpec, name: &str) -> Result<u32> {
-    match register_offset(&spec.scalar_register_map, name) {
+fn required_register_offset(spec: &KernelSpec, arg: &ArgSpec) -> Result<u32> {
+    match arg.register_offset(&spec.scalar_register_map) {
         Some(offset) => Ok(offset),
         None if spec.mode == Mode::Hls => Ok(0),
         None => Err(CosimError::Metadata(format!(
-            "no control register offset for arg {name:?}: the s_axi control register map is \
+            "no control register offset for arg {:?}: the s_axi control register map is \
              missing or incomplete (the map is read from packaged Verilog named \
-             *_control_s_axi.v or s_axi_control.v)"
+             *_control_s_axi.v or s_axi_control.v)",
+            arg.name
         ))),
     }
 }
@@ -151,7 +152,7 @@ pub(crate) fn classify_args(
     for arg in &spec.args {
         match &arg.kind {
             ArgKind::Mmap { data_width, .. } => {
-                let offset = required_register_offset(spec, &arg.name)?;
+                let offset = required_register_offset(spec, arg)?;
                 mmaps.push(MmapArg::new(
                     naming,
                     &arg.name,
@@ -162,7 +163,7 @@ pub(crate) fn classify_args(
                 ));
             }
             ArgKind::Scalar { width } => {
-                let offset = required_register_offset(spec, &arg.name)?;
+                let offset = required_register_offset(spec, arg)?;
                 let bytes =
                     normalized_scalar_bytes(*width, scalar_values.get(&arg.id).map(Vec::as_slice));
                 scalars.push(ScalarArg::new(
@@ -453,8 +454,8 @@ pub(crate) fn scalar_words(base_offset: u32, bytes: &[u8]) -> Vec<ScalarWord> {
 
 #[cfg(test)]
 mod tests {
+    use super::direct_offset_port_name;
     use super::{classify_args, port_declaration, KernelSpec, Mode};
-    use super::{direct_offset_port_name, register_offset};
     use crate::metadata::{ArgKind, ArgSpec};
     use std::collections::HashMap;
 
@@ -519,14 +520,8 @@ mod tests {
 
     #[test]
     fn register_offset_matches_verilog_name_case_insensitively() {
-        let spec = scalar_spec(
-            Mode::Vitis,
-            HashMap::from([("L3_OUT_DIST".to_owned(), 0x1c_u32)]),
-        );
-        assert_eq!(
-            register_offset(&spec.scalar_register_map, "l3_out_dist"),
-            Some(0x1c)
-        );
+        let spec = scalar_spec(Mode::Vitis, HashMap::from([("N".to_owned(), 0x1c_u32)]));
+        assert_eq!(classify_offsets(&spec).expect("classify"), [0x1c]);
     }
 
     #[test]

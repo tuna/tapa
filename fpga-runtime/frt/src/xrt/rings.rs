@@ -105,7 +105,10 @@ pub(super) struct XrtRing {
 /// `tapa_ir::ring_registers` beside it. Their registers are no argument
 /// the host program sets.
 pub(super) fn ring_args(args: &[ArgSpec]) -> Vec<(&ArgSpec, [&ArgSpec; 3])> {
-    let by_name = args_by_name(args);
+    let by_name = args_by_name(
+        args.iter()
+            .filter(|arg| matches!(arg.kind, ArgKind::Scalar { .. })),
+    );
     args.iter()
         .filter(|arg| matches!(arg.kind, ArgKind::Mmap { .. }))
         .filter_map(|arg| {
