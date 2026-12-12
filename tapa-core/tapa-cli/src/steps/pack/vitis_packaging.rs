@@ -371,20 +371,12 @@ fn top_rtl_m_axi_bases(
         if axi_subport_from_suffix(suffix) != "DATA" {
             continue;
         }
-        // Both directions describe the same bus. Leave an opaque range
-        // unresolved without discarding the other direction's known width.
-        let Some(bits) = port.bit_width_with_parameters(&module.parameters) else {
-            continue;
-        };
-        let previous = width.get_or_insert(bits);
-        if *previous != bits {
-            return Err(CliError::Codegen(format!(
-                "top RTL `{}` has conflicting data widths on `{M_AXI_PREFIX}{base}`: \
-                 {} is {bits} bits, expected {previous}",
-                rtl_path.display(),
-                port.name,
-            )));
-        }
+        tapa_codegen::m_axi::merge_data_width(width, &module, port).map_err(|conflict| {
+            CliError::Codegen(format!(
+                "top RTL `{}` has conflicting data widths on `{M_AXI_PREFIX}{base}`: {conflict}",
+                rtl_path.display()
+            ))
+        })?;
     }
     Ok(out)
 }

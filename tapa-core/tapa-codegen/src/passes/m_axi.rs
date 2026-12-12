@@ -10,11 +10,28 @@ use tapa_rtl::builder::{ContinuousAssign, Expr, ModuleInstance, ParamArg, PortAr
 use tapa_rtl::module::sanitize_array_name;
 use tapa_rtl::mutation::MutableModule;
 use tapa_rtl::port::Port;
+use tapa_rtl::VerilogModule;
 
 use super::{child_memory_interface, port_with_width, width_wire, OPTIONAL_AXI_ADDRESS_PORTS};
 use crate::error::CodegenError;
 use crate::rtl_state::MMapConnection;
 use crate::state::views::{ModuleTable, OutputSet};
+
+/// Merge one RDATA or WDATA declaration into its physical bus width.
+/// Opaque bounds cannot override a known width in the other direction.
+pub fn merge_data_width(
+    width: &mut Option<u32>,
+    module: &VerilogModule,
+    pin: &Port,
+) -> Result<(), String> {
+    if let Some(bits) = pin.bit_width_with_parameters(&module.parameters) {
+        let expected = width.get_or_insert(bits);
+        if *expected != bits {
+            return Err(format!("{} is {bits} bits, expected {expected}", pin.name));
+        }
+    }
+    Ok(())
+}
 
 /// Add M-AXI ports for a single memory-mapped argument to a module.
 ///

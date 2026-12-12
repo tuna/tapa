@@ -13,7 +13,6 @@ use std::collections::BTreeMap;
 use tapa_ir::task::TaskLevel;
 use tapa_ir::{MemoryGeometry, Port as IrPort};
 use tapa_protocol::{m_axi_compact_ports, AxiPort, AxiWidth, AXI_ADDR_WIDTH};
-use tapa_rtl::port::Port as RtlPort;
 
 use crate::error::CodegenError;
 use crate::state::rtl_state::{routing_id_bits, TopologyWithRtl};
@@ -302,20 +301,20 @@ impl TopologyWithRtl {
                 continue;
             }
 
-            let child = self.data_design().tasks.get(child_task_name);
-            let port = child.and_then(|task| task.port(child_port_name));
-            let upper = child
-                .filter(|task| task.level == TaskLevel::Upper)
-                .and_then(|_| done.get(child_task_name));
-            let (child_id_width, child_threads, child_bus_width) =
-                self.child_mmap_summary(child_task_name, child_port_name, upper);
-
             // Group by parent scope arg name, not child port name. An
             // mmap never binds a constant, so an unnamed one has no
             // connection to record.
             let Some(parent_arg_name) = arg.name() else {
                 continue;
             };
+            let child = self.data_design().tasks.get(child_task_name);
+            let port = child.and_then(|task| task.port(child_port_name));
+            let upper = child
+                .filter(|task| task.level == TaskLevel::Upper)
+                .and_then(|_| done.get(child_task_name));
+            let (child_id_width, child_threads, child_bus_width) =
+                self.child_mmap_summary(child_task_name, child_port_name, upper)?;
+
             let parent_port = task.port(parent_arg_name);
 
             let geometry = merge_mmap_port_metadata(
@@ -379,7 +378,7 @@ impl TopologyWithRtl {
         child_task_name: &str,
         child_port_name: &str,
         upper: Option<&BTreeMap<String, MMapConnection>>,
-    ) -> (u32, u32, Option<u32>) {
+    ) -> Result<(u32, u32, Option<u32>), CodegenError> {
         let (nested_id_width, threads, mut bus_width) = upper
             .and_then(|connections| connections.get(child_port_name))
             .map_or((1, 1, None), |conn| {
@@ -390,29 +389,30 @@ impl TopologyWithRtl {
                 )
             });
         let Some(module) = self.module_map.get(child_task_name) else {
-            return (nested_id_width, threads, bus_width);
+            return Ok((nested_id_width, threads, bus_width));
         };
         let module = &module.inner;
         let prefix = crate::m_axi::wire_prefix(child_port_name);
         let declared = |entry: &AxiPort| module.find_port(&format!("{prefix}{}", entry.suffix));
-        let width = |port: &RtlPort| port.bit_width_with_parameters(&module.parameters);
-
-        // Routing needs at least the widest declared or aggregated ID.
-        // Unlike direct wiring, unresolved widths use the nested minimum.
+        // Routing uses the widest declared or aggregated ID. The direct
+        // floorplan catalog additionally requires agreement.
         let id_width = m_axi_compact_ports()
-            .filter(|port| matches!(port.width_rule(), AxiWidth::Id))
+            .filter(|entry| matches!(entry.width_rule(), AxiWidth::Id))
             .filter_map(declared)
-            .filter_map(width)
+            .filter_map(|pin| pin.bit_width_with_parameters(&module.parameters))
             .fold(nested_id_width, u32::max);
         if upper.is_none() {
-            // Either data channel can state the physical bus width. A
-            // symbolic range on one does not hide a known width on the other.
-            bus_width = m_axi_compact_ports()
-                .filter(|port| matches!(port.width_rule(), AxiWidth::Data))
+            for pin in m_axi_compact_ports()
+                .filter(|entry| matches!(entry.width_rule(), AxiWidth::Data))
                 .filter_map(declared)
-                .find_map(width);
+            {
+                crate::m_axi::merge_data_width(&mut bus_width, module, pin)
+                    .map_err(|conflict| CodegenError::InvalidMmapConnection(format!(
+                        "child `{child_task_name}` has conflicting data widths on `{prefix}`: {conflict}"
+                    )))?;
+            }
         }
-        (id_width, threads, bus_width)
+        Ok((id_width, threads, bus_width))
     }
 }
 

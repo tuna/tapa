@@ -1554,6 +1554,27 @@ fn test_generate_rtl_m_axi_port_takes_the_leafs_bus_width() {
             &["[95:0]"],
         );
     }
+
+    // A single physical bus cannot carry two conflicting known widths.
+    for floorplan in [None, Some(Vec::new())] {
+        let mut state = direct_axi_state_with(floorplan, 96, 128);
+        let child = compact_m_axi_child_module_src(128)
+            .replace("[127:0] m_axi_data_WDATA", "[63:0] m_axi_data_WDATA");
+        state.module_map.remove("reader");
+        state.attach_module("reader", parse_module(&child)).unwrap();
+        let error = generate_rtl(&mut state).expect_err("inconsistent physical widths");
+        check(
+            &error.to_string(),
+            &[
+                "conflicting data widths",
+                "m_axi_data_WDATA",
+                "64 bits",
+                "128",
+            ],
+            &[],
+        );
+        assert!(state.fsm_modules.is_empty());
+    }
 }
 
 #[test]
