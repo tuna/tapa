@@ -139,12 +139,13 @@ impl<B: Backend> Device for B {
         for (address, word) in self.control().image(|index| self.buffer_address(index))? {
             self.ctrl_write(address, word)?;
         }
-        let started = Instant::now();
-        self.ctrl_write(self.control().kernel.base_address, CTRL_START)?;
+        // START can reach the kernel before a BAR sync or a simulator
+        // reply fails. Keep the bindings live until DONE in either case.
         let control = self.control_mut();
         control.compute_ns = 0;
-        control.state = ExecutionState::Running(started);
-        Ok(())
+        control.state = ExecutionState::Running(Instant::now());
+        let address = control.kernel.base_address;
+        self.ctrl_write(address, CTRL_START)
     }
 
     /// The DONE bit, latching the compute time on the running→finished edge.

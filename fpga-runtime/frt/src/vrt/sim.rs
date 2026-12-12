@@ -469,6 +469,7 @@ mod tests {
     struct FakeState {
         requests: Vec<RecordedRequest>,
         registers: BTreeMap<u64, u32>,
+        lose_start_reply: bool,
         memory: BTreeMap<u64, Vec<u8>>,
         closed: bool,
     }
@@ -521,11 +522,11 @@ mod tests {
                         .as_u64()
                         .and_then(|value| u32::try_from(value).ok())
                         .expect("register value");
-                    self.state
-                        .lock()
-                        .expect("fake state")
-                        .registers
-                        .insert(address, value);
+                    let mut state = self.state.lock().expect("fake state");
+                    state.registers.insert(address, value);
+                    if address == BASE && state.lose_start_reply {
+                        return Err(FrtError::Vrt("lost START reply".into()));
+                    }
                     Ok(b"OK".to_vec())
                 }
                 "populate" => {
@@ -742,6 +743,17 @@ mod tests {
         device.read_from_device().expect("finish and download");
         assert_eq!(host, [9, 8, 7, 6]);
         assert!(device.is_finished().expect("finished"));
+
+        // A failed reply to a second START cannot reuse the old DONE.
+        state.lock().expect("fake state").lose_start_reply = true;
+        device.exec().expect_err("lost START reply");
+        assert!(!device.is_finished().expect("still running"));
+        assert!(device.set_scalar_arg(1, &8_u32.to_le_bytes()).is_err());
+        state.lock().expect("fake state").registers.insert(BASE, 2);
+        device.finish().expect("new DONE");
+        device
+            .set_scalar_arg(1, &8_u32.to_le_bytes())
+            .expect("idle");
         assert!(device
             .kill()
             .expect_err("kill is unsupported")
