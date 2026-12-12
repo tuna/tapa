@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 
 use crate::error::CodegenError;
-use crate::rtl_state::routing_id_bits;
+use crate::rtl_state::{routing_id_bits, TopologyWithRtl};
 use crate::state::ModuleTable;
 use tapa_ir::{floorplanned_fifo_storage_depth, FifoBindings, FloorplanResult, RoutedChannel};
 
@@ -206,12 +206,14 @@ fn axis_adapter(
 /// Only a ring mover needs the element width after this pass. Keep external
 /// adapters after all storage instances in the emitted module.
 pub(super) fn instantiate_fifos<'a>(
-    graph: &'a tapa_ir::TaskGraph,
-    modules: &mut ModuleTable,
+    state: &'a TopologyWithRtl,
+    mut parent: Option<&mut MutableModule>,
     task_name: &str,
-    floorplanned: bool,
     stream_levels: &BTreeMap<String, u32>,
 ) -> Result<BTreeMap<&'a str, RingChannel>, CodegenError> {
+    let graph = state.data_design();
+    let modules = &state.module_map;
+    let floorplanned = state.floorplan.is_some();
     let task = &graph.tasks[task_name];
     let mut rings = BTreeMap::new();
     let mut adapters = Vec::new();
@@ -243,8 +245,7 @@ pub(super) fn instantiate_fifos<'a>(
         } else {
             None
         };
-        let mut module = modules.get_mut(task_name);
-        if let Some(mm) = module.as_deref_mut() {
+        if let Some(mm) = parent.as_deref_mut() {
             if let Some(channel) = &frame {
                 instantiate_frame_channel(mm, name, channel, level.is_some())?;
             }
@@ -258,10 +259,10 @@ pub(super) fn instantiate_fifos<'a>(
             }
         }
         if fifo.definition.depth.is_none() && ring.is_none() {
-            adapters.extend(connect_external(module, name, &fifo, axis)?);
+            adapters.extend(connect_external(parent.as_deref_mut(), name, &fifo, axis)?);
         }
     }
-    if let Some(mm) = modules.get_mut(task_name) {
+    if let Some(mm) = parent {
         for adapter in adapters {
             mm.add_instance(adapter);
         }
@@ -280,8 +281,7 @@ fn resolve_fifo_width(
     producer: &tapa_ir::FifoEndpoint<'_>,
     fifo_name: &str,
 ) -> Result<u32, CodegenError> {
-    let rtl = modules.get(&producer.reference.0).and_then(|module| {
-        let header = &module.inner;
+    let rtl = modules.get(&producer.reference.0).and_then(|header| {
         let data = [OSTREAM_PORTS, ISTREAM_PORTS].map(|[data, ..]| data.suffix);
         let width =
             |port: &tapa_rtl::port::Port| port.bit_width_with_parameters(&header.parameters);
@@ -388,7 +388,6 @@ fn connect_external(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::rtl_state::TopologyWithRtl;
     use tapa_rtl::mutation::MutableModule;
 
     #[test]
@@ -601,13 +600,10 @@ mod tests {
 
         state.module_map.insert(
             "producer".into(),
-            MutableModule::from_parsed(
-                tapa_rtl::VerilogModule::parse(
-                    "module producer #(parameter WIDTH = 17) \
-                     (output wire [WIDTH - 1:0] narrow_s_din, output wire [2 * WIDTH - 1:0] wide_0_s_din); endmodule",
-                )
-                .unwrap(),
-            ),
+            tapa_rtl::VerilogModule::parse(
+                "module producer #(parameter WIDTH = 17) \
+                 (output wire [WIDTH - 1:0] narrow_s_din, output wire [2 * WIDTH - 1:0] wide_0_s_din); endmodule",
+            ).unwrap().into(),
         );
         assert_eq!(
             resolve_fifo_width(&state.module_map, &narrow, "narrow_fifo").unwrap(),

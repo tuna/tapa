@@ -2,10 +2,7 @@
 
 use std::collections::{btree_map::Entry, BTreeMap, BTreeSet};
 
-use tapa_ir::{task::TaskLevel, SynthTarget};
-
 use crate::error::CodegenError;
-use crate::rtl_state::TopologyWithRtl;
 use crate::support_assets::VerilogAssets;
 
 /// The complete file set `generate_rtl` produces, keyed by the relative
@@ -56,26 +53,10 @@ impl ArtifactManifest {
         Ok(())
     }
 
-    /// The CLI ships lower HLS files verbatim. An ignored task's shell
-    /// serves as both the authoring template and its package placeholder.
-    pub(crate) fn finish(mut self, state: &TopologyWithRtl) -> Result<Self, CodegenError> {
-        for (name, task) in &state.data_design().tasks {
-            if task.synth != SynthTarget::Ignore && task.level != TaskLevel::Upper {
-                continue;
-            }
-            let Some(module) = state.module_map.get(name) else {
-                continue;
-            };
-            let rtl = module.emit()?;
-            if task.synth == SynthTarget::Ignore {
-                self.files.insert(format!("template/{name}.v"), rtl.clone());
-            }
-            self.add_rtl(name, rtl)?;
-        }
-        for (name, module) in &state.fsm_modules {
-            self.add_rtl(&format!("{name}_fsm"), module.emit()?)?;
-        }
-        Ok(self)
+    /// The authoring template and its placeholder share the same shell.
+    pub(crate) fn add_template(&mut self, name: &str, rtl: String) -> Result<(), CodegenError> {
+        self.files.insert(format!("template/{name}.v"), rtl.clone());
+        self.add_rtl(name, rtl)
     }
 
     /// Every shipped file: relative path → content.

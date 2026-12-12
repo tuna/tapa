@@ -10,18 +10,6 @@ use tapa_rtl::port::Width;
 use tapa_rtl::signal::Signal;
 use tapa_rtl::signal::SignalKind::{Reg, Wire};
 
-/// Start a task's FSM module with its external handshake.
-pub fn create_fsm_module<'a>(
-    fsms: &'a mut crate::state::ModuleTable,
-    task_name: &str,
-) -> Result<&'a mut MutableModule, crate::error::CodegenError> {
-    let module = crate::template::fsm_shell(&format!("{task_name}_fsm"))?;
-    Ok(fsms
-        .entry(task_name.to_owned())
-        .insert_entry(module)
-        .into_mut())
-}
-
 /// The encodings are shared for waveform readability. Controllers interact
 /// through handshake wires. Only a child can wait for done after ready.
 #[derive(Clone, Copy)]

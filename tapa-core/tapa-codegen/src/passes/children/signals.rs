@@ -21,13 +21,14 @@ use crate::passes::{
     TaskStageInputs,
 };
 use crate::program;
-use crate::rtl_state::MMapConnection;
+use crate::rtl_state::{MMapConnection, TopologyWithRtl};
 use crate::state::ModuleTable;
 
 /// The parent task and connections shared by its child instances.
 struct ChildStageCtx<'a> {
     design: &'a Design,
-    modules: &'a mut ModuleTable,
+    modules: &'a ModuleTable,
+    parent: Option<&'a mut MutableModule>,
     task_name: &'a str,
     mmap_conns: &'a BTreeMap<String, MMapConnection>,
     is_done_signals: Vec<String>,
@@ -51,15 +52,17 @@ impl ChildStageCtx<'_> {
 /// FSM/start logic goes into the FSM module (not the parent task module).
 /// The FSM module is then instantiated into the parent task module.
 pub fn generate_child_signals(
-    design: &Design,
-    modules: &mut ModuleTable,
+    topology: &TopologyWithRtl,
+    parent: Option<&mut MutableModule>,
     control: &mut TaskControl<'_>,
     task_name: &str,
     inputs: &TaskStageInputs,
 ) -> Result<Vec<String>, crate::error::CodegenError> {
+    let design = topology.data_design();
     let mut stage = ChildStageCtx {
         design,
-        modules,
+        modules: &topology.module_map,
+        parent,
         task_name,
         mmap_conns: &inputs.mmap_conns,
         is_done_signals: Vec::new(),
@@ -72,7 +75,7 @@ pub fn generate_child_signals(
         let local;
         let sig = match control {
             TaskControl::Distributed(plan) => {
-                (*plan).instantiate_child(stage.modules.get_mut(task_name), &name)?
+                (*plan).instantiate_child(stage.parent.as_deref_mut(), &name)?
             }
             TaskControl::Local(_) => {
                 local = InstanceSignals::for_invocation(&name, instance, &inputs.wire_prefix);
@@ -107,7 +110,7 @@ pub fn generate_child_signals(
             stage.is_done_signals.push(drained.clone());
             stage.forward(fsm, Port::new(drained, Direction::Input, None))?;
         }
-        if let Some(parent) = stage.modules.get_mut(task_name) {
+        if let Some(parent) = stage.parent.as_deref_mut() {
             let ports = task_handshake()
                 .map(passthrough)
                 .chain(stage.fsm_portargs)
@@ -128,7 +131,7 @@ fn wire_local_child(
     inst: &ChildInstance<'_>,
 ) -> Result<(), crate::error::CodegenError> {
     let sig = inst.sig;
-    if let Some(parent) = stage.modules.get_mut(stage.task_name) {
+    if let Some(parent) = stage.parent.as_deref_mut() {
         if sig.is_autorun {
             for pin in sig.handshake() {
                 parent.add_signal(Signal::new(sig.name(pin), Wire, None))?;
@@ -186,7 +189,7 @@ fn add_pipeline_stage(
 ) -> Result<(), crate::error::CodegenError> {
     let input = signals.private_name(format!("{output}_in"));
     let register = signals.private_name(format!("{output}_reg"));
-    if let Some(mm) = stage.modules.get_mut(stage.task_name) {
+    if let Some(mm) = stage.parent.as_deref_mut() {
         mm.add_signal(Signal::new(output, Wire, width.clone()))?;
     }
     for (name, direction) in [
@@ -230,11 +233,11 @@ fn add_child_instance(
 ) -> Result<(), tapa_rtl::BuilderError> {
     let (reset_n, bridge_reset) = instance_reset_exprs(distributed, inst.logical_inst_name);
     let graph = stage.design;
-    let Some(parent) = stage.modules.get(stage.task_name) else {
+    let Some(parent) = stage.parent.as_deref_mut() else {
         return Ok(());
     };
     let parent_fifos = &graph.tasks[stage.task_name].fifos;
-    let child_rtl = stage.modules.get(inst.child_name).map(|mm| &mm.inner);
+    let child_rtl = stage.modules.get(inst.child_name).map(AsRef::as_ref);
     let (child_inst, bridges) = inst.build(
         mmaps,
         |name| {
@@ -250,16 +253,13 @@ fn add_child_instance(
         child_rtl,
         reset_n,
     );
-    let has_child_rtl = child_rtl.is_some();
-    if let Some(mm) = stage.modules.get_mut(stage.task_name) {
-        for (binding, bridge) in bridges {
-            binding.add_bridge(mm, &bridge, &bridge_reset)?;
-        }
-        mm.add_instance(child_inst);
-        if has_child_rtl {
-            for binding in mmaps.values().flatten() {
-                binding.pad_ids(mm);
-            }
+    for (binding, bridge) in bridges {
+        binding.add_bridge(parent, &bridge, &bridge_reset)?;
+    }
+    parent.add_instance(child_inst);
+    if child_rtl.is_some() {
+        for binding in mmaps.values().flatten() {
+            binding.pad_ids(parent);
         }
     }
     Ok(())
@@ -273,7 +273,6 @@ fn resolve_child_scalar_width(
     declaration: Option<&tapa_ir::Port>,
 ) -> Option<Width> {
     if let Some(module) = stage.modules.get(child_name) {
-        let module = &module.inner;
         if let Some(port) = module.find_port(port_name) {
             // A child's parameters are out of scope in the parent and FSM.
             // Preserve literal ranges and opaque HLS expressions verbatim.

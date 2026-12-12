@@ -765,7 +765,6 @@ fn resolve_scalar_width(
     port_name: &str,
 ) -> Result<u32, CodegenError> {
     let rtl_width = state.module_map.get(child_name).and_then(|module| {
-        let module = &module.inner;
         module
             .find_port(port_name)?
             .bit_width_with_parameters(&module.parameters)

@@ -78,16 +78,12 @@ impl TopologyWithRtl {
         let interface = &format!("{task_name}.{top_port}");
         let invalid = |reason: &str| invalid_direct_mmap(interface, reason);
         let slave = direct_slave(self.data_design(), task, connection, interface)?;
-        let module = &self
-            .module_map
-            .get(&slave.task)
-            .ok_or_else(|| {
-                invalid(&format!(
-                    "has no RTL module attached for child task `{}`",
-                    slave.task
-                ))
-            })?
-            .inner;
+        let module = self.module_map.get(&slave.task).ok_or_else(|| {
+            invalid(&format!(
+                "has no RTL module attached for child task `{}`",
+                slave.task
+            ))
+        })?;
         let data_width = connection.geometry.data_width();
         let child_port = tapa_ir::port::sanitize_array_name(&slave.port);
         let pins = MmapPins::resolve(Some(module), &child_port, slave.category);

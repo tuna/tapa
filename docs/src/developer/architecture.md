@@ -89,6 +89,11 @@ string-keyed maps or ad hoc JSON.
 | `tapa-xilinx` | Xilinx tool discovery and invocation, platform/XML handling, XO packaging, local/remote runners, SSH transport | Vendor-neutral transforms or floorplan algorithms |
 | `tapa-cli` | Command parsing, step ordering, work-directory layout, state I/O, reports, and user-facing errors | Duplicate engine algorithms |
 
+Floorplan candidates share the parsed HLS interfaces in `tapa-codegen`.
+Code generation edits a local copy of each upper task and emits it and its
+controller directly into the manifest. Parents always read their children's
+source interfaces, so task order and repeated generation preserve the wiring.
+
 The external CBC process used by `tapa-floorplan` is intentionally separate
 from the Xilinx tool drivers in `tapa-xilinx`. Likewise, `tapacc` is a frontend
 process, not a Xilinx tool invocation.

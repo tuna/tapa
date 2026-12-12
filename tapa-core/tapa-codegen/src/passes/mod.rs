@@ -1,5 +1,5 @@
-//! The typed pass pipeline. The driver prepares and validates each task's
-//! inputs before mutation, then lends each pass the fields it needs.
+//! Validate each task's connections and instrument a local copy of its
+//! parent interface. Every child lookup uses the prepared source headers.
 
 pub mod async_mmap;
 mod axi_pipeline;
@@ -15,7 +15,7 @@ mod s_axi;
 use std::collections::{BTreeMap, BTreeSet};
 
 use tapa_ir::floorplan::Slot;
-use tapa_ir::{Arg, ArgSource, Design, MemoryGeometry, Task};
+use tapa_ir::{Arg, ArgSource, MemoryGeometry, Task};
 use tapa_rtl::builder::{Expr, PortArg};
 use tapa_rtl::module::{sanitize_array_name, sanitize_identifier_name};
 use tapa_rtl::mutation::MutableModule;
@@ -25,37 +25,8 @@ use self::axi_pipeline::DirectAxiPipelinePlan;
 use self::distributed_control::DistributedControlPlan;
 use crate::error::CodegenError;
 use crate::rtl_state::{MMapConnection, TopologyWithRtl};
-use crate::state::ModuleTable;
 
-/// Only staging and this split borrow the complete topology.
-pub struct DesignPassCtx<'a> {
-    pub design: &'a Design,
-    floorplanned: bool,
-    pub modules: &'a mut ModuleTable,
-    pub fsms: &'a mut ModuleTable,
-    pub artifacts: crate::ArtifactManifest,
-}
-
-impl<'a> DesignPassCtx<'a> {
-    pub(crate) fn new(state: &'a mut TopologyWithRtl) -> Self {
-        Self {
-            design: state
-                .flat_projection
-                .as_ref()
-                .map_or(&state.design, |projection| &projection.flat),
-            floorplanned: state.floorplan.is_some(),
-            modules: &mut state.module_map,
-            fsms: &mut state.fsm_modules,
-            artifacts: crate::ArtifactManifest::new(),
-        }
-    }
-}
-
-/// Precomputed per-task inputs the pass group consumes.
-///
-/// Everything here is a pure function of the design/floorplan state as it
-/// stands when the task's group starts, so computing it up front preserves
-/// the validate-before-mutation ordering.
+/// Checked inputs for one upper task.
 pub struct TaskStageInputs {
     /// Top-level frame arguments in interface order, shared by control and movers.
     rings: Vec<tapa_ir::Ring>,
@@ -76,8 +47,8 @@ pub struct TaskStageInputs {
 }
 
 impl TaskStageInputs {
-    /// Compute every per-task plan up front so ambiguous child identities and
-    /// malformed memory geometry are rejected before RTL state is mutated.
+    /// Reject ambiguous child identities and malformed memory geometry
+    /// before generating this task's RTL.
     pub fn prepare(
         state: &TopologyWithRtl,
         task_name: &str,
@@ -130,7 +101,11 @@ impl TaskStageInputs {
                 }
             }
         }
-        let wire_prefix = child_wire_prefix(task, state.module_map.get(task_name), &instances);
+        let wire_prefix = child_wire_prefix(
+            task,
+            state.module_map.get(task_name).map(AsRef::as_ref),
+            &instances,
+        );
 
         // Reject malformed memory geometry before mutating any RTL state.
         for conn in mmap_conns.values() {
@@ -170,7 +145,7 @@ impl TaskStageInputs {
 
 /// The task owns its existing declarations. Escape the child wires together
 /// so the same distinction applies to local FSMs, retained scopes and leaves.
-fn child_wire_prefix(task: &Task, module: Option<&MutableModule>, instances: &[String]) -> String {
+fn child_wire_prefix(task: &Task, module: Option<&VerilogModule>, instances: &[String]) -> String {
     let mut reserved: BTreeSet<_> = task
         .ports
         .iter()
@@ -178,9 +153,9 @@ fn child_wire_prefix(task: &Task, module: Option<&MutableModule>, instances: &[S
         .chain(task.fifos.keys().map(|name| sanitize_array_name(name)))
         .collect();
     if let Some(module) = module {
-        reserved.extend(module.inner.ports.iter().map(|p| p.name.clone()));
-        reserved.extend(module.inner.signals.iter().map(|s| s.name.clone()));
-        reserved.extend(module.inner.parameters.iter().map(|p| p.name.clone()));
+        reserved.extend(module.ports.iter().map(|p| p.name.clone()));
+        reserved.extend(module.signals.iter().map(|s| s.name.clone()));
+        reserved.extend(module.parameters.iter().map(|p| p.name.clone()));
     }
     let occupied = |prefix: &str| {
         reserved
@@ -203,7 +178,7 @@ fn child_wire_prefix(task: &Task, module: Option<&MutableModule>, instances: &[S
 
 /// One controller owns a task's launches and completions throughout wiring.
 enum TaskControl<'a> {
-    Local(&'a mut MutableModule),
+    Local(MutableModule),
     Distributed(&'a DistributedControlPlan),
 }
 
@@ -211,57 +186,58 @@ enum TaskControl<'a> {
 /// the handshake in place of a per-task FSM. Both consume the completion
 /// signals produced by the child wiring.
 pub fn instrument_task(
-    ctx: &mut DesignPassCtx<'_>,
+    state: &TopologyWithRtl,
+    artifacts: &mut crate::ArtifactManifest,
     name: &str,
     inputs: &TaskStageInputs,
 ) -> Result<(), CodegenError> {
-    let task = &ctx.design.tasks[name];
-    let control = inputs.control_plan.as_ref();
-    if let Some(module) = ctx.modules.get_mut(name) {
-        cleanup::cleanup_hls_artifacts(module, control.is_some())?;
-        if name == ctx.design.top {
+    let graph = state.data_design();
+    let task = &graph.tasks[name];
+    let mut parent = state
+        .module_map
+        .get(name)
+        .map(|source| MutableModule::from_parsed(source.as_ref().clone()));
+    if let Some(module) = &mut parent {
+        cleanup::cleanup_hls_artifacts(module, inputs.control_plan.is_some())?;
+        if name == graph.top {
             module
                 .inner
                 .ports
                 .retain(|pin| !tapa_rtl::module::is_input_peek_port(task, &pin.name));
         } else {
-            frames::thread_views(ctx.design, module, task)?;
+            frames::thread_views(graph, module, task)?;
         }
     }
-    let mut control = match control {
+    let mut control = match &inputs.control_plan {
         Some(plan) => TaskControl::Distributed(plan),
-        None => TaskControl::Local(crate::program::create_fsm_module(ctx.fsms, name)?),
+        None => TaskControl::Local(crate::template::fsm_shell(&format!("{name}_fsm"))?),
     };
 
     let is_done =
-        children::generate_child_signals(ctx.design, ctx.modules, &mut control, name, inputs)?;
-    let ring_channels = fifos::instantiate_fifos(
-        ctx.design,
-        ctx.modules,
-        name,
-        ctx.floorplanned,
-        &inputs.stream_levels,
-    )?;
-    let mut module = ctx.modules.get_mut(name);
-    rings::instantiate_rings(task, &inputs.rings, module.as_deref_mut(), &ring_channels)?;
-    m_axi::add_m_axi_and_crossbars(
-        module.as_deref_mut(),
-        &mut ctx.artifacts,
-        &inputs.mmap_conns,
-    )?;
-    if let (Some(plan), Some(module)) = (&inputs.axi_pipeline_plan, module.as_deref_mut()) {
+        children::generate_child_signals(state, parent.as_mut(), &mut control, name, inputs)?;
+    let ring_channels =
+        fifos::instantiate_fifos(state, parent.as_mut(), name, &inputs.stream_levels)?;
+    rings::instantiate_rings(task, &inputs.rings, parent.as_mut(), &ring_channels)?;
+    m_axi::add_m_axi_and_crossbars(parent.as_mut(), artifacts, &inputs.mmap_conns)?;
+    if let (Some(plan), Some(module)) = (&inputs.axi_pipeline_plan, &mut parent) {
         plan.instantiate(module)?;
     }
     match control {
         TaskControl::Distributed(plan) => {
-            if let Some(module) = module.as_deref_mut() {
+            if let Some(module) = &mut parent {
                 plan.instantiate_global(module, &is_done, &inputs.rings)?;
             }
         }
-        TaskControl::Local(fsm) => crate::program::apply_global_fsm(fsm, &is_done)?,
+        TaskControl::Local(mut fsm) => {
+            crate::program::apply_global_fsm(&mut fsm, &is_done)?;
+            artifacts.add_rtl(&fsm.inner.name, fsm.emit()?)?;
+        }
     }
-    if let Some(module) = module.filter(|_| inputs.top_instantiates_control_s_axi) {
-        s_axi::instantiate_top_control_s_axi(name, task, module)?;
+    if let Some(mut module) = parent {
+        if inputs.top_instantiates_control_s_axi {
+            s_axi::instantiate_top_control_s_axi(name, task, &mut module)?;
+        }
+        artifacts.add_rtl(name, module.emit()?)?;
     }
     Ok(())
 }

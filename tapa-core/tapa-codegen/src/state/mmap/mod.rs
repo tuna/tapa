@@ -358,7 +358,6 @@ impl TopologyWithRtl {
         let Some(module) = self.module_map.get(child_task_name) else {
             return Ok((nested_id_width, threads, bus_width));
         };
-        let module = &module.inner;
         let prefix = crate::m_axi::wire_prefix(child_port_name);
         let declared = |entry: &AxiPort| module.find_port(&format!("{prefix}{}", entry.suffix));
         // Routing uses the widest declared or aggregated ID. The direct

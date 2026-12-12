@@ -63,6 +63,48 @@ fn test_generate_rtl_simple_design() {
     );
 }
 
+/// Two parents share one upper definition. Reusing their prepared HLS
+/// interfaces must never accumulate instances, FSMs or intermediate wires.
+#[test]
+fn repeated_generation_uses_original_shared_child_interfaces() {
+    let calls = |name, children: &[&str]| {
+        task(name, "upper", |task| {
+            for &child in children {
+                task["tasks"][child] = serde_json::json!([{"args": {}}]);
+            }
+        })
+    };
+    let graph = design(
+        "top",
+        "xilinx-hls",
+        &[
+            ("top", calls("top", &["a_parent", "z_parent"])),
+            ("a_parent", calls("a_parent", &["middle"])),
+            ("z_parent", calls("z_parent", &["middle"])),
+            ("middle", calls("middle", &["leaf"])),
+            ("leaf", plain("leaf", "lower")),
+        ],
+    );
+    let mut state = TopologyWithRtl::new(graph);
+    attach_basic_modules(
+        &mut state,
+        &["top", "a_parent", "z_parent", "middle", "leaf"],
+    );
+    let headers = state.module_map.clone();
+    let first = generate_manifest(&mut state);
+    let second = generate_manifest(&mut state);
+    assert_eq!(state.module_map, headers);
+    for parent in ["a_parent", "z_parent"] {
+        assert_eq!(
+            rtl_file(&second, &format!("{parent}.v"))
+                .matches("middle middle_0")
+                .count(),
+            1
+        );
+    }
+    assert_eq!(first.files(), second.files());
+}
+
 #[test]
 fn generated_tasks_cannot_replace_a_controller_or_support_module() {
     for child in ["top_fsm", "fifo"] {
@@ -187,7 +229,7 @@ fn test_generate_rtl_rejects_colliding_child_instance_names_before_mutation() {
             &[("top", top), ("child", plain("child", "lower"))],
         ));
         attach_basic_modules(&mut state, &["top", "child"]);
-        let original_top = state.module_map["top"].emit().unwrap();
+        let before = state.module_map.clone();
 
         let Err(error) = generate_rtl(&mut state) else {
             panic!("colliding child instances must not share RTL identifiers");
@@ -202,13 +244,8 @@ fn test_generate_rtl_rejects_colliding_child_instance_names_before_mutation() {
             "{diagnostic}"
         );
         assert_eq!(
-            state.module_map["top"].emit().unwrap(),
-            original_top,
-            "reject the collision before changing the parent RTL"
-        );
-        assert!(
-            state.fsm_modules.is_empty(),
-            "reject before creating the FSM"
+            state.module_map, before,
+            "reject the collision before changing the attached interfaces"
         );
     }
 }
@@ -657,13 +694,13 @@ fn stream_wire_widths_must_fit_before_rtl_mutation() {
         });
         let mut state = TopologyWithRtl::new(design("top", target, &[("top", top)]));
         attach_basic_modules(&mut state, &["top"]);
-        let before = state.module_map["top"].emit().unwrap();
+        let before = state.module_map.clone();
         let error = generate_rtl(&mut state).unwrap_err().to_string();
         assert!(
             error.contains("top.out") && error.contains("exceeds u32"),
             "{error}"
         );
-        assert_eq!(state.module_map["top"].emit().unwrap(), before);
+        assert_eq!(state.module_map, before);
     }
 }
 
@@ -981,6 +1018,7 @@ fn floorplanned_stream_checks_routes_and_tail_capacity() {
         (outside, "Body region `SLOT_X1Y1` is not on its route"),
         (local, "co-located endpoints"),
     ] {
+        let before = invalid.module_map.clone();
         let Err(error) = generate_rtl(&mut invalid) else {
             panic!("expected {reason}")
         };
@@ -989,7 +1027,7 @@ fn floorplanned_stream_checks_routes_and_tail_capacity() {
             diagnostic.contains("fifo_0") && diagnostic.contains(reason),
             "{diagnostic}"
         );
-        assert!(invalid.fsm_modules.is_empty());
+        assert_eq!(invalid.module_map, before);
     }
 }
 
@@ -1173,7 +1211,7 @@ fn lint_distributed_top(state: &TopologyWithRtl, top: &str) {
     for child in ["worker", "daemon"] {
         std::fs::write(
             root.join(format!("{child}.v")),
-            state.module_map[child].emit().unwrap(),
+            state.module_map[child].source(),
         )
         .expect("write child RTL");
     }
@@ -1263,7 +1301,7 @@ fn test_generate_rtl_rejects_malformed_control_without_mutation() {
         state
             .attach_module("top", parse_module(&handshake_module_src("top")))
             .unwrap();
-        let before = state.module_map["top"].emit().unwrap();
+        let before = state.module_map.clone();
         if has_scope {
             let error = generate_rtl(&mut state).unwrap_err();
             assert!(
@@ -1272,8 +1310,7 @@ fn test_generate_rtl_rejects_malformed_control_without_mutation() {
                     .contains("missing global controller placement"),
                 "{error}"
             );
-            assert_eq!(state.module_map["top"].emit().unwrap(), before);
-            assert!(state.fsm_modules.is_empty());
+            assert_eq!(state.module_map, before);
         } else {
             let manifest = generate_rtl(&mut state)
                 .expect("empty source top has no distributed controller to place");
@@ -1317,25 +1354,25 @@ fn test_generate_rtl_rejects_malformed_control_without_mutation() {
     let mut missing_s_axi = distributed_control_state();
     missing_s_axi.module_map.insert(
         "top".to_string(),
-        tapa_rtl::mutation::MutableModule::from_parsed(parse_module(
+        parse_module(
             "module top(\n\
              input wire ap_clk, input wire ap_rst_n, input wire ap_start,\n\
              output wire ap_done, output wire ap_idle, output wire ap_ready,\n\
              input wire s_axi_control_AWVALID, input wire [16:0] n\n\
              );\nendmodule",
-        )),
+        )
+        .into(),
     );
     cases.push((missing_s_axi, "missing placement 'control_s_axi_U'"));
 
     for (mut state, expected) in cases {
-        let before = state.module_map["top"].emit().unwrap();
+        let before = state.module_map.clone();
         let error = generate_rtl(&mut state).unwrap_err();
         assert!(
             error.to_string().contains(expected),
             "expected '{expected}', got {error}"
         );
-        assert_eq!(state.module_map["top"].emit().unwrap(), before);
-        assert!(state.fsm_modules.is_empty());
+        assert_eq!(state.module_map, before);
     }
 }
 
@@ -1350,11 +1387,10 @@ fn test_generate_rtl_rejects_control_scalar_width_mismatch_without_mutation() {
              input wire [{msb}:0] count\n\
              );\nendmodule"
         );
-        state.module_map.insert(
-            "worker".to_string(),
-            tapa_rtl::mutation::MutableModule::from_parsed(parse_module(&rtl)),
-        );
-        let before = state.module_map["top"].emit().unwrap();
+        state
+            .module_map
+            .insert("worker".to_string(), parse_module(&rtl).into());
+        let before = state.module_map.clone();
         let error = generate_rtl(&mut state).unwrap_err();
         assert!(
             error.to_string().contains(
@@ -1362,8 +1398,7 @@ fn test_generate_rtl_rejects_control_scalar_width_mismatch_without_mutation() {
             ),
             "got {error}"
         );
-        assert_eq!(state.module_map["top"].emit().unwrap(), before);
-        assert!(state.fsm_modules.is_empty());
+        assert_eq!(state.module_map, before);
     }
 }
 
@@ -1636,6 +1671,7 @@ fn test_generate_rtl_m_axi_port_takes_the_leafs_bus_width() {
             .replace("[127:0] m_axi_data_WDATA", "[63:0] m_axi_data_WDATA");
         state.module_map.remove("reader");
         state.attach_module("reader", parse_module(&child)).unwrap();
+        let before = state.module_map.clone();
         let error = generate_rtl(&mut state).expect_err("inconsistent physical widths");
         check(
             &error.to_string(),
@@ -1647,7 +1683,7 @@ fn test_generate_rtl_m_axi_port_takes_the_leafs_bus_width() {
             ],
             &[],
         );
-        assert!(state.fsm_modules.is_empty());
+        assert_eq!(state.module_map, before);
     }
 }
 
@@ -1660,11 +1696,7 @@ fn generated_axi_rejects_conflicting_upper_ports() {
         let pin = parse_module(&format!(
             "module top({declaration} m_axi_mem_WDATA); endmodule"
         ));
-        state
-            .module_map
-            .get_mut("top")
-            .unwrap()
-            .inner
+        std::sync::Arc::make_mut(state.module_map.get_mut("top").unwrap())
             .ports
             .extend(pin.ports);
         let error = generate_rtl(&mut state).expect_err("incompatible top pin");

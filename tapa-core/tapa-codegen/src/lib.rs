@@ -18,7 +18,7 @@ pub use state::rtl_state;
 use tapa_ir::{task::TaskLevel, ArgCategory, Design, SynthTarget, Target};
 
 use crate::error::CodegenError;
-use crate::passes::{DesignPassCtx, TaskStageInputs};
+use crate::passes::TaskStageInputs;
 use crate::rtl_state::TopologyWithRtl;
 
 fn uses_axis(graph: &Design, task: &str) -> bool {
@@ -38,11 +38,16 @@ fn stream_wire_width(name: &str, width: u32) -> Result<u32, CodegenError> {
 /// The returned manifest owns all generated files, including custom RTL
 /// templates and embedded support assets. Packaging copies each entry to
 /// its relative path. A conflicting filename fails generation.
+///
+/// Port-only shells are staged alongside the original HLS interfaces.
+/// Each parent reads the same source headers independently of task order,
+/// and repeated generation starts with fresh wiring and controllers.
 pub fn generate_rtl(state: &mut TopologyWithRtl) -> Result<ArtifactManifest, CodegenError> {
+    let mut artifacts = ArtifactManifest::new();
     let graph = state.data_design();
     let mut shells = Vec::new();
     for (name, task) in &graph.tasks {
-        // Check wire shapes before building custom RTL shells or mutating HLS modules.
+        // Check wire shapes before building custom RTL shells.
         for port in &task.ports {
             let width = match port.cat {
                 cat if cat.is_stream() && uses_axis(graph, name) && port.ring.is_none() => {
@@ -61,27 +66,24 @@ pub fn generate_rtl(state: &mut TopologyWithRtl) -> Result<ArtifactManifest, Cod
             }
         }
         if task.synth == SynthTarget::Ignore {
-            shells.push((name.clone(), template::task_shell(name, task)?));
+            let shell = template::task_shell(name, task)?;
+            artifacts.add_template(name, shell.emit()?)?;
+            shells.push((name.clone(), shell.inner.into()));
         }
     }
     // Every ignored child needs its authoritative header for connection planning.
     state.module_map.extend(shells);
 
     let graph = state.data_design();
-    let mut stages = Vec::new();
     for (name, connections) in state.plan_mmaps(graph.tasks.keys().map(String::as_str))? {
         let task = &graph.tasks[name];
         if task.synth == SynthTarget::Ignore || task.level != TaskLevel::Upper {
             continue;
         }
         let inputs = TaskStageInputs::prepare(state, name, connections)?;
-        stages.push((name.to_owned(), inputs));
+        passes::instrument_task(state, &mut artifacts, name, &inputs)?;
     }
-    let mut ctx = DesignPassCtx::new(state);
-    for (name, inputs) in stages {
-        passes::instrument_task(&mut ctx, &name, &inputs)?;
-    }
-    ctx.artifacts.finish(state)
+    Ok(artifacts)
 }
 
 /// Test-only: parse a [`tapa_ir::Design`] from fixture JSON.

@@ -58,10 +58,7 @@ pub(super) fn frame_channel(
     .filter(|(view, _)| *view)
     .filter_map(|(_, end)| {
         let end = end?;
-        Some((
-            end.binding?,
-            modules.get(&end.reference.0).map(|mm| &mm.inner),
-        ))
+        Some((end.binding?, modules.get(&end.reference.0)))
     })
     .collect();
     let width = ports

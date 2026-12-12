@@ -116,7 +116,7 @@ pub fn emit_prepared_rtl_tree(
             let bytes = fs::read(src)?;
             let rewritten = upper.is_some_and(|module| {
                 name.strip_suffix(".v") == Some(task_name.as_str())
-                    && bytes == module.inner.source().as_bytes()
+                    && bytes == module.source().as_bytes()
             });
             if !rewritten && bytes != fs::read(dest)? {
                 return Err(CliError::Codegen(format!(

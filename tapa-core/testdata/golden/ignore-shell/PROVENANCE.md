@@ -26,8 +26,8 @@ authoritative port-only shell from the topology.
 ## Blessed output
 
 The manifest's design-specific files are normalized as in the other
-cases. The shared support files are pinned under `_assets/`. The shell
-in `module_map` supplies both `template/CustomShell.v` and the package
+cases. The shared support files are pinned under `_assets/`. The same
+shell supplies both `template/CustomShell.v` and the package
 placeholder `rtl/CustomShell.v`. The case checks scalar propagation from
 `s_axi_control`, external-stream passthrough and the top's local FSM.
 

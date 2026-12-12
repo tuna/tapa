@@ -1,7 +1,7 @@
 //! Enriched topology + RTL state for code generation.
 //!
 //! `TopologyWithRtl` wraps a `Design` with attached Verilog modules
-//! parsed from HLS output, plus FSM modules created during codegen.
+//! parsed from HLS output. Generation reads their original interfaces.
 
 pub use crate::state::mmap::direct::DirectMmapInterface;
 pub(crate) use crate::state::mmap::{child_memory_channels, MMapConnection};
@@ -10,12 +10,9 @@ pub(crate) use crate::state::mmap::{child_memory_channels, MMapConnection};
 #[cfg(test)]
 pub(crate) use crate::state::mmap::MMapSlave;
 
-use std::collections::BTreeMap;
-
 use tapa_ir::task::TaskLevel;
 use tapa_ir::transforms::FlatProjection;
 use tapa_ir::{Design, FloorplanResult};
-use tapa_rtl::mutation::MutableModule;
 use tapa_rtl::VerilogModule;
 
 use crate::error::CodegenError;
@@ -31,10 +28,8 @@ pub struct TopologyWithRtl {
     /// switches codegen onto the pipelined path (Head/Body/Tail cells on
     /// cross-slot streams and matching region constraints).
     pub floorplan: Option<FloorplanResult>,
-    /// Parsed HLS Verilog modules, keyed by task name.
-    pub module_map: BTreeMap<String, MutableModule>,
-    /// FSM modules for upper-level tasks, keyed by task name.
-    pub fsm_modules: BTreeMap<String, MutableModule>,
+    /// Source interfaces for HLS tasks and port-only shells, keyed by task name.
+    pub module_map: super::ModuleTable,
 }
 
 impl TopologyWithRtl {
@@ -44,8 +39,7 @@ impl TopologyWithRtl {
             design,
             flat_projection: None,
             floorplan: None,
-            module_map: BTreeMap::new(),
-            fsm_modules: BTreeMap::new(),
+            module_map: super::ModuleTable::new(),
         }
     }
 
@@ -87,7 +81,6 @@ impl TopologyWithRtl {
         self.codegen_top_task().is_some()
             && self.module_map.get(&self.design.top).is_some_and(|module| {
                 module
-                    .inner
                     .ports
                     .iter()
                     .any(|port| port.name == "s_axi_control_AWVALID")
@@ -108,8 +101,7 @@ impl TopologyWithRtl {
         if self.module_map.contains_key(task_name) {
             return Err(CodegenError::ModuleAlreadyAttached(task_name.to_owned()));
         }
-        self.module_map
-            .insert(task_name.to_owned(), MutableModule::from_parsed(module));
+        self.module_map.insert(task_name.to_owned(), module.into());
         Ok(())
     }
 }
@@ -179,7 +171,7 @@ mod tests {
     #[test]
     fn create_fsm_for_upper_task() {
         let mut state = TopologyWithRtl::new(sample_program());
-        crate::program::create_fsm_module(&mut state.fsm_modules, "top_task").unwrap();
-        assert!(state.fsm_modules.contains_key("top_task"));
+        let manifest = crate::generate_rtl(&mut state).unwrap();
+        assert!(manifest.files().contains_key("rtl/top_task_fsm.v"));
     }
 }
