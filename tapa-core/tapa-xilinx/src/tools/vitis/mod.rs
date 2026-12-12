@@ -11,7 +11,7 @@ use crate::runtime::process::{ToolInvocation, ToolRunner};
 
 pub mod timing;
 
-use self::timing::{parse_kernel_timing_summary, parse_named_clock_timing_summary};
+use self::timing::{parse_kernel_timing_summary, TimingSummary};
 use super::{aie::link as aie_link, validate_input, LinkOutput};
 
 const TIMING_REPORT_NAME: &str = "timing_summary.rpt";
@@ -553,7 +553,7 @@ fn routed_timing(resolved: &ResolvedJob) -> Result<(f64, timing::KernelTiming)> 
     }
     let timing_text = fs_err::read_to_string(&resolved.timing_report)?;
     let timing = match hooked_kernel_clock(&resolved.kernel_clock)? {
-        Some(clock) => parse_named_clock_timing_summary(&timing_text, &clock)?,
+        Some(clock) => TimingSummary::named(&timing_text, &clock)?.kernel,
         None => parse_kernel_timing_summary(&timing_text, job.target_mhz)?,
     };
     // A kernel clock that misses timing is scaled down by v++ to what the

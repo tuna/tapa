@@ -23,185 +23,158 @@ pub struct KernelTiming {
 /// rows.
 ///
 /// `target_mhz` is the whole-MHz frequency passed to `v++ --kernel_frequency`.
-/// The kernel clock is identified by its reported `Frequency(MHz)` matching
-/// `target_mhz`, which is robust to platform-specific clock names: Vitis names
-/// it `ap_clk` on some platforms and `clk_kernel_00_unbuffered_net` (or
-/// similar) on Alveo shell platforms.
+/// Without the hook's clock name, use the first matching `Frequency(MHz)`
+/// in report order. Its name still has to identify one complete row in
+/// each table, including on shells that expose multiple platform clocks.
 pub(crate) fn parse_kernel_timing_summary(report: &str, target_mhz: u32) -> Result<KernelTiming> {
-    let kernel_clock = identify_kernel_clock(report, target_mhz)?;
-    parse_named_clock_timing_summary(report, &kernel_clock)
-}
-
-/// Parse one explicitly named clock, used when a generated constraint gives
-/// the kernel clock a stable name independent of its requested frequency.
-pub(crate) fn parse_named_clock_timing_summary(report: &str, clock: &str) -> Result<KernelTiming> {
-    let clock_row = unique_clock_row(report, "Clock Summary", clock)?;
-    let intra_row = unique_clock_row(report, "Intra Clock Table", clock)?;
-
-    let reported_target_period_ns =
-        positive_finite("kernel Period(ns)", parse_field(&clock_row, "Period(ns)")?)?;
-    let reported_target_mhz = positive_finite(
-        "kernel Frequency(MHz)",
-        parse_field(&clock_row, "Frequency(MHz)")?,
-    )?;
-    let wns_ns = finite("kernel WNS(ns)", parse_field(&intra_row, "WNS(ns)")?)?;
-    let achieved_period_ns = reported_target_period_ns - wns_ns;
-    let achieved_period_ns = positive_finite("kernel achieved period", achieved_period_ns)?;
-    let fmax_mhz = positive_finite("kernel Fmax", 1000.0 / achieved_period_ns)?;
-
-    Ok(KernelTiming {
-        reported_target_period_ns,
-        reported_target_mhz,
-        wns_ns,
-        achieved_period_ns,
-        fmax_mhz,
-    })
-}
-
-/// Read only setup WNS for a clock whose negative slack must never be
-/// interpreted as a deratable kernel frequency (for example the fixed NoC).
-pub(crate) fn parse_named_clock_wns(report: &str, clock: &str) -> Result<f64> {
-    let row = unique_clock_row(report, "Intra Clock Table", clock)?;
-    finite("clock WNS(ns)", parse_field(&row, "WNS(ns)")?)
-}
-
-/// Read hold WHS for diagnostics. Hold slack is never converted into a
-/// frequency cap.
-pub(crate) fn parse_named_clock_whs(report: &str, clock: &str) -> Result<f64> {
-    let row = unique_clock_row(report, "Intra Clock Table", clock)?;
-    finite("clock WHS(ns)", parse_field(&row, "WHS(ns)")?)
-}
-
-/// Find the clock row in the `Clock Summary` whose frequency matches the
-/// requested kernel frequency.
-fn identify_kernel_clock(report: &str, target_mhz: u32) -> Result<String> {
+    let clocks = ClockTable::read(report, "Clock Summary")?;
     let target = f64::from(target_mhz);
-    clock_rows(report, "Clock Summary")?
-        .iter()
-        .find_map(|row| {
-            let freq = parse_field(row, "Frequency(MHz)").ok()?;
-            ((freq - target).abs() <= FREQUENCY_MATCH_TOLERANCE_MHZ)
-                .then(|| row.clock_name().to_string())
+    let clock = clocks
+        .rows()
+        .find(|row| {
+            clocks
+                .field(row, "Frequency(MHz)")
+                .is_ok_and(|freq| (freq - target).abs() <= FREQUENCY_MATCH_TOLERANCE_MHZ)
         })
+        .and_then(|line| columns(line).next())
         .ok_or_else(|| {
             XilinxError::TimingSummaryParse(format!(
                 "no kernel clock matching target frequency {target_mhz} MHz in `Clock Summary`"
             ))
-        })
-}
-
-/// Collect every clock data row in a named section's table.
-fn clock_rows(report: &str, title: &str) -> Result<Vec<TableRow>> {
-    let lines: Vec<&str> = report.lines().collect();
-    let marker = format!("| {title}");
-    let section_starts: Vec<usize> = lines
-        .iter()
-        .enumerate()
-        .filter_map(|(index, line)| (line.trim() == marker).then_some(index))
-        .collect();
-    let section_start = match section_starts.as_slice() {
-        [index] => *index,
-        [] => return parse_error(format!("missing `{title}` section")),
-        _ => return parse_error(format!("ambiguous `{title}` sections")),
-    };
-
-    let header_index = lines
-        .iter()
-        .enumerate()
-        .skip(section_start + 1)
-        .take(16)
-        .find_map(|(index, line)| {
-            let columns = split_columns(line);
-            (columns.first() == Some(&"Clock") && columns.len() >= 2).then_some(index)
-        })
-        .ok_or_else(|| {
-            XilinxError::TimingSummaryParse(format!("missing table header in `{title}`"))
         })?;
-    let headers: Vec<String> = split_columns(lines[header_index])
-        .into_iter()
-        .map(str::to_string)
-        .collect();
+    Ok(TimingSummary::from_clock(report, &clocks, clock)?.kernel)
+}
 
-    let mut rows = Vec::new();
-    let mut saw_separator = false;
-    for line in lines.iter().skip(header_index + 1) {
-        let trimmed = line.trim();
-        if !saw_separator {
-            if trimmed.starts_with('-') {
-                saw_separator = true;
-            }
-            continue;
-        }
-        if trimmed.is_empty() {
-            break;
-        }
-        let values = split_columns(line);
-        if !values.is_empty() {
-            rows.push(TableRow {
-                headers: headers.clone(),
-                values: values.into_iter().map(str::to_string).collect(),
-            });
-        }
+/// Kernel setup timing and the same report's intra-clock rows, for SLASH
+/// hold and fixed-domain diagnostics. Only the kernel WNS affects Fmax.
+pub(crate) struct TimingSummary<'a> {
+    pub(crate) kernel: KernelTiming,
+    intra: ClockTable<'a>,
+}
+
+impl<'a> TimingSummary<'a> {
+    pub(crate) fn named(report: &'a str, clock: &str) -> Result<Self> {
+        Self::from_clock(report, &ClockTable::read(report, "Clock Summary")?, clock)
     }
-    Ok(rows)
-}
 
-fn unique_clock_row(report: &str, title: &str, clock: &str) -> Result<TableRow> {
-    let mut matching = clock_rows(report, title)?
-        .into_iter()
-        .filter(|row| row.clock_name() == clock)
-        .collect::<Vec<_>>();
-    let values = match matching.as_mut_slice() {
-        [row] => row.values.clone(),
-        [] => return parse_error(format!("missing `{clock}` row in `{title}`")),
-        _ => return parse_error(format!("ambiguous `{clock}` rows in `{title}`")),
-    };
-    let headers = matching[0].headers.clone();
-    if headers.len() != values.len() {
-        return parse_error(format!(
-            "malformed `{clock}` row in `{title}`: expected {} columns, found {}",
-            headers.len(),
-            values.len()
-        ));
+    fn from_clock(report: &'a str, clocks: &ClockTable<'_>, clock: &str) -> Result<Self> {
+        let row = clocks.row(clock)?;
+        let intra = ClockTable::read(report, "Intra Clock Table")?;
+        let slack = intra.row(clock)?;
+        let reported_target_period_ns =
+            positive_finite("kernel Period(ns)", clocks.field(row, "Period(ns)")?)?;
+        let reported_target_mhz = positive_finite(
+            "kernel Frequency(MHz)",
+            clocks.field(row, "Frequency(MHz)")?,
+        )?;
+        let wns_ns = finite("kernel WNS(ns)", intra.field(slack, "WNS(ns)")?)?;
+        let achieved_period_ns =
+            positive_finite("kernel achieved period", reported_target_period_ns - wns_ns)?;
+        let fmax_mhz = positive_finite("kernel Fmax", 1000.0 / achieved_period_ns)?;
+
+        Ok(Self {
+            kernel: KernelTiming {
+                reported_target_period_ns,
+                reported_target_mhz,
+                wns_ns,
+                achieved_period_ns,
+                fmax_mhz,
+            },
+            intra,
+        })
     }
-    Ok(TableRow { headers, values })
-}
 
-#[derive(Debug)]
-struct TableRow {
-    headers: Vec<String>,
-    values: Vec<String>,
-}
+    pub(crate) fn wns(&self, clock: &str) -> Result<f64> {
+        finite(
+            "clock WNS(ns)",
+            self.intra.field(self.intra.row(clock)?, "WNS(ns)")?,
+        )
+    }
 
-impl TableRow {
-    fn clock_name(&self) -> &str {
-        self.values
-            .first()
-            .map(String::as_str)
-            .unwrap_or_default()
-            .trim()
+    pub(crate) fn whs(&self, clock: &str) -> Result<f64> {
+        finite(
+            "clock WHS(ns)",
+            self.intra.field(self.intra.row(clock)?, "WHS(ns)")?,
+        )
     }
 }
 
-fn split_columns(line: &str) -> Vec<&str> {
+/// Vivado may leave fields blank on unrelated platform clocks. Check
+/// the column count on selected rows only.
+struct ClockTable<'a> {
+    title: &'static str,
+    header: &'a str,
+    rows: std::str::Lines<'a>,
+}
+
+impl<'a> ClockTable<'a> {
+    fn read(report: &'a str, title: &'static str) -> Result<Self> {
+        let marker = |line: &str| line.trim().strip_prefix("| ") == Some(title);
+        let mut lines = report.lines();
+        if !lines.any(marker) {
+            return parse_error(format!("missing `{title}` section"));
+        }
+        if lines.clone().any(marker) {
+            return parse_error(format!("ambiguous `{title}` sections"));
+        }
+        let header = lines
+            .by_ref()
+            .take(16)
+            .find(|line| {
+                let mut names = columns(line);
+                names.next() == Some("Clock") && names.next().is_some()
+            })
+            .ok_or_else(|| {
+                XilinxError::TimingSummaryParse(format!("missing table header in `{title}`"))
+            })?;
+        lines.find(|line| line.trim().starts_with('-'));
+        Ok(Self {
+            title,
+            header,
+            rows: lines,
+        })
+    }
+
+    fn rows(&self) -> impl Iterator<Item = &'a str> {
+        self.rows.clone().take_while(|line| !line.trim().is_empty())
+    }
+
+    fn row(&self, clock: &str) -> Result<&'a str> {
+        let title = self.title;
+        let mut matching = self.rows().filter(|row| columns(row).next() == Some(clock));
+        let Some(row) = matching.next() else {
+            return parse_error(format!("missing `{clock}` row in `{title}`"));
+        };
+        if matching.next().is_some() {
+            return parse_error(format!("ambiguous `{clock}` rows in `{title}`"));
+        }
+        let expected = columns(self.header).count();
+        let found = columns(row).count();
+        if expected != found {
+            return parse_error(format!(
+                "malformed `{clock}` row in `{title}`: expected {expected} columns, found {found}"
+            ));
+        }
+        Ok(row)
+    }
+
+    fn field(&self, row: &str, name: &str) -> Result<f64> {
+        let index = columns(self.header)
+            .position(|header| header == name)
+            .ok_or_else(|| XilinxError::TimingSummaryParse(format!("missing `{name}` column")))?;
+        let value = columns(row).nth(index).ok_or_else(|| {
+            XilinxError::TimingSummaryParse(format!("missing value for `{name}` column"))
+        })?;
+        value.parse::<f64>().map_err(|_| {
+            XilinxError::TimingSummaryParse(format!("invalid `{name}` value `{value}`"))
+        })
+    }
+}
+
+fn columns(line: &str) -> impl Iterator<Item = &str> {
     line.split("  ")
         .map(str::trim)
         .filter(|column| !column.is_empty())
-        .collect()
-}
-
-fn parse_field(row: &TableRow, name: &str) -> Result<f64> {
-    let index = row
-        .headers
-        .iter()
-        .position(|header| header == name)
-        .ok_or_else(|| XilinxError::TimingSummaryParse(format!("missing `{name}` column")))?;
-    let value = row.values.get(index).ok_or_else(|| {
-        XilinxError::TimingSummaryParse(format!("missing value for `{name}` column"))
-    })?;
-    value
-        .parse::<f64>()
-        .map_err(|_| XilinxError::TimingSummaryParse(format!("invalid `{name}` value `{value}`")))
 }
 
 fn finite(label: &str, value: f64) -> Result<f64> {

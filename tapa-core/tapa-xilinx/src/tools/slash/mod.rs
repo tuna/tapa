@@ -10,9 +10,7 @@ use serde::Serialize;
 use super::{validate_input, LinkOutput};
 use crate::error::{Result, XilinxError};
 use crate::runtime::process::{ToolInvocation, ToolOutput, ToolRunner};
-use crate::tools::vitis::timing::{
-    parse_named_clock_timing_summary, parse_named_clock_whs, parse_named_clock_wns, KernelTiming,
-};
+use crate::tools::vitis::timing::{KernelTiming, TimingSummary};
 use crate::ToolValue;
 
 const KERNEL_CLOCK: &str = "user_clk";
@@ -266,72 +264,63 @@ fn finish_link(
         )));
     }
     let requested_hz = requested_hz(job.target_mhz);
-    let (timing, timing_report, fixed_wns_ns, recorded_mhz) = match job.mode {
-        SlashLinkMode::Hardware => {
-            let timing_report = prepared.timing_report.clone().ok_or_else(|| {
-                slash_error("hardware link preparation produced no routed timing report path")
-            })?;
-            validate_input(
-                &timing_report,
-                "SLASH routed timing report",
-                XilinxError::SlashLink,
-            )?;
-            let report = fs_err::read_to_string(&timing_report)?;
-            let timing = parse_named_clock_timing_summary(&report, KERNEL_CLOCK)?;
-            let fixed_wns_ns = parse_named_clock_wns(&report, FIXED_CLOCK)?;
-            let kernel_whs_ns = parse_named_clock_whs(&report, KERNEL_CLOCK)?;
-            let clock_hz = recorded_clock_hz(requested_hz, &timing)?;
-            if system_map.clock_hz != clock_hz {
-                vbin::rewrite_clock(&prepared.output, clock_hz)?;
-            }
-            if clock_hz < requested_hz {
-                log::warn!(
-                    "SLASH routed kernel timing did not meet {} MHz; recording {:.6} MHz in `{}`",
-                    job.target_mhz,
-                    hz_to_mhz(clock_hz),
-                    prepared.output,
-                );
-            }
-            if kernel_whs_ns < 0.0 {
-                log::warn!(
-                    "SLASH kernel clock `{KERNEL_CLOCK}` has hold WHS {kernel_whs_ns:.3} ns; \
-                     the vbin is retained without clock derating",
-                );
-            }
-            if fixed_wns_ns < 0.0 {
-                log::warn!(
-                    "SLASH fixed domain `{FIXED_CLOCK}` has WNS {fixed_wns_ns:.3} ns; \
-                     leaving shell timing unchanged",
-                );
-            }
-            (
-                Some(timing),
-                Some(timing_report),
-                Some(fixed_wns_ns),
-                hz_to_mhz(clock_hz),
-            )
+    let (timing, fixed_wns_ns, recorded_mhz) = if let Some(timing_report) = &prepared.timing_report
+    {
+        validate_input(
+            timing_report,
+            "SLASH routed timing report",
+            XilinxError::SlashLink,
+        )?;
+        let report = fs_err::read_to_string(timing_report)?;
+        let summary = TimingSummary::named(&report, KERNEL_CLOCK)?;
+        let timing = summary.kernel;
+        let fixed_wns_ns = summary.wns(FIXED_CLOCK)?;
+        let kernel_whs_ns = summary.whs(KERNEL_CLOCK)?;
+        let clock_hz = recorded_clock_hz(requested_hz, &timing)?;
+        if system_map.clock_hz != clock_hz {
+            vbin::rewrite_clock(&prepared.output, clock_hz)?;
         }
-        SlashLinkMode::Simulation => (None, None, None, hz_to_mhz(requested_hz)),
+        if clock_hz < requested_hz {
+            log::warn!(
+                "SLASH routed kernel timing did not meet {} MHz; recording {:.6} MHz in `{}`",
+                job.target_mhz,
+                hz_to_mhz(clock_hz),
+                prepared.output,
+            );
+        }
+        if kernel_whs_ns < 0.0 {
+            log::warn!(
+                "SLASH kernel clock `{KERNEL_CLOCK}` has hold WHS {kernel_whs_ns:.3} ns; \
+                     the vbin is retained without clock derating",
+            );
+        }
+        if fixed_wns_ns < 0.0 {
+            log::warn!(
+                "SLASH fixed domain `{FIXED_CLOCK}` has WNS {fixed_wns_ns:.3} ns; \
+                     leaving shell timing unchanged",
+            );
+        }
+        (Some(timing), Some(fixed_wns_ns), hz_to_mhz(clock_hz))
+    } else {
+        (None, None, hz_to_mhz(requested_hz))
     };
 
-    write_metrics(
-        &prepared.work.join(METRICS_NAME),
-        job.platform,
-        job.target_mhz,
-        recorded_mhz,
-        timing.as_ref(),
-        fixed_wns_ns,
-        timing_report.as_deref(),
-    )?;
-    Ok(LinkOutput {
+    let output = LinkOutput {
         bitstream: prepared.output,
         requested_mhz: job.target_mhz,
         recorded_mhz,
         timing,
-        timing_report,
+        timing_report: prepared.timing_report,
         stdout: tool_output.stdout,
         stderr: tool_output.stderr,
-    })
+    };
+    write_metrics(
+        &prepared.work.join(METRICS_NAME),
+        job.platform,
+        &output,
+        fixed_wns_ns,
+    )?;
+    Ok(output)
 }
 
 fn requested_hz(target_mhz: u32) -> u64 {
@@ -438,22 +427,19 @@ struct LinkMetrics<'a> {
 fn write_metrics(
     path: &Utf8Path,
     platform: &crate::SlashPlatform,
-    requested_mhz: u32,
-    recorded_mhz: f64,
-    timing: Option<&KernelTiming>,
+    output: &LinkOutput,
     fixed_domain_wns_ns: Option<f64>,
-    timing_report: Option<&Utf8Path>,
 ) -> Result<()> {
     let metrics = LinkMetrics {
         platform: platform.name,
         shell_type: platform.shell,
-        requested_mhz,
-        recorded_mhz,
-        kernel_wns_ns: timing.map(|timing| timing.wns_ns),
-        kernel_fmax_mhz: timing.map(|timing| timing.fmax_mhz),
-        timing_closed: timing.map(|timing| timing.wns_ns >= 0.0),
+        requested_mhz: output.requested_mhz,
+        recorded_mhz: output.recorded_mhz,
+        kernel_wns_ns: output.timing.map(|timing| timing.wns_ns),
+        kernel_fmax_mhz: output.timing.map(|timing| timing.fmax_mhz),
+        timing_closed: output.timing.map(|timing| timing.wns_ns >= 0.0),
         fixed_domain_wns_ns,
-        timing_report,
+        timing_report: output.timing_report.as_deref(),
     };
     let mut bytes = serde_json::to_vec_pretty(&metrics)?;
     bytes.push(b'\n');
@@ -501,8 +487,9 @@ mod tests {
     fn parses_real_kernel_and_fixed_rows_without_global_timing_failure() {
         // These historical reports use tapa_user_clk; production uses user_clk.
         let vadd = fs_err::read_to_string(fixture("vadd-routed-timing.rpt")).expect("vadd report");
-        let timing = parse_named_clock_timing_summary(&vadd, "tapa_user_clk").expect("kernel row");
-        let fixed_wns_ns = parse_named_clock_wns(&vadd, FIXED_CLOCK).expect("fixed row");
+        let summary = TimingSummary::named(&vadd, "tapa_user_clk").expect("kernel row");
+        let timing = summary.kernel;
+        let fixed_wns_ns = summary.wns(FIXED_CLOCK).expect("fixed row");
         assert_eq!(timing.reported_target_period_ns, 3.333);
         assert_eq!(timing.wns_ns, 0.006);
         assert!(timing.fmax_mhz > 300.0);
@@ -511,10 +498,12 @@ mod tests {
 
         let callipepla = fs_err::read_to_string(fixture("callipepla-routed-timing.rpt"))
             .expect("Callipepla report");
-        let timing = parse_named_clock_timing_summary(&callipepla, "tapa_user_clk")
+        let summary = TimingSummary::named(&callipepla, "tapa_user_clk")
             .expect("negative kernel slack is data");
-        let fixed_wns_ns =
-            parse_named_clock_wns(&callipepla, FIXED_CLOCK).expect("negative fixed slack is data");
+        let timing = summary.kernel;
+        let fixed_wns_ns = summary
+            .wns(FIXED_CLOCK)
+            .expect("negative fixed slack is data");
         assert_eq!(timing.wns_ns, -5.529);
         assert_eq!(fixed_wns_ns, -1.023);
     }
