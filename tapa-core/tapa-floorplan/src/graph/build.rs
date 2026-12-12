@@ -4,7 +4,6 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use tapa_ir::task::PortDeclarations;
-
 use tapa_ir::transforms::FlatProjection;
 use tapa_ir::{
     floorplanned_fifo_storage_depth, global_controller_instance_name,
@@ -13,15 +12,11 @@ use tapa_ir::{
 };
 
 use crate::graph::floor_graph::{
-    fifo_area, ram_area, AxiNet, CoLocatedInstance, ControlInterface, ControlNet, FloorGraph,
-    GraphError, MemoryInterface, PlacementEdge, Stream, Vertex,
+    fifo_area, ram_area, AxiNet, CoLocatedInstance, ControlInterface, ControlNet,
+    ExpectedMemoryEndpoint, FloorGraph, GraphError, MemoryInterface, PlacementEdge, Stream, Vertex,
 };
 
-use super::validate::{
-    matched_memory_interfaces, occupied_rtl_names, reserve_axi_pipeline_names,
-    reserve_control_names, reserve_generated_name, validate_memory_interface_shape,
-    validate_sanitized_instance_names,
-};
+use super::validate::{matched_memory_interfaces, reserve_rtl_names};
 use super::{child_instance, control_channels};
 
 /// Share declaration lookups across stream, memory and control connections.
@@ -60,16 +55,35 @@ pub(super) fn build_with_scopes(
         co_located: Vec::new(),
     };
     builder.add_task_vertices()?;
-    validate_sanitized_instance_names(top)?;
     let streams = builder.cluster_internal_fifos()?;
-    let axi_nets = builder.add_memory_interfaces(memory, noc)?;
+    let bindings = builder.ports.bindings(&flat.top, top);
+    let interfaces = matched_memory_interfaces(bindings, &builder.task_endpoints, memory)?;
+    let axi_nets = builder.add_memory_interfaces(&interfaces, noc)?;
     let has_children = projection.map_or(!top.tasks.is_empty(), |p| p.occurrences.len() > 1);
-    let control_nets = if let Some(control) = control.filter(|_| has_children) {
-        builder.add_control_interface(memory, control, global_anchor, projection)?
-    } else {
-        Vec::new()
+    let aliases = reserve_rtl_names(
+        top,
+        &builder.vertices,
+        &builder.co_located,
+        &interfaces,
+        control.filter(|_| has_children),
+        projection,
+    )?;
+
+    // An async bridge is co-located with the task it serves. Its local
+    // FIFO wires stay in the leaf's slot and only AXI crosses the fabric.
+    for (interface, expected) in interfaces {
+        if let Some(bridge) = &interface.bridge_instance {
+            builder.co_located.push(CoLocatedInstance {
+                name: bridge.clone(),
+                host: expected.task_vertex,
+                apart_from: None,
+            });
+        }
+    }
+    let control_nets = match aliases {
+        Some(aliases) => builder.add_control_interface(aliases, global_anchor)?,
+        None => Vec::new(),
     };
-    occupied_rtl_names(top, &builder.vertices, &builder.co_located)?;
     Ok(FloorGraph {
         vertices: builder.vertices,
         placement_edges: builder.placement_edges.into_values().collect(),
@@ -241,41 +255,14 @@ impl FloorGraphBuilder<'_> {
     /// It takes one of the NMUs of its task's slot instead.
     fn add_memory_interfaces(
         &mut self,
-        memory: &[MemoryInterface],
+        interfaces: &[(&MemoryInterface, ExpectedMemoryEndpoint)],
         noc: &BTreeSet<MemoryBank>,
     ) -> Result<Vec<AxiNet>, GraphError> {
-        let bindings = self.ports.bindings(&self.flat.top, self.top);
-        let interfaces = matched_memory_interfaces(bindings, &self.task_endpoints, memory)?;
-        let mut occupied = occupied_rtl_names(self.top, &self.vertices, &self.co_located)?;
-        for &(interface, expected) in &interfaces {
-            validate_memory_interface_shape(interface, expected)?;
-            reserve_axi_pipeline_names(&mut occupied, interface)?;
-            if let Some(bridge) = &interface.bridge_instance {
-                reserve_generated_name(
-                    &mut occupied,
-                    bridge.clone(),
-                    format!("async mmap bridge for `{}`", interface.endpoint.top_port),
-                )?;
-            }
-        }
-
         let mut terminals = BTreeMap::<MemoryBank, usize>::new();
-        let mut nets = Vec::with_capacity(memory.len().saturating_mul(5));
-        for (interface, expected) in interfaces {
+        let mut nets = Vec::with_capacity(interfaces.len().saturating_mul(5));
+        for &(interface, expected) in interfaces {
             let endpoint = &interface.endpoint;
             let task_vertex = expected.task_vertex;
-            if let Some(bridge) = &interface.bridge_instance {
-                // The bridge is generated above the HLS leaf, and current task
-                // metadata has no standalone post-synthesis bridge area to charge
-                // without inventing an estimate. Co-location still makes the
-                // leaf-to-bridge FIFO wires local and constrains the true AXI
-                // route source.
-                self.co_located.push(CoLocatedInstance {
-                    name: bridge.clone(),
-                    host: task_vertex,
-                    apart_from: None,
-                });
-            }
             if noc.contains(&interface.bank) {
                 self.vertices[task_vertex].nmus += 1;
                 continue;
@@ -341,20 +328,9 @@ impl FloorGraphBuilder<'_> {
     /// Expand distributed control into the global controller vertex and control nets.
     fn add_control_interface(
         &mut self,
-        memory: &[MemoryInterface],
-        control: ControlInterface,
+        aliases: Vec<String>,
         global_anchor: Option<&str>,
-        projection: Option<&FlatProjection>,
     ) -> Result<Vec<ControlNet>, GraphError> {
-        let aliases = reserve_control_names(
-            self.top,
-            memory,
-            control,
-            &self.vertices,
-            &self.co_located,
-            projection,
-        )?;
-
         let global_name = global_controller_instance_name().to_string();
         let global = self.vertices.len();
         self.vertices.push(Vertex {
