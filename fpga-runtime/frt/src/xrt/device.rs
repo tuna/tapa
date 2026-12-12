@@ -7,7 +7,7 @@ use super::metadata::{
 };
 use super::pl_control::{self, PlControl};
 use super::rings::{self, XrtRing};
-use crate::device::{Device, ExecutionState, HostBuffer};
+use crate::device::{bind_scalar, mmap_name, Device, ExecutionState, HostBuffer};
 use crate::error::{FrtError, Result};
 use frt_cosim::metadata::kernel_xml::{self, XclbinTarget};
 use frt_cosim::metadata::{normalized_scalar_bytes, ArgKind, ArgSpec};
@@ -562,11 +562,11 @@ fn emconfig_ready(dir: &Path, platform: &str) -> bool {
 
 impl Device for XrtDevice {
     fn set_scalar_arg(&mut self, index: u32, value: &[u8]) -> Result<()> {
-        self.scalars.insert(index, value.to_vec());
-        Ok(())
+        bind_scalar(&self.args, &mut self.scalars, index, value)
     }
 
     fn set_buffer_arg(&mut self, index: u32, host: HostBuffer) -> Result<()> {
+        mmap_name(&self.args, index)?;
         let (ptr, bytes) = host.raw_parts();
         let arg = c_int::try_from(index)
             .map_err(|e| FrtError::Xrt(format!("argument index {index}: {e}")))?;
@@ -859,12 +859,22 @@ mod tests {
             execution_state: ExecutionState::Idle,
             compute_ns: 0,
         };
-        // SAFETY: empty storage is never dereferenced.
-        let empty =
-            unsafe { HostBuffer::from_raw_parts(std::ptr::null_mut(), 0, BufferAccess::ReadWrite) }
-                .expect("empty buffer");
+        // Invalid slots must fail before the first driver call.
         device
-            .set_buffer_arg(0, empty)
+            .set_scalar_arg(0, &[1])
+            .expect_err("buffer as scalar");
+        assert!(device.scalars.is_empty());
+        let empty = || {
+            // SAFETY: empty storage is never dereferenced.
+            unsafe { HostBuffer::from_raw_parts(std::ptr::null_mut(), 0, BufferAccess::ReadWrite) }
+                .expect("empty buffer")
+        };
+        device
+            .set_buffer_arg(1, empty())
+            .expect_err("unknown argument");
+        assert!(fake.calls().is_empty());
+        device
+            .set_buffer_arg(0, empty())
             .expect("bind an empty buffer");
         device.write_to_device().expect("upload");
         device.exec().expect("exec");

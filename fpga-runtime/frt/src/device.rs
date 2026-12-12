@@ -1,4 +1,6 @@
-use crate::error::Result;
+use crate::error::{FrtError, Result};
+use frt_cosim::metadata::{ArgKind, ArgSpec};
+use std::collections::HashMap;
 use std::mem::MaybeUninit;
 use std::ptr::NonNull;
 
@@ -119,6 +121,39 @@ impl HostBuffer {
             output[..len].write_copy_of_slice(&data[..len]);
         }
     }
+}
+
+/// HLS emits consecutive IDs and Vitis XML may leave gaps. Both readers
+/// produce arguments in ID order, including after hiding ring registers.
+pub fn argument(args: &[ArgSpec], index: u32) -> Option<&ArgSpec> {
+    let pos = args.binary_search_by_key(&index, |arg| arg.id).ok()?;
+    args.get(pos)
+}
+
+pub fn bind_scalar(
+    args: &[ArgSpec],
+    values: &mut HashMap<u32, Vec<u8>>,
+    index: u32,
+    value: &[u8],
+) -> Result<()> {
+    if !argument(args, index).is_some_and(|arg| matches!(arg.kind, ArgKind::Scalar { .. })) {
+        return Err(FrtError::MetadataParse(format!(
+            "the kernel metadata declares no scalar argument at index {index}"
+        )));
+    }
+    values.insert(index, value.to_vec());
+    Ok(())
+}
+
+pub fn mmap_name(args: &[ArgSpec], index: u32) -> Result<&str> {
+    argument(args, index)
+        .filter(|arg| matches!(arg.kind, ArgKind::Mmap { .. }))
+        .map(|arg| arg.name.as_str())
+        .ok_or_else(|| {
+            FrtError::MetadataParse(format!(
+                "the kernel metadata declares no mmap argument at index {index}"
+            ))
+        })
 }
 
 /// A stream argument the host binds, as the kernel metadata declares it.

@@ -1,12 +1,12 @@
-use crate::device::{Device, HostBuffer};
+use crate::device::{argument, bind_scalar, mmap_name, Device, HostBuffer};
 use crate::error::{FrtError, Result};
 use crate::instance::Simulator;
 use frt_cosim::context::CosimContext;
-use frt_cosim::metadata::KernelSpec;
+use frt_cosim::metadata::{ArgKind, ArgSpec, KernelSpec};
 use frt_cosim::runner::verilator::VerilatorRunner;
 use frt_cosim::runner::xsim::XsimRunner;
 use frt_cosim::runner::SimRunner;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::Child;
 use std::time::{Duration, Instant};
@@ -60,8 +60,6 @@ enum SimulationState {
 
 pub struct CosimDevice {
     spec: KernelSpec,
-    arg_names: HashMap<u32, String>,
-    stream_arg_names: HashMap<u32, String>,
     ctx: CosimContext,
     runner: Box<dyn SimRunner + Send>,
     tb_dir: TbDir,
@@ -83,20 +81,6 @@ pub struct CosimDevice {
 impl CosimDevice {
     pub fn open(path: &Path, sim: &Simulator) -> Result<Self> {
         let (spec, extract_dir) = frt_cosim::metadata::load_spec(path)?;
-        let arg_names = spec
-            .args
-            .iter()
-            .map(|arg| (arg.id, arg.name.clone()))
-            .collect();
-        let stream_arg_names = spec
-            .args
-            .iter()
-            .filter_map(|arg| match arg.kind {
-                frt_cosim::metadata::ArgKind::Stream { .. } => Some((arg.id, arg.name.clone())),
-                frt_cosim::metadata::ArgKind::Scalar { .. }
-                | frt_cosim::metadata::ArgKind::Mmap { .. } => None,
-            })
-            .collect();
         let opts = runtime_options()?;
         let tb_dir = make_tb_dir(opts.work_dir.as_deref(), opts.work_dir_parallel)?;
         let rings = if opts.resume_from_post_sim {
@@ -118,12 +102,8 @@ impl CosimDevice {
                     config_path.display()
                 ))
             })?;
-            let ctx = CosimContext::open_from_config(&spec, &config)?;
-            // Strict frontier: every declared stream arg must be recorded
-            // in the resumed config (the only reference resume mode has).
-            let resumed_streams = resumed_config_stream_names(&config);
-            validate_resume_stream_bindings(&stream_arg_names, &resumed_streams)?;
-            ctx
+            validate_resume_stream_bindings(&spec.args, &config)?;
+            CosimContext::open_from_config(&spec, &config)?
         } else {
             CosimContext::new(&spec)?
         };
@@ -150,8 +130,6 @@ impl CosimDevice {
 
         Ok(Self {
             spec,
-            arg_names,
-            stream_arg_names,
             ctx,
             runner,
             tb_dir,
@@ -175,17 +153,6 @@ impl CosimDevice {
                 host.copy_back(segment.as_slice());
             }
         }
-    }
-
-    /// Sorted `'name' (arg index N)` listing of the stream args the kernel
-    /// spec declares, for strict resume-mode error messages.
-    fn declared_stream_args_listing(&self) -> String {
-        sorted_stream_arg_listing(
-            self.stream_arg_names
-                .iter()
-                .map(|(i, n)| (*i, n.as_str()))
-                .collect(),
-        )
     }
 
     fn poll_simulation(&mut self) -> Result<bool> {
@@ -277,59 +244,26 @@ impl CosimDevice {
     }
 }
 
-/// Look up the name the kernel metadata gives argument `index`; `kind`
-/// names the declaration ("argument", "stream argument") in the error.
-fn declared_arg_name<'n>(
-    names: &'n HashMap<u32, String>,
-    index: u32,
-    kind: &str,
-) -> Result<&'n str> {
-    names.get(&index).map(String::as_str).ok_or_else(|| {
-        FrtError::MetadataParse(format!(
-            "the kernel metadata declares no {kind} at index {index}"
-        ))
-    })
+fn is_stream(arg: &ArgSpec) -> bool {
+    matches!(arg.kind, ArgKind::Stream { .. })
 }
 
-/// Stream names recorded under `"streams"` in a resumed `dpi_config.json`.
-///
-/// A missing or malformed `"streams"` section yields an empty set so that
-/// every declared stream arg is reported by [`validate_resume_stream_bindings`].
-fn resumed_config_stream_names(config: &serde_json::Value) -> HashSet<String> {
-    config["streams"]
-        .as_object()
-        .map(|streams| streams.keys().cloned().collect())
-        .unwrap_or_default()
-}
-
-/// Sorted `'name' (arg index N)` rendering shared by the resume-mode
-/// strict-binding error messages.
-fn sorted_stream_arg_listing(mut args: Vec<(u32, &str)>) -> String {
-    args.sort_unstable();
+fn stream_listing(args: &[ArgSpec], include: impl Fn(&str) -> bool) -> String {
     args.iter()
-        .map(|(i, n)| format!("'{n}' (arg index {i})"))
+        .filter(|arg| is_stream(arg) && include(&arg.name))
+        .map(|arg| format!("'{}' (arg index {})", arg.name, arg.id))
         .collect::<Vec<_>>()
         .join(", ")
 }
 
-/// Strict resume-from-post-sim stream validation: every stream arg the
-/// kernel spec declares must resolve against the resumed reference — the
-/// `"streams"` section of the work directory's `dpi_config.json` that the
-/// earlier setup-only run recorded. All unresolved args are collected into
-/// one named error rather than failing fast on the first.
-fn validate_resume_stream_bindings(
-    declared: &HashMap<u32, String>,
-    resumed: &HashSet<String>,
-) -> Result<()> {
-    let unbound: Vec<(u32, &str)> = declared
-        .iter()
-        .filter(|(_, name)| !resumed.contains(name.as_str()))
-        .map(|(index, name)| (*index, name.as_str()))
-        .collect();
-    if unbound.is_empty() {
+/// A resumed run has no live queues. Validate every stream against the
+/// original setup and report missing bindings together, in argument order.
+fn validate_resume_stream_bindings(args: &[ArgSpec], config: &serde_json::Value) -> Result<()> {
+    let streams = config["streams"].as_object();
+    let listed = stream_listing(args, |name| streams.is_none_or(|s| !s.contains_key(name)));
+    if listed.is_empty() {
         return Ok(());
     }
-    let listed = sorted_stream_arg_listing(unbound);
     Err(FrtError::ResumeStreamBinding(format!(
         "kernel stream args with no entry in the resumed dpi_config.json: {listed}; the \
          resumed work directory is stale or was built for a different kernel — regenerate \
@@ -619,18 +553,11 @@ fn dpi_library_name(variant: &str) -> String {
 
 impl Device for CosimDevice {
     fn set_scalar_arg(&mut self, index: u32, value: &[u8]) -> Result<()> {
-        self.scalars.insert(index, value.to_vec());
-        Ok(())
+        bind_scalar(&self.spec.args, &mut self.scalars, index, value)
     }
 
     fn set_buffer_arg(&mut self, index: u32, host: HostBuffer) -> Result<()> {
-        // Borrows only `self.arg_names`, so `self.ctx` stays usable below.
-        let name = declared_arg_name(&self.arg_names, index, "argument")?;
-        if !self.ctx.buffers.contains_key(name) {
-            return Err(FrtError::MetadataParse(format!(
-                "arg '{name}' is not an mmap buffer"
-            )));
-        }
+        let name = mmap_name(&self.spec.args, index)?;
         self.ctx
             .resize_buffer(name, padded_buffer_bytes(host.bytes())?)?;
         self.pending_buffers.insert(name.to_owned(), host);
@@ -683,35 +610,28 @@ impl Device for CosimDevice {
         if shm_path.is_empty() {
             return Ok(());
         }
-        if self.resume_from_post_sim {
-            // In resume mode the context has no live streams (the previous
-            // run already produced/consumed them; see
-            // `CosimContext::open_from_config`), so there is nothing left to
-            // *bind* — skipping the binding itself is required, not a bug.
-            // What must not be skipped is a host/archive mismatch: the
-            // bound index must be a declared stream arg. Alignment with the
-            // resumed dpi_config.json itself was validated wholesale by
-            // `CosimDevice::open`, the only production constructor.
-            if declared_arg_name(&self.stream_arg_names, index, "stream argument").is_err() {
-                return Err(FrtError::ResumeStreamBinding(format!(
-                    "arg index {index} is not a stream arg declared by the kernel \
-                     spec (declared stream args: {}); the host binary and the kernel \
-                     archive disagree — check that the host was built against this \
-                     archive",
-                    self.declared_stream_args_listing()
-                )));
-            }
-            return Ok(());
-        }
         if let Some(ring) = self.rings.iter_mut().find(|ring| ring.index() == index) {
             ring.bind(shm_path);
             return Ok(());
         }
-        let name = declared_arg_name(&self.stream_arg_names, index, "stream argument")?;
-        if self.ctx.streams.contains_key(name) {
-            self.ctx.bind_stream_path(name, shm_path)?;
+        if let Some(arg) = argument(&self.spec.args, index).filter(|arg| is_stream(arg)) {
+            // Resume reopens buffers only. The recorded stream paths were
+            // checked against the kernel when the device was opened.
+            if !self.resume_from_post_sim {
+                self.ctx.bind_stream_path(&arg.name, shm_path)?;
+            }
+            return Ok(());
         }
-        Ok(())
+        if self.resume_from_post_sim {
+            return Err(FrtError::ResumeStreamBinding(format!(
+                "arg index {index} is not a stream arg declared by the kernel \
+                 spec (declared stream args: {}); check the host and kernel archive match",
+                stream_listing(&self.spec.args, |_| true)
+            )));
+        }
+        Err(FrtError::MetadataParse(format!(
+            "the kernel metadata declares no stream argument at index {index}"
+        )))
     }
 
     fn write_to_device(&mut self) -> Result<()> {
@@ -841,7 +761,7 @@ mod tests {
     use super::*;
     use crate::device::BufferAccess;
     use frt_cosim::metadata::{ArgKind, ArgSpec, Mode, StreamDir, StreamProtocol};
-    use std::collections::{HashMap, HashSet};
+    use std::collections::HashMap;
     use std::process::{Child, Command};
     use std::time::Duration;
 
@@ -890,13 +810,9 @@ mod tests {
             host_tasks: Vec::new(),
             rings: Vec::new(),
         };
-        let arg_names = HashMap::new();
-        let stream_arg_names = HashMap::new();
         let ctx = CosimContext::new(&spec).expect("create cosim context");
         CosimDevice {
             spec,
-            arg_names,
-            stream_arg_names,
             ctx,
             runner: Box::new(SleepRunner { sleep_seconds }),
             tb_dir: TbDir::Temp(tempfile::tempdir().expect("create temp dir")),
@@ -932,13 +848,6 @@ mod tests {
                 addr_width: 64,
             },
         )];
-        dev.arg_names = dev
-            .spec
-            .args
-            .iter()
-            .map(|arg| (arg.id, arg.name.clone()))
-            .collect();
-        dev.stream_arg_names = HashMap::new();
         dev.ctx = CosimContext::new(&dev.spec).expect("create cosim context");
         dev.resume_from_post_sim = resume_from_post_sim;
         dev
@@ -1064,7 +973,6 @@ mod tests {
                 },
             ),
         ];
-        dev.arg_names = HashMap::from([(0, "buf0".to_owned()), (1, "s".to_owned())]);
         dev.ctx = CosimContext::new(&dev.spec).expect("create cosim context");
         // SAFETY: the word outlives the device and is idle during transfers.
         let buffer = unsafe { word_buffer(&raw mut host_word) };
@@ -1318,10 +1226,6 @@ mod tests {
         );
     }
 
-    fn declared_stream_args_for_test() -> HashMap<u32, String> {
-        HashMap::from([(1u32, "s_in".to_owned()), (2u32, "s_out".to_owned())])
-    }
-
     fn make_resume_stream_test_device() -> CosimDevice {
         let mut dev = make_test_device(0.01);
         dev.spec.args = vec![
@@ -1345,9 +1249,8 @@ mod tests {
                     protocol: StreamProtocol::ApFifo,
                 },
             ),
+            ArgSpec::new(7, "n".into(), ArgKind::Scalar { width: 32 }),
         ];
-        dev.stream_arg_names = declared_stream_args_for_test();
-        dev.arg_names = dev.stream_arg_names.clone();
         // `CosimContext::open_from_config` builds no streams in resume mode;
         // mirror that without allocating real shm queues.
         dev.ctx = CosimContext {
@@ -1362,64 +1265,42 @@ mod tests {
     }
 
     #[test]
-    fn resumed_config_stream_names_reads_streams_section() {
-        let config = serde_json::json!({
-            "buffers": {},
-            "streams": {
-                "s_in": {"path": "/dev/shm/s_in", "dpi_width_bytes": 5},
-                "s_out": {"path": "/dev/shm/s_out", "dpi_width_bytes": 5}
-            }
-        });
-        let names = resumed_config_stream_names(&config);
-        assert_eq!(names.len(), 2);
-        assert!(names.contains("s_in"));
-        assert!(names.contains("s_out"));
-
-        // A missing or malformed "streams" section yields an empty set so
-        // that validation reports every declared stream arg as unbound.
-        assert!(resumed_config_stream_names(&serde_json::json!({"buffers": {}})).is_empty());
-        assert!(resumed_config_stream_names(&serde_json::json!({"streams": []})).is_empty());
-    }
-
-    #[test]
-    fn resume_validation_passes_when_all_declared_streams_are_recorded() {
-        let declared = declared_stream_args_for_test();
-        let resumed = HashSet::from(["s_in".to_owned(), "s_out".to_owned()]);
-        validate_resume_stream_bindings(&declared, &resumed)
-            .expect("all declared streams are recorded in the resumed config");
-    }
-
-    #[test]
-    fn resume_validation_passes_when_kernel_declares_no_streams() {
-        // Even a config without any recorded streams cannot make this fail:
-        // there is nothing to bind. This is the resume-xosim fixture shape.
-        validate_resume_stream_bindings(&HashMap::new(), &HashSet::new())
-            .expect("nothing declared means nothing to reject");
-    }
-
-    #[test]
-    fn resume_validation_lists_all_unbound_streams_in_one_error() {
-        let mut declared = declared_stream_args_for_test();
-        declared.insert(3, "s_extra".to_owned());
-        let resumed = HashSet::from(["s_in".to_owned()]);
-        let err = validate_resume_stream_bindings(&declared, &resumed)
-            .expect_err("s_out and s_extra are not recorded in the resumed config");
-        let msg = err.to_string();
+    fn resume_checks_all_streams_against_the_recorded_setup() {
+        let dev = make_resume_stream_test_device();
+        let args = &dev.spec.args;
+        let config = serde_json::json!({"streams": {"s_in": {}, "s_out": {}}});
+        validate_resume_stream_bindings(args, &config).expect("recorded streams");
+        for malformed in [
+            serde_json::json!({"buffers": {}}),
+            serde_json::json!({"streams": []}),
+        ] {
+            validate_resume_stream_bindings(&[], &malformed).expect("no stream arguments");
+            let error = validate_resume_stream_bindings(args, &malformed).expect_err("all missing");
+            assert!(
+                error
+                    .to_string()
+                    .contains("'s_in' (arg index 1), 's_out' (arg index 2)"),
+                "{error}"
+            );
+        }
+        let partial = serde_json::json!({"streams": {"s_in": {}}});
+        let error = validate_resume_stream_bindings(args, &partial).expect_err("missing output");
+        let msg = error.to_string();
         assert!(
             msg.contains("resume-from-post-sim stream binding error"),
             "{msg}"
         );
-        // One collected error naming every unbound arg, not fail-fast...
-        assert!(msg.contains("'s_out' (arg index 2)"), "{msg}");
-        assert!(msg.contains("'s_extra' (arg index 3)"), "{msg}");
-        // ...and never naming a bound arg, with the remediation attached.
         assert!(!msg.contains("'s_in'"), "{msg}");
+        assert!(msg.contains("'s_out' (arg index 2)"), "{msg}");
         assert!(msg.contains("--cosim_setup_only"), "{msg}");
     }
 
     #[test]
     fn resume_set_stream_arg_accepts_declared_and_recorded_streams() {
         let mut dev = make_resume_stream_test_device();
+        dev.set_scalar_arg(1, &[9]).expect_err("stream as scalar");
+        dev.set_scalar_arg(7, &[7]).expect("sparse scalar ID");
+        assert_eq!(dev.scalars, HashMap::from([(7, vec![7])]));
         dev.set_stream_arg(1, "/dev/shm/host_s_in")
             .expect("declared and recorded stream binds as a resume no-op");
         dev.set_stream_arg(2, "/dev/shm/host_s_out")
@@ -1467,8 +1348,6 @@ mod tests {
                 protocol: StreamProtocol::ApFifo,
             },
         )];
-        dev.arg_names = HashMap::from([(1u32, stream_name.clone())]);
-        dev.stream_arg_names = dev.arg_names.clone();
         dev.ctx = CosimContext::new(&dev.spec).expect("create cosim context");
 
         dev.set_stream_arg(1, "/dev/shm/host_s")
