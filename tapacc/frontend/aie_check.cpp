@@ -6,8 +6,8 @@
 #include <set>
 #include <string>
 #include <utility>
-#include <vector>
 
+#include "clang/AST/ASTContext.h"
 #include "clang/AST/DeclCXX.h"
 #include "clang/AST/Expr.h"
 #include "clang/AST/ExprCXX.h"
@@ -125,12 +125,17 @@ const char* AieStreamOpProblem(llvm::StringRef op, unsigned num_args) {
   return nullptr;
 }
 
-// Follows each function a body calls, and each constructor it runs with its
-// member initializers, into its definition, once: the AI Engine compiler
-// inlines them all into the kernel, so they are the kernel's code too.
-template <typename Derived>
-class CalleeWalker : public clang::RecursiveASTVisitor<Derived> {
+// The AI Engine compiler inlines callees and constructors into the kernel.
+// Check stream operations and count local storage once per definition.
+// Only the kernel's formal memory ports can name PL movers.
+class KernelVisitor : public clang::RecursiveASTVisitor<KernelVisitor> {
  public:
+  explicit KernelVisitor(const TaskModel& task)
+      : task_(task), ctx_(task.def->getASTContext()) {}
+
+  uint64_t bytes = 0;
+  std::map<unsigned, MemoryUse> memories;
+
   bool VisitCallExpr(clang::CallExpr* call) {
     Follow(call->getDirectCallee());
     return true;
@@ -141,7 +146,6 @@ class CalleeWalker : public clang::RecursiveASTVisitor<Derived> {
     return true;
   }
 
- private:
   void Follow(const clang::FunctionDecl* callee) {
     const clang::FunctionDecl* def = nullptr;
     if (callee == nullptr || !callee->hasBody(def) ||
@@ -150,65 +154,89 @@ class CalleeWalker : public clang::RecursiveASTVisitor<Derived> {
     }
     if (const auto* ctor = llvm::dyn_cast<clang::CXXConstructorDecl>(def)) {
       for (const clang::CXXCtorInitializer* init : ctor->inits()) {
-        this->TraverseStmt(init->getInit());
+        TraverseStmt(init->getInit());
       }
     }
-    this->TraverseStmt(def->getBody());
+    TraverseStmt(def->getBody());
   }
 
-  std::set<const clang::FunctionDecl*> visited_;
-};
-
-// Every member call on a TAPA stream in a body and the code it calls.
-template <typename F>
-class StreamCalls : public CalleeWalker<StreamCalls<F>> {
- public:
-  explicit StreamCalls(F visit) : visit_(std::move(visit)) {}
-
   bool VisitCXXMemberCallExpr(clang::CXXMemberCallExpr* call) {
-    const clang::Expr* object = call->getImplicitObjectArgument();
-    const clang::CXXMethodDecl* method = call->getMethodDecl();
-    if (object != nullptr && method != nullptr &&
-        method->getDeclName().isIdentifier()) {
-      const TapaKind kind = ClassifyTapaType(object->getType());
-      if (IsStreamInterface(kind) || IsStreamInstance(kind)) visit_(*call);
+    const auto* object = call->getImplicitObjectArgument();
+    const auto* method = call->getMethodDecl();
+    if (!object || !method || !method->getDeclName().isIdentifier())
+      return true;
+    const auto kind = ClassifyTapaType(object->getType());
+    if (!IsStreamInterface(kind) && !IsStreamInstance(kind)) return true;
+    const auto op = method->getName();
+    if (const char* problem = AieStreamOpProblem(op, call->getNumArgs())) {
+      ReportCustomDiag(ctx_, clang::DiagnosticsEngine::Error,
+                       call->getExprLoc(),
+                       "'%0' in AI Engine task '%1' has no AI Engine form: %2")
+          << op << task_.name << problem;
     }
     return true;
   }
-
- private:
-  F visit_;
-};
-
-// The bytes of the local variables of a body and the code it calls, which
-// share the kernel's stack, each counted once.
-class LocalVars : public CalleeWalker<LocalVars> {
- public:
-  explicit LocalVars(const clang::ASTContext& ctx) : ctx_(ctx) {}
 
   bool VisitVarDecl(clang::VarDecl* var) {
     const clang::QualType type = var->getType();
     if (var->isLocalVarDecl() && !var->isStaticLocal() &&
         !type->isDependentType() && !type->isIncompleteType() &&
         type->isConstantSizeType()) {
-      bytes_ +=
+      bytes +=
           static_cast<uint64_t>(ctx_.getTypeSizeInChars(type).getQuantity());
     }
     return true;
   }
 
-  uint64_t bytes() const { return bytes_; }
+  bool VisitMemberExpr(clang::MemberExpr* member) {
+    const auto* ref = llvm::dyn_cast<clang::DeclRefExpr>(
+        member->getBase()->IgnoreParenImpCasts());
+    if (auto* use = Memory(ref)) {
+      members_.insert(ref);
+      const auto name = member->getMemberDecl()->getNameAsString();
+      if (name == "read_addr" || name == "read_data") {
+        use->reads = true;
+      } else if (name == "write_addr" || name == "write_data") {
+        use->writes = true;
+      } else if (name == "write_resp") {
+        use->writes = use->responses = true;
+      } else {
+        *use = {true, true, true};
+      }
+    }
+    return true;
+  }
+
+  bool VisitDeclRefExpr(clang::DeclRefExpr* ref) {
+    // RecursiveASTVisitor visits a member before its base. Any remaining
+    // reference can hand the complete interface to another function.
+    if (auto* use = Memory(ref); use && !members_.count(ref))
+      *use = {true, true, true};
+    return true;
+  }
 
  private:
+  MemoryUse* Memory(const clang::DeclRefExpr* ref) {
+    if (!ref) return nullptr;
+    const auto* param = llvm::dyn_cast<clang::ParmVarDecl>(ref->getDecl());
+    if (!param || param->getDeclContext() != task_.def) return nullptr;
+    const auto i = param->getFunctionScopeIndex();
+    return IsAsyncMmap(task_.parameters.at(i).kind) ? &memories[i] : nullptr;
+  }
+
+  const TaskModel& task_;
   const clang::ASTContext& ctx_;
-  uint64_t bytes_ = 0;
+  std::set<const clang::FunctionDecl*> visited_;
+  std::set<const clang::DeclRefExpr*> members_;
 };
 
 }  // namespace
 
-void CheckAieTask(const clang::ASTContext& ctx, const TaskModel& task) {
+std::map<unsigned, MemoryUse> AnalyzeAieTask(TaskModel& task) {
+  const auto& ctx = task.def->getASTContext();
   for (const clang::ParmVarDecl* param : task.def->parameters()) {
-    const TapaKind kind = ClassifyTapaType(param);
+    const auto& formal = task.parameters.at(param->getFunctionScopeIndex());
+    const auto kind = formal.kind;
     // An upper task may also hand on a 'tapa::mmap<T>', which each of its
     // tasks takes as its own async_mmap, as on the PL.
     const bool upper_mmap =
@@ -224,7 +252,7 @@ void CheckAieTask(const clang::ASTContext& ctx, const TaskModel& task) {
           << task.name << param->getNameAsString();
       continue;
     }
-    const Port* port = FindPort(task, TaskPortName(param));
+    const Port* port = FindPort(task, formal.name);
     if (IsAsyncMmap(kind)) {
       if (port != nullptr && port->width != 32 && port->width != 64 &&
           port->width != 128) {
@@ -249,79 +277,12 @@ void CheckAieTask(const clang::ASTContext& ctx, const TaskModel& task) {
           << param->getNameAsString() << task.name << port->width;
     }
   }
-  if (task.level != TaskLevel::kLower || !task.def->hasBody()) return;
-  StreamCalls calls([&](const clang::CXXMemberCallExpr& call) {
-    const llvm::StringRef op = call.getMethodDecl()->getName();
-    const char* problem = AieStreamOpProblem(op, call.getNumArgs());
-    if (problem == nullptr) return;
-    ReportCustomDiag(ctx, clang::DiagnosticsEngine::Error, call.getExprLoc(),
-                     "'%0' in AI Engine task '%1' has no AI Engine form: %2")
-        << op << task.name << problem;
-  });
-  calls.TraverseStmt(task.def->getBody());
-}
-
-namespace {
-
-// How a body names one parameter: through which members, and whether it
-// is ever named otherwise.
-class MemoryUseVisitor : public clang::RecursiveASTVisitor<MemoryUseVisitor> {
- public:
-  explicit MemoryUseVisitor(const clang::ParmVarDecl* param) : param_(param) {}
-
-  bool VisitMemberExpr(clang::MemberExpr* member) {
-    const auto* ref = llvm::dyn_cast<clang::DeclRefExpr>(
-        member->getBase()->IgnoreParenImpCasts());
-    if (ref == nullptr || ref->getDecl() != param_) return true;
-    through_member_.insert(ref);
-    const std::string name = member->getMemberDecl()->getNameAsString();
-    if (name == "read_addr" || name == "read_data") {
-      use_.reads = true;
-    } else if (name == "write_addr" || name == "write_data") {
-      use_.writes = true;
-    } else if (name == "write_resp") {
-      use_.writes = true;
-      use_.responses = true;
-    } else {
-      use_ = {true, true, true};
-    }
-    return true;
-  }
-
-  bool VisitDeclRefExpr(clang::DeclRefExpr* ref) {
-    if (ref->getDecl() == param_) refs_.push_back(ref);
-    return true;
-  }
-
-  MemoryUse Result() const {
-    for (const clang::DeclRefExpr* ref : refs_) {
-      if (through_member_.count(ref) == 0) return {true, true, true};
-    }
-    return use_;
-  }
-
- private:
-  const clang::ParmVarDecl* param_;
-  MemoryUse use_;
-  std::vector<const clang::DeclRefExpr*> refs_;
-  std::set<const clang::DeclRefExpr*> through_member_;
-};
-
-}  // namespace
-
-MemoryUse UsedDirections(const clang::FunctionDecl* def,
-                         const clang::ParmVarDecl* param) {
-  if (def == nullptr || !def->hasBody()) return {true, true, true};
-  MemoryUseVisitor visitor(param);
-  visitor.TraverseStmt(def->getBody());
-  return visitor.Result();
-}
-
-uint32_t LocalBytes(const clang::ASTContext& ctx,
-                    const clang::FunctionDecl* def) {
-  LocalVars locals(ctx);
-  locals.TraverseStmt(def->getBody());
-  return static_cast<uint32_t>(std::min<uint64_t>(locals.bytes(), UINT32_MAX));
+  if (task.level != TaskLevel::kLower) return {};
+  KernelVisitor kernel(task);
+  kernel.Follow(task.def);
+  task.aie_stack_bytes =
+      static_cast<uint32_t>(std::min<uint64_t>(kernel.bytes, UINT32_MAX));
+  return std::move(kernel.memories);
 }
 
 std::set<std::string> ClosedPorts(const clang::FunctionDecl* def) {

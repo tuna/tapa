@@ -1,23 +1,15 @@
 #ifndef TAPA_FRONTEND_AIE_CHECK_H_
 #define TAPA_FRONTEND_AIE_CHECK_H_
 
-#include <cstdint>
+#include <map>
 #include <set>
 #include <string>
 
-#include "clang/AST/ASTContext.h"
 #include "clang/AST/Decl.h"
 
 #include "program.h"
 
 namespace tapa::cc {
-
-// The AI Engine eligibility rules for one AI Engine task: memory only
-// through async_mmap, stream and memory elements a multiple of 32 bits, and
-// (for a leaf) only the blocking stream operations -- AI Engine streams
-// carry no end-of-transmission token and expose no occupancy. Each violation
-// is an error at its source site.
-void CheckAieTask(const clang::ASTContext& ctx, const TaskModel& task);
 
 // The directions a body uses of its async_mmap parameter: reads when it
 // names `read_addr` or `read_data`, writes when it names `write_addr`,
@@ -29,15 +21,11 @@ struct MemoryUse {
   bool writes = false;
   bool responses = false;
 };
-MemoryUse UsedDirections(const clang::FunctionDecl* def,
-                         const clang::ParmVarDecl* param);
 
-// The bytes of a leaf body's local variables (every non-static local of a
-// known size, whatever its scope), and those of every function it calls,
-// directly or not, each once: an AI Engine kernel keeps them on its stack,
-// which the graph sizes from this.
-uint32_t LocalBytes(const clang::ASTContext& ctx,
-                    const clang::FunctionDecl* def);
+// Check AI Engine port and operation restrictions. For a leaf, one walk
+// of the kernel and its callees also sizes the stack and records the
+// memory directions used at each async_mmap parameter position.
+std::map<unsigned, MemoryUse> AnalyzeAieTask(TaskModel& task);
 
 // The stream ports a leaf body closes (`close()` / `try_close()`).
 std::set<std::string> ClosedPorts(const clang::FunctionDecl* def);

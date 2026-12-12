@@ -967,11 +967,7 @@ void ProgramBuilder::FillOwnedTasks(int tu, Program& view,
     TaskModel model = view.tasks.at(task.model.name);
     model.ports = BuildPorts(ctx, model);
     if (model.target == SynthTarget::kAie) {
-      CheckAieTask(ctx, model);
-      if (model.level == TaskLevel::kLower) {
-        model.aie_stack_bytes = LocalBytes(ctx, model.def);
-        AddMovers(task, model, view, movers);
-      }
+      FillAieTask(task, model, view, movers);
     } else if (model.target != SynthTarget::kIgnore) {
       model.closed_ports = ClosedPorts(model.def);
     }
@@ -995,16 +991,13 @@ void ProgramBuilder::FillOwnedTasks(int tu, Program& view,
   }
 }
 
-void ProgramBuilder::AddMovers(const MergedTask& task, TaskModel& model,
-                               Program& view,
-                               std::vector<MergedTask>& movers) const {
-  for (const clang::ParmVarDecl* param : model.def->parameters()) {
-    const unsigned i = param->getFunctionScopeIndex();
-    const auto& formal = model.parameters.at(i);
-    if (!IsAsyncMmap(formal.kind)) continue;
-    Port* port = FindPort(model, formal.name);
-    if (port == nullptr) continue;
-    const MemoryUse use = UsedDirections(model.def, param);
+void ProgramBuilder::FillAieTask(const MergedTask& task, TaskModel& model,
+                                 Program& view,
+                                 std::vector<MergedTask>& movers) const {
+  for (const auto& [i, use] : AnalyzeAieTask(model)) {
+    const auto* param = model.def->getParamDecl(i);
+    Port* port = FindPort(model, model.parameters.at(i).name);
+    if (!port) continue;
     for (const bool writes : {false, true}) {
       if (!(writes ? use.writes : use.reads)) continue;
       MergedTask mover;
