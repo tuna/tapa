@@ -9,7 +9,6 @@ use std::fs;
 use std::path::PathBuf;
 
 use clap::{Parser, ValueEnum};
-use serde_json::{json, Value};
 use tapa_ir::{Graph, TaskLevel};
 
 use crate::context::CliContext;
@@ -32,25 +31,31 @@ mod run_tapacc;
 use aie_pins::{parse_aie_location, parse_aie_plio, AieLocationArg, AiePlioArg};
 use run_tapacc::run_tapacc;
 
-/// Vitis and SLASH package TAPA's generated top, which a leaf top lacks;
-/// only `xilinx-hls` builds one.
-fn check_leaf_top(graph: &Graph, top: &str, flow: AnalyzeTarget) -> Result<()> {
-    if is_top_leaf(graph, top) && flow != AnalyzeTarget::XilinxHls {
+/// The producer names both the top and the flow it actually rewrote.
+/// Check both before adding any CLI annotations to that graph.
+fn parse_graph(stdout: &str, top: &str, flow: AnalyzeTarget) -> Result<Graph> {
+    let graph = Graph::from_json(stdout).map_err(|e| {
+        CliError::Codegen(format!(
+            "cannot parse the task graph produced by `tapacc`: {e}"
+        ))
+    })?;
+    if graph.top != top || graph.target != flow.into() {
+        return Err(CliError::Codegen(format!(
+            "`tapacc` emitted top `{}` for `{}`, expected `{top}` for `{}`",
+            graph.top,
+            graph.target.as_str(),
+            flow.as_str()
+        )));
+    }
+    // Vitis and SLASH package a generated upper top.
+    if graph.tasks[top].level == TaskLevel::Lower && flow != AnalyzeTarget::XilinxHls {
         return Err(CliError::InvalidArg(format!(
             "the top task is a leaf task; target `{}` is not supported \
              (it packages an upper top). Rerun with `--target xilinx-hls`.",
             flow.as_str()
         )));
     }
-    Ok(())
-}
-
-/// True when the top task in `graph` is a leaf-level task.
-fn is_top_leaf(graph: &Graph, top: &str) -> bool {
-    graph
-        .tasks
-        .get(top)
-        .is_some_and(|task| task.level == TaskLevel::Lower)
+    Ok(graph)
 }
 
 /// Target flows accepted by `tapa analyze`. Kebab-case spellings match
@@ -273,36 +278,13 @@ pub fn run(args: &AnalyzeArgs, ctx: &CliContext) -> Result<()> {
     // below is still on disk for inspection.
     write_bytes_atomic(work_dir, TAPACC_ARTIFACT, stdout.as_bytes())?;
 
-    let mut graph_dict: Value = serde_json::from_str(&stdout)?;
-
-    // Analyze owns the two root facts `tapacc` does not emit: the user's
-    // cflags tuple (plus the required C++ standard flag) and the flow
-    // target. Both are injected before the strict parse below, so the graph
-    // conforms to the schema `tapa.json` carries.
-    if let Some(obj) = graph_dict.as_object_mut() {
-        obj.insert(
-            "cflags".to_string(),
-            Value::Array(user_cflags.iter().cloned().map(Value::String).collect()),
-        );
-        obj.insert(
-            "target".to_string(),
-            json!(tapa_ir::Target::from(flow).as_str()),
-        );
-    }
-
-    let mut graph: Graph = serde_json::from_value(graph_dict).map_err(|e| {
-        CliError::Codegen(format!(
-            "cannot parse the task graph produced by `tapacc`: {e}"
-        ))
-    })?;
+    let mut graph = parse_graph(&stdout, &args.top, flow)?;
+    graph.cflags = user_cflags;
     aie_pins::apply(&mut graph, &args.aie_locations, &args.aie_plios)?;
-    graph.validate()?;
     // Analysis knows no platform; GMIOs and rings bind the same ports.
     if let Some(partition) = tapa_ir::AiePartition::derive(&graph, tapa_ir::TopFrames::Gmio)? {
         crate::aie::report_crossings(&partition);
     }
-
-    check_leaf_top(&graph, &args.top, flow)?;
 
     // Seed the work dir's one state file. `synth` annotates the graph in
     // place with post-synthesis results and fills in `flow`.
@@ -322,22 +304,34 @@ mod tests {
     use crate::context::CliContext;
     use crate::globals::GlobalArgs;
 
+    fn single_task(level: TaskLevel, flow: AnalyzeTarget) -> String {
+        let mut task = crate::testutil::task("T");
+        task.level = level;
+        serde_json::json!({
+            "schema_version": tapa_ir::graph::SCHEMA_VERSION,
+            "top": "T", "target": flow.as_str(), "tasks": {"T": task}
+        })
+        .to_string()
+    }
+
     #[test]
-    fn is_top_leaf_detects_lower_level() {
-        let g: Graph = serde_json::from_value(json!({"target": "xilinx-hls", "tasks": {"T": {"level": "lower", "srcs": ["T.cpp"], "include_dirs": [], "defines": [], "synth": "hls", "readable_name": "T", "ports": [], "tasks": {}, "fifos": {}}}, "top": "T"})).unwrap();
-        assert!(is_top_leaf(&g, "T"));
-        let g: Graph = serde_json::from_value(json!({"target": "xilinx-hls", "tasks": {"T": {"level": "upper", "srcs": ["T.cpp"], "include_dirs": [], "defines": [], "synth": "hls", "readable_name": "T", "ports": [], "tasks": {}, "fifos": {}}}, "top": "T"})).unwrap();
-        assert!(!is_top_leaf(&g, "T"));
-        // Missing top is treated as upper for safety.
-        assert!(!is_top_leaf(&g, "DoesNotExist"));
+    fn analyze_requires_the_requested_top_and_flow() {
+        let flow = AnalyzeTarget::XilinxVitis;
+        let raw = single_task(TaskLevel::Upper, flow);
+        parse_graph(&raw, "T", flow).expect("an upper top");
+        for (top, target) in [("Missing", flow), ("T", AnalyzeTarget::XilinxHls)] {
+            let error = parse_graph(&raw, top, target).expect_err("wrong producer output");
+            assert!(error.to_string().contains("expected"), "{error}");
+        }
     }
 
     #[test]
     fn only_xilinx_hls_takes_a_leaf_top() {
-        let g: Graph = serde_json::from_value(json!({"target": "xilinx-hls", "tasks": {"T": {"level": "lower", "srcs": ["T.cpp"], "include_dirs": [], "defines": [], "synth": "hls", "readable_name": "T", "ports": [], "tasks": {}, "fifos": {}}}, "top": "T"})).unwrap();
-        check_leaf_top(&g, "T", AnalyzeTarget::XilinxHls).expect("xilinx-hls builds a leaf top");
+        let hls = AnalyzeTarget::XilinxHls;
+        parse_graph(&single_task(TaskLevel::Lower, hls), "T", hls).expect("HLS builds a leaf");
         for flow in [AnalyzeTarget::XilinxVitis, AnalyzeTarget::XilinxSlash] {
-            let error = check_leaf_top(&g, "T", flow).expect_err("needs an upper top");
+            let raw = single_task(TaskLevel::Lower, flow);
+            let error = parse_graph(&raw, "T", flow).expect_err("needs an upper top");
             assert!(error.to_string().contains(flow.as_str()), "{error}");
         }
     }
@@ -396,7 +390,7 @@ mod tests {
         // tapacc-shaped task graph on stdout.
         // Mirrors real `tapacc` output: `readable_name` is emitted for every
         // task (equal to the task name for these non-template tasks).
-        let fixed_graph = r#"{"schema_version": 4, "cflags": [], "tasks": {"VecAdd": {"srcs": ["VecAdd.cpp"], "include_dirs": [], "defines": [], "level": "upper", "synth": "hls", "readable_name": "VecAdd", "ports": [], "tasks": {"Middle": [{"step": -1, "args": {}}]}, "fifos": {}}, "Middle": {"srcs": ["Middle.cpp"], "include_dirs": [], "defines": [], "level": "upper", "synth": "hls", "readable_name": "Middle", "ports": [], "tasks": {"Add": [{"step": 0, "args": {}}]}, "fifos": {}}, "Add": {"srcs": ["Add.cpp"], "include_dirs": [], "defines": [], "level": "lower", "synth": "hls", "readable_name": "Add", "ports": []}}, "top": "VecAdd"}"#;
+        let fixed_graph = r#"{"schema_version": 4, "target": "xilinx-hls", "tasks": {"VecAdd": {"srcs": ["VecAdd.cpp"], "include_dirs": [], "defines": [], "level": "upper", "synth": "hls", "readable_name": "VecAdd", "ports": [], "tasks": {"Middle": [{"step": -1, "args": {}}]}, "fifos": {}}, "Middle": {"srcs": ["Middle.cpp"], "include_dirs": [], "defines": [], "level": "upper", "synth": "hls", "readable_name": "Middle", "ports": [], "tasks": {"Add": [{"step": 0, "args": {}}]}, "fifos": {}}, "Add": {"srcs": ["Add.cpp"], "include_dirs": [], "defines": [], "level": "lower", "synth": "hls", "readable_name": "Add", "ports": []}}, "top": "VecAdd"}"#;
         fs::write(
             &tapacc,
             format!(
@@ -443,7 +437,6 @@ mod tests {
         let state = work_io::load(&ctx.work_dir).expect("load state");
         assert_eq!(state.version, work_io::VERSION, "state is version-stamped");
         assert_eq!(state.graph.top, "VecAdd");
-        // Analyze injects the root flow target `tapacc` does not emit.
         assert_eq!(state.graph.target.as_str(), "xilinx-hls");
         // Analyze stores the user cflags plus `-std=c++14`. The user passed
         // no `-c`, so we expect just that.
@@ -457,7 +450,7 @@ mod tests {
         assert_eq!(state.flow, crate::state::work::FlowSettings::default());
 
         // The verbatim tapacc output is kept for debugging, byte-for-byte,
-        // *without* analyze's injected cflags/target.
+        // without the compiler flags recorded in the state.
         let raw = fs::read_to_string(ctx.work_dir.join("tapacc.json")).expect("read tapacc.json");
         assert_eq!(
             raw.trim_end(),

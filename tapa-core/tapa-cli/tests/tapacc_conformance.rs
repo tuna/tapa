@@ -19,8 +19,8 @@
 //! invocation instead: `tapa analyze`, which already drives `tapacc` and
 //! drops its stdout **verbatim** at
 //! `<work_dir>/tapacc.json` (see `steps::analyze::TAPACC_ARTIFACT`). Those
-//! bytes are the raw producer output, untouched by analyze's `cflags`/`target`
-//! injection, and they are what gets strict-parsed below.
+//! bytes are the raw producer output, before analyze records the compiler
+//! flags. The same strict parser reads them below.
 //!
 //! # Wiring
 //!
@@ -220,7 +220,7 @@ fn tapacc_stdout(
     );
 
     // `analyze` writes this before it interprets anything, so these are
-    // tapacc's own bytes: no injected `cflags`, no injected `target`.
+    // tapacc's own bytes, before the compiler flags are added.
     let raw_path = work.path().join("tapacc.json");
     let raw = std::fs::read_to_string(&raw_path)
         .unwrap_or_else(|e| panic!("read {}: {e}", raw_path.display()));
