@@ -74,11 +74,11 @@ fn memory_plan_inputs(
     top: &str,
     interfaces: &[DirectMmapInterface],
     connectivity: Option<&ConnectivityInput>,
-) -> Result<PlanInputs> {
+) -> Result<Vec<MemoryInterface>> {
     let ports = || interfaces.iter().map(|i| i.endpoint.top_port.as_str());
     let Some(input) = connectivity else {
         if interfaces.is_empty() {
-            return Ok(PlanInputs::default());
+            return Ok(Vec::new());
         }
         let entries = ports()
             .map(|port| format!("sp={top}.{port}:<bank>"))
@@ -129,10 +129,7 @@ fn memory_plan_inputs(
             bridge_instance: interface.bridge_instance.clone(),
         });
     }
-    Ok(PlanInputs {
-        memory,
-        ..PlanInputs::default()
-    })
+    Ok(memory)
 }
 
 /// Replace the active floorplan marker only after all dependent outputs are
@@ -415,10 +412,11 @@ pub fn run(args: &FloorplanArgs, ctx: &CliContext) -> Result<()> {
     let projection = flatten_with_origins(&design)
         .map_err(|e| CliError::Floorplan(format!("cannot flatten the task graph: {e}")))?;
     let hdl_inputs = collect_hdl_inputs(&ctx.work_dir, &design)?;
-    let mut rtl_state = prepare_rtl_state(design, &hdl_inputs, Some(&projection))?;
+    let mut rtl_state = prepare_rtl_state(design, &hdl_inputs, Some(projection))?;
+    let top = &rtl_state.data_design().top;
 
     let interfaces = rtl_state
-        .direct_mmap_interfaces(&projection.flat.top)
+        .direct_mmap_interfaces(top)
         .map_err(|error| CliError::Floorplan(error.to_string()))?;
     let connectivity = if let Some(platform) = state
         .flow
@@ -437,23 +435,20 @@ pub fn run(args: &FloorplanArgs, ctx: &CliContext) -> Result<()> {
                     ctype: String::new(),
                 })
                 .collect::<Vec<_>>();
-            tapa_xilinx::connectivity::parse_slash_config(
-                text,
-                &projection.flat.top,
-                &ports,
-                platform,
-            )
+            tapa_xilinx::connectivity::parse_slash_config(text, top, &ports, platform)
         })?
     } else {
         read_connectivity(args.connectivity.as_deref(), parse_vitis_config)?
     };
-    let mut inputs = memory_plan_inputs(&projection.flat.top, &interfaces, connectivity.as_ref())?;
-    inputs.projection = Some(projection);
-    inputs.control = rtl_state
-        .supports_distributed_control()
-        .then(|| ControlInterface {
-            has_s_axi_control: rtl_state.top_instantiates_control_s_axi(),
-        });
+    let inputs = PlanInputs {
+        memory: memory_plan_inputs(top, &interfaces, connectivity.as_ref())?,
+        projection: rtl_state.flat_projection.as_ref(),
+        control: rtl_state
+            .supports_distributed_control()
+            .then(|| ControlInterface {
+                has_s_axi_control: rtl_state.top_instantiates_control_s_axi(),
+            }),
+    };
 
     let connectivity = connectivity.as_ref().map(|input| input.bytes.as_slice());
     let (result, implemented) = if let Some(target) = implementation_target.as_ref() {
@@ -630,7 +625,7 @@ mod tests {
         let inputs = memory_plan_inputs("Top", &interfaces, Some(&connectivity)).expect("inputs");
 
         assert_eq!(
-            inputs.memory,
+            inputs,
             vec![MemoryInterface {
                 endpoint: interfaces[0].endpoint.clone(),
                 bank: MemoryBank::Hbm { index: 7 },

@@ -65,13 +65,13 @@ impl ExactDseResourceCaps {
 /// They affect the ordinary placement/routing graph for this solve but are not
 /// persisted as another design graph.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct PlanInputs {
+pub struct PlanInputs<'a> {
     pub memory: Vec<MemoryInterface>,
     /// Enable the transient distributed-control topology for this solve.
     pub control: Option<ControlInterface>,
     /// Shared flat datapath and original occurrence references, when the
     /// caller already derived them from the work state's authoritative graph.
-    pub projection: Option<FlatProjection>,
+    pub projection: Option<&'a FlatProjection>,
 }
 
 /// Plan with transient RTL/connectivity-derived external-interface inputs.
@@ -294,7 +294,7 @@ fn prepare_plan(state: &WorkState, inputs: &PlanInputs) -> Result<(Device, Floor
         }
     }
     let derived_projection;
-    let projection = if let Some(projection) = &inputs.projection {
+    let projection = if let Some(projection) = inputs.projection {
         projection
     } else {
         derived_projection = flatten_with_origins(&state.graph)?;
@@ -665,7 +665,7 @@ mod tests {
             &state,
             &PlanInputs {
                 control: Some(ControlInterface::default()),
-                projection: Some(flatten_with_origins(&state.graph).expect("shared projection")),
+                projection: Some(&flatten_with_origins(&state.graph).expect("shared projection")),
                 ..PlanInputs::default()
             },
         )

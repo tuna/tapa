@@ -26,10 +26,10 @@ pub type TaskHdlInputs = BTreeMap<String, Vec<Utf8PathBuf>>;
 pub fn prepare_rtl_state(
     design: Design,
     hdl_inputs: &TaskHdlInputs,
-    projection: Option<&FlatProjection>,
+    projection: Option<FlatProjection>,
 ) -> Result<TopologyWithRtl> {
     let mut state = TopologyWithRtl::new(design);
-    state.flat_projection = projection.cloned();
+    state.flat_projection = projection;
 
     for (task_name, task) in &state.design.tasks {
         if task.synth != SynthTarget::Hls {
@@ -149,7 +149,7 @@ pub fn generate_rtl_tree(
     hdl_inputs: &TaskHdlInputs,
     projection: Option<&FlatProjection>,
 ) -> Result<Vec<PathBuf>> {
-    let mut state = prepare_rtl_state(design.clone(), hdl_inputs, projection)?;
+    let mut state = prepare_rtl_state(design.clone(), hdl_inputs, projection.cloned())?;
     emit_prepared_rtl_tree(work_dir, &mut state, hdl_inputs)
 }
 

@@ -78,7 +78,7 @@ impl Case {
 
     /// The transient plan inputs: the connectivity story plus the top's
     /// control interface.
-    pub fn plan_inputs(&self) -> PlanInputs {
+    pub fn plan_inputs(&self) -> PlanInputs<'static> {
         PlanInputs {
             memory: self
                 .memory
