@@ -120,6 +120,10 @@ specialization, it is the source that contains the generated wrapper.
   everywhere and build the same task graph. In particular, do not use a
   per-file macro to change a shared upper task's children, port bindings,
   FIFO depths, or number of channels.
+- Repeated inclusions of a header share one rewritten file. Separate
+  conditional branches can define different tasks. If two inclusions need
+  different rewrites of the same text, put those definitions in separate
+  branches or files.
 - Ordinary helpers also need a visible declaration at each call site. Define
   non-inline helpers once; define inline helpers in a shared header.
 - Use `-c` for include paths and other flags shared by every kernel source.

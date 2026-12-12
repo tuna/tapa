@@ -79,6 +79,43 @@ std::string Rewrite(const std::string& name, const std::string& code,
 
 std::string RewriteVadd() { return Rewrite("vadd", kVadd, "VecAdd"); }
 
+TEST(Rewrite, RepeatedHeadersCombineOnlyCompatibleEdits) {
+  constexpr char code[] = R"tapa(
+#define NAME First
+#include "tasks.inc"
+#undef NAME
+#define NAME Second
+#define ACTIVE
+#include "tasks.inc"
+void Top(int x) { tapa::task().invoke(First,x).invoke(Second,x); }
+)tapa";
+  const auto run = [&](const std::string& header) {
+    return test_support::RunTreePipeline({VirtualTu{"/proj/src/top.cpp", code}},
+                                         "Top", TempRoot("rewrite", "repeated"),
+                                         {"-std=c++17"},
+                                         {{"/proj/src/tasks.inc", header}});
+  };
+  auto distinct = run(R"tapa(
+#ifdef ACTIVE
+[[tapa::pipeline(2)]] void Second(int x) {}
+#else
+[[tapa::pipeline(3)]] void First(int x) {}
+#endif
+)tapa");
+  ASSERT_TRUE(distinct.ok) << (distinct.diags.empty() ? distinct.json
+                                                      : distinct.diags.front());
+  const auto& header = distinct.files.at("tasks.inc");
+  for (const auto* text : {"TAPA_TASK_DEF_First", "TAPA_TASK_DEF_Second",
+                           "HLS pipeline II = 2", "HLS pipeline II = 3"})
+    EXPECT_TRUE(Contains(header, text)) << header;
+
+  auto conflict = run("void NAME(int x) {}\n");
+  ASSERT_FALSE(conflict.ok);
+  ASSERT_FALSE(conflict.diags.empty());
+  EXPECT_TRUE(Contains(conflict.diags.front(), "different rewrites"))
+      << conflict.diags.front();
+}
+
 TEST(Rewrite, ComputedIncludesUseTheSpelledSite) {
   // The selector consists entirely of preprocessor directives. It can
   // choose differently on each inclusion, but its mirror has one spelling.

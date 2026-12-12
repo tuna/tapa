@@ -14,6 +14,7 @@
 #include "clang/Basic/SourceManager.h"
 #include "clang/Lex/Lexer.h"
 #include "edit_sink.h"
+#include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/StringRef.h"
 
@@ -285,13 +286,24 @@ std::vector<SkippedAttr> StripSkippedAttrs(
   const clang::SourceManager& sm = ctx.getSourceManager();
   for (const auto& range : skipped) {
     const auto begin = range.getBegin();
-    if (!session.BufferForLocation(begin)) continue;
+    const auto* buffer = session.BufferForLocation(begin);
+    if (!buffer) continue;
     const auto code = clang::Lexer::getSourceText(
         clang::CharSourceRange::getCharRange(range), sm, ctx.getLangOpts());
     VisitAttributeLists(
         code, ctx.getLangOpts(),
         [&](unsigned open, unsigned end, const auto& entries) {
           const auto at = begin.getLocWithOffset(open);
+          // An attribute active in any inclusion is handled by its AST.
+          for (auto file : buffer->files()) {
+            if (file == sm.getFileID(at)) continue;
+            const auto alias = sm.getLocForStartOfFile(file).getLocWithOffset(
+                sm.getFileOffset(at));
+            if (llvm::none_of(skipped, [&](const auto& inactive) {
+                  return inactive.fullyContains(alias);
+                }))
+              return;
+          }
           // Keep non-TAPA entries in a mixed list, including the original
           // brackets, whitespace and argument text.
           bool changed = false;

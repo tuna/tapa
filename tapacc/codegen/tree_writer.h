@@ -55,6 +55,8 @@ struct IncludeDirective {
   // fetch the file's bytes without a path re-lookup -- canonical paths do
   // not round-trip through virtual files.
   clang::OptionalFileEntryRef resolved_entry;
+  // Actual entries, excluding guard skips. Each gets its own Clang FileID.
+  std::vector<clang::FileID> entries;
 };
 
 // Records every inclusion directive resolution of one TU into the log, in
@@ -73,10 +75,16 @@ class IncludeRecorder : public clang::PPCallbacks {
       const clang::Module* suggested_module, bool module_imported,
       clang::SrcMgr::CharacteristicKind file_type) override;
 
+  void LexedFileChanged(clang::FileID file, LexedFileChangeReason reason,
+                        clang::SrcMgr::CharacteristicKind, clang::FileID,
+                        clang::SourceLocation) override;
+
  private:
-  bool Remember(const IncludeDirective& record);
-  std::set<std::tuple<unsigned, std::string, std::string, std::string, bool>>
-      sites_;
+  size_t Remember(const IncludeDirective& record, size_t index);
+  using Site =
+      std::tuple<unsigned, std::string, std::string, std::string, bool>;
+  std::map<Site, size_t> sites_;
+  size_t pending_;
   std::map<std::string, std::string> paths_;
   clang::SourceManager& sm_;
   std::vector<IncludeDirective>* log_;
@@ -154,13 +162,14 @@ class TreeFileBuffer {
   TreeFileBuffer(clang::SourceManager& sm, clang::Rewriter& rewriter,
                  clang::FileID file, std::string abs_path);
 
+  TreeFileBuffer(clang::SourceManager& sm, clang::Rewriter& rewriter,
+                 std::set<clang::FileID> files, std::string abs_path);
+  const std::set<clang::FileID>& files() const { return files_; }
+
   // Replaces the character range with `text`. False when the Rewriter
   // rejects the edit (macro locations are not rewritable).
   bool ReplaceWithLineResnap(clang::CharSourceRange range,
                              llvm::StringRef text);
-
-  // Multiple inclusions get separate FileIDs for one physical source.
-  bool ReplaceInclude(clang::CharSourceRange range, llvm::StringRef text);
 
   // Guard text around `range`, inserted as two halves: `opening` right before
   // it, `closing` right after its last token, each followed by a `#line`
@@ -188,12 +197,19 @@ class TreeFileBuffer {
                             llvm::StringRef text) const;
 
   // The whole file: original bytes when unedited, else the rewritten text.
-  std::string Render();
+  std::string Render() { return Render(nullptr).value(); }
+  std::optional<std::string> Render(std::string* error);
 
  private:
   clang::SourceManager& sm_;
   clang::Rewriter& rewriter_;
-  clang::FileID file_;
+  std::set<clang::FileID> files_;
+  // Original offsets of the edits to merge in a repeatedly entered file.
+  struct Edit {
+    unsigned begin, end;
+    clang::FileID file;
+  };
+  std::vector<Edit> edits_;
   std::string abs_path_;
   bool had_edits_ = false;
 };
@@ -305,7 +321,7 @@ std::string CanonicalPath(llvm::StringRef name);
 // The subset of a TU's mirror closure for which its SourceManager has bytes,
 // keyed by canonical path. The index and rewrite passes build their FileID
 // filters from this same mapping; TreeSession builds its buffers from it.
-std::map<std::string, clang::FileID> MirrorFiles(
+std::map<std::string, std::set<clang::FileID>> MirrorFiles(
     clang::ASTContext& ctx, const std::vector<std::string>& main_files,
     const std::vector<IncludeDirective>& log);
 

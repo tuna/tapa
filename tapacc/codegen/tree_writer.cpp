@@ -31,16 +31,30 @@ std::string CanonicalPath(llvm::StringRef name) {
 
 IncludeRecorder::IncludeRecorder(clang::SourceManager& sm,
                                  std::vector<IncludeDirective>* log)
-    : sm_(sm), log_(log) {
-  for (const auto& record : *log_) Remember(record);
+    : pending_(log->size()), sm_(sm), log_(log) {
+  for (size_t i = 0; i < log_->size(); ++i) Remember((*log_)[i], i);
 }
 
 // A repeated header can resolve the same macro include differently.
-bool IncludeRecorder::Remember(const IncludeDirective& record) {
+size_t IncludeRecorder::Remember(const IncludeDirective& record, size_t index) {
   return sites_
-      .emplace(record.offset, record.writing_file, record.spelling,
-               record.resolved, record.angled)
-      .second;
+      .try_emplace({record.offset, record.writing_file, record.spelling,
+                    record.resolved, record.angled},
+                   index)
+      .first->second;
+}
+
+void IncludeRecorder::LexedFileChanged(clang::FileID file,
+                                       LexedFileChangeReason reason,
+                                       clang::SrcMgr::CharacteristicKind,
+                                       clang::FileID, clang::SourceLocation) {
+  if (reason != LexedFileChangeReason::EnterFile || pending_ >= log_->size())
+    return;
+  auto& record = (*log_)[pending_];
+  pending_ = log_->size();
+  if (record.resolved_entry &&
+      record.resolved_entry == sm_.getFileEntryRefForID(file))
+    record.entries.push_back(file);
 }
 
 void IncludeRecorder::InclusionDirective(
@@ -51,6 +65,7 @@ void IncludeRecorder::InclusionDirective(
     clang::SrcMgr::CharacteristicKind file_type) {
   clang::OptionalFileEntryRef writing =
       sm_.getFileEntryRefForID(sm_.getFileID(hash_loc));
+  pending_ = log_->size();
   if (!writing) return;  // built-in virtual buffers carry no file entry
 
   const auto path = [&](llvm::StringRef name) -> const std::string& {
@@ -75,10 +90,11 @@ void IncludeRecorder::InclusionDirective(
     record.resolved = path(file->getName());
     record.resolved_entry = file;
   }
-  if (Remember(record)) log_->push_back(std::move(record));
+  pending_ = Remember(record, log_->size());
+  if (pending_ == log_->size()) log_->push_back(std::move(record));
 }
 
-std::map<std::string, clang::FileID> MirrorFiles(
+std::map<std::string, std::set<clang::FileID>> MirrorFiles(
     clang::ASTContext& ctx, const std::vector<std::string>& main_files,
     const std::vector<IncludeDirective>& log) {
   clang::SourceManager& sm = ctx.getSourceManager();
@@ -90,23 +106,20 @@ std::map<std::string, clang::FileID> MirrorFiles(
       mirrored.insert(record.resolved);
     }
   }
-  std::map<std::string, clang::FileID> files;
-  auto remember = [&](const std::string& path, clang::FileID file) {
-    files.try_emplace(path, file);
-  };
-  if (const clang::OptionalFileEntryRef main =
-          sm.getFileEntryRefForID(sm.getMainFileID())) {
-    remember(CanonicalPath(main->getName()), sm.getMainFileID());
-  }
-  for (const IncludeDirective& record : log) {
-    if (mirrored.count(record.writing_file) > 0) {
-      remember(record.writing_file,
-               sm.getFileID(record.filename_range.getBegin()));
-    }
-    if (mirrored.count(record.resolved) > 0 && record.resolved_entry) {
-      remember(record.resolved, sm.getOrCreateFileID(*record.resolved_entry,
-                                                     clang::SrcMgr::C_User));
-    }
+  std::map<std::string, std::set<clang::FileID>> files;
+  if (const auto main = sm.getFileEntryRefForID(sm.getMainFileID()))
+    files[CanonicalPath(main->getName())].insert(sm.getMainFileID());
+  for (const auto& record : log) {
+    if (mirrored.count(record.writing_file))
+      files[record.writing_file].insert(
+          sm.getFileID(record.filename_range.getBegin()));
+    if (!record.resolved_entry || !mirrored.count(record.resolved)) continue;
+    auto& ids = files[record.resolved];
+    ids.insert(record.entries.begin(), record.entries.end());
+    // Even a guard-skipped header contributes its source.
+    if (ids.empty())
+      ids.insert(
+          sm.getOrCreateFileID(*record.resolved_entry, clang::SrcMgr::C_User));
   }
   return files;
 }
@@ -233,28 +246,27 @@ void WriteOriginalLineIdentity(llvm::raw_ostream& os,
 TreeFileBuffer::TreeFileBuffer(clang::SourceManager& sm,
                                clang::Rewriter& rewriter, clang::FileID file,
                                std::string abs_path)
+    : TreeFileBuffer(sm, rewriter, std::set<clang::FileID>{file},
+                     std::move(abs_path)) {}
+
+TreeFileBuffer::TreeFileBuffer(clang::SourceManager& sm,
+                               clang::Rewriter& rewriter,
+                               std::set<clang::FileID> files,
+                               std::string abs_path)
     : sm_(sm),
       rewriter_(rewriter),
-      file_(file),
+      files_(std::move(files)),
       abs_path_(std::move(abs_path)) {}
 
 bool TreeFileBuffer::ReplaceWithLineResnap(clang::CharSourceRange range,
                                            llvm::StringRef text) {
   const auto begin = range.getBegin();
-  if (!begin.isFileID() || sm_.getFileID(begin) != file_) return false;
+  if (!begin.isFileID() || !files_.count(sm_.getFileID(begin))) return false;
   const auto composed = range.isCharRange() && begin == range.getEnd()
                             ? SyntheticLead(begin, text)
                             : text.str();
   const auto length = ReplaceFileRange(rewriter_, range, composed);
   return length && ResnapAfterEdit(begin, *length, composed);
-}
-
-bool TreeFileBuffer::ReplaceInclude(clang::CharSourceRange range,
-                                    llvm::StringRef text) {
-  const auto start = sm_.getLocForStartOfFile(file_);
-  range.setBegin(start.getLocWithOffset(sm_.getFileOffset(range.getBegin())));
-  range.setEnd(start.getLocWithOffset(sm_.getFileOffset(range.getEnd())));
-  return ReplaceWithLineResnap(range, text);
 }
 
 bool TreeFileBuffer::InsertGuardOpening(clang::SourceRange range,
@@ -291,13 +303,15 @@ std::string TreeFileBuffer::SyntheticLead(clang::SourceLocation begin,
 
 bool TreeFileBuffer::ResnapAfterEdit(clang::SourceLocation begin,
                                      unsigned length, llvm::StringRef text) {
-  if (!begin.isFileID() || sm_.getFileID(begin) != file_) return false;
-  const llvm::StringRef original = sm_.getBufferData(file_);
+  if (!begin.isFileID() || !files_.count(sm_.getFileID(begin))) return false;
+  const auto file = sm_.getFileID(begin);
+  const llvm::StringRef original = sm_.getBufferData(file);
   const unsigned begin_offset = sm_.getFileOffset(begin);
   const unsigned end_offset = begin_offset + length;
   const unsigned old_lines =
       llvm::count(original.substr(begin_offset, length), '\n');
   had_edits_ = true;
+  if (files_.size() > 1) edits_.push_back({begin_offset, end_offset, file});
   if (old_lines == llvm::count(text, '\n')) return true;  // count preserved
 
   // The marker must start its own line and pin the line number of the
@@ -316,7 +330,8 @@ bool TreeFileBuffer::ResnapAfterEdit(clang::SourceLocation begin,
     marker_offset = end_offset + 1;
   }
   const clang::SourceLocation at =
-      sm_.getLocForStartOfFile(file_).getLocWithOffset(marker_offset);
+      sm_.getLocForStartOfFile(file).getLocWithOffset(marker_offset);
+  if (files_.size() > 1) edits_.push_back({marker_offset, marker_offset, file});
   std::string marker;
   llvm::raw_string_ostream os(marker);
   // The marker always starts its own line, unconditionally: another edit
@@ -334,17 +349,57 @@ bool TreeFileBuffer::ResnapAfterEdit(clang::SourceLocation begin,
   return true;
 }
 
-std::string TreeFileBuffer::Render() {
+std::optional<std::string> TreeFileBuffer::Render(std::string* error) {
   // Untouched files are byte-identical copies of the original. An edited
   // file opens by adopting the original physical identity (`#line 1
   // "<abs>"`), so diagnostics and `__FILE__` in its untouched head cite the
   // user's source, not the mirror. This initial adoption deliberately
   // precedes any user #line directive; re-snap markers use presumed identity
   // for the original text after later edits.
-  if (!had_edits_) return sm_.getBufferData(file_).str();
+  const auto first = *files_.begin();
+  const auto original = sm_.getBufferData(first);
+  if (!had_edits_) return original.str();
   std::string out = "#line 1 \"" + abs_path_ + "\"\n";
-  llvm::raw_string_ostream os(out);
-  rewriter_.getEditBuffer(file_).write(os);
+  if (edits_.empty()) {
+    llvm::raw_string_ostream os(out);
+    rewriter_.getEditBuffer(first).write(os);
+    return out;
+  }
+
+  // Clang edits each inclusion in its own coordinates. Disjoint edits
+  // compose directly. For an overlap, each contributing inclusion must
+  // have rendered the same bytes (including insertions on either edge).
+  llvm::stable_sort(
+      edits_, [](const Edit& a, const Edit& b) { return a.begin < b.begin; });
+  unsigned cursor = 0;
+  for (size_t i = 0; i < edits_.size();) {
+    const auto begin = edits_[i].begin;
+    auto end = edits_[i].end;
+    std::set<clang::FileID> contributors;
+    do {
+      end = std::max(end, edits_[i].end);
+      contributors.insert(edits_[i++].file);
+    } while (i < edits_.size() && edits_[i].begin <= end);
+    out += original.slice(cursor, begin);
+    const auto render = [&](clang::FileID file) {
+      auto start = sm_.getLocForStartOfFile(file);
+      return rewriter_.getRewrittenText(clang::CharSourceRange::getCharRange(
+          start.getLocWithOffset(begin), start.getLocWithOffset(end)));
+    };
+    const auto bytes = render(*contributors.begin());
+    for (const auto file : contributors) {
+      if (file != *contributors.begin() && render(file) != bytes) {
+        if (error)
+          *error = "mirrored file '" + abs_path_ + "' at line " +
+                   std::to_string(sm_.getLineNumber(file, begin)) +
+                   " needs different rewrites on repeated inclusions";
+        return std::nullopt;
+      }
+    }
+    out += bytes;
+    cursor = end;
+  }
+  out += original.substr(cursor);
   return out;
 }
 
@@ -371,14 +426,16 @@ TreeSession::TreeSession(clang::ASTContext& ctx,
     const TreeFileBuffer* const buffer = BufferForLocation(loc);
     return buffer == nullptr ? text.str() : buffer->SyntheticLead(loc, text);
   });
-  for (const auto& [path, file] : MirrorFiles(ctx, main_files, log)) {
-    auto buffer = std::make_unique<TreeFileBuffer>(sm, rewriter_, file, path);
+  for (const auto& [path, files] : MirrorFiles(ctx, main_files, log)) {
+    auto buffer = std::make_unique<TreeFileBuffer>(sm, rewriter_, files, path);
     TreeFileBuffer* const ptr = buffer.get();
-    edits_.TrackFile(file, [ptr](clang::SourceLocation begin, unsigned length,
-                                 llvm::StringRef text) {
-      return ptr->ResnapAfterEdit(begin, length, text);
-    });
-    buffers_by_file_[file] = ptr;
+    for (const auto file : files) {
+      edits_.TrackFile(file, [ptr](clang::SourceLocation begin, unsigned length,
+                                   llvm::StringRef text) {
+        return ptr->ResnapAfterEdit(begin, length, text);
+      });
+      buffers_by_file_[file] = ptr;
+    }
     buffers_.emplace(path, std::move(buffer));
   }
 }
@@ -486,7 +543,7 @@ bool TreeWriter::AddTu(clang::ASTContext& ctx,
       return false;
     }
     if (!first || replacement.empty()) continue;
-    if (!buffer->ReplaceInclude(record.filename_range, replacement)) {
+    if (!buffer->ReplaceWithLineResnap(record.filename_range, replacement)) {
       *error = "cannot rewrite the include of '" + record.resolved + "' in '" +
                record.writing_file + "'";
       return false;
@@ -503,13 +560,14 @@ bool TreeWriter::AddTu(clang::ASTContext& ctx,
   const std::string tu = CanonicalPath(
       sm.getFilename(sm.getLocForStartOfFile(sm.getMainFileID())));
   for (const auto& [path, buffer] : session.buffers()) {
-    std::string bytes = buffer->Render();
-    const auto [it, inserted] = rendered_.try_emplace(path, std::move(bytes));
+    auto bytes = buffer->Render(error);
+    if (!bytes) return false;
+    const auto [it, inserted] = rendered_.try_emplace(path, std::move(*bytes));
     if (inserted) {
       owners_[path] = tu;
       continue;
     }
-    if (it->second != bytes) {
+    if (it->second != *bytes) {
       *error = "mirrored file '" + path +
                "' is rewritten differently by translation units '" +
                owners_[path] + "' and '" + tu +

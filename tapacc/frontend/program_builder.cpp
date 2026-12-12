@@ -395,7 +395,7 @@ std::set<clang::FileID> ProgramBuilder::TreeFiles(
   for (const auto& [path, file] :
        MirrorFiles(ctx, tree_config_.main_files, log)) {
     (void)path;
-    files.insert(file);
+    files.insert(file.begin(), file.end());
   }
   return files;
 }
