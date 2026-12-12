@@ -23,7 +23,7 @@ use crate::interconnect::{EndpointRef, InterconnectDefinition};
 use crate::port::{append_identifier_name, sanitize_identifier_name, ArgCategory, Port};
 use crate::synth_target::SynthTarget;
 use crate::task::{Invocation, PortDeclarations, Task, TaskLevel};
-use crate::transforms::{inline_uppers, scoped_name};
+use crate::transforms::{expansion_counts, inline_uppers, scoped_name};
 use crate::{ring_count_plio, ring_plio, TaskGraph};
 
 /// Why a task graph has no valid AI Engine partition.
@@ -677,7 +677,7 @@ impl AiePartition {
             let calls = top.tasks.entry(mover_name.clone()).or_default();
             let endpoint = EndpointRef(
                 mover_name.clone(),
-                u32::try_from(calls.len()).unwrap_or(u32::MAX),
+                EndpointRef::checked_index(mover_name, calls.len()).map_err(AieError)?,
             );
             let mut args = BTreeMap::from([(
                 MOVER_MEMORY.to_string(),
@@ -1018,9 +1018,12 @@ fn expansion(graph: &TaskGraph) -> Result<Expansion<'_>, AieError> {
         pl: bool,
         aie: bool,
         memory: bool,
+        // How many endpoint slots one call contributes to its parent.
+        slots: u64,
     }
 
     let mut expanded = Expansion::default();
+    let mut wide = Vec::new();
     graph
         .summarize_hierarchy(|name, task, descendants: &BTreeMap<_, Leaves>| {
             let aie = task.synth == SynthTarget::Aie;
@@ -1033,26 +1036,38 @@ fn expansion(graph: &TaskGraph) -> Result<Expansion<'_>, AieError> {
                     .iter()
                     .any(|port| port.cat == ArgCategory::AsyncMmap);
             } else {
-                for child in task
-                    .tasks
-                    .keys()
-                    .filter_map(|name| descendants.get(name.as_str()))
-                {
+                for (child, calls) in &task.tasks {
+                    let Some(child) = descendants.get(child.as_str()) else {
+                        continue;
+                    };
                     below.pl |= child.pl;
                     below.aie |= child.aie;
                     below.memory |= child.memory;
+                    below.slots = below
+                        .slots
+                        .saturating_add(child.slots.saturating_mul(calls.len() as u64));
+                }
+                // A large total may still be valid. Each retained definition
+                // has its own independent range of 32-bit instance indices.
+                if below.slots > EndpointRef::MAX_INSTANCES {
+                    wide.push(name);
                 }
             }
-            if name != graph.top {
-                if (aie && below.pl) || (!aie && below.aie) {
-                    expanded.mixed.insert(name);
-                } else if aie && below.memory {
+            if name != graph.top && ((aie && below.pl) || (!aie && below.aie)) {
+                expanded.mixed.insert(name);
+            } else {
+                if name != graph.top && aie && below.memory {
                     expanded.memory.insert(name, task.level);
                 }
+                below.slots = 1;
             }
             below
         })
         .map_err(|error| AieError(error.to_string()))?;
+    for owner in wide {
+        expansion_counts(graph, owner, |child, _| expanded.mixed.contains(child))
+            .map_err(|error| AieError(error.to_string()))?;
+    }
     Ok(expanded)
 }
 

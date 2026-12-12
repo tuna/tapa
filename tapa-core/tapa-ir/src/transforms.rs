@@ -120,47 +120,57 @@ pub enum TransformError {
     },
 }
 
-/// Check the hierarchy before materializing any occurrences. In reverse
-/// postorder every caller contributes its multiplicity before its callees
-/// are visited. A leaf's index is global, an upper's is local to its owner.
-fn flat_definitions(graph: &TaskGraph) -> Result<BTreeMap<String, Task>, TransformError> {
+/// Count the instances lifted into one owner before materializing them.
+/// In reverse postorder every caller contributes its multiplicity before
+/// its callees. Only children kept in that scope need global indices.
+pub(crate) fn expansion_counts<'g>(
+    graph: &'g TaskGraph,
+    owner: &'g str,
+    expand: impl Fn(&str, &Task) -> bool,
+) -> Result<BTreeMap<&'g str, (&'g Task, u64)>, TransformError> {
     let mut order = Vec::new();
     let mut counts = graph
-        .try_summarize_hierarchy([graph.top.as_str()], |name, task, _| {
-            order.push((name, task));
-            Ok::<_, crate::ParseError>(usize::from(name == graph.top))
+        .try_summarize_hierarchy([owner], |name, task, _| {
+            order.push(name);
+            Ok::<_, crate::ParseError>((task, u64::from(name == owner)))
         })
         .map_err(|error| TransformError::Hierarchy(error.to_string()))?;
-    let check = |name: &str, count: usize| {
-        u32::try_from(count.saturating_sub(1)).map_err(|_| {
-            TransformError::Hierarchy(format!(
-                "the last instance of task `{name}` exceeds a 32-bit endpoint index"
-            ))
-        })
-    };
-    let mut tasks = BTreeMap::new();
-    let mut total = 0_usize;
-    for (name, task) in order.into_iter().rev() {
-        let copies = counts[name];
+    for name in order.into_iter().rev() {
+        let (task, copies) = counts[name];
         if copies == 0 {
             continue;
         }
-        // Any usize overflow also exceeds the capacity of the occurrence vector.
-        total = total.saturating_add(copies);
-        if task.level == TaskLevel::Lower {
-            check(name, copies)?;
-            tasks.insert(name.to_owned(), task.clone());
+        if name != owner && !expand(name, task) {
+            EndpointRef::checked_index(name, copies - 1).map_err(TransformError::Hierarchy)?;
             continue;
         }
         for (child, calls) in &task.tasks {
             if calls.is_empty() {
                 continue;
             }
-            check(child, calls.len())?;
-            let count = counts
+            let calls = calls.len() as u64;
+            EndpointRef::checked_index(child, calls - 1).map_err(TransformError::Hierarchy)?;
+            let (_, count) = counts
                 .get_mut(child.as_str())
                 .ok_or_else(|| TransformError::MissingTop(child.clone()))?;
-            *count = count.saturating_add(copies.saturating_mul(calls.len()));
+            // Any overflow is already beyond every representable index.
+            *count = count.saturating_add(copies.saturating_mul(calls));
+        }
+    }
+    Ok(counts)
+}
+
+fn flat_definitions(graph: &TaskGraph) -> Result<BTreeMap<String, Task>, TransformError> {
+    let counts = expansion_counts(graph, &graph.top, |_, task| task.level == TaskLevel::Upper)?;
+    let mut tasks = BTreeMap::new();
+    let mut total = 0_usize;
+    for (name, (task, copies)) in counts {
+        if copies == 0 {
+            continue;
+        }
+        total = total.saturating_add(usize::try_from(copies).unwrap_or(usize::MAX));
+        if task.level == TaskLevel::Lower {
+            tasks.insert(name.to_owned(), task.clone());
         }
     }
     std::alloc::Layout::array::<TaskOccurrence>(total).map_err(|_| {

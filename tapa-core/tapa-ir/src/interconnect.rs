@@ -43,6 +43,17 @@ impl Arg {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Hash)]
 pub struct EndpointRef(pub String, pub u32);
 
+impl EndpointRef {
+    /// Every zero-based index up to and including `u32::MAX` is usable.
+    pub(crate) const MAX_INSTANCES: u64 = u32::MAX as u64 + 1;
+
+    pub(crate) fn checked_index(name: &str, index: impl TryInto<u32>) -> Result<u32, String> {
+        index.try_into().map_err(|_| {
+            format!("the last instance of task `{name}` exceeds a 32-bit endpoint index")
+        })
+    }
+}
+
 /// A FIFO / stream interconnect definition within an upper task.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]

@@ -61,6 +61,36 @@ fn a_pl_only_graph_has_no_partition() {
 }
 
 #[test]
+fn mixed_inlining_checks_the_last_index_per_owner_and_child() {
+    let pair = json!([{"args": {}}, {"args": {}, "position": 1}]);
+    let mut tasks = json!({
+        "Top": {"level": "upper", "synth": "hls", "tasks": {"Owner": pair}},
+        "Owner": {"level": "upper", "synth": "aie", "tasks": {
+            "H32": [{"args": {}}], "Other": [{"args": {}, "position": 1}]}},
+        "Other": leaf(&json!([]), "aie"),
+        "H0": leaf(&json!([]), "aie")
+    });
+    for level in 1..=32 {
+        let child = format!("H{}", level - 1);
+        tasks[format!("H{level}")] = json!({
+            "level": "upper", "synth": "hls", "tasks": {(child): pair}
+        });
+    }
+    let mut g = graph(tasks);
+    // Two retained owners each have 2^32 H0 calls and a distinct Other.
+    // Check the same preflight used by the host and hardware, without allocating them.
+    expansion(&g).expect("the last H0 index is u32::MAX");
+    let owner = &mut g.tasks.get_mut("Owner").unwrap().tasks;
+    let extra = owner.remove("Other").unwrap();
+    owner.insert("H0".into(), extra);
+    let error = expansion(&g).err().expect("one more H0 would overflow");
+    assert_eq!(
+        error.0,
+        "the last instance of task `H0` exceeds a 32-bit endpoint index"
+    );
+}
+
+#[test]
 fn boundary_streams_become_plios_and_scalars_runtime_parameters() {
     let add = leaf(
         &json!([
