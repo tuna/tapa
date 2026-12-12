@@ -66,6 +66,7 @@ struct RegionBudget {
     area: Area,
     nmus: u64,
     has_fabric: bool,
+    centroid: (i64, i64),
 }
 
 impl RegionBudget {
@@ -440,6 +441,7 @@ fn region_capacities(device: &Device, regions: &[Coor]) -> Result<RegionBudgets,
                     area,
                     nmus: device.region_nmus(region),
                     has_fabric: device.region_has_fabric(region),
+                    centroid: centroid_quarters(device, region)?,
                 },
             ))
         })
@@ -950,9 +952,8 @@ impl FloorplanModel {
         let x = add_assignment_vars(&mut lp, graph, domains);
         let y = add_edge_vars(&mut lp, graph, domains, &x);
         add_resource_constraints(device, &mut lp, graph, budgets, domains, &x, &y)?;
-        add_nmu_constraints(&mut lp, graph, budgets, domains, &x);
         add_cut_constraints(&mut lp, cuts, &y);
-        add_objective(&mut lp, graph, device, domains, &y)?;
+        add_objective(&mut lp, graph, device, budgets, &y);
         Ok(Self { lp, x })
     }
 
@@ -1103,6 +1104,14 @@ fn add_edge_vars<'a>(
     planes
 }
 
+/// Incidence in LP insertion order. Vertices contribute to every planned
+/// resource, and crossing Heads additionally contribute to the FF row.
+#[derive(Default)]
+struct RegionTerms<'a> {
+    vertices: Vec<(&'a Vertex, LpVar)>,
+    heads: Vec<(f64, LpVar)>,
+}
+
 fn add_resource_constraints(
     device: &Device,
     lp: &mut LpModel,
@@ -1112,109 +1121,84 @@ fn add_resource_constraints(
     x: &[Vec<LpVar>],
     y: &[EdgePlane<'_>],
 ) -> Result<(), IlpError> {
-    let active_regions: BTreeSet<Coor> = domains.iter().flatten().copied().collect();
-    for region in active_regions {
+    let mut active = BTreeMap::<Coor, RegionTerms>::new();
+    for ((vertex, candidates), variables) in graph.vertices().iter().zip(domains).zip(x) {
+        for (&region, &var) in candidates.iter().zip(variables) {
+            active
+                .entry(region)
+                .or_default()
+                .vertices
+                .push((vertex, var));
+        }
+    }
+
+    // Every crossing needs one Head flip-flop per physical wire at its
+    // source. The reverse wires originate at the destination. Body sites
+    // depend on routing and cannot be charged yet. Aggregated channel widths
+    // exclude the individual gates' LUTs.
+    if device.plans_resource(Resource::Ff) {
+        for (edge, src, dst, var) in y.iter().flat_map(EdgePlane::terms) {
+            if src == dst {
+                continue;
+            }
+            for (region, width) in [(src, edge.forward_width), (dst, edge.reverse_width)] {
+                if width > 0 {
+                    active
+                        .get_mut(region)
+                        .expect("edge endpoint is a candidate")
+                        .heads
+                        .push((f64::from(width), var));
+                }
+            }
+        }
+    }
+
+    for (region, usage) in &mut active {
         let budget = budgets
-            .get(&region)
+            .get(region)
             .ok_or_else(|| IlpError::InvalidRegion(region.region_name()))?;
         for resource in Resource::ALL {
             if !device.plans_resource(resource) {
-                // Resource classes excluded by this table are not placement
-                // constraints; Vivado remains the final legality authority.
                 continue;
             }
-            let mut terms = LinExpr::new();
-            for (vi, vertex) in graph.vertices().iter().enumerate() {
-                if let Some(ci) = domains[vi]
+            let mut expr = LinExpr::sum(
+                usage
+                    .vertices
                     .iter()
-                    .position(|candidate| *candidate == region)
-                {
-                    terms.push(resource.amount(&vertex.area).as_f64(), x[vi][ci]);
-                }
-            }
+                    .map(|&(vertex, var)| (resource.amount(&vertex.area).as_f64(), var)),
+            );
             if resource == Resource::Ff {
-                add_crossing_head_terms(&mut terms, y, &region);
+                expr.terms.append(&mut usage.heads);
             }
-
             lp.add_constraint(
                 format!("node_{}_{}_usage", region.region_name(), resource.name()),
-                terms,
+                expr,
                 Comparison::Le,
                 resource.amount(&budget.area).as_f64(),
             );
         }
     }
-    Ok(())
-}
 
-/// Reserve the flip-flops a crossing's generated Head registers will take in
-/// `region`.
-///
-/// Every channel that ends up crossing gets a Head register bundle in its
-/// *source* slot, one flip-flop per physical wire. The route is not chosen yet,
-/// so the Body registers in intermediate slots cannot be charged here — but the
-/// Heads can: `y[e][a][b]` already says which region each endpoint landed in,
-/// so a crossing term contributes its forward width to `a` and its reverse
-/// width to `b`. Charging them makes the placement reserve room it will
-/// certainly need, instead of discovering the overflow after routing.
-///
-/// The Head's single gate LUT per channel is left out: the edge aggregates
-/// channels, so the count is not on hand, and one LUT against a slot's hundreds
-/// of thousands is not worth carrying a second counter for.
-fn add_crossing_head_terms(terms: &mut LinExpr, y: &[EdgePlane<'_>], region: &Coor) {
-    for (edge, src, dst, var) in y.iter().flat_map(EdgePlane::terms) {
-        if src == dst {
-            continue; // co-located: the channel stays a direct wire
-        }
-        let heads = u64::from(if src == region {
-            edge.forward_width
-        } else if dst == region {
-            edge.reverse_width
-        } else {
-            0
-        });
-        if heads > 0 {
-            terms.push(heads.as_f64(), var);
-        }
-    }
-}
-
-/// Cap the NoC-bound memory ports each region hosts at the NMUs its slots
-/// hold, so the NoC compiler never has to take one from another slot.
-///
-/// NMUs are discrete sites, not fabric, so the usage limit does not derate
-/// them. A region no NMU-taking vertex may land in gets no row.
-fn add_nmu_constraints(
-    lp: &mut LpModel,
-    graph: &FloorGraph,
-    budgets: &RegionBudgets,
-    domains: &[Vec<Coor>],
-    x: &[Vec<LpVar>],
-) {
-    let active_regions: BTreeSet<Coor> = domains.iter().flatten().copied().collect();
-    for region in active_regions {
-        let mut terms = LinExpr::new();
-        for (vi, vertex) in graph.vertices().iter().enumerate() {
-            if vertex.nmus == 0 {
-                continue;
-            }
-            if let Some(ci) = domains[vi]
-                .iter()
-                .position(|candidate| *candidate == region)
-            {
-                terms.push(f64::from(vertex.nmus), x[vi][ci]);
-            }
-        }
-        if terms.terms.is_empty() {
-            continue;
-        }
-        lp.add_constraint(
-            format!("node_{}_nmu_usage", region.region_name()),
-            terms,
-            Comparison::Le,
-            budgets[&region].nmus.as_f64(),
+    // Keep NoC site rows after the fabric rows, omitting regions that
+    // cannot host an NMU-taking task.
+    for (region, usage) in active {
+        let expr = LinExpr::sum(
+            usage
+                .vertices
+                .into_iter()
+                .filter(|(vertex, _)| vertex.nmus != 0)
+                .map(|(vertex, var)| (f64::from(vertex.nmus), var)),
         );
+        if !expr.terms.is_empty() {
+            lp.add_constraint(
+                format!("node_{}_nmu_usage", region.region_name()),
+                expr,
+                Comparison::Le,
+                budgets[&region].nmus.as_f64(),
+            );
+        }
     }
+    Ok(())
 }
 
 /// Per-cut wire constraint over only the sparse route variables that exist.
@@ -1245,21 +1229,25 @@ fn add_objective(
     lp: &mut LpModel,
     graph: &FloorGraph,
     device: &Device,
-    domains: &[Vec<Coor>],
+    budgets: &RegionBudgets,
     y: &[EdgePlane<'_>],
-) -> Result<(), IlpError> {
-    // Region centroids repeat across every incident edge; resolve once.
-    let centroids: std::collections::BTreeMap<Coor, (i64, i64)> = domains
+) {
+    // A tagged terminal uses its measured physical anchor if available.
+    let anchors: Vec<_> = graph
+        .vertices()
         .iter()
-        .flatten()
-        .map(|region| centroid_quarters(device, region).map(|centroid| (*region, centroid)))
-        .collect::<Result<_, _>>()?;
+        .map(|v| {
+            v.required_tag
+                .as_deref()
+                .and_then(|tag| device.anchor_position_quarters(tag))
+        })
+        .collect();
+    let location =
+        |index: usize, region: &Coor| anchors[index].unwrap_or_else(|| budgets[region].centroid);
     let mut objective = LinExpr::new();
     for (edge, src, dst, var) in y.iter().flat_map(EdgePlane::terms) {
-        let src_location =
-            vertex_location_quarters(device, &graph.vertices()[edge.src], centroids[src]);
-        let dst_location =
-            vertex_location_quarters(device, &graph.vertices()[edge.dst], centroids[dst]);
+        let src_location = location(edge.src, src);
+        let dst_location = location(edge.dst, dst);
         let distance_quarters = (src_location.0 - dst_location.0).abs()
             + VERTICAL_DIST_PENALTY * (src_location.1 - dst_location.1).abs();
         if distance_quarters != 0 {
@@ -1268,17 +1256,6 @@ fn add_objective(
         }
     }
     lp.set_objective(objective.plus_constant(1.0));
-    Ok(())
-}
-
-/// A tagged terminal uses its measured physical anchor; ordinary vertices use
-/// the candidate region's centroid.
-fn vertex_location_quarters(device: &Device, vertex: &Vertex, centroid: (i64, i64)) -> (i64, i64) {
-    vertex
-        .required_tag
-        .as_deref()
-        .and_then(|tag| device.anchor_position_quarters(tag))
-        .unwrap_or(centroid)
 }
 
 /// Four times the exact midpoint, preserving quarter-unit physical anchor
