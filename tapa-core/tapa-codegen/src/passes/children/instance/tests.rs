@@ -9,6 +9,20 @@ fn build_child_instance_test(
     parent_rtl: Option<&VerilogModule>,
     child_rtl: Option<&VerilogModule>,
 ) -> ModuleInstance {
+    let mut mmaps = ChildMmaps::new();
+    for (port, arg) in args.iter().filter(|(_, arg)| arg.cat.is_mmap_like()) {
+        let parent = arg.name().unwrap();
+        mmaps.insert(
+            port,
+            vec![ChildMmap {
+                parent,
+                interface: child_memory_interface(port, None),
+                prefix: m_axi::wire_prefix(parent),
+                data_width: 64,
+                shared_ids: None,
+            }],
+        );
+    }
     ChildInstance {
         child_name,
         logical_inst_name: sig.instance_name(),
@@ -16,13 +30,14 @@ fn build_child_instance_test(
         args,
     }
     .build(
-        &ChildMmapBindings::default(),
+        &mmaps,
         |_| parent_rtl.is_none(),
         |_| None,
         parent_rtl,
         child_rtl,
         Expr::ident(HANDSHAKE_RST_N),
     )
+    .0
 }
 
 #[test]
@@ -490,6 +505,12 @@ fn build_child_instance_uses_vitis_2025_offset_spelling_when_present() {
 /// Exercise the shared offset policy through the parsed child RTL.
 #[test]
 fn direct_mmap_offset_port_follows_naming_fixture() {
+    let direct_mmap_offset_port = |module: Option<&VerilogModule>, base: &str| {
+        let MmapPins::Direct(pin) = MmapPins::resolve(module, base, ArgCategory::Mmap) else {
+            panic!("plain mmap must use a direct offset");
+        };
+        pin
+    };
     let fixture = include_str!("../../../../../tapa-ir/testdata/naming_conventions.tsv");
     let mut checked = 0;
     for line in fixture

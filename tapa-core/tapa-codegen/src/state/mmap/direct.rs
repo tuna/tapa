@@ -13,7 +13,7 @@ use tapa_rtl::port::{Direction, Port as RtlPort};
 use tapa_rtl::VerilogModule;
 
 use crate::error::CodegenError;
-use crate::passes::async_mmap::{self, EnabledAxiDirections};
+use crate::passes::async_mmap::{Bridge, EnabledAxiDirections, MmapPins};
 use crate::state::mmap::{MMapConnection, MMapSlave};
 use crate::state::rtl_state::TopologyWithRtl;
 
@@ -120,26 +120,9 @@ fn catalog_direct_mmap_rtl(
     top_port: &str,
 ) -> Result<(u32, AxiChannelWidths, Option<String>), CodegenError> {
     let child_port = tapa_ir::port::sanitize_array_name(&slave.port);
-    let (id_width, enabled, bridge) = if child_category == ArgCategory::Mmap
-        || async_mmap::has_direct_m_axi_ports(module, &child_port)
-    {
-        let rtl_prefix = crate::m_axi::wire_prefix(&slave.port);
-        let id_width = validate_compact_m_axi_ports(module, interface, &rtl_prefix, data_width)?;
-        (
-            id_width,
-            EnabledAxiDirections {
-                read: true,
-                write: true,
-            },
-            None,
-        )
-    } else {
-        debug_assert_eq!(
-            child_category,
-            ArgCategory::AsyncMmap,
-            "direct child validator only permits mmap categories"
-        );
-        let bridge = async_mmap::Bridge::from_child(module, &child_port, data_width)
+    let pins = MmapPins::resolve(Some(module), &child_port, child_category);
+    let (id_width, enabled, bridge) = if matches!(pins, MmapPins::Fifo) {
+        let bridge = Bridge::from_fifo(module, &child_port, data_width)
             .ok_or_else(|| invalid_direct_mmap(
                 interface,
                 &format!(
@@ -151,6 +134,17 @@ fn catalog_direct_mmap_rtl(
             AXI_ID_WIDTH,
             bridge.enabled,
             Some(tapa_ir::async_mmap_bridge_instance_name(top_port)),
+        )
+    } else {
+        let rtl_prefix = crate::m_axi::wire_prefix(&slave.port);
+        let id_width = validate_compact_m_axi_ports(module, interface, &rtl_prefix, data_width)?;
+        (
+            id_width,
+            EnabledAxiDirections {
+                read: true,
+                write: true,
+            },
+            None,
         )
     };
 

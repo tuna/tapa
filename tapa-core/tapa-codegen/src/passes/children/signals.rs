@@ -3,7 +3,7 @@
 
 use std::collections::BTreeMap;
 
-use tapa_ir::{ArgCategory, Design};
+use tapa_ir::Design;
 use tapa_protocol::{
     HANDSHAKE_CLK, HANDSHAKE_DONE, HANDSHAKE_IDLE, HANDSHAKE_READY, HANDSHAKE_RST, HANDSHAKE_RST_N,
     HANDSHAKE_START,
@@ -16,13 +16,12 @@ use tapa_rtl::signal::Signal;
 use super::fsm::{
     generate_autorun_start, generate_child_fsm, generate_is_done_assign, generate_start_assign,
 };
-use super::instance::{ChildInstance, ChildMmapBinding, ChildMmapBindings};
+use super::instance::{child_mmaps, ChildInstance, ChildMmaps};
 use crate::instance_signals::InstanceSignals;
-use crate::passes::async_mmap;
 use crate::passes::{bit_range, distributed_control, ControlSource, TaskControl, TaskStageInputs};
+use crate::program;
 use crate::rtl_state::MMapConnection;
 use crate::state::views::{DesignView, ModuleTable};
-use crate::{m_axi, program};
 
 /// The parent task and connections shared by its child instances.
 struct ChildStageCtx<'ctx, 'a> {
@@ -64,8 +63,7 @@ pub fn generate_child_signals<'ctx>(
         fsm_portargs: Vec::new(),
     };
     let task = &design.tasks[stage.task_name];
-    let bindings = ChildMmapBindings::by_instance(inputs);
-    let direct = ChildMmapBindings::default();
+    let mut bindings = child_mmaps(inputs);
     for (child_name, idx, instance) in task.invocations() {
         let name = instance.canonical_name(child_name, idx);
         let sig = InstanceSignals::new(
@@ -78,8 +76,8 @@ pub fn generate_child_signals<'ctx>(
             sig: &sig,
             args: &instance.args,
         };
-        let memory = bindings.get(&(child_name, idx)).unwrap_or(&direct);
-        wire_child_instance(&mut stage, control, &inst, memory)?;
+        let memory = bindings.remove(&(child_name, idx)).unwrap_or_default();
+        wire_child_instance(&mut stage, control, &inst, &memory)?;
     }
 
     if let TaskControl::Local(fsm) = control {
@@ -119,7 +117,7 @@ fn wire_child_instance(
     stage: &mut ChildStageCtx<'_, '_>,
     control: &mut TaskControl<'_>,
     inst: &ChildInstance<'_>,
-    mmap_bindings: &ChildMmapBindings<'_>,
+    mmaps: &ChildMmaps<'_>,
 ) -> Result<(), crate::error::CodegenError> {
     let sig = inst.sig;
     let distributed = matches!(control, TaskControl::Distributed(_));
@@ -144,9 +142,7 @@ fn wire_child_instance(
             pipeline_instance_signals(stage, fsm, inst)?;
         }
     }
-    let (reset_n, bridge_reset) = instance_reset_exprs(distributed, inst.logical_inst_name);
-    add_async_mmap_bridges(stage, inst, mmap_bindings, &bridge_reset);
-    add_child_instance(stage, inst, mmap_bindings, reset_n);
+    add_child_instance(stage, inst, mmaps, distributed);
     Ok(())
 }
 
@@ -287,76 +283,19 @@ fn instance_reset_exprs(distributed_control: bool, logical_inst_name: &str) -> (
     (reset_n, bridge_reset)
 }
 
-/// Build and register the floorplanned async-mmap bridge instances.
-fn add_async_mmap_bridges(
-    stage: &mut ChildStageCtx<'_, '_>,
-    inst: &ChildInstance<'_>,
-    mmap_bindings: &ChildMmapBindings<'_>,
-    bridge_reset: &Expr,
-) {
-    for (child_port, arg) in inst.args {
-        if !matches!(arg.cat, ArgCategory::AsyncMmap) {
-            continue;
-        }
-        let Some(parent) = arg.name() else { continue };
-        // Aggregation already derived the width with the same
-        // parent-then-child port precedence.
-        let data_width = stage
-            .mmap_conns
-            .get(parent)
-            .map_or(64, |c| c.geometry.data_width());
-        for (interface, binding) in mmap_bindings.interfaces(child_port) {
-            let Some(module) = stage.modules.get(inst.child_name) else {
-                return;
-            };
-            let Some(bridge) =
-                async_mmap::Bridge::from_child(&module.inner, &interface, data_width)
-            else {
-                continue;
-            };
-            let m_axi_wire_prefix = binding.wire_prefix(parent);
-            // A pruned channel bypasses the pipeline and drives its parent port.
-            let upstream = matches!(binding, ChildMmapBinding::Pipelined(_))
-                .then(|| m_axi::wire_prefix(parent));
-            let bridge_base = async_mmap::bridge_base_from_m_axi_prefix(&m_axi_wire_prefix);
-            let shared = matches!(binding, ChildMmapBinding::Crossbar { .. });
-            // A memory several tasks share has a bridge per task, each named
-            // after its crossbar slave; an unshared one keeps the name the
-            // floorplan constrains.
-            let instance_name =
-                tapa_ir::async_mmap_bridge_instance_name(if shared { bridge_base } else { parent });
-            let Some(mm) = stage.modules.get_mut(stage.task_name) else {
-                return;
-            };
-            bridge.add_signals(mm, bridge_base);
-            mm.add_instance(
-                bridge.instance(
-                    bridge_base,
-                    &instance_name,
-                    &m_axi_wire_prefix,
-                    upstream.as_deref().unwrap_or(&m_axi_wire_prefix),
-                    binding
-                        .id_widths()
-                        .map_or(tapa_protocol::AXI_ID_WIDTH, |(wire, _)| wire),
-                    bridge_reset.clone(),
-                ),
-            );
-        }
-    }
-}
-
 /// Build the child module instance and add it to the parent task module.
 fn add_child_instance(
     stage: &mut ChildStageCtx<'_, '_>,
     inst: &ChildInstance<'_>,
-    mmap_bindings: &ChildMmapBindings<'_>,
-    reset_n: Expr,
+    mmaps: &ChildMmaps<'_>,
+    distributed: bool,
 ) {
+    let (reset_n, bridge_reset) = instance_reset_exprs(distributed, inst.logical_inst_name);
     let graph = stage.design;
     let parent_fifos = &graph.tasks[stage.task_name].fifos;
     let child_rtl = stage.modules.get(inst.child_name).map(|mm| &mm.inner);
-    let child_inst = inst.build(
-        mmap_bindings,
+    let (child_inst, bridges) = inst.build(
+        mmaps,
         |name| parent_fifos.contains_key(name),
         |port| graph.view_frame(inst.child_name, port),
         stage.modules.get(stage.task_name).map(|mm| &mm.inner),
@@ -365,9 +304,14 @@ fn add_child_instance(
     );
     let has_child_rtl = child_rtl.is_some();
     if let Some(mm) = stage.modules.get_mut(stage.task_name) {
+        for (binding, bridge) in bridges {
+            binding.add_bridge(mm, &bridge, &bridge_reset);
+        }
         mm.add_instance(child_inst);
         if has_child_rtl {
-            mmap_bindings.pad_ids(mm);
+            for binding in mmaps.values().flatten() {
+                binding.pad_ids(mm);
+            }
         }
     }
 }

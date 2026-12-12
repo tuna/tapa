@@ -6,6 +6,7 @@
 
 use std::collections::BTreeSet;
 
+use tapa_ir::ArgCategory;
 use tapa_ir::AxiChannel::{self, ReadAddress, ReadData, WriteAddress, WriteData, WriteResponse};
 use tapa_protocol::{
     m_axi_compact_suffixes, stream_port_direction, PortDir, AXI_ADDR_WIDTH, AXI_ID_WIDTH,
@@ -102,12 +103,8 @@ fn primary_pins<'a>(
     })
 }
 
-/// The FIFO channels that need a bridge. A direct M-AXI binding already
-/// drives the bus, even if the child also retained FIFO-shaped pins.
+/// The channels present on a FIFO-style child interface.
 fn active_channels(child_rtl: &VerilogModule, child_port: &str) -> BTreeSet<AxiChannel> {
-    if has_direct_m_axi_ports(child_rtl, child_port) {
-        return BTreeSet::new();
-    }
     fifo_channels()
         .filter(|&channel| {
             let prefix = format!("{child_port}_{}", fifo_tag(channel));
@@ -169,19 +166,37 @@ fn enabled_axi_directions(
     }
 }
 
-/// Whether codegen will bind this async mmap as a direct compact M-AXI child
-/// instead of inserting the FIFO-to-AXI bridge.
-pub fn has_direct_m_axi_ports(child_rtl: &VerilogModule, child_port: &str) -> bool {
-    tapa_protocol::direct_offset_port(child_port, |pin| child_rtl.find_port(pin).is_some()).is_ok()
-        || has_compact_pin(child_rtl, child_port)
+/// Floorplanning and child wiring must agree on which interface owns the
+/// bus, even if synthesis retains FIFO pins alongside a direct interface.
+pub enum MmapPins<'a> {
+    /// The offset selects a full compact bundle.
+    Direct(String),
+    /// An async child without an offset connects only declared AXI pins.
+    Partial(&'a VerilogModule),
+    Fifo,
 }
 
-pub(super) fn has_compact_pin(child_rtl: &VerilogModule, child_port: &str) -> bool {
-    m_axi_compact_suffixes().any(|suffix| {
-        child_rtl
-            .find_port(&format!("{M_AXI_PREFIX}{child_port}{suffix}"))
-            .is_some()
-    })
+impl<'a> MmapPins<'a> {
+    pub(crate) fn resolve(
+        module: Option<&'a VerilogModule>,
+        port: &str,
+        category: ArgCategory,
+    ) -> Self {
+        match tapa_protocol::direct_offset_port(port, |pin| {
+            module.is_some_and(|m| m.find_port(pin).is_some())
+        }) {
+            Ok(pin) => Self::Direct(pin),
+            Err([fallback, _]) if category == ArgCategory::Mmap => Self::Direct(fallback),
+            Err(_) => module
+                .filter(|m| {
+                    m_axi_compact_suffixes().any(|suffix| {
+                        m.find_port(&format!("{M_AXI_PREFIX}{port}{suffix}"))
+                            .is_some()
+                    })
+                })
+                .map_or(Self::Fifo, Self::Partial),
+        }
+    }
 }
 
 fn child_connection_expr(base: &str, channel: AxiChannel, suffix: &str) -> Expr {
@@ -260,7 +275,7 @@ pub struct Bridge {
 }
 
 impl Bridge {
-    pub(crate) fn from_child(module: &VerilogModule, port: &str, data_width: u32) -> Option<Self> {
+    pub(crate) fn from_fifo(module: &VerilogModule, port: &str, data_width: u32) -> Option<Self> {
         let channels = active_channels(module, port);
         if channels.is_empty() {
             return None;
@@ -598,7 +613,7 @@ mod tests {
                  ); endmodule",
             ))
             .unwrap();
-            let bridge = Bridge::from_child(&module, "mem", 512).unwrap();
+            let bridge = Bridge::from_fifo(&module, "mem", 512).unwrap();
             assert_eq!(bridge.request_width, 96);
             let inst = bridge.instance(
                 "chan",
@@ -636,7 +651,7 @@ mod tests {
             "module child(output mem_read_addr_s_write, output mem_read_data_s_read); endmodule",
         )
         .unwrap();
-        let bridge = Bridge::from_child(&module, "mem", 512).unwrap();
+        let bridge = Bridge::from_fifo(&module, "mem", 512).unwrap();
         let inst = bridge.instance(
             "chan",
             "chan__m_axi",
