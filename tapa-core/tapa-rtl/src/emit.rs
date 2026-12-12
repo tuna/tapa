@@ -5,7 +5,7 @@ use std::fmt;
 use crate::builder::{
     AlwaysBlock, ContinuousAssign, Expr, ModuleInstance, ParamArg, PortArg, Statement,
 };
-use crate::expression::expression_source;
+use crate::expression::{expression_source, token_terminator};
 use crate::port::{Direction, Port, Width};
 use crate::signal::{Signal, SignalKind};
 
@@ -19,10 +19,7 @@ pub struct Ident<'a>(pub &'a str);
 impl fmt::Display for Ident<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(self.0)?;
-        if self.0.starts_with('\\') {
-            f.write_str(" ")?;
-        }
-        Ok(())
+        f.write_str(token_terminator(self.0))
     }
 }
 

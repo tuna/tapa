@@ -3,11 +3,25 @@
 /// An expression is a sequence of tokens.
 pub type Expression = Vec<String>;
 
+/// Whitespace terminates an escaped identifier before the next token.
+pub(crate) fn token_terminator(token: &str) -> &'static str {
+    if token.starts_with('\\') {
+        " "
+    } else {
+        ""
+    }
+}
+
 /// Concatenate an expression's token representations back into source
-/// text (no separators; tokenization preserved operator characters).
+/// text, keeping the mandatory whitespace after escaped identifiers.
 #[must_use]
 pub fn expression_source(expr: &Expression) -> String {
-    expr.concat()
+    let mut text = String::new();
+    for token in expr {
+        text.push_str(token);
+        text.push_str(token_terminator(token));
+    }
+    text
 }
 
 /// Evaluate an expression as a plain unsigned integer, when it is one.
@@ -19,53 +33,43 @@ pub fn expression_as_u32(expr: &Expression) -> Option<u32> {
 
 /// Parse a width expression string like `"31:0"` or `"WIDTH-1:0"` into tokens.
 ///
-/// Splits on operators and punctuation. A string literal is one token, so
-/// its spaces and operator characters survive [`expression_source`].
+/// Split on operators and whitespace outside a quoted string or escaped
+/// identifier. Punctuation in either belongs to the token itself.
 pub fn tokenize_expression(input: &str) -> Expression {
-    let input = input.trim();
-    if input.is_empty() {
-        return Vec::new();
-    }
+    let separator = |ch: char| {
+        ch.is_ascii_whitespace()
+            || matches!(
+                ch,
+                ':' | '+' | '-' | '*' | '/' | '(' | ')' | '[' | ']' | '"' | '\\'
+            )
+    };
     let mut tokens = Vec::new();
-    let mut current = String::new();
-
-    let mut chars = input.chars();
+    let mut chars = input.trim().chars().peekable();
     while let Some(ch) = chars.next() {
-        if ch == '"' {
-            if !current.is_empty() {
-                tokens.push(std::mem::take(&mut current));
-            }
-            let mut literal = String::from(ch);
-            let mut escaped = false;
-            for next in chars.by_ref() {
-                literal.push(next);
-                if escaped {
-                    escaped = false;
-                } else if next == '\\' {
-                    escaped = true;
-                } else if next == '"' {
-                    break;
-                }
-            }
-            tokens.push(literal);
+        if ch.is_ascii_whitespace() {
             continue;
         }
-        if matches!(
-            ch,
-            ':' | '+' | '-' | '*' | '/' | '(' | ')' | '[' | ']' | ' ' | '\t'
-        ) {
-            if !current.is_empty() {
-                tokens.push(std::mem::take(&mut current));
+        let mut token = String::from(ch);
+        match ch {
+            '\\' => token.extend(chars.by_ref().take_while(|c| !c.is_ascii_whitespace())),
+            '"' => {
+                while let Some(next) = chars.next() {
+                    token.push(next);
+                    match next {
+                        '\\' => token.extend(chars.next()),
+                        '"' => break,
+                        _ => {}
+                    }
+                }
             }
-            if !ch.is_ascii_whitespace() {
-                tokens.push(ch.to_string());
+            _ if !separator(ch) => {
+                while let Some(next) = chars.next_if(|&c| !separator(c)) {
+                    token.push(next);
+                }
             }
-        } else {
-            current.push(ch);
+            _ => {}
         }
-    }
-    if !current.is_empty() {
-        tokens.push(current);
+        tokens.push(token);
     }
     tokens
 }

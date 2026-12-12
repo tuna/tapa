@@ -885,13 +885,15 @@ endmodule
     #[test]
     fn escaped_identifiers_survive_emit_then_reparse() {
         let source = "\
-module Escaped (
+module Escaped #(parameter \\W = 4, parameter \\W-1 = 8) (
+  range,
   \\in[0] ,
   \\out.q ,
   \\q-n
 );
+input [\\W-1 :0] range;
 input \\in[0] ;
-output reg [3:0] \\out.q ;
+output reg [\\W - 1:0] \\out.q ;
 output \\q-n ;
 wire \\w[1] ;
 assign \\q-n = \\in[0] ;
@@ -908,6 +910,15 @@ endmodule
         let reparsed = VerilogModule::parse(&emitted)
             .unwrap_or_else(|error| panic!("{error}\nemitted:\n{emitted}"));
         assert_eq!(reparsed.ports, mm.inner.ports, "emitted:\n{emitted}");
+        assert_eq!(reparsed.parameters, mm.inner.parameters);
+        // `\W-1` names one parameter. `\W - 1` subtracts from another.
+        for (name, bits) in [("range", 9), ("\\out.q", 4)] {
+            let port = reparsed.find_port(name).unwrap();
+            assert_eq!(
+                port.bit_width_with_parameters(&reparsed.parameters),
+                Some(bits)
+            );
+        }
         assert!(
             reparsed.signals.iter().any(|s| s.name == "\\w[1]"),
             "emitted:\n{emitted}"

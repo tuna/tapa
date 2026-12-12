@@ -2,7 +2,7 @@
 
 use tapa_protocol::PortDir;
 
-use crate::expression::{expression_as_u32, expression_source, Expression};
+use crate::expression::{expression_as_u32, Expression};
 use crate::param::Parameter;
 
 /// Direction of a port.
@@ -60,11 +60,12 @@ impl Port {
             if let Some(value) = expression_as_u32(expr) {
                 return Some(value);
             }
-            let source = expression_source(expr).replace(' ', "");
-            let (name, offset) = source
-                .strip_suffix("-1")
-                .map_or((source.as_str(), 0), |name| (name, 1));
-            let parameter = parameters.iter().find(|p| p.name == name)?;
+            let (name, offset) = match expr.as_slice() {
+                [name] => (name, 0),
+                [name, op, one] if op == "-" && one == "1" => (name, 1),
+                _ => return None,
+            };
+            let parameter = parameters.iter().find(|p| p.name == *name)?;
             expression_as_u32(&parameter.default)?.checked_sub(offset)
         };
         let msb = endpoint(&width.msb)?;
