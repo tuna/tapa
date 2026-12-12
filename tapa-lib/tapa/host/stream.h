@@ -287,77 +287,77 @@ class basic_stream {
   std::shared_ptr<base_queue<elem_t<T>>> queue;
 };
 
+// A slice borrows the same channels as the original array. Keep its bounds
+// with the view, so a nested slice never copies a vector of channel handles.
 template <typename T>
 class basic_streams {
  protected:
-  struct metadata_t {
-    metadata_t(const std::string& name, int pos) : name(name), pos(pos) {}
-    std::vector<basic_stream<T>> refs;  // references to the original streams
-    const std::string name;             // name of the original streams
-    const int pos;                      // position in the original streams
-  };
-
-  basic_streams(const std::shared_ptr<metadata_t>& ptr) : ptr({ptr}) {}
+  basic_streams() = default;
+  basic_streams(uint64_t size, uint64_t depth, const char* name = nullptr,
+                const char* function = nullptr)
+      : channels_(std::make_shared<channels>(size, depth, name, function)),
+        size_(size) {}
   basic_streams(const basic_streams&) = default;
   basic_streams(basic_streams&&) = default;
   basic_streams& operator=(const basic_streams&) = default;
   basic_streams& operator=(basic_streams&&) = delete;  // -Wvirtual-move-assign
 
   basic_stream<T> operator[](int pos) const {
-    CHECK_NOTNULL(ptr.get());
+    CHECK_NOTNULL(channels_.get());
     CHECK_GE(pos, 0);
-    CHECK_LT(pos, ptr->refs.size());
-    return ptr->refs[pos];
+    CHECK_LT(pos, size_);
+    return channels_->refs[begin_ + pos];
   }
 
-  std::string get_slice_name(int length) {
-    return ptr->name + "[" + std::to_string(ptr->pos) + ":" +
-           std::to_string(ptr->pos + length) + ")";
-  }
-
-  // A concrete array and a directional slice each have their own cursors.
-  // Only slices carry the original position into a nested slice's name.
   basic_stream<T> access_next(uint64_t& pos, const char* direction,
-                              std::optional<int> slice_length = {}) {
-    CHECK_NOTNULL(ptr.get());
-    CHECK_LT(pos, ptr->refs.size())
-        << (slice_length
-                ? std::string(direction) + " slice '" +
-                      get_slice_name(*slice_length) + "' accessed"
-                : "channels '" + ptr->name + "' accessed as " + direction)
-        << " for " << pos + 1 << " times but it only contains "
-        << ptr->refs.size() << " channels";
-    return ptr->refs[pos++];
+                              bool slice = false) const {
+    const auto at = take(pos, 1, direction, slice);
+    return channels_->refs[at];
   }
 
   template <template <typename, uint64_t> class View, uint64_t Length>
   View<T, Length> access_slice(uint64_t& pos, const char* direction,
-                               std::optional<int> slice_length = {}) {
-    CHECK_NOTNULL(ptr.get());
-    const int start = (slice_length ? ptr->pos : 0) + static_cast<int>(pos);
+                               bool slice = false) const {
     View<T, Length> result;
-    result.ptr = std::make_shared<metadata_t>(ptr->name, start);
-    result.ptr->refs.reserve(Length);
-    for (uint64_t i = 0; i < Length; ++i) {
-      result.ptr->refs.emplace_back(access_next(pos, direction, slice_length));
-    }
+    result.begin_ = take(pos, Length, direction, slice);
+    result.size_ = Length;
+    result.channels_ = channels_;
     return result;
   }
 
-  std::shared_ptr<metadata_t> ptr;
-};
+ private:
+  struct channels {
+    channels(uint64_t size, uint64_t depth, const char* base,
+             const char* function)
+        : name(base ? base : "") {
+      refs.reserve(size);
+      for (uint64_t i = 0; i < size; ++i) {
+        const std::string element =
+            base ? name + "[" + std::to_string(i) + "]" : "";
+        refs.emplace_back(element, depth, stream_log_name(function, element));
+      }
+    }
+    std::vector<basic_stream<T>> refs;
+    std::string name;
+  };
 
-// stream/streams with no bound depth; default-constructible by derived classes.
-template <typename T>
-class unbound_stream : public istream<T>, public ostream<T> {
- protected:
-  unbound_stream() : basic_stream<T>() {}
-};
+  uint64_t take(uint64_t& pos, uint64_t count, const char* direction,
+                bool slice) const {
+    CHECK_NOTNULL(channels_.get());
+    CHECK(pos <= size_ && count <= size_ - pos)
+        << (slice
+                ? std::string(direction) + " slice '" + channels_->name + "[" +
+                      std::to_string(begin_) + ":" +
+                      std::to_string(begin_ + size_) + ")' accessed"
+                : "channels '" + channels_->name + "' accessed as " + direction)
+        << " for " << size_ + 1 << " times but it only contains " << size_
+        << " channels";
+    return begin_ + std::exchange(pos, pos + count);
+  }
 
-template <typename T, int S>
-class unbound_streams : public istreams<T, S>, public ostreams<T, S> {
- protected:
-  unbound_streams() : basic_streams<T>(nullptr) {}
+  std::shared_ptr<const channels> channels_;
+  uint64_t begin_ = 0;
+  uint64_t size_ = 0;
 };
 
 template <typename T, typename = void>
@@ -791,7 +791,7 @@ struct simulated_element {
 /// Communication channel between two task instances.
 template <typename T, uint64_t N = kStreamDefaultDepth,
           uint64_t SimulationDepth = N>
-class stream : public internal::unbound_stream<T> {
+class stream : public istream<T>, public ostream<T> {
   static_assert(internal::simulated_element<T, SimulationDepth>::checked);
 
  public:
@@ -829,7 +829,7 @@ class istreams : virtual public internal::basic_streams<T> {
   }
 
  protected:
-  istreams() : internal::basic_streams<T>(nullptr) {}
+  istreams() = default;
 
  private:
   friend class internal::basic_streams<T>;
@@ -839,7 +839,7 @@ class istreams : virtual public internal::basic_streams<T> {
   uint64_t access_pos_ = 0;
 
   istream<T> access() {
-    return this->access_next(access_pos_, "istream", length);
+    return this->access_next(access_pos_, "istream", true);
   }
 };
 
@@ -854,7 +854,7 @@ class ostreams : virtual public internal::basic_streams<T> {
   }
 
  protected:
-  ostreams() : internal::basic_streams<T>(nullptr) {}
+  ostreams() = default;
 
  private:
   friend class internal::basic_streams<T>;
@@ -864,45 +864,28 @@ class ostreams : virtual public internal::basic_streams<T> {
   uint64_t access_pos_ = 0;
 
   ostream<T> access() {
-    return this->access_next(access_pos_, "ostream", length);
+    return this->access_next(access_pos_, "ostream", true);
   }
 };
 
 /// Array of communication channels.
 template <typename T, uint64_t S, uint64_t N = kStreamDefaultDepth,
           uint64_t SimulationDepth = N>
-class streams : public internal::unbound_streams<T, S> {
+class streams : public istreams<T, S>, public ostreams<T, S> {
   static_assert(internal::simulated_element<T, SimulationDepth>::checked);
 
  public:
   constexpr static uint64_t length = S;
   constexpr static uint64_t depth = N;
 
-  streams()
-      : internal::basic_streams<T>(
-            std::make_shared<typename internal::basic_streams<T>::metadata_t>(
-                "", 0)) {
-    for (uint64_t i = 0; i < S; ++i) {
-      this->ptr->refs.emplace_back("", SimulationDepth);
-    }
-  }
+  streams() : internal::basic_streams<T>(S, SimulationDepth) {}
 
   /// Constructs with @p name as base name; each element is named @c name[i].
   /// @p function, the body declaring them, places their logs.
   template <size_t name_length>
   streams(const char (&name)[name_length],
           const char* function = __builtin_FUNCTION())
-      : internal::basic_streams<T>(
-            std::make_shared<typename internal::basic_streams<T>::metadata_t>(
-                name, 0)) {
-    for (uint64_t i = 0; i < S; ++i) {
-      const std::string element =
-          std::string(name) + "[" + std::to_string(i) + "]";
-      this->ptr->refs.emplace_back(
-          element, SimulationDepth,
-          internal::stream_log_name(function, element));
-    }
-  }
+      : internal::basic_streams<T>(S, SimulationDepth, name, function) {}
 
   stream<T, N> operator[](int pos) const {
     return internal::basic_streams<T>::operator[](pos);
@@ -1217,7 +1200,7 @@ struct accessor<ostream<T>&, ostream<T>&> {
     static io##streams<T, param_length> access(                             \
         io##streams<T, arg_length>& arg) {                                  \
       return arg.template access_slice<io##streams, param_length>(          \
-          arg.access_pos_, #io "stream", arg.length);                       \
+          arg.access_pos_, #io "stream", true);                             \
     }                                                                       \
   };
 
