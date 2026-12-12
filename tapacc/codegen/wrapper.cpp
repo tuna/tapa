@@ -5,7 +5,6 @@
 
 #include "clang/AST/Decl.h"
 #include "clang/Basic/LangOptions.h"
-#include "llvm/ADT/StringExtras.h"
 
 #include "code_sink.h"
 #include "emit.h"
@@ -42,13 +41,7 @@ std::string GenerateWrapper(const TaskModel& task, const Backend& backend,
     backend.EmitPortPreamble(PortContext{param, kind, task.level, false}, sink);
   }
 
-  std::string code =
-      "\n\nvoid " + task.name + "(" + llvm::join(params, ", ") + ") {\n";
-  for (const auto& line : sink.Lines()) code += "  " + line + "\n";
-  if (!upper) {
-    code += "  " + task.readable_name + "(" + llvm::join(args, ", ") + ");\n";
-  }
-  return code + "}\n";
+  return sink.Wrapper(task.name, params, upper ? "" : task.readable_name, args);
 }
 
 }  // namespace tapa::cc

@@ -57,6 +57,11 @@ struct Port {
   // A Vitis top's stream argument that reaches a frame port: the slots of
   // the device-memory ring that carries it ([[tapa::ring(S)]], default 4).
   std::optional<uint32_t> ring = std::nullopt;
+
+  // The graph spells memory ports as pointers to their element.
+  std::string ElementType() const {
+    return IsMmapInterface(kind) ? ctype.substr(0, ctype.size() - 1) : ctype;
+  }
 };
 
 // One argument of a child invocation: what the child port binds to in the
@@ -179,10 +184,8 @@ inline std::string ArrayBaseName(std::string_view name) {
 // `serve_writes` (tapa/base/mover.h), spliced right after the AI Engine
 // task's definition under its own guard.
 struct Mover {
-  std::string name;
+  TaskModel task;
   bool writes = false;
-  bool responses = false;  // writes the body reads acknowledgements of
-  std::string element;     // the element type, as C++ spells it
   const clang::FunctionDecl* after = nullptr;
 };
 

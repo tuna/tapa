@@ -715,24 +715,22 @@ void RewriteTreeFiles(const Program& program, SynthTarget default_target,
   // Insert wrappers only after every definition guard is in place. A wrapper
   // shares its invoker's end offset; doing this last guarantees it lands after
   // that invoker's #endif, under the specialization's own guard alone.
+  const auto emit_after = [&](const clang::FunctionDecl* after,
+                              const std::string& what, const std::string& name,
+                              const std::string& code) {
+    edits.Describe(what + " '" + name + "'");
+    edits.InsertTextAfterToken(
+        after->getEndLoc(),
+        "\n#ifdef " + TaskGuardDefine(name) + "\n" + code + "#endif\n");
+  };
   for (const auto& [name, model] : program.tasks) {
     if (!model.is_template_spec || model.invoker == nullptr) continue;
-    const std::string define = TaskGuardDefine(model.name);
-    const Backend& backend = BackendFor(model.target, backends);
-    edits.Describe("wrapper for template task '" + name + "'");
-    edits.InsertTextAfterToken(model.invoker->getEndLoc(),
-                               "\n#ifdef " + define + "\n" +
-                                   GenerateWrapper(model, backend, ctx) +
-                                   "#endif\n");
+    emit_after(model.invoker, "wrapper for template task", name,
+               GenerateWrapper(model, BackendFor(model.target, backends), ctx));
   }
-  // Each mover follows the AI Engine task it serves, under its own guard.
-  for (const Mover& mover : program.movers) {
-    edits.Describe("mover '" + mover.name + "'");
-    edits.InsertTextAfterToken(mover.after->getEndLoc(),
-                               "\n#ifdef " + TaskGuardDefine(mover.name) +
-                                   "\n" + shared.GenerateMover(mover) +
-                                   "#endif\n");
-  }
+  for (const auto& mover : program.movers)
+    emit_after(mover.after, "mover", mover.task.name,
+               shared.GenerateMover(mover));
 }
 
 }  // namespace tapa::cc

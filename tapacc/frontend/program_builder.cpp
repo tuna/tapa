@@ -24,7 +24,6 @@
 #include "invoke_parser.h"
 #include "names.h"
 #include "ports.h"
-#include "type_args.h"
 
 namespace tapa::cc {
 
@@ -156,21 +155,17 @@ std::string MoverName(const std::string& task, const std::string& port,
 // Engine task's async_mmap port `memory`: a write request and its data share
 // the request channel.
 std::vector<Port> MoverPorts(const Port& memory, bool writes, bool responses) {
-  const std::string element = memory.ctype.substr(0, memory.ctype.size() - 1);
-  const auto port = [](std::string name, TapaKind kind, std::string ctype,
-                       uint32_t width) {
-    return Port{std::move(name), kind, std::move(ctype), width};
-  };
   std::vector<Port> ports{
-      port("mem", TapaKind::kAsyncMmap, memory.ctype, memory.width)};
-  if (!writes) {
-    ports.push_back(port("requests", TapaKind::kIStream, "tapa::burst", 128));
-    ports.push_back(port("data", TapaKind::kOStream, element, memory.width));
-    return ports;
-  }
-  ports.push_back(port("requests", TapaKind::kIStream, element, memory.width));
-  if (responses) {
-    ports.push_back(port("responses", TapaKind::kOStream, "uint32_t", 32));
+      {"mem", TapaKind::kAsyncMmap, memory.ctype, memory.width}};
+  if (writes) {
+    ports.push_back(
+        {"requests", TapaKind::kIStream, memory.ElementType(), memory.width});
+    if (responses)
+      ports.push_back({"responses", TapaKind::kOStream, "uint32_t", 32});
+  } else {
+    ports.push_back({"requests", TapaKind::kIStream, "tapa::burst", 128});
+    ports.push_back(
+        {"data", TapaKind::kOStream, memory.ElementType(), memory.width});
   }
   return ports;
 }
@@ -966,7 +961,6 @@ void ProgramBuilder::FillOwnedTasks(int tu, Program& view,
                             model.target != SynthTarget::kAie &&
                             model.target != SynthTarget::kIgnore};
   };
-  std::vector<MergedTask> movers;
   std::map<const clang::FunctionDecl*, TaskModel*> leaves;
   for (auto& [key, task] : tasks_) {
     if (!task.source || task.source->tu != tu) continue;
@@ -975,7 +969,7 @@ void ProgramBuilder::FillOwnedTasks(int tu, Program& view,
     TaskModel model = view.tasks.at(task.model.name);
     model.ports = BuildPorts(ctx, model);
     if (model.target == SynthTarget::kAie) {
-      FillAieTask(task, model, view, movers);
+      FillAieTask(task, model, view);
     } else if (stream_closes_ && model.level == TaskLevel::kLower &&
                model.target != SynthTarget::kIgnore) {
       leaves.emplace(model.def, &task.model);
@@ -994,33 +988,22 @@ void ProgramBuilder::FillOwnedTasks(int tu, Program& view,
     task.model = std::move(model);
   }
   if (stream_closes_) stream_closes_->Collect(ctx, view, leaves);
-  for (MergedTask& mover : movers) {
-    const auto& task =
-        tasks_.emplace(mover.model.name, std::move(mover)).first->second;
-    by_name_.emplace(task.model.name, &task);
-  }
 }
 
 void ProgramBuilder::FillAieTask(const MergedTask& task, TaskModel& model,
-                                 Program& view,
-                                 std::vector<MergedTask>& movers) const {
+                                 Program& view) const {
   for (const auto& [i, use] : AnalyzeAieTask(model)) {
-    const auto* param = model.def->getParamDecl(i);
     Port* port = FindPort(model, model.parameters.at(i).name);
     if (!port) continue;
     for (const bool writes : {false, true}) {
       if (!(writes ? use.writes : use.reads)) continue;
-      MergedTask mover;
-      mover.model.name = task.mover_names.at({i, writes});
-      mover.model.readable_name = mover.model.name;
-      mover.model.level = TaskLevel::kLower;
-      mover.model.target = default_target_;
-      const bool responses = writes && use.responses;
-      mover.model.ports = MoverPorts(*port, writes, responses);
-      (writes ? port->aie_writes : port->aie_reads) = mover.model.name;
-      view.movers.push_back(Mover{mover.model.name, writes, responses,
-                                  ElementTypeName(param), model.def});
-      movers.push_back(std::move(mover));
+      TaskModel mover;
+      mover.name = task.mover_names.at({i, writes});
+      mover.readable_name = mover.name;
+      mover.target = default_target_;
+      mover.ports = MoverPorts(*port, writes, use.responses);
+      (writes ? port->aie_writes : port->aie_reads) = mover.name;
+      view.movers.push_back({std::move(mover), writes, model.def});
     }
   }
 }
@@ -1041,6 +1024,12 @@ void ProgramBuilder::RewriteTreeTu(
   TreeSession session(ctx, log, tree_config_.main_files, tokens, pragmas);
   RewriteTreeFiles(view, default_target_, Backends{hls, vitis, ignore, aie},
                    ctx, session, skipped);
+  // The emitted signatures and the graph use the same ordered ports.
+  for (auto& mover : view.movers) {
+    auto& generated = tasks_[mover.task.name];
+    generated.model = std::move(mover.task);
+    by_name_.emplace(generated.model.name, &generated);
+  }
   session.FlushMacroSplices();
 
   std::string error;

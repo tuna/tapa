@@ -228,8 +228,8 @@ class ProgramBuilder {
       clang::ASTContext& ctx, const std::vector<IncludeDirective>& log) const;
   void FillOwnedTasks(int tu, Program& view, clang::ASTContext& ctx);
   // Check the task and add one PL mover per memory direction in use.
-  void FillAieTask(const MergedTask& task, TaskModel& model, Program& view,
-                   std::vector<MergedTask>& movers) const;
+  void FillAieTask(const MergedTask& task, TaskModel& model,
+                   Program& view) const;
   int RegisterTu(const std::string& file);
   int TuOf(const std::string& file) const;
   void Fail(std::string message);

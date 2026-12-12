@@ -155,34 +155,22 @@ void XilinxBackend::EmitPortPreamble(const PortContext& p,
 }
 
 std::string XilinxBackend::GenerateMover(const Mover& mover) const {
-  // The ports MoverPorts lists: a write request and its data share the
-  // request channel.
-  const std::string& t = mover.element;
-  std::string params = "tapa::async_mmap<" + t + ">& mem";
-  std::string call;
   CodeSink sink;
-  EmitLowerAsyncMmap("mem", sink);
-  EmitLowerStream("requests", TapaKind::kIStream, 1, sink);
-  if (!mover.writes) {
-    params += ", tapa::istream<tapa::burst>& requests";
-    params += ", tapa::ostream<" + t + ">& data";
-    call = "tapa::internal::serve_reads(mem, requests, data";
-    EmitLowerStream("data", TapaKind::kOStream, 1, sink);
-  } else {
-    params += ", tapa::istream<" + t + ">& requests";
-    call = "tapa::internal::serve_writes(mem, requests";
-    if (mover.responses) {
-      params += ", tapa::ostream<uint32_t>& responses";
-      call += ", responses";
-      EmitLowerStream("responses", TapaKind::kOStream, 1, sink);
+  std::vector<std::string> params, args;
+  for (const auto& port : mover.task.ports) {
+    params.push_back(std::string("tapa::") + TapaTypeName(port.kind) + "<" +
+                     port.ElementType() + ">& " + port.name);
+    args.push_back(port.name);
+    if (IsAsyncMmap(port.kind)) {
+      EmitLowerAsyncMmap(port.name, sink);
+    } else {
+      EmitLowerStream(port.name, port.kind, 1, sink);
     }
   }
-  std::string code = "\n\nvoid " + mover.name + "(" + params + ") {\n";
-  for (const std::string& line : sink.Lines()) {
-    code += "  " + line + "\n";
-  }
-  code += "  " + call + ");\n}\n";
-  return code;
+  return sink.Wrapper(mover.task.name, params,
+                      mover.writes ? "tapa::internal::serve_writes"
+                                   : "tapa::internal::serve_reads",
+                      args);
 }
 
 namespace {
