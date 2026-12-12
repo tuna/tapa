@@ -1,9 +1,7 @@
 //! `.xo` packaging: kernel.xml + Vivado `package_xo`.
 //!
-//! Implements kernel.xml emission and Vivado package generation. The
-//! kernel.xml emission is delegated to `platform::kernel_xml::emit_kernel_xml`
-//! and Vivado execution to `run_vivado`. Archive redaction for reproducible
-//! builds lives in the [`redact`] submodule.
+//! The kernel ABI provides the XML, bus associations and SLASH registers.
+//! `run_vivado` runs the packaging script and [`redact`] normalizes the archive.
 
 use crate::ToolValue;
 use camino::Utf8PathBuf;
@@ -12,12 +10,9 @@ use zip::write::SimpleFileOptions;
 
 use crate::error::{Result, XilinxError};
 use crate::platform::device::DeviceInfo;
-use crate::platform::kernel_xml::{
-    emit_kernel_xml, render_slash_registers, KernelXmlArgs, PortCategory,
-};
+use crate::platform::kernel_xml::{project_kernel_xml, KernelXmlArgs};
 use crate::runtime::process::ToolRunner;
 use crate::tools::vivado::{run_vivado, VivadoJob};
-use tapa_protocol::{M_AXI_PREFIX, S_AXI_NAME};
 
 mod redact;
 pub use redact::redact_xo;
@@ -31,7 +26,7 @@ pub struct PackageXoInputs {
     pub device_info: DeviceInfo,
     pub kernel_xml: KernelXmlArgs,
     pub kernel_out_path: Utf8PathBuf,
-    /// Optional per-port bus parameters, keyed by m_axi port name (no prefix).
+    /// Optional bus parameters keyed by the M-AXI argument name, without a prefix.
     #[builder(default)]
     pub m_axi_params: Vec<(String, Vec<(String, String)>)>,
     /// Extra HLS report files to append under the packaged `.xo`'s
@@ -44,55 +39,6 @@ pub struct PackageXoInputs {
     /// skip the bundle step.
     #[builder(default)]
     pub report_paths: Vec<(Utf8PathBuf, String)>,
-}
-
-fn m_axi_port_names(args: &KernelXmlArgs) -> Vec<String> {
-    args.ports
-        .iter()
-        .filter(|p| p.category == PortCategory::MAxi)
-        .map(|p| p.name.clone())
-        .collect()
-}
-
-/// The kernel's AXI-Stream interfaces, which Vivado names after the port.
-fn axis_port_names(args: &KernelXmlArgs) -> Vec<String> {
-    args.ports
-        .iter()
-        .filter(|p| matches!(p.category, PortCategory::IStream | PortCategory::OStream))
-        .map(|p| p.name.clone())
-        .collect()
-}
-
-/// Associate every bus interface with `ap_clk`. An unassociated AXIS
-/// interface has no clock, and `v++ --link` fails on it while wiring the
-/// stream to its peer (`get_property DIR` on an empty clock).
-fn render_bus_ifaces(
-    s_axi: &[String],
-    axis: &[String],
-    m_axi: &[String],
-    params: &[(String, Vec<(String, String)>)],
-) -> Result<String> {
-    #[derive(askama::Template)]
-    #[template(path = "bus_ifaces.tcl.j2", escape = "none")]
-    struct Template<'a> {
-        s_axi: &'a [String],
-        axis: &'a [String],
-        m_axi: &'a [String],
-        m_axi_prefix: &'a str,
-        params: &'a std::collections::HashMap<&'a str, &'a [(String, String)]>,
-    }
-    let param_map: std::collections::HashMap<&str, &[(String, String)]> = params
-        .iter()
-        .map(|(n, kv)| (n.as_str(), kv.as_slice()))
-        .collect();
-    askama::Template::render(&Template {
-        s_axi,
-        axis,
-        m_axi,
-        m_axi_prefix: M_AXI_PREFIX,
-        params: &param_map,
-    })
-    .map_err(|e| XilinxError::Template(e.to_string()))
 }
 
 fn format_package_xo_tcl(
@@ -291,15 +237,11 @@ fn run_vivado_packaging(
     let kernel_out_path = crate::util::absolutize(&inputs.kernel_out_path);
     let tmp = tempfile::tempdir()?;
     let kernel_xml_path = crate::util::utf8(tmp.path().join("kernel.xml"));
-    let xml = emit_kernel_xml(&inputs.kernel_xml)?;
-    std::fs::write(&kernel_xml_path, xml.as_bytes())?;
-
-    let s_axi = [S_AXI_NAME.to_string()];
-    let m_axi = m_axi_port_names(&inputs.kernel_xml);
-    let axis = axis_port_names(&inputs.kernel_xml);
-    let bus_ifaces = render_bus_ifaces(&s_axi, &axis, &m_axi, &inputs.m_axi_params)?;
+    let abi = project_kernel_xml(&inputs.kernel_xml)?;
+    std::fs::write(&kernel_xml_path, abi.xml()?)?;
+    let bus_ifaces = abi.bus_ifaces(&inputs.m_axi_params)?;
     let registers = if slash_ip_only {
-        render_slash_registers(&inputs.kernel_xml)?
+        abi.slash_registers()?
     } else {
         String::new()
     };
@@ -388,7 +330,7 @@ pub fn pack_xo_without_redaction(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::platform::kernel_xml::KernelXmlPort;
+    use crate::platform::kernel_xml::{KernelXmlPort, PortCategory};
     use crate::runtime::process::{MockToolRunner, ToolInvocation, ToolOutput};
     use std::io::Read;
 
@@ -562,20 +504,26 @@ mod tests {
 
     #[test]
     fn render_bus_ifaces_includes_m_axi_prefix_and_params() {
-        let s = render_bus_ifaces(
-            &["s_axi_control".into()],
-            &["a".into()],
-            &["gmem0".into()],
-            &[("gmem0".into(), vec![("OFFSET".into(), "SLAVE".into())])],
-        )
-        .unwrap();
+        let mut kernel = minimal_inputs(".".into(), "k.xo".into()).kernel_xml;
+        kernel.ports[0].port = "bank[2]".into();
+        kernel.ports.push(KernelXmlPort {
+            name: "a".into(),
+            category: PortCategory::IStream,
+            width: 32,
+            port: String::new(),
+            ctype: "int".into(),
+        });
+        let abi = project_kernel_xml(&kernel).unwrap();
+        let s = abi
+            .bus_ifaces(&[("gmem0".into(), vec![("OFFSET".into(), "SLAVE".into())])])
+            .unwrap();
         assert!(s.contains("-busif s_axi_control -clock ap_clk"));
-        assert!(
-            s.contains("-busif a -clock ap_clk"),
-            "an AXIS port needs its clock for v++ to wire it: {s}"
-        );
-        assert!(s.contains("-busif m_axi_gmem0"));
-        assert!(s.contains("m_axi_gmem0") && s.contains("OFFSET") && s.contains("SLAVE"));
+        assert!(s.contains("-busif a -clock ap_clk"));
+        assert!(s.contains("-busif m_axi_bank_2 -clock ap_clk"));
+        assert!(s.contains(
+            "value SLAVE [ipx::add_bus_parameter OFFSET [ipx::get_bus_interfaces m_axi_bank_2]]"
+        ));
+        assert!(abi.xml().unwrap().contains("<port name=\"m_axi_bank_2\""));
     }
 
     #[test]

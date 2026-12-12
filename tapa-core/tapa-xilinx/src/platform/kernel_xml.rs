@@ -35,8 +35,9 @@ pub struct KernelXmlPort {
     /// channel, etc. Stream payload widths are rounded to whole bytes when
     /// emitting the AXIS dataWidth attribute.
     pub width: u32,
-    /// Optional user-specified port name override. Empty string means
-    /// "use `name`".
+    /// Optional interface name override, excluding the `m_axi_` prefix.
+    /// Streams and memory default to `name`, scalars to the control interface.
+    /// Explicit registers always use the control interface.
     pub port: String,
     /// C type string (escaped on emission).
     pub ctype: String,
@@ -70,7 +71,7 @@ fn xml_escape(s: &str) -> String {
 
 #[derive(askama::Template)]
 #[template(path = "kernel.xml.j2", escape = "none")]
-struct KernelAbi<'a> {
+pub(crate) struct KernelAbi<'a> {
     name: &'a str,
     control: Option<&'static str>,
     args: Vec<XmlArg<'a>>,
@@ -109,7 +110,7 @@ impl XmlArg<'_> {
     }
 }
 
-fn project_kernel_xml(kernel: &KernelXmlArgs) -> Result<KernelAbi<'_>> {
+pub(crate) fn project_kernel_xml(kernel: &KernelXmlArgs) -> Result<KernelAbi<'_>> {
     if kernel.ports.is_empty() {
         return Err(XilinxError::KernelXml(format!(
             "no ports supplied for kernel `{}`",
@@ -186,52 +187,80 @@ fn project_kernel_xml(kernel: &KernelXmlArgs) -> Result<KernelAbi<'_>> {
     })
 }
 
-pub fn emit_kernel_xml(args: &KernelXmlArgs) -> Result<String> {
-    askama::Template::render(&project_kernel_xml(args)?)
-        .map_err(|e| XilinxError::KernelXml(e.to_string()))
+impl KernelAbi<'_> {
+    pub(crate) fn xml(&self) -> Result<String> {
+        askama::Template::render(self).map_err(|e| XilinxError::KernelXml(e.to_string()))
+    }
+
+    /// Associate each physical interface in the XML with `ap_clk` so `v++`
+    /// can wire stream peers. Bus parameters follow the argument name even
+    /// after a port override.
+    pub(crate) fn bus_ifaces(&self, params: &[(String, Vec<(String, String)>)]) -> Result<String> {
+        #[derive(askama::Template)]
+        #[template(path = "bus_ifaces.tcl.j2", escape = "none")]
+        struct Buses<'a> {
+            abi: &'a KernelAbi<'a>,
+            params: std::collections::HashMap<&'a str, &'a [(String, String)]>,
+        }
+        askama::Template::render(&Buses {
+            abi: self,
+            params: params
+                .iter()
+                .map(|(name, values)| (name.as_str(), values.as_slice()))
+                .collect(),
+        })
+        .map_err(|e| XilinxError::Template(e.to_string()))
+    }
+
+    fn check_slash(&self) -> Result<()> {
+        if self
+            .args
+            .iter()
+            .any(|arg| arg.axis.is_some() || !matches!(arg.size_bytes, 4 | 8))
+        {
+            return Err(XilinxError::KernelXml(
+                "SLASH packaging requires an ap_ctrl_hs kernel with only 32- or 64-bit \
+                 scalar and mmap arguments"
+                    .into(),
+            ));
+        }
+        Ok(())
+    }
+
+    pub(crate) fn slash_registers(&self) -> Result<String> {
+        self.check_slash()?;
+        let mut entries = String::from("{CTRL 0} {GIER 4} {IP_IER 8} {IP_ISR 12}");
+        for (name, offset) in self.args.iter().flat_map(XmlArg::registers) {
+            write!(entries, " {{{name} {offset}}}").expect("write String");
+        }
+        Ok(format!(
+            "set tapa_control_block [ipx::get_address_blocks reg0 -of_objects \
+             [ipx::get_memory_maps {S_AXI_NAME} -of_objects [ipx::current_core]]]\n\
+             foreach tapa_register_entry {{{entries}}} {{\n\
+             \x20 lassign $tapa_register_entry tapa_register_name tapa_register_offset\n\
+             \x20 set tapa_register [ipx::add_register $tapa_register_name $tapa_control_block]\n\
+             \x20 set_property address_offset $tapa_register_offset $tapa_register\n\
+             \x20 set_property display_name $tapa_register_name $tapa_register\n\
+             \x20 set_property size 32 $tapa_register\n\
+             \x20 set_property access read-write $tapa_register\n\
+             }}\n"
+        ))
+    }
 }
 
-fn slash_abi(args: &KernelXmlArgs) -> Result<KernelAbi<'_>> {
-    let abi = project_kernel_xml(args)?;
-    if abi
-        .args
-        .iter()
-        .any(|arg| arg.axis.is_some() || !matches!(arg.size_bytes, 4 | 8))
-    {
-        return Err(XilinxError::KernelXml(
-            "SLASH packaging requires an ap_ctrl_hs kernel with only 32- or 64-bit \
-             scalar and mmap arguments"
-                .into(),
-        ));
-    }
-    Ok(abi)
+pub fn emit_kernel_xml(args: &KernelXmlArgs) -> Result<String> {
+    project_kernel_xml(args)?.xml()
 }
 
 /// Render the SLASH IP-XACT register map from the kernel.xml ABI projection.
 pub fn render_slash_registers(args: &KernelXmlArgs) -> Result<String> {
-    let abi = slash_abi(args)?;
-
-    let mut entries = String::from("{CTRL 0} {GIER 4} {IP_IER 8} {IP_ISR 12}");
-    for (name, offset) in abi.args.iter().flat_map(XmlArg::registers) {
-        write!(entries, " {{{name} {offset}}}").expect("write String");
-    }
-    Ok(format!(
-        "set tapa_control_block [ipx::get_address_blocks reg0 -of_objects \
-         [ipx::get_memory_maps {S_AXI_NAME} -of_objects [ipx::current_core]]]\n\
-         foreach tapa_register_entry {{{entries}}} {{\n\
-         \x20 lassign $tapa_register_entry tapa_register_name tapa_register_offset\n\
-         \x20 set tapa_register [ipx::add_register $tapa_register_name $tapa_control_block]\n\
-         \x20 set_property address_offset $tapa_register_offset $tapa_register\n\
-         \x20 set_property display_name $tapa_register_name $tapa_register\n\
-         \x20 set_property size 32 $tapa_register\n\
-         \x20 set_property access read-write $tapa_register\n\
-         }}\n"
-    ))
+    project_kernel_xml(args)?.slash_registers()
 }
 
 /// Emit slashkit's argument metadata from the same ABI as kernel.xml.
 pub fn emit_slash_hls_data(args: &KernelXmlArgs) -> Result<String> {
-    let abi = slash_abi(args)?;
+    let abi = project_kernel_xml(args)?;
+    abi.check_slash()?;
     let mut metadata = serde_json::Map::new();
     for arg in &abi.args {
         let mut refs = Vec::new();
@@ -306,7 +335,7 @@ mod tests {
                     name: "i0".into(),
                     category: PortCategory::IStream,
                     width: 17,
-                    port: String::new(),
+                    port: "input_bus".into(),
                     ctype: "tapa::istream<int>".into(),
                 },
                 KernelXmlPort {
@@ -323,6 +352,12 @@ mod tests {
         assert!(xml.contains("mode=\"write_only\""));
         assert!(xml.contains("hwControlProtocol=\"ap_ctrl_none\""));
         assert!(!xml.contains("s_axi_control"));
+        assert!(xml.contains("<port name=\"input_bus\" mode=\"read_only\""));
+        assert!(xml.contains("id=\"0\" port=\"input_bus\""));
+        let tcl = project_kernel_xml(&args).unwrap().bus_ifaces(&[]).unwrap();
+        assert!(tcl.contains("-busif input_bus -clock ap_clk"));
+        assert!(tcl.contains("-busif o0 -clock ap_clk"));
+        assert!(!tcl.contains("s_axi_control"));
         assert!(xml.contains("dataWidth=\"24\""));
         assert!(xml.contains("dataWidth=\"544\""));
 

@@ -1,8 +1,8 @@
-{% for iface in s_axi %}ipx::associate_bus_interfaces -busif {{ iface }} -clock ap_clk [ipx::current_core]
-{% endfor %}
-{% for iface in axis %}ipx::associate_bus_interfaces -busif {{ iface }} -clock ap_clk [ipx::current_core]
-{% endfor %}
-{% for name in m_axi %}ipx::associate_bus_interfaces -busif {{ m_axi_prefix }}{{ name }} -clock ap_clk [ipx::current_core]
-{% if let Some(params) = params.get(name.as_str()) %}{% for (k, v) in params %}set_property value {{ v }} [ipx::add_bus_parameter {{ k }} [ipx::get_bus_interfaces {{ m_axi_prefix }}{{ name }}]]
+{% if let Some(iface) = abi.control %}ipx::associate_bus_interfaces -busif {{ iface }} -clock ap_clk [ipx::current_core]
+{% endif %}
+{% for arg in abi.args %}{% if arg.axis.is_some() %}ipx::associate_bus_interfaces -busif {{ arg.port }} -clock ap_clk [ipx::current_core]
+{% endif %}{% endfor %}
+{% for arg in abi.args %}{% if arg.is_mmap() %}ipx::associate_bus_interfaces -busif {{ arg.port }} -clock ap_clk [ipx::current_core]
+{% if let Some(params) = params.get(arg.source.name.as_str()) %}{% for (k, v) in params %}set_property value {{ v }} [ipx::add_bus_parameter {{ k }} [ipx::get_bus_interfaces {{ arg.port }}]]
 {% endfor %}{% endif %}
-{% endfor %}
+{% endif %}{% endfor %}
