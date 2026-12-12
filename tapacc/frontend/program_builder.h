@@ -234,7 +234,7 @@ class ProgramBuilder {
   void Fail(std::string message);
   bool ApplyTaskTargets();
   bool PropagateAie(const std::string& top_key, bool aie_top);
-  bool ComputeRings(const std::string& top_key);
+  bool ResolveHierarchy(const std::string& top_key, bool aie_top);
   std::string ScannedTus() const;
   const DefSighting& FirstSighting(const std::string& key) const;
 

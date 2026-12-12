@@ -439,27 +439,6 @@ bool ProgramBuilder::ApplyTaskTargets() {
 }
 
 bool ProgramBuilder::PropagateAie(const std::string& top_key, bool aie_top) {
-  // Recursive invocations are not a task tree. Diagnose them before target
-  // propagation or recursive AIE flattening can loop forever.
-  std::map<std::string, int> state;
-  std::function<bool(const std::string&)> has_cycle =
-      [&](const std::string& key) {
-        state[key] = 1;
-        for (const auto& edge : FirstSighting(key).invokes) {
-          const auto& child = edge.callee_key;
-          if (state[child] == 1) return true;
-          if (state[child] == 0 && has_cycle(child)) return true;
-        }
-        state[key] = 2;
-        return false;
-      };
-  for (const auto& [key, task] : tasks_) {
-    if (state[key] == 0 && has_cycle(key)) {
-      Fail("task invocation cycle reaches '" + key + "'");
-      return false;
-    }
-  }
-
   // An upper task's target is the default for its subtree: a descendant
   // with no target of its own inherits the AI Engine from the nearest AI
   // Engine ancestor, and one with an explicit target keeps it and hands it
@@ -521,28 +500,39 @@ bool ProgramBuilder::PropagateAie(const std::string& top_key, bool aie_top) {
   return true;
 }
 
-bool ProgramBuilder::ComputeRings(const std::string& top_key) {
-  // Whether parameter `index` of the task `key` is a frame port, or reaches
-  // one through the invokes that pass it on.
-  std::map<std::pair<std::string, unsigned>, bool> memo;
-  std::function<bool(const std::string&, unsigned)> reaches_frame =
-      [&](const std::string& key, unsigned index) {
-        auto [it, inserted] = memo.emplace(std::make_pair(key, index), false);
-        if (!inserted) return it->second;
-        const DefSighting& def = FirstSighting(key);
-        if (index < def.parameters.size() && def.parameters[index].frame) {
-          return it->second = true;
-        }
-        for (const auto& edge : def.invokes) {
-          for (unsigned i = 0; i < edge.forwarded.size(); ++i) {
-            if (edge.forwarded[i] == index &&
-                reaches_frame(edge.callee_key, i)) {
-              return it->second = true;
-            }
-          }
-        }
-        return false;
-      };
+bool ProgramBuilder::ResolveHierarchy(const std::string& top_key,
+                                      bool aie_top) {
+  // A task's frame ports are known once all children have been visited.
+  // Encountering an unfinished entry again means the graph has a cycle.
+  using FramePorts = std::set<unsigned>;
+  std::map<std::string, std::optional<FramePorts>> frames;
+  std::function<bool(const std::string&)> visit = [&](const std::string& key) {
+    auto [it, inserted] = frames.try_emplace(key);
+    if (!inserted) return it->second.has_value();
+    const auto& def = FirstSighting(key);
+    FramePorts ports;
+    for (unsigned i = 0; i < def.parameters.size(); ++i) {
+      if (def.parameters[i].frame) ports.insert(i);
+    }
+    for (const auto& edge : def.invokes) {
+      if (!visit(edge.callee_key)) return false;
+      for (unsigned i : *frames.at(edge.callee_key)) {
+        // The invoke parser diagnoses missing arguments.
+        if (i < edge.forwarded.size() && edge.forwarded[i])
+          ports.insert(*edge.forwarded[i]);
+      }
+    }
+    it->second = std::move(ports);
+    return true;
+  };
+  for (const auto& [key, task] : tasks_) {
+    if (!visit(key)) {
+      Fail("task invocation cycle reaches '" + key + "'");
+      return false;
+    }
+  }
+  if (!PropagateAie(top_key, aie_top)) return false;
+
   // Validate explicit rings on every target. Only XRT moves frames through
   // memory, including on an AI Engine top driven by a Vitis PL kernel.
   const auto target = tasks_.at(top_key).model.target;
@@ -556,7 +546,7 @@ bool ProgramBuilder::ComputeRings(const std::string& top_key) {
       const auto& param = def.parameters[index];
       if (!param.ring_slots && !(upper_top && vitis)) continue;
       if (!upper_top || !IsSingleStreamPort(param.kind) ||
-          !reaches_frame(key, index)) {
+          !frames.at(key)->count(index)) {
         if (!param.ring_slots) continue;
         Fail("[[tapa::ring]] at " + param.ring_loc + " is on '" + param.name +
              "' of '" + def.name +
@@ -758,8 +748,7 @@ bool ProgramBuilder::MergeAndDiscover() {
       return false;
     }
   }
-  if (!PropagateAie(top_key, aie_top)) return false;
-  if (!ComputeRings(top_key)) return false;
+  if (!ResolveHierarchy(top_key, aie_top)) return false;
 
   // Vitis HLS renames a top function whose name begins with '_' (`_Fill`
   // becomes module `p_Fill`), so the task's RTL and reports never appear
