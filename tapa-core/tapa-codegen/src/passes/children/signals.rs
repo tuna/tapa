@@ -378,20 +378,23 @@ fn resolve_child_scalar_width(
     child_name: &str,
     port_name: &str,
 ) -> Option<Width> {
-    if let Some(port) = stage
-        .modules
-        .get(child_name)
-        .and_then(|module| module.inner.find_port(port_name))
-    {
-        return port.width.clone();
+    if let Some(module) = stage.modules.get(child_name) {
+        let module = &module.inner;
+        if let Some(port) = module.find_port(port_name) {
+            // A child's parameters are out of scope in the parent and FSM.
+            // Preserve literal ranges and opaque HLS expressions verbatim.
+            return match port.bit_width_with_parameters(&module.parameters) {
+                Some(width) if port.bit_width().is_none() => bit_range(width),
+                _ => port.width.clone(),
+            };
+        }
     }
     stage
         .design
         .tasks
         .get(child_name)?
-        .ports
-        .iter()
-        .find(|port| port.name == port_name && port.cat.is_scalar())
+        .port(port_name)
+        .filter(|port| port.cat.is_scalar())
         .and_then(|port| bit_range(port.width))
 }
 

@@ -875,11 +875,12 @@ fn resolve_scalar_width(
     child: Option<&tapa_ir::Task>,
     port_name: &str,
 ) -> Result<u32, CodegenError> {
-    let rtl_width = state
-        .module_map
-        .get(child_name)
-        .and_then(|module| module.inner.find_port(port_name))
-        .and_then(tapa_rtl::port::Port::bit_width);
+    let rtl_width = state.module_map.get(child_name).and_then(|module| {
+        let module = &module.inner;
+        module
+            .find_port(port_name)?
+            .bit_width_with_parameters(&module.parameters)
+    });
     let topology_width = child
         .and_then(|task| task.port(port_name))
         .map(|port| port.width);

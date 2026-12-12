@@ -203,33 +203,29 @@ fn test_generate_rtl_child_scalar_pipeline_preserves_width() {
             {"cat": "scalar", "name": "pe_id", "type": "uint32_t", "width": 32}
         ]);
     });
-    let prog = design("top", "xilinx-hls", &[("top", top), ("child", child)]);
+    let tasks = [("top", top), ("child", child)];
+    for msb in ["31", "PE_ID_WIDTH - 1"] {
+        let prog = design("top", "xilinx-hls", &tasks);
 
-    let manifest = run_manifest(
-        prog,
-        &["top"],
-        &[(
-            "child",
-            "module child(\n\
-                 input wire ap_clk,\n\
-                 input wire ap_rst_n,\n\
-                 input wire [31:0] pe_id\n\
-                 );\nendmodule",
-        )],
-    );
-
-    let top_v = rtl_file(&manifest, "top.v");
-    let fsm_v = rtl_file(&manifest, "top_fsm.v");
-    check(top_v, &["wire [31:0] child_0__pe_id;"], &[]);
-    check(
-        fsm_v,
-        &[
-            "input wire [31:0] child_0__pe_id_in",
-            "output wire [31:0] child_0__pe_id",
-            "reg [31:0] child_0__pe_id_reg;",
-        ],
-        &[],
-    );
+        let rtl = format!(
+            "module child #(parameter PE_ID_WIDTH = 32) (\n\
+             input wire ap_clk, input wire ap_rst_n, input wire [{msb}:0] pe_id\n\
+             );\nendmodule"
+        );
+        let manifest = run_manifest(prog, &["top"], &[("child", &rtl)]);
+        let top_v = rtl_file(&manifest, "top.v");
+        let fsm_v = rtl_file(&manifest, "top_fsm.v");
+        check(top_v, &["wire [31:0] child_0__pe_id;"], &[]);
+        check(
+            fsm_v,
+            &[
+                "input wire [31:0] child_0__pe_id_in",
+                "output wire [31:0] child_0__pe_id",
+                "reg [31:0] child_0__pe_id_reg;",
+            ],
+            &[],
+        );
+    }
 }
 
 /// A scalar bound to a constant carries `{width, value}` from the frontend;
@@ -1271,27 +1267,30 @@ fn test_generate_rtl_rejects_malformed_control_without_mutation() {
 
 #[test]
 fn test_generate_rtl_rejects_control_scalar_width_mismatch_without_mutation() {
-    let mut state = distributed_control_state();
-    state.module_map.insert(
-        "worker".to_string(),
-        tapa_rtl::mutation::MutableModule::from_parsed(parse_module(
-            "module worker(\n\
+    for msb in ["15", "COUNT_WIDTH - 1"] {
+        let mut state = distributed_control_state();
+        let rtl = format!(
+            "module worker #(parameter COUNT_WIDTH = 16) (\n\
              input wire ap_clk, input wire ap_rst_n, input wire ap_start,\n\
              output wire ap_done, output wire ap_idle, output wire ap_ready,\n\
-             input wire [15:0] count\n\
-             );\nendmodule",
-        )),
-    );
-    let before = state.module_map["top"].emit().unwrap();
-    let error = generate_rtl(&mut state).unwrap_err();
-    assert!(
-        error.to_string().contains(
-            "scalar width mismatch for `worker.count`: topology is 17 bits but RTL is 16 bits"
-        ),
-        "got {error}"
-    );
-    assert_eq!(state.module_map["top"].emit().unwrap(), before);
-    assert!(state.generated_files.is_empty());
+             input wire [{msb}:0] count\n\
+             );\nendmodule"
+        );
+        state.module_map.insert(
+            "worker".to_string(),
+            tapa_rtl::mutation::MutableModule::from_parsed(parse_module(&rtl)),
+        );
+        let before = state.module_map["top"].emit().unwrap();
+        let error = generate_rtl(&mut state).unwrap_err();
+        assert!(
+            error.to_string().contains(
+                "scalar width mismatch for `worker.count`: topology is 17 bits but RTL is 16 bits"
+            ),
+            "got {error}"
+        );
+        assert_eq!(state.module_map["top"].emit().unwrap(), before);
+        assert!(state.generated_files.is_empty());
+    }
 }
 
 #[test]
