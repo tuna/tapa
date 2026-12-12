@@ -16,8 +16,8 @@ use tapa_ir::{AiePartition, ClockPeriod, Design, Graph, WorkState};
 // Share the M-AXI suffix vocabulary with the other protocol readers.
 use tapa_protocol::{axi_subport_from_suffix, m_axi_suffixes, M_AXI_PREFIX};
 use tapa_xilinx::{
-    emit_kernel_xml, emit_slash_hls_data, normalize_hls_report_text, pack_ip,
-    pack_xo as xilinx_pack_xo, DeviceInfo, KernelXmlArgs, PackageXoInputs, ToolRunner,
+    normalize_hls_report_text, pack_ip, pack_xo as xilinx_pack_xo, DeviceInfo, KernelXmlArgs,
+    PackageXoInputs, PackagedIp, ToolRunner,
 };
 
 use crate::context::CliContext;
@@ -164,19 +164,10 @@ pub fn package_prepared_slash_zip(
     let unused_xo = staging.path().join("unused.xo");
     let (_, projected) = crate::aie::split(&state)?;
     let inputs = prepare_package_inputs(&state, projected.as_ref(), rtl_dir, &unused_xo, None)?;
-    let hls_data = emit_slash_hls_data(&inputs.kernel_xml)?;
-    let kernel_xml = emit_kernel_xml(&inputs.kernel_xml)?;
     let ip_dir = staging.path().join("impl/ip");
     fs_err::create_dir_all(ip_dir.parent().expect("IP parent"))?;
-    pack_ip(runner, &inputs, &crate::util::utf8(&ip_dir))?;
-    write_slash_zip(
-        zip_path,
-        &ip_dir,
-        &hls_data,
-        &kernel_xml,
-        report_work_dir,
-        state,
-    )?;
+    let packaged = pack_ip(runner, &inputs, &crate::util::utf8(&ip_dir))?;
+    write_slash_zip(zip_path, &packaged, report_work_dir, state)?;
     Ok(crate::util::utf8(zip_path))
 }
 
@@ -259,16 +250,14 @@ fn prepare_package_inputs(
 
 fn write_slash_zip(
     output_path: &Path,
-    ip_dir: &Path,
-    hls_data: &str,
-    kernel_xml: &str,
+    packaged: &PackagedIp,
     work_dir: &Path,
     state: WorkState,
 ) -> Result<()> {
     super::write_zip(output_path, |zip, destination| {
-        super::add_dir_to_zip(zip, ip_dir, "impl/ip", destination)?;
-        super::add_zip_entry(zip, "hls_data.json", hls_data.as_bytes())?;
-        super::add_zip_entry(zip, "kernel.xml", kernel_xml.as_bytes())?;
+        super::add_dir_to_zip(zip, packaged.path.as_std_path(), "impl/ip", destination)?;
+        super::add_zip_entry(zip, "hls_data.json", packaged.hls_data.as_bytes())?;
+        super::add_zip_entry(zip, "kernel.xml", packaged.kernel_xml.as_bytes())?;
         super::add_cosim_entries(zip, work_dir, state)
     })
 }
@@ -1002,16 +991,12 @@ SOURCE=\"/home/tapa/execroot/_main/bazel-out/bin/tests/apps/vadd/vadd-xo.tapa/re
         top.ports[0].ctype = "int*".into();
         let output = dir.path().join("vadd.zip");
 
-        let pack = || {
-            write_slash_zip(
-                &output,
-                &ip_dir,
-                "{\"Args\":{}}\n",
-                "<root/>\n",
-                dir.path(),
-                state.clone(),
-            )
+        let package = PackagedIp {
+            path: crate::util::utf8(&ip_dir),
+            hls_data: "{\"Args\":{}}\n".into(),
+            kernel_xml: "<root/>\n".into(),
         };
+        let pack = || write_slash_zip(&output, &package, dir.path(), state.clone());
         pack().expect("write SLASH zip");
         let previous = fs_err::read(&output).unwrap();
         let report = dir.path().join("report.yaml");

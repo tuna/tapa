@@ -53,6 +53,11 @@ work.zip
 └── tapa.json                # kernel interface and build metadata
 ```
 
+Each entry in `hls_data.json` identifies an argument by its index and names
+its registers in `impl/ip/component.xml`. If a scalar and a memory channel
+share a flattened name, the scalar gets a distinct label in both files.
+The host argument order and physical memory port stay the same.
+
 `tapa link --package <name>.zip` builds the service-shell `.vbin` from it,
 and the host executable accepts the same `.zip` as `--bitstream` for fast
 cosimulation. See [Alveo V80 with SLASH](../howto/v80.md).

@@ -72,7 +72,7 @@ pub use tools::hls::report::{
 };
 pub use tools::hls::{run_hls_with_retry, HlsJob, HlsOutput};
 pub use tools::package_xo::{
-    pack_ip, pack_xo, pack_xo_without_redaction, redact_xo, PackageXoInputs,
+    pack_ip, pack_xo, pack_xo_without_redaction, redact_xo, PackageXoInputs, PackagedIp,
 };
 pub use tools::vitis::timing::KernelTiming;
 pub use tools::vitis::{run_vitis_link, target_frequency_mhz, VitisLinkJob, VitisLinkMode};

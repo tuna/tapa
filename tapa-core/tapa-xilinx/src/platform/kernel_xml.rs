@@ -140,15 +140,6 @@ impl XmlArg<'_> {
             PortCategory::IStream | PortCategory::OStream => 4,
         }
     }
-
-    fn registers(&self) -> impl Iterator<Item = (String, u64)> + '_ {
-        (0..self.size_bytes / 4).map(|word| {
-            (
-                format!("{}_{word}", self.source.name),
-                self.offset_bytes + word * 4,
-            )
-        })
-    }
 }
 
 pub(crate) fn project_kernel_xml(kernel: &KernelXmlArgs) -> Result<KernelAbi<'_>> {
@@ -289,28 +280,70 @@ impl KernelAbi<'_> {
         askama::Template::render(&buses).map_err(|e| XilinxError::Template(e.to_string()))
     }
 
-    fn check_slash(&self) -> Result<()> {
-        if self
-            .args
-            .iter()
-            .any(|arg| arg.axis.is_some() || !matches!(arg.size_bytes, 4 | 8))
-        {
-            return Err(XilinxError::KernelXml(
-                "SLASH packaging requires an ap_ctrl_hs kernel with only 32- or 64-bit \
-                 scalar and mmap arguments"
-                    .into(),
-            ));
+    /// SLASH uses argument names as both JSON keys and register prefixes.
+    /// Preserve the physical memory label when a scalar and lane coincide.
+    fn slash_args(&self) -> Result<impl Iterator<Item = (&XmlArg<'_>, String)>> {
+        let mut owners = HashMap::new();
+        for arg in &self.args {
+            if arg.axis.is_some() || !matches!(arg.size_bytes, 4 | 8) {
+                return Err(XilinxError::KernelXml(
+                    "SLASH packaging requires an ap_ctrl_hs kernel with only 32- or 64-bit \
+                     scalar and mmap arguments"
+                        .into(),
+                ));
+            }
+            let owner = owners.entry(arg.source.name.as_str()).or_insert(arg.id);
+            if arg.is_mmap() {
+                *owner = arg.id;
+            }
         }
-        Ok(())
+        Ok(self.args.iter().map(move |arg| {
+            let mut label = arg.source.name.clone();
+            if owners[label.as_str()] != arg.id {
+                label = format!("tapa_arg_{}", arg.id);
+                while owners.contains_key(label.as_str()) {
+                    label.push('_');
+                }
+            }
+            (arg, label)
+        }))
     }
 
-    pub(crate) fn slash_registers(&self) -> Result<String> {
-        self.check_slash()?;
+    pub(crate) fn slash_registers_and_hls_data(&self) -> Result<(String, String)> {
         let mut entries = String::from("{CTRL 0} {GIER 4} {IP_IER 8} {IP_ISR 12}");
-        for (name, offset) in self.args.iter().flat_map(XmlArg::registers) {
-            write!(entries, " {{{name} {offset}}}").expect("write String");
+        let mut metadata = serde_json::Map::new();
+        for (arg, label) in self.slash_args()? {
+            let mut refs = Vec::new();
+            for word in 0..arg.size_bytes / 4 {
+                let name = format!("{label}_{word}");
+                let offset = arg.offset_bytes + word * 4;
+                write!(entries, " {{{name} {offset}}}").expect("write String");
+                refs.push(serde_json::json!({
+                    "type": "register",
+                    "interface": S_AXI_NAME,
+                    "name": name,
+                    "usage": if arg.is_mmap() { "address" } else { "data" },
+                }));
+            }
+            if arg.is_mmap() {
+                refs.push(serde_json::json!({
+                    "type": "interface",
+                    "interface": arg.port,
+                }));
+            }
+            metadata.insert(
+                label,
+                serde_json::json!({
+                    "index": arg.id,
+                    "srcType": arg.source.ctype,
+                    "srcSize": arg.host_size_bytes * 8,
+                    "hwRefs": refs,
+                }),
+            );
         }
-        Ok(format!(
+        let mut json = serde_json::to_string_pretty(&serde_json::json!({ "Args": metadata }))?;
+        json.push('\n');
+        let registers = format!(
             "set tapa_control_block [ipx::get_address_blocks reg0 -of_objects \
              [ipx::get_memory_maps {S_AXI_NAME} -of_objects [ipx::current_core]]]\n\
              foreach tapa_register_entry {{{entries}}} {{\n\
@@ -321,7 +354,8 @@ impl KernelAbi<'_> {
              \x20 set_property size 32 $tapa_register\n\
              \x20 set_property access read-write $tapa_register\n\
              }}\n"
-        ))
+        );
+        Ok((registers, json))
     }
 }
 
@@ -331,43 +365,14 @@ pub fn emit_kernel_xml(args: &KernelXmlArgs) -> Result<String> {
 
 /// Render the SLASH IP-XACT register map from the kernel.xml ABI projection.
 pub fn render_slash_registers(args: &KernelXmlArgs) -> Result<String> {
-    project_kernel_xml(args)?.slash_registers()
+    let (registers, _) = project_kernel_xml(args)?.slash_registers_and_hls_data()?;
+    Ok(registers)
 }
 
 /// Emit slashkit's argument metadata from the same ABI as kernel.xml.
 pub fn emit_slash_hls_data(args: &KernelXmlArgs) -> Result<String> {
-    let abi = project_kernel_xml(args)?;
-    abi.check_slash()?;
-    let mut metadata = serde_json::Map::new();
-    for arg in &abi.args {
-        let mut refs = Vec::new();
-        for (name, _) in arg.registers() {
-            refs.push(serde_json::json!({
-                "type": "register",
-                "interface": S_AXI_NAME,
-                "name": name,
-                "usage": if arg.is_mmap() { "address" } else { "data" },
-            }));
-        }
-        if arg.is_mmap() {
-            refs.push(serde_json::json!({
-                "type": "interface",
-                "interface": arg.port,
-            }));
-        }
-        metadata.insert(
-            arg.source.name.clone(),
-            serde_json::json!({
-                "index": arg.id,
-                "srcType": arg.source.ctype,
-                "srcSize": arg.host_size_bytes * 8,
-                "hwRefs": refs,
-            }),
-        );
-    }
-    let mut json = serde_json::to_string_pretty(&serde_json::json!({ "Args": metadata }))?;
-    json.push('\n');
-    Ok(json)
+    let (_, data) = project_kernel_xml(args)?.slash_registers_and_hls_data()?;
+    Ok(data)
 }
 
 #[cfg(test)]
@@ -650,6 +655,31 @@ mod tests {
         assert!(error.contains("exceeds u64"), "{error}");
         assert_eq!(emit_kernel_xml(&args).unwrap_err().to_string(), error);
         assert_eq!(emit_slash_hls_data(&args).unwrap_err().to_string(), error);
+    }
+
+    #[test]
+    fn slash_labels_distinguish_a_scalar_from_a_memory_lane() {
+        let mut args = slash_test_args();
+        args.ports[0].name = "x_0".into();
+        args.ports[1].name = "x_0".into();
+        args.ports.push(KernelXmlPort {
+            name: "tapa_arg_1".into(),
+            ..args.ports[1].clone()
+        });
+        let (registers, json) = project_kernel_xml(&args)
+            .unwrap()
+            .slash_registers_and_hls_data()
+            .unwrap();
+        let data: serde_json::Value = serde_json::from_str(&json).unwrap();
+        let labels = data["Args"].as_object().unwrap();
+        assert_eq!(labels.len(), 3);
+        assert_eq!(labels["x_0"]["index"], 0);
+        assert_eq!(labels["tapa_arg_1"]["index"], 2);
+        for arg in labels.values() {
+            let id = arg["index"].as_u64().unwrap();
+            let register = arg["hwRefs"][0]["name"].as_str().unwrap();
+            assert!(registers.contains(&format!("{{{register} {}}}", 16 + 12 * id)));
+        }
     }
 
     #[test]

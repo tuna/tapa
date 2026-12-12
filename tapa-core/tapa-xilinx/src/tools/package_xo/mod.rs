@@ -94,17 +94,19 @@ pub fn pack_xo(runner: &dyn ToolRunner, inputs: &PackageXoInputs) -> Result<Utf8
     Ok(out)
 }
 
-struct PreparedVivadoPackage {
-    // Own the scratch directory until the caller has consumed the XO or IP.
-    tmp: tempfile::TempDir,
-    kernel_out_path: Utf8PathBuf,
+/// A packaged IP and the metadata produced for the same Vivado invocation.
+#[derive(Debug)]
+pub struct PackagedIp {
+    pub path: Utf8PathBuf,
+    pub kernel_xml: String,
+    pub hls_data: String,
 }
 
 fn run_vivado_packaging(
     runner: &dyn ToolRunner,
     inputs: &PackageXoInputs,
-    slash_ip_only: bool,
-) -> Result<PreparedVivadoPackage> {
+    ip_dir: Option<&camino::Utf8Path>,
+) -> Result<PackagedIp> {
     if !inputs.hdl_dir.is_dir() {
         return Err(XilinxError::KernelXml(format!(
             "pack_xo hdl_dir does not exist: {}",
@@ -121,19 +123,20 @@ fn run_vivado_packaging(
     let tmp = tempfile::tempdir()?;
     let kernel_xml_path = crate::util::utf8(tmp.path().join("kernel.xml"));
     let abi = project_kernel_xml(&inputs.kernel_xml)?;
-    std::fs::write(&kernel_xml_path, abi.xml()?)?;
+    let kernel_xml = abi.xml()?;
+    std::fs::write(&kernel_xml_path, &kernel_xml)?;
     let bus_ifaces = abi.bus_ifaces(&inputs.m_axi_params)?;
-    let registers = if slash_ip_only {
-        abi.slash_registers()?
+    let (registers, hls_data) = if ip_dir.is_some() {
+        abi.slash_registers_and_hls_data()?
     } else {
-        String::new()
+        (String::new(), String::new())
     };
     let tcl = format_package_xo_tcl(
         &inputs.top_name,
         &bus_ifaces,
         &registers,
         &inputs.device_info.part_num,
-        !slash_ip_only,
+        ip_dir.is_none(),
     )?;
 
     if let Some(parent) = kernel_out_path.parent() {
@@ -150,7 +153,7 @@ fn run_vivado_packaging(
     ];
     job.work_dir = Some(tmp_path.clone());
     job.uploads = vec![inputs.hdl_dir.clone(), tmp_path.clone(), kernel_xml_path];
-    job.downloads = if slash_ip_only {
+    job.downloads = if ip_dir.is_some() {
         vec![tmp_path]
     } else if let Some(parent) = kernel_out_path.parent() {
         vec![parent.to_path_buf()]
@@ -158,10 +161,21 @@ fn run_vivado_packaging(
         Vec::new()
     };
 
-    let _out = run_vivado(runner, &job)?;
-    Ok(PreparedVivadoPackage {
-        tmp,
-        kernel_out_path,
+    run_vivado(runner, &job)?;
+    let path = if let Some(dir) = ip_dir {
+        copy_packaged_ip(tmp.path(), dir)?
+    } else if kernel_out_path.is_file() {
+        kernel_out_path
+    } else {
+        return Err(XilinxError::XoRedaction(format!(
+            "pack_xo: Vivado returned success but {} is missing",
+            kernel_out_path.as_str()
+        )));
+    };
+    Ok(PackagedIp {
+        path,
+        kernel_xml,
+        hls_data,
     })
 }
 
@@ -171,9 +185,12 @@ pub fn pack_ip(
     runner: &dyn ToolRunner,
     inputs: &PackageXoInputs,
     ip_dir: &camino::Utf8Path,
-) -> Result<Utf8PathBuf> {
-    let prepared = run_vivado_packaging(runner, inputs, true)?;
-    let source = prepared.tmp.path().join("tmp_ip_dir");
+) -> Result<PackagedIp> {
+    run_vivado_packaging(runner, inputs, Some(ip_dir))
+}
+
+fn copy_packaged_ip(work: &std::path::Path, ip_dir: &camino::Utf8Path) -> Result<Utf8PathBuf> {
+    let source = work.join("tmp_ip_dir");
     if !source.join("component.xml").is_file() {
         return Err(XilinxError::XoRedaction(format!(
             "pack_ip: Vivado returned success but {} is missing",
@@ -199,15 +216,7 @@ pub fn pack_xo_without_redaction(
     runner: &dyn ToolRunner,
     inputs: &PackageXoInputs,
 ) -> Result<Utf8PathBuf> {
-    let prepared = run_vivado_packaging(runner, inputs, false)?;
-    let kernel_out_path = prepared.kernel_out_path;
-    if !kernel_out_path.is_file() {
-        return Err(XilinxError::XoRedaction(format!(
-            "pack_xo: Vivado returned success but {} is missing",
-            kernel_out_path.as_str()
-        )));
-    }
-    Ok(kernel_out_path)
+    Ok(run_vivado_packaging(runner, inputs, None)?.path)
 }
 
 #[cfg(test)]
@@ -475,7 +484,15 @@ mod tests {
 
         let packaged = pack_ip(&SaveCoreRunner, &inputs, &output).expect("package IP");
 
-        assert_eq!(packaged, output);
+        assert_eq!(packaged.path, output);
+        assert_eq!(
+            packaged.kernel_xml,
+            emit_kernel_xml(&inputs.kernel_xml).unwrap()
+        );
+        assert_eq!(
+            packaged.hls_data,
+            crate::emit_slash_hls_data(&inputs.kernel_xml).unwrap()
+        );
         assert!(output.join("component.xml").is_file());
         assert_eq!(
             std::fs::read_to_string(output.join("hdl/k.v")).unwrap(),
