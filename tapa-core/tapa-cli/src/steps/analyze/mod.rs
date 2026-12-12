@@ -8,8 +8,9 @@
 use std::fs;
 use std::path::PathBuf;
 
-use clap::{Parser, ValueEnum};
+use clap::Parser;
 use tapa_ir::{Graph, TaskLevel};
+pub use tapa_ir::{SynthTarget as TaskTarget, Target as AnalyzeTarget};
 
 use crate::context::CliContext;
 use crate::error::{CliError, Result};
@@ -39,7 +40,7 @@ fn parse_graph(stdout: &str, top: &str, flow: AnalyzeTarget) -> Result<Graph> {
             "cannot parse the task graph produced by `tapacc`: {e}"
         ))
     })?;
-    if graph.top != top || graph.target != flow.into() {
+    if graph.top != top || graph.target != flow {
         return Err(CliError::Codegen(format!(
             "`tapacc` emitted top `{}` for `{}`, expected `{top}` for `{}`",
             graph.top,
@@ -58,49 +59,6 @@ fn parse_graph(stdout: &str, top: &str, flow: AnalyzeTarget) -> Result<Graph> {
     Ok(graph)
 }
 
-/// Target flows accepted by `tapa analyze`. Kebab-case spellings match
-/// the wire strings persisted into `tapa.json` and read by `synth` /
-/// `pack` (`xilinx-vitis`, `xilinx-slash`, `xilinx-hls`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
-pub enum AnalyzeTarget {
-    #[value(name = "xilinx-vitis")]
-    XilinxVitis,
-    #[value(name = "xilinx-slash")]
-    XilinxSlash,
-    #[value(name = "xilinx-hls")]
-    XilinxHls,
-}
-
-impl AnalyzeTarget {
-    /// Canonical wire string persisted into `tapa.json`.
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::XilinxVitis => "xilinx-vitis",
-            Self::XilinxSlash => "xilinx-slash",
-            Self::XilinxHls => "xilinx-hls",
-        }
-    }
-}
-
-/// A per-task target mapping's target (`TASK:TARGET`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum TaskTarget {
-    Aie,
-    Hls,
-    Ignore,
-}
-
-impl TaskTarget {
-    /// The spelling `tapacc -task-target` takes.
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Aie => "aie",
-            Self::Hls => "hls",
-            Self::Ignore => "ignore",
-        }
-    }
-}
-
 /// One `--target` value: the flow, or a mapping that overrides one task's
 /// `[[tapa::target]]` so one source builds PL-only and PL+AI Engine.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -111,19 +69,16 @@ pub enum TargetArg {
 
 fn parse_target_arg(value: &str) -> std::result::Result<TargetArg, String> {
     let Some((task, target)) = value.rsplit_once(':') else {
-        return AnalyzeTarget::from_str(value, false).map(TargetArg::Flow);
+        return value
+            .parse()
+            .map(TargetArg::Flow)
+            .map_err(|_| format!("invalid variant: {value}"));
     };
-    let target = match target {
-        "aie" => TaskTarget::Aie,
-        "hls" => TaskTarget::Hls,
-        "ignore" => TaskTarget::Ignore,
-        other => {
-            return Err(format!(
-                "`{value}` maps task `{task}` to `{other}`; a task target is one of \
-                 aie, hls, ignore"
-            ))
-        }
-    };
+    let target = target.parse().map_err(|_| {
+        format!(
+            "`{value}` maps task `{task}` to `{target}`; a task target is one of aie, hls, ignore"
+        )
+    })?;
     if task.is_empty() {
         return Err(format!("`{value}` names no task before the `:`"));
     }
@@ -131,18 +86,6 @@ fn parse_target_arg(value: &str) -> std::result::Result<TargetArg, String> {
         task: task.to_string(),
         target,
     })
-}
-
-/// Bridge the clap arg enum to the schema enum stored in `tapa.json`.
-/// Keeps `tapa-ir` free of a clap dependency.
-impl From<AnalyzeTarget> for tapa_ir::Target {
-    fn from(target: AnalyzeTarget) -> Self {
-        match target {
-            AnalyzeTarget::XilinxVitis => Self::XilinxVitis,
-            AnalyzeTarget::XilinxSlash => Self::XilinxSlash,
-            AnalyzeTarget::XilinxHls => Self::XilinxHls,
-        }
-    }
 }
 
 #[derive(Debug, Parser)]
@@ -345,15 +288,14 @@ mod tests {
             }
             AnalyzeArgs::try_parse_from(argv)
         };
-        let args = parse(&["xilinx-hls", "Pe:aie", "Load:ignore"]).expect("parse");
+        let args = parse(&["xilinx-hls", "Pe:aie", "Load:ignore", "ns::Top:hls"]).expect("parse");
         assert_eq!(args.flow().expect("one flow"), AnalyzeTarget::XilinxHls);
-        assert_eq!(args.task_targets(), ["Pe:aie", "Load:ignore"]);
+        assert_eq!(
+            args.task_targets(),
+            ["Pe:aie", "Load:ignore", "ns::Top:hls"]
+        );
         let args = parse(&["xilinx-slash"]).expect("parse SLASH flow");
         assert_eq!(args.flow().expect("one flow"), AnalyzeTarget::XilinxSlash);
-        assert_eq!(
-            tapa_ir::Target::from(args.flow().expect("one flow")),
-            tapa_ir::Target::XilinxSlash,
-        );
         assert_eq!(
             parse(&["Pe:aie"])
                 .expect("parse")
@@ -361,6 +303,7 @@ mod tests {
                 .expect("default flow"),
             AnalyzeTarget::XilinxVitis,
         );
+        parse(&["xilinx-HLS"]).expect_err("case-sensitive flow");
         parse(&["Pe:gpu"]).expect_err("unknown task target");
         parse(&[":aie"]).expect_err("mapping without a task");
         parse(&["xilinx-hls", "xilinx-vitis"])

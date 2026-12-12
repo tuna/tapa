@@ -1,6 +1,7 @@
 //! Per-task synthesis policy.
 
 use serde::{Deserialize, Serialize};
+use strum::EnumString;
 
 /// Per-task synthesis policy.
 ///
@@ -10,7 +11,8 @@ use serde::{Deserialize, Serialize};
 /// value is a hard deserialize error. Distinct from the flow-level
 /// [`crate::Target`] (`"xilinx-vitis"` / `"xilinx-hls"`), which lives once
 /// at the graph root.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, EnumString)]
+#[strum(serialize_all = "lowercase")]
 #[serde(rename_all = "lowercase")]
 pub enum SynthTarget {
     /// `"hls"` — synthesize with Vitis HLS.
@@ -19,6 +21,18 @@ pub enum SynthTarget {
     Ignore,
     /// `"aie"` — an AI Engine kernel; never seen by HLS.
     Aie,
+}
+
+impl SynthTarget {
+    /// The spelling accepted by `tapacc -task-target` and the graph schema.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Hls => "hls",
+            Self::Ignore => "ignore",
+            Self::Aie => "aie",
+        }
+    }
 }
 
 #[cfg(test)]
@@ -32,6 +46,8 @@ mod tests {
             (SynthTarget::Ignore, "ignore"),
             (SynthTarget::Aie, "aie"),
         ] {
+            assert_eq!(policy.as_str(), wire);
+            assert_eq!(wire.parse::<SynthTarget>().expect("parse"), policy);
             let json = serde_json::to_string(&policy).expect("serialize");
             assert_eq!(json, format!("\"{wire}\""));
             assert_eq!(
