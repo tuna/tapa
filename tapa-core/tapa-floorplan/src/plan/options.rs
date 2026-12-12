@@ -18,7 +18,7 @@ pub struct PlanOptions {
     /// small multiple of this, not equal to it; the count is logged when the
     /// plan finishes.
     pub max_seconds: u64,
-    /// CBC worker threads. `1` keeps the solve deterministic.
+    /// CBC parallelism. `1` keeps the solve serial and deterministic.
     pub threads: u32,
     /// Placement schedule selection.
     pub partition_strategy: PartitionStrategy,

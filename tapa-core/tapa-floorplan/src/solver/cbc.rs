@@ -99,7 +99,9 @@ impl CbcSolver {
     fn command(&self, lp_path: &PathBuf, sol_path: &PathBuf, opts: &SolveOpts) -> Command {
         let mut cmd = Command::new(&self.program);
         cmd.arg(lp_path);
-        if let Some(threads) = opts.threads {
+        // CBC defaults to serial execution. Even `-threads 1` starts the
+        // parallel search machinery and a worker beside the main thread.
+        if let Some(threads) = opts.threads.filter(|&n| n > 1) {
             cmd.arg("-threads").arg(threads.to_string());
         }
         if let Some(limit) = opts.time_limit {
@@ -337,24 +339,33 @@ Optimal - objective value 12.00000000
     }
 
     #[test]
-    fn command_emits_the_absolute_gap() {
-        let opts = SolveOpts {
-            mip_gap_abs: Some(0.001),
-            ..SolveOpts::default()
+    fn command_preserves_serial_and_parallel_solve_options() {
+        let args = |threads| {
+            let opts = SolveOpts {
+                threads,
+                mip_gap_abs: Some(0.001),
+                ..SolveOpts::default()
+            };
+            CbcSolver::new()
+                .command(
+                    &PathBuf::from("model.lp"),
+                    &PathBuf::from("model.sol"),
+                    &opts,
+                )
+                .get_args()
+                .map(ToOwned::to_owned)
+                .collect::<Vec<_>>()
         };
-        let command = CbcSolver::new().command(
-            &PathBuf::from("model.lp"),
-            &PathBuf::from("model.sol"),
-            &opts,
-        );
-        let args = command
-            .get_args()
-            .map(|arg| arg.to_string_lossy().into_owned())
-            .collect::<Vec<_>>();
-        assert!(args
+        let serial = args(Some(1));
+        assert_eq!(serial, args(None));
+        assert!(!serial.iter().any(|arg| arg == "-threads"));
+        assert!(args(Some(4))
+            .windows(2)
+            .any(|pair| pair == ["-threads", "4"]));
+        assert!(serial
             .windows(2)
             .any(|pair| pair == ["-allowableGap", "0.001"]));
-        assert!(args
+        assert!(serial
             .windows(2)
             .any(|pair| pair == ["-printingOptions", "all"]));
     }

@@ -164,7 +164,7 @@ pub(super) fn scaled_tolerance(values: impl IntoIterator<Item = f64>) -> f64 {
 pub struct SolveOpts {
     /// Wall-clock limit; the solver returns its best incumbent when it expires.
     pub time_limit: Option<Duration>,
-    /// Worker thread count. `Some(1)` for deterministic solves.
+    /// Solver parallelism. `Some(1)` selects serial execution.
     pub threads: Option<u32>,
     /// Absolute MIP optimality gap to accept.
     pub mip_gap_abs: Option<f64>,
