@@ -1,22 +1,18 @@
 #include "invoke_parser.h"
 
+#include <cstdint>
+#include <optional>
 #include <set>
 #include <string>
-#include <vector>
+#include <utility>
 
 #include "gtest/gtest.h"
 
-#include "clang/AST/ASTContext.h"
-#include "clang/AST/Decl.h"
-#include "clang/Tooling/Tooling.h"
 #include "nlohmann/json.hpp"
 
 #include "codegen/tree_pipeline.h"
-#include "codegen/tree_writer.h"
-#include "ports.h"
 #include "program.h"
 #include "program_builder.h"
-#include "tapa_stub_decls.h"
 
 namespace tapa::cc {
 namespace {
@@ -103,31 +99,16 @@ TEST(InvokeParser, TopLevelStreamPortsBecomeExternalFifos) {
 }
 
 TEST(InvokeParser, NonTopStreamPortsDoNotBecomeFifos) {
-  // The same program with the top flag OFF: passthrough stream ports stay
-  // out of `streams` (middle tasks bind them by port name instead). Drives
-  // ParseUpperTask directly because the builder always marks the requested
-  // top as the top — the is_top distinction belongs to this unit.
-  auto ast = clang::tooling::buildASTFromCodeWithArgs(
-      std::string(kTapaStubDecls) + "\n" + kTopStreamProgram,
-      std::vector<std::string>{"-std=c++17"}, "/proj/nontop.cpp");
-  ASSERT_NE(ast, nullptr);
-  const std::vector<IncludeDirective> log;  // no includes
-  ProgramBuilder builder(
-      "Top", SynthTarget::kXilinxHls,
-      TreeConfig{testing::TempDir() + "/nontop", {"/proj/nontop.cpp"}});
-  builder.IndexTu(ast->getASTContext(), log);
-  ASSERT_TRUE(builder.MergeAndDiscover());
-  TaskModel model = builder.TuView(ast->getASTContext(), log).tasks.at("Top");
-  model.ports = BuildPorts(ast->getASTContext(), model.def);
-  ParseUpperTask(ast->getASTContext(), model, /*is_top=*/false,
-                 [](const clang::FunctionDecl* callee) {
-                   InvokeTarget target{callee->getNameAsString(), {}};
-                   for (const auto* param : callee->parameters()) {
-                     target.ports.push_back(param->getNameAsString());
-                   }
-                   return target;
-                 });
-  EXPECT_TRUE(model.streams.empty());
+  // The same task below the kernel passes each stream through by name.
+  auto p =
+      ParseCode(std::string(kTopStreamProgram) + R"cpp(
+                  void Kernel(tapa::istream<float>& a, tapa::istream<float>& b,
+                              tapa::ostream<float>& c) {
+                    tapa::task().invoke(Top, a, b, c);
+                  }
+                )cpp",
+                "Kernel");
+  EXPECT_TRUE(p.Task("Top").streams.empty());
 }
 
 TEST(InvokeParser, ProducerConsumerEndpoints) {

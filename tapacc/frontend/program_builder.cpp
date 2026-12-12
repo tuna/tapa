@@ -260,6 +260,8 @@ ProgramBuilder::DefSighting ProgramBuilder::MakeFacts(
     auto& formal = sighting.parameters.emplace_back();
     formal.name = TaskPortName(param);
     formal.kind = ClassifyTapaType(param);
+    if (IsStreamArrayPort(formal.kind) || formal.kind == TapaKind::kMmaps)
+      formal.bindings = ArraySize(param);
     if (IsMmapInterface(formal.kind)) sighting.takes_memory = true;
     formal.frame = IsFramesPort(formal.kind) ||
                    (IsSingleStreamPort(formal.kind) &&
@@ -918,14 +920,10 @@ void ProgramBuilder::FillOwnedTasks(int tu, Program& view,
     const auto key = KeyOf(*mangler, callee);
     const auto& def = FirstSighting(key);
     const auto& model = tasks_.at(key).model;
-    InvokeTarget target{model.name, {}};
-    target.ports.reserve(def.parameters.size());
-    for (const auto& param : def.parameters) target.ports.push_back(param.name);
-    target.returning_pl_leaf = def.returns &&
-                               model.level == TaskLevel::kLower &&
-                               model.target != SynthTarget::kAie &&
-                               model.target != SynthTarget::kIgnore;
-    return target;
+    return InvokeTarget{model.name, def.parameters,
+                        def.returns && model.level == TaskLevel::kLower &&
+                            model.target != SynthTarget::kAie &&
+                            model.target != SynthTarget::kIgnore};
   };
   std::vector<MergedTask> movers;
   for (auto& [key, task] : tasks_) {

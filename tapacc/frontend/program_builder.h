@@ -141,15 +141,6 @@ class ProgramBuilder {
     std::vector<std::pair<unsigned, unsigned>> bindings;
   };
 
-  // Facts that travel together by parameter position across declarations.
-  struct Parameter {
-    std::string name;
-    TapaKind kind;
-    bool frame;  // iframes/oframes or [[tapa::frame(N)]]
-    std::optional<uint32_t> ring_slots;
-    std::string ring_loc;
-  };
-
   // One function definition sighted in one TU, as pure data: AST pointers
   // are dropped at the end of IndexTu, so the merge never touches dead state.
   struct DefSighting {
@@ -172,7 +163,7 @@ class ProgramBuilder {
     std::string readable_name;
     std::string fqn;
     std::string signature;  // canonical parameter types, joined with ","
-    std::vector<Parameter> parameters;
+    std::vector<TaskParameter> parameters;
     std::string loc;  // rendered file:line:col of the definition
     int tu = 0;
     bool is_spec = false;

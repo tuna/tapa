@@ -348,8 +348,9 @@ void BindScalar(const clang::ASTContext& ctx, Instance& instance,
 }
 
 void BindPort(UpperTaskContext& uc, Instance& instance,
-              const Endpoint& endpoint, const clang::ParmVarDecl* param,
-              const std::string& port, const clang::Expr* arg, int64_t lane) {
+              const Endpoint& endpoint, const TaskParameter& param,
+              clang::QualType type, const clang::Expr* arg, int64_t lane) {
+  const auto& port = param.name;
   const auto loc = arg->getBeginLoc();
   constexpr auto error = clang::DiagnosticsEngine::Error;
   const auto* ref =
@@ -392,15 +393,14 @@ void BindPort(UpperTaskContext& uc, Instance& instance,
     return;
   }
 
-  const TapaKind kind = ClassifyTapaType(param);
+  const TapaKind kind = param.kind;
   if (IsStreamInterface(kind)) {
     const bool input = IsInputStream(kind);
     const bool array = IsStreamArrayPort(kind);
     const TapaKind channel =
         array ? (input ? TapaKind::kIStream : TapaKind::kOStream) : kind;
     auto& positions = input ? uc.istreams_pos : uc.ostreams_pos;
-    const uint32_t n = array ? ArraySize(param) : 1;
-    for (uint32_t i = 0; i < n; ++i) {
+    for (uint32_t i = 0; i < param.bindings; ++i) {
       const std::string element = NextElement(name, ref, positions);
       uc.MarkEndpoint(element, input, endpoint, loc);
       instance.args[array ? ArrayNameAt(port, i) : port] =
@@ -414,7 +414,6 @@ void BindPort(UpperTaskContext& uc, Instance& instance,
   const bool parent_param = ref &&
                             llvm::isa<clang::ParmVarDecl>(ref->getDecl()) &&
                             ref->getDecl()->getDeclContext() == uc.task.def;
-  const clang::QualType type = param->getType();
   if (IsMmapArray(kind)) {
     // A whole memory passes through in place. The child starts distributing
     // its regions afresh from the first.
@@ -431,8 +430,7 @@ void BindPort(UpperTaskContext& uc, Instance& instance,
     if (kind == TapaKind::kHmap) {
       instance.args[port] = Arg::Named(name, TapaKind::kMmap);
     } else {
-      const uint32_t n = ArraySize(param);
-      for (uint32_t i = 0; i < n; ++i) {
+      for (uint32_t i = 0; i < param.bindings; ++i) {
         instance.args[ArrayNameAt(port, i)] =
             Arg::Named(ArrayNameAt(name, i), TapaKind::kMmap);
       }
@@ -517,8 +515,8 @@ void ParseInvocations(UpperTaskContext& uc, const clang::Expr* task_obj,
       if (instance.name && args.repeat)
         *instance.name += "_" + std::to_string(lane);
       for (unsigned i = 0; i < args.ports.size(); ++i) {
-        BindPort(uc, instance, endpoint, task_fn->getParamDecl(i),
-                 target.ports.at(i), args.ports[i], lane);
+        BindPort(uc, instance, endpoint, target.parameters.at(i),
+                 task_fn->getParamDecl(i)->getType(), args.ports[i], lane);
       }
     }
   }

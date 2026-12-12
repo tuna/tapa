@@ -11,12 +11,12 @@
 
 namespace tapa::cc {
 
-// Resolve a callee once per invoke. The caller may see a declaration
-// that renames or omits parameters, so take names from the definition.
+// Borrow the definition's facts for the duration of an invoke. Its
+// declaration in the caller can rename or omit every parameter name.
 struct InvokeTarget {
-  std::string name;
-  std::vector<std::string> ports;
-  bool returning_pl_leaf = false;
+  const std::string& name;
+  const std::vector<TaskParameter>& parameters;
+  bool returning_pl_leaf;
 };
 using ResolveInvoke =
     llvm::function_ref<InvokeTarget(const clang::FunctionDecl*)>;

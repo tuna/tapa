@@ -188,12 +188,9 @@ cc_test(
     deps = [
         ":classify",
         ":invoke_parser",
-        ":ports",
         ":program",
         ":program_builder",
-        ":tapa_stub_decls",
         "//tapacc/codegen:tree_pipeline",
-        "//tapacc/codegen:tree_writer",
         "@googletest//:gtest",
         "@googletest//:gtest_main",
         "@nlohmann_json//:json",

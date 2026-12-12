@@ -30,6 +30,16 @@ enum class SynthTarget {
   kAie
 };
 
+// Facts that travel together by parameter position across declarations.
+struct TaskParameter {
+  std::string name;
+  TapaKind kind;
+  uint32_t bindings = 1;  // One per channel of streams and mmaps arrays.
+  bool frame;             // iframes/oframes or [[tapa::frame(N)]]
+  std::optional<uint32_t> ring_slots;
+  std::string ring_loc;
+};
+
 // One external port of a task (an entry in the emitted task graph's "ports").
 struct Port {
   std::string name;
