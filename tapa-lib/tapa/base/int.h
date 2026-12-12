@@ -336,6 +336,7 @@ class int_base {
       const int_base<W1, S1>& a, const int_base<W2, S2>& b);
 
   int_base() = default;
+  int_base(const int_base&) = default;
 
   template <typename T, typename = typename std::enable_if<
                             std::is_integral<T>::value>::type>
@@ -615,25 +616,33 @@ class int_base {
     return zero - *this;
   }
 
-  // ── Compound assignment (bodies defined after the operators) ────────
+  // ── Compound assignment ─────────────────────────────────────────────
   // +,-,*,&,|,^ take this width: two's complement is a ring homomorphism,
   // so converting the RHS here first equals vendor compute-then-truncate.
   // /,% and shifts are templates: their semantics depend on the RHS's own
   // width or signedness.
-  int_base& operator+=(int_base x);
-  int_base& operator-=(int_base x);
-  int_base& operator*=(int_base x);
-  int_base& operator&=(int_base x);
-  int_base& operator|=(int_base x);
-  int_base& operator^=(int_base x);
+  int_base& operator+=(int_base x) { return *this = *this + x; }
+  int_base& operator-=(int_base x) { return *this = *this - x; }
+  int_base& operator*=(int_base x) { return *this = *this * x; }
+  int_base& operator&=(int_base x) { return *this = *this & x; }
+  int_base& operator|=(int_base x) { return *this = *this | x; }
+  int_base& operator^=(int_base x) { return *this = *this ^ x; }
   template <int W2, bool S2>
-  int_base& operator/=(const int_base<W2, S2>& x);
+  int_base& operator/=(const int_base<W2, S2>& x) {
+    return *this = *this / x;
+  }
   template <int W2, bool S2>
-  int_base& operator%=(const int_base<W2, S2>& x);
+  int_base& operator%=(const int_base<W2, S2>& x) {
+    return *this = *this % x;
+  }
   template <int W2, bool S2>
-  int_base& operator<<=(const int_base<W2, S2>& x);
+  int_base& operator<<=(const int_base<W2, S2>& x) {
+    return shift(x, /*left=*/true);
+  }
   template <int W2, bool S2>
-  int_base& operator>>=(const int_base<W2, S2>& x);
+  int_base& operator>>=(const int_base<W2, S2>& x) {
+    return shift(x, /*left=*/false);
+  }
   // Builtin counts (e.g. x <<= 3) route through the matching tapa type.
   template <typename T, typename = internal::enable_if_integral<T>>
   int_base& operator<<=(T x) {
@@ -746,6 +755,16 @@ class int_base {
     } else {
       v_.trim();
     }
+  }
+
+  template <int W2, bool S2>
+  int_base& shift(const int_base<W2, S2>& count, bool left) {
+    // Only a signed negative count changes the direction.
+    if (left != (S2 && count.negative()))
+      shl_storage(count.shift_count());
+    else
+      shr_storage(count.shift_count());
+    return *this;
   }
 
   int_base& rotate_(int n) {
@@ -1385,60 +1404,41 @@ inline typename rtype<W1, S1, W2, S2>::arg1 operator>>(
 // `rtype<builtin, W, S>`, and hardware computes the same, so
 // `1000 / i<8>(3)` is an `i<9>` holding -179. The exact result truncates
 // into that type.
-#define TAPA_INT_BUILTIN_DIVIDEND_OP(op, rt)                            \
-  template <int W, bool S, typename T,                                  \
-            typename = internal::enable_if_integral<T>,                 \
-            typename B = typename internal::to_base<T>::type>           \
-  inline typename rtype<W, S, B::width, B::sign_flag>::rt operator op(  \
-      T a, const int_base<W, S>& b) {                                   \
-    return typename rtype<W, S, B::width, B::sign_flag>::rt(B(a) op b); \
+#define TAPA_INT_BUILTIN_DIVIDEND_OP(op)                   \
+  template <int W, bool S, typename T,                     \
+            typename = internal::enable_if_integral<T>>    \
+  inline auto operator op(T a, const int_base<W, S>& b) {  \
+    const typename internal::to_base<T>::type dividend(a); \
+    return decltype(b op dividend)(dividend op b);         \
   }
 
-TAPA_INT_BUILTIN_RHS_OP(+)
-TAPA_INT_BUILTIN_RHS_OP(-)
-TAPA_INT_BUILTIN_RHS_OP(*)
+#define TAPA_INT_BUILTIN_OP(op) \
+  TAPA_INT_BUILTIN_RHS_OP(op)   \
+  TAPA_INT_BUILTIN_LHS_OP(op)
+
+TAPA_INT_BUILTIN_OP(+)
+TAPA_INT_BUILTIN_OP(-)
+TAPA_INT_BUILTIN_OP(*)
+TAPA_INT_BUILTIN_OP(&)
+TAPA_INT_BUILTIN_OP(|)
+TAPA_INT_BUILTIN_OP(^)
+TAPA_INT_BUILTIN_OP(<<)
+TAPA_INT_BUILTIN_OP(>>)
+TAPA_INT_BUILTIN_OP(==)
+TAPA_INT_BUILTIN_OP(!=)
+TAPA_INT_BUILTIN_OP(<)
+TAPA_INT_BUILTIN_OP(<=)
+TAPA_INT_BUILTIN_OP(>)
+TAPA_INT_BUILTIN_OP(>=)
 TAPA_INT_BUILTIN_RHS_OP(/)
 TAPA_INT_BUILTIN_RHS_OP(%)
-TAPA_INT_BUILTIN_RHS_OP(&)
-TAPA_INT_BUILTIN_RHS_OP(|)
-TAPA_INT_BUILTIN_RHS_OP(^)
-TAPA_INT_BUILTIN_RHS_OP(<<)
-TAPA_INT_BUILTIN_RHS_OP(>>)
-TAPA_INT_BUILTIN_LHS_OP(+)
-TAPA_INT_BUILTIN_LHS_OP(-)
-TAPA_INT_BUILTIN_LHS_OP(*)
-TAPA_INT_BUILTIN_DIVIDEND_OP(/, div)
-TAPA_INT_BUILTIN_DIVIDEND_OP(%, mod)
-TAPA_INT_BUILTIN_LHS_OP(&)
-TAPA_INT_BUILTIN_LHS_OP(|)
-TAPA_INT_BUILTIN_LHS_OP(^)
-TAPA_INT_BUILTIN_LHS_OP(<<)
-TAPA_INT_BUILTIN_LHS_OP(>>)
+TAPA_INT_BUILTIN_DIVIDEND_OP(/)
+TAPA_INT_BUILTIN_DIVIDEND_OP(%)
 
+#undef TAPA_INT_BUILTIN_OP
 #undef TAPA_INT_BUILTIN_RHS_OP
 #undef TAPA_INT_BUILTIN_LHS_OP
 #undef TAPA_INT_BUILTIN_DIVIDEND_OP
-
-#define TAPA_INT_BUILTIN_REL(op)                          \
-  template <int W, bool S, typename T,                    \
-            typename = internal::enable_if_integral<T>>   \
-  inline bool operator op(const int_base<W, S>& a, T b) { \
-    return a op typename internal::to_base<T>::type(b);   \
-  }                                                       \
-  template <int W, bool S, typename T,                    \
-            typename = internal::enable_if_integral<T>>   \
-  inline bool operator op(T a, const int_base<W, S>& b) { \
-    return typename internal::to_base<T>::type(a) op b;   \
-  }
-
-TAPA_INT_BUILTIN_REL(==)
-TAPA_INT_BUILTIN_REL(!=)
-TAPA_INT_BUILTIN_REL(<)
-TAPA_INT_BUILTIN_REL(<=)
-TAPA_INT_BUILTIN_REL(>)
-TAPA_INT_BUILTIN_REL(>=)
-
-#undef TAPA_INT_BUILTIN_REL
 
 // Floating mixing truncates the tapa operand to its 64-bit RetType first,
 // then computes in the floating type (vendor behavior).
@@ -1461,65 +1461,6 @@ TAPA_INT_FLOAT_OP(-)
 TAPA_INT_FLOAT_OP(*)
 
 #undef TAPA_INT_FLOAT_OP
-
-// ── Compound assignment bodies ───────────────────────────────────────────
-
-template <int W, bool S>
-inline int_base<W, S>& int_base<W, S>::operator+=(int_base x) {
-  return *this = *this + x;
-}
-template <int W, bool S>
-inline int_base<W, S>& int_base<W, S>::operator-=(int_base x) {
-  return *this = *this - x;
-}
-template <int W, bool S>
-inline int_base<W, S>& int_base<W, S>::operator*=(int_base x) {
-  return *this = *this * x;
-}
-template <int W, bool S>
-inline int_base<W, S>& int_base<W, S>::operator&=(int_base x) {
-  return *this = *this & x;
-}
-template <int W, bool S>
-inline int_base<W, S>& int_base<W, S>::operator|=(int_base x) {
-  return *this = *this | x;
-}
-template <int W, bool S>
-inline int_base<W, S>& int_base<W, S>::operator^=(int_base x) {
-  return *this = *this ^ x;
-}
-template <int W, bool S>
-template <int W2, bool S2>
-inline int_base<W, S>& int_base<W, S>::operator/=(const int_base<W2, S2>& x) {
-  return *this = *this / x;
-}
-template <int W, bool S>
-template <int W2, bool S2>
-inline int_base<W, S>& int_base<W, S>::operator%=(const int_base<W2, S2>& x) {
-  return *this = *this % x;
-}
-template <int W, bool S>
-template <int W2, bool S2>
-inline int_base<W, S>& int_base<W, S>::operator<<=(const int_base<W2, S2>& x) {
-  // Only a SIGNED count can be negative; an unsigned count with its top
-  // bit set is a large positive shift (vendor rule).
-  if (S2 && x.negative()) {
-    shr_storage(x.shift_count());
-  } else {
-    shl_storage(x.shift_count());
-  }
-  return *this;
-}
-template <int W, bool S>
-template <int W2, bool S2>
-inline int_base<W, S>& int_base<W, S>::operator>>=(const int_base<W2, S2>& x) {
-  if (S2 && x.negative()) {
-    shl_storage(x.shift_count());
-  } else {
-    shr_storage(x.shift_count());
-  }
-  return *this;
-}
 
 }  // namespace tapa
 

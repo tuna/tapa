@@ -51,13 +51,11 @@ enum class o_mode {
 #if !defined(TAPA_TARGET_XILINX_HLS_)
 
 #include <cassert>
-#include <climits>
 #include <cmath>
 #include <cstdint>
 #include <ostream>
 #include <string>
 #include <type_traits>
-#include <utility>
 
 #include "tapa/base/int.h"
 
@@ -98,14 +96,12 @@ inline bool any_up_to(const int_base<W, S>& x, int k) {
   return false;
 }
 
-/// The exact multiplier of a value under a new scale: given `m` whose value
-/// is m * 2^-fs, the integer q whose value q * 2^-ft is what mode @p q_arg
-/// makes of it. Returned wide and unbounded -- the range is O's business.
+// Scale by 2^shift and round once. Overflow is handled separately.
 template <int Wq, int Wm, bool Sm>
-inline i<Wq> quantize(const int_base<Wm, Sm>& m, int fs, int ft, q_mode q_arg) {
-  const int s = fs - ft;
+inline i<Wq> quantize(const int_base<Wm, Sm>& m, int shift, q_mode q_arg) {
   const i<Wq> wide(m);
-  if (s <= 0) return i<Wq>(wide << (-s));
+  if (shift >= 0) return i<Wq>(wide << shift);
+  const int s = -shift;
 
   // An arithmetic shift right floors, which is AP_TRN itself; every other
   // mode is that plus a carry decided by the bit below the new LSB (`qb`)
@@ -155,7 +151,7 @@ inline auto fixed_bits(const int_base<Wm, Sm>& src, int64_t scale, int width,
   // rounding decision. Past the high discarded bit every retained bit is
   // zero, and only the direction of overflow still matters.
   const int shift = clamp(scale, -Wm - 1, width + 1);
-  auto raw = quantize<Wq>(src, 0, shift, rounding);
+  auto raw = quantize<Wq>(src, shift, rounding);
   if (overflow == o_mode::wrap && saturation_bits == 0) return raw;
 
   const i<Wq> one(1);
@@ -250,8 +246,7 @@ class fixed_base {
   template <typename T,
             typename std::enable_if<std::is_integral<T>::value, int>::type = 0>
   fixed_base(T x) {  // NOLINT(google-explicit-constructor)
-    using integer = std::conditional_t<std::is_signed<T>::value, i<64>, u<64>>;
-    assign_raw(integer(x));
+    assign_raw(typename internal::to_base<T>::type(x));
   }
   fixed_base(double x) {  // NOLINT(google-explicit-constructor)
     // A finite double is an exact 53-bit integer times a power of two.
@@ -307,7 +302,7 @@ class fixed_base {
       return S && V.get_bit(W - 1) ? -1 : 0;
     } else {
       return static_cast<int64_t>(internal::quantize<internal::imax(W, 64) + 2>(
-          V, W - I, 0, q_mode::trn_zero));
+          V, I - W, q_mode::trn_zero));
     }
   }
   /// An `int`, as the vendor's: the integer part's low 32 bits.
@@ -505,132 +500,80 @@ namespace internal {
 // `ufixed<32,8> * 2` as if the 2 were a 32-bit SIGNED value with 32 integer
 // bits -- the width of the C type, not of the literal -- and an ap_uint<4>
 // as a 4-bit unsigned one. Same rule here, so the result widths agree.
-template <typename T, typename = void>
-struct as_fixed {};
+template <int W, bool S>
+inline fixed_base<W, W, S, q_mode::trn, o_mode::wrap, 0> as_fixed(
+    const int_base<W, S>& value) {
+  return value;
+}
 
-template <typename T>
-struct as_fixed<T, typename std::enable_if<std::is_integral<T>::value>::type> {
-  // The vendor widens bool as a 1-bit unsigned value, not an 8-bit one.
-  static constexpr int kW =
-      std::is_same<T, bool>::value ? 1 : static_cast<int>(sizeof(T)) * CHAR_BIT;
-  using type = fixed_base<kW, kW, std::is_signed<T>::value, q_mode::trn,
-                          o_mode::wrap, 0>;
-};
-
-template <int W>
-struct as_fixed<u<W>> {
-  using type = fixed_base<W, W, false, q_mode::trn, o_mode::wrap, 0>;
-};
-
-template <int W>
-struct as_fixed<i<W>> {
-  using type = fixed_base<W, W, true, q_mode::trn, o_mode::wrap, 0>;
-};
+template <typename T, typename = std::enable_if_t<std::is_integral<T>::value>>
+inline auto as_fixed(T value) {
+  return as_fixed(typename to_base<T>::type(value));
+}
 
 }  // namespace internal
 
-// Arithmetic against a plain integer or a tapa::u/i, in either order;
-// `lhs_too` says which of them may be the left operand.
-#define TAPA_FIXED_MIXED_ARITH(op, lhs_too)                                    \
-  template <int W1, int I1, bool S1, q_mode Q1, o_mode O1, int N1, typename T, \
-            typename U = typename internal::as_fixed<T>::type>                 \
-  inline auto operator op(const fixed_base<W1, I1, S1, Q1, O1, N1>& lhs,       \
-                          const T& rhs)                                        \
-      ->decltype(lhs op std::declval<const U&>()) {                            \
-    return lhs op U(rhs);                                                      \
-  }                                                                            \
-  template <int W1, int I1, bool S1, q_mode Q1, o_mode O1, int N1, typename T, \
-            typename U = typename internal::as_fixed<T>::type,                 \
-            typename std::enable_if<(lhs_too), int>::type = 0>                 \
-  inline auto operator op(const T& lhs,                                        \
-                          const fixed_base<W1, I1, S1, Q1, O1, N1>& rhs)       \
-      ->decltype(std::declval<const U&>() op rhs) {                            \
-    return U(lhs) op rhs;                                                      \
+// Arithmetic and comparisons share the integer's width and sign.
+// Only division needs a separate overload for a builtin left operand.
+#define TAPA_FIXED_MIXED_OP(op, lhs_too)                                 \
+  template <int W, int I, bool S, q_mode Q, o_mode O, int N, typename T> \
+  inline auto operator op(const fixed_base<W, I, S, Q, O, N>& lhs,       \
+                          const T& rhs)                                  \
+      ->decltype(lhs op internal::as_fixed(rhs)) {                       \
+    return lhs op internal::as_fixed(rhs);                               \
+  }                                                                      \
+  template <int W, int I, bool S, q_mode Q, o_mode O, int N, typename T, \
+            std::enable_if_t<(lhs_too), int> = 0>                        \
+  inline auto operator op(const T& lhs,                                  \
+                          const fixed_base<W, I, S, Q, O, N>& rhs)       \
+      ->decltype(internal::as_fixed(lhs) op rhs) {                       \
+    return internal::as_fixed(lhs) op rhs;                               \
   }
 
-TAPA_FIXED_MIXED_ARITH(+, true)
-TAPA_FIXED_MIXED_ARITH(-, true)
-TAPA_FIXED_MIXED_ARITH(*, true)
-// A plain integer dividend is below.
-TAPA_FIXED_MIXED_ARITH(/, !std::is_integral<T>::value)
-#undef TAPA_FIXED_MIXED_ARITH
+TAPA_FIXED_MIXED_OP(+, true)
+TAPA_FIXED_MIXED_OP(-, true)
+TAPA_FIXED_MIXED_OP(*, true)
+TAPA_FIXED_MIXED_OP(/, !std::is_integral<T>::value)
+TAPA_FIXED_MIXED_OP(==, true)
+TAPA_FIXED_MIXED_OP(!=, true)
+TAPA_FIXED_MIXED_OP(<, true)
+TAPA_FIXED_MIXED_OP(<=, true)
+TAPA_FIXED_MIXED_OP(>, true)
+TAPA_FIXED_MIXED_OP(>=, true)
+#undef TAPA_FIXED_MIXED_OP
 
 // A plain integer dividend: the vendor types the quotient as if the integer
 // were the divisor, `frtype<fixed, integer>::div`, and synthesis uses the
 // same declaration, so the exact quotient truncates into it: `1 /
 // fixed<12, 6>(0.25)` is a `fixed<13, 7>`, holding 4.
-template <int W1, int I1, bool S1, q_mode Q1, o_mode O1, int N1, typename T,
-          typename std::enable_if<std::is_integral<T>::value, int>::type = 0,
-          typename U = typename internal::as_fixed<T>::type,
-          typename R = typename internal::frtype<W1, I1, S1, U::width,
-                                                 U::iwidth, U::is_signed>::div>
-inline R operator/(T lhs, const fixed_base<W1, I1, S1, Q1, O1, N1>& rhs) {
-  return R(U(lhs) / rhs);
+template <int W, int I, bool S, q_mode Q, o_mode O, int N, typename T,
+          std::enable_if_t<std::is_integral<T>::value, int> = 0>
+inline auto operator/(T lhs, const fixed_base<W, I, S, Q, O, N>& rhs) {
+  const auto dividend = internal::as_fixed(lhs);
+  return decltype(rhs / dividend)(dividend / rhs);
 }
 
-// Comparison against a plain number: the vendor declares an overload per
-// integral C type that wraps the operand as a fixed-point of that type's
-// width and compares raw integers EXACTLY, plus a double overload for
-// floating operands. Mirror both: integral goes through as_fixed (the
-// double path loses bits past the 53-bit mantissa and flips comparisons
-// against int64 literals), floating goes through double.
-#define TAPA_FIXED_NATIVE_COMPARE(op)                                        \
-  template <int W, int I, bool S, q_mode Q, o_mode O, int N, typename T,     \
-            typename std::enable_if<std::is_integral<T>::value, int>::type = \
-                0>                                                           \
-  inline bool operator op(const fixed_base<W, I, S, Q, O, N>& lhs, T rhs) {  \
-    return lhs op typename internal::as_fixed<T>::type(rhs);                 \
-  }                                                                          \
-  template <int W, int I, bool S, q_mode Q, o_mode O, int N, typename T,     \
-            typename std::enable_if<std::is_integral<T>::value, int>::type = \
-                0>                                                           \
-  inline bool operator op(T lhs, const fixed_base<W, I, S, Q, O, N>& rhs) {  \
-    return typename internal::as_fixed<T>::type(lhs) op rhs;                 \
-  }                                                                          \
-  template <int W, int I, bool S, q_mode Q, o_mode O, int N, typename T,     \
-            typename std::enable_if<std::is_floating_point<T>::value,        \
-                                    int>::type = 0>                          \
-  inline bool operator op(const fixed_base<W, I, S, Q, O, N>& lhs, T rhs) {  \
-    return lhs.to_double() op static_cast<double>(rhs);                      \
-  }                                                                          \
-  template <int W, int I, bool S, q_mode Q, o_mode O, int N, typename T,     \
-            typename std::enable_if<std::is_floating_point<T>::value,        \
-                                    int>::type = 0>                          \
-  inline bool operator op(T lhs, const fixed_base<W, I, S, Q, O, N>& rhs) {  \
-    return static_cast<double>(lhs) op rhs.to_double();                      \
+// Only floating comparisons use double. Converting integral operands
+// through double would lose bits beyond the mantissa.
+#define TAPA_FIXED_FLOAT_COMPARE(op)                                        \
+  template <int W, int I, bool S, q_mode Q, o_mode O, int N, typename T,    \
+            typename = internal::enable_if_floating<T>>                     \
+  inline bool operator op(const fixed_base<W, I, S, Q, O, N>& lhs, T rhs) { \
+    return lhs.to_double() op static_cast<double>(rhs);                     \
+  }                                                                         \
+  template <int W, int I, bool S, q_mode Q, o_mode O, int N, typename T,    \
+            typename = internal::enable_if_floating<T>>                     \
+  inline bool operator op(T lhs, const fixed_base<W, I, S, Q, O, N>& rhs) { \
+    return static_cast<double>(lhs) op rhs.to_double();                     \
   }
 
-TAPA_FIXED_NATIVE_COMPARE(==)
-TAPA_FIXED_NATIVE_COMPARE(!=)
-TAPA_FIXED_NATIVE_COMPARE(<)
-TAPA_FIXED_NATIVE_COMPARE(<=)
-TAPA_FIXED_NATIVE_COMPARE(>)
-TAPA_FIXED_NATIVE_COMPARE(>=)
-#undef TAPA_FIXED_NATIVE_COMPARE
-
-// Against a tapa::u/i, through the fixed-point path rather than through
-// double: no precision is lost and the widths are already comparable.
-#define TAPA_FIXED_INT_COMPARE(op)                                            \
-  template <int W, int I, bool S, q_mode Q, o_mode O, int N, int W2, bool S2> \
-  inline bool operator op(const fixed_base<W, I, S, Q, O, N>& lhs,            \
-                          const int_base<W2, S2>& rhs) {                      \
-    return lhs op typename internal::as_fixed<                                \
-        typename std::conditional<S2, i<W2>, u<W2>>::type>::type(rhs);        \
-  }                                                                           \
-  template <int W, int I, bool S, q_mode Q, o_mode O, int N, int W2, bool S2> \
-  inline bool operator op(const int_base<W2, S2>& lhs,                        \
-                          const fixed_base<W, I, S, Q, O, N>& rhs) {          \
-    return typename internal::as_fixed<                                       \
-        typename std::conditional<S2, i<W2>, u<W2>>::type>::type(lhs) op rhs; \
-  }
-
-TAPA_FIXED_INT_COMPARE(==)
-TAPA_FIXED_INT_COMPARE(!=)
-TAPA_FIXED_INT_COMPARE(<)
-TAPA_FIXED_INT_COMPARE(<=)
-TAPA_FIXED_INT_COMPARE(>)
-TAPA_FIXED_INT_COMPARE(>=)
-#undef TAPA_FIXED_INT_COMPARE
+TAPA_FIXED_FLOAT_COMPARE(==)
+TAPA_FIXED_FLOAT_COMPARE(!=)
+TAPA_FIXED_FLOAT_COMPARE(<)
+TAPA_FIXED_FLOAT_COMPARE(<=)
+TAPA_FIXED_FLOAT_COMPARE(>)
+TAPA_FIXED_FLOAT_COMPARE(>=)
+#undef TAPA_FIXED_FLOAT_COMPARE
 
 // The vendor's ap_fixed text (Vitis 2025.2), quirks included.
 //
