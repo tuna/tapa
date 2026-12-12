@@ -1,7 +1,8 @@
 //! Top-level `VerilogModule` type aggregating parsed interface elements.
 
+use std::collections::BTreeSet;
 use std::ops::Range;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use crate::error::ParseError;
 use crate::param::Parameter;
@@ -22,11 +23,24 @@ pub struct VerilogModule {
     pub parameters: Vec<Parameter>,
     /// Signal declarations (wire/reg).
     pub signals: Vec<Signal>,
-    // Keep the original source immutable so the byte boundaries computed
-    // from the parse stay valid across interface edits and module clones.
-    pub(crate) source: Arc<str>,
+    pub(crate) original: Arc<OriginalSource>,
+}
+
+/// The boundaries and the optional driver analysis belong to the immutable
+/// text, so every clone of a module can share them across interface edits.
+#[derive(Debug, Eq)]
+pub(crate) struct OriginalSource {
+    pub(crate) text: Box<str>,
     pub(crate) body: Range<usize>,
     pub(crate) tail_start: usize,
+    pub(crate) zero_driven: OnceLock<BTreeSet<String>>,
+}
+
+impl PartialEq for OriginalSource {
+    fn eq(&self, other: &Self) -> bool {
+        // Inspecting drivers must not change module equality.
+        self.text == other.text
+    }
 }
 
 /// Vitis-generated RTL infixes tried when looking up a FIFO port by its
@@ -53,15 +67,17 @@ impl VerilogModule {
     /// to edit the interface and body while preserving the remaining source.
     #[must_use]
     pub fn source(&self) -> &str {
-        &self.source
+        &self.original.text
     }
 
     /// Names driven by plain module-scope zero assignments in the original
     /// source. Conditional, procedural, delayed, or ambiguous drivers and
-    /// malformed bodies are not proof. This performs one transient CST parse;
-    /// the module's serialized interface remains unchanged.
-    pub fn unconditionally_zero_driven_names(&self) -> std::collections::BTreeSet<String> {
-        parser::unconditionally_zero_driven_names(&self.source)
+    /// malformed bodies are not proof. Parse these drivers on demand,
+    /// once per source regardless of the number of ports or cloned modules.
+    pub fn unconditionally_zero_driven_names(&self) -> &BTreeSet<String> {
+        self.original
+            .zero_driven
+            .get_or_init(|| parser::unconditionally_zero_driven_names(self.source()))
     }
 
     /// Find a port by exact name.
@@ -252,7 +268,7 @@ mod tests {
         let module = VerilogModule::parse(source).unwrap();
         assert_eq!(
             module.unconditionally_zero_driven_names(),
-            std::iter::once("plain".to_owned()).collect(),
+            &BTreeSet::from(["plain".to_owned()]),
             "partial writes and competing or delayed drivers are not proof"
         );
     }

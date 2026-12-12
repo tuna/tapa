@@ -96,7 +96,7 @@ impl MutableModule {
     /// are emitted directly from the original source.
     pub fn from_parsed(module: VerilogModule) -> Self {
         Self {
-            body_text: module.source()[module.body.clone()].to_owned(),
+            body_text: module.source()[module.original.body.clone()].to_owned(),
             inner: module,
             added_instances: Vec::new(),
             added_assigns: Vec::new(),
@@ -321,7 +321,7 @@ impl MutableModule {
 
         // Later modules and trailing text pass through untouched; only the
         // boundary before this suffix is normalized by the terminator above.
-        out.push_str(&self.inner.source()[self.inner.tail_start..]);
+        out.push_str(&self.inner.source()[self.inner.original.tail_start..]);
         Ok(out)
     }
 

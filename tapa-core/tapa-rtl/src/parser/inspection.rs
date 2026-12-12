@@ -84,17 +84,17 @@ fn is_module_zero_assignment(lhs: Node, module: Node, src: &[u8]) -> bool {
     false
 }
 
-fn record_identifiers(
-    node: Node,
-    src: &[u8],
+fn record_identifiers<'a>(
+    node: Node<'a>,
+    src: &'a [u8],
     proven_name: Option<&str>,
-    names: &mut BTreeMap<String, bool>,
+    names: &mut BTreeMap<&'a str, bool>,
 ) {
     if node.kind() == "simple_identifier" {
         let name = text_of(node, src);
         let proven = proven_name == Some(name);
         names
-            .entry(name.to_owned())
+            .entry(name)
             .and_modify(|previous| *previous &= proven)
             .or_insert(proven);
     } else {
@@ -139,6 +139,7 @@ pub fn unconditionally_zero_driven_names(source: &str) -> BTreeSet<String> {
     names
         .into_iter()
         .filter_map(|(name, proven)| proven.then_some(name))
+        .map(str::to_owned)
         .collect()
 }
 

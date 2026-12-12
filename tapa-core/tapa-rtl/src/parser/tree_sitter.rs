@@ -9,6 +9,7 @@ use tree_sitter::{Language, Node, Parser};
 
 use crate::error::ParseError;
 use crate::expression::tokenize_expression;
+use crate::module::OriginalSource;
 use crate::param::Parameter;
 use crate::port::{Direction, Port, Width};
 use crate::signal::{Signal, SignalKind};
@@ -398,9 +399,13 @@ pub fn parse_module(source: &str) -> Result<VerilogModule, ParseError> {
         parameters: Vec::new(),
         ports: Vec::new(),
         signals: Vec::new(),
-        source: source.into(),
-        body,
-        tail_start,
+        original: OriginalSource {
+            text: source.into(),
+            body,
+            tail_start,
+            zero_driven: std::sync::OnceLock::new(),
+        }
+        .into(),
     };
     let mut header_names = Vec::new();
     collect_declarations(module, src, &mut parsed, &mut header_names)?;
