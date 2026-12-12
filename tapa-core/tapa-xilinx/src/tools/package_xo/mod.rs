@@ -28,8 +28,8 @@ pub struct PackageXoInputs {
     /// The output file for [`pack_xo`] or the output directory for [`pack_ip`].
     pub kernel_out_path: Utf8PathBuf,
     /// Optional bus parameters keyed by the M-AXI argument name, without a
-    /// prefix. Arguments sharing a physical interface contribute parameters
-    /// once. Conflicting values for the same parameter are rejected.
+    /// prefix. Merge all blocks for each physical interface in argument
+    /// order. Conflicting values for the same parameter are rejected.
     #[builder(default)]
     pub m_axi_params: Vec<(String, Vec<(String, String)>)>,
     /// Extra HLS report files to append under the packaged `.xo`'s
@@ -402,6 +402,10 @@ mod tests {
         }
         let conflict = abi.bus_ifaces(&params("DIRECT")).unwrap_err().to_string();
         assert!(conflict.contains("m_axi_bank_2") && conflict.contains("OFFSET"));
+        let mut repeated = params("SLAVE");
+        repeated.push(("other".into(), vec![("HAS_BURST".into(), "1".into())]));
+        let conflict = abi.bus_ifaces(&repeated).unwrap_err().to_string();
+        assert!(conflict.contains("m_axi_bank_2") && conflict.contains("HAS_BURST"));
         kernel.ports[2].width = 64;
         assert!(emit_kernel_xml(&kernel)
             .unwrap_err()

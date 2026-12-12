@@ -269,7 +269,10 @@ impl KernelAbi<'_> {
             abi: &'a KernelAbi<'a>,
             params: HashMap<&'a str, Vec<(&'a str, &'a str)>>,
         }
-        let requested: HashMap<_, _> = params.iter().map(|(name, pairs)| (name, pairs)).collect();
+        let mut requested = HashMap::<_, Vec<_>>::new();
+        for (name, pairs) in params {
+            requested.entry(name).or_default().extend(pairs);
+        }
         let mut buses = Buses {
             abi: self,
             params: HashMap::new(),
@@ -278,7 +281,7 @@ impl KernelAbi<'_> {
             let values = aliases
                 .iter()
                 .filter_map(|arg| requested.get(&arg.name))
-                .flat_map(|pairs| pairs.iter());
+                .flatten();
             let merged = buses.params.entry(port).or_default();
             for (key, value) in values {
                 if let Some((_, previous)) = merged.iter().find(|(k, _)| k == key) {
