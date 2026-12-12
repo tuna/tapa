@@ -30,7 +30,7 @@ void EmitDummyStreamRW(const clang::ParmVarDecl* param,
   if (!IsInputStream(kind)) {
     // A functional cast needs a single type name. The alias accepts
     // multi-token types and still calls explicit default constructors.
-    type = qdma ? "qdma_axis<" + std::to_string(AxisDataWidth(param)) +
+    type = qdma ? "qdma_axis<" + std::to_string(formal.AxisDataWidth()) +
                       ", 0, 0, 0>"
                 : "::std::remove_reference_t<" + ElementTypeName(param) + ">";
   }

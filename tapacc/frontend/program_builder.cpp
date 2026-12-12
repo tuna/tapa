@@ -23,6 +23,7 @@
 #include "invoke_parser.h"
 #include "names.h"
 #include "ports.h"
+#include "type_args.h"
 
 namespace tapa::cc {
 
@@ -914,6 +915,21 @@ Program ProgramBuilder::ViewFor(clang::ASTContext& ctx,
     const clang::FunctionDecl* def = nullptr;
     if (auto visible_it = visible.find(key); visible_it != visible.end()) {
       def = visible_it->second;
+      // Only the definition needs the payload layout. Wherever visible,
+      // it must agree with the width shared by the graph and all shells.
+      for (const auto* param : def->parameters()) {
+        const auto& formal = graph.Parameter(param);
+        if (!formal.stream_width) continue;
+        const auto bits = StreamElementWidth(param);
+        if (!bits && MainFilePath(ctx) != tu_files_[task.source->tu]) continue;
+        if (bits != formal.stream_width)
+          ReportCustomDiag(ctx, clang::DiagnosticsEngine::Error,
+                           param->getLocation(),
+                           "stream parameter '%0' of task '%1' has width %2 "
+                           "bits, but its definition at %3 has width %4 bits")
+              << formal.name << graph.name << std::to_string(bits)
+              << task.source->loc << std::to_string(formal.stream_width);
+      }
     } else if (graph.is_template_spec && !task.source->primary_key.empty()) {
       if (auto primary_it = visible.find(task.source->primary_key);
           primary_it != visible.end()) {

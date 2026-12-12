@@ -164,6 +164,35 @@ TEST(Merge, TargetFromAnotherTranslationUnit) {
   }
 }
 
+// A TU that merely includes the header need not know the payload's layout.
+// Its AXIS signature must still match the defining TU's and the graph.
+TEST(Merge, StreamWidthsComeFromTheOwningDefinition) {
+  const auto run = [](const std::string& layout) {
+    return test_support::RunTreePipeline(
+        {{"/proj/decl.cpp", "#include \"stream.h\"\n" + layout},
+         {"/proj/def.cpp", R"tapa(
+#include "stream.h"
+struct Word { int a, b; };
+void Leaf(tapa::istream<Word>& x) {}
+void Top(tapa::istream<Word>& x) { tapa::task().invoke(Leaf, x); }
+)tapa"}},
+        "Top", TempRoot("merge", "stream_width"), {"-std=c++17"},
+        {{"/proj/stream.h",
+          "struct Word; using In = tapa::istream<Word>&; void Top(In);"}},
+        {}, SynthTarget::kXilinxVitis);
+  };
+  const auto valid = run("");
+  ASSERT_TRUE(valid.ok) << (valid.diags.empty() ? valid.json
+                                                : valid.diags.front());
+  EXPECT_TRUE(Contains(valid.files.at("stream.h"), "qdma_axis<64, 0, 0, 0>"));
+  EXPECT_EQ(valid.builder.FindTask("Top")->ports.at(0).width, 64u);
+
+  const auto conflict = run("struct Word { int a; };");
+  ASSERT_FALSE(conflict.ok);
+  ASSERT_FALSE(conflict.diags.empty());
+  EXPECT_TRUE(Contains(conflict.diags.front(), "has width 32 bits"));
+}
+
 TEST(Merge, CrossTuFramesAndRingsAgreeByParameterPosition) {
   const std::string decls = R"cpp(
     using In = tapa::istream<signed int>&;

@@ -71,6 +71,8 @@ std::vector<TaskParameter> TaskParameters(const clang::FunctionDecl* def) {
     formal.name = param->getNameAsString();
     formal.kind = ClassifyTapaType(param);
     if (formal.IsArray()) formal.channels = ArraySize(param);
+    if (IsStreamInterface(formal.kind) && !param->getType()->isDependentType())
+      formal.stream_width = StreamElementWidth(param);
     if (def->isFunctionTemplateSpecialization()) ++spellings[formal.name];
   }
   // Clang repeats the pack's spelling for each element. Distinguish
@@ -112,7 +114,7 @@ std::vector<Port> BuildPorts(const clang::ASTContext& ctx,
         scalar ? param->getType().getAsString(ctx.getPrintingPolicy())
                : ElementTypeName(param);
     const uint64_t bits = scalar   ? ScalarType(ctx, param->getType()).Width()
-                          : stream ? StreamElementWidth(param)
+                          : stream ? formal.stream_width
                                    : ElementWidth(param);
     if (!bits || bits > UINT32_MAX) {
       // A stream of arbitrary-precision numbers can carry its declared

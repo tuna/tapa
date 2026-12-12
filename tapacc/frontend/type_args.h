@@ -72,9 +72,6 @@ class ScalarType {
 
 uint64_t StreamElementWidth(const clang::ParmVarDecl* param);
 
-// Byte-aligned TDATA width of the unsigned QDMA envelope at the Vitis top.
-uint64_t AxisDataWidth(const clang::ParmVarDecl* param);
-
 // A dimension in the task graph's unsigned 32-bit range. Its owner names
 // the field to diagnose an overflow. Later expansion sites skip invalid
 // dimensions even when processing another translation unit first.

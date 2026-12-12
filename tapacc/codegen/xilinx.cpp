@@ -219,15 +219,11 @@ void RewriteDeclSignature(const TaskModel& task, Lvl lvl,
       // hls::stream<qdma_axis<W>> so Vitis HLS emits `{name}_TDATA/_TVALID/
       // _TREADY/_TLAST` (what the cosim testbench binds to), instead of the
       // `tapa::istream` disaggregated `_s_*` member ports.
-      if (const auto* arg = GetTemplateArg(param->getType(), 0)) {
-        if (arg->getKind() == clang::TemplateArgument::Type) {
-          const uint64_t w = AxisDataWidth(param);
-          edits.ReplaceText(
-              param->getTypeSourceInfo()->getTypeLoc().getSourceRange(),
-              "hls::stream<qdma_axis<" + std::to_string(w) + ", 0, 0, 0> >&");
-          rewrote_axis_stream = true;
-        }
-      }
+      edits.ReplaceText(
+          param->getTypeSourceInfo()->getTypeLoc().getSourceRange(),
+          "hls::stream<qdma_axis<" + std::to_string(formal.AxisDataWidth()) +
+              ", 0, 0, 0> >&");
+      rewrote_axis_stream = true;
     }
   }
   // A declaration can live in a header included before the definition.

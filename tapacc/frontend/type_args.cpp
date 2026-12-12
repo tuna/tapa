@@ -192,9 +192,4 @@ uint64_t StreamElementWidth(const clang::ParmVarDecl* param) {
   return ScalarType(param->getASTContext(), arg->getAsType()).Width();
 }
 
-uint64_t AxisDataWidth(const clang::ParmVarDecl* param) {
-  const uint64_t width = StreamElementWidth(param);
-  return (width + 7) / 8 * 8;
-}
-
 }  // namespace tapa::cc

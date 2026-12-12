@@ -78,6 +78,9 @@ TEST(BuildProgram, RewriteRequiresTheIndexedDefinitionAndCalls) {
   };
   for (const auto* after : {"void probe();", "void probe(int n) {}"})
     check("void probe() {}", after, "task 'probe' lost its definition at ");
+  const std::string stream = "void probe(tapa::istream<Word>& in) {}";
+  check("struct Word { int value; };" + stream, "struct Word;" + stream,
+        "stream parameter 'in' of task 'probe' has width 0 bits");
   const std::string prefix = "void A() {} void B() {} void probe() {";
   for (const auto* indexed : {"", "tapa::task();", "tapa::task().invoke(B);"})
     check(prefix + indexed + "}", prefix + "tapa::task().invoke(A);}",

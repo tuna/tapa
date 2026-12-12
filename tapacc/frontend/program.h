@@ -35,11 +35,15 @@ enum class SynthTarget {
 struct TaskParameter {
   std::string name;
   TapaKind kind;
-  uint32_t channels = 1;  // Stream lanes or memory regions, including hmap.
+  uint32_t channels = 1;      // Stream lanes or memory regions, including hmap.
+  uint64_t stream_width = 0;  // Payload bits at the task definition.
   std::optional<uint32_t> frame;  // Explicit [[tapa::frame(N)]] stream.
   std::optional<uint32_t> ring;   // Slots on a Vitis top, including defaults.
 
   bool IsArray() const { return IsMmapArray(kind) || IsStreamArrayPort(kind); }
+
+  // Byte-aligned TDATA width of the Vitis top's QDMA envelope.
+  uint64_t AxisDataWidth() const { return (stream_width + 7) / 8 * 8; }
 };
 
 // One external port of a task (an entry in the emitted task graph's "ports").
