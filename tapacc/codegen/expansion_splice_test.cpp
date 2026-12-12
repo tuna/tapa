@@ -31,8 +31,10 @@
 #include "clang/Tooling/Tooling.h"
 #include "llvm/ADT/StringRef.h"
 
+#include "diag_capture.h"
 #include "frontend/tapa_stub_decls.h"
 #include "macro_splice.h"
+#include "tree_writer.h"
 
 namespace tapa::cc {
 namespace {
@@ -214,29 +216,33 @@ void Task(Fifo& fifo) {
   FOR_EACH(fifo) { fifo.read(); }
 }
 )tapa";
-  const bool ok = RunRecorded(
+  CollectingDiagConsumer diags;
+  RunRecorded(
       code, {"-std=c++17"},
-      [](clang::ASTContext& ctx, const clang::syntax::TokenBuffer& tokens) {
+      [&](clang::ASTContext& ctx, const clang::syntax::TokenBuffer& tokens) {
         const clang::ForStmt* loop = FirstMacroStmt<clang::ForStmt>(ctx);
-        const clang::Stmt* body = loop == nullptr ? nullptr : loop->getBody();
-        if (body == nullptr) return false;
-        ExpansionSplice splice = SpliceOf(ctx, tokens, body->getBeginLoc());
-        std::string why;
+        if (loop == nullptr) return false;
+        ctx.getDiagnostics().setClient(&diags, /*ShouldOwnClient=*/false);
+        TreeSession session(ctx, {}, {}, &tokens);
+        EditSink& edits = session.edits();
+        edits.Describe("loop condition");
         const clang::Expr* cond = loop->getCond();
-        if (!splice.Replace(cond->getBeginLoc(), cond->getEndLoc(), "a", &why))
-          return false;
-        if (splice.Replace(cond->getBeginLoc(), cond->getEndLoc(), "b", &why)) {
-          return false;  // must be rejected
-        }
-        if (why.find("overlaps") == std::string::npos) return false;
+        EXPECT_FALSE(edits.ReplaceText(cond->getSourceRange(), "a"));
+        EXPECT_TRUE(edits.ReplaceText(cond->getSourceRange(), "b"));
         // A narrower replacement inside already-dropped tokens is the same
         // conflict.
-        const clang::Expr* call = llvm::cast<clang::Expr>(*cond->child_begin());
-        if (splice.Replace(call->getBeginLoc(), call->getEndLoc(), "c", &why))
-          return false;
-        return splice.InsertBefore(body->getBeginLoc(), "_Pragma(\"x\")", &why);
+        const clang::Stmt* call = *cond->child_begin();
+        EXPECT_TRUE(edits.ReplaceText(call->getSourceRange(), "c"));
+        EXPECT_FALSE(edits.InsertTextBefore(loop->getBody()->getBeginLoc(),
+                                            "_Pragma(\"x\")"));
+        return true;
       });
-  EXPECT_TRUE(ok);
+  ASSERT_EQ(diags.errors.size(), 2u);
+  for (const auto& error : diags.errors) {
+    EXPECT_EQ(error,
+              "cannot rewrite loop condition inside a macro expansion: "
+              "it overlaps another replacement of the same invocation");
+  }
 }
 
 // An anchor outside the invocation's recorded tokens has no honest slot:

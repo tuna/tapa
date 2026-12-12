@@ -289,7 +289,9 @@ cc_test(
     copts = TAPACC_COPTS,
     includes = [".."],
     deps = [
+        ":diag_capture",
         ":macro_splice",
+        ":tree_writer",
         "//tapacc/frontend:tapa_stub_decls",
         "@googletest//:gtest",
         "@googletest//:gtest_main",

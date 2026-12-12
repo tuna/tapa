@@ -362,11 +362,9 @@ void InvokeTop(tapa::mmap<const float> a, tapa::mmap<float> c,
   EXPECT_TRUE(Contains(invoke_file, "#define INVOKE_LEAF"));
 }
 
-// Two replacements of one invocation that claim overlapping tokens have no
-// single honest rendering: a precise error, not a compose-order guess.
-// The middle-level shell replaces the whole macro-owned body while the
-// lowered attribute inside it claims a token range of its own.
-TEST(MacroRewrite, OverlappingReplacementsOfOneInvocationError) {
+// The middle-level shell replaces the whole macro-owned body. Diagnose
+// computation there, without lowering discarded attributes into that splice.
+TEST(MacroRewrite, DiscardedMacroBodyStillDiagnosesComputation) {
   const std::string code = std::string(R"tapa(
 #define MID_BODY(q, c, n)                        \
   { [[tapa::pipeline(1)]]                        \
@@ -385,15 +383,10 @@ void MidTop(tapa::mmap<const float> a, tapa::mmap<float> c,
   const TreePipelineRun run = test_support::RunTreePipeline(
       {VirtualTu{"/proj/src/overlap.cpp", code}}, "MidTop",
       TempRoot("macro_rewrite", "overlap"), {"-std=c++17"});
-  // The loop is also reported as computation in an upper task, ahead of the
-  // overlap; the overlap error carries the construct, the reason, and the
-  // user-source location of the invocation.
-  ASSERT_EQ(run.diags.size(), 2u);
+  EXPECT_FALSE(run.ok);
+  ASSERT_EQ(run.diags.size(), 1u);
   EXPECT_TRUE(Contains(run.diags[0], "computes outside its invokes"))
       << run.diags[0];
-  const std::string& error = run.diags[1];
-  EXPECT_TRUE(Contains(error, "macro expansion")) << error;
-  EXPECT_TRUE(Contains(error, "overlaps another replacement")) << error;
 }
 
 // (e) The shared-header tripwire through real splices: the same header
