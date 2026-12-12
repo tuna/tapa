@@ -166,7 +166,7 @@ pub fn instrument_task(
     let mut parent = state
         .module_map
         .get(name)
-        .map(|source| MutableModule::from_parsed(source.as_ref().clone()));
+        .map(|source| MutableModule::from_interface(source.as_ref().clone()));
     if let Some(module) = &mut parent {
         cleanup::cleanup_hls_artifacts(module, distributed.is_some())?;
         if top {

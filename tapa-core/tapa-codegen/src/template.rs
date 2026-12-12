@@ -177,7 +177,7 @@ fn shell(name: &str, ports: &[Port]) -> Result<MutableModule, CodegenError> {
         )
         .into());
     }
-    Ok(MutableModule::from_parsed(module))
+    Ok(MutableModule::from_interface(module))
 }
 
 #[cfg(test)]

@@ -8,14 +8,11 @@ use tapa_rtl::signal::SignalKind;
 
 use super::distributed_control;
 
-/// Clear the upper task's HLS body and normalize its handshake and reset.
+/// Normalize the upper task's retained declarations, handshake and reset.
 pub(super) fn cleanup_hls_artifacts(
     mm: &mut tapa_rtl::mutation::MutableModule,
     distributed: bool,
 ) -> Result<(), tapa_rtl::BuilderError> {
-    // Upper tasks replace the complete HLS body. Only the parsed interface
-    // needs cleanup, so release the body before inspecting any retained statements.
-    mm.body_text = String::new();
     mm.cleanup_hls_artifacts();
     mm.demote_output_port_regs_to_wires();
     for signal in &mut mm.inner.signals {

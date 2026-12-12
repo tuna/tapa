@@ -45,6 +45,15 @@ impl MutableModule {
     pub fn from_parsed(module: VerilogModule) -> Self {
         Self {
             body_text: module.source()[module.original.body.clone()].to_owned(),
+            ..Self::from_interface(module)
+        }
+    }
+
+    /// Start with the parsed declarations and an empty body. Replacing the
+    /// first module's logic leaves later modules and trailing text intact.
+    pub fn from_interface(module: VerilogModule) -> Self {
+        Self {
+            body_text: String::new(),
             inner: module,
             added_instances: Vec::new(),
             added_assigns: Vec::new(),
