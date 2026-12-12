@@ -278,6 +278,57 @@ pub fn control_register_offsets(verilog: &str) -> BTreeMap<String, u32> {
 
 pub const M_AXI_PREFIX: &str = "m_axi_";
 
+/// Match each scalar to its RTL pin and reserve both its logical and physical names.
+///
+/// Resolve aliases only after reserving every declared name. Each spelling
+/// maps to the same pin supplied by the caller.
+pub fn scalar_pins<'a, P: Copy>(
+    names: impl Iterator<Item = &'a str> + Clone,
+    ports: impl Iterator<Item = (&'a str, P)> + Clone,
+    is_input: impl Fn(P) -> bool,
+) -> BTreeMap<&'a str, Option<P>> {
+    let mut pins: BTreeMap<_, _> = names.clone().map(|name| (name, None)).collect();
+    if pins.is_empty() {
+        return pins;
+    }
+    for (name, port) in ports.clone() {
+        if let Some(slot) = pins.get_mut(name) {
+            slot.get_or_insert(port);
+        }
+    }
+    let inputs = ports.filter(|&(_, pin)| is_input(pin));
+    for name in names {
+        if pins[name].is_none() {
+            if let Some((alias, pin)) = renamed_input(name, &pins, inputs.clone()) {
+                pins.insert(name, Some(pin));
+                pins.insert(alias, Some(pin));
+            }
+        }
+    }
+    pins
+}
+
+/// HLS may append `_r` to an input. When a scalar already owns that
+/// spelling, only a unique, unclaimed numbered alias can take its place.
+pub fn renamed_input<'a, P>(
+    name: &str,
+    scalars: &BTreeMap<&str, Option<P>>,
+    mut inputs: impl Iterator<Item = (&'a str, P)>,
+) -> Option<(&'a str, P)> {
+    let alias = format!("{name}_r");
+    if !scalars.contains_key(alias.as_str()) {
+        return inputs.find(|(pin, _)| *pin == alias);
+    }
+    let mut candidates = inputs.filter(|(pin, _)| {
+        !scalars.contains_key(pin)
+            && pin
+                .strip_prefix(&alias)
+                .is_some_and(|tail| !tail.is_empty() && tail.bytes().all(|b| b.is_ascii_digit()))
+    });
+    let candidate = candidates.next()?;
+    candidates.next().is_none().then_some(candidate)
+}
+
 /// Probe an `offset=direct` scalar by its exact RTL name. Vitis HLS 2025.1
 /// introduced `_r`. Prefer the conventional `_offset` spelling when both exist.
 ///

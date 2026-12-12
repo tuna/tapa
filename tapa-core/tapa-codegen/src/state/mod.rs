@@ -27,27 +27,12 @@ impl<'a> ChildPorts<'a> {
             .flat_map(|task| &task.ports)
             .filter(|port| port.cat.is_scalar())
             .map(|port| port.name.as_str());
-        let mut pins = Self {
-            module,
-            scalars: scalars.clone().map(|name| (name, None)).collect(),
-        };
-        if pins.scalars.is_empty() {
-            return pins;
-        }
-        for pin in &module.ports {
-            if let Some(slot) = pins.scalars.get_mut(pin.name.as_str()) {
-                slot.get_or_insert(pin);
-            }
-        }
-        for name in scalars {
-            if pins.scalars[name].is_none() {
-                if let Some(pin) = pins.renamed(name) {
-                    pins.scalars.insert(name, Some(pin));
-                    pins.scalars.insert(&pin.name, Some(pin));
-                }
-            }
-        }
-        pins
+        let scalars = tapa_protocol::scalar_pins(
+            scalars,
+            module.ports.iter().map(|pin| (pin.name.as_str(), pin)),
+            |pin| pin.direction == Direction::Input,
+        );
+        Self { module, scalars }
     }
 
     pub fn scalar(&self, name: &str) -> Option<&'a Port> {
@@ -64,23 +49,13 @@ impl<'a> ChildPorts<'a> {
             .filter(|pin| !self.scalars.contains_key(pin.name.as_str()))
     }
 
-    /// Vitis HLS appends `_r` and, if that name belongs to another argument,
-    /// a tool-selected number. Only a unique unclaimed input can be the alias.
     pub fn renamed(&self, name: &str) -> Option<&'a Port> {
-        let alias = format!("{name}_r");
-        if !self.scalars.contains_key(alias.as_str()) {
-            return self
-                .module
-                .find_port(&alias)
-                .filter(|pin| pin.direction == Direction::Input);
-        }
-        let mut candidates = self.bus_ports().filter(|pin| {
-            pin.direction == Direction::Input
-                && pin.name.strip_prefix(&alias).is_some_and(|tail| {
-                    !tail.is_empty() && tail.bytes().all(|b| b.is_ascii_digit())
-                })
-        });
-        let candidate = candidates.next()?;
-        candidates.next().is_none().then_some(candidate)
+        let inputs = self
+            .module
+            .ports
+            .iter()
+            .filter(|pin| pin.direction == Direction::Input)
+            .map(|pin| (pin.name.as_str(), pin));
+        tapa_protocol::renamed_input(name, &self.scalars, inputs).map(|(_, pin)| pin)
     }
 }

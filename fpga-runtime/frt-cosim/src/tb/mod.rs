@@ -3,7 +3,7 @@ pub mod verilator;
 pub mod xsim;
 
 use regex_lite::Regex;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::LazyLock;
 
 use crate::error::{CosimError, Result};
@@ -131,16 +131,33 @@ impl Dut {
             && self.width(&format!("{name}_empty_n")).is_some()
     }
 
-    fn direct_offset(&self, name: &str) -> String {
-        tapa_protocol::direct_offset_port(name, |pin| self.width(pin).is_some()).unwrap_or_else(
-            |[conventional, renamed]| {
-                eprintln!(
-                    "frt-cosim: neither {conventional:?} nor {renamed:?} was found in the \
-                     packaged RTL; pinning {conventional:?}"
-                );
-                conventional
-            },
-        )
+    fn inputs(&self) -> impl Iterator<Item = (&str, &str)> + Clone {
+        self.ports
+            .iter()
+            .filter(|(_, (_, input))| *input)
+            .map(|(name, _)| (name.as_str(), name.as_str()))
+    }
+
+    fn direct_offset(&self, name: &str, scalars: &BTreeMap<&str, Option<&str>>) -> Result<String> {
+        let [conventional, renamed] = match tapa_protocol::direct_offset_port(name, |pin| {
+            !scalars.contains_key(pin) && self.ports.contains_key(pin)
+        }) {
+            Ok(pin) => return Ok(pin),
+            Err(candidates) => candidates,
+        };
+        if let Some((alias, _)) = tapa_protocol::renamed_input(name, scalars, self.inputs()) {
+            return Ok(alias.to_owned());
+        }
+        if scalars.contains_key(conventional.as_str()) {
+            return Err(CosimError::Metadata(format!(
+                "the direct offset of mmap {name:?} has no unambiguous pin and {conventional:?} belongs to a scalar"
+            )));
+        }
+        eprintln!(
+            "frt-cosim: neither {conventional:?} nor {renamed:?} was found in the \
+             packaged RTL; pinning {conventional:?}"
+        );
+        Ok(conventional)
     }
 }
 
@@ -159,6 +176,17 @@ fn classify_args(
     use crate::metadata::{StreamDir, StreamProtocol};
     use names::infer_peek_name;
 
+    let pins = match spec.mode {
+        Mode::Hls => tapa_protocol::scalar_pins(
+            spec.args
+                .iter()
+                .filter(|arg| matches!(arg.kind, ArgKind::Scalar { .. }))
+                .map(|arg| arg.name.as_str()),
+            dut.inputs(),
+            |_| true,
+        ),
+        Mode::Vitis => BTreeMap::new(),
+    };
     let mut mmaps = vec![];
     let mut scalars = vec![];
     let mut streams_in = vec![];
@@ -169,7 +197,7 @@ fn classify_args(
             ArgKind::Mmap { data_width, .. } => {
                 let offset = required_register_offset(spec, arg)?;
                 let pin = match spec.mode {
-                    Mode::Hls => dut.direct_offset(&arg.name),
+                    Mode::Hls => dut.direct_offset(&arg.name, &pins)?,
                     Mode::Vitis => String::new(),
                 };
                 mmaps.push(MmapArg::new(
@@ -185,9 +213,14 @@ fn classify_args(
                 let offset = required_register_offset(spec, arg)?;
                 let bytes =
                     normalized_scalar_bytes(*width, scalar_values.get(&arg.id).map(Vec::as_slice));
+                let pin = pins
+                    .get(arg.name.as_str())
+                    .copied()
+                    .flatten()
+                    .unwrap_or(&arg.name);
                 scalars.push(ScalarArg::new(
                     naming,
-                    &arg.name,
+                    pin,
                     literal(*width, &bytes),
                     offset,
                     &bytes,
@@ -495,19 +528,23 @@ mod tests {
         }
     }
 
-    fn classify_offsets(spec: &KernelSpec) -> crate::error::Result<Vec<u32>> {
+    fn classify(spec: &KernelSpec, dut: &Dut) -> crate::error::Result<super::ClassifiedArgs> {
         let naming = super::Naming {
             ident: str::to_owned,
             port: str::to_owned,
         };
-        let (_, scalars, _, _) = classify_args(
+        classify_args(
             spec,
             &HashMap::new(),
-            &Dut::default(),
+            dut,
             &HashMap::new(),
             naming,
             |_, _| String::new(),
-        )?;
+        )
+    }
+
+    fn classify_offsets(spec: &KernelSpec) -> crate::error::Result<Vec<u32>> {
+        let (_, scalars, _, _) = classify(spec, &Dut::default())?;
         Ok(scalars
             .iter()
             .map(|scalar| scalar.words[0].reg_offset)
@@ -550,22 +587,56 @@ mod tests {
         assert_eq!(classify_offsets(&spec).expect("classify"), vec![0x1c]);
     }
 
+    /// HLS 2025.2 numbers the pointer after the reserved scalar spellings.
+    #[test]
+    fn hls_scalar_aliases_do_not_drive_a_direct_offset() {
+        let mut spec = scalar_spec(Mode::Hls, HashMap::new());
+        spec.args[0] = ArgSpec::new(
+            0,
+            "data".into(),
+            ArgKind::Mmap {
+                data_width: 32,
+                addr_width: 64,
+            },
+        );
+        for (id, name) in (1..).zip(["data_offset", "data_r", "data_r1", "data_r2"]) {
+            spec.args
+                .push(ArgSpec::new(id, name.into(), ArgKind::Scalar { width: 32 }));
+        }
+        let ports = "input [31:0] data_offset, data_r_r, data_r1, data_r2;";
+        let dut = Dut::parse(&format!("{ports} input [63:0] data_r3;"));
+        let (mmaps, scalars, _, _) = classify(&spec, &dut).unwrap();
+        assert_eq!(mmaps[0].offset_port, "data_r3");
+        let signals = scalars.into_iter().map(|arg| arg.port).collect::<Vec<_>>();
+        assert_eq!(signals, ["data_offset", "data_r_r", "data_r1", "data_r2"]);
+        let Err(err) = classify(&spec, &Dut::parse(ports)) else {
+            panic!("a scalar and mmap cannot drive the same pin");
+        };
+        assert!(err.to_string().contains("belongs to a scalar"), "{err}");
+    }
+
+    fn unclaimed_offset(rtl: Vec<String>, name: &str) -> String {
+        Dut::find(rtl, "m")
+            .direct_offset(name, &super::BTreeMap::new())
+            .unwrap()
+    }
+
     #[test]
     fn direct_offset_prefers_conventional_spelling() {
         let rtl = vec!["module m(mmap_offset);\ninput [63:0] mmap_offset;\nendmodule".to_owned()];
-        assert_eq!(Dut::find(rtl, "m").direct_offset("mmap"), "mmap_offset");
+        assert_eq!(unclaimed_offset(rtl, "mmap"), "mmap_offset");
     }
 
     #[test]
     fn direct_offset_falls_back_to_vitis_2025_spelling() {
         let rtl = vec!["module m(mmap_r);\ninput [63:0] mmap_r;\nendmodule".to_owned()];
-        assert_eq!(Dut::find(rtl, "m").direct_offset("mmap"), "mmap_r");
+        assert_eq!(unclaimed_offset(rtl, "mmap"), "mmap_r");
     }
 
     #[test]
     fn direct_offset_defaults_to_conventional_when_neither_declared() {
         let rtl = vec!["module m(ap_clk);\ninput ap_clk;\nendmodule".to_owned()];
-        assert_eq!(Dut::find(rtl, "m").direct_offset("mmap"), "mmap_offset");
+        assert_eq!(unclaimed_offset(rtl, "mmap"), "mmap_offset");
     }
 
     #[test]
@@ -576,7 +647,7 @@ mod tests {
             "// carries mmap_offset semantics\nmodule m(mmap_r);\ninput [63:0] mmap_r;\nendmodule"
                 .to_owned(),
         ];
-        assert_eq!(Dut::find(rtl, "m").direct_offset("mmap"), "mmap_r");
+        assert_eq!(unclaimed_offset(rtl, "mmap"), "mmap_r");
     }
 
     #[test]
@@ -626,11 +697,7 @@ mod tests {
                 let rtl = vec![format!(
                     "module m({expected});\ninput [63:0] {expected};\nendmodule"
                 )];
-                assert_eq!(
-                    Dut::find(rtl, "m").direct_offset(base),
-                    *expected,
-                    "line: {line}"
-                );
+                assert_eq!(unclaimed_offset(rtl, base), *expected, "line: {line}");
             }
             // All candidates declared resolves in fixture probe order;
             // none declared falls back to the first spelling.
@@ -640,13 +707,9 @@ mod tests {
                 .collect::<Vec<_>>()
                 .join("\n");
             let rtl = vec![format!("module m();\n{declarations}\nendmodule")];
+            assert_eq!(unclaimed_offset(rtl, base), candidates[0], "line: {line}");
             assert_eq!(
-                Dut::find(rtl, "m").direct_offset(base),
-                candidates[0],
-                "line: {line}"
-            );
-            assert_eq!(
-                Dut::default().direct_offset(base),
+                unclaimed_offset(Vec::new(), base),
                 candidates[0],
                 "line: {line}"
             );

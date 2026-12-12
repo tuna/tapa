@@ -114,7 +114,11 @@ mod tests {
                 format!("module Shadow(input [63:0] mem_offset); endmodule module {module_name} (input [7:0] stream_dout, input [63:0] mem_r); endmodule"),
             ];
             let dut = crate::tb::Dut::find(rtl, "Top");
-            assert_eq!(dut.direct_offset("mem"), "mem_r");
+            assert_eq!(
+                dut.direct_offset("mem", &std::collections::BTreeMap::new())
+                    .unwrap(),
+                "mem_r"
+            );
             assert_eq!(
                 dut.width("stream_dout"),
                 Some(8),
