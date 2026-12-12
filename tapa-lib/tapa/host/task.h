@@ -329,20 +329,44 @@ struct invoker {
   // `invoking` is the function whose body invokes, `name` the invoke's own
   // name ("" if it has none); they place the new instance (see
   // `instance_path`).
-  template <typename... Args>
+  template <size_t... Is, typename... Args>
   static void invoke(InvokeMode mode, const char* invoking,
-                     const std::string& name, F&& f, Args&&... args) {
-    if (auto* recording = current_recording()) {
-      recording->push_back(invoker::recorded(mode, std::forward<F>(f),
-                                             std::index_sequence_for<Args...>{},
-                                             std::forward<Args>(args)...));
+                     const std::string& name, std::index_sequence<Is...>, F&& f,
+                     Args&&... args) {
+    auto* recording = current_recording();
+    const invoke_slot slot =
+        recording ? invoke_slot{}
+                  : next_invoke_slot(invoking, task_key(f), name);
+    const bool detach = mode == InvokeMode::kDetach;
+    using Values =
+        std::tuple<std::decay_t<std::tuple_element_t<Is, Params>>...>;
+    auto values = [&] {
+      // Only accessors run in the binding scope (see binding_log_prefix).
+      struct binding {
+        ~binding() { set_binding(nullptr, 0); }
+      } const unbind;
+      // Braces sequence array slices and seq counters left to right.
+      return Values{
+          (set_binding(recording ? nullptr : &slot, static_cast<int>(Is)),
+           accessor<std::tuple_element_t<Is, Params>, Args>::access(
+               std::forward<Args>(args)))...};
+    }();
+    auto capture = [&] {
+      return
+          [func = FuncType(f), values]() mutable { std::apply(func, values); };
+    };
+    if (!recording) {
+      schedule(detach, capture(), &slot);
       return;
     }
-    const invoke_slot slot = next_invoke_slot(invoking, task_key(f), name);
-    auto functor = invoker::functor_with_accessors(
-        slot, std::forward<F>(f), std::index_sequence_for<Args...>{},
-        std::forward<Args>(args)...);
-    schedule(mode == InvokeMode::kDetach, std::move(functor), &slot);
+    recorded_invoke invoke;
+    invoke.detach = detach;
+    (record_streams(std::get<Is>(values), invoke.uses), ...);
+    (memory_uses<std::tuple_element_t<Is, Values>>::collect(
+         Is, std::get<Is>(values), invoke.memories),
+     ...);
+    invoke.functor = capture();
+    recording->push_back(std::move(invoke));
   }
 
   template <typename... Args>
@@ -450,28 +474,6 @@ struct invoker {
     return arg;
   }
 
-  // The invoke as a hybrid run records it: the task applied to its
-  // accessed arguments, and the streams those arguments touch.
-  template <size_t... Is, typename... CapturedArgs>
-  static recorded_invoke recorded(InvokeMode mode, F&& func,
-                                  std::index_sequence<Is...>,
-                                  CapturedArgs&&... args) {
-    // Braced initialization evaluates the accessors left to right.
-    std::tuple<std::decay_t<std::tuple_element_t<Is, Params>>...> values{
-        accessor<std::tuple_element_t<Is, Params>, CapturedArgs>::access(
-            std::forward<CapturedArgs>(args))...};
-    recorded_invoke invoke;
-    invoke.detach = mode == InvokeMode::kDetach;
-    (record_streams(std::get<Is>(values), invoke.uses), ...);
-    (memory_uses<std::decay_t<std::tuple_element_t<Is, Params>>>::collect(
-         Is, std::get<Is>(values), invoke.memories),
-     ...);
-    invoke.functor = [func = FuncType(func), values]() mutable {
-      std::apply(func, values);
-    };
-    return invoke;
-  }
-
   // Which task an invoke makes, to number the parent's invokes of it.
   static const void* task_key(F& f) {
     if constexpr (std::is_pointer<FuncType>::value) {
@@ -479,24 +481,6 @@ struct invoker {
     } else {
       return static_cast<const void*>(&f);
     }
-  }
-
-  template <typename Func, size_t... Is, typename... CapturedArgs>
-  static auto functor_with_accessors(const invoke_slot& slot, Func&& func,
-                                     std::index_sequence<Is...>,
-                                     CapturedArgs&&... args) {
-    // Each accessor knows which parameter it binds, for the async_mmap it
-    // may build (see `binding_log_prefix`).
-    struct binding {
-      ~binding() { set_binding(nullptr, 0); }
-    } const unbind;
-    // Braced initialization evaluates the accessors left to right.
-    std::tuple<std::decay_t<std::tuple_element_t<Is, Params>>...> values{
-        (set_binding(&slot, static_cast<int>(Is)),
-         accessor<std::tuple_element_t<Is, Params>, CapturedArgs>::access(
-             std::forward<CapturedArgs>(args)))...};
-    return
-        [func = FuncType(func), values]() mutable { std::apply(func, values); };
   }
 };
 
@@ -593,9 +577,9 @@ struct task {
     static_assert(
         internal::is_callable_v<typename std::remove_reference_t<Func>>,
         "the first argument for tapa::task::invoke() must be callable");
-    internal::invoker<Func>::template invoke<Args...>(
-        mode, function_, name, std::forward<Func>(func),
-        std::forward<Args>(args)...);
+    internal::invoker<Func>::invoke(
+        mode, function_, name, std::index_sequence_for<Args...>{},
+        std::forward<Func>(func), std::forward<Args>(args)...);
     return *this;
   }
 
