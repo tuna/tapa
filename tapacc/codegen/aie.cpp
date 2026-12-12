@@ -4,6 +4,7 @@
 
 #include "clang/AST/ASTContext.h"
 #include "clang/AST/Attr.h"
+#include "clang/AST/AttrIterator.h"
 #include "clang/AST/Decl.h"
 #include "clang/AST/Stmt.h"
 #include "clang/AST/TypeLoc.h"
@@ -43,29 +44,10 @@ bool AieBackend::RewriteTaskFunc(const TaskModel& task, bool /*is_top*/,
 
 namespace {
 
-bool HasUnrollAttr(const clang::Stmt* stmt) {
-  const auto* attributed = clang::dyn_cast<clang::AttributedStmt>(stmt);
-  if (attributed == nullptr) return false;
-  for (const clang::Attr* attr : attributed->getAttrs()) {
-    if (attr->getKind() == clang::attr::TapaUnroll) return true;
-  }
-  return false;
-}
-
-void UnrollNestedLoops(const clang::Stmt* stmt, EditSink& edits) {
-  for (const clang::Stmt* child : stmt->children()) {
-    if (child == nullptr) continue;
-    if (HasUnrollAttr(child)) {
-      const clang::Stmt* body =
-          LoopBody(clang::cast<clang::AttributedStmt>(child)->getSubStmt());
-      if (body != nullptr) UnrollNestedLoops(body, edits);
-      continue;
-    }
-    if (const clang::Stmt* body = LoopBody(child)) {
-      edits.InsertTextBefore(body->getBeginLoc(), "chess_flatten_loop ");
-    }
-    UnrollNestedLoops(child, edits);
-  }
+template <typename Attr>
+bool HasAttr(const clang::Stmt* stmt) {
+  const auto* attributed = llvm::dyn_cast_or_null<clang::AttributedStmt>(stmt);
+  return attributed && clang::hasSpecificAttr<Attr>(attributed->getAttrs());
 }
 
 void ReportUnsupportedAttr(const clang::Attr& attr, EditSink& edits) {
@@ -88,8 +70,20 @@ void AieBackend::LowerRegionAttr(const clang::Attr& attr,
           "function-level [[tapa::pipeline]] is ignored for the AI "
           "Engine; put it on the loop to pipeline the loop there");
     } else {
-      // Match HLS by fully unrolling inner loops without an unroll attribute.
-      UnrollNestedLoops(&body, edits);
+      // The body itself can be an unbraced inner loop. Each nested
+      // pipeline handles its own descendants, leaving only that loop
+      // to its parent pipeline. An explicit unroll always wins.
+      VisitStatements(
+          &body,
+          [&](const auto* stmt, const auto* parent) {
+            if (const auto* inner = LoopBody(stmt);
+                inner && !HasAttr<clang::TapaUnrollAttr>(parent))
+              edits.InsertTextBefore(inner->getBeginLoc(),
+                                     "chess_flatten_loop ");
+          },
+          [](const auto*, const auto* parent) {
+            return HasAttr<clang::TapaPipelineAttr>(parent);
+          });
       edits.InsertTextBefore(body.getBeginLoc(),
                              "chess_prepare_for_pipelining ");
     }

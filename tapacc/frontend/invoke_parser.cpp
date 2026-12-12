@@ -646,7 +646,10 @@ bool ParseTaskBody(clang::ASTContext& ctx, TaskModel& task, bool is_top,
             decls && !uc.HasFatalError())
           CollectStreamDecls(uc, decls, parent != body);
       },
-      /*visit_initializers=*/false);
+      // A declaration's initializer cannot introduce another FIFO.
+      [](const auto* stmt, const auto*) {
+        return llvm::isa<clang::DeclStmt>(stmt);
+      });
   if (uc.HasFatalError()) return false;
   const bool complete = ParseInvocations(uc, first, resolve);
   if (!uc.HasFatalError()) ValidateStreams(uc);

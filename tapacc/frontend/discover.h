@@ -17,11 +17,11 @@
 namespace tapa::cc {
 
 // Visit each statement occurrence after its children, in source order.
-// Deep expressions and invoke chains need only the explicit stack. Channel
-// discovery stops at declarations, while calls and pragmas enter initializers.
+// A subtree can be owned by another pass. Its root is still visited.
 template <typename Visit>
 void VisitStatements(const clang::Stmt* root, Visit visit,
-                     bool visit_initializers = true) {
+                     bool (*skip_children)(const clang::Stmt*,
+                                           const clang::Stmt*) = nullptr) {
   struct Frame {
     const clang::Stmt* stmt;
     clang::Stmt::const_child_iterator next = stmt->child_begin();
@@ -32,13 +32,15 @@ void VisitStatements(const clang::Stmt* root, Visit visit,
   while (!stack.empty()) {
     auto& frame = stack.back();
     const auto* stmt = frame.stmt;
+    const auto* parent =
+        stack.size() > 1 ? stack[stack.size() - 2].stmt : nullptr;
     if (frame.next != frame.end &&
-        (visit_initializers || !llvm::isa<clang::DeclStmt>(stmt))) {
+        !(skip_children && skip_children(stmt, parent))) {
       if (const auto* child = *frame.next++) stack.push_back({child});
       continue;
     }
     stack.pop_back();
-    visit(stmt, stack.empty() ? nullptr : stack.back().stmt);
+    visit(stmt, parent);
   }
 }
 

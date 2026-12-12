@@ -271,6 +271,30 @@ TEST(AieTest, PipelineUnrollsNestedLoops) {
                        "chess_flatten_loop"),
       1);
 
+  // The unbraced j loop is itself the pipeline body. Only the nearest
+  // pipeline should unroll the innermost loop, even below a partial unroll.
+  const TreePipelineRun nested = Analyze(
+      "nested_pipelines", Design(R"cpp(
+        [[tapa::target("aie")]]
+        void Add(tapa::istream<float>& a, tapa::ostream<float>& c, int n) {
+          [[tapa::pipeline]] for (int i = 0; i < n; ++i)
+            for (int j = 0; j < 4; ++j) {
+              [[tapa::pipeline]] for (int k = 0; k < 4; ++k) {
+                [[tapa::unroll(2)]] for (int l = 0; l < 4; ++l) {
+                  for (int m = 0; m < 4; ++m) c.write(a.read());
+                }
+              }
+            }
+        }
+      )cpp"));
+  ASSERT_TRUE(nested.ok) << (nested.diags.empty() ? "" : nested.diags.front());
+  const auto& loops = nested.files.at("nested_pipelines.cpp");
+  EXPECT_NE(loops.find("++j) chess_flatten_loop {"), std::string::npos)
+      << loops;
+  EXPECT_EQ(CountOccurrences(loops, "chess_prepare_for_pipelining"), 2);
+  EXPECT_EQ(CountOccurrences(loops, "chess_unroll_loop(2)"), 1);
+  EXPECT_EQ(CountOccurrences(loops, "chess_flatten_loop"), 3) << loops;
+
   // A function-level pipeline has no chess form: ignored, like other
   // HLS-only attributes, so a portable source still builds.
   const TreePipelineRun function_level = Analyze(
