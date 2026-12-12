@@ -21,12 +21,16 @@ cc_binary(
 )
 
 # Software simulation: the AI Engine task runs as an ordinary task, its
-# async_mmap served from host memory.
+# async_mmap served from host memory. The scalar quarters exceed the response
+# FIFO's capacity even if every response acknowledges 256 elements.
 sh_test(
     name = "aie-mmap",
     size = "small",
     srcs = ["//bazel:sim_env.sh"],
-    args = ["$(rootpath :aie-mmap-host)"],
+    args = [
+        "$(rootpath :aie-mmap-host)",
+        "131136",
+    ],
     data = [":aie-mmap-host"],
 )
 

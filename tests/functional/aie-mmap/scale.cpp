@@ -1,5 +1,13 @@
 #include "scale.h"
 
+// Drain each batch before the next one can fill the response FIFO.
+template <typename Responses>
+void WaitForWrites(Responses& responses, uint64_t count) {
+  for (uint64_t acked = 0; acked < count;) {
+    acked += uint64_t{responses.read()} + 1;
+  }
+}
+
 // Doubles quarters [first, first + count) of the `n` floats of `src` into
 // `dst`, a tile at a time, requesting the next tile before computing this
 // one so the round trip to memory hides behind the computation.
@@ -16,9 +24,7 @@
     for (int i = 0; i < kTile; ++i) tile[i] *= 2;
     dst.write_addr.write({offset + t * kTile, kTile});
     dst.write_data.write(tile, kTile);
-  }
-  for (uint64_t acked = 0; acked < tiles * kTile;) {
-    acked += uint64_t{dst.write_resp.read()} + 1;
+    WaitForWrites(dst.write_resp, kTile);
   }
 }
 
@@ -56,9 +62,7 @@
   for (uint64_t i = 0; i < n / 4; i += kTile) {
     dst.write_addr.write({i, kTile});
     for (int j = 0; j < kTile; ++j) dst.write_data.write(scaled.read());
-  }
-  for (uint64_t acked = 0; acked < n / 4;) {
-    acked += uint64_t{dst.write_resp.read()} + 1;
+    WaitForWrites(dst.write_resp, kTile);
   }
 }
 

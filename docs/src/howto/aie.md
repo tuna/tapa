@@ -197,6 +197,7 @@ tasks takes as its own `async_mmap` with its own PL tasks.
 ```cpp
 [[tapa::target("aie")]] void Scale(tapa::async_mmap<float>& src,
                                    tapa::async_mmap<float>& dst, uint64_t n) {
+  constexpr int kTile = 16;  // n is a positive multiple of kTile
   float tile[kTile];
   src.read_addr.write({0, kTile});  // request tile 0
   for (uint64_t t = 0; t < n / kTile; ++t) {
@@ -205,6 +206,9 @@ tasks takes as its own `async_mmap` with its own PL tasks.
     for (int i = 0; i < kTile; ++i) tile[i] *= 2;
     dst.write_addr.write({t * kTile, kTile});
     dst.write_data.write(tile, kTile);
+    for (int done = 0; done < kTile;) {
+      done += int{dst.write_resp.read()} + 1;
+    }
   }
 }
 ```
@@ -217,10 +221,14 @@ tasks takes as its own `async_mmap` with its own PL tasks.
   polling. `full()` is always false.
 - A write request's data follows it before the next write request: the two
   share one stream port, since a kernel has only two output stream ports.
-- Reading `write_resp` is optional. The PL task waits for every write to be
-  acknowledged before the PL kernel finishes, so a body that only needs its
-  writes done by then can leave the acknowledgements alone. A body that
-  reads them reads every one before it returns, as on PL.
+- For a body that also runs in plain software simulation, drain
+  [write responses](../concepts/async-mmap.md#writes-must-drain-write_resp)
+  as you go. The example waits after each tile so the response FIFO cannot
+  fill and stall the writer. Without a bitstream, no PL mover waits for
+  queued writes to finish. A body used only with the compiled AI Engine
+  graph or its PL movers can omit `write_resp` entirely to save a stream
+  port. The mover then drains all responses. If the body reads responses,
+  it must account for every element written.
 - Reads cost two PLIO channels (requests, data) and the kernel an output and
   an input stream port; writes cost one channel and an output port, plus an
   input port and a channel when the body reads `write_resp`. Together with
