@@ -112,6 +112,7 @@ void LowerAttrs(const clang::Stmt* stmt, const Backend& backend,
   }
 
   if (const auto* decls = llvm::dyn_cast<clang::DeclStmt>(stmt)) {
+    if (keep_body) backend.LowerDecl(*decls, edits);
     // A declaration not directly inside a block (a for-init, an
     // if/switch init-statement) has nowhere a following pragma can go:
     // after it is INSIDE the for parentheses, which is syntactically

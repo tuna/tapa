@@ -22,6 +22,7 @@ class XilinxBackend final : public Backend {
                          EditSink& edits) const override;
   void LowerRegionAttr(const clang::Attr& attr, const clang::Stmt& body,
                        PragmaRegion region, EditSink& edits) const override;
+  void LowerDecl(const clang::DeclStmt& decl, EditSink& edits) const override;
   void LowerDeclAttr(const clang::Attr& attr, const clang::VarDecl& var,
                      const clang::DeclStmt& decl,
                      EditSink& edits) const override;

@@ -110,36 +110,6 @@ void EmitLowerAsyncMmap(const std::string& name, CodeSink& out) {
   out.Line("void(" + name + ".write_resp._peek.empty());");
 }
 
-// Add `#pragma HLS stream` depth pragmas after each stream declaration.
-// Walks the whole body: multi-declarator statements contribute one pragma
-// per declarator, and streams declared in nested scopes get their depth
-// too; a shallower walk would silently leave both at HLS's default depth.
-void RewriteStreamDefinitions(const clang::Stmt* stmt, EditSink& edits) {
-  if (stmt == nullptr) return;
-  if (const auto* decl_stmt = llvm::dyn_cast<clang::DeclStmt>(stmt)) {
-    for (const clang::Decl* d : decl_stmt->decls()) {
-      const auto* var = llvm::dyn_cast<clang::VarDecl>(d);
-      if (var == nullptr) continue;
-      if (ClassifyTapaType(var->getType()) == TapaKind::kStream) {
-        const int64_t depth = IntTemplateArg(var->getType(), 1).value_or(0);
-        AddPragmaAfterStmt(edits, decl_stmt,
-                           "HLS stream variable = " + var->getNameAsString() +
-                               "._ depth = " + std::to_string(depth));
-      }
-    }
-    return;
-  }
-  for (const clang::Stmt* child : stmt->children()) {
-    RewriteStreamDefinitions(child, edits);
-  }
-}
-
-void RewriteStreamDefinitions(const clang::FunctionDecl* func,
-                              EditSink& edits) {
-  if (!func->hasBody()) return;
-  RewriteStreamDefinitions(func->getBody(), edits);
-}
-
 }  // namespace
 
 void XilinxBackend::EmitStreamPort(const PortContext& p, CodeSink& out) const {
@@ -358,7 +328,6 @@ bool XilinxBackend::RewriteTaskFunc(const TaskModel& task, bool is_top,
   if (lvl == Lvl::kLower) {
     // Leading newline so the first pragma starts its own line after the brace.
     edits.InsertTextAfterToken(func->getBody()->getBeginLoc(), "\n" + lines);
-    RewriteStreamDefinitions(func, edits);
     RemoveInline(func, edits);
     return true;
   }
@@ -419,15 +388,7 @@ void XilinxBackend::StripOtherTask(const clang::FunctionDecl* func,
 
 bool XilinxBackend::RewriteHelperFunc(const clang::FunctionDecl* func,
                                       EditSink& edits) const {
-  // Only definitions are rewritten: a redeclaration shares the
-  // definition's body (`hasBody()` looks through the chain), so rewriting
-  // one too would insert every stream pragma a second time at the same
-  // point, and the redeclaration's own inline keyword would emit the
-  // opposite pragma at the definition.
   if (!func->isThisDeclarationADefinition()) return false;
-  // Non-task helpers keep their body; only stream declarations get depth
-  // pragmas.
-  RewriteStreamDefinitions(func, edits);
   // The C++ inline keyword is the portable inlining control: `inline` means
   // always inline, no keyword means never inline. Emit the vendor pragma AND
   // the standard clang attribute as a consistent pair — the pragma is what
@@ -629,6 +590,19 @@ void XilinxBackend::LowerRegionAttr(const clang::Attr& attr,
                                     EditSink& edits) const {
   const std::string pragma = FormatRegionPragma(attr, edits);
   if (!pragma.empty()) AddPragmaToBody(edits, &body, pragma);
+}
+
+// A shared declaration can introduce several independent FIFOs.
+void XilinxBackend::LowerDecl(const clang::DeclStmt& decl,
+                              EditSink& edits) const {
+  for (const auto* d : decl.decls()) {
+    const auto* var = llvm::dyn_cast<clang::VarDecl>(d);
+    if (!var || ClassifyTapaType(var->getType()) != TapaKind::kStream) continue;
+    const auto depth = IntTemplateArg(var->getType(), 1).value_or(0);
+    AddPragmaAfterStmt(edits, &decl,
+                       "HLS stream variable = " + var->getNameAsString() +
+                           "._ depth = " + std::to_string(depth));
+  }
 }
 
 void XilinxBackend::LowerDeclAttr(const clang::Attr& attr,

@@ -88,6 +88,8 @@ class Backend {
   // The traversal has already selected and validated the pragma's region.
   virtual void LowerRegionAttr(const clang::Attr& attr, const clang::Stmt& body,
                                PragmaRegion region, EditSink& edits) const {}
+  // Emit any per-declaration pragmas before explicit attributes.
+  virtual void LowerDecl(const clang::DeclStmt&, EditSink&) const {}
   //  - LowerParamAttr: lower a variable attribute on a function PARAMETER
   //    (array ports); the pragma lands at the top of the body.
   virtual void LowerParamAttr(const clang::Attr& attr,

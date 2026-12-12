@@ -1051,7 +1051,12 @@ TEST(Rewrite, ForwardDeclaredHelperGetsOneStreamPragma) {
     float FwdHelper(int x);
     float FwdHelper(int x) {
       tapa::stream<float, 4> s;
-      s.write(1.0f);
+      auto nested = [] {
+        tapa::stream<float, 8> inner;
+        inner.write(1.0f);
+        return inner.read();
+      };
+      s.write(nested());
       return s.read() + x;
     }
     void FwdTask(tapa::mmap<const float> mem, tapa::ostream<float>& out,
@@ -1065,6 +1070,9 @@ TEST(Rewrite, ForwardDeclaredHelperGetsOneStreamPragma) {
   )cpp";
   const std::string code = Rewrite("fwd", kFwdHelper, "FwdTop");
 
+  // The depth walk must also reach declarations inside initializers.
+  EXPECT_TRUE(Contains(code, "HLS stream variable = inner._ depth = 8"))
+      << code;
   const std::string pragma = "HLS stream variable = s";
   size_t count = 0;
   for (size_t pos = code.find(pragma); pos != std::string::npos;
