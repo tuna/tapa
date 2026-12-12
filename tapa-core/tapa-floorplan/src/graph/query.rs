@@ -1,17 +1,13 @@
-//! `FloorGraph`'s inherent methods: the read-only accessors over a built
-//! graph, the placement-result materialization, and the constructors. The
-//! `FloorGraphBuilder` construction machinery lives in the sibling `build`
-//! module and shared validation in `validate`; the methods stay in one impl
-//! block here so the rustdoc/public-api view of the type is unchanged by the
-//! split.
+//! Placement graph accessors, region materialization and constructors.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use tapa_ir::transforms::FlatProjection;
-use tapa_ir::{Coor, MemoryBank, TaskGraph};
+#[cfg(test)]
+use tapa_ir::TaskGraph;
+use tapa_ir::{Coor, MemoryBank};
 
-use super::build::FloorGraphBuilder;
-use super::validate::{occupied_rtl_names, validate_sanitized_instance_names};
+use super::build::build_with_scopes;
 use crate::graph::floor_graph::{
     AxiNet, ControlInterface, ControlNet, FloorGraph, GraphError, MemoryInterface, PlacementEdge,
     Stream, Vertex,
@@ -134,7 +130,7 @@ impl FloorGraph {
         control: Option<ControlInterface>,
         global_anchor: Option<&str>,
     ) -> Result<Self, GraphError> {
-        Self::build_with_scopes(flat, memory, &BTreeSet::new(), control, global_anchor, None)
+        build_with_scopes(flat, memory, &BTreeSet::new(), control, global_anchor, None)
     }
 
     /// Build from the shared physical projection, retaining original upper
@@ -148,7 +144,7 @@ impl FloorGraph {
         control: Option<ControlInterface>,
         global_anchor: Option<&str>,
     ) -> Result<Self, GraphError> {
-        Self::build_with_scopes(
+        build_with_scopes(
             &projection.flat,
             memory,
             noc,
@@ -156,61 +152,6 @@ impl FloorGraph {
             global_anchor,
             Some(projection),
         )
-    }
-
-    /// Orchestration only — build-graph → cluster → interfaces → finish. The
-    /// step order fixes vertex/edge insertion order, which feeds the
-    /// canonical placement-model fingerprint; do not re-order.
-    fn build_with_scopes(
-        flat: &TaskGraph,
-        memory: &[MemoryInterface],
-        noc: &BTreeSet<MemoryBank>,
-        control: Option<ControlInterface>,
-        global_anchor: Option<&str>,
-        projection: Option<&FlatProjection>,
-    ) -> Result<Self, GraphError> {
-        let top = flat
-            .tasks
-            .get(&flat.top)
-            .ok_or_else(|| GraphError::MissingTop(flat.top.clone()))?;
-
-        let mut builder = FloorGraphBuilder::default();
-        builder.add_task_vertices(flat, top)?;
-
-        // Distinct logical instances that collapse to one RTL identifier
-        // cannot both be constrained, with or without distributed control.
-        validate_sanitized_instance_names(top)?;
-
-        let streams = builder.cluster_internal_fifos(flat, top)?;
-
-        let axi_nets = builder.add_memory_interfaces(flat, top, memory, noc)?;
-
-        let has_children = projection.map_or(!top.tasks.is_empty(), |projection| {
-            projection.occurrences.len() > 1
-        });
-        let control_nets = if let Some(control) = control.filter(|_| has_children) {
-            builder.add_control_interface(flat, top, memory, control, global_anchor, projection)?
-        } else {
-            Vec::new()
-        };
-
-        let built = builder.finish();
-
-        // Every public result key — task canonical names, FIFO names and
-        // their `{name}_fifo` RTL instances, co-located aliases — must be
-        // unique both literally and after RTL sanitization, independently of
-        // optional memory/control interfaces.
-        occupied_rtl_names(top, &built.vertices, &built.co_located)?;
-
-        Ok(Self {
-            vertices: built.vertices,
-            placement_edges: built.placement_edges,
-            streams,
-            axi_nets,
-            control_nets,
-            index: built.index,
-            co_located: built.co_located,
-        })
     }
 }
 

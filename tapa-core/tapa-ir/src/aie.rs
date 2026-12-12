@@ -690,7 +690,9 @@ impl AiePartition {
     /// original top argument also records the leaf frame it moves.
     fn project_plios(&self, pl: &TaskGraph, top: &mut Task) -> Result<(), AieError> {
         // Capture only the PL side's element type before rewriting each FIFO.
-        let fifos = pl.logical_fifos(top);
+        let mut ports = PortDeclarations::of_tasks(&pl.tasks);
+        ports.add(&pl.top, top);
+        let fifos = ports.logical_fifos(pl, &pl.top, top);
         let plios: Vec<_> = self
             .streams
             .iter()
@@ -1735,7 +1737,7 @@ impl<'g> Builder<'g> {
     /// A declared FIFO shadows a forwarded port. A depthless endpoint
     /// on the port itself keeps the binding from its enclosing scope.
     fn bind_nets(&mut self, def: &'g Task, scope: &mut Scope<'g>) -> Result<(), AieError> {
-        for (fifo_name, fifo) in self.graph.logical_fifos(def) {
+        for (fifo_name, fifo) in self.declarations.logical_fifos(self.graph, scope.task, def) {
             if fifo.definition.depth.is_none() && scope.bindings.contains_key(fifo_name) {
                 continue;
             }

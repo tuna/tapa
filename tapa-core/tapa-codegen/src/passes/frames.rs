@@ -15,7 +15,7 @@
 use std::collections::BTreeMap;
 
 use tapa_ir::port::ArgCategory;
-use tapa_ir::{frame_channel_half_instance_names, FifoBindings, Task, TaskGraph};
+use tapa_ir::{frame_channel_half_instance_names, FifoBindings};
 use tapa_protocol::{
     frame_signal_width, frame_signals, stream_ports, FrameSignal, PortDir, StreamPort,
     FRAME_BANK_BITS, HANDSHAKE_CLK, HANDSHAKE_RST, ISTREAM_PORTS, OSTREAM_PORTS,
@@ -26,7 +26,7 @@ use tapa_rtl::mutation::MutableModule;
 use tapa_rtl::BuilderError;
 
 use crate::error::CodegenError;
-use crate::state::{ModulePorts, ModuleTable};
+use crate::state::{Interfaces, ModulePorts};
 
 /// Producer and consumer, in frame channel interface order.
 const SIDES: [ArgCategory; 2] = [ArgCategory::Oframes, ArgCategory::Iframes];
@@ -43,7 +43,7 @@ pub(super) struct FrameChannel {
 /// Resolve the frame channel's RTL widths. The banks must fit the
 /// `FRAME_BANK_BITS` token.
 pub(super) fn frame_channel(
-    modules: &ModuleTable,
+    modules: &Interfaces<'_>,
     fifo_name: &str,
     fifo: &FifoBindings<'_>,
 ) -> Result<Option<FrameChannel>, CodegenError> {
@@ -69,7 +69,7 @@ pub(super) fn frame_channel(
         ports
             .iter()
             .filter_map(|&(binding, module)| {
-                let module = module?;
+                let module = module?.module;
                 let name = format!("{}{suffix}", sanitize_array_name(binding.port_name));
                 module
                     .find_port(&name)?
@@ -223,19 +223,21 @@ pub(super) fn join_streams(mm: &mut MutableModule, from: &str, to: &str) {
 }
 
 /// Replace the stream ports of the upper task that carry a view
-/// (see [`TaskGraph::view_frame`]) with that view's frame-port signals,
+/// (see [`tapa_ir::TaskGraph::view_frame`]) with that view's frame-port signals,
 /// which its tasks bind straight through.
 pub(super) fn thread_views(
-    graph: &TaskGraph,
+    interfaces: &Interfaces<'_>,
     mm: &mut MutableModule,
-    task: &Task,
+    name: &str,
     source: &ModulePorts<'_>,
 ) -> Result<(), BuilderError> {
+    let graph = interfaces.state.data_design();
+    let task = &graph.tasks[name];
     // Bindings name each channel of an array separately. Only a channel
     // forwarded to a view changes interface, even in a mixed array.
     let mut views = BTreeMap::<&str, Vec<_>>::new();
     let mut view_frame = graph.indexed_view_frames();
-    for binding in graph.bindings(task) {
+    for binding in interfaces.declarations.bindings(name, task) {
         let (Some(name), Some(port)) = (binding.argument.name(), binding.parent_port) else {
             continue;
         };

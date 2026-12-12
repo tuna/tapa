@@ -1386,7 +1386,11 @@ mod tests {
             reject(&misplaced, field, "only a leaf's frame port");
         }
         let graph = parse(&graph(2)).expect("a frame of 2");
-        let channel = graph.fifo_bindings(&graph.tasks["T"])["q"]
+        let channel = crate::task::PortDeclarations::of_tasks(&graph.tasks).fifo_bindings(
+            &graph,
+            "T",
+            &graph.tasks["T"],
+        )["q"]
             .frame
             .expect("a channel");
         assert_eq!((channel.frame, channel.banks), (2, 2));
@@ -1533,7 +1537,12 @@ mod tests {
         };
         let mixed = parse(&graph(ArgCategory::Istream, None)).expect("feedback");
         assert_eq!(
-            mixed.fifo_bindings(&mixed.tasks["Top"])["q"].frame,
+            crate::task::PortDeclarations::of_tasks(&mixed.tasks).fifo_bindings(
+                &mixed,
+                "Top",
+                &mixed.tasks["Top"]
+            )["q"]
+                .frame,
             Some(FrameChannel {
                 frame: 8,
                 banks: 2,

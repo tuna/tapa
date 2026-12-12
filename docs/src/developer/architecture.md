@@ -98,10 +98,12 @@ plans use `hbm`, `ddr` or `lpddr` for `kind`. The unsigned 32-bit `index`
 is required for HBM and for DDR banks on Alveo. The VCK190 platform uses
 DDR and LPDDR without an index.
 
-Floorplan candidates share the parsed HLS interfaces in `tapa-codegen`.
-Each generation indexes task declarations and resolves physical pins once
-per original module. Parents, children, controllers and the memory catalog
-borrow that view. Editing a local copy of each upper task keeps wiring
+Code generation and placement each build one `PortDeclarations` index for
+FIFO, memory and control bindings. Exact declarations take precedence over
+indexed stream channels. Floorplan candidates share parsed HLS interfaces in
+`tapa-codegen`. Each generation resolves physical pins once per original
+module. Parents, children, controllers and the memory catalog borrow that
+view. Editing a local copy of each upper task keeps wiring
 independent of emission order and repeated generation. Both HLS cosimulation
 testbenches use the same pin resolver. A scalar keeps its declared pin
 when its name merely resembles a memory offset or FIFO signal. HLS may

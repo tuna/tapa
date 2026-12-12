@@ -10,7 +10,7 @@ use tapa_ir::transforms::FlatProjection;
 use tapa_ir::{
     async_mmap_bridge_instance_name, axi_pipeline_instance_name, control_pipeline_instance_name,
     global_controller_instance_name, local_controller_instance_name,
-    scope_controller_instance_name, AxiEndpoint, TaskGraph,
+    scope_controller_instance_name, AxiEndpoint, PortBinding,
 };
 
 use super::{child_instance, control_channels};
@@ -267,13 +267,12 @@ pub(super) fn validate_memory_interface_shape(
 
 /// Pair every physical interface with one declared endpoint. Validate the
 /// complete set before reserving names or materializing placement vertices.
-pub(super) fn matched_memory_interfaces<'a>(
-    flat: &TaskGraph,
-    top: &tapa_ir::Task,
+pub(super) fn matched_memory_interfaces<'a, 'g>(
+    bindings: impl Iterator<Item = PortBinding<'g>>,
     task_endpoints: &HashMap<tapa_ir::EndpointRef, usize>,
     memory: &'a [MemoryInterface],
 ) -> Result<Vec<(&'a MemoryInterface, ExpectedMemoryEndpoint)>, GraphError> {
-    let expected = expected_memory_interfaces(flat, top, task_endpoints)?;
+    let expected = expected_memory_interfaces(bindings, task_endpoints)?;
     let mut provided = BTreeMap::new();
     for interface in memory {
         let endpoint = &interface.endpoint;
@@ -305,15 +304,14 @@ pub(super) fn matched_memory_interfaces<'a>(
     Ok(matched)
 }
 
-fn expected_memory_interfaces(
-    flat: &TaskGraph,
-    top: &tapa_ir::Task,
+fn expected_memory_interfaces<'g>(
+    bindings: impl Iterator<Item = PortBinding<'g>>,
     task_endpoints: &HashMap<tapa_ir::EndpointRef, usize>,
 ) -> Result<BTreeMap<AxiEndpoint, ExpectedMemoryEndpoint>, GraphError> {
     let mut expected = BTreeMap::new();
     let mut top_port_users = BTreeMap::<&str, Vec<String>>::new();
 
-    for binding in flat.bindings(top) {
+    for binding in bindings {
         let argument = binding.argument;
         if !argument.cat.is_mmap_like() {
             continue;

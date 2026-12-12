@@ -238,7 +238,7 @@ pub(super) fn instantiate_fifos<'a>(
     let mut rings = BTreeMap::new();
     let mut adapters = Vec::new();
     let axis = crate::uses_axis(graph, task_name);
-    let streams = graph.fifo_bindings(task);
+    let streams = modules.declarations.fifo_bindings(graph, task_name, task);
     let crossings = match &state.floorplan {
         Some(floorplan) if task_name == graph.top => stream_crossings(&streams, floorplan)?,
         _ => BTreeMap::new(),
@@ -248,7 +248,7 @@ pub(super) fn instantiate_fifos<'a>(
         let ring = fifo
             .port
             .filter(|p| task_name == graph.top && p.ring.is_some());
-        let frame = frame_channel(&state.module_map, name, &fifo)?;
+        let frame = frame_channel(modules, name, &fifo)?;
         let storage = if let Some(channel) = &frame {
             if ring.is_some() {
                 rings.insert(name, RingChannel::Frame(channel.data_width));
@@ -611,7 +611,8 @@ mod tests {
 
         let design = &state.design;
         let top = &design.tasks["top"];
-        let fifos = design.fifo_bindings(top);
+        let fifos = tapa_ir::task::PortDeclarations::of_tasks(&design.tasks)
+            .fifo_bindings(design, "top", top);
         let narrow = fifos["narrow_fifo"].producer.unwrap();
         let wide = fifos["wide_fifo"].producer.unwrap();
         assert_eq!(
@@ -692,7 +693,10 @@ mod tests {
         }));
         let state = TopologyWithRtl::new(program);
         let top = &state.design.tasks["top"];
-        let producer = state.design.fifo_bindings(top)["orphan_fifo"]
+        let producer = state
+            .interfaces()
+            .declarations
+            .fifo_bindings(&state.design, "top", top)["orphan_fifo"]
             .producer
             .unwrap();
         let err = resolve_fifo_width(&state.interfaces(), &producer, "orphan_fifo")

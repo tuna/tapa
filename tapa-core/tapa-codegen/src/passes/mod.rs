@@ -207,7 +207,7 @@ pub fn instrument_task(
                 .ports
                 .retain(|pin| !tapa_rtl::module::is_input_peek_port(task, &pin.name, &source.pins));
         } else {
-            frames::thread_views(graph, &mut module, task, source)?;
+            frames::thread_views(interfaces, &mut module, name, source)?;
         }
         Some(module)
     } else {

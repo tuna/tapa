@@ -277,7 +277,7 @@ impl crate::state::Interfaces<'_> {
     ) -> Result<BTreeMap<String, MMapConnection>, CodegenError> {
         let mut groups = BTreeMap::new();
 
-        for binding in self.state.data_design().bindings(task) {
+        for binding in self.declarations.bindings(task_name, task) {
             let arg = binding.argument;
             if !arg.cat.is_mmap_like() {
                 continue;

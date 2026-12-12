@@ -61,31 +61,22 @@ impl FifoBindings<'_> {
     }
 }
 
-impl TaskGraph {
+impl<'g> PortDeclarations<'g> {
     /// Child bindings in definition, instance, and argument order.
-    pub fn bindings<'a>(&'a self, parent: &'a Task) -> impl Iterator<Item = PortBinding<'a>> {
-        self.indexed_bindings(parent, parent.indexed_ports())
-    }
-
-    fn indexed_bindings<'a>(
+    /// The owner supplies the shared declarations even in a flattened graph.
+    pub fn bindings<'a>(
         &'a self,
-        parent: &'a Task,
-        parent_port: impl Fn(&str) -> Option<&'a Port> + 'a,
-    ) -> impl Iterator<Item = PortBinding<'a>> {
-        let mut declarations = PortDeclarations::default();
-        for name in parent.tasks.keys() {
-            if let Some(child) = self.tasks.get(name) {
-                declarations.add(name, child);
-            }
-        }
+        owner: &'a str,
+        parent: &'g Task,
+    ) -> impl Iterator<Item = PortBinding<'g>> + 'a {
         parent
             .arguments()
             .map(move |(invocation, port_name, argument)| PortBinding {
                 invocation,
                 port_name,
                 argument,
-                port: declarations.port(invocation.0, port_name),
-                parent_port: argument.name().and_then(&parent_port),
+                port: self.port(invocation.0, port_name),
+                parent_port: argument.name().and_then(|name| self.port(owner, name)),
             })
     }
 
@@ -97,9 +88,14 @@ impl TaskGraph {
     /// A missing endpoint is external. A declared endpoint stays present
     /// even if its task, instance or argument cannot be resolved.
     #[must_use]
-    pub fn fifo_bindings<'a>(&'a self, parent: &'a Task) -> BTreeMap<&'a str, FifoBindings<'a>> {
-        let mut fifos = self.logical_fifos(parent);
-        let mut lookup = self.frame_lookup(false);
+    pub fn fifo_bindings(
+        &self,
+        graph: &'g TaskGraph,
+        owner: &str,
+        parent: &'g Task,
+    ) -> BTreeMap<&'g str, FifoBindings<'g>> {
+        let mut fifos = self.logical_fifos(graph, owner, parent);
+        let mut lookup = graph.frame_lookup(false);
         let mut view = |end: FifoEndpoint<'_>| {
             let b = end.binding?;
             lookup(b.invocation.0, b.port_name, Some(b.port?))
@@ -124,17 +120,18 @@ impl TaskGraph {
 
     /// Bind the logical ends before deciding PL storage. AIE consumes the
     /// element type directly, without tracing frame views through descendants.
-    pub(crate) fn logical_fifos<'a>(
-        &'a self,
-        parent: &'a Task,
-    ) -> BTreeMap<&'a str, FifoBindings<'a>> {
+    pub(crate) fn logical_fifos(
+        &self,
+        graph: &'g TaskGraph,
+        owner: &str,
+        parent: &'g Task,
+    ) -> BTreeMap<&'g str, FifoBindings<'g>> {
         if parent.fifos.is_empty() {
             return BTreeMap::new();
         }
-        let port = parent.indexed_ports();
-        let endpoint = |reference: &'a EndpointRef| FifoEndpoint {
+        let endpoint = |reference: &'g EndpointRef| FifoEndpoint {
             reference,
-            task: self.tasks.get(&reference.0),
+            task: graph.tasks.get(&reference.0),
             binding: None,
         };
         let mut fifos = BTreeMap::new();
@@ -143,7 +140,7 @@ impl TaskGraph {
                 name.as_str(),
                 FifoBindings {
                     definition: fifo,
-                    port: port(name),
+                    port: self.port(owner, name),
                     producer: fifo.produced_by.as_ref().map(endpoint),
                     consumer: fifo.consumed_by.as_ref().map(endpoint),
                     producer_width: None,
@@ -152,7 +149,7 @@ impl TaskGraph {
                 },
             );
         }
-        for binding in self.indexed_bindings(parent, port) {
+        for binding in self.bindings(owner, parent) {
             let Some((name, role)) = binding.argument.stream_endpoint() else {
                 continue;
             };

@@ -2381,9 +2381,6 @@ pub tapa_ir::graph::TaskGraph::target: tapa_ir::target::Target
 pub tapa_ir::graph::TaskGraph::tasks: alloc::collections::btree::map::BTreeMap<alloc::string::String, tapa_ir::task::Task>
 pub tapa_ir::graph::TaskGraph::top: alloc::string::String
 impl tapa_ir::graph::TaskGraph
-pub fn tapa_ir::graph::TaskGraph::bindings<'a>(&'a self, &'a tapa_ir::task::Task) -> impl core::iter::traits::iterator::Iterator<Item = tapa_ir::bindings::PortBinding<'a>>
-pub fn tapa_ir::graph::TaskGraph::fifo_bindings<'a>(&'a self, &'a tapa_ir::task::Task) -> alloc::collections::btree::map::BTreeMap<&'a str, tapa_ir::bindings::FifoBindings<'a>>
-impl tapa_ir::graph::TaskGraph
 pub fn tapa_ir::graph::TaskGraph::from_json(&str) -> core::result::Result<Self, tapa_ir::ParseError>
 pub fn tapa_ir::graph::TaskGraph::indexed_view_frames(&self) -> impl core::ops::function::FnMut(&str, &str) -> core::option::Option<u32> + '_
 pub fn tapa_ir::graph::TaskGraph::rings(&self) -> alloc::vec::Vec<tapa_ir::graph::Ring>
@@ -3306,6 +3303,9 @@ impl<T> core::convert::From<T> for tapa_ir::task::AieLocation
 pub fn tapa_ir::task::AieLocation::from(T) -> T
 impl<T> serde_core::de::DeserializeOwned for tapa_ir::task::AieLocation where T: for<'de> serde_core::de::Deserialize<'de>
 pub struct tapa_ir::task::PortDeclarations<'g>(_)
+impl<'g> tapa_ir::task::PortDeclarations<'g>
+pub fn tapa_ir::task::PortDeclarations<'g>::bindings<'a>(&'a self, &'a str, &'g tapa_ir::task::Task) -> impl core::iter::traits::iterator::Iterator<Item = tapa_ir::bindings::PortBinding<'g>> + 'a
+pub fn tapa_ir::task::PortDeclarations<'g>::fifo_bindings(&self, &'g tapa_ir::graph::TaskGraph, &str, &'g tapa_ir::task::Task) -> alloc::collections::btree::map::BTreeMap<&'g str, tapa_ir::bindings::FifoBindings<'g>>
 impl<'g> tapa_ir::task::PortDeclarations<'g>
 pub fn tapa_ir::task::PortDeclarations<'g>::exact(&self, &str, &str) -> core::option::Option<&'g tapa_ir::port::Port>
 pub fn tapa_ir::task::PortDeclarations<'g>::of_tasks(&'g alloc::collections::btree::map::BTreeMap<alloc::string::String, tapa_ir::task::Task>) -> Self
@@ -5576,9 +5576,6 @@ pub tapa_ir::Design::target: tapa_ir::target::Target
 pub tapa_ir::Design::tasks: alloc::collections::btree::map::BTreeMap<alloc::string::String, tapa_ir::task::Task>
 pub tapa_ir::Design::top: alloc::string::String
 impl tapa_ir::graph::TaskGraph
-pub fn tapa_ir::graph::TaskGraph::bindings<'a>(&'a self, &'a tapa_ir::task::Task) -> impl core::iter::traits::iterator::Iterator<Item = tapa_ir::bindings::PortBinding<'a>>
-pub fn tapa_ir::graph::TaskGraph::fifo_bindings<'a>(&'a self, &'a tapa_ir::task::Task) -> alloc::collections::btree::map::BTreeMap<&'a str, tapa_ir::bindings::FifoBindings<'a>>
-impl tapa_ir::graph::TaskGraph
 pub fn tapa_ir::graph::TaskGraph::from_json(&str) -> core::result::Result<Self, tapa_ir::ParseError>
 pub fn tapa_ir::graph::TaskGraph::indexed_view_frames(&self) -> impl core::ops::function::FnMut(&str, &str) -> core::option::Option<u32> + '_
 pub fn tapa_ir::graph::TaskGraph::rings(&self) -> alloc::vec::Vec<tapa_ir::graph::Ring>
@@ -5974,9 +5971,6 @@ pub tapa_ir::Graph::schema_version: u32
 pub tapa_ir::Graph::target: tapa_ir::target::Target
 pub tapa_ir::Graph::tasks: alloc::collections::btree::map::BTreeMap<alloc::string::String, tapa_ir::task::Task>
 pub tapa_ir::Graph::top: alloc::string::String
-impl tapa_ir::graph::TaskGraph
-pub fn tapa_ir::graph::TaskGraph::bindings<'a>(&'a self, &'a tapa_ir::task::Task) -> impl core::iter::traits::iterator::Iterator<Item = tapa_ir::bindings::PortBinding<'a>>
-pub fn tapa_ir::graph::TaskGraph::fifo_bindings<'a>(&'a self, &'a tapa_ir::task::Task) -> alloc::collections::btree::map::BTreeMap<&'a str, tapa_ir::bindings::FifoBindings<'a>>
 impl tapa_ir::graph::TaskGraph
 pub fn tapa_ir::graph::TaskGraph::from_json(&str) -> core::result::Result<Self, tapa_ir::ParseError>
 pub fn tapa_ir::graph::TaskGraph::indexed_view_frames(&self) -> impl core::ops::function::FnMut(&str, &str) -> core::option::Option<u32> + '_
@@ -6672,9 +6666,6 @@ pub tapa_ir::TaskGraph::schema_version: u32
 pub tapa_ir::TaskGraph::target: tapa_ir::target::Target
 pub tapa_ir::TaskGraph::tasks: alloc::collections::btree::map::BTreeMap<alloc::string::String, tapa_ir::task::Task>
 pub tapa_ir::TaskGraph::top: alloc::string::String
-impl tapa_ir::graph::TaskGraph
-pub fn tapa_ir::graph::TaskGraph::bindings<'a>(&'a self, &'a tapa_ir::task::Task) -> impl core::iter::traits::iterator::Iterator<Item = tapa_ir::bindings::PortBinding<'a>>
-pub fn tapa_ir::graph::TaskGraph::fifo_bindings<'a>(&'a self, &'a tapa_ir::task::Task) -> alloc::collections::btree::map::BTreeMap<&'a str, tapa_ir::bindings::FifoBindings<'a>>
 impl tapa_ir::graph::TaskGraph
 pub fn tapa_ir::graph::TaskGraph::from_json(&str) -> core::result::Result<Self, tapa_ir::ParseError>
 pub fn tapa_ir::graph::TaskGraph::indexed_view_frames(&self) -> impl core::ops::function::FnMut(&str, &str) -> core::option::Option<u32> + '_

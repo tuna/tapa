@@ -1,7 +1,9 @@
 //! `FloorGraph` construction: task clustering, FIFO co-location, and the
 //! optional memory/control interface expansion.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+
+use tapa_ir::task::PortDeclarations;
 
 use tapa_ir::transforms::FlatProjection;
 use tapa_ir::{
@@ -11,68 +13,83 @@ use tapa_ir::{
 };
 
 use crate::graph::floor_graph::{
-    fifo_area, ram_area, AxiNet, CoLocatedInstance, ControlInterface, ControlNet, GraphError,
-    MemoryInterface, PlacementEdge, Stream, Vertex,
+    fifo_area, ram_area, AxiNet, CoLocatedInstance, ControlInterface, ControlNet, FloorGraph,
+    GraphError, MemoryInterface, PlacementEdge, Stream, Vertex,
 };
 
 use super::validate::{
     matched_memory_interfaces, occupied_rtl_names, reserve_axi_pipeline_names,
     reserve_control_names, reserve_generated_name, validate_memory_interface_shape,
+    validate_sanitized_instance_names,
 };
 use super::{child_instance, control_channels};
 
-/// The widths flowing each way across one endpoint pair, accumulated while the
-/// graph is built and summed into a [`PlacementEdge`] at the end.
-#[derive(Debug, Clone, Copy, Default)]
-struct DirectedWidth {
-    /// Low-index endpoint to high-index endpoint.
-    forward: u32,
-    /// High-index endpoint to low-index endpoint.
-    reverse: u32,
-}
-
-/// Transient accumulator for one `FloorGraph` construction pass.
-///
-/// Owns the collections the task-vertex, FIFO-clustering, and
-/// interface-expansion passes all append to, so each pass is a `&mut self`
-/// method rather than a many-argument free function threading the same
-/// accumulators. [`FloorGraphBuilder::finish`] yields the pieces `FloorGraph`
-/// assembles from.
-#[derive(Default)]
-pub(super) struct FloorGraphBuilder {
+/// Share declaration lookups across stream, memory and control connections.
+struct FloorGraphBuilder<'g> {
+    flat: &'g TaskGraph,
+    top: &'g tapa_ir::Task,
+    ports: PortDeclarations<'g>,
     vertices: Vec<Vertex>,
     index: HashMap<String, usize>,
-    /// (definition name, instance index) → vertex index, for endpoint resolution.
     task_endpoints: HashMap<EndpointRef, usize>,
-    /// `(low, high)` endpoint pair → the widths flowing low→high and high→low.
-    placement_widths: BTreeMap<(usize, usize), DirectedWidth>,
+    placement_edges: BTreeMap<(usize, usize), PlacementEdge>,
     co_located: Vec<CoLocatedInstance>,
 }
 
-/// The accumulated graph pieces a finished [`FloorGraphBuilder`] yields.
-///
-/// Vertex/edge insertion order — which feeds the canonical placement-model
-/// fingerprint — is fixed by the time `finish` runs; `finish` itself only
-/// collapses the ordered `placement_widths` map into the placement edge list.
-pub(super) struct BuiltGraph {
-    pub(super) vertices: Vec<Vertex>,
-    pub(super) index: HashMap<String, usize>,
-    pub(super) placement_edges: Vec<PlacementEdge>,
-    pub(super) co_located: Vec<CoLocatedInstance>,
+/// Vertex and edge order determine the canonical placement-model fingerprint.
+pub(super) fn build_with_scopes(
+    flat: &TaskGraph,
+    memory: &[MemoryInterface],
+    noc: &BTreeSet<MemoryBank>,
+    control: Option<ControlInterface>,
+    global_anchor: Option<&str>,
+    projection: Option<&FlatProjection>,
+) -> Result<FloorGraph, GraphError> {
+    let top = flat
+        .tasks
+        .get(&flat.top)
+        .ok_or_else(|| GraphError::MissingTop(flat.top.clone()))?;
+    let mut builder = FloorGraphBuilder {
+        flat,
+        top,
+        ports: PortDeclarations::of_tasks(&flat.tasks),
+        vertices: Vec::new(),
+        index: HashMap::new(),
+        task_endpoints: HashMap::new(),
+        placement_edges: BTreeMap::new(),
+        co_located: Vec::new(),
+    };
+    builder.add_task_vertices()?;
+    validate_sanitized_instance_names(top)?;
+    let streams = builder.cluster_internal_fifos()?;
+    let axi_nets = builder.add_memory_interfaces(memory, noc)?;
+    let has_children = projection.map_or(!top.tasks.is_empty(), |p| p.occurrences.len() > 1);
+    let control_nets = if let Some(control) = control.filter(|_| has_children) {
+        builder.add_control_interface(memory, control, global_anchor, projection)?
+    } else {
+        Vec::new()
+    };
+    occupied_rtl_names(top, &builder.vertices, &builder.co_located)?;
+    Ok(FloorGraph {
+        vertices: builder.vertices,
+        placement_edges: builder.placement_edges.into_values().collect(),
+        streams,
+        axi_nets,
+        control_nets,
+        index: builder.index,
+        co_located: builder.co_located,
+    })
 }
 
-impl FloorGraphBuilder {
+impl FloorGraphBuilder<'_> {
     /// Insert one placement vertex per task instance.
     ///
     /// Also records the `(definition, instance index)` → vertex endpoint map
     /// used by the FIFO clustering and control passes.
-    pub(super) fn add_task_vertices(
-        &mut self,
-        flat: &TaskGraph,
-        top: &tapa_ir::Task,
-    ) -> Result<(), GraphError> {
-        for (def_name, name, inst_idx, _) in top.invocations().map(child_instance) {
-            let def = flat
+    fn add_task_vertices(&mut self) -> Result<(), GraphError> {
+        for (def_name, name, inst_idx, _) in self.top.invocations().map(child_instance) {
+            let def = self
+                .flat
                 .tasks
                 .get(def_name)
                 .ok_or_else(|| GraphError::MissingTaskDef(def_name.to_owned()))?;
@@ -124,13 +141,12 @@ impl FloorGraphBuilder {
     /// materializes only then); the stream between the halves is a short
     /// element FIFO. Returns the directed logical streams in
     /// `top.fifos` order.
-    pub(super) fn cluster_internal_fifos(
-        &mut self,
-        flat: &TaskGraph,
-        top: &tapa_ir::Task,
-    ) -> Result<Vec<Stream>, GraphError> {
+    fn cluster_internal_fifos(&mut self) -> Result<Vec<Stream>, GraphError> {
         let mut streams = Vec::new();
-        for (fifo_name, fifo) in flat.fifo_bindings(top) {
+        for (fifo_name, fifo) in self
+            .ports
+            .fifo_bindings(self.flat, &self.flat.top, self.top)
+        {
             let depth = fifo.stream_depth();
             if depth.is_none() && fifo.frame.is_none() {
                 continue; // external passthrough FIFO — not a placed instance
@@ -223,15 +239,14 @@ impl FloorGraphBuilder {
     /// nets. An interface bound to a bank in `noc` enters the hard NoC beside
     /// its task, so it gets neither: nothing to anchor, no fabric crossing.
     /// It takes one of the NMUs of its task's slot instead.
-    pub(super) fn add_memory_interfaces(
+    fn add_memory_interfaces(
         &mut self,
-        flat: &TaskGraph,
-        top: &tapa_ir::Task,
         memory: &[MemoryInterface],
-        noc: &std::collections::BTreeSet<MemoryBank>,
+        noc: &BTreeSet<MemoryBank>,
     ) -> Result<Vec<AxiNet>, GraphError> {
-        let interfaces = matched_memory_interfaces(flat, top, &self.task_endpoints, memory)?;
-        let mut occupied = occupied_rtl_names(top, &self.vertices, &self.co_located)?;
+        let bindings = self.ports.bindings(&self.flat.top, self.top);
+        let interfaces = matched_memory_interfaces(bindings, &self.task_endpoints, memory)?;
+        let mut occupied = occupied_rtl_names(self.top, &self.vertices, &self.co_located)?;
         for &(interface, expected) in &interfaces {
             validate_memory_interface_shape(interface, expected)?;
             reserve_axi_pipeline_names(&mut occupied, interface)?;
@@ -324,17 +339,15 @@ impl FloorGraphBuilder {
     }
 
     /// Expand distributed control into the global controller vertex and control nets.
-    pub(super) fn add_control_interface(
+    fn add_control_interface(
         &mut self,
-        flat: &TaskGraph,
-        top: &tapa_ir::Task,
         memory: &[MemoryInterface],
         control: ControlInterface,
         global_anchor: Option<&str>,
         projection: Option<&FlatProjection>,
     ) -> Result<Vec<ControlNet>, GraphError> {
         let aliases = reserve_control_names(
-            top,
+            self.top,
             memory,
             control,
             &self.vertices,
@@ -369,12 +382,8 @@ impl FloorGraphBuilder {
 
         let mut nets = Vec::new();
         for (definition, canonical, endpoint_index, instance) in
-            top.invocations().map(child_instance)
+            self.top.invocations().map(child_instance)
         {
-            let task = flat
-                .tasks
-                .get(definition)
-                .ok_or_else(|| GraphError::MissingTaskDef(definition.to_owned()))?;
             let child = self.task_endpoints[&EndpointRef(definition.to_owned(), endpoint_index)];
             self.co_located.push(CoLocatedInstance {
                 name: local_controller_instance_name(&canonical),
@@ -382,7 +391,7 @@ impl FloorGraphBuilder {
                 apart_from: None,
             });
 
-            let launch_width = control_launch_width(task, instance, &canonical)?;
+            let launch_width = self.control_launch_width(definition, instance, &canonical)?;
             for channel in control_channels(instance) {
                 let (src, dst, width) = match channel {
                     ControlChannel::Launch => (global, child, launch_width),
@@ -407,102 +416,89 @@ impl FloorGraphBuilder {
         Ok(nets)
     }
 
-    /// Yield the accumulated graph pieces for `FloorGraph` assembly.
-    pub(super) fn finish(self) -> BuiltGraph {
-        let placement_edges = self
-            .placement_widths
-            .into_iter()
-            .map(|((src, dst), widths)| PlacementEdge {
-                src,
-                dst,
-                width: widths.forward + widths.reverse,
-                forward_width: widths.forward,
-                reverse_width: widths.reverse,
-            })
-            .collect();
-        BuiltGraph {
-            vertices: self.vertices,
-            index: self.index,
-            placement_edges,
-            co_located: self.co_located,
-        }
-    }
-
-    /// Accumulate one directed channel's width onto its endpoint pair.
-    ///
-    /// `None` on overflow, which the caller names.
+    /// Sum each unordered pair once, preserving both source directions.
     fn add_placement_width(&mut self, src: usize, dst: usize, width: u32) -> Option<()> {
-        let entry = self
-            .placement_widths
-            .entry((src.min(dst), src.max(dst)))
-            .or_default();
-        let directed = if src < dst {
-            &mut entry.forward
+        let key = (src.min(dst), src.max(dst));
+        let edge = self.placement_edges.entry(key).or_insert(PlacementEdge {
+            src: key.0,
+            dst: key.1,
+            width: 0,
+            forward_width: 0,
+            reverse_width: 0,
+        });
+        // Each direction is bounded by the checked total.
+        edge.width = edge.width.checked_add(width)?;
+        if src < dst {
+            edge.forward_width += width;
         } else {
-            &mut entry.reverse
-        };
-        *directed = directed.checked_add(width)?;
-        // The combined width lands on the placement edge; check it here, at
-        // accumulation time with the offender still in scope, rather than
-        // wrapping in finish().
-        entry.forward.checked_add(entry.reverse)?;
+            edge.reverse_width += width;
+        }
         Some(())
     }
-}
 
-fn control_launch_width(
-    task: &tapa_ir::Task,
-    instance: &tapa_ir::TaskInstance,
-    instance_name: &str,
-) -> Result<u32, GraphError> {
-    let mut width = if instance.step < 0 { 1_u32 } else { 2_u32 };
-    let metadata = |port: &str, detail| GraphError::ScalarMetadata {
-        instance: instance_name.to_owned(),
-        port: port.to_owned(),
-        detail,
-    };
-    let overflow = || GraphError::ControlWidthOverflow {
-        instance: instance_name.to_owned(),
-        channel: ControlChannel::Launch,
-    };
-    for port in task.ports.iter().filter(|port| port.cat.is_scalar()) {
-        let Some(argument) = instance.args.get(&port.name) else {
-            return Err(metadata(
-                &port.name,
-                "child scalar port has no instance argument".into(),
-            ));
+    fn control_launch_width(
+        &self,
+        definition: &str,
+        instance: &tapa_ir::TaskInstance,
+        instance_name: &str,
+    ) -> Result<u32, GraphError> {
+        let mut width = if instance.step < 0 { 1_u32 } else { 2_u32 };
+        let metadata = |port: &str, detail| GraphError::ScalarMetadata {
+            instance: instance_name.to_owned(),
+            port: port.to_owned(),
+            detail,
         };
-        if !argument.cat.is_scalar() {
-            return Err(metadata(
-                &port.name,
-                format!(
-                    "child port is scalar but its instance argument is {}",
-                    argument.cat.as_str()
-                ),
-            ));
+        let overflow = || GraphError::ControlWidthOverflow {
+            instance: instance_name.to_owned(),
+            channel: ControlChannel::Launch,
+        };
+        for port in self.flat.tasks[definition]
+            .ports
+            .iter()
+            .filter(|port| port.cat.is_scalar())
+        {
+            let Some(argument) = instance.args.get(&port.name) else {
+                return Err(metadata(
+                    &port.name,
+                    "child scalar port has no instance argument".into(),
+                ));
+            };
+            if !argument.cat.is_scalar() {
+                return Err(metadata(
+                    &port.name,
+                    format!(
+                        "child port is scalar but its instance argument is {}",
+                        argument.cat.as_str()
+                    ),
+                ));
+            }
+            if port.width == 0 {
+                return Err(metadata(
+                    &port.name,
+                    "scalar width must be greater than zero".into(),
+                ));
+            }
+            width = width.checked_add(port.width).ok_or_else(overflow)?;
         }
-        if port.width == 0 {
-            return Err(metadata(
-                &port.name,
-                "scalar width must be greater than zero".into(),
-            ));
-        }
-        width = width.checked_add(port.width).ok_or_else(overflow)?;
-    }
 
-    let declaration = task.indexed_ports();
-    for (name, argument) in &instance.args {
-        if argument.cat.is_scalar() && declaration(name).is_none_or(|port| !port.cat.is_scalar()) {
-            return Err(metadata(
-                name,
-                "instance argument is scalar but child scalar port metadata is missing".into(),
-            ));
+        for (name, argument) in &instance.args {
+            if argument.cat.is_scalar()
+                && self
+                    .ports
+                    .port(definition, name)
+                    .is_none_or(|port| !port.cat.is_scalar())
+            {
+                return Err(metadata(
+                    name,
+                    "instance argument is scalar but child scalar port metadata is missing".into(),
+                ));
+            }
+            if argument.cat.is_mmap_like() {
+                width = width.checked_add(64).ok_or_else(overflow)?;
+            }
         }
-        if argument.cat.is_mmap_like() {
-            width = width.checked_add(64).ok_or_else(overflow)?;
-        }
+        Ok(width)
     }
-    Ok(width)
 }
 
 fn bank_terminal_name(bank: MemoryBank) -> String {
