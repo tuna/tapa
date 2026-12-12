@@ -545,7 +545,7 @@ fn check_width(queue: &SharedMemoryQueue, plio: &Plio) -> Result<()> {
 
 /// Host queue -> named pipe, until the host closes the queue.
 fn relay_input(file: &Path, queue: &str, plio: &Plio, exited: &AtomicBool) -> Result<()> {
-    let mut queue = SharedMemoryQueue::open(queue)?;
+    let queue = SharedMemoryQueue::open(queue)?;
     check_width(&queue, plio)?;
     // The open fails with ENXIO until the simulator opens the pipe to read,
     // which it may never do if the graph ends first.
@@ -621,7 +621,7 @@ fn relay_output(
     exited: &AtomicBool,
     killed: &AtomicBool,
 ) -> Result<()> {
-    let mut queue = SharedMemoryQueue::open(queue)?;
+    let queue = SharedMemoryQueue::open(queue)?;
     check_width(&queue, plio)?;
     let width = queue.width();
     let per_element = plio.element_words.get() as usize;
@@ -665,7 +665,7 @@ fn relay_output(
 
 /// The host's copy of a stream -> words, until the host closes the copy.
 fn record(queue: &str, plio: &Plio, stop: &AtomicBool) -> Result<Vec<u32>> {
-    let mut queue = SharedMemoryQueue::open(queue)?;
+    let queue = SharedMemoryQueue::open(queue)?;
     check_width(&queue, plio)?;
     let mut element = vec![0u8; queue.width()];
     let mut words = Vec::new();

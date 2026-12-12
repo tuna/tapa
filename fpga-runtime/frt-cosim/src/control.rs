@@ -67,14 +67,14 @@ impl Control {
 
     /// Asks the testbench to end the simulation.
     pub fn finish(&self) -> Result<()> {
-        let mut queues = self.queues.lock().expect("control queues");
-        self.push(&mut queues.0, Request::Finish)
+        let queues = self.queues.lock().expect("control queues");
+        self.push(&queues.0, Request::Finish)
     }
 
     /// Whether the testbench said the kernel is done.
     pub fn done(&self) -> bool {
-        if let Ok(mut queues) = self.queues.try_lock() {
-            self.take_replies(&mut queues.1);
+        if let Ok(queues) = self.queues.try_lock() {
+            self.take_replies(&queues.1);
         }
         self.done.load(Ordering::Acquire)
     }
@@ -91,10 +91,10 @@ impl Control {
     }
 
     fn call(&self, request: Request) -> Result<u32> {
-        let mut queues = self.queues.lock().expect("control queues");
-        self.push(&mut queues.0, request)?;
+        let queues = self.queues.lock().expect("control queues");
+        self.push(&queues.0, request)?;
         loop {
-            if let Some(value) = self.take_replies(&mut queues.1) {
+            if let Some(value) = self.take_replies(&queues.1) {
                 return Ok(value);
             }
             self.check_open()?;
@@ -102,7 +102,7 @@ impl Control {
         }
     }
 
-    fn push(&self, requests: &mut SharedMemoryQueue, request: Request) -> Result<()> {
+    fn push(&self, requests: &SharedMemoryQueue, request: Request) -> Result<()> {
         while requests.try_push(&request.encode()).is_err() {
             self.check_open()?;
             std::thread::sleep(POLL);
@@ -112,7 +112,7 @@ impl Control {
 
     /// Takes the replies waiting, noting the end of the run; the value of
     /// the first answer, if one came.
-    fn take_replies(&self, replies: &mut SharedMemoryQueue) -> Option<u32> {
+    fn take_replies(&self, replies: &SharedMemoryQueue) -> Option<u32> {
         let mut reply = [0u8; REPLY_BYTES];
         while replies.pop_into(&mut reply) {
             match Reply::decode(&reply) {

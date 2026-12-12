@@ -81,7 +81,7 @@ pub struct HostQueue {
 
 impl HostQueue {
     /// The queue bound now, reopened when a run bound another.
-    fn current(&mut self, queue: &FrameQueue) -> Result<&mut SharedMemoryQueue> {
+    fn current(&mut self, queue: &FrameQueue) -> Result<&SharedMemoryQueue> {
         let bound = queue
             .bound
             .lock()
@@ -101,7 +101,7 @@ impl HostQueue {
             self.open = Some((bound, host));
             self.closed = false;
         }
-        Ok(&mut self.open.as_mut().expect("opened just above").1)
+        Ok(&self.open.as_ref().expect("opened just above").1)
     }
 
     /// Fills `frame` from the host, zero-padding it if the host closes the
@@ -178,7 +178,7 @@ mod tests {
 
     #[test]
     fn a_frame_the_host_closes_part_way_is_zero_padded() {
-        let mut queue = SharedMemoryQueue::create("frt_frames_fill", 8, 9).expect("queue");
+        let queue = SharedMemoryQueue::create("frt_frames_fill", 8, 9).expect("queue");
         for element in [
             slot([1, 2], false),
             slot([3, 4], false),
@@ -200,7 +200,7 @@ mod tests {
 
     #[test]
     fn a_frame_reaches_the_host_element_by_element() {
-        let mut queue = SharedMemoryQueue::create("frt_frames_drain", 8, 9).expect("queue");
+        let queue = SharedMemoryQueue::create("frt_frames_drain", 8, 9).expect("queue");
         let frames = bound(&queue);
         let mut host = HostQueue::default();
         let frame: Vec<u8> = [element([1, 2]), element([3, 4])].concat();

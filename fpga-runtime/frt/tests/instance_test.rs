@@ -156,7 +156,7 @@ fn pack_stream_elem_u32(value: u32, eot: bool) -> [u8; 5] {
     bytes
 }
 
-fn check_manual_stream_output(queue: &mut SharedMemoryQueue) {
+fn check_manual_stream_output(queue: &SharedMemoryQueue) {
     // u<17> occupies four host bytes, then EOS and three bytes of object padding.
     let mut token = [0xff; 8];
     assert!(queue.pop_into(&mut token), "missing 17-bit payload");
@@ -198,8 +198,7 @@ fn open_cosim_verilator_zip_mmap_stream_roundtrip() {
     instance.set_buffer_arg(0, buffer).expect("set mmap arg");
 
     let stream_name = format!("manual_stream_{}_{}", std::process::id(), mmap_word[0]);
-    let mut stream_q =
-        SharedMemoryQueue::create(&stream_name, 16, 5).expect("create stream shm queue");
+    let stream_q = SharedMemoryQueue::create(&stream_name, 16, 5).expect("create stream shm queue");
     stream_q
         .try_push(&pack_stream_elem_u32(7, false))
         .expect("push stream word");
@@ -208,12 +207,12 @@ fn open_cosim_verilator_zip_mmap_stream_roundtrip() {
         .set_stream_arg(1, &stream_path)
         .expect("set stream shm path");
 
-    let mut end_queue = SharedMemoryQueue::create("manual_end", 2, 2).expect("end queue");
+    let end_queue = SharedMemoryQueue::create("manual_end", 2, 2).expect("end queue");
     end_queue.try_push(&[0, 1]).expect("push 7-bit EoT");
     instance
         .set_stream_arg(2, &end_queue.path().to_string_lossy())
         .expect("bind 7-bit input");
-    let mut output_queue = SharedMemoryQueue::create("manual_result", 4, 8).expect("output queue");
+    let output_queue = SharedMemoryQueue::create("manual_result", 4, 8).expect("output queue");
     instance
         .set_stream_arg(3, &output_queue.path().to_string_lossy())
         .expect("bind padded 17-bit output");
@@ -225,7 +224,7 @@ fn open_cosim_verilator_zip_mmap_stream_roundtrip() {
 
     assert_eq!(mmap_word[0], 17);
     assert!(end_queue.is_empty(), "7-bit EoT was not consumed");
-    check_manual_stream_output(&mut output_queue);
+    check_manual_stream_output(&output_queue);
 }
 
 #[cfg(target_os = "linux")]
@@ -258,7 +257,7 @@ fn run_xsim_manual_roundtrip(monitor: &str) {
         .expect("7-bit stream")
         .try_push(&[0, 1])
         .expect("push 7-bit EoT");
-    let mut output_queue = SharedMemoryQueue::create("manual_result", 4, 8).expect("output queue");
+    let output_queue = SharedMemoryQueue::create("manual_result", 4, 8).expect("output queue");
     ctx.bind_stream_path(&spec.args[3].name, &output_queue.path().to_string_lossy())
         .expect("bind padded 17-bit output");
 
@@ -302,7 +301,7 @@ end
         ctx.streams[&spec.args[2].name].is_empty(),
         "7-bit EoT was not consumed"
     );
-    check_manual_stream_output(&mut output_queue);
+    check_manual_stream_output(&output_queue);
 }
 
 // Bundled libc++ header directories of a staged LLVM toolchain: the
@@ -512,8 +511,7 @@ fn open_cosim_verilator_xo_mmap_axis_roundtrip() {
         .expect("set scalar arg");
 
     let stream_name = format!("manual_axis_{}_{}", std::process::id(), mmap_word[0]);
-    let mut stream_q =
-        SharedMemoryQueue::create(&stream_name, 16, 5).expect("create stream shm queue");
+    let stream_q = SharedMemoryQueue::create(&stream_name, 16, 5).expect("create stream shm queue");
     stream_q
         .try_push(&pack_stream_elem_u32(7, false))
         .expect("push stream word");
@@ -564,7 +562,7 @@ fn open_cosim_verilator_axis_handshakes_use_settled_inputs() {
         .expect("write RTL");
     archive.finish().expect("finish archive");
 
-    let mut input = SharedMemoryQueue::create("axis_settle_input", 2, 5).expect("input queue");
+    let input = SharedMemoryQueue::create("axis_settle_input", 2, 5).expect("input queue");
     input
         .try_push(&pack_stream_elem_u32(1, false))
         .expect("first input");
@@ -572,7 +570,7 @@ fn open_cosim_verilator_axis_handshakes_use_settled_inputs() {
         .try_push(&pack_stream_elem_u32(2, true))
         .expect("second input");
     // A single output slot forces the second transfer to wait for host readback.
-    let mut output = SharedMemoryQueue::create("axis_settle_output", 1, 5).expect("output queue");
+    let output = SharedMemoryQueue::create("axis_settle_output", 1, 5).expect("output queue");
     let mut instance = frt::open(&xo_path, &Simulator::Verilator).expect("open instance");
     instance
         .set_stream_arg(0, &input.path().to_string_lossy())

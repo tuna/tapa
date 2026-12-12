@@ -204,7 +204,7 @@ mod tests {
 
     #[test]
     fn an_input_ring_fills_free_slots_only_and_wraps() {
-        let mut queue = SharedMemoryQueue::create("frt_ring_input", 8, 2).expect("queue");
+        let queue = SharedMemoryQueue::create("frt_ring_input", 8, 2).expect("queue");
         for value in 1..=6u8 {
             queue.try_push(&[value, 0]).expect("push");
         }
@@ -232,7 +232,7 @@ mod tests {
 
     #[test]
     fn an_output_ring_delivers_every_frame_the_kernel_wrote() {
-        let mut queue = SharedMemoryQueue::create("frt_ring_output", 8, 2).expect("queue");
+        let queue = SharedMemoryQueue::create("frt_ring_output", 8, 2).expect("queue");
         let ring = Arc::new(FakeRing {
             registers: Mutex::new([1, 1]),
             memory: Mutex::new(vec![0, 0, 7, 8]),
@@ -265,7 +265,7 @@ mod tests {
         const START: u32 = u32::MAX - 100;
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
         let element = |n: u32| (n % 251) as u8 + 1;
-        let mut queue = SharedMemoryQueue::create("frt_ring_wrap", 8, 2).expect("queue");
+        let queue = SharedMemoryQueue::create("frt_ring_wrap", 8, 2).expect("queue");
         let ring = Arc::new(FakeRing {
             registers: Mutex::new([START, START]),
             memory: Mutex::new(vec![0; 8]),

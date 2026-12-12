@@ -1,46 +1,27 @@
 use crate::ffi::{clear_last_error, set_last_error, write_c_string};
 use frt_shm::SharedMemoryQueue;
 use std::ffi::{c_char, c_int, c_void};
-use std::sync::Mutex;
 
-struct QueueHandle {
-    queue: Mutex<SharedMemoryQueue>,
-}
-
-fn with_handle<R>(handle: *const c_void, f: impl FnOnce(&QueueHandle) -> R) -> Option<R> {
-    if handle.is_null() {
+fn with_queue(handle: *const c_void, f: impl FnOnce(&SharedMemoryQueue) -> c_int) -> c_int {
+    clear_last_error();
+    // SAFETY: A non-null handle comes from frt_shmq_create and the caller
+    // keeps the allocation alive throughout the operation.
+    let Some(queue) = (unsafe { handle.cast::<SharedMemoryQueue>().as_ref() }) else {
         set_last_error("shm queue handle is null");
-        return None;
-    }
-    // SAFETY: handle was created by frt_shmq_create via Box::into_raw,
-    // and the caller guarantees it points to a valid QueueHandle.
-    let h = unsafe { &*handle.cast::<QueueHandle>() };
-    Some(f(h))
-}
-
-fn lock_queue(h: &QueueHandle) -> Option<std::sync::MutexGuard<'_, SharedMemoryQueue>> {
-    let Ok(q) = h.queue.lock() else {
-        set_last_error("shm queue lock poisoned");
-        return None;
+        return -1;
     };
-    Some(q)
+    f(queue)
 }
 
-/// Lock the queue and check `len` against its width, labeling the direction.
-fn lock_checked<'h>(
-    h: &'h QueueHandle,
-    len: usize,
-    direction: &str,
-) -> Option<std::sync::MutexGuard<'h, SharedMemoryQueue>> {
-    let q = lock_queue(h)?;
-    if q.width() != len {
-        set_last_error(format!(
-            "{direction} size mismatch: queue width is {} bytes, got {len}",
-            q.width()
-        ));
-        return None;
+fn check_width(queue: &SharedMemoryQueue, len: usize, direction: &str) -> bool {
+    if queue.width() == len {
+        return true;
     }
-    Some(q)
+    set_last_error(format!(
+        "{direction} size mismatch: queue width is {} bytes, got {len}",
+        queue.width()
+    ));
+    false
 }
 
 #[no_mangle]
@@ -60,7 +41,7 @@ pub extern "C" fn frt_shmq_create(
             return std::ptr::null_mut();
         }
     };
-    let path = queue.path().to_string_lossy().to_string();
+    let path = queue.path().to_string_lossy();
     if out_path.is_null() || out_path_len <= path.len() {
         set_last_error(format!(
             "out_path buffer is null or too small: {} bytes required, \
@@ -70,10 +51,7 @@ pub extern "C" fn frt_shmq_create(
         return std::ptr::null_mut();
     }
     write_c_string(out_path, out_path_len, &path);
-    let handle = Box::new(QueueHandle {
-        queue: Mutex::new(queue),
-    });
-    Box::into_raw(handle).cast::<c_void>()
+    Box::into_raw(Box::new(queue)).cast()
 }
 
 #[no_mangle]
@@ -84,104 +62,71 @@ pub extern "C" fn frt_shmq_destroy(handle: *mut c_void) {
     }
     // SAFETY: handle was created by frt_shmq_create via Box::into_raw,
     // and this function is the only place that reclaims it.
-    let _ = unsafe { Box::from_raw(handle.cast::<QueueHandle>()) };
-}
-
-/// Shared body for the boolean queue-state queries: a null handle or a
-/// poisoned lock maps to -1.
-fn queue_state_query(
-    handle: *const c_void,
-    predicate: impl FnOnce(&SharedMemoryQueue) -> bool,
-) -> c_int {
-    clear_last_error();
-    with_handle(handle, |h| {
-        let Some(q) = lock_queue(h) else {
-            return -1;
-        };
-        i32::from(predicate(&q))
-    })
-    .unwrap_or(-1)
+    let _ = unsafe { Box::from_raw(handle.cast::<SharedMemoryQueue>()) };
 }
 
 #[no_mangle]
 pub extern "C" fn frt_shmq_empty(handle: *const c_void) -> c_int {
-    queue_state_query(handle, SharedMemoryQueue::is_empty)
+    with_queue(handle, |queue| i32::from(queue.is_empty()))
 }
 
 #[no_mangle]
 pub extern "C" fn frt_shmq_full(handle: *const c_void) -> c_int {
-    queue_state_query(handle, SharedMemoryQueue::is_full)
+    with_queue(handle, |queue| i32::from(queue.is_full()))
 }
 
 #[no_mangle]
 pub extern "C" fn frt_shmq_push(handle: *mut c_void, data: *const u8, len: usize) -> c_int {
-    clear_last_error();
-    if data.is_null() {
-        set_last_error("data is null");
-        return -1;
-    }
-    with_handle(handle.cast_const(), |h| {
-        let Some(mut q) = lock_checked(h, len, "input") else {
+    with_queue(handle, |queue| {
+        if data.is_null() {
+            set_last_error("data is null");
             return -1;
-        };
-        // SAFETY: data is non-null (checked above) and len == q.width(),
-        // so the caller guarantees [data..data+len) is a valid readable region.
-        let slice = unsafe { std::slice::from_raw_parts(data, len) };
-        match q.try_push(slice) {
-            Ok(()) => 0,
-            Err(e) => {
-                set_last_error(format!("cannot push to the shared-memory queue: {e}"));
-                -1
-            }
+        }
+        if !check_width(queue, len, "input") {
+            return -1;
+        }
+        // SAFETY: The caller supplies one readable element of the checked width.
+        let bytes = unsafe { std::slice::from_raw_parts(data, len) };
+        if let Err(e) = queue.try_push(bytes) {
+            set_last_error(format!("cannot push to the shared-memory queue: {e}"));
+            return -1;
+        }
+        0
+    })
+}
+
+fn read(
+    handle: *const c_void,
+    out: *mut u8,
+    len: usize,
+    operation: &str,
+    transfer: fn(&SharedMemoryQueue, &mut [u8]) -> bool,
+) -> c_int {
+    with_queue(handle, |queue| {
+        if out.is_null() {
+            set_last_error("out is null");
+            return -1;
+        }
+        if !check_width(queue, len, "output") {
+            return -1;
+        }
+        // SAFETY: The caller supplies one writable element of the checked width.
+        let buf = unsafe { std::slice::from_raw_parts_mut(out, len) };
+        if transfer(queue, buf) {
+            0
+        } else {
+            set_last_error(format!("{operation} failed: queue is empty"));
+            -1
         }
     })
-    .unwrap_or(-1)
 }
 
 #[no_mangle]
 pub extern "C" fn frt_shmq_front(handle: *const c_void, out: *mut u8, len: usize) -> c_int {
-    clear_last_error();
-    if out.is_null() {
-        set_last_error("out is null");
-        return -1;
-    }
-    with_handle(handle, |h| {
-        let Some(q) = lock_checked(h, len, "output") else {
-            return -1;
-        };
-        // SAFETY: out is non-null (checked above) and len == q.width(),
-        // so the caller guarantees [out..out+len) is a valid writable region.
-        let buf = unsafe { std::slice::from_raw_parts_mut(out, len) };
-        if q.peek_into(buf) {
-            0
-        } else {
-            set_last_error("front failed: queue is empty");
-            -1
-        }
-    })
-    .unwrap_or(-1)
+    read(handle, out, len, "front", SharedMemoryQueue::peek_into)
 }
 
 #[no_mangle]
 pub extern "C" fn frt_shmq_pop(handle: *mut c_void, out: *mut u8, len: usize) -> c_int {
-    clear_last_error();
-    if out.is_null() {
-        set_last_error("out is null");
-        return -1;
-    }
-    with_handle(handle.cast_const(), |h| {
-        let Some(mut q) = lock_checked(h, len, "output") else {
-            return -1;
-        };
-        // SAFETY: out is non-null (checked above) and len == q.width(),
-        // so the caller guarantees [out..out+len) is a valid writable region.
-        let buf = unsafe { std::slice::from_raw_parts_mut(out, len) };
-        if q.pop_into(buf) {
-            0
-        } else {
-            set_last_error("pop failed: queue is empty");
-            -1
-        }
-    })
-    .unwrap_or(-1)
+    read(handle, out, len, "pop", SharedMemoryQueue::pop_into)
 }

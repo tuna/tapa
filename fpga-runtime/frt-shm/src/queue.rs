@@ -1,6 +1,7 @@
 use crate::MmapSegment;
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Mutex, PoisonError};
 
 #[repr(C)]
 pub(crate) struct QueueHeader {
@@ -20,6 +21,12 @@ const _: () = assert!(
 pub struct SharedMemoryQueue {
     seg: MmapSegment,
     layout: QueueLayout,
+    // A stream has one writer and one reader. Guard each role separately
+    // when a handle is shared. The counters synchronize opposite roles
+    // across threads and separate mappings alike. The locks contain no
+    // state to poison. Each transfer commits with one release store.
+    writer: Mutex<()>,
+    reader: Mutex<()>,
 }
 
 struct QueueLayout {
@@ -55,6 +62,15 @@ impl QueueLayout {
 }
 
 impl SharedMemoryQueue {
+    fn new(seg: MmapSegment, layout: QueueLayout) -> Self {
+        Self {
+            seg,
+            layout,
+            writer: Mutex::new(()),
+            reader: Mutex::new(()),
+        }
+    }
+
     pub fn create(name: &str, depth: u32, width: u32) -> std::io::Result<Self> {
         let layout = QueueLayout::new(depth, width)?;
         let mut seg = MmapSegment::create(name, layout.byte_len)?;
@@ -67,13 +83,13 @@ impl SharedMemoryQueue {
         hdr.width = width;
         hdr.tail.store(0, Ordering::Relaxed);
         hdr.head.store(0, Ordering::Relaxed);
-        Ok(Self { seg, layout })
+        Ok(Self::new(seg, layout))
     }
 
     pub fn open(path: &str) -> std::io::Result<Self> {
         let seg = MmapSegment::open(path)?;
         let layout = validate_header(&seg)?;
-        Ok(Self { seg, layout })
+        Ok(Self::new(seg, layout))
     }
 
     fn hdr(&self) -> &QueueHeader {
@@ -116,15 +132,16 @@ impl SharedMemoryQueue {
         tail - head >= self.layout.depth
     }
 
-    pub fn try_push(&mut self, data: &[u8]) -> Result<(), &'static str> {
+    pub fn try_push(&self, data: &[u8]) -> Result<(), &'static str> {
         self.try_push_check_full(data).map(|_| ())
     }
 
     /// Push `data` and return whether the queue is full after the push.
     /// Returns `Err` if the queue was already full or `data` has wrong length.
-    pub fn try_push_check_full(&mut self, data: &[u8]) -> Result<bool, &'static str> {
+    pub fn try_push_check_full(&self, data: &[u8]) -> Result<bool, &'static str> {
+        let _writer = self.writer.lock().unwrap_or_else(PoisonError::into_inner);
         let h = self.hdr();
-        let tail = h.tail.load(Ordering::Acquire);
+        let tail = h.tail.load(Ordering::Relaxed);
         let head = h.head.load(Ordering::Acquire);
         if tail - head >= self.layout.depth {
             return Err("the queue is full");
@@ -143,32 +160,34 @@ impl SharedMemoryQueue {
     /// Pop the front element directly into `buf`, returning `true` on success.
     /// Returns `false` without consuming if empty or `buf` is shorter than
     /// `self.width()` bytes. Only `width` bytes are written.
-    pub fn pop_into(&mut self, buf: &mut [u8]) -> bool {
-        let Some(head) = self.read_front(buf) else {
-            return false;
-        };
-        self.hdr().head.store(head + 1, Ordering::Release);
-        true
+    pub fn pop_into(&self, buf: &mut [u8]) -> bool {
+        self.read_front(buf, true)
     }
 
     /// Peek the front element directly into `buf`, returning `true` on success.
     /// Returns `false` if empty or `buf` is shorter than `self.width()` bytes.
     /// Only `width` bytes are written.
     pub fn peek_into(&self, buf: &mut [u8]) -> bool {
-        self.read_front(buf).is_some()
+        self.read_front(buf, false)
     }
 
-    fn read_front(&self, buf: &mut [u8]) -> Option<u64> {
+    fn read_front(&self, buf: &mut [u8], consume: bool) -> bool {
+        let _reader = self.reader.lock().unwrap_or_else(PoisonError::into_inner);
         let h = self.hdr();
-        let head = h.head.load(Ordering::Acquire);
+        let head = h.head.load(Ordering::Relaxed);
         if h.tail.load(Ordering::Acquire) == head {
-            return None;
+            return false;
         }
-        let dst = buf.get_mut(..self.layout.width)?;
+        let Some(dst) = buf.get_mut(..self.layout.width) else {
+            return false;
+        };
         // SAFETY: The acquired tail publishes this complete slot to the
         // sole reader. It cannot be reused until head advances.
         unsafe { std::ptr::copy_nonoverlapping(self.slot(head), dst.as_mut_ptr(), dst.len()) };
-        Some(head)
+        if consume {
+            h.head.store(head + 1, Ordering::Release);
+        }
+        true
     }
 
     pub fn path(&self) -> &Path {
@@ -233,7 +252,7 @@ mod tests {
 
     #[test]
     fn push_pop_roundtrip() {
-        let mut q = SharedMemoryQueue::create("test_q_pp", 8, 4).expect("create");
+        let q = SharedMemoryQueue::create("test_q_pp", 8, 4).expect("create");
         assert!(q.is_empty());
         q.try_push(b"abcd").expect("push");
         assert!(!q.is_empty());
@@ -245,7 +264,7 @@ mod tests {
 
     #[test]
     fn full_blocks_push() {
-        let mut q = SharedMemoryQueue::create("test_q_full", 2, 4).expect("create");
+        let q = SharedMemoryQueue::create("test_q_full", 2, 4).expect("create");
         q.try_push(b"aaaa").expect("push");
         q.try_push(b"bbbb").expect("push");
         assert!(q.is_full());
@@ -254,7 +273,7 @@ mod tests {
 
     #[test]
     fn wraparound() {
-        let mut q = SharedMemoryQueue::create("test_q_wrap", 4, 2).expect("create");
+        let q = SharedMemoryQueue::create("test_q_wrap", 4, 2).expect("create");
         for i in 0u8..4 {
             q.try_push(&[i, i]).expect("push");
         }
@@ -271,7 +290,7 @@ mod tests {
 
     #[test]
     fn peek_does_not_consume() {
-        let mut q = SharedMemoryQueue::create("test_q_peek", 4, 2).expect("create");
+        let q = SharedMemoryQueue::create("test_q_peek", 4, 2).expect("create");
         q.try_push(b"ab").expect("push");
         let mut buf = [0u8; 2];
         assert!(q.peek_into(&mut buf));
@@ -282,7 +301,7 @@ mod tests {
 
     #[test]
     fn short_reads_preserve_the_token_and_long_reads_preserve_the_suffix() {
-        let mut q = SharedMemoryQueue::create("test_q_read_width", 2, 4).expect("create");
+        let q = SharedMemoryQueue::create("test_q_read_width", 2, 4).expect("create");
         q.try_push(b"abcd").expect("push");
 
         let mut short = [0xee; 3];
@@ -349,59 +368,50 @@ mod tests {
     #[test]
     fn concurrent_full_probe_tolerates_queue_progress() {
         use std::sync::atomic::{AtomicBool, Ordering};
-        use std::sync::{Arc, Barrier};
+        use std::sync::Barrier;
 
-        let q = SharedMemoryQueue::create("test_q_concurrent_full", 1, 1).expect("create");
-        let path = q.path().to_str().expect("utf8").to_owned();
-        let mut producer = SharedMemoryQueue::open(&path).expect("open producer");
-        let mut consumer = SharedMemoryQueue::open(&path).expect("open consumer");
-        let observer = SharedMemoryQueue::open(&path).expect("open observer");
-        let barrier = Arc::new(Barrier::new(4));
-        let done = Arc::new(AtomicBool::new(false));
+        let q = SharedMemoryQueue::create("test_q_concurrent_full", 1, 8).expect("create");
+        let path = q.path().to_str().expect("utf8");
+        let peer = SharedMemoryQueue::open(path).expect("open consumer");
+        let observer = SharedMemoryQueue::open(path).expect("open observer");
 
-        std::thread::scope(|scope| {
-            let producer_barrier = Arc::clone(&barrier);
-            let producer_done = Arc::clone(&done);
-            scope.spawn(move || {
-                producer_barrier.wait();
-                for _ in 0..20_000 {
-                    let pending = [1];
-                    loop {
-                        match producer.try_push(&pending) {
-                            Ok(()) => break,
-                            Err("the queue is full") => std::thread::yield_now(),
-                            Err(error) => panic!("push failed: {error}"),
+        // The host shares a handle across workers. A simulator maps its own.
+        for consumer in [&q, &peer] {
+            let barrier = Barrier::new(3);
+            let done = AtomicBool::new(false);
+            std::thread::scope(|scope| {
+                scope.spawn(|| {
+                    barrier.wait();
+                    for i in 0u64..20_000 {
+                        while q.try_push(&i.to_le_bytes()).is_err() {
+                            std::thread::yield_now();
                         }
                     }
-                }
-                producer_done.store(true, Ordering::Release);
-            });
-
-            let consumer_barrier = Arc::clone(&barrier);
-            scope.spawn(move || {
-                consumer_barrier.wait();
-                let mut got = [0u8; 1];
-                for _ in 0..20_000 {
-                    while !consumer.pop_into(&mut got) {
-                        std::thread::yield_now();
+                    done.store(true, Ordering::Release);
+                });
+                scope.spawn(|| {
+                    barrier.wait();
+                    let mut got = [0; 8];
+                    let mut sequence = Vec::new();
+                    for _ in 0..20_000 {
+                        while !consumer.pop_into(&mut got) {
+                            std::thread::yield_now();
+                        }
+                        sequence.push(u64::from_le_bytes(got));
                     }
-                }
-            });
-
-            let observer_barrier = Arc::clone(&barrier);
-            scope.spawn(move || {
-                observer_barrier.wait();
+                    assert!(sequence.into_iter().eq(0..20_000));
+                });
+                barrier.wait();
                 while !done.load(Ordering::Acquire) {
                     let _ = observer.is_full();
                 }
             });
-            barrier.wait();
-        });
+        }
     }
 
     #[test]
     fn push_rejects_short_or_long_payloads() {
-        let mut q = SharedMemoryQueue::create("test_q_exact", 2, 4).expect("create");
+        let q = SharedMemoryQueue::create("test_q_exact", 2, 4).expect("create");
         assert!(q.try_push(b"abc").is_err());
         assert!(q.try_push(b"abcde").is_err());
         q.try_push(b"abcd")
