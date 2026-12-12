@@ -74,7 +74,8 @@ fn cost(
     kernels: &[Kernel],
     locations: &[Option<AieTile>],
     free: &BTreeSet<AieTile>,
-) -> (usize, usize, u32, u32) {
+) -> (usize, usize, usize) {
+    let mut blocked = 0;
     let mut separated = 0;
     let mut hops = node.external * tile.row as usize;
     for &(peer, frame) in &node.peers {
@@ -89,17 +90,72 @@ fn cost(
                         !shared || locations[i].is_none_or(|loc| distance(loc, next) == 1)
                     })
             });
-            separated += usize::from(!fits);
+            blocked += usize::from(!fits);
         }
     }
-    // Break ties near the centre, leaving space to grow in either direction.
-    (separated, hops, tile.column.abs_diff(COLUMNS / 2), tile.row)
+    (separated, blocked, hops)
+}
+
+// Growing from the busiest kernels near the centre works for irregular
+// graphs. A replicated array often follows task order along either axis.
+#[derive(Clone, Copy)]
+enum Order {
+    Centre,
+    Rows,
+    Columns,
+}
+
+fn grow(
+    kernels: &[Kernel],
+    mut free: BTreeSet<AieTile>,
+    mut locations: Vec<Option<AieTile>>,
+    order: Order,
+) -> ((usize, usize), Vec<Option<AieTile>>) {
+    let mut score = (0, 0);
+    while let Some((i, node)) = kernels
+        .iter()
+        .enumerate()
+        .filter(|(i, _)| locations[*i].is_none())
+        .max_by_key(|(i, node)| {
+            let placed = node
+                .peers
+                .iter()
+                .filter(|(j, _)| locations[*j].is_some())
+                .count();
+            let priority = match order {
+                Order::Centre => (node.external, node.peers.len()),
+                Order::Rows | Order::Columns => (0, 0),
+            };
+            (placed, priority, Reverse(*i))
+        })
+    {
+        let (tile, (separated, _, hops)) = free
+            .iter()
+            .copied()
+            .map(|tile| (tile, cost(node, tile, kernels, &locations, &free)))
+            .min_by_key(|&(tile, (cuts, blocked, hops))| {
+                let tie = match order {
+                    Order::Centre => (tile.column.abs_diff(COLUMNS / 2), tile.row),
+                    Order::Rows => (tile.row, tile.column),
+                    Order::Columns => (tile.column, tile.row),
+                };
+                (cuts + blocked, hops, tie)
+            })
+            .expect("one free tile per remaining kernel");
+        // Each edge contributes once, when its second end is placed.
+        // Pin-to-pin distances are identical across layouts.
+        score.0 += separated;
+        score.1 += hops;
+        free.remove(&tile);
+        locations[i] = Some(tile);
+    }
+    (score, locations)
 }
 
 /// Place one kernel per tile, honouring every explicit pin.
 ///
-/// Grow from pinned kernels, then those with the most interface traffic.
-/// The stable instance and tile order make repeated builds reproducible.
+/// Compare the completed layouts by the number of separated frame pairs,
+/// then routing distance. Stable iteration order makes ties reproducible.
 pub fn place(partition: &mut AiePartition, part: &str) -> Result<(), AieError> {
     if !part
         .split('-')
@@ -134,27 +190,11 @@ pub fn place(partition: &mut AiePartition, part: &str) -> Result<(), AieError> {
         locations.push(kernel.location);
     }
     let kernels = connectivity(partition);
-    while let Some((i, node)) = kernels
-        .iter()
-        .enumerate()
-        .filter(|(i, _)| locations[*i].is_none())
-        .max_by_key(|(i, node)| {
-            let placed = node
-                .peers
-                .iter()
-                .filter(|(j, _)| locations[*j].is_some())
-                .count();
-            (placed, node.external, node.peers.len(), Reverse(*i))
-        })
-    {
-        let tile = free
-            .iter()
-            .copied()
-            .min_by_key(|&tile| cost(node, tile, &kernels, &locations, &free))
-            .expect("one free tile per remaining kernel");
-        free.remove(&tile);
-        locations[i] = Some(tile);
-    }
+    let (_, locations) = [Order::Centre, Order::Rows, Order::Columns]
+        .into_iter()
+        .map(|order| grow(&kernels, free.clone(), locations.clone(), order))
+        .min_by_key(|(score, _)| *score)
+        .expect("three growth orders");
     for (kernel, location) in partition.kernels.iter_mut().zip(locations) {
         kernel.location = location;
     }
@@ -166,45 +206,77 @@ mod tests {
     use super::*;
     use tapa_ir::{AieKernel, AieKernelPort, AieStream};
 
+    fn frames(n: usize, edges: &[(usize, usize)]) -> AiePartition {
+        let mut kernels: Vec<_> = (0..n)
+            .map(|i| AieKernel {
+                name: format!("Stage_{i}"),
+                task: "Stage".into(),
+                call: "Stage".into(),
+                ports: Vec::new(),
+                location: None,
+                stack_bytes: None,
+                ordered: true,
+            })
+            .collect();
+        let mut streams = Vec::new();
+        for (i, &(src, dst)) in edges.iter().enumerate() {
+            streams.push(AieStream {
+                name: format!("s{i}"),
+                fifo: format!("s{i}"),
+                words: 4,
+                frame: Some(16),
+                kind: AieStreamKind::Net { depth_words: 64 },
+                ring: None,
+            });
+            for (k, input) in [(src, false), (dst, true)] {
+                kernels[k].ports.push(AieKernelPort {
+                    name: format!("p{i}"),
+                    kind: AiePortKind::Streams {
+                        input,
+                        plural: false,
+                        streams: vec![i],
+                        words: 4,
+                        frame: Some(16),
+                    },
+                });
+            }
+        }
+        AiePartition {
+            kernels,
+            streams,
+            pl_less: true,
+            run_forever: false,
+        }
+    }
+
+    // A rectangle longer than the array height must be oriented along
+    // the columns, regardless of which loop the user unrolled first.
+    #[test]
+    fn replicated_grid_keeps_all_frame_neighbours() {
+        for (rows, cols) in [(4, 12), (12, 4)] {
+            let mut edges = Vec::new();
+            for i in 0..rows * cols {
+                if i % cols + 1 < cols {
+                    edges.push((i, i + 1));
+                }
+                if i + cols < rows * cols {
+                    edges.push((i, i + cols));
+                }
+            }
+            let mut graph = frames(rows * cols, &edges);
+            place(&mut graph, "xcvc1902-vsva2197-2MP-e-S").expect("VCK190");
+            let tile = |i: usize| graph.kernels[i].location.expect("placed");
+            for (a, b) in edges {
+                assert_eq!(distance(tile(a), tile(b)), 1, "{rows}x{cols}: {a} to {b}");
+            }
+        }
+    }
+
     /// Four frame channels in a cycle can all be shared. A greedy walk
     /// along a row would strand the last stage far from the first.
     #[test]
     fn frame_cycle_closes_around_a_pinned_stage() {
-        let port = |input, i| AieKernelPort {
-            name: if input { "in" } else { "out" }.into(),
-            kind: AiePortKind::Streams {
-                input,
-                plural: false,
-                streams: vec![i],
-                words: 4,
-                frame: Some(16),
-            },
-        };
-        let mut graph = AiePartition {
-            kernels: (0..4)
-                .map(|i| AieKernel {
-                    name: format!("Stage_{i}"),
-                    task: "Stage".into(),
-                    call: "Stage".into(),
-                    ports: vec![port(true, (i + 3) % 4), port(false, i)],
-                    location: None,
-                    stack_bytes: None,
-                    ordered: true,
-                })
-                .collect(),
-            streams: (0..4)
-                .map(|i| AieStream {
-                    name: format!("s{i}"),
-                    fifo: format!("s{i}"),
-                    words: 4,
-                    frame: Some(16),
-                    kind: AieStreamKind::Net { depth_words: 64 },
-                    ring: None,
-                })
-                .collect(),
-            pl_less: true,
-            run_forever: false,
-        };
+        let mut graph = frames(4, &[(0, 1), (1, 2), (2, 3), (3, 0)]);
         let pin = AieTile { column: 10, row: 3 };
         graph.kernels[2].location = Some(pin);
         let mut again = graph.clone();

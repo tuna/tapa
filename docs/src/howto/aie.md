@@ -358,10 +358,12 @@ source; a source annotated for the AI Engine still builds for PL when
 `--target` leaves the task there.
 
 By default `aiecompiler` places all unpinned kernels. With `--aie-place`,
-TAPA starts at the pinned kernels and at kernels with external connections.
-It tries to put the two ends of each frame channel on neighbouring tiles so
-they can share memory, then favours shorter routes between kernels and to
-the interface below row 0. This is a deterministic heuristic. It leaves
+TAPA keeps the pinned kernels fixed and tries three layouts. One grows
+from the busiest kernels near the centre. The others use task order to
+break ties along rows or columns, so a replicated array can follow either
+loop order. TAPA chooses the layout with the most neighbouring frame pairs
+that can share memory, then the shortest total distance between kernels
+and to the interface below row 0. This deterministic heuristic leaves
 memory banks, DMA channels, interface ports and routing to `aiecompiler`.
 The VC1902 has columns 0–49 and compute rows 0–7. If you give both a
 platform and a part number, they must agree for automatic placement.
