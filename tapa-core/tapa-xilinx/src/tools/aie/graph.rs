@@ -194,8 +194,21 @@ fn stack_size(locals: u32) -> u64 {
     (u64::from(DEFAULT_STACK_BYTES) + u64::from(locals)).next_multiple_of(16)
 }
 
-/// The NoC burst of every GMIO, the longest there is.
-const GMIO_BURST_BYTES: u32 = 256;
+fn gmio_words(stream: &AieStream) -> Result<u32> {
+    Ok(stream
+        .frame_words()
+        .map_err(|err| XilinxError::AieGraph(err.0))?
+        .unwrap_or(stream.words))
+}
+
+/// Use the largest NoC burst that divides a frame evenly. The minimum
+/// supported burst is 64 bytes, including for shorter frames.
+fn gmio_burst(words: u32) -> u32 {
+    [256, 128]
+        .into_iter()
+        .find(|bytes| words.is_multiple_of(bytes / 4))
+        .unwrap_or(64)
+}
 
 /// The throughput every GMIO asks of the NoC, in MB/s.
 const GMIO_MBPS: u32 = 1000;
@@ -589,7 +602,7 @@ impl GraphText<'_> {
                 input,
                 "gmio",
                 format!("g_{name}"),
-                format!("{GMIO_BURST_BYTES}, {GMIO_MBPS}"),
+                format!("{}, {GMIO_MBPS}", gmio_burst(gmio_words(stream)?)),
                 true,
             ),
         };
@@ -853,10 +866,7 @@ fn gmio_run(graph: &str, gmios: &[(&AieStream, bool)]) -> Result<String> {
     let mut replay_wait = String::new();
     for (stream, input) in gmios {
         let name = &stream.name;
-        let words = stream
-            .frame_words()
-            .map_err(|err| XilinxError::AieGraph(err.0))?
-            .unwrap_or(stream.words);
+        let words = gmio_words(stream)?;
         if *input {
             let _ = writeln!(
                 live,
@@ -1362,9 +1372,19 @@ mod tests {
             "{kernel}"
         );
 
+        let mut partition = partition;
+        // A 256-byte burst can corrupt a short frame on a shared GMIO shim.
+        for (elements, bytes) in [(4, 64), (8, 128), (12, 64)] {
+            partition.kernels[0].ports[1].kind = streams(false, vec![1], Some(elements));
+            partition.streams[1].frame = Some(elements);
+            let files = render_graph(&partition, &options)
+                .expect("short frame")
+                .files;
+            let output = format!("g_dst = adf::output_gmio::create(\"dst\", {bytes}, 1000);");
+            assert!(files["graph.cpp"].contains(&output), "{output}");
+        }
         // A frame fitting in u32 words can still exceed u32 bytes. The
         // stack allowance and alignment may cross that boundary too.
-        let mut partition = partition;
         let elements = 1 << 28;
         partition.kernels[0].stack_bytes = Some(u32::MAX);
         partition.kernels[0].ports[1].kind = streams(false, vec![1], Some(elements));
