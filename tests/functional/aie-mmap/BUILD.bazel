@@ -4,6 +4,7 @@ async_mmap."""
 
 load("@rules_cc//cc:defs.bzl", "cc_binary")
 load("@rules_shell//shell:sh_test.bzl", "sh_test")
+load("//bazel:aie_test.bzl", "aie_vck190_test")
 load("//bazel:test_rules.bzl", "aie_sim_test")
 
 cc_binary(
@@ -78,4 +79,19 @@ sh_test(
     ],
     env = {"HYBRID_HOST_ARG": "1088"},
     tags = ["manual"],
+)
+
+# Exercise the compiled AI Engine kernels and the PL movers together.
+aie_vck190_test(
+    name = "aie-mmap-hw-emu",
+    size = "enormous",
+    args = ["--aie-place"],
+    exec_compatible_with = ["@platforms//cpu:x86_64"],
+    headers = ["scale.h"],
+    host = ":aie-mmap-host",
+    kernel = "scale.cpp",
+    package_format = "xo",
+    platform = "xilinx_vck190_base_202520_1",
+    tags = ["manual"],
+    top = "Top",
 )

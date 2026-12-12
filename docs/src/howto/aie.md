@@ -609,7 +609,7 @@ Use the same SD packaging command with your Arm host, `vadd.hw_emu.xclbin`,
 `vadd.hw_emu.xsa` and `vadd.libadf.a`. The graph is already a separate file.
 The VCK5000 uses a PL controller and has no embedded host for this flow.
 
-To test both flows in this repository, set `COMMON` to the extracted
+To test these flows in this repository, set `COMMON` to the extracted
 Versal common image directory containing `Image` and `rootfs.ext4`.
 The tests cross-build their Arm hosts automatically. Use `--config=vck190`
 when building a host separately. Allow time for compilation and packaging
@@ -618,12 +618,16 @@ as well as the emulator, which can run for up to two hours per test.
 ```bash
 bazel test --test_env=VERSAL_COMMON="$COMMON" --test_timeout=10800 \
   //tests/functional/aie-gmio:aie-gmio-hw-emu \
+  //tests/functional/aie-mmap:aie-mmap-hw-emu \
   //tests/functional/aie-roundtrip:aie-roundtrip-hw-emu
 ```
 
-The GMIO test moves frames over two lanes. The round trip sends each
-512-bit element across the PL and AI Engine boundary four times. Both
-tests run the host twice on the same boot.
+Each test runs the host twice on the same boot. The GMIO test moves
+frames over two lanes. The memory test runs the AI Engine kernels and
+their PL movers together, doubling one quarter of the input in place
+with 512-bit accesses and the other three with scalar accesses. The
+round trip sends each 512-bit element across the PL and AI Engine
+boundary four times.
 
 ### Iterating on the AI Engine only
 
