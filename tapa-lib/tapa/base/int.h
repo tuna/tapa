@@ -467,9 +467,13 @@ class int_base {
   range_ref<W, S> operator()(int hi, int lo) & {
     return range_ref<W, S>(*this, hi, lo);
   }
-  u<W> operator()(int hi, int lo) const&;  // defined after u/i
+  u<W> operator()(int hi, int lo) const& {
+    u<W> bits(0);
+    for (int b = lo; b <= hi; ++b) bits.set_bit(b - lo, get_bit(b));
+    return bits;
+  }
   range_ref<W, S> range(int hi, int lo) & { return (*this)(hi, lo); }
-  u<W> range(int hi, int lo) const&;  // defined after u/i
+  u<W> range(int hi, int lo) const& { return (*this)(hi, lo); }
   template <int Hi, int Lo>
   u<Hi - Lo + 1> range() const {
     static_assert(Hi < W && Hi >= Lo && Lo >= 0,
@@ -744,8 +748,6 @@ class int_base {
     }
   }
 
-  u<W> read_range(int hi, int lo) const;  // defined after u/i
-
   int_base& rotate_(int n) {
     const int m = ((n % W) + W) % W;
     const storage t = v_;
@@ -900,23 +902,6 @@ class i : public int_base<W, true> {
   template <int W2, bool S2>
   i(const int_base<W2, S2>& x) : int_base<W, true>(x) {}
 };
-
-// Slice reads by value (u<64> is not a dependent type, so these are
-// defined here, where it is complete).
-template <int W, bool S>
-inline u<W> int_base<W, S>::read_range(int hi, int lo) const {
-  u<W> v(0);
-  for (int b = lo; b <= hi; ++b) v.set_bit(b - lo, get_bit(b));
-  return v;
-}
-template <int W, bool S>
-inline u<W> int_base<W, S>::operator()(int hi, int lo) const& {
-  return read_range(hi, lo);
-}
-template <int W, bool S>
-inline u<W> int_base<W, S>::range(int hi, int lo) const& {
-  return read_range(hi, lo);
-}
 
 namespace internal {
 
@@ -1096,21 +1081,13 @@ class range_ref {
   range_ref& operator=(T value) {
     return *this = typename internal::to_base<T>::type(value);
   }
-  // The low hi-lo+1 bits of @p bits land in bits [lo, hi]; bits above the
-  // 64-bit source are cleared.
-  range_ref& operator=(uint64_t bits) {
-    for (int off = 0; off <= hi_ - lo_; ++off) {
-      ref_.set_bit(lo_ + off, off < 64 ? ((bits >> off) & 1) != 0 : false);
-    }
-    return *this;
-  }
+  range_ref& operator=(uint64_t bits) { return *this = u<64>(bits); }
   template <int W2, bool S2>
   range_ref& operator=(const int_base<W2, S2>& x) {
-    for (int off = 0; off <= hi_ - lo_; ++off) {
-      // Beyond the source width: zero-extend unsigned, sign-extend signed.
-      const bool bit = off >= W2 ? (S2 && x.negative()) : x.get_bit(off);
-      ref_.set_bit(lo_ + off, bit);
-    }
+    // Widen or truncate once, before writing any bit. In x(7, 1) = x,
+    // the first write would otherwise overwrite the next source bit.
+    const u<W> bits(x);
+    for (int b = lo_; b <= hi_; ++b) ref_.set_bit(b, bits.get_bit(b - lo_));
     return *this;
   }
   // Both spellings of a proxy-to-proxy copy go through the full-width
@@ -1131,9 +1108,8 @@ class range_ref {
   }
 
   u<W> value() const {
-    u<W> v(0);
-    for (int b = lo_; b <= hi_; ++b) v.set_bit(b - lo_, ref_.get_bit(b));
-    return v;
+    const auto& source = ref_;
+    return source(hi_, lo_);
   }
 
  private:
@@ -1192,31 +1168,12 @@ class concat_ref {
   concat_ref& operator=(T value) {
     return *this = typename internal::to_base<T>::type(value);
   }
-  concat_ref& operator=(uint64_t bits) {
-    for (int d = 0; d < W1 + W2; ++d) {
-      const bool bit = d < 64 ? ((bits >> d) & 1) != 0 : false;
-      if (d < W2) {
-        lo_.set_bit(d, bit);
-      } else {
-        hi_.set_bit(d - W2, bit);
-      }
-    }
-    return *this;
-  }
+  concat_ref& operator=(uint64_t bits) { return *this = u<64>(bits); }
   template <int W3, bool S3>
   concat_ref& operator=(const int_base<W3, S3>& x) {
-    // Via a temporary of the full width: bounds-safe extension of any
-    // source (the vendor semantic: zero/sign-extend into the halves),
-    // so every bit past the source width is already the extension.
-    const u<W1 + W2> tmp(x);
-    for (int d = 0; d < W1 + W2; ++d) {
-      const bool bit = tmp.get_bit(d);
-      if (d < W2) {
-        lo_.set_bit(d, bit);
-      } else {
-        hi_.set_bit(d - W2, bit);
-      }
-    }
+    const u<W1 + W2> bits(x);
+    lo_ = bits;
+    hi_ = bits >> W2;
     return *this;
   }
   concat_ref& operator=(const concat_ref& o) { return *this = o.value(); }

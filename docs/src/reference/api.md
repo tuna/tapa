@@ -442,6 +442,8 @@ Semantics mirror the vendor types:
 - Mixed-sign division and remainder convert at one bit above the wider width, using the wider operand's signedness (signed on an equal-width tie). Division then truncates toward zero, and the remainder takes the converted dividend's sign.
 - A builtin integer divided by a `tapa::u`/`tapa::i`, or taken modulo one, gets the type the vendor gives it, that of the reverse operation, and the exact result truncates into it, as in hardware: `1000 / tapa::i<8>(3)` is a `tapa::i<9>` holding -179.
 - Shifting by a negative amount shifts the other way.
+- Slice assignments read the entire source before writing. If a
+  `tapa::u<8>` named `x` holds 5, then `x(7, 1) = x` leaves it holding 11.
 
 The full surface covers construction from builtins/floats, arithmetic and bitwise operators with builtin mixing, slicing (`x(hi, lo)`, `x.range<Hi, Lo>()`), bit select (`x[i]`, `x.set_bit(i, v)`), concatenation (`tapa::concat(a, b)` and the `(a, b)` form), reductions (`and_reduce`, `or_reduce`, `xor_reduce`, and their complements), conversions (`to_int64`, `to_uint64`, `to_double`, implicit `RetType`), and `reverse()`.
 

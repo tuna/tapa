@@ -215,6 +215,11 @@ TEST(IntTest, SliceWrite) {
   tapa::u<14> s = 0x155;
   a(63, 50) = s;
   EXPECT_EQ(a, 0x05540000deadbeefULL);  // (0x155 << 50) | 0xdeadbeef
+
+  // The right-hand side is the whole value, including bits about to change.
+  tapa::u<8> x = 5;
+  x(7, 1) = x;
+  EXPECT_EQ(x, 11);
 }
 
 TEST(IntTest, SliceAsIndex) {
