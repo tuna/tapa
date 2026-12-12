@@ -6,62 +6,44 @@
 //! output file interleaves `T <time> <unit>` timestamp lines and `TLAST`
 //! markers with the data lines, and every input beat follows a `TLAST`
 //! line, as every beat into the AI Engine carries TLAST on hardware (the
-//! interface holds a lone 32-bit word without it). The live relay writes and
-//! reads both as the data arrives, so each side keeps the partial beat or
-//! line between calls.
+//! interface holds a lone 32-bit word without it). A live input beat must
+//! be visible before the simulator can produce a response.
 
+use std::io::{self, Write};
 use std::num::NonZeroU32;
 
-/// Turns a stream of words into input beat lines.
-pub struct BeatWriter {
-    beat_words: usize,
-    transfer_words: usize,
-    pending: Vec<u32>,
-    pub words: u64,
-}
-
-impl BeatWriter {
-    pub fn new(beat_words: NonZeroU32, transfer_words: NonZeroU32) -> Self {
-        Self {
-            beat_words: beat_words.get() as usize,
-            transfer_words: transfer_words.get() as usize,
-            pending: Vec::new(),
-            words: 0,
+/// Send each complete beat immediately. At end of stream, pad the final
+/// transfer to a whole number of beats and frames.
+pub fn write_beats(
+    mut out: impl Write,
+    beat: NonZeroU32,
+    transfer: NonZeroU32,
+    words: impl IntoIterator<Item = u32>,
+) -> io::Result<()> {
+    let (beat, transfer) = (beat.get(), transfer.get());
+    if !transfer.is_multiple_of(beat) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("a {transfer}-word transfer cannot hold whole {beat}-word beats"),
+        ));
+    }
+    let mut words = words.into_iter().fuse().peekable();
+    let mut line = Vec::new();
+    while words.peek().is_some() {
+        for _ in 0..transfer / beat {
+            line.clear();
+            line.extend_from_slice(b"TLAST\n");
+            for i in 0..beat {
+                if i != 0 {
+                    line.push(b' ');
+                }
+                write!(line, "{}", words.next().unwrap_or(0).cast_signed())?;
+            }
+            line.push(b'\n');
+            out.write_all(&line)?;
         }
     }
-
-    /// The lines of every beat `words` completes.
-    pub fn push(&mut self, words: &[u32]) -> String {
-        self.words += words.len() as u64;
-        self.pending.extend_from_slice(words);
-        let whole = self.pending.len() / self.beat_words * self.beat_words;
-        let out = render(&self.pending[..whole], self.beat_words);
-        self.pending.drain(..whole);
-        out
-    }
-
-    /// The rest, zero-padded to a whole transfer (a whole beat and a whole
-    /// AI Engine frame), once the input has ended.
-    pub fn finish(&mut self) -> String {
-        let total = usize::try_from(self.words).unwrap_or(usize::MAX);
-        let padded = total.next_multiple_of(self.transfer_words);
-        self.pending
-            .resize(self.pending.len() + (padded - total), 0);
-        let out = render(&self.pending, self.beat_words);
-        self.pending.clear();
-        out
-    }
-}
-
-fn render(words: &[u32], beat_words: usize) -> String {
-    let mut out = String::new();
-    for beat in words.chunks(beat_words) {
-        let line: Vec<String> = beat.iter().map(|w| w.cast_signed().to_string()).collect();
-        out.push_str("TLAST\n");
-        out.push_str(&line.join(" "));
-        out.push('\n');
-    }
-    out
+    out.flush()
 }
 
 /// Parses output text as it is appended.
@@ -151,19 +133,29 @@ mod tests {
 
     #[test]
     fn input_beats_pad_to_a_whole_transfer_and_output_timestamps_scale() {
-        let beats = |beat: u32, transfer: u32| {
-            BeatWriter::new(beat.try_into().unwrap(), transfer.try_into().unwrap())
+        let beats = |beat: u32, transfer: u32, words: &[u32]| {
+            let mut text = Vec::new();
+            write_beats(
+                &mut text,
+                beat.try_into().unwrap(),
+                transfer.try_into().unwrap(),
+                words.iter().copied(),
+            )
+            .unwrap();
+            String::from_utf8(text).unwrap()
         };
-        let mut writer = beats(4, 4);
-        assert_eq!(writer.push(&[1, 2, 3]), "");
-        assert_eq!(writer.push(&[0xffff_ffff, 5]), "TLAST\n1 2 3 -1\n");
-        assert_eq!(writer.finish(), "TLAST\n5 0 0 0\n");
-        let mut frames = beats(2, 4);
-        assert_eq!(frames.push(&[1, 2]), "TLAST\n1 2\n");
-        assert_eq!(frames.finish(), "TLAST\n0 0\n", "a partial frame is padded");
+        assert_eq!(
+            beats(4, 4, &[1, 2, 3, 0xffff_ffff, 5]),
+            "TLAST\n1 2 3 -1\nTLAST\n5 0 0 0\n"
+        );
+        assert_eq!(
+            beats(2, 4, &[1, 2]),
+            "TLAST\n1 2\nTLAST\n0 0\n",
+            "a partial frame is padded"
+        );
         // aiesimulator applies a `TLAST` line to the beat after it: a lone
         // word with its `TLAST` after it waited forever in the interface.
-        assert_eq!(beats(1, 1).push(&[63]), "TLAST\n63\n");
+        assert_eq!(beats(1, 1, &[63]), "TLAST\n63\n");
 
         let mut parser = LineParser::default();
         let mut words = Vec::new();

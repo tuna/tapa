@@ -29,7 +29,7 @@ mod plio;
 use std::collections::{BTreeMap, VecDeque};
 use std::fmt::Write as _;
 use std::fs::{File, OpenOptions};
-use std::io::{Read, Write};
+use std::io::{BufWriter, Read};
 use std::os::unix::fs::OpenOptionsExt;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -259,10 +259,12 @@ impl AieSimDevice {
             })??;
             let file = plio_file(dir.path(), plio, gmio);
             if plio.input {
-                let mut beats = plio::BeatWriter::new(plio.beat_words, plio.transfer_words);
-                let mut text = beats.push(&words);
-                text.push_str(&beats.finish());
-                std::fs::write(file, text)?;
+                plio::write_beats(
+                    BufWriter::new(File::create(file)?),
+                    plio.beat_words,
+                    plio.transfer_words,
+                    words,
+                )?;
             } else {
                 if gmio {
                     let frame = plio.transfer_words.get() as usize;
@@ -317,7 +319,7 @@ impl AieSimDevice {
             };
             failure = failure.or(error);
         }
-        if failure.is_none() {
+        if failure.is_none() && !run.expected.is_empty() {
             failure = check_outputs(&run.expected).err();
         }
         if let Some(error) = failure {
@@ -443,7 +445,9 @@ impl Device for AieSimDevice {
             AieSimulation::Replay => {
                 let mut copies = Workers::default();
                 for ((port, _), queue) in self.streams().zip(queues) {
-                    copies.start(port, move |plio, stop| Ok(record(&queue, plio, stop)))?;
+                    copies.start(port, move |plio, stop| {
+                        Ok(queue_words(&queue, plio, stop).collect())
+                    })?;
                 }
                 State::Recording { dir, copies }
             }
@@ -513,14 +517,36 @@ const fn eot_offset(plio: &Plio) -> usize {
     plio.element_words.get() as usize * 4
 }
 
-/// The element's data as little-endian 32-bit words.
-fn element_words(slot: &[u8], plio: &Plio) -> Vec<u32> {
-    slot[..eot_offset(plio)]
-        .as_chunks::<4>()
-        .0
-        .iter()
-        .map(|w| u32::from_le_bytes(*w))
-        .collect()
+/// The same little-endian word stream feeds the live pipe and replay.
+/// A queue slot belongs to one element, followed by its end-of-transmission flag.
+fn queue_words<'a>(
+    queue: &'a SharedMemoryQueue,
+    plio: &Plio,
+    stop: &'a AtomicBool,
+) -> impl Iterator<Item = u32> + 'a {
+    let end = eot_offset(plio);
+    let mut pos = end;
+    let mut slot = vec![0; queue.width()];
+    std::iter::from_fn(move || {
+        if pos == end {
+            loop {
+                if stop.load(Ordering::Acquire) {
+                    return None;
+                }
+                if queue.pop_into(&mut slot) {
+                    break;
+                }
+                std::thread::sleep(POLL);
+            }
+            if slot[end] != 0 {
+                return None;
+            }
+            pos = 0;
+        }
+        let word = slot.as_chunks::<4>().0[pos / 4];
+        pos += 4;
+        Some(u32::from_le_bytes(word))
+    })
 }
 
 /// Whether the queue's slots can hold the PLIO's elements and their flag.
@@ -545,7 +571,7 @@ fn relay_input(
 ) -> Result<()> {
     // The open fails with ENXIO until the simulator opens the pipe to read,
     // which it may never do if the graph ends first.
-    let mut pipe = loop {
+    let pipe = loop {
         match OpenOptions::new()
             .write(true)
             .custom_flags(libc::O_NONBLOCK)
@@ -562,35 +588,14 @@ fn relay_input(
         }
     };
     set_blocking(&pipe)?;
-    let mut beats = plio::BeatWriter::new(plio.beat_words, plio.transfer_words);
-    let mut element = vec![0u8; queue.width()];
-    loop {
-        if !queue.pop_into(&mut element) {
-            if exited.load(Ordering::Acquire) {
-                return Ok(());
-            }
-            std::thread::sleep(POLL);
-            continue;
-        }
-        if element[eot_offset(plio)] != 0 {
-            break;
-        }
-        let lines = beats.push(&element_words(&element, plio));
-        if write_lines(&mut pipe, &lines)?.is_none() {
-            return Ok(());
-        }
-    }
-    let rest = beats.finish();
-    write_lines(&mut pipe, &rest)?;
-    Ok(())
-}
-
-/// `Some(())` once written, `None` when the simulator closed the pipe.
-fn write_lines(pipe: &mut File, lines: &str) -> Result<Option<()>> {
-    match pipe.write_all(lines.as_bytes()) {
-        Ok(()) => Ok(Some(())),
-        Err(e) if e.kind() == std::io::ErrorKind::BrokenPipe => Ok(None),
-        Err(e) => Err(e.into()),
+    match plio::write_beats(
+        pipe,
+        plio.beat_words,
+        plio.transfer_words,
+        queue_words(queue, plio, exited),
+    ) {
+        Err(e) if e.kind() == std::io::ErrorKind::BrokenPipe => Ok(()),
+        result => Ok(result?),
     }
 }
 
@@ -655,21 +660,4 @@ fn relay_output(
         words.drain(..whole);
     }
     Ok(())
-}
-
-/// The host's copy of a stream -> words, until the host closes the copy.
-fn record(queue: &SharedMemoryQueue, plio: &Plio, stop: &AtomicBool) -> Vec<u32> {
-    let mut element = vec![0u8; queue.width()];
-    let mut words = Vec::new();
-    while !stop.load(Ordering::Acquire) {
-        if !queue.pop_into(&mut element) {
-            std::thread::sleep(POLL);
-            continue;
-        }
-        if element[eot_offset(plio)] != 0 {
-            break;
-        }
-        words.extend(element_words(&element, plio));
-    }
-    words
 }
