@@ -57,6 +57,23 @@ pub struct ArgSpec {
     pub name: String,
     pub id: u32,
     pub kind: ArgKind,
+    /// C type from kernel.xml, used by XRT to pass a scalar by value.
+    pub host_type: String,
+    /// Control register as declared by kernel.xml, when present.
+    pub offset: Option<u32>,
+}
+
+impl ArgSpec {
+    /// An argument without Vitis XML annotations.
+    pub fn new(id: u32, name: String, kind: ArgKind) -> Self {
+        Self {
+            id,
+            name,
+            kind,
+            host_type: String::new(),
+            offset: None,
+        }
+    }
 }
 
 #[derive(Debug, Clone)]

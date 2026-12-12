@@ -462,11 +462,11 @@ mod tests {
         KernelSpec {
             top_name: "Top".to_owned(),
             mode,
-            args: vec![ArgSpec {
-                name: "n".to_owned(),
-                id: 0,
-                kind: ArgKind::Scalar { width: 32 },
-            }],
+            args: vec![ArgSpec::new(
+                0,
+                "n".to_owned(),
+                ArgKind::Scalar { width: 32 },
+            )],
             part_num: None,
             verilog_files: vec![],
             tcl_files: vec![],

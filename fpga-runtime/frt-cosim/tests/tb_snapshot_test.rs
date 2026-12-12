@@ -19,29 +19,25 @@ fn hls_spec() -> KernelSpec {
         memories: Vec::new(),
         rings: Vec::new(),
         args: vec![
-            ArgSpec {
-                name: "a".into(),
-                id: 0,
-                kind: ArgKind::Mmap {
+            ArgSpec::new(
+                0,
+                "a".into(),
+                ArgKind::Mmap {
                     data_width: 512,
                     addr_width: 64,
                 },
-            },
-            ArgSpec {
-                name: "n".into(),
-                id: 1,
-                kind: ArgKind::Scalar { width: 32 },
-            },
-            ArgSpec {
-                name: "s".into(),
-                id: 2,
-                kind: ArgKind::Stream {
+            ),
+            ArgSpec::new(1, "n".into(), ArgKind::Scalar { width: 32 }),
+            ArgSpec::new(
+                2,
+                "s".into(),
+                ArgKind::Stream {
                     width: 32,
                     depth: 16,
                     dir: StreamDir::In,
                     protocol: frt_cosim::metadata::StreamProtocol::ApFifo,
                 },
-            },
+            ),
         ],
     }
 }
@@ -59,29 +55,25 @@ fn vitis_spec() -> KernelSpec {
         memories: Vec::new(),
         rings: Vec::new(),
         args: vec![
-            ArgSpec {
-                name: "a".into(),
-                id: 0,
-                kind: ArgKind::Mmap {
+            ArgSpec::new(
+                0,
+                "a".into(),
+                ArgKind::Mmap {
                     data_width: 32,
                     addr_width: 64,
                 },
-            },
-            ArgSpec {
-                name: "s".into(),
-                id: 1,
-                kind: ArgKind::Stream {
+            ),
+            ArgSpec::new(
+                1,
+                "s".into(),
+                ArgKind::Stream {
                     width: 32,
                     depth: 8,
                     dir: StreamDir::In,
                     protocol: frt_cosim::metadata::StreamProtocol::Axis,
                 },
-            },
-            ArgSpec {
-                name: "n".into(),
-                id: 2,
-                kind: ArgKind::Scalar { width: 32 },
-            },
+            ),
+            ArgSpec::new(2, "n".into(), ArgKind::Scalar { width: 32 }),
         ],
     }
 }
@@ -99,21 +91,17 @@ fn vitis_stream_out_spec() -> KernelSpec {
         memories: Vec::new(),
         rings: Vec::new(),
         args: vec![
-            ArgSpec {
-                name: "n".into(),
-                id: 0,
-                kind: ArgKind::Scalar { width: 32 },
-            },
-            ArgSpec {
-                name: "s_out".into(),
-                id: 1,
-                kind: ArgKind::Stream {
+            ArgSpec::new(0, "n".into(), ArgKind::Scalar { width: 32 }),
+            ArgSpec::new(
+                1,
+                "s_out".into(),
+                ArgKind::Stream {
                     width: 32,
                     depth: 8,
                     dir: StreamDir::Out,
                     protocol: frt_cosim::metadata::StreamProtocol::Axis,
                 },
-            },
+            ),
         ],
     }
 }
@@ -140,31 +128,27 @@ fn two_stream_out_spec(mode: Mode) -> KernelSpec {
         memories: Vec::new(),
         rings: Vec::new(),
         args: vec![
-            ArgSpec {
-                name: "n".into(),
-                id: 0,
-                kind: ArgKind::Scalar { width: 32 },
-            },
-            ArgSpec {
-                name: "s_out".into(),
-                id: 1,
-                kind: ArgKind::Stream {
+            ArgSpec::new(0, "n".into(), ArgKind::Scalar { width: 32 }),
+            ArgSpec::new(
+                1,
+                "s_out".into(),
+                ArgKind::Stream {
                     width: 32,
                     depth: 8,
                     dir: StreamDir::Out,
                     protocol: protocol.clone(),
                 },
-            },
-            ArgSpec {
-                name: "t_out".into(),
-                id: 2,
-                kind: ArgKind::Stream {
+            ),
+            ArgSpec::new(
+                2,
+                "t_out".into(),
+                ArgKind::Stream {
                     width: 32,
                     depth: 8,
                     dir: StreamDir::Out,
                     protocol,
                 },
-            },
+            ),
         ],
     }
 }
@@ -182,19 +166,15 @@ fn banked_hls_spec() -> KernelSpec {
         memories: Vec::new(),
         rings: Vec::new(),
         args: vec![
-            ArgSpec {
-                name: "chan[0]".into(),
-                id: 0,
-                kind: ArgKind::Mmap {
+            ArgSpec::new(
+                0,
+                "chan[0]".into(),
+                ArgKind::Mmap {
                     data_width: 512,
                     addr_width: 64,
                 },
-            },
-            ArgSpec {
-                name: "n".into(),
-                id: 1,
-                kind: ArgKind::Scalar { width: 32 },
-            },
+            ),
+            ArgSpec::new(1, "n".into(), ArgKind::Scalar { width: 32 }),
         ],
     }
 }
@@ -212,21 +192,17 @@ fn hls_stream_out_spec() -> KernelSpec {
         memories: Vec::new(),
         rings: Vec::new(),
         args: vec![
-            ArgSpec {
-                name: "n".into(),
-                id: 0,
-                kind: ArgKind::Scalar { width: 32 },
-            },
-            ArgSpec {
-                name: "s_out".into(),
-                id: 1,
-                kind: ArgKind::Stream {
+            ArgSpec::new(0, "n".into(), ArgKind::Scalar { width: 32 }),
+            ArgSpec::new(
+                1,
+                "s_out".into(),
+                ArgKind::Stream {
                     width: 32,
                     depth: 16,
                     dir: StreamDir::Out,
                     protocol: frt_cosim::metadata::StreamProtocol::ApFifo,
                 },
-            },
+            ),
         ],
     }
 }

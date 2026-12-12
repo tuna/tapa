@@ -631,14 +631,14 @@ fn cosim_aligned_narrow_incr_bursts_use_requested_bytes_and_bus_lanes() {
     let spec = KernelSpec {
         top_name: "narrow_axi_incr".into(),
         mode: Mode::Hls,
-        args: vec![ArgSpec {
-            name: "a".into(),
-            id: 0,
-            kind: ArgKind::Mmap {
+        args: vec![ArgSpec::new(
+            0,
+            "a".into(),
+            ArgKind::Mmap {
                 data_width: 64,
                 addr_width: 64,
             },
-        }],
+        )],
         part_num: None,
         verilog_files: vec![Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../tapa-core/testdata/rtl/narrow_axi_incr.v")],

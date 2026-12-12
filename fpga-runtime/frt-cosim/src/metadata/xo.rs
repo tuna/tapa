@@ -40,10 +40,8 @@ pub(super) fn check_register_offsets(
         if matches!(arg.kind, ArgKind::Stream { .. }) {
             continue;
         }
-        let (Some(&declared), Some(decoded)) = (
-            parsed.offsets.get(&arg.id),
-            register_offset(slave, &arg.name),
-        ) else {
+        let (Some(declared), Some(decoded)) = (arg.offset, register_offset(slave, &arg.name))
+        else {
             continue;
         };
         if declared != decoded {

@@ -58,11 +58,8 @@ pub fn spec_from_task_graph(graph: &TaskGraph) -> Result<KernelSpec> {
             }
         };
         for name in port.kernel_arg_names(Target::XilinxHls) {
-            args.push(ArgSpec {
-                name,
-                id: u32::try_from(args.len()).expect("kernel argument count fits u32"),
-                kind: kind.clone(),
-            });
+            let id = u32::try_from(args.len()).expect("kernel argument count fits u32");
+            args.push(ArgSpec::new(id, name, kind.clone()));
         }
     }
 

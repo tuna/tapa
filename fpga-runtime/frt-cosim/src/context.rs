@@ -208,24 +208,24 @@ mod tests {
             memories: Vec::new(),
             rings: Vec::new(),
             args: vec![
-                ArgSpec {
-                    name: "a".into(),
-                    id: 0,
-                    kind: ArgKind::Mmap {
+                ArgSpec::new(
+                    0,
+                    "a".into(),
+                    ArgKind::Mmap {
                         data_width: 512,
                         addr_width: 64,
                     },
-                },
-                ArgSpec {
-                    name: "s".into(),
-                    id: 1,
-                    kind: ArgKind::Stream {
+                ),
+                ArgSpec::new(
+                    1,
+                    "s".into(),
+                    ArgKind::Stream {
                         width: 32,
                         depth: 8,
                         dir: StreamDir::In,
                         protocol: crate::metadata::StreamProtocol::ApFifo,
                     },
-                },
+                ),
             ],
         }
     }

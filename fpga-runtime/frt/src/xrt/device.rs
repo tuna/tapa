@@ -656,12 +656,11 @@ impl Device for XrtDevice {
                         width,
                         self.scalars.get(&arg.id).map(std::vec::Vec::as_slice),
                     );
-                    let host_type = self.meta.host_types.get(&arg.id).map_or("", String::as_str);
                     let index = c_int::try_from(arg.id)
                         .map_err(|e| FrtError::Xrt(format!("argument index {}: {e}", arg.id)))?;
                     // Each value has the type XRT reads for this argument
                     // (see `va_scalar`).
-                    let rc = match va_scalar(arg.id, host_type, &raw)? {
+                    let rc = match va_scalar(arg.id, &arg.host_type, &raw)? {
                         // SAFETY: live run handle; XRT reads a 32-bit word.
                         VaScalar::U32(v) => unsafe { (self.api.run_set_arg)(self.run, index, v) },
                         // SAFETY: live run handle; XRT reads a `size_t`.
@@ -847,16 +846,14 @@ mod tests {
                 platform: String::new(),
                 target: XclbinTarget::Flat,
                 aie_pl_control: false,
-                args: vec![ArgSpec {
-                    name: "a".into(),
-                    id: 0,
-                    kind: ArgKind::Mmap {
+                args: vec![ArgSpec::new(
+                    0,
+                    "a".into(),
+                    ArgKind::Mmap {
                         data_width: 32,
                         addr_width: 64,
                     },
-                }],
-                host_types: std::collections::HashMap::new(),
-                offsets: std::collections::HashMap::new(),
+                )],
             },
             api: &API,
             device: fake.handle(),

@@ -90,11 +90,11 @@ mod tests {
         let spec = KernelSpec {
             top_name: "Top".to_owned(),
             mode: Mode::Vitis,
-            args: vec![ArgSpec {
-                name: "value".to_owned(),
-                id: 0,
-                kind: ArgKind::Scalar { width: 32 },
-            }],
+            args: vec![ArgSpec::new(
+                0,
+                "value".to_owned(),
+                ArgKind::Scalar { width: 32 },
+            )],
             part_num: None,
             verilog_files: vec![],
             tcl_files: vec![],

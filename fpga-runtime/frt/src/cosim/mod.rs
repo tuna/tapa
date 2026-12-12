@@ -928,14 +928,14 @@ mod tests {
 
     fn make_test_device_with_mmap(resume_from_post_sim: bool) -> CosimDevice {
         let mut dev = make_test_device(0.01);
-        dev.spec.args = vec![ArgSpec {
-            name: "buf0".to_owned(),
-            id: 0,
-            kind: ArgKind::Mmap {
+        dev.spec.args = vec![ArgSpec::new(
+            0,
+            "buf0".to_owned(),
+            ArgKind::Mmap {
                 data_width: 32,
                 addr_width: 64,
             },
-        }];
+        )];
         dev.arg_names = dev
             .spec
             .args
@@ -1049,24 +1049,24 @@ mod tests {
         let mut host_word = 10u32;
         let mut dev = make_test_device(5.0);
         dev.spec.args = vec![
-            ArgSpec {
-                name: "buf0".to_owned(),
-                id: 0,
-                kind: ArgKind::Mmap {
+            ArgSpec::new(
+                0,
+                "buf0".to_owned(),
+                ArgKind::Mmap {
                     data_width: 32,
                     addr_width: 64,
                 },
-            },
-            ArgSpec {
-                name: "s".to_owned(),
-                id: 1,
-                kind: ArgKind::Stream {
+            ),
+            ArgSpec::new(
+                1,
+                "s".to_owned(),
+                ArgKind::Stream {
                     width: 32,
                     depth: 2,
                     dir: StreamDir::In,
                     protocol: StreamProtocol::ApFifo,
                 },
-            },
+            ),
         ];
         dev.arg_names = HashMap::from([(0, "buf0".to_owned()), (1, "s".to_owned())]);
         dev.ctx = CosimContext::new(&dev.spec).expect("create cosim context");
@@ -1329,26 +1329,26 @@ mod tests {
     fn make_resume_stream_test_device() -> CosimDevice {
         let mut dev = make_test_device(0.01);
         dev.spec.args = vec![
-            ArgSpec {
-                name: "s_in".to_owned(),
-                id: 1,
-                kind: ArgKind::Stream {
+            ArgSpec::new(
+                1,
+                "s_in".to_owned(),
+                ArgKind::Stream {
                     width: 32,
                     depth: 16,
                     dir: StreamDir::In,
                     protocol: StreamProtocol::ApFifo,
                 },
-            },
-            ArgSpec {
-                name: "s_out".to_owned(),
-                id: 2,
-                kind: ArgKind::Stream {
+            ),
+            ArgSpec::new(
+                2,
+                "s_out".to_owned(),
+                ArgKind::Stream {
                     width: 32,
                     depth: 16,
                     dir: StreamDir::Out,
                     protocol: StreamProtocol::ApFifo,
                 },
-            },
+            ),
         ];
         dev.stream_arg_names = declared_stream_args_for_test();
         dev.arg_names = dev.stream_arg_names.clone();
@@ -1461,16 +1461,16 @@ mod tests {
         // Queue names live in system-wide shm; keep them process-unique.
         let stream_name = format!("frt_resume_strict_{}_s", std::process::id());
         let mut dev = make_test_device(0.01);
-        dev.spec.args = vec![ArgSpec {
-            name: stream_name.clone(),
-            id: 1,
-            kind: ArgKind::Stream {
+        dev.spec.args = vec![ArgSpec::new(
+            1,
+            stream_name.clone(),
+            ArgKind::Stream {
                 width: 32,
                 depth: 16,
                 dir: StreamDir::In,
                 protocol: StreamProtocol::ApFifo,
             },
-        }];
+        )];
         dev.arg_names = HashMap::from([(1u32, stream_name.clone())]);
         dev.stream_arg_names = dev.arg_names.clone();
         dev.ctx = CosimContext::new(&dev.spec).expect("create cosim context");

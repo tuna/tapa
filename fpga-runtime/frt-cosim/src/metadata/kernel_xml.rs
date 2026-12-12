@@ -32,12 +32,6 @@ pub struct KernelXml {
     /// The xclbin carries TAPA's PL graph-control kernel.
     pub aie_pl_control: bool,
     pub args: Vec<ArgSpec>,
-    /// Each argument's C type as the XML states it (`int`, `float`,
-    /// `uint64_t`, ...), by argument id: XRT reads a scalar by it.
-    pub host_types: HashMap<u32, String>,
-    /// Each argument's control-register offset as the XML states it, by
-    /// argument id: XRT writes the argument there.
-    pub offsets: HashMap<u32, u32>,
 }
 
 /// Port attributes an `<arg>` defers to: mmap and stream widths live on
@@ -217,14 +211,6 @@ pub fn parse(xml: &str) -> Result<KernelXml> {
         .filter(|port| !port.name.is_empty())
         .map(|port| (port.name.clone(), port))
         .collect();
-    let host_types = raw_args
-        .iter()
-        .map(|arg| (arg.id, arg.c_type.clone()))
-        .collect();
-    let offsets = raw_args
-        .iter()
-        .filter_map(|arg| Some((arg.id, arg.offset?)))
-        .collect();
     // Resolve only after reading all ports: XML child order does not change the ABI.
     let args = raw_args
         .into_iter()
@@ -236,8 +222,6 @@ pub fn parse(xml: &str) -> Result<KernelXml> {
         target,
         aie_pl_control,
         args,
-        host_types,
-        offsets,
     })
 }
 
@@ -335,6 +319,8 @@ fn resolve_arg(arg: RawArg, ports: &HashMap<String, PortInfo>) -> Result<ArgSpec
         name: arg.name,
         id: arg.id,
         kind,
+        host_type: arg.c_type,
+        offset: arg.offset,
     })
 }
 

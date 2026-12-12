@@ -282,14 +282,14 @@ mod tests {
         let spec = KernelSpec {
             top_name: "Top".to_owned(),
             mode: Mode::Vitis,
-            args: vec![ArgSpec {
-                name: "buf".to_owned(),
-                id: 0,
-                kind: ArgKind::Mmap {
+            args: vec![ArgSpec::new(
+                0,
+                "buf".to_owned(),
+                ArgKind::Mmap {
                     data_width: 32,
                     addr_width: 64,
                 },
-            }],
+            )],
             part_num: None,
             verilog_files: vec![],
             tcl_files: vec![],
@@ -326,11 +326,11 @@ mod tests {
         let spec = KernelSpec {
             top_name: "Top".to_owned(),
             mode: Mode::Vitis,
-            args: vec![ArgSpec {
-                name: "value".to_owned(),
-                id: 0,
-                kind: ArgKind::Scalar { width: 64 },
-            }],
+            args: vec![ArgSpec::new(
+                0,
+                "value".to_owned(),
+                ArgKind::Scalar { width: 64 },
+            )],
             part_num: None,
             verilog_files: vec![],
             tcl_files: vec![],
