@@ -1094,6 +1094,15 @@ fn an_ai_engine_upper_task_hands_memory_to_its_tasks() {
         .filter(|p| p.aie_plio.is_some())
         .all(|p| !p.name.contains("__")));
 
+    // Flattening before partition keeps the definitions without adding calls.
+    let flat = crate::flatten(&g).expect("flatten");
+    let projected = project(&flat);
+    for name in ["Reads", "Writes"] {
+        assert_eq!(flat.tasks[name], g.tasks[name]);
+        assert!(!flat.tasks["Top"].tasks.contains_key(name));
+        assert_eq!(projected.tasks["Top"].tasks[name].len(), 2);
+    }
+
     // Dissolving a PL upper with AI Engine children must retain the
     // same mover definitions and produce the same PL invocations.
     g.tasks.get_mut("Split").expect("upper").synth = SynthTarget::Hls;

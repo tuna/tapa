@@ -15,6 +15,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use crate::graph::TaskGraph;
 use crate::instance::{Arg, ArgSource, TaskInstance};
 use crate::interconnect::{EndpointRef, InterconnectDefinition};
+use crate::port::AieMovers;
 use crate::task::{Task, TaskLevel};
 
 /// Index of one original task occurrence in [`FlatProjection::occurrences`].
@@ -160,6 +161,15 @@ pub(crate) fn expansion_counts<'g>(
     Ok(counts)
 }
 
+// PL projection instantiates these after hierarchy transforms. Until
+// then a kernel's memory port is the only reference to its movers.
+fn mover_names(task: &Task) -> impl Iterator<Item = &String> {
+    task.ports
+        .iter()
+        .filter_map(|port| port.aie_movers.as_ref())
+        .flat_map(AieMovers::names)
+}
+
 fn flat_definitions(graph: &TaskGraph) -> Result<BTreeMap<String, Task>, TransformError> {
     let counts = expansion_counts(graph, &graph.top, |_, task| task.level == TaskLevel::Upper)?;
     let mut tasks = BTreeMap::new();
@@ -171,6 +181,15 @@ fn flat_definitions(graph: &TaskGraph) -> Result<BTreeMap<String, Task>, Transfo
         total = total.saturating_add(usize::try_from(copies).unwrap_or(usize::MAX));
         if task.level == TaskLevel::Lower {
             tasks.insert(name.to_owned(), task.clone());
+            for mover in mover_names(task) {
+                if let Some(def) = graph
+                    .tasks
+                    .get(mover)
+                    .filter(|t| t.level == TaskLevel::Lower)
+                {
+                    tasks.entry(mover.clone()).or_insert_with(|| def.clone());
+                }
+            }
         }
     }
     std::alloc::Layout::array::<TaskOccurrence>(total).map_err(|_| {
@@ -183,6 +202,7 @@ fn flat_definitions(graph: &TaskGraph) -> Result<BTreeMap<String, Task>, Transfo
 /// under the top task.
 ///
 /// Each leaf and its FIFO connections are rewritten into the top task's scope.
+/// Generated PL movers remain definitions until PL projection invokes them.
 /// See [`flatten_with_origins`] for the checks on the result.
 pub fn flatten(graph: &TaskGraph) -> Result<TaskGraph, TransformError> {
     Ok(flatten_with_origins(graph)?.flat)
@@ -353,14 +373,7 @@ pub(crate) fn inline_uppers(
         let Some(task) = tasks.remove(&name) else {
             continue;
         };
-        // PL projection instantiates these after inlining. Until then a
-        // kernel's memory port is the only reference to its movers.
-        let movers = task
-            .ports
-            .iter()
-            .filter_map(|port| port.aie_movers.as_ref())
-            .flat_map(|m| m.reads.iter().chain(&m.writes));
-        work.extend(task.tasks.keys().chain(movers).cloned());
+        work.extend(task.tasks.keys().chain(mover_names(&task)).cloned());
         out.tasks.insert(name, task);
     }
     Ok(out)

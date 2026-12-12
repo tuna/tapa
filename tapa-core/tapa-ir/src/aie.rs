@@ -1429,7 +1429,7 @@ impl<'g> Builder<'g> {
             let words = pl.width / u32::BITS;
             Ok::<_, AieError>(self.push_stream(name.clone(), &name, words, None, kind))
         };
-        for mover in movers.reads.iter().chain(&movers.writes) {
+        for mover in movers.names() {
             MEM.resolve(graph, mover, port.width)?;
         }
         let reads = match &movers.reads {

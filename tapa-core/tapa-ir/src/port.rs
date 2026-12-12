@@ -245,6 +245,12 @@ pub struct AieMovers {
     pub writes: Option<String>,
 }
 
+impl AieMovers {
+    pub(crate) fn names(&self) -> impl Iterator<Item = &String> {
+        self.reads.iter().chain(&self.writes)
+    }
+}
+
 impl Port {
     /// Number of indexed stream channels. Archives without a channel count
     /// describe one indexed channel for a plural stream port.
