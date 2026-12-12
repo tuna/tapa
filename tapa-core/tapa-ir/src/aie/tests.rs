@@ -1224,6 +1224,8 @@ fn a_top_on_the_ai_engine_moves_its_stream_arguments_over_gmio() {
 #[test]
 fn where_only_pl_drives_the_graph_a_pl_less_top_gets_rings() {
     let mut g = gmio_graph(Some(16), false);
+    g.tasks.get_mut("Pass").expect("leaf").ports[0].aie_plio = Some(64);
+    g.tasks.get_mut("Top").expect("top").ports[1].aie_plio = Some(128);
     for port in &mut g.tasks.get_mut("Top").expect("top").ports {
         if port.cat.is_stream() {
             port.ring = Some(4);
@@ -1247,33 +1249,14 @@ fn where_only_pl_drives_the_graph_a_pl_less_top_gets_rings() {
         })
         .collect();
     let plio = |input, width| AieStreamKind::Plio { input, width };
+    let frames = Some(RingPlio::Frames);
+    let count = Some(RingPlio::Count);
     assert_eq!(
         streams,
         [
-            (
-                "src_plio",
-                "src",
-                1,
-                Some(16),
-                plio(true, 32),
-                Some(RingPlio::Frames)
-            ),
-            (
-                "dst_plio",
-                "dst",
-                2,
-                Some(8),
-                plio(false, 64),
-                Some(RingPlio::Frames)
-            ),
-            (
-                "dst_count",
-                "dst",
-                1,
-                None,
-                plio(false, 32),
-                Some(RingPlio::Count)
-            ),
+            ("src_plio", "src", 1, Some(16), plio(true, 64), frames),
+            ("dst_plio", "dst", 2, Some(8), plio(false, 128), frames),
+            ("dst_count", "dst", 1, None, plio(false, 32), count),
         ]
     );
 
@@ -1305,8 +1288,8 @@ fn where_only_pl_drives_the_graph_a_pl_less_top_gets_rings() {
             ("src", ArgCategory::Istream, None),
             ("dst", ArgCategory::Ostream, None),
             ("n", ArgCategory::Scalar, None),
-            ("src_plio", ArgCategory::Ostream, Some(32)),
-            ("dst_plio", ArgCategory::Istream, Some(64)),
+            ("src_plio", ArgCategory::Ostream, Some(64)),
+            ("dst_plio", ArgCategory::Istream, Some(128)),
             ("dst_count", ArgCategory::Istream, Some(32)),
         ]
     );
@@ -1321,5 +1304,11 @@ fn where_only_pl_drives_the_graph_a_pl_less_top_gets_rings() {
             ("src".to_string(), true, 16, 4),
             ("dst".to_string(), false, 8, 4)
         ]
+    );
+    g.tasks.get_mut("Forward").expect("upper").ports[1].aie_plio = Some(32);
+    let error = AiePartition::derive(&g, TopFrames::Rings).expect_err("conflicting widths");
+    assert!(
+        error.0.contains("Top.dst") && error.0.contains("Forward.out"),
+        "{error}"
     );
 }

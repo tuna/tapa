@@ -667,6 +667,8 @@ impl AiePartition {
                 match role {
                     RingPlio::Frames => {
                         arg.frame = stream.frame;
+                        // Only the adapter's data port is wired to the PLIO.
+                        arg.aie_plio = None;
                         (&stream.name, arg.ctype.clone(), arg.width)
                     }
                     RingPlio::Count => (&stream.name, "uint32_t".to_string(), 32),
@@ -922,12 +924,29 @@ impl AiePartition {
         {
             return Ok(());
         }
+        let requested = |task: &str, port: &str| {
+            let width = declarations.port(task, port).and_then(|p| p.aie_plio);
+            if let Some(bits) = width.filter(|w| !PLIO_WIDTHS.contains(w)) {
+                return Err(AieError(format!(
+                    "PLIO width of `{task}.{port}` is {bits}, expected 32, 64 or 128"
+                )));
+            }
+            Ok(width)
+        };
         let mut plios = BTreeMap::new();
         for stream in &mut self.streams {
+            // The count and frame PLIOs share a FIFO name. Only the data
+            // PLIO inherits requests along the path from the top argument.
+            if stream.ring == Some(RingPlio::Count) {
+                continue;
+            }
             if let AieStreamKind::Plio { input, width } = &mut stream.kind {
-                if stream.ring.is_none() {
-                    plios.insert(stream.fifo.as_str(), (*input, width, None));
-                }
+                let fifo = stream.fifo.as_str();
+                let previous = requested(&graph.top, fifo)?.map(|bits| {
+                    *width = bits;
+                    (graph.top.as_str(), fifo)
+                });
+                plios.insert(fifo, (*input, width, previous));
             }
         }
         let top = task(graph, &graph.top)?;
@@ -943,14 +962,9 @@ impl AiePartition {
                 });
                 for (&port, &fifo) in &next {
                     let (_, width, previous) = plios.get_mut(fifo).expect("forwarded PLIO");
-                    let Some(bits) = declarations.port(child, port).and_then(|p| p.aie_plio) else {
+                    let Some(bits) = requested(child, port)? else {
                         continue;
                     };
-                    if !PLIO_WIDTHS.contains(&bits) {
-                        return Err(AieError(format!(
-                            "PLIO width of `{child}.{port}` is {bits}, expected 32, 64 or 128"
-                        )));
-                    }
                     if let Some((parent, name)) = previous {
                         if **width != bits {
                             return Err(AieError(format!(

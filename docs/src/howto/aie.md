@@ -294,8 +294,8 @@ ring's frames, unused where GMIO moves them.
 `tapa compile` writes an `.xo` with the graph and the PL controller beside
 it, which `tapa link` links like a hybrid design's. Each output argument
 takes two AI Engine-to-PL PLIOs, its frames and its count: two of the six
-64-bit channels an interface column has in that direction, or three when its
-elements are wider than 64 bits; the PL controller takes one more. With
+64-bit channels an interface column has in that direction, or three when
+the data PLIO is 128 bits wide. The PL controller takes one more. With
 `--skip-aie` the kernel runs in hybrid cosimulation, the AI Engine tasks in
 software ([Hybrid cosimulation](#hybrid-cosimulation));
 `//tests/functional/aie-gmio:aie-gmio-vck5000-hybrid` runs it.
@@ -326,6 +326,13 @@ from another AI Engine task keeps its internal connection. The PL kernel's
 AXIS port uses the widest 32-, 64- or 128-bit beat that divides the element
 width and fits the chosen PLIO. If the PLIO is wider, `v++` handles the
 width conversion.
+
+On a VCK5000, a width set on the top argument or a task it reaches applies
+to the ring's frame data. An output ring's count always uses 32 bits.
+For example, `--aie-plio Pipeline.dst:64` sets the width of `dst_plio`
+and leaves `dst_count` alone. A GMIO connection has no PLIO to configure.
+
+### Automatic placement
 
 Placement and PLIO widths depend on the device, so they stay out of the
 source; a source annotated for the AI Engine still builds for PL when
