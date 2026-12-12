@@ -26,7 +26,7 @@
 
 mod plio;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::fmt::Write as _;
 use std::fs::{File, OpenOptions};
 use std::io::{Read, Write};
@@ -65,35 +65,67 @@ type Expected = (PathBuf, Plio, Vec<u32>);
 
 enum State {
     Idle,
-    /// The simulator runs while every stream is relayed.
-    Live(Run),
-    /// The host's software run is still pushing on the streams.
+    /// The software run feeds copies until it closes all its streams.
     Recording {
-        stop: Arc<AtomicBool>,
-        copies: Vec<JoinHandle<Result<Vec<u32>>>>,
+        dir: tempfile::TempDir,
+        copies: Workers<Vec<u32>>,
     },
-    /// The simulator replays the recorded inputs; the recorded outputs are
-    /// what it must write back.
-    Replaying {
-        run: Run,
-        expected: Vec<Expected>,
-    },
-    Finished {
-        compute_ns: u64,
-    },
+    /// Live simulation or replay of recorded inputs.
+    Running(Run),
+    Finished(u64),
+}
+
+/// A group owns even the threads started before a later spawn failed.
+#[derive(Default)]
+struct Workers<T> {
+    stop: Arc<AtomicBool>,
+    threads: VecDeque<JoinHandle<Result<T>>>,
+}
+
+impl<T: Send + 'static> Workers<T> {
+    fn start(
+        &mut self,
+        plio: &Plio,
+        work: impl FnOnce(&Plio, &AtomicBool) -> Result<T> + Send + 'static,
+    ) -> Result<()> {
+        let (port, stop) = (plio.clone(), Arc::clone(&self.stop));
+        self.threads.push_back(
+            std::thread::Builder::new()
+                .name(format!("aiesim-{}", plio.name))
+                .spawn(move || work(&port, &stop))?,
+        );
+        Ok(())
+    }
+}
+
+impl<T> Drop for Workers<T> {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Release);
+        for worker in self.threads.drain(..) {
+            let _ = worker.join();
+        }
+    }
 }
 
 struct Run {
-    // The simulator runs inside it; kept until the run is reaped.
-    dir: tempfile::TempDir,
-    log: PathBuf,
     child: Child,
     started: Instant,
     exited: Arc<AtomicBool>,
-    /// The host killed the run: an output stops waiting for the host to
-    /// take its elements, which it may never do.
-    killed: Arc<AtomicBool>,
-    relays: Vec<JoinHandle<Result<()>>>,
+    relays: Workers<()>,
+    expected: Vec<Expected>,
+    // Keep the simulator files alive through the last relay.
+    dir: tempfile::TempDir,
+}
+
+impl Drop for Run {
+    fn drop(&mut self) {
+        // try_wait reaps an exited child. Its pid is no longer ours to signal.
+        if !self.exited.load(Ordering::Acquire) {
+            kill_group(&self.child);
+            let _ = self.child.wait();
+            self.exited.store(true, Ordering::Release);
+        }
+    }
 }
 
 impl AieSimDevice {
@@ -116,11 +148,13 @@ impl AieSimDevice {
         })
     }
 
-    fn queue(&self, plio: &Plio) -> Result<String> {
-        self.streams
-            .get(&plio.index)
-            .cloned()
-            .ok_or_else(|| FrtError::AieSim(format!("the stream `{}` was never bound", plio.name)))
+    fn queue(&self, plio: &Plio) -> Result<SharedMemoryQueue> {
+        let path = self.streams.get(&plio.index).ok_or_else(|| {
+            FrtError::AieSim(format!("the stream `{}` was never bound", plio.name))
+        })?;
+        let queue = SharedMemoryQueue::open(path)?;
+        check_width(&queue, plio)?;
+        Ok(queue)
     }
 
     /// A fresh run directory beside the package's graph, holding the
@@ -140,10 +174,9 @@ impl AieSimDevice {
         Ok(dir)
     }
 
-    fn spawn(&self, dir: tempfile::TempDir) -> Result<Run> {
+    fn spawn(&self, dir: tempfile::TempDir, expected: Vec<Expected>) -> Result<Run> {
         let simulator = self.manifest.simulator;
-        let log = dir.path().join("simulator.log");
-        let out = File::create(&log)?;
+        let out = File::create(dir.path().join("simulator.log"))?;
         // The simulator signals its whole process group when it exits, so it
         // gets one of its own instead of the host program's.
         let program = match simulator {
@@ -177,12 +210,11 @@ impl AieSimDevice {
             })?;
         Ok(Run {
             dir,
-            log,
+            expected,
             child,
             started: Instant::now(),
             exited: Arc::new(AtomicBool::new(false)),
-            killed: Arc::new(AtomicBool::new(false)),
-            relays: Vec::new(),
+            relays: Workers::default(),
         })
     }
 
@@ -195,56 +227,33 @@ impl AieSimDevice {
             .chain(self.manifest.gmios.iter().map(|g| (g, true)))
     }
 
-    fn start_live(&self) -> Result<Run> {
-        let dir = self.run_dir()?;
+    fn start_live(&self, dir: tempfile::TempDir, queues: Vec<SharedMemoryQueue>) -> Result<Run> {
         for (plio, gmio) in self.streams().filter(|(plio, _)| plio.input) {
             make_fifo(&plio_file(dir.path(), plio, gmio))?;
         }
-        let mut run = self.spawn(dir)?;
-        for (plio, gmio) in self.streams() {
-            let queue = self.queue(plio)?;
+        let mut run = self.spawn(dir, Vec::new())?;
+        for ((plio, gmio), queue) in self.streams().zip(queues) {
             let file = plio_file(run.dir.path(), plio, gmio);
-            let (relay, exited, killed) = (
-                plio.clone(),
-                Arc::clone(&run.exited),
-                Arc::clone(&run.killed),
-            );
-            let handle = std::thread::Builder::new()
-                .name(format!("aiesim-{}", plio.name))
-                .spawn(move || {
-                    block_sigpipe();
-                    if relay.input {
-                        relay_input(&file, &queue, &relay, &exited)
-                    } else {
-                        relay_output(&file, &queue, &relay, &exited, &killed)
-                    }
-                })?;
-            run.relays.push(handle);
+            let exited = Arc::clone(&run.exited);
+            run.relays.start(plio, move |port, stop| {
+                block_sigpipe();
+                if port.input {
+                    relay_input(&file, &queue, port, &exited)
+                } else {
+                    relay_output(&file, &queue, port, &exited, stop)
+                }
+            })?;
         }
         Ok(run)
     }
 
-    fn start_recording(&self) -> Result<State> {
-        let stop = Arc::new(AtomicBool::new(false));
-        let mut copies = Vec::new();
-        for (plio, _) in self.streams() {
-            let queue = self.queue(plio)?;
-            let (copy, stop) = (plio.clone(), Arc::clone(&stop));
-            let handle = std::thread::Builder::new()
-                .name(format!("aiesim-{}", plio.name))
-                .spawn(move || record(&queue, &copy, &stop))?;
-            copies.push(handle);
-        }
-        Ok(State::Recording { stop, copies })
-    }
-
-    fn start_replay(&self, copies: Vec<JoinHandle<Result<Vec<u32>>>>) -> Result<State> {
-        let dir = self.run_dir()?;
+    fn start_replay(&self, dir: tempfile::TempDir, mut copies: Workers<Vec<u32>>) -> Result<Run> {
         let mut expected = Vec::new();
         let mut frames = String::new();
         // Copies and relays are launched in manifest order. Keep the
         // argument and file location on the manifest throughout the run.
-        for ((plio, gmio), handle) in self.streams().zip(copies) {
+        for (plio, gmio) in self.streams() {
+            let handle = copies.threads.pop_front().expect("one copy per stream");
             let words = handle.join().map_err(|_panic| {
                 FrtError::AieSim(format!("the copy of `{}` panicked", plio.name))
             })??;
@@ -263,20 +272,42 @@ impl AieSimDevice {
             }
         }
         std::fs::write(dir.path().join(GMIO_FRAMES_FILE), frames)?;
-        Ok(State::Replaying {
-            run: self.spawn(dir)?,
-            expected,
-        })
+        self.spawn(dir, expected)
     }
 
-    fn reap(&mut self, mut run: Run, expected: &[Expected]) -> Result<()> {
+    /// A replay starts once every copy has closed. A poll observes child
+    /// completion, but leaves the relays for finish or cancellation.
+    fn advance(&mut self, wait: bool) -> Result<bool> {
+        let mut run = match std::mem::replace(&mut self.state, State::Finished(0)) {
+            State::Running(run) => run,
+            State::Recording { dir, copies }
+                if wait || copies.threads.iter().all(JoinHandle::is_finished) =>
+            {
+                self.start_replay(dir, copies)?
+            }
+            state @ (State::Idle | State::Recording { .. } | State::Finished(_)) => {
+                self.state = state;
+                return Ok(matches!(self.state, State::Finished(_)));
+            }
+        };
+        if wait {
+            self.reap(run)?;
+            return Ok(true);
+        }
+        let status = run.child.try_wait();
+        if matches!(status, Ok(Some(_))) {
+            run.exited.store(true, Ordering::Release);
+        }
+        self.state = State::Running(run);
+        Ok(status?.is_some())
+    }
+
+    fn reap(&mut self, mut run: Run) -> Result<()> {
         let status = run.child.wait()?;
         run.exited.store(true, Ordering::Release);
-        self.state = State::Finished {
-            compute_ns: crate::elapsed_ns(run.started),
-        };
+        self.state = State::Finished(crate::elapsed_ns(run.started));
         let mut failure = (!status.success()).then_some(FrtError::SimFailed(status));
-        for ((plio, _), handle) in self.streams().zip(run.relays) {
+        for ((plio, _), handle) in self.streams().zip(run.relays.threads.drain(..)) {
             let error = match handle.join() {
                 Ok(result) => result.err(),
                 Err(_) => Some(FrtError::AieSim(format!(
@@ -286,11 +317,11 @@ impl AieSimDevice {
             };
             failure = failure.or(error);
         }
-        if failure.is_none() && !expected.is_empty() {
-            failure = check_outputs(expected).err();
+        if failure.is_none() {
+            failure = check_outputs(&run.expected).err();
         }
         if let Some(error) = failure {
-            if let Ok(text) = std::fs::read_to_string(&run.log) {
+            if let Ok(text) = std::fs::read_to_string(run.dir.path().join("simulator.log")) {
                 let lines: Vec<&str> = text.lines().collect();
                 eprintln!("{}", lines[lines.len().saturating_sub(30)..].join("\n"));
             }
@@ -398,85 +429,47 @@ impl Device for AieSimDevice {
     }
 
     fn exec(&mut self) -> Result<()> {
+        if matches!(self.state, State::Running(_) | State::Recording { .. }) {
+            return Err(FrtError::AieSim("a simulation is already active".into()));
+        }
+        // Validate the complete launch before a worker can consume any queue.
+        let dir = self.run_dir()?;
+        let queues = self
+            .streams()
+            .map(|(port, _)| self.queue(port))
+            .collect::<Result<Vec<_>>>()?;
         self.state = match self.manifest.simulator {
-            AieSimulation::Live => State::Live(self.start_live()?),
-            AieSimulation::Replay => self.start_recording()?,
+            AieSimulation::Live => State::Running(self.start_live(dir, queues)?),
+            AieSimulation::Replay => {
+                let mut copies = Workers::default();
+                for ((port, _), queue) in self.streams().zip(queues) {
+                    copies.start(port, move |plio, stop| Ok(record(&queue, plio, stop)))?;
+                }
+                State::Recording { dir, copies }
+            }
         };
         Ok(())
     }
 
     fn finish(&mut self) -> Result<()> {
-        match std::mem::replace(&mut self.state, State::Finished { compute_ns: 0 }) {
-            State::Live(run) => self.reap(run, &[]),
-            State::Recording { copies, .. } => {
-                let replay = self.start_replay(copies)?;
-                self.state = replay;
-                self.finish()
-            }
-            State::Replaying { run, expected } => self.reap(run, &expected),
-            State::Idle => Ok(()),
-            finished @ State::Finished { .. } => {
-                self.state = finished;
-                Ok(())
-            }
-        }
+        self.advance(true).map(drop)
     }
 
     fn kill(&mut self) -> Result<()> {
-        match &mut self.state {
-            State::Live(run) | State::Replaying { run, .. } => {
-                run.killed.store(true, Ordering::Release);
-                kill_group(&run.child);
-            }
-            State::Recording { stop, .. } => {
-                stop.store(true, Ordering::Release);
-                self.state = State::Finished { compute_ns: 0 };
-            }
-            State::Idle | State::Finished { .. } => {}
+        if !matches!(self.state, State::Finished(_)) {
+            self.state = State::Finished(0);
         }
-        self.finish().or(Ok(()))
+        Ok(())
     }
 
-    // A replay starts its simulator once the host has closed every copy.
     fn is_finished(&mut self) -> Result<bool> {
-        if let State::Recording { copies, .. } = &self.state {
-            if copies.iter().all(JoinHandle::is_finished) {
-                let State::Recording { copies, .. } =
-                    std::mem::replace(&mut self.state, State::Finished { compute_ns: 0 })
-                else {
-                    unreachable!("matched just above")
-                };
-                self.state = self.start_replay(copies)?;
-            }
-        }
-        Ok(match &mut self.state {
-            State::Idle | State::Recording { .. } => false,
-            State::Live(run) | State::Replaying { run, .. } => run.child.try_wait()?.is_some(),
-            State::Finished { .. } => true,
-        })
+        self.advance(false)
     }
 
     fn compute_ns(&self) -> u64 {
-        match &self.state {
-            State::Finished { compute_ns } => *compute_ns,
-            State::Idle | State::Live(_) | State::Recording { .. } | State::Replaying { .. } => 0,
-        }
-    }
-}
-
-impl Drop for AieSimDevice {
-    // The simulator runs in its own process group, so nothing else ends it
-    // when the host program stops early.
-    fn drop(&mut self) {
-        match &mut self.state {
-            State::Live(run) | State::Replaying { run, .. } => {
-                run.killed.store(true, Ordering::Release);
-                kill_group(&run.child);
-                let _ = run.child.wait();
-                run.exited.store(true, Ordering::Release);
-            }
-            State::Recording { stop, .. } => stop.store(true, Ordering::Release),
-            State::Idle | State::Finished { .. } => {}
+        match self.state {
+            State::Finished(ns) => ns,
+            State::Idle | State::Recording { .. } | State::Running(_) => 0,
         }
     }
 }
@@ -544,9 +537,12 @@ fn check_width(queue: &SharedMemoryQueue, plio: &Plio) -> Result<()> {
 }
 
 /// Host queue -> named pipe, until the host closes the queue.
-fn relay_input(file: &Path, queue: &str, plio: &Plio, exited: &AtomicBool) -> Result<()> {
-    let queue = SharedMemoryQueue::open(queue)?;
-    check_width(&queue, plio)?;
+fn relay_input(
+    file: &Path,
+    queue: &SharedMemoryQueue,
+    plio: &Plio,
+    exited: &AtomicBool,
+) -> Result<()> {
     // The open fails with ENXIO until the simulator opens the pipe to read,
     // which it may never do if the graph ends first.
     let mut pipe = loop {
@@ -616,13 +612,11 @@ fn set_blocking(file: &File) -> Result<()> {
 /// are dropped.
 fn relay_output(
     file: &Path,
-    queue: &str,
+    queue: &SharedMemoryQueue,
     plio: &Plio,
     exited: &AtomicBool,
     killed: &AtomicBool,
 ) -> Result<()> {
-    let queue = SharedMemoryQueue::open(queue)?;
-    check_width(&queue, plio)?;
     let width = queue.width();
     let per_element = plio.element_words.get() as usize;
     let mut parser = plio::LineParser::default();
@@ -664,22 +658,18 @@ fn relay_output(
 }
 
 /// The host's copy of a stream -> words, until the host closes the copy.
-fn record(queue: &str, plio: &Plio, stop: &AtomicBool) -> Result<Vec<u32>> {
-    let queue = SharedMemoryQueue::open(queue)?;
-    check_width(&queue, plio)?;
+fn record(queue: &SharedMemoryQueue, plio: &Plio, stop: &AtomicBool) -> Vec<u32> {
     let mut element = vec![0u8; queue.width()];
     let mut words = Vec::new();
-    loop {
+    while !stop.load(Ordering::Acquire) {
         if !queue.pop_into(&mut element) {
-            if stop.load(Ordering::Acquire) {
-                return Ok(words);
-            }
             std::thread::sleep(POLL);
             continue;
         }
         if element[eot_offset(plio)] != 0 {
-            return Ok(words);
+            break;
         }
         words.extend(element_words(&element, plio));
     }
+    words
 }

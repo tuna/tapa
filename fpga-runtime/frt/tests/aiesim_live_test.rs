@@ -46,6 +46,33 @@ fn invalid_stream_sizes_fail_when_opening_the_package() {
     }
 }
 
+/// No replay worker may touch a stream until all its bindings are usable.
+#[test]
+fn replay_validates_queues_before_recording() {
+    let root = tempfile::tempdir().expect("package");
+    let mut manifest: serde_json::Value = serde_json::from_str(MANIFEST).expect("manifest");
+    manifest["simulator"] = "aiesim".into();
+    manifest["runtime_parameters"] = serde_json::json!([]);
+    let mut other = manifest["plios"][0].clone();
+    other["index"] = 1.into();
+    other["name"] = "input".into();
+    other["input"] = true.into();
+    manifest["plios"].as_array_mut().expect("plios").push(other);
+    std::fs::write(root.path().join("manifest.json"), manifest.to_string()).expect("manifest");
+    let mut device = frt::open(root.path(), &Simulator::Verilator).expect("open");
+    let output = SharedMemoryQueue::create("replay_output", 1, 5).expect("queue");
+    let narrow = SharedMemoryQueue::create("replay_bad_input", 1, 4).expect("no flag byte");
+    output.try_push(&[37, 0, 0, 0, 0]).expect("first word");
+    for (index, queue) in [(0, &output), (1, &narrow)] {
+        device
+            .set_stream_arg(index, &queue.path().to_string_lossy())
+            .expect("bind");
+    }
+    let error = device.exec().expect_err("short slot");
+    assert!(error.to_string().contains("too narrow"), "{error}");
+    assert!(output.is_full());
+}
+
 /// The host may stop reading an output (it is being interrupted): killing
 /// the run must still return rather than wait for room in the host's queue.
 #[test]
@@ -87,6 +114,8 @@ fn kill_returns_while_the_host_reads_no_more_output() {
         std::thread::sleep(Duration::from_millis(10));
     }
 
+    // A second launch must not orphan the child with its blocked relay.
+    assert!(device.exec().is_err());
     let (killed, result) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
         let _ = killed.send(device.kill().map_err(|error| error.to_string()));
