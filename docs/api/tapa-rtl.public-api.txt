@@ -493,6 +493,7 @@ pub tapa_rtl::module::VerilogModule::parameters: alloc::vec::Vec<tapa_rtl::param
 pub tapa_rtl::module::VerilogModule::ports: alloc::vec::Vec<tapa_rtl::port::Port>
 pub tapa_rtl::module::VerilogModule::signals: alloc::vec::Vec<tapa_rtl::signal::Signal>
 impl tapa_rtl::module::VerilogModule
+pub fn tapa_rtl::module::VerilogModule::declared_names(&self) -> impl core::iter::traits::iterator::Iterator<Item = &str>
 pub fn tapa_rtl::module::VerilogModule::find_port(&self, &str) -> core::option::Option<&tapa_rtl::port::Port>
 pub fn tapa_rtl::module::VerilogModule::find_port_by_affixes(&self, &str, &str) -> core::option::Option<&tapa_rtl::port::Port>
 pub fn tapa_rtl::module::VerilogModule::get_port_of(&self, &str, &str) -> core::option::Option<&tapa_rtl::port::Port>
@@ -901,6 +902,9 @@ pub tapa_rtl::BuilderError::ConflictingDeclaration
 pub tapa_rtl::BuilderError::ConflictingDeclaration::existing: alloc::string::String
 pub tapa_rtl::BuilderError::ConflictingDeclaration::module: alloc::string::String
 pub tapa_rtl::BuilderError::ConflictingDeclaration::required: alloc::string::String
+pub tapa_rtl::BuilderError::ConflictingInstance
+pub tapa_rtl::BuilderError::ConflictingInstance::module: alloc::string::String
+pub tapa_rtl::BuilderError::ConflictingInstance::name: alloc::string::String
 pub tapa_rtl::BuilderError::DeclaredInBody
 pub tapa_rtl::BuilderError::DeclaredInBody::module: alloc::string::String
 pub tapa_rtl::BuilderError::DeclaredInBody::name: alloc::string::String
@@ -979,6 +983,7 @@ pub tapa_rtl::VerilogModule::parameters: alloc::vec::Vec<tapa_rtl::param::Parame
 pub tapa_rtl::VerilogModule::ports: alloc::vec::Vec<tapa_rtl::port::Port>
 pub tapa_rtl::VerilogModule::signals: alloc::vec::Vec<tapa_rtl::signal::Signal>
 impl tapa_rtl::module::VerilogModule
+pub fn tapa_rtl::module::VerilogModule::declared_names(&self) -> impl core::iter::traits::iterator::Iterator<Item = &str>
 pub fn tapa_rtl::module::VerilogModule::find_port(&self, &str) -> core::option::Option<&tapa_rtl::port::Port>
 pub fn tapa_rtl::module::VerilogModule::find_port_by_affixes(&self, &str, &str) -> core::option::Option<&tapa_rtl::port::Port>
 pub fn tapa_rtl::module::VerilogModule::get_port_of(&self, &str, &str) -> core::option::Option<&tapa_rtl::port::Port>

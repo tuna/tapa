@@ -27,6 +27,9 @@ pub enum BuilderError {
     #[error("duplicate signal name: `{0}`")]
     DuplicateSignal(String),
 
+    #[error("module `{module}` already declares the instance name `{name}`")]
+    ConflictingInstance { module: String, name: String },
+
     #[error("module `{module}` declares `{existing}`, but wiring requires `{required}`")]
     ConflictingDeclaration {
         module: String,

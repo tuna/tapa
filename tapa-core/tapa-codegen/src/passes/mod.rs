@@ -12,6 +12,7 @@ pub mod m_axi;
 mod rings;
 mod s_axi;
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 
 use tapa_ir::floorplan::Slot;
@@ -93,16 +94,15 @@ fn checked_children<'a>(
 /// The task owns its existing declarations. Escape the child wires together
 /// so the same distinction applies to local FSMs, retained scopes and leaves.
 fn child_wire_prefix(task: &Task, module: Option<&VerilogModule>, instances: &[String]) -> String {
-    let mut reserved: BTreeSet<_> = task
+    let mut reserved: BTreeSet<Cow<'_, str>> = task
         .ports
         .iter()
         .map(|port| sanitize_array_name(&port.name))
         .chain(task.fifos.keys().map(|name| sanitize_array_name(name)))
+        .map(Cow::Owned)
         .collect();
     if let Some(module) = module {
-        reserved.extend(module.ports.iter().map(|p| p.name.clone()));
-        reserved.extend(module.signals.iter().map(|s| s.name.clone()));
-        reserved.extend(module.parameters.iter().map(|p| p.name.clone()));
+        reserved.extend(module.declared_names().map(Cow::Borrowed));
     }
     let occupied = |prefix: &str| {
         reserved

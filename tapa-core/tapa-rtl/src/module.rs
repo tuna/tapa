@@ -52,6 +52,11 @@ const FIFO_INFIXES: &[&str] = &["_V", "_r", "_s", ""];
 /// because RTL identifiers are where it gets applied.
 pub use tapa_ir::port::{sanitize_array_name, sanitize_identifier_name};
 
+/// An escaped identifier begins after its leading backslash.
+pub(crate) fn identifier(name: &str) -> &str {
+    name.strip_prefix('\\').unwrap_or(name)
+}
+
 impl VerilogModule {
     /// Parse a Verilog module from source text, extracting ports,
     /// parameters, and body signal declarations.
@@ -78,6 +83,17 @@ impl VerilogModule {
         self.original
             .zero_driven
             .get_or_init(|| parser::unconditionally_zero_driven_names(self.source()))
+    }
+
+    /// Names occupied by ports, parameters and signals, without Verilog
+    /// escape markers. A port and its storage may share the same name.
+    pub fn declared_names(&self) -> impl Iterator<Item = &str> {
+        self.ports
+            .iter()
+            .map(|p| p.name.as_str())
+            .chain(self.parameters.iter().map(|p| p.name.as_str()))
+            .chain(self.signals.iter().map(|s| s.name.as_str()))
+            .map(identifier)
     }
 
     /// Find a port by exact name.

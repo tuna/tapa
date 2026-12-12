@@ -219,11 +219,15 @@ impl MutableModule {
 
     /// Emit the complete module as Verilog text.
     ///
-    /// Rejects a preserved body that declares at module scope a port,
-    /// parameter, or wire/reg also in `inner` (one after the first
-    /// statement or `localparam`, or inside `` `ifdef ``), which the output
-    /// would declare twice.
+    /// Check added instances against each other and the declared names.
+    /// Reject preserved module-scope declarations emitted a second time.
     pub fn emit(&self) -> Result<String, BuilderError> {
+        if let Some(name) = self.instance_conflict() {
+            return Err(BuilderError::ConflictingInstance {
+                module: self.inner.name.clone(),
+                name: name.to_owned(),
+            });
+        }
         if let Some(name) = self.declared_in_body() {
             return Err(BuilderError::DeclaredInBody {
                 module: self.inner.name.clone(),
@@ -253,6 +257,24 @@ impl MutableModule {
         Ok(out)
     }
 
+    // Ports and their backing storage can share a name. Instances cannot.
+    // Index only new instances, even for a large retained HLS header.
+    fn instance_conflict(&self) -> Option<&str> {
+        if self.added_instances.is_empty() {
+            return None;
+        }
+        let mut instances = BTreeSet::new();
+        for instance in &self.added_instances {
+            let name = crate::module::identifier(&instance.instance_name);
+            if !instances.insert(name) {
+                return Some(name);
+            }
+        }
+        self.inner
+            .declared_names()
+            .find(|name| instances.contains(name))
+    }
+
     /// A name `inner` declares that the body also declares at module scope,
     /// found by parsing the body as a module of its own; its port list is
     /// empty rather than absent, or tree-sitter does not read non-ANSI port
@@ -263,18 +285,10 @@ impl MutableModule {
         }
         let body = format!("module Body();\n{}\nendmodule\n", self.body_text);
         let body = VerilogModule::parse(&body).ok()?;
-        let declared: BTreeSet<_> = declared_names(&self.inner).collect();
-        let found = declared_names(&body).find(|name| declared.contains(name));
+        let declared: BTreeSet<_> = self.inner.declared_names().collect();
+        let found = body.declared_names().find(|name| declared.contains(name));
         found.map(str::to_owned)
     }
-}
-
-/// The ports, parameters, and wire/reg signals a parsed module declares.
-fn declared_names(module: &VerilogModule) -> impl Iterator<Item = &str> + '_ {
-    let ports = module.ports.iter().map(|p| p.name.as_str());
-    let parameters = module.parameters.iter().map(|p| p.name.as_str());
-    let signals = module.signals.iter().map(|s| s.name.as_str());
-    ports.chain(parameters).chain(signals)
 }
 
 #[cfg(test)]
@@ -847,6 +861,25 @@ endmodule
             emitted.contains(".\\in[0] (\\w[1] )"),
             "emitted:\n{emitted}"
         );
+    }
+
+    #[test]
+    fn instances_share_the_declaration_namespace_even_when_escaped() {
+        let source =
+            "module parent #(parameter COUNT=2) (input clk, output q); wire data; endmodule";
+        let mut module = MutableModule::from_parsed(VerilogModule::parse(source).unwrap());
+        module.add_signal(Signal::new("q", Reg, None)).unwrap();
+        module.add_instance(ModuleInstance::new("Child", "child"));
+        module.emit().expect("an output can own its backing reg");
+        for name in ["clk", "q", "COUNT", "data", "child"] {
+            let mut duplicate = module.clone();
+            duplicate.add_instance(ModuleInstance::new("Child", format!("\\{name}")));
+            let error = duplicate.emit().unwrap_err();
+            assert!(
+                matches!(&error, BuilderError::ConflictingInstance { name: found, .. } if found == name),
+                "expected an instance conflict for {name}, got {error}"
+            );
+        }
     }
 
     #[test]
