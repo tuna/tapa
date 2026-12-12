@@ -129,11 +129,21 @@ InvokeArguments::InvokeArguments(const clang::CXXMemberCallExpr* invoke,
   // Check the declared overload. An array forwarded through Args&&
   // also becomes an array reference after substitution.
   const auto* overload = primary ? primary->getTemplatedDecl() : method;
-  if (invoke->getNumArgs() > 1 && overload->getNumParams() > 1) {
-    const auto type = overload->getParamDecl(1)->getType();
-    if (type.getNonReferenceType()->isArrayType()) name = invoke->getArg(1);
+  unsigned first = 1;
+  if (invoke->getNumArgs() > 1 && overload->getNumParams() > 1 &&
+      overload->getParamDecl(1)
+          ->getType()
+          .getNonReferenceType()
+          ->isArrayType()) {
+    const auto* arg = invoke->getArg(first++);
+    const auto* core = arg->IgnoreParenImpCasts();
+    if (const auto* str = llvm::dyn_cast<clang::StringLiteral>(core)) {
+      if (!str->getString().empty()) name = str->getString().str();
+    } else if (!llvm::isa<clang::DeclRefExpr>(core)) {
+      invalid_name = arg;
+    }
   }
-  for (unsigned i = name ? 2 : 1; i < invoke->getNumArgs(); ++i) {
+  for (unsigned i = first; i < invoke->getNumArgs(); ++i) {
     const auto* arg = invoke->getArg(i);
     const auto kind = ClassifyTapaType(arg->getType());
     if (kind == TapaKind::kExecutable) continue;

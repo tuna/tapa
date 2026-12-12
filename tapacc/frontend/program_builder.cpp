@@ -345,6 +345,7 @@ std::map<std::string, const clang::FunctionDecl*> ProgramBuilder::ScanFunctions(
       const InvokeArguments args(invoke, func);
       edge.step = args.step;
       edge.repeat = args.repeat;
+      edge.name = args.name;
       for (const auto& port : args.ports) edge.forwarded.push_back(port.parent);
     }
   }
@@ -614,8 +615,8 @@ bool ProgramBuilder::MergeAndDiscover() {
              sighting_loc(other) + " invokes " + invoke_list(other.invokes) +
              " but " + sighting_loc(first) + " invokes " +
              invoke_list(first.invokes) +
-             "; each invoke must agree on its callee, mode, lane count and "
-             "forwarded parameters");
+             "; each invoke must agree on its callee, mode, lane count, "
+             "name and forwarded parameters");
         return false;
       }
     }

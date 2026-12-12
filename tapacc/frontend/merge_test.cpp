@@ -231,8 +231,9 @@ TEST(Merge, SecondDefinitionSiteIsAnError) {
 
 // Each TU selects a call in the same shared upper definition. Its
 // rewritten shell is identical even when the selected hardware differs.
-TreePipelineRun RunConsumerTus(const std::string& name,
-                               const std::string& call) {
+TreePipelineRun RunConsumerTus(
+    const std::string& name, const std::string& call,
+    const std::string& first = "invoke(ConsumeA, in, a)") {
   constexpr char kHeader[] = R"cpp(
     void ConsumeA(tapa::istream<float>& in, int n);
     void ConsumeB(tapa::istream<float>& in, int n);
@@ -242,7 +243,7 @@ TreePipelineRun RunConsumerTus(const std::string& name,
     return "#define CALL " + invoke + "\n#include \"shared.h\"\n";
   };
   return test_support::RunTreePipeline(
-      {VirtualTu{"/proj/a.cpp", include("invoke(ConsumeA, in, a)") + R"cpp(
+      {VirtualTu{"/proj/a.cpp", include(first) + R"cpp(
                    void ConsumeA(tapa::istream<float>& in, int n) {}
                    void Top(tapa::istream<float>& x) { tapa::task().invoke(Shared, x, 1, 2); }
                  )cpp"},
@@ -272,6 +273,12 @@ TEST(Merge, DivergentSharedUpperInvokeIsAnError) {
                          "'Shared' builds a different task graph"))
         << call;
   }
+  const auto names =
+      RunConsumerTus("divergent_names", R"(invoke(ConsumeA, "worker", in, a))",
+                     R"(invoke(ConsumeA, "reader", in, a))");
+  EXPECT_FALSE(names.ok);
+  EXPECT_TRUE(Contains(OneError(names.builder),
+                       "'Shared' builds a different task graph"));
 }
 
 TEST(Merge, IdenticalSharedUpperInvokesMerge) {

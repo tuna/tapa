@@ -486,21 +486,13 @@ void ParseInvocations(UpperTaskContext& uc, const clang::Expr* task_obj,
     }
     const int64_t count = args.repeat.value_or(1);
     if (count <= 0) continue;
-    std::optional<std::string> name;
-    if (const auto* arg = args.name) {
-      const auto* core = arg->IgnoreParenImpCasts();
-      if (const auto* str = llvm::dyn_cast<clang::StringLiteral>(core)) {
-        if (!str->getString().empty()) name = str->getString().str();
-      } else if (!llvm::isa<clang::DeclRefExpr>(core)) {
-        DiagnoseUnbound(uc.ctx, arg);
-      }
-    }
+    if (args.invalid_name) DiagnoseUnbound(uc.ctx, args.invalid_name);
     auto& instances = uc.task.instances[target.name];
     for (int64_t lane = 0; lane < count; ++lane) {
       const Endpoint endpoint{target.name,
                               static_cast<uint32_t>(instances.size())};
-      Instance& instance =
-          instances.emplace_back(Instance{args.step, name, {}, position++});
+      Instance& instance = instances.emplace_back(
+          Instance{args.step, args.name, {}, position++});
       if (instance.name && args.repeat)
         *instance.name += "_" + std::to_string(lane);
       for (unsigned i = 0; i < args.ports.size(); ++i) {

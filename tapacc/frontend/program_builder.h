@@ -52,7 +52,7 @@ class TreeWriter;
 //      is an error printing both locations -- one mirror serves every TU,
 //      so a task must be defined in exactly one place. The sightings must
 //      agree on the graph of a shared upper definition, including each
-//      invoke's callee, mode, repetition and direct parameter forwarding.
+//      invoke's callee, mode, repetition, name and forwarded parameters.
 //      The rewritten upper body is a shell, so identical bytes cannot
 //      establish this;
 //   3. template specializations merge by mangled key; distinct
@@ -140,12 +140,14 @@ class ProgramBuilder {
     std::string loc;
     int64_t step = 0;
     std::optional<int64_t> repeat;
+    std::optional<std::string> name;
     // Per child port, the parent's parameter index when forwarded directly.
     std::vector<std::optional<unsigned>> forwarded;
 
     bool operator==(const InvokeEdge& other) const {
       return callee_key == other.callee_key && step == other.step &&
-             repeat == other.repeat && forwarded == other.forwarded;
+             repeat == other.repeat && name == other.name &&
+             forwarded == other.forwarded;
     }
   };
 

@@ -3,6 +3,7 @@
 
 #include <cstdint>
 #include <optional>
+#include <string>
 #include <vector>
 
 #include "clang/AST/Attr.h"
@@ -47,7 +48,8 @@ struct InvokeArguments {
   int64_t step = 0;
   // An explicit repeat count names each lane, even the only lane.
   std::optional<int64_t> repeat;
-  const clang::Expr* name = nullptr;
+  std::optional<std::string> name;
+  const clang::Expr* invalid_name = nullptr;
   std::vector<PortArg> ports;
 };
 
