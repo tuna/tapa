@@ -25,10 +25,25 @@
   [ -f "${TAPA_HOME}/usr/lib/libfrt_dpi_xsim.so" ]
 }
 
-@test "testsuite: FRT host libraries are installed for tapa g++" {
+@test "testsuite: tapa g++ links and runs an installed host program" {
   # The frt_cpp C++ shim is folded into libtapa; libfrt.a is the Rust FRT.
   [ -f "${TAPA_HOME}/usr/lib/libtapa.a" ]
   [ -f "${TAPA_HOME}/usr/lib/libfrt.a" ]
+
+  cd "${BATS_TEST_TMPDIR}"
+  cat > host.cpp <<'CPP'
+#include <tapa.h>
+
+void Increment(tapa::mmap<int> value) { ++value[0]; }
+
+int main() {
+  int value = 0;
+  tapa::task().invoke(Increment, tapa::read_write_mmap<int>(&value, 1));
+  return value != 1;
+}
+CPP
+  tapa g++ -std=c++17 host.cpp -o host
+  TAPA_CONCURRENCY=2 ./host
 }
 
 @test "testsuite: tapa is runnable" {

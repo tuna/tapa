@@ -122,9 +122,7 @@ pub fn get_tapa_ldflags() -> Vec<String> {
     // is first run on hardware, so no XRT symbol is referenced at link time.
     // Requiring it here would break `tapa g++` for pure software simulation,
     // which the docs promise needs nothing but a C++ compiler.
-    let mut names = vec![
-        "tapa", "frt", "context", "thread", "glog", "gflags", "stdc++fs",
-    ];
+    let mut names = vec!["tapa", "frt", "context", "glog", "gflags", "stdc++fs"];
     if cfg!(target_os = "macos") {
         names.push("iconv");
     } else {
@@ -257,7 +255,6 @@ mod tests {
             // Static libfrt.a (no shared libfrt.so).
             "-lfrt",
             "-lcontext",
-            "-lthread",
             "-lglog",
             "-lgflags",
             "-lstdc++fs",
