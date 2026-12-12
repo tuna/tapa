@@ -230,31 +230,40 @@ ProgramBuilder::~ProgramBuilder() = default;
 ProgramBuilder::ProgramBuilder(ProgramBuilder&&) noexcept = default;
 ProgramBuilder& ProgramBuilder::operator=(ProgramBuilder&&) noexcept = default;
 
-std::string ProgramBuilder::KeyOf(clang::MangleContext& mangler,
-                                  const clang::FunctionDecl* func) const {
-  if (const clang::FunctionDecl* definition = func->getDefinition()) {
-    func = definition;
+// Rendering the signature or mangling a specialization costs a walk of
+// its type. All references to one canonical declaration in this pass
+// share that work. The cache dies with the translation unit.
+struct ProgramBuilder::FunctionKeys {
+  explicit FunctionKeys(clang::ASTContext& ctx)
+      : mangler(CreateMangleContext(ctx)) {}
+
+  const std::string& Get(const clang::FunctionDecl* func) {
+    auto [it, inserted] = keys.try_emplace(func->getCanonicalDecl());
+    if (!inserted) return it->second;
+    if (const auto* def = func->getDefinition()) func = def;
+    auto& key = it->second;
+    key = func->isFunctionTemplateSpecialization()
+              ? MangledTaskName(*mangler, func)
+              : func->getQualifiedNameAsString() + "(" +
+                    CanonicalSignature(func) + ")";
+    // A local helper may share a task's name and signature in another TU.
+    if (!IsExternalFreeFunction(func))
+      key += "@" + MainFilePath(func->getASTContext());
+    return key;
   }
-  auto key = func->isFunctionTemplateSpecialization()
-                 ? MangledTaskName(mangler, func)
-                 : func->getQualifiedNameAsString() + "(" +
-                       CanonicalSignature(func) + ")";
-  // A TU-local helper can have the exact name and signature of a task
-  // in another TU. Neither its invokes nor its rewrites belong to that task.
-  if (!IsExternalFreeFunction(func))
-    key += "@" + MainFilePath(func->getASTContext());
-  return key;
-}
+
+  std::unique_ptr<clang::MangleContext> mangler;
+  std::map<const clang::FunctionDecl*, std::string> keys;
+};
 
 ProgramBuilder::DefSighting ProgramBuilder::MakeFacts(
-    clang::MangleContext& mangler, const clang::FunctionDecl* def,
-    const std::string& key, int tu) const {
+    FunctionKeys& keys, const clang::FunctionDecl* def, const std::string& key,
+    int tu) const {
   DefSighting sighting;
   const clang::ASTContext& ctx = def->getASTContext();
   sighting.tu = tu;
   sighting.fqn = def->getQualifiedNameAsString();
   sighting.plain_name = def->getNameAsString();
-  sighting.signature = CanonicalSignature(def);
   for (const clang::ParmVarDecl* param : def->parameters()) {
     const unsigned index = param->getFunctionScopeIndex();
     auto& formal = sighting.parameters.emplace_back();
@@ -279,12 +288,13 @@ ProgramBuilder::DefSighting ProgramBuilder::MakeFacts(
   sighting.key = key;
   sighting.site = DefinitionSite(def);
   if (sighting.is_spec) {
+    sighting.signature = CanonicalSignature(def);
     if (const clang::FunctionDecl* pattern =
             def->getTemplateInstantiationPattern()) {
-      sighting.primary_key = KeyOf(mangler, pattern);
+      sighting.primary_key = keys.Get(pattern);
     }
   }
-  sighting.name = TaskName(mangler, def);
+  sighting.name = TaskName(*keys.mangler, def);
   sighting.readable_name = ReadableTaskName(ctx, def);
   if (const auto* target = TargetAttr(def)) {
     sighting.target = ResolveTarget(def, default_target_);
@@ -311,10 +321,10 @@ std::map<std::string, const clang::FunctionDecl*> ProgramBuilder::ScanFunctions(
     clang::ASTContext& ctx, std::vector<const clang::FunctionDecl*> funcs,
     std::optional<int> index_tu) {
   std::map<std::string, const clang::FunctionDecl*> visible;
-  const auto mangler = CreateMangleContext(ctx);
+  FunctionKeys keys(ctx);
   for (size_t i = 0; i < funcs.size(); ++i) {
     const auto* func = funcs[i];
-    auto [it, inserted] = visible.try_emplace(KeyOf(*mangler, func), func);
+    auto [it, inserted] = visible.try_emplace(keys.Get(func), func);
     if (!func->isThisDeclarationADefinition()) continue;
     if (!inserted && it->second->isThisDeclarationADefinition()) continue;
     it->second = func;
@@ -322,8 +332,7 @@ std::map<std::string, const clang::FunctionDecl*> ProgramBuilder::ScanFunctions(
     DefSighting* caller = nullptr;
     if (index_tu) {
       const auto& key = it->first;
-      caller =
-          &defs_[key].emplace_back(MakeFacts(*mangler, func, key, *index_tu));
+      caller = &defs_[key].emplace_back(MakeFacts(keys, func, key, *index_tu));
       caller->task_shaped = task != nullptr;
       caller->returns = !task && !caller->pattern && CanReturn(func);
     }
@@ -338,7 +347,7 @@ std::map<std::string, const clang::FunctionDecl*> ProgramBuilder::ScanFunctions(
         funcs.push_back(callee);
       if (!caller) continue;
       auto& edge = caller->invokes.emplace_back();
-      edge.callee_key = KeyOf(*mangler, callee);
+      edge.callee_key = keys.Get(callee);
       edge.callee_fqn = callee->getQualifiedNameAsString();
       edge.callee_name = callee->getNameAsString();
       edge.loc = PresumedLocString(ctx, invoke->getBeginLoc());
@@ -875,9 +884,9 @@ Program ProgramBuilder::TuView(clang::ASTContext& ctx,
 
 void ProgramBuilder::FillOwnedTasks(int tu, Program& view,
                                     clang::ASTContext& ctx) {
-  const auto mangler = CreateMangleContext(ctx);
+  FunctionKeys keys(ctx);
   const auto resolve = [&](const clang::FunctionDecl* callee) {
-    const auto key = KeyOf(*mangler, callee);
+    const auto& key = keys.Get(callee);
     const auto& def = FirstSighting(key);
     const auto& model = tasks_.at(key).model;
     return InvokeTarget{model.name, def.parameters,

@@ -172,7 +172,7 @@ class ProgramBuilder {
     std::string plain_name;  // unqualified name
     std::string readable_name;
     std::string fqn;
-    std::string signature;  // canonical parameter types, joined with ","
+    std::string signature;  // specialization only, otherwise in key
     std::vector<TaskParameter> parameters;
     std::string loc;  // rendered file:line:col of the definition
     int tu = 0;
@@ -210,13 +210,10 @@ class ProgramBuilder {
     TaskModel model;
   };
 
-  // The identity key of a function (see DefSighting::key).
-  std::string KeyOf(clang::MangleContext& mangler,
-                    const clang::FunctionDecl* func) const;
+  struct FunctionKeys;
   // The facts of one definition, pure data with locations pre-rendered.
-  DefSighting MakeFacts(clang::MangleContext& mangler,
-                        const clang::FunctionDecl* def, const std::string& key,
-                        int tu) const;
+  DefSighting MakeFacts(FunctionKeys& keys, const clang::FunctionDecl* def,
+                        const std::string& key, int tu) const;
 
   // Both passes must see the same definition closure. Only the index
   // pass keeps facts after the AST has been released.
