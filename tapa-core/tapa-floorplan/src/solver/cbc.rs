@@ -387,7 +387,7 @@ Optimal - objective value 12.00000000
             1.0,
         );
 
-        let complete = parse_sol(
+        let mut complete = parse_sol(
             "Optimal - objective value 1\n\
              0 selected 1 0\n\
              0 x0 1 1\n\
@@ -399,7 +399,7 @@ Optimal - objective value 12.00000000
             .expect("valid complete result");
         assert!(approx(complete.value(zero), 0.0));
 
-        let incomplete = parse_sol(
+        let mut incomplete = parse_sol(
             "Optimal - objective value 1\n\
              0 selected 1 0\n\
              0 x0 1 1\n",

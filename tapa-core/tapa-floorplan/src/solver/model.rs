@@ -144,6 +144,14 @@ impl LpModel {
         self.add_var(label, VarKind::Continuous, lower, upper)
     }
 
+    /// Only continuous columns can introduce decimal output residuals
+    /// after the binary choices have been read back.
+    pub(crate) fn has_continuous(&self, expr: &LinExpr) -> bool {
+        expr.terms
+            .iter()
+            .any(|(_, var)| self.vars[var.0 as usize].kind == VarKind::Continuous)
+    }
+
     /// Replace the objective expression.
     pub fn set_objective(&mut self, objective: LinExpr) {
         self.objective = objective;

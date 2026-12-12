@@ -3,7 +3,7 @@
 
 use crate::solver::solve::SOLUTION_TOLERANCE;
 use crate::solver::{
-    Comparison, LinExpr, LpModel, LpSolution, LpVar, SolveOpts, Solver, SolverError, VarKind,
+    Comparison, LinExpr, LpModel, LpSolution, LpVar, SolveOpts, Solver, SolverError,
 };
 
 /// Row name pinning the achieved primary objective.
@@ -14,12 +14,7 @@ const PIN_ROW: &str = "lexicographic_pin";
 /// from the choices themselves. Relative slack there can buy extra hops
 /// or distance on large designs.
 fn pin_bound(lp: &LpModel, achieved: f64) -> f64 {
-    if lp
-        .objective
-        .terms
-        .iter()
-        .any(|(_, var)| lp.vars[var.0 as usize].kind == VarKind::Continuous)
-    {
+    if lp.has_continuous(&lp.objective) {
         SOLUTION_TOLERANCE.mul_add(achieved.abs().max(1.0), achieved)
     } else {
         achieved

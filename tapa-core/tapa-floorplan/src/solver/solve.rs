@@ -11,6 +11,17 @@ use crate::solver::model::{Comparison, LinExpr, LpModel, LpVar, VarKind};
 /// [`LpSolution::checked_objective`] also reads back as a valid selection.
 pub(crate) const SOLUTION_TOLERANCE: f64 = 1e-6;
 
+/// Decode the same binary decision for validation and readback.
+pub(super) fn binary(value: f64) -> Option<bool> {
+    if value.abs() <= SOLUTION_TOLERANCE {
+        Some(false)
+    } else if (value - 1.0).abs() <= SOLUTION_TOLERANCE {
+        Some(true)
+    } else {
+        None
+    }
+}
+
 /// The outcome status the solver reports.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LpStatus {
@@ -56,7 +67,7 @@ impl LpSolution {
 
     /// Verify the incumbent and return the model cost of its assignment.
     /// Each backend checks its reported cost against this value.
-    pub(crate) fn checked_objective(&self, model: &LpModel) -> Result<f64, SolverError> {
+    pub(crate) fn checked_objective(&mut self, model: &LpModel) -> Result<f64, SolverError> {
         if self.values.len() != model.vars.len() {
             return Err(SolverError::InvalidSolution(format!(
                 "the incumbent contains {} values for a {}-variable model",
@@ -67,7 +78,7 @@ impl LpSolution {
 
         for (index, definition) in model.vars.iter().enumerate() {
             let var = LpVar(u32::try_from(index).expect("variable count fits u32"));
-            let value = self.values.get(&var).copied().ok_or_else(|| {
+            let value = self.values.get_mut(&var).ok_or_else(|| {
                 SolverError::InvalidSolution(format!("the incumbent omitted variable x{index}"))
             })?;
             if !value.is_finite() {
@@ -76,25 +87,33 @@ impl LpSolution {
                 )));
             }
 
-            let tolerance = scaled_tolerance([value, definition.lower, definition.upper]);
-            if value < definition.lower - tolerance || value > definition.upper + tolerance {
-                return Err(SolverError::InvalidSolution(format!(
-                    "variable x{index} = {value} is outside [{}, {}]",
-                    definition.lower, definition.upper,
-                )));
-            }
-            if matches!(definition.kind, VarKind::Binary)
-                && (value - value.round()).abs() > SOLUTION_TOLERANCE
-            {
-                return Err(SolverError::InvalidSolution(format!(
-                    "integer variable x{index} has fractional value {value}",
-                )));
+            if definition.kind == VarKind::Binary {
+                let selected = binary(*value).ok_or_else(|| {
+                    SolverError::InvalidSolution(format!(
+                        "binary variable x{index} has value {value}"
+                    ))
+                })?;
+                *value = f64::from(selected);
+            } else {
+                let tolerance = scaled_tolerance([*value, definition.lower, definition.upper]);
+                if *value < definition.lower - tolerance || *value > definition.upper + tolerance {
+                    return Err(SolverError::InvalidSolution(format!(
+                        "variable x{index} = {value} is outside [{}, {}]",
+                        definition.lower, definition.upper,
+                    )));
+                }
             }
         }
 
         for constraint in &model.constraints {
             let (lhs, activity) = self.evaluate(&constraint.expr)?;
-            let tolerance = scaled_tolerance([activity, constraint.rhs]);
+            // A relative allowance on a hard budget would admit a whole
+            // extra wire or resource on a sufficiently large design.
+            let tolerance = if model.has_continuous(&constraint.expr) {
+                scaled_tolerance([activity, constraint.rhs])
+            } else {
+                SOLUTION_TOLERANCE
+            };
             let satisfied = match constraint.op {
                 Comparison::Le => lhs <= constraint.rhs + tolerance,
                 Comparison::Eq => (lhs - constraint.rhs).abs() <= tolerance,
@@ -285,7 +304,7 @@ mod tests {
     #[test]
     fn incumbent_validation_fails_closed() {
         let (model, x) = binary_model();
-        let missing = LpSolution {
+        let mut missing = LpSolution {
             status: LpStatus::Optimal,
             objective: 0.0,
             values: HashMap::new(),
@@ -295,7 +314,7 @@ mod tests {
             Err(SolverError::InvalidSolution(_))
         ));
 
-        let fractional = LpSolution {
+        let mut fractional = LpSolution {
             status: LpStatus::Feasible,
             objective: 0.5,
             values: HashMap::from([(x, 0.5)]),
@@ -305,7 +324,7 @@ mod tests {
             Err(SolverError::InvalidSolution(_))
         ));
 
-        let infeasible = LpSolution {
+        let mut infeasible = LpSolution {
             status: LpStatus::Optimal,
             objective: 0.0,
             values: HashMap::from([(x, 0.0)]),
@@ -319,7 +338,7 @@ mod tests {
     #[test]
     fn incumbent_validation_accepts_verified_early_solution() {
         let (model, x) = binary_model();
-        let incumbent = LpSolution {
+        let mut incumbent = LpSolution {
             status: LpStatus::Feasible,
             objective: 1.0,
             values: HashMap::from([(x, 1.0)]),
@@ -331,8 +350,28 @@ mod tests {
     }
 
     #[test]
+    fn hard_budget_checks_the_selected_resources_even_at_large_scale() {
+        let (mut model, x) = binary_model();
+        model.add_constraint(
+            "wires",
+            LinExpr::sum([(2_000_001.0, x)]),
+            Comparison::Le,
+            2_000_000.0,
+        );
+        for value in [1.0, 1.0 - 5e-7] {
+            let mut solution = LpSolution {
+                status: LpStatus::Feasible,
+                objective: value,
+                values: [(x, value)].into(),
+            };
+            assert!(matches!(solution.checked_objective(&model),
+                Err(SolverError::InvalidSolution(message)) if message.contains("wires")));
+        }
+    }
+
+    #[test]
     fn incumbent_validation_accepts_scaled_constraint_rounding_residual() {
-        let (model, incumbent) = bound_model_with_reported_max(0.283_873_41);
+        let (model, mut incumbent) = bound_model_with_reported_max(0.283_873_41);
         let (evaluated_residual, _) = incumbent
             .evaluate(&model.constraints[0].expr)
             .expect("finite residual");
@@ -346,7 +385,7 @@ mod tests {
     #[test]
     fn incumbent_validation_rejects_material_scaled_constraint_violation() {
         let reported_max = (1_498.0 - 0.01) / 5_277.0;
-        let (model, incumbent) = bound_model_with_reported_max(reported_max);
+        let (model, mut incumbent) = bound_model_with_reported_max(reported_max);
         assert!(matches!(
             incumbent.checked_objective(&model),
             Err(SolverError::InvalidSolution(_))

@@ -7,7 +7,7 @@
 //! [`read_one_of_k`] validates the solved selection; the callers keep their
 //! own variable labels and row names.
 
-use crate::solver::solve::SOLUTION_TOLERANCE;
+use crate::solver::solve::binary;
 use crate::solver::{Comparison, LinExpr, LpModel, LpSolution, LpVar};
 
 /// Allocate `count` binary choice variables and add the one-of-k row
@@ -69,35 +69,39 @@ pub enum OneOfKError {
 /// a solution selected.
 ///
 /// Every variable must be present, finite, and binary within the solver's
-/// [`SOLUTION_TOLERANCE`], and exactly one may be selected. The checks run
+/// solution tolerance, and exactly one may be selected. The checks run
 /// in per-variable order.
 pub fn read_one_of_k(solution: &LpSolution, vars: &[LpVar]) -> Result<usize, OneOfKError> {
-    let mut values = Vec::with_capacity(vars.len());
-    let mut selected = Vec::new();
+    let values = |count| {
+        vars[..count]
+            .iter()
+            .map(|&var| solution.value(var))
+            .collect()
+    };
+    let mut selected = 0;
+    let mut chosen = 0;
     for (position, &var) in vars.iter().enumerate() {
         let Some(value) = solution.values.get(&var).copied() else {
             return Err(OneOfKError::MissingVariable { position });
         };
-        values.push(value);
-        if !value.is_finite()
-            || (value.abs() > SOLUTION_TOLERANCE && (value - 1.0).abs() > SOLUTION_TOLERANCE)
-        {
+        let Some(picked) = binary(value) else {
             return Err(OneOfKError::NonBinary {
                 position,
                 value,
-                values,
+                values: values(position + 1),
             });
-        }
-        if (value - 1.0).abs() <= SOLUTION_TOLERANCE {
-            selected.push(position);
+        };
+        if picked {
+            selected += 1;
+            chosen = position;
         }
     }
-    if let [only] = selected.as_slice() {
-        Ok(*only)
+    if selected == 1 {
+        Ok(chosen)
     } else {
         Err(OneOfKError::SelectionCount {
-            selected: selected.len(),
-            values,
+            selected,
+            values: values(vars.len()),
         })
     }
 }
