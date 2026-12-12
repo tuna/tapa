@@ -174,6 +174,22 @@ fn archived_plural_port_without_a_count_keeps_channel_zero() {
             AiePortKind::Streams { plural: true, streams, .. } if streams == &[0]),
         "the indexed parameter must carry the PLIO for a_q"
     );
+
+    let load = &mut g.tasks.get_mut("Load").expect("loader").ports[0];
+    load.cat = ArgCategory::Ostreams;
+    load.chan_count = Some(u32::MAX);
+    let args = &mut g
+        .tasks
+        .get_mut("Top")
+        .expect("top")
+        .tasks
+        .get_mut("Load")
+        .expect("loader")[0]
+        .args;
+    let output = args.remove("out").expect("first channel");
+    args.insert("out[0]".into(), output);
+    let err = host_tasks(&g).expect_err("incomplete host bundle");
+    assert!(err.0.contains("Load.out[1]"), "{err}");
 }
 
 fn upper_task_graph() -> TaskGraph {
@@ -504,20 +520,25 @@ fn an_upper_task_mixing_fabrics_is_inlined_into_its_parent() {
         .get_mut("Mid")
         .expect("Mid")[0]
         .position = 1;
-    assert_eq!(
-        host_tasks(&twice).expect("host calls"),
-        [
-            inline("", 2),
-            inline("Mid_1", 3),
-            HostTask::Pl,
-            HostTask::Aie(vec![]),
-            HostTask::Pl,
-            inline("Mid_0", 3),
-            HostTask::Pl,
-            HostTask::Aie(vec![]),
-            HostTask::Pl,
-        ]
-    );
+    let mut expected = vec![inline("", 2)];
+    for name in ["Mid_1", "Mid_0"] {
+        let input = Some(format!("{name}_a_q"));
+        let output = Some(format!("{name}_c_q"));
+        expected.extend([
+            inline(name, 3),
+            HostTask::Pl {
+                streams: vec![input.clone()],
+            },
+            HostTask::Aie {
+                streams: vec![input, output.clone()],
+                memories: vec![],
+            },
+            HostTask::Pl {
+                streams: vec![output],
+            },
+        ]);
+    }
+    assert_eq!(host_tasks(&twice).expect("host calls"), expected);
 }
 
 /// A PL leaf inside an AI Engine upper task runs on the PL: the upper's tag
@@ -845,13 +866,16 @@ fn an_async_mmap_port_is_served_by_pl_movers_over_plio() {
         host_tasks(&g).expect("crossings"),
         [
             inline("", 1),
-            HostTask::Aie(vec![MemoryCrossing {
-                param: 0,
-                read_requests: Some("Scale_0_mem_read_addr".into()),
-                read_data: Some("Scale_0_mem_read_data".into()),
-                write_requests: Some("Scale_0_mem_write".into()),
-                write_responses: Some("Scale_0_mem_write_resp".into()),
-            }])
+            HostTask::Aie {
+                streams: vec![],
+                memories: vec![MemoryCrossing {
+                    param: 0,
+                    read_requests: Some("Scale_0_mem_read_addr".into()),
+                    read_data: Some("Scale_0_mem_read_data".into()),
+                    write_requests: Some("Scale_0_mem_write".into()),
+                    write_responses: Some("Scale_0_mem_write_resp".into()),
+                }]
+            }
         ]
     );
 
@@ -935,7 +959,11 @@ fn an_ai_engine_upper_task_hands_memory_to_its_tasks() {
     g.tasks.extend(more.tasks);
 
     let tasks = host_tasks(&g).expect("host bindings");
-    let [top, split, HostTask::Aie(first), forward, HostTask::Aie(second)] = tasks.as_slice()
+    let [top, split, HostTask::Aie {
+        memories: first, ..
+    }, forward, HostTask::Aie {
+        memories: second, ..
+    }] = tasks.as_slice()
     else {
         panic!("unexpected plan: {tasks:?}");
     };
@@ -1002,7 +1030,10 @@ fn host_memory_bindings_follow_the_generated_kernel_path() {
     })).expect("top calls");
     g.validate().expect("distinct generated kernel names");
     let tasks = host_tasks(&g).expect("host sites");
-    let [_, stage, HostTask::Aie(memories), HostTask::Aie(other)] = tasks.as_slice() else {
+    let [_, stage, HostTask::Aie { memories, .. }, HostTask::Aie {
+        memories: other, ..
+    }] = tasks.as_slice()
+    else {
         panic!("unexpected plan: {tasks:?}");
     };
     assert_eq!(*stage, inline("Stage[3]", 1));
@@ -1118,6 +1149,18 @@ fn where_only_pl_drives_the_graph_a_pl_less_top_gets_rings() {
                 plio(false, 32),
                 Some(RingPlio::Count)
             ),
+        ]
+    );
+
+    // The output count comes from the runtime, so it has no host slot.
+    assert_eq!(
+        partition.host_tasks(&g).expect("ring slots"),
+        [
+            inline("", 1),
+            HostTask::Aie {
+                streams: vec![Some("src_plio".into()), Some("dst_plio".into())],
+                memories: vec![],
+            },
         ]
     );
 

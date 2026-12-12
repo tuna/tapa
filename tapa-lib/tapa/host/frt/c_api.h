@@ -83,13 +83,15 @@ int frt_instance_set_stream_arg(void *handle, uint32_t index, const char *shm_pa
 
 /// Visit the immutable hybrid bindings once when the host opens the device.
 /// Callbacks copy borrowed names and the optional ring before returning.
-/// Each task precedes its memory channels and any nested tasks.
+/// Each task precedes its stream slots, memory channels and nested calls.
+/// A stream slot without a crossing has an empty name.
 /// The memory channels are read requests, read data, write requests and
 /// write responses. An unused channel has an empty name.
 int frt_instance_bindings(const void *handle,
                           void *context,
                           void (*stream)(void*, uint32_t, FrtName, bool, const HostRing*),
                           void (*task)(void*, FrtTaskKind, FrtName, uint32_t),
+                          void (*slot)(void*, FrtName),
                           void (*memory)(void*, uint32_t, FrtName, FrtName, FrtName, FrtName));
 
 /// How the instance meets the host's software tasks when it runs only the

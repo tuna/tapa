@@ -253,6 +253,15 @@ impl Port {
             .then_some(self.chan_count.unwrap_or(1))
     }
 
+    /// Formal names in the same order as the host binds each stream channel.
+    pub(crate) fn stream_names(&self) -> impl Iterator<Item = std::borrow::Cow<'_, str>> {
+        let count = self.stream_channels();
+        (0..count.unwrap_or(1)).map(move |i| match count {
+            None => std::borrow::Cow::Borrowed(self.name.as_str()),
+            Some(_) => std::borrow::Cow::Owned(format!("{}[{i}]", self.name)),
+        })
+    }
+
     /// A numbered argument per channel, or a single unnumbered argument.
     fn kernel_channels(&self, target: crate::Target) -> Option<u32> {
         use crate::Target::{XilinxHls, XilinxSlash, XilinxVitis};

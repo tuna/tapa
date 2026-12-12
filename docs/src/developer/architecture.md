@@ -161,13 +161,16 @@ Before projecting a hybrid design, the compiler stores `host_tasks` in
 `tapa.json` for cosimulation or `manifest.json` for an AI Engine simulator.
 The plan starts with the top body and lists calls in source preorder. Each
 entry assigns a call to PL or AI Engine, or expands an upper body with a
-stream-name prefix and its direct call count. AI Engine calls carry their
-own memory channels. The host checks each expanded body's call count as
-it records the calls. Stream names bind the ports after this selection.
+scope name and its direct call count. Each PL or AI Engine call lists
+stream arguments in declaration order, expanding each bundle in ascending
+channel order. A slot holds the PLIO name for a crossing and `null` for
+a private stream. AI Engine calls also carry their own memory channels.
+The host checks call and stream counts before scheduling. Stream labels
+remain available for logging.
 
 When tapa-lib opens a device, `frt_instance_bindings` visits the streams and
 plan once. The C++ instance copies the length-delimited names, optional
-ring information and per-call memory bindings during the callbacks.
+ring information, stream slots and memory bindings during the callbacks.
 
 The generated C header is another guarded boundary:
 `frt/tests/c_api_header_test.rs` compares the checked-in `c_api.h` with fresh

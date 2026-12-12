@@ -35,9 +35,11 @@ struct MemoryCrossing {
 // One entry in the compiler's preorder plan, starting with the top body.
 struct HostTask {
   FrtTaskKind kind;
-  std::string name;  // prefix for streams declared by an inline body
+  std::string name;  // source scope of an inline body
   uint32_t invokes;  // number of immediate calls in that body
   std::vector<MemoryCrossing> memories;
+  std::vector<std::string> streams =
+      {};  // PLIO per stream slot, empty for internal channels
 };
 
 // How an instance that runs only the design's AI Engine graph meets the

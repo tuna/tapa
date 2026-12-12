@@ -1058,8 +1058,7 @@ class stream_copy {
 // `reads` of what they pop from it, and returns its path and the function
 // that closes it.
 struct stream_use {
-  const void* queue;
-  std::string name;
+  std::string name;  // compiler crossing, empty for an internal stream
   bool task_reads;
   std::function<std::string()> frt_path;
   std::function<std::string(std::function<void()>& forward,
@@ -1095,8 +1094,7 @@ struct stream_access {
   template <typename T>
   static stream_use use(const basic_stream<T>& stream, bool task_reads) {
     const std::string name = stream.get_queue().get_name();
-    return {&stream.get_queue(),
-            name,
+    return {name,
             task_reads,
             [stream] { return stream.get_queue().get_frt_stream().path(); },
             [stream, name, task_reads](std::function<void()>& forward,

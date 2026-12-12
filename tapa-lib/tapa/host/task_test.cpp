@@ -85,6 +85,10 @@ TEST(HybridBindings, MissingOrStaleOwnershipStopsBeforeScheduling) {
   const std::vector<HostTask> stale{{FrtTaskKind::Inline, "", 0, {}}};
   EXPECT_DEATH(internal::record_invokes(body, stale, AieSimulation::kLive),
                "wrong call count");
+  const std::vector<HostTask> changed{{FrtTaskKind::Inline, "", 1, {}},
+                                      {FrtTaskKind::Pl, "", 0, {}, {"out"}}};
+  EXPECT_DEATH(internal::record_invokes(body, changed, AieSimulation::kLive),
+               "wrong stream count");
 }
 
 TEST(HybridBindings, LongScopedNamesReachEveryHostBindingIntact) {
@@ -98,8 +102,9 @@ TEST(HybridBindings, LongScopedNamesReachEveryHostBindingIntact) {
       << R"({"simulator":"aiesim","runtime_parameters":[],"gmios":[],)"
       << R"("host_tasks":[{"inline":{"name":"","invokes":1}},)"
       << R"({"inline":{"invokes":1,"name":")" << scope
-      << R"("}},{"aie":[{"param":7,"read_requests":")" << requests
-      << R"(","read_data":")" << data << R"("}]}],)"
+      << R"("}},{"aie":{"streams":[null,")" << scope
+      << R"("],"memories":[{"param":7,"read_requests":")" << requests
+      << R"(","read_data":")" << data << R"("}]}}],)"
       << R"("plios":[{"index":5,"name":")" << requests
       << R"(","input":true,"element_words":1,"beat_words":2,"transfer_words":2}]})";
   internal::frt::Instance instance(package);
@@ -111,6 +116,7 @@ TEST(HybridBindings, LongScopedNamesReachEveryHostBindingIntact) {
   EXPECT_EQ(tasks[1].name, scope);
   EXPECT_EQ(tasks[1].invokes, 1u);
   EXPECT_EQ(tasks[2].kind, FrtTaskKind::Aie);
+  EXPECT_EQ(tasks[2].streams, (std::vector<std::string>{"", scope}));
   ASSERT_EQ(tasks[2].memories.size(), 1u);
   const auto& memory = tasks[2].memories.front();
   EXPECT_EQ(memory.param, 7u);

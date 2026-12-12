@@ -359,18 +359,57 @@ impl AiePartition {
     pub fn host_tasks(&self, graph: &TaskGraph) -> Result<Vec<HostTask>, AieError> {
         let mut memories = self.host_memories()?;
         let expanded = expansion(graph)?;
-        let mut pending = vec![(graph.top.as_str(), String::new(), String::new())];
+        let plios: BTreeMap<_, _> = self
+            .streams
+            .iter()
+            .filter(|s| {
+                matches!(s.kind, AieStreamKind::Plio { .. }) && s.ring != Some(RingPlio::Count)
+            })
+            .map(|s| (s.fifo.as_str(), s.name.as_str()))
+            .collect();
+        let mut pending = vec![(
+            graph.top.as_str(),
+            None::<&TaskInstance>,
+            String::new(),
+            String::new(),
+            BTreeMap::new(),
+        )];
         let mut tasks = Vec::new();
-        while let Some((name, scope, path)) = pending.pop() {
+        while let Some((name, incoming, scope, path, bindings)) = pending.pop() {
             let def = task(graph, name)?;
-            if name != graph.top
-                && !expanded.mixed.contains(name)
-                && expanded.memory.get(name) != Some(&TaskLevel::Upper)
-            {
+            if let Some(call) = incoming.filter(|_| {
+                !expanded.mixed.contains(name)
+                    && expanded.memory.get(name) != Some(&TaskLevel::Upper)
+            }) {
+                // The host records stream arguments in formal parameter
+                // order and the channels of each bundle in ascending order.
+                let mut streams = Vec::new();
+                for port in def
+                    .ports
+                    .iter()
+                    .filter(|p| p.cat.is_stream())
+                    .flat_map(Port::stream_names)
+                {
+                    // Check each channel before growing the plan. Even a
+                    // malformed, very wide bundle stops at its first gap.
+                    if !call.args.contains_key(port.as_ref()) {
+                        return Err(AieError(format!(
+                            "no binding for stream `{name}.{port}` in `{scope}`"
+                        )));
+                    }
+                    streams.push(
+                        bindings
+                            .get(port.as_ref())
+                            .map(|fifo| plios[fifo].to_owned()),
+                    );
+                }
                 tasks.push(if def.synth == SynthTarget::Aie {
-                    HostTask::Aie(memories.remove(path.as_str()).unwrap_or_default())
+                    HostTask::Aie {
+                        streams,
+                        memories: memories.remove(path.as_str()).unwrap_or_default(),
+                    }
                 } else {
-                    HostTask::Pl
+                    HostTask::Pl { streams }
                 });
                 continue;
             }
@@ -390,14 +429,16 @@ impl AiePartition {
                         "`{name}` has invokes at the same position or a gap in its invoke positions; re-run `tapa analyze`",
                     )));
                 }
-                // The host prefixes source names. Hardware first lifts mixed
-                // scopes as written, then sanitizes each remaining AIE scope.
+                // Mixed scopes keep their source names until lifted. Hardware
+                // sanitizes each remaining AI Engine scope on the way down.
                 let local = call.canonical_name(child, index);
                 let mut kernel = scoped_name(&path, &local);
                 if expanded.memory.contains_key(child) {
                     kernel = sanitize_identifier_name(&kernel);
                 }
-                pending.push((child, scoped_name(&scope, &local), kernel));
+                let owner = (scope.is_empty() || expanded.mixed.contains(name)).then_some(def);
+                let next = plio_bindings(call, owner, &scope, &bindings, &plios);
+                pending.push((child, Some(call), scoped_name(&scope, &local), kernel, next));
             }
         }
         if let Some((kernel, _)) = memories.first_key_value() {
@@ -803,24 +844,12 @@ impl AiePartition {
             |(end, owner, bindings), (child, index, instance)| {
                 path.truncate(*end);
                 let def = task(graph, child)?;
-                let mut next = BTreeMap::new();
-                for (port, arg) in &instance.args {
-                    let Some(local) = arg.name().filter(|_| arg.cat.is_stream()) else {
-                        continue;
-                    };
-                    let Some(fifo) = bindings.get(local).copied().or_else(|| {
-                        (*owner)?.fifos.get(local)?.depth?;
-                        plios
-                            .get_key_value(scoped_name(&path, local).as_str())
-                            .map(|(&name, _)| name)
-                    }) else {
-                        continue;
-                    };
-                    let (input, width, previous) = plios.get_mut(fifo).expect("forwarded PLIO");
-                    if *input != arg.cat.is_input_stream() {
-                        continue;
-                    }
-                    next.insert(port.as_str(), fifo);
+                let mut next = plio_bindings(instance, *owner, &path, bindings, &plios);
+                next.retain(|&port, fifo| {
+                    plios[*fifo].0 == instance.args[port].cat.is_input_stream()
+                });
+                for (&port, &fifo) in &next {
+                    let (_, width, previous) = plios.get_mut(fifo).expect("forwarded PLIO");
                     let Some(bits) = declarations.port(child, port).and_then(|p| p.aie_plio) else {
                         continue;
                     };
@@ -839,7 +868,7 @@ impl AiePartition {
                         }
                     }
                     **width = bits;
-                    *previous = Some((child, port.as_str()));
+                    *previous = Some((child, port));
                 }
                 // Only inlined tasks lift local FIFOs into the top scope.
                 let mixed = !projected.tasks.contains_key(child);
@@ -910,6 +939,33 @@ impl AiePartition {
     }
 }
 
+/// Resolve streams in the original hierarchy before a mixed upper is
+/// inlined. Only such an owner or the top can introduce another PLIO.
+/// Forwarded arguments keep the FIFO that the caller bound.
+fn plio_bindings<'g, 'p, T>(
+    call: &'g TaskInstance,
+    owner: Option<&Task>,
+    path: &str,
+    bindings: &BTreeMap<&str, &'p str>,
+    plios: &BTreeMap<&'p str, T>,
+) -> BTreeMap<&'g str, &'p str> {
+    call.args
+        .iter()
+        .filter_map(|(port, arg)| {
+            let local = arg.name().filter(|_| arg.cat.is_stream())?;
+            let fifo = bindings.get(local).copied().or_else(|| {
+                if !path.is_empty() {
+                    owner?.fifos.get(local)?.depth?;
+                }
+                plios
+                    .get_key_value(scoped_name(path, local).as_str())
+                    .map(|(&name, _)| name)
+            })?;
+            Some((port.as_str(), fifo))
+        })
+        .collect()
+}
+
 /// One call in the compiler's host plan, in preorder.
 ///
 /// Expand mixed bodies and AI Engine bodies with memory below them.
@@ -917,14 +973,15 @@ impl AiePartition {
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum HostTask {
-    Pl,
-    /// The task and the memory channels its software counterpart serves.
-    Aie(Vec<MemoryCrossing>),
-    /// Expand the next `invokes` direct calls, including their subtrees.
-    Inline {
-        name: String,
-        invokes: u32,
+    /// One slot per stream channel, with the PLIO name for a crossing.
+    Pl { streams: Vec<Option<String>> },
+    /// The same stream slots plus memory channels served by PL movers.
+    Aie {
+        streams: Vec<Option<String>>,
+        memories: Vec<MemoryCrossing>,
     },
+    /// Expand the next `invokes` direct calls, including their subtrees.
+    Inline { name: String, invokes: u32 },
 }
 
 /// The channels of one AI Engine `async_mmap` argument on its owning call.
@@ -1466,12 +1523,10 @@ impl<'g> Builder<'g> {
                     ))),
                 };
                 let channels = port.stream_channels();
-                let streams = match channels {
-                    Some(count) => (0..count)
-                        .map(|i| stream(&format!("{}[{i}]", port.name)))
-                        .collect::<Result<_, _>>()?,
-                    None => vec![stream(&port.name)?],
-                };
+                let streams = port
+                    .stream_names()
+                    .map(|name| stream(&name))
+                    .collect::<Result<_, _>>()?;
                 AiePortKind::Streams {
                     input: port.cat.is_input_stream(),
                     plural: channels.is_some(),

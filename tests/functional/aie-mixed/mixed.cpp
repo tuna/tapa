@@ -24,7 +24,7 @@ void Double(tapa::istream<vec4f>& in, tapa::ostream<vec4f>& out, int n) {
 
 void Stage(tapa::istream<vec4f>& a, tapa::istream<vec4f>& b,
            tapa::ostream<vec4f>& c, int n) {
-  tapa::stream<vec4f> mid("mid");
+  tapa::stream<vec4f> mid;
   tapa::task().invoke(Add, a, b, mid, n).invoke(Double, mid, c, n);
 }
 
@@ -36,8 +36,8 @@ void Store(tapa::istream<vec4f>& in, tapa::mmap<vec4f> mem, int n) {
 [[tapa::target("aie")]]
 void Mixed(tapa::mmap<vec4f> a, tapa::mmap<vec4f> b, tapa::mmap<vec4f> c,
            int n) {
-  tapa::stream<vec4f> a_q("a_q");
-  tapa::stream<vec4f> b_q("b_q");
+  tapa::stream<vec4f> a_q("lhs");
+  tapa::stream<vec4f> b_q("rhs");
   tapa::stream<vec4f> c_q("c_q");
   tapa::task()
       .invoke(Load, a, n, a_q)

@@ -23,7 +23,7 @@ sh_test(
 )
 
 # A PL <-> AI Engine stream inside an upper task the partition inlines: the
-# host must run that task's body and name its stream as the graph does.
+# host binds the unnamed local and the relabeled inputs by compiler slot.
 aie_sim_test(
     name = "aie-mixed-x86sim",
     host = ":aie-mixed-host",

@@ -347,10 +347,11 @@ the platform instead (`--platform xilinx_vck5000_gen4x8_qdma_2_202220_1`),
 whose `.xpfm` carries the part; a platform installed on the machine running
 `tapa` is used in preference to `--part-num` whenever both are given.
 
-The host binds each PL↔AI Engine stream by name, so name it after its
-variable: `tapa::stream<vec4f> a_q("a_q")`. An `async_mmap` port needs no
-name: the host runs its PL movers in software, on the memory the host
-program passed, against the simulator. A stream into the AI Engine ends
+The compiler records which task arguments carry each PL↔AI Engine
+stream. You can leave a stream unnamed or give it a label for logging.
+For an `async_mmap` port the host runs the PL movers in software against
+the simulator, using the memory the host program passed.
+A stream into the AI Engine ends
 when the PL task writing it returns; it is then zero-padded to a whole frame
 and PLIO beat. A final partial output frame arrives zero-padded, as on
 hardware, and its padding is left unread in the stream.
@@ -406,14 +407,14 @@ The kernel leaves one AXIS port per boundary stream to the host. The compiler
 records where each invocation runs, including tasks connected only by
 private streams. The host expands the upper bodies listed in that plan,
 runs the AI Engine calls in software and binds the boundary streams by
-name. Name each one after its variable, as with a simulator package. The
-PL calls run in the kernel. A software bridge carries each AI Engine
+argument position. The PL calls run in the kernel. A software bridge
+carries each AI Engine
 `async_mmap` request to its PL mover in the RTL.
 
 Hybrid cosimulation needs the execution plan in the kernel's `tapa.json`.
 Rebuild the kernel and host from the same source if the plan is missing
-or the call counts disagree. An ordinary `.xo` whose arguments the host
-binds directly needs no plan.
+or the call or stream counts disagree. An ordinary `.xo` whose arguments
+the host binds directly needs no plan.
 
 The PL kernel of a top with no PL task on a VCK5000 ([On a
 VCK5000](#on-a-vck5000)) runs the same way: the host's streams feed its

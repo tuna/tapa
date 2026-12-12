@@ -23,6 +23,7 @@
 #include <string>
 #include <string_view>
 #include <thread>
+#include <tuple>
 #include <unordered_map>
 
 #include <sys/mman.h>
@@ -303,35 +304,6 @@ namespace {
 
 thread_local std::vector<recorded_invoke>* recording = nullptr;
 
-// A stream name as a kernel argument spells it: a channel `a[2]` of a
-// stream array is the argument `a_2`.
-std::string KernelArgName(const std::string& name) {
-  std::string out;
-  for (char c : name) {
-    if (c == '[') {
-      out += '_';
-    } else if (c != ']') {
-      out += c;
-    }
-  }
-  return out;
-}
-
-// The software call that binds the kernel stream and its use of that stream.
-std::pair<size_t, const stream_use*> find_binding(
-    const std::vector<recorded_invoke>& invokes, const std::string& name) {
-  for (size_t i = 0; i < invokes.size(); ++i) {
-    for (const stream_use& use : invokes[i].uses) {
-      if (KernelArgName(use.name) == name) return {i, &use};
-    }
-  }
-  LOG(FATAL) << "kernel stream '" << name << "' connects to no task; the "
-             << "host binds each stream by its name, so name it after its "
-             << "variable, e.g. tapa::stream<T> a_q(\"a_q\"); a stream an "
-             << "inlined instance declares is named <instance>_<variable>";
-  return {0, nullptr};
-}
-
 std::vector<recorded_invoke> record_body(const std::function<void()>& body) {
   std::vector<recorded_invoke> invokes;
   struct restore {
@@ -381,28 +353,10 @@ void serve_memories(const recorded_invoke& invoke) {
 // once every joined invoke has returned. The instance takes the copies
 // from the moment it runs, so it runs before any task.
 void replay(frt::Instance& instance,
-            const std::unordered_map<std::string, frt::HostStream>& ports,
-            const std::vector<frt::HostStream>& top_ports,
-            const std::map<int, stream_use>& top_streams,
-            const std::vector<recorded_invoke>& invokes) {
-  auto closes = std::make_shared<std::vector<std::function<void()>>>();
-  for (const auto& [name, port] : ports) {
-    auto [path, close] =
-        find_binding(invokes, name).second->copy(/*reads=*/false);
-    instance.SetStreamArg(port.index, path);
-    closes->push_back(std::move(close));
-  }
-  // The graph's input is what software simulation takes from the host's
-  // stream, which may hold more; its output, what software pushes there.
-  for (const frt::HostStream& port : top_ports) {
-    const auto stream = top_streams.find(port.index);
-    LOG_IF(FATAL, stream == top_streams.end())
-        << "the kernel's argument " << port.index << " ('" << port.name
-        << "') is a stream, but the host binds no stream there";
-    auto [path, close] = stream->second.copy(/*reads=*/port.kernel_reads);
-    instance.SetStreamArg(port.index, path);
-    closes->push_back(std::move(close));
-  }
+            const std::vector<recorded_invoke>& invokes,
+            std::vector<std::function<void()>> copies) {
+  auto closes =
+      std::make_shared<std::vector<std::function<void()>>>(std::move(copies));
   const auto close_all = [closes] {
     for (const std::function<void()>& close : *closes) close();
   };
@@ -412,8 +366,7 @@ void replay(frt::Instance& instance,
   }
 
   LOG(INFO) << "AI Engine simulation: the design runs in software, then the "
-            << "simulator replays its " << ports.size() + top_ports.size()
-            << " stream(s)";
+            << "simulator replays its " << closes->size() << " stream(s)";
   instance.WriteToDevice();
   instance.Exec();
   if (joined->load() == 0) close_all();
@@ -459,6 +412,12 @@ std::vector<recorded_invoke> record_invokes(
     auto invoke = std::move(pending.back());
     pending.pop_back();
     if (task.kind != FrtTaskKind::Inline) {
+      CHECK_EQ(invoke.uses.size(), task.streams.size())
+          << "wrong stream count in the compiler host plan; rebuild the kernel "
+             "from this source";
+      for (size_t i = 0; i < task.streams.size(); ++i) {
+        invoke.uses[i].name = task.streams[i];
+      }
       const bool on_aie = task.kind == FrtTaskKind::Aie;
       if (on_aie) cross_memories(invoke, task.memories, side, added);
       if (replaying || on_aie != live) software.push_back(std::move(invoke));
@@ -469,21 +428,6 @@ std::vector<recorded_invoke> record_invokes(
     CHECK_EQ(children.size(), task.invokes)
         << "wrong call count in " << (task.name.empty() ? "the top" : task.name)
         << "; rebuild the kernel from this source";
-    if (!task.name.empty()) {
-      // Forwarded streams keep their names. Local ones take the instance
-      // prefix used by tapa-ir's scoped_name.
-      std::unordered_map<const void*, std::string_view> outer;
-      for (const auto& use : invoke.uses) outer.emplace(use.queue, use.name);
-      for (auto& child : children) {
-        for (auto& use : child.uses) {
-          const auto known = outer.find(use.queue);
-          if (known == outer.end())
-            use.name = task.name + "_" + use.name;
-          else
-            use.name = known->second;
-        }
-      }
-    }
     // Visit the first call next, leaving its siblings on the stack.
     std::move(children.rbegin(), children.rend(), std::back_inserter(pending));
   }
@@ -495,37 +439,63 @@ std::vector<recorded_invoke> record_invokes(
 bool hybrid_run(frt::Instance& instance, int bound_args,
                 const std::map<int, stream_use>& top_streams,
                 const std::function<void()>& top_body) {
-  std::unordered_map<std::string, frt::HostStream> ports;
-  std::vector<frt::HostStream> top_ports;
-  for (const frt::HostStream& stream : instance.HostStreams()) {
-    if (stream.index >= bound_args) {
-      ports.emplace(stream.name, stream);
-    } else {
-      top_ports.push_back(stream);
-    }
-  }
-  const frt::AieSimulation aie = instance.SimulatesAie();
+  const auto& ports = instance.HostStreams();
+  const auto aie = instance.SimulatesAie();
   const bool replaying = aie == frt::AieSimulation::kReplay;
-  if (ports.empty() && (top_ports.empty() || !replaying)) return false;
+  const bool aie_device = aie == frt::AieSimulation::kLive;
+  std::unordered_map<uint32_t, const frt::HostStream*> count_ports;
+  size_t crossings = 0;
+  for (const auto& port : ports) {
+    if (port.index < bound_args) continue;
+    ++crossings;
+    if (port.ring && port.ring->count)
+      count_ports.emplace(port.ring->arg, &port);
+  }
+  if (!crossings && (!replaying || ports.empty())) return false;
 
   const auto invokes = record_invokes(top_body, instance.HostTasks(), aie);
-  if (replaying) {
-    for (const auto& invoke : invokes) serve_memories(invoke);
-    replay(instance, ports, top_ports, top_streams, invokes);
-    return true;
+  // Both ends run during replay. Copy each crossing at its writer.
+  std::unordered_map<std::string_view, std::pair<size_t, const stream_use*>>
+      bindings;
+  for (size_t i = 0; i < invokes.size(); ++i) {
+    for (const auto& use : invokes[i].uses) {
+      if (use.name.empty() || (replaying && use.task_reads)) continue;
+      CHECK(bindings.emplace(use.name, std::make_pair(i, &use)).second)
+          << "multiple software bindings for kernel stream '" << use.name
+          << "'";
+    }
   }
-
-  const bool aie_device = aie == frt::AieSimulation::kLive;
-  // An AI Engine simulator learns that an input is complete when its
-  // software producer returns and the host closes it.
+  // Live inputs close when their producers return. Replay copies all
+  // close together once the last joined task returns.
   std::vector<std::vector<std::function<void()>>> closes(invokes.size());
-
+  std::vector<std::function<void()>> copies, forwards;
   auto kernel_done = std::make_shared<std::atomic<bool>>(false);
-  std::vector<std::function<void()>> forwards;
-  for (const auto& [name, port] : ports) {
-    // A ring's frame count goes with its frames, below.
+  for (const auto& port : ports) {
     if (port.ring && port.ring->count) continue;
-    const auto [producer, bound] = find_binding(invokes, name);
+    const auto& name = port.name;
+    const bool top = port.index < bound_args;
+    if (top && !replaying) continue;
+    const stream_use* bound;
+    size_t producer = 0;
+    if (top) {
+      const auto it = top_streams.find(port.index);
+      CHECK(it != top_streams.end()) << "no host stream for argument "
+                                     << port.index << " ('" << name << "')";
+      bound = &it->second;
+    } else {
+      const auto it = bindings.find(name);
+      CHECK(it != bindings.end())
+          << "no software binding for kernel stream '" << name
+          << "'; rebuild the kernel from this source";
+      std::tie(producer, bound) = it->second;
+    }
+    if (replaying) {
+      // A top input may hold more than the design takes from the host.
+      auto [path, close] = bound->copy(/*reads=*/top && port.kernel_reads);
+      instance.SetStreamArg(port.index, path);
+      copies.push_back(std::move(close));
+      continue;
+    }
     CHECK_NE(bound->task_reads, port.kernel_reads)
         << "software and kernel disagree on the direction of stream '" << name
         << "'; rebuild the kernel from this source";
@@ -534,17 +504,12 @@ bool hybrid_run(frt::Instance& instance, int bound_args,
       // counted, then their count once the writer returns, which the AI
       // Engine kernel sends on its own (see `HostStream::ring`).
       const auto ring = port.ring->arg;
-      const auto count =
-          std::find_if(ports.begin(), ports.end(), [ring](const auto& other) {
-            const auto& peer = other.second.ring;
-            return peer && peer->count && peer->arg == ring;
-          });
-      LOG_IF(FATAL, count == ports.end())
-          << "the ring of the kernel's argument " << ring
-          << " has no frame-count stream";
+      const auto count = count_ports.find(ring);
+      CHECK(count != count_ports.end()) << "the ring of the kernel's argument "
+                                        << ring << " has no frame-count stream";
       auto counts = std::make_shared<frt_queue<elem_t<uint32_t>>>(
-          2, count->first + ".count");
-      instance.SetStreamArg(count->second.index,
+          2, count->second->name + ".count");
+      instance.SetStreamArg(count->second->index,
                             counts->get_frt_stream().path());
       auto written = std::make_shared<std::atomic<bool>>(false);
       closes[producer].push_back(
@@ -575,15 +540,20 @@ bool hybrid_run(frt::Instance& instance, int bound_args,
     }
   }
 
+  if (replaying) {
+    for (const auto& invoke : invokes) serve_memories(invoke);
+    replay(instance, invokes, std::move(copies));
+    return true;
+  }
   if (aie_device) {
     LOG(INFO) << "AI Engine simulation: " << invokes.size()
               << " PL task(s) run in "
-              << "software against the simulator's " << ports.size()
+              << "software against the simulator's " << crossings
               << " PLIO stream(s)";
   } else {
     LOG(INFO) << "hybrid cosimulation: " << invokes.size()
               << " AI Engine task(s) run "
-              << "in software against the kernel's " << ports.size()
+              << "in software against the kernel's " << crossings
               << " AI Engine stream(s)";
   }
   task scope;

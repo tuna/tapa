@@ -269,7 +269,8 @@ pub enum FrtTaskKind {
 
 /// Visit the immutable hybrid bindings once when the host opens the device.
 /// Callbacks copy borrowed names and the optional ring before returning.
-/// Each task precedes its memory channels and any nested tasks.
+/// Each task precedes its stream slots, memory channels and nested calls.
+/// A stream slot without a crossing has an empty name.
 /// The memory channels are read requests, read data, write requests and
 /// write responses. An unused channel has an empty name.
 #[no_mangle]
@@ -278,6 +279,7 @@ pub extern "C" fn frt_instance_bindings(
     context: *mut c_void,
     stream: extern "C" fn(*mut c_void, u32, FrtName, bool, *const HostRing),
     task: extern "C" fn(*mut c_void, FrtTaskKind, FrtName, u32),
+    slot: extern "C" fn(*mut c_void, FrtName),
     memory: extern "C" fn(*mut c_void, u32, FrtName, FrtName, FrtName, FrtName),
 ) -> c_int {
     query(handle, |device| {
@@ -293,27 +295,31 @@ pub extern "C" fn frt_instance_bindings(
             );
         }
         for call in device.host_tasks() {
-            match call {
-                tapa_ir::HostTask::Pl => task(context, FrtTaskKind::Pl, "".into(), 0),
+            let (kind, streams, memories): (_, _, &[_]) = match call {
                 tapa_ir::HostTask::Inline { name, invokes } => {
                     task(context, FrtTaskKind::Inline, name.as_str().into(), *invokes);
+                    continue;
                 }
-                tapa_ir::HostTask::Aie(ports) => {
-                    task(context, FrtTaskKind::Aie, "".into(), 0);
-                    for port in ports {
-                        let channel = |name: &Option<String>| {
-                            FrtName::from(name.as_deref().unwrap_or_default())
-                        };
-                        memory(
-                            context,
-                            port.param,
-                            channel(&port.read_requests),
-                            channel(&port.read_data),
-                            channel(&port.write_requests),
-                            channel(&port.write_responses),
-                        );
-                    }
+                tapa_ir::HostTask::Pl { streams } => (FrtTaskKind::Pl, streams, &[]),
+                tapa_ir::HostTask::Aie { streams, memories } => {
+                    (FrtTaskKind::Aie, streams, memories)
                 }
+            };
+            task(context, kind, "".into(), 0);
+            let channel =
+                |name: &Option<String>| FrtName::from(name.as_deref().unwrap_or_default());
+            for name in streams {
+                slot(context, channel(name));
+            }
+            for port in memories {
+                memory(
+                    context,
+                    port.param,
+                    channel(&port.read_requests),
+                    channel(&port.read_data),
+                    channel(&port.write_requests),
+                    channel(&port.write_responses),
+                );
             }
         }
         0

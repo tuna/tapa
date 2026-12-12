@@ -39,7 +39,7 @@ void CheckFfi(int rc, const char* action) {
 std::string Copy(FrtName name) { return {name.data, name.len}; }
 
 int Index(uint32_t value) {
-  CHECK_LE(value, std::numeric_limits<int>::max())
+  CHECK_LE(value, static_cast<uint32_t>(std::numeric_limits<int>::max()))
       << "host argument index overflow";
   return static_cast<int>(value);
 }
@@ -67,6 +67,10 @@ struct Instance::Impl {
     static_cast<Impl*>(self)->tasks.push_back({kind, Copy(name), invokes, {}});
   }
 
+  static void Slot(void* self, FrtName name) noexcept {
+    static_cast<Impl*>(self)->tasks.back().streams.push_back(Copy(name));
+  }
+
   static void Memory(void* self, uint32_t param, FrtName read_requests,
                      FrtName read_data, FrtName write_requests,
                      FrtName write_responses) noexcept {
@@ -80,7 +84,7 @@ struct Instance::Impl {
     handle = frt_instance_open(bitstream.c_str(), SimulatorFlag());
     LOG_IF(FATAL, handle == nullptr)
         << "failed to open '" << bitstream << "': " << LastErr();
-    CheckFfi(frt_instance_bindings(handle, this, Stream, Task, Memory),
+    CheckFfi(frt_instance_bindings(handle, this, Stream, Task, Slot, Memory),
              "read hybrid bindings");
   }
 
