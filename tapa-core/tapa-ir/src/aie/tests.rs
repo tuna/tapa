@@ -831,6 +831,38 @@ fn memory_graph(also_on_pl: bool) -> TaskGraph {
 }
 
 #[test]
+fn retained_aie_scopes_bound_kernel_and_host_vectors_separately() {
+    let mut g = memory_graph(false);
+    let partition = AiePartition::derive(&g, TopFrames::Gmio)
+        .expect("partition")
+        .expect("aie");
+    // Each owner has only two calls. They share a top memory, so the host
+    // visits every occurrence even though the upper scopes stay on AIE.
+    for level in 0..usize::BITS {
+        let mut upper = g.tasks["Top"].clone();
+        upper.synth = SynthTarget::Aie;
+        let calls = upper.tasks.values_mut().next().unwrap();
+        calls.push(TaskInstance {
+            position: 1,
+            ..calls[0].clone()
+        });
+        let name = format!("U{level}");
+        g.tasks.get_mut("Top").unwrap().tasks = serde_json::from_value(json!({
+            (name.clone()): [{"args": {"buf": arg("buf", "mmap"), "n": arg("n", "scalar")}}]
+        }))
+        .unwrap();
+        g.tasks.insert(name, upper);
+    }
+    g.validate().expect("valid repeated calls");
+    let plan = expansion(&g).expect("no endpoint overflows");
+    assert_eq!((plan.kernels, plan.host_entries), (usize::MAX, usize::MAX));
+    let err = AiePartition::derive(&g, TopFrames::Gmio).expect_err("kernel vector");
+    assert!(err.0.contains("too many AI Engine kernels"), "{err}");
+    let err = partition.host_tasks(&g).expect_err("host vector");
+    assert!(err.0.contains("too many calls"), "{err}");
+}
+
+#[test]
 fn an_async_mmap_port_is_served_by_pl_movers_over_plio() {
     let g = memory_graph(false);
     let partition = AiePartition::derive(&g, TopFrames::Gmio)

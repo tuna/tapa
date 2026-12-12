@@ -15,6 +15,7 @@
 
 pub mod package;
 
+use std::alloc::Layout;
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -374,7 +375,10 @@ impl AiePartition {
         {
             return Ok(None);
         }
-        let projected = by_fabric(graph)?;
+        let expanded = expansion(graph)?;
+        Layout::array::<(AieKernel, String)>(expanded.kernels)
+            .map_err(|_| AieError("too many AI Engine kernels in the task hierarchy".into()))?;
+        let projected = by_fabric(graph, &expanded.mixed)?;
         let top = task(&projected, &graph.top)?;
         let pl_less = top.synth == SynthTarget::Aie;
         let mut builder = Builder {
@@ -406,6 +410,8 @@ impl AiePartition {
     pub fn host_tasks(&self, graph: &TaskGraph) -> Result<Vec<HostTask>, AieError> {
         let mut memories = self.host_memories()?;
         let expanded = expansion(graph)?;
+        Layout::array::<HostTask>(expanded.host_entries)
+            .map_err(|_| AieError("too many calls in the AI Engine host plan".into()))?;
         let plios: BTreeMap<_, _> = self
             .streams
             .iter()
@@ -424,10 +430,7 @@ impl AiePartition {
         let mut tasks = Vec::new();
         while let Some((name, incoming, scope, path, bindings)) = pending.pop() {
             let def = task(graph, name)?;
-            if let Some(call) = incoming.filter(|_| {
-                !expanded.mixed.contains(name)
-                    && expanded.memory.get(name) != Some(&TaskLevel::Upper)
-            }) {
+            if let Some(call) = incoming.filter(|_| !expanded.inline_on_host(name)) {
                 // The host records stream arguments in formal parameter
                 // order and the channels of each bundle in ascending order.
                 let mut streams = Vec::new();
@@ -533,7 +536,7 @@ impl AiePartition {
     /// carry the `s_axi_control` interface, and a stream-only top packages
     /// as `ap_ctrl_none`, which XRT can neither start nor wait on.
     pub fn pl_projection(&self, graph: &TaskGraph) -> Result<TaskGraph, AieError> {
-        let mut pl = by_fabric(graph)?.into_owned();
+        let mut pl = by_fabric(graph, &expansion(graph)?.mixed)?.into_owned();
         // A PL-less top with rings is itself the PL kernel: its HLS stub, a
         // shell around the rings (see `TopFrames::Rings`).
         let rings = self.has_rings();
@@ -1064,6 +1067,14 @@ pub struct MemoryCrossing {
 struct Expansion<'g> {
     mixed: BTreeSet<&'g str>,
     memory: BTreeMap<&'g str, TaskLevel>,
+    kernels: usize,
+    host_entries: usize,
+}
+
+impl Expansion<'_> {
+    fn inline_on_host(&self, name: &str) -> bool {
+        self.mixed.contains(name) || self.memory.get(name) == Some(&TaskLevel::Upper)
+    }
 }
 
 fn expansion(graph: &TaskGraph) -> Result<Expansion<'_>, AieError> {
@@ -1074,6 +1085,10 @@ fn expansion(graph: &TaskGraph) -> Result<Expansion<'_>, AieError> {
         memory: bool,
         // How many endpoint slots one call contributes to its parent.
         slots: u64,
+        // Independent vector lengths. A single retained invocation can
+        // represent many hardware kernels but only one call on the host.
+        kernels: usize,
+        host_entries: usize,
     }
 
     let mut expanded = Expansion::default();
@@ -1081,8 +1096,12 @@ fn expansion(graph: &TaskGraph) -> Result<Expansion<'_>, AieError> {
     graph
         .summarize_hierarchy(|name, task, descendants: &BTreeMap<_, Leaves>| {
             let aie = task.synth == SynthTarget::Aie;
-            let mut below = Leaves::default();
+            let mut below = Leaves {
+                host_entries: 1,
+                ..Leaves::default()
+            };
             if task.level == TaskLevel::Lower {
+                below.kernels = usize::from(aie);
                 below.aie = aie;
                 below.pl = !aie;
                 below.memory = task
@@ -1097,9 +1116,17 @@ fn expansion(graph: &TaskGraph) -> Result<Expansion<'_>, AieError> {
                     below.pl |= child.pl;
                     below.aie |= child.aie;
                     below.memory |= child.memory;
+                    // Saturation already exceeds any allocatable vector.
+                    let copies = calls.len();
+                    below.kernels = below
+                        .kernels
+                        .saturating_add(child.kernels.saturating_mul(copies));
+                    below.host_entries = below
+                        .host_entries
+                        .saturating_add(child.host_entries.saturating_mul(copies));
                     below.slots = below
                         .slots
-                        .saturating_add(child.slots.saturating_mul(calls.len() as u64));
+                        .saturating_add(child.slots.saturating_mul(copies as u64));
                 }
                 // A large total may still be valid. Each retained definition
                 // has its own independent range of 32-bit instance indices.
@@ -1115,6 +1142,12 @@ fn expansion(graph: &TaskGraph) -> Result<Expansion<'_>, AieError> {
                 }
                 below.slots = 1;
             }
+            if name == graph.top {
+                expanded.kernels = below.kernels;
+                expanded.host_entries = below.host_entries;
+            } else if !expanded.inline_on_host(name) {
+                below.host_entries = 1;
+            }
             below
         })
         .map_err(|error| AieError(error.to_string()))?;
@@ -1129,12 +1162,14 @@ fn expansion(graph: &TaskGraph) -> Result<Expansion<'_>, AieError> {
 /// fabric inlined into its parent, so each remaining upper task below the
 /// top is purely PL or purely AI Engine. An upper task's tag is only the
 /// default its leaves inherit; the leaves decide where the work runs.
-fn by_fabric(graph: &TaskGraph) -> Result<Cow<'_, TaskGraph>, AieError> {
-    let mixed = expansion(graph)?.mixed;
+fn by_fabric<'g>(
+    graph: &'g TaskGraph,
+    mixed: &BTreeSet<&str>,
+) -> Result<Cow<'g, TaskGraph>, AieError> {
     if mixed.is_empty() {
         return Ok(Cow::Borrowed(graph));
     }
-    inline_uppers(graph, &mixed)
+    inline_uppers(graph, mixed)
         .map(Cow::Owned)
         .map_err(|error| {
             AieError(format!(
