@@ -175,7 +175,9 @@ ring to its argument ID. The ring pump and the PLIO bindings for data and
 frame counts use that ID throughout the run.
 
 `tapa-ir::aie::package` defines the AI Engine simulator manifest and the
-top-level GMIO arguments shared by `tapa-cli` and `frt`. The graph renderer
+top-level GMIO arguments shared by `tapa-cli` and `frt`. Both package
+readers check that each GMIO transfer carries one frame of whole elements.
+A PLIO can carry one element across several beats. The graph renderer
 records host argument indices in the order its entry point reads parameters.
 The runtime writes `rtp.txt` in that same order.
 

@@ -59,11 +59,28 @@ pub struct HostStream {
     pub transfer_words: NonZeroU32,
 }
 
+/// The simulator and XRT move one complete frame per GMIO transfer.
+/// PLIOs can split an element across several beats.
+fn read_gmios<'de, D: serde::Deserializer<'de>>(input: D) -> Result<Vec<HostStream>, D::Error> {
+    let streams = Vec::<HostStream>::deserialize(input)?;
+    for stream in &streams {
+        let words = stream.transfer_words;
+        if words != stream.beat_words || !words.get().is_multiple_of(stream.element_words.get()) {
+            return Err(serde::de::Error::custom(format!(
+                "GMIO `{}` requires one frame of whole elements per transfer",
+                stream.name
+            )));
+        }
+    }
+    Ok(streams)
+}
+
 /// Arguments of a top on the AI Engine, written to `arguments.json` and
 /// linked as `USER_METADATA`. `AIE_METADATA` records the scalar arguments.
 #[derive(Debug, Serialize, Deserialize)]
 pub struct TopArguments {
     pub top: String,
+    #[serde(deserialize_with = "read_gmios")]
     pub gmios: Vec<HostStream>,
 }
 
@@ -82,6 +99,7 @@ pub struct Manifest {
     /// Host arguments after the top's own.
     pub plios: Vec<HostStream>,
     /// Stream arguments of a PL-less top.
+    #[serde(deserialize_with = "read_gmios")]
     pub gmios: Vec<HostStream>,
     /// The top body followed by its source-order calls in preorder.
     pub host_tasks: Vec<HostTask>,

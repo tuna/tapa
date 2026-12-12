@@ -29,20 +29,30 @@ const MANIFEST: &str = r#"{"simulator": "x86sim",
   "plios": [{"index": 0, "name": "o", "input": false,
              "element_words": 1, "beat_words": 1, "transfer_words": 1}]}"#;
 
-/// A zero element width would divide by zero in the output relay.
+/// Invalid stream layouts must fail before a relay or frame pump starts.
 #[test]
 fn invalid_stream_sizes_fail_when_opening_the_package() {
     let package = tempfile::tempdir().expect("package");
-    for field in ["element_words", "beat_words", "transfer_words"] {
+    for (interface, field, value) in [
+        ("plios", "element_words", 0),
+        ("plios", "beat_words", 0),
+        ("plios", "transfer_words", 0),
+        // One GMIO beat is one frame of complete elements.
+        ("gmios", "element_words", 2),
+        ("gmios", "transfer_words", 2),
+    ] {
         let mut manifest: serde_json::Value = serde_json::from_str(MANIFEST).expect("manifest");
-        manifest["plios"][0][field] = 0.into();
+        let mut stream = manifest["plios"][0].take();
+        stream[field] = value.into();
+        manifest["plios"] = serde_json::json!([]);
+        manifest[interface] = serde_json::json!([stream]);
         std::fs::write(package.path().join("manifest.json"), manifest.to_string()).expect("write");
         assert!(
             matches!(
                 frt::open(package.path(), &Simulator::Verilator),
                 Err(frt::FrtError::MetadataParse(_))
             ),
-            "{field}"
+            "{interface}.{field}"
         );
     }
 }
