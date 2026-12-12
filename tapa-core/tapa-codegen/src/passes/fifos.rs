@@ -22,11 +22,6 @@ use tapa_rtl::builder::{ContinuousAssign, Expr, ModuleInstance, ParamArg, PortAr
 use tapa_rtl::module::sanitize_array_name;
 use tapa_rtl::mutation::MutableModule;
 
-/// The `ADDR_WIDTH` a FIFO of `depth` entries needs: `ceil(log2(depth))`, min 1.
-fn fifo_addr_width(depth: u32) -> u64 {
-    u64::from(routing_id_bits(depth).max(1))
-}
-
 /// Index the physical top's stream routes once, before any task is rewritten.
 /// A split frame channel pipelines its copy stream between the two halves.
 pub(super) fn stream_crossings(
@@ -74,10 +69,10 @@ pub(super) fn stream_crossings(
 /// instance takes. The connection side uses stream-suffix naming —
 /// `{name}_dout`, `{name}_read`, … — matching how children and `connect_fifos`
 /// declare wires.
-fn fifo_port_args(name: &str, rst: Expr) -> Vec<PortArg> {
+fn fifo_port_args(name: &str) -> Vec<PortArg> {
     let mut ports = vec![
         PortArg::new("clk", Expr::ident(HANDSHAKE_CLK)),
-        PortArg::new("reset", rst),
+        PortArg::new("reset", Expr::ident(HANDSHAKE_RST)),
     ];
     // `if_*` module ports strip the `if` prefix to name the wire; the `_ce`
     // enables are tied high.
@@ -93,78 +88,41 @@ fn fifo_port_args(name: &str, rst: Expr) -> Vec<PortArg> {
     ports
 }
 
-/// Build a FIFO module instance with WIDTH and DEPTH parameters.
-fn build_fifo_instance(name: &str, rst: Expr, width: Expr, depth: u32) -> ModuleInstance {
-    let name = sanitize_array_name(name);
-    ModuleInstance::new("fifo", format!("{name}_fifo"))
-        .with_params(vec![
-            ParamArg::new("DATA_WIDTH", width),
-            ParamArg::new("ADDR_WIDTH", Expr::int(fifo_addr_width(depth))),
-            ParamArg::new("DEPTH", Expr::int(u64::from(depth))),
-        ])
-        .with_ports(fifo_port_args(&name, rst))
-}
-
-/// Build a shallow FIFO whose producer-facing ready path is registered.
-///
-/// The enlarged almost-full storage absorbs the one cycle of ready feedback
-/// without reducing the FIFO's requested logical capacity.
-fn build_registered_ready_fifo_instance(
+/// Storage variants share the stream’s data width, pins and instance name.
+/// A crossing always has Head and Tail, even at body level zero. A shallow
+/// co-located FIFO needs extra space for the cycle of ready feedback.
+fn build_fifo_instance(
     name: &str,
-    rst: Expr,
-    width: Expr,
-    logical_depth: u32,
-) -> ModuleInstance {
-    let name = sanitize_array_name(name);
-    let storage_depth = floorplanned_fifo_storage_depth(logical_depth);
-    ModuleInstance::new("fifo_almost_full", format!("{name}_fifo"))
-        .with_params(vec![
-            ParamArg::new("DATA_WIDTH", width),
-            ParamArg::new("ADDR_WIDTH", Expr::int(fifo_addr_width(storage_depth))),
-            ParamArg::new("DEPTH", Expr::int(u64::from(storage_depth))),
-            ParamArg::new("GRACE_PERIOD", Expr::int(1)),
-        ])
-        .with_ports(fifo_port_args(&name, rst))
-}
-
-/// Build Head/Body/Tail storage for a cross-slot stream.
-///
-/// `BODY_LEVEL=0` retains a registered Head ready path
-/// and the Tail FIFO, which makes adjacent Single and Single-H/Double-V
-/// crossings both timing-safe and lossless.
-fn build_hs_pipeline_instance(
-    name: &str,
-    rst: Expr,
-    width: Expr,
-    depth: u32,
-    body_level: u32,
-) -> ModuleInstance {
-    let name = sanitize_array_name(name);
-    ModuleInstance::new("tapa_hs_pipeline", format!("{name}_fifo"))
-        .with_params(vec![
-            ParamArg::new("DATA_WIDTH", width),
-            ParamArg::new("DEPTH", Expr::int(u64::from(depth))),
-            ParamArg::new("BODY_LEVEL", Expr::int(u64::from(body_level))),
-        ])
-        .with_ports(fifo_port_args(&name, rst))
-}
-
-/// Build the storage for one internal stream.
-fn build_internal_fifo_instance(
-    name: &str,
-    rst: Expr,
-    width: Expr,
+    width: u32,
     depth: u32,
     floorplanned: bool,
-    crossing_level: Option<u32>,
+    crossing: Option<u32>,
 ) -> ModuleInstance {
-    match crossing_level {
-        Some(level) => build_hs_pipeline_instance(name, rst, width, depth, level),
-        None if floorplanned && floorplanned_fifo_storage_depth(depth) != depth => {
-            build_registered_ready_fifo_instance(name, rst, width, depth)
+    let name = sanitize_array_name(name);
+    let param = |key: &str, value: u32| ParamArg::new(key, Expr::int(u64::from(value)));
+    let mut params = vec![param("DATA_WIDTH", width)];
+    let module = if let Some(level) = crossing {
+        params.push(param("DEPTH", depth));
+        params.push(param("BODY_LEVEL", level));
+        "tapa_hs_pipeline"
+    } else {
+        let storage = if floorplanned {
+            floorplanned_fifo_storage_depth(depth)
+        } else {
+            depth
+        };
+        params.push(param("ADDR_WIDTH", routing_id_bits(storage).max(1)));
+        params.push(param("DEPTH", storage));
+        if storage == depth {
+            "fifo"
+        } else {
+            params.push(param("GRACE_PERIOD", 1));
+            "fifo_almost_full"
         }
-        None => build_fifo_instance(name, rst, width, depth),
-    }
+    };
+    ModuleInstance::new(module, format!("{name}_fifo"))
+        .with_params(params)
+        .with_ports(fifo_port_args(&name))
 }
 
 /// Build an AXIS-to-stream or stream-to-AXIS adapter instance.
@@ -303,33 +261,25 @@ pub(super) fn instantiate_fifos<'a>(
     let task = &graph.tasks[task_name];
     let mut channels = Channels::new();
     for (name, fifo) in &task.fifos {
-        let add_fifo = |modules: &mut ModuleTable, width: u32, depth, level| {
+        let level = stream_levels.get(name).copied();
+        let add_fifo = |modules: &mut ModuleTable, width, depth, level| {
             if let Some(mm) = modules.get_mut(task_name) {
-                mm.add_instance(build_internal_fifo_instance(
-                    name,
-                    Expr::ident(HANDSHAKE_RST),
-                    Expr::int(u64::from(width)),
-                    depth,
-                    floorplanned,
-                    level,
-                ));
+                mm.add_instance(build_fifo_instance(name, width, depth, floorplanned, level));
             }
         };
-        let level = stream_levels.get(name).copied();
         let channel = if let Some(channel) = frame_channel(graph, modules, task, name, fifo)? {
             if let Some(mm) = modules.get_mut(task_name) {
                 for part in channel.parts(level.is_some()) {
                     mm.add_instance(build_frame_channel_instance(name, &channel, part));
                 }
-                if let Some(level) = level {
-                    mm.add_instance(build_hs_pipeline_instance(
-                        name,
-                        Expr::ident(HANDSHAKE_RST),
-                        Expr::int(u64::from(channel.copy_width)),
-                        tapa_ir::FrameChannel::COPY_DEPTH,
-                        level,
-                    ));
-                }
+            }
+            if level.is_some() {
+                add_fifo(
+                    modules,
+                    channel.copy_width,
+                    tapa_ir::FrameChannel::COPY_DEPTH,
+                    level,
+                );
             }
             Channel::Frame {
                 channel,
@@ -524,7 +474,7 @@ mod tests {
 
     #[test]
     fn fifo_instance_has_params() {
-        let inst = build_fifo_instance("data_q", Expr::ident("ap_rst"), Expr::int(32), 16);
+        let inst = build_fifo_instance("data_q", 32, 16, false, None);
         assert_eq!(inst.module_name, "fifo");
         assert_eq!(inst.instance_name, "data_q_fifo");
         assert_eq!(inst.params.len(), 3);
@@ -538,7 +488,7 @@ mod tests {
 
     #[test]
     fn fifo_instance_addr_width_matches_depth() {
-        let inst = build_fifo_instance("deep_q", Expr::ident("ap_rst"), Expr::int(65), 4096);
+        let inst = build_fifo_instance("deep_q", 65, 4096, false, None);
         let text = inst.to_string();
         assert!(text.contains(".ADDR_WIDTH(12)"), "got:\n{text}");
         assert!(text.contains(".DEPTH(4096)"), "got:\n{text}");
@@ -546,14 +496,7 @@ mod tests {
 
     #[test]
     fn zero_body_crossing_uses_head_and_tail_pipeline() {
-        let inst = build_internal_fifo_instance(
-            "data_q",
-            Expr::ident("ap_rst"),
-            Expr::int(32),
-            16,
-            true,
-            Some(0),
-        );
+        let inst = build_fifo_instance("data_q", 32, 16, true, Some(0));
         assert_eq!(inst.module_name, "tapa_hs_pipeline");
         assert!(
             inst.params
@@ -565,14 +508,7 @@ mod tests {
 
     #[test]
     fn positive_body_crossing_uses_head_body_tail_pipeline() {
-        let inst = build_internal_fifo_instance(
-            "data_q",
-            Expr::ident("ap_rst"),
-            Expr::int(32),
-            16,
-            true,
-            Some(2),
-        );
+        let inst = build_fifo_instance("data_q", 32, 16, true, Some(2));
         assert_eq!(inst.module_name, "tapa_hs_pipeline");
         assert!(inst
             .params
@@ -582,14 +518,7 @@ mod tests {
 
     #[test]
     fn floorplanned_shallow_colocated_fifo_registers_ready_without_data_pipeline() {
-        let inst = build_internal_fifo_instance(
-            "data_q",
-            Expr::ident("ap_rst"),
-            Expr::int(33),
-            16,
-            true,
-            None,
-        );
+        let inst = build_fifo_instance("data_q", 33, 16, true, None);
         let text = inst.to_string();
         assert_eq!(inst.module_name, "fifo_almost_full");
         assert!(text.contains(".ADDR_WIDTH(5)"), "got:\n{text}");
@@ -601,14 +530,7 @@ mod tests {
     #[test]
     fn registered_ready_fifo_is_limited_to_floorplanned_shallow_colocated_streams() {
         let build = |depth, floorplanned, crossing_level| {
-            build_internal_fifo_instance(
-                "data_q",
-                Expr::ident("ap_rst"),
-                Expr::int(33),
-                depth,
-                floorplanned,
-                crossing_level,
-            )
+            build_fifo_instance("data_q", 33, depth, floorplanned, crossing_level)
         };
 
         assert_eq!(build(64, true, None).module_name, "fifo_almost_full");
@@ -619,7 +541,7 @@ mod tests {
 
     #[test]
     fn fifo_instance_sanitizes_indexed_names() {
-        let inst = build_fifo_instance("qs[24]_Network", Expr::ident("ap_rst"), Expr::int(32), 16);
+        let inst = build_fifo_instance("qs[24]_Network", 32, 16, false, None);
         let text = inst.to_string();
         assert!(text.contains("qs_24_Network_fifo"), "got:\n{text}");
         assert!(
