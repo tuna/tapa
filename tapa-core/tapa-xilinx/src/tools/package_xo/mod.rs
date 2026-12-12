@@ -4,6 +4,7 @@
 //! `run_vivado` runs the packaging script and [`redact`] normalizes the archive.
 
 use crate::ToolValue;
+use askama::Template;
 use camino::Utf8PathBuf;
 use typed_builder::TypedBuilder;
 
@@ -19,10 +20,10 @@ pub use redact::redact_xo;
 /// Inputs to `.xo` packaging; the TCL template is rendered from these.
 #[derive(Debug, Clone, TypedBuilder)]
 pub struct PackageXoInputs {
-    pub top_name: String,
     /// Directory of Verilog/SystemVerilog sources glob'd by the TCL.
     pub hdl_dir: Utf8PathBuf,
     pub device_info: DeviceInfo,
+    /// Vivado and kernel.xml use the same top name and port declarations.
     pub kernel_xml: KernelXmlArgs,
     pub kernel_out_path: Utf8PathBuf,
     /// Optional bus parameters keyed by the M-AXI argument name, without a
@@ -42,40 +43,13 @@ pub struct PackageXoInputs {
     pub report_paths: Vec<(Utf8PathBuf, String)>,
 }
 
-fn format_package_xo_tcl(
-    top_name: &str,
-    bus_ifaces: &str,
-    registers: &str,
-    part_num: &str,
+#[derive(Template)]
+#[template(path = "package_xo.tcl.j2", escape = "none")]
+struct PackageScript<'a> {
+    inputs: &'a PackageXoInputs,
+    bus_ifaces: String,
+    registers: String,
     package_xo: bool,
-) -> Result<String> {
-    #[derive(askama::Template)]
-    #[template(path = "package_xo.tcl.j2", escape = "none")]
-    struct Template<'a> {
-        top_name: &'a str,
-        bus_ifaces: &'a str,
-        registers: &'a str,
-        package_xo: &'a str,
-        part_arg: &'a str,
-    }
-    let part_arg = if part_num.is_empty() {
-        String::new()
-    } else {
-        format!(" -part {part_num}")
-    };
-    let package_xo_command = package_xo.then(|| {
-        format!(
-            "package_xo -force -xo_path \"$xo_file\" -kernel_name {top_name} \\\n        -ip_directory ${{tmp_ip_dir}} -kernel_xml $kernel_xml_path"
-        )
-    });
-    askama::Template::render(&Template {
-        top_name,
-        bus_ifaces,
-        registers,
-        package_xo: package_xo_command.as_deref().unwrap_or(""),
-        part_arg: &part_arg,
-    })
-    .map_err(|e| XilinxError::Template(e.to_string()))
 }
 
 /// Build the `.xo` for the given inputs using the provided runner.
@@ -131,13 +105,14 @@ fn run_vivado_packaging(
     } else {
         (String::new(), String::new())
     };
-    let tcl = format_package_xo_tcl(
-        &inputs.top_name,
-        &bus_ifaces,
-        &registers,
-        &inputs.device_info.part_num,
-        ip_dir.is_none(),
-    )?;
+    let tcl = PackageScript {
+        inputs,
+        bus_ifaces,
+        registers,
+        package_xo: ip_dir.is_none(),
+    }
+    .render()
+    .map_err(|e| XilinxError::Template(e.to_string()))?;
 
     if let Some(parent) = kernel_out_path.parent() {
         std::fs::create_dir_all(parent)?;
@@ -228,7 +203,6 @@ mod tests {
 
     fn minimal_inputs(hdl_dir: Utf8PathBuf, kernel_out_path: Utf8PathBuf) -> PackageXoInputs {
         PackageXoInputs::builder()
-            .top_name("k".into())
             .hdl_dir(hdl_dir)
             .device_info(DeviceInfo {
                 part_num: "xcu250-figd2104-2L-e".into(),
@@ -377,14 +351,17 @@ mod tests {
 
     #[test]
     fn format_package_xo_tcl_substitutes_placeholders() {
-        let tcl = format_package_xo_tcl(
-            "my_kernel",
-            "\n# ifaces\n",
-            "",
-            "xcu250-figd2104-2L-e",
-            true,
-        )
+        let mut inputs = minimal_inputs(".".into(), "k.xo".into());
+        inputs.kernel_xml.top_name = "my_kernel".into();
+        let tcl = PackageScript {
+            inputs: &inputs,
+            bus_ifaces: "\n# ifaces\n".into(),
+            registers: String::new(),
+            package_xo: true,
+        }
+        .render()
         .unwrap();
+        assert!(tcl.contains("-kernel_name my_kernel"));
         assert!(tcl.contains("set_property top my_kernel"));
         assert!(tcl.contains("-part xcu250-figd2104-2L-e"));
         assert!(tcl.contains("# ifaces"));

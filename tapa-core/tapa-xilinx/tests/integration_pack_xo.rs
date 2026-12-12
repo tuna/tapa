@@ -116,7 +116,6 @@ fn live_pack_xo_roundtrips_vadd_rtl() {
     std::fs::copy(real_hdl.join("vadd.v"), hdl_dir.join("vadd.v")).expect("stage HDL fixture");
     let xo_out = common::utf8(tmp.path().join("vadd.xo"));
     let inputs = PackageXoInputs::builder()
-        .top_name("vadd".into())
         .hdl_dir(hdl_dir)
         .device_info(DeviceInfo {
             part_num: "xcu250-figd2104-2L-e".into(),

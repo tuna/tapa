@@ -7,13 +7,13 @@ set kernel_xml_path [lindex $argv 3]
 set tmp_ip_dir "$tmpdir/tmp_ip_dir"
 set tmp_project "$tmpdir/tmp_project"
 
-create_project -force kernel_pack ${tmp_project}{{ part_arg }}
+create_project -force kernel_pack ${tmp_project}{% if !inputs.device_info.part_num.is_empty() %} -part {{ inputs.device_info.part_num }}{% endif %}
 add_files [glob -nocomplain $hdl_dir/* $hdl_dir/*/* $hdl_dir/*/*/* \
         $hdl_dir/*/*/*/* $hdl_dir/*/*/*/*/*]
 foreach tcl_file [glob -nocomplain $hdl_dir/*.tcl $hdl_dir/*/*.tcl] {
   source ${tcl_file}
 }
-set_property top {{ top_name }} [current_fileset]
+set_property top {{ inputs.kernel_xml.top_name }} [current_fileset]
 update_compile_order -fileset sources_1
 update_compile_order -fileset sim_1
 ipx::package_project -root_dir ${tmp_ip_dir} -vendor tapa \
@@ -36,4 +36,5 @@ ipx::update_checksums [ipx::current_core]
 ipx::save_core [ipx::current_core]
 close_project -delete
 
-{{ package_xo }}
+{% if package_xo %}package_xo -force -xo_path "$xo_file" -kernel_name {{ inputs.kernel_xml.top_name }} \
+        -ip_directory ${tmp_ip_dir} -kernel_xml $kernel_xml_path{% endif %}

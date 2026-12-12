@@ -228,7 +228,6 @@ fn prepare_package_inputs(
         .transpose()?
         .unwrap_or_default();
     Ok(PackageXoInputs::builder()
-        .top_name(design.top.clone())
         .hdl_dir(crate::util::utf8(rtl_dir))
         .device_info(device)
         .m_axi_params(m_axi_param_block(&kernel_ports))
