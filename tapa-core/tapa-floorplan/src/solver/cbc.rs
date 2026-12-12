@@ -17,11 +17,11 @@ use crate::solver::solve::{
 };
 
 /// Tuned CBC options for deterministic floorplanning solves.
+/// Keep CBC's default preprocessing. Forcing `aggregate` corrupts memory in
+/// CBC 2.9.9 on both placement and refinement models.
 const TUNED_OPTIONS: &[&str] = &[
     "-cuts",
     "ifmove",
-    "-preprocess",
-    "aggregate",
     "-heuristics",
     "off",
     "-strongBranching",
@@ -359,6 +359,7 @@ Optimal - objective value 12.00000000
         let serial = args(Some(1));
         assert_eq!(serial, args(None));
         assert!(!serial.iter().any(|arg| arg == "-threads"));
+        assert!(!serial.iter().any(|arg| arg == "-preprocess"));
         assert!(args(Some(4))
             .windows(2)
             .any(|pair| pair == ["-threads", "4"]));
