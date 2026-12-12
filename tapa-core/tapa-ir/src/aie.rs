@@ -602,6 +602,8 @@ impl AiePartition {
                 graph.top, port.name
             )));
         }
+        // PLIOs and generated movers add ports beyond the source signature.
+        crate::port::checked_kernel_arg_count(&top.ports, pl.target).map_err(AieError)?;
         pl.tasks.retain(|_, task| task.synth != SynthTarget::Aie);
         pl.tasks.insert(graph.top.clone(), top);
         Ok(pl)

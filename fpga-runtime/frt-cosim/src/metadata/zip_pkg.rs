@@ -18,6 +18,8 @@ pub fn spec_from_task_graph(graph: &TaskGraph) -> Result<KernelSpec> {
         ))
     })?;
 
+    tapa_ir::port::checked_kernel_arg_count(&top_task.ports, Target::XilinxHls)
+        .map_err(CosimError::Metadata)?;
     let mut args = Vec::new();
     for port in &top_task.ports {
         let width = port.width;
@@ -58,7 +60,7 @@ pub fn spec_from_task_graph(graph: &TaskGraph) -> Result<KernelSpec> {
             }
         };
         for name in port.kernel_arg_names(Target::XilinxHls) {
-            let id = u32::try_from(args.len()).expect("kernel argument count fits u32");
+            let id = u32::try_from(args.len()).expect("checked argument span");
             args.push(ArgSpec::new(id, name, kind.clone()));
         }
     }

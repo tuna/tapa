@@ -132,17 +132,13 @@ pub fn kernel_args(kernel: &Graph) -> Result<Vec<(u32, &tapa_ir::Port)>> {
 }
 
 fn indexed_ports(ports: &[tapa_ir::Port]) -> Result<Vec<(u32, &tapa_ir::Port)>> {
+    let target = tapa_ir::Target::XilinxVitis;
+    tapa_ir::port::checked_kernel_arg_count(ports, target).map_err(CliError::Codegen)?;
     let mut args = Vec::with_capacity(ports.len());
     let mut next = 0_u64;
     for port in ports {
-        let index = u32::try_from(next).map_err(|_| {
-            CliError::Codegen(format!(
-                "kernel argument index {next} for `{}` exceeds 32 bits",
-                port.name
-            ))
-        })?;
-        args.push((index, port));
-        next += u64::from(port.kernel_arg_count(tapa_ir::Target::XilinxVitis));
+        args.push((u32::try_from(next).expect("checked argument span"), port));
+        next += u64::from(port.kernel_arg_count(target));
     }
     Ok(args)
 }
@@ -441,13 +437,19 @@ mod tests {
         let mut memory = port("memory", ArgCategory::Mmap, "int*", 32);
         memory.chan_count = Some(u32::MAX);
         let scalar = port("n", ArgCategory::Scalar, "int", 32);
-        let ports = [memory, scalar, port("m", ArgCategory::Scalar, "int", 32)];
+        let mut ports = [memory, scalar, port("m", ArgCategory::Scalar, "int", 32)];
         assert_eq!(
             indexed_ports(&ports[..2]).expect("last index")[1].0,
             u32::MAX
         );
         let err = indexed_ports(&ports).expect_err("unrepresentable index");
         assert!(err.to_string().contains("4294967296 for `m`"));
+
+        // The final port starts at a legal index but its second lane does not.
+        ports[1] = port("tail", ArgCategory::Istreams, "int", 32);
+        ports[1].chan_count = Some(2);
+        let err = indexed_ports(&ports[..2]).expect_err("last channel exceeds u32");
+        assert!(err.to_string().contains("4294967296 for `tail`"));
     }
 
     #[test]

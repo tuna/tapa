@@ -246,7 +246,7 @@ impl TaskGraph {
     /// a stream with duplicate readers or writers, contradictory endpoint
     /// references or mismatched element widths, a runtime scalar forwarded
     /// at a different width, an AI Engine stream that does not carry whole
-    /// 32-bit words,
+    /// 32-bit words, a kernel argument ID that exceeds 32 bits,
     /// a zero-width port, a stream of depth 0, a misplaced ring or one whose
     /// slot count is not a nonzero power of two, an `async_mmap`
     /// element that is not a power of two of at least 8 bits, or a stream
@@ -274,6 +274,12 @@ impl TaskGraph {
         self.try_summarize_hierarchy(
             self.tasks.keys().map(String::as_str),
             |name, task, frames| task.validate_bindings(name, &ports, frames),
+        )?;
+        crate::port::checked_kernel_arg_count(&self.tasks[&self.top].ports, self.target).map_err(
+            |message| ParseError::Schema {
+                path: format!("tasks.{}.ports", self.top),
+                message,
+            },
         )?;
         Ok(())
     }
@@ -1363,6 +1369,19 @@ mod tests {
         for slots in [1, 4, 1 << 30] {
             parse(&graph(slots)).expect("a power-of-two ring size");
         }
+
+        // The last three IDs belong to the ring's control registers.
+        let mut wide = graph(4);
+        let mut memory = port("mem", "mmap");
+        memory["chan_count"] = json!(u32::MAX - 3);
+        memory["chan_size"] = json!(1);
+        wide["tasks"]["Top"]["ports"]
+            .as_array_mut()
+            .unwrap()
+            .push(memory);
+        parse(&wide).expect("last register at u32::MAX");
+        wide["tasks"]["Top"]["ports"][1]["chan_count"] = json!(u32::MAX - 2);
+        reject(&wide, "tasks.Top.ports", "4294967296 for `in_ring_shape`");
 
         let mut ring = parse(&graph(4)).expect("graph").rings().remove(0);
         assert_eq!(ring.byte_len(32).expect("4 slots of 8 words"), 128);

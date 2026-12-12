@@ -304,6 +304,37 @@ impl Port {
     }
 }
 
+/// Number of kernel arguments before any synthesized RTL overrides.
+/// Check the whole span of every port before expanding a single channel.
+/// A Vitis ring's registers follow all user arguments.
+///
+/// # Errors
+/// A kernel argument ID must fit in 32 bits. The count can reach 2^32.
+pub fn checked_kernel_arg_count(ports: &[Port], target: crate::Target) -> Result<u64, String> {
+    const LIMIT: u64 = u32::MAX as u64 + 1;
+    let mut total = 0_u64;
+    let mut append = |name: &str, count: u32| {
+        total += u64::from(count);
+        if total > LIMIT {
+            return Err(format!(
+                "kernel argument index {LIMIT} for `{name}` exceeds 32 bits"
+            ));
+        }
+        Ok(())
+    };
+    for port in ports {
+        append(&port.name, port.kernel_arg_count(target))?;
+    }
+    if target == crate::Target::XilinxVitis {
+        for port in ports.iter().filter(|p| p.ring.is_some()) {
+            for register in crate::ring_registers(&port.name) {
+                append(&register.name, 1)?;
+            }
+        }
+    }
+    Ok(total)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
