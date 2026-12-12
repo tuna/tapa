@@ -9,8 +9,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use tapa_ir::floorplan::slot_tag;
 use tapa_ir::port::{sanitize_array_name, sanitize_identifier_name};
 use tapa_ir::{
-    axi_pipeline_instance_name, control_pipeline_instance_name, FloorplanResult, PipelineRoute,
-    PipelineScheme, RoutedChannel,
+    axi_pipeline_instance_name, control_pipeline_instance_name, global_controller_instance_name,
+    FloorplanResult, PipelineRoute, PipelineScheme, RoutedChannel,
 };
 
 use crate::device::model::{Coor, Device, PlacementStyle};
@@ -297,13 +297,14 @@ fn restore_platform_pblock_parents() -> [String; 5] {
 ///
 /// These are emitted verbatim after the placement constraints. They are plain Tcl
 /// (no design-specific interpolation) so they are easy to audit and disable.
-fn reset_timing_constraints() -> [String; 4] {
+fn reset_timing_constraints() -> [String; 5] {
+    let controller = global_controller_instance_name();
     [
-        // Match TAPA's own fabric-reset net and any Vitis-shell reset
-        // synchronizer net that feeds it, then resolve each hierarchical group
-        // to its unique top net so Vivado records one `-through` exception per
-        // reset tree instead of one per submodule alias.
-        "set tapa_reset_nets [get_nets -quiet -hierarchical {*__tapa_control_fabric_reset_n* *peripheral_aresetn*}]"
+        // The root controller keeps its hierarchy. Its output pin identifies
+        // the reset even if a source declaration owns the usual wire name.
+        format!("set tapa_reset_pins [get_pins -quiet -of_objects [get_cells -quiet -hierarchical {controller}] -filter {{REF_PIN_NAME == fabric_reset_n}}]"),
+        // Resolve each group to its top net so each reset tree gets one cut.
+        "set tapa_reset_nets [concat [get_nets -quiet -of_objects $tapa_reset_pins] [get_nets -quiet -hierarchical *peripheral_aresetn*]]"
             .to_string(),
         "if {[llength $tapa_reset_nets]} {".to_string(),
         "  set_false_path -quiet -through [get_nets -quiet -top_net_of_hierarchical_group -segments $tapa_reset_nets]"
@@ -781,8 +782,8 @@ mod tests {
     use std::collections::BTreeMap as Map;
     use tapa_ir::{
         async_mmap_bridge_instance_name, control_pipeline_instance_name,
-        global_controller_instance_name, local_controller_instance_name, Area, AxiChannel,
-        AxiEndpoint, ControlChannel, MemoryBank, MemoryKind, PipelineRoute, PipelineScheme,
+        local_controller_instance_name, Area, AxiChannel, AxiEndpoint, ControlChannel, MemoryBank,
+        MemoryKind, PipelineRoute, PipelineScheme,
     };
 
     #[test]
@@ -832,7 +833,8 @@ add_cells_to_pblock SLOT_X0Y0_TO_SLOT_X0Y0 $cells
 set cells [get_cells -quiet -hierarchical -regexp -filter {NAME =~ \"^(.*/)?fifo_VecAdd(_fifo)?(/.*)?$\"}]
 if {![llength $cells]} { error \"TAPA floorplan ERROR: expected cell `fifo_VecAdd` was not found\" }
 add_cells_to_pblock SLOT_X0Y0_TO_SLOT_X0Y0 $cells
-set tapa_reset_nets [get_nets -quiet -hierarchical {*__tapa_control_fabric_reset_n* *peripheral_aresetn*}]
+set tapa_reset_pins [get_pins -quiet -of_objects [get_cells -quiet -hierarchical __tapa_global_controller] -filter {REF_PIN_NAME == fabric_reset_n}]
+set tapa_reset_nets [concat [get_nets -quiet -of_objects $tapa_reset_pins] [get_nets -quiet -hierarchical *peripheral_aresetn*]]
 if {[llength $tapa_reset_nets]} {
   set_false_path -quiet -through [get_nets -quiet -top_net_of_hierarchical_group -segments $tapa_reset_nets]
 }
@@ -894,7 +896,8 @@ dict for {pblock parent} $tapa_platform_pblocks {
     set_property PARENT $parent [get_pblocks $pblock]
   }
 }
-set tapa_reset_nets [get_nets -quiet -hierarchical {*__tapa_control_fabric_reset_n* *peripheral_aresetn*}]
+set tapa_reset_pins [get_pins -quiet -of_objects [get_cells -quiet -hierarchical __tapa_global_controller] -filter {REF_PIN_NAME == fabric_reset_n}]
+set tapa_reset_nets [concat [get_nets -quiet -of_objects $tapa_reset_pins] [get_nets -quiet -hierarchical *peripheral_aresetn*]]
 if {[llength $tapa_reset_nets]} {
   set_false_path -quiet -through [get_nets -quiet -top_net_of_hierarchical_group -segments $tapa_reset_nets]
 }
