@@ -82,106 +82,55 @@ pub(crate) fn run_pipeline_step(step: PipelineStep<'_>, ctx: &CliContext) -> Res
     }
 }
 
-/// Tokens captured after a step's own flags, re-parsed as the next step.
+/// One step's flags and the remaining argv, parsed as the next step.
 #[derive(Debug, clap::Args)]
-pub struct ChainTail {
+pub struct ChainTail<T: clap::Args> {
+    #[command(flatten)]
+    pub args: T,
     #[arg(trailing_var_arg = true, allow_hyphen_values = true, hide = true)]
     pub chain_tail: Vec<String>,
 }
 
-/// One link in the chained-step list. Each variant carries its step's
-/// `Args` (flags) plus a `chain_tail` positional that captures any
-/// remaining argv for re-parsing as the next step.
-#[allow(
-    clippy::large_enum_variant,
-    reason = "a clap dispatch enum: each variant must `#[command(flatten)]` its \
-              step's Args struct inline, so the differently-sized Args (Compile \
-              bundles the whole flow) cannot be boxed without breaking the derive"
-)]
 #[derive(Debug, Subcommand)]
 pub enum Step {
     /// Link a packaged TAPA kernel for its persisted Vitis or SLASH target.
-    Link {
-        #[command(flatten)]
-        args: link::LinkArgs,
-        #[command(flatten)]
-        chain_tail: ChainTail,
-    },
+    Link(ChainTail<link::LinkArgs>),
     /// Analyze TAPA program and store the program description.
-    Analyze {
-        #[command(flatten)]
-        args: analyze::AnalyzeArgs,
-        #[command(flatten)]
-        chain_tail: ChainTail,
-    },
+    Analyze(ChainTail<analyze::AnalyzeArgs>),
     /// Synthesize the TAPA program into RTL.
-    Synth {
-        #[command(flatten)]
-        args: synth::SynthArgs,
-        #[command(flatten)]
-        chain_tail: ChainTail,
-    },
+    Synth(ChainTail<synth::SynthArgs>),
     /// Coarse-grained floorplan the synthesized design.
-    Floorplan {
-        #[command(flatten)]
-        args: floorplan::FloorplanArgs,
-        #[command(flatten)]
-        chain_tail: ChainTail,
-    },
+    Floorplan(ChainTail<floorplan::FloorplanArgs>),
     /// Pack the generated RTL into an `.xo` or `.zip` package.
-    Pack {
-        #[command(flatten)]
-        args: pack::PackArgs,
-        #[command(flatten)]
-        chain_tail: ChainTail,
-    },
+    Pack(ChainTail<pack::PackArgs>),
     /// Compile a TAPA program (analyze + synth + pack) in one invocation.
-    Compile {
-        #[command(flatten)]
-        args: meta::CompileArgs,
-        #[command(flatten)]
-        chain_tail: ChainTail,
-    },
+    Compile(Box<ChainTail<meta::CompileArgs>>),
     /// Invoke g++ with TAPA include and library paths.
     ///
     /// Terminal: `g++`'s own `trailing_var_arg` already consumes any
     /// tokens that follow, so chaining a subsequent subcommand after
     /// `g++` is not supported.
     #[command(name = "g++")]
-    Gpp {
-        #[command(flatten)]
-        args: gcc::GccArgs,
-    },
+    Gpp(gcc::GccArgs),
     /// Print TAPA version to standard output.
-    Version {
-        #[command(flatten)]
-        args: version::VersionArgs,
-        #[command(flatten)]
-        chain_tail: ChainTail,
-    },
+    Version(ChainTail<version::VersionArgs>),
     /// Update TAPA to the latest release, replacing the current
     /// installation in place.
     #[command(visible_alias = "upgrade")]
-    Update {
-        #[command(flatten)]
-        args: update::UpdateArgs,
-        #[command(flatten)]
-        chain_tail: ChainTail,
-    },
+    Update(ChainTail<update::UpdateArgs>),
     /// Fetch the latest release tag and refresh the cached check
     /// result. Spawned detached by the automatic update check.
     #[command(name = "update-check", hide = true)]
-    UpdateCheck {
-        #[command(flatten)]
-        args: update::UpdateCheckArgs,
-        #[command(flatten)]
-        chain_tail: ChainTail,
-    },
+    UpdateCheck(ChainTail<update::UpdateCheckArgs>),
 }
 
 /// Standalone parser for re-parsing the trailing chain.
 #[derive(Debug, Parser)]
-#[command(name = "tapa", disable_help_subcommand = true)]
+#[command(
+    bin_name = "tapa",
+    no_binary_name = true,
+    disable_help_subcommand = true
+)]
 struct ChainParser {
     #[command(subcommand)]
     step: Step,
@@ -193,12 +142,12 @@ impl Step {
     pub fn parse_chain(mut self) -> Result<Vec<Self>> {
         let mut steps = Vec::new();
         loop {
-            let (head, tail) = self.split_chain();
-            steps.push(head);
+            let tail = self.take_tail();
+            steps.push(self);
             if tail.is_empty() {
                 break;
             }
-            self = parse_chain_tail(&tail)?;
+            self = parse_chain_tail(tail)?;
         }
         // Replacing the running tool cannot compose with compiler work:
         // a step chained after `update` would run under the binary image
@@ -208,7 +157,7 @@ impl Step {
         if steps.len() > 1
             && steps
                 .iter()
-                .any(|step| matches!(step, Self::Update { .. } | Self::UpdateCheck { .. }))
+                .any(|step| matches!(step, Self::Update(_) | Self::UpdateCheck(_)))
         {
             return Err(CliError::InvalidArg(
                 "`tapa update` cannot be chained with other steps; run it alone".to_owned(),
@@ -223,58 +172,44 @@ impl Step {
     pub const fn uses_work_dir(&self) -> bool {
         matches!(
             self,
-            Self::Link { .. }
-                | Self::Analyze { .. }
-                | Self::Synth { .. }
-                | Self::Floorplan { .. }
-                | Self::Pack { .. }
-                | Self::Compile { .. }
+            Self::Link(_)
+                | Self::Analyze(_)
+                | Self::Synth(_)
+                | Self::Floorplan(_)
+                | Self::Pack(_)
+                | Self::Compile(_)
         )
     }
 
-    /// Detach the trailing-vararg payload from this step and return
-    /// the head (with an empty tail) plus the captured tail tokens.
-    /// `g++` is terminal — its own `trailing_var_arg` already
-    /// consumed any chained tokens.
-    fn split_chain(mut self) -> (Self, Vec<String>) {
-        let tail = self
-            .chain_tail_mut()
-            .map(std::mem::take)
-            .unwrap_or_default();
-        (self, tail)
-    }
-
-    /// Mutable accessor for the per-variant `chain_tail` field, or
-    /// `None` for terminal variants (`g++`).
-    fn chain_tail_mut(&mut self) -> Option<&mut Vec<String>> {
-        match self {
-            Self::Analyze { chain_tail, .. }
-            | Self::Link { chain_tail, .. }
-            | Self::Synth { chain_tail, .. }
-            | Self::Floorplan { chain_tail, .. }
-            | Self::Pack { chain_tail, .. }
-            | Self::Compile { chain_tail, .. }
-            | Self::Version { chain_tail, .. }
-            | Self::Update { chain_tail, .. }
-            | Self::UpdateCheck { chain_tail, .. } => Some(&mut chain_tail.chain_tail),
-            Self::Gpp { .. } => None,
-        }
+    fn take_tail(&mut self) -> Vec<String> {
+        std::mem::take(match self {
+            Self::Link(step) => &mut step.chain_tail,
+            Self::Analyze(step) => &mut step.chain_tail,
+            Self::Synth(step) => &mut step.chain_tail,
+            Self::Floorplan(step) => &mut step.chain_tail,
+            Self::Pack(step) => &mut step.chain_tail,
+            Self::Compile(step) => &mut step.chain_tail,
+            Self::Version(step) => &mut step.chain_tail,
+            Self::Update(step) => &mut step.chain_tail,
+            Self::UpdateCheck(step) => &mut step.chain_tail,
+            Self::Gpp(_) => return Vec::new(),
+        })
     }
 
     /// Dispatch a single step's side-effecting body. Called only
     /// after the whole chain has been parsed and validated.
     pub fn run(self, ctx: &mut CliContext) -> Result<()> {
         match self {
-            Self::Link { args, .. } => link::run(&args, ctx),
-            Self::Analyze { args, .. } => run_pipeline_step(PipelineStep::Analyze(&args), ctx),
-            Self::Synth { args, .. } => run_pipeline_step(PipelineStep::Synth(&args), ctx),
-            Self::Floorplan { args, .. } => run_pipeline_step(PipelineStep::Floorplan(&args), ctx),
-            Self::Pack { args, .. } => run_pipeline_step(PipelineStep::Pack(&args), ctx),
-            Self::Compile { args, .. } => meta::run_compile_composite(&args, ctx),
-            Self::Gpp { args } => gcc::run(&args, ctx),
-            Self::Version { args, .. } => version::run(&args, ctx),
-            Self::Update { args, .. } => update::run_update(&args, ctx),
-            Self::UpdateCheck { .. } => {
+            Self::Link(step) => link::run(&step.args, ctx),
+            Self::Analyze(step) => run_pipeline_step(PipelineStep::Analyze(&step.args), ctx),
+            Self::Synth(step) => run_pipeline_step(PipelineStep::Synth(&step.args), ctx),
+            Self::Floorplan(step) => run_pipeline_step(PipelineStep::Floorplan(&step.args), ctx),
+            Self::Pack(step) => run_pipeline_step(PipelineStep::Pack(&step.args), ctx),
+            Self::Compile(step) => meta::run_compile_composite(&step.args, ctx),
+            Self::Gpp(args) => gcc::run(&args, ctx),
+            Self::Version(step) => version::run(&step.args, ctx),
+            Self::Update(step) => update::run_update(&step.args, ctx),
+            Self::UpdateCheck(_) => {
                 update::run_update_check();
                 Ok(())
             }
@@ -282,12 +217,8 @@ impl Step {
     }
 }
 
-fn parse_chain_tail(tail: &[String]) -> Result<Step> {
-    // ChainParser expects argv[0] to be the program name.
-    let mut argv: Vec<&str> = Vec::with_capacity(tail.len() + 1);
-    argv.push("tapa");
-    argv.extend(tail.iter().map(String::as_str));
-    let parsed = ChainParser::try_parse_from(&argv).map_err(|e| {
+fn parse_chain_tail(tail: Vec<String>) -> Result<Step> {
+    let parsed = ChainParser::try_parse_from(tail).map_err(|e| {
         if matches!(e.kind(), clap::error::ErrorKind::DisplayHelp) {
             // `--help` in the chain tail is a graceful exit handled the
             // same way as the top-level parser. ChainParser declares no
@@ -415,12 +346,9 @@ mod tests {
         ])
         .expect("3-step chain must parse");
         match cli.step {
-            Some(Step::Analyze {
-                args,
-                chain_tail: tail,
-            }) => {
-                assert_eq!(args.top, "VecAdd");
-                assert_eq!(tail.chain_tail.first().map(String::as_str), Some("synth"));
+            Some(Step::Analyze(step)) => {
+                assert_eq!(step.args.top, "VecAdd");
+                assert_eq!(step.chain_tail.first().map(String::as_str), Some("synth"));
             }
             other => panic!("expected Analyze, got {other:?}"),
         }
@@ -435,12 +363,9 @@ mod tests {
         ])
         .expect("flag value `synth` must not boundary the chunk");
         match cli.step {
-            Some(Step::Analyze {
-                args,
-                chain_tail: tail,
-            }) => {
-                assert_eq!(args.top, "synth");
-                assert_eq!(tail.chain_tail.first().map(String::as_str), Some("pack"));
+            Some(Step::Analyze(step)) => {
+                assert_eq!(step.args.top, "synth");
+                assert_eq!(step.chain_tail.first().map(String::as_str), Some("pack"));
             }
             other => panic!("expected Analyze, got {other:?}"),
         }
@@ -455,7 +380,7 @@ mod tests {
             "synth",
             "the literal `synth` must be captured as the work-dir value",
         );
-        assert!(matches!(cli.step, Some(Step::Version { .. })));
+        assert!(matches!(cli.step, Some(Step::Version(_))));
     }
 
     #[test]
@@ -483,10 +408,8 @@ mod tests {
         ])
         .unwrap();
         match cli.step {
-            Some(Step::Analyze {
-                chain_tail: tail, ..
-            }) => {
-                assert_eq!(tail.chain_tail, ["synth", "--platform", "p"]);
+            Some(Step::Analyze(step)) => {
+                assert_eq!(step.chain_tail, ["synth", "--platform", "p"]);
             }
             other => panic!("expected Analyze, got {other:?}"),
         }
@@ -495,7 +418,7 @@ mod tests {
     #[test]
     fn version_subcommand_alone() {
         let cli = parse(&["version"]).unwrap();
-        assert!(matches!(cli.step, Some(Step::Version { .. })));
+        assert!(matches!(cli.step, Some(Step::Version(_))));
     }
 
     #[test]
@@ -508,7 +431,7 @@ mod tests {
     fn gcc_swallows_following_subcommand_tokens() {
         let cli = parse(&["g++", "-O2", "main.cpp", "-o", "main", "version"]).unwrap();
         match cli.step {
-            Some(Step::Gpp { args }) => {
+            Some(Step::Gpp(args)) => {
                 assert!(args.argv.contains(&"version".to_string()));
             }
             other => panic!("expected Gpp, got {other:?}"),
@@ -530,7 +453,8 @@ mod tests {
         ])
         .expect("compile must accept the unioned flag surface");
         match cli.step {
-            Some(Step::Compile { args, .. }) => {
+            Some(Step::Compile(step)) => {
+                let args = step.args;
                 assert_eq!(args.analyze.top, "T");
                 assert_eq!(args.synth.platform.as_deref(), Some("p"));
                 assert_eq!(

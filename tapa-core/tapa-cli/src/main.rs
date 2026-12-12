@@ -45,10 +45,7 @@ fn run() -> Result<(), CliError> {
     // `update-check` worker runs detached and must not) and skip the
     // automatic release check (the worker would recurse; `update` would
     // warn about the very release it just installed).
-    let is_update_flow = matches!(
-        steps.as_slice(),
-        [Step::Update { .. } | Step::UpdateCheck { .. }]
-    );
+    let is_update_flow = matches!(steps.as_slice(), [Step::Update(_) | Step::UpdateCheck(_)]);
 
     let mut ctx = CliContext::from_globals(&cli.globals);
     // Only the compiler steps keep state in the work directory; creating it
