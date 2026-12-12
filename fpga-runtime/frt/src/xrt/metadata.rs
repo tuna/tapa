@@ -7,6 +7,7 @@
 
 use crate::error::{FrtError, Result};
 use std::collections::HashMap;
+pub use tapa_ir::aie::package::AieTile;
 use tapa_ir::aie::package::TopArguments;
 
 pub fn extract_embedded_xml(xclbin: &[u8]) -> Result<String> {
@@ -116,13 +117,6 @@ pub fn parse_aie_top_arguments(xclbin: &[u8]) -> Result<Option<TopArguments>> {
 /// `AIE_METADATA`: the AI Engine control configuration `aiecompiler` wrote.
 const AIE_METADATA: u32 = 25;
 
-/// An AI Engine tile, as the AIE metadata numbers it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct AieTile {
-    pub column: u32,
-    pub row: u32,
-}
-
 /// The AI Engine graph `tapa synth` generated, as the xclbin records it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AieGraph {
@@ -158,13 +152,23 @@ impl AieRtp {
     /// argument, zero-padded to `bytes`. A missing binding means the
     /// parameter names an argument that is not a scalar.
     pub fn scalar_value(&self, values: &HashMap<u32, Vec<u8>>) -> Result<Vec<u8>> {
-        let mut value = values.get(&self.arg).cloned().ok_or_else(|| {
+        // TAPA's ADF runtime parameters carry one scalar (see rtp_type).
+        // Bound the size from xclbin metadata before allocating it.
+        if !matches!(self.bytes, 1 | 2 | 4 | 8) {
+            return Err(FrtError::Xrt(format!(
+                "runtime parameter `{}` has an unsupported scalar size of {} bytes",
+                self.alias, self.bytes
+            )));
+        }
+        let scalar = values.get(&self.arg).ok_or_else(|| {
             FrtError::Xrt(format!(
                 "runtime parameter `{}` carries argument {}, which is not a scalar",
                 self.alias, self.arg
             ))
         })?;
-        value.resize(self.bytes, 0);
+        let mut value = vec![0; self.bytes];
+        let n = scalar.len().min(self.bytes);
+        value[..n].copy_from_slice(&scalar[..n]);
         Ok(value)
     }
 }
@@ -359,6 +363,14 @@ mod tests {
                 drains: Vec::new(),
             }
         );
+        let mut rtp = graph.rtps[0].clone();
+        let values = HashMap::from([(rtp.arg, vec![7, 8, 9])]);
+        for bytes in [0, 3, usize::MAX] {
+            rtp.bytes = bytes;
+            rtp.scalar_value(&values).expect_err("invalid scalar size");
+        }
+        rtp.bytes = 2;
+        assert_eq!(rtp.scalar_value(&values).expect("low bytes"), [7, 8]);
         let pl_only = xclbin_with_section(2, b"<?xml?>");
         assert_eq!(parse_aie_graph(&pl_only).expect("parse"), None);
     }

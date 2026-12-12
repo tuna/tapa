@@ -6,11 +6,32 @@ use std::num::NonZeroU32;
 
 use serde::{Deserialize, Serialize};
 
-use super::HostTask;
+use super::{AieError, HostTask};
 
 pub const MANIFEST: &str = "manifest.json";
 /// Output frame counts for replay, in GMIO declaration order.
 pub const GMIO_FRAMES_FILE: &str = "frames.txt";
+
+/// An AI Engine core tile in the compiler report and xclbin metadata.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub struct AieTile {
+    pub column: u32,
+    pub row: u32,
+}
+
+/// The tile word in the PL controller's table and the host command buffer.
+pub fn tile_key(tile: AieTile) -> Result<u32, AieError> {
+    if u16::try_from(tile.column).is_err() || u16::try_from(tile.row).is_err() {
+        return Err(AieError(format!(
+            "tile ({}, {}) exceeds the 16-bit coordinates of a tile key",
+            tile.column, tile.row
+        )));
+    }
+    Ok((tile.column << 16) | tile.row)
+}
+
+/// Last tile-local address encodable by `send_control` in `pl_control.cpp`.
+pub const MAX_CONTROL_ADDRESS: u32 = (1 << 18) - 1;
 
 /// How the simulator exchanges streams with the host's software tasks.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

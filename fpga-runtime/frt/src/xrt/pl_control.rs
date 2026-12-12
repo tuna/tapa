@@ -1,6 +1,8 @@
 use std::collections::{BTreeSet, HashMap};
 use std::ffi::CString;
 
+use tapa_ir::aie::package::{tile_key, MAX_CONTROL_ADDRESS};
+
 use super::api::{Api, Handle, RUN_COMPLETED, SYNC_TO_DEVICE};
 use super::device::{check, non_null};
 use super::metadata::{AieGraph, AieTile};
@@ -103,8 +105,7 @@ impl Drop for PlControl {
 type Write = (AieTile, u32, u32);
 
 /// The program the controller runs: the word count, then per write the
-/// tile's key (`(column << 16) | row`, as `tapa-xilinx`'s
-/// `pl_control::tile_key`), the tile-local address and the value.
+/// tile's key, the tile-local address and the value.
 fn encode(writes: &[Write]) -> Result<Vec<u8>> {
     let words = writes
         .len()
@@ -114,7 +115,13 @@ fn encode(writes: &[Write]) -> Result<Vec<u8>> {
     let mut out = Vec::with_capacity((words as usize + 1) * 4);
     out.extend_from_slice(&words.to_le_bytes());
     for (tile, address, value) in writes {
-        for word in [(tile.column << 16) | tile.row, *address, *value] {
+        let key = tile_key(*tile).map_err(|err| FrtError::Xrt(err.0))?;
+        if *address > MAX_CONTROL_ADDRESS {
+            return Err(FrtError::Xrt(format!(
+                "AIE PL control address {address:#x} exceeds 18 bits"
+            )));
+        }
+        for word in [key, *address, *value] {
             out.extend_from_slice(&word.to_le_bytes());
         }
     }
@@ -172,14 +179,12 @@ pub(super) fn start(graph: &AieGraph, values: &HashMap<u32, Vec<u8>>) -> Result<
     let mut writes = Vec::new();
     for rtp in &graph.rtps {
         let value = rtp.scalar_value(values)?;
-        for (index, chunk) in value.chunks(4).enumerate() {
-            let mut word = [0u8; 4];
-            word[..chunk.len()].copy_from_slice(chunk);
-            let offset = u32::try_from(index * 4)
-                .map_err(|e| FrtError::Xrt(format!("RTP is too large: {e}")))?;
+        for (offset, chunk) in (0..).step_by(4).zip(value.chunks(4)) {
             let address = rtp.ping_address.checked_add(offset).ok_or_else(|| {
                 FrtError::Xrt(format!("RTP address overflows for `{}`", rtp.alias))
             })?;
+            let mut word = [0u8; 4];
+            word[..chunk.len()].copy_from_slice(chunk);
             writes.push((rtp.tile, address, u32::from_le_bytes(word)));
         }
     }
@@ -333,6 +338,24 @@ mod tests {
             [K0, 0x2004, 1, K1, 0x2004, 1],
             "the same address on two tiles is two writes"
         );
+    }
+
+    #[test]
+    fn oversized_control_words_do_not_alias_another_tile_or_address() {
+        let command = |column, row, address| encode(&[(AieTile { column, row }, address, 7)]);
+        let last = command(0xffff, 0xffff, 0x3_ffff).expect("all command bits usable");
+        assert_eq!(words(&last), [3, u32::MAX, 0x3_ffff, 7]);
+        command(0x1_0000, 0, 0).expect_err("column overflows");
+        command(0, 0x1_0000, 0).expect_err("row overlaps column");
+
+        let mut graph = graph(false);
+        let values = HashMap::from([(3, vec![7])]);
+        graph.rtps[0].ping_address = 0x3_fffc;
+        graph.rtps[0].pong_address = 0x3_fffc;
+        start(&graph, &values).expect("last aligned word");
+        graph.rtps[0].bytes = 8;
+        let err = start(&graph, &values).expect_err("second word crosses address limit");
+        assert!(err.to_string().contains("18 bits"), "{err}");
     }
 
     #[test]

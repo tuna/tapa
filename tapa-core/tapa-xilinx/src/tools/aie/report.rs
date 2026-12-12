@@ -10,6 +10,7 @@ use std::collections::BTreeMap;
 use camino::{Utf8Path, Utf8PathBuf};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
+pub use tapa_ir::aie::package::AieTile;
 
 use crate::error::{Result, XilinxError};
 
@@ -23,13 +24,6 @@ pub struct AieReport {
     /// ADF kernel function name → its placement and memory use, ordered by
     /// name.
     pub per_kernel: BTreeMap<String, AieKernelReport>,
-}
-
-/// An AI Engine core tile coordinate (`CR(column,row)`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-pub struct AieTile {
-    pub column: u32,
-    pub row: u32,
 }
 
 /// A PLIO's interface placement.

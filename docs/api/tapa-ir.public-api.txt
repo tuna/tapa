@@ -51,6 +51,64 @@ pub unsafe fn tapa_ir::aie::package::AieSimulation::clone_to_uninit(&self, *mut 
 impl<T> core::convert::From<T> for tapa_ir::aie::package::AieSimulation
 pub fn tapa_ir::aie::package::AieSimulation::from(T) -> T
 impl<T> serde_core::de::DeserializeOwned for tapa_ir::aie::package::AieSimulation where T: for<'de> serde_core::de::Deserialize<'de>
+pub struct tapa_ir::aie::package::AieTile
+pub tapa_ir::aie::package::AieTile::column: u32
+pub tapa_ir::aie::package::AieTile::row: u32
+impl core::clone::Clone for tapa_ir::aie::package::AieTile
+pub fn tapa_ir::aie::package::AieTile::clone(&self) -> tapa_ir::aie::package::AieTile
+impl core::cmp::Eq for tapa_ir::aie::package::AieTile
+impl core::cmp::Ord for tapa_ir::aie::package::AieTile
+pub fn tapa_ir::aie::package::AieTile::cmp(&self, &tapa_ir::aie::package::AieTile) -> core::cmp::Ordering
+impl core::cmp::PartialEq for tapa_ir::aie::package::AieTile
+pub fn tapa_ir::aie::package::AieTile::eq(&self, &tapa_ir::aie::package::AieTile) -> bool
+impl core::cmp::PartialOrd for tapa_ir::aie::package::AieTile
+pub fn tapa_ir::aie::package::AieTile::partial_cmp(&self, &tapa_ir::aie::package::AieTile) -> core::option::Option<core::cmp::Ordering>
+impl core::fmt::Debug for tapa_ir::aie::package::AieTile
+pub fn tapa_ir::aie::package::AieTile::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::hash::Hash for tapa_ir::aie::package::AieTile
+pub fn tapa_ir::aie::package::AieTile::hash<__H: core::hash::Hasher>(&self, &mut __H)
+impl core::marker::Copy for tapa_ir::aie::package::AieTile
+impl core::marker::StructuralPartialEq for tapa_ir::aie::package::AieTile
+impl serde_core::ser::Serialize for tapa_ir::aie::package::AieTile
+pub fn tapa_ir::aie::package::AieTile::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
+impl<'de> serde_core::de::Deserialize<'de> for tapa_ir::aie::package::AieTile
+pub fn tapa_ir::aie::package::AieTile::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
+impl core::marker::Freeze for tapa_ir::aie::package::AieTile
+impl core::marker::Send for tapa_ir::aie::package::AieTile
+impl core::marker::Sync for tapa_ir::aie::package::AieTile
+impl core::marker::Unpin for tapa_ir::aie::package::AieTile
+impl core::marker::UnsafeUnpin for tapa_ir::aie::package::AieTile
+impl core::panic::unwind_safe::RefUnwindSafe for tapa_ir::aie::package::AieTile
+impl core::panic::unwind_safe::UnwindSafe for tapa_ir::aie::package::AieTile
+impl<Q, K> equivalent::Comparable<K> for tapa_ir::aie::package::AieTile where Q: core::cmp::Ord + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
+pub fn tapa_ir::aie::package::AieTile::compare(&self, &K) -> core::cmp::Ordering
+impl<Q, K> equivalent::Equivalent<K> for tapa_ir::aie::package::AieTile where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
+pub fn tapa_ir::aie::package::AieTile::equivalent(&self, &K) -> bool
+impl<Q, K> hashbrown::Equivalent<K> for tapa_ir::aie::package::AieTile where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
+pub fn tapa_ir::aie::package::AieTile::equivalent(&self, &K) -> bool
+impl<T, U> core::convert::Into<U> for tapa_ir::aie::package::AieTile where U: core::convert::From<T>
+pub fn tapa_ir::aie::package::AieTile::into(self) -> U
+impl<T, U> core::convert::TryFrom<U> for tapa_ir::aie::package::AieTile where U: core::convert::Into<T>
+pub type tapa_ir::aie::package::AieTile::Error = core::convert::Infallible
+pub fn tapa_ir::aie::package::AieTile::try_from(U) -> core::result::Result<T, <T as core::convert::TryFrom<U>>::Error>
+impl<T, U> core::convert::TryInto<U> for tapa_ir::aie::package::AieTile where U: core::convert::TryFrom<T>
+pub type tapa_ir::aie::package::AieTile::Error = <U as core::convert::TryFrom<T>>::Error
+pub fn tapa_ir::aie::package::AieTile::try_into(self) -> core::result::Result<U, <U as core::convert::TryFrom<T>>::Error>
+impl<T> alloc::borrow::ToOwned for tapa_ir::aie::package::AieTile where T: core::clone::Clone
+pub type tapa_ir::aie::package::AieTile::Owned = T
+pub fn tapa_ir::aie::package::AieTile::clone_into(&self, &mut T)
+pub fn tapa_ir::aie::package::AieTile::to_owned(&self) -> T
+impl<T> core::any::Any for tapa_ir::aie::package::AieTile where T: 'static + ?core::marker::Sized
+pub fn tapa_ir::aie::package::AieTile::type_id(&self) -> core::any::TypeId
+impl<T> core::borrow::Borrow<T> for tapa_ir::aie::package::AieTile where T: ?core::marker::Sized
+pub fn tapa_ir::aie::package::AieTile::borrow(&self) -> &T
+impl<T> core::borrow::BorrowMut<T> for tapa_ir::aie::package::AieTile where T: ?core::marker::Sized
+pub fn tapa_ir::aie::package::AieTile::borrow_mut(&mut self) -> &mut T
+impl<T> core::clone::CloneToUninit for tapa_ir::aie::package::AieTile where T: core::clone::Clone
+pub unsafe fn tapa_ir::aie::package::AieTile::clone_to_uninit(&self, *mut u8)
+impl<T> core::convert::From<T> for tapa_ir::aie::package::AieTile
+pub fn tapa_ir::aie::package::AieTile::from(T) -> T
+impl<T> serde_core::de::DeserializeOwned for tapa_ir::aie::package::AieTile where T: for<'de> serde_core::de::Deserialize<'de>
 pub struct tapa_ir::aie::package::HostStream
 pub tapa_ir::aie::package::HostStream::beat_words: core::num::nonzero::NonZeroU32
 pub tapa_ir::aie::package::HostStream::element_words: core::num::nonzero::NonZeroU32
@@ -200,6 +258,8 @@ pub fn tapa_ir::aie::package::TopArguments::from(T) -> T
 impl<T> serde_core::de::DeserializeOwned for tapa_ir::aie::package::TopArguments where T: for<'de> serde_core::de::Deserialize<'de>
 pub const tapa_ir::aie::package::GMIO_FRAMES_FILE: &str
 pub const tapa_ir::aie::package::MANIFEST: &str
+pub const tapa_ir::aie::package::MAX_CONTROL_ADDRESS: u32
+pub fn tapa_ir::aie::package::tile_key(tapa_ir::aie::package::AieTile) -> core::result::Result<u32, tapa_ir::aie::AieError>
 pub enum tapa_ir::aie::AiePortKind
 pub tapa_ir::aie::AiePortKind::Memory(tapa_ir::aie::AieMemoryPort)
 pub tapa_ir::aie::AiePortKind::Scalar

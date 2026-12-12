@@ -539,12 +539,14 @@ writes to `tapa_aie_pl_control` in the PL: runtime parameters, the iteration
 count and core-enable before the PL kernel starts, then core-disable after it
 completes. The graph does not run before that: `tapa link` packages it with its
 start deferred to the controller. No APU control program or host `xrtGraphOpen`
-call is used. Each write reaches only the tile it names: a packet split in the
-graph gives each kernel's packet controller its own packet id, which `tapa
-pack` compiles into the controller from the compiled graph's reports. Each
-kernel's stack, and the iteration count beside it, stays on the kernel's tile;
-FRT requires single-buffered RTPs and rejects a runtime parameter or iteration
-count outside the kernels' tiles.
+call is used. Each write reaches only the tile it names. The graph assigns
+each tile a unique five-bit packet ID for writes and another for replies.
+The same ID may occur in both directions. `tapa pack` checks these assignments
+in the compiled graph's reports and builds the controller's routing table.
+Each kernel's stack and its iteration count stay on the kernel's tile.
+FRT requires single-buffered RTPs and rejects a runtime parameter or
+iteration count outside the kernels' tiles. Each tile address must fit in
+the controller's 18-bit address field.
 
 On VCK5000, the next `tapa::invoke` restarts a graph with a detached task
 through the controller too, before the writes above: it resets the cores,
