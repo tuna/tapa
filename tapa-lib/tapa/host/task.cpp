@@ -369,6 +369,28 @@ void replay(frt::Instance& instance,
   });
 }
 
+// Only a call-count diagnostic needs the full path. Walk backward over
+// complete sibling subtrees to find each enclosing body.
+std::string scope_name(const frt::HostTask* top, const frt::HostTask* task) {
+  if (task == top) return "the top";
+  std::deque<std::string_view> path{task->name};
+  size_t siblings = 0;
+  while (--task != top) {
+    if (task->invokes <= siblings) {
+      siblings = siblings - task->invokes + 1;
+    } else {
+      path.push_front(task->name);
+      siblings = 0;
+    }
+  }
+  std::string name;
+  for (auto part : path) {
+    if (!name.empty()) name += '_';
+    name += part;
+  }
+  return name;
+}
+
 }  // namespace
 
 std::vector<recorded_invoke>* current_recording() { return recording; }
@@ -407,7 +429,7 @@ std::vector<recorded_invoke> record_invokes(
 
     auto children = record_body(invoke.functor);
     CHECK_EQ(children.size(), task.invokes)
-        << "wrong call count in " << (task.name.empty() ? "the top" : task.name)
+        << "wrong call count in " << scope_name(tasks.data(), &task)
         << "; rebuild the kernel from this source";
     // Visit the first call next, leaving its siblings on the stack.
     std::move(children.rbegin(), children.rend(), std::back_inserter(pending));

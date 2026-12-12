@@ -314,11 +314,17 @@ fn with_tasks(graph: &TaskGraph, tasks: BTreeMap<String, Task>) -> TaskGraph {
 /// block-design net of a PL-to-AI Engine stream after that port, so it must
 /// not hold `__`: Vivado rejects that in block-design names.
 pub(crate) fn scoped_name(scope: &str, local: &str) -> String {
-    if scope.is_empty() {
-        local.to_owned()
-    } else {
-        format!("{scope}_{local}")
+    let mut path = String::with_capacity(scope.len() + 1 + local.len());
+    path.push_str(scope);
+    append_scope(&mut path, local);
+    path
+}
+
+pub(crate) fn append_scope(path: &mut String, local: &str) {
+    if !path.is_empty() {
+        path.push('_');
     }
+    path.push_str(local);
 }
 
 /// Replace every instance of each upper task in `inline` with that task's

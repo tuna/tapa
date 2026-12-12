@@ -1107,7 +1107,7 @@ fn an_ai_engine_upper_task_hands_memory_to_its_tasks() {
     };
     assert_eq!(*top, inline("", 1));
     assert_eq!(*split, inline("Split_0", 2));
-    assert_eq!(*forward, inline("Split_0_Forward_0", 1));
+    assert_eq!(*forward, inline("Forward_0", 1));
     for (memories, name) in [
         (first, "Split_0_Scale_0_mem_read_data"),
         (second, "Split_0_Forward_0_Scale_0_mem_read_data"),

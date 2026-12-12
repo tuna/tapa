@@ -202,7 +202,8 @@ the original task graph and stores it as `host_tasks` in `tapa.json` for
 cosimulation or `manifest.json` for an AI Engine simulator.
 The plan starts with the top body and lists calls in source preorder. Each
 entry assigns a call to PL or AI Engine, or expands an upper body with a
-scope name and its direct call count. Each PL or AI Engine call lists
+local instance name and its direct call count. Only diagnostics reconstruct
+the full source path from these names. Each PL or AI Engine call lists
 stream arguments in declaration order, expanding each bundle in ascending
 channel order. A slot holds the PLIO name for a crossing and `null` for
 a private stream. AI Engine calls also carry their own memory channels.

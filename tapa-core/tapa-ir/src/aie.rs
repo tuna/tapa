@@ -25,7 +25,7 @@ use crate::interconnect::{EndpointRef, InterconnectDefinition};
 use crate::port::{append_identifier_name, sanitize_identifier_name, ArgCategory, Port};
 use crate::synth_target::SynthTarget;
 use crate::task::{Invocation, PortDeclarations, Task, TaskLevel};
-use crate::transforms::{expansion_counts, inline_uppers, mover_names, scoped_name};
+use crate::transforms::{append_scope, expansion_counts, inline_uppers, mover_names, scoped_name};
 use crate::{ring_count_plio, ring_plio, TaskGraph};
 
 /// Why a task graph has no valid AI Engine partition.
@@ -470,41 +470,29 @@ impl AiePartition {
             .collect();
         let mut tasks = Vec::new();
         let top = task(graph, &graph.top)?;
-        let calls = host_calls(&mut tasks, &graph.top, top, "")?;
-        // Only a memory crossing needs the hardware kernel's instance path.
-        let path = (!memories.is_empty()).then(String::new);
-        let mut stack = vec![(Some(top), String::new(), path, BTreeMap::new(), calls)];
-        while let Some((owner, scope, path, bindings, calls)) = stack.last_mut() {
+        let calls = host_calls(&mut tasks, &graph.top, top, String::new())?;
+        let mut scope = String::new();
+        let mut stack = vec![(Some(top), 0, BTreeMap::new(), calls)];
+        while let Some((owner, end, bindings, calls)) = stack.last_mut() {
             let Some((name, index, call)) = calls.next() else {
                 stack.pop();
                 continue;
             };
+            scope.truncate(*end);
             let def = task(graph, name)?;
             let local = || call.canonical_name(name, index);
-            let source = || scoped_name(scope, &local());
-            let crossing = |arg: &Arg| bound_plio(arg, *owner, scope, bindings, &plios);
-            let mixed = expanded.mixed.contains(name);
-            // A mixed scope keeps its source name until it is lifted.
-            let child_path = || {
-                path.as_ref().map(|prefix| {
-                    let raw = scoped_name(prefix, &local());
-                    if mixed {
-                        raw
-                    } else {
-                        sanitize_identifier_name(&raw)
-                    }
-                })
-            };
+            let crossing = |arg: &Arg| bound_plio(arg, *owner, &scope, bindings, &plios);
             if expanded.inline.contains(name) {
                 let next = call
                     .args
                     .iter()
                     .filter_map(|(port, arg)| crossing(arg).map(|fifo| (port.as_str(), fifo)))
                     .collect();
-                let scope = source();
-                let calls = host_calls(&mut tasks, name, def, &scope)?;
-                let path = child_path();
-                stack.push((mixed.then_some(def), scope, path, next, calls));
+                let local = local();
+                append_scope(&mut scope, &local);
+                let calls = host_calls(&mut tasks, name, def, local.into_owned())?;
+                let mixed = expanded.mixed.contains(name);
+                stack.push((mixed.then_some(def), scope.len(), next, calls));
                 continue;
             }
 
@@ -520,19 +508,29 @@ impl AiePartition {
                 let arg = call.args.get(port.as_ref()).ok_or_else(|| {
                     AieError(format!(
                         "no binding for stream `{name}.{port}` in `{}`",
-                        source()
+                        scoped_name(&scope, &local())
                     ))
                 })?;
                 streams.push(crossing(arg).map(|fifo| plios[fifo].to_owned()));
             }
             tasks.push(if def.synth == SynthTarget::Aie {
                 // An upper may share a name with an unrelated kernel.
-                let memories = if def.level == TaskLevel::Lower {
-                    child_path()
-                        .and_then(|key| memories.remove(key.as_str()))
-                        .unwrap_or_default()
-                } else {
+                let memories = if def.level == TaskLevel::Upper || memories.is_empty() {
                     Vec::new()
+                } else {
+                    // Match the hardware walk. Mixed scopes lift into the next
+                    // retained instance before its name is sanitized.
+                    let raw = scoped_name(&scope, &local());
+                    let mut path = String::new();
+                    let mut start = 0;
+                    for (owner, end, _, _) in &stack {
+                        if owner.is_none() {
+                            append_identifier_name(&mut path, &raw[start..*end]);
+                            start = *end;
+                        }
+                    }
+                    append_identifier_name(&mut path, &raw[start..]);
+                    memories.remove(path.as_str()).unwrap_or_default()
                 };
                 HostTask::Aie { streams, memories }
             } else {
@@ -1045,10 +1043,7 @@ impl AiePartition {
                 if def.level == TaskLevel::Lower || (!mixed && next.is_empty()) {
                     return Ok(None);
                 }
-                if !path.is_empty() {
-                    path.push('_');
-                }
-                path.push_str(&instance.canonical_name(child, index));
+                append_scope(&mut path, &instance.canonical_name(child, index));
                 Ok(Some((def, (path.len(), mixed.then_some(def), next))))
             },
             |_, _| Ok(()),
@@ -1121,7 +1116,7 @@ fn host_calls<'g>(
     tasks: &mut Vec<HostTask>,
     name: &str,
     def: &'g Task,
-    scope: &str,
+    scope: String,
 ) -> Result<std::vec::IntoIter<Invocation<'g>>, AieError> {
     let mut calls: Vec<_> = def.invocations().collect();
     calls.sort_unstable_by_key(|(_, _, call)| call.position);
@@ -1137,7 +1132,7 @@ fn host_calls<'g>(
         )));
     }
     tasks.push(HostTask::Inline {
-        name: scope.to_owned(),
+        name: scope,
         invokes,
     });
     Ok(calls.into_iter())
@@ -1179,7 +1174,8 @@ pub enum HostTask {
         streams: Vec<Option<String>>,
         memories: Vec<MemoryCrossing>,
     },
-    /// Expand the next `invokes` direct calls, including their subtrees.
+    /// The local instance name and number of direct calls to expand.
+    /// The root has an empty name.
     Inline { name: String, invokes: u32 },
 }
 

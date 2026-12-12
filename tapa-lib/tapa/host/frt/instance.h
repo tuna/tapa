@@ -36,7 +36,7 @@ struct MemoryCrossing {
 // One entry in the compiler's preorder plan, starting with the top body.
 struct HostTask {
   FrtTaskKind kind;
-  std::string name;  // source scope of an inline body
+  std::string name;  // local instance name of an inline body
   uint32_t invokes;  // number of immediate calls in that body
   std::vector<MemoryCrossing> memories;
   std::vector<std::string> streams =
