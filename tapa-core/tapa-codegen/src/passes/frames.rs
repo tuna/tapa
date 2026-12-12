@@ -24,6 +24,8 @@ use tapa_protocol::{
 use tapa_rtl::builder::{ContinuousAssign, Expr, ModuleInstance, ParamArg, PortArg};
 use tapa_rtl::module::sanitize_array_name;
 use tapa_rtl::mutation::MutableModule;
+use tapa_rtl::port::Width;
+use tapa_rtl::signal::{Signal, SignalKind::Wire};
 
 use crate::error::CodegenError;
 use crate::state::ModuleTable;
@@ -243,7 +245,7 @@ pub(super) fn declare_frame_channel_wires(
                 frame_signal_width(signal, channel.data_width, channel.shape.frame)
             };
             let wire_name = frame_wire(name, cat, suffix);
-            let _ = mm.add_signal(super::width_wire(&wire_name, width));
+            let _ = mm.add_signal(Signal::new(&wire_name, Wire, Width::bits(width)));
         }
     }
     if !split {

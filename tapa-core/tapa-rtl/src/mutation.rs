@@ -14,7 +14,7 @@ use std::sync::LazyLock;
 use crate::builder::{AlwaysBlock, ContinuousAssign, ModuleInstance};
 use crate::error::BuilderError;
 use crate::expression::expression_source;
-use crate::port::{Direction, Port, Width};
+use crate::port::{Direction, Port};
 use crate::signal::{Signal, SignalKind};
 use crate::VerilogModule;
 
@@ -349,77 +349,12 @@ fn declared_names(module: &VerilogModule) -> impl Iterator<Item = &str> + '_ {
     ports.chain(parameters).chain(signals)
 }
 
-/// Helper to create a simple 1-bit port.
-pub fn simple_port(name: impl Into<String>, direction: Direction) -> Port {
-    Port {
-        name: name.into(),
-        direction,
-        width: None,
-    }
-}
-
-/// The tokenized `[msb:lsb]` width the `wide_*` constructors share.
-fn wide_width(msb: &str, lsb: &str) -> Width {
-    use crate::expression::tokenize_expression;
-    Width {
-        msb: tokenize_expression(msb),
-        lsb: tokenize_expression(lsb),
-    }
-}
-
-/// Helper to create a port with width.
-pub fn wide_port(name: impl Into<String>, direction: Direction, msb: &str, lsb: &str) -> Port {
-    Port {
-        name: name.into(),
-        direction,
-        width: Some(wide_width(msb, lsb)),
-    }
-}
-
-/// Helper to create a simple 1-bit wire.
-pub fn wire(name: impl Into<String>) -> Signal {
-    Signal {
-        name: name.into(),
-        kind: SignalKind::Wire,
-        width: None,
-        attribute: None,
-    }
-}
-
-/// Helper to create a simple 1-bit reg.
-pub fn reg(name: impl Into<String>) -> Signal {
-    Signal {
-        name: name.into(),
-        kind: SignalKind::Reg,
-        width: None,
-        attribute: None,
-    }
-}
-
-/// Helper to create a wide wire.
-pub fn wide_wire(name: impl Into<String>, msb: &str, lsb: &str) -> Signal {
-    Signal {
-        name: name.into(),
-        kind: SignalKind::Wire,
-        width: Some(wide_width(msb, lsb)),
-        attribute: None,
-    }
-}
-
-/// Helper to create a wide reg.
-pub fn wide_reg(name: impl Into<String>, msb: &str, lsb: &str) -> Signal {
-    Signal {
-        name: name.into(),
-        kind: SignalKind::Reg,
-        width: Some(wide_width(msb, lsb)),
-        attribute: None,
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::builder::{Expr, PortArg};
+    use crate::port::Width;
+    use crate::signal::SignalKind::{Reg, Wire};
 
     fn parse_fixture(name: &str) -> VerilogModule {
         let path = format!("{}/../testdata/rtl/{name}", env!("CARGO_MANIFEST_DIR"));
@@ -441,7 +376,7 @@ mod tests {
     fn add_port_rejects_duplicate() {
         let module = parse_fixture("LowerLevelTask.v");
         let mut mm = MutableModule::from_parsed(module);
-        let result = mm.add_port(simple_port("ap_clk", Direction::Input));
+        let result = mm.add_port(Port::new("ap_clk", Direction::Input, None));
         assert!(
             matches!(result, Err(BuilderError::DuplicatePort(_))),
             "should reject duplicate port, got: {result:?}"
@@ -452,7 +387,7 @@ mod tests {
     fn add_port_rejects_empty_name() {
         let module = parse_fixture("LowerLevelTask.v");
         let mut mm = MutableModule::from_parsed(module);
-        let result = mm.add_port(simple_port("", Direction::Input));
+        let result = mm.add_port(Port::new("", Direction::Input, None));
         assert!(
             matches!(result, Err(BuilderError::EmptyName)),
             "should reject empty name"
@@ -464,7 +399,7 @@ mod tests {
         let module = parse_fixture("LowerLevelTask.v");
         let mut mm = MutableModule::from_parsed(module);
         // ap_done is already a signal in LowerLevelTask.v
-        let result = mm.add_signal(reg("ap_done"));
+        let result = mm.add_signal(Signal::new("ap_done", Reg, None));
         assert!(
             matches!(result, Err(BuilderError::DuplicateSignal(_))),
             "should reject duplicate signal, got: {result:?}"
@@ -758,9 +693,10 @@ endmodule
     fn emit_folds_added_output_reg_port_declarations() {
         let module = VerilogModule::parse("module Generated();\nendmodule").unwrap();
         let mut mm = MutableModule::from_parsed(module);
-        mm.add_port(simple_port("child_ap_start", Direction::Output))
+        mm.add_port(Port::new("child_ap_start", Direction::Output, None))
             .unwrap();
-        mm.add_signal(reg("child_ap_start")).unwrap();
+        mm.add_signal(Signal::new("child_ap_start", Reg, None))
+            .unwrap();
         let emitted = mm.emit().unwrap();
         assert!(
             emitted.contains("output reg child_ap_start"),
@@ -801,9 +737,9 @@ endmodule
     fn emit_with_additions() {
         let module = parse_fixture("LowerLevelTask.v");
         let mut mm = MutableModule::from_parsed(module);
-        mm.add_port(simple_port("new_port", Direction::Output))
+        mm.add_port(Port::new("new_port", Direction::Output, None))
             .unwrap();
-        mm.add_signal(wire("new_wire")).unwrap();
+        mm.add_signal(Signal::new("new_wire", Wire, None)).unwrap();
         mm.add_instance(
             ModuleInstance::new("sub_mod", "sub_inst")
                 .with_ports(vec![PortArg::new("clk", Expr::ident("ap_clk"))]),
@@ -862,9 +798,9 @@ endmodule
     fn emit_then_reparse() {
         let module = parse_fixture("LowerLevelTask.v");
         let mut mm = MutableModule::from_parsed(module);
-        mm.add_port(simple_port("test_out", Direction::Output))
+        mm.add_port(Port::new("test_out", Direction::Output, None))
             .unwrap();
-        mm.add_signal(wire("test_wire")).unwrap();
+        mm.add_signal(Signal::new("test_wire", Wire, None)).unwrap();
 
         let emitted = mm.emit().unwrap();
         let reparsed = VerilogModule::parse(&emitted);
@@ -901,7 +837,8 @@ endmodule
 ";
         let module = VerilogModule::parse(source).expect("parse");
         let mut mm = MutableModule::from_parsed(module);
-        mm.add_signal(reg("\\out.q")).expect("port-shadowing reg");
+        mm.add_signal(Signal::new("\\out.q", Reg, None))
+            .expect("port-shadowing reg");
         mm.add_instance(
             ModuleInstance::new("Child", "\\child[0]")
                 .with_ports(vec![PortArg::new("\\in[0]", Expr::ident("\\w[1]"))]),
@@ -933,7 +870,7 @@ endmodule
     fn upper_level_task_parse_and_emit() {
         let module = parse_fixture("UpperLevelTask.v");
         let mut mm = MutableModule::from_parsed(module);
-        mm.add_port(simple_port("extra_out", Direction::Output))
+        mm.add_port(Port::new("extra_out", Direction::Output, None))
             .unwrap();
         let emitted = mm.emit().unwrap();
         let reparsed = VerilogModule::parse(&emitted);
@@ -995,11 +932,10 @@ endmodule
             default: tokenize_expression("6"),
             width: None,
         });
-        mm.add_port(wide_port(
+        mm.add_port(Port::new(
             "s_axi_control_AWADDR",
             Direction::Input,
-            "C_S_AXI_CONTROL_ADDR_WIDTH-1",
-            "0",
+            Some(Width::new("C_S_AXI_CONTROL_ADDR_WIDTH-1", "0")),
         ))
         .unwrap();
 
@@ -1035,9 +971,10 @@ endmodule
         let module = parse_fixture("LowerLevelTask.v");
         let mut mm = MutableModule::from_parsed(module);
         mm.cleanup_hls_artifacts();
-        mm.add_port(simple_port("new_sig", Direction::Output))
+        mm.add_port(Port::new("new_sig", Direction::Output, None))
             .unwrap();
-        mm.add_signal(wire("added_wire")).unwrap();
+        mm.add_signal(Signal::new("added_wire", Wire, None))
+            .unwrap();
         let emitted = mm.emit().unwrap();
         let reparsed = VerilogModule::parse(&emitted);
         assert!(

@@ -8,27 +8,26 @@ use tapa_protocol::{
     HANDSHAKE_START,
 };
 use tapa_rtl::module::sanitize_array_name;
-use tapa_rtl::mutation::simple_port;
-use tapa_rtl::port::{Direction, Port};
+use tapa_rtl::port::{Direction, Port, Width};
 
 use crate::instance_signals::task_handshake;
-use crate::passes::{async_mmap, port_with_width};
+use crate::passes::async_mmap;
 
 /// Input streams carry a second FIFO interface for peek. An output's
 /// extra input is either its peek value or an async address offset.
 fn add_stream_ports(ports: &mut Vec<Port>, name: &str, extra: &str, writes: bool, width: u32) {
     let mut add_fifo = |base: &str| {
         ports.extend(stream_ports(writes).iter().map(|pin| {
-            port_with_width(
+            Port::new(
                 format!("{base}{}", pin.suffix),
                 pin.direction.into(),
-                pin.width(width),
+                Width::bits(pin.width(width)),
             )
         }));
     };
     add_fifo(&stream_port_name(name, ""));
     if writes {
-        ports.push(port_with_width(extra, Direction::Input, width));
+        ports.push(Port::new(extra, Direction::Input, Width::bits(width)));
     } else {
         add_fifo(extra);
     }
@@ -67,10 +66,10 @@ pub fn add_frames_ports(
     let name = sanitize_array_name(name);
     for &(suffix, dir, signal) in frame_signals(cat.is_output_stream()) {
         let width = frame_signal_width(signal, width, frame);
-        ports.push(port_with_width(
+        ports.push(Port::new(
             format!("{name}{suffix}"),
             dir.into(),
-            width,
+            Width::bits(width),
         ));
     }
 }
@@ -107,16 +106,16 @@ pub fn render_task_template(name: &str, task: &Task) -> String {
                 HANDSHAKE_CLK | HANDSHAKE_RST_N | HANDSHAKE_START => Direction::Input,
                 _ => Direction::Output,
             };
-            simple_port(pin, direction)
+            Port::new(pin, direction, None)
         })
         .collect();
 
     for task_port in &task.ports {
         match task_port.cat {
-            ArgCategory::Scalar => ports.push(port_with_width(
+            ArgCategory::Scalar => ports.push(Port::new(
                 sanitize_array_name(&task_port.name),
                 Direction::Input,
-                task_port.width,
+                Width::bits(task_port.width),
             )),
             ArgCategory::Istream
             | ArgCategory::Istreams
@@ -134,10 +133,10 @@ pub fn render_task_template(name: &str, task: &Task) -> String {
             }
             ArgCategory::Mmap => {
                 for name in task_port.kernel_arg_names(Target::XilinxHls) {
-                    ports.push(port_with_width(
+                    ports.push(Port::new(
                         format!("{name}_offset"),
                         Direction::Input,
-                        AXI_ADDR_WIDTH,
+                        Width::bits(AXI_ADDR_WIDTH),
                     ));
                     ports.extend(crate::m_axi::build_m_axi_ports(
                         &name,

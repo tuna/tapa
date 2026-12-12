@@ -6,9 +6,10 @@ use std::collections::BTreeMap;
 use tapa_ir::Design;
 use tapa_protocol::{HANDSHAKE_CLK, HANDSHAKE_RST, HANDSHAKE_RST_N};
 use tapa_rtl::builder::{AlwaysBlock, ContinuousAssign, Expr, PortArg, Statement};
-use tapa_rtl::mutation::{reg, simple_port, wire, MutableModule};
+use tapa_rtl::mutation::MutableModule;
 use tapa_rtl::port::{Direction, Port, Width};
 use tapa_rtl::signal::Signal;
+use tapa_rtl::signal::SignalKind::{Reg, Wire};
 
 use super::fsm::{
     generate_autorun_start, generate_child_fsm, generate_is_done_assign, generate_start_assign,
@@ -16,7 +17,7 @@ use super::fsm::{
 use super::instance::{child_mmaps, ChildInstance, ChildMmaps, StreamSource};
 use crate::instance_signals::{task_handshake, InstanceSignals};
 use crate::passes::{
-    bit_range, distributed_control, passthrough, ControlSource, TaskControl, TaskStageInputs,
+    distributed_control, passthrough, ControlSource, TaskControl, TaskStageInputs,
 };
 use crate::program;
 use crate::rtl_state::MMapConnection;
@@ -92,7 +93,7 @@ pub fn generate_child_signals(
             for ring in design.rings().iter().filter(|ring| !ring.input) {
                 let drained = crate::passes::rings::drained_name(&ring.port);
                 stage.is_done_signals.push(drained.clone());
-                stage.forward(fsm, simple_port(drained, Direction::Input))?;
+                stage.forward(fsm, Port::new(drained, Direction::Input, None))?;
             }
         }
         if let Some(parent) = stage.modules.get_mut(task_name) {
@@ -132,7 +133,7 @@ fn wire_child_instance(
             stage.forward(fsm, port)?;
         }
         if !sig.is_autorun {
-            stage.forward(fsm, simple_port(sig.is_done_name(), Direction::Output))?;
+            stage.forward(fsm, Port::new(sig.is_done_name(), Direction::Output, None))?;
         }
         add_fsm_control_logic(fsm, sig)?;
         pipeline_instance_signals(stage, fsm, inst)?;
@@ -154,10 +155,10 @@ fn declare_parent_handshake_wires(
         return;
     }
     for pin in sig.handshake() {
-        let _ = mm.add_signal(wire(sig.name(pin)));
+        let _ = mm.add_signal(Signal::new(sig.name(pin), Wire, None));
     }
     if !sig.is_autorun {
-        let _ = mm.add_signal(wire(sig.is_done_name()));
+        let _ = mm.add_signal(Signal::new(sig.is_done_name(), Wire, None));
     }
 }
 
@@ -195,7 +196,7 @@ fn pipeline_instance_signals(
             let width = if arg.cat.is_scalar() {
                 resolve_child_scalar_width(stage, inst.child_name, port)
             } else {
-                bit_range(tapa_protocol::AXI_ADDR_WIDTH)
+                Width::bits(tapa_protocol::AXI_ADDR_WIDTH)
             };
             add_pipeline_stage(stage, fsm, inst.sig, &output, driver, width)?;
         }
@@ -215,25 +216,15 @@ fn add_pipeline_stage(
     let input = signals.private_name(format!("{output}_in"));
     let register = signals.private_name(format!("{output}_reg"));
     if let Some(mm) = stage.modules.get_mut(stage.task_name) {
-        let _ = mm.add_signal(Signal {
-            width: width.clone(),
-            ..wire(output)
-        });
+        let _ = mm.add_signal(Signal::new(output, Wire, width.clone()));
     }
     for (name, direction) in [
         (input.as_str(), Direction::Input),
         (output, Direction::Output),
     ] {
-        fsm.add_port(Port {
-            name: name.to_owned(),
-            direction,
-            width: width.clone(),
-        })?;
+        fsm.add_port(Port::new(name, direction, width.clone()))?;
     }
-    fsm.add_signal(Signal {
-        width,
-        ..reg(&register)
-    })?;
+    fsm.add_signal(Signal::new(&register, Reg, width))?;
     fsm.add_always(AlwaysBlock::posedge(
         HANDSHAKE_CLK,
         vec![Statement::NonblockingAssign {
@@ -330,7 +321,7 @@ fn resolve_child_scalar_width(
             // A child's parameters are out of scope in the parent and FSM.
             // Preserve literal ranges and opaque HLS expressions verbatim.
             return match port.bit_width_with_parameters(&module.parameters) {
-                Some(width) if port.bit_width().is_none() => bit_range(width),
+                Some(width) if port.bit_width().is_none() => Width::bits(width),
                 _ => port.width.clone(),
             };
         }
@@ -341,7 +332,7 @@ fn resolve_child_scalar_width(
         .get(child_name)?
         .port(port_name)
         .filter(|port| port.cat.is_scalar())
-        .and_then(|port| bit_range(port.width))
+        .and_then(|port| Width::bits(port.width))
 }
 
 #[cfg(test)]

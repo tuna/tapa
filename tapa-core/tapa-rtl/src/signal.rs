@@ -22,3 +22,14 @@ pub struct Signal {
     /// verbatim elsewhere); it is set only on codegen-generated signals.
     pub attribute: Option<String>,
 }
+
+impl Signal {
+    pub fn new(name: impl Into<String>, kind: SignalKind, width: Option<Width>) -> Self {
+        Self {
+            name: name.into(),
+            kind,
+            width,
+            attribute: None,
+        }
+    }
+}

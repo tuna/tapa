@@ -19,7 +19,6 @@ use tapa_ir::{Arg, ArgSource, Design, MemoryGeometry, SynthTarget, Task};
 use tapa_rtl::builder::{Expr, PortArg};
 use tapa_rtl::module::sanitize_array_name;
 use tapa_rtl::mutation::MutableModule;
-use tapa_rtl::port::{Direction, Port, Width};
 use tapa_rtl::VerilogModule;
 
 use self::axi_pipeline::DirectAxiPipelinePlan;
@@ -454,27 +453,4 @@ fn child_memory_interface(port: &str, channel: Option<u32>) -> String {
 /// The wire carrying the base address of that interface of `instance`.
 fn child_offset_wire(instance: &str, interface: &str) -> String {
     format!("{instance}__{interface}_offset")
-}
-
-/// An explicit Verilog range for a vector. Single-bit signals are scalar.
-fn bit_range(width: u32) -> Option<Width> {
-    (width > 1).then(|| Width {
-        msb: vec![(width - 1).to_string()],
-        lsb: vec!["0".to_owned()],
-    })
-}
-
-pub fn port_with_width(name: impl Into<String>, direction: Direction, width: u32) -> Port {
-    Port {
-        name: name.into(),
-        direction,
-        width: bit_range(width),
-    }
-}
-
-fn width_wire(name: &str, width: u32) -> tapa_rtl::signal::Signal {
-    tapa_rtl::signal::Signal {
-        width: bit_range(width),
-        ..tapa_rtl::mutation::wire(name)
-    }
 }

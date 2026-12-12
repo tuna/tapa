@@ -24,7 +24,8 @@ use tapa_protocol::{
 };
 use tapa_rtl::builder::{Expr, ModuleInstance, ParamArg, PortArg};
 use tapa_rtl::module::sanitize_array_name;
-use tapa_rtl::mutation::{wide_wire, wire};
+use tapa_rtl::port::Width;
+use tapa_rtl::signal::{Signal, SignalKind::Wire};
 
 use super::async_mmap::Bridge;
 use super::fifos::{Channel, Channels};
@@ -91,7 +92,7 @@ pub(super) fn instantiate_rings(
         ));
         let drained = drained_name(&ring.port);
         if !ring.input {
-            let _ = mm.add_signal(wire(&drained));
+            let _ = mm.add_signal(Signal::new(&drained, Wire, None));
         }
         let plain = matches!(channel, Some(Channel::Ring { .. }));
         if let Some(plio) = &plio {
@@ -107,8 +108,11 @@ pub(super) fn instantiate_rings(
             "kernel_frames",
             "shape",
         ]) {
-            let msb = (register.bits - 1).to_string();
-            let _ = mm.add_signal(wide_wire(&register.name, &msb, "0"));
+            let _ = mm.add_signal(Signal::new(
+                &register.name,
+                Wire,
+                Width::bits(register.bits),
+            ));
             ports.push(PortArg::new(port, Expr::ident(register.name)));
         }
         ports.extend(match &plio {

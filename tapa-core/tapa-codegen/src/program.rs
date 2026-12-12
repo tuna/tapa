@@ -5,7 +5,10 @@ use tapa_protocol::{
     HANDSHAKE_START,
 };
 use tapa_rtl::builder::{AlwaysBlock, CaseItem, ContinuousAssign, Expr, Statement};
-use tapa_rtl::mutation::{wide_reg, wire, MutableModule};
+use tapa_rtl::mutation::MutableModule;
+use tapa_rtl::port::Width;
+use tapa_rtl::signal::Signal;
+use tapa_rtl::signal::SignalKind::{Reg, Wire};
 
 /// Start a task's FSM module with its external handshake.
 pub fn create_fsm_module<'a>(
@@ -124,9 +127,9 @@ pub fn apply_global_fsm(
 ) -> Result<(), tapa_rtl::BuilderError> {
     use State::{Done, Idle, Running};
 
-    module.add_signal(wide_reg(STATE, "1", "0"))?;
+    module.add_signal(Signal::new(STATE, Reg, Width::bits(2)))?;
     for name in [HANDSHAKE_RST, START_Q, DONE_Q] {
-        module.add_signal(wire(name))?;
+        module.add_signal(Signal::new(name, Wire, None))?;
     }
 
     let state = StateRegister::new(STATE);

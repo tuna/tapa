@@ -15,6 +15,8 @@ use tapa_protocol::{
 use tapa_rtl::builder::{Expr, ModuleInstance, ParamArg, PortArg};
 use tapa_rtl::module::sanitize_array_name;
 use tapa_rtl::mutation::MutableModule;
+use tapa_rtl::port::Width;
+use tapa_rtl::signal::{Signal, SignalKind::Wire};
 use tapa_rtl::VerilogModule;
 
 use crate::rtl_state::routing_id_bits;
@@ -297,7 +299,7 @@ impl Bridge {
             };
             for pin in stream_ports(channel.flows_to_memory()) {
                 let name = signal_name(base, channel, pin.suffix);
-                let _ = module.add_signal(super::width_wire(&name, pin.width(width)));
+                let _ = module.add_signal(Signal::new(&name, Wire, Width::bits(pin.width(width))));
             }
         }
     }

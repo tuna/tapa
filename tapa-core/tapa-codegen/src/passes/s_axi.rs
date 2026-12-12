@@ -2,6 +2,8 @@
 
 use tapa_protocol::{HANDSHAKE_CLK, HANDSHAKE_RST, S_AXI_LITE_CTRL_PORTS, S_AXI_NAME};
 use tapa_rtl::builder::{Expr, ParamArg, PortArg};
+use tapa_rtl::port::Width;
+use tapa_rtl::signal::{Signal, SignalKind::Wire};
 
 use super::passthrough;
 use crate::instance_signals::HANDSHAKE;
@@ -30,7 +32,7 @@ pub fn instantiate_top_control_s_axi(
 
     for port in &task.ports {
         let mut connect = |name: String, width| {
-            let _ = mm.add_signal(super::width_wire(&name, width));
+            let _ = mm.add_signal(Signal::new(&name, Wire, Width::bits(width)));
             ports.push(passthrough(name));
         };
         if port.cat.is_scalar() {

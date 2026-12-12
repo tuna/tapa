@@ -2,7 +2,7 @@
 
 use tapa_protocol::PortDir;
 
-use crate::expression::{expression_as_u32, Expression};
+use crate::expression::{expression_as_u32, tokenize_expression, Expression};
 use crate::param::Parameter;
 
 /// Direction of a port.
@@ -31,6 +31,24 @@ pub struct Width {
     pub lsb: Expression,
 }
 
+impl Width {
+    /// An explicit Verilog range, including symbolic bounds or `[0:0]`.
+    pub fn new(msb: &str, lsb: &str) -> Self {
+        Self {
+            msb: tokenize_expression(msb),
+            lsb: tokenize_expression(lsb),
+        }
+    }
+
+    /// A numeric bit count. Single-bit declarations are scalar.
+    pub fn bits(width: u32) -> Option<Self> {
+        (width > 1).then(|| Self {
+            msb: vec![(width - 1).to_string()],
+            lsb: vec!["0".to_owned()],
+        })
+    }
+}
+
 /// A port extracted from a Verilog module declaration.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Port {
@@ -41,6 +59,14 @@ pub struct Port {
 }
 
 impl Port {
+    pub fn new(name: impl Into<String>, direction: Direction, width: Option<Width>) -> Self {
+        Self {
+            name: name.into(),
+            direction,
+            width,
+        }
+    }
+
     /// The inclusive bit span, or one bit when no range is declared.
     /// Symbolic ranges and spans beyond `u32` return `None`.
     #[must_use]

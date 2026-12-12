@@ -49,11 +49,8 @@ fn extract_width(node: Node, src: &[u8]) -> Option<Width> {
     let range = children_of(dimension).find(|child| child.kind() == "constant_range")?;
     let mut bounds = children_of(range)
         .filter(|child| child.kind() == "constant_expression")
-        .map(|child| tokenize_expression(text_of(child, src)));
-    Some(Width {
-        msb: bounds.next()?,
-        lsb: bounds.next()?,
-    })
+        .map(|child| text_of(child, src));
+    Some(Width::new(bounds.next()?, bounds.next()?))
 }
 
 // ── Declaration extraction ─────────────────────────────────────────
@@ -82,11 +79,10 @@ fn extract_ports_from_node(node: Node, src: &[u8], ports: &mut Vec<Port>) {
                     width = extract_width(child, src);
                 }
                 "list_of_port_identifiers" | "list_of_variable_port_identifiers" => {
-                    ports.extend(identifiers(child, src).map(|name| Port {
-                        name,
-                        direction,
-                        width: width.clone(),
-                    }));
+                    ports.extend(
+                        identifiers(child, src)
+                            .map(|name| Port::new(name, direction, width.clone())),
+                    );
                 }
                 _ => {}
             }
@@ -122,11 +118,7 @@ fn extract_ansi_port(
             _ => {}
         }
     }
-    Some(Port {
-        name: name?,
-        direction: *last_dir,
-        width: last_width.clone(),
-    })
+    Some(Port::new(name?, *last_dir, last_width.clone()))
 }
 
 fn parse_direction(text: &str) -> Direction {
@@ -244,12 +236,11 @@ fn extract_signals(node: Node, src: &[u8], module: &mut VerilogModule) -> Result
         return Err(malformed_signal(&module.name, node, src));
     }
     let width = extract_width(node, src);
-    module.signals.extend(names.into_iter().map(|name| Signal {
-        name,
-        kind,
-        width: width.clone(),
-        attribute: None,
-    }));
+    module.signals.extend(
+        names
+            .into_iter()
+            .map(|name| Signal::new(name, kind, width.clone())),
+    );
     Ok(())
 }
 

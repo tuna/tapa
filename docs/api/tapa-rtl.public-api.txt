@@ -585,12 +585,6 @@ impl<T> core::clone::CloneToUninit for tapa_rtl::mutation::MutableModule where T
 pub unsafe fn tapa_rtl::mutation::MutableModule::clone_to_uninit(&self, *mut u8)
 impl<T> core::convert::From<T> for tapa_rtl::mutation::MutableModule
 pub fn tapa_rtl::mutation::MutableModule::from(T) -> T
-pub fn tapa_rtl::mutation::reg(impl core::convert::Into<alloc::string::String>) -> tapa_rtl::signal::Signal
-pub fn tapa_rtl::mutation::simple_port(impl core::convert::Into<alloc::string::String>, tapa_rtl::port::Direction) -> tapa_rtl::port::Port
-pub fn tapa_rtl::mutation::wide_port(impl core::convert::Into<alloc::string::String>, tapa_rtl::port::Direction, &str, &str) -> tapa_rtl::port::Port
-pub fn tapa_rtl::mutation::wide_reg(impl core::convert::Into<alloc::string::String>, &str, &str) -> tapa_rtl::signal::Signal
-pub fn tapa_rtl::mutation::wide_wire(impl core::convert::Into<alloc::string::String>, &str, &str) -> tapa_rtl::signal::Signal
-pub fn tapa_rtl::mutation::wire(impl core::convert::Into<alloc::string::String>) -> tapa_rtl::signal::Signal
 pub mod tapa_rtl::param
 pub struct tapa_rtl::param::Parameter
 pub tapa_rtl::param::Parameter::default: tapa_rtl::expression::Expression
@@ -697,6 +691,7 @@ pub tapa_rtl::port::Port::width: core::option::Option<tapa_rtl::port::Width>
 impl tapa_rtl::port::Port
 pub fn tapa_rtl::port::Port::bit_width(&self) -> core::option::Option<u32>
 pub fn tapa_rtl::port::Port::bit_width_with_parameters(&self, &[tapa_rtl::param::Parameter]) -> core::option::Option<u32>
+pub fn tapa_rtl::port::Port::new(impl core::convert::Into<alloc::string::String>, tapa_rtl::port::Direction, core::option::Option<tapa_rtl::port::Width>) -> Self
 impl core::clone::Clone for tapa_rtl::port::Port
 pub fn tapa_rtl::port::Port::clone(&self) -> tapa_rtl::port::Port
 impl core::cmp::Eq for tapa_rtl::port::Port
@@ -745,6 +740,9 @@ pub fn tapa_rtl::port::Port::from(T) -> T
 pub struct tapa_rtl::port::Width
 pub tapa_rtl::port::Width::lsb: tapa_rtl::expression::Expression
 pub tapa_rtl::port::Width::msb: tapa_rtl::expression::Expression
+impl tapa_rtl::port::Width
+pub fn tapa_rtl::port::Width::bits(u32) -> core::option::Option<Self>
+pub fn tapa_rtl::port::Width::new(&str, &str) -> Self
 impl core::clone::Clone for tapa_rtl::port::Width
 pub fn tapa_rtl::port::Width::clone(&self) -> tapa_rtl::port::Width
 impl core::cmp::Eq for tapa_rtl::port::Width
@@ -845,6 +843,8 @@ pub tapa_rtl::signal::Signal::attribute: core::option::Option<alloc::string::Str
 pub tapa_rtl::signal::Signal::kind: tapa_rtl::signal::SignalKind
 pub tapa_rtl::signal::Signal::name: alloc::string::String
 pub tapa_rtl::signal::Signal::width: core::option::Option<tapa_rtl::port::Width>
+impl tapa_rtl::signal::Signal
+pub fn tapa_rtl::signal::Signal::new(impl core::convert::Into<alloc::string::String>, tapa_rtl::signal::SignalKind, core::option::Option<tapa_rtl::port::Width>) -> Self
 impl core::clone::Clone for tapa_rtl::signal::Signal
 pub fn tapa_rtl::signal::Signal::clone(&self) -> tapa_rtl::signal::Signal
 impl core::cmp::Eq for tapa_rtl::signal::Signal

@@ -9,10 +9,11 @@ use tapa_protocol::{
 use tapa_rtl::builder::{ContinuousAssign, Expr, ModuleInstance, ParamArg, PortArg};
 use tapa_rtl::module::sanitize_array_name;
 use tapa_rtl::mutation::MutableModule;
-use tapa_rtl::port::Port;
+use tapa_rtl::port::{Port, Width};
+use tapa_rtl::signal::{Signal, SignalKind::Wire};
 use tapa_rtl::VerilogModule;
 
-use super::{child_memory_interface, port_with_width, width_wire, OPTIONAL_AXI_ADDRESS_PORTS};
+use super::{child_memory_interface, OPTIONAL_AXI_ADDRESS_PORTS};
 use crate::error::CodegenError;
 use crate::rtl_state::MMapConnection;
 
@@ -67,10 +68,10 @@ pub(crate) fn build_m_axi_ports(
 ) -> impl Iterator<Item = Port> {
     let prefix = wire_prefix(name);
     m_axi_ports().map(move |entry| {
-        port_with_width(
+        Port::new(
             format!("{prefix}{}", entry.suffix),
             entry.direction.into(),
-            entry.width(data_width, addr_width, id_width),
+            Width::bits(entry.width(data_width, addr_width, id_width)),
         )
     })
 }
@@ -178,7 +179,7 @@ fn master_signal(
         return signal;
     };
     let raw = format!("{signal}_raw");
-    let _ = module.add_signal(width_wire(&raw, AXI_ADDR_WIDTH));
+    let _ = module.add_signal(Signal::new(&raw, Wire, Width::bits(AXI_ADDR_WIDTH)));
     let wire = Expr::ident(&raw);
     let local = if width < AXI_ADDR_WIDTH {
         Expr::range(wire, Expr::int(u64::from(width - 1)), Expr::int(0))
@@ -213,7 +214,7 @@ fn add_crossbar(module: &mut MutableModule, conn: &MMapConnection) {
         let prefix = crossbar_slave_prefix(&conn.arg_name, idx);
         for (suffix, width) in compact_widths(conn.geometry.data_width(), id_width) {
             let signal = format!("{prefix}{suffix}");
-            let _ = module.add_signal(width_wire(&signal, width));
+            let _ = module.add_signal(Signal::new(&signal, Wire, Width::bits(width)));
             ports.push(PortArg::new(
                 format!("s{idx:02}{suffix}"),
                 Expr::ident(signal),

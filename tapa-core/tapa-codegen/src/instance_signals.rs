@@ -8,9 +8,9 @@ use tapa_protocol::{
     HANDSHAKE_START,
 };
 use tapa_rtl::builder::{Expr, PortArg};
-use tapa_rtl::mutation::{reg, simple_port, wide_reg, wire};
-use tapa_rtl::port::{Direction, Port};
+use tapa_rtl::port::{Direction, Port, Width};
 use tapa_rtl::signal::Signal;
+use tapa_rtl::signal::SignalKind::{Reg, Wire};
 
 use crate::program::StateRegister;
 
@@ -110,18 +110,18 @@ impl InstanceSignals {
     pub fn all_signals(&self) -> Vec<Signal> {
         if self.is_autorun {
             vec![
-                reg(self.name(HANDSHAKE_START)),
-                reg(self.start_pending_name()),
-                wire(self.name(HANDSHAKE_READY)),
+                Signal::new(self.name(HANDSHAKE_START), Reg, None),
+                Signal::new(self.start_pending_name(), Reg, None),
+                Signal::new(self.name(HANDSHAKE_READY), Wire, None),
             ]
         } else {
             vec![
-                wide_reg(self.state_name(), "1", "0"),
-                wire(self.name(HANDSHAKE_START)),
-                wire(self.name(HANDSHAKE_DONE)),
-                wire(self.is_done_name()),
-                wire(self.name(HANDSHAKE_IDLE)),
-                wire(self.name(HANDSHAKE_READY)),
+                Signal::new(self.state_name(), Reg, Width::bits(2)),
+                Signal::new(self.name(HANDSHAKE_START), Wire, None),
+                Signal::new(self.name(HANDSHAKE_DONE), Wire, None),
+                Signal::new(self.is_done_name(), Wire, None),
+                Signal::new(self.name(HANDSHAKE_IDLE), Wire, None),
+                Signal::new(self.name(HANDSHAKE_READY), Wire, None),
             ]
         }
     }
@@ -151,7 +151,7 @@ impl InstanceSignals {
         ]
         .into_iter()
         .filter(|(pin, _)| self.uses(pin))
-        .map(|(pin, direction)| simple_port(self.name(pin), direction))
+        .map(|(pin, direction)| Port::new(self.name(pin), direction, None))
     }
 }
 

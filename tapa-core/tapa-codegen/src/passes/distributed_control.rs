@@ -17,9 +17,12 @@ use tapa_rtl::builder::{
     AlwaysBlock, ContinuousAssign, Expr, ModuleInstance, ParamArg, PortArg, Statement,
 };
 use tapa_rtl::module::sanitize_identifier_name;
-use tapa_rtl::mutation::{reg, wide_reg, wire, MutableModule};
+use tapa_rtl::mutation::MutableModule;
+use tapa_rtl::port::Width;
+use tapa_rtl::signal::Signal;
+use tapa_rtl::signal::SignalKind::{Reg, Wire};
 
-use super::{invalid_floorplan, passthrough, route_endpoints, width_wire, ControlSource, Slot};
+use super::{invalid_floorplan, passthrough, route_endpoints, ControlSource, Slot};
 use crate::error::CodegenError;
 use crate::instance_signals::InstanceSignals;
 use crate::rtl_state::{MMapConnection, TopologyWithRtl};
@@ -38,9 +41,9 @@ const FABRIC_RESET_MAX_FANOUT: u32 = 256;
 /// when distributed control is active (the floorplanned fabric reset) and a
 /// plain wire for non-floorplanned builds.
 #[must_use]
-pub fn fabric_reset_signal(distributed_control: bool) -> tapa_rtl::signal::Signal {
+pub fn fabric_reset_signal(distributed_control: bool) -> Signal {
     use tapa_protocol::HANDSHAKE_RST;
-    let mut signal = wire(HANDSHAKE_RST);
+    let mut signal = Signal::new(HANDSHAKE_RST, Wire, None);
     if distributed_control {
         signal.attribute = Some(format!("max_fanout = {FABRIC_RESET_MAX_FANOUT}"));
     }
@@ -344,10 +347,11 @@ impl DistributedControlPlan {
         let reset_n = Self::child_reset_name(logical_instance);
         let local_completion = format!("{prefix}__local_completion");
 
-        module.add_signal(width_wire(&launch_input, child.launch_width))?;
-        module.add_signal(width_wire(&launch_output, child.launch_width))?;
-        module.add_signal(wire(&reset_n))?;
-        module.add_signal(wire(&local_completion))?;
+        for name in [&launch_input, &launch_output] {
+            module.add_signal(Signal::new(name, Wire, Width::bits(child.launch_width)))?;
+        }
+        module.add_signal(Signal::new(&reset_n, Wire, None))?;
+        module.add_signal(Signal::new(&local_completion, Wire, None))?;
 
         // Each field enters the bundle at its own width, through a wire of
         // that width: a parent wire wider or narrower than the child's port
@@ -355,7 +359,7 @@ impl DistributedControlPlan {
         let mut launch_fields = Vec::new();
         for (index, field) in child.payload.iter().enumerate().rev() {
             let sized = format!("{prefix}__field{index}");
-            module.add_signal(width_wire(&sized, field.width))?;
+            module.add_signal(Signal::new(&sized, Wire, Width::bits(field.width)))?;
             module.add_assign(ContinuousAssign::new(
                 Expr::ident(&sized),
                 field.source.clone(),
@@ -390,13 +394,10 @@ impl DistributedControlPlan {
             Expr::ident(&reset_n),
         );
 
+        let kind = if child.is_scope { Reg } else { Wire };
         for field in &child.payload {
+            module.add_signal(Signal::new(&field.output, kind, Width::bits(field.width)))?;
             if child.is_scope {
-                module.add_signal(if field.width == 1 {
-                    reg(&field.output)
-                } else {
-                    wide_reg(&field.output, &(field.width - 1).to_string(), "0")
-                })?;
                 module.add_always(AlwaysBlock::posedge(
                     HANDSHAKE_CLK,
                     vec![Statement::NonblockingAssign {
@@ -405,7 +406,6 @@ impl DistributedControlPlan {
                     }],
                 ));
             } else {
-                module.add_signal(width_wire(&field.output, field.width))?;
                 module.add_assign(ContinuousAssign::new(
                     Expr::ident(&field.output),
                     select_bits(&launch_output, field.lsb, field.width),
@@ -486,10 +486,10 @@ impl DistributedControlPlan {
                 HANDSHAKE_READY,
                 HANDSHAKE_IDLE,
             ] {
-                module.add_signal(wire(signals.name(pin)))?;
+                module.add_signal(Signal::new(signals.name(pin), Wire, None))?;
             }
             if !signals.is_autorun {
-                module.add_signal(wire(signals.is_done_name()))?;
+                module.add_signal(Signal::new(signals.is_done_name(), Wire, None))?;
             }
             self.instantiate_child(module, &scope.instance)?;
             self.instantiate_controller(
@@ -516,8 +516,8 @@ impl DistributedControlPlan {
         let owner = scope.map(|(instance, _)| instance);
         let start = scope_signal(owner, "start");
         let release = scope_signal(owner, "release");
-        module.add_signal(wire(&start))?;
-        module.add_signal(wire(&release))?;
+        module.add_signal(Signal::new(&start, Wire, None))?;
+        module.add_signal(Signal::new(&release, Wire, None))?;
         let name = owner.map_or_else(
             || global_controller_instance_name().to_owned(),
             scope_controller_instance_name,
@@ -528,7 +528,7 @@ impl DistributedControlPlan {
             (done, clear, Expr::lit(""))
         } else {
             for name in [CHILDREN_DONE, CHILDREN_CLEAR, FABRIC_RESET_N] {
-                module.add_signal(wire(name))?;
+                module.add_signal(Signal::new(name, Wire, None))?;
             }
             let (done, clear) = done_and_clear(completions, &self.drained_signals);
             module.add_assign(ContinuousAssign::new(Expr::ident(CHILDREN_DONE), done));

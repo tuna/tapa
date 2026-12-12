@@ -9,6 +9,8 @@ use tapa_ir::{
 use tapa_protocol::{AxiChannelInfo, HANDSHAKE_CLK, HANDSHAKE_RST};
 use tapa_rtl::builder::{Expr, ModuleInstance, ParamArg, PortArg};
 use tapa_rtl::module::sanitize_identifier_name;
+use tapa_rtl::port::Width;
+use tapa_rtl::signal::{Signal, SignalKind::Wire};
 
 use super::{invalid_floorplan, route_endpoints, Slot};
 use crate::error::CodegenError;
@@ -162,7 +164,7 @@ impl DirectAxiPipelinePlan {
                         interface.id_width,
                     );
                     let name = format!("{child_prefix}{suffix}");
-                    module.add_signal(super::width_wire(&name, width))?;
+                    module.add_signal(Signal::new(&name, Wire, Width::bits(width)))?;
                 }
                 module.add_instance(build_channel_instance(
                     interface,

@@ -684,10 +684,7 @@ mod tests {
             .iter_mut()
             .find(|port| port.name == "m_axi_data_RID")
             .expect("fixture RID")
-            .width = Some(tapa_rtl::port::Width {
-            msb: tapa_rtl::expression::tokenize_expression("1"),
-            lsb: tapa_rtl::expression::tokenize_expression("0"),
-        });
+            .width = tapa_rtl::port::Width::bits(2);
         state.attach_module("leaf", module).unwrap();
 
         let error = state

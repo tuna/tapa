@@ -20,6 +20,8 @@ use tapa_protocol::{
 use tapa_rtl::builder::{ContinuousAssign, Expr, ModuleInstance, ParamArg, PortArg};
 use tapa_rtl::module::sanitize_array_name;
 use tapa_rtl::mutation::MutableModule;
+use tapa_rtl::port::{Port, Width};
+use tapa_rtl::signal::{Signal, SignalKind::Wire};
 
 /// Index the physical top's stream routes once, before any task is rewritten.
 /// A split frame channel pipelines its copy stream between the two halves.
@@ -201,7 +203,7 @@ fn add_axis_adapter(mm: &mut MutableModule, name: &str, width: u32, input: bool,
             Some(Expr::lit("1'b0"))
         } else {
             let unused = format!("{name}_eot_unused");
-            let _ = mm.add_signal(tapa_rtl::mutation::wire(&unused));
+            let _ = mm.add_signal(Signal::new(&unused, Wire, None));
             mm.add_assign(ContinuousAssign::new(
                 Expr::ident(format!("{name}_TLAST")),
                 Expr::lit("1'b1"),
@@ -217,7 +219,6 @@ fn add_axis_adapter(mm: &mut MutableModule, name: &str, width: u32, input: bool,
 /// The AXIS ports of a top-level stream wired to an AI Engine PLIO; the
 /// kernel reads the stream when `is_input`.
 fn add_plio_axis_ports(mm: &mut MutableModule, fifo_name: &str, width: u32, is_input: bool) {
-    use tapa_rtl::mutation::{simple_port, wide_port};
     use tapa_rtl::port::Direction::{Input, Output};
     let base = sanitize_array_name(fifo_name);
     let (data, ready) = if is_input {
@@ -225,12 +226,11 @@ fn add_plio_axis_ports(mm: &mut MutableModule, fifo_name: &str, width: u32, is_i
     } else {
         (Output, Input)
     };
-    let msb = (width - 1).to_string();
     for port in [
-        wide_port(format!("{base}_TDATA"), data, &msb, "0"),
-        simple_port(format!("{base}_TVALID"), data),
-        simple_port(format!("{base}_TREADY"), ready),
-        simple_port(format!("{base}_TLAST"), data),
+        Port::new(format!("{base}_TDATA"), data, Width::bits(width)),
+        Port::new(format!("{base}_TVALID"), data, None),
+        Port::new(format!("{base}_TREADY"), ready, None),
+        Port::new(format!("{base}_TLAST"), data, None),
     ] {
         let _ = mm.add_port(port);
     }
@@ -360,7 +360,7 @@ pub(super) fn declare_stream_wires(
 ) {
     for pin in pins {
         let name = format!("{name}{}", pin.suffix);
-        let _ = mm.add_signal(super::width_wire(&name, pin.width(width)));
+        let _ = mm.add_signal(Signal::new(&name, Wire, Width::bits(pin.width(width))));
     }
 }
 
