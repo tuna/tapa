@@ -26,7 +26,7 @@ use tapa_rtl::module::sanitize_array_name;
 use tapa_rtl::mutation::MutableModule;
 
 use crate::error::CodegenError;
-use crate::state::views::ModuleTable;
+use crate::state::ModuleTable;
 
 /// One end of a frame channel that is a frame port: the child port, its
 /// width, and its RTL module when it is attached.
@@ -58,7 +58,7 @@ pub(super) struct FrameChannel {
 /// token.
 pub(super) fn frame_channel(
     graph: &TaskGraph,
-    modules: &ModuleTable<'_>,
+    modules: &ModuleTable,
     task: &Task,
     fifo_name: &str,
     fifo: &InterconnectDefinition,
@@ -288,13 +288,10 @@ pub(super) fn join_streams(mm: &mut MutableModule, from: &str, to: &str) {
     mm.add_assign(ContinuousAssign::new(signal(from, "_read"), moves()));
 }
 
-/// Replace the stream ports of the upper task `task_name` that carry a view
+/// Replace the stream ports of the upper task that carry a view
 /// (see [`TaskGraph::view_frame`]) with that view's frame-port signals,
 /// which its tasks bind straight through.
-pub(super) fn thread_views(graph: &TaskGraph, modules: &mut ModuleTable<'_>, task_name: &str) {
-    let (Some(task), Some(mm)) = (graph.tasks.get(task_name), modules.get_mut(task_name)) else {
-        return;
-    };
+pub(super) fn thread_views(graph: &TaskGraph, mm: &mut MutableModule, task: &Task) {
     // Bindings name each channel of an array separately. Only a channel
     // forwarded to a view changes interface, even in a mixed array.
     let mut views = BTreeMap::<&str, Vec<_>>::new();

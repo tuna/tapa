@@ -6,22 +6,10 @@ use tapa_protocol::{
 use tapa_rtl::builder::{ContinuousAssign, Expr};
 use tapa_rtl::signal::SignalKind;
 
-use super::distributed_control::{self, DistributedControlPlan};
-use crate::state::views::{DesignView, ModuleTable};
+use super::distributed_control;
 
-/// Strip HLS artifacts from `task_name`'s module: clear the cached body text,
-/// demote HLS `reg`s back to wires, normalize the fabric reset, and (top task
-/// only) drop the istream peek ports the HLS module declares.
-pub(super) fn cleanup_hls_artifacts(
-    design: DesignView<'_>,
-    modules: &mut ModuleTable<'_>,
-    task_name: &str,
-    is_top_task: bool,
-    control_plan: Option<&DistributedControlPlan>,
-) {
-    let Some(mm) = modules.get_mut(task_name) else {
-        return;
-    };
+/// Clear the upper task's HLS body and normalize its handshake and reset.
+pub(super) fn cleanup_hls_artifacts(mm: &mut tapa_rtl::mutation::MutableModule, distributed: bool) {
     // Upper tasks replace the complete HLS body. Only the parsed interface
     // needs cleanup, so release the body before applying the text filters.
     mm.body_text = String::new();
@@ -37,19 +25,14 @@ pub(super) fn cleanup_hls_artifacts(
             signal.kind = SignalKind::Wire;
         }
     }
-    let _ = mm.add_signal(distributed_control::fabric_reset_signal(
-        control_plan.is_some(),
-    ));
-    let reset_n = control_plan.map_or(HANDSHAKE_RST_N, |_| distributed_control::FABRIC_RESET_N);
+    let _ = mm.add_signal(distributed_control::fabric_reset_signal(distributed));
+    let reset_n = if distributed {
+        distributed_control::FABRIC_RESET_N
+    } else {
+        HANDSHAKE_RST_N
+    };
     mm.add_assign(ContinuousAssign::new(
         Expr::ident(HANDSHAKE_RST),
         Expr::logical_not(Expr::ident(reset_n)),
     ));
-
-    if is_top_task {
-        let task = &design.design().tasks[task_name];
-        mm.inner
-            .ports
-            .retain(|pin| !tapa_rtl::module::is_input_peek_port(task, &pin.name));
-    }
 }

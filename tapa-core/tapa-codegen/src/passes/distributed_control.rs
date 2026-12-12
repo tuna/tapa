@@ -23,7 +23,6 @@ use super::{invalid_floorplan, passthrough, route_endpoints, width_wire, Control
 use crate::error::CodegenError;
 use crate::instance_signals::InstanceSignals;
 use crate::rtl_state::{MMapConnection, TopologyWithRtl};
-use crate::state::views::ModuleTable;
 
 const CHILDREN_DONE: &str = "__tapa_control_children_done";
 const CHILDREN_CLEAR: &str = "__tapa_control_children_clear";
@@ -463,13 +462,9 @@ impl DistributedControlPlan {
 
     pub(super) fn instantiate_global(
         &self,
-        modules: &mut ModuleTable<'_>,
-        task_name: &str,
+        module: &mut MutableModule,
         completion_signals: &[String],
     ) -> Result<(), CodegenError> {
-        let Some(module) = modules.get_mut(task_name) else {
-            return Ok(());
-        };
         for scope in &self.scopes {
             let child = &self.children[&scope.instance];
             let signals = &child.signals;

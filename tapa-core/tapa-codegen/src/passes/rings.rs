@@ -30,7 +30,6 @@ use super::async_mmap::Bridge;
 use super::fifos::{Channel, Channels};
 use super::frames::frame_wire;
 use crate::error::CodegenError;
-use crate::state::views::{DesignView, ModuleTable};
 
 /// Bits of a ring request's element count (`frame_ring`'s `LEN_WIDTH`).
 const LEN_WIDTH: u32 = 32;
@@ -61,12 +60,11 @@ pub(in crate::passes) fn drained_name(ring: &str) -> String {
 
 /// Instantiate the rings of the top `task_name`.
 pub(super) fn instantiate_rings(
-    design: DesignView<'_>,
-    modules: &mut ModuleTable<'_>,
+    graph: &tapa_ir::Design,
+    mut module: Option<&mut tapa_rtl::mutation::MutableModule>,
     task_name: &str,
     channels: &Channels<'_>,
 ) -> Result<(), CodegenError> {
-    let graph = design.design();
     let task = &graph.tasks[task_name];
     for ring in graph.rings() {
         // The argument's frame channel, or for an AI Engine top's PL kernel
@@ -74,7 +72,7 @@ pub(super) fn instantiate_rings(
         let channel = channels.get(ring.port.as_str()).map(|(_, channel)| channel);
         let plio = channel.is_none().then(|| tapa_ir::ring_plio(&ring.port));
         let width = ring_width(task, &ring, channel)?;
-        let Some(mm) = modules.get_mut(task_name) else {
+        let Some(mm) = module.as_deref_mut() else {
             continue;
         };
         let name = sanitize_array_name(&ring.port);

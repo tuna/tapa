@@ -1,6 +1,5 @@
 //! The typed pass pipeline. The driver prepares and validates each task's
-//! inputs before mutation, then splits the state into disjoint borrow views
-//! for the passes. Only staging and the view constructor need the whole state.
+//! inputs before mutation, then lends each pass the fields it needs.
 
 pub mod async_mmap;
 mod axi_pipeline;
@@ -16,9 +15,10 @@ mod s_axi;
 use std::collections::BTreeMap;
 
 use tapa_ir::floorplan::Slot;
-use tapa_ir::{Arg, ArgSource, MemoryGeometry, SynthTarget, Task};
+use tapa_ir::{Arg, ArgSource, Design, MemoryGeometry, SynthTarget, Task};
 use tapa_rtl::builder::{Expr, PortArg};
 use tapa_rtl::module::sanitize_array_name;
+use tapa_rtl::mutation::MutableModule;
 use tapa_rtl::port::{Direction, Port, Width};
 use tapa_rtl::VerilogModule;
 
@@ -26,35 +26,30 @@ use self::axi_pipeline::DirectAxiPipelinePlan;
 use self::distributed_control::DistributedControlPlan;
 use crate::error::CodegenError;
 use crate::rtl_state::{MMapConnection, TopologyWithRtl};
-use crate::state::views::{DesignView, FsmTable, ModuleTable, OutputSet};
+use crate::state::ModuleTable;
 
-/// Context handed to each design-scope pass: the narrowed per-concern views
-/// built from the state's disjoint fields. Pass bodies never see the whole
-/// `TopologyWithRtl`.
+/// Only staging and this split borrow the complete topology.
 pub struct DesignPassCtx<'a> {
-    /// Read access to the design model.
-    pub design: DesignView<'a>,
-    /// Mutable access to the attached HLS module table.
-    pub modules: ModuleTable<'a>,
-    /// Mutable access to the per-task FSM module table.
-    pub fsms: FsmTable<'a>,
-    /// Mutable access to the emitted-file outputs.
-    pub outputs: OutputSet<'a>,
+    pub design: &'a Design,
+    floorplanned: bool,
+    pub modules: &'a mut ModuleTable,
+    pub fsms: &'a mut ModuleTable,
+    pub generated_files: &'a mut BTreeMap<String, String>,
+    pub template_files: &'a mut BTreeMap<String, String>,
 }
 
 impl<'a> DesignPassCtx<'a> {
     pub(crate) fn new(state: &'a mut TopologyWithRtl) -> Self {
         Self {
-            design: DesignView::new(
-                state
-                    .flat_projection
-                    .as_ref()
-                    .map_or(&state.design, |projection| &projection.flat),
-                state.floorplan.as_ref(),
-            ),
-            modules: ModuleTable::new(&mut state.module_map),
-            fsms: FsmTable::new(&mut state.fsm_modules),
-            outputs: OutputSet::new(&mut state.generated_files, &mut state.template_files),
+            design: state
+                .flat_projection
+                .as_ref()
+                .map_or(&state.design, |projection| &projection.flat),
+            floorplanned: state.floorplan.is_some(),
+            modules: &mut state.module_map,
+            fsms: &mut state.fsm_modules,
+            generated_files: &mut state.generated_files,
+            template_files: &mut state.template_files,
         }
     }
 }
@@ -136,28 +131,24 @@ impl TaskStageInputs {
 
 /// Design pass: build the authoritative port-only shells for
 /// `Ignore`-synthesized tasks into `module_map`.
-pub fn ignore_task_shells(ctx: &mut DesignPassCtx<'_>) -> Result<(), CodegenError> {
+pub fn ignore_task_shells(design: &Design, modules: &mut ModuleTable) -> Result<(), CodegenError> {
     // Ignored tasks have no HLS result to attach. Build their
     // authoritative port-only shell from topology so parents can resolve
     // the module while the user authors the replacement RTL.
-    let design = ctx.design.design();
     for (task_name, task) in &design.tasks {
         if task.synth != SynthTarget::Ignore {
             continue;
         }
         let source = crate::template::render_task_template(task_name, task);
-        let module = tapa_rtl::VerilogModule::parse(&source)?;
-        ctx.modules.insert(
-            task_name.clone(),
-            tapa_rtl::mutation::MutableModule::from_parsed(module),
-        );
+        let module = VerilogModule::parse(&source)?;
+        modules.insert(task_name.clone(), MutableModule::from_parsed(module));
     }
     Ok(())
 }
 
 /// One controller owns a task's launches and completions throughout wiring.
 enum TaskControl<'a> {
-    Local(&'a mut tapa_rtl::mutation::MutableModule),
+    Local(&'a mut MutableModule),
     Distributed(&'a DistributedControlPlan),
 }
 
@@ -169,43 +160,56 @@ pub fn instrument_task(
     name: &str,
     inputs: &TaskStageInputs,
 ) -> Result<(), CodegenError> {
+    let task = &ctx.design.tasks[name];
     let control = inputs.control_plan.as_ref();
-    cleanup::cleanup_hls_artifacts(
-        ctx.design,
-        &mut ctx.modules,
-        name,
-        inputs.is_top_task,
-        control,
-    );
-    if !inputs.is_top_task {
-        frames::thread_views(ctx.design.design(), &mut ctx.modules, name);
+    if let Some(module) = ctx.modules.get_mut(name) {
+        cleanup::cleanup_hls_artifacts(module, control.is_some());
+        if inputs.is_top_task {
+            module
+                .inner
+                .ports
+                .retain(|pin| !tapa_rtl::module::is_input_peek_port(task, &pin.name));
+        } else {
+            frames::thread_views(ctx.design, module, task);
+        }
     }
     let mut control = match control {
         Some(plan) => TaskControl::Distributed(plan),
-        None => TaskControl::Local(ctx.fsms.create_fsm_module(name)?),
+        None => TaskControl::Local(crate::program::create_fsm_module(ctx.fsms, name)?),
     };
 
     let is_done =
-        children::generate_child_signals(ctx.design, &mut ctx.modules, &mut control, name, inputs)?;
-    let channels =
-        fifos::instantiate_fifos(ctx.design, &mut ctx.modules, name, &inputs.stream_levels)?;
-    fifos::connect_fifos(ctx.design, &mut ctx.modules, name, &channels)?;
+        children::generate_child_signals(ctx.design, ctx.modules, &mut control, name, inputs)?;
+    let channels = fifos::instantiate_fifos(
+        ctx.design,
+        ctx.modules,
+        name,
+        ctx.floorplanned,
+        &inputs.stream_levels,
+    )?;
+    let mut module = ctx.modules.get_mut(name);
+    fifos::connect_fifos(ctx.design, module.as_deref_mut(), name, &channels)?;
     if inputs.is_top_task {
-        rings::instantiate_rings(ctx.design, &mut ctx.modules, name, &channels)?;
+        rings::instantiate_rings(ctx.design, module.as_deref_mut(), name, &channels)?;
     }
-
-    m_axi::add_m_axi_and_crossbars(&mut ctx.modules, &mut ctx.outputs, name, &inputs.mmap_conns);
-    if let Some(plan) = &inputs.axi_pipeline_plan {
-        plan.instantiate(&mut ctx.modules, name)?;
+    m_axi::add_m_axi_and_crossbars(
+        module.as_deref_mut(),
+        ctx.generated_files,
+        &inputs.mmap_conns,
+    );
+    if let (Some(plan), Some(module)) = (&inputs.axi_pipeline_plan, module.as_deref_mut()) {
+        plan.instantiate(module)?;
     }
     match control {
         TaskControl::Distributed(plan) => {
-            plan.instantiate_global(&mut ctx.modules, name, &is_done)?;
+            if let Some(module) = module.as_deref_mut() {
+                plan.instantiate_global(module, &is_done)?;
+            }
         }
         TaskControl::Local(fsm) => crate::program::apply_global_fsm(fsm, &is_done)?,
     }
-    if inputs.top_instantiates_control_s_axi {
-        s_axi::instantiate_top_control_s_axi(ctx.design, &mut ctx.modules, name);
+    if let Some(module) = module.filter(|_| inputs.top_instantiates_control_s_axi) {
+        s_axi::instantiate_top_control_s_axi(name, task, module);
     }
     Ok(())
 }

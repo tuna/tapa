@@ -5,25 +5,16 @@ use tapa_rtl::builder::{Expr, ParamArg, PortArg};
 
 use super::passthrough;
 use crate::instance_signals::HANDSHAKE;
-use crate::state::views::{DesignView, ModuleTable};
 
 /// Instantiate the top-level `control_s_axi` slave. The
 /// `top_instantiates_control_s_axi` predicate is staged by the driver
 /// (its value cannot change between staging and this pass: no pass adds
 /// or removes `s_axi_control_*` ports on the top module).
 pub fn instantiate_top_control_s_axi(
-    design: DesignView<'_>,
-    modules: &mut ModuleTable<'_>,
     task_name: &str,
+    task: &tapa_ir::Task,
+    mm: &mut tapa_rtl::mutation::MutableModule,
 ) {
-    let design = design.design();
-    let Some(task) = design.tasks.get(task_name) else {
-        return;
-    };
-    let Some(mm) = modules.get_mut(task_name) else {
-        return;
-    };
-
     let mut ports = vec![
         PortArg::new("ACLK", Expr::ident(HANDSHAKE_CLK)),
         PortArg::new("ARESET", Expr::ident(HANDSHAKE_RST)),

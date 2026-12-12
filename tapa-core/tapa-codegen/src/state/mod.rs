@@ -1,10 +1,6 @@
-//! Enriched topology + RTL state for code generation.
-//!
-//! `rtl_state` holds `TopologyWithRtl`; `mmap` hosts the M-AXI connection
-//! aggregation and direct-M-AXI catalog (re-exported via `rtl_state`);
-//! `views` hosts the narrowed per-concern borrow views the pass pipeline
-//! consumes (see [`crate::passes`]).
+//! Enriched topology, attached RTL and memory connection plans.
 
 mod mmap;
 pub mod rtl_state;
-pub mod views;
+
+pub type ModuleTable = std::collections::BTreeMap<String, tapa_rtl::mutation::MutableModule>;

@@ -20,19 +20,19 @@ use crate::passes::{
 };
 use crate::program;
 use crate::rtl_state::MMapConnection;
-use crate::state::views::{DesignView, ModuleTable};
+use crate::state::ModuleTable;
 
 /// The parent task and connections shared by its child instances.
-struct ChildStageCtx<'ctx, 'a> {
-    design: &'ctx Design,
-    modules: &'a mut ModuleTable<'ctx>,
+struct ChildStageCtx<'a> {
+    design: &'a Design,
+    modules: &'a mut ModuleTable,
     task_name: &'a str,
     mmap_conns: &'a BTreeMap<String, MMapConnection>,
     is_done_signals: Vec<String>,
     fsm_portargs: Vec<PortArg>,
 }
 
-impl ChildStageCtx<'_, '_> {
+impl ChildStageCtx<'_> {
     /// The FSM interface and its parent connection use the same identifier.
     fn forward(
         &mut self,
@@ -48,14 +48,13 @@ impl ChildStageCtx<'_, '_> {
 ///
 /// FSM/start logic goes into the FSM module (not the parent task module).
 /// The FSM module is then instantiated into the parent task module.
-pub fn generate_child_signals<'ctx>(
-    design: DesignView<'ctx>,
-    modules: &mut ModuleTable<'ctx>,
+pub fn generate_child_signals(
+    design: &Design,
+    modules: &mut ModuleTable,
     control: &mut TaskControl<'_>,
     task_name: &str,
     inputs: &TaskStageInputs,
 ) -> Result<Vec<String>, crate::error::CodegenError> {
-    let design = design.design();
     let mut stage = ChildStageCtx {
         design,
         modules,
@@ -112,7 +111,7 @@ pub fn generate_child_signals<'ctx>(
 
 /// Wire one child instance: handshake, FSM logic, pipelines, mmap, instance.
 fn wire_child_instance(
-    stage: &mut ChildStageCtx<'_, '_>,
+    stage: &mut ChildStageCtx<'_>,
     control: &mut TaskControl<'_>,
     inst: &ChildInstance<'_>,
     mmaps: &ChildMmaps<'_>,
@@ -185,7 +184,7 @@ fn add_fsm_control_logic(
 
 /// Register each control value for one cycle in the FSM module.
 fn pipeline_instance_signals(
-    stage: &mut ChildStageCtx<'_, '_>,
+    stage: &mut ChildStageCtx<'_>,
     fsm: &mut MutableModule,
     inst: &ChildInstance<'_>,
 ) -> Result<(), crate::error::CodegenError> {
@@ -206,7 +205,7 @@ fn pipeline_instance_signals(
 
 /// All four declarations use the same range, including symbolic HLS widths.
 fn add_pipeline_stage(
-    stage: &mut ChildStageCtx<'_, '_>,
+    stage: &mut ChildStageCtx<'_>,
     fsm: &mut MutableModule,
     signals: &InstanceSignals,
     output: &str,
@@ -278,7 +277,7 @@ fn instance_reset_exprs(distributed_control: bool, logical_inst_name: &str) -> (
 
 /// Build the child module instance and add it to the parent task module.
 fn add_child_instance(
-    stage: &mut ChildStageCtx<'_, '_>,
+    stage: &mut ChildStageCtx<'_>,
     inst: &ChildInstance<'_>,
     mmaps: &ChildMmaps<'_>,
     distributed: bool,
@@ -321,7 +320,7 @@ fn add_child_instance(
 
 /// Resolve the scalar port width from the child module header or the design.
 fn resolve_child_scalar_width(
-    stage: &ChildStageCtx<'_, '_>,
+    stage: &ChildStageCtx<'_>,
     child_name: &str,
     port_name: &str,
 ) -> Option<Width> {

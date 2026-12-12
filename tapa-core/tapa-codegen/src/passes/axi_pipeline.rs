@@ -13,8 +13,8 @@ use tapa_rtl::module::sanitize_identifier_name;
 use super::{invalid_floorplan, route_endpoints, Slot};
 use crate::error::CodegenError;
 use crate::rtl_state::DirectMmapInterface;
-use crate::state::views::ModuleTable;
 use tapa_ir::floorplan::slot_tag;
+use tapa_rtl::mutation::MutableModule;
 
 type ChannelRoutes<'a> = BTreeMap<AxiChannel, (MemoryBank, &'a PipelineRoute)>;
 
@@ -146,15 +146,7 @@ impl DirectAxiPipelinePlan {
         })
     }
 
-    pub(super) fn instantiate(
-        &self,
-        modules: &mut ModuleTable<'_>,
-        task_name: &str,
-    ) -> Result<(), CodegenError> {
-        let Some(module) = modules.get_mut(task_name) else {
-            return Ok(());
-        };
-
+    pub(super) fn instantiate(&self, module: &mut MutableModule) -> Result<(), CodegenError> {
         for routed in &self.routed {
             let interface = &routed.interface;
             let child_prefix = &routed.child_prefix;

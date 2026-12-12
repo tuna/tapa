@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 
 use crate::error::CodegenError;
 use crate::rtl_state::routing_id_bits;
-use crate::state::views::{DesignView, ModuleTable};
+use crate::state::ModuleTable;
 use tapa_ir::interconnect::EndpointRole;
 use tapa_ir::{
     floorplanned_fifo_storage_depth, FloorplanResult, InterconnectDefinition, RoutedChannel,
@@ -294,23 +294,23 @@ pub(super) type Channels<'a> = BTreeMap<&'a str, (&'a InterconnectDefinition, Ch
 
 /// Instantiate the storage before any external interface adapters.
 pub(super) fn instantiate_fifos<'a>(
-    design: DesignView<'a>,
-    modules: &mut ModuleTable<'_>,
+    graph: &'a tapa_ir::TaskGraph,
+    modules: &mut ModuleTable,
     task_name: &str,
+    floorplanned: bool,
     stream_levels: &BTreeMap<String, u32>,
 ) -> Result<Channels<'a>, CodegenError> {
-    let graph = design.design();
     let task = &graph.tasks[task_name];
     let mut channels = Channels::new();
     for (name, fifo) in &task.fifos {
-        let add_fifo = |modules: &mut ModuleTable<'_>, width: u32, depth, level| {
+        let add_fifo = |modules: &mut ModuleTable, width: u32, depth, level| {
             if let Some(mm) = modules.get_mut(task_name) {
                 mm.add_instance(build_internal_fifo_instance(
                     name,
                     Expr::ident(HANDSHAKE_RST),
                     Expr::int(u64::from(width)),
                     depth,
-                    design.floorplan().is_some(),
+                    floorplanned,
                     level,
                 ));
             }
@@ -368,7 +368,7 @@ pub(super) fn instantiate_fifos<'a>(
 /// when neither yields a width, which for a well-formed program only happens
 /// if the producer task, its instance, or its bound stream port is missing.
 fn resolve_fifo_width(
-    modules: &ModuleTable<'_>,
+    modules: &ModuleTable,
     producer: &tapa_ir::FifoEndpoint<'_>,
     fifo_name: &str,
 ) -> Result<u32, CodegenError> {
@@ -424,12 +424,11 @@ pub(super) fn declare_stream_wires(
 
 /// Connect internal wires and bind the element side of external streams.
 pub(super) fn connect_fifos(
-    design: DesignView<'_>,
-    modules: &mut ModuleTable<'_>,
+    graph: &tapa_ir::TaskGraph,
+    mut module: Option<&mut MutableModule>,
     task_name: &str,
     channels: &Channels<'_>,
 ) -> Result<(), CodegenError> {
-    let graph = design.design();
     let task = &graph.tasks[task_name];
     let top = task_name == graph.top;
     let axis = crate::uses_axis(graph, task_name);
@@ -440,7 +439,7 @@ pub(super) fn connect_fifos(
             Channel::Buffered { wire_width } => input.then_some(*wire_width),
             Channel::Ring { wire_width, .. } => Some(*wire_width),
             Channel::Frame { channel, split } => {
-                if let Some(mm) = modules.get_mut(task_name) {
+                if let Some(mm) = module.as_deref_mut() {
                     declare_frame_channel_wires(mm, name, channel, *split);
                 }
                 None
@@ -448,7 +447,7 @@ pub(super) fn connect_fifos(
             Channel::External => None,
         };
         if let Some(width) = width {
-            if let Some(mm) = modules.get_mut(task_name) {
+            if let Some(mm) = module.as_deref_mut() {
                 declare_stream_wires(mm, &base, width, ISTREAM_SUFFIXES);
                 declare_stream_wires(mm, &base, width, OSTREAM_SUFFIXES);
             }
@@ -463,7 +462,7 @@ pub(super) fn connect_fifos(
         if top && port.ring.is_some() {
             continue;
         }
-        let Some(mm) = modules.get_mut(task_name) else {
+        let Some(mm) = module.as_deref_mut() else {
             continue;
         };
         connect_external(
@@ -521,17 +520,7 @@ fn connect_external(mm: &mut MutableModule, name: &str, base: &str, width: u32, 
 mod tests {
     use super::*;
     use crate::rtl_state::TopologyWithRtl;
-    use std::collections::BTreeMap;
     use tapa_rtl::mutation::MutableModule;
-
-    /// Resolve a FIFO width through the same views the pass receives.
-    fn fifo_width(
-        module_map: &mut BTreeMap<String, MutableModule>,
-        producer: &tapa_ir::FifoEndpoint<'_>,
-        fifo_name: &str,
-    ) -> Result<u32, CodegenError> {
-        resolve_fifo_width(&ModuleTable::new(module_map), producer, fifo_name)
-    }
 
     #[test]
     fn fifo_instance_has_params() {
@@ -742,11 +731,11 @@ mod tests {
             .fifo_endpoint(top, "wide_fifo", EndpointRole::Producer)
             .unwrap();
         assert_eq!(
-            fifo_width(&mut state.module_map, &narrow, "narrow_fifo").unwrap(),
+            resolve_fifo_width(&state.module_map, &narrow, "narrow_fifo").unwrap(),
             9
         );
         assert_eq!(
-            fifo_width(&mut state.module_map, &wide, "wide_fifo").unwrap(),
+            resolve_fifo_width(&state.module_map, &wide, "wide_fifo").unwrap(),
             33
         );
 
@@ -761,7 +750,7 @@ mod tests {
             ),
         );
         assert_eq!(
-            fifo_width(&mut state.module_map, &wide, "wide_fifo").unwrap(),
+            resolve_fifo_width(&state.module_map, &wide, "wide_fifo").unwrap(),
             33,
             "symbolic RTL width must fall back to the bound topology port"
         );
@@ -815,13 +804,13 @@ mod tests {
                 }
             }
         }));
-        let mut state = TopologyWithRtl::new(program);
+        let state = TopologyWithRtl::new(program);
         let top = &state.design.tasks["top"];
         let producer = state
             .design
             .fifo_endpoint(top, "orphan_fifo", EndpointRole::Producer)
             .unwrap();
-        let err = fifo_width(&mut state.module_map, &producer, "orphan_fifo")
+        let err = resolve_fifo_width(&state.module_map, &producer, "orphan_fifo")
             .expect_err("mmap-only producer has no stream width");
         assert!(
             matches!(err, CodegenError::FifoWidthUnresolved(ref f) if f == "orphan_fifo"),

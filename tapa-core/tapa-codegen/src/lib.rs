@@ -66,7 +66,8 @@ pub fn generate_rtl(state: &mut TopologyWithRtl) -> Result<ArtifactManifest, Cod
         }
     }
 
-    passes::ignore_task_shells(&mut DesignPassCtx::new(state))?;
+    let ctx = DesignPassCtx::new(state);
+    passes::ignore_task_shells(ctx.design, ctx.modules)?;
 
     let graph = state.data_design();
     let mut stages = Vec::new();
@@ -78,11 +79,11 @@ pub fn generate_rtl(state: &mut TopologyWithRtl) -> Result<ArtifactManifest, Cod
         let inputs = TaskStageInputs::prepare(state, name, connections)?;
         stages.push((name.to_owned(), inputs));
     }
+    let mut ctx = DesignPassCtx::new(state);
     for (name, inputs) in stages {
-        passes::instrument_task(&mut DesignPassCtx::new(state), &name, &inputs)?;
+        passes::instrument_task(&mut ctx, &name, &inputs)?;
     }
-
-    emit::collect_outputs(&mut DesignPassCtx::new(state))?;
+    emit::collect_outputs(&mut ctx)?;
 
     Ok(ArtifactManifest::collect(state))
 }

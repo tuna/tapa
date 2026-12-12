@@ -15,7 +15,6 @@ use tapa_rtl::VerilogModule;
 use super::{child_memory_interface, port_with_width, width_wire, OPTIONAL_AXI_ADDRESS_PORTS};
 use crate::error::CodegenError;
 use crate::rtl_state::MMapConnection;
-use crate::state::views::{ModuleTable, OutputSet};
 
 /// Merge one RDATA or WDATA declaration into its physical bus width.
 /// Opaque bounds cannot override a known width in the other direction.
@@ -470,14 +469,13 @@ fn tie_optional_address_ports(module: &mut MutableModule, name: &str) {
 ///
 /// The connections were validated when the stage inputs were prepared.
 pub(crate) fn add_m_axi_and_crossbars(
-    modules: &mut ModuleTable<'_>,
-    outputs: &mut OutputSet<'_>,
-    task_name: &str,
+    mut module: Option<&mut MutableModule>,
+    generated_files: &mut std::collections::BTreeMap<String, String>,
     mmap_conns: &std::collections::BTreeMap<String, crate::rtl_state::MMapConnection>,
 ) {
     for conn in mmap_conns.values() {
         let crossbar = conn.needs_crossbar();
-        if let Some(mm) = modules.get_mut(task_name) {
+        if let Some(mm) = module.as_deref_mut() {
             let id_width = conn.id_width();
             for (_, port) in master_ports(conn) {
                 add_m_axi_ports_with_id_width(
@@ -495,7 +493,7 @@ pub(crate) fn add_m_axi_and_crossbars(
         }
         if crossbar {
             let file_name = format!("{}.v", crossbar_module_name(conn));
-            outputs.insert_generated(file_name, generate_crossbar_rtl(conn));
+            generated_files.insert(file_name, generate_crossbar_rtl(conn));
         }
     }
 }

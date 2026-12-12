@@ -7,6 +7,31 @@ use tapa_protocol::{
 use tapa_rtl::builder::{AlwaysBlock, CaseItem, ContinuousAssign, Expr, Statement};
 use tapa_rtl::mutation::{wide_reg, wire, MutableModule};
 
+/// Start a task's FSM module with its external handshake.
+pub fn create_fsm_module<'a>(
+    fsms: &'a mut crate::state::ModuleTable,
+    task_name: &str,
+) -> Result<&'a mut MutableModule, crate::error::CodegenError> {
+    let fsm_name = format!("{task_name}_fsm");
+    let source = format!(
+        "\
+module {fsm_name} (
+  input wire ap_clk,
+  input wire ap_rst_n,
+  input wire ap_start,
+  output wire ap_done,
+  output wire ap_ready,
+  output wire ap_idle
+);
+endmodule //{fsm_name}"
+    );
+    let module = MutableModule::from_parsed(tapa_rtl::VerilogModule::parse(&source)?);
+    Ok(fsms
+        .entry(task_name.to_owned())
+        .insert_entry(module)
+        .into_mut())
+}
+
 /// The encodings are shared for waveform readability. Controllers interact
 /// through handshake wires. Only a child can wait for done after ready.
 #[derive(Clone, Copy)]

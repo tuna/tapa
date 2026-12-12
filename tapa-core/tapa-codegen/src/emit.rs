@@ -12,13 +12,11 @@ use crate::passes::DesignPassCtx;
 /// Runs last: every mutation pass must have run before the Verilog is
 /// emitted into `generated_files` / `template_files`.
 pub fn collect_outputs(ctx: &mut DesignPassCtx<'_>) -> Result<(), CodegenError> {
-    let design = ctx.design.design();
-
     // `Ignore` tasks emit the authoritative template file from the shell
     // built by the `ignore-task-shells` pass. Lower HLS modules were already
     // copied from their original Verilog sources by the CLI; re-emitting them
     // from the parsed model drops legal port-reg redeclarations used by HLS.
-    for (name, task) in &design.tasks {
+    for (name, task) in &ctx.design.tasks {
         let rtl = if task.synth == SynthTarget::Ignore {
             // The pass registers every `Ignore` task; a missing one is a bug.
             let rtl = ctx
@@ -26,8 +24,7 @@ pub fn collect_outputs(ctx: &mut DesignPassCtx<'_>) -> Result<(), CodegenError> 
                 .get(name)
                 .expect("the ignore-task-shells pass registers every Ignore task")
                 .emit()?;
-            ctx.outputs
-                .insert_template(format!("{name}.v"), rtl.clone());
+            ctx.template_files.insert(format!("{name}.v"), rtl.clone());
             rtl
         } else if task.level == TaskLevel::Upper {
             let Some(mm) = ctx.modules.get(name) else {
@@ -37,11 +34,11 @@ pub fn collect_outputs(ctx: &mut DesignPassCtx<'_>) -> Result<(), CodegenError> 
         } else {
             continue;
         };
-        ctx.outputs.insert_generated(format!("{name}.v"), rtl);
+        ctx.generated_files.insert(format!("{name}.v"), rtl);
     }
     for (name, mm) in ctx.fsms.iter() {
-        ctx.outputs
-            .insert_generated(format!("{name}_fsm.v"), mm.emit()?);
+        ctx.generated_files
+            .insert(format!("{name}_fsm.v"), mm.emit()?);
     }
     Ok(())
 }
