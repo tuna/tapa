@@ -427,33 +427,35 @@ fn build_child_instance_connects_async_mmap_stream_ports() {
 #[test]
 fn build_child_instance_connects_async_mmap_slot_axi_ports() {
     let sig = InstanceSignals::new("SLOT_X0Y2_SLOT_X0Y2_0", false);
-    let child_rtl = VerilogModule::parse(
-        "module SLOT_X0Y2_SLOT_X0Y2(\n\
+    for pin in ["mem_Copy_0_offset", "mem_Copy_0_r"] {
+        let child_rtl = VerilogModule::parse(&format!(
+            "module SLOT_X0Y2_SLOT_X0Y2(\n\
              input wire ap_clk,\n\
-             input wire [63:0] mem_Copy_0_offset\n\
-             ); endmodule",
-    )
-    .unwrap();
-    let mut args = BTreeMap::new();
-    args.insert(
-        "mem_Copy_0".to_owned(),
-        Arg::named("chan[0]".to_owned(), ArgCategory::AsyncMmap),
-    );
-    let inst =
-        build_child_instance_test("SLOT_X0Y2_SLOT_X0Y2", &sig, &args, None, Some(&child_rtl));
-    let text = inst.to_string();
-    assert!(
-        text.contains(".mem_Copy_0_offset(SLOT_X0Y2_SLOT_X0Y2_0__mem_Copy_0_offset)"),
-        "slot async mmap offset should connect to the per-instance offset pipeline:\n{text}"
-    );
-    assert!(
+             input wire [63:0] {pin}\n\
+             ); endmodule"
+        ))
+        .unwrap();
+        let mut args = BTreeMap::new();
+        args.insert(
+            "mem_Copy_0".to_owned(),
+            Arg::named("chan[0]".to_owned(), ArgCategory::AsyncMmap),
+        );
+        let inst =
+            build_child_instance_test("SLOT_X0Y2_SLOT_X0Y2", &sig, &args, None, Some(&child_rtl));
+        let text = inst.to_string();
+        assert!(
+            text.contains(&format!(".{pin}(SLOT_X0Y2_SLOT_X0Y2_0__mem_Copy_0_offset)")),
+            "slot async mmap offset should connect to the per-instance offset pipeline:\n{text}"
+        );
+        assert!(
             text.contains(".m_axi_mem_Copy_0_AWADDR(m_axi_chan_0_AWADDR)"),
             "slot async mmap AXI ports should connect to the parent channel once the slot exposes the direct offset:\n{text}"
         );
-    assert!(
-        text.contains(".m_axi_mem_Copy_0_AWVALID(m_axi_chan_0_AWVALID)"),
-        "slot async mmap binding should emit the full direct AXI bundle:\n{text}"
-    );
+        assert!(
+            text.contains(".m_axi_mem_Copy_0_AWVALID(m_axi_chan_0_AWVALID)"),
+            "slot async mmap binding should emit the full direct AXI bundle:\n{text}"
+        );
+    }
 }
 
 #[test]
@@ -485,10 +487,7 @@ fn build_child_instance_uses_vitis_2025_offset_spelling_when_present() {
     );
 }
 
-/// The direct-offset probe order is pinned by the shared naming fixture:
-/// `frt-cosim` testbenches probe the same candidate list, and both tests
-/// reading one file keeps the two implementations in lockstep (the 2025.2
-/// `_offset` -> `_r` rename had to be fixed in both independently).
+/// Exercise the shared offset policy through the parsed child RTL.
 #[test]
 fn direct_mmap_offset_port_follows_naming_fixture() {
     let fixture = include_str!("../../../../../tapa-ir/testdata/naming_conventions.tsv");

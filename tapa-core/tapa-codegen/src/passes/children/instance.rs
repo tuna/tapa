@@ -219,7 +219,7 @@ impl ChildInstance<'_> {
                             &child_offset_wire(instance_name, child_port, channel),
                             &binding.wire_prefix(parent),
                             binding.id_widths(),
-                            None,
+                            cat,
                             child_rtl,
                         );
                     }
@@ -234,18 +234,13 @@ impl ChildInstance<'_> {
                     let m_axi_wire_prefix = binding.wire_prefix(parent);
                     match child_rtl {
                         Some(module) if async_mmap::has_direct_m_axi_ports(module, child_port) => {
-                            // Without its own offset port, the child binds
-                            // only the ports it declares.
-                            let has_offset = module
-                                .find_port(&direct_mmap_offset_port(child_rtl, child_port))
-                                .is_some();
                             add_direct_mmap_portargs(
                                 &mut port_args,
                                 child_port,
                                 &offset_sig,
                                 &m_axi_wire_prefix,
                                 binding.id_widths(),
-                                (!has_offset).then_some(module),
+                                cat,
                                 child_rtl,
                             );
                         }
@@ -348,23 +343,11 @@ fn resolve_stream_port(module: Option<&VerilogModule>, name: &str, suffix: &str)
         )
 }
 
-/// Direct-offset scalar port name on the child HLS module. Vitis HLS
-/// through 2024.2 emits `<port>_offset` for `offset=direct` `m_axi`
-/// interfaces; 2025.1+ renamed the generated scalar to `<port>_r`.
-/// Prefer the conventional spelling and fall back to the 2025 one only
-/// when the parsed child RTL ships it exclusively, so pin names always
-/// match the module actually packaged.
 fn direct_mmap_offset_port(child_rtl: Option<&VerilogModule>, child_port: &str) -> String {
-    let conventional = format!("{child_port}_offset");
-    if let Some(module) = child_rtl {
-        if module.find_port(&conventional).is_none() {
-            let vitis_2025 = format!("{child_port}_r");
-            if module.find_port(&vitis_2025).is_some() {
-                return vitis_2025;
-            }
-        }
-    }
-    conventional
+    tapa_protocol::direct_offset_port(child_port, |pin| {
+        child_rtl.is_some_and(|module| module.find_port(pin).is_some())
+    })
+    .unwrap_or_else(|[fallback, _]| fallback)
 }
 
 fn add_direct_mmap_portargs(
@@ -373,11 +356,15 @@ fn add_direct_mmap_portargs(
     offset_sig: &str,
     m_axi_wire_prefix: &str,
     id_widths: Option<(u32, u32)>,
-    child_rtl_filter: Option<&VerilogModule>,
+    category: ArgCategory,
     child_rtl: Option<&VerilogModule>,
 ) {
     let offset_port = direct_mmap_offset_port(child_rtl, child_port);
-    if child_rtl_filter.is_none_or(|module| module.find_port(&offset_port).is_some()) {
+    // Async children without a direct offset pin bind only declared AXI pins.
+    let child_rtl_filter = child_rtl.filter(|module| {
+        category == ArgCategory::AsyncMmap && module.find_port(&offset_port).is_none()
+    });
+    if child_rtl_filter.is_none() {
         port_args.push(PortArg::new(offset_port, Expr::ident(offset_sig)));
     }
     for entry in m_axi_compact_ports() {

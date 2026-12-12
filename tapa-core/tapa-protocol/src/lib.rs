@@ -217,6 +217,28 @@ pub fn control_register_offsets(verilog: &str) -> BTreeMap<String, u32> {
 
 pub const M_AXI_PREFIX: &str = "m_axi_";
 
+/// Probe an `offset=direct` scalar by its exact RTL name. Vitis HLS 2025.1
+/// introduced `_r`. Prefer the conventional `_offset` spelling when both exist.
+///
+/// # Errors
+/// If neither pin is declared, return both candidates in probe order.
+/// The first is the fallback for opaque RTL.
+pub fn direct_offset_port(
+    base: &str,
+    declared: impl Fn(&str) -> bool,
+) -> Result<String, [String; 2]> {
+    let conventional = format!("{base}_offset");
+    if declared(&conventional) {
+        return Ok(conventional);
+    }
+    let renamed = format!("{base}_r");
+    if declared(&renamed) {
+        Ok(renamed)
+    } else {
+        Err([conventional, renamed])
+    }
+}
+
 // ── M-AXI default parameters ───────────────────────────────────────
 
 /// Default AXI address width in bits: the `m_axi` address bus width

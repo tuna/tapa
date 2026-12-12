@@ -172,9 +172,7 @@ fn enabled_axi_directions(
 /// Whether codegen will bind this async mmap as a direct compact M-AXI child
 /// instead of inserting the FIFO-to-AXI bridge.
 pub fn has_direct_m_axi_ports(child_rtl: &VerilogModule, child_port: &str) -> bool {
-    child_rtl
-        .find_port(&format!("{child_port}_offset"))
-        .is_some()
+    tapa_protocol::direct_offset_port(child_port, |pin| child_rtl.find_port(pin).is_some()).is_ok()
         || m_axi_compact_suffixes().any(|suffix| {
             child_rtl
                 .find_port(&format!("{M_AXI_PREFIX}{child_port}{suffix}"))

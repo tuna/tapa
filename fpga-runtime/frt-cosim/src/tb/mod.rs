@@ -54,29 +54,18 @@ pub(super) fn verilog_code(text: &str) -> std::borrow::Cow<'_, str> {
     })
 }
 
-/// Direct-offset scalar port on the DUT module.
-///
-/// Vitis HLS through 2024.2 emits `<name>_offset` for `offset=direct`
-/// `m_axi` arguments; 2025.1+ renamed the generated scalar to
-/// `<name>_r`. Prefer the conventional spelling and fall back to the
-/// 2025 one only when the RTL declares it exclusively, so the
-/// testbench pins whatever port the packaged module actually has.
+/// Probe declared DUT pins, warning when opaque RTL forces a fallback.
 pub(crate) fn direct_offset_port_name(verilog_contents: &[String], name: &str) -> String {
-    let conventional = format!("{name}_offset");
-    if port_declaration(verilog_contents, &conventional).is_some() {
-        return conventional;
-    }
-    let vitis_2025 = format!("{name}_r");
-    if port_declaration(verilog_contents, &vitis_2025).is_some() {
-        return vitis_2025;
-    }
-    // Neither spelling is declared (encrypted IP cannot be scanned): pin the
-    // conventional one and say so, or elaboration fails far from the cause.
-    eprintln!(
-        "frt-cosim: neither {conventional:?} nor {vitis_2025:?} was found in the \
-         packaged RTL; pinning {conventional:?}"
-    );
-    conventional
+    tapa_protocol::direct_offset_port(name, |pin| {
+        port_declaration(verilog_contents, pin).is_some()
+    })
+    .unwrap_or_else(|[conventional, renamed]| {
+        eprintln!(
+            "frt-cosim: neither {conventional:?} nor {renamed:?} was found in the \
+                 packaged RTL; pinning {conventional:?}"
+        );
+        conventional
+    })
 }
 
 /// The packed width of a port's declaration in the packaged Verilog
@@ -579,9 +568,6 @@ mod tests {
         assert_eq!(direct_offset_port_name(&rtl, "mmap"), "mmap_r");
     }
 
-    /// The probe order is shared with `tapa-codegen`'s child-instance
-    /// pinning through the cross-tool naming fixture; both tests read
-    /// the same file, so the two implementations cannot drift apart.
     #[test]
     fn port_declaration_scopes_widths_to_the_declarator() {
         let verilog = vec![concat!(
@@ -611,6 +597,7 @@ mod tests {
         assert_eq!(port_declaration(&verilog, "m_axi_mem_ARI"), None);
     }
 
+    /// Exercise the shared offset policy through the packaged RTL scanner.
     #[test]
     fn direct_offset_probe_order_follows_naming_fixture() {
         let fixture = include_str!("../../../../tapa-core/tapa-ir/testdata/naming_conventions.tsv");
