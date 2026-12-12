@@ -42,7 +42,7 @@ struct InvokeArguments {
       return width == other.width && bits == other.bits;
     }
   };
-  enum class Error { kUnbound, kBadIndex, kWideConstant };
+  enum class Error { kUnbound, kBadIndex, kIndexedMmap, kWideConstant };
   using Binding = std::variant<Error, unsigned, Named, Constant>;
 
   struct PortArg {

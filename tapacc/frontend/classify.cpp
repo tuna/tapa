@@ -3,6 +3,7 @@
 #include <utility>
 
 #include "clang/AST/DeclTemplate.h"
+#include "clang/AST/ExprCXX.h"
 #include "llvm/ADT/StringRef.h"
 
 #include "type_args.h"
@@ -56,6 +57,26 @@ TapaKind ClassifyTapaType(clang::QualType type) {
     }
   }
   return TapaKind::kNotTapa;
+}
+
+std::optional<ChannelSubscript> GetChannelSubscript(const clang::Expr* expr) {
+  const auto* op = llvm::dyn_cast<clang::CXXOperatorCallExpr>(expr);
+  if (!op || op->getOperator() != clang::OO_Subscript || op->getNumArgs() != 2)
+    return std::nullopt;
+  const auto* array = op->getArg(0)->IgnoreParenImpCasts();
+  const auto kind = ClassifyTapaType(array->getType());
+  if (!IsChannelArray(kind)) return std::nullopt;
+  ChannelSubscript element{kind};
+  if (const auto* ref = llvm::dyn_cast<clang::DeclRefExpr>(array)) {
+    element.array = ref->getDecl();
+    element.channels = ArraySize(element.array);
+    const auto index =
+        op->getArg(1)->getIntegerConstantExpr(element.array->getASTContext());
+    if (index && !index->isNegative() && index->getActiveBits() <= 32 &&
+        index->getZExtValue() < element.channels)
+      element.index = static_cast<uint32_t>(index->getZExtValue());
+  }
+  return element;
 }
 
 const char* TapaTypeName(TapaKind kind) {

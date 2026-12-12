@@ -31,28 +31,6 @@ int64_t StreamDepth(const clang::ValueDecl* decl, TapaKind kind) {
       .value_or(0);
 }
 
-// The element an indexed channel array argument (`q[2]`) names: hardware
-// binds one fixed channel, so the index must be an integer constant inside
-// the array.
-InvokeArguments::Binding ArrayElementArg(const clang::ASTContext& ctx,
-                                         const clang::CXXOperatorCallExpr* op) {
-  constexpr auto invalid = InvokeArguments::Error::kBadIndex;
-  if (op->getNumArgs() != 2) return invalid;
-  const auto* base =
-      llvm::dyn_cast<clang::DeclRefExpr>(op->getArg(0)->IgnoreParenImpCasts());
-  if (base == nullptr) return invalid;
-  const auto* decl = base->getDecl();
-  const uint32_t channels = ArraySize(decl);
-  const auto index = op->getArg(1)->getIntegerConstantExpr(ctx);
-  if (!index || index->isNegative() || index->getActiveBits() > 32 ||
-      index->getZExtValue() >= channels) {
-    return invalid;
-  }
-  return InvokeArguments::Named{
-      ArrayNameAt(decl->getNameAsString(), index->getZExtValue()), channels,
-      StreamDepth(decl, ClassifyTapaType(decl->getType()))};
-}
-
 // Whether an evaluated value survives the task graph's 64-bit constant
 // form whole. Check before resizing the evaluated integer; otherwise a
 // wider constant would serialize with a truthful-looking width and the
@@ -77,23 +55,21 @@ InvokeArguments::Binding ResolveBinding(InvokeArguments::PortArg& port,
   if (port.kind == TapaKind::kSeq)
     return InvokeArguments::Constant{ScalarType(ctx, type).Width(),
                                      std::nullopt};
-  const auto* ref =
-      llvm::dyn_cast<clang::DeclRefExpr>(arg->IgnoreParenImpCasts());
+  const auto* core = arg->IgnoreParenImpCasts();
+  const auto* ref = llvm::dyn_cast<clang::DeclRefExpr>(core);
   if (ref) {
-    if (port.kind == TapaKind::kMmaps || port.kind == TapaKind::kStreams ||
-        IsStreamArrayPort(port.kind))
-      port.channels = ArraySize(ref->getDecl());
+    if (IsChannelArray(port.kind)) port.channels = ArraySize(ref->getDecl());
     // A local copy or same-named global cannot stand in for a parameter.
     if (const auto* own = llvm::dyn_cast<clang::ParmVarDecl>(ref->getDecl());
         own && own->getDeclContext() == caller)
       return own->getFunctionScopeIndex();
   }
-  const auto* mat =
-      llvm::dyn_cast<clang::MaterializeTemporaryExpr>(arg->IgnoreParens());
-  if (const auto* op = mat ? llvm::dyn_cast<clang::CXXOperatorCallExpr>(
-                                 mat->getSubExpr()->IgnoreParenImpCasts())
-                           : nullptr) {
-    return ArrayElementArg(ctx, op);
+  if (const auto channel = GetChannelSubscript(core)) {
+    if (channel->kind == TapaKind::kMmaps) return Error::kIndexedMmap;
+    if (!channel->index) return Error::kBadIndex;
+    return InvokeArguments::Named{
+        ArrayNameAt(channel->array->getNameAsString(), *channel->index),
+        channel->channels, StreamDepth(channel->array, channel->kind)};
   }
   // Only language constants may fold from a named declaration.
   clang::Expr::EvalResult eval;
@@ -335,24 +311,38 @@ void CollectStreamDecls(UpperTaskContext& uc, const clang::Stmt* stmt,
   }
 }
 
-void DiagnoseUnbound(const clang::ASTContext& ctx, const clang::Expr* arg) {
-  // mmaps::operator[] returns a reference, unlike an indexed stream.
-  if (const auto* op = llvm::dyn_cast<clang::CXXOperatorCallExpr>(
-          arg->IgnoreParenImpCasts());
-      op != nullptr && op->getOperator() == clang::OO_Subscript &&
-      ClassifyTapaType(op->getArg(0)->getType()) == TapaKind::kMmaps) {
-    ReportCustomDiag(ctx, clang::DiagnosticsEngine::Error, arg->getBeginLoc(),
-                     "a region of tapa::mmaps cannot be bound by index; "
-                     "pass the whole mmaps, which hands each invocation "
-                     "its next region");
-    return;
+void DiagnoseBinding(const clang::ASTContext& ctx, const clang::Expr* arg,
+                     InvokeArguments::Error failure) {
+  using Error = InvokeArguments::Error;
+  const auto loc = arg->getBeginLoc();
+  constexpr auto error = clang::DiagnosticsEngine::Error;
+  switch (failure) {
+    case Error::kIndexedMmap:
+      ReportCustomDiag(ctx, error, loc,
+                       "a region of tapa::mmaps cannot be bound by index; "
+                       "pass the whole mmaps, which hands each invocation "
+                       "its next region");
+      break;
+    case Error::kBadIndex:
+      ReportCustomDiag(ctx, error, loc,
+                       "a channel array element bound to a task port "
+                       "needs an integer constant index inside the "
+                       "array; hardware binds one fixed channel");
+      break;
+    case Error::kWideConstant:
+      ReportCustomDiag(ctx, error, loc,
+                       "integer constant bound to a task port does not "
+                       "fit the task graph's 64-bit constant form");
+      break;
+    case Error::kUnbound:
+      ReportCustomDiag(
+          ctx, error, loc,
+          "cannot bind a %0 here; each invoke argument after the task must "
+          "be a stream or mmap channel, a scalar naming a parent task "
+          "parameter, or an integer constant")
+          << arg->getStmtClassName();
+      break;
   }
-  ReportCustomDiag(
-      ctx, clang::DiagnosticsEngine::Error, arg->getBeginLoc(),
-      "cannot bind a %0 here; each invoke argument after the task must "
-      "be a stream or mmap channel, a scalar naming a parent task "
-      "parameter, or an integer constant")
-      << arg->getStmtClassName();
 }
 
 // Bind a scalar after resolving its name or value. invoke takes Args&&...,
@@ -425,18 +415,7 @@ void BindPort(UpperTaskContext& uc, Instance& instance,
                  std::get_if<InvokeArguments::Named>(&binding)) {
     name = local->name;
   } else if (const auto* failure = std::get_if<Error>(&binding)) {
-    if (*failure == Error::kBadIndex) {
-      ReportCustomDiag(uc.ctx, error, loc,
-                       "a channel array element bound to a task port "
-                       "needs an integer constant index inside the "
-                       "array; hardware binds one fixed channel");
-    } else if (*failure == Error::kWideConstant) {
-      ReportCustomDiag(uc.ctx, error, loc,
-                       "integer constant bound to a task port does not "
-                       "fit the task graph's 64-bit constant form");
-    } else {
-      DiagnoseUnbound(uc.ctx, arg);
-    }
+    DiagnoseBinding(uc.ctx, arg, *failure);
     return;
   }
 
@@ -546,7 +525,9 @@ void ParseInvocations(UpperTaskContext& uc, const clang::Expr* task_obj,
     }
     const int64_t count = args.repeat.value_or(1);
     if (count <= 0) continue;
-    if (args.invalid_name) DiagnoseUnbound(uc.ctx, args.invalid_name);
+    if (args.invalid_name)
+      DiagnoseBinding(uc.ctx, args.invalid_name,
+                      InvokeArguments::Error::kUnbound);
     auto& instances = uc.task.instances[target.name];
     for (int64_t lane = 0; lane < count; ++lane) {
       const Endpoint endpoint{target.name,

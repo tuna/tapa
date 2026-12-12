@@ -1,6 +1,9 @@
 #ifndef TAPA_FRONTEND_CLASSIFY_H_
 #define TAPA_FRONTEND_CLASSIFY_H_
 
+#include <cstdint>
+#include <optional>
+
 #include "clang/AST/Decl.h"
 #include "clang/AST/Expr.h"
 #include "clang/AST/Type.h"
@@ -45,6 +48,18 @@ TapaKind ClassifyTapaType(clang::QualType type);
 inline TapaKind ClassifyTapaType(const clang::ParmVarDecl* param) {
   return ClassifyTapaType(param->getType());
 }
+
+// An indexed channel, distinguished from an arbitrary overloaded operator.
+// A missing index denotes a dynamic or invalid lane. Only a named array
+// with an in-range constant subscript identifies one hardware channel.
+struct ChannelSubscript {
+  TapaKind kind;
+  const clang::ValueDecl* array = nullptr;
+  uint32_t channels = 0;
+  std::optional<uint32_t> index = std::nullopt;
+};
+std::optional<ChannelSubscript> GetChannelSubscript(const clang::Expr* expr);
+
 // --- category predicates (enum checks, no strings) ---
 
 // iframes / oframes: a stream port that moves whole frames through views.
@@ -57,6 +72,11 @@ constexpr bool IsSingleStreamPort(TapaKind k) {
 }
 constexpr bool IsStreamArrayPort(TapaKind k) {
   return k == TapaKind::kIStreams || k == TapaKind::kOStreams;
+}
+// A channel array hands out one stream or memory region at a time.
+constexpr bool IsChannelArray(TapaKind k) {
+  return k == TapaKind::kStreams || k == TapaKind::kMmaps ||
+         IsStreamArrayPort(k);
 }
 // Any directional stream port, including frame ports.
 constexpr bool IsStreamInterface(TapaKind k) {

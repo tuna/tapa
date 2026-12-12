@@ -798,6 +798,40 @@ TEST(InvokeParser, AChannelArrayIndexIsAConstantInsideTheArray) {
   EXPECT_EQ(top->instances.at("Src").at(1).args.at("out").arg, "q[1]");
 }
 
+TEST(InvokeParser, OnlyAChannelSubscriptSelectsALane) {
+  constexpr char kCode[] = R"cpp(
+    enum class Mode : int { A = 1, B = 2 };
+    constexpr int operator|(Mode a, Mode b) { return int(a) | int(b); }
+    struct Table {
+      constexpr int operator[](int i) const { return 6 - i; }
+    };
+    tapa::stream<int> operator+(tapa::streams<int, 2>& q, int i) {
+      return q[1 - i];
+    }
+    void Count(int n) {}
+    void Snk(tapa::istream<int>& in) {}
+    void Top() {
+      constexpr Table table{};
+      tapa::streams<int, 2> q;
+      tapa::task()
+          .invoke(Count, Mode::A | Mode::B)
+          .invoke(Count, table[1])
+          .invoke(Snk, q + 0);
+    }
+  )cpp";
+  const auto run = test_support::RunTreePipeline(
+      {test_support::VirtualTu{"/proj/operators.cpp", kCode}}, "Top",
+      testing::TempDir() + "/operators", {"-std=c++17"});
+  ASSERT_EQ(run.diags.size(), 1u);
+  EXPECT_NE(run.diags[0].find("cannot bind"), std::string::npos)
+      << run.diags[0];
+  const auto* top = run.builder.FindTask("Top");
+  ASSERT_NE(top, nullptr);
+  const auto& calls = top->instances.at("Count");
+  EXPECT_EQ(calls.at(0).args.at("n").value, 3u);
+  EXPECT_EQ(calls.at(1).args.at("n").value, 5u);
+}
+
 TEST(InvokeParser, AnInvokeNamesItsTaskFunction) {
   // Through a function pointer the callee used to be skipped, so the task
   // silently dropped out of the graph.
