@@ -76,6 +76,23 @@ impl ArgSpec {
         }
     }
 
+    /// The testbench writes a 64-bit memory address or every scalar word.
+    /// Check the highest word before allocating its scalar image.
+    pub(crate) fn check_register_offset(&self, offset: u32) -> Result<u32> {
+        let last_word = match self.kind {
+            ArgKind::Mmap { .. } => 1,
+            ArgKind::Scalar { width } => width.saturating_sub(1) / 32,
+            ArgKind::Stream { .. } => 0,
+        };
+        if offset.checked_add(last_word * 4).is_none() {
+            return Err(CosimError::Metadata(format!(
+                "control register offset {offset:#x} of argument {:?} overflows 32 bits at word {last_word}",
+                self.name
+            )));
+        }
+        Ok(offset)
+    }
+
     /// An mmap binds the address pin `<name>_offset`. A scalar can have
     /// the same base name as an array lane and binds `<name>` itself.
     pub(crate) fn register_offset(&self, map: &HashMap<String, u32>) -> Option<u32> {
@@ -178,17 +195,13 @@ impl KernelSpec {
 /// simulator port expects those bits zero.
 pub fn normalized_scalar_bytes(width_bits: u32, raw: Option<&[u8]>) -> Vec<u8> {
     let expected = (width_bits as usize).div_ceil(8).max(1);
-    let mut out = raw.map(<[u8]>::to_vec).unwrap_or_default();
-    match out.len().cmp(&expected) {
-        std::cmp::Ordering::Less => out.resize(expected, 0),
-        std::cmp::Ordering::Greater => out.truncate(expected),
-        std::cmp::Ordering::Equal => {}
-    }
+    let raw = raw.unwrap_or_default();
+    let len = expected.min(raw.len());
+    let mut out = vec![0; expected];
+    out[..len].copy_from_slice(&raw[..len]);
     let partial = width_bits % 8;
     if partial != 0 {
-        if let Some(last) = out.last_mut() {
-            *last &= (1u8 << partial) - 1;
-        }
+        out[expected - 1] &= (1u8 << partial) - 1;
     }
     out
 }

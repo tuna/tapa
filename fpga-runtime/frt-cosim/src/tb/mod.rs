@@ -21,7 +21,7 @@ pub(crate) struct ScalarWord {
 /// never touch the register file, so no offset is fine.
 fn required_register_offset(spec: &KernelSpec, arg: &ArgSpec) -> Result<u32> {
     match arg.register_offset(&spec.scalar_register_map) {
-        Some(offset) => Ok(offset),
+        Some(offset) => arg.check_register_offset(offset),
         None if spec.mode == Mode::Hls => Ok(0),
         None => Err(CosimError::Metadata(format!(
             "no control register offset for arg {:?}: the s_axi control register map is \

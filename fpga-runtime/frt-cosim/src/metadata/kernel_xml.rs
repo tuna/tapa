@@ -321,13 +321,17 @@ fn resolve_arg(port: Option<&PortInfo>, arg: RawArg) -> Result<ArgSpec> {
             )))
         }
     };
-    Ok(ArgSpec {
+    let arg = ArgSpec {
         name: arg.name,
         id: arg.id,
         kind,
         host_type: arg.c_type,
         offset: arg.offset,
-    })
+    };
+    if let Some(offset) = arg.offset {
+        arg.check_register_offset(offset)?;
+    }
+    Ok(arg)
 }
 
 /// Scalar register width must match the kernel's declaration or XRT
@@ -343,17 +347,26 @@ fn scalar_width(arg: &RawArg) -> Result<u32> {
         (Some(host), Some(size)) => Some(host.min(size)),
         (host, _) => host,
     };
-    arg.data_width
-        .or_else(|| host_bytes.map(|b| b.saturating_mul(8)))
-        .or_else(|| c_scalar_type_bits(&arg.c_type))
-        .or_else(|| arg.size_bytes.map(|b| b.saturating_mul(8)))
+    let bits = |bytes: u32| u64::from(bytes) * 8;
+    let width = arg
+        .data_width
+        .map(u64::from)
+        .or_else(|| host_bytes.map(bits))
+        .or_else(|| c_scalar_type_bits(&arg.c_type).map(u64::from))
+        .or_else(|| arg.size_bytes.map(bits))
         .ok_or_else(|| {
             CosimError::Metadata(format!(
                 "cannot determine scalar width for arg {:?}: no dataWidth/width, hostSize, \
                  recognizable type (got {:?}), or size attribute",
                 arg.name, arg.c_type
             ))
-        })
+        })?;
+    u32::try_from(width).map_err(|err| {
+        CosimError::Metadata(format!(
+            "scalar width {width} of argument {:?} overflows 32 bits: {err}",
+            arg.name
+        ))
+    })
 }
 
 /// TAPA names stream ports after the bare argument (`a`), so the
@@ -677,6 +690,20 @@ mod tests {
         let msg = err.to_string();
         assert!(msg.contains("mystery"), "{msg}");
         assert!(msg.contains("WeirdStruct"), "{msg}");
+    }
+
+    #[test]
+    fn scalar_bit_counts_and_register_addresses_must_fit() {
+        for attrs in [
+            r#"addressQualifier="0" size="0x20000000""#,
+            r#"addressQualifier="0" hostSize="0x20000000""#,
+            r#"addressQualifier="0" dataWidth="33" offset="0xfffffffc""#,
+            r#"addressQualifier="1" offset="0xfffffffc""#,
+        ] {
+            let xml = format!(r#"<kernel name="k"><arg name="n" {attrs}/></kernel>"#);
+            let err = parse(&xml).expect_err("unrepresentable scalar or register");
+            assert!(err.to_string().contains("overflows"), "{err}");
+        }
     }
 
     #[test]
