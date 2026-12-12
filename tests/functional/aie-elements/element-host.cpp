@@ -37,6 +37,7 @@ int main(int argc, char* argv[]) {
   int errors = 0;
   for (int i = 0; i < n; ++i) {
     auto sample = [&](int lane) -> uint32_t {
+      if (lane >= 8) lane = 8 + (lane + 1) % 8;
       return std::min(samples[i][lane], uint16_t{0xc123});
     };
     const uint32_t scale = sample(1) * 0x10001u;

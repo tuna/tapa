@@ -42,6 +42,7 @@ _PUBLIC_HEADERS = _NUMERIC_HEADERS + [
     "tapa/base/task.h",
     "tapa/base/util.h",
     "tapa/base/vec.h",
+    "tapa/base/vec_lanes.h",
     "tapa/compat.h",
     "tapa/host/axis.h",
     "tapa/host/fixed.h",

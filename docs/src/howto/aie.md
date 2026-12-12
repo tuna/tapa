@@ -126,9 +126,25 @@ an array with scalar operations. Both let you read and assign lanes with
 
 For example, `tapa::vec_t<uint16_t, 16>` carries 16 unsigned samples in
 two 128-bit PLIO beats. `tapa::min` and `tapa::max` compare those samples
-in unsigned order, including values above 32767. The `Pack` task in
-`tests/functional/aie-elements/` clips samples, reinterprets them as
-32-bit words, and broadcasts one lane in a multiply-accumulate.
+in unsigned order, including values above 32767. Either operand can be a
+scalar of the lane type.
+
+Use `truncated` and `cat` to work on parts of a wide element. This example
+clips 16 samples and rotates the upper eight by one lane.
+
+```cpp
+const auto x = tapa::min(in.read(), uint16_t{0xc123});
+auto lo = tapa::truncated<8>(x);
+auto hi = tapa::truncated<8, 16>(x);
+hi.shift(hi[0]);
+out.write(tapa::cat(lo, hi));
+```
+
+An aligned slice of a native vector into a smaller native shape uses
+vector extraction. Joining equal halves uses vector concatenation when
+the halves and the result are native. The `Pack` task in
+`tests/functional/aie-elements/` also reinterprets the samples as 32-bit
+words and broadcasts one lane in a multiply-accumulate.
 
 ### Performance
 

@@ -8,6 +8,7 @@
 #include <type_traits>
 #include <utility>
 
+#include "tapa/base/logging_dummy.h"
 #include "tapa/base/util.h"
 
 // Every AI Engine helper below is forced inline: the chess compiler keeps
@@ -151,6 +152,14 @@ struct vec_t<T, N, true> {
     return *this;
   }
 
+  TAPA_AIE_INLINE bool has(T value) const {
+    return !::aie::eq(v, static_cast<lane_type>(value)).empty();
+  }
+  TAPA_AIE_INLINE void shift(T value) {
+    v = ::aie::shuffle_down_fill(
+        v, ::aie::broadcast<lane_type, N>(static_cast<lane_type>(value)), 1);
+  }
+
   friend TAPA_AIE_INLINE vec_t operator+(const vec_t& a, const vec_t& b) {
     return ::aie::add(a.v, b.v);
   }
@@ -242,6 +251,17 @@ struct vec_t<T, N, false> {
     return *this;
   }
 
+  TAPA_AIE_INLINE bool has(T value) const {
+    for (const auto lane : v) {
+      if (lane == value) return true;
+    }
+    return false;
+  }
+  TAPA_AIE_INLINE void shift(T value) {
+    for (int i = 1; i < N; ++i) v[i - 1] = v[i];
+    v[N - 1] = value;
+  }
+
   friend TAPA_AIE_INLINE vec_t operator+(const vec_t& a, const vec_t& b) {
     vec_t out;
     for (int i = 0; i < N; ++i) out.v[i] = a.v[i] + b.v[i];
@@ -313,53 +333,6 @@ TAPA_AIE_INLINE
   return __builtin_bit_cast(To, from);
 }
 
-template <int N, typename T>
-TAPA_AIE_INLINE vec_t<T, N> make_vec(T value) {
-  vec_t<T, N> result;
-  result.set(value);
-  return result;
-}
-
-// The lane shuffles of base/vec.h: one `aie::interleave_zip` /
-// `aie::interleave_unzip` on a native shape, lane moves otherwise.
-template <int kStep, typename T, int N>
-TAPA_AIE_INLINE std::pair<vec_t<T, N>, vec_t<T, N>> interleave_zip(
-    const vec_t<T, N>& a, const vec_t<T, N>& b) {
-  static_assert(kStep > 0 && N % kStep == 0, "a run of lanes divides N");
-  if constexpr (internal::is_native_vector<T, N>::value) {
-    const auto [lo, hi] = ::aie::interleave_zip(a.v, b.v, kStep);
-    return {vec_t<T, N>(lo), vec_t<T, N>(hi)};
-  } else {
-    std::pair<vec_t<T, N>, vec_t<T, N>> out;
-    for (int i = 0; i < 2 * N; ++i) {
-      const int run = i / kStep;
-      const int from = run / 2 * kStep + i % kStep;
-      (i < N ? out.first : out.second).v[i % N] =
-          run % 2 == 0 ? a.v[from] : b.v[from];
-    }
-    return out;
-  }
-}
-
-template <int kStep, typename T, int N>
-TAPA_AIE_INLINE std::pair<vec_t<T, N>, vec_t<T, N>> interleave_unzip(
-    const vec_t<T, N>& a, const vec_t<T, N>& b) {
-  static_assert(kStep > 0 && N % kStep == 0, "a run of lanes divides N");
-  if constexpr (internal::is_native_vector<T, N>::value) {
-    const auto [lo, hi] = ::aie::interleave_unzip(a.v, b.v, kStep);
-    return {vec_t<T, N>(lo), vec_t<T, N>(hi)};
-  } else {
-    std::pair<vec_t<T, N>, vec_t<T, N>> out;
-    for (int i = 0; i < 2 * N; ++i) {
-      const int run = i / kStep;
-      const int to = run / 2 * kStep + i % kStep;
-      (run % 2 == 0 ? out.first : out.second).v[to] =
-          i < N ? a.v[i] : b.v[i - N];
-    }
-    return out;
-  }
-}
-
 template <typename T, int N>
 TAPA_AIE_INLINE T sum(const vec_t<T, N>& vec) {
   if constexpr (internal::is_native_vector<T, N>::value) {
@@ -396,3 +369,5 @@ TAPA_AIE_INLINE vec_t<T, N> min(const vec_t<T, N>& a, const vec_t<T, N>& b) {
 }
 
 }  // namespace tapa
+
+#include "tapa/base/vec_lanes.h"

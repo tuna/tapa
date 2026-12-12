@@ -30,10 +30,14 @@ void VecAdd(tapa::istream<Vec3>& a, tapa::istream<Vec3>& b,
 [[tapa::target("aie")]]
 void Pack(tapa::istream<Samples>& in, tapa::ostream<Packed>& out, int n) {
   for (int i = 0; i < n; ++i) {
-    auto x = tapa::min(in.read(), tapa::make_vec<16>(uint16_t{0xc123}));
-    x[0] = x[1];
-    auto words = tapa::bit_cast<Packed>(x);
-    auto result = tapa::max(words, tapa::make_vec<8>(uint32_t{0x40000000}));
+    const auto x = tapa::min(in.read(), uint16_t{0xc123});
+    // Duplicate the first pair's second sample and rotate the upper half.
+    auto lo = tapa::truncated<8>(x);
+    auto hi = tapa::truncated<8, 16>(x);
+    lo[0] = lo[1];
+    hi.shift(hi[0]);
+    auto words = tapa::bit_cast<Packed>(tapa::cat(lo, hi));
+    auto result = tapa::max(uint32_t{0x40000000}, words);
     result += words[0] * words;
     out.write(result);
   }

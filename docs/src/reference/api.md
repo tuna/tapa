@@ -412,7 +412,15 @@ mutable subscript returns a lane proxy. Assign to it directly or use
 keep their unsigned values for scalar access and for `tapa::min` and
 `tapa::max`.
 
-Related free functions include `truncated<begin, end>(vec)`, `cat(v1, v2)` and `make_vec<N>(val)`.
+These lane operations work on the host, in HLS and on the AI Engine.
+
+- `truncated<begin, end>(v)` selects lanes from `begin` up to but excluding
+  `end`. `truncated<K>(v)` takes the first `K` lanes, and
+  `truncated<K>(v, offset)` takes `K` lanes starting at a runtime offset.
+- `cat(a, b)` puts the lanes of `a` before those of `b`. Either operand
+  can be one scalar of the vector's lane type.
+- `make_vec<N>(val)` broadcasts `val` to all `N` lanes.
+- `v.has(val)` tests whether any lane equals `val`.
 
 Lane shuffles, on every target including the AI Engine:
 `interleave_zip<step>(a, b)` returns the lanes `{a[0:step], b[0:step],

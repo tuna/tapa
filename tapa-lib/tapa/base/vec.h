@@ -231,129 +231,6 @@ struct vec_t : protected std::array<T, N> {
   }
 };
 
-/// Returns vec[begin:end].
-template <int begin, int end, typename T, int N>
-inline vec_t<T, end - begin> truncated(const vec_t<T, N>& vec) {
-  TAPA_VEC_INLINE;
-  static_assert(begin >= 0, "cannot truncate before 0");
-  static_assert(end <= N, "cannot truncate after N");
-  vec_t<T, end - begin> result;
-  for (int i = 0; i < end - begin; ++i) {
-    TAPA_VEC_UNROLL;
-    result.set(i, vec[begin + i]);
-  }
-  return result;
-}
-
-/// Returns vec[:length].
-template <int length, typename T, int N>
-inline vec_t<T, length> truncated(const vec_t<T, N>& vec) {
-  TAPA_VEC_INLINE;
-  return truncated<0, length>(vec);
-}
-
-/// Returns vec[begin:begin+length].
-template <int length, typename T, int N>
-inline vec_t<T, length> truncated(const vec_t<T, N>& vec, int begin) {
-  TAPA_VEC_INLINE;
-  static_assert(length <= N, "cannot enlarge vector");
-  CHECK_GE(begin, 0) << "cannot truncate before 0";
-  CHECK_LE(begin + length, N) << "cannot truncate after N";
-  vec_t<T, length> result;
-  for (int i = 0; i < length; ++i) {
-    TAPA_VEC_UNROLL;
-    result.set(i, vec[begin + i]);
-  }
-  return result;
-}
-
-/// Returns vec[:] + [val].
-template <typename T, int N>
-inline vec_t<T, N + 1> cat(const vec_t<T, N>& vec, const T& val) {
-  TAPA_VEC_INLINE;
-  vec_t<T, N + 1> result;
-  for (int i = 0; i < N; ++i) {
-    TAPA_VEC_UNROLL;
-    result.set(i, vec[i]);
-  }
-  result.set(N, val);
-  return result;
-}
-
-/// Returns [val] + vec[:].
-template <typename T, int N>
-inline vec_t<T, N + 1> cat(const T& val, const vec_t<T, N>& vec) {
-  TAPA_VEC_INLINE;
-  vec_t<T, N + 1> result;
-  result.set(0, val);
-  for (int i = 0; i < N; ++i) {
-    TAPA_VEC_UNROLL;
-    result.set(i + 1, vec[i]);
-  }
-  return result;
-}
-
-/// Returns v1[:] + v2[:].
-template <typename T, int N1, int N2>
-inline vec_t<T, N1 + N2> cat(const vec_t<T, N1>& v1, const vec_t<T, N2>& v2) {
-  TAPA_VEC_INLINE;
-  vec_t<T, N1 + N2> result;
-  for (int i = 0; i < N1; ++i) {
-    TAPA_VEC_UNROLL;
-    result.set(i, v1[i]);
-  }
-  for (int i = 0; i < N2; ++i) {
-    TAPA_VEC_UNROLL;
-    result.set(i + N1, v2[i]);
-  }
-  return result;
-}
-
-template <typename T, typename... Args>
-inline auto cat(T arg, Args... args) {
-  TAPA_VEC_INLINE;
-  return cat(arg, cat(args...));
-}
-
-/// Interleaves `a` and `b` in runs of `kStep` lanes, `{a[0:kStep],
-/// b[0:kStep], a[kStep:2 * kStep], ...}`: lanes [0, N) of the result in
-/// `.first`, [N, 2N) in `.second`. On the AI Engine it is one shuffle of a
-/// native vector, like `aie::interleave_zip`; in HLS it is wiring.
-template <int kStep, typename T, int N>
-inline std::pair<vec_t<T, N>, vec_t<T, N>> interleave_zip(
-    const vec_t<T, N>& a, const vec_t<T, N>& b) {
-  TAPA_VEC_INLINE;
-  static_assert(kStep > 0 && N % kStep == 0, "a run of lanes divides N");
-  std::pair<vec_t<T, N>, vec_t<T, N>> result;
-  for (int i = 0; i < 2 * N; ++i) {
-    TAPA_VEC_UNROLL;
-    const int run = i / kStep;
-    const int from = run / 2 * kStep + i % kStep;
-    (i < N ? result.first : result.second)
-        .set(i % N, run % 2 == 0 ? a[from] : b[from]);
-  }
-  return result;
-}
-
-/// The inverse of `interleave_zip`: of the lanes `{a, b}`, the runs of
-/// `kStep` at even positions go to `.first` and those at odd positions to
-/// `.second`, in order (`aie::interleave_unzip`).
-template <int kStep, typename T, int N>
-inline std::pair<vec_t<T, N>, vec_t<T, N>> interleave_unzip(
-    const vec_t<T, N>& a, const vec_t<T, N>& b) {
-  TAPA_VEC_INLINE;
-  static_assert(kStep > 0 && N % kStep == 0, "a run of lanes divides N");
-  std::pair<vec_t<T, N>, vec_t<T, N>> result;
-  for (int i = 0; i < 2 * N; ++i) {
-    TAPA_VEC_UNROLL;
-    const int run = i / kStep;
-    const int to = run / 2 * kStep + i % kStep;
-    (run % 2 == 0 ? result.first : result.second)
-        .set(to, i < N ? a[i] : b[i - N]);
-  }
-  return result;
-}
-
 // Leave ostream insertion and vector-left operations to their own overloads.
 #define TAPA_VEC_DEFINE_OP(op)                                                 \
   template <typename T, int N, typename T2,                                    \
@@ -378,15 +255,6 @@ TAPA_VEC_DEFINE_OP(^)
 TAPA_VEC_DEFINE_OP(<<)
 TAPA_VEC_DEFINE_OP(>>)
 #undef TAPA_VEC_DEFINE_OP
-
-/// Returns a vector of @p N elements all equal to @p val.
-template <int N, typename T>
-vec_t<T, N> make_vec(T val) {
-  TAPA_VEC_INLINE;
-  vec_t<T, N> result;
-  result.set(val);
-  return result;
-}
 
 #define TAPA_VEC_DEFINE_FUNC(func)    \
   template <typename T, int N>        \
@@ -417,34 +285,9 @@ TAPA_VEC_DEFINE_FUNC(log2)
       result.set(i, std::func(lhs[i], rhs[i]));                      \
     }                                                                \
     return result;                                                   \
-  }                                                                  \
-  template <typename T, int N>                                       \
-  vec_t<T, N> func(const T& lhs, const vec_t<T, N>& rhs) {           \
-    TAPA_VEC_INLINE;                                                 \
-    return func(make_vec<N>(lhs), rhs);                              \
-  }                                                                  \
-  template <typename T, int N>                                       \
-  vec_t<T, N> func(const vec_t<T, N>& lhs, const T& rhs) {           \
-    TAPA_VEC_INLINE;                                                 \
-    return func(lhs, make_vec<N>(rhs));                              \
   }
 TAPA_VEC_DEFINE_FUNC(max)
 TAPA_VEC_DEFINE_FUNC(min)
-#undef TAPA_VEC_DEFINE_FUNC
-
-#define TAPA_VEC_DEFINE_FUNC(func, op)                                    \
-  template <typename T>                                                   \
-  T func(const vec_t<T, 1>& vec) {                                        \
-    TAPA_VEC_INLINE;                                                      \
-    return vec[0];                                                        \
-  }                                                                       \
-  template <typename T, int N>                                            \
-  T func(const vec_t<T, N>& vec) {                                        \
-    TAPA_VEC_INLINE;                                                      \
-    return func(truncated<N / 2>(vec)) op func(truncated<N / 2, N>(vec)); \
-  }
-TAPA_VEC_DEFINE_FUNC(sum, +)
-TAPA_VEC_DEFINE_FUNC(product, *)
 #undef TAPA_VEC_DEFINE_FUNC
 
 template <typename T, int N>
@@ -459,7 +302,6 @@ inline std::ostream& operator<<(std::ostream& os, const vec_t<T, N>& obj) {
 
 }  // namespace tapa
 
-// Expansion already happened above; nothing downstream should see these.
-#undef TAPA_VEC_INLINE
-#undef TAPA_VEC_UNROLL
 #undef TAPA_VEC_AGGREGATE
+
+#include "tapa/base/vec_lanes.h"
