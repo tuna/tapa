@@ -151,6 +151,17 @@ TEST(FixedTest, IntegerDividendTakesTheVendorsSwappedType) {
   EXPECT_EQ((1000 / fixed<12, 6>(1.0)).to_double(), -24.0);
 }
 
+TEST(FixedTest, TheScaledDividendSelectsTheHardwareDivider) {
+  // One fractional bit on the divisor widens the unsigned dividend by
+  // one bit. At 32 bits the negative divisor becomes unsigned too.
+  const fixed<31, 30> divisor = -2;
+  EXPECT_EQ((ufixed<30, 30>(6) / divisor).to_double(), -3);
+  EXPECT_EQ((ufixed<31, 31>(6) / divisor).to_double(), 0);
+  // Division takes place before widening the result to 33 bits.
+  const fixed<32, 32> min = -(1LL << 31);
+  EXPECT_EQ((min / fixed<32, 32>(-1)).to_int64(), -(1LL << 31));
+}
+
 TEST(FixedTest, DivisionTruncatesTowardZero) {
   fixed<16, 8> a = 7.5;
   fixed<16, 8> b = 2.0;

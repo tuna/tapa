@@ -181,29 +181,6 @@ inline auto fixed_bits(const int_base<Wm, Sm>& src, int64_t scale, int width,
   return raw;
 }
 
-// Result types of mixed fixed-point arithmetic, term for term the vendor's
-// RType: widths widen so a sum or product is exact, and every result
-// carries the DEFAULT quantization and overflow modes, not the operands'.
-template <int W1, int I1, bool S1, int W2, int I2, bool S2>
-struct frtype {
-  static constexpr int kF1 = W1 - I1;
-  static constexpr int kF2 = W2 - I2;
-  static constexpr int kI =
-      imax(I1 + ((S2 && !S1) ? 1 : 0), I2 + ((S1 && !S2) ? 1 : 0));
-  static constexpr int kF = imax(kF1, kF2);
-  static constexpr bool kS = S1 || S2;
-
-  template <int W, int I, bool S>
-  using kind = typename std::conditional<
-      S, fixed<W, I, q_mode::trn, o_mode::wrap, 0>,
-      ufixed<W, I, q_mode::trn, o_mode::wrap, 0>>::type;
-
-  using mult = kind<W1 + W2, I1 + I2, kS>;
-  using plus = kind<kI + 1 + kF, kI + 1, kS>;
-  using minus = kind<kI + 1 + kF, kI + 1, true>;
-  using div = kind<S2 + W1 + imax(kF2, 0), S2 + I1 + kF2, kS>;
-};
-
 struct raw_tag {};
 
 }  // namespace internal
@@ -394,63 +371,64 @@ class ufixed : public fixed_base<W, I, false, Q, O, N> {
 
 namespace internal {
 
-// Both operands rescaled to a common fractional width in one wide integer,
-// which is where every exact arithmetic result is computed.
-template <int Wr, int Fr, int W, int I, bool S, q_mode Q, o_mode O, int N>
-inline i<Wr> aligned(const fixed_base<W, I, S, Q, O, N>& x) {
-  return i<Wr>(i<Wr>(x.V) << (Fr - (W - I)));
+// The integer operations already determine the width and sign of the exact
+// result. Restore its binary point with the default modes, without quantizing.
+template <int F, typename Raw>
+inline auto with_fraction(const Raw& bits) {
+  constexpr int w = Raw::width;
+  using result =
+      std::conditional_t<Raw::sign_flag, fixed<w, w - F>, ufixed<w, w - F>>;
+  return result(raw_tag{}, bits);
 }
 
-template <typename Result, int Wr>
-inline Result from_wide(const i<Wr>& raw) {
-  return Result(raw_tag{}, typename Result::raw_type(raw));
+// Align only the coarser operand, preserving its sign and integer width.
+template <int F, int W, int I, bool S, q_mode Q, o_mode O, int N>
+inline decltype(auto) aligned(const fixed_base<W, I, S, Q, O, N>& x) {
+  constexpr int shift = F - (W - I);
+  if constexpr (shift == 0) {
+    return (x.V);
+  } else {
+    using raw = std::conditional_t<S, i<W + shift>, u<W + shift>>;
+    return raw(x.V) << shift;
+  }
 }
 
 }  // namespace internal
 
-#define TAPA_FIXED_BINARY_ARITH(op, member)                                   \
-  template <int W1, int I1, bool S1, q_mode Q1, o_mode O1, int N1, int W2,    \
-            int I2, bool S2, q_mode Q2, o_mode O2, int N2>                    \
-  inline typename internal::frtype<W1, I1, S1, W2, I2, S2>::member            \
-  operator op(const fixed_base<W1, I1, S1, Q1, O1, N1>& lhs,                  \
-              const fixed_base<W2, I2, S2, Q2, O2, N2>& rhs) {                \
-    using result = typename internal::frtype<W1, I1, S1, W2, I2, S2>::member; \
-    constexpr int kFr = result::fwidth;                                       \
-    constexpr int kWr = result::width + 2;                                    \
-    return internal::from_wide<result>(i<kWr>(internal::aligned<kWr, kFr>(    \
-        lhs) op internal::aligned<kWr, kFr>(rhs)));                           \
+#define TAPA_FIXED_BINARY_ARITH(op)                                        \
+  template <int W1, int I1, bool S1, q_mode Q1, o_mode O1, int N1, int W2, \
+            int I2, bool S2, q_mode Q2, o_mode O2, int N2>                 \
+  inline auto operator op(const fixed_base<W1, I1, S1, Q1, O1, N1>& lhs,   \
+                          const fixed_base<W2, I2, S2, Q2, O2, N2>& rhs) { \
+    constexpr int f = internal::imax(W1 - I1, W2 - I2);                    \
+    return internal::with_fraction<f>(internal::aligned<f>(lhs)            \
+                                          op internal::aligned<f>(rhs));   \
   }
 
-TAPA_FIXED_BINARY_ARITH(+, plus)
-TAPA_FIXED_BINARY_ARITH(-, minus)
+TAPA_FIXED_BINARY_ARITH(+)
+TAPA_FIXED_BINARY_ARITH(-)
 #undef TAPA_FIXED_BINARY_ARITH
 
-// The product is exact in W1 + W2 bits with F1 + F2 fractional ones, so the
-// raw patterns multiply directly with no rescaling at all.
 template <int W1, int I1, bool S1, q_mode Q1, o_mode O1, int N1, int W2, int I2,
           bool S2, q_mode Q2, o_mode O2, int N2>
-inline typename internal::frtype<W1, I1, S1, W2, I2, S2>::mult operator*(
-    const fixed_base<W1, I1, S1, Q1, O1, N1>& lhs,
-    const fixed_base<W2, I2, S2, Q2, O2, N2>& rhs) {
-  using result = typename internal::frtype<W1, I1, S1, W2, I2, S2>::mult;
-  constexpr int kWr = W1 + W2 + 2;
-  return internal::from_wide<result>(i<kWr>(i<kWr>(lhs.V) * i<kWr>(rhs.V)));
+inline auto operator*(const fixed_base<W1, I1, S1, Q1, O1, N1>& lhs,
+                      const fixed_base<W2, I2, S2, Q2, O2, N2>& rhs) {
+  return internal::with_fraction<(W1 - I1) + (W2 - I2)>(lhs.V * rhs.V);
 }
 
-// Division scales the dividend up by the divisor's fractional width and
-// then divides the raw patterns, truncating toward zero -- the vendor does
-// exactly this, and the result width is chosen so it is exact.
+// The quotient retains the dividend's fractional bits. A negative
+// fractional width in the divisor moves the binary point instead of
+// shifting the dividend right and losing low bits.
 template <int W1, int I1, bool S1, q_mode Q1, o_mode O1, int N1, int W2, int I2,
           bool S2, q_mode Q2, o_mode O2, int N2>
-inline typename internal::frtype<W1, I1, S1, W2, I2, S2>::div operator/(
-    const fixed_base<W1, I1, S1, Q1, O1, N1>& lhs,
-    const fixed_base<W2, I2, S2, Q2, O2, N2>& rhs) {
-  using result = typename internal::frtype<W1, I1, S1, W2, I2, S2>::div;
-  constexpr int kF2 = W2 - I2;
-  constexpr int kWr = W1 + internal::imax(kF2, 0) + W2 + 3;
-  const i<kWr> num(i<kWr>(lhs.V) << internal::imax(kF2, 0));
-  const i<kWr> den(rhs.V);
-  return internal::from_wide<result>(i<kWr>(num / den));
+inline auto operator/(const fixed_base<W1, I1, S1, Q1, O1, N1>& lhs,
+                      const fixed_base<W2, I2, S2, Q2, O2, N2>& rhs) {
+  constexpr int f1 = W1 - I1;
+  constexpr int f2 = W2 - I2;
+  // HLS promotes the scaled raw dividend and the original divisor before
+  // division. Widening both to a signed type would change the quotient.
+  return internal::with_fraction<f1 - internal::imin(f2, 0)>(
+      internal::aligned<f1 + internal::imax(f2, 0)>(lhs) / rhs.V);
 }
 
 // The vendor compares by widening whichever operand has the coarser
@@ -487,11 +465,8 @@ TAPA_FIXED_COMPARE(>=)
 #undef TAPA_FIXED_COMPARE
 
 template <int W, int I, bool S, q_mode Q, o_mode O, int N>
-inline typename internal::frtype<W, I, S, W, I, S>::minus operator-(
-    const fixed_base<W, I, S, Q, O, N>& x) {
-  using result = typename internal::frtype<W, I, S, W, I, S>::minus;
-  constexpr int kWr = result::width + 2;
-  return internal::from_wide<result>(i<kWr>(-i<kWr>(x.V)));
+inline auto operator-(const fixed_base<W, I, S, Q, O, N>& x) {
+  return internal::with_fraction<W - I>(decltype(x.V)(0) - x.V);
 }
 
 namespace internal {
@@ -543,9 +518,8 @@ TAPA_FIXED_MIXED_OP(>=, true)
 #undef TAPA_FIXED_MIXED_OP
 
 // A plain integer dividend: the vendor types the quotient as if the integer
-// were the divisor, `frtype<fixed, integer>::div`, and synthesis uses the
-// same declaration, so the exact quotient truncates into it: `1 /
-// fixed<12, 6>(0.25)` is a `fixed<13, 7>`, holding 4.
+// were the divisor. The raw quotient converts to that type, so
+// `1 / fixed<12, 6>(0.25)` is a `fixed<13, 7>`, holding 4.
 template <int W, int I, bool S, q_mode Q, o_mode O, int N, typename T,
           std::enable_if_t<std::is_integral<T>::value, int> = 0>
 inline auto operator/(T lhs, const fixed_base<W, I, S, Q, O, N>& rhs) {

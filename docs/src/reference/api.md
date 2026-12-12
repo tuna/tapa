@@ -545,7 +545,29 @@ class ufixed;  // unsigned
 | `sat_zero` | `AP_SAT_ZERO` | replace with zero |
 | `sat_sym` | `AP_SAT_SYM` | clamp to a range symmetric about zero |
 
-Arithmetic never quantizes: `+`, `-` and `*` widen so the result is exact, and the result type carries the *default* modes rather than the operands'. A plain integer divided by a fixed-point value gets the type the vendor declares for it, that of the reverse division, and the quotient truncates into it, as in hardware: `1 / tapa::fixed<12, 6>(0.25)` is a `tapa::fixed<13, 7>`. The raw pattern is the public member `V`, and `x(hi, lo)` / `x[i]` slice it, as on the vendor type. `to_int()` (an `int`), `to_int64()` and `to_uint64()` truncate toward zero whatever `Q` says, except that a negative value of a signed type with no integer bits (`I <= 0`) gives -1, as the vendor's and hardware's do.
+`+`, `-` and `*` widen to keep the result exact. The result uses the
+default quantization and overflow modes.
+
+For division, HLS widens the raw dividend by the number of fractional
+bits in the divisor (at least zero) and shifts it left by that amount.
+The scaled dividend and raw divisor then follow the integer promotion
+rules above. For example, dividing `tapa::ufixed<31, 31>(6)` by
+`tapa::fixed<31, 30>(-2)` gives 0. Scaling makes the dividend 32 bits
+wide, so the division is unsigned. A 30-bit unsigned dividend in the
+same expression gives −3. TAPA software simulation follows the RTL here.
+AMD software simulation can give a signed quotient in both cases.
+
+A builtin integer divided by a fixed-point value takes the type of the
+reverse division. The quotient converts to that type, so
+`1 / tapa::fixed<12, 6>(0.25)` is a `tapa::fixed<13, 7>` holding 4.
+
+The public member `V` holds the raw bits. Use `x(hi, lo)` and `x[i]` to
+select a slice or bit. To copy all `W` bits of a wide integer into a
+fixed-point value, use `x(W - 1, 0) = bits`. Vitis HLS 2025.2 can truncate
+`x.V = bits` to the low 64 bits before assignment.
+
+`to_int()`, `to_int64()` and `to_uint64()` truncate toward zero regardless
+of `Q`. A negative signed value with `I <= 0` gives −1, as in hardware.
 
 In software simulation, a non-finite floating-point input overflows in
 the direction of its sign bit. For example, `sat` clamps positive infinity

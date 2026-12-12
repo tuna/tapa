@@ -31,6 +31,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <sstream>
 #include <string>
 #include <type_traits>
@@ -892,8 +893,9 @@ TEST(VendorParity, FixedArithmeticResultWidths) {
 #undef TAPA_CHECK_FX_WIDTH
 }
 
-template <int W1, int I1, bool S1, int W2, int I2, bool S2>
-void CheckFixedArithmetic(uint64_t& state, int rounds) {
+template <int W1, int I1, bool S1, int W2, int I2, bool S2,
+          typename Divide = std::divides<> >
+void CheckFixedArithmetic(uint64_t& state, int rounds, Divide divide = {}) {
   using lhs = fx<W1, I1, S1, q_mode::trn, o_mode::wrap, 0>;
   using rhs = fx<W2, I2, S2, q_mode::trn, o_mode::wrap, 0>;
   for (int r = 0; r < rounds; ++r) {
@@ -912,7 +914,7 @@ void CheckFixedArithmetic(uint64_t& state, int rounds) {
     EXPECT_EQ(TapaBits((a - b).V), VendorBits((va - vb).V)) << "sub " << where;
     EXPECT_EQ(TapaBits((a * b).V), VendorBits((va * vb).V)) << "mul " << where;
     if (!b.is_zero()) {
-      EXPECT_EQ(TapaBits((a / b).V), VendorBits((va / vb).V))
+      EXPECT_EQ(TapaBits((a / b).V), VendorBits(divide(va, vb).V))
           << "div " << where;
     }
     EXPECT_EQ(a == b, va == vb) << "eq " << where;
@@ -930,7 +932,14 @@ TEST(VendorParity, FixedArithmetic) {
   CheckFixedArithmetic<12, 6, true, 10, 2, false>(state, 40);
   CheckFixedArithmetic<12, 6, false, 10, 2, true>(state, 40);
   CheckFixedArithmetic<16, 16, true, 8, 0, true>(state, 40);
-  CheckFixedArithmetic<32, 8, false, 18, 4, true>(state, 20);
+  // XSim uses an unsigned 46-bit divider after scaling the dividend
+  // by 14 fractional bits. Vendor software uses signed division here.
+  CheckFixedArithmetic<32, 8, false, 18, 4, true>(
+      state, 20, [](const auto& a, const auto& b) {
+        const ap_uint<46> numerator = a.V.to_uint64();
+        const ap_uint<46> denominator = b.V.to_int64();
+        return ap_uint<47>((numerator << 14) / denominator);
+      });
   CheckFixedArithmetic<24, 30, true, 20, -2, false>(state, 20);
 }
 
