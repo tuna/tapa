@@ -14,7 +14,7 @@ use camino::Utf8PathBuf;
 use std::path::Path;
 use tapa_ir::{AiePartition, ClockPeriod, Design, WorkState};
 // Share the M-AXI suffix vocabulary with the other protocol readers.
-use tapa_protocol::m_axi_suffixes;
+use tapa_protocol::{axi_subport_from_suffix, m_axi_suffixes, M_AXI_PREFIX};
 use tapa_xilinx::{
     emit_kernel_xml, emit_slash_hls_data, normalize_hls_report_text, pack_ip,
     pack_xo as xilinx_pack_xo, DeviceInfo, KernelXmlArgs, PackageXoInputs, ToolRunner,
@@ -350,7 +350,7 @@ fn top_rtl_m_axi_bases(
     })?;
     let mut out = std::collections::BTreeMap::new();
     for port in &module.ports {
-        let Some(rest) = port.name.strip_prefix("m_axi_") else {
+        let Some(rest) = port.name.strip_prefix(M_AXI_PREFIX) else {
             continue;
         };
         // Every emitted M-AXI port has to be one the protocol crate knows:
@@ -368,8 +368,22 @@ fn top_rtl_m_axi_bases(
                 ))
             })?;
         let width = out.entry(base.to_owned()).or_insert(None);
-        if matches!(suffix, "_RDATA" | "_WDATA") {
-            *width = port.bit_width();
+        if axi_subport_from_suffix(suffix) != "DATA" {
+            continue;
+        }
+        // Both directions describe the same bus. Leave an opaque range
+        // unresolved without discarding the other direction's known width.
+        let Some(bits) = port.bit_width_with_parameters(&module.parameters) else {
+            continue;
+        };
+        let previous = width.get_or_insert(bits);
+        if *previous != bits {
+            return Err(CliError::Codegen(format!(
+                "top RTL `{}` has conflicting data widths on `{M_AXI_PREFIX}{base}`: \
+                 {} is {bits} bits, expected {previous}",
+                rtl_path.display(),
+                port.name,
+            )));
         }
     }
     Ok(out)
@@ -801,6 +815,30 @@ mod tests {
         assert_eq!(
             bases.into_keys().collect::<Vec<_>>(),
             vec!["a".to_owned(), "b".to_owned()]
+        );
+    }
+
+    #[test]
+    fn m_axi_projection_uses_one_known_width_across_data_channels() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("Top.v");
+        let source = "module Top #(parameter BUS = 128) (\
+            input [BUS-1:0] m_axi_a_RDATA, output [2*64-1:0] m_axi_a_WDATA, \
+            input [2*64-1:0] m_axi_b_RDATA, output [127:0] m_axi_b_WDATA, \
+            input [2*64-1:0] m_axi_c_RDATA); endmodule";
+        fs_err::write(&path, source).unwrap();
+        let bases = top_rtl_m_axi_bases(dir.path(), "Top").unwrap();
+        assert_eq!(bases["a"], Some(128));
+        assert_eq!(bases["b"], Some(128));
+        assert_eq!(bases["c"], None);
+
+        fs_err::write(path, source.replace("2*64-1:0] m_axi_a", "63:0] m_axi_a")).unwrap();
+        let error = top_rtl_m_axi_bases(dir.path(), "Top").unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("conflicting data widths on `m_axi_a`"),
+            "{error}"
         );
     }
 
