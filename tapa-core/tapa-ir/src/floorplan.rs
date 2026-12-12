@@ -647,6 +647,24 @@ pub struct PipelineRoute {
     pub reg_regions: Vec<Slot>,
 }
 
+impl PipelineRoute {
+    /// XDC assigns one register region to each emitted Body cell.
+    #[must_use]
+    pub fn body_level(&self) -> Option<u32> {
+        u32::try_from(self.reg_regions.len()).ok()
+    }
+}
+
+/// Physical storage in a `tapa_hs_pipeline` Tail. The registered ready path
+/// needs two entries per Body, two for the ends, and four safety entries.
+#[must_use]
+pub fn handshake_tail_depth(logical_depth: u32, body_level: u32) -> Option<u32> {
+    body_level
+        .checked_mul(2)?
+        .checked_add(6)?
+        .checked_add(logical_depth)
+}
+
 /// How pipeline registers are distributed across a route's hops.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

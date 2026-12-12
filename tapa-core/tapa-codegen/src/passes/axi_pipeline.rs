@@ -116,12 +116,11 @@ impl DirectAxiPipelinePlan {
                     child_slot,
                     &mut common_bank,
                 )?;
-                let body_level = u32::try_from(route.reg_regions.len()).map_err(|_| {
-                    invalid_floorplan(format!(
-                        "direct M-AXI endpoint {} {:?} Body level exceeds u32",
-                        display_endpoint(&endpoint),
-                        channel,
-                    ))
+                let body_level = super::handshake_level(route, 2, || {
+                    format!(
+                        "direct M-AXI endpoint {} {channel:?}",
+                        display_endpoint(&endpoint)
+                    )
                 })?;
                 body_levels.push((channel, body_level));
             }

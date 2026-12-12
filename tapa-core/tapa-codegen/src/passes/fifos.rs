@@ -27,23 +27,40 @@ fn fifo_addr_width(depth: u32) -> u64 {
     u64::from(routing_id_bits(depth).max(1))
 }
 
-/// The Body-cell count if `fifo_name` has a floorplanned cross-slot route.
-///
-/// `reg_regions` is the authoritative per-cell handoff to XDC emission. Using
-/// its length here guarantees the generated Body hierarchy and its placement
-/// constraints cannot silently disagree.
-fn stream_crossing_body_level(floorplan: Option<&FloorplanResult>, fifo_name: &str) -> Option<u32> {
-    floorplan?
-        .routes
-        .iter()
-        .find_map(|route| match &route.channel {
-            RoutedChannel::Stream { fifo } if fifo == fifo_name => {
-                Some(u32::try_from(route.reg_regions.len()).unwrap_or(u32::MAX))
-            }
-            RoutedChannel::Stream { .. }
-            | RoutedChannel::Axi { .. }
-            | RoutedChannel::Control { .. } => None,
-        })
+/// Index the physical top's stream routes once, before any task is rewritten.
+/// A split frame channel pipelines its copy stream between the two halves.
+pub(super) fn stream_crossings(
+    graph: &tapa_ir::TaskGraph,
+    floorplan: &FloorplanResult,
+) -> Result<BTreeMap<String, u32>, CodegenError> {
+    let top = &graph.tasks[&graph.top];
+    let mut levels = BTreeMap::new();
+    for route in &floorplan.routes {
+        let RoutedChannel::Stream { fifo } = &route.channel else {
+            continue;
+        };
+        let depth = top
+            .fifos
+            .get(fifo)
+            .and_then(|fifo| fifo.depth)
+            .ok_or_else(|| {
+                super::invalid_floorplan(format!(
+                    "stream route names unknown internal FIFO `{fifo}`"
+                ))
+            })?;
+        let depth = if graph.frame_channel(top, fifo).is_some() {
+            tapa_ir::FrameChannel::COPY_DEPTH
+        } else {
+            depth
+        };
+        let level = super::handshake_level(route, depth, || format!("stream `{fifo}`"))?;
+        if levels.insert(fifo.clone(), level).is_some() {
+            return Err(super::invalid_floorplan(format!(
+                "stream `{fifo}` has more than one route"
+            )));
+        }
+    }
+    Ok(levels)
 }
 
 /// The 10 `clk`/`reset`/`if_*` port connections a FIFO-compatible storage
@@ -273,6 +290,7 @@ pub(super) fn instantiate_fifos<'a>(
     design: DesignView<'a>,
     modules: &mut ModuleTable<'_>,
     task_name: &str,
+    stream_levels: &BTreeMap<String, u32>,
 ) -> Result<Channels<'a>, CodegenError> {
     let graph = design.design();
     let task = &graph.tasks[task_name];
@@ -290,9 +308,8 @@ pub(super) fn instantiate_fifos<'a>(
                 ));
             }
         };
-        let crossing = || stream_crossing_body_level(design.floorplan(), name);
+        let level = stream_levels.get(name).copied();
         let channel = if let Some(channel) = frame_channel(graph, modules, task, name, fifo)? {
-            let level = crossing();
             if let Some(mm) = modules.get_mut(task_name) {
                 for part in channel.parts(level.is_some()) {
                     mm.add_instance(build_frame_channel_instance(name, &channel, part));
@@ -327,7 +344,7 @@ pub(super) fn instantiate_fifos<'a>(
                 .fifo_endpoint(task, name, EndpointRole::Producer)
                 .ok_or_else(|| CodegenError::FifoWidthUnresolved(name.clone()))?;
             let wire_width = resolve_fifo_width(modules, &producer, name)?;
-            add_fifo(modules, wire_width, depth, crossing());
+            add_fifo(modules, wire_width, depth, level);
             Channel::Buffered { wire_width }
         } else {
             Channel::External
@@ -745,26 +762,17 @@ mod tests {
 
     #[test]
     fn crossing_body_count_comes_from_xdc_region_list() {
-        use std::collections::BTreeMap;
-        use tapa_ir::{PipelineRoute, PipelineScheme};
-
-        let floorplan = FloorplanResult {
-            device: "u280".to_string(),
-            grid: (2, 3),
-            regions: BTreeMap::new(),
-            routes: vec![PipelineRoute {
-                channel: RoutedChannel::Stream {
-                    fifo: "data_q".to_string(),
-                },
-                route: vec![(0, 0), (0, 1)],
-                scheme: PipelineScheme::Double,
-                reg_regions: vec![(0, 0), (0, 1)],
-            }],
-            slot_usage: BTreeMap::new(),
+        let route = tapa_ir::PipelineRoute {
+            channel: RoutedChannel::Stream {
+                fifo: "data_q".to_string(),
+            },
+            route: vec![(0, 0), (0, 1)],
+            scheme: tapa_ir::PipelineScheme::Double,
+            reg_regions: vec![(0, 0), (0, 1)],
         };
         assert_eq!(
-            stream_crossing_body_level(Some(&floorplan), "data_q"),
-            Some(2)
+            super::super::handshake_level(&route, 16, || "data_q".into()).unwrap(),
+            2
         );
     }
 

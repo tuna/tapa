@@ -367,20 +367,17 @@ pub(crate) fn realize_slot_usage(
     Ok(usage)
 }
 
-/// `tapa_hs_pipeline` provisions `DEPTH + (2 * BODY_LEVEL + 2) + 4`
-/// entries. AXI uses `DEPTH=2` and streams use their requested depth.
+/// AXI uses `DEPTH=2` and streams use their requested depth.
 fn handshake_tail_area(
     route: &PipelineRoute,
     width: u32,
     depth: u32,
     link: &str,
 ) -> Result<Area, PipelineError> {
-    let level = u32::try_from(route.reg_regions.len())
-        .map_err(|_| accounting_error(link, "Body level exceeds u32"))?;
-    let real_depth = level
-        .checked_mul(2)
-        .and_then(|n| n.checked_add(6))
-        .and_then(|n| n.checked_add(depth))
+    let level = route
+        .body_level()
+        .ok_or_else(|| accounting_error(link, "Body level exceeds u32"))?;
+    let real_depth = tapa_ir::floorplan::handshake_tail_depth(depth, level)
         .ok_or_else(|| accounting_error(link, "Tail depth overflows u32"))?;
     Ok(fifo_area(width, real_depth))
 }

@@ -812,30 +812,21 @@ fn test_generate_rtl_plio_ports_get_axis_ports_and_per_beat_tlast() {
 // 4. Upper task with a FIFO between producer and consumer children
 // ------------------------------------------------------------------
 
-#[test]
-fn test_generate_rtl_with_fifo() {
+fn stream_state(depth: u32) -> TopologyWithRtl {
     let top = task("top", "upper", |t| {
         t["tasks"] = serde_json::json!({
             "producer": [{"args": {"out_data": {"arg": "fifo_0", "cat": "ostream"}}}],
             "consumer": [{"args": {"in_data": {"arg": "fifo_0", "cat": "istream"}}}]
         });
         t["fifos"] = serde_json::json!({
-            "fifo_0": {
-                "depth": 16,
-                "produced_by": ["producer", 0],
-                "consumed_by": ["consumer", 0]
-            }
+            "fifo_0": {"depth": depth, "produced_by": ["producer", 0], "consumed_by": ["consumer", 0]}
         });
     });
     let producer = task("producer", "lower", |t| {
-        t["ports"] = serde_json::json!([
-            {"cat": "ostream", "name": "out_data", "type": "float", "width": 32}
-        ]);
+        t["ports"] = serde_json::json!([{"cat": "ostream", "name": "out_data", "type": "float", "width": 32}]);
     });
     let consumer = task("consumer", "lower", |t| {
-        t["ports"] = serde_json::json!([
-            {"cat": "istream", "name": "in_data", "type": "float", "width": 32}
-        ]);
+        t["ports"] = serde_json::json!([{"cat": "istream", "name": "in_data", "type": "float", "width": 32}]);
     });
     let prog = design(
         "top",
@@ -843,16 +834,26 @@ fn test_generate_rtl_with_fifo() {
         &[("top", top), ("producer", producer), ("consumer", consumer)],
     );
 
-    // Producer with a _din port so width resolution finds 32 bits
-    let manifest = run_manifest(
-        prog,
-        &["top"],
-        &[
-            ("producer", &stream_producer_module_src("producer")),
-            ("consumer", &stream_consumer_module_src("consumer")),
-        ],
-    );
+    let mut state = TopologyWithRtl::new(prog);
+    attach_basic_modules(&mut state, &["top"]);
+    state
+        .attach_module(
+            "producer",
+            parse_module(&stream_producer_module_src("producer")),
+        )
+        .unwrap();
+    state
+        .attach_module(
+            "consumer",
+            parse_module(&stream_consumer_module_src("consumer")),
+        )
+        .unwrap();
 
+    state
+}
+#[test]
+fn test_generate_rtl_with_fifo() {
+    let manifest = generate_manifest(&mut stream_state(16));
     let top_v = rtl_file(&manifest, "top.v");
 
     // Should contain a FIFO instance (parameterized: "fifo #(...) fifo_0_fifo")
@@ -892,35 +893,51 @@ fn test_generate_rtl_adjacent_single_crossing_keeps_head_and_tail() {
     );
 }
 
+/// One Body-free crossing needs six entries beyond the logical depth.
+/// Ambiguous routes and tail overflow must fail before RTL mutation.
+#[test]
+fn floorplanned_stream_checks_routes_and_tail_capacity() {
+    let crossing =
+        |depth| floorplanned_stream_state(depth, tapa_ir::PipelineScheme::Single, Vec::new());
+    let mut duplicate = crossing(16);
+    let routes = &mut duplicate.floorplan.as_mut().unwrap().routes;
+    routes.push(routes[0].clone());
+    let mut stale = crossing(16);
+    stale.design.tasks.get_mut("top").unwrap().fifos.clear();
+    for (mut invalid, reason) in [
+        (crossing(u32::MAX), "Tail depth overflows u32"),
+        (duplicate, "more than one route"),
+        (stale, "unknown internal FIFO"),
+    ] {
+        let Err(error) = generate_rtl(&mut invalid) else {
+            panic!("expected {reason}")
+        };
+        let diagnostic = error.to_string();
+        assert!(
+            diagnostic.contains("fifo_0") && diagnostic.contains(reason),
+            "{diagnostic}"
+        );
+        assert!(invalid.fsm_modules.is_empty());
+    }
+}
+
 fn generate_floorplanned_stream_pipeline(
     scheme: tapa_ir::PipelineScheme,
     reg_regions: Vec<tapa_ir::floorplan::Slot>,
 ) -> String {
+    let mut state = floorplanned_stream_state(16, scheme, reg_regions);
+    generate_manifest(&mut state).files()["rtl/top.v"].clone()
+}
+
+fn floorplanned_stream_state(
+    depth: u32,
+    scheme: tapa_ir::PipelineScheme,
+    reg_regions: Vec<tapa_ir::floorplan::Slot>,
+) -> TopologyWithRtl {
     use std::collections::BTreeMap;
     use tapa_ir::{FloorplanResult, PipelineRoute, RoutedChannel};
 
-    let top = task("top", "upper", |t| {
-        t["tasks"] = serde_json::json!({
-            "producer": [{"args": {"out_data": {"arg": "fifo_0", "cat": "ostream"}}}],
-            "consumer": [{"args": {"in_data": {"arg": "fifo_0", "cat": "istream"}}}]
-        });
-        t["fifos"] = serde_json::json!({
-            "fifo_0": {"depth": 16, "produced_by": ["producer", 0], "consumed_by": ["consumer", 0]}
-        });
-    });
-    let producer = task("producer", "lower", |t| {
-        t["ports"] = serde_json::json!([{"cat": "ostream", "name": "out_data", "type": "float", "width": 32}]);
-    });
-    let consumer = task("consumer", "lower", |t| {
-        t["ports"] = serde_json::json!([{"cat": "istream", "name": "in_data", "type": "float", "width": 32}]);
-    });
-    let prog = design(
-        "top",
-        "xilinx-hls",
-        &[("top", top), ("producer", producer), ("consumer", consumer)],
-    );
-
-    let mut state = TopologyWithRtl::new(prog);
+    let mut state = stream_state(depth);
     state.floorplan = Some(FloorplanResult {
         device: "u280".to_string(),
         grid: (2, 3),
@@ -935,21 +952,7 @@ fn generate_floorplanned_stream_pipeline(
         }],
         slot_usage: BTreeMap::new(),
     });
-    attach_basic_modules(&mut state, &["top"]);
     state
-        .attach_module(
-            "producer",
-            parse_module(&stream_producer_module_src("producer")),
-        )
-        .unwrap();
-    state
-        .attach_module(
-            "consumer",
-            parse_module(&stream_consumer_module_src("consumer")),
-        )
-        .unwrap();
-
-    generate_manifest(&mut state).files()["rtl/top.v"].clone()
 }
 
 #[allow(

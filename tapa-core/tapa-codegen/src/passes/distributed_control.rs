@@ -622,8 +622,9 @@ fn collect_control_routes<'a>(
     let mut planned_routes = PlannedRoutes::new();
     let mut max_data_latency = 0_u32;
     for route in &floorplan.routes {
-        let body_level = u32::try_from(route.reg_regions.len())
-            .map_err(|_| invalid_floorplan("pipeline Body level exceeds u32"))?;
+        let body_level = route
+            .body_level()
+            .ok_or_else(|| invalid_floorplan("pipeline Body level exceeds u32"))?;
         let latency = body_level
             .checked_add(2)
             .ok_or_else(|| invalid_floorplan("pipeline latency exceeds u32"))?;

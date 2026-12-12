@@ -69,6 +69,8 @@ pub struct TaskStageInputs {
     is_top_task: bool,
     /// Aggregated + validated mmap connections for the task.
     mmap_conns: BTreeMap<String, MMapConnection>,
+    /// Physical stream crossings belong to the flattened top's FIFO namespace.
+    stream_levels: BTreeMap<String, u32>,
     /// Floorplan-routed direct M-AXI pipeline plan (top task only).
     axi_pipeline_plan: Option<DirectAxiPipelinePlan>,
     /// Distributed control plan (top task only).
@@ -105,19 +107,15 @@ impl TaskStageInputs {
         for conn in mmap_conns.values() {
             crate::m_axi::validate_mmap_connection(conn)?;
         }
-        let axi_pipeline_plan = if is_top_task {
-            state
-                .floorplan
-                .as_ref()
-                .map(|floorplan| {
-                    DirectAxiPipelinePlan::from_floorplan(
-                        state.catalog_direct_interfaces(task_name, &mmap_conns)?,
-                        floorplan,
-                    )
-                })
-                .transpose()?
-        } else {
-            None
+        let (axi_pipeline_plan, stream_levels) = match &state.floorplan {
+            Some(floorplan) if is_top_task => (
+                Some(DirectAxiPipelinePlan::from_floorplan(
+                    state.catalog_direct_interfaces(task_name, &mmap_conns)?,
+                    floorplan,
+                )?),
+                fifos::stream_crossings(state.data_design(), floorplan)?,
+            ),
+            _ => (None, BTreeMap::new()),
         };
         let control_plan = if is_top_task {
             DistributedControlPlan::from_floorplan(state, task_name, &mmap_conns)?
@@ -128,6 +126,7 @@ impl TaskStageInputs {
         Ok(Self {
             is_top_task,
             mmap_conns,
+            stream_levels,
             axi_pipeline_plan,
             control_plan,
             top_instantiates_control_s_axi: is_top_task && state.top_instantiates_control_s_axi(),
@@ -188,7 +187,8 @@ pub fn instrument_task(
 
     let is_done =
         children::generate_child_signals(ctx.design, &mut ctx.modules, &mut control, name, inputs)?;
-    let channels = fifos::instantiate_fifos(ctx.design, &mut ctx.modules, name)?;
+    let channels =
+        fifos::instantiate_fifos(ctx.design, &mut ctx.modules, name, &inputs.stream_levels)?;
     fifos::connect_fifos(ctx.design, &mut ctx.modules, name, &channels)?;
     if inputs.is_top_task {
         rings::instantiate_rings(ctx.design, &mut ctx.modules, name, &channels)?;
@@ -208,6 +208,20 @@ pub fn instrument_task(
         s_axi::instantiate_top_control_s_axi(ctx.design, &mut ctx.modules, name);
     }
     Ok(())
+}
+
+/// Check the physical FIFO capacity before emitting a handshake pipeline.
+fn handshake_level(
+    route: &tapa_ir::PipelineRoute,
+    depth: u32,
+    describe: impl Fn() -> String,
+) -> Result<u32, CodegenError> {
+    let level = route
+        .body_level()
+        .ok_or_else(|| invalid_floorplan(format!("{} Body level exceeds u32", describe())))?;
+    tapa_ir::floorplan::handshake_tail_depth(depth, level)
+        .ok_or_else(|| invalid_floorplan(format!("{} Tail depth overflows u32", describe())))?;
+    Ok(level)
 }
 
 /// Routed AXI and control bundles must span at least one hop.
