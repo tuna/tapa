@@ -10,9 +10,7 @@
 //!   variable objective cost, refined by physical coordinates for tagged
 //!   terminals when the device table provides them.
 //!
-//! After a successful solve, the achieved objective is pinned and a unique
-//! stable candidate ranking is minimized, so equal-cost optima resolve
-//! deterministically across solver versions.
+//! Among placements at the achieved cost, prefer lower candidate indices.
 //!
 //! Multilevel placement merely changes the candidate regions: the first pass
 //! assigns vertices to full-width rows, and the second jointly refines every

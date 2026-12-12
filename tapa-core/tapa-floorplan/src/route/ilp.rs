@@ -9,8 +9,7 @@
 //! positive-capacity boundaries; on a device with no bounded boundary at all
 //! it minimizes total hop count instead. There is deliberately no bend-count
 //! objective. A lexicographic second solve then pins the achieved objective
-//! and minimizes the stable candidate-path index, so equal-quality routes
-//! resolve deterministically across solver versions.
+//! and minimizes the sum of candidate-path indices to break ties.
 
 use std::collections::BTreeSet;
 
@@ -26,8 +25,7 @@ use crate::ExactInt;
 const MAX_DETOUR: usize = 2;
 /// Absolute MIP gap requested when the objective is worst-boundary
 /// utilization: a tenth of a percent of a boundary's budget is not worth more
-/// search, and the lexicographic refinement then resolves the selection
-/// deterministically.
+/// search. The second solve prefers lower-ranked candidates.
 ///
 /// It is deliberately not applied to the hop-count fallback objective, whose
 /// units are whole hops — there the same number would be an expensive way of
@@ -479,7 +477,7 @@ pub fn route_nets(
     add_capacity_rows(&mut lp, nets, &candidates, &path_vars, max_crossings);
 
     // Balance bounded-boundary utilization when one exists; otherwise prefer
-    // short routes so unconstrained devices still get deterministic answers.
+    // short routes on unconstrained devices.
     let objective = max_crossings.map_or_else(
         || hop_objective(&candidates, &path_vars),
         |max_crossings| LinExpr::sum([(1.0, max_crossings)]),

@@ -24,8 +24,8 @@
       "nonzeros": 1125,
       "var_domains": "0x639f0741237fccc5",
       "objective": "0xd845df212bc0f904",
-      "rows": "0x2b5ca46ff72a735c",
-      "exact_lp_text": "0x72fb53fc3b2ce3ac",
+      "rows": "0x2a87477b164d98fa",
+      "exact_lp_text": "0x2bf15b837c1ac851",
       "solve_status": "optimal",
       "solve_objective": 11.0
     },

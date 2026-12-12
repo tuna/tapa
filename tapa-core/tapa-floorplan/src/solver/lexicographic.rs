@@ -3,23 +3,27 @@
 
 use crate::solver::solve::SOLUTION_TOLERANCE;
 use crate::solver::{
-    Comparison, LinExpr, LpModel, LpSolution, LpVar, SolveOpts, Solver, SolverError,
+    Comparison, LinExpr, LpModel, LpSolution, LpVar, SolveOpts, Solver, SolverError, VarKind,
 };
 
 /// Row name pinning the achieved primary objective.
 const PIN_ROW: &str = "lexicographic_pin";
 
-/// The achieved objective, widened so the primary incumbent itself always
-/// satisfies the pin.
-///
-/// A solver reports its solution as decimals, so a continuous objective comes
-/// back rounded. Pinning that rounded value exactly can land a hair below what
-/// the binding row requires, making the refinement infeasible and silently
-/// discarding the determinism it exists for. The slack is the solver's own
-/// solution tolerance scaled by the objective, far below the gap between two
-/// materially different objective values.
-fn pin_bound(achieved: f64) -> f64 {
-    SOLUTION_TOLERANCE.mul_add(achieved.abs().max(1.0), achieved)
+/// The routing utilization variable is printed as a rounded decimal. Let
+/// its exact value satisfy the pin. The binary objectives are evaluated
+/// from the choices themselves. Relative slack there can buy extra hops
+/// or distance on large designs.
+fn pin_bound(lp: &LpModel, achieved: f64) -> f64 {
+    if lp
+        .objective
+        .terms
+        .iter()
+        .any(|(_, var)| lp.vars[var.0 as usize].kind == VarKind::Continuous)
+    {
+        SOLUTION_TOLERANCE.mul_add(achieved.abs().max(1.0), achieved)
+    } else {
+        achieved
+    }
 }
 
 /// Move the current objective into the pin row. Retain the primary
@@ -31,13 +35,9 @@ pub fn refine(
     primary: LpSolution,
     rank_rows: &[Vec<LpVar>],
 ) -> Result<LpSolution, SolverError> {
+    let bound = pin_bound(lp, primary.objective);
     let pinned = std::mem::replace(&mut lp.objective, rank_objective(rank_rows));
-    lp.add_constraint(
-        PIN_ROW,
-        pinned,
-        Comparison::Le,
-        pin_bound(primary.objective),
-    );
+    lp.add_constraint(PIN_ROW, pinned, Comparison::Le, bound);
     let refined = solver.solve(lp, opts)?;
     if refined.is_found() {
         Ok(refined)
@@ -111,6 +111,10 @@ mod tests {
     #[test]
     fn refine_pins_first_then_replaces_the_objective() {
         let (mut model, rows) = tiny_model();
+        // Relative tolerance at a million would make the preferred, more
+        // expensive candidate feasible for the rank solve.
+        let cost = LinExpr::sum([(1_000_001.0, rows[0][0]), (1_000_000.0, rows[0][1])]);
+        model.set_objective(cost.clone());
         let rows_before = model.num_constraints();
         let solver = ScriptedSolver {
             solution: LpSolution {
@@ -121,7 +125,7 @@ mod tests {
         };
 
         let primary = LpSolution {
-            objective: 42.0,
+            objective: 1_000_000.0,
             ..solver.solution.clone()
         };
         let refined = refine(&mut model, &solver, &SolveOpts::default(), primary, &rows)
@@ -131,8 +135,8 @@ mod tests {
         let pin_row = &model.constraints[rows_before];
         assert_eq!(pin_row.name, PIN_ROW);
         assert_eq!(pin_row.op, Comparison::Le);
-        assert_eq!(pin_row.expr, LinExpr::sum([(1.0, rows[0][0])]));
-        assert_eq!(pin_row.rhs.to_bits(), pin_bound(42.0).to_bits());
+        assert_eq!(pin_row.expr, cost);
+        assert_eq!(pin_row.rhs.to_bits(), 1_000_000.0_f64.to_bits());
         assert_eq!(model.objective, rank_objective(&rows));
     }
 
@@ -143,16 +147,22 @@ mod tests {
     fn the_pin_admits_the_incumbent_it_was_read_from() {
         // The routing balance objective: 1498 wires over a 5277-wire budget,
         // as CBC prints it.
+        let mut lp = LpModel::new();
+        let max = lp.add_continuous("max_crossings", 0.0, f64::INFINITY);
+        lp.set_objective(LinExpr::sum([(1.0, max)]));
         let exact = 1498.0 / 5277.0;
         let printed = 0.283_873_41;
         assert!(printed < exact, "the printed value rounds down");
         assert!(
-            pin_bound(printed) >= exact,
+            pin_bound(&lp, printed) >= exact,
             "the pin must still admit the exact incumbent",
         );
         // The slack stays far below anything that could change the answer.
-        assert!(pin_bound(printed) - printed < 1e-6);
-        assert!(pin_bound(0.0) > 0.0, "a zero objective still admits itself");
+        assert!(pin_bound(&lp, printed) - printed < 1e-6);
+        assert!(
+            pin_bound(&lp, 0.0) > 0.0,
+            "a zero objective still admits itself"
+        );
     }
 
     #[test]
