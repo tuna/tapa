@@ -17,6 +17,7 @@
 
 #include <gtest/gtest.h>
 
+#include <sys/stat.h>
 #include <unistd.h>
 
 #include "tapa.h"
@@ -100,7 +101,8 @@ TEST(HybridBindings, IndependentFabricsRunWithoutBoundaryStreams) {
   ASSERT_NE(mkdtemp(package.data()), nullptr);
   const auto manifest = package + "/manifest.json";
   const auto simulator = package + "/x86simulator";
-  ASSERT_EQ(symlink("/usr/bin/true", simulator.c_str()), 0);
+  std::ofstream(simulator) << "#!/bin/sh\nexit 0\n";
+  ASSERT_EQ(chmod(simulator.c_str(), S_IRWXU), 0);
   std::ofstream(manifest)
       << R"({"simulator":"x86sim","runtime_parameters":[],"gmios":[],"plios":[],)"
       << R"("host_tasks":[{"inline":{"name":"","invokes":2}},)"
