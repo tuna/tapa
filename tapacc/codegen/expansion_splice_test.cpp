@@ -29,6 +29,7 @@
 #include "clang/Lex/Lexer.h"
 #include "clang/Tooling/Syntax/Tokens.h"
 #include "clang/Tooling/Tooling.h"
+#include "llvm/ADT/STLFunctionalExtras.h"
 #include "llvm/ADT/StringRef.h"
 
 #include "diag_capture.h"
@@ -42,16 +43,18 @@ namespace {
 using clang::CharSourceRange;
 using clang::SourceLocation;
 
+using RecordedBody = llvm::function_ref<bool(
+    clang::ASTContext&, const clang::syntax::TokenBuffer&)>;
+
 // Runs one parse with token recording (exactly how the rewrite pass
 // installs the collector) and hands the AST plus the recorded stream to
 // `body`; only plain data may escape, because the AST dies with the action.
-template <typename F>
 bool RunRecorded(const std::string& code, const std::vector<std::string>& args,
-                 F body, const std::string& file_name = "input.cc",
+                 RecordedBody body, const std::string& file_name = "input.cc",
                  clang::tooling::FileContentMappings mapped = {}) {
   class Action : public clang::ASTFrontendAction {
    public:
-    Action(F body, bool& ok) : body_(body), ok_(ok) {}
+    Action(RecordedBody body, bool& ok) : body_(body), ok_(ok) {}
 
     bool BeginSourceFileAction(clang::CompilerInstance& ci) override {
       recorded_ = std::make_unique<TokenRecorder>(ci.getPreprocessor());
@@ -74,7 +77,7 @@ bool RunRecorded(const std::string& code, const std::vector<std::string>& args,
     }
 
    private:
-    F body_;
+    RecordedBody body_;
     std::unique_ptr<TokenRecorder> recorded_;
     bool& ok_;
   };
@@ -87,24 +90,24 @@ bool RunRecorded(const std::string& code, const std::vector<std::string>& args,
   return ran && ok;
 }
 
-// The first statement of kind S whose begin location is inside a macro
-// expansion.
-template <typename S>
-const S* FirstMacroStmt(clang::ASTContext& ctx) {
-  struct Finder : clang::RecursiveASTVisitor<Finder> {
-    const S* found = nullptr;
-    bool VisitStmt(clang::Stmt* stmt) {
-      if (found == nullptr && llvm::isa<S>(stmt) &&
-          stmt->getBeginLoc().isMacroID()) {
-        found = llvm::cast<S>(stmt);
-      }
-      return found == nullptr;
-    }
-  };
-  Finder finder;
-  finder.TraverseDecl(ctx.getTranslationUnitDecl());
-  return finder.found;
-}
+// A loop starts at its macro. A chained method call can start outside
+// the macro and only the callee name is expansion-owned.
+struct MacroStatements : clang::RecursiveASTVisitor<MacroStatements> {
+  explicit MacroStatements(clang::ASTContext& ctx) { TraverseAST(ctx); }
+
+  bool VisitForStmt(clang::ForStmt* stmt) {
+    if (!loop && stmt->getBeginLoc().isMacroID()) loop = stmt;
+    return true;
+  }
+
+  bool VisitCXXMemberCallExpr(clang::CXXMemberCallExpr* call) {
+    if (!member && call->getExprLoc().isMacroID()) member = call;
+    return true;
+  }
+
+  const clang::ForStmt* loop = nullptr;
+  const clang::CXXMemberCallExpr* member = nullptr;
+};
 
 // The tapa-lib loop macro's shape: a for+if whose `if` is the region a
 // `[[tapa::pipeline]]` pragma lowers into, nested inside a user macro the
@@ -154,7 +157,7 @@ void Task(Fifo& fifo) {
   const bool ok = RunRecorded(
       code, {"-std=c++17"},
       [](clang::ASTContext& ctx, const clang::syntax::TokenBuffer& tokens) {
-        const clang::ForStmt* loop = FirstMacroStmt<clang::ForStmt>(ctx);
+        const auto* loop = MacroStatements(ctx).loop;
         if (loop == nullptr) return false;
         const clang::SourceManager& sm = ctx.getSourceManager();
         const CharSourceRange invocation =
@@ -184,7 +187,7 @@ void Task(Fifo& fifo) {
   const bool ok = RunRecorded(
       code, {"-std=c++17"},
       [](clang::ASTContext& ctx, const clang::syntax::TokenBuffer& tokens) {
-        const clang::ForStmt* loop = FirstMacroStmt<clang::ForStmt>(ctx);
+        const auto* loop = MacroStatements(ctx).loop;
         const clang::Stmt* body = loop == nullptr ? nullptr : loop->getBody();
         if (body == nullptr) return false;
         ExpansionSplice splice = SpliceOf(ctx, tokens, body->getBeginLoc());
@@ -220,7 +223,7 @@ void Task(Fifo& fifo) {
   RunRecorded(
       code, {"-std=c++17"},
       [&](clang::ASTContext& ctx, const clang::syntax::TokenBuffer& tokens) {
-        const clang::ForStmt* loop = FirstMacroStmt<clang::ForStmt>(ctx);
+        const auto* loop = MacroStatements(ctx).loop;
         if (loop == nullptr) return false;
         ctx.getDiagnostics().setClient(&diags, /*ShouldOwnClient=*/false);
         TreeSession session(ctx, {}, {}, &tokens);
@@ -260,22 +263,13 @@ void Task(Fifo& fifo) {
       [](clang::ASTContext& ctx, const clang::syntax::TokenBuffer& tokens) {
         // A file location before and one after the invocation: the
         // enclosing function's own begin and end.
-        const clang::FunctionDecl* task = nullptr;
-        struct FindFunc : clang::RecursiveASTVisitor<FindFunc> {
-          const clang::FunctionDecl** found;
-          bool VisitFunctionDecl(clang::FunctionDecl* decl) {
-            if (*found == nullptr && decl->getNameAsString() == "Task") {
-              *found = decl;
-            }
-            return *found == nullptr;
-          }
-        } find;
-        find.found = &task;
-        find.TraverseDecl(ctx.getTranslationUnitDecl());
+        const auto* task = ctx.getTranslationUnitDecl()
+                               ->lookup(&ctx.Idents.get("Task"))
+                               .find_first<clang::FunctionDecl>();
         if (task == nullptr) return false;
         const clang::SourceLocation before = task->getBeginLoc();
         const clang::SourceLocation after = task->getEndLoc();
-        const clang::ForStmt* loop = FirstMacroStmt<clang::ForStmt>(ctx);
+        const auto* loop = MacroStatements(ctx).loop;
         if (loop == nullptr) return false;
         ExpansionSplice splice = SpliceOf(ctx, tokens, loop->getBeginLoc());
         std::string why;
@@ -309,18 +303,7 @@ void Top(tapa::mmap<const float> a, tapa::mmap<float> c,
   const bool ok = RunRecorded(
       code, {"-std=c++17"},
       [](clang::ASTContext& ctx, const clang::syntax::TokenBuffer& tokens) {
-        const clang::CXXMemberCallExpr* invoke = nullptr;
-        struct Finder : clang::RecursiveASTVisitor<Finder> {
-          const clang::CXXMemberCallExpr** found;
-          bool VisitCXXMemberCallExpr(clang::CXXMemberCallExpr* call) {
-            if (*found == nullptr && call->getExprLoc().isMacroID()) {
-              *found = call;
-            }
-            return *found == nullptr;
-          }
-        } finder;
-        finder.found = &invoke;
-        finder.TraverseDecl(ctx.getTranslationUnitDecl());
+        const auto* invoke = MacroStatements(ctx).member;
         if (invoke == nullptr) return false;
         const clang::SourceManager& sm = ctx.getSourceManager();
         const std::string spelled =
@@ -356,7 +339,7 @@ void Task(Fifo& fifo) {
 )tapa",
         args,
         [&](clang::ASTContext& ctx, const clang::syntax::TokenBuffer& tokens) {
-          const clang::ForStmt* loop = FirstMacroStmt<clang::ForStmt>(ctx);
+          const auto* loop = MacroStatements(ctx).loop;
           if (loop == nullptr) return false;
           rendered = SpliceOf(ctx, tokens, loop->getBeginLoc()).Render();
           return true;
