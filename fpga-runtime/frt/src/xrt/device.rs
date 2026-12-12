@@ -9,12 +9,11 @@ use super::pl_control::{self, PlControl};
 use super::rings::{self, XrtRing};
 use crate::device::{Device, ExecutionState, HostBuffer};
 use crate::error::{FrtError, Result};
-use frt_cosim::metadata::kernel_xml::{self, KernelXml, XclbinTarget};
-use frt_cosim::metadata::normalized_scalar_bytes;
-use frt_cosim::metadata::ArgKind;
+use frt_cosim::metadata::kernel_xml::{self, XclbinTarget};
+use frt_cosim::metadata::{normalized_scalar_bytes, ArgKind, ArgSpec};
 use frt_cosim::runner::environ::xilinx_environ;
 use frt_shm::env_non_empty;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ffi::{c_int, c_void, CStr, CString};
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -51,7 +50,8 @@ const USER_PTR_ALIGNMENT: usize = 4096;
 const PLACEHOLDER_BYTES: usize = 4096;
 
 pub struct XrtDevice {
-    meta: KernelXml,
+    /// Kernel arguments in ID order, excluding registers owned by the rings.
+    args: Vec<ArgSpec>,
     api: &'static Api,
     device: Handle,
     kernel: Handle,
@@ -207,7 +207,7 @@ impl XrtDevice {
 
         let (device, uuid) = load_xclbin(api, xclbin_path)?;
         let mut this = Self {
-            meta,
+            args: meta.args,
             api,
             device,
             kernel: std::ptr::null_mut(),
@@ -220,11 +220,11 @@ impl XrtDevice {
             execution_state: ExecutionState::Idle,
             compute_ns: 0,
         };
-        let name = CString::new(this.meta.top_name.clone())
+        let name = CString::new(meta.top_name.as_str())
             .map_err(|e| FrtError::Xrt(format!("kernel name: {e}")))?;
         // The host reads and writes a ring's registers during a run, which
         // XRT allows only on a kernel opened for exclusive access.
-        let ring_args = rings::ring_args(&this.meta.args);
+        let ring_args = rings::ring_args(&this.args);
         let open = if ring_args.is_empty() {
             api.kernel_open
         } else {
@@ -232,38 +232,49 @@ impl XrtDevice {
         };
         // SAFETY: live device, the UUID it reported, a valid C string.
         let kernel = unsafe { open(this.device, uuid.as_ptr(), name.as_ptr()) };
-        this.kernel = non_null(kernel, &format!("open kernel `{}`", this.meta.top_name))?;
+        this.kernel = non_null(kernel, &format!("open kernel `{}`", meta.top_name))?;
         // SAFETY: live kernel handle.
         let run = unsafe { (api.run_open)(this.kernel) };
         this.run = non_null(run, "create a kernel run")?;
+        let mut hidden = HashSet::new();
         for (arg, registers) in ring_args {
+            hidden.extend(registers.map(|reg| reg.id));
             let ring = XrtRing::open(api, this.device, this.kernel, this.run, arg, registers)?;
             this.rings.push(ring);
         }
-        if let Some(meta) = parse_aie_graph(bytes)? {
-            let (handle, control) = if this.meta.aie_pl_control {
+        this.args.retain(|arg| !hidden.contains(&arg.id));
+        if let Some(graph) = parse_aie_graph(bytes)? {
+            let (handle, control) = if meta.aie_pl_control {
                 (
                     std::ptr::null_mut(),
                     Some(PlControl::open(api, this.device, &uuid)?),
                 )
             } else {
-                let name = CString::new(meta.name.clone())
+                let name = CString::new(graph.name.as_str())
                     .map_err(|e| FrtError::Xrt(format!("graph name: {e}")))?;
                 // SAFETY: live device, the UUID it reported, a valid C string.
                 let handle = unsafe { (api.graph_open)(this.device, uuid.as_ptr(), name.as_ptr()) };
                 (
-                    non_null(handle, &format!("open the AI Engine graph `{}`", meta.name))?,
+                    non_null(handle, &format!("open AI Engine graph `{}`", graph.name))?,
                     None,
                 )
             };
             this.graph = Some(Graph {
                 handle,
                 pl_control: control,
-                meta,
+                meta: graph,
                 has_run: false,
             });
         }
         Ok(this)
+    }
+
+    fn ring(&self, index: u32) -> Option<&XrtRing> {
+        let at = self
+            .rings
+            .binary_search_by_key(&index, XrtRing::index)
+            .ok()?;
+        self.rings.get(at)
     }
 
     /// Starts the AI Engine graph, if any, with each runtime parameter set
@@ -601,16 +612,11 @@ impl Device for XrtDevice {
     }
 
     fn set_stream_arg(&mut self, index: u32, shm_path: &str) -> Result<()> {
-        let ring = self
-            .rings
-            .iter()
-            .find(|ring| ring.index() == index)
-            .ok_or_else(|| {
-                FrtError::MetadataParse(format!(
-                    "argument {index}: XRT moves a stream argument of the host only through a \
-                     ring in device memory, which only a frame argument of the top has"
-                ))
-            })?;
+        let ring = self.ring(index).ok_or_else(|| {
+            FrtError::MetadataParse(format!(
+                "XRT requires a top-level frame ring for stream argument {index}"
+            ))
+        })?;
         ring.bind(shm_path);
         Ok(())
     }
@@ -644,10 +650,7 @@ impl Device for XrtDevice {
 
     fn exec(&mut self) -> Result<()> {
         let mut values = HashMap::new();
-        for arg in &self.meta.args {
-            if rings::is_ring_register(&self.meta.args, arg) {
-                continue; // set by `rings::start_run`
-            }
+        for arg in &self.args {
             match arg.kind {
                 ArgKind::Scalar { width } => {
                     let raw = normalized_scalar_bytes(
@@ -675,10 +678,7 @@ impl Device for XrtDevice {
                     // Already bound by `set_buffer_arg` or `set_stream_arg`;
                     // only its presence still needs checking here.
                     let bound = self.buffers.contains_key(&arg.id)
-                        || self
-                            .rings
-                            .iter()
-                            .any(|ring| ring.index() == arg.id && ring.is_bound());
+                        || self.ring(arg.id).is_some_and(XrtRing::is_bound);
                     if !bound {
                         return Err(FrtError::MetadataParse(format!(
                             "missing mmap arg binding for id {}",
@@ -839,20 +839,14 @@ mod tests {
 
         let fake = Fake::leak();
         let mut device = super::XrtDevice {
-            meta: super::KernelXml {
-                top_name: "top".into(),
-                platform: String::new(),
-                target: XclbinTarget::Flat,
-                aie_pl_control: false,
-                args: vec![ArgSpec::new(
-                    0,
-                    "a".into(),
-                    ArgKind::Mmap {
-                        data_width: 32,
-                        addr_width: 64,
-                    },
-                )],
-            },
+            args: vec![ArgSpec::new(
+                0,
+                "a".into(),
+                ArgKind::Mmap {
+                    data_width: 32,
+                    addr_width: 64,
+                },
+            )],
             api: &API,
             device: fake.handle(),
             kernel: fake.handle(),

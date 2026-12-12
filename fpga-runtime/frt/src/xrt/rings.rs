@@ -13,6 +13,7 @@
 //! which XRT writes then too; the host's count stays in its register when
 //! the device closes, for the next process to continue.
 
+use std::collections::HashMap;
 use std::ffi::c_int;
 use std::sync::Arc;
 use std::thread::JoinHandle;
@@ -115,24 +116,22 @@ pub(super) struct XrtRing {
 /// `tapa_ir::ring_registers` beside it. Their registers are no argument
 /// the host program sets.
 pub(super) fn ring_args(args: &[ArgSpec]) -> Vec<(&ArgSpec, [&ArgSpec; 3])> {
+    let by_name: HashMap<_, _> = args
+        .iter()
+        .rev()
+        .map(|arg| (arg.name.as_str(), arg))
+        .collect();
     args.iter()
         .filter(|arg| matches!(arg.kind, ArgKind::Mmap { .. }))
         .filter_map(|arg| {
             let registers = tapa_ir::ring_registers(&arg.name)
-                .map(|register| args.iter().find(|other| other.name == register.name));
+                .map(|register| by_name.get(register.name.as_str()).copied());
             let [Some(host), Some(kernel), Some(shape)] = registers else {
                 return None;
             };
             Some((arg, [host, kernel, shape]))
         })
         .collect()
-}
-
-/// Whether `arg` is a ring's register.
-pub(super) fn is_ring_register(args: &[ArgSpec], arg: &ArgSpec) -> bool {
-    ring_args(args)
-        .iter()
-        .any(|(_, registers)| registers.iter().any(|register| register.id == arg.id))
 }
 
 impl XrtRing {
