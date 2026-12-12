@@ -1,47 +1,36 @@
-pub fn escape_verilog_identifier(name: &str) -> String {
-    if is_bare_verilog_identifier(name) {
-        return name.to_owned();
-    }
-    format!("\\{name} ")
-}
+use super::Backend;
 
-pub fn verilator_identifier(name: &str) -> String {
-    use std::fmt::Write;
-    let mut out = String::with_capacity(name.len());
-    for ch in name.chars() {
-        if ch.is_ascii_alphanumeric() || ch == '_' {
-            out.push(ch);
-        } else {
-            let _ = write!(out, "__{:03x}", ch as u32);
+impl Backend {
+    /// Testbench state needs a bare identifier, even for escaped Verilog pins.
+    pub(super) fn ident(self, name: &str) -> String {
+        use std::fmt::Write;
+        let mut out = String::with_capacity(name.len());
+        for ch in name.chars() {
+            if ch.is_ascii_alphanumeric() || ch == '_' {
+                out.push(ch);
+            } else if self == Self::Xsim {
+                let _ = write!(out, "__{:03x}", ch as u32);
+            } else if ch != ']' {
+                out.push('_');
+            }
+        }
+        if out.as_bytes().first().is_none_or(u8::is_ascii_digit) {
+            out.insert(0, '_');
+        }
+        out
+    }
+
+    pub(super) fn port(self, name: &str) -> String {
+        match self {
+            Self::Verilator => self.ident(name),
+            Self::Xsim if is_bare_verilog_identifier(name) => name.to_owned(),
+            Self::Xsim => format!("\\{name} "),
         }
     }
-    if out.is_empty() {
-        out.push('_');
-    }
-    if out.chars().next().is_some_and(|c| c.is_ascii_digit()) {
-        out.insert(0, '_');
-    }
-    out
-}
 
-pub fn cpp_identifier(name: &str) -> String {
-    let mut out = String::with_capacity(name.len());
-    for ch in name.chars() {
-        if ch.is_ascii_alphanumeric() || ch == '_' {
-            out.push(ch);
-        } else if ch == ']' {
-            // skip closing bracket
-        } else {
-            out.push('_');
-        }
+    pub(super) fn signal(self, name: &str, suffix: &str) -> String {
+        self.port(&format!("{name}{suffix}"))
     }
-    if out.is_empty() {
-        out.push('_');
-    }
-    if out.chars().next().is_some_and(|c| c.is_ascii_digit()) {
-        out.insert(0, '_');
-    }
-    out
 }
 
 pub fn infer_peek_name(stream_name: &str) -> String {
@@ -71,26 +60,26 @@ mod tests {
 
     #[test]
     fn escapes_verilog_identifiers_using_backslash_syntax() {
-        assert_eq!(escape_verilog_identifier("plain_name"), "plain_name");
-        assert_eq!(escape_verilog_identifier("chan[0]"), "\\chan[0] ");
-        assert_eq!(escape_verilog_identifier("a.b"), "\\a.b ");
-        assert_eq!(escape_verilog_identifier("foo-bar"), "\\foo-bar ");
+        assert_eq!(Backend::Xsim.port("plain_name"), "plain_name");
+        assert_eq!(Backend::Xsim.port("chan[0]"), "\\chan[0] ");
+        assert_eq!(Backend::Xsim.port("a.b"), "\\a.b ");
+        assert_eq!(Backend::Xsim.port("foo-bar"), "\\foo-bar ");
     }
 
     #[test]
-    fn mangles_identifiers_like_verilator() {
-        assert_eq!(verilator_identifier("plain_name"), "plain_name");
-        assert_eq!(verilator_identifier("chan[0]"), "chan__05b0__05d");
-        assert_eq!(verilator_identifier("a.b"), "a__02eb");
-        assert_eq!(verilator_identifier("foo-bar"), "foo__02dbar");
+    fn xsim_keeps_internal_identifiers_bare() {
+        assert_eq!(Backend::Xsim.ident("plain_name"), "plain_name");
+        assert_eq!(Backend::Xsim.ident("chan[0]"), "chan__05b0__05d");
+        assert_eq!(Backend::Xsim.ident("a.b"), "a__02eb");
+        assert_eq!(Backend::Xsim.ident("foo-bar"), "foo__02dbar");
     }
 
     #[test]
     fn creates_cpp_safe_identifiers_like_the_verilator_headers() {
-        assert_eq!(cpp_identifier("plain_name"), "plain_name");
-        assert_eq!(cpp_identifier("chan[0]"), "chan_0");
-        assert_eq!(cpp_identifier("a.b"), "a_b");
-        assert_eq!(cpp_identifier("foo-bar"), "foo_bar");
+        assert_eq!(Backend::Verilator.ident("plain_name"), "plain_name");
+        assert_eq!(Backend::Verilator.ident("chan[0]"), "chan_0");
+        assert_eq!(Backend::Verilator.ident("a.b"), "a_b");
+        assert_eq!(Backend::Verilator.ident("foo-bar"), "foo_bar");
     }
 
     #[test]

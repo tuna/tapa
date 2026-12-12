@@ -121,7 +121,7 @@ logic [{{ id_width - 1 }}:0] axi_{{ arg.ident }}_b_q[$];
 reg [7:0] axi_{{ arg.ident }}_wr_beat = 0;
 {% endfor %}
 
-{% for arg in stream_args %}
+{% for arg in args.inputs %}
 reg [{{ arg.width_bytes * 8 - 1 }}:0] stream_in_data_{{ arg.ident }} = 0;
 reg stream_in_have_{{ arg.ident }} = 0;
 {% if mode == "hls" %}
@@ -138,7 +138,7 @@ wire stream_read_{{ arg.ident }};
 wire stream_ready_{{ arg.ident }};
 {% endif %}
 {% endfor %}
-{% for arg in stream_out_args %}
+{% for arg in args.outputs %}
 byte unsigned stream_out_bytes_{{ arg.ident }}[0:{{ arg.width_bytes }}];
 
 wire [{{ arg.payload_width_bits - 1 }}:0] stream_out_data_{{ arg.ident }};
@@ -161,10 +161,10 @@ wire stream_out_tlast_{{ arg.ident }};
 {% if mode == "hls" %}
   .{{ arg.offset_port }}(64'h{{ "{:016x}"|format(arg.base_addr) }}),
 {% endif %}
-{% for port in tapa_protocol::m_axi_ports() %}  .{{ self::NAMING.signal(arg.axi, port.suffix) }}(m_axi_{{ arg.ident }}{{ port.suffix }}),
+{% for port in tapa_protocol::m_axi_ports() %}  .{{ self::Backend::Xsim.signal(arg.axi, port.suffix) }}(m_axi_{{ arg.ident }}{{ port.suffix }}),
 {% endfor %}{% endfor %}
 {% if mode == "hls" %}
-{% for arg in stream_args %}
+{% for arg in args.inputs %}
   .{{ arg.data }}({stream_in_eos_{{ arg.ident }}, stream_in_data_{{ arg.ident }}[{{ arg.payload_width_bits - 1 }}:0]}),
   .{{ arg.valid }}(stream_in_have_{{ arg.ident }}),
   .{{ arg.ready }}(stream_read_{{ arg.ident }}),
@@ -173,12 +173,12 @@ wire stream_out_tlast_{{ arg.ident }};
   .{{ peek_valid }}(stream_in_have_{{ arg.ident }}),
 {% endif %}
 {% endfor %}
-{% for arg in stream_out_args %}
+{% for arg in args.outputs %}
   .{{ arg.data }}({stream_out_eos_{{ arg.ident }}, stream_out_data_{{ arg.ident }}}),
   .{{ arg.ready }}(stream_out_full_n_{{ arg.ident }}),
   .{{ arg.valid }}(stream_out_write_{{ arg.ident }}),
 {% endfor %}
-{% for arg in scalar_args %}
+{% for arg in args.scalars %}
   .{{ arg.port }}({{ arg.width }}'h{% for byte in arg.bytes.iter().rev() %}{{ "{:02x}"|format(byte) }}{% endfor %}),
 {% endfor %}
   .ap_clk(ap_clk),
@@ -188,13 +188,13 @@ wire stream_out_tlast_{{ arg.ident }};
   .ap_ready(ap_ready),
   .ap_idle(ap_idle)
 {% else %}
-{% for arg in stream_args %}
+{% for arg in args.inputs %}
   .{{ arg.data }}(stream_in_data_{{ arg.ident }}),
   .{{ arg.valid }}(stream_in_have_{{ arg.ident }}),
   .{{ arg.ready }}(stream_ready_{{ arg.ident }}),
   .{{ arg.last }}({% if arg.axis %}stream_in_tlast_{{ arg.ident }}{% endif %}),
 {% endfor %}
-{% for arg in stream_out_args %}
+{% for arg in args.outputs %}
   .{{ arg.data }}(stream_out_data_{{ arg.ident }}),
   .{{ arg.valid }}(stream_out_valid_{{ arg.ident }}),
   .{{ arg.ready }}(stream_out_ready_{{ arg.ident }}),
@@ -235,11 +235,11 @@ initial begin
 {% else %}
   ctrl_write({{ control_addr_width }}'h04, 32'h0000_0001);
   ctrl_write({{ control_addr_width }}'h08, 32'h0000_0001);
-{% for arg in mmap_args %}
+{% for arg in args.mmaps %}
   ctrl_write({{ control_addr_width }}'h{{ "{:02x}"|format(arg.registers.start()) }}, 32'h{{ "{:08x}"|format(arg.base_addr bitand 0xffffffff) }});
   ctrl_write({{ control_addr_width }}'h{{ "{:02x}"|format(arg.registers.end()) }}, 32'h{{ "{:08x}"|format((arg.base_addr >> 32) bitand 0xffffffff) }});
 {% endfor %}
-{% for arg in scalar_args %}
+{% for arg in args.scalars %}
 {% for (offset, value) in arg.words() %}
   ctrl_write({{ control_addr_width }}'h{{ "{:02x}"|format(offset) }}, 32'h{{ "{:08x}"|format(value) }});
 {% endfor %}
@@ -407,7 +407,7 @@ end
 
 {% if mode == "hls" %}
 always @(posedge ap_clk) begin
-{% for arg in stream_args %}
+{% for arg in args.inputs %}
   stream_in_have_next_{{ arg.ident }} = tapa_stream_istream_step(
       "{{ arg.name }}",
       stream_in_have_{{ arg.ident }} && stream_read_{{ arg.ident }},
@@ -424,7 +424,7 @@ always @(posedge ap_clk) begin
   end
 {% endfor %}
 
-{% for arg in stream_out_args %}
+{% for arg in args.outputs %}
   for (i = 0; i < {{ arg.width_bytes }}; i = i + 1) begin
     stream_out_bytes_{{ arg.ident }}[i] = byte'(stream_out_data_{{ arg.ident }} >> (i * 8));
   end
@@ -437,7 +437,7 @@ always @(posedge ap_clk) begin
 end
 {% else %}
 always @(posedge ap_clk) begin
-{% for arg in stream_args %}
+{% for arg in args.inputs %}
   if (ap_rst_n && !stream_in_have_{{ arg.ident }}) begin
     bit got_stream_{{ arg.ident }};
     got_stream_{{ arg.ident }} = tapa_stream_try_read("{{ arg.name }}", stream_in_bytes_{{ arg.ident }});
@@ -456,7 +456,7 @@ always @(posedge ap_clk) begin
   end
 {% endfor %}
 
-{% for arg in stream_out_args %}
+{% for arg in args.outputs %}
   // A beat transfers when tvalid and the tready the DUT saw at this same edge
   // are both high. tready is registered, so it must also be what decides
   // whether to consume: pairing tvalid with a freshly sampled
@@ -492,7 +492,7 @@ initial begin
     do begin
       @(posedge ap_clk);
       idle = 1'b1;
-{% for arg in stream_out_args %}
+{% for arg in args.outputs %}
       if (stream_out_write_{{ arg.ident }}) idle = 1'b0;
 {% endfor %}
     end while (!idle);
@@ -500,7 +500,7 @@ initial begin
   repeat (2) @(posedge ap_clk);
 {% else %}
   wait (interrupt === 1'b1);
-{% if !stream_out_args.is_empty() %}
+{% if !args.outputs.is_empty() %}
   // ap_done says the kernel logic finished, not that its output left the
   // chip: the last beats it wrote can still be sitting in the AXIS adapter
   // FIFOs. Keep clocking until every output stream has been quiet for a few
@@ -519,12 +519,12 @@ initial begin
       drain_cycle_count = drain_cycle_count + 1;
       if (drain_cycle_count > 10000000) begin
         $write("cosim: output stream still has unread beats 10M cycles after kernel completion:");
-{% for arg in stream_out_args %}
+{% for arg in args.outputs %}
         if (stream_out_valid_{{ arg.ident }}) $write(" {{ arg.name }}");
 {% endfor %}
         $fatal(1, " (host read fewer elements than the kernel wrote)");
       end
-{% for arg in stream_out_args %}
+{% for arg in args.outputs %}
       if (stream_out_valid_{{ arg.ident }}) idle_cycles = 0;
 {% endfor %}
     end

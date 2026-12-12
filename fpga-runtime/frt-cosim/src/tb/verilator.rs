@@ -1,39 +1,16 @@
-use askama::Template;
 use std::collections::HashMap;
 
-use crate::error::{CosimError, Result};
-use crate::metadata::{KernelSpec, Mode};
-use crate::tb::names::cpp_identifier;
-use crate::tb::{classify_args, mmap_buses, Dut, MmapArg, MmapBus, Naming, ScalarArg, StreamArg};
-
-/// Verilator exposes every DUT port as a C++ member, so both kinds of name
-/// are the same mangling.
-const NAMING: Naming = Naming {
-    ident: cpp_identifier,
-    port: cpp_identifier,
-};
+use crate::error::Result;
+use crate::metadata::KernelSpec;
+use crate::tb::{Backend, MmapBus};
 
 impl MmapBus<'_> {
-    fn cpp_memory(&self) -> String {
+    pub(super) fn cpp_memory(&self) -> String {
         self.select(
             |base| format!("0x{base:016x}ULL"),
             |arg| format!("mem_{}", arg.ident),
         )
     }
-}
-
-#[derive(Template)]
-#[template(path = "tb_verilator.cpp.j2", escape = "none")]
-struct TbTemplate<'a> {
-    top_name: &'a str,
-    mode: &'a str,
-    mmap_args: &'a [MmapArg],
-    buses: Vec<MmapBus<'a>>,
-    scalar_args: Vec<ScalarArg>,
-    stream_args: Vec<StreamArg>,
-    stream_out_args: Vec<StreamArg>,
-    /// The host reads and writes registers during the run (rings).
-    control: bool,
 }
 
 pub struct VerilatorTbGenerator<'a> {
@@ -56,39 +33,14 @@ impl<'a> VerilatorTbGenerator<'a> {
     }
 
     pub fn render_tb(&self) -> Result<String> {
-        let mode_str = self.spec.mode.as_str();
-
-        let dut = match self.spec.mode {
-            Mode::Hls => Dut::read(self.spec, Dut::parse),
-            Mode::Vitis => Dut::default(),
-        };
-        let (mmap_args, scalar_args, stream_args, stream_out_args) = classify_args(
-            self.spec,
-            self.scalar_values,
-            &dut,
-            self.base_addresses,
-            NAMING,
-        )?;
-
-        let tmpl = TbTemplate {
-            top_name: &self.spec.top_name,
-            mode: mode_str,
-            mmap_args: &mmap_args,
-            buses: mmap_buses(&mmap_args)?,
-            scalar_args,
-            stream_args,
-            stream_out_args,
-            control: !self.spec.rings.is_empty(),
-        };
-        tmpl.render()
-            .map_err(|e| CosimError::Metadata(format!("template render failed: {e}")))
+        Backend::Verilator.render(self.spec, self.base_addresses, self.scalar_values)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::metadata::{ArgKind, ArgSpec};
+    use crate::metadata::{ArgKind, ArgSpec, Mode};
 
     #[test]
     fn control_write_address_does_not_truncate_large_offsets() {

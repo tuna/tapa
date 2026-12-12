@@ -2,7 +2,9 @@ pub(crate) mod names;
 pub mod verilator;
 pub mod xsim;
 
+use askama::Template;
 use regex_lite::Regex;
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::ops::RangeInclusive;
 use std::sync::LazyLock;
@@ -320,25 +322,26 @@ pub(crate) fn resolve_interfaces(spec: &mut KernelSpec) -> Result<()> {
     Ok(())
 }
 
-/// The four groups [`classify_args`] sorts a spec's args into:
-/// mmaps, scalars, input streams, output streams.
-type ClassifiedArgs = (Vec<MmapArg>, Vec<ScalarArg>, Vec<StreamArg>, Vec<StreamArg>);
+#[derive(Default)]
+struct Arguments<'a> {
+    mmaps: Vec<MmapArg<'a>>,
+    scalars: Vec<ScalarArg>,
+    inputs: Vec<StreamArg<'a>>,
+    outputs: Vec<StreamArg<'a>>,
+}
 
-fn classify_args(
-    spec: &KernelSpec,
+fn classify_args<'a>(
+    spec: &'a KernelSpec,
     scalar_values: &HashMap<u32, Vec<u8>>,
     dut: &Dut,
     base_addresses: &HashMap<String, u64>,
-    naming: Naming,
-) -> Result<ClassifiedArgs> {
+    backend: Backend,
+) -> Result<Arguments<'a>> {
     use crate::metadata::{StreamDir, StreamProtocol};
     use names::infer_peek_name;
 
     let pins = dut.pins(spec);
-    let mut mmaps = vec![];
-    let mut scalars = vec![];
-    let mut streams_in = vec![];
-    let mut streams_out = vec![];
+    let mut args = Arguments::default();
 
     for arg in &spec.args {
         match &arg.kind {
@@ -351,11 +354,11 @@ fn classify_args(
                     Mode::Hls => dut.direct_offset(&arg.name, &pins)?,
                     Mode::Vitis => String::new(),
                 };
-                mmaps.push(MmapArg {
-                    name: arg.name.clone(),
-                    ident: (naming.ident)(&arg.name),
-                    offset_port: (naming.port)(&pin),
-                    axi: arg.memory_port().into_owned(),
+                args.mmaps.push(MmapArg {
+                    name: &arg.name,
+                    ident: backend.ident(&arg.name),
+                    offset_port: backend.port(&pin),
+                    axi: arg.memory_port(),
                     data_width: *data_width,
                     addr_width: *addr_width,
                     base_addr: base_addresses.get(&arg.name).copied().unwrap_or(0),
@@ -364,8 +367,8 @@ fn classify_args(
             }
             ArgKind::Scalar { width } => {
                 let registers = required_registers(spec, arg)?;
-                scalars.push(ScalarArg {
-                    port: (naming.port)(pins.scalar(&arg.name).unwrap_or(&arg.name)),
+                args.scalars.push(ScalarArg {
+                    port: backend.port(pins.scalar(&arg.name).unwrap_or(&arg.name)),
                     registers,
                     width: (*width).max(1),
                     bytes: normalized_scalar_bytes(
@@ -397,41 +400,81 @@ fn classify_args(
                     width_bytes * 8
                 };
                 let s = StreamArg {
-                    name: arg.name.clone(),
-                    ident: (naming.ident)(&arg.name),
-                    data: (naming.port)(&data),
-                    valid: naming.signal(base, valid),
-                    ready: naming.signal(base, ready),
-                    last: naming.signal(base, "_TLAST"),
-                    peek: peek.map(|(data, valid)| ((naming.port)(&data), (naming.port)(&valid))),
+                    name: &arg.name,
+                    ident: backend.ident(&arg.name),
+                    data: backend.port(&data),
+                    valid: backend.signal(base, valid),
+                    ready: backend.signal(base, ready),
+                    last: backend.signal(base, "_TLAST"),
+                    peek: peek.map(|(data, valid)| (backend.port(&data), backend.port(&valid))),
                     width_bytes,
                     payload_width_bits,
                     axis,
                 };
                 match dir {
-                    StreamDir::In => streams_in.push(s),
-                    StreamDir::Out => streams_out.push(s),
+                    StreamDir::In => args.inputs.push(s),
+                    StreamDir::Out => args.outputs.push(s),
                 }
             }
         }
     }
-    Ok((mmaps, scalars, streams_in, streams_out))
+    Ok(args)
 }
 
-/// How one backend spells the two kinds of name a testbench needs.
-#[derive(Clone, Copy)]
-pub(crate) struct Naming {
-    /// A bare identifier safe to embed in generated variable names.
-    pub ident: fn(&str) -> String,
-    /// A reference to a port the packaged RTL already declares, in the
-    /// backend's own syntax (escaped Verilog, a C++ member name, …).
-    pub port: fn(&str) -> String,
+#[derive(Template)]
+#[template(
+    source = r#"{% if let Some((dut, control_addr_width)) = xsim -%}
+                    {% include "tb_xsim.sv.j2" %}
+                {%- else -%}
+                    {% include "tb_verilator.cpp.j2" %}
+                {%- endif %}"#,
+    ext = "txt",
+    escape = "none"
+)]
+struct Testbench<'a> {
+    top_name: &'a str,
+    mode: &'a str,
+    /// The host reads and writes registers during the run (rings).
+    control: bool,
+    /// `XSim` declares the control and memory wires with the DUT widths.
+    xsim: Option<(&'a Dut, u32)>,
+    args: &'a Arguments<'a>,
+    buses: Vec<MmapBus<'a>>,
 }
 
-impl Naming {
-    /// The backend spelling of the port named `{name}{suffix}`.
-    fn signal(self, name: &str, suffix: &str) -> String {
-        (self.port)(&format!("{name}{suffix}"))
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Backend {
+    Xsim,
+    Verilator,
+}
+
+impl Backend {
+    fn render(
+        self,
+        spec: &KernelSpec,
+        base_addresses: &HashMap<String, u64>,
+        scalar_values: &HashMap<u32, Vec<u8>>,
+    ) -> Result<String> {
+        let dut = if self == Self::Verilator && spec.mode == Mode::Vitis {
+            Dut::default()
+        } else {
+            Dut::read(spec, Dut::parse)
+        };
+        let args = classify_args(spec, scalar_values, &dut, base_addresses, self)?;
+        let xsim = match self {
+            Self::Xsim => Some((&dut, dut.control_width(&args)?)),
+            Self::Verilator => None,
+        };
+        Testbench {
+            top_name: &spec.top_name,
+            mode: spec.mode.as_str(),
+            control: !spec.rings.is_empty(),
+            xsim,
+            args: &args,
+            buses: mmap_buses(&args.mmaps)?,
+        }
+        .render()
+        .map_err(|e| CosimError::Metadata(format!("template render failed: {e}")))
     }
 }
 
@@ -451,24 +494,24 @@ fn stream_signals(mode: &Mode, writes: bool) -> [&'static str; 3] {
 }
 
 /// One mmap argument as both testbench templates see it.
-pub(crate) struct MmapArg {
+struct MmapArg<'a> {
     /// Raw argument name, as the host runtime knows it.
-    pub name: String,
+    name: &'a str,
     /// Backend identifier used to name this argument's generated state.
-    pub ident: String,
+    ident: String,
     /// Backend spelling of the direct-offset scalar port (`<name>_offset`,
     /// or `<name>_r` on Vitis HLS 2025.1+ modules).
-    pub offset_port: String,
+    offset_port: String,
     /// Unescaped M-AXI bus name. Escaped Verilog includes the pin suffix
     /// inside the escape, while C++ member names share a mangled prefix.
-    pub axi: String,
-    pub data_width: u32,
-    pub addr_width: u32,
-    pub base_addr: u64,
-    pub registers: RangeInclusive<u32>,
+    axi: Cow<'a, str>,
+    data_width: u32,
+    addr_width: u32,
+    base_addr: u64,
+    registers: RangeInclusive<u32>,
 }
 
-impl MmapArg {
+impl MmapArg<'_> {
     fn data_width_bytes(&self) -> usize {
         (self.data_width as usize).div_ceil(8)
     }
@@ -477,12 +520,12 @@ impl MmapArg {
 /// One handshake and queue set per physical port. Arguments retain their
 /// own registers and buffers in host order, independent of bus grouping.
 struct MmapBus<'a> {
-    port: &'a MmapArg,
-    regions: Vec<&'a MmapArg>,
+    port: &'a MmapArg<'a>,
+    regions: Vec<&'a MmapArg<'a>>,
 }
 
-fn mmap_buses(args: &[MmapArg]) -> Result<Vec<MmapBus<'_>>> {
-    let groups = memory_groups(args.iter().map(|arg| (arg.axi.as_str().into(), arg)));
+fn mmap_buses<'a>(args: &'a [MmapArg<'a>]) -> Result<Vec<MmapBus<'a>>> {
+    let groups = memory_groups(args.iter().map(|arg| (arg.axi.as_ref().into(), arg)));
     let mut buses = Vec::with_capacity(groups.len());
     for mut regions in groups {
         let port = regions[0];
@@ -522,12 +565,12 @@ impl MmapBus<'_> {
 }
 
 /// One scalar argument as both testbench templates see it.
-pub(crate) struct ScalarArg {
+struct ScalarArg {
     /// Backend spelling of the DUT port carrying this scalar.
-    pub port: String,
-    pub registers: RangeInclusive<u32>,
-    pub width: u32,
-    pub bytes: Vec<u8>,
+    port: String,
+    registers: RangeInclusive<u32>,
+    width: u32,
+    bytes: Vec<u8>,
 }
 
 impl ScalarArg {
@@ -543,23 +586,23 @@ impl ScalarArg {
 }
 
 /// One stream argument as both testbench templates see it.
-pub(crate) struct StreamArg {
+struct StreamArg<'a> {
     /// Raw argument name, as the host runtime knows it.
-    pub name: String,
+    name: &'a str,
     /// Backend identifier used to name this argument's generated state.
-    pub ident: String,
-    pub data: String,
-    pub valid: String,
-    pub ready: String,
-    pub last: String,
+    ident: String,
+    data: String,
+    valid: String,
+    ready: String,
+    last: String,
     /// The matching data and valid pins of an HLS peek port.
-    pub peek: Option<(String, String)>,
+    peek: Option<(String, String)>,
     /// Payload storage bytes in the host frame, before its EoT/TLAST byte.
-    pub width_bytes: usize,
+    width_bytes: usize,
     /// Exact RTL payload bits, excluding the `ApFifo` `EoT` bit.
-    pub payload_width_bits: usize,
+    payload_width_bits: usize,
     /// True when the stream uses AXI-Stream (Vitis mode).
-    pub axis: bool,
+    axis: bool,
 }
 
 #[cfg(test)]
@@ -587,17 +630,19 @@ mod tests {
         }
     }
 
-    fn classify(spec: &KernelSpec, dut: &Dut) -> crate::error::Result<super::ClassifiedArgs> {
-        let naming = super::Naming {
-            ident: str::to_owned,
-            port: str::to_owned,
-        };
-        classify_args(spec, &HashMap::new(), dut, &HashMap::new(), naming)
+    fn classify<'a>(spec: &'a KernelSpec, dut: &Dut) -> crate::error::Result<super::Arguments<'a>> {
+        classify_args(
+            spec,
+            &HashMap::new(),
+            dut,
+            &HashMap::new(),
+            super::Backend::Xsim,
+        )
     }
 
     fn classify_offsets(spec: &KernelSpec) -> crate::error::Result<Vec<u32>> {
-        let (_, scalars, _, _) = classify(spec, &Dut::default())?;
-        Ok(scalars
+        Ok(classify(spec, &Dut::default())?
+            .scalars
             .iter()
             .map(|scalar| scalar.words().next().unwrap().0)
             .collect())
@@ -659,12 +704,12 @@ mod tests {
         spec.verilog_files.push(rtl.path().to_owned());
         super::resolve_interfaces(&mut spec).unwrap();
         spec.scalar_register_map.insert("data".into(), 0x10);
-        let (memory, _, streams, outputs) = classify(&spec, &Dut::default()).expect("arguments");
-        assert_eq!(memory[0].name, "data");
-        assert_eq!(memory[0].axi, "m_axi_gmem");
-        assert_eq!(streams[0].name, "source");
-        assert_eq!(streams[0].data, "rx_TDATA");
-        assert_eq!(outputs[0].data, "sink_TDATA");
+        let args = classify(&spec, &Dut::default()).expect("arguments");
+        assert_eq!(args.mmaps[0].name, "data");
+        assert_eq!(args.mmaps[0].axi, "m_axi_gmem");
+        assert_eq!(args.inputs[0].name, "source");
+        assert_eq!(args.inputs[0].data, "rx_TDATA");
+        assert_eq!(args.outputs[0].data, "sink_TDATA");
     }
 
     #[test]
@@ -691,19 +736,19 @@ mod tests {
             input [32:0] din_s7_dout, din_peek_dout;
             input din_s7_empty_n, din_peek_empty_n;
             output din_s7_read, din_peek_read;";
-        let (_, scalars, inputs, _) = classify(&spec, &Dut::parse(ports)).unwrap();
-        assert_eq!(scalars[0].port, "din_s_r");
-        assert_eq!(scalars[1].port, "din_peek_dout_r");
-        assert_eq!(inputs[0].name, "din_s");
-        assert_eq!(inputs[0].data, "din_s7_dout");
+        let args = classify(&spec, &Dut::parse(ports)).unwrap();
+        assert_eq!(args.scalars[0].port, "din_s_r");
+        assert_eq!(args.scalars[1].port, "din_peek_dout_r");
+        assert_eq!(args.inputs[0].name, "din_s");
+        assert_eq!(args.inputs[0].data, "din_s7_dout");
         assert_eq!(
-            inputs[0].peek.as_ref().expect("peek pins").0,
+            args.inputs[0].peek.as_ref().expect("peek pins").0,
             "din_peek_dout"
         );
         let partial = ports.replace(", din_peek_read", "");
-        let (_, scalars, inputs, _) = classify(&spec, &Dut::parse(&partial)).unwrap();
-        assert_eq!(scalars[1].port, "din_peek_dout");
-        assert!(inputs[0].peek.is_none(), "a scalar is not a peek port");
+        let args = classify(&spec, &Dut::parse(&partial)).unwrap();
+        assert_eq!(args.scalars[1].port, "din_peek_dout");
+        assert!(args.inputs[0].peek.is_none(), "a scalar is not a peek port");
         let ambiguous =
             format!("{ports} input [32:0] din_s9_dout; input din_s9_empty_n; output din_s9_read;");
         let Err(error) = classify(&spec, &Dut::parse(&ambiguous)) else {
@@ -730,9 +775,13 @@ mod tests {
         }
         let ports = "input [31:0] data_offset, data_r_r, data_r1, data_r2;";
         let dut = Dut::parse(&format!("{ports} input [63:0] data_r3;"));
-        let (mmaps, scalars, _, _) = classify(&spec, &dut).unwrap();
-        assert_eq!(mmaps[0].offset_port, "data_r3");
-        let signals = scalars.into_iter().map(|arg| arg.port).collect::<Vec<_>>();
+        let args = classify(&spec, &dut).unwrap();
+        assert_eq!(args.mmaps[0].offset_port, "data_r3");
+        let signals = args
+            .scalars
+            .into_iter()
+            .map(|arg| arg.port)
+            .collect::<Vec<_>>();
         assert_eq!(signals, ["data_offset", "data_r_r", "data_r1", "data_r2"]);
         for pins in [
             ports.to_owned(),

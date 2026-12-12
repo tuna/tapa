@@ -103,7 +103,7 @@ struct AxiWriteReq {
   uint8_t size;
 };
 
-{% for bus in buses %}{% let arg = bus.port %}{% let axi = self::cpp_identifier(arg.axi) %}
+{% for bus in buses %}{% let arg = bus.port %}{% let axi = self::Backend::Verilator.ident(arg.axi) %}
 {% for region in bus.regions %}static MemRegion mem_{{ region.ident }}(0x{{ "{:016x}"|format(region.base_addr) }}ULL);
 {% endfor %}static std::deque<AxiReadReq<std::remove_reference_t<decltype(dut->{{ axi }}_ARID)>>> rd_q_{{ arg.ident }};
 static bool rd_have_data_{{ arg.ident }} = false;
@@ -111,7 +111,7 @@ static std::deque<AxiWriteReq<std::remove_reference_t<decltype(dut->{{ axi }}_AW
 static std::deque<std::remove_reference_t<decltype(dut->{{ axi }}_AWID)>> b_q_{{ arg.ident }};
 {% endfor %}
 
-{% for arg in stream_args %}
+{% for arg in args.inputs %}
 static bool stream_in_have_{{ arg.ident }} = false;
 {% if mode == "hls" %}
 static bool stream_in_consumed_{{ arg.ident }} = false;
@@ -127,11 +127,11 @@ static void tick() {
 {% if mode == "hls" %}
     // Capture the handshake at this edge. The state after the edge may
     // request another read before its payload has actually been consumed.
-{% for arg in stream_args %}
+{% for arg in args.inputs %}
     stream_in_consumed_{{ arg.ident }} = stream_in_have_{{ arg.ident }} && dut->{{ arg.ready }};
 {% endfor %}
 {% endif %}
-{% for bus in buses %}{% let arg = bus.port %}{% let axi = self::cpp_identifier(arg.axi) %}
+{% for bus in buses %}{% let arg = bus.port %}{% let axi = self::Backend::Verilator.ident(arg.axi) %}
     if (dut->{{ axi }}_ARVALID && dut->{{ axi }}_ARREADY) {
       rd_q_{{ arg.ident }}.push_back({dut->{{ axi }}_ARADDR, (uint8_t)dut->{{ axi }}_ARLEN,
                                       dut->{{ axi }}_ARID, 0, (uint8_t)dut->{{ axi }}_ARSIZE});
@@ -165,12 +165,12 @@ static void tick() {
     }
 {% endfor %}
 {% if mode == "vitis" %}
-{% for arg in stream_args %}
+{% for arg in args.inputs %}
     if (stream_in_have_{{ arg.ident }} && dut->{{ arg.valid }} && dut->{{ arg.ready }}) {
       stream_in_have_{{ arg.ident }} = false;
     }
 {% endfor %}
-{% for arg in stream_out_args %}
+{% for arg in args.outputs %}
     if (dut->{{ arg.valid }} && dut->{{ arg.ready }}) {
       std::array<uint8_t, {{ arg.width_bytes + 1 }}> stream_out_bytes_{{ arg.ident }}{};
       std::memcpy(stream_out_bytes_{{ arg.ident }}.data(), &dut->{{ arg.data }}, {{ arg.width_bytes }});
@@ -189,7 +189,7 @@ static void tick() {
 }
 
 static void service_all_axi() {
-{% for bus in buses %}{% let arg = bus.port %}{% let axi = self::cpp_identifier(arg.axi) %}
+{% for bus in buses %}{% let arg = bus.port %}{% let axi = self::Backend::Verilator.ident(arg.axi) %}
   // ---- AR channel: advertise available queue capacity ----
   dut->{{ axi }}_ARREADY = (int(rd_q_{{ arg.ident }}.size()) < kMaxOutstanding) ? 1 : 0;
   // ---- R channel: serve head of read queue ----
@@ -304,7 +304,7 @@ static bool serve_control() {
 
 static void service_streams() {
 {% if mode == "hls" %}
-{% for arg in stream_args %}
+{% for arg in args.inputs %}
   stream_in_have_{{ arg.ident }} = tapa_stream_istream_step(
       "{{ arg.name }}",
       stream_in_consumed_{{ arg.ident }},
@@ -328,7 +328,7 @@ static void service_streams() {
 {% endif %}
   }
 {% endfor %}
-{% for arg in stream_out_args %}
+{% for arg in args.outputs %}
   std::array<uint8_t, {{ arg.width_bytes + 1 }}> stream_out_bytes_{{ arg.ident }}{};
   std::memcpy(stream_out_bytes_{{ arg.ident }}.data(), &dut->{{ arg.data }}, {{ arg.payload_width_bits.div_ceil(8) }});
 {% if arg.payload_width_bits % 8 != 0 %}
@@ -338,7 +338,7 @@ static void service_streams() {
   dut->{{ arg.ready }} = tapa_hls_stream_ostream_step("{{ arg.name }}", dut->{{ arg.valid }}, stream_out_bytes_{{ arg.ident }}.data()) ? 1 : 0;
 {% endfor %}
 {% else %}
-{% for arg in stream_args %}
+{% for arg in args.inputs %}
   if (!stream_in_have_{{ arg.ident }}) {
     stream_in_have_{{ arg.ident }} = tapa_stream_try_read("{{ arg.name }}", stream_in_data_{{ arg.ident }}.data());
   }
@@ -352,14 +352,14 @@ static void service_streams() {
     std::memcpy(&dut->{{ arg.data }}, stream_in_data_{{ arg.ident }}.data(), {{ arg.width_bytes }});
   }
 {% endfor %}
-{% for arg in stream_out_args %}
+{% for arg in args.outputs %}
   bool can_write_{{ arg.ident }} = tapa_stream_can_write("{{ arg.name }}");
   dut->{{ arg.ready }} = can_write_{{ arg.ident }} ? 1 : 0;
 {% endfor %}
 {% endif %}
 }
 
-{% if !stream_out_args.is_empty() %}
+{% if !args.outputs.is_empty() %}
 // Kernel completion says the kernel logic finished, not that its output left
 // the chip: the last beats it wrote can still be sitting in the output FIFOs.
 // Keep clocking until every output stream has been quiet for a few cycles, or
@@ -387,7 +387,7 @@ static void drain_output_streams() {
     if (++drain_cycle_count > kDrainCycleLimit) {
       std::cerr << "cosim: output stream still has unread beats "
                 << kDrainCycleLimit << " cycles after kernel completion:";
-{% for arg in stream_out_args %}
+{% for arg in args.outputs %}
 
       if (dut->{{ arg.valid }}) std::cerr << " {{ arg.name }}";
 
@@ -396,7 +396,7 @@ static void drain_output_streams() {
                 << std::endl;
       exit(EXIT_FAILURE);
     }
-{% for arg in stream_out_args %}
+{% for arg in args.outputs %}
 
     if (dut->{{ arg.valid }}) idle_cycles = 0;
 
@@ -421,7 +421,7 @@ int main(int argc, char** argv) {
   dut->s_axi_control_BREADY = 0;
   dut->s_axi_control_RREADY = 0;
 {% endif %}
-{% for bus in buses %}{% let arg = bus.port %}{% let axi = self::cpp_identifier(arg.axi) %}
+{% for bus in buses %}{% let arg = bus.port %}{% let axi = self::Backend::Verilator.ident(arg.axi) %}
   dut->{{ axi }}_ARREADY = 0;
   dut->{{ axi }}_RVALID = 0;
 {% if arg.data_width_bytes() > 8 %}
@@ -438,15 +438,15 @@ int main(int argc, char** argv) {
   dut->ap_rst_n = 1;
   for (int i = 0; i < 5; ++i) tick();
 
-{% for arg in mmap_args %}
+{% for arg in args.mmaps %}
   mem_{{ arg.ident }}.attach("{{ arg.name }}");
 {% endfor %}
 
 {% if mode == "hls" %}
-{% for arg in mmap_args %}
+{% for arg in args.mmaps %}
   dut->{{ arg.offset_port }} = 0x{{ "{:016x}"|format(arg.base_addr) }}ULL;
 {% endfor %}
-{% for arg in scalar_args %}
+{% for arg in args.scalars %}
   {
     const uint8_t scalar_bytes[] = { {% for byte in arg.bytes %}0x{{ "{:02x}"|format(byte) }}{% if !loop.last %}, {% endif %}{% endfor %} };
     std::memset(&dut->{{ arg.port }}, 0, sizeof(dut->{{ arg.port }}));
@@ -462,11 +462,11 @@ int main(int argc, char** argv) {
 {% else %}
   ctrl_write(0x04, 1);
   ctrl_write(0x08, 1);
-{% for arg in mmap_args %}
+{% for arg in args.mmaps %}
   ctrl_write(0x{{ "{:02x}"|format(arg.registers.start()) }}, (uint32_t)(0x{{ "{:016x}"|format(arg.base_addr) }}ULL));
   ctrl_write(0x{{ "{:02x}"|format(arg.registers.end()) }}, (uint32_t)(0x{{ "{:016x}"|format(arg.base_addr) }}ULL >> 32));
 {% endfor %}
-{% for arg in scalar_args %}
+{% for arg in args.scalars %}
 {% for (offset, value) in arg.words() %}
   ctrl_write(0x{{ "{:02x}"|format(offset) }}, 0x{{ "{:08x}"|format(value) }});
 {% endfor %}
@@ -515,7 +515,7 @@ int main(int argc, char** argv) {
   }
 {% endif %}
 
-{% if !stream_out_args.is_empty() %}
+{% if !args.outputs.is_empty() %}
   drain_output_streams();
 {% endif %}
 

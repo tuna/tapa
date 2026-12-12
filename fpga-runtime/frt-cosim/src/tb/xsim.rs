@@ -5,24 +5,41 @@ use tapa_protocol::{AxiPort, AxiWidth, PortDir, AXI_ADDR_WIDTH};
 
 use crate::error::{CosimError, Result};
 use crate::metadata::KernelSpec;
-use crate::tb::names::{escape_verilog_identifier, verilator_identifier};
-use crate::tb::{classify_args, mmap_buses, Dut, MmapArg, MmapBus, Naming, ScalarArg, StreamArg};
-
-/// xsim drives the DUT through escaped Verilog port references, while the
-/// testbench state it declares around them must stay bare identifiers.
-const NAMING: Naming = Naming {
-    ident: verilator_identifier,
-    port: escape_verilog_identifier,
-};
+use crate::tb::{Arguments, Backend, Dut, MmapArg, MmapBus};
 
 impl Dut {
-    fn axi_width(&self, arg: &MmapArg, suffix: &str) -> usize {
+    pub(super) fn control_width(&self, args: &Arguments) -> Result<u32> {
+        // Include the fixed control and interrupt registers through 0x0c.
+        let required_control_width = args
+            .mmaps
+            .iter()
+            .map(|a| a.registers.end())
+            .chain(args.scalars.iter().map(|a| a.registers.end()))
+            .copied()
+            .fold(0x0c, u32::max)
+            .bit_width();
+        match self.control_width {
+            Some(declared) if declared < required_control_width => {
+                Err(CosimError::Metadata(format!(
+                    "packaged control address port is {declared} bits, but register offsets require {required_control_width} bits"
+                )))
+            }
+            Some(declared) => Ok(declared),
+            None => Ok(required_control_width.max(8)),
+        }
+    }
+
+    pub(super) fn axi_width(&self, arg: &MmapArg, suffix: &str) -> usize {
         self.width(&format!("{}{suffix}", arg.axi)).unwrap_or(1)
     }
 }
 
-impl MmapArg {
-    fn declaration(&self, port: &AxiPort, &(id_width, lock_width): &(usize, usize)) -> String {
+impl MmapArg<'_> {
+    pub(super) fn declaration(
+        &self,
+        port: &AxiPort,
+        &(id_width, lock_width): &(usize, usize),
+    ) -> String {
         // Keep a packed range for parameterized pins even at one bit.
         // AXI3 modules declare two-bit LOCK signals instead of AXI4's one.
         let width = match port.width_rule() {
@@ -46,7 +63,7 @@ impl MmapArg {
 }
 
 impl MmapBus<'_> {
-    fn sv_memory(&self) -> String {
+    pub(super) fn sv_memory(&self) -> String {
         if self.regions.len() == 1 {
             return format!("\"{}\"", self.port.name);
         }
@@ -55,22 +72,6 @@ impl MmapBus<'_> {
             |arg| format!("string'(\"{}\")", arg.name),
         )
     }
-}
-
-#[derive(Template)]
-#[template(path = "tb_xsim.sv.j2", escape = "none")]
-struct SvTemplate<'a> {
-    top_name: &'a str,
-    mode: &'a str,
-    control_addr_width: u32,
-    dut: Dut,
-    mmap_args: &'a [MmapArg],
-    buses: Vec<MmapBus<'a>>,
-    scalar_args: Vec<ScalarArg>,
-    stream_args: Vec<StreamArg>,
-    stream_out_args: Vec<StreamArg>,
-    /// The host reads and writes registers during the run (rings).
-    control: bool,
 }
 
 #[derive(Template)]
@@ -130,47 +131,7 @@ impl<'a> XsimTbGenerator<'a> {
     }
 
     pub fn render_tb(&self) -> Result<String> {
-        let dut = Dut::read(self.spec, Dut::parse);
-        let (mmap_args, scalar_args, stream_args, stream_out_args) = classify_args(
-            self.spec,
-            self.scalar_values,
-            &dut,
-            self.base_addresses,
-            NAMING,
-        )?;
-        let mode = self.spec.mode.as_str();
-        // Include the fixed control and interrupt registers through 0x0c.
-        let required_control_width = mmap_args
-            .iter()
-            .map(|a| a.registers.end())
-            .chain(scalar_args.iter().map(|a| a.registers.end()))
-            .copied()
-            .fold(0x0c, u32::max)
-            .bit_width();
-        let control_addr_width = match dut.control_width {
-            Some(declared) if declared < required_control_width => {
-                return Err(CosimError::Metadata(format!(
-                    "packaged control address port is {declared} bits, but register offsets require {required_control_width} bits"
-                )));
-            }
-            Some(declared) => declared,
-            None => required_control_width.max(8),
-        };
-        let template = SvTemplate {
-            top_name: &self.spec.top_name,
-            mode,
-            control_addr_width,
-            dut,
-            mmap_args: &mmap_args,
-            buses: mmap_buses(&mmap_args)?,
-            scalar_args,
-            stream_args,
-            stream_out_args,
-            control: !self.spec.rings.is_empty(),
-        };
-        template
-            .render()
-            .map_err(|e| CosimError::Metadata(format!("template render failed: {e}")))
+        Backend::Xsim.render(self.spec, self.base_addresses, self.scalar_values)
     }
 
     pub fn render_tcl(&self, tb_dir: &Path) -> Result<String> {
