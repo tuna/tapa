@@ -165,21 +165,14 @@ impl Solver for ChooseSolver {
             }
         }
 
-        // Report the true objective so the incumbent validates fully.
-        let mut objective = model.objective.constant;
-        for (coefficient, var) in &model.objective.terms {
-            objective += coefficient * values[var];
-        }
-        let solution = LpSolution {
+        let mut solution = LpSolution {
             status: LpStatus::Optimal,
-            objective,
+            objective: 0.0,
             values,
         };
-        if let Err(error) = solution.validate_for(model) {
-            panic!(
-                "ChooseSolver produced an incumbent that violates its model: {error}; give the test feasible preferences"
-            );
-        }
+        solution.objective = solution.checked_objective(model).unwrap_or_else(|error| {
+            panic!("ChooseSolver produced an incumbent that violates its model: {error}; give the test feasible preferences")
+        });
         Ok(solution)
     }
 }

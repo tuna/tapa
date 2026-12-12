@@ -4,11 +4,11 @@
 use std::collections::HashMap;
 use std::time::Duration;
 
-use crate::solver::model::{Comparison, LpModel, LpVar, VarKind};
+use crate::solver::model::{Comparison, LinExpr, LpModel, LpVar, VarKind};
 
 /// Tolerance used when checking CBC's decimal solution-file output. The
 /// formulations' one-of-k readback shares it, so a value accepted by
-/// [`LpSolution::validate_for`] also reads back as a valid selection.
+/// [`LpSolution::checked_objective`] also reads back as a valid selection.
 pub(crate) const SOLUTION_TOLERANCE: f64 = 1e-6;
 
 /// The outcome status the solver reports.
@@ -54,17 +54,9 @@ impl LpSolution {
         matches!(self.status, LpStatus::Optimal | LpStatus::Feasible)
     }
 
-    /// Verify that a claimed incumbent is complete, finite, in-domain,
-    /// integral, feasible, and has the reported objective value.
-    pub(crate) fn validate_for(&self, model: &LpModel) -> Result<(), SolverError> {
-        if !self.is_found() {
-            return Ok(());
-        }
-        if !self.objective.is_finite() {
-            return Err(SolverError::InvalidSolution(
-                "the incumbent objective is not finite".to_string(),
-            ));
-        }
+    /// Verify the incumbent and return the model cost of its assignment.
+    /// Each backend checks its reported cost against this value.
+    pub(crate) fn checked_objective(&self, model: &LpModel) -> Result<f64, SolverError> {
         if self.values.len() != model.vars.len() {
             return Err(SolverError::InvalidSolution(format!(
                 "the incumbent contains {} values for a {}-variable model",
@@ -101,8 +93,8 @@ impl LpSolution {
         }
 
         for constraint in &model.constraints {
-            let lhs = evaluate(&constraint.expr, &self.values)?;
-            let tolerance = constraint_tolerance(&constraint.expr, &self.values, constraint.rhs)?;
+            let (lhs, activity) = self.evaluate(&constraint.expr)?;
+            let tolerance = scaled_tolerance([activity, constraint.rhs]);
             let satisfied = match constraint.op {
                 Comparison::Le => lhs <= constraint.rhs + tolerance,
                 Comparison::Eq => (lhs - constraint.rhs).abs() <= tolerance,
@@ -115,69 +107,37 @@ impl LpSolution {
             }
         }
 
-        let objective = evaluate(&model.objective, &self.values)?;
-        if (objective - self.objective).abs() > scaled_tolerance([objective, self.objective]) {
-            return Err(SolverError::InvalidSolution(format!(
-                "reported objective {} does not match evaluated objective {objective}",
-                self.objective,
-            )));
+        self.evaluate(&model.objective).map(|(value, _)| value)
+    }
+
+    // A small residual can come from cancellation of large terms. Accumulate
+    // absolute activity alongside the sum so each variable is read only once.
+    fn evaluate(&self, expression: &LinExpr) -> Result<(f64, f64), SolverError> {
+        let mut value = expression.constant;
+        let mut activity = value.abs();
+        for (coefficient, var) in &expression.terms {
+            let variable = self.values.get(var).ok_or_else(|| {
+                SolverError::InvalidSolution(format!("the incumbent omitted variable x{}", var.0))
+            })?;
+            let term = coefficient * variable;
+            value += term;
+            activity += term.abs();
         }
-        Ok(())
+        if !value.is_finite() || !activity.is_finite() {
+            return Err(SolverError::InvalidSolution(
+                "evaluating the incumbent produced a non-finite value".to_string(),
+            ));
+        }
+        Ok((value, activity))
     }
 }
 
-pub(super) fn evaluate(
-    expression: &crate::solver::model::LinExpr,
-    values: &HashMap<LpVar, f64>,
-) -> Result<f64, SolverError> {
-    let mut result = expression.constant;
-    for (coefficient, var) in &expression.terms {
-        let value = values.get(var).copied().ok_or_else(|| {
-            SolverError::InvalidSolution(format!("the incumbent omitted variable x{}", var.0))
-        })?;
-        result += coefficient * value;
-    }
-    if !result.is_finite() {
-        return Err(SolverError::InvalidSolution(
-            "evaluating the incumbent produced a non-finite value".to_string(),
-        ));
-    }
-    Ok(result)
-}
-
-fn scaled_tolerance(values: impl IntoIterator<Item = f64>) -> f64 {
+pub(super) fn scaled_tolerance(values: impl IntoIterator<Item = f64>) -> f64 {
     let scale = values
         .into_iter()
         .filter(|value| value.is_finite())
         .fold(1.0_f64, |scale, value| scale.max(value.abs()));
     SOLUTION_TOLERANCE * scale
-}
-
-fn constraint_tolerance(
-    expression: &crate::solver::model::LinExpr,
-    values: &HashMap<LpVar, f64>,
-    rhs: f64,
-) -> Result<f64, SolverError> {
-    // A small row residual can be the cancellation of much larger terms, so
-    // scale it by absolute row activity rather than by the residual itself.
-    let absolute_activity = expression.terms.iter().try_fold(
-        expression.constant.abs(),
-        |activity, (coefficient, var)| {
-            let value = values.get(var).copied().ok_or_else(|| {
-                SolverError::InvalidSolution(format!("the incumbent omitted variable x{}", var.0))
-            })?;
-            let activity = activity + (coefficient * value).abs();
-            if activity.is_finite() {
-                Ok(activity)
-            } else {
-                Err(SolverError::InvalidSolution(
-                    "evaluating the incumbent constraint scale produced a non-finite value"
-                        .to_string(),
-                ))
-            }
-        },
-    )?;
-    Ok(scaled_tolerance([absolute_activity, rhs]))
 }
 
 /// Tunable limits handed to a [`Solver`].
@@ -263,7 +223,6 @@ pub trait Solver {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::solver::model::LinExpr;
 
     fn binary_model() -> (LpModel, LpVar) {
         let mut model = LpModel::new();
@@ -332,7 +291,7 @@ mod tests {
             values: HashMap::new(),
         };
         assert!(matches!(
-            missing.validate_for(&model),
+            missing.checked_objective(&model),
             Err(SolverError::InvalidSolution(_))
         ));
 
@@ -342,7 +301,7 @@ mod tests {
             values: HashMap::from([(x, 0.5)]),
         };
         assert!(matches!(
-            fractional.validate_for(&model),
+            fractional.checked_objective(&model),
             Err(SolverError::InvalidSolution(_))
         ));
 
@@ -352,7 +311,7 @@ mod tests {
             values: HashMap::from([(x, 0.0)]),
         };
         assert!(matches!(
-            infeasible.validate_for(&model),
+            infeasible.checked_objective(&model),
             Err(SolverError::InvalidSolution(_))
         ));
     }
@@ -365,19 +324,22 @@ mod tests {
             objective: 1.0,
             values: HashMap::from([(x, 1.0)]),
         };
-        incumbent.validate_for(&model).expect("valid incumbent");
+        incumbent
+            .checked_objective(&model)
+            .expect("valid incumbent");
         assert!(incumbent.is_found());
     }
 
     #[test]
     fn incumbent_validation_accepts_scaled_constraint_rounding_residual() {
         let (model, incumbent) = bound_model_with_reported_max(0.283_873_41);
-        let evaluated_residual =
-            evaluate(&model.constraints[0].expr, &incumbent.values).expect("finite residual");
+        let (evaluated_residual, _) = incumbent
+            .evaluate(&model.constraints[0].expr)
+            .expect("finite residual");
         assert!((evaluated_residual - 0.000_015_430_000_075_866_7).abs() < 1e-15);
         assert!(evaluated_residual > SOLUTION_TOLERANCE);
         incumbent
-            .validate_for(&model)
+            .checked_objective(&model)
             .expect("scaled decimal-output residual is feasible");
     }
 
@@ -386,7 +348,7 @@ mod tests {
         let reported_max = (1_498.0 - 0.01) / 5_277.0;
         let (model, incumbent) = bound_model_with_reported_max(reported_max);
         assert!(matches!(
-            incumbent.validate_for(&model),
+            incumbent.checked_objective(&model),
             Err(SolverError::InvalidSolution(_))
         ));
     }

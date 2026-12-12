@@ -12,7 +12,9 @@ use std::process::Command;
 
 use crate::solver::lp_writer::write_cplex_lp;
 use crate::solver::model::{LpModel, LpVar};
-use crate::solver::solve::{evaluate, LpSolution, LpStatus, SolveOpts, Solver, SolverError};
+use crate::solver::solve::{
+    scaled_tolerance, LpSolution, LpStatus, SolveOpts, Solver, SolverError,
+};
 
 /// Tuned CBC options for deterministic floorplanning solves.
 const TUNED_OPTIONS: &[&str] = &[
@@ -116,37 +118,25 @@ impl CbcSolver {
     }
 }
 
-/// Validate CBC's incumbent and normalize its objective to the model value.
-///
-/// CBC releases disagree on whether the affine constant in an LP objective is
-/// included in the solution-file header.  Validate the reported value first,
-/// then try the convention that omits the constant.  Both paths use the same
-/// strict incumbent validation, so malformed output still fails closed.
+/// CBC versions differ on including the objective constant in the header.
+/// Check both conventions against one validated assignment and always
+/// return the full model cost, including when the two agree within tolerance.
 fn validate_solution(mut solution: LpSolution, model: &LpModel) -> Result<LpSolution, SolverError> {
-    let Err(reported_error) = solution.validate_for(model) else {
-        return canonicalize_objective(solution, model);
-    };
-
     if solution.is_found() {
+        let objective = solution.checked_objective(model)?;
         let reported = solution.objective;
-        // CBC releases disagree on whether the affine constant is part of the
-        // reported objective; try the constant-omitted convention.
-        solution.objective = reported + model.objective.constant;
-        if solution.validate_for(model).is_ok() {
-            return canonicalize_objective(solution, model);
+        if ![reported, reported + model.objective.constant]
+            .into_iter()
+            .any(|value| {
+                value.is_finite()
+                    && (objective - value).abs() <= scaled_tolerance([objective, value])
+            })
+        {
+            return Err(SolverError::InvalidSolution(format!(
+                "reported objective {reported} does not match evaluated objective {objective}",
+            )));
         }
-        solution.objective = reported;
-    }
-
-    Err(reported_error)
-}
-
-fn canonicalize_objective(
-    mut solution: LpSolution,
-    model: &LpModel,
-) -> Result<LpSolution, SolverError> {
-    if solution.is_found() {
-        solution.objective = evaluate(&model.objective, &solution.values)?;
+        solution.objective = objective;
     }
     Ok(solution)
 }
@@ -405,7 +395,7 @@ Optimal - objective value 12.00000000
         )
         .expect("all-column output");
         complete
-            .validate_for(&model)
+            .checked_objective(&model)
             .expect("valid complete result");
         assert!(approx(complete.value(zero), 0.0));
 
@@ -416,7 +406,7 @@ Optimal - objective value 12.00000000
         )
         .expect("syntactically valid but incomplete output");
         assert!(matches!(
-            incomplete.validate_for(&model),
+            incomplete.checked_objective(&model),
             Err(SolverError::InvalidSolution(_))
         ));
     }
@@ -462,7 +452,7 @@ Optimal - objective value 12.00000000
     #[test]
     fn negated_minimize_objective_is_rejected() {
         // A report whose objective contradicts the model value must stay
-        // rejected: the constant-omitted retry cannot rescue it.
+        // rejected: omitting the constant cannot rescue it.
         let mut model = LpModel::new();
         let x = model.add_binary("x");
         model.set_objective(LinExpr::sum([(2.0, x)]));
