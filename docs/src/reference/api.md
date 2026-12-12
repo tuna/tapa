@@ -352,7 +352,9 @@ Each form passes the same buffer addresses, element counts, and direction hints.
 
 ### `tapa::aligned_allocator<T>`
 
-STL-compatible allocator that returns page-aligned memory suitable for DMA transfers. Use this with `std::vector` when allocating host buffers that will be passed to a kernel.
+STL-compatible allocator that returns page-aligned memory for host
+buffers passed to a kernel. See [Aligned allocator](../concepts/mmap.md#aligned-allocator)
+for when XRT can use the buffer directly.
 
 ```cpp
 std::vector<float, tapa::aligned_allocator<float>> buf(n);

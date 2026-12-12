@@ -12,9 +12,9 @@ DEFINE_string(bitstream, "", "path to bitstream file, run csim if empty");
 int main(int argc, char* argv[]) {
   gflags::ParseCommandLineFlags(&argc, &argv, /*remove_flags=*/true);
 
-  const int n = argc > 1 ? atoi(argv[1]) : 64;
-  std::vector<vec16i> input(n);
-  std::vector<vec16i> output(n);
+  // Cross the 4 KiB boundary with aligned buffers on both XRT transfers.
+  const int n = argc > 1 ? atoi(argv[1]) : 65;
+  std::vector<vec16i, tapa::aligned_allocator<vec16i>> input(n), output(n);
   for (int i = 0; i < n; ++i) {
     for (int lane = 0; lane < vec16i::length; ++lane) {
       input[i].set(lane, static_cast<int32_t>(i * vec16i::length + lane) - 128);

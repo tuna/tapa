@@ -83,9 +83,8 @@ tapa::invoke(
 
 ## Aligned allocator
 
-If the host `std::vector` is not page-aligned, the TAPA runtime must make an
-extra copy when transferring data to the FPGA. Use `tapa::aligned_allocator<T>`
-to avoid this:
+XRT can use a page-aligned host buffer directly on a PCIe card. Give the
+vector a `tapa::aligned_allocator<T>` to avoid an alignment-related copy.
 
 ```cpp
 std::vector<float, tapa::aligned_allocator<float>> a(n);
@@ -93,7 +92,11 @@ std::vector<float, tapa::aligned_allocator<float>> b(n);
 std::vector<float, tapa::aligned_allocator<float>> c(n);
 ```
 
-This allows XRT to use the allocation without an alignment-related copy.
+On an embedded Arm host such as the VCK190, the device also needs a
+physically contiguous buffer. Alignment alone cannot guarantee this
+across pages. TAPA stages buffers larger than 4 KiB through XRT-owned
+memory on AArch64, even when the host pointer is aligned. Transfer
+directions still follow the `mmap` access mode.
 
 ---
 

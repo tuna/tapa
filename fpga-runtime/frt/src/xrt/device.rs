@@ -19,9 +19,8 @@ use std::time::Instant;
 
 use crate::elapsed_ns;
 
-/// A host buffer and the XRT buffer object the kernel sees. A page-aligned
-/// host buffer backs its buffer object directly; any other is staged
-/// through a device-side copy.
+/// A host buffer and the XRT buffer object the kernel sees. Staged
+/// bindings copy between host storage and XRT-owned memory on transfer.
 struct BufferBinding {
     host: HostBuffer,
     bo: Owned,
@@ -509,7 +508,10 @@ impl Device for XrtDevice {
         let group = unsafe { (self.api.kernel_arg_group_id)(self.kernel.raw(), arg) };
         let group = u32::try_from(group)
             .map_err(|e| FrtError::Xrt(format!("argument {index} has no memory bank: {e}")))?;
-        let staged = !(ptr as usize).is_multiple_of(USER_PTR_ALIGNMENT);
+        // The embedded ZOCL driver needs one physically contiguous range.
+        // An aligned host allocation only guarantees that for one page.
+        let staged = !ptr.addr().is_multiple_of(USER_PTR_ALIGNMENT)
+            || (cfg!(target_arch = "aarch64") && bytes > USER_PTR_ALIGNMENT);
         let bo = if bytes == 0 {
             // No transfer touches it (see `write_to_device`).
             // SAFETY: live device handle.
