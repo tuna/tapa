@@ -56,33 +56,6 @@ pub fn infer_peek_name(stream_name: &str) -> String {
     format!("{stream_name}_peek")
 }
 
-pub(super) fn stream_peek_ports_exist(top_file: &[String], peek_name: &str) -> bool {
-    crate::tb::port_declaration(top_file, &format!("{peek_name}_dout")).is_some()
-        && crate::tb::port_declaration(top_file, &format!("{peek_name}_empty_n")).is_some()
-}
-
-/// HLS packages one module per file; probes must inspect the DUT's file.
-pub(super) fn top_module_contents<'a>(
-    verilog_contents: &'a [String],
-    top_name: &str,
-) -> &'a [String] {
-    static MODULE_DECL: std::sync::LazyLock<regex_lite::Regex> = std::sync::LazyLock::new(|| {
-        regex_lite::Regex::new(
-            r"(?ms)^\s*(?:\(\*.*?\*\)\s*)*module\s+(\\[^\s]+|[^\s(#;]+)(?:\s|[#(;])",
-        )
-        .unwrap()
-    });
-    verilog_contents
-        .iter()
-        .find(|text| {
-            let code = crate::tb::verilog_code(text);
-            MODULE_DECL
-                .captures_iter(&code)
-                .any(|decl| decl[1].strip_prefix('\\').unwrap_or(&decl[1]) == top_name)
-        })
-        .map_or(&[], std::slice::from_ref)
-}
-
 fn is_bare_verilog_identifier(name: &str) -> bool {
     let mut chars = name.chars();
     let Some(first) = chars.next() else {
@@ -138,15 +111,17 @@ mod tests {
             let rtl = vec![
                 "module \\Top#Child (input [31:0] stream_dout, stream_peek_dout, input stream_peek_empty_n); endmodule".to_owned(),
                 "module TopChild (input [31:0] stream_dout, stream_peek_dout, input stream_peek_empty_n); endmodule".to_owned(),
-                format!("module {module_name} (input [7:0] stream_dout); endmodule"),
+                format!("module Shadow(input [63:0] mem_offset); endmodule module {module_name} (input [7:0] stream_dout, input [63:0] mem_r); endmodule"),
             ];
+            let dut = crate::tb::Dut::find(rtl, "Top");
+            assert_eq!(dut.direct_offset("mem"), "mem_r");
             assert_eq!(
-                crate::tb::port_declaration(top_module_contents(&rtl, "Top"), "stream_dout"),
+                dut.width("stream_dout"),
                 Some(8),
                 "DUT {module_name} must supply its own stream width"
             );
             assert!(
-                !stream_peek_ports_exist(top_module_contents(&rtl, "Top"), "stream_peek"),
+                !dut.has_peek("stream_peek"),
                 "DUT {module_name} must not inherit another module's peek ports"
             );
         }

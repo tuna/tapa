@@ -5,9 +5,7 @@ use std::path::{Path, PathBuf};
 use crate::error::{CosimError, Result};
 use crate::metadata::KernelSpec;
 use crate::tb::names::{escape_verilog_identifier, verilator_identifier};
-use crate::tb::{
-    classify_args, control_addr_width, read_verilog_contents, MmapArg, Naming, ScalarArg, StreamArg,
-};
+use crate::tb::{classify_args, control_addr_width, Dut, MmapArg, Naming, ScalarArg, StreamArg};
 
 /// xsim drives the DUT through escaped Verilog port references, while the
 /// testbench state it declares around them must stay bare identifiers.
@@ -87,28 +85,23 @@ impl<'a> XsimTbGenerator<'a> {
     }
 
     pub fn render_tb(&self) -> Result<String> {
-        // Read the packaged RTL once: a large design ships thousands of
-        // Verilog files and every probe below scans all of them.
-        let verilog_contents = read_verilog_contents(self.spec);
+        let dut = Dut::read(self.spec);
         let (mut mmap_args, scalar_args, stream_args, stream_out_args) = classify_args(
             self.spec,
             self.scalar_values,
-            &verilog_contents,
+            &dut,
             self.base_addresses,
             NAMING,
             sv_literal,
         )?;
         // Only xsim declares AXI signals. Probe the exact names the template drives.
         for arg in &mut mmap_args {
-            arg.id_width = detect_axi_port_width(&verilog_contents, &arg.axi.arid);
-            arg.lock_width = detect_axi_port_width(&verilog_contents, &arg.axi.arlock);
+            arg.id_width = dut.width(&arg.axi.arid).unwrap_or(1);
+            arg.lock_width = dut.width(&arg.axi.arlock).unwrap_or(1);
         }
         let mode = self.spec.mode.as_str();
         let required_control_width = control_addr_width(&mmap_args, &scalar_args);
-        let control_addr_width = match detect_parameter_value(
-            &verilog_contents,
-            "C_S_AXI_CONTROL_ADDR_WIDTH",
-        ) {
+        let control_addr_width = match dut.control_width {
             Some(declared) if declared < required_control_width => {
                 return Err(CosimError::Metadata(format!(
                     "packaged control address port is {declared} bits, but register offsets require {required_control_width} bits"
@@ -194,25 +187,6 @@ fn sv_literal(width_bits: u32, bytes_le: &[u8]) -> String {
     format!("{width}'h{hex}")
 }
 
-fn detect_parameter_value(verilog_contents: &[String], name: &str) -> Option<u32> {
-    let pattern = format!(r"{}\s*=\s*(\d+)", regex_lite::escape(name));
-    let re = regex_lite::Regex::new(&pattern).unwrap();
-    for text in verilog_contents {
-        if let Some(caps) = re.captures(text) {
-            if let Ok(value) = caps[1].parse::<u32>() {
-                return Some(value);
-            }
-        }
-    }
-    None
-}
-
-/// Detect a top-level AXI port width, or one for scalar/absent ports.
-/// The caller supplies the escaped identifier used by the template.
-fn detect_axi_port_width(verilog_contents: &[String], port_name: &str) -> usize {
-    super::port_declaration(verilog_contents, port_name).unwrap_or(1)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -259,16 +233,16 @@ mod tests {
     #[test]
     fn detects_axi_port_widths() {
         let verilog = vec![concat!(
+            "module Child #(parameter C_S_AXI_CONTROL_ADDR_WIDTH = 5) ",
+            "(output [7:0] m_axi_mem_ARID); endmodule ",
             "module Top #(parameter C_S_AXI_CONTROL_ADDR_WIDTH = 6) ",
             "(output [2:0] m_axi_mem_ARID, output m_axi_mem_ARLOCK); endmodule"
         )
         .to_owned()];
-        assert_eq!(detect_axi_port_width(&verilog, "m_axi_mem_ARID"), 3);
-        assert_eq!(detect_axi_port_width(&verilog, "m_axi_mem_ARLOCK"), 1);
-        assert_eq!(
-            detect_parameter_value(&verilog, "C_S_AXI_CONTROL_ADDR_WIDTH"),
-            Some(6)
-        );
+        let dut = Dut::find(verilog, "Top");
+        assert_eq!(dut.width("m_axi_mem_ARID"), Some(3));
+        assert_eq!(dut.width("m_axi_mem_ARLOCK"), Some(1));
+        assert_eq!(dut.control_width, Some(6));
     }
 
     /// The testbench programs a 64-bit mmap base address as two 32-bit

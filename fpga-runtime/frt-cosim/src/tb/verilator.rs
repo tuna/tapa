@@ -2,9 +2,9 @@ use askama::Template;
 use std::collections::HashMap;
 
 use crate::error::{CosimError, Result};
-use crate::metadata::KernelSpec;
+use crate::metadata::{KernelSpec, Mode};
 use crate::tb::names::cpp_identifier;
-use crate::tb::{classify_args, read_verilog_contents, MmapArg, Naming, ScalarArg, StreamArg};
+use crate::tb::{classify_args, Dut, MmapArg, Naming, ScalarArg, StreamArg};
 
 /// Verilator exposes every DUT port as a C++ member, so both kinds of name
 /// are the same mangling.
@@ -48,11 +48,14 @@ impl<'a> VerilatorTbGenerator<'a> {
     pub fn render_tb(&self) -> Result<String> {
         let mode_str = self.spec.mode.as_str();
 
-        let verilog_contents = read_verilog_contents(self.spec);
+        let dut = match self.spec.mode {
+            Mode::Hls => Dut::read(self.spec),
+            Mode::Vitis => Dut::default(),
+        };
         let (mmap_args, scalar_args, stream_args, stream_out_args) = classify_args(
             self.spec,
             self.scalar_values,
-            &verilog_contents,
+            &dut,
             self.base_addresses,
             NAMING,
             |_, bytes| bytes_to_cpp_initializer(bytes),
@@ -83,7 +86,7 @@ fn bytes_to_cpp_initializer(bytes: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::metadata::{ArgKind, ArgSpec, Mode};
+    use crate::metadata::{ArgKind, ArgSpec};
 
     #[test]
     fn control_write_address_does_not_truncate_large_offsets() {

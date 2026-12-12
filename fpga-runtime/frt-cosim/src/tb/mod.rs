@@ -2,7 +2,9 @@ pub(crate) mod names;
 pub mod verilator;
 pub mod xsim;
 
+use regex_lite::Regex;
 use std::collections::HashMap;
+use std::sync::LazyLock;
 
 use crate::error::{CosimError, Result};
 use crate::metadata::{normalized_scalar_bytes, ArgKind, ArgSpec, KernelSpec, Mode};
@@ -32,118 +34,131 @@ fn required_register_offset(spec: &KernelSpec, arg: &ArgSpec) -> Result<u32> {
     }
 }
 
-pub(crate) fn read_verilog_contents(spec: &KernelSpec) -> Vec<String> {
-    spec.verilog_files
-        .iter()
-        .filter_map(|f| std::fs::read_to_string(f).ok())
-        .collect()
+/// Inspect only the DUT, once, for both simulation backends. HLS writes
+/// both ANSI headers and old-style direction declarations after the header.
+#[derive(Default)]
+struct Dut {
+    ports: HashMap<String, (usize, bool)>,
+    control_width: Option<u32>,
 }
 
-/// Mask comments and quoted strings before lexical declaration probes.
-pub(super) fn verilog_code(text: &str) -> std::borrow::Cow<'_, str> {
-    static NON_CODE: std::sync::LazyLock<regex_lite::Regex> = std::sync::LazyLock::new(|| {
-        regex_lite::Regex::new(r#"(?s)"(?:\\.|[^"\\])*"|//[^\r\n]*|/\*.*?\*/"#).unwrap()
-    });
-    NON_CODE.replace_all(text, |token: &regex_lite::Captures<'_>| {
-        token[0]
-            .bytes()
-            .map(|byte| match byte {
-                b'\r' | b'\n' => char::from(byte),
-                _ => ' ',
-            })
-            .collect::<String>()
-    })
-}
+impl Dut {
+    fn read(spec: &KernelSpec) -> Self {
+        Self::find(
+            spec.verilog_files
+                .iter()
+                .filter_map(|path| std::fs::read_to_string(path).ok()),
+            &spec.top_name,
+        )
+    }
 
-/// Probe declared DUT pins, warning when opaque RTL forces a fallback.
-pub(crate) fn direct_offset_port_name(verilog_contents: &[String], name: &str) -> String {
-    tapa_protocol::direct_offset_port(name, |pin| {
-        port_declaration(verilog_contents, pin).is_some()
-    })
-    .unwrap_or_else(|[conventional, renamed]| {
-        eprintln!(
-            "frt-cosim: neither {conventional:?} nor {renamed:?} was found in the \
-                 packaged RTL; pinning {conventional:?}"
-        );
-        conventional
-    })
-}
-
-/// The packed width of a port's declaration in the packaged Verilog
-/// (`[N:0]` → N+1, absent → 1), or `None` when undeclared.
-///
-/// This is the one declaration probe for the testbenches.
-pub(crate) fn port_declaration(verilog_contents: &[String], port: &str) -> Option<usize> {
-    static WIDTH_RE: std::sync::LazyLock<regex_lite::Regex> =
-        std::sync::LazyLock::new(|| regex_lite::Regex::new(r"\[\s*(\d+)\s*:\s*0\s*\]").unwrap());
-    let is_word = |c: char| c.is_alphanumeric() || c == '_';
-    for text in verilog_contents {
-        let code = verilog_code(text);
-        // Verilog declarations end at `;` and may span lines or carry
-        // several declarators (`output [2:0] a, output b`): the width comes
-        // from the port's own direction segment, so `[2:0] a` cannot lend
-        // its dimension to the scalar `b`.
-        for decl in code.split(';') {
-            for (name_pos, _) in decl.match_indices(port) {
-                if decl[..name_pos].chars().next_back().is_some_and(is_word)
-                    || decl[name_pos + port.len()..]
-                        .chars()
-                        .next()
-                        .is_some_and(is_word)
-                {
-                    continue;
+    fn find(files: impl IntoIterator<Item = String>, top: &str) -> Self {
+        static MASK: LazyLock<Regex> =
+            LazyLock::new(|| Regex::new(r#"(?s)"(?:\\.|[^"\\])*"|//[^\r\n]*|/\*.*?\*/"#).unwrap());
+        static MODULE: LazyLock<Regex> =
+            LazyLock::new(|| Regex::new(r"\bmodule\s+(\\\S+|[^\s(#;]+)").unwrap());
+        static END: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\bendmodule\b").unwrap());
+        for file in files {
+            if !file.contains(top) {
+                continue;
+            }
+            let code = MASK.replace_all(&file, " ");
+            for decl in MODULE.captures_iter(&code) {
+                if decl[1].trim_start_matches('\\') == top {
+                    let body = &code[decl.get(0).unwrap().end()..];
+                    return Self::parse(END.find(body).map_or(body, |end| &body[..end.start()]));
                 }
-                let head = &decl[..name_pos];
-                let dir = ["input", "output", "inout"]
-                    .iter()
-                    .filter_map(|kw| {
-                        head.rmatch_indices(kw).find_map(|(p, m)| {
-                            let before_ok =
-                                head[..p].chars().next_back().is_none_or(|c| !is_word(c));
-                            let after_ok = head[p + m.len()..]
-                                .chars()
-                                .next()
-                                .is_none_or(|c| !is_word(c));
-                            (before_ok && after_ok).then_some(p + m.len())
-                        })
-                    })
-                    .max();
-                let Some(seg_start) = dir else {
-                    continue;
-                };
-                let width = WIDTH_RE
-                    .captures_iter(&head[seg_start..])
-                    .last()
-                    .and_then(|c| c[1].parse::<usize>().ok())
-                    .map_or(1, |n| n + 1);
-                return Some(width);
             }
         }
+        Self::default()
     }
-    None
+
+    fn parse(code: &str) -> Self {
+        static CONTROL: LazyLock<Regex> =
+            LazyLock::new(|| Regex::new(r"\bC_S_AXI_CONTROL_ADDR_WIDTH\s*=\s*([0-9]+)").unwrap());
+        // Restrict direction keywords to the module interface. Ignore function
+        // and task signatures, and tokenize escaped pin names as one unit.
+        static TOKEN: LazyLock<Regex> = LazyLock::new(|| {
+            Regex::new(r"(?s)\b(?:function|task)\b.*?\bend(?:function|task)\b|\\\S+|\[[^\]]*\]|[A-Za-z_$][A-Za-z0-9_$]*|[,;)=]").unwrap()
+        });
+        static RANGE: LazyLock<Regex> =
+            LazyLock::new(|| Regex::new(r"^\[\s*(\d+)\s*:\s*0\s*\]$").unwrap());
+
+        let control_width = CONTROL.captures(code).and_then(|c| c[1].parse().ok());
+        let mut ports = HashMap::new();
+        let (mut direction, mut width, mut name) = (None, 1, "");
+        for token in TOKEN.find_iter(code).map(|m| m.as_str()) {
+            match token {
+                "input" | "output" | "inout" => {
+                    direction = Some(token == "input");
+                    width = 1;
+                    name = "";
+                }
+                "," | ";" | ")" | "=" => {
+                    if let Some(input) = direction.filter(|_| !name.is_empty()) {
+                        ports.entry(name.to_owned()).or_insert((width, input));
+                    }
+                    name = "";
+                    // Comma-separated names share the last direction and packed range.
+                    if token != "," {
+                        direction = None;
+                    }
+                }
+                _ if direction.is_none() => {}
+                _ if token.starts_with('[') => {
+                    width = RANGE
+                        .captures(token)
+                        .and_then(|c| c[1].parse::<usize>().ok()?.checked_add(1))
+                        .unwrap_or(1);
+                }
+                _ => name = token.trim_start_matches('\\'),
+            }
+        }
+        Self {
+            ports,
+            control_width,
+        }
+    }
+
+    fn width(&self, name: &str) -> Option<usize> {
+        self.ports
+            .get(name.trim_start_matches('\\').trim_end())
+            .map(|&(width, _)| width)
+    }
+
+    fn has_peek(&self, name: &str) -> bool {
+        self.width(&format!("{name}_dout")).is_some()
+            && self.width(&format!("{name}_empty_n")).is_some()
+    }
+
+    fn direct_offset(&self, name: &str) -> String {
+        tapa_protocol::direct_offset_port(name, |pin| self.width(pin).is_some()).unwrap_or_else(
+            |[conventional, renamed]| {
+                eprintln!(
+                    "frt-cosim: neither {conventional:?} nor {renamed:?} was found in the \
+                     packaged RTL; pinning {conventional:?}"
+                );
+                conventional
+            },
+        )
+    }
 }
 
 /// The four groups [`classify_args`] sorts a spec's args into:
 /// mmaps, scalars, input streams, output streams.
-pub(crate) type ClassifiedArgs = (Vec<MmapArg>, Vec<ScalarArg>, Vec<StreamArg>, Vec<StreamArg>);
+type ClassifiedArgs = (Vec<MmapArg>, Vec<ScalarArg>, Vec<StreamArg>, Vec<StreamArg>);
 
-#[allow(
-    clippy::implicit_hasher,
-    reason = "generic hasher adds no value for internal helper"
-)]
-pub(crate) fn classify_args(
+fn classify_args(
     spec: &KernelSpec,
     scalar_values: &HashMap<u32, Vec<u8>>,
-    verilog_contents: &[String],
+    dut: &Dut,
     base_addresses: &HashMap<String, u64>,
     naming: Naming,
     literal: fn(u32, &[u8]) -> String,
 ) -> Result<ClassifiedArgs> {
     use crate::metadata::{StreamDir, StreamProtocol};
-    use names::{infer_peek_name, stream_peek_ports_exist, top_module_contents};
+    use names::infer_peek_name;
 
-    let top_file =
-        std::cell::LazyCell::new(|| top_module_contents(verilog_contents, &spec.top_name));
     let mut mmaps = vec![];
     let mut scalars = vec![];
     let mut streams_in = vec![];
@@ -153,10 +168,14 @@ pub(crate) fn classify_args(
         match &arg.kind {
             ArgKind::Mmap { data_width, .. } => {
                 let offset = required_register_offset(spec, arg)?;
+                let pin = match spec.mode {
+                    Mode::Hls => dut.direct_offset(&arg.name),
+                    Mode::Vitis => String::new(),
+                };
                 mmaps.push(MmapArg::new(
                     naming,
                     &arg.name,
-                    &direct_offset_port_name(verilog_contents, &arg.name),
+                    &pin,
                     (*data_width as usize).div_ceil(8),
                     base_addresses.get(&arg.name).copied().unwrap_or(0),
                     offset,
@@ -184,9 +203,8 @@ pub(crate) fn classify_args(
                 let axis = *protocol == StreamProtocol::Axis;
                 let peek = (spec.mode == Mode::Hls && *dir == StreamDir::In)
                     .then(|| infer_peek_name(&arg.name))
-                    .filter(|cand| stream_peek_ports_exist(&top_file, cand));
+                    .filter(|cand| dut.has_peek(cand));
                 let payload_width_bits = if spec.mode == Mode::Hls && !axis {
-                    let top_file = *top_file;
                     let suffix = if *dir == StreamDir::In {
                         "_dout"
                     } else {
@@ -197,7 +215,7 @@ pub(crate) fn classify_args(
                     // bit by the declaration probe; neither describes a positive
                     // payload plus its EoT bit. Host storage width cannot replace
                     // the missing RTL width (u<7> occupies eight host bits).
-                    let aggregate_width = port_declaration(top_file, &data_port)
+                    let aggregate_width = dut.width(&data_port)
                         .filter(|width| *width >= 2)
                         .ok_or_else(|| CosimError::Metadata(format!(
                             "cannot resolve payload/EoT width of HLS stream port '{data_port}' in DUT '{}'",
@@ -211,7 +229,7 @@ pub(crate) fn classify_args(
                     }
                     if let Some(peek_name) = &peek {
                         let peek_port = format!("{peek_name}_dout");
-                        if port_declaration(top_file, &peek_port) != Some(aggregate_width) {
+                        if dut.width(&peek_port) != Some(aggregate_width) {
                             return Err(CosimError::Metadata(format!(
                                 "HLS peek port '{peek_port}' must match the {aggregate_width}-bit stream port '{data_port}'"
                             )));
@@ -454,8 +472,7 @@ pub(crate) fn scalar_words(base_offset: u32, bytes: &[u8]) -> Vec<ScalarWord> {
 
 #[cfg(test)]
 mod tests {
-    use super::direct_offset_port_name;
-    use super::{classify_args, port_declaration, KernelSpec, Mode};
+    use super::{classify_args, Dut, KernelSpec, Mode};
     use crate::metadata::{ArgKind, ArgSpec};
     use std::collections::HashMap;
 
@@ -486,7 +503,7 @@ mod tests {
         let (_, scalars, _, _) = classify_args(
             spec,
             &HashMap::new(),
-            &[],
+            &Dut::default(),
             &HashMap::new(),
             naming,
             |_, _| String::new(),
@@ -536,19 +553,19 @@ mod tests {
     #[test]
     fn direct_offset_prefers_conventional_spelling() {
         let rtl = vec!["module m(mmap_offset);\ninput [63:0] mmap_offset;\nendmodule".to_owned()];
-        assert_eq!(direct_offset_port_name(&rtl, "mmap"), "mmap_offset");
+        assert_eq!(Dut::find(rtl, "m").direct_offset("mmap"), "mmap_offset");
     }
 
     #[test]
     fn direct_offset_falls_back_to_vitis_2025_spelling() {
         let rtl = vec!["module m(mmap_r);\ninput [63:0] mmap_r;\nendmodule".to_owned()];
-        assert_eq!(direct_offset_port_name(&rtl, "mmap"), "mmap_r");
+        assert_eq!(Dut::find(rtl, "m").direct_offset("mmap"), "mmap_r");
     }
 
     #[test]
     fn direct_offset_defaults_to_conventional_when_neither_declared() {
         let rtl = vec!["module m(ap_clk);\ninput ap_clk;\nendmodule".to_owned()];
-        assert_eq!(direct_offset_port_name(&rtl, "mmap"), "mmap_offset");
+        assert_eq!(Dut::find(rtl, "m").direct_offset("mmap"), "mmap_offset");
     }
 
     #[test]
@@ -559,7 +576,7 @@ mod tests {
             "// carries mmap_offset semantics\nmodule m(mmap_r);\ninput [63:0] mmap_r;\nendmodule"
                 .to_owned(),
         ];
-        assert_eq!(direct_offset_port_name(&rtl, "mmap"), "mmap_r");
+        assert_eq!(Dut::find(rtl, "m").direct_offset("mmap"), "mmap_r");
     }
 
     #[test]
@@ -575,20 +592,21 @@ mod tests {
             "); endmodule"
         )
         .to_owned()];
-        assert_eq!(port_declaration(&verilog, "m_axi_mem_ARID"), Some(3));
+        let dut = Dut::find(verilog, "Top");
+        assert_eq!(dut.width("m_axi_mem_ARID"), Some(3));
         // The scalar declarator must not inherit the sibling's [2:0].
-        assert_eq!(port_declaration(&verilog, "m_axi_mem_ARLOCK"), Some(1));
+        assert_eq!(dut.width("m_axi_mem_ARLOCK"), Some(1));
         // A shared dimension covers every name in its own segment.
-        assert_eq!(port_declaration(&verilog, "s_axis_a_TDATA"), Some(8));
-        assert_eq!(port_declaration(&verilog, "s_axis_a_TVALID"), Some(8));
-        assert_eq!(port_declaration(&verilog, "no_such_port"), None);
+        assert_eq!(dut.width("s_axis_a_TDATA"), Some(8));
+        assert_eq!(dut.width("s_axis_a_TVALID"), Some(8));
+        assert_eq!(dut.width("no_such_port"), None);
         assert_eq!(
-            port_declaration(&verilog, "comment_only"),
+            dut.width("comment_only"),
             None,
             "commented declarations must not create ports"
         );
         // A name that is only a prefix of another port is not a match.
-        assert_eq!(port_declaration(&verilog, "m_axi_mem_ARI"), None);
+        assert_eq!(dut.width("m_axi_mem_ARI"), None);
     }
 
     /// Exercise the shared offset policy through the packaged RTL scanner.
@@ -609,7 +627,7 @@ mod tests {
                     "module m({expected});\ninput [63:0] {expected};\nendmodule"
                 )];
                 assert_eq!(
-                    direct_offset_port_name(&rtl, base),
+                    Dut::find(rtl, "m").direct_offset(base),
                     *expected,
                     "line: {line}"
                 );
@@ -623,12 +641,12 @@ mod tests {
                 .join("\n");
             let rtl = vec![format!("module m();\n{declarations}\nendmodule")];
             assert_eq!(
-                direct_offset_port_name(&rtl, base),
+                Dut::find(rtl, "m").direct_offset(base),
                 candidates[0],
                 "line: {line}"
             );
             assert_eq!(
-                direct_offset_port_name(&[], base),
+                Dut::default().direct_offset(base),
                 candidates[0],
                 "line: {line}"
             );
