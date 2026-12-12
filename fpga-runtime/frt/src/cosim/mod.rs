@@ -46,6 +46,8 @@ struct RuntimeOptions {
 struct RunningSimulation {
     child: Child,
     started_at: Instant,
+    /// This run's testbench was told to end the simulation.
+    finish_sent: bool,
 }
 
 enum SimulationState {
@@ -55,7 +57,16 @@ enum SimulationState {
     Running(RunningSimulation),
     /// Completed simulation data awaiting the normal poll/finish boundary.
     Resuming,
-    Finished(Option<FrtError>),
+    Finished {
+        elapsed: u64,
+        error: Option<FrtError>,
+    },
+}
+
+impl SimulationState {
+    fn active(&self) -> bool {
+        matches!(self, Self::Running(_) | Self::Resuming)
+    }
 }
 
 pub struct CosimDevice {
@@ -71,11 +82,8 @@ pub struct CosimDevice {
     pending_buffers: HashMap<String, HostBuffer>,
     simulation_state: SimulationState,
     readback_scheduled: bool,
-    compute_ns: u64,
     /// The top's frame arguments in device memory (see `rings`).
     rings: Vec<CosimRing>,
-    /// This run's testbench was told to end the simulation.
-    finish_sent: bool,
 }
 
 impl CosimDevice {
@@ -141,9 +149,7 @@ impl CosimDevice {
             pending_buffers: HashMap::new(),
             simulation_state: SimulationState::Idle,
             readback_scheduled: false,
-            compute_ns: 0,
             rings,
-            finish_sent: false,
         })
     }
 
@@ -155,67 +161,75 @@ impl CosimDevice {
         }
     }
 
-    fn poll_simulation(&mut self) -> Result<bool> {
-        if matches!(self.simulation_state, SimulationState::Running(_)) {
-            if let Some(error) = self.rings.iter_mut().find_map(CosimRing::failure) {
-                if let SimulationState::Running(run) = &mut self.simulation_state {
-                    crate::terminate_simulator(&mut run.child, libc::SIGINT)?;
-                }
-                self.complete_simulation(Some(error));
+    /// A run with rings needs the host to exchange register requests.
+    /// Only an untimed run without rings can wait inside the OS.
+    fn advance(&mut self, wait: bool) -> Result<bool> {
+        let run = match &mut self.simulation_state {
+            SimulationState::Idle if !wait => return Ok(false),
+            SimulationState::Idle | SimulationState::Resuming => {
+                self.complete_simulation(None);
                 return Ok(true);
             }
-            self.end_ring_run()?;
-        }
-        match &mut self.simulation_state {
-            SimulationState::Idle => Ok(false),
-            SimulationState::SetupOnly | SimulationState::Finished(_) => Ok(true),
-            SimulationState::Resuming => {
-                self.complete_simulation(None);
-                Ok(true)
+            SimulationState::SetupOnly | SimulationState::Finished { .. } => return Ok(true),
+            SimulationState::Running(run) => run,
+        };
+        let error = loop {
+            if let Some(error) = self.rings.iter_mut().find_map(CosimRing::failure) {
+                crate::terminate_simulator(&mut run.child, libc::SIGINT)?;
+                break Some(error);
             }
-            SimulationState::Running(run) => {
-                let maybe_status = run.child.try_wait()?;
-                if let Some(status) = maybe_status {
-                    self.complete_simulation(
-                        (!status.success()).then_some(FrtError::SimFailed(status)),
-                    );
-                    return Ok(true);
-                }
-                if let Some(timeout_secs) = self.timeout_seconds.filter(|timeout_secs| {
-                    run.started_at.elapsed() >= Duration::from_secs(*timeout_secs)
-                }) {
-                    crate::terminate_simulator(&mut run.child, libc::SIGINT)?;
-                    self.complete_simulation(Some(FrtError::CosimTimeout { timeout_secs }));
-                    return Ok(true);
-                }
-                Ok(false)
+            let status = if wait && self.timeout_seconds.is_none() && self.rings.is_empty() {
+                Some(run.child.wait()?)
+            } else {
+                run.child.try_wait()?
+            };
+            if let Some(status) = status {
+                break (!status.success()).then_some(FrtError::SimFailed(status));
             }
-        }
+            if let Some(timeout_secs) = self
+                .timeout_seconds
+                .filter(|s| run.started_at.elapsed() >= Duration::from_secs(*s))
+            {
+                crate::terminate_simulator(&mut run.child, libc::SIGINT)?;
+                break Some(FrtError::CosimTimeout { timeout_secs });
+            }
+            run.end_ring_run(&self.ctx, &self.rings)?;
+            if !wait {
+                return Ok(false);
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        };
+        self.complete_simulation(error);
+        Ok(true)
     }
 
     fn complete_simulation(&mut self, error: Option<FrtError>) {
-        if let SimulationState::Running(run) = &self.simulation_state {
-            self.compute_ns = crate::elapsed_ns(run.started_at);
-        }
+        let elapsed = if let SimulationState::Running(run) = &self.simulation_state {
+            crate::elapsed_ns(run.started_at)
+        } else {
+            0
+        };
         if let Some(control) = &self.ctx.control {
             control.close();
         }
         for ring in &mut self.rings {
             ring.stop();
         }
-        self.simulation_state = SimulationState::Finished(error);
+        self.simulation_state = SimulationState::Finished { elapsed, error };
     }
+}
 
+impl RunningSimulation {
     /// Ends a run with rings, which the testbench leaves to the host: once
     /// the kernel is done and the host has every output frame.
-    fn end_ring_run(&mut self) -> Result<()> {
-        let Some(control) = &self.ctx.control else {
+    fn end_ring_run(&mut self, ctx: &CosimContext, rings: &[CosimRing]) -> Result<()> {
+        let Some(control) = &ctx.control else {
             return Ok(());
         };
         if self.finish_sent || !control.done() {
             return Ok(());
         }
-        for ring in &self.rings {
+        for ring in rings {
             if !ring.delivered()? {
                 return Ok(());
             }
@@ -224,23 +238,15 @@ impl CosimDevice {
         self.finish_sent = true;
         Ok(())
     }
+}
 
-    fn wait_simulation(&mut self) -> Result<()> {
-        // A run with rings ends only as the host drives it (see
-        // `end_ring_run`).
-        if (self.timeout_seconds.is_some() || !self.rings.is_empty())
-            && matches!(self.simulation_state, SimulationState::Running(_))
-        {
-            while !self.poll_simulation()? {
-                std::thread::sleep(Duration::from_millis(10));
-            }
-            return Ok(());
+impl Drop for CosimDevice {
+    fn drop(&mut self) {
+        if matches!(self.simulation_state, SimulationState::Running(_)) {
+            // Rust callers can drop a device without going through FFI close.
+            // Stop and join the pumps before their mappings go away.
+            let _ = self.kill();
         }
-        if let SimulationState::Running(run) = &mut self.simulation_state {
-            let status = run.child.wait()?;
-            self.complete_simulation((!status.success()).then_some(FrtError::SimFailed(status)));
-        }
-        Ok(())
     }
 }
 
@@ -618,22 +624,22 @@ impl Device for CosimDevice {
     }
 
     fn read_from_device(&mut self) -> Result<()> {
-        if matches!(
-            self.simulation_state,
-            SimulationState::Running(_) | SimulationState::Resuming
-        ) {
-            self.readback_scheduled = true;
-            return Ok(());
+        self.readback_scheduled = self.simulation_state.active();
+        if !self.readback_scheduled {
+            self.copy_back_to_host();
         }
-        self.copy_back_to_host();
-        self.readback_scheduled = false;
         Ok(())
     }
 
     fn exec(&mut self) -> Result<()> {
+        if self.simulation_state.active() {
+            return Err(FrtError::Busy {
+                action: "start a second simulation",
+                kernel: "cosim",
+            });
+        }
         if self.resume_from_post_sim {
             self.simulation_state = SimulationState::Resuming;
-            self.compute_ns = 0;
             return Ok(());
         }
         for ring in &self.rings {
@@ -644,7 +650,6 @@ impl Device for CosimDevice {
         if self.setup_only {
             let config_path = self.tb_dir.path().join("dpi_config.json");
             std::fs::write(&config_path, self.ctx.dpi_config_json())?;
-            self.compute_ns = 0;
             self.simulation_state = SimulationState::SetupOnly;
             return Ok(());
         }
@@ -657,8 +662,8 @@ impl Device for CosimDevice {
         self.simulation_state = SimulationState::Running(RunningSimulation {
             child,
             started_at: Instant::now(),
+            finish_sent: false,
         });
-        self.finish_sent = false;
         for ring in &mut self.rings {
             if let Err(error) = ring.start(&self.ctx) {
                 self.kill()?;
@@ -673,21 +678,14 @@ impl Device for CosimDevice {
     }
 
     fn finish(&mut self) -> Result<()> {
-        self.wait_simulation()?;
-        if matches!(
-            self.simulation_state,
-            SimulationState::Idle | SimulationState::Resuming
-        ) {
-            self.complete_simulation(None);
-        }
-        if let SimulationState::Finished(error) = &mut self.simulation_state {
+        self.advance(true)?;
+        if let SimulationState::Finished { error, .. } = &mut self.simulation_state {
             if let Some(err) = error.take() {
                 return Err(err);
             }
         }
-        if self.readback_scheduled {
+        if std::mem::take(&mut self.readback_scheduled) {
             self.copy_back_to_host();
-            self.readback_scheduled = false;
         }
         Ok(())
     }
@@ -695,13 +693,14 @@ impl Device for CosimDevice {
     fn kill(&mut self) -> Result<()> {
         match &mut self.simulation_state {
             SimulationState::Running(run) => {
-                crate::terminate_simulator(&mut run.child, libc::SIGINT)?;
+                let result = crate::terminate_simulator(&mut run.child, libc::SIGINT);
                 self.complete_simulation(None);
+                result?;
             }
             SimulationState::Idle | SimulationState::Resuming => {
                 self.complete_simulation(None);
             }
-            SimulationState::SetupOnly | SimulationState::Finished(_) => {}
+            SimulationState::SetupOnly | SimulationState::Finished { .. } => {}
         }
         // A host may exit right after a kill without dropping the device,
         // as its SIGINT handler does: remove the files it would leave in
@@ -716,11 +715,15 @@ impl Device for CosimDevice {
     }
 
     fn is_finished(&mut self) -> Result<bool> {
-        self.poll_simulation()
+        self.advance(false)
     }
 
     fn compute_ns(&self) -> u64 {
-        self.compute_ns
+        if let SimulationState::Finished { elapsed, .. } = self.simulation_state {
+            elapsed
+        } else {
+            0
+        }
     }
 }
 
@@ -792,9 +795,7 @@ mod tests {
             pending_buffers: HashMap::new(),
             simulation_state: SimulationState::Idle,
             readback_scheduled: false,
-            compute_ns: 0,
             rings: Vec::new(),
-            finish_sent: false,
         }
     }
 
@@ -900,6 +901,10 @@ mod tests {
         }
         assert!(done, "simulation did not finish before timeout");
         dev.finish().expect("finish simulation");
+        assert!(dev.compute_ns() > 0);
+        dev.exec().expect("next simulation");
+        assert_eq!(dev.compute_ns(), 0);
+        dev.finish().expect("finish again");
     }
 
     #[test]
@@ -907,10 +912,29 @@ mod tests {
         let mut dev = make_test_device(5.0);
         dev.exec().expect("spawn simulation");
         assert!(!dev.is_finished().expect("simulation should be running"));
+        dev.exec().expect_err("overlapping launch");
         dev.kill().expect("kill simulation");
         assert!(dev
             .is_finished()
             .expect("killed simulation should be finished"));
+    }
+
+    #[test]
+    fn dropping_a_rust_device_reaps_its_live_simulator() {
+        let mut dev = make_test_device(30.0);
+        dev.exec().expect("spawn simulation");
+        let SimulationState::Running(run) = &dev.simulation_state else {
+            panic!("missing simulation");
+        };
+        let pid = run.child.id() as libc::pid_t;
+        drop(dev);
+        // SAFETY: query a specific child, with no status output.
+        let result = unsafe { libc::waitpid(pid, std::ptr::null_mut(), libc::WNOHANG) };
+        assert_eq!(result, -1);
+        assert_eq!(
+            std::io::Error::last_os_error().raw_os_error(),
+            Some(libc::ECHILD)
+        );
     }
 
     /// The host's SIGINT handler kills the run and exits without dropping
