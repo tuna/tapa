@@ -76,6 +76,15 @@ impl ArgSpec {
     }
 }
 
+/// Resolve the XML names referenced by generated ports and registers.
+/// Preserve the first argument in ID order when a name is repeated.
+pub fn args_by_name(args: &[ArgSpec]) -> HashMap<&str, &ArgSpec> {
+    args.iter()
+        .rev()
+        .map(|arg| (arg.name.as_str(), arg))
+        .collect()
+}
+
 #[derive(Debug, Clone)]
 pub struct KernelSpec {
     pub top_name: String,
@@ -88,9 +97,8 @@ pub struct KernelSpec {
     pub scalar_register_map: HashMap<String, u32>,
     /// Source-order execution ownership compiled by TAPA for hybrid runs.
     pub host_tasks: Vec<tapa_ir::HostTask>,
-    /// The top's frame arguments rings in device memory carry (see
-    /// [`tapa_ir::Ring`]); none without the design's task graph.
-    pub rings: Vec<tapa_ir::Ring>,
+    /// The top's frame rings in device memory, in kernel argument ID order.
+    pub rings: Vec<(u32, tapa_ir::Ring)>,
 }
 
 /// An argument's offset in a control slave's register map (see
@@ -216,7 +224,16 @@ fn load_xo_spec<R: Read + std::io::Seek>(
     let mut spec = xo::spec(parsed);
     spec.part_num = part_num;
     spec.host_tasks = host_tasks;
-    spec.rings = rings;
+    if !rings.is_empty() {
+        let args = args_by_name(&spec.args);
+        for ring in rings {
+            let arg = args.get(ring.port.as_str()).ok_or_else(|| {
+                CosimError::Metadata(format!("the ring `{}` has no argument", ring.port))
+            })?;
+            spec.rings.push((arg.id, ring));
+        }
+        spec.rings.sort_unstable_by_key(|&(id, _)| id);
+    }
     spec.verilog_files = files.verilog;
     spec.tcl_files = files.tcl;
     spec.xci_files = files.xci;

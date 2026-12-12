@@ -70,11 +70,8 @@ impl CosimRing {
     pub(super) fn of(spec: &KernelSpec) -> Result<Vec<Self>> {
         spec.rings
             .iter()
-            .map(|ring| {
-                let arg = spec
-                    .args
-                    .iter()
-                    .find(|arg| arg.name == ring.port)
+            .map(|(id, ring)| {
+                let arg = crate::device::argument(&spec.args, *id)
                     .ok_or_else(|| missing(&ring.port, "argument"))?;
                 let ArgKind::Mmap { data_width, .. } = arg.kind else {
                     return Err(missing(&ring.port, "memory argument"));

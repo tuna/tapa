@@ -13,12 +13,11 @@
 //! which XRT writes then too; the host's count stays in its register when
 //! the device closes, for the next process to continue.
 
-use std::collections::HashMap;
 use std::ffi::c_int;
 use std::sync::Arc;
 use std::thread::JoinHandle;
 
-use frt_cosim::metadata::{ArgKind, ArgSpec};
+use frt_cosim::metadata::{args_by_name, ArgKind, ArgSpec};
 
 use super::api::{Api, Handle, SYNC_FROM_DEVICE, SYNC_TO_DEVICE};
 use super::device::{check, non_null};
@@ -116,11 +115,7 @@ pub(super) struct XrtRing {
 /// `tapa_ir::ring_registers` beside it. Their registers are no argument
 /// the host program sets.
 pub(super) fn ring_args(args: &[ArgSpec]) -> Vec<(&ArgSpec, [&ArgSpec; 3])> {
-    let by_name: HashMap<_, _> = args
-        .iter()
-        .rev()
-        .map(|arg| (arg.name.as_str(), arg))
-        .collect();
+    let by_name = args_by_name(args);
     args.iter()
         .filter(|arg| matches!(arg.kind, ArgKind::Mmap { .. }))
         .filter_map(|arg| {

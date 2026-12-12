@@ -1,4 +1,4 @@
-use crate::device::{argument, bind_scalar, mmap_name, Device, HostBuffer};
+use crate::device::{argument, bind_scalar, mmap_name, Device, HostBuffer, HostRing, HostStream};
 use crate::error::{FrtError, Result};
 use crate::instance::Simulator;
 use frt_cosim::context::CosimContext;
@@ -568,40 +568,40 @@ impl Device for CosimDevice {
         &self.spec.host_tasks
     }
 
-    fn host_streams(&self) -> Vec<crate::device::HostStream> {
-        // An AI Engine top's PL kernel names each ring's PLIOs after the
-        // argument the ring carries.
-        let ring_of = |name: &str| {
-            self.spec.rings.iter().find_map(|ring| {
-                let count = if name == tapa_ir::ring_plio(&ring.port) {
-                    false
-                } else if name == tapa_ir::ring_count_plio(&ring.port) {
-                    true
-                } else {
-                    return None;
-                };
-                let arg = self.spec.args.iter().find(|arg| arg.name == ring.port)?;
-                Some(crate::device::HostRing {
-                    arg: arg.id,
-                    count,
-                    frame: ring.frame,
-                })
-            })
-        };
+    fn host_streams(&self) -> Vec<HostStream> {
+        // Index each frame or count PLIO once, including for a resumed
+        // simulation where there are no live ring pumps.
+        let mut plios = HashMap::new();
+        for (arg, ring) in &self.spec.rings {
+            let frames = HostRing {
+                arg: *arg,
+                count: false,
+                frame: ring.frame,
+            };
+            plios.insert(tapa_ir::ring_plio(&ring.port), frames);
+            if !ring.input {
+                plios.insert(
+                    tapa_ir::ring_count_plio(&ring.port),
+                    HostRing {
+                        count: true,
+                        ..frames
+                    },
+                );
+            }
+        }
         self.spec
             .args
             .iter()
-            .filter_map(|arg| match &arg.kind {
-                frt_cosim::metadata::ArgKind::Stream { dir, .. } => {
-                    Some(crate::device::HostStream {
-                        index: arg.id,
-                        name: arg.name.clone(),
-                        kernel_reads: *dir == frt_cosim::metadata::StreamDir::In,
-                        ring: ring_of(&arg.name),
-                    })
-                }
-                frt_cosim::metadata::ArgKind::Scalar { .. }
-                | frt_cosim::metadata::ArgKind::Mmap { .. } => None,
+            .filter_map(|arg| {
+                let ArgKind::Stream { dir, .. } = &arg.kind else {
+                    return None;
+                };
+                Some(HostStream {
+                    index: arg.id,
+                    name: arg.name.clone(),
+                    kernel_reads: *dir == frt_cosim::metadata::StreamDir::In,
+                    ring: plios.get(&arg.name).copied(),
+                })
             })
             .collect()
     }
@@ -610,8 +610,8 @@ impl Device for CosimDevice {
         if shm_path.is_empty() {
             return Ok(());
         }
-        if let Some(ring) = self.rings.iter_mut().find(|ring| ring.index() == index) {
-            ring.bind(shm_path);
+        if let Ok(at) = self.rings.binary_search_by_key(&index, CosimRing::index) {
+            self.rings[at].bind(shm_path);
             return Ok(());
         }
         if let Some(arg) = argument(&self.spec.args, index).filter(|arg| is_stream(arg)) {
