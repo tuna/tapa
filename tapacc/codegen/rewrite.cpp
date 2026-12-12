@@ -31,65 +31,21 @@ namespace tapa::cc {
 
 namespace {
 
-// The braces an attribute on a non-loop statement should scope to.
-//
-// A vendor region pragma is written INSIDE the braces it constrains, so
-// `if (c) { #pragma HLS latency max = 1 ... }` migrates to an attribute on
-// the `if`. Emitting that pragma *before* the `if` hands it to the enclosing
-// region instead, silently widening the constraint.
-const clang::Stmt* GetRegionBody(const clang::Stmt* stmt) {
-  if (const auto* s = llvm::dyn_cast<clang::IfStmt>(stmt)) {
-    // The one shape a vendor region pragma written inside the then-braces
-    // migrates to. With an else, the pragma would cover only one branch
-    // with nothing saying so; without braces, the pragma would land before
-    // the `if` and constrain the ENCLOSING region. Both are diagnosed at
-    // the lowering site, not silently reinterpreted.
-    if (s->getElse() == nullptr &&
-        llvm::isa<clang::CompoundStmt>(s->getThen())) {
-      return s->getThen();
-    }
-    return nullptr;
-  }
-  if (llvm::isa<clang::CompoundStmt>(stmt)) return stmt;
-  return nullptr;
+// Keep this set explicit. Generated attribute kinds are grouped by
+// inheritance and the TAPA cases need not be contiguous.
+bool IsTapaAttr(const clang::Attr* attr) {
+  return llvm::isa<
+      clang::TapaAggregateAttr, clang::TapaArrayMapAttr, clang::TapaBalanceAttr,
+      clang::TapaBindOpAttr, clang::TapaDependenceAttr, clang::TapaFlattenAttr,
+      clang::TapaFrameAttr, clang::TapaLatencyAttr, clang::TapaPartitionAttr,
+      clang::TapaPipelineAttr, clang::TapaRingAttr, clang::TapaStorageAttr,
+      clang::TapaTargetAttr, clang::TapaTripcountAttr, clang::TapaUnrollAttr>(
+      attr);
 }
 
-// Listed explicitly rather than as a range over the generated AttrKinds:
-// TableGen orders attr::Kind by record name within an inheritance group, so
-// `TapaAggregate..TapaUnroll` covers today's fifteen only by accident of
-// spelling. A future attribute sorting outside those endpoints — or one
-// derived from InheritableAttr, which moves it to another group — would
-// silently not be a TAPA attribute here, so LowerAttrs would skip it and
-// RemoveLoweredAttrs would leave the raw `[[tapa::...]]` text in the
-// generated source for the vendor to reject.
-constexpr bool IsTapaAttr(clang::attr::Kind kind) {
-  switch (kind) {
-    case clang::attr::TapaAggregate:
-    case clang::attr::TapaArrayMap:
-    case clang::attr::TapaBalance:
-    case clang::attr::TapaBindOp:
-    case clang::attr::TapaDependence:
-    case clang::attr::TapaFlatten:
-    case clang::attr::TapaFrame:
-    case clang::attr::TapaLatency:
-    case clang::attr::TapaPartition:
-    case clang::attr::TapaPipeline:
-    case clang::attr::TapaRing:
-    case clang::attr::TapaStorage:
-    case clang::attr::TapaTarget:
-    case clang::attr::TapaTripcount:
-    case clang::attr::TapaUnroll:
-      return true;
-    default:
-      return false;
-  }
-}
-
-// TapaPipeline belongs on functions and statements, TapaTarget on functions.
-// Neither is a variable pragma.
-constexpr bool IsTapaDeclAttr(clang::attr::Kind kind) {
-  return IsTapaAttr(kind) && kind != clang::attr::TapaPipeline &&
-         kind != clang::attr::TapaTarget;
+bool IsTapaDeclAttr(const clang::Attr* attr) {
+  return IsTapaAttr(attr) &&
+         !llvm::isa<clang::TapaPipelineAttr, clang::TapaTargetAttr>(attr);
 }
 
 // Lower a function-level [[tapa::pipeline]] into the function's body.
@@ -171,7 +127,7 @@ void LowerAttrs(const clang::Stmt* stmt, const Backend& backend,
       const auto* var = llvm::dyn_cast<clang::VarDecl>(decl);
       if (var == nullptr) continue;
       for (const clang::Attr* attr : var->attrs()) {
-        if (!IsTapaDeclAttr(attr->getKind())) continue;
+        if (!IsTapaDeclAttr(attr)) continue;
         if (!in_block) {
           ReportCustomDiag(ctx, clang::DiagnosticsEngine::Error,
                            attr->getRange().getBegin(),
@@ -202,7 +158,7 @@ void LowerAttrs(const clang::Stmt* stmt, const Backend& backend,
     const bool braced = llvm::isa<clang::CompoundStmt>(if_stmt->getThen());
     if (!braced || if_stmt->getElse() != nullptr) {
       for (const clang::Attr* attr : attributed->getAttrs()) {
-        if (!IsTapaAttr(attr->getKind())) continue;
+        if (!IsTapaAttr(attr)) continue;
         if (braced) {
           ReportCustomDiag(ctx, clang::DiagnosticsEngine::Error,
                            attr->getRange().getBegin(),
@@ -221,14 +177,14 @@ void LowerAttrs(const clang::Stmt* stmt, const Backend& backend,
       }
       return;
     }
+    sub = if_stmt->getThen();
   }
   if (!keep_body) return;
   const clang::Stmt* body = LoopBody(sub);
-  if (body == nullptr) body = GetRegionBody(sub);
   if (body == nullptr) body = sub;
   std::vector<clang::SourceRange> lowered;
   for (const clang::Attr* attr : attributed->getAttrs()) {
-    if (!IsTapaAttr(attr->getKind())) continue;
+    if (!IsTapaAttr(attr)) continue;
     switch (attr->getKind()) {
       case clang::attr::TapaPipeline: {
         const auto* pa = llvm::cast<clang::TapaPipelineAttr>(attr);
@@ -256,7 +212,7 @@ void LowerParamAttrPragmas(const clang::FunctionDecl* func,
   if (body == nullptr) return;
   for (const clang::ParmVarDecl* param : func->parameters()) {
     for (const clang::Attr* attr : param->attrs()) {
-      if (IsTapaDeclAttr(attr->getKind())) {
+      if (IsTapaDeclAttr(attr)) {
         backend.LowerParamAttr(*attr, *param, body, edits);
       }
     }
@@ -267,7 +223,7 @@ void RemoveParamAttrs(const clang::FunctionDecl* func, EditSink& edits) {
   std::vector<clang::SourceRange> lowered;
   for (const clang::ParmVarDecl* param : func->parameters()) {
     for (const clang::Attr* attr : param->attrs()) {
-      if (IsTapaDeclAttr(attr->getKind())) {
+      if (IsTapaDeclAttr(attr)) {
         lowered.push_back(attr->getRange());
       }
     }
@@ -510,7 +466,7 @@ clang::SourceRange DefinitionRange(const clang::FunctionDecl* func,
     take_earlier(tpl->getBeginLoc());
   }
   for (const clang::Attr* attr : func->attrs()) {
-    if (!IsTapaAttr(attr->getKind())) continue;
+    if (!IsTapaAttr(attr)) continue;
     take_earlier(AttributeListBegin(*attr, edits));
   }
   // A macro spelling only a prefix of the definition (a specifier, an
