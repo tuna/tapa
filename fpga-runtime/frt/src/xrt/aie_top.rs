@@ -148,9 +148,19 @@ impl XrtAieTopDevice {
         Ok(())
     }
 
-    fn stop_pumps(&self) {
+    fn stop_pumps(&mut self) {
         for pump in &self.pumps {
             pump.frames.stop();
+        }
+        // After a successful run the graph has consumed its input and
+        // drained every output. Retire the buffers before closing the
+        // graph or letting the host tear down XRT's global handle tables.
+        // On cancellation XRT may still be waiting for a frame that will
+        // never arrive. Those workers keep their own device references.
+        for thread in self.threads.drain(..) {
+            if matches!(self.state, ExecutionState::Finished(_)) {
+                let _ = thread.join();
+            }
         }
     }
 
@@ -203,6 +213,7 @@ impl Device for XrtAieTopDevice {
     fn exec(&mut self) -> Result<()> {
         self.state
             .ensure_not_running("start the graph again", "AI Engine")?;
+        self.state = ExecutionState::Idle;
         self.start_pumps()?;
         let drains = self
             .meta
@@ -318,7 +329,7 @@ impl Device for XrtAieTopDevice {
     fn is_finished(&mut self) -> Result<bool> {
         // The graph thread can be waiting on the very pump that failed.
         // Polling hosts must observe that error before they call finish.
-        self.state = match std::mem::replace(&mut self.state, ExecutionState::Finished(0)) {
+        self.state = match std::mem::replace(&mut self.state, ExecutionState::Idle) {
             ExecutionState::Running(run) => {
                 if let Some(error) = self.pump_failure() {
                     self.kill()?;
@@ -568,15 +579,13 @@ mod tests {
         top.exec().expect("exec");
         top.finish().expect("finish");
         assert_eq!(fake.count("graph_run"), 1, "{:?}", fake.calls());
-        // The idle pump can still be inside XRT when the owner goes away.
-        let input = top.threads.pop().expect("input pump");
         drop(top);
-        input.join().expect("join").expect("stopped");
         assert_eq!(fake.count("bo_free"), 1);
         assert_eq!(fake.count("device_close"), 1);
-        assert_eq!(
-            fake.calls().last().map(String::as_str),
-            Some("device_close")
-        );
+        assert!(fake.calls().ends_with(&[
+            "bo_free".into(),
+            "graph_close".into(),
+            "device_close".into()
+        ]));
     }
 }

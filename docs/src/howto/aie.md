@@ -281,7 +281,8 @@ void Pipeline(tapa::istream<int>& src, tapa::ostream<int>& dst, int n) {
   drain run: the graph runs once more, every kernel skipping its task and
   releasing one frame on each output it writes, which the runtime discards.
   Input frames the graph did not read stay for the next invoke, so push
-  only what it reads.
+  only what it reads. After a successful run, the runtime waits for the
+  transfer threads to release their buffers before closing the graph.
 - GMIO needs XRT on the board's own processor, as on the embedded VCK190.
   A VCK5000 reaches its array only through PL, so there TAPA builds a PL
   kernel named after the top instead ([below](#on-a-vck5000)).
