@@ -17,6 +17,8 @@
 
 #include <gtest/gtest.h>
 
+#include <unistd.h>
+
 #include "tapa.h"
 #include "tapa/scoped_set_env.h"
 
@@ -89,6 +91,33 @@ TEST(HybridBindings, MissingOrStaleOwnershipStopsBeforeScheduling) {
                                       {FrtTaskKind::Pl, "", 0, {}, {"out"}}};
   EXPECT_DEATH(internal::record_invokes(body, changed, AieSimulation::kLive),
                "wrong stream count");
+}
+
+TEST(HybridBindings, IndependentFabricsRunWithoutBoundaryStreams) {
+  // The AI Engine has no external I/O in this graph. Substitute a process
+  // that completes immediately and observe the independent PL call.
+  auto package = testing::TempDir() + "/hybrid-tasks-XXXXXX";
+  ASSERT_NE(mkdtemp(package.data()), nullptr);
+  const auto manifest = package + "/manifest.json";
+  const auto simulator = package + "/x86simulator";
+  ASSERT_EQ(symlink("/usr/bin/true", simulator.c_str()), 0);
+  std::ofstream(manifest)
+      << R"({"simulator":"x86sim","runtime_parameters":[],"gmios":[],"plios":[],)"
+      << R"("host_tasks":[{"inline":{"name":"","invokes":2}},)"
+      << R"({"aie":{"streams":[],"memories":[]}},{"pl":{"streams":[]}}]})";
+  tapa_testing::ScopedSetEnv tools("PATH", package.c_str());
+  internal::frt::Instance instance(package);
+  std::atomic<int> ran{0};
+  ASSERT_TRUE(internal::hybrid_run(instance, 0, {}, [&] {
+    auto& calls = *internal::current_recording();
+    calls.resize(2);
+    calls[0].functor = [&] { ran += 1; };
+    calls[1].functor = [&] { ran += 2; };
+  }));
+  EXPECT_EQ(ran.load(), 2);
+  EXPECT_EQ(std::remove(simulator.c_str()), 0);
+  EXPECT_EQ(std::remove(manifest.c_str()), 0);
+  EXPECT_EQ(std::remove(package.c_str()), 0);
 }
 
 TEST(HybridBindings, LongScopedNamesReachEveryHostBindingIntact) {

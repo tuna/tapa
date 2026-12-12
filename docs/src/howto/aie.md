@@ -329,10 +329,11 @@ build, even if that build failed.
 directory and nothing else: there is no HLS run. Given the package, the host
 program runs every PL task in software, starts the simulator, and relays each
 PL↔AI Engine stream between them as the data flows, so a stream cycle through
-the PL runs as on hardware. A top with no PL kernel has only the host's
-streams to relay: the graph's entry point moves each frame over GMIO as it
-arrives. The scalars the AI Engine tasks read come from
-the host's arguments. Software simulation remains the run without a
+the PL runs as on hardware. A PL task that shares no streams with the AI
+Engine still runs. For a top without a PL kernel, the graph's entry point
+moves each frame of the host's streams over GMIO as it arrives. The AI
+Engine tasks read scalars from the host's arguments.
+Software simulation remains the run without a
 bitstream. Running a package needs the simulators on `PATH`: source the
 Vitis `settings64.sh`.
 

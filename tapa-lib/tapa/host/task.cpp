@@ -451,9 +451,13 @@ bool hybrid_run(frt::Instance& instance, int bound_args,
     if (port.ring && port.ring->count)
       count_ports.emplace(port.ring->arg, &port);
   }
-  if (!crossings && (!replaying || ports.empty())) return false;
-
-  const auto invokes = record_invokes(top_body, instance.HostTasks(), aie);
+  // Independent subgraphs still run on their assigned fabric even when
+  // no channel crosses between them. A plain kernel has no host plan.
+  const auto& tasks = instance.HostTasks();
+  if (tasks.empty() && !crossings && aie == frt::AieSimulation::kNone) {
+    return false;
+  }
+  const auto invokes = record_invokes(top_body, tasks, aie);
   // Both ends run during replay. Copy each crossing at its writer.
   std::unordered_map<std::string_view, std::pair<size_t, const stream_use*>>
       bindings;
@@ -488,6 +492,7 @@ bool hybrid_run(frt::Instance& instance, int bound_args,
           << "no software binding for kernel stream '" << name
           << "'; rebuild the kernel from this source";
       std::tie(producer, bound) = it->second;
+      bindings.erase(it);
     }
     if (replaying) {
       // A top input may hold more than the design takes from the host.
@@ -540,6 +545,9 @@ bool hybrid_run(frt::Instance& instance, int bound_args,
     }
   }
 
+  CHECK(bindings.empty()) << "missing kernel stream '"
+                          << bindings.begin()->first
+                          << "'; rebuild the kernel from this source";
   if (replaying) {
     for (const auto& invoke : invokes) serve_memories(invoke);
     replay(instance, invokes, std::move(copies));
