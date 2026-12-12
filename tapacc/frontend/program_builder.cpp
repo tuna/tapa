@@ -1,7 +1,6 @@
 #include "program_builder.h"
 
 #include <algorithm>
-#include <functional>
 #include <queue>
 #include <set>
 
@@ -454,27 +453,28 @@ bool ProgramBuilder::PropagateAie(MergedTask& top, bool aie_top) {
   };
   std::queue<const MergedTask*> work;
   for (const auto& [key, task] : tasks_)
-    if (task.model.level == TaskLevel::kUpper && aie_scope(task))
-      work.push(&task);
+    if (!task.calls.empty() && aie_scope(task)) work.push(&task);
   std::map<const MergedTask*, const MergedTask*> inherited_from;
   while (!work.empty()) {
     const auto& parent = *work.front();
     work.pop();
-    for (const auto& edge : parent.source->invokes) {
-      auto& child = tasks_.at(edge.callee_key);
+    for (const auto& [edge, child] : parent.calls) {
       if (child.source->target || child.model.target == SynthTarget::kAie)
         continue;
       child.model.target = SynthTarget::kAie;
       inherited_from.emplace(&child, &parent);
-      if (child.model.level == TaskLevel::kUpper) work.push(&child);
+      if (!child.calls.empty()) work.push(&child);
     }
   }
   // One task runs on one fabric. Check inherited defaults against every
   // other caller in stable declaration order.
+  bool pl_below = false;
   for (const auto& [key, task] : tasks_) {
-    if (aie_scope(task)) continue;
-    for (const auto& edge : task.source->invokes) {
-      const auto& child = tasks_.at(edge.callee_key);
+    for (const auto& [edge, child] : task.calls) {
+      if (child.model.target != SynthTarget::kAie) pl_below = true;
+      if (child.model.IsAieKernel() && !stream_closes_)
+        stream_closes_ = std::make_unique<StreamCloses>();
+      if (aie_scope(task)) continue;
       const auto parent = inherited_from.find(&child);
       if (parent == inherited_from.end()) continue;
       Fail("task '" + child.model.name + "' inherits the AI Engine from '" +
@@ -489,11 +489,6 @@ bool ProgramBuilder::PropagateAie(MergedTask& top, bool aie_top) {
   // PL and it takes no memory, which only PL movers serve: it stays on the
   // AI Engine, its stream arguments GMIOs and its scalars runtime
   // parameters.
-  const bool pl_below =
-      std::any_of(tasks_.begin(), tasks_.end(), [&](const auto& entry) {
-        return &entry.second != &top &&
-               entry.second.model.target != SynthTarget::kAie;
-      });
   const auto& parameters = top.model.parameters;
   if (aie_top && !pl_below &&
       std::none_of(parameters.begin(), parameters.end(),
@@ -522,42 +517,63 @@ bool ProgramBuilder::ResolveHierarchy(const std::string& top_key,
   }
 
   // A task's frame ports are known once all children have been visited.
-  // Encountering an unfinished entry again means the graph has a cycle.
+  // Use an explicit stack so task depth is independent of the C++ stack.
+  struct Cursor {
+    MergedTask& task;
+    size_t next = 0;
+  };
   using FramePorts = std::set<unsigned>;
   std::map<const MergedTask*, std::optional<FramePorts>> frames;
-  std::function<bool(const MergedTask&)> visit = [&](const MergedTask& task) {
-    auto [it, inserted] = frames.try_emplace(&task);
-    if (!inserted) return it->second.has_value();
-    FramePorts ports;
-    const auto& model = task.model;
-    const auto& parameters = model.parameters;
-    for (unsigned i = 0; i < parameters.size(); ++i) {
-      if (IsFramesPort(parameters[i].kind) || parameters[i].frame)
-        ports.insert(i);
-    }
-    for (const auto& edge : task.source->invokes) {
-      const auto& child = tasks_.at(edge.callee_key);
-      if (!visit(child)) return false;
-      for (unsigned i : *frames.at(&child)) {
-        // The invoke parser diagnoses missing arguments.
-        if (i >= edge.bindings.size()) continue;
-        if (const auto* source =
-                std::get_if<InvokeArguments::Named>(&edge.bindings[i])) {
-          if (const auto* parent = source->parameter()) ports.insert(*parent);
+  const auto visit = [&](MergedTask& start, bool active) {
+    if (frames.count(&start)) return true;
+    std::vector<Cursor> stack{{start}};
+    while (!stack.empty()) {
+      auto& [task, next] = stack.back();
+      auto& result = frames[&task];
+      const auto& edges = task.source->invokes;
+      if (next < edges.size()) {
+        const auto& edge = edges[next++];
+        if (!InvokeCount(edge.repeat)) continue;
+        auto& child = tasks_.at(edge.callee_key);
+        if (active) task.calls.push_back({edge, child});
+        const auto it = frames.find(&child);
+        if (it == frames.end()) {
+          stack.push_back({child});
+        } else if (!it->second) {
+          Fail("task invocation cycle reaches '" + edge.callee_key + "'");
+          return false;
+        }
+        continue;
+      }
+
+      auto& ports = result.emplace();
+      const auto& model = task.model;
+      const auto& parameters = model.parameters;
+      for (unsigned i = 0; i < parameters.size(); ++i) {
+        if (IsFramesPort(parameters[i].kind) || parameters[i].frame)
+          ports.insert(i);
+      }
+      for (const auto& [edge, child] : task.calls) {
+        for (unsigned i : *frames.at(&child)) {
+          // The invoke parser diagnoses missing arguments.
+          if (i >= edge.bindings.size()) continue;
+          if (const auto* source =
+                  std::get_if<InvokeArguments::Named>(&edge.bindings[i])) {
+            if (const auto* parent = source->parameter()) ports.insert(*parent);
+          }
         }
       }
+      if (active && model.level == TaskLevel::kUpper) uppers_.push_back(&model);
+      stack.pop_back();
     }
-    if (model.level == TaskLevel::kUpper) uppers_.push_back(&model);
-    it->second = std::move(ports);
     return true;
   };
-  for (const auto& [key, task] : tasks_) {
-    if (!visit(task)) {
-      Fail("task invocation cycle reaches '" + key + "'");
-      return false;
-    }
-  }
   auto& root = tasks_.at(top_key);
+  if (!visit(root, true)) return false;
+  // Unissued definitions stay in the graph. Their own child lists must
+  // be acyclic too, without imposing a fabric or frame on live calls.
+  for (auto& [key, task] : tasks_)
+    if (!visit(task, false)) return false;
   if (!PropagateAie(root, aie_top)) return false;
   const auto& top_frames = *frames.at(&root);
 
@@ -889,7 +905,6 @@ bool ProgramBuilder::MergeAndDiscover() {
     // Which directions the body actually uses is known in pass 2. Reserve
     // both now so that the input file order cannot decide a collision.
     if (!model.IsAieKernel()) continue;
-    if (!stream_closes_) stream_closes_ = std::make_unique<StreamCloses>();
     for (unsigned i = 0; i < model.parameters.size(); ++i) {
       const auto& param = model.parameters[i];
       if (!IsAsyncMmap(param.kind)) continue;
@@ -976,15 +991,6 @@ Program ProgramBuilder::ViewFor(clang::ASTContext& ctx,
 void ProgramBuilder::FillOwnedTasks(int tu, Program& view,
                                     clang::ASTContext& ctx) {
   FunctionKeys keys(ctx);
-  const auto resolve = [&](const clang::FunctionDecl* callee) {
-    const auto& task = tasks_.at(keys.Get(callee));
-    const auto& model = task.model;
-    return InvokeTarget{model.name, model.parameters,
-                        task.source->returns &&
-                            model.level == TaskLevel::kLower &&
-                            model.target != SynthTarget::kAie &&
-                            model.target != SynthTarget::kIgnore};
-  };
   std::map<const clang::FunctionDecl*, TaskModel*> leaves;
   for (auto& [key, task] : tasks_) {
     if (!task.source || task.source->tu != tu) continue;
@@ -1003,6 +1009,16 @@ void ProgramBuilder::FillOwnedTasks(int tu, Program& view,
       DiagnoseStrayInvokes(ctx, model.def);
     }
     if (model.level == TaskLevel::kUpper) {
+      const auto resolve =
+          [&, active = !task.calls.empty()](const clang::FunctionDecl* callee) {
+            const auto& child = tasks_.at(keys.Get(callee));
+            const auto& def = child.model;
+            return InvokeTarget{def.name, def.parameters,
+                                active && child.source->returns &&
+                                    def.level == TaskLevel::kLower &&
+                                    def.target != SynthTarget::kAie &&
+                                    def.target != SynthTarget::kIgnore};
+          };
       ParseUpperTask(ctx, model, /*is_top=*/model.name == top_, resolve);
     }
     // The graph outlives this translation unit.

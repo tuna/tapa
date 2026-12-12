@@ -168,6 +168,8 @@ TEST(InvokeParser, NonpositiveReplicationCountCreatesNoInstances) {
   )cpp";
   auto p = ParseCode(kCode, "Top");
   EXPECT_TRUE(p.Task("Top").instances.empty());
+  EXPECT_NE(p.run.builder.FindTask("Worker"), nullptr);
+  EXPECT_TRUE(p.run.warnings.empty());
 }
 
 // A host program running an upper task's body finds each invoke by where

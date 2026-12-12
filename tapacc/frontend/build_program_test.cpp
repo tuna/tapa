@@ -113,6 +113,48 @@ TEST(BuildProgram, InvokePositionsFitBeforeReplication) {
              "'Other' at last.cpp:74:");
 }
 
+TEST(BuildProgram, OnlyIssuedCallsPropagateTaskRequirements) {
+  constexpr char kCode[] = R"cpp(
+    void Read(tapa::istream<int>& input) {
+      (void)input.read();
+    }
+    void Frame([[tapa::frame(4)]] tapa::istream<int>& input) {}
+    void Dormant(tapa::istream<int>& input) { tapa::task().invoke(Read, input); }
+    void Top(tapa::istream<int>& input) {
+      tapa::task()
+          .invoke<0, 0>(Top, input)
+          .invoke<0, -1>(Frame, input)
+          .invoke<0, 0>(Dormant, input)
+          .invoke(Read, input);
+    }
+  )cpp";
+  // An unissued parent on the opposite fabric also names Read. Neither
+  // it nor the dormant frame port or self-call affects the hardware.
+  constexpr auto pl = SynthTarget::kXilinxVitis;
+  constexpr auto aie = SynthTarget::kAie;
+  for (bool on_aie : {false, true}) {
+    const auto run = test_support::RunTreePipeline(
+        {{"/proj/issued.cpp", kCode}}, "Top", testing::TempDir() + "/issued",
+        {"-std=c++17"}, {},
+        {{"Top", on_aie ? aie : pl}, {"Dormant", on_aie ? pl : aie}}, pl);
+    ASSERT_TRUE(run.ok) << (run.diags.empty() ? run.json : run.diags.front());
+    const auto tasks = nlohmann::json::parse(run.json).at("tasks");
+    const auto& top = tasks.at("Top");
+    EXPECT_EQ(top.at("synth"), on_aie ? "aie" : "hls");
+    EXPECT_EQ(tasks.at("Read").at("synth"), top.at("synth"));
+    EXPECT_EQ(tasks.at("Dormant").at("synth"), on_aie ? "hls" : "aie");
+    EXPECT_FALSE(top.at("ports").at(0).contains("ring"));
+    EXPECT_EQ(top.at("tasks").size(), 1u);
+    EXPECT_EQ(top.at("tasks").at("Read").at(0).at("position"), 0u);
+  }
+  // A real cycle in a retained definition still violates the graph schema.
+  CheckMerge(R"cpp(
+               void Dormant() { tapa::task().invoke(Dormant); }
+               void probe() { tapa::task().invoke<0, 0>(Dormant); }
+             )cpp",
+             pl, "task invocation cycle reaches 'Dormant()'");
+}
+
 TEST(BuildProgram, TopPorts) {
   const TreePipelineRun b = Build();
   const std::vector<Port>& ports = b.builder.FindTask("VecAdd")->ports;

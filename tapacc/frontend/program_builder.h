@@ -207,6 +207,13 @@ class ProgramBuilder {
     // wrapper belongs to the declaration containing the selected invoke.
     const DefSighting* source = nullptr;
     const DefSighting* invoker = nullptr;
+    // Only calls that issue instances from the top belong to the physical
+    // hierarchy. The sightings still record every source invocation.
+    struct Call {
+      const InvokeEdge& edge;
+      MergedTask& child;
+    };
+    std::vector<Call> calls;
     // Names reserved in parameter order, keyed by (position, writes).
     std::map<std::pair<unsigned, bool>, std::string> mover_names;
     TaskModel model;

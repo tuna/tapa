@@ -59,6 +59,11 @@ Each form also takes an instance name, a string literal, right after `func`:
 RTL and the floorplan, in place of the task name and index; with a repeat
 count `N`, instance `i` is named `<name>_<i>`.
 
+A zero or negative repeat count creates no instances. The task definition
+remains in the graph, and the call must still name a task and supply its
+arguments. It consumes no channels and propagates no frame or target
+requirements.
+
 **Invoke modes:**
 
 | Mode | Behavior |
