@@ -1,7 +1,7 @@
 use askama::Template;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use tapa_protocol::{AxiPort, AxiWidth, PortDir, AXI_ADDR_WIDTH};
+use tapa_protocol::{AxiPort, AxiWidth, PortDir, AXI_ADDR_WIDTH, S_AXI_NAME};
 
 use crate::error::{CosimError, Result};
 use crate::metadata::KernelSpec;
@@ -32,6 +32,23 @@ impl Dut {
     pub(super) fn axi_width(&self, arg: &MmapArg, suffix: &str) -> usize {
         self.width(&format!("{}{suffix}", arg.axi)).unwrap_or(1)
     }
+}
+
+/// The testbench drives the AXI-Lite master. It shares the catalog's
+/// direction and width rules with the memory master, with 32-bit data.
+pub(super) fn control_declaration(signal: &str, address: u32) -> String {
+    let port = tapa_protocol::m_axi_ports()
+        .find(|port| port.suffix.strip_prefix('_') == Some(signal))
+        .expect("AXI-Lite is a subset of AXI");
+    let range = match port.width(32, address, 1) {
+        1 => String::new(),
+        width => format!("[{}:0] ", width - 1),
+    };
+    let (kind, init) = match port.direction {
+        PortDir::Output => ("reg", " = 0"),
+        PortDir::Input => ("wire", ""),
+    };
+    format!("{kind} {range}{S_AXI_NAME}_{signal}{init};")
 }
 
 impl MmapArg<'_> {

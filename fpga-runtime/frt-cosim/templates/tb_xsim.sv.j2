@@ -24,23 +24,9 @@ wire ap_idle;
 {% endif %}
 
 {% if mode == "vitis" %}
-reg s_axi_control_AWVALID = 0;
-wire s_axi_control_AWREADY;
-reg [{{ control_addr_width - 1 }}:0] s_axi_control_AWADDR = 0;
-reg s_axi_control_WVALID = 0;
-wire s_axi_control_WREADY;
-reg [31:0] s_axi_control_WDATA = 0;
-reg [3:0] s_axi_control_WSTRB = 0;
-reg s_axi_control_ARVALID = 0;
-wire s_axi_control_ARREADY;
-reg [{{ control_addr_width - 1 }}:0] s_axi_control_ARADDR = 0;
-wire s_axi_control_RVALID;
-reg s_axi_control_RREADY = 0;
-wire [31:0] s_axi_control_RDATA;
-wire [1:0] s_axi_control_RRESP;
-wire s_axi_control_BVALID;
-reg s_axi_control_BREADY = 0;
-wire [1:0] s_axi_control_BRESP;
+{% for signal in tapa_protocol::S_AXI_LITE_CTRL_PORTS -%}
+{{ xsim::control_declaration(signal, control_addr_width|deref) }}
+{% endfor -%}
 wire interrupt;
 {% endif %}
 
@@ -200,24 +186,9 @@ wire stream_out_tlast_{{ arg.ident }};
   .{{ arg.ready }}(stream_out_ready_{{ arg.ident }}),
   .{{ arg.last }}({% if arg.axis %}stream_out_tlast_{{ arg.ident }}{% endif %}),
 {% endfor %}
-  .s_axi_control_AWVALID(s_axi_control_AWVALID),
-  .s_axi_control_AWREADY(s_axi_control_AWREADY),
-  .s_axi_control_AWADDR(s_axi_control_AWADDR),
-  .s_axi_control_WVALID(s_axi_control_WVALID),
-  .s_axi_control_WREADY(s_axi_control_WREADY),
-  .s_axi_control_WDATA(s_axi_control_WDATA),
-  .s_axi_control_WSTRB(s_axi_control_WSTRB),
-  .s_axi_control_ARVALID(s_axi_control_ARVALID),
-  .s_axi_control_ARREADY(s_axi_control_ARREADY),
-  .s_axi_control_ARADDR(s_axi_control_ARADDR),
-  .s_axi_control_RVALID(s_axi_control_RVALID),
-  .s_axi_control_RREADY(s_axi_control_RREADY),
-  .s_axi_control_RDATA(s_axi_control_RDATA),
-  .s_axi_control_RRESP(s_axi_control_RRESP),
-  .s_axi_control_BVALID(s_axi_control_BVALID),
-  .s_axi_control_BREADY(s_axi_control_BREADY),
-  .s_axi_control_BRESP(s_axi_control_BRESP),
-  .ap_clk(ap_clk),
+{% for signal in tapa_protocol::S_AXI_LITE_CTRL_PORTS %}
+{%- let port %}{{ tapa_protocol::S_AXI_NAME }}_{{ signal }}{% endlet %}  .{{ port }}({{ port }}),
+{% endfor %}  .ap_clk(ap_clk),
   .ap_rst_n(ap_rst_n),
   .interrupt(interrupt)
 {% endif %}
