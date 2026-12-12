@@ -4,7 +4,7 @@ use crate::error::{CosimError, Result};
 use crate::metadata::KernelSpec;
 use crate::tb::verilator::VerilatorTbGenerator;
 use regex_lite::Regex;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::LazyLock;
@@ -96,10 +96,7 @@ impl SimRunner for VerilatorRunner {
                 std::fs::copy(f, rtl_dir.join(fname))?;
             }
         }
-        let rtl_sources = read_rtl_sources(&rtl_dir)?;
-        generate_xilinx_ip_models(&rtl_dir, &rtl_sources)?;
-        fix_combinational_nba(&rtl_sources)?;
-        Ok(())
+        prepare_rtl(&rtl_dir)
     }
 
     fn spawn(
@@ -273,11 +270,13 @@ enum XilinxIpModel {
     UnsignedDivider(XilinxDividerIpConfig),
 }
 
-/// Read every Verilog source in `rtl_dir` once, up front: the IP-model
-/// pass below writes new `.sv` files into the directory, so iterating it
-/// lazily would race its own output.
-fn read_rtl_sources(rtl_dir: &Path) -> Result<Vec<(PathBuf, String)>> {
-    let mut sources = Vec::new();
+/// Inspect each staged source once. Finish rewriting the original files
+/// before adding models so a protected stub cannot overwrite its replacement.
+fn prepare_rtl(rtl_dir: &Path) -> Result<()> {
+    static IP: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"(?m)^\s*(\w+_ip)\s+\w+\s*\(").unwrap());
+    let mut required = BTreeSet::new();
+    let mut implemented = BTreeSet::new();
     for entry in std::fs::read_dir(rtl_dir)? {
         let path = entry?.path();
         if !crate::has_ext(&path, &["v", "sv", "vh"], false) {
@@ -286,72 +285,40 @@ fn read_rtl_sources(rtl_dir: &Path) -> Result<Vec<(PathBuf, String)>> {
         let Ok(content) = std::fs::read_to_string(&path) else {
             continue;
         };
-        sources.push((path, content));
-    }
-    Ok(sources)
-}
-
-fn generate_xilinx_ip_models(rtl_dir: &Path, sources: &[(PathBuf, String)]) -> Result<()> {
-    let mut generated = HashSet::new();
-    let ip_re = Regex::new(r"(?m)^\s*(\w+_ip)\s+\w+\s*\(").map_err(|e| {
-        CosimError::Metadata(format!("cannot compile the testbench parsing regex: {e}"))
-    })?;
-
-    for (_, content) in sources {
-        for ip_module in ip_re
-            .captures_iter(content)
-            .filter_map(|caps| caps.get(1).map(|m| m.as_str().to_owned()))
-        {
-            if !generated.insert(ip_module.clone()) {
-                continue;
+        if crate::has_ext(&path, &["v", "sv"], false) && !content.contains("`pragma protect") {
+            if let Some(name) = path.file_stem().and_then(|s| s.to_str()) {
+                implemented.insert(name.to_owned());
             }
-            // An existing plain-text module is a real implementation; only
-            // an absent or `pragma protect`ed (encrypted) stub gets a
-            // generated model.
-            let has_plain_text_module = ["v", "sv"].into_iter().any(|ext| {
-                std::fs::read_to_string(rtl_dir.join(format!("{ip_module}.{ext}")))
-                    .is_ok_and(|text| !text.contains("`pragma protect"))
-            });
-            if has_plain_text_module {
-                continue;
-            }
-            let ip_sv_path = rtl_dir.join(format!("{ip_module}.sv"));
-
-            if let Some(model) = parse_xilinx_ip_model(&ip_module, rtl_dir)? {
-                let replacement = match model {
-                    XilinxIpModel::FloatingPoint(config) => {
-                        generate_xilinx_fp_ip_replacement(&ip_module, &config)
-                    }
-                    XilinxIpModel::UnsignedDivider(config) => {
-                        generate_xilinx_divider_ip_replacement(&ip_module, &config)
-                    }
-                };
-                std::fs::write(&ip_sv_path, replacement)?;
+        }
+        if content.contains("_ip") {
+            required.extend(IP.captures_iter(&content).map(|caps| caps[1].to_owned()));
+        }
+        if content.contains("always @(*)") {
+            let fixed = rewrite_combinational_nba(&content);
+            if fixed != content {
+                std::fs::write(path, fixed)?;
             }
         }
     }
 
-    Ok(())
-}
-
-/// Fix non-blocking assignments (`<=`) inside combinational `always @(*)`
-/// blocks. HLS-generated RTL sometimes uses NBA in combinational logic, which
-/// Verilator silently converts to blocking `=` with a COMBDLY warning. By
-/// patching the source we ensure identical behavior across all simulators and
-/// silence the warning.
-fn fix_combinational_nba(sources: &[(PathBuf, String)]) -> Result<()> {
-    for (path, content) in sources {
-        if !content.contains("always @(*)") {
-            continue;
-        }
-        let result = rewrite_combinational_nba(content);
-        if result != *content {
-            std::fs::write(path, &result)?;
+    for name in required.difference(&implemented) {
+        if let Some(model) = parse_xilinx_ip_model(name, rtl_dir)? {
+            let replacement = match model {
+                XilinxIpModel::FloatingPoint(config) => {
+                    generate_xilinx_fp_ip_replacement(name, &config)
+                }
+                XilinxIpModel::UnsignedDivider(config) => {
+                    generate_xilinx_divider_ip_replacement(name, &config)
+                }
+            };
+            std::fs::write(rtl_dir.join(format!("{name}.sv")), replacement)?;
         }
     }
     Ok(())
 }
 
+/// Verilator converts non-blocking assignments inside combinational
+/// `always @(*)` blocks to blocking ones. Apply that conversion explicitly.
 fn rewrite_combinational_nba(content: &str) -> String {
     // Match NBA statements: `identifier <= expr;` but not comparisons like `(a <= b)`
     static NBA_RE: LazyLock<Regex> =
@@ -1046,12 +1013,19 @@ set_property -dict [list CONFIG.dividend_and_quotient_width 32 \
         )
         .expect("write tcl");
 
-        let sources = read_rtl_sources(tmp.path()).expect("read rtl sources");
-        generate_xilinx_ip_models(tmp.path(), &sources).expect("generate models");
-        let model =
-            std::fs::read_to_string(tmp.path().join("Add_fadd_32ns_32ns_32_7_full_dsp_1_ip.sv"))
-                .expect("read generated model");
+        let path = tmp.path().join("Add_fadd_32ns_32ns_32_7_full_dsp_1_ip.sv");
+        prepare_rtl(tmp.path()).expect("generate absent model");
+        let model = std::fs::read_to_string(&path).unwrap();
         assert!(model.contains("module Add_fadd_32ns_32ns_32_7_full_dsp_1_ip"));
         assert!(model.contains("import \"DPI-C\" function int unsigned fp32_add"));
+
+        // The original stub's NBA rewrite must never undo model generation.
+        std::fs::write(
+            &path,
+            "`pragma protect\nalways @(*) begin\n    x <= a;\nend\n",
+        )
+        .unwrap();
+        prepare_rtl(tmp.path()).expect("replace protected stub");
+        assert_eq!(std::fs::read_to_string(path).unwrap(), model);
     }
 }
