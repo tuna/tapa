@@ -116,6 +116,37 @@ impl VerilogModule {
     }
 }
 
+/// Match a top input's peek pins in either HLS index order.
+///
+/// An explicit declaration or an ordinary stream pin wins over a peek alias.
+#[must_use]
+pub fn is_input_peek_port(task: &tapa_ir::Task, pin: &str) -> bool {
+    let Some(stem) = tapa_protocol::ISTREAM_SUFFIXES
+        .iter()
+        .find_map(|suffix| pin.strip_suffix(suffix))
+    else {
+        return false;
+    };
+    let input = |name: &str| {
+        task.port(name)
+            .is_some_and(|port| port.cat.is_input_stream())
+    };
+    let indexed = |(base, index): (&str, &str)| {
+        index.bytes().all(|c| c.is_ascii_digit()) && input(&format!("{base}[{index}]"))
+    };
+    let stream = |stem: &str| {
+        FIFO_INFIXES
+            .iter()
+            .filter_map(|infix| stem.strip_suffix(infix))
+            .any(|name| input(name) || name.rsplit_once('_').is_some_and(indexed))
+    };
+    if task.port(pin).is_some() || stream(stem) {
+        return false;
+    }
+    stem.strip_suffix("_peek").is_some_and(stream)
+        || stem.rsplit_once("_peek_").is_some_and(indexed)
+}
+
 /// Match `name[idx]` and return `(name, idx)`.
 #[must_use]
 fn match_array_name(name: &str) -> Option<(&str, u32)> {

@@ -13,7 +13,7 @@ use tapa_rtl::signal::Signal;
 use super::fsm::{
     generate_autorun_start, generate_child_fsm, generate_is_done_assign, generate_start_assign,
 };
-use super::instance::{child_mmaps, ChildInstance, ChildMmaps};
+use super::instance::{child_mmaps, ChildInstance, ChildMmaps, StreamSource};
 use crate::instance_signals::{task_handshake, InstanceSignals};
 use crate::passes::{
     bit_range, distributed_control, passthrough, ControlSource, TaskControl, TaskStageInputs,
@@ -285,13 +285,23 @@ fn add_child_instance(
 ) {
     let (reset_n, bridge_reset) = instance_reset_exprs(distributed, inst.logical_inst_name);
     let graph = stage.design;
+    let Some(parent) = stage.modules.get(stage.task_name) else {
+        return;
+    };
     let parent_fifos = &graph.tasks[stage.task_name].fifos;
     let child_rtl = stage.modules.get(inst.child_name).map(|mm| &mm.inner);
     let (child_inst, bridges) = inst.build(
         mmaps,
-        |name| parent_fifos.contains_key(name),
+        |name| {
+            if parent_fifos.contains_key(name) {
+                StreamSource::Fifo
+            } else if stage.task_name == graph.top {
+                StreamSource::Kernel(&parent.inner)
+            } else {
+                StreamSource::Forwarded(&parent.inner)
+            }
+        },
         |port| graph.view_frame(inst.child_name, port),
-        stage.modules.get(stage.task_name).map(|mm| &mm.inner),
         child_rtl,
         reset_n,
     );

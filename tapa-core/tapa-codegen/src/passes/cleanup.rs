@@ -1,8 +1,7 @@
 //! HLS-artifact cleanup: the first mutation stage each upper task runs.
 
 use tapa_protocol::{
-    stream_peek_port_name, HANDSHAKE_DONE, HANDSHAKE_IDLE, HANDSHAKE_READY, HANDSHAKE_RST,
-    HANDSHAKE_RST_N,
+    HANDSHAKE_DONE, HANDSHAKE_IDLE, HANDSHAKE_READY, HANDSHAKE_RST, HANDSHAKE_RST_N,
 };
 use tapa_rtl::builder::{ContinuousAssign, Expr};
 use tapa_rtl::signal::SignalKind;
@@ -47,22 +46,10 @@ pub(super) fn cleanup_hls_artifacts(
         Expr::logical_not(Expr::ident(reset_n)),
     ));
 
-    if !is_top_task {
-        return;
+    if is_top_task {
+        let task = &design.design().tasks[task_name];
+        mm.inner
+            .ports
+            .retain(|pin| !tapa_rtl::module::is_input_peek_port(task, &pin.name));
     }
-    // Array peek ports can place the index before or after _peek.
-    let mut prefixes = Vec::new();
-    for port in &design.design().tasks[task_name].ports {
-        if port.cat.is_input_stream() {
-            prefixes.push(stream_peek_port_name(&port.name, ""));
-            if port.cat == tapa_ir::ArgCategory::Istreams {
-                prefixes.extend(
-                    (0..port.chan_count.unwrap_or(1)).map(|i| format!("{}_{i}_peek", port.name)),
-                );
-            }
-        }
-    }
-    mm.inner
-        .ports
-        .retain(|port| !prefixes.iter().any(|prefix| port.name.starts_with(prefix)));
 }

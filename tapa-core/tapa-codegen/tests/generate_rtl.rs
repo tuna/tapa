@@ -499,10 +499,15 @@ fn frame_views_forward_only_their_own_array_channels() {
 #[test]
 fn test_generate_rtl_top_task_removes_peek_ports() {
     let top = task("top", "upper", |t| {
-        t["ports"] = serde_json::json!([{"cat": "istream", "name": "data_in", "type": "float", "width": 32}]);
+        t["ports"] = serde_json::json!([
+            {"cat": "istream", "name": "data_in", "type": "float", "width": 32},
+            {"cat": "scalar", "name": "data_in_peek_count", "type": "int", "width": 32},
+            {"cat": "scalar", "name": "data_in_V_peek_dout", "type": "int", "width": 32}
+        ]);
         t["tasks"] = serde_json::json!({"reader": [{"args": {"input": {"arg": "data_in", "cat": "istream"}}}]});
     });
     let reader = task("reader", "lower", |t| {
+        t["synth"] = serde_json::json!("ignore");
         t["ports"] =
             serde_json::json!([{"cat": "istream", "name": "input", "type": "float", "width": 32}]);
     });
@@ -511,16 +516,17 @@ fn test_generate_rtl_top_task_removes_peek_ports() {
     // The top module has istream_peek_* ports that should be removed
     let manifest = run_manifest(
         prog,
-        &["reader"],
+        &[],
         &[(
             "top",
             "module top(\n\
                  input wire ap_clk,\n\
                  input wire ap_rst_n,\n\
-                 input wire [31:0] data_in_dout,\n\
+                 input wire [31:0] data_in_peek_count, data_in_V_peek_dout,\n\
+                 input wire [32:0] data_in_dout,\n\
                  input wire data_in_empty_n,\n\
                  output wire data_in_read,\n\
-                 input wire [31:0] data_in_peek_dout,\n\
+                 input wire [32:0] data_in_peek_dout,\n\
                  input wire data_in_peek_empty_n,\n\
                  output wire data_in_peek_read\n\
                  );\nendmodule",
@@ -545,8 +551,21 @@ fn test_generate_rtl_top_task_removes_peek_ports() {
         ],
     );
 
-    // Regular istream ports should still be present
-    check(decl_section, &["data_in_dout"], &[]);
+    // Child peek inputs share the actual FIFO pins after the top's
+    // redundant peek interface is removed.
+    check(
+        decl_section,
+        &["data_in_dout", "data_in_peek_count", "data_in_V_peek_dout"],
+        &[],
+    );
+    check(
+        top_v,
+        &[
+            ".input_peek_dout(data_in_dout)",
+            ".input_peek_empty_n(data_in_empty_n)",
+        ],
+        &[],
+    );
 }
 
 #[test]

@@ -31,9 +31,8 @@ fn build_child_instance_test(
     }
     .build(
         &mmaps,
-        |_| parent_rtl.is_none(),
+        |_| parent_rtl.map_or(StreamSource::Fifo, StreamSource::Forwarded),
         |_| None,
-        parent_rtl,
         child_rtl,
         Expr::ident(HANDSHAKE_RST_N),
     )

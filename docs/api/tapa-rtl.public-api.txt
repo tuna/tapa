@@ -538,6 +538,7 @@ impl<T> core::clone::CloneToUninit for tapa_rtl::module::VerilogModule where T: 
 pub unsafe fn tapa_rtl::module::VerilogModule::clone_to_uninit(&self, *mut u8)
 impl<T> core::convert::From<T> for tapa_rtl::module::VerilogModule
 pub fn tapa_rtl::module::VerilogModule::from(T) -> T
+pub fn tapa_rtl::module::is_input_peek_port(&tapa_ir::task::Task, &str) -> bool
 pub mod tapa_rtl::mutation
 pub struct tapa_rtl::mutation::MutableModule
 pub tapa_rtl::mutation::MutableModule::body_text: alloc::string::String

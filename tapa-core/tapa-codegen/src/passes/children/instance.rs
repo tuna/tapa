@@ -6,8 +6,8 @@ use std::collections::BTreeMap;
 use tapa_ir::port::ArgCategory;
 use tapa_ir::Arg;
 use tapa_protocol::{
-    frame_signals, m_axi_compact_ports, stream_peek_port_name, stream_port_name, HANDSHAKE_CLK,
-    HANDSHAKE_RST_N, ISTREAM_SUFFIXES, OSTREAM_SUFFIXES,
+    frame_signals, m_axi_compact_ports, stream_port_name, HANDSHAKE_CLK, HANDSHAKE_RST_N,
+    ISTREAM_SUFFIXES, OSTREAM_SUFFIXES,
 };
 use tapa_rtl::builder::{Expr, ModuleInstance, PortArg};
 use tapa_rtl::module::sanitize_array_name;
@@ -107,13 +107,21 @@ pub(super) struct ChildInstance<'a> {
     pub args: &'a BTreeMap<String, Arg>,
 }
 
+/// Only a stream forwarded through an upper task can expose separate
+/// peek ports. A FIFO and a kernel input present one front element.
+#[derive(Clone, Copy)]
+pub(super) enum StreamSource<'a> {
+    Fifo,
+    Kernel(&'a VerilogModule),
+    Forwarded(&'a VerilogModule),
+}
+
 impl ChildInstance<'_> {
-    pub(super) fn build<'a>(
+    pub(super) fn build<'a, 'p>(
         &self,
         mmaps: &'a ChildMmaps<'a>,
-        is_fifo: impl Fn(&str) -> bool,
+        source: impl Fn(&str) -> StreamSource<'p>,
         view_frame: impl Fn(&str) -> Option<u32>,
-        parent_rtl: Option<&VerilogModule>,
         child_rtl: Option<&VerilogModule>,
         reset_n: Expr,
     ) -> (ModuleInstance, Vec<(&'a ChildMmap<'a>, Bridge)>) {
@@ -160,8 +168,7 @@ impl ChildInstance<'_> {
                     child_port,
                     parent,
                     cat,
-                    is_fifo(parent),
-                    parent_rtl,
+                    source(parent),
                     child_rtl,
                 ),
                 (ArgCategory::Mmap | ArgCategory::AsyncMmap, Some(_)) => {
@@ -183,15 +190,12 @@ impl ChildInstance<'_> {
     }
 }
 
-/// A local FIFO uses its data wires for both reads and peeks. Passthrough
-/// ports follow each module's HLS spellings, including scalar/array peeks.
 fn add_stream_portargs(
     port_args: &mut Vec<PortArg>,
     child: &str,
     parent: &str,
     cat: ArgCategory,
-    local: bool,
-    parent_rtl: Option<&VerilogModule>,
+    source: StreamSource<'_>,
     child_rtl: Option<&VerilogModule>,
 ) {
     let base = sanitize_array_name(parent);
@@ -201,7 +205,7 @@ fn add_stream_portargs(
         // forwards the view's wires from a channel higher up the graph.
         let child = sanitize_array_name(child);
         for &(suffix, _, _) in frame_signals(output) {
-            let signal = if local {
+            let signal = if matches!(source, StreamSource::Fifo) {
                 frame_wire(parent, cat, suffix)
             } else {
                 format!("{base}{suffix}")
@@ -214,17 +218,6 @@ fn add_stream_portargs(
         return;
     }
 
-    let signal = |suffix: &str, peek: bool| {
-        if local {
-            return format!("{base}{suffix}");
-        }
-        if peek {
-            return parent_rtl
-                .and_then(|module| resolve_peek_port_name(module, parent, suffix))
-                .unwrap_or_else(|| stream_peek_port_name(&base, suffix));
-        }
-        resolve_stream_port(parent_rtl, parent, suffix)
-    };
     let peek_port = |suffix: &str| resolve_peek_port_name(child_rtl?, child, suffix);
     let suffixes = if output {
         OSTREAM_SUFFIXES
@@ -232,13 +225,26 @@ fn add_stream_portargs(
         ISTREAM_SUFFIXES
     };
     for &suffix in suffixes {
+        let signal = match source {
+            StreamSource::Fifo => format!("{base}{suffix}"),
+            StreamSource::Kernel(module) | StreamSource::Forwarded(module) => {
+                resolve_stream_port(Some(module), parent, suffix)
+            }
+        };
         port_args.push(PortArg::new(
             resolve_stream_port(child_rtl, child, suffix),
-            Expr::ident(signal(suffix, false)),
+            Expr::ident(&signal),
         ));
         if !output && matches!(suffix, "_dout" | "_empty_n") {
             if let Some(port) = peek_port(suffix) {
-                port_args.push(PortArg::new(port, Expr::ident(signal(suffix, true))));
+                let peek = match source {
+                    StreamSource::Forwarded(module) => {
+                        resolve_peek_port_name(module, parent, suffix)
+                    }
+                    StreamSource::Fifo | StreamSource::Kernel(_) => None,
+                }
+                .unwrap_or(signal);
+                port_args.push(PortArg::new(port, Expr::ident(peek)));
             }
         }
     }
