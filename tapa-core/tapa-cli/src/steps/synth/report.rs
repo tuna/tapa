@@ -54,12 +54,12 @@ struct Report<'a> {
     performance: Performance,
     area: AreaSection,
     #[serde(skip_serializing_if = "Option::is_none")]
-    aie: Option<AieSection>,
+    aie: Option<&'a AieSection>,
 }
 
 /// The hardware AI Engine mapping, enriched with the partition's PLIO widths.
 #[derive(Debug, Clone, Serialize)]
-struct AieSection {
+pub(super) struct AieSection {
     tiles_used: usize,
     plio_map: BTreeMap<String, AiePlioSection>,
     per_kernel: BTreeMap<String, tapa_xilinx::tools::aie::report::AieKernelReport>,
@@ -127,11 +127,11 @@ struct BreakdownEntry {
 /// Write `<work_dir>/report.{json,yaml}` for the design's top task.
 /// `override_schema` (mirrors `--override-report-schema-version`) wins
 /// over the baked `VERSION` constant when non-empty.
-pub fn write_top_report(
+pub(super) fn write_top_report(
     work_dir: &Path,
     design: &Design,
     override_schema: &str,
-    aie: Option<(&AieReport, &AiePartition)>,
+    aie: Option<&AieSection>,
 ) -> Result<()> {
     let schema = if override_schema.is_empty() {
         TAPA_VERSION
@@ -142,18 +142,13 @@ pub fn write_top_report(
         CliError::Report(format!("task `{}` not found in the design", design.top))
     })?;
     let (performance, area) = build_task_report(design, &design.top, top)?;
-    let mut report = Report {
+    let report = Report {
         schema,
         name: &design.top,
         performance,
         area,
-        aie: None,
+        aie,
     };
-    if let Some((aie_report, partition)) = aie {
-        let section = build_aie_section(aie_report, partition)?;
-        check_aie1_channel_limits(&section)?;
-        report.aie = Some(section);
-    }
 
     let json_path = work_dir.join("report.json");
     let json_str = serde_json::to_string_pretty(&report)
@@ -226,7 +221,7 @@ fn build_task_report(
 
 /// Join the compiler's logical PLIO placements to the typed partition's
 /// widths and directions. Neither side is allowed to have unmatched PLIOs.
-fn build_aie_section(report: &AieReport, partition: &AiePartition) -> Result<AieSection> {
+pub(super) fn build_aie_section(report: AieReport, partition: &AiePartition) -> Result<AieSection> {
     let mut partition_plios = BTreeMap::new();
     for stream in &partition.streams {
         let AieStreamKind::Plio { input, width } = stream.kind else {
@@ -288,11 +283,13 @@ fn build_aie_section(report: &AieReport, partition: &AiePartition) -> Result<Aie
             },
         );
     }
-    Ok(AieSection {
+    let section = AieSection {
         tiles_used: report.tiles_used,
         plio_map,
-        per_kernel: report.per_kernel.clone(),
-    })
+        per_kernel: report.per_kernel,
+    };
+    check_aie1_channel_limits(&section)?;
+    Ok(section)
 }
 
 fn direction_name(direction: PlioDirection) -> &'static str {
@@ -486,8 +483,8 @@ mod tests {
         };
         let (aie_report, partition) = aie_fixture();
 
-        write_top_report(dir.path(), &design, "", Some((&aie_report, &partition)))
-            .expect("write AIE report");
+        let section = build_aie_section(aie_report, &partition).expect("check mapping");
+        write_top_report(dir.path(), &design, "", Some(&section)).expect("write AIE report");
         let parsed: Value = serde_json::from_str(
             &fs::read_to_string(dir.path().join("report.json")).expect("read report"),
         )
@@ -542,7 +539,7 @@ mod tests {
     #[test]
     fn plio_width_join_and_mixed_column_accounting_use_64_bit_channels() {
         let (report, partition) = aie_fixture();
-        let section = build_aie_section(&report, &partition).expect("join PLIOs");
+        let section = build_aie_section(report, &partition).expect("join PLIOs");
         assert_eq!(section.plio_map["a_q"].width_bits, 32);
         assert_eq!(section.plio_map["a_q"].channels, 1);
         assert_eq!(section.plio_map["b_q"].width_bits, 128);
@@ -559,24 +556,23 @@ mod tests {
                 },
             )])
         );
-        check_aie1_channel_limits(&section).expect("usage is within AIE1 limits");
     }
 
     #[test]
     fn aie_join_rejects_missing_duplicate_and_mismatched_plios() {
         let (mut report, partition) = aie_fixture();
         report.plio_map.remove("a_q");
-        let error = build_aie_section(&report, &partition).expect_err("missing report PLIO");
+        let error = build_aie_section(report, &partition).expect_err("missing report PLIO");
         assert!(error.to_string().contains("missing logical PLIO `a_q`"));
 
         let (report, mut partition) = aie_fixture();
         partition.streams.push(partition.streams[0].clone());
-        let error = build_aie_section(&report, &partition).expect_err("duplicate partition PLIO");
+        let error = build_aie_section(report, &partition).expect_err("duplicate partition PLIO");
         assert!(error.to_string().contains("duplicate logical PLIO `a_q`"));
 
         let (mut report, partition) = aie_fixture();
         report.plio_map.get_mut("a_q").expect("a_q").direction = PlioDirection::Output;
-        let error = build_aie_section(&report, &partition).expect_err("direction mismatch");
+        let error = build_aie_section(report, &partition).expect_err("direction mismatch");
         assert!(error
             .to_string()
             .contains("logical PLIO `a_q` direction mismatch"));

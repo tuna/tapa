@@ -53,15 +53,14 @@ pub struct AieKernelReport {
     pub program_bytes: u64,
 }
 
-/// Read the hardware mapping and verify every requested kernel location
-/// before publishing the graph. ADF has no tile mapping for x86 simulation.
+/// Check that every kernel was mapped and each requested location was
+/// honoured. ADF has no tile mapping for x86 simulation.
 pub fn read_mapping(
     job: &super::AieCompileJob,
     partition: &tapa_ir::AiePartition,
 ) -> Result<AieReport> {
     let report = read_report_with_control(&job.graph_dir, job.pl_control)?;
     for kernel in &partition.kernels {
-        let Some(pin) = kernel.location else { continue };
         let function = super::graph::kernel_function(&kernel.name);
         let actual = report
             .per_kernel
@@ -70,6 +69,7 @@ pub fn read_mapping(
                 XilinxError::AieGraph(format!("no placement reported for `{function}`"))
             })?
             .tile;
+        let Some(pin) = kernel.location else { continue };
         if pin != actual {
             return Err(XilinxError::AieGraph(format!(
                 "`{function}` was assigned tile ({}, {}) but the compiler reported ({}, {})",

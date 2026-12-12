@@ -64,20 +64,17 @@ pub struct AieCompileJob {
     pub pl_control: bool,
 }
 
-/// Build and check the hardware graph before making it available to pack.
-///
-/// A graph-only retry may leave the PL build valid. Even an interrupted
-/// compiler or a bad placement report must not publish a partial archive.
+/// Compile and check the kernel mapping. Return the staged archive for the
+/// caller to publish once the graph's PLIOs have passed validation too.
 pub fn synthesize(
     runner: &dyn ToolRunner,
     job: &AieCompileJob,
     partition: &tapa_ir::AiePartition,
-) -> Result<report::AieReport> {
+) -> Result<(report::AieReport, Utf8PathBuf)> {
     const PENDING: &str = "unverified.a";
     run_compiler(runner, job, Some(PENDING))?;
     let report = report::read_mapping(job, partition)?;
-    fs_err::rename(job.graph_dir.join(PENDING), job.graph_dir.join("libadf.a"))?;
-    Ok(report)
+    Ok((report, job.graph_dir.join(PENDING)))
 }
 
 /// Build a simulator graph, which is published with its manifest.

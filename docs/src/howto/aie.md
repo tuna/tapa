@@ -559,8 +559,10 @@ tapa --work-dir work.out synth --aie-only --aie-place \
 `--aie-only` is the counterpart of `--skip-aie`, and the two flags cannot be
 combined. It requires an AI Engine partition and does not stage or run HLS,
 generate RTL, run post-synthesis utilization, or print a PL timing summary. A
-successful build publishes `work.out/aie/hw/libadf.a` after checking the
-hardware reports. Once compilation begins, the old graph is gone. If the
+successful build publishes `work.out/aie/hw/libadf.a` after checking
+kernel placements, PLIO names and directions, and interface channel limits.
+These checks run even when there is no top report to refresh.
+Once compilation begins, the old graph is gone. If the
 build fails, `tapa pack` cannot pick up the rejected archive. A work
 directory last built with `--skip-aie` can still supply a hybrid package.
 Otherwise, rebuild the graph successfully before packing.

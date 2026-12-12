@@ -19,7 +19,7 @@ use super::device_resolve::resolve_device_info;
 use super::hls_run::{run_hls_for_tasks, HlsReuse, HlsRunOptions};
 use super::hls_sources::stage_hls_sources;
 use super::post_synth_util::emit_post_synth_util;
-use super::report::write_top_report;
+use super::report::{build_aie_section, write_top_report, AieSection};
 use super::rtl_codegen::{generate_rtl_tree, write_templates_info, TaskHdlInputs};
 use super::SynthArgs;
 
@@ -78,7 +78,7 @@ pub fn run_native(args: &SynthArgs, ctx: &CliContext, runner: &dyn ToolRunner) -
             &ctx.work_dir,
             kernel,
             &args.override_report_schema_version,
-            aie_report.as_ref().zip(partition.as_ref()),
+            aie_report.as_ref(),
         )
     };
     if args.aie_only {
@@ -231,7 +231,7 @@ fn build_aie(
     kernel: &Graph,
     partition: &tapa_ir::AiePartition,
     clock_period: ClockPeriod,
-) -> Result<tapa_xilinx::tools::aie::report::AieReport> {
+) -> Result<AieSection> {
     use crate::aie::{device, dir, prepare, GraphBuild};
     let (job, _) = prepare(
         &ctx.work_dir,
@@ -254,9 +254,12 @@ fn build_aie(
         partition.kernels.len(),
         job.graph_dir.join("libadf.a")
     );
-    Ok(tapa_xilinx::tools::aie::synthesize(
-        runner, &job, partition,
-    )?)
+    let (mapping, archive) = tapa_xilinx::tools::aie::synthesize(runner, &job, partition)?;
+    // A graph-only build can leave reusable PL results without writing
+    // a top report. Validate the interface before pack can see the graph.
+    let section = build_aie_section(mapping, partition)?;
+    fs_err::rename(archive, job.graph_dir.join("libadf.a"))?;
+    Ok(section)
 }
 
 /// Say whether HLS met the requested clock period, and if not, which task
@@ -422,6 +425,16 @@ mod tests {
         parse_synth(&["--aie-only", "--part-num", part, "--clock-period", clock])
     }
 
+    fn compiler_report() -> serde_json::Value {
+        serde_json::json!({
+            "blockTypes": {"kernel": {"type": "function", "function": "tapa_aie_Add_0"}},
+            "blockInstances": {"k": {"blockType": "kernel", "fabric": "me"}},
+            "mapping": {"blockInstanceMapping": {
+                "k": {"coreInfo": {"column": 1, "row": 0}}
+            }}
+        })
+    }
+
     fn mock_aie_compile(work: &Path, program_bytes: u64) -> MockToolRunner {
         let runner = MockToolRunner::new();
         runner.push_ok(
@@ -439,18 +452,7 @@ mod tests {
         );
         runner.attach_download(
             crate::util::utf8(reports.join("compiler_report.json")),
-            br#"{
-              "blockTypes": {
-                "kernel": {"type": "function", "function": "tapa_aie_Add_0"}
-              },
-              "blockInstances": {
-                "k": {"blockType": "kernel", "fabric": "me"}
-              },
-              "mapping": {"blockInstanceMapping": {
-                "k": {"coreInfo": {"column": 1, "row": 0}}
-              }}
-            }"#
-            .to_vec(),
+            compiler_report().to_string().into_bytes(),
         );
         runner.attach_download(
             crate::util::utf8(work.join("aie/hw/Work/aie/1_0/Release/1_0.map")),
@@ -493,7 +495,8 @@ mod tests {
                 },
             )]),
         };
-        write_top_report(work, kernel, "", Some((&aie, &partition))).expect("write report");
+        let section = build_aie_section(aie, &partition).expect("check mapping");
+        write_top_report(work, kernel, "", Some(&section)).expect("write report");
     }
 
     #[test]
@@ -684,6 +687,32 @@ mod tests {
         let persisted = work_io::load(work).expect("load state");
         assert!(persisted.flow.synthed, "PL measurements are reusable");
         assert!(!persisted.flow.skip_aie, "pack must still require a graph");
+    }
+
+    #[test]
+    fn aie_only_checks_the_mapping_even_without_a_top_report() {
+        let mut misnamed = compiler_report();
+        misnamed["blockTypes"]["kernel"]["function"] = "tapa_aie_Other_0".into();
+        let mut extra = compiler_report();
+        extra["blockTypes"]["in"] = serde_json::json!({"type": "plio"});
+        extra["blockInstances"]["p"] =
+            serde_json::json!({"blockType": "in", "logicalName": "unexpected"});
+        extra["mapping"]["blockInstanceMapping"]["p"] =
+            serde_json::json!({"plioInfo": {"column": 0, "direction": "pl2aie"}});
+        for (report, diagnostic) in [(misnamed, "no placement reported"), (extra, "unexpected")] {
+            let dir = tempfile::tempdir().expect("tempdir");
+            let work = dir.path();
+            prepare_aie_work(work, &synthesized_aie_state());
+            let runner = mock_aie_compile(work, 4096);
+            runner.attach_download(
+                crate::util::utf8(work.join("aie/hw/Work/reports/compiler_report.json")),
+                report.to_string().into_bytes(),
+            );
+            let error = run_native(&aie_only_args(AIE_PART, "3.33"), &ctx_at(work), &runner)
+                .expect_err("compiler mapped a different graph");
+            assert!(error.to_string().contains(diagnostic), "{error}");
+            assert!(!work.join("aie/hw/libadf.a").exists());
+        }
     }
 
     #[test]
