@@ -64,12 +64,34 @@ pub struct AieCompileJob {
     pub pl_control: bool,
 }
 
-/// Compile the graph; on success the graph directory holds `Work/` and, for
-/// [`AieTarget::Hw`], `libadf.a`.
+/// Build and check the hardware graph before making it available to pack.
+///
+/// A graph-only retry may leave the PL build valid. Even an interrupted
+/// compiler or a bad placement report must not publish a partial archive.
+pub fn synthesize(
+    runner: &dyn ToolRunner,
+    job: &AieCompileJob,
+    partition: &tapa_ir::AiePartition,
+) -> Result<report::AieReport> {
+    const PENDING: &str = "unverified.a";
+    run_compiler(runner, job, Some(PENDING))?;
+    let report = report::read_mapping(job, partition)?;
+    fs_err::rename(job.graph_dir.join(PENDING), job.graph_dir.join("libadf.a"))?;
+    Ok(report)
+}
+
+/// Build a simulator graph, which is published with its manifest.
 pub fn compile(runner: &dyn ToolRunner, job: &AieCompileJob) -> Result<()> {
+    run_compiler(runner, job, None)
+}
+
+fn run_compiler(runner: &dyn ToolRunner, job: &AieCompileJob, archive: Option<&str>) -> Result<()> {
     let mut inv = ToolInvocation::new("aiecompiler")
         .arg(format!("--target={}", job.target.as_str()))
         .arg("--workdir=Work");
+    if let Some(archive) = archive {
+        inv = inv.arg(format!("--output-archive={archive}"));
+    }
     inv = match &job.device {
         AieDevice::Platform(xpfm) => inv.arg(ToolValue::prefixed_path("--platform=", xpfm)),
         AieDevice::Part(part) => inv.arg(format!("--part={part}")),

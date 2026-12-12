@@ -254,9 +254,8 @@ fn build_aie(
         partition.kernels.len(),
         job.graph_dir.join("libadf.a")
     );
-    tapa_xilinx::tools::aie::compile(runner, &job)?;
-    Ok(tapa_xilinx::tools::aie::report::read_mapping(
-        &job, partition,
+    Ok(tapa_xilinx::tools::aie::synthesize(
+        runner, &job, partition,
     )?)
 }
 
@@ -435,6 +434,10 @@ mod tests {
         );
         let reports = work.join("aie/hw/Work/reports");
         runner.attach_download(
+            crate::util::utf8(work.join("aie/hw/unverified.a")),
+            b"compiled graph".to_vec(),
+        );
+        runner.attach_download(
             crate::util::utf8(reports.join("compiler_report.json")),
             br#"{
               "blockTypes": {
@@ -527,6 +530,10 @@ mod tests {
         args.enable_synth_util = true;
 
         run_native(&args, &ctx_at(work), &runner).expect("AIE-only synth");
+        assert_eq!(
+            fs_err::read(work.join("aie/hw/libadf.a")).expect("published archive"),
+            b"compiled graph"
+        );
 
         assert_eq!(
             runner
@@ -640,6 +647,43 @@ mod tests {
                 "invalidated reports are not refreshed as current"
             );
         }
+    }
+
+    #[test]
+    fn aie_only_does_not_publish_a_graph_with_an_ignored_pin() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let work = dir.path();
+        let mut state = synthesized_aie_state();
+        state
+            .graph
+            .tasks
+            .get_mut("Add")
+            .expect("Add")
+            .aie_location
+            .push(tapa_ir::task::AieLocation {
+                col: 4,
+                row: 1,
+                instance: None,
+            });
+        prepare_aie_work(work, &state);
+        let graph = work.join("aie/hw/libadf.a");
+        fs_err::create_dir_all(graph.parent().expect("parent")).expect("hw dir");
+        fs_err::write(&graph, "previous graph").expect("old archive");
+        let mut args = aie_only_args(AIE_PART, "3.33");
+        args.aie_place = true;
+        let error = run_native(&args, &ctx_at(work), &mock_aie_compile(work, 4096))
+            .expect_err("compiler placed Add at (1, 0)");
+        assert!(
+            error.to_string().contains("assigned tile (4, 1)"),
+            "{error}"
+        );
+        assert!(
+            !graph.exists(),
+            "neither the old nor the rejected graph is packable"
+        );
+        let persisted = work_io::load(work).expect("load state");
+        assert!(persisted.flow.synthed, "PL measurements are reusable");
+        assert!(!persisted.flow.skip_aie, "pack must still require a graph");
     }
 
     #[test]
