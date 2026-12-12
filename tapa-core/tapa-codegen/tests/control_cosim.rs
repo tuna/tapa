@@ -1229,7 +1229,9 @@ int main() {
 /// Every control delivers each scalar at its child port's width, as a C++
 /// argument converts to its parameter: a 64-bit parent wire bound to a
 /// 32-bit and an 8-bit port, beside a 1-bit one, under the per-task FSM,
-/// a floorplan's distributed controllers, and a flattened top's.
+/// a floorplan's distributed controllers, and a flattened top's. The
+/// argument names also exercise collisions with the FSM state, completion,
+/// and the input and register generated for another argument.
 #[test]
 fn every_control_delivers_scalars_at_the_ports_width() {
     use common::run_manifest::{generate_manifest, rtl_file};
@@ -1267,16 +1269,18 @@ fn scalar_state(floorplanned: bool, flattened: bool) -> tapa_codegen::rtl_state:
             {"cat": "scalar", "name": "flag", "type": "bool", "width": 1}
         ]);
         t["tasks"] = json!({"worker": [{"name": "worker#0", "args": {
-            "count": {"arg": "n", "cat": "scalar"},
-            "flag": {"arg": "flag", "cat": "scalar"},
-            "tiny": {"arg": "n", "cat": "scalar"}
+            "state": {"arg": "n", "cat": "scalar"},
+            "state_in": {"arg": "flag", "cat": "scalar"},
+            "state_reg": {"arg": "n", "cat": "scalar"},
+            "is_done": {"arg": "flag", "cat": "scalar"}
         }}]});
     });
     let worker = task("worker", "lower", |t| {
         t["ports"] = json!([
-            {"cat": "scalar", "name": "count", "type": "uint32_t", "width": 32},
-            {"cat": "scalar", "name": "flag", "type": "bool", "width": 1},
-            {"cat": "scalar", "name": "tiny", "type": "uint8_t", "width": 8}
+            {"cat": "scalar", "name": "state", "type": "uint32_t", "width": 32},
+            {"cat": "scalar", "name": "state_in", "type": "bool", "width": 1},
+            {"cat": "scalar", "name": "state_reg", "type": "uint8_t", "width": 8},
+            {"cat": "scalar", "name": "is_done", "type": "bool", "width": 1}
         ]);
     });
     let mut state = tapa_codegen::rtl_state::TopologyWithRtl::new(design(
@@ -1343,7 +1347,8 @@ fn scalar_state(floorplanned: bool, flattened: bool) -> tapa_codegen::rtl_state:
 const SCALAR_WORKER: &str = "
 module worker(input wire ap_clk, input wire ap_rst_n, input wire ap_start,
               output wire ap_done, output wire ap_idle, output wire ap_ready,
-              input wire [31:0] count, input wire flag, input wire [7:0] tiny);
+              input wire [31:0] state, input wire state_in, input wire [7:0] state_reg,
+              input wire is_done);
   reg [31:0] seen_count = 0;
   reg seen_flag = 0;
   reg [7:0] seen_tiny = 0;
@@ -1360,7 +1365,7 @@ module worker(input wire ap_clk, input wire ap_rst_n, input wire ap_start,
       if (busy) begin
         busy <= 0; finished <= 1;
       end else if (ap_start && !finished) begin
-        busy <= 1; seen_count <= count; seen_flag <= flag; seen_tiny <= tiny;
+        busy <= 1; seen_count <= state; seen_flag <= state_in && is_done; seen_tiny <= state_reg;
       end
     end
   end

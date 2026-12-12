@@ -202,7 +202,7 @@ pub fn instrument_task(
         TaskControl::Distributed(plan) => {
             plan.instantiate_global(&mut ctx.modules, name, &is_done)?;
         }
-        TaskControl::Local(fsm) => crate::program::apply_global_fsm(fsm, &is_done),
+        TaskControl::Local(fsm) => crate::program::apply_global_fsm(fsm, &is_done)?,
     }
     if inputs.top_instantiates_control_s_axi {
         s_axi::instantiate_top_control_s_axi(ctx.design, &mut ctx.modules, name);

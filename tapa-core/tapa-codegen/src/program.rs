@@ -93,12 +93,15 @@ pub fn launch() -> Expr {
 
 /// The global controller accepts a start in IDLE. Every joined child
 /// holds its completion until the controller enters DONE for a cycle.
-pub fn apply_global_fsm(module: &mut MutableModule, completions: &[String]) {
+pub fn apply_global_fsm(
+    module: &mut MutableModule,
+    completions: &[String],
+) -> Result<(), tapa_rtl::BuilderError> {
     use State::{Done, Idle, Running};
 
-    let _ = module.add_signal(wide_reg(STATE, "1", "0"));
+    module.add_signal(wide_reg(STATE, "1", "0"))?;
     for name in [HANDSHAKE_RST, START_Q, DONE_Q] {
-        let _ = module.add_signal(wire(name));
+        module.add_signal(wire(name))?;
     }
 
     let state = StateRegister::new(STATE);
@@ -125,6 +128,7 @@ pub fn apply_global_fsm(module: &mut MutableModule, completions: &[String]) {
     ] {
         module.add_assign(ContinuousAssign::new(Expr::ident(name), value));
     }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -140,7 +144,8 @@ mod tests {
         apply_global_fsm(
             &mut mm,
             &["child_a__is_done".into(), "child_b__is_done".into()],
-        );
+        )
+        .unwrap();
         let emitted = mm.emit().unwrap();
         assert!(emitted.contains("__tapa_state"), "got:\n{emitted}");
         // All three FSM state encodings appear.
@@ -174,7 +179,7 @@ mod tests {
         // With no children, RUNNING -> DONE is unconditional.
         let module = VerilogModule::parse(source).unwrap();
         let mut mm = MutableModule::from_parsed(module);
-        apply_global_fsm(&mut mm, &[]);
+        apply_global_fsm(&mut mm, &[]).unwrap();
         let emitted = mm.emit().unwrap();
         assert!(
             emitted.contains("1'b1"),

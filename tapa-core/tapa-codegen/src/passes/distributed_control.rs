@@ -76,7 +76,7 @@ struct PayloadField {
 struct ChildControlPlan {
     owner: Option<String>,
     is_scope: bool,
-    is_autorun: bool,
+    signals: InstanceSignals,
     launch_width: u32,
     payload: Vec<PayloadField>,
     // Launch and Reset must follow the same route. Some(0) still has
@@ -261,12 +261,6 @@ impl DistributedControlPlan {
                     flat_invocation,
                 )?;
             }
-            if invocation.step >= 0 {
-                completions
-                    .entry(parent)
-                    .or_default()
-                    .push(InstanceSignals::new(instance, false).is_done_name());
-            }
             let owner_rtl = owner.as_deref().map(sanitize_identifier_name);
             let source = match owner_rtl.as_deref() {
                 None => ControlSource::Parent(mmap_connections),
@@ -284,6 +278,12 @@ impl DistributedControlPlan {
                 invocation,
                 source,
             )?;
+            if !child.signals.is_autorun {
+                completions
+                    .entry(parent)
+                    .or_default()
+                    .push(child.signals.is_done_name());
+            }
             child.owner = owner;
             child.is_scope = is_scope;
             self.children.insert(instance.clone(), child);
@@ -303,6 +303,17 @@ impl DistributedControlPlan {
         Ok(())
     }
 
+    pub(super) fn signals(&self, logical_instance: &str) -> Result<&InstanceSignals, CodegenError> {
+        self.children
+            .get(logical_instance)
+            .map(|child| &child.signals)
+            .ok_or_else(|| {
+                invalid_floorplan(format!(
+                    "generated child `{logical_instance}` has no control plan",
+                ))
+            })
+    }
+
     pub(super) fn child_reset_name(instance: &str) -> String {
         format!("{}__reset_n", control_wire_prefix(instance))
     }
@@ -313,18 +324,11 @@ impl DistributedControlPlan {
     )]
     pub(super) fn instantiate_child(
         &self,
-        module: Option<&mut MutableModule>,
+        module: &mut MutableModule,
         logical_instance: &str,
-        signals: &InstanceSignals,
     ) -> Result<(), CodegenError> {
-        let child = self.children.get(logical_instance).ok_or_else(|| {
-            invalid_floorplan(format!(
-                "generated child `{logical_instance}` has no control plan",
-            ))
-        })?;
-        let Some(module) = module else {
-            return Ok(());
-        };
+        let child = &self.children[logical_instance];
+        let signals = &child.signals;
         let prefix = control_wire_prefix(logical_instance);
         let launch_input = format!("{prefix}__launch_input");
         let launch_output = format!("{prefix}__launch_output");
@@ -349,7 +353,7 @@ impl DistributedControlPlan {
             ));
             launch_fields.push(Expr::ident(sized));
         }
-        if !child.is_autorun {
+        if !signals.is_autorun {
             launch_fields.push(Expr::ident(scope_signal(child.owner.as_deref(), "release")));
         }
         launch_fields.push(Expr::ident(scope_signal(child.owner.as_deref(), "start")));
@@ -405,13 +409,13 @@ impl DistributedControlPlan {
         } else {
             Expr::index(Expr::ident(&launch_output), Expr::int(0))
         };
-        let launch_release = if child.is_autorun {
+        let launch_release = if signals.is_autorun {
             Expr::lit("1'b0")
         } else {
             Expr::index(Expr::ident(&launch_output), Expr::int(1))
         };
         let tie_low_if_autorun = |pin| {
-            if child.is_autorun {
+            if signals.is_autorun {
                 Expr::lit("1'b0")
             } else {
                 signals.expr(pin)
@@ -428,7 +432,7 @@ impl DistributedControlPlan {
             )
             .with_params(vec![ParamArg::new(
                 "AUTORUN",
-                Expr::int(u64::from(child.is_autorun)),
+                Expr::int(u64::from(signals.is_autorun)),
             )])
             .with_ports(vec![
                 passthrough(HANDSHAKE_CLK),
@@ -443,7 +447,7 @@ impl DistributedControlPlan {
             ]),
         );
 
-        if !child.is_autorun {
+        if !signals.is_autorun {
             instantiate_or_connect_pipeline(
                 module,
                 logical_instance,
@@ -468,7 +472,7 @@ impl DistributedControlPlan {
         };
         for scope in &self.scopes {
             let child = &self.children[&scope.instance];
-            let signals = InstanceSignals::new(&scope.instance, child.is_autorun);
+            let signals = &child.signals;
             // The controller for a retained scope exposes the whole handshake,
             // even if its parent does not wait for it.
             for pin in [
@@ -479,13 +483,13 @@ impl DistributedControlPlan {
             ] {
                 module.add_signal(wire(signals.name(pin)))?;
             }
-            if !child.is_autorun {
+            if !signals.is_autorun {
                 module.add_signal(wire(signals.is_done_name()))?;
             }
-            self.instantiate_child(Some(module), &scope.instance, &signals)?;
+            self.instantiate_child(module, &scope.instance)?;
             self.instantiate_controller(
                 module,
-                Some((&scope.instance, &signals)),
+                Some((&scope.instance, signals)),
                 &scope.completion_signals,
             )?;
         }
@@ -670,7 +674,7 @@ fn route_children<'a>(
             let route = planned_routes.remove(&(instance.as_str(), channel));
             let expected = match channel {
                 ControlChannel::Launch | ControlChannel::Reset => (global_slot, child_slot),
-                ControlChannel::Completion if child.is_autorun => {
+                ControlChannel::Completion if child.signals.is_autorun => {
                     if route.is_some() {
                         return Err(invalid_floorplan(format!(
                             "autorun child `{instance}` must not have a Completion route",
@@ -824,12 +828,12 @@ fn build_child_plan(
 ) -> Result<ChildControlPlan, CodegenError> {
     let child = state.design.tasks.get(child_name);
     validate_scalar_arguments(child, child_name, instance, invocation)?;
-    let is_autorun = invocation.step < 0;
-    let mut next_lsb = if is_autorun { 1 } else { 2 };
+    let signals = InstanceSignals::for_invocation(instance, invocation);
+    let mut next_lsb = if signals.is_autorun { 1 } else { 2 };
     let mut fields = Vec::new();
-    let rtl_instance = sanitize_identifier_name(instance);
+    let rtl_instance = signals.instance_name();
     for (port_name, arg) in &invocation.args {
-        for (output, source) in source.signals(child, &rtl_instance, port_name, arg)? {
+        for (output, source) in source.signals(child, rtl_instance, port_name, arg)? {
             let width = if arg.cat.is_scalar() {
                 resolve_scalar_width(state, child_name, child, port_name)?
             } else {
@@ -856,7 +860,7 @@ fn build_child_plan(
     Ok(ChildControlPlan {
         owner: None,
         is_scope: false,
-        is_autorun,
+        signals,
         launch_width: next_lsb,
         payload: fields,
         launch_reset_body_level: None,

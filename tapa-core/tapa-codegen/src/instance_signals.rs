@@ -1,5 +1,8 @@
 //! Handshake and control signals for task instances.
 
+use std::collections::BTreeSet;
+
+use tapa_ir::TaskInstance;
 use tapa_protocol::{
     HANDSHAKE_CLK, HANDSHAKE_DONE, HANDSHAKE_IDLE, HANDSHAKE_READY, HANDSHAKE_RST_N,
     HANDSHAKE_START,
@@ -26,9 +29,11 @@ pub fn task_handshake() -> impl Iterator<Item = &'static str> {
 }
 
 /// Handshake signals for a single task instance.
+#[derive(Debug)]
 pub struct InstanceSignals {
     instance_name: String,
     pub is_autorun: bool,
+    scalars: BTreeSet<String>,
 }
 
 impl InstanceSignals {
@@ -39,7 +44,29 @@ impl InstanceSignals {
         Self {
             instance_name,
             is_autorun,
+            scalars: BTreeSet::new(),
         }
+    }
+
+    pub fn for_invocation(logical_name: &str, invocation: &TaskInstance) -> Self {
+        let mut signals = Self::new(logical_name, invocation.step < 0);
+        signals.scalars = invocation
+            .args
+            .iter()
+            .filter(|(_, arg)| arg.cat.is_scalar())
+            .map(|(port, _)| signals.name(port))
+            .collect();
+        signals
+    }
+
+    /// A scalar may have the same name as a private FSM wire, including
+    /// the input or register of another argument. Keep the scalar's name.
+    /// Generated suffixes are distinct and never end in an underscore.
+    pub fn private_name(&self, mut name: String) -> String {
+        while self.scalars.contains(&name) {
+            name.push('_');
+        }
+        name
     }
 
     /// The sanitized RTL identifier shared by all the instance's wires.
@@ -56,15 +83,19 @@ impl InstanceSignals {
     }
 
     pub fn is_done_name(&self) -> String {
-        self.name("is_done")
+        self.private_name(self.name("is_done"))
     }
 
     pub fn start_pending_name(&self) -> String {
-        format!("{}__{HANDSHAKE_START}_pending", self.instance_name)
+        self.private_name(format!("{}__{HANDSHAKE_START}_pending", self.instance_name))
+    }
+
+    fn state_name(&self) -> String {
+        self.private_name(self.name("state"))
     }
 
     pub fn state(&self) -> StateRegister {
-        StateRegister::new(self.name("state"))
+        StateRegister::new(self.state_name())
     }
 
     /// Register declarations live in the local FSM.
@@ -77,7 +108,7 @@ impl InstanceSignals {
             ]
         } else {
             vec![
-                wide_reg(self.name("state"), "1", "0"),
+                wide_reg(self.state_name(), "1", "0"),
                 wire(self.name(HANDSHAKE_START)),
                 wire(self.name(HANDSHAKE_DONE)),
                 wire(self.is_done_name()),
