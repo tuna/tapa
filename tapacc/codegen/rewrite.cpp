@@ -659,11 +659,18 @@ void RewriteTreeFiles(const Program& program, SynthTarget default_target,
   for (const auto* func : program.file_funcs) {
     const auto* canonical = func->getCanonicalDecl();
     if (plain_tasks.count(canonical)) continue;
+    const auto spec = specs.find(canonical);
+    // A primary template selected by a specialization keeps its signature.
+    const auto other = program.other_uppers.find(canonical);
+    if (spec == specs.end() && other != program.other_uppers.end() &&
+        func == other->second.def) {
+      edits.Describe("unreachable task '" + func->getNameAsString() + "'");
+      shared.RewriteSignature(other->second, /*is_top=*/false, edits);
+    }
     if (!func->isThisDeclarationADefinition()) {
       RewriteDeclaration(func, edits);
       continue;
     }
-    const auto spec = specs.find(canonical);
     if (spec != specs.end() &&
         spec->second.front()->level == TaskLevel::kUpper) {
       // An explicitly specialized upper task: its wrapper is the whole
@@ -696,13 +703,7 @@ void RewriteTreeFiles(const Program& program, SynthTarget default_target,
       } else {
         guard_mixed_task(variants);
       }
-    } else if (GetTapaTaskObject(func->getBody()) != nullptr) {
-      TaskModel model;
-      model.def = func;
-      model.parameters = TaskParameters(func);
-      model.level = TaskLevel::kUpper;
-      edits.Describe("unreachable task '" + func->getNameAsString() + "'");
-      shared.RewriteSignature(model, /*is_top=*/false, edits);
+    } else if (other != program.other_uppers.end()) {
       RemoveSignatureAttrs(func, edits);
       shared.StripOtherTask(func, edits);
     } else if (guards.size() > 1) {

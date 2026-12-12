@@ -99,6 +99,35 @@ TEST(Merge, CrossTuInvokeTakesBodyFromOwningTu) {
   EXPECT_FALSE(Contains(m.files.at("a.cpp"), "out.write(in.read())"));
 }
 
+// The task-shaped definition is outside the selected graph. Every TU
+// still writes the same header, including the unrelated helper.
+TEST(Merge, UnreachableUpperDeclarationsUseTheOwningSignature) {
+  constexpr char header[] = R"tapa(
+namespace unused { void Work(tapa::mmaps<int, 2> ms); }
+namespace helper { void Work(tapa::mmaps<int, 2> ms); }
+)tapa";
+  const auto run = test_support::RunTreePipeline(
+      {{"/proj/a.cpp", "#include \"work.h\"\nvoid Top() {}"},
+       {"/proj/b.cpp", R"tapa(
+#include "work.h"
+void Leaf(tapa::mmap<int> mem) {}
+void unused::Work(tapa::mmaps<int, 2> data) {
+  tapa::task().invoke<0, 2>(Leaf, data);
+}
+void helper::Work(tapa::mmaps<int, 2> data) {}
+)tapa"}},
+      "Top", TempRoot("merge", "other_upper"), {"-std=c++17"},
+      {{"/proj/work.h", header}});
+  ASSERT_TRUE(run.ok) << (run.diags.empty() ? run.json : run.diags.front());
+  const auto& out = run.files.at("work.h");
+  EXPECT_TRUE(Contains(
+      out, "unused { void Work(uint64_t ms_0_offset, uint64_t ms_1_offset);"))
+      << out;
+  EXPECT_TRUE(Contains(out, "helper { void Work(tapa::mmaps<int, 2> ms);"))
+      << out;
+  EXPECT_EQ(run.builder.FindTask("Work"), nullptr);
+}
+
 TEST(Merge, AieKernelIncludesTheTuThatSeesItsDefinition) {
   // The first source mentions the guard but never includes the header.
   const TreePipelineRun m = test_support::RunTreePipeline(

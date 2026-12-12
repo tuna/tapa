@@ -880,6 +880,16 @@ Program ProgramBuilder::ViewFor(clang::ASTContext& ctx,
   view.file_funcs = CollectSourceFunctions(
       ctx, files, stream_closes_ ? &view.instantiated : nullptr);
   const auto visible = ScanFunctions(ctx, view.file_funcs);
+  for (const auto& [key, func] : visible) {
+    const auto def = defs_.find(key);
+    if (def == defs_.end() || !def->second.front().task_shaped ||
+        tasks_.count(key))
+      continue;
+    auto& model = view.other_uppers[func->getCanonicalDecl()];
+    model.def = func;
+    model.level = TaskLevel::kUpper;
+    model.parameters = def->second.front().parameters;
+  }
   for (const auto& [key, task] : tasks_) {
     if (!task.source) continue;
     const auto& graph = task.model;
