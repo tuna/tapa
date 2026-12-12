@@ -1,6 +1,10 @@
 //! `.xo` archive redaction for reproducible builds.
 
-use std::io::{Read, Seek, SeekFrom, Write};
+use std::collections::BTreeMap;
+use std::fs::File;
+use std::io::{BufReader, BufWriter, Read, Seek, Write};
+
+use camino::{Utf8Path, Utf8PathBuf};
 
 use quick_xml::events::BytesStart;
 use zip::write::SimpleFileOptions;
@@ -163,82 +167,138 @@ fn redact_cpp_paths(text: &str) -> String {
 ///     `SourceLocation` absolute paths, and `ProjectID` redacted.
 ///
 /// Idempotent.
-pub fn redact_xo(path: &camino::Utf8Path) -> Result<()> {
-    let bytes = std::fs::read(path)?;
-    let mut archive = zip::ZipArchive::new(std::io::Cursor::new(bytes)).map_err(|e| {
+pub fn redact_xo(path: &Utf8Path) -> Result<()> {
+    rewrite_xo(path, &[])
+}
+
+/// Normalize the final inventory in name order. Stage the new archive beside
+/// the original so a bad member or report leaves the Vivado output intact.
+pub(super) fn rewrite_xo(path: &Utf8Path, reports: &[(Utf8PathBuf, String)]) -> Result<()> {
+    enum Source<'a> {
+        Member(usize),
+        Report(&'a Utf8Path),
+    }
+
+    // Standalone redaction writes through a symlink, as File::create would.
+    let target = if reports.is_empty() {
+        path.canonicalize()?
+    } else {
+        path.as_std_path().to_owned()
+    };
+    let file = File::open(&target)?;
+    let permissions = file.metadata()?.permissions();
+    let mut archive = zip::ZipArchive::new(BufReader::new(file)).map_err(|e| {
         XilinxError::XoRedaction(format!("cannot open `{path}` as a zip archive: {e}"))
     })?;
-    let mut out = std::io::Cursor::new(Vec::<u8>::new());
-    {
-        let mut writer = zip::ZipWriter::new(&mut out);
-        let mut names: Vec<String> = (0..archive.len())
-            .filter_map(|i| {
-                archive
-                    .by_index(i)
-                    .ok()
-                    .and_then(|e| e.name().ok().map(|n| n.into_owned()))
-            })
-            .collect();
-        names.sort();
-        for name in &names {
-            let mut entry = archive.by_name(name).map_err(|e| {
-                XilinxError::XoRedaction(format!("cannot read entry `{name}`: {e}"))
-            })?;
-            let is_dir = name.ends_with('/');
-            let unix_mode = if is_dir {
-                0o755
-            } else {
-                entry.unix_mode().unwrap_or(0o644) & 0o777
-            };
-            let opts = SimpleFileOptions::default()
-                .compression_method(zip::CompressionMethod::Deflated)
-                .last_modified_time(zip::DateTime::default())
-                .unix_permissions(unix_mode);
-            if is_dir {
-                writer.add_directory(name.clone(), opts).map_err(|e| {
-                    XilinxError::XoRedaction(format!("cannot write directory entry `{name}`: {e}"))
-                })?;
-                continue;
-            }
-            #[allow(
-                clippy::cast_possible_truncation,
-                reason = "ZIP entry sizes always fit in usize on target platforms"
-            )]
-            let mut buf = Vec::with_capacity(entry.size() as usize);
-            entry.read_to_end(&mut buf)?;
-            let redacted: Vec<u8> = if name.ends_with(".rpt") {
-                match std::str::from_utf8(&buf) {
-                    Ok(text) => redact_rpt(text).into_bytes(),
-                    Err(_) => buf,
-                }
-            } else if name.ends_with(".xml") {
-                match std::str::from_utf8(&buf) {
-                    Ok(text) => redact_xml_payload(text).into_bytes(),
-                    Err(_) => buf,
-                }
-            } else {
-                buf
-            };
-            writer.start_file(name.clone(), opts).map_err(|e| {
-                XilinxError::XoRedaction(format!(
-                    "cannot start entry `{name}` in the redacted .xo: {e}"
-                ))
-            })?;
-            writer.write_all(&redacted)?;
+    let mut entries = BTreeMap::new();
+    for (index, name) in archive.file_names().enumerate() {
+        let name = name.map_err(|e| {
+            XilinxError::XoRedaction(format!(
+                "cannot read the name of entry {index} in `{path}`: {e}"
+            ))
+        })?;
+        // ZIP names can decode from a legacy code page. Look up the source
+        // by index so re-encoding its name as UTF-8 cannot select another file.
+        if entries.contains_key(name.as_ref()) {
+            return Err(XilinxError::XoRedaction(format!(
+                "duplicate entry `{name}` in `{path}`"
+            )));
         }
-        writer.finish().map_err(|e| {
-            XilinxError::XoRedaction(format!("cannot finish writing the redacted .xo: {e}"))
+        entries.insert(name.into_owned(), Source::Member(index));
+    }
+    // Report destinations replace existing members. Missing optional reports
+    // remain absent and two supplied reports may not occupy the same path.
+    for (_, name) in reports {
+        entries.remove(name);
+    }
+    for (report, name) in reports.iter().filter(|(file, _)| file.is_file()) {
+        if entries
+            .insert(name.clone(), Source::Report(report))
+            .is_some()
+        {
+            return Err(XilinxError::XoRedaction(format!(
+                "cannot add report `{name}` to the bundled .xo: duplicate filename"
+            )));
+        }
+    }
+
+    let parent = target.parent().unwrap_or_else(|| std::path::Path::new("."));
+    let mut tmp = tempfile::NamedTempFile::new_in(parent)?;
+    let mut writer = zip::ZipWriter::new(BufWriter::new(tmp.as_file_mut()));
+    for (name, source) in entries {
+        match source {
+            Source::Report(report) => write_entry(&mut writer, &name, File::open(report)?, 0o644),
+            Source::Member(index) => {
+                let entry = archive.by_index(index).map_err(|e| {
+                    XilinxError::XoRedaction(format!("cannot read entry `{name}`: {e}"))
+                })?;
+                let mode = entry.unix_mode().unwrap_or(0o644) & 0o777;
+                write_entry(&mut writer, &name, entry, mode)
+            }
+        }
+        .map_err(|error| {
+            XilinxError::XoRedaction(format!(
+                "cannot rewrite entry `{name}` in `{path}`: {error}"
+            ))
         })?;
     }
-    out.seek(SeekFrom::Start(0))?;
-    std::fs::write(path, out.into_inner())?;
+    writer
+        .finish()
+        .map_err(|e| {
+            XilinxError::XoRedaction(format!("cannot finish writing the redacted .xo: {e}"))
+        })?
+        .flush()?;
+    drop(archive);
+
+    // Report bundles are shared build outputs. Standalone redaction keeps
+    // the original mode instead of inheriting NamedTempFile's private mode.
+    #[cfg(unix)]
+    let permissions = if reports.is_empty() {
+        permissions
+    } else {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::Permissions::from_mode(0o644)
+    };
+    tmp.as_file().set_permissions(permissions)?;
+    tmp.persist(target).map_err(|e| {
+        XilinxError::XoRedaction(format!(
+            "cannot replace `{path}` with the redacted archive: {e}"
+        ))
+    })?;
+    Ok(())
+}
+
+/// Write each payload in one call. The DEFLATE output depends on write
+/// boundaries, so forwarding arbitrary read chunks breaks byte idempotence.
+fn write_entry(
+    writer: &mut zip::ZipWriter<impl Write + Seek>,
+    name: &str,
+    mut source: impl Read,
+    mode: u32,
+) -> Result<()> {
+    let opts = SimpleFileOptions::default()
+        .compression_method(zip::CompressionMethod::Deflated)
+        .last_modified_time(zip::DateTime::default());
+    if name.ends_with('/') {
+        writer.add_directory(name, opts.unix_permissions(0o755))?;
+        return Ok(());
+    }
+    let mut bytes = Vec::new();
+    source.read_to_end(&mut bytes)?;
+    let text = || std::str::from_utf8(&bytes).ok();
+    let normalized = match name.rsplit_once('.') {
+        Some((_, "rpt")) => text().map(redact_rpt),
+        Some((_, "xml")) => text().map(redact_xml_payload),
+        _ => None,
+    };
+    writer.start_file(name, opts.unix_permissions(mode))?;
+    writer.write_all(normalized.as_ref().map_or(&bytes, String::as_bytes))?;
     Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use camino::Utf8PathBuf;
 
     #[test]
     fn redacts_sandbox_cpp_paths_from_reports() {
@@ -262,12 +322,28 @@ mod tests {
     fn redact_xo_is_idempotent() {
         let tmp = tempfile::tempdir().unwrap();
         let path = Utf8PathBuf::from_path_buf(tmp.path().join("k.xo")).unwrap();
-        crate::util::write_xo(&path, &[("hello.txt", "hi")]);
+        // Cross enough DEFLATE blocks for chunk-dependent encoding to
+        // become visible after decompressing and rewriting the archive.
+        let rtl = "wire signal_a = signal_b;\n".repeat(80_000);
+        crate::util::write_xo(&path, &[("src.v", &rtl)]);
         redact_xo(&path).unwrap();
         let first = std::fs::read(&path).unwrap();
         redact_xo(&path).unwrap();
         let second = std::fs::read(&path).unwrap();
         assert_eq!(first, second);
+    }
+
+    #[test]
+    fn unreadable_member_does_not_silently_disappear() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = Utf8PathBuf::from_path_buf(tmp.path().join("k.xo")).unwrap();
+        crate::util::write_xo(&path, &[("bad.v", "bad"), ("other.v", "other")]);
+        let mut damaged = std::fs::read(&path).unwrap();
+        // Damage only the first local header. Both names remain in the ZIP directory.
+        damaged[0] ^= 1;
+        std::fs::write(&path, &damaged).unwrap();
+        assert!(redact_xo(&path).unwrap_err().to_string().contains("bad.v"));
+        assert_eq!(std::fs::read(path).unwrap(), damaged);
     }
 
     #[test]

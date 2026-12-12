@@ -6,7 +6,6 @@
 use crate::ToolValue;
 use camino::Utf8PathBuf;
 use typed_builder::TypedBuilder;
-use zip::write::SimpleFileOptions;
 
 use crate::error::{Result, XilinxError};
 use crate::platform::device::DeviceInfo;
@@ -86,131 +85,13 @@ fn format_package_xo_tcl(
 ///    `-part` argument, and invoke Vivado via
 ///    [`run_vivado`].
 /// 3. Require that Vivado has produced the `.xo` at `kernel_out_path`.
-/// 4. Run [`redact::redact_xo`] on the output so two invocations on the same
-///    inputs are byte-equal.
+/// 4. Bundle reports and redact the archive together for reproducible outputs.
 ///
 /// `tclargs` to Vivado: `$tmpdir $hdl_dir $xo_file $kernel_xml_path`.
 pub fn pack_xo(runner: &dyn ToolRunner, inputs: &PackageXoInputs) -> Result<Utf8PathBuf> {
     let out = pack_xo_without_redaction(runner, inputs)?;
-    // Bundle the HLS report files (report.{json,yaml} +
-    // `report/*_csynth.xml`) into the packaged `.xo` before the
-    // reproducibility redaction pass; downstream inspection tooling
-    // reads these archived reports.
-    if !inputs.report_paths.is_empty() {
-        bundle_report_paths_into_xo(&out, &inputs.report_paths)?;
-    }
-    redact::redact_xo(&out)?;
+    redact::rewrite_xo(&out, &inputs.report_paths)?;
     Ok(out)
-}
-
-/// Append each report into the `.xo` under its caller-provided archive
-/// name. Any
-/// existing archive entry with the same name is overwritten so callers
-/// can use task-relative names (e.g. `report/<task>/csynth.xml`)
-/// without colliding with the basename layout the raw `.xo` already
-/// carries.
-fn bundle_report_paths_into_xo(
-    xo: &camino::Utf8Path,
-    report_paths: &[(Utf8PathBuf, String)],
-) -> Result<()> {
-    use std::io::{Read, Write};
-    let raw = std::fs::read(xo)?;
-    let mut z_in = zip::ZipArchive::new(std::io::Cursor::new(raw)).map_err(|e| {
-        XilinxError::XoRedaction(format!("cannot open `{xo}` as a zip archive: {e}"))
-    })?;
-    let tmp = tempfile::NamedTempFile::new_in(
-        xo.parent()
-            .unwrap_or_else(|| camino::Utf8Path::new("."))
-            .as_std_path(),
-    )?;
-    let written: std::collections::HashSet<&str> =
-        report_paths.iter().map(|(_, name)| name.as_str()).collect();
-    {
-        let mut z_out = zip::ZipWriter::new(tmp.reopen()?);
-        let dir_opts = SimpleFileOptions::default()
-            .compression_method(zip::CompressionMethod::Deflated)
-            .unix_permissions(0o755);
-        for i in 0..z_in.len() {
-            let mut entry = z_in.by_index(i).map_err(|e| {
-                XilinxError::XoRedaction(format!("cannot read entry {i} of `{xo}`: {e}"))
-            })?;
-            let name = entry
-                .name()
-                .map_err(|e| {
-                    XilinxError::XoRedaction(format!(
-                        "cannot read the name of entry {i} in `{xo}`: {e}"
-                    ))
-                })?
-                .into_owned();
-            if written.contains(name.as_str()) {
-                continue;
-            }
-            if name.ends_with('/') {
-                z_out.add_directory(&name, dir_opts).map_err(|e| {
-                    XilinxError::XoRedaction(format!("cannot copy directory entry `{name}`: {e}"))
-                })?;
-                continue;
-            }
-            let file_opts = SimpleFileOptions::default()
-                .compression_method(zip::CompressionMethod::Deflated)
-                .unix_permissions(entry.unix_mode().unwrap_or(0o644) & 0o777);
-            z_out.start_file(&name, file_opts).map_err(|e| {
-                XilinxError::XoRedaction(format!(
-                    "cannot start entry `{name}` in the bundled .xo: {e}"
-                ))
-            })?;
-            let mut buf = Vec::new();
-            entry.read_to_end(&mut buf)?;
-            z_out.write_all(&buf)?;
-        }
-        for (rpt, name) in report_paths {
-            if !rpt.is_file() {
-                continue;
-            }
-            z_out
-                .start_file(
-                    name.clone(),
-                    SimpleFileOptions::default()
-                        .compression_method(zip::CompressionMethod::Deflated)
-                        .unix_permissions(0o644),
-                )
-                .map_err(|e| {
-                    XilinxError::XoRedaction(format!(
-                        "cannot add report `{name}` to the bundled .xo: {e}"
-                    ))
-                })?;
-            z_out.write_all(&std::fs::read(rpt)?)?;
-        }
-        z_out.finish().map_err(|e| {
-            XilinxError::XoRedaction(format!("cannot finish writing the bundled .xo: {e}"))
-        })?;
-    }
-    tmp.persist(xo).map_err(|e| {
-        XilinxError::XoRedaction(format!(
-            "cannot replace `{xo}` with the bundled archive: {e}"
-        ))
-    })?;
-    // `NamedTempFile` creates at 0600 and `persist` keeps that mode, so the
-    // packaged `.xo` would end up private to the building user while the
-    // `.zip` from the `xilinx-hls` target — written through `File::create` —
-    // is world-readable. Build outputs are shared (CI artifacts, group build
-    // directories), so make the two agree.
-    set_artifact_mode(xo)?;
-    Ok(())
-}
-
-/// Give a produced artifact the permissions `File::create` would have under
-/// the conventional `umask 022`. No-op off Unix.
-#[cfg(unix)]
-fn set_artifact_mode(path: &camino::Utf8Path) -> Result<()> {
-    use std::os::unix::fs::PermissionsExt as _;
-    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o644))?;
-    Ok(())
-}
-
-#[cfg(not(unix))]
-fn set_artifact_mode(_path: &camino::Utf8Path) -> Result<()> {
-    Ok(())
 }
 
 struct PreparedVivadoPackage {
