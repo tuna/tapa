@@ -155,37 +155,18 @@ mod tests {
 
     use std::collections::BTreeMap;
 
-    use crate::{SynthTarget, Target, Task, TaskLevel};
+    use serde_json::{json, Value};
 
     fn sample_state() -> WorkState {
-        let mut tasks = BTreeMap::new();
-        tasks.insert(
-            "Top".to_string(),
-            Task {
-                level: TaskLevel::Lower,
-                srcs: vec!["Top.cpp".to_string()],
-                include_dirs: Vec::new(),
-                defines: Vec::new(),
-                pl_kernel_defines: Vec::new(),
-                ports: Vec::new(),
-                tasks: BTreeMap::new(),
-                fifos: BTreeMap::new(),
-                readable_name: "Top".to_string(),
-                aie_location: Vec::new(),
-                aie_stack_bytes: None,
-                synth: SynthTarget::Hls,
-                self_area: None,
-                total_area: None,
-                clock_period: None,
-            },
-        );
-        WorkState::new(TaskGraph {
-            schema_version: crate::graph::SCHEMA_VERSION,
-            top: "Top".to_string(),
-            target: Target::XilinxHls,
-            tasks,
-            cflags: Vec::new(),
-        })
+        let graph = crate::fixtures::hls("Top", json!({"Top": {"level": "lower"}}));
+        WorkState::new(serde_json::from_value(graph).expect("top task"))
+    }
+
+    fn reject_field(change: impl FnOnce(&mut Value), detail: &str) {
+        let mut state = serde_json::to_value(sample_state()).expect("serialize");
+        change(&mut state);
+        let error = WorkState::from_json(&state.to_string()).expect_err("invalid field");
+        assert!(error.to_string().contains(detail), "{error}");
     }
 
     #[test]
@@ -239,9 +220,7 @@ mod tests {
                 Area {
                     lut: 1,
                     ff: 2,
-                    bram_18k: 0,
-                    dsp: 0,
-                    uram: 0,
+                    ..Area::default()
                 },
             )]),
         });
@@ -255,15 +234,7 @@ mod tests {
 
     #[test]
     fn unknown_state_field_is_rejected() {
-        // `deny_unknown_fields` is what keeps the state schema honest across
-        // the two workspaces that parse it; pin it.
-        let json = serde_json::to_string(&sample_state()).expect("serialize");
-        let patched = json.replacen('{', r#"{"bogus":1,"#, 1);
-        let err = WorkState::from_json(&patched).expect_err("unknown field must fail");
-        assert!(
-            err.to_string().contains("bogus"),
-            "error must name the unknown field; got {err}",
-        );
+        reject_field(|state| state["bogus"] = json!(1), "bogus");
     }
 
     /// Trailing data used to disable the version probe, after which the
@@ -316,27 +287,14 @@ mod tests {
 
     #[test]
     fn unknown_flow_field_is_rejected() {
-        let json = serde_json::to_string(&sample_state()).expect("serialize");
-        let patched = json.replace(r#""flow":{"#, r#""flow":{"bogus":1,"#);
-        let err = WorkState::from_json(&patched).expect_err("unknown flow field must fail");
-        assert!(
-            err.to_string().contains("bogus"),
-            "error must name the unknown field; got {err}",
-        );
+        reject_field(|state| state["flow"]["bogus"] = json!(1), "bogus");
     }
 
     #[test]
     fn parse_error_carries_the_field_path() {
-        // The reader that trips over a bad value must be told *where*, not
-        // just that something somewhere failed to parse.
-        let json = serde_json::to_string(&sample_state())
-            .expect("serialize")
-            .replace(r#""target":"xilinx-hls""#, r#""target":"cpu-sim""#);
-        let err = WorkState::from_json(&json).expect_err("bad target must fail");
-        let text = err.to_string();
-        assert!(
-            text.contains("graph.target"),
-            "error must point at the offending field path; got {text}",
+        reject_field(
+            |state| state["graph"]["target"] = json!("cpu-sim"),
+            "graph.target",
         );
     }
 
