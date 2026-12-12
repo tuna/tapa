@@ -967,8 +967,8 @@ fn host_memory_bindings_follow_the_generated_kernel_path() {
 }
 
 /// A top on the AI Engine whose stream arguments reach the frame ports of
-/// `Pass` (`in_frame` elements per frame, `None` for a stream port), joined
-/// or `detached`.
+/// `Pass` through `Forward` (`in_frame` elements per frame, `None` for
+/// a stream port), joined or `detached`.
 fn gmio_graph(in_frame: Option<u32>, detached: bool) -> TaskGraph {
     let mut input = stream("istream", "in", 32);
     if let Some(frame) = in_frame {
@@ -979,8 +979,12 @@ fn gmio_graph(in_frame: Option<u32>, detached: bool) -> TaskGraph {
     graph(json!({
         "Top": {"level": "upper", "synth": "aie",
             "ports": [stream("istream", "src", 32), stream("ostream", "dst", 64), scalar("n")],
+            "tasks": {"Forward": [{"args": {"in": arg("src", "istream"),
+                "out": arg("dst", "ostream"), "n": arg("n", "scalar")}}]}},
+        "Forward": {"level": "upper", "synth": "aie",
+            "ports": [stream("istream", "in", 32), stream("ostream", "out", 64), scalar("n")],
             "tasks": {"Pass": [{"step": -i64::from(detached),
-                "args": {"in": arg("src", "istream"), "out": arg("dst", "ostream"),
+                "args": {"in": arg("in", "istream"), "out": arg("out", "ostream"),
                          "n": arg("n", "scalar")}}]}},
         "Pass": leaf(&json!([input, output, scalar("n")]), "aie"),
     }))

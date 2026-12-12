@@ -226,7 +226,7 @@ pub enum RingPlio {
     Count,
 }
 
-/// The two kinds of AI Engine stream.
+/// How an AI Engine stream connects to its peer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AieStreamKind {
     /// A PL↔AI Engine stream: `input` when the PL produces it.
@@ -283,6 +283,11 @@ impl AieStreamKind {
 }
 
 impl AieStream {
+    /// A stream argument of a PL-less top, excluding an output's count.
+    fn is_top_frame(&self) -> bool {
+        matches!(self.kind, AieStreamKind::Gmio { .. }) || self.ring == Some(RingPlio::Frames)
+    }
+
     /// 32-bit words per frame, or `None` for an unframed stream.
     pub fn frame_words(&self) -> Result<Option<u32>, AieError> {
         self.frame
@@ -580,38 +585,10 @@ impl AiePartition {
         Ok(())
     }
 
-    /// A PL-less top's stream argument moves the frames of the kernel port
-    /// it reaches, which may sit below an upper task, so its GMIO or ring
-    /// takes that port's frame size; the port must be a frame port. The
-    /// host counts a run's output frames once every kernel returns, so none
-    /// may run forever.
-    fn check_top_frames(&mut self, top: &str) -> Result<(), AieError> {
-        let top_frames = |stream: &AieStream| {
-            matches!(stream.kind, AieStreamKind::Gmio { .. })
-                || stream.ring == Some(RingPlio::Frames)
-        };
-        for kernel in &self.kernels {
-            for port in &kernel.ports {
-                let AiePortKind::Streams {
-                    streams,
-                    frame: Some(frame),
-                    ..
-                } = &port.kind
-                else {
-                    continue;
-                };
-                for &index in streams {
-                    let stream = &mut self.streams[index];
-                    if top_frames(stream) {
-                        stream.frame = Some(*frame);
-                    }
-                }
-            }
-        }
-        for stream in &self.streams {
-            if !top_frames(stream) {
-                continue;
-            }
+    /// The host moves whole frames and counts output frames once every
+    /// kernel returns, so none may run forever with a stream argument.
+    fn check_top_frames(&self, top: &str) -> Result<(), AieError> {
+        for stream in self.streams.iter().filter(|s| s.is_top_frame()) {
             if stream.frame.is_none() {
                 return Err(AieError(format!(
                     "the stream argument `{}` of the top task `{top}` reaches a stream port of \
@@ -1428,8 +1405,16 @@ impl<'g> Builder<'g> {
         let mut ports = Vec::new();
         for port in &def.ports {
             let kind = if port.cat.is_stream() {
-                let stream = |channel: &str| match bindings.get(channel) {
-                    Some(Binding::Stream(stream)) => Ok(*stream),
+                let mut stream = |channel: &str| match bindings.get(channel) {
+                    Some(&Binding::Stream(index)) => {
+                        // A GMIO or ring takes the frame of the leaf it
+                        // reaches, even through intervening upper tasks.
+                        let stream = &mut self.streams[index].0;
+                        if stream.is_top_frame() && port.frame.is_some() {
+                            stream.frame = port.frame;
+                        }
+                        Ok(index)
+                    }
                     _ => Err(AieError(format!(
                         "stream port `{channel}` of the AI Engine task `{task_name}` \
                          is not bound to a stream"
