@@ -51,13 +51,15 @@ pub(super) fn build_kernel_xml_ports(
             port.ctype.clone()
         };
         let mut emit = |name| {
-            let width = m_axi_bases.get(&name).copied().flatten();
+            let width = if category == PortCategory::MAxi {
+                m_axi_bases.get(&name).copied().flatten()
+            } else {
+                port.plio_axis_width()
+            };
             out.push(KernelXmlPort {
                 name,
                 category,
-                width: width
-                    .or_else(|| port.plio_axis_width())
-                    .unwrap_or(port.width),
+                width: width.unwrap_or(port.width),
                 port: String::new(),
                 ctype: ctype.clone(),
             });
@@ -194,9 +196,19 @@ mod tests {
     /// gives a 96-bit element a 128-bit bus, which the link wires up.
     #[test]
     fn an_m_axi_port_states_its_rtl_data_width() {
-        let ports = vec![port("vec", ArgCategory::Mmap, "Vec3*", 96)];
-        let m_axi_bases = BTreeMap::from([("vec".to_owned(), Some(128))]);
-        assert_eq!(build_kernel_xml_ports(&ports, &m_axi_bases)[0].width, 128);
+        // x[0] and the scalar x_0 have distinct pins x_0_offset and x_0.
+        let ports = [
+            port("x[0]", ArgCategory::Mmap, "Vec3*", 96),
+            port("x_0", ArgCategory::Scalar, "short", 16),
+            port("y_0", ArgCategory::Ostream, "tapa::ostream<int>", 32),
+            port("y[0]", ArgCategory::Mmap, "Vec3*", 96),
+        ];
+        let buses = ["x_0", "y_0"].map(|name| (name.to_owned(), Some(128)));
+        let xml = build_kernel_xml_ports(&ports, &buses.into());
+        assert_eq!(
+            xml.iter().map(|p| p.width).collect::<Vec<_>>(),
+            [128, 16, 32, 128]
+        );
     }
 
     #[test]
