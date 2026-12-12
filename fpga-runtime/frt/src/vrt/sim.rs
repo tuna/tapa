@@ -9,6 +9,7 @@ use serde::de::DeserializeOwned;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::fs;
+use std::ops::Range;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -23,67 +24,69 @@ const PROCESS_EXIT_POLL: Duration = Duration::from_millis(10);
 
 struct BufferBinding {
     host: HostBuffer,
-    address: u64,
+    memory: Range<u64>,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-struct BumpRange {
-    next: u64,
-    end: u64,
-}
+/// Free byte ranges, keyed by their first address. All HBM banks use
+/// the same simulated BRAM, separate from the DDR window.
+struct MemoryWindows(BTreeMap<u64, u64>);
 
-impl BumpRange {
-    fn new(base: u64) -> Self {
-        Self {
-            next: base,
-            end: base + MEMORY_WINDOW_BYTES,
-        }
-    }
-
-    fn allocate(&mut self, bytes: u64, target: &str) -> Result<u64> {
-        if bytes == 0 {
-            return Err(FrtError::Vrt(
-                "zero-length simulation buffer allocation".into(),
-            ));
-        }
-        let reserved = bytes
-            .checked_next_multiple_of(BUFFER_ALIGNMENT)
-            .ok_or_else(|| FrtError::Vrt(format!("{target} simulation buffer size overflow")))?;
-        let address = self.next;
-        let next = address
-            .checked_add(reserved)
-            .ok_or_else(|| FrtError::Vrt(format!("{target} simulation buffer address overflow")))?;
-        if next > self.end {
-            return Err(FrtError::Vrt(format!(
-                "{target} simulation allocation of {bytes} bytes exceeds the 128MiB window at {address:#x}"
-            )));
-        }
-        self.next = next;
-        Ok(address)
-    }
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-struct AddressAllocators {
-    // Every HBM connection reaches the same simulated BRAM window. Sharing
-    // this cursor across HBM bank numbers prevents overlapping allocations.
-    hbm: BumpRange,
-    ddr: BumpRange,
-}
-
-impl AddressAllocators {
+impl MemoryWindows {
     fn new() -> Self {
-        Self {
-            hbm: BumpRange::new(HBM_BASE),
-            ddr: BumpRange::new(DDR_BASE),
-        }
+        Self(BTreeMap::from(
+            [HBM_BASE, DDR_BASE].map(|base| (base, base + MEMORY_WINDOW_BYTES)),
+        ))
     }
 
-    fn allocate(&mut self, target: MemoryTarget, bytes: u64) -> Result<u64> {
-        match target {
-            MemoryTarget::Ddr => self.ddr.allocate(bytes, "DDR"),
-            MemoryTarget::Hbm(_) | MemoryTarget::HbmVnoc => self.hbm.allocate(bytes, "HBM"),
+    fn allocate(
+        &mut self,
+        target: MemoryTarget,
+        bytes: u64,
+        previous: Option<&Range<u64>>,
+    ) -> Result<Range<u64>> {
+        let (base, label) = match target {
+            MemoryTarget::Ddr => (DDR_BASE, "DDR"),
+            MemoryTarget::Hbm(_) | MemoryTarget::HbmVnoc => (HBM_BASE, "HBM"),
+        };
+        let size = bytes
+            .checked_next_multiple_of(BUFFER_ALIGNMENT)
+            .filter(|&n| n > 0)
+            .ok_or_else(|| {
+                FrtError::Vrt(format!("{label} simulation buffer size overflow or zero"))
+            })?;
+
+        // Rebinding storage without changing the page count keeps its
+        // address. Only resizing needs a tentative layout.
+        if let Some(old) = previous.filter(|old| old.end - old.start == size) {
+            return Ok(old.clone());
         }
+        let mut resized = previous.map(|_| self.0.clone());
+        let free = resized.as_mut().unwrap_or(&mut self.0);
+        if let Some(old) = previous {
+            let end = free.remove(&old.end).unwrap_or(old.end);
+            match free.range_mut(..old.start).next_back() {
+                Some((_, left)) if *left == old.start => *left = end,
+                _ => {
+                    free.insert(old.start, end);
+                }
+            }
+        }
+        let (&start, &end) = free
+            .range(base..base + MEMORY_WINDOW_BYTES)
+            .find(|&(&start, &end)| size <= end - start)
+            .ok_or_else(|| {
+                FrtError::Vrt(format!(
+                    "{label} simulation allocation of {bytes} bytes does not fit the 128MiB window"
+                ))
+            })?;
+        free.remove(&start);
+        if start + size < end {
+            free.insert(start + size, end);
+        }
+        if let Some(updated) = resized {
+            self.0 = updated;
+        }
+        Ok(start..start + size)
     }
 }
 
@@ -166,7 +169,7 @@ pub struct SimDevice {
     // Own the extraction directory until after the process and transport
     // have stopped; xsim.dir and the IPC endpoint live under this directory.
     _extraction: tempfile::TempDir,
-    allocators: AddressAllocators,
+    windows: MemoryWindows,
     control: Control,
     buffers: BTreeMap<u32, BufferBinding>,
     session_active: bool,
@@ -304,7 +307,7 @@ impl SimDevice {
             transport,
             process,
             _extraction: vbin.temp_dir,
-            allocators: AddressAllocators::new(),
+            windows: MemoryWindows::new(),
             control: Control::new(vbin.kernel),
             buffers: BTreeMap::new(),
             session_active: false,
@@ -369,7 +372,7 @@ impl Backend for SimDevice {
     }
 
     fn buffer_address(&self, index: u32) -> Option<u64> {
-        self.buffers.get(&index).map(|binding| binding.address)
+        self.buffers.get(&index).map(|binding| binding.memory.start)
     }
 
     fn bind_buffer(
@@ -379,8 +382,9 @@ impl Backend for SimDevice {
         target: MemoryTarget,
         size: u64,
     ) -> Result<()> {
-        let address = self.allocators.allocate(target, size)?;
-        self.buffers.insert(index, BufferBinding { host, address });
+        let old = self.buffers.get(&index).map(|binding| &binding.memory);
+        let memory = self.windows.allocate(target, size, old)?;
+        self.buffers.insert(index, BufferBinding { host, memory });
         Ok(())
     }
 
@@ -390,7 +394,7 @@ impl Backend for SimDevice {
                 continue;
             };
             self.transport
-                .populate(binding.address, data)
+                .populate(binding.memory.start, data)
                 .map_err(|error| {
                     FrtError::Vrt(format!(
                         "cannot upload simulation buffer argument {index}: {error}"
@@ -407,7 +411,7 @@ impl Backend for SimDevice {
             };
             let data = self
                 .transport
-                .fetch_buffer(binding.address, bytes)
+                .fetch_buffer(binding.memory.start, bytes)
                 .map_err(|error| {
                     FrtError::Vrt(format!(
                         "cannot download simulation buffer argument {index}: {error}"
@@ -428,8 +432,8 @@ impl Drop for SimDevice {
 #[cfg(test)]
 mod tests {
     use super::{
-        endpoint, validated_vpp_sim, AddressAllocators, Backend, FrameTransport, SimDevice,
-        SimProcess, DDR_BASE, HBM_BASE, MEMORY_WINDOW_BYTES,
+        endpoint, validated_vpp_sim, Backend, FrameTransport, MemoryWindows, SimDevice, SimProcess,
+        DDR_BASE, HBM_BASE, MEMORY_WINDOW_BYTES,
     };
     use crate::device::{BufferAccess, Device, HostBuffer};
     use crate::error::{FrtError, Result};
@@ -771,13 +775,17 @@ mod tests {
     #[test]
     fn a_zero_length_buffer_binds_a_placeholder_no_transfer_touches() {
         let (mut device, state) = fake_device();
-        // SAFETY: empty storage is never dereferenced.
-        let empty =
-            unsafe { HostBuffer::from_raw_parts(std::ptr::null_mut(), 0, BufferAccess::ReadWrite) }
-                .expect("empty buffer");
-        device
-            .set_buffer_arg(0, empty)
-            .expect("bind an empty buffer");
+        // Replacing even a placeholder must not consume another page.
+        for _ in 0..2 {
+            // SAFETY: empty storage is never dereferenced.
+            let empty = unsafe {
+                HostBuffer::from_raw_parts(std::ptr::null_mut(), 0, BufferAccess::ReadWrite)
+            }
+            .expect("empty buffer");
+            device
+                .set_buffer_arg(0, empty)
+                .expect("bind an empty buffer");
+        }
         device
             .set_scalar_arg(1, &0_u32.to_le_bytes())
             .expect("bind scalar");
@@ -805,40 +813,39 @@ mod tests {
 
     #[test]
     fn allocation_is_aligned_checked_and_nonoverlapping() {
-        let mut allocators = AddressAllocators::new();
-        assert_eq!(
-            allocators.allocate(MemoryTarget::Hbm(0), 1).expect("HBM0"),
-            HBM_BASE
-        );
-        assert_eq!(
-            allocators.allocate(MemoryTarget::Hbm(1), 1).expect("HBM1"),
-            HBM_BASE + 4096
-        );
-        assert_eq!(
-            allocators.allocate(MemoryTarget::Ddr, 4097).expect("DDR"),
-            DDR_BASE
-        );
-        assert_eq!(allocators.ddr.next, DDR_BASE + 8192);
-
-        let mut full = AddressAllocators::new();
-        assert_eq!(
-            full.allocate(MemoryTarget::HbmVnoc, MEMORY_WINDOW_BYTES)
-                .expect("exact HBM window"),
-            HBM_BASE
-        );
-        assert!(full
-            .allocate(MemoryTarget::Hbm(63), 1)
-            .expect_err("HBM window is full")
-            .to_string()
-            .contains("128MiB"));
-        assert!(full
-            .allocate(MemoryTarget::Hbm(0), u64::MAX)
-            .expect_err("size overflow")
+        use MemoryTarget::{Ddr, Hbm, HbmVnoc};
+        let mut windows = MemoryWindows::new();
+        let first = windows.allocate(Hbm(0), 1, None).unwrap();
+        let second = windows.allocate(Hbm(1), 1, None).unwrap();
+        assert_eq!(first, HBM_BASE..HBM_BASE + 4096);
+        assert_eq!(second, first.end..first.end + 4096);
+        let ddr = windows.allocate(Ddr, 4097, None).unwrap();
+        assert_eq!(ddr, DDR_BASE..DDR_BASE + 8192);
+        assert!(windows
+            .allocate(Hbm(0), u64::MAX, None)
+            .unwrap_err()
             .to_string()
             .contains("overflow"));
+
+        // A failed replacement leaves both live ranges intact.
+        assert!(windows
+            .allocate(Hbm(0), MEMORY_WINDOW_BYTES, Some(&first))
+            .unwrap_err()
+            .to_string()
+            .contains("128MiB"));
+        let tail = windows
+            .allocate(Hbm(1), MEMORY_WINDOW_BYTES - 4096, Some(&second))
+            .unwrap();
+        assert_eq!(tail, first.end..HBM_BASE + MEMORY_WINDOW_BYTES);
+        for hbm in [Hbm(63), HbmVnoc] {
+            windows.allocate(hbm, 1, None).expect_err("full HBM window");
+        }
+        assert_eq!(windows.allocate(Hbm(0), 1, Some(&first)).unwrap(), first);
         assert_eq!(
-            full.allocate(MemoryTarget::Ddr, 1)
-                .expect("independent DDR"),
+            windows
+                .allocate(Ddr, MEMORY_WINDOW_BYTES, Some(&ddr))
+                .unwrap()
+                .start,
             DDR_BASE
         );
     }
