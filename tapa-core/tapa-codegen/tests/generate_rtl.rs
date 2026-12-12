@@ -1624,6 +1624,31 @@ fn test_generate_rtl_m_axi_port_takes_the_leafs_bus_width() {
     }
 }
 
+/// An existing upper HLS pin may only provide the generated interface
+/// when its direction and resolved physical width match the leaf bus.
+#[test]
+fn generated_axi_rejects_conflicting_upper_ports() {
+    for declaration in ["input [127:0]", "output [63:0]", "output [4294967295:0]"] {
+        let mut state = direct_axi_state_with(None, 96, 128);
+        let pin = parse_module(&format!(
+            "module top({declaration} m_axi_mem_WDATA); endmodule"
+        ));
+        state
+            .module_map
+            .get_mut("top")
+            .unwrap()
+            .inner
+            .ports
+            .extend(pin.ports);
+        let error = generate_rtl(&mut state).expect_err("incompatible top pin");
+        check(
+            &error.to_string(),
+            &["module `top`", "output wire [127:0] m_axi_mem_WDATA"],
+            &[],
+        );
+    }
+}
+
 #[test]
 fn test_generate_rtl_co_located_direct_axi_preserves_original_wiring() {
     let mut without_floorplan = direct_axi_state(None);

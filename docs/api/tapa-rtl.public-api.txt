@@ -557,6 +557,8 @@ pub fn tapa_rtl::mutation::MutableModule::drive(&mut self, impl core::convert::I
 pub fn tapa_rtl::mutation::MutableModule::emit(&self) -> core::result::Result<alloc::string::String, tapa_rtl::BuilderError>
 pub fn tapa_rtl::mutation::MutableModule::from_parsed(tapa_rtl::module::VerilogModule) -> Self
 pub fn tapa_rtl::mutation::MutableModule::remove_port(&mut self, &str)
+pub fn tapa_rtl::mutation::MutableModule::require_port(&mut self, tapa_rtl::port::Port) -> core::result::Result<(), tapa_rtl::BuilderError>
+pub fn tapa_rtl::mutation::MutableModule::require_wire(&mut self, impl core::convert::Into<alloc::string::String>, u32) -> core::result::Result<&mut tapa_rtl::signal::Signal, tapa_rtl::BuilderError>
 impl core::clone::Clone for tapa_rtl::mutation::MutableModule
 pub fn tapa_rtl::mutation::MutableModule::clone(&self) -> tapa_rtl::mutation::MutableModule
 impl core::marker::Freeze for tapa_rtl::mutation::MutableModule
@@ -894,6 +896,10 @@ pub unsafe fn tapa_rtl::signal::Signal::clone_to_uninit(&self, *mut u8)
 impl<T> core::convert::From<T> for tapa_rtl::signal::Signal
 pub fn tapa_rtl::signal::Signal::from(T) -> T
 pub enum tapa_rtl::BuilderError
+pub tapa_rtl::BuilderError::ConflictingDeclaration
+pub tapa_rtl::BuilderError::ConflictingDeclaration::existing: alloc::string::String
+pub tapa_rtl::BuilderError::ConflictingDeclaration::module: alloc::string::String
+pub tapa_rtl::BuilderError::ConflictingDeclaration::required: alloc::string::String
 pub tapa_rtl::BuilderError::DeclaredInBody
 pub tapa_rtl::BuilderError::DeclaredInBody::module: alloc::string::String
 pub tapa_rtl::BuilderError::DeclaredInBody::name: alloc::string::String

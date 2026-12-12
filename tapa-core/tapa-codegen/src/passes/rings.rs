@@ -24,8 +24,6 @@ use tapa_protocol::{
 };
 use tapa_rtl::builder::{Expr, ModuleInstance, ParamArg, PortArg};
 use tapa_rtl::module::sanitize_array_name;
-use tapa_rtl::port::Width;
-use tapa_rtl::signal::{Signal, SignalKind::Wire};
 
 use super::async_mmap::Bridge;
 use super::fifos::{Channel, Channels};
@@ -77,7 +75,13 @@ pub(super) fn instantiate_rings(
             continue;
         };
         let name = sanitize_array_name(&ring.port);
-        super::m_axi::add_m_axi_ports(mm, &ring.port, width, AXI_ADDR_WIDTH);
+        super::m_axi::add_m_axi_ports_with_id_width(
+            mm,
+            &ring.port,
+            width,
+            AXI_ADDR_WIDTH,
+            AXI_ID_WIDTH,
+        )?;
         let bridge = format!("{name}_ring");
         let interface = Bridge::ring(ring.input, width, AXI_ADDR_WIDTH + LEN_WIDTH);
         interface.add_signals(mm, &bridge);
@@ -92,7 +96,7 @@ pub(super) fn instantiate_rings(
         ));
         let drained = drained_name(&ring.port);
         if !ring.input {
-            let _ = mm.add_signal(Signal::new(&drained, Wire, None));
+            mm.require_wire(&drained, 1)?;
         }
         let plain = matches!(channel, Some(Channel::Ring { .. }));
         if let Some(plio) = &plio {
@@ -108,11 +112,7 @@ pub(super) fn instantiate_rings(
             "kernel_frames",
             "shape",
         ]) {
-            let _ = mm.add_signal(Signal::new(
-                &register.name,
-                Wire,
-                Width::bits(register.bits),
-            ));
+            mm.require_wire(&register.name, register.bits)?;
             ports.push(PortArg::signal(port, register.name));
         }
         let stream = plio.as_deref().unwrap_or(&name);

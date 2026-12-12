@@ -10,8 +10,7 @@ use tapa_rtl::builder::{ContinuousAssign, Expr, ModuleInstance, ParamArg, PortAr
 use tapa_rtl::module::sanitize_array_name;
 use tapa_rtl::mutation::MutableModule;
 use tapa_rtl::port::{Port, Width};
-use tapa_rtl::signal::{Signal, SignalKind::Wire};
-use tapa_rtl::VerilogModule;
+use tapa_rtl::{BuilderError, VerilogModule};
 
 use super::{child_memory_interface, OPTIONAL_AXI_ADDRESS_PORTS};
 use crate::error::CodegenError;
@@ -33,30 +32,16 @@ pub fn merge_data_width(
     Ok(())
 }
 
-/// Add M-AXI ports for a single memory-mapped argument to a module.
-///
-/// Iterates all AXI channels (AR, AW, B, R, W) and their sub-ports,
-/// adding properly-typed ports to the module.
-pub(crate) fn add_m_axi_ports(
-    module: &mut MutableModule,
-    name: &str,
-    data_width: u32,
-    addr_width: u32,
-) {
-    add_m_axi_ports_with_id_width(module, name, data_width, addr_width, AXI_ID_WIDTH);
-}
-
-/// Add M-AXI ports with an explicit AXI ID width.
+/// Add the M-AXI ports in protocol order, retaining compatible HLS declarations.
 pub fn add_m_axi_ports_with_id_width(
     module: &mut MutableModule,
     name: &str,
     data_width: u32,
     addr_width: u32,
     id_width: u32,
-) {
-    for port in build_m_axi_ports(name, data_width, addr_width, id_width) {
-        let _ = module.add_port(port);
-    }
+) -> Result<(), BuilderError> {
+    build_m_axi_ports(name, data_width, addr_width, id_width)
+        .try_for_each(|port| module.require_port(port))
 }
 
 /// The ordered AXI declarations shared by generated fabric and custom RTL shells.
@@ -167,13 +152,13 @@ fn master_signal(
     name: &str,
     port: &AxiPort,
     region_width: Option<u32>,
-) -> String {
+) -> Result<String, BuilderError> {
     let signal = format!("{M_AXI_PREFIX}{name}{}", port.suffix);
     let (AxiWidth::Address, Some(width)) = (port.width_rule(), region_width) else {
-        return signal;
+        return Ok(signal);
     };
     let raw = format!("{signal}_raw");
-    let _ = module.add_signal(Signal::new(&raw, Wire, Width::bits(AXI_ADDR_WIDTH)));
+    module.require_wire(&raw, AXI_ADDR_WIDTH)?;
     let wire = Expr::ident(&raw);
     let local = if width < AXI_ADDR_WIDTH {
         Expr::range(wire, Expr::int(u64::from(width - 1)), Expr::int(0))
@@ -184,11 +169,11 @@ fn master_signal(
         signal,
         Expr::plus(Expr::ident(format!("{name}_offset")), local),
     );
-    raw
+    Ok(raw)
 }
 
 /// Declare each wire as it is connected to the crossbar instance.
-fn add_crossbar(module: &mut MutableModule, conn: &MMapConnection) {
+fn add_crossbar(module: &mut MutableModule, conn: &MMapConnection) -> Result<(), BuilderError> {
     let mut ports = vec![
         PortArg::signal("clk", HANDSHAKE_CLK),
         PortArg::signal("rst", HANDSHAKE_RST),
@@ -196,7 +181,7 @@ fn add_crossbar(module: &mut MutableModule, conn: &MMapConnection) {
     let region_width = conn.geometry.channel_addr_width();
     for (idx, name) in master_ports(conn) {
         for port in m_axi_compact_ports() {
-            let signal = master_signal(module, &name, port, region_width);
+            let signal = master_signal(module, &name, port, region_width)?;
             ports.push(PortArg::signal(format!("m{idx:02}{}", port.suffix), signal));
         }
     }
@@ -205,7 +190,7 @@ fn add_crossbar(module: &mut MutableModule, conn: &MMapConnection) {
         let prefix = crossbar_slave_prefix(&conn.arg_name, idx);
         for (suffix, width) in compact_widths(conn.geometry.data_width(), id_width) {
             let signal = format!("{prefix}{suffix}");
-            let _ = module.add_signal(Signal::new(&signal, Wire, Width::bits(width)));
+            module.require_wire(&signal, width)?;
             ports.push(PortArg::signal(format!("s{idx:02}{suffix}"), signal));
         }
     }
@@ -215,6 +200,7 @@ fn add_crossbar(module: &mut MutableModule, conn: &MMapConnection) {
             .with_params(build_crossbar_params(conn))
             .with_ports(ports),
     );
+    Ok(())
 }
 
 /// Address bits of the smallest region `axi_crossbar_addr.v` decodes: it
@@ -461,7 +447,7 @@ pub(crate) fn add_m_axi_and_crossbars(
     mut module: Option<&mut MutableModule>,
     generated_files: &mut std::collections::BTreeMap<String, String>,
     mmap_conns: &std::collections::BTreeMap<String, crate::rtl_state::MMapConnection>,
-) {
+) -> Result<(), BuilderError> {
     for conn in mmap_conns.values() {
         let crossbar = conn.needs_crossbar();
         if let Some(mm) = module.as_deref_mut() {
@@ -473,11 +459,11 @@ pub(crate) fn add_m_axi_and_crossbars(
                     conn.geometry.data_width(),
                     AXI_ADDR_WIDTH,
                     id_width,
-                );
+                )?;
                 tie_optional_address_ports(mm, &port);
             }
             if crossbar {
-                add_crossbar(mm, conn);
+                add_crossbar(mm, conn)?;
             }
         }
         if crossbar {
@@ -485,6 +471,7 @@ pub(crate) fn add_m_axi_and_crossbars(
             generated_files.insert(file_name, generate_crossbar_rtl(conn));
         }
     }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -518,7 +505,7 @@ mod tests {
 
     fn crossbar_text(conn: &MMapConnection) -> String {
         let mut module = empty_module();
-        add_crossbar(&mut module, conn);
+        add_crossbar(&mut module, conn).unwrap();
         module.emit().unwrap()
     }
 
@@ -620,7 +607,7 @@ mod tests {
     #[test]
     fn add_m_axi_ports_sanitizes_indexed_names() {
         let mut module = empty_module();
-        add_m_axi_ports(&mut module, "chan[0]", 512, 64);
+        add_m_axi_ports_with_id_width(&mut module, "chan[0]", 512, 64, AXI_ID_WIDTH).unwrap();
         let text = module.emit().unwrap();
         assert!(text.contains("m_axi_chan_0_ARADDR"), "got:\n{text}");
         assert!(!text.contains("m_axi_chan[0]"), "got:\n{text}");
@@ -629,7 +616,7 @@ mod tests {
     #[test]
     fn add_m_axi_ports_uses_explicit_id_width() {
         let mut module = empty_module();
-        add_m_axi_ports_with_id_width(&mut module, "mem", 512, 64, 2);
+        add_m_axi_ports_with_id_width(&mut module, "mem", 512, 64, 2).unwrap();
         let text = module.emit().unwrap();
         assert!(text.contains("m_axi_mem_ARID"), "got:\n{text}");
         assert!(text.contains("[1:0] m_axi_mem_ARID"), "got:\n{text}");
@@ -638,7 +625,7 @@ mod tests {
     #[test]
     fn add_m_axi_ports_uses_stable_channel_order() {
         let mut module = empty_module();
-        add_m_axi_ports(&mut module, "mem", 32, 64);
+        add_m_axi_ports_with_id_width(&mut module, "mem", 32, 64, AXI_ID_WIDTH).unwrap();
         let text = module.emit().unwrap();
 
         let ar = text.find("m_axi_mem_ARADDR").unwrap();

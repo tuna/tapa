@@ -29,25 +29,6 @@ const CHILDREN_DONE: &str = "__tapa_control_children_done";
 const CHILDREN_CLEAR: &str = "__tapa_control_children_clear";
 pub const FABRIC_RESET_N: &str = "__tapa_control_fabric_reset_n";
 
-/// `max_fanout` applied to the active-high reset net (`ap_rst`) in
-/// floorplanned builds so Vivado replicates the driver and keeps reset
-/// distribution local to each SLR. The fabric reset otherwise fans out to
-/// every FIFO/AXI endpoint across all SLRs.
-const FABRIC_RESET_MAX_FANOUT: u32 = 256;
-
-/// The active-high reset signal declaration, with a `max_fanout` attribute
-/// when distributed control is active (the floorplanned fabric reset) and a
-/// plain wire for non-floorplanned builds.
-#[must_use]
-pub fn fabric_reset_signal(distributed_control: bool) -> Signal {
-    use tapa_protocol::HANDSHAKE_RST;
-    let mut signal = Signal::new(HANDSHAKE_RST, Wire, None);
-    if distributed_control {
-        signal.attribute = Some(format!("max_fanout = {FABRIC_RESET_MAX_FANOUT}"));
-    }
-    signal
-}
-
 /// Physical leaves that have not yet been matched to a control owner.
 type PhysicalChildren<'a> = BTreeMap<String, (&'a str, &'a TaskInstance)>;
 

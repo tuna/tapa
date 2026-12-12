@@ -47,6 +47,29 @@ impl Width {
             lsb: vec!["0".to_owned()],
         })
     }
+
+    // Two u32 endpoints can describe 2^32 bits. Keep that known span
+    // distinct from an opaque bound when checking declaration conflicts.
+    pub(crate) fn resolve(width: Option<&Self>, parameters: &[Parameter]) -> Option<u64> {
+        let Some(width) = width else {
+            return Some(1);
+        };
+        let endpoint = |expr: &Expression| {
+            if let Some(value) = expression_as_u32(expr) {
+                return Some(value);
+            }
+            let (name, offset) = match expr.as_slice() {
+                [name] => (name, 0),
+                [name, op, one] if op == "-" && one == "1" => (name, 1),
+                _ => return None,
+            };
+            let parameter = parameters.iter().find(|p| p.name == *name)?;
+            expression_as_u32(&parameter.default)?.checked_sub(offset)
+        };
+        let msb = endpoint(&width.msb)?;
+        let lsb = endpoint(&width.lsb)?;
+        Some(u64::from(msb.abs_diff(lsb)) + 1)
+    }
 }
 
 /// A port extracted from a Verilog module declaration.
@@ -79,23 +102,6 @@ impl Port {
     /// Other symbolic expressions and unrepresentable spans return `None`.
     #[must_use]
     pub fn bit_width_with_parameters(&self, parameters: &[Parameter]) -> Option<u32> {
-        let Some(width) = &self.width else {
-            return Some(1);
-        };
-        let endpoint = |expr: &Expression| {
-            if let Some(value) = expression_as_u32(expr) {
-                return Some(value);
-            }
-            let (name, offset) = match expr.as_slice() {
-                [name] => (name, 0),
-                [name, op, one] if op == "-" && one == "1" => (name, 1),
-                _ => return None,
-            };
-            let parameter = parameters.iter().find(|p| p.name == *name)?;
-            expression_as_u32(&parameter.default)?.checked_sub(offset)
-        };
-        let msb = endpoint(&width.msb)?;
-        let lsb = endpoint(&width.lsb)?;
-        msb.abs_diff(lsb).checked_add(1)
+        u32::try_from(Width::resolve(self.width.as_ref(), parameters)?).ok()
     }
 }

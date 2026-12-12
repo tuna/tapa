@@ -956,7 +956,7 @@ mod tests {
         )
         .expect("parse Reader");
         let mut module = tapa_rtl::mutation::MutableModule::from_parsed(parsed);
-        tapa_codegen::m_axi::add_m_axi_ports_with_id_width(&mut module, "data", 32, 64, 1);
+        tapa_codegen::m_axi::add_m_axi_ports_with_id_width(&mut module, "data", 32, 64, 1).unwrap();
         write_hls_module(work_dir, "Reader", &module.emit().unwrap());
     }
 

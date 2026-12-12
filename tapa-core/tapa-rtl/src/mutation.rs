@@ -11,7 +11,7 @@ use std::fmt::Write as _;
 use crate::builder::{AlwaysBlock, ContinuousAssign, Expr, ModuleInstance};
 use crate::error::BuilderError;
 use crate::expression::expression_source;
-use crate::port::{Direction, Port};
+use crate::port::{Direction, Port, Width};
 use crate::signal::{Signal, SignalKind};
 use crate::VerilogModule;
 
@@ -54,11 +54,37 @@ impl MutableModule {
 
     /// Add a port, rejecting duplicates.
     pub fn add_port(&mut self, port: Port) -> Result<(), BuilderError> {
+        self.declare_port(port, false)
+    }
+
+    /// Reuse an existing port when its direction and known width agree.
+    pub fn require_port(&mut self, port: Port) -> Result<(), BuilderError> {
+        // An unbounded reg can mark an output's storage without specifying
+        // a separate range. A wire or an explicit range fixes a width.
+        if let Some(signal) = self.inner.signals.iter().find(|s| s.name == port.name) {
+            if (signal.kind == SignalKind::Wire || signal.width.is_some())
+                && self.widths_conflict(port.width.as_ref(), signal.width.as_ref())
+            {
+                return Err(self.conflict(signal, &port));
+            }
+        }
+        self.declare_port(port, true)
+    }
+
+    fn declare_port(&mut self, port: Port, reuse: bool) -> Result<(), BuilderError> {
         if port.name.is_empty() {
             return Err(BuilderError::EmptyName);
         }
-        if self.inner.find_port(&port.name).is_some() {
-            return Err(BuilderError::DuplicatePort(port.name));
+        if let Some(existing) = self.inner.find_port(&port.name) {
+            if !reuse {
+                return Err(BuilderError::DuplicatePort(port.name));
+            }
+            if existing.direction != port.direction
+                || self.widths_conflict(existing.width.as_ref(), port.width.as_ref())
+            {
+                return Err(self.conflict(existing, &port));
+            }
+            return Ok(());
         }
         self.inner.ports.push(port);
         Ok(())
@@ -66,14 +92,63 @@ impl MutableModule {
 
     /// Add a signal, rejecting duplicates.
     pub fn add_signal(&mut self, signal: Signal) -> Result<(), BuilderError> {
+        self.declare_signal(signal, false).map(|_| ())
+    }
+
+    /// Reuse a compatible wire and allow the caller to set synthesis attributes.
+    pub fn require_wire(
+        &mut self,
+        name: impl Into<String>,
+        bits: u32,
+    ) -> Result<&mut Signal, BuilderError> {
+        let signal = Signal::new(name, SignalKind::Wire, Width::bits(bits));
+        // A port can provide the net directly. Its width is authoritative
+        // when emission folds the two declarations into one.
+        if let Some(port) = self.inner.find_port(&signal.name) {
+            if self.widths_conflict(port.width.as_ref(), signal.width.as_ref()) {
+                return Err(self.conflict(port, &signal));
+            }
+        }
+        self.declare_signal(signal, true)
+    }
+
+    fn declare_signal(&mut self, signal: Signal, reuse: bool) -> Result<&mut Signal, BuilderError> {
         if signal.name.is_empty() {
             return Err(BuilderError::EmptyName);
         }
-        if self.inner.signals.iter().any(|s| s.name == signal.name) {
-            return Err(BuilderError::DuplicateSignal(signal.name));
+        let index = self
+            .inner
+            .signals
+            .iter()
+            .position(|s| s.name == signal.name)
+            .unwrap_or(self.inner.signals.len());
+        if let Some(existing) = self.inner.signals.get(index) {
+            if !reuse {
+                return Err(BuilderError::DuplicateSignal(signal.name));
+            }
+            if existing.kind != signal.kind
+                || self.widths_conflict(existing.width.as_ref(), signal.width.as_ref())
+            {
+                return Err(self.conflict(existing, &signal));
+            }
+        } else {
+            self.inner.signals.push(signal);
         }
-        self.inner.signals.push(signal);
-        Ok(())
+        Ok(&mut self.inner.signals[index])
+    }
+
+    // Opaque HLS bounds are retained. Only a proven difference is a conflict.
+    fn widths_conflict(&self, left: Option<&Width>, right: Option<&Width>) -> bool {
+        let bits = |width| Width::resolve(width, &self.inner.parameters);
+        bits(left).zip(bits(right)).is_some_and(|(l, r)| l != r)
+    }
+
+    fn conflict(&self, existing: &impl ToString, required: &impl ToString) -> BuilderError {
+        BuilderError::ConflictingDeclaration {
+            module: self.inner.name.clone(),
+            existing: existing.to_string(),
+            required: required.to_string(),
+        }
     }
 
     /// Add a module instance to the body.
@@ -325,6 +400,33 @@ mod tests {
             matches!(result, Err(BuilderError::DuplicateSignal(_))),
             "should reject duplicate signal, got: {result:?}"
         );
+    }
+
+    #[test]
+    fn generated_wiring_preserves_compatible_hls_ranges_and_rejects_truncation() {
+        let source = "module Top #(parameter W=32)(input [0:0] flag, output [W-1:0] data);
+                      wire [W-1:0] addr; wire [2*W-1:0] opaque; reg busy; endmodule";
+        let mut mm = MutableModule::from_parsed(VerilogModule::parse(source).unwrap());
+        let before = mm.emit().unwrap();
+        mm.require_port(Port::new("flag", Direction::Input, None))
+            .unwrap();
+        mm.require_port(Port::new("data", Direction::Output, Width::bits(32)))
+            .unwrap();
+        mm.require_wire("addr", 32).unwrap();
+        mm.require_wire("opaque", 64).unwrap();
+        for conflict in [
+            mm.require_wire("addr", 64).unwrap_err(),
+            mm.require_wire("busy", 1).unwrap_err(),
+            mm.require_wire("data", 1).unwrap_err(),
+            mm.require_port(Port::new("addr", Direction::Input, None))
+                .unwrap_err(),
+        ] {
+            assert!(matches!(
+                conflict,
+                BuilderError::ConflictingDeclaration { .. }
+            ));
+        }
+        assert_eq!(mm.emit().unwrap(), before);
     }
 
     #[test]

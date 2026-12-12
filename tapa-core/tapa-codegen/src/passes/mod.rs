@@ -196,7 +196,7 @@ pub fn instrument_task(
     let task = &ctx.design.tasks[name];
     let control = inputs.control_plan.as_ref();
     if let Some(module) = ctx.modules.get_mut(name) {
-        cleanup::cleanup_hls_artifacts(module, control.is_some());
+        cleanup::cleanup_hls_artifacts(module, control.is_some())?;
         if inputs.is_top_task {
             module
                 .inner
@@ -229,7 +229,7 @@ pub fn instrument_task(
         module.as_deref_mut(),
         ctx.generated_files,
         &inputs.mmap_conns,
-    );
+    )?;
     if let (Some(plan), Some(module)) = (&inputs.axi_pipeline_plan, module.as_deref_mut()) {
         plan.instantiate(module)?;
     }
@@ -242,7 +242,7 @@ pub fn instrument_task(
         TaskControl::Local(fsm) => crate::program::apply_global_fsm(fsm, &is_done)?,
     }
     if let Some(module) = module.filter(|_| inputs.top_instantiates_control_s_axi) {
-        s_axi::instantiate_top_control_s_axi(name, task, module);
+        s_axi::instantiate_top_control_s_axi(name, task, module)?;
     }
     Ok(())
 }

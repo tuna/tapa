@@ -2,8 +2,6 @@
 
 use tapa_protocol::{HANDSHAKE_CLK, HANDSHAKE_RST, S_AXI_LITE_CTRL_PORTS, S_AXI_NAME};
 use tapa_rtl::builder::{Expr, ParamArg, PortArg};
-use tapa_rtl::port::Width;
-use tapa_rtl::signal::{Signal, SignalKind::Wire};
 
 use super::passthrough;
 use crate::instance_signals::HANDSHAKE;
@@ -16,7 +14,7 @@ pub fn instantiate_top_control_s_axi(
     task_name: &str,
     task: &tapa_ir::Task,
     mm: &mut tapa_rtl::mutation::MutableModule,
-) {
+) -> Result<(), tapa_rtl::BuilderError> {
     let mut ports = vec![
         PortArg::signal("ACLK", HANDSHAKE_CLK),
         PortArg::signal("ARESET", HANDSHAKE_RST),
@@ -31,18 +29,19 @@ pub fn instantiate_top_control_s_axi(
     ports.extend(HANDSHAKE.into_iter().chain(["interrupt"]).map(passthrough));
 
     for port in &task.ports {
-        let mut connect = |name: String, width| {
-            let _ = mm.add_signal(Signal::new(&name, Wire, Width::bits(width)));
+        let mut connect = |name: String, width| -> Result<(), tapa_rtl::BuilderError> {
+            mm.require_wire(&name, width)?;
             ports.push(passthrough(name));
+            Ok(())
         };
         if port.cat.is_scalar() {
             connect(
                 tapa_rtl::module::sanitize_array_name(&port.name),
                 port.width,
-            );
+            )?;
         } else if port.cat.is_mmap_like() {
             for name in port.kernel_arg_names(tapa_ir::Target::XilinxHls) {
-                connect(format!("{name}_offset"), tapa_protocol::AXI_ADDR_WIDTH);
+                connect(format!("{name}_offset"), tapa_protocol::AXI_ADDR_WIDTH)?;
             }
         } else if port.ring.is_some() {
             // Ring register wires are declared by the ring pass. The kernel
@@ -74,4 +73,5 @@ pub fn instantiate_top_control_s_axi(
     ])
     .with_ports(ports);
     mm.add_instance(inst);
+    Ok(())
 }

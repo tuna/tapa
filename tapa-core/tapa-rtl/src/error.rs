@@ -27,6 +27,13 @@ pub enum BuilderError {
     #[error("duplicate signal name: `{0}`")]
     DuplicateSignal(String),
 
+    #[error("module `{module}` declares `{existing}`, but wiring requires `{required}`")]
+    ConflictingDeclaration {
+        module: String,
+        existing: String,
+        required: String,
+    },
+
     /// Only the leading declarations leave the preserved body, but every
     /// module-scope port, parameter, and wire/reg is parsed into the
     /// interface, so emitting one declared later would declare it twice.
