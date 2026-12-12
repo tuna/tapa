@@ -49,59 +49,60 @@ pub struct UtilizationReport {
     pub children: Vec<Self>,
 }
 
-#[derive(Debug, Deserialize)]
-struct CsynthXml {
-    #[serde(rename = "UserAssignments")]
-    user_assignments: UserAssignments,
-    #[serde(rename = "PerformanceEstimates")]
-    performance_estimates: PerformanceEstimates,
-    #[serde(rename = "AreaEstimates", default)]
-    area_estimates: Option<AreaEstimates>,
+impl Drop for UtilizationReport {
+    fn drop(&mut self) {
+        // Deep designs must also fit the thread stack when releasing the report.
+        let mut pending = std::mem::take(&mut self.children);
+        while let Some(mut node) = pending.pop() {
+            pending.append(&mut node.children);
+        }
+    }
 }
 
 #[derive(Debug, Deserialize)]
+#[serde(rename_all = "PascalCase")]
+struct CsynthXml {
+    user_assignments: UserAssignments,
+    performance_estimates: PerformanceEstimates,
+    #[serde(default)]
+    area_estimates: AreaEstimates,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "PascalCase")]
 struct UserAssignments {
-    #[serde(rename = "TopModelName", default)]
     top_model_name: Option<String>,
-    #[serde(rename = "TopModuleName", default)]
     top_module_name: Option<String>,
-    #[serde(rename = "Part")]
     part: String,
-    #[serde(rename = "TargetClockPeriod", default)]
     target_clock_period: Option<String>,
-    #[serde(rename = "CTargetClockPeriod", default)]
     c_target_clock_period: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
+#[serde(rename_all = "PascalCase")]
 struct PerformanceEstimates {
-    #[serde(rename = "SummaryOfTimingAnalysis")]
     summary_of_timing_analysis: SummaryOfTimingAnalysis,
 }
 
 #[derive(Debug, Deserialize)]
+#[serde(rename_all = "PascalCase")]
 struct SummaryOfTimingAnalysis {
-    #[serde(rename = "EstimatedClockPeriod")]
     estimated_clock_period: String,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Default, Deserialize)]
+#[serde(default, rename_all = "PascalCase")]
 struct AreaEstimates {
-    #[serde(rename = "Resources")]
-    resources: Option<Resources>,
+    resources: Resources,
 }
 
 #[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "UPPERCASE")]
 struct Resources {
-    #[serde(rename = "BRAM_18K", default)]
     bram_18k: Option<String>,
-    #[serde(rename = "DSP", default)]
     dsp: Option<String>,
-    #[serde(rename = "FF", default)]
     ff: Option<String>,
-    #[serde(rename = "LUT", default)]
     lut: Option<String>,
-    #[serde(rename = "URAM", default)]
     uram: Option<String>,
 }
 
@@ -167,11 +168,7 @@ pub fn parse_csynth_xml(bytes: &[u8]) -> Result<CsynthReport> {
             XilinxError::HlsReportParse("csynth.xml: TargetClockPeriod not found".into())
         })?;
 
-    let resources = parsed
-        .area_estimates
-        .and_then(|estimates| estimates.resources)
-        .unwrap_or_default();
-    let area = Area::try_from_amounts(|resource| resources.count(resource))?;
+    let area = Area::try_from_amounts(|resource| parsed.area_estimates.resources.count(resource))?;
 
     Ok(CsynthReport {
         top: top.trim().to_string(),
@@ -189,93 +186,75 @@ pub fn parse_csynth_xml(bytes: &[u8]) -> Result<CsynthReport> {
 
 /// Parse a Vivado hierarchical utilization `.rpt`.
 pub fn parse_utilization_rpt(text: &str) -> Result<UtilizationReport> {
-    #[derive(Clone, Copy, PartialEq, Eq)]
-    enum State {
-        Prolog,
-        Header,
-        Body,
+    let mut device = "";
+    let mut lines = text.lines().map(str::trim).filter_map(|line| {
+        let mut words = line.split_whitespace();
+        if words.by_ref().take(3).eq(["|", "Device", ":"]) {
+            if let (Some(name), None) = (words.next(), words.next()) {
+                device = name;
+                return None;
+            }
+        }
+        Some((device, line))
+    });
+
+    // ASCII rules delimit the banner, column header and body. The header's
+    // final row names the metrics. Preserve indentation on the instance.
+    let is_row = |(_, line): &(&str, &str)| !is_ascii_table_rule(line);
+    lines.find(|line| !is_row(line));
+    let mut schema = Vec::new();
+    for (_, header) in lines.by_ref().take_while(is_row) {
+        schema = split_row(header).1.collect();
+    }
+    let mut stack = Vec::new();
+    for (device, line) in lines.take_while(is_row) {
+        let (instance, mut cells) = split_row(line);
+        let mismatch =
+            || XilinxError::HlsReportParse("utilization.rpt: column count mismatch".into());
+        let mut metrics = HashMap::with_capacity(schema.len());
+        for &column in &schema {
+            let value = cells.next().ok_or_else(mismatch)?;
+            metrics.insert(column.to_owned(), value.to_owned());
+        }
+        if cells.next().is_some() {
+            return Err(mismatch());
+        }
+
+        let depth = (instance.len() - instance.trim_start_matches(' ').len()) / 2;
+        finish_rows(&mut stack, depth);
+        stack.push((
+            depth,
+            UtilizationReport {
+                device: device.to_owned(),
+                instance: instance.trim().to_owned(),
+                metrics,
+                children: Vec::new(),
+            },
+        ));
     }
 
-    let mut state = State::Prolog;
-    let mut device = String::new();
-    let mut schema: Vec<String> = Vec::new();
-    let mut root: Option<UtilizationReport> = None;
-    let mut stack: Vec<(usize, Vec<usize>)> = Vec::new(); // (depth, index path into root)
-
-    for raw in text.lines() {
-        let line = raw.trim();
-        let words: Vec<&str> = line.split_whitespace().collect();
-        if words.len() == 4 && words[0..3] == ["|", "Device", ":"] {
-            device = words[3].to_string();
-            continue;
-        }
-        if is_ascii_table_rule(line) {
-            state = match state {
-                State::Prolog => State::Header,
-                State::Header => State::Body,
-                State::Body => break,
-            };
-            continue;
-        }
-
-        match state {
-            State::Header => {
-                let (_, cols) = split_row(line);
-                schema = cols.iter().map(|s| s.trim().to_string()).collect();
-            }
-            State::Body => {
-                let (inst_raw, cols) = split_row(line);
-                let depth = (inst_raw.len() - inst_raw.trim_start_matches(' ').len()) / 2;
-                let instance = inst_raw.trim().to_string();
-                if schema.len() != cols.len() {
-                    return Err(XilinxError::HlsReportParse(
-                        "utilization.rpt: column count mismatch".into(),
-                    ));
-                }
-                let metrics: HashMap<String, String> = schema
-                    .iter()
-                    .cloned()
-                    .zip(cols.into_iter().map(|s| s.trim().to_string()))
-                    .collect();
-
-                let new = UtilizationReport {
-                    device: device.clone(),
-                    instance,
-                    metrics,
-                    children: Vec::new(),
-                };
-
-                while stack.last().is_some_and(|(d, _)| *d >= depth) {
-                    stack.pop();
-                }
-                if let Some((_, path)) = stack.last().cloned() {
-                    let mut node = root.as_mut().unwrap();
-                    for i in &path {
-                        node = &mut node.children[*i];
-                    }
-                    node.children.push(new);
-                    let idx = node.children.len() - 1;
-                    let mut new_path = path;
-                    new_path.push(idx);
-                    stack.push((depth, new_path));
-                } else {
-                    root = Some(new);
-                    stack.push((depth, Vec::new()));
-                }
-            }
-            State::Prolog => {}
-        }
-    }
-
-    root.ok_or_else(|| XilinxError::HlsReportParse("utilization.rpt: no rows parsed".into()))
+    finish_rows(&mut stack, 0)
+        .ok_or_else(|| XilinxError::HlsReportParse("utilization.rpt: no rows parsed".into()))
 }
 
-fn split_row(line: &str) -> (&str, Vec<&str>) {
-    let trimmed = line.trim().trim_matches('|');
-    let mut parts = trimmed.split('|');
-    let instance = parts.next().unwrap_or("");
-    let cols: Vec<&str> = parts.collect();
-    (instance, cols)
+/// Attach each completed subtree to its nearest parent in source order.
+/// A new root supersedes the previous tree. Only the last root is returned.
+fn finish_rows(
+    stack: &mut Vec<(usize, UtilizationReport)>,
+    depth: usize,
+) -> Option<UtilizationReport> {
+    while let Some((_, node)) = stack.pop_if(|(d, _)| *d >= depth) {
+        let Some((_, parent)) = stack.last_mut() else {
+            return Some(node);
+        };
+        parent.children.push(node);
+    }
+    None
+}
+
+fn split_row(line: &str) -> (&str, impl Iterator<Item = &str>) {
+    let mut cells = line.trim_matches('|').split('|');
+    (cells.next().unwrap_or_default(), cells.map(str::trim))
 }
 
 fn is_ascii_table_rule(line: &str) -> bool {
@@ -408,6 +387,28 @@ mod tests {
         assert_eq!(r.children.len(), 1);
         assert_eq!(r.children[0].instance, "sub");
         assert_eq!(r.children[0].metrics.get("REG").unwrap(), "40");
+    }
+
+    #[test]
+    fn deep_utilization_with_siblings_fits_a_small_stack() {
+        use std::fmt::Write;
+
+        let mut text = String::from("+-----+\n| Instance | LUT |\n+-----+\n");
+        for i in 0..1024 {
+            writeln!(text, "| {:width$}sub{i} | 1 |", "", width = 2 * i).unwrap();
+        }
+        text.push_str("|   sibling | 2 |\n+-----+\n");
+        std::thread::Builder::new()
+            .stack_size(64 * 1024)
+            .spawn(move || {
+                let root = parse_utilization_rpt(&text).unwrap();
+                assert_eq!(root.children[1].instance, "sibling");
+                let leaf = (1..1024).fold(&root, |node, _| &node.children[0]);
+                assert_eq!(leaf.instance, "sub1023");
+            })
+            .unwrap()
+            .join()
+            .unwrap();
     }
 
     #[test]
