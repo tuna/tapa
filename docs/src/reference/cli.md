@@ -198,6 +198,11 @@ writes `floorplan.xdc`, which the package does not carry: pass it to `tapa
 link --floorplan-xdc`. See [Floorplan for Timing
 Closure](../howto/floorplan.md) for the guided workflow.
 
+For a mixed PL and AI Engine design, floorplanning places only the PL tasks
+and keeps the AXI streams connecting them to the AI Engine graph. This also
+works after `synth --skip-aie`. A graph with no PL kernel has no PL
+floorplan. Use `synth --aie-place` to place AI Engine kernels.
+
 ### Supported devices
 
 Floorplanning needs a device table describing the slot grid and where each memory bank and control interface attaches. Tables ship for:

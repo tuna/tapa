@@ -24,14 +24,14 @@ pub type TaskHdlInputs = BTreeMap<String, Vec<Utf8PathBuf>>;
 /// while code generation needs the same parsed modules afterwards. Keeping
 /// preparation separate lets both phases share one authoritative parse.
 pub fn prepare_rtl_state(
-    design: &Design,
+    design: Design,
     hdl_inputs: &TaskHdlInputs,
     projection: Option<&FlatProjection>,
 ) -> Result<TopologyWithRtl> {
-    let mut state = TopologyWithRtl::new(design.clone());
+    let mut state = TopologyWithRtl::new(design);
     state.flat_projection = projection.cloned();
 
-    for (task_name, task) in &design.tasks {
+    for (task_name, task) in &state.design.tasks {
         if task.synth != SynthTarget::Hls {
             continue;
         }
@@ -59,9 +59,8 @@ pub fn prepare_rtl_state(
                 module_path, parsed.name,
             )));
         }
-        state
-            .attach_module(task_name, parsed)
-            .map_err(|e| codegen_to_cli_error("attach", task_name, &e))?;
+        // Each key comes directly from the design's unique task definitions.
+        state.module_map.insert(task_name.clone(), parsed.into());
     }
 
     Ok(state)
@@ -78,13 +77,17 @@ pub fn emit_prepared_rtl_tree(
     state: &mut TopologyWithRtl,
     hdl_inputs: &TaskHdlInputs,
 ) -> Result<Vec<PathBuf>> {
-    let top = state.design.top.clone();
     fs::create_dir_all(work_dir)?;
     let staged = tempfile::tempdir_in(work_dir)?;
     let rtl_dir = staged.path().join("rtl");
     fs::create_dir_all(&rtl_dir)?;
 
-    let manifest = generate_rtl(state).map_err(|e| codegen_to_cli_error("generate", &top, &e))?;
+    let manifest = generate_rtl(state).map_err(|error| {
+        CliError::Codegen(format!(
+            "tapa-codegen `generate` failed for task `{}`: {error}",
+            state.design.top
+        ))
+    })?;
 
     let mut written = Vec::new();
     for (relative, content) in manifest.files() {
@@ -146,7 +149,7 @@ pub fn generate_rtl_tree(
     hdl_inputs: &TaskHdlInputs,
     projection: Option<&FlatProjection>,
 ) -> Result<Vec<PathBuf>> {
-    let mut state = prepare_rtl_state(design, hdl_inputs, projection)?;
+    let mut state = prepare_rtl_state(design.clone(), hdl_inputs, projection)?;
     emit_prepared_rtl_tree(work_dir, &mut state, hdl_inputs)
 }
 
@@ -200,12 +203,6 @@ fn pick_top_verilog(files: &[Utf8PathBuf], task_name: &str) -> Option<Utf8PathBu
         .iter()
         .find(|path| path.file_name() == Some(expected.as_str()))
         .cloned()
-}
-
-fn codegen_to_cli_error(op: &str, task: &str, err: &dyn std::fmt::Display) -> CliError {
-    CliError::Codegen(format!(
-        "tapa-codegen `{op}` failed for task `{task}`: {err}",
-    ))
 }
 
 #[cfg(test)]
@@ -419,7 +416,7 @@ mod tests {
             ),
         ]);
 
-        let Err(error) = prepare_rtl_state(&fixtures::vadd_design(), &inputs, None) else {
+        let Err(error) = prepare_rtl_state(fixtures::vadd_design(), &inputs, None) else {
             panic!("a different extension cannot stand in for the exact task top file");
         };
         assert!(
@@ -444,7 +441,7 @@ mod tests {
             ),
         ]);
 
-        let Err(error) = prepare_rtl_state(&fixtures::vadd_design(), &inputs, None) else {
+        let Err(error) = prepare_rtl_state(fixtures::vadd_design(), &inputs, None) else {
             panic!("the top file must declare the task's exact module name");
         };
         assert!(
@@ -458,8 +455,7 @@ mod tests {
     fn prepared_state_is_reused_for_emission() {
         let dir = tempfile::tempdir().expect("tempdir");
         let inputs = write_stub_inputs(dir.path(), &["Add", "VecAdd"]);
-        let mut state =
-            prepare_rtl_state(&fixtures::vadd_design(), &inputs, None).expect("prepare");
+        let mut state = prepare_rtl_state(fixtures::vadd_design(), &inputs, None).expect("prepare");
         assert_eq!(state.module_map.len(), 2, "both HLS modules are attached");
 
         emit_prepared_rtl_tree(dir.path(), &mut state, &inputs).expect("emit");

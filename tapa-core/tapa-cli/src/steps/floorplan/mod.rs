@@ -398,12 +398,19 @@ pub fn run(args: &FloorplanArgs, ctx: &CliContext) -> Result<()> {
         None
     };
 
-    // Derive placement and controller ownership together. Parse RTL interfaces
-    // before solving and reuse them directly for code generation below.
-    let projection = flatten_with_origins(&state.graph)
+    // Plan the same PL graph that synth built. Keep the source graph and
+    // host execution plan intact when publishing the result.
+    let (partition, projected) = crate::aie::split(&state)?;
+    if partition.is_some() && projected.is_none() {
+        return Err(CliError::Floorplan(
+            "the top runs on the AI Engine and has no PL kernel to floorplan".into(),
+        ));
+    }
+    let design = projected.unwrap_or_else(|| state.graph.clone());
+    let projection = flatten_with_origins(&design)
         .map_err(|e| CliError::Floorplan(format!("cannot flatten the task graph: {e}")))?;
-    let hdl_inputs = collect_hdl_inputs(&ctx.work_dir, &state.graph)?;
-    let mut rtl_state = prepare_rtl_state(&state.graph, &hdl_inputs, Some(&projection))?;
+    let hdl_inputs = collect_hdl_inputs(&ctx.work_dir, &design)?;
+    let mut rtl_state = prepare_rtl_state(design, &hdl_inputs, Some(&projection))?;
 
     let interfaces = rtl_state
         .direct_mmap_interfaces(&projection.flat.top)
@@ -860,6 +867,36 @@ mod tests {
         }
     }
 
+    fn floorplan_vadd(work: &Path, state: &WorkState) -> Option<tapa_ir::FloorplanResult> {
+        work_io::store(work, state).expect("store");
+        for (name, task) in &state.graph.tasks {
+            if task.synth != tapa_ir::SynthTarget::Hls {
+                continue;
+            }
+            let pins = match name.as_str() {
+                "A" => ", output wire [31:0] out_din, output wire out_write, input wire out_full_n",
+                "B" => ", input wire [31:0] in_dout, input wire in_empty_n, output wire in_read",
+                _ => "",
+            };
+            write_hls_module(
+                work,
+                name,
+                &format!("module {name}(input wire ap_clk, input wire ap_rst_n{pins}); endmodule"),
+            );
+        }
+        match run(&test_args(), &ctx_at(work)) {
+            Err(CliError::Floorplan(msg)) if msg.contains("failed to run the solver") => {
+                eprintln!("skipping floorplan: cbc not available ({msg})");
+                return None;
+            }
+            result => result.expect("floorplan"),
+        }
+        let mut saved = work_io::load(work).expect("reload");
+        let floorplan = saved.floorplan.take().expect("floorplan stored");
+        assert_eq!(&saved, state, "floorplanning must retain the source design");
+        Some(floorplan)
+    }
+
     #[test]
     fn floorplan_step_writes_xdc_and_result() {
         let dir = tempfile::tempdir().expect("tempdir");
@@ -879,64 +916,54 @@ mod tests {
         )]);
         top.fifos.clear();
         state.graph.tasks.insert("Group".to_string(), group);
-        work_io::store(dir.path(), &state).expect("store state");
-        write_hls_module(
-            dir.path(),
-            "VecAdd",
-            "module VecAdd(input wire ap_clk, input wire ap_rst_n); endmodule",
-        );
-        write_hls_module(
-            dir.path(),
-            "Group",
-            "module Group(input wire ap_clk, input wire ap_rst_n); endmodule",
-        );
-        write_hls_module(
-            dir.path(),
-            "A",
-            "module A(input wire ap_clk, input wire ap_rst_n, output wire [31:0] out_din, output wire out_write, input wire out_full_n); endmodule",
-        );
-        write_hls_module(
-            dir.path(),
-            "B",
-            "module B(input wire ap_clk, input wire ap_rst_n, input wire [31:0] in_dout, input wire in_empty_n, output wire in_read); endmodule",
-        );
-        let ctx = ctx_at(dir.path());
-        let args = test_args();
-
-        match run(&args, &ctx) {
-            Ok(()) => {
-                let xdc = fs_err::read_to_string(dir.path().join(FLOORPLAN_XDC)).expect("xdc");
-                assert!(xdc.contains("create_pblock SLOT_X"), "xdc has pblocks");
-                let reloaded = work_io::load(dir.path()).expect("reload");
-                assert_eq!(
-                    reloaded.graph, state.graph,
-                    "floorplanning must retain source owners"
-                );
-                let floorplan = reloaded.floorplan.expect("floorplan stored");
-                assert_eq!(floorplan.device, "u280");
-                for controller in [
-                    tapa_ir::global_controller_instance_name().to_string(),
-                    tapa_ir::local_controller_instance_name("A_0"),
-                    tapa_ir::local_controller_instance_name("B_0"),
-                    tapa_ir::local_controller_instance_name("Group_0_VecAdd"),
-                    tapa_ir::scope_controller_instance_name("Group_0_VecAdd"),
-                ] {
-                    assert!(
-                        floorplan.regions.contains_key(&controller),
-                        "missing planned controller {controller}",
-                    );
-                }
-                assert_eq!(
-                    floorplan.regions.len(),
-                    8,
-                    "two leaves, the FIFO, and five controller instances",
-                );
-            }
-            Err(CliError::Floorplan(msg)) if msg.contains("cbc") || msg.contains("solver") => {
-                eprintln!("skipping floorplan_step: cbc not available ({msg})");
-            }
-            Err(other) => panic!("floorplan step failed: {other}"),
+        let Some(floorplan) = floorplan_vadd(dir.path(), &state) else {
+            return;
+        };
+        let xdc = fs_err::read_to_string(dir.path().join(FLOORPLAN_XDC)).expect("xdc");
+        assert!(xdc.contains("create_pblock SLOT_X"), "xdc has pblocks");
+        assert_eq!(floorplan.device, "u280");
+        for controller in [
+            tapa_ir::global_controller_instance_name().to_string(),
+            tapa_ir::local_controller_instance_name("A_0"),
+            tapa_ir::local_controller_instance_name("B_0"),
+            tapa_ir::local_controller_instance_name("Group_0_VecAdd"),
+            tapa_ir::scope_controller_instance_name("Group_0_VecAdd"),
+        ] {
+            assert!(
+                floorplan.regions.contains_key(&controller),
+                "missing planned controller {controller}",
+            );
         }
+        assert_eq!(
+            floorplan.regions.len(),
+            8,
+            "two leaves, the FIFO, and five controller instances",
+        );
+    }
+
+    #[test]
+    fn floorplan_keeps_plios_and_places_only_pl_tasks() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = synthed_vadd_state();
+        state.flow.part_num = Some("xcvc1902-vsva2197-2MP-e-S".into());
+        state.flow.skip_aie = true;
+        state.graph.tasks.get_mut("B").unwrap().synth = tapa_ir::SynthTarget::Aie;
+        let top = state.graph.tasks.get_mut("VecAdd").unwrap();
+        top.ports.push(crate::testutil::port(
+            "n",
+            tapa_ir::ArgCategory::Scalar,
+            "int",
+            32,
+        ));
+
+        let Some(plan) = floorplan_vadd(dir.path(), &state) else {
+            return;
+        };
+        assert!(plan.regions.contains_key("A_0"));
+        assert!(!plan.regions.contains_key("B_0"));
+        let rtl = fs_err::read_to_string(dir.path().join("rtl/VecAdd.v")).unwrap();
+        assert!(rtl.contains("fifo_TDATA"));
+        assert!(!rtl.contains("B B_0"));
     }
 
     fn write_direct_mmap_hls_module(work_dir: &std::path::Path) {
@@ -949,7 +976,23 @@ mod tests {
         write_hls_module(work_dir, "Reader", &module.emit().unwrap());
     }
 
-    fn assert_pipelined_floorplan_outputs(work_dir: &std::path::Path) {
+    #[test]
+    fn floorplan_step_regenerates_head_body_tail_rtl() {
+        // A and B are too large to share a u280 slot, so the stream between
+        // them crosses a boundary and must use the floorplanned handshake
+        // pipeline in the regenerated top RTL.
+        let mut state = synthed_vadd_state();
+        for task in ["A", "B"] {
+            state.graph.tasks.get_mut(task).unwrap().self_area = Some(tapa_ir::Area {
+                lut: 120_000,
+                ..tapa_ir::Area::default()
+            });
+        }
+        let dir = tempfile::tempdir().expect("tempdir");
+        let work_dir = dir.path();
+        let Some(floorplan) = floorplan_vadd(work_dir, &state) else {
+            return;
+        };
         let top_v = fs_err::read_to_string(work_dir.join("rtl").join("VecAdd.v")).expect("top rtl");
         assert!(top_v.contains("tapa_hs_pipeline"), "got:\n{top_v}");
         assert!(
@@ -977,10 +1020,6 @@ mod tests {
             assert!(xdc.contains(hierarchy), "missing {hierarchy}:\n{xdc}");
         }
 
-        let floorplan = work_io::load(work_dir)
-            .expect("reload floorplan")
-            .floorplan
-            .expect("stored floorplan");
         assert!(floorplan
             .regions
             .contains_key(tapa_ir::global_controller_instance_name()));
@@ -991,68 +1030,6 @@ mod tests {
                 .any(|route| matches!(route.channel, tapa_ir::RoutedChannel::Control { .. })),
             "the forced crossing must publish typed control routes",
         );
-    }
-
-    #[test]
-    fn floorplan_step_regenerates_head_body_tail_rtl() {
-        // A and B are too large to share a u280 slot, so the stream between
-        // them crosses a boundary and must use the floorplanned handshake
-        // pipeline in the regenerated top RTL.
-        let json = r#"{
-            "schema_version": 4,
-            "cflags": [], "top": "VecAdd", "target": "xilinx-vitis",
-            "tasks": {
-                "VecAdd": {
-                    "readable_name": "VecAdd", "srcs": ["VecAdd.cpp"], "include_dirs": [], "defines": [], "level": "upper", "synth": "hls",
-                    "ports": [],
-                    "tasks": {
-                        "A": [{"args": {"out": {"arg": "fifo", "cat": "ostream"}}, "step": 0}],
-                        "B": [{"args": {"in": {"arg": "fifo", "cat": "istream"}}, "step": 0}]
-                    },
-                    "fifos": {"fifo": {"depth": 2, "consumed_by": ["B", 0], "produced_by": ["A", 0]}}
-                },
-                "A": {"readable_name": "A", "srcs": ["A.cpp"], "include_dirs": [], "defines": [], "level": "lower", "synth": "hls",
-                    "ports": [{"cat": "ostream", "name": "out", "type": "float", "width": 32}],
-                    "self_area": {"lut": 120000}},
-                "B": {"readable_name": "B", "srcs": ["B.cpp"], "include_dirs": [], "defines": [], "level": "lower", "synth": "hls",
-                    "ports": [{"cat": "istream", "name": "in", "type": "float", "width": 32}],
-                    "self_area": {"lut": 120000}}
-            }
-        }"#;
-        let mut state = state_from_json(json);
-        state.flow.part_num = Some("xcu280-fsvh2892-2L-e".to_string());
-        state.flow.synthed = true;
-
-        let dir = tempfile::tempdir().expect("tempdir");
-        work_io::store(dir.path(), &state).expect("store");
-        write_hls_module(
-            dir.path(),
-            "VecAdd",
-            "module VecAdd(\n input wire ap_clk,\n input wire ap_rst_n\n);\nendmodule",
-        );
-        write_hls_module(
-            dir.path(),
-            "A",
-            "module A(\n input wire ap_clk,\n input wire ap_rst_n,\n \
-             output wire [31:0] out_din,\n output wire out_write,\n input wire out_full_n\n);\nendmodule",
-        );
-        write_hls_module(
-            dir.path(),
-            "B",
-            "module B(\n input wire ap_clk,\n input wire ap_rst_n,\n \
-             input wire [31:0] in_dout,\n input wire in_empty_n,\n output wire in_read\n);\nendmodule",
-        );
-
-        let args = test_args();
-        match run(&args, &ctx_at(dir.path())) {
-            Ok(()) => assert_pipelined_floorplan_outputs(dir.path()),
-            Err(CliError::Floorplan(msg)) if msg.contains("cbc") || msg.contains("solver") => {
-                eprintln!(
-                    "skipping floorplan_step_regenerates_head_body_tail_rtl: cbc not available ({msg})"
-                );
-            }
-            Err(other) => panic!("floorplan step failed: {other}"),
-        }
     }
 
     #[test]
