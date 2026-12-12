@@ -1,13 +1,4 @@
-//! FSM state encodings and the top-level global FSM for the design root.
-//!
-//! This module is the single authority for the state encodings of BOTH
-//! FSM families in the generated RTL:
-//!
-//! - `GLOBAL_STATE_*`: the 3-state global program FSM, generated here as
-//!   the IDLE -> RUNNING -> DONE controller that drives the ap-ctrl
-//!   handshake and gates on all child `is_done` signals.
-//! - `CHILD_STATE_*`: the 4-state per-instance child FSM, consumed by
-//!   `crate::passes::children::fsm`.
+//! Clocked state transitions shared by the global and joined child controllers.
 
 use tapa_protocol::{
     HANDSHAKE_CLK, HANDSHAKE_DONE, HANDSHAKE_IDLE, HANDSHAKE_READY, HANDSHAKE_RST, HANDSHAKE_RST_N,
@@ -16,26 +7,73 @@ use tapa_protocol::{
 use tapa_rtl::builder::{AlwaysBlock, CaseItem, ContinuousAssign, Expr, Statement};
 use tapa_rtl::mutation::{wide_reg, wire, MutableModule};
 
-/// FSM state constants for the global program FSM (2-bit).
-pub const GLOBAL_STATE_IDLE: &str = "2'b00";
-pub const GLOBAL_STATE_RUNNING: &str = "2'b01";
-pub const GLOBAL_STATE_DONE: &str = "2'b10";
+/// The encodings are shared for waveform readability. Controllers interact
+/// through handshake wires. Only a child can wait for done after ready.
+#[derive(Clone, Copy)]
+pub enum State {
+    Idle,
+    Running,
+    Done,
+    Waiting,
+}
 
-/// FSM state constants for the per-instance child (non-autorun) FSM
-/// (2-bit encoding).
-///
-/// IDLE (`2'b00`), RUNNING (`2'b01`), and DONE (`2'b10`) hold the same
-/// values as [`GLOBAL_STATE_IDLE`], [`GLOBAL_STATE_RUNNING`], and
-/// [`GLOBAL_STATE_DONE`] — a uniformity for waveform inspectability, not a
-/// correctness requirement: the two FSMs compose through the `is_done` /
-/// `start_q` / `done_q` nets, never through encoding equality. WAITING
-/// (`2'b11`) exists only in the child FSM — a non-autorun child parks
-/// there when `ready` arrives before `done`; the global FSM has no fourth
-/// state.
-pub const CHILD_STATE_IDLE: &str = "2'b00";
-pub const CHILD_STATE_RUNNING: &str = "2'b01";
-pub const CHILD_STATE_WAITING: &str = "2'b11";
-pub const CHILD_STATE_DONE: &str = "2'b10";
+impl From<State> for Expr {
+    fn from(value: State) -> Self {
+        Self::lit(match value {
+            State::Idle => "2'b00",
+            State::Running => "2'b01",
+            State::Done => "2'b10",
+            State::Waiting => "2'b11",
+        })
+    }
+}
+
+pub struct StateRegister(Expr);
+
+impl StateRegister {
+    pub fn new(name: impl Into<String>) -> Self {
+        Self(Expr::ident(name))
+    }
+
+    pub fn is(&self, value: State) -> Expr {
+        Expr::eq(self.0.clone(), value.into())
+    }
+
+    pub fn set(&self, value: State) -> Statement {
+        Statement::NonblockingAssign {
+            lhs: self.0.clone(),
+            rhs: value.into(),
+        }
+    }
+
+    /// The first true guard wins. Hold the state if none match.
+    pub fn transitions<const N: usize>(&self, from: State, guards: [(Expr, State); N]) -> CaseItem {
+        let mut body = Vec::new();
+        for (cond, next) in guards.into_iter().rev() {
+            body = vec![Statement::If {
+                cond,
+                then_body: vec![self.set(next)],
+                else_body: body,
+            }];
+        }
+        CaseItem::new(from.into(), body)
+    }
+
+    pub fn clock(&self, items: Vec<CaseItem>, default: Option<State>) -> AlwaysBlock {
+        AlwaysBlock::posedge(
+            HANDSHAKE_CLK,
+            vec![Statement::If {
+                cond: Expr::ident(HANDSHAKE_RST),
+                then_body: vec![self.set(State::Idle)],
+                else_body: vec![Statement::Case {
+                    expr: self.0.clone(),
+                    items,
+                    default: default.map(|state| self.set(state)).into_iter().collect(),
+                }],
+            }],
+        )
+    }
+}
 
 /// Wire names for the start and done handshake nets.
 pub const START_Q: &str = "__tapa_start_q";
@@ -49,120 +87,44 @@ const STATE: &str = "__tapa_state";
 pub fn launch() -> Expr {
     Expr::logical_and(
         Expr::ident(START_Q),
-        Expr::eq(Expr::ident(STATE), Expr::lit(GLOBAL_STATE_IDLE)),
+        StateRegister::new(STATE).is(State::Idle),
     )
 }
 
-/// Apply global FSM signals and logic to an FSM module.
-///
-/// The global FSM is a 3-state controller: IDLE(00) -> RUNNING(01) ->
-/// DONE(10) -> IDLE(00). The RUNNING -> DONE transition is gated by all
-/// child `is_done` signals; with no children it is unconditional.
-///
-/// Creates the `start_q` and `done_q` wires:
-/// - `start_q = ap_start` (immediate from handshake)
-/// - `done_q = (state == STATE_DONE)` (combinational from FSM)
-/// - `ap_idle = (state == STATE_IDLE)`
-/// - `ap_done = done_q`
-/// - `ap_ready = done_q`
-///
-/// Children use `start_q` for IDLE->RUNNING and `done_q` for DONE->IDLE.
-pub fn apply_global_fsm(fsm_module: &mut MutableModule, is_done_signal_names: &[String]) {
-    let _ = fsm_module.add_signal(wide_reg(STATE, "1", "0"));
+/// The global controller accepts a start in IDLE. Every joined child
+/// holds its completion until the controller enters DONE for a cycle.
+pub fn apply_global_fsm(module: &mut MutableModule, completions: &[String]) {
+    use State::{Done, Idle, Running};
 
-    let _ = fsm_module.add_signal(wire(HANDSHAKE_RST));
+    let _ = module.add_signal(wide_reg(STATE, "1", "0"));
+    for name in [HANDSHAKE_RST, START_Q, DONE_Q] {
+        let _ = module.add_signal(wire(name));
+    }
 
-    let _ = fsm_module.add_signal(wire(START_Q));
-    let _ = fsm_module.add_signal(wire(DONE_Q));
-
-    // assign ap_rst = ~ap_rst_n
-    fsm_module.add_assign(ContinuousAssign::new(
-        Expr::ident(HANDSHAKE_RST),
-        Expr::logical_not(Expr::ident(HANDSHAKE_RST_N)),
+    let state = StateRegister::new(STATE);
+    let all_done = Expr::all(completions.iter().map(Expr::ident));
+    module.add_always(state.clock(
+        vec![
+            state.transitions(Idle, [(Expr::ident(HANDSHAKE_START), Running)]),
+            state.transitions(Running, [(all_done, Done)]),
+            CaseItem::new(Done.into(), vec![state.set(Idle)]),
+        ],
+        None,
     ));
 
-    // start_q = ap_start (raw handshake input)
-    fsm_module.add_assign(ContinuousAssign::new(
-        Expr::ident(START_Q),
-        Expr::ident(HANDSHAKE_START),
-    ));
-
-    // Build the RUNNING->DONE transition condition; no children = always done.
-    let state = Expr::ident(STATE);
-    let all_done_cond = Expr::all(is_done_signal_names.iter().map(Expr::ident));
-
-    // FSM always block
-    fsm_module.add_always(AlwaysBlock::posedge(
-        HANDSHAKE_CLK,
-        vec![Statement::If {
-            cond: Expr::ident(HANDSHAKE_RST),
-            then_body: vec![Statement::NonblockingAssign {
-                lhs: state.clone(),
-                rhs: Expr::lit(GLOBAL_STATE_IDLE),
-            }],
-            else_body: vec![Statement::Case {
-                expr: state.clone(),
-                items: vec![
-                    // IDLE -> RUNNING on start
-                    CaseItem::new(
-                        Expr::lit(GLOBAL_STATE_IDLE),
-                        vec![Statement::If {
-                            cond: Expr::ident(HANDSHAKE_START),
-                            then_body: vec![Statement::NonblockingAssign {
-                                lhs: state.clone(),
-                                rhs: Expr::lit(GLOBAL_STATE_RUNNING),
-                            }],
-                            else_body: vec![],
-                        }],
-                    ),
-                    // RUNNING -> DONE when all children done
-                    CaseItem::new(
-                        Expr::lit(GLOBAL_STATE_RUNNING),
-                        vec![Statement::If {
-                            cond: all_done_cond,
-                            then_body: vec![Statement::NonblockingAssign {
-                                lhs: state.clone(),
-                                rhs: Expr::lit(GLOBAL_STATE_DONE),
-                            }],
-                            else_body: vec![],
-                        }],
-                    ),
-                    // DONE -> IDLE (unconditional)
-                    CaseItem::new(
-                        Expr::lit(GLOBAL_STATE_DONE),
-                        vec![Statement::NonblockingAssign {
-                            lhs: state,
-                            rhs: Expr::lit(GLOBAL_STATE_IDLE),
-                        }],
-                    ),
-                ],
-                default: vec![],
-            }],
-        }],
-    ));
-
-    // ap_idle = (state == STATE_IDLE)
-    fsm_module.add_assign(ContinuousAssign::new(
-        Expr::ident(HANDSHAKE_IDLE),
-        Expr::eq(Expr::ident(STATE), Expr::lit(GLOBAL_STATE_IDLE)),
-    ));
-
-    // done_q = (state == STATE_DONE) — combinational from FSM
-    fsm_module.add_assign(ContinuousAssign::new(
-        Expr::ident(DONE_Q),
-        Expr::eq(Expr::ident(STATE), Expr::lit(GLOBAL_STATE_DONE)),
-    ));
-
-    // ap_done driven from done_q
-    fsm_module.add_assign(ContinuousAssign::new(
-        Expr::ident(HANDSHAKE_DONE),
-        Expr::ident(DONE_Q),
-    ));
-    // ap_ready driven from done_q
-    fsm_module.add_assign(ContinuousAssign::new(
-        Expr::ident(HANDSHAKE_READY),
-        Expr::ident(DONE_Q),
-    ));
+    for (name, value) in [
+        (
+            HANDSHAKE_RST,
+            Expr::logical_not(Expr::ident(HANDSHAKE_RST_N)),
+        ),
+        (START_Q, Expr::ident(HANDSHAKE_START)),
+        (HANDSHAKE_IDLE, state.is(Idle)),
+        (DONE_Q, state.is(Done)),
+        (HANDSHAKE_DONE, Expr::ident(DONE_Q)),
+        (HANDSHAKE_READY, Expr::ident(DONE_Q)),
+    ] {
+        module.add_assign(ContinuousAssign::new(Expr::ident(name), value));
+    }
 }
 
 #[cfg(test)]
@@ -182,9 +144,9 @@ mod tests {
         let emitted = mm.emit().unwrap();
         assert!(emitted.contains("__tapa_state"), "got:\n{emitted}");
         // All three FSM state encodings appear.
-        assert!(emitted.contains(GLOBAL_STATE_IDLE), "got:\n{emitted}");
-        assert!(emitted.contains(GLOBAL_STATE_RUNNING), "got:\n{emitted}");
-        assert!(emitted.contains(GLOBAL_STATE_DONE), "got:\n{emitted}");
+        assert!(emitted.contains("2'b00"), "got:\n{emitted}");
+        assert!(emitted.contains("2'b01"), "got:\n{emitted}");
+        assert!(emitted.contains("2'b10"), "got:\n{emitted}");
         // RUNNING -> DONE gates on every child is_done.
         assert!(emitted.contains("child_a__is_done"), "got:\n{emitted}");
         assert!(emitted.contains("child_b__is_done"), "got:\n{emitted}");

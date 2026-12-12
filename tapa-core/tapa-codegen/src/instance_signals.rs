@@ -7,6 +7,8 @@ use tapa_rtl::mutation::{reg, simple_port, wide_reg, wire};
 use tapa_rtl::port::Direction;
 use tapa_rtl::signal::Signal;
 
+use crate::program::StateRegister;
+
 /// Handshake signals for a single task instance.
 pub struct InstanceSignals {
     instance_name: String,
@@ -74,9 +76,8 @@ impl InstanceSignals {
         format!("{}__ap_start_pending", self.instance_name)
     }
 
-    /// Expression for the state register.
-    pub fn state_expr(&self) -> Expr {
-        Expr::ident(self.state_name())
+    pub fn state(&self) -> StateRegister {
+        StateRegister::new(self.state_name())
     }
 
     /// Expression for the start signal.
@@ -87,19 +88,6 @@ impl InstanceSignals {
     /// Expression for the done signal.
     pub fn done_expr(&self) -> Expr {
         Expr::ident(self.done_name())
-    }
-
-    /// `set_state(new_state)` -> nonblocking assign: `{instance}__state <= new_state`.
-    pub fn set_state(&self, new_state: Expr) -> tapa_rtl::builder::Statement {
-        tapa_rtl::builder::Statement::NonblockingAssign {
-            lhs: self.state_expr(),
-            rhs: new_state,
-        }
-    }
-
-    /// `is_state(target)` -> equality comparison: `{instance}__state == target`.
-    pub fn is_state(&self, target: Expr) -> Expr {
-        Expr::eq(self.state_expr(), target)
     }
 
     /// Generate all handshake signal declarations for this instance.
@@ -163,6 +151,7 @@ impl InstanceSignals {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::program::State;
 
     #[test]
     fn non_autorun_signals() {
@@ -191,19 +180,19 @@ mod tests {
     #[test]
     fn set_state_produces_nonblocking_assign() {
         let sig = InstanceSignals::new("inst", false);
-        let stmt = sig.set_state(Expr::int_const(2, 1));
+        let stmt = sig.state().set(State::Running);
         let text = format!(
             "{}",
             tapa_rtl::builder::AlwaysBlock::posedge("clk", vec![stmt])
         );
-        assert!(text.contains("inst__state <= 2'd1"), "got: {text}");
+        assert!(text.contains("inst__state <= 2'b01"), "got: {text}");
     }
 
     #[test]
     fn is_state_produces_equality() {
         let sig = InstanceSignals::new("inst", false);
-        let expr = sig.is_state(Expr::int_const(2, 0));
-        assert_eq!(expr.to_string(), "(inst__state == 2'd0)");
+        let expr = sig.state().is(State::Idle);
+        assert_eq!(expr.to_string(), "(inst__state == 2'b00)");
     }
 
     #[test]
