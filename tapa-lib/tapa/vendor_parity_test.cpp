@@ -164,6 +164,8 @@ TEST(VendorParity, StreamFrames) {
   CheckStreamFrame<i<17>, ap_int<17> >();
   CheckStreamFrame<u<544>, ap_uint<544> >();
   CheckStreamFrame<i<544>, ap_int<544> >();
+  CheckStreamFrame<fixed<17, 5>, ap_fixed<17, 5> >();
+  CheckStreamFrame<ufixed<80, 32>, ap_ufixed<80, 32> >();
 }
 
 // A struct is where a wrong alignment shows up: the size alone can agree

@@ -99,11 +99,11 @@ std::vector<Port> BuildPorts(const clang::ASTContext& ctx,
     const std::string elem =
         scalar ? param->getType().getAsString(ctx.getPrintingPolicy())
                : ElementTypeName(param);
-    const uint64_t bits = scalar   ? ScalarWidth(ctx, param->getType())
+    const uint64_t bits = scalar   ? ScalarType(ctx, param->getType()).Width()
                           : stream ? StreamElementWidth(param)
                                    : ElementWidth(param);
     if (!bits || bits > UINT32_MAX) {
-      // A stream of arbitrary-precision integers can carry its declared
+      // A stream of arbitrary-precision numbers can carry its declared
       // width even if only a declaration of its element is visible.
       if (const auto* arg =
               scalar ? nullptr : GetTemplateArg(param->getType(), 0);

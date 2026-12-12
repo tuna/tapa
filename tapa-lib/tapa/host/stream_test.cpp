@@ -237,6 +237,8 @@ TEST(StringifyTest, StreamFramesKeepPayloadAndEotSeparate) {
   CheckStreamFrame<i<17>>();
   CheckStreamFrame<u<544>>();
   CheckStreamFrame<i<544>>();
+  CheckStreamFrame<fixed<17, 5>>();
+  CheckStreamFrame<ufixed<80, 32>>();
   CheckStreamFrame<u<512>>();
 #ifdef __BITINT_MAXWIDTH__
   using Native = _BitInt(17);

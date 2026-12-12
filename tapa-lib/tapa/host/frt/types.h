@@ -34,6 +34,17 @@ struct StreamWidth<ap_uint<W>> : std::integral_constant<int, W> {};
 template <int W>
 struct StreamWidth<ap_int<W>> : std::integral_constant<int, W> {};
 
+// The vendor's unscoped mode enums cannot be forward declared. Match the
+// fixed-point signature and its format constants for both implementations.
+template <template <int, int, auto, auto, int> class F, int W, int I, auto Q,
+          auto O, int N>
+struct StreamWidth<
+    F<W, I, Q, O, N>,
+    std::enable_if_t<
+        F<W, I, Q, O, N>::width == W && F<W, I, Q, O, N>::iwidth == I &&
+        F<W, I, Q, O, N>::qmode == Q && F<W, I, Q, O, N>::omode == O>>
+    : std::integral_constant<int, W> {};
+
 // Scalar registers and stream payloads use the declared bits. Objects in
 // memory, including mmap elements, retain their full C++ layout.
 template <typename T, typename = void>

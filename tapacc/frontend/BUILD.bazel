@@ -54,6 +54,7 @@ cc_library(
     srcs = ["type_args.cpp"],
     hdrs = ["type_args.h"],
     copts = TAPACC_COPTS,
+    implementation_deps = ["//tapa-lib:numeric-headers"],
     deps = [
         ":diag",
         CLANG_TOOLING,

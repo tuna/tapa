@@ -223,14 +223,20 @@ TEST(Ports, ArbitraryPrecisionScalarsCarryTheirDeclaredWidth) {
     struct ap_int {
       unsigned short v[(W + 15) / 16];
     };
+    template <int W, int I>
+    struct ap_ufixed {
+      unsigned short v;
+    };
+    using Fraction = ap_ufixed<13, 5>;
     void probe(tapa::u<80> a, int b, ap_uint<12> c, long long d, tapa::i<12> e,
-               ap_int<80> f, bool g, _BitInt(17) x,
+               ap_int<80> f, bool g, Fraction h, tapa::istream<Fraction>& in,
+               tapa::mmap<Fraction> mem, _BitInt(17) x,
                tapa::istream<unsigned _BitInt(17)>& y,
                tapa::mmap<_BitInt(17)> z) {}
   )cpp");
   const std::vector<Port> ports = ProbePorts(b);
-  ASSERT_EQ(ports.size(), 10u);
-  const uint32_t widths[] = {80, 32, 12, 64, 12, 80, 8, 17, 17, 32};
+  ASSERT_EQ(ports.size(), 13u);
+  const uint32_t widths[] = {80, 32, 12, 64, 12, 80, 8, 13, 13, 16, 17, 17, 32};
   for (size_t index = 0; index < ports.size(); ++index) {
     EXPECT_EQ(ports[index].width, widths[index]) << ports[index].name;
   }

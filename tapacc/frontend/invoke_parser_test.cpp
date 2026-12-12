@@ -421,6 +421,37 @@ TEST(InvokeParser, ConstantWrapsToAnArbitraryPrecisionPortWidth) {
             std::optional<uint64_t>(70000 & 0xffff));
 }
 
+TEST(InvokeParser, IntegerBindingsUseTheFixedPointFormat) {
+  auto p = ParseCode(R"cpp(
+                       namespace tapa {
+                       template <int W, int I, int Q = 5, int O = 3, int N = 0>
+                       struct fixed {
+                         unsigned short v;
+                       };
+                       template <int W, int I, int Q = 5, int O = 3, int N = 0>
+                       struct ufixed {
+                         unsigned short v;
+                       };
+                       }  // namespace tapa
+                       using Fraction = tapa::fixed<13, 5>;
+                       // Round ties to even and saturate.
+                       using Rounded = tapa::ufixed<7, 9, 4, 0>;
+                       void Leaf(Fraction neg, Fraction lane, Rounded low,
+                                 Rounded high, Rounded huge) {}
+                       void Top() { tapa::task().invoke<0, 2>(Leaf, -3, tapa::seq{}, 2, 6, ~0ULL); }
+                     )cpp",
+                     "Top");
+  const auto& instances = p.Task("Top").instances.at("Leaf");
+  ASSERT_EQ(instances.size(), 2u);
+  const auto& args = instances[1].args;
+  EXPECT_EQ(args.at("neg").width, 13u);
+  EXPECT_EQ(args.at("neg").value, 0x1d00u);
+  EXPECT_EQ(args.at("lane").value, 0x100u);
+  EXPECT_EQ(args.at("low").value, 0u);
+  EXPECT_EQ(args.at("high").value, 2u);
+  EXPECT_EQ(args.at("huge").value, 127u);
+}
+
 TEST(InvokeParser, InstancesAndArgs) {
   auto p = ParseTop();
   const TaskModel& top = p.Task("Top");

@@ -20,7 +20,12 @@ config_setting(
     flag_values = {":enable_coroutine": "True"},
 )
 
-_PUBLIC_HEADERS = [
+_NUMERIC_HEADERS = [
+    "tapa/base/fixed.h",
+    "tapa/base/int.h",
+]
+
+_PUBLIC_HEADERS = _NUMERIC_HEADERS + [
     "tapa.h",
     "tapa/aie/frame.h",
     "tapa/aie/mmap.h",
@@ -28,10 +33,8 @@ _PUBLIC_HEADERS = [
     "tapa/aie/tapa.h",
     "tapa/aie/vec.h",
     "tapa/base/axis.h",
-    "tapa/base/fixed.h",
     "tapa/base/logging.h",
     "tapa/base/logging_dummy.h",
-    "tapa/base/int.h",
     "tapa/base/mmap.h",
     "tapa/base/mover.h",
     "tapa/base/stream.h",
@@ -101,6 +104,14 @@ filegroup(
     name = "frt-c-api-header",
     srcs = ["tapa/host/frt/c_api.h"],
     visibility = ["//fpga-runtime:__pkg__"],
+)
+
+# The compiler converts integer bindings without linking the host runtime.
+cc_library(
+    name = "numeric-headers",
+    hdrs = _NUMERIC_HEADERS,
+    includes = ["."],
+    visibility = ["//tapacc/frontend:__pkg__"],
 )
 
 cc_library(

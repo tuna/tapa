@@ -3,10 +3,12 @@
 #include "clang/AST/Decl.h"
 #include "clang/AST/DeclTemplate.h"
 #include "clang/Basic/LangOptions.h"
+#include "llvm/ADT/APFloat.h"
 #include "llvm/ADT/StringExtras.h"
 #include "llvm/Support/raw_ostream.h"
 
 #include "diag.h"
+#include "tapa/base/fixed.h"
 
 namespace tapa::cc {
 
@@ -111,18 +113,75 @@ std::optional<uint32_t> GraphSizeArg(const clang::ValueDecl* decl, unsigned idx,
   return std::nullopt;
 }
 
-std::optional<uint32_t> ArbitraryIntWidth(clang::QualType type) {
-  type = PeelType(type).getCanonicalType();
-  const auto* record = type->getAsRecordDecl();
-  if (record == nullptr) return std::nullopt;
+ScalarType::ScalarType(const clang::ASTContext& ctx, clang::QualType type)
+    : ctx_(ctx), type_(type) {
+  if (type->isIntegerType() && !type->isBooleanType()) {
+    kind_ = Kind::kInteger;
+    width_ = ctx.getIntWidth(type);
+    return;
+  }
+  const auto* record = PeelType(type).getCanonicalType()->getAsRecordDecl();
+  if (!record) return;
   const auto name = record->getQualifiedNameAsString();
-  if (name != "tapa::u" && name != "tapa::i" && name != "ap_uint" &&
-      name != "ap_int") {
-    return std::nullopt;
+  if (name == "tapa::u" || name == "tapa::i" || name == "ap_uint" ||
+      name == "ap_int") {
+    kind_ = Kind::kInteger;
+  } else if (name == "tapa::fixed" || name == "ap_fixed") {
+    kind_ = Kind::kFixed;
+  } else if (name == "tapa::ufixed" || name == "ap_ufixed") {
+    kind_ = Kind::kUFixed;
+  } else {
+    return;
   }
   const auto width = IntTemplateArg(type, 0);
-  if (!width) return std::nullopt;
-  return *width > 0 && *width <= UINT32_MAX ? static_cast<uint32_t>(*width) : 0;
+  if (!width) {
+    kind_ = Kind::kObject;
+  } else if (*width > 0 && *width <= UINT32_MAX) {
+    width_ = static_cast<uint32_t>(*width);
+  }
+}
+
+uint64_t ScalarType::Width() const {
+  // The declaration can expose W before the layout is instantiated.
+  return kind_ == Kind::kObject ? BitWidth(ctx_, type_) : width_;
+}
+
+bool ScalarType::CanForwardFrom(clang::QualType source) const {
+  // Both control pipelines forward raw bits. Only equal-width integers
+  // may differ in type without a runtime conversion.
+  if (ctx_.hasSameUnqualifiedType(source, type_)) return true;
+  if (kind_ != Kind::kInteger) return false;
+  const ScalarType from(ctx_, source);
+  return from.kind_ == Kind::kInteger && width_ == from.width_;
+}
+
+uint64_t ScalarType::Convert(const llvm::APSInt& value) const {
+  if (type_->isBooleanType()) return !value.isZero();
+  if (type_->isSpecificBuiltinType(clang::BuiltinType::Float) ||
+      type_->isSpecificBuiltinType(clang::BuiltinType::Double)) {
+    llvm::APFloat converted(ctx_.getFloatTypeSemantics(type_));
+    converted.convertFromAPInt(value, value.isSigned(),
+                               llvm::APFloat::rmNearestTiesToEven);
+    return converted.bitcastToAPInt().getZExtValue();
+  }
+  if (kind_ == Kind::kFixed || kind_ == Kind::kUFixed) {
+    // A signed extra bit represents both INT64_MIN and UINT64_MAX exactly.
+    const auto raw = value.isNegative() ? i<65>(value.getSExtValue())
+                                        : i<65>(value.getZExtValue());
+    const auto arg = [&](unsigned idx, auto fallback) {
+      return static_cast<decltype(fallback)>(
+          IntTemplateArg(type_, idx).value_or(static_cast<int>(fallback)));
+    };
+    const int width = static_cast<int>(width_);
+    const auto bits = internal::fixed_bits<64>(
+        raw, int64_t{width} - arg(1, width), width, kind_ == Kind::kFixed,
+        arg(2, q_mode::trn), arg(3, o_mode::wrap), arg(4, 0));
+    return llvm::APInt(64, bits.to_uint64()).zextOrTrunc(width_).getZExtValue();
+  }
+  const unsigned width = kind_ == Kind::kInteger   ? width_
+                         : type_->isEnumeralType() ? ctx_.getIntWidth(type_)
+                                                   : 64;
+  return value.extOrTrunc(width).getZExtValue();
 }
 
 uint64_t StreamElementWidth(const clang::ParmVarDecl* param) {
@@ -130,15 +189,7 @@ uint64_t StreamElementWidth(const clang::ParmVarDecl* param) {
   if (arg == nullptr || arg->getKind() != clang::TemplateArgument::Type) {
     return 0;
   }
-  return ScalarWidth(param->getASTContext(), arg->getAsType());
-}
-
-uint64_t ScalarWidth(const clang::ASTContext& ctx, clang::QualType type) {
-  // A declaration can expose W without instantiating the integer's layout.
-  if (const auto width = ArbitraryIntWidth(type)) return *width;
-  if (type->isIntegerType() && !type->isBooleanType())
-    return ctx.getIntWidth(type);
-  return BitWidth(ctx, type);
+  return ScalarType(param->getASTContext(), arg->getAsType()).Width();
 }
 
 uint64_t AxisDataWidth(const clang::ParmVarDecl* param) {

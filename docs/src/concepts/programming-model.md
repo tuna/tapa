@@ -147,8 +147,10 @@ The `--bitstream` flag is what controls which backend runs:
   host or parent; use an mmap or stream for results.
   Integer constant expressions passed through task `.invoke(...)`, including
   named `constexpr` and constant-initialized `const` integers, are converted to
-  the child scalar parameter type, including numeric conversion to `float` and
-  `double`.
+  the child scalar parameter type, including numeric conversion to `float`,
+  `double` and fixed-point types. Both integer constants and `tapa::seq{}`
+  use the destination's scale, rounding and overflow modes. For example,
+  binding `-3` to `tapa::fixed<13, 5>` gives the 13-bit pattern `0x1d00`.
   Floating-point constants, including named `constexpr` and `const` values, are
   rejected as invocation arguments.
   Runtime scalar bindings must refer to a parent-task parameter and use the same

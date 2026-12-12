@@ -9,6 +9,7 @@
 #include "clang/AST/Decl.h"
 #include "clang/AST/TemplateBase.h"
 #include "clang/AST/Type.h"
+#include "llvm/ADT/APSInt.h"
 
 namespace tapa::cc {
 
@@ -46,19 +47,30 @@ std::string ElementTypeName(const clang::ParmVarDecl* param);
 // Object-layout width of the element, or 0 if absent or incomplete.
 uint64_t ElementWidth(const clang::ParmVarDecl* param);
 
-// The declared width W of an arbitrary-precision integer (`tapa::u<W>`,
-// `tapa::i<W>`, `ap_uint<W>`, `ap_int<W>`), 0 for an invalid W, or nullopt
-// for any other type.
-std::optional<uint32_t> ArbitraryIntWidth(clang::QualType type);
+// A scalar port or stream payload uses the declared precision for non-bool
+// integers and fixed-point numbers and the object layout otherwise. Memory
+// keeps its object stride. Constants and runtime bindings use the same
+// distinction.
+class ScalarType {
+ public:
+  ScalarType(const clang::ASTContext& ctx, clang::QualType type);
 
-// Stream payload width: bit-precise integers use their declared W,
-// while other elements retain their object-layout width.
+  uint64_t Width() const;
+  bool CanForwardFrom(clang::QualType source) const;
+
+  // Convert an integer to this port's bits. Both must fit the graph's
+  // 64-bit constant form.
+  uint64_t Convert(const llvm::APSInt& value) const;
+
+ private:
+  enum class Kind { kObject, kInteger, kFixed, kUFixed };
+  const clang::ASTContext& ctx_;
+  clang::QualType type_;
+  Kind kind_ = Kind::kObject;
+  uint32_t width_ = 0;
+};
+
 uint64_t StreamElementWidth(const clang::ParmVarDecl* param);
-
-// A scalar port's width, as HLS sizes its control register: an
-// bit-precise integer's declared W (its object is wider: a
-// `tapa::u<80>` occupies 128 bits), any other type's object-layout width.
-uint64_t ScalarWidth(const clang::ASTContext& ctx, clang::QualType type);
 
 // Byte-aligned TDATA width of the unsigned QDMA envelope at the Vitis top.
 uint64_t AxisDataWidth(const clang::ParmVarDecl* param);

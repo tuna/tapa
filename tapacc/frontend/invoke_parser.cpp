@@ -11,7 +11,6 @@
 #include "clang/AST/Expr.h"
 #include "clang/AST/ExprCXX.h"
 #include "clang/Lex/Lexer.h"
-#include "llvm/ADT/APFloat.h"
 #include "llvm/ADT/APSInt.h"
 
 #include "classify.h"
@@ -54,34 +53,6 @@ bool FitsIn64Bits(const clang::Expr::EvalResult& result) {
                             : value.getActiveBits() <= 64;
 }
 
-// Convert `value` to `type` before serializing its bits. Integral ports
-// extend or truncate the value; float and double ports take the numeric
-// conversion using the target's floating semantics. Preserve the source's
-// signedness so unsigned high bits are not mistaken for negative values.
-uint64_t ConvertToPortType(const clang::ASTContext& ctx,
-                           const llvm::APSInt& value, clang::QualType type) {
-  // A boolean conversion is not an integral one: every nonzero value becomes
-  // `true`, rather than the low bit surviving a truncation.
-  if (type->isBooleanType()) return !value.isZero() ? 1 : 0;
-  if (type->isSpecificBuiltinType(clang::BuiltinType::Float) ||
-      type->isSpecificBuiltinType(clang::BuiltinType::Double)) {
-    llvm::APFloat converted(ctx.getFloatTypeSemantics(type));
-    converted.convertFromAPInt(value, value.isSigned(),
-                               llvm::APFloat::rmNearestTiesToEven);
-    return converted.bitcastToAPInt().getZExtValue();
-  }
-  // `tapa::u<W>` and `tapa::i<W>` wrap a value to W bits, as an integral
-  // conversion does; their object is wider than W, so the bits above W
-  // must not survive either.
-  if (const std::optional<uint32_t> width = ArbitraryIntWidth(type);
-      width && *width <= 64) {
-    return value.extOrTrunc(*width).getZExtValue();
-  }
-  const unsigned width =
-      type->isIntegralOrEnumerationType() ? ctx.getIntWidth(type) : 64;
-  return value.extOrTrunc(width).getZExtValue();
-}
-
 // Decode one argument before expanding lanes. Only the owner diagnoses a
 // bad binding, after task discovery, arity and target selection.
 InvokeArguments::Binding ResolveBinding(InvokeArguments::PortArg& port,
@@ -93,7 +64,8 @@ InvokeArguments::Binding ResolveBinding(InvokeArguments::PortArg& port,
     return Error::kUnbound;
   auto& ctx = caller->getASTContext();
   if (port.kind == TapaKind::kSeq)
-    return InvokeArguments::Constant{ScalarWidth(ctx, type), std::nullopt};
+    return InvokeArguments::Constant{ScalarType(ctx, type).Width(),
+                                     std::nullopt};
   const auto* ref =
       llvm::dyn_cast<clang::DeclRefExpr>(arg->IgnoreParenImpCasts());
   if (ref) {
@@ -117,9 +89,10 @@ InvokeArguments::Binding ResolveBinding(InvokeArguments::PortArg& port,
   if ((!ref || arg->isIntegerConstantExpr(ctx)) &&
       arg->EvaluateAsInt(eval, ctx)) {
     if (!FitsIn64Bits(eval)) return Error::kWideConstant;
-    InvokeArguments::Constant value{ScalarWidth(ctx, type), std::nullopt};
+    const ScalarType dest(ctx, type);
+    InvokeArguments::Constant value{dest.Width(), std::nullopt};
     if (value.width && value.width <= 64)
-      value.bits = ConvertToPortType(ctx, eval.Val.getInt(), type);
+      value.bits = dest.Convert(eval.Val.getInt());
     return value;
   }
   if (ref) return ref->getNameInfo().getAsString();
@@ -182,28 +155,6 @@ InvokeArguments::InvokeArguments(const clang::CXXMemberCallExpr* invoke,
 }
 
 namespace {
-
-// The width of an integer whose bits forward raw: a non-boolean builtin
-// integer's, or an arbitrary-precision integer's declared W.
-std::optional<uint32_t> ForwardableIntWidth(const clang::ASTContext& ctx,
-                                            clang::QualType type) {
-  if (type->isIntegerType()) {
-    if (type->isBooleanType()) return std::nullopt;
-    return static_cast<uint32_t>(ctx.getIntWidth(type));
-  }
-  return ArbitraryIntWidth(type);
-}
-
-// Both control pipelines forward raw scalar bits. Distributed control packs
-// each source into a field sized for the child, so even integral resizing
-// requires a conversion that the generated wiring does not provide.
-bool CanForwardScalar(const clang::ASTContext& ctx, clang::QualType source,
-                      clang::QualType destination) {
-  if (ctx.hasSameUnqualifiedType(source, destination)) return true;
-  const std::optional<uint32_t> from = ForwardableIntWidth(ctx, source);
-  const std::optional<uint32_t> to = ForwardableIntWidth(ctx, destination);
-  return from && to && *from == *to;
-}
 
 // Access positions belong to the whole upper task. A stream array hands out
 // its read and write ends independently.
@@ -412,10 +363,9 @@ void BindScalar(const clang::ASTContext& ctx, Instance& instance,
       return;
     }
     // A fresh seq{} starts at zero and advances once per replica.
-    const auto bits =
-        value->bits
-            ? *value->bits
-            : ConvertToPortType(ctx, llvm::APSInt(llvm::APInt(64, lane)), type);
+    const auto bits = value->bits ? *value->bits
+                                  : ScalarType(ctx, type).Convert(
+                                        llvm::APSInt(llvm::APInt(64, lane)));
     instance.args[port] =
         Arg::Constant(bits, static_cast<uint32_t>(width), TapaKind::kNotTapa);
   } else if (arg->getType()->isFloatingType() && !parent_param) {
@@ -425,7 +375,7 @@ void BindScalar(const clang::ASTContext& ctx, Instance& instance,
         "a parent task parameter; floating-point constants are "
         "unsupported")
         << name << port;
-  } else if (!CanForwardScalar(ctx, arg->getType(), type)) {
+  } else if (!ScalarType(ctx, type).CanForwardFrom(arg->getType())) {
     ReportCustomDiag(
         ctx, error, loc,
         "unsupported runtime scalar conversion from '%0' to '%1' "

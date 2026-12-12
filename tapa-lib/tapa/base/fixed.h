@@ -144,11 +144,13 @@ inline i<Wq> quantize(const int_base<Wm, Sm>& m, int fs, int ft, q_mode q_arg) {
 // Convert a raw integer by a binary scale, retaining the low `width` bits.
 // The host knows the format statically. The compiler reads it from the
 // declaration and uses the same conversion when binding a constant.
-// Wq must hold the shifted source, the target range and a rounding carry.
-template <int Wq, int Wm, bool Sm>
-inline i<Wq> fixed_bits(const int_base<Wm, Sm>& src, int64_t scale, int width,
-                        bool sign, q_mode rounding, o_mode overflow,
-                        int saturation_bits) {
+template <int MaxWidth, int Wm, bool Sm>
+inline auto fixed_bits(const int_base<Wm, Sm>& src, int64_t scale, int width,
+                       bool sign, q_mode rounding, o_mode overflow,
+                       int saturation_bits) {
+  assert(width > 0 && width <= MaxWidth);
+  // Hold the shifted source, target range and a rounding carry.
+  constexpr int Wq = Wm + MaxWidth + 3;
   // Past the source's sign extension a further right shift cannot change a
   // rounding decision. Past the high discarded bit every retained bit is
   // zero, and only the direction of overflow still matters.
@@ -367,7 +369,7 @@ class fixed_base {
 
   template <int W2, bool S2>
   void assign_raw(const int_base<W2, S2>& src, int64_t scale = kScale) {
-    V = internal::fixed_bits<W2 + W + 3>(src, scale, W, S, Q, O, N);
+    V = internal::fixed_bits<W>(src, scale, W, S, Q, O, N);
   }
 };
 
