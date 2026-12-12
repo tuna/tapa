@@ -534,9 +534,12 @@ pub fn run_vitis_link(runner: &dyn ToolRunner, job: &VitisLinkJob) -> Result<Lin
                 .map(String::as_str)
         });
         if linked != text {
-            let path = job.work_dir.join(LINK_CONFIG_NAME);
-            fs_err::write(&path, linked)?;
-            job.connectivity_config = Some(path);
+            job.connectivity_config = Some(super::stage_config(
+                &job.work_dir,
+                config,
+                LINK_CONFIG_NAME,
+                &linked,
+            )?);
         }
     }
     let output_parent = job
@@ -1118,12 +1121,16 @@ packaged"
              sp=Top.m_axi_a:LPDDR\nsp=Top.m_axi_c:DDR\n",
         )
         .expect("write config");
+        let original = fs_err::read(&config).unwrap();
+        let linked = fixture.job.work_dir.join(LINK_CONFIG_NAME);
+        fs_err::create_dir_all(&fixture.job.work_dir).unwrap();
+        fs_err::hard_link(&config, &linked).unwrap();
         let runner = MockToolRunner::new();
         fixture.attach_success(&runner);
         run_vitis_link(&runner, &fixture.job).expect("link succeeds");
 
+        assert_eq!(fs_err::read(&config).unwrap(), original);
         let call = &runner.calls()[0];
-        let linked = fixture.job.work_dir.join(LINK_CONFIG_NAME);
         let args = call.local_args();
         let pos = args
             .iter()

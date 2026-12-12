@@ -146,7 +146,7 @@ fn prepare_link(job: &SlashLinkJob) -> Result<PreparedLink> {
     let hls_data = solution.join("hls_data.json");
     let metadata = package::extract_package(&package, &ip, &hls_data)?;
 
-    let input_config_text = fs_err::read_to_string(input_config)?;
+    let input_config_text = fs_err::read_to_string(&input_config)?;
     let (bindings, mut config_text) = crate::connectivity::prepare_slash_config(
         &input_config_text,
         &metadata.top_name,
@@ -165,12 +165,14 @@ fn prepare_link(job: &SlashLinkJob) -> Result<PreparedLink> {
     if !config_text.ends_with('\n') {
         config_text.push('\n');
     }
-    config_text.push_str("\n[user_region]\npre_synth=tapa_pre_synth.tcl\n");
+    let region = format!("\n[user_region]\npre_synth={}\n", hooks::HOOK_NAME);
+    if !config_text.ends_with(&region) {
+        config_text.push_str(&region);
+    }
 
-    let config = work.join("config.cfg");
+    let config = super::stage_config(&work, &input_config, "config.cfg", &config_text)?;
     let hook = work.join(hooks::HOOK_NAME);
     let place_hook = work.join(hooks::PLACE_HOOK_NAME);
-    fs_err::write(&config, config_text)?;
     fs_err::write(&hook, hooks::pre_synth_hook(&hbm_indices))?;
     fs_err::write(
         &place_hook,
@@ -567,7 +569,11 @@ mod tests {
         assert_registered_placement_hooks(&work);
 
         job.floorplan_xdc = prepared.floorplan_xdc;
-        prepare_link(&job).expect("reuse staged floorplan");
+        job.config = prepared.config;
+        let rerun = prepare_link(&job).expect("reuse staged floorplan and config");
+        assert_ne!(rerun.config, job.config);
+        assert_eq!(fs_err::read_to_string(&job.config).unwrap(), config);
+        assert_eq!(fs_err::read_to_string(&rerun.config).unwrap(), config);
         assert_eq!(
             fs_err::read(work.join("floorplan.xdc")).expect("staged floorplan"),
             b"# floorplan\n"

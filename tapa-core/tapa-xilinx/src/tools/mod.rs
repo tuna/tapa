@@ -106,6 +106,28 @@ fn merged_failure_output(stdout: String, stderr: String) -> String {
     }
 }
 
+/// Keep the user's input intact even if it points at the staged file.
+/// Rename a sibling into place so hard links never share a write.
+fn stage_config(
+    work: &Utf8Path,
+    source: &Utf8Path,
+    name: &str,
+    contents: &str,
+) -> Result<Utf8PathBuf> {
+    use std::io::Write as _;
+
+    let source = fs_err::canonicalize(source)?;
+    let mut name = name.to_owned();
+    while work.join(&name).canonicalize().is_ok_and(|p| p == source) {
+        name.insert_str(0, "tapa_");
+    }
+    let path = work.join(name);
+    let mut staged = tempfile::NamedTempFile::new_in(work)?;
+    staged.write_all(contents.as_bytes())?;
+    staged.persist(&path).map_err(|e| e.error)?;
+    Ok(path)
+}
+
 /// An input path must name an existing file, labeled with what it is.
 fn validate_input(
     path: &Utf8Path,
