@@ -3,6 +3,7 @@
 use crate::ToolValue;
 
 use camino::{Utf8Path, Utf8PathBuf};
+use tapa_ir::ClockPeriod;
 use typed_builder::TypedBuilder;
 
 use crate::error::{Result, XilinxError};
@@ -38,24 +39,16 @@ fn impl_step_props(versal: bool) -> [(&'static str, &'static str); 6] {
 
 /// Convert a requested clock period to the conservative whole-MHz value that
 /// `v++ --kernel_frequency` accepts.
-pub fn target_frequency_mhz(clock_period_ns: f64) -> Result<u32> {
-    if !clock_period_ns.is_finite() || clock_period_ns <= 0.0 {
-        return Err(XilinxError::InvalidFrequency(format!(
-            "clock period must be finite and positive, got `{clock_period_ns}` ns"
-        )));
-    }
-    let floored = (1000.0 / clock_period_ns).floor();
-    if !floored.is_finite() || !(1.0..=f64::from(u32::MAX)).contains(&floored) {
-        return Err(XilinxError::InvalidFrequency(format!(
-            "clock period `{clock_period_ns}` ns produces unsupported target `{floored}` MHz"
-        )));
-    }
-    #[allow(
-        clippy::cast_possible_truncation,
-        clippy::cast_sign_loss,
-        reason = "the floored value was range-checked against positive u32 above"
-    )]
-    Ok(floored as u32)
+pub fn target_frequency_mhz(period: ClockPeriod) -> Result<u32> {
+    1_000_000_u64
+        .checked_div(period.picoseconds())
+        .and_then(|mhz| u32::try_from(mhz).ok())
+        .filter(|&mhz| mhz > 0)
+        .ok_or_else(|| {
+            XilinxError::InvalidFrequency(format!(
+                "clock period `{period}` ns must produce a positive whole-MHz target"
+            ))
+        })
 }
 
 /// How much of the Vitis implementation flow to run.
@@ -631,18 +624,19 @@ ap_clk             -0.100       -1.000
 
     #[test]
     fn conservative_frequency_conversion_never_rounds_up() {
-        let period = 1000.0 / 300.75;
-        assert_eq!(target_frequency_mhz(period).unwrap(), 300);
-        assert_eq!(target_frequency_mhz(2.5).unwrap(), 400);
+        for (ps, expected) in [(1, 1_000_000), (2500, 400), (3325, 300), (1_000_000, 1)] {
+            assert_eq!(
+                target_frequency_mhz(ClockPeriod::from_picoseconds(ps)).unwrap(),
+                expected
+            );
+        }
     }
 
     #[test]
-    fn frequency_conversion_rejects_invalid_and_out_of_range_values() {
-        for period in [0.0, -1.0, f64::NAN, f64::INFINITY, 1001.0, 1e-300] {
-            assert!(
-                target_frequency_mhz(period).is_err(),
-                "period {period} must fail",
-            );
+    fn frequency_conversion_rejects_zero_and_sub_megahertz_clocks() {
+        for ps in [0, 1_000_001, u64::MAX] {
+            target_frequency_mhz(ClockPeriod::from_picoseconds(ps))
+                .expect_err("unsupported period");
         }
     }
 

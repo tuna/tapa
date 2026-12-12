@@ -12,6 +12,7 @@ mod common;
 
 use std::sync::Arc;
 
+use tapa_ir::ClockPeriod;
 use tapa_xilinx::{
     run_hls_with_retry, HlsJob, LocalToolRunner, RemoteToolRunner, SshSession, ToolInvocation,
     ToolRunner,
@@ -50,7 +51,7 @@ fn run_vadd_hls<R: ToolRunner>(runner: &R) {
         .cflags(vec!["-std=c++17".into()])
         .target_part("xcu250-figd2104-2L-e".into())
         .top_name("vadd".into())
-        .clock_period("3.33".into())
+        .clock_period(ClockPeriod::from_picoseconds(3330))
         .reports_out_dir(reports.clone())
         .hdl_out_dir(hdl.clone())
         .build();
@@ -158,7 +159,7 @@ fn vitis_hls_round_trips_shared_vadd_fixture() {
         ])
         .target_part("xcu250-figd2104-2L-e".into())
         .top_name("VecAdd".into())
-        .clock_period("3.33".into())
+        .clock_period(ClockPeriod::from_picoseconds(3330))
         .reports_out_dir(reports.clone())
         .hdl_out_dir(hdl.clone())
         .build();

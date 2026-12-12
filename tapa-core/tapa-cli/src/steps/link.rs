@@ -157,8 +157,7 @@ fn plan_link(args: &LinkArgs, work_dir: &Path, state: &WorkState) -> Result<Link
                         .into(),
                 )
             })?;
-            target_frequency_mhz(period.nanoseconds())
-                .map_err(|error| CliError::InvalidArg(error.to_string()))?
+            target_frequency_mhz(period).map_err(|error| CliError::InvalidArg(error.to_string()))?
         }
     };
     let work = work_dir.join("link");

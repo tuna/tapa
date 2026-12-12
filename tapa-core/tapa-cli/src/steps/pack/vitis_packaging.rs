@@ -36,8 +36,7 @@ pub(super) fn pack_vitis(args: &PackArgs, ctx: &CliContext, state: &WorkState) -
     // state must not mutate the canonical RTL tree before packaging fails.
     resolve_top_task(&state.graph)?;
     let device = resolve_device_settings(&ctx.work_dir, &state.flow)?;
-    let target_mhz =
-        tapa_xilinx::tools::vitis::target_frequency_mhz(device.clock_period.nanoseconds())?;
+    let target_mhz = tapa_xilinx::tools::vitis::target_frequency_mhz(device.clock_period)?;
 
     let work = &ctx.work_dir;
     let hdl_dir = work.join("rtl");

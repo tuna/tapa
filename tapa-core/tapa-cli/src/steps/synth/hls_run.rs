@@ -101,7 +101,7 @@ pub fn run_hls_for_tasks(
             ))
             .target_part(options.part_num.clone())
             .top_name(task_name.clone())
-            .clock_period(options.clock_period.to_string())
+            .clock_period(options.clock_period)
             .reports_out_dir(layout.reports_dir.clone())
             .hdl_out_dir(layout.hdl_dir.clone())
             .other_configs(options.other_configs.clone())
@@ -448,12 +448,12 @@ mod tests {
     }
 
     fn seed_cached_settings(work: &Path) {
-        seed_cached_settings_at(work, "3.33");
+        seed_cached_settings_at(work, ClockPeriod::from_picoseconds(3330));
     }
 
     /// Seed the settings a successful HLS run at `clock` records, beside a
     /// report that carries the clock as Vitis HLS 2025.2 writes it: `3.33`.
-    fn seed_cached_settings_at(work: &Path, clock: &str) {
+    fn seed_cached_settings_at(work: &Path, clock: ClockPeriod) {
         let layout = TaskHlsLayout::new(work, "Add");
         let job = HlsJob::builder()
             .task_name("Add".into())
@@ -461,7 +461,7 @@ mod tests {
             .srcs(vec![crate::util::utf8(work.join("rewritten/Add.cpp"))])
             .cflags(vec![format!("-I{}", work.join("rewritten").display())])
             .target_part("xcvu37p".into())
-            .clock_period(clock.into())
+            .clock_period(clock)
             .reports_out_dir(layout.reports_dir.clone())
             .hdl_out_dir(layout.hdl_dir.clone())
             .build();
@@ -677,7 +677,7 @@ mod tests {
         seed_rewritten(work);
         let hdl = work.join("hls").join("Add").join("verilog");
         fs::create_dir_all(&hdl).unwrap();
-        seed_cached_settings_at(work, "3.333");
+        seed_cached_settings_at(work, ClockPeriod::from_picoseconds(3333));
         std::thread::sleep(std::time::Duration::from_millis(10));
         fs::write(hdl.join("Add.v"), b"module Add(); endmodule\n").unwrap();
         let design = leaf_design();

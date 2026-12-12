@@ -129,7 +129,7 @@ pub(super) fn validate_target(state: &WorkState, args: &super::FloorplanArgs) ->
                 .to_string(),
         )
     })?;
-    let target_mhz = target_frequency_mhz(clock_period.nanoseconds())
+    let target_mhz = target_frequency_mhz(clock_period)
         .map_err(|error| CliError::InvalidArg(error.to_string()))?;
 
     let target = PlTarget::resolve(state, &args.programs, target_mhz, args.vivado_threads)?;

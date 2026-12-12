@@ -8,6 +8,7 @@ use std::time::Duration;
 use crate::ToolValue;
 use backon::{BlockingRetryable, ExponentialBuilder};
 use camino::Utf8PathBuf;
+use tapa_ir::ClockPeriod;
 use typed_builder::TypedBuilder;
 
 use crate::error::{Result, XilinxError};
@@ -34,7 +35,7 @@ pub struct HlsJob {
     pub srcs: Vec<Utf8PathBuf>,
     pub target_part: String,
     pub top_name: String,
-    pub clock_period: String,
+    pub clock_period: ClockPeriod,
     pub reports_out_dir: Utf8PathBuf,
     pub hdl_out_dir: Utf8PathBuf,
     #[builder(default)]
@@ -155,7 +156,7 @@ pub(crate) fn build_hls_tcl(job: &HlsJob) -> Result<String> {
         top: &'a str,
         solution: &'a str,
         part: &'a str,
-        clock: &'a str,
+        clock: ClockPeriod,
         other: &'a str,
     }
     if job.srcs.is_empty() {
@@ -173,7 +174,10 @@ pub(crate) fn build_hls_tcl(job: &HlsJob) -> Result<String> {
         top: &job.top_name,
         solution: &job.top_name,
         part: &job.target_part,
-        clock: &job.clock_period,
+        clock: job
+            .clock_period
+            .require_target()
+            .map_err(|e| XilinxError::InvalidFrequency(e.to_string()))?,
         other: &other,
     })
     .map_err(|e| XilinxError::Template(e.to_string()))
@@ -439,7 +443,7 @@ mod tests {
             .cflags(vec!["-I/tmp/inc".into()])
             .target_part("xcu250-figd2104-2L-e".into())
             .top_name("k".into())
-            .clock_period("3.33".into())
+            .clock_period(ClockPeriod::from_picoseconds(3330))
             .reports_out_dir(tmp.join("report"))
             .hdl_out_dir(tmp.join("hdl"))
             .build()
