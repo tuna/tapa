@@ -254,6 +254,23 @@ fn an_upper_task_flattens_into_kernels_and_nets() {
     let mid = &pl.tasks["Top"].fifos["mid"];
     assert_eq!(mid.produced_by, Some(crate::EndpointRef("Load".into(), 1)));
     assert_eq!(mid.consumed_by, Some(crate::EndpointRef("Store".into(), 1)));
+
+    // Recording the forwarding endpoint does not introduce a local
+    // net or disconnect the second kernel from the PLIO.
+    let pipe = g.tasks.get_mut("Pipe").expect("pipe");
+    pipe.fifos.insert(
+        "c".into(),
+        InterconnectDefinition {
+            depth: None,
+            produced_by: Some(EndpointRef("Inc".into(), 1)),
+            consumed_by: None,
+        },
+    );
+    g.validate().expect("forwarded stream");
+    assert_eq!(
+        AiePartition::derive(&g, TopFrames::Gmio),
+        Ok(Some(partition))
+    );
 }
 
 #[test]

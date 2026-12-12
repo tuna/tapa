@@ -1387,11 +1387,14 @@ impl<'g> Builder<'g> {
         }
     }
 
-    /// Each FIFO declared inside an AI Engine upper task is a local net.
-    /// Its children see that net before a forwarded port of the same name.
+    /// A declared FIFO shadows a forwarded port. A depthless endpoint
+    /// on the port itself keeps the binding from its enclosing scope.
     fn bind_nets(&mut self, def: &'g Task, scope: &mut Scope<'g>) -> Result<(), AieError> {
         let graph = self.graph;
         for (fifo_name, fifo) in &def.fifos {
+            if fifo.depth.is_none() && scope.bindings.contains_key(fifo_name.as_str()) {
+                continue;
+            }
             let Some(endpoint) = graph
                 .fifo_endpoint(def, fifo_name, EndpointRole::Producer)
                 .or_else(|| graph.fifo_endpoint(def, fifo_name, EndpointRole::Consumer))
