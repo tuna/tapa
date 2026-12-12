@@ -261,74 +261,39 @@ fn floorplan_with_config(
 ) -> Result<Assignment, IlpError> {
     validate_config(config)?;
     check_nmu_supply(graph, device)?;
-    let strategy = resolve_strategy(graph, device, config.strategy);
-
-    let final_regions = match strategy {
-        PartitionStrategy::Auto => unreachable!("auto strategy was resolved"),
-        PartitionStrategy::Flat => {
-            let slots = atomic_regions(device);
-            solve_iteration(
-                graph,
-                device,
-                &slots,
-                None,
-                config,
-                config.usage_limit,
-                solver,
-                opts,
-            )?
-            .placements
-        }
-        PartitionStrategy::MultiLevel => {
-            let rows = row_regions(device);
-            let row_pass = solve_iteration(
-                graph,
-                device,
-                &rows,
-                None,
-                config,
-                config.usage_limit,
-                solver,
-                opts,
-            )?;
-            // The row pass is a relaxation of the atomic pass at the same
-            // limit: a row's capacity is the sum of its slots', every atomic
-            // assignment induces a row assignment, and the horizontal cuts are
-            // the same rows over the same boundaries. So a rung the rows could
-            // not place is one the slots cannot place either, and the atomic
-            // search starts where the rows landed instead of re-proving them.
-            let atomic_base = row_pass.usage_limit;
-            let slots = atomic_regions(device);
-            match solve_iteration(
-                graph,
-                device,
-                &slots,
-                Some(&row_pass.placements),
-                config,
-                atomic_base,
-                solver,
-                opts,
-            ) {
-                Ok(assignment) => assignment.placements,
-                Err(IlpError::Infeasible { .. } | IlpError::NoCandidates { .. }) => {
-                    solve_iteration(
-                        graph,
-                        device,
-                        &slots,
-                        None,
-                        config,
-                        atomic_base,
-                        solver,
-                        opts,
-                    )?
-                    .placements
-                }
-                Err(error) => return Err(error),
-            }
-        }
+    let placer = Placer {
+        graph,
+        device,
+        config,
+        solver,
+        opts,
     };
+    let mut base = config.usage_limit;
+    let slots = atomic_regions(device);
+    if resolve_strategy(graph, device, config.strategy) == PartitionStrategy::MultiLevel {
+        // A row has the sum of its slots' capacities and the same horizontal
+        // cuts. Every feasible slot assignment induces a row assignment, so
+        // the atomic pass can start at the first feasible row limit.
+        let rows = placer.iteration(&row_regions(device), None, base)?;
+        base = rows.usage_limit;
+        match placer.iteration(&slots, Some(&rows.placements), base) {
+            Ok(refined) => return complete_assignment(graph, &refined.placements),
+            // A feasible row assignment need not decompose into slots. Drop
+            // the provisional parents and use the ordinary flat pass below.
+            Err(IlpError::Infeasible { .. } | IlpError::NoCandidates { .. }) => {}
+            Err(error) => return Err(error),
+        }
+    }
+    let assignment = placer.iteration(&slots, None, base)?;
+    complete_assignment(graph, &assignment.placements)
+}
 
-    complete_assignment(graph, &final_regions)
+struct Placer<'a> {
+    graph: &'a FloorGraph,
+    device: &'a Device,
+    config: &'a PlacementConfig,
+    solver: &'a dyn Solver,
+    opts: &'a SolveOpts,
 }
 
 /// Reject NoC-bound memory ports no placement can give NMUs: a task with
@@ -487,13 +452,15 @@ struct FeasibleRung {
     solution: LpSolution,
 }
 
-/// What one rung of the utilization ladder produced.
-enum Rung {
-    Placed(Box<FeasibleRung>),
-    /// Nothing places at this derating. Carries the error to surface if even
-    /// the ceiling turns out to be infeasible, so a permanent parent or
-    /// memory-domain conflict is still reported as itself.
-    Infeasible(IlpError),
+impl IlpError {
+    /// Raising the limit can repair an empty domain or an infeasible LP.
+    /// Never hide a solver failure behind a utilization retry.
+    fn retryable(&self) -> bool {
+        matches!(
+            self,
+            Self::Infeasible { .. } | Self::NoCandidates { .. } | Self::AnchorUnplaceable(_)
+        )
+    }
 }
 
 /// The utilization ladder from `base` up to `ceiling` inclusive, in steps of
@@ -514,173 +481,95 @@ fn usage_ladder(base: f64, ceiling: f64) -> Vec<f64> {
     rungs
 }
 
-/// Run one partition iteration, searching the utilization ladder for the
-/// lowest derating that places.
-///
-/// Feasibility is monotone in the limit: raising it only widens every candidate
-/// domain and relaxes every resource row, leaving the cuts and the objective
-/// untouched. So the ladder is a sorted predicate and the lowest rung that
-/// places can be searched for rather than walked to.
-///
-/// The search gallops — base, then one rung up, then two, four, … — before
-/// bisecting the bracket it lands in. A design that fits at the requested
-/// derating still costs exactly one solve, a design needing one bump costs the
-/// same as a linear walk, and a design that only fits near the ceiling costs
-/// logarithmically many instead of one solve per rung.
-#[allow(
-    clippy::too_many_arguments,
-    reason = "one iteration needs its graph, device, regions, parent restriction, config, base rung, and solver explicitly"
-)]
-fn solve_iteration(
-    graph: &FloorGraph,
-    device: &Device,
-    regions: &[Coor],
-    parents: Option<&[Coor]>,
-    config: &PlacementConfig,
-    base_usage_limit: f64,
-    solver: &dyn Solver,
-    opts: &SolveOpts,
-) -> Result<SolvedIteration, IlpError> {
-    // Cuts depend only on the iteration's regions, not on the derating being
-    // searched; compute them once.
-    let cuts = find_cuts_for_regions(device, regions);
-    let capacities = region_capacities(device, regions)?;
-    let ladder = usage_ladder(base_usage_limit, config.retry_ceiling);
-    let probe = |rung: usize| {
-        attempt_placement(
-            graph,
-            device,
-            &capacities,
-            parents,
-            config,
-            &cuts,
-            ladder[rung],
-            solver,
-            opts,
-        )
-    };
+impl Placer<'_> {
+    /// Find the lowest feasible utilization, then refine just its incumbent.
+    fn iteration(
+        &self,
+        regions: &[Coor],
+        parents: Option<&[Coor]>,
+        base: f64,
+    ) -> Result<SolvedIteration, IlpError> {
+        let cuts = find_cuts_for_regions(self.device, regions);
+        let capacities = region_capacities(self.device, regions)?;
+        let ladder = usage_ladder(base, self.config.retry_ceiling);
+        let probe = |index: usize| self.place(&capacities, parents, &cuts, ladder[index]);
 
-    // The base rung, then the bracket the gallop lands in.
-    let mut infeasible = match probe(0)? {
-        Rung::Placed(found) => return finish_iteration(graph, *found, solver, opts),
-        Rung::Infeasible(reason) => {
-            if ladder.len() == 1 {
-                return Err(reason);
+        // Increasing utilization can only widen domains and relax capacity
+        // rows. Probe 0, 1, 3, 7, ... through the ceiling, then bisect the
+        // bracket. A design fitting the base rung needs just one probe.
+        let last = ladder.len() - 1;
+        let (mut low, mut high) = (0, 0);
+        let mut rung = loop {
+            match probe(high) {
+                Ok(found) => break found,
+                Err(error) if high < last && error.retryable() => {
+                    low = high;
+                    high = (2 * high + 1).min(last);
+                }
+                Err(error) => return Err(error),
             }
-            0
-        }
-    };
-    let last = ladder.len() - 1;
-    let mut stride = 1;
-    let (mut feasible, mut placed) = loop {
-        let rung = (infeasible + stride).min(last);
-        match probe(rung)? {
-            Rung::Placed(found) => break (rung, found),
-            Rung::Infeasible(reason) if rung == last => return Err(reason),
-            Rung::Infeasible(_) => {
-                infeasible = rung;
-                stride *= 2;
+        };
+        while high > low + 1 {
+            let mid = low + (high - low) / 2;
+            match probe(mid) {
+                Ok(found) => {
+                    high = mid;
+                    rung = found;
+                }
+                Err(error) if error.retryable() => low = mid,
+                Err(error) => return Err(error),
             }
         }
-    };
 
-    // Bisect the half-open bracket `(infeasible, feasible]`.
-    while feasible - infeasible > 1 {
-        let rung = infeasible + (feasible - infeasible) / 2;
-        match probe(rung)? {
-            Rung::Placed(found) => {
-                feasible = rung;
-                placed = found;
+        log::info!("placement succeeded at usage limit {:.2}", rung.usage_limit);
+        let refined = rung
+            .model
+            .refine_lexicographic(self.solver, self.opts, &rung.solution)?;
+        if refined.is_none() {
+            log::warn!(
+                "the placement's lexicographic refinement found no incumbent; this plan is still \
+                 valid but may not reproduce across solver versions",
+            );
+        }
+        let placements = rung.model.read_back(
+            self.graph,
+            &rung.domains,
+            refined.as_ref().unwrap_or(&rung.solution),
+        )?;
+        Ok(SolvedIteration {
+            placements,
+            usage_limit: rung.usage_limit,
+        })
+    }
+
+    fn place(
+        &self,
+        capacities: &RegionBudgets,
+        parents: Option<&[Coor]>,
+        cuts: &[Cut],
+        usage_limit: f64,
+    ) -> Result<FeasibleRung, IlpError> {
+        let budgets = derate(capacities, usage_limit, &self.config.max_resource_limits);
+        let domains = candidate_domains(self.graph, self.device, &budgets, parents)?;
+        let model = FloorplanModel::build(self.graph, self.device, &domains, &budgets, cuts)?;
+        let solution = self.solver.solve(&model.lp, self.opts)?;
+        match solution.status {
+            LpStatus::Optimal | LpStatus::Feasible => Ok(FeasibleRung {
+                usage_limit,
+                model,
+                domains,
+                solution,
+            }),
+            LpStatus::Infeasible => {
+                log::info!("placement infeasible at usage limit {usage_limit:.2}");
+                Err(IlpError::Infeasible {
+                    limit: usage_limit,
+                    demand: describe_demand(self.device, self.graph, &budgets),
+                })
             }
-            Rung::Infeasible(_) => infeasible = rung,
-        }
-    }
-    finish_iteration(graph, *placed, solver, opts)
-}
-
-/// Refine the rung the ladder settled on and read its placement back.
-///
-/// The lexicographic tie-break runs once, here, rather than at every probed
-/// rung: pin the achieved objective, then minimize a stable candidate ranking
-/// so translation-equivalent optima resolve identically across solver versions.
-fn finish_iteration(
-    graph: &FloorGraph,
-    mut rung: FeasibleRung,
-    solver: &dyn Solver,
-    opts: &SolveOpts,
-) -> Result<SolvedIteration, IlpError> {
-    log::info!("placement succeeded at usage limit {:.2}", rung.usage_limit);
-    let refined = rung
-        .model
-        .refine_lexicographic(solver, opts, &rung.solution)?;
-    if refined.is_none() {
-        log::warn!(
-            "the placement's lexicographic refinement found no incumbent; this plan is still \
-             valid but may not reproduce across solver versions",
-        );
-    }
-    let placements = rung.model.read_back(
-        graph,
-        &rung.domains,
-        refined.as_ref().unwrap_or(&rung.solution),
-    )?;
-    Ok(SolvedIteration {
-        placements,
-        usage_limit: rung.usage_limit,
-    })
-}
-
-/// Try to place at exactly `usage_limit`, without the lexicographic refinement
-/// the settled rung gets.
-#[allow(
-    clippy::too_many_arguments,
-    reason = "mirrors solve_iteration's inputs plus the rung being probed"
-)]
-fn attempt_placement(
-    graph: &FloorGraph,
-    device: &Device,
-    capacities: &RegionBudgets,
-    parents: Option<&[Coor]>,
-    config: &PlacementConfig,
-    cuts: &[Cut],
-    usage_limit: f64,
-    solver: &dyn Solver,
-    opts: &SolveOpts,
-) -> Result<Rung, IlpError> {
-    let budgets = derate(capacities, usage_limit, &config.max_resource_limits);
-    let domains = match candidate_domains(graph, device, &budgets, parents) {
-        Ok(domains) => domains,
-        // An empty domain may be a derating that is merely too strict, or a
-        // permanent parent or memory conflict. Either way nothing places
-        // here; the ladder search decides which by asking the ceiling.
-        Err(error @ (IlpError::NoCandidates { .. } | IlpError::AnchorUnplaceable(_))) => {
-            return Ok(Rung::Infeasible(error));
-        }
-        Err(error) => return Err(error),
-    };
-
-    let model = FloorplanModel::build(graph, device, &domains, &budgets, cuts)?;
-    let solution = solver.solve(&model.lp, opts)?;
-    if solution.is_found() {
-        return Ok(Rung::Placed(Box::new(FeasibleRung {
-            usage_limit,
-            model,
-            domains,
-            solution,
-        })));
-    }
-
-    match solution.status {
-        LpStatus::Infeasible => {
-            log::info!("placement infeasible at usage limit {usage_limit:.2}");
-            Ok(Rung::Infeasible(IlpError::Infeasible {
-                limit: usage_limit,
-                demand: describe_demand(device, graph, &budgets),
-            }))
-        }
-        LpStatus::NotSolved | LpStatus::Unbounded => Err(IlpError::NoIncumbent(solution.status)),
-        LpStatus::Optimal | LpStatus::Feasible => {
-            unreachable!("found incumbents returned during readback")
+            LpStatus::NotSolved | LpStatus::Unbounded => {
+                Err(IlpError::NoIncumbent(solution.status))
+            }
         }
     }
 }
