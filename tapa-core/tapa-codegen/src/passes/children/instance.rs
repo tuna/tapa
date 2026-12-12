@@ -7,8 +7,8 @@ use std::collections::BTreeMap;
 use tapa_ir::port::ArgCategory;
 use tapa_ir::Arg;
 use tapa_protocol::{
-    frame_signals, m_axi_compact_ports, stream_peek_port_name, stream_port_name, AxiWidth,
-    HANDSHAKE_CLK, HANDSHAKE_RST_N, ISTREAM_SUFFIXES, OSTREAM_SUFFIXES,
+    frame_signals, m_axi_compact_ports, stream_peek_port_name, stream_port_name, HANDSHAKE_CLK,
+    HANDSHAKE_RST_N, ISTREAM_SUFFIXES, OSTREAM_SUFFIXES,
 };
 use tapa_rtl::builder::{Expr, ModuleInstance, PortArg};
 use tapa_rtl::module::sanitize_array_name;
@@ -367,35 +367,15 @@ fn add_direct_mmap_portargs(
     if child_rtl_filter.is_none() {
         port_args.push(PortArg::new(offset_port, Expr::ident(offset_sig)));
     }
-    for entry in m_axi_compact_ports() {
-        let suffix = entry.suffix;
-        let child_axi_port = format!("m_axi_{child_port}{suffix}");
-        if child_rtl_filter.is_none_or(|module| module.find_port(&child_axi_port).is_some()) {
-            let wire_name = format!("{m_axi_wire_prefix}{suffix}");
+    for port in m_axi_compact_ports() {
+        let pin = format!("m_axi_{child_port}{}", port.suffix);
+        if child_rtl_filter.is_none_or(|module| module.find_port(&pin).is_some()) {
             port_args.push(PortArg::new(
-                child_axi_port.as_str(),
-                direct_mmap_connection_expr(&wire_name, entry.width_rule(), id_widths),
+                pin,
+                m_axi::slave_signal(m_axi_wire_prefix, port, id_widths),
             ));
         }
     }
-}
-
-fn direct_mmap_connection_expr(
-    wire_name: &str,
-    width: AxiWidth,
-    id_widths: Option<(u32, u32)>,
-) -> Expr {
-    let (AxiWidth::Id, Some((target_width, child_width))) = (width, id_widths) else {
-        return Expr::ident(wire_name);
-    };
-    if target_width <= 1 || child_width >= target_width {
-        return Expr::ident(wire_name);
-    }
-    Expr::range(
-        Expr::ident(wire_name),
-        Expr::int(u64::from(child_width - 1)),
-        Expr::int(0),
-    )
 }
 
 #[cfg(test)]

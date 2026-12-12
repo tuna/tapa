@@ -398,6 +398,18 @@ fn concat_ports(prefix: &str, count: u32, suffix: &str) -> String {
     }
 }
 
+/// Direct ports and FIFO bridges both use the low bits of a wider
+/// crossbar ID wire. Non-ID fields always span the full wire.
+pub(super) fn slave_signal(prefix: &str, port: &AxiPort, widths: Option<(u32, u32)>) -> Expr {
+    let wire = Expr::ident(format!("{prefix}{}", port.suffix));
+    match (port.width_rule(), widths) {
+        (AxiWidth::Id, Some((target, child))) if child > 0 && child < target => {
+            Expr::range(wire, Expr::int(u64::from(child - 1)), Expr::int(0))
+        }
+        _ => wire,
+    }
+}
+
 /// Unused high bits of an output ID are driven low on a wider shared bus.
 pub(super) fn pad_slave_ids(
     module: &mut MutableModule,

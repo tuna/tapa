@@ -8,7 +8,7 @@ use std::collections::BTreeSet;
 
 use tapa_ir::AxiChannel::{self, ReadAddress, ReadData, WriteAddress, WriteData, WriteResponse};
 use tapa_protocol::{
-    m_axi_compact_suffixes, stream_port_direction, AxiWidth, PortDir, AXI_ADDR_WIDTH, AXI_ID_WIDTH,
+    m_axi_compact_suffixes, stream_port_direction, PortDir, AXI_ADDR_WIDTH, AXI_ID_WIDTH,
     HANDSHAKE_CLK, ISTREAM_SUFFIXES, M_AXI_PREFIX, OSTREAM_SUFFIXES, STREAM_DATA_SUFFIXES,
 };
 use tapa_rtl::builder::{Expr, ModuleInstance, ParamArg, PortArg};
@@ -364,20 +364,16 @@ impl Bridge {
                 inactive_m_axi_prefix
             };
             for port in super::m_axi::channel_info(channel).ports {
-                let suffix = port.suffix;
-                let wire = Expr::ident(format!("{channel_prefix}{suffix}"));
-                let connection = if !(port.is_compact || self.connect_optional_axi_ports) {
-                    Expr::lit("")
-                } else if matches!(port.width_rule(), AxiWidth::Id) && wire_id_width > AXI_ID_WIDTH
-                {
-                    // The bridge's IDs are `AXI_ID_WIDTH` bits: a crossbar
-                    // slave's wider ID wires take them in their low bits,
-                    // and the crossbar's ID padding drives the rest.
-                    Expr::range(wire, Expr::int(u64::from(AXI_ID_WIDTH - 1)), Expr::int(0))
+                let connection = if port.is_compact || self.connect_optional_axi_ports {
+                    super::m_axi::slave_signal(
+                        channel_prefix,
+                        port,
+                        Some((wire_id_width, AXI_ID_WIDTH)),
+                    )
                 } else {
-                    wire
+                    Expr::lit("")
                 };
-                ports.push(PortArg::new(format!("m_axi{suffix}"), connection));
+                ports.push(PortArg::new(format!("m_axi{}", port.suffix), connection));
             }
         }
 
