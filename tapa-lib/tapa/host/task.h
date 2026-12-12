@@ -187,9 +187,11 @@ struct memory_uses<async_mmap<T>> {
     memory_use use;
     use.param = param;
     use.serve = [mem]() mutable { mem.serve(); };
-    // Only an element a 128-bit request lines up with crosses to the AI
-    // Engine; tapacc rejects any other there, so only a PL task has one.
-    if constexpr (sizeof(burst) % sizeof(T) == 0) use.cross = cross(mem);
+    // Only whole AI Engine words that fit one AXI beat cross to the array.
+    if constexpr (sizeof(T) >= 4 && sizeof(T) <= 128 &&
+                  (sizeof(T) & (sizeof(T) - 1)) == 0) {
+      use.cross = cross(mem);
+    }
     out.push_back(std::move(use));
   }
 
@@ -226,7 +228,7 @@ struct memory_uses<async_mmap<T>> {
         }
       }
       if (!crossing.write_requests.empty()) {
-        auto requests = channel<T>(crossing.write_requests);
+        auto requests = channel<write_beat<T>>(crossing.write_requests);
         std::shared_ptr<stream<uint32_t, 64>> responses;
         std::vector<stream_use> task_uses{
             stream_access::use(*requests, /*task_reads=*/false)};

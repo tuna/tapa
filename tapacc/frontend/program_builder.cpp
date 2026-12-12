@@ -118,13 +118,19 @@ std::string MoverName(const std::string& task, const std::string& port,
 std::vector<Port> MoverPorts(const Port& memory, bool writes, bool responses) {
   std::vector<Port> ports{
       {"mem", TapaKind::kAsyncMmap, memory.ctype, memory.width}};
+  // Both the write header and a data element occupy whole transfers.
+  const Port request{"requests", TapaKind::kIStream, "tapa::burst", 128};
   if (writes) {
-    ports.push_back(
-        {"requests", TapaKind::kIStream, memory.ElementType(), memory.width});
+    if (memory.width > request.width) {
+      ports.push_back(request);
+    } else {
+      ports.push_back(
+          {"requests", TapaKind::kIStream, memory.ElementType(), memory.width});
+    }
     if (responses)
       ports.push_back({"responses", TapaKind::kOStream, "uint32_t", 32});
   } else {
-    ports.push_back({"requests", TapaKind::kIStream, "tapa::burst", 128});
+    ports.push_back(request);
     ports.push_back(
         {"data", TapaKind::kOStream, memory.ElementType(), memory.width});
   }

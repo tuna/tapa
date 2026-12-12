@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <type_traits>
 
 namespace tapa {
 
@@ -20,6 +21,11 @@ struct burst {
 };
 
 namespace internal {
+
+// The PL write mover receives a burst header and its data over one FIFO.
+// Use the smaller of the two widths so neither needs padding.
+template <typename T>
+using write_beat = std::conditional_t<(sizeof(T) > sizeof(burst)), burst, T>;
 
 // The request an AI Engine task's kernel sends on each request channel it
 // uses once its body returns: the PL mover then finishes and returns.

@@ -194,14 +194,15 @@ std::map<unsigned, MemoryUse> AnalyzeAieTask(TaskModel& task) {
     }
     const Port* port = FindPort(task, formal.name);
     if (IsAsyncMmap(kind)) {
-      if (port != nullptr && port->width != 32 && port->width != 64 &&
-          port->width != 128) {
+      // A memory beat holds a whole number of AI Engine words. The AXI
+      // size field encodes up to 128 bytes per beat.
+      if (port != nullptr && (port->width < 32 || port->width > 1024 ||
+                              (port->width & (port->width - 1)) != 0)) {
         ReportCustomDiag(ctx, clang::DiagnosticsEngine::Error,
                          param->getLocation(),
                          "async_mmap '%0' of AI Engine task '%1' has %2-bit "
-                         "elements; an AI Engine memory element is 32, 64 or "
-                         "128 bits, the widths that cross a PLIO and line up "
-                         "with a 128-bit request")
+                         "elements. Use a power-of-two width from 32 to 1024 "
+                         "bits")
             << param->getNameAsString() << task.name << port->width;
       }
       continue;

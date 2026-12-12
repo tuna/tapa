@@ -44,35 +44,41 @@ void WaitForWrites(Responses& responses, uint64_t count) {
 // A private AI Engine pipeline. Only the memory ports identify its side
 // to the host. Running Double on the PL side would strand it on a stream
 // whose producer is in the simulator.
-[[tapa::target("aie")]] void Load(tapa::async_mmap<float>& src,
-                                  tapa::ostream<float>& raw, uint64_t n) {
-  for (uint64_t i = 0; i < n / 4; i += kTile) {
-    src.read_addr.write({i, kTile});
-    for (int j = 0; j < kTile; ++j) raw.write(src.read_data.read());
+[[tapa::target("aie")]] void Load(tapa::async_mmap<Tile>& src,
+                                  tapa::ostream<Tile>& raw, uint64_t n) {
+  const uint64_t tiles = n / 4 / kTile;
+  src.read_addr.write({0, tiles});
+  for (uint64_t i = 0; i < tiles; ++i) raw.write(src.read_data.read());
+}
+
+[[tapa::target("aie")]] void Double(tapa::istream<Tile>& raw,
+                                    tapa::ostream<Tile>& scaled, uint64_t n) {
+  for (uint64_t i = 0; i < n / 4 / kTile; ++i) scaled.write(raw.read() * 2.f);
+}
+
+[[tapa::target("aie")]] void Store(tapa::istream<Tile>& scaled,
+                                   tapa::async_mmap<Tile>& dst, uint64_t n) {
+  const uint64_t tiles = n / 4 / kTile;
+  // Bound the number of outstanding responses even if memory replies
+  // once per vector. A full response FIFO would stall further writes.
+  constexpr uint64_t kBatch = 16;
+  for (uint64_t i = 0; i < tiles; i += kBatch) {
+    const uint64_t count = tiles - i < kBatch ? tiles - i : kBatch;
+    dst.write_addr.write({i, count});
+    for (uint64_t j = 0; j < count; ++j) dst.write_data.write(scaled.read());
+    WaitForWrites(dst.write_resp, count);
   }
 }
 
-[[tapa::target("aie")]] void Double(tapa::istream<float>& raw,
-                                    tapa::ostream<float>& scaled, uint64_t n) {
-  for (uint64_t i = 0; i < n / 4; ++i) scaled.write(2 * raw.read());
-}
-
-[[tapa::target("aie")]] void Store(tapa::istream<float>& scaled,
-                                   tapa::async_mmap<float>& dst, uint64_t n) {
-  for (uint64_t i = 0; i < n / 4; i += kTile) {
-    dst.write_addr.write({i, kTile});
-    for (int j = 0; j < kTile; ++j) dst.write_data.write(scaled.read());
-    WaitForWrites(dst.write_resp, kTile);
-  }
-}
-
-// The first two quarters from the top, the rest through AI Engine upper tasks.
-void Top(tapa::mmap<float> src, tapa::mmap<float> dst, uint64_t n) {
-  tapa::stream<float> raw("raw"), scaled("scaled");
+// The first quarter is in place. Each tile flows from Load through Double
+// before Store can overwrite it. The other quarters use scalar memory beats.
+void Top(tapa::mmap<Tile> first, tapa::mmap<float> src, tapa::mmap<float> dst,
+         uint64_t n) {
+  tapa::stream<Tile> raw("raw"), scaled("scaled");
   tapa::task()
-      .invoke(Load, src, raw, n)
+      .invoke(Load, first, raw, n)
       .invoke(Double, raw, scaled, n)
-      .invoke(Store, scaled, dst, n)
+      .invoke(Store, scaled, first, n)
       .invoke(Scale, src, dst, n, 1, 1)
       .invoke(Halves, src, dst, n);
 }

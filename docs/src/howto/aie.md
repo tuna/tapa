@@ -80,7 +80,7 @@ it just cannot be run through XRT.)
 | `close`, `open`, `eot`, `try_eot`, `TAPA_WHILE_*EOT` | No. AI Engine streams carry no end-of-transmission token: loop over an element count. |
 | `try_read`, `try_write` | Accepted, but they block on the AI Engine. Use them only where the schedule guarantees progress. |
 | `peek`, `empty`, `full` | No. AI Engine streams expose no occupancy. |
-| `async_mmap` | Yes, served from the PL; see [Memory](#memory). Elements must be 32, 64 or 128 bits. |
+| `async_mmap` | Yes, served from the PL. Element widths must be powers of two from 32 to 1024 bits. See [Memory](#memory). |
 | `mmap`, `mmaps`, `hmap` | No, except a `tapa::mmap` an upper task hands on (see [Memory](#memory)). Use an `async_mmap`, or read memory in a PL task and stream the data in. |
 | Scalars | Yes. A runtime parameter carries the bits of a top scalar argument unchanged. It may be an 8-, 16-, 32- or 64-bit integer, a `bool` or a `float`, including a type alias. An invoke-site constant is compiled into the kernel. |
 | Local variables and arrays | Yes. They live on the kernel's stack, which the graph sizes as ADF's default 1 KB plus every local the body and the functions it calls declare. The stack must fit in the tile's 32 KB data memory. |
@@ -193,6 +193,14 @@ bound to that memory, and joins it to the task over PLIO. The same source
 runs as a PL task too. An AI Engine upper task in between hands on either
 its `async_mmap<T>&`, to one task, or a `tapa::mmap<T>`, which each of its
 tasks takes as its own `async_mmap` with its own PL tasks.
+
+Offsets, burst lengths and acknowledgements count memory elements. For
+example, a `tapa::async_mmap<tapa::vec_t<float, 16>>` transfers one
+512-bit element per memory beat. On the write PLIO a request for three
+elements takes one 128-bit beat for the request and twelve more for the
+data, four per vector. The PL mover reassembles each vector before writing
+it to memory. The `Load` and `Store` tasks in
+`tests/functional/aie-mmap/` use this layout.
 
 ```cpp
 [[tapa::target("aie")]] void Scale(tapa::async_mmap<float>& src,

@@ -70,8 +70,21 @@ impl CosimContext {
                     let width_bytes = (*width).div_ceil(8) + 1;
                     let q = SharedMemoryQueue::create(&arg.name, *depth, width_bytes)?;
                     let plio = spec.host_tasks.iter().any(|task| {
-                        matches!(task, tapa_ir::HostTask::Aie { streams, .. }
-                            if streams.iter().flatten().any(|name| name == &arg.name))
+                        let tapa_ir::HostTask::Aie { streams, memories } = task else {
+                            return false;
+                        };
+                        // The host owns a queue of whole elements even when
+                        // a PL mover returns each one over several AXIS beats.
+                        streams.iter().flatten().any(|name| name == &arg.name)
+                            || memories.iter().any(|memory| {
+                                [
+                                    memory.read_requests.as_ref(),
+                                    memory.read_data.as_ref(),
+                                    memory.write_requests.as_ref(),
+                                    memory.write_responses.as_ref(),
+                                ]
+                                .contains(&Some(&arg.name))
+                            })
                     });
                     ctx.stream_bindings.insert(
                         arg.name.clone(),

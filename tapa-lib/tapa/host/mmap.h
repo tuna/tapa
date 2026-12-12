@@ -311,17 +311,25 @@ class async_mmap : public mmap<T> {
     }
   }
 
-  // The same for writes: each request goes out on `requests` as the elements
-  // it occupies, its data behind it, and acknowledgements come back on
+  // The same for writes: each request goes out on `requests` in whole beats,
+  // its data behind it, and acknowledgements come back on
   // `responses` when the body reads them (null otherwise). Returns once the
   // end request is out.
-  void bridge_writes(ostream<T>& requests, istream<uint32_t>* responses,
+  void bridge_writes(ostream<internal::write_beat<T>>& requests,
+                     istream<uint32_t>* responses,
                      const std::function<bool()>& returned) {
-    static_assert(sizeof(burst) % sizeof(T) == 0,
-                  "an AI Engine memory element is 4, 8 or 16 bytes");
-    using parts_t = std::array<T, sizeof(burst) / sizeof(T)>;
-    const auto send = [&](const burst& request) {
-      for (const T& part : bit_cast<parts_t>(request)) requests.write(part);
+    const auto drain = [&] {
+      if (responses != nullptr && !responses->empty() &&
+          !write_resp_q_.full()) {
+        write_resp_q_.write(static_cast<resp_t>(responses->read()));
+      }
+    };
+    const auto send = [&](const auto& value) {
+      using beat = internal::write_beat<T>;
+      using parts = std::array<beat, sizeof(value) / sizeof(beat)>;
+      for (const auto& part : ::tapa::bit_cast<parts>(value)) {
+        while (!requests.try_write(part)) drain();
+      }
     };
     int64_t left = 0;  // elements of data still to go for the last request
     bool ended = false;
@@ -331,16 +339,13 @@ class async_mmap : public mmap<T> {
         send(request);
         left = request.n;
       } else if (left > 0 && !write_data_q_.empty() && !requests.full()) {
-        requests.write(write_data_q_.read());
+        send(write_data_q_.read());
         --left;
       } else if (left == 0 && returned() && write_addr_q_.empty()) {
         send(internal::end_of_requests());
         ended = true;
       }
-      if (responses != nullptr && !responses->empty() &&
-          !write_resp_q_.full()) {
-        write_resp_q_.write(static_cast<resp_t>(responses->read()));
-      }
+      drain();
     }
   }
 };

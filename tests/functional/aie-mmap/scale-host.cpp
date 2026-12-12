@@ -23,14 +23,19 @@ int main(int argc, char* argv[]) {
   std::vector<float, tapa::aligned_allocator<float>> dst(n, -1);
   for (uint64_t i = 0; i < n; ++i) src[i] = static_cast<float>(i);
 
-  tapa::invoke(Top, FLAGS_bitstream, tapa::read_only_mmap<float>(src),
+  std::vector<float, tapa::aligned_allocator<float>> first(src.begin(),
+                                                           src.begin() + n / 4);
+  tapa::invoke(Top, FLAGS_bitstream,
+               tapa::read_write_mmap<float>(first).vectorized<kTile>(),
+               tapa::read_only_mmap<float>(src),
                tapa::write_only_mmap<float>(dst), n);
 
   uint64_t errors = 0;
   for (uint64_t i = 0; i < n; ++i) {
-    if (dst[i] != 2 * src[i]) {
+    const float result = i < n / 4 ? first[i] : dst[i];
+    if (result != 2 * src[i]) {
       if (errors < 5) {
-        std::clog << "dst[" << i << "] = " << dst[i] << ", want " << 2 * src[i]
+        std::clog << "dst[" << i << "] = " << result << ", want " << 2 * src[i]
                   << std::endl;
       }
       ++errors;

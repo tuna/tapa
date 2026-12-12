@@ -150,7 +150,9 @@ acknowledged elements, not responses.
   by value is a compile error.
 - `T` is a power of two of at least 8 bits wide, one memory beat per
   element; `tapa analyze` rejects others. Pad a 96-bit struct to 128 bits,
-  for example with `alignas(16)`.
+  for example with `alignas(16)`. An [AI Engine task](../howto/aie.md#memory)
+  takes 32- to 1024-bit elements. A request still counts elements when
+  each takes several transfers across the PLIO.
 - Channel operations (`try_read`/`try_write` on the five streams) are
   **leaf-task only**. An upper-level task may accept an `async_mmap<T>&`
   parameter and hand it to **one** port of one child task without operating

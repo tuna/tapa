@@ -54,8 +54,8 @@ aie_sim_test(
     top_name = "Top",
 )
 
-# Hybrid cosimulation: the movers in the PL kernel's RTL, `Scale` in
-# software. Developer-run (needs Vitis and the VCK190 base platform).
+# Run the movers in RTL with 17 vectors in the first quarter. The last
+# vector starts a new write request after a full batch of 16.
 sh_test(
     name = "aie-mmap-hybrid",
     size = "enormous",
@@ -76,5 +76,6 @@ sh_test(
         "//tapa-core:tapa",
         "//tests/functional/aie-vadd:run_hybrid.sh",
     ],
+    env = {"HYBRID_HOST_ARG": "1088"},
     tags = ["manual"],
 )

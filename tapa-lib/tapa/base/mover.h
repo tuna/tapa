@@ -59,35 +59,43 @@ struct no_responses {
 // Forwards each write request, read from `requests` with its data right
 // behind it (one channel, since a kernel has two output stream ports), and
 // every response, until the end request; then returns once every element
-// written is acknowledged. A request is the first sizeof(burst) bytes of
-// the elements it occupies.
+// written is acknowledged. The narrower of a header and an element takes a
+// single beat. Assemble the wider one across iterations to keep draining
+// responses even when the request stream stalls in the middle of a value.
 template <typename T, typename Responses>
-void forward_writes(tapa::async_mmap<T>& mem, tapa::istream<T>& requests,
+void forward_writes(tapa::async_mmap<T>& mem,
+                    tapa::istream<write_beat<T>>& requests,
                     Responses& responses) {
-  static_assert(sizeof(burst) % sizeof(T) == 0,
-                "an AI Engine memory element is 4, 8 or 16 bytes");
-  constexpr int kParts = sizeof(burst) / sizeof(T);
-  std::array<T, kParts> parts;
-  int part = 0;           // elements of the request read so far
+  using beat = write_beat<T>;
+  constexpr int kHeader = sizeof(burst) / sizeof(beat);
+  constexpr int kData = sizeof(T) / sizeof(beat);
+  std::array<beat, kHeader> header;
+  std::array<beat, kData> data;
+  int part = 0;           // beats of the current header or element
   int64_t left = 0;       // elements of data still to come for it
   int64_t requested = 0;  // elements requested
   int64_t acked = 0;      // elements the memory acknowledged
+  uint16_t pending = 0;   // count from the last response, up to 256
   bool ending = false;
-  for (;;) {
+  for (bool done = false; !done;) {
     TAPA_MOVER_PIPELINE
-    // Decided on the last iteration's state, off this iteration's path.
-    if (ending && acked == requested) break;
-    T value;
+    // Keep the 64-bit comparison off the FIFO enables.
+    done = ending && acked == requested;
+    beat value;
     if (!ending && !mem.write_addr.full() && !mem.write_data.full() &&
         requests.try_read(value)) {
       if (left > 0) {
-        mem.write_data.write(value);
-        --left;
-      } else {
-        parts[part] = value;
-        if (++part == kParts) {
+        data[part] = value;
+        if (++part == kData) {
           part = 0;
-          const burst request = bit_cast<std::array<burst, 1>>(parts)[0];
+          mem.write_data.write(::tapa::bit_cast<T>(data));
+          --left;
+        }
+      } else {
+        header[part] = value;
+        if (++part == kHeader) {
+          part = 0;
+          const burst request = ::tapa::bit_cast<burst>(header);
           if (ends_requests(request)) {
             ending = true;
           } else {
@@ -98,22 +106,27 @@ void forward_writes(tapa::async_mmap<T>& mem, tapa::istream<T>& requests,
         }
       }
     }
+    // Forward immediately, then add the decoded length next cycle.
+    acked += pending;
+    pending = 0;
     uint8_t ack;
     if (!responses.full() && mem.write_resp.try_read(ack)) {
       responses.write(ack);
-      acked += int64_t{ack} + 1;
+      pending = uint16_t{ack} + 1;
     }
   }
 }
 
 template <typename T>
-void serve_writes(tapa::async_mmap<T>& mem, tapa::istream<T>& requests,
+void serve_writes(tapa::async_mmap<T>& mem,
+                  tapa::istream<write_beat<T>>& requests,
                   tapa::ostream<uint32_t>& responses) {
   forward_writes(mem, requests, responses);
 }
 
 template <typename T>
-void serve_writes(tapa::async_mmap<T>& mem, tapa::istream<T>& requests) {
+void serve_writes(tapa::async_mmap<T>& mem,
+                  tapa::istream<write_beat<T>>& requests) {
   no_responses responses;
   forward_writes(mem, requests, responses);
 }

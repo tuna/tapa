@@ -329,6 +329,11 @@ fn plio_beat(bits: u32, limit: u32) -> u32 {
         .expect("PLIOs carry whole 32-bit words")
 }
 
+// One AXI memory beat, from one AI Engine word to 2^7 bytes (AxSIZE).
+fn valid_memory_width(bits: u32) -> bool {
+    (u32::BITS..=1024).contains(&bits) && bits.is_power_of_two()
+}
+
 impl AieStreamKind {
     fn plio(input: bool, words: u32) -> Self {
         Self::Plio {
@@ -795,7 +800,10 @@ impl AiePartition {
         };
         if input != pin.cat.is_output_stream()
             || !PLIO_WIDTHS.contains(&width)
-            || !matches!(stream.words, 1 | 2 | 4)
+            || !stream
+                .words
+                .checked_mul(u32::BITS)
+                .is_some_and(valid_memory_width)
         {
             return Err(AieError(format!(
                 "AI Engine memory stream `{}` is incompatible with mover port `{}`",
@@ -1571,11 +1579,10 @@ impl<'g> Builder<'g> {
                 port.name
             ))
         })?;
-        if !PLIO_WIDTHS.contains(&port.width) {
+        if !valid_memory_width(port.width) {
             return Err(AieError(format!(
                 "the async_mmap port `{}` of the AI Engine task `{task_name}` has {}-bit \
-                 elements; an AI Engine memory element is 32, 64 or 128 bits, the widths \
-                 that cross a PLIO and line up with a 128-bit request",
+                 elements. Use a power-of-two width from 32 to 1024 bits",
                 port.name, port.width
             )));
         }
@@ -1592,11 +1599,13 @@ impl<'g> Builder<'g> {
         for mover in movers.names() {
             MEM.resolve(graph, mover, port.width)?;
         }
+        // A `tapa::burst` request is two `int64_t` values. On the shared
+        // write channel both the request and the data occupy whole beats.
+        let request_bits = 2 * i64::BITS;
         let reads = match &movers.reads {
             Some(mover) => Some(AieMemoryReads {
                 mover: mover.clone(),
-                // A `tapa::burst` request is two `int64_t` values.
-                requests: channel(mover, REQUESTS, "read_addr", 2 * i64::BITS)?,
+                requests: channel(mover, REQUESTS, "read_addr", request_bits)?,
                 data: channel(mover, DATA, "read_data", port.width)?,
             }),
             None => None,
@@ -1608,7 +1617,7 @@ impl<'g> Builder<'g> {
                 let respond = task(graph, mover)?.ports.len() == 3;
                 Some(AieMemoryWrites {
                     mover: mover.clone(),
-                    requests: channel(mover, REQUESTS, "write", port.width)?,
+                    requests: channel(mover, REQUESTS, "write", port.width.min(request_bits))?,
                     responses: respond
                         .then(|| channel(mover, RESPONSES, "write_resp", u32::BITS))
                         .transpose()?,
