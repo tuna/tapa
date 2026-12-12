@@ -20,6 +20,16 @@ pub(super) fn build_kernel_xml_ports(
     ports: &[Port],
     m_axi_bases: &BTreeMap<String, Option<u32>>,
 ) -> Vec<KernelXmlPort> {
+    // A sparse hmap can have far more declared channels than live buses.
+    // Only exact spellings emitted by kernel_arg_names are channel names.
+    let channels: BTreeMap<_, _> = m_axi_bases
+        .keys()
+        .filter_map(|name| {
+            let (base, digits) = name.rsplit_once('_')?;
+            let index = digits.parse::<u32>().ok()?;
+            (index.to_string() == digits).then_some(((base, index), name))
+        })
+        .collect();
     let mut out = Vec::<KernelXmlPort>::new();
     for port in ports {
         let category = match port.cat {
@@ -51,20 +61,22 @@ pub(super) fn build_kernel_xml_ports(
                 ctype: ctype.clone(),
             });
         };
-        let names = || port.kernel_arg_names(Target::XilinxVitis);
         if port.cat.is_mmap_like() && !m_axi_bases.is_empty() {
             let base = sanitize_array_name(&port.name);
             if m_axi_bases.contains_key(&base) {
                 emit(base);
                 continue;
             }
-            let mut live = names().filter(|n| m_axi_bases.contains_key(n)).peekable();
+            let count = port.chan_count.unwrap_or(0);
+            let mut live = channels
+                .range((base.as_str(), 0)..(base.as_str(), count))
+                .peekable();
             if live.peek().is_some() {
-                live.for_each(emit);
+                live.for_each(|(_, name)| emit((*name).clone()));
                 continue;
             }
         }
-        names().for_each(emit);
+        port.kernel_arg_names(Target::XilinxVitis).for_each(emit);
     }
     out
 }
@@ -154,10 +166,12 @@ mod tests {
     #[test]
     fn rtl_m_axi_bases_override_chan_count_unrolling() {
         let ports = vec![Port {
-            chan_count: Some(2),
+            chan_count: Some(12),
             ..port("mat_a", ArgCategory::Mmap, "int*", 512)
         }];
-        let m_axi_bases = BTreeMap::from([("mat_a".to_owned(), None)]);
+        let mut m_axi_bases = ["mat_a", "mat_a_11", "mat_a_2", "mat_a_01", "mat_a_12"]
+            .map(|name| (name.to_owned(), None))
+            .into();
 
         let xml_ports = build_kernel_xml_ports(&ports, &m_axi_bases);
         assert_eq!(xml_ports.len(), 1);
@@ -166,6 +180,13 @@ mod tests {
         let block = m_axi_param_block(&xml_ports);
         assert_eq!(block.len(), 1);
         assert_eq!(block[0].0, "mat_a");
+
+        // Without a collapsed bus, keep live channels in argument order.
+        m_axi_bases.remove("mat_a");
+        let sparse = build_kernel_xml_ports(&ports, &m_axi_bases);
+        assert_eq!(sparse.len(), 2);
+        assert_eq!(sparse[0].name, "mat_a_2");
+        assert_eq!(sparse[1].name, "mat_a_11");
     }
 
     /// kernel.xml states an M-AXI port's bus as the RTL declares it: HLS
