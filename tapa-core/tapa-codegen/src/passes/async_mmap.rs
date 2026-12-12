@@ -173,11 +173,15 @@ fn enabled_axi_directions(
 /// instead of inserting the FIFO-to-AXI bridge.
 pub fn has_direct_m_axi_ports(child_rtl: &VerilogModule, child_port: &str) -> bool {
     tapa_protocol::direct_offset_port(child_port, |pin| child_rtl.find_port(pin).is_some()).is_ok()
-        || m_axi_compact_suffixes().any(|suffix| {
-            child_rtl
-                .find_port(&format!("{M_AXI_PREFIX}{child_port}{suffix}"))
-                .is_some()
-        })
+        || has_compact_pin(child_rtl, child_port)
+}
+
+pub(super) fn has_compact_pin(child_rtl: &VerilogModule, child_port: &str) -> bool {
+    m_axi_compact_suffixes().any(|suffix| {
+        child_rtl
+            .find_port(&format!("{M_AXI_PREFIX}{child_port}{suffix}"))
+            .is_some()
+    })
 }
 
 fn child_connection_expr(base: &str, channel: AxiChannel, suffix: &str) -> Expr {

@@ -312,7 +312,7 @@ impl ControlSource<'_> {
         crate::rtl_state::child_memory_channels(declaration.and_then(|port| port.chan_count))
             .map(|channel| {
                 Ok((
-                    child_offset_wire(instance, port, channel),
+                    child_offset_wire(instance, &child_memory_interface(port, channel)),
                     self.offset(parent, declaration, channel)?,
                 ))
             })
@@ -332,7 +332,10 @@ impl ControlSource<'_> {
                 if channel.is_none() && task.port(parent).is_some_and(|p| p.chan_count.is_some()) {
                     return Ok(Expr::lit("64'd0"));
                 }
-                Ok(Expr::ident(child_offset_wire(instance, parent, channel)))
+                Ok(Expr::ident(child_offset_wire(
+                    instance,
+                    &child_memory_interface(parent, channel),
+                )))
             }
             Self::Parent(connections) => {
                 let geometry = match (connections.get(parent), port) {
@@ -390,11 +393,8 @@ fn child_memory_interface(port: &str, channel: Option<u32>) -> String {
 }
 
 /// The wire carrying the base address of that interface of `instance`.
-fn child_offset_wire(instance: &str, port: &str, channel: Option<u32>) -> String {
-    format!(
-        "{instance}__{}_offset",
-        child_memory_interface(port, channel)
-    )
+fn child_offset_wire(instance: &str, interface: &str) -> String {
+    format!("{instance}__{interface}_offset")
 }
 
 /// An explicit Verilog range for a vector. Single-bit signals are scalar.

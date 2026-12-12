@@ -2425,7 +2425,7 @@ const ASYNC_COPY_MODULE_SRC: &str = "module copy(\n\
     clippy::too_many_lines,
     reason = "fixture covers bridge wiring plus the complete typed floorplan contract"
 )]
-fn async_mmap_state(floorplanned: bool) -> TopologyWithRtl {
+fn async_mmap_state(floorplanned: bool, port: &str) -> TopologyWithRtl {
     use std::collections::BTreeMap;
     use tapa_ir::{
         async_mmap_bridge_instance_name, global_controller_instance_name,
@@ -2436,11 +2436,11 @@ fn async_mmap_state(floorplanned: bool) -> TopologyWithRtl {
     let top = task("top", "upper", |t| {
         t["ports"] =
             serde_json::json!([{"cat": "mmap", "name": "chan[0]", "type": "Elem*", "width": 512}]);
-        t["tasks"] = serde_json::json!({"copy": [{"args": {"mem": {"arg": "chan[0]", "cat": "async_mmap"}}}]});
+        t["tasks"] = serde_json::json!({"copy": [{"args": {(port): {"arg": "chan[0]", "cat": "async_mmap"}}}]});
     });
     let copy = task("copy", "lower", |t| {
         t["ports"] = serde_json::json!([
-            {"cat": "async_mmap", "name": "mem", "type": "Elem*", "width": 512}
+            {"cat": "async_mmap", "name": port, "type": "Elem*", "width": 512}
         ]);
     });
     let prog = design("top", "xilinx-hls", &[("top", top), ("copy", copy)]);
@@ -2449,14 +2449,14 @@ fn async_mmap_state(floorplanned: bool) -> TopologyWithRtl {
     state
         .attach_module("top", parse_module(&handshake_module_src("top")))
         .unwrap();
-    state
-        .attach_module("copy", parse_module(ASYNC_COPY_MODULE_SRC))
-        .unwrap();
+    let rtl_port = tapa_ir::port::sanitize_array_name(port);
+    let child = ASYNC_COPY_MODULE_SRC.replace("mem_", &format!("{rtl_port}_"));
+    state.attach_module("copy", parse_module(&child)).unwrap();
 
     if floorplanned {
         let endpoint = AxiEndpoint {
             instance: "copy_0".to_string(),
-            port: "mem".to_string(),
+            port: port.to_owned(),
             top_port: "chan[0]".to_string(),
         };
         let bank = MemoryBank {
@@ -2529,8 +2529,24 @@ fn async_mmap_state(floorplanned: bool) -> TopologyWithRtl {
 }
 
 #[test]
+fn indexed_async_child_uses_the_rtl_name_for_both_sides_of_the_bridge() {
+    for planned in [false, true] {
+        let mut state = async_mmap_state(planned, "mem[0]");
+        check(
+            rtl_file(&generate_manifest(&mut state), "top.v"),
+            &[
+                "async_mmap #(",
+                ".mem_0_read_addr_s_din(",
+                ".mem_0_read_addr_offset(copy_0__mem_0_offset)",
+            ],
+            &["mem[0]"],
+        );
+    }
+}
+
+#[test]
 fn direct_async_mmap_has_one_bus_driver_even_with_a_residual_fifo_pin() {
-    let mut state = async_mmap_state(false);
+    let mut state = async_mmap_state(false, "mem");
     let source = compact_m_axi_child_module_src(512)
         .replace("module reader", "module copy")
         .replace("m_axi_data", "m_axi_mem")
@@ -2550,7 +2566,7 @@ fn direct_async_mmap_has_one_bus_driver_even_with_a_residual_fifo_pin() {
 
 #[test]
 fn test_generate_rtl_instantiates_async_mmap_bridge() {
-    let mut state = async_mmap_state(false);
+    let mut state = async_mmap_state(false, "mem");
     let manifest = generate_manifest(&mut state);
 
     let top_v = rtl_file(&manifest, "top.v");
@@ -2603,7 +2619,7 @@ fn test_generate_rtl_gives_each_task_sharing_a_memory_its_own_async_mmap_bridge(
 
 #[test]
 fn test_generate_rtl_pipelines_only_enabled_async_mmap_channels() {
-    let mut state = async_mmap_state(true);
+    let mut state = async_mmap_state(true, "mem");
     let manifest = generate_manifest(&mut state);
 
     let top_v = rtl_file(&manifest, "top.v");

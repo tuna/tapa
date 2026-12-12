@@ -80,17 +80,12 @@ impl<'a> ChildMmapBindings<'a> {
         bindings
     }
 
-    pub(super) fn get<'b>(&'b self, port: &'b str) -> &'b ChildMmapBinding<'a> {
-        self.bindings
-            .get(&(port, None))
-            .unwrap_or(&ChildMmapBinding::Direct)
-    }
-
-    /// The channels the child port reaches memory through, in channel order.
-    fn channels<'b>(
+    /// Child RTL interfaces in channel order. Collapse frontend array
+    /// indices before choosing either a direct connection or an async bridge.
+    pub(super) fn interfaces<'b>(
         &'b self,
         port: &'b str,
-    ) -> impl Iterator<Item = (Option<u32>, &'b ChildMmapBinding<'a>)> {
+    ) -> impl Iterator<Item = (String, &'b ChildMmapBinding<'a>)> {
         let mut channels = self
             .bindings
             .range((port, None)..=(port, Some(u32::MAX)))
@@ -100,7 +95,10 @@ impl<'a> ChildMmapBindings<'a> {
             .peek()
             .is_none()
             .then_some((None, &ChildMmapBinding::Direct));
-        direct.into_iter().chain(channels)
+        direct
+            .into_iter()
+            .chain(channels)
+            .map(move |(channel, binding)| (child_memory_interface(port, channel), binding))
     }
 
     pub(super) fn pad_ids(&self, module: &mut tapa_rtl::mutation::MutableModule) {
@@ -207,54 +205,17 @@ impl ChildInstance<'_> {
                     parent_rtl,
                     child_rtl,
                 ),
-                ArgCategory::Mmap => {
-                    // Each M-AXI interface the port reaches memory through
-                    // connects to its per-instance pipeline offset, and to the
-                    // crossbar's downstream wires when it has a slave index,
-                    // else straight to the parent's M-AXI signals.
-                    for (channel, binding) in mmap_bindings.channels(child_port) {
-                        add_direct_mmap_portargs(
+                ArgCategory::Mmap | ArgCategory::AsyncMmap => {
+                    for (interface, binding) in mmap_bindings.interfaces(child_port) {
+                        add_mmap_portargs(
                             &mut port_args,
-                            &child_memory_interface(child_port, channel),
-                            &child_offset_wire(instance_name, child_port, channel),
+                            &interface,
+                            &child_offset_wire(instance_name, &interface),
                             &binding.wire_prefix(parent),
                             binding.id_widths(),
                             cat,
                             child_rtl,
                         );
-                    }
-                }
-                ArgCategory::AsyncMmap => {
-                    // Connect to per-instance pipeline offset
-                    let offset_sig = child_offset_wire(instance_name, child_port, None);
-                    // Bind M-AXI channel ports:
-                    // If crossbar exists (slave index present), bind to downstream wires
-                    // Otherwise bind directly to upstream parent m_axi signals
-                    let binding = mmap_bindings.get(child_port);
-                    let m_axi_wire_prefix = binding.wire_prefix(parent);
-                    match child_rtl {
-                        Some(module) if async_mmap::has_direct_m_axi_ports(module, child_port) => {
-                            add_direct_mmap_portargs(
-                                &mut port_args,
-                                child_port,
-                                &offset_sig,
-                                &m_axi_wire_prefix,
-                                binding.id_widths(),
-                                cat,
-                                child_rtl,
-                            );
-                        }
-                        Some(module) => {
-                            let bridge_base =
-                                async_mmap::bridge_base_from_m_axi_prefix(&m_axi_wire_prefix);
-                            port_args.extend(async_mmap::child_portargs(
-                                module,
-                                child_port,
-                                bridge_base,
-                                &offset_sig,
-                            ));
-                        }
-                        None => {}
                     }
                 }
             }
@@ -350,7 +311,7 @@ fn direct_mmap_offset_port(child_rtl: Option<&VerilogModule>, child_port: &str) 
     .unwrap_or_else(|[fallback, _]| fallback)
 }
 
-fn add_direct_mmap_portargs(
+fn add_mmap_portargs(
     port_args: &mut Vec<PortArg>,
     child_port: &str,
     offset_sig: &str,
@@ -360,11 +321,23 @@ fn add_direct_mmap_portargs(
     child_rtl: Option<&VerilogModule>,
 ) {
     let offset_port = direct_mmap_offset_port(child_rtl, child_port);
-    // Async children without a direct offset pin bind only declared AXI pins.
-    let child_rtl_filter = child_rtl.filter(|module| {
-        category == ArgCategory::AsyncMmap && module.find_port(&offset_port).is_none()
-    });
-    if child_rtl_filter.is_none() {
+    // A direct offset selects the full AXI bundle. Without it, an async
+    // child uses only its declared AXI pins, or a FIFO bridge if none exist.
+    let child_rtl_filter = if category == ArgCategory::AsyncMmap {
+        let Some(module) = child_rtl else { return };
+        module.find_port(&offset_port).is_none().then_some(module)
+    } else {
+        None
+    };
+    if let Some(module) = child_rtl_filter {
+        if !async_mmap::has_compact_pin(module, child_port) {
+            let base = async_mmap::bridge_base_from_m_axi_prefix(m_axi_wire_prefix);
+            port_args.extend(async_mmap::child_portargs(
+                module, child_port, base, offset_sig,
+            ));
+            return;
+        }
+    } else {
         port_args.push(PortArg::new(offset_port, Expr::ident(offset_sig)));
     }
     for port in m_axi_compact_ports() {

@@ -299,32 +299,35 @@ fn add_async_mmap_bridges(
             continue;
         }
         let Some(parent) = arg.name() else { continue };
-        let Some(module) = stage.modules.get(inst.child_name) else {
-            return;
-        };
-        let child_rtl = &module.inner;
         // Aggregation already derived the width with the same
         // parent-then-child port precedence.
         let data_width = stage
             .mmap_conns
             .get(parent)
             .map_or(64, |c| c.geometry.data_width());
-        let Some(bridge) = async_mmap::Bridge::from_child(child_rtl, child_port, data_width) else {
-            continue;
-        };
-        let binding = mmap_bindings.get(child_port);
-        let m_axi_wire_prefix = binding.wire_prefix(parent);
-        // A pruned channel bypasses the pipeline and drives its parent port.
-        let upstream =
-            matches!(binding, ChildMmapBinding::Pipelined(_)).then(|| m_axi::wire_prefix(parent));
-        let bridge_base = async_mmap::bridge_base_from_m_axi_prefix(&m_axi_wire_prefix);
-        let shared = matches!(binding, ChildMmapBinding::Crossbar { .. });
-        // A memory several tasks share has a bridge per task, each named
-        // after its crossbar slave; an unshared one keeps the name the
-        // floorplan constrains.
-        let instance_name =
-            tapa_ir::async_mmap_bridge_instance_name(if shared { bridge_base } else { parent });
-        if let Some(mm) = stage.modules.get_mut(stage.task_name) {
+        for (interface, binding) in mmap_bindings.interfaces(child_port) {
+            let Some(module) = stage.modules.get(inst.child_name) else {
+                return;
+            };
+            let Some(bridge) =
+                async_mmap::Bridge::from_child(&module.inner, &interface, data_width)
+            else {
+                continue;
+            };
+            let m_axi_wire_prefix = binding.wire_prefix(parent);
+            // A pruned channel bypasses the pipeline and drives its parent port.
+            let upstream = matches!(binding, ChildMmapBinding::Pipelined(_))
+                .then(|| m_axi::wire_prefix(parent));
+            let bridge_base = async_mmap::bridge_base_from_m_axi_prefix(&m_axi_wire_prefix);
+            let shared = matches!(binding, ChildMmapBinding::Crossbar { .. });
+            // A memory several tasks share has a bridge per task, each named
+            // after its crossbar slave; an unshared one keeps the name the
+            // floorplan constrains.
+            let instance_name =
+                tapa_ir::async_mmap_bridge_instance_name(if shared { bridge_base } else { parent });
+            let Some(mm) = stage.modules.get_mut(stage.task_name) else {
+                return;
+            };
             bridge.add_signals(mm, bridge_base);
             mm.add_instance(
                 bridge.instance(

@@ -119,8 +119,9 @@ fn catalog_direct_mmap_rtl(
     data_width: u32,
     top_port: &str,
 ) -> Result<(u32, AxiChannelWidths, Option<String>), CodegenError> {
+    let child_port = tapa_ir::port::sanitize_array_name(&slave.port);
     let (id_width, enabled, bridge) = if child_category == ArgCategory::Mmap
-        || async_mmap::has_direct_m_axi_ports(module, &slave.port)
+        || async_mmap::has_direct_m_axi_ports(module, &child_port)
     {
         let rtl_prefix = crate::m_axi::wire_prefix(&slave.port);
         let id_width = validate_compact_m_axi_ports(module, interface, &rtl_prefix, data_width)?;
@@ -138,7 +139,7 @@ fn catalog_direct_mmap_rtl(
             ArgCategory::AsyncMmap,
             "direct child validator only permits mmap categories"
         );
-        let bridge = async_mmap::Bridge::from_child(module, &slave.port, data_width)
+        let bridge = async_mmap::Bridge::from_child(module, &child_port, data_width)
             .ok_or_else(|| invalid_direct_mmap(
                 interface,
                 &format!(
