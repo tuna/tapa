@@ -283,8 +283,15 @@ software ([Hybrid cosimulation](#hybrid-cosimulation));
 | Knob | Where | Effect |
 |---|---|---|
 | `[[tapa::frame(N)]]` | `istream`/`ostream` parameter of a leaf task | The port moves whole frames of `N` elements, and its stream must hold at least one: `tapa analyze` rejects a shallower stream on every target, since the AI Engine fills a frame before its reader sees any of it. On the AI Engine the frames arrive in tile memory, filled by DMA, instead of through the core's stream port. The body is unchanged. A final partial output frame is zero-padded; an input frame releases and discards unused padding when the task returns. On PL the port is an ordinary stream, and on Vitis a stream argument of the top that reaches it moves through a [ring](../concepts/streams.md#frames-from-and-to-the-host). Where both ends of a stream move frames, here or through `tapa::iframes` / `tapa::oframes`, they must agree on `N`. |
-| `tapa analyze --aie-plio TASK.PORT:W` | `istream`, `ostream`, `iframes` or `oframes` port of an AI Engine task | PLIO width `W` of 32, 64 or 128 bits for a boundary stream; the default is the element width, rounded up to one of these. |
+| `tapa analyze --aie-plio TASK.PORT:W` | `istream`, `ostream`, `iframes` or `oframes` port of an AI Engine task | Set the PLIO width `W` of each PL↔AI Engine crossing through this port to 32, 64 or 128 bits. The default rounds the element width up to one of these. |
 | `tapa analyze --aie-location TASK:COL,ROW[,INSTANCE]` | AI Engine leaf task | Pins one kernel to a tile. When the task runs in several instances, `INSTANCE` selects one by its zero-based index in task-graph order, across all parent instances. Repeating the same pin is harmless. Each instance can occupy only one tile and each tile can host only one instance. |
+
+A PLIO width can be set on a leaf port or an upper task port that forwards
+the stream. All settings on a single crossing must agree. For example,
+`--aie-plio Add.a:128` selects a 128-bit PLIO wherever `Add.a` reads a
+stream from the PL, including through an upper task. An instance reading
+from another AI Engine task keeps its internal connection. The PL kernel's
+AXIS port keeps the element width. `v++` connects the two interfaces by name.
 
 Placement and PLIO widths depend on the device, so they stay out of the
 source; a source annotated for the AI Engine still builds for PL when

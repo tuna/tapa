@@ -267,11 +267,10 @@ impl Port {
 impl AieStreamKind {
     /// PLIO beats have one, two or four words.
     fn plio(input: bool, bits: u64) -> Self {
-        let width = match bits {
-            ..=32 => 32,
-            33..=64 => 64,
-            _ => 128,
-        };
+        let width = PLIO_WIDTHS
+            .into_iter()
+            .find(|&width| u64::from(width) >= bits)
+            .expect("checked boundary width");
         Self::Plio { input, width }
     }
 
@@ -313,8 +312,9 @@ impl AieKernelPort {
     }
 }
 
-/// Widest boundary element: one 128-bit PLIO beat.
-const MAX_PLIO_BITS: u64 = 128;
+/// Legal PLIO beat widths in bits, in ascending order.
+pub const PLIO_WIDTHS: [u32; 3] = [32, 64, 128];
+const MAX_PLIO_BITS: u64 = PLIO_WIDTHS[PLIO_WIDTHS.len() - 1] as u64;
 
 impl AiePartition {
     /// The AI Engine partition of `graph`, or `None` when no task is on the
@@ -332,7 +332,7 @@ impl AiePartition {
         let pl_less = top.synth == SynthTarget::Aie;
         let mut builder = Builder {
             graph: &projected,
-            declarations: PortDeclarations::of_tasks(&projected.tasks),
+            declarations: PortDeclarations::of_tasks(&graph.tasks),
             top_frames,
             run_forever: false,
             path: String::new(),
@@ -348,6 +348,7 @@ impl AiePartition {
             pl_less,
         };
         partition.assign_locations(graph)?;
+        partition.assign_plio_widths(graph, &projected, &builder.declarations)?;
         partition.check_top_frames(&graph.top)?;
         partition.mark_cycles(&projected, top);
         Ok(Some(partition))
@@ -749,6 +750,90 @@ impl AiePartition {
         Ok(())
     }
 
+    /// Follow each crossing through its original stream bindings. A mixed
+    /// upper may carry a request even though inlining removed its ports.
+    fn assign_plio_widths(
+        &mut self,
+        graph: &TaskGraph,
+        projected: &TaskGraph,
+        declarations: &PortDeclarations<'_>,
+    ) -> Result<(), AieError> {
+        if !graph
+            .tasks
+            .values()
+            .flat_map(|t| &t.ports)
+            .any(|p| p.aie_plio.is_some())
+        {
+            return Ok(());
+        }
+        let mut plios = BTreeMap::new();
+        for stream in &mut self.streams {
+            if let AieStreamKind::Plio { input, width } = &mut stream.kind {
+                if stream.ring.is_none() {
+                    plios.insert(stream.fifo.as_str(), (*input, width, None));
+                }
+            }
+        }
+        let top = task(graph, &graph.top)?;
+        let mut path = String::new();
+        top.visit_instances(
+            (0, Some(top), BTreeMap::<&str, &str>::new()),
+            |(end, owner, bindings), (child, index, instance)| {
+                path.truncate(*end);
+                let def = task(graph, child)?;
+                let mut next = BTreeMap::new();
+                for (port, arg) in &instance.args {
+                    let Some(local) = arg.name().filter(|_| arg.cat.is_stream()) else {
+                        continue;
+                    };
+                    let Some(fifo) = bindings.get(local).copied().or_else(|| {
+                        (*owner)?.fifos.get(local)?.depth?;
+                        plios
+                            .get_key_value(scoped_name(&path, local).as_str())
+                            .map(|(&name, _)| name)
+                    }) else {
+                        continue;
+                    };
+                    let (input, width, previous) = plios.get_mut(fifo).expect("forwarded PLIO");
+                    if *input != arg.cat.is_input_stream() {
+                        continue;
+                    }
+                    next.insert(port.as_str(), fifo);
+                    let Some(bits) = declarations.port(child, port).and_then(|p| p.aie_plio) else {
+                        continue;
+                    };
+                    if !PLIO_WIDTHS.contains(&bits) {
+                        return Err(AieError(format!(
+                            "PLIO width of `{child}.{port}` is {bits}, expected 32, 64 or 128"
+                        )));
+                    }
+                    if let Some((parent, name)) = previous {
+                        if **width != bits {
+                            return Err(AieError(format!(
+                                "stream `{fifo}` has conflicting PLIO widths of {} for \
+                                 `{parent}.{name}` and {bits} for `{child}.{port}`",
+                                **width
+                            )));
+                        }
+                    }
+                    **width = bits;
+                    *previous = Some((child, port.as_str()));
+                }
+                // Only inlined tasks lift local FIFOs into the top scope.
+                let mixed = !projected.tasks.contains_key(child);
+                if def.level == TaskLevel::Lower || (!mixed && next.is_empty()) {
+                    return Ok(None);
+                }
+                if !path.is_empty() {
+                    path.push('_');
+                }
+                path.push_str(&instance.canonical_name(child, index));
+                Ok(Some((def, (path.len(), mixed.then_some(def), next))))
+            },
+            |_, _| Ok(()),
+        )
+    }
+
     /// Sets [`AieKernel::ordered`] on every kernel a stream cycle runs
     /// through, by way of other kernels or the top's PL instances.
     fn mark_cycles<'g>(&mut self, graph: &TaskGraph, top: &'g Task) {
@@ -1114,7 +1199,7 @@ impl<'g> Builder<'g> {
         let words = aie_port.aie_stream_words(child)?;
         let frame = aie_port.frame;
         let kind = if let Some(input) = plio_input {
-            AieStreamKind::plio(input, aie_port.aie_plio.map_or(bits, u64::from))
+            AieStreamKind::plio(input, bits)
         } else if let Some(fifo) = fifo {
             AieStreamKind::net(name, fifo, words)?
         } else {
@@ -1143,7 +1228,7 @@ impl<'g> Builder<'g> {
                 port.name
             ))
         })?;
-        if ![32, 64, 128].contains(&port.width) {
+        if !PLIO_WIDTHS.contains(&port.width) {
             return Err(AieError(format!(
                 "the async_mmap port `{}` of the AI Engine task `{task_name}` has {}-bit \
                  elements; an AI Engine memory element is 32, 64 or 128 bits, the widths \

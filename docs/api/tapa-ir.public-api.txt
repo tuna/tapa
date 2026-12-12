@@ -982,6 +982,7 @@ pub unsafe fn tapa_ir::aie::MemoryCrossing::clone_to_uninit(&self, *mut u8)
 impl<T> core::convert::From<T> for tapa_ir::aie::MemoryCrossing
 pub fn tapa_ir::aie::MemoryCrossing::from(T) -> T
 impl<T> serde_core::de::DeserializeOwned for tapa_ir::aie::MemoryCrossing where T: for<'de> serde_core::de::Deserialize<'de>
+pub const tapa_ir::aie::PLIO_WIDTHS: [u32; 3]
 pub mod tapa_ir::bindings
 pub struct tapa_ir::bindings::FifoEndpoint<'a>
 pub tapa_ir::bindings::FifoEndpoint::binding: core::option::Option<tapa_ir::bindings::PortBinding<'a>>

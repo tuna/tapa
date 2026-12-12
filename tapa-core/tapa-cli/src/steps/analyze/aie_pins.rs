@@ -3,6 +3,7 @@
 //! They land in the task graph exactly where synthesis and `aiesim` read
 //! them.
 
+use tapa_ir::aie::PLIO_WIDTHS;
 use tapa_ir::task::AieLocation;
 use tapa_ir::{Graph, SynthTarget, Task, TaskLevel};
 
@@ -50,7 +51,7 @@ pub fn parse_aie_plio(value: &str) -> std::result::Result<AiePlioArg, String> {
     let (endpoint, width) = value.rsplit_once(':').ok_or_else(usage)?;
     let (task, port) = endpoint.rsplit_once('.').ok_or_else(usage)?;
     let width = width.parse::<u32>().map_err(|_| usage())?;
-    if task.is_empty() || port.is_empty() || ![32, 64, 128].contains(&width) {
+    if task.is_empty() || port.is_empty() || !PLIO_WIDTHS.contains(&width) {
         return Err(usage());
     }
     Ok(AiePlioArg {

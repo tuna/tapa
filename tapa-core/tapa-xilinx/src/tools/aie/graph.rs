@@ -12,6 +12,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
 use tapa_ir::aie::package::{ScalarArg, GMIO_FRAMES_FILE};
+use tapa_ir::aie::PLIO_WIDTHS;
 use tapa_ir::port::sanitize_identifier_name;
 use tapa_ir::{
     AieKernel, AieMemoryPort, AiePartition, AiePortKind, AieStream, AieStreamKind, RingPlio,
@@ -572,6 +573,11 @@ impl GraphText<'_> {
         let name = &stream.name;
         let (input, kind, id, args, frame) = match stream.kind {
             AieStreamKind::Net { .. } => return Ok(()),
+            AieStreamKind::Plio { width, .. } if !PLIO_WIDTHS.contains(&width) => {
+                return Err(XilinxError::AieGraph(format!(
+                    "PLIO `{name}` has unsupported width {width}, expected 32, 64 or 128"
+                )));
+            }
             AieStreamKind::Plio { input, width } => (
                 input,
                 "plio",
@@ -1120,6 +1126,16 @@ mod tests {
             let error = render_graph(&graph, &options).unwrap_err().to_string();
             assert!(error.contains(expected), "{error}");
         }
+        let mut graph = partition();
+        graph.streams[0].kind = AieStreamKind::Plio {
+            input: true,
+            width: 96,
+        };
+        let error = render_graph(&graph, &options).expect_err("no adf::plio_96_bits");
+        assert!(
+            error.to_string().contains("unsupported width 96"),
+            "{error}"
+        );
     }
 
     fn render(sim: Option<SimMain>) -> GraphSources {

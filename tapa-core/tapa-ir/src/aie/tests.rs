@@ -204,6 +204,38 @@ fn upper_task_graph() -> TaskGraph {
 }
 
 #[test]
+fn plio_widths_follow_only_the_instances_on_each_crossing() {
+    let mut g = upper_task_graph();
+    let inc = g.tasks.get_mut("Inc").expect("leaf");
+    inc.ports[0].aie_plio = Some(128);
+    inc.ports[1].aie_plio = Some(32);
+    g.tasks.get_mut("Pipe").expect("upper").ports[1].aie_plio = Some(32);
+    g.validate().expect("stream graph");
+    let derive = |g: &TaskGraph| AiePartition::derive(g, TopFrames::Gmio);
+    let partition = derive(&g).expect("derive").expect("AI Engine");
+    let pl = partition.pl_projection(&g).expect("project");
+    for (name, width) in [("a_q", 128), ("c_q", 32)] {
+        let port = pl.tasks["Top"].port(name).expect("PL crossing");
+        assert_eq!((port.width, port.aie_plio), (64, Some(width)));
+    }
+    // Both Inc instances carry the settings. The net between them has
+    // no PLIO, so its ends' different settings cannot conflict.
+    assert!(partition
+        .streams
+        .iter()
+        .any(|s| matches!(s.kind, AieStreamKind::Net { depth_words: 16 })));
+    g.tasks.get_mut("Pipe").expect("upper").ports[0].aie_plio = Some(64);
+    let err = derive(&g).expect_err("conflicting requests for the same crossing");
+    assert!(
+        err.0.contains("Pipe.a") && err.0.contains("Inc.in"),
+        "{err}"
+    );
+    g.tasks.get_mut("Pipe").expect("upper").ports[0].aie_plio = Some(96);
+    let err = derive(&g).expect_err("explicit PLIO widths cannot be rounded");
+    assert!(err.0.contains("96"), "{err}");
+}
+
+#[test]
 fn an_upper_task_flattens_into_kernels_and_nets() {
     let mut g = upper_task_graph();
     // A PL-only stream in the top scope may reuse the AIE-local name `mid`.
@@ -492,7 +524,7 @@ fn an_upper_task_mixing_fabrics_is_inlined_into_its_parent() {
 /// is only the default its leaves inherit.
 #[test]
 fn a_pl_leaf_in_an_aie_upper_task_runs_on_the_pl() {
-    let g = graph(json!({
+    let mut g = graph(json!({
         "Top": {"level": "upper", "synth": "hls", "ports": [scalar("n")],
             "tasks": {
                 "Load": [{"args": {"out": arg("a_q", "ostream")}}],
@@ -513,6 +545,8 @@ fn a_pl_leaf_in_an_aie_upper_task_runs_on_the_pl() {
         "Inc": leaf(&json!([stream("istream", "in", 32), stream("ostream", "out", 64)]), "aie"),
         "Dbl": leaf(&json!([stream("istream", "in", 64), stream("ostream", "out", 32)]), "hls"),
     }));
+    // The mixed upper is inlined, but the width on its input survives.
+    g.tasks.get_mut("Pipe").expect("upper").ports[0].aie_plio = Some(128);
     let partition = AiePartition::derive(&g, TopFrames::Gmio)
         .expect("derive")
         .expect("aie");
@@ -535,7 +569,7 @@ fn a_pl_leaf_in_an_aie_upper_task_runs_on_the_pl() {
                 "a_q",
                 AieStreamKind::Plio {
                     input: true,
-                    width: 32
+                    width: 128
                 }
             ),
             (
