@@ -31,11 +31,12 @@ void VecAdd(tapa::istream<Vec3>& a, tapa::istream<Vec3>& b,
 void Pack(tapa::istream<Samples>& in, tapa::ostream<Packed>& out, int n) {
   for (int i = 0; i < n; ++i) {
     const auto x = tapa::min(in.read(), uint16_t{0xc123});
-    // Duplicate the first pair's second sample and rotate the upper half.
+    // Duplicate one sample, then rotate and square the upper half.
     auto lo = tapa::truncated<8>(x);
     auto hi = tapa::truncated<8, 16>(x);
     lo[0] = lo[1];
     hi.shift(hi[0]);
+    hi *= hi;
     auto words = tapa::bit_cast<Packed>(tapa::cat(lo, hi));
     auto result = tapa::max(uint32_t{0x40000000}, words);
     result += words[0] * words;

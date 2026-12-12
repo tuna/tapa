@@ -95,14 +95,15 @@ struct vec_product {
 
   TAPA_AIE_INLINE std::array<T, N> eval() const {
     std::array<T, N> out;
-    for (int i = 0; i < N; ++i) out[i] = lhs[i] * rhs[i];
+    for (int i = 0; i < N; ++i) out[i] = lane_product(lhs[i], rhs[i]);
     return out;
   }
   TAPA_AIE_INLINE std::array<T, N> mac(const std::array<T, N>& acc,
                                        bool sub) const {
     std::array<T, N> out;
     for (int i = 0; i < N; ++i) {
-      out[i] = sub ? acc[i] - lhs[i] * rhs[i] : acc[i] + lhs[i] * rhs[i];
+      const auto p = lane_product(lhs[i], rhs[i]);
+      out[i] = sub ? acc[i] - p : acc[i] + p;
     }
     return out;
   }

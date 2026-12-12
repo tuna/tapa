@@ -171,38 +171,45 @@ struct vec_t : protected std::array<T, N> {
   TAPA_VEC_DEFINE_OP(~)
 #undef TAPA_VEC_DEFINE_OP
 
-#define TAPA_VEC_DEFINE_OP(op)                                            \
-  template <typename U>                                                   \
-  vec_t operator op(const U& rhs) const {                                 \
-    TAPA_VEC_INLINE;                                                      \
-    vec_t result;                                                         \
-    for (size_type i = 0; i < N; ++i) {                                   \
-      TAPA_VEC_UNROLL;                                                    \
-      result.set(i, get(i) op internal::vec_operand<U, N>::lane(rhs, i)); \
-    }                                                                     \
-    return result;                                                        \
-  }                                                                       \
-  template <typename U>                                                   \
-  vec_t& operator op## = (const U& rhs) {                                 \
-    TAPA_VEC_INLINE;                                                      \
-    using Operand = internal::vec_operand<U, N>;                          \
-    const auto& value = Operand::capture(rhs);                            \
-    for (size_type i = 0; i < N; ++i) {                                   \
-      TAPA_VEC_UNROLL;                                                    \
-      set(i, get(i) op Operand::lane(value, i));                          \
-    }                                                                     \
-    return *this;                                                         \
+#define TAPA_VEC_BINARY_OPS(M)       \
+  M(+, x + y)                        \
+  M(-, x - y)                        \
+  M(*, internal::lane_product(x, y)) \
+  M(/, x / y)                        \
+  M(%, x % y)                        \
+  M(&, (x & y))                      \
+  M(|, x | y)                        \
+  M(^, x ^ y)                        \
+  M(<<, x << y)                      \
+  M(>>, x >> y)
+
+#define TAPA_VEC_DEFINE_OP(op, expr)                             \
+  template <typename U>                                          \
+  vec_t operator op(const U& rhs) const {                        \
+    TAPA_VEC_INLINE;                                             \
+    vec_t result;                                                \
+    for (size_type i = 0; i < N; ++i) {                          \
+      TAPA_VEC_UNROLL;                                           \
+      const auto& x = get(i);                                    \
+      const auto& y = internal::vec_operand<U, N>::lane(rhs, i); \
+      result.set(i, expr);                                       \
+    }                                                            \
+    return result;                                               \
+  }                                                              \
+  template <typename U>                                          \
+  vec_t& operator op## = (const U& rhs) {                        \
+    TAPA_VEC_INLINE;                                             \
+    using Operand = internal::vec_operand<U, N>;                 \
+    const auto& value = Operand::capture(rhs);                   \
+    for (size_type i = 0; i < N; ++i) {                          \
+      TAPA_VEC_UNROLL;                                           \
+      const auto& x = get(i);                                    \
+      const auto& y = Operand::lane(value, i);                   \
+      set(i, expr);                                              \
+    }                                                            \
+    return *this;                                                \
   }
-  TAPA_VEC_DEFINE_OP(+)
-  TAPA_VEC_DEFINE_OP(-)
-  TAPA_VEC_DEFINE_OP(*)
-  TAPA_VEC_DEFINE_OP(/)
-  TAPA_VEC_DEFINE_OP(%)
-  TAPA_VEC_DEFINE_OP(&)
-  TAPA_VEC_DEFINE_OP(|)
-  TAPA_VEC_DEFINE_OP(^)
-  TAPA_VEC_DEFINE_OP(<<)
-  TAPA_VEC_DEFINE_OP(>>)
+  TAPA_VEC_BINARY_OPS(TAPA_VEC_DEFINE_OP)
 #undef TAPA_VEC_DEFINE_OP
 
   /// Shifts all elements left by 1, discarding [0] and placing @p val at [N-1].
@@ -232,7 +239,7 @@ struct vec_t : protected std::array<T, N> {
 };
 
 // Leave ostream insertion and vector-left operations to their own overloads.
-#define TAPA_VEC_DEFINE_OP(op)                                                 \
+#define TAPA_VEC_DEFINE_OP(op, expr)                                           \
   template <typename T, int N, typename T2,                                    \
             typename = std::enable_if_t<internal::vec_operand<T2, N>::scalar>> \
   vec_t<T, N> operator op(const T2& lhs, const vec_t<T, N>& rhs) {             \
@@ -240,21 +247,15 @@ struct vec_t : protected std::array<T, N> {
     vec_t<T, N> result;                                                        \
     for (int i = 0; i < N; ++i) {                                              \
       TAPA_VEC_UNROLL;                                                         \
-      result.set(i, lhs op rhs[i]);                                            \
+      const auto& x = lhs;                                                     \
+      const auto& y = rhs[i];                                                  \
+      result.set(i, expr);                                                     \
     }                                                                          \
     return result;                                                             \
   }
-TAPA_VEC_DEFINE_OP(+)
-TAPA_VEC_DEFINE_OP(-)
-TAPA_VEC_DEFINE_OP(*)
-TAPA_VEC_DEFINE_OP(/)
-TAPA_VEC_DEFINE_OP(%)
-TAPA_VEC_DEFINE_OP(&)
-TAPA_VEC_DEFINE_OP(|)
-TAPA_VEC_DEFINE_OP(^)
-TAPA_VEC_DEFINE_OP(<<)
-TAPA_VEC_DEFINE_OP(>>)
+TAPA_VEC_BINARY_OPS(TAPA_VEC_DEFINE_OP)
 #undef TAPA_VEC_DEFINE_OP
+#undef TAPA_VEC_BINARY_OPS
 
 #define TAPA_VEC_DEFINE_FUNC(func)    \
   template <typename T, int N>        \

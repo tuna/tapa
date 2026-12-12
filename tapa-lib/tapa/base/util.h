@@ -17,6 +17,20 @@ namespace tapa {
 
 namespace internal {
 
+// Two uint16_t samples promote to signed int before multiplication, which
+// cannot hold 65535 * 65535. Use unsigned arithmetic for that product, even
+// when one sample is a scalar. Preserve wider and user-defined operands.
+template <typename L, typename R>
+inline constexpr auto lane_product(const L& x, const R& y) {
+  constexpr bool widen =
+      std::is_integral<L>::value && std::is_integral<R>::value &&
+      (std::is_same<L, uint16_t>::value || std::is_same<R, uint16_t>::value) &&
+      std::is_same<decltype(x * y), int>::value;
+  using X = std::conditional_t<widen, uint32_t, const L&>;
+  using Y = std::conditional_t<widen, uint32_t, const R&>;
+  return static_cast<X>(x) * static_cast<Y>(y);
+}
+
 // Native bit-precise integers have a padded object layout, just like
 // arbitrary-precision classes, but no static width member.
 template <typename T>

@@ -177,21 +177,23 @@ TAPA_VEC_FUNC std::pair<vec_t<T, N>, vec_t<T, N>> interleave_unzip(
   return result;
 }
 
-#define TAPA_VEC_DEFINE_FUNC(func, op)                                    \
-  template <typename T>                                                   \
-  TAPA_VEC_FUNC T func(const vec_t<T, 1>& vec) {                          \
-    TAPA_VEC_INLINE;                                                      \
-    return vec[0];                                                        \
-  }                                                                       \
-  template <typename T, int N>                                            \
-  TAPA_VEC_FUNC T func(const vec_t<T, N>& vec) {                          \
-    TAPA_VEC_INLINE;                                                      \
-    return func(truncated<N / 2>(vec)) op func(truncated<N / 2, N>(vec)); \
+#define TAPA_VEC_DEFINE_FUNC(func, expr)         \
+  template <typename T>                          \
+  TAPA_VEC_FUNC T func(const vec_t<T, 1>& vec) { \
+    TAPA_VEC_INLINE;                             \
+    return vec[0];                               \
+  }                                              \
+  template <typename T, int N>                   \
+  TAPA_VEC_FUNC T func(const vec_t<T, N>& vec) { \
+    TAPA_VEC_INLINE;                             \
+    const T x = func(truncated<N / 2>(vec));     \
+    const T y = func(truncated<N / 2, N>(vec));  \
+    return expr;                                 \
   }
 #if !defined(TAPA_TARGET_AIE_)
-TAPA_VEC_DEFINE_FUNC(sum, +)
+TAPA_VEC_DEFINE_FUNC(sum, x + y)
 #endif
-TAPA_VEC_DEFINE_FUNC(product, *)
+TAPA_VEC_DEFINE_FUNC(product, internal::lane_product(x, y))
 #undef TAPA_VEC_DEFINE_FUNC
 
 }  // namespace tapa

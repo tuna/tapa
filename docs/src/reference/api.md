@@ -410,7 +410,8 @@ On the [AI Engine](../howto/aie.md#vector-lanes), a native vector's
 mutable subscript returns a lane proxy. Assign to it directly or use
 `get(i)` to capture a scalar before changing the vector. Unsigned lanes
 keep their unsigned values for scalar access and for `tapa::min` and
-`tapa::max`.
+`tapa::max`. When two `uint16_t` lanes multiply, the result keeps the low
+16 bits of the unsigned product on every target, including in `product(v)`.
 
 These lane operations work on the host, in HLS and on the AI Engine.
 
