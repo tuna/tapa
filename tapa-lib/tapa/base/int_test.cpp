@@ -487,6 +487,12 @@ TEST(IntTest, BitAssignmentUsesTheWholeSourceValue) {
   tapa::u<4> zero = 0;
   flags[3] = zero;
   EXPECT_EQ(flags, 0);
+
+  tapa::u<130> wide = 0;
+  wide[129] = true;
+  flags[3] = wide(129, 5);
+  flags[4] = 0.5;
+  EXPECT_EQ(flags, 24);
 }
 
 TEST(IntTest, SlicesWiderThan64BitsKeepEveryBit) {

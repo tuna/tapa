@@ -1127,25 +1127,30 @@ class bit_ref {
   }
 
   operator bool() const { return ref_.get_bit(idx_); }  // NOLINT
+  // Test the complete source before any conversion to an integer or
+  // narrowing to a limb. Both 0.5 and a high-only slice set the bit.
   bit_ref& operator=(uint64_t value) {
     ref_.set_bit(idx_, value != 0);
     return *this;
+  }
+  template <typename T,
+            typename = std::enable_if_t<internal::is_builtin_int<T>::value ||
+                                        std::is_floating_point<T>::value>>
+  bit_ref& operator=(T value) {
+    return *this = static_cast<uint64_t>(value != 0);
   }
   bit_ref& operator|=(bool b) { return *this = ref_.get_bit(idx_) | b; }
   bit_ref& operator&=(bool b) { return *this = ref_.get_bit(idx_) & b; }
   bit_ref& operator^=(bool b) { return *this = ref_.get_bit(idx_) ^ b; }
   template <int W2, bool S2>
   bit_ref& operator=(const int_base<W2, S2>& x) {
-    // The vendor's ap_bit_ref assigns `val != 0`, so an even non-zero
-    // source such as a 2-bit mask sets the bit; taking bit 0 would clear
-    // it and diverge from synthesis.
-    ref_.set_bit(idx_, !x.is_zero());
-    return *this;
+    return *this = !x.is_zero();
   }
-  bit_ref& operator=(const bit_ref& o) {
-    ref_.set_bit(idx_, static_cast<bool>(o));
-    return *this;
+  template <int W2, bool S2>
+  bit_ref& operator=(const range_ref<W2, S2>& x) {
+    return *this = x.value();
   }
+  bit_ref& operator=(const bit_ref& o) { return *this = static_cast<bool>(o); }
 
  private:
   int_base<W, S>& ref_;

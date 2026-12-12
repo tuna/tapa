@@ -444,6 +444,8 @@ Semantics mirror the vendor types:
 - Shifting by a negative amount shifts the other way.
 - Slice assignments read the entire source before writing. If a
   `tapa::u<8>` named `x` holds 5, then `x(7, 1) = x` leaves it holding 11.
+- Assigning to a single bit tests the whole source for a nonzero value.
+  Both `x[0] = 2` and `x[0] = 0.5` set the bit.
 
 The full surface covers construction from builtins/floats, arithmetic and bitwise operators with builtin mixing, slicing (`x(hi, lo)`, `x.range<Hi, Lo>()`), bit select (`x[i]`, `x.set_bit(i, v)`), concatenation (`tapa::concat(a, b)` and the `(a, b)` form), reductions (`and_reduce`, `or_reduce`, `xor_reduce`, and their complements), conversions (`to_int64`, `to_uint64`, `to_double`, implicit `RetType`), and `reverse()`.
 
