@@ -37,20 +37,12 @@ pub const WIRE_CAPACITY_INF: u64 = 100_000_000;
 /// An omitted direction defaults to [`WIRE_CAPACITY_INF`] — a boundary with no
 /// declared cap does not constrain routing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(default, deny_unknown_fields)]
 pub struct DirCaps {
-    #[serde(default = "wire_cap_inf")]
     pub north: u64,
-    #[serde(default = "wire_cap_inf")]
     pub south: u64,
-    #[serde(default = "wire_cap_inf")]
     pub east: u64,
-    #[serde(default = "wire_cap_inf")]
     pub west: u64,
-}
-
-fn wire_cap_inf() -> u64 {
-    WIRE_CAPACITY_INF
 }
 
 impl Default for DirCaps {
@@ -171,25 +163,15 @@ pub enum PlacementStyle {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PlannedResources(Vec<Resource>);
 
-/// The table wire names of the resource classes, in canonical order.
-const RESOURCE_TABLE_NAMES: [(&str, Resource); 5] = [
-    ("lut", Resource::Lut),
-    ("ff", Resource::Ff),
-    ("dsp", Resource::Dsp),
-    ("bram_18k", Resource::Bram18k),
-    ("uram", Resource::Uram),
-];
-
 impl PlannedResources {
-    /// Every class — the value an omitted table field means.
-    fn all() -> Self {
-        Self(
-            RESOURCE_TABLE_NAMES
-                .iter()
-                .map(|&(_, resource)| resource)
-                .collect(),
-        )
-    }
+    // Device table order differs from the ILP's iteration order.
+    const ORDER: [Resource; Resource::ALL.len()] = [
+        Resource::Lut,
+        Resource::Ff,
+        Resource::Dsp,
+        Resource::Bram18k,
+        Resource::Uram,
+    ];
 
     /// Whether this table budgets `resource` for placement.
     #[must_use]
@@ -200,43 +182,34 @@ impl PlannedResources {
 
 impl Default for PlannedResources {
     fn default() -> Self {
-        Self::all()
+        Self(Self::ORDER.to_vec())
     }
 }
 
 impl Serialize for PlannedResources {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.collect_seq(self.0.iter().map(|&resource| table_name(resource)))
+        serializer.collect_seq(self.0.iter().copied().map(table_name))
     }
 }
 
-/// The wire name of `resource`; every [`Resource`] has one.
-fn table_name(resource: Resource) -> &'static str {
-    RESOURCE_TABLE_NAMES
-        .iter()
-        .find(|&(_, candidate)| *candidate == resource)
-        .expect("every Resource has a table name")
-        .0
+fn table_name(resource: Resource) -> String {
+    resource.name().to_ascii_lowercase()
 }
 
 impl<'de> Deserialize<'de> for PlannedResources {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        Vec::<String>::deserialize(deserializer)?
-            .iter()
-            .map(|name| {
-                RESOURCE_TABLE_NAMES
-                    .iter()
-                    .find(|&&(wire, _)| wire == name)
-                    .map(|&(_, resource)| resource)
-                    .ok_or_else(|| {
-                        serde::de::Error::invalid_value(
-                            serde::de::Unexpected::Str(name),
-                            &"a planned resource name: lut, ff, dsp, bram_18k, uram",
-                        )
-                    })
-            })
-            .collect::<Result<Vec<_>, _>>()
-            .map(Self)
+        let names = Self::ORDER.map(table_name);
+        let mut resources = Vec::new();
+        for name in Vec::<String>::deserialize(deserializer)? {
+            let Some(index) = names.iter().position(|wire| wire == &name) else {
+                return Err(serde::de::Error::invalid_value(
+                    serde::de::Unexpected::Str(&name),
+                    &format!("a planned resource name: {}", names.join(", ")).as_str(),
+                ));
+            };
+            resources.push(Self::ORDER[index]);
+        }
+        Ok(Self(resources))
     }
 }
 
@@ -563,11 +536,7 @@ impl Device {
     fn validate_anchors(&self) -> Result<(), DeviceValidationError> {
         let mut anchor_tags = std::collections::BTreeSet::new();
         for anchor in &self.anchors {
-            let matches = self
-                .slots
-                .iter()
-                .filter(|slot| slot.tags.iter().any(|tag| tag == &anchor.tag))
-                .count();
+            let matches = self.slots_with_tag(&anchor.tag).count();
             if matches != 1 || !anchor_tags.insert(anchor.tag.as_str()) {
                 return Err(DeviceValidationError::InvalidAnchorTag {
                     tag: anchor.tag.clone(),
