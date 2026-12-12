@@ -463,7 +463,11 @@ fn two_slot_golden_device() -> Device {
 }
 
 /// The capacities of every region a domain list mentions.
-fn domain_areas(device: &Device, domains: &[Vec<Coor>]) -> RegionAreas {
+fn domain_budgets(
+    device: &Device,
+    domains: &[Vec<Coor>],
+    limits: &RegionResourceLimits,
+) -> RegionBudgets {
     let regions: Vec<Coor> = domains
         .iter()
         .flatten()
@@ -471,7 +475,11 @@ fn domain_areas(device: &Device, domains: &[Vec<Coor>]) -> RegionAreas {
         .collect::<BTreeSet<_>>()
         .into_iter()
         .collect();
-    region_areas(device, &regions).expect("region areas")
+    derate(
+        &region_capacities(device, &regions).expect("capacities"),
+        DEFAULT_USAGE_LIMIT,
+        limits,
+    )
 }
 
 fn two_slot_golden_model(graph: &FloorGraph) -> FloorplanModel {
@@ -483,15 +491,13 @@ fn two_slot_golden_model(graph: &FloorGraph) -> FloorplanModel {
         graph,
         &device,
         &domains,
-        &domain_areas(&device, &domains),
+        &domain_budgets(&device, &domains, &RegionResourceLimits::default()),
         &[Cut {
             name: "y=0".to_string(),
             lhs: vec![bottom],
             rhs: vec![top],
             capacity: 34,
         }],
-        DEFAULT_USAGE_LIMIT,
-        &RegionResourceLimits::default(),
     )
     .expect("golden model")
 }
@@ -671,10 +677,8 @@ fn anchor_objective_prices_quarter_unit_site_offsets() {
         &graph,
         &device,
         &domains,
-        &domain_areas(&device, &domains),
+        &domain_budgets(&device, &domains, &RegionResourceLimits::default()),
         &[],
-        DEFAULT_USAGE_LIMIT,
-        &RegionResourceLimits::default(),
     )
     .expect("model");
 
@@ -783,16 +787,12 @@ fn sparse_domains_encode_exact_terminals() {
     let graph = mmap_floor_graph();
     let device = select_device("u280").expect("u280");
     let regions = atomic_regions(&device);
-    let domains = candidate_domains(
-        &graph,
-        &device,
-        &regions,
-        &region_areas(&device, &regions).expect("region areas"),
+    let budgets = derate(
+        &region_capacities(&device, &regions).expect("capacities"),
         DEFAULT_USAGE_LIMIT,
-        None,
         &RegionResourceLimits::default(),
-    )
-    .expect("domains");
+    );
+    let domains = candidate_domains(&graph, &device, &budgets, None).expect("domains");
 
     let reader = graph.index_of("R_0").expect("reader");
     assert_eq!(
@@ -812,10 +812,8 @@ fn sparse_domains_encode_exact_terminals() {
         &graph,
         &device,
         &domains,
-        &domain_areas(&device, &domains),
+        &budgets,
         &find_cuts_for_regions(&device, &regions),
-        DEFAULT_USAGE_LIMIT,
-        &RegionResourceLimits::default(),
     )
     .expect("model");
     let x_count = model
@@ -839,10 +837,8 @@ fn sparse_domains_encode_exact_terminals() {
         &stream_graph,
         &device,
         &sparse_domains,
-        &domain_areas(&device, &sparse_domains),
+        &domain_budgets(&device, &sparse_domains, &RegionResourceLimits::default()),
         &[],
-        DEFAULT_USAGE_LIMIT,
-        &RegionResourceLimits::default(),
     )
     .expect("sparse model");
     let y_count = sparse_model
@@ -968,24 +964,18 @@ fn multilevel_infeasible_refinement_reuses_the_flat_atomic_formulation() {
     );
     let constraints = exact_resource_cap_limits(&device, block_limit);
     let regions = atomic_regions(&device);
-    let domains = candidate_domains(
-        &graph,
-        &device,
-        &regions,
-        &region_areas(&device, &regions).expect("region areas"),
+    let budgets = derate(
+        &region_capacities(&device, &regions).expect("capacities"),
         logic_limit,
-        None,
         &constraints,
-    )
-    .expect("flat domains");
+    );
+    let domains = candidate_domains(&graph, &device, &budgets, None).expect("flat domains");
     let expected = FloorplanModel::build(
         &graph,
         &device,
         &domains,
-        &domain_areas(&device, &domains),
+        &budgets,
         &find_cuts_for_regions(&device, &regions),
-        logic_limit,
-        &constraints,
     )
     .expect("flat model");
     assert_eq!(
@@ -1005,10 +995,8 @@ fn readback_rejects_missing_and_fractional_assignments() {
         &graph,
         &device,
         &domains,
-        &domain_areas(&device, &domains),
+        &domain_budgets(&device, &domains, &RegionResourceLimits::default()),
         &[],
-        DEFAULT_USAGE_LIMIT,
-        &RegionResourceLimits::default(),
     )
     .expect("model");
 
@@ -1050,10 +1038,8 @@ fn resource_overrides_use_total_region_capacity() {
         &graph,
         &device,
         &domains,
-        &domain_areas(&device, &domains),
+        &domain_budgets(&device, &domains, &constraints),
         &[],
-        DEFAULT_USAGE_LIMIT,
-        &constraints,
     )
     .expect("model");
     let total_lut = device.island_area(&region).expect("area").lut.as_f64();
@@ -1284,10 +1270,8 @@ fn rectangular_centroid_coefficients_preserve_half_units() {
         &graph,
         &device,
         &domains,
-        &domain_areas(&device, &domains),
+        &domain_budgets(&device, &domains, &RegionResourceLimits::default()),
         &[],
-        DEFAULT_USAGE_LIMIT,
-        &RegionResourceLimits::default(),
     )
     .expect("model");
     assert!(

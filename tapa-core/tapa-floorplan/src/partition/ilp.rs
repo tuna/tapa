@@ -59,12 +59,29 @@ pub enum PartitionStrategy {
     MultiLevel,
 }
 
-/// One partition iteration's regions and their summed slot capacities.
-///
-/// Every rung of the utilization ladder filters candidates and builds resource
-/// rows over the same regions, so the areas are resolved once per iteration
-/// rather than once per (vertex, region, rung).
-type RegionAreas = BTreeMap<Coor, Area>;
+/// Capacities shared by candidate selection, LP rows and diagnostics. Only
+/// the fabric resources are derated. NMUs are discrete NoC sites.
+#[derive(Clone, Copy)]
+struct RegionBudget {
+    area: Area,
+    nmus: u64,
+    has_fabric: bool,
+}
+
+impl RegionBudget {
+    fn fits(&self, device: &Device, vertex: &Vertex) -> bool {
+        // Even a weightless vertex needs actual fabric. A usable region
+        // derated to zero can still host it.
+        self.has_fabric
+            && u64::from(vertex.nmus) <= self.nmus
+            && Resource::ALL
+                .into_iter()
+                .filter(|&resource| device.plans_resource(resource))
+                .all(|resource| resource.amount(&vertex.area) <= resource.amount(&self.area))
+    }
+}
+
+type RegionBudgets = BTreeMap<Coor, RegionBudget>;
 
 /// Per-region, per-resource fractional limits.
 type RegionResourceLimits = BTreeMap<Coor, BTreeMap<Resource, f64>>;
@@ -410,14 +427,21 @@ fn validate_limit(
 
 /// Resolve every region's capacity once, failing on a region the device model
 /// does not cover.
-fn region_areas(device: &Device, regions: &[Coor]) -> Result<RegionAreas, IlpError> {
+fn region_capacities(device: &Device, regions: &[Coor]) -> Result<RegionBudgets, IlpError> {
     regions
         .iter()
         .map(|region| {
             let area = device
                 .island_area(region)
                 .ok_or_else(|| IlpError::InvalidRegion(region.region_name()))?;
-            Ok((*region, area))
+            Ok((
+                *region,
+                RegionBudget {
+                    area,
+                    nmus: device.region_nmus(region),
+                    has_fabric: device.region_has_fabric(region),
+                },
+            ))
         })
         .collect()
 }
@@ -518,14 +542,13 @@ fn solve_iteration(
     // Cuts depend only on the iteration's regions, not on the derating being
     // searched; compute them once.
     let cuts = find_cuts_for_regions(device, regions);
-    let areas = region_areas(device, regions)?;
+    let capacities = region_capacities(device, regions)?;
     let ladder = usage_ladder(base_usage_limit, config.retry_ceiling);
     let probe = |rung: usize| {
         attempt_placement(
             graph,
             device,
-            regions,
-            &areas,
+            &capacities,
             parents,
             config,
             &cuts,
@@ -614,8 +637,7 @@ fn finish_iteration(
 fn attempt_placement(
     graph: &FloorGraph,
     device: &Device,
-    regions: &[Coor],
-    areas: &RegionAreas,
+    capacities: &RegionBudgets,
     parents: Option<&[Coor]>,
     config: &PlacementConfig,
     cuts: &[Cut],
@@ -623,15 +645,8 @@ fn attempt_placement(
     solver: &dyn Solver,
     opts: &SolveOpts,
 ) -> Result<Rung, IlpError> {
-    let domains = match candidate_domains(
-        graph,
-        device,
-        regions,
-        areas,
-        usage_limit,
-        parents,
-        &config.max_resource_limits,
-    ) {
+    let budgets = derate(capacities, usage_limit, &config.max_resource_limits);
+    let domains = match candidate_domains(graph, device, &budgets, parents) {
         Ok(domains) => domains,
         // An empty domain may be a derating that is merely too strict, or a
         // permanent parent or memory conflict. Either way nothing places
@@ -642,15 +657,7 @@ fn attempt_placement(
         Err(error) => return Err(error),
     };
 
-    let model = FloorplanModel::build(
-        graph,
-        device,
-        &domains,
-        areas,
-        cuts,
-        usage_limit,
-        &config.max_resource_limits,
-    )?;
+    let model = FloorplanModel::build(graph, device, &domains, &budgets, cuts)?;
     let solution = solver.solve(&model.lp, opts)?;
     if solution.is_found() {
         return Ok(Rung::Placed(Box::new(FeasibleRung {
@@ -665,14 +672,8 @@ fn attempt_placement(
         LpStatus::Infeasible => {
             log::info!("placement infeasible at usage limit {usage_limit:.2}");
             Ok(Rung::Infeasible(IlpError::Infeasible {
-                limit: config.retry_ceiling,
-                demand: describe_demand(
-                    device,
-                    graph,
-                    areas,
-                    config.retry_ceiling,
-                    &config.max_resource_limits,
-                ),
+                limit: usage_limit,
+                demand: describe_demand(device, graph, &budgets),
             }))
         }
         LpStatus::NotSolved | LpStatus::Unbounded => Err(IlpError::NoIncumbent(solution.status)),
@@ -689,13 +690,7 @@ fn attempt_placement(
 /// the whole budget at `usage_limit`. A resource over budget is a definitive
 /// explanation; if none is, the binding constraint is the wire-capacity cuts or
 /// per-slot packing, and the message says so instead of inventing a cause.
-fn describe_demand(
-    device: &Device,
-    graph: &FloorGraph,
-    areas: &RegionAreas,
-    usage_limit: f64,
-    constraints: &RegionResourceLimits,
-) -> String {
+fn describe_demand(device: &Device, graph: &FloorGraph, budgets: &RegionBudgets) -> String {
     let mut worst: Option<(Resource, u64, u64)> = None;
     for resource in Resource::ALL {
         if !device.plans_resource(resource) {
@@ -706,12 +701,9 @@ fn describe_demand(
             .iter()
             .map(|vertex| resource.amount(&vertex.area))
             .sum();
-        let supply: u64 = areas
-            .iter()
-            .map(|(region, total)| {
-                let limit = lookup_limit(constraints, region, resource).unwrap_or(usage_limit);
-                scaled_amount(resource.amount(total), limit)
-            })
+        let supply: u64 = budgets
+            .values()
+            .map(|budget| resource.amount(&budget.area))
             .sum();
         if demand > supply
             && worst.is_none_or(|(_, worst_demand, worst_supply)| {
@@ -739,69 +731,30 @@ fn describe_demand(
 fn candidate_domains(
     graph: &FloorGraph,
     device: &Device,
-    regions: &[Coor],
-    areas: &RegionAreas,
-    usage_limit: f64,
+    budgets: &RegionBudgets,
     parents: Option<&[Coor]>,
-    constraints: &RegionResourceLimits,
 ) -> Result<Vec<Vec<Coor>>, IlpError> {
     let mut domains = Vec::with_capacity(graph.vertices().len());
-
     for (index, vertex) in graph.vertices().iter().enumerate() {
         let parent = parents.map(|assignments| &assignments[index]);
-        let mut candidates = Vec::new();
-
-        for &region in regions {
-            if let Some(parent) = parent {
-                if !region.is_inside(parent) {
-                    continue;
-                }
-            }
-            if let Some(tag) = vertex.required_tag.as_deref() {
-                if !region_has_tag(device, &region, tag) {
-                    continue;
-                }
-            }
-
-            let total = areas
-                .get(&region)
-                .ok_or_else(|| IlpError::InvalidRegion(region.region_name()))?;
-            // A region without fabric (V80 SLR0 outside `pblock_slash`, a
-            // shell-only slot) is no placement region at all, even for a
-            // weightless vertex: its cells would be constrained outside the
-            // user region.
-            if !device.region_has_fabric(&region) {
-                continue;
-            }
-            let available = scaled_area_with_overrides(*total, usage_limit, constraints, &region);
-            // A zero-area vertex fits even on a slot whose derated area
-            // scaled to zero (0 <= 0); only the fitting check decides.
-            if !area_fits_on_device(device, vertex.area, available)
-                || u64::from(vertex.nmus) > device.region_nmus(&region)
-            {
-                continue;
-            }
-            candidates.push(region);
-        }
-
-        candidates.sort_unstable();
-        candidates.dedup();
+        let tag = vertex.required_tag.as_deref();
+        // The budget map is already unique and in x-major candidate order.
+        let candidates: Vec<_> = budgets
+            .iter()
+            .filter(|(region, budget)| {
+                parent.is_none_or(|parent| region.is_inside(parent))
+                    && tag.is_none_or(|tag| region_has_tag(device, region, tag))
+                    && budget.fits(device, vertex)
+            })
+            .map(|(&region, _)| region)
+            .collect();
         if candidates.is_empty() {
-            // An anchored vertex has few admissible regions, so "nowhere to
-            // go" deserves a cause-specific message rather than the generic
-            // no-candidates one.
-            if let Some(tag) = vertex.required_tag.as_deref() {
-                let ctx = DomainContext {
-                    device,
-                    regions,
-                    areas,
-                    usage_limit,
-                    constraints,
-                };
+            if let Some(tag) = tag {
                 return Err(anchor_unplaceable_error(
                     vertex,
                     tag,
-                    &ctx,
+                    device,
+                    budgets,
                     parent.is_some(),
                 ));
             }
@@ -825,18 +778,27 @@ pub(crate) fn scaled_area(area: Area, limit: f64) -> Area {
     Area::from_amounts(|resource| scaled_amount(resource.amount(&area), limit))
 }
 
-fn scaled_area_with_overrides(
-    area: Area,
-    default_limit: f64,
+/// Apply each region's resource limits once per rung. Filtering and
+/// resource rows must use the same whole-unit floor.
+fn derate(
+    capacities: &RegionBudgets,
+    default: f64,
     limits: &RegionResourceLimits,
-    region: &Coor,
-) -> Area {
-    Area::from_amounts(|resource| {
-        scaled_amount(
-            resource.amount(&area),
-            lookup_limit(limits, region, resource).unwrap_or(default_limit),
-        )
-    })
+) -> RegionBudgets {
+    capacities
+        .iter()
+        .map(|(&region, &budget)| {
+            let overrides = limits.get(&region);
+            let area = Area::from_amounts(|resource| {
+                let limit = overrides
+                    .and_then(|values| values.get(&resource))
+                    .copied()
+                    .unwrap_or(default);
+                scaled_amount(resource.amount(&budget.area), limit)
+            });
+            (region, RegionBudget { area, ..budget })
+        })
+        .collect()
 }
 
 #[allow(
@@ -849,16 +811,6 @@ fn scaled_amount(amount: u64, limit: f64) -> u64 {
     (amount as f64 * limit) as u64
 }
 
-/// What [`candidate_domains`] knows about the placement problem, bundled so
-/// the cause-specific error construction stays under the argument ceiling.
-struct DomainContext<'a> {
-    device: &'a Device,
-    regions: &'a [Coor],
-    areas: &'a RegionAreas,
-    usage_limit: f64,
-    constraints: &'a RegionResourceLimits,
-}
-
 /// The [`IlpError::AnchorUnplaceable`] for an anchored vertex whose domain
 /// came back empty, with the cause spelled out. The ladder retries this like
 /// any empty domain — the derated availability grows with the rung — so the
@@ -867,20 +819,13 @@ struct DomainContext<'a> {
 fn anchor_unplaceable_error(
     vertex: &Vertex,
     tag: &str,
-    ctx: &DomainContext<'_>,
+    device: &Device,
+    budgets: &RegionBudgets,
     externally_pinned: bool,
 ) -> IlpError {
-    let DomainContext {
-        device,
-        regions,
-        areas,
-        usage_limit,
-        constraints,
-    } = *ctx;
-    let tagged: Vec<Coor> = regions
+    let tagged: Vec<_> = budgets
         .iter()
-        .copied()
-        .filter(|region| region_has_tag(device, region, tag))
+        .filter(|(region, _)| region_has_tag(device, region, tag))
         .collect();
     if tagged.is_empty() {
         return IlpError::AnchorUnplaceable(format!(
@@ -892,20 +837,13 @@ fn anchor_unplaceable_error(
     }
     let where_ = tagged
         .iter()
-        .map(Coor::region_name)
+        .map(|(region, _)| region.region_name())
         .collect::<Vec<_>>()
         .join(", ");
     // The parent row assignment is re-applied on every rung, so if the vertex
     // fits a tagged region at this limit and still has no candidate, it is
     // the binding constraint, not capacity.
-    let fits_somewhere = tagged.iter().any(|region| {
-        areas.get(region).is_some_and(|total| {
-            area_fits(
-                vertex.area,
-                scaled_area_with_overrides(*total, usage_limit, constraints, region),
-            )
-        })
-    });
+    let fits_somewhere = tagged.iter().any(|(_, budget)| budget.fits(device, vertex));
     if fits_somewhere && externally_pinned {
         return IlpError::AnchorUnplaceable(format!(
             "`{}` is anchored to `{tag}`, which selects {where_}, and it fits \
@@ -919,11 +857,7 @@ fn anchor_unplaceable_error(
     // any single tagged region offers.
     let best_available = tagged
         .iter()
-        .filter_map(|region| {
-            areas
-                .get(region)
-                .map(|total| scaled_area_with_overrides(*total, usage_limit, constraints, region))
-        })
+        .map(|(_, budget)| budget.area)
         .reduce(component_max)
         .unwrap_or_default();
     IlpError::AnchorUnplaceable(format!(
@@ -941,23 +875,6 @@ fn anchor_unplaceable_error(
 /// offers per resource, for "only this is available" error messages.
 fn component_max(a: Area, b: Area) -> Area {
     Area::from_amounts(|resource| resource.amount(&a).max(resource.amount(&b)))
-}
-
-fn area_fits_with(required: Area, available: Area, planned: impl Fn(Resource) -> bool) -> bool {
-    Resource::ALL
-        .into_iter()
-        .filter(|resource| planned(*resource))
-        .all(|resource| resource.amount(&required) <= resource.amount(&available))
-}
-
-fn area_fits(required: Area, available: Area) -> bool {
-    area_fits_with(required, available, |_| true)
-}
-
-fn area_fits_on_device(device: &Device, required: Area, available: Area) -> bool {
-    area_fits_with(required, available, |resource| {
-        device.plans_resource(resource)
-    })
 }
 
 /// An area as a short `LUT=… FF=…` line for an error message, listing only the
@@ -1017,18 +934,12 @@ struct FloorplanModel {
 }
 
 impl FloorplanModel {
-    #[allow(
-        clippy::too_many_arguments,
-        reason = "one iteration's model needs its graph, device, domains, region areas, cuts, derating, and overrides"
-    )]
     fn build(
         graph: &FloorGraph,
         device: &Device,
         domains: &[Vec<Coor>],
-        areas: &RegionAreas,
+        budgets: &RegionBudgets,
         cuts: &[Cut],
-        usage_limit: f64,
-        constraints: &RegionResourceLimits,
     ) -> Result<Self, IlpError> {
         debug_assert_eq!(
             graph.vertices().len(),
@@ -1038,18 +949,8 @@ impl FloorplanModel {
         let mut lp = LpModel::new();
         let x = add_assignment_vars(&mut lp, graph, domains);
         let y = add_edge_vars(&mut lp, graph, domains, &x);
-        add_resource_constraints(
-            device,
-            &mut lp,
-            graph,
-            areas,
-            domains,
-            usage_limit,
-            constraints,
-            &x,
-            &y,
-        )?;
-        add_nmu_constraints(&mut lp, graph, device, domains, &x);
+        add_resource_constraints(device, &mut lp, graph, budgets, domains, &x, &y)?;
+        add_nmu_constraints(&mut lp, graph, budgets, domains, &x);
         add_cut_constraints(&mut lp, cuts, &y);
         add_objective(&mut lp, graph, device, domains, &y)?;
         Ok(Self { lp, x })
@@ -1202,24 +1103,18 @@ fn add_edge_vars<'a>(
     planes
 }
 
-#[allow(
-    clippy::too_many_arguments,
-    reason = "resource rows need the vertex areas, the crossing registers, and the limits that bound both"
-)]
 fn add_resource_constraints(
     device: &Device,
     lp: &mut LpModel,
     graph: &FloorGraph,
-    areas: &RegionAreas,
+    budgets: &RegionBudgets,
     domains: &[Vec<Coor>],
-    usage_limit: f64,
-    constraints: &RegionResourceLimits,
     x: &[Vec<LpVar>],
     y: &[EdgePlane<'_>],
 ) -> Result<(), IlpError> {
     let active_regions: BTreeSet<Coor> = domains.iter().flatten().copied().collect();
     for region in active_regions {
-        let total = *areas
+        let budget = budgets
             .get(&region)
             .ok_or_else(|| IlpError::InvalidRegion(region.region_name()))?;
         for resource in Resource::ALL {
@@ -1241,16 +1136,11 @@ fn add_resource_constraints(
                 add_crossing_head_terms(&mut terms, y, &region);
             }
 
-            // The same floor `scaled_area_with_overrides` applies when it
-            // filters candidates, so a region the filter admits is never one
-            // this row then rejects by a fraction of a unit.
-            let limit = lookup_limit(constraints, &region, resource).unwrap_or(usage_limit);
-            let max_rhs = scaled_amount(resource.amount(&total), limit).as_f64();
             lp.add_constraint(
                 format!("node_{}_{}_usage", region.region_name(), resource.name()),
                 terms,
                 Comparison::Le,
-                max_rhs,
+                resource.amount(&budget.area).as_f64(),
             );
         }
     }
@@ -1297,7 +1187,7 @@ fn add_crossing_head_terms(terms: &mut LinExpr, y: &[EdgePlane<'_>], region: &Co
 fn add_nmu_constraints(
     lp: &mut LpModel,
     graph: &FloorGraph,
-    device: &Device,
+    budgets: &RegionBudgets,
     domains: &[Vec<Coor>],
     x: &[Vec<LpVar>],
 ) {
@@ -1322,16 +1212,9 @@ fn add_nmu_constraints(
             format!("node_{}_nmu_usage", region.region_name()),
             terms,
             Comparison::Le,
-            device.region_nmus(&region).as_f64(),
+            budgets[&region].nmus.as_f64(),
         );
     }
-}
-
-fn lookup_limit(limits: &RegionResourceLimits, region: &Coor, resource: Resource) -> Option<f64> {
-    limits
-        .get(region)
-        .and_then(|by_resource| by_resource.get(&resource))
-        .copied()
 }
 
 /// Per-cut wire constraint over only the sparse route variables that exist.
