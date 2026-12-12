@@ -54,6 +54,40 @@ fn flatten_collapses_two_level_hierarchy() {
     assert_eq!(fifo.depth, Some(2));
 }
 
+#[test]
+fn flat_endpoint_indices_include_the_entire_u32_range() {
+    let mut tasks = json!({"T0": {"level": "lower"}});
+    for level in 1..=32 {
+        let child = format!("T{}", level - 1);
+        tasks[format!("T{level}")] =
+            json!({"level": "upper", "tasks": {(child): [{"args": {}}, {"args": {}}]}});
+    }
+    let mut graph = parse(&hls("T32", tasks));
+    // A compact tree can span every u32 index. Check the definition
+    // summary without allocating the corresponding 2^32 instances.
+    assert_eq!(
+        super::flat_definitions(&graph).is_ok(),
+        usize::BITS > u32::BITS
+    );
+    let call = graph.tasks["T1"].tasks["T0"][0].clone();
+    graph
+        .tasks
+        .get_mut("T32")
+        .expect("root")
+        .tasks
+        .insert("T0".into(), vec![call.clone()]);
+    super::flat_definitions(&graph).expect_err("one direct call exceeds the last index");
+
+    graph
+        .tasks
+        .get_mut("T32")
+        .expect("root")
+        .tasks
+        .insert("T32".into(), vec![call]);
+    let error = super::flat_definitions(&graph).expect_err("cycle in typed input");
+    assert!(error.to_string().contains("cycle"), "{error}");
+}
+
 /// Kernel stream ports retain their boundary names when hierarchy flattening
 /// promotes their child bindings; only internal FIFOs need a scope suffix.
 #[test]

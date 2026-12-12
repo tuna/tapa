@@ -131,6 +131,10 @@ pub enum TransformError {
     #[error("offset {offset} from stream binding `{binding}` exceeds a 32-bit channel index")]
     ArrayOffset { binding: String, offset: u32 },
 
+    /// The hierarchy has a cycle or its flat instance indices cannot be represented.
+    #[error("{0}")]
+    Hierarchy(String),
+
     /// Inlining would change when a task runs: a sequential invoke orders
     /// its task against its siblings, which the parent's scope cannot keep.
     #[error("cannot inline the upper task `{task}` into `{parent}`: {reason}")]
@@ -141,10 +145,60 @@ pub enum TransformError {
     },
 }
 
+/// Check the hierarchy before materializing any occurrences. In reverse
+/// postorder every caller contributes its multiplicity before its callees
+/// are visited. A leaf's index is global, an upper's is local to its owner.
+fn flat_definitions(graph: &TaskGraph) -> Result<BTreeMap<String, Task>, TransformError> {
+    let mut order = Vec::new();
+    let mut counts = graph
+        .try_summarize_hierarchy([graph.top.as_str()], |name, task, _| {
+            order.push((name, task));
+            Ok::<_, crate::ParseError>(usize::from(name == graph.top))
+        })
+        .map_err(|error| TransformError::Hierarchy(error.to_string()))?;
+    let check = |name: &str, count: usize| {
+        u32::try_from(count.saturating_sub(1)).map_err(|_| {
+            TransformError::Hierarchy(format!(
+                "the last instance of task `{name}` exceeds a 32-bit endpoint index"
+            ))
+        })
+    };
+    let mut tasks = BTreeMap::new();
+    let mut total = 0_usize;
+    for (name, task) in order.into_iter().rev() {
+        let copies = counts[name];
+        if copies == 0 {
+            continue;
+        }
+        // Any usize overflow also exceeds the capacity of the occurrence vector.
+        total = total.saturating_add(copies);
+        if task.level == TaskLevel::Lower {
+            check(name, copies)?;
+            tasks.insert(name.to_owned(), task.clone());
+            continue;
+        }
+        for (child, calls) in &task.tasks {
+            if calls.is_empty() {
+                continue;
+            }
+            check(child, calls.len())?;
+            let count = counts
+                .get_mut(child.as_str())
+                .ok_or_else(|| TransformError::MissingTop(child.clone()))?;
+            *count = count.saturating_add(copies.saturating_mul(calls.len()));
+        }
+    }
+    std::alloc::Layout::array::<TaskOccurrence>(total).map_err(|_| {
+        TransformError::Hierarchy("too many task occurrences to flatten the hierarchy".into())
+    })?;
+    Ok(tasks)
+}
+
 /// Build a fresh [`TaskGraph`] with all leaf-task instances re-parented
 /// under the top task.
 ///
 /// Each leaf and its FIFO connections are rewritten into the top task's scope.
+/// See [`flatten_with_origins`] for the checks on the result.
 pub fn flatten(graph: &TaskGraph) -> Result<TaskGraph, TransformError> {
     Ok(flatten_with_origins(graph)?.flat)
 }
@@ -154,6 +208,10 @@ pub fn flatten(graph: &TaskGraph) -> Result<TaskGraph, TransformError> {
 /// Original invocation references preserve every ancestor's argument binding
 /// boundary and detach/join policy. Physical leaf endpoints are recorded in
 /// the same traversal that assigns their flat indices and global names.
+///
+/// # Errors
+/// Reject missing definitions, a leaf top, a cyclic hierarchy, unrepresentable
+/// occurrence or channel indices, and distinct FIFOs with the same flat name.
 pub fn flatten_with_origins(graph: &TaskGraph) -> Result<FlatProjection, TransformError> {
     let top_name = &graph.top;
     let top_def = graph
@@ -164,6 +222,7 @@ pub fn flatten_with_origins(graph: &TaskGraph) -> Result<FlatProjection, Transfo
         return Err(TransformError::TopIsLeaf(top_name.clone()));
     }
 
+    let mut new_tasks = flat_definitions(graph)?;
     let mut collected = FlatInstances {
         leaves: BTreeMap::new(),
         occurrences: vec![TaskOccurrence {
@@ -226,12 +285,6 @@ pub fn flatten_with_origins(graph: &TaskGraph) -> Result<FlatProjection, Transfo
     // bindings are final.
     backfill_endpoints(&collected.leaves, &mut fifos);
 
-    let mut new_tasks = BTreeMap::new();
-    for child_name in collected.leaves.keys() {
-        if let Some(def) = graph.tasks.get(child_name) {
-            new_tasks.insert(child_name.clone(), def.clone());
-        }
-    }
     let mut new_top_def = top_def.clone();
     new_top_def.tasks = collected.leaves;
     new_top_def.fifos = fifos;

@@ -3302,6 +3302,7 @@ pub tapa_ir::transforms::TransformError::ArrayOffset
 pub tapa_ir::transforms::TransformError::ArrayOffset::binding: alloc::string::String
 pub tapa_ir::transforms::TransformError::ArrayOffset::offset: u32
 pub tapa_ir::transforms::TransformError::FifoNameCollision(alloc::string::String)
+pub tapa_ir::transforms::TransformError::Hierarchy(alloc::string::String)
 pub tapa_ir::transforms::TransformError::Inline
 pub tapa_ir::transforms::TransformError::Inline::parent: alloc::string::String
 pub tapa_ir::transforms::TransformError::Inline::reason: alloc::string::String
@@ -4541,6 +4542,7 @@ pub tapa_ir::TransformError::ArrayOffset
 pub tapa_ir::TransformError::ArrayOffset::binding: alloc::string::String
 pub tapa_ir::TransformError::ArrayOffset::offset: u32
 pub tapa_ir::TransformError::FifoNameCollision(alloc::string::String)
+pub tapa_ir::TransformError::Hierarchy(alloc::string::String)
 pub tapa_ir::TransformError::Inline
 pub tapa_ir::TransformError::Inline::parent: alloc::string::String
 pub tapa_ir::TransformError::Inline::reason: alloc::string::String
