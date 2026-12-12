@@ -456,11 +456,11 @@ TEST(StreamCompletionDeathTest, FinalTransferAfterBlockedPollRemainsUsable) {
         queue.set_kernel_bound(true);
         // The blocked poll yielded before the final output arrived and the
         // kernel finished. The guard must recheck current readiness.
-        queue.push(42);
+        queue.push({42, false});
         queue.mark_peer_done();
         internal::check_kernel_can_still_serve(
             queue, "empty", &internal::type_erased_queue::empty);
-        std::exit(queue.pop() == 42 ? 0 : 1);
+        std::exit(queue.pop().val == 42 ? 0 : 1);
       },
       testing::ExitedWithCode(0), "");
 
@@ -469,15 +469,15 @@ TEST(StreamCompletionDeathTest, FinalTransferAfterBlockedPollRemainsUsable) {
         internal::frt_queue<int> queue(1, "completed_input");
         std::remove(queue.frt_path().c_str());
         queue.set_kernel_bound(true);
-        queue.push(41);
+        queue.push({41, false});
         // The formerly full queue has room after the kernel consumed its
         // last input while the producer was yielded.
         queue.pop();
         queue.mark_peer_done();
         internal::check_kernel_can_still_serve(
             queue, "full", &internal::type_erased_queue::full);
-        queue.push(42);
-        std::exit(queue.pop() == 42 ? 0 : 1);
+        queue.push({42, false});
+        std::exit(queue.pop().val == 42 ? 0 : 1);
       },
       testing::ExitedWithCode(0), "");
 }
@@ -497,7 +497,7 @@ TEST(StreamCompletionTest, OnlyTheBoundKernelCanEndATransfer) {
 }
 
 TEST(StreamCompletionTest, LastBeatPublishedAtCompletionIsForwarded) {
-  struct Output : internal::frt_queue<internal::elem_t<int>> {
+  struct Output : internal::frt_queue<int> {
     using frt_queue::frt_queue;
     bool empty() const override {
       const bool blocked = frt_queue::empty();
@@ -510,7 +510,7 @@ TEST(StreamCompletionTest, LastBeatPublishedAtCompletionIsForwarded) {
     src.push({42, true});
     src.mark_peer_done();
   };
-  internal::frt_queue<internal::elem_t<int>> dst(1, "host");
+  internal::frt_queue<int> dst(1, "host");
   internal::stream_access::drain(src, dst, /*strip_eot=*/true);
   EXPECT_TRUE(src.empty());
   ASSERT_FALSE(dst.empty());
@@ -525,7 +525,7 @@ TEST(StreamCompletionDeathTest, HybridForwarderMarksDestinationDone) {
         tapa::stream<int> stream("hybrid_done");
         auto use = internal::stream_access::use(stream, /*task_reads=*/true);
         std::function<void()> forward;
-        use.forward(forward, {})->mark_peer_done();
+        use.queue->forward(use.task_reads, forward, {})->mark_peer_done();
         forward();
         (void)stream.read();
       },
@@ -557,7 +557,7 @@ TEST(StreamCompletionDeathTest, StillBlockedAfterCompletionAborts) {
         internal::frt_queue<int> queue(1, "full_after_completion");
         std::remove(queue.frt_path().c_str());
         queue.set_kernel_bound(true);
-        queue.push(42);
+        queue.push({42, false});
         queue.mark_peer_done();
         internal::check_kernel_can_still_serve(
             queue, "full", &internal::type_erased_queue::full);

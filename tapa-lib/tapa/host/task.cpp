@@ -336,11 +336,10 @@ void serve_memories(const recorded_invoke& invoke) {
 // from the moment it runs, so it runs before any task.
 void replay(frt::Instance& instance,
             const std::vector<recorded_invoke>& invokes,
-            std::vector<std::function<void()>> copies) {
-  auto closes =
-      std::make_shared<std::vector<std::function<void()>>>(std::move(copies));
-  const auto close_all = [closes] {
-    for (const std::function<void()>& close : *closes) close();
+            std::vector<type_erased_queue::Queue> copies) {
+  auto streams = std::make_shared<decltype(copies)>(std::move(copies));
+  const auto close_all = [streams] {
+    for (const auto& stream : *streams) stream->close();
   };
   auto joined = std::make_shared<std::atomic<size_t>>(0);
   for (const recorded_invoke& invoke : invokes) {
@@ -348,7 +347,7 @@ void replay(frt::Instance& instance,
   }
 
   LOG(INFO) << "AI Engine simulation: the design runs in software, then the "
-            << "simulator replays its " << closes->size() << " stream(s)";
+            << "simulator replays its " << streams->size() << " stream(s)";
   instance.WriteToDevice();
   instance.Exec();
   if (joined->load() == 0) close_all();
@@ -398,7 +397,7 @@ std::vector<recorded_invoke> record_invokes(
           << "wrong stream count in the compiler host plan; rebuild the kernel "
              "from this source";
       for (size_t i = 0; i < task.streams.size(); ++i) {
-        invoke.uses[i].name = task.streams[i];
+        invoke.uses[i].crossing = &task.streams[i];
       }
       const bool on_aie = task.kind == FrtTaskKind::Aie;
       if (on_aie) cross_memories(invoke, task.memories, side, added);
@@ -445,16 +444,17 @@ bool hybrid_run(frt::Instance& instance, int bound_args,
       bindings;
   for (size_t i = 0; i < invokes.size(); ++i) {
     for (const auto& use : invokes[i].uses) {
-      if (use.name.empty() || (replaying && use.task_reads)) continue;
-      CHECK(bindings.emplace(use.name, std::make_pair(i, &use)).second)
-          << "multiple software bindings for kernel stream '" << use.name
+      if (use.name().empty() || (replaying && use.task_reads)) continue;
+      CHECK(bindings.emplace(use.name(), std::make_pair(i, &use)).second)
+          << "multiple software bindings for kernel stream '" << use.name()
           << "'";
     }
   }
   // Live inputs close when their producers return. Replay copies all
   // close together once the last joined task returns.
   std::vector<std::vector<std::function<void()>>> closes(invokes.size());
-  std::vector<std::function<void()>> copies, forwards;
+  std::vector<std::function<void()>> forwards;
+  std::vector<type_erased_queue::Queue> copies;
   for (const auto& port : ports) {
     if (port.ring && port.ring->count) continue;
     const auto& name = port.name;
@@ -477,9 +477,8 @@ bool hybrid_run(frt::Instance& instance, int bound_args,
     }
     if (replaying) {
       // A top input may hold more than the design takes from the host.
-      auto [copy, close] = bound->copy(/*reads=*/top && port.kernel_reads);
-      instance.SetStreamArg(port.index, std::move(copy));
-      copies.push_back(std::move(close));
+      copies.push_back(bound->queue->copy(/*reads=*/top && port.kernel_reads));
+      instance.SetStreamArg(port.index, copies.back());
       continue;
     }
     CHECK_NE(bound->task_reads, port.kernel_reads)
@@ -493,7 +492,7 @@ bool hybrid_run(frt::Instance& instance, int bound_args,
       const auto count = count_ports.find(ring);
       CHECK(count != count_ports.end()) << "the ring of the kernel's argument "
                                         << ring << " has no frame-count stream";
-      auto counts = std::make_shared<frt_queue<elem_t<uint32_t>>>(
+      auto counts = std::make_shared<frt_queue<uint32_t>>(
           2, count->second->name + ".count");
       instance.SetStreamArg(count->second->index, counts);
       closes[producer].push_back(
@@ -501,18 +500,22 @@ bool hybrid_run(frt::Instance& instance, int bound_args,
       forwards.emplace_back();
       instance.SetStreamArg(
           port.index,
-          bound->forward(forwards.back(), [counts, frame = port.ring->frame](
-                                              uint64_t moved) {
-            counts->push({static_cast<uint32_t>(moved / frame), false});
-          }));
+          bound->queue->forward(
+              bound->task_reads, forwards.back(),
+              [counts, frame = port.ring->frame](uint64_t moved) {
+                counts->push({static_cast<uint32_t>(moved / frame), false});
+              }));
       continue;
     }
     if (port.kernel_reads) {
       instance.SetStreamArg(port.index, bound->queue);
-      if (aie_device) closes[producer].push_back(bound->close);
+      if (aie_device)
+        closes[producer].push_back([queue = bound->queue] { queue->close(); });
     } else {
       forwards.emplace_back();
-      instance.SetStreamArg(port.index, bound->forward(forwards.back(), {}));
+      instance.SetStreamArg(
+          port.index,
+          bound->queue->forward(bound->task_reads, forwards.back(), {}));
     }
   }
 

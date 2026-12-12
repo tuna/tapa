@@ -72,6 +72,13 @@ class type_erased_queue {
 
   virtual const std::string& frt_path() const = 0;
 
+  // Only the compiler's chosen crossings need a bridge or a replay copy.
+  using Queue = std::shared_ptr<type_erased_queue>;
+  virtual Queue forward(bool reads, std::function<void()>& run,
+                        std::function<void(uint64_t)> moved) = 0;
+  virtual void close() = 0;
+  virtual Queue copy(bool reads) = 0;
+
   // A kernel or a forwarding task publishes its own final transfer here.
   // Binding the queue to a new kernel starts a fresh transaction.
   void set_kernel_bound(bool bound) {
@@ -113,32 +120,36 @@ class type_erased_queue {
 };
 
 template <typename T>
-class base_queue : public type_erased_queue {
- public:
-  virtual void push(const T& val) = 0;
-  virtual T pop() = 0;
-  virtual T front() const = 0;
+class stream_copy;
 
-  // Hands every element pushed from now on to `recorder` as well, or with
-  // `pops` every element popped (an AI Engine replay, see `hybrid_run`);
-  // set before any task uses the queue.
-  void set_recorder(std::function<void(const T&)> recorder, bool pops) {
-    recorder_ = std::move(recorder);
-    record_pops_ = pops;
+template <typename T>
+class base_queue : public type_erased_queue,
+                   public std::enable_shared_from_this<base_queue<T>> {
+ public:
+  virtual void push(const elem_t<T>& val) = 0;
+  virtual elem_t<T> pop() = 0;
+  virtual elem_t<T> front() const = 0;
+
+  Queue forward(bool reads, std::function<void()>& run,
+                std::function<void(uint64_t)> moved) final;
+  void close() override {
+    while (this->full()) yield(this->get_name(), "full");
+    push({{}, true});
   }
+  Queue copy(bool reads) final;
 
  protected:
   using type_erased_queue::type_erased_queue;
 
   // What every push shows the stream log and a recorder of pushes.
-  void observe(const T& elem) {
+  void observe(const elem_t<T>& elem) {
     this->maybe_log(elem);
-    if (recorder_ && !record_pops_) recorder_(elem);
+    if (recorder_ && !record_pops_) recorder_->push(elem);
   }
 
   // What every pop shows a recorder of pops.
-  void observe_pop(const T& elem) {
-    if (recorder_ && record_pops_) recorder_(elem);
+  void observe_pop(const elem_t<T>& elem) {
+    if (recorder_ && record_pops_) recorder_->push(elem);
   }
 
   void log_leftovers(int n) final override {
@@ -149,7 +160,7 @@ class base_queue : public type_erased_queue {
   }
 
  private:
-  std::function<void(const T&)> recorder_;
+  std::shared_ptr<stream_copy<T>> recorder_;
   bool record_pops_ = false;
 };
 
@@ -157,7 +168,7 @@ template <typename T>
 class locked_queue : public base_queue<T> {
   size_t depth;
   mutable std::mutex mtx;
-  std::deque<T> buffer;
+  std::deque<elem_t<T>> buffer;
 
  public:
   locked_queue(size_t depth, const std::string& name,
@@ -172,18 +183,18 @@ class locked_queue : public base_queue<T> {
     std::unique_lock<std::mutex> lock(this->mtx);
     return this->buffer.size() >= this->depth;
   }
-  T front() const override {
+  elem_t<T> front() const override {
     std::unique_lock<std::mutex> lock(this->mtx);
     return this->buffer.front();
   }
-  T pop() override {
+  elem_t<T> pop() override {
     std::unique_lock<std::mutex> lock(this->mtx);
     auto val = this->buffer.front();
     this->buffer.pop_front();
     this->observe_pop(val);
     return val;
   }
-  void push(const T& val) override {
+  void push(const elem_t<T>& val) override {
     std::unique_lock<std::mutex> lock(this->mtx);
     this->observe(val);
     this->buffer.push_back(val);
@@ -212,16 +223,16 @@ class frt_queue : public base_queue<T> {
 
   bool empty() const override { return poll(stream_.empty()); }
   bool full() const override { return poll(stream_.full()); }
-  void push(const T& val) override {
+  void push(const elem_t<T>& val) override {
     this->observe(val);
     stream_.push(val);
   }
-  T pop() override {
-    T val = stream_.pop();
+  elem_t<T> pop() override {
+    auto val = stream_.pop();
     this->observe_pop(val);
     return val;
   }
-  T front() const override { return stream_.front(); }
+  elem_t<T> front() const override { return stream_.front(); }
 
   const std::string& frt_path() const override { return stream_.path(); }
 
@@ -235,7 +246,7 @@ class frt_queue : public base_queue<T> {
     return blocked;
   }
 
-  frt::Stream<T> stream_;
+  frt::Stream<elem_t<T>> stream_;
 };
 
 template <typename T>
@@ -270,7 +281,7 @@ class basic_stream {
       : basic_stream(name, depth, name) {}
   basic_stream(const std::string& name, uint64_t depth,
                const std::string& log_name)
-      : queue(make_queue<elem_t<T>>(depth, name, log_name)) {}
+      : queue(make_queue<T>(depth, name, log_name)) {}
 
   basic_stream(const basic_stream&) = default;
   basic_stream(basic_stream&&) = default;
@@ -278,7 +289,7 @@ class basic_stream {
   basic_stream& operator=(basic_stream&&) = delete;  // -Wvirtual-move-assign
 
  protected:
-  base_queue<elem_t<T>>& get_queue() const { return *CHECK_NOTNULL(queue); }
+  base_queue<T>& get_queue() const { return *CHECK_NOTNULL(queue); }
 
  private:
   template <typename Param, typename Arg>
@@ -287,7 +298,7 @@ class basic_stream {
   template <typename View, typename Arg>
   friend struct stream_accessor;
 
-  std::shared_ptr<base_queue<elem_t<T>>> queue;
+  std::shared_ptr<base_queue<T>> queue;
 };
 
 template <typename View>
@@ -402,11 +413,10 @@ std::ostream& operator<<(std::ostream& os, const elem_t<T>& elem) {
 ///
 /// The kernel or forwarder serving this channel is its only peer. Other
 /// instances may start and finish independently.
-template <typename T>
-void check_kernel_can_still_serve(const base_queue<T>& queue,
-                                  const char* waiting_for,
-                                  bool (type_erased_queue::*is_blocked)()
-                                      const) {
+inline void check_kernel_can_still_serve(const type_erased_queue& queue,
+                                         const char* waiting_for,
+                                         bool (type_erased_queue::*is_blocked)()
+                                             const) {
   // A blocked poll yields before returning its readiness snapshot. The
   // kernel may complete its final transfer and finish during that yield.
   if (queue.peer_done() && (queue.*is_blocked)()) {
@@ -418,8 +428,8 @@ void check_kernel_can_still_serve(const base_queue<T>& queue,
 /// Runs the non-blocking @p try_op, which fails while the channel is empty,
 /// until it succeeds, aborting via @c check_kernel_can_still_serve once no
 /// kernel instance can fill the channel again.
-template <typename T, typename TryOp>
-void wait_nonempty(const base_queue<T>& queue, TryOp try_op) {
+template <typename TryOp>
+void wait_nonempty(const type_erased_queue& queue, TryOp try_op) {
   while (!try_op()) {
     check_kernel_can_still_serve(queue, "empty", &type_erased_queue::empty);
   }
@@ -428,8 +438,8 @@ void wait_nonempty(const base_queue<T>& queue, TryOp try_op) {
 /// Runs the non-blocking @p try_op, which fails while the channel is full,
 /// until it succeeds, aborting via @c check_kernel_can_still_serve once no
 /// kernel instance can drain the channel again.
-template <typename T, typename TryOp>
-void wait_nonfull(base_queue<T>& queue, TryOp try_op) {
+template <typename TryOp>
+void wait_nonfull(const type_erased_queue& queue, TryOp try_op) {
   while (!try_op()) {
     check_kernel_can_still_serve(queue, "full", &type_erased_queue::full);
   }
@@ -905,70 +915,48 @@ constexpr bool dependent_false() {
   return false;
 }
 
-// The copy of a stream an AI Engine replay binds (see `hybrid_run`): every
-// element pushed on the stream, or popped from it (see `stream_use`),
-// without its end-of-transmission tokens,
-// until `close` ends the copy with one. A later push, from a detached task,
-// is dropped.
+// A replay sees all the data, then a single EoT from close(). Detached
+// tasks may still push while the last joined task closes every copy.
 template <typename T>
-class stream_copy {
+class stream_copy final : public frt_queue<T> {
  public:
   explicit stream_copy(const std::string& name)
-      : queue(std::make_shared<frt_queue<elem_t<T>>>(kDepth, name + ".copy")) {}
+      : frt_queue<T>(1024, name + ".copy") {}
 
-  const std::shared_ptr<frt_queue<elem_t<T>>> queue;
-
-  void push(const elem_t<T>& elem) {
-    if (elem.eot) return;
-    std::lock_guard<std::mutex> lock(mtx_);
-    if (!closed_) put(elem);
+  void push(const elem_t<T>& elem) override {
+    if (!elem.eot) put(elem);
   }
-
-  void close() {
-    std::lock_guard<std::mutex> lock(mtx_);
-    if (closed_) return;
-    put({T{}, true});
-    closed_ = true;
-  }
+  void close() override { put({{}, true}); }
 
  private:
-  static constexpr int64_t kDepth = 1024;
-
-  // The instance drains the copy on a thread of its own from the moment it
-  // runs, so waiting here for room never waits on another task.
   void put(const elem_t<T>& elem) {
-    while (queue->full()) std::this_thread::yield();
-    queue->push(elem);
+    std::lock_guard<std::mutex> lock(mtx_);
+    if (closed_) return;
+    // The simulator drains the copy on its own thread.
+    while (this->full()) std::this_thread::yield();
+    frt_queue<T>::push(elem);
+    closed_ = elem.eot;
   }
 
   std::mutex mtx_;
   bool closed_ = false;
 };
 
-// One stream a recorded invoke touches (see `hybrid_run`). `queue`
-// binds the stream itself. `forward` binds a fresh kernel queue
-// and supplies the task that drains the writer into the reader. The
-// kernel marks every output beat with TLAST, which software must strip.
-// In the other direction, the ring needs the final data element count.
-// `close` tells the AI Engine simulator that a software input has ended.
-// `copy` starts a `stream_copy` of what tasks push on the stream, or with
-// `reads` of what they pop from it, and returns its queue and the function
-// that closes it.
+// A recorded stream borrows its crossing name from the instance's host
+// plan. A memory mover already owns its crossing name in its queue.
 struct stream_use {
-  std::string name;  // compiler crossing, empty for an internal stream
   bool task_reads;
-  using Queue = std::shared_ptr<type_erased_queue>;
-  Queue queue;
-  std::function<Queue(std::function<void()>& forward,
-                      std::function<void(uint64_t)> moved)>
-      forward;
-  std::function<void()> close;
-  std::function<std::pair<Queue, std::function<void()>>(bool reads)> copy;
+  std::shared_ptr<type_erased_queue> queue;
+  const std::string* crossing = nullptr;
+
+  const std::string& name() const {
+    return crossing ? *crossing : queue->get_name();
+  }
 };
 
 struct stream_access {
   template <typename T>
-  static uint64_t drain(base_queue<elem_t<T>>& src, base_queue<elem_t<T>>& dst,
+  static uint64_t drain(base_queue<T>& src, base_queue<T>& dst,
                         bool strip_eot) {
     uint64_t count = 0;
     for (;;) {
@@ -993,40 +981,35 @@ struct stream_access {
 
   template <typename T>
   static stream_use use(const basic_stream<T>& stream, bool task_reads) {
-    const std::string name = stream.get_queue().get_name();
-    return {name,
-            task_reads,
-            stream.queue,
-            [stream, name, task_reads](std::function<void()>& forward,
-                                       std::function<void(uint64_t)> moved) {
-              auto beats = std::make_shared<frt_queue<elem_t<T>>>(
-                  kHybridForwardDepth, name + ".beats");
-              forward = [stream, task_reads, beats, moved = std::move(moved)] {
-                auto& queue = stream.get_queue();
-                if (task_reads) {
-                  drain(*beats, queue, /*strip_eot=*/true);
-                  queue.mark_peer_done();
-                } else {
-                  moved(drain(queue, *beats, /*strip_eot=*/false));
-                }
-              };
-              return beats;
-            },
-            [stream, name] {
-              while (stream.get_queue().full()) yield(name, "full");
-              stream.get_queue().push({T{}, true});
-            },
-            [stream, name](bool reads) {
-              auto copy = std::make_shared<stream_copy<T>>(name);
-              stream.get_queue().set_recorder(
-                  [copy](const elem_t<T>& elem) { copy->push(elem); }, reads);
-              return std::make_pair(copy->queue, std::function<void()>([copy] {
-                                      copy->close();
-                                    }));
-            }};
+    return {task_reads, CHECK_NOTNULL(stream.queue)};
   }
-  static constexpr int64_t kHybridForwardDepth = 64;
 };
+
+// The kernel marks every output beat with TLAST, which software strips.
+// In the other direction a ring needs the final data element count.
+template <typename T>
+type_erased_queue::Queue base_queue<T>::forward(
+    bool reads, std::function<void()>& run,
+    std::function<void(uint64_t)> moved) {
+  auto beats = std::make_shared<frt_queue<T>>(64, this->get_name() + ".beats");
+  run = [queue = this->shared_from_this(), reads, beats,
+         moved = std::move(moved)] {
+    if (reads) {
+      stream_access::drain(*beats, *queue, /*strip_eot=*/true);
+      queue->mark_peer_done();
+    } else {
+      moved(stream_access::drain(*queue, *beats, /*strip_eot=*/false));
+    }
+  };
+  return beats;
+}
+
+template <typename T>
+type_erased_queue::Queue base_queue<T>::copy(bool reads) {
+  recorder_ = std::make_shared<stream_copy<T>>(this->get_name());
+  record_pops_ = reads;
+  return recorder_;
+}
 
 // Concrete streams and arrays can provide independent queues for PLIOs.
 template <typename V>
