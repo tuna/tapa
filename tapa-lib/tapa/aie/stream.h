@@ -265,139 +265,129 @@ class ostream {
   output_stream<int32>* port_;
 };
 
-template <typename T, uint64_t S>
-class istreams {
+namespace internal::aie {
+
+template <typename Port, uint64_t S>
+class stream_ports {
  public:
   template <typename... Ports>
-  explicit istreams(Ports... ports) : ports_{istream<T>(ports)...} {
+  explicit stream_ports(Ports... ports) : ports_{Port(ports)...} {
     static_assert(sizeof...(Ports) == S, "one ADF port per channel");
   }
-  TAPA_AIE_INLINE istream<T>& operator[](int pos) { return ports_[pos]; }
+  TAPA_AIE_INLINE Port& operator[](int pos) { return ports_[pos]; }
 
  private:
-  istream<T> ports_[S];
+  Port ports_[S];
 };
 
-template <typename T, uint64_t S>
-class ostreams {
+// A frame port holds an async tile buffer for random access until its view
+// releases it. A moved view transfers that responsibility with the buffer.
+template <typename T, uint64_t N, bool Writes>
+class frame_port {
+  static constexpr auto kSize = N * kWords<T>;
+
  public:
-  template <typename... Ports>
-  explicit ostreams(Ports... ports) : ports_{ostream<T>(ports)...} {
-    static_assert(sizeof...(Ports) == S, "one ADF port per channel");
-  }
-  TAPA_AIE_INLINE ostream<T>& operator[](int pos) { return ports_[pos]; }
+  using buffer =
+      std::conditional_t<Writes, tapa::aie::output_frame<int32, kSize>,
+                         tapa::aie::input_frame<int32, kSize>>;
 
  private:
-  ostream<T> ports_[S];
-};
-
-// A frame port (`tapa::iframes<T, N>`): the stream arrives as frames of `N`
-// elements in tile memory, the same async buffers a `[[tapa::frame(N)]]`
-// port walks, and the task takes each whole with `acquire()`, reading its
-// elements in any order until the view is released. Between two AI Engine
-// frame ports the graph connects the buffers directly, so neighbouring
-// kernels share tile memory and others are joined by DMA.
-template <typename T, uint64_t N>
-class iframes {
- public:
-  using buffer = aie::input_frame<int32, N * internal::aie::kWords<T>>;
-
-  class view {
+  class frame {
    public:
-    TAPA_AIE_INLINE view(view&& other) noexcept
-        : buf_(other.buf_), data_(other.data_) {
-      other.buf_ = nullptr;
-    }
-    TAPA_AIE_INLINE T operator[](int i) const {
-      return internal::aie::elem_io<T>::load(data_ +
-                                             i * internal::aie::kWords<T>);
-    }
+    TAPA_AIE_INLINE frame(frame&& other) noexcept
+        : buf_(std::exchange(other.buf_, nullptr)),
+          data_(other.data_),
+          released_(other.released_) {}
+    TAPA_AIE_INLINE ~frame() { release(); }
     TAPA_AIE_INLINE void release() {
-      if (buf_ != nullptr) {
-        buf_->release();
-        buf_ = nullptr;
+      if (auto* buf = std::exchange(buf_, nullptr)) {
+        buf->release();
+        if constexpr (Writes) {
+          if (released_ != nullptr) ++*released_;
+        }
       }
     }
-    TAPA_AIE_INLINE ~view() { release(); }
+
+   protected:
+    friend class frame_port;
+    TAPA_AIE_INLINE explicit frame(frame_port& port)
+        : buf_(&port.buf_), data_(buf_->data()), released_(port.released_) {}
+    TAPA_AIE_INLINE auto element(int i) const { return data_ + i * kWords<T>; }
 
    private:
-    friend class iframes;
-    TAPA_AIE_INLINE explicit view(buffer& buf)
-        : buf_(&buf), data_(buf.data()) {}
     buffer* buf_;
-    const int32* data_;
+    decltype(std::declval<buffer&>().data()) data_;
+    int32* released_;
   };
 
-  TAPA_AIE_INLINE explicit iframes(buffer& buf) : buf_(buf) {}
-  TAPA_AIE_INLINE view acquire() {
-    buf_.acquire();
-    return view(buf_);
-  }
+  class iview : public frame {
+    using frame::frame;
 
- private:
-  buffer& buf_;
-};
-
-// A frame port (`tapa::oframes<T, N>`): the task fills each frame of `N`
-// elements in any order through the view `acquire()` returns, and the frame
-// leaves when the view is released.
-template <typename T, uint64_t N>
-class oframes {
- public:
-  using buffer = aie::output_frame<int32, N * internal::aie::kWords<T>>;
-
-  class view {
    public:
-    // Element `i` of the frame; it can only be assigned.
+    TAPA_AIE_INLINE T operator[](int i) const {
+      return elem_io<T>::load(this->element(i));
+    }
+  };
+
+  class oview : public frame {
+    using frame::frame;
+
+   public:
     class slot {
      public:
       TAPA_AIE_INLINE slot& operator=(const T& value) {
-        internal::aie::elem_io<T>::store(data_, value);
+        elem_io<T>::store(data_, value);
         return *this;
       }
 
      private:
-      friend class view;
+      friend class oview;
       TAPA_AIE_INLINE explicit slot(int32* data) : data_(data) {}
       int32* data_;
     };
 
-    TAPA_AIE_INLINE view(view&& other) noexcept
-        : buf_(other.buf_), data_(other.data_), released_(other.released_) {
-      other.buf_ = nullptr;
-    }
-    TAPA_AIE_INLINE slot operator[](int i) {
-      return slot(data_ + i * internal::aie::kWords<T>);
-    }
-    TAPA_AIE_INLINE void release() {
-      if (buf_ != nullptr) {
-        buf_->release();
-        buf_ = nullptr;
-        if (released_ != nullptr) ++*released_;
-      }
-    }
-    TAPA_AIE_INLINE ~view() { release(); }
-
-   private:
-    friend class oframes;
-    TAPA_AIE_INLINE view(buffer& buf, int32* released)
-        : buf_(&buf), data_(buf.data()), released_(released) {}
-    buffer* buf_;
-    int32* data_;
-    int32* released_;
+    TAPA_AIE_INLINE slot operator[](int i) { return slot(this->element(i)); }
   };
 
-  // With `released`, each frame released counts there.
-  TAPA_AIE_INLINE explicit oframes(buffer& buf, int32* released = nullptr)
+ public:
+  using view = std::conditional_t<Writes, oview, iview>;
+
+  TAPA_AIE_INLINE explicit frame_port(buffer& buf, int32* released = nullptr)
       : buf_(buf), released_(released) {}
   TAPA_AIE_INLINE view acquire() {
     buf_.acquire();
-    return view(buf_, released_);
+    return view(*this);
   }
 
  private:
   buffer& buf_;
   int32* released_;
+};
+
+}  // namespace internal::aie
+
+template <typename T, uint64_t S>
+class istreams : public internal::aie::stream_ports<istream<T>, S> {
+ public:
+  using internal::aie::stream_ports<istream<T>, S>::stream_ports;
+};
+template <typename T, uint64_t S>
+class ostreams : public internal::aie::stream_ports<ostream<T>, S> {
+ public:
+  using internal::aie::stream_ports<ostream<T>, S>::stream_ports;
+};
+
+template <typename T, uint64_t N>
+class iframes : public internal::aie::frame_port<T, N, false> {
+  using port = internal::aie::frame_port<T, N, false>;
+
+ public:
+  TAPA_AIE_INLINE explicit iframes(typename port::buffer& buf) : port(buf) {}
+};
+template <typename T, uint64_t N>
+class oframes : public internal::aie::frame_port<T, N, true> {
+ public:
+  using internal::aie::frame_port<T, N, true>::frame_port;
 };
 
 namespace aie {
@@ -526,63 +516,20 @@ struct arg {
   }
   TAPA_AIE_INLINE Param get() { return value; }
 };
-template <typename T>
-struct arg<tapa::istream<T>&> {
-  tapa::istream<T> value;
-  explicit arg(input_stream<int32>* port) : value(port) {}
-  TAPA_AIE_INLINE tapa::istream<T>& get() { return value; }
-};
-template <typename T>
-struct arg<tapa::ostream<T>&> {
-  tapa::ostream<T> value;
-  explicit arg(output_stream<int32>* port) : value(port) {}
-  TAPA_AIE_INLINE tapa::ostream<T>& get() { return value; }
-};
-template <typename T, uint64_t S>
-struct arg<tapa::istreams<T, S>&> {
-  tapa::istreams<T, S> value;
+
+// A port parameter borrows its wrapper for one task call. ADF supplies
+// one stream or buffer, a pack of stream lanes, or a counted GMIO buffer.
+template <typename Port>
+struct arg<Port&> {
+  Port value;
+  template <typename Raw>
+  explicit arg(Raw&& port) : value(static_cast<Raw&&>(port)) {}
   template <typename... Ports>
-  explicit arg(const pack<Ports...>& p)
-      : value(p.template make<tapa::istreams<T, S>>(
-            std::index_sequence_for<Ports...>{})) {}
-  TAPA_AIE_INLINE tapa::istreams<T, S>& get() { return value; }
-};
-template <typename T, uint64_t S>
-struct arg<tapa::ostreams<T, S>&> {
-  tapa::ostreams<T, S> value;
-  template <typename... Ports>
-  explicit arg(const pack<Ports...>& p)
-      : value(p.template make<tapa::ostreams<T, S>>(
-            std::index_sequence_for<Ports...>{})) {}
-  TAPA_AIE_INLINE tapa::ostreams<T, S>& get() { return value; }
-};
-template <typename T, uint64_t N>
-struct arg<tapa::iframes<T, N>&> {
-  tapa::iframes<T, N> value;
-  explicit arg(typename tapa::iframes<T, N>::buffer& buf) : value(buf) {}
-  TAPA_AIE_INLINE tapa::iframes<T, N>& get() { return value; }
-};
-template <typename T, uint64_t N>
-struct arg<tapa::oframes<T, N>&> {
-  tapa::oframes<T, N> value;
-  explicit arg(typename tapa::oframes<T, N>::buffer& buf) : value(buf) {}
-  explicit arg(counted<typename tapa::oframes<T, N>::buffer> port)
-      : value(port.buf, &port.frames) {}
-  TAPA_AIE_INLINE tapa::oframes<T, N>& get() { return value; }
-};
-template <typename T, int N>
-struct arg<iframe<T, N>&> {
-  iframe<T, N> value;
-  explicit arg(typename iframe<T, N>::buffer& buf) : value(buf) {}
-  TAPA_AIE_INLINE iframe<T, N>& get() { return value; }
-};
-template <typename T, int N>
-struct arg<oframe<T, N>&> {
-  oframe<T, N> value;
-  explicit arg(typename oframe<T, N>::buffer& buf) : value(buf) {}
-  explicit arg(counted<typename oframe<T, N>::buffer> port)
-      : value(port.buf, &port.frames) {}
-  TAPA_AIE_INLINE oframe<T, N>& get() { return value; }
+  explicit arg(pack<Ports...> p)
+      : value(p.template make<Port>(std::index_sequence_for<Ports...>{})) {}
+  template <typename Buffer>
+  explicit arg(counted<Buffer> port) : value(port.buf, &port.frames) {}
+  TAPA_AIE_INLINE Port& get() { return value; }
 };
 
 // Calls a task with its ports built from the kernel wrapper's ADF ports,
