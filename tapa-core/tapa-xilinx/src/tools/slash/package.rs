@@ -31,7 +31,7 @@ pub(super) fn extract_package(
     }
     fs_err::create_dir_all(ip_dir)?;
     let file = fs_err::File::open(package)?;
-    let mut archive = zip::ZipArchive::new(file)?;
+    let mut archive = crate::open_archive(&file)?;
     let mut kernel_xml = None;
     let mut hls_data = None;
 

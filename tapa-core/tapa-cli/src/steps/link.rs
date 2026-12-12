@@ -403,7 +403,7 @@ fn require_extension(path: &Path, expected: &str, label: &str) -> Result<()> {
 fn read_package_plan(args: &LinkArgs, work_dir: &Path) -> Result<LinkPlan> {
     let package = &args.package;
     let file = fs_err::File::open(package)?;
-    let mut archive = zip::ZipArchive::new(file).map_err(|error| {
+    let mut archive = tapa_xilinx::open_archive(&file).map_err(|error| {
         CliError::Archive(format!(
             "cannot open link package `{}` as a ZIP archive: {error}",
             package.display()
