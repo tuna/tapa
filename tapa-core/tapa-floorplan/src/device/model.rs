@@ -679,6 +679,15 @@ impl Device {
     }
 }
 
+/// A bare slot range is an addition. Keep the payload intact because it
+/// can contain several ranges in one Tcl list.
+pub(crate) fn pblock_operation(range: &str) -> (&str, &str) {
+    match range.split_once(' ') {
+        Some(explicit @ ("-add" | "-remove", _)) => explicit,
+        _ => ("-add", range),
+    }
+}
+
 fn valid_pblock_range(range: &str) -> bool {
     if range.trim() != range
         || range.is_empty()
@@ -689,19 +698,7 @@ fn valid_pblock_range(range: &str) -> bool {
         return false;
     }
 
-    let payload = if let Some(payload) = range.strip_prefix("-add ") {
-        payload
-    } else if let Some(payload) = range.strip_prefix("-remove ") {
-        payload
-    } else if range.starts_with('-') {
-        return false;
-    } else {
-        range
-    };
-    if payload.is_empty() {
-        return false;
-    }
-
+    let (_, payload) = pblock_operation(range);
     let payload = if let Some(payload) = payload.strip_prefix('{') {
         let Some(payload) = payload.strip_suffix('}') else {
             return false;

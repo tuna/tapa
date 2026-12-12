@@ -5,6 +5,7 @@
 //! `v++` places the kernel below a platform prefix and synthesis flattens names.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::fmt::{self, Write};
 
 use tapa_ir::floorplan::slot_tag;
 use tapa_ir::port::{sanitize_array_name, sanitize_identifier_name};
@@ -13,9 +14,15 @@ use tapa_ir::{
     FloorplanResult, PipelineRoute, PipelineScheme, RoutedChannel,
 };
 
-use crate::device::model::{Coor, Device, PlacementStyle};
+use crate::device::model::{pblock_operation, Coor, Device, PlacementStyle};
 
 const BATCHED_CELL_MATCH_THRESHOLD: usize = 16;
+
+macro_rules! line {
+    ($out:expr, $($args:tt)*) => {
+        writeln!($out, $($args)*).expect("String write is infallible")
+    };
+}
 
 /// Why a [`FloorplanResult`] could not be rendered as XDC constraints.
 #[derive(Debug, thiserror::Error)]
@@ -63,16 +70,14 @@ pub enum XdcError {
     },
 }
 
-/// Render the floorplan as XDC constraints, terminated by a newline.
-///
-/// The result is validated first: it must belong to `device`, every region
-/// and route stage must be a valid in-device rectangle, every route must have
-/// slots, and no two region keys may collide under the optional `_fifo`
-/// cell-pattern suffix. Malformed persisted results are a hard error rather
-/// than silently wrong or injectable Tcl.
-pub fn emit_xdc(result: &FloorplanResult, device: &Device) -> Result<String, XdcError> {
-    validate_result(result, device)?;
+struct CellMatch {
+    /// Path relative to any platform prefix, without hierarchy anchors.
+    path: String,
+    description: String,
+    user_sll_reg: bool,
+}
 
+fn region_matches(result: &FloorplanResult) -> BTreeMap<Coor, Vec<CellMatch>> {
     // A crossing FIFO is split into independently constrained Head/Body/Tail
     // hierarchy below. Constraining its monolithic parent as well would force
     // every stage back into the FIFO vertex's old placement region.
@@ -87,9 +92,9 @@ pub fn emit_xdc(result: &FloorplanResult, device: &Device) -> Result<String, Xdc
 
     // Group cell matches by physical region so each placement constraint is emitted once.
     let mut by_region: BTreeMap<Coor, Vec<CellMatch>> = BTreeMap::new();
-    let mut add_cell = |region: Coor, pattern: String, description: String, user_sll_reg: bool| {
+    let mut add_cell = |region: Coor, path, description, user_sll_reg| {
         by_region.entry(region).or_default().push(CellMatch {
-            pattern,
+            path,
             description,
             user_sll_reg,
         });
@@ -98,11 +103,10 @@ pub fn emit_xdc(result: &FloorplanResult, device: &Device) -> Result<String, Xdc
         if routed_streams.contains(instance.as_str()) {
             continue;
         }
-        add_cell(*region, cell_name_regex(instance), instance.clone(), false);
+        add_cell(*region, cell_path(instance), instance.clone(), false);
     }
 
     for route in &result.routes {
-        let user_sll_body_indices = user_sll_body_indices(route);
         let (pipeline_instance, description) = match &route.channel {
             RoutedChannel::Stream { fifo } => {
                 (format!("{}_fifo", sanitize_array_name(fifo)), fifo.clone())
@@ -123,6 +127,7 @@ pub fn emit_xdc(result: &FloorplanResult, device: &Device) -> Result<String, Xdc
                 format!("{instance} {}", channel.rtl_name()),
             ),
         };
+        let path = regex_escape(&pipeline_instance);
         let (head_region, tail_region) = route
             .route
             .first()
@@ -131,56 +136,87 @@ pub fn emit_xdc(result: &FloorplanResult, device: &Device) -> Result<String, Xdc
 
         add_cell(
             Coor::slot(head_region.0, head_region.1),
-            pipeline_head_regex(&pipeline_instance),
+            // The combinational gate may retain its own hierarchy.
+            format!("{path}/TAPA_HS_HEAD(_GATE)?"),
             format!("{description} Head"),
             false,
         );
         for (index, region) in route.reg_regions.iter().enumerate() {
             add_cell(
                 Coor::slot(region.0, region.1),
-                pipeline_body_regex(&pipeline_instance, index),
+                // Vivado separates a named generate scope with `/` or `.`.
+                format!(r"{path}/TAPA_HS_BODY\[{index}\].*TAPA_HS_BODY_REG"),
                 format!("{description} Body {index}"),
-                user_sll_body_indices.contains(&index),
+                user_sll_body(route, index),
             );
         }
         add_cell(
             Coor::slot(tail_region.0, tail_region.1),
-            pipeline_tail_regex(&pipeline_instance),
+            format!("{path}/TAPA_HS_TAIL"),
             format!("{description} Tail"),
             false,
         );
     }
 
-    let mut lines: Vec<String> = Vec::new();
+    by_region
+}
+
+/// Render the floorplan as XDC constraints, terminated by a newline.
+///
+/// The result is validated first: it must belong to `device`, every region
+/// and route stage must be a valid in-device rectangle, every route must have
+/// slots, and no two region keys may collide under the optional `_fifo`
+/// cell-pattern suffix. Malformed persisted results are a hard error rather
+/// than silently wrong or injectable Tcl.
+pub fn emit_xdc(result: &FloorplanResult, device: &Device) -> Result<String, XdcError> {
+    validate_result(result, device)?;
+
+    let mut xdc = String::new();
     let nests_in_platform =
         device.placement == PlacementStyle::Pblock && device.user_pblock_name.is_some();
     if nests_in_platform {
-        lines.extend(record_platform_pblock_parents());
+        // Vivado can reparent platform pblocks when a growing slot covers them.
+        // On U250, clipping the slot then leaves the shell outside its new
+        // parent (HDPR-23). Save the parents before creating any slots.
+        xdc.push_str(
+            "set tapa_platform_pblocks [dict create]
+foreach pblock [get_pblocks -quiet] {
+  dict set tapa_platform_pblocks $pblock [get_property PARENT $pblock]
+}
+",
+        );
     }
-    for (&region, matches) in &by_region {
+    for (region, matches) in region_matches(result) {
         match device.placement {
+            // V80 assigns one SLR per hierarchy without restricting RM capacity.
             PlacementStyle::SlrAssignment => {
-                add_region_slr_assignment(&mut lines, region, matches);
+                add_cell_matches(&mut xdc, &matches, CellQuery::Slr(region.dl_y));
             }
-            PlacementStyle::Pblock => add_region_pblock(&mut lines, region, matches, device),
+            PlacementStyle::Pblock => add_region_pblock(&mut xdc, region, &matches, device),
         }
     }
     if nests_in_platform {
-        lines.extend(restore_platform_pblock_parents());
+        xdc.push_str(
+            "dict for {pblock parent} $tapa_platform_pblocks {
+  if {[get_property PARENT [get_pblocks $pblock]] ne $parent} {
+    set_property PARENT $parent [get_pblocks $pblock]
+  }
+}
+",
+        );
     }
 
-    // Reset-distribution timing cuts. The active-high reset net fans out from
-    // the platform's `proc_sys_reset` synchronizer (upstream of TAPA's
-    // `ap_rst`) across every SLR, and its deassertion-recovery time is not a
-    // per-cycle setup concern. Cut it out of setup timing so Vivado does not
-    // burn routing effort chasing a structural false wall. Both constraints are
-    // guarded so they are no-ops when the named net/pins are absent (e.g. a
-    // platform that does not expose `peripheral_aresetn`).
-    lines.extend(reset_timing_constraints());
-
-    let mut text = lines.join("\n");
-    text.push('\n');
-    Ok(text)
+    // Reset deassertion across SLRs is not a per-cycle setup concern. The
+    // controller output identifies it even if a user owns the usual net name.
+    // Resolve each reset tree to one top net, ignoring absent platform pins.
+    let controller = global_controller_instance_name();
+    line!(xdc, "set tapa_reset_pins [get_pins -quiet -of_objects [get_cells -quiet -hierarchical {controller}] -filter {{REF_PIN_NAME == fabric_reset_n}}]");
+    xdc.push_str("set tapa_reset_nets [concat [get_nets -quiet -of_objects $tapa_reset_pins] [get_nets -quiet -hierarchical *peripheral_aresetn*]]
+if {[llength $tapa_reset_nets]} {
+  set_false_path -quiet -through [get_nets -quiet -top_net_of_hierarchical_group -segments $tapa_reset_nets]
+}
+");
+    Ok(xdc)
 }
 
 /// Validate the persisted contract before emitting any Tcl.
@@ -221,7 +257,7 @@ fn validate_result(result: &FloorplanResult, device: &Device) -> Result<(), XdcE
             }
         }
     }
-    // `cell_name_regex` matches `{name}` and `{name}_fifo`; two keys related
+    // `cell_path` matches `{name}` and `{name}_fifo`; two keys related
     // by that suffix would both claim the second key's RTL hierarchy.
     let sanitized: BTreeMap<String, &String> = result
         .regions
@@ -267,307 +303,152 @@ fn validate_region_rectangle(device: &Device, coor: Coor) -> Result<(), XdcError
     Ok(())
 }
 
-/// Vivado nests an existing pblock under any pblock whose ranges grow to
-/// cover it. A slot spans whole clock regions before it is clipped to the
-/// platform's dynamic region, so on the U250 shell it adopted the shell's own
-/// `pblock_dynamic_SLR1` and `pblock_ii_level1_pipe_SLR1`, which the clip then
-/// left outside their new parent (DRC HDPR-23). Record every platform pblock's
-/// parent before the slots exist, and put it back after.
-fn record_platform_pblock_parents() -> [String; 4] {
-    [
-        "set tapa_platform_pblocks [dict create]".to_string(),
-        "foreach pblock [get_pblocks -quiet] {".to_string(),
-        "  dict set tapa_platform_pblocks $pblock [get_property PARENT $pblock]".to_string(),
-        "}".to_string(),
-    ]
-}
-
-/// Put back every parent [`record_platform_pblock_parents`] recorded.
-fn restore_platform_pblock_parents() -> [String; 5] {
-    [
-        "dict for {pblock parent} $tapa_platform_pblocks {".to_string(),
-        "  if {[get_property PARENT [get_pblocks $pblock]] ne $parent} {".to_string(),
-        "    set_property PARENT $parent [get_pblocks $pblock]".to_string(),
-        "  }".to_string(),
-        "}".to_string(),
-    ]
-}
-
-/// XDC lines that relax reset-distribution out of setup timing.
-///
-/// These are emitted verbatim after the placement constraints. They are plain Tcl
-/// (no design-specific interpolation) so they are easy to audit and disable.
-fn reset_timing_constraints() -> [String; 5] {
-    let controller = global_controller_instance_name();
-    [
-        // The root controller keeps its hierarchy. Its output pin identifies
-        // the reset even if a source declaration owns the usual wire name.
-        format!("set tapa_reset_pins [get_pins -quiet -of_objects [get_cells -quiet -hierarchical {controller}] -filter {{REF_PIN_NAME == fabric_reset_n}}]"),
-        // Resolve each group to its top net so each reset tree gets one cut.
-        "set tapa_reset_nets [concat [get_nets -quiet -of_objects $tapa_reset_pins] [get_nets -quiet -hierarchical *peripheral_aresetn*]]"
-            .to_string(),
-        "if {[llength $tapa_reset_nets]} {".to_string(),
-        "  set_false_path -quiet -through [get_nets -quiet -top_net_of_hierarchical_group -segments $tapa_reset_nets]"
-            .to_string(),
-        "}".to_string(),
-    ]
-}
-
-struct CellMatch {
-    pattern: String,
-    description: String,
-    user_sll_reg: bool,
-}
-
 #[derive(Clone, Copy)]
-enum CellPlacement<'a> {
+enum CellQuery<'a> {
     Pblock(&'a str),
     Slr(u32),
+    Sequential,
 }
 
-impl CellPlacement<'_> {
-    fn pattern(self, pattern: &str) -> String {
-        match self {
-            Self::Pblock(_) => pattern.to_string(),
-            // A hierarchy assignment already covers its descendants. Select
-            // only the root so nested RAM hierarchies are not constrained and
-            // accounted for a second time.
-            Self::Slr(_) => format!(
-                "{}$",
-                pattern
-                    .strip_suffix("(/.*)?$")
-                    .expect("cell patterns include descendants")
-            ),
-        }
-    }
-
-    fn hierarchical_cells_only(self) -> bool {
-        matches!(self, Self::Slr(_))
-    }
-
-    fn emit(self, lines: &mut Vec<String>) {
-        match self {
-            Self::Pblock(name) => lines.push(format!("add_cells_to_pblock {name} $cells")),
-            Self::Slr(slr) => {
-                lines.push(format!("set_property USER_SLR_ASSIGNMENT SLR{slr} $cells"));
-            }
-        }
-    }
-}
-
-fn add_region_pblock(lines: &mut Vec<String>, coor: Coor, matches: &[CellMatch], device: &Device) {
-    let region = &coor.region_name();
-    let slot_ranges = region_slot_pblock_ranges(device, coor);
-    lines.push(format!("create_pblock {region}"));
-    lines.extend([
-        format!("set_property EXCLUDE_PLACEMENT 0 [get_pblocks {region}]"),
-        format!("set_property CONTAIN_ROUTING 0 [get_pblocks {region}]"),
-        // IS_SOFT must follow EXCLUDE_PLACEMENT, which can reset it.
-        format!("set_property IS_SOFT 1 [get_pblocks {region}]"),
-    ]);
-    if let Some(parent) = &device.user_pblock_name {
-        lines.push(format!(
-            "set_property PARENT {parent} [get_pblocks {region}]"
-        ));
-    }
-    add_slot_ranges(lines, region, &slot_ranges);
-    add_cell_matches(lines, matches, CellPlacement::Pblock(region));
-    if let Some(parent) = &device.user_pblock_name {
-        add_parent_clip(lines, region, parent);
-    }
-}
-
-/// Assign V80 task and pipeline hierarchies to an SLR without creating a
-/// slot `PBlock`, which would restrict the RM's usable resource capacity.
-fn add_region_slr_assignment(lines: &mut Vec<String>, coor: Coor, matches: &[CellMatch]) {
-    debug_assert_eq!(coor.width(), 1, "V80 placement regions cover one SLR");
-    debug_assert_eq!(coor.height(), 1, "V80 placement regions cover one SLR");
-    add_cell_matches(lines, matches, CellPlacement::Slr(coor.dl_y));
-}
-
-fn add_cell_matches(lines: &mut Vec<String>, matches: &[CellMatch], placement: CellPlacement<'_>) {
-    if matches.len() >= BATCHED_CELL_MATCH_THRESHOLD {
-        add_batched_cell_matches(lines, matches, placement);
-        return;
-    }
-
-    for cell_match in matches {
-        // PBlocks include descendants; SLR assignments belong on roots only.
-        // Put the cheap boolean property before `NAME =~` so Vivado's
-        // left-to-right `-filter` short-circuits primitive cells first.
-        let hierarchy_filter = if placement.hierarchical_cells_only() {
-            "IS_PRIMITIVE == 0 && "
+impl CellQuery<'_> {
+    // A hierarchy assignment covers its descendants, so an SLR query selects
+    // roots only. Pblocks and sequential register marking need descendants.
+    fn pattern(self, path: impl fmt::Display) -> impl fmt::Display {
+        let suffix = if matches!(self, Self::Slr(_)) {
+            "$"
         } else {
-            ""
+            "(/.*)?$"
         };
-        lines.push(format!(
-            "set cells [get_cells -quiet -hierarchical -regexp -filter {{{hierarchy_filter}NAME =~ \"{}\"}}]",
-            placement.pattern(&cell_match.pattern)
-        ));
-        lines.push(format!(
-            "if {{![llength $cells]}} {{ error \"TAPA floorplan ERROR: expected cell `{}` was not found\" }}",
-            tcl_double_quote_escape(&cell_match.description),
-        ));
-        if cell_match.user_sll_reg {
-            if placement.hierarchical_cells_only() {
-                add_single_sll_register_match(lines, cell_match);
-            } else {
-                add_sll_register_mark(lines, "cells", &cell_match.description);
-            }
+        fmt::from_fn(move |f| write!(f, "^(.*/)?{path}{suffix}"))
+    }
+
+    fn select(self, xdc: &mut String, path: impl fmt::Display) {
+        // The cheap property first lets Vivado short-circuit the regexp.
+        let (variable, filter) = match self {
+            Self::Pblock(_) => ("cells", ""),
+            Self::Slr(_) => ("cells", "IS_PRIMITIVE == 0 && "),
+            Self::Sequential => ("sll_regs", "IS_SEQUENTIAL == 1 && "),
+        };
+        let pattern = self.pattern(path);
+        line!(
+            xdc,
+            r#"set {variable} [get_cells -quiet -hierarchical -regexp -filter {{{filter}NAME =~ "{pattern}"}}]"#
+        );
+    }
+
+    fn apply(self, xdc: &mut String) {
+        match self {
+            Self::Pblock(name) => line!(xdc, "add_cells_to_pblock {name} $cells"),
+            Self::Slr(slr) => line!(xdc, "set_property USER_SLR_ASSIGNMENT SLR{slr} $cells"),
+            Self::Sequential => xdc.push_str("set_property USER_SLL_REG TRUE $sll_regs\n"),
         }
-        placement.emit(lines);
+    }
+
+    /// Query the whole region once, then require a match per path. Repeated
+    /// hierarchy searches can cost an hour on a large Versal shell. Keep both
+    /// anchors outside the alternation so Vivado scans each prefix only once.
+    fn batch(self, xdc: &mut String, matches: &[CellMatch]) {
+        let sequential = matches!(self, Self::Sequential);
+        let paths = matches
+            .iter()
+            .filter(|cell| !sequential || cell.user_sll_reg)
+            .map(|cell| cell.path.as_str())
+            .collect::<Vec<_>>();
+        if paths.is_empty() {
+            return;
+        }
+        self.select(xdc, format_args!("({})", paths.join("|")));
+        if sequential {
+            xdc.push_str(r#"if {![llength $sll_regs]} { error "TAPA floorplan ERROR: expected sequential pipeline cells were not found" }
+set sll_reg_parent_set [dict create]
+foreach name [get_property NAME $sll_regs] {
+  dict set sll_reg_parent_set [regsub {/[^/]*$} $name {}] 1
+}
+set sll_reg_parents [dict keys $sll_reg_parent_set]
+set expected_sll_patterns [list"#);
+        } else {
+            xdc.push_str(r#"if {![llength $cells]} { error "TAPA floorplan ERROR: no expected cells were found" }
+set cell_names [get_property NAME $cells]
+set expected_patterns [list"#);
+        }
+        for path in paths {
+            write!(xdc, " {{{}}}", self.pattern(path)).expect("String write is infallible");
+        }
+        xdc.push_str(if sequential {
+            r#"]
+foreach pattern $expected_sll_patterns {
+  if {[lsearch -regexp $sll_reg_parents $pattern] < 0} {
+    error "TAPA floorplan ERROR: expected sequential cells matching `$pattern` were not found"
+  }
+}
+"#
+        } else {
+            r#"]
+foreach pattern $expected_patterns {
+  if {[lsearch -regexp $cell_names $pattern] < 0} {
+    error "TAPA floorplan ERROR: expected cell matching `$pattern` was not found"
+  }
+}
+"#
+        });
+        self.apply(xdc);
     }
 }
 
-fn add_single_sll_register_match(lines: &mut Vec<String>, cell_match: &CellMatch) {
-    lines.push(format!(
-        "set sll_regs [get_cells -quiet -hierarchical -regexp -filter {{IS_SEQUENTIAL == 1 && NAME =~ \"{}\"}}]",
-        cell_match.pattern
-    ));
-    lines.push(format!(
-        "if {{![llength $sll_regs]}} {{ error \"TAPA floorplan ERROR: expected sequential cells in `{}` were not found\" }}",
-        tcl_double_quote_escape(&cell_match.description),
-    ));
-    lines.push("set_property USER_SLL_REG TRUE $sll_regs".to_string());
+fn add_region_pblock(xdc: &mut String, coor: Coor, matches: &[CellMatch], device: &Device) {
+    let region = &coor.region_name();
+    // IS_SOFT must follow EXCLUDE_PLACEMENT, which can reset it.
+    line!(
+        xdc,
+        "create_pblock {region}
+set_property EXCLUDE_PLACEMENT 0 [get_pblocks {region}]
+set_property CONTAIN_ROUTING 0 [get_pblocks {region}]
+set_property IS_SOFT 1 [get_pblocks {region}]"
+    );
+    if let Some(parent) = &device.user_pblock_name {
+        line!(xdc, "set_property PARENT {parent} [get_pblocks {region}]");
+    }
+    add_slot_ranges(xdc, region, coor, device);
+    add_cell_matches(xdc, matches, CellQuery::Pblock(region));
+    if let Some(parent) = &device.user_pblock_name {
+        // Remove the part of this region outside its platform parent.
+        let clip = format!("TAPA_PARENT_CLIP_{region}");
+        line!(xdc, "create_pblock {clip}");
+        transfer_ranges(xdc, region, &clip, "-add", "derived_ranges");
+        transfer_ranges(xdc, parent, &clip, "-remove", "derived_ranges");
+        transfer_ranges(xdc, &clip, region, "-remove", "derived_ranges");
+        line!(xdc, "delete_pblock -quiet {clip}");
+    }
 }
 
-/// Mark the sequential cells in `source_variable` as SLL crossing registers,
-/// failing the Tcl run when the filter finds none.
-fn add_sll_register_mark(lines: &mut Vec<String>, source_variable: &str, description: &str) {
-    lines.push(format!(
-        "set sll_regs [filter ${source_variable} {{IS_SEQUENTIAL == 1}}]"
-    ));
-    lines.push(format!(
-        "if {{![llength $sll_regs]}} {{ error \"TAPA floorplan ERROR: expected sequential cells in `{}` were not found\" }}",
-        tcl_double_quote_escape(description),
-    ));
-    lines.push("set_property USER_SLL_REG TRUE $sll_regs".to_string());
-}
-
-/// Search a large slot's hierarchy once, then validate each expected pattern
-/// against the returned cell names. Vivado's hierarchical cell query is
-/// expensive on a large Versal shell; repeating it hundreds of times can keep
-/// placement in the Tcl hook for an hour.
-fn add_batched_cell_matches(
-    lines: &mut Vec<String>,
-    matches: &[CellMatch],
-    placement: CellPlacement<'_>,
-) {
-    let patterns = matches
-        .iter()
-        .map(|cell_match| placement.pattern(&cell_match.pattern))
-        .collect::<Vec<_>>();
-    let patterns = patterns.iter().map(String::as_str).collect::<Vec<_>>();
-    append_batched_cell_query(
-        lines,
-        "cells",
-        &patterns,
-        placement
-            .hierarchical_cells_only()
-            .then_some("IS_PRIMITIVE == 0"),
-    );
-    lines.push(
-        "if {![llength $cells]} { error \"TAPA floorplan ERROR: no expected cells were found\" }"
-            .to_string(),
-    );
-    lines.push("set cell_names [get_property NAME $cells]".to_string());
-    lines.push(format!(
-        "set expected_patterns [list {}]",
-        tcl_pattern_list(&patterns)
-    ));
-    lines.extend([
-        "foreach pattern $expected_patterns {".to_string(),
-        "  if {[lsearch -regexp $cell_names $pattern] < 0} {".to_string(),
-        "    error \"TAPA floorplan ERROR: expected cell matching `$pattern` was not found\""
-            .to_string(),
-        "  }".to_string(),
-        "}".to_string(),
-    ]);
-    placement.emit(lines);
-
-    let sll_patterns = matches
-        .iter()
-        .filter(|cell_match| cell_match.user_sll_reg)
-        .map(|cell_match| cell_match.pattern.as_str())
-        .collect::<Vec<_>>();
-    if sll_patterns.is_empty() {
+fn add_cell_matches(xdc: &mut String, matches: &[CellMatch], placement: CellQuery<'_>) {
+    if matches.len() >= BATCHED_CELL_MATCH_THRESHOLD {
+        placement.batch(xdc, matches);
+        CellQuery::Sequential.batch(xdc, matches);
         return;
     }
 
-    append_batched_cell_query(lines, "sll_regs", &sll_patterns, Some("IS_SEQUENTIAL == 1"));
-    lines.push("if {![llength $sll_regs]} { error \"TAPA floorplan ERROR: expected sequential pipeline cells were not found\" }".to_string());
-    lines.extend([
-        "set sll_reg_parent_set [dict create]".to_string(),
-        "foreach name [get_property NAME $sll_regs] {".to_string(),
-        "  dict set sll_reg_parent_set [regsub {/[^/]*$} $name {}] 1".to_string(),
-        "}".to_string(),
-        "set sll_reg_parents [dict keys $sll_reg_parent_set]".to_string(),
-    ]);
-    lines.push(format!(
-        "set expected_sll_patterns [list {}]",
-        tcl_pattern_list(&sll_patterns)
-    ));
-    lines.extend([
-        "foreach pattern $expected_sll_patterns {".to_string(),
-        "  if {[lsearch -regexp $sll_reg_parents $pattern] < 0} {".to_string(),
-        "    error \"TAPA floorplan ERROR: expected sequential cells matching `$pattern` were not found\""
-            .to_string(),
-        "  }".to_string(),
-        "}".to_string(),
-        "set_property USER_SLL_REG TRUE $sll_regs".to_string(),
-    ]);
-}
-
-fn append_batched_cell_query(
-    lines: &mut Vec<String>,
-    variable: &str,
-    patterns: &[&str],
-    pre_filter: Option<&str>,
-) {
-    let prefix = pre_filter.map_or_else(String::new, |clause| format!("{clause} && "));
-    let combined = combine_cell_regexes(patterns);
-    lines.push(format!(
-        "set {variable} [get_cells -quiet -hierarchical -regexp -filter {{{prefix}NAME =~ \"{combined}\"}}]"
-    ));
-}
-
-/// Factor common `^(.*/)?` prefix and `(/.*)?$` or `$` suffix across `patterns`
-/// so Vivado's backtracking regex engine scans each path prefix once instead of
-/// backtracking separately per alternation branch.
-fn combine_cell_regexes(patterns: &[&str]) -> String {
-    const PREFIX: &str = "^(.*/)?";
-    const DESCENDANT_SUFFIX: &str = "(/.*)?$";
-    const ROOT_SUFFIX: &str = "$";
-
-    for suffix in [DESCENDANT_SUFFIX, ROOT_SUFFIX] {
-        if let Some(bodies) = patterns
-            .iter()
-            .map(|pattern| {
-                pattern
-                    .strip_prefix(PREFIX)
-                    .and_then(|rest| rest.strip_suffix(suffix))
-            })
-            .collect::<Option<Vec<_>>>()
-        {
-            return format!("{PREFIX}({}){suffix}", bodies.join("|"));
+    for cell in matches {
+        placement.select(xdc, &cell.path);
+        let description = tcl_double_quote_escape(&cell.description);
+        line!(
+            xdc,
+            r#"if {{![llength $cells]}} {{ error "TAPA floorplan ERROR: expected cell `{description}` was not found" }}"#
+        );
+        if cell.user_sll_reg {
+            if matches!(placement, CellQuery::Slr(_)) {
+                CellQuery::Sequential.select(xdc, &cell.path);
+            } else {
+                xdc.push_str("set sll_regs [filter $cells {IS_SEQUENTIAL == 1}]\n");
+            }
+            line!(
+                xdc,
+                r#"if {{![llength $sll_regs]}} {{ error "TAPA floorplan ERROR: expected sequential cells in `{description}` were not found" }}"#
+            );
+            CellQuery::Sequential.apply(xdc);
         }
+        placement.apply(xdc);
     }
-    if let Some(bodies) = patterns
-        .iter()
-        .map(|pattern| pattern.strip_prefix(PREFIX))
-        .collect::<Option<Vec<_>>>()
-    {
-        return format!("{PREFIX}({})", bodies.join("|"));
-    }
-    format!("({})", patterns.join("|"))
-}
-
-fn tcl_pattern_list(patterns: &[&str]) -> String {
-    patterns
-        .iter()
-        .map(|pattern| braced(pattern))
-        .collect::<Vec<_>>()
-        .join(" ")
 }
 
 /// Body stages immediately before and after each vertical (SLR) transition.
@@ -576,18 +457,12 @@ fn tcl_pattern_list(patterns: &[&str]) -> String {
 /// vertical boundary. Guiding both groups lets Vivado choose the eligible
 /// forward and backward crossing registers without changing their pblocks.
 /// Single routes intentionally retain their existing unconstrained behavior.
-fn user_sll_body_indices(route: &PipelineRoute) -> BTreeSet<usize> {
-    if route.scheme == PipelineScheme::Single {
-        return BTreeSet::new();
-    }
-
-    route
-        .reg_regions
-        .windows(2)
-        .enumerate()
-        .filter_map(|(index, regions)| (regions[0].1 != regions[1].1).then_some([index, index + 1]))
-        .flatten()
-        .collect()
+fn user_sll_body(route: &PipelineRoute, index: usize) -> bool {
+    let regions = &route.reg_regions;
+    let y = regions[index].1;
+    route.scheme != PipelineScheme::Single
+        && ((index > 0 && regions[index - 1].1 != y)
+            || regions.get(index + 1).is_some_and(|&(_, next)| y != next))
 }
 
 /// Escape text embedded in a Tcl double-quoted diagnostic without changing
@@ -615,54 +490,15 @@ fn tcl_double_quote_escape(text: &str) -> String {
     escaped
 }
 
-/// A Vivado `-regexp` `NAME` pattern matching `instance`'s RTL cell as a
-/// *complete* hierarchy path component: preceded by the netlist root or a `/`,
-/// and followed by the end of the name or a `/` (its descendant cells).
-///
-/// Two transforms bridge the graph name to the netlist name codegen emits:
-///   * `sanitize_identifier_name` applies codegen's Verilog identifier rules;
-///   * an optional `_fifo` suffix matches FIFO and handshake-pipeline instances,
-///     which codegen names `{sanitize_array_name(name)}_fifo`, while leaf tasks
-///     carry no suffix.
-///
-/// The two sanitizers can disagree in general, but not on a name that reaches
-/// here: `occupied_rtl_names` rejects a stream whose emitted instance would not
-/// be a legal Verilog identifier, which is exactly the case where they differ.
-///
-/// Anchoring keeps `PEG_Xvec_1` from also capturing `PEG_Xvec_10..19`.
-fn cell_name_regex(instance: &str) -> String {
+/// `CellQuery` anchors each component so `PEG_Xvec_1` cannot capture
+/// `PEG_Xvec_10`. Codegen adds `_fifo` only to FIFOs and relay instances.
+/// The graph rejects streams whose emitted names are illegal identifiers,
+/// so both tasks and FIFOs use the same identifier spelling here.
+fn cell_path(instance: &str) -> String {
     format!(
-        "^(.*/)?{}(_fifo)?(/.*)?$",
+        "{}(_fifo)?",
         regex_escape(&sanitize_identifier_name(instance))
     )
-}
-
-/// Match the two source-slot Head cells below a generated stream pipeline.
-/// The gate is combinational, while `TAPA_HS_HEAD` owns the actual ready,
-/// valid, and data registers. Keeping both in one match also survives Vivado
-/// retaining the gate as a separate hierarchy cell.
-fn pipeline_head_regex(instance: &str) -> String {
-    format!(
-        "^(.*/)?{}/TAPA_HS_HEAD(_GATE)?(/.*)?$",
-        regex_escape(instance)
-    )
-}
-
-/// Match one generated Body register and all of its descendants.
-///
-/// Vivado may render a named generate scope separator as either `/` or `.`, so
-/// the middle `.*` deliberately accepts both while the escaped index and
-/// complete child name keep the match exact.
-fn pipeline_body_regex(instance: &str, index: usize) -> String {
-    format!(
-        "^(.*/)?{}/TAPA_HS_BODY\\[{index}\\].*TAPA_HS_BODY_REG(/.*)?$",
-        regex_escape(instance)
-    )
-}
-
-/// Match the destination-slot Tail FIFO and every cell below it.
-fn pipeline_tail_regex(instance: &str) -> String {
-    format!("^(.*/)?{}/TAPA_HS_TAIL(/.*)?$", regex_escape(instance))
 }
 
 /// Backslash-escape every regex metacharacter so an instance name is matched
@@ -681,98 +517,53 @@ fn regex_escape(s: &str) -> String {
     out
 }
 
-/// The pblock operations for every atomic slot a region covers.
-fn region_slot_pblock_ranges(device: &Device, coor: Coor) -> Vec<&[String]> {
-    coor.slot_coors()
-        .map(|(x, y)| {
-            device
-                .slot(x, y)
-                .expect("validated slot")
-                .pblock_ranges
-                .as_slice()
-        })
-        .collect()
-}
-
-fn add_slot_ranges(lines: &mut Vec<String>, region: &str, slots: &[&[String]]) {
-    if let [ranges] = slots {
-        add_resize_operations(lines, region, ranges);
-        return;
-    }
-    if slots
-        .iter()
-        .all(|ranges| ranges.iter().all(|range| !range.starts_with("-remove ")))
-    {
-        for ranges in slots {
-            add_resize_operations(lines, region, ranges);
-        }
-        return;
-    }
-
-    // Build each atomic slot independently before unioning its derived ranges.
-    // This keeps a slot's `-remove` clauses from subtracting a neighboring slot.
-    for (index, ranges) in slots.iter().enumerate() {
-        let temporary = format!("TAPA_SLOT_UNION_{region}_{index}");
-        lines.push(format!("create_pblock {temporary}"));
-        add_resize_operations(lines, &temporary, ranges);
-        lines.push(format!(
-            "set slot_ranges [get_property DERIVED_RANGES [get_pblocks {temporary}]]"
-        ));
-        lines.push("if {$slot_ranges ne \"\"} {".to_string());
-        lines.push(format!("  resize_pblock {region} -add $slot_ranges"));
-        lines.push('}'.to_string());
-        lines.push(format!("delete_pblock -quiet {temporary}"));
-    }
-}
-
-fn add_resize_operations(lines: &mut Vec<String>, pblock: &str, ranges: &[String]) {
-    for range in ranges {
-        // Brace every payload so a multi-range list stays one Tcl argument:
-        // `-add {R1 R2}`, never `-add R1 R2` (three argv words).
-        if let Some(payload) = range.strip_prefix("-add ") {
-            lines.push(format!("resize_pblock {pblock} -add {}", braced(payload)));
-        } else if let Some(payload) = range.strip_prefix("-remove ") {
-            lines.push(format!(
-                "resize_pblock {pblock} -remove {}",
-                braced(payload)
-            ));
+fn add_slot_ranges(xdc: &mut String, region: &str, coor: Coor, device: &Device) {
+    let slots = coor
+        .slot_coors()
+        .map(|(x, y)| &device.slot(x, y).expect("validated slot").pblock_ranges)
+        .collect::<Vec<_>>();
+    // A removal must not subtract a neighboring slot. In this case only,
+    // build each slot independently before unioning its derived ranges.
+    let isolate = slots.len() > 1
+        && slots.iter().any(|ranges| {
+            ranges
+                .iter()
+                .any(|range| pblock_operation(range).0 == "-remove")
+        });
+    for (index, ranges) in slots.into_iter().enumerate() {
+        if isolate {
+            let slot = format!("TAPA_SLOT_UNION_{region}_{index}");
+            line!(xdc, "create_pblock {slot}");
+            add_resize_operations(xdc, &slot, ranges);
+            transfer_ranges(xdc, &slot, region, "-add", "slot_ranges");
+            line!(xdc, "delete_pblock -quiet {slot}");
         } else {
-            lines.push(format!("resize_pblock {pblock} -add {}", braced(range)));
+            add_resize_operations(xdc, region, ranges);
         }
     }
 }
 
-/// Wrap a range payload in Tcl list braces unless it already carries them.
-fn braced(payload: &str) -> String {
-    if payload.starts_with('{') {
-        payload.to_string()
-    } else {
-        format!("{{{payload}}}")
+fn add_resize_operations(xdc: &mut String, pblock: &str, ranges: &[String]) {
+    for range in ranges {
+        let (operation, payload) = pblock_operation(range);
+        // Multiple ranges are still one Tcl list argument.
+        if payload.starts_with('{') {
+            line!(xdc, "resize_pblock {pblock} {operation} {payload}");
+        } else {
+            line!(xdc, "resize_pblock {pblock} {operation} {{{payload}}}");
+        }
     }
 }
 
-/// Remove every derived range of `region` that falls outside `parent`.
-fn add_parent_clip(lines: &mut Vec<String>, region: &str, parent: &str) {
-    let temporary = format!("TAPA_PARENT_CLIP_{region}");
-    lines.push(format!("create_pblock {temporary}"));
-    clip_step(lines, region, &temporary, "-add");
-    clip_step(lines, parent, &temporary, "-remove");
-    clip_step(lines, &temporary, region, "-remove");
-    lines.push(format!("delete_pblock -quiet {temporary}"));
-}
-
-/// One guarded clip step: copy `source`'s derived ranges onto `target` with
-/// `operation` (`-add` / `-remove`), skipping the resize when `source` has no
-/// derived ranges.
-fn clip_step(lines: &mut Vec<String>, source: &str, target: &str, operation: &str) {
-    lines.push(format!(
-        "set derived_ranges [get_property DERIVED_RANGES [get_pblocks {source}]]"
-    ));
-    lines.push("if {$derived_ranges ne \"\"} {".to_string());
-    lines.push(format!(
-        "  resize_pblock {target} {operation} $derived_ranges"
-    ));
-    lines.push('}'.to_string());
+/// Resize `target` only if `source` has derived ranges.
+fn transfer_ranges(xdc: &mut String, source: &str, target: &str, operation: &str, variable: &str) {
+    line!(
+        xdc,
+        r#"set {variable} [get_property DERIVED_RANGES [get_pblocks {source}]]
+if {{${variable} ne ""}} {{
+  resize_pblock {target} {operation} ${variable}
+}}"#
+    );
 }
 
 #[cfg(test)]
@@ -785,6 +576,24 @@ mod tests {
         local_controller_instance_name, Area, AxiChannel, AxiEndpoint, ControlChannel, MemoryBank,
         PipelineRoute, PipelineScheme,
     };
+
+    fn cell_name_regex(instance: &str) -> String {
+        CellQuery::Pblock("PB")
+            .pattern(cell_path(instance))
+            .to_string()
+    }
+
+    fn pipeline_head_regex(instance: &str) -> String {
+        format!("^(.*/)?{instance}/TAPA_HS_HEAD(_GATE)?(/.*)?$")
+    }
+
+    fn pipeline_body_regex(instance: &str, index: usize) -> String {
+        format!(r"^(.*/)?{instance}/TAPA_HS_BODY\[{index}\].*TAPA_HS_BODY_REG(/.*)?$")
+    }
+
+    fn pipeline_tail_regex(instance: &str) -> String {
+        format!("^(.*/)?{instance}/TAPA_HS_TAIL(/.*)?$")
+    }
 
     #[test]
     #[allow(
@@ -1036,20 +845,18 @@ if {[llength $tapa_reset_nets]} {
     fn batched_sll_matches_are_marked_after_sequential_cell_validation() {
         let matches = (0..20)
             .map(|index| CellMatch {
-                pattern: format!("^(.*/)?fifo_{index}/TAPA_HS_BODY\\[0\\](/.*)?$"),
+                path: format!("fifo_{index}/TAPA_HS_BODY\\[0\\]"),
                 description: format!("fifo_{index} Body 0"),
                 user_sll_reg: true,
             })
             .collect::<Vec<_>>();
-        let mut lines = Vec::new();
-
-        add_batched_cell_matches(
-            &mut lines,
+        let mut xdc = String::new();
+        add_cell_matches(
+            &mut xdc,
             &matches,
-            CellPlacement::Pblock("SLOT_X0Y1_TO_SLOT_X0Y1"),
+            CellQuery::Pblock("SLOT_X0Y1_TO_SLOT_X0Y1"),
         );
 
-        let xdc = lines.join("\n");
         assert_eq!(
             xdc.matches("get_cells -quiet -hierarchical -regexp")
                 .count(),
@@ -1084,9 +891,8 @@ if {[llength $tapa_reset_nets]} {
             .expect("SLL cells marked");
         assert!(validate < mark, "{xdc}");
 
-        let mut hierarchy_lines = Vec::new();
-        add_batched_cell_matches(&mut hierarchy_lines, &matches, CellPlacement::Slr(2));
-        let hierarchy_xdc = hierarchy_lines.join("\n");
+        let mut hierarchy_xdc = String::new();
+        add_cell_matches(&mut hierarchy_xdc, &matches, CellQuery::Slr(2));
         let hierarchy_query = hierarchy_xdc
             .lines()
             .find(|line| line.starts_with("set cells [get_cells "))
@@ -1211,7 +1017,7 @@ if {[llength $tapa_reset_nets]} {
         reason = "the expected XDC contains literal Tcl braces, not format args"
     )]
     fn multi_range_operations_emit_one_braced_tcl_argument() {
-        let mut lines = Vec::new();
+        let mut lines = String::new();
         add_resize_operations(
             &mut lines,
             "PB",
@@ -1224,7 +1030,7 @@ if {[llength $tapa_reset_nets]} {
             ],
         );
         assert_eq!(
-            lines,
+            lines.lines().collect::<Vec<_>>(),
             [
                 "resize_pblock PB -add {CLOCKREGION_X0Y0:CLOCKREGION_X1Y1 CLOCKREGION_X2Y0:CLOCKREGION_X3Y3}",
                 "resize_pblock PB -remove {CLOCKREGION_X0Y0:CLOCKREGION_X0Y0}",
