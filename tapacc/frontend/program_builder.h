@@ -206,6 +206,8 @@ class ProgramBuilder {
     std::optional<std::string> invoker_key;
     // The primary-template key of a specialization (see DefSighting).
     std::string primary_key;
+    // Names reserved in parameter order, keyed by (position, writes).
+    std::map<std::pair<unsigned, bool>, std::string> mover_names;
     TaskModel model;
   };
 
@@ -228,7 +230,7 @@ class ProgramBuilder {
   // The PL movers of an AI Engine leaf's async_mmap ports, one task per
   // direction its body uses, named after the task and the port; each port
   // records its movers.
-  void AddMovers(int tu, TaskModel& model, Program& view,
+  void AddMovers(const MergedTask& task, TaskModel& model, Program& view,
                  std::vector<MergedTask>& movers) const;
   int RegisterTu(const std::string& file);
   int TuOf(const std::string& file) const;
@@ -258,6 +260,8 @@ class ProgramBuilder {
   std::map<std::string, std::vector<DefSighting>> defs_;
   // merged task key -> the task (discovered only).
   std::map<std::string, MergedTask> tasks_;
+  // Stable nodes in tasks_, indexed by the name used in hardware.
+  std::map<std::string, const MergedTask*> by_name_;
   std::vector<std::string> errors_;
   std::map<std::string, SynthTarget> task_targets_;
   // Leaked-attribute spellings already reported this run ("file:name"), so a

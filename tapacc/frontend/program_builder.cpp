@@ -615,6 +615,22 @@ bool ProgramBuilder::ResolveHierarchy(const std::string& top_key,
 }
 
 bool ProgramBuilder::MergeAndDiscover() {
+  // Generated wrappers and movers share the source functions' namespace.
+  // Reserve their guards in canonical order, before choosing any TU owner.
+  std::set<std::string> guards;
+  for (const auto& [key, sightings] : defs_)
+    guards.insert(TaskGuardDefine(sightings.front().plain_name));
+  const auto generated = [&](std::string name) {
+    while (!guards.insert(TaskGuardDefine(name)).second)
+      name.insert(0, "tapa_");
+    return name;
+  };
+  for (auto& [key, sightings] : defs_) {
+    const auto& def = sightings.front();
+    if (!def.is_spec || def.internal) continue;
+    const auto name = generated(def.name);
+    for (auto& sighting : sightings) sighting.name = name;
+  }
   if (!ApplyTaskTargets()) return false;
 
   // An upper body becomes a shell in the mirror. Compare each TU's
@@ -834,7 +850,7 @@ bool ProgramBuilder::MergeAndDiscover() {
   // specialization may therefore share a name, but never a guard.
   std::vector<std::string> task_keys;
   task_keys.reserve(tasks_.size());
-  for (const auto& [key, task] : tasks_) {
+  for (auto& [key, task] : tasks_) {
     const auto& name = FirstSighting(key).plain_name;
     const auto it = by_plain_name.find(name);
     if (it != by_plain_name.end() && it->second.size() > 1) {
@@ -844,7 +860,20 @@ bool ProgramBuilder::MergeAndDiscover() {
            "; task names must be unique across the program");
       return false;
     }
-    task_keys.push_back(task.model.name);
+    const auto& model = task.model;
+    task_keys.push_back(model.name);
+    by_name_.emplace(model.name, &task);
+    // Which directions the body actually uses is known in pass 2. Reserve
+    // both now so that the input file order cannot decide a collision.
+    if (model.target != SynthTarget::kAie || model.level != TaskLevel::kLower)
+      continue;
+    for (unsigned i = 0; i < model.parameters.size(); ++i) {
+      const auto& param = model.parameters[i];
+      if (!IsAsyncMmap(param.kind)) continue;
+      for (bool writes : {false, true})
+        task.mover_names[{i, writes}] =
+            generated(MoverName(model.name, param.name, writes));
+    }
   }
   if (const std::optional<std::string> collision =
           TaskGuardCollision(task_keys)) {
@@ -938,7 +967,7 @@ void ProgramBuilder::FillOwnedTasks(int tu, Program& view,
       CheckAieTask(ctx, model);
       if (model.level == TaskLevel::kLower) {
         model.aie_stack_bytes = LocalBytes(ctx, model.def);
-        AddMovers(tu, model, view, movers);
+        AddMovers(task, model, view, movers);
       }
     } else if (model.target != SynthTarget::kIgnore) {
       model.closed_ports = ClosedPorts(model.def);
@@ -957,23 +986,27 @@ void ProgramBuilder::FillOwnedTasks(int tu, Program& view,
     task.model = std::move(model);
   }
   for (MergedTask& mover : movers) {
-    tasks_.emplace(mover.model.name, std::move(mover));
+    const auto& task =
+        tasks_.emplace(mover.model.name, std::move(mover)).first->second;
+    by_name_.emplace(task.model.name, &task);
   }
 }
 
-void ProgramBuilder::AddMovers(int tu, TaskModel& model, Program& view,
+void ProgramBuilder::AddMovers(const MergedTask& task, TaskModel& model,
+                               Program& view,
                                std::vector<MergedTask>& movers) const {
   for (const clang::ParmVarDecl* param : model.def->parameters()) {
-    if (!IsAsyncMmap(ClassifyTapaType(param))) continue;
-    const std::string name = TaskPortName(param);
-    Port* port = FindPort(model, name);
+    const unsigned i = param->getFunctionScopeIndex();
+    const auto& formal = model.parameters.at(i);
+    if (!IsAsyncMmap(formal.kind)) continue;
+    Port* port = FindPort(model, formal.name);
     if (port == nullptr) continue;
     const MemoryUse use = UsedDirections(model.def, param);
     for (const bool writes : {false, true}) {
       if (!(writes ? use.writes : use.reads)) continue;
       MergedTask mover;
-      mover.owner_tu = tu;
-      mover.model.name = MoverName(model.name, name, writes);
+      mover.owner_tu = task.owner_tu;
+      mover.model.name = task.mover_names.at({i, writes});
       mover.model.readable_name = mover.model.name;
       mover.model.level = TaskLevel::kLower;
       mover.model.target = default_target_;
@@ -1027,10 +1060,6 @@ bool ProgramBuilder::CheckAieEot() {
       })) {
     return true;
   }
-  std::map<std::string, const TaskModel*> by_name;
-  for (const auto& [key, task] : tasks_) {
-    by_name.emplace(task.model.name, &task.model);
-  }
   // Follow a close and an AI Engine reader through the same forwarding
   // bindings. Summarize all ports of a task together, once per task.
   struct PortUse {
@@ -1047,12 +1076,12 @@ bool ProgramBuilder::CheckAieEot() {
     if (!fresh) return result;
     for (const auto& name : task.closed_ports) ports[name].closed = name;
     for (const auto& [child_name, instances] : task.instances) {
-      const auto child = by_name.find(child_name);
-      if (child == by_name.end()) continue;
+      const auto* child = FindTask(child_name);
+      if (!child) continue;
       for (const auto& instance : instances) {
         for (const auto& [formal, arg] : instance.args) {
           if (arg.arg.empty()) continue;
-          const auto& inner = use(*child->second, ArrayBaseName(formal));
+          const auto& inner = use(*child, ArrayBaseName(formal));
           const auto name = ArrayBaseName(arg.arg);
           auto& outer = ports[name];
           if (inner.closed && FindPort(task, name)) outer.closed = name;
@@ -1066,15 +1095,15 @@ bool ProgramBuilder::CheckAieEot() {
   const auto endpoint_use = [&](const TaskModel& upper, const std::string& fifo,
                                 const Endpoint& endpoint) {
     PortUse result;
-    const auto child = by_name.find(endpoint.task);
+    const auto* child = FindTask(endpoint.task);
     const auto instances = upper.instances.find(endpoint.task);
-    if (child == by_name.end() || instances == upper.instances.end() ||
+    if (!child || instances == upper.instances.end() ||
         endpoint.index >= instances->second.size()) {
       return result;
     }
     for (const auto& [formal, arg] : instances->second[endpoint.index].args) {
       if (arg.arg != fifo) continue;
-      const auto& bound = use(*child->second, ArrayBaseName(formal));
+      const auto& bound = use(*child, ArrayBaseName(formal));
       if (!result.reader) result.reader = bound.reader;
       if (!result.closed) result.closed = bound.closed;
     }
@@ -1101,10 +1130,8 @@ bool ProgramBuilder::CheckAieEot() {
 }
 
 const TaskModel* ProgramBuilder::FindTask(const std::string& name) const {
-  for (const auto& [key, task] : tasks_) {
-    if (task.model.name == name) return &task.model;
-  }
-  return nullptr;
+  const auto it = by_name_.find(name);
+  return it == by_name_.end() ? nullptr : &it->second->model;
 }
 
 bool ProgramBuilder::WriteTree(std::string* error) {
@@ -1112,12 +1139,6 @@ bool ProgramBuilder::WriteTree(std::string* error) {
 }
 
 nlohmann::json ProgramBuilder::EmitJson() const {
-  // Sorted by graph name, exactly as the single-TU std::map ordered tasks.
-  std::map<std::string, const MergedTask*> by_name;
-  for (const auto& [key, task] : tasks_) {
-    by_name.emplace(task.model.name, &task);
-  }
-
   nlohmann::json tree_srcs = nlohmann::json::array();
   for (const std::string& src : tree_config_.main_files) {
     tree_srcs.push_back(tree_writer_->MainFileKey(src));
@@ -1133,7 +1154,7 @@ nlohmann::json ProgramBuilder::EmitJson() const {
   out[kFieldTop] = top_;
   out[kFieldTarget] = FlowStr(default_target_);
   out[kFieldTasks] = nlohmann::json::object();
-  for (const auto& [name, task] : by_name) {
+  for (const auto& [name, task] : by_name_) {
     const TaskModel& model = task->model;
     nlohmann::json& t = out[kFieldTasks][name];
     // HLS builds the whole tree. An AI Engine kernel includes just the TU

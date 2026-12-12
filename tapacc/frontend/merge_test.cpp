@@ -672,6 +672,59 @@ TEST(Merge, SingleTuTemplateSpecialization) {
   FAIL() << "no mangled template-specialization task in " << tasks.dump();
 }
 
+// The two movers have the same flattened task/port spelling. Both that
+// spelling and Foo<int>'s ordinary wrapper name are also user task names.
+TEST(Merge, GeneratedTasksKeepDistinctBindingsAndGuards) {
+  const auto run = RunTwoTus(
+      "generated_names", R"cpp(
+        [[tapa::target("aie")]] void X(tapa::async_mmap<int>& Y_src) {
+          int data[4];
+          Y_src.read_addr.write({0, 4});
+          Y_src.read_data.read(data, 4);
+        }
+        void X_Y(tapa::async_mmap<float>&);
+        void tapa_mover_X_Y_src_reads(int n) {}
+        void tapa_mangled_Z3FooIiEvT_(int y) {}
+        template <class T>
+        void Foo(T x) {}
+        void Top(tapa::mmap<int> a, tapa::mmap<float> b) {
+          tapa::task()
+              .invoke(X, a)
+              .invoke(X_Y, b)
+              .invoke(tapa_mover_X_Y_src_reads, 1)
+              .invoke(tapa_mangled_Z3FooIiEvT_, 2)
+              .invoke(Foo<int>, 3);
+        }
+      )cpp",
+      R"cpp(
+        [[tapa::target("aie")]] void X_Y(tapa::async_mmap<float>& src) {
+          float data[4];
+          src.read_addr.write({0, 4});
+          src.read_data.read(data, 4);
+        }
+      )cpp",
+      "Top");
+  ASSERT_TRUE(run.ok) << (run.diags.empty() ? "" : run.diags.front());
+  const auto tasks = nlohmann::json::parse(run.json).at("tasks");
+  const auto& calls = tasks.at("Top").at("tasks");
+  EXPECT_EQ(calls.size(), 5u);
+  EXPECT_TRUE(calls.at("tapa_mangled_Z3FooIiEvT_")[0]["args"].contains("y"));
+  EXPECT_TRUE(
+      calls.at("tapa_tapa_mangled_Z3FooIiEvT_")[0]["args"].contains("x"));
+  EXPECT_EQ(tasks.at("tapa_mover_X_Y_src_reads")["ports"][0]["name"], "n");
+  const auto mover = [&](const std::string& name) {
+    return tasks.at(name)["ports"][0]["aie_movers"]["reads"].get<std::string>();
+  };
+  EXPECT_EQ(tasks.at(mover("X"))["ports"][0]["type"], "int*");
+  EXPECT_EQ(tasks.at(mover("X_Y"))["ports"][0]["type"], "float*");
+  const auto code = run.files.at("a.cpp") + run.files.at("b.cpp");
+  for (const auto& [name, task] : tasks.items()) {
+    const auto guard = "TAPA_TASK_DEF_" + name;
+    EXPECT_EQ(task["defines"][0], guard);
+    EXPECT_TRUE(Contains(code, "#ifdef " + guard + "\n")) << guard;
+  }
+}
+
 // ── The mirrored tree of a multi-TU composition ────────────────────────
 
 // The composition under test: a shared header declaring every task and

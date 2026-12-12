@@ -28,9 +28,8 @@ std::string ReadableTaskName(const clang::ASTContext& ctx,
 // spelling of an expanded parameter pack across all its elements.
 std::string TaskPortName(const clang::ParmVarDecl* param);
 
-// The task-map key: the mangled name for a template specialization, else the
-// plain function name. Both discover and the invoke parser key on this, so
-// instance edges reference the same task entries.
+// The preferred graph name. The merged program disambiguates generated
+// wrappers that would share a source function's definition guard.
 std::string TaskName(clang::MangleContext& mangler,
                      const clang::FunctionDecl* func);
 

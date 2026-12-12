@@ -130,6 +130,10 @@ terminate on program completion.
   {...}`) is a task of its own, leaf or upper, whether or not the primary
   template is defined. `tapa analyze` rejects an upper task instantiated
   from a template; give it an explicit specialization instead.
+- `tapa analyze` generates names for template wrappers and AI Engine memory
+  movers. It reserves a read and write name for each memory port and emits
+  only the directions the kernel uses. If a generated name would share a
+  definition guard, the compiler prefixes it with `tapa_` until it is unique.
 - A task's RTL module takes the task's name, so a task cannot share a name
   with a Verilog module TAPA ships with the generated RTL (for example
   `fifo`, `arbiter`, `async_mmap`, `relay_station` or an
