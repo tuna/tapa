@@ -446,6 +446,13 @@ Semantics mirror the vendor types:
   `tapa::u` or `tapa::i` counts to get the same conversion in synthesis.
   Oversized native shift counts can give different results in the vendor
   simulator and synthesis.
+- With a TAPA integer, a selected bit acts as `tapa::u<1>`. A slice
+  reference supplies unsigned bits at the parent width. For arithmetic
+  with a TAPA integer, the parent's signedness determines the result type
+  together with the other operand. For example, if `x` is a mutable
+  `tapa::i<8>` holding −1, `tapa::u<8>(1) + x(7, 0)` gives a
+  `tapa::i<10>` holding 256. With a builtin or another slice, the slice
+  contributes an unsigned type.
 - Slice assignments read the entire source before writing. If a
   `tapa::u<8>` named `x` holds 5, then `x(7, 1) = x` leaves it holding 11.
 - Assigning to a single bit tests the whole source for a nonzero value.

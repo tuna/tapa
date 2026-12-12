@@ -70,6 +70,7 @@ struct rtype {
   using mod = kind < W1<kModW2 ? W1 : kModW2, S1>;
   using logic = kind<kPlusW, kSigned>;
   using arg1 = kind<W1, S1>;
+  using predicate = bool;
   // Division and remainder convert to one bit wider than both operands, so
   // INT_MIN / -1 fits. As in the vendor's ap_private, the wider operand's
   // signedness wins; equal-width operands are signed if either one is.
@@ -147,16 +148,28 @@ template <typename T>
 using enable_if_floating =
     typename std::enable_if<std::is_floating_point<T>::value>::type;
 
-// Any builtin integral's tapa counterpart. The vendor widens bool as a
-// 1-bit unsigned value, not an 8-bit one.
+// One conversion for mixed integer expressions. A selected bit has the
+// same width as bool. A slice has the unsigned width of its parent.
+template <typename T, typename = void>
+struct to_base {};
 template <typename T>
-struct to_base {
-  using type = typename std::conditional<
+struct to_base<T, enable_if_integral<T>> {
+  using type = std::conditional_t<
       std::is_same<T, bool>::value, u<1>,
-      typename std::conditional<
-          std::is_signed<T>::value, i<static_cast<int>(8 * sizeof(T))>,
-          u<static_cast<int>(8 * sizeof(T))>>::type>::type;
+      std::conditional_t<std::is_signed<T>::value,
+                         i<static_cast<int>(8 * sizeof(T))>,
+                         u<static_cast<int>(8 * sizeof(T))>>>;
 };
+template <int W, bool S>
+struct to_base<bit_ref<W, S>> {
+  using type = u<1>;
+};
+template <int W, bool S>
+struct to_base<range_ref<W, S>> {
+  using type = u<W>;
+};
+template <typename T>
+using integer_operand = typename to_base<std::remove_cv_t<T>>::type;
 
 #ifdef __SIZEOF_INT128__
 // Like is_integral, is_signed excludes __int128 in strict C++ mode.
@@ -551,22 +564,22 @@ class int_base {
   int_base& operator>>=(const int_base<W2, S2>& x) {
     return shift(x, /*left=*/false);
   }
-  // Builtin counts (e.g. x <<= 3) route through the matching tapa type.
-  template <typename T, typename = internal::enable_if_integral<T>>
-  int_base& operator<<=(T x) {
-    return *this <<= typename internal::to_base<T>::type(x);
+  // Keep the width and sign of a builtin or a selected bit range.
+  template <typename T, typename V = internal::integer_operand<T>>
+  int_base& operator<<=(const T& x) {
+    return *this <<= V(x);
   }
-  template <typename T, typename = internal::enable_if_integral<T>>
-  int_base& operator>>=(T x) {
-    return *this >>= typename internal::to_base<T>::type(x);
+  template <typename T, typename V = internal::integer_operand<T>>
+  int_base& operator>>=(const T& x) {
+    return *this >>= V(x);
   }
-  template <typename T, typename = internal::enable_if_integral<T>>
-  int_base& operator/=(T x) {
-    return *this /= typename internal::to_base<T>::type(x);
+  template <typename T, typename V = internal::integer_operand<T>>
+  int_base& operator/=(const T& x) {
+    return *this /= V(x);
   }
-  template <typename T, typename = internal::enable_if_integral<T>>
-  int_base& operator%=(T x) {
-    return *this %= typename internal::to_base<T>::type(x);
+  template <typename T, typename V = internal::integer_operand<T>>
+  int_base& operator%=(const T& x) {
+    return *this %= V(x);
   }
 
   int_base& operator++() { return *this += int_base(1); }
@@ -1084,59 +1097,6 @@ class concat_ref {
   int_base<W2, S2>& lo_;
 };
 
-// Slice expressions evaluate at the parent's full width, like the vendor's
-// ap_range_ref. Without these overloads, template argument deduction
-// ignores the implicit conversions and overload resolution lands on the
-// BUILTIN operators through uint64_t: `a(255,0) == b(255,0)` would compare
-// only the low 64 bits of each slice.
-#define TAPA_RANGE_REF_OP(op)                                                  \
-  template <int W, bool S, int W2, bool S2>                                    \
-  inline auto operator op(const range_ref<W, S>& a,                            \
-                          const range_ref<W2, S2>& b)                          \
-      ->decltype(a.value() op b.value()) {                                     \
-    return a.value() op b.value();                                             \
-  }                                                                            \
-  template <int W, bool S, int W2, bool S2>                                    \
-  inline auto operator op(const range_ref<W, S>& a, const int_base<W2, S2>& b) \
-      ->decltype(a.value() op b) {                                             \
-    return a.value() op b;                                                     \
-  }                                                                            \
-  template <int W, bool S, int W2, bool S2>                                    \
-  inline auto operator op(const int_base<W, S>& a, const range_ref<W2, S2>& b) \
-      ->decltype(a op b.value()) {                                             \
-    return a op b.value();                                                     \
-  }                                                                            \
-  template <int W, bool S, typename T,                                         \
-            typename = internal::enable_if_integral<T>>                        \
-  inline auto operator op(const range_ref<W, S>& a, T b)                       \
-      ->decltype(a.value() op b) {                                             \
-    return a.value() op b;                                                     \
-  }                                                                            \
-  template <int W, bool S, typename T,                                         \
-            typename = internal::enable_if_integral<T>>                        \
-  inline auto operator op(T a, const range_ref<W, S>& b)                       \
-      ->decltype(a op b.value()) {                                             \
-    return a op b.value();                                                     \
-  }
-
-TAPA_RANGE_REF_OP(==)
-TAPA_RANGE_REF_OP(!=)
-TAPA_RANGE_REF_OP(<)
-TAPA_RANGE_REF_OP(<=)
-TAPA_RANGE_REF_OP(>)
-TAPA_RANGE_REF_OP(>=)
-TAPA_RANGE_REF_OP(+)
-TAPA_RANGE_REF_OP(-)
-TAPA_RANGE_REF_OP(*)
-TAPA_RANGE_REF_OP(/)
-TAPA_RANGE_REF_OP(%)
-TAPA_RANGE_REF_OP(&)
-TAPA_RANGE_REF_OP(|)
-TAPA_RANGE_REF_OP(^)
-TAPA_RANGE_REF_OP(<<)
-TAPA_RANGE_REF_OP(>>)
-#undef TAPA_RANGE_REF_OP
-
 /// Concatenation, hi bits from @p hi and lo bits from @p lo: a writable
 /// proxy for lvalues, a value for const or temporary operands.
 template <int W1, bool S1, int W2, bool S2>
@@ -1235,62 +1195,79 @@ inline typename rtype<W1, S1, W2, S2>::arg1 operator>>(
   return r;
 }
 
-// ── Mixed with builtin integral operands ─────────────────────────────────
+namespace internal {
 
-#define TAPA_INT_BUILTIN_RHS_OP(op)                             \
-  template <int W, bool S, typename T,                          \
-            typename = internal::enable_if_integral<T>>         \
-  inline auto operator op(const int_base<W, S>& a, T b)         \
-      ->decltype(a op typename internal::to_base<T>::type(b)) { \
-    return a op typename internal::to_base<T>::type(b);         \
+// Only an operation between a tapa integer and a slice uses the sign of
+// the parent to choose its result type. The bits still read as unsigned.
+template <typename T>
+struct declared_operand : to_base<T> {};
+template <int W, bool S>
+struct declared_operand<range_ref<W, S>> {
+  using type = int_base<W, S>;
+};
+
+template <int W, bool S, typename T,
+          typename D = typename declared_operand<std::remove_cv_t<T>>::type>
+struct mixed_result {
+  using rhs = rtype<W, S, D::width, D::sign_flag>;
+  using lhs = rtype<D::width, D::sign_flag, W, S>;
+  // A native dividend gets the reverse operation's type. For example,
+  // 1000 / i<8>(3) is an i<9> holding -179 after truncation.
+  using dividend =
+      std::conditional_t<is_builtin_int<std::remove_cv_t<T>>::value, rhs, lhs>;
+};
+
+}  // namespace internal
+
+// Template deduction ignores implicit proxy conversions. Normalize the
+// operand before computing, or native operators drop bits above bit 63.
+#define TAPA_INT_MIXED_OP(op, rt, left)                           \
+  template <int W, bool S, typename T,                            \
+            typename V = internal::integer_operand<T>>            \
+  inline auto operator op(const int_base<W, S>& a, const T& b) {  \
+    using R = typename internal::mixed_result<W, S, T>::rhs::rt;  \
+    return R(a op V(b));                                          \
+  }                                                               \
+  template <int W, bool S, typename T,                            \
+            typename V = internal::integer_operand<T>>            \
+  inline auto operator op(const T& a, const int_base<W, S>& b) {  \
+    using R = typename internal::mixed_result<W, S, T>::left::rt; \
+    return R(V(a) op b);                                          \
+  }                                                               \
+  template <int W, bool S, int W2, bool S2>                       \
+  inline auto operator op(const range_ref<W, S>& a,               \
+                          const range_ref<W2, S2>& b) {           \
+    return a.value() op b.value();                                \
+  }                                                               \
+  template <int W, bool S, typename T,                            \
+            typename = internal::enable_if_integral<T>>           \
+  inline auto operator op(const range_ref<W, S>& a, T b) {        \
+    return a.value() op internal::integer_operand<T>(b);          \
+  }                                                               \
+  template <int W, bool S, typename T,                            \
+            typename = internal::enable_if_integral<T>>           \
+  inline auto operator op(T a, const range_ref<W, S>& b) {        \
+    return internal::integer_operand<T>(a) op b.value();          \
   }
-#define TAPA_INT_BUILTIN_LHS_OP(op)                             \
-  template <int W, bool S, typename T,                          \
-            typename = internal::enable_if_integral<T>>         \
-  inline auto operator op(T a, const int_base<W, S>& b)         \
-      ->decltype(typename internal::to_base<T>::type(a) op b) { \
-    return typename internal::to_base<T>::type(a) op b;         \
-  }
-// A builtin dividend: the vendor types the quotient and the remainder as if
-// the builtin were the divisor, `rtype<W, S, builtin>` instead of
-// `rtype<builtin, W, S>`, and hardware computes the same, so
-// `1000 / i<8>(3)` is an `i<9>` holding -179. The exact result truncates
-// into that type.
-#define TAPA_INT_BUILTIN_DIVIDEND_OP(op)                   \
-  template <int W, bool S, typename T,                     \
-            typename = internal::enable_if_integral<T>>    \
-  inline auto operator op(T a, const int_base<W, S>& b) {  \
-    const typename internal::to_base<T>::type dividend(a); \
-    return decltype(b op dividend)(dividend op b);         \
-  }
 
-#define TAPA_INT_BUILTIN_OP(op) \
-  TAPA_INT_BUILTIN_RHS_OP(op)   \
-  TAPA_INT_BUILTIN_LHS_OP(op)
+TAPA_INT_MIXED_OP(+, plus, lhs)
+TAPA_INT_MIXED_OP(-, minus, lhs)
+TAPA_INT_MIXED_OP(*, mult, lhs)
+TAPA_INT_MIXED_OP(/, div, dividend)
+TAPA_INT_MIXED_OP(%, mod, dividend)
+TAPA_INT_MIXED_OP(&, logic, lhs)
+TAPA_INT_MIXED_OP(|, logic, lhs)
+TAPA_INT_MIXED_OP(^, logic, lhs)
+TAPA_INT_MIXED_OP(<<, arg1, lhs)
+TAPA_INT_MIXED_OP(>>, arg1, lhs)
+TAPA_INT_MIXED_OP(==, predicate, lhs)
+TAPA_INT_MIXED_OP(!=, predicate, lhs)
+TAPA_INT_MIXED_OP(<, predicate, lhs)
+TAPA_INT_MIXED_OP(<=, predicate, lhs)
+TAPA_INT_MIXED_OP(>, predicate, lhs)
+TAPA_INT_MIXED_OP(>=, predicate, lhs)
 
-TAPA_INT_BUILTIN_OP(+)
-TAPA_INT_BUILTIN_OP(-)
-TAPA_INT_BUILTIN_OP(*)
-TAPA_INT_BUILTIN_OP(&)
-TAPA_INT_BUILTIN_OP(|)
-TAPA_INT_BUILTIN_OP(^)
-TAPA_INT_BUILTIN_OP(<<)
-TAPA_INT_BUILTIN_OP(>>)
-TAPA_INT_BUILTIN_OP(==)
-TAPA_INT_BUILTIN_OP(!=)
-TAPA_INT_BUILTIN_OP(<)
-TAPA_INT_BUILTIN_OP(<=)
-TAPA_INT_BUILTIN_OP(>)
-TAPA_INT_BUILTIN_OP(>=)
-TAPA_INT_BUILTIN_RHS_OP(/)
-TAPA_INT_BUILTIN_RHS_OP(%)
-TAPA_INT_BUILTIN_DIVIDEND_OP(/)
-TAPA_INT_BUILTIN_DIVIDEND_OP(%)
-
-#undef TAPA_INT_BUILTIN_OP
-#undef TAPA_INT_BUILTIN_RHS_OP
-#undef TAPA_INT_BUILTIN_LHS_OP
-#undef TAPA_INT_BUILTIN_DIVIDEND_OP
+#undef TAPA_INT_MIXED_OP
 
 // Floating mixing truncates the tapa operand to its 64-bit RetType first,
 // then computes in the floating type (vendor behavior).

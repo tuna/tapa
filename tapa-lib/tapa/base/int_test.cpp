@@ -206,6 +206,12 @@ TEST(IntTest, SliceRead) {
   tapa::u<18> row = a(49, 32);
   EXPECT_EQ(row, 0xff00);
   EXPECT_EQ((a.range<7, 4>()), 0xe);
+
+  tapa::i<8> all = -1;
+  const auto sum = tapa::u<8>(1) + all(7, 0);
+  static_assert(decltype(sum)::sign_flag && decltype(sum)::width == 10);
+  EXPECT_EQ(sum, 256);
+  EXPECT_EQ(1000 / all(0, 0), 1000);
 }
 
 TEST(IntTest, SliceWrite) {
@@ -238,6 +244,12 @@ TEST(IntTest, BitRef) {
   EXPECT_EQ(a, 0);
   tapa::i<8> b = -1;
   EXPECT_EQ(b[7], 1);
+
+  const auto high = tapa::u<130>(1) << 90;
+  static_assert(decltype(high + b[7])::width == 131);
+  static_assert(decltype(b[7] / high)::width == 1);
+  EXPECT_EQ(b[7] + high, high + 1u);
+  EXPECT_NE(high + 1u, b[7]);
 }
 
 TEST(IntTest, Reductions) {
