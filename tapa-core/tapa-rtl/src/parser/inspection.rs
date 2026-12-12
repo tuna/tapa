@@ -11,6 +11,86 @@ use super::tree_sitter::{
     children_of, find_first_module, signal_kind_of, sv_language, sv_parser, text_of,
 };
 
+pub fn is_hls_signal(name: &str) -> bool {
+    use tapa_protocol::{HLS_CE_REG, HLS_FSM_CS, HLS_FSM_NS, HLS_RST_INV};
+    matches!(name, HLS_CE_REG | HLS_RST_INV)
+        || [HLS_FSM_CS, HLS_FSM_NS, "ap_ST_fsm"].iter().any(|prefix| {
+            name.strip_prefix(prefix)
+                .is_some_and(|s| s.is_empty() || s.starts_with('_'))
+        })
+        || name.ends_with("_blk_n")
+        || name
+            .rsplit_once("_blk_n_")
+            .is_some_and(|(_, ch)| tapa_protocol::m_axi_channel(ch).is_some())
+}
+
+fn hls_artifact(node: Node, src: &[u8]) -> bool {
+    use tapa_protocol::{HANDSHAKE_DONE, HANDSHAKE_IDLE, HANDSHAKE_READY};
+    let first = || node.named_child(0).map_or("", |n| text_of(n, src));
+    let owned = match node.kind() {
+        "simple_identifier" => return is_hls_signal(text_of(node, src)),
+        "attribute_instance"
+        | "generate_region"
+        | "conditional_generate_construct"
+        | "loop_generate_construct" => return false,
+        "named_port_connection" => {
+            return children_of(node).any(|n| n.kind() == "expression" && hls_artifact(n, src))
+        }
+        "initial_construct" => first().split([':', ' ', '\n', '\r', '\t']).next() == Some("begin"),
+        "net_assignment" => matches!(first(), HANDSHAKE_DONE | HANDSHAKE_IDLE | HANDSHAKE_READY),
+        "module_instantiation" | "interface_instantiation" | "name_of_instance" => {
+            first().ends_with("_regslice_both")
+        }
+        _ => false,
+    };
+    owned || children_of(node).any(|child| hls_artifact(child, src))
+}
+
+/// Drop whole module items so multiline instances, nested blocks and
+/// neighboring statements on the same line keep their syntax intact.
+pub fn clean_hls_body(body: &str) -> Option<String> {
+    const HEADER: &str = "module Body();\n";
+    if body.is_empty() {
+        return None;
+    }
+    let source = format!("{HEADER}{body}\nendmodule");
+    let src = source.as_bytes();
+    let tree = sv_parser().parse(src, None)?;
+    let module = find_first_module(tree.root_node())?;
+    let mut result = String::new();
+    let mut start = HEADER.len();
+    let end = start + body.len();
+    for item in children_of(module).filter(|n| n.kind() == "module_item") {
+        if item.end_byte() > end || !hls_artifact(item, src) {
+            continue;
+        }
+        result.push_str(&source[start..item.start_byte()]);
+        // A single assign or declaration can own several independent names.
+        if let Some(list) = children_of(item).flat_map(children_of).find(|n| {
+            matches!(
+                n.kind(),
+                "list_of_net_assignments"
+                    | "list_of_net_decl_assignments"
+                    | "list_of_variable_decl_assignments"
+                    | "list_of_param_assignments"
+            )
+        }) {
+            let kept = children_of(list)
+                .filter(|n| n.kind().ends_with("_assignment") && !hls_artifact(*n, src))
+                .map(|n| text_of(n, src))
+                .collect::<Vec<_>>();
+            if !kept.is_empty() {
+                result.push_str(&source[item.start_byte()..list.start_byte()]);
+                result.push_str(&kept.join(", "));
+                result.push_str(&source[list.end_byte()..item.end_byte()]);
+            }
+        }
+        start = item.end_byte();
+    }
+    result.push_str(&source[start..end]);
+    Some(result)
+}
+
 static Q_DRIVER_USES: LazyLock<Query> = LazyLock::new(|| {
     Query::new(
         &sv_language(),

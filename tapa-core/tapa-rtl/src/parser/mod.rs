@@ -6,7 +6,7 @@
 mod inspection;
 mod tree_sitter;
 
-pub use inspection::unconditionally_zero_driven_names;
+pub use inspection::{clean_hls_body, is_hls_signal, unconditionally_zero_driven_names};
 pub use tree_sitter::parse_module;
 
 #[cfg(test)]

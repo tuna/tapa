@@ -8,64 +8,12 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
-use regex::Regex;
-use std::sync::LazyLock;
-
 use crate::builder::{AlwaysBlock, ContinuousAssign, Expr, ModuleInstance};
 use crate::error::BuilderError;
 use crate::expression::expression_source;
 use crate::port::{Direction, Port};
 use crate::signal::{Signal, SignalKind};
 use crate::VerilogModule;
-
-/// Regex patterns for cleanup: HLS-generated artifacts to remove.
-static REGSLICE_PATTERN: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?m)^.*_regslice_both\b.*$\n?").unwrap());
-static AP_BLOCK_PATTERN: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(&format!(
-        r"(?m)^.*{}\d+_blk\b.*$\n?",
-        tapa_protocol::HLS_FSM_STATE_PREFIX
-    ))
-    .unwrap()
-});
-/// Remove HLS FSM parameter declarations.
-static FSM_PARAM_PATTERN: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(&format!(
-        r"(?m)^.*{}\d+\b.*$\n?",
-        tapa_protocol::HLS_FSM_STATE_PREFIX
-    ))
-    .unwrap()
-});
-/// Remove FSM current/next-state declarations and assignments.
-static CS_NS_FSM_PATTERN: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(&format!(
-        r"(?m)^.*\b(?:{}|{})\b.*$\n?",
-        tapa_protocol::HLS_FSM_CS,
-        tapa_protocol::HLS_FSM_NS
-    ))
-    .unwrap()
-});
-/// Remove initial blocks (power-on initialization).
-static INITIAL_BLOCK_PATTERN: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?ms)^initial begin\n.*?end\n?").unwrap());
-/// Remove clock-enable register declarations.
-static AP_CE_PATTERN: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(&format!(r"(?m)^.*\b{}\b.*$\n?", tapa_protocol::HLS_CE_REG)).unwrap()
-});
-/// Remove HLS-internal inverted-reset declarations and assignments.
-static RST_INV_PATTERN: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(&format!(r"(?m)^.*\b{}\b.*$\n?", tapa_protocol::HLS_RST_INV)).unwrap()
-});
-/// Remove placeholder top-level handshake assigns from the HLS wrapper.
-static AP_HANDSHAKE_ASSIGN_PATTERN: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(&format!(
-        r"(?m)^\s*assign\s+(?:{}|{}|{})\s*=.*;\s*\n?",
-        tapa_protocol::HANDSHAKE_DONE,
-        tapa_protocol::HANDSHAKE_READY,
-        tapa_protocol::HANDSHAKE_IDLE,
-    ))
-    .unwrap()
-});
 
 /// A mutable view of a `VerilogModule` that tracks additions and
 /// body text modifications.
@@ -172,49 +120,17 @@ impl MutableModule {
             .retain(|s| !(s.kind == SignalKind::Reg && output_ports.contains(s.name.as_str())));
     }
 
-    /// Clean up HLS-generated artifacts from the body text:
-    /// - Remove `_regslice_both` instances
-    /// - Remove `ap_ST_fsm_stateN_blk` signals
-    /// - Remove FSM parameter declarations (`ap_ST_fsm_stateN`)
-    /// - Remove `ap_CS_fsm` / `ap_NS_fsm` declarations and assignments
-    /// - Remove `initial begin` blocks (power-on initialization)
-    /// - Remove `ap_ce_reg` declarations
-    /// - Remove HLS-internal inverted-reset declarations and assignments
-    /// - Remove placeholder `ap_done`/`ap_ready`/`ap_idle` handshake assigns
+    /// Remove HLS FSM, blocking, clock-enable and inverted-reset signals,
+    /// register slices, initial blocks and placeholder handshake assignments.
     pub fn cleanup_hls_artifacts(&mut self) {
-        // Remove FSM-related signals from the parsed interface
-        self.inner.signals.retain(|s| {
-            !s.name.starts_with(tapa_protocol::HLS_FSM_CS)
-                && !s.name.starts_with(tapa_protocol::HLS_FSM_NS)
-                && !s.name.starts_with("ap_ST_fsm")
-                && !s.name.contains("_blk")
-                && s.name != tapa_protocol::HLS_CE_REG
-                && s.name != tapa_protocol::HLS_RST_INV
-        });
-
-        // Remove FSM-related parameters
+        self.inner
+            .signals
+            .retain(|s| !crate::parser::is_hls_signal(&s.name));
         self.inner
             .parameters
-            .retain(|p| !p.name.starts_with("ap_ST_fsm"));
-
-        if self.body_text.is_empty() {
-            return;
-        }
-        // Use Cow to avoid allocation when pattern has no matches
-        for pattern in [
-            &*REGSLICE_PATTERN,
-            &*AP_BLOCK_PATTERN,
-            &*FSM_PARAM_PATTERN,
-            &*CS_NS_FSM_PATTERN,
-            &*INITIAL_BLOCK_PATTERN,
-            &*AP_CE_PATTERN,
-            &*RST_INV_PATTERN,
-            &*AP_HANDSHAKE_ASSIGN_PATTERN,
-        ] {
-            let result = pattern.replace_all(&self.body_text, "");
-            if let std::borrow::Cow::Owned(s) = result {
-                self.body_text = s;
-            }
+            .retain(|p| !p.name.starts_with("ap_ST_fsm_"));
+        if let Some(cleaned) = crate::parser::clean_hls_body(&self.body_text) {
+            self.body_text = cleaned;
         }
     }
 
@@ -774,14 +690,42 @@ endmodule
     fn cleanup_removes_hls_artifacts() {
         let module = parse_fixture("LowerLevelTask.v");
         let mut mm = MutableModule::from_parsed(module);
-        let had_blk = mm.body_text.contains("ap_ST_fsm_state1_blk");
         mm.cleanup_hls_artifacts();
-        if had_blk {
-            assert!(
-                !mm.body_text.contains("ap_ST_fsm_state1_blk"),
-                "cleanup should remove _blk signals"
-            );
-        }
+        assert!(!mm.body_text.contains("ap_ST_fsm_state1_blk"));
+        assert!(!mm.body_text.contains("always"));
+        assert!(mm.body_text.contains("assign istream_peek_read = 1'b0;"));
+    }
+
+    #[test]
+    fn cleanup_respects_module_items_and_independent_assignments() {
+        let source = r#"module DUT(output ap_idle, output data, output ready);
+wire data_blk_count, ap_CS_fsmuser, gmem_blk_n_AR, ap_CS_fsm_pp0_stage0;
+initial begin
+    if (1) begin $display("end"); end
+end
+hls_regslice_both instance_name (
+    .clk(1'b0)
+);
+assign ap_idle = 1, data = data_blk_count; assign ready = ap_CS_fsmuser;
+user u(.ap_rst_n_inv(data));
+initial begin_call(); // ap_rst_n_inv
+endmodule"#;
+        let mut mm = MutableModule::from_parsed(VerilogModule::parse(source).unwrap());
+        mm.cleanup_hls_artifacts();
+        assert_eq!(
+            mm.inner
+                .signals
+                .iter()
+                .map(|s| s.name.as_str())
+                .collect::<Vec<_>>(),
+            ["data_blk_count", "ap_CS_fsmuser"]
+        );
+        assert_eq!(
+            mm.body_text.trim(),
+            "assign data = data_blk_count; assign ready = ap_CS_fsmuser;
+user u(.ap_rst_n_inv(data));
+initial begin_call(); // ap_rst_n_inv"
+        );
     }
 
     #[test]
