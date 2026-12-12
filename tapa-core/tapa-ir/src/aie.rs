@@ -1117,25 +1117,26 @@ fn host_calls<'g>(
     name: &str,
     def: &'g Task,
     scope: String,
-) -> Result<std::vec::IntoIter<Invocation<'g>>, AieError> {
-    let mut calls: Vec<_> = def.invocations().collect();
-    calls.sort_unstable_by_key(|(_, _, call)| call.position);
-    let invokes = u32::try_from(calls.len())
-        .map_err(|_| AieError(format!("too many invokes in `{name}`")))?;
-    if calls
-        .iter()
-        .map(|(_, _, call)| call.position)
-        .ne(0..invokes)
-    {
-        return Err(AieError(format!(
-            "`{name}` has invokes at the same position or a gap in its invoke positions; re-run `tapa analyze`",
-        )));
+) -> Result<impl Iterator<Item = Invocation<'g>>, AieError> {
+    let count = def.tasks.values().map(Vec::len).sum::<usize>();
+    let invokes =
+        u32::try_from(count).map_err(|_| AieError(format!("too many invokes in `{name}`")))?;
+    // Source positions are a permutation of 0..count. Bound allocation by
+    // actual calls and reject duplicate slots and gaps in the same pass.
+    let mut calls = vec![None; count];
+    for invocation in def.invocations() {
+        let Some(slot @ None) = calls.get_mut(invocation.2.position as usize) else {
+            return Err(AieError(format!(
+                "`{name}` has invokes at the same position or a gap in its invoke positions; re-run `tapa analyze`",
+            )));
+        };
+        *slot = Some(invocation);
     }
     tasks.push(HostTask::Inline {
         name: scope,
         invokes,
     });
-    Ok(calls.into_iter())
+    Ok(calls.into_iter().flatten())
 }
 
 /// Resolve streams in the original hierarchy before a mixed upper is
