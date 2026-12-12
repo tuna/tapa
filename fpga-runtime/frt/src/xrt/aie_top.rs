@@ -28,7 +28,7 @@ use super::api::{
 };
 use super::device::{bootstrap_emulation_env_once, check, load_xclbin, non_null, update_rtps};
 use super::metadata::{extract_platform_vbnv, parse_aie_graph, xclbin_target, AieGraph};
-use crate::device::{BufferAccess, Device};
+use crate::device::{Device, HostBuffer};
 use crate::error::{FrtError, Result};
 use crate::host_frames::{FrameQueue, HostQueue, POLL};
 use tapa_ir::aie::package::{HostStream, TopArguments};
@@ -181,7 +181,7 @@ impl Device for XrtAieTopDevice {
         Ok(())
     }
 
-    fn set_buffer_arg(&mut self, index: u32, _: *mut u8, _: usize, _: BufferAccess) -> Result<()> {
+    fn set_buffer_arg(&mut self, index: u32, _: HostBuffer) -> Result<()> {
         Err(FrtError::Xrt(format!(
             "argument {index} is memory, which a top on the AI Engine cannot take"
         )))

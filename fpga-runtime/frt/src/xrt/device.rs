@@ -7,7 +7,7 @@ use super::metadata::{
 };
 use super::pl_control::{self, PlControl};
 use super::rings::{self, XrtRing};
-use crate::device::{BufferAccess, Device, ExecutionState};
+use crate::device::{Device, ExecutionState, HostBuffer};
 use crate::error::{FrtError, Result};
 use frt_cosim::metadata::kernel_xml::{self, KernelXml, XclbinTarget};
 use frt_cosim::metadata::normalized_scalar_bytes;
@@ -26,9 +26,7 @@ use crate::elapsed_ns;
 /// host buffer backs its buffer object directly; any other is staged
 /// through a device-side copy.
 struct BufferBinding {
-    ptr: *mut u8,
-    bytes: usize,
-    access: BufferAccess,
+    host: HostBuffer,
     bo: Handle,
     staged: bool,
 }
@@ -330,16 +328,15 @@ impl XrtDevice {
     /// Copies every buffer the kernel writes back to the host.
     fn copy_back(&self) -> Result<()> {
         for (index, binding) in &self.buffers {
-            if !binding.access.stores_to_host() || binding.bytes == 0 {
+            let Some((ptr, bytes)) = binding.host.download() else {
                 continue;
-            }
+            };
             // SAFETY: live buffer handle of `bytes` bytes.
-            let rc = unsafe { (self.api.bo_sync)(binding.bo, SYNC_FROM_DEVICE, binding.bytes, 0) };
+            let rc = unsafe { (self.api.bo_sync)(binding.bo, SYNC_FROM_DEVICE, bytes, 0) };
             check(rc, &format!("read argument {index} from the device"))?;
             if binding.staged {
                 // SAFETY: `ptr` holds `bytes` writable bytes.
-                let rc =
-                    unsafe { (self.api.bo_read)(binding.bo, binding.ptr.cast(), binding.bytes, 0) };
+                let rc = unsafe { (self.api.bo_read)(binding.bo, ptr.cast(), bytes, 0) };
                 check(rc, &format!("unstage argument {index}"))?;
             }
         }
@@ -558,18 +555,8 @@ impl Device for XrtDevice {
         Ok(())
     }
 
-    fn set_buffer_arg(
-        &mut self,
-        index: u32,
-        ptr: *mut u8,
-        bytes: usize,
-        access: BufferAccess,
-    ) -> Result<()> {
-        if ptr.is_null() && bytes != 0 {
-            return Err(FrtError::MetadataParse(format!(
-                "null host pointer for non-empty buffer arg {index}"
-            )));
-        }
+    fn set_buffer_arg(&mut self, index: u32, host: HostBuffer) -> Result<()> {
+        let (ptr, bytes) = host.raw_parts();
         let arg = c_int::try_from(index)
             .map_err(|e| FrtError::Xrt(format!("argument index {index}: {e}")))?;
         // SAFETY: live kernel handle.
@@ -603,16 +590,10 @@ impl Device for XrtDevice {
             unsafe { (self.api.bo_free)(bo) };
             return Err(error);
         }
-        if let Some(old) = self.buffers.insert(
-            index,
-            BufferBinding {
-                ptr,
-                bytes,
-                access,
-                bo,
-                staged,
-            },
-        ) {
+        if let Some(old) = self
+            .buffers
+            .insert(index, BufferBinding { host, bo, staged })
+        {
             // SAFETY: the replaced buffer handle is no longer bound.
             unsafe { (self.api.bo_free)(old.bo) };
         }
@@ -636,18 +617,16 @@ impl Device for XrtDevice {
 
     fn write_to_device(&mut self) -> Result<()> {
         for (index, binding) in &self.buffers {
-            if !binding.access.loads_from_host() || binding.bytes == 0 {
+            let Some((ptr, bytes)) = binding.host.upload() else {
                 continue;
-            }
+            };
             if binding.staged {
                 // SAFETY: `ptr` holds `bytes` bytes; live buffer handle.
-                let rc = unsafe {
-                    (self.api.bo_write)(binding.bo, binding.ptr.cast(), binding.bytes, 0)
-                };
+                let rc = unsafe { (self.api.bo_write)(binding.bo, ptr.cast(), bytes, 0) };
                 check(rc, &format!("stage argument {index}"))?;
             }
             // SAFETY: live buffer handle of `bytes` bytes.
-            let rc = unsafe { (self.api.bo_sync)(binding.bo, SYNC_TO_DEVICE, binding.bytes, 0) };
+            let rc = unsafe { (self.api.bo_sync)(binding.bo, SYNC_TO_DEVICE, bytes, 0) };
             check(rc, &format!("write argument {index} to the device"))?;
         }
         Ok(())
@@ -857,7 +836,7 @@ mod tests {
     /// gets a placeholder buffer, and nothing moves to or from it.
     #[test]
     fn a_zero_length_buffer_binds_a_placeholder_no_transfer_touches() {
-        use crate::device::{BufferAccess, Device, ExecutionState};
+        use crate::device::{BufferAccess, Device, ExecutionState, HostBuffer};
         use crate::xrt::fake::{Fake, API};
         use frt_cosim::metadata::{ArgKind, ArgSpec};
 
@@ -891,8 +870,12 @@ mod tests {
             execution_state: ExecutionState::Idle,
             compute_ns: 0,
         };
+        // SAFETY: empty storage is never dereferenced.
+        let empty =
+            unsafe { HostBuffer::from_raw_parts(std::ptr::null_mut(), 0, BufferAccess::ReadWrite) }
+                .expect("empty buffer");
         device
-            .set_buffer_arg(0, std::ptr::null_mut(), 0, BufferAccess::ReadWrite)
+            .set_buffer_arg(0, empty)
             .expect("bind an empty buffer");
         device.write_to_device().expect("upload");
         device.exec().expect("exec");

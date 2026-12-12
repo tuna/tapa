@@ -1,4 +1,4 @@
-use frt::{BufferAccess, Simulator};
+use frt::{BufferAccess, HostBuffer, Simulator};
 use frt_shm::SharedMemoryQueue;
 use std::fs::File;
 use std::io::Write;
@@ -183,17 +183,19 @@ fn open_cosim_verilator_zip_mmap_stream_roundtrip() {
     ensure_dpi_lib_built("frt-dpi-verilator");
 
     let zip_path = make_manual_zip();
+    let mut mmap_word = [10u32];
     let mut instance = frt::open(&zip_path, &Simulator::Verilator).expect("open cosim instance");
 
-    let mut mmap_word = [10u32];
-    instance
-        .set_buffer_arg(
-            0,
-            mmap_word.as_mut_ptr().cast::<u8>(),
+    // SAFETY: the array outlives the instance and is idle during transfers.
+    let buffer = unsafe {
+        HostBuffer::from_raw_parts(
+            mmap_word.as_mut_ptr().cast(),
             std::mem::size_of_val(&mmap_word),
             BufferAccess::ReadWrite,
         )
-        .expect("set mmap arg");
+    }
+    .expect("mmap word");
+    instance.set_buffer_arg(0, buffer).expect("set mmap arg");
 
     let stream_name = format!("manual_stream_{}_{}", std::process::id(), mmap_word[0]);
     let mut stream_q =
@@ -492,17 +494,19 @@ fn open_cosim_verilator_xo_mmap_axis_roundtrip() {
     ensure_dpi_lib_built("frt-dpi-verilator");
 
     let xo_path = make_manual_xo();
+    let mut mmap_word = [10u32];
     let mut instance = frt::open(&xo_path, &Simulator::Verilator).expect("open cosim instance");
 
-    let mut mmap_word = [10u32];
-    instance
-        .set_buffer_arg(
-            0,
-            mmap_word.as_mut_ptr().cast::<u8>(),
+    // SAFETY: the array outlives the instance and is idle during transfers.
+    let buffer = unsafe {
+        HostBuffer::from_raw_parts(
+            mmap_word.as_mut_ptr().cast(),
             std::mem::size_of_val(&mmap_word),
             BufferAccess::ReadWrite,
         )
-        .expect("set mmap arg");
+    }
+    .expect("mmap word");
+    instance.set_buffer_arg(0, buffer).expect("set mmap arg");
     instance
         .set_scalar_arg(2, &2u64.to_le_bytes())
         .expect("set scalar arg");

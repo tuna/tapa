@@ -63,6 +63,9 @@ int frt_instance_set_scalar_bytes(void *handle,
                                   const uint8_t *value,
                                   uintptr_t size);
 
+/// Keep nonempty storage live and at a stable address until replaced or
+/// the instance closes. The device needs readable inputs and writable
+/// outputs, without concurrent host access during transfers.
 int frt_instance_set_buffer_arg_typed(void *handle,
                                       uint32_t index,
                                       uint8_t *ptr,

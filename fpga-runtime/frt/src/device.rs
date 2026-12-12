@@ -1,4 +1,6 @@
 use crate::error::Result;
+use std::mem::MaybeUninit;
+use std::ptr::NonNull;
 
 /// What the *kernel* does with a buffer, which is what decides the
 /// transfers: a buffer the kernel reads has to be loaded from the host
@@ -34,6 +36,88 @@ impl BufferAccess {
 
     pub fn stores_to_host(self) -> bool {
         matches!(self, Self::WriteOnly | Self::ReadWrite)
+    }
+}
+
+/// Host storage retained by a device. Only the C boundary or an explicit
+/// unsafe Rust caller can supply the lifetime guarantee for this binding.
+pub struct HostBuffer {
+    data: NonNull<[MaybeUninit<u8>]>,
+    access: BufferAccess,
+}
+
+// SAFETY: the caller permits the device to access this range on its owner
+// thread. Moving the device transfers that permission, without sharing it.
+unsafe impl Send for HostBuffer {}
+
+pub fn range_fits(ptr: *const u8, bytes: usize) -> bool {
+    isize::try_from(bytes).is_ok() && ptr.addr().checked_add(bytes).is_some()
+}
+
+impl HostBuffer {
+    /// Accept a null pointer only for an empty buffer.
+    ///
+    /// # Safety
+    /// For a nonempty range that passes the address and length checks, keep
+    /// one allocation live and stable until the binding is replaced or the
+    /// device is closed. The device may move to another thread. Provide
+    /// initialized, readable bytes during uploads and exclusive writable
+    /// storage during downloads. Do not race the device, including DMA.
+    pub unsafe fn from_raw_parts(
+        ptr: *mut u8,
+        bytes: usize,
+        access: BufferAccess,
+    ) -> std::result::Result<Self, &'static str> {
+        if ptr.is_null() && bytes != 0 {
+            return Err("the buffer pointer is null");
+        }
+        if !range_fits(ptr, bytes) {
+            return Err("buffer byte range is too large");
+        }
+        // Empty arguments carry no host storage, even for a null pointer.
+        let start = NonNull::new(ptr.cast()).unwrap_or_else(NonNull::dangling);
+        Ok(Self {
+            data: NonNull::slice_from_raw_parts(start, bytes),
+            access,
+        })
+    }
+
+    pub(crate) fn access(&self) -> BufferAccess {
+        self.access
+    }
+
+    pub(crate) fn raw_parts(&self) -> (*mut u8, usize) {
+        (self.data.as_ptr().cast(), self.bytes())
+    }
+
+    pub(crate) fn bytes(&self) -> usize {
+        self.data.len()
+    }
+
+    pub(crate) fn upload(&self) -> Option<(*mut u8, usize)> {
+        (self.bytes() != 0 && self.access.loads_from_host()).then(|| self.raw_parts())
+    }
+
+    pub(crate) fn download(&self) -> Option<(*mut u8, usize)> {
+        (self.bytes() != 0 && self.access.stores_to_host()).then(|| self.raw_parts())
+    }
+
+    pub(crate) fn input(&self) -> Option<&[u8]> {
+        self.upload().map(|(ptr, bytes)| {
+            // SAFETY: the nonempty range is readable throughout this upload.
+            unsafe { std::slice::from_raw_parts(ptr, bytes) }
+        })
+    }
+
+    /// Device allocations may include page padding beyond the host range.
+    pub(crate) fn copy_back(&mut self, data: &[u8]) {
+        if let Some((_, bytes)) = self.download() {
+            let len = bytes.min(data.len());
+            // SAFETY: the caller permits an exclusive write for this transfer.
+            // Write-only storage can contain uninitialized bytes.
+            let output = unsafe { self.data.as_mut() };
+            output[..len].write_copy_of_slice(&data[..len]);
+        }
     }
 }
 
@@ -94,13 +178,7 @@ pub trait Device: Send {
         None
     }
     fn set_scalar_arg(&mut self, index: u32, value: &[u8]) -> Result<()>;
-    fn set_buffer_arg(
-        &mut self,
-        index: u32,
-        ptr: *mut u8,
-        bytes: usize,
-        access: BufferAccess,
-    ) -> Result<()>;
+    fn set_buffer_arg(&mut self, index: u32, buffer: HostBuffer) -> Result<()>;
     fn set_stream_arg(&mut self, index: u32, shm_path: &str) -> Result<()>;
     fn write_to_device(&mut self) -> Result<()>;
     fn read_from_device(&mut self) -> Result<()>;

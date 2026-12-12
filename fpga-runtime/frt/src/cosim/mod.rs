@@ -1,4 +1,4 @@
-use crate::device::{BufferAccess, Device};
+use crate::device::{Device, HostBuffer};
 use crate::error::{FrtError, Result};
 use crate::instance::Simulator;
 use frt_cosim::context::CosimContext;
@@ -13,7 +13,6 @@ use std::time::{Duration, Instant};
 
 use crate::env_bool;
 use frt_shm::env_non_empty;
-use frt_shm::MmapSegment;
 
 mod rings;
 
@@ -44,12 +43,6 @@ struct RuntimeOptions {
     part_num_override: Option<String>,
 }
 
-struct BufferBinding {
-    ptr: *mut u8,
-    bytes: usize,
-    access: BufferAccess,
-}
-
 struct RunningSimulation {
     child: Child,
     started_at: Instant,
@@ -70,14 +63,14 @@ pub struct CosimDevice {
     arg_names: HashMap<u32, String>,
     stream_arg_names: HashMap<u32, String>,
     ctx: CosimContext,
-    runner: Box<dyn SimRunner>,
+    runner: Box<dyn SimRunner + Send>,
     tb_dir: TbDir,
     extract_dir: tempfile::TempDir,
     setup_only: bool,
     resume_from_post_sim: bool,
     timeout_seconds: Option<u64>,
     scalars: HashMap<u32, Vec<u8>>,
-    pending_buffers: HashMap<u32, BufferBinding>,
+    pending_buffers: HashMap<String, HostBuffer>,
     simulation_state: SimulationState,
     readback_scheduled: bool,
     compute_ns: u64,
@@ -86,12 +79,6 @@ pub struct CosimDevice {
     /// This run's testbench was told to end the simulation.
     finish_sent: bool,
 }
-
-// SAFETY: CosimDevice is only accessed from a single owner thread.
-// The raw `*mut u8` pointers in BufferBinding point to host memory whose
-// lifetime is managed by the caller (the C++ compatibility layer) and
-// outlives the device.
-unsafe impl Send for CosimDevice {}
 
 impl CosimDevice {
     pub fn open(path: &Path, sim: &Simulator) -> Result<Self> {
@@ -141,7 +128,7 @@ impl CosimDevice {
             CosimContext::new(&spec)?
         };
 
-        let runner: Box<dyn SimRunner> = match sim {
+        let runner: Box<dyn SimRunner + Send> = match sim {
             Simulator::Verilator => {
                 let dpi = dpi_lib_path("verilator")?;
                 Box::new(VerilatorRunner { dpi_lib: dpi })
@@ -182,44 +169,12 @@ impl CosimDevice {
         })
     }
 
-    /// Run `transfer` for each pending buffer whose access `flows` in that
-    /// direction, yielding the validated `(host pointer, host bytes,
-    /// segment)`: a null pointer for a nonzero buffer is rejected and the
-    /// declared argument name is resolved against the context's segments.
-    fn for_each_transfer(
-        &mut self,
-        flows: fn(BufferAccess) -> bool,
-        mut transfer: impl FnMut(*mut u8, usize, &mut MmapSegment),
-    ) -> Result<()> {
-        for (index, binding) in &self.pending_buffers {
-            if !flows(binding.access) {
-                continue;
-            }
-            if binding.ptr.is_null() && binding.bytes != 0 {
-                return Err(FrtError::MetadataParse(format!(
-                    "null pointer for buffer arg {index}"
-                )));
-            }
-            let name = declared_arg_name(&self.arg_names, *index, "argument")?;
-            if let Some(seg) = self.ctx.buffers.get_mut(name) {
-                transfer(binding.ptr, binding.bytes, seg);
+    fn copy_back_to_host(&mut self) {
+        for (name, host) in &mut self.pending_buffers {
+            if let Some(segment) = self.ctx.buffers.get(name) {
+                host.copy_back(segment.as_slice());
             }
         }
-        Ok(())
-    }
-
-    fn copy_back_to_host(&mut self) -> Result<()> {
-        self.for_each_transfer(BufferAccess::stores_to_host, |ptr, bytes, seg| {
-            let len = bytes.min(seg.as_slice().len());
-            if len > 0 {
-                // SAFETY: ptr is non-null (validated above) and
-                // len <= bytes, so the slice is within the
-                // caller-provided host buffer.
-                let dst = unsafe { std::slice::from_raw_parts_mut(ptr, len) };
-                dst.copy_from_slice(&seg.as_slice()[..len]);
-            }
-        })?;
-        Ok(())
     }
 
     /// Sorted `'name' (arg index N)` listing of the stream args the kernel
@@ -398,8 +353,8 @@ const BUFFER_GRANULE: usize = 4096;
 
 fn padded_buffer_bytes(bytes: usize) -> Result<usize> {
     bytes
-        .checked_add(BUFFER_GRANULE - 1)
-        .map(|size| size & !(BUFFER_GRANULE - 1))
+        .checked_next_multiple_of(BUFFER_GRANULE)
+        .filter(|size| isize::try_from(*size).is_ok())
         .ok_or_else(|| {
             FrtError::MetadataParse(format!(
                 "cosimulation buffer size {bytes} is too large to page-align"
@@ -668,13 +623,7 @@ impl Device for CosimDevice {
         Ok(())
     }
 
-    fn set_buffer_arg(
-        &mut self,
-        index: u32,
-        ptr: *mut u8,
-        bytes: usize,
-        access: BufferAccess,
-    ) -> Result<()> {
+    fn set_buffer_arg(&mut self, index: u32, host: HostBuffer) -> Result<()> {
         // Borrows only `self.arg_names`, so `self.ctx` stays usable below.
         let name = declared_arg_name(&self.arg_names, index, "argument")?;
         if !self.ctx.buffers.contains_key(name) {
@@ -682,9 +631,9 @@ impl Device for CosimDevice {
                 "arg '{name}' is not an mmap buffer"
             )));
         }
-        self.ctx.resize_buffer(name, padded_buffer_bytes(bytes)?)?;
-        self.pending_buffers
-            .insert(index, BufferBinding { ptr, bytes, access });
+        self.ctx
+            .resize_buffer(name, padded_buffer_bytes(host.bytes())?)?;
+        self.pending_buffers.insert(name.to_owned(), host);
         Ok(())
     }
 
@@ -774,16 +723,12 @@ impl Device for CosimDevice {
         if self.resume_from_post_sim {
             return Ok(());
         }
-        self.for_each_transfer(BufferAccess::loads_from_host, |ptr, bytes, seg| {
-            let len = bytes.min(seg.as_slice().len());
-            if len > 0 {
-                // SAFETY: ptr is non-null (validated above) and
-                // len <= bytes, so the slice is within the
-                // caller-provided host buffer.
-                let src = unsafe { std::slice::from_raw_parts(ptr, len) };
-                seg.as_mut_slice()[..len].copy_from_slice(src);
+        for (name, host) in &self.pending_buffers {
+            if let (Some(data), Some(segment)) = (host.input(), self.ctx.buffers.get_mut(name)) {
+                let len = data.len().min(segment.as_slice().len());
+                segment.as_mut_slice()[..len].copy_from_slice(&data[..len]);
             }
-        })?;
+        }
         Ok(())
     }
 
@@ -795,7 +740,7 @@ impl Device for CosimDevice {
             self.readback_scheduled = true;
             return Ok(());
         }
-        self.copy_back_to_host()?;
+        self.copy_back_to_host();
         self.readback_scheduled = false;
         Ok(())
     }
@@ -856,7 +801,7 @@ impl Device for CosimDevice {
             }
         }
         if self.readback_scheduled {
-            self.copy_back_to_host()?;
+            self.copy_back_to_host();
             self.readback_scheduled = false;
         }
         Ok(())
@@ -897,6 +842,7 @@ impl Device for CosimDevice {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::device::BufferAccess;
     use frt_cosim::metadata::{ArgKind, ArgSpec, Mode, StreamDir, StreamProtocol};
     use std::collections::{HashMap, HashSet};
     use std::process::{Child, Command};
@@ -970,6 +916,14 @@ mod tests {
             rings: Vec::new(),
             finish_sent: false,
         }
+    }
+
+    unsafe fn word_buffer(word: *mut u32) -> HostBuffer {
+        // SAFETY: the test keeps the word live for all device transfers.
+        unsafe {
+            HostBuffer::from_raw_parts(word.cast(), size_of::<u32>(), BufferAccess::ReadWrite)
+        }
+        .expect("host word")
     }
 
     fn make_test_device_with_mmap(resume_from_post_sim: bool) -> CosimDevice {
@@ -1092,6 +1046,7 @@ mod tests {
     /// its buffers can still be read back.
     #[test]
     fn kill_removes_the_runs_files_but_keeps_its_buffers_readable() {
+        let mut host_word = 10u32;
         let mut dev = make_test_device(5.0);
         dev.spec.args = vec![
             ArgSpec {
@@ -1115,14 +1070,9 @@ mod tests {
         ];
         dev.arg_names = HashMap::from([(0, "buf0".to_owned()), (1, "s".to_owned())]);
         dev.ctx = CosimContext::new(&dev.spec).expect("create cosim context");
-        let mut host_word = 10u32;
-        dev.set_buffer_arg(
-            0,
-            (&raw mut host_word).cast::<u8>(),
-            std::mem::size_of_val(&host_word),
-            BufferAccess::ReadWrite,
-        )
-        .expect("set buffer");
+        // SAFETY: the word outlives the device and is idle during transfers.
+        let buffer = unsafe { word_buffer(&raw mut host_word) };
+        dev.set_buffer_arg(0, buffer).expect("set buffer");
         dev.exec().expect("spawn simulation");
         let files = [
             dev.ctx.buffers["buf0"].path().to_owned(),
@@ -1150,16 +1100,12 @@ mod tests {
     /// kills, and it reports the run finished, so closing it does not.
     #[test]
     fn setup_only_keeps_its_segments() {
+        let mut host_word = 10u32;
         let mut dev = make_test_device_with_mmap(false);
         dev.setup_only = true;
-        let mut host_word = 10u32;
-        dev.set_buffer_arg(
-            0,
-            (&raw mut host_word).cast::<u8>(),
-            std::mem::size_of_val(&host_word),
-            BufferAccess::ReadWrite,
-        )
-        .expect("set buffer");
+        // SAFETY: the word outlives the device and is idle during transfers.
+        let buffer = unsafe { word_buffer(&raw mut host_word) };
+        dev.set_buffer_arg(0, buffer).expect("set buffer");
         dev.write_to_device().expect("upload");
         dev.exec().expect("set up");
         assert!(dev.is_finished().expect("set up is complete"));
@@ -1190,15 +1136,11 @@ mod tests {
 
     #[test]
     fn resume_from_post_sim_defers_copyback_until_finish() {
-        let mut dev = make_test_device_with_mmap(true);
         let mut host_word = 10u32;
-        dev.set_buffer_arg(
-            0,
-            (&raw mut host_word).cast::<u8>(),
-            std::mem::size_of_val(&host_word),
-            BufferAccess::ReadWrite,
-        )
-        .expect("set buffer");
+        let mut dev = make_test_device_with_mmap(true);
+        // SAFETY: the word outlives the device and is idle during transfers.
+        let buffer = unsafe { word_buffer(&raw mut host_word) };
+        dev.set_buffer_arg(0, buffer).expect("set buffer");
         dev.ctx
             .buffers
             .get_mut("buf0")
@@ -1221,15 +1163,11 @@ mod tests {
     /// what the kernel wrote to a buffer it also reads.
     #[test]
     fn resume_from_post_sim_keeps_the_simulated_buffers() {
-        let mut dev = make_test_device_with_mmap(true);
         let mut host_word = 10u32;
-        dev.set_buffer_arg(
-            0,
-            (&raw mut host_word).cast::<u8>(),
-            std::mem::size_of_val(&host_word),
-            BufferAccess::ReadWrite,
-        )
-        .expect("set buffer");
+        let mut dev = make_test_device_with_mmap(true);
+        // SAFETY: the word outlives the device and is idle during transfers.
+        let buffer = unsafe { word_buffer(&raw mut host_word) };
+        dev.set_buffer_arg(0, buffer).expect("set buffer");
         dev.ctx
             .buffers
             .get_mut("buf0")
@@ -1245,15 +1183,11 @@ mod tests {
 
     #[test]
     fn read_from_device_copies_back_immediately_when_idle() {
-        let mut dev = make_test_device_with_mmap(false);
         let mut host_word = 10u32;
-        dev.set_buffer_arg(
-            0,
-            (&raw mut host_word).cast::<u8>(),
-            std::mem::size_of_val(&host_word),
-            BufferAccess::ReadWrite,
-        )
-        .expect("set buffer");
+        let mut dev = make_test_device_with_mmap(false);
+        // SAFETY: the word outlives the device and is idle during transfers.
+        let buffer = unsafe { word_buffer(&raw mut host_word) };
+        dev.set_buffer_arg(0, buffer).expect("set buffer");
         dev.ctx
             .buffers
             .get_mut("buf0")
@@ -1268,13 +1202,17 @@ mod tests {
 
     #[test]
     fn large_buffer_is_not_truncated_before_write_to_device() {
-        let mut dev = make_test_device_with_mmap(false);
         let bytes = 5 * 1024 * 1024 + 7;
         let mut host = vec![0u8; bytes];
         host[0] = 0x11;
         host[bytes - 1] = 0x22;
-        dev.set_buffer_arg(0, host.as_mut_ptr(), host.len(), BufferAccess::ReadWrite)
-            .expect("set buffer");
+        let mut dev = make_test_device_with_mmap(false);
+        // SAFETY: the vector stays allocated and idle throughout each transfer.
+        let buffer = unsafe {
+            HostBuffer::from_raw_parts(host.as_mut_ptr(), host.len(), BufferAccess::ReadWrite)
+        }
+        .expect("host allocation");
+        dev.set_buffer_arg(0, buffer).expect("set buffer");
         // Whole pages, as XRT allocates: the last beat of an mmap whose
         // elements are not a power of two bytes runs past the host's end.
         let padded = bytes.next_multiple_of(BUFFER_GRANULE);
@@ -1288,11 +1226,8 @@ mod tests {
 
     #[test]
     fn oversized_buffer_is_rejected_instead_of_wrapping_its_allocation() {
-        let mut dev = make_test_device_with_mmap(false);
-        let ptr = std::ptr::NonNull::<u8>::dangling().as_ptr();
-        let err = dev
-            .set_buffer_arg(0, ptr, usize::MAX, BufferAccess::ReadWrite)
-            .expect_err("page alignment overflows");
+        let err = padded_buffer_bytes(isize::MAX as usize)
+            .expect_err("a rounded slice cannot exceed isize::MAX");
         assert!(err.to_string().contains("too large to page-align"), "{err}");
     }
 

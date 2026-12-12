@@ -42,7 +42,7 @@ use std::time::Instant;
 use frt_shm::SharedMemoryQueue;
 use tapa_ir::aie::package::{HostStream as Plio, Manifest, GMIO_FRAMES_FILE, MANIFEST};
 
-use crate::device::{AieSimulation, BufferAccess, Device, HostStream};
+use crate::device::{AieSimulation, Device, HostBuffer, HostStream};
 use crate::error::{FrtError, Result};
 use crate::host_frames::POLL;
 
@@ -381,7 +381,7 @@ impl Device for AieSimDevice {
 
     // The AI Engine tasks take no memory; the PL tasks run in software on
     // the host's own buffers.
-    fn set_buffer_arg(&mut self, _: u32, _: *mut u8, _: usize, _: BufferAccess) -> Result<()> {
+    fn set_buffer_arg(&mut self, _: u32, _: HostBuffer) -> Result<()> {
         Ok(())
     }
 

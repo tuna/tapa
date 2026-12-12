@@ -3,7 +3,7 @@
 use super::ctrl::ControlChannel;
 use super::vbin::{Kernel, MemoryTarget, Vbin};
 use super::zmq::{FrameTransport, ZmqTransport};
-use crate::device::{BufferAccess, Device, ExecutionState};
+use crate::device::{Device, ExecutionState, HostBuffer};
 use crate::error::{FrtError, Result};
 use serde::de::DeserializeOwned;
 use serde_json::{json, Value};
@@ -21,11 +21,8 @@ const BUFFER_ALIGNMENT: u64 = 4096;
 const PROCESS_EXIT_TIMEOUT: Duration = Duration::from_secs(5);
 const PROCESS_EXIT_POLL: Duration = Duration::from_millis(10);
 
-#[derive(Clone, Copy)]
 struct BufferBinding {
-    ptr: *mut u8,
-    bytes: usize,
-    access: BufferAccess,
+    host: HostBuffer,
     address: u64,
 }
 
@@ -50,8 +47,7 @@ impl BumpRange {
             ));
         }
         let reserved = bytes
-            .checked_add(BUFFER_ALIGNMENT - 1)
-            .map(|size| size & !(BUFFER_ALIGNMENT - 1))
+            .checked_next_multiple_of(BUFFER_ALIGNMENT)
             .ok_or_else(|| FrtError::Vrt(format!("{target} simulation buffer size overflow")))?;
         let address = self.next;
         let next = address
@@ -178,11 +174,6 @@ pub struct SimDevice {
     compute_ns: u64,
 }
 
-// SAFETY: SimDevice is moved, never shared; all operations require &mut self.
-// Native transport/process handles are exclusively owned and host pointers use
-// the same caller-lifetime contract as the other raw-buffer Device backends.
-unsafe impl Send for SimDevice {}
-
 fn reply_error(reply: &[u8], command: &str) -> Result<()> {
     if reply == b"ERR" || reply.starts_with(b"ERR:") || reply.starts_with(b"ERR ") {
         return Err(FrtError::Vrt(format!(
@@ -262,6 +253,41 @@ fn endpoint(vbin: &Vbin) -> Result<String> {
     Ok(format!("ipc://{socket}"))
 }
 
+// Device buffers remain borrowed while the transport sends or receives.
+impl dyn FrameTransport + '_ {
+    fn command(&mut self, command: &Value, binary: Option<&[u8]>) -> Result<Vec<u8>> {
+        let json = serde_json::to_vec(command)
+            .map_err(|error| FrtError::Vrt(format!("cannot encode ZMQ command: {error}")))?;
+        match binary {
+            Some(binary) => self.request(&[&json, binary]),
+            None => self.request(&[&json]),
+        }
+    }
+
+    fn populate(&mut self, address: u64, data: &[u8]) -> Result<()> {
+        let reply = self.command(
+            &json!({"command": "populate", "addr": address, "size": data.len()}),
+            Some(data),
+        )?;
+        expect_ok(&reply, "populate")
+    }
+
+    fn fetch_buffer(&mut self, address: u64, size: usize) -> Result<Vec<u8>> {
+        let reply = self.command(
+            &json!({"command": "fetch", "type": "buffer", "addr": address, "size": size}),
+            None,
+        )?;
+        let data: Vec<u8> = json_reply(&reply, "buffer fetch")?;
+        if data.len() != size {
+            return Err(FrtError::Vrt(format!(
+                "SLASH simulation buffer fetch at {address:#x} returned {} bytes, expected {size}",
+                data.len()
+            )));
+        }
+        Ok(data)
+    }
+}
+
 impl SimDevice {
     pub fn open(vbin: Vbin) -> Result<Self> {
         let executable = validated_vpp_sim(&vbin)?;
@@ -289,17 +315,8 @@ impl SimDevice {
         }
     }
 
-    fn request(&mut self, command: &Value, binary: Option<&[u8]>) -> Result<Vec<u8>> {
-        let json = serde_json::to_vec(command)
-            .map_err(|error| FrtError::Vrt(format!("cannot encode ZMQ command: {error}")))?;
-        match binary {
-            Some(binary) => self.transport.request(&[&json, binary]),
-            None => self.transport.request(&[&json]),
-        }
-    }
-
     fn start_session(&mut self) -> Result<()> {
-        let reply = self.request(&json!({"command": "start"}), None)?;
+        let reply = self.transport.command(&json!({"command": "start"}), None)?;
         expect_ok(&reply, "start")?;
         self.session_active = true;
         Ok(())
@@ -307,7 +324,8 @@ impl SimDevice {
 
     fn exit_session(&mut self) -> Result<()> {
         let result = self
-            .request(&json!({"command": "exit"}), None)
+            .transport
+            .command(&json!({"command": "exit"}), None)
             .and_then(|reply| expect_ok(&reply, "exit"));
         self.session_active = false;
         result
@@ -323,7 +341,7 @@ impl SimDevice {
 
     fn write_register(&mut self, offset: u32, value: u32) -> Result<()> {
         let address = self.register_address(offset)?;
-        let reply = self.request(
+        let reply = self.transport.command(
             &json!({"command": "reg", "addr": address, "val": value}),
             None,
         )?;
@@ -332,34 +350,11 @@ impl SimDevice {
 
     fn read_register(&mut self, offset: u32) -> Result<u32> {
         let address = self.register_address(offset)?;
-        let reply = self.request(
+        let reply = self.transport.command(
             &json!({"command": "fetch", "type": "scalar", "addr": address}),
             None,
         )?;
         json_reply(&reply, "scalar fetch")
-    }
-
-    fn populate(&mut self, address: u64, data: &[u8]) -> Result<()> {
-        let reply = self.request(
-            &json!({"command": "populate", "addr": address, "size": data.len()}),
-            Some(data),
-        )?;
-        expect_ok(&reply, "populate")
-    }
-
-    fn fetch_buffer(&mut self, address: u64, size: usize) -> Result<Vec<u8>> {
-        let reply = self.request(
-            &json!({"command": "fetch", "type": "buffer", "addr": address, "size": size}),
-            None,
-        )?;
-        let data: Vec<u8> = json_reply(&reply, "buffer fetch")?;
-        if data.len() != size {
-            return Err(FrtError::Vrt(format!(
-                "SLASH simulation buffer fetch at {address:#x} returned {} bytes, expected {size}",
-                data.len()
-            )));
-        }
-        Ok(data)
     }
 
     fn shutdown(&mut self) {
@@ -422,26 +417,12 @@ impl Device for SimDevice {
         self.set_scalar(index, value)
     }
 
-    fn set_buffer_arg(
-        &mut self,
-        index: u32,
-        ptr: *mut u8,
-        bytes: usize,
-        access: BufferAccess,
-    ) -> Result<()> {
+    fn set_buffer_arg(&mut self, index: u32, host: HostBuffer) -> Result<()> {
         self.execution_state
             .ensure_not_running("change an argument", "SLASH simulation kernel")?;
-        let (target, size) = self.vbin.kernel.validate_buffer_arg(index, ptr, bytes)?;
+        let (target, size) = self.vbin.kernel.validate_buffer_arg(index, host.bytes())?;
         let address = self.allocators.allocate(target, size)?;
-        self.buffers.insert(
-            index,
-            BufferBinding {
-                ptr,
-                bytes,
-                access,
-                address,
-            },
-        );
+        self.buffers.insert(index, BufferBinding { host, address });
         Ok(())
     }
 
@@ -454,21 +435,17 @@ impl Device for SimDevice {
     fn write_to_device(&mut self) -> Result<()> {
         self.execution_state
             .ensure_not_running("upload buffers", "SLASH simulation kernel")?;
-        let buffers = self
-            .buffers
-            .iter()
-            .filter(|(_, binding)| binding.access.loads_from_host() && binding.bytes != 0)
-            .map(|(index, binding)| (*index, *binding))
-            .collect::<Vec<_>>();
-        for (index, binding) in buffers {
-            // SAFETY: the caller keeps this host region readable for bytes;
-            // libzmq copies it before populate returns.
-            let data = unsafe { std::slice::from_raw_parts(binding.ptr, binding.bytes) };
-            self.populate(binding.address, data).map_err(|error| {
-                FrtError::Vrt(format!(
-                    "cannot upload simulation buffer argument {index}: {error}"
-                ))
-            })?;
+        for (index, binding) in &self.buffers {
+            let Some(data) = binding.host.input() else {
+                continue;
+            };
+            self.transport
+                .populate(binding.address, data)
+                .map_err(|error| {
+                    FrtError::Vrt(format!(
+                        "cannot upload simulation buffer argument {index}: {error}"
+                    ))
+                })?;
         }
         Ok(())
     }
@@ -477,23 +454,19 @@ impl Device for SimDevice {
         if matches!(self.execution_state, ExecutionState::Running(_)) {
             self.finish()?;
         }
-        let buffers = self
-            .buffers
-            .iter()
-            .filter(|(_, binding)| binding.access.stores_to_host() && binding.bytes != 0)
-            .map(|(index, binding)| (*index, *binding))
-            .collect::<Vec<_>>();
-        for (index, binding) in buffers {
+        for (index, binding) in &mut self.buffers {
+            let Some((_, bytes)) = binding.host.download() else {
+                continue;
+            };
             let data = self
-                .fetch_buffer(binding.address, binding.bytes)
+                .transport
+                .fetch_buffer(binding.address, bytes)
                 .map_err(|error| {
                     FrtError::Vrt(format!(
                         "cannot download simulation buffer argument {index}: {error}"
                     ))
                 })?;
-            // SAFETY: the caller keeps this host region writable for bytes;
-            // fetch_buffer validated exactly that returned length.
-            unsafe { std::ptr::copy_nonoverlapping(data.as_ptr(), binding.ptr, binding.bytes) };
+            binding.host.copy_back(&data);
         }
         Ok(())
     }
@@ -531,7 +504,7 @@ mod tests {
         endpoint, validated_vpp_sim, AddressAllocators, FrameTransport, SimDevice, SimProcess,
         DDR_BASE, HBM_BASE, MEMORY_WINDOW_BYTES,
     };
-    use crate::device::{BufferAccess, Device};
+    use crate::device::{BufferAccess, Device, HostBuffer};
     use crate::error::{FrtError, Result};
     use crate::vrt::vbin::{MemoryTarget, Vbin};
     use serde_json::Value;
@@ -727,9 +700,15 @@ mod tests {
             device.read_register(0x34).expect("fetch scalar"),
             0x89ab_cdef
         );
-        device.populate(HBM_BASE, &[0, 1, 255]).expect("populate");
+        device
+            .transport
+            .populate(HBM_BASE, &[0, 1, 255])
+            .expect("populate");
         assert_eq!(
-            device.fetch_buffer(HBM_BASE, 3).expect("fetch buffer"),
+            device
+                .transport
+                .fetch_buffer(HBM_BASE, 3)
+                .expect("fetch buffer"),
             vec![0, 1, 255]
         );
         device.exit_session().expect("exit");
@@ -766,11 +745,14 @@ mod tests {
 
     #[test]
     fn device_lowers_scalars_and_buffer_addresses_to_absolute_words() {
-        let (mut device, state) = fake_device();
         let mut input = [0_u8; 4];
-        device
-            .set_buffer_arg(0, input.as_mut_ptr(), input.len(), BufferAccess::ReadOnly)
-            .expect("bind buffer");
+        let (mut device, state) = fake_device();
+        // SAFETY: input outlives the device and is idle during transfers.
+        let buffer = unsafe {
+            HostBuffer::from_raw_parts(input.as_mut_ptr(), input.len(), BufferAccess::ReadOnly)
+        }
+        .expect("host buffer");
+        device.set_buffer_arg(0, buffer).expect("bind buffer");
         device
             .set_scalar_arg(1, &0x0123_4567_89ab_cdef_u64.to_le_bytes())
             .expect("bind scalar");
@@ -802,11 +784,14 @@ mod tests {
 
     #[test]
     fn device_syncs_buffers_and_finishes_on_ctrl_done() {
-        let (mut device, state) = fake_device();
         let mut host = [1_u8, 2, 3, 255];
-        device
-            .set_buffer_arg(0, host.as_mut_ptr(), host.len(), BufferAccess::ReadWrite)
-            .expect("bind buffer");
+        let (mut device, state) = fake_device();
+        // SAFETY: host outlives the device and is idle during transfers.
+        let buffer = unsafe {
+            HostBuffer::from_raw_parts(host.as_mut_ptr(), host.len(), BufferAccess::ReadWrite)
+        }
+        .expect("host buffer");
+        device.set_buffer_arg(0, buffer).expect("bind buffer");
         device
             .set_scalar_arg(1, &7_u32.to_le_bytes())
             .expect("bind scalar");
@@ -840,8 +825,12 @@ mod tests {
     #[test]
     fn a_zero_length_buffer_binds_a_placeholder_no_transfer_touches() {
         let (mut device, state) = fake_device();
+        // SAFETY: empty storage is never dereferenced.
+        let empty =
+            unsafe { HostBuffer::from_raw_parts(std::ptr::null_mut(), 0, BufferAccess::ReadWrite) }
+                .expect("empty buffer");
         device
-            .set_buffer_arg(0, std::ptr::null_mut(), 0, BufferAccess::ReadWrite)
+            .set_buffer_arg(0, empty)
             .expect("bind an empty buffer");
         device
             .set_scalar_arg(1, &0_u32.to_le_bytes())

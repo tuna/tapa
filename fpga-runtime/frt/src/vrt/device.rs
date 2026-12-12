@@ -6,7 +6,7 @@ use super::api::{
     CLOCK_REGION_USER, MM_CHANNEL_AUTO,
 };
 use super::vbin::{Kernel, MemoryTarget, Vbin};
-use crate::device::{BufferAccess, Device, ExecutionState};
+use crate::device::{BufferAccess, Device, ExecutionState, HostBuffer};
 use crate::error::{FrtError, Result};
 use frt_shm::env_non_empty;
 use std::collections::BTreeMap;
@@ -26,9 +26,7 @@ const DMA_BUF_SYNC_END_READ: u64 = 1 | (1 << 2);
 const DMA_BUF_SYNC_END_WRITE: u64 = 2 | (1 << 2);
 
 struct BufferBinding {
-    ptr: *mut u8,
-    bytes: usize,
-    access: BufferAccess,
+    host: HostBuffer,
     handle: *mut VrtdBuffer,
     phys_addr: u64,
 }
@@ -434,17 +432,11 @@ impl Device for VrtDevice {
         self.set_scalar(index, value)
     }
 
-    fn set_buffer_arg(
-        &mut self,
-        index: u32,
-        ptr: *mut u8,
-        bytes: usize,
-        access: BufferAccess,
-    ) -> Result<()> {
+    fn set_buffer_arg(&mut self, index: u32, host: HostBuffer) -> Result<()> {
         self.execution_state
             .ensure_not_running("change an argument", "VRT kernel")?;
-        let (target, size) = self.kernel.validate_buffer_arg(index, ptr, bytes)?;
-        let allocation = allocation(target, access);
+        let (target, size) = self.kernel.validate_buffer_arg(index, host.bytes())?;
+        let allocation = allocation(target, host.access());
         let mut handle = ptr::null_mut();
         // SAFETY: live vrtd connection and valid output pointer. No host
         // pointer crosses this call; libvrtd allocates its own DMA staging map.
@@ -481,9 +473,7 @@ impl Device for VrtDevice {
         let old = self.buffers.insert(
             index,
             BufferBinding {
-                ptr,
-                bytes,
-                access,
+                host,
                 handle,
                 phys_addr,
             },
@@ -504,15 +494,15 @@ impl Device for VrtDevice {
         self.execution_state
             .ensure_not_running("upload buffers", "VRT kernel")?;
         for (index, binding) in &self.buffers {
-            if !binding.access.loads_from_host() || binding.bytes == 0 {
+            let Some((ptr, bytes)) = binding.host.upload() else {
                 continue;
-            }
+            };
             // SAFETY: the live C handle owns its staging pointer.
             let staging = unsafe { (*binding.handle).buf.cast::<u8>() };
             // SAFETY: the caller keeps ptr valid for bytes, and open validated
             // the distinct staging mapping to be at least that large.
-            unsafe { ptr::copy_nonoverlapping(binding.ptr, staging, binding.bytes) };
-            let size = u64::try_from(binding.bytes)
+            unsafe { ptr::copy_nonoverlapping(ptr, staging, bytes) };
+            let size = u64::try_from(bytes)
                 .map_err(|error| FrtError::Vrt(format!("buffer argument {index}: {error}")))?;
             // SAFETY: live buffer; offset zero and size are within its map.
             let rc = unsafe { (self.api.buffer_sync_to_device)(binding.handle, 0, size) };
@@ -526,10 +516,10 @@ impl Device for VrtDevice {
             self.finish()?;
         }
         for (index, binding) in &self.buffers {
-            if !binding.access.stores_to_host() || binding.bytes == 0 {
+            let Some((ptr, bytes)) = binding.host.download() else {
                 continue;
-            }
-            let size = u64::try_from(binding.bytes)
+            };
+            let size = u64::try_from(bytes)
                 .map_err(|error| FrtError::Vrt(format!("buffer argument {index}: {error}")))?;
             // SAFETY: live buffer; offset zero and size are within its map.
             let rc = unsafe { (self.api.buffer_sync_from_device)(binding.handle, 0, size) };
@@ -538,7 +528,7 @@ impl Device for VrtDevice {
             let staging = unsafe { (*binding.handle).buf.cast::<u8>() };
             // SAFETY: the caller keeps ptr writable for bytes, and the device
             // staging map is a distinct region of at least that size.
-            unsafe { ptr::copy_nonoverlapping(staging, binding.ptr, binding.bytes) };
+            unsafe { ptr::copy_nonoverlapping(staging, ptr, bytes) };
         }
         Ok(())
     }

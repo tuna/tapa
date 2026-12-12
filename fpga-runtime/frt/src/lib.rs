@@ -11,7 +11,7 @@ mod shm_ffi;
 mod vrt;
 mod xrt;
 
-pub use device::{BufferAccess, Device};
+pub use device::{BufferAccess, Device, HostBuffer};
 pub use error::{FrtError, Result};
 pub use instance::{open, Simulator};
 

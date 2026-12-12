@@ -112,14 +112,8 @@ impl Kernel {
     pub(super) fn validate_buffer_arg(
         &self,
         index: u32,
-        ptr: *const u8,
         bytes: usize,
     ) -> Result<(MemoryTarget, u64)> {
-        if ptr.is_null() && bytes != 0 {
-            return Err(FrtError::Vrt(format!(
-                "null host pointer for buffer argument {index}"
-            )));
-        }
         let arg = self.arg(index)?;
         if arg.kind != ArgKind::Buffer || arg.range != 64 {
             return Err(FrtError::Vrt(format!(

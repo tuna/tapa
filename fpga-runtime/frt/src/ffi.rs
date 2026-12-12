@@ -1,4 +1,4 @@
-use crate::device::{BufferAccess, Device, HostRing};
+use crate::device::{range_fits, BufferAccess, Device, HostBuffer, HostRing};
 use crate::env_bool;
 use crate::instance::{open, ExecutionMode, Simulator};
 use std::cell::RefCell;
@@ -190,7 +190,7 @@ pub extern "C" fn frt_instance_set_scalar_bytes(
         set_last_error("value is null");
         return -1;
     }
-    if size > isize::MAX as usize || value.addr().checked_add(size).is_none() {
+    if !range_fits(value, size) {
         set_last_error("scalar byte range is too large");
         return -1;
     }
@@ -206,6 +206,9 @@ pub extern "C" fn frt_instance_set_scalar_bytes(
     })
 }
 
+/// Keep nonempty storage live and at a stable address until replaced or
+/// the instance closes. The device needs readable inputs and writable
+/// outputs, without concurrent host access during transfers.
 #[no_mangle]
 pub extern "C" fn frt_instance_set_buffer_arg_typed(
     handle: *mut c_void,
@@ -214,17 +217,16 @@ pub extern "C" fn frt_instance_set_buffer_arg_typed(
     bytes: usize,
     tag: c_int,
 ) -> c_int {
-    if ptr.is_null() && bytes != 0 {
-        set_last_error("the buffer pointer is null");
-        return -1;
-    }
     let Some(access) = BufferAccess::from_wire(tag) else {
         set_last_error(format!("unknown buffer access tag {tag}"));
         return -1;
     };
-    instance_method_call(handle, |device| {
-        device.set_buffer_arg(index, ptr, bytes, access)
-    })
+    // SAFETY: the host supplies the lifetime and access guarantees above.
+    let buffer = unsafe { HostBuffer::from_raw_parts(ptr, bytes, access) };
+    let Some(buffer) = report(buffer) else {
+        return -1;
+    };
+    instance_method_call(handle, |device| device.set_buffer_arg(index, buffer))
 }
 
 #[no_mangle]
@@ -379,13 +381,7 @@ mod tests {
             unreachable!()
         }
 
-        fn set_buffer_arg(
-            &mut self,
-            _: u32,
-            _: *mut u8,
-            _: usize,
-            _: BufferAccess,
-        ) -> crate::error::Result<()> {
+        fn set_buffer_arg(&mut self, _: u32, _: HostBuffer) -> crate::error::Result<()> {
             unreachable!()
         }
 
@@ -463,16 +459,28 @@ mod tests {
     }
 
     #[test]
-    fn impossible_scalar_ranges_never_reach_the_device() {
+    fn impossible_host_ranges_never_reach_the_device() {
         let handle = Box::into_raw(Box::new(FrtInstanceHandle {
             device: Box::new(ComputeDevice),
         }))
         .cast::<c_void>();
         for (ptr, bytes) in [
+            (std::ptr::null(), 1),
             (std::ptr::from_ref(&0_u8), usize::MAX),
             (std::ptr::without_provenance(usize::MAX), 2),
         ] {
             assert_eq!(frt_instance_set_scalar_bytes(handle, 0, ptr, bytes), -1);
+            assert!(!frt_last_error_message().is_null());
+            assert_eq!(
+                frt_instance_set_buffer_arg_typed(
+                    handle,
+                    0,
+                    ptr.cast_mut(),
+                    bytes,
+                    BufferAccess::ReadWrite as c_int
+                ),
+                -1
+            );
             assert!(!frt_last_error_message().is_null());
         }
         frt_instance_close(handle);
