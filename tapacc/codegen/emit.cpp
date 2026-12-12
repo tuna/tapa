@@ -3,10 +3,12 @@
 #include <algorithm>
 #include <string>
 
+#include "clang/AST/DeclTemplate.h"
 #include "clang/AST/Stmt.h"
 #include "clang/AST/TypeLoc.h"
 #include "clang/Basic/TokenKinds.h"
 #include "edit_sink.h"
+#include "llvm/Support/raw_ostream.h"
 
 #include "conventions.h"
 #include "frontend/classify.h"
@@ -32,6 +34,20 @@ std::string ParameterType(const clang::ParmVarDecl* param,
 void RewriteFrameParameters(const TaskModel& task,
                             const clang::FunctionDecl* decl, EditSink& edits,
                             const std::string& guard) {
+  // A framed template becomes an overload. Preserve the original declaration
+  // for explicit siblings, including when a macro spells the declaration.
+  if (const auto* primary = decl->getDescribedFunctionTemplate();
+      primary && task.HasFrame()) {
+    auto policy = decl->getASTContext().getPrintingPolicy();
+    policy.TerseOutput = true;
+    policy.PolishForDeclaration = true;
+    std::string original = guard.empty() ? "" : "\n" + guard;
+    llvm::raw_string_ostream out(original);
+    primary->print(out, policy);
+    out << ";\n";
+    if (!guard.empty()) out << "#endif\n";
+    edits.InsertTextAfter(primary->getBeginLoc(), original);
+  }
   for (const auto* param : decl->parameters()) {
     const auto frame = task.Parameter(param).frame;
     const auto* info = param->getTypeSourceInfo();

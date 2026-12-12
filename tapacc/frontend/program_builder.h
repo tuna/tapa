@@ -172,6 +172,8 @@ class ProgramBuilder {
     std::string plain_name;  // unqualified name
     std::string readable_name;
     std::string fqn;
+    // Scope of a wrapper after this upper, or of a concrete leaf body.
+    std::string entry_scope;
     std::string signature;  // specialization only, otherwise in key
     std::vector<TaskParameter> parameters;
     std::string loc;  // rendered file:line:col of the definition
@@ -205,6 +207,9 @@ class ProgramBuilder {
     // wrapper belongs to the declaration containing the selected invoke.
     const DefSighting* source = nullptr;
     const DefSighting* invoker = nullptr;
+    const DefSighting* EntryOwner() const {
+      return source->primary_key.empty() ? source : invoker;
+    }
     // Only calls that issue instances from the top belong to the physical
     // hierarchy. The sightings still record every source invocation.
     struct Call {

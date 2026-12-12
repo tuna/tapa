@@ -34,7 +34,9 @@ std::string GenerateWrapper(const TaskModel& task, const Backend& backend) {
     backend.EmitPortPreamble({param, formal, task.level, false}, sink);
   }
 
-  return sink.Wrapper(task.name, params, upper ? "" : task.readable_name, args);
+  // A helper or parameter at the insertion site can shadow the task.
+  return sink.Wrapper(task.name, params, upper ? "" : "::" + task.readable_name,
+                      args, task.aie_entry.empty() ? "" : "TAPA_AIE_INLINE ");
 }
 
 }  // namespace tapa::cc

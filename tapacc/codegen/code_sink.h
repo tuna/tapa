@@ -27,9 +27,10 @@ class CodeSink {
   std::string Wrapper(const std::string& name,
                       const std::vector<std::string>& params,
                       llvm::StringRef callee,
-                      const std::vector<std::string>& args) const {
-    std::string code =
-        "\n\nvoid " + name + "(" + llvm::join(params, ", ") + ") {\n";
+                      const std::vector<std::string>& args,
+                      llvm::StringRef specifier = {}) const {
+    std::string code = "\n\n" + specifier.str() + "void " + name + "(" +
+                       llvm::join(params, ", ") + ") {\n";
     for (const auto& line : lines_) code += "  " + line + "\n";
     if (!callee.empty())
       code += "  " + callee.str() + "(" + llvm::join(args, ", ") + ");\n";

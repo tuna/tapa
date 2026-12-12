@@ -61,7 +61,9 @@ void ReportUnsupportedAttr(const clang::Attr& attr, EditSink& edits) {
 bool AieBackend::RewriteTaskFunc(const TaskModel& task, bool /*is_top*/,
                                  EditSink& edits) const {
   if (!task.def->hasBody()) return false;
-  if (!task.aie_entry.empty()) DefineFrameEntry(task, edits);
+  if (!task.aie_entry.empty() && task.def->getTemplateSpecializationKind() ==
+                                     clang::TSK_ExplicitSpecialization)
+    DefineFrameEntry(task, edits);
   // chess keeps a large body out of line, and the kernel wrapper then hands
   // it references to its port objects, so every stream or frame access
   // reloads their state from memory. Inlined, that state stays in registers.

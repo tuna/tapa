@@ -818,7 +818,7 @@ void Top(tapa::istream<int>& in, tapa::ostream<int>& out) {
   EXPECT_LT(body, stub) << code;
   EXPECT_FALSE(Contains(code, "noinline")) << code;
   EXPECT_TRUE(Contains(code, "void " + readable["Scale<2>"] + "(")) << code;
-  EXPECT_TRUE(Contains(code, "  Scale<2>(in, out);")) << code;
+  EXPECT_TRUE(Contains(code, "  ::Scale<2>(in, out);")) << code;
 }
 
 // An explicitly specialized upper task: the specialization keeps its

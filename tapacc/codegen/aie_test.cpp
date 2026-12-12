@@ -3,6 +3,7 @@
 // eligibility rules, the knobs on the wire, and the task's own variant of
 // the rewritten tree that the AI Engine compiler builds.
 
+#include <algorithm>
 #include <map>
 #include <string>
 #include <vector>
@@ -145,17 +146,36 @@ TEST(AieTest, FramedTemplateAndWrapperShareTheStreamType) {
     }
     template <class T>
     void Read(In<T>);
+    template <>
+    void Read<float>(In<float>);
     template <class T>
     [[tapa::target("aie")]]
     void Read([[tapa::frame(8)]] In<T> in) {
       in.read();
     }
+    namespace design {
+    template <class T, class U>
+    void Read(U&) {}
     void Top(tapa::istream<int>& src, tapa::istream<int>& other) {
-      tapa::task().invoke(Read<int>, src).invoke(Read<int, 2>, other);
+      tapa::task().invoke(::Read<int>, src).invoke(::Read<int, 2>, other);
     }
+    }  // namespace design
   )cpp");
   ASSERT_TRUE(run.ok) << (run.diags.empty() ? run.json : run.diags.front());
   const auto& code = run.files.at("frame_alias.cpp");
+  // The sibling needs the original primary. The kernel calls the concrete
+  // wrapper in its invoker's namespace to select the framed overload.
+  const auto sibling = code.find("void Read<float>");
+  ASSERT_NE(sibling, std::string::npos);
+  EXPECT_LT(code.find("void Read(In<T>);"), sibling);
+  const auto tasks = nlohmann::json::parse(run.json).at("tasks");
+  const auto task = std::find_if(tasks.begin(), tasks.end(), [](const auto& t) {
+    return t.at("readable_name") == "Read<int>";
+  });
+  ASSERT_NE(task, tasks.end());
+  EXPECT_EQ(task->at("aie_entry"), "design::" + task.key());
+  EXPECT_NE(code.find("TAPA_AIE_INLINE void " + task.key()), std::string::npos);
+  EXPECT_NE(code.find("::Read<int>(in);"), std::string::npos);
   EXPECT_EQ(CountOccurrences(code, "tapa::aie::frame_t<tapa::istream<T>, 8>&"),
             2u)
       << code;

@@ -252,6 +252,13 @@ std::map<std::string, const clang::FunctionDecl*> ProgramBuilder::ScanFunctions(
       caller = &defs_[name.key].emplace_back(
           MakeFacts(names, func, name, *index_tu));
       caller->task_shaped = task != nullptr;
+      if (task || caller->is_spec) {
+        const auto* scope =
+            task ? func->getLexicalDeclContext() : func->getDeclContext();
+        if (const auto* ns =
+                llvm::dyn_cast<clang::NamespaceDecl>(scope->getRedeclContext()))
+          caller->entry_scope = ns->getQualifiedNameAsString() + "::";
+      }
       caller->returns = !task && !caller->pattern && CanReturn(func, returns);
     }
 
@@ -830,12 +837,14 @@ bool ProgramBuilder::MergeAndDiscover() {
            "; task names must be unique across the program");
       return false;
     }
-    const auto& model = task.model;
+    auto& model = task.model;
     task_keys.push_back(model.name);
     by_name_.emplace(model.name, &task);
     // Which directions the body actually uses is known in pass 2. Reserve
     // both now so that the input file order cannot decide a collision.
     if (!model.IsAieKernel()) continue;
+    if (model.is_template_spec && model.HasFrame())
+      model.aie_entry = task.EntryOwner()->entry_scope + model.name;
     for (unsigned i = 0; i < model.parameters.size(); ++i) {
       const auto& param = model.parameters[i];
       if (!IsAsyncMmap(param.kind)) continue;
@@ -924,17 +933,8 @@ Program ProgramBuilder::ViewFor(FunctionNames& names,
     model.level = graph.level;
     model.target = graph.target;
     model.parameters = graph.parameters;
+    model.aie_entry = graph.aie_entry;
     if (graph.is_template_spec) {
-      if (graph.IsAieKernel() && task.source->primary_key.empty() &&
-          std::any_of(graph.parameters.begin(), graph.parameters.end(),
-                      [](const auto& p) { return p.frame.has_value(); })) {
-        // A framed explicit specialization becomes its own concrete entry.
-        // Keep its namespace so unqualified names in the body still resolve.
-        if (const auto* ns = llvm::dyn_cast<clang::NamespaceDecl>(
-                def->getDeclContext()->getRedeclContext()))
-          model.aie_entry = ns->getQualifiedNameAsString() + "::";
-        model.aie_entry += model.name;
-      }
       const auto* written = pattern == visible.end() ? def : pattern->second;
       auto& [signature, guards] = view.definitions[written->getCanonicalDecl()];
       if (guards.empty()) {
@@ -966,7 +966,8 @@ Program ProgramBuilder::ViewFor(FunctionNames& names,
     // holding only the invoker's declaration must not splice anything into
     // it, or the header holding that declaration would render differently
     // than in the TU that owns the definition.
-    if (task.invoker && model.aie_entry.empty()) {
+    if (task.invoker &&
+        (model.aie_entry.empty() || task.EntryOwner() == task.invoker)) {
       if (auto invoker_it = visible.find(task.invoker->key);
           invoker_it != visible.end() &&
           invoker_it->second->isThisDeclarationADefinition()) {
@@ -1234,9 +1235,7 @@ json ProgramBuilder::EmitJson() const {
     // that provides its entry point. An implicit instantiation uses its
     // invoker's template wrapper. An explicit specialization owns its body.
     if (model.IsAieKernel()) {
-      const auto* owner =
-          task->source->primary_key.empty() ? task->source : task->invoker;
-      const auto& file = tu_files_.at(owner->tu);
+      const auto& file = tu_files_.at(task->EntryOwner()->tu);
       t[kFieldSrcs] =
           json::array({tree_writer_->MainFileKey(CanonicalPath(file))});
     } else {

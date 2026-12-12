@@ -131,8 +131,8 @@ struct TaskModel {
 
   std::string name;           // task key (mangled for template specializations)
   std::string readable_name;  // Qualified C++ spelling.
-  // An explicit specialization whose AI Engine signature no longer matches
-  // its primary template defines this concrete function in its own guard.
+  // Framed templates use a concrete entry so their original declarations
+  // remain available to other specializations.
   std::string aie_entry;
   TaskLevel level = TaskLevel::kLower;
   SynthTarget target = SynthTarget::kXilinxHls;
@@ -154,6 +154,11 @@ struct TaskModel {
 
   const TaskParameter& Parameter(const clang::ParmVarDecl* param) const {
     return parameters.at(param->getFunctionScopeIndex());
+  }
+
+  bool HasFrame() const {
+    return std::any_of(parameters.begin(), parameters.end(),
+                       [](const auto& p) { return p.frame.has_value(); });
   }
 
   bool HasPlKernelVariant() const {
