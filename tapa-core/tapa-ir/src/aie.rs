@@ -250,7 +250,31 @@ fn word_count(what: &str, name: &str, elements: u32, words: u32) -> Result<u32, 
     })
 }
 
+impl Port {
+    /// An AI Engine stream transfers whole words, with no implicit padding.
+    pub(crate) fn aie_stream_words(&self, task: &str) -> Result<u32, AieError> {
+        if self.width == 0 || !self.width.is_multiple_of(u32::BITS) {
+            return Err(AieError(format!(
+                "stream `{}` of AI Engine task `{task}` carries {}-bit elements. \
+                 An AI Engine stream element must be a multiple of 32 bits",
+                self.name, self.width
+            )));
+        }
+        Ok(self.width / u32::BITS)
+    }
+}
+
 impl AieStreamKind {
+    /// PLIO beats have one, two or four words.
+    fn plio(input: bool, bits: u64) -> Self {
+        let width = match bits {
+            ..=32 => 32,
+            33..=64 => 64,
+            _ => 128,
+        };
+        Self::Plio { input, width }
+    }
+
     fn net(name: &str, fifo: &InterconnectDefinition, words: u32) -> Result<Self, AieError> {
         Ok(Self::Net {
             depth_words: word_count("FIFO", name, fifo.depth.unwrap_or(0), words)?,
@@ -1157,29 +1181,26 @@ impl<'g> Builder<'g> {
             )));
         }
         let aie_port = stream_port(graph, child, port)?;
-        let words = aie_port.width.div_ceil(32);
+        let plio_input = fifo.and_then(|fifo| {
+            let producer = endpoint_is_aie(graph, fifo.produced_by.as_ref());
+            let consumer = endpoint_is_aie(graph, fifo.consumed_by.as_ref());
+            (!producer || !consumer).then_some(!producer)
+        });
+        let bits = u64::from(aie_port.width);
+        if plio_input.is_some() && bits > MAX_PLIO_BITS {
+            return Err(AieError(format!(
+                "stream `{name}` between the PL and the AI Engine task `{child}` \
+                 carries {bits}-bit elements; a PL↔AI Engine stream carries at most \
+                 {MAX_PLIO_BITS} bits per element, so split it into \
+                 tapa::vec_t<T, 4> elements of 32-bit T"
+            )));
+        }
+        let words = aie_port.aie_stream_words(child)?;
         let frame = aie_port.frame;
-        let kind = if let Some(fifo) = fifo {
-            let producer_aie = endpoint_is_aie(graph, fifo.produced_by.as_ref());
-            let consumer_aie = endpoint_is_aie(graph, fifo.consumed_by.as_ref());
-            if producer_aie && consumer_aie {
-                AieStreamKind::net(name, fifo, words)?
-            } else {
-                let bits = u64::from(words) * 32;
-                let width = aie_port.aie_plio.map_or(bits, u64::from);
-                if bits > MAX_PLIO_BITS {
-                    return Err(AieError(format!(
-                        "stream `{name}` between the PL and the AI Engine task `{child}` \
-                         carries {bits}-bit elements; a PL↔AI Engine stream carries at most \
-                         {MAX_PLIO_BITS} bits per element, so split it into \
-                         tapa::vec_t<T, 4> elements of 32-bit T"
-                    )));
-                }
-                AieStreamKind::Plio {
-                    input: !producer_aie,
-                    width: plio_width(width),
-                }
-            }
+        let kind = if let Some(input) = plio_input {
+            AieStreamKind::plio(input, aie_port.aie_plio.map_or(bits, u64::from))
+        } else if let Some(fifo) = fifo {
+            AieStreamKind::net(name, fifo, words)?
         } else {
             let input = external.is_some_and(|p| p.cat.is_input_stream());
             match self.top_frames {
@@ -1219,10 +1240,7 @@ impl<'g> Builder<'g> {
         let mut channel = |channel: &str, input: bool, words: u32| {
             let name =
                 sanitize_identifier_name(&scoped_name(path, &format!("{}_{channel}", port.name)));
-            let kind = AieStreamKind::Plio {
-                input,
-                width: plio_width(u64::from(words) * 32),
-            };
+            let kind = AieStreamKind::plio(input, u64::from(words) * 32);
             self.push_stream(name.clone(), &name, words, None, kind)
         };
         let reads = movers.reads.as_ref().map(|mover| AieMemoryReads {
@@ -1292,32 +1310,15 @@ impl<'g> Builder<'g> {
                  so split it into tapa::vec_t<T, 4> elements of 32-bit T"
             )));
         }
-        let mut push = |plio: String, words, frame, kind, role| {
+        let mut push = |plio, words, frame, role| {
+            let kind = AieStreamKind::plio(input, u64::from(words) * 32);
             let index = self.push_stream(plio, name, words, frame, kind);
             self.streams[index].0.ring = Some(role);
             index
         };
-        let frames = push(
-            ring_plio(name),
-            words,
-            frame,
-            AieStreamKind::Plio {
-                input,
-                width: plio_width(bits),
-            },
-            RingPlio::Frames,
-        );
+        let frames = push(ring_plio(name), words, frame, RingPlio::Frames);
         if !input {
-            push(
-                ring_count_plio(name),
-                1,
-                None,
-                AieStreamKind::Plio {
-                    input: false,
-                    width: 32,
-                },
-                RingPlio::Count,
-            );
+            push(ring_count_plio(name), 1, None, RingPlio::Count);
         }
         Ok(frames)
     }
@@ -1406,7 +1407,7 @@ impl<'g> Builder<'g> {
                 continue;
             };
             let aie_port = endpoint_port(endpoint, fifo_name)?;
-            let words = aie_port.width.div_ceil(32);
+            let words = aie_port.aie_stream_words(&endpoint.reference.0)?;
             let frame = aie_port.frame;
             let stream = self.push_stream(
                 sanitize_identifier_name(&scoped_name(&self.path, fifo_name)),
@@ -1445,7 +1446,7 @@ impl<'g> Builder<'g> {
                     input: port.cat.is_input_stream(),
                     plural: channels.is_some(),
                     streams,
-                    words: port.width.div_ceil(32),
+                    words: port.aie_stream_words(task_name)?,
                     frame: port.frame,
                 }
             } else if port.cat.is_scalar() {
@@ -1571,17 +1572,6 @@ fn stream_port<'g>(
     task(graph, task_name)?
         .port(port)
         .ok_or_else(|| AieError(format!("the task `{task_name}` has no port `{port}`")))
-}
-
-/// The PLIO width carrying `bits`-bit beats: 32, 64 or 128.
-const fn plio_width(bits: u64) -> u32 {
-    if bits <= 32 {
-        32
-    } else if bits <= 64 {
-        64
-    } else {
-        128
-    }
 }
 
 #[cfg(test)]

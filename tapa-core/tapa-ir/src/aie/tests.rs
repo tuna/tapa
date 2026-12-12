@@ -310,8 +310,8 @@ fn an_upper_task_rejects_sequential_children() {
 
 #[test]
 fn unsupported_shapes_are_rejected_with_the_reason() {
-    for bits in [256, u32::MAX] {
-        let wide = leaf(
+    let design = |bits| {
+        let add = leaf(
             &json!([
                 stream("istream", "a", bits),
                 stream("ostream", "c", bits),
@@ -319,8 +319,22 @@ fn unsupported_shapes_are_rejected_with_the_reason() {
             ]),
             "aie",
         );
-        let err =
-            AiePartition::derive(&vadd(&wide, bits), TopFrames::Gmio).expect_err("wide boundary");
+        vadd(&add, bits)
+    };
+    for bits in [16, 24, 48] {
+        let mut g = design(bits);
+        let err = AiePartition::derive(&g, TopFrames::Gmio).expect_err("partial word");
+        assert!(err.0.contains("multiple of 32 bits"), "{err}");
+        let error = g.validate().expect_err("partial word in serialized graph");
+        assert!(
+            error.to_string().contains("tasks.Add.ports[0].width"),
+            "{error}"
+        );
+        g.tasks.get_mut("Add").expect("adder").synth = SynthTarget::Hls;
+        g.validate().expect("unrestricted PL stream width");
+    }
+    for bits in [256, u32::MAX] {
+        let err = AiePartition::derive(&design(bits), TopFrames::Gmio).expect_err("wide boundary");
         assert!(err.0.contains("at most 128 bits"), "{err}");
     }
 

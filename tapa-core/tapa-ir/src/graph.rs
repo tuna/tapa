@@ -212,8 +212,9 @@ impl TaskGraph {
     /// the task hierarchy, an invalid invoke-site constant, an argument bound
     /// to a port its child lacks or to an incompatible parent-scope port/FIFO,
     /// a stream with duplicate readers or writers or mismatched element
-    /// widths, a zero-width port, a stream of depth 0, a misplaced ring or
-    /// one whose slot count is not a nonzero power of two, an `async_mmap`
+    /// widths, an AI Engine stream that does not carry whole 32-bit words,
+    /// a zero-width port, a stream of depth 0, a misplaced ring or one whose
+    /// slot count is not a nonzero power of two, an `async_mmap`
     /// element that is not a power of two of at least 8 bits, or a stream
     /// shallower than a frame it carries.
     pub fn validate(&self) -> Result<(), ParseError> {
@@ -260,7 +261,7 @@ impl TaskGraph {
             })
         })?;
         self.validate_rings()?;
-        self.validate_async_mmap_widths()?;
+        self.validate_element_widths()?;
         self.validate_frame_depths(&frames)?;
         self.validate_stream_channels(&frames)
     }
@@ -343,11 +344,13 @@ impl TaskGraph {
         })
     }
 
-    /// An `async_mmap` element is a power of two of at least 8 bits: its
-    /// bridge moves one element per AXI beat, and an AXI beat is a power of
-    /// two of bytes.
-    fn validate_async_mmap_widths(&self) -> Result<(), ParseError> {
-        self.validate_port_field("width", |name, _, port| {
+    /// AI Engine streams move whole words. An `async_mmap` bridge moves
+    /// one element per AXI beat, a power of two of bytes.
+    fn validate_element_widths(&self) -> Result<(), ParseError> {
+        self.validate_port_field("width", |name, task, port| {
+            if task.synth == crate::SynthTarget::Aie && port.cat.is_stream() {
+                return port.aie_stream_words(name).err().map(|error| error.0);
+            }
             let width = port.width;
             if port.cat != ArgCategory::AsyncMmap || (width >= 8 && width.is_power_of_two()) {
                 return None;
