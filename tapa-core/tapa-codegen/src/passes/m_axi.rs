@@ -1,6 +1,7 @@
 //! M-AXI port generation and parameterized AXI crossbar emission.
 
 use std::collections::BTreeMap;
+use std::fmt::{self, Write as _};
 
 use tapa_ir::AxiChannel;
 use tapa_protocol::{
@@ -11,7 +12,7 @@ use tapa_protocol::{
 use tapa_rtl::builder::{ContinuousAssign, Expr, ModuleInstance, ParamArg, PortArg};
 use tapa_rtl::module::sanitize_array_name;
 use tapa_rtl::mutation::MutableModule;
-use tapa_rtl::port::{Port, Width};
+use tapa_rtl::port::{Direction, Port, Width};
 use tapa_rtl::{BuilderError, VerilogModule};
 
 use super::{child_memory_interface, OPTIONAL_AXI_ADDRESS_PORTS};
@@ -125,38 +126,50 @@ pub(super) fn channel_base(channel: u32, addr_width: u32) -> Expr {
     Expr::lit(format!("{AXI_ADDR_WIDTH}'d{base}"))
 }
 
-/// Build crossbar parameter arguments for a validated connection.
-pub(crate) fn build_crossbar_params(conn: &MMapConnection) -> Vec<ParamArg> {
-    let addr_width = conn.geometry.channel_addr_width().unwrap_or(AXI_ADDR_WIDTH);
-    let mut params = vec![
-        ParamArg::int("DATA_WIDTH", conn.geometry.data_width()),
-        ParamArg::int("ADDR_WIDTH", AXI_ADDR_WIDTH),
+/// The reusable wrapper declares each parameter with a shape-only default.
+/// Each parent supplies its own bus geometry and nested thread counts.
+fn crossbar_parameters(conn: &MMapConnection, rtl: &mut String) -> Vec<ParamArg> {
+    let mut params = Vec::new();
+    let mut declare = |param: ParamArg, default: &dyn fmt::Display| {
+        if !params.is_empty() {
+            rtl.push(',');
+        }
+        let _ = write!(rtl, "\n  parameter {} = {default}", param.param_name);
+        params.push(param);
+    };
+    declare(ParamArg::int("DATA_WIDTH", conn.geometry.data_width()), &32);
+    declare(ParamArg::int("ADDR_WIDTH", AXI_ADDR_WIDTH), &AXI_ADDR_WIDTH);
+    declare(
         ParamArg::int("S_ID_WIDTH", conn.slave_id_width()),
+        &AXI_ID_WIDTH,
+    );
+    declare(
         ParamArg::int("M_ID_WIDTH", conn.id_width()),
-    ];
+        &format_args!("S_ID_WIDTH+$clog2({})", conn.slave_count()),
+    );
 
+    let width = conn.geometry.channel_addr_width().unwrap_or(AXI_ADDR_WIDTH);
     for idx in 0..conn.channel_count() {
-        params.push(ParamArg::new(
-            format!("M{idx:02}_BASE_ADDR"),
-            channel_base(idx, addr_width),
-        ));
-        params.push(ParamArg::int(format!("M{idx:02}_ADDR_WIDTH"), addr_width));
-        params.push(ParamArg::int(
-            format!("M{idx:02}_ISSUE"),
-            M_AXI_MAX_OUTSTANDING,
-        ));
+        declare(
+            ParamArg::new(format!("M{idx:02}_BASE_ADDR"), channel_base(idx, width)),
+            &0,
+        );
+        declare(
+            ParamArg::int(format!("M{idx:02}_ADDR_WIDTH"), width),
+            &"ADDR_WIDTH",
+        );
+        declare(
+            ParamArg::int(format!("M{idx:02}_ISSUE"), M_AXI_MAX_OUTSTANDING),
+            &M_AXI_MAX_OUTSTANDING,
+        );
     }
-
-    // Per-slave thread parameters: a leaf slave tracks 1 in-flight
-    // thread; an upper child that internally shares the mmap needs its
-    // aggregated total so the crossbar can track every outstanding ID.
     for (idx, (slave, _)) in conn.slaves().enumerate() {
-        params.push(ParamArg::new(
-            format!("S{idx:02}_THREADS"),
-            Expr::int_const(u32::BITS, u64::from(slave.threads)),
-        ));
+        let threads = Expr::int_const(u32::BITS, u64::from(slave.threads));
+        declare(
+            ParamArg::new(format!("S{idx:02}_THREADS"), threads),
+            &"32'd1",
+        );
     }
-
     params
 }
 
@@ -198,7 +211,11 @@ fn master_signal(
 }
 
 /// Declare each wire as it is connected to the crossbar instance.
-fn add_crossbar(module: &mut MutableModule, conn: &MMapConnection) -> Result<(), BuilderError> {
+fn add_crossbar(
+    module: &mut MutableModule,
+    conn: &MMapConnection,
+    params: Vec<ParamArg>,
+) -> Result<(), BuilderError> {
     let mut ports = vec![
         PortArg::signal("clk", HANDSHAKE_CLK),
         PortArg::signal("rst", HANDSHAKE_RST),
@@ -222,7 +239,7 @@ fn add_crossbar(module: &mut MutableModule, conn: &MMapConnection) -> Result<(),
     let name = format!("axi_crossbar__{}", sanitize_array_name(&conn.arg_name));
     module.add_instance(
         ModuleInstance::new(crossbar_module_name(conn), name)
-            .with_params(build_crossbar_params(conn))
+            .with_params(params)
             .with_ports(ports),
     );
     Ok(())
@@ -248,101 +265,75 @@ pub(crate) fn validate_mmap_connection(conn: &MMapConnection) -> Result<(), Code
     Ok(())
 }
 
-/// Generate auxiliary crossbar RTL file content.
-///
-/// Produces a parameterized crossbar module with port declarations
-/// for all upstream master and downstream slave AXI channels.
-pub(crate) fn generate_crossbar_rtl(conn: &MMapConnection) -> String {
-    let module_name = crossbar_module_name(conn);
+/// Wrapper pins are grouped by interface, core pins by AXI signal.
+/// Declare masters first, then connect the core in slave-first order.
+fn generate_crossbar_rtl(conn: &MMapConnection) -> (String, Vec<ParamArg>) {
+    let name = crossbar_module_name(conn);
     let slaves = conn.slave_count();
     let channels = conn.channel_count();
+    let mut rtl = format!(
+        "// Auto-generated AXI crossbar: {slaves} slaves x {channels} channels\nmodule {name} #("
+    );
+    let params = crossbar_parameters(conn, &mut rtl);
+    rtl.push_str("\n) (\n  input wire clk,\n  input wire rst");
+    let master = crossbar_side(&mut rtl, channels, true);
+    let slave = crossbar_side(&mut rtl, slaves, false);
 
-    let mut params: Vec<String> = vec![
-        "parameter DATA_WIDTH = 32".to_string(),
-        format!("parameter ADDR_WIDTH = {AXI_ADDR_WIDTH}"),
-        format!("parameter S_ID_WIDTH = {AXI_ID_WIDTH}"),
-        format!("parameter M_ID_WIDTH = S_ID_WIDTH+$clog2({slaves})"),
-    ];
-    for idx in 0..channels {
-        params.push(format!("parameter M{idx:02}_BASE_ADDR = 0"));
-        params.push(format!("parameter M{idx:02}_ADDR_WIDTH = ADDR_WIDTH"));
-        params.push(format!(
-            "parameter M{idx:02}_ISSUE = {M_AXI_MAX_OUTSTANDING}"
-        ));
+    let mut core = ModuleInstance::new("axi_crossbar", "xbar");
+    let connect = replicate(conn.connect_bits(), "1'b1");
+    let packed = |key| Expr::concat(indexed_fields("M", channels, key));
+    core.params.extend([
+        ParamArg::int("S_COUNT", slaves),
+        ParamArg::int("M_COUNT", channels),
+    ]);
+    for key in ["DATA_WIDTH", "ADDR_WIDTH", "S_ID_WIDTH", "M_ID_WIDTH"] {
+        core.params.push(ParamArg::new(key, Expr::ident(key)));
     }
-    for idx in 0..slaves {
-        params.push(format!("parameter S{idx:02}_THREADS = 32'd1"));
-    }
+    core.params.extend([
+        ParamArg::new(
+            "S_THREADS",
+            Expr::concat(indexed_fields("S", slaves, "_THREADS")),
+        ),
+        ParamArg::new(
+            "S_ACCEPT",
+            replicate(slaves, format_args!("32'd{M_AXI_MAX_OUTSTANDING}")),
+        ),
+        ParamArg::int("M_REGIONS", 1u32),
+        ParamArg::new("M_BASE_ADDR", packed("_BASE_ADDR")),
+        ParamArg::new("M_ADDR_WIDTH", packed("_ADDR_WIDTH")),
+        ParamArg::new("M_CONNECT_READ", connect.clone()),
+        ParamArg::new("M_CONNECT_WRITE", connect),
+        ParamArg::new("M_ISSUE", packed("_ISSUE")),
+    ]);
 
-    let mut ports: Vec<String> = vec!["input wire clk".to_string(), "input wire rst".to_string()];
-    let master = crossbar_side(&mut ports, channels, true);
-    let slave = crossbar_side(&mut ports, slaves, false);
-
-    let m_base_addr = indexed_list("M", channels, "_BASE_ADDR");
-    let m_addr_width = indexed_list("M", channels, "_ADDR_WIDTH");
-    let m_issue = indexed_list("M", channels, "_ISSUE");
-    let s_threads = indexed_list("S", slaves, "_THREADS");
-    let connect_bits = conn.connect_bits();
-
-    let axi_params: Vec<String> = vec![
-        format!(".S_COUNT({slaves})"),
-        format!(".M_COUNT({channels})"),
-        ".DATA_WIDTH(DATA_WIDTH)".to_string(),
-        ".ADDR_WIDTH(ADDR_WIDTH)".to_string(),
-        ".S_ID_WIDTH(S_ID_WIDTH)".to_string(),
-        ".M_ID_WIDTH(M_ID_WIDTH)".to_string(),
-        format!(".S_THREADS({{{s_threads}}})"),
-        format!(".S_ACCEPT({{{slaves}{{32'd{M_AXI_MAX_OUTSTANDING}}}}})"),
-        ".M_REGIONS(1)".to_string(),
-        format!(".M_BASE_ADDR({{{m_base_addr}}})"),
-        format!(".M_ADDR_WIDTH({{{m_addr_width}}})"),
-        format!(".M_CONNECT_READ({{{connect_bits}{{1'b1}}}})"),
-        format!(".M_CONNECT_WRITE({{{connect_bits}{{1'b1}}}})"),
-        format!(".M_ISSUE({{{m_issue}}})"),
-    ];
-
-    let mut axi_ports: Vec<String> = vec![".clk(clk)".to_string(), ".rst(rst)".to_string()];
-
-    axi_ports.extend(slave);
-    axi_ports.extend(master);
-    axi_ports.push(format!(".s_axi_awuser({slaves}'b0)"));
-    axi_ports.push(format!(".s_axi_wuser({slaves}'b0)"));
-    axi_ports.push(format!(".s_axi_aruser({slaves}'b0)"));
-    axi_ports.push(".m_axi_awregion()".to_string());
-    axi_ports.push(".m_axi_awuser()".to_string());
-    axi_ports.push(".m_axi_arregion()".to_string());
-    axi_ports.push(".m_axi_aruser()".to_string());
-    axi_ports.push(".s_axi_buser()".to_string());
-    axi_ports.push(".s_axi_ruser()".to_string());
-    axi_ports.push(format!(".m_axi_buser({channels}'b0)"));
-    axi_ports.push(format!(".m_axi_ruser({channels}'b0)"));
-
-    format!(
-        "\
-// Auto-generated AXI crossbar: {slaves} slaves x {channels} channels
-module {module_name} #(
-{params}
-) (
-{ports}
-);
-
-axi_crossbar #(
-{axi_params}
-) xbar (
-{axi_ports}
-);
-
-endmodule //{module_name}",
-        params = join_indented(&params),
-        ports = join_indented(&ports),
-        axi_params = join_indented(&axi_params),
-        axi_ports = join_indented(&axi_ports),
-    )
+    core.ports.extend(["clk", "rst"].map(super::passthrough));
+    core.ports.extend(slave);
+    core.ports.extend(master);
+    let tie = |pin, width| PortArg::new(pin, Expr::lit(format!("{width}'b0")));
+    let open = |pin| PortArg::new(pin, Expr::lit(""));
+    core.ports.extend([
+        tie("s_axi_awuser", slaves),
+        tie("s_axi_wuser", slaves),
+        tie("s_axi_aruser", slaves),
+        open("m_axi_awregion"),
+        open("m_axi_awuser"),
+        open("m_axi_arregion"),
+        open("m_axi_aruser"),
+        open("s_axi_buser"),
+        open("s_axi_ruser"),
+        tie("m_axi_buser", channels),
+        tie("m_axi_ruser", channels),
+    ]);
+    let _ = write!(rtl, "\n);\n\n{core}\nendmodule //{name}");
+    (rtl, params)
 }
 
-/// Declare a side of the wrapper and connect the packed ports of the core.
-/// The crossbar drives the master's outputs and the slave's inputs.
-fn crossbar_side(ports: &mut Vec<String>, count: u32, master: bool) -> Vec<String> {
+fn replicate(count: impl Into<u64>, value: impl fmt::Display) -> Expr {
+    Expr::lit(format!("{{{}{{{value}}}}}", count.into()))
+}
+
+/// The core drives the master's outputs and the slave's inputs.
+fn crossbar_side(rtl: &mut String, count: u32, master: bool) -> Vec<PortArg> {
     let (side, driven, id_width) = if master {
         ("m", PortDir::Output, "M_ID_WIDTH")
     } else {
@@ -351,67 +342,50 @@ fn crossbar_side(ports: &mut Vec<String>, count: u32, master: bool) -> Vec<Strin
     for idx in 0..count {
         for port in m_axi_compact_ports() {
             let direction = if port.direction == driven {
-                "output"
+                Direction::Output
             } else {
-                "input"
+                Direction::Input
             };
-            let range = crossbar_port_range(port, id_width);
-            ports.push(format!(
-                "{direction} wire{range} {side}{idx:02}{}",
+            let range = fmt::from_fn(|f| match port.width_rule() {
+                AxiWidth::Fixed(1) => Ok(()),
+                AxiWidth::Fixed(width) => write!(f, " [{width}-1:0]"),
+                AxiWidth::Address => f.write_str(" [ADDR_WIDTH-1:0]"),
+                AxiWidth::Data => f.write_str(" [DATA_WIDTH-1:0]"),
+                AxiWidth::Id => write!(f, " [{id_width}-1:0]"),
+                AxiWidth::Strobe => f.write_str(" [DATA_WIDTH/8-1:0]"),
+            });
+            let _ = write!(
+                rtl,
+                ",\n  {direction} wire{range} {side}{idx:02}{}",
                 port.suffix
-            ));
+            );
         }
     }
     let mut args = Vec::new();
     for (name, value) in OPTIONAL_AXI_ADDRESS_PORTS {
         let tie = if master {
-            String::new()
+            Expr::lit("")
         } else {
-            format!("{{{count}{{{value}}}}}")
+            replicate(count, value)
         };
-        args.push(format!(".{side}_axi_{name}({tie})"));
+        args.push(PortArg::new(format!("{side}_axi_{name}"), tie));
     }
     for suffix in m_axi_compact_suffixes() {
-        let signal = concat_ports(side, count, suffix);
-        let name = suffix.trim_start_matches('_').to_ascii_lowercase();
-        args.push(format!(".{side}_axi_{name}({signal})"));
+        let signal = super::concat_or_scalar(indexed_fields(side, count, suffix));
+        args.push(PortArg::new(
+            format!("{side}_axi{}", suffix.to_ascii_lowercase()),
+            signal,
+        ));
     }
     args
 }
 
-/// Join pre-rendered declaration strings with two-space indent and commas.
-fn join_indented(items: &[String]) -> String {
-    format!("  {}", items.join(",\n  "))
-}
-
-fn crossbar_port_range(port: &AxiPort, id_width: &str) -> String {
-    let width = match port.width_rule() {
-        AxiWidth::Fixed(1) => return String::new(),
-        AxiWidth::Fixed(width) => width.to_string(),
-        AxiWidth::Address => "ADDR_WIDTH".to_owned(),
-        AxiWidth::Data => "DATA_WIDTH".to_owned(),
-        AxiWidth::Id => id_width.to_owned(),
-        AxiWidth::Strobe => "DATA_WIDTH/8".to_owned(),
-    };
-    format!(" [{width}-1:0]")
-}
-
 /// Instance zero occupies the least-significant field of a packed vector.
-fn indexed_list(prefix: &str, count: u32, suffix: &str) -> String {
+fn indexed_fields(prefix: &str, count: u32, suffix: &str) -> Vec<Expr> {
     (0..count)
         .rev()
-        .map(|idx| format!("{prefix}{idx:02}{suffix}"))
-        .collect::<Vec<_>>()
-        .join(", ")
-}
-
-fn concat_ports(prefix: &str, count: u32, suffix: &str) -> String {
-    let names = indexed_list(prefix, count, suffix);
-    if count == 1 {
-        names
-    } else {
-        format!("{{{names}}}")
-    }
+        .map(|idx| Expr::ident(format!("{prefix}{idx:02}{suffix}")))
+        .collect()
 }
 
 /// Direct ports and FIFO bridges both use the low bits of a wider
@@ -474,7 +448,6 @@ pub(crate) fn add_m_axi_and_crossbars(
     mmap_conns: &BTreeMap<String, MMapConnection>,
 ) -> Result<(), CodegenError> {
     for conn in mmap_conns.values() {
-        let crossbar = conn.needs_crossbar();
         if let Some(mm) = module.as_deref_mut() {
             let id_width = conn.id_width();
             for (_, port) in master_ports(conn) {
@@ -487,12 +460,13 @@ pub(crate) fn add_m_axi_and_crossbars(
                 )?;
                 tie_optional_address_ports(mm, &port);
             }
-            if crossbar {
-                add_crossbar(mm, conn)?;
-            }
         }
-        if crossbar {
-            artifacts.add_rtl(&crossbar_module_name(conn), generate_crossbar_rtl(conn))?;
+        if conn.needs_crossbar() {
+            let (rtl, params) = generate_crossbar_rtl(conn);
+            if let Some(mm) = module.as_deref_mut() {
+                add_crossbar(mm, conn, params)?;
+            }
+            artifacts.add_rtl(&crossbar_module_name(conn), rtl)?;
         }
     }
     Ok(())
@@ -529,7 +503,8 @@ mod tests {
 
     fn crossbar_text(conn: &MMapConnection) -> String {
         let mut module = empty_module();
-        add_crossbar(&mut module, conn).unwrap();
+        let (_, params) = generate_crossbar_rtl(conn);
+        add_crossbar(&mut module, conn, params).unwrap();
         module.emit().unwrap()
     }
 
@@ -562,7 +537,7 @@ mod tests {
     #[test]
     fn crossbar_params_use_nested_slave_threads() {
         let conn = connection("mem", 32, None, &[(1, 2), (2, 1)]).unwrap();
-        let params = build_crossbar_params(&conn);
+        let (_, params) = generate_crossbar_rtl(&conn);
         let rendered: Vec<String> = params.iter().map(|p| format!("{p}")).collect();
         assert!(
             rendered.iter().any(|p| p.contains("S00_THREADS(32'd1)")),
@@ -583,7 +558,7 @@ mod tests {
     #[test]
     fn crossbar_params_structure() {
         let conn = connection("mem", 64, None, &[(1, 1), (1, 1)]).unwrap();
-        let params = build_crossbar_params(&conn);
+        let (_, params) = generate_crossbar_rtl(&conn);
         assert!(
             params.len() >= 4,
             "should have at least DATA/ADDR/S_ID/M_ID"
@@ -710,7 +685,11 @@ mod tests {
     #[test]
     fn crossbar_rtl_generation() {
         let conn = connection("mem", 32, None, &[(1, 1), (1, 1)]).unwrap();
-        let rtl = generate_crossbar_rtl(&conn);
+        let (rtl, params) = generate_crossbar_rtl(&conn);
+        let other = connection("other", 128, None, &[(2, 3), (1, 2)]).unwrap();
+        let (shared, overrides) = generate_crossbar_rtl(&other);
+        assert_eq!(rtl, shared, "one wrapper per crossbar shape");
+        assert_ne!(params, overrides, "each instance supplies its own geometry");
         assert!(rtl.contains("module axi_crossbar_2x1"), "got:\n{rtl}");
         assert!(rtl.contains("axi_crossbar #("), "got:\n{rtl}");
         assert!(rtl.contains("parameter M00_ADDR_WIDTH"), "got:\n{rtl}");
@@ -725,7 +704,7 @@ mod tests {
     #[test]
     fn crossbar_rtl_exposes_multi_channel_base_addresses() {
         let conn = connection("mem", 32, Some(2), &[(1, 1), (1, 1)]).unwrap();
-        let rtl = generate_crossbar_rtl(&conn);
+        let (rtl, _) = generate_crossbar_rtl(&conn);
         assert!(rtl.contains("parameter M01_BASE_ADDR = 0,"), "got:\n{rtl}");
         assert!(
             rtl.contains(".M_BASE_ADDR({M01_BASE_ADDR, M00_BASE_ADDR})"),

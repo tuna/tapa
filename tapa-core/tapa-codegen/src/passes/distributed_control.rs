@@ -322,7 +322,7 @@ impl DistributedControlPlan {
             launch_fields.push(Expr::ident(self.signal(owner, "release")));
         }
         launch_fields.push(Expr::ident(self.signal(owner, "start")));
-        module.drive(&launch_input, concat_or_scalar(launch_fields));
+        module.drive(&launch_input, super::concat_or_scalar(launch_fields));
 
         child.connect(module, Launch, &launch_input, &launch_output);
         child.connect(module, Reset, HANDSHAKE_RST_N, &reset_n);
@@ -846,14 +846,6 @@ fn select_bits(signal: &str, lsb: u32, width: u32) -> Expr {
             Expr::int(u64::from(lsb + width - 1)),
             Expr::int(u64::from(lsb)),
         )
-    }
-}
-
-fn concat_or_scalar(mut fields: Vec<Expr>) -> Expr {
-    if fields.len() == 1 {
-        fields.pop().expect("one field")
-    } else {
-        Expr::concat(fields)
     }
 }
 

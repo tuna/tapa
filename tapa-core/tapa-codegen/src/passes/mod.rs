@@ -294,6 +294,14 @@ fn invalid_floorplan(detail: impl Into<String>) -> CodegenError {
     CodegenError::InvalidFloorplan(detail.into())
 }
 
+fn concat_or_scalar(mut fields: Vec<Expr>) -> Expr {
+    if fields.len() == 1 {
+        fields.pop().expect("one field")
+    } else {
+        Expr::concat(fields)
+    }
+}
+
 /// The optional AXI address-channel outputs (AW/AR LOCK/CACHE/PROT/QOS) and
 /// the constants they tie off to, keyed by lowercase signal stem; use sites
 /// adjust the case to their port spelling.
