@@ -214,41 +214,32 @@ TEST(Merge, SecondDefinitionSiteIsAnError) {
 
 // ── Rule 2, graph half: sightings must agree on the invoke structure ──
 
-// One shared upper definition whose invoke a per-TU macro selects: site,
-// level, target, name, and signature agree on both sightings, and the
-// rewritten upper body is a shell, so neither the fact comparison nor the
-// tree byte tripwire can see that TU A's Shared invokes ConsumeA while TU
-// B's invokes ConsumeB. Only comparing the sighted invoke structure
-// rejects it before the merge unions the two graphs.
-constexpr char kConsumerHeader[] = R"cpp(
-  void ConsumeA(tapa::istream<float>& in);
-  void ConsumeB(tapa::istream<float>& in);
-  void Shared(tapa::istream<float>& in) { tapa::task().invoke(CONSUMER, in); }
-)cpp";
-
-// TU A selects and defines ConsumeA and owns the top; TU B's only degree
-// of freedom is which consumer the macro names.
-constexpr char kConsumerTuA[] = R"cpp(
-#define CONSUMER ConsumeA
-#include "shared.h"
-  void ConsumeA(tapa::istream<float>& in) {}
-  void Top(tapa::istream<float>& x) { tapa::task().invoke(Shared, x); }
-)cpp";
-
+// Each TU selects a call in the same shared upper definition. Its
+// rewritten shell is identical even when the selected hardware differs.
 TreePipelineRun RunConsumerTus(const std::string& name,
-                               const std::string& tu_b) {
+                               const std::string& call) {
+  constexpr char kHeader[] = R"cpp(
+    void ConsumeA(tapa::istream<float>& in, int n);
+    void ConsumeB(tapa::istream<float>& in, int n);
+    void Shared(tapa::istream<float>& in, int a, int b) { tapa::task().CALL; }
+  )cpp";
+  const auto include = [](const std::string& invoke) {
+    return "#define CALL " + invoke + "\n#include \"shared.h\"\n";
+  };
   return test_support::RunTreePipeline(
-      {VirtualTu{"/proj/a.cpp", kConsumerTuA}, VirtualTu{"/proj/b.cpp", tu_b}},
+      {VirtualTu{"/proj/a.cpp", include("invoke(ConsumeA, in, a)") + R"cpp(
+                   void ConsumeA(tapa::istream<float>& in, int n) {}
+                   void Top(tapa::istream<float>& x) { tapa::task().invoke(Shared, x, 1, 2); }
+                 )cpp"},
+       VirtualTu{"/proj/b.cpp",
+                 include(call) +
+                     "void ConsumeB(tapa::istream<float>& in, int n) {}\n"}},
       "Top", TempRoot("merge", name), {"-std=c++17", "-I/proj"},
-      {{"/proj/shared.h", kConsumerHeader}});
+      {{"/proj/shared.h", kHeader}});
 }
 
 TEST(Merge, DivergentSharedUpperInvokeIsAnError) {
-  const TreePipelineRun m =
-      RunConsumerTus("divergent_graph",
-                     "#define CONSUMER ConsumeB\n"
-                     "#include \"shared.h\"\n"
-                     "void ConsumeB(tapa::istream<float>& in) {}\n");
+  const auto m = RunConsumerTus("divergent_graph", "invoke(ConsumeB, in, a)");
   EXPECT_FALSE(m.ok);
   const std::string error = OneError(m.builder);
   EXPECT_TRUE(Contains(error, "'Shared' builds a different task graph"));
@@ -256,13 +247,20 @@ TEST(Merge, DivergentSharedUpperInvokeIsAnError) {
   EXPECT_TRUE(Contains(error, "'ConsumeB'"));
   EXPECT_TRUE(Contains(error, "/proj/a.cpp"));
   EXPECT_TRUE(Contains(error, "/proj/b.cpp"));
+
+  for (const auto* call :
+       {"invoke<-1>(ConsumeA, in, a)", "invoke<0, 2>(ConsumeA, in, a)",
+        "invoke(ConsumeA, in, b)"}) {
+    const auto mismatch = RunConsumerTus("divergent_bindings", call);
+    EXPECT_FALSE(mismatch.ok) << call;
+    EXPECT_TRUE(Contains(OneError(mismatch.builder),
+                         "'Shared' builds a different task graph"))
+        << call;
+  }
 }
 
 TEST(Merge, IdenticalSharedUpperInvokesMerge) {
-  // The control: both TUs select the same invoke, so the two sightings of
-  // Shared agree on the graph and merge into one task.
-  const TreePipelineRun m = RunConsumerTus(
-      "identical_graph", "#define CONSUMER ConsumeA\n#include \"shared.h\"\n");
+  const auto m = RunConsumerTus("identical_graph", "invoke(ConsumeA, in, a)");
   EXPECT_TRUE(m.ok) << (m.diags.empty() ? "" : m.diags.front());
   EXPECT_TRUE(m.builder.errors().empty());
   EXPECT_EQ(nlohmann::json::parse(m.json)["tasks"].size(), 3u)

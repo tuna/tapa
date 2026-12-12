@@ -1,6 +1,7 @@
 #ifndef TAPA_FRONTEND_PROGRAM_BUILDER_H_
 #define TAPA_FRONTEND_PROGRAM_BUILDER_H_
 
+#include <cstdint>
 #include <map>
 #include <memory>
 #include <optional>
@@ -50,10 +51,10 @@ class TreeWriter;
 //      printing both definitions, and a task defined at two distinct sites
 //      is an error printing both locations -- one mirror serves every TU,
 //      so a task must be defined in exactly one place. The sightings must
-//      also sight the same graph: the invokes of a shared upper definition
-//      must name the same callees in the same order in every TU, or the
-//      merge would silently union two different graphs (the rewritten
-//      upper body is a shell, so identical bytes cannot clear it);
+//      agree on the graph of a shared upper definition, including each
+//      invoke's callee, mode, repetition and direct parameter forwarding.
+//      The rewritten upper body is a shell, so identical bytes cannot
+//      establish this;
 //   3. template specializations merge by mangled key; distinct
 //      instantiations are distinct tasks;
 //   4. an internal-linkage task (`static`, anonymous namespace) is a hard
@@ -137,8 +138,15 @@ class ProgramBuilder {
     std::string callee_fqn;
     std::string callee_name;
     std::string loc;
-    // Direct parameter forwarding, as (callee, caller) index pairs.
-    std::vector<std::pair<unsigned, unsigned>> bindings;
+    int64_t step = 0;
+    std::optional<int64_t> repeat;
+    // Per child port, the parent's parameter index when forwarded directly.
+    std::vector<std::optional<unsigned>> forwarded;
+
+    bool operator==(const InvokeEdge& other) const {
+      return callee_key == other.callee_key && step == other.step &&
+             repeat == other.repeat && forwarded == other.forwarded;
+    }
   };
 
   // One function definition sighted in one TU, as pure data: AST pointers

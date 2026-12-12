@@ -402,14 +402,17 @@ void ProgramBuilder::IndexTu(clang::ASTContext& ctx,
         funcs.push_back(callee);
       }
       const InvokeArguments args(invoke);
-      for (unsigned param = 0; param < args.ports.size(); ++param) {
-        const auto* ref = llvm::dyn_cast<clang::DeclRefExpr>(
-            args.ports[param]->IgnoreParenImpCasts());
-        if (ref == nullptr) continue;
+      edge.step = args.step;
+      edge.repeat = args.repeat;
+      for (const auto* arg : args.ports) {
+        auto& parent = edge.forwarded.emplace_back();
+        const auto* ref =
+            llvm::dyn_cast<clang::DeclRefExpr>(arg->IgnoreParenImpCasts());
+        if (!ref) continue;
         if (const auto* own =
-                llvm::dyn_cast<clang::ParmVarDecl>(ref->getDecl())) {
-          edge.bindings.emplace_back(param, own->getFunctionScopeIndex());
-        }
+                llvm::dyn_cast<clang::ParmVarDecl>(ref->getDecl());
+            own && own->getDeclContext() == func)
+          parent = own->getFunctionScopeIndex();
       }
     }
   }
@@ -551,14 +554,11 @@ bool ProgramBuilder::ComputeRings(const std::string& top_key) {
         if (index < def.parameters.size() && def.parameters[index].frame) {
           return it->second = true;
         }
-        // All sightings agree on callee order, but their forwarded
-        // parameter positions can differ.
-        for (const auto& sighting : defs_.at(key)) {
-          for (const auto& edge : sighting.invokes) {
-            for (const auto& [callee, caller] : edge.bindings) {
-              if (caller == index && reaches_frame(edge.callee_key, callee)) {
-                return it->second = true;
-              }
+        for (const auto& edge : def.invokes) {
+          for (unsigned i = 0; i < edge.forwarded.size(); ++i) {
+            if (edge.forwarded[i] == index &&
+                reaches_frame(edge.callee_key, i)) {
+              return it->second = true;
             }
           }
         }
@@ -605,14 +605,8 @@ bool ProgramBuilder::ComputeRings(const std::string& top_key) {
 bool ProgramBuilder::MergeAndDiscover() {
   if (!ApplyTaskTargets()) return false;
 
-  // Rule 2: one key, one task. Sighted definitions must agree on
-  // level/target/readable_name/signature; anything else is two different
-  // functions wearing one identity. They must also sight the same graph:
-  // invoke edges are recorded per sighting, and a shared upper definition
-  // whose invokes are macro-selected per TU has identical facts on both
-  // sightings -- and identical rewritten bytes, the upper body being a
-  // shell -- so only comparing the sighted invoke structure keeps the
-  // merge from silently unioning two different graphs.
+  // An upper body becomes a shell in the mirror. Compare each TU's
+  // selected invokes before taking the owner's graph and ring routes.
   auto invoke_list = [](const std::vector<InvokeEdge>& invokes) {
     if (invokes.empty()) return std::string("no tasks");
     std::string list;
@@ -644,19 +638,15 @@ bool ProgramBuilder::MergeAndDiscover() {
              "units must be identical in each");
         return false;
       }
-      if (!std::equal(first.invokes.begin(), first.invokes.end(),
-                      other.invokes.begin(), other.invokes.end(),
-                      [](const InvokeEdge& a, const InvokeEdge& b) {
-                        return a.callee_key == b.callee_key;
-                      })) {
+      if (first.invokes != other.invokes) {
         Fail("task '" + first.name +
              "' builds a different task graph in two "
              "translation units: " +
              sighting_loc(other) + " invokes " + invoke_list(other.invokes) +
              " but " + sighting_loc(first) + " invokes " +
              invoke_list(first.invokes) +
-             "; a task sighted in several translation "
-             "units must build the same task graph in each");
+             "; each invoke must agree on its callee, mode, lane count and "
+             "forwarded parameters");
         return false;
       }
     }
