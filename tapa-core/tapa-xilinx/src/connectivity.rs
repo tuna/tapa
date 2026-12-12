@@ -5,7 +5,7 @@ use std::fmt::Write as _;
 
 use tapa_ir::{MemoryBank, MemoryBinding, MemoryBindings, MemoryEndpoint, MemoryKind};
 
-use crate::platform::kernel_xml::{KernelXmlPort, PortCategory};
+use crate::platform::kernel_xml::{memory_interfaces, KernelXmlPort};
 use crate::SlashPlatform;
 
 /// Errors produced while extracting memory assignments from a connectivity
@@ -202,6 +202,7 @@ pub fn parse_vitis_config(input: &str) -> Result<MemoryBindings, ConnectivityPar
 /// Resolve a single-kernel SLASH configuration to TAPA's logical top ports.
 /// Physical interface names come from the typed compiled ports; array names
 /// are never reconstructed by guessing which underscores used to be brackets.
+/// A bank assignment applies to every argument bundled on that interface.
 pub fn parse_slash_config(
     input: &str,
     top: &str,
@@ -312,12 +313,7 @@ fn slash_bindings(
     ports: &[KernelXmlPort],
     platform: &SlashPlatform,
 ) -> Result<MemoryBindings, String> {
-    let mut interfaces = BTreeMap::new();
-    for port in ports.iter().filter(|p| p.category == PortCategory::MAxi) {
-        interfaces
-            .entry(port.compiled_port())
-            .or_insert(port.name.as_str());
-    }
+    let interfaces = memory_interfaces(ports).map_err(|error| error.to_string())?;
     let prefix = format!("{}.", parsed.instance);
     let mut bindings = ParsedBindings::default();
     for &(line, entry) in &parsed.entries {
@@ -337,9 +333,12 @@ fn slash_bindings(
             .map(|v| ("HBM", v))
             .or_else(|| target.trim().strip_prefix("DDR").map(|v| ("DDR", v)))
             .ok_or_else(|| format!("unsupported SLASH memory `{target}`"))?;
-        bindings
-            .add(line, top, logical, &format!("{kind}[{index}]"))
-            .map_err(|error| error.to_string())?;
+        let bank = format!("{kind}[{index}]");
+        for port in logical {
+            bindings
+                .add(line, top, &port.name, &bank)
+                .map_err(|error| error.to_string())?;
+        }
     }
     let bindings = bindings.finish();
     for binding in bindings.iter() {
@@ -558,8 +557,12 @@ mod tests {
             prepare_slash_config(input, "VecAdd", &[slash_port("a")], 300_000_000, service())
                 .expect("valid SLASH config");
         assert!(prepared.ends_with("[clock]\nkrnl=VecAdd_0\nfreqhz=300000000\n"));
-        let bindings = parse_slash_config(&prepared, "VecAdd", &[slash_port("a")], service())
-            .expect("typed port resolves");
+        let mut second = slash_port("b");
+        second.port = "a".into();
+        let bindings =
+            parse_slash_config(&prepared, "VecAdd", &[slash_port("a"), second], service())
+                .expect("typed port resolves");
+        assert_eq!(bindings.get("VecAdd", "b"), bindings.get("VecAdd", "a"));
         assert_eq!(
             bindings.get("VecAdd", "a"),
             Some(MemoryBank {

@@ -57,30 +57,20 @@ fn zip_inventory(bytes: &[u8]) -> Vec<ZipEntryInventory> {
 }
 
 fn kernel_xml_args() -> KernelXmlArgs {
+    // The real vadd.v fixture bundles all three pointers onto m_axi_gmem.
+    let pointer = |name: &str| KernelXmlPort {
+        name: name.into(),
+        category: PortCategory::MAxi,
+        width: 32,
+        port: "gmem".into(),
+        ctype: "int*".into(),
+    };
     KernelXmlArgs {
         top_name: "vadd".into(),
         ports: vec![
-            KernelXmlPort {
-                name: "a".into(),
-                category: PortCategory::MAxi,
-                width: 32,
-                port: String::new(),
-                ctype: "int*".into(),
-            },
-            KernelXmlPort {
-                name: "b".into(),
-                category: PortCategory::MAxi,
-                width: 32,
-                port: String::new(),
-                ctype: "int*".into(),
-            },
-            KernelXmlPort {
-                name: "c".into(),
-                category: PortCategory::MAxi,
-                width: 32,
-                port: String::new(),
-                ctype: "int*".into(),
-            },
+            pointer("a"),
+            pointer("b"),
+            pointer("c"),
             KernelXmlPort {
                 name: "n".into(),
                 category: PortCategory::Scalar,

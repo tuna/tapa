@@ -5,6 +5,7 @@
 //! template byte-for-byte (modulo XML-escaping invariants).
 
 use std::borrow::Cow;
+use std::collections::{BTreeMap, HashMap};
 use std::fmt::Write as _;
 
 use tapa_protocol::{axis_data_width, M_AXI_PREFIX, S_AXI_NAME};
@@ -37,7 +38,9 @@ pub struct KernelXmlPort {
     pub width: u32,
     /// Optional interface name override, excluding the `m_axi_` prefix.
     /// Streams and memory default to `name`, scalars to the control interface.
-    /// Explicit registers always use the control interface.
+    /// Explicit registers always use the control interface. Memory arguments
+    /// can share one bundle by naming the same interface with the same data
+    /// width. Names that collide only after sanitization are rejected.
     pub port: String,
     /// C type string (escaped on emission).
     pub ctype: String,
@@ -50,19 +53,56 @@ pub struct KernelXmlArgs {
 }
 
 impl KernelXmlPort {
-    /// The argument's interface in `kernel.xml`, including any port override.
-    pub(crate) fn compiled_port(&self) -> Cow<'_, str> {
-        let user = (!self.port.is_empty()).then_some(self.port.as_str());
-        match self.category {
-            PortCategory::Scalar => user.unwrap_or(S_AXI_NAME).into(),
-            PortCategory::Register { .. } => S_AXI_NAME.into(),
-            PortCategory::IStream | PortCategory::OStream => user.unwrap_or(&self.name).into(),
-            PortCategory::MAxi => {
-                let base = tapa_ir::port::sanitize_array_name(user.unwrap_or(&self.name));
-                format!("{M_AXI_PREFIX}{base}").into()
-            }
+    fn interface(&self) -> &str {
+        if !self.port.is_empty() {
+            &self.port
+        } else if self.category == PortCategory::Scalar {
+            S_AXI_NAME
+        } else {
+            &self.name
         }
     }
+
+    pub(crate) fn compiled_port(&self) -> Cow<'_, str> {
+        match self.category {
+            PortCategory::Register { .. } => S_AXI_NAME.into(),
+            PortCategory::MAxi => {
+                let base = tapa_ir::port::sanitize_array_name(self.interface());
+                format!("{M_AXI_PREFIX}{base}").into()
+            }
+            _ => self.interface().into(),
+        }
+    }
+}
+
+/// Group logical arguments by physical M-AXI port, retaining argument order.
+/// Each bundle has one data width, one clock and one memory bank.
+pub(crate) fn memory_interfaces(
+    ports: &[KernelXmlPort],
+) -> Result<BTreeMap<String, Vec<&KernelXmlPort>>> {
+    let mut interfaces = BTreeMap::<String, Vec<&KernelXmlPort>>::new();
+    for port in ports.iter().filter(|p| p.category == PortCategory::MAxi) {
+        let name = port.compiled_port().into_owned();
+        let aliases = interfaces.entry(name).or_default();
+        if let Some(first) = aliases.first() {
+            if first.interface() != port.interface() {
+                return Err(XilinxError::KernelXml(format!(
+                    "M-AXI interfaces `{}` and `{}` both compile to `{}`",
+                    first.interface(),
+                    port.interface(),
+                    port.compiled_port()
+                )));
+            }
+            if first.width != port.width {
+                return Err(XilinxError::KernelXml(format!(
+                    "M-AXI interface `{}` has conflicting data widths: `{}` uses {} bits, `{}` uses {} bits",
+                    port.compiled_port(), first.name, first.width, port.name, port.width
+                )));
+            }
+        }
+        aliases.push(port);
+    }
+    Ok(interfaces)
 }
 
 fn xml_escape(s: &str) -> String {
@@ -75,6 +115,7 @@ pub(crate) struct KernelAbi<'a> {
     name: &'a str,
     control: Option<&'static str>,
     args: Vec<XmlArg<'a>>,
+    memories: BTreeMap<String, Vec<&'a KernelXmlPort>>,
 }
 
 struct XmlArg<'a> {
@@ -184,10 +225,20 @@ pub(crate) fn project_kernel_xml(kernel: &KernelXmlArgs) -> Result<KernelAbi<'_>
         name: &kernel.top_name,
         control,
         args,
+        memories: memory_interfaces(&kernel.ports)?,
     })
 }
 
 impl KernelAbi<'_> {
+    /// Each physical port is declared at its first argument. The argument
+    /// list itself keeps every member of a memory bundle and its offset.
+    fn interfaces(&self) -> impl Iterator<Item = &XmlArg<'_>> {
+        self.args.iter().filter(|arg| {
+            arg.axis.is_some()
+                || arg.is_mmap() && std::ptr::eq(self.memories[arg.port.as_ref()][0], arg.source)
+        })
+    }
+
     pub(crate) fn xml(&self) -> Result<String> {
         askama::Template::render(self).map_err(|e| XilinxError::KernelXml(e.to_string()))
     }
@@ -200,16 +251,32 @@ impl KernelAbi<'_> {
         #[template(path = "bus_ifaces.tcl.j2", escape = "none")]
         struct Buses<'a> {
             abi: &'a KernelAbi<'a>,
-            params: std::collections::HashMap<&'a str, &'a [(String, String)]>,
+            params: HashMap<&'a str, Vec<(&'a str, &'a str)>>,
         }
-        askama::Template::render(&Buses {
+        let requested: HashMap<_, _> = params.iter().map(|(name, pairs)| (name, pairs)).collect();
+        let mut buses = Buses {
             abi: self,
-            params: params
+            params: HashMap::new(),
+        };
+        for (port, aliases) in &self.memories {
+            let values = aliases
                 .iter()
-                .map(|(name, values)| (name.as_str(), values.as_slice()))
-                .collect(),
-        })
-        .map_err(|e| XilinxError::Template(e.to_string()))
+                .filter_map(|arg| requested.get(&arg.name))
+                .flat_map(|pairs| pairs.iter());
+            let merged = buses.params.entry(port).or_default();
+            for (key, value) in values {
+                if let Some((_, previous)) = merged.iter().find(|(k, _)| k == key) {
+                    if previous != value {
+                        return Err(XilinxError::KernelXml(format!(
+                            "M-AXI interface `{port}` has conflicting `{key}` values `{previous}` and `{value}`"
+                        )));
+                    }
+                } else {
+                    merged.push((key, value));
+                }
+            }
+        }
+        askama::Template::render(&buses).map_err(|e| XilinxError::Template(e.to_string()))
     }
 
     fn check_slash(&self) -> Result<()> {

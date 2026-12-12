@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <root versionMajor="1" versionMinor="6">
   <kernel name="{{ name }}" language="ip_c" vlnv="tapa:xrtl:{{ name }}:1.0" attributes="" preferredWorkGroupSizeMultiple="0" workGroupSize="1" interrupt="true" hwControlProtocol="{% if control.is_some() %}ap_ctrl_hs{% else %}ap_ctrl_none{% endif %}">
-    <ports>{% for arg in args %}{% if let Some((mode, width)) = arg.axis %}
-      <port name="{{ arg.port }}" mode="{{ mode }}" dataWidth="{{ width }}" portType="stream"/>{% else if arg.is_mmap() %}
+    <ports>{% for arg in self.interfaces() %}{% if let Some((mode, width)) = arg.axis %}
+      <port name="{{ arg.port }}" mode="{{ mode }}" dataWidth="{{ width }}" portType="stream"/>{% else %}
       <port name="{{ arg.port }}" mode="master" range="0xFFFFFFFFFFFFFFFF" dataWidth="{{ arg.source.width }}" portType="addressable" base="0x0"/>{% endif %}{% endfor %}{% if let Some(name) = control %}
       <port name="{{ name }}" mode="slave" range="0x1000" dataWidth="32" portType="addressable" base="0x0"/>{% endif %}
     </ports>

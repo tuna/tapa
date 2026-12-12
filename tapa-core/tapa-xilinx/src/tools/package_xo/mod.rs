@@ -26,7 +26,9 @@ pub struct PackageXoInputs {
     pub device_info: DeviceInfo,
     pub kernel_xml: KernelXmlArgs,
     pub kernel_out_path: Utf8PathBuf,
-    /// Optional bus parameters keyed by the M-AXI argument name, without a prefix.
+    /// Optional bus parameters keyed by the M-AXI argument name, without a
+    /// prefix. Arguments sharing a physical interface contribute parameters
+    /// once. Conflicting values for the same parameter are rejected.
     #[builder(default)]
     pub m_axi_params: Vec<(String, Vec<(String, String)>)>,
     /// Extra HLS report files to append under the packaged `.xo`'s
@@ -330,7 +332,7 @@ pub fn pack_xo_without_redaction(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::platform::kernel_xml::{KernelXmlPort, PortCategory};
+    use crate::platform::kernel_xml::{emit_kernel_xml, KernelXmlPort, PortCategory};
     use crate::runtime::process::{MockToolRunner, ToolInvocation, ToolOutput};
     use std::io::Read;
 
@@ -503,7 +505,7 @@ mod tests {
     }
 
     #[test]
-    fn render_bus_ifaces_includes_m_axi_prefix_and_params() {
+    fn shared_memory_ports_keep_argument_offsets_and_merge_parameters() {
         let mut kernel = minimal_inputs(".".into(), "k.xo".into()).kernel_xml;
         kernel.ports[0].port = "bank[2]".into();
         kernel.ports.push(KernelXmlPort {
@@ -513,17 +515,48 @@ mod tests {
             port: String::new(),
             ctype: "int".into(),
         });
+        kernel.ports.push(KernelXmlPort {
+            name: "other".into(),
+            ..kernel.ports[0].clone()
+        });
         let abi = project_kernel_xml(&kernel).unwrap();
-        let s = abi
-            .bus_ifaces(&[("gmem0".into(), vec![("OFFSET".into(), "SLAVE".into())])])
-            .unwrap();
-        assert!(s.contains("-busif s_axi_control -clock ap_clk"));
-        assert!(s.contains("-busif a -clock ap_clk"));
-        assert!(s.contains("-busif m_axi_bank_2 -clock ap_clk"));
-        assert!(s.contains(
-            "value SLAVE [ipx::add_bus_parameter OFFSET [ipx::get_bus_interfaces m_axi_bank_2]]"
-        ));
-        assert!(abi.xml().unwrap().contains("<port name=\"m_axi_bank_2\""));
+        let params = |value: &str| {
+            vec![
+                ("gmem0".into(), vec![("OFFSET".into(), "SLAVE".into())]),
+                (
+                    "other".into(),
+                    vec![
+                        ("OFFSET".into(), value.into()),
+                        ("HAS_BURST".into(), "0".into()),
+                    ],
+                ),
+            ]
+        };
+        let tcl = abi.bus_ifaces(&params("SLAVE")).unwrap();
+        assert!(tcl.contains("-busif s_axi_control -clock ap_clk"));
+        assert!(tcl.contains("-busif a -clock ap_clk"));
+        assert_eq!(tcl.matches("-busif m_axi_bank_2 -clock ap_clk").count(), 1);
+        assert_eq!(tcl.matches("value SLAVE [ipx::add_bus_parameter OFFSET [ipx::get_bus_interfaces m_axi_bank_2]]").count(), 1);
+        assert!(tcl.contains("value 0 [ipx::add_bus_parameter HAS_BURST"));
+        let xml = abi.xml().unwrap();
+        assert_eq!(xml.matches("<port name=\"m_axi_bank_2\"").count(), 1);
+        for (id, offset) in [(0, "0x10"), (2, "0x1c")] {
+            assert!(xml.contains(&format!(
+                "id=\"{id}\" port=\"m_axi_bank_2\" size=\"0x8\" offset=\"{offset}\""
+            )));
+        }
+        let conflict = abi.bus_ifaces(&params("DIRECT")).unwrap_err().to_string();
+        assert!(conflict.contains("m_axi_bank_2") && conflict.contains("OFFSET"));
+        kernel.ports[2].width = 64;
+        assert!(emit_kernel_xml(&kernel)
+            .unwrap_err()
+            .to_string()
+            .contains("conflicting data widths"));
+        kernel.ports[2].port = "bank_2".into();
+        assert!(emit_kernel_xml(&kernel)
+            .unwrap_err()
+            .to_string()
+            .contains("both compile to"));
     }
 
     #[test]
