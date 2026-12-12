@@ -93,9 +93,9 @@ Floorplan candidates share the parsed HLS interfaces in `tapa-codegen`.
 Code generation edits a local copy of each upper task and emits it and its
 controller directly into the manifest. Parents always read their children's
 source interfaces, so task order and repeated generation preserve the wiring.
-Private child, control and AXI wires use distinct prefixes when source
-declarations occupy their usual names. Physical instance names must match
-the floorplan and XDC. A conflicting declaration there is an RTL error.
+Private child, control and AXI wires use distinct prefixes when their names
+overlap each other or source declarations. Physical instance names must
+match the floorplan and XDC. A conflicting declaration there is an RTL error.
 
 The external CBC process used by `tapa-floorplan` is intentionally separate
 from the Xilinx tool drivers in `tapa-xilinx`. Likewise, `tapacc` is a frontend

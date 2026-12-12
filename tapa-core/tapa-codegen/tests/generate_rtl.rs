@@ -250,6 +250,46 @@ fn test_generate_rtl_rejects_colliding_child_instance_names_before_mutation() {
     }
 }
 
+/// The first scalar's output and second scalar's register both default
+/// to `worker___x_reg`. A shared wire would have two drivers.
+#[test]
+fn overlapping_child_names_keep_separate_scalar_registers() {
+    use serde_json::json;
+    let call = |name: &str, port: &str, value: u32| {
+        let arg = json!({"arg": {"width": 32, "value": value}, "cat": "scalar"});
+        json!({"name": name, "args": {port: arg}})
+    };
+    let top = task("top", "upper", |task| {
+        task["tasks"] = json!({
+            "first": [call("worker", "_x_reg", 7)],
+            "second": [call("worker_", "x", 11)]
+        });
+    });
+    let child = |name, port: &str| {
+        task(name, "lower", |task| {
+            task["ports"] = json!([{"cat": "scalar", "name": port, "type": "int", "width": 32}]);
+        })
+    };
+    let graph = design(
+        "top",
+        "xilinx-hls",
+        &[
+            ("top", top),
+            ("first", child("first", "_x_reg")),
+            ("second", child("second", "x")),
+        ],
+    );
+    let manifest = run_manifest(graph, &["top"], &[]);
+    check(
+        rtl_file(&manifest, "top.v"),
+        &["first worker (", "second worker_ ("],
+        &[],
+    );
+    let fsm = rtl_file(&manifest, "top_fsm.v");
+    assert_eq!(fsm.matches("output wire [31:0]").count(), 2, "{fsm}");
+    assert_eq!(fsm.matches("reg [31:0]").count(), 2, "{fsm}");
+}
+
 #[test]
 fn test_generate_rtl_child_scalar_pipeline_preserves_width() {
     let top = task("top", "upper", |t| {

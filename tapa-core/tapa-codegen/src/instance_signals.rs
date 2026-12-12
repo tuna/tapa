@@ -58,7 +58,11 @@ impl InstanceSignals {
 
     pub fn for_invocation(logical_name: &str, invocation: &TaskInstance, prefix: &str) -> Self {
         let mut signals = Self::new(logical_name, invocation.step < 0);
-        signals.wire_base.insert_str(0, prefix);
+        if !prefix.is_empty() {
+            // Escaped bases must be prefix-free even for overlapping names.
+            let name = signals.instance_name();
+            signals.wire_base = format!("{prefix}{}_{name}", name.len());
+        }
         signals.scalars = invocation
             .args
             .iter()

@@ -131,10 +131,14 @@ fn wire_prefixes(
     };
     let control = fresh("__tapa_control_");
     let axi = fresh("__tapa_axi_");
-    let needs_escape = instances.iter().any(|name| {
-        let base = format!("{name}__");
-        occupied(&base) || base.starts_with(&control) || base.starts_with(&axi)
-    });
+    // Check whole wire bases, including the separator. `worker`'s `_x`
+    // and `worker_`'s `x` otherwise name the same net.
+    let mut bases: Vec<_> = instances.iter().map(|name| format!("{name}__")).collect();
+    bases.sort_unstable();
+    let needs_escape = bases.windows(2).any(|pair| pair[1].starts_with(&pair[0]))
+        || bases
+            .iter()
+            .any(|base| occupied(base) || base.starts_with(&control) || base.starts_with(&axi));
     let child = if needs_escape {
         fresh("__tapa_child_")
     } else {
