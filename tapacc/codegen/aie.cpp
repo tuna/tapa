@@ -6,6 +6,7 @@
 #include "clang/AST/Attr.h"
 #include "clang/AST/AttrIterator.h"
 #include "clang/AST/Decl.h"
+#include "clang/AST/DeclTemplate.h"
 #include "clang/AST/Stmt.h"
 
 #include "emit.h"
@@ -14,23 +15,33 @@
 
 namespace tapa::cc {
 
-bool AieBackend::RewriteTaskFunc(const TaskModel& task, bool /*is_top*/,
-                                 EditSink& edits) const {
-  if (!task.def->hasBody()) return false;
-  // chess keeps a large body out of line, and the kernel wrapper then hands
-  // it references to its port objects, so every stream or frame access
-  // reloads their state from memory. Inlined, that state stays in registers.
-  // With nothing spelled before the return type, the task's guard opens at
-  // the same offset; appending keeps the marker inside the guard.
-  edits.InsertTextAfter(task.def->getTypeSpecStartLoc(), "TAPA_AIE_INLINE ");
-  // The signature stub was captured before this runs, so the frame type
-  // lands in the task's own variant only; every other variant keeps the
-  // portable `tapa::istream<T>&` spelling.
-  RewriteFrameParameters(task, task.def, edits);
-  return true;
-}
-
 namespace {
+
+// A frame parameter changes the signature. A specialization with that
+// signature no longer names its primary, so give the body its concrete
+// wrapper name. For an out-of-namespace definition, reopen its scope.
+void DefineFrameEntry(const TaskModel& task, EditSink& edits) {
+  const auto* func = task.def;
+  const auto* lexical = func->getLexicalDeclContext()->getRedeclContext();
+  std::string open, close;
+  for (const auto* scope = func->getDeclContext()->getRedeclContext();
+       !scope->Equals(lexical);
+       scope = scope->getParent()->getRedeclContext()) {
+    const auto* ns = llvm::cast<clang::NamespaceDecl>(scope);
+    open = "namespace " + ns->getNameAsString() + " { " + open;
+    if (ns->isInline()) open = "inline " + open;
+    close += " }";
+  }
+  edits.ReplaceText(func->getTemplateParameterLists().front()->getSourceRange(),
+                    open);
+  auto name = func->getNameInfo().getSourceRange();
+  if (auto qualifier = func->getQualifierLoc())
+    name.setBegin(qualifier.getBeginLoc());
+  if (const auto* args = func->getTemplateSpecializationArgsAsWritten())
+    name.setEnd(args->getRAngleLoc());
+  edits.ReplaceText(name, task.name);
+  if (!close.empty()) edits.InsertTextAfterToken(func->getEndLoc(), close);
+}
 
 template <typename Attr>
 bool HasAttr(const clang::Stmt* stmt) {
@@ -46,6 +57,23 @@ void ReportUnsupportedAttr(const clang::Attr& attr, EditSink& edits) {
 }
 
 }  // namespace
+
+bool AieBackend::RewriteTaskFunc(const TaskModel& task, bool /*is_top*/,
+                                 EditSink& edits) const {
+  if (!task.def->hasBody()) return false;
+  if (!task.aie_entry.empty()) DefineFrameEntry(task, edits);
+  // chess keeps a large body out of line, and the kernel wrapper then hands
+  // it references to its port objects, so every stream or frame access
+  // reloads their state from memory. Inlined, that state stays in registers.
+  // With nothing spelled before the return type, the task's guard opens at
+  // the same offset; appending keeps the marker inside the guard.
+  edits.InsertTextAfter(task.def->getTypeSpecStartLoc(), "TAPA_AIE_INLINE ");
+  // The signature stub was captured before this runs, so the frame type
+  // lands in the task's own variant only; every other variant keeps the
+  // portable `tapa::istream<T>&` spelling.
+  RewriteFrameParameters(task, task.def, edits);
+  return true;
+}
 
 void AieBackend::LowerRegionAttr(const clang::Attr& attr,
                                  const clang::Stmt& body, PragmaRegion region,

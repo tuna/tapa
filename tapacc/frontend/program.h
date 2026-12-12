@@ -130,7 +130,10 @@ struct TaskModel {
   bool is_template_spec = false;
 
   std::string name;           // task key (mangled for template specializations)
-  std::string readable_name;  // pretty (templated) name; == name otherwise
+  std::string readable_name;  // Qualified C++ spelling.
+  // An explicit specialization whose AI Engine signature no longer matches
+  // its primary template defines this concrete function in its own guard.
+  std::string aie_entry;
   TaskLevel level = TaskLevel::kLower;
   SynthTarget target = SynthTarget::kXilinxHls;
 

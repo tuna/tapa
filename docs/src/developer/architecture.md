@@ -132,6 +132,12 @@ between compiler steps. `WorkState` has a version stamp, and the nested
 `TaskGraph` has its own frontend schema version. Readers reject unsupported
 versions instead of attempting to interpret stale data.
 
+An AI Engine kernel includes the translation unit that defines its entry
+point. For an explicit specialization this is the definition's own file.
+When a frame changes that specialization's signature, `tapacc` emits a
+concrete function under the task guard and records its qualified symbol in
+`aie_entry`. Otherwise the kernel calls `readable_name` directly.
+
 The original task hierarchy remains authoritative. `flow.flatten_hierarchy`
 selects physical RTL lowering without replacing that semantic graph. Generated
 RTL, constraints, reports, and metadata are fixed-name artifacts around the

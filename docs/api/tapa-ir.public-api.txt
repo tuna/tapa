@@ -3336,6 +3336,7 @@ pub fn tapa_ir::task::PortDeclarations<'g>::borrow_mut(&mut self) -> &mut T
 impl<T> core::convert::From<T> for tapa_ir::task::PortDeclarations<'g>
 pub fn tapa_ir::task::PortDeclarations<'g>::from(T) -> T
 pub struct tapa_ir::task::Task
+pub tapa_ir::task::Task::aie_entry: core::option::Option<alloc::string::String>
 pub tapa_ir::task::Task::aie_location: alloc::vec::Vec<tapa_ir::task::AieLocation>
 pub tapa_ir::task::Task::aie_stack_bytes: core::option::Option<u32>
 pub tapa_ir::task::Task::clock_period: core::option::Option<tapa_ir::clock::ClockPeriod>
@@ -6594,6 +6595,7 @@ pub unsafe fn tapa_ir::graph::RingRegister::clone_to_uninit(&self, *mut u8)
 impl<T> core::convert::From<T> for tapa_ir::graph::RingRegister
 pub fn tapa_ir::graph::RingRegister::from(T) -> T
 pub struct tapa_ir::Task
+pub tapa_ir::Task::aie_entry: core::option::Option<alloc::string::String>
 pub tapa_ir::Task::aie_location: alloc::vec::Vec<tapa_ir::task::AieLocation>
 pub tapa_ir::Task::aie_stack_bytes: core::option::Option<u32>
 pub tapa_ir::Task::clock_period: core::option::Option<tapa_ir::clock::ClockPeriod>

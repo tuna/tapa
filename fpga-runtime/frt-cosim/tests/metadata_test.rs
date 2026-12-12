@@ -80,6 +80,7 @@ fn task_graph(ports: Vec<Port>) -> TaskGraph {
             defines: Vec::new(),
             pl_kernel_defines: Vec::new(),
             readable_name: "vadd".to_owned(),
+            aie_entry: None,
             aie_location: Vec::new(),
             aie_stack_bytes: None,
             synth: SynthTarget::Hls,

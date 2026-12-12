@@ -103,10 +103,11 @@ each source: that creates separate compiler states rather than combining the
 files. Likewise, compiler flags are shared across all sources; there is no
 per-file `-c` syntax.
 
-HLS compiles the rewritten sources together. Each AI Engine kernel wrapper
-includes the source file that provides its entry point. For a task defined in
-a header, this is a source file that includes that header. For a template
-specialization, it is the source that contains the generated wrapper.
+HLS compiles the rewritten sources together. Each AI Engine kernel includes
+one translation unit. For a task or explicit specialization (`template <>`),
+it includes a source that defines the task or includes the header containing
+its definition. For an implicit template instantiation, it includes the
+source containing the generated wrapper.
 
 ## Rules for multi-file programs
 

@@ -37,6 +37,7 @@ inline constexpr const char* kFieldPlKernelDefines = "pl_kernel_defines";
 inline constexpr const char* kFieldLevel = "level";
 inline constexpr const char* kFieldSynth = "synth";
 inline constexpr const char* kFieldReadableName = "readable_name";
+inline constexpr const char* kFieldAieEntry = "aie_entry";
 inline constexpr const char* kFieldPorts = "ports";
 inline constexpr const char* kFieldFifos = "fifos";
 

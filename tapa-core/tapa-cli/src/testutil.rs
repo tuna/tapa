@@ -25,6 +25,7 @@ pub fn task(name: &str) -> Task {
         tasks: BTreeMap::new(),
         fifos: BTreeMap::new(),
         readable_name: String::new(),
+        aie_entry: None,
         aie_location: Vec::new(),
         aie_stack_bytes: None,
         synth: SynthTarget::Hls,

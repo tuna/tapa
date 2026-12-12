@@ -899,6 +899,16 @@ Program ProgramBuilder::ViewFor(FunctionNames& names,
     model.target = graph.target;
     model.parameters = graph.parameters;
     if (graph.is_template_spec) {
+      if (graph.IsAieKernel() && task.source->primary_key.empty() &&
+          std::any_of(graph.parameters.begin(), graph.parameters.end(),
+                      [](const auto& p) { return p.frame.has_value(); })) {
+        // A framed explicit specialization becomes its own concrete entry.
+        // Keep its namespace so unqualified names in the body still resolve.
+        if (const auto* ns = llvm::dyn_cast<clang::NamespaceDecl>(
+                def->getDeclContext()->getRedeclContext()))
+          model.aie_entry = ns->getQualifiedNameAsString() + "::";
+        model.aie_entry += model.name;
+      }
       const auto* written = pattern == visible.end() ? def : pattern->second;
       auto& [signature, guards] = view.definitions[written->getCanonicalDecl()];
       if (guards.empty()) {
@@ -930,7 +940,7 @@ Program ProgramBuilder::ViewFor(FunctionNames& names,
     // holding only the invoker's declaration must not splice anything into
     // it, or the header holding that declaration would render differently
     // than in the TU that owns the definition.
-    if (task.invoker) {
+    if (task.invoker && model.aie_entry.empty()) {
       if (auto invoker_it = visible.find(task.invoker->key);
           invoker_it != visible.end() &&
           invoker_it->second->isThisDeclarationADefinition()) {
@@ -1195,10 +1205,11 @@ json ProgramBuilder::EmitJson() const {
     const TaskModel& model = task->model;
     auto& t = tasks[name];
     // HLS builds the whole tree. An AI Engine kernel includes just the TU
-    // that provides its entry point. A template wrapper is spliced into its
-    // invoker, which need not be where the specialization was first seen.
+    // that provides its entry point. An implicit instantiation uses its
+    // invoker's template wrapper. An explicit specialization owns its body.
     if (model.IsAieKernel()) {
-      const auto* owner = task->invoker ? task->invoker : task->source;
+      const auto* owner =
+          task->source->primary_key.empty() ? task->source : task->invoker;
       const auto& file = tu_files_.at(owner->tu);
       t[kFieldSrcs] =
           json::array({tree_writer_->MainFileKey(CanonicalPath(file))});
@@ -1213,6 +1224,7 @@ json ProgramBuilder::EmitJson() const {
     t[kFieldLevel] = LevelStr(model.level);
     t[kFieldSynth] = SynthStr(model.target);
     t[kFieldReadableName] = model.readable_name;
+    if (!model.aie_entry.empty()) t[kFieldAieEntry] = model.aie_entry;
     t[kFieldPorts] = model.ports;
     if (model.aie_stack_bytes > 0) {
       t[kFieldAieStackBytes] = model.aie_stack_bytes;

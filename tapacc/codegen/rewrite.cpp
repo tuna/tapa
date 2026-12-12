@@ -658,7 +658,7 @@ void RewriteTreeFiles(const Program& program, SynthTarget default_target,
         if (func->isThisDeclarationADefinition()) {
           shared.StripOtherTask(func, edits);
         } else if (auto aie = variants.find(SynthTarget::kAie);
-                   aie != variants.end()) {
+                   aie != variants.end() && model.aie_entry.empty()) {
           RewriteFrameParameters(model, func, edits, GuardOpening(aie->second));
         }
       } else if (variants.size() == 1) {

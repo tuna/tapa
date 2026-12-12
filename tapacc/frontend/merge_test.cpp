@@ -489,6 +489,63 @@ TEST(Merge, SpecializationWrappersUseTheDefinitionsPortNames) {
   EXPECT_TRUE(Contains(lower, "ap_fifo port = out._"));
 }
 
+TEST(Merge, ExplicitAieSpecializationsUseTheirDefiningTranslationUnit) {
+  const std::string decls = R"cpp(
+    namespace kernels {
+    template <class T>
+    void Read(tapa::istream<T>&);
+    template <>
+    void Read<int>(tapa::istream<int>&);
+    template <>
+    void Read<float>(tapa::istream<float>&);
+    }  // namespace kernels
+  )cpp";
+  const auto run = RunTwoTus(
+      "aie_explicit", decls + R"cpp(
+        void Feed(int n, tapa::ostream<int>& a, tapa::ostream<float>& b) {
+          for (int i = 0; i < 8; ++i) a.write(n);
+          b.write(n);
+        }
+        void Top(int n) {
+          tapa::stream<int, 8> a;
+          tapa::stream<float> b;
+          tapa::task()
+              .invoke(Feed, n, a, b)
+              .invoke(kernels::Read<int>, a)
+              .invoke(kernels::Read<float>, b);
+        }
+      )cpp",
+      decls + R"cpp(
+        template <>
+        [[tapa::target("aie")]]
+        void kernels::Read<int>([[tapa::frame(8)]] tapa::istream<int>& in) {
+          for (int i = 0; i < 8; ++i) in.read();
+        }
+        template <>
+        [[tapa::target("aie")]]
+        void kernels::Read<float>(tapa::istream<float>& in) {
+          in.read();
+        }
+      )cpp",
+      "Top");
+  ASSERT_TRUE(run.ok) << (run.diags.empty() ? run.json : run.diags.front());
+  const auto tasks = nlohmann::json::parse(run.json).at("tasks");
+  ASSERT_EQ(tasks.size(), 4u);
+  for (const auto& [name, task] : tasks.items()) {
+    if (name == "Top" || name == "Feed") continue;
+    EXPECT_EQ(task.at("synth"), "aie");
+    EXPECT_EQ(task.at("srcs"), nlohmann::json::array({"b.cpp"}));
+    if (task.at("readable_name") == "kernels::Read<int>") {
+      EXPECT_EQ(task.at("aie_entry"), "kernels::" + name);
+      EXPECT_TRUE(Contains(run.files.at("b.cpp"), "void " + name + "("));
+      EXPECT_FALSE(Contains(run.files.at("a.cpp"), "void " + name + "("));
+    } else {
+      EXPECT_EQ(task.at("readable_name"), "kernels::Read<float>");
+      EXPECT_FALSE(task.contains("aie_entry"));
+    }
+  }
+}
+
 constexpr char kTemplate[] = R"cpp(
   template <typename T>
   void Pass(tapa::istream<T>& in, tapa::ostream<T>& out) {

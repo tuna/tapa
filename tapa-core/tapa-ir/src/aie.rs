@@ -69,7 +69,7 @@ pub struct AieKernel {
     pub name: String,
     /// The task graph name of the task.
     pub task: String,
-    /// The C++ spelling that names the task function (its readable name).
+    /// The qualified C++ function the generated kernel invokes.
     pub call: String,
     /// The task's parameters, in declaration order.
     pub ports: Vec<AieKernelPort>,
@@ -1834,7 +1834,7 @@ impl<'g> Builder<'g> {
         Ok(AieKernel {
             name: path,
             task: task_name.to_string(),
-            call: def.readable_name.clone(),
+            call: def.aie_entry.as_ref().unwrap_or(&def.readable_name).clone(),
             ports,
             location: None,
             stack_bytes: def.aie_stack_bytes,

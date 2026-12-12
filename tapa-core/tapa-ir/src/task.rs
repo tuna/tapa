@@ -64,10 +64,12 @@ pub struct Task {
     /// VCK5000); empty otherwise.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub pl_kernel_defines: Vec<String>,
-    /// Human-readable task name emitted by `tapacc` (e.g. the demangled
-    /// template specialization). Required: `tapacc` emits it unconditionally
-    /// for every task, equal to the task name for non-template tasks.
+    /// Qualified C++ spelling emitted by `tapacc`, including template arguments.
     pub readable_name: String,
+    /// Concrete AI Engine entry when frame lowering gives an explicit
+    /// specialization a signature its primary template cannot declare.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub aie_entry: Option<String>,
     /// Per-task synthesis policy (`"hls"` / `"ignore"` / `"aie"`).
     pub synth: SynthTarget,
     /// AI Engine tile pins (`tapa analyze --aie-location`); empty otherwise.

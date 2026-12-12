@@ -213,6 +213,13 @@ fn boundary_streams_become_plios_and_scalars_runtime_parameters() {
     assert_eq!(partition.streams[1].frame_words(), Ok(None));
     assert_eq!(kernel.ports[1].frame_words(), Ok(None));
 
+    let mut specialized = add.clone();
+    specialized["aie_entry"] = json!("math::Add");
+    let p = AiePartition::derive(&vadd(&specialized, 32), TopFrames::Gmio)
+        .expect("derive")
+        .expect("aie");
+    assert_eq!(p.kernels[0].call, "math::Add");
+
     let mut huge = add;
     huge["ports"][0]["frame"] = json!(1 << 30);
     let p = AiePartition::derive(&vadd(&huge, 32), TopFrames::Gmio)
