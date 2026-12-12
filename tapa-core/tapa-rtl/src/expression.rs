@@ -3,25 +3,11 @@
 /// An expression is a sequence of tokens.
 pub type Expression = Vec<String>;
 
-/// Whitespace terminates an escaped identifier before the next token.
-pub(crate) fn token_terminator(token: &str) -> &'static str {
-    if token.starts_with('\\') {
-        " "
-    } else {
-        ""
-    }
-}
-
 /// Concatenate an expression's token representations back into source
 /// text, keeping the mandatory whitespace after escaped identifiers.
 #[must_use]
 pub fn expression_source(expr: &Expression) -> String {
-    let mut text = String::new();
-    for token in expr {
-        text.push_str(token);
-        text.push_str(token_terminator(token));
-    }
-    text
+    crate::emit::expression(expr).to_string()
 }
 
 /// Evaluate an expression as a plain unsigned integer, when it is one.

@@ -1,104 +1,95 @@
 //! Verilog text emission (Display implementations) for all AST types.
 
+use std::collections::BTreeMap;
 use std::fmt;
 
 use crate::builder::{
     AlwaysBlock, ContinuousAssign, Expr, ModuleInstance, ParamArg, PortArg, Statement,
 };
-use crate::expression::{expression_source, token_terminator};
+use crate::expression::Expression;
+use crate::param::Parameter;
 use crate::port::{Direction, Port, Width};
 use crate::signal::{Signal, SignalKind};
+use crate::VerilogModule;
 
 // ── Helpers ──────────────────────────────────────────────────────────
 
 /// An identifier as Verilog source. An escaped identifier (`\a[0]`) runs to
 /// the next whitespace, so it carries its terminating space; without it a
 /// following `,`, `;`, `(` or `[` would join the name.
-pub struct Ident<'a>(pub &'a str);
-
-impl fmt::Display for Ident<'_> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(self.0)?;
-        f.write_str(token_terminator(self.0))
-    }
+fn ident(name: &str) -> impl fmt::Display + '_ {
+    let end = if name.starts_with('\\') { " " } else { "" };
+    fmt::from_fn(move |f| write!(f, "{name}{end}"))
 }
 
-fn write_indent(f: &mut fmt::Formatter<'_>, level: usize) -> fmt::Result {
-    for _ in 0..level {
-        f.write_str("  ")?;
-    }
-    Ok(())
-}
-
-fn write_statements(f: &mut fmt::Formatter<'_>, stmts: &[Statement], indent: usize) -> fmt::Result {
-    for stmt in stmts {
-        write_statement(f, stmt, indent)?;
-    }
-    Ok(())
+/// Render range bounds and parameter defaults directly into their container.
+pub fn expression(tokens: &Expression) -> impl fmt::Display + '_ {
+    fmt::from_fn(move |f| {
+        tokens
+            .iter()
+            .try_for_each(|token| write!(f, "{}", ident(token)))
+    })
 }
 
 /// One argument per line, comma-separated (the last line carries no comma).
-fn write_arg_lines(f: &mut fmt::Formatter<'_>, args: &[impl fmt::Display]) -> fmt::Result {
-    for (i, arg) in args.iter().enumerate() {
-        let comma = if i + 1 < args.len() { "," } else { "" };
+fn write_arg_lines(
+    f: &mut fmt::Formatter<'_>,
+    args: impl ExactSizeIterator<Item = impl fmt::Display>,
+) -> fmt::Result {
+    let count = args.len();
+    for (i, arg) in args.enumerate() {
+        let comma = if i + 1 < count { "," } else { "" };
         writeln!(f, "  {arg}{comma}")?;
     }
     Ok(())
 }
 
-fn write_statement(f: &mut fmt::Formatter<'_>, stmt: &Statement, indent: usize) -> fmt::Result {
-    match stmt {
-        Statement::NonblockingAssign { lhs, rhs } => {
-            write_indent(f, indent)?;
-            writeln!(f, "{lhs} <= {rhs};")
-        }
-        Statement::If {
-            cond,
-            then_body,
-            else_body,
-        } => {
-            write_indent(f, indent)?;
-            writeln!(f, "if ({cond}) begin")?;
-            write_statements(f, then_body, indent + 1)?;
-            if !else_body.is_empty() {
-                write_indent(f, indent)?;
-                writeln!(f, "end else begin")?;
-                write_statements(f, else_body, indent + 1)?;
+fn write_statements(f: &mut fmt::Formatter<'_>, stmts: &[Statement], indent: usize) -> fmt::Result {
+    let pad = fmt::from_fn(|f| write!(f, "{:indent$}", ""));
+    for stmt in stmts {
+        match stmt {
+            Statement::NonblockingAssign { lhs, rhs } => writeln!(f, "{pad}{lhs} <= {rhs};")?,
+            Statement::If {
+                cond,
+                then_body,
+                else_body,
+            } => {
+                writeln!(f, "{pad}if ({cond}) begin")?;
+                write_statements(f, then_body, indent + 2)?;
+                if !else_body.is_empty() {
+                    writeln!(f, "{pad}end else begin")?;
+                    write_statements(f, else_body, indent + 2)?;
+                }
+                writeln!(f, "{pad}end")?;
             }
-            write_indent(f, indent)?;
-            writeln!(f, "end")
-        }
-        Statement::Case {
-            expr,
-            items,
-            default,
-        } => {
-            write_indent(f, indent)?;
-            writeln!(f, "case ({expr})")?;
-            for item in items {
-                write_indent(f, indent + 1)?;
-                writeln!(f, "{}: begin", item.value)?;
-                write_statements(f, &item.body, indent + 2)?;
-                write_indent(f, indent + 1)?;
-                writeln!(f, "end")?;
+            Statement::Case {
+                expr,
+                items,
+                default,
+            } => {
+                writeln!(f, "{pad}case ({expr})")?;
+                let mut branch = |value: &dyn fmt::Display, body: &[Statement]| {
+                    writeln!(f, "{pad}  {value}: begin")?;
+                    write_statements(f, body, indent + 4)?;
+                    writeln!(f, "{pad}  end")
+                };
+                for item in items {
+                    branch(&item.value, &item.body)?;
+                }
+                if !default.is_empty() {
+                    branch(&"default", default)?;
+                }
+                writeln!(f, "{pad}endcase")?;
             }
-            if !default.is_empty() {
-                write_indent(f, indent + 1)?;
-                writeln!(f, "default: begin")?;
-                write_statements(f, default, indent + 2)?;
-                write_indent(f, indent + 1)?;
-                writeln!(f, "end")?;
-            }
-            write_indent(f, indent)?;
-            writeln!(f, "endcase")
         }
     }
+    Ok(())
 }
 
 impl fmt::Display for Expr {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Ident(name) => write!(f, "{}", Ident(name)),
+            Self::Ident(name) => write!(f, "{}", ident(name)),
             Self::Lit(val) => f.write_str(val),
             Self::BinOp { lhs, op, rhs } => write!(f, "({lhs} {op} {rhs})"),
             Self::Index { base, index } => write!(f, "{base}[{index}]"),
@@ -120,9 +111,7 @@ impl fmt::Display for Expr {
 
 impl fmt::Display for Width {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let msb = expression_source(&self.msb);
-        let lsb = expression_source(&self.lsb);
-        write!(f, "[{msb}:{lsb}]")
+        write!(f, "[{}:{}]", expression(&self.msb), expression(&self.lsb))
     }
 }
 
@@ -136,13 +125,29 @@ impl fmt::Display for Direction {
     }
 }
 
+fn write_net(
+    f: &mut fmt::Formatter<'_>,
+    kind: SignalKind,
+    width: Option<&Width>,
+    name: &str,
+) -> fmt::Result {
+    write!(f, "{kind}")?;
+    if let Some(w) = width {
+        write!(f, " {w}")?;
+    }
+    write!(f, " {}", ident(name))
+}
+
+fn port_declaration(port: &Port, kind: SignalKind) -> impl fmt::Display + '_ {
+    fmt::from_fn(move |f| {
+        write!(f, "{} ", port.direction)?;
+        write_net(f, kind, port.width.as_ref(), &port.name)
+    })
+}
+
 impl fmt::Display for Port {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{} wire", self.direction)?;
-        if let Some(w) = &self.width {
-            write!(f, " {w}")?;
-        }
-        write!(f, " {}", Ident(&self.name))
+        port_declaration(self, SignalKind::Wire).fmt(f)
     }
 }
 
@@ -160,40 +165,102 @@ impl fmt::Display for Signal {
         if let Some(attribute) = &self.attribute {
             write!(f, "(* {attribute} *) ")?;
         }
-        write!(f, "{}", self.kind)?;
-        if let Some(w) = &self.width {
-            write!(f, " {w}")?;
-        }
-        write!(f, " {};", Ident(&self.name))
+        write_net(f, self.kind, self.width.as_ref(), &self.name)?;
+        f.write_str(";")
     }
 }
 
 impl fmt::Display for PortArg {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, ".{}({})", Ident(&self.port_name), self.connection)
+        write!(f, ".{}({})", ident(&self.port_name), self.connection)
     }
 }
 
 impl fmt::Display for ParamArg {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, ".{}({})", Ident(&self.param_name), self.value)
+        write!(f, ".{}({})", ident(&self.param_name), self.value)
     }
+}
+
+/// Both module declarations and instances take parameters before their
+/// ports. Vivado requires this order to resolve symbolic port widths.
+fn write_signature(
+    f: &mut fmt::Formatter<'_>,
+    params: impl ExactSizeIterator<Item = impl fmt::Display>,
+    instance: Option<&str>,
+    ports: impl ExactSizeIterator<Item = impl fmt::Display>,
+) -> fmt::Result {
+    if params.len() != 0 {
+        writeln!(f, " #(")?;
+        write_arg_lines(f, params)?;
+        f.write_str(")")?;
+    }
+    if let Some(name) = instance {
+        write!(f, " {name}")?;
+    }
+    writeln!(f, " (")?;
+    write_arg_lines(f, ports)?;
+    writeln!(f, ");")
 }
 
 impl fmt::Display for ModuleInstance {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}", self.module_name)?;
-
-        if !self.params.is_empty() {
-            writeln!(f, " #(")?;
-            write_arg_lines(f, &self.params)?;
-            f.write_str(")")?;
-        }
-
-        writeln!(f, " {} (", self.instance_name)?;
-        write_arg_lines(f, &self.ports)?;
-        writeln!(f, ");")
+        f.write_str(&self.module_name)?;
+        write_signature(
+            f,
+            self.params.iter(),
+            Some(&self.instance_name),
+            self.ports.iter(),
+        )
     }
+}
+
+fn parameter(param: &Parameter) -> impl fmt::Display + '_ {
+    fmt::from_fn(move |f| {
+        f.write_str("parameter")?;
+        if let Some(w) = &param.width {
+            write!(f, " {w}")?;
+        }
+        if param.default.is_empty() {
+            write!(f, " {}", ident(&param.name))
+        } else {
+            write!(f, " {} = {}", param.name, expression(&param.default))
+        }
+    })
+}
+
+/// A port absorbs its signal declaration. Only outputs can inherit reg
+/// storage, and the port determines the width. Preserve both source orders.
+pub fn declarations(module: &VerilogModule) -> impl fmt::Display + '_ {
+    fmt::from_fn(move |f| {
+        let mut kinds: BTreeMap<_, _> = module
+            .ports
+            .iter()
+            .map(|p| (p.name.as_str(), SignalKind::Wire))
+            .collect();
+        for signal in &module.signals {
+            if let Some(kind) = kinds.get_mut(signal.name.as_str()) {
+                *kind = signal.kind;
+            }
+        }
+        let ports = module.ports.iter().map(|port| {
+            let kind = if port.direction == Direction::Output {
+                kinds[port.name.as_str()]
+            } else {
+                SignalKind::Wire
+            };
+            port_declaration(port, kind)
+        });
+        write!(f, "module {}", module.name)?;
+        write_signature(f, module.parameters.iter().map(parameter), None, ports)?;
+        writeln!(f)?;
+        for signal in &module.signals {
+            if !kinds.contains_key(signal.name.as_str()) {
+                writeln!(f, "{signal}")?;
+            }
+        }
+        writeln!(f)
+    })
 }
 
 impl fmt::Display for ContinuousAssign {
@@ -204,8 +271,8 @@ impl fmt::Display for ContinuousAssign {
 
 impl fmt::Display for AlwaysBlock {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        writeln!(f, "always @(posedge {}) begin", self.clk)?;
-        write_statements(f, &self.body, 1)?;
+        writeln!(f, "always @(posedge {}) begin", ident(&self.clk))?;
+        write_statements(f, &self.body, 2)?;
         writeln!(f, "end")
     }
 }
@@ -322,7 +389,7 @@ mod tests {
 
     #[test]
     fn always_posedge() {
-        let block = AlwaysBlock::posedge(
+        let mut block = AlwaysBlock::posedge(
             "ap_clk",
             vec![Statement::NonblockingAssign {
                 lhs: Expr::ident("q"),
@@ -336,6 +403,10 @@ mod tests {
         );
         assert!(text.contains("q <= d;"), "got: {text}");
         assert!(text.contains("end"), "got: {text}");
+        block.clk = "\\clk[0]".into();
+        assert!(block
+            .to_string()
+            .contains("always @(posedge \\clk[0] ) begin"));
     }
 
     #[test]

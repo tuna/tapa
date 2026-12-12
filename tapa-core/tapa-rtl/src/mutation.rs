@@ -5,12 +5,11 @@
 //! adding/removing ports, signals, instances, and logic by manipulating
 //! both the structured interface and the raw body text.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::fmt::Write as _;
 
 use crate::builder::{AlwaysBlock, ContinuousAssign, Expr, ModuleInstance};
 use crate::error::BuilderError;
-use crate::expression::expression_source;
 use crate::port::{Direction, Port, Width};
 use crate::signal::{Signal, SignalKind};
 use crate::VerilogModule;
@@ -231,93 +230,17 @@ impl MutableModule {
                 name,
             });
         }
-        let mut out = String::new();
-
-        // Module declaration — emit parameters in the `#(parameter ...)`
-        // header block BEFORE the port list so port widths that reference
-        // a parameter (e.g. `[C_S_AXI_CONTROL_ADDR_WIDTH-1:0]`) are
-        // resolvable at parse time. Vivado's HDL Parser rejects modules
-        // that emit parameters inside the body after the port list.
-        if self.inner.parameters.is_empty() {
-            let _ = writeln!(out, "module {} (", self.inner.name);
-        } else {
-            let _ = writeln!(out, "module {} #(", self.inner.name);
-            for (i, param) in self.inner.parameters.iter().enumerate() {
-                let _ = write!(out, "  parameter ");
-                if let Some(w) = &param.width {
-                    let _ = write!(out, "{w} ");
-                }
-                let _ = write!(out, "{}", param.name);
-                if !param.default.is_empty() {
-                    let default_str = expression_source(&param.default);
-                    let _ = write!(out, " = {default_str}");
-                }
-                let comma = if i + 1 < self.inner.parameters.len() {
-                    ","
-                } else {
-                    ""
-                };
-                let _ = writeln!(out, "{comma}");
-            }
-            let _ = writeln!(out, ") (");
+        let mut out = crate::emit::declarations(&self.inner).to_string();
+        let body = self.body_text.trim();
+        if !body.is_empty() {
+            let _ = writeln!(out, "{body}\n");
         }
-
-        // Ports and signals added through `add_port`/`add_signal` live on
-        // `inner` already, so emission reads the parsed lists directly.
-        let signal_kinds: BTreeMap<_, _> = self
-            .inner
-            .signals
-            .iter()
-            .map(|s| (s.name.as_str(), s.kind))
-            .collect();
-        let port_names: BTreeSet<_> = self.inner.ports.iter().map(|p| p.name.as_str()).collect();
-
-        for (i, port) in self.inner.ports.iter().enumerate() {
-            let comma = if i + 1 < self.inner.ports.len() {
-                ","
-            } else {
-                ""
-            };
-            if port.direction == Direction::Output
-                && signal_kinds.get(port.name.as_str()) == Some(&SignalKind::Reg)
-            {
-                let _ = write!(out, "  output reg");
-                if let Some(w) = &port.width {
-                    let _ = write!(out, " {w}");
-                }
-                let _ = writeln!(out, " {}{comma}", crate::emit::Ident(&port.name));
-            } else {
-                let _ = writeln!(out, "  {port}{comma}");
-            }
-        }
-        let _ = writeln!(out, ");");
-        let _ = writeln!(out);
-
-        // Signals (skipping any that shadow a port name).
-        for sig in &self.inner.signals {
-            if !port_names.contains(sig.name.as_str()) {
-                let _ = writeln!(out, "{sig}");
-            }
-        }
-        let _ = writeln!(out);
-
-        // Original body text (may have been cleaned up)
-        if !self.body_text.trim().is_empty() {
-            let _ = writeln!(out, "{}", self.body_text.trim());
-            let _ = writeln!(out);
-        }
-
-        // Added instances
         for inst in &self.added_instances {
             let _ = writeln!(out, "{inst}");
         }
-
-        // Added assigns
         for assign in &self.added_assigns {
             let _ = writeln!(out, "{assign}");
         }
-
-        // Added always blocks
         for always in &self.added_always {
             let _ = writeln!(out, "{always}");
         }
