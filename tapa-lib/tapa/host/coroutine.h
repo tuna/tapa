@@ -70,12 +70,9 @@ extern thread_local int blocked_poll_streak;
 
 // How many blocked polls this thread has made since a poll last succeeded.
 //
-// Distinct from `blocked_poll_streak`: the streak drives the idle backoff,
-// so the coroutine scheduler resets it after every round that ran a
-// coroutine. This count feeds the stall detector and must survive those
-// rounds — a blocked coroutine still runs every round — so only a
-// successful poll zeroes it. A thread that keeps getting served never
-// reaches the first clock read.
+// The streak drives backoff outside a coroutine. This count feeds the
+// stall detector on either scheduler. A blocked coroutine still runs
+// every round, so only a successful channel poll resets the count.
 extern thread_local uint64_t blocked_poll_count;
 
 inline void note_poll_progress() {

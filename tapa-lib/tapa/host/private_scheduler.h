@@ -8,10 +8,6 @@
 // A single OS thread that owns a set of coroutines and round-robins them.
 
 class worker {
-  // list for stable pointer (used in handle_table)
-  std::list<push_type> coroutines;
-  unordered_map<push_type*, pull_type*> handle_table;
-
   std::queue<function<void()>> tasks;
   mutex mtx;
   condition_variable task_cv;
@@ -19,78 +15,44 @@ class worker {
   std::atomic_int signal{0};
   std::thread thread;
 
- public:
-  worker() {
-    this->thread = std::thread([this]() {
-      for (;;) {
-        {
-          unique_lock lock(this->mtx);
-          this->task_cv.wait(lock, [this] {
-            bool pred =
-                this->done || !this->coroutines.empty() || !this->tasks.empty();
-            if (!pred) reschedule_this_thread();
-            return pred;
-          });
+  void run() {
+    std::list<push_type> coroutines;
+    for (;;) {
+      {
+        unique_lock lock(mtx);
+        task_cv.wait(lock, [&] {
+          return done || !coroutines.empty() || !tasks.empty();
+        });
+        if (done && tasks.empty()) return;
 
-          if (this->done && this->tasks.empty()) break;
-
-          while (!this->tasks.empty()) {
-            function<void()> f = this->tasks.front();
-            this->tasks.pop();
-
-            auto coroutine = new push_type*;
-            auto call_back = [this, f, coroutine](pull_type& handle) {
-              this->handle_table[*coroutine] = current_handle = &handle;
-              delete coroutine;
-              f();
-            };
-            // Use 8 MB per coroutine so tasks with large local arrays do not
-            // overflow the small default stack.
-            this->coroutines.emplace_back(coroutine_stack(8 * 1024 * 1024),
-                                          call_back);
-            *coroutine = &this->coroutines.back();
-          }
-        }
-
-        bool coroutine_executed = false;
-
-        bool debugging = this->signal;
-        if (debugging) debug = true;
-        for (auto it = this->coroutines.begin();
-             it != this->coroutines.end();) {
-          if (auto& coroutine = *it) {
-            current_handle = this->handle_table[&coroutine];
-            coroutine();
-            coroutine_executed = true;
-          }
-
-          if (*it) {
-            ++it;
-          } else {
-            unique_lock lock(this->mtx);
-            it = this->coroutines.erase(it);
-          }
-        }
-
-        if (debugging) {
-          debug = false;
-          this->signal = 0;
-        }
-
-        if (coroutine_executed) {
-          // Running a coroutine is progress for the backoff: start the next
-          // idle spell at the cheap end rather than wherever the last one
-          // ended. It is NOT stream progress: a blocked coroutine runs (one
-          // poll, one yield) every round, so resetting blocked_poll_count
-          // here would keep the stall detector from ever firing in this
-          // build. Only a successful poll resets that one.
-          blocked_poll_streak = 0;
-        } else {
-          reschedule_this_thread();
+        while (!tasks.empty()) {
+          // Allow large local arrays on a task's stack.
+          coroutines.emplace_back(
+              coroutine_stack(8 * 1024 * 1024),
+              [f = std::move(tasks.front())](pull_type& handle) {
+                current_handle = &handle;
+                f();
+              });
+          tasks.pop();
         }
       }
-    });
+
+      debug = signal.exchange(0) != 0;
+      for (auto it = coroutines.begin(); it != coroutines.end();) {
+        (*it)();
+        current_handle = nullptr;
+        current_instance = nullptr;
+        if (*it) {
+          ++it;
+        } else {
+          it = coroutines.erase(it);
+        }
+      }
+    }
   }
+
+ public:
+  worker() : thread([this] { run(); }) {}
 
   void add_task(const function<void()>& f) {
     {

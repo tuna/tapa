@@ -630,13 +630,12 @@ using coroutine_stack = boost::coroutines2::segmented_stack;
 #include <boost/context/fixedsize_stack.hpp>
 using coroutine_stack = boost::context::fixedsize_stack;
 #endif
-#include <boost/thread/condition_variable.hpp>
-using condition_variable = boost::condition_variable;
-using mutex = boost::mutex;
+#include <condition_variable>
+using std::condition_variable;
+using std::mutex;
 
 using std::function;
 using std::string;
-using std::unordered_map;
 
 #ifdef BOOST_USE_SEGMENTED_STACKS
 // libgcc's split-stack runtime keeps the page size in a static that only
@@ -652,7 +651,7 @@ extern "C" void __morestack_load_mmap(void) __attribute__((weak));
 
 using pull_type = boost::coroutines2::coroutine<void>::pull_type;
 using push_type = boost::coroutines2::coroutine<void>::push_type;
-using unique_lock = boost::unique_lock<mutex>;
+using std::unique_lock;
 
 namespace tapa {
 
@@ -672,9 +671,12 @@ void yield_to_scheduler() {
   if (current_handle == nullptr) {
     reschedule_this_thread();
   } else {
-    // The coroutines this thread runs meanwhile set their own instance.
+    // Each coroutine's stack keeps its own handle and instance while
+    // this worker runs the other tasks.
+    pull_type* const handle = current_handle;
     instance* const self = current_instance;
-    (*current_handle)();
+    (*handle)();
+    current_handle = handle;
     current_instance = self;
   }
 }
@@ -720,7 +722,7 @@ const task* top_task = nullptr;
 mutex mtx;
 
 // SIGINT flow: main thread receives -> each worker sets signal ->
-// next coroutine iteration prints debug info -> each worker clears signal.
+// each worker consumes its signal and logs one round of blocked calls.
 constexpr int64_t kSignalThreshold = 500 * 1000 * 1000;  // 500 ms
 int64_t last_signal_timestamp = 0;
 void signal_handler(int signal) {

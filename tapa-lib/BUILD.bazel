@@ -117,7 +117,6 @@ cc_library(
     visibility = ["//visibility:public"],
     deps = _TAPA_DEPS + [
         "@boost//:coroutine2",
-        "@boost//:thread",
     ],
 )
 
@@ -367,7 +366,6 @@ pkg_files(
     name = "pkg-extra-runtime-deps",
     srcs = [
         "@boost//:context",  # for boost.coroutine2
-        "@boost//:thread",
         # gflags/glog ship via //fpga-runtime:pkg-extra-runtime-deps.
     ],
     prefix = "usr/lib",
