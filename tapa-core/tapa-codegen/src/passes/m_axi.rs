@@ -1,5 +1,7 @@
 //! M-AXI port generation and parameterized AXI crossbar emission.
 
+use std::collections::BTreeMap;
+
 use tapa_ir::AxiChannel;
 use tapa_protocol::{
     m_axi_channel, m_axi_compact_ports, m_axi_compact_suffixes, m_axi_ports, AxiChannelInfo,
@@ -15,6 +17,29 @@ use tapa_rtl::{BuilderError, VerilogModule};
 use super::{child_memory_interface, OPTIONAL_AXI_ADDRESS_PORTS};
 use crate::error::CodegenError;
 use crate::rtl_state::MMapConnection;
+
+/// One slot per compact protocol pin, in emission order, including
+/// missing declarations. A longer bundle name cannot fill a shorter one's slot.
+pub(crate) type DeclaredAxi<'a> = Vec<(&'static AxiPort, Option<&'a Port>)>;
+
+pub(crate) fn declared_axi<'a>(module: &'a VerilogModule, prefix: &str) -> DeclaredAxi<'a> {
+    let mut pins = Vec::with_capacity(m_axi_compact_ports().count());
+    pins.extend(m_axi_compact_ports().map(|entry| (entry, None)));
+    for pin in &module.ports {
+        let Some(suffix) = pin.name.strip_prefix(prefix) else {
+            continue;
+        };
+        // The last underscore separates the bundle from its AXI pin.
+        if suffix.rfind('_') != Some(0) {
+            continue;
+        }
+        if let Some((_, slot)) = pins.iter_mut().find(|(entry, _)| entry.suffix == suffix) {
+            // As in VerilogModule::find_port, the first declaration wins.
+            slot.get_or_insert(pin);
+        }
+    }
+    pins
+}
 
 /// Merge one RDATA or WDATA declaration into its physical bus width.
 /// Opaque bounds cannot override a known width in the other direction.
@@ -442,11 +467,11 @@ fn tie_optional_address_ports(module: &mut MutableModule, name: &str) {
 
 /// Add M-AXI ports, crossbar instances, and emit crossbar aux files.
 ///
-/// The connections were validated when the stage inputs were prepared.
+/// The caller has checked each connection's geometry.
 pub(crate) fn add_m_axi_and_crossbars(
     mut module: Option<&mut MutableModule>,
     artifacts: &mut crate::ArtifactManifest,
-    mmap_conns: &std::collections::BTreeMap<String, MMapConnection>,
+    mmap_conns: &BTreeMap<String, MMapConnection>,
 ) -> Result<(), CodegenError> {
     for conn in mmap_conns.values() {
         let crossbar = conn.needs_crossbar();

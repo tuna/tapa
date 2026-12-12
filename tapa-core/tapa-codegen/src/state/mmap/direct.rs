@@ -7,9 +7,8 @@
 
 use tapa_ir::task::TaskLevel;
 use tapa_ir::{ArgCategory, AxiChannel, AxiChannelWidths, AxiEndpoint, Design};
-use tapa_protocol::{m_axi_compact_ports, AxiWidth, AXI_ADDR_WIDTH, AXI_ID_WIDTH};
-use tapa_rtl::expression::expression_source;
-use tapa_rtl::port::{Direction, Port as RtlPort};
+use tapa_protocol::{AxiWidth, AXI_ADDR_WIDTH, AXI_ID_WIDTH};
+use tapa_rtl::port::Direction;
 use tapa_rtl::VerilogModule;
 
 use crate::error::CodegenError;
@@ -86,8 +85,22 @@ impl TopologyWithRtl {
         })?;
         let data_width = connection.geometry.data_width();
         let child_port = tapa_ir::port::sanitize_array_name(&slave.port);
-        let pins = MmapPins::resolve(Some(module), &child_port, slave.category);
-        let (id_width, enabled, bridge_instance) = if matches!(pins, MmapPins::Fifo) {
+        let prefix = crate::m_axi::wire_prefix(&slave.port);
+        let direct = match MmapPins::resolve(Some(module), &child_port, slave.category) {
+            MmapPins::Direct(_) => Some(crate::m_axi::declared_axi(module, &prefix)),
+            MmapPins::Partial(pins) => Some(pins),
+            MmapPins::Fifo => None,
+        };
+        let (id_width, enabled, bridge_instance) = if let Some(pins) = direct {
+            (
+                validate_compact_m_axi_ports(module, interface, &prefix, data_width, pins)?,
+                EnabledAxiDirections {
+                    read: true,
+                    write: true,
+                },
+                None,
+            )
+        } else {
             let bridge = Bridge::from_fifo(module, &child_port, data_width)
                 .ok_or_else(|| invalid(&format!(
                     "has async mmap child `{}.{}` with neither FIFO-style async ports nor a compact M-AXI interface",
@@ -97,17 +110,6 @@ impl TopologyWithRtl {
                 AXI_ID_WIDTH,
                 bridge.enabled,
                 Some(tapa_ir::async_mmap_bridge_instance_name(top_port)),
-            )
-        } else {
-            let prefix = crate::m_axi::wire_prefix(&slave.port);
-            let id_width = validate_compact_m_axi_ports(module, interface, &prefix, data_width)?;
-            (
-                id_width,
-                EnabledAxiDirections {
-                    read: true,
-                    write: true,
-                },
-                None,
             )
         };
 
@@ -220,112 +222,64 @@ fn invalid_direct_mmap(interface: &str, reason: &str) -> CodegenError {
 fn validate_compact_m_axi_ports(
     module: &VerilogModule,
     interface: &str,
-    rtl_prefix: &str,
+    prefix: &str,
     data_width: u32,
+    declared: crate::m_axi::DeclaredAxi<'_>,
 ) -> Result<u32, CodegenError> {
-    let mut ports = Vec::new();
-    for entry in m_axi_compact_ports() {
-        let port_name = format!("{rtl_prefix}{}", entry.suffix);
-        let port = module.find_port(&port_name).ok_or_else(|| {
-            invalid_direct_mmap(
-                interface,
-                &format!(
-                    "is missing required child RTL port `{}.{port_name}`",
-                    module.name
-                ),
-            )
-        })?;
-        let expected_direction = Direction::from(entry.direction);
-        if port.direction != expected_direction {
-            return Err(invalid_direct_mmap(
-                interface,
-                &format!(
-                    "has child RTL port `{}.{port_name}` with direction {:?}, expected {:?}",
-                    module.name, port.direction, expected_direction
-                ),
-            ));
-        }
-        ports.push((
-            entry,
-            port,
-            port.bit_width_with_parameters(&module.parameters),
-        ));
-    }
-
-    // Direct wiring requires every ID port to resolve to the same width.
+    let invalid = |reason: String| invalid_direct_mmap(interface, &reason);
+    let child = &module.name;
     let mut id_width = None;
-    for &(entry, port, resolved_width) in &ports {
-        if !matches!(entry.width_rule(), AxiWidth::Id) {
-            continue;
-        }
-        let width = resolved_width.ok_or_else(|| {
-            invalid_direct_mmap(
-                interface,
-                &format!(
-                    "cannot resolve ID width of child RTL port `{}.{}`{}",
-                    module.name,
-                    port.name,
-                    render_port_width(port)
-                ),
-            )
+    for (entry, port) in declared {
+        let suffix = entry.suffix;
+        let port = port.ok_or_else(|| {
+            invalid(format!(
+                "is missing required child RTL port `{child}.{prefix}{suffix}`"
+            ))
         })?;
-        let previous = id_width.get_or_insert(width);
-        if width != *previous {
-            return Err(invalid_direct_mmap(
-                interface,
-                &format!(
-                    "has inconsistent child RTL ID widths: `{}.{}` is \
-                     {width} bits, expected {previous} bits",
-                    module.name, port.name
-                ),
-            ));
+        let expected = Direction::from(entry.direction);
+        if port.direction != expected {
+            return Err(invalid(format!(
+                "has child RTL port `{child}.{}` with direction {:?}, expected {expected:?}",
+                port.name, port.direction
+            )));
+        }
+        let name = &port.name;
+        let actual = port.bit_width_with_parameters(&module.parameters);
+        if matches!(entry.width_rule(), AxiWidth::Id) {
+            // The four ID pins must agree. Topology cannot supply their width.
+            let width = actual.ok_or_else(|| {
+                let range = port
+                    .width
+                    .as_ref()
+                    .map_or_else(String::new, |w| format!(" {w}"));
+                invalid(format!(
+                    "cannot resolve ID width of child RTL port `{child}.{name}`{range}"
+                ))
+            })?;
+            let expected = id_width.get_or_insert(width);
+            if width != *expected {
+                return Err(invalid(format!(
+                    "has inconsistent child RTL ID widths: `{child}.{name}` is {width} bits, expected {expected} bits"
+                )));
+            }
+        } else if let Some(actual) = actual {
+            // Opaque non-ID widths remain topology-authoritative.
+            let expected = entry.width(data_width, AXI_ADDR_WIDTH, AXI_ID_WIDTH);
+            if actual != expected {
+                return Err(invalid(format!(
+                    "has child RTL port `{child}.{name}` width {actual}, expected {expected}"
+                )));
+            }
         }
     }
-
-    let id_width = id_width.ok_or_else(|| {
-        invalid_direct_mmap(
-            interface,
-            "has no child RTL ID ports from which to derive ID width",
-        )
-    })?;
-
-    // Literal or simply parameterized widths are cheap to verify. More complex
-    // non-ID expressions remain topology-authoritative; only ID widths must be
-    // resolved because they are not represented in the topology.
-    for (entry, port, actual_width) in ports {
-        let Some(actual_width) = actual_width else {
-            continue;
-        };
-        let expected_width = entry.width(data_width, AXI_ADDR_WIDTH, id_width);
-        if actual_width != expected_width {
-            return Err(invalid_direct_mmap(
-                interface,
-                &format!(
-                    "has child RTL port `{}.{}` width {actual_width}, expected \
-                     {expected_width}",
-                    module.name, port.name
-                ),
-            ));
-        }
-    }
-
-    Ok(id_width)
-}
-
-fn render_port_width(port: &RtlPort) -> String {
-    port.width.as_ref().map_or_else(String::new, |width| {
-        format!(
-            " [{}:{}]",
-            expression_source(&width.msb),
-            expression_source(&width.lsb)
-        )
-    })
+    id_width
+        .ok_or_else(|| invalid("has no child RTL ID ports from which to derive ID width".into()))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use tapa_protocol::PortDir;
+    use tapa_protocol::{m_axi_compact_ports, PortDir};
 
     fn direct_mmap_program(
         instance_name: Option<&str>,
@@ -511,8 +465,12 @@ mod tests {
 
     fn fifo_style_async_module(write_tied_off: bool) -> VerilogModule {
         let write_activity = if write_tied_off { "1'b0" } else { "live" };
+        // Neither another bundle nor an optional address pin selects AXI.
         VerilogModule::parse(&format!(
             "module leaf(\n\
+             input wire [63:0] data_offset_copy,\n\
+             input wire [63:0] m_axi_data_0_RDATA,\n\
+             output wire m_axi_data_ARLOCK,\n\
              output wire data_read_addr_s_write,\n\
              output wire data_read_data_s_read,\n\
              output wire data_write_addr_s_write,\n\

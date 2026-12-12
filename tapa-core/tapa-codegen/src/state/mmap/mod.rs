@@ -12,7 +12,7 @@ use std::collections::BTreeMap;
 
 use tapa_ir::task::TaskLevel;
 use tapa_ir::{ArgCategory, MemoryGeometry, Port as IrPort, PortBinding};
-use tapa_protocol::{m_axi_compact_ports, AxiPort, AxiWidth, AXI_ADDR_WIDTH};
+use tapa_protocol::{AxiWidth, AXI_ADDR_WIDTH};
 
 use crate::error::CodegenError;
 use crate::state::rtl_state::{routing_id_bits, TopologyWithRtl};
@@ -359,19 +359,16 @@ impl TopologyWithRtl {
             return Ok((nested_id_width, threads, bus_width));
         };
         let prefix = crate::m_axi::wire_prefix(child_port_name);
-        let declared = |entry: &AxiPort| module.find_port(&format!("{prefix}{}", entry.suffix));
         // Routing uses the widest declared or aggregated ID. The direct
         // floorplan catalog additionally requires agreement.
-        let id_width = m_axi_compact_ports()
-            .filter(|entry| matches!(entry.width_rule(), AxiWidth::Id))
-            .filter_map(declared)
-            .filter_map(|pin| pin.bit_width_with_parameters(&module.parameters))
-            .fold(nested_id_width, u32::max);
-        if upper.is_none() {
-            for pin in m_axi_compact_ports()
-                .filter(|entry| matches!(entry.width_rule(), AxiWidth::Data))
-                .filter_map(declared)
-            {
+        let mut id_width = nested_id_width;
+        for (entry, pin) in crate::m_axi::declared_axi(module, &prefix) {
+            let Some(pin) = pin else { continue };
+            if matches!(entry.width_rule(), AxiWidth::Id) {
+                if let Some(bits) = pin.bit_width_with_parameters(&module.parameters) {
+                    id_width = id_width.max(bits);
+                }
+            } else if upper.is_none() && matches!(entry.width_rule(), AxiWidth::Data) {
                 crate::m_axi::merge_data_width(&mut bus_width, module, pin)
                     .map_err(|conflict| CodegenError::InvalidMmapConnection(format!(
                         "child `{child_task_name}` has conflicting data widths on `{prefix}`: {conflict}"

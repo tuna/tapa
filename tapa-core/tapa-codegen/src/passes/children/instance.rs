@@ -6,8 +6,8 @@ use std::collections::BTreeMap;
 use tapa_ir::port::ArgCategory;
 use tapa_ir::Arg;
 use tapa_protocol::{
-    frame_signals, m_axi_compact_ports, stream_port_name, stream_ports, PortDir, HANDSHAKE_CLK,
-    HANDSHAKE_RST_N,
+    frame_signals, m_axi_compact_ports, stream_port_name, stream_ports, AxiPort, PortDir,
+    HANDSHAKE_CLK, HANDSHAKE_RST_N,
 };
 use tapa_rtl::builder::{Expr, ModuleInstance, PortArg};
 use tapa_rtl::module::sanitize_array_name;
@@ -279,12 +279,23 @@ impl ChildMmap<'_> {
     ) -> Option<Bridge> {
         let child_port = &self.interface;
         let offset_sig = child_offset_wire(instance, child_port);
-        let filter = match MmapPins::resolve(child_rtl, child_port, category) {
+        let signal = |port: &AxiPort| {
+            PortArg::new(
+                format!("m_axi_{child_port}{}", port.suffix),
+                m_axi::slave_signal(&self.prefix, port, self.shared_ids),
+            )
+        };
+        match MmapPins::resolve(child_rtl, child_port, category) {
             MmapPins::Direct(offset) => {
                 port_args.push(PortArg::signal(offset, offset_sig));
-                None
+                port_args.extend(m_axi_compact_ports().map(signal));
             }
-            MmapPins::Partial(module) => Some(module),
+            MmapPins::Partial(pins) => {
+                port_args.extend(
+                    pins.into_iter()
+                        .filter_map(|(entry, pin)| pin.map(|_| signal(entry))),
+                );
+            }
             MmapPins::Fifo => {
                 let module = child_rtl?;
                 let base = async_mmap::bridge_base_from_m_axi_prefix(&self.prefix);
@@ -296,15 +307,6 @@ impl ChildMmap<'_> {
                     self.data_width,
                     port_args,
                 );
-            }
-        };
-        for port in m_axi_compact_ports() {
-            let pin = format!("m_axi_{child_port}{}", port.suffix);
-            if filter.is_none_or(|module| module.find_port(&pin).is_some()) {
-                port_args.push(PortArg::new(
-                    pin,
-                    m_axi::slave_signal(&self.prefix, port, self.shared_ids),
-                ));
             }
         }
         None

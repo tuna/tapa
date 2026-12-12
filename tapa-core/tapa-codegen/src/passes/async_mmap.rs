@@ -9,8 +9,7 @@ use std::collections::BTreeSet;
 use tapa_ir::ArgCategory;
 use tapa_ir::AxiChannel::{self, ReadAddress, ReadData, WriteAddress, WriteData, WriteResponse};
 use tapa_protocol::{
-    m_axi_compact_suffixes, stream_ports, PortDir, StreamPort, AXI_ADDR_WIDTH, AXI_ID_WIDTH,
-    HANDSHAKE_CLK, M_AXI_PREFIX,
+    stream_ports, PortDir, StreamPort, AXI_ADDR_WIDTH, AXI_ID_WIDTH, HANDSHAKE_CLK, M_AXI_PREFIX,
 };
 use tapa_rtl::builder::{Expr, ModuleInstance, ParamArg, PortArg};
 use tapa_rtl::module::sanitize_array_name;
@@ -86,7 +85,7 @@ pub enum MmapPins<'a> {
     /// The offset selects a full compact bundle.
     Direct(String),
     /// An async child without an offset connects only declared AXI pins.
-    Partial(&'a VerilogModule),
+    Partial(super::m_axi::DeclaredAxi<'a>),
     Fifo,
 }
 
@@ -101,14 +100,16 @@ impl<'a> MmapPins<'a> {
         }) {
             Ok(pin) => Self::Direct(pin),
             Err([fallback, _]) if category == ArgCategory::Mmap => Self::Direct(fallback),
-            Err(_) => module
-                .filter(|m| {
-                    m_axi_compact_suffixes().any(|suffix| {
-                        m.find_port(&format!("{M_AXI_PREFIX}{port}{suffix}"))
-                            .is_some()
-                    })
-                })
-                .map_or(Self::Fifo, Self::Partial),
+            Err(_) => {
+                let pins = module
+                    .map(|m| super::m_axi::declared_axi(m, &format!("{M_AXI_PREFIX}{port}")))
+                    .unwrap_or_default();
+                if pins.iter().any(|(_, pin)| pin.is_some()) {
+                    Self::Partial(pins)
+                } else {
+                    Self::Fifo
+                }
+            }
         }
     }
 }
