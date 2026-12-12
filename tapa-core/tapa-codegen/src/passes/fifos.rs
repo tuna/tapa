@@ -72,8 +72,8 @@ pub(super) fn stream_crossings(
 /// declare wires.
 fn fifo_port_args(name: &str) -> Vec<PortArg> {
     let mut ports = vec![
-        PortArg::new("clk", Expr::ident(HANDSHAKE_CLK)),
-        PortArg::new("reset", Expr::ident(HANDSHAKE_RST)),
+        PortArg::signal("clk", HANDSHAKE_CLK),
+        PortArg::signal("reset", HANDSHAKE_RST),
     ];
     for (pins, enable) in [
         (ISTREAM_PORTS, "if_read_ce"),
@@ -81,10 +81,7 @@ fn fifo_port_args(name: &str) -> Vec<PortArg> {
     ] {
         ports.extend(pins.iter().map(|pin| {
             let suffix = pin.suffix;
-            PortArg::new(
-                format!("if{suffix}"),
-                Expr::ident(format!("{name}{suffix}")),
-            )
+            PortArg::signal(format!("if{suffix}"), format!("{name}{suffix}"))
         }));
         ports.push(PortArg::new(enable, Expr::lit("1'b1")));
     }
@@ -102,11 +99,10 @@ fn build_fifo_instance(
     crossing: Option<u32>,
 ) -> ModuleInstance {
     let name = sanitize_array_name(name);
-    let param = |key: &str, value: u32| ParamArg::new(key, Expr::int(u64::from(value)));
-    let mut params = vec![param("DATA_WIDTH", width)];
+    let mut params = vec![ParamArg::int("DATA_WIDTH", width)];
     let module = if let Some(level) = crossing {
-        params.push(param("DEPTH", depth));
-        params.push(param("BODY_LEVEL", level));
+        params.push(ParamArg::int("DEPTH", depth));
+        params.push(ParamArg::int("BODY_LEVEL", level));
         "tapa_hs_pipeline"
     } else {
         let storage = if floorplanned {
@@ -114,12 +110,12 @@ fn build_fifo_instance(
         } else {
             depth
         };
-        params.push(param("ADDR_WIDTH", routing_id_bits(storage).max(1)));
-        params.push(param("DEPTH", storage));
+        params.push(ParamArg::int("ADDR_WIDTH", routing_id_bits(storage).max(1)));
+        params.push(ParamArg::int("DEPTH", storage));
         if storage == depth {
             "fifo"
         } else {
-            params.push(param("GRACE_PERIOD", 1));
+            params.push(ParamArg::int("GRACE_PERIOD", 1u32));
             "fifo_almost_full"
         }
     };
@@ -145,8 +141,8 @@ fn build_axis_adapter(
     };
     let instance_name = format!("tapa_axis_{fifo_name}");
     let mut ports = vec![
-        PortArg::new("clk", Expr::ident(HANDSHAKE_CLK)),
-        PortArg::new("reset", Expr::ident(HANDSHAKE_RST)),
+        PortArg::signal("clk", HANDSHAKE_CLK),
+        PortArg::signal("reset", HANDSHAKE_RST),
     ];
     let pin = |name: &str, signal| PortArg::new(format!("{axis_side}_axis_{name}"), signal);
     let wire = |suffix: &str| Expr::ident(format!("{fifo_name}_{suffix}"));
@@ -158,9 +154,9 @@ fn build_axis_adapter(
     ];
     let stream = stream_ports(!is_input).iter().map(|pin| {
         let suffix = pin.suffix;
-        PortArg::new(
+        PortArg::signal(
             format!("{stream_side}_stream{suffix}"),
-            Expr::ident(format!("{fifo_name}{suffix}")),
+            format!("{fifo_name}{suffix}"),
         )
     });
     if is_input {
@@ -171,10 +167,7 @@ fn build_axis_adapter(
         ports.extend(axis);
     }
     ModuleInstance::new(module_name, instance_name)
-        .with_params(vec![ParamArg::new(
-            "DATA_WIDTH",
-            Expr::int(u64::from(data_width)),
-        )])
+        .with_params(vec![ParamArg::int("DATA_WIDTH", data_width)])
         .with_ports(ports)
 }
 
@@ -204,10 +197,7 @@ fn add_axis_adapter(mm: &mut MutableModule, name: &str, width: u32, input: bool,
         } else {
             let unused = format!("{name}_eot_unused");
             let _ = mm.add_signal(Signal::new(&unused, Wire, None));
-            mm.add_assign(ContinuousAssign::new(
-                Expr::ident(format!("{name}_TLAST")),
-                Expr::lit("1'b1"),
-            ));
+            mm.drive(format!("{name}_TLAST"), Expr::lit("1'b1"));
             Some(Expr::ident(unused))
         }
     } else {
@@ -419,10 +409,10 @@ pub(super) fn connect_fifos(
             let keep = format!("{base}_TKEEP");
             if !input && mm.inner.find_port(&keep).is_some() {
                 let keep_width = port.width.div_ceil(u8::BITS).max(1);
-                mm.add_assign(ContinuousAssign::new(
-                    Expr::ident(keep),
+                mm.drive(
+                    keep,
                     Expr::lit(format!("{keep_width}'b{}", "1".repeat(keep_width as usize))),
-                ));
+                );
             }
         }
         if matches!(channel, Channel::Frame { .. }) {

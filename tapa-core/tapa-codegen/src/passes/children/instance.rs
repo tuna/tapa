@@ -209,10 +209,7 @@ fn add_stream_portargs(
             } else {
                 format!("{base}{suffix}")
             };
-            port_args.push(PortArg::new(
-                format!("{child}{suffix}"),
-                Expr::ident(signal),
-            ));
+            port_args.push(PortArg::signal(format!("{child}{suffix}"), signal));
         }
         return;
     }
@@ -226,9 +223,9 @@ fn add_stream_portargs(
                 resolve_stream_port(Some(module), parent, suffix)
             }
         };
-        port_args.push(PortArg::new(
+        port_args.push(PortArg::signal(
             resolve_stream_port(child_rtl, child, suffix),
-            Expr::ident(&signal),
+            &signal,
         ));
         if !output && pin.direction == PortDir::Input {
             if let Some(port) = peek_port(suffix) {
@@ -239,7 +236,7 @@ fn add_stream_portargs(
                     StreamSource::Fifo | StreamSource::Kernel(_) => None,
                 }
                 .unwrap_or(signal);
-                port_args.push(PortArg::new(port, Expr::ident(peek)));
+                port_args.push(PortArg::signal(port, peek));
             }
         }
     }
@@ -275,7 +272,7 @@ impl ChildMmap<'_> {
         let offset_sig = child_offset_wire(instance, child_port);
         let filter = match MmapPins::resolve(child_rtl, child_port, category) {
             MmapPins::Direct(offset) => {
-                port_args.push(PortArg::new(offset, Expr::ident(offset_sig)));
+                port_args.push(PortArg::signal(offset, offset_sig));
                 None
             }
             MmapPins::Partial(module) => Some(module),

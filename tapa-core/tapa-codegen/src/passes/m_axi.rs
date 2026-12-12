@@ -119,13 +119,10 @@ pub(super) fn channel_base(channel: u32, addr_width: u32) -> Expr {
 pub(crate) fn build_crossbar_params(conn: &MMapConnection) -> Vec<ParamArg> {
     let addr_width = conn.geometry.channel_addr_width().unwrap_or(AXI_ADDR_WIDTH);
     let mut params = vec![
-        ParamArg::new(
-            "DATA_WIDTH",
-            Expr::int(u64::from(conn.geometry.data_width())),
-        ),
-        ParamArg::new("ADDR_WIDTH", Expr::int(u64::from(AXI_ADDR_WIDTH))),
-        ParamArg::new("S_ID_WIDTH", Expr::int(u64::from(conn.slave_id_width()))),
-        ParamArg::new("M_ID_WIDTH", Expr::int(u64::from(conn.id_width()))),
+        ParamArg::int("DATA_WIDTH", conn.geometry.data_width()),
+        ParamArg::int("ADDR_WIDTH", AXI_ADDR_WIDTH),
+        ParamArg::int("S_ID_WIDTH", conn.slave_id_width()),
+        ParamArg::int("M_ID_WIDTH", conn.id_width()),
     ];
 
     for idx in 0..conn.channel_count() {
@@ -133,13 +130,10 @@ pub(crate) fn build_crossbar_params(conn: &MMapConnection) -> Vec<ParamArg> {
             format!("M{idx:02}_BASE_ADDR"),
             channel_base(idx, addr_width),
         ));
-        params.push(ParamArg::new(
-            format!("M{idx:02}_ADDR_WIDTH"),
-            Expr::int(u64::from(addr_width)),
-        ));
-        params.push(ParamArg::new(
+        params.push(ParamArg::int(format!("M{idx:02}_ADDR_WIDTH"), addr_width));
+        params.push(ParamArg::int(
             format!("M{idx:02}_ISSUE"),
-            Expr::int(u64::from(M_AXI_MAX_OUTSTANDING)),
+            M_AXI_MAX_OUTSTANDING,
         ));
     }
 
@@ -186,27 +180,24 @@ fn master_signal(
     } else {
         wire
     };
-    module.add_assign(ContinuousAssign::new(
-        Expr::ident(signal),
+    module.drive(
+        signal,
         Expr::plus(Expr::ident(format!("{name}_offset")), local),
-    ));
+    );
     raw
 }
 
 /// Declare each wire as it is connected to the crossbar instance.
 fn add_crossbar(module: &mut MutableModule, conn: &MMapConnection) {
     let mut ports = vec![
-        PortArg::new("clk", Expr::ident(HANDSHAKE_CLK)),
-        PortArg::new("rst", Expr::ident(HANDSHAKE_RST)),
+        PortArg::signal("clk", HANDSHAKE_CLK),
+        PortArg::signal("rst", HANDSHAKE_RST),
     ];
     let region_width = conn.geometry.channel_addr_width();
     for (idx, name) in master_ports(conn) {
         for port in m_axi_compact_ports() {
             let signal = master_signal(module, &name, port, region_width);
-            ports.push(PortArg::new(
-                format!("m{idx:02}{}", port.suffix),
-                Expr::ident(signal),
-            ));
+            ports.push(PortArg::signal(format!("m{idx:02}{}", port.suffix), signal));
         }
     }
     let id_width = conn.slave_id_width();
@@ -215,10 +206,7 @@ fn add_crossbar(module: &mut MutableModule, conn: &MMapConnection) {
         for (suffix, width) in compact_widths(conn.geometry.data_width(), id_width) {
             let signal = format!("{prefix}{suffix}");
             let _ = module.add_signal(Signal::new(&signal, Wire, Width::bits(width)));
-            ports.push(PortArg::new(
-                format!("s{idx:02}{suffix}"),
-                Expr::ident(signal),
-            ));
+            ports.push(PortArg::signal(format!("s{idx:02}{suffix}"), signal));
         }
     }
     let name = format!("axi_crossbar__{}", sanitize_array_name(&conn.arg_name));
@@ -459,10 +447,10 @@ pub(super) fn pad_slave_ids(
 fn tie_optional_address_ports(module: &mut MutableModule, name: &str) {
     let prefix = wire_prefix(name);
     for (stem, value) in OPTIONAL_AXI_ADDRESS_PORTS {
-        module.add_assign(ContinuousAssign::new(
-            Expr::ident(format!("{prefix}_{}", stem.to_ascii_uppercase())),
+        module.drive(
+            format!("{prefix}_{}", stem.to_ascii_uppercase()),
             Expr::lit(value),
-        ));
+        );
     }
 }
 

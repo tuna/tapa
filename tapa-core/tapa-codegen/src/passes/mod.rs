@@ -419,7 +419,7 @@ impl ControlSource<'_> {
 /// Connect a named pin to its identically named parent signal.
 fn passthrough(name: impl Into<String>) -> PortArg {
     let name = name.into();
-    PortArg::new(name.clone(), Expr::ident(name))
+    PortArg::signal(name.clone(), name)
 }
 
 /// Resolve stream peek ports for both child wiring and upper port replacement.

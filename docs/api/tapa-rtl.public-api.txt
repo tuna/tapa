@@ -381,6 +381,7 @@ pub struct tapa_rtl::builder::ParamArg
 pub tapa_rtl::builder::ParamArg::param_name: alloc::string::String
 pub tapa_rtl::builder::ParamArg::value: tapa_rtl::builder::Expr
 impl tapa_rtl::builder::ParamArg
+pub fn tapa_rtl::builder::ParamArg::int(impl core::convert::Into<alloc::string::String>, impl core::convert::Into<u64>) -> Self
 pub fn tapa_rtl::builder::ParamArg::new(impl core::convert::Into<alloc::string::String>, tapa_rtl::builder::Expr) -> Self
 impl core::clone::Clone for tapa_rtl::builder::ParamArg
 pub fn tapa_rtl::builder::ParamArg::clone(&self) -> tapa_rtl::builder::ParamArg
@@ -432,6 +433,7 @@ pub tapa_rtl::builder::PortArg::connection: tapa_rtl::builder::Expr
 pub tapa_rtl::builder::PortArg::port_name: alloc::string::String
 impl tapa_rtl::builder::PortArg
 pub fn tapa_rtl::builder::PortArg::new(impl core::convert::Into<alloc::string::String>, tapa_rtl::builder::Expr) -> Self
+pub fn tapa_rtl::builder::PortArg::signal(impl core::convert::Into<alloc::string::String>, impl core::convert::Into<alloc::string::String>) -> Self
 impl core::clone::Clone for tapa_rtl::builder::PortArg
 pub fn tapa_rtl::builder::PortArg::clone(&self) -> tapa_rtl::builder::PortArg
 impl core::cmp::Eq for tapa_rtl::builder::PortArg
@@ -551,6 +553,7 @@ pub fn tapa_rtl::mutation::MutableModule::add_port(&mut self, tapa_rtl::port::Po
 pub fn tapa_rtl::mutation::MutableModule::add_signal(&mut self, tapa_rtl::signal::Signal) -> core::result::Result<(), tapa_rtl::BuilderError>
 pub fn tapa_rtl::mutation::MutableModule::cleanup_hls_artifacts(&mut self)
 pub fn tapa_rtl::mutation::MutableModule::demote_output_port_regs_to_wires(&mut self)
+pub fn tapa_rtl::mutation::MutableModule::drive(&mut self, impl core::convert::Into<alloc::string::String>, tapa_rtl::builder::Expr)
 pub fn tapa_rtl::mutation::MutableModule::emit(&self) -> core::result::Result<alloc::string::String, tapa_rtl::BuilderError>
 pub fn tapa_rtl::mutation::MutableModule::from_parsed(tapa_rtl::module::VerilogModule) -> Self
 pub fn tapa_rtl::mutation::MutableModule::remove_port(&mut self, &str)

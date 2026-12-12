@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 
 use tapa_ir::Design;
 use tapa_protocol::{HANDSHAKE_CLK, HANDSHAKE_RST, HANDSHAKE_RST_N};
-use tapa_rtl::builder::{AlwaysBlock, ContinuousAssign, Expr, PortArg, Statement};
+use tapa_rtl::builder::{AlwaysBlock, Expr, PortArg, Statement};
 use tapa_rtl::mutation::MutableModule;
 use tapa_rtl::port::{Direction, Port, Width};
 use tapa_rtl::signal::Signal;
@@ -232,10 +232,7 @@ fn add_pipeline_stage(
             rhs: Expr::ident(&input),
         }],
     ));
-    fsm.add_assign(ContinuousAssign::new(
-        Expr::ident(output),
-        Expr::ident(register),
-    ));
+    fsm.drive(output, Expr::ident(register));
     stage.fsm_portargs.push(PortArg::new(input, driver));
     stage.fsm_portargs.push(passthrough(output));
     Ok(())

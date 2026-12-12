@@ -360,20 +360,14 @@ impl DistributedControlPlan {
         for (index, field) in child.payload.iter().enumerate().rev() {
             let sized = format!("{prefix}__field{index}");
             module.add_signal(Signal::new(&sized, Wire, Width::bits(field.width)))?;
-            module.add_assign(ContinuousAssign::new(
-                Expr::ident(&sized),
-                field.source.clone(),
-            ));
+            module.drive(&sized, field.source.clone());
             launch_fields.push(Expr::ident(sized));
         }
         if !signals.is_autorun {
             launch_fields.push(Expr::ident(scope_signal(child.owner.as_deref(), "release")));
         }
         launch_fields.push(Expr::ident(scope_signal(child.owner.as_deref(), "start")));
-        module.add_assign(ContinuousAssign::new(
-            Expr::ident(&launch_input),
-            concat_or_scalar(launch_fields),
-        ));
+        module.drive(&launch_input, concat_or_scalar(launch_fields));
 
         instantiate_or_connect_pipeline(
             module,
@@ -406,10 +400,10 @@ impl DistributedControlPlan {
                     }],
                 ));
             } else {
-                module.add_assign(ContinuousAssign::new(
-                    Expr::ident(&field.output),
+                module.drive(
+                    &field.output,
                     select_bits(&launch_output, field.lsb, field.width),
-                ));
+                );
             }
         }
 
@@ -439,20 +433,17 @@ impl DistributedControlPlan {
                 "tapa_local_controller",
                 local_controller_instance_name(logical_instance),
             )
-            .with_params(vec![ParamArg::new(
-                "AUTORUN",
-                Expr::int(u64::from(signals.is_autorun)),
-            )])
+            .with_params(vec![ParamArg::int("AUTORUN", signals.is_autorun)])
             .with_ports(vec![
                 passthrough(HANDSHAKE_CLK),
-                PortArg::new("reset_n", Expr::ident(&reset_n)),
+                PortArg::signal("reset_n", &reset_n),
                 PortArg::new("launch_start", launch_start),
                 PortArg::new("launch_release", launch_release),
                 PortArg::new("child_done", child_done),
                 PortArg::new("child_ready", child_ready),
                 PortArg::new("child_idle", child_idle),
                 PortArg::new("child_start", signals.expr(HANDSHAKE_START)),
-                PortArg::new("completion", Expr::ident(&local_completion)),
+                PortArg::signal("completion", &local_completion),
             ]),
         );
 
@@ -531,12 +522,11 @@ impl DistributedControlPlan {
                 module.add_signal(Signal::new(name, Wire, None))?;
             }
             let (done, clear) = done_and_clear(completions, &self.drained_signals);
-            module.add_assign(ContinuousAssign::new(Expr::ident(CHILDREN_DONE), done));
-            module.add_assign(ContinuousAssign::new(Expr::ident(CHILDREN_CLEAR), clear));
-            controller.params.push(ParamArg::new(
-                "FLUSH_CYCLES",
-                Expr::int(u64::from(self.flush_cycles)),
-            ));
+            module.drive(CHILDREN_DONE, done);
+            module.drive(CHILDREN_CLEAR, clear);
+            controller
+                .params
+                .push(ParamArg::int("FLUSH_CYCLES", self.flush_cycles));
             (
                 Expr::ident(CHILDREN_DONE),
                 Expr::ident(CHILDREN_CLEAR),
@@ -553,8 +543,8 @@ impl DistributedControlPlan {
             handshake(HANDSHAKE_START),
             PortArg::new("children_done", done),
             PortArg::new("children_clear", clear),
-            PortArg::new("launch_start", Expr::ident(start)),
-            PortArg::new("launch_release", Expr::ident(release)),
+            PortArg::signal("launch_start", start),
+            PortArg::signal("launch_release", release),
             PortArg::new("fabric_reset_n", reset),
             handshake(HANDSHAKE_DONE),
             handshake(HANDSHAKE_READY),
@@ -920,11 +910,11 @@ fn instantiate_or_connect_pipeline(
                 control_pipeline_instance_name(instance, channel),
             )
             .with_params(vec![
-                ParamArg::new("WIDTH", Expr::int(u64::from(width))),
-                ParamArg::new("BODY_LEVEL", Expr::int(u64::from(body_level))),
+                ParamArg::int("WIDTH", width),
+                ParamArg::int("BODY_LEVEL", body_level),
             ])
             .with_ports(vec![
-                PortArg::new("clk", Expr::ident(HANDSHAKE_CLK)),
+                PortArg::signal("clk", HANDSHAKE_CLK),
                 PortArg::new("in_data", input),
                 PortArg::new("out_data", output),
             ]),

@@ -11,7 +11,7 @@ use std::fmt::Write as _;
 use regex::Regex;
 use std::sync::LazyLock;
 
-use crate::builder::{AlwaysBlock, ContinuousAssign, ModuleInstance};
+use crate::builder::{AlwaysBlock, ContinuousAssign, Expr, ModuleInstance};
 use crate::error::BuilderError;
 use crate::expression::expression_source;
 use crate::port::{Direction, Port};
@@ -136,6 +136,11 @@ impl MutableModule {
     /// Add a continuous assign to the body.
     pub fn add_assign(&mut self, assign: ContinuousAssign) {
         self.added_assigns.push(assign);
+    }
+
+    /// Drive a complete named signal with a continuous assignment.
+    pub fn drive(&mut self, name: impl Into<String>, value: Expr) {
+        self.add_assign(ContinuousAssign::new(Expr::ident(name), value));
     }
 
     /// Add an always block to the body.

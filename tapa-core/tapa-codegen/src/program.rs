@@ -4,7 +4,7 @@ use tapa_protocol::{
     HANDSHAKE_CLK, HANDSHAKE_DONE, HANDSHAKE_IDLE, HANDSHAKE_READY, HANDSHAKE_RST, HANDSHAKE_RST_N,
     HANDSHAKE_START,
 };
-use tapa_rtl::builder::{AlwaysBlock, CaseItem, ContinuousAssign, Expr, Statement};
+use tapa_rtl::builder::{AlwaysBlock, CaseItem, Expr, Statement};
 use tapa_rtl::mutation::MutableModule;
 use tapa_rtl::port::Width;
 use tapa_rtl::signal::Signal;
@@ -154,7 +154,7 @@ pub fn apply_global_fsm(
         (HANDSHAKE_DONE, Expr::ident(DONE_Q)),
         (HANDSHAKE_READY, Expr::ident(DONE_Q)),
     ] {
-        module.add_assign(ContinuousAssign::new(Expr::ident(name), value));
+        module.drive(name, value);
     }
     Ok(())
 }

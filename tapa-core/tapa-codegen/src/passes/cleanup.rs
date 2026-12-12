@@ -3,7 +3,7 @@
 use tapa_protocol::{
     HANDSHAKE_DONE, HANDSHAKE_IDLE, HANDSHAKE_READY, HANDSHAKE_RST, HANDSHAKE_RST_N,
 };
-use tapa_rtl::builder::{ContinuousAssign, Expr};
+use tapa_rtl::builder::Expr;
 use tapa_rtl::signal::SignalKind;
 
 use super::distributed_control;
@@ -31,8 +31,5 @@ pub(super) fn cleanup_hls_artifacts(mm: &mut tapa_rtl::mutation::MutableModule, 
     } else {
         HANDSHAKE_RST_N
     };
-    mm.add_assign(ContinuousAssign::new(
-        Expr::ident(HANDSHAKE_RST),
-        Expr::logical_not(Expr::ident(reset_n)),
-    ));
+    mm.drive(HANDSHAKE_RST, Expr::logical_not(Expr::ident(reset_n)));
 }

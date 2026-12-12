@@ -18,14 +18,14 @@ pub fn instantiate_top_control_s_axi(
     mm: &mut tapa_rtl::mutation::MutableModule,
 ) {
     let mut ports = vec![
-        PortArg::new("ACLK", Expr::ident(HANDSHAKE_CLK)),
-        PortArg::new("ARESET", Expr::ident(HANDSHAKE_RST)),
+        PortArg::signal("ACLK", HANDSHAKE_CLK),
+        PortArg::signal("ARESET", HANDSHAKE_RST),
         PortArg::new("ACLK_EN", Expr::lit("1'b1")),
     ];
     for &axi_port in S_AXI_LITE_CTRL_PORTS {
-        ports.push(PortArg::new(
+        ports.push(PortArg::signal(
             axi_port,
-            Expr::ident(format!("{S_AXI_NAME}_{axi_port}")),
+            format!("{S_AXI_NAME}_{axi_port}"),
         ));
     }
     ports.extend(HANDSHAKE.into_iter().chain(["interrupt"]).map(passthrough));

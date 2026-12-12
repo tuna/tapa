@@ -167,8 +167,8 @@ pub(super) fn build_frame_channel_instance(
 ) -> ModuleInstance {
     let (instance, views, elements) = layout(name, channel, holds);
     let mut ports = vec![
-        PortArg::new("clk", Expr::ident(HANDSHAKE_CLK)),
-        PortArg::new("reset", Expr::ident(HANDSHAKE_RST)),
+        PortArg::signal("clk", HANDSHAKE_CLK),
+        PortArg::signal("reset", HANDSHAKE_RST),
     ];
     for (view, cat) in [
         (views[0], ArgCategory::Oframes),
@@ -193,10 +193,7 @@ pub(super) fn build_frame_channel_instance(
             let suffix = pin.suffix;
             let port = format!("if{suffix}");
             if !view {
-                ports.push(PortArg::new(
-                    port,
-                    Expr::ident(format!("{elements}{suffix}")),
-                ));
+                ports.push(PortArg::signal(port, format!("{elements}{suffix}")));
             } else if pin.direction == PortDir::Output {
                 ports.push(PortArg::new(port, Expr::lit("'d0")));
             }
@@ -204,13 +201,13 @@ pub(super) fn build_frame_channel_instance(
     }
     ModuleInstance::new("frame_channel", instance)
         .with_params(vec![
-            ParamArg::new("DATA_WIDTH", Expr::int(u64::from(channel.data_width))),
-            ParamArg::new("FRAME", Expr::int(u64::from(channel.shape.frame))),
-            ParamArg::new("BANKS", Expr::int(u64::from(channel.shape.banks))),
-            ParamArg::new("ADDR_WIDTH", Expr::int(u64::from(channel.addr_width))),
-            ParamArg::new("BANK_WIDTH", Expr::int(u64::from(FRAME_BANK_BITS))),
-            ParamArg::new("W_VIEW", Expr::int(u64::from(views[0]))),
-            ParamArg::new("R_VIEW", Expr::int(u64::from(views[1]))),
+            ParamArg::int("DATA_WIDTH", channel.data_width),
+            ParamArg::int("FRAME", channel.shape.frame),
+            ParamArg::int("BANKS", channel.shape.banks),
+            ParamArg::int("ADDR_WIDTH", channel.addr_width),
+            ParamArg::int("BANK_WIDTH", FRAME_BANK_BITS),
+            ParamArg::int("W_VIEW", views[0]),
+            ParamArg::int("R_VIEW", views[1]),
         ])
         .with_ports(ports)
 }

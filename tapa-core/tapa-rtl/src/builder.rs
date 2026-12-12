@@ -135,6 +135,11 @@ pub struct PortArg {
 }
 
 impl PortArg {
+    /// Connect an entire named signal.
+    pub fn signal(port_name: impl Into<String>, name: impl Into<String>) -> Self {
+        Self::new(port_name, Expr::ident(name))
+    }
+
     pub fn new(port_name: impl Into<String>, connection: Expr) -> Self {
         Self {
             port_name: port_name.into(),
@@ -151,6 +156,11 @@ pub struct ParamArg {
 }
 
 impl ParamArg {
+    /// Pass an unsized, nonnegative integer parameter.
+    pub fn int(param_name: impl Into<String>, value: impl Into<u64>) -> Self {
+        Self::new(param_name, Expr::int(value.into()))
+    }
+
     pub fn new(param_name: impl Into<String>, value: Expr) -> Self {
         Self {
             param_name: param_name.into(),

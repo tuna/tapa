@@ -319,29 +319,23 @@ impl Bridge {
             .checked_div(data_width)
             .unwrap_or(0)
             .saturating_sub(1);
-        let mut params = [
-            ("DataWidth", data_width),
-            ("DataWidthBytesLog", routing_id_bits(data_width / 8)),
-            ("AddrWidth", AXI_ADDR_WIDTH),
-            ("WaitTimeWidth", 2),
-            ("MaxWaitTime", 3),
-            ("BurstLenWidth", 8),
-            ("MaxBurstLen", max_burst_len),
-            ("EnableReadChannel", u32::from(self.enabled.read)),
-            ("EnableWriteChannel", u32::from(self.enabled.write)),
-        ]
-        .into_iter()
-        .map(|(name, value)| ParamArg::new(name, Expr::int(u64::from(value))))
-        .collect::<Vec<_>>();
+        let mut params = vec![
+            ParamArg::int("DataWidth", data_width),
+            ParamArg::int("DataWidthBytesLog", routing_id_bits(data_width / 8)),
+            ParamArg::int("AddrWidth", AXI_ADDR_WIDTH),
+            ParamArg::int("WaitTimeWidth", 2u32),
+            ParamArg::int("MaxWaitTime", 3u32),
+            ParamArg::int("BurstLenWidth", 8u32),
+            ParamArg::int("MaxBurstLen", max_burst_len),
+            ParamArg::int("EnableReadChannel", self.enabled.read),
+            ParamArg::int("EnableWriteChannel", self.enabled.write),
+        ];
         if request_width > AXI_ADDR_WIDTH {
-            params.push(ParamArg::new(
-                "ReqLenWidth",
-                Expr::int(u64::from(request_width - AXI_ADDR_WIDTH)),
-            ));
+            params.push(ParamArg::int("ReqLenWidth", request_width - AXI_ADDR_WIDTH));
         }
 
         let mut ports = vec![
-            PortArg::new("clk", Expr::ident(HANDSHAKE_CLK)),
+            PortArg::signal("clk", HANDSHAKE_CLK),
             PortArg::new("rst", reset),
         ];
 

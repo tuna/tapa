@@ -308,32 +308,20 @@ fn build_channel_instance(
         axi_pipeline_instance_name(&interface.endpoint, channel),
     )
     .with_params(vec![
-        ParamArg::new("DATA_WIDTH", Expr::int(payload_width)),
-        ParamArg::new("DEPTH", Expr::int(2)),
-        ParamArg::new("BODY_LEVEL", Expr::int(u64::from(body_level))),
+        ParamArg::int("DATA_WIDTH", payload_width),
+        ParamArg::int("DEPTH", 2u32),
+        ParamArg::int("BODY_LEVEL", body_level),
     ])
     .with_ports(vec![
-        PortArg::new("clk", Expr::ident(HANDSHAKE_CLK)),
-        PortArg::new("reset", Expr::ident(HANDSHAKE_RST)),
-        PortArg::new(
-            "if_full_n",
-            Expr::ident(format!("{source_prefix}{}", info.ready)),
-        ),
+        PortArg::signal("clk", HANDSHAKE_CLK),
+        PortArg::signal("reset", HANDSHAKE_RST),
+        PortArg::signal("if_full_n", format!("{source_prefix}{}", info.ready)),
         PortArg::new("if_write_ce", Expr::lit("1'b1")),
-        PortArg::new(
-            "if_write",
-            Expr::ident(format!("{source_prefix}{}", info.valid)),
-        ),
+        PortArg::signal("if_write", format!("{source_prefix}{}", info.valid)),
         PortArg::new("if_din", concat_payload(source_prefix)),
-        PortArg::new(
-            "if_empty_n",
-            Expr::ident(format!("{destination_prefix}{}", info.valid)),
-        ),
+        PortArg::signal("if_empty_n", format!("{destination_prefix}{}", info.valid)),
         PortArg::new("if_read_ce", Expr::lit("1'b1")),
-        PortArg::new(
-            "if_read",
-            Expr::ident(format!("{destination_prefix}{}", info.ready)),
-        ),
+        PortArg::signal("if_read", format!("{destination_prefix}{}", info.ready)),
         PortArg::new("if_dout", concat_payload(destination_prefix)),
     ]))
 }

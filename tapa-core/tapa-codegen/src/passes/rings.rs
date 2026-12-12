@@ -99,8 +99,8 @@ pub(super) fn instantiate_rings(
             super::fifos::add_plio_adapter(mm, plio, width, !ring.input);
         }
         let mut ports = vec![
-            PortArg::new("clk", Expr::ident(HANDSHAKE_CLK)),
-            PortArg::new("rst", Expr::ident(HANDSHAKE_RST)),
+            PortArg::signal("clk", HANDSHAKE_CLK),
+            PortArg::signal("rst", HANDSHAKE_RST),
         ];
         for (register, port) in ring_registers(&ring.port).into_iter().zip([
             "base",
@@ -113,7 +113,7 @@ pub(super) fn instantiate_rings(
                 Wire,
                 Width::bits(register.bits),
             ));
-            ports.push(PortArg::new(port, Expr::ident(register.name)));
+            ports.push(PortArg::signal(port, register.name));
         }
         ports.extend(match &plio {
             // No producer releases frames into a PLIO: the ring's own
@@ -159,15 +159,15 @@ pub(super) fn instantiate_rings(
 /// is an ordinary FIFO (see [`Channel::Ring`]).
 fn ring_params(ring: &Ring, width: u32, plain: bool) -> Vec<ParamArg> {
     let mut params = vec![
-        ParamArg::new("DATA_WIDTH", Expr::int(u64::from(width))),
-        ParamArg::new("FRAME", Expr::int(u64::from(ring.frame))),
-        ParamArg::new("SLOTS", Expr::int(u64::from(ring.slots))),
-        ParamArg::new("INPUT", Expr::int(u64::from(ring.input))),
-        ParamArg::new("ADDR_WIDTH", Expr::int(u64::from(AXI_ADDR_WIDTH))),
-        ParamArg::new("LEN_WIDTH", Expr::int(u64::from(LEN_WIDTH))),
+        ParamArg::int("DATA_WIDTH", width),
+        ParamArg::int("FRAME", ring.frame),
+        ParamArg::int("SLOTS", ring.slots),
+        ParamArg::int("INPUT", ring.input),
+        ParamArg::int("ADDR_WIDTH", AXI_ADDR_WIDTH),
+        ParamArg::int("LEN_WIDTH", LEN_WIDTH),
     ];
     if plain && !ring.input {
-        params.push(ParamArg::new("RELEASED_ELEMENTS", Expr::int(1)));
+        params.push(ParamArg::int("RELEASED_ELEMENTS", 1u32));
     }
     params
 }
@@ -182,17 +182,17 @@ fn add_ring_count(mm: &mut tapa_rtl::mutation::MutableModule, ring: &Ring, drain
     let name = sanitize_array_name(&ring.port);
     mm.add_instance(
         ModuleInstance::new("ring_count", format!("{name}_ring_count")).with_ports(vec![
-            PortArg::new("clk", Expr::ident(HANDSHAKE_CLK)),
-            PortArg::new("rst", Expr::ident(HANDSHAKE_RST)),
+            PortArg::signal("clk", HANDSHAKE_CLK),
+            PortArg::signal("rst", HANDSHAKE_RST),
             PortArg::new(
                 "start",
                 Expr::lit(format!("{HANDSHAKE_START} & {HANDSHAKE_IDLE}")),
             ),
-            PortArg::new("kernel_frames", Expr::ident(kernel_frames.name)),
-            PortArg::new("count_dout", Expr::ident(format!("{count}_dout"))),
-            PortArg::new("count_empty_n", Expr::ident(format!("{count}_empty_n"))),
-            PortArg::new("count_read", Expr::ident(format!("{count}_read"))),
-            PortArg::new("ended", Expr::ident(drained)),
+            PortArg::signal("kernel_frames", kernel_frames.name),
+            PortArg::signal("count_dout", format!("{count}_dout")),
+            PortArg::signal("count_empty_n", format!("{count}_empty_n")),
+            PortArg::signal("count_read", format!("{count}_read")),
+            PortArg::signal("ended", drained),
         ]),
     );
 }
