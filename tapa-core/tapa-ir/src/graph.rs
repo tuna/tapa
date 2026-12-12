@@ -13,7 +13,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::{Deserialize, Serialize};
 
 use crate::error::ParseError;
-use crate::instance::ArgSource;
+use crate::instance::{Arg, ArgSource};
 use crate::interconnect::EndpointRole;
 use crate::port::{ArgCategory, Port};
 use crate::target::Target;
@@ -247,10 +247,6 @@ impl TaskGraph {
                 )
             })
         })?;
-        self.validate_literals(&ports)?;
-        self.validate_invocations(&ports)?;
-        let frames =
-            self.summarize_hierarchy(|name, task, frames| task.port_frames(name, &ports, frames))?;
         self.validate_stream_depths()?;
         // The channel's bank count divides by its frame size.
         self.validate_port_field("frame", |task, _, port| {
@@ -264,8 +260,21 @@ impl TaskGraph {
         })?;
         self.validate_rings()?;
         self.validate_element_widths()?;
-        self.validate_frame_depths(&frames)?;
-        self.validate_stream_channels(&ports, &frames)
+        let top = &self.tasks[&self.top];
+        if let Some(port) = top.ports.iter().find(|port| port.cat.is_frames()) {
+            return Err(ParseError::FrameChannel {
+                task: self.top.clone(),
+                stream: port.name.clone(),
+                problem: "a top task's frame port has no task to hold its frame \
+                          channel; invoke the leaf from an upper top task"
+                    .to_string(),
+            });
+        }
+        self.try_summarize_hierarchy(
+            self.tasks.keys().map(String::as_str),
+            |name, task, frames| task.validate_bindings(name, &ports, frames),
+        )?;
+        Ok(())
     }
 
     /// RTL modules and invocation arguments are both keyed by name.
@@ -390,103 +399,6 @@ impl TaskGraph {
         Ok(())
     }
 
-    /// A stream has at most one binding per end in this scope. Where both
-    /// ends move frames, they agree on the size. A frame port must reach a
-    /// stream its invoker declares or one of the invoker's stream ports.
-    /// A leaf top has no invoker to hold the channel.
-    fn validate_stream_channels(
-        &self,
-        ports: &PortDeclarations<'_>,
-        frames: &PortFrames<'_>,
-    ) -> Result<(), ParseError> {
-        let top = &self.tasks[&self.top];
-        if let Some(port) = top.ports.iter().find(|port| port.cat.is_frames()) {
-            return Err(ParseError::FrameChannel {
-                task: self.top.clone(),
-                stream: port.name.clone(),
-                problem: "a top task's frame port has no task to hold its frame \
-                          channel; invoke the leaf from an upper top task"
-                    .to_string(),
-            });
-        }
-        for (task_name, task) in &self.tasks {
-            let error = |stream: &str, problem: String| ParseError::FrameChannel {
-                task: task_name.clone(),
-                stream: stream.to_string(),
-                problem,
-            };
-            let mut channels = BTreeMap::new();
-            for ((child, index, _), port, arg) in task.arguments() {
-                let Some((stream, role)) = arg.stream_endpoint() else {
-                    continue;
-                };
-                let fifo = task.fifos.get(stream);
-                if arg.cat.is_frames()
-                    && fifo.is_none_or(|fifo| fifo.depth.is_none())
-                    && !ports
-                        .port(task_name, stream)
-                        .is_some_and(|p| p.cat.is_stream())
-                {
-                    return Err(error(
-                        stream,
-                        format!(
-                            "frame port `{port}` must bind a stream the task declares or one of \
-                             its stream ports"
-                        ),
-                    ));
-                }
-                // The invocation owns the binding. Endpoint metadata may be
-                // incomplete, but cannot change which ports exchange frames.
-                let (producer, consumer) = channels.entry(stream).or_insert((None, None));
-                let slot = role.select(producer, consumer);
-                if slot.replace((child, index, port)).is_some() {
-                    let action = role.select("produced", "consumed");
-                    return Err(ParseError::Schema {
-                        path: format!("tasks.{task_name}.tasks.{child}[{index}].args.{port}"),
-                        message: format!(
-                            "stream `{stream}` of task `{task_name}` is {action} more than once"
-                        ),
-                    });
-                }
-            }
-            for (stream, (producer, consumer)) in channels {
-                let fifo = task.fifos.get(stream);
-                let frame = |binding, role: EndpointRole| {
-                    let Some((child, index, port)) = binding else {
-                        return Ok(None);
-                    };
-                    if let Some(end) = fifo.and_then(|fifo| fifo.endpoint(role)) {
-                        if end.0 != child || end.1 as usize != index {
-                            let field = role.select("produced_by", "consumed_by");
-                            return Err(ParseError::Schema {
-                                path: format!("tasks.{task_name}.fifos.{stream}.{field}"),
-                                message: format!(
-                                    "stream `{stream}` names `{}[{}]` as its endpoint, but is bound \
-                                     to `{child}[{index}].{port}`", end.0, end.1
-                                ),
-                            });
-                        }
-                    }
-                    Ok(frames[child].get(port).copied())
-                };
-                let writer = frame(producer, EndpointRole::Producer)?;
-                let reader = frame(consumer, EndpointRole::Consumer)?;
-                if let (Some(a), Some(b)) = (writer, reader) {
-                    if a != b {
-                        return Err(error(
-                            stream,
-                            format!(
-                                "its producer moves frames of {a} elements and its \
-                                 consumer frames of {b}"
-                            ),
-                        ));
-                    }
-                }
-            }
-        }
-        Ok(())
-    }
-
     /// The frame size of the port `port` of `task` when the port moves
     /// frames by view: a leaf's `iframes` / `oframes`, or an upper task's
     /// stream port bound to one below it, which then carries the view's
@@ -577,131 +489,6 @@ impl TaskGraph {
             .collect()
     }
 
-    /// A stream that carries `[[tapa::frame(N)]]` frames holds at least one
-    /// whole frame, on every target: the AI Engine fills a frame before its
-    /// reader sees any of it, so a shallower channel on PL or in software
-    /// simulation could deadlock a design the AI Engine runs.
-    fn validate_frame_depths(&self, frames: &PortFrames<'_>) -> Result<(), ParseError> {
-        for (task_name, task) in &self.tasks {
-            for ((child, ..), port, arg) in task.arguments() {
-                let (Some(&frame), Some(stream)) = (frames[child].get(port), arg.name()) else {
-                    continue;
-                };
-                let Some(depth) = task.fifos.get(stream).and_then(|fifo| fifo.depth) else {
-                    continue;
-                };
-                if depth < frame {
-                    return Err(ParseError::FrameDepth {
-                        task: task_name.clone(),
-                        stream: stream.to_string(),
-                        depth,
-                        port: format!("{child}.{port}"),
-                        frame,
-                    });
-                }
-            }
-        }
-        Ok(())
-    }
-
-    /// Every invocation names a declared child task. Every argument it binds
-    /// by name binds a port the child declares and a compatible port or FIFO
-    /// in the parent. Codegen would otherwise index a missing child, connect a
-    /// port the child's RTL lacks, or connect a parent wire that does not
-    /// exist. Stream ports preserve their direction and element width,
-    /// including arrays and frame views; only streams bind FIFOs, and all
-    /// endpoints of one local FIFO have the same element width. An `mmap`
-    /// promotes to an `async_mmap`, but not the reverse. An upper task's hmap
-    /// port takes the parent's hmap of the same shape, whose channels it
-    /// shares.
-    fn validate_invocations(&self, ports: &PortDeclarations<'_>) -> Result<(), ParseError> {
-        for (task_name, task) in &self.tasks {
-            let mut widths = BTreeMap::new();
-            let mut conflict = None;
-            for (child_name, instances) in &task.tasks {
-                if !self.tasks.contains_key(child_name) {
-                    return Err(ParseError::Schema {
-                        path: format!("tasks.{task_name}.tasks.{child_name}"),
-                        message: format!(
-                            "task `{task_name}` invokes undeclared task `{child_name}`"
-                        ),
-                    });
-                }
-                for (port_name, arg) in instances.iter().flat_map(|instance| &instance.args) {
-                    let Some(bound) = arg.name() else {
-                        continue;
-                    };
-                    let error = |problem: String| ParseError::Schema {
-                        path: format!("tasks.{task_name}.tasks.{child_name}.args.{port_name}"),
-                        message: format!("`{bound}` is bound to `{port_name}`, but {problem}"),
-                    };
-                    let Some(port) = ports.port(child_name, port_name) else {
-                        return Err(error(format!(
-                            "`{child_name}` declares no port `{port_name}`"
-                        )));
-                    };
-                    // Check each local FIFO against its first binding while
-                    // the child port is available. Report disagreements only
-                    // after the task's individual bindings have been checked.
-                    let fifo = task.fifos.get(bound);
-                    if conflict.is_none() && fifo.is_some_and(|fifo| fifo.depth.is_some()) {
-                        let width = *widths.entry(bound).or_insert(port.width);
-                        if width != port.width {
-                            conflict = Some((bound, width, port.width));
-                        }
-                    }
-                    let problem = match ports.port(task_name, bound) {
-                        _ if !arg.cat.matches_child_port(port.cat) => format!(
-                            "a `{}` argument cannot bind the `{}` port `{child_name}.{}`",
-                            arg.cat.as_str(), port.cat.as_str(), port.name
-                        ),
-                        Some(parent) if !arg.cat.matches_parent_port(parent.cat) => format!(
-                            "a `{}` argument cannot bind the `{}` parent port `{task_name}.{bound}`",
-                            arg.cat.as_str(), parent.cat.as_str()
-                        ),
-                        Some(parent) if port.cat.is_stream() && port.width != parent.width => format!(
-                            "the stream port `{child_name}.{port_name}` has {}-bit elements, \
-                             but the parent stream port `{task_name}.{bound}` has {}-bit elements",
-                            port.width, parent.width
-                        ),
-                        Some(parent)
-                            if port.cat == ArgCategory::Mmap
-                                && port.chan_count.is_some()
-                                && (parent.width, parent.chan_count, parent.chan_size)
-                                    != (port.width, port.chan_count, port.chan_size) =>
-                        {
-                            format!(
-                                "the hmap port `{child_name}.{}` takes an hmap of its own \
-                                 shape, which `{task_name}.{bound}` is not",
-                                port.name
-                            )
-                        }
-                        None if fifo.is_none() => {
-                            format!("`{task_name}` declares no port or FIFO `{bound}`")
-                        }
-                        None if !arg.cat.is_stream() => format!(
-                            "a `{}` argument cannot bind the FIFO `{task_name}.{bound}`",
-                            arg.cat.as_str()
-                        ),
-                        Some(_) | None => continue,
-                    };
-                    return Err(error(problem));
-                }
-            }
-
-            if let Some((stream, first, second)) = conflict {
-                return Err(ParseError::Schema {
-                    path: format!("tasks.{task_name}.fifos.{stream}"),
-                    message: format!(
-                        "stream `{stream}` of task `{task_name}` binds both {first}-bit and \
-                         {second}-bit child ports; every endpoint of a stream has one element width"
-                    ),
-                });
-            }
-        }
-        Ok(())
-    }
-
     /// Include unreachable declarations in graph-wide checks.
     pub(crate) fn summarize_hierarchy<'g, T>(
         &'g self,
@@ -765,19 +552,27 @@ impl TaskGraph {
         }
         Ok(complete)
     }
+}
 
-    /// Reject invalid invoke-site constants and undeclared or non-scalar child
-    /// ports at the boundary, before they render invalid Verilog downstream.
-    fn validate_literals(&self, ports: &PortDeclarations<'_>) -> Result<(), ParseError> {
-        for (task_name, task) in &self.tasks {
-            for ((child, ..), port_name, arg) in task.arguments() {
-                let ArgSource::Literal(value) = &arg.arg else {
-                    continue;
-                };
-                // Only exact scalar ports take constants. Stream/mmap consumers
-                // resolve their bindings by name and would skip a literal.
-                let port = ports.exact(child, port_name);
-                let message = match port {
+impl<'g> PortDeclarations<'g> {
+    /// Resolve the child's declaration and any parent port through which
+    /// this argument is forwarded. Only exact scalar ports take literals.
+    fn validate_argument(
+        &self,
+        owner: &str,
+        task: &Task,
+        child: &str,
+        name: &str,
+        arg: &Arg,
+    ) -> Result<(&'g Port, Option<&'g Port>), ParseError> {
+        let schema = |message| ParseError::Schema {
+            path: format!("tasks.{owner}.tasks.{child}.args.{name}"),
+            message,
+        };
+        let bound = match &arg.arg {
+            ArgSource::Name(bound) => bound.as_str(),
+            ArgSource::Literal(value) => {
+                let message = match self.exact(child, name) {
                     _ if !value.is_valid() => format!(
                         "invalid constant {value}: the value must fit a width of 1..=64 bits"
                     ),
@@ -786,7 +581,7 @@ impl TaskGraph {
                         arg.cat.as_str()
                     ),
                     None => {
-                        format!("constant {value} has no declared child port `{child}.{port_name}`")
+                        format!("constant {value} has no declared child port `{child}.{name}`")
                     }
                     Some(port) if !port.cat.is_scalar() => format!(
                         "constant {value} bound to a declared `{}` port; only scalar \
@@ -795,44 +590,183 @@ impl TaskGraph {
                     ),
                     Some(port) if value.width != port.width => format!(
                         "constant {value} is {} bits wide, but the scalar port \
-                         `{child}.{port_name}` is {} bits wide",
+                         `{child}.{name}` is {} bits wide",
                         value.width, port.width
                     ),
-                    Some(_) => continue,
+                    Some(port) => return Ok((port, None)),
                 };
-                return Err(ParseError::Schema {
-                    path: format!("tasks.{task_name}.tasks.{child}.args.{port_name}"),
-                    message,
+                return Err(schema(message));
+            }
+        };
+        let error =
+            |problem: String| schema(format!("`{bound}` is bound to `{name}`, but {problem}"));
+        let Some(port) = self.port(child, name) else {
+            return Err(error(format!("`{child}` declares no port `{name}`")));
+        };
+        let parent = self.port(owner, bound);
+        let problem = match parent {
+            _ if !arg.cat.matches_child_port(port.cat) => format!(
+                "a `{}` argument cannot bind the `{}` port `{child}.{}`",
+                arg.cat.as_str(),
+                port.cat.as_str(),
+                port.name
+            ),
+            Some(parent) if !arg.cat.matches_parent_port(parent.cat) => format!(
+                "a `{}` argument cannot bind the `{}` parent port `{owner}.{bound}`",
+                arg.cat.as_str(),
+                parent.cat.as_str()
+            ),
+            Some(parent) if port.cat.is_stream() && port.width != parent.width => format!(
+                "the stream port `{child}.{name}` has {}-bit elements, \
+                 but the parent stream port `{owner}.{bound}` has {}-bit elements",
+                port.width, parent.width
+            ),
+            Some(parent)
+                if port.cat == ArgCategory::Mmap
+                    && port.chan_count.is_some()
+                    && (parent.width, parent.chan_count, parent.chan_size)
+                        != (port.width, port.chan_count, port.chan_size) =>
+            {
+                format!(
+                    "the hmap port `{child}.{}` takes an hmap of its own \
+                     shape, which `{owner}.{bound}` is not",
+                    port.name
+                )
+            }
+            None if !task.fifos.contains_key(bound) => {
+                format!("`{owner}` declares no port or FIFO `{bound}`")
+            }
+            None if !arg.cat.is_stream() => format!(
+                "a `{}` argument cannot bind the FIFO `{owner}.{bound}`",
+                arg.cat.as_str()
+            ),
+            None if arg.cat.is_frames() && task.fifos[bound].depth.is_none() => {
+                return Err(ParseError::FrameChannel {
+                    task: owner.to_owned(),
+                    stream: bound.to_owned(),
+                    problem: format!(
+                        "frame port `{name}` must bind a stream the task declares or one of \
+                         its stream ports"
+                    ),
                 });
             }
-        }
-        Ok(())
+            Some(_) | None => return Ok((port, parent)),
+        };
+        Err(error(problem))
     }
 }
 
 impl Task {
-    /// A port carries the largest of its own frame and any child frames
-    /// forwarded through it. Local streams terminate at their declaring task.
-    fn port_frames<'g>(
+    /// Validate every argument once, after its child's frame sizes are
+    /// known. Forward the largest frame through each port and check both
+    /// ends of each local stream against the actual invocation bindings.
+    fn validate_bindings<'g>(
         &'g self,
-        name: &str,
-        ports: &PortDeclarations<'_>,
-        complete: &PortFrames<'g>,
-    ) -> BTreeMap<&'g str, u32> {
+        task: &'g str,
+        ports: &PortDeclarations<'g>,
+        children: &PortFrames<'g>,
+    ) -> Result<BTreeMap<&'g str, u32>, ParseError> {
         let mut frames: BTreeMap<_, _> = self
             .ports
             .iter()
             .filter_map(|port| Some((port.name.as_str(), port.frame?)))
             .collect();
-        for ((child, ..), port, arg) in self.arguments() {
-            if let (Some(&frame), Some(outer)) = (complete[child].get(port), arg.name()) {
-                if ports.port(name, outer).is_some() {
-                    let entry = frames.entry(outer).or_default();
+        let child_frames = |child: &str| {
+            children.get(child).ok_or_else(|| ParseError::Schema {
+                path: format!("tasks.{task}.tasks.{child}"),
+                message: format!("task `{task}` invokes undeclared task `{child}`"),
+            })
+        };
+        let mut streams = BTreeMap::new();
+        for ((child, index, _), name, arg) in self.arguments() {
+            // Literals carry their own shape. Only a named argument can
+            // forward a frame from its child's port.
+            let frame = match &arg.arg {
+                ArgSource::Name(_) => child_frames(child)?.get(name).copied(),
+                ArgSource::Literal(_) => None,
+            };
+            let (port, parent) = ports.validate_argument(task, self, child, name, arg)?;
+            let Some(stream) = arg.name() else {
+                continue;
+            };
+            let fifo = self.fifos.get(stream);
+            let depth = fifo.and_then(|f| f.depth);
+            if let Some(frame) = frame {
+                if parent.is_some() {
+                    let entry = frames.entry(stream).or_default();
                     *entry = (*entry).max(frame);
+                }
+                if let Some(depth) = depth.filter(|&n| n < frame) {
+                    return Err(ParseError::FrameDepth {
+                        task: task.to_owned(),
+                        stream: stream.to_owned(),
+                        depth,
+                        port: format!("{child}.{name}"),
+                        frame,
+                    });
+                }
+            }
+            let end = arg.stream_endpoint();
+            if depth.is_none() && end.is_none() {
+                continue;
+            }
+            let (width, producer, consumer) =
+                streams.entry(stream).or_insert((port.width, None, None));
+            if depth.is_some() && *width != port.width {
+                return Err(ParseError::Schema {
+                    path: format!("tasks.{task}.fifos.{stream}"),
+                    message: format!(
+                        "stream `{stream}` of task `{task}` binds both {width}-bit and \
+                         {}-bit child ports; every endpoint of a stream has one element width",
+                        port.width
+                    ),
+                });
+            }
+            let Some((_, role)) = end else {
+                continue;
+            };
+            // A present endpoint can itself have no frame.
+            let slot = role.select(&mut *producer, &mut *consumer);
+            if slot.replace(frame).is_some() {
+                let action = role.select("produced", "consumed");
+                return Err(ParseError::Schema {
+                    path: format!("tasks.{task}.tasks.{child}[{index}].args.{name}"),
+                    message: format!(
+                        "stream `{stream}` of task `{task}` is {action} more than once"
+                    ),
+                });
+            }
+            // Endpoint metadata may be incomplete, but cannot override a binding.
+            if let Some(end) = fifo.and_then(|f| f.endpoint(role)) {
+                if end.0 != child || end.1 as usize != index {
+                    let field = role.select("produced_by", "consumed_by");
+                    return Err(ParseError::Schema {
+                        path: format!("tasks.{task}.fifos.{stream}.{field}"),
+                        message: format!(
+                            "stream `{stream}` names `{}[{}]` as its endpoint, but is bound \
+                             to `{child}[{index}].{name}`",
+                            end.0, end.1
+                        ),
+                    });
+                }
+            }
+            if let (Some(a), Some(b)) = (producer.flatten(), consumer.flatten()) {
+                if a != b {
+                    return Err(ParseError::FrameChannel {
+                        task: task.to_owned(),
+                        stream: stream.to_owned(),
+                        problem: format!(
+                            "its producer moves frames of {a} elements and its consumer frames of {b}"
+                        ),
+                    });
                 }
             }
         }
-        frames
+        // Include zero-argument calls and empty instance groups.
+        for child in self.tasks.keys() {
+            child_frames(child)?;
+        }
+        Ok(frames)
     }
 }
 
