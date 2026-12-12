@@ -15,6 +15,8 @@
 
 use std::sync::atomic::{AtomicU32, Ordering};
 
+use frt_cosim::metadata::{ArgKind, ArgSpec};
+
 use crate::error::{FrtError, Result};
 use crate::host_frames::FrameQueue;
 
@@ -36,34 +38,39 @@ pub struct RingLayout {
     pub index: u32,
     pub input: bool,
     pub element_bytes: usize,
-    pub frame: u32,
+    pub frame_bytes: usize,
     pub slots: u32,
     pub host_frames: u32,
     pub kernel_frames: u32,
 }
 
 impl RingLayout {
-    pub fn frame_bytes(&self) -> usize {
-        self.frame as usize * self.element_bytes
+    pub fn new(
+        arg: &ArgSpec,
+        ring: &tapa_ir::Ring,
+        host_frames: u32,
+        kernel_frames: u32,
+    ) -> Result<Self> {
+        let ArgKind::Mmap { data_width, .. } = arg.kind else {
+            return Err(FrtError::MetadataParse(format!(
+                "the ring of `{}` has no memory argument",
+                ring.port
+            )));
+        };
+        let bytes = ring.byte_len(data_width).map_err(FrtError::MetadataParse)?;
+        Ok(Self {
+            index: arg.id,
+            input: ring.input,
+            element_bytes: (data_width / 8) as usize,
+            frame_bytes: bytes / ring.slots as usize,
+            slots: ring.slots,
+            host_frames,
+            kernel_frames,
+        })
     }
 
     pub fn ring_bytes(&self) -> usize {
-        self.frame_bytes() * self.slots as usize
-    }
-
-    /// The layout of a ring whose shape register reads `shape` (see
-    /// `tapa_ir::ring_registers`).
-    pub fn with_shape(mut self, shape: u64) -> Result<Self> {
-        self.frame = (shape & 0xffff_ffff) as u32;
-        self.slots = ((shape >> 32) & 0x7fff_ffff) as u32;
-        self.input = shape >> 63 != 0;
-        if self.frame == 0 || self.slots == 0 {
-            return Err(FrtError::MetadataParse(format!(
-                "the ring of argument {} reports {} frames of {} elements",
-                self.index, self.slots, self.frame
-            )));
-        }
-        Ok(self)
+        self.frame_bytes * self.slots as usize
     }
 }
 
@@ -103,11 +110,11 @@ impl RingPump {
     /// Moves the ring's frames until the device stops the pump.
     pub fn run(&self, access: &dyn RingAccess) -> Result<()> {
         let layout = &self.layout;
-        let mut frame = vec![0u8; layout.frame_bytes()];
+        let mut frame = vec![0u8; layout.frame_bytes];
 
         loop {
             let count = self.host.load(Ordering::Acquire);
-            let at = (count % layout.slots) as usize * layout.frame_bytes();
+            let at = (count % layout.slots) as usize * layout.frame_bytes;
             // A free slot (input) or a frame to take (output).
             let ready = || -> Result<bool> {
                 let kernel = access.read_register(layout.kernel_frames)?;
@@ -174,7 +181,7 @@ mod tests {
             index: 0,
             input,
             element_bytes: 1,
-            frame: 2,
+            frame_bytes: 2,
             slots: 2,
             host_frames: 0,
             kernel_frames: 1,

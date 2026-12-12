@@ -10,7 +10,7 @@ use std::thread::JoinHandle;
 
 use frt_cosim::context::CosimContext;
 use frt_cosim::control::Control;
-use frt_cosim::metadata::{ArgKind, KernelSpec};
+use frt_cosim::metadata::KernelSpec;
 
 use crate::error::{FrtError, Result};
 use crate::ring::{RingAccess, RingLayout, RingPump};
@@ -73,9 +73,6 @@ impl CosimRing {
             .map(|(id, ring)| {
                 let arg = crate::device::argument(&spec.args, *id)
                     .ok_or_else(|| missing(&ring.port, "argument"))?;
-                let ArgKind::Mmap { data_width, .. } = arg.kind else {
-                    return Err(missing(&ring.port, "memory argument"));
-                };
                 let [host, kernel, _shape] = tapa_ir::ring_registers(&ring.port);
                 let offset = |name: &str| {
                     spec.scalar_register_map
@@ -85,15 +82,7 @@ impl CosimRing {
                 };
                 Ok(Self {
                     name: ring.port.clone(),
-                    layout: RingLayout {
-                        index: arg.id,
-                        input: ring.input,
-                        element_bytes: (data_width / 8) as usize,
-                        frame: ring.frame,
-                        slots: ring.slots,
-                        host_frames: offset(&host.name)?,
-                        kernel_frames: offset(&kernel.name)?,
-                    },
+                    layout: RingLayout::new(arg, ring, offset(&host.name)?, offset(&kernel.name)?)?,
                     path: None,
                     running: None,
                 })

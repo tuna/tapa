@@ -2336,6 +2336,8 @@ pub tapa_ir::graph::Ring::frame: u32
 pub tapa_ir::graph::Ring::input: bool
 pub tapa_ir::graph::Ring::port: alloc::string::String
 pub tapa_ir::graph::Ring::slots: u32
+impl tapa_ir::graph::Ring
+pub fn tapa_ir::graph::Ring::byte_len(&self, u32) -> core::result::Result<usize, alloc::string::String>
 impl core::clone::Clone for tapa_ir::graph::Ring
 pub fn tapa_ir::graph::Ring::clone(&self) -> tapa_ir::graph::Ring
 impl core::cmp::Eq for tapa_ir::graph::Ring
@@ -6554,6 +6556,8 @@ pub tapa_ir::Ring::frame: u32
 pub tapa_ir::Ring::input: bool
 pub tapa_ir::Ring::port: alloc::string::String
 pub tapa_ir::Ring::slots: u32
+impl tapa_ir::graph::Ring
+pub fn tapa_ir::graph::Ring::byte_len(&self, u32) -> core::result::Result<usize, alloc::string::String>
 impl core::clone::Clone for tapa_ir::graph::Ring
 pub fn tapa_ir::graph::Ring::clone(&self) -> tapa_ir::graph::Ring
 impl core::cmp::Eq for tapa_ir::graph::Ring

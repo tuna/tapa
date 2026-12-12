@@ -134,9 +134,6 @@ impl XrtRing {
         arg: &ArgSpec,
         registers: [&ArgSpec; 3],
     ) -> Result<Self> {
-        let ArgKind::Mmap { data_width, .. } = arg.kind else {
-            unreachable!("a ring is a memory argument");
-        };
         let arg_index = |spec: &ArgSpec| {
             c_int::try_from(spec.id)
                 .map_err(|e| FrtError::Xrt(format!("argument index {}: {e}", spec.id)))
@@ -158,18 +155,17 @@ impl XrtRing {
             address: 0,
         };
         let shape_offset = offset(shape)?;
-        let shape = u64::from(probe.read_register(shape_offset)?)
-            | (u64::from(probe.read_register(shape_offset + 4)?) << 32);
-        let layout = RingLayout {
-            index: arg.id,
-            input: false,
-            element_bytes: (data_width / 8) as usize,
-            frame: 0,
-            slots: 0,
-            host_frames: offset(host)?,
-            kernel_frames: offset(kernel_frames)?,
-        }
-        .with_shape(shape)?;
+        let high = shape_offset.checked_add(4).ok_or_else(|| {
+            FrtError::MetadataParse(format!("shape register of `{}` overflows", arg.name))
+        })?;
+        let flags = probe.read_register(high)?;
+        let ring = tapa_ir::Ring {
+            port: arg.name.clone(),
+            input: flags >> 31 != 0,
+            frame: probe.read_register(shape_offset)?,
+            slots: flags & 0x7fff_ffff,
+        };
+        let layout = RingLayout::new(arg, &ring, offset(host)?, offset(kernel_frames)?)?;
         let bytes = layout.ring_bytes();
         // SAFETY: live kernel handle; a valid argument index.
         let group = unsafe { (api.kernel_arg_group_id)(kernel, arg_index(arg)?) };
@@ -196,7 +192,7 @@ impl XrtRing {
         let start = probe.read_register(layout.host_frames)?;
         Ok(Self {
             host_arg: arg_index(host)?,
-            pump: Arc::new(RingPump::new(layout, arg.name.clone(), start)),
+            pump: Arc::new(RingPump::new(layout, ring.port, start)),
             access: Arc::new(Access {
                 api,
                 kernel: Shared(kernel),
@@ -326,7 +322,7 @@ mod tests {
             index: 0,
             input: false,
             element_bytes: 1,
-            frame: 2,
+            frame_bytes: 2,
             slots: 2,
             host_frames,
             kernel_frames,

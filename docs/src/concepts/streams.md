@@ -298,9 +298,11 @@ the FIFO) is in memory.
   the next invoke on XRT, as in a stream; cosimulation starts each invoke
   afresh, so there it is dropped.
 - `[[tapa::ring(S)]]` belongs on such a stream parameter of the top only;
-  anywhere else it is an error. `S` must be a power of two: the host and the
-  kernel count frames in 32 bits, and only then do their slots stay in step
-  when the count wraps.
+  anywhere else it is an error. `S` must be a power of two from 1 through
+  2³⁰. The shape register reserves one bit for direction and 31 bits for
+  the slot count. A power of two keeps the host and kernel in step when
+  their 32-bit frame counts wrap. Each element occupies a power of two
+  from 1 through 64 bytes. The entire ring must fit in a host mapping.
 
 ---
 

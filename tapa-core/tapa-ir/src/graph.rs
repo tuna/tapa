@@ -60,6 +60,39 @@ pub struct Ring {
     pub slots: u32,
 }
 
+impl Ring {
+    // Frame counters wrap modulo 2^32. The shape register dedicates
+    // bit 63 to direction, leaving only 31 bits for the slot count.
+    fn valid_slots(slots: u32) -> bool {
+        slots.is_power_of_two() && slots < 1 << 31
+    }
+
+    /// Storage shared by the RTL mover and its host mapping.
+    ///
+    /// # Errors
+    /// Rejects an unencodable shape, an unsupported physical element
+    /// width in bits or a mapping too large to address as a byte slice.
+    pub fn byte_len(&self, width: u32) -> Result<usize, String> {
+        if !(8..=512).contains(&width) || !width.is_power_of_two() {
+            return Err(format!(
+                "a ring in device memory moves elements of 8 to 512 bits, a \
+                 power of two, and this argument's are {width} bits"
+            ));
+        }
+        if self.frame == 0 || !Self::valid_slots(self.slots) {
+            return Err(format!(
+                "invalid ring shape of {} frames of {} elements",
+                self.slots, self.frame
+            ));
+        }
+        (self.frame as usize)
+            .checked_mul(self.slots as usize)
+            .and_then(|count| count.checked_mul((width / 8) as usize))
+            .filter(|&bytes| isize::try_from(bytes).is_ok())
+            .ok_or_else(|| format!("the ring of `{}` exceeds the host address range", self.port))
+    }
+}
+
 /// A control register of a ring, after the top's last argument.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RingRegister {
@@ -338,10 +371,10 @@ impl TaskGraph {
                 port.name, self.top
             ));
         }
-        (!slots.is_power_of_two()).then(|| {
+        (!Ring::valid_slots(slots)).then(|| {
             format!(
                 "ring port `{}` of task `{name}` has {slots} slots; a ring holds \
-                 a nonzero power-of-two number of frames",
+                 a power-of-two number of frames that fits in 31 bits",
                 port.name
             )
         })
@@ -1284,7 +1317,7 @@ mod tests {
             )
         };
 
-        for slots in [0, 3] {
+        for slots in [0, 3, 1 << 31] {
             let malformed = graph(slots);
             reject(
                 &malformed,
@@ -1292,9 +1325,17 @@ mod tests {
                 &format!("has {slots} slots"),
             );
         }
-        for slots in [1, 4] {
+        for slots in [1, 4, 1 << 30] {
             parse(&graph(slots)).expect("a power-of-two ring size");
         }
+
+        let mut ring = parse(&graph(4)).expect("graph").rings().remove(0);
+        assert_eq!(ring.byte_len(32).expect("4 slots of 8 words"), 128);
+        ring.byte_len(7).expect_err("a sub-byte ring element");
+        ring.frame = 1 << 30;
+        ring.slots = 1 << 30;
+        ring.byte_len(512)
+            .expect_err("ring exceeds the host address range");
 
         let mut non_top = graph(4);
         non_top["tasks"]["Top"]["ports"][0]

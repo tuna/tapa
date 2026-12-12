@@ -221,15 +221,11 @@ fn ring_width(
         }
         None => task.port(&ring.port).map_or(0, |port| port.width),
     };
-    if !(8..=512).contains(&width) || !width.is_power_of_two() {
-        return Err(CodegenError::FrameChannel {
+    ring.byte_len(width)
+        .map_err(|problem| CodegenError::FrameChannel {
             fifo: ring.port.clone(),
-            problem: format!(
-                "a ring in device memory moves elements of 8 to 512 bits, a \
-                 power of two, and this argument's are {width} bits"
-            ),
-        });
-    }
+            problem,
+        })?;
     Ok(width)
 }
 
