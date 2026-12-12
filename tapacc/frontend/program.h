@@ -193,6 +193,8 @@ struct Program {
   // methods and internal-linkage helpers. Template instantiations have no
   // spelling of their own.
   std::vector<const clang::FunctionDecl*> file_funcs;
+  // Linked helper definitions without a body spelling of their own.
+  std::vector<const clang::FunctionDecl*> instantiated;
   std::map<std::string, TaskModel> tasks;
   // Helpers can live in a TU that cannot see the tasks that call them.
   // One guard set per backend in the graph. An empty set denotes the

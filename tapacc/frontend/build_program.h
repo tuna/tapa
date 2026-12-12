@@ -13,9 +13,11 @@ namespace tapa::cc {
 bool IsExternalFreeFunction(const clang::FunctionDecl* func);
 
 // All written declarations and definitions in mirrored files, in source order.
-// Implicit template instantiations are discovered through their invokes.
+// Explicit instantiations can supply a helper body for a different TU.
+// Keep those separate from declarations with their own source spelling.
 std::vector<const clang::FunctionDecl*> CollectSourceFunctions(
-    const clang::ASTContext& ctx, const std::set<clang::FileID>& files);
+    const clang::ASTContext& ctx, const std::set<clang::FileID>& files,
+    std::vector<const clang::FunctionDecl*>* instantiated = nullptr);
 
 }  // namespace tapa::cc
 

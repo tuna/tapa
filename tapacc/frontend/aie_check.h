@@ -1,7 +1,12 @@
 #ifndef TAPA_FRONTEND_AIE_CHECK_H_
 #define TAPA_FRONTEND_AIE_CHECK_H_
 
+#include <deque>
 #include <map>
+#include <optional>
+#include <set>
+#include <string>
+#include <vector>
 
 #include "program.h"
 
@@ -23,9 +28,31 @@ struct MemoryUse {
 // memory directions used at each async_mmap parameter position.
 std::map<unsigned, MemoryUse> AnalyzeAieTask(TaskModel& task);
 
-// Follow close and try_close to the corresponding leaf output lanes.
-// A dynamic subscript can close any lane in its array.
-void RecordClosedPorts(TaskModel& task);
+// Follow closes to PL leaf outputs, including calls whose definitions
+// live in other translation units. No AST pointers survive Collect.
+class StreamCloses {
+ public:
+  void Collect(clang::ASTContext& ctx, const Program& view,
+               const std::map<const clang::FunctionDecl*, TaskModel*>& leaves);
+  void Resolve();
+
+ private:
+  struct Parameter;
+  // A missing lane means a single stream or the whole array.
+  struct Selection {
+    Parameter* param;
+    std::optional<uint32_t> lane;
+  };
+  struct Parameter {
+    std::vector<Selection> callers;
+    std::set<std::optional<uint32_t>> closed;
+  };
+  using Parameters = std::map<unsigned, Parameter>;
+  std::map<std::string, Parameters> symbols_;
+  std::deque<Parameters> locals_;
+  std::map<TaskModel*, Parameters*> leaves_;
+  std::vector<Selection> pending_;
+};
 
 }  // namespace tapa::cc
 

@@ -5,6 +5,7 @@
 
 #include <map>
 #include <string>
+#include <vector>
 
 #include "gtest/gtest.h"
 
@@ -836,6 +837,53 @@ TEST(AieTest, APlTaskMustNotCloseThroughHelpersAliasesOrUpperTasks) {
     const TreePipelineRun run = Analyze(c.name, Design(add, c.load));
     EXPECT_FALSE(run.ok) << c.name;
     EXPECT_TRUE(AnyDiagContains(run, "closes its stream")) << c.name;
+  }
+}
+
+TEST(AieTest, AStreamCloseFollowsTheLinkedHelperSpecialization) {
+  const std::string declarations = R"cpp(
+    using Out = tapa::ostream<int>;
+    template <int>
+    void Finish(Out&);
+    extern template void Finish<0>(Out&);
+    extern template void Finish<1>(Out&);
+  )cpp";
+  const std::string helpers = declarations + R"cpp(
+    static void Local(Out& out) {
+      out.close();
+    }
+    template <int N>
+    void Finish(Out& result) {
+      if constexpr (N) Local(result);
+    }
+    template void Finish<0>(Out&);
+    template void Finish<1>(Out&);
+  )cpp";
+  const std::string design = declarations + R"cpp(
+    static void Local(Out&) {}
+    void Load(Out& out) {
+      Local(out);
+      Finish<SELECTED>(out);
+    }
+    [[tapa::target("aie")]] void Read(tapa::istream<int>& in) { in.read(); }
+    void Top() {
+      tapa::stream<int> q;
+      tapa::task().invoke(Load, q).invoke(Read, q);
+    }
+  )cpp";
+  for (const std::string selected : {"0", "1"}) {
+    const VirtualTu top{"/proj/top.cpp", design},
+        helper{"/proj/helper.cpp", helpers};
+    for (const auto& order :
+         {std::vector{top, helper}, std::vector{helper, top}}) {
+      const auto run = test_support::RunTreePipeline(
+          order, "Top", testing::TempDir() + "/aie_linked_close_" + selected,
+          {"-std=c++17", "-DSELECTED=" + selected});
+      EXPECT_EQ(run.ok, selected == "0") << selected;
+      EXPECT_EQ(AnyDiagContains(run, "closes its stream 'out'"),
+                selected == "1")
+          << selected;
+    }
   }
 }
 

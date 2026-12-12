@@ -23,6 +23,7 @@ namespace tapa::cc {
 
 struct ExpansionPragma;
 struct IncludeDirective;
+class StreamCloses;
 class TreeWriter;
 
 // Builds one merged task graph out of any number of translation units, in two
@@ -260,7 +261,7 @@ class ProgramBuilder {
   std::map<std::string, const MergedTask*> by_name_;
   // Children before parents for frame and end-marker routing.
   std::vector<const TaskModel*> uppers_;
-  bool has_aie_kernels_ = false;
+  std::unique_ptr<StreamCloses> stream_closes_;
   std::vector<std::string> errors_;
   std::map<std::string, SynthTarget> task_targets_;
   // Leaked-attribute spellings already reported this run ("file:name"), so a

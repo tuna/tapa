@@ -2,6 +2,7 @@
 
 #include <utility>
 
+#include "clang/AST/DeclTemplate.h"
 #include "clang/AST/RecursiveASTVisitor.h"
 #include "clang/Basic/SourceManager.h"
 
@@ -13,19 +14,33 @@ bool IsExternalFreeFunction(const clang::FunctionDecl* func) {
 }
 
 std::vector<const clang::FunctionDecl*> CollectSourceFunctions(
-    const clang::ASTContext& ctx, const std::set<clang::FileID>& files) {
+    const clang::ASTContext& ctx, const std::set<clang::FileID>& files,
+    std::vector<const clang::FunctionDecl*>* instantiated) {
   class Collector : public clang::RecursiveASTVisitor<Collector> {
    public:
     Collector(const clang::SourceManager& sm,
-              const std::set<clang::FileID>& files)
-        : sm_(sm), files_(files) {}
+              const std::set<clang::FileID>& files,
+              std::vector<const clang::FunctionDecl*>* instantiated)
+        : sm_(sm), files_(files), instantiated_(instantiated) {}
 
     bool VisitFunctionDecl(clang::FunctionDecl* func) {
-      const auto loc = func->getLocation();
-      if (loc.isValid() && !func->isImplicit() && !func->isDefaulted() &&
-          !func->isDeleted() &&
-          files_.count(sm_.getFileID(sm_.getExpansionLoc(loc)))) {
+      if (!func->isImplicit() && !func->isDefaulted() && !func->isDeleted() &&
+          InSource(func))
         decls.push_back(func);
+      return true;
+    }
+
+    bool VisitExplicitInstantiationDecl(
+        clang::ExplicitInstantiationDecl* decl) {
+      if (!instantiated_ || decl->isExternTemplate() || !InSource(decl))
+        return true;
+      const auto* spec = decl->getSpecialization();
+      if (const auto* func = llvm::dyn_cast<clang::FunctionDecl>(spec)) {
+        instantiated_->push_back(func);
+      } else if (const auto* record =
+                     llvm::dyn_cast<clang::CXXRecordDecl>(spec)) {
+        for (const auto* method : record->methods())
+          instantiated_->push_back(method);
       }
       return true;
     }
@@ -33,9 +48,16 @@ std::vector<const clang::FunctionDecl*> CollectSourceFunctions(
     std::vector<const clang::FunctionDecl*> decls;
 
    private:
+    bool InSource(const clang::Decl* decl) const {
+      const auto loc = decl->getLocation();
+      return loc.isValid() &&
+             files_.count(sm_.getFileID(sm_.getExpansionLoc(loc)));
+    }
+
     const clang::SourceManager& sm_;
     const std::set<clang::FileID>& files_;
-  } collector(ctx.getSourceManager(), files);
+    std::vector<const clang::FunctionDecl*>* instantiated_;
+  } collector(ctx.getSourceManager(), files, instantiated);
   collector.TraverseDecl(ctx.getTranslationUnitDecl());
   return std::move(collector.decls);
 }

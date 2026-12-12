@@ -875,7 +875,7 @@ bool ProgramBuilder::MergeAndDiscover() {
     // Which directions the body actually uses is known in pass 2. Reserve
     // both now so that the input file order cannot decide a collision.
     if (!model.IsAieKernel()) continue;
-    has_aie_kernels_ = true;
+    if (!stream_closes_) stream_closes_ = std::make_unique<StreamCloses>();
     for (unsigned i = 0; i < model.parameters.size(); ++i) {
       const auto& param = model.parameters[i];
       if (!IsAsyncMmap(param.kind)) continue;
@@ -896,7 +896,8 @@ Program ProgramBuilder::TuView(clang::ASTContext& ctx,
                                const std::vector<IncludeDirective>& log) {
   Program view;
   view.top = top_;
-  view.file_funcs = CollectSourceFunctions(ctx, TreeFiles(ctx, log));
+  view.file_funcs = CollectSourceFunctions(
+      ctx, TreeFiles(ctx, log), stream_closes_ ? &view.instantiated : nullptr);
   const auto visible = ScanFunctions(ctx, view.file_funcs);
   for (const auto& [key, task] : tasks_) {
     if (!task.source) continue;
@@ -966,6 +967,7 @@ void ProgramBuilder::FillOwnedTasks(int tu, Program& view,
                             model.target != SynthTarget::kIgnore};
   };
   std::vector<MergedTask> movers;
+  std::map<const clang::FunctionDecl*, TaskModel*> leaves;
   for (auto& [key, task] : tasks_) {
     if (!task.source || task.source->tu != tu) continue;
     // The rewriter needs just the signature and its live AST bindings.
@@ -974,9 +976,9 @@ void ProgramBuilder::FillOwnedTasks(int tu, Program& view,
     model.ports = BuildPorts(ctx, model);
     if (model.target == SynthTarget::kAie) {
       FillAieTask(task, model, view, movers);
-    } else if (has_aie_kernels_ && model.level == TaskLevel::kLower &&
+    } else if (stream_closes_ && model.level == TaskLevel::kLower &&
                model.target != SynthTarget::kIgnore) {
-      RecordClosedPorts(model);
+      leaves.emplace(model.def, &task.model);
     }
     // An ignored task's body is only its software model, free to invoke.
     if (model.target != SynthTarget::kIgnore) {
@@ -991,6 +993,7 @@ void ProgramBuilder::FillOwnedTasks(int tu, Program& view,
     for (auto& [name, stream] : model.streams) stream.decl = nullptr;
     task.model = std::move(model);
   }
+  if (stream_closes_) stream_closes_->Collect(ctx, view, leaves);
   for (MergedTask& mover : movers) {
     const auto& task =
         tasks_.emplace(mover.model.name, std::move(mover)).first->second;
@@ -1057,7 +1060,8 @@ void ProgramBuilder::RewriteTreeTu(
 bool ProgramBuilder::CheckAieEot() {
   // A PL task that closes a stream feeding an AI Engine task would put an
   // end-of-transmission token on it; the AI Engine reads that as data.
-  if (!has_aie_kernels_) return true;
+  if (!stream_closes_) return true;
+  stream_closes_->Resolve();
   // The invoke bindings already select an exact instance and array lane
   // for each end. Propagate reads and closes over those bindings once.
   struct PortUse {

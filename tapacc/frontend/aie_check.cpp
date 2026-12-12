@@ -12,6 +12,7 @@
 #include "clang/AST/DeclCXX.h"
 #include "clang/AST/Expr.h"
 #include "clang/AST/ExprCXX.h"
+#include "clang/AST/Mangle.h"
 #include "clang/AST/RecursiveASTVisitor.h"
 #include "llvm/ADT/ArrayRef.h"
 
@@ -57,80 +58,6 @@ class CallVisitor : public clang::RecursiveASTVisitor<Visitor> {
     }
     this->TraverseStmt(def->getBody());
   }
-};
-
-// Map helpers' closed parameters back through the actual arguments at each
-// call. Only the function definition owns the names: a forward declaration
-// can rename or omit every parameter.
-class CloseAnalysis {
-  // Formal position and, when known, the particular lane of that port.
-  using Selection = std::pair<unsigned, std::optional<uint32_t>>;
-  using Parameters = std::set<Selection>;
-
- public:
-  const Parameters& Closed(const clang::FunctionDecl* func) {
-    const auto* def = func == nullptr ? nullptr : func->getDefinition();
-    // A recursive call sees the empty summary until this visit finishes.
-    auto [entry, fresh] = cache_.try_emplace(def);
-    if (!fresh || def == nullptr || !def->hasBody()) return entry->second;
-
-    struct Visitor : public CallVisitor<Visitor> {
-      explicit Visitor(CloseAnalysis& self) : self(self) {}
-
-      CloseAnalysis& self;
-      std::map<const clang::ValueDecl*, Selection> aliases;
-      Parameters closed;
-
-      // Follow casts, stream subscripts and local aliases by declaration.
-      std::optional<Selection> PortOf(const clang::Expr* expr) const {
-        if (!expr) return std::nullopt;
-        expr = expr->IgnoreParenImpCasts();
-        const auto* ref = llvm::dyn_cast<clang::DeclRefExpr>(expr);
-        const auto channel = GetChannelSubscript(expr);
-        const auto* decl = ref ? ref->getDecl() : nullptr;
-        const auto it = aliases.find(channel ? channel->array : decl);
-        if (it == aliases.end()) return std::nullopt;
-        auto selection = it->second;
-        if (channel) selection.second = channel->index;
-        return selection;
-      }
-
-      bool VisitVarDecl(clang::VarDecl* var) {
-        if (auto port = PortOf(var->getInit())) aliases[var] = *port;
-        return true;
-      }
-
-      void Close(const clang::Expr* expr, std::optional<uint32_t> lane = {}) {
-        if (auto port = PortOf(expr)) {
-          if (lane) port->second = lane;
-          closed.insert(*port);
-        }
-      }
-
-      bool VisitCXXMemberCallExpr(clang::CXXMemberCallExpr* call) {
-        const auto* method = call->getMethodDecl();
-        if (method != nullptr && method->getDeclName().isIdentifier()) {
-          const auto op = method->getName();
-          if (op == "close" || op == "try_close") {
-            Close(call->getImplicitObjectArgument());
-          }
-        }
-        return true;
-      }
-
-      void Follow(const clang::FunctionDecl* callee, Args args) {
-        for (const auto& [i, lane] : self.Closed(callee))
-          if (i < args.size()) Close(args[i], lane);
-      }
-    } visitor(*this);
-    for (const auto* param : def->parameters())
-      visitor.aliases[param] = {param->getFunctionScopeIndex(), std::nullopt};
-    visitor.TraverseBody(def);
-    return entry->second = std::move(visitor.closed);
-  }
-
- private:
-  std::map<const clang::FunctionDecl*, Parameters> cache_;
 };
 
 // Why a stream operation has no AI Engine form, or null when it has one.
@@ -298,11 +225,117 @@ std::map<unsigned, MemoryUse> AnalyzeAieTask(TaskModel& task) {
   return std::move(kernel.memories);
 }
 
-void RecordClosedPorts(TaskModel& task) {
-  CloseAnalysis analysis;
-  for (const auto& [i, lane] : analysis.Closed(task.def)) {
-    const auto& name = task.parameters.at(i).name;
-    task.closed_ports.insert(lane ? ArrayNameAt(name, *lane) : name);
+void StreamCloses::Collect(
+    clang::ASTContext& ctx, const Program& view,
+    const std::map<const clang::FunctionDecl*, TaskModel*>& leaves) {
+  struct Visitor : CallVisitor<Visitor> {
+    Visitor(StreamCloses& graph, clang::ASTContext& ctx)
+        : graph(graph), names(ctx) {}
+    StreamCloses& graph;
+    clang::ASTNameGenerator names;
+    std::map<const clang::FunctionDecl*, Parameters*> seen;
+    std::vector<const clang::FunctionDecl*> work;
+    std::map<const clang::ValueDecl*, Selection> aliases;
+
+    // A redeclaration can rename or omit every parameter. Match by
+    // position within the linked function, including overloads, methods
+    // and template specializations. Local helpers stay local to this AST.
+    Parameters& Bind(const clang::FunctionDecl* func) {
+      auto [it, fresh] = seen.try_emplace(func->getCanonicalDecl());
+      if (fresh) {
+        const auto symbol =
+            func->isExternallyVisible() ? names.getName(func) : "";
+        it->second = symbol.empty() ? &graph.locals_.emplace_back()
+                                    : &graph.symbols_[symbol];
+        const clang::FunctionDecl* def = nullptr;
+        if (func->hasBody(def)) work.push_back(def);
+      }
+      return *it->second;
+    }
+
+    // Follow casts, stream subscripts and local aliases by declaration.
+    std::optional<Selection> PortOf(const clang::Expr* expr) const {
+      if (!expr) return std::nullopt;
+      expr = expr->IgnoreParenImpCasts();
+      const auto* ref = llvm::dyn_cast<clang::DeclRefExpr>(expr);
+      const auto channel = GetChannelSubscript(expr);
+      const auto* decl = ref ? ref->getDecl() : nullptr;
+      const auto it = aliases.find(channel ? channel->array : decl);
+      if (it == aliases.end()) return std::nullopt;
+      auto selection = it->second;
+      if (channel) selection.lane = channel->index;
+      return selection;
+    }
+
+    bool VisitVarDecl(clang::VarDecl* var) {
+      if (auto port = PortOf(var->getInit())) aliases[var] = *port;
+      return true;
+    }
+
+    bool VisitCXXMemberCallExpr(clang::CXXMemberCallExpr* call) {
+      const auto* method = call->getMethodDecl();
+      if (method != nullptr && method->getDeclName().isIdentifier()) {
+        const auto op = method->getName();
+        if (op == "close" || op == "try_close") {
+          if (auto port = PortOf(call->getImplicitObjectArgument()))
+            graph.pending_.push_back(*port);
+        }
+      }
+      return true;
+    }
+
+    void Follow(const clang::FunctionDecl* callee, Args args) {
+      for (unsigned i = 0; i < callee->getNumParams() && i < args.size(); ++i)
+        if (auto source = PortOf(args[i]))
+          Bind(callee)[i].callers.push_back(*source);
+    }
+  } visitor(*this, ctx);
+
+  // A helper's only caller may be in a different source file. Include
+  // separately instantiated specializations as well as written functions.
+  for (const auto* funcs : {&view.file_funcs, &view.instantiated}) {
+    for (const auto* func : *funcs) {
+      if (!func->isExternallyVisible() || func->isDependentContext() ||
+          !func->hasBody())
+        continue;
+      for (const auto* param : func->parameters()) {
+        const auto kind = ClassifyTapaType(param);
+        if (IsStreamInterface(kind) || IsStreamInstance(kind)) {
+          visitor.Bind(func);
+          break;
+        }
+      }
+    }
+  }
+  for (const auto& [def, task] : leaves) leaves_[task] = &visitor.Bind(def);
+  while (!visitor.work.empty()) {
+    const auto* def = visitor.work.back();
+    visitor.work.pop_back();
+    auto& parameters = visitor.Bind(def);
+    visitor.aliases.clear();
+    for (const auto* param : def->parameters())
+      visitor.aliases[param] = {&parameters[param->getFunctionScopeIndex()],
+                                std::nullopt};
+    visitor.TraverseBody(def);
+  }
+}
+
+void StreamCloses::Resolve() {
+  // Each formal lane reaches its callers once, even in recursive helpers.
+  while (!pending_.empty()) {
+    const auto [param, lane] = pending_.back();
+    pending_.pop_back();
+    if (!param->closed.insert(lane).second) continue;
+    for (const auto& caller : param->callers)
+      pending_.push_back({caller.param, lane ? lane : caller.lane});
+  }
+  for (const auto& [task, parameters] : leaves_) {
+    for (const auto& [i, param] : *parameters) {
+      if (param.closed.empty()) continue;
+      const auto& name = task->parameters.at(i).name;
+      for (const auto lane : param.closed)
+        task->closed_ports.insert(lane ? ArrayNameAt(name, *lane) : name);
+    }
   }
 }
 
