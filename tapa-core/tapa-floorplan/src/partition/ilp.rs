@@ -1037,8 +1037,7 @@ impl FloorplanModel {
         );
         let mut lp = LpModel::new();
         let x = add_assignment_vars(&mut lp, graph, domains);
-        let y = add_edge_vars(&mut lp, graph, domains);
-        add_coupling(&mut lp, graph, domains, &x, &y);
+        let y = add_edge_vars(&mut lp, graph, domains, &x);
         add_resource_constraints(
             device,
             &mut lp,
@@ -1051,7 +1050,7 @@ impl FloorplanModel {
             &y,
         )?;
         add_nmu_constraints(&mut lp, graph, device, domains, &x);
-        add_cut_constraints(&mut lp, graph, domains, cuts, &y);
+        add_cut_constraints(&mut lp, cuts, &y);
         add_objective(&mut lp, graph, device, domains, &y)?;
         Ok(Self { lp, x })
     }
@@ -1130,138 +1129,77 @@ fn add_assignment_vars(
         .collect()
 }
 
-/// One sparse edge-route term with its endpoint candidates.
-#[derive(Debug, Clone, Copy)]
-struct YTerm<'a> {
-    /// Placement-edge index.
-    ei: usize,
-    /// The placement edge.
+/// An edge's route variables have one row per source candidate and one
+/// column per destination candidate. Keep their domains with the rows.
+struct EdgePlane<'a> {
     edge: &'a PlacementEdge,
-    /// Source candidate index and region.
-    src_ci: usize,
-    src: &'a Coor,
-    /// Destination candidate index and region.
-    dst_ci: usize,
-    dst: &'a Coor,
+    src: &'a [Coor],
+    dst: &'a [Coor],
+    rows: Vec<Vec<LpVar>>,
 }
 
-impl YTerm<'_> {
-    /// The allocated plane variable of this term.
-    fn var(self, y: &[Vec<Vec<LpVar>>]) -> LpVar {
-        y[self.ei][self.src_ci][self.dst_ci]
-    }
-}
-
-/// Enumerate one placement edge's sparse `y[src][dst]` terms in build
-/// order: source candidate major, destination candidate minor. This is the
-/// single definition of the plane's enumeration order; every y loop
-/// delegates here so model construction cannot drift between call sites.
-fn edge_y_terms<'a>(
-    ei: usize,
-    edge: &'a PlacementEdge,
-    domains: &'a [Vec<Coor>],
-) -> impl Iterator<Item = YTerm<'a>> + 'a {
-    domains[edge.src]
-        .iter()
-        .enumerate()
-        .flat_map(move |(src_ci, src)| {
-            domains[edge.dst]
+impl EdgePlane<'_> {
+    fn terms(&self) -> impl Iterator<Item = (&PlacementEdge, &Coor, &Coor, LpVar)> {
+        self.src.iter().zip(&self.rows).flat_map(move |(src, row)| {
+            self.dst
                 .iter()
-                .enumerate()
-                .map(move |(dst_ci, dst)| YTerm {
-                    ei,
-                    edge,
-                    src_ci,
-                    src,
-                    dst_ci,
-                    dst,
-                })
+                .zip(row)
+                .map(move |(dst, &var)| (self.edge, src, dst, var))
         })
-}
+    }
 
-/// Enumerate every sparse edge-route term in model-build order: placement
-/// edge, then source candidate, then destination candidate.
-fn y_terms<'a>(
-    graph: &'a FloorGraph,
-    domains: &'a [Vec<Coor>],
-) -> impl Iterator<Item = YTerm<'a>> + 'a {
-    graph
-        .placement_edges()
-        .iter()
-        .enumerate()
-        .flat_map(move |(ei, edge)| edge_y_terms(ei, edge, domains))
+    /// Row and column sums must match the endpoint assignments.
+    fn couple(&self, lp: &mut LpModel, ei: usize, x: &[Vec<LpVar>]) {
+        let mut bind = |name, mut terms: LinExpr, assignment| {
+            terms.push(-1.0, assignment);
+            lp.add_constraint(name, terms, Comparison::Eq, 0.0);
+        };
+        for (i, row) in self.rows.iter().enumerate() {
+            let sum = LinExpr::sum(row.iter().map(|&var| (1.0, var)));
+            bind(format!("edge_{ei}_src_{i}"), sum, x[self.edge.src][i]);
+        }
+        for (j, &assignment) in x[self.edge.dst].iter().enumerate() {
+            let sum = LinExpr::sum(self.rows.iter().map(|row| (1.0, row[j])));
+            bind(format!("edge_{ei}_dst_{j}"), sum, assignment);
+        }
+    }
 }
 
 /// Sparse `y[e][src_candidate][dst_candidate]` binaries.
-fn add_edge_vars(
+fn add_edge_vars<'a>(
     lp: &mut LpModel,
-    graph: &FloorGraph,
-    domains: &[Vec<Coor>],
-) -> Vec<Vec<Vec<LpVar>>> {
-    graph
-        .placement_edges()
-        .iter()
-        .enumerate()
-        .map(|(ei, edge)| {
-            let mut plane: Vec<Vec<LpVar>> = vec![Vec::new(); domains[edge.src].len()];
-            for YTerm { src_ci, dst_ci, .. } in edge_y_terms(ei, edge, domains) {
-                plane[src_ci].push(lp.add_binary(format!("y_{ei}_{src_ci}_{dst_ci}")));
-            }
-            lp.add_constraint(
-                format!("route_{ei}"),
-                LinExpr::sum(plane.iter().flatten().map(|&var| (1.0, var))),
-                Comparison::Eq,
-                1.0,
-            );
-            plane
-        })
-        .collect()
-}
-
-/// Couple every edge route to the sparse source and destination one-hot rows.
-fn add_coupling(
-    lp: &mut LpModel,
-    graph: &FloorGraph,
-    domains: &[Vec<Coor>],
+    graph: &'a FloorGraph,
+    domains: &'a [Vec<Coor>],
     x: &[Vec<LpVar>],
-    y: &[Vec<Vec<LpVar>>],
-) {
+) -> Vec<EdgePlane<'a>> {
+    let mut planes = Vec::with_capacity(graph.placement_edges().len());
     for (ei, edge) in graph.placement_edges().iter().enumerate() {
-        // Re-bucket the shared enumeration into this edge's 2-D plane: one
-        // source row per source candidate, one destination column per
-        // destination candidate.
-        let mut src_rows: Vec<LinExpr> = std::iter::repeat_with(LinExpr::new)
-            .take(domains[edge.src].len())
+        let src = &domains[edge.src];
+        let dst = &domains[edge.dst];
+        let rows: Vec<Vec<_>> = (0..src.len())
+            .map(|i| {
+                (0..dst.len())
+                    .map(|j| lp.add_binary(format!("y_{ei}_{i}_{j}")))
+                    .collect()
+            })
             .collect();
-        let mut dst_cols: Vec<LinExpr> = std::iter::repeat_with(LinExpr::new)
-            .take(domains[edge.dst].len())
-            .collect();
-        for term in edge_y_terms(ei, edge, domains) {
-            let var = term.var(y);
-            src_rows[term.src_ci].push(1.0, var);
-            dst_cols[term.dst_ci].push(1.0, var);
-        }
-
-        for (src_ci, mut terms) in src_rows.into_iter().enumerate() {
-            terms.push(-1.0, x[edge.src][src_ci]);
-            lp.add_constraint(
-                format!("edge_{ei}_src_{src_ci}"),
-                terms,
-                Comparison::Eq,
-                0.0,
-            );
-        }
-
-        for (dst_ci, mut terms) in dst_cols.into_iter().enumerate() {
-            terms.push(-1.0, x[edge.dst][dst_ci]);
-            lp.add_constraint(
-                format!("edge_{ei}_dst_{dst_ci}"),
-                terms,
-                Comparison::Eq,
-                0.0,
-            );
-        }
+        lp.add_constraint(
+            format!("route_{ei}"),
+            LinExpr::sum(rows.iter().flatten().map(|&var| (1.0, var))),
+            Comparison::Eq,
+            1.0,
+        );
+        planes.push(EdgePlane {
+            edge,
+            src,
+            dst,
+            rows,
+        });
     }
+    for (ei, plane) in planes.iter().enumerate() {
+        plane.couple(lp, ei, x);
+    }
+    planes
 }
 
 #[allow(
@@ -1277,7 +1215,7 @@ fn add_resource_constraints(
     usage_limit: f64,
     constraints: &RegionResourceLimits,
     x: &[Vec<LpVar>],
-    y: &[Vec<Vec<LpVar>>],
+    y: &[EdgePlane<'_>],
 ) -> Result<(), IlpError> {
     let active_regions: BTreeSet<Coor> = domains.iter().flatten().copied().collect();
     for region in active_regions {
@@ -1300,7 +1238,7 @@ fn add_resource_constraints(
                 }
             }
             if resource == Resource::Ff {
-                add_crossing_head_terms(&mut terms, graph, domains, y, &region);
+                add_crossing_head_terms(&mut terms, y, &region);
             }
 
             // The same floor `scaled_area_with_overrides` applies when it
@@ -1333,26 +1271,20 @@ fn add_resource_constraints(
 /// The Head's single gate LUT per channel is left out: the edge aggregates
 /// channels, so the count is not on hand, and one LUT against a slot's hundreds
 /// of thousands is not worth carrying a second counter for.
-fn add_crossing_head_terms(
-    terms: &mut LinExpr,
-    graph: &FloorGraph,
-    domains: &[Vec<Coor>],
-    y: &[Vec<Vec<LpVar>>],
-    region: &Coor,
-) {
-    for term in y_terms(graph, domains) {
-        if term.src == term.dst {
+fn add_crossing_head_terms(terms: &mut LinExpr, y: &[EdgePlane<'_>], region: &Coor) {
+    for (edge, src, dst, var) in y.iter().flat_map(EdgePlane::terms) {
+        if src == dst {
             continue; // co-located: the channel stays a direct wire
         }
-        let heads = u64::from(if term.src == region {
-            term.edge.forward_width
-        } else if term.dst == region {
-            term.edge.reverse_width
+        let heads = u64::from(if src == region {
+            edge.forward_width
+        } else if dst == region {
+            edge.reverse_width
         } else {
             0
         });
         if heads > 0 {
-            terms.push(heads.as_f64(), term.var(y));
+            terms.push(heads.as_f64(), var);
         }
     }
 }
@@ -1403,22 +1335,16 @@ fn lookup_limit(limits: &RegionResourceLimits, region: &Coor, resource: Resource
 }
 
 /// Per-cut wire constraint over only the sparse route variables that exist.
-fn add_cut_constraints(
-    lp: &mut LpModel,
-    graph: &FloorGraph,
-    domains: &[Vec<Coor>],
-    cuts: &[Cut],
-    y: &[Vec<Vec<LpVar>>],
-) {
+fn add_cut_constraints(lp: &mut LpModel, cuts: &[Cut], y: &[EdgePlane<'_>]) {
     for cut in cuts {
         let lhs: BTreeSet<Coor> = cut.lhs.iter().copied().collect();
         let rhs: BTreeSet<Coor> = cut.rhs.iter().copied().collect();
         let mut terms = LinExpr::new();
-        for term in y_terms(graph, domains) {
-            let crosses = (lhs.contains(term.src) && rhs.contains(term.dst))
-                || (rhs.contains(term.src) && lhs.contains(term.dst));
+        for (edge, src, dst, var) in y.iter().flat_map(EdgePlane::terms) {
+            let crosses = (lhs.contains(src) && rhs.contains(dst))
+                || (rhs.contains(src) && lhs.contains(dst));
             if crosses {
-                terms.push(f64::from(term.edge.width), term.var(y));
+                terms.push(f64::from(edge.width), var);
             }
         }
         lp.add_constraint(
@@ -1437,7 +1363,7 @@ fn add_objective(
     graph: &FloorGraph,
     device: &Device,
     domains: &[Vec<Coor>],
-    y: &[Vec<Vec<LpVar>>],
+    y: &[EdgePlane<'_>],
 ) -> Result<(), IlpError> {
     // Region centroids repeat across every incident edge; resolve once.
     let centroids: std::collections::BTreeMap<Coor, (i64, i64)> = domains
@@ -1446,22 +1372,16 @@ fn add_objective(
         .map(|region| centroid_quarters(device, region).map(|centroid| (*region, centroid)))
         .collect::<Result<_, _>>()?;
     let mut objective = LinExpr::new();
-    for term in y_terms(graph, domains) {
-        let src_location = vertex_location_quarters(
-            device,
-            &graph.vertices()[term.edge.src],
-            centroids[term.src],
-        );
-        let dst_location = vertex_location_quarters(
-            device,
-            &graph.vertices()[term.edge.dst],
-            centroids[term.dst],
-        );
+    for (edge, src, dst, var) in y.iter().flat_map(EdgePlane::terms) {
+        let src_location =
+            vertex_location_quarters(device, &graph.vertices()[edge.src], centroids[src]);
+        let dst_location =
+            vertex_location_quarters(device, &graph.vertices()[edge.dst], centroids[dst]);
         let distance_quarters = (src_location.0 - dst_location.0).abs()
             + VERTICAL_DIST_PENALTY * (src_location.1 - dst_location.1).abs();
         if distance_quarters != 0 {
-            let coefficient = f64::from(term.edge.width) * distance_quarters.as_f64() / 4.0;
-            objective.push(coefficient, term.var(y));
+            let coefficient = f64::from(edge.width) * distance_quarters.as_f64() / 4.0;
+            objective.push(coefficient, var);
         }
     }
     lp.set_objective(objective.plus_constant(1.0));
