@@ -10,7 +10,7 @@ pub struct DpiStream {
 
 pub struct DpiStreamInner {
     pub queue: SharedMemoryQueue,
-    /// Host tokens can have trailing object padding beyond the compact DPI bytes.
+    /// One full queue token, including any bytes beyond the DPI payload.
     pub bytes: Vec<u8>,
     pub last_istream_valid: bool,
 }

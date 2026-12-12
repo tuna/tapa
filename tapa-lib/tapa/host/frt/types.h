@@ -47,7 +47,7 @@ struct StreamWidth<
 
 // Scalar registers and stream payloads use the declared bits. Objects in
 // memory, including mmap elements, retain their full C++ layout.
-template <typename T, typename = void>
+template <typename T>
 struct StreamCodec {
   static constexpr size_t kBits = StreamWidth<T>::value;
   static constexpr size_t kBytes = kBits == 0 ? sizeof(T) : (kBits + 7) / 8;
@@ -75,7 +75,7 @@ struct StreamCodec {
 };
 
 template <typename T>
-struct StreamCodec<elem_t<T>, std::enable_if_t<(StreamWidth<T>::value > 0)>> {
+struct StreamCodec<elem_t<T>> {
   using Payload = StreamCodec<T>;
   static constexpr size_t kBytes = Payload::kBytes + 1;
 

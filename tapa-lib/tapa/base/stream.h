@@ -33,8 +33,14 @@ inline constexpr uint64_t kStreamInfiniteDepth =
 
 namespace internal {
 
+// The device consumes a packed FIFO word. Host queues keep T aligned
+// even in an array of tokens. StreamCodec packs the transport bytes.
 template <typename T>
+#if defined(TAPA_TARGET_DEVICE_)
 struct [[gnu::packed]] elem_t {
+#else
+struct elem_t {
+#endif
   T val;
   bool eot;
 };

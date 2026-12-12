@@ -27,7 +27,7 @@ impl DpiStreamInner {
         // only its prefix fitting in the host token is accessed.
         let src = unsafe { std::slice::from_raw_parts(data, n) };
         self.bytes[..n].copy_from_slice(src);
-        // C++ elem_t can have trailing object padding after its EOS/TLAST byte.
+        // Clear any extra bytes in a wider host queue.
         self.bytes[n..].fill(0);
         self.queue.try_push_check_full(&self.bytes)
     }

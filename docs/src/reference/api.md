@@ -123,6 +123,10 @@ padding above the payload and EoT on TLAST. The unsigned QDMA envelope
 preserves the raw bit pattern, including the sign and any fractional bits.
 All TKEEP bytes are valid.
 
+Host queues keep values aligned for their C++ type. The stream transport
+writes the payload and the EoT byte consecutively, without any trailing
+padding from the host token.
+
 ### `tapa::stream<T, Depth>`
 
 Owner type for a point-to-point FIFO. Declare inter-task channels inside an

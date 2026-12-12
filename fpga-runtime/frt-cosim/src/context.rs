@@ -69,8 +69,8 @@ impl CosimContext {
                     mmap_idx += 1;
                 }
                 ArgKind::Stream { width, depth, .. } => {
-                    // Default queues use compact RTL payload bytes plus EOS;
-                    // bound C++ elem_t<T> queues can have trailing object padding.
+                    // Both default queues and tapa-lib encode the RTL payload
+                    // bytes followed by a separate EOS byte.
                     // AXIS maps the extra EOS byte to TLAST; ApFifo maps it to
                     // the MSB of the dout/din FIFO port.
                     let width_bytes = (*width).div_ceil(8) + 1;

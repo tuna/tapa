@@ -187,6 +187,9 @@ TEST_F(StreamLogTest, LoggingToNonexistentDirFails) {
 }
 
 TEST(StringifyTest, TapaInternalElemToBinaryString) {
+  // Queued values remain safe to reference even when the wire token is
+  // five bytes wide and consecutive payloads would otherwise misalign.
+  static_assert(alignof(internal::elem_t<float>) >= alignof(float));
   const internal::elem_t<float> val = {.val = 1.f, .eot = true};
   EXPECT_EQ(internal::frt::ToBinaryString(val), "\0\0\x80?\x1"sv);
 }
