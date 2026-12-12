@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <cstdlib>
 #include <limits>
+#include <map>
 #include <memory>
 #include <string>
 #include <utility>
@@ -12,6 +13,7 @@
 #include <glog/logging.h>
 
 #include "tapa/host/frt/c_api.h"
+#include "tapa/host/stream.h"
 
 namespace tapa {
 namespace internal {
@@ -49,6 +51,7 @@ int Index(uint32_t value) {
 struct Instance::Impl {
   void* handle;
   std::vector<HostStream> streams;
+  std::map<int, std::shared_ptr<type_erased_queue>> queues;
   std::vector<HostTask> tasks;
 
   // The C callbacks own no borrowed data after returning and never unwind
@@ -130,9 +133,16 @@ void Instance::SetBufferArg(int index, const void* ptr, size_t bytes,
            "set_buffer");
 }
 
-void Instance::SetStreamArg(int index, const std::string& path) {
-  CheckFfi(frt_instance_set_stream_arg(impl_->handle, index, path.c_str()),
+void Instance::SetStreamArg(int index,
+                            std::shared_ptr<type_erased_queue> queue) {
+  CheckFfi(frt_instance_set_stream_arg(impl_->handle, index,
+                                       queue->frt_path().c_str()),
            "set_stream");
+  // A replay replaces each top stream with a recording queue.
+  auto& bound = impl_->queues[index];
+  if (bound) bound->set_kernel_bound(false);
+  queue->set_kernel_bound(true);
+  bound = std::move(queue);
 }
 
 void Instance::WriteToDevice() {
@@ -152,6 +162,7 @@ void Instance::Exec() {
 
 void Instance::Finish() {
   CheckFfi(frt_instance_finish(impl_->handle), "finish");
+  for (const auto& [index, queue] : impl_->queues) queue->mark_peer_done();
 }
 
 void Instance::Kill() { CheckFfi(frt_instance_kill(impl_->handle), "kill"); }

@@ -11,6 +11,7 @@
 
 namespace tapa {
 namespace internal {
+class type_erased_queue;
 namespace frt {
 
 // A stream argument the host binds, as the kernel metadata declares it.
@@ -66,8 +67,8 @@ class Instance {
   // kernel does with it, which is what decides the transfers.
   void SetBufferArg(int index, const void* ptr, size_t bytes,
                     BufferAccess access);
-  // Passes a shared-memory stream identified by `path`.
-  void SetStreamArg(int index, const std::string& path);
+  // Keep the bound queue alive and publish completion to its host peer.
+  void SetStreamArg(int index, std::shared_ptr<type_erased_queue> queue);
   // The stream arguments the host binds, in argument order; none on
   // hardware.
   const std::vector<HostStream>& HostStreams() const;

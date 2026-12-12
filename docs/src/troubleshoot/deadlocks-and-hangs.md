@@ -24,6 +24,12 @@ which is usually enough to identify the pair below. Lower the threshold with
 warning stays quiet while a kernel instance is running, because waiting on
 hardware or RTL is not a stall.
 
+For a host stream bound to a kernel, TAPA checks readiness again when
+the kernel or its forwarding task finishes. If the transfer still cannot
+complete, the error names the channel and whether it is empty or full.
+Check how many elements the host and that kernel expect to exchange.
+Other running kernels do not serve this channel.
+
 Fast cosim has no equivalent for the kernel's own channels; it reports only
 the progress of streams bound to the host ([Stream
 diagnostics](./cosim-issues.md#stream-diagnostics)). Use

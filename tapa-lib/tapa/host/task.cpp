@@ -175,12 +175,7 @@ namespace internal {
 
 namespace {
 
-// Instances handed to `schedule_frt_instance` that have not finished yet,
-// and how many have finished. Both are needed to tell "no instance has
-// started" (nothing to wait for yet) from "every instance is done" (a
-// blocked FRT-bound stream will never be served).
 std::atomic<int> frt_instances_in_flight{0};
-std::atomic<int> frt_instances_finished{0};
 
 }  // namespace
 
@@ -189,20 +184,7 @@ void note_frt_instance_scheduled() {
 }
 
 void note_frt_instance_finished() {
-  frt_instances_finished.fetch_add(1, std::memory_order_relaxed);
   frt_instances_in_flight.fetch_sub(1, std::memory_order_relaxed);
-}
-
-bool every_frt_instance_finished() {
-  return frt_instances_finished.load(std::memory_order_relaxed) > 0 &&
-         frt_instances_in_flight.load(std::memory_order_relaxed) == 0;
-}
-
-int frt_instances_scheduled() {
-  // Scheduling adds one in flight; finishing moves one across. The sum is
-  // therefore the running total and never decreases.
-  return frt_instances_finished.load(std::memory_order_relaxed) +
-         frt_instances_in_flight.load(std::memory_order_relaxed);
 }
 
 uint64_t parse_stall_warn_seconds(const char* text) {
@@ -473,7 +455,6 @@ bool hybrid_run(frt::Instance& instance, int bound_args,
   // close together once the last joined task returns.
   std::vector<std::vector<std::function<void()>>> closes(invokes.size());
   std::vector<std::function<void()>> copies, forwards;
-  auto kernel_done = std::make_shared<std::atomic<bool>>(false);
   for (const auto& port : ports) {
     if (port.ring && port.ring->count) continue;
     const auto& name = port.name;
@@ -496,8 +477,8 @@ bool hybrid_run(frt::Instance& instance, int bound_args,
     }
     if (replaying) {
       // A top input may hold more than the design takes from the host.
-      auto [path, close] = bound->copy(/*reads=*/top && port.kernel_reads);
-      instance.SetStreamArg(port.index, path);
+      auto [copy, close] = bound->copy(/*reads=*/top && port.kernel_reads);
+      instance.SetStreamArg(port.index, std::move(copy));
       copies.push_back(std::move(close));
       continue;
     }
@@ -514,34 +495,24 @@ bool hybrid_run(frt::Instance& instance, int bound_args,
                                         << ring << " has no frame-count stream";
       auto counts = std::make_shared<frt_queue<elem_t<uint32_t>>>(
           2, count->second->name + ".count");
-      instance.SetStreamArg(count->second->index,
-                            counts->get_frt_stream().path());
-      auto written = std::make_shared<std::atomic<bool>>(false);
+      instance.SetStreamArg(count->second->index, counts);
       closes[producer].push_back(
-          [written] { written->store(true, std::memory_order_release); });
+          [queue = bound->queue] { queue->mark_peer_done(); });
       forwards.emplace_back();
       instance.SetStreamArg(
           port.index,
-          bound->forwarded_path(
-              forwards.back(),
-              [written] { return written->load(std::memory_order_acquire); },
-              [counts, frame = port.ring->frame](uint64_t moved) {
-                counts->push({static_cast<uint32_t>(moved / frame), false});
-              }));
+          bound->forward(forwards.back(), [counts, frame = port.ring->frame](
+                                              uint64_t moved) {
+            counts->push({static_cast<uint32_t>(moved / frame), false});
+          }));
       continue;
     }
     if (port.kernel_reads) {
-      instance.SetStreamArg(port.index, bound->frt_path());
+      instance.SetStreamArg(port.index, bound->queue);
       if (aie_device) closes[producer].push_back(bound->close);
     } else {
       forwards.emplace_back();
-      instance.SetStreamArg(
-          port.index, bound->forwarded_path(forwards.back(),
-                                            [kernel_done] {
-                                              return kernel_done->load(
-                                                  std::memory_order_acquire);
-                                            },
-                                            {}));
+      instance.SetStreamArg(port.index, bound->forward(forwards.back(), {}));
     }
   }
 
@@ -580,9 +551,7 @@ bool hybrid_run(frt::Instance& instance, int bound_args,
                for (const std::function<void()>& close : closes) close();
              });
   }
-  schedule_frt_instance(&instance, [kernel_done] {
-    kernel_done->store(true, std::memory_order_release);
-  });
+  schedule_frt_instance(&instance);
   return true;
 }
 

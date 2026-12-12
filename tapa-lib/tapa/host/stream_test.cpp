@@ -10,6 +10,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <functional>
 #include <ostream>
 #include <string>
 #include <string_view>
@@ -268,8 +269,9 @@ TEST(StreamNameTest, StreamsHaveIndexedNames) {
 struct StreamRecorder {
   std::vector<std::pair<int, std::string>> streams;
 
-  void SetStreamArg(int index, const std::string& path) {
-    streams.emplace_back(index, path);
+  void SetStreamArg(int index,
+                    const std::shared_ptr<internal::type_erased_queue>& queue) {
+    streams.emplace_back(index, queue->frt_path());
   }
 };
 
@@ -278,7 +280,7 @@ TEST(StreamAccessorTest, BitstreamArraySlicesAdvance) {
   std::vector<std::string> expected;
   for (int i = 0; i < 4; ++i) {
     expected.push_back(
-        internal::stream_access::use(data_q[i], true).frt_path());
+        internal::stream_access::use(data_q[i], true).queue->frt_path());
   }
 
   StreamRecorder instance;
@@ -433,12 +435,12 @@ TEST(StreamCompletionDeathTest, FinalTransferAfterBlockedPollRemainsUsable) {
       {
         internal::frt_queue<int> queue(1, "completed_output");
         // The queue is mapped locally; unlink it before the child exits.
-        std::remove(queue.get_frt_stream().path().c_str());
-        internal::note_frt_instance_scheduled();
+        std::remove(queue.frt_path().c_str());
+        queue.set_kernel_bound(true);
         // The blocked poll yielded before the final output arrived and the
         // kernel finished. The guard must recheck current readiness.
         queue.push(42);
-        internal::note_frt_instance_finished();
+        queue.mark_peer_done();
         internal::check_kernel_can_still_serve(
             queue, "empty", &internal::type_erased_queue::empty);
         std::exit(queue.pop() == 42 ? 0 : 1);
@@ -448,13 +450,13 @@ TEST(StreamCompletionDeathTest, FinalTransferAfterBlockedPollRemainsUsable) {
   EXPECT_EXIT(
       {
         internal::frt_queue<int> queue(1, "completed_input");
-        std::remove(queue.get_frt_stream().path().c_str());
-        internal::note_frt_instance_scheduled();
+        std::remove(queue.frt_path().c_str());
+        queue.set_kernel_bound(true);
         queue.push(41);
         // The formerly full queue has room after the kernel consumed its
         // last input while the producer was yielded.
         queue.pop();
-        internal::note_frt_instance_finished();
+        queue.mark_peer_done();
         internal::check_kernel_can_still_serve(
             queue, "full", &internal::type_erased_queue::full);
         queue.push(42);
@@ -463,16 +465,36 @@ TEST(StreamCompletionDeathTest, FinalTransferAfterBlockedPollRemainsUsable) {
       testing::ExitedWithCode(0), "");
 }
 
+TEST(StreamCompletionTest, OnlyTheBoundKernelCanEndATransfer) {
+  internal::frt_queue<int> queue(1, "fresh");
+  queue.set_kernel_bound(true);
+  // Another kernel runs to completion before this one starts.
+  internal::note_frt_instance_scheduled();
+  internal::note_frt_instance_finished();
+  internal::check_kernel_can_still_serve(queue, "empty",
+                                         &internal::type_erased_queue::empty);
+  queue.mark_peer_done();
+  EXPECT_TRUE(queue.peer_done());
+  queue.set_kernel_bound(true);
+  EXPECT_FALSE(queue.peer_done());
+}
+
 TEST(StreamCompletionTest, LastBeatPublishedAtCompletionIsForwarded) {
-  internal::frt_queue<internal::elem_t<int>> src(1, "kernel");
-  internal::frt_queue<internal::elem_t<int>> dst(1, "host");
-  bool finished = false;
-  const auto done = [&] {
-    if (!finished) src.push({42, true});
-    finished = true;
-    return true;
+  struct Output : internal::frt_queue<internal::elem_t<int>> {
+    using frt_queue::frt_queue;
+    bool empty() const override {
+      const bool blocked = frt_queue::empty();
+      if (blocked && !peer_done()) complete();
+      return blocked;
+    }
+    std::function<void()> complete;
+  } src(1, "kernel");
+  src.complete = [&] {
+    src.push({42, true});
+    src.mark_peer_done();
   };
-  internal::stream_access::drain(src, dst, done, /*strip_eot=*/true);
+  internal::frt_queue<internal::elem_t<int>> dst(1, "host");
+  internal::stream_access::drain(src, dst, /*strip_eot=*/true);
   EXPECT_TRUE(src.empty());
   ASSERT_FALSE(dst.empty());
   const auto elem = dst.pop();
@@ -486,11 +508,11 @@ TEST(StreamCompletionDeathTest, HybridForwarderMarksDestinationDone) {
         tapa::stream<int> stream("hybrid_done");
         auto use = internal::stream_access::use(stream, /*task_reads=*/true);
         std::function<void()> forward;
-        use.forwarded_path(forward, [] { return true; }, {});
+        use.forward(forward, {})->mark_peer_done();
         forward();
         (void)stream.read();
       },
-      "still empty after every kernel instance finished");
+      "still empty after its peer finished");
 }
 
 // A depth past 32 bits used to wrap: 2^32 + 1 became 1.
@@ -505,25 +527,25 @@ TEST(StreamCompletionDeathTest, StillBlockedAfterCompletionAborts) {
   EXPECT_DEATH(
       {
         internal::frt_queue<int> queue(1, "empty_after_completion");
-        std::remove(queue.get_frt_stream().path().c_str());
-        internal::note_frt_instance_scheduled();
-        internal::note_frt_instance_finished();
+        std::remove(queue.frt_path().c_str());
+        queue.set_kernel_bound(true);
+        queue.mark_peer_done();
         internal::check_kernel_can_still_serve(
             queue, "empty", &internal::type_erased_queue::empty);
       },
-      "still empty after every kernel instance finished");
+      "still empty after its peer finished");
 
   EXPECT_DEATH(
       {
         internal::frt_queue<int> queue(1, "full_after_completion");
-        std::remove(queue.get_frt_stream().path().c_str());
-        internal::note_frt_instance_scheduled();
+        std::remove(queue.frt_path().c_str());
+        queue.set_kernel_bound(true);
         queue.push(42);
-        internal::note_frt_instance_finished();
+        queue.mark_peer_done();
         internal::check_kernel_can_still_serve(
             queue, "full", &internal::type_erased_queue::full);
       },
-      "still full after every kernel instance finished");
+      "still full after its peer finished");
 }
 
 TEST(LeftoverLogTest, SingleLeftoverIsReported) {

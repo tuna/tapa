@@ -90,16 +90,8 @@ void note_blocked_poll(const std::string& channel_name, const char* state);
 // the warning. Exposed for testing; `text` may be null or empty for "unset".
 uint64_t parse_stall_warn_seconds(const char* text);
 
-// FRT instance lifecycle, observed by blocked stream operations. A stream
-// bound to a kernel instance can only be filled or drained by that
-// instance, so once every scheduled instance has finished, a blocked
-// operation on such a stream can never make progress.
+// Suppress stall warnings while the host waits for a device.
 void note_frt_instance_scheduled();
 void note_frt_instance_finished();
-bool every_frt_instance_finished();
-// Instances scheduled so far, monotonically non-decreasing. A stream
-// records this when it is bound as an argument, so it can tell "my
-// instance has not been scheduled yet" from "every instance finished".
-int frt_instances_scheduled();
 }  // namespace internal
 }  // namespace tapa

@@ -72,17 +72,17 @@ class type_erased_queue {
   virtual bool empty() const = 0;
   virtual bool full() const = 0;
 
-  // Whether this channel is bound to a kernel instance, making that
-  // instance the only party that can drain or fill it.
-  virtual bool is_kernel_bound() const { return false; }
+  virtual const std::string& frt_path() const = 0;
 
-  // A hybrid forwarder marks its destination when it has drained and exited;
-  // no later transfer can then complete, even if other kernels are running.
-  void mark_kernel_done() {
-    kernel_done_.store(true, std::memory_order_release);
+  // A kernel or a forwarding task publishes its own final transfer here.
+  // Binding the queue to a new kernel starts a fresh transaction.
+  void set_kernel_bound(bool bound) {
+    peer_.store(bound ? Peer::kKernel : Peer::kSoftware,
+                std::memory_order_release);
   }
-  bool is_kernel_done() const {
-    return kernel_done_.load(std::memory_order_acquire);
+  void mark_peer_done() { peer_.store(Peer::kDone, std::memory_order_release); }
+  bool peer_done() const {
+    return peer_.load(std::memory_order_acquire) == Peer::kDone;
   }
 
  protected:
@@ -97,7 +97,8 @@ class type_erased_queue {
 
   std::string name;
   const std::unique_ptr<LogContext> log;
-  std::atomic<bool> kernel_done_ = false;
+  enum class Peer { kSoftware, kKernel, kDone };
+  std::atomic<Peer> peer_{Peer::kSoftware};
 
   // `log_name` names the log file, `<log_name>.txt` (see `LogContext`).
   type_erased_queue(const std::string& name, const std::string& log_name);
@@ -119,9 +120,6 @@ class base_queue : public type_erased_queue {
   virtual void push(const T& val) = 0;
   virtual T pop() = 0;
   virtual T front() const = 0;
-
-  // Returns a stream suitable for passing to FRT. Crashes if incompatible.
-  virtual frt::Stream<T>& get_frt_stream() = 0;
 
   // Hands every element pushed from now on to `recorder` as well, or with
   // `pops` every element popped (an AI Engine replay, see `hybrid_run`);
@@ -193,7 +191,7 @@ class locked_queue : public base_queue<T> {
     this->buffer.push_back(val);
   }
 
-  frt::Stream<T>& get_frt_stream() override {
+  const std::string& frt_path() const override {
     LOG(FATAL) << "stream '" << this->get_name()
                << "' has infinite depth and cannot be passed to an FRT "
                   "instance; declare it with a finite depth to use it as a "
@@ -227,40 +225,19 @@ class frt_queue : public base_queue<T> {
   }
   T front() const override { return stream_.front(); }
 
-  frt::Stream<T>& get_frt_stream() override {
-    bound_at_.store(frt_instances_scheduled(), std::memory_order_relaxed);
-    is_frt_arg_.store(true, std::memory_order_relaxed);
-    return stream_;
-  }
-
-  // Bound once the instance this stream was handed to has actually been
-  // scheduled: from then on that instance is the only party that fills or
-  // drains it, which is what lets `check_kernel_can_still_serve` call a
-  // blocked operation unservable.
-  //
-  // Arguments are bound before `schedule_frt_instance` counts the instance,
-  // so between the two a second sequential invoke would otherwise look like
-  // "bound, and everything finished" and abort a healthy run. Comparing
-  // against the total at bind time closes that window.
-  bool is_kernel_bound() const override {
-    return is_frt_arg_.load(std::memory_order_relaxed) &&
-           frt_instances_scheduled() >
-               bound_at_.load(std::memory_order_relaxed);
-  }
+  const std::string& frt_path() const override { return stream_.path(); }
 
  private:
-  // A bound stream whose poll comes back blocked is spinning on the serving
-  // instance; yield so that instance can run.
+  // Give the serving instance time to run when its stream is blocked.
   bool poll(bool blocked) const {
-    if (blocked && is_frt_arg_.load(std::memory_order_relaxed)) {
+    if (blocked && this->peer_.load(std::memory_order_relaxed) ==
+                       type_erased_queue::Peer::kKernel) {
       std::this_thread::yield();
     }
     return blocked;
   }
 
   frt::Stream<T> stream_;
-  std::atomic<bool> is_frt_arg_ = false;
-  std::atomic<int> bound_at_ = 0;
 };
 
 template <typename T>
@@ -416,10 +393,8 @@ std::ostream& operator<<(std::ostream& os, const elem_t<T>& elem) {
 
 /// Abort a blocked channel operation that can never complete.
 ///
-/// A channel bound to a kernel instance is filled or drained only by that
-/// instance. Once every scheduled instance has finished — the simulator
-/// exited, the device returned — a blocked operation on such a channel has
-/// no one left to serve it, and waiting forever hides the real failure.
+/// The kernel or forwarder serving this channel is its only peer. Other
+/// instances may start and finish independently.
 template <typename T>
 void check_kernel_can_still_serve(const base_queue<T>& queue,
                                   const char* waiting_for,
@@ -427,14 +402,9 @@ void check_kernel_can_still_serve(const base_queue<T>& queue,
                                       const) {
   // A blocked poll yields before returning its readiness snapshot. The
   // kernel may complete its final transfer and finish during that yield.
-  const bool unservable =
-      queue.is_kernel_done() ||
-      (queue.is_kernel_bound() && every_frt_instance_finished());
-  if (unservable && (queue.*is_blocked)()) {
+  if (queue.peer_done() && (queue.*is_blocked)()) {
     LOG(FATAL) << "channel '" << queue.get_name() << "' is still "
-               << waiting_for
-               << " after every kernel instance finished; the kernel stopped "
-                  "before the transfer completed";
+               << waiting_for << " after its peer finished the transaction";
   }
 }
 
@@ -1015,9 +985,9 @@ template <typename T>
 class stream_copy {
  public:
   explicit stream_copy(const std::string& name)
-      : queue_(kDepth, name + ".copy"), path_(queue_.get_frt_stream().path()) {}
+      : queue(std::make_shared<frt_queue<elem_t<T>>>(kDepth, name + ".copy")) {}
 
-  const std::string& path() const { return path_; }
+  const std::shared_ptr<frt_queue<elem_t<T>>> queue;
 
   void push(const elem_t<T>& elem) {
     if (elem.eot) return;
@@ -1038,53 +1008,54 @@ class stream_copy {
   // The instance drains the copy on a thread of its own from the moment it
   // runs, so waiting here for room never waits on another task.
   void put(const elem_t<T>& elem) {
-    while (queue_.full()) std::this_thread::yield();
-    queue_.push(elem);
+    while (queue->full()) std::this_thread::yield();
+    queue->push(elem);
   }
 
-  frt_queue<elem_t<T>> queue_;
-  const std::string path_;
   std::mutex mtx_;
   bool closed_ = false;
 };
 
-// One stream a recorded invoke touches (see `hybrid_run`). `frt_path`
-// binds the stream itself. `forwarded_path` binds a fresh kernel queue
+// One stream a recorded invoke touches (see `hybrid_run`). `queue`
+// binds the stream itself. `forward` binds a fresh kernel queue
 // and supplies the task that drains the writer into the reader. The
 // kernel marks every output beat with TLAST, which software must strip.
 // In the other direction, the ring needs the final data element count.
 // `close` tells the AI Engine simulator that a software input has ended.
 // `copy` starts a `stream_copy` of what tasks push on the stream, or with
-// `reads` of what they pop from it, and returns its path and the function
+// `reads` of what they pop from it, and returns its queue and the function
 // that closes it.
 struct stream_use {
   std::string name;  // compiler crossing, empty for an internal stream
   bool task_reads;
-  std::function<std::string()> frt_path;
-  std::function<std::string(std::function<void()>& forward,
-                            std::function<bool()> done,
-                            std::function<void(uint64_t)> moved)>
-      forwarded_path;
+  using Queue = std::shared_ptr<type_erased_queue>;
+  Queue queue;
+  std::function<Queue(std::function<void()>& forward,
+                      std::function<void(uint64_t)> moved)>
+      forward;
   std::function<void()> close;
-  std::function<std::pair<std::string, std::function<void()>>(bool reads)> copy;
+  std::function<std::pair<Queue, std::function<void()>>(bool reads)> copy;
 };
 
 struct stream_access {
   template <typename T>
   static uint64_t drain(base_queue<elem_t<T>>& src, base_queue<elem_t<T>>& dst,
-                        const std::function<bool()>& done, bool strip_eot) {
+                        bool strip_eot) {
     uint64_t count = 0;
     for (;;) {
       while (src.empty()) {
         // The writer can publish its last element between the empty poll
         // and completion. Check the queue again after acquiring completion.
-        if (done() && src.empty()) return count;
+        if (src.peer_done() && src.empty()) return count;
         yield(src.get_name(), "empty");
       }
       auto elem = src.pop();
       note_poll_progress();
       if (strip_eot) elem.eot = false;
-      while (dst.full()) yield(dst.get_name(), "full");
+      while (dst.full()) {
+        check_kernel_can_still_serve(dst, "full", &type_erased_queue::full);
+        yield(dst.get_name(), "full");
+      }
       dst.push(elem);
       note_poll_progress();
       if (!elem.eot) ++count;
@@ -1096,23 +1067,21 @@ struct stream_access {
     const std::string name = stream.get_queue().get_name();
     return {name,
             task_reads,
-            [stream] { return stream.get_queue().get_frt_stream().path(); },
+            stream.queue,
             [stream, name, task_reads](std::function<void()>& forward,
-                                       std::function<bool()> done,
                                        std::function<void(uint64_t)> moved) {
               auto beats = std::make_shared<frt_queue<elem_t<T>>>(
                   kHybridForwardDepth, name + ".beats");
-              forward = [stream, task_reads, beats, done = std::move(done),
-                         moved = std::move(moved)] {
+              forward = [stream, task_reads, beats, moved = std::move(moved)] {
                 auto& queue = stream.get_queue();
                 if (task_reads) {
-                  drain(*beats, queue, done, /*strip_eot=*/true);
-                  queue.mark_kernel_done();
+                  drain(*beats, queue, /*strip_eot=*/true);
+                  queue.mark_peer_done();
                 } else {
-                  moved(drain(queue, *beats, done, /*strip_eot=*/false));
+                  moved(drain(queue, *beats, /*strip_eot=*/false));
                 }
               };
-              return beats->get_frt_stream().path();
+              return beats;
             },
             [stream, name] {
               while (stream.get_queue().full()) yield(name, "full");
@@ -1122,7 +1091,7 @@ struct stream_access {
               auto copy = std::make_shared<stream_copy<T>>(name);
               stream.get_queue().set_recorder(
                   [copy](const elem_t<T>& elem) { copy->push(elem); }, reads);
-              return std::make_pair(copy->path(), std::function<void()>([copy] {
+              return std::make_pair(copy->queue, std::function<void()>([copy] {
                                       copy->close();
                                     }));
             }};
@@ -1195,7 +1164,7 @@ void record_streams(const V& value, std::vector<stream_use>& out) {
   }
 }
 
-// Any simulation depth: a `tapa::hls::stream` must reach `get_frt_stream`,
+// Any simulation depth: a `tapa::hls::stream` must reach `frt_path`,
 // which rejects it, rather than bind as a scalar.
 #define TAPA_DEFINE_DEVICE_ACCESSOR(io, arg_ref)                              \
   template <typename T, uint64_t N, uint64_t SD, typename U>                  \
@@ -1203,8 +1172,7 @@ void record_streams(const V& value, std::vector<stream_use>& out) {
     static io##stream<T> access(stream<U, N, SD> arg_ref arg) { return arg; } \
     static void access(frt::Instance& instance, int& idx,                     \
                        stream<U, N, SD> arg_ref arg) {                        \
-      return instance.SetStreamArg(idx++,                                     \
-                                   arg.get_queue().get_frt_stream().path());  \
+      return instance.SetStreamArg(idx++, arg.queue);                         \
     }                                                                         \
   };
 
@@ -1220,7 +1188,7 @@ template <typename T>
 struct accessor<istream<T>&, istream<T>&> {
   static istream<T> access(istream<T>& arg) { return arg; }
   static void access(frt::Instance& instance, int& idx, istream<T>& arg) {
-    instance.SetStreamArg(idx++, arg.get_queue().get_frt_stream().path());
+    instance.SetStreamArg(idx++, arg.queue);
   }
 };
 
@@ -1228,75 +1196,73 @@ template <typename T>
 struct accessor<ostream<T>&, ostream<T>&> {
   static ostream<T> access(ostream<T>& arg) { return arg; }
   static void access(frt::Instance& instance, int& idx, ostream<T>& arg) {
-    instance.SetStreamArg(idx++, arg.get_queue().get_frt_stream().path());
+    instance.SetStreamArg(idx++, arg.queue);
   }
 };
 
-#define TAPA_DEFINE_ACCESSOR(io)                                             \
-  /* A frame view takes exactly the lane an element port would bind. */      \
-  template <typename T, uint64_t F, typename Arg>                            \
-  struct accessor<io##frames<T, F>&, Arg> {                                  \
-    static io##frames<T, F> access(Arg&& arg) {                              \
-      if constexpr (std::is_same_v<std::decay_t<Arg>, io##frames<T, F>>) {   \
-        return arg;                                                          \
-      } else {                                                               \
-        return io##frames<T, F>(                                             \
-            accessor<io##stream<T>&, Arg>::access(std::forward<Arg>(arg)));  \
-      }                                                                      \
-    }                                                                        \
-  };                                                                         \
-                                                                             \
-  /* param = i/ostream, arg = streams */                                     \
-  template <typename T, uint64_t length, uint64_t depth, uint64_t SD>        \
-  struct accessor<io##stream<T>&, streams<T, length, depth, SD>&> {          \
-    static io##stream<T> access(streams<T, length, depth, SD>& arg) {        \
-      return arg.access_as_##io##stream();                                   \
-    }                                                                        \
-    static void access(frt::Instance& instance, int& idx,                    \
-                       streams<T, length, depth, SD>& arg) {                 \
-      return instance.SetStreamArg(                                          \
-          idx++, access(arg).get_queue().get_frt_stream().path());           \
-    }                                                                        \
-  };                                                                         \
-                                                                             \
-  /* param = i/ostream, arg = i/ostreams */                                  \
-  template <typename T, uint64_t length>                                     \
-  struct accessor<io##stream<T>&, io##streams<T, length>&> {                 \
-    static io##stream<T> access(io##streams<T, length>& arg) {               \
-      return arg.access();                                                   \
-    }                                                                        \
-  };                                                                         \
-                                                                             \
-  /* param = i/ostreams, arg = streams */                                    \
-  template <typename T, uint64_t param_length, uint64_t arg_length,          \
-            uint64_t depth, uint64_t SD>                                     \
-  struct accessor<io##streams<T, param_length>&,                             \
-                  streams<T, arg_length, depth, SD>&> {                      \
-    static io##streams<T, param_length> access(                              \
-        streams<T, arg_length, depth, SD>& arg) {                            \
-      return arg.template access_slice<io##streams, param_length>(           \
-          arg.io##stream_access_pos_, #io "stream");                         \
-    }                                                                        \
-    template <typename Instance>                                             \
-    static void access(Instance& instance, int& idx,                         \
-                       streams<T, arg_length, depth, SD>& arg) {             \
-      auto slice = access(arg);                                              \
-      for (uint64_t i = 0; i < param_length; ++i) {                          \
-        instance.SetStreamArg(idx++,                                         \
-                              slice[i].get_queue().get_frt_stream().path()); \
-      }                                                                      \
-    }                                                                        \
-  };                                                                         \
-                                                                             \
-  /* param = i/ostreams, arg = i/ostreams */                                 \
-  template <typename T, uint64_t param_length, uint64_t arg_length>          \
-  struct accessor<io##streams<T, param_length>&,                             \
-                  io##streams<T, arg_length>&> {                             \
-    static io##streams<T, param_length> access(                              \
-        io##streams<T, arg_length>& arg) {                                   \
-      return arg.template access_slice<io##streams, param_length>(           \
-          arg.access_pos_, #io "stream", arg.length);                        \
-    }                                                                        \
+#define TAPA_DEFINE_ACCESSOR(io)                                            \
+  /* A frame view takes exactly the lane an element port would bind. */     \
+  template <typename T, uint64_t F, typename Arg>                           \
+  struct accessor<io##frames<T, F>&, Arg> {                                 \
+    static io##frames<T, F> access(Arg&& arg) {                             \
+      if constexpr (std::is_same_v<std::decay_t<Arg>, io##frames<T, F>>) {  \
+        return arg;                                                         \
+      } else {                                                              \
+        return io##frames<T, F>(                                            \
+            accessor<io##stream<T>&, Arg>::access(std::forward<Arg>(arg))); \
+      }                                                                     \
+    }                                                                       \
+  };                                                                        \
+                                                                            \
+  /* param = i/ostream, arg = streams */                                    \
+  template <typename T, uint64_t length, uint64_t depth, uint64_t SD>       \
+  struct accessor<io##stream<T>&, streams<T, length, depth, SD>&> {         \
+    static io##stream<T> access(streams<T, length, depth, SD>& arg) {       \
+      return arg.access_as_##io##stream();                                  \
+    }                                                                       \
+    static void access(frt::Instance& instance, int& idx,                   \
+                       streams<T, length, depth, SD>& arg) {                \
+      return instance.SetStreamArg(idx++, access(arg).queue);               \
+    }                                                                       \
+  };                                                                        \
+                                                                            \
+  /* param = i/ostream, arg = i/ostreams */                                 \
+  template <typename T, uint64_t length>                                    \
+  struct accessor<io##stream<T>&, io##streams<T, length>&> {                \
+    static io##stream<T> access(io##streams<T, length>& arg) {              \
+      return arg.access();                                                  \
+    }                                                                       \
+  };                                                                        \
+                                                                            \
+  /* param = i/ostreams, arg = streams */                                   \
+  template <typename T, uint64_t param_length, uint64_t arg_length,         \
+            uint64_t depth, uint64_t SD>                                    \
+  struct accessor<io##streams<T, param_length>&,                            \
+                  streams<T, arg_length, depth, SD>&> {                     \
+    static io##streams<T, param_length> access(                             \
+        streams<T, arg_length, depth, SD>& arg) {                           \
+      return arg.template access_slice<io##streams, param_length>(          \
+          arg.io##stream_access_pos_, #io "stream");                        \
+    }                                                                       \
+    template <typename Instance>                                            \
+    static void access(Instance& instance, int& idx,                        \
+                       streams<T, arg_length, depth, SD>& arg) {            \
+      auto slice = access(arg);                                             \
+      for (uint64_t i = 0; i < param_length; ++i) {                         \
+        instance.SetStreamArg(idx++, slice[i].queue);                       \
+      }                                                                     \
+    }                                                                       \
+  };                                                                        \
+                                                                            \
+  /* param = i/ostreams, arg = i/ostreams */                                \
+  template <typename T, uint64_t param_length, uint64_t arg_length>         \
+  struct accessor<io##streams<T, param_length>&,                            \
+                  io##streams<T, arg_length>&> {                            \
+    static io##streams<T, param_length> access(                             \
+        io##streams<T, arg_length>& arg) {                                  \
+      return arg.template access_slice<io##streams, param_length>(          \
+          arg.access_pos_, #io "stream", arg.length);                       \
+    }                                                                       \
   };
 
 TAPA_DEFINE_ACCESSOR(i)

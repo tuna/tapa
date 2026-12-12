@@ -109,15 +109,12 @@ struct accessor<T, seq> {
 void* allocate(size_t length);
 void deallocate(void* addr, size_t length);
 
-// Runs the kernel instance as a task; `on_finish` runs once it finished.
+// Runs the kernel instance as a task.
 template <typename InstancePtr>
-void schedule_frt_instance(InstancePtr instance,
-                           std::function<void()> on_finish = {}) {
+void schedule_frt_instance(InstancePtr instance) {
   schedule_cleanup([instance]() { instance->Kill(); });
-  // Counted before the task is queued so a producer that blocks first sees
-  // an instance in flight rather than "everything finished".
   note_frt_instance_scheduled();
-  schedule(/*detach=*/false, [instance, on_finish]() {
+  schedule(/*detach=*/false, [instance]() {
     instance->WriteToDevice();
     instance->Exec();
     instance->ReadFromDevice();
@@ -126,7 +123,6 @@ void schedule_frt_instance(InstancePtr instance,
     }
     instance->Finish();
     note_frt_instance_finished();
-    if (on_finish) on_finish();
   });
 }
 
