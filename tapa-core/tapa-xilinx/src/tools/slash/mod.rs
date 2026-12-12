@@ -132,6 +132,15 @@ fn prepare_link(job: &SlashLinkJob) -> Result<PreparedLink> {
     if let Some(parent) = output.parent() {
         fs_err::create_dir_all(parent)?;
     }
+    // A caller can reuse the staged XDC. Capture it before refreshing
+    // the work tree, and never open the source itself for truncation.
+    let staged_xdc = if let Some(source) = floorplan_xdc {
+        let staged = tempfile::NamedTempFile::new_in(&work)?;
+        fs_err::copy(source, staged.path())?;
+        Some(staged)
+    } else {
+        None
+    };
     let ip = work.join("ip");
     let solution = work
         .parent()
@@ -167,16 +176,15 @@ fn prepare_link(job: &SlashLinkJob) -> Result<PreparedLink> {
     fs_err::write(&hook, hooks::pre_synth_hook(&hbm_indices))?;
     fs_err::write(
         &place_hook,
-        hooks::pre_place_hook(floorplan_xdc.is_some(), !hbm_indices.is_empty()),
+        hooks::pre_place_hook(staged_xdc.is_some(), !hbm_indices.is_empty()),
     )?;
-    let floorplan_xdc = floorplan_xdc
-        .as_ref()
-        .map(|source| {
-            let destination = work.join(hooks::FLOORPLAN_XDC_NAME);
-            fs_err::copy(source, &destination)?;
-            Ok::<_, XilinxError>(destination)
-        })
-        .transpose()?;
+    let floorplan_xdc = if let Some(staged) = staged_xdc {
+        let destination = work.join(hooks::FLOORPLAN_XDC_NAME);
+        staged.persist(&destination).map_err(|error| error.error)?;
+        Some(destination)
+    } else {
+        None
+    };
     let timing_report = match job.mode {
         SlashLinkMode::Hardware => Some(routed_timing_report(&output)?),
         SlashLinkMode::Simulation => None,
@@ -524,7 +532,7 @@ mod tests {
         let config_text = fs_err::read_to_string(fixture("vadd-config.cfg")).expect("config");
         fs_err::write(&config, config_text.replace("300000000", "400000000"))
             .expect("400 MHz config");
-        let job = SlashLinkJob {
+        let mut job = SlashLinkJob {
             platform: service(),
             package: fixture("vadd-package.zip"),
             config,
@@ -566,6 +574,13 @@ mod tests {
         assert!(config.contains("freqhz=400000000"));
         assert!(work.join("ip").join("component.xml").is_file());
         assert_registered_placement_hooks(&work);
+
+        job.floorplan_xdc = prepared.floorplan_xdc;
+        prepare_link(&job).expect("reuse staged floorplan");
+        assert_eq!(
+            fs_err::read(work.join("floorplan.xdc")).expect("staged floorplan"),
+            b"# floorplan\n"
+        );
     }
 
     #[test]
