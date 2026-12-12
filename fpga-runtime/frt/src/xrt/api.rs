@@ -12,7 +12,7 @@ use crate::error::{FrtError, Result};
 pub type Handle = *mut c_void;
 
 /// Fails with what XRT was asked to do when a call returns non-zero.
-pub(super) fn check(rc: c_int, action: &str) -> Result<()> {
+pub(super) fn check(rc: c_int, action: impl std::fmt::Display) -> Result<()> {
     if rc == 0 {
         Ok(())
     } else {
@@ -22,7 +22,7 @@ pub(super) fn check(rc: c_int, action: &str) -> Result<()> {
     }
 }
 
-fn non_null(handle: Handle, action: &str) -> Result<Handle> {
+fn non_null(handle: Handle, action: impl std::fmt::Display) -> Result<Handle> {
     if handle.is_null() {
         Err(FrtError::Xrt(format!("cannot {action}")))
     } else {
@@ -44,7 +44,7 @@ impl<R> Owned<R> {
     pub(super) unsafe fn new(
         handle: Handle,
         close: unsafe extern "C" fn(Handle) -> R,
-        action: &str,
+        action: impl std::fmt::Display,
     ) -> Result<Self> {
         Ok(Self {
             handle: non_null(handle, action)?,
@@ -145,9 +145,9 @@ impl Api {
         };
         // SAFETY: live device, loaded UUID, and valid C string.
         let kernel = unsafe { open(device.raw(), uuid.as_ptr(), c_name.as_ptr()) };
+        let action = format_args!("open kernel `{name}`");
         // SAFETY: fresh kernel, closed before its device.
-        let kernel =
-            unsafe { Owned::new(kernel, self.kernel_close, &format!("open kernel `{name}`")) }?;
+        let kernel = unsafe { Owned::new(kernel, self.kernel_close, action) }?;
         // SAFETY: live kernel.
         let run = unsafe { (self.run_open)(kernel.raw()) };
         // SAFETY: fresh run, closed before its kernel.
@@ -169,7 +169,7 @@ impl Api {
             Owned::new(
                 graph,
                 self.graph_close,
-                &format!("open AI Engine graph `{name}`"),
+                format_args!("open AI Engine graph `{name}`"),
             )
         }
     }
@@ -181,15 +181,15 @@ impl Api {
         device: &Owned,
         bytes: usize,
         group: u32,
-        name: &str,
+        name: impl std::fmt::Display,
     ) -> Result<(Owned, Handle)> {
         // SAFETY: the caller holds the device open for the buffer's life.
         let handle = unsafe { (self.bo_alloc)(device.raw(), bytes, 0, group) };
         // SAFETY: a newly allocated XRT buffer with its matching closer.
-        let bo = unsafe { Owned::new(handle, self.bo_free, &format!("allocate {name}")) }?;
+        let bo = unsafe { Owned::new(handle, self.bo_free, format_args!("allocate {name}")) }?;
         // SAFETY: live buffer handle.
         let map = unsafe { (self.bo_map)(bo.raw()) };
-        Ok((bo, non_null(map, &format!("map {name}"))?))
+        Ok((bo, non_null(map, format_args!("map {name}"))?))
     }
 }
 

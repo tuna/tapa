@@ -70,7 +70,7 @@ pub struct VrtDevice {
 // same caller-lifetime contract as XRT's raw buffer bindings.
 unsafe impl Send for VrtDevice {}
 
-fn check(rc: c_int, action: &str) -> Result<()> {
+fn check(rc: c_int, action: impl std::fmt::Display) -> Result<()> {
     if rc == 0 {
         return Ok(());
     }
@@ -164,7 +164,7 @@ impl VrtDevice {
             let rc = unsafe {
                 (api.design_write_file)(fd, device_index, path.as_ptr(), vbin.shell as u8)
             };
-            check(rc, &format!("program PDI `{}`", pdi.display()))?;
+            check(rc, format_args!("program PDI `{}`", pdi.display()))?;
         }
         std::thread::sleep(PROGRAM_SETTLE);
         this.program_clock(vbin.clock_frequency_hz)?;
@@ -407,7 +407,7 @@ impl Backend for VrtDevice {
                 &raw mut handle,
             )
         };
-        check(rc, &format!("allocate buffer argument {index}"))?;
+        check(rc, format_args!("allocate buffer argument {index}"))?;
         if handle.is_null() {
             return Err(FrtError::Vrt(format!(
                 "vrtd returned no buffer for argument {index}"
@@ -453,7 +453,10 @@ impl Backend for VrtDevice {
                 .map_err(|error| FrtError::Vrt(format!("buffer argument {index}: {error}")))?;
             // SAFETY: live buffer; offset zero and size are within its map.
             let rc = unsafe { (self.api.buffer_sync_to_device)(binding.handle, 0, size) };
-            check(rc, &format!("write buffer argument {index} to the device"))?;
+            check(
+                rc,
+                format_args!("write buffer argument {index} to the device"),
+            )?;
         }
         Ok(())
     }
@@ -467,7 +470,10 @@ impl Backend for VrtDevice {
                 .map_err(|error| FrtError::Vrt(format!("buffer argument {index}: {error}")))?;
             // SAFETY: live buffer; offset zero and size are within its map.
             let rc = unsafe { (self.api.buffer_sync_from_device)(binding.handle, 0, size) };
-            check(rc, &format!("read buffer argument {index} from the device"))?;
+            check(
+                rc,
+                format_args!("read buffer argument {index} from the device"),
+            )?;
             // SAFETY: the live C handle owns its staging pointer.
             let staging = unsafe { (*binding.handle).buf.cast::<u8>() };
             // SAFETY: the caller keeps ptr writable for bytes, and the device

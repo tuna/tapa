@@ -82,7 +82,7 @@ pub(super) fn update_rtps(
         let rc = unsafe {
             (api.graph_update_rtp)(graph, alias.as_ptr(), value.as_ptr().cast(), value.len())
         };
-        check(rc, &format!("update runtime parameter `{}`", rtp.alias))?;
+        check(rc, format_args!("update runtime parameter `{}`", rtp.alias))?;
     }
     Ok(())
 }
@@ -311,11 +311,11 @@ impl XrtDevice {
             };
             // SAFETY: live buffer handle of `bytes` bytes.
             let rc = unsafe { (self.api.bo_sync)(binding.bo.raw(), SYNC_FROM_DEVICE, bytes, 0) };
-            check(rc, &format!("read argument {index} from the device"))?;
+            check(rc, format_args!("read argument {index} from the device"))?;
             if binding.staged {
                 // SAFETY: `ptr` holds `bytes` writable bytes.
                 let rc = unsafe { (self.api.bo_read)(binding.bo.raw(), ptr.cast(), bytes, 0) };
-                check(rc, &format!("unstage argument {index}"))?;
+                check(rc, format_args!("unstage argument {index}"))?;
             }
         }
         Ok(())
@@ -535,7 +535,7 @@ impl Device for XrtDevice {
             Owned::new(
                 bo,
                 self.api.bo_free,
-                &format!("allocate the buffer of argument {index}"),
+                format_args!("allocate the buffer of argument {index}"),
             )
         }?;
         // Bind now rather than in `exec`: XRT derives the buffer's bank from
@@ -543,7 +543,7 @@ impl Device for XrtDevice {
         // SAFETY: live run and buffer handles; a buffer argument reads a
         // buffer handle.
         let rc = unsafe { (self.api.run_set_arg)(self.run.raw(), arg, bo.raw()) };
-        check(rc, &format!("bind argument {index}"))?;
+        check(rc, format_args!("bind argument {index}"))?;
         self.buffers
             .insert(index, BufferBinding { host, bo, staged });
         Ok(())
@@ -569,11 +569,11 @@ impl Device for XrtDevice {
             if binding.staged {
                 // SAFETY: `ptr` holds `bytes` bytes; live buffer handle.
                 let rc = unsafe { (self.api.bo_write)(binding.bo.raw(), ptr.cast(), bytes, 0) };
-                check(rc, &format!("stage argument {index}"))?;
+                check(rc, format_args!("stage argument {index}"))?;
             }
             // SAFETY: live buffer handle of `bytes` bytes.
             let rc = unsafe { (self.api.bo_sync)(binding.bo.raw(), SYNC_TO_DEVICE, bytes, 0) };
-            check(rc, &format!("write argument {index} to the device"))?;
+            check(rc, format_args!("write argument {index} to the device"))?;
         }
         Ok(())
     }
@@ -617,7 +617,7 @@ impl Device for XrtDevice {
                             (self.api.run_set_arg)(self.run.raw(), index, v)
                         },
                     };
-                    check(rc, &format!("set scalar argument {}", arg.id))?;
+                    check(rc, format_args!("set scalar argument {}", arg.id))?;
                     values.insert(arg.id, raw);
                 }
                 ArgKind::Mmap { .. } => {

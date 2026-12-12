@@ -258,7 +258,8 @@ impl Device for XrtAieTopDevice {
                         frames.len(),
                     )
                 };
-                check(rc, &format!("read the frame count of `{}`", pump.gmio.name))?;
+                let name = &pump.gmio.name;
+                check(rc, format_args!("read the frame count of `{name}`"))?;
                 let frames = u64::from(u32::from_le_bytes(frames));
                 pump.frames
                     .wait_for(|| Ok(pump.delivered.load(Ordering::Acquire) - before >= frames))?;
@@ -363,12 +364,13 @@ fn set_drains(api: &Api, handle: Handle, drains: &[CString], on: bool) -> Result
 
 /// Moves one GMIO's frames until the device stops it.
 fn run_pump(api: &Api, gmio: &GmioApi, device: &Owned, pump: &Pump) -> Result<()> {
+    let name = &pump.gmio.name;
     let bytes = pump.gmio.transfer_words.get() as usize * 4;
     let (bo, map) = api.mapped_buffer(
         device,
         bytes,
         0,
-        &format!("the buffer of GMIO `{}`", pump.gmio.name),
+        format_args!("the buffer of GMIO `{name}`"),
     )?;
     let map = map.cast::<u8>();
     let transfer = |direction| -> Result<()> {
@@ -383,15 +385,15 @@ fn run_pump(api: &Api, gmio: &GmioApi, device: &Owned, pump: &Pump) -> Result<()
                 0,
             )
         };
-        check(rc, &format!("post a transfer on GMIO `{}`", pump.gmio.name))?;
+        check(rc, format_args!("post a transfer on GMIO `{name}`"))?;
         // SAFETY: live device; a valid C string.
         let rc = unsafe { (gmio.wait)(device.raw(), pump.name.as_ptr()) };
-        check(rc, &format!("wait for GMIO `{}`", pump.gmio.name))
+        check(rc, format_args!("wait for GMIO `{name}`"))
     };
     let sync = |direction| {
         // SAFETY: live buffer handle; the range is the whole buffer.
         let rc = unsafe { (api.bo_sync)(bo.raw(), direction, bytes, 0) };
-        check(rc, &format!("sync the buffer of GMIO `{}`", pump.gmio.name))
+        check(rc, format_args!("sync the buffer of GMIO `{name}`"))
     };
     // The host owns the mapping only between completed transfers.
     if pump.gmio.input {

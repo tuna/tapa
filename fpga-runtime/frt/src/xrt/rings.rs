@@ -55,7 +55,7 @@ fn read_register(api: &Api, kernel: Handle, offset: u32) -> Result<u32> {
     let mut value = 0;
     // SAFETY: live kernel opened for exclusive access. XRT writes one word.
     let rc = unsafe { (api.kernel_read_register)(kernel, offset, &raw mut value) };
-    check(rc, &format!("read the kernel register at {offset:#x}"))?;
+    check(rc, format_args!("read the kernel register at {offset:#x}"))?;
     Ok(value)
 }
 
@@ -67,7 +67,7 @@ impl RingAccess for Access {
     fn write_register(&self, offset: u32, value: u32) -> Result<()> {
         // SAFETY: live kernel opened for exclusive access.
         let rc = unsafe { (self.api.kernel_write_register)(self.kernel.raw(), offset, value) };
-        check(rc, &format!("write the kernel register at {offset:#x}"))
+        check(rc, format_args!("write the kernel register at {offset:#x}"))
     }
 
     fn write_ring(&self, at: usize, data: &[u8]) -> Result<()> {
@@ -167,13 +167,14 @@ impl XrtRing {
         let bytes = layout.ring_bytes();
         // SAFETY: live kernel handle; a valid argument index.
         let group = unsafe { (api.kernel_arg_group_id)(kernel, index) };
+        let name = &arg.name;
         let group = u32::try_from(group)
-            .map_err(|e| FrtError::Xrt(format!("the ring of `{}` has no bank: {e}", arg.name)))?;
+            .map_err(|e| FrtError::Xrt(format!("the ring of `{name}` has no bank: {e}")))?;
         let (bo, map) =
-            api.mapped_buffer(device, bytes, group, &format!("the ring of `{}`", arg.name))?;
+            api.mapped_buffer(device, bytes, group, format_args!("the ring of `{name}`"))?;
         // SAFETY: live run and buffer handles. A buffer argument reads a buffer handle.
         let rc = unsafe { (api.run_set_arg)(run.raw(), index, bo.raw()) };
-        check(rc, &format!("bind the ring of `{}`", arg.name))?;
+        check(rc, format_args!("bind the ring of `{name}`"))?;
         Ok(Self {
             host_arg,
             pump: Arc::new(RingPump::new(layout, ring.port, start)),
