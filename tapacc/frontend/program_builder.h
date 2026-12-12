@@ -166,6 +166,8 @@ class ProgramBuilder {
     // find (and identically guard) the shared header that defines the
     // pattern.
     std::string primary_key;
+    // The parameter in the primary that each concrete parameter expands.
+    std::vector<unsigned> primary_params;
     std::string name;        // graph key: plain name, mangled for specs
     std::string plain_name;  // unqualified name
     std::string readable_name;
@@ -237,7 +239,7 @@ class ProgramBuilder {
   int RegisterTu(const std::string& file);
   int TuOf(const std::string& file) const;
   void Fail(std::string message);
-  bool ApplyTaskTargets();
+  bool ApplyTaskAnnotations();
   bool PropagateAie(MergedTask& top, bool aie_top);
   bool ResolveHierarchy(const std::string& top_key, bool aie_top);
   std::string ScannedTus() const;

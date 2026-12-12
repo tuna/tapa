@@ -553,6 +553,44 @@ constexpr char kTemplate[] = R"cpp(
   }
 )cpp";
 
+TEST(Merge, PrimaryAnnotationsFollowEachExpandedParameter) {
+  const auto run =
+      RunTwoTus("primary_annotations", R"cpp(
+                  void Feed(int n, tapa::ostream<int>& out) {
+                    for (int i = 0; i < 8; ++i) out.write(n);
+                  }
+                  template <class... T>
+                  void Read(tapa::istream<T>&... inputs, int n) {
+                    for (int i = 0; i < n; ++i) (inputs.read(), ...);
+                  }
+                  void Top(int n) {
+                    tapa::stream<int, 8> a, b;
+                    tapa::task()
+                        .invoke(Feed, n, a)
+                        .invoke(Feed, n, b)
+                        .invoke(Read<int, int>, a, b, 8);
+                  }
+                )cpp",
+                R"cpp(
+                  template <class... U>
+                  [[tapa::target("aie")]]
+                  void Read([[tapa::frame(8)]] tapa::istream<U>&..., int);
+                )cpp",
+                "Top");
+  ASSERT_TRUE(run.ok) << (run.diags.empty() ? run.json : run.diags.front());
+  const auto tasks = nlohmann::json::parse(run.json).at("tasks");
+  ASSERT_EQ(tasks.size(), 3u);
+  for (const auto& [name, task] : tasks.items()) {
+    if (name == "Top" || name == "Feed") continue;
+    EXPECT_EQ(task.at("synth"), "aie");
+    const auto& ports = task.at("ports");
+    ASSERT_EQ(ports.size(), 3u);
+    EXPECT_EQ(ports.at(0).at("frame"), 8);
+    EXPECT_EQ(ports.at(1).at("frame"), 8);
+    EXPECT_FALSE(ports.at(2).contains("frame"));
+  }
+}
+
 TEST(Merge, TemplateSpecializationSightedInBothTusMerges) {
   // TU A's top instantiates Pass<float>; TU B's (unreached) upper task
   // instantiates it too. One merged task under its mangled key, whose

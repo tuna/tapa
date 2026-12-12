@@ -179,6 +179,15 @@ ProgramBuilder::DefSighting ProgramBuilder::MakeFacts(
     if (const clang::FunctionDecl* pattern =
             def->getTemplateInstantiationPattern()) {
       sighting.primary_key = names.Get(pattern).key;
+      // Substitution retains the source location of each parameter, even
+      // when the selected declaration renames it or expands a pack.
+      std::map<clang::SourceLocation, unsigned> positions;
+      for (const auto* decl : pattern->redecls())
+        for (const auto* param : decl->parameters())
+          positions.emplace(param->getLocation(),
+                            param->getFunctionScopeIndex());
+      for (const auto* param : def->parameters())
+        sighting.primary_params.push_back(positions.at(param->getLocation()));
     }
   }
   sighting.name = sighting.is_spec ? name.mangled : name.plain;
@@ -319,7 +328,7 @@ void ProgramBuilder::SetTaskTargets(
   task_targets_ = std::move(targets);
 }
 
-bool ProgramBuilder::ApplyTaskTargets() {
+bool ProgramBuilder::ApplyTaskAnnotations() {
   // A `--task-target` mapping wins over the source attribute, so one source
   // builds both PL-only and PL+AI Engine. It is applied to every sighting
   // before any merge rule reads a task's level or target.
@@ -340,13 +349,24 @@ bool ProgramBuilder::ApplyTaskTargets() {
       return false;
     }
   }
-  // An ignored task's body serves only as its software model. Neither
-  // discovery nor any graph check may follow its invokes.
   for (auto& [key, sightings] : defs_) {
-    const auto target = targets_.find(key);
+    // A specialization may inherit attributes from just one redeclaration.
+    // Bind the primary's merged annotations, including in a different TU.
+    const auto& spec = sightings.front();
+    for (unsigned i = 0; i < spec.primary_params.size(); ++i) {
+      for (auto* attrs : {&frame_sizes_, &ring_slots_}) {
+        const auto attr =
+            attrs->find({spec.primary_key, spec.primary_params[i]});
+        if (attr != attrs->end())
+          attrs->try_emplace(ParameterKey{key, i}, attr->second);
+      }
+    }
+    const auto target =
+        targets_.find(spec.primary_key.empty() ? key : spec.primary_key);
     for (auto& def : sightings) {
       if (!def.target && target != targets_.end())
         def.target = target->second.value;
+      // An ignored task's body serves only as its software model.
       if (def.target == SynthTarget::kIgnore) def.invokes.clear();
     }
   }
@@ -570,7 +590,7 @@ bool ProgramBuilder::MergeAndDiscover() {
     const auto name = generated(def.name);
     for (auto& sighting : sightings) sighting.name = name;
   }
-  if (!ApplyTaskTargets()) return false;
+  if (!ApplyTaskAnnotations()) return false;
 
   // An upper body becomes a shell in the mirror. Compare each TU's
   // selected invokes before taking the owner's graph and ring routes.
