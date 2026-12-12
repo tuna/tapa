@@ -47,28 +47,32 @@ pub struct PackArgs {
     pub custom_rtl: Vec<PathBuf>,
 }
 
-fn published_floorplan_xdc(work_dir: &Path, state: &WorkState) -> Result<()> {
-    if state.floorplan.is_none() {
-        return Ok(());
-    }
-    let path = work_dir.join(crate::steps::floorplan::FLOORPLAN_XDC);
-    if !path.is_file() {
-        return Err(CliError::MissingState {
-            name: "published floorplan constraints (rerun `tapa floorplan`)".to_string(),
-            path,
-        });
-    }
-    Ok(())
-}
-
-/// Dispatch packaging according to the target stored by `analyze`.
+/// Check and package the same synthesis snapshot for every target.
 pub fn run(args: &PackArgs, ctx: &CliContext) -> Result<()> {
     let state = work_io::load(&ctx.work_dir)?;
-    // Completed-synthesis and custom-RTL/floorplan validation lives in
-    // `PipelineStep::check` (chain.rs).
-    published_floorplan_xdc(&ctx.work_dir, &state)?;
-    // The graph's `target` is the single home of the flow; this exhaustive
-    // match is the dispatch site a new `Target` variant would break.
+    if !state.flow.synthed {
+        return Err(CliError::MissingState {
+            name: "completed synthesis (run `tapa synth` first)".into(),
+            path: work_io::path_in(&ctx.work_dir),
+        });
+    }
+    if state.floorplan.is_some() {
+        // An overlay could change the cell names the placement constrains.
+        if !args.custom_rtl.is_empty() {
+            return Err(CliError::InvalidArg(
+                "`--custom-rtl` cannot modify RTL after floorplanning; omit it or rerun \
+                 synthesis and packaging without the active floorplan"
+                    .into(),
+            ));
+        }
+        let path = ctx.work_dir.join(crate::steps::floorplan::FLOORPLAN_XDC);
+        if !path.is_file() {
+            return Err(CliError::MissingState {
+                name: "published floorplan constraints (rerun `tapa floorplan`)".into(),
+                path,
+            });
+        }
+    }
     match state.graph.target {
         Target::XilinxVitis => pack_vitis(args, ctx, &state),
         Target::XilinxSlash => pack_slash(args, ctx, state),
@@ -524,20 +528,19 @@ mod tests {
         work_io::store(dir.path(), &state).expect("store");
 
         let args = parse_pack(&[]);
-        let error = crate::chain::validate_pipeline_step(
-            crate::chain::PipelineStep::Pack(&args),
-            &ctx_at(dir.path()),
-        )
-        .expect_err("pack must not consume partial synthesis outputs");
+        let error = run(&args, &ctx_at(dir.path()))
+            .expect_err("pack must not consume partial synthesis outputs");
         assert!(
-            matches!(error, CliError::MissingState { ref name, .. } if name.contains("synthesis")),
+            matches!(error, CliError::MissingState { ref name, ref path }
+                if name == "completed synthesis (run `tapa synth` first)"
+                    && path == &work_io::path_in(dir.path())),
             "got {error}",
         );
     }
 
     #[test]
     fn every_target_requires_the_active_floorplan_publication_marker() {
-        for target in [Target::XilinxVitis, Target::XilinxHls] {
+        for target in [Target::XilinxVitis, Target::XilinxHls, Target::XilinxSlash] {
             let dir = tempfile::tempdir().expect("tempdir");
             write_state(dir.path(), target);
             activate_floorplan(dir.path());
@@ -555,7 +558,7 @@ mod tests {
 
     #[test]
     fn every_target_rejects_custom_rtl_after_floorplanning() {
-        for target in [Target::XilinxVitis, Target::XilinxHls] {
+        for target in [Target::XilinxVitis, Target::XilinxHls, Target::XilinxSlash] {
             let dir = tempfile::tempdir().expect("tempdir");
             write_state(dir.path(), target);
             activate_floorplan(dir.path());
@@ -566,11 +569,8 @@ mod tests {
             .expect("write marker");
 
             let args = parse_pack(&["--custom-rtl", "replacement.v"]);
-            let error = crate::chain::validate_pipeline_step(
-                crate::chain::PipelineStep::Pack(&args),
-                &ctx_at(dir.path()),
-            )
-            .expect_err("post-floorplan RTL mutation must be rejected");
+            let error = run(&args, &ctx_at(dir.path()))
+                .expect_err("post-floorplan RTL mutation must be rejected");
 
             assert!(matches!(error, CliError::InvalidArg(ref message)
                 if message.contains("--custom-rtl") && message.contains("after floorplanning")));

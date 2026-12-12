@@ -7,7 +7,6 @@ pub mod aie_sim;
 
 use clap::Parser;
 
-use crate::chain::{run_pipeline_step, PipelineStep};
 use crate::context::CliContext;
 use crate::error::Result;
 use crate::steps::{analyze, pack, synth};
@@ -38,18 +37,12 @@ pub struct CompileArgs {
 }
 
 pub fn run_compile_composite(args: &CompileArgs, ctx: &mut CliContext) -> Result<()> {
+    analyze::run(&args.analyze, ctx)?;
     if let Some(sim) = args.aie_sim {
-        run_pipeline_step(PipelineStep::Analyze(&args.analyze), ctx)?;
         return aie_sim::package(sim, &args.synth, args.pack.output.as_deref(), ctx);
     }
-    for step in [
-        PipelineStep::Analyze(&args.analyze),
-        PipelineStep::Synth(&args.synth),
-        PipelineStep::Pack(&args.pack),
-    ] {
-        run_pipeline_step(step, ctx)?;
-    }
-    Ok(())
+    synth::run(&args.synth, ctx)?;
+    pack::run(&args.pack, ctx)
 }
 
 #[cfg(test)]

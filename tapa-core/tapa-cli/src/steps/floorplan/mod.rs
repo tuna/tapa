@@ -378,9 +378,12 @@ pub fn run(args: &FloorplanArgs, ctx: &CliContext) -> Result<()> {
     }
 
     let mut state = work_io::load(&ctx.work_dir)?;
-    // Completed-synthesis validation lives in `PipelineStep::check`
-    // (chain.rs). A program flag for the other backend is an error whether
-    // or not this run implements.
+    if !state.flow.synthed {
+        return Err(CliError::Floorplan(
+            "run `synth` before `floorplan`: the placement needs per-task areas".into(),
+        ));
+    }
+    // Reject program flags for the other backend even without implementation.
     let implementation_target = if args.run_impl || args.dse {
         Some(implementation::validate_target(&state, args)?)
     } else {
@@ -1045,12 +1048,11 @@ mod tests {
         let mut state = synthed_vadd_state();
         state.flow.synthed = false;
         work_io::store(dir.path(), &state).expect("store");
-        let args = test_args();
-        let err = crate::chain::validate_pipeline_step(
-            crate::chain::PipelineStep::Floorplan(&args),
-            &ctx_at(dir.path()),
-        )
-        .expect_err("must require synth");
-        assert!(matches!(err, CliError::Floorplan(_)));
+        let error = run(&test_args(), &ctx_at(dir.path())).expect_err("must require synth");
+        assert!(matches!(
+            error,
+            CliError::Floorplan(ref message)
+                if message == "run `synth` before `floorplan`: the placement needs per-task areas"
+        ));
     }
 }
