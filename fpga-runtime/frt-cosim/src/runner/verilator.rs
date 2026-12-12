@@ -2,6 +2,7 @@ use super::{configure_sim_command, environ::xilinx_environ, SimRunner};
 use crate::context::CosimContext;
 use crate::error::{CosimError, Result};
 use crate::metadata::KernelSpec;
+use crate::tb::rtl_code;
 use crate::tb::verilator::VerilatorTbGenerator;
 use askama::Template;
 use regex_lite::Regex;
@@ -267,11 +268,12 @@ fn prepare_rtl(rtl_dir: &Path) -> Result<()> {
                 implemented.insert(name.to_owned());
             }
         }
+        let code = LazyLock::new(|| rtl_code(&content));
         if content.contains("_ip") {
-            required.extend(IP.captures_iter(&content).map(|caps| caps[1].to_owned()));
+            required.extend(IP.captures_iter(&code).map(|caps| caps[1].to_owned()));
         }
         if content.contains("always @(*)") {
-            let fixed = rewrite_combinational_nba(&content);
+            let fixed = rewrite_combinational_nba(&content, &code);
             if fixed != content {
                 std::fs::write(path, fixed)?;
             }
@@ -292,83 +294,60 @@ fn prepare_rtl(rtl_dir: &Path) -> Result<()> {
 
 /// Verilator converts non-blocking assignments inside combinational
 /// `always @(*)` blocks to blocking ones. Apply that conversion explicitly.
-fn rewrite_combinational_nba(content: &str) -> String {
-    // Match NBA statements: `identifier <= expr;` but not comparisons like `(a <= b)`
-    static NBA_RE: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new(r"^(\s+\w+)\s*<=\s*(.+;)$").unwrap());
-    // Block keywords must match as whole words: identifiers like
-    // `wire_begin` and keywords like `endcase`/`endfunction` contain
-    // `begin`/`end` as substrings, and counting those corrupts the
-    // depth — leaking the rewrite into sequential blocks below.
-    static BEGIN_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\bbegin\b").unwrap());
-    static END_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\bend\b").unwrap());
-
-    // A combinational block is either a `begin`/`end` region (tracked by
-    // depth) or a single statement (rewrite ends with that statement).
-    enum Comb {
-        Outside,
-        Block(i32),
-        Statement,
-    }
+fn rewrite_combinational_nba(content: &str, code: &str) -> String {
+    // Match plain assignments immediately after a statement boundary. A line
+    // break alone can also occur inside a comparison or a larger expression.
+    static BOUNDARY: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"\\\S+|\balways\s*@\(\*\)|\b(?:always|begin|end|endcase|else)\b|[();]").unwrap()
+    });
+    static NBA: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"^\s*\w+[ \t]*(<=)[^\n;]*;").unwrap());
 
     let mut result = String::with_capacity(content.len());
-    let mut state = Comb::Outside;
-    for line in content.lines() {
-        // Keywords in `// ...` comments must not count either.
-        let code = line.split("//").next().unwrap_or(line);
-        let trimmed = code.trim();
-        let mut rewrite = false;
-        match &mut state {
-            Comb::Block(depth) => {
-                rewrite = true;
-                *depth += BEGIN_RE.find_iter(code).count() as i32;
-                *depth -= END_RE.find_iter(code).count() as i32;
-                if *depth <= 0 {
-                    state = Comb::Outside;
+    let mut copied = 0;
+    // Depth zero means a single statement or a 'begin' still to come.
+    let mut depth = None;
+    let mut parentheses = 0usize;
+    let mut offset = 0;
+    for line in code.split_inclusive('\n') {
+        let start = offset;
+        offset += line.len();
+        if depth.is_none() && !line.contains("always") {
+            continue;
+        }
+        for marker in BOUNDARY.find_iter(line) {
+            let token = marker.as_str();
+            let inline = token.starts_with("always") && token != "always";
+            if inline {
+                depth = Some(0);
+                parentheses = 0;
+            } else if let Some(level) = depth {
+                match token {
+                    "(" => parentheses += 1,
+                    ")" => parentheses = parentheses.saturating_sub(1),
+                    "begin" => depth = Some(level + 1),
+                    "end" if level > 1 => depth = Some(level - 1),
+                    "always" | "end" => depth = None,
+                    ";" if level == 0 && parentheses == 0 => depth = None,
+                    _ if token.starts_with('\\') => continue,
+                    _ => {}
                 }
+            } else {
+                continue;
             }
-            Comb::Statement => {
-                rewrite = true;
-                if code.contains(';') {
-                    state = Comb::Outside;
-                }
+            if depth.is_none() || parentheses != 0 {
+                continue;
             }
-            Comb::Outside => {
-                if trimmed.starts_with("always") && trimmed.contains("@(*)") {
-                    let depth = BEGIN_RE.find_iter(code).count() as i32
-                        - END_RE.find_iter(code).count() as i32;
-                    if depth > 0 {
-                        state = Comb::Block(depth);
-                    } else if code.contains(';') {
-                        // Single-line form (`always @(*) a <= b;`): rewrite
-                        // this line only and stay outside.
-                        rewrite = true;
-                    } else {
-                        // Statement on the following line(s).
-                        state = Comb::Statement;
-                    }
+            if let Some(caps) = NBA.captures(&code[start + marker.end()..]) {
+                if inline || caps[0].contains('\n') {
+                    let operator = start + marker.end() + caps.get(1).unwrap().start();
+                    result.push_str(&content[copied..operator]);
+                    copied = operator + 1;
                 }
             }
         }
-        // Replace NBA with blocking assignment inside combinational blocks.
-        // A single-line `always @(*) a <= b;` needs the intra-line form too.
-        let fixed = if rewrite {
-            if NBA_RE.is_match(line) {
-                NBA_RE.replace(line, "$1 = $2").into_owned()
-            } else if trimmed.starts_with("always") {
-                // `always @(*) a <= b;` does not match the anchored NBA_RE.
-                static INLINE_NBA_RE: LazyLock<Regex> =
-                    LazyLock::new(|| Regex::new(r"@\(\*\)\s*(\w+)\s*<=").unwrap());
-                INLINE_NBA_RE.replace(line, "@(*) $1 =").into_owned()
-            } else {
-                line.to_owned()
-            }
-        } else {
-            line.to_owned()
-        };
-        result.push_str(&fixed);
-        result.push('\n');
     }
+    result.push_str(&content[copied..]);
     result
 }
 
@@ -522,7 +501,7 @@ always @(posedge clk) begin
 end
 endmodule
 ";
-        let out = rewrite_combinational_nba(src);
+        let out = rewrite_combinational_nba(src, &rtl_code(src));
         assert!(out.contains("    a = b;"), "comb NBA rewritten:\n{out}");
         assert!(out.contains("    q <= d;"), "sequential NBA kept:\n{out}");
     }
@@ -542,7 +521,7 @@ always @(posedge clk) begin
 end
 endmodule
 ";
-        let out = rewrite_combinational_nba(src);
+        let out = rewrite_combinational_nba(src, &rtl_code(src));
         assert!(
             out.contains("    state_begin = next;"),
             "comb NBA rewritten:\n{out}"
@@ -564,7 +543,7 @@ always @(*) begin
 end
 endmodule
 ";
-        let out = rewrite_combinational_nba(src);
+        let out = rewrite_combinational_nba(src, &rtl_code(src));
         assert!(
             out.contains("        1'b0: x <= a;"),
             "case arm intact:\n{out}"
@@ -578,20 +557,45 @@ endmodule
     /// Keywords in comments must not perturb the depth either way.
     #[test]
     fn nba_rewrite_ignores_keywords_in_comments() {
-        let src = "\
-module m;
+        let src = r#"module m;
 always @(*) begin
     // end of the hot path
-    a <= b;
+    /* begin
+    x <= q;
+    */
+    $display("begin");
+    a <= b; /* begin */
 end
 always @(posedge clk) begin
     q <= d;
 end
 endmodule
+"#;
+        let out = rewrite_combinational_nba(src, &rtl_code(src));
+        assert_eq!(out, src.replace("a <= b;", "a = b;"));
+    }
+
+    #[test]
+    fn nba_rewrite_preserves_comparisons_in_nested_conditions() {
+        let src = "\
+always @(*)
+begin
+    if (enable) begin
+        if (
+            a <= b) result <= c;
+        else
+            result <= (a <= b) ? c : d;
+    end
+    flag =
+        a <= b;
+    valid <= enable;
+end
 ";
-        let out = rewrite_combinational_nba(src);
-        assert!(out.contains("    a = b;"), "comb NBA rewritten:\n{out}");
-        assert!(out.contains("    q <= d;"), "sequential NBA kept:\n{out}");
+        assert_eq!(
+            rewrite_combinational_nba(src, &rtl_code(src)),
+            src.replace("result <= (", "result = (")
+                .replace("valid <=", "valid =")
+        );
     }
 
     /// A single-line `always @(*) a <= b;` must be rewritten on that line,
@@ -606,7 +610,7 @@ always @(posedge clk) begin
 end
 endmodule
 ";
-        let out = rewrite_combinational_nba(src);
+        let out = rewrite_combinational_nba(src, &rtl_code(src));
         assert!(
             out.contains("always @(*) a = b;"),
             "comb NBA rewritten:\n{out}"
@@ -626,7 +630,7 @@ always @(posedge clk) begin
 end
 endmodule
 ";
-        let out = rewrite_combinational_nba(src);
+        let out = rewrite_combinational_nba(src, &rtl_code(src));
         assert!(out.contains("    a = b;"), "comb NBA rewritten:\n{out}");
         assert!(out.contains("    q <= d;"), "sequential NBA kept:\n{out}");
     }

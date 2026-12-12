@@ -36,8 +36,33 @@ struct Dut {
     control_width: Option<u32>,
 }
 
-static MASK: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r#"(?s)"(?:\\.|[^"\\])*"|//[^\r\n]*|/\*.*?\*/"#).unwrap());
+/// Hide comments and string literals while keeping byte offsets and line breaks
+/// aligned with the source for edits to the staged Verilog.
+pub(crate) fn rtl_code(src: &str) -> Cow<'_, str> {
+    static MASK: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r#"(?s)^(?:"(?:\\.|[^"\\])*"|//[^\r\n]*|/\*.*?\*/)"#).unwrap());
+    let mut code = Cow::Borrowed(src);
+    let mut end = 0;
+    for (start, _) in src.match_indices(['/', '"']) {
+        if start < end {
+            continue;
+        }
+        if let Some(hidden) = MASK.find(&src[start..]) {
+            end = start + hidden.end();
+            let blank = hidden
+                .as_str()
+                .bytes()
+                .map(|byte| match byte {
+                    b'\r' | b'\n' => char::from(byte),
+                    _ => ' ',
+                })
+                .collect::<String>();
+            code.to_mut().replace_range(start..end, &blank);
+        }
+    }
+    code
+}
+
 static MODULE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"\bmodule\s+(\\\S+|[^\s(#;]+)").unwrap());
 
@@ -62,7 +87,7 @@ impl Dut {
             if !file.contains(top) {
                 continue;
             }
-            let code = MASK.replace_all(&file, " ");
+            let code = rtl_code(&file);
             for decl in MODULE.captures_iter(&code) {
                 if decl[1].trim_start_matches('\\') == top {
                     let body = &code[decl.get(0).unwrap().end()..];
@@ -255,7 +280,7 @@ fn control_registers(spec: &KernelSpec, top: &str) -> Result<HashMap<String, u32
         let text = std::fs::read_to_string(path)?;
         let claimed = candidates.len() > 1
             && MODULE
-                .captures_iter(&MASK.replace_all(&text, " "))
+                .captures_iter(&rtl_code(&text))
                 .any(|decl| instances.contains(decl[1].trim_start_matches('\\')));
         let rank = (claimed, !claimed && file == expected);
         maps.push((rank, file, tapa_protocol::control_register_offsets(&text)));
