@@ -188,6 +188,10 @@ struct UpperTaskContext {
   UpperTaskContext(clang::ASTContext& ctx, TaskModel& task, bool is_top)
       : ctx(ctx), task(task), is_top(is_top) {}
 
+  bool HasFatalError() const {
+    return ctx.getDiagnostics().hasFatalErrorOccurred();
+  }
+
   void MarkEndpoint(const std::string& name, bool input, bool port,
                     const Endpoint& endpoint, clang::SourceLocation loc) {
     // A middle task hands a parameter to exactly one child. Only the top
@@ -334,6 +338,7 @@ void CollectStreamDecls(UpperTaskContext& uc, const clang::Stmt* stmt,
     }
     const uint32_t n =
         array ? GraphSizeArg(var, 1, "channel count").value_or(0) : 1;
+    if (uc.HasFatalError()) return;
     for (uint32_t i = 0; i < n; ++i) {
       uc.task.streams[array ? ArrayNameAt(name, i) : name] =
           StreamDecl{static_cast<uint64_t>(depth), var};
@@ -472,6 +477,7 @@ void BindPort(UpperTaskContext& uc, Instance& instance,
     for (uint32_t i = 0; i < param.channels; ++i) {
       const std::string element = next(positions);
       uc.MarkEndpoint(element, input, parent != nullptr, endpoint, loc);
+      if (uc.HasFatalError()) return;
       instance.args[array ? ArrayNameAt(port, i) : port] =
           Arg::Named(element, channel);
     }
@@ -567,6 +573,9 @@ void ParseInvocations(UpperTaskContext& uc, const clang::Expr* task_obj,
     if (args.invalid_name)
       DiagnoseBinding(uc.ctx, invoke->getArg(1),
                       InvokeArguments::Error::kUnbound);
+    // A fatal diagnostic stops emission. Continuing to materialize the
+    // remaining lanes could still allocate billions of invalid instances.
+    if (uc.HasFatalError()) return;
     auto& instances = uc.task.instances[child.name];
     for (int64_t lane = 0; lane < count; ++lane) {
       const Endpoint endpoint{child.name,
@@ -580,6 +589,7 @@ void ParseInvocations(UpperTaskContext& uc, const clang::Expr* task_obj,
         BindPort(uc, instance, endpoint, child.parameters.at(i),
                  task_fn->getParamDecl(i)->getType(), source,
                  invoke->getArg(source.index), lane);
+        if (uc.HasFatalError()) return;
       }
     }
   }
@@ -642,10 +652,11 @@ void ParseUpperTask(clang::ASTContext& ctx, TaskModel& task, bool is_top,
   UpperTaskContext uc(ctx, task, is_top);
   DiagnoseUpperBody(uc, func);
   for (const clang::Stmt* stmt : func->getBody()->children()) {
+    if (uc.HasFatalError()) return;
     CollectStreamDecls(uc, stmt, /*nested=*/false);
   }
   ParseInvocations(uc, task_obj, resolve);
-  ValidateStreams(uc);
+  if (!uc.HasFatalError()) ValidateStreams(uc);
 }
 
 }  // namespace tapa::cc

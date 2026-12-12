@@ -93,6 +93,7 @@ std::vector<Port> BuildPorts(const clang::ASTContext& ctx,
           << std::to_string(param->getFunctionScopeIndex() + 1)
           << task.def->getNameAsString();
     }
+    if (ctx.getDiagnostics().hasFatalErrorOccurred()) break;
     const bool stream = IsStreamInterface(kind);
     const bool memory = IsMmapInterface(kind);
     const bool scalar = !stream && !memory;

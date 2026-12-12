@@ -772,6 +772,28 @@ TEST(InvokeParser, EveryInvokeSitsInTheFirstTaskStatement) {
             (std::multiset<std::string>{"Looped", "Named", "Nested", "Top"}));
 }
 
+TEST(InvokeParser, FatalErrorStopsChannelAndInstanceExpansion) {
+  constexpr char kCode[] = R"cpp(
+    void Worker(tapa::istreams<int, 8>& inputs) {}
+    void Top(tapa::istream<int>& input) {
+      tapa::task().invoke<0, 8>(Worker, input);
+    }
+  )cpp";
+  const auto run = test_support::RunTreePipeline(
+      {{"/proj/limit.cpp", kCode}}, "Top", testing::TempDir() + "/limit",
+      {"-std=c++17", "-ferror-limit=1"});
+  ASSERT_FALSE(run.ok);
+  ASSERT_EQ(run.diags.size(), 2u);
+  EXPECT_NE(run.diags.front().find("consumed more than once"),
+            std::string::npos);
+  EXPECT_NE(run.diags.back().find("too many errors"), std::string::npos);
+  // Inspect the partial graph: suppressing diagnostics alone would leave
+  // the entire invalid expansion in memory.
+  const auto& rows = run.builder.FindTask("Top")->instances.at("Worker");
+  ASSERT_EQ(rows.size(), 1u);
+  EXPECT_LT(rows.front().args.size(), 8u);
+}
+
 TEST(InvokeParser, AnEmptyArrayCanOnlySupplyZeroChannels) {
   constexpr char kCode[] = R"cpp(
     void Read(tapa::istream<int>& in) {}

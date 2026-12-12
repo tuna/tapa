@@ -945,6 +945,7 @@ void ProgramBuilder::FillOwnedTasks(int tu, Program& view,
     // Keep that small view separate from the graph being built here.
     TaskModel model = view.tasks.at(task.model.name);
     model.ports = BuildPorts(ctx, model);
+    if (ctx.getDiagnostics().hasFatalErrorOccurred()) return;
     if (model.target == SynthTarget::kAie) {
       FillAieTask(task, model, view);
     } else if (stream_closes_ && model.level == TaskLevel::kLower &&
@@ -978,7 +979,8 @@ void ProgramBuilder::FillOwnedTasks(int tu, Program& view,
                                 def.target != SynthTarget::kIgnore};
       };
       ParseUpperTask(ctx, model, /*is_top=*/model.name == top_, resolve);
-      if (changed || next != edges.size())
+      if ((changed || next != edges.size()) &&
+          !ctx.getDiagnostics().hasFatalErrorOccurred())
         ReportCustomDiag(
             ctx, clang::DiagnosticsEngine::Error, model.def->getLocation(),
             "task '%0' changed its invokes between compiler passes")
@@ -989,6 +991,7 @@ void ProgramBuilder::FillOwnedTasks(int tu, Program& view,
     model.invoker = nullptr;
     for (auto& [name, stream] : model.streams) stream.decl = nullptr;
     task.model = std::move(model);
+    if (ctx.getDiagnostics().hasFatalErrorOccurred()) return;
   }
   if (stream_closes_) stream_closes_->Collect(ctx, view, leaves);
 }
@@ -1020,6 +1023,7 @@ void ProgramBuilder::RewriteTreeTu(
   TreeSession session(ctx, log, tree_writer_->main_files(), tokens, pragmas);
   Program view = ViewFor(ctx, session.FileIds());
   FillOwnedTasks(tu, view, ctx);
+  if (ctx.getDiagnostics().hasFatalErrorOccurred()) return;
 
   const XilinxBackend hls(/*is_vitis=*/false);
   const XilinxBackend vitis(/*is_vitis=*/true);
