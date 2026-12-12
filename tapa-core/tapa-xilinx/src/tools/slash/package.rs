@@ -4,7 +4,7 @@ use std::io::Read as _;
 
 use camino::Utf8Path;
 use serde::Deserialize;
-use tapa_protocol::M_AXI_PREFIX;
+use tapa_protocol::{kernel_port_index, M_AXI_PREFIX};
 
 use crate::error::Result;
 use crate::platform::kernel_xml::{KernelXmlPort, PortCategory};
@@ -111,16 +111,16 @@ fn parse_kernel_xml(xml: &str) -> Result<PackageMetadata> {
             kernel.name
         )));
     }
+    let physical_ports = kernel_port_index(kernel.ports.ports.iter().map(|p| (p.name.as_str(), p)))
+        .map_err(slash_error)?;
     let mut ports = Vec::new();
     for arg in kernel.args.args {
         if arg.address_qualifier != 1 {
             continue;
         }
-        let physical = kernel
-            .ports
-            .ports
-            .iter()
-            .find(|port| port.name == arg.port && port.mode == "master")
+        let physical = physical_ports
+            .get(arg.port.as_str())
+            .filter(|p| p.mode == "master")
             .ok_or_else(|| {
                 slash_error(format!(
                     "SLASH kernel argument `{}` has no master port `{}`",
@@ -168,7 +168,7 @@ struct PortList {
     ports: Vec<PhysicalPort>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, PartialEq, Eq)]
 struct PhysicalPort {
     #[serde(rename = "@name")]
     name: String,
@@ -200,6 +200,17 @@ struct KernelArgument {
 mod tests {
     use super::*;
     use camino::Utf8PathBuf;
+
+    #[test]
+    fn shared_bundles_require_one_physical_width() {
+        let xml =
+            include_str!("../../../testdata/slash/vadd-kernel.xml").replace("m_axi_b", "m_axi_a");
+        let shared = parse_kernel_xml(&xml).expect("two arguments sharing one memory");
+        assert_eq!(shared.ports[1].compiled_port(), "m_axi_a");
+        let conflict = xml.replacen("dataWidth=\"32\"", "dataWidth=\"512\"", 1);
+        let error = parse_kernel_xml(&conflict).expect_err("conflicting memory widths");
+        assert!(error.to_string().contains("m_axi_a"), "{error}");
+    }
 
     #[test]
     fn extracts_real_k5_layout_and_recovers_typed_ports() {

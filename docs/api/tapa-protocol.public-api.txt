@@ -264,6 +264,7 @@ pub fn tapa_protocol::control_register_offsets(&str) -> alloc::collections::btre
 pub fn tapa_protocol::direct_offset_port(&str, impl core::ops::function::Fn(&str) -> bool) -> core::result::Result<alloc::string::String, [alloc::string::String; 2]>
 pub const fn tapa_protocol::frame_signal_width(tapa_protocol::FrameSignal, u32, u32) -> u32
 pub const fn tapa_protocol::frame_signals(bool) -> &'static [(&'static str, tapa_protocol::PortDir, tapa_protocol::FrameSignal)]
+pub fn tapa_protocol::kernel_port_index<'a, P: core::marker::Copy + core::cmp::Eq>(impl core::iter::traits::collect::IntoIterator<Item = (&'a str, P)>) -> core::result::Result<alloc::collections::btree::map::BTreeMap<&'a str, P>, alloc::string::String>
 pub fn tapa_protocol::m_axi_channel(&str) -> core::option::Option<&'static tapa_protocol::AxiChannelInfo>
 pub fn tapa_protocol::m_axi_compact_ports() -> impl core::iter::traits::iterator::Iterator<Item = &'static tapa_protocol::AxiPort>
 pub fn tapa_protocol::m_axi_compact_suffixes() -> impl core::iter::traits::iterator::Iterator<Item = &'static str>

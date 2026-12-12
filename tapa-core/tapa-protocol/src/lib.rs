@@ -203,6 +203,23 @@ pub const S_AXI_LITE_CTRL_PORTS: &[&str] = &[
     "ARADDR", "RVALID", "RREADY", "RDATA", "RRESP", "BVALID", "BREADY", "BRESP",
 ];
 
+/// Index physical kernel ports by their exact XML names. Several logical
+/// arguments can share a bus, but repeated declarations must agree on its
+/// mode and data width, independently of declaration order.
+pub fn kernel_port_index<'a, P: Copy + Eq>(
+    declarations: impl IntoIterator<Item = (&'a str, P)>,
+) -> Result<BTreeMap<&'a str, P>, String> {
+    let mut ports = BTreeMap::new();
+    for (name, port) in declarations {
+        if ports.insert(name, port).is_some_and(|old| old != port) {
+            return Err(format!(
+                "conflicting mode or data width for physical kernel port `{name}`"
+            ));
+        }
+    }
+    Ok(ports)
+}
+
 /// The offset of each argument's (low) data word in an HLS control slave.
 ///
 /// Keyed by lowercase argument name and read from the slave's address

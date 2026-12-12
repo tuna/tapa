@@ -10,8 +10,7 @@ use crate::error::{CosimError, Result};
 use quick_xml::events::Event;
 use quick_xml::Reader;
 use serde::{Deserialize, Deserializer};
-use std::collections::HashMap;
-use tapa_protocol::{AXI_ADDR_WIDTH, COSIM_STREAM_DEPTH};
+use tapa_protocol::{kernel_port_index, AXI_ADDR_WIDTH, COSIM_STREAM_DEPTH};
 
 /// What the `<core target="...">` attribute says the binary was built for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -38,7 +37,7 @@ pub struct KernelXml {
 
 /// Port attributes an `<arg>` defers to: mmap and stream widths live on
 /// `<port>`, and a stream's direction is only stated there.
-#[derive(Default, Deserialize)]
+#[derive(Default, Deserialize, PartialEq, Eq)]
 #[serde(default)]
 struct PortInfo {
     #[serde(rename = "@name")]
@@ -208,15 +207,17 @@ pub fn parse(xml: &str) -> Result<KernelXml> {
             KernelElement::Other => {}
         }
     }
-    let ports = ports
-        .into_iter()
-        .filter(|port| !port.name.is_empty())
-        .map(|port| (port.name.clone(), port))
-        .collect();
+    let ports = kernel_port_index(
+        ports
+            .iter()
+            .filter(|p| !p.name.is_empty())
+            .map(|p| (p.name.as_str(), p)),
+    )
+    .map_err(CosimError::metadata)?;
     // Resolve only after reading all ports: XML child order does not change the ABI.
     let mut args = raw_args
         .into_iter()
-        .map(|arg| resolve_arg(arg, &ports))
+        .map(|arg| resolve_arg(ports.get(arg.port.as_str()).copied(), arg))
         .collect::<Result<Vec<_>>>()?;
     args.sort_unstable_by_key(|arg| arg.id);
     for pair in args.windows(2) {
@@ -292,8 +293,7 @@ fn stream_depth<'de, D: Deserializer<'de>>(de: D) -> std::result::Result<Option<
         })
 }
 
-fn resolve_arg(arg: RawArg, ports: &HashMap<String, PortInfo>) -> Result<ArgSpec> {
-    let port = ports.get(&arg.port);
+fn resolve_arg(port: Option<&PortInfo>, arg: RawArg) -> Result<ArgSpec> {
     // The bus declaration takes precedence. A pointer's size does not
     // describe the width of the data it addresses.
     let width = port
@@ -483,10 +483,12 @@ mod tests {
     }
 
     #[test]
-    fn argument_ids_define_one_order_across_grouped_and_flat_declarations() {
+    fn grouped_and_flat_declarations_share_argument_ids_and_physical_ports() {
         let xml = r#"<root><kernel name="f">
+            <ports><port name="q" mode="read_only"/></ports>
             <args><arg name="buf" id="7" addressQualifier="1"/></args>
-            <arg name="q" id="2" addressQualifier="4"/>
+            <port name="q" mode="read_only"/>
+            <arg name="q" id="2" addressQualifier="4" port="q"/>
             </kernel></root>"#;
         let parsed = parse(xml).expect("sparse argument ids");
         assert_eq!(
@@ -499,6 +501,9 @@ mod tests {
         );
         let error = parse(&xml.replace('7', "2")).expect_err("one host slot cannot bind two ports");
         assert!(error.to_string().contains("share id 2"), "{error}");
+        let conflict = xml.replacen("read_only", "write_only", 1);
+        let error = parse(&conflict).expect_err("two directions for q");
+        assert!(error.to_string().contains("port `q`"), "{error}");
     }
 
     #[test]

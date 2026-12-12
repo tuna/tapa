@@ -8,7 +8,7 @@ use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap};
 use std::fmt::Write as _;
 
-use tapa_protocol::{axis_data_width, M_AXI_PREFIX, S_AXI_NAME};
+use tapa_protocol::{axis_data_width, kernel_port_index, M_AXI_PREFIX, S_AXI_NAME};
 
 use crate::error::{Result, XilinxError};
 
@@ -221,12 +221,22 @@ pub(crate) fn project_kernel_xml(kernel: &KernelXmlArgs) -> Result<KernelAbi<'_>
         .iter()
         .any(|arg| arg.axis.is_none())
         .then_some(S_AXI_NAME);
-    Ok(KernelAbi {
+    let abi = KernelAbi {
         name: &kernel.top_name,
         control,
         args,
         memories: memory_interfaces(&kernel.ports)?,
-    })
+    };
+    // Addressable ports have disjoint names (m_axi_* and s_axi_control).
+    // A stream must agree with any stream of the same name, and must never
+    // shadow an addressable port. Compare the emitted, byte-aligned width.
+    kernel_port_index(
+        abi.interfaces()
+            .map(|arg| (arg.port.as_ref(), arg.axis))
+            .chain(control.map(|name| (name, None))),
+    )
+    .map_err(XilinxError::KernelXml)?;
+    Ok(abi)
 }
 
 impl KernelAbi<'_> {
@@ -376,7 +386,7 @@ mod tests {
 
     #[test]
     fn mmap_port_produces_m_axi_prefix() {
-        let args = KernelXmlArgs {
+        let mut args = KernelXmlArgs {
             top_name: "k".into(),
             ports: vec![KernelXmlPort {
                 name: "a".into(),
@@ -391,6 +401,20 @@ mod tests {
         assert!(xml.contains("hwControlProtocol=\"ap_ctrl_hs\""));
         assert!(xml.contains("<port name=\"s_axi_control\""));
         assert!(xml.contains("dataWidth=\"512\""));
+
+        args.ports.push(KernelXmlPort {
+            name: "q".into(),
+            category: PortCategory::IStream,
+            width: 32,
+            port: "m_axi_b".into(),
+            ctype: "tapa::istream<int>".into(),
+        });
+        emit_kernel_xml(&args).expect("distinct physical interfaces");
+        for collision in ["m_axi_a", S_AXI_NAME] {
+            args.ports[1].port = collision.into();
+            let error = emit_kernel_xml(&args).expect_err("stream aliases an addressable bus");
+            assert!(error.to_string().contains(collision), "{error}");
+        }
     }
 
     #[test]
