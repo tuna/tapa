@@ -16,6 +16,7 @@
 
 #include "nlohmann/json.hpp"
 
+#include "build_program.h"
 #include "invoke_parser.h"
 #include "program.h"
 
@@ -79,8 +80,8 @@ class ProgramBuilder {
   // folds its sightings and invoke edges into the shared index. `log` is
   // the TU's recorded include directives: they decide which files are user
   // code and therefore indexed and mirrored.
-  void IndexTu(clang::ASTContext& ctx,
-               const std::vector<IncludeDirective>& log);
+  void IndexTu(clang::ASTContext& ctx, const std::vector<IncludeDirective>& log,
+               CallCheck check = nullptr);
 
   // Per-task target mappings (`--task-target NAME:T`), applied over the
   // sightings' attributes at the start of MergeAndDiscover.

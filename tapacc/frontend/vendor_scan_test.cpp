@@ -123,9 +123,12 @@ TEST(VendorScan, ApWaitCallsGetSuggestion) {
   auto ast = clang::tooling::buildASTFromCodeWithArgs(
       R"cpp(
         void ap_wait();
+        void ap_wait_n(int);
+        int f(int x);
         void F(int n) {
           if (n > 1) ap_wait();
           n = f(n);
+          ap_wait_n(n);
         }
         int f(int x) { return x + 1; }
       )cpp",
@@ -135,9 +138,12 @@ TEST(VendorScan, ApWaitCallsGetSuggestion) {
       clang::tooling::FileContentMappings(), &consumer);
   ASSERT_NE(ast, nullptr);
   ScanVendorAsts(ast->getASTContext());
-  ASSERT_EQ(consumer.remarks.size(), 1);
+  ASSERT_TRUE(consumer.errors.empty());
+  ASSERT_EQ(consumer.remarks.size(), 2);
   EXPECT_TRUE(Contains(consumer.remarks[0], "'ap_wait' is vendor-specific"));
   EXPECT_TRUE(Contains(consumer.remarks[0], "tapa::wait()"));
+  EXPECT_TRUE(Contains(consumer.remarks[1], "'ap_wait_n' is vendor-specific"));
+  EXPECT_TRUE(Contains(consumer.remarks[1], "tapa::wait(n)"));
 }
 
 }  // namespace

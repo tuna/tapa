@@ -5,7 +5,6 @@
 #include "clang/AST/ASTContext.h"
 #include "clang/AST/Decl.h"
 #include "clang/AST/Expr.h"
-#include "clang/AST/RecursiveASTVisitor.h"
 #include "clang/Basic/Diagnostic.h"
 #include "clang/Basic/SourceLocation.h"
 #include "clang/Basic/SourceManager.h"
@@ -15,6 +14,8 @@
 #include "llvm/ADT/StringRef.h"
 #include "llvm/ADT/StringSwitch.h"
 #include "llvm/ADT/Twine.h"
+
+#include "build_program.h"
 
 namespace tapa::cc {
 namespace {
@@ -178,36 +179,20 @@ void AttachVendorScan(clang::Preprocessor& pp) {
   pp.AddPragmaHandler(new VendorPragmaScan);
 }
 
+void ScanVendorCall(const clang::CallExpr& call) {
+  const auto* callee = call.getDirectCallee();
+  // Overloaded operators have no simple identifier for getName().
+  if (!callee || !callee->getDeclName().isIdentifier()) return;
+  const auto name = callee->getName();
+  if (name != "ap_wait" && name != "ap_wait_n") return;
+  auto& diags = callee->getASTContext().getDiagnostics();
+  if (!diags.getSourceManager().isInSystemHeader(call.getBeginLoc()))
+    ReportVendorUse(diags, call.getBeginLoc(), name,
+                    name == "ap_wait_n" ? "tapa::wait(n)" : "tapa::wait()");
+}
+
 void ScanVendorAsts(clang::ASTContext& ctx) {
-  class WaitScan : public clang::RecursiveASTVisitor<WaitScan> {
-   public:
-    explicit WaitScan(clang::DiagnosticsEngine& diags) : diags_(diags) {}
-
-    bool VisitCallExpr(clang::CallExpr* call) {
-      const auto* callee =
-          llvm::dyn_cast_or_null<clang::FunctionDecl>(call->getCalleeDecl());
-      // Vendor headers overload operators heavily; their callee names are not
-      // simple identifiers and must not reach getName().
-      if (callee == nullptr || !callee->getDeclName().isIdentifier())
-        return true;
-      const llvm::StringRef name = callee->getName();
-      if ((name == "ap_wait" || name == "ap_wait_n") &&
-          !diags_.getSourceManager().isInSystemHeader(call->getBeginLoc())) {
-        // ap_wait_n(N) waits N cycles and has its own overload; naming the
-        // nullary form would send the reader to a function that cannot
-        // express what they wrote.
-        ReportVendorUse(diags_, call->getBeginLoc(), name,
-                        name == "ap_wait_n" ? "tapa::wait(n)" : "tapa::wait()");
-      }
-      return true;
-    }
-
-   private:
-    clang::DiagnosticsEngine& diags_;
-  };
-
-  WaitScan scan(ctx.getDiagnostics());
-  scan.TraverseAST(ctx);
+  CollectSourceFunctions(ctx, {}, nullptr, ScanVendorCall);
 }
 
 }  // namespace tapa::cc

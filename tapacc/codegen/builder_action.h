@@ -63,8 +63,9 @@ class BuilderAction : public clang::ASTFrontendAction {
             owner_.recorder_ == nullptr ? nullptr
                                         : &owner_.recorder_->Consume();
         if (owner_.index_pass_) {
-          if (owner_.vendor_scan_) ScanVendorAsts(ctx);
-          owner_.builder_.IndexTu(ctx, owner_.include_log_);
+          owner_.builder_.IndexTu(
+              ctx, owner_.include_log_,
+              owner_.vendor_scan_ ? ScanVendorCall : nullptr);
         } else {
           owner_.builder_.RewriteTreeTu(ctx, std::move(owner_.include_log_),
                                         tokens, owner_.skipped_,

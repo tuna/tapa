@@ -3,6 +3,7 @@
 #include <utility>
 
 #include "clang/AST/DeclTemplate.h"
+#include "clang/AST/Expr.h"
 #include "clang/AST/RecursiveASTVisitor.h"
 #include "clang/Basic/SourceManager.h"
 
@@ -15,13 +16,19 @@ bool IsExternalFreeFunction(const clang::FunctionDecl* func) {
 
 std::vector<const clang::FunctionDecl*> CollectSourceFunctions(
     const clang::ASTContext& ctx, const std::set<clang::FileID>& files,
-    std::vector<const clang::FunctionDecl*>* instantiated) {
+    std::vector<const clang::FunctionDecl*>* instantiated, CallCheck check) {
   class Collector : public clang::RecursiveASTVisitor<Collector> {
    public:
     Collector(const clang::SourceManager& sm,
               const std::set<clang::FileID>& files,
-              std::vector<const clang::FunctionDecl*>* instantiated)
-        : sm_(sm), files_(files), instantiated_(instantiated) {}
+              std::vector<const clang::FunctionDecl*>* instantiated,
+              CallCheck check)
+        : sm_(sm), files_(files), instantiated_(instantiated), check_(check) {}
+
+    bool VisitCallExpr(clang::CallExpr* call) {
+      if (check_) check_(*call);
+      return true;
+    }
 
     bool VisitFunctionDecl(clang::FunctionDecl* func) {
       if (!func->isImplicit() && !func->isDefaulted() && !func->isDeleted() &&
@@ -57,7 +64,8 @@ std::vector<const clang::FunctionDecl*> CollectSourceFunctions(
     const clang::SourceManager& sm_;
     const std::set<clang::FileID>& files_;
     std::vector<const clang::FunctionDecl*>* instantiated_;
-  } collector(ctx.getSourceManager(), files, instantiated);
+    CallCheck check_;
+  } collector(ctx.getSourceManager(), files, instantiated, check);
   collector.TraverseDecl(ctx.getTranslationUnitDecl());
   return std::move(collector.decls);
 }

@@ -3,6 +3,7 @@
 
 namespace clang {
 class ASTContext;
+class CallExpr;
 class Preprocessor;
 }  // namespace clang
 
@@ -13,13 +14,14 @@ namespace tapa::cc {
 // specific vendor — vendor headers, vendor pragmas, vendor wait intrinsics —
 // and point at the portable TAPA alternative for each. AttachVendorScan is
 // called once per frontend action (preprocessor phase: includes and pragmas);
-// ScanVendorAsts is called once the AST is built (wait-intrinsic calls).
+// the index walk checks wait-intrinsic calls once the AST is built.
 // Both only report locations in the user's own (non-system) source.
 
 // Registers the preprocessor hooks. Call from BeginSourceFileAction.
 void AttachVendorScan(clang::Preprocessor& pp);
 
-// Reports vendor wait-intrinsic calls in the built translation unit.
+// Use the index walk for a normal compilation or scan a built TU directly.
+void ScanVendorCall(const clang::CallExpr& call);
 void ScanVendorAsts(clang::ASTContext& ctx);
 
 }  // namespace tapa::cc

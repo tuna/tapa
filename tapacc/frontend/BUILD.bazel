@@ -25,7 +25,10 @@ cc_library(
     srcs = ["vendor_scan.cpp"],
     hdrs = ["vendor_scan.h"],
     copts = TAPACC_COPTS,
-    deps = [CLANG_TOOLING],
+    deps = [
+        ":build_program",
+        CLANG_TOOLING,
+    ],
 )
 
 cc_library(

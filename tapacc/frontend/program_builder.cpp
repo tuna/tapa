@@ -401,9 +401,11 @@ std::set<clang::FileID> ProgramBuilder::TreeFiles(
 }
 
 void ProgramBuilder::IndexTu(clang::ASTContext& ctx,
-                             const std::vector<IncludeDirective>& log) {
-  ScanFunctions(ctx, CollectSourceFunctions(ctx, TreeFiles(ctx, log)),
-                RegisterTu(MainFilePath(ctx)));
+                             const std::vector<IncludeDirective>& log,
+                             CallCheck check) {
+  ScanFunctions(
+      ctx, CollectSourceFunctions(ctx, TreeFiles(ctx, log), nullptr, check),
+      RegisterTu(MainFilePath(ctx)));
 }
 
 void ProgramBuilder::SetTaskTargets(
