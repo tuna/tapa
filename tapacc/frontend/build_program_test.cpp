@@ -59,31 +59,58 @@ TEST(BuildProgram, TopAndTaskSet) {
   EXPECT_EQ(b.builder.FindTask("Nope"), nullptr);
 }
 
+// Stop at the merge. A boundary case reaches the last representable
+// position without allocating billions of channel names or instances.
+void CheckMerge(const std::string& code, SynthTarget flow,
+                const std::string& error = {}) {
+  const auto parsed = ParseProbe(code);
+  ProgramBuilder builder("probe", flow, {testing::TempDir(), {"input.cc"}});
+  builder.IndexTu(parsed.ast->getASTContext(), {});
+  EXPECT_EQ(builder.MergeAndDiscover(), error.empty()) << code;
+  if (!error.empty()) {
+    ASSERT_EQ(builder.errors().size(), 1u);
+    EXPECT_NE(builder.errors().front().find(error), std::string::npos)
+        << builder.errors().front();
+  }
+}
+
 TEST(BuildProgram, KernelArgumentIdsFitBeforeArrayExpansion) {
-  // Stop at the merge. These signatures reach the final ID without
-  // constructing the billions of channel names the next pass would need.
   const auto check = [](SynthTarget flow, const std::string& extra, bool fits) {
-    const auto parsed = ParseProbe(
+    CheckMerge(
         "void Read([[tapa::frame(4)]] tapa::istream<int>& in) {}"
         "void probe(tapa::hmap<int, 2147483647, 1> h, "
         "tapa::mmaps<int, 2147483646> m, "
         "tapa::istreams<int, 2>& pair, tapa::istream<int>& in" +
-        extra + ") { tapa::task().invoke(Read, in); }");
-    ProgramBuilder builder("probe", flow, {testing::TempDir(), {"input.cc"}});
-    builder.IndexTu(parsed.ast->getASTContext(), {});
-    EXPECT_EQ(builder.MergeAndDiscover(), fits) << extra;
-    if (!fits) {
-      ASSERT_EQ(builder.errors().size(), 1u);
-      EXPECT_NE(builder.errors().front().find("kernel arguments"),
-                std::string::npos)
-          << builder.errors().front();
-    }
+            extra + ") { tapa::task().invoke(Read, in); }",
+        flow, fits ? "" : "kernel arguments");
   };
   check(SynthTarget::kXilinxHls, "", true);
   check(SynthTarget::kXilinxHls, ", int n", false);
   check(SynthTarget::kXilinxVitis, "", false);  // The ring appends three IDs.
   check(SynthTarget::kXilinxSlash, ", tapa::mmaps<int, 0> empty", true);
   check(SynthTarget::kXilinxSlash, ", tapa::istreams<int, 0>& empty", false);
+}
+
+TEST(BuildProgram, InvokePositionsFitBeforeReplication) {
+  const std::string body = R"cpp(
+    void Worker() {}
+    void Other() {}
+    void Mid() {
+      tapa::task()
+          .invoke<0, 2147483647>(Worker)
+          .invoke<0, -1>(Other)
+          .invoke<0, 0>(Other)
+          .invoke<0, 2147483647>(Other)
+          .invoke(Worker)
+#line 74 "last.cpp"
+          .invoke<0, kLast>(Other);
+    }
+    void probe() { tapa::task().invoke(Mid); }
+  )cpp";
+  CheckMerge("constexpr int kLast = 1;" + body, SynthTarget::kXilinxHls);
+  CheckMerge("constexpr int kLast = 2;" + body, SynthTarget::kXilinxHls,
+             "task 'Mid' needs 4294967297 child instances after invoking "
+             "'Other' at last.cpp:74:");
 }
 
 TEST(BuildProgram, TopPorts) {

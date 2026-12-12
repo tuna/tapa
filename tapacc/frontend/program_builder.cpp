@@ -347,7 +347,7 @@ std::map<std::string, const clang::FunctionDecl*> ProgramBuilder::ScanFunctions(
       edge.callee_key = keys.Get(callee);
       edge.callee_fqn = callee->getQualifiedNameAsString();
       edge.callee_name = callee->getNameAsString();
-      edge.loc = PresumedLocString(ctx, invoke->getBeginLoc());
+      edge.loc = PresumedLocString(ctx, invoke->getArg(0)->getBeginLoc());
       const InvokeArguments args(invoke, func, callee);
       edge.step = args.step;
       edge.repeat = args.repeat;
@@ -772,6 +772,7 @@ bool ProgramBuilder::MergeAndDiscover() {
   while (!work.empty()) {
     const auto& caller = *work.front();
     work.pop();
+    uint64_t positions = 0;
     for (const auto& edge : caller.invokes) {
       auto found = defs_.find(edge.callee_key);
       // Rule 1: every invoke must resolve to a definition somewhere.
@@ -800,6 +801,16 @@ bool ProgramBuilder::MergeAndDiscover() {
              "' at " + edge.loc +
              " is not an externally linked free function (static, "
              "anonymous namespace, or a member function); tasks must be");
+        return false;
+      }
+      // The chain shares one position space across callees. Check it
+      // before expanding any replicas into instances in the second pass.
+      positions += InvokeCount(edge.repeat);
+      if (positions > (uint64_t{1} << 32)) {
+        Fail("task '" + caller.name + "' needs " + std::to_string(positions) +
+             " child instances after invoking '" + callee.name + "' at " +
+             edge.loc +
+             "; zero-based invocation positions must fit in 32 bits");
         return false;
       }
       discover(callee, &caller);

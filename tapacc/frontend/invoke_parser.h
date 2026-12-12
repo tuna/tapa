@@ -1,6 +1,7 @@
 #ifndef TAPA_FRONTEND_INVOKE_PARSER_H_
 #define TAPA_FRONTEND_INVOKE_PARSER_H_
 
+#include <algorithm>
 #include <cstdint>
 #include <optional>
 #include <string>
@@ -14,6 +15,11 @@
 #include "program.h"
 
 namespace tapa::cc {
+
+// The host loops over [0, n) for both named and unnamed replicas.
+inline int64_t InvokeCount(std::optional<int64_t> repeat) {
+  return std::max<int64_t>(0, repeat.value_or(1));
+}
 
 // Decode the selected overload once. Each port argument's index is the
 // position of its parameter, independent of names and host executables.

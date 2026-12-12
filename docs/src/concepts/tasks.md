@@ -125,6 +125,9 @@ terminate on program completion.
   leaf-task-only.
 - For the `xilinx-vitis` target (the default) and `xilinx-slash`, the
   top-level task must be an upper-level task — it cannot be a leaf task.
+- Each upper task numbers its children in invocation order using zero-based
+  32-bit positions. Every replica takes one position, so a single upper task
+  can have at most `2^32` child instances.
 - The top kernel uses 32-bit argument IDs, so it can have at most
   `2^32` arguments after expanding stream lanes and memory regions and
   adding three registers per Vitis frame ring.

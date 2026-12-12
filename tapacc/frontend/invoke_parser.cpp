@@ -563,8 +563,8 @@ void ParseInvocations(UpperTaskContext& uc, const clang::Expr* task_obj,
                        "never return")
           << task_fn->getNameAsString() << uc.task.def->getNameAsString();
     }
-    const int64_t count = args.repeat.value_or(1);
-    if (count <= 0) continue;
+    const int64_t count = InvokeCount(args.repeat);
+    if (!count) continue;
     if (args.invalid_name)
       DiagnoseBinding(uc.ctx, args.invalid_name,
                       InvokeArguments::Error::kUnbound);
