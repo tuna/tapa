@@ -83,6 +83,10 @@ struct Workers<T> {
 }
 
 impl<T: Send + 'static> Workers<T> {
+    fn finished(&self) -> bool {
+        self.threads.iter().all(JoinHandle::is_finished)
+    }
+
     fn start(
         &mut self,
         plio: &Plio,
@@ -280,14 +284,12 @@ impl AieSimDevice {
         self.spawn(dir, expected)
     }
 
-    /// A replay starts once every copy has closed. A poll observes child
-    /// completion, but leaves the relays for finish or cancellation.
+    /// A replay starts once every copy has closed. A live run completes
+    /// after the simulator exits and its last transfer reaches the host.
     fn advance(&mut self, wait: bool) -> Result<bool> {
         let mut run = match std::mem::replace(&mut self.state, State::Finished(0)) {
             State::Running(run) => run,
-            State::Recording { dir, copies }
-                if wait || copies.threads.iter().all(JoinHandle::is_finished) =>
-            {
+            State::Recording { dir, copies } if wait || copies.finished() => {
                 self.start_replay(dir, copies)?
             }
             state @ (State::Idle | State::Recording { .. } | State::Finished(_)) => {
@@ -300,18 +302,27 @@ impl AieSimDevice {
             return Ok(true);
         }
         let status = run.child.try_wait();
-        if matches!(status, Ok(Some(_))) {
+        // A consumer can share this coroutine worker. Let it drain the
+        // queue before Finish blocks the worker joining the relay.
+        let ready = if let Ok(Some(status)) = &status {
             run.exited.store(true, Ordering::Release);
-        }
+            !status.success() || run.relays.finished()
+        } else {
+            false
+        };
         self.state = State::Running(run);
-        Ok(status?.is_some())
+        status?;
+        Ok(ready)
     }
 
     fn reap(&mut self, mut run: Run) -> Result<()> {
         let status = run.child.wait()?;
         run.exited.store(true, Ordering::Release);
         self.state = State::Finished(crate::elapsed_ns(run.started));
-        let mut failure = (!status.success()).then_some(FrtError::SimFailed(status));
+        let mut failure = (!status.success()).then(|| {
+            run.relays.stop.store(true, Ordering::Release);
+            FrtError::SimFailed(status)
+        });
         for ((plio, _), handle) in self.streams().zip(run.relays.threads.drain(..)) {
             let error = match handle.join() {
                 Ok(result) => result.err(),

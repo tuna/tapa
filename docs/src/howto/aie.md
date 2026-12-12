@@ -394,13 +394,15 @@ build, even if that build failed.
 directory and nothing else: there is no HLS run. Given the package, the host
 program runs every PL task in software, starts the simulator, and relays each
 PL↔AI Engine stream between them as the data flows, so a stream cycle through
-the PL runs as on hardware. A PL task that shares no streams with the AI
-Engine still runs. For a top without a PL kernel, the graph's entry point
-moves each frame of the host's streams over GMIO as it arrives. The AI
-Engine tasks read scalars from the host's arguments.
-Software simulation remains the run without a
-bitstream. Running a package needs the simulators on `PATH`: source the
-Vitis `settings64.sh`.
+the PL runs as on hardware. After the simulator exits, the host continues
+scheduling PL tasks until the final output transfers reach their queues.
+A PL task that shares no streams with the AI Engine still runs.
+
+For a top without a PL kernel, the graph's entry point moves each frame of
+the host's streams over GMIO as it arrives. The AI Engine tasks read scalars
+from the host's arguments. Running without a bitstream uses software simulation.
+To run a package, source the Vitis `settings64.sh` to put the simulators on
+`PATH`.
 
 `--clock-period` sets the simulator graph's PLIO frequency: a period of 3.2 ns
 requests 312.5 MHz in the generated graph and from `aiecompiler`. When the
