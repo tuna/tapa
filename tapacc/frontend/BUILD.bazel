@@ -100,6 +100,7 @@ cc_library(
     testonly = True,
     hdrs = ["tapa_stub_decls.h"],
     deps = [
+        ":build_program",
         "@googletest//:gtest",
         CLANG_TOOLING,
     ],

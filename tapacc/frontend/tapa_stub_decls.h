@@ -9,9 +9,11 @@
 
 #include "clang/AST/ASTContext.h"
 #include "clang/AST/Decl.h"
-#include "clang/AST/RecursiveASTVisitor.h"
+#include "clang/Basic/SourceManager.h"
 #include "clang/Frontend/ASTUnit.h"
 #include "clang/Tooling/Tooling.h"
+
+#include "build_program.h"
 
 namespace tapa::cc {
 
@@ -102,23 +104,16 @@ struct ParsedProbe {
 
 // Parses `code` (appended to the stub decls) and finds `probe` in it.
 inline ParsedProbe ParseProbe(const std::string& code) {
-  class Finder : public clang::RecursiveASTVisitor<Finder> {
-   public:
-    const clang::FunctionDecl* found = nullptr;
-    bool VisitFunctionDecl(clang::FunctionDecl* f) {
-      if (f->getNameAsString() == "probe") found = f;
-      return true;
-    }
-  };
-
   ParsedProbe parsed;
   parsed.ast = clang::tooling::buildASTFromCodeWithArgs(
       std::string(kTapaStubDecls) + "\n" + code + "\n",
       std::vector<std::string>{"-std=c++17"});
   EXPECT_NE(parsed.ast, nullptr);
-  Finder finder;
-  finder.TraverseDecl(parsed.ast->getASTContext().getTranslationUnitDecl());
-  parsed.fn = finder.found;
+  if (!parsed.ast) return parsed;
+  const auto& ctx = parsed.ast->getASTContext();
+  for (const auto* func :
+       CollectSourceFunctions(ctx, {ctx.getSourceManager().getMainFileID()}))
+    if (func->getNameAsString() == "probe") parsed.fn = func;
   EXPECT_NE(parsed.fn, nullptr);
   return parsed;
 }
