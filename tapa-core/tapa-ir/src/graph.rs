@@ -499,16 +499,6 @@ impl TaskGraph {
             .collect()
     }
 
-    /// Include unreachable declarations in graph-wide checks.
-    pub(crate) fn summarize_hierarchy<'g, T>(
-        &'g self,
-        mut summarize: impl FnMut(&'g str, &'g Task, &BTreeMap<&'g str, T>) -> T,
-    ) -> Result<BTreeMap<&'g str, T>, ParseError> {
-        self.try_summarize_hierarchy(self.tasks.keys().map(String::as_str), |name, task, done| {
-            Ok(summarize(name, task, done))
-        })
-    }
-
     /// Summarize each definition reachable from `roots` once, after its
     /// children. The callback receives the definition name, task and all
     /// completed summaries. Missing definitions are left to invocation
@@ -519,6 +509,17 @@ impl TaskGraph {
     pub fn try_summarize_hierarchy<'g, T, E: From<ParseError>>(
         &'g self,
         roots: impl IntoIterator<Item = &'g str>,
+        summarize: impl FnMut(&'g str, &'g Task, &BTreeMap<&'g str, T>) -> Result<T, E>,
+    ) -> Result<BTreeMap<&'g str, T>, E> {
+        self.summarize_over(roots, |task| task.tasks.keys(), summarize)
+    }
+
+    /// Validation follows every declared group. Physical passes only
+    /// follow children with instances, including zero-argument calls.
+    pub(crate) fn summarize_over<'g, T, E: From<ParseError>, I: Iterator<Item = &'g String>>(
+        &'g self,
+        roots: impl IntoIterator<Item = &'g str>,
+        edges: impl Fn(&'g Task) -> I,
         mut summarize: impl FnMut(&'g str, &'g Task, &BTreeMap<&'g str, T>) -> Result<T, E>,
     ) -> Result<BTreeMap<&'g str, T>, E> {
         let mut complete = BTreeMap::new();
@@ -529,7 +530,7 @@ impl TaskGraph {
             let Some(task) = self.tasks.get(root) else {
                 continue;
             };
-            let mut path = vec![(root, task.tasks.keys())];
+            let mut path = vec![(root, edges(task))];
             let mut active = BTreeMap::from([(root, 0)]);
             while let Some((parent, children)) = path.last_mut() {
                 let parent = *parent;
@@ -557,7 +558,7 @@ impl TaskGraph {
                     }
                     .into());
                 }
-                path.push((child, task.tasks.keys()));
+                path.push((child, edges(task)));
             }
         }
         Ok(complete)

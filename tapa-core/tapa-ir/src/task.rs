@@ -115,6 +115,13 @@ pub struct Task {
 pub type Invocation<'g> = (&'g str, usize, &'g TaskInstance);
 
 impl Task {
+    /// Definitions invoked at least once by this task.
+    pub(crate) fn children(&self) -> impl Iterator<Item = &String> {
+        self.tasks
+            .iter()
+            .filter_map(|(name, calls)| (!calls.is_empty()).then_some(name))
+    }
+
     /// Each invocation in graph order, indexed within its child definition.
     pub fn invocations(&self) -> impl Iterator<Item = Invocation<'_>> {
         self.tasks.iter().flat_map(|(child, instances)| {

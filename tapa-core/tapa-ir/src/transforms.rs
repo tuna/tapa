@@ -131,7 +131,7 @@ pub(crate) fn expansion_counts<'g>(
 ) -> Result<BTreeMap<&'g str, (&'g Task, u64)>, TransformError> {
     let mut order = Vec::new();
     let mut counts = graph
-        .try_summarize_hierarchy([owner], |name, task, _| {
+        .summarize_over([owner], Task::children, |name, task, _| {
             order.push(name);
             Ok::<_, crate::ParseError>((task, u64::from(name == owner)))
         })
@@ -163,7 +163,7 @@ pub(crate) fn expansion_counts<'g>(
 
 // PL projection instantiates these after hierarchy transforms. Until
 // then a kernel's memory port is the only reference to its movers.
-fn mover_names(task: &Task) -> impl Iterator<Item = &String> {
+pub(crate) fn mover_names(task: &Task) -> impl Iterator<Item = &String> {
     task.ports
         .iter()
         .filter_map(|port| port.aie_movers.as_ref())
@@ -292,15 +292,19 @@ pub fn flatten_with_origins(graph: &TaskGraph) -> Result<FlatProjection, Transfo
     new_tasks.insert(top_name.clone(), top);
 
     Ok(FlatProjection {
-        flat: TaskGraph {
-            schema_version: graph.schema_version,
-            top: top_name.clone(),
-            target: graph.target,
-            cflags: graph.cflags.clone(),
-            tasks: new_tasks,
-        },
+        flat: with_tasks(graph, new_tasks),
         occurrences,
     })
+}
+
+fn with_tasks(graph: &TaskGraph, tasks: BTreeMap<String, Task>) -> TaskGraph {
+    TaskGraph {
+        schema_version: graph.schema_version,
+        top: graph.top.clone(),
+        target: graph.target,
+        cflags: graph.cflags.clone(),
+        tasks,
+    }
 }
 
 /// The name a thing named `local` inside the instance `scope` takes once the
@@ -327,26 +331,27 @@ pub(crate) fn scoped_name(scope: &str, local: &str) -> String {
 /// and any PL movers its AI Engine kernels require stay.
 pub(crate) fn inline_uppers(
     graph: &TaskGraph,
+    live: &BTreeMap<&str, &Task>,
     inline: &BTreeSet<&str>,
 ) -> Result<TaskGraph, TransformError> {
     // An earlier caller inlines the original definition. A later
     // caller sees its already expanded children. Preserve that ordering
     // without expanding owners only ever used in their original form.
     let mut last_caller = BTreeMap::new();
-    for (parent, task) in &graph.tasks {
-        for (child, calls) in &task.tasks {
-            if !calls.is_empty() && inline.contains(child.as_str()) {
-                last_caller.insert(child.as_str(), parent.as_str());
+    for (&parent, &task) in live {
+        for child in task.children() {
+            if inline.contains(child.as_str()) {
+                last_caller.insert(child.as_str(), parent);
             }
         }
     }
-    let mut out = graph.clone();
     let mut tasks = BTreeMap::new();
-    for (parent, mut owner) in std::mem::take(&mut out.tasks) {
-        let name = parent.as_str();
+    for (&name, &definition) in live {
         if last_caller.get(name).is_some_and(|&last| last < name) {
             continue;
         }
+        let mut owner = definition.clone();
+        owner.tasks.retain(|_, calls| !calls.is_empty());
         let mut changed = false;
         while let Some(&child) = owner
             .tasks
@@ -365,18 +370,10 @@ pub(crate) fn inline_uppers(
         if changed {
             backfill_endpoints(&owner.tasks, &mut owner.fifos);
         }
-        tasks.insert(parent, owner);
+        tasks.insert(name.to_owned(), owner);
     }
-
-    let mut work = vec![out.top.clone()];
-    while let Some(name) = work.pop() {
-        let Some(task) = tasks.remove(&name) else {
-            continue;
-        };
-        work.extend(task.tasks.keys().chain(mover_names(&task)).cloned());
-        out.tasks.insert(name, task);
-    }
-    Ok(out)
+    tasks.retain(|name, _| !inline.contains(name.as_str()));
+    Ok(with_tasks(graph, tasks))
 }
 
 /// Inlines every instance of `child` that `parent` invokes.

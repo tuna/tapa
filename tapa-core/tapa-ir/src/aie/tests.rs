@@ -58,6 +58,28 @@ fn a_pl_only_graph_has_no_partition() {
         AiePartition::derive(&g, TopFrames::Gmio).expect("derive"),
         None
     );
+
+    // A zero-repeat invoke leaves the declaration but no call. A
+    // stream-only PL kernel must not be forced to add a control port.
+    let g = graph(json!({
+        "Top": {"level": "upper", "ports": [stream("istream", "src", 32)],
+            "tasks": {"Read": [{"args": {"input": arg("src", "istream")}}],
+                      "Unused": [], "Wrap": [{"args": {}}]}},
+        "Read": leaf(&json!([stream("istream", "input", 32)]), "hls"),
+        // A sequential call across fabrics would be illegal if instantiated.
+        "Unused": {"level": "upper", "tasks": {"Wrap": [{"args": {}, "step": 1}]}},
+        "Wrap": {"level": "upper", "tasks": {"Empty": [{"args": {}}]}},
+        "Empty": {"level": "upper", "synth": "aie"},
+        "Dormant": leaf(&json!([]), "aie"),
+    }));
+    g.validate().expect("zero-repeat graph");
+    assert!(AiePartition::derive(&g, TopFrames::Gmio).unwrap().is_none());
+    let (aie, pl) = AiePartition::split(&g, TopFrames::Rings).unwrap();
+    assert!(aie.is_none());
+    let pl = pl.expect("physical PL");
+    pl.validate().expect("no dangling call to Empty");
+    assert_eq!(pl.tasks.len(), 2);
+    assert_eq!(pl.tasks["Top"].tasks["Read"], g.tasks["Top"].tasks["Read"]);
 }
 
 /// Two owners, each reaching H0 through 32 levels of two calls apiece.

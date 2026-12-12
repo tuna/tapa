@@ -34,7 +34,9 @@ tapa analyze ... --target xilinx-vitis --target Add:aie
 ```
 
 `TASK:TARGET` takes `aie`, `hls` or `ignore`; a name that is no task under the
-top, such as a typo or a helper function, is an error. An upper task's target
+top, such as a typo or a helper function, is an error. An invoke with zero
+instances contributes no kernel. A PL design that names an AI Engine task
+only in such calls needs no AI Engine build. An upper task's target
 is only a default: a task below it with a target of its own, from the
 attribute or the command line, keeps that target and hands it down instead. An
 AI Engine upper task may therefore invoke `[[tapa::target("hls")]]` tasks, and

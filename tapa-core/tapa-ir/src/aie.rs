@@ -25,7 +25,7 @@ use crate::interconnect::{EndpointRef, InterconnectDefinition};
 use crate::port::{append_identifier_name, sanitize_identifier_name, ArgCategory, Port};
 use crate::synth_target::SynthTarget;
 use crate::task::{Invocation, PortDeclarations, Task, TaskLevel};
-use crate::transforms::{expansion_counts, inline_uppers, scoped_name};
+use crate::transforms::{expansion_counts, inline_uppers, mover_names, scoped_name};
 use crate::{ring_count_plio, ring_plio, TaskGraph};
 
 /// Why a task graph has no valid AI Engine partition.
@@ -389,43 +389,37 @@ pub const PLIO_WIDTHS: [u32; 3] = [32, 64, 128];
 const MAX_PLIO_BITS: u32 = PLIO_WIDTHS[PLIO_WIDTHS.len() - 1];
 
 impl AiePartition {
-    /// The AI Engine partition of `graph`, or `None` when no task is on the
-    /// AI Engine.
+    /// The AI Engine partition, if the design runs on the array.
     pub fn derive(graph: &TaskGraph, top_frames: TopFrames) -> Result<Option<Self>, AieError> {
-        Ok(Self::build(graph, top_frames)?.map(|(aie, _)| aie))
+        Ok(Self::build(graph, top_frames, false)?.0)
     }
 
-    /// Split a design for synthesis, packaging or simulation. Only a mixed
-    /// design or a ring shell needs a physical PL graph distinct from the
-    /// source. Reuse the hierarchy already inlined to find the crossings.
+    /// Split a design for synthesis, packaging or simulation. A separate
+    /// PL graph omits AI Engine definitions and includes any ring shell.
+    /// Reuse the hierarchy already inlined to find the crossings.
     pub fn split(
         graph: &TaskGraph,
         top_frames: TopFrames,
     ) -> Result<(Option<Self>, Option<TaskGraph>), AieError> {
-        let Some((aie, projected)) = Self::build(graph, top_frames)? else {
-            return Ok((None, None));
-        };
-        let pl = (!aie.graph_only())
-            .then(|| aie.project(projected.into_owned()))
-            .transpose()?;
-        Ok((Some(aie), pl))
+        Self::build(graph, top_frames, true)
     }
 
     fn build(
         graph: &TaskGraph,
         top_frames: TopFrames,
-    ) -> Result<Option<(Self, Cow<'_, TaskGraph>)>, AieError> {
+        project_pl: bool,
+    ) -> Result<(Option<Self>, Option<TaskGraph>), AieError> {
         if !graph
             .tasks
             .values()
             .any(|task| task.synth == SynthTarget::Aie)
         {
-            return Ok(None);
+            return Ok((None, None));
         }
         let expanded = expansion(graph)?;
         Layout::array::<(AieKernel, String)>(expanded.kernels)
             .map_err(|_| AieError("too many AI Engine kernels in the task hierarchy".into()))?;
-        let projected = by_fabric(graph, &expanded.mixed)?;
+        let projected = by_fabric(graph, &expanded)?;
         let top = task(&projected, &graph.top)?;
         let pl_less = top.synth == SynthTarget::Aie;
         let mut builder = Builder {
@@ -450,7 +444,13 @@ impl AiePartition {
         partition.assign_plio_widths(graph, &projected, &builder.declarations)?;
         partition.check_top_frames(&graph.top)?;
         partition.mark_cycles(&projected, top);
-        Ok(Some((partition, projected)))
+        let pl = (project_pl && !partition.graph_only())
+            .then(|| partition.project(projected.into_owned()))
+            .transpose()?;
+        // A zero-repeat invoke retains a definition, but instantiates no
+        // kernel. Still validate explicit pin requests and project the PL.
+        let runs_on_array = pl_less || !partition.kernels.is_empty();
+        Ok((runs_on_array.then_some(partition), pl))
     }
 
     /// The source-order schedule used by both hybrid cosimulation and the
@@ -585,7 +585,7 @@ impl AiePartition {
     /// carry the `s_axi_control` interface, and a stream-only top packages
     /// as `ap_ctrl_none`, which XRT can neither start nor wait on.
     pub fn pl_projection(&self, graph: &TaskGraph) -> Result<TaskGraph, AieError> {
-        self.project(by_fabric(graph, &expansion(graph)?.mixed)?.into_owned())
+        self.project(by_fabric(graph, &expansion(graph)?)?.into_owned())
     }
 
     fn project(&self, mut pl: TaskGraph) -> Result<TaskGraph, AieError> {
@@ -659,10 +659,11 @@ impl AiePartition {
         }
         // The same rule `kernel.xml` applies: `has_s_axi_control` exists only
         // beside a scalar or memory argument (a ring is one), never a stream.
-        if !top
-            .ports
-            .iter()
-            .any(|port| port.cat.is_scalar() || port.cat.is_mmap_like() || port.ring.is_some())
+        if !self.kernels.is_empty()
+            && !top
+                .ports
+                .iter()
+                .any(|port| port.cat.is_scalar() || port.cat.is_mmap_like() || port.ring.is_some())
         {
             return Err(AieError(format!(
                 "the top task `{}` keeps only stream ports beside the AI Engine graph; a \
@@ -1199,6 +1200,8 @@ pub struct MemoryCrossing {
 /// traverses pure AIE scopes to find the leaves whose memory it serves.
 #[derive(Default)]
 struct Expansion<'g> {
+    live: BTreeMap<&'g str, &'g Task>,
+    empty_groups: bool,
     mixed: BTreeSet<&'g str>,
     inline: BTreeSet<&'g str>,
     empty: BTreeSet<&'g str>,
@@ -1223,73 +1226,91 @@ fn expansion(graph: &TaskGraph) -> Result<Expansion<'_>, AieError> {
     let mut expanded = Expansion::default();
     let mut wide = Vec::new();
     graph
-        .summarize_hierarchy(|name, task, descendants: &BTreeMap<_, Leaves>| {
-            let aie = task.synth == SynthTarget::Aie;
-            let mut below = Leaves {
-                host_entries: 1,
-                ..Leaves::default()
-            };
-            if task.level == TaskLevel::Lower {
-                below.kernels = usize::from(aie);
-                below.aie = aie;
-                below.pl = !aie;
-                below.memory = task
-                    .ports
-                    .iter()
-                    .any(|port| port.cat == ArgCategory::AsyncMmap);
-            } else {
-                // A zero-repetition invoke leaves an empty upper body.
-                // Joined calls of such bodies need no traversal, provided
-                // they have no bindings or FIFOs left to resolve.
-                let mut empty = aie && task.fifos.is_empty();
-                for (child, calls) in &task.tasks {
-                    if empty && !calls.is_empty() {
-                        empty = expanded.empty.contains(child.as_str())
-                            && calls.iter().all(|c| c.step == 0 && c.args.is_empty());
+        .summarize_over(
+            [graph.top.as_str()],
+            Task::children,
+            |name, task, descendants: &BTreeMap<_, Leaves>| {
+                expanded.live.insert(name, task);
+                for mover in mover_names(task) {
+                    if let Some(definition) = graph.tasks.get(mover) {
+                        expanded.live.insert(mover, definition);
                     }
-                    let Some(child) = descendants.get(child.as_str()) else {
-                        continue;
-                    };
-                    below.pl |= child.pl;
-                    below.aie |= child.aie;
-                    below.memory |= child.memory;
-                    // Saturation already exceeds any allocatable vector.
-                    let copies = calls.len();
-                    below.kernels = below
-                        .kernels
-                        .saturating_add(child.kernels.saturating_mul(copies));
-                    below.host_entries = below
-                        .host_entries
-                        .saturating_add(child.host_entries.saturating_mul(copies));
-                    below.slots = below
-                        .slots
-                        .saturating_add(child.slots.saturating_mul(copies as u64));
                 }
-                if empty {
-                    expanded.empty.insert(name);
+                let aie = task.synth == SynthTarget::Aie;
+                let mut below = Leaves {
+                    host_entries: 1,
+                    ..Leaves::default()
+                };
+                if task.level == TaskLevel::Lower {
+                    below.kernels = usize::from(aie);
+                    below.memory = task
+                        .ports
+                        .iter()
+                        .any(|port| port.cat == ArgCategory::AsyncMmap);
+                } else {
+                    // A zero-repetition invoke leaves an empty upper body.
+                    // Joined calls of such bodies need no traversal, provided
+                    // they have no bindings or FIFOs left to resolve.
+                    let mut empty = aie && task.fifos.is_empty();
+                    for (child, calls) in &task.tasks {
+                        if calls.is_empty() {
+                            expanded.empty_groups = true;
+                            continue;
+                        }
+                        if empty {
+                            empty = expanded.empty.contains(child.as_str())
+                                && calls.iter().all(|c| c.step == 0 && c.args.is_empty());
+                        }
+                        let Some(child) = descendants.get(child.as_str()) else {
+                            continue;
+                        };
+                        below.pl |= child.pl;
+                        below.aie |= child.aie;
+                        below.memory |= child.memory;
+                        // Saturation already exceeds any allocatable vector.
+                        let copies = calls.len();
+                        below.kernels = below
+                            .kernels
+                            .saturating_add(child.kernels.saturating_mul(copies));
+                        below.host_entries = below
+                            .host_entries
+                            .saturating_add(child.host_entries.saturating_mul(copies));
+                        below.slots = below
+                            .slots
+                            .saturating_add(child.slots.saturating_mul(copies as u64));
+                    }
+                    if empty {
+                        expanded.empty.insert(name);
+                    }
+                    // A large total may still be valid. Each retained definition
+                    // has its own independent range of 32-bit instance indices.
+                    if below.slots > EndpointRef::MAX_INSTANCES {
+                        wide.push(name);
+                    }
                 }
-                // A large total may still be valid. Each retained definition
-                // has its own independent range of 32-bit instance indices.
-                if below.slots > EndpointRef::MAX_INSTANCES {
-                    wide.push(name);
+                // Empty scopes still carry their own invocation policy. Lift
+                // them to the boundary just like any other call on that fabric.
+                if !below.aie && !below.pl {
+                    below.aie = aie;
+                    below.pl = !aie;
                 }
-            }
-            let mixed = name != graph.top && ((aie && below.pl) || (!aie && below.aie));
-            if mixed {
-                expanded.mixed.insert(name);
-            } else {
-                below.slots = 1;
-            }
-            if name == graph.top {
-                expanded.kernels = below.kernels;
-                expanded.host_entries = below.host_entries;
-            } else if mixed || (aie && below.memory && task.level == TaskLevel::Upper) {
-                expanded.inline.insert(name);
-            } else {
-                below.host_entries = 1;
-            }
-            below
-        })
+                let mixed = name != graph.top && ((aie && below.pl) || (!aie && below.aie));
+                if mixed {
+                    expanded.mixed.insert(name);
+                } else {
+                    below.slots = 1;
+                }
+                if name == graph.top {
+                    expanded.kernels = below.kernels;
+                    expanded.host_entries = below.host_entries;
+                } else if mixed || (aie && below.memory && task.level == TaskLevel::Upper) {
+                    expanded.inline.insert(name);
+                } else {
+                    below.host_entries = 1;
+                }
+                Ok::<_, crate::ParseError>(below)
+            },
+        )
         .map_err(|error| AieError(error.to_string()))?;
     for owner in wide {
         expansion_counts(graph, owner, |child, _| expanded.mixed.contains(child))
@@ -1304,12 +1325,15 @@ fn expansion(graph: &TaskGraph) -> Result<Expansion<'_>, AieError> {
 /// default its leaves inherit; the leaves decide where the work runs.
 fn by_fabric<'g>(
     graph: &'g TaskGraph,
-    mixed: &BTreeSet<&str>,
+    expanded: &Expansion<'g>,
 ) -> Result<Cow<'g, TaskGraph>, AieError> {
-    if mixed.is_empty() {
+    if expanded.mixed.is_empty()
+        && !expanded.empty_groups
+        && expanded.live.len() == graph.tasks.len()
+    {
         return Ok(Cow::Borrowed(graph));
     }
-    inline_uppers(graph, mixed)
+    inline_uppers(graph, &expanded.live, &expanded.mixed)
         .map(Cow::Owned)
         .map_err(|error| {
             AieError(format!(
