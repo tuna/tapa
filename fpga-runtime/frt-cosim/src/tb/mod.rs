@@ -211,12 +211,7 @@ impl Dut {
             Ok(pin) => return Ok(pin),
             Err(candidates) => candidates,
         };
-        let inputs = self
-            .ports
-            .iter()
-            .filter(|(_, (_, dir))| *dir == Some(PortDir::Input))
-            .map(|(name, _)| name.as_str());
-        if let Some(alias) = pins.renamed_input(name, inputs) {
+        if let Some(alias) = pins.renamed_input(name) {
             return Ok(alias.to_owned());
         }
         if pins.scalar(&conventional).is_some() {

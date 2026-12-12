@@ -201,7 +201,7 @@ pub fn tapa_protocol::HlsPins<'a>::fifo<'b>(&'b self, &'b str) -> &'b str
 pub fn tapa_protocol::HlsPins<'a>::is_scalar(&self, &str) -> bool
 pub fn tapa_protocol::HlsPins<'a>::logical_fifo<'b>(&'b self, &'b str) -> &'b str
 pub fn tapa_protocol::HlsPins<'a>::new(impl core::iter::traits::iterator::Iterator<Item = &'a str> + core::clone::Clone, impl core::iter::traits::iterator::Iterator<Item = (&'a str, core::option::Option<tapa_protocol::PortDir>)> + core::clone::Clone, impl core::ops::function::Fn(&str, bool) -> bool) -> Self
-pub fn tapa_protocol::HlsPins<'a>::renamed_input(&self, &str, impl core::iter::traits::iterator::Iterator<Item = &'a str>) -> core::option::Option<&'a str>
+pub fn tapa_protocol::HlsPins<'a>::renamed_input(&self, &str) -> core::option::Option<&'a str>
 pub fn tapa_protocol::HlsPins<'a>::scalar(&self, &str) -> core::option::Option<&'a str>
 impl<'a> core::default::Default for tapa_protocol::HlsPins<'a>
 pub fn tapa_protocol::HlsPins<'a>::default() -> tapa_protocol::HlsPins<'a>

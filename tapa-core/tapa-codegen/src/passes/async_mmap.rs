@@ -96,18 +96,16 @@ impl<'a> MmapPins<'a> {
         category: ArgCategory,
     ) -> Self {
         let fallback = match tapa_protocol::direct_offset_port(port, |pin| {
-            child.is_some_and(|child| child.bus_ports().any(|p| p.name == pin))
+            child.is_some_and(|child| {
+                !child.pins.is_scalar(pin) && child.module.find_port(pin).is_some()
+            })
         }) {
             Ok(pin) => return Self::Direct(pin),
             Err([fallback, _]) => fallback,
         };
-        let alias = || {
-            child
-                .and_then(|child| child.renamed(port))
-                .map(str::to_owned)
-        };
+        let alias = || child.and_then(|child| child.pins.renamed_input(port));
         if category == ArgCategory::Mmap {
-            return Self::Direct(alias().unwrap_or(fallback));
+            return Self::Direct(alias().map_or(fallback, str::to_owned));
         }
         let pins = child
             .map(|child| super::m_axi::declared_axi(child, &format!("{M_AXI_PREFIX}{port}")))
@@ -115,7 +113,7 @@ impl<'a> MmapPins<'a> {
         if pins.iter().all(|(_, pin)| pin.is_none()) {
             Self::Fifo
         } else {
-            alias().map_or(Self::Partial(pins), Self::Direct)
+            alias().map_or(Self::Partial(pins), |name| Self::Direct(name.to_owned()))
         }
     }
 }

@@ -283,6 +283,7 @@ pub const M_AXI_PREFIX: &str = "m_axi_";
 pub struct HlsPins<'a> {
     scalars: BTreeMap<&'a str, Option<&'a str>>,
     fifos: BTreeMap<&'a str, &'a str>,
+    renamed: Vec<&'a str>,
 }
 
 impl<'a> HlsPins<'a> {
@@ -296,13 +297,17 @@ impl<'a> HlsPins<'a> {
     ) -> Self {
         let mut pins = Self {
             scalars: names.clone().map(|name| (name, None)).collect(),
-            fifos: BTreeMap::new(),
+            ..Self::default()
         };
-        if pins.scalars.is_empty() {
-            return pins;
-        }
         let all = ports.clone();
-        for (name, _) in ports {
+        for (name, dir) in ports {
+            if dir == Some(PortDir::Input)
+                && name
+                    .trim_end_matches(|c: char| c.is_ascii_digit())
+                    .ends_with("_r")
+            {
+                pins.renamed.push(name);
+            }
             if let Some(slot) = pins.scalars.get_mut(name) {
                 slot.get_or_insert(name);
             }
@@ -315,9 +320,6 @@ impl<'a> HlsPins<'a> {
                     .is_some_and(|(_, dir)| dir == Some(pin.direction))
             })
         };
-        let inputs = all
-            .clone()
-            .filter_map(|(name, dir)| (dir == Some(PortDir::Input)).then_some(name));
         for name in names {
             let alias = if pins.scalars[name].is_some() {
                 if ![false, true].into_iter().any(|writes| {
@@ -333,9 +335,9 @@ impl<'a> HlsPins<'a> {
                 while pins.scalars.contains_key(key.as_str()) {
                     key.push_str("_r");
                 }
-                inputs.clone().find(|&pin| pin == key)
+                pins.renamed.iter().copied().find(|&pin| pin == key)
             } else {
-                pins.renamed_input(name, inputs.clone())
+                pins.renamed_input(name)
             };
             let Some(alias) = alias else { continue };
             pins.scalars.insert(name, Some(alias));
@@ -359,12 +361,10 @@ impl<'a> HlsPins<'a> {
         pins
     }
 
-    /// A scalar that reserves `_r` forces HLS to number the direct offset.
-    pub fn renamed_input(
-        &self,
-        name: &str,
-        mut inputs: impl Iterator<Item = &'a str>,
-    ) -> Option<&'a str> {
+    /// HLS uses `_r` for an input, or a unique numbered `_r` alias
+    /// when a scalar reserves that name.
+    pub fn renamed_input(&self, name: &str) -> Option<&'a str> {
+        let mut inputs = self.renamed.iter().copied();
         let alias = format!("{name}_r");
         if !self.scalars.contains_key(alias.as_str()) {
             return inputs.find(|&pin| pin == alias);

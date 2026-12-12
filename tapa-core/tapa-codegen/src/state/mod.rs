@@ -97,14 +97,4 @@ impl<'a> ModulePorts<'a> {
             .iter()
             .filter(|pin| !self.pins.is_scalar(&pin.name))
     }
-
-    pub fn renamed(&self, name: &str) -> Option<&'a str> {
-        let inputs = self
-            .module
-            .ports
-            .iter()
-            .filter(|pin| pin.direction == Direction::Input)
-            .map(|pin| pin.name.as_str());
-        self.pins.renamed_input(name, inputs)
-    }
 }
