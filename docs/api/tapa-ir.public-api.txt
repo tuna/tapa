@@ -3123,6 +3123,7 @@ impl<T> core::convert::From<T> for tapa_ir::port::Port
 pub fn tapa_ir::port::Port::from(T) -> T
 impl<T> serde_core::de::DeserializeOwned for tapa_ir::port::Port where T: for<'de> serde_core::de::Deserialize<'de>
 pub fn tapa_ir::port::array_parts(&str) -> core::option::Option<(&str, &str, &str)>
+pub fn tapa_ir::port::channel_index(&str) -> core::option::Option<u32>
 pub fn tapa_ir::port::checked_kernel_arg_count(&[tapa_ir::port::Port], tapa_ir::target::Target) -> core::result::Result<u64, alloc::string::String>
 pub fn tapa_ir::port::sanitize_array_name(&str) -> alloc::string::String
 pub fn tapa_ir::port::sanitize_identifier_name(&str) -> alloc::string::String

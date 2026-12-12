@@ -1120,6 +1120,12 @@ mod tests {
         parse(&graph("in[0]", "s", "istream", None))
             .expect("an archived stream array without a count has one channel");
         for (port, bound, cat, problem) in [
+            (
+                "in[00]",
+                "s",
+                "istream",
+                "`Child` declares no port `in[00]`",
+            ),
             ("in[2]", "s", "istream", "`Child` declares no port `in[2]`"),
             (
                 "in[bad]",
@@ -1213,6 +1219,15 @@ mod tests {
                 &format!("stream `{stream}` of task `Top` is {action} more than once"),
             );
         }
+
+        // A spelling alias must not give channel zero a second consumer.
+        let mut alias = graph();
+        alias["tasks"]["Top"]["tasks"]["Sink"][0]["args"]["in"]["arg"] = json!("arrays[00]");
+        reject(
+            &alias,
+            "tasks.Top.tasks.Sink.args.in",
+            "declares no port or FIFO `arrays[00]`",
+        );
 
         let mut frame = graph();
         frame["tasks"]["FrameSink"]["ports"][0]["width"] = json!(64);

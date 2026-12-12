@@ -8,7 +8,7 @@ use crate::clock::ClockPeriod;
 use crate::floorplan::Area;
 use crate::instance::{Arg, TaskInstance};
 use crate::interconnect::InterconnectDefinition;
-use crate::port::{array_channel, Port};
+use crate::port::{array_channel, channel_index, Port};
 use crate::synth_target::SynthTarget;
 
 /// Level of a task in the hierarchy.
@@ -241,7 +241,7 @@ fn resolve_binding<'g>(
         let (base, index, "") = array_channel(name)? else {
             return None;
         };
-        let index = index.parse::<u32>().ok()?;
+        let index = channel_index(index)?;
         let (start, port) = find(base)?;
         if index >= port.stream_channels()? {
             return None;

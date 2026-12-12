@@ -14,6 +14,17 @@ pub fn array_parts(name: &str) -> Option<(&str, &str, &str)> {
     Some((base, index, suffix))
 }
 
+/// Parse an index as emitted by the frontend and RTL ports. Each
+/// channel has a single decimal spelling, with no sign or leading zeros.
+#[must_use]
+pub fn channel_index(digits: &str) -> Option<u32> {
+    match digits.as_bytes() {
+        b"0" => Some(0),
+        [b'1'..=b'9', ..] => digits.parse().ok(),
+        _ => None,
+    }
+}
+
 /// The frontend spells an array channel as `identifier[digits]`. RTL
 /// projections may add a suffix and preserve the index's original digits.
 pub(crate) fn array_channel(name: &str) -> Option<(&str, &str, &str)> {

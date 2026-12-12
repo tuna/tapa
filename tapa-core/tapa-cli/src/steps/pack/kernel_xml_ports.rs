@@ -26,8 +26,7 @@ pub(super) fn build_kernel_xml_ports(
         .keys()
         .filter_map(|name| {
             let (base, digits) = name.rsplit_once('_')?;
-            let index = digits.parse::<u32>().ok()?;
-            (index.to_string() == digits).then_some(((base, index), name))
+            Some(((base, tapa_ir::port::channel_index(digits)?), name))
         })
         .collect();
     let mut out = Vec::<KernelXmlPort>::new();
