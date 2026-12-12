@@ -1231,7 +1231,8 @@ int main() {
 /// 32-bit and an 8-bit port, beside a 1-bit one, under the per-task FSM,
 /// a floorplan's distributed controllers, and a flattened top's. The
 /// argument names also exercise collisions with the FSM state, completion,
-/// and the input and register generated for another argument.
+/// and the input and register generated for another argument. The top
+/// exposes the ordinary names of the child's state and launch wires.
 #[test]
 fn every_control_delivers_scalars_at_the_ports_width() {
     use common::run_manifest::{generate_manifest, rtl_file};
@@ -1265,14 +1266,14 @@ fn scalar_state(floorplanned: bool, flattened: bool) -> tapa_codegen::rtl_state:
 
     let top = task("top", "upper", |t| {
         t["ports"] = json!([
-            {"cat": "scalar", "name": "n", "type": "uint64_t", "width": 64},
-            {"cat": "scalar", "name": "flag", "type": "bool", "width": 1}
+            {"cat": "scalar", "name": "worker_0__state", "type": "uint64_t", "width": 64},
+            {"cat": "scalar", "name": "worker_0__ap_start", "type": "bool", "width": 1}
         ]);
         t["tasks"] = json!({"worker": [{"name": "worker#0", "args": {
-            "state": {"arg": "n", "cat": "scalar"},
-            "state_in": {"arg": "flag", "cat": "scalar"},
-            "state_reg": {"arg": "n", "cat": "scalar"},
-            "is_done": {"arg": "flag", "cat": "scalar"}
+            "state": {"arg": "worker_0__state", "cat": "scalar"},
+            "state_in": {"arg": "worker_0__ap_start", "cat": "scalar"},
+            "state_reg": {"arg": "worker_0__state", "cat": "scalar"},
+            "is_done": {"arg": "worker_0__ap_start", "cat": "scalar"}
         }}]});
     });
     let worker = task("worker", "lower", |t| {
@@ -1294,7 +1295,7 @@ fn scalar_state(floorplanned: bool, flattened: bool) -> tapa_codegen::rtl_state:
             parse_module(
                 "module top(input wire ap_clk, input wire ap_rst_n, input wire ap_start,\n\
                  output wire ap_done, output wire ap_idle, output wire ap_ready,\n\
-                 input wire [63:0] n, input wire flag);\nendmodule",
+                 input wire [63:0] worker_0__state, input wire worker_0__ap_start);\nendmodule",
             ),
         )
         .unwrap();
@@ -1379,8 +1380,8 @@ module scalar_harness(input wire ap_clk, input wire ap_rst_n, input wire ap_star
                       output wire [7:0] tiny);
   wire ap_idle, ap_ready;
   top dut(.ap_clk(ap_clk), .ap_rst_n(ap_rst_n), .ap_start(ap_start),
-          .ap_done(ap_done), .ap_idle(ap_idle), .ap_ready(ap_ready), .n(n),
-          .flag(flag));
+          .ap_done(ap_done), .ap_idle(ap_idle), .ap_ready(ap_ready), .worker_0__state(n),
+          .worker_0__ap_start(flag));
   assign count = dut.worker_0.seen_count;
   assign seen_flag = dut.worker_0.seen_flag;
   assign tiny = dut.worker_0.seen_tiny;

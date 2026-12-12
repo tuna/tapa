@@ -71,7 +71,7 @@ pub fn generate_child_signals(
         let sig = match control {
             TaskControl::Distributed(plan) => (*plan).signals(&name)?,
             TaskControl::Local(_) => {
-                local = InstanceSignals::for_invocation(&name, instance);
+                local = InstanceSignals::for_invocation(&name, instance, &inputs.wire_prefix);
                 &local
             }
         };
@@ -191,7 +191,7 @@ fn pipeline_instance_signals(
     let child = stage.design.tasks.get(inst.child_name);
     let source = ControlSource::Parent(stage.mmap_conns);
     for (port, arg) in inst.args {
-        for (output, driver) in source.signals(child, inst.sig.instance_name(), port, arg)? {
+        for (output, driver) in source.signals(child, inst.sig.wire_base(), port, arg)? {
             let width = if arg.cat.is_scalar() {
                 resolve_child_scalar_width(stage, inst.child_name, port)
             } else {

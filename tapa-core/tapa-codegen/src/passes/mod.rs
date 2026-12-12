@@ -12,7 +12,7 @@ pub mod m_axi;
 mod rings;
 mod s_axi;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use tapa_ir::floorplan::Slot;
 use tapa_ir::{Arg, ArgSource, Design, MemoryGeometry, SynthTarget, Task};
@@ -62,6 +62,8 @@ impl<'a> DesignPassCtx<'a> {
 pub struct TaskStageInputs {
     /// Whether this task is the design's top task.
     is_top_task: bool,
+    /// Escape for private child wires when a parent already occupies their names.
+    wire_prefix: String,
     /// Aggregated + validated mmap connections for the task.
     mmap_conns: BTreeMap<String, MMapConnection>,
     /// Physical stream crossings belong to the flattened top's FIFO namespace.
@@ -86,8 +88,9 @@ impl TaskStageInputs {
     ) -> Result<Self, CodegenError> {
         let is_top_task = task_name == state.design.top;
 
+        let task = &state.data_design().tasks[task_name];
         let mut instance_names = BTreeMap::new();
-        for (child_name, index, instance) in state.data_design().tasks[task_name].invocations() {
+        for (child_name, index, instance) in task.invocations() {
             let logical_name = instance.canonical_name(child_name, index);
             let rtl_name = tapa_rtl::module::sanitize_identifier_name(&logical_name);
             if let Some(previous) = instance_names.insert(rtl_name.clone(), logical_name.clone()) {
@@ -97,6 +100,14 @@ impl TaskStageInputs {
                 )));
             }
         }
+
+        let mut instances: BTreeSet<_> = instance_names.into_keys().collect();
+        if let Some(projection) = state.flat_projection.as_ref().filter(|_| is_top_task) {
+            instances.extend(projection.occurrences.iter().skip(1).map(|occurrence| {
+                tapa_ir::port::sanitize_identifier_name(&occurrence.global_name)
+            }));
+        }
+        let wire_prefix = child_wire_prefix(task, state.module_map.get(task_name), &instances);
 
         // Reject malformed memory geometry before mutating any RTL state.
         for conn in mmap_conns.values() {
@@ -113,13 +124,14 @@ impl TaskStageInputs {
             _ => (None, BTreeMap::new()),
         };
         let control_plan = if is_top_task {
-            DistributedControlPlan::from_floorplan(state, task_name, &mmap_conns)?
+            DistributedControlPlan::from_floorplan(state, task_name, &mmap_conns, &wire_prefix)?
         } else {
             None
         };
 
         Ok(Self {
             is_top_task,
+            wire_prefix,
             mmap_conns,
             stream_levels,
             axi_pipeline_plan,
@@ -127,6 +139,43 @@ impl TaskStageInputs {
             top_instantiates_control_s_axi: is_top_task && state.top_instantiates_control_s_axi(),
         })
     }
+}
+
+/// The task owns its existing declarations. Escape the child wires together
+/// so the same distinction applies to local FSMs, retained scopes and leaves.
+fn child_wire_prefix(
+    task: &Task,
+    module: Option<&MutableModule>,
+    instances: &BTreeSet<String>,
+) -> String {
+    let mut reserved: BTreeSet<_> = task
+        .ports
+        .iter()
+        .map(|port| sanitize_array_name(&port.name))
+        .chain(task.fifos.keys().map(|name| sanitize_array_name(name)))
+        .collect();
+    if let Some(module) = module {
+        reserved.extend(module.inner.ports.iter().map(|p| p.name.clone()));
+        reserved.extend(module.inner.signals.iter().map(|s| s.name.clone()));
+        reserved.extend(module.inner.parameters.iter().map(|p| p.name.clone()));
+    }
+    let occupied = |prefix: &str| {
+        reserved
+            .range::<str, _>((
+                std::ops::Bound::Included(prefix),
+                std::ops::Bound::Unbounded,
+            ))
+            .next()
+            .is_some_and(|name| name.starts_with(prefix))
+    };
+    if !instances.iter().any(|name| occupied(&format!("{name}__"))) {
+        return String::new();
+    }
+    let mut prefix = "__tapa_child_".to_owned();
+    while occupied(&prefix) || instances.iter().any(|name| name.starts_with(&prefix)) {
+        prefix.push('_');
+    }
+    prefix
 }
 
 /// Design pass: build the authoritative port-only shells for

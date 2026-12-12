@@ -112,10 +112,11 @@ impl DistributedControlPlan {
         state: &TopologyWithRtl,
         task_name: &str,
         mmap_connections: &BTreeMap<String, MMapConnection>,
+        wire_prefix: &str,
     ) -> Result<Option<Self>, CodegenError> {
         let Some(floorplan) = state.floorplan.as_ref() else {
             return if state.flat_projection.is_some() {
-                Self::from_topology(state, mmap_connections).map(Some)
+                Self::from_topology(state, mmap_connections, wire_prefix).map(Some)
             } else {
                 Ok(None)
             };
@@ -150,7 +151,7 @@ impl DistributedControlPlan {
             ))
         })?;
 
-        let mut plan = Self::from_topology(state, mmap_connections)?;
+        let mut plan = Self::from_topology(state, mmap_connections, wire_prefix)?;
         let (mut planned_routes, max_data_latency) =
             collect_control_routes(floorplan, &plan.children)?;
         let (flush_cycles, max_reset_latency) = route_children(
@@ -177,6 +178,7 @@ impl DistributedControlPlan {
     fn from_topology(
         state: &TopologyWithRtl,
         mmap_connections: &BTreeMap<String, MMapConnection>,
+        wire_prefix: &str,
     ) -> Result<Self, CodegenError> {
         let mut plan = Self {
             children: BTreeMap::new(),
@@ -206,7 +208,13 @@ impl DistributedControlPlan {
             }
         }
         if let Some(projection) = &state.flat_projection {
-            plan.retain_scopes(state, projection, &mut physical, mmap_connections)?;
+            plan.retain_scopes(
+                state,
+                projection,
+                &mut physical,
+                mmap_connections,
+                wire_prefix,
+            )?;
         }
         for (instance, (definition, invocation)) in physical {
             let child = build_child_plan(
@@ -215,6 +223,7 @@ impl DistributedControlPlan {
                 &instance,
                 invocation,
                 ControlSource::Parent(mmap_connections),
+                wire_prefix,
             )?;
             plan.children.insert(instance, child);
         }
@@ -228,6 +237,7 @@ impl DistributedControlPlan {
         projection: &FlatProjection,
         physical: &mut PhysicalChildren<'_>,
         mmap_connections: &BTreeMap<String, MMapConnection>,
+        wire_prefix: &str,
     ) -> Result<(), CodegenError> {
         validate_scope_inventory(state, projection)?;
         let mut completions = BTreeMap::<OccurrenceId, Vec<String>>::new();
@@ -260,11 +270,10 @@ impl DistributedControlPlan {
                     flat_invocation,
                 )?;
             }
-            let owner_rtl = owner.as_deref().map(sanitize_identifier_name);
-            let source = match owner_rtl.as_deref() {
+            let source = match owner.as_deref() {
                 None => ControlSource::Parent(mmap_connections),
                 Some(instance) => ControlSource::Scope {
-                    instance,
+                    instance: self.signals(instance)?.wire_base(),
                     task: projection
                         .source_task(&state.design, parent)
                         .expect("resolved invocation has an owner task"),
@@ -276,6 +285,7 @@ impl DistributedControlPlan {
                 instance,
                 invocation,
                 source,
+                wire_prefix,
             )?;
             if !child.signals.is_autorun {
                 completions
@@ -820,13 +830,14 @@ fn build_child_plan(
     instance: &str,
     invocation: &TaskInstance,
     source: ControlSource<'_>,
+    wire_prefix: &str,
 ) -> Result<ChildControlPlan, CodegenError> {
     let child = state.design.tasks.get(child_name);
     validate_scalar_arguments(child, child_name, instance, invocation)?;
-    let signals = InstanceSignals::for_invocation(instance, invocation);
+    let signals = InstanceSignals::for_invocation(instance, invocation, wire_prefix);
     let mut next_lsb = if signals.is_autorun { 1 } else { 2 };
     let mut fields = Vec::new();
-    let rtl_instance = signals.instance_name();
+    let rtl_instance = signals.wire_base();
     for (port_name, arg) in &invocation.args {
         for (output, source) in source.signals(child, rtl_instance, port_name, arg)? {
             let width = if arg.cat.is_scalar() {

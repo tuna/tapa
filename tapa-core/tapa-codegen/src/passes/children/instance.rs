@@ -149,10 +149,9 @@ impl ChildInstance<'_> {
                 arg.cat
             };
             match (cat, arg.name()) {
-                (ArgCategory::Scalar, _) => port_args.push(PortArg::new(
-                    child_port,
-                    Expr::ident(format!("{instance_name}__{child_port}")),
-                )),
+                (ArgCategory::Scalar, _) => {
+                    port_args.push(PortArg::new(child_port, self.sig.expr(child_port)));
+                }
                 // Non-scalar arguments need a named parent wire.
                 (_, None) => {}
                 (
@@ -174,7 +173,7 @@ impl ChildInstance<'_> {
                 (ArgCategory::Mmap | ArgCategory::AsyncMmap, Some(_)) => {
                     for binding in &mmaps[child_port.as_str()] {
                         if let Some(bridge) =
-                            binding.connect(&mut port_args, instance_name, cat, child_rtl)
+                            binding.connect(&mut port_args, self.sig.wire_base(), cat, child_rtl)
                         {
                             bridges.push((binding, bridge));
                         }

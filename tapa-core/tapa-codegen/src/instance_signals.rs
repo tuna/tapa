@@ -32,6 +32,7 @@ pub fn task_handshake() -> impl Iterator<Item = &'static str> {
 #[derive(Debug)]
 pub struct InstanceSignals {
     instance_name: String,
+    wire_base: String,
     pub is_autorun: bool,
     scalars: BTreeSet<String>,
 }
@@ -42,14 +43,16 @@ impl InstanceSignals {
         let instance_name = tapa_ir::port::sanitize_identifier_name(logical_name);
         assert!(!instance_name.is_empty(), "instance name must not be empty");
         Self {
+            wire_base: instance_name.clone(),
             instance_name,
             is_autorun,
             scalars: BTreeSet::new(),
         }
     }
 
-    pub fn for_invocation(logical_name: &str, invocation: &TaskInstance) -> Self {
+    pub fn for_invocation(logical_name: &str, invocation: &TaskInstance, prefix: &str) -> Self {
         let mut signals = Self::new(logical_name, invocation.step < 0);
+        signals.wire_base.insert_str(0, prefix);
         signals.scalars = invocation
             .args
             .iter()
@@ -69,13 +72,18 @@ impl InstanceSignals {
         name
     }
 
-    /// The sanitized RTL identifier shared by all the instance's wires.
+    /// The sanitized hierarchy name used by floorplans and constraints.
     pub fn instance_name(&self) -> &str {
         &self.instance_name
     }
 
+    /// The instance's private wires may need a different name in the parent.
+    pub fn wire_base(&self) -> &str {
+        &self.wire_base
+    }
+
     pub fn name(&self, pin: &str) -> String {
-        format!("{}__{pin}", self.instance_name)
+        format!("{}__{pin}", self.wire_base)
     }
 
     pub fn expr(&self, pin: &str) -> Expr {
@@ -87,7 +95,7 @@ impl InstanceSignals {
     }
 
     pub fn start_pending_name(&self) -> String {
-        self.private_name(format!("{}__{HANDSHAKE_START}_pending", self.instance_name))
+        self.private_name(format!("{}__{HANDSHAKE_START}_pending", self.wire_base))
     }
 
     fn state_name(&self) -> String {
