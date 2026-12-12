@@ -83,6 +83,19 @@ impl TaskGraph {
     /// even if its task, instance or argument cannot be resolved.
     #[must_use]
     pub fn fifo_bindings<'a>(&'a self, parent: &'a Task) -> BTreeMap<&'a str, FifoBindings<'a>> {
+        let mut fifos = self.logical_fifos(parent);
+        for fifo in fifos.values_mut() {
+            fifo.frame = self.frame_channel(fifo);
+        }
+        fifos
+    }
+
+    /// Bind the logical ends before deciding PL storage. AIE consumes the
+    /// element type directly, without tracing frame views through descendants.
+    pub(crate) fn logical_fifos<'a>(
+        &'a self,
+        parent: &'a Task,
+    ) -> BTreeMap<&'a str, FifoBindings<'a>> {
         if parent.fifos.is_empty() {
             return BTreeMap::new();
         }
@@ -127,9 +140,6 @@ impl TaskGraph {
                     end.binding.get_or_insert(binding);
                 }
             }
-        }
-        for fifo in fifos.values_mut() {
-            fifo.frame = self.frame_channel(fifo);
         }
         fifos
     }
