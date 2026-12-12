@@ -267,7 +267,7 @@ pub struct MockToolRunner {
 struct Response {
     program: String,
     result: Result<ToolOutput>,
-    downloads: HashMap<Utf8PathBuf, Vec<u8>>,
+    downloads: HashMap<Option<Utf8PathBuf>, Vec<u8>>,
 }
 
 impl MockToolRunner {
@@ -302,11 +302,23 @@ impl MockToolRunner {
     }
 
     pub fn attach_download(&self, path: impl Into<Utf8PathBuf>, bytes: impl Into<Vec<u8>>) {
-        let mut rs = self.responses.lock().unwrap();
-        let last = rs
+        self.attach(Some(path.into()), bytes.into());
+    }
+
+    /// Supply the invocation's sole declared download, including paths chosen
+    /// by the caller at run time (e.g. a temporary staging directory).
+    pub fn attach_output(&self, bytes: impl Into<Vec<u8>>) {
+        self.attach(None, bytes.into());
+    }
+
+    fn attach(&self, path: Option<Utf8PathBuf>, bytes: Vec<u8>) {
+        self.responses
+            .lock()
+            .unwrap()
             .last_mut()
-            .expect("attach_download called with no response queued");
-        last.downloads.insert(path.into(), bytes.into());
+            .expect("no mock response queued")
+            .downloads
+            .insert(path, bytes);
     }
 
     pub fn calls(&self) -> Vec<ToolInvocation> {
@@ -337,10 +349,16 @@ impl ToolRunner for MockToolRunner {
         };
         let resp = responses.remove(idx);
         for (path, bytes) in resp.downloads {
+            let path = path.as_ref().unwrap_or_else(|| {
+                let [output] = inv.downloads.as_slice() else {
+                    panic!("attach_output needs exactly one download");
+                };
+                output
+            });
             if let Some(parent) = path.parent() {
                 std::fs::create_dir_all(parent)?;
             }
-            std::fs::write(&path, bytes)?;
+            std::fs::write(path, bytes)?;
         }
         resp.result
     }

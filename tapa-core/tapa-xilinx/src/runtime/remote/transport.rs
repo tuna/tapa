@@ -152,7 +152,7 @@ pub fn download_path(session: &SshSession, remote_path: &str, dest: &Path) -> Re
         XilinxError::RemoteTransfer(format!("cannot create `{}`: {e}", dest_parent.display()))
     })?;
     let remote_cmd = format!(
-        "tar -czf - -C {} {}",
+        "tar -czf - -C {} -- {}",
         shell_quote(remote_parent),
         shell_quote(remote_name),
     );

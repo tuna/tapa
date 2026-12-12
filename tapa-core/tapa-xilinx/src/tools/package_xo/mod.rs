@@ -5,7 +5,7 @@
 
 use crate::ToolValue;
 use askama::Template;
-use camino::Utf8PathBuf;
+use camino::{Utf8Path, Utf8PathBuf};
 use typed_builder::TypedBuilder;
 
 use crate::error::{Result, XilinxError};
@@ -59,14 +59,18 @@ struct PackageScript<'a> {
 /// 2. Render the packaging TCL with the kernel's `bus_ifaces` and
 ///    `-part` argument, and invoke Vivado via
 ///    [`run_vivado`].
-/// 3. Require that Vivado has produced the `.xo` at `kernel_out_path`.
-/// 4. Bundle reports and redact the archive together for reproducible outputs.
+/// 3. Require a fresh `.xo` in a private staging directory.
+/// 4. Bundle reports and redact the archive before replacing `kernel_out_path`.
 ///
 /// `tclargs` to Vivado: `$tmpdir $hdl_dir $xo_file $kernel_xml_path`.
 pub fn pack_xo(runner: &dyn ToolRunner, inputs: &PackageXoInputs) -> Result<Utf8PathBuf> {
-    let out = pack_xo_without_redaction(runner, inputs)?;
-    redact::rewrite_xo(&out, &inputs.report_paths)?;
-    Ok(out)
+    Ok(run_vivado_packaging(runner, inputs, Product::Xo { redact: true })?.path)
+}
+
+#[derive(Clone, Copy)]
+enum Product {
+    Ip,
+    Xo { redact: bool },
 }
 
 /// A packaged IP and the metadata produced for the same Vivado invocation.
@@ -80,7 +84,7 @@ pub struct PackagedIp {
 fn run_vivado_packaging(
     runner: &dyn ToolRunner,
     inputs: &PackageXoInputs,
-    package_xo: bool,
+    product: Product,
 ) -> Result<PackagedIp> {
     if !inputs.hdl_dir.is_dir() {
         return Err(XilinxError::KernelXml(format!(
@@ -88,8 +92,7 @@ fn run_vivado_packaging(
             inputs.hdl_dir.as_str()
         )));
     }
-    // Vivado runs in a temporary directory. Resolve the output once for
-    // the Tcl arguments, remote transfers and local publication.
+    let package_xo = matches!(product, Product::Xo { .. });
     let output = crate::util::absolutize(&inputs.kernel_out_path);
     let tmp = tempfile::tempdir()?;
     let kernel_xml_path = crate::util::utf8(tmp.path().join("kernel.xml"));
@@ -111,35 +114,50 @@ fn run_vivado_packaging(
     .render()
     .map_err(|e| XilinxError::Template(e.to_string()))?;
 
-    let parent = output.parent().ok_or_else(|| {
-        XilinxError::XoRedaction(format!("package output has no parent: {output}"))
-    })?;
-    std::fs::create_dir_all(parent)?;
-    let tmp_path = crate::util::utf8(tmp.path());
-
-    let mut job = VivadoJob::new(tcl);
-    job.tclargs = vec![
-        ToolValue::path(&tmp_path),
-        ToolValue::path(&inputs.hdl_dir),
-        ToolValue::path(&output),
-        ToolValue::path(&kernel_xml_path),
-    ];
-    job.work_dir = Some(tmp_path.clone());
-    job.uploads = vec![inputs.hdl_dir.clone(), tmp_path.clone(), kernel_xml_path];
-    job.downloads = vec![if package_xo {
-        parent.to_owned()
+    let run = |target: &Utf8Path| {
+        let tmp_path = crate::util::utf8(tmp.path());
+        let mut job = VivadoJob::new(tcl);
+        job.tclargs = vec![
+            ToolValue::path(&tmp_path),
+            ToolValue::path(&inputs.hdl_dir),
+            ToolValue::path(target),
+            ToolValue::path(&kernel_xml_path),
+        ];
+        job.work_dir = Some(tmp_path.clone());
+        job.uploads = vec![inputs.hdl_dir.clone(), tmp_path.clone(), kernel_xml_path];
+        job.downloads = vec![if package_xo {
+            target.to_owned()
+        } else {
+            tmp_path
+        }];
+        run_vivado(runner, &job)
+    };
+    if let Product::Xo { redact } = product {
+        crate::publish_zip(
+            inputs.kernel_out_path.as_std_path(),
+            XilinxError::XoRedaction,
+            |staged, _| {
+                let staged = Utf8Path::from_path(staged).ok_or_else(|| {
+                    XilinxError::XoRedaction(format!("non-UTF-8 staging path for {output}"))
+                })?;
+                run(staged)?;
+                if !staged.symlink_metadata().is_ok_and(|m| m.is_file()) {
+                    return Err(XilinxError::XoRedaction(format!(
+                        "pack_xo: Vivado returned success but {output} is missing"
+                    )));
+                }
+                if redact {
+                    redact::rewrite_xo(staged, &output, &inputs.report_paths)?;
+                }
+                Ok(())
+            },
+        )?;
     } else {
-        tmp_path
-    }];
-
-    run_vivado(runner, &job)?;
-    if package_xo {
-        if !output.is_file() {
-            return Err(XilinxError::XoRedaction(format!(
-                "pack_xo: Vivado returned success but {output} is missing"
-            )));
-        }
-    } else {
+        let parent = output.parent().ok_or_else(|| {
+            XilinxError::XoRedaction(format!("package output has no parent: {output}"))
+        })?;
+        std::fs::create_dir_all(parent)?;
+        run(&output)?;
         let source = tmp.path().join("tmp_ip_dir");
         if !source.join("component.xml").is_file() {
             return Err(XilinxError::XoRedaction(format!(
@@ -167,7 +185,7 @@ fn run_vivado_packaging(
 /// Package an IP-XACT directory through `ipx::save_core`, without `package_xo`.
 /// SLASH uses this directory directly. Vitis continues through [`pack_xo`].
 pub fn pack_ip(runner: &dyn ToolRunner, inputs: &PackageXoInputs) -> Result<PackagedIp> {
-    run_vivado_packaging(runner, inputs, false)
+    run_vivado_packaging(runner, inputs, Product::Ip)
 }
 
 /// Same as [`pack_xo`] but returns the raw Vivado-produced `.xo`
@@ -179,7 +197,7 @@ pub fn pack_xo_without_redaction(
     runner: &dyn ToolRunner,
     inputs: &PackageXoInputs,
 ) -> Result<Utf8PathBuf> {
-    Ok(run_vivado_packaging(runner, inputs, true)?.path)
+    Ok(run_vivado_packaging(runner, inputs, Product::Xo { redact: false })?.path)
 }
 
 #[cfg(test)]
@@ -260,7 +278,7 @@ mod tests {
         runner.push_ok("vivado", ToolOutput::default());
         let expected_abs =
             Utf8PathBuf::from_path_buf(tmp.path().canonicalize().unwrap().join("out.xo")).unwrap();
-        runner.attach_download(&expected_abs, staged_bytes);
+        runner.attach_output(staged_bytes);
 
         let inputs = minimal_inputs(hdl_dir, Utf8PathBuf::from("out.xo"));
         let out = pack_xo(&runner, &inputs).unwrap();
@@ -271,6 +289,8 @@ mod tests {
             "pack_xo must return an absolute path; got `{}`",
             out.as_str(),
         );
+        assert_eq!(out, expected_abs);
+        assert!(out.is_file());
         // The Vivado invocation must have received the absolute form.
         let call = &runner.calls()[0];
         let args = call.local_args();
@@ -316,7 +336,7 @@ mod tests {
 
         let runner = MockToolRunner::new();
         runner.push_ok("vivado", ToolOutput::default());
-        runner.attach_download(xo_path.clone(), staged_bytes);
+        runner.attach_output(staged_bytes);
 
         let inputs = minimal_inputs(hdl_dir, xo_path.clone());
         let out = pack_xo(&runner, &inputs).unwrap();
@@ -326,7 +346,13 @@ mod tests {
         let call = &runner.calls()[0];
         assert_eq!(call.program, "vivado");
         assert!(call.local_args().iter().any(|a| a == "-tclargs"));
-        assert!(call.local_args().iter().any(|a| a == xo_path.as_str()));
+        let [stage] = call.downloads.as_slice() else {
+            panic!("expected only the staged XO to be downloaded");
+        };
+        assert_eq!(stage.file_name(), xo_path.file_name());
+        assert_ne!(stage, &xo_path);
+        assert!(call.local_args().iter().any(|a| a == stage.as_str()));
+        assert!(!stage.exists());
         let mut z =
             zip::ZipArchive::new(std::io::Cursor::new(std::fs::read(&xo_path).unwrap())).unwrap();
         let mut body = String::new();
@@ -335,6 +361,26 @@ mod tests {
             .read_to_string(&mut body)
             .unwrap();
         assert!(body.contains("1980-01-01T00:00:00Z"));
+    }
+
+    #[test]
+    fn xo_reruns_require_a_fresh_complete_archive() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = crate::util::utf8(tmp.path());
+        let inputs = minimal_inputs(dir.clone(), dir.join("kernel.xo"));
+        let output = &inputs.kernel_out_path;
+        crate::util::write_xo(output, &[("previous.txt", "ok")]);
+        let previous = std::fs::read(output).unwrap();
+        let runner = MockToolRunner::new();
+        runner.push_ok("vivado", ToolOutput::default());
+        let missing = pack_xo(&runner, &inputs).unwrap_err().to_string();
+        assert!(missing.contains("is missing") && missing.contains(output.as_str()));
+        runner.push_ok("vivado", ToolOutput::default());
+        runner.attach_output(b"truncated archive");
+        let corrupt = pack_xo(&runner, &inputs).unwrap_err().to_string();
+        assert!(corrupt.contains("zip archive") && corrupt.contains(output.as_str()));
+        assert_eq!(std::fs::read(output).unwrap(), previous);
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
     }
 
     #[test]

@@ -586,10 +586,10 @@ mod tests {
         Some(out)
     }
 
-    fn mock_pack_runner(root: &Path, xo_path: &Path, seed: &str) -> MockToolRunner {
+    fn mock_pack_runner(root: &Path, seed: &str) -> MockToolRunner {
         let runner = MockToolRunner::new();
         runner.push_ok("vivado", ToolOutput::default());
-        runner.attach_download(crate::util::utf8(xo_path), mock_xo_bytes(root, seed));
+        runner.attach_output(mock_xo_bytes(root, seed));
         runner
     }
 
@@ -755,7 +755,7 @@ mod tests {
         let rtl_dir = write_prepared_rtl(dir.path());
         fs_err::write(dir.path().join("report.yaml"), "candidate: report\n").expect("write report");
         let xo_path = dir.path().join("artifacts/candidate.xo");
-        let runner = mock_pack_runner(dir.path(), &xo_path, "candidate-seed.xo");
+        let runner = mock_pack_runner(dir.path(), "candidate-seed.xo");
 
         let output =
             package_prepared_vitis_rtl(&runner, &packaging_state(), None, &rtl_dir, &xo_path, None)
@@ -770,10 +770,16 @@ mod tests {
             .local_args()
             .iter()
             .any(|arg| arg == rtl_dir.to_str().unwrap()));
+        let stage = &calls[0].downloads[0];
+        assert_eq!(stage.as_std_path().file_name(), xo_path.file_name());
+        assert_eq!(
+            stage.as_std_path().parent().unwrap().parent(),
+            xo_path.parent()
+        );
         assert!(calls[0]
             .local_args()
             .iter()
-            .any(|arg| arg == xo_path.to_str().unwrap()));
+            .any(|arg| arg == stage.as_str()));
     }
 
     #[test]
@@ -787,7 +793,7 @@ mod tests {
         )
         .expect("write state");
         let xo_path = dir.path().join("normal.xo");
-        let runner = mock_pack_runner(dir.path(), &xo_path, "normal-seed.xo");
+        let runner = mock_pack_runner(dir.path(), "normal-seed.xo");
 
         package_prepared_vitis_rtl(
             &runner,

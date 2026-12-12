@@ -2,6 +2,7 @@
 
 use camino::Utf8PathBuf;
 use std::io::{Read, Seek};
+use std::path::Path;
 use zip::read::{ArchiveOffset, Config, ZipArchive};
 
 /// Open a platform or kernel archive. Ordinary ZIPs begin at byte zero,
@@ -12,6 +13,75 @@ pub fn open_archive<R: Read + Seek + Clone>(reader: R) -> zip::result::ZipResult
         archive_offset: ArchiveOffset::Known(0),
     };
     ZipArchive::with_config(config, reader.clone()).or_else(|_| ZipArchive::new(reader))
+}
+
+const ZIP_STAGING_PREFIX: &str = ".tapa-pack-";
+const ZIP_STAGING_SUFFIX: &str = ".partial";
+
+/// In-progress packages must stay out of concurrent RTL archive walks.
+pub fn is_zip_staging_dir(name: &str) -> bool {
+    name.starts_with(ZIP_STAGING_PREFIX) && name.ends_with(ZIP_STAGING_SUFFIX)
+}
+
+/// Write a ZIP or XO beside its destination and publish only on success.
+/// The writer receives its private path and the resolved destination, so a
+/// source directory walk can exclude the existing package as well.
+pub fn publish_zip<E: From<std::io::Error>>(
+    path: &Path,
+    invalid: fn(String) -> E,
+    write: impl FnOnce(&Path, &Path) -> Result<(), E>,
+) -> Result<(), E> {
+    // Resolve dangling links too, without changing the filename given to Vivado.
+    let mut target = path.to_owned();
+    while target.is_symlink() && !target.try_exists()? {
+        target = target.with_file_name(fs_err::read_link(&target)?);
+    }
+    let parent = target
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    fs_err::create_dir_all(parent)?;
+    let (destination, permissions) = match fs_err::metadata(&target) {
+        Ok(meta) => {
+            if !meta.is_file() {
+                return Err(invalid(format!(
+                    "ZIP output `{}` must be a regular file",
+                    path.display()
+                )));
+            }
+            let destination = fs_err::canonicalize(&target)?;
+            let existing = fs_err::OpenOptions::new().write(true).open(&destination)?;
+            (destination, Some(existing.metadata()?.permissions()))
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            let name = target.file_name().ok_or_else(|| {
+                invalid(format!(
+                    "missing ZIP output filename in `{}`",
+                    path.display()
+                ))
+            })?;
+            (fs_err::canonicalize(parent)?.join(name), None)
+        }
+        Err(error) => return Err(error.into()),
+    };
+    // A sibling directory keeps the final rename on the destination filesystem.
+    // The RTL walk skips these directories, including those of concurrent packs.
+    let mut staging = tempfile::Builder::new();
+    staging
+        .prefix(ZIP_STAGING_PREFIX)
+        .suffix(ZIP_STAGING_SUFFIX);
+    #[cfg(unix)]
+    staging.permissions(std::os::unix::fs::PermissionsExt::from_mode(0o700));
+    let staging = staging.tempdir_in(destination.parent().expect("absolute file path"))?;
+    let staged = staging
+        .path()
+        .join(path.file_name().expect("resolved filename"));
+    write(&staged, &destination)?;
+    if let Some(permissions) = permissions {
+        fs_err::set_permissions(&staged, permissions)?;
+    }
+    fs_err::rename(staged, destination)?;
+    Ok(())
 }
 
 /// Lossy conversion to `Utf8PathBuf` (TAPA paths are UTF-8 in

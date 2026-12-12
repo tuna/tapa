@@ -168,23 +168,23 @@ fn redact_cpp_paths(text: &str) -> String {
 ///
 /// Idempotent.
 pub fn redact_xo(path: &Utf8Path) -> Result<()> {
-    rewrite_xo(path, &[])
+    rewrite_xo(path, path, &[])
 }
 
 /// Normalize the final inventory in name order. Stage the new archive beside
 /// the original so a bad member or report leaves the Vivado output intact.
-pub(super) fn rewrite_xo(path: &Utf8Path, reports: &[(Utf8PathBuf, String)]) -> Result<()> {
+pub(super) fn rewrite_xo(
+    source: &Utf8Path,
+    path: &Utf8Path,
+    reports: &[(Utf8PathBuf, String)],
+) -> Result<()> {
     enum Source<'a> {
         Member(usize),
         Report(&'a Utf8Path),
     }
 
-    // Standalone redaction writes through a symlink, as File::create would.
-    let target = if reports.is_empty() {
-        path.canonicalize()?
-    } else {
-        path.as_std_path().to_owned()
-    };
+    // Standalone redaction also writes through a symlink.
+    let target = source.canonicalize()?;
     let file = File::open(&target)?;
     let permissions = file.metadata()?.permissions();
     let mut archive = crate::open_archive(&file).map_err(|e| {
