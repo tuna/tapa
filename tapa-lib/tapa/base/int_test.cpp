@@ -1,8 +1,5 @@
-// Semantics contract for tapa::u/i: the portable stand-ins for the vendor
-// arbitrary-precision integers. Every expectation below is hand-computed
-// from the vendor rules (widened arithmetic, truncating assignment,
-// C-conversion comparisons, pattern equality at the wider width, C-division,
-// reversing shifts with 32-bit-truncated counts).
+// Portable integer semantics from the declared result widths and the
+// operand conversions in synthesized RTL.
 
 #include "tapa/base/int.h"
 #include "tapa/base/util.h"
@@ -96,9 +93,8 @@ TEST(IntTest, DivisionByUnsignedWorks) {
 }
 
 TEST(IntTest, BuiltinDividendTakesTheVendorsSwappedType) {
-  // The vendor types `builtin / x` and `builtin % x` as `x / builtin` and
-  // `x % builtin` would be, and hardware computes the same: the exact
-  // result truncates into it.
+  // The operation uses the promoted inputs. The output has the type of
+  // the reverse operation.
   const auto quotient = 1000 / tapa::i<8>(3);
   static_assert(decltype(quotient)::width == 9, "i<8>'s div by an int");
   EXPECT_EQ(quotient, -179);  // 333 in 9 signed bits
@@ -106,24 +102,33 @@ TEST(IntTest, BuiltinDividendTakesTheVendorsSwappedType) {
   static_assert(
       decltype(remainder)::width == 32 && !decltype(remainder)::sign_flag,
       "u<32>'s mod by an int");
-  EXPECT_EQ(remainder, tapa::u<32>(0xffffffffu));
+  EXPECT_EQ(remainder, 0);  // 0xffffffff % 5
   // The divisor on the right keeps its own rule.
   EXPECT_EQ(tapa::i<8>(-100) / 3, -33);
 }
 
-TEST(IntTest, MixedSignDivisionUsesWiderOperandSignedness) {
-  // The wider unsigned operand makes the common type unsigned: the signed
-  // dividend becomes 2**14 - 37 = 16347 before division.
-  tapa::i<8> signed_narrow = -37;
-  tapa::u<13> unsigned_wide = 4674;
-  EXPECT_EQ(signed_narrow / unsigned_wide, 3);
-  EXPECT_EQ(signed_narrow % unsigned_wide, 21);
+TEST(IntTest, DivisionUsesThePromotedOperands) {
+  // Vitis software simulation gives 3 and 21. RTL promotes both to int.
+  tapa::i<8> s = -37;
+  tapa::u<13> u = 4674;
+  EXPECT_EQ(s / u, 0);
+  EXPECT_EQ(s % u, -37);
+  EXPECT_EQ(u / s, -126);
+  EXPECT_EQ(u % s, 12);
 
-  // The same rule applies when the unsigned dividend is the wider operand.
+  // Widening an unsigned divisor to 32 changes the dividend to 2^32 - 37.
+  // The quotient and remainder are then narrowed to eight bits.
+  EXPECT_EQ(s / tapa::u<32>(5), static_cast<int8_t>(0xffffffdbu / 5));
+  EXPECT_EQ(s % tapa::u<32>(5), 0xffffffdbu % 5);
   tapa::u<65> wide_dividend = 123;
   tapa::i<64> signed_divisor = -1;
   EXPECT_EQ(wide_dividend / signed_divisor, 0);
   EXPECT_EQ(wide_dividend % signed_divisor, 123);
+
+  // In RTL the signed quotient can overflow before its result widens.
+  tapa::i<32> min = -2147483647 - 1;
+  EXPECT_EQ(min / tapa::i<32>(-1), min);
+  EXPECT_EQ(min % tapa::i<32>(-1), 0);
 }
 
 TEST(IntTest, NegativeShiftReverses) {
@@ -151,50 +156,50 @@ TEST(IntTest, ShiftKeepsLeftWidth) {
   EXPECT_EQ(b, 0xf0);
 }
 
-// Mixed-signedness comparison follows C's usual arithmetic conversions with
-// the declared width as the rank, which is what the vendor implements and
-// says so in its own source. NOT the left operand's signedness: that is what
-// this test asserted before tapa/vendor_parity_test.cpp compared the two
-// directly and found them disagreeing on half its cases.
-TEST(IntTest, ComparisonFollowsCConversions) {
-  // Below 32 bits C promotes both operands to int, so the comparison is
-  // signed whichever side the unsigned operand is on.
-  tapa::i<8> s = -1;
-  tapa::u<8> t = 1;
-  EXPECT_TRUE(s < t);
-  tapa::u<8> big = 255;
-  tapa::i<8> neg = -1;
-  EXPECT_TRUE(big > neg);
+TEST(IntTest, ComparisonUsesThePromotedOperands) {
+  EXPECT_TRUE(tapa::i<8>(-1) < tapa::u<8>(1));
+  EXPECT_TRUE(tapa::u<8>(255) > tapa::i<8>(-1));
+  EXPECT_FALSE(tapa::i<8>(-1) == tapa::u<8>(255));
+  EXPECT_FALSE(tapa::u<31>(0x7fffffffu) == tapa::i<8>(-1));
 
-  // At 32 bits and above the wider-or-equal operand's signedness wins, so
-  // the signed value converts and the comparison is unsigned.
-  tapa::i<32> wide_neg = -1;
-  tapa::u<32> wide_zero = 0;
-  EXPECT_FALSE(wide_neg < wide_zero);
-  EXPECT_TRUE(wide_zero < wide_neg);
-  // A signed operand wider than the unsigned one keeps the comparison
-  // signed, exactly as `(int64_t)-1 < 0u` does.
-  tapa::i<40> wider_neg = -1;
-  EXPECT_TRUE(wider_neg < wide_zero);
+  // All six relations agree when a negative value converts to unsigned.
+  const tapa::i<32> neg = -1;
+  const tapa::u<32> ones = 0xffffffffu;
+  EXPECT_TRUE(neg == ones);
+  EXPECT_FALSE(ones != neg);
+  EXPECT_TRUE(neg <= ones);
+  EXPECT_TRUE(ones >= neg);
+  EXPECT_FALSE(ones < neg);
+  EXPECT_FALSE(neg > ones);
+  EXPECT_FALSE(neg < tapa::u<32>(0));
+  EXPECT_TRUE(tapa::u<32>(0) < neg);
+  EXPECT_TRUE(tapa::i<32>(-2) < ones);
+  EXPECT_TRUE(tapa::i<40>(-1) < tapa::u<32>(0));
 
-  // Equality compares the widened bit patterns after sign/zero-extension
-  // into the wider width, at least 32 bits: a negative signed value equals
-  // the unsigned pattern it extends to. Two operands of one width up to 64
-  // bits extend into 64 bits instead (the vendor's native path), so there
-  // the patterns differ, even though C would convert and call
-  // `-1 == 0xffffffffu` true.
   EXPECT_TRUE(tapa::u<33>(0x1ffffffffu) == -1);
   EXPECT_TRUE(tapa::u<32>(0xffffff80u) == tapa::i<8>(-128));
   EXPECT_FALSE(tapa::u<40>(0xffffffffffu) != tapa::i<20>(-1));
-  EXPECT_FALSE(tapa::u<31>(0x7fffffffu) == tapa::i<8>(-1));
-  EXPECT_FALSE(wide_neg == tapa::u<32>(0xffffffffu));
   EXPECT_TRUE(tapa::i<64>(-1) == tapa::u<64>(~uint64_t(0)));
-  EXPECT_FALSE(tapa::i<8>(-1) == tapa::u<8>(255));
-  EXPECT_TRUE(tapa::i<8>(-1) == tapa::i<32>(-1));
-  // The sentinel case: a negative signed value against the all-ones
-  // unsigned pattern of a wider-or-equal width.
-  EXPECT_TRUE(tapa::i<128>(-1) == (tapa::u<128>(0) - 1));
+  EXPECT_TRUE(tapa::i<128>(-1) == ~tapa::u<128>(0));
+  EXPECT_TRUE(tapa::i<8>(-1) == neg);
   EXPECT_TRUE(tapa::u<8>(255) == tapa::u<32>(255));
+}
+
+TEST(IntTest, BuiltinOnTheLeftReadsTheSliceAsAnUnsignedWord) {
+  tapa::u<8> x = 3;
+  EXPECT_FALSE(-19 < x(7, 0));
+  EXPECT_TRUE(x(7, 0) > -19);
+  EXPECT_TRUE(-19 < tapa::u<8>(x));
+  const tapa::i<8> y = -1;
+  EXPECT_FALSE(-19 < y.range(7, 0));
+  EXPECT_TRUE(y(7, 0) > -19);
+  auto saved = tapa::u<8>(3)(7, 0);
+  EXPECT_FALSE(-19 < saved);
+  saved = 4;
+  EXPECT_EQ(saved, 4);
+  const auto high = tapa::u<97>(1) << 90;
+  EXPECT_TRUE(0 == high(96, 0));
+  EXPECT_FALSE(high(96, 0) == 0);
 }
 
 TEST(IntTest, SliceRead) {

@@ -454,13 +454,27 @@ template <int W>
 class i;  // signed
 ```
 
-Semantics mirror the vendor types:
+The host follows synthesized RTL. AMD's software integer library can give
+different results for mixed signed and unsigned operands.
 
-- Mixed-width arithmetic widens so the exact result fits (`tapa::u<8>(200) + tapa::u<8>(100)` is a `tapa::u<9>` holding 300); narrowing assignment truncates the bit pattern.
-- Ordering follows C's usual arithmetic conversions with the declared width as the conversion rank: below 32 bits the comparison is signed however it is spelled (C promotes both operands to `int`), and at 32 bits and above the wider-or-equal operand's signedness wins, with an equal-width tie going unsigned, as in C. So `tapa::u<8>(255) > tapa::i<8>(-1)` is true, and `tapa::i<32>(-1) < tapa::u<32>(0)` is false.
-- Equality compares bit patterns, not converted values: each operand is sign- or zero-extended into the wider width, at least 32 bits, and the patterns compare; two operands of the same width up to 64 bits extend into 64 bits. So `tapa::i<64>(-1) == tapa::u<64>(~0)` and `tapa::u<33>(0x1ffffffff) == -1` are true, while `tapa::i<32>(-1) == tapa::u<32>(0xffffffff)` is false — unlike C, which would convert the signed operand and call it true.
-- Mixed-sign division and remainder convert at one bit above the wider width, using the wider operand's signedness (signed on an equal-width tie). Division then truncates toward zero, and the remainder takes the converted dividend's sign.
-- A builtin integer divided by a `tapa::u`/`tapa::i`, or taken modulo one, gets the type the vendor gives it, that of the reverse operation, and the exact result truncates into it, as in hardware: `1000 / tapa::i<8>(3)` is a `tapa::i<9>` holding -179.
+- Addition and multiplication widen to fit their results. For example,
+  `tapa::u<8>(200) + tapa::u<8>(100)` gives a `tapa::u<9>` holding 300.
+  Narrowing assignments truncate the bit pattern.
+- Comparisons, division and remainder first promote both operands to
+  the wider width, with a minimum of 32 bits. Each signed operand
+  sign-extends and each unsigned operand zero-extends. The operation is
+  unsigned if an unsigned operand already has that width. Otherwise it
+  is signed. Thus `tapa::i<8>(-1) < tapa::u<8>(255)` and
+  `tapa::i<32>(-1) == tapa::u<32>(0xffffffff)` are both true.
+- Division truncates toward zero. The remainder has the converted
+  dividend's sign. With `s = tapa::i<8>(-37)` and `u = tapa::u<13>(4674)`,
+  `s / u` is 0 and `s % u` is −37. With `tapa::u<32>(5)` as the divisor,
+  the dividend converts to 4294967259 and the remainder is 4.
+- The result converts to its declared type after the operation. For
+  example, the most negative `tapa::i<32>` divided by `tapa::i<32>(-1)`
+  wraps at 32 bits before the quotient widens to 33 bits. A builtin
+  dividend gets the result type of the reverse operation for both
+  `/` and `%`. Thus `1000 / tapa::i<8>(3)` is a `tapa::i<9>` holding −179.
 - Shifting by a negative amount shifts the other way. Software simulation
   uses the low 32 bits of the magnitude. For counts wider than 32 bits, use
   `tapa::u` or `tapa::i` counts to get the same conversion in synthesis.
@@ -472,11 +486,21 @@ Semantics mirror the vendor types:
   together with the other operand. For example, if `x` is a mutable
   `tapa::i<8>` holding −1, `tapa::u<8>(1) + x(7, 0)` gives a
   `tapa::i<10>` holding 256. With a builtin or another slice, the slice
-  contributes an unsigned type.
+  contributes an unsigned type. When a builtin is on the left of a
+  comparison, HLS converts the slice to an unsigned 64-bit word. For
+  `tapa::u<8> x = 3`, `-19 < x(7, 0)` is false and `x(7, 0) > -19` is
+  true. Compare two explicitly typed TAPA integers to avoid this asymmetry.
 - Slice assignments read the entire source before writing. If a
   `tapa::u<8>` named `x` holds 5, then `x(7, 1) = x` leaves it holding 11.
 - Assigning to a single bit tests the whole source for a nonzero value.
   Both `x[0] = 2` and `x[0] = 0.5` set the bit.
+
+Vitis HLS 2025.2 can reduce an unsigned comparison to a signed one if
+both inputs come from narrower signed values. For example, when both
+`tapa::u<32>` values `a` and `b` come from signed bytes, the generated
+`a < b` can compare the original bytes as signed. Host values retain only
+their declared bits. In this case `(a - b) < 0` gives the intended ordering
+in both models because the subtraction produces a signed 33-bit result.
 
 The full surface covers construction from builtins/floats, arithmetic and bitwise operators with builtin mixing, slicing (`x(hi, lo)`, `x.range<Hi, Lo>()`), bit select (`x[i]`, `x.set_bit(i, v)`), concatenation (`tapa::concat(a, b)` and the `(a, b)` form), reductions (`and_reduce`, `or_reduce`, `xor_reduce`, and their complements), conversions (`to_int64`, `to_uint64`, `to_double`, implicit `RetType`), and `reverse()`.
 

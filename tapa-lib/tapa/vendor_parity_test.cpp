@@ -1,18 +1,8 @@
 // Live parity against the vendor arbitrary-precision types.
 //
-// tapa::u/i, tapa::fixed/ufixed and tapa::axis are self-implemented
-// stand-ins for ap_uint/ap_int, ap_fixed/ap_ufixed and ap_axiu, and
-// everything a TAPA program observes in software simulation -- object size,
-// member offsets, arithmetic result widths, every bit of every result -- has
-// to be what the vendor produces, or CPU simulation and hardware disagree
-// with nothing to say so.
-//
-// The other tests state the expected behaviour independently, from the
-// documented rules. This one takes the vendor's own answer as the oracle:
-// it builds the same value both ways, applies the same operation, and
-// compares bit patterns. It is what caught ap_uint's object size for widths
-// whose limb count is not a power of two (192 bits took 24 bytes here and 32
-// there) -- a difference no hand-written expectation had thought to check.
+// Compare the layout, result widths and bit patterns of TAPA values with
+// the vendor types. Where the vendor's software conversions differ from
+// synthesized RTL, use explicit operand types verified against hardware.
 //
 // Where the vendor headers are not installed there is nothing to compare
 // against, and `@vitis_hls//:include` is an EMPTY cc_library, so this file
@@ -360,8 +350,6 @@ void CheckBinaryOps(uint64_t& state, int rounds) {
     EXPECT_EQ(a.or_reduce(), va.or_reduce()) << "or_reduce, " << where;
     EXPECT_EQ(a.xor_reduce(), va.xor_reduce()) << "xor_reduce, " << where;
 
-    // Equality compares the sign/zero-extended patterns at the wider width;
-    // ordering follows C's conversions with the width as the rank.
     EXPECT_EQ(a == b, va == vb) << "eq, " << where;
     EXPECT_EQ(a < b, va < vb) << "lt, " << where;
     EXPECT_EQ(a <= b, va <= vb) << "le, " << where;
@@ -446,11 +434,10 @@ TEST(VendorParity, SignedArithmetic) {
   CheckSignedOps<192>(state, 8);
 }
 
-// Comparison across widths and signedness, which is where the two most
-// nearly diverged: ordering follows C's usual arithmetic conversions with
-// the declared width as the rank, and equality does not follow them at all.
-// Neither rule is guessable, and a same-signedness test cannot see either.
-template <int W1, bool S1, int W2, bool S2>
+// HLS compares at the promoted width. In particular, the vendor software
+// comparator can sign-extend a negative operand past an unsigned operand
+// of the same width. Specify the RTL type independently for each pair.
+template <int W1, bool S1, int W2, bool S2, class Common>
 void CheckMixedCompare(uint64_t& state, int rounds) {
   using mine1 = typename std::conditional<S1, i<W1>, u<W1> >::type;
   using mine2 = typename std::conditional<S2, i<W2>, u<W2> >::type;
@@ -471,18 +458,19 @@ void CheckMixedCompare(uint64_t& state, int rounds) {
                               " vs " + (S2 ? "i" : "u") + std::to_string(W2) +
                               " round " + std::to_string(r) +
                               " a=" + TapaBits(a) + " b=" + TapaBits(b);
-    EXPECT_EQ(a == b, va == vb) << "eq " << where;
-    EXPECT_EQ(a != b, va != vb) << "ne " << where;
-    EXPECT_EQ(a < b, va < vb) << "lt " << where;
-    EXPECT_EQ(a <= b, va <= vb) << "le " << where;
-    EXPECT_EQ(a > b, va > vb) << "gt " << where;
-    EXPECT_EQ(a >= b, va >= vb) << "ge " << where;
+    const Common x(va);
+    const Common y(vb);
+    EXPECT_EQ(a == b, x == y) << "eq " << where;
+    EXPECT_EQ(a != b, x != y) << "ne " << where;
+    EXPECT_EQ(a < b, x < y) << "lt " << where;
+    EXPECT_EQ(a <= b, x <= y) << "le " << where;
+    EXPECT_EQ(a > b, x > y) << "gt " << where;
+    EXPECT_EQ(a >= b, x >= y) << "ge " << where;
   }
 }
 
-// An unsigned operand holding exactly the pattern a narrower negative
-// operand sign-extends to: random bits almost never draw it, and equality
-// depends on how far the vendor extends the two.
+// Random inputs almost never draw the exact sign extension of a negative
+// operand. Exercise that boundary with the promoted reference operands.
 template <int WU, int WS>
 void CheckExtendedEquality(uint64_t& state, int rounds) {
   for (int r = 0; r < rounds; ++r) {
@@ -500,8 +488,9 @@ void CheckExtendedEquality(uint64_t& state, int rounds) {
     SetVendor(vb, bits);
     const std::string where = "u" + std::to_string(WU) + " vs i" +
                               std::to_string(WS) + " b=" + TapaBits(b);
-    EXPECT_EQ(a == b, va == vb) << "eq " << where;
-    EXPECT_EQ(b != a, vb != va) << "ne " << where;
+    using Common = std::conditional_t<(WU < 32), ap_int<32>, ap_uint<WU> >;
+    EXPECT_EQ(a == b, Common(va) == Common(vb)) << "eq " << where;
+    EXPECT_EQ(b != a, Common(vb) != Common(va)) << "ne " << where;
   }
 }
 
@@ -509,32 +498,33 @@ TEST(VendorParity, MixedComparison) {
   uint64_t state = 0x77;
   // Both below 32 bits, where C promotes to int and the comparison goes
   // signed however the operands are spelled.
-  CheckMixedCompare<8, true, 8, false>(state, 60);
-  CheckMixedCompare<8, false, 8, true>(state, 60);
-  CheckMixedCompare<15, false, 10, true>(state, 60);
-  CheckMixedCompare<10, true, 15, false>(state, 60);
+  CheckMixedCompare<8, true, 8, false, ap_int<32> >(state, 60);
+  CheckMixedCompare<8, false, 8, true, ap_int<32> >(state, 60);
+  CheckMixedCompare<15, false, 10, true, ap_int<32> >(state, 60);
+  CheckMixedCompare<10, true, 15, false, ap_int<32> >(state, 60);
   // At and above 32, where the wider-or-equal operand's signedness wins.
-  CheckMixedCompare<32, true, 32, false>(state, 60);
-  CheckMixedCompare<32, false, 32, true>(state, 60);
-  CheckMixedCompare<32, true, 8, false>(state, 60);
-  CheckMixedCompare<8, false, 32, true>(state, 60);
-  CheckMixedCompare<40, true, 32, false>(state, 60);
-  CheckMixedCompare<32, false, 40, true>(state, 60);
+  CheckMixedCompare<32, true, 32, false, ap_uint<32> >(state, 60);
+  CheckMixedCompare<32, false, 32, true, ap_uint<32> >(state, 60);
+  CheckMixedCompare<32, true, 8, false, ap_int<32> >(state, 60);
+  CheckMixedCompare<8, false, 32, true, ap_int<32> >(state, 60);
+  CheckMixedCompare<40, true, 32, false, ap_int<40> >(state, 60);
+  CheckMixedCompare<32, false, 40, true, ap_int<40> >(state, 60);
   // Past one limb, where the vendor's narrow and wide implementations part
   // company.
-  CheckMixedCompare<96, true, 64, false>(state, 40);
-  CheckMixedCompare<64, false, 96, true>(state, 40);
-  CheckMixedCompare<128, true, 128, false>(state, 40);
-  CheckMixedCompare<192, false, 65, true>(state, 40);
+  CheckMixedCompare<96, true, 64, false, ap_int<96> >(state, 40);
+  CheckMixedCompare<64, false, 96, true, ap_int<96> >(state, 40);
+  CheckMixedCompare<128, true, 128, false, ap_uint<128> >(state, 40);
+  CheckMixedCompare<192, false, 65, true, ap_uint<192> >(state, 40);
   // Same signedness, for completeness.
-  CheckMixedCompare<12, true, 20, true>(state, 40);
-  CheckMixedCompare<12, false, 20, false>(state, 40);
-  CheckMixedCompare<96, true, 40, true>(state, 40);
+  CheckMixedCompare<12, true, 20, true, ap_int<32> >(state, 40);
+  CheckMixedCompare<12, false, 20, false, ap_int<32> >(state, 40);
+  CheckMixedCompare<96, true, 40, true, ap_int<96> >(state, 40);
   // Patterns a wider unsigned shares with a narrower negative operand.
   CheckExtendedEquality<8, 5>(state, 4);
   CheckExtendedEquality<31, 8>(state, 4);
   CheckExtendedEquality<32, 8>(state, 4);
   CheckExtendedEquality<32, 31>(state, 4);
+  CheckExtendedEquality<32, 32>(state, 4);
   CheckExtendedEquality<33, 32>(state, 4);
   CheckExtendedEquality<48, 40>(state, 4);
   CheckExtendedEquality<64, 32>(state, 4);

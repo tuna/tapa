@@ -1,29 +1,12 @@
-// Self-implemented arbitrary-width integers, tapa::u<W> (unsigned) and
-// tapa::i<W> (signed), for vendor-agnostic CPU simulation. Semantics mirror
-// the vendor arbitrary-precision integers this family replaces:
-//   * mixed arithmetic result widths are widened so exact values fit
-//     (rtype below); narrowing assignments truncate the bit pattern;
-//   * comparisons follow C's usual conversions with the width standing in
-//     for the rank (mixed equal-width compares go unsigned, as in C);
-//     equality compares the sign/zero-extended bit patterns at the wider
-//     width, at least 32 bits (64 for two operands of one width);
-//   * shifting by a negative amount shifts the other way; shift counts
-//     use the low 32 bits of the magnitude, as for vendor ap_int counts;
-//   * `if (x)` tests the FULL width (the vendor truncates its contextual
-//     bool conversion to 64 bits while its operator! is full-width; the
-//     consistent side is deliberate, not an oversight);
-//   * division truncates toward zero; the remainder keeps the dividend's sign;
-//     a builtin dividend's results take the vendor's (swapped) types.
-// On synthesis targets tapa::u/i alias the vendor types instead
-// (tapa/xilinx/hls/int.h).
+// Portable arbitrary-width integers for CPU simulation. Comparisons,
+// division and remainder use the operand conversions in synthesized RTL.
+// rtype specifies the separate result widths. Narrowing truncates bits.
+// A negative shift count reverses direction. The low 32 bits of its
+// magnitude determine the distance. Boolean tests use the full width.
 
 #pragma once
 
-// The self-implemented layer. The tapa.h umbrella selects exactly one
-// integer layer per target; under the Xilinx target this file is inert
-// (tapa/xilinx/hls/int.h aliases the vendor types instead), so both
-// layers being REACHED through the umbrella is fine — only this layer
-// defines tapa::u/i.
+// On Xilinx HLS targets tapa/xilinx/hls/int.h supplies the vendor aliases.
 #if !defined(TAPA_TARGET_XILINX_HLS_)
 
 #include <cassert>
@@ -51,8 +34,7 @@ class bit_ref;
 template <int W1, bool S1, int W2, bool S2>
 class concat_ref;
 
-// Result types of mixed-width arithmetic, per vendor semantics: the width
-// rules widen so the exact result always fits; shifts keep the left width.
+// HLS widens sums and products to fit. Shifts keep the left width.
 template <int W1, bool S1, int W2, bool S2>
 struct rtype {
   static constexpr int kAdjustedW1 = W1 + (S2 && !S1 ? 1 : 0);
@@ -71,11 +53,13 @@ struct rtype {
   using logic = kind<kPlusW, kSigned>;
   using arg1 = kind<W1, S1>;
   using predicate = bool;
-  // Division and remainder convert to one bit wider than both operands, so
-  // INT_MIN / -1 fits. As in the vendor's ap_private, the wider operand's
-  // signedness wins; equal-width operands are signed if either one is.
-  static constexpr bool kCommonSigned = W1 > W2 ? S1 : W2 > W1 ? S2 : S1 || S2;
-  using common = kind<(W1 > W2 ? W1 : W2) + 1, kCommonSigned>;
+  // HLS promotes narrow operands to int. An unsigned operand at the
+  // resulting width makes the operation unsigned, even on a tie.
+  static constexpr int kWider = W1 > W2 ? W1 : W2;
+  static constexpr int kCommonWidth = kWider < 32 ? 32 : kWider;
+  static constexpr bool kCommonSigned =
+      (S1 || W1 < kCommonWidth) && (S2 || W2 < kCommonWidth);
+  using common = kind<kCommonWidth, kCommonSigned>;
 };
 
 namespace internal {
@@ -164,9 +148,19 @@ template <int W, bool S>
 struct to_base<bit_ref<W, S>> {
   using type = u<1>;
 };
+template <typename T>
+struct to_base<T, void_t<typename T::slice_parent>> {
+  using type = u<T::slice_parent::width>;
+};
+
+// Const and temporary slices own their bits but participate in the same
+// mixed expressions as lvalue slices. Never retain a temporary by reference.
 template <int W, bool S>
-struct to_base<range_ref<W, S>> {
-  using type = u<W>;
+struct slice_value : u<W> {
+  using slice_parent = int_base<W, S>;
+  using u<W>::u;
+
+  u<W> value() const { return *this; }
 };
 template <typename T>
 using integer_operand = typename to_base<std::remove_cv_t<T>>::type;
@@ -389,13 +383,13 @@ class int_base {
   range_ref<W, S> operator()(int hi, int lo) & {
     return range_ref<W, S>(*this, hi, lo);
   }
-  u<W> operator()(int hi, int lo) const& {
-    u<W> bits(0);
+  internal::slice_value<W, S> operator()(int hi, int lo) const& {
+    internal::slice_value<W, S> bits;
     for (int b = lo; b <= hi; ++b) bits.set_bit(b - lo, get_bit(b));
     return bits;
   }
   range_ref<W, S> range(int hi, int lo) & { return (*this)(hi, lo); }
-  u<W> range(int hi, int lo) const& { return (*this)(hi, lo); }
+  auto range(int hi, int lo) const& { return (*this)(hi, lo); }
   template <int Hi, int Lo>
   u<Hi - Lo + 1> range() const {
     static_assert(Hi < W && Hi >= Lo && Lo >= 0,
@@ -427,71 +421,26 @@ class int_base {
 
   // ── Comparisons ─────────────────────────────────────────────────────
   //
-  // The vendor applies C's usual arithmetic conversions with the declared
-  // width standing in for the conversion rank, and says so in its own
-  // source: "this will follow gcc rule for comparison between different
-  // bitwidth and signness". Same signedness compares that way. Mixed
-  // signedness compares SIGNED when both operands are narrower than an int,
-  // because C promotes both to int there, and otherwise takes the
-  // signedness of whichever operand is at least as wide -- so
-  // `u<15> < i<10>` is a signed comparison and `u<32> < i<32>` is an
-  // unsigned one, exactly as the equivalent C would be.
+  // Equality and ordering use the same promoted bit patterns. Only
+  // signed ordering needs a separate check for opposite signs.
   template <int W2, bool S2>
   static constexpr bool compare_is_signed() {
-    return S == S2               ? S
-           : (W < 32 && W2 < 32) ? true
-           : S                   ? !(W2 >= W)
-                                 : !(W >= W2);
+    return rtype<W, S, W2, S2>::kCommonSigned;
   }
 
   template <int W2, bool S2>
   int compare(const int_base<W2, S2>& x) const {
-    constexpr int n =
-        (W > W2 ? W : W2) / 64 + 1;  // one spare limb for the sign
-    uint64_t a[n] = {};
-    uint64_t b[n] = {};
-    extend_to(a);
-    x.template extend_to<n>(b);
-    if (compare_is_signed<W2, S2>()) {
-      const bool an = a[n - 1] >> 63;
-      const bool bn = b[n - 1] >> 63;
-      if (an != bn) return an ? -1 : 1;
+    if constexpr (compare_is_signed<W2, S2>()) {
+      const bool a = S && negative();
+      if (a != (S2 && x.negative())) return a ? -1 : 1;
     }
-    for (int li = n - 1; li >= 0; --li) {
-      if (a[li] != b[li]) return a[li] < b[li] ? -1 : 1;
-    }
-    return 0;
+    return compare_values(x);
   }
 
-  // Equality compares bit patterns the way the vendor does: each operand
-  // is sign-extended (when signed) or zero-extended (when unsigned) into
-  // the wider width, at least 32 bits, and the patterns compare, so
-  // `u<33>(0x1ffffffff) == i<32>(-1)` is true. Two operands of one width up
-  // to 64 bits take the vendor's native path instead, which extends both
-  // into 64 bits: `i<64>(-1) == u<64>(~0)` is true, but
-  // `i<32>(-1) == u<32>(0xffffffff)` is false, because the widened
-  // patterns (0xff..ff vs 0xffffffff) differ.
   template <int W2, bool S2>
   int compare_values(const int_base<W2, S2>& x) const {
-    constexpr int kWider = W > W2 ? W : W2;
-    constexpr int EW = kWider > 64   ? kWider
-                       : W == W2     ? 64
-                       : kWider < 32 ? 32
-                                     : kWider;
-    constexpr int n = (EW + 63) / 64;
-    uint64_t a[n] = {};
-    uint64_t b[n] = {};
-    extend_to(a);
-    x.template extend_to<n>(b);
-    if (EW % 64 != 0) {  // mask the extension back to the widened width
-      const uint64_t top = (uint64_t(1) << (EW % 64)) - 1;
-      a[n - 1] &= top;
-      b[n - 1] &= top;
-    }
-    for (int li = n - 1; li >= 0; --li) {
-      if (a[li] != b[li]) return a[li] < b[li] ? -1 : 1;
-    }
-    return 0;
+    using C = typename rtype<W, S, W2, S2>::common;
+    return C(*this).compare_bits(C(x));
   }
 
   template <int W2, bool S2>
@@ -733,45 +682,41 @@ class int_base {
     return *this;
   }
 
-  // C-semantics division at this width: both operands must already be
-  // converted here (value-preserving) by the free operators.
+  // Inputs already have the promoted type. Divide unsigned magnitudes
+  // so even the most negative input divided by -1 wraps without C++ UB.
   int_base divide(const int_base& d, int_base* rem_out) const {
     int_base q;
     int_base r;
     if (!d.is_zero()) {
       const int_base a = magnitude();
       const int_base b = d.magnitude();
-      for (int bit = W - 1; bit >= 0; --bit) {
-        r.shift_storage(1, /*left=*/true);
-        if (a.get_bit(bit)) r.set_bit(0, true);
-        if (geq(r, b)) {
-          r.subtract(b);
-          q.set_bit(bit, true);
+      if constexpr (storage::count == 1) {
+        q.v_[0] = a.v_[0] / b.v_[0];
+        r.v_[0] = a.v_[0] % b.v_[0];
+      } else {
+        for (int bit = W - 1; bit >= 0; --bit) {
+          r.shift_storage(1, /*left=*/true);
+          if (a.get_bit(bit)) r.set_bit(0, true);
+          if (r.compare_bits(b) >= 0) {
+            r.subtract(b);
+            q.set_bit(bit, true);
+          }
         }
       }
-      // A negative signed operand converted to an unsigned common type can
-      // have its top bit set; that bit is not a sign unless the common type is
-      // signed.
-      const bool dividend_negative = S && negative();
-      const bool divisor_negative = S && d.negative();
-      if (dividend_negative != divisor_negative) q.negate();
-      if (rem_out != nullptr) {
-        if (dividend_negative) r.negate();
-        *rem_out = r;
-      }
-    } else if (rem_out != nullptr) {
-      *rem_out = r;
+      if (S && (negative() != d.negative())) q.negate();
+      if (S && negative()) r.negate();
     }
+    if (rem_out != nullptr) *rem_out = r;
     return q;
   }
 
-  // Both operands non-negative here: plain unsigned limb compare.
-  static bool geq(const int_base& a, const int_base& b) {
+  int compare_bits(const int_base& b) const {
     for (int li = storage::count - 1; li >= 0; --li) {
-      if (a.v_[li] != b.v_[li]) return a.v_[li] > b.v_[li];
+      if (v_[li] != b.v_[li]) return v_[li] < b.v_[li] ? -1 : 1;
     }
-    return true;
+    return 0;
   }
+
   void subtract(const int_base& b) {
     uint64_t borrow = 0;
     for (int li = 0; li < storage::count; ++li) {
@@ -968,6 +913,7 @@ inline std::istream& operator>>(std::istream& in, int_base<W, S>& x) {
 template <int W, bool S>
 class range_ref {
  public:
+  using slice_parent = int_base<W, S>;
   range_ref(int_base<W, S>& ref, int hi, int lo) : ref_(ref), hi_(hi), lo_(lo) {
     assert(hi >= lo && lo >= 0 && hi < W);
   }
@@ -1161,13 +1107,12 @@ TAPA_INT_BIN_OP(^, logic, xor_limbs)
 
 #undef TAPA_INT_BIN_OP
 
-// Division and remainder compute at a common width that holds both operands
-// exactly; the returned rtype widths then fit the exact values.
+// HLS converts to the declared result type after the operation.
 template <int W1, bool S1, int W2, bool S2>
 inline typename rtype<W1, S1, W2, S2>::div operator/(
     const int_base<W1, S1>& a, const int_base<W2, S2>& b) {
   using C = typename rtype<W1, S1, W2, S2>::common;
-  return C(C(a).divide(C(b), nullptr));
+  return C(a).divide(C(b), nullptr);
 }
 
 template <int W1, bool S1, int W2, bool S2>
@@ -1176,7 +1121,7 @@ inline typename rtype<W1, S1, W2, S2>::mod operator%(
   using C = typename rtype<W1, S1, W2, S2>::common;
   C rem;
   C(a).divide(C(b), &rem);
-  return C(rem);
+  return rem;
 }
 
 // Shifts keep the left operand's width; a negative count shifts the other way.
@@ -1199,11 +1144,11 @@ namespace internal {
 
 // Only an operation between a tapa integer and a slice uses the sign of
 // the parent to choose its result type. The bits still read as unsigned.
-template <typename T>
+template <typename T, typename = void>
 struct declared_operand : to_base<T> {};
-template <int W, bool S>
-struct declared_operand<range_ref<W, S>> {
-  using type = int_base<W, S>;
+template <typename T>
+struct declared_operand<T, void_t<typename T::slice_parent>> {
+  using type = typename T::slice_parent;
 };
 
 template <int W, bool S, typename T,
@@ -1220,52 +1165,53 @@ struct mixed_result {
 }  // namespace internal
 
 // Template deduction ignores implicit proxy conversions. Normalize the
-// operand before computing, or native operators drop bits above bit 63.
-#define TAPA_INT_MIXED_OP(op, rt, left)                           \
-  template <int W, bool S, typename T,                            \
-            typename V = internal::integer_operand<T>>            \
-  inline auto operator op(const int_base<W, S>& a, const T& b) {  \
-    using R = typename internal::mixed_result<W, S, T>::rhs::rt;  \
-    return R(a op V(b));                                          \
-  }                                                               \
-  template <int W, bool S, typename T,                            \
-            typename V = internal::integer_operand<T>>            \
-  inline auto operator op(const T& a, const int_base<W, S>& b) {  \
-    using R = typename internal::mixed_result<W, S, T>::left::rt; \
-    return R(V(a) op b);                                          \
-  }                                                               \
-  template <int W, bool S, int W2, bool S2>                       \
-  inline auto operator op(const range_ref<W, S>& a,               \
-                          const range_ref<W2, S2>& b) {           \
-    return a.value() op b.value();                                \
-  }                                                               \
-  template <int W, bool S, typename T,                            \
-            typename = internal::enable_if_integral<T>>           \
-  inline auto operator op(const range_ref<W, S>& a, T b) {        \
-    return a.value() op internal::integer_operand<T>(b);          \
-  }                                                               \
-  template <int W, bool S, typename T,                            \
-            typename = internal::enable_if_integral<T>>           \
-  inline auto operator op(T a, const range_ref<W, S>& b) {        \
-    return internal::integer_operand<T>(a) op b.value();          \
+// operand before computing. A builtin on the left of a comparison is
+// special in HLS. It reads the slice through its unsigned 64-bit conversion.
+#define TAPA_INT_MIXED_OP(op, rt, left, slice)                           \
+  template <int W, bool S, typename T,                                   \
+            typename V = internal::integer_operand<T>>                   \
+  inline auto operator op(const int_base<W, S>& a, const T& b) {         \
+    using R = typename internal::mixed_result<W, S, T>::rhs::rt;         \
+    return R(a op V(b));                                                 \
+  }                                                                      \
+  template <int W, bool S, typename T,                                   \
+            typename V = internal::integer_operand<T>>                   \
+  inline auto operator op(const T& a, const int_base<W, S>& b) {         \
+    using R = typename internal::mixed_result<W, S, T>::left::rt;        \
+    return R(V(a) op b);                                                 \
+  }                                                                      \
+  template <typename A, typename B, typename = typename A::slice_parent, \
+            typename = typename B::slice_parent>                         \
+  inline auto operator op(const A& a, const B& b) {                      \
+    return a.value() op b.value();                                       \
+  }                                                                      \
+  template <typename A, typename T, typename = typename A::slice_parent, \
+            typename = internal::enable_if_integral<T>>                  \
+  inline auto operator op(const A& a, T b) {                             \
+    return a.value() op internal::integer_operand<T>(b);                 \
+  }                                                                      \
+  template <typename T, typename B, typename = typename B::slice_parent, \
+            typename = internal::enable_if_integral<T>>                  \
+  inline auto operator op(T a, const B& b) {                             \
+    return internal::integer_operand<T>(a) op slice;                     \
   }
 
-TAPA_INT_MIXED_OP(+, plus, lhs)
-TAPA_INT_MIXED_OP(-, minus, lhs)
-TAPA_INT_MIXED_OP(*, mult, lhs)
-TAPA_INT_MIXED_OP(/, div, dividend)
-TAPA_INT_MIXED_OP(%, mod, dividend)
-TAPA_INT_MIXED_OP(&, logic, lhs)
-TAPA_INT_MIXED_OP(|, logic, lhs)
-TAPA_INT_MIXED_OP(^, logic, lhs)
-TAPA_INT_MIXED_OP(<<, arg1, lhs)
-TAPA_INT_MIXED_OP(>>, arg1, lhs)
-TAPA_INT_MIXED_OP(==, predicate, lhs)
-TAPA_INT_MIXED_OP(!=, predicate, lhs)
-TAPA_INT_MIXED_OP(<, predicate, lhs)
-TAPA_INT_MIXED_OP(<=, predicate, lhs)
-TAPA_INT_MIXED_OP(>, predicate, lhs)
-TAPA_INT_MIXED_OP(>=, predicate, lhs)
+TAPA_INT_MIXED_OP(+, plus, lhs, b.value())
+TAPA_INT_MIXED_OP(-, minus, lhs, b.value())
+TAPA_INT_MIXED_OP(*, mult, lhs, b.value())
+TAPA_INT_MIXED_OP(/, div, dividend, b.value())
+TAPA_INT_MIXED_OP(%, mod, dividend, b.value())
+TAPA_INT_MIXED_OP(&, logic, lhs, b.value())
+TAPA_INT_MIXED_OP(|, logic, lhs, b.value())
+TAPA_INT_MIXED_OP(^, logic, lhs, b.value())
+TAPA_INT_MIXED_OP(<<, arg1, lhs, b.value())
+TAPA_INT_MIXED_OP(>>, arg1, lhs, b.value())
+TAPA_INT_MIXED_OP(==, predicate, lhs, static_cast<uint64_t>(b))
+TAPA_INT_MIXED_OP(!=, predicate, lhs, static_cast<uint64_t>(b))
+TAPA_INT_MIXED_OP(<, predicate, lhs, static_cast<uint64_t>(b))
+TAPA_INT_MIXED_OP(<=, predicate, lhs, static_cast<uint64_t>(b))
+TAPA_INT_MIXED_OP(>, predicate, lhs, static_cast<uint64_t>(b))
+TAPA_INT_MIXED_OP(>=, predicate, lhs, static_cast<uint64_t>(b))
 
 #undef TAPA_INT_MIXED_OP
 
