@@ -3411,6 +3411,7 @@ pub unsafe fn tapa_ir::task::Task::clone_to_uninit(&self, *mut u8)
 impl<T> core::convert::From<T> for tapa_ir::task::Task
 pub fn tapa_ir::task::Task::from(T) -> T
 impl<T> serde_core::de::DeserializeOwned for tapa_ir::task::Task where T: for<'de> serde_core::de::Deserialize<'de>
+pub fn tapa_ir::task::kernel_arg_index<'p>(&[(u32, &'p tapa_ir::port::Port)]) -> impl core::ops::function::Fn(&str) -> core::option::Option<u32> + 'p
 pub type tapa_ir::task::Invocation<'g> = (&'g str, usize, &'g tapa_ir::instance::TaskInstance)
 pub mod tapa_ir::transforms
 pub enum tapa_ir::transforms::TransformError

@@ -347,10 +347,7 @@ pub fn host_streams(
     partition: &AiePartition,
     args: &[(u32, &tapa_ir::Port)],
 ) -> Result<(Vec<HostStream>, Vec<HostStream>)> {
-    let mut indices = BTreeMap::new();
-    for &(index, port) in args {
-        indices.entry(port.name.as_str()).or_insert(index);
-    }
+    let index = tapa_ir::task::kernel_arg_index(args);
     let (mut plios, mut gmios) = (Vec::new(), Vec::new());
     for stream in &partition.streams {
         let frame_words = stream.frame_words()?.unwrap_or(1);
@@ -376,7 +373,7 @@ pub fn host_streams(
             ))
         })?;
         list.push(HostStream {
-            index: *indices.get(stream.fifo.as_str()).ok_or_else(|| {
+            index: index(&stream.fifo).ok_or_else(|| {
                 CliError::InvalidArg(format!("the kernel has no argument `{}`", stream.fifo))
             })?,
             name: stream.name.clone(),
@@ -450,6 +447,14 @@ mod tests {
         ports[1].chan_count = Some(2);
         let err = indexed_ports(&ports[..2]).expect_err("last channel exceeds u32");
         assert!(err.to_string().contains("4294967296 for `tail`"));
+
+        // A GMIO binds the addressed stream lane, including after a wide port.
+        ports[0].chan_count = Some(u32::MAX - 1);
+        let args = indexed_ports(&ports[..2]).expect("last two channels");
+        let index = tapa_ir::task::kernel_arg_index(&args);
+        assert_eq!(index("tail[1]"), Some(u32::MAX));
+        assert_eq!(index("tail[2]"), None);
+        assert_eq!(index("memory[1]"), None);
     }
 
     #[test]

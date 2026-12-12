@@ -217,13 +217,36 @@ impl<'g> PortDeclarations<'g> {
     }
 }
 
+/// Resolve a logical binding to its kernel argument number, given the
+/// first number of each declaration. Storage is per port, even for a
+/// sparse selection from a large stream array.
+pub fn kernel_arg_index<'p>(args: &[(u32, &'p Port)]) -> impl Fn(&str) -> Option<u32> + 'p {
+    let ports: BTreeMap<_, _> = args
+        .iter()
+        .rev()
+        .map(|&(start, port)| (port.name.as_str(), (start, port)))
+        .collect();
+    move |name| resolve_binding(name, |key| ports.get(key).copied()).map(|(index, _)| index)
+}
+
 fn resolve_port<'g>(name: &str, find: impl Fn(&str) -> Option<&'g Port>) -> Option<&'g Port> {
+    resolve_binding(name, |key| find(key).map(|port| (0, port))).map(|(_, port)| port)
+}
+
+fn resolve_binding<'g>(
+    name: &str,
+    find: impl Fn(&str) -> Option<(u32, &'g Port)>,
+) -> Option<(u32, &'g Port)> {
     find(name).or_else(|| {
         let (base, index, "") = array_channel(name)? else {
             return None;
         };
         let index = index.parse::<u32>().ok()?;
-        find(base).filter(|port| port.stream_channels().is_some_and(|count| index < count))
+        let (start, port) = find(base)?;
+        if index >= port.stream_channels()? {
+            return None;
+        }
+        Some((start.checked_add(index)?, port))
     })
 }
 

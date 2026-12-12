@@ -212,8 +212,10 @@ void Pipeline(tapa::istream<int>& src, tapa::ostream<int>& dst, int n) {
 
 - Each stream argument must reach a frame port of a task below:
   `tapa::iframes` / `tapa::oframes`, or a `[[tapa::frame(N)]]` stream port.
-  A transfer is one frame, so a frame port addresses it directly in tile
-  memory.
+  On a GMIO top this applies to each lane of an `istreams` or `ostreams`
+  argument. The lanes bind to consecutive host arguments in array order,
+  each with its own queue. A transfer is one frame, so a frame port
+  addresses it directly in tile memory.
 - The tasks writing the output arguments report how many frames they
   released, and a run ends once those frames have reached the host. Invoke
   every task joined: a detached one never reports, and is rejected.
