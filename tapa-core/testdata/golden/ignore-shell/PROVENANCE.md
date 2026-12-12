@@ -2,10 +2,8 @@
 
 ## Design: hand-authored, modeled on the `async-mmap` case
 
-This case pins the `SynthTarget::Ignore` path through
-`generate_rtl`'s `ArtifactManifest` — the `template_files` output that
-previously had only unit-test coverage (`shell.v` in
-`generate_rtl_tests.rs`), never a golden pin.
+This case pins the `SynthTarget::Ignore` path through `generate_rtl`'s
+`ArtifactManifest`, including both copies of the generated shell.
 
 `design.json` follows the exact schema of the `async-mmap` case (same
 hand-adapted style; a real `tapacc` fixture is out of budget for the same
@@ -14,7 +12,7 @@ reason documented there): top task `ShellTop` (upper, `hls`) with a scalar
 `ignore`) whose scalar binds the top's `n` and whose `ostream` binds the
 top's external stream. The ports make the rendered template shell
 non-trivial — it exercises the scalar and stream port spellings of
-`template::render_task_template`.
+`template::task_shell`.
 
 ## HLS inputs
 
@@ -27,14 +25,11 @@ authoritative port-only shell from the topology.
 
 ## Blessed output
 
-Same rules as the other cases (`rtl/` = the manifest's design-specific
-slice, support assets under `_assets/`, normalized). This case exercises:
-the `ignore-task-shells` pass (authoritative shell into `module_map`), the
-template emission in `CollectOutputs` — blessed here as
-`template/CustomShell.v` plus its `rtl/CustomShell.v` package placeholder —
-the children wiring of an ignored instance (scalar propagation from
-`s_axi_control`, external-stream passthrough), and the monolithic-FSM
-control path for the top.
+The manifest's design-specific files are normalized as in the other
+cases. The shared support files are pinned under `_assets/`. The shell
+in `module_map` supplies both `template/CustomShell.v` and the package
+placeholder `rtl/CustomShell.v`. The case checks scalar propagation from
+`s_axi_control`, external-stream passthrough and the top's local FSM.
 
 ## Regeneration review (2026-08-21)
 

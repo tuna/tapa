@@ -4,12 +4,9 @@
 //! full pipeline, and return the complete `ArtifactManifest` — the codegen
 //! charter's output type (`docs/src/developer/architecture.md`).
 //!
-//! Tests assert against the manifest (`rtl/<name>.v` and
-//! `template/<name>.v` entries) instead of re-deriving the shipped set
-//! from the post-pipeline `state` maps — `lib.rs` keeps those maps
-//! public and directs consumers to the manifest. Fixture states
-//! that need adjustment between construction and generation (a floorplan,
-//! a mutated module) run through [`generate_manifest`] directly.
+//! Tests inspect `rtl/<name>.v` and `template/<name>.v` on the returned
+//! manifest. Fixture states that need adjustment before generation run
+//! through [`generate_manifest`] directly.
 
 use tapa_codegen::rtl_state::TopologyWithRtl;
 use tapa_codegen::{generate_rtl, ArtifactManifest};
@@ -47,9 +44,7 @@ pub fn generate_manifest(state: &mut TopologyWithRtl) -> ArtifactManifest {
     generate_rtl(state).expect("generate_rtl should succeed for this fixture")
 }
 
-/// The content of the manifest's generated file `rtl/<name>` — the
-/// manifest equivalent of indexing `state.generated_files[name]`, with
-/// the design-specific file set listed in the failure message.
+/// Read `rtl/<name>`, listing the design files in the failure message.
 pub fn rtl_file<'m>(manifest: &'m ArtifactManifest, name: &str) -> &'m String {
     let path = format!("rtl/{name}");
     manifest.files().get(&path).unwrap_or_else(|| {

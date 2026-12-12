@@ -3,7 +3,6 @@
 //! modified through the hybrid mutation API.
 
 mod artifact;
-mod emit;
 pub mod error;
 mod instance_signals;
 mod passes;
@@ -36,13 +35,9 @@ fn stream_wire_width(name: &str, width: u32) -> Result<u32, CodegenError> {
 /// Run the full RTL codegen pipeline and return
 /// the complete [`ArtifactManifest`].
 ///
-/// Per-task inputs are staged (and validated) before any mutation pass
-/// runs; the file maps on `state` then hold the modified modules and
-/// auxiliary files. The manifest is assembled from those maps plus the
-/// embedded support assets — the codegen charter's output type, whose
-/// packaging (CLI, golden harness) is a copy operation. The `state` file
-/// maps remain public; consumers must not re-derive the shipped
-/// set from them.
+/// The returned manifest owns all generated files, including custom RTL
+/// templates and embedded support assets. Packaging copies each entry to
+/// its relative path. A conflicting filename fails generation.
 pub fn generate_rtl(state: &mut TopologyWithRtl) -> Result<ArtifactManifest, CodegenError> {
     let graph = state.data_design();
     let mut shells = Vec::new();
@@ -86,9 +81,7 @@ pub fn generate_rtl(state: &mut TopologyWithRtl) -> Result<ArtifactManifest, Cod
     for (name, inputs) in stages {
         passes::instrument_task(&mut ctx, &name, &inputs)?;
     }
-    emit::collect_outputs(&mut ctx)?;
-
-    Ok(ArtifactManifest::collect(state))
+    ctx.artifacts.finish(state)
 }
 
 /// Test-only: parse a [`tapa_ir::Design`] from fixture JSON.

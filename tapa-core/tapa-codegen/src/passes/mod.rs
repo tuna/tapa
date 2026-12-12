@@ -33,8 +33,7 @@ pub struct DesignPassCtx<'a> {
     floorplanned: bool,
     pub modules: &'a mut ModuleTable,
     pub fsms: &'a mut ModuleTable,
-    pub generated_files: &'a mut BTreeMap<String, String>,
-    pub template_files: &'a mut BTreeMap<String, String>,
+    pub artifacts: crate::ArtifactManifest,
 }
 
 impl<'a> DesignPassCtx<'a> {
@@ -47,8 +46,7 @@ impl<'a> DesignPassCtx<'a> {
             floorplanned: state.floorplan.is_some(),
             modules: &mut state.module_map,
             fsms: &mut state.fsm_modules,
-            generated_files: &mut state.generated_files,
-            template_files: &mut state.template_files,
+            artifacts: crate::ArtifactManifest::new(),
         }
     }
 }
@@ -228,7 +226,7 @@ pub fn instrument_task(
     rings::instantiate_rings(task, &inputs.rings, module.as_deref_mut(), &ring_channels)?;
     m_axi::add_m_axi_and_crossbars(
         module.as_deref_mut(),
-        ctx.generated_files,
+        &mut ctx.artifacts,
         &inputs.mmap_conns,
     )?;
     if let (Some(plan), Some(module)) = (&inputs.axi_pipeline_plan, module.as_deref_mut()) {

@@ -504,7 +504,6 @@ fn flattened_scope_rejects_missing_scalar_argument_before_mutation() {
         );
         assert_eq!(state.module_map["Top"].emit().unwrap(), before);
         assert!(state.fsm_modules.is_empty());
-        assert!(state.generated_files.is_empty());
     }
 }
 

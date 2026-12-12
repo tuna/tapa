@@ -63,6 +63,27 @@ fn test_generate_rtl_simple_design() {
     );
 }
 
+#[test]
+fn generated_tasks_cannot_replace_a_controller_or_support_module() {
+    for child in ["top_fsm", "fifo"] {
+        let top = task("top", "upper", |task| {
+            task["tasks"] = serde_json::json!({(child): [{"args": {}}]});
+        });
+        let graph = design(
+            "top",
+            "xilinx-hls",
+            &[("top", top), (child, plain(child, "upper"))],
+        );
+        let mut state = TopologyWithRtl::new(graph);
+        attach_basic_modules(&mut state, &["top", child]);
+        assert!(matches!(
+            generate_rtl(&mut state),
+            Err(tapa_codegen::error::CodegenError::ConflictingArtifact(path))
+                if path == format!("rtl/{child}.v")
+        ));
+    }
+}
+
 /// A detached child starts once per invocation of its parent: the FSM raises
 /// its start on the parent's launch and holds it until the child's ready,
 /// which the parent therefore binds.
@@ -1134,7 +1155,7 @@ fn distributed_control_state() -> TopologyWithRtl {
     state
 }
 
-fn lint_distributed_top(state: &TopologyWithRtl) {
+fn lint_distributed_top(state: &TopologyWithRtl, top: &str) {
     if !common::verilator::available() {
         eprintln!(
             "skipping generated distributed-top lint: verilator not found via VERILATOR_BIN \
@@ -1148,8 +1169,7 @@ fn lint_distributed_top(state: &TopologyWithRtl) {
     let asset = tapa_codegen::support_assets::VerilogAssets::get("tapa_control.v")
         .expect("embedded control RTL");
     std::fs::write(root.join("tapa_control.v"), &asset.data).expect("write control RTL");
-    std::fs::write(root.join("top.v"), &state.generated_files["top.v"])
-        .expect("write generated top");
+    std::fs::write(root.join("top.v"), top).expect("write generated top");
     for child in ["worker", "daemon"] {
         std::fs::write(
             root.join(format!("{child}.v")),
@@ -1189,11 +1209,11 @@ fn test_generate_rtl_distributes_floorplanned_control() {
     let mut plan = serde_json::to_value(state.floorplan.take()).unwrap();
     plan["regions"]["worker#0"] = "SLOT_X1Y0".into();
     state.floorplan = serde_json::from_value(plan).unwrap();
-    generate_rtl(&mut state).unwrap();
-    let top = &state.generated_files["top.v"];
+    let manifest = generate_rtl(&mut state).unwrap();
+    let top = rtl_file(&manifest, "top.v");
 
     assert!(
-        !state.generated_files.contains_key("top_fsm.v"),
+        !manifest.files().contains_key("rtl/top_fsm.v"),
         "distributed control must replace the monolithic FSM module"
     );
     check(
@@ -1210,7 +1230,7 @@ fn test_generate_rtl_distributes_floorplanned_control() {
     );
     assert_eq!(top.matches("tapa_control_pipeline #(").count(), 3, "{top}");
     check(top, &[".WIDTH(19)", "wire [16:0] __tapa_control_worker_0__field0;", "assign __tapa_control_worker_0__field0 = n;", "assign __tapa_control_worker_0__launch_input = {__tapa_control_worker_0__field0, __tapa_control_release, __tapa_control_start}", "assign worker_0__count = __tapa_control_worker_0__launch_output[18:2]", ".FLUSH_CYCLES(7)", "assign ap_rst = !__tapa_control_fabric_reset_n", ".fabric_reset_n(__tapa_control_fabric_reset_n)", "(* max_fanout = 256 *) wire ap_rst;", ".ap_rst_n(__tapa_control_worker_0__reset_n)", "assign __tapa_control_daemon_0__reset_n = ap_rst_n", ".AUTORUN(1)", ".launch_start(__tapa_control_daemon_0__launch_output)", ".child_ready(daemon_0__ap_ready)", ".ap_ready(daemon_0__ap_ready)",], &["__tapa_control_daemon_0_completion", ".ap_done(daemon_0__ap_done)"]);
-    lint_distributed_top(&state);
+    lint_distributed_top(&state, top);
 }
 
 #[test]
@@ -1253,11 +1273,11 @@ fn test_generate_rtl_rejects_malformed_control_without_mutation() {
                 "{error}"
             );
             assert_eq!(state.module_map["top"].emit().unwrap(), before);
-            assert!(state.generated_files.is_empty());
+            assert!(state.fsm_modules.is_empty());
         } else {
-            generate_rtl(&mut state)
+            let manifest = generate_rtl(&mut state)
                 .expect("empty source top has no distributed controller to place");
-            assert!(state.generated_files.contains_key("top_fsm.v"));
+            assert!(manifest.files().contains_key("rtl/top_fsm.v"));
         }
     }
     let mut cases = Vec::new();
@@ -1308,7 +1328,6 @@ fn test_generate_rtl_rejects_malformed_control_without_mutation() {
         );
         assert_eq!(state.module_map["top"].emit().unwrap(), before);
         assert!(state.fsm_modules.is_empty());
-        assert!(state.generated_files.is_empty());
     }
 }
 
@@ -1336,7 +1355,7 @@ fn test_generate_rtl_rejects_control_scalar_width_mismatch_without_mutation() {
             "got {error}"
         );
         assert_eq!(state.module_map["top"].emit().unwrap(), before);
-        assert!(state.generated_files.is_empty());
+        assert!(state.fsm_modules.is_empty());
     }
 }
 

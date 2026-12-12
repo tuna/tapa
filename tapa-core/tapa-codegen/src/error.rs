@@ -13,6 +13,9 @@ pub enum CodegenError {
     #[error("a module is already attached to task `{0}`")]
     ModuleAlreadyAttached(String),
 
+    #[error("different RTL artifacts would be written to `{0}`")]
+    ConflictingArtifact(String),
+
     #[error("invalid mmap connection: {0}")]
     InvalidMmapConnection(String),
 

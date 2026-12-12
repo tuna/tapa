@@ -35,10 +35,6 @@ pub struct TopologyWithRtl {
     pub module_map: BTreeMap<String, MutableModule>,
     /// FSM modules for upper-level tasks, keyed by task name.
     pub fsm_modules: BTreeMap<String, MutableModule>,
-    /// Generated auxiliary RTL files, keyed by file path.
-    pub generated_files: BTreeMap<String, String>,
-    /// Port-only custom RTL templates, keyed by `<task>.v`.
-    pub template_files: BTreeMap<String, String>,
 }
 
 impl TopologyWithRtl {
@@ -50,8 +46,6 @@ impl TopologyWithRtl {
             floorplan: None,
             module_map: BTreeMap::new(),
             fsm_modules: BTreeMap::new(),
-            generated_files: BTreeMap::new(),
-            template_files: BTreeMap::new(),
         }
     }
 

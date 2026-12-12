@@ -38,10 +38,10 @@ assets are blessed once, repo-wide, under `_assets/`).
 
 ## Blessed output
 
-`expected/` mirrors the pack-step tree: `rtl/` = `generate_rtl`'s
-`generated_files` + every embedded `VerilogAssets` support file;
-`template/` would hold custom-RTL templates (this case emits none). Content
-is normalized (trailing whitespace trimmed, single trailing newline).
+`expected/rtl/` mirrors the design-specific files in `generate_rtl`'s
+`ArtifactManifest`. The shared support files are pinned under `_assets/`.
+This case emits no custom-RTL templates. Content is normalized (trailing
+whitespace trimmed, single trailing newline).
 Regenerate with `TAPA_BLESS_GOLDEN=1 cargo test -p tapa-codegen --test
 golden_rtl`.
 

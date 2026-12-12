@@ -445,9 +445,9 @@ fn tie_optional_address_ports(module: &mut MutableModule, name: &str) {
 /// The connections were validated when the stage inputs were prepared.
 pub(crate) fn add_m_axi_and_crossbars(
     mut module: Option<&mut MutableModule>,
-    generated_files: &mut std::collections::BTreeMap<String, String>,
-    mmap_conns: &std::collections::BTreeMap<String, crate::rtl_state::MMapConnection>,
-) -> Result<(), BuilderError> {
+    artifacts: &mut crate::ArtifactManifest,
+    mmap_conns: &std::collections::BTreeMap<String, MMapConnection>,
+) -> Result<(), CodegenError> {
     for conn in mmap_conns.values() {
         let crossbar = conn.needs_crossbar();
         if let Some(mm) = module.as_deref_mut() {
@@ -467,8 +467,7 @@ pub(crate) fn add_m_axi_and_crossbars(
             }
         }
         if crossbar {
-            let file_name = format!("{}.v", crossbar_module_name(conn));
-            generated_files.insert(file_name, generate_crossbar_rtl(conn));
+            artifacts.add_rtl(&crossbar_module_name(conn), generate_crossbar_rtl(conn))?;
         }
     }
     Ok(())
