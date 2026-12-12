@@ -447,19 +447,11 @@ fn idle_stream_pin(pin: &tapa_protocol::StreamPort, driver: tapa_protocol::PortD
     }
 }
 
-/// Resolve stream peek ports for both child wiring and upper port replacement.
-/// HLS puts the index before or after `_peek`. The usual stream lookup also
-/// handles scalar infixes and one-channel arrays that drop the index.
 fn resolve_peek_port_name(module: &VerilogModule, name: &str, suffix: &str) -> Option<String> {
-    if let Some((base, index, tail)) = tapa_ir::port::array_parts(name) {
-        let candidate = format!("{base}_peek_{index}{tail}{suffix}");
-        if module.find_port(&candidate).is_some() {
-            return Some(candidate);
-        }
-    }
-    module
-        .get_port_of(name, &format!("_peek{suffix}"))
-        .map(|p| p.name.clone())
+    tapa_rtl::module::resolve_stream_port(name, true, |base| {
+        module.find_port(&format!("{base}{suffix}"))
+    })
+    .map(|pin| pin.name.clone())
 }
 
 /// The child's M-AXI interface through which its port `port` reaches

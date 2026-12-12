@@ -115,7 +115,7 @@ mod tests {
             ];
             let dut = crate::tb::Dut::find(rtl, "Top");
             assert_eq!(
-                dut.direct_offset("mem", &std::collections::BTreeMap::new())
+                dut.direct_offset("mem", &tapa_protocol::HlsPins::default())
                     .unwrap(),
                 "mem_r"
             );
@@ -125,7 +125,7 @@ mod tests {
                 "DUT {module_name} must supply its own stream width"
             );
             assert!(
-                !dut.has_peek("stream_peek"),
+                !dut.has_peek("stream_peek", &tapa_protocol::HlsPins::default()),
                 "DUT {module_name} must not inherit another module's peek ports"
             );
         }

@@ -2781,6 +2781,54 @@ fn direct_copy_module_src(offset: &str) -> String {
         .replace("data_offset", offset)
 }
 
+/// HLS keeps a colliding FIFO pin and renames the scalar. A collision
+/// with the peek base can also rename all three pins of that FIFO.
+#[test]
+fn stream_and_scalar_aliases_bind_once_to_their_own_pins() {
+    use serde_json::json;
+
+    let mut ports = vec![json!({"cat":"istream", "name":"items", "type":"int", "width":32})];
+    let mut args = json!({"items":{"cat":"istream","arg":"in_data"}});
+    for name in [
+        "items_V_dout",
+        "items_s_empty_n",
+        "items_s_empty_n_r",
+        "items_peek",
+    ] {
+        ports.push(json!({"cat":"scalar","name":name,"type":"int","width":32}));
+        args[name] = json!({"cat":"scalar","arg":{"width":32,"value":7}});
+    }
+    let top = task("top", "upper", |t| {
+        t["ports"] = json!([{"cat":"istream","name":"in_data","type":"int","width":32}]);
+        t["tasks"] = json!({"reader":[{"args":args}]});
+    });
+    let reader = task("reader", "lower", |t| t["ports"] = json!(ports));
+    let graph = design("top", "xilinx-hls", &[("top", top), ("reader", reader)]);
+    let top = stream_consumer_module_src("top").replace("31:0", "32:0");
+    let reader = "module reader(
+        input [32:0] items_s_dout, items_peek7_dout,
+        input items_s_empty_n, items_peek7_empty_n,
+        output items_s_read, items_peek7_read,
+        input [31:0] items_V_dout, items_s_empty_n_r_r, items_s_empty_n_r, items_peek_r
+    ); endmodule";
+    let manifest = run_manifest(graph, &[], &[("top", &top), ("reader", reader)]);
+    let rtl = rtl_file(&manifest, "top.v");
+    check(
+        rtl,
+        &[
+            ".items_s_dout(in_data_dout)",
+            ".items_s_empty_n(in_data_empty_n)",
+            ".items_peek7_dout(in_data_dout)",
+            ".items_peek7_empty_n(in_data_empty_n)",
+            ".items_V_dout(reader_0__items_V_dout)",
+            ".items_s_empty_n_r_r(reader_0__items_s_empty_n)",
+            ".items_s_empty_n_r(reader_0__items_s_empty_n_r)",
+            ".items_peek_r(reader_0__items_peek)",
+        ],
+        &[],
+    );
+}
+
 /// Vitis HLS 2025.2 keeps these scalars on a FIFO leaf. On a direct
 /// interface, `mem_r` becomes `mem_r_r` and the base address becomes `mem_r1`.
 #[test]

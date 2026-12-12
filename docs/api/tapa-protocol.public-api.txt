@@ -195,6 +195,38 @@ impl<T> core::clone::CloneToUninit for tapa_protocol::AxiPort where T: core::clo
 pub unsafe fn tapa_protocol::AxiPort::clone_to_uninit(&self, *mut u8)
 impl<T> core::convert::From<T> for tapa_protocol::AxiPort
 pub fn tapa_protocol::AxiPort::from(T) -> T
+pub struct tapa_protocol::HlsPins<'a, P>
+impl<'a, P: core::marker::Copy> tapa_protocol::HlsPins<'a, P>
+pub fn tapa_protocol::HlsPins<'a, P>::fifo<'b>(&'b self, &'b str) -> &'b str
+pub fn tapa_protocol::HlsPins<'a, P>::is_scalar(&self, &str) -> bool
+pub fn tapa_protocol::HlsPins<'a, P>::new(impl core::iter::traits::iterator::Iterator<Item = &'a str> + core::clone::Clone, &impl core::iter::traits::iterator::Iterator<Item = (&'a str, P)> + core::clone::Clone, impl core::ops::function::Fn(P, tapa_protocol::PortDir) -> bool, impl core::ops::function::Fn(&str, bool) -> bool) -> Self
+pub fn tapa_protocol::HlsPins<'a, P>::renamed_input(&self, &str, impl core::iter::traits::iterator::Iterator<Item = (&'a str, P)>) -> core::option::Option<(&'a str, P)>
+pub fn tapa_protocol::HlsPins<'a, P>::scalar(&self, &str) -> core::option::Option<P>
+impl<'a, P: core::default::Default> core::default::Default for tapa_protocol::HlsPins<'a, P>
+pub fn tapa_protocol::HlsPins<'a, P>::default() -> tapa_protocol::HlsPins<'a, P>
+impl<'a, P> core::marker::Freeze for tapa_protocol::HlsPins<'a, P>
+impl<'a, P> core::marker::Send for tapa_protocol::HlsPins<'a, P> where P: core::marker::Send
+impl<'a, P> core::marker::Sync for tapa_protocol::HlsPins<'a, P> where P: core::marker::Sync
+impl<'a, P> core::marker::Unpin for tapa_protocol::HlsPins<'a, P>
+impl<'a, P> core::marker::UnsafeUnpin for tapa_protocol::HlsPins<'a, P>
+impl<'a, P> core::panic::unwind_safe::RefUnwindSafe for tapa_protocol::HlsPins<'a, P> where P: core::panic::unwind_safe::RefUnwindSafe
+impl<'a, P> core::panic::unwind_safe::UnwindSafe for tapa_protocol::HlsPins<'a, P> where P: core::panic::unwind_safe::RefUnwindSafe
+impl<T, U> core::convert::Into<U> for tapa_protocol::HlsPins<'a, P> where U: core::convert::From<T>
+pub fn tapa_protocol::HlsPins<'a, P>::into(self) -> U
+impl<T, U> core::convert::TryFrom<U> for tapa_protocol::HlsPins<'a, P> where U: core::convert::Into<T>
+pub type tapa_protocol::HlsPins<'a, P>::Error = core::convert::Infallible
+pub fn tapa_protocol::HlsPins<'a, P>::try_from(U) -> core::result::Result<T, <T as core::convert::TryFrom<U>>::Error>
+impl<T, U> core::convert::TryInto<U> for tapa_protocol::HlsPins<'a, P> where U: core::convert::TryFrom<T>
+pub type tapa_protocol::HlsPins<'a, P>::Error = <U as core::convert::TryFrom<T>>::Error
+pub fn tapa_protocol::HlsPins<'a, P>::try_into(self) -> core::result::Result<U, <U as core::convert::TryFrom<T>>::Error>
+impl<T> core::any::Any for tapa_protocol::HlsPins<'a, P> where T: 'static + ?core::marker::Sized
+pub fn tapa_protocol::HlsPins<'a, P>::type_id(&self) -> core::any::TypeId
+impl<T> core::borrow::Borrow<T> for tapa_protocol::HlsPins<'a, P> where T: ?core::marker::Sized
+pub fn tapa_protocol::HlsPins<'a, P>::borrow(&self) -> &T
+impl<T> core::borrow::BorrowMut<T> for tapa_protocol::HlsPins<'a, P> where T: ?core::marker::Sized
+pub fn tapa_protocol::HlsPins<'a, P>::borrow_mut(&mut self) -> &mut T
+impl<T> core::convert::From<T> for tapa_protocol::HlsPins<'a, P>
+pub fn tapa_protocol::HlsPins<'a, P>::from(T) -> T
 pub struct tapa_protocol::StreamPort
 pub tapa_protocol::StreamPort::direction: tapa_protocol::PortDir
 pub tapa_protocol::StreamPort::is_data: bool
@@ -271,8 +303,6 @@ pub fn tapa_protocol::m_axi_compact_suffixes() -> impl core::iter::traits::itera
 pub fn tapa_protocol::m_axi_port_direction(&str) -> core::option::Option<tapa_protocol::PortDir>
 pub fn tapa_protocol::m_axi_ports() -> impl core::iter::traits::iterator::Iterator<Item = &'static tapa_protocol::AxiPort>
 pub fn tapa_protocol::m_axi_suffixes() -> impl core::iter::traits::iterator::Iterator<Item = &'static str>
-pub fn tapa_protocol::renamed_input<'a, P>(&str, &alloc::collections::btree::map::BTreeMap<&str, core::option::Option<P>>, impl core::iter::traits::iterator::Iterator<Item = (&'a str, P)>) -> core::option::Option<(&'a str, P)>
-pub fn tapa_protocol::scalar_pins<'a, P: core::marker::Copy>(impl core::iter::traits::iterator::Iterator<Item = &'a str> + core::clone::Clone, impl core::iter::traits::iterator::Iterator<Item = (&'a str, P)> + core::clone::Clone, impl core::ops::function::Fn(P) -> bool) -> alloc::collections::btree::map::BTreeMap<&'a str, core::option::Option<P>>
 pub const fn tapa_protocol::stream_data_wire_width(u32) -> core::option::Option<u32>
 pub fn tapa_protocol::stream_peek_port_name(&str, &str) -> alloc::string::String
 pub fn tapa_protocol::stream_port_direction(&str) -> core::option::Option<tapa_protocol::PortDir>

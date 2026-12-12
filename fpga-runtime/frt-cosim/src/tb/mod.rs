@@ -3,8 +3,9 @@ pub mod verilator;
 pub mod xsim;
 
 use regex_lite::Regex;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::HashMap;
 use std::sync::LazyLock;
+use tapa_protocol::{HlsPins, PortDir};
 
 use crate::error::{CosimError, Result};
 use crate::metadata::{normalized_scalar_bytes, ArgKind, ArgSpec, KernelSpec, Mode};
@@ -38,7 +39,7 @@ fn required_register_offset(spec: &KernelSpec, arg: &ArgSpec) -> Result<u32> {
 /// both ANSI headers and old-style direction declarations after the header.
 #[derive(Default)]
 struct Dut {
-    ports: HashMap<String, (usize, bool)>,
+    ports: HashMap<String, (usize, Option<PortDir>)>,
     control_width: Option<u32>,
 }
 
@@ -90,13 +91,18 @@ impl Dut {
         for token in TOKEN.find_iter(code).map(|m| m.as_str()) {
             match token {
                 "input" | "output" | "inout" => {
-                    direction = Some(token == "input");
+                    direction = Some(token);
                     width = 1;
                     name = "";
                 }
                 "," | ";" | ")" | "=" => {
-                    if let Some(input) = direction.filter(|_| !name.is_empty()) {
-                        ports.entry(name.to_owned()).or_insert((width, input));
+                    if let Some(dir) = direction.filter(|_| !name.is_empty()) {
+                        let port_dir = match dir {
+                            "input" => Some(PortDir::Input),
+                            "output" => Some(PortDir::Output),
+                            _ => None,
+                        };
+                        ports.entry(name.to_owned()).or_insert((width, port_dir));
                     }
                     name = "";
                     // Comma-separated names share the last direction and packed range.
@@ -126,29 +132,62 @@ impl Dut {
             .map(|&(width, _)| width)
     }
 
-    fn has_peek(&self, name: &str) -> bool {
-        self.width(&format!("{name}_dout")).is_some()
-            && self.width(&format!("{name}_empty_n")).is_some()
-    }
-
-    fn inputs(&self) -> impl Iterator<Item = (&str, &str)> + Clone {
-        self.ports
+    fn has_peek(&self, name: &str, pins: &HlsPins<'_, &str>) -> bool {
+        tapa_protocol::ISTREAM_PORTS
             .iter()
-            .filter(|(_, (_, input))| *input)
-            .map(|(name, _)| (name.as_str(), name.as_str()))
+            .filter(|pin| pin.direction == PortDir::Input)
+            .all(|pin| {
+                let name = format!("{name}{}", pin.suffix);
+                !pins.is_scalar(&name) && self.width(&name).is_some()
+            })
     }
 
-    fn direct_offset(&self, name: &str, scalars: &BTreeMap<&str, Option<&str>>) -> Result<String> {
+    fn pins<'a>(&'a self, spec: &'a KernelSpec) -> HlsPins<'a, &'a str> {
+        use crate::metadata::{StreamDir, StreamProtocol};
+        if spec.mode == Mode::Vitis {
+            return HlsPins::default();
+        }
+        let is_fifo = |base: &str, writes: bool| {
+            spec.args.iter().any(|arg| {
+                let ArgKind::Stream {
+                    dir,
+                    protocol: StreamProtocol::ApFifo,
+                    ..
+                } = &arg.kind
+                else {
+                    return false;
+                };
+                (*dir == StreamDir::Out) == writes
+                    && (arg.name == base || (!writes && names::infer_peek_name(&arg.name) == base))
+            })
+        };
+        HlsPins::new(
+            spec.args
+                .iter()
+                .filter(|arg| matches!(arg.kind, ArgKind::Scalar { .. }))
+                .map(|arg| arg.name.as_str()),
+            &self.ports.keys().map(|name| (name.as_str(), name.as_str())),
+            |pin, dir| self.ports[pin].1 == Some(dir),
+            is_fifo,
+        )
+    }
+
+    fn direct_offset(&self, name: &str, pins: &HlsPins<'_, &str>) -> Result<String> {
         let [conventional, renamed] = match tapa_protocol::direct_offset_port(name, |pin| {
-            !scalars.contains_key(pin) && self.ports.contains_key(pin)
+            !pins.is_scalar(pin) && self.ports.contains_key(pin)
         }) {
             Ok(pin) => return Ok(pin),
             Err(candidates) => candidates,
         };
-        if let Some((alias, _)) = tapa_protocol::renamed_input(name, scalars, self.inputs()) {
+        let inputs = self
+            .ports
+            .iter()
+            .filter(|(_, (_, dir))| *dir == Some(PortDir::Input))
+            .map(|(name, _)| (name.as_str(), name.as_str()));
+        if let Some((alias, _)) = pins.renamed_input(name, inputs) {
             return Ok(alias.to_owned());
         }
-        if scalars.contains_key(conventional.as_str()) {
+        if pins.is_scalar(&conventional) || pins.scalar(&conventional).is_some() {
             return Err(CosimError::Metadata(format!(
                 "the direct offset of mmap {name:?} has no unambiguous pin and {conventional:?} belongs to a scalar"
             )));
@@ -176,17 +215,7 @@ fn classify_args(
     use crate::metadata::{StreamDir, StreamProtocol};
     use names::infer_peek_name;
 
-    let pins = match spec.mode {
-        Mode::Hls => tapa_protocol::scalar_pins(
-            spec.args
-                .iter()
-                .filter(|arg| matches!(arg.kind, ArgKind::Scalar { .. }))
-                .map(|arg| arg.name.as_str()),
-            dut.inputs(),
-            |_| true,
-        ),
-        Mode::Vitis => BTreeMap::new(),
-    };
+    let pins = dut.pins(spec);
     let mut mmaps = vec![];
     let mut scalars = vec![];
     let mut streams_in = vec![];
@@ -213,11 +242,7 @@ fn classify_args(
                 let offset = required_register_offset(spec, arg)?;
                 let bytes =
                     normalized_scalar_bytes(*width, scalar_values.get(&arg.id).map(Vec::as_slice));
-                let pin = pins
-                    .get(arg.name.as_str())
-                    .copied()
-                    .flatten()
-                    .unwrap_or(&arg.name);
+                let pin = pins.scalar(&arg.name).unwrap_or(&arg.name);
                 scalars.push(ScalarArg::new(
                     naming,
                     pin,
@@ -234,16 +259,17 @@ fn classify_args(
             } => {
                 let w = (*width as usize).div_ceil(8);
                 let axis = *protocol == StreamProtocol::Axis;
+                let base = pins.fifo(&arg.name);
                 let peek = (spec.mode == Mode::Hls && *dir == StreamDir::In)
-                    .then(|| infer_peek_name(&arg.name))
-                    .filter(|cand| dut.has_peek(cand));
+                    .then(|| pins.fifo(&infer_peek_name(&arg.name)).to_owned())
+                    .filter(|cand| dut.has_peek(cand, &pins));
                 let payload_width_bits = if spec.mode == Mode::Hls && !axis {
                     let suffix = if *dir == StreamDir::In {
                         "_dout"
                     } else {
                         "_din"
                     };
-                    let data_port = format!("{}{suffix}", arg.name);
+                    let data_port = format!("{base}{suffix}");
                     // A scalar or unresolved symbolic range is reported as one
                     // bit by the declaration probe; neither describes a positive
                     // payload plus its EoT bit. Host storage width cannot replace
@@ -272,7 +298,7 @@ fn classify_args(
                 } else {
                     w * 8
                 };
-                let s = StreamArg::new(naming, &arg.name, w, payload_width_bits, peek, axis);
+                let s = StreamArg::new(naming, &arg.name, base, w, payload_width_bits, peek, axis);
                 match dir {
                     StreamDir::In => streams_in.push(s),
                     StreamDir::Out => streams_out.push(s),
@@ -454,6 +480,7 @@ impl StreamArg {
     fn new(
         naming: Naming,
         name: &str,
+        base: &str,
         width_bytes: usize,
         payload_width_bits: usize,
         peek: Option<String>,
@@ -463,7 +490,7 @@ impl StreamArg {
         Self {
             name: name.to_owned(),
             ident: (naming.ident)(name),
-            sig: StreamSignals::new(name, &peek_name, naming),
+            sig: StreamSignals::new(base, &peek_name, naming),
             width_bytes,
             payload_width_bits,
             dpi_width_bytes: width_bytes + 1,
@@ -587,6 +614,48 @@ mod tests {
         assert_eq!(classify_offsets(&spec).expect("classify"), vec![0x1c]);
     }
 
+    #[test]
+    fn numbered_fifo_keeps_its_host_name_and_excludes_other_scalar_pins() {
+        use crate::metadata::{StreamDir, StreamProtocol};
+        let mut spec = scalar_spec(Mode::Hls, HashMap::new());
+        spec.args[0].name = "din_s".to_owned();
+        spec.args.push(ArgSpec::new(
+            1,
+            "din_peek_dout".into(),
+            ArgKind::Scalar { width: 32 },
+        ));
+        spec.args.push(ArgSpec::new(
+            2,
+            "din_s".into(),
+            ArgKind::Stream {
+                width: 32,
+                depth: 16,
+                dir: StreamDir::In,
+                protocol: StreamProtocol::ApFifo,
+            },
+        ));
+        let ports = "input [31:0] din_s_r, din_peek_dout_r;
+            input [32:0] din_s7_dout, din_peek_dout;
+            input din_s7_empty_n, din_peek_empty_n;
+            output din_s7_read, din_peek_read;";
+        let (_, scalars, inputs, _) = classify(&spec, &Dut::parse(ports)).unwrap();
+        assert_eq!(scalars[0].port, "din_s_r");
+        assert_eq!(scalars[1].port, "din_peek_dout_r");
+        assert_eq!(inputs[0].name, "din_s");
+        assert_eq!(inputs[0].sig.dout, "din_s7_dout");
+        assert_eq!(inputs[0].sig.peek_dout, "din_peek_dout");
+        let partial = ports.replace(", din_peek_read", "");
+        let (_, scalars, inputs, _) = classify(&spec, &Dut::parse(&partial)).unwrap();
+        assert_eq!(scalars[1].port, "din_peek_dout");
+        assert!(!inputs[0].has_peek, "a scalar is not a peek port");
+        let ambiguous =
+            format!("{ports} input [32:0] din_s9_dout; input din_s9_empty_n; output din_s9_read;");
+        let Err(error) = classify(&spec, &Dut::parse(&ambiguous)) else {
+            panic!("two complete FIFO aliases cannot select a unique stream");
+        };
+        assert!(error.to_string().contains("din_s_dout"), "{error}");
+    }
+
     /// HLS 2025.2 numbers the pointer after the reserved scalar spellings.
     #[test]
     fn hls_scalar_aliases_do_not_drive_a_direct_offset() {
@@ -609,15 +678,20 @@ mod tests {
         assert_eq!(mmaps[0].offset_port, "data_r3");
         let signals = scalars.into_iter().map(|arg| arg.port).collect::<Vec<_>>();
         assert_eq!(signals, ["data_offset", "data_r_r", "data_r1", "data_r2"]);
-        let Err(err) = classify(&spec, &Dut::parse(ports)) else {
-            panic!("a scalar and mmap cannot drive the same pin");
-        };
-        assert!(err.to_string().contains("belongs to a scalar"), "{err}");
+        for pins in [
+            ports.to_owned(),
+            ports.replace("data_offset", "data_offset_r"),
+        ] {
+            let Err(err) = classify(&spec, &Dut::parse(&pins)) else {
+                panic!("a scalar and mmap cannot drive the same pin");
+            };
+            assert!(err.to_string().contains("belongs to a scalar"), "{err}");
+        }
     }
 
     fn unclaimed_offset(rtl: Vec<String>, name: &str) -> String {
         Dut::find(rtl, "m")
-            .direct_offset(name, &super::BTreeMap::new())
+            .direct_offset(name, &tapa_protocol::HlsPins::default())
             .unwrap()
     }
 

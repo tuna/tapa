@@ -181,7 +181,7 @@ impl ChildInstance<'_> {
                     parent,
                     cat,
                     source(parent),
-                    self.ports.map(|ports| ports.module),
+                    self.ports,
                 ),
                 (ArgCategory::Mmap | ArgCategory::AsyncMmap, Some(_)) => {
                     for binding in &mmaps[child_port.as_str()] {
@@ -208,7 +208,7 @@ fn add_stream_portargs(
     parent: &str,
     cat: ArgCategory,
     source: StreamSource<'_>,
-    child_rtl: Option<&VerilogModule>,
+    child_rtl: Option<&ChildPorts<'_>>,
 ) {
     let base = sanitize_array_name(parent);
     let output = cat.is_output_stream();
@@ -227,17 +227,25 @@ fn add_stream_portargs(
         return;
     }
 
-    let peek_port = |suffix: &str| resolve_peek_port_name(child_rtl?, child, suffix);
+    let peek_port = |suffix: &str| {
+        child_rtl?
+            .stream(child, suffix, true)
+            .map(|p| p.name.clone())
+    };
     for pin in stream_ports(output) {
         let suffix = pin.suffix;
         let signal = match source {
             StreamSource::Fifo => format!("{base}{suffix}"),
             StreamSource::Kernel(module) | StreamSource::Forwarded(module) => {
-                resolve_stream_port(Some(module), parent, suffix)
+                stream_signal(module.get_port_of(parent, suffix), parent, suffix)
             }
         };
         port_args.push(PortArg::signal(
-            resolve_stream_port(child_rtl, child, suffix),
+            stream_signal(
+                child_rtl.and_then(|ports| ports.stream(child, suffix, false)),
+                child,
+                suffix,
+            ),
             &signal,
         ));
         if !output && pin.direction == PortDir::Input {
@@ -264,13 +272,11 @@ fn add_stream_portargs(
 
 /// Resolve a stream port against the parsed module, falling back to the
 /// scalar-stream spelling when the module is unavailable or has no such port.
-fn resolve_stream_port(module: Option<&VerilogModule>, name: &str, suffix: &str) -> String {
-    module
-        .and_then(|module| module.get_port_of(name, suffix))
-        .map_or_else(
-            || stream_port_name(&sanitize_array_name(name), suffix),
-            |p| p.name.clone(),
-        )
+fn stream_signal(port: Option<&tapa_rtl::port::Port>, name: &str, suffix: &str) -> String {
+    port.map_or_else(
+        || stream_port_name(&sanitize_array_name(name), suffix),
+        |p| p.name.clone(),
+    )
 }
 
 impl ChildMmap<'_> {

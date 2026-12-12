@@ -278,55 +278,125 @@ pub fn control_register_offsets(verilog: &str) -> BTreeMap<String, u32> {
 
 pub const M_AXI_PREFIX: &str = "m_axi_";
 
-/// Match each scalar to its RTL pin and reserve both its logical and physical names.
-///
-/// Resolve aliases only after reserving every declared name. Each spelling
-/// maps to the same pin supplied by the caller.
-pub fn scalar_pins<'a, P: Copy>(
-    names: impl Iterator<Item = &'a str> + Clone,
-    ports: impl Iterator<Item = (&'a str, P)> + Clone,
-    is_input: impl Fn(P) -> bool,
-) -> BTreeMap<&'a str, Option<P>> {
-    let mut pins: BTreeMap<_, _> = names.clone().map(|name| (name, None)).collect();
-    if pins.is_empty() {
-        return pins;
-    }
-    for (name, port) in ports.clone() {
-        if let Some(slot) = pins.get_mut(name) {
-            slot.get_or_insert(port);
-        }
-    }
-    let inputs = ports.filter(|&(_, pin)| is_input(pin));
-    for name in names {
-        if pins[name].is_none() {
-            if let Some((alias, pin)) = renamed_input(name, &pins, inputs.clone()) {
-                pins.insert(name, Some(pin));
-                pins.insert(alias, Some(pin));
-            }
-        }
-    }
-    pins
+/// Resolve scalar and FIFO aliases together, borrowing only the claimed pins.
+#[derive(Default)]
+pub struct HlsPins<'a, P> {
+    scalars: BTreeMap<&'a str, Option<(&'a str, P)>>,
+    fifos: BTreeMap<&'a str, &'a str>,
 }
 
-/// HLS may append `_r` to an input. When a scalar already owns that
-/// spelling, only a unique, unclaimed numbered alias can take its place.
-pub fn renamed_input<'a, P>(
-    name: &str,
-    scalars: &BTreeMap<&str, Option<P>>,
-    mut inputs: impl Iterator<Item = (&'a str, P)>,
-) -> Option<(&'a str, P)> {
-    let alias = format!("{name}_r");
-    if !scalars.contains_key(alias.as_str()) {
-        return inputs.find(|(pin, _)| *pin == alias);
+impl<'a, P: Copy> HlsPins<'a, P> {
+    /// Reserve scalar names first. When a declaration collides with a
+    /// complete FIFO pin, HLS appends `_r` until the scalar is unique.
+    /// A collision with the base can also number the whole FIFO.
+    pub fn new(
+        names: impl Iterator<Item = &'a str> + Clone,
+        ports: &(impl Iterator<Item = (&'a str, P)> + Clone),
+        direction: impl Fn(P, PortDir) -> bool,
+        is_fifo: impl Fn(&str, bool) -> bool,
+    ) -> Self {
+        let mut pins = Self {
+            scalars: names.clone().map(|name| (name, None)).collect(),
+            fifos: BTreeMap::new(),
+        };
+        if pins.scalars.is_empty() {
+            return pins;
+        }
+        for (name, pin) in ports.clone() {
+            if let Some(slot) = pins.scalars.get_mut(name) {
+                slot.get_or_insert((name, pin));
+            }
+        }
+        let complete = |base: &str, group: &[StreamPort; 3]| {
+            group.iter().all(|pin| {
+                let key = format!("{base}{}", pin.suffix);
+                ports
+                    .clone()
+                    .find(|&(name, _)| name == key)
+                    .is_some_and(|(_, port)| direction(port, pin.direction))
+            })
+        };
+        let inputs = ports
+            .clone()
+            .filter(|&(_, port)| direction(port, PortDir::Input));
+        for name in names {
+            let alias = if pins.scalars[name].is_some() {
+                if ![false, true].into_iter().any(|writes| {
+                    let group = stream_ports(writes);
+                    group
+                        .iter()
+                        .find_map(|pin| name.strip_suffix(pin.suffix))
+                        .is_some_and(|base| is_fifo(base, writes) && complete(base, group))
+                }) {
+                    continue;
+                }
+                let mut key = format!("{name}_r");
+                while pins.scalars.contains_key(key.as_str()) {
+                    key.push_str("_r");
+                }
+                inputs.clone().find(|&(pin, _)| pin == key)
+            } else {
+                pins.renamed_input(name, inputs.clone())
+            };
+            let Some(alias) = alias else { continue };
+            pins.scalars.insert(name, Some(alias));
+            pins.scalars.insert(alias.0, Some(alias));
+            for writes in [false, true] {
+                let group = stream_ports(writes);
+                if !is_fifo(name, writes) || complete(name, group) {
+                    continue;
+                }
+                let candidates = ports
+                    .clone()
+                    .filter_map(|(pin, _)| pin.strip_suffix(group[0].suffix))
+                    .filter(|base| {
+                        numbered(base, name) && !is_fifo(base, writes) && complete(base, group)
+                    });
+                if let Some(base) = unique(candidates) {
+                    pins.fifos.insert(name, base);
+                }
+            }
+        }
+        pins
     }
-    let mut candidates = inputs.filter(|(pin, _)| {
-        !scalars.contains_key(pin)
-            && pin
-                .strip_prefix(&alias)
-                .is_some_and(|tail| !tail.is_empty() && tail.bytes().all(|b| b.is_ascii_digit()))
-    });
+
+    /// A scalar that reserves `_r` forces HLS to number the direct offset.
+    pub fn renamed_input(
+        &self,
+        name: &str,
+        mut inputs: impl Iterator<Item = (&'a str, P)>,
+    ) -> Option<(&'a str, P)> {
+        let alias = format!("{name}_r");
+        if !self.scalars.contains_key(alias.as_str()) {
+            return inputs.find(|(pin, _)| *pin == alias);
+        }
+        unique(inputs.filter(|(pin, _)| !self.scalars.contains_key(pin) && numbered(pin, &alias)))
+    }
+
+    pub fn scalar(&self, name: &str) -> Option<P> {
+        self.scalars.get(name)?.map(|(_, pin)| pin)
+    }
+
+    pub fn is_scalar(&self, pin: &str) -> bool {
+        self.scalars
+            .get(pin)
+            .is_some_and(|entry| entry.is_none_or(|(name, _)| name == pin))
+    }
+
+    /// All data and handshake pins of a FIFO share its selected name.
+    pub fn fifo<'b>(&'b self, base: &'b str) -> &'b str {
+        self.fifos.get(base).copied().unwrap_or(base)
+    }
+}
+
+fn unique<T>(mut candidates: impl Iterator<Item = T>) -> Option<T> {
     let candidate = candidates.next()?;
     candidates.next().is_none().then_some(candidate)
+}
+
+fn numbered(name: &str, base: &str) -> bool {
+    name.strip_prefix(base)
+        .is_some_and(|tail| !tail.is_empty() && tail.bytes().all(|b| b.is_ascii_digit()))
 }
 
 /// Probe an `offset=direct` scalar by its exact RTL name. Vitis HLS 2025.1

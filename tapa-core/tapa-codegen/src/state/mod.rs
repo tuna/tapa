@@ -16,8 +16,7 @@ pub type ModuleTable = BTreeMap<String, std::sync::Arc<VerilogModule>>;
 /// the spelling of an AXI offset, channel or async FIFO pin.
 pub struct ChildPorts<'a> {
     pub module: &'a VerilogModule,
-    // Reserve both the logical argument name and its HLS spelling.
-    scalars: BTreeMap<&'a str, Option<&'a Port>>,
+    pins: tapa_protocol::HlsPins<'a, &'a Port>,
 }
 
 impl<'a> ChildPorts<'a> {
@@ -27,26 +26,39 @@ impl<'a> ChildPorts<'a> {
             .flat_map(|task| &task.ports)
             .filter(|port| port.cat.is_scalar())
             .map(|port| port.name.as_str());
-        let scalars = tapa_protocol::scalar_pins(
+        let pins = tapa_protocol::HlsPins::new(
             scalars,
-            module.ports.iter().map(|pin| (pin.name.as_str(), pin)),
-            |pin| pin.direction == Direction::Input,
+            &module.ports.iter().map(|pin| (pin.name.as_str(), pin)),
+            |pin, dir| pin.direction == dir.into(),
+            |stem, writes| {
+                task.is_some_and(|task| {
+                    tapa_rtl::module::stream_is_peek(task, stem, writes).is_some()
+                })
+            },
         );
-        Self { module, scalars }
+        Self { module, pins }
     }
 
     pub fn scalar(&self, name: &str) -> Option<&'a Port> {
-        self.scalars
-            .get(name)
-            .copied()
-            .unwrap_or_else(|| self.module.find_port(name))
+        self.pins
+            .scalar(name)
+            .or_else(|| self.module.find_port(name))
+    }
+
+    pub fn stream(&self, name: &str, suffix: &str, peek: bool) -> Option<&'a Port> {
+        tapa_rtl::module::resolve_stream_port(name, peek, |base| {
+            let name = format!("{}{suffix}", self.pins.fifo(base));
+            self.module
+                .find_port(&name)
+                .filter(|_| !self.pins.is_scalar(&name))
+        })
     }
 
     pub fn bus_ports(&self) -> impl Iterator<Item = &'a Port> + '_ {
         self.module
             .ports
             .iter()
-            .filter(|pin| !self.scalars.contains_key(pin.name.as_str()))
+            .filter(|pin| !self.pins.is_scalar(&pin.name))
     }
 
     pub fn renamed(&self, name: &str) -> Option<&'a Port> {
@@ -56,6 +68,6 @@ impl<'a> ChildPorts<'a> {
             .iter()
             .filter(|pin| pin.direction == Direction::Input)
             .map(|pin| (pin.name.as_str(), pin));
-        tapa_protocol::renamed_input(name, &self.scalars, inputs).map(|(_, pin)| pin)
+        self.pins.renamed_input(name, inputs).map(|(_, pin)| pin)
     }
 }

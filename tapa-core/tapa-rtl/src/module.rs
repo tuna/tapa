@@ -108,74 +108,86 @@ impl VerilogModule {
             .find(|p| p.name.starts_with(prefix) && p.name.ends_with(suffix))
     }
 
-    /// Resolve a FIFO / stream port by its logical base name and a suffix
-    /// like `_din`, `_dout`, `_full_n`, `_empty_n`, `_read`, `_write`.
-    ///
-    /// 1. Sanitize array-style names (`a[3]` → `a_3`).
-    /// 2. Try each `FIFO_INFIXES` entry in order (`_V`, `_r`, `_s`, `""`)
-    ///    to find a port named `{base}{infix}{suffix}`.
-    /// 3. If the original name was `foo[0]`, also try `{foo}{infix}{suffix}`
-    ///    as a singleton-array fallback.
+    /// Resolve a FIFO pin in HLS infix order, allowing a one-channel
+    /// array to omit its index.
     pub fn get_port_of(&self, fifo: &str, suffix: &str) -> Option<&Port> {
-        let find_with_base = |base: &str| {
-            FIFO_INFIXES
-                .iter()
-                .find_map(|infix| self.find_port(&format!("{base}{infix}{suffix}")))
-        };
-        if let Some(port) = find_with_base(&sanitize_array_name(fifo)) {
-            return Some(port);
-        }
-        match match_array_name(fifo) {
-            Some((base, 0)) => find_with_base(base),
-            _ => None,
-        }
+        resolve_stream_port(fifo, false, |base| {
+            self.find_port(&format!("{base}{suffix}"))
+        })
     }
 }
 
-/// Match a top input's peek pins in either HLS index order.
-///
-/// An explicit declaration or an ordinary stream pin wins over a peek alias.
-#[must_use]
-pub fn is_input_peek_port(task: &tapa_ir::Task, pin: &str) -> bool {
-    let Some(stem) = tapa_protocol::ISTREAM_PORTS
-        .iter()
-        .find_map(|port| pin.strip_suffix(port.suffix))
-    else {
-        return false;
+/// Resolve primary or peek pins using only names available to the stream.
+/// HLS may put the index on either side of `_peek`.
+pub fn resolve_stream_port<'a>(
+    fifo: &str,
+    peek: bool,
+    find: impl Fn(&str) -> Option<&'a Port>,
+) -> Option<&'a Port> {
+    let array = tapa_ir::port::array_parts(fifo);
+    if let (true, Some((base, index, tail))) = (peek, array) {
+        if let Some(pin) = find(&format!("{base}_peek_{index}{tail}")) {
+            return Some(pin);
+        }
+    }
+    let marker = if peek { "_peek" } else { "" };
+    let resolve = |base: &str| {
+        FIFO_INFIXES
+            .iter()
+            .find_map(|infix| find(&format!("{base}{infix}{marker}")))
     };
-    let input = |name: &str| {
+    resolve(&sanitize_array_name(fifo)).or_else(|| match match_array_name(fifo) {
+        Some((base, 0)) => resolve(base),
+        _ => None,
+    })
+}
+
+/// Match `name[idx]` and return `(name, idx)`.
+fn match_array_name(name: &str) -> Option<(&str, u32)> {
+    let (base, index, "") = tapa_ir::port::array_parts(name)? else {
+        return None;
+    };
+    if base.is_empty() || !base.chars().all(|c| c.is_alphanumeric() || c == '_') {
+        return None;
+    }
+    Some((base, index.parse().ok()?))
+}
+
+/// A declared FIFO prefix can identify a primary stream or its peek interface.
+/// A primary declaration wins over an apparent peek alias.
+#[must_use]
+pub fn stream_is_peek(task: &tapa_ir::Task, stem: &str, writes: bool) -> Option<bool> {
+    let declared = |name: &str| {
         task.port(name)
-            .is_some_and(|port| port.cat.is_input_stream())
+            .is_some_and(|port| port.cat.is_stream() && port.cat.is_output_stream() == writes)
     };
     let indexed = |(base, index): (&str, &str)| {
-        index.bytes().all(|c| c.is_ascii_digit()) && input(&format!("{base}[{index}]"))
+        index.bytes().all(|c| c.is_ascii_digit()) && declared(&format!("{base}[{index}]"))
     };
     let stream = |stem: &str| {
         FIFO_INFIXES
             .iter()
             .filter_map(|infix| stem.strip_suffix(infix))
-            .any(|name| input(name) || name.rsplit_once('_').is_some_and(indexed))
+            .any(|name| declared(name) || name.rsplit_once('_').is_some_and(indexed))
     };
-    if task.port(pin).is_some() || stream(stem) {
-        return false;
+    if stream(stem) {
+        return Some(false);
     }
-    stem.strip_suffix("_peek").is_some_and(stream)
-        || stem.rsplit_once("_peek_").is_some_and(indexed)
+    (!writes
+        && (stem.strip_suffix("_peek").is_some_and(stream)
+            || stem.rsplit_once("_peek_").is_some_and(indexed)))
+    .then_some(true)
 }
 
-/// Match `name[idx]` and return `(name, idx)`.
+/// Match a top input's peek pins in either HLS index order.
 #[must_use]
-fn match_array_name(name: &str) -> Option<(&str, u32)> {
-    let name = name.strip_suffix(']')?;
-    let (base, idx_str) = name.split_once('[')?;
-    if base.is_empty() || idx_str.is_empty() {
-        return None;
-    }
-    if !base.chars().all(|c| c.is_alphanumeric() || c == '_') {
-        return None;
-    }
-    let idx: u32 = idx_str.parse().ok()?;
-    Some((base, idx))
+pub fn is_input_peek_port(task: &tapa_ir::Task, pin: &str) -> bool {
+    tapa_protocol::ISTREAM_PORTS
+        .iter()
+        .find_map(|port| pin.strip_suffix(port.suffix))
+        .is_some_and(|stem| {
+            task.port(pin).is_none() && stream_is_peek(task, stem, false) == Some(true)
+        })
 }
 
 #[cfg(test)]
