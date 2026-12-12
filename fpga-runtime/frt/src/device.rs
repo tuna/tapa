@@ -111,13 +111,17 @@ impl HostBuffer {
         })
     }
 
+    pub(crate) fn output(&mut self) -> Option<&mut [MaybeUninit<u8>]> {
+        self.download()?;
+        // SAFETY: the caller permits an exclusive write for this transfer.
+        // Write-only storage can contain uninitialized bytes.
+        Some(unsafe { self.data.as_mut() })
+    }
+
     /// Device allocations may include page padding beyond the host range.
     pub(crate) fn copy_back(&mut self, data: &[u8]) {
-        if let Some((_, bytes)) = self.download() {
-            let len = bytes.min(data.len());
-            // SAFETY: the caller permits an exclusive write for this transfer.
-            // Write-only storage can contain uninitialized bytes.
-            let output = unsafe { self.data.as_mut() };
+        if let Some(output) = self.output() {
+            let len = output.len().min(data.len());
             output[..len].write_copy_of_slice(&data[..len]);
         }
     }

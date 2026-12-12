@@ -3,12 +3,13 @@
 use super::ctrl::{Backend, Control};
 use super::vbin::{MemoryTarget, Vbin};
 use super::zmq::{FrameTransport, ZmqTransport};
-use crate::device::HostBuffer;
+use crate::device::BufferAccess;
 use crate::error::{FrtError, Result};
 use serde::de::DeserializeOwned;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::fs;
+use std::mem::MaybeUninit;
 use std::ops::Range;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
@@ -21,11 +22,6 @@ const MEMORY_WINDOW_BYTES: u64 = 128 * 1024 * 1024;
 const BUFFER_ALIGNMENT: u64 = 4096;
 const PROCESS_EXIT_TIMEOUT: Duration = Duration::from_secs(5);
 const PROCESS_EXIT_POLL: Duration = Duration::from_millis(10);
-
-struct BufferBinding {
-    host: HostBuffer,
-    memory: Range<u64>,
-}
 
 /// Free byte ranges, keyed by their first address. All HBM banks use
 /// the same simulated BRAM, separate from the DDR window.
@@ -170,8 +166,6 @@ pub struct SimDevice {
     // have stopped; xsim.dir and the IPC endpoint live under this directory.
     _extraction: tempfile::TempDir,
     windows: MemoryWindows,
-    control: Control,
-    buffers: BTreeMap<u32, BufferBinding>,
     session_active: bool,
 }
 
@@ -290,28 +284,33 @@ impl dyn FrameTransport + '_ {
 }
 
 impl SimDevice {
-    pub fn open(vbin: Vbin) -> Result<Self> {
+    pub fn open(vbin: Vbin) -> Result<Control<Self>> {
         let executable = validated_vpp_sim(&vbin)?;
         let endpoint = endpoint(&vbin)?;
         // Load/connect libzmq before creating a child. If spawning then fails,
         // transport Drop closes the socket and context without libvrtd involvement.
         let transport = ZmqTransport::connect(&endpoint)?;
         let process = SimProcess::spawn(&executable, vbin.extraction_dir(), &endpoint)?;
-        let mut this = Self::new(vbin, Box::new(transport), Some(process));
-        this.start_session()?;
+        let mut this = Self::controller(vbin, Box::new(transport), Some(process));
+        this.backend.start_session()?;
         Ok(this)
     }
 
-    fn new(vbin: Vbin, transport: Box<dyn FrameTransport>, process: Option<SimProcess>) -> Self {
-        Self {
-            transport,
-            process,
-            _extraction: vbin.temp_dir,
-            windows: MemoryWindows::new(),
-            control: Control::new(vbin.kernel),
-            buffers: BTreeMap::new(),
-            session_active: false,
-        }
+    fn controller(
+        vbin: Vbin,
+        transport: Box<dyn FrameTransport>,
+        process: Option<SimProcess>,
+    ) -> Control<Self> {
+        Control::new(
+            vbin.kernel,
+            Self {
+                transport,
+                process,
+                _extraction: vbin.temp_dir,
+                windows: MemoryWindows::new(),
+                session_active: false,
+            },
+        )
     }
 
     fn start_session(&mut self) -> Result<()> {
@@ -363,62 +362,48 @@ impl Backend for SimDevice {
         json_reply(&reply, "scalar fetch")
     }
 
-    fn control(&self) -> &Control {
-        &self.control
+    type Buffer = Range<u64>;
+
+    fn address(buffer: &Self::Buffer) -> u64 {
+        buffer.start
     }
 
-    fn control_mut(&mut self) -> &mut Control {
-        &mut self.control
-    }
-
-    fn buffer_address(&self, index: u32) -> Option<u64> {
-        self.buffers.get(&index).map(|binding| binding.memory.start)
-    }
-
-    fn bind_buffer(
+    fn allocate(
         &mut self,
-        index: u32,
-        host: HostBuffer,
+        _: u32,
+        _: BufferAccess,
         target: MemoryTarget,
         size: u64,
+        old: Option<&Self::Buffer>,
+    ) -> Result<Self::Buffer> {
+        self.windows.allocate(target, size, old)
+    }
+
+    fn upload(&mut self, index: u32, buffer: &Self::Buffer, bytes: &[u8]) -> Result<()> {
+        self.transport
+            .populate(buffer.start, bytes)
+            .map_err(|error| {
+                FrtError::Vrt(format!(
+                    "cannot upload simulation buffer argument {index}: {error}"
+                ))
+            })
+    }
+
+    fn download(
+        &mut self,
+        index: u32,
+        buffer: &Self::Buffer,
+        bytes: &mut [MaybeUninit<u8>],
     ) -> Result<()> {
-        let old = self.buffers.get(&index).map(|binding| &binding.memory);
-        let memory = self.windows.allocate(target, size, old)?;
-        self.buffers.insert(index, BufferBinding { host, memory });
-        Ok(())
-    }
-
-    fn upload(&mut self) -> Result<()> {
-        for (index, binding) in &self.buffers {
-            let Some(data) = binding.host.input() else {
-                continue;
-            };
-            self.transport
-                .populate(binding.memory.start, data)
-                .map_err(|error| {
-                    FrtError::Vrt(format!(
-                        "cannot upload simulation buffer argument {index}: {error}"
-                    ))
-                })?;
-        }
-        Ok(())
-    }
-
-    fn download(&mut self) -> Result<()> {
-        for (index, binding) in &mut self.buffers {
-            let Some((_, bytes)) = binding.host.download() else {
-                continue;
-            };
-            let data = self
-                .transport
-                .fetch_buffer(binding.memory.start, bytes)
-                .map_err(|error| {
-                    FrtError::Vrt(format!(
-                        "cannot download simulation buffer argument {index}: {error}"
-                    ))
-                })?;
-            binding.host.copy_back(&data);
-        }
+        let data = self
+            .transport
+            .fetch_buffer(buffer.start, bytes.len())
+            .map_err(|error| {
+                FrtError::Vrt(format!(
+                    "cannot download simulation buffer argument {index}: {error}"
+                ))
+            })?;
+        bytes.write_copy_of_slice(&data);
         Ok(())
     }
 }
@@ -613,9 +598,9 @@ mod tests {
         Vbin::open(&path).expect("open simulation VBIN")
     }
 
-    fn fake_device() -> (SimDevice, Arc<Mutex<FakeState>>) {
+    fn fake_device() -> (super::Control<SimDevice>, Arc<Mutex<FakeState>>) {
         let state = Arc::new(Mutex::new(FakeState::default()));
-        let device = SimDevice::new(
+        let device = SimDevice::controller(
             simulation_vbin(b"not launched"),
             Box::new(FakeTransport::new(Arc::clone(&state))),
             None,
@@ -626,6 +611,7 @@ mod tests {
     #[test]
     fn protocol_uses_json_frame_zero_and_binary_populate_frame_one() {
         let (mut device, state) = fake_device();
+        let device = &mut device.backend;
         device.start_session().expect("start");
         device.ctrl_write(BASE + 0x34, 0x89ab_cdef).expect("reg");
         assert_eq!(
@@ -887,8 +873,8 @@ exit 0
         let state = Arc::new(Mutex::new(FakeState::default()));
         let transport =
             FakeTransport::with_exit_marker(Arc::clone(&state), root.join("exit.requested"));
-        let mut device = SimDevice::new(vbin, Box::new(transport), Some(process));
-        device.session_active = true;
+        let mut device = SimDevice::controller(vbin, Box::new(transport), Some(process));
+        device.backend.session_active = true;
 
         for _ in 0..200 {
             if root.join("ready").exists() {

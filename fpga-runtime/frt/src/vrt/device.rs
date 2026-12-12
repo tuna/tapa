@@ -6,11 +6,11 @@ use super::api::{
     CLOCK_REGION_USER, MM_CHANNEL_AUTO,
 };
 use super::vbin::{MemoryTarget, Vbin};
-use crate::device::{BufferAccess, Device, ExecutionState, HostBuffer};
+use crate::device::{BufferAccess, Device};
 use crate::error::{FrtError, Result};
 use frt_shm::env_non_empty;
-use std::collections::BTreeMap;
 use std::ffi::{c_int, CString};
+use std::mem::MaybeUninit;
 use std::path::Path;
 use std::ptr;
 use std::time::Duration;
@@ -25,10 +25,35 @@ const DMA_BUF_SYNC_START_WRITE: u64 = 2;
 const DMA_BUF_SYNC_END_READ: u64 = 1 | (1 << 2);
 const DMA_BUF_SYNC_END_WRITE: u64 = 2 | (1 << 2);
 
-struct BufferBinding {
-    host: HostBuffer,
-    handle: *mut VrtdBuffer,
-    phys_addr: u64,
+pub(super) struct Buffer {
+    api: &'static Api,
+    index: u32,
+    handle: ptr::NonNull<VrtdBuffer>,
+}
+
+// SAFETY: the device owns the allocation exclusively, including its
+// staging map, and moves it together with its connection.
+unsafe impl Send for Buffer {}
+
+impl Buffer {
+    fn info(&self) -> &VrtdBuffer {
+        // SAFETY: buffer_open pins the returned handle until buffer_close.
+        unsafe { self.handle.as_ref() }
+    }
+}
+
+impl Drop for Buffer {
+    fn drop(&mut self) {
+        // SAFETY: libvrtd consumes this handle even on a daemon error.
+        let rc = unsafe { (self.api.buffer_close)(self.handle.as_ptr()) };
+        if rc != 0 {
+            tracing::warn!(
+                argument = self.index,
+                code = rc,
+                "failed to close a VRT buffer"
+            );
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -61,8 +86,6 @@ pub struct VrtDevice {
     fd: c_int,
     device_index: u32,
     bar: Option<BarFile>,
-    control: Control,
-    buffers: BTreeMap<u32, BufferBinding>,
 }
 
 // SAFETY: a VrtDevice is moved, never shared: all operations require &mut self
@@ -114,7 +137,7 @@ fn normalize_bdf(bdf: &str) -> String {
 }
 
 impl VrtDevice {
-    pub fn open(vbin: Vbin) -> Result<Self> {
+    pub fn open(vbin: Vbin) -> Result<Control<Self>> {
         if vbin.pdi_paths.is_empty() {
             return Err(FrtError::Vrt(
                 "hardware VBIN contains no PDI to program".into(),
@@ -147,8 +170,6 @@ impl VrtDevice {
             fd,
             device_index: 0,
             bar: None,
-            control: Control::new(vbin.kernel),
-            buffers: BTreeMap::new(),
         };
         let mut device_index = 0;
         // SAFETY: live socket and C string; device_index points to writable
@@ -169,7 +190,7 @@ impl VrtDevice {
         std::thread::sleep(PROGRAM_SETTLE);
         this.program_clock(vbin.clock_frequency_hz)?;
         this.bar = Some(this.open_bar()?);
-        Ok(this)
+        Ok(Control::new(vbin.kernel, this))
     }
 
     fn program_clock(&self, recorded_hz: u64) -> Result<()> {
@@ -297,27 +318,10 @@ impl VrtDevice {
         let pointer = Self::register_ptr(bar, address)?;
         Ok((bar, pointer))
     }
+}
 
-    fn close_buffer(api: &Api, index: u32, handle: *mut VrtdBuffer) {
-        if handle.is_null() {
-            return;
-        }
-        // SAFETY: handle was returned by buffer_open and is consumed exactly
-        // once here; libvrtd destroys it even when the daemon close fails.
-        let rc = unsafe { (api.buffer_close)(handle) };
-        if rc != 0 {
-            tracing::warn!(argument = index, code = rc, "failed to close a VRT buffer");
-        }
-    }
-
-    fn release_native(&mut self) {
-        for (index, binding) in &mut self.buffers {
-            Self::close_buffer(
-                self.api,
-                *index,
-                std::mem::replace(&mut binding.handle, ptr::null_mut()),
-            );
-        }
+impl Drop for VrtDevice {
+    fn drop(&mut self) {
         if let Some(mut bar) = self.bar.take() {
             // SAFETY: the BAR is open, no register access is active, and this
             // is its one close. Buffers were released first.
@@ -333,17 +337,6 @@ impl VrtDevice {
                     std::io::Error::last_os_error()
                 );
             }
-            self.fd = -1;
-        }
-    }
-
-    fn abandon_native_for_running_kernel(&mut self) {
-        // Deliberately leak the socket, BAR and buffers. Closing the socket
-        // would make vrtd auto-free allocations still addressed by hardware.
-        self.fd = -1;
-        self.bar = None;
-        for binding in self.buffers.values_mut() {
-            binding.handle = ptr::null_mut();
         }
     }
 }
@@ -372,26 +365,21 @@ impl Backend for VrtDevice {
         Self::bar_sync(bar, DMA_BUF_SYNC_END_WRITE)
     }
 
-    fn control(&self) -> &Control {
-        &self.control
+    type Buffer = Buffer;
+
+    fn address(buffer: &Buffer) -> u64 {
+        buffer.info().phys_addr
     }
 
-    fn control_mut(&mut self) -> &mut Control {
-        &mut self.control
-    }
-
-    fn buffer_address(&self, index: u32) -> Option<u64> {
-        self.buffers.get(&index).map(|binding| binding.phys_addr)
-    }
-
-    fn bind_buffer(
+    fn allocate(
         &mut self,
         index: u32,
-        host: HostBuffer,
+        access: BufferAccess,
         target: MemoryTarget,
         size: u64,
-    ) -> Result<()> {
-        let allocation = allocation(target, host.access());
+        _: Option<&Buffer>,
+    ) -> Result<Buffer> {
+        let allocation = allocation(target, access);
         let mut handle = ptr::null_mut();
         // SAFETY: live vrtd connection and valid output pointer. No host
         // pointer crosses this call; libvrtd allocates its own DMA staging map.
@@ -408,92 +396,72 @@ impl Backend for VrtDevice {
             )
         };
         check(rc, format_args!("allocate buffer argument {index}"))?;
-        if handle.is_null() {
-            return Err(FrtError::Vrt(format!(
-                "vrtd returned no buffer for argument {index}"
-            )));
-        }
-        // SAFETY: handle is a live pinned C struct until buffer_close.
-        let allocated_size = unsafe { (*handle).size };
-        // SAFETY: as above; each field is copied from the live C struct.
-        let phys_addr = unsafe { (*handle).phys_addr };
-        // SAFETY: as above; the staging pointer remains owned by the handle.
-        let staging = unsafe { (*handle).buf };
-        if staging.is_null() || allocated_size < size {
-            Self::close_buffer(self.api, index, handle);
+        let buffer = Buffer {
+            index,
+            api: self.api,
+            handle: ptr::NonNull::new(handle).ok_or_else(|| {
+                FrtError::Vrt(format!("vrtd returned no buffer for argument {index}"))
+            })?,
+        };
+        if buffer.info().buf.is_null() || buffer.info().size < size {
             return Err(FrtError::Vrt(format!(
                 "vrtd returned an invalid staging buffer for argument {index}"
             )));
         }
-        let old = self.buffers.insert(
-            index,
-            BufferBinding {
-                host,
-                handle,
-                phys_addr,
-            },
-        );
-        if let Some(old) = old {
-            Self::close_buffer(self.api, index, old.handle);
-        }
+        Ok(buffer)
+    }
+
+    fn upload(&mut self, index: u32, buffer: &Buffer, bytes: &[u8]) -> Result<()> {
+        let staging = buffer.info().buf.cast::<u8>();
+        // SAFETY: allocate verified a separate staging region covering these
+        // bytes. The binding and its connection outlive the synchronous copy.
+        unsafe { staging.copy_from_nonoverlapping(bytes.as_ptr(), bytes.len()) };
+        // SAFETY: this allocation covers the entire copied range.
+        let rc = unsafe {
+            (self.api.buffer_sync_to_device)(buffer.handle.as_ptr(), 0, bytes.len() as u64)
+        };
+        check(
+            rc,
+            format_args!("write buffer argument {index} to the device"),
+        )
+    }
+
+    fn download(
+        &mut self,
+        index: u32,
+        buffer: &Buffer,
+        bytes: &mut [MaybeUninit<u8>],
+    ) -> Result<()> {
+        // SAFETY: allocation checked the buffer size for this binding.
+        let rc = unsafe {
+            (self.api.buffer_sync_from_device)(buffer.handle.as_ptr(), 0, bytes.len() as u64)
+        };
+        check(
+            rc,
+            format_args!("read buffer argument {index} from the device"),
+        )?;
+        let staging = buffer.info().buf.cast::<MaybeUninit<u8>>();
+        // SAFETY: the host has exclusive write access to the destination
+        // and the synchronized map is disjoint and at least as long.
+        unsafe {
+            bytes
+                .as_mut_ptr()
+                .copy_from_nonoverlapping(staging, bytes.len());
+        };
         Ok(())
     }
 
-    fn upload(&mut self) -> Result<()> {
-        for (index, binding) in &self.buffers {
-            let Some((ptr, bytes)) = binding.host.upload() else {
-                continue;
-            };
-            // SAFETY: the live C handle owns its staging pointer.
-            let staging = unsafe { (*binding.handle).buf.cast::<u8>() };
-            // SAFETY: the caller keeps ptr valid for bytes, and open validated
-            // the distinct staging mapping to be at least that large.
-            unsafe { ptr::copy_nonoverlapping(ptr, staging, bytes) };
-            let size = u64::try_from(bytes)
-                .map_err(|error| FrtError::Vrt(format!("buffer argument {index}: {error}")))?;
-            // SAFETY: live buffer; offset zero and size are within its map.
-            let rc = unsafe { (self.api.buffer_sync_to_device)(binding.handle, 0, size) };
-            check(
-                rc,
-                format_args!("write buffer argument {index} to the device"),
-            )?;
-        }
-        Ok(())
-    }
-
-    fn download(&mut self) -> Result<()> {
-        for (index, binding) in &self.buffers {
-            let Some((ptr, bytes)) = binding.host.download() else {
-                continue;
-            };
-            let size = u64::try_from(bytes)
-                .map_err(|error| FrtError::Vrt(format!("buffer argument {index}: {error}")))?;
-            // SAFETY: live buffer; offset zero and size are within its map.
-            let rc = unsafe { (self.api.buffer_sync_from_device)(binding.handle, 0, size) };
-            check(
-                rc,
-                format_args!("read buffer argument {index} from the device"),
-            )?;
-            // SAFETY: the live C handle owns its staging pointer.
-            let staging = unsafe { (*binding.handle).buf.cast::<u8>() };
-            // SAFETY: the caller keeps ptr writable for bytes, and the device
-            // staging map is a distinct region of at least that size.
-            unsafe { ptr::copy_nonoverlapping(staging, ptr, bytes) };
-        }
-        Ok(())
-    }
-}
-
-impl Drop for VrtDevice {
-    fn drop(&mut self) {
-        if matches!(self.control.state, ExecutionState::Running(_)) {
-            if let Err(error) = self.finish() {
-                tracing::warn!(%error, "retaining VRT resources because a running kernel cannot be cancelled");
-                self.abandon_native_for_running_kernel();
-                return;
+    fn before_close(device: &mut Control<Self>) {
+        if let Err(error) = device.finish() {
+            tracing::warn!(%error, "retaining VRT resources because a running kernel cannot be cancelled");
+            // Closing the socket would make vrtd free allocations that
+            // hardware may still address. Retain all native resources.
+            device.backend.fd = -1;
+            device.backend.bar = None;
+            for (_, (_, buffer)) in std::mem::take(&mut device.buffers) {
+                let _in_flight = std::mem::ManuallyDrop::new(buffer);
             }
         }
-        self.release_native();
     }
 }
 
