@@ -127,6 +127,10 @@ pub enum TransformError {
     #[error("multiple FIFO declarations flatten to `{0}`")]
     FifoNameCollision(String),
 
+    /// A forwarded stream bundle cannot name a channel outside the index range.
+    #[error("offset {offset} from stream binding `{binding}` exceeds a 32-bit channel index")]
+    ArrayOffset { binding: String, offset: u32 },
+
     /// Inlining would change when a task runs: a sequential invoke orders
     /// its task against its siblings, which the parent's scope cannot keep.
     #[error("cannot inline the upper task `{task}` into `{parent}`: {reason}")]
@@ -182,7 +186,7 @@ pub fn flatten_with_origins(graph: &TaskGraph) -> Result<FlatProjection, Transfo
                 child.to_owned(),
                 u32::try_from(index).expect("instance count fits u32"),
             );
-            let args = scoped_args(instance, names, bindings);
+            let args = scoped_args(instance, names, bindings)?;
             let path = &collected.occurrences[owner.0].global_name;
             let qualify = |name: &str| format!("{name}_{path}");
             if def.level == TaskLevel::Lower {
@@ -359,7 +363,7 @@ fn expand(parent: &str, owner: &mut Task, child: &str, def: &Task) -> Result<(),
                 .or_default()
                 .push(TaskInstance {
                     name: Some(scoped_name(&scope, &name)),
-                    args: scoped_args(inner_instance, &fifos, &instance.args),
+                    args: scoped_args(inner_instance, &fifos, &instance.args)?,
                     step: if instance.step < 0 {
                         -1
                     } else {
@@ -410,38 +414,28 @@ fn scoped_args(
     instance: &TaskInstance,
     fifos: &BTreeMap<&str, String>,
     bindings: &BTreeMap<String, Arg>,
-) -> BTreeMap<String, Arg> {
-    let resolve = |source: &ArgSource| {
-        let ArgSource::Name(name) = source else {
-            return source.clone();
+) -> Result<BTreeMap<String, Arg>, TransformError> {
+    let mut args = instance.args.clone();
+    for binding in args.values_mut() {
+        let ArgSource::Name(name) = &mut binding.arg else {
+            continue;
         };
         if let Some(global) = fifos.get(name.as_str()) {
-            return ArgSource::Name(global.clone());
-        }
-        if let Some(bound) = bindings.get(name) {
-            return bound.arg.clone();
-        }
-        if let Some((base, index, "")) = split_array_index(name) {
-            // A literal cannot provide an array base.
+            name.clone_from(global);
+        } else if let Some(bound) = bindings.get(name) {
+            binding.arg.clone_from(&bound.arg);
+        } else if let Some((base, offset, "")) = split_array_index(name) {
+            // A whole bundle binding supplies the base channel of a slice.
             let bound = bindings
                 .get(base)
                 .and_then(Arg::name)
                 .or_else(|| fifos.get(base).map(String::as_str));
             if let Some(bound) = bound {
-                return ArgSource::Name(offset_array_binding(bound, index));
+                *name = offset_array_binding(bound, offset)?;
             }
         }
-        source.clone()
-    };
-    instance
-        .args
-        .iter()
-        .map(|(port, binding)| {
-            let arg = resolve(&binding.arg);
-            let cat = binding.cat;
-            (port.clone(), Arg { arg, cat })
-        })
-        .collect()
+    }
+    Ok(args)
 }
 
 fn split_array_index(name: &str) -> Option<(&str, u32, &str)> {
@@ -449,11 +443,17 @@ fn split_array_index(name: &str) -> Option<(&str, u32, &str)> {
     Some((base, index.parse().ok()?, suffix))
 }
 
-fn offset_array_binding(bound: &str, offset: u32) -> String {
-    if let Some((base, base_idx, suffix)) = split_array_index(bound) {
-        return format!("{base}[{}]{suffix}", base_idx + offset);
-    }
-    format!("{bound}[{offset}]")
+fn offset_array_binding(bound: &str, offset: u32) -> Result<String, TransformError> {
+    let Some((base, index, suffix)) = split_array_index(bound) else {
+        return Ok(format!("{bound}[{offset}]"));
+    };
+    let channel = index
+        .checked_add(offset)
+        .ok_or_else(|| TransformError::ArrayOffset {
+            binding: bound.to_owned(),
+            offset,
+        })?;
+    Ok(format!("{base}[{channel}]{suffix}"))
 }
 
 /// Index the first binding of each stream end in task, instance and

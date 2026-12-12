@@ -3298,6 +3298,9 @@ impl<T> serde_core::de::DeserializeOwned for tapa_ir::task::Task where T: for<'d
 pub type tapa_ir::task::Invocation<'g> = (&'g str, usize, &'g tapa_ir::instance::TaskInstance)
 pub mod tapa_ir::transforms
 pub enum tapa_ir::transforms::TransformError
+pub tapa_ir::transforms::TransformError::ArrayOffset
+pub tapa_ir::transforms::TransformError::ArrayOffset::binding: alloc::string::String
+pub tapa_ir::transforms::TransformError::ArrayOffset::offset: u32
 pub tapa_ir::transforms::TransformError::FifoNameCollision(alloc::string::String)
 pub tapa_ir::transforms::TransformError::Inline
 pub tapa_ir::transforms::TransformError::Inline::parent: alloc::string::String
@@ -4534,6 +4537,9 @@ pub unsafe fn tapa_ir::aie::TopFrames::clone_to_uninit(&self, *mut u8)
 impl<T> core::convert::From<T> for tapa_ir::aie::TopFrames
 pub fn tapa_ir::aie::TopFrames::from(T) -> T
 pub enum tapa_ir::TransformError
+pub tapa_ir::TransformError::ArrayOffset
+pub tapa_ir::TransformError::ArrayOffset::binding: alloc::string::String
+pub tapa_ir::TransformError::ArrayOffset::offset: u32
 pub tapa_ir::TransformError::FifoNameCollision(alloc::string::String)
 pub tapa_ir::TransformError::Inline
 pub tapa_ir::TransformError::Inline::parent: alloc::string::String

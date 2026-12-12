@@ -465,7 +465,7 @@ fn flatten_uses_instance_paths_for_nested_fifos_and_named_leaves() {
 
 #[test]
 fn flatten_resolves_indexed_stream_bundle_args_through_parent_binding() {
-    let g = parse(&hls(
+    let mut graph = hls(
         "Outer",
         json!({
             "Outer": {"level": "upper",
@@ -494,8 +494,8 @@ fn flatten_resolves_indexed_stream_bundle_args_through_parent_binding() {
             "Leaf": {"level": "lower", "ports": [
                 {"cat": "istream", "name": "pkt_in", "type": "uint64_t", "width": 64}]}
         }),
-    ));
-    let out = flatten(&g).expect("flatten");
+    );
+    let out = flatten(&parse(&graph)).expect("flatten");
     let top = out.tasks.get("Outer").expect("top survives");
     let leaf = &top.tasks["Leaf"][0];
     assert_eq!(
@@ -506,4 +506,20 @@ fn flatten_resolves_indexed_stream_bundle_args_through_parent_binding() {
 
     let fifo = top.fifos.get("qs[7]_Outer").expect("fifo renamed");
     assert_eq!(fifo.consumed_by, Some(EndpointRef("Leaf".to_string(), 0)));
+
+    // A whole bundle can instead name its first channel. An offset
+    // through that binding must never wrap around to an unrelated FIFO.
+    let forward = |graph: &mut Value, base: &str| {
+        graph["tasks"]["Outer"]["tasks"]["Stage"][0]["args"] =
+            json!({"in_q": arg(base, "istreams")});
+        flatten(&parse(graph))
+    };
+    assert_eq!(forward(&mut graph, "qs[4]").expect("bundle"), out);
+    graph["tasks"]["Outer"]["fifos"]["qs[4294967293]"] =
+        json!({"depth": 2, "consumed_by": ["Stage", 0]});
+    let err = forward(&mut graph, "qs[4294967293]").expect_err("offset must not wrap");
+    assert!(matches!(
+        err,
+        super::TransformError::ArrayOffset { offset: 3, .. }
+    ));
 }
