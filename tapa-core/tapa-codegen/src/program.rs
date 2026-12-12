@@ -15,20 +15,7 @@ pub fn create_fsm_module<'a>(
     fsms: &'a mut crate::state::ModuleTable,
     task_name: &str,
 ) -> Result<&'a mut MutableModule, crate::error::CodegenError> {
-    let fsm_name = format!("{task_name}_fsm");
-    let source = format!(
-        "\
-module {fsm_name} (
-  input wire ap_clk,
-  input wire ap_rst_n,
-  input wire ap_start,
-  output wire ap_done,
-  output wire ap_ready,
-  output wire ap_idle
-);
-endmodule //{fsm_name}"
-    );
-    let module = MutableModule::from_parsed(tapa_rtl::VerilogModule::parse(&source)?);
+    let module = crate::template::fsm_shell(&format!("{task_name}_fsm"))?;
     Ok(fsms
         .entry(task_name.to_owned())
         .insert_entry(module)

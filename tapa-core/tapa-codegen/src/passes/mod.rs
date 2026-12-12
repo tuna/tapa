@@ -15,7 +15,7 @@ mod s_axi;
 use std::collections::{BTreeMap, BTreeSet};
 
 use tapa_ir::floorplan::Slot;
-use tapa_ir::{Arg, ArgSource, Design, MemoryGeometry, SynthTarget, Task};
+use tapa_ir::{Arg, ArgSource, Design, MemoryGeometry, Task};
 use tapa_rtl::builder::{Expr, PortArg};
 use tapa_rtl::module::sanitize_array_name;
 use tapa_rtl::mutation::MutableModule;
@@ -175,23 +175,6 @@ fn child_wire_prefix(
         prefix.push('_');
     }
     prefix
-}
-
-/// Design pass: build the authoritative port-only shells for
-/// `Ignore`-synthesized tasks into `module_map`.
-pub fn ignore_task_shells(design: &Design, modules: &mut ModuleTable) -> Result<(), CodegenError> {
-    // Ignored tasks have no HLS result to attach. Build their
-    // authoritative port-only shell from topology so parents can resolve
-    // the module while the user authors the replacement RTL.
-    for (task_name, task) in &design.tasks {
-        if task.synth != SynthTarget::Ignore {
-            continue;
-        }
-        let source = crate::template::render_task_template(task_name, task);
-        let module = VerilogModule::parse(&source)?;
-        modules.insert(task_name.clone(), MutableModule::from_parsed(module));
-    }
-    Ok(())
 }
 
 /// One controller owns a task's launches and completions throughout wiring.

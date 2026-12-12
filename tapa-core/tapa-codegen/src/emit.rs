@@ -13,16 +13,15 @@ use crate::passes::DesignPassCtx;
 /// emitted into `generated_files` / `template_files`.
 pub fn collect_outputs(ctx: &mut DesignPassCtx<'_>) -> Result<(), CodegenError> {
     // `Ignore` tasks emit the authoritative template file from the shell
-    // built by the `ignore-task-shells` pass. Lower HLS modules were already
+    // staged before connection planning. Lower HLS modules were already
     // copied from their original Verilog sources by the CLI; re-emitting them
     // from the parsed model drops legal port-reg redeclarations used by HLS.
     for (name, task) in &ctx.design.tasks {
         let rtl = if task.synth == SynthTarget::Ignore {
-            // The pass registers every `Ignore` task; a missing one is a bug.
             let rtl = ctx
                 .modules
                 .get(name)
-                .expect("the ignore-task-shells pass registers every Ignore task")
+                .expect("every ignored task has a staged interface")
                 .emit()?;
             ctx.template_files.insert(format!("{name}.v"), rtl.clone());
             rtl

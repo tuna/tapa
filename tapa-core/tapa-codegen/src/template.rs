@@ -1,4 +1,6 @@
-//! Port-only RTL shells for tasks implemented through custom RTL.
+//! Checked RTL interfaces for custom tasks and local controllers.
+
+use std::collections::BTreeSet;
 
 use tapa_ir::port::ArgCategory;
 use tapa_ir::{AxiChannel, Target, Task};
@@ -8,9 +10,12 @@ use tapa_protocol::{
     HANDSHAKE_START,
 };
 use tapa_rtl::module::sanitize_array_name;
+use tapa_rtl::mutation::MutableModule;
 use tapa_rtl::port::{Direction, Port, Width};
+use tapa_rtl::VerilogModule;
 
-use crate::instance_signals::task_handshake;
+use crate::error::CodegenError;
+use crate::instance_signals::{task_handshake, HANDSHAKE};
 use crate::passes::async_mmap;
 
 /// Input streams carry a second FIFO interface for peek. An output's
@@ -96,20 +101,24 @@ fn add_async_mmap_ports(ports: &mut Vec<Port>, name: &str, data_width: u32) {
     }
 }
 
-/// Render the port-only Verilog module used as the starting point for a
-/// `target("ignore")` custom RTL implementation.
-#[must_use]
-pub fn render_task_template(name: &str, task: &Task) -> String {
-    let mut ports: Vec<_> = task_handshake()
-        .map(|pin| {
-            let direction = match pin {
-                HANDSHAKE_CLK | HANDSHAKE_RST_N | HANDSHAKE_START => Direction::Input,
-                _ => Direction::Output,
-            };
-            Port::new(pin, direction, None)
-        })
-        .collect();
+fn handshake_port(pin: &str) -> Port {
+    let direction = match pin {
+        HANDSHAKE_CLK | HANDSHAKE_RST_N | HANDSHAKE_START => Direction::Input,
+        _ => Direction::Output,
+    };
+    Port::new(pin, direction, None)
+}
 
+/// The local controller declares ready before idle.
+pub fn fsm_shell(name: &str) -> Result<MutableModule, CodegenError> {
+    let [start, done, idle, ready] = HANDSHAKE;
+    let ports = [HANDSHAKE_CLK, HANDSHAKE_RST_N, start, done, ready, idle];
+    shell(name, &ports.map(handshake_port))
+}
+
+/// The port-only Verilog module for a `target("ignore")` implementation.
+pub fn task_shell(name: &str, task: &Task) -> Result<MutableModule, CodegenError> {
+    let mut ports: Vec<_> = task_handshake().map(handshake_port).collect();
     for task_port in &task.ports {
         match task_port.cat {
             ArgCategory::Scalar => ports.push(Port::new(
@@ -149,12 +158,35 @@ pub fn render_task_template(name: &str, task: &Task) -> String {
         }
     }
 
+    shell(name, &ports)
+}
+
+/// A generated pin must have exactly one owner and survive parsing intact.
+/// Recovery from a Verilog keyword can otherwise drop the entire interface.
+fn shell(name: &str, ports: &[Port]) -> Result<MutableModule, CodegenError> {
+    let invalid = |message| tapa_rtl::ParseError::ParseFailed {
+        module: name.to_owned(),
+        message,
+    };
+    let mut seen = BTreeSet::new();
+    for pin in ports {
+        if !seen.insert(&pin.name) {
+            return Err(invalid(format!("duplicate generated port `{}`", pin.name)).into());
+        }
+    }
     let body = ports
         .iter()
         .map(|p| format!("  {p}"))
         .collect::<Vec<_>>()
         .join(",\n");
-    format!("module {name} (\n{body}\n);\nendmodule")
+    let module = VerilogModule::parse(&format!("module {name} (\n{body}\n);\nendmodule"))?;
+    if module.name != name || module.ports != ports {
+        return Err(invalid(
+            "generated interface changed during parsing, check Verilog identifiers".into(),
+        )
+        .into());
+    }
+    Ok(MutableModule::from_parsed(module))
 }
 
 #[cfg(test)]
@@ -162,7 +194,7 @@ mod tests {
     use super::*;
 
     /// A synthetic leaf task. The module name is passed separately to
-    /// `render_task_template`, so `readable_name` is inert here.
+    /// `task_shell`, so `readable_name` is inert here.
     fn task(ports: &serde_json::Value) -> Task {
         serde_json::from_value(serde_json::json!({
             "level": "lower",
@@ -177,13 +209,29 @@ mod tests {
     }
 
     #[test]
+    fn generated_ports_cannot_shadow_one_another_or_disappear() {
+        for scalar in ["ap_start", "mem_offset", "m_axi_mem_RDATA", "input"] {
+            let task = task(&serde_json::json!([
+                {"cat": "mmap", "name": "mem", "type": "int*", "width": 32},
+                {"cat": "scalar", "name": scalar, "type": "int", "width": 32}
+            ]));
+            let error = task_shell("Custom", &task).err().expect("invalid shell");
+            let message = error.to_string();
+            assert!(message.contains("Custom"), "{message}");
+            if scalar != "input" {
+                assert!(message.contains(scalar), "{message}");
+            }
+        }
+    }
+
+    #[test]
     fn stream_template_matches_hls_port_shape() {
         let task = task(&serde_json::json!([
             {"cat": "istream", "name": "a", "type": "float", "width": 32},
             {"cat": "ostream", "name": "c", "type": "float", "width": 32},
             {"cat": "scalar", "name": "n", "type": "uint64_t", "width": 64}
         ]));
-        let template = render_task_template("Add_Upper", &task);
+        let template = task_shell("Add_Upper", &task).unwrap().emit().unwrap();
         assert!(template.contains("module Add_Upper"));
         assert!(template.contains("input wire [32:0] a_s_dout"));
         assert!(template.contains("input wire [32:0] a_peek_dout"));
@@ -198,7 +246,7 @@ mod tests {
             {"cat": "mmap", "name": "mem", "type": "float*", "width": 32,
              "chan_count": 1, "chan_size": 1024}
         ]));
-        let template = render_task_template("Custom", &task);
+        let template = task_shell("Custom", &task).unwrap().emit().unwrap();
         assert!(template.contains("input wire [63:0] mem_0_offset"));
         assert!(template.contains("output wire [63:0] m_axi_mem_0_ARADDR"));
         assert!(!template.contains(" m_axi_mem_ARADDR"));
@@ -212,7 +260,7 @@ mod tests {
             {"cat": "ostreams", "name": "out", "type": "float", "width": 32,
              "chan_count": 1}
         ]));
-        let template = render_task_template("Custom", &task);
+        let template = task_shell("Custom", &task).unwrap().emit().unwrap();
         assert!(template.contains("input wire [32:0] in_s_dout"));
         assert!(template.contains("output wire [32:0] out_s_din"));
         assert!(!template.contains("in_0_s_dout"));
@@ -224,7 +272,7 @@ mod tests {
         let task = task(&serde_json::json!([
             {"cat": "async_mmap", "name": "mem", "type": "float*", "width": 32}
         ]));
-        let template = render_task_template("Custom", &task);
+        let template = task_shell("Custom", &task).unwrap().emit().unwrap();
         assert!(template.contains("output wire [63:0] mem_read_addr_s_din"));
         assert!(template.contains("input wire [63:0] mem_read_addr_offset"));
         assert!(template.contains("input wire [32:0] mem_read_data_s_dout"));

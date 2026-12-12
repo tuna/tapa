@@ -45,6 +45,7 @@ fn stream_wire_width(name: &str, width: u32) -> Result<u32, CodegenError> {
 /// set from them.
 pub fn generate_rtl(state: &mut TopologyWithRtl) -> Result<ArtifactManifest, CodegenError> {
     let graph = state.data_design();
+    let mut shells = Vec::new();
     for (name, task) in &graph.tasks {
         // Check wire shapes before building custom RTL shells or mutating HLS modules.
         for port in &task.ports {
@@ -64,10 +65,12 @@ pub fn generate_rtl(state: &mut TopologyWithRtl) -> Result<ArtifactManifest, Cod
                 });
             }
         }
+        if task.synth == SynthTarget::Ignore {
+            shells.push((name.clone(), template::task_shell(name, task)?));
+        }
     }
-
-    let ctx = DesignPassCtx::new(state);
-    passes::ignore_task_shells(ctx.design, ctx.modules)?;
+    // Every ignored child needs its authoritative header for connection planning.
+    state.module_map.extend(shells);
 
     let graph = state.data_design();
     let mut stages = Vec::new();
