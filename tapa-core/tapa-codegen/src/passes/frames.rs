@@ -165,19 +165,20 @@ fn frame_instance(
 /// pipeline. An element-stream end binds directly to that pipeline.
 pub(super) fn instantiate_frame_channel(
     mm: &mut MutableModule,
+    wires: &mut Vec<(String, u32)>,
     name: &str,
     channel: &FrameChannel,
     split: bool,
-) -> Result<(), BuilderError> {
+) {
     let base = sanitize_array_name(name);
-    let elements = |mm: &mut MutableModule, wires: &str, pins: &[StreamPort]| {
-        super::fifos::declare_stream_wires(mm, wires, channel.copy_width, pins)
+    let elements = |wires: &mut Vec<_>, base: &str, pins: &[StreamPort]| {
+        wires.extend(super::fifos::stream_wires(base, channel.copy_width, pins));
     };
     let views = [channel.shape.producer_view, channel.shape.consumer_view];
     for (view, cat) in views.into_iter().zip(SIDES) {
         if !view {
             if !split {
-                elements(mm, &base, stream_ports(cat.is_output_stream()))?;
+                elements(wires, &base, stream_ports(cat.is_output_stream()));
             }
             continue;
         }
@@ -187,28 +188,27 @@ pub(super) fn instantiate_frame_channel(
             } else {
                 frame_signal_width(signal, channel.data_width, channel.shape.frame)
             };
-            mm.require_wire(frame_wire(name, cat, suffix), width)?;
+            wires.push((frame_wire(name, cat, suffix), width));
         }
     }
     let instance = |instance, views, wires| frame_instance(name, channel, instance, views, wires);
     if !split {
         mm.add_instance(instance(&format!("{base}_fifo"), views, &base));
-        return Ok(());
+        return;
     }
-    elements(mm, &base, OSTREAM_PORTS)?;
-    elements(mm, &base, ISTREAM_PORTS)?;
+    elements(wires, &base, OSTREAM_PORTS);
+    elements(wires, &base, ISTREAM_PORTS);
     let [send, recv] = frame_channel_half_instance_names(name);
     if views[0] {
         mm.add_instance(instance(&send, [true, false], &send));
-        elements(mm, &send, ISTREAM_PORTS)?;
+        elements(wires, &send, ISTREAM_PORTS);
         join_streams(mm, &send, &base);
     }
     if views[1] {
         mm.add_instance(instance(&recv, [false, true], &recv));
-        elements(mm, &recv, OSTREAM_PORTS)?;
+        elements(wires, &recv, OSTREAM_PORTS);
         join_streams(mm, &base, &recv);
     }
-    Ok(())
 }
 
 /// Move elements from the stream read on the wires `from` (`_dout`,

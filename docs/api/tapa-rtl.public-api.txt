@@ -563,6 +563,7 @@ pub fn tapa_rtl::mutation::MutableModule::from_parsed(tapa_rtl::module::VerilogM
 pub fn tapa_rtl::mutation::MutableModule::remove_port(&mut self, &str)
 pub fn tapa_rtl::mutation::MutableModule::require_port(&mut self, tapa_rtl::port::Port) -> core::result::Result<(), tapa_rtl::BuilderError>
 pub fn tapa_rtl::mutation::MutableModule::require_wire(&mut self, impl core::convert::Into<alloc::string::String>, u32) -> core::result::Result<&mut tapa_rtl::signal::Signal, tapa_rtl::BuilderError>
+pub fn tapa_rtl::mutation::MutableModule::require_wires(&mut self, alloc::vec::Vec<(alloc::string::String, u32)>) -> core::result::Result<(), tapa_rtl::BuilderError>
 impl core::clone::Clone for tapa_rtl::mutation::MutableModule
 pub fn tapa_rtl::mutation::MutableModule::clone(&self) -> tapa_rtl::mutation::MutableModule
 impl core::marker::Freeze for tapa_rtl::mutation::MutableModule

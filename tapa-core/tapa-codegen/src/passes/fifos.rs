@@ -21,7 +21,6 @@ use tapa_rtl::port::{
     Direction::{Input, Output},
     Port, Width,
 };
-use tapa_rtl::BuilderError;
 
 /// Check the physical top's routes against its resolved stream bindings.
 /// A split frame channel pipelines its copy stream between the two halves.
@@ -128,12 +127,13 @@ pub(super) fn add_plio_adapter(
         .ok_or_else(|| CodegenError::FifoWidthUnresolved(name.to_owned()))?;
     let from_aie = port.cat.is_input_stream();
     let name = sanitize_array_name(name);
-    declare_stream_wires(
-        mm,
+    for (wire, bits) in stream_wires(
         &name,
         crate::stream_wire_width(&name, port.width)?,
         stream_ports(!from_aie),
-    )?;
+    ) {
+        mm.require_wire(wire, bits)?;
+    }
     let adapter = axis_adapter(mm, &name, port.width, from_aie, port.plio_axis_width())?;
     mm.add_instance(adapter);
     Ok(())
@@ -237,6 +237,8 @@ pub(super) fn instantiate_fifos<'a>(
     let task = &graph.tasks[task_name];
     let mut rings = BTreeMap::new();
     let mut adapters = Vec::new();
+    let mut wires = Vec::new();
+    let mut ports = Vec::new();
     let axis = crate::uses_axis(graph, task_name);
     let streams = modules.declarations.fifo_bindings(graph, task_name, task);
     let crossings = match &state.floorplan {
@@ -272,20 +274,22 @@ pub(super) fn instantiate_fifos<'a>(
         };
         if let Some(mm) = parent.as_deref_mut() {
             if let Some(channel) = &frame {
-                instantiate_frame_channel(mm, name, channel, level.is_some())?;
+                instantiate_frame_channel(mm, &mut wires, name, channel, level.is_some());
             }
             if let Some((width, depth, level)) = storage {
                 mm.add_instance(build_fifo_instance(name, width, depth, floorplanned, level));
                 if frame.is_none() && (fifo.consumer.is_some() || ring.is_some()) {
                     let base = sanitize_array_name(name);
-                    declare_stream_wires(mm, &base, width, ISTREAM_PORTS)?;
-                    declare_stream_wires(mm, &base, width, OSTREAM_PORTS)?;
+                    wires.extend(stream_wires(&base, width, ISTREAM_PORTS));
+                    wires.extend(stream_wires(&base, width, OSTREAM_PORTS));
                 }
             }
         }
         if fifo.definition.depth.is_none() && ring.is_none() {
             adapters.extend(connect_external(
                 parent.as_deref_mut().zip(modules.get(task_name)),
+                &mut wires,
+                &mut ports,
                 name,
                 &fifo,
                 axis,
@@ -293,6 +297,11 @@ pub(super) fn instantiate_fifos<'a>(
         }
     }
     if let Some(mm) = parent {
+        // The wire's width is checked before the port's direction.
+        mm.require_wires(wires)?;
+        for port in ports {
+            mm.require_port(port)?;
+        }
         for adapter in adapters {
             mm.add_instance(adapter);
         }
@@ -340,24 +349,22 @@ fn resolve_fifo_width(
     .ok_or_else(|| CodegenError::FifoWidthUnresolved(fifo_name.to_owned()))
 }
 
-/// Declare one side of an element stream. Only its data includes the
-/// payload and the end-of-transmission bit.
-pub(super) fn declare_stream_wires(
-    mm: &mut MutableModule,
-    name: &str,
+/// Only the data contains the payload and end-of-transmission bit.
+pub(super) fn stream_wires<'a>(
+    name: &'a str,
     width: u32,
-    pins: &[StreamPort],
-) -> Result<(), BuilderError> {
-    for pin in pins {
-        mm.require_wire(format!("{name}{}", pin.suffix), pin.width(width))?;
-    }
-    Ok(())
+    pins: &'a [StreamPort],
+) -> impl Iterator<Item = (String, u32)> + 'a {
+    pins.iter()
+        .map(move |pin| (format!("{name}{}", pin.suffix), pin.width(width)))
 }
 
 /// Bind the element side of an external stream to its HLS spelling and,
 /// for a Vitis or SLASH top, to its AXIS adapter.
 fn connect_external(
     module: Option<(&mut MutableModule, &ModulePorts<'_>)>,
+    wires: &mut Vec<(String, u32)>,
+    ports: &mut Vec<Port>,
     name: &str,
     fifo: &FifoBindings<'_>,
     axis: bool,
@@ -372,17 +379,17 @@ fn connect_external(
     let width = crate::stream_wire_width(name, port.width)?;
     let input = fifo.consumer.is_some();
     let pins = stream_ports(!input);
-    declare_stream_wires(mm, &base, width, pins)?;
+    wires.extend(stream_wires(&base, width, pins));
     for pin in pins {
         let Some(port) = source.stream(name, pin.suffix, false) else {
             continue;
         };
         let external = port.name.clone();
-        mm.require_port(Port::new(
+        ports.push(Port::new(
             &external,
             pin.direction.into(),
             Width::bits(pin.width(width)),
-        ))?;
+        ));
         let wire = format!("{base}{}", pin.suffix);
         if external == wire {
             continue;
@@ -393,17 +400,9 @@ fn connect_external(
             mm.drive(external, Expr::ident(wire));
         }
     }
-    let adapter = if axis {
-        Some(axis_adapter(
-            mm,
-            &base,
-            port.width,
-            input,
-            port.plio_axis_width(),
-        )?)
-    } else {
-        None
-    };
+    let adapter = axis
+        .then(|| axis_adapter(mm, &base, port.width, input, port.plio_axis_width()))
+        .transpose()?;
     if fifo.frame.is_some() {
         join_streams(mm, &base, &base);
     }
@@ -414,6 +413,7 @@ fn connect_external(
 mod tests {
     use super::*;
     use tapa_rtl::mutation::MutableModule;
+    use tapa_rtl::BuilderError;
 
     #[test]
     fn fifo_instance_has_params() {

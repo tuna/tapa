@@ -304,12 +304,13 @@ impl Bridge {
                     .expect("byte-aligned width fits the EoT bit"),
                 WriteResponse => 8,
             };
-            super::fifos::declare_stream_wires(
-                module,
+            for (wire, bits) in super::fifos::stream_wires(
                 &signal_name(base, channel, ""),
                 width,
                 stream_ports(channel.flows_to_memory()),
-            )?;
+            ) {
+                module.require_wire(wire, bits)?;
+            }
         }
         Ok(())
     }

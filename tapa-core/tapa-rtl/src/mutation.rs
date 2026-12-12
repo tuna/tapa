@@ -5,7 +5,7 @@
 //! adding/removing ports, signals, instances, and logic by manipulating
 //! both the structured interface and the raw body text.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::fmt::Write as _;
 
 use crate::builder::{AlwaysBlock, ContinuousAssign, Expr, ModuleInstance};
@@ -100,7 +100,14 @@ impl MutableModule {
 
     /// Add a signal, rejecting duplicates.
     pub fn add_signal(&mut self, signal: Signal) -> Result<(), BuilderError> {
-        self.declare_signal(signal, false).map(|_| ())
+        if signal.name.is_empty() {
+            return Err(BuilderError::EmptyName);
+        }
+        if self.inner.signals.iter().any(|s| s.name == signal.name) {
+            return Err(BuilderError::DuplicateSignal(signal.name));
+        }
+        self.inner.signals.push(signal);
+        Ok(())
     }
 
     /// Reuse a compatible wire and allow the caller to set synthesis attributes.
@@ -109,31 +116,59 @@ impl MutableModule {
         name: impl Into<String>,
         bits: u32,
     ) -> Result<&mut Signal, BuilderError> {
+        let name = name.into();
+        let port = self.inner.ports.iter().position(|p| p.name == name);
+        let signal = self.inner.signals.iter().position(|s| s.name == name);
+        self.wire_at(name, bits, port, signal)
+    }
+
+    /// Apply [`Self::require_wire`] in order with one index for this batch.
+    /// On error, earlier declarations remain and later requests are skipped.
+    pub fn require_wires(&mut self, wires: Vec<(String, u32)>) -> Result<(), BuilderError> {
+        // Keep the first declaration, as in require_wire.
+        fn index<T>(items: &[T], name: fn(&T) -> &str) -> HashMap<String, usize> {
+            let mut positions = HashMap::with_capacity(items.len());
+            for (i, item) in items.iter().enumerate() {
+                positions.entry(name(item).to_owned()).or_insert(i);
+            }
+            positions
+        }
+        if wires.is_empty() {
+            return Ok(());
+        }
+        let ports = index(&self.inner.ports, |p| &p.name);
+        let mut signals = index(&self.inner.signals, |s| &s.name);
+        for (name, bits) in wires {
+            let port = ports.get(&name).copied();
+            let i = *signals
+                .entry(name.clone())
+                .or_insert(self.inner.signals.len());
+            self.wire_at(name, bits, port, Some(i))?;
+        }
+        Ok(())
+    }
+
+    fn wire_at(
+        &mut self,
+        name: String,
+        bits: u32,
+        port: Option<usize>,
+        index: Option<usize>,
+    ) -> Result<&mut Signal, BuilderError> {
         let signal = Signal::new(name, SignalKind::Wire, Width::bits(bits));
         // A port can provide the net directly. Its width is authoritative
         // when emission folds the two declarations into one.
-        if let Some(port) = self.inner.find_port(&signal.name) {
+        if let Some(i) = port {
+            let port = &self.inner.ports[i];
             if self.widths_conflict(port.width.as_ref(), signal.width.as_ref()) {
                 return Err(self.conflict(port, &signal));
             }
         }
-        self.declare_signal(signal, true)
-    }
-
-    fn declare_signal(&mut self, signal: Signal, reuse: bool) -> Result<&mut Signal, BuilderError> {
         if signal.name.is_empty() {
             return Err(BuilderError::EmptyName);
         }
-        let index = self
-            .inner
-            .signals
-            .iter()
-            .position(|s| s.name == signal.name)
-            .unwrap_or(self.inner.signals.len());
+        let index = index.unwrap_or(self.inner.signals.len());
         if let Some(existing) = self.inner.signals.get(index) {
-            if !reuse {
-                return Err(BuilderError::DuplicateSignal(signal.name));
-            }
             if existing.kind != signal.kind
                 || self.widths_conflict(existing.width.as_ref(), signal.width.as_ref())
             {
@@ -373,6 +408,22 @@ mod tests {
             ));
         }
         assert_eq!(mm.emit().unwrap(), before);
+
+        // Each batch sees all previous edits, including a direct rename.
+        let mut single = mm.clone();
+        let wire = |bits| ("fifo".to_owned(), bits);
+        mm.require_wires(vec![wire(32), wire(32)]).unwrap();
+        mm.require_wire("fifo", 32).unwrap().name = "old".to_owned();
+        let conflict = mm
+            .require_wires(vec![wire(16), wire(32), ("late".into(), 1)])
+            .unwrap_err();
+        assert!(matches!(
+            conflict,
+            BuilderError::ConflictingDeclaration { .. }
+        ));
+        single.require_wire("old", 32).unwrap();
+        single.require_wire("fifo", 16).unwrap();
+        assert_eq!(mm.emit().unwrap(), single.emit().unwrap());
     }
 
     #[test]
