@@ -33,13 +33,22 @@ const clang::FunctionDecl* InvokeCallee(const clang::CXXMemberCallExpr* invoke);
 // Decode the selected overload once. Each port argument's index is the
 // position of its parameter, independent of names and host executables.
 struct InvokeArguments {
-  explicit InvokeArguments(const clang::CXXMemberCallExpr* invoke);
+  InvokeArguments(const clang::CXXMemberCallExpr* invoke,
+                  const clang::FunctionDecl* caller);
+
+  struct PortArg {
+    const clang::Expr* expr;
+    const clang::DeclRefExpr* ref;
+    TapaKind kind;
+    std::optional<unsigned> parent = std::nullopt;
+    uint32_t channels = 0;  // Nonzero for an array handed out in order.
+  };
 
   int64_t step = 0;
   // An explicit repeat count names each lane, even the only lane.
   std::optional<int64_t> repeat;
   const clang::Expr* name = nullptr;
-  std::vector<const clang::Expr*> ports;
+  std::vector<PortArg> ports;
 };
 
 // The body of a loop statement, or nullptr if it is not a loop.

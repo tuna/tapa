@@ -401,19 +401,10 @@ void ProgramBuilder::IndexTu(clang::ASTContext& ctx,
           !sighted.count(edge.callee_key)) {
         funcs.push_back(callee);
       }
-      const InvokeArguments args(invoke);
+      const InvokeArguments args(invoke, func);
       edge.step = args.step;
       edge.repeat = args.repeat;
-      for (const auto* arg : args.ports) {
-        auto& parent = edge.forwarded.emplace_back();
-        const auto* ref =
-            llvm::dyn_cast<clang::DeclRefExpr>(arg->IgnoreParenImpCasts());
-        if (!ref) continue;
-        if (const auto* own =
-                llvm::dyn_cast<clang::ParmVarDecl>(ref->getDecl());
-            own && own->getDeclContext() == func)
-          parent = own->getFunctionScopeIndex();
-      }
+      for (const auto& port : args.ports) edge.forwarded.push_back(port.parent);
     }
   }
 }

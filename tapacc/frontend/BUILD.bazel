@@ -158,6 +158,7 @@ cc_library(
     deps = [
         ":classify",
         ":program",
+        ":type_args",
         "@tapa-llvm-project//clang:analysis",
         CLANG_TOOLING,
     ],

@@ -102,20 +102,6 @@ bool CanForwardScalar(const clang::ASTContext& ctx, clang::QualType source,
   return from && to && *from == *to;
 }
 
-// Distribute an array over scalar ports in order of use, wrapping at its
-// length. An explicitly indexed channel already names a single element.
-std::string NextElement(const std::string& name, const clang::DeclRefExpr* ref,
-                        std::map<std::string, int64_t>& positions) {
-  if (ref == nullptr) return name;
-  const TapaKind kind = ClassifyTapaType(ref->getType());
-  if (kind != TapaKind::kMmaps && kind != TapaKind::kStreams &&
-      !IsStreamArrayPort(kind)) {
-    return name;
-  }
-  const uint32_t len = ArraySize(ref->getDecl());
-  return len > 0 ? ArrayNameAt(name, positions[name]++ % len) : name;
-}
-
 // Access positions belong to the whole upper task. A stream array hands out
 // its read and write ends independently.
 struct UpperTaskContext {
@@ -349,12 +335,13 @@ void BindScalar(const clang::ASTContext& ctx, Instance& instance,
 
 void BindPort(UpperTaskContext& uc, Instance& instance,
               const Endpoint& endpoint, const TaskParameter& param,
-              clang::QualType type, const clang::Expr* arg, int64_t lane) {
+              clang::QualType type, const InvokeArguments::PortArg& source,
+              int64_t lane) {
   const auto& port = param.name;
+  const auto* arg = source.expr;
+  const auto* ref = source.ref;
   const auto loc = arg->getBeginLoc();
   constexpr auto error = clang::DiagnosticsEngine::Error;
-  const auto* ref =
-      llvm::dyn_cast<clang::DeclRefExpr>(arg->IgnoreParenImpCasts());
   const auto* mat =
       llvm::dyn_cast<clang::MaterializeTemporaryExpr>(arg->IgnoreParens());
   const auto* op = mat ? llvm::dyn_cast<clang::CXXOperatorCallExpr>(
@@ -363,7 +350,7 @@ void BindPort(UpperTaskContext& uc, Instance& instance,
   clang::Expr::EvalResult eval;
   std::optional<llvm::APSInt> value;
   std::string name;
-  if (ClassifyTapaType(arg->getType()) == TapaKind::kSeq) {
+  if (source.kind == TapaKind::kSeq) {
     // A fresh seq{} starts at zero and advances once per replica.
     value.emplace(llvm::APInt(64, lane));
   } else if (op != nullptr) {
@@ -393,6 +380,13 @@ void BindPort(UpperTaskContext& uc, Instance& instance,
     return;
   }
 
+  // Only a whole channel array advances in order of use. An explicitly
+  // indexed element already names a single channel.
+  const auto next = [&](auto& positions) {
+    return source.channels
+               ? ArrayNameAt(name, positions[name]++ % source.channels)
+               : name;
+  };
   const TapaKind kind = param.kind;
   if (IsStreamInterface(kind)) {
     const bool input = IsInputStream(kind);
@@ -401,7 +395,7 @@ void BindPort(UpperTaskContext& uc, Instance& instance,
         array ? (input ? TapaKind::kIStream : TapaKind::kOStream) : kind;
     auto& positions = input ? uc.istreams_pos : uc.ostreams_pos;
     for (uint32_t i = 0; i < param.bindings; ++i) {
-      const std::string element = NextElement(name, ref, positions);
+      const std::string element = next(positions);
       uc.MarkEndpoint(element, input, endpoint, loc);
       instance.args[array ? ArrayNameAt(port, i) : port] =
           Arg::Named(element, channel);
@@ -409,11 +403,7 @@ void BindPort(UpperTaskContext& uc, Instance& instance,
     return;
   }
 
-  // A local copy or a same-named global cannot stand in for the parent
-  // task's own parameter.
-  const bool parent_param = ref &&
-                            llvm::isa<clang::ParmVarDecl>(ref->getDecl()) &&
-                            ref->getDecl()->getDeclContext() == uc.task.def;
+  const bool parent_param = source.parent.has_value();
   if (IsMmapArray(kind)) {
     // A whole memory passes through in place. The child starts distributing
     // its regions afresh from the first.
@@ -443,11 +433,10 @@ void BindPort(UpperTaskContext& uc, Instance& instance,
           << name << port;
       return;
     }
-    if (IsAsyncMmap(ClassifyTapaType(ref->getType()))) {
+    if (IsAsyncMmap(source.kind)) {
       uc.MarkHandedOn(name, loc);
     }
-    instance.args[port] =
-        Arg::Named(NextElement(name, ref, uc.mmaps_pos), kind);
+    instance.args[port] = Arg::Named(next(uc.mmaps_pos), kind);
   } else {
     BindScalar(uc.ctx, instance, port, type, arg, name, parent_param, value);
   }
@@ -473,7 +462,7 @@ void ParseInvocations(UpperTaskContext& uc, const clang::Expr* task_obj,
     }
     // `invoke` forwards its arguments to the task through a function
     // reference, which applies no default argument: one per parameter.
-    const InvokeArguments args(invoke);
+    const InvokeArguments args(invoke, uc.task.def);
     if (args.ports.size() != task_fn->getNumParams()) {
       ReportCustomDiag(uc.ctx, clang::DiagnosticsEngine::Error,
                        invoke->getArg(0)->getBeginLoc(),

@@ -12,6 +12,7 @@
 #include "clang/Analysis/CFG.h"
 
 #include "classify.h"
+#include "type_args.h"
 
 namespace tapa::cc {
 
@@ -121,7 +122,8 @@ const clang::FunctionDecl* InvokeCallee(
   return llvm::dyn_cast<clang::FunctionDecl>(ref->getDecl());
 }
 
-InvokeArguments::InvokeArguments(const clang::CXXMemberCallExpr* invoke) {
+InvokeArguments::InvokeArguments(const clang::CXXMemberCallExpr* invoke,
+                                 const clang::FunctionDecl* caller) {
   const auto* method = invoke->getMethodDecl();
   const auto* primary = method->getPrimaryTemplate();
   // Check the declared overload. An array forwarded through Args&&
@@ -133,8 +135,19 @@ InvokeArguments::InvokeArguments(const clang::CXXMemberCallExpr* invoke) {
   }
   for (unsigned i = name ? 2 : 1; i < invoke->getNumArgs(); ++i) {
     const auto* arg = invoke->getArg(i);
-    if (ClassifyTapaType(arg->getType()) != TapaKind::kExecutable)
-      ports.push_back(arg);
+    const auto kind = ClassifyTapaType(arg->getType());
+    if (kind == TapaKind::kExecutable) continue;
+    const auto* ref =
+        llvm::dyn_cast<clang::DeclRefExpr>(arg->IgnoreParenImpCasts());
+    auto& port = ports.emplace_back(PortArg{arg, ref, kind});
+    if (!ref) continue;
+    // A local copy or a same-named global cannot stand in for a parameter.
+    if (const auto* own = llvm::dyn_cast<clang::ParmVarDecl>(ref->getDecl());
+        own && own->getDeclContext() == caller)
+      port.parent = own->getFunctionScopeIndex();
+    if (kind == TapaKind::kMmaps || kind == TapaKind::kStreams ||
+        IsStreamArrayPort(kind))
+      port.channels = ArraySize(ref->getDecl());
   }
 
   const auto* spec = method->getTemplateSpecializationArgs();
