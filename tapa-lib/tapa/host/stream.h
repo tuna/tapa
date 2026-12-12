@@ -72,6 +72,22 @@ class type_erased_queue {
 
   virtual const std::string& frt_path() const = 0;
 
+  // A blocked poll may have yielded during the peer's final transfer.
+  // Recheck readiness after acquiring its completion.
+  void check_read_wait() const {
+    if (peer_done() && empty()) stalled("empty");
+  }
+  void check_write_wait() const {
+    if (peer_done() && full()) stalled("full");
+  }
+  void wait_for_space() const {
+    while (full()) {
+      check_write_wait();
+      yield(get_name(), "full");
+    }
+    note_poll_progress();
+  }
+
   // Only the compiler's chosen crossings need a bridge or a replay copy.
   using Queue = std::shared_ptr<type_erased_queue>;
   virtual Queue forward(bool reads, std::function<void()>& run,
@@ -91,6 +107,11 @@ class type_erased_queue {
   }
 
  protected:
+  void stalled(const char* state) const {
+    LOG(FATAL) << "channel '" << get_name() << "' is still " << state
+               << " after its peer finished the transaction";
+  }
+
   // Pops up to `n` elements and logs them as leftovers.
   virtual void log_leftovers(int n) = 0;
 
@@ -133,7 +154,7 @@ class base_queue : public type_erased_queue,
   Queue forward(bool reads, std::function<void()>& run,
                 std::function<void(uint64_t)> moved) final;
   void close() override {
-    while (this->full()) yield(this->get_name(), "full");
+    this->wait_for_space();
     push({{}, true});
   }
   Queue copy(bool reads) final;
@@ -409,42 +430,6 @@ std::ostream& operator<<(std::ostream& os, const elem_t<T>& elem) {
   return os;
 }
 
-/// Abort a blocked channel operation that can never complete.
-///
-/// The kernel or forwarder serving this channel is its only peer. Other
-/// instances may start and finish independently.
-inline void check_kernel_can_still_serve(const type_erased_queue& queue,
-                                         const char* waiting_for,
-                                         bool (type_erased_queue::*is_blocked)()
-                                             const) {
-  // A blocked poll yields before returning its readiness snapshot. The
-  // kernel may complete its final transfer and finish during that yield.
-  if (queue.peer_done() && (queue.*is_blocked)()) {
-    LOG(FATAL) << "channel '" << queue.get_name() << "' is still "
-               << waiting_for << " after its peer finished the transaction";
-  }
-}
-
-/// Runs the non-blocking @p try_op, which fails while the channel is empty,
-/// until it succeeds, aborting via @c check_kernel_can_still_serve once no
-/// kernel instance can fill the channel again.
-template <typename TryOp>
-void wait_nonempty(const type_erased_queue& queue, TryOp try_op) {
-  while (!try_op()) {
-    check_kernel_can_still_serve(queue, "empty", &type_erased_queue::empty);
-  }
-}
-
-/// Runs the non-blocking @p try_op, which fails while the channel is full,
-/// until it succeeds, aborting via @c check_kernel_can_still_serve once no
-/// kernel instance can drain the channel again.
-template <typename TryOp>
-void wait_nonfull(const type_erased_queue& queue, TryOp try_op) {
-  while (!try_op()) {
-    check_kernel_can_still_serve(queue, "full", &type_erased_queue::full);
-  }
-}
-
 }  // namespace internal
 
 /// Consumer-side view of a @c tapa::stream. Use only as a task parameter.
@@ -533,7 +518,7 @@ class istream : virtual public internal::basic_stream<T> {
   /// Blocking read; returns the next non-EoT token value.
   T read() {
     T val;
-    internal::wait_nonempty(this->get_queue(), [&] { return try_read(val); });
+    while (!try_read(val)) this->get_queue().check_read_wait();
     return val;
   }
 
@@ -579,7 +564,7 @@ class istream : virtual public internal::basic_stream<T> {
 
   /// Blocking consume of an EoT token.
   void open() {
-    internal::wait_nonempty(this->get_queue(), [this] { return try_open(); });
+    while (!try_open()) this->get_queue().check_read_wait();
   }
 
  protected:
@@ -639,8 +624,9 @@ class ostream : virtual public internal::basic_stream<T> {
 
   /// Blocking write of @p value.
   void write(const T& value) {
-    internal::wait_nonfull(this->get_queue(),
-                           [this, &value] { return try_write(value); });
+    auto& queue = this->get_queue();
+    queue.wait_for_space();
+    queue.push({value, false});
   }
 
   /// Blocking write of @p value; returns @c *this.
@@ -666,9 +652,7 @@ class ostream : virtual public internal::basic_stream<T> {
   }
 
   /// Blocking write of an EoT token.
-  void close() {
-    internal::wait_nonfull(this->get_queue(), [this] { return try_close(); });
-  }
+  void close() { this->get_queue().close(); }
 
  protected:
   ostream() : internal::basic_stream<T>() {}
@@ -933,7 +917,10 @@ class stream_copy final : public frt_queue<T> {
     std::lock_guard<std::mutex> lock(mtx_);
     if (closed_) return;
     // The simulator drains the copy on its own thread.
-    while (this->full()) std::this_thread::yield();
+    while (this->full()) {
+      this->check_write_wait();
+      std::this_thread::yield();
+    }
     frt_queue<T>::push(elem);
     closed_ = elem.eot;
   }
@@ -969,12 +956,8 @@ struct stream_access {
       auto elem = src.pop();
       note_poll_progress();
       if (strip_eot) elem.eot = false;
-      while (dst.full()) {
-        check_kernel_can_still_serve(dst, "full", &type_erased_queue::full);
-        yield(dst.get_name(), "full");
-      }
+      dst.wait_for_space();
       dst.push(elem);
-      note_poll_progress();
       if (!elem.eot) ++count;
     }
   }

@@ -6,6 +6,12 @@
 `tapa::stream` enforces the declared depth in both software simulation and fast cosim/RTL. A blocking `write()` on a full stream yields the current coroutine and retries until space is available — so shallow stream depth can deadlock in software simulation too. The exception is `tapa::hls::stream` (the Vitis HLS compatibility alias), which uses effectively infinite depth in software simulation.
 ```
 
+If a host stream reports that it is still empty or full after its peer
+finished, check the number of transfers at both ends. The runtime checks
+the queue again after observing completion, so the final transfer remains
+available. Closing a live input or a replay copy also needs room for its
+end-of-transaction token.
+
 ---
 
 ## Start with the stall warning

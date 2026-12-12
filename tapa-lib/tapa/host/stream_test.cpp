@@ -458,8 +458,7 @@ TEST(StreamCompletionDeathTest, FinalTransferAfterBlockedPollRemainsUsable) {
         // kernel finished. The guard must recheck current readiness.
         queue.push({42, false});
         queue.mark_peer_done();
-        internal::check_kernel_can_still_serve(
-            queue, "empty", &internal::type_erased_queue::empty);
+        queue.check_read_wait();
         std::exit(queue.pop().val == 42 ? 0 : 1);
       },
       testing::ExitedWithCode(0), "");
@@ -474,8 +473,7 @@ TEST(StreamCompletionDeathTest, FinalTransferAfterBlockedPollRemainsUsable) {
         // last input while the producer was yielded.
         queue.pop();
         queue.mark_peer_done();
-        internal::check_kernel_can_still_serve(
-            queue, "full", &internal::type_erased_queue::full);
+        queue.check_write_wait();
         queue.push({42, false});
         std::exit(queue.pop().val == 42 ? 0 : 1);
       },
@@ -488,8 +486,7 @@ TEST(StreamCompletionTest, OnlyTheBoundKernelCanEndATransfer) {
   // Another kernel runs to completion before this one starts.
   internal::note_frt_instance_scheduled();
   internal::note_frt_instance_finished();
-  internal::check_kernel_can_still_serve(queue, "empty",
-                                         &internal::type_erased_queue::empty);
+  queue.check_read_wait();
   queue.mark_peer_done();
   EXPECT_TRUE(queue.peer_done());
   queue.set_kernel_bound(true);
@@ -547,22 +544,28 @@ TEST(StreamCompletionDeathTest, StillBlockedAfterCompletionAborts) {
         std::remove(queue.frt_path().c_str());
         queue.set_kernel_bound(true);
         queue.mark_peer_done();
-        internal::check_kernel_can_still_serve(
-            queue, "empty", &internal::type_erased_queue::empty);
+        queue.check_read_wait();
       },
       "still empty after its peer finished");
 
-  EXPECT_DEATH(
-      {
-        internal::frt_queue<int> queue(1, "full_after_completion");
-        std::remove(queue.frt_path().c_str());
-        queue.set_kernel_bound(true);
-        queue.push({42, false});
-        queue.mark_peer_done();
-        internal::check_kernel_can_still_serve(
-            queue, "full", &internal::type_erased_queue::full);
-      },
-      "still full after its peer finished");
+  for (bool replay : {false, true}) {
+    EXPECT_DEATH(
+        {
+          auto source = std::make_shared<internal::frt_queue<int>>(
+              1, "full_after_completion");
+          std::remove(source->frt_path().c_str());
+          auto sink = replay ? source->copy(false) : source;
+          if (replay) std::remove(sink->frt_path().c_str());
+          sink->set_kernel_bound(true);
+          while (!sink->full()) {
+            source->push({42, false});
+            if (replay) source->pop();
+          }
+          sink->mark_peer_done();
+          sink->close();
+        },
+        "still full after its peer finished");
+  }
 }
 
 TEST(LeftoverLogTest, SingleLeftoverIsReported) {
