@@ -59,8 +59,24 @@ pub struct HostStream {
     pub transfer_words: NonZeroU32,
 }
 
+/// PLIO transfers comprise complete simulator beats. A width converter
+/// can put an element boundary inside a beat, so the two sizes are independent.
+fn read_plios<'de, D: serde::Deserializer<'de>>(input: D) -> Result<Vec<HostStream>, D::Error> {
+    let streams = Vec::<HostStream>::deserialize(input)?;
+    let beats = super::PLIO_WIDTHS.map(|bits| bits / u32::BITS);
+    for stream in &streams {
+        let beat = stream.beat_words.get();
+        if !beats.contains(&beat) || !stream.transfer_words.get().is_multiple_of(beat) {
+            return Err(serde::de::Error::custom(format!(
+                "PLIO `{}` cannot transfer {} words in {beat}-word beats",
+                stream.name, stream.transfer_words
+            )));
+        }
+    }
+    Ok(streams)
+}
+
 /// The simulator and XRT move one complete frame per GMIO transfer.
-/// PLIOs can split an element across several beats.
 fn read_gmios<'de, D: serde::Deserializer<'de>>(input: D) -> Result<Vec<HostStream>, D::Error> {
     let streams = Vec::<HostStream>::deserialize(input)?;
     for stream in &streams {
@@ -97,6 +113,7 @@ pub struct Manifest {
     /// One argument per line of `rtp.txt`, in graph update order.
     pub runtime_parameters: Vec<ScalarArg>,
     /// Host arguments after the top's own.
+    #[serde(deserialize_with = "read_plios")]
     pub plios: Vec<HostStream>,
     /// Stream arguments of a PL-less top.
     #[serde(deserialize_with = "read_gmios")]

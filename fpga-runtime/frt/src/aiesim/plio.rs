@@ -1,43 +1,39 @@
 //! The PLIO text files the AI Engine simulators read and write.
 //!
-//! Every TAPA PLIO carries 32-bit words, so a file holds one beat per line
-//! as decimal 32-bit integers. A `TLAST` line marks the beat on the line
-//! after it, in the files the simulators write as in those they read: an
-//! output file interleaves `T <time> <unit>` timestamp lines and `TLAST`
-//! markers with the data lines, and every input beat follows a `TLAST`
-//! line, as every beat into the AI Engine carries TLAST on hardware (the
-//! interface holds a lone 32-bit word without it). A live input beat must
-//! be visible before the simulator can produce a response.
+//! One line carries a PLIO beat or GMIO frame in decimal 32-bit words.
+//! A `TLAST` line applies to the following beat. Output files also carry
+//! `T <time> <unit>` timestamps. Each live input beat must be visible
+//! before the simulator can respond.
 
 use std::fmt::Write as _;
 use std::fs::File;
 use std::io::{self, BufRead, BufReader, Write};
+use std::num::NonZeroU32;
 use std::path::Path;
 
-use super::POLL;
-use std::num::NonZeroU32;
+use super::{Plio, POLL};
 
 /// Send each complete beat immediately. At end of stream, pad the final
 /// transfer to a whole number of beats and frames.
 pub fn write_beats(
     mut out: impl Write,
-    beat: NonZeroU32,
-    transfer: NonZeroU32,
+    stream: &Plio,
     words: impl IntoIterator<Item = u32>,
 ) -> io::Result<()> {
-    let (beat, transfer) = (beat.get(), transfer.get());
-    if !transfer.is_multiple_of(beat) {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            format!("a {transfer}-word transfer cannot hold whole {beat}-word beats"),
-        ));
-    }
+    let beat = stream.beat_words.get();
+    let element = u64::from(stream.element_words.get());
+    let mut offset = 0;
     let mut words = words.into_iter().fuse().peekable();
     let mut line = Vec::new();
     while words.peek().is_some() {
-        for _ in 0..transfer / beat {
+        for _ in (0..stream.transfer_words.get()).step_by(beat as usize) {
             line.clear();
-            line.extend_from_slice(b"TLAST\n");
+            // A transfer can be just one beat of a wider element. Only
+            // signal an element boundary when it coincides with a line end.
+            offset = (offset + u64::from(beat)) % element;
+            if offset == 0 {
+                line.extend_from_slice(b"TLAST\n");
+            }
             for i in 0..beat {
                 if i != 0 {
                     line.push(b' ');
@@ -168,29 +164,45 @@ mod tests {
 
     #[test]
     fn input_beats_pad_to_a_whole_transfer_and_output_timestamps_scale() {
-        let beats = |beat: u32, transfer: u32, words: &[u32]| {
+        let beats = |element: u32, beat: u32, transfer: u32, words: &[u32]| {
             let mut text = Vec::new();
             write_beats(
                 &mut text,
-                beat.try_into().unwrap(),
-                transfer.try_into().unwrap(),
+                &Plio {
+                    index: 0,
+                    name: "in".to_owned(),
+                    input: true,
+                    element_words: element.try_into().unwrap(),
+                    beat_words: beat.try_into().unwrap(),
+                    transfer_words: transfer.try_into().unwrap(),
+                },
                 words.iter().copied(),
             )
             .unwrap();
             String::from_utf8(text).unwrap()
         };
         assert_eq!(
-            beats(4, 4, &[1, 2, 3, 0xffff_ffff, 5]),
+            beats(1, 4, 4, &[1, 2, 3, 0xffff_ffff, 5]),
             "TLAST\n1 2 3 -1\nTLAST\n5 0 0 0\n"
         );
         assert_eq!(
-            beats(2, 4, &[1, 2]),
+            beats(2, 2, 4, &[1, 2]),
             "TLAST\n1 2\nTLAST\n0 0\n",
             "a partial frame is padded"
         );
+        assert_eq!(
+            beats(4, 2, 2, &[1, 2, 3, 4, 5, 6, 7, 8]),
+            "1 2\nTLAST\n3 4\n5 6\nTLAST\n7 8\n",
+            "a multibeat read must not see an early TLAST"
+        );
+        assert_eq!(
+            beats(3, 2, 2, &[1, 2, 3, 4, 5, 6]),
+            "1 2\n3 4\nTLAST\n5 6\n",
+            "a width converter can put an element boundary inside a beat"
+        );
         // aiesimulator applies a `TLAST` line to the beat after it: a lone
         // word with its `TLAST` after it waited forever in the interface.
-        assert_eq!(beats(1, 1, &[63]), "TLAST\n63\n");
+        assert_eq!(beats(1, 1, 1, &[63]), "TLAST\n63\n");
 
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("out");

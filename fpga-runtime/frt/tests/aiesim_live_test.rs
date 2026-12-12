@@ -33,17 +33,20 @@ const MANIFEST: &str = r#"{"simulator": "x86sim",
 #[test]
 fn invalid_stream_sizes_fail_when_opening_the_package() {
     let package = tempfile::tempdir().expect("package");
-    for (interface, field, value) in [
-        ("plios", "element_words", 0),
-        ("plios", "beat_words", 0),
-        ("plios", "transfer_words", 0),
-        // One GMIO beat is one frame of complete elements.
-        ("gmios", "element_words", 2),
-        ("gmios", "transfer_words", 2),
+    for (interface, element, beat, transfer) in [
+        ("plios", 0, 1, 1),
+        ("plios", 1, 0, 1),
+        ("plios", 1, 1, 0),
+        ("plios", 4, 2, 3), // Incomplete beat on an output.
+        ("plios", 3, 3, 3), // No 96-bit PLIO.
+        ("gmios", 2, 1, 1), // Incomplete element.
+        ("gmios", 1, 1, 2), // More than one frame.
     ] {
         let mut manifest: serde_json::Value = serde_json::from_str(MANIFEST).expect("manifest");
         let mut stream = manifest["plios"][0].take();
-        stream[field] = value.into();
+        stream["element_words"] = element.into();
+        stream["beat_words"] = beat.into();
+        stream["transfer_words"] = transfer.into();
         manifest["plios"] = serde_json::json!([]);
         manifest[interface] = serde_json::json!([stream]);
         std::fs::write(package.path().join("manifest.json"), manifest.to_string()).expect("write");
@@ -52,7 +55,7 @@ fn invalid_stream_sizes_fail_when_opening_the_package() {
                 frt::open(package.path(), &Simulator::Verilator),
                 Err(frt::FrtError::MetadataParse(_))
             ),
-            "{interface}.{field}"
+            "{interface}: {element}/{beat}/{transfer} words"
         );
     }
 }

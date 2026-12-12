@@ -422,6 +422,12 @@ when the PL task writing it returns; it is then zero-padded to a whole frame
 and PLIO beat. A final partial output frame arrives zero-padded, as on
 hardware, and its padding is left unread in the stream.
 
+Both simulators read one PLIO beat per line. A `TLAST` marker precedes
+a beat that ends on an element boundary. For a 512-bit element on a
+64-bit PLIO this marks every eighth beat. When the width converter puts
+an element boundary inside a beat, the file can mark only the boundaries
+that coincide with line ends.
+
 `--aie-sim aiesim` builds the graph for the cycle-approximate `aiesimulator`
 instead, with `aiecompiler --target=hw` as for hardware, which needs the AI
 Engine compiler licence. It reads each input in full when it starts, so it

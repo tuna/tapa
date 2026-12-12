@@ -267,12 +267,7 @@ impl AieSimDevice {
             })??;
             let file = plio_file(dir.path(), plio, gmio);
             if plio.input {
-                plio::write_beats(
-                    BufWriter::new(File::create(file)?),
-                    plio.beat_words,
-                    plio.transfer_words,
-                    words,
-                )?;
+                plio::write_beats(BufWriter::new(File::create(file)?), plio, words)?;
             } else {
                 if gmio {
                     let frame = plio.transfer_words.get() as usize;
@@ -574,12 +569,7 @@ fn relay_input(
         }
     };
     set_blocking(&pipe)?;
-    match plio::write_beats(
-        pipe,
-        plio.beat_words,
-        plio.transfer_words,
-        queue_words(queue, plio, exited),
-    ) {
+    match plio::write_beats(pipe, plio, queue_words(queue, plio, exited)) {
         Err(e) if e.kind() == std::io::ErrorKind::BrokenPipe => Ok(()),
         result => Ok(result?),
     }

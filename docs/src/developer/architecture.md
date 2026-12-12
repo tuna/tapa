@@ -191,9 +191,10 @@ frame counts use that ID throughout the run.
 `tapa-ir::aie::package` defines the AI Engine simulator manifest and the
 top-level GMIO arguments shared by `tapa-cli` and `frt`. Both package
 readers check that each GMIO transfer carries one frame of whole elements.
-A PLIO can carry one element across several beats. The graph renderer
-records host argument indices in the order its entry point reads parameters.
-The runtime writes `rtp.txt` in that same order.
+The simulator checks that PLIO transfers contain whole 32-, 64- or
+128-bit beats before starting either input or output workers. The graph
+renderer records host argument indices in the order its entry point reads
+parameters. The runtime writes `rtp.txt` in that same order.
 
 The compiler inlines mixed task bodies once to derive both the AI Engine
 partition and the physical PL kernel. It builds the host schedule from
