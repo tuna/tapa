@@ -349,43 +349,36 @@ impl AiePartition {
     /// carry the `s_axi_control` interface, and a stream-only top packages
     /// as `ap_ctrl_none`, which XRT can neither start nor wait on.
     pub fn pl_projection(&self, graph: &TaskGraph) -> Result<TaskGraph, AieError> {
-        let graph = &*by_fabric(graph)?;
-        let mut pl = graph.clone();
+        let mut pl = by_fabric(graph)?.into_owned();
         // A PL-less top with rings is itself the PL kernel: its HLS stub, a
         // shell around the rings (see `TopFrames::Rings`).
         let rings = self.has_rings();
-        pl.tasks
-            .retain(|name, task| task.synth != SynthTarget::Aie || (rings && *name == graph.top));
-        let pl_tasks: BTreeSet<String> = pl.tasks.keys().cloned().collect();
-        let original = task(graph, &graph.top)?;
-        let top = pl
+        let mut top = pl
             .tasks
-            .get_mut(&graph.top)
+            .remove(&graph.top)
+            .filter(|task| rings || task.synth != SynthTarget::Aie)
             .ok_or_else(|| AieError(format!("the task graph has no task `{}`", graph.top)))?;
-        top.tasks.retain(|child, _| pl_tasks.contains(child));
+        top.tasks.retain(|child, _| {
+            pl.tasks
+                .get(child)
+                .is_some_and(|task| task.synth != SynthTarget::Aie)
+        });
         if rings {
             top.synth = SynthTarget::Hls;
             top.defines = std::mem::take(&mut top.pl_kernel_defines);
         }
+        // Only the top's own nets disappear here. A nested net may
+        // have the same local name as a PL FIFO in the top.
+        top.fifos.retain(|_, fifo| {
+            !endpoint_is_aie(&pl, fifo.produced_by.as_ref())
+                || !endpoint_is_aie(&pl, fifo.consumed_by.as_ref())
+        });
         for stream in &self.streams {
-            let (input, width) = match stream.kind {
-                AieStreamKind::Plio { input, width } => (input, width),
-                // A PL-less top's stream arguments are its own ports.
-                AieStreamKind::Gmio { .. } => continue,
-                AieStreamKind::Net { .. } => {
-                    let top_aie_net = top.fifos.get(&stream.fifo).is_some_and(|fifo| {
-                        [&fifo.produced_by, &fifo.consumed_by]
-                            .iter()
-                            .all(|endpoint| endpoint_is_aie(graph, endpoint.as_ref()))
-                    });
-                    if top_aie_net {
-                        top.fifos.remove(&stream.fifo);
-                    }
-                    continue;
-                }
+            let AieStreamKind::Plio { input, width } = stream.kind else {
+                continue;
             };
             if let Some(role) = stream.ring {
-                project_ring_plio(top, stream, role, input, width)?;
+                project_ring_plio(&mut top, stream, role, input, width)?;
                 continue;
             }
             let Some(fifo) = top.fifos.get_mut(&stream.fifo) else {
@@ -399,14 +392,12 @@ impl AiePartition {
                 fifo.produced_by = None;
                 EndpointRole::Consumer
             };
-            let endpoint = graph
-                .fifo_endpoint(original, &stream.fifo, role)
-                .ok_or_else(|| {
-                    AieError(format!(
-                        "the PL side of stream `{}` is not connected",
-                        stream.fifo
-                    ))
-                })?;
+            let endpoint = pl.fifo_endpoint(&top, &stream.fifo, role).ok_or_else(|| {
+                AieError(format!(
+                    "the PL side of stream `{}` is not connected",
+                    stream.fifo
+                ))
+            })?;
             let pl_port = endpoint_port(endpoint, &stream.fifo)?;
             top.ports.push(plio_port(
                 stream.fifo.clone(),
@@ -416,12 +407,26 @@ impl AiePartition {
                 width,
             ));
         }
-        for kernel in &self.kernels {
-            for port in &kernel.ports {
-                if let AiePortKind::Memory(memory) = &port.kind {
-                    self.add_movers(graph, original, top, &kernel.name, &port.name, memory)?;
-                }
+        // Only original PL tasks conflict with memory on the AI Engine.
+        // Record their first use before the movers join the top.
+        let mut owners = BTreeMap::new();
+        for (child, _, _, arg) in top.arguments() {
+            if let Some(name) = arg.name().filter(|_| arg.cat.is_mmap_like()) {
+                owners
+                    .entry(name.to_owned())
+                    .or_insert_with(|| child.to_owned());
             }
+        }
+        for (kernel, _, port, memory) in self.memories() {
+            if let Some(child) = owners.get(&memory.memory) {
+                return Err(AieError(format!(
+                    "the memory `{}` is bound to the async_mmap port `{port}` of the AI Engine \
+                     kernel `{kernel}` and to the PL task `{child}`; nothing orders their \
+                     accesses, so give each its own memory",
+                    memory.memory
+                )));
+            }
+            self.add_movers(&pl, &mut top, kernel, port, memory)?;
         }
         // The same rule `kernel.xml` applies: `has_s_axi_control` exists only
         // beside a scalar or memory argument (a ring is one), never a stream.
@@ -444,7 +449,25 @@ impl AiePartition {
                 graph.top, port.name
             )));
         }
+        pl.tasks.retain(|_, task| task.synth != SynthTarget::Aie);
+        pl.tasks.insert(graph.top.clone(), top);
         Ok(pl)
+    }
+
+    /// Memory ports in kernel and parameter order, shared by PL and host lowering.
+    fn memories(&self) -> impl Iterator<Item = (&str, usize, &str, &AieMemoryPort)> {
+        self.kernels.iter().flat_map(|kernel| {
+            kernel
+                .ports
+                .iter()
+                .enumerate()
+                .filter_map(move |(i, port)| {
+                    let AiePortKind::Memory(memory) = &port.kind else {
+                        return None;
+                    };
+                    Some((kernel.name.as_str(), i, port.name.as_str(), memory))
+                })
+        })
     }
 
     /// A mover channel's PLIO name, direction and width in the graph.
@@ -467,54 +490,35 @@ impl AiePartition {
     fn add_movers(
         &self,
         graph: &TaskGraph,
-        original: &Task,
         top: &mut Task,
         kernel: &str,
         port: &str,
         memory: &AieMemoryPort,
     ) -> Result<(), AieError> {
-        // Nothing orders an AI Engine task's accesses against a PL task's.
-        for (child, instances) in &original.tasks {
-            if task(graph, child)?.synth == SynthTarget::Aie {
-                continue;
-            }
-            let shares = instances.iter().any(|instance| {
-                instance.args.values().any(|arg| {
-                    arg.cat.is_mmap_like()
-                        && matches!(&arg.arg, ArgSource::Name(name) if *name == memory.memory)
-                })
-            });
-            if shares {
-                return Err(AieError(format!(
-                    "the memory `{}` is bound to the async_mmap port `{port}` of the AI Engine \
-                     kernel `{kernel}` and to the PL task `{child}`; nothing orders their \
-                     accesses, so give each its own memory",
-                    memory.memory
-                )));
-            }
-        }
-        let reads = memory.reads.as_ref().map(|reads| {
-            let ports = vec![(MOVER_REQUESTS, reads.requests), (MOVER_DATA, reads.data)];
-            ("reads", &reads.mover, ports)
+        let reads = memory
+            .reads
+            .as_ref()
+            .map(|r| ("reads", &r.mover, r.requests, Some((MOVER_DATA, r.data))));
+        let writes = memory.writes.as_ref().map(|w| {
+            (
+                "writes",
+                &w.mover,
+                w.requests,
+                w.responses.map(|i| (MOVER_RESPONSES, i)),
+            )
         });
-        let writes = memory.writes.as_ref().map(|writes| {
-            let mut ports = vec![(MOVER_REQUESTS, writes.requests)];
-            ports.extend(writes.responses.map(|stream| (MOVER_RESPONSES, stream)));
-            ("writes", &writes.mover, ports)
-        });
-        for (direction, mover_name, ports) in reads.into_iter().chain(writes) {
+        for (direction, mover_name, requests, reply) in reads.into_iter().chain(writes) {
             let mover = task(graph, mover_name)?;
-            let instance = top.tasks.get(mover_name).map_or(0, Vec::len);
+            let calls = top.tasks.entry(mover_name.clone()).or_default();
             let endpoint = EndpointRef(
                 mover_name.clone(),
-                u32::try_from(instance).unwrap_or(u32::MAX),
+                u32::try_from(calls.len()).unwrap_or(u32::MAX),
             );
-            let mut args = BTreeMap::new();
-            args.insert(
+            let mut args = BTreeMap::from([(
                 MOVER_MEMORY.to_string(),
-                Arg::named(memory.memory.clone(), ArgCategory::AsyncMmap),
-            );
-            for (mover_port, stream) in ports {
+                Arg::named(&memory.memory, ArgCategory::AsyncMmap),
+            )]);
+            for (mover_port, stream) in std::iter::once((MOVER_REQUESTS, requests)).chain(reply) {
                 let (name, input, width) = self.memory_plio(stream)?;
                 let pl_port = mover.port(mover_port).ok_or_else(|| {
                     AieError(format!(
@@ -540,17 +544,14 @@ impl AiePartition {
                     },
                 );
             }
-            top.tasks
-                .entry(mover_name.clone())
-                .or_default()
-                .push(TaskInstance {
-                    name: Some(sanitize_identifier_name(&format!(
-                        "{kernel}__{port}_{direction}"
-                    ))),
-                    args,
-                    step: 0,
-                    position: 0,
-                });
+            calls.push(TaskInstance {
+                name: Some(sanitize_identifier_name(&format!(
+                    "{kernel}__{port}_{direction}"
+                ))),
+                args,
+                step: 0,
+                position: 0,
+            });
         }
         Ok(())
     }
@@ -884,41 +885,24 @@ fn crossings(
             .map(|(name, ..)| name.to_owned())
     };
     let mut crossings = Vec::new();
-    for kernel in &partition.kernels {
-        for (param, port) in kernel.ports.iter().enumerate() {
-            let AiePortKind::Memory(memory) = &port.kind else {
-                continue;
-            };
-            let Some((parent, position)) = sites.get(&kernel.name) else {
-                return Err(AieError(format!(
-                    "the AI Engine kernel `{}` with the memory `{}` has no invoke the host \
-                     program makes",
-                    kernel.name, port.name
-                )));
-            };
-            crossings.push(MemoryCrossing {
-                parent: parent.clone(),
-                position: *position,
-                param: u32::try_from(param).unwrap_or(u32::MAX),
-                read_requests: memory
-                    .reads
-                    .as_ref()
-                    .map(|r| name(r.requests))
-                    .transpose()?,
-                read_data: memory.reads.as_ref().map(|r| name(r.data)).transpose()?,
-                write_requests: memory
-                    .writes
-                    .as_ref()
-                    .map(|w| name(w.requests))
-                    .transpose()?,
-                write_responses: memory
-                    .writes
-                    .as_ref()
-                    .and_then(|w| w.responses)
-                    .map(name)
-                    .transpose()?,
-            });
-        }
+    for (kernel, param, port, memory) in partition.memories() {
+        let Some((parent, position)) = sites.get(kernel) else {
+            return Err(AieError(format!(
+                "the AI Engine kernel `{kernel}` with the memory `{port}` has no invoke the host \
+                 program makes"
+            )));
+        };
+        let reads = memory.reads.as_ref();
+        let writes = memory.writes.as_ref();
+        crossings.push(MemoryCrossing {
+            parent: parent.clone(),
+            position: *position,
+            param: u32::try_from(param).unwrap_or(u32::MAX),
+            read_requests: reads.map(|r| name(r.requests)).transpose()?,
+            read_data: reads.map(|r| name(r.data)).transpose()?,
+            write_requests: writes.map(|w| name(w.requests)).transpose()?,
+            write_responses: writes.and_then(|w| w.responses).map(name).transpose()?,
+        });
     }
     Ok(crossings)
 }
