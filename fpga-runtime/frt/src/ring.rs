@@ -16,7 +16,7 @@
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use crate::error::{FrtError, Result};
-use crate::host_frames::{FrameQueue, HostQueue, POLL};
+use crate::host_frames::FrameQueue;
 
 /// What a ring's backend provides: the top's control registers and the
 /// ring's memory.
@@ -104,7 +104,7 @@ impl RingPump {
     pub fn run(&self, access: &dyn RingAccess) -> Result<()> {
         let layout = &self.layout;
         let mut frame = vec![0u8; layout.frame_bytes()];
-        let mut host = HostQueue::default();
+
         loop {
             let count = self.host.load(Ordering::Acquire);
             let at = (count % layout.slots) as usize * layout.frame_bytes();
@@ -117,20 +117,17 @@ impl RingPump {
                     kernel != count
                 })
             };
+            if layout.input && !self.frames.fill(&mut frame)? {
+                return Ok(());
+            }
+            if !self.frames.until(ready)? {
+                return Ok(());
+            }
             if layout.input {
-                if !host.fill(&self.frames, &mut frame)? {
-                    return Ok(());
-                }
-                if !self.until(ready)? {
-                    return Ok(());
-                }
                 access.write_ring(at, &frame)?;
             } else {
-                if !self.until(ready)? {
-                    return Ok(());
-                }
                 access.read_ring(at, &mut frame)?;
-                if !host.drain(&self.frames, &frame)? {
+                if !self.frames.drain(&frame)? {
                     return Ok(());
                 }
             }
@@ -138,22 +135,12 @@ impl RingPump {
             self.host.store(count.wrapping_add(1), Ordering::Release);
         }
     }
-
-    /// Waits until `ready`; false once the device stops the pump.
-    fn until(&self, ready: impl Fn() -> Result<bool>) -> Result<bool> {
-        while !ready()? {
-            if self.frames.stopped() {
-                return Ok(false);
-            }
-            std::thread::sleep(POLL);
-        }
-        Ok(true)
-    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::host_frames::POLL;
     use frt_shm::SharedMemoryQueue;
     use std::sync::{Arc, Mutex};
 

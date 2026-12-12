@@ -52,17 +52,11 @@ impl Access {
     /// Waits until the kernel's argument holds the ring's address; false
     /// once the device stops the pump.
     fn wait_for_base(&self, frames: &FrameQueue) -> Result<bool> {
-        loop {
+        frames.until(|| {
             let low = self.read_register(self.base)?;
             let high = self.read_register(self.base + 4)?;
-            if ((u64::from(high) << 32) | u64::from(low)) == self.address {
-                return Ok(true);
-            }
-            if frames.stopped() {
-                return Ok(false);
-            }
-            std::thread::sleep(POLL);
-        }
+            Ok(((u64::from(high) << 32) | u64::from(low)) == self.address)
+        })
     }
 }
 

@@ -17,13 +17,25 @@ use crate::error::{FrtError, Result};
 /// or a device counter, again.
 pub const POLL: Duration = Duration::from_micros(100);
 
+/// The pump opens a new binding on first use. Rebinding a path starts
+/// a fresh transmission, even if the path itself has not changed.
+enum Binding {
+    Unbound,
+    Pending(String),
+    Open {
+        queue: SharedMemoryQueue,
+        slot: Vec<u8>,
+        closed: bool,
+    },
+}
+
 /// One stream argument the device moves frames of.
 pub struct FrameQueue {
     /// The argument, as messages name it.
     pub name: String,
     pub element_bytes: usize,
     /// The host queue bound for the current run.
-    bound: Mutex<Option<String>>,
+    bound: Mutex<Binding>,
     stop: AtomicBool,
 }
 
@@ -32,18 +44,18 @@ impl FrameQueue {
         Self {
             name,
             element_bytes,
-            bound: Mutex::new(None),
+            bound: Mutex::new(Binding::Unbound),
             stop: AtomicBool::new(false),
         }
     }
 
     /// Binds the host queue at `path` for the next run.
     pub fn bind(&self, path: &str) {
-        *self.bound.lock().expect("bound queue") = Some(path.to_owned());
+        *self.bound.lock().expect("bound queue") = Binding::Pending(path.to_owned());
     }
 
     pub fn is_bound(&self) -> bool {
-        self.bound.lock().expect("bound queue").is_some()
+        !matches!(*self.bound.lock().expect("bound queue"), Binding::Unbound)
     }
 
     /// Stops the thread moving this argument's frames.
@@ -57,100 +69,95 @@ impl FrameQueue {
 
     /// Waits until `done`, or fails once the device stops the thread.
     pub fn wait_for(&self, done: impl Fn() -> Result<bool>) -> Result<()> {
-        while !done()? {
-            if self.stopped() {
-                return Err(FrtError::Xrt(format!(
-                    "the stream argument `{}` stopped short of its frames",
-                    self.name
-                )));
+        if self.until(done)? {
+            return Ok(());
+        }
+        Err(FrtError::Xrt(format!(
+            "the stream argument `{}` stopped short of its frames",
+            self.name
+        )))
+    }
+
+    /// A stop interrupts either side of a transfer, including register waits.
+    pub fn until(&self, mut ready: impl FnMut() -> Result<bool>) -> Result<bool> {
+        while !self.stopped() {
+            if ready()? {
+                return Ok(true);
             }
             std::thread::sleep(POLL);
         }
-        Ok(())
-    }
-}
-
-/// The host queue a device thread has open: the one bound for the current
-/// run.
-#[derive(Default)]
-pub struct HostQueue {
-    open: Option<(String, SharedMemoryQueue)>,
-    /// The host closed the stream: nothing more until it is bound anew.
-    closed: bool,
-}
-
-impl HostQueue {
-    /// The queue bound now, reopened when a run bound another.
-    fn current(&mut self, queue: &FrameQueue) -> Result<&SharedMemoryQueue> {
-        let bound = queue
-            .bound
-            .lock()
-            .expect("bound queue")
-            .clone()
-            .unwrap_or_default();
-        if self.open.as_ref().is_none_or(|(path, _)| *path != bound) {
-            let host = SharedMemoryQueue::open(&bound)?;
-            if host.width() <= queue.element_bytes {
-                return Err(FrtError::Xrt(format!(
-                    "the host stream of `{}` has {}-byte slots, too narrow for {}-byte elements",
-                    queue.name,
-                    host.width(),
-                    queue.element_bytes
-                )));
-            }
-            self.open = Some((bound, host));
-            self.closed = false;
-        }
-        Ok(&self.open.as_ref().expect("opened just above").1)
+        Ok(false)
     }
 
-    /// Fills `frame` from the host, zero-padding it if the host closes the
-    /// stream part way; false once the device stops the thread.
-    pub fn fill(&mut self, queue: &FrameQueue, frame: &mut [u8]) -> Result<bool> {
-        let element = queue.element_bytes;
-        let mut filled = 0;
-        while filled < frame.len() {
-            if queue.stopped() {
-                return Ok(false);
-            }
-            // Reopens on a new binding, which also clears `closed`.
-            let width = self.current(queue)?.width();
-            if self.closed && filled > 0 {
-                break;
-            }
-            let mut slot = vec![0u8; width];
-            if self.closed || !self.current(queue)?.pop_into(&mut slot) {
-                std::thread::sleep(POLL);
-                continue;
-            }
-            if slot[element] != 0 {
-                // The end-of-transmission token: pad what is there.
-                self.closed = true;
-                continue;
-            }
-            frame[filled..filled + element].copy_from_slice(&slot[..element]);
-            filled += element;
-        }
-        frame[filled..].fill(0);
-        Ok(true)
-    }
-
-    /// Pushes `frame` to the host element by element; false once the device
-    /// stops the thread.
-    pub fn drain(&mut self, queue: &FrameQueue, frame: &[u8]) -> Result<bool> {
-        for value in frame.chunks_exact(queue.element_bytes) {
-            let host = self.current(queue)?;
-            // The flag and the padding stay clear.
-            let mut slot = value.to_vec();
-            slot.resize(host.width(), 0);
-            while host.try_push(&slot).is_err() {
-                if queue.stopped() {
-                    return Ok(false);
+    /// Keep the binding, slot width and end flag together for a transfer.
+    /// Release the lock before waiting so the next run can rebind the port.
+    fn transfer(
+        &self,
+        mut step: impl FnMut(&SharedMemoryQueue, &mut [u8], &mut bool) -> bool,
+    ) -> Result<bool> {
+        self.until(|| {
+            let mut bound = self.bound.lock().expect("bound queue");
+            if let Binding::Pending(path) = &*bound {
+                let queue = SharedMemoryQueue::open(path)?;
+                if queue.width() <= self.element_bytes {
+                    return Err(FrtError::Xrt(format!(
+                        "the host stream of `{}` has {}-byte slots, too narrow for {}-byte elements",
+                        self.name, queue.width(), self.element_bytes
+                    )));
                 }
-                std::thread::sleep(POLL);
+                *bound = Binding::Open {
+                    slot: vec![0; queue.width()],
+                    queue,
+                    closed: false,
+                };
             }
-        }
-        Ok(true)
+            let Binding::Open { queue, slot, closed } = &mut *bound else {
+                return Err(FrtError::Xrt(format!(
+                    "the stream argument `{}` was never bound",
+                    self.name
+                )));
+            };
+            Ok(step(queue, slot, closed))
+        })
+    }
+
+    /// Zero-pad the last frame if the host closes the stream part way.
+    pub fn fill(&self, frame: &mut [u8]) -> Result<bool> {
+        let mut filled = 0;
+        self.transfer(|queue, slot, closed| {
+            while filled < frame.len() && !*closed {
+                if !queue.pop_into(slot) {
+                    return false;
+                }
+                *closed = slot[self.element_bytes] != 0;
+                if !*closed {
+                    let end = filled + self.element_bytes;
+                    frame[filled..end].copy_from_slice(&slot[..self.element_bytes]);
+                    filled = end;
+                }
+            }
+            if filled == 0 {
+                return false;
+            }
+            frame[filled..].fill(0);
+            true
+        })
+    }
+
+    /// Output slots have a clear flag and padding.
+    pub fn drain(&self, frame: &[u8]) -> Result<bool> {
+        let mut left = frame;
+        self.transfer(|queue, slot, _| {
+            while !left.is_empty() {
+                let (value, rest) = left.split_at(self.element_bytes);
+                slot[..self.element_bytes].copy_from_slice(value);
+                if queue.try_push(slot).is_err() {
+                    return false;
+                }
+                left = rest;
+            }
+            true
+        })
     }
 }
 
@@ -188,23 +195,36 @@ mod tests {
         }
         queue.try_push(&slot([0, 0], true)).expect("push");
         let frames = bound(&queue);
-        let mut host = HostQueue::default();
         let mut frame = [9u8; 16];
-        assert!(host.fill(&frames, &mut frame).expect("fill"));
+        assert!(frames.fill(&mut frame).expect("fill"));
         assert_eq!(frame[..8], element([1, 2]));
         assert_eq!(frame[8..], element([3, 4]));
-        assert!(host.fill(&frames, &mut frame).expect("fill"));
+        assert!(frames.fill(&mut frame).expect("fill"));
         assert_eq!(frame[..8], element([5, 6]));
         assert_eq!(frame[8..], [0; 8]);
+
+        // The next invocation can bind the same host stream again.
+        frames.bind(&queue.path().to_string_lossy());
+        queue.try_push(&slot([7, 8], false)).expect("push");
+        queue.try_push(&slot([9, 10], false)).expect("push");
+        let (send, recv) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            frames.fill(&mut frame).expect("refill");
+            let _ = send.send(frame);
+        });
+        let frame = recv
+            .recv_timeout(Duration::from_secs(5))
+            .expect("new binding opens after an end token");
+        assert_eq!(frame[..8], element([7, 8]));
+        assert_eq!(frame[8..], element([9, 10]));
     }
 
     #[test]
     fn a_frame_reaches_the_host_element_by_element() {
         let queue = SharedMemoryQueue::create("frt_frames_drain", 8, 9).expect("queue");
         let frames = bound(&queue);
-        let mut host = HostQueue::default();
         let frame: Vec<u8> = [element([1, 2]), element([3, 4])].concat();
-        assert!(host.drain(&frames, &frame).expect("drain"));
+        assert!(frames.drain(&frame).expect("drain"));
         let mut got = vec![0u8; 9];
         for want in [slot([1, 2], false), slot([3, 4], false)] {
             assert!(queue.pop_into(&mut got));

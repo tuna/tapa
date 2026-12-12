@@ -30,7 +30,7 @@ use super::device::{bootstrap_emulation_env_once, check, load_xclbin, non_null, 
 use super::metadata::{extract_platform_vbnv, parse_aie_graph, xclbin_target, AieGraph};
 use crate::device::{Device, HostBuffer};
 use crate::error::{FrtError, Result};
-use crate::host_frames::{FrameQueue, HostQueue, POLL};
+use crate::host_frames::{FrameQueue, POLL};
 use tapa_ir::aie::package::{HostStream, TopArguments};
 
 /// An XRT handle the pumps share with the device.
@@ -384,7 +384,7 @@ fn run_pump(api: &Api, gmio: &GmioApi, device: Shared, pump: &Pump) -> Result<()
     }
     // SAFETY: XRT maps `bytes` bytes for the buffer's life.
     let frame = unsafe { std::slice::from_raw_parts_mut(map, bytes) };
-    let mut host = HostQueue::default();
+
     let transfer = |direction| -> Result<()> {
         // SAFETY: live device and buffer; a valid C string.
         let rc =
@@ -401,7 +401,7 @@ fn run_pump(api: &Api, gmio: &GmioApi, device: Shared, pump: &Pump) -> Result<()
     };
     loop {
         if pump.gmio.input {
-            if !host.fill(&pump.frames, frame)? {
+            if !pump.frames.fill(frame)? {
                 return Ok(());
             }
             sync(SYNC_TO_DEVICE)?;
@@ -419,7 +419,7 @@ fn run_pump(api: &Api, gmio: &GmioApi, device: Shared, pump: &Pump) -> Result<()
                 continue;
             }
             sync(SYNC_FROM_DEVICE)?;
-            if !host.drain(&pump.frames, frame)? {
+            if !pump.frames.drain(frame)? {
                 return Ok(());
             }
             pump.delivered.fetch_add(1, Ordering::AcqRel);
