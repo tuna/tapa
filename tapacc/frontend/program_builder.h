@@ -200,12 +200,11 @@ class ProgramBuilder {
   // One merged task: the sightings agreed on one definition (the first, in
   // TU order, owns the model), plus the graph data pass 2 computes there.
   struct MergedTask {
-    int owner_tu = 0;
-    // Template specializations carry their invoking upper task, so the
-    // mangled wrapper is emitted right after it (where the invoke is).
-    std::optional<std::string> invoker_key;
-    // The primary-template key of a specialization (see DefSighting).
-    std::string primary_key;
+    // The index is complete before discovery, so its declarations stay
+    // stable. Generated movers have no source declaration. A template
+    // wrapper belongs to the declaration containing the selected invoke.
+    const DefSighting* source = nullptr;
+    const DefSighting* invoker = nullptr;
     // Names reserved in parameter order, keyed by (position, writes).
     std::map<std::pair<unsigned, bool>, std::string> mover_names;
     TaskModel model;
@@ -234,10 +233,9 @@ class ProgramBuilder {
   int TuOf(const std::string& file) const;
   void Fail(std::string message);
   bool ApplyTaskTargets();
-  bool PropagateAie(const std::string& top_key, bool aie_top);
+  bool PropagateAie(MergedTask& top, bool aie_top);
   bool ResolveHierarchy(const std::string& top_key, bool aie_top);
   std::string ScannedTus() const;
-  const DefSighting& FirstSighting(const std::string& key) const;
 
   std::string top_;
   SynthTarget default_target_;
@@ -260,8 +258,7 @@ class ProgramBuilder {
   std::map<std::string, MergedTask> tasks_;
   // Stable nodes in tasks_, indexed by the name used in hardware.
   std::map<std::string, const MergedTask*> by_name_;
-  // The frame walk orders upper tasks after all their children. Reuse
-  // that order for stream routing once pass 2 has bound every lane.
+  // Children before parents for frame and end-marker routing.
   std::vector<const TaskModel*> uppers_;
   bool has_aie_kernels_ = false;
   std::vector<std::string> errors_;

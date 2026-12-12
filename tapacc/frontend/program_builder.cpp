@@ -411,11 +411,6 @@ void ProgramBuilder::IndexTu(clang::ASTContext& ctx,
                 RegisterTu(MainFilePath(ctx)));
 }
 
-const ProgramBuilder::DefSighting& ProgramBuilder::FirstSighting(
-    const std::string& key) const {
-  return defs_.at(key).front();
-}
-
 void ProgramBuilder::SetTaskTargets(
     std::map<std::string, SynthTarget> targets) {
   task_targets_ = std::move(targets);
@@ -455,48 +450,41 @@ bool ProgramBuilder::ApplyTaskTargets() {
   return true;
 }
 
-bool ProgramBuilder::PropagateAie(const std::string& top_key, bool aie_top) {
-  // An upper task's target is the default for its subtree: a descendant
-  // with no target of its own inherits the AI Engine from the nearest AI
-  // Engine ancestor, and one with an explicit target keeps it and hands it
-  // down instead. An AI Engine top sets that default, and stays the PL
-  // kernel, which owns the control interface, unless it needs none (below).
-  auto aie_scope = [&](const std::string& key) {
-    const TaskModel& task = tasks_.at(key).model;
-    return (key == top_key && aie_top) || (task.target == SynthTarget::kAie &&
-                                           task.level == TaskLevel::kUpper);
+bool ProgramBuilder::PropagateAie(MergedTask& top, bool aie_top) {
+  // A task with an explicit target keeps it and passes it down. The top
+  // can set a default even if it needs the PL control interface itself.
+  // Visit the nearest explicit defaults first for a stable conflict site.
+  const auto aie_scope = [&](const MergedTask& task) {
+    return (&task == &top && aie_top) || task.model.target == SynthTarget::kAie;
   };
-  std::queue<std::string> work;
-  for (const auto& [key, task] : tasks_) {
-    if (aie_scope(key)) work.push(key);
-  }
-  std::map<std::string, std::string> inherited_from;
+  std::queue<const MergedTask*> work;
+  for (const auto& [key, task] : tasks_)
+    if (task.model.level == TaskLevel::kUpper && aie_scope(task))
+      work.push(&task);
+  std::map<const MergedTask*, const MergedTask*> inherited_from;
   while (!work.empty()) {
-    const std::string key = work.front();
+    const auto& parent = *work.front();
     work.pop();
-    for (const auto& edge : FirstSighting(key).invokes) {
-      const auto& callee = edge.callee_key;
-      MergedTask& child = tasks_.at(callee);
-      if (FirstSighting(callee).target ||
-          child.model.target == SynthTarget::kAie) {
+    for (const auto& edge : parent.source->invokes) {
+      auto& child = tasks_.at(edge.callee_key);
+      if (child.source->target || child.model.target == SynthTarget::kAie)
         continue;
-      }
       child.model.target = SynthTarget::kAie;
-      inherited_from.emplace(callee, tasks_.at(key).model.name);
-      if (child.model.level == TaskLevel::kUpper) work.push(callee);
+      inherited_from.emplace(&child, &parent);
+      if (child.model.level == TaskLevel::kUpper) work.push(&child);
     }
   }
-  // One task runs on one fabric: inheriting the AI Engine from one invoker
-  // while a PL task also invokes it leaves no answer.
+  // One task runs on one fabric. Check inherited defaults against every
+  // other caller in stable declaration order.
   for (const auto& [key, task] : tasks_) {
-    if (aie_scope(key)) continue;
-    const auto& caller = FirstSighting(key);
-    for (const auto& edge : caller.invokes) {
-      const auto inherited = inherited_from.find(edge.callee_key);
-      if (inherited == inherited_from.end()) continue;
-      Fail("task '" + tasks_.at(edge.callee_key).model.name +
-           "' inherits the AI Engine from '" + inherited->second +
-           "' but is also invoked by the PL task '" + caller.plain_name +
+    if (aie_scope(task)) continue;
+    for (const auto& edge : task.source->invokes) {
+      const auto& child = tasks_.at(edge.callee_key);
+      const auto parent = inherited_from.find(&child);
+      if (parent == inherited_from.end()) continue;
+      Fail("task '" + child.model.name + "' inherits the AI Engine from '" +
+           parent->second->model.name +
+           "' but is also invoked by the PL task '" + task.source->plain_name +
            "' at " + edge.loc + "; give it a target with [[tapa::target]] " +
            "or --target so it runs on one fabric");
       return false;
@@ -508,14 +496,14 @@ bool ProgramBuilder::PropagateAie(const std::string& top_key, bool aie_top) {
   // parameters.
   const bool pl_below =
       std::any_of(tasks_.begin(), tasks_.end(), [&](const auto& entry) {
-        return entry.first != top_key &&
+        return &entry.second != &top &&
                entry.second.model.target != SynthTarget::kAie;
       });
-  const auto& parameters = tasks_.at(top_key).model.parameters;
+  const auto& parameters = top.model.parameters;
   if (aie_top && !pl_below &&
       std::none_of(parameters.begin(), parameters.end(),
                    [](const auto& p) { return IsMmapInterface(p.kind); })) {
-    tasks_.at(top_key).model.target = SynthTarget::kAie;
+    top.model.target = SynthTarget::kAie;
   }
   return true;
 }
@@ -541,21 +529,21 @@ bool ProgramBuilder::ResolveHierarchy(const std::string& top_key,
   // A task's frame ports are known once all children have been visited.
   // Encountering an unfinished entry again means the graph has a cycle.
   using FramePorts = std::set<unsigned>;
-  std::map<std::string, std::optional<FramePorts>> frames;
-  std::function<bool(const std::string&)> visit = [&](const std::string& key) {
-    auto [it, inserted] = frames.try_emplace(key);
+  std::map<const MergedTask*, std::optional<FramePorts>> frames;
+  std::function<bool(const MergedTask&)> visit = [&](const MergedTask& task) {
+    auto [it, inserted] = frames.try_emplace(&task);
     if (!inserted) return it->second.has_value();
-    const auto& def = FirstSighting(key);
     FramePorts ports;
-    const auto& model = tasks_.at(key).model;
+    const auto& model = task.model;
     const auto& parameters = model.parameters;
     for (unsigned i = 0; i < parameters.size(); ++i) {
       if (IsFramesPort(parameters[i].kind) || parameters[i].frame)
         ports.insert(i);
     }
-    for (const auto& edge : def.invokes) {
-      if (!visit(edge.callee_key)) return false;
-      for (unsigned i : *frames.at(edge.callee_key)) {
+    for (const auto& edge : task.source->invokes) {
+      const auto& child = tasks_.at(edge.callee_key);
+      if (!visit(child)) return false;
+      for (unsigned i : *frames.at(&child)) {
         // The invoke parser diagnoses missing arguments.
         if (i >= edge.bindings.size()) continue;
         if (const auto* parent = std::get_if<unsigned>(&edge.bindings[i]))
@@ -567,16 +555,19 @@ bool ProgramBuilder::ResolveHierarchy(const std::string& top_key,
     return true;
   };
   for (const auto& [key, task] : tasks_) {
-    if (!visit(key)) {
+    if (!visit(task)) {
       Fail("task invocation cycle reaches '" + key + "'");
       return false;
     }
   }
-  if (!PropagateAie(top_key, aie_top)) return false;
+  auto& root = tasks_.at(top_key);
+  if (!PropagateAie(root, aie_top)) return false;
+  const auto& top_frames = *frames.at(&root);
 
   // Validate explicit rings on every target. Only XRT moves frames through
   // memory, including on an AI Engine top driven by a Vitis PL kernel.
-  const auto target = tasks_.at(top_key).model.target;
+  auto& top = root.model;
+  const auto target = top.target;
   const bool vitis = target == SynthTarget::kXilinxVitis ||
                      (target == SynthTarget::kAie &&
                       default_target_ == SynthTarget::kXilinxVitis);
@@ -586,8 +577,7 @@ bool ProgramBuilder::ResolveHierarchy(const std::string& top_key,
     auto& model = it->second.model;
     auto& param = model.parameters.at(id.second);
     if (id.first != top_key || model.level != TaskLevel::kUpper ||
-        !IsSingleStreamPort(param.kind) ||
-        !frames.at(top_key)->count(id.second)) {
+        !IsSingleStreamPort(param.kind) || !top_frames.count(id.second)) {
       Fail("[[tapa::ring]] at " + ring.loc + " is on '" + param.name +
            "' of '" + model.name +
            "': only a stream argument of the top task that reaches a frame "
@@ -609,9 +599,8 @@ bool ProgramBuilder::ResolveHierarchy(const std::string& top_key,
     }
     if (vitis) param.ring = slots;
   }
-  auto& top = tasks_.at(top_key).model;
   if (vitis && top.level == TaskLevel::kUpper) {
-    for (const unsigned index : *frames.at(top_key)) {
+    for (const unsigned index : top_frames) {
       auto& param = top.parameters.at(index);
       if (IsSingleStreamPort(param.kind) && !param.ring) param.ring = 4;
     }
@@ -733,7 +722,7 @@ bool ProgramBuilder::MergeAndDiscover() {
     return false;
   }
   const DefSighting& top = *top_candidates[0];
-  const std::string top_key = top.key;
+  const auto& top_key = top.key;
   if (top.pattern || top.is_spec) {
     // A task is concrete (its ports need their types' widths), and the
     // kernel goes by the top's own name, which a specialization lacks.
@@ -765,9 +754,8 @@ bool ProgramBuilder::MergeAndDiscover() {
     auto [it, inserted] = tasks_.try_emplace(sighting.key);
     if (!inserted) return;
     MergedTask& task = it->second;
-    task.owner_tu = sighting.tu;
-    if (invoker != nullptr && sighting.is_spec) task.invoker_key = invoker->key;
-    task.primary_key = sighting.primary_key;
+    task.source = &sighting;
+    if (sighting.is_spec) task.invoker = invoker;
     task.model.parameters = sighting.parameters;
     task.model.is_template_spec = sighting.is_spec;
     task.model.name = sighting.name;
@@ -818,10 +806,9 @@ bool ProgramBuilder::MergeAndDiscover() {
   // task the top never reaches would otherwise be ignored, typo or not.
   for (const auto& mapping : task_targets_) {
     const std::string& name = mapping.first;
-    const bool reached =
-        std::any_of(tasks_.begin(), tasks_.end(), [&](const auto& entry) {
-          return FirstSighting(entry.first).Matches(name);
-        });
+    const bool reached = std::any_of(
+        tasks_.begin(), tasks_.end(),
+        [&](const auto& entry) { return entry.second.source->Matches(name); });
     if (!reached) {
       Fail("--target maps '" + name +
            "', but no task of that name runs "
@@ -842,7 +829,7 @@ bool ProgramBuilder::MergeAndDiscover() {
         model.target == SynthTarget::kIgnore) {
       continue;
     }
-    Fail("task '" + model.name + "' (defined at " + FirstSighting(key).loc +
+    Fail("task '" + model.name + "' (defined at " + task.source->loc +
          ") begins with '_': Vitis HLS renames such a module (to 'p_...'), so "
          "its RTL would never appear under the task's name; rename the task");
     return false;
@@ -855,7 +842,7 @@ bool ProgramBuilder::MergeAndDiscover() {
   // instantiation, which is per-TU by construction and carries no second
   // definition.
   for (const auto& [key, task] : tasks_) {
-    const DefSighting& first = FirstSighting(key);
+    const auto& first = *task.source;
     for (const DefSighting& other : defs_.at(key)) {
       if (other.implicit_spec) continue;
       if (other.site == first.site) continue;
@@ -873,7 +860,7 @@ bool ProgramBuilder::MergeAndDiscover() {
   std::vector<std::string> task_keys;
   task_keys.reserve(tasks_.size());
   for (auto& [key, task] : tasks_) {
-    const auto& name = FirstSighting(key).plain_name;
+    const auto& name = task.source->plain_name;
     const auto it = by_plain_name.find(name);
     if (it != by_plain_name.end() && it->second.size() > 1) {
       const auto& defs = it->second;
@@ -912,7 +899,7 @@ Program ProgramBuilder::TuView(clang::ASTContext& ctx,
   view.file_funcs = CollectSourceFunctions(ctx, TreeFiles(ctx, log));
   const auto visible = ScanFunctions(ctx, view.file_funcs);
   for (const auto& [key, task] : tasks_) {
-    if (!defs_.count(key)) continue;  // generated movers have no user source
+    if (!task.source) continue;
     const auto& graph = task.model;
     // The AI Engine compiler sets this target macro for every kernel.
     // All Xilinx flows share one PL helper policy and therefore one
@@ -935,8 +922,8 @@ Program ProgramBuilder::TuView(clang::ASTContext& ctx,
     const clang::FunctionDecl* def = nullptr;
     if (auto visible_it = visible.find(key); visible_it != visible.end()) {
       def = visible_it->second;
-    } else if (graph.is_template_spec && !task.primary_key.empty()) {
-      if (auto primary_it = visible.find(task.primary_key);
+    } else if (graph.is_template_spec && !task.source->primary_key.empty()) {
+      if (auto primary_it = visible.find(task.source->primary_key);
           primary_it != visible.end()) {
         def = primary_it->second;
       }
@@ -954,8 +941,8 @@ Program ProgramBuilder::TuView(clang::ASTContext& ctx,
     // holding only the invoker's declaration must not splice anything into
     // it, or the header holding that declaration would render differently
     // than in the TU that owns the definition.
-    if (task.invoker_key) {
-      if (auto invoker_it = visible.find(*task.invoker_key);
+    if (task.invoker) {
+      if (auto invoker_it = visible.find(task.invoker->key);
           invoker_it != visible.end() &&
           invoker_it->second->isThisDeclarationADefinition()) {
         model.invoker = invoker_it->second;
@@ -970,17 +957,17 @@ void ProgramBuilder::FillOwnedTasks(int tu, Program& view,
                                     clang::ASTContext& ctx) {
   FunctionKeys keys(ctx);
   const auto resolve = [&](const clang::FunctionDecl* callee) {
-    const auto& key = keys.Get(callee);
-    const auto& def = FirstSighting(key);
-    const auto& model = tasks_.at(key).model;
+    const auto& task = tasks_.at(keys.Get(callee));
+    const auto& model = task.model;
     return InvokeTarget{model.name, model.parameters,
-                        def.returns && model.level == TaskLevel::kLower &&
+                        task.source->returns &&
+                            model.level == TaskLevel::kLower &&
                             model.target != SynthTarget::kAie &&
                             model.target != SynthTarget::kIgnore};
   };
   std::vector<MergedTask> movers;
   for (auto& [key, task] : tasks_) {
-    if (task.owner_tu != tu) continue;
+    if (!task.source || task.source->tu != tu) continue;
     // The rewriter needs just the signature and its live AST bindings.
     // Keep that small view separate from the graph being built here.
     TaskModel model = view.tasks.at(task.model.name);
@@ -1021,7 +1008,6 @@ void ProgramBuilder::FillAieTask(const MergedTask& task, TaskModel& model,
     for (const bool writes : {false, true}) {
       if (!(writes ? use.writes : use.reads)) continue;
       MergedTask mover;
-      mover.owner_tu = task.owner_tu;
       mover.model.name = task.mover_names.at({i, writes});
       mover.model.readable_name = mover.model.name;
       mover.model.level = TaskLevel::kLower;
@@ -1152,9 +1138,8 @@ nlohmann::json ProgramBuilder::EmitJson() const {
     // that provides its entry point. A template wrapper is spliced into its
     // invoker, which need not be where the specialization was first seen.
     if (model.IsAieKernel()) {
-      const auto& owner =
-          task->invoker_key ? tasks_.at(*task->invoker_key) : *task;
-      const auto& file = tu_files_.at(owner.owner_tu);
+      const auto* owner = task->invoker ? task->invoker : task->source;
+      const auto& file = tu_files_.at(owner->tu);
       t[kFieldSrcs] = nlohmann::json::array(
           {tree_writer_->MainFileKey(CanonicalPath(file))});
     } else {
