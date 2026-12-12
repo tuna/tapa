@@ -60,23 +60,45 @@ fn a_pl_only_graph_has_no_partition() {
     );
 }
 
-#[test]
-fn mixed_inlining_checks_the_last_index_per_owner_and_child() {
+/// Two owners, each reaching H0 through 32 levels of two calls apiece.
+fn doubled_hierarchy(synth: &str, base: &Value) -> TaskGraph {
     let pair = json!([{"args": {}}, {"args": {}, "position": 1}]);
     let mut tasks = json!({
         "Top": {"level": "upper", "synth": "hls", "tasks": {"Owner": pair}},
         "Owner": {"level": "upper", "synth": "aie", "tasks": {
             "H32": [{"args": {}}], "Other": [{"args": {}, "position": 1}]}},
         "Other": leaf(&json!([]), "aie"),
-        "H0": leaf(&json!([]), "aie")
+        "H0": base
     });
     for level in 1..=32 {
         let child = format!("H{}", level - 1);
         tasks[format!("H{level}")] = json!({
-            "level": "upper", "synth": "hls", "tasks": {(child): pair}
+            "level": "upper", "synth": synth, "tasks": {(child): pair}
         });
     }
-    let mut g = graph(tasks);
+    graph(tasks)
+}
+
+#[test]
+fn empty_upper_bodies_do_not_expand_into_billions_of_calls() {
+    // H0's invoke<tapa::join, 0> creates no instances. Other still runs.
+    let mut g = doubled_hierarchy("aie", &json!({"level": "upper", "synth": "aie"}));
+    g.validate().unwrap();
+    assert!(expansion(&g).unwrap().empty.contains("H32"));
+    let mut derive = |step| {
+        let calls = &mut g.tasks.get_mut("H32").unwrap().tasks;
+        calls.get_mut("H31").unwrap()[0].step = step;
+        AiePartition::derive(&g, TopFrames::Gmio).map(Option::unwrap)
+    };
+    assert_eq!(derive(0).unwrap().kernels.len(), 2);
+    // A step on a call still applies even if the callee has no work.
+    assert!(derive(-1).unwrap().run_forever);
+    assert!(derive(1).unwrap_err().0.contains("sequentially"));
+}
+
+#[test]
+fn mixed_inlining_checks_the_last_index_per_owner_and_child() {
+    let mut g = doubled_hierarchy("hls", &leaf(&json!([]), "aie"));
     // Two retained owners each have 2^32 H0 calls and a distinct Other.
     // Check the same preflight used by the host and hardware, without allocating them.
     expansion(&g).expect("the last H0 index is u32::MAX");

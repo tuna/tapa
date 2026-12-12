@@ -384,6 +384,7 @@ impl AiePartition {
         let mut builder = Builder {
             graph: &projected,
             declarations: PortDeclarations::of_tasks(&graph.tasks),
+            empty: expanded.empty,
             top_frames,
             run_forever: false,
             path: String::new(),
@@ -1069,6 +1070,7 @@ pub struct MemoryCrossing {
 struct Expansion<'g> {
     mixed: BTreeSet<&'g str>,
     memory: BTreeMap<&'g str, TaskLevel>,
+    empty: BTreeSet<&'g str>,
     kernels: usize,
     host_entries: usize,
 }
@@ -1111,7 +1113,15 @@ fn expansion(graph: &TaskGraph) -> Result<Expansion<'_>, AieError> {
                     .iter()
                     .any(|port| port.cat == ArgCategory::AsyncMmap);
             } else {
+                // A zero-repetition invoke leaves an empty upper body.
+                // Joined calls of such bodies need no traversal, provided
+                // they have no bindings or FIFOs left to resolve.
+                let mut empty = aie && task.fifos.is_empty();
                 for (child, calls) in &task.tasks {
+                    if empty && !calls.is_empty() {
+                        empty = expanded.empty.contains(child.as_str())
+                            && calls.iter().all(|c| c.step == 0 && c.args.is_empty());
+                    }
                     let Some(child) = descendants.get(child.as_str()) else {
                         continue;
                     };
@@ -1129,6 +1139,9 @@ fn expansion(graph: &TaskGraph) -> Result<Expansion<'_>, AieError> {
                     below.slots = below
                         .slots
                         .saturating_add(child.slots.saturating_mul(copies as u64));
+                }
+                if empty {
+                    expanded.empty.insert(name);
                 }
                 // A large total may still be valid. Each retained definition
                 // has its own independent range of 32-bit instance indices.
@@ -1280,6 +1293,7 @@ struct Scope<'g> {
 struct Builder<'g> {
     graph: &'g TaskGraph,
     declarations: PortDeclarations<'g>,
+    empty: BTreeSet<&'g str>,
     run_forever: bool,
     top_frames: TopFrames,
     // Retain only the active paths. Nested scopes remember where each
@@ -1567,6 +1581,10 @@ impl<'g> Builder<'g> {
         for (port, arg) in &instance.args {
             bindings.insert(port.as_str(), self.binding(parent, child, port, arg)?);
         }
+        let def = task(self.graph, child)?;
+        if self.empty.contains(child) {
+            return Ok(None);
+        }
         let name = instance.canonical_name(child, index);
         if !self.path.is_empty() {
             self.path.push('_');
@@ -1580,7 +1598,6 @@ impl<'g> Builder<'g> {
             source_end: self.source.len(),
             bindings,
         };
-        let def = task(self.graph, child)?;
         if def.level == TaskLevel::Lower {
             let kernel = self.kernel(def, scope)?;
             self.kernels.push((kernel, self.source.clone()));
