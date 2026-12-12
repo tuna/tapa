@@ -55,8 +55,10 @@ v++ --package --target hw_emu --platform "${platform}" \
   --output package/sd.xclbin "${top}.hw_emu.xsa" "${graph}"
 cd package
 run="./${host_name} --bitstream=${xclbin}"
-# The emulator stops at the first line holding the result string, so it is
-# printed once both runs pass, spelled so the echoed command lacks it.
+# Report the guest status even on failure, or the launcher waits for a
+# powered-off guest until timeout. Only the guest expands the arithmetic,
+# so the echoed command cannot trigger the completion marker.
 timeout --kill-after=30 "${AIE_HW_EMU_TIMEOUT:-7200}" ./launch_hw_emu.sh \
-  -run-app "${run} && ${run} && echo TAPA_RUNS_\$((1 + 1))_PASSED; poweroff -f" \
-  -result-string "TAPA_RUNS_2_PASSED"
+  -run-app "${run} && ${run}; echo status=\$? TAPA_RUNS_\$((1 + 1))_DONE; poweroff -f" \
+  -result-string "TAPA_RUNS_2_DONE" 2>&1 | tee "${work}/emulator.log"
+grep -Fq 'status=0 TAPA_RUNS_2_DONE' "${work}/emulator.log"
