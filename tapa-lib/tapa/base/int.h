@@ -93,7 +93,7 @@ struct limbs {
   native& operator[](int i) { return v[i]; }
   uint64_t operator[](int i) const { return v[i]; }
 
-  alignas(bytes) native v[stored] = {};
+  native v[stored] = {};
 };
 
 // Detection also runs in C++14, before std::void_t.
@@ -173,53 +173,52 @@ struct to_base<__int128> {
 };
 #endif
 
-// Limb-array arithmetic; all operands and results have N limbs.
-template <int N>
-inline void add_limbs(const uint64_t (&a)[N], const uint64_t (&b)[N],
-                      uint64_t (&out)[N]) {
+// Read extended input limbs on demand. Each result is computed modulo
+// its width, so the caller only needs to trim the last limb once.
+template <int W, typename A, typename B>
+inline void add_limbs(const A& a, const B& b, limbs<W>& out) {
   uint64_t carry = 0;
-  for (int li = 0; li < N; ++li) {
-    const uint64_t t = a[li] + b[li];
-    const uint64_t c1 = t < a[li] ? 1 : 0;
-    out[li] = t + carry;
-    carry = c1 | (out[li] < t ? 1 : 0);
+  for (int li = 0; li < limbs<W>::count; ++li) {
+    const uint64_t x = a.extended_limb(li);
+    const uint64_t t = x + b.extended_limb(li);
+    const uint64_t sum = t + carry;
+    carry = uint64_t(t < x) | uint64_t(sum < t);
+    out[li] = sum;
   }
 }
 
-template <int N>
-inline void sub_limbs(const uint64_t (&a)[N], const uint64_t (&b)[N],
-                      uint64_t (&out)[N]) {
+template <int W, typename A, typename B>
+inline void sub_limbs(const A& a, const B& b, limbs<W>& out) {
   uint64_t borrow = 0;
-  for (int li = 0; li < N; ++li) {
-    // Two-step: b[li] + borrow can wrap at UINT64_MAX, losing the borrow.
-    const uint64_t t = a[li] - b[li];
-    const uint64_t b1 = a[li] < b[li] ? 1 : 0;
-    out[li] = t - borrow;
-    borrow = b1 | (t < borrow ? 1 : 0);
+  for (int li = 0; li < limbs<W>::count; ++li) {
+    // Compute both borrows before writing. The output may alias either
+    // operand in division or negation.
+    const uint64_t x = a.extended_limb(li), y = b.extended_limb(li);
+    const uint64_t t = x - y;
+    const uint64_t diff = t - borrow;
+    borrow = uint64_t(x < y) | uint64_t(t < borrow);
+    out[li] = diff;
   }
 }
 
-template <int N>
-inline void mul_limbs(const uint64_t (&a)[N], const uint64_t (&b)[N],
-                      uint64_t (&out)[N]) {
-  for (int li = 0; li < N; ++li) out[li] = 0;
-  for (int bi = 0; bi < N; ++bi) {
-    if (b[bi] == 0) continue;
+template <int W, typename A, typename B>
+inline void mul_limbs(const A& a, const B& b, limbs<W>& out) {
+  for (int bi = 0; bi < limbs<W>::count; ++bi) {
+    const uint64_t y = b.extended_limb(bi);
+    if (y == 0) continue;
     uint64_t carry = 0;
-    for (int ai = 0; ai + bi < N; ++ai) {
+    for (int ai = 0; ai + bi < limbs<W>::count; ++ai) {
+      const uint64_t x = a.extended_limb(ai);
 #ifdef __SIZEOF_INT128__
       const unsigned __int128 cur =
-          static_cast<unsigned __int128>(a[ai]) * b[bi] + out[ai + bi] + carry;
+          static_cast<unsigned __int128>(x) * y + out[ai + bi] + carry;
       out[ai + bi] = static_cast<uint64_t>(cur);
       carry = static_cast<uint64_t>(cur >> 64);
 #else
-      // Same 64x64 -> 128 product in 32-bit halves, for toolchains without
-      // the extension. Every other use of __int128 in this header is
-      // guarded, so this one must be too or the header fails to compile the
-      // moment operator* is instantiated.
+      // Form the same 128-bit product from 32-bit halves.
       const uint64_t lo_mask = 0xffffffffULL;
-      const uint64_t al = a[ai] & lo_mask, ah = a[ai] >> 32;
-      const uint64_t bl = b[bi] & lo_mask, bh = b[bi] >> 32;
+      const uint64_t al = x & lo_mask, ah = x >> 32;
+      const uint64_t bl = y & lo_mask, bh = y >> 32;
       const uint64_t ll = al * bl, lh = al * bh, hl = ah * bl, hh = ah * bh;
       uint64_t mid = lh + hl;
       uint64_t hi = hh + (mid < lh ? (1ULL << 32) : 0) + (mid >> 32);
@@ -236,20 +235,20 @@ inline void mul_limbs(const uint64_t (&a)[N], const uint64_t (&b)[N],
   }
 }
 
-template <int N>
-inline void and_limbs(const uint64_t (&a)[N], const uint64_t (&b)[N],
-                      uint64_t (&out)[N]) {
-  for (int li = 0; li < N; ++li) out[li] = a[li] & b[li];
+template <int W, typename A, typename B>
+inline void and_limbs(const A& a, const B& b, limbs<W>& out) {
+  for (int li = 0; li < limbs<W>::count; ++li)
+    out[li] = a.extended_limb(li) & b.extended_limb(li);
 }
-template <int N>
-inline void or_limbs(const uint64_t (&a)[N], const uint64_t (&b)[N],
-                     uint64_t (&out)[N]) {
-  for (int li = 0; li < N; ++li) out[li] = a[li] | b[li];
+template <int W, typename A, typename B>
+inline void or_limbs(const A& a, const B& b, limbs<W>& out) {
+  for (int li = 0; li < limbs<W>::count; ++li)
+    out[li] = a.extended_limb(li) | b.extended_limb(li);
 }
-template <int N>
-inline void xor_limbs(const uint64_t (&a)[N], const uint64_t (&b)[N],
-                      uint64_t (&out)[N]) {
-  for (int li = 0; li < N; ++li) out[li] = a[li] ^ b[li];
+template <int W, typename A, typename B>
+inline void xor_limbs(const A& a, const B& b, limbs<W>& out) {
+  for (int li = 0; li < limbs<W>::count; ++li)
+    out[li] = a.extended_limb(li) ^ b.extended_limb(li);
 }
 
 }  // namespace internal
@@ -572,10 +571,6 @@ class int_base {
     for (int li = 0; li < N; ++li) out[li] = extended_limb(li);
   }
 
- private:
-  template <int, bool>
-  friend class int_base;
-
   // Below bit zero, reads yield zero. Above bit W-1 they repeat
   // the sign, including the unused part of the top limb.
   uint64_t extended_limb(int li) const {
@@ -586,7 +581,13 @@ class int_base {
     return v_[li] | (fill & ~storage::top_mask);
   }
 
-  storage v_;
+ private:
+  template <int, bool>
+  friend class int_base;
+
+  // The ABI alignment belongs to the integer. Scratch limbs can use
+  // native alignment even for a very wide product.
+  alignas(storage::bytes) storage v_;
 
   template <typename T>
   void set_int(T x) {
@@ -653,12 +654,7 @@ class int_base {
     return d;
   }
   void negate() {
-    for (int li = 0; li < storage::count; ++li) v_[li] = ~uint64_t(v_[li]);
-    uint64_t carry = 1;
-    for (int li = 0; li < storage::count && carry != 0; ++li) {
-      ++v_[li];
-      carry = v_[li] == 0 ? 1 : 0;
-    }
+    internal::sub_limbs(int_base{}, *this, v_);
     v_.trim();
   }
 
@@ -698,7 +694,8 @@ class int_base {
           r.shift_storage(1, /*left=*/true);
           if (a.get_bit(bit)) r.set_bit(0, true);
           if (r.compare_bits(b) >= 0) {
-            r.subtract(b);
+            internal::sub_limbs(r, b, r.v_);
+            r.v_.trim();
             q.set_bit(bit, true);
           }
         }
@@ -715,16 +712,6 @@ class int_base {
       if (v_[li] != b.v_[li]) return v_[li] < b.v_[li] ? -1 : 1;
     }
     return 0;
-  }
-
-  void subtract(const int_base& b) {
-    uint64_t borrow = 0;
-    for (int li = 0; li < storage::count; ++li) {
-      const uint64_t t = v_[li] - b.v_[li];
-      const uint64_t b1 = v_[li] < b.v_[li] ? 1 : 0;
-      v_[li] = t - borrow;
-      borrow = b1 | (t < borrow ? 1 : 0);
-    }
   }
 };
 
@@ -1085,15 +1072,10 @@ inline void operator,(const T&, const concat_ref<W1, S1, W2, S2>&) = delete;
   inline typename rtype<W1, S1, W2, S2>::rt operator op(      \
       const int_base<W1, S1>& a, const int_base<W2, S2>& b) { \
     using R = typename rtype<W1, S1, W2, S2>::rt;             \
-    constexpr int n = internal::limbs<R::width>::count;       \
-    uint64_t xa[n] = {};                                      \
-    uint64_t ya[n] = {};                                      \
-    uint64_t out[n] = {};                                     \
-    R(a).template extend_to<n>(xa);                           \
-    R(b).template extend_to<n>(ya);                           \
-    internal::combine(xa, ya, out);                           \
+    typename R::storage bits;                                 \
+    internal::combine(a, b, bits);                            \
     R r;                                                      \
-    for (int li = 0; li < n; ++li) r.raw()[li] = out[li];     \
+    r.raw() = bits;                                           \
     r.raw().trim();                                           \
     return r;                                                 \
   }
