@@ -396,6 +396,15 @@ TEST(StreamReadTest, EmptyReadsReturnValueInitializedElements) {
   CheckEmptyStreamReads(std::array<int, 3>{1, 2, 3});
 }
 
+TEST(StreamBulkDeathTest, PartialElementsWouldOverrunTheBuffer) {
+  tapa::stream<std::array<int, 4>, 1> stream("wide");
+  int row[3] = {};
+  EXPECT_DEATH(stream.write(row, 3), "whole stream elements");
+  stream.write({1, 2, 3, 4});
+  EXPECT_DEATH(stream.read(row, 3), "whole stream elements");
+  stream.read();
+}
+
 // A bulk transfer lines values up with elements byte for byte, whether a value
 // spans elements, an element holds values, or the two are the same type.
 TEST(StreamBulkTest, ValuesLineUpWithElementsByteForByte) {

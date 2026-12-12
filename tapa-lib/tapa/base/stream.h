@@ -45,17 +45,19 @@ struct elem_t {
   bool eot;
 };
 
-// How a bulk transfer lines values of U up with elements of T: byte for byte,
-// as `bit_cast` does, so a value spans kPer elements when U is wider and an
-// element holds kPer values when T is wider.
+// One iteration moves the smallest group of whole stream elements (T)
+// and whole buffer values (U) covering the same bytes.
 template <typename T, typename U>
 struct bulk_layout {
   static_assert(sizeof(U) % sizeof(T) == 0 || sizeof(T) % sizeof(U) == 0,
                 "a bulk transfer needs the value size and the element size to "
                 "divide one another");
-  static constexpr bool kWide = sizeof(U) >= sizeof(T);
-  static constexpr int kPer =
-      kWide ? sizeof(U) / sizeof(T) : sizeof(T) / sizeof(U);
+  static constexpr size_t kBytes = sizeof(T) > sizeof(U) ? sizeof(T)
+                                                         : sizeof(U);
+  static constexpr int kValues = kBytes / sizeof(U);
+  static constexpr int kElements = kBytes / sizeof(T);
+  using values = std::array<U, kValues>;
+  using elements = std::array<T, kElements>;
 };
 
 // Copy through array indices so HLS preserves the banks of every dimension.
@@ -77,29 +79,18 @@ template <typename T, typename U, typename Stream>
 void bulk_read(Stream& s, U* dst, int n) {
   TAPA_STREAM_INLINE
   using layout = bulk_layout<T, U>;
-  if constexpr (std::is_same<T, U>::value) {
-    for (int i = 0; i < n; ++i) {
-      TAPA_STREAM_PIPELINE
+  for (int i = 0; i < n; i += layout::kValues) {
+    TAPA_STREAM_PIPELINE
+    if constexpr (std::is_same<T, U>::value) {
       dst[i] = s.read();
-    }
-  } else if constexpr (layout::kWide) {
-    for (int i = 0; i < n; ++i) {
-      TAPA_STREAM_PIPELINE
-      std::array<T, layout::kPer> parts;
-      for (int k = 0; k < layout::kPer; ++k) {
+    } else {
+      typename layout::elements parts;
+      for (int k = 0; k < layout::kElements; ++k) {
         TAPA_STREAM_UNROLL
         parts[k] = s.read();
       }
-      // Wrapping U also permits bit_cast to return a C array value.
-      const auto value = ::tapa::bit_cast<std::array<U, 1>>(parts);
-      bulk_copy(dst[i], value[0]);
-    }
-  } else {
-    for (int i = 0; i < n; i += layout::kPer) {
-      TAPA_STREAM_PIPELINE
-      const auto values =
-          ::tapa::bit_cast<std::array<U, layout::kPer>>(s.read());
-      for (int k = 0; k < layout::kPer; ++k) {
+      const auto values = ::tapa::bit_cast<typename layout::values>(parts);
+      for (int k = 0; k < layout::kValues; ++k) {
         TAPA_STREAM_UNROLL
         bulk_copy(dst[i + k], values[k]);
       }
@@ -112,31 +103,21 @@ template <typename T, typename U, typename Stream>
 void bulk_write(Stream& s, const U* src, int n) {
   TAPA_STREAM_INLINE
   using layout = bulk_layout<T, U>;
-  if constexpr (std::is_same<T, U>::value) {
-    for (int i = 0; i < n; ++i) {
-      TAPA_STREAM_PIPELINE
+  for (int i = 0; i < n; i += layout::kValues) {
+    TAPA_STREAM_PIPELINE
+    if constexpr (std::is_same<T, U>::value) {
       s.write(src[i]);
-    }
-  } else if constexpr (layout::kWide) {
-    for (int i = 0; i < n; ++i) {
-      TAPA_STREAM_PIPELINE
-      std::array<U, 1> value;
-      bulk_copy(value[0], src[i]);
-      const auto parts = ::tapa::bit_cast<std::array<T, layout::kPer>>(value);
-      for (int k = 0; k < layout::kPer; ++k) {
-        TAPA_STREAM_UNROLL
-        s.write(parts[k]);
-      }
-    }
-  } else {
-    for (int i = 0; i < n; i += layout::kPer) {
-      TAPA_STREAM_PIPELINE
-      std::array<U, layout::kPer> values;
-      for (int k = 0; k < layout::kPer; ++k) {
+    } else {
+      typename layout::values values;
+      for (int k = 0; k < layout::kValues; ++k) {
         TAPA_STREAM_UNROLL
         bulk_copy(values[k], src[i + k]);
       }
-      s.write(::tapa::bit_cast<T>(values));
+      const auto parts = ::tapa::bit_cast<typename layout::elements>(values);
+      for (int k = 0; k < layout::kElements; ++k) {
+        TAPA_STREAM_UNROLL
+        s.write(parts[k]);
+      }
     }
   }
 }

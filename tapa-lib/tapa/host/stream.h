@@ -289,6 +289,14 @@ inline std::string stream_log_name(const char* function,
   return name.empty() ? name : join_path(instance_path(function), name);
 }
 
+template <typename T, typename U>
+void check_bulk_count(int n) {
+  constexpr int kValues = bulk_layout<T, U>::kValues;
+  CHECK(n <= 0 || n % kValues == 0)
+      << "a bulk transfer must cover whole stream elements, got " << n
+      << " values with " << kValues << " per element";
+}
+
 template <typename T>
 class basic_stream {
  public:
@@ -532,6 +540,7 @@ class istream : virtual public internal::basic_stream<T> {
   /// elements byte for byte (see `internal::bulk_layout`).
   template <typename U>
   void read(U* dst, int n) {
+    internal::check_bulk_count<T, U>(n);
     internal::bulk_read<T>(*this, dst, n);
   }
 
@@ -615,6 +624,7 @@ class ostream : virtual public internal::basic_stream<T> {
   /// elements byte for byte (see `internal::bulk_layout`).
   template <typename U>
   void write(const U* src, int n) {
+    internal::check_bulk_count<T, U>(n);
     internal::bulk_write<T>(*this, src, n);
   }
 
