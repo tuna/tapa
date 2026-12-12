@@ -7,7 +7,7 @@ use tapa_ir::transforms::FlatProjection;
 use tapa_ir::{
     floorplanned_fifo_storage_depth, global_controller_instance_name,
     local_controller_instance_name, scope_controller_instance_name, Area, AxiEndpoint,
-    ControlChannel, FrameChannel, MemoryBank, TaskGraph,
+    ControlChannel, EndpointRef, FifoBindings, FifoEndpoint, MemoryBank, TaskGraph,
 };
 
 use crate::graph::floor_graph::{
@@ -43,7 +43,7 @@ pub(super) struct FloorGraphBuilder {
     vertices: Vec<Vertex>,
     index: HashMap<String, usize>,
     /// (definition name, instance index) → vertex index, for endpoint resolution.
-    task_endpoints: HashMap<(String, u32), usize>,
+    task_endpoints: HashMap<EndpointRef, usize>,
     /// `(low, high)` endpoint pair → the widths flowing low→high and high→low.
     placement_widths: BTreeMap<(usize, usize), DirectedWidth>,
     co_located: Vec<CoLocatedInstance>,
@@ -91,7 +91,7 @@ impl FloorGraphBuilder {
             }
             self.index.insert(name.clone(), vertex_index);
             self.task_endpoints
-                .insert((def_name.to_owned(), inst_idx), vertex_index);
+                .insert(EndpointRef(def_name.to_owned(), inst_idx), vertex_index);
             self.vertices.push(Vertex {
                 name,
                 area,
@@ -130,41 +130,43 @@ impl FloorGraphBuilder {
         top: &tapa_ir::Task,
     ) -> Result<Vec<Stream>, GraphError> {
         let mut streams = Vec::new();
-        let fifo_widths = index_fifo_arg_widths(flat, top);
-        for (fifo_name, fifo) in &top.fifos {
-            let channel = flat.frame_channel(top, fifo_name);
-            if fifo.depth.is_none() && channel.is_none() {
+        for (fifo_name, fifo) in flat.fifo_bindings(top) {
+            let depth = fifo.stream_depth();
+            if depth.is_none() && fifo.frame.is_none() {
                 continue; // external passthrough FIFO — not a placed instance
             }
-            let data_width = resolve_fifo_data_width(&fifo_widths, fifo_name)?;
+            let data_width = resolve_fifo_data_width(&fifo, fifo_name)?;
             let physical_width = data_width
                 .checked_add(2) // valid/write and ready/full_n
-                .ok_or_else(|| GraphError::UnresolvedFifoWidth(fifo_name.clone()))?;
+                .ok_or_else(|| GraphError::UnresolvedFifoWidth(fifo_name.to_owned()))?;
 
-            // A present endpoint reference must resolve; `None` alone marks
-            // a deliberately one-sided (e.g. external) stream.
-            let src = resolve_fifo_endpoint(
-                &self.task_endpoints,
-                fifo_name,
-                "producer",
-                fifo.produced_by.as_ref(),
-            )?;
-            let dst = resolve_fifo_endpoint(
-                &self.task_endpoints,
-                fifo_name,
-                "consumer",
-                fifo.consumed_by.as_ref(),
-            )?;
+            // A missing endpoint is external. A declared one must resolve.
+            let vertex = |role, end: Option<FifoEndpoint<'_>>| {
+                let Some(end) = end else { return Ok(None) };
+                let key = end.reference;
+                self.task_endpoints
+                    .get(key)
+                    .copied()
+                    .map(Some)
+                    .ok_or_else(|| GraphError::DanglingFifoEndpoint {
+                        fifo: fifo_name.to_owned(),
+                        role,
+                        definition: key.0.clone(),
+                        index: key.1,
+                    })
+            };
+            let src = vertex("producer", fifo.producer)?;
+            let dst = vertex("consumer", fifo.consumer)?;
             let host = dst
                 .or(src)
-                .ok_or_else(|| GraphError::UnanchoredFifo(fifo_name.clone()))?;
+                .ok_or_else(|| GraphError::UnanchoredFifo(fifo_name.to_owned()))?;
 
-            if let Some(channel) = channel {
+            if let Some(channel) = fifo.frame {
                 let banks = channel
                     .banks
                     .checked_mul(channel.frame)
                     .map(|depth| ram_area(data_width, depth))
-                    .ok_or_else(|| GraphError::ResourceOverflow(fifo_name.clone()))?;
+                    .ok_or_else(|| GraphError::ResourceOverflow(fifo_name.to_owned()))?;
                 let ends = [
                     (channel.producer_view, src, dst),
                     (channel.consumer_view, dst, src),
@@ -175,7 +177,7 @@ impl FloorGraphBuilder {
                         continue;
                     };
                     self.charge(end, banks, fifo_name)?;
-                    if let (Some(other), Some(_)) = (other, fifo.depth) {
+                    if let (Some(other), Some(_)) = (other, depth) {
                         self.co_located.push(CoLocatedInstance {
                             name: half,
                             host: end,
@@ -186,34 +188,23 @@ impl FloorGraphBuilder {
             }
             // A frame channel on the top's own stream has one end, the frame
             // port it sits with.
-            let Some(depth) = fifo.depth else {
-                self.co_located.push(CoLocatedInstance {
-                    name: fifo_name.clone(),
+            if let Some(depth) = depth {
+                self.charge(
                     host,
-                    apart_from: None,
-                });
-                continue;
-            };
-            let depth = if channel.is_some() {
-                FrameChannel::COPY_DEPTH
-            } else {
-                depth
-            };
-            self.charge(
-                host,
-                fifo_area(data_width, floorplanned_fifo_storage_depth(depth)),
-                fifo_name,
-            )?;
+                    fifo_area(data_width, floorplanned_fifo_storage_depth(depth)),
+                    fifo_name,
+                )?;
+            }
             self.co_located.push(CoLocatedInstance {
-                name: fifo_name.clone(),
+                name: fifo_name.to_owned(),
                 host,
                 apart_from: None,
             });
 
-            if let (Some(src), Some(dst)) = (src, dst) {
+            if let (Some(src), Some(dst), Some(depth)) = (src, dst, depth) {
                 if src != dst {
                     streams.push(Stream {
-                        link: fifo_name.clone(),
+                        link: fifo_name.to_owned(),
                         src,
                         dst,
                         width: physical_width,
@@ -221,7 +212,7 @@ impl FloorGraphBuilder {
                         depth,
                     });
                     self.add_placement_width(src, dst, physical_width)
-                        .ok_or_else(|| GraphError::PlacementWidthOverflow(fifo_name.clone()))?;
+                        .ok_or_else(|| GraphError::PlacementWidthOverflow(fifo_name.to_owned()))?;
                 }
             }
         }
@@ -443,7 +434,7 @@ impl FloorGraphBuilder {
                 .tasks
                 .get(definition)
                 .ok_or_else(|| GraphError::MissingTaskDef(definition.to_owned()))?;
-            let child = self.task_endpoints[&(definition.to_owned(), endpoint_index)];
+            let child = self.task_endpoints[&EndpointRef(definition.to_owned(), endpoint_index)];
             self.co_located.push(CoLocatedInstance {
                 name: local_controller_instance_name(&canonical),
                 host: child,
@@ -630,91 +621,23 @@ fn bank_terminal_name(bank: MemoryBank) -> String {
     }
 }
 
-/// One FIFO's endpoint port widths gathered from the bound instance args.
-#[derive(Debug, Clone, Copy, Default)]
-pub(super) struct FifoArgWidths {
-    producer: Option<u32>,
-    consumer: Option<u32>,
-}
-
-/// Gather every FIFO's producer/consumer port widths in one pass over the
-/// bound args. The producer is the authoritative side: codegen sizes the FIFO
-/// RTL from the producer's `_dout` port.
-pub(super) fn index_fifo_arg_widths<'a>(
-    flat: &'a TaskGraph,
-    top: &'a tapa_ir::Task,
-) -> BTreeMap<&'a str, FifoArgWidths> {
-    let mut index = BTreeMap::<&str, FifoArgWidths>::new();
-    for binding in flat.bindings(top) {
-        if !binding.argument.cat.is_stream() {
-            continue;
-        }
-        let (Some(port), Some(fifo)) = (binding.port, binding.argument.name()) else {
-            continue;
-        };
-        let entry = index.entry(fifo).or_default();
-        let side = if binding.argument.cat.is_output_stream() {
-            &mut entry.producer
-        } else {
-            &mut entry.consumer
-        };
-        // Preserve the first binding on each side for incomplete topology.
-        side.get_or_insert(port.width);
-    }
-    index
-}
-
-/// Resolve one declared FIFO endpoint to its task vertex. `None` marks a
-/// deliberately one-sided stream; a present but unresolvable reference is
-/// malformed IR and fails rather than silently dropping the connection.
-pub(super) fn resolve_fifo_endpoint(
-    endpoints: &HashMap<(String, u32), usize>,
-    fifo_name: &str,
-    role: &'static str,
-    endpoint: Option<&tapa_ir::EndpointRef>,
-) -> Result<Option<usize>, GraphError> {
-    endpoint
-        .map(|reference| {
-            let key = (reference.0.clone(), reference.1);
-            endpoints
-                .get(&key)
-                .copied()
-                .ok_or_else(|| GraphError::DanglingFifoEndpoint {
-                    fifo: fifo_name.to_string(),
-                    role,
-                    definition: reference.0.clone(),
-                    index: reference.1,
-                })
-        })
-        .transpose()
-}
-
 /// The FIFO storage width (payload + 1 eot bit, matching
 /// `tapa_protocol::stream_data_wire_width`), resolved from the producer's
 /// port and cross-checked against the consumer's when both are bound.
-pub(super) fn resolve_fifo_data_width(
-    index: &BTreeMap<&str, FifoArgWidths>,
-    fifo_name: &str,
-) -> Result<u32, GraphError> {
-    let widths = index.get(fifo_name).copied().unwrap_or_default();
-    let payload = match (widths.producer, widths.consumer) {
-        (Some(producer), Some(consumer)) => {
-            if producer != consumer {
-                return Err(GraphError::FifoWidthMismatch {
-                    fifo: fifo_name.to_string(),
-                    producer,
-                    consumer,
-                });
-            }
-            producer
+fn resolve_fifo_data_width(fifo: &FifoBindings<'_>, fifo_name: &str) -> Result<u32, GraphError> {
+    if let (Some(producer), Some(consumer)) = (fifo.producer_width, fifo.consumer_width) {
+        if producer != consumer {
+            return Err(GraphError::FifoWidthMismatch {
+                fifo: fifo_name.to_owned(),
+                producer,
+                consumer,
+            });
         }
-        (Some(producer), None) => producer,
-        (None, Some(consumer)) => consumer,
-        (None, None) => return Err(GraphError::UnresolvedFifoWidth(fifo_name.to_string())),
-    };
-    payload
-        .checked_add(1)
-        .ok_or_else(|| GraphError::UnresolvedFifoWidth(fifo_name.to_string()))
+    }
+    fifo.producer_width
+        .or(fifo.consumer_width)
+        .and_then(|width| width.checked_add(1))
+        .ok_or_else(|| GraphError::UnresolvedFifoWidth(fifo_name.to_owned()))
 }
 
 #[cfg(test)]
@@ -799,7 +722,7 @@ mod tests {
         let area = |name: &str| graph.vertex(graph.index_of(name).expect(name)).area;
         let copy = fifo_area(
             33,
-            floorplanned_fifo_storage_depth(FrameChannel::COPY_DEPTH),
+            floorplanned_fifo_storage_depth(tapa_ir::FrameChannel::COPY_DEPTH),
         );
         let three_banks = ram_area(33, 3 * 512);
         let two_banks = ram_area(33, 2 * 512);

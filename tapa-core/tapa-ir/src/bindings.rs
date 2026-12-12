@@ -1,7 +1,9 @@
 //! Borrowed logical connections shared by graph consumers.
 
-use crate::interconnect::EndpointRole;
-use crate::{Arg, EndpointRef, Port, Task, TaskGraph};
+use std::collections::BTreeMap;
+
+use crate::task::{Invocation, PortDeclarations};
+use crate::{Arg, EndpointRef, FrameChannel, InterconnectDefinition, Port, Task, TaskGraph};
 
 /// A child's bound argument and its declaration, when metadata is available.
 #[derive(Debug, Clone, Copy)]
@@ -21,56 +23,133 @@ pub struct FifoEndpoint<'a> {
     pub binding: Option<PortBinding<'a>>,
 }
 
-impl<'a> PortBinding<'a> {
-    fn new(definition: Option<&'a Task>, port_name: &'a str, argument: &'a Arg) -> Self {
-        Self {
-            port_name,
-            argument,
-            port: definition.and_then(|task| task.port(port_name)),
-        }
+/// One stream's declaration, resolved ends, and physical channel shape.
+///
+/// Endpoint metadata may be absent even when a child binds a port. Keep
+/// the first known width per direction independently of that metadata.
+#[derive(Debug, Clone, Copy)]
+pub struct FifoBindings<'a> {
+    pub definition: &'a InterconnectDefinition,
+    /// The corresponding parent port of an external stream, if present.
+    pub port: Option<&'a Port>,
+    pub producer: Option<FifoEndpoint<'a>>,
+    pub consumer: Option<FifoEndpoint<'a>>,
+    pub producer_width: Option<u32>,
+    pub consumer_width: Option<u32>,
+    /// A frame channel if either end moves frames by view.
+    pub frame: Option<FrameChannel>,
+}
+
+impl FifoBindings<'_> {
+    /// An internal stream's element FIFO depth. A split frame channel
+    /// sends elements between the banks over a short copy FIFO.
+    #[must_use]
+    pub fn stream_depth(&self) -> Option<u32> {
+        let depth = self.definition.depth?;
+        Some(self.frame.map_or(depth, |_| FrameChannel::COPY_DEPTH))
     }
 }
 
 impl TaskGraph {
     /// Child bindings in definition, instance, and argument order.
-    pub fn bindings<'a>(&'a self, parent: &'a Task) -> impl Iterator<Item = PortBinding<'a>> {
-        parent.invocations().flat_map(move |(child, _, instance)| {
-            let definition = self.tasks.get(child);
-            instance
-                .args
-                .iter()
-                .map(move |(port, arg)| PortBinding::new(definition, port, arg))
+    pub fn bindings<'a>(
+        &'a self,
+        parent: &'a Task,
+    ) -> impl Iterator<Item = (Invocation<'a>, PortBinding<'a>)> {
+        let mut declarations = PortDeclarations::default();
+        for name in parent.tasks.keys() {
+            if let Some(child) = self.tasks.get(name) {
+                declarations.add(name, child);
+            }
+        }
+        parent.arguments().map(move |(call, port_name, argument)| {
+            (
+                call,
+                PortBinding {
+                    port_name,
+                    argument,
+                    port: declarations.port(call.0, port_name),
+                },
+            )
         })
     }
 
-    /// Resolve the argument that drives or drains this FIFO, even when both
-    /// endpoints belong to the same instance. `None` denotes an
-    /// external end; a present reference remains present even when metadata
-    /// cannot be resolved, so consumers can apply their own error/fallback policy.
+    /// Resolve all FIFOs in declaration order.
+    ///
+    /// To inspect a single stream, look it up by name in this map. Its
+    /// `producer`, `consumer` and `frame` fields describe both ends and any
+    /// frame channel, including views that pass through an upper task.
+    /// A missing endpoint is external. A declared endpoint stays present
+    /// even if its task, instance or argument cannot be resolved.
     #[must_use]
-    pub fn fifo_endpoint<'a>(
-        &'a self,
-        parent: &'a Task,
-        fifo_name: &str,
-        role: EndpointRole,
-    ) -> Option<FifoEndpoint<'a>> {
-        let reference = parent.fifos.get(fifo_name)?.endpoint(role)?;
-        let task = self.tasks.get(&reference.0);
-        let binding = parent
-            .tasks
-            .get(&reference.0)
-            .and_then(|instances| instances.get(reference.1 as usize))
-            .and_then(|instance| {
-                instance
-                    .args
-                    .iter()
-                    .find(|(_, arg)| arg.stream_endpoint() == Some((fifo_name, role)))
-            })
-            .map(|(name, arg)| PortBinding::new(task, name, arg));
-        Some(FifoEndpoint {
+    pub fn fifo_bindings<'a>(&'a self, parent: &'a Task) -> BTreeMap<&'a str, FifoBindings<'a>> {
+        if parent.fifos.is_empty() {
+            return BTreeMap::new();
+        }
+        let port = parent.indexed_ports();
+        let endpoint = |reference: &'a EndpointRef| FifoEndpoint {
             reference,
-            task,
-            binding,
+            task: self.tasks.get(&reference.0),
+            binding: None,
+        };
+        let mut fifos = BTreeMap::new();
+        for (name, fifo) in &parent.fifos {
+            fifos.insert(
+                name.as_str(),
+                FifoBindings {
+                    definition: fifo,
+                    port: port(name),
+                    producer: fifo.produced_by.as_ref().map(endpoint),
+                    consumer: fifo.consumed_by.as_ref().map(endpoint),
+                    producer_width: None,
+                    consumer_width: None,
+                    frame: None,
+                },
+            );
+        }
+        for ((child, index, _), binding) in self.bindings(parent) {
+            let Some((name, role)) = binding.argument.stream_endpoint() else {
+                continue;
+            };
+            let Some(fifo) = fifos.get_mut(name) else {
+                continue;
+            };
+            let (end, width) = role.select(
+                (&mut fifo.producer, &mut fifo.producer_width),
+                (&mut fifo.consumer, &mut fifo.consumer_width),
+            );
+            if let Some(port) = binding.port {
+                width.get_or_insert(port.width);
+            }
+            // Feedback can bind both directions of the same instance.
+            if let Some(end) = end {
+                if end.reference.0 == child && end.reference.1 as usize == index {
+                    end.binding.get_or_insert(binding);
+                }
+            }
+        }
+        for fifo in fifos.values_mut() {
+            fifo.frame = self.frame_channel(fifo);
+        }
+        fifos
+    }
+
+    /// Only a view changes the channel, not an ordinary framed leaf stream.
+    fn frame_channel(&self, fifo: &FifoBindings<'_>) -> Option<FrameChannel> {
+        let view = |end: FifoEndpoint<'_>| {
+            let binding = end.binding?;
+            self.reached_frame(&end.reference.0, binding.port_name, binding.port?, false)
+        };
+        let producer = fifo.producer.and_then(view);
+        let consumer = fifo.consumer.and_then(view);
+        let frame = producer.or(consumer)?;
+        // A stream the task takes rather than declares has no depth.
+        let depth = fifo.definition.depth.unwrap_or(0);
+        Some(FrameChannel {
+            frame,
+            banks: depth.checked_div(frame)?.max(2),
+            producer_view: producer.is_some(),
+            consumer_view: consumer.is_some(),
         })
     }
 }

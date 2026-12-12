@@ -5,10 +5,7 @@ use std::collections::BTreeMap;
 use crate::error::CodegenError;
 use crate::rtl_state::routing_id_bits;
 use crate::state::ModuleTable;
-use tapa_ir::interconnect::EndpointRole;
-use tapa_ir::{
-    floorplanned_fifo_storage_depth, FloorplanResult, InterconnectDefinition, RoutedChannel,
-};
+use tapa_ir::{floorplanned_fifo_storage_depth, FifoBindings, FloorplanResult, RoutedChannel};
 
 use super::frames::{
     build_frame_channel_instance, declare_frame_channel_wires, frame_channel, join_streams,
@@ -29,26 +26,20 @@ pub(super) fn stream_crossings(
     graph: &tapa_ir::TaskGraph,
     floorplan: &FloorplanResult,
 ) -> Result<BTreeMap<String, u32>, CodegenError> {
-    let top = &graph.tasks[&graph.top];
+    let streams = graph.fifo_bindings(&graph.tasks[&graph.top]);
     let mut levels = BTreeMap::new();
     for route in &floorplan.routes {
         let RoutedChannel::Stream { fifo } = &route.channel else {
             continue;
         };
-        let depth = top
-            .fifos
-            .get(fifo)
-            .and_then(|fifo| fifo.depth)
+        let depth = streams
+            .get(fifo.as_str())
+            .and_then(FifoBindings::stream_depth)
             .ok_or_else(|| {
                 super::invalid_floorplan(format!(
                     "stream route names unknown internal FIFO `{fifo}`"
                 ))
             })?;
-        let depth = if graph.frame_channel(top, fifo).is_some() {
-            tapa_ir::FrameChannel::COPY_DEPTH
-        } else {
-            depth
-        };
         let describe = || format!("stream `{fifo}`");
         let (source, destination) = super::route_endpoints(&route.route, describe)?;
         if source == destination {
@@ -235,7 +226,7 @@ pub(super) enum Channel {
     External,
 }
 
-pub(super) type Channels<'a> = BTreeMap<&'a str, (&'a InterconnectDefinition, Channel)>;
+pub(super) type Channels<'a> = BTreeMap<&'a str, (FifoBindings<'a>, Channel)>;
 
 /// Instantiate the storage before any external interface adapters.
 pub(super) fn instantiate_fifos<'a>(
@@ -247,14 +238,14 @@ pub(super) fn instantiate_fifos<'a>(
 ) -> Result<Channels<'a>, CodegenError> {
     let task = &graph.tasks[task_name];
     let mut channels = Channels::new();
-    for (name, fifo) in &task.fifos {
+    for (name, fifo) in graph.fifo_bindings(task) {
         let level = stream_levels.get(name).copied();
         let add_fifo = |modules: &mut ModuleTable, width, depth, level| {
             if let Some(mm) = modules.get_mut(task_name) {
                 mm.add_instance(build_fifo_instance(name, width, depth, floorplanned, level));
             }
         };
-        let channel = if let Some(channel) = frame_channel(graph, modules, task, name, fifo)? {
+        let channel = if let Some(channel) = frame_channel(modules, name, &fifo)? {
             if let Some(mm) = modules.get_mut(task_name) {
                 for part in channel.parts(level.is_some()) {
                     mm.add_instance(build_frame_channel_instance(name, &channel, part));
@@ -272,8 +263,8 @@ pub(super) fn instantiate_fifos<'a>(
                 channel,
                 split: level.is_some(),
             }
-        } else if let Some(port) = task
-            .port(name)
+        } else if let Some(port) = fifo
+            .port
             .filter(|p| task_name == graph.top && p.ring.is_some())
         {
             // The ring mover supplies the other end of this ordinary FIFO.
@@ -283,17 +274,17 @@ pub(super) fn instantiate_fifos<'a>(
                 element_width: port.width,
                 wire_width,
             }
-        } else if let Some(depth) = fifo.depth {
-            let producer = graph
-                .fifo_endpoint(task, name, EndpointRole::Producer)
-                .ok_or_else(|| CodegenError::FifoWidthUnresolved(name.clone()))?;
+        } else if let Some(depth) = fifo.definition.depth {
+            let producer = fifo
+                .producer
+                .ok_or_else(|| CodegenError::FifoWidthUnresolved(name.to_owned()))?;
             let wire_width = resolve_fifo_width(modules, &producer, name)?;
             add_fifo(modules, wire_width, depth, level);
             Channel::Buffered { wire_width }
         } else {
             Channel::External
         };
-        channels.insert(name.as_str(), (fifo, channel));
+        channels.insert(name, (fifo, channel));
     }
     Ok(channels)
 }
@@ -361,11 +352,10 @@ pub(super) fn connect_fifos(
     task_name: &str,
     channels: &Channels<'_>,
 ) -> Result<(), CodegenError> {
-    let task = &graph.tasks[task_name];
     let top = task_name == graph.top;
     let axis = crate::uses_axis(graph, task_name);
     for (&name, (fifo, channel)) in channels {
-        let input = fifo.consumed_by.is_some();
+        let input = fifo.consumer.is_some();
         let base = sanitize_array_name(name);
         let width = match channel {
             Channel::Buffered { wire_width } => input.then_some(*wire_width),
@@ -385,11 +375,11 @@ pub(super) fn connect_fifos(
             }
             continue;
         }
-        if fifo.depth.is_some() {
+        if fifo.definition.depth.is_some() {
             continue;
         }
-        let port = task
-            .port(name)
+        let port = fifo
+            .port
             .ok_or_else(|| CodegenError::FifoWidthUnresolved(name.to_owned()))?;
         if top && port.ring.is_some() {
             continue;
@@ -625,12 +615,9 @@ mod tests {
 
         let design = &state.design;
         let top = &design.tasks["top"];
-        let narrow = design
-            .fifo_endpoint(top, "narrow_fifo", EndpointRole::Producer)
-            .unwrap();
-        let wide = design
-            .fifo_endpoint(top, "wide_fifo", EndpointRole::Producer)
-            .unwrap();
+        let fifos = design.fifo_bindings(top);
+        let narrow = fifos["narrow_fifo"].producer.unwrap();
+        let wide = fifos["wide_fifo"].producer.unwrap();
         assert_eq!(
             resolve_fifo_width(&state.module_map, &narrow, "narrow_fifo").unwrap(),
             9
@@ -712,9 +699,8 @@ mod tests {
         }));
         let state = TopologyWithRtl::new(program);
         let top = &state.design.tasks["top"];
-        let producer = state
-            .design
-            .fifo_endpoint(top, "orphan_fifo", EndpointRole::Producer)
+        let producer = state.design.fifo_bindings(top)["orphan_fifo"]
+            .producer
             .unwrap();
         let err = resolve_fifo_width(&state.module_map, &producer, "orphan_fifo")
             .expect_err("mmap-only producer has no stream width");

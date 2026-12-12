@@ -40,7 +40,7 @@ impl Arg {
 /// Producer or consumer reference: `[task_name, instance_index]`.
 ///
 /// In the JSON this is a two-element array `["TaskName", 0]`.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Hash)]
 pub struct EndpointRef(pub String, pub u32);
 
 /// A FIFO / stream interconnect definition within an upper task.

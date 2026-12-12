@@ -14,9 +14,8 @@
 
 use std::collections::BTreeMap;
 
-use tapa_ir::interconnect::EndpointRole;
 use tapa_ir::port::ArgCategory;
-use tapa_ir::{frame_channel_half_instance_names, InterconnectDefinition, Task, TaskGraph};
+use tapa_ir::{frame_channel_half_instance_names, FifoBindings, Task, TaskGraph};
 use tapa_protocol::{
     frame_signal_width, frame_signals, stream_ports, FrameSignal, PortDir, StreamPort,
     FRAME_BANK_BITS, HANDSHAKE_CLK, HANDSHAKE_RST, ISTREAM_PORTS, OSTREAM_PORTS,
@@ -39,27 +38,24 @@ pub(super) struct FrameChannel {
     pub(super) copy_width: u32,
 }
 
-/// The frame channel `fifo_name` of `task` is, or `None` for a FIFO (see
-/// [`TaskGraph::frame_channel`]); the banks must fit the `FRAME_BANK_BITS`
-/// token.
+/// Resolve the frame channel's RTL widths. The banks must fit the
+/// `FRAME_BANK_BITS` token.
 pub(super) fn frame_channel(
-    graph: &TaskGraph,
     modules: &ModuleTable,
-    task: &Task,
     fifo_name: &str,
-    fifo: &InterconnectDefinition,
+    fifo: &FifoBindings<'_>,
 ) -> Result<Option<FrameChannel>, CodegenError> {
-    let Some(shape) = graph.frame_channel(task, fifo_name) else {
+    let Some(shape) = fifo.frame else {
         return Ok(None);
     };
     let ports: Vec<_> = [
-        (shape.producer_view, EndpointRole::Producer),
-        (shape.consumer_view, EndpointRole::Consumer),
+        (shape.producer_view, fifo.producer),
+        (shape.consumer_view, fifo.consumer),
     ]
     .into_iter()
     .filter(|(view, _)| *view)
     .filter_map(|(_, end)| {
-        let end = graph.fifo_endpoint(task, fifo_name, end)?;
+        let end = end?;
         Some((
             end.binding?,
             modules.get(&end.reference.0).map(|mm| &mm.inner),
@@ -91,7 +87,7 @@ pub(super) fn frame_channel(
             problem: format!(
                 "its depth {} holds {} frames of {}, and a frame channel holds \
                  at most {}",
-                fifo.depth.unwrap_or(0),
+                fifo.definition.depth.unwrap_or(0),
                 shape.banks,
                 shape.frame,
                 1u32 << FRAME_BANK_BITS

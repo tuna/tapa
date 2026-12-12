@@ -984,6 +984,50 @@ pub fn tapa_ir::aie::MemoryCrossing::from(T) -> T
 impl<T> serde_core::de::DeserializeOwned for tapa_ir::aie::MemoryCrossing where T: for<'de> serde_core::de::Deserialize<'de>
 pub const tapa_ir::aie::PLIO_WIDTHS: [u32; 3]
 pub mod tapa_ir::bindings
+pub struct tapa_ir::bindings::FifoBindings<'a>
+pub tapa_ir::bindings::FifoBindings::consumer: core::option::Option<tapa_ir::bindings::FifoEndpoint<'a>>
+pub tapa_ir::bindings::FifoBindings::consumer_width: core::option::Option<u32>
+pub tapa_ir::bindings::FifoBindings::definition: &'a tapa_ir::interconnect::InterconnectDefinition
+pub tapa_ir::bindings::FifoBindings::frame: core::option::Option<tapa_ir::graph::FrameChannel>
+pub tapa_ir::bindings::FifoBindings::port: core::option::Option<&'a tapa_ir::port::Port>
+pub tapa_ir::bindings::FifoBindings::producer: core::option::Option<tapa_ir::bindings::FifoEndpoint<'a>>
+pub tapa_ir::bindings::FifoBindings::producer_width: core::option::Option<u32>
+impl tapa_ir::bindings::FifoBindings<'_>
+pub fn tapa_ir::bindings::FifoBindings<'_>::stream_depth(&self) -> core::option::Option<u32>
+impl<'a> core::clone::Clone for tapa_ir::bindings::FifoBindings<'a>
+pub fn tapa_ir::bindings::FifoBindings<'a>::clone(&self) -> tapa_ir::bindings::FifoBindings<'a>
+impl<'a> core::fmt::Debug for tapa_ir::bindings::FifoBindings<'a>
+pub fn tapa_ir::bindings::FifoBindings<'a>::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl<'a> core::marker::Copy for tapa_ir::bindings::FifoBindings<'a>
+impl<'a> core::marker::Freeze for tapa_ir::bindings::FifoBindings<'a>
+impl<'a> core::marker::Send for tapa_ir::bindings::FifoBindings<'a>
+impl<'a> core::marker::Sync for tapa_ir::bindings::FifoBindings<'a>
+impl<'a> core::marker::Unpin for tapa_ir::bindings::FifoBindings<'a>
+impl<'a> core::marker::UnsafeUnpin for tapa_ir::bindings::FifoBindings<'a>
+impl<'a> core::panic::unwind_safe::RefUnwindSafe for tapa_ir::bindings::FifoBindings<'a>
+impl<'a> core::panic::unwind_safe::UnwindSafe for tapa_ir::bindings::FifoBindings<'a>
+impl<T, U> core::convert::Into<U> for tapa_ir::bindings::FifoBindings<'a> where U: core::convert::From<T>
+pub fn tapa_ir::bindings::FifoBindings<'a>::into(self) -> U
+impl<T, U> core::convert::TryFrom<U> for tapa_ir::bindings::FifoBindings<'a> where U: core::convert::Into<T>
+pub type tapa_ir::bindings::FifoBindings<'a>::Error = core::convert::Infallible
+pub fn tapa_ir::bindings::FifoBindings<'a>::try_from(U) -> core::result::Result<T, <T as core::convert::TryFrom<U>>::Error>
+impl<T, U> core::convert::TryInto<U> for tapa_ir::bindings::FifoBindings<'a> where U: core::convert::TryFrom<T>
+pub type tapa_ir::bindings::FifoBindings<'a>::Error = <U as core::convert::TryFrom<T>>::Error
+pub fn tapa_ir::bindings::FifoBindings<'a>::try_into(self) -> core::result::Result<U, <U as core::convert::TryFrom<T>>::Error>
+impl<T> alloc::borrow::ToOwned for tapa_ir::bindings::FifoBindings<'a> where T: core::clone::Clone
+pub type tapa_ir::bindings::FifoBindings<'a>::Owned = T
+pub fn tapa_ir::bindings::FifoBindings<'a>::clone_into(&self, &mut T)
+pub fn tapa_ir::bindings::FifoBindings<'a>::to_owned(&self) -> T
+impl<T> core::any::Any for tapa_ir::bindings::FifoBindings<'a> where T: 'static + ?core::marker::Sized
+pub fn tapa_ir::bindings::FifoBindings<'a>::type_id(&self) -> core::any::TypeId
+impl<T> core::borrow::Borrow<T> for tapa_ir::bindings::FifoBindings<'a> where T: ?core::marker::Sized
+pub fn tapa_ir::bindings::FifoBindings<'a>::borrow(&self) -> &T
+impl<T> core::borrow::BorrowMut<T> for tapa_ir::bindings::FifoBindings<'a> where T: ?core::marker::Sized
+pub fn tapa_ir::bindings::FifoBindings<'a>::borrow_mut(&mut self) -> &mut T
+impl<T> core::clone::CloneToUninit for tapa_ir::bindings::FifoBindings<'a> where T: core::clone::Clone
+pub unsafe fn tapa_ir::bindings::FifoBindings<'a>::clone_to_uninit(&self, *mut u8)
+impl<T> core::convert::From<T> for tapa_ir::bindings::FifoBindings<'a>
+pub fn tapa_ir::bindings::FifoBindings<'a>::from(T) -> T
 pub struct tapa_ir::bindings::FifoEndpoint<'a>
 pub tapa_ir::bindings::FifoEndpoint::binding: core::option::Option<tapa_ir::bindings::PortBinding<'a>>
 pub tapa_ir::bindings::FifoEndpoint::reference: &'a tapa_ir::interconnect::EndpointRef
@@ -2377,10 +2421,9 @@ pub tapa_ir::graph::TaskGraph::target: tapa_ir::target::Target
 pub tapa_ir::graph::TaskGraph::tasks: alloc::collections::btree::map::BTreeMap<alloc::string::String, tapa_ir::task::Task>
 pub tapa_ir::graph::TaskGraph::top: alloc::string::String
 impl tapa_ir::graph::TaskGraph
-pub fn tapa_ir::graph::TaskGraph::bindings<'a>(&'a self, &'a tapa_ir::task::Task) -> impl core::iter::traits::iterator::Iterator<Item = tapa_ir::bindings::PortBinding<'a>>
-pub fn tapa_ir::graph::TaskGraph::fifo_endpoint<'a>(&'a self, &'a tapa_ir::task::Task, &str, tapa_ir::interconnect::EndpointRole) -> core::option::Option<tapa_ir::bindings::FifoEndpoint<'a>>
+pub fn tapa_ir::graph::TaskGraph::bindings<'a>(&'a self, &'a tapa_ir::task::Task) -> impl core::iter::traits::iterator::Iterator<Item = (tapa_ir::task::Invocation<'a>, tapa_ir::bindings::PortBinding<'a>)>
+pub fn tapa_ir::graph::TaskGraph::fifo_bindings<'a>(&'a self, &'a tapa_ir::task::Task) -> alloc::collections::btree::map::BTreeMap<&'a str, tapa_ir::bindings::FifoBindings<'a>>
 impl tapa_ir::graph::TaskGraph
-pub fn tapa_ir::graph::TaskGraph::frame_channel(&self, &tapa_ir::task::Task, &str) -> core::option::Option<tapa_ir::graph::FrameChannel>
 pub fn tapa_ir::graph::TaskGraph::from_json(&str) -> core::result::Result<Self, tapa_ir::ParseError>
 pub fn tapa_ir::graph::TaskGraph::rings(&self) -> alloc::vec::Vec<tapa_ir::graph::Ring>
 pub fn tapa_ir::graph::TaskGraph::try_summarize_hierarchy<'g, T, E: core::convert::From<tapa_ir::ParseError>>(&'g self, impl core::iter::traits::collect::IntoIterator<Item = &'g str>, impl core::ops::function::FnMut(&'g str, &'g tapa_ir::task::Task, &alloc::collections::btree::map::BTreeMap<&'g str, T>) -> core::result::Result<T, E>) -> core::result::Result<alloc::collections::btree::map::BTreeMap<&'g str, T>, E>
@@ -2704,6 +2747,8 @@ impl core::cmp::PartialEq for tapa_ir::interconnect::EndpointRef
 pub fn tapa_ir::interconnect::EndpointRef::eq(&self, &tapa_ir::interconnect::EndpointRef) -> bool
 impl core::fmt::Debug for tapa_ir::interconnect::EndpointRef
 pub fn tapa_ir::interconnect::EndpointRef::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::hash::Hash for tapa_ir::interconnect::EndpointRef
+pub fn tapa_ir::interconnect::EndpointRef::hash<__H: core::hash::Hasher>(&self, &mut __H)
 impl core::marker::StructuralPartialEq for tapa_ir::interconnect::EndpointRef
 impl serde_core::ser::Serialize for tapa_ir::interconnect::EndpointRef
 pub fn tapa_ir::interconnect::EndpointRef::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
@@ -5501,10 +5546,9 @@ pub tapa_ir::Design::target: tapa_ir::target::Target
 pub tapa_ir::Design::tasks: alloc::collections::btree::map::BTreeMap<alloc::string::String, tapa_ir::task::Task>
 pub tapa_ir::Design::top: alloc::string::String
 impl tapa_ir::graph::TaskGraph
-pub fn tapa_ir::graph::TaskGraph::bindings<'a>(&'a self, &'a tapa_ir::task::Task) -> impl core::iter::traits::iterator::Iterator<Item = tapa_ir::bindings::PortBinding<'a>>
-pub fn tapa_ir::graph::TaskGraph::fifo_endpoint<'a>(&'a self, &'a tapa_ir::task::Task, &str, tapa_ir::interconnect::EndpointRole) -> core::option::Option<tapa_ir::bindings::FifoEndpoint<'a>>
+pub fn tapa_ir::graph::TaskGraph::bindings<'a>(&'a self, &'a tapa_ir::task::Task) -> impl core::iter::traits::iterator::Iterator<Item = (tapa_ir::task::Invocation<'a>, tapa_ir::bindings::PortBinding<'a>)>
+pub fn tapa_ir::graph::TaskGraph::fifo_bindings<'a>(&'a self, &'a tapa_ir::task::Task) -> alloc::collections::btree::map::BTreeMap<&'a str, tapa_ir::bindings::FifoBindings<'a>>
 impl tapa_ir::graph::TaskGraph
-pub fn tapa_ir::graph::TaskGraph::frame_channel(&self, &tapa_ir::task::Task, &str) -> core::option::Option<tapa_ir::graph::FrameChannel>
 pub fn tapa_ir::graph::TaskGraph::from_json(&str) -> core::result::Result<Self, tapa_ir::ParseError>
 pub fn tapa_ir::graph::TaskGraph::rings(&self) -> alloc::vec::Vec<tapa_ir::graph::Ring>
 pub fn tapa_ir::graph::TaskGraph::try_summarize_hierarchy<'g, T, E: core::convert::From<tapa_ir::ParseError>>(&'g self, impl core::iter::traits::collect::IntoIterator<Item = &'g str>, impl core::ops::function::FnMut(&'g str, &'g tapa_ir::task::Task, &alloc::collections::btree::map::BTreeMap<&'g str, T>) -> core::result::Result<T, E>) -> core::result::Result<alloc::collections::btree::map::BTreeMap<&'g str, T>, E>
@@ -5614,6 +5658,8 @@ impl core::cmp::PartialEq for tapa_ir::interconnect::EndpointRef
 pub fn tapa_ir::interconnect::EndpointRef::eq(&self, &tapa_ir::interconnect::EndpointRef) -> bool
 impl core::fmt::Debug for tapa_ir::interconnect::EndpointRef
 pub fn tapa_ir::interconnect::EndpointRef::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::hash::Hash for tapa_ir::interconnect::EndpointRef
+pub fn tapa_ir::interconnect::EndpointRef::hash<__H: core::hash::Hasher>(&self, &mut __H)
 impl core::marker::StructuralPartialEq for tapa_ir::interconnect::EndpointRef
 impl serde_core::ser::Serialize for tapa_ir::interconnect::EndpointRef
 pub fn tapa_ir::interconnect::EndpointRef::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
@@ -5653,6 +5699,50 @@ pub unsafe fn tapa_ir::interconnect::EndpointRef::clone_to_uninit(&self, *mut u8
 impl<T> core::convert::From<T> for tapa_ir::interconnect::EndpointRef
 pub fn tapa_ir::interconnect::EndpointRef::from(T) -> T
 impl<T> serde_core::de::DeserializeOwned for tapa_ir::interconnect::EndpointRef where T: for<'de> serde_core::de::Deserialize<'de>
+pub struct tapa_ir::FifoBindings<'a>
+pub tapa_ir::FifoBindings::consumer: core::option::Option<tapa_ir::bindings::FifoEndpoint<'a>>
+pub tapa_ir::FifoBindings::consumer_width: core::option::Option<u32>
+pub tapa_ir::FifoBindings::definition: &'a tapa_ir::interconnect::InterconnectDefinition
+pub tapa_ir::FifoBindings::frame: core::option::Option<tapa_ir::graph::FrameChannel>
+pub tapa_ir::FifoBindings::port: core::option::Option<&'a tapa_ir::port::Port>
+pub tapa_ir::FifoBindings::producer: core::option::Option<tapa_ir::bindings::FifoEndpoint<'a>>
+pub tapa_ir::FifoBindings::producer_width: core::option::Option<u32>
+impl tapa_ir::bindings::FifoBindings<'_>
+pub fn tapa_ir::bindings::FifoBindings<'_>::stream_depth(&self) -> core::option::Option<u32>
+impl<'a> core::clone::Clone for tapa_ir::bindings::FifoBindings<'a>
+pub fn tapa_ir::bindings::FifoBindings<'a>::clone(&self) -> tapa_ir::bindings::FifoBindings<'a>
+impl<'a> core::fmt::Debug for tapa_ir::bindings::FifoBindings<'a>
+pub fn tapa_ir::bindings::FifoBindings<'a>::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl<'a> core::marker::Copy for tapa_ir::bindings::FifoBindings<'a>
+impl<'a> core::marker::Freeze for tapa_ir::bindings::FifoBindings<'a>
+impl<'a> core::marker::Send for tapa_ir::bindings::FifoBindings<'a>
+impl<'a> core::marker::Sync for tapa_ir::bindings::FifoBindings<'a>
+impl<'a> core::marker::Unpin for tapa_ir::bindings::FifoBindings<'a>
+impl<'a> core::marker::UnsafeUnpin for tapa_ir::bindings::FifoBindings<'a>
+impl<'a> core::panic::unwind_safe::RefUnwindSafe for tapa_ir::bindings::FifoBindings<'a>
+impl<'a> core::panic::unwind_safe::UnwindSafe for tapa_ir::bindings::FifoBindings<'a>
+impl<T, U> core::convert::Into<U> for tapa_ir::bindings::FifoBindings<'a> where U: core::convert::From<T>
+pub fn tapa_ir::bindings::FifoBindings<'a>::into(self) -> U
+impl<T, U> core::convert::TryFrom<U> for tapa_ir::bindings::FifoBindings<'a> where U: core::convert::Into<T>
+pub type tapa_ir::bindings::FifoBindings<'a>::Error = core::convert::Infallible
+pub fn tapa_ir::bindings::FifoBindings<'a>::try_from(U) -> core::result::Result<T, <T as core::convert::TryFrom<U>>::Error>
+impl<T, U> core::convert::TryInto<U> for tapa_ir::bindings::FifoBindings<'a> where U: core::convert::TryFrom<T>
+pub type tapa_ir::bindings::FifoBindings<'a>::Error = <U as core::convert::TryFrom<T>>::Error
+pub fn tapa_ir::bindings::FifoBindings<'a>::try_into(self) -> core::result::Result<U, <U as core::convert::TryFrom<T>>::Error>
+impl<T> alloc::borrow::ToOwned for tapa_ir::bindings::FifoBindings<'a> where T: core::clone::Clone
+pub type tapa_ir::bindings::FifoBindings<'a>::Owned = T
+pub fn tapa_ir::bindings::FifoBindings<'a>::clone_into(&self, &mut T)
+pub fn tapa_ir::bindings::FifoBindings<'a>::to_owned(&self) -> T
+impl<T> core::any::Any for tapa_ir::bindings::FifoBindings<'a> where T: 'static + ?core::marker::Sized
+pub fn tapa_ir::bindings::FifoBindings<'a>::type_id(&self) -> core::any::TypeId
+impl<T> core::borrow::Borrow<T> for tapa_ir::bindings::FifoBindings<'a> where T: ?core::marker::Sized
+pub fn tapa_ir::bindings::FifoBindings<'a>::borrow(&self) -> &T
+impl<T> core::borrow::BorrowMut<T> for tapa_ir::bindings::FifoBindings<'a> where T: ?core::marker::Sized
+pub fn tapa_ir::bindings::FifoBindings<'a>::borrow_mut(&mut self) -> &mut T
+impl<T> core::clone::CloneToUninit for tapa_ir::bindings::FifoBindings<'a> where T: core::clone::Clone
+pub unsafe fn tapa_ir::bindings::FifoBindings<'a>::clone_to_uninit(&self, *mut u8)
+impl<T> core::convert::From<T> for tapa_ir::bindings::FifoBindings<'a>
+pub fn tapa_ir::bindings::FifoBindings<'a>::from(T) -> T
 pub struct tapa_ir::FifoEndpoint<'a>
 pub tapa_ir::FifoEndpoint::binding: core::option::Option<tapa_ir::bindings::PortBinding<'a>>
 pub tapa_ir::FifoEndpoint::reference: &'a tapa_ir::interconnect::EndpointRef
@@ -5854,10 +5944,9 @@ pub tapa_ir::Graph::target: tapa_ir::target::Target
 pub tapa_ir::Graph::tasks: alloc::collections::btree::map::BTreeMap<alloc::string::String, tapa_ir::task::Task>
 pub tapa_ir::Graph::top: alloc::string::String
 impl tapa_ir::graph::TaskGraph
-pub fn tapa_ir::graph::TaskGraph::bindings<'a>(&'a self, &'a tapa_ir::task::Task) -> impl core::iter::traits::iterator::Iterator<Item = tapa_ir::bindings::PortBinding<'a>>
-pub fn tapa_ir::graph::TaskGraph::fifo_endpoint<'a>(&'a self, &'a tapa_ir::task::Task, &str, tapa_ir::interconnect::EndpointRole) -> core::option::Option<tapa_ir::bindings::FifoEndpoint<'a>>
+pub fn tapa_ir::graph::TaskGraph::bindings<'a>(&'a self, &'a tapa_ir::task::Task) -> impl core::iter::traits::iterator::Iterator<Item = (tapa_ir::task::Invocation<'a>, tapa_ir::bindings::PortBinding<'a>)>
+pub fn tapa_ir::graph::TaskGraph::fifo_bindings<'a>(&'a self, &'a tapa_ir::task::Task) -> alloc::collections::btree::map::BTreeMap<&'a str, tapa_ir::bindings::FifoBindings<'a>>
 impl tapa_ir::graph::TaskGraph
-pub fn tapa_ir::graph::TaskGraph::frame_channel(&self, &tapa_ir::task::Task, &str) -> core::option::Option<tapa_ir::graph::FrameChannel>
 pub fn tapa_ir::graph::TaskGraph::from_json(&str) -> core::result::Result<Self, tapa_ir::ParseError>
 pub fn tapa_ir::graph::TaskGraph::rings(&self) -> alloc::vec::Vec<tapa_ir::graph::Ring>
 pub fn tapa_ir::graph::TaskGraph::try_summarize_hierarchy<'g, T, E: core::convert::From<tapa_ir::ParseError>>(&'g self, impl core::iter::traits::collect::IntoIterator<Item = &'g str>, impl core::ops::function::FnMut(&'g str, &'g tapa_ir::task::Task, &alloc::collections::btree::map::BTreeMap<&'g str, T>) -> core::result::Result<T, E>) -> core::result::Result<alloc::collections::btree::map::BTreeMap<&'g str, T>, E>
@@ -6608,10 +6697,9 @@ pub tapa_ir::TaskGraph::target: tapa_ir::target::Target
 pub tapa_ir::TaskGraph::tasks: alloc::collections::btree::map::BTreeMap<alloc::string::String, tapa_ir::task::Task>
 pub tapa_ir::TaskGraph::top: alloc::string::String
 impl tapa_ir::graph::TaskGraph
-pub fn tapa_ir::graph::TaskGraph::bindings<'a>(&'a self, &'a tapa_ir::task::Task) -> impl core::iter::traits::iterator::Iterator<Item = tapa_ir::bindings::PortBinding<'a>>
-pub fn tapa_ir::graph::TaskGraph::fifo_endpoint<'a>(&'a self, &'a tapa_ir::task::Task, &str, tapa_ir::interconnect::EndpointRole) -> core::option::Option<tapa_ir::bindings::FifoEndpoint<'a>>
+pub fn tapa_ir::graph::TaskGraph::bindings<'a>(&'a self, &'a tapa_ir::task::Task) -> impl core::iter::traits::iterator::Iterator<Item = (tapa_ir::task::Invocation<'a>, tapa_ir::bindings::PortBinding<'a>)>
+pub fn tapa_ir::graph::TaskGraph::fifo_bindings<'a>(&'a self, &'a tapa_ir::task::Task) -> alloc::collections::btree::map::BTreeMap<&'a str, tapa_ir::bindings::FifoBindings<'a>>
 impl tapa_ir::graph::TaskGraph
-pub fn tapa_ir::graph::TaskGraph::frame_channel(&self, &tapa_ir::task::Task, &str) -> core::option::Option<tapa_ir::graph::FrameChannel>
 pub fn tapa_ir::graph::TaskGraph::from_json(&str) -> core::result::Result<Self, tapa_ir::ParseError>
 pub fn tapa_ir::graph::TaskGraph::rings(&self) -> alloc::vec::Vec<tapa_ir::graph::Ring>
 pub fn tapa_ir::graph::TaskGraph::try_summarize_hierarchy<'g, T, E: core::convert::From<tapa_ir::ParseError>>(&'g self, impl core::iter::traits::collect::IntoIterator<Item = &'g str>, impl core::ops::function::FnMut(&'g str, &'g tapa_ir::task::Task, &alloc::collections::btree::map::BTreeMap<&'g str, T>) -> core::result::Result<T, E>) -> core::result::Result<alloc::collections::btree::map::BTreeMap<&'g str, T>, E>

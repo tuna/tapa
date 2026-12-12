@@ -14,7 +14,6 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::ParseError;
 use crate::instance::{Arg, ArgSource};
-use crate::interconnect::EndpointRole;
 use crate::port::{ArgCategory, Port};
 use crate::target::Target;
 use crate::task::{PortDeclarations, Task};
@@ -331,7 +330,7 @@ impl TaskGraph {
         let is_top_frame_stream = name == self.top
             && task.level == crate::task::TaskLevel::Upper
             && matches!(port.cat, ArgCategory::Istream | ArgCategory::Ostream)
-            && self.reached_frame(name, &port.name, true).is_some();
+            && self.reached_frame(name, &port.name, port, true).is_some();
         if !is_top_frame_stream {
             return Some(format!(
                 "ring annotation on port `{}` of task `{name}`; only a stream \
@@ -355,20 +354,23 @@ impl TaskGraph {
     /// channel independently under its indexed name.
     #[must_use]
     pub fn view_frame(&self, task: &str, port: &str) -> Option<u32> {
-        self.reached_frame(task, port, false)
+        self.reached_frame(task, port, self.tasks.get(task)?.port(port)?, false)
     }
 
     /// [`Self::view_frame`], or with `leaf_streams` also the frame of a
     /// leaf's `[[tapa::frame(N)]]` stream port, on the PL or the AI Engine,
     /// which a ring moves whole as it does a view's.
-    fn reached_frame(&self, task: &str, port: &str, leaf_streams: bool) -> Option<u32> {
-        let mut pending = vec![(task, port)];
+    pub(crate) fn reached_frame(
+        &self,
+        task: &str,
+        port: &str,
+        declaration: &Port,
+        leaf_streams: bool,
+    ) -> Option<u32> {
+        let mut pending = vec![(task, port, declaration)];
         let mut visited = BTreeSet::new();
-        while let Some((task, port)) = pending.pop() {
+        while let Some((task, port, own)) = pending.pop() {
             let Some(def) = self.tasks.get(task) else {
-                continue;
-            };
-            let Some(own) = def.port(port) else {
                 continue;
             };
             let leaf = def.level == crate::task::TaskLevel::Lower;
@@ -383,34 +385,15 @@ impl TaskGraph {
                         .iter()
                         .flat_map(|instance| &instance.args)
                         .find(|(_, arg)| arg.name() == Some(port))?;
-                    Some((child.as_str(), name.as_str()))
+                    Some((
+                        child.as_str(),
+                        name.as_str(),
+                        self.tasks.get(child)?.port(name)?,
+                    ))
                 }));
             }
         }
         None
-    }
-
-    /// The frame channel the stream `fifo_name` of `task` becomes on the PL,
-    /// or `None` for a FIFO: a stream with an end that moves frames by view
-    /// (see [`Self::view_frame`]). Graph validation has checked that the
-    /// ends' frames agree.
-    #[must_use]
-    pub fn frame_channel(&self, task: &Task, fifo_name: &str) -> Option<FrameChannel> {
-        let fifo = task.fifos.get(fifo_name)?;
-        let view = |end| {
-            let end = self.fifo_endpoint(task, fifo_name, end)?;
-            self.view_frame(&end.reference.0, end.binding?.port_name)
-        };
-        let producer = view(EndpointRole::Producer);
-        let consumer = view(EndpointRole::Consumer);
-        let frame = producer.or(consumer)?;
-        Some(FrameChannel {
-            frame,
-            // A stream the task takes rather than declares has no depth.
-            banks: (fifo.depth.unwrap_or(0) / frame).max(2),
-            producer_view: producer.is_some(),
-            consumer_view: consumer.is_some(),
-        })
     }
 
     /// The top's stream arguments a device-memory ring carries (see
@@ -430,7 +413,7 @@ impl TaskGraph {
                     // A PL-less top's argument reaches the AI Engine graph,
                     // whose PL projection records the frame.
                     frame: self
-                        .reached_frame(&self.top, &port.name, true)
+                        .reached_frame(&self.top, &port.name, port, true)
                         .or(port.frame)?,
                     slots,
                 })
@@ -1278,8 +1261,8 @@ mod tests {
         let message = parse(&graph(0)).expect_err("a frame of 0").to_string();
         assert!(message.contains("tasks.P.ports[0].frame"), "{message}");
         let graph = parse(&graph(2)).expect("a frame of 2");
-        let channel = graph
-            .frame_channel(&graph.tasks["T"], "q")
+        let channel = graph.fifo_bindings(&graph.tasks["T"])["q"]
+            .frame
             .expect("a channel");
         assert_eq!((channel.frame, channel.banks), (2, 2));
     }
@@ -1404,7 +1387,7 @@ mod tests {
         };
         let mixed = parse(&graph(ArgCategory::Istream, None)).expect("feedback");
         assert_eq!(
-            mixed.frame_channel(&mixed.tasks["Top"], "q"),
+            mixed.fifo_bindings(&mixed.tasks["Top"])["q"].frame,
             Some(FrameChannel {
                 frame: 8,
                 banks: 2,

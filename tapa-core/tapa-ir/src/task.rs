@@ -158,6 +158,18 @@ impl Task {
         })
     }
 
+    /// Resolve many names with the same exact/array precedence as [`Self::port`].
+    pub(crate) fn indexed_ports<'a>(&'a self) -> impl Fn(&str) -> Option<&'a Port> {
+        // As for the linear lookup, the first declaration wins.
+        let ports: BTreeMap<_, _> = self
+            .ports
+            .iter()
+            .rev()
+            .map(|port| (port.name.as_str(), port))
+            .collect();
+        move |name| resolve_port(name, |key| ports.get(key).copied())
+    }
+
     /// Resolve an instance's port name to its declaration. Exact declarations
     /// win (notably the expanded ports of `mmaps`); otherwise `name[index]`
     /// resolves an in-range channel of an `istreams` / `ostreams` declaration.

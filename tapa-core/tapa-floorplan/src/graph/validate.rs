@@ -296,7 +296,7 @@ pub(super) fn validate_memory_interface_shape(
 pub(super) fn expected_memory_interfaces(
     flat: &TaskGraph,
     top: &tapa_ir::Task,
-    task_endpoints: &HashMap<(String, u32), usize>,
+    task_endpoints: &HashMap<tapa_ir::EndpointRef, usize>,
 ) -> Result<BTreeMap<AxiEndpoint, ExpectedMemoryEndpoint>, GraphError> {
     let mut expected = BTreeMap::new();
     let mut top_port_users = BTreeMap::<String, Vec<String>>::new();
@@ -306,7 +306,8 @@ pub(super) fn expected_memory_interfaces(
             .tasks
             .get(definition)
             .ok_or_else(|| GraphError::MissingTaskDef(definition.to_owned()))?;
-        let task_vertex = task_endpoints[&(definition.to_owned(), endpoint_index)];
+        let task_vertex =
+            task_endpoints[&tapa_ir::EndpointRef(definition.to_owned(), endpoint_index)];
         for (child_port, argument) in &instance.args {
             if !argument.cat.is_mmap_like() {
                 continue;
