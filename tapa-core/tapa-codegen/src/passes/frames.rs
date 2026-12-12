@@ -28,22 +28,6 @@ use tapa_rtl::mutation::MutableModule;
 use crate::error::CodegenError;
 use crate::state::ModuleTable;
 
-/// One end of a frame channel that is a frame port: the child port, its
-/// width, and its RTL module when it is attached.
-struct FramePort<'a> {
-    port: &'a str,
-    width: u32,
-    module: Option<&'a MutableModule>,
-}
-
-impl FramePort<'_> {
-    /// The width of the leaf's `{port}{suffix}` signal, if its RTL names it.
-    fn rtl_width(&self, suffix: &str) -> Option<u32> {
-        let name = format!("{}{suffix}", sanitize_array_name(self.port));
-        self.module?.inner.find_port(&name)?.bit_width()
-    }
-}
-
 /// One frame channel: its shape, and the widths of its memory.
 pub(super) struct FrameChannel {
     shape: tapa_ir::FrameChannel,
@@ -66,7 +50,7 @@ pub(super) fn frame_channel(
     let Some(shape) = graph.frame_channel(task, fifo_name) else {
         return Ok(None);
     };
-    let ports: Vec<FramePort<'_>> = [
+    let ports: Vec<_> = [
         (shape.producer_view, EndpointRole::Producer),
         (shape.consumer_view, EndpointRole::Consumer),
     ]
@@ -74,16 +58,28 @@ pub(super) fn frame_channel(
     .filter(|(view, _)| *view)
     .filter_map(|(_, end)| {
         let end = graph.fifo_endpoint(task, fifo_name, end)?;
-        let binding = end.binding?;
-        Some(FramePort {
-            port: binding.port_name,
-            width: binding.port.map_or(0, |port| port.width),
-            module: modules.get(&end.reference.0),
-        })
+        Some((
+            end.binding?,
+            modules.get(&end.reference.0).map(|mm| &mm.inner),
+        ))
     })
     .collect();
-    let width = ports.first().map_or(0, |port| port.width);
-    let rtl = |suffix: &str| ports.iter().filter_map(|port| port.rtl_width(suffix)).max();
+    let width = ports
+        .first()
+        .and_then(|(binding, _)| binding.port)
+        .map_or(0, |port| port.width);
+    let rtl = |suffix: &str| {
+        ports
+            .iter()
+            .filter_map(|&(binding, module)| {
+                let module = module?;
+                let name = format!("{}{suffix}", sanitize_array_name(binding.port_name));
+                module
+                    .find_port(&name)?
+                    .bit_width_with_parameters(&module.parameters)
+            })
+            .max()
+    };
     let data_width = rtl("_buf_d0").or_else(|| rtl("_buf_q0")).unwrap_or(width);
     let addr_width = rtl("_buf_address0")
         .unwrap_or_else(|| frame_signal_width(FrameSignal::Address, width, shape.frame));

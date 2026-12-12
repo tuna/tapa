@@ -866,6 +866,34 @@ fn stream_state(depth: u32) -> TopologyWithRtl {
 
     state
 }
+
+/// A custom frame producer can address a wider memory than the default
+/// computed from the frame length. Its port sets the local address wire.
+#[test]
+fn frame_channel_resolves_the_producer_address_parameter() {
+    let mut design = stream_state(16).design;
+    let port = &mut design.tasks.get_mut("producer").unwrap().ports[0];
+    port.cat = tapa_ir::ArgCategory::Oframes;
+    port.frame = Some(4);
+    let top = design.tasks.get_mut("top").unwrap();
+    let producer = &mut top.tasks.get_mut("producer").unwrap()[0];
+    producer.args.get_mut("out_data").unwrap().cat = tapa_ir::ArgCategory::Oframes;
+    let rtl = "module producer #(parameter ADDR_BITS = 13) (
+        output wire [ADDR_BITS-1:0] out_data_buf_address0,
+        output wire [31:0] out_data_buf_d0
+    ); endmodule";
+    let manifest = run_manifest(design, &["top", "consumer"], &[("producer", rtl)]);
+    check(
+        rtl_file(&manifest, "top.v"),
+        &[
+            "frame_channel #(",
+            ".ADDR_WIDTH(13)",
+            "wire [12:0] fifo_0_w_buf_address0;",
+        ],
+        &[],
+    );
+}
+
 #[test]
 fn test_generate_rtl_with_fifo() {
     let manifest = generate_manifest(&mut stream_state(16));

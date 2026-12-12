@@ -321,10 +321,13 @@ fn resolve_fifo_width(
 ) -> Result<u32, CodegenError> {
     let rtl = modules.get(&producer.reference.0).and_then(|module| {
         let header = &module.inner;
-        let data = [OSTREAM_PORTS[0].suffix, ISTREAM_PORTS[0].suffix];
+        let data = [OSTREAM_PORTS, ISTREAM_PORTS].map(|[data, ..]| data.suffix);
+        let width =
+            |port: &tapa_rtl::port::Port| port.bit_width_with_parameters(&header.parameters);
         if let Some(binding) = producer.binding {
             data.into_iter()
-                .find_map(|suffix| header.get_port_of(binding.port_name, suffix)?.bit_width())
+                .filter_map(|suffix| header.get_port_of(binding.port_name, suffix))
+                .find_map(width)
         } else {
             // Incomplete external topology may lack a logical port. Use
             // the first stream data signal with a known width.
@@ -332,7 +335,7 @@ fn resolve_fifo_width(
                 .ports
                 .iter()
                 .filter(|port| data.iter().any(|suffix| port.name.ends_with(suffix)))
-                .find_map(tapa_rtl::port::Port::bit_width)
+                .find_map(width)
         }
     });
     rtl.or_else(|| {
@@ -651,16 +654,21 @@ mod tests {
             "producer".into(),
             MutableModule::from_parsed(
                 tapa_rtl::VerilogModule::parse(
-                    "module producer #(parameter WIDTH = 32) \
-                     (output wire [WIDTH:0] wide_0_s_din); endmodule",
+                    "module producer #(parameter WIDTH = 17) \
+                     (output wire [WIDTH - 1:0] narrow_s_din, output wire [2 * WIDTH - 1:0] wide_0_s_din); endmodule",
                 )
                 .unwrap(),
             ),
         );
         assert_eq!(
+            resolve_fifo_width(&state.module_map, &narrow, "narrow_fifo").unwrap(),
+            17,
+            "a known child pin width takes precedence over the logical element"
+        );
+        assert_eq!(
             resolve_fifo_width(&state.module_map, &wide, "wide_fifo").unwrap(),
             33,
-            "symbolic RTL width must fall back to the bound topology port"
+            "an opaque RTL width must fall back to the bound topology port"
         );
     }
 
