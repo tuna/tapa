@@ -197,10 +197,11 @@ impl<T> core::convert::From<T> for tapa_protocol::AxiPort
 pub fn tapa_protocol::AxiPort::from(T) -> T
 pub struct tapa_protocol::HlsPins<'a>
 impl<'a> tapa_protocol::HlsPins<'a>
-pub fn tapa_protocol::HlsPins<'a>::fifo<'b>(&'b self, &'b str) -> &'b str
+pub fn tapa_protocol::HlsPins<'a>::fifo<'b>(&self, &'b str) -> &'b str where 'a: 'b
 pub fn tapa_protocol::HlsPins<'a>::is_scalar(&self, &str) -> bool
 pub fn tapa_protocol::HlsPins<'a>::logical_fifo<'b>(&'b self, &'b str) -> &'b str
-pub fn tapa_protocol::HlsPins<'a>::new(impl core::iter::traits::iterator::Iterator<Item = &'a str> + core::clone::Clone, impl core::iter::traits::iterator::Iterator<Item = (&'a str, core::option::Option<tapa_protocol::PortDir>)> + core::clone::Clone, impl core::ops::function::Fn(&str, bool) -> bool) -> Self
+pub fn tapa_protocol::HlsPins<'a>::new(impl core::iter::traits::iterator::Iterator<Item = &'a str> + core::clone::Clone, impl core::iter::traits::iterator::Iterator<Item = (&'a str, core::option::Option<tapa_protocol::PortDir>)> + core::clone::Clone, impl core::ops::function::Fn(&str, core::option::Option<&str>, bool) -> core::option::Option<usize>) -> Self
+pub fn tapa_protocol::HlsPins<'a>::peek<'b>(&'b self, &'b str) -> core::option::Option<&'b str>
 pub fn tapa_protocol::HlsPins<'a>::renamed_input(&self, &str) -> core::option::Option<&'a str>
 pub fn tapa_protocol::HlsPins<'a>::scalar(&self, &str) -> core::option::Option<&'a str>
 impl<'a> core::default::Default for tapa_protocol::HlsPins<'a>
@@ -295,6 +296,8 @@ pub fn tapa_protocol::axi_subport_width(&str, u32, u32, u32) -> u32
 pub const fn tapa_protocol::axis_data_width(u32) -> core::option::Option<u32>
 pub fn tapa_protocol::control_register_offsets(&str) -> alloc::collections::btree::map::BTreeMap<alloc::string::String, u32>
 pub fn tapa_protocol::direct_offset_port(&str, impl core::ops::function::Fn(&str) -> bool) -> core::result::Result<alloc::string::String, [alloc::string::String; 2]>
+pub fn tapa_protocol::fifo_is_peek(&str, bool, impl core::ops::function::Fn(&str, core::option::Option<&str>) -> bool) -> core::option::Option<bool>
+pub fn tapa_protocol::fifo_names<'a>(&'a str, core::option::Option<(&'a str, &'a str, &'a str)>, bool) -> impl core::iter::traits::iterator::Iterator<Item = alloc::string::String> + 'a
 pub const fn tapa_protocol::frame_signal_width(tapa_protocol::FrameSignal, u32, u32) -> u32
 pub const fn tapa_protocol::frame_signals(bool) -> &'static [(&'static str, tapa_protocol::PortDir, tapa_protocol::FrameSignal)]
 pub fn tapa_protocol::kernel_port_index<'a, P: core::marker::Copy + core::cmp::Eq>(impl core::iter::traits::collect::IntoIterator<Item = (&'a str, P)>) -> core::result::Result<alloc::collections::btree::map::BTreeMap<&'a str, P>, alloc::string::String>
@@ -304,6 +307,7 @@ pub fn tapa_protocol::m_axi_compact_suffixes() -> impl core::iter::traits::itera
 pub fn tapa_protocol::m_axi_port_direction(&str) -> core::option::Option<tapa_protocol::PortDir>
 pub fn tapa_protocol::m_axi_ports() -> impl core::iter::traits::iterator::Iterator<Item = &'static tapa_protocol::AxiPort>
 pub fn tapa_protocol::m_axi_suffixes() -> impl core::iter::traits::iterator::Iterator<Item = &'static str>
+pub fn tapa_protocol::split_fifo_index(&str) -> core::option::Option<(&str, &str)>
 pub const fn tapa_protocol::stream_data_wire_width(u32) -> core::option::Option<u32>
 pub fn tapa_protocol::stream_peek_port_name(&str, &str) -> alloc::string::String
 pub fn tapa_protocol::stream_port_direction(&str) -> core::option::Option<tapa_protocol::PortDir>

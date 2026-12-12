@@ -3,8 +3,7 @@
 use std::collections::BTreeMap;
 
 use tapa_ir::task::PortDeclarations;
-use tapa_protocol::PortDir;
-use tapa_rtl::port::{Direction, Port};
+use tapa_rtl::port::Port;
 use tapa_rtl::VerilogModule;
 
 mod mmap;
@@ -53,28 +52,10 @@ pub struct ModulePorts<'a> {
 
 impl<'a> ModulePorts<'a> {
     pub fn new(module: &'a VerilogModule, task: Option<&'a tapa_ir::Task>) -> Self {
-        let scalars = task
-            .into_iter()
-            .flat_map(|task| &task.ports)
-            .filter(|port| port.cat.is_scalar())
-            .map(|port| port.name.as_str());
-        let pins = tapa_protocol::HlsPins::new(
-            scalars,
-            module.ports.iter().map(|pin| {
-                let dir = match pin.direction {
-                    Direction::Input => Some(PortDir::Input),
-                    Direction::Output => Some(PortDir::Output),
-                    Direction::Inout => None,
-                };
-                (pin.name.as_str(), dir)
-            }),
-            |stem, writes| {
-                task.is_some_and(|task| {
-                    tapa_rtl::module::stream_is_peek(task, stem, writes).is_some()
-                })
-            },
-        );
-        Self { module, pins }
+        Self {
+            module,
+            pins: module.hls_pins(task),
+        }
     }
 
     pub fn scalar(&self, name: &str) -> Option<&'a Port> {
@@ -84,7 +65,12 @@ impl<'a> ModulePorts<'a> {
 
     pub fn stream(&self, name: &str, suffix: &str, peek: bool) -> Option<&'a Port> {
         tapa_rtl::module::resolve_stream_port(name, peek, |base| {
-            let name = format!("{}{suffix}", self.pins.fifo(base));
+            let base = if peek {
+                self.pins.peek(base)?
+            } else {
+                self.pins.fifo(base)
+            };
+            let name = format!("{base}{suffix}");
             self.module
                 .find_port(&name)
                 .filter(|_| !self.pins.is_scalar(&name))

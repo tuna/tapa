@@ -2778,6 +2778,48 @@ fn direct_copy_module_src(offset: &str) -> String {
         .replace("data_offset", offset)
 }
 
+/// Vitis HLS 2025.2 gives the second owner of `q_peek_0` the `_r` suffix.
+/// The top keeps the primary group and feeds the child's peek from q[0].
+#[test]
+fn overlapping_stream_arrays_use_declaration_order_for_peek() {
+    use serde_json::json;
+    let child = "module reader(
+        input [32:0] q_0_dout, q_peek_0_dout, q_peek_0_r_dout,
+        input q_0_empty_n, q_peek_0_empty_n, q_peek_0_r_empty_n,
+        output q_0_read, q_peek_0_read, q_peek_0_r_read
+    ); endmodule";
+    for (order, primary, peek, alias) in [
+        (["q", "q_peek"], "q_peek_0_r", "q_peek_0", "q_peek_0_r"),
+        (["q_peek", "q"], "q_peek_0", "q_peek_0_r", "q_peek_0_r"),
+        (["q", "q_peek"], "q_peek_0", "q_0_peek", "q_0_peek"),
+    ] {
+        let child = child.replace("q_peek_0_r_", &format!("{alias}_"));
+        let parent = child.replace("reader", "top");
+        let ports = order.map(
+            |name| json!({"cat":"istreams","name":name,"type":"int","width":32,"chan_count":2}),
+        );
+        let top = task("top", "upper", |t| {
+            t["ports"] = json!(ports);
+            t["tasks"] = json!({"reader":[{"args":{
+                "q[0]":{"arg":"q[0]","cat":"istream"},
+                "q_peek[0]":{"arg":"q_peek[0]","cat":"istream"}
+            }}]});
+        });
+        let reader = task("reader", "lower", |t| t["ports"] = json!(ports));
+        let graph = design("top", "xilinx-hls", &[("top", top), ("reader", reader)]);
+        let files = run_manifest(graph, &[], &[("top", &parent), ("reader", &child)]);
+        check(
+            rtl_file(&files, "top.v"),
+            &[
+                &format!("input wire [32:0] {primary}_dout"),
+                &format!(".{primary}_read({primary}_read)"),
+                &format!(".{peek}_dout(q_0_dout)"),
+            ],
+            &[&format!("input wire [32:0] {peek}_dout")],
+        );
+    }
+}
+
 /// HLS keeps a colliding FIFO pin and renames the scalar. A collision
 /// with the peek base can also rename all three pins of that FIFO.
 #[test]

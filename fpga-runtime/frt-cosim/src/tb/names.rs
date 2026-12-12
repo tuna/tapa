@@ -35,16 +35,15 @@ impl Backend<'_> {
     }
 }
 
-pub fn infer_peek_name(stream_name: &str) -> String {
-    if let Some(base) = stream_name.strip_suffix("_s") {
-        return format!("{base}_peek");
-    }
-    if let Some((base, suffix)) = stream_name.rsplit_once('_') {
-        if suffix.chars().all(|c| c.is_ascii_digit()) {
-            return format!("{base}_peek_{suffix}");
-        }
-    }
-    format!("{stream_name}_peek")
+/// The host sees `x_s` for one stream and `x_3` for an array channel.
+/// Look up the same physical aliases as the RTL compiler.
+pub(super) fn fifo_names(name: &str, peek: bool) -> impl Iterator<Item = String> + '_ {
+    let stem = name.strip_suffix("_s").unwrap_or(name);
+    let array = tapa_protocol::split_fifo_index(name).map(|(base, index)| (base, index, ""));
+    (peek && array.is_none())
+        .then(|| tapa_protocol::stream_peek_port_name(stem, ""))
+        .into_iter()
+        .chain(tapa_protocol::fifo_names(stem, array, peek))
 }
 
 fn is_bare_verilog_identifier(name: &str) -> bool {
@@ -86,6 +85,10 @@ mod tests {
         assert_eq!(backend.ident("foo-bar"), "foo_bar");
     }
 
+    fn infer_peek_name(name: &str) -> String {
+        fifo_names(name, true).next().unwrap()
+    }
+
     #[test]
     fn infer_peek_name_handles_plain_stream_names() {
         assert_eq!(infer_peek_name("i_next"), "i_next_peek");
@@ -96,6 +99,7 @@ mod tests {
     fn infer_peek_name_preserves_special_suffix_forms() {
         assert_eq!(infer_peek_name("stream_s"), "stream_peek");
         assert_eq!(infer_peek_name("stream_3"), "stream_peek_3");
+        assert_eq!(infer_peek_name("s_"), "s_peek_");
     }
 
     #[test]
@@ -118,8 +122,13 @@ mod tests {
                 "DUT {module_name} must supply its own stream width"
             );
             assert!(
-                dut.peek("stream_peek", &tapa_protocol::HlsPins::default())
-                    .is_none(),
+                dut.fifo_alias(
+                    "stream_peek",
+                    false,
+                    true,
+                    &tapa_protocol::HlsPins::default()
+                )
+                .is_none(),
                 "DUT {module_name} must not inherit another module's peek ports"
             );
         }

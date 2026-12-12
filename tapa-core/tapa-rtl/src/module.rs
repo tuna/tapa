@@ -4,10 +4,12 @@ use std::collections::BTreeSet;
 use std::ops::Range;
 use std::sync::{Arc, OnceLock};
 
+use tapa_protocol::PortDir;
+
 use crate::error::ParseError;
 use crate::param::Parameter;
 use crate::parser;
-use crate::port::Port;
+use crate::port::{Direction, Port};
 use crate::signal::Signal;
 
 /// A parsed Verilog module interface.
@@ -42,10 +44,6 @@ impl PartialEq for OriginalSource {
         self.text == other.text
     }
 }
-
-/// Vitis-generated RTL infixes tried when looking up a FIFO port by its
-/// logical argument name.
-const FIFO_INFIXES: &[&str] = &["_V", "_r", "_s", ""];
 
 /// The port-name convention belongs to the schema, so that `tapa-codegen`,
 /// `tapa pack` and `frt-cosim` cannot drift apart on it. Re-exported here
@@ -96,6 +94,31 @@ impl VerilogModule {
             .map(identifier)
     }
 
+    /// Claim scalar and FIFO aliases in source declaration order.
+    pub fn hls_pins<'a>(&'a self, task: Option<&'a tapa_ir::Task>) -> tapa_protocol::HlsPins<'a> {
+        let scalars = task
+            .into_iter()
+            .flat_map(|task| &task.ports)
+            .filter(|port| port.cat.is_scalar())
+            .map(|port| port.name.as_str());
+        tapa_protocol::HlsPins::new(
+            scalars,
+            self.ports.iter().map(|pin| {
+                let dir = match pin.direction {
+                    Direction::Input => Some(PortDir::Input),
+                    Direction::Output => Some(PortDir::Output),
+                    Direction::Inout => None,
+                };
+                (pin.name.as_str(), dir)
+            }),
+            |name, index, writes| {
+                let task = task?;
+                let owner = stream_declaration(task, name, index, writes)?;
+                task.ports.iter().position(|port| std::ptr::eq(port, owner))
+            },
+        )
+    }
+
     /// Find a port by exact name.
     pub fn find_port(&self, name: &str) -> Option<&Port> {
         self.ports.iter().find(|p| p.name == name)
@@ -124,59 +147,34 @@ pub fn resolve_stream_port<'a>(
     peek: bool,
     find: impl Fn(&str) -> Option<&'a Port>,
 ) -> Option<&'a Port> {
-    let array = tapa_ir::port::array_parts(fifo);
-    if let (true, Some((base, index, tail))) = (peek, array) {
-        if let Some(pin) = find(&format!("{base}_peek_{index}{tail}")) {
-            return Some(pin);
-        }
-    }
-    let marker = if peek { "_peek" } else { "" };
-    let resolve = |base: &str| {
-        FIFO_INFIXES
-            .iter()
-            .find_map(|infix| find(&format!("{base}{infix}{marker}")))
-    };
-    resolve(&sanitize_array_name(fifo)).or_else(|| match match_array_name(fifo) {
-        Some((base, 0)) => resolve(base),
-        _ => None,
-    })
-}
-
-/// Match `name[idx]` and return `(name, idx)`.
-fn match_array_name(name: &str) -> Option<(&str, u32)> {
-    let (base, index, "") = tapa_ir::port::array_parts(name)? else {
-        return None;
-    };
-    if base.is_empty() || !base.chars().all(|c| c.is_alphanumeric() || c == '_') {
-        return None;
-    }
-    Some((base, index.parse().ok()?))
+    tapa_protocol::fifo_names(
+        &sanitize_array_name(fifo),
+        tapa_ir::port::array_parts(fifo),
+        peek,
+    )
+    .find_map(|base| find(&base))
 }
 
 /// A declared FIFO prefix can identify a primary stream or its peek interface.
 /// A primary declaration wins over an apparent peek alias.
 #[must_use]
 pub fn stream_is_peek(task: &tapa_ir::Task, stem: &str, writes: bool) -> Option<bool> {
-    let declared = |name: &str| {
-        task.port(name)
-            .is_some_and(|port| port.cat.is_stream() && port.cat.is_output_stream() == writes)
-    };
-    let indexed = |(base, index): (&str, &str)| {
-        index.bytes().all(|c| c.is_ascii_digit()) && declared(&format!("{base}[{index}]"))
-    };
-    let stream = |stem: &str| {
-        FIFO_INFIXES
-            .iter()
-            .filter_map(|infix| stem.strip_suffix(infix))
-            .any(|name| declared(name) || name.rsplit_once('_').is_some_and(indexed))
-    };
-    if stream(stem) {
-        return Some(false);
-    }
-    (!writes
-        && (stem.strip_suffix("_peek").is_some_and(stream)
-            || stem.rsplit_once("_peek_").is_some_and(indexed)))
-    .then_some(true)
+    tapa_protocol::fifo_is_peek(stem, writes, |name, index| {
+        stream_declaration(task, name, index, writes).is_some()
+    })
+}
+
+fn stream_declaration<'a>(
+    task: &'a tapa_ir::Task,
+    name: &str,
+    index: Option<&str>,
+    writes: bool,
+) -> Option<&'a tapa_ir::Port> {
+    let port = match index {
+        Some(index) => task.port(&format!("{name}[{index}]")),
+        None => task.port(name),
+    }?;
+    (port.cat.is_stream() && port.cat.is_output_stream() == writes).then_some(port)
 }
 
 /// Match a top input's peek pins in either HLS index order.
@@ -192,7 +190,11 @@ pub fn is_input_peek_port(
         .is_some_and(|stem| {
             !pins.is_scalar(pin)
                 && task.port(pin).is_none_or(|port| port.cat.is_scalar())
-                && stream_is_peek(task, pins.logical_fifo(stem), false) == Some(true)
+                && match pins.peek(stem) {
+                    None => false,
+                    Some(peek) if peek != pins.fifo(stem) => peek == stem,
+                    Some(_) => stream_is_peek(task, pins.logical_fifo(stem), false) == Some(true),
+                }
         })
 }
 
@@ -221,11 +223,14 @@ mod tests {
     }
 
     #[test]
-    fn match_array_name_basic() {
-        assert_eq!(match_array_name("foo[3]"), Some(("foo", 3)));
-        assert_eq!(match_array_name("foo[0]"), Some(("foo", 0)));
-        assert_eq!(match_array_name("foo"), None);
-        assert_eq!(match_array_name("foo[bar]"), None);
+    fn only_singleton_arrays_can_omit_the_index_from_peek() {
+        let m = module(vec![port("foo_peek_dout", "input")]);
+        let peek =
+            |name| resolve_stream_port(name, true, |base| m.find_port(&format!("{base}_dout")));
+        assert!(peek("foo[0]").is_some());
+        for other in ["foo[3]", "foo[bar]", "foo[0]_tail"] {
+            assert!(peek(other).is_none());
+        }
     }
 
     #[test]

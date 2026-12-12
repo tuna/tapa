@@ -497,6 +497,7 @@ pub fn tapa_rtl::module::VerilogModule::declared_names(&self) -> impl core::iter
 pub fn tapa_rtl::module::VerilogModule::find_port(&self, &str) -> core::option::Option<&tapa_rtl::port::Port>
 pub fn tapa_rtl::module::VerilogModule::find_port_by_affixes(&self, &str, &str) -> core::option::Option<&tapa_rtl::port::Port>
 pub fn tapa_rtl::module::VerilogModule::get_port_of(&self, &str, &str) -> core::option::Option<&tapa_rtl::port::Port>
+pub fn tapa_rtl::module::VerilogModule::hls_pins<'a>(&'a self, core::option::Option<&'a tapa_ir::task::Task>) -> tapa_protocol::HlsPins<'a>
 pub fn tapa_rtl::module::VerilogModule::parse(&str) -> core::result::Result<Self, tapa_rtl::ParseError>
 pub fn tapa_rtl::module::VerilogModule::source(&self) -> &str
 pub fn tapa_rtl::module::VerilogModule::unconditionally_zero_driven_names(&self) -> &alloc::collections::btree::set::BTreeSet<alloc::string::String>
@@ -990,6 +991,7 @@ pub fn tapa_rtl::module::VerilogModule::declared_names(&self) -> impl core::iter
 pub fn tapa_rtl::module::VerilogModule::find_port(&self, &str) -> core::option::Option<&tapa_rtl::port::Port>
 pub fn tapa_rtl::module::VerilogModule::find_port_by_affixes(&self, &str, &str) -> core::option::Option<&tapa_rtl::port::Port>
 pub fn tapa_rtl::module::VerilogModule::get_port_of(&self, &str, &str) -> core::option::Option<&tapa_rtl::port::Port>
+pub fn tapa_rtl::module::VerilogModule::hls_pins<'a>(&'a self, core::option::Option<&'a tapa_ir::task::Task>) -> tapa_protocol::HlsPins<'a>
 pub fn tapa_rtl::module::VerilogModule::parse(&str) -> core::result::Result<Self, tapa_rtl::ParseError>
 pub fn tapa_rtl::module::VerilogModule::source(&self) -> &str
 pub fn tapa_rtl::module::VerilogModule::unconditionally_zero_driven_names(&self) -> &alloc::collections::btree::set::BTreeSet<alloc::string::String>

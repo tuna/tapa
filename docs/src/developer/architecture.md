@@ -113,8 +113,13 @@ disambiguate a memory offset with `_r` and a numeric suffix. When a pin
 belongs to a complete declared FIFO, HLS can append `_r` to the scalar name,
 repeating it for reserved spellings. A collision with the FIFO base can
 number the entire interface. Only a unique group with the expected data and
-handshake directions can replace the original FIFO. The host argument names
-stay unchanged.
+handshake directions can replace the original FIFO. Host queues retain
+their logical argument names.
+In native HLS, `q[0]`'s peek and `q_peek[0]`'s primary can both request
+`q_peek_0`. When the RTL supplies both complete groups, the first declaration
+owns `q_peek_0` and the second owns `q_peek_0_r`. A lone primary cannot also
+serve as another stream's peek.
+
 Private child, control and AXI wires use distinct prefixes when their names
 overlap each other or source declarations. Physical instance names must
 match the floorplan and XDC. A conflicting declaration there is an RTL error.

@@ -156,13 +156,26 @@ impl Dut {
             .map(|&(width, _)| width)
     }
 
-    fn peek(&self, name: &str, pins: &HlsPins<'_>) -> Option<(String, String)> {
-        let [data, valid, _] = tapa_protocol::ISTREAM_PORTS;
-        let [data, valid] = [data, valid].map(|pin| format!("{name}{}", pin.suffix));
-        [&data, &valid]
-            .iter()
-            .all(|pin| !pins.is_scalar(pin) && self.ports.contains_key(pin.as_str()))
-            .then_some((data, valid))
+    /// An alternate primary requires all three pins. Peeks only sample data
+    /// and availability, and may omit their unused read strobe.
+    fn fifo_alias(&self, stem: &str, writes: bool, peek: bool, pins: &HlsPins<'_>) -> Option<&str> {
+        let base = if peek {
+            pins.peek(stem)?
+        } else {
+            pins.fifo(stem)
+        };
+        let find = |pin: &tapa_protocol::StreamPort| {
+            let (name, &(_, direction)) =
+                self.ports.get_key_value(&format!("{base}{}", pin.suffix))?;
+            (!pins.is_scalar(name) && (peek || direction == Some(pin.direction))).then_some(name)
+        };
+        let [data, status, transfer] = tapa_protocol::stream_ports(writes);
+        let name = find(data)?;
+        find(status)?;
+        if !peek {
+            find(transfer)?;
+        }
+        name.strip_suffix(data.suffix)
     }
 
     /// HLS adds an `EoT` bit to the exact payload. The host frame can have
@@ -198,26 +211,29 @@ impl Dut {
         Ok(bits)
     }
 
-    fn pins<'a>(&'a self, spec: &'a KernelSpec) -> HlsPins<'a> {
+    fn pins<'a>(&'a self, spec: &'a KernelSpec) -> (HlsPins<'a>, HashSet<(&'a str, bool)>) {
         use crate::metadata::{StreamDir, StreamProtocol};
         if spec.mode == Mode::Vitis {
-            return HlsPins::default();
+            return Default::default();
         }
-        let is_fifo = |base: &str, writes: bool| {
-            spec.args.iter().any(|arg| {
+        let streams: HashMap<_, _> = spec
+            .args
+            .iter()
+            .enumerate()
+            .filter_map(|(order, arg)| {
                 let ArgKind::Stream {
                     dir,
                     protocol: StreamProtocol::ApFifo,
                     ..
                 } = &arg.kind
                 else {
-                    return false;
+                    return None;
                 };
-                (*dir == StreamDir::Out) == writes
-                    && (arg.name == base || (!writes && names::infer_peek_name(&arg.name) == base))
+                let name = arg.port.as_deref().unwrap_or(&arg.name);
+                Some(((name, *dir == StreamDir::Out), order))
             })
-        };
-        HlsPins::new(
+            .collect();
+        let pins = HlsPins::new(
             spec.args
                 .iter()
                 .filter(|arg| matches!(arg.kind, ArgKind::Scalar { .. }))
@@ -225,8 +241,21 @@ impl Dut {
             self.ports
                 .iter()
                 .map(|(name, &(_, dir))| (name.as_str(), dir)),
-            is_fifo,
-        )
+            |base, index, writes| {
+                let order = |name: &str| streams.get(&(name, writes)).copied();
+                match index {
+                    Some(index) => order(&format!("{base}_{index}")),
+                    None => {
+                        order(base).or_else(|| order(&tapa_protocol::stream_port_name(base, "")))
+                    }
+                }
+            },
+        );
+        let primaries = streams
+            .into_keys()
+            .map(|(name, writes)| (pins.fifo(name), writes))
+            .collect();
+        (pins, primaries)
     }
 
     fn direct_offset(&self, name: &str, pins: &HlsPins<'_>) -> Result<String> {
@@ -358,9 +387,8 @@ fn classify_args<'a>(
     backend: Backend,
 ) -> Result<Arguments<'a>> {
     use crate::metadata::{StreamDir, StreamProtocol};
-    use names::infer_peek_name;
 
-    let pins = dut.pins(spec);
+    let (pins, primaries) = dut.pins(spec);
     let mut args = Arguments::default();
 
     for arg in &spec.args {
@@ -405,14 +433,27 @@ fn classify_args<'a>(
             } => {
                 let writes = *dir == StreamDir::Out;
                 let axis = *protocol == StreamProtocol::Axis;
-                let base = arg.port.as_deref().unwrap_or_else(|| pins.fifo(&arg.name));
                 let [data, valid, ready] = stream_signals(&spec.mode, writes);
-                let data = format!("{base}{data}");
+                let alias = |peek| {
+                    let mut matches = names::fifo_names(&arg.name, peek)
+                        .filter_map(|stem| dut.fifo_alias(&stem, writes, peek, &pins))
+                        .filter(|&base| !primaries.contains(&(base, writes)));
+                    let first = matches.next()?;
+                    (peek || matches.all(|other| other == first)).then_some(first)
+                };
+                let mut base = arg.port.as_deref().unwrap_or_else(|| pins.fifo(&arg.name));
+                if spec.mode == Mode::Hls
+                    && !axis
+                    && !dut.ports.contains_key(&format!("{base}{data}"))
+                {
+                    base = alias(false).unwrap_or(base);
+                }
                 let peek = if spec.mode == Mode::Hls && !writes {
-                    dut.peek(pins.fifo(&infer_peek_name(&arg.name)), &pins)
+                    alias(true).map(|base| (format!("{base}{data}"), format!("{base}{valid}")))
                 } else {
                     None
                 };
+                let data = format!("{base}{data}");
                 let width_bytes = (*width as usize).div_ceil(8);
                 let payload_width_bits = if spec.mode == Mode::Hls && !axis {
                     dut.fifo_payload_bits(&spec.top_name, &data, peek.as_ref(), width_bytes * 8)?

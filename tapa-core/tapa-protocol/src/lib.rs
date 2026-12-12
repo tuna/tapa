@@ -109,6 +109,76 @@ pub fn stream_peek_port_name(base: &str, suffix: &str) -> String {
     format!("{base}_peek{suffix}")
 }
 
+/// HLS infix order for a logical FIFO stem.
+const FIFO_INFIXES: &[&str] = &["_V", "_r", "_s", ""];
+
+/// Candidate primary or peek FIFO names, in the order used by HLS.
+///
+/// For array channels, pass the original (base, index, tail) as well as
+/// the RTL stem. A peek can have its index on either side of the marker.
+pub fn fifo_names<'a>(
+    stem: &'a str,
+    array: Option<(&'a str, &'a str, &'a str)>,
+    peek: bool,
+) -> impl Iterator<Item = String> + 'a {
+    let indexed = match (peek, array) {
+        (true, Some((base, index, tail))) => Some(format!("{base}_peek_{index}{tail}")),
+        _ => None,
+    };
+    // A one-channel array can omit the index.
+    let singleton = array.and_then(|(base, index, tail)| {
+        (tail.is_empty()
+            && !base.is_empty()
+            && base.chars().all(|c| c.is_alphanumeric() || c == '_')
+            && index.parse::<u32>() == Ok(0))
+        .then_some(base)
+    });
+    let marker = if peek { "_peek" } else { "" };
+    let stems = std::iter::once(stem).chain(singleton);
+    indexed.into_iter().chain(stems.flat_map(move |base| {
+        FIFO_INFIXES
+            .iter()
+            .map(move |infix| format!("{base}{infix}{marker}"))
+    }))
+}
+
+/// Split off the decimal channel suffix. Preserve an empty suffix too,
+/// as a stream named `s_` can have a peek named `s_peek_`.
+#[must_use]
+pub fn split_fifo_index(stem: &str) -> Option<(&str, &str)> {
+    let (base, index) = stem.rsplit_once('_')?;
+    index
+        .bytes()
+        .all(|b| b.is_ascii_digit())
+        .then_some((base, index))
+}
+
+/// Classify a declared FIFO in either HLS index order. An exact
+/// primary beats an apparent peek when only the stem is available.
+pub fn fifo_is_peek(
+    stem: &str,
+    writes: bool,
+    declared: impl Fn(&str, Option<&str>) -> bool,
+) -> Option<bool> {
+    let indexed = |(base, index): (&str, &str)| declared(base, Some(index));
+    let stream = |stem: &str| {
+        FIFO_INFIXES
+            .iter()
+            .filter_map(|infix| stem.strip_suffix(infix))
+            .any(|name| declared(name, None) || split_fifo_index(name).is_some_and(indexed))
+    };
+    if stream(stem) {
+        return Some(false);
+    }
+    (!writes
+        && (stem.strip_suffix("_peek").is_some_and(stream)
+            || split_fifo_index(stem).is_some_and(|(name, index)| {
+                name.strip_suffix("_peek")
+                    .is_some_and(|base| indexed((base, index)))
+            })))
+    .then_some(true)
+}
+
 /// Port-name suffix → wire direction.
 #[must_use]
 pub fn stream_port_direction(suffix: &str) -> Option<PortDir> {
@@ -282,24 +352,59 @@ pub const M_AXI_PREFIX: &str = "m_axi_";
 #[derive(Default)]
 pub struct HlsPins<'a> {
     scalars: BTreeMap<&'a str, Option<&'a str>>,
-    fifos: BTreeMap<&'a str, &'a str>,
+    fifos: BTreeMap<&'a str, (&'a str, Option<&'a str>)>,
     renamed: Vec<&'a str>,
 }
 
 impl<'a> HlsPins<'a> {
     /// Reserve scalar names first. When a declaration collides with a
     /// complete FIFO pin, HLS appends `_r` until the scalar is unique.
-    /// A collision with the base can also number the whole FIFO.
+    /// A collision with the base can also number the whole FIFO. The
+    /// declaration index distinguishes overlapping input and peek stems.
     pub fn new(
         names: impl Iterator<Item = &'a str> + Clone,
         ports: impl Iterator<Item = (&'a str, Option<PortDir>)> + Clone,
-        is_fifo: impl Fn(&str, bool) -> bool,
+        fifo_order: impl Fn(&str, Option<&str>, bool) -> Option<usize>,
     ) -> Self {
         let mut pins = Self {
             scalars: names.clone().map(|name| (name, None)).collect(),
             ..Self::default()
         };
         let all = ports.clone();
+        let complete = |base: &str, group: &[StreamPort; 3]| {
+            group.iter().all(|pin| {
+                let key = format!("{base}{}", pin.suffix);
+                all.clone()
+                    .find(|&(name, _)| name == key)
+                    .is_some_and(|(_, dir)| dir == Some(pin.direction))
+            })
+        };
+        // For each physical x_peek_0, a complete sibling can disambiguate
+        // two owners. HLS adds _r to the second declaration. Custom shells
+        // use the usual FIFO infix for the primary.
+        let collision = |pin: &'a str| {
+            let stem = pin.strip_suffix(ISTREAM_PORTS[0].suffix)?;
+            let (primary_name, index) = split_fifo_index(stem)?;
+            let peek_name = primary_name.strip_suffix("_peek")?;
+            let primary = fifo_order(primary_name, Some(index), false)?;
+            let peek = fifo_order(peek_name, Some(index), false)?;
+            if primary == peek || !complete(stem, ISTREAM_PORTS) {
+                return None;
+            }
+            let siblings = all
+                .clone()
+                .filter_map(|(pin, _)| pin.strip_suffix(ISTREAM_PORTS[0].suffix))
+                .filter(|name| {
+                    name.strip_prefix(stem)
+                        .is_some_and(|tail| !tail.is_empty() && FIFO_INFIXES.contains(&tail))
+                        && complete(name, ISTREAM_PORTS)
+                });
+            Some(match unique(siblings) {
+                Some(alias) if alias.ends_with("_r") && primary < peek => (stem, Some(alias)),
+                Some(alias) => (alias, Some(stem)),
+                None => (stem, None),
+            })
+        };
         for (name, dir) in ports {
             if dir == Some(PortDir::Input)
                 && name
@@ -308,17 +413,21 @@ impl<'a> HlsPins<'a> {
             {
                 pins.renamed.push(name);
             }
+            if let Some(pair) = collision(name) {
+                pins.fifos.insert(pair.0, pair);
+                if let Some(peek) = pair.1 {
+                    pins.fifos.insert(peek, pair);
+                }
+            }
             if let Some(slot) = pins.scalars.get_mut(name) {
                 slot.get_or_insert(name);
             }
         }
-        let complete = |base: &str, group: &[StreamPort; 3]| {
-            group.iter().all(|pin| {
-                let key = format!("{base}{}", pin.suffix);
-                all.clone()
-                    .find(|&(name, _)| name == key)
-                    .is_some_and(|(_, dir)| dir == Some(pin.direction))
+        let is_fifo = |base: &str, writes| {
+            fifo_is_peek(base, writes, |name, index| {
+                fifo_order(name, index, writes).is_some()
             })
+            .is_some()
         };
         for name in names {
             let alias = if pins.scalars[name].is_some() {
@@ -354,7 +463,7 @@ impl<'a> HlsPins<'a> {
                         numbered(base, name) && !is_fifo(base, writes) && complete(base, group)
                     });
                 if let Some(base) = unique(candidates) {
-                    pins.fifos.insert(name, base);
+                    pins.fifos.insert(name, (base, Some(base)));
                 }
             }
         }
@@ -384,15 +493,23 @@ impl<'a> HlsPins<'a> {
     }
 
     /// All data and handshake pins of a FIFO share its selected name.
-    pub fn fifo<'b>(&'b self, base: &'b str) -> &'b str {
-        self.fifos.get(base).copied().unwrap_or(base)
+    pub fn fifo<'b>(&self, base: &'b str) -> &'b str
+    where
+        'a: 'b,
+    {
+        self.fifos.get(base).map_or(base, |&(primary, _)| primary)
+    }
+
+    /// A primary group cannot double as an unrelated stream's peek.
+    pub fn peek<'b>(&'b self, base: &'b str) -> Option<&'b str> {
+        self.fifos.get(base).map_or(Some(base), |&(_, peek)| peek)
     }
 
     /// Recover the declared group when classifying a physical pin.
     pub fn logical_fifo<'b>(&'b self, base: &'b str) -> &'b str {
         self.fifos
             .iter()
-            .find_map(|(&name, &alias)| (alias == base).then_some(name))
+            .find_map(|(&name, &pair)| (pair == (base, Some(base))).then_some(name))
             .unwrap_or(base)
     }
 }

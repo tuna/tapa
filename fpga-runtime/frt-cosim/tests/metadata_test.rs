@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
 
 use frt_cosim::metadata::{self, ArgKind, Mode, StreamDir, StreamProtocol};
@@ -425,6 +425,54 @@ fn expanded_stream_channels_use_rtl_names() {
     let spec = metadata::zip_pkg::spec_from_task_graph(&graph).expect("project");
     let names: Vec<&str> = spec.args.iter().map(|a| a.name.as_str()).collect();
     assert_eq!(names, vec!["s_0_s", "q_1_0", "q_1_1"]);
+}
+
+#[test]
+fn stream_arrays_keep_queue_names_and_bind_distinct_peek_groups() {
+    use frt_cosim::tb::xsim::{XsimOptions, XsimTbGenerator};
+    use std::fmt::Write;
+    for (order, [first, second, peek]) in [
+        (["q", "q_peek"], ["q_0", "q_peek_0_r", "q_peek_0"]),
+        (["q_peek", "q"], ["q_0", "q_peek_0", "q_peek_0_r"]),
+    ] {
+        let graph = task_graph(vec![
+            port(order[0], ArgCategory::Istreams, 32, Some(2)),
+            port(order[1], ArgCategory::Istreams, 32, Some(2)),
+            port("tail", ArgCategory::Ostreams, 32, Some(1)),
+        ]);
+        let mut spec = metadata::zip_pkg::spec_from_task_graph(&graph).unwrap();
+        let rtl = tempfile::NamedTempFile::new().unwrap();
+        let mut src = String::from(
+            "module vadd(); output [32:0] tail_s_din; output tail_s_write; input tail_s_full_n;\n",
+        );
+        for base in [first, second, peek] {
+            for pin in [base.to_owned(), base.replace("_0", "_1")] {
+                writeln!(
+                    src,
+                    "input [32:0] {pin}_dout; input {pin}_empty_n; output {pin}_read;"
+                )
+                .unwrap();
+            }
+        }
+        src.push_str("endmodule");
+        std::fs::write(rtl.path(), src).unwrap();
+        spec.verilog_files.push(rtl.path().to_owned());
+        let tb = XsimTbGenerator::new(
+            &spec,
+            Path::new("unused"),
+            &HashMap::new(),
+            &HashMap::new(),
+            "xc7a100tcsg324-1",
+            XsimOptions::default(),
+        )
+        .render_tb()
+        .unwrap();
+        assert!(tb.contains(&format!(".{first}_read(stream_read_q_0)")));
+        assert!(tb.contains(&format!(".{peek}_empty_n(stream_in_have_q_0)")));
+        assert!(tb.contains(&format!(".{second}_empty_n(stream_in_have_q_peek_0)")));
+        assert_eq!(tb.matches(".q_peek_0_dout(").count(), 1);
+        assert!(tb.contains(".tail_s_write(stream_out_write_tail_0)"));
+    }
 }
 
 #[test]
