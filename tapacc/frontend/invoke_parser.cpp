@@ -52,16 +52,15 @@ std::optional<NamedSource> StreamAlias(const clang::VarDecl* var) {
 
 // Decode one argument before expanding lanes. Only the owner diagnoses a
 // bad binding, after task discovery, arity and target selection.
-InvokeArguments::Binding ResolveBinding(const InvokeArguments::PortArg& port,
+InvokeArguments::Binding ResolveBinding(const clang::Expr* arg, TapaKind kind,
                                         const clang::FunctionDecl* caller,
                                         clang::QualType type) {
   using Error = InvokeArguments::Error;
-  const auto* arg = port.expr;
   if (arg->isValueDependent() || type->isDependentType())
     return Error::kUnbound;
   auto& ctx = caller->getASTContext();
   const bool stream = IsStreamInterface(ClassifyTapaType(type));
-  if (!stream && port.kind == TapaKind::kSeq)
+  if (!stream && kind == TapaKind::kSeq)
     return InvokeArguments::Constant{ScalarType(ctx, type).Width(),
                                      std::nullopt};
 
@@ -122,14 +121,15 @@ InvokeArguments::Binding ResolveBinding(const InvokeArguments::PortArg& port,
 
 InvokeArguments::InvokeArguments(const clang::CXXMemberCallExpr* invoke,
                                  const clang::FunctionDecl* caller,
-                                 const clang::FunctionDecl* callee) {
+                                 const clang::FunctionDecl* callee)
+    : arity(invoke->getNumArgs()) {
   const auto* method = invoke->getMethodDecl();
   const auto* primary = method->getPrimaryTemplate();
   // Check the declared overload. An array forwarded through Args&&
   // also becomes an array reference after substitution.
   const auto* overload = primary ? primary->getTemplatedDecl() : method;
   unsigned first = 1;
-  if (invoke->getNumArgs() > 1 && overload->getNumParams() > 1 &&
+  if (arity > 1 && overload->getNumParams() > 1 &&
       overload->getParamDecl(1)
           ->getType()
           .getNonReferenceType()
@@ -139,19 +139,19 @@ InvokeArguments::InvokeArguments(const clang::CXXMemberCallExpr* invoke,
     if (const auto* str = llvm::dyn_cast<clang::StringLiteral>(core)) {
       if (!str->getString().empty()) name = str->getString().str();
     } else if (!llvm::isa<clang::DeclRefExpr>(core)) {
-      invalid_name = arg;
+      invalid_name = true;
     }
   }
-  for (unsigned i = first; i < invoke->getNumArgs(); ++i) {
+  for (unsigned i = first; i < arity; ++i) {
     const auto* arg = invoke->getArg(i);
     const auto kind = ClassifyTapaType(arg->getType());
     if (kind == TapaKind::kExecutable) continue;
     const unsigned index = ports.size();
-    auto& port = ports.emplace_back(PortArg{arg, kind, Error::kUnbound});
+    auto& port = ports.emplace_back(PortArg{i, kind, Error::kUnbound});
     // Keep the original arity for diagnostics even for an ill-formed call.
     if (index < callee->getNumParams()) {
-      port.binding =
-          ResolveBinding(port, caller, callee->getParamDecl(index)->getType());
+      port.binding = ResolveBinding(arg, kind, caller,
+                                    callee->getParamDecl(index)->getType());
     }
   }
 
@@ -384,13 +384,11 @@ void DiagnoseBinding(const clang::ASTContext& ctx, const clang::Expr* arg,
 // so Clang has not inserted a conversion to the child port's type.
 void BindScalar(const clang::ASTContext& ctx, Instance& instance,
                 const std::string& port, clang::QualType type,
-                const InvokeArguments::PortArg& source, const std::string& name,
-                bool parent_param, int64_t lane) {
-  const auto* arg = source.expr;
+                const clang::Expr* arg, const InvokeArguments::Binding& binding,
+                const std::string& name, bool parent_param, int64_t lane) {
   const auto loc = arg->getBeginLoc();
   constexpr auto error = clang::DiagnosticsEngine::Error;
-  if (const auto* value =
-          std::get_if<InvokeArguments::Constant>(&source.binding)) {
+  if (const auto* value = std::get_if<InvokeArguments::Constant>(&binding)) {
     const auto width = value->width;
     if (width == 0 || width > 64) {
       ReportCustomDiag(ctx, error, loc,
@@ -434,9 +432,8 @@ void BindScalar(const clang::ASTContext& ctx, Instance& instance,
 void BindPort(UpperTaskContext& uc, Instance& instance,
               const Endpoint& endpoint, const TaskParameter& param,
               clang::QualType type, const InvokeArguments::PortArg& source,
-              int64_t lane) {
+              const clang::Expr* arg, int64_t lane) {
   const auto& port = param.name;
-  const auto* arg = source.expr;
   using Error = InvokeArguments::Error;
   const auto loc = arg->getBeginLoc();
   constexpr auto error = clang::DiagnosticsEngine::Error;
@@ -517,7 +514,7 @@ void BindPort(UpperTaskContext& uc, Instance& instance,
     }
     instance.args[port] = Arg::Named(next(uc.mmaps_pos), kind);
   } else {
-    BindScalar(uc.ctx, instance, port, type, source, name, direct, lane);
+    BindScalar(uc.ctx, instance, port, type, arg, binding, name, direct, lane);
   }
 }
 
@@ -541,7 +538,10 @@ void ParseInvocations(UpperTaskContext& uc, const clang::Expr* task_obj,
     }
     // `invoke` forwards its arguments to the task through a function
     // reference, which applies no default argument: one per parameter.
-    const InvokeArguments args(invoke, uc.task.def, task_fn);
+    const auto target = resolve(task_fn, invoke->getNumArgs());
+    if (!target) return;
+    const auto& args = target->arguments;
+    const auto& child = target->task;
     if (args.ports.size() != task_fn->getNumParams()) {
       ReportCustomDiag(uc.ctx, clang::DiagnosticsEngine::Error,
                        invoke->getArg(0)->getBeginLoc(),
@@ -553,10 +553,9 @@ void ParseInvocations(UpperTaskContext& uc, const clang::Expr* task_obj,
     }
     const int64_t count = InvokeCount(args.repeat);
     if (!count) continue;
-    const auto target = resolve(task_fn);
     // Hardware starts a detached task once per invocation of its parent, so
     // one that returns does not keep running.
-    if (args.step < 0 && target.returning_pl_leaf) {
+    if (args.step < 0 && target->returning_pl_leaf) {
       ReportCustomDiag(uc.ctx, clang::DiagnosticsEngine::Warning,
                        invoke->getArg(0)->getBeginLoc(),
                        "detached task '%0' can return: in hardware it runs "
@@ -566,19 +565,21 @@ void ParseInvocations(UpperTaskContext& uc, const clang::Expr* task_obj,
           << task_fn->getNameAsString() << uc.task.def->getNameAsString();
     }
     if (args.invalid_name)
-      DiagnoseBinding(uc.ctx, args.invalid_name,
+      DiagnoseBinding(uc.ctx, invoke->getArg(1),
                       InvokeArguments::Error::kUnbound);
-    auto& instances = uc.task.instances[target.name];
+    auto& instances = uc.task.instances[child.name];
     for (int64_t lane = 0; lane < count; ++lane) {
-      const Endpoint endpoint{target.name,
+      const Endpoint endpoint{child.name,
                               static_cast<uint32_t>(instances.size())};
       Instance& instance = instances.emplace_back(
           Instance{args.step, args.name, {}, position++});
       if (instance.name && args.repeat)
         *instance.name += "_" + std::to_string(lane);
       for (unsigned i = 0; i < args.ports.size(); ++i) {
-        BindPort(uc, instance, endpoint, target.parameters.at(i),
-                 task_fn->getParamDecl(i)->getType(), args.ports[i], lane);
+        const auto& source = args.ports[i];
+        BindPort(uc, instance, endpoint, child.parameters.at(i),
+                 task_fn->getParamDecl(i)->getType(), source,
+                 invoke->getArg(source.index), lane);
       }
     }
   }

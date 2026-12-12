@@ -141,15 +141,10 @@ class ProgramBuilder {
     std::string callee_fqn;
     std::string callee_name;
     std::string loc;
-    int64_t step = 0;
-    std::optional<int64_t> repeat;
-    std::optional<std::string> name;
-    std::vector<InvokeArguments::Binding> bindings;
+    InvokeArguments args;
 
     bool operator==(const InvokeEdge& other) const {
-      return callee_key == other.callee_key && step == other.step &&
-             repeat == other.repeat && name == other.name &&
-             bindings == other.bindings;
+      return callee_key == other.callee_key && args == other.args;
     }
   };
 

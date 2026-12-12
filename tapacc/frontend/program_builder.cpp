@@ -343,16 +343,11 @@ std::map<std::string, const clang::FunctionDecl*> ProgramBuilder::ScanFunctions(
           callee->isFunctionTemplateSpecialization())
         funcs.push_back(callee);
       if (!caller) continue;
-      auto& edge = caller->invokes.emplace_back();
-      edge.callee_key = keys.Get(callee);
-      edge.callee_fqn = callee->getQualifiedNameAsString();
-      edge.callee_name = callee->getNameAsString();
-      edge.loc = PresumedLocString(ctx, invoke->getArg(0)->getBeginLoc());
-      const InvokeArguments args(invoke, func, callee);
-      edge.step = args.step;
-      edge.repeat = args.repeat;
-      edge.name = args.name;
-      for (const auto& port : args.ports) edge.bindings.push_back(port.binding);
+      caller->invokes.push_back(
+          {keys.Get(callee), callee->getQualifiedNameAsString(),
+           callee->getNameAsString(),
+           PresumedLocString(ctx, invoke->getArg(0)->getBeginLoc()),
+           InvokeArguments(invoke, func, callee)});
     }
   }
   return visible;
@@ -534,7 +529,7 @@ bool ProgramBuilder::ResolveHierarchy(const std::string& top_key,
       const auto& edges = task.source->invokes;
       if (next < edges.size()) {
         const auto& edge = edges[next++];
-        if (!InvokeCount(edge.repeat)) continue;
+        if (!InvokeCount(edge.args.repeat)) continue;
         auto& child = tasks_.at(edge.callee_key);
         if (active) task.calls.push_back({edge, child});
         const auto it = frames.find(&child);
@@ -557,9 +552,9 @@ bool ProgramBuilder::ResolveHierarchy(const std::string& top_key,
       for (const auto& [edge, child] : task.calls) {
         for (unsigned i : *frames.at(&child)) {
           // The invoke parser diagnoses missing arguments.
-          if (i >= edge.bindings.size()) continue;
-          if (const auto* source =
-                  std::get_if<InvokeArguments::Named>(&edge.bindings[i])) {
+          if (i >= edge.args.ports.size()) continue;
+          if (const auto* source = std::get_if<InvokeArguments::Named>(
+                  &edge.args.ports[i].binding)) {
             if (const auto* parent = source->parameter()) ports.insert(*parent);
           }
         }
@@ -822,7 +817,7 @@ bool ProgramBuilder::MergeAndDiscover() {
       }
       // The chain shares one position space across callees. Check it
       // before expanding any replicas into instances in the second pass.
-      positions += InvokeCount(edge.repeat);
+      positions += InvokeCount(edge.args.repeat);
       if (positions > (uint64_t{1} << 32)) {
         Fail("task '" + caller.name + "' needs " + std::to_string(positions) +
              " child instances after invoking '" + callee.name + "' at " +
@@ -1010,17 +1005,33 @@ void ProgramBuilder::FillOwnedTasks(int tu, Program& view,
       DiagnoseStrayInvokes(ctx, model.def);
     }
     if (model.level == TaskLevel::kUpper) {
-      const auto resolve =
-          [&, active = !task.calls.empty()](const clang::FunctionDecl* callee) {
-            const auto& child = tasks_.at(keys.Get(callee));
-            const auto& def = child.model;
-            return InvokeTarget{def.name, def.parameters,
-                                active && child.source->returns &&
-                                    def.level == TaskLevel::kLower &&
-                                    def.target != SynthTarget::kAie &&
-                                    def.target != SynthTarget::kIgnore};
-          };
+      const auto& edges = task.source->invokes;
+      size_t next = 0;
+      bool changed = false;
+      const auto resolve = [&, active = !task.calls.empty()](
+                               const clang::FunctionDecl* callee,
+                               unsigned arity) -> std::optional<InvokeTarget> {
+        if (next == edges.size() ||
+            edges[next].callee_key != keys.Get(callee) ||
+            edges[next].args.arity != arity) {
+          changed = true;
+          return std::nullopt;
+        }
+        const auto& edge = edges[next++];
+        const auto& child = tasks_.at(edge.callee_key);
+        const auto& def = child.model;
+        return InvokeTarget{def, edge.args,
+                            active && child.source->returns &&
+                                def.level == TaskLevel::kLower &&
+                                def.target != SynthTarget::kAie &&
+                                def.target != SynthTarget::kIgnore};
+      };
       ParseUpperTask(ctx, model, /*is_top=*/model.name == top_, resolve);
+      if (changed || next != edges.size())
+        ReportCustomDiag(
+            ctx, clang::DiagnosticsEngine::Error, model.def->getLocation(),
+            "task '%0' changed its invokes between compiler passes")
+            << model.name;
     }
     // The graph outlives this translation unit.
     model.def = nullptr;

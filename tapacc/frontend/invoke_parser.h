@@ -21,8 +21,9 @@ inline int64_t InvokeCount(std::optional<int64_t> repeat) {
   return std::max<int64_t>(0, repeat.value_or(1));
 }
 
-// Decode the selected overload once. Each port argument's index is the
-// position of its parameter, independent of names and host executables.
+// Decode the selected overload once while indexing. Store only the
+// argument positions needed to recover expressions from the owner's
+// fresh AST, never pointers into the first translation unit.
 struct InvokeArguments {
   InvokeArguments(const clang::CXXMemberCallExpr* invoke,
                   const clang::FunctionDecl* caller,
@@ -65,28 +66,37 @@ struct InvokeArguments {
   using Binding = std::variant<Error, Named, Constant>;
 
   struct PortArg {
-    const clang::Expr* expr;
+    unsigned index;
     TapaKind kind;
     Binding binding;
+    // Names and host executables may shift the C++ argument position.
+    bool operator==(const PortArg& other) const {
+      return binding == other.binding;
+    }
   };
 
+  unsigned arity;
   int64_t step = 0;
   // An explicit repeat count names each lane, even the only lane.
   std::optional<int64_t> repeat;
   std::optional<std::string> name;
-  const clang::Expr* invalid_name = nullptr;
+  bool invalid_name = false;
   std::vector<PortArg> ports;
+  bool operator==(const InvokeArguments& other) const {
+    return step == other.step && repeat == other.repeat && name == other.name &&
+           ports == other.ports;
+  }
 };
 
 // Borrow the definition's facts for the duration of an invoke. Its
 // declaration in the caller can rename or omit every parameter name.
 struct InvokeTarget {
-  const std::string& name;
-  const std::vector<TaskParameter>& parameters;
+  const TaskModel& task;
+  const InvokeArguments& arguments;
   bool returning_pl_leaf;
 };
-using ResolveInvoke =
-    llvm::function_ref<InvokeTarget(const clang::FunctionDecl*)>;
+using ResolveInvoke = llvm::function_ref<std::optional<InvokeTarget>(
+    const clang::FunctionDecl*, unsigned)>;
 
 // Parse an upper task's `tapa::stream` declarations and `tapa::task::invoke`
 // calls into `task.streams` (depth + producer/consumer endpoints) and

@@ -373,11 +373,17 @@ TEST(Merge, SharedUpperBindingsIncludeFifoDimensions) {
 
 TEST(Merge, IdenticalSharedUpperInvokesMerge) {
   constexpr auto call = "invoke(ConsumeA, in, a)";
-  const auto m = RunConsumerTus("identical_graph", call, call);
-  EXPECT_TRUE(m.ok) << (m.diags.empty() ? "" : m.diags.front());
-  EXPECT_TRUE(m.builder.errors().empty());
-  EXPECT_EQ(nlohmann::json::parse(m.json)["tasks"].size(), 3u)
-      << "Top, Shared, ConsumeA";
+  // An empty name changes the C++ argument positions in the owning TU
+  // while keeping exactly the same hardware bindings.
+  for (const auto* first : {call, R"(invoke(ConsumeA, "", in, a))"}) {
+    const auto m = RunConsumerTus("identical_graph", first, call);
+    ASSERT_TRUE(m.ok) << (m.diags.empty() ? "" : m.diags.front());
+    EXPECT_TRUE(m.builder.errors().empty());
+    EXPECT_EQ(nlohmann::json::parse(m.json)["tasks"].size(), 3u)
+        << "Top, Shared, ConsumeA";
+    const auto& uses = m.builder.FindTask("Shared")->instances.at("ConsumeA");
+    EXPECT_EQ(uses.at(0).args.at("n").arg, "a");
+  }
   const auto converted = RunConsumerTus("same_bits", "invoke(ConsumeA, in, -1)",
                                         "invoke(ConsumeA, in, 0xffffffffu)");
   EXPECT_TRUE(converted.ok)
