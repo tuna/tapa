@@ -54,6 +54,13 @@ Parsed ParseCode(llvm::StringRef code, llvm::StringRef top) {
   return Parsed{std::move(run)};
 }
 
+test_support::TreePipelineRun RunTop(const std::string& name,
+                                     const std::string& code) {
+  return test_support::RunTreePipeline({{"/proj/" + name + ".cpp", code}},
+                                       "Top", testing::TempDir() + "/" + name,
+                                       {"-std=c++17"});
+}
+
 Parsed ParseTop() { return ParseCode(kProgram, "Top"); }
 
 TEST(InvokeParser, StreamsWithDepth) {
@@ -404,9 +411,7 @@ TEST(InvokeParser, ConstantWrapsToAnArbitraryPrecisionPortWidth) {
       tapa::task().invoke(Signed, -1).invoke(Unsigned, 70000).invoke(Wide, 1);
     }
   )cpp";
-  const test_support::TreePipelineRun run = test_support::RunTreePipeline(
-      {test_support::VirtualTu{"/proj/wrap.cpp", kCode}}, "Top",
-      testing::TempDir() + "/wrap", {"-std=c++17"});
+  const auto run = RunTop("wrap", kCode);
   ASSERT_EQ(run.diags.size(), 1u) << run.json;
   EXPECT_NE(run.diags.front().find("128-bit task port 'value' does not fit"),
             std::string::npos)
@@ -531,9 +536,7 @@ TEST(InvokeParser, RuntimeScalarBindingsRequireBitPreservingTypes) {
           .invoke(Enum, unsigned_value);
     }
   )cpp";
-  auto run = test_support::RunTreePipeline(
-      {test_support::VirtualTu{"/proj/scalar_conversion.cpp", kConvert}}, "Top",
-      testing::TempDir() + "/scalar_conversion", {"-std=c++17"});
+  auto run = RunTop("scalar_conversion", kConvert);
   EXPECT_FALSE(run.ok);
   // The local copy `runtime` is reported first: hardware would drop it.
   ASSERT_EQ(run.diags.size(), 12u);
@@ -579,9 +582,7 @@ TEST(InvokeParser, ArbitraryPrecisionIntsForwardAtTheirDeclaredWidth) {
           .invoke(Signed, odd);
     }
   )cpp";
-  const auto run = test_support::RunTreePipeline(
-      {test_support::VirtualTu{"/proj/arbitrary_int.cpp", kCode}}, "Top",
-      testing::TempDir() + "/arbitrary_int", {"-std=c++17"});
+  const auto run = RunTop("arbitrary_int", kCode);
   // Only the two width changes are rejected.
   ASSERT_EQ(run.diags.size(), 2u) << run.diags.front();
   for (const auto& diag : run.diags) {
@@ -614,9 +615,7 @@ TEST(InvokeParser, FloatingConstantsCannotBecomeRuntimeBindings) {
           .invoke(Double, wide);
     }
   )cpp";
-  const auto run = test_support::RunTreePipeline(
-      {test_support::VirtualTu{"/proj/floating_constant.cpp", kCode}}, "Top",
-      testing::TempDir() + "/floating_constant", {"-std=c++17"});
+  const auto run = RunTop("floating_constant", kCode);
   EXPECT_FALSE(run.ok);
   ASSERT_EQ(run.diags.size(), 3u);
   for (const auto& diag : run.diags) {
@@ -645,9 +644,7 @@ TEST(InvokeParser, RuntimeScalarsMustReferToParentParameters) {
           .invoke(Worker, value);
     }
   )cpp";
-  const auto run = test_support::RunTreePipeline(
-      {test_support::VirtualTu{"/proj/scalar_origin.cpp", kCode}}, "Top",
-      testing::TempDir() + "/scalar_origin", {"-std=c++17"});
+  const auto run = RunTop("scalar_origin", kCode);
   EXPECT_FALSE(run.ok);
   // The local copy `runtime` is reported first: hardware would drop it.
   ASSERT_EQ(run.diags.size(), 3u);
@@ -705,9 +702,7 @@ TEST(InvokeParser, AnUpperTaskHoldsOnlyChannelsConstantsAndInvokes) {
       return;
     }
   )cpp";
-  const test_support::TreePipelineRun run = test_support::RunTreePipeline(
-      {test_support::VirtualTu{"/proj/upper_body.cpp", kCode}}, "Top",
-      testing::TempDir() + "/upper_body", {"-std=c++17"});
+  const auto run = RunTop("upper_body", kCode);
   ASSERT_EQ(run.diags.size(), 3u);
   for (const std::string& diag : run.diags) {
     EXPECT_NE(diag.find("upper task 'Top' computes outside its invokes"),
@@ -746,9 +741,7 @@ TEST(InvokeParser, EveryInvokeSitsInTheFirstTaskStatement) {
       tapa::task().invoke(Leaf, f);
     }
   )cpp";
-  const test_support::TreePipelineRun run = test_support::RunTreePipeline(
-      {test_support::VirtualTu{"/proj/stray_invoke.cpp", kCode}}, "Top",
-      testing::TempDir() + "/stray_invoke", {"-std=c++17"});
+  const auto run = RunTop("stray_invoke", kCode);
   // Each message names the task whose body holds the stray invoke.
   std::multiset<std::string> strays;
   for (const std::string& diag : run.diags) {
@@ -778,9 +771,7 @@ TEST(InvokeParser, AnEmptyArrayCanOnlySupplyZeroChannels) {
           .invoke(Store, mem);
     }
   )cpp";
-  const auto run = test_support::RunTreePipeline(
-      {test_support::VirtualTu{"/proj/empty_arrays.cpp", kCode}}, "Top",
-      testing::TempDir() + "/empty_arrays", {"-std=c++17"});
+  const auto run = RunTop("empty_arrays", kCode);
   ASSERT_EQ(run.diags.size(), 2u);
   EXPECT_NE(run.diags[0].find("empty channel array 'q'"), std::string::npos)
       << run.diags[0];
@@ -806,9 +797,7 @@ TEST(InvokeParser, AChannelArrayIndexIsAConstantInsideTheArray) {
           .invoke(Snk, q[1]);
     }
   )cpp";
-  const test_support::TreePipelineRun run = test_support::RunTreePipeline(
-      {test_support::VirtualTu{"/proj/stream_index.cpp", kCode}}, "Top",
-      testing::TempDir() + "/stream_index", {"-std=c++17"});
+  const auto run = RunTop("stream_index", kCode);
   ASSERT_EQ(run.diags.size(), 2u) << run.diags.front();
   for (const std::string& diag : run.diags) {
     EXPECT_NE(diag.find("needs an integer constant index inside the array"),
@@ -841,9 +830,7 @@ TEST(InvokeParser, OnlyAChannelSubscriptSelectsALane) {
           .invoke(Snk, q + 0);
     }
   )cpp";
-  const auto run = test_support::RunTreePipeline(
-      {test_support::VirtualTu{"/proj/operators.cpp", kCode}}, "Top",
-      testing::TempDir() + "/operators", {"-std=c++17"});
+  const auto run = RunTop("operators", kCode);
   ASSERT_EQ(run.diags.size(), 1u);
   EXPECT_NE(run.diags[0].find("cannot bind"), std::string::npos)
       << run.diags[0];
@@ -864,9 +851,7 @@ TEST(InvokeParser, AnInvokeNamesItsTaskFunction) {
       tapa::task().invoke(kLeaf, a).invoke(&Leaf, b).invoke(Leaf, c);
     }
   )cpp";
-  const test_support::TreePipelineRun run = test_support::RunTreePipeline(
-      {test_support::VirtualTu{"/proj/callee.cpp", kCode}}, "Top",
-      testing::TempDir() + "/callee", {"-std=c++17"});
+  const auto run = RunTop("callee", kCode);
   ASSERT_EQ(run.diags.size(), 2u) << run.diags.front();
   for (const std::string& diag : run.diags) {
     EXPECT_NE(diag.find("must name its task function directly"),
@@ -913,9 +898,7 @@ TEST(InvokeParser, SameSpellingDoesNotIdentifyAStream) {
       tapa::task().invoke(Read, ::q[1]).invoke(Read, q).invoke(Read, copy);
     }
   )cpp";
-  const auto run = test_support::RunTreePipeline(
-      {test_support::VirtualTu{"/proj/stream_identity.cpp", kCode}}, "Top",
-      testing::TempDir() + "/stream_identity", {"-std=c++17"});
+  const auto run = RunTop("stream_identity", kCode);
   ASSERT_EQ(run.diags.size(), 2u);
   EXPECT_NE(run.diags[0].find("a port of the parent task"), std::string::npos)
       << run.diags[0];
@@ -941,9 +924,7 @@ TEST(InvokeParser, AStreamPortGoesToOneTask) {
       tapa::task().invoke(Src, a).invoke(Mid, a, b).invoke(Snk, b);
     }
   )cpp";
-  const test_support::TreePipelineRun run = test_support::RunTreePipeline(
-      {test_support::VirtualTu{"/proj/passed_port.cpp", kCode}}, "Top",
-      testing::TempDir() + "/passed_port", {"-std=c++17"});
+  const auto run = RunTop("passed_port", kCode);
   ASSERT_EQ(run.diags.size(), 2u) << run.diags.front();
   EXPECT_NE(run.diags[0].find("stream port 'in' is passed to more than one"),
             std::string::npos)
@@ -968,9 +949,7 @@ TEST(InvokeParser, AnInvokeBindsEveryParameter) {
           .invoke(Leaf, "named", b, n);
     }
   )cpp";
-  const test_support::TreePipelineRun run = test_support::RunTreePipeline(
-      {test_support::VirtualTu{"/proj/arity.cpp", kCode}}, "Top",
-      testing::TempDir() + "/arity", {"-std=c++17"});
+  const auto run = RunTop("arity", kCode);
   ASSERT_EQ(run.diags.size(), 2u) << run.json;
   EXPECT_NE(run.diags.front().find(
                 "invoke binds 1 port arguments to task 'Leaf', which has 2"),
@@ -992,9 +971,7 @@ TEST(InvokeParser, MemoryArgumentsNameParentParameters) {
       tapa::task().invoke(Fill, copy).invoke(Fill, other).invoke(Fill, q[0]);
     }
   )cpp";
-  const test_support::TreePipelineRun run = test_support::RunTreePipeline(
-      {test_support::VirtualTu{"/proj/memory_origin.cpp", kCode}}, "Top",
-      testing::TempDir() + "/memory_origin", {"-std=c++17"});
+  const auto run = RunTop("memory_origin", kCode);
   ASSERT_EQ(run.diags.size(), 2u) << run.json;
   EXPECT_NE(run.diags.back().find("memory argument 'q[0]' for task port 'm' "
                                   "must name a parent task parameter"),
@@ -1026,9 +1003,7 @@ TEST(InvokeParser, AStreamHoldsAtLeastOneElement) {
           .invoke(Snk, ok);
     }
   )cpp";
-  const test_support::TreePipelineRun run = test_support::RunTreePipeline(
-      {test_support::VirtualTu{"/proj/depth.cpp", kCode}}, "Top",
-      testing::TempDir() + "/depth", {"-std=c++17"});
+  const auto run = RunTop("depth", kCode);
   ASSERT_EQ(run.diags.size(), 3u) << run.json;
   EXPECT_NE(run.diags[0].find("stream 'q' has depth 0"), std::string::npos)
       << run.diags[0];
@@ -1048,9 +1023,7 @@ TEST(InvokeParser, AnMmapsRegionIsNotBoundByIndex) {
       tapa::task().invoke(Fill, ms[0]).invoke(Fill, ms);
     }
   )cpp";
-  const test_support::TreePipelineRun run = test_support::RunTreePipeline(
-      {test_support::VirtualTu{"/proj/mmaps_index.cpp", kCode}}, "Top",
-      testing::TempDir() + "/mmaps_index", {"-std=c++17"});
+  const auto run = RunTop("mmaps_index", kCode);
   ASSERT_FALSE(run.diags.empty()) << run.json;
   EXPECT_NE(run.diags.front().find(
                 "a region of tapa::mmaps cannot be bound by index"),
@@ -1093,9 +1066,7 @@ TEST(InvokeParser, AnUpperTaskTakesAWholeMemoryOfItsOwnType) {
       tapa::task().invoke(Mid, a).invoke(Map, h).invoke(Mid, copy).invoke(Mid, b);
     }
   )cpp";
-  const test_support::TreePipelineRun run = test_support::RunTreePipeline(
-      {test_support::VirtualTu{"/proj/whole_memory.cpp", kCode}}, "Top",
-      testing::TempDir() + "/whole_memory", {"-std=c++17"});
+  const auto run = RunTop("whole_memory", kCode);
   ASSERT_EQ(run.diags.size(), 3u) << run.json;
   for (const auto& [diag, expected] :
        {std::pair{run.diags[0],
@@ -1123,9 +1094,7 @@ TEST(InvokeParser, AnUpperTaskIsNotInstantiatedFromATemplate) {
       tapa::task().invoke(Pipe<4>, q).invoke(Drain, q);
     }
   )cpp";
-  const test_support::TreePipelineRun run = test_support::RunTreePipeline(
-      {test_support::VirtualTu{"/proj/upper_template.cpp", kCode}}, "Top",
-      testing::TempDir() + "/upper_template", {"-std=c++17"});
+  const auto run = RunTop("upper_template", kCode);
   ASSERT_FALSE(run.diags.empty());
   EXPECT_NE(run.diags.front().find(
                 "upper task 'Pipe' is instantiated from a template"),
@@ -1183,9 +1152,7 @@ TEST(InvokeParser, AnAsyncMmapGoesToOnePort) {
       tapa::task().invoke(Twice, a).invoke(Both, b).invoke(Shared, c);
     }
   )cpp";
-  const auto run = test_support::RunTreePipeline(
-      {test_support::VirtualTu{"/proj/handed_on.cpp", kCode}}, "Top",
-      testing::TempDir() + "/handed_on", {"-std=c++17"});
+  const auto run = RunTop("handed_on", kCode);
   ASSERT_EQ(run.diags.size(), 2u);
   for (const auto& diag : run.diags) {
     EXPECT_NE(diag.find("'mem' is handed on more than once"), std::string::npos)
