@@ -15,7 +15,7 @@ use tapa_rtl::signal::{Signal, SignalKind::Wire};
 use super::{invalid_floorplan, route_endpoints, Slot};
 use crate::error::CodegenError;
 use crate::rtl_state::DirectMmapInterface;
-use tapa_ir::floorplan::slot_tag;
+use tapa_ir::floorplan::{slot_tag, AXI_PIPELINE_DEPTH};
 use tapa_rtl::mutation::MutableModule;
 
 type ChannelRoutes<'a> = BTreeMap<AxiChannel, (MemoryBank, &'a PipelineRoute)>;
@@ -118,7 +118,7 @@ impl DirectAxiPipelinePlan {
                     child_slot,
                     &mut common_bank,
                 )?;
-                let body_level = super::handshake_level(route, 2, || {
+                let body_level = super::handshake_level(route, AXI_PIPELINE_DEPTH, || {
                     format!(
                         "direct M-AXI endpoint {} {channel:?}",
                         display_endpoint(&endpoint)
@@ -309,7 +309,7 @@ fn build_channel_instance(
     )
     .with_params(vec![
         ParamArg::int("DATA_WIDTH", payload_width),
-        ParamArg::int("DEPTH", 2u32),
+        ParamArg::int("DEPTH", AXI_PIPELINE_DEPTH),
         ParamArg::int("BODY_LEVEL", body_level),
     ])
     .with_ports(vec![

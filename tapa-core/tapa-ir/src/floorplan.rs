@@ -655,6 +655,10 @@ impl PipelineRoute {
     }
 }
 
+/// Logical FIFO depth of every routed AXI channel. Both the resource
+/// estimate and the generated handshake pipeline use this depth.
+pub const AXI_PIPELINE_DEPTH: u32 = 2;
+
 /// Physical storage in a `tapa_hs_pipeline` Tail. The registered ready path
 /// needs two entries per Body, two for the ends, and four safety entries.
 #[must_use]

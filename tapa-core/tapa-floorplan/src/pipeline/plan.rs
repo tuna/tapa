@@ -13,6 +13,7 @@
 
 use std::collections::BTreeMap;
 
+use tapa_ir::floorplan::{handshake_tail_depth, AXI_PIPELINE_DEPTH};
 use tapa_ir::{
     floorplanned_fifo_storage_depth, Area, ControlChannel, PipelineRoute, PipelineScheme,
     RoutedChannel,
@@ -339,7 +340,8 @@ pub(crate) fn realize_slot_usage(
                     .get(&(endpoint, *bank, *channel))
                     .ok_or_else(|| accounting_error(&link, "no matching AXI channel metadata"))?;
                 let (head, tail) = endpoints(net.src, net.dst, &link)?;
-                let area = handshake_tail_area(route, net.payload_width, 2, &link)?;
+                let area =
+                    handshake_tail_area(route, net.payload_width, AXI_PIPELINE_DEPTH, &link)?;
                 add_usage(&mut usage, tail, area, &link)?;
                 account_head_and_body(&mut usage, head, &route.reg_regions, net.width, 1, &link)?;
             }
@@ -377,7 +379,7 @@ fn handshake_tail_area(
     let level = route
         .body_level()
         .ok_or_else(|| accounting_error(link, "Body level exceeds u32"))?;
-    let real_depth = tapa_ir::floorplan::handshake_tail_depth(depth, level)
+    let real_depth = handshake_tail_depth(depth, level)
         .ok_or_else(|| accounting_error(link, "Tail depth overflows u32"))?;
     Ok(fifo_area(width, real_depth))
 }
@@ -1504,11 +1506,8 @@ mod tests {
     ///   4096 entries, else in block RAM from 128 entries, else in SRLs.
     #[test]
     fn storage_model_matches_the_codegen_rtl() {
-        let axi = squeeze(include_str!(
-            "../../../tapa-codegen/src/passes/axi_pipeline.rs"
-        ));
-        assert!(axi.contains(r#"ParamArg::new("DEPTH",Expr::int(2))"#));
-
+        // The codegen integration test checks the actual DEPTH parameter
+        // of all five AXI channels. Check the planner's use of it below.
         let area = fifo_area;
         assert!(area(36, 4096).uram > 0 && area(36, 4096).bram_18k == 0);
         assert!(area(35, 4096).uram == 0 && area(35, 4096).bram_18k > 0);

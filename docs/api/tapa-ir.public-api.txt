@@ -2269,6 +2269,7 @@ pub unsafe fn tapa_ir::floorplan::PipelineRoute::clone_to_uninit(&self, *mut u8)
 impl<T> core::convert::From<T> for tapa_ir::floorplan::PipelineRoute
 pub fn tapa_ir::floorplan::PipelineRoute::from(T) -> T
 impl<T> serde_core::de::DeserializeOwned for tapa_ir::floorplan::PipelineRoute where T: for<'de> serde_core::de::Deserialize<'de>
+pub const tapa_ir::floorplan::AXI_PIPELINE_DEPTH: u32
 pub fn tapa_ir::floorplan::async_mmap_bridge_instance_name(&str) -> alloc::string::String
 pub fn tapa_ir::floorplan::axi_pipeline_instance_name(&tapa_ir::floorplan::AxiEndpoint, tapa_ir::floorplan::AxiChannel) -> alloc::string::String
 pub fn tapa_ir::floorplan::control_pipeline_instance_name(&str, tapa_ir::floorplan::ControlChannel) -> alloc::string::String
