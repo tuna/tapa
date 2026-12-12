@@ -16,7 +16,7 @@ use crate::error::ParseError;
 use crate::instance::{Arg, ArgSource};
 use crate::port::{ArgCategory, Port};
 use crate::target::Target;
-use crate::task::{PortDeclarations, Task};
+use crate::task::{PortDeclarations, Task, TaskLevel};
 
 /// The PL storage of a stream with an end that moves frames by view: one
 /// memory of `banks` frames, handed between the ends in order.
@@ -250,8 +250,9 @@ impl TaskGraph {
     /// 32-bit words, a kernel argument ID that exceeds 32 bits,
     /// a zero-width port, a stream of depth 0, a misplaced ring or one whose
     /// slot count is not a nonzero power of two, an `async_mmap`
-    /// element that is not a power of two of at least 8 bits, or a stream
-    /// shallower than a frame it carries.
+    /// element that is not a power of two of at least 8 bits, a frame
+    /// size missing from a view or specified on an incompatible port,
+    /// or a stream shallower than a frame it carries.
     pub fn validate(&self) -> Result<(), ParseError> {
         if self.schema_version > SCHEMA_VERSION {
             return Err(ParseError::UnsupportedSchemaVersion {
@@ -336,6 +337,19 @@ impl TaskGraph {
                             .to_string(),
                     });
                 }
+                // Only the PL projection annotates a ring's upper port.
+                // In the input graph the frame size belongs to the leaf.
+                let accepts_frame = task.level == TaskLevel::Lower
+                    && (port.cat.is_frames() || port.cat.is_single_stream());
+                let problem = match port.frame {
+                    None if port.cat.is_frames() => "has no frame size",
+                    Some(_) if !accepts_frame => {
+                        "has a frame size, but only a leaf's frame port or single stream can declare one"
+                    }
+                    _ => continue,
+                };
+                let message = format!("port `{}` of task `{name}` {problem}", port.name);
+                return Err(issue(index, "frame", message));
             }
             // A writer to a zero-depth FIFO could never write.
             for (stream, fifo) in &task.fifos {
@@ -375,8 +389,8 @@ impl TaskGraph {
             ));
         }
         let is_top_frame_stream = name == self.top
-            && task.level == crate::task::TaskLevel::Upper
-            && matches!(port.cat, ArgCategory::Istream | ArgCategory::Ostream)
+            && task.level == TaskLevel::Upper
+            && port.cat.is_single_stream()
             && frame(name, &port.name, Some(port)).is_some();
         if !is_top_frame_stream {
             return Some(format!(
@@ -433,7 +447,7 @@ impl TaskGraph {
                 }) else {
                     continue;
                 };
-                let leaf = def.level == crate::task::TaskLevel::Lower;
+                let leaf = def.level == TaskLevel::Lower;
                 if own.cat.is_frames() || (leaf_streams && leaf) {
                     if own.frame.is_some() {
                         return own.frame;
@@ -1334,7 +1348,7 @@ mod tests {
     }
 
     #[test]
-    fn a_frame_of_zero_elements_is_rejected() {
+    fn a_frame_size_belongs_to_a_leaf_and_is_required_for_frame_views() {
         let graph = |frame: u32| {
             hls(
                 "T",
@@ -1348,8 +1362,23 @@ mod tests {
                 }),
             )
         };
-        let message = parse(&graph(0)).expect_err("a frame of 0").to_string();
-        assert!(message.contains("tasks.P.ports[0].frame"), "{message}");
+        let field = "tasks.P.ports[0].frame";
+        reject(&graph(0), field, "moves frames of 0 elements");
+        let mut missing = graph(2);
+        missing["tasks"]["P"]["ports"][0]["frame"] = Value::Null;
+        reject(&missing, field, "has no frame size");
+        for (level, cat) in [
+            ("upper", "oframes"),
+            ("upper", "ostream"),
+            ("lower", "ostreams"),
+            ("lower", "scalar"),
+            ("lower", "mmap"),
+        ] {
+            let mut misplaced = graph(2);
+            misplaced["tasks"]["P"]["level"] = json!(level);
+            misplaced["tasks"]["P"]["ports"][0]["cat"] = json!(cat);
+            reject(&misplaced, field, "only a leaf's frame port");
+        }
         let graph = parse(&graph(2)).expect("a frame of 2");
         let channel = graph.fifo_bindings(&graph.tasks["T"])["q"]
             .frame

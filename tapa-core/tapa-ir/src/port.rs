@@ -156,6 +156,11 @@ impl ArgCategory {
         matches!(self, Self::Ostream | Self::Ostreams | Self::Oframes)
     }
 
+    /// A single `istream` or `ostream` parameter.
+    pub(crate) const fn is_single_stream(self) -> bool {
+        matches!(self, Self::Istream | Self::Ostream)
+    }
+
     /// Whether this is a frame port, whose stream is a channel of banks the
     /// task acquires and releases.
     #[must_use]
@@ -201,9 +206,9 @@ pub struct Port {
     /// Channel size for hierarchical memory ports.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub chan_size: Option<u32>,
-    /// `[[tapa::frame(N)]]`: the stream port moves whole frames of `N`
-    /// elements, and its channel holds at least one. On the AI Engine the
-    /// frames arrive in tile memory.
+    /// Elements per frame on a leaf's `iframes`, `oframes` or
+    /// `[[tapa::frame(N)]]` stream parameter. A PL projection also records
+    /// the reached frame size on the top port of a synthesized ring.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub frame: Option<u32>,
     /// `tapa analyze --aie-plio`: the PLIO width (32, 64 or 128 bits) of an
@@ -302,9 +307,7 @@ impl Port {
     ) -> impl ExactSizeIterator<Item = String> + DoubleEndedIterator {
         let mut base = sanitize_array_name(&self.name);
         let channels = self.kernel_channels(target);
-        if target == crate::Target::XilinxHls
-            && matches!(self.cat, ArgCategory::Istream | ArgCategory::Ostream)
-        {
+        if target == crate::Target::XilinxHls && self.cat.is_single_stream() {
             base.push_str("_s");
         }
         (0..channels.unwrap_or(1)).map(move |i| match channels {
