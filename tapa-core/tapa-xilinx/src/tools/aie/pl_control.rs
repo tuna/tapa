@@ -61,23 +61,25 @@ pub fn control_tiles(graph_dir: &Utf8Path) -> Result<Vec<ControlTile>> {
         detail,
     };
     // Each packet controller's packet ids: [in, out].
-    let mut ids = BTreeMap::<String, [Option<u32>; 2]>::new();
-    for entry in switching.internal {
-        let (end, side) = match (entry.input, entry.output) {
-            (Some(end), _) => (end, 0),
-            (None, Some(end)) => (end, 1),
-            (None, None) => continue,
-        };
-        let Some(control) = end.control else {
-            continue;
-        };
-        let [packet] = entry.packet_id[..] else {
-            return Err(parse_error(format!(
-                "`{control}` has packet ids {:?}, not one",
-                entry.packet_id
-            )));
-        };
-        ids.entry(control).or_default()[side] = Some(packet);
+    let mut ids = BTreeMap::<&str, [Option<u32>; 2]>::new();
+    for entry in &switching.internal {
+        for (side, end) in [&entry.input, &entry.output].into_iter().enumerate() {
+            let Some(control) = end.as_ref().and_then(|end| end.control.as_deref()) else {
+                continue;
+            };
+            let [packet] = entry.packet_id[..] else {
+                return Err(parse_error(format!(
+                    "`{control}` has packet ids {:?}, not one",
+                    entry.packet_id
+                )));
+            };
+            let slot = &mut ids.entry(control).or_default()[side];
+            if slot.replace(packet).is_some_and(|id| id != packet) {
+                return Err(parse_error(format!(
+                    "`{control}` has conflicting packet ids"
+                )));
+            }
+        }
     }
     let mut tiles = Vec::new();
     for (control, ends) in ids {
@@ -106,6 +108,7 @@ pub fn control_tiles(graph_dir: &Utf8Path) -> Result<Vec<ControlTile>> {
             report.per_kernel.len()
         )));
     }
+    check_routes(&tiles).map_err(parse_error)?;
     tiles.sort_by_key(|tile| tile.tile);
     Ok(tiles)
 }
@@ -357,6 +360,35 @@ pub fn tile_key(tile: AieTile) -> u32 {
 /// A reset step's tile word: its key, with bit 31 set for a read.
 const READ_FLAG: u32 = 1 << 31;
 
+/// The single split and merge have independent five-bit packet ids.
+/// Each control write must match exactly one tile in `pl_control.cpp`.
+fn check_routes(tiles: &[ControlTile]) -> std::result::Result<(), String> {
+    let mut controlled = BTreeSet::new();
+    let mut inputs = [false; 32];
+    let mut returns = [false; 32];
+    for route in tiles {
+        let tile = route.tile;
+        if !controlled.insert(tile) {
+            return Err(format!(
+                "more than one packet controller for tile ({}, {})",
+                tile.column, tile.row
+            ));
+        }
+        for (side, id, ids) in [
+            ("input", route.packet, &mut inputs),
+            ("return", route.reply, &mut returns),
+        ] {
+            let used = ids
+                .get_mut(id as usize)
+                .ok_or_else(|| format!("{side} packet id {id} exceeds 5 bits"))?;
+            if std::mem::replace(used, true) {
+                return Err(format!("more than one tile uses {side} packet id {id}"));
+            }
+        }
+    }
+    Ok(())
+}
+
 fn tiles_header(tiles: &[ControlTile], reset: &[ResetStep]) -> String {
     let list = |field: fn(&ControlTile) -> u32| {
         tiles
@@ -433,6 +465,7 @@ pub fn compile(runner: &dyn ToolRunner, job: &AiePlControlJob) -> Result<()> {
             "the AI Engine PL controller has no tile to write".into(),
         ));
     }
+    check_routes(&job.tiles).map_err(XilinxError::AieGraph)?;
     let source = job.work_dir.join("pl_control.cpp");
     fs_err::write(&source, SOURCE)?;
     let header = job.work_dir.join(TILES_HEADER);
@@ -548,17 +581,18 @@ mod tests {
         let report = |internal: &str| format!(r#"{{"Inputs": [], "Internal": [{internal}]}}"#);
         let split = r#"{"Input": {"Split": "tapa_aie.tapa_ctrl_split"}, "PacketID": [0, 1]},
             {"Output": {"Split": "tapa_aie.tapa_ctrl_split"}, "PacketID": [0]}"#;
-        fs_err::write(
-            &switching,
-            report(&format!(
-                r#"{split},
-                {{"Input": {{"Control": "tapa_aie.control_Z_0"}}, "PacketID": [0]}},
-                {{"Output": {{"Control": "tapa_aie.control_Z_0"}}, "PacketID": [1]}},
-                {{"Input": {{"Control": "tapa_aie.control_Add_0"}}, "PacketID": [1]}},
-                {{"Output": {{"Control": "tapa_aie.control_Add_0"}}, "PacketID": [0]}}"#
-            )),
-        )
-        .expect("packet switching report");
+        let controller = |control: &str, packet: u32, reply: u32| {
+            format!(
+                r#"{{"Input": {{"Control": "{control}"}}, "PacketID": [{packet}]}},
+                {{"Output": {{"Control": "{control}"}}, "PacketID": [{reply}]}}"#
+            )
+        };
+        let z = controller("tapa_aie.control_Z_0", 0, 1);
+        let add = "tapa_aie.control_Add_0";
+        let write = |entries: &str| {
+            fs_err::write(&switching, report(entries)).expect("packet switching report");
+        };
+        write(&format!("{split}, {z}, {}", controller(add, 1, 0)));
         assert_eq!(
             control_tiles(graph_dir(&temp)).expect("control tiles"),
             [
@@ -574,13 +608,28 @@ mod tests {
                 },
             ]
         );
-        let z = r#"{"Input": {"Control": "tapa_aie.control_Z_0"}, "PacketID": [0]}"#;
-        fs_err::write(&switching, report(z)).expect("packet switching report");
+        for (other, reason) in [
+            (controller(add, 0, 0), "input packet id 0"),
+            (controller(add, 1, 1), "return packet id 1"),
+            (controller(add, 32, 0), "exceeds 5 bits"),
+            (
+                controller("other.control_Z_0", 1, 0),
+                "more than one packet controller",
+            ),
+            (
+                controller("tapa_aie.control_Z_0", 1, 0),
+                "conflicting packet ids",
+            ),
+        ] {
+            write(&format!("{z}, {other}"));
+            let error = control_tiles(graph_dir(&temp)).expect_err(reason);
+            assert!(error.to_string().contains(reason), "{error}");
+        }
+
+        write(r#"{"Input": {"Control": "tapa_aie.control_Z_0"}, "PacketID": [0]}"#);
         let error = control_tiles(graph_dir(&temp)).expect_err("a controller without return");
         assert!(error.to_string().contains("return packet id"), "{error}");
-        let z =
-            format!(r#"{z}, {{"Output": {{"Control": "tapa_aie.control_Z_0"}}, "PacketID": [1]}}"#);
-        fs_err::write(&switching, report(&z)).expect("packet switching report");
+        write(&z);
         let error = control_tiles(graph_dir(&temp)).expect_err("a kernel without control");
         assert!(
             error
