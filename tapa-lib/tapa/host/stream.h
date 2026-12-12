@@ -12,6 +12,7 @@
 #include <fstream>
 #include <functional>
 #include <iomanip>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -42,13 +43,13 @@ class istream;
 template <typename T>
 class ostream;
 
-template <typename T, uint64_t S>
-class istreams;
-
-template <typename T, uint64_t S>
-class ostreams;
-
 namespace internal {
+
+template <typename T, uint64_t S, bool Reads>
+class stream_array;
+
+template <typename View, typename Arg>
+struct stream_accessor;
 
 template <typename T, uint64_t N, bool Writes>
 class frame_port;
@@ -283,6 +284,8 @@ class basic_stream {
   template <typename Param, typename Arg>
   friend struct internal::accessor;
   friend struct internal::stream_access;
+  template <typename View, typename Arg>
+  friend struct stream_accessor;
 
   std::shared_ptr<base_queue<elem_t<T>>> queue;
 };
@@ -309,23 +312,25 @@ class basic_streams {
     return channels_->refs[begin_ + pos];
   }
 
-  basic_stream<T> access_next(uint64_t& pos, const char* direction,
-                              bool slice = false) const {
-    const auto at = take(pos, 1, direction, slice);
-    return channels_->refs[at];
-  }
-
-  template <template <typename, uint64_t> class View, uint64_t Length>
-  View<T, Length> access_slice(uint64_t& pos, const char* direction,
-                               bool slice = false) const {
-    View<T, Length> result;
-    result.begin_ = take(pos, Length, direction, slice);
-    result.size_ = Length;
-    result.channels_ = channels_;
-    return result;
-  }
-
  private:
+  template <typename View, typename Arg>
+  friend struct stream_accessor;
+
+  template <typename View>
+  View select(uint64_t& pos, bool reads, bool slice) const {
+    const char* direction = reads ? "istream" : "ostream";
+    if constexpr (std::is_base_of_v<basic_streams, View>) {
+      View result;
+      result.begin_ = take(pos, View::length, direction, slice);
+      result.size_ = View::length;
+      result.channels_ = channels_;
+      return result;
+    } else {
+      const auto at = take(pos, 1, direction, slice);
+      return channels_->refs[at];
+    }
+  }
+
   struct channels {
     channels(uint64_t size, uint64_t depth, const char* base,
              const char* function)
@@ -582,8 +587,9 @@ class istream : virtual public internal::basic_stream<T> {
     return this->get_queue().pop();
   }
 
-  template <typename U, uint64_t S>
-  friend class istreams;
+  friend class internal::basic_streams<T>;
+  template <typename U, uint64_t S, bool Reads>
+  friend class internal::stream_array;
   template <typename U, uint64_t S, uint64_t N, uint64_t SimulationDepth>
   friend class streams;
   template <typename U, uint64_t N, bool Writes>
@@ -653,8 +659,9 @@ class ostream : virtual public internal::basic_stream<T> {
   ostream() : internal::basic_stream<T>() {}
 
  private:
-  template <typename U, uint64_t S>
-  friend class ostreams;
+  friend class internal::basic_streams<T>;
+  template <typename U, uint64_t S, bool Reads>
+  friend class internal::stream_array;
   template <typename U, uint64_t S, uint64_t N, uint64_t SimulationDepth>
   friend class streams;
   template <typename U, uint64_t N, bool Writes>
@@ -818,55 +825,36 @@ class stream : public istream<T>, public ostream<T> {
       : internal::basic_stream<T>(base) {}
 };
 
-/// Consumer-side view of a @c tapa::stream array. Use only as a task parameter.
-template <typename T, uint64_t S>
-class istreams : virtual public internal::basic_streams<T> {
- public:
-  constexpr static int length = S;
+namespace internal {
 
-  istream<T> operator[](int pos) const {
-    return internal::basic_streams<T>::operator[](pos);
+template <typename T, uint64_t S, bool Reads>
+class stream_array : virtual public basic_streams<T> {
+ public:
+  constexpr static uint64_t length = S;
+
+  std::conditional_t<Reads, istream<T>, ostream<T>> operator[](int pos) const {
+    return basic_streams<T>::operator[](pos);
   }
 
  protected:
-  istreams() = default;
+  stream_array() = default;
 
  private:
-  friend class internal::basic_streams<T>;
-  template <typename Param, typename Arg>
-  friend struct internal::accessor;
-
-  uint64_t access_pos_ = 0;
-
-  istream<T> access() {
-    return this->access_next(access_pos_, "istream", true);
-  }
+  friend class basic_streams<T>;
+  template <typename View, typename Arg>
+  friend struct stream_accessor;
+  uint64_t next_ = 0;
 };
 
-/// Producer-side view of a @c tapa::stream array. Use only as a task parameter.
+}  // namespace internal
+
+/// Consumer-side view of a stream array. Use only as a task parameter.
 template <typename T, uint64_t S>
-class ostreams : virtual public internal::basic_streams<T> {
- public:
-  constexpr static int length = S;
+using istreams = internal::stream_array<T, S, true>;
 
-  ostream<T> operator[](int pos) const {
-    return internal::basic_streams<T>::operator[](pos);
-  }
-
- protected:
-  ostreams() = default;
-
- private:
-  friend class internal::basic_streams<T>;
-  template <typename Param, typename Arg>
-  friend struct internal::accessor;
-
-  uint64_t access_pos_ = 0;
-
-  ostream<T> access() {
-    return this->access_next(access_pos_, "ostream", true);
-  }
-};
+/// Producer-side view of a stream array. Use only as a task parameter.
+template <typename T, uint64_t S>
+using ostreams = internal::stream_array<T, S, false>;
 
 /// Array of communication channels.
 template <typename T, uint64_t S, uint64_t N = kStreamDefaultDepth,
@@ -892,18 +880,13 @@ class streams : public istreams<T, S>, public ostreams<T, S> {
   }
 
  private:
-  template <typename Param, typename Arg>
-  friend struct internal::accessor;
+  template <typename View, typename Arg>
+  friend struct internal::stream_accessor;
 
-  uint64_t istream_access_pos_ = 0;
-  uint64_t ostream_access_pos_ = 0;
-
-  istream<T> access_as_istream() {
-    return this->access_next(istream_access_pos_, "istream");
-  }
-  ostream<T> access_as_ostream() {
-    return this->access_next(ostream_access_pos_, "ostream");
-  }
+  // Passing the concrete array and passing a directional slice each have
+  // their own cursor. An explicit index advances neither.
+  uint64_t next_input_ = 0;
+  uint64_t next_output_ = 0;
 };
 
 namespace internal {
@@ -1074,6 +1057,7 @@ struct stream_port : std::false_type {};
 template <typename T, bool Reads>
 struct stream_direction : std::true_type {
   using element_type = T;
+  static constexpr bool reads = Reads;
   static stream_use use(const basic_stream<T>& stream) {
     return stream_access::use(stream, Reads);
   }
@@ -1085,129 +1069,86 @@ template <typename T>
 struct stream_port<ostream<T>> : stream_direction<T, false> {};
 template <typename T, uint64_t N, bool Writes>
 struct stream_port<frame_port<T, N, Writes>> : stream_direction<T, !Writes> {};
-template <typename T, uint64_t S>
-struct stream_port<istreams<T, S>> : stream_port<istream<T>> {};
-template <typename T, uint64_t S>
-struct stream_port<ostreams<T, S>> : stream_port<ostream<T>> {};
+template <typename T, uint64_t S, bool Reads>
+struct stream_port<stream_array<T, S, Reads>> : stream_direction<T, Reads> {};
+
+template <typename View, typename Fn>
+void visit_streams(const View& view, Fn visit) {
+  using T = typename stream_port<View>::element_type;
+  if constexpr (std::is_base_of_v<basic_streams<T>, View>) {
+    for (uint64_t i = 0; i < View::length; ++i) visit(view[i]);
+  } else {
+    visit(view);
+  }
+}
 
 template <typename V>
 void record_streams(const V& value, std::vector<stream_use>& out) {
   using Port = stream_port<V>;
   if constexpr (Port::value) {
-    if constexpr (std::is_base_of_v<basic_streams<typename Port::element_type>,
-                                    V>) {
-      for (int i = 0; i < V::length; ++i) out.push_back(Port::use(value[i]));
-    } else {
-      out.push_back(Port::use(value));
-    }
+    visit_streams(value,
+                  [&](const auto& lane) { out.push_back(Port::use(lane)); });
   }
 }
 
-// Any simulation depth: a `tapa::hls::stream` must reach `frt_path`,
-// which rejects it, rather than bind as a scalar.
-#define TAPA_DEFINE_DEVICE_ACCESSOR(io, arg_ref)                              \
-  template <typename T, uint64_t N, uint64_t SD, typename U>                  \
-  struct accessor<io##stream<T>&, stream<U, N, SD> arg_ref> {                 \
-    static io##stream<T> access(stream<U, N, SD> arg_ref arg) { return arg; } \
-    static void access(frt::Instance& instance, int& idx,                     \
-                       stream<U, N, SD> arg_ref arg) {                        \
-      return instance.SetStreamArg(idx++, arg.queue);                         \
-    }                                                                         \
-  };
+// Select the formal port exactly once. The device and simulator both
+// consume that selection in declaration order, including an array slice.
+template <typename View, typename Arg>
+struct stream_accessor {
+  using Port = stream_port<View>;
+  using T = typename Port::element_type;
 
-TAPA_DEFINE_DEVICE_ACCESSOR(i, )
-TAPA_DEFINE_DEVICE_ACCESSOR(i, &)
-TAPA_DEFINE_DEVICE_ACCESSOR(o, )
-TAPA_DEFINE_DEVICE_ACCESSOR(o, &)
-#undef TAPA_DEFINE_DEVICE_ACCESSOR
+  static View access(Arg&& arg) {
+    using A = std::decay_t<Arg>;
+    if constexpr (std::is_base_of_v<basic_streams<T>, A>) {
+      constexpr bool reads = Port::reads;
+      static_assert(std::is_base_of_v<stream_array<T, A::length, reads>, A>,
+                    "array and stream port directions must agree");
+      if constexpr (stream_port<A>::value) {
+        return arg.template select<View>(arg.next_, reads, true);
+      } else {
+        auto& pos = reads ? arg.next_input_ : arg.next_output_;
+        return arg.template select<View>(pos, reads, false);
+      }
+    } else {
+      return arg;
+    }
+  }
 
-// Pass-through accessors: underlying mechanism differs per io type.
-
-template <typename T>
-struct accessor<istream<T>&, istream<T>&> {
-  static istream<T> access(istream<T>& arg) { return arg; }
-  static void access(frt::Instance& instance, int& idx, istream<T>& arg) {
-    instance.SetStreamArg(idx++, arg.queue);
+  // Any simulation depth: HLS streams reach frt_path, which rejects them.
+  template <typename Instance>
+  static void access(Instance& instance, int& idx, Arg&& arg,
+                     std::map<int, stream_use>* streams = nullptr) {
+    visit_streams(access(std::forward<Arg>(arg)),
+                  [&](const basic_stream<T>& lane) {
+                    if (streams) streams->emplace(idx, Port::use(lane));
+                    instance.SetStreamArg(idx++, lane.queue);
+                  });
   }
 };
 
-template <typename T>
-struct accessor<ostream<T>&, ostream<T>&> {
-  static ostream<T> access(ostream<T>& arg) { return arg; }
-  static void access(frt::Instance& instance, int& idx, ostream<T>& arg) {
-    instance.SetStreamArg(idx++, arg.queue);
+template <typename T, typename Arg>
+struct accessor<istream<T>&, Arg> : stream_accessor<istream<T>, Arg> {};
+template <typename T, typename Arg>
+struct accessor<ostream<T>&, Arg> : stream_accessor<ostream<T>, Arg> {};
+template <typename T, uint64_t S, bool Reads, typename Arg>
+struct accessor<stream_array<T, S, Reads>&, Arg>
+    : stream_accessor<stream_array<T, S, Reads>, Arg> {};
+
+// A frame view takes the same lane as its element port.
+template <typename T, uint64_t N, bool Writes, typename Arg>
+struct accessor<frame_port<T, N, Writes>&, Arg> {
+  using View = frame_port<T, N, Writes>;
+  using Element = std::conditional_t<Writes, ostream<T>, istream<T>>;
+
+  static View access(Arg&& arg) {
+    if constexpr (std::is_same_v<std::decay_t<Arg>, View>) {
+      return arg;
+    } else {
+      return View(accessor<Element&, Arg>::access(std::forward<Arg>(arg)));
+    }
   }
 };
-
-#define TAPA_DEFINE_ACCESSOR(io)                                            \
-  /* A frame view takes exactly the lane an element port would bind. */     \
-  template <typename T, uint64_t F, typename Arg>                           \
-  struct accessor<io##frames<T, F>&, Arg> {                                 \
-    static io##frames<T, F> access(Arg&& arg) {                             \
-      if constexpr (std::is_same_v<std::decay_t<Arg>, io##frames<T, F>>) {  \
-        return arg;                                                         \
-      } else {                                                              \
-        return io##frames<T, F>(                                            \
-            accessor<io##stream<T>&, Arg>::access(std::forward<Arg>(arg))); \
-      }                                                                     \
-    }                                                                       \
-  };                                                                        \
-                                                                            \
-  /* param = i/ostream, arg = streams */                                    \
-  template <typename T, uint64_t length, uint64_t depth, uint64_t SD>       \
-  struct accessor<io##stream<T>&, streams<T, length, depth, SD>&> {         \
-    static io##stream<T> access(streams<T, length, depth, SD>& arg) {       \
-      return arg.access_as_##io##stream();                                  \
-    }                                                                       \
-    static void access(frt::Instance& instance, int& idx,                   \
-                       streams<T, length, depth, SD>& arg) {                \
-      return instance.SetStreamArg(idx++, access(arg).queue);               \
-    }                                                                       \
-  };                                                                        \
-                                                                            \
-  /* param = i/ostream, arg = i/ostreams */                                 \
-  template <typename T, uint64_t length>                                    \
-  struct accessor<io##stream<T>&, io##streams<T, length>&> {                \
-    static io##stream<T> access(io##streams<T, length>& arg) {              \
-      return arg.access();                                                  \
-    }                                                                       \
-  };                                                                        \
-                                                                            \
-  /* param = i/ostreams, arg = streams */                                   \
-  template <typename T, uint64_t param_length, uint64_t arg_length,         \
-            uint64_t depth, uint64_t SD>                                    \
-  struct accessor<io##streams<T, param_length>&,                            \
-                  streams<T, arg_length, depth, SD>&> {                     \
-    static io##streams<T, param_length> access(                             \
-        streams<T, arg_length, depth, SD>& arg) {                           \
-      return arg.template access_slice<io##streams, param_length>(          \
-          arg.io##stream_access_pos_, #io "stream");                        \
-    }                                                                       \
-    template <typename Instance>                                            \
-    static void access(Instance& instance, int& idx,                        \
-                       streams<T, arg_length, depth, SD>& arg) {            \
-      auto slice = access(arg);                                             \
-      for (uint64_t i = 0; i < param_length; ++i) {                         \
-        instance.SetStreamArg(idx++, slice[i].queue);                       \
-      }                                                                     \
-    }                                                                       \
-  };                                                                        \
-                                                                            \
-  /* param = i/ostreams, arg = i/ostreams */                                \
-  template <typename T, uint64_t param_length, uint64_t arg_length>         \
-  struct accessor<io##streams<T, param_length>&,                            \
-                  io##streams<T, arg_length>&> {                            \
-    static io##streams<T, param_length> access(                             \
-        io##streams<T, arg_length>& arg) {                                  \
-      return arg.template access_slice<io##streams, param_length>(          \
-          arg.access_pos_, #io "stream", true);                             \
-    }                                                                       \
-  };
-
-TAPA_DEFINE_ACCESSOR(i)
-TAPA_DEFINE_ACCESSOR(o)
-
-#undef TAPA_DEFINE_ACCESSOR
 
 }  // namespace internal
 

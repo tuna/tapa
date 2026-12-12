@@ -11,6 +11,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <functional>
+#include <map>
 #include <ostream>
 #include <string>
 #include <string_view>
@@ -284,18 +285,22 @@ TEST(StreamAccessorTest, BitstreamArraySlicesAdvance) {
   }
 
   StreamRecorder instance;
+  std::map<int, internal::stream_use> bound;
   int index = 0;
   using InputAccessor =
       internal::accessor<tapa::istreams<int, 2>&, tapa::streams<int, 4>&>;
   using OutputAccessor =
       internal::accessor<tapa::ostreams<int, 2>&, tapa::streams<int, 4>&>;
-  InputAccessor::access(instance, index, data_q);
-  InputAccessor::access(instance, index, data_q);
-  OutputAccessor::access(instance, index, data_q);
-  OutputAccessor::access(instance, index, data_q);
+  InputAccessor::access(instance, index, data_q, &bound);
+  InputAccessor::access(instance, index, data_q, &bound);
+  OutputAccessor::access(instance, index, data_q, &bound);
+  OutputAccessor::access(instance, index, data_q, &bound);
 
   ASSERT_EQ(instance.streams.size(), 8);
+  ASSERT_EQ(bound.size(), 8);
   for (int i = 0; i < 8; ++i) {
+    EXPECT_EQ(bound.at(i).task_reads, i < 4);
+    EXPECT_EQ(bound.at(i).queue->frt_path(), expected[i % 4]);
     EXPECT_EQ(instance.streams[i].first, i);
     EXPECT_EQ(instance.streams[i].second, expected[i % 4]);
   }

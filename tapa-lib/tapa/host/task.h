@@ -407,16 +407,12 @@ struct invoker {
   template <typename Param, typename Arg>
   static void set_fpga_arg(frt::Instance& instance, int& idx,
                            std::map<int, stream_use>* streams, Arg&& arg) {
-    // A host stream passed whole has a stable argument index. An array
-    // slice selects its channels only as the accessor advances its cursor.
-    using Port = stream_port<std::decay_t<Param>>;
-    if constexpr (Port::value) {
-      using T = typename Port::element_type;
-      if constexpr (std::is_base_of_v<basic_stream<T>, std::decay_t<Arg>>) {
-        if (streams != nullptr) streams->emplace(idx, Port::use(arg));
-      }
+    using Access = accessor<Param, Arg>;
+    if constexpr (stream_port<std::decay_t<Param>>::value) {
+      Access::access(instance, idx, std::forward<Arg>(arg), streams);
+    } else {
+      Access::access(instance, idx, std::forward<Arg>(arg));
     }
-    accessor<Param, Arg>::access(instance, idx, std::forward<Arg>(arg));
   }
 
   template <typename... Args>
@@ -427,9 +423,10 @@ struct invoker {
     scoped_frt_sigint_handler sigint_handler(instance);
 
     std::map<int, stream_use> streams;
-    const int bound =
-        set_fpga_args(instance, &streams, std::index_sequence_for<Args...>{},
-                      std::forward<Args>(args)...);
+    const bool replay = instance.SimulatesAie() == frt::AieSimulation::kReplay;
+    const int bound = set_fpga_args(instance, replay ? &streams : nullptr,
+                                    std::index_sequence_for<Args...>{},
+                                    std::forward<Args>(args)...);
     // The PL kernel TAPA builds for an AI Engine top carries the top's
     // stream arguments through rings to PLIOs: the top's tasks, which run in
     // software, take streams named after the PLIOs in place of the host's,
