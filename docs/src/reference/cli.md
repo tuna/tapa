@@ -360,6 +360,10 @@ installed platform name there, not a directory. See [Build & Run on
 Board](../howto/build-and-run.md) and [Alveo V80 with SLASH](../howto/v80.md)
 for the guided workflows.
 
+For a Vitis kernel link, TAPA selects Vivado's `Explore` placement directive
+on Versal, including designs with an AI Engine graph. Other Vitis platforms
+use `EarlyBlockPlacement`.
+
 ### Required flags
 
 | Flag | Description |

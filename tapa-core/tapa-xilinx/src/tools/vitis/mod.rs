@@ -18,20 +18,23 @@ const KERNEL_CLOCK_NAME: &str = "kernel_clock.txt";
 /// The connectivity config respelled for `v++`, in the link work directory.
 const LINK_CONFIG_NAME: &str = "connectivity.ini";
 const FINAL_TIMING_HOOK_NAME: &str = "final_timing.tcl";
-const IMPLEMENTATION_STRATEGY: &str = "Explore";
-const PLACEMENT_STRATEGY: &str = "EarlyBlockPlacement";
 
-/// Vivado `run.impl_1` step properties passed to `v++ --link` as
-/// `--vivado.prop=run.impl_1.STEPS.<key>=<value>` pairs, in argv order.
-/// Tuning the implementation flow is a one-line table edit.
-const VIVADO_IMPL_STEP_PROPS: &[(&str, &str)] = &[
-    ("PHYS_OPT_DESIGN.IS_ENABLED", "1"),
-    ("POST_ROUTE_PHYS_OPT_DESIGN.IS_ENABLED", "1"),
-    ("OPT_DESIGN.ARGS.DIRECTIVE", IMPLEMENTATION_STRATEGY),
-    ("PLACE_DESIGN.ARGS.DIRECTIVE", PLACEMENT_STRATEGY),
-    ("PHYS_OPT_DESIGN.ARGS.DIRECTIVE", IMPLEMENTATION_STRATEGY),
-    ("ROUTE_DESIGN.ARGS.DIRECTIVE", IMPLEMENTATION_STRATEGY),
-];
+/// Vivado's advanced flow on Versal rejects EarlyBlockPlacement.
+fn impl_step_props(versal: bool) -> [(&'static str, &'static str); 6] {
+    let placement = if versal {
+        "Explore"
+    } else {
+        "EarlyBlockPlacement"
+    };
+    [
+        ("PHYS_OPT_DESIGN.IS_ENABLED", "1"),
+        ("POST_ROUTE_PHYS_OPT_DESIGN.IS_ENABLED", "1"),
+        ("OPT_DESIGN.ARGS.DIRECTIVE", "Explore"),
+        ("PLACE_DESIGN.ARGS.DIRECTIVE", placement),
+        ("PHYS_OPT_DESIGN.ARGS.DIRECTIVE", "Explore"),
+        ("ROUTE_DESIGN.ARGS.DIRECTIVE", "Explore"),
+    ]
+}
 
 /// Convert a requested clock period to the conservative whole-MHz value that
 /// `v++ --kernel_frequency` accepts.
@@ -379,7 +382,8 @@ fn build_link_invocation(resolved: &ResolvedJob<'_>) -> ToolInvocation {
         .arg("3");
     // On Versal, `--kernel_frequency` 300 lands at 303.03 MHz, which the
     // timing summary then lacks; the default-clock flag lands on target.
-    if resolved.aie.is_some() || job.versal {
+    let versal = resolved.aie.is_some() || job.versal;
+    if versal {
         inv = inv
             .arg("--clock.defaultFreqHz")
             .arg((u64::from(job.target_mhz) * 1_000_000).to_string());
@@ -393,7 +397,7 @@ fn build_link_invocation(resolved: &ResolvedJob<'_>) -> ToolInvocation {
         .arg(format!("{}:1:{}", job.kernel_name, job.kernel_name))
         .arg("--vivado.synth.jobs")
         .arg(job.vivado_threads.to_string());
-    for (key, value) in VIVADO_IMPL_STEP_PROPS {
+    for (key, value) in impl_step_props(versal) {
         inv = inv.arg(format!("--vivado.prop=run.impl_1.STEPS.{key}={value}"));
     }
     if let Some(aie) = &resolved.aie {
@@ -827,6 +831,19 @@ ap_clk             -0.100       -1.000
         assert_eq!(output.timing_report, Some(fixture.timing_report()));
     }
 
+    fn assert_versal_link(link_args: &[String], xsa: &Utf8Path) {
+        assert!(link_args
+            .windows(2)
+            .any(|args| args == ["--output", xsa.as_str()]));
+        assert!(link_args
+            .windows(2)
+            .any(|args| args == ["--clock.defaultFreqHz", "300000000"]));
+        assert!(!link_args.iter().any(|arg| arg == "--kernel_frequency"));
+        assert!(link_args.iter().any(|arg| {
+            arg == "--vivado.prop=run.impl_1.STEPS.PLACE_DESIGN.ARGS.DIRECTIVE=Explore"
+        }));
+    }
+
     /// v++ makes an `.xsa` for any design on a Versal platform ("[v++
     /// 82-4223] Output file type of .xsa is required"), and packages a
     /// PL-only one with no graph to add or start; its kernel clock is set
@@ -854,13 +871,7 @@ ap_clk             -0.100       -1.000
         let calls = runner.calls();
         assert_eq!(calls.len(), 2);
         let link_args = calls[0].local_args();
-        assert!(link_args
-            .windows(2)
-            .any(|args| args == ["--output", xsa.as_str()]));
-        assert!(link_args
-            .windows(2)
-            .any(|args| args == ["--clock.defaultFreqHz", "300000000"]));
-        assert!(!link_args.iter().any(|arg| arg == "--kernel_frequency"));
+        assert_versal_link(&link_args, &xsa);
         let package_args = calls[1].local_args();
         assert_eq!(package_args[0], "--package");
         assert_eq!(package_args.last(), Some(&xsa.to_string()));
@@ -917,13 +928,7 @@ packaged"
             .windows(2)
             .any(|args| args == ["--link", "--target"]));
         assert!(!link_args.iter().any(|arg| arg == "--to_step"));
-        assert!(link_args
-            .windows(2)
-            .any(|args| args == ["--output", xsa.as_str()]));
-        assert!(link_args
-            .windows(2)
-            .any(|args| args == ["--clock.defaultFreqHz", "300000000"]));
-        assert!(!link_args.iter().any(|arg| arg == "--kernel_frequency"));
+        assert_versal_link(&link_args, &xsa);
         assert!(link_args
             .windows(2)
             .any(|args| args == ["--config", aie_config.as_str()]));
