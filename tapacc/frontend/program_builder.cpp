@@ -264,22 +264,7 @@ ProgramBuilder::DefSighting ProgramBuilder::MakeFacts(
   sighting.tu = tu;
   sighting.fqn = def->getQualifiedNameAsString();
   sighting.plain_name = def->getNameAsString();
-  for (const clang::ParmVarDecl* param : def->parameters()) {
-    const unsigned index = param->getFunctionScopeIndex();
-    auto& formal = sighting.parameters.emplace_back();
-    formal.name = TaskPortName(param);
-    formal.kind = ClassifyTapaType(param);
-    if (IsStreamArrayPort(formal.kind) || formal.kind == TapaKind::kMmaps)
-      formal.bindings = ArraySize(param);
-    if (IsMmapInterface(formal.kind)) sighting.takes_memory = true;
-    formal.frame = IsFramesPort(formal.kind) ||
-                   (IsSingleStreamPort(formal.kind) &&
-                    ParamAttr<clang::TapaFrameAttr>(def, index) != nullptr);
-    if (const auto* ring = ParamAttr<clang::TapaRingAttr>(def, index)) {
-      formal.ring_slots = ring->getSlots();
-      formal.ring_loc = PresumedLocString(ctx, ring->getLocation());
-    }
-  }
+  sighting.parameters = TaskParameters(def);
   sighting.is_spec = def->isFunctionTemplateSpecialization();
   sighting.implicit_spec =
       sighting.is_spec &&
@@ -304,19 +289,30 @@ ProgramBuilder::DefSighting ProgramBuilder::MakeFacts(
 void ProgramBuilder::IndexAnnotations(const std::string& key,
                                       const clang::FunctionDecl* func) {
   const auto& ctx = func->getASTContext();
+  const auto record = [&](auto& table, const auto& id, const auto* attr,
+                          auto value, const char* name) {
+    const auto [it, inserted] = table.try_emplace(
+        id, Annotation<decltype(value)>{
+                value, PresumedLocString(ctx, attr->getLocation())});
+    if (!inserted && it->second.value != value) {
+      ReportCustomDiag(ctx, clang::DiagnosticsEngine::Error,
+                       attr->getLocation(),
+                       "[[tapa::%0]] of '%1' differs from the one at %2; "
+                       "give every declaration of a task the same %0")
+          << name << func->getQualifiedNameAsString() << it->second.loc;
+    }
+  };
   for (const auto* decl : func->redecls()) {
-    for (const auto* attr : decl->specific_attrs<clang::TapaTargetAttr>()) {
-      const auto target = ResolveTarget(*attr, default_target_);
-      const auto [it, inserted] = targets_.try_emplace(
-          key, Annotation<SynthTarget>{
-                   target, PresumedLocString(ctx, attr->getLocation())});
-      if (!inserted && it->second.value != target) {
-        ReportCustomDiag(ctx, clang::DiagnosticsEngine::Error,
-                         attr->getLocation(),
-                         "[[tapa::target]] of '%0' differs from the one at %1; "
-                         "give every declaration of a task the same target")
-            << func->getQualifiedNameAsString() << it->second.loc;
-      }
+    for (const auto* attr : decl->specific_attrs<clang::TapaTargetAttr>())
+      record(targets_, key, attr, ResolveTarget(*attr, default_target_),
+             "target");
+    for (const auto* param : decl->parameters()) {
+      if (!param->hasAttrs()) continue;
+      const ParameterKey id{key, param->getFunctionScopeIndex()};
+      for (const auto* attr : param->specific_attrs<clang::TapaFrameAttr>())
+        record(frame_sizes_, id, attr, attr->getSize(), "frame");
+      for (const auto* attr : param->specific_attrs<clang::TapaRingAttr>())
+        record(ring_slots_, id, attr, attr->getSlots(), "ring");
     }
   }
 }
@@ -515,7 +511,10 @@ bool ProgramBuilder::PropagateAie(const std::string& top_key, bool aie_top) {
         return entry.first != top_key &&
                entry.second.model.target != SynthTarget::kAie;
       });
-  if (aie_top && !pl_below && !FirstSighting(top_key).takes_memory) {
+  const auto& parameters = tasks_.at(top_key).model.parameters;
+  if (aie_top && !pl_below &&
+      std::none_of(parameters.begin(), parameters.end(),
+                   [](const auto& p) { return IsMmapInterface(p.kind); })) {
     tasks_.at(top_key).model.target = SynthTarget::kAie;
   }
   return true;
@@ -523,6 +522,22 @@ bool ProgramBuilder::PropagateAie(const std::string& top_key, bool aie_top) {
 
 bool ProgramBuilder::ResolveHierarchy(const std::string& top_key,
                                       bool aie_top) {
+  for (const auto& [id, frame] : frame_sizes_) {
+    const auto it = tasks_.find(id.first);
+    if (it == tasks_.end()) continue;
+    auto& model = it->second.model;
+    auto& param = model.parameters.at(id.second);
+    if (model.level != TaskLevel::kLower || !IsSingleStreamPort(param.kind) ||
+        frame.value <= 0) {
+      Fail(frame.loc +
+           ": [[tapa::frame(N)]] needs a positive N on a "
+           "tapa::istream or tapa::ostream parameter of a leaf task ('" +
+           param.name + "' of task '" + model.name + "')");
+      return false;
+    }
+    param.frame = frame.value;
+  }
+
   // A task's frame ports are known once all children have been visited.
   // Encountering an unfinished entry again means the graph has a cycle.
   using FramePorts = std::set<unsigned>;
@@ -532,8 +547,10 @@ bool ProgramBuilder::ResolveHierarchy(const std::string& top_key,
     if (!inserted) return it->second.has_value();
     const auto& def = FirstSighting(key);
     FramePorts ports;
-    for (unsigned i = 0; i < def.parameters.size(); ++i) {
-      if (def.parameters[i].frame) ports.insert(i);
+    const auto& parameters = tasks_.at(key).model.parameters;
+    for (unsigned i = 0; i < parameters.size(); ++i) {
+      if (IsFramesPort(parameters[i].kind) || parameters[i].frame)
+        ports.insert(i);
     }
     for (const auto& edge : def.invokes) {
       if (!visit(edge.callee_key)) return false;
@@ -561,33 +578,37 @@ bool ProgramBuilder::ResolveHierarchy(const std::string& top_key,
   const bool vitis = target == SynthTarget::kXilinxVitis ||
                      (target == SynthTarget::kAie &&
                       default_target_ == SynthTarget::kXilinxVitis);
-  for (auto& [key, task] : tasks_) {
-    const auto& def = FirstSighting(key);
-    const bool upper_top = key == top_key && def.Level() == TaskLevel::kUpper;
-    for (unsigned index = 0; index < def.parameters.size(); ++index) {
-      const auto& param = def.parameters[index];
-      if (!param.ring_slots && !(upper_top && vitis)) continue;
-      if (!upper_top || !IsSingleStreamPort(param.kind) ||
-          !frames.at(key)->count(index)) {
-        if (!param.ring_slots) continue;
-        Fail("[[tapa::ring]] at " + param.ring_loc + " is on '" + param.name +
-             "' of '" + def.name +
-             "': only a stream argument of the top task that reaches a frame "
-             "port has a ring");
-        return false;
-      }
-      // The 32-bit frame counts wrap: the host takes slot `count % S` and
-      // the RTL steps its slots round-robin, which agree across the wrap
-      // only when S divides 2^32.
-      const uint32_t slots = param.ring_slots.value_or(4);
-      if (slots == 0 || (slots & (slots - 1)) != 0) {
-        Fail("[[tapa::ring(" + std::to_string(slots) + ")]] at " +
-             param.ring_loc +
-             ": a ring holds a power-of-two number of frames, so its slots "
-             "stay in step when the 32-bit frame count wraps");
-        return false;
-      }
-      if (vitis) task.model.rings[index] = slots;
+  for (const auto& [id, ring] : ring_slots_) {
+    const auto it = tasks_.find(id.first);
+    if (it == tasks_.end()) continue;
+    auto& model = it->second.model;
+    auto& param = model.parameters.at(id.second);
+    if (id.first != top_key || model.level != TaskLevel::kUpper ||
+        !IsSingleStreamPort(param.kind) ||
+        !frames.at(top_key)->count(id.second)) {
+      Fail("[[tapa::ring]] at " + ring.loc + " is on '" + param.name +
+           "' of '" + model.name +
+           "': only a stream argument of the top task that reaches a frame "
+           "port has a ring");
+      return false;
+    }
+    // The 32-bit frame counts wrap: the host takes slot `count % S` and
+    // the RTL steps its slots round-robin, which agree across the wrap
+    // only when S divides 2^32.
+    const uint32_t slots = ring.value;
+    if (slots == 0 || (slots & (slots - 1)) != 0) {
+      Fail("[[tapa::ring(" + std::to_string(slots) + ")]] at " + ring.loc +
+           ": a ring holds a power-of-two number of frames, so its slots "
+           "stay in step when the 32-bit frame count wraps");
+      return false;
+    }
+    if (vitis) param.ring = slots;
+  }
+  auto& top = tasks_.at(top_key).model;
+  if (vitis && top.level == TaskLevel::kUpper) {
+    for (const unsigned index : *frames.at(top_key)) {
+      auto& param = top.parameters.at(index);
+      if (IsSingleStreamPort(param.kind) && !param.ring) param.ring = 4;
     }
   }
   return true;
@@ -709,6 +730,7 @@ bool ProgramBuilder::MergeAndDiscover() {
     task.owner_tu = sighting.tu;
     if (invoker != nullptr && sighting.is_spec) task.invoker_key = invoker->key;
     task.primary_key = sighting.primary_key;
+    task.model.parameters = sighting.parameters;
     task.model.is_template_spec = sighting.is_spec;
     task.model.name = sighting.name;
     task.model.readable_name = sighting.readable_name;
@@ -876,7 +898,7 @@ Program ProgramBuilder::TuView(clang::ASTContext& ctx,
     model.readable_name = graph.readable_name;
     model.level = graph.level;
     model.target = graph.target;
-    model.rings = graph.rings;
+    model.parameters = graph.parameters;
     // The mangled wrapper is spliced after its invoker's definition; a TU
     // holding only the invoker's declaration must not splice anything into
     // it, or the header holding that declaration would render differently
@@ -900,7 +922,7 @@ void ProgramBuilder::FillOwnedTasks(int tu, Program& view,
     const auto& key = keys.Get(callee);
     const auto& def = FirstSighting(key);
     const auto& model = tasks_.at(key).model;
-    return InvokeTarget{model.name, def.parameters,
+    return InvokeTarget{model.name, model.parameters,
                         def.returns && model.level == TaskLevel::kLower &&
                             model.target != SynthTarget::kAie &&
                             model.target != SynthTarget::kIgnore};
@@ -911,8 +933,7 @@ void ProgramBuilder::FillOwnedTasks(int tu, Program& view,
     // The rewriter needs just the signature and its live AST bindings.
     // Keep that small view separate from the graph being built here.
     TaskModel model = view.tasks.at(task.model.name);
-    model.ports = BuildPorts(ctx, model.def);
-    ReadFrameAttrs(ctx, model);
+    model.ports = BuildPorts(ctx, model);
     if (model.target == SynthTarget::kAie) {
       CheckAieTask(ctx, model);
       if (model.level == TaskLevel::kLower) {

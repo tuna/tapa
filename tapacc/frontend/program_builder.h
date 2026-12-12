@@ -183,7 +183,6 @@ class ProgramBuilder {
                                  // parameters rather than concrete types
     bool task_shaped = false;    // the body builds a tapa::task
     bool returns = false;        // not task-shaped, and CanReturn
-    bool takes_memory = false;   // a memory parameter (mmap, async_mmap, ...)
     bool internal = false;       // static / anonymous namespace / a method
     // Only a written target or a command-line mapping blocks inheritance.
     std::optional<SynthTarget> target;
@@ -253,6 +252,8 @@ class ProgramBuilder {
     std::string loc;
   };
   std::map<std::string, Annotation<SynthTarget>> targets_;
+  using ParameterKey = std::pair<std::string, unsigned>;
+  std::map<ParameterKey, Annotation<int>> frame_sizes_, ring_slots_;
   // key -> sightings, in TU order.
   std::map<std::string, std::vector<DefSighting>> defs_;
   // merged task key -> the task (discovered only).

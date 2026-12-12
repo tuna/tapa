@@ -1,6 +1,7 @@
 #ifndef TAPA_FRONTEND_PROGRAM_H_
 #define TAPA_FRONTEND_PROGRAM_H_
 
+#include <algorithm>
 #include <cstdint>
 #include <map>
 #include <optional>
@@ -35,9 +36,8 @@ struct TaskParameter {
   std::string name;
   TapaKind kind;
   uint32_t bindings = 1;  // One per channel of streams and mmaps arrays.
-  bool frame;             // iframes/oframes or [[tapa::frame(N)]]
-  std::optional<uint32_t> ring_slots;
-  std::string ring_loc;
+  std::optional<uint32_t> frame;  // Explicit [[tapa::frame(N)]] stream.
+  std::optional<uint32_t> ring;   // Slots on a Vitis top, including defaults.
 };
 
 // One external port of a task (an entry in the emitted task graph's "ports").
@@ -130,13 +130,18 @@ struct TaskModel {
   // Stream ports the body closes (`close()`/`try_close()`): an end-of-
   // transmission token must never cross into an AI Engine task.
   std::set<std::string> closed_ports;
-  // The top's ring slots by parameter index (see Port::ring). Every TU
-  // rewrites the same positions even if it sees only a declaration whose
-  // parameter names differ or are absent.
-  std::map<unsigned, uint32_t> rings;
+  // The definition names the parameters. Other declarations supply
+  // annotations by position even when they rename or omit those names.
+  std::vector<TaskParameter> parameters;
+
+  bool HasRing(unsigned index) const {
+    return index < parameters.size() && parameters[index].ring.has_value();
+  }
 
   bool HasPlKernelVariant() const {
-    return target == SynthTarget::kAie && !rings.empty();
+    return target == SynthTarget::kAie &&
+           std::any_of(parameters.begin(), parameters.end(),
+                       [](const auto& p) { return p.ring.has_value(); });
   }
 
   // Upper tasks only: child instantiations keyed by child task name, and FIFOs

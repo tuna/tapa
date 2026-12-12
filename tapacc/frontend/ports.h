@@ -10,19 +10,15 @@
 
 namespace tapa::cc {
 
+// One entry per parameter, before the graph expands arrays of memory ports.
+std::vector<TaskParameter> TaskParameters(const clang::FunctionDecl* def);
+
 // Extract the external ports of a task from its parameters: an `mmaps<T, N>`
 // expands to N per-channel `mmap` ports (`name[i]`); `istreams`/`ostreams`
 // and `hmap` stay single but carry `chan_count` (and `hmap` a `chan_size`);
 // everything else is one port.
 std::vector<Port> BuildPorts(const clang::ASTContext& ctx,
-                             const clang::FunctionDecl* task);
-
-// Applies the merged rings to the top and reads a leaf task's frame sizes
-// from every declaration, matching parameters by position on every target.
-// Reports an error for a frame on another kind of task or port, or with a
-// non-positive N, and for a frame port (`tapa::iframes`/`oframes`, whose type
-// sets its frame) on an upper task.
-void ReadFrameAttrs(const clang::ASTContext& ctx, TaskModel& task);
+                             const TaskModel& task);
 
 }  // namespace tapa::cc
 

@@ -27,18 +27,25 @@ class CountingDiags : public clang::DiagnosticConsumer {
   unsigned errors = 0;
 };
 
+std::vector<Port> ProbePorts(const ParsedProbe& probe) {
+  TaskModel task;
+  task.def = probe.fn;
+  task.parameters = TaskParameters(probe.fn);
+  return BuildPorts(probe.ast->getASTContext(), task);
+}
+
 // Replace the AST's diagnostic client with the counting sink and build ports.
 std::vector<Port> BuildPortsExpectingError(ParsedProbe& b,
                                            CountingDiags& diags) {
   b.ast->getDiagnostics().setClient(&diags, /*ShouldOwn=*/false);
-  return BuildPorts(b.ast->getASTContext(), b.fn);
+  return ProbePorts(b);
 }
 
 TEST(Ports, MixedSignature) {
   auto b = ParseProbe(
       "void probe(tapa::mmap<const float> a, tapa::istream<float>& s, int n, "
       "tapa::mmaps<float, 2> m, tapa::hmap<int, 4, 8> h);");
-  const std::vector<Port> ports = BuildPorts(b.ast->getASTContext(), b.fn);
+  const std::vector<Port> ports = ProbePorts(b);
 
   // mmaps expands to 2 channels, so 4 scalar/single params -> 6 ports.
   ASSERT_EQ(ports.size(), 6u);
@@ -75,7 +82,7 @@ TEST(Ports, MixedSignature) {
 
 TEST(Ports, StreamsCarryChanCountNotExpanded) {
   auto b = ParseProbe("void probe(tapa::istreams<float, 3>& s);");
-  const std::vector<Port> ports = BuildPorts(b.ast->getASTContext(), b.fn);
+  const std::vector<Port> ports = ProbePorts(b);
   ASSERT_EQ(ports.size(), 1u);
   EXPECT_EQ(ports[0].name, "s");
   EXPECT_STREQ(TapaKindCat(ports[0].kind), "istreams");
@@ -86,7 +93,7 @@ TEST(Ports, StreamsCarryChanCountNotExpanded) {
 
 TEST(Ports, AsyncMmap) {
   auto b = ParseProbe("void probe(tapa::async_mmap<int>& a);");
-  const std::vector<Port> ports = BuildPorts(b.ast->getASTContext(), b.fn);
+  const std::vector<Port> ports = ProbePorts(b);
   ASSERT_EQ(ports.size(), 1u);
   EXPECT_STREQ(TapaKindCat(ports[0].kind), "async_mmap");
   EXPECT_EQ(ports[0].ctype, "int*");
@@ -96,8 +103,7 @@ TEST(Ports, AsyncMmap) {
 // passes through, and one past it is an error rather than a wrapped value.
 TEST(Ports, HmapChanSizeFitsIn32Bits) {
   auto fits = ParseProbe("void probe(tapa::hmap<char, 2, 4294967295LL> h);");
-  const std::vector<Port> ports =
-      BuildPorts(fits.ast->getASTContext(), fits.fn);
+  const std::vector<Port> ports = ProbePorts(fits);
   ASSERT_EQ(ports.size(), 1u);
   ASSERT_TRUE(ports[0].chan_size.has_value());
   EXPECT_EQ(*ports[0].chan_size, 4294967295u);
@@ -220,7 +226,7 @@ TEST(Ports, ArbitraryPrecisionScalarsCarryTheirDeclaredWidth) {
     void probe(tapa::u<80> a, int b, ap_uint<12> c, long long d, tapa::i<12> e,
                ap_int<80> f, bool g) {}
   )cpp");
-  const std::vector<Port> ports = BuildPorts(b.ast->getASTContext(), b.fn);
+  const std::vector<Port> ports = ProbePorts(b);
   ASSERT_EQ(ports.size(), 7u);
   const uint32_t widths[] = {80, 32, 12, 64, 12, 80, 8};
   for (size_t index = 0; index < ports.size(); ++index) {
@@ -230,7 +236,7 @@ TEST(Ports, ArbitraryPrecisionScalarsCarryTheirDeclaredWidth) {
   auto decl = ParseProbe(
       "template<int W> struct ap_uint; "
       "void probe(ap_uint<13> a, tapa::istream<ap_uint<7>>& in);");
-  const auto declared = BuildPorts(decl.ast->getASTContext(), decl.fn);
+  const auto declared = ProbePorts(decl);
   ASSERT_EQ(declared.size(), 2u);
   EXPECT_EQ(declared[0].width, 13u);
   EXPECT_EQ(declared[1].width, 7u);
@@ -243,7 +249,7 @@ TEST(Ports, ScalarTypesAreSpelledAsInCpp) {
   auto b = ParseProbe(
       "struct Config { int v; }; "
       "void probe(bool flag, Config config);");
-  const std::vector<Port> ports = BuildPorts(b.ast->getASTContext(), b.fn);
+  const std::vector<Port> ports = ProbePorts(b);
   ASSERT_EQ(ports.size(), 2u);
   EXPECT_EQ(ports[0].ctype, "bool");
   EXPECT_EQ(ports[1].ctype, "Config");

@@ -211,8 +211,8 @@ void RewriteDeclSignature(const TaskModel& task, Lvl lvl,
       return name.empty() ? std::string() : " " + spelled;
     };
     const TapaKind kind = ClassifyTapaType(param);
-    const bool ring = lvl == Lvl::kTop &&
-                      task.rings.count(param->getFunctionScopeIndex()) != 0;
+    const bool ring =
+        lvl == Lvl::kTop && task.HasRing(param->getFunctionScopeIndex());
     if (ring || kind == TapaKind::kMmap || IsAsyncMmap(kind)) {
       edits.ReplaceText(
           param->getTypeSourceInfo()->getTypeLoc().getSourceRange(),
@@ -361,8 +361,8 @@ std::string XilinxBackend::InterfaceLines(const TaskModel& task,
   if (lvl == Lvl::kTop) {
     // The generated pragmas are ordered by name, the signature by position.
     std::set<std::string> ring_names;
-    for (const auto& [index, slots] : task.rings) {
-      ring_names.insert(task.def->getParamDecl(index)->getNameAsString());
+    for (const auto& param : task.parameters) {
+      if (param.ring) ring_names.insert(param.name);
     }
     for (const std::string& name : ring_names) {
       const std::string host = RingHostFramesName(name);
@@ -570,7 +570,7 @@ void XilinxBackend::EmitShellPragmas(const TaskModel& task,
     if (!param->hasAttrs()) continue;
     // A ring or memory argument becomes one or more base addresses.
     const auto names =
-        task.rings.count(param->getFunctionScopeIndex())
+        task.HasRing(param->getFunctionScopeIndex())
             ? std::vector<std::string>{OffsetName(TaskPortName(param))}
             : ControlPortNames(param, ClassifyTapaType(param));
     for (const auto* attr : param->attrs()) {

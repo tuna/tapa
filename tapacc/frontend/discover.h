@@ -31,21 +31,6 @@ const clang::FunctionDecl* InvokeCallee(const clang::CXXMemberCallExpr* invoke);
 // The body of a loop statement, or nullptr if it is not a loop.
 const clang::Stmt* LoopBody(const clang::Stmt* stmt);
 
-// Attribute `A` written on parameter `index` of any declaration of `func`,
-// the definition's first.
-template <typename A>
-const A* ParamAttr(const clang::FunctionDecl* func, unsigned index) {
-  const clang::FunctionDecl* def = func->getDefinition();
-  if (def != nullptr && index < def->getNumParams()) {
-    if (const A* attr = def->getParamDecl(index)->getAttr<A>()) return attr;
-  }
-  for (const clang::FunctionDecl* decl : func->redecls()) {
-    if (index >= decl->getNumParams()) continue;
-    if (const A* attr = decl->getParamDecl(index)->getAttr<A>()) return attr;
-  }
-  return nullptr;
-}
-
 // Whether a function's body can return: some path through it reaches its end,
 // a `return`, or a `throw` without first calling a function that never
 // returns, one declared `[[noreturn]]` or whose own body cannot return by

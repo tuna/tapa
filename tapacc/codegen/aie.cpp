@@ -27,23 +27,16 @@ bool AieBackend::RewriteTaskFunc(const TaskModel& task, bool /*is_top*/,
   // portable `tapa::istream<T>&` spelling.
   for (unsigned index = 0; index < task.def->getNumParams(); ++index) {
     const clang::ParmVarDecl* param = task.def->getParamDecl(index);
-    const clang::TapaFrameAttr* frame = nullptr;
-    for (const clang::FunctionDecl* decl : task.def->redecls()) {
-      if (index < decl->getNumParams()) {
-        if (const auto* attr =
-                decl->getParamDecl(index)->getAttr<clang::TapaFrameAttr>()) {
-          frame = attr;
-        }
-      }
-    }
+    if (index >= task.parameters.size()) break;
+    const auto& frame = task.parameters[index].frame;
     const clang::TypeSourceInfo* info = param->getTypeSourceInfo();
-    if (frame == nullptr || info == nullptr) continue;
+    if (!frame || info == nullptr) continue;
     const auto ref = info->getTypeLoc().getAs<clang::ReferenceTypeLoc>();
     if (ref.isNull()) continue;
     const clang::SourceRange stream = ref.getPointeeLoc().getSourceRange();
     edits.InsertTextBefore(stream.getBegin(), "tapa::aie::frame_t<");
     edits.InsertTextAfterToken(stream.getEnd(),
-                               ", " + std::to_string(frame->getSize()) + ">");
+                               ", " + std::to_string(*frame) + ">");
   }
   return true;
 }

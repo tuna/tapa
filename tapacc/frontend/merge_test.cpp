@@ -135,6 +135,41 @@ TEST(Merge, TargetFromAnotherTranslationUnit) {
   }
 }
 
+TEST(Merge, CrossTuFramesAndRingsAgreeByParameterPosition) {
+  const std::string decls = R"cpp(
+    using In = tapa::istream<signed int>&;
+    void Leaf([[tapa::frame(4)]] In old);
+    void Top([[tapa::ring(8)]] In);
+  )cpp";
+  const std::string defs = R"cpp(
+    [[tapa::target("aie")]] void Leaf(tapa::istream<int>& x) {
+      x.read();
+    }
+    void Top(tapa::istream<int>& input) { tapa::task().invoke(Leaf, input); }
+  )cpp";
+  const auto run = test_support::RunTreePipeline(
+      {VirtualTu{"/proj/defs.cpp", defs}, VirtualTu{"/proj/decls.cpp", decls}},
+      "Top", TempRoot("merge", "frame_decl"), {"-std=c++17"}, {}, {},
+      SynthTarget::kXilinxVitis);
+  ASSERT_TRUE(run.ok) << (run.diags.empty() ? "" : run.diags.front());
+  const auto tasks = nlohmann::json::parse(run.json).at("tasks");
+  EXPECT_EQ(tasks.at("Leaf").at("ports").at(0).at("frame"), 4);
+  EXPECT_EQ(tasks.at("Top").at("ports").at(0).at("ring"), 8);
+  EXPECT_TRUE(Contains(run.files.at("defs.cpp"),
+                       "tapa::aie::frame_t<tapa::istream<int>, 4>& x"));
+  EXPECT_TRUE(Contains(run.files.at("decls.cpp"), "uint64_t"));
+  for (const char* conflict :
+       {"void Leaf([[tapa::frame(8)]] tapa::istream<int>&);",
+        "void Top([[tapa::ring(4)]] tapa::istream<int>&);"}) {
+    const auto bad = RunTwoTus("port_conflict", decls, conflict + defs, "Top");
+    EXPECT_FALSE(bad.ok);
+    ASSERT_FALSE(bad.diags.empty());
+    EXPECT_TRUE(
+        Contains(bad.diags.front(), "differs from the one at /proj/a.cpp"))
+        << bad.diags.front();
+  }
+}
+
 TEST(Merge, UnmirroredTaskHasARewriteDiagnostic) {
   // Both passes must follow this invoke. The declaration collector skips
   // system headers, but a task defined there still needs a guard.

@@ -4,7 +4,6 @@
 #include <string>
 #include <utility>
 
-#include "clang/AST/Attr.h"
 #include "clang/Basic/Diagnostic.h"
 
 #include "classify.h"
@@ -63,15 +62,27 @@ void CheckParamShape(const clang::ASTContext& ctx,
 
 }  // namespace
 
+std::vector<TaskParameter> TaskParameters(const clang::FunctionDecl* def) {
+  std::vector<TaskParameter> parameters;
+  parameters.reserve(def->getNumParams());
+  for (const auto* param : def->parameters()) {
+    auto& formal = parameters.emplace_back();
+    formal.name = TaskPortName(param);
+    formal.kind = ClassifyTapaType(param);
+    if (IsStreamArrayPort(formal.kind) || formal.kind == TapaKind::kMmaps)
+      formal.bindings = ArraySize(param);
+  }
+  return parameters;
+}
+
 std::vector<Port> BuildPorts(const clang::ASTContext& ctx,
-                             const clang::FunctionDecl* task) {
-  // Ports as the parameters spell them; the AI Engine knobs are read later,
-  // once the task's target is known.
+                             const TaskModel& task) {
   std::vector<Port> ports;
-  for (const clang::ParmVarDecl* param : task->parameters()) {
-    const TapaKind kind = ClassifyTapaType(param);
+  for (const auto* param : task.def->parameters()) {
+    const auto& formal = task.parameters.at(param->getFunctionScopeIndex());
+    const auto kind = formal.kind;
+    const auto& name = formal.name;
     CheckParamShape(ctx, param, kind);
-    const std::string name = TaskPortName(param);
     if (name.empty()) {
       // A port is known by its parameter's name, in the graph and in the
       // vendor's RTL alike.
@@ -80,7 +91,7 @@ std::vector<Port> BuildPorts(const clang::ASTContext& ctx,
                        "parameter %0 of task '%1' has no name; every task "
                        "parameter is a port, which its name identifies")
           << std::to_string(param->getFunctionScopeIndex() + 1)
-          << task->getNameAsString();
+          << task.def->getNameAsString();
     }
     const bool stream = IsStreamInterface(kind);
     const bool memory = IsMmapInterface(kind);
@@ -103,14 +114,14 @@ std::vector<Port> BuildPorts(const clang::ASTContext& ctx,
                          "element type '%0' of %3 parameter '%1' is "
                          "incomplete where task '%2' is defined; the port's "
                          "width is the element's, so define the type there")
-            << elem << name << task->getNameAsString()
+            << elem << name << task.def->getNameAsString()
             << (stream ? "stream" : "memory");
       } else {
         ReportCustomDiag(ctx, clang::DiagnosticsEngine::Error,
                          param->getLocation(),
                          "type '%0' of port '%1' of task '%2' has a width "
                          "outside the task graph's range of 1 to 2^32 - 1 bits")
-            << elem << name << task->getNameAsString();
+            << elem << name << task.def->getNameAsString();
       }
       continue;
     }
@@ -126,9 +137,19 @@ std::vector<Port> BuildPorts(const clang::ASTContext& ctx,
     }
     Port port{name, scalar ? TapaKind::kNotTapa : kind,
               memory ? elem + "*" : elem, width};
+    port.ring = formal.ring;
+    port.frame = formal.frame;
     if (IsStreamArrayPort(kind)) {
       port.chan_count = GraphSizeArg(param, 1, "channel count");
     } else if (IsFramesPort(kind)) {
+      if (task.level != TaskLevel::kLower) {
+        ReportCustomDiag(
+            ctx, clang::DiagnosticsEngine::Error, param->getLocation(),
+            "tapa::%0 parameter '%1' of upper task '%2': a frame port "
+            "belongs to a leaf task, and its stream to the task "
+            "that invokes it")
+            << TapaTypeName(kind) << name << task.name;
+      }
       port.frame = GraphSizeArg(param, 1, "frame size");
     } else if (kind == TapaKind::kHmap) {
       port.chan_count = GraphSizeArg(param, 1, "chan_count");
@@ -137,43 +158,6 @@ std::vector<Port> BuildPorts(const clang::ASTContext& ctx,
     ports.push_back(std::move(port));
   }
   return ports;
-}
-
-void ReadFrameAttrs(const clang::ASTContext& ctx, TaskModel& task) {
-  // A declaration can rename or omit a parameter. Resolve attributes by
-  // position before looking up the definition's port (mmaps may expand).
-  const auto port_at = [&](unsigned index) {
-    return FindPort(task, TaskPortName(task.def->getParamDecl(index)));
-  };
-  for (const auto& [index, slots] : task.rings) {
-    if (Port* port = port_at(index)) port->ring = slots;
-  }
-  const bool leaf = task.level == TaskLevel::kLower;
-  for (const clang::FunctionDecl* decl : task.def->redecls()) {
-    for (const clang::ParmVarDecl* param : decl->parameters()) {
-      const TapaKind kind = ClassifyTapaType(param);
-      if (IsFramesPort(kind) && decl == task.def && !leaf) {
-        ReportCustomDiag(
-            ctx, clang::DiagnosticsEngine::Error, param->getLocation(),
-            "tapa::%0 parameter '%1' of upper task '%2': a frame port "
-            "belongs to a leaf task, and its stream to the task "
-            "that invokes it")
-            << TapaTypeName(kind) << param->getNameAsString() << task.name;
-      }
-      const auto* frame = param->getAttr<clang::TapaFrameAttr>();
-      if (frame == nullptr) continue;
-      if (!leaf || !IsSingleStreamPort(kind) || frame->getSize() <= 0) {
-        ReportCustomDiag(ctx, clang::DiagnosticsEngine::Error,
-                         frame->getLocation(),
-                         "[[tapa::frame(N)]] needs a positive N on a "
-                         "tapa::istream or tapa::ostream parameter of a leaf "
-                         "task ('%0' of task '%1')")
-            << param->getNameAsString() << task.name;
-      } else if (Port* port = port_at(param->getFunctionScopeIndex())) {
-        port->frame = static_cast<uint32_t>(frame->getSize());
-      }
-    }
-  }
 }
 
 }  // namespace tapa::cc

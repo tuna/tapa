@@ -21,7 +21,7 @@ struct PortContext {
   TapaKind kind;
   TaskLevel level;
   bool is_top;
-  // A top stream argument a device-memory ring carries (TaskModel::rings).
+  // A top stream argument a device-memory ring carries.
   bool ring = false;
 };
 
@@ -53,7 +53,7 @@ class Backend {
   void EmitPortPreambles(const TaskModel& task, bool is_top,
                          CodeSink& out) const {
     for (const clang::ParmVarDecl* param : task.def->parameters()) {
-      const bool ring = task.rings.count(param->getFunctionScopeIndex()) != 0;
+      const bool ring = task.HasRing(param->getFunctionScopeIndex());
       EmitPortPreamble(
           PortContext{param, ClassifyTapaType(param), task.level, is_top, ring},
           out);
