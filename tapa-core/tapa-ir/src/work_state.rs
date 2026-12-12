@@ -13,7 +13,7 @@
 //! Both parse *these* types, so a field rename is a compile error on both
 //! sides of the workspace boundary rather than a runtime surprise in cosim.
 
-use serde::{de::IgnoredAny, Deserialize, Serialize};
+use serde::{de, Deserialize, Deserializer, Serialize};
 
 use crate::clock::ClockPeriod;
 use crate::error::ParseError;
@@ -57,6 +57,41 @@ pub struct WorkState {
     pub floorplan: Option<FloorplanResult>,
 }
 
+/// An incompatible payload may fail typed decoding before its version is
+/// read. Ignore every other field, including positional fields a future
+/// writer might append, without keeping a second list of state fields.
+fn recover_version(json: &str) -> serde_json::Result<Option<u32>> {
+    struct Version;
+    impl<'de> de::Visitor<'de> for Version {
+        type Value = Option<u32>;
+
+        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("a work state with a version stamp")
+        }
+
+        fn visit_map<M: de::MapAccess<'de>>(self, map: M) -> Result<Self::Value, M::Error> {
+            #[derive(Deserialize)]
+            struct Stamp {
+                version: Option<u32>,
+            }
+            let stamp = Stamp::deserialize(de::value::MapAccessDeserializer::new(map))?;
+            Ok(stamp.version)
+        }
+
+        fn visit_seq<S: de::SeqAccess<'de>>(self, mut fields: S) -> Result<Self::Value, S::Error> {
+            let version = fields
+                .next_element()?
+                .ok_or_else(|| de::Error::invalid_length(0, &self))?;
+            while fields.next_element::<de::IgnoredAny>()?.is_some() {}
+            Ok(version)
+        }
+    }
+    let mut de = serde_json::Deserializer::from_str(json);
+    let version = de.deserialize_any(Version)?;
+    de.end()?;
+    Ok(version)
+}
+
 impl WorkState {
     /// Wrap `graph` with the current [`VERSION`] and pre-synth (default)
     /// flow settings.
@@ -80,23 +115,10 @@ impl WorkState {
         let parsed = crate::error::parse_json::<Self>(json);
         let found = if let Ok(state) = &parsed {
             Some(state.version)
+        } else if let Ok(version) = recover_version(json) {
+            version
         } else {
-            // Incompatible fields can prevent decoding the state. Recover
-            // its version from either the object or positional form.
-            #[derive(Deserialize)]
-            struct VersionProbe {
-                version: Option<u32>,
-                #[serde(default)]
-                _graph: IgnoredAny,
-                #[serde(default)]
-                _flow: IgnoredAny,
-                #[serde(default)]
-                _floorplan: IgnoredAny,
-            }
-            let Ok(probe) = serde_json::from_str::<VersionProbe>(json) else {
-                return parsed;
-            };
-            probe.version
+            return parsed;
         };
         if found != Some(VERSION) {
             return Err(ParseError::WorkStateVersion {
@@ -279,6 +301,8 @@ mod tests {
             for json in [
                 positional(version),
                 format!("[{version},null,null,null]"),
+                format!("[{version},null,null,null,null]"),
+                format!("[{version},null,null,null,null,null]"),
                 format!(r#"{{"graph":null,"version":{version}}}"#),
             ] {
                 let err = WorkState::from_json(&json).expect_err("unsupported state version");
