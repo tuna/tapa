@@ -1342,6 +1342,11 @@ fn test_generate_rtl_rejects_malformed_control_without_mutation() {
         .reverse();
     cases.push((reversed, "inconsistent direction"));
 
+    // Equal latencies and endpoints do not imply equal register placement.
+    let mut mismatched = distributed_control_state();
+    mismatched.floorplan.as_mut().unwrap().routes[1].reg_regions[0] = (1, 0);
+    cases.push((mismatched, "Launch and Reset routes must be identical"));
+
     let mut unexpected_s_axi = distributed_control_state();
     unexpected_s_axi
         .floorplan

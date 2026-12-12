@@ -6,7 +6,7 @@ use tapa_ir::floorplan::FloorplanResult;
 use tapa_ir::transforms::{FlatProjection, OccurrenceId};
 use tapa_ir::{
     control_pipeline_instance_name, global_controller_instance_name,
-    local_controller_instance_name, scope_controller_instance_name, ControlChannel, PipelineScheme,
+    local_controller_instance_name, scope_controller_instance_name, ControlChannel, PipelineRoute,
     RoutedChannel, TaskInstance,
 };
 use tapa_protocol::{
@@ -31,19 +31,6 @@ pub const FABRIC_RESET_N: &str = "__tapa_control_fabric_reset_n";
 
 /// Physical leaves that have not yet been matched to a control owner.
 pub(super) type PhysicalChildren<'a> = BTreeMap<String, (&'a str, &'a TaskInstance)>;
-
-#[derive(PartialEq, Eq)]
-struct FeedForwardRoute<'a> {
-    path: &'a [Slot],
-    scheme: PipelineScheme,
-    reg_regions: &'a [Slot],
-    body_level: u32,
-    latency: u32,
-}
-
-/// The floorplan's control routes keyed by (child instance, channel); each
-/// child consumes its entries as planning validates them.
-type PlannedRoutes<'a> = BTreeMap<(&'a str, ControlChannel), FeedForwardRoute<'a>>;
 
 #[derive(Debug)]
 struct PayloadField {
@@ -130,24 +117,7 @@ impl DistributedControlPlan {
         })?;
 
         let mut plan = Self::from_topology(state, physical, mmap_connections, wire_prefix)?;
-        let (mut planned_routes, max_data_latency) =
-            collect_control_routes(floorplan, &plan.children)?;
-        let (flush_cycles, max_reset_latency) = route_children(
-            &mut plan.children,
-            floorplan,
-            &mut planned_routes,
-            global_slot,
-        )?;
-        if let Some(((instance, channel), _)) = planned_routes.into_iter().next() {
-            return Err(invalid_floorplan(format!(
-                "child `{instance}` has unexpected {channel:?} route",
-            )));
-        }
-        plan.flush_cycles = flush_cycles.max(
-            max_reset_latency
-                .checked_add(max_data_latency)
-                .ok_or_else(|| invalid_floorplan("data-fabric reset latency exceeds u32"))?,
-        );
+        plan.flush_cycles = route_children(&mut plan.children, floorplan, global_slot)?;
         Ok(Some(plan))
     }
 
@@ -503,24 +473,33 @@ fn validate_control_axi_placement(
     }
 }
 
-/// Collect the floorplan's control routes keyed by (child instance, channel),
-/// rejecting routes that name unknown instances or duplicate a channel. The
-/// second return value is the maximum latency over the non-control (data)
-/// routes, which bounds the fabric reset flush.
-fn collect_control_routes<'a>(
+/// A direct connection takes no cycles. A routed connection adds a Head
+/// and Tail even if it crosses no intermediate Body cells.
+fn pipeline_timing(route: Option<&PipelineRoute>) -> Result<(Option<u32>, u32), CodegenError> {
+    let Some(route) = route else {
+        return Ok((None, 0));
+    };
+    let level = route
+        .body_level()
+        .ok_or_else(|| invalid_floorplan("pipeline Body level exceeds u32"))?;
+    let latency = level
+        .checked_add(2)
+        .ok_or_else(|| invalid_floorplan("pipeline latency exceeds u32"))?;
+    Ok((Some(level), latency))
+}
+
+/// Bind the physical leaf routes and return the longest reset + completion
+/// or reset + data path needed to flush the fabric.
+fn route_children<'a>(
+    children: &mut BTreeMap<String, ChildControlPlan>,
     floorplan: &'a FloorplanResult,
-    children: &BTreeMap<String, ChildControlPlan>,
-) -> Result<(PlannedRoutes<'a>, u32), CodegenError> {
-    let mut planned_routes = PlannedRoutes::new();
-    let mut max_data_latency = 0_u32;
+    global_slot: Slot,
+) -> Result<u32, CodegenError> {
+    let mut planned_routes = BTreeMap::new();
+    let mut max_data_latency = 0;
     for route in &floorplan.routes {
-        let body_level = route
-            .body_level()
-            .ok_or_else(|| invalid_floorplan("pipeline Body level exceeds u32"))?;
-        let latency = body_level
-            .checked_add(2)
-            .ok_or_else(|| invalid_floorplan("pipeline latency exceeds u32"))?;
         let RoutedChannel::Control { instance, channel } = &route.channel else {
+            let (_, latency) = pipeline_timing(Some(route))?;
             max_data_latency = max_data_latency.max(latency);
             continue;
         };
@@ -529,15 +508,8 @@ fn collect_control_routes<'a>(
                 "control route names unknown child instance `{instance}`",
             )));
         }
-        let planned = FeedForwardRoute {
-            path: &route.route,
-            scheme: route.scheme,
-            reg_regions: &route.reg_regions,
-            body_level,
-            latency,
-        };
         if planned_routes
-            .insert((instance, *channel), planned)
+            .insert((instance.as_str(), *channel), route)
             .is_some()
         {
             return Err(invalid_floorplan(format!(
@@ -545,17 +517,8 @@ fn collect_control_routes<'a>(
             )));
         }
     }
-    Ok((planned_routes, max_data_latency))
-}
 
-/// Apply the physical leaf routes. Return the longest reset + completion
-/// path and the longest reset path for the data-fabric flush bound.
-fn route_children<'a>(
-    children: &'a mut BTreeMap<String, ChildControlPlan>,
-    floorplan: &FloorplanResult,
-    planned_routes: &mut PlannedRoutes<'a>,
-    global_slot: Slot,
-) -> Result<(u32, u32), CodegenError> {
+    let path = |route: &'a PipelineRoute| (&route.route, route.scheme, &route.reg_regions);
     let mut flush_cycles = 0;
     let mut max_reset_latency = 0;
     for (instance, child) in children {
@@ -579,14 +542,14 @@ fn route_children<'a>(
         let launch = take(ControlChannel::Launch)?;
         let reset = take(ControlChannel::Reset)?;
         let completion = take(ControlChannel::Completion)?;
-        if launch != reset {
+        if launch.map(path) != reset.map(path) {
             return Err(invalid_floorplan(format!(
                 "child `{instance}` Launch and Reset routes must be identical",
             )));
         }
 
-        let reset_latency = reset.as_ref().map_or(0, |route| route.latency);
-        let completion_latency = completion.as_ref().map_or(0, |route| route.latency);
+        let (launch_reset_level, reset_latency) = pipeline_timing(reset)?;
+        let (completion_level, completion_latency) = pipeline_timing(completion)?;
         max_reset_latency = max_reset_latency.max(reset_latency);
         flush_cycles = flush_cycles.max(reset_latency.checked_add(completion_latency).ok_or_else(
             || {
@@ -595,10 +558,19 @@ fn route_children<'a>(
                 ))
             },
         )?);
-        child.launch_reset_body_level = launch.map(|route| route.body_level);
-        child.completion_body_level = completion.map(|route| route.body_level);
+        child.launch_reset_body_level = launch_reset_level;
+        child.completion_body_level = completion_level;
     }
-    Ok((flush_cycles, max_reset_latency))
+    if let Some(((instance, channel), _)) = planned_routes.into_iter().next() {
+        return Err(invalid_floorplan(format!(
+            "child `{instance}` has unexpected {channel:?} route",
+        )));
+    }
+    Ok(flush_cycles.max(
+        max_reset_latency
+            .checked_add(max_data_latency)
+            .ok_or_else(|| invalid_floorplan("data-fabric reset latency exceeds u32"))?,
+    ))
 }
 
 /// The child's placement slot, checked to be atomic and co-located with its
@@ -661,9 +633,9 @@ fn validate_scope_inventory(
 fn checked_control_route<'a>(
     instance: &str,
     channel: ControlChannel,
-    route: Option<FeedForwardRoute<'a>>,
+    route: Option<&'a PipelineRoute>,
     expected: (Slot, Slot),
-) -> Result<Option<FeedForwardRoute<'a>>, CodegenError> {
+) -> Result<Option<&'a PipelineRoute>, CodegenError> {
     match (expected.0 != expected.1, route) {
         (false, None) => Ok(None),
         (false, Some(_)) => Err(invalid_floorplan(format!(
@@ -674,13 +646,13 @@ fn checked_control_route<'a>(
         ))),
         (true, Some(route)) => {
             let describe = || format!("child `{instance}` {channel:?}");
-            if route_endpoints(route.path, describe)? != expected {
+            if route_endpoints(&route.route, describe)? != expected {
                 return Err(invalid_floorplan(format!(
                     "{} route has inconsistent direction",
                     describe()
                 )));
             }
-            super::validate_body_regions(route.path, route.reg_regions, describe)?;
+            super::validate_body_regions(&route.route, &route.reg_regions, describe)?;
             Ok(Some(route))
         }
     }
