@@ -257,7 +257,7 @@ void Top([[tapa::ring(SLOTS)]] tapa::istream<float>& in,
   tapa::task().invoke(Turn, in, out);
 }
 )tapa";
-  for (const std::string slots : {"0", "3", "12"}) {
+  for (const std::string slots : {"0", "3", "12", "1UL << 31"}) {
     std::string code = kRingOf;
     code.replace(code.find("SLOTS"), 5, slots);
     const TreePipelineRun run = test_support::RunTreePipeline(

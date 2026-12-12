@@ -594,12 +594,15 @@ bool ProgramBuilder::ResolveHierarchy(const std::string& top_key,
     }
     // The 32-bit frame counts wrap: the host takes slot `count % S` and
     // the RTL steps its slots round-robin, which agree across the wrap
-    // only when S divides 2^32.
+    // only when S divides 2^32. On Vitis, the shape register uses the
+    // high bit of the slot word for the transfer direction.
     const uint32_t slots = ring.value;
-    if (slots == 0 || (slots & (slots - 1)) != 0) {
+    if (slots == 0 || (slots & (slots - 1)) != 0 ||
+        (vitis && slots > INT32_MAX)) {
       Fail("[[tapa::ring(" + std::to_string(slots) + ")]] at " + ring.loc +
            ": a ring holds a power-of-two number of frames, so its slots "
-           "stay in step when the 32-bit frame count wraps");
+           "stay in step when the 32-bit frame count wraps" +
+           (vitis ? ". Vitis encodes the slot count in 31 bits" : ""));
       return false;
     }
     if (vitis) param.ring = slots;
