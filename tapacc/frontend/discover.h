@@ -1,7 +1,8 @@
 #ifndef TAPA_FRONTEND_DISCOVER_H_
 #define TAPA_FRONTEND_DISCOVER_H_
 
-#include <utility>
+#include <cstdint>
+#include <optional>
 #include <vector>
 
 #include "clang/AST/Attr.h"
@@ -29,15 +30,17 @@ std::vector<const clang::CXXMemberCallExpr*> GetInvokes(
 // visible in the invoking TU, not the definition.
 const clang::FunctionDecl* InvokeCallee(const clang::CXXMemberCallExpr* invoke);
 
-// Whether an invoke names its instance: a `const char (&)[N]` parameter right
-// after the callable, never a port.
-bool InvokeNamesInstance(const clang::CXXMemberCallExpr* invoke);
+// Decode the selected overload once. Each port argument's index is the
+// position of its parameter, independent of names and host executables.
+struct InvokeArguments {
+  explicit InvokeArguments(const clang::CXXMemberCallExpr* invoke);
 
-// The port arguments of an invoke, each with the index of the callee
-// parameter it binds: every argument after the callable, the instance name
-// and a `tapa::executable`.
-std::vector<std::pair<unsigned, const clang::Expr*>> InvokePortArgs(
-    const clang::CXXMemberCallExpr* invoke);
+  int64_t step = 0;
+  // An explicit repeat count names each lane, even the only lane.
+  std::optional<int64_t> repeat;
+  const clang::Expr* name = nullptr;
+  std::vector<const clang::Expr*> ports;
+};
 
 // The body of a loop statement, or nullptr if it is not a loop.
 const clang::Stmt* LoopBody(const clang::Stmt* stmt);

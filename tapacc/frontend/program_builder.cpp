@@ -399,9 +399,10 @@ void ProgramBuilder::IndexTu(clang::ASTContext& ctx,
           !sighted.count(edge.callee_key)) {
         funcs.push_back(callee);
       }
-      for (const auto& [param, arg] : InvokePortArgs(invoke)) {
-        const auto* ref =
-            llvm::dyn_cast<clang::DeclRefExpr>(arg->IgnoreParenImpCasts());
+      const InvokeArguments args(invoke);
+      for (unsigned param = 0; param < args.ports.size(); ++param) {
+        const auto* ref = llvm::dyn_cast<clang::DeclRefExpr>(
+            args.ports[param]->IgnoreParenImpCasts());
         if (ref == nullptr) continue;
         if (const auto* own =
                 llvm::dyn_cast<clang::ParmVarDecl>(ref->getDecl())) {

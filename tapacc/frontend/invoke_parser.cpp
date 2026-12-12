@@ -102,32 +102,6 @@ bool CanForwardScalar(const clang::ASTContext& ctx, clang::QualType source,
   return from && to && *from == *to;
 }
 
-struct InvokeMode {
-  int64_t step = 0;
-  // An explicit repeat count names each lane, even the only lane.
-  std::optional<int64_t> repeat;
-};
-
-InvokeMode GetInvokeMode(const clang::CXXMemberCallExpr* invoke) {
-  const auto* method = invoke->getMethodDecl();
-  const auto* primary = method ? method->getPrimaryTemplate() : nullptr;
-  const auto* spec = method ? method->getTemplateSpecializationArgs() : nullptr;
-  if (!primary || !spec) return {};
-  // Only mode and count precede the callable type. Inspect the overload's
-  // parameters: with an empty Args pack, a name length in the flattened
-  // argument list can otherwise look like an explicit count.
-  const auto params = primary->getTemplateParameters()->asArray();
-  const auto args = spec->asArray();
-  const auto number = [&](unsigned i) -> std::optional<int64_t> {
-    if (i >= params.size() || i >= args.size() ||
-        !llvm::isa<clang::NonTypeTemplateParmDecl>(params[i]) ||
-        args[i].getKind() != clang::TemplateArgument::Integral)
-      return std::nullopt;
-    return args[i].getAsIntegral().getSExtValue();
-  };
-  return {number(0).value_or(0), number(1)};
-}
-
 // Distribute an array over scalar ports in order of use, wrapping at its
 // length. An explicitly indexed channel already names a single element.
 std::string NextElement(const std::string& name, const clang::DeclRefExpr* ref,
@@ -501,21 +475,20 @@ void ParseInvocations(UpperTaskContext& uc, const clang::Expr* task_obj,
     }
     // `invoke` forwards its arguments to the task through a function
     // reference, which applies no default argument: one per parameter.
-    const auto port_args = InvokePortArgs(invoke);
-    if (port_args.size() != task_fn->getNumParams()) {
+    const InvokeArguments args(invoke);
+    if (args.ports.size() != task_fn->getNumParams()) {
       ReportCustomDiag(uc.ctx, clang::DiagnosticsEngine::Error,
                        invoke->getArg(0)->getBeginLoc(),
                        "invoke binds %0 port arguments to task '%1', which "
                        "has %2 parameters; bind every parameter once")
-          << std::to_string(port_args.size()) << task_fn->getNameAsString()
+          << std::to_string(args.ports.size()) << task_fn->getNameAsString()
           << std::to_string(task_fn->getNumParams());
       continue;
     }
     const auto target = resolve(task_fn);
-    const InvokeMode mode = GetInvokeMode(invoke);
     // Hardware starts a detached task once per invocation of its parent, so
     // one that returns does not keep running.
-    if (mode.step < 0 && target.returning_pl_leaf) {
+    if (args.step < 0 && target.returning_pl_leaf) {
       ReportCustomDiag(uc.ctx, clang::DiagnosticsEngine::Warning,
                        invoke->getArg(0)->getBeginLoc(),
                        "detached task '%0' can return: in hardware it runs "
@@ -524,11 +497,10 @@ void ParseInvocations(UpperTaskContext& uc, const clang::Expr* task_obj,
                        "never return")
           << task_fn->getNameAsString() << uc.task.def->getNameAsString();
     }
-    const int64_t count = mode.repeat.value_or(1);
+    const int64_t count = args.repeat.value_or(1);
     if (count <= 0) continue;
     std::optional<std::string> name;
-    if (InvokeNamesInstance(invoke)) {
-      const auto* arg = invoke->getArg(1);
+    if (const auto* arg = args.name) {
       const auto* core = arg->IgnoreParenImpCasts();
       if (const auto* str = llvm::dyn_cast<clang::StringLiteral>(core)) {
         if (!str->getString().empty()) name = str->getString().str();
@@ -541,12 +513,12 @@ void ParseInvocations(UpperTaskContext& uc, const clang::Expr* task_obj,
       const Endpoint endpoint{target.name,
                               static_cast<uint32_t>(instances.size())};
       Instance& instance =
-          instances.emplace_back(Instance{mode.step, name, {}, position++});
-      if (instance.name && mode.repeat)
+          instances.emplace_back(Instance{args.step, name, {}, position++});
+      if (instance.name && args.repeat)
         *instance.name += "_" + std::to_string(lane);
-      for (const auto& [index, arg] : port_args) {
-        BindPort(uc, instance, endpoint, task_fn->getParamDecl(index),
-                 target.ports.at(index), arg, lane);
+      for (unsigned i = 0; i < args.ports.size(); ++i) {
+        BindPort(uc, instance, endpoint, task_fn->getParamDecl(i),
+                 target.ports.at(i), args.ports[i], lane);
       }
     }
   }

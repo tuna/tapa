@@ -6,6 +6,7 @@
 #include <set>
 
 #include "clang/AST/Attr.h"
+#include "clang/AST/DeclTemplate.h"
 #include "clang/AST/Stmt.h"
 #include "clang/AST/StmtCXX.h"
 #include "clang/Analysis/CFG.h"
@@ -120,25 +121,38 @@ const clang::FunctionDecl* InvokeCallee(
   return llvm::dyn_cast<clang::FunctionDecl>(ref->getDecl());
 }
 
-bool InvokeNamesInstance(const clang::CXXMemberCallExpr* invoke) {
-  const auto* method =
-      llvm::dyn_cast_or_null<clang::CXXMethodDecl>(invoke->getCalleeDecl());
-  if (method == nullptr || method->getNumParams() <= 1) return false;
-  const clang::QualType type = method->getParamDecl(1)->getType();
-  return type->isReferenceType() &&
-         type->getPointeeType()->isConstantArrayType();
-}
-
-std::vector<std::pair<unsigned, const clang::Expr*>> InvokePortArgs(
-    const clang::CXXMemberCallExpr* invoke) {
-  std::vector<std::pair<unsigned, const clang::Expr*>> out;
-  const unsigned first = InvokeNamesInstance(invoke) ? 2 : 1;
-  for (unsigned i = first; i < invoke->getNumArgs(); ++i) {
-    const clang::Expr* arg = invoke->getArg(i);
-    if (ClassifyTapaType(arg->getType()) == TapaKind::kExecutable) continue;
-    out.emplace_back(static_cast<unsigned>(out.size()), arg);
+InvokeArguments::InvokeArguments(const clang::CXXMemberCallExpr* invoke) {
+  const auto* method = invoke->getMethodDecl();
+  const auto* primary = method->getPrimaryTemplate();
+  // Check the declared overload. An array forwarded through Args&&
+  // also becomes an array reference after substitution.
+  const auto* overload = primary ? primary->getTemplatedDecl() : method;
+  if (invoke->getNumArgs() > 1 && overload->getNumParams() > 1) {
+    const auto type = overload->getParamDecl(1)->getType();
+    if (type.getNonReferenceType()->isArrayType()) name = invoke->getArg(1);
   }
-  return out;
+  for (unsigned i = name ? 2 : 1; i < invoke->getNumArgs(); ++i) {
+    const auto* arg = invoke->getArg(i);
+    if (ClassifyTapaType(arg->getType()) != TapaKind::kExecutable)
+      ports.push_back(arg);
+  }
+
+  const auto* spec = method->getTemplateSpecializationArgs();
+  if (!primary || !spec) return;
+  // Only mode and count precede the callable type. Inspect the overload's
+  // parameters: with an empty Args pack, a name length in the flattened
+  // argument list can otherwise look like an explicit count.
+  const auto params = primary->getTemplateParameters()->asArray();
+  const auto args = spec->asArray();
+  const auto number = [&](unsigned i) -> std::optional<int64_t> {
+    if (i >= params.size() || i >= args.size() ||
+        !llvm::isa<clang::NonTypeTemplateParmDecl>(params[i]) ||
+        args[i].getKind() != clang::TemplateArgument::Integral)
+      return std::nullopt;
+    return args[i].getAsIntegral().getSExtValue();
+  };
+  step = number(0).value_or(0);
+  repeat = number(1);
 }
 
 const clang::Stmt* LoopBody(const clang::Stmt* stmt) {
