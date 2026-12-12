@@ -700,9 +700,12 @@ bool TreeWriter::Write(std::string* error) {
     if (!layout_.Register(path, &file.key, error)) return false;
     keys.insert(file.key);
   }
-  llvm::SmallString<256> manifest_path(out_root_);
-  llvm::sys::path::append(manifest_path, kOwnershipManifestName);
-  const std::string manifest = manifest_path.str().str();
+  const auto destination = [&](llvm::StringRef key) {
+    llvm::SmallString<256> path(out_root_);
+    llvm::sys::path::append(path, key);
+    return path.str().str();
+  };
+  const auto manifest = destination(kOwnershipManifestName);
   std::set<std::string> owned;
   if (!ReadOwnershipManifest(manifest, &owned, error)) return false;
 
@@ -719,9 +722,7 @@ bool TreeWriter::Write(std::string* error) {
   // Check every destination before pruning or writing anything. In
   // particular, equal bytes do not make an existing unowned file ours.
   for (const auto& [path, file] : rendered_) {
-    const auto& key = file.key;
-    llvm::SmallString<256> out(out_root_);
-    llvm::sys::path::append(out, key);
+    const auto out = destination(file.key);
     llvm::sys::fs::file_status status;
     const std::error_code ec =
         llvm::sys::fs::status(out, status, /*follow=*/false);
@@ -730,17 +731,17 @@ bool TreeWriter::Write(std::string* error) {
       continue;
     }
     if (ec) {
-      *error = "cannot inspect '" + out.str().str() + "': " + ec.message();
+      *error = "cannot inspect '" + out + "': " + ec.message();
       return false;
     }
     if (!llvm::sys::fs::exists(status)) continue;
-    if (owned.count(key) == 0) {
-      *error = "refusing to overwrite unowned path '" + out.str().str() + "'";
+    if (owned.count(file.key) == 0) {
+      *error = "refusing to overwrite unowned path '" + out + "'";
       return false;
     }
     if (status.type() != llvm::sys::fs::file_type::regular_file) {
-      *error = "cannot write '" + out.str().str() +
-               "': the owned path is not a regular file";
+      *error =
+          "cannot write '" + out + "': the owned path is not a regular file";
       return false;
     }
   }
@@ -749,50 +750,38 @@ bool TreeWriter::Write(std::string* error) {
   // itself wrote on an earlier run are eligible for stale pruning.
   if (!PruneDirectory(out_root_, "", owned, keys, error)) return false;
 
-  // Materialize in a fixed order so identical inputs visit the same paths
-  // the same way every run; unchanged bytes are skipped.
-  for (const auto& [path, file] : rendered_) {
-    llvm::SmallString<256> out(out_root_);
-    llvm::sys::path::append(out, file.key);
-    if (const auto existing = llvm::MemoryBuffer::getFile(out)) {
-      if ((*existing)->getBuffer() == file.content) continue;
-    }
-    llvm::SmallString<256> parent(llvm::sys::path::parent_path(out));
+  // Write only changed bytes, then publish the manifest last.
+  const auto write = [&](const std::string& path, llvm::StringRef content) {
+    if (const auto existing = llvm::MemoryBuffer::getFile(path);
+        existing && (*existing)->getBuffer() == content)
+      return true;
+    const auto parent = llvm::sys::path::parent_path(path);
     if (std::error_code ec = llvm::sys::fs::create_directories(parent)) {
-      *error = "cannot create directory '" + parent.str().str() +
-               "': " + ec.message();
+      *error =
+          "cannot create directory '" + parent.str() + "': " + ec.message();
       return false;
     }
     std::error_code ec;
-    llvm::raw_fd_ostream stream(out, ec);
-    if (ec) {
-      *error = "cannot write '" + out.str().str() + "': " + ec.message();
-      return false;
+    llvm::raw_fd_ostream stream(path, ec);
+    if (!ec) {
+      stream << content;
+      stream.close();
+      ec = stream.error();
+      // LLVM treats an unconsumed stream error as fatal.
+      stream.clear_error();
     }
-    stream << file.content;
-  }
-
-  if (std::error_code ec = llvm::sys::fs::create_directories(out_root_)) {
-    *error = "cannot create directory '" + out_root_ + "': " + ec.message();
+    if (!ec) return true;
+    const char* label = path == manifest ? "cannot write ownership manifest '"
+                                         : "cannot write '";
+    *error = label + path + "': " + ec.message();
     return false;
+  };
+  for (const auto& [path, file] : rendered_) {
+    if (!write(destination(file.key), file.content)) return false;
   }
-  std::string manifest_content = kOwnershipManifestHeader;
-  for (const std::string& key : keys) {
-    manifest_content += key;
-    manifest_content.push_back('\n');
-  }
-  if (const auto existing = llvm::MemoryBuffer::getFile(manifest)) {
-    if ((*existing)->getBuffer() == manifest_content) return true;
-  }
-  std::error_code ec;
-  llvm::raw_fd_ostream stream(manifest, ec);
-  if (ec) {
-    *error =
-        "cannot write ownership manifest '" + manifest + "': " + ec.message();
-    return false;
-  }
-  stream << manifest_content;
-  return true;
+  std::string contents = kOwnershipManifestHeader;
+  for (const auto& key : keys) contents.append(key).push_back('\n');
+  return write(manifest, contents);
 }
 
 }  // namespace tapa::cc

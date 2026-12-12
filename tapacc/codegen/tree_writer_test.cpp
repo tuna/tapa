@@ -6,6 +6,10 @@
 
 #include "tree_writer.h"
 
+#include <sys/resource.h>
+
+#include <csignal>
+#include <cstdlib>
 #include <map>
 #include <memory>
 #include <string>
@@ -683,6 +687,22 @@ TEST(TreeWriter, OnlyOwnedStaleFilesArePruned) {
   EXPECT_EQ(files.at("gone.cpp"), "user-owned\n");
   EXPECT_EQ(files.find("keep.h"), files.end());
   EXPECT_EQ(files.find("_external/4dc19a3d/move.h"), files.end());
+}
+
+TEST(TreeWriter, FlushFailureReturnsTheOffendingPath) {
+  const auto root = TempRoot("tree_writer", "write_failure");
+  // A child can force a buffered write to fail without filling the disk.
+  EXPECT_EXIT(
+      {
+        std::signal(SIGXFSZ, SIG_IGN);
+        const rlimit none{};
+        if (setrlimit(RLIMIT_FSIZE, &none)) std::_Exit(2);
+        const auto run = RunComposition(root);
+        std::_Exit(!run.ok && run.error.find("cannot write '" + root + "/") == 0
+                       ? 0
+                       : 1);
+      },
+      testing::ExitedWithCode(0), "");
 }
 
 TEST(TreeWriter, UnownedOutputCollisionIsRejected) {
