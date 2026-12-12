@@ -526,9 +526,14 @@ impl AiePartition {
                 streams.push(crossing(arg).map(|fifo| plios[fifo].to_owned()));
             }
             tasks.push(if def.synth == SynthTarget::Aie {
-                let memories = child_path()
-                    .and_then(|key| memories.remove(key.as_str()))
-                    .unwrap_or_default();
+                // An upper may share a name with an unrelated kernel.
+                let memories = if def.level == TaskLevel::Lower {
+                    child_path()
+                        .and_then(|key| memories.remove(key.as_str()))
+                        .unwrap_or_default()
+                } else {
+                    Vec::new()
+                };
                 HostTask::Aie { streams, memories }
             } else {
                 HostTask::Pl { streams }

@@ -1156,7 +1156,7 @@ fn an_ai_engine_upper_task_hands_memory_to_its_tasks() {
 }
 
 /// The generated name of the nested Scale kernel is also the name
-/// of an unrelated upper. Only the leaf is a memory invoke site.
+/// of an earlier upper. Only the leaf is a memory invoke site.
 #[test]
 fn host_memory_bindings_follow_the_generated_kernel_path() {
     let mut g = memory_graph(false);
@@ -1172,14 +1172,14 @@ fn host_memory_bindings_follow_the_generated_kernel_path() {
         .tasks,
     );
     g.tasks.get_mut("Top").expect("top").tasks = serde_json::from_value(json!({
-        "Stage": [{"name": "Stage[3]", "args": {"buf": arg("buf", "mmap"), "n": arg("n", "scalar")}}],
-        "Other": [{"name": "Stage_3_Step_4", "position": 1, "args": {}}]
+        "Stage": [{"name": "Stage[3]", "position": 1, "args": {"buf": arg("buf", "mmap"), "n": arg("n", "scalar")}}],
+        "Other": [{"name": "Stage_3_Step_4", "args": {}}]
     })).expect("top calls");
     g.validate().expect("distinct generated kernel names");
     let tasks = host_tasks(&g).expect("host sites");
-    let [_, stage, HostTask::Aie { memories, .. }, HostTask::Aie {
+    let [_, HostTask::Aie {
         memories: other, ..
-    }] = tasks.as_slice()
+    }, stage, HostTask::Aie { memories, .. }] = tasks.as_slice()
     else {
         panic!("unexpected plan: {tasks:?}");
     };
