@@ -33,6 +33,16 @@ pub fn xsa(xclbin: &Utf8Path) -> Utf8PathBuf {
     xclbin.with_extension("xsa")
 }
 
+fn vpp(job: &AieLinkJob, step: &str) -> ToolInvocation {
+    ToolInvocation::new(job.vpp.clone())
+        .arg(step)
+        .arg("--target")
+        .arg(if job.emulation { "hw_emu" } else { "hw" })
+        .arg("--platform")
+        .arg(job.platform.clone())
+        .arg("--save-temps")
+}
+
 /// Links, packages and annotates the graph, returning the xclbin.
 pub fn link(runner: &dyn ToolRunner, job: &AieLinkJob) -> Result<LinkOutput> {
     // The tools run in the work directory, where a relative path would land.
@@ -56,23 +66,21 @@ pub fn link(runner: &dyn ToolRunner, job: &AieLinkJob) -> Result<LinkOutput> {
             fs_err::remove_file(stale)?;
         }
     }
-    let target = if job.emulation { "hw_emu" } else { "hw" };
-    let vpp = |step: &str| {
-        ToolInvocation::new(job.vpp.clone())
-            .arg(step)
-            .arg("--target")
-            .arg(target)
-            .arg("--platform")
-            .arg(job.platform.clone())
-            .arg("--save-temps")
-    };
-    let link = vpp("--link")
+    let mut link = vpp(job, "--link");
+    if job.emulation {
+        // The Versal SystemC bridge uses C declarations with unspecified
+        // parameter lists. XSIM's Clang accepts them. Host GCC 15 defaults
+        // to C23, where an empty parameter list means zero arguments.
+        link =
+            link.arg("--vivado.prop=fileset.sim_1.xsim.elaborate.xelab.more_options={--cc clang}");
+    }
+    let link = link
         .arg("--temp_dir")
         .arg(ToolValue::path(job.work_dir.join("link.tmp")))
         .arg("--output")
         .arg(ToolValue::path(&xsa))
         .arg(ToolValue::path(&job.libadf));
-    let package = vpp("--package")
+    let package = vpp(job, "--package")
         .arg("--temp_dir")
         .arg(ToolValue::path(job.work_dir.join("package.tmp")))
         .arg("--package.boot_mode")
@@ -145,12 +153,12 @@ mod tests {
     use crate::MockToolRunner;
 
     #[test]
-    fn link_hands_v_plus_plus_absolute_paths() {
+    fn link_uses_absolute_paths_and_selects_the_xsim_compiler_only_for_emulation() {
         let dir = tempfile::tempdir().expect("tempdir");
         let root = crate::util::utf8(dir.path());
         fs_err::write(root.join("libadf.a"), "graph").expect("graph");
         fs_err::write(root.join("arguments.json"), "[]").expect("arguments");
-        let job = AieLinkJob::builder()
+        let mut job = AieLinkJob::builder()
             .platform("xilinx_vck190_base_202520_1".into())
             .emulation(false)
             .libadf(root.join("libadf.a"))
@@ -158,12 +166,20 @@ mod tests {
             .work_dir(root.join("work"))
             .output_xclbin("aie-link-test.xclbin".into())
             .build();
-        let runner = MockToolRunner::new();
-        runner.push_failure("v++", 1, "stop after the first step");
-        link(&runner, &job).expect_err("the link step fails");
-        let args = runner.calls()[0].local_args();
-        let output = args.iter().skip_while(|arg| *arg != "--output").nth(1);
-        let output = output.expect("--output");
-        assert!(Utf8Path::new(output).is_absolute(), "{output}");
+        for emulation in [false, true] {
+            job.emulation = emulation;
+            let runner = MockToolRunner::new();
+            runner.push_failure("v++", 1, "stop after the first step");
+            link(&runner, &job).expect_err("the link step fails");
+            let args = runner.calls()[0].local_args();
+            let output = args.iter().skip_while(|arg| *arg != "--output").nth(1);
+            let output = output.expect("--output");
+            assert!(Utf8Path::new(output).is_absolute(), "{output}");
+            assert_eq!(
+                args.iter()
+                    .any(|arg| arg.ends_with("xelab.more_options={--cc clang}")),
+                emulation
+            );
+        }
     }
 }

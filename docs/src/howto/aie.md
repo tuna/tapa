@@ -270,7 +270,10 @@ void Pipeline(tapa::istream<int>& src, tapa::ostream<int>& dst, int n) {
 With nothing to make an `.xo` of, `tapa pack` writes a `.zip` holding the
 graph and the top's argument list. `tapa link` links the graph alone,
 records the argument list in the xclbin, and leaves the `.xsa` beside it;
-`--sim` links for hardware emulation. The SD image the board or QEMU boots
+`--sim` links for hardware emulation. TAPA selects XSIM's bundled Clang
+for the generated C code that connects the Versal SystemC models. This
+keeps elaboration independent of the host compiler's default C standard.
+The SD image the board or QEMU boots
 comes from `v++ --package` with the Versal common image and the host
 program, which loads that xclbin:
 
