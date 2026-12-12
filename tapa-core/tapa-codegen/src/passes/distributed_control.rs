@@ -17,16 +17,14 @@ use tapa_rtl::builder::{
     AlwaysBlock, ContinuousAssign, Expr, ModuleInstance, ParamArg, PortArg, Statement,
 };
 use tapa_rtl::module::sanitize_identifier_name;
-use tapa_rtl::mutation::{reg, wide_reg, wire};
+use tapa_rtl::mutation::{reg, wide_reg, wire, MutableModule};
 
-use super::{invalid_floorplan, route_endpoints, width_wire, ControlSource, Slot};
+use super::{invalid_floorplan, passthrough, route_endpoints, width_wire, ControlSource, Slot};
 use crate::error::CodegenError;
 use crate::instance_signals::InstanceSignals;
 use crate::rtl_state::{MMapConnection, TopologyWithRtl};
 use crate::state::views::ModuleTable;
 
-const GLOBAL_START: &str = "__tapa_control_start";
-const GLOBAL_RELEASE: &str = "__tapa_control_release";
 const CHILDREN_DONE: &str = "__tapa_control_children_done";
 const CHILDREN_CLEAR: &str = "__tapa_control_children_clear";
 pub const FABRIC_RESET_N: &str = "__tapa_control_fabric_reset_n";
@@ -264,9 +262,10 @@ impl DistributedControlPlan {
                 )?;
             }
             if invocation.step >= 0 {
-                completions.entry(parent).or_default().push(
-                    InstanceSignals::new(sanitize_identifier_name(instance), false).is_done_name(),
-                );
+                completions
+                    .entry(parent)
+                    .or_default()
+                    .push(InstanceSignals::new(instance, false).is_done_name());
             }
             let owner_rtl = owner.as_deref().map(sanitize_identifier_name);
             let source = match owner_rtl.as_deref() {
@@ -314,8 +313,7 @@ impl DistributedControlPlan {
     )]
     pub(super) fn instantiate_child(
         &self,
-        modules: &mut ModuleTable<'_>,
-        task_name: &str,
+        module: Option<&mut MutableModule>,
         logical_instance: &str,
         signals: &InstanceSignals,
     ) -> Result<(), CodegenError> {
@@ -324,7 +322,7 @@ impl DistributedControlPlan {
                 "generated child `{logical_instance}` has no control plan",
             ))
         })?;
-        let Some(module) = modules.get_mut(task_name) else {
+        let Some(module) = module else {
             return Ok(());
         };
         let prefix = control_wire_prefix(logical_instance);
@@ -412,17 +410,17 @@ impl DistributedControlPlan {
         } else {
             Expr::index(Expr::ident(&launch_output), Expr::int(1))
         };
-        let tie_low_if_autorun = |signal: String| {
+        let tie_low_if_autorun = |pin| {
             if child.is_autorun {
                 Expr::lit("1'b0")
             } else {
-                Expr::ident(signal)
+                signals.expr(pin)
             }
         };
         // A detached child's start is held until it takes it with ready.
-        let child_done = tie_low_if_autorun(signals.done_name());
-        let child_ready = Expr::ident(signals.ready_name());
-        let child_idle = tie_low_if_autorun(signals.idle_name());
+        let child_done = tie_low_if_autorun(HANDSHAKE_DONE);
+        let child_ready = signals.expr(HANDSHAKE_READY);
+        let child_idle = tie_low_if_autorun(HANDSHAKE_IDLE);
         module.add_instance(
             ModuleInstance::new(
                 "tapa_local_controller",
@@ -433,14 +431,14 @@ impl DistributedControlPlan {
                 Expr::int(u64::from(child.is_autorun)),
             )])
             .with_ports(vec![
-                PortArg::new("ap_clk", Expr::ident(HANDSHAKE_CLK)),
+                passthrough(HANDSHAKE_CLK),
                 PortArg::new("reset_n", Expr::ident(&reset_n)),
                 PortArg::new("launch_start", launch_start),
                 PortArg::new("launch_release", launch_release),
                 PortArg::new("child_done", child_done),
                 PortArg::new("child_ready", child_ready),
                 PortArg::new("child_idle", child_idle),
-                PortArg::new("child_start", Expr::ident(signals.start_name())),
+                PortArg::new("child_start", signals.expr(HANDSHAKE_START)),
                 PortArg::new("completion", Expr::ident(&local_completion)),
             ]),
         );
@@ -465,97 +463,94 @@ impl DistributedControlPlan {
         task_name: &str,
         completion_signals: &[String],
     ) -> Result<(), CodegenError> {
+        let Some(module) = modules.get_mut(task_name) else {
+            return Ok(());
+        };
         for scope in &self.scopes {
             let child = &self.children[&scope.instance];
-            let signals =
-                InstanceSignals::new(sanitize_identifier_name(&scope.instance), child.is_autorun);
-            if let Some(module) = modules.get_mut(task_name) {
-                for name in [
-                    signals.start_name(),
-                    signals.done_name(),
-                    signals.ready_name(),
-                    signals.idle_name(),
-                ] {
-                    module.add_signal(wire(name))?;
-                }
-                if !child.is_autorun {
-                    module.add_signal(wire(signals.is_done_name()))?;
-                }
+            let signals = InstanceSignals::new(&scope.instance, child.is_autorun);
+            // The controller for a retained scope exposes the whole handshake,
+            // even if its parent does not wait for it.
+            for pin in [
+                HANDSHAKE_START,
+                HANDSHAKE_DONE,
+                HANDSHAKE_READY,
+                HANDSHAKE_IDLE,
+            ] {
+                module.add_signal(wire(signals.name(pin)))?;
             }
-            self.instantiate_child(modules, task_name, &scope.instance, &signals)?;
-            Self::instantiate_scope(modules, task_name, scope, &signals)?;
+            if !child.is_autorun {
+                module.add_signal(wire(signals.is_done_name()))?;
+            }
+            self.instantiate_child(Some(module), &scope.instance, &signals)?;
+            self.instantiate_controller(
+                module,
+                Some((&scope.instance, &signals)),
+                &scope.completion_signals,
+            )?;
         }
-        let completion_signals = self
+        let root = self
             .root_completion_signals
             .as_deref()
             .unwrap_or(completion_signals);
-        let Some(module) = modules.get_mut(task_name) else {
-            return Ok(());
-        };
-        module.add_signal(wire(GLOBAL_START))?;
-        module.add_signal(wire(GLOBAL_RELEASE))?;
-        module.add_signal(wire(CHILDREN_DONE))?;
-        module.add_signal(wire(CHILDREN_CLEAR))?;
-        module.add_signal(wire(FABRIC_RESET_N))?;
-
-        let (done, clear) = done_and_clear(completion_signals, &self.drained_signals);
-        module.add_assign(ContinuousAssign::new(Expr::ident(CHILDREN_DONE), done));
-        module.add_assign(ContinuousAssign::new(Expr::ident(CHILDREN_CLEAR), clear));
-        module.add_instance(
-            ModuleInstance::new("tapa_global_controller", global_controller_instance_name())
-                .with_params(vec![ParamArg::new(
-                    "FLUSH_CYCLES",
-                    Expr::int(u64::from(self.flush_cycles)),
-                )])
-                .with_ports(vec![
-                    PortArg::new("ap_clk", Expr::ident(HANDSHAKE_CLK)),
-                    PortArg::new("ap_rst_n", Expr::ident(HANDSHAKE_RST_N)),
-                    PortArg::new("ap_start", Expr::ident(HANDSHAKE_START)),
-                    PortArg::new("children_done", Expr::ident(CHILDREN_DONE)),
-                    PortArg::new("children_clear", Expr::ident(CHILDREN_CLEAR)),
-                    PortArg::new("launch_start", Expr::ident(GLOBAL_START)),
-                    PortArg::new("launch_release", Expr::ident(GLOBAL_RELEASE)),
-                    PortArg::new("fabric_reset_n", Expr::ident(FABRIC_RESET_N)),
-                    PortArg::new("ap_done", Expr::ident(HANDSHAKE_DONE)),
-                    PortArg::new("ap_ready", Expr::ident(HANDSHAKE_READY)),
-                    PortArg::new("ap_idle", Expr::ident(HANDSHAKE_IDLE)),
-                ]),
-        );
-        Ok(())
+        self.instantiate_controller(module, None, root)
     }
-    fn instantiate_scope(
-        modules: &mut ModuleTable<'_>,
-        task_name: &str,
-        scope: &ScopeControlPlan,
-        signals: &InstanceSignals,
+
+    /// The root and retained scopes use the same controller. Only the
+    /// root owns the fabric reset and waits for output rings to drain.
+    fn instantiate_controller(
+        &self,
+        module: &mut MutableModule,
+        scope: Option<(&str, &InstanceSignals)>,
+        completions: &[String],
     ) -> Result<(), CodegenError> {
-        let Some(module) = modules.get_mut(task_name) else {
-            return Ok(());
-        };
-        let start = scope_signal(Some(&scope.instance), "start");
-        let release = scope_signal(Some(&scope.instance), "release");
+        let owner = scope.map(|(instance, _)| instance);
+        let start = scope_signal(owner, "start");
+        let release = scope_signal(owner, "release");
         module.add_signal(wire(&start))?;
         module.add_signal(wire(&release))?;
-        let (done, clear) = done_and_clear(&scope.completion_signals, &[]);
-        module.add_instance(
-            ModuleInstance::new(
-                "tapa_global_controller",
-                scope_controller_instance_name(&scope.instance),
-            )
-            .with_ports(vec![
-                PortArg::new("ap_clk", Expr::ident(HANDSHAKE_CLK)),
-                PortArg::new("ap_rst_n", Expr::ident(HANDSHAKE_RST_N)),
-                PortArg::new("ap_start", Expr::ident(signals.start_name())),
-                PortArg::new("children_done", done),
-                PortArg::new("children_clear", clear),
-                PortArg::new("launch_start", Expr::ident(start)),
-                PortArg::new("launch_release", Expr::ident(release)),
-                PortArg::new("fabric_reset_n", Expr::lit("")),
-                PortArg::new("ap_done", Expr::ident(signals.done_name())),
-                PortArg::new("ap_ready", Expr::ident(signals.ready_name())),
-                PortArg::new("ap_idle", Expr::ident(signals.idle_name())),
-            ]),
+        let name = owner.map_or_else(
+            || global_controller_instance_name().to_owned(),
+            scope_controller_instance_name,
         );
+        let mut controller = ModuleInstance::new("tapa_global_controller", name);
+        let (done, clear, reset) = if scope.is_some() {
+            let (done, clear) = done_and_clear(completions, &[]);
+            (done, clear, Expr::lit(""))
+        } else {
+            for name in [CHILDREN_DONE, CHILDREN_CLEAR, FABRIC_RESET_N] {
+                module.add_signal(wire(name))?;
+            }
+            let (done, clear) = done_and_clear(completions, &self.drained_signals);
+            module.add_assign(ContinuousAssign::new(Expr::ident(CHILDREN_DONE), done));
+            module.add_assign(ContinuousAssign::new(Expr::ident(CHILDREN_CLEAR), clear));
+            controller.params.push(ParamArg::new(
+                "FLUSH_CYCLES",
+                Expr::int(u64::from(self.flush_cycles)),
+            ));
+            (
+                Expr::ident(CHILDREN_DONE),
+                Expr::ident(CHILDREN_CLEAR),
+                Expr::ident(FABRIC_RESET_N),
+            )
+        };
+        let handshake = |pin| {
+            let signal = scope.map_or_else(|| Expr::ident(pin), |(_, signals)| signals.expr(pin));
+            PortArg::new(pin, signal)
+        };
+        module.add_instance(controller.with_ports(vec![
+            passthrough(HANDSHAKE_CLK),
+            passthrough(HANDSHAKE_RST_N),
+            handshake(HANDSHAKE_START),
+            PortArg::new("children_done", done),
+            PortArg::new("children_clear", clear),
+            PortArg::new("launch_start", Expr::ident(start)),
+            PortArg::new("launch_release", Expr::ident(release)),
+            PortArg::new("fabric_reset_n", reset),
+            handshake(HANDSHAKE_DONE),
+            handshake(HANDSHAKE_READY),
+            handshake(HANDSHAKE_IDLE),
+        ]));
         Ok(())
     }
 }

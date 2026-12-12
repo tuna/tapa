@@ -1,30 +1,40 @@
-//! Instance handshake signal generation: generates the state, start,
-//! done, idle, and ready signals for task instances.
+//! Handshake and control signals for task instances.
 
-use tapa_protocol::{HANDSHAKE_DONE, HANDSHAKE_IDLE, HANDSHAKE_READY, HANDSHAKE_START};
+use tapa_protocol::{
+    HANDSHAKE_CLK, HANDSHAKE_DONE, HANDSHAKE_IDLE, HANDSHAKE_READY, HANDSHAKE_RST_N,
+    HANDSHAKE_START,
+};
 use tapa_rtl::builder::{Expr, PortArg};
 use tapa_rtl::mutation::{reg, simple_port, wide_reg, wire};
-use tapa_rtl::port::Direction;
+use tapa_rtl::port::{Direction, Port};
 use tapa_rtl::signal::Signal;
 
 use crate::program::StateRegister;
 
+/// HLS task control pins in child connection order.
+pub const HANDSHAKE: [&str; 4] = [
+    HANDSHAKE_START,
+    HANDSHAKE_DONE,
+    HANDSHAKE_IDLE,
+    HANDSHAKE_READY,
+];
+
+pub fn task_handshake() -> impl Iterator<Item = &'static str> {
+    [HANDSHAKE_CLK, HANDSHAKE_RST_N]
+        .into_iter()
+        .chain(HANDSHAKE)
+}
+
 /// Handshake signals for a single task instance.
 pub struct InstanceSignals {
     instance_name: String,
-    is_autorun: bool,
+    pub is_autorun: bool,
 }
 
 impl InstanceSignals {
-    /// Create signals for an instance.
-    ///
-    /// `is_autorun`: true if the instance has a negative step (auto-start).
-    ///
-    /// # Panics
-    ///
-    /// Panics if `instance_name` is empty.
-    pub fn new(instance_name: impl Into<String>, is_autorun: bool) -> Self {
-        let instance_name = instance_name.into();
+    /// A negative invocation step selects a detached child.
+    pub fn new(logical_name: &str, is_autorun: bool) -> Self {
+        let instance_name = tapa_ir::port::sanitize_identifier_name(logical_name);
         assert!(!instance_name.is_empty(), "instance name must not be empty");
         Self {
             instance_name,
@@ -37,114 +47,72 @@ impl InstanceSignals {
         &self.instance_name
     }
 
-    pub fn is_autorun(&self) -> bool {
-        self.is_autorun
+    pub fn name(&self, pin: &str) -> String {
+        format!("{}__{pin}", self.instance_name)
     }
 
-    /// Instance state register name: `{instance}__state`.
-    pub fn state_name(&self) -> String {
-        format!("{}__state", self.instance_name)
+    pub fn expr(&self, pin: &str) -> Expr {
+        Expr::ident(self.name(pin))
     }
 
-    /// Instance start signal name: `{instance}__ap_start`.
-    pub fn start_name(&self) -> String {
-        format!("{}__ap_start", self.instance_name)
-    }
-
-    /// Instance done signal name: `{instance}__ap_done`.
-    pub fn done_name(&self) -> String {
-        format!("{}__ap_done", self.instance_name)
-    }
-
-    /// Instance `is_done` signal name: `{instance}__is_done`.
     pub fn is_done_name(&self) -> String {
-        format!("{}__is_done", self.instance_name)
+        self.name("is_done")
     }
 
-    /// Instance idle signal name: `{instance}__ap_idle`.
-    pub fn idle_name(&self) -> String {
-        format!("{}__ap_idle", self.instance_name)
-    }
-
-    /// Instance ready signal name: `{instance}__ap_ready`.
-    pub fn ready_name(&self) -> String {
-        format!("{}__ap_ready", self.instance_name)
-    }
-
-    /// A detached instance's queued start: `{instance}__ap_start_pending`.
     pub fn start_pending_name(&self) -> String {
-        format!("{}__ap_start_pending", self.instance_name)
+        format!("{}__{HANDSHAKE_START}_pending", self.instance_name)
     }
 
     pub fn state(&self) -> StateRegister {
-        StateRegister::new(self.state_name())
+        StateRegister::new(self.name("state"))
     }
 
-    /// Expression for the start signal.
-    pub fn start_expr(&self) -> Expr {
-        Expr::ident(self.start_name())
-    }
-
-    /// Expression for the done signal.
-    pub fn done_expr(&self) -> Expr {
-        Expr::ident(self.done_name())
-    }
-
-    /// Generate all handshake signal declarations for this instance.
+    /// Register declarations live in the local FSM.
     pub fn all_signals(&self) -> Vec<Signal> {
         if self.is_autorun {
             vec![
-                reg(self.start_name()),
+                reg(self.name(HANDSHAKE_START)),
                 reg(self.start_pending_name()),
-                wire(self.ready_name()),
+                wire(self.name(HANDSHAKE_READY)),
             ]
         } else {
             vec![
-                wide_reg(self.state_name(), "1", "0"),
-                wire(self.start_name()),
-                wire(self.done_name()),
+                wide_reg(self.name("state"), "1", "0"),
+                wire(self.name(HANDSHAKE_START)),
+                wire(self.name(HANDSHAKE_DONE)),
                 wire(self.is_done_name()),
-                wire(self.idle_name()),
-                wire(self.ready_name()),
+                wire(self.name(HANDSHAKE_IDLE)),
+                wire(self.name(HANDSHAKE_READY)),
             ]
         }
     }
 
-    /// Generate public handshake port arguments for connecting to the child instance.
-    ///
-    /// A detached (autorun) instance binds only `ap_start` and `ap_ready`:
-    /// its start is held until the child takes it, and nothing waits for
-    /// its done.
-    pub fn instance_portargs(&self) -> Vec<PortArg> {
-        let mut args = vec![PortArg::new(HANDSHAKE_START, self.start_expr())];
-        if !self.is_autorun {
-            args.extend([
-                PortArg::new(HANDSHAKE_DONE, self.done_expr()),
-                PortArg::new(HANDSHAKE_IDLE, Expr::ident(self.idle_name())),
-            ]);
-        }
-        args.push(PortArg::new(
-            HANDSHAKE_READY,
-            Expr::ident(self.ready_name()),
-        ));
-        args
+    /// A detached child holds start until ready. Nothing waits for it to finish.
+    fn uses(&self, pin: &str) -> bool {
+        !self.is_autorun || matches!(pin, HANDSHAKE_START | HANDSHAKE_READY)
     }
 
-    /// Generate public handshake ports for the FSM module interface.
-    pub fn fsm_ports(&self) -> Vec<tapa_rtl::port::Port> {
-        if self.is_autorun {
-            vec![
-                simple_port(self.start_name(), Direction::Output),
-                simple_port(self.ready_name(), Direction::Input),
-            ]
-        } else {
-            vec![
-                simple_port(self.start_name(), Direction::Output),
-                simple_port(self.ready_name(), Direction::Input),
-                simple_port(self.done_name(), Direction::Input),
-                simple_port(self.idle_name(), Direction::Input),
-            ]
-        }
+    pub fn handshake(&self) -> impl Iterator<Item = &'static str> + '_ {
+        HANDSHAKE.into_iter().filter(|pin| self.uses(pin))
+    }
+
+    pub fn instance_portargs(&self) -> impl Iterator<Item = PortArg> + '_ {
+        self.handshake()
+            .map(|pin| PortArg::new(pin, self.expr(pin)))
+    }
+
+    /// The FSM lists the start and ready pair before completion inputs.
+    pub fn fsm_ports(&self) -> impl Iterator<Item = Port> + '_ {
+        use Direction::{Input, Output};
+        [
+            (HANDSHAKE_START, Output),
+            (HANDSHAKE_READY, Input),
+            (HANDSHAKE_DONE, Input),
+            (HANDSHAKE_IDLE, Input),
+        ]
+        .into_iter()
+        .filter(|(pin, _)| self.uses(pin))
+        .map(|(pin, direction)| simple_port(self.name(pin), direction))
     }
 }
 
@@ -199,14 +167,14 @@ mod tests {
     fn instance_portargs_non_autorun() {
         let sig = InstanceSignals::new("child", false);
         let args = sig.instance_portargs();
-        assert_eq!(args.len(), 4, "should have start, done, idle, ready");
+        assert_eq!(args.count(), 4, "should have start, done, idle, ready");
     }
 
     #[test]
     fn instance_portargs_autorun() {
         let sig = InstanceSignals::new("child", true);
         let args = sig.instance_portargs();
-        assert_eq!(args.len(), 2, "autorun should have start and ready");
+        assert_eq!(args.count(), 2, "autorun should have start and ready");
     }
 
     #[test]
@@ -219,13 +187,17 @@ mod tests {
     fn fsm_ports_non_autorun() {
         let sig = InstanceSignals::new("child", false);
         let ports = sig.fsm_ports();
-        assert_eq!(ports.len(), 4, "should have start, ready, done, idle");
+        assert_eq!(ports.count(), 4, "should have start, ready, done, idle");
     }
 
     #[test]
     fn fsm_ports_autorun() {
         let sig = InstanceSignals::new("child", true);
         let ports = sig.fsm_ports();
-        assert_eq!(ports.len(), 2, "autorun should have start and ready ports");
+        assert_eq!(
+            ports.count(),
+            2,
+            "autorun should have start and ready ports"
+        );
     }
 }

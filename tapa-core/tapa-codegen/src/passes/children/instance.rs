@@ -18,8 +18,8 @@ use crate::instance_signals::InstanceSignals;
 use crate::passes::async_mmap::{Bridge, MmapPins};
 use crate::passes::frames::frame_wire;
 use crate::passes::{
-    async_mmap, child_memory_interface, child_offset_wire, m_axi, resolve_peek_port_name,
-    DirectAxiPipelinePlan, TaskStageInputs,
+    async_mmap, child_memory_interface, child_offset_wire, m_axi, passthrough,
+    resolve_peek_port_name, DirectAxiPipelinePlan, TaskStageInputs,
 };
 
 /// Physical child interfaces, in the same port and channel order as the
@@ -122,7 +122,7 @@ impl ChildInstance<'_> {
         let mut port_args = Vec::new();
 
         // Clock and reset
-        port_args.push(PortArg::new(HANDSHAKE_CLK, Expr::ident(HANDSHAKE_CLK)));
+        port_args.push(passthrough(HANDSHAKE_CLK));
         port_args.push(PortArg::new(HANDSHAKE_RST_N, reset_n));
 
         // Handshake signals from InstanceSignals

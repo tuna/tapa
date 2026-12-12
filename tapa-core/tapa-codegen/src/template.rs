@@ -5,13 +5,13 @@ use tapa_ir::{AxiChannel, Target, Task};
 use tapa_protocol::{
     frame_signal_width, frame_signals, stream_data_wire_width, stream_peek_port_name,
     stream_port_direction, stream_port_name, AXI_ADDR_WIDTH, AXI_ID_WIDTH, HANDSHAKE_CLK,
-    HANDSHAKE_DONE, HANDSHAKE_IDLE, HANDSHAKE_READY, HANDSHAKE_RST_N, HANDSHAKE_START,
-    ISTREAM_SUFFIXES, OSTREAM_SUFFIXES, STREAM_DATA_SUFFIXES,
+    HANDSHAKE_RST_N, HANDSHAKE_START, ISTREAM_SUFFIXES, OSTREAM_SUFFIXES, STREAM_DATA_SUFFIXES,
 };
 use tapa_rtl::module::sanitize_array_name;
 use tapa_rtl::mutation::simple_port;
 use tapa_rtl::port::{Direction, Port};
 
+use crate::instance_signals::task_handshake;
 use crate::passes::{async_mmap, port_with_width};
 
 /// Input streams carry a second FIFO interface for peek. An output's
@@ -112,14 +112,15 @@ fn add_async_mmap_ports(ports: &mut Vec<Port>, name: &str, data_width: u32) {
 /// `target("ignore")` custom RTL implementation.
 #[must_use]
 pub fn render_task_template(name: &str, task: &Task) -> String {
-    let mut ports = vec![
-        simple_port(HANDSHAKE_CLK, Direction::Input),
-        simple_port(HANDSHAKE_RST_N, Direction::Input),
-        simple_port(HANDSHAKE_START, Direction::Input),
-        simple_port(HANDSHAKE_DONE, Direction::Output),
-        simple_port(HANDSHAKE_IDLE, Direction::Output),
-        simple_port(HANDSHAKE_READY, Direction::Output),
-    ];
+    let mut ports: Vec<_> = task_handshake()
+        .map(|pin| {
+            let direction = match pin {
+                HANDSHAKE_CLK | HANDSHAKE_RST_N | HANDSHAKE_START => Direction::Input,
+                _ => Direction::Output,
+            };
+            simple_port(pin, direction)
+        })
+        .collect();
 
     for task_port in &task.ports {
         match task_port.cat {

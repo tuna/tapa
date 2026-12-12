@@ -4,10 +4,7 @@
 use std::collections::BTreeMap;
 
 use tapa_ir::Design;
-use tapa_protocol::{
-    HANDSHAKE_CLK, HANDSHAKE_DONE, HANDSHAKE_IDLE, HANDSHAKE_READY, HANDSHAKE_RST, HANDSHAKE_RST_N,
-    HANDSHAKE_START,
-};
+use tapa_protocol::{HANDSHAKE_CLK, HANDSHAKE_RST, HANDSHAKE_RST_N};
 use tapa_rtl::builder::{AlwaysBlock, ContinuousAssign, Expr, PortArg, Statement};
 use tapa_rtl::mutation::{reg, simple_port, wire, MutableModule};
 use tapa_rtl::port::{Direction, Port, Width};
@@ -17,8 +14,10 @@ use super::fsm::{
     generate_autorun_start, generate_child_fsm, generate_is_done_assign, generate_start_assign,
 };
 use super::instance::{child_mmaps, ChildInstance, ChildMmaps};
-use crate::instance_signals::InstanceSignals;
-use crate::passes::{bit_range, distributed_control, ControlSource, TaskControl, TaskStageInputs};
+use crate::instance_signals::{task_handshake, InstanceSignals};
+use crate::passes::{
+    bit_range, distributed_control, passthrough, ControlSource, TaskControl, TaskStageInputs,
+};
 use crate::program;
 use crate::rtl_state::MMapConnection;
 use crate::state::views::{DesignView, ModuleTable};
@@ -36,8 +35,7 @@ struct ChildStageCtx<'ctx, 'a> {
 impl ChildStageCtx<'_, '_> {
     /// The FSM interface and its parent connection use the same identifier.
     fn forward(&mut self, fsm: &mut MutableModule, port: Port) {
-        self.fsm_portargs
-            .push(PortArg::new(&port.name, Expr::ident(&port.name)));
+        self.fsm_portargs.push(passthrough(&port.name));
         let _ = fsm.add_port(port);
     }
 }
@@ -66,10 +64,7 @@ pub fn generate_child_signals<'ctx>(
     let mut bindings = child_mmaps(inputs);
     for (child_name, idx, instance) in task.invocations() {
         let name = instance.canonical_name(child_name, idx);
-        let sig = InstanceSignals::new(
-            tapa_rtl::module::sanitize_identifier_name(&name),
-            instance.step < 0,
-        );
+        let sig = InstanceSignals::new(&name, instance.step < 0);
         let inst = ChildInstance {
             child_name,
             logical_inst_name: &name,
@@ -91,18 +86,10 @@ pub fn generate_child_signals<'ctx>(
             }
         }
         if let Some(parent) = stage.modules.get_mut(task_name) {
-            let mut ports: Vec<_> = [
-                HANDSHAKE_CLK,
-                HANDSHAKE_RST_N,
-                HANDSHAKE_START,
-                HANDSHAKE_DONE,
-                HANDSHAKE_IDLE,
-                HANDSHAKE_READY,
-            ]
-            .into_iter()
-            .map(|name| PortArg::new(name, Expr::ident(name)))
-            .collect();
-            ports.extend(stage.fsm_portargs);
+            let ports = task_handshake()
+                .map(passthrough)
+                .chain(stage.fsm_portargs)
+                .collect();
             parent.add_instance(
                 tapa_rtl::builder::ModuleInstance::new(&fsm.inner.name, "__tapa_fsm_unit")
                     .with_ports(ports),
@@ -121,21 +108,22 @@ fn wire_child_instance(
 ) -> Result<(), crate::error::CodegenError> {
     let sig = inst.sig;
     let distributed = matches!(control, TaskControl::Distributed(_));
-    if !sig.is_autorun() {
+    if !sig.is_autorun {
         stage.is_done_signals.push(sig.is_done_name());
     }
-    if let Some(parent) = stage.modules.get_mut(stage.task_name) {
-        declare_parent_handshake_wires(parent, sig, distributed);
+    let mut parent = stage.modules.get_mut(stage.task_name);
+    if let Some(module) = parent.as_deref_mut() {
+        declare_parent_handshake_wires(module, sig, distributed);
     }
     match control {
         TaskControl::Distributed(plan) => {
-            plan.instantiate_child(stage.modules, stage.task_name, inst.logical_inst_name, sig)?;
+            plan.instantiate_child(parent, inst.logical_inst_name, sig)?;
         }
         TaskControl::Local(fsm) => {
             for port in sig.fsm_ports() {
                 stage.forward(fsm, port);
             }
-            if !sig.is_autorun() {
+            if !sig.is_autorun {
                 stage.forward(fsm, simple_port(sig.is_done_name(), Direction::Output));
             }
             add_fsm_control_logic(fsm, sig);
@@ -152,24 +140,17 @@ fn declare_parent_handshake_wires(
     sig: &InstanceSignals,
     distributed: bool,
 ) {
-    if sig.is_autorun() {
-        for name in [sig.start_name(), sig.ready_name()] {
-            let _ = mm.add_signal(wire(name));
-        }
-    } else if distributed {
-        for name in [
-            sig.start_name(),
-            sig.done_name(),
-            sig.idle_name(),
-            sig.ready_name(),
-            sig.is_done_name(),
-        ] {
-            let _ = mm.add_signal(wire(name));
-        }
-    } else {
+    if !distributed && !sig.is_autorun {
         for signal in sig.all_signals() {
             let _ = mm.add_signal(signal);
         }
+        return;
+    }
+    for pin in sig.handshake() {
+        let _ = mm.add_signal(wire(sig.name(pin)));
+    }
+    if !sig.is_autorun {
+        let _ = mm.add_signal(wire(sig.is_done_name()));
     }
 }
 
@@ -177,7 +158,7 @@ fn add_fsm_control_logic(fsm: &mut MutableModule, sig: &InstanceSignals) {
     for signal in sig.all_signals() {
         let _ = fsm.add_signal(signal);
     }
-    if sig.is_autorun() {
+    if sig.is_autorun {
         fsm.add_always(generate_autorun_start(sig, program::launch()));
     } else {
         fsm.add_always(generate_child_fsm(
@@ -253,9 +234,7 @@ fn add_pipeline_stage(
         Expr::ident(register),
     ));
     stage.fsm_portargs.push(PortArg::new(input, driver));
-    stage
-        .fsm_portargs
-        .push(PortArg::new(output, Expr::ident(output)));
+    stage.fsm_portargs.push(passthrough(output));
 }
 
 /// Compute the child-local reset and the async-bridge reset for one instance.

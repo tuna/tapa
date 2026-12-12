@@ -1,6 +1,8 @@
 //! Per-instance child FSM blocks and their start/done assigns.
 
-use tapa_protocol::{HANDSHAKE_CLK, HANDSHAKE_RST};
+use tapa_protocol::{
+    HANDSHAKE_CLK, HANDSHAKE_DONE, HANDSHAKE_READY, HANDSHAKE_RST, HANDSHAKE_START,
+};
 use tapa_rtl::builder::{AlwaysBlock, ContinuousAssign, Expr, Statement};
 
 use crate::instance_signals::InstanceSignals;
@@ -14,8 +16,8 @@ pub fn generate_child_fsm(
     done_release: Expr,
 ) -> AlwaysBlock {
     let state = sig.state();
-    let done = sig.done_expr();
-    let ready = Expr::ident(sig.ready_name());
+    let done = sig.expr(HANDSHAKE_DONE);
+    let ready = sig.expr(HANDSHAKE_READY);
     let finished = Expr::logical_and(ready.clone(), done.clone());
     state.clock(
         vec![
@@ -45,7 +47,7 @@ pub fn generate_is_done_assign(sig: &InstanceSignals) -> ContinuousAssign {
 /// child that never returns never takes its start, which then stays high
 /// until reset.
 pub fn generate_autorun_start(sig: &InstanceSignals, launch: Expr) -> AlwaysBlock {
-    let start = sig.start_expr();
+    let start = sig.expr(HANDSHAKE_START);
     let pending = Expr::ident(sig.start_pending_name());
     let assign = |lhs: &Expr, rhs: Expr| Statement::NonblockingAssign {
         lhs: lhs.clone(),
@@ -62,7 +64,7 @@ pub fn generate_autorun_start(sig: &InstanceSignals, launch: Expr) -> AlwaysBloc
             else_body: vec![Statement::If {
                 // The child takes the held start: a launch in the same cycle
                 // keeps it held, else a queued launch does.
-                cond: Expr::logical_and(start.clone(), Expr::ident(sig.ready_name())),
+                cond: Expr::logical_and(start.clone(), sig.expr(HANDSHAKE_READY)),
                 then_body: vec![Statement::If {
                     cond: launch.clone(),
                     then_body: vec![assign(&start, Expr::lit("1'b1"))],
@@ -85,7 +87,7 @@ pub fn generate_autorun_start(sig: &InstanceSignals, launch: Expr) -> AlwaysBloc
 }
 
 pub fn generate_start_assign(sig: &InstanceSignals) -> ContinuousAssign {
-    ContinuousAssign::new(sig.start_expr(), sig.state().is(Running))
+    ContinuousAssign::new(sig.expr(HANDSHAKE_START), sig.state().is(Running))
 }
 
 #[cfg(test)]

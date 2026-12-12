@@ -1,11 +1,10 @@
 //! Top-task `control_s_axi` instantiation.
 
-use tapa_protocol::{
-    HANDSHAKE_CLK, HANDSHAKE_DONE, HANDSHAKE_IDLE, HANDSHAKE_READY, HANDSHAKE_RST, HANDSHAKE_START,
-    S_AXI_LITE_CTRL_PORTS, S_AXI_NAME,
-};
+use tapa_protocol::{HANDSHAKE_CLK, HANDSHAKE_RST, S_AXI_LITE_CTRL_PORTS, S_AXI_NAME};
 use tapa_rtl::builder::{Expr, ParamArg, PortArg};
 
+use super::passthrough;
+use crate::instance_signals::HANDSHAKE;
 use crate::state::views::{DesignView, ModuleTable};
 
 /// Instantiate the top-level `control_s_axi` slave. The
@@ -36,57 +35,33 @@ pub fn instantiate_top_control_s_axi(
             Expr::ident(format!("{S_AXI_NAME}_{axi_port}")),
         ));
     }
-    for &sig in &[
-        HANDSHAKE_START,
-        HANDSHAKE_DONE,
-        HANDSHAKE_IDLE,
-        HANDSHAKE_READY,
-        "interrupt",
-    ] {
-        ports.push(PortArg::new(sig, Expr::ident(sig)));
-    }
+    ports.extend(HANDSHAKE.into_iter().chain(["interrupt"]).map(passthrough));
 
     for port in &task.ports {
-        let sanitized = tapa_rtl::module::sanitize_array_name(&port.name);
-        let ctrl_port_names = if port.cat.is_scalar() {
-            let width = port.width.max(1);
-            let _ = mm.add_signal(super::width_wire(&sanitized, width));
-            vec![sanitized]
+        let mut connect = |name: String, width| {
+            let _ = mm.add_signal(super::width_wire(&name, width));
+            ports.push(passthrough(name));
+        };
+        if port.cat.is_scalar() {
+            connect(
+                tapa_rtl::module::sanitize_array_name(&port.name),
+                port.width,
+            );
         } else if port.cat.is_mmap_like() {
-            let mut offset = |name: String| {
-                let _ = mm.add_signal(super::width_wire(&name, tapa_protocol::AXI_ADDR_WIDTH));
-                name
-            };
-            if let Some(chan_count) = port.chan_count {
-                (0..chan_count)
-                    .map(|idx| offset(format!("{sanitized}_{idx}_offset")))
-                    .collect()
-            } else {
-                vec![offset(format!("{sanitized}_offset"))]
+            for name in port.kernel_arg_names(tapa_ir::Target::XilinxHls) {
+                connect(format!("{name}_offset"), tapa_protocol::AXI_ADDR_WIDTH);
             }
         } else if port.ring.is_some() {
-            // A ring's registers (`rings` declares their wires); the kernel's
-            // are always valid.
-            let mut names = Vec::new();
-            for register in super::rings::ring_registers(&port.name) {
-                if !register.host_writes {
-                    ports.push(PortArg::new(
-                        format!("{}_ap_vld", register.name),
-                        Expr::lit("1'b1"),
-                    ));
-                }
-                names.push(register.name);
+            // Ring register wires are declared by the ring pass. The kernel
+            // drives its valid pins high before connecting the data pins.
+            let registers = super::rings::ring_registers(&port.name);
+            for register in registers.iter().filter(|r| !r.host_writes) {
+                ports.push(PortArg::new(
+                    format!("{}_ap_vld", register.name),
+                    Expr::lit("1'b1"),
+                ));
             }
-            names
-        } else {
-            // Streams contribute no s_axilite control ports.
-            Vec::new()
-        };
-        for ctrl_port_name in ctrl_port_names {
-            ports.push(PortArg::new(
-                ctrl_port_name.clone(),
-                Expr::ident(ctrl_port_name),
-            ));
+            ports.extend(registers.into_iter().map(|r| passthrough(r.name)));
         }
     }
 

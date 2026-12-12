@@ -17,7 +17,7 @@ use std::collections::BTreeMap;
 
 use tapa_ir::floorplan::Slot;
 use tapa_ir::{Arg, ArgSource, MemoryGeometry, SynthTarget, Task};
-use tapa_rtl::builder::Expr;
+use tapa_rtl::builder::{Expr, PortArg};
 use tapa_rtl::module::sanitize_array_name;
 use tapa_rtl::port::{Direction, Port, Width};
 use tapa_rtl::VerilogModule;
@@ -362,6 +362,12 @@ impl ControlSource<'_> {
             }
         }
     }
+}
+
+/// Connect a named pin to its identically named parent signal.
+fn passthrough(name: impl Into<String>) -> PortArg {
+    let name = name.into();
+    PortArg::new(name.clone(), Expr::ident(name))
 }
 
 /// Resolve stream peek ports for both child wiring and upper port replacement.
