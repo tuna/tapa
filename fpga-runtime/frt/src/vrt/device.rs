@@ -6,7 +6,7 @@ use super::api::{
     CLOCK_REGION_USER, MM_CHANNEL_AUTO,
 };
 use super::vbin::{MemoryTarget, Vbin};
-use crate::device::{BufferAccess, Device};
+use crate::device::{range_fits, BufferAccess, Device};
 use crate::error::{FrtError, Result};
 use frt_shm::env_non_empty;
 use std::ffi::{c_int, CString};
@@ -189,7 +189,9 @@ impl VrtDevice {
         }
         std::thread::sleep(PROGRAM_SETTLE);
         this.program_clock(vbin.clock_frequency_hz)?;
-        this.bar = Some(this.open_bar()?);
+        let bar = this.bar.insert(this.open_bar()?);
+        vbin.kernel
+            .validate_registers(|addr| bar.register_ptr(addr))?;
         Ok(Control::new(vbin.kernel, this))
     }
 
@@ -241,20 +243,23 @@ impl VrtDevice {
         // SAFETY: live socket and a correctly laid-out output BarFile.
         let rc = unsafe { (self.api.open_bar_file)(self.fd, self.device_index, 0, &raw mut bar) };
         check(rc, "open BAR0")?;
-        if bar.map.is_null() || bar.len < 4 {
-            // SAFETY: open returned success, so this is its one owned mapping.
-            unsafe { (self.api.close_bar_file)(&raw mut bar) };
-            return Err(FrtError::Vrt(
-                "vrtd returned an invalid BAR0 mapping".into(),
-            ));
-        }
         Ok(bar)
     }
 
+    fn register_access(&self, address: u64) -> Result<(&BarFile, *mut u32)> {
+        let bar = self
+            .bar
+            .as_ref()
+            .ok_or_else(|| FrtError::Vrt("BAR0 is closed".into()))?;
+        Ok((bar, bar.register_ptr(address)?))
+    }
+}
+
+impl BarFile {
     /// Mirrors SLASH-dev's inline `slash_bar_file_sync`.
-    fn bar_sync(bar: &BarFile, flags: u64) -> Result<()> {
-        let fd = bar.fd;
-        let rc = if bar.transport == 1 {
+    fn sync(&self, flags: u64) -> Result<()> {
+        let fd = self.fd;
+        let rc = if self.transport == 1 {
             let how = if flags & 4 != 0 {
                 libc::LOCK_UN
             } else if flags & 2 != 0 {
@@ -284,39 +289,22 @@ impl VrtDevice {
         }
     }
 
-    fn register_ptr(bar: &BarFile, absolute_address: u64) -> Result<*mut u32> {
-        if !absolute_address.is_multiple_of(4) {
+    fn register_ptr(&self, address: u64) -> Result<*mut u32> {
+        if self.map.is_null() || self.len < 4 || !range_fits(self.map.cast(), self.len) {
+            return Err(FrtError::Vrt(
+                "vrtd returned an invalid BAR0 mapping".into(),
+            ));
+        }
+        // vrtd wraps absolute addresses into BAR0. Validate the resulting
+        // word too, since a wrap need not preserve the original alignment.
+        let offset = (address % self.len as u64) as usize;
+        let ptr = self.map.wrapping_byte_add(offset).cast::<u32>();
+        if offset > self.len - 4 || !address.is_multiple_of(4) || !ptr.is_aligned() {
             return Err(FrtError::Vrt(format!(
-                "BAR address {absolute_address:#x} is not 32-bit aligned"
+                "BAR address {address:#x} does not map to an aligned 32-bit word"
             )));
         }
-        let bar_len = u64::try_from(bar.len)
-            .map_err(|error| FrtError::Vrt(format!("invalid BAR length: {error}")))?;
-        if bar_len == 0 || bar.map.is_null() {
-            return Err(FrtError::Vrt("BAR0 is not mapped".into()));
-        }
-        let offset = absolute_address % bar_len;
-        if offset.checked_add(4).is_none_or(|end| end > bar_len) {
-            return Err(FrtError::Vrt(format!(
-                "32-bit BAR access at {absolute_address:#x} exceeds the mapping"
-            )));
-        }
-        let offset = usize::try_from(offset)
-            .map_err(|error| FrtError::Vrt(format!("invalid BAR offset: {error}")))?;
-        // SAFETY: the modulo and end check put all four bytes inside the live
-        // mapping; both the mapping and address are 32-bit aligned.
-        Ok(unsafe { bar.map.cast::<u8>().add(offset).cast::<u32>() })
-    }
-
-    /// Resolve an absolute address against the open BAR and return it with the mapped
-    /// register pointer.
-    fn register_access(&self, address: u64) -> Result<(&BarFile, *mut u32)> {
-        let bar = self
-            .bar
-            .as_ref()
-            .ok_or_else(|| FrtError::Vrt("BAR0 is closed".into()))?;
-        let pointer = Self::register_ptr(bar, address)?;
-        Ok((bar, pointer))
+        Ok(ptr)
     }
 }
 
@@ -348,21 +336,21 @@ impl Backend for VrtDevice {
 
     fn ctrl_read(&mut self, address: u64) -> Result<u32> {
         let (bar, pointer) = self.register_access(address)?;
-        Self::bar_sync(bar, DMA_BUF_SYNC_START_READ)?;
+        bar.sync(DMA_BUF_SYNC_START_READ)?;
         // SAFETY: pointer is aligned, in bounds, and bracketed for a single
         // volatile MMIO read; &mut VrtDevice prevents concurrent BAR access.
         let value = unsafe { ptr::read_volatile(pointer) };
-        Self::bar_sync(bar, DMA_BUF_SYNC_END_READ)?;
+        bar.sync(DMA_BUF_SYNC_END_READ)?;
         Ok(value)
     }
 
     fn ctrl_write(&mut self, address: u64, value: u32) -> Result<()> {
         let (bar, pointer) = self.register_access(address)?;
-        Self::bar_sync(bar, DMA_BUF_SYNC_START_WRITE)?;
+        bar.sync(DMA_BUF_SYNC_START_WRITE)?;
         // SAFETY: pointer is aligned, in bounds, and bracketed for a single
         // volatile MMIO write; &mut VrtDevice prevents concurrent BAR access.
         unsafe { ptr::write_volatile(pointer, value) };
-        Self::bar_sync(bar, DMA_BUF_SYNC_END_WRITE)
+        bar.sync(DMA_BUF_SYNC_END_WRITE)
     }
 
     type Buffer = Buffer;
@@ -467,12 +455,31 @@ impl Backend for VrtDevice {
 
 #[cfg(test)]
 mod tests {
-    use super::{allocation, normalize_bdf, Allocation};
+    use super::{allocation, normalize_bdf, Allocation, BarFile};
     use crate::device::BufferAccess;
     use crate::vrt::api::{
         ALLOC_DIR_DEVICE_TO_HOST, ALLOC_DIR_HOST_TO_DEVICE, ALLOC_TYPE_DDR, ALLOC_TYPE_HBM,
     };
     use crate::vrt::vbin::MemoryTarget;
+
+    #[test]
+    fn bar_wrap_must_leave_a_complete_aligned_word() {
+        let mut words = [0u32; 4];
+        let mut bar = BarFile {
+            map: words.as_mut_ptr().cast(),
+            len: 15,
+            fd: -1,
+            transport: 0,
+        };
+        bar.register_ptr(12).expect_err("straddles the end");
+        bar.register_ptr(16).expect_err("wraps to byte 1");
+        assert_eq!(
+            bar.register_ptr(64).expect("aligned wrap"),
+            words.as_mut_ptr().wrapping_add(1)
+        );
+        bar.map = bar.map.wrapping_byte_add(1);
+        bar.register_ptr(0).expect_err("unaligned base");
+    }
 
     #[test]
     fn board_bdf_lookup_matches_vrtd_normalization() {

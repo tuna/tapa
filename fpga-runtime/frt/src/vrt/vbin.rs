@@ -68,6 +68,27 @@ pub(super) struct Kernel {
 }
 
 impl Kernel {
+    /// START and every writable argument word must be distinct, both in
+    /// the system map and after the board maps addresses into BAR0.
+    pub(super) fn validate_registers<T: Ord>(
+        &self,
+        locate: impl Fn(u64) -> Result<T>,
+    ) -> Result<()> {
+        let mut used = BTreeSet::from([locate(self.base_address)?]);
+        for arg in self.args.iter().filter(|arg| arg.writable) {
+            for word in 0..arg.bits.div_ceil(32) {
+                let address = arg.address + u64::from(word) * 4;
+                if !used.insert(locate(address)?) {
+                    return Err(FrtError::Vrt(format!(
+                        "argument {} (`{}`) overlaps another writable register at {address:#x}",
+                        arg.index, arg.name
+                    )));
+                }
+            }
+        }
+        Ok(())
+    }
+
     fn arg(&self, index: u32) -> Result<&Arg> {
         let Ok(pos) = self.args.binary_search_by_key(&index, |arg| arg.index) else {
             return Err(FrtError::Vrt(format!("unknown VRT argument index {index}")));
@@ -431,16 +452,18 @@ fn parse_system_map(xml: &str) -> Result<Metadata> {
             )));
         }
     }
+    let kernel = Kernel {
+        name,
+        base_address,
+        args,
+        connections,
+    };
+    kernel.validate_registers(Ok)?;
     Ok(Metadata {
         shell: raw.shell,
         platform,
         clock_frequency_hz,
-        kernel: Kernel {
-            name,
-            base_address,
-            args,
-            connections,
-        },
+        kernel,
     })
 }
 
@@ -720,6 +743,21 @@ mod tests {
                 .to_string()
                 .contains("does not fit"));
         }
+    }
+
+    #[test]
+    fn writable_words_cannot_alias_each_other_or_start() {
+        for offset in ["0", "0x14", "0x1c"] {
+            let xml = VADD_MAP.replace(r#"offset="0x20""#, &format!(r#"offset="{offset}""#));
+            assert!(parse_system_map(&xml)
+                .expect_err("conflicting register")
+                .to_string()
+                .contains("overlaps"));
+        }
+        let kernel = parse_system_map(VADD_MAP).expect("distinct words").kernel;
+        kernel
+            .validate_registers(|addr| Ok(addr % 32))
+            .expect_err("wraps onto START");
     }
 
     #[test]
