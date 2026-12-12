@@ -132,20 +132,11 @@ void AieBackend::LowerRegionAttr(const clang::Attr& attr,
   ReportUnsupportedAttr(attr, edits);
 }
 
-void AieBackend::LowerDeclAttr(const clang::Attr& attr, const clang::VarDecl&,
-                               const clang::DeclStmt&, EditSink& edits) const {
-  if (attr.getKind() == clang::attr::TapaFrame) return;
-  ReportUnsupportedAttr(attr, edits);
+void AieBackend::LowerVarAttr(const clang::Attr& attr, const clang::VarDecl&,
+                              const clang::Stmt&, EditSink& edits) const {
+  // Frame and ring annotations are consumed during graph construction.
+  if (!llvm::isa<clang::TapaFrameAttr, clang::TapaRingAttr>(attr))
+    ReportUnsupportedAttr(attr, edits);
 }
 
-void AieBackend::LowerParamAttr(const clang::Attr& attr,
-                                const clang::ParmVarDecl&, const clang::Stmt*,
-                                EditSink& edits) const {
-  // Read by the frontend; nothing to lower.
-  if (attr.getKind() == clang::attr::TapaFrame ||
-      attr.getKind() == clang::attr::TapaRing) {
-    return;
-  }
-  ReportUnsupportedAttr(attr, edits);
-}
 }  // namespace tapa::cc

@@ -90,7 +90,7 @@ void LowerSignaturePragmas(const clang::FunctionDecl* func,
   for (const auto* param : func->parameters()) {
     for (const auto* attr : param->attrs()) {
       if (IsTapaDeclAttr(attr))
-        backend.LowerParamAttr(*attr, *param, body, edits);
+        backend.LowerVarAttr(*attr, *param, *body, edits);
     }
   }
   if (params_first) pipeline();
@@ -137,7 +137,7 @@ void LowerAttrs(const clang::Stmt* stmt, const Backend& backend,
           continue;
         }
         if (!keep_body) continue;
-        backend.LowerDeclAttr(*attr, *var, *decls, edits);
+        backend.LowerVarAttr(*attr, *var, *decls, edits);
         lowered.push_back(attr->getRange());
       }
     }

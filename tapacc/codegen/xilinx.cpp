@@ -605,30 +605,18 @@ void XilinxBackend::LowerDecl(const clang::DeclStmt& decl,
   }
 }
 
-void XilinxBackend::LowerDeclAttr(const clang::Attr& attr,
-                                  const clang::VarDecl& var,
-                                  const clang::DeclStmt& decl,
-                                  EditSink& edits) const {
-  const std::string name = var.getNameAsString();
-  // Region attributes that landed on a declaration (they sat before a
-  // declaration statement): same pragma text, placed after the declaration.
-  if (const std::string region = FormatRegionPragma(attr, edits);
-      !region.empty()) {
-    AddPragmaAfterStmt(edits, &decl, region);
-    return;
+void XilinxBackend::LowerVarAttr(const clang::Attr& attr,
+                                 const clang::VarDecl& var,
+                                 const clang::Stmt& site,
+                                 EditSink& edits) const {
+  auto pragma = FormatDeclPragma(attr, var.getNameAsString());
+  if (llvm::isa<clang::DeclStmt>(site)) {
+    // Region attributes before a declaration attach to its variables.
+    if (pragma.empty()) pragma = FormatRegionPragma(attr, edits);
+    if (!pragma.empty()) AddPragmaAfterStmt(edits, &site, pragma);
+  } else if (!pragma.empty()) {
+    AddPragmaToBody(edits, &site, pragma);
   }
-  const std::string pragma = FormatDeclPragma(attr, name);
-  if (!pragma.empty()) AddPragmaAfterStmt(edits, &decl, pragma);
 }
 
-// Function-parameter arrays have no declaration statement: the pragma goes
-// at the top of the body, like the vendor pragma the attribute replaces.
-void XilinxBackend::LowerParamAttr(const clang::Attr& attr,
-                                   const clang::ParmVarDecl& param,
-                                   const clang::Stmt* body,
-                                   EditSink& edits) const {
-  if (body == nullptr) return;
-  const std::string pragma = FormatDeclPragma(attr, param.getNameAsString());
-  if (!pragma.empty()) AddPragmaToBody(edits, body, pragma);
-}
 }  // namespace tapa::cc

@@ -90,14 +90,9 @@ class Backend {
                                PragmaRegion region, EditSink& edits) const {}
   // Emit any per-declaration pragmas before explicit attributes.
   virtual void LowerDecl(const clang::DeclStmt&, EditSink&) const {}
-  //  - LowerParamAttr: lower a variable attribute on a function PARAMETER
-  //    (array ports); the pragma lands at the top of the body.
-  virtual void LowerParamAttr(const clang::Attr& attr,
-                              const clang::ParmVarDecl& param,
-                              const clang::Stmt* body, EditSink& edits) const {}
-  virtual void LowerDeclAttr(const clang::Attr& attr, const clang::VarDecl& var,
-                             const clang::DeclStmt& decl,
-                             EditSink& edits) const {}
+  // A local's site is its DeclStmt, a parameter's the function body.
+  virtual void LowerVarAttr(const clang::Attr& attr, const clang::VarDecl& var,
+                            const clang::Stmt& site, EditSink& edits) const {}
   //  - GenerateMover: the definition of a PL mover (see Mover); only a PL
   //    backend has one.
   virtual std::string GenerateMover(const Mover&) const { return ""; }

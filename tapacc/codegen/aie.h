@@ -22,11 +22,8 @@ class AieBackend final : public Backend {
   }
   void LowerRegionAttr(const clang::Attr& attr, const clang::Stmt& body,
                        PragmaRegion region, EditSink& edits) const override;
-  void LowerDeclAttr(const clang::Attr& attr, const clang::VarDecl& var,
-                     const clang::DeclStmt& decl,
-                     EditSink& edits) const override;
-  void LowerParamAttr(const clang::Attr& attr, const clang::ParmVarDecl& param,
-                      const clang::Stmt* body, EditSink& edits) const override;
+  void LowerVarAttr(const clang::Attr& attr, const clang::VarDecl& var,
+                    const clang::Stmt& site, EditSink& edits) const override;
 };
 
 }  // namespace tapa::cc
