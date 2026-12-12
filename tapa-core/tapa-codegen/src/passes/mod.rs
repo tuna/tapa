@@ -422,6 +422,17 @@ fn passthrough(name: impl Into<String>) -> PortArg {
     PortArg::signal(name.clone(), name)
 }
 
+/// A missing endpoint drives zero and leaves its peer's outputs open.
+fn idle_stream_pin(pin: &tapa_protocol::StreamPort, driver: tapa_protocol::PortDir) -> Expr {
+    if pin.direction != driver {
+        Expr::lit("")
+    } else if pin.is_data {
+        Expr::lit("'d0")
+    } else {
+        Expr::lit("1'b0")
+    }
+}
+
 /// Resolve stream peek ports for both child wiring and upper port replacement.
 /// HLS puts the index before or after `_peek`. The usual stream lookup also
 /// handles scalar infixes and one-channel arrays that drop the index.

@@ -363,12 +363,8 @@ impl Bridge {
         ports.extend(fifo_portargs(|channel, pin| {
             if self.channels.contains(&channel) {
                 bridge_connection_expr(bridge_base, channel, pin.suffix, data_width)
-            } else if pin.direction == PortDir::Input {
-                Expr::lit("")
-            } else if pin.is_data {
-                Expr::lit("'d0")
             } else {
-                Expr::lit("1'b0")
+                super::idle_stream_pin(pin, PortDir::Output)
             }
         }));
         ModuleInstance::new("async_mmap", instance_name)

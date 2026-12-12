@@ -19,8 +19,8 @@
 use tapa_ir::port::ArgCategory;
 use tapa_ir::{Ring, RingRegister};
 use tapa_protocol::{
-    AXI_ADDR_WIDTH, AXI_ID_WIDTH, HANDSHAKE_CLK, HANDSHAKE_IDLE, HANDSHAKE_RST, HANDSHAKE_START,
-    M_AXI_PREFIX,
+    stream_ports, PortDir, AXI_ADDR_WIDTH, AXI_ID_WIDTH, HANDSHAKE_CLK, HANDSHAKE_IDLE,
+    HANDSHAKE_RST, HANDSHAKE_START, M_AXI_PREFIX,
 };
 use tapa_rtl::builder::{Expr, ModuleInstance, ParamArg, PortArg};
 use tapa_rtl::module::sanitize_array_name;
@@ -115,33 +115,27 @@ pub(super) fn instantiate_rings(
             ));
             ports.push(PortArg::signal(port, register.name));
         }
-        ports.extend(match &plio {
-            // No producer releases frames into a PLIO: the ring's own
-            // `drained` goes unused (see `add_ring_count`).
-            Some(plio) => channel_ports(
-                &ring,
-                &sanitize_array_name(plio),
-                Expr::lit("1'b0"),
-                Expr::lit(""),
-            ),
-            // An ordinary FIFO releases each element the producer writes.
-            None if plain => channel_ports(
-                &ring,
-                &name,
-                Expr::lit(format!("{name}_write & {name}_full_n")),
-                Expr::ident(&drained),
-            ),
-            None => channel_ports(
-                &ring,
-                &name,
+        let stream = plio.as_deref().unwrap_or(&name);
+        ports.extend(stream_side("out", true, ring.input.then_some(stream)));
+        ports.extend(stream_side("in", false, (!ring.input).then_some(stream)));
+        // Only a local output ring counts its producer's releases. A PLIO
+        // receives a separate frame count through `add_ring_count`.
+        let (released, done) = if ring.input || plio.is_some() {
+            (Expr::lit("1'b0"), Expr::lit(""))
+        } else {
+            let released = if plain {
+                Expr::lit(format!("{name}_write & {name}_full_n"))
+            } else {
                 Expr::ident(frame_wire(
                     &ring.port,
                     ArgCategory::Oframes,
                     "_release_write",
-                )),
-                Expr::ident(&drained),
-            ),
-        });
+                ))
+            };
+            (released, Expr::ident(&drained))
+        };
+        ports.push(PortArg::new("released", released));
+        ports.push(PortArg::new("drained", done));
         ports.extend(interface.user_portargs(&bridge));
         mm.add_instance(
             ModuleInstance::new("frame_ring", format!("{name}_ring"))
@@ -177,23 +171,21 @@ fn ring_params(ring: &Ring, width: u32, plain: bool) -> Vec<ParamArg> {
 fn add_ring_count(mm: &mut tapa_rtl::mutation::MutableModule, ring: &Ring, drained: &str) {
     let count = tapa_ir::ring_count_plio(&ring.port);
     super::fifos::add_plio_adapter(mm, &count, 32, true);
-    let count = sanitize_array_name(&count);
     let [_, kernel_frames, _] = tapa_ir::ring_registers(&ring.port);
     let name = sanitize_array_name(&ring.port);
+    let mut ports = vec![
+        PortArg::signal("clk", HANDSHAKE_CLK),
+        PortArg::signal("rst", HANDSHAKE_RST),
+        PortArg::new(
+            "start",
+            Expr::lit(format!("{HANDSHAKE_START} & {HANDSHAKE_IDLE}")),
+        ),
+        PortArg::signal("kernel_frames", kernel_frames.name),
+    ];
+    ports.extend(stream_side("count", false, Some(&count)));
+    ports.push(PortArg::signal("ended", drained));
     mm.add_instance(
-        ModuleInstance::new("ring_count", format!("{name}_ring_count")).with_ports(vec![
-            PortArg::signal("clk", HANDSHAKE_CLK),
-            PortArg::signal("rst", HANDSHAKE_RST),
-            PortArg::new(
-                "start",
-                Expr::lit(format!("{HANDSHAKE_START} & {HANDSHAKE_IDLE}")),
-            ),
-            PortArg::signal("kernel_frames", kernel_frames.name),
-            PortArg::signal("count_dout", format!("{count}_dout")),
-            PortArg::signal("count_empty_n", format!("{count}_empty_n")),
-            PortArg::signal("count_read", format!("{count}_read")),
-            PortArg::signal("ended", drained),
-        ]),
+        ModuleInstance::new("ring_count", format!("{name}_ring_count")).with_ports(ports),
     );
 }
 
@@ -224,33 +216,19 @@ fn ring_width(
     Ok(width)
 }
 
-/// The ring's side of the stream `name` it writes (input) or reads
-/// (output): the argument's frame channel, or its PLIO's adapter (see
-/// `fifos::add_plio_adapter`). An output ring counts the producer's
-/// `released` tokens and drives `drained`.
-fn channel_ports(ring: &Ring, name: &str, released: Expr, drained: Expr) -> Vec<PortArg> {
-    let wire = |suffix: &str| Expr::ident(format!("{name}{suffix}"));
-    if ring.input {
-        vec![
-            PortArg::new("out_din", wire("_din")),
-            PortArg::new("out_full_n", wire("_full_n")),
-            PortArg::new("out_write", wire("_write")),
-            PortArg::new("in_dout", Expr::lit("'d0")),
-            PortArg::new("in_empty_n", Expr::lit("1'b0")),
-            PortArg::new("in_read", Expr::lit("")),
-            PortArg::new("released", Expr::lit("1'b0")),
-            PortArg::new("drained", Expr::lit("")),
-        ]
-    } else {
-        vec![
-            PortArg::new("out_din", Expr::lit("")),
-            PortArg::new("out_full_n", Expr::lit("1'b0")),
-            PortArg::new("out_write", Expr::lit("")),
-            PortArg::new("in_dout", wire("_dout")),
-            PortArg::new("in_empty_n", wire("_empty_n")),
-            PortArg::new("in_read", wire("_read")),
-            PortArg::new("released", released),
-            PortArg::new("drained", drained),
-        ]
-    }
+/// A mover writes the input ring's stream or reads the output ring's.
+/// Its opposite stream is idle. The count adapter has only a read side.
+fn stream_side<'a>(
+    prefix: &'static str,
+    writes: bool,
+    stream: Option<&'a str>,
+) -> impl Iterator<Item = PortArg> + 'a {
+    stream_ports(writes).iter().map(move |pin| {
+        let suffix = pin.suffix;
+        let port = format!("{prefix}{suffix}");
+        match stream {
+            Some(base) => PortArg::signal(port, format!("{base}{suffix}")),
+            None => PortArg::new(port, super::idle_stream_pin(pin, PortDir::Input)),
+        }
+    })
 }
