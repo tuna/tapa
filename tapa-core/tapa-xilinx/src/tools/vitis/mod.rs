@@ -12,7 +12,7 @@ use crate::runtime::process::{ToolInvocation, ToolRunner};
 pub mod timing;
 
 use self::timing::{parse_kernel_timing_summary, TimingSummary};
-use super::{aie::link as aie_link, validate_input, LinkOutput};
+use super::{aie::link as aie_link, validate_input, LinkOutput, RoutedTiming};
 
 const TIMING_REPORT_NAME: &str = "timing_summary.rpt";
 const KERNEL_CLOCK_NAME: &str = "kernel_clock.txt";
@@ -526,18 +526,21 @@ pub fn run_vitis_link(runner: &dyn ToolRunner, job: &VitisLinkJob) -> Result<Lin
             append_tool_text(&mut link.stderr, &package.stderr);
         }
     }
-    let (recorded_mhz, timing, timing_report) = if job.mode == VitisLinkMode::HardwareEmulation {
-        (f64::from(job.target_mhz), None, None)
+    let (recorded_mhz, timing) = if job.mode == VitisLinkMode::HardwareEmulation {
+        (f64::from(job.target_mhz), None)
     } else {
-        let (mhz, timing) = routed_timing(&resolved)?;
-        (mhz, Some(timing), Some(resolved.timing_report))
+        let (mhz, kernel) = routed_timing(&resolved)?;
+        let timing = RoutedTiming {
+            kernel,
+            report: resolved.timing_report,
+        };
+        (mhz, Some(timing))
     };
     Ok(LinkOutput {
         requested_mhz: job.target_mhz,
         bitstream: resolved.job.output_xclbin,
         recorded_mhz,
         timing,
-        timing_report,
         stdout: link.stdout,
         stderr: link.stderr,
     })
@@ -686,7 +689,10 @@ ap_clk             -0.100       -1.000
         let output = run_vitis_link(&runner, &fixture.job).expect("link succeeds");
         assert_eq!(output.stdout, "linked");
         assert_eq!(output.stderr, "warning");
-        assert_eq!(output.timing_report, Some(fixture.timing_report()));
+        assert_eq!(
+            output.timing.expect("timing").report,
+            fixture.timing_report()
+        );
         assert!(!fixture.job.output_xclbin.exists());
 
         let calls = runner.calls();
@@ -799,7 +805,10 @@ ap_clk             -0.100       -1.000
         assert_eq!(calls[0].program, "custom-vpp");
         assert!(!calls[0].local_args().iter().any(|arg| arg == "--to_step"));
         assert!(calls[0].downloads.contains(&fixture.job.output_xclbin));
-        assert_eq!(output.timing_report, Some(fixture.timing_report()));
+        assert_eq!(
+            output.timing.expect("timing").report,
+            fixture.timing_report()
+        );
     }
 
     fn assert_versal_link(link_args: &[String], xsa: &Utf8Path) {
@@ -937,7 +946,7 @@ packaged"
         runner.attach_download(&job.output_xclbin, b"xclbin".to_vec());
 
         let output = run_vitis_link(&runner, job).expect("emulate");
-        assert!(output.timing.is_none() && output.timing_report.is_none());
+        assert!(output.timing.is_none());
         let calls = runner.calls();
         assert!(calls[0].downloads.contains(&xsa));
         assert!(calls[1].uploads.contains(&xsa));
@@ -1234,7 +1243,7 @@ io_clk_ddr4_01                                                                  
             b"clk_kernel_00_unbuffered_net\n".to_vec(),
         );
         let output = run_vitis_link(&runner, &fixture.job).expect("the hook names the clock");
-        let timing = output.timing.expect("timing");
+        let timing = output.timing.expect("timing").kernel;
         assert!((timing.wns_ns - 0.4).abs() < 1e-9);
 
         let hook = fs_err::read_to_string(fixture.job.artifacts_dir.join(FINAL_TIMING_HOOK_NAME))

@@ -135,7 +135,7 @@ fn link_summary(backend: &str, output: &LinkOutput) -> String {
         write!(
             line,
             "; routed kernel WNS {:.3} ns, Fmax {:.3} MHz",
-            timing.wns_ns, timing.fmax_mhz
+            timing.kernel.wns_ns, timing.kernel.fmax_mhz
         )
         .expect("write String");
     }
@@ -685,14 +685,16 @@ mod tests {
             bitstream: "Top.xclbin".into(),
             requested_mhz: 300,
             recorded_mhz: 260.9,
-            timing: Some(tapa_xilinx::KernelTiming {
-                reported_target_period_ns: 3.333,
-                reported_target_mhz: 300.03,
-                wns_ns: -0.5,
-                achieved_period_ns: 3.833,
-                fmax_mhz: 260.9,
+            timing: Some(tapa_xilinx::RoutedTiming {
+                kernel: tapa_xilinx::KernelTiming {
+                    reported_target_period_ns: 3.333,
+                    reported_target_mhz: 300.03,
+                    wns_ns: -0.5,
+                    achieved_period_ns: 3.833,
+                    fmax_mhz: 260.9,
+                },
+                report: "timing_summary.rpt".into(),
             }),
-            timing_report: Some("timing_summary.rpt".into()),
             stdout: String::new(),
             stderr: String::new(),
         };
@@ -704,7 +706,6 @@ mod tests {
         let simulation = LinkOutput {
             recorded_mhz: 300.0,
             timing: None,
-            timing_report: None,
             ..output
         };
         assert_eq!(

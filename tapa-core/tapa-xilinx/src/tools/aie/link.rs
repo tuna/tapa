@@ -136,7 +136,6 @@ pub fn link(runner: &dyn ToolRunner, job: &AieLinkJob) -> Result<LinkOutput> {
         requested_mhz: 0,
         recorded_mhz: 0.0,
         timing: None,
-        timing_report: None,
         stdout,
         stderr,
     })

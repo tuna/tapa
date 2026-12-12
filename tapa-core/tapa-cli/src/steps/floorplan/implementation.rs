@@ -9,8 +9,8 @@ use tapa_floorplan::device::select::select_device;
 use tapa_floorplan::ExactDseResourceCaps;
 use tapa_ir::{FloorplanResult, Target, WorkState};
 use tapa_xilinx::{
-    run_vitis_link, target_frequency_mhz, KernelTiming, LinkOutput, ToolRunner, VitisLinkJob,
-    VitisLinkMode,
+    run_vitis_link, target_frequency_mhz, KernelTiming, LinkOutput, RoutedTiming, ToolRunner,
+    VitisLinkJob, VitisLinkMode, XilinxError,
 };
 
 use crate::error::{CliError, Result};
@@ -217,7 +217,7 @@ impl Implementation<'_> {
             Ok(success) => log::info!(
                 "floorplan candidate_{:03}: implementation completed at {:.3} MHz",
                 success.candidate.index,
-                success.timing.fmax_mhz,
+                success.timing.kernel.fmax_mhz,
             ),
             Err(candidate) => log::warn!(
                 "floorplan candidate_{:03}: implementation failed. Diagnostics in {}",
@@ -326,13 +326,15 @@ fn package_candidate(
 #[derive(Debug)]
 pub(super) struct ImplementationWinner {
     candidate: PlannedCandidate,
-    output: LinkOutput,
+    bitstream: camino::Utf8PathBuf,
+    stdout: String,
+    stderr: String,
     /// The completed post-route job, retained so only the winner is rerun in
     /// full mode. SLASH winners already ran their complete hardware flow.
     vitis_job: Option<Box<VitisLinkJob>>,
     /// Exploration timing drives ranking; the final Vitis link replaces it
     /// before artifact and metrics publication.
-    timing: KernelTiming,
+    timing: RoutedTiming,
 }
 
 impl ImplementationWinner {
@@ -344,32 +346,38 @@ impl ImplementationWinner {
         output: LinkOutput,
         vitis_job: Option<Box<VitisLinkJob>>,
     ) -> Attempt<Self> {
-        let error = match output.hardware_timing() {
-            Ok(timing) if !timing.fmax_mhz.is_finite() => format!(
+        let reject = |reason| CandidateDiagnostic::planned(&candidate, Err(reason));
+        let timing = output
+            .timing
+            .ok_or_else(|| reject(XilinxError::MissingHardwareTiming.to_string()))?;
+        let kernel = timing.kernel;
+        if !kernel.fmax_mhz.is_finite() {
+            return Err(reject(format!(
                 "implementation reported non-finite Fmax `{}` MHz",
-                timing.fmax_mhz
-            ),
-            Ok(timing) if vitis_job.is_none() || timing.wns_ns >= 0.0 => {
-                return Ok(Self {
-                    timing: *timing,
-                    candidate,
-                    output,
-                    vitis_job,
-                });
-            }
-            Ok(timing) => format!(
-                "Vitis candidate missed setup timing (WNS {} ns, Fmax {} MHz)",
-                timing.wns_ns, timing.fmax_mhz
-            ),
-            Err(error) => error.to_string(),
-        };
-        Err(CandidateDiagnostic::planned(&candidate, Err(error)))
+                kernel.fmax_mhz
+            )));
+        }
+        if vitis_job.is_none() || kernel.wns_ns >= 0.0 {
+            return Ok(Self {
+                candidate,
+                bitstream: output.bitstream,
+                stdout: output.stdout,
+                stderr: output.stderr,
+                vitis_job,
+                timing,
+            });
+        }
+        Err(reject(format!(
+            "Vitis candidate missed setup timing (WNS {} ns, Fmax {} MHz)",
+            kernel.wns_ns, kernel.fmax_mhz
+        )))
     }
 
     fn outranks(&self, other: &Self) -> bool {
         self.timing
+            .kernel
             .fmax_mhz
-            .total_cmp(&other.timing.fmax_mhz)
+            .total_cmp(&other.timing.kernel.fmax_mhz)
             .then(other.candidate.index.cmp(&self.candidate.index))
             .is_gt()
     }
@@ -391,29 +399,31 @@ impl ImplementationWinner {
             self.candidate.index,
         );
         let output = run_vitis_link(runner, job)?;
-        self.timing = *output.hardware_timing()?;
-        self.output = output;
+        self.timing = output.timing.ok_or(XilinxError::MissingHardwareTiming)?;
+        self.bitstream = output.bitstream;
+        self.stdout = output.stdout;
+        self.stderr = output.stderr;
         Ok(self)
     }
 
     pub(super) fn publish_artifacts(&self, work_dir: &Path, target_mhz: u32) -> Result<()> {
         atomic_copy(
-            self.output.hardware_timing_report()?,
+            &self.timing.report,
             &work_dir.join(IMPLEMENTATION_TIMING_REPORT),
         )?;
-        let bitstream_name = if self.output.bitstream.extension() == Some("xclbin") {
+        let bitstream_name = if self.bitstream.extension() == Some("xclbin") {
             "floorplan.xclbin"
         } else {
             IMPLEMENTATION_BITSTREAM
         };
-        atomic_copy(&self.output.bitstream, &work_dir.join(bitstream_name))?;
+        atomic_copy(&self.bitstream, &work_dir.join(bitstream_name))?;
         let metrics = WinnerMetrics {
             candidate_index: self.candidate.index,
             caps: self.candidate.caps,
             realized_max_utilization: self.candidate.realized_max_utilization,
             target_mhz,
-            timing: self.timing,
-            timing_closed: self.timing.wns_ns >= 0.0,
+            timing: self.timing.kernel,
+            timing_closed: self.timing.kernel.wns_ns >= 0.0,
             timing_report: IMPLEMENTATION_TIMING_REPORT,
         };
         write_json(work_dir, IMPLEMENTATION_METRICS, &metrics)
@@ -425,7 +435,7 @@ impl ImplementationWinner {
             self.candidate.index,
             self.candidate.caps.summary(3),
             self.candidate.realized_max_utilization,
-            self.timing.fmax_mhz,
+            self.timing.kernel.fmax_mhz,
             work_dir.join(IMPLEMENTATION_METRICS).display(),
         );
     }
@@ -445,7 +455,7 @@ fn finish_with_winner(
     for outcome in outcomes {
         let (diagnostic, success) = match outcome {
             Ok(success) => (
-                CandidateDiagnostic::planned(&success.candidate, Ok(success.timing)),
+                CandidateDiagnostic::planned(&success.candidate, Ok(success.timing.kernel)),
                 Some(success),
             ),
             Err(rejection) => (rejection, None),
@@ -456,8 +466,8 @@ fn finish_with_winner(
             write_json(&root, CANDIDATE_DIAGNOSTIC, &diagnostic)?;
             if let Some(success) = success {
                 for (name, log) in [
-                    ("vitis.stdout.log", &success.output.stdout),
-                    ("vitis.stderr.log", &success.output.stderr),
+                    ("vitis.stdout.log", &success.stdout),
+                    ("vitis.stderr.log", &success.stderr),
                 ] {
                     json::write_bytes_atomic(&root, name, log.as_bytes())?;
                 }
@@ -719,7 +729,7 @@ mod tests {
         }
     }
 
-    fn success(index: usize, fmax_mhz: f64) -> ImplementationWinner {
+    fn completed_link(index: usize, fmax_mhz: f64) -> (PlannedCandidate, LinkOutput) {
         let timing = KernelTiming {
             reported_target_period_ns: 3.0,
             reported_target_mhz: 333.0,
@@ -727,25 +737,30 @@ mod tests {
             achieved_period_ns: 1000.0 / fmax_mhz,
             fmax_mhz,
         };
-        ImplementationWinner {
-            candidate: PlannedCandidate {
+        (
+            PlannedCandidate {
                 index,
                 caps: exact_caps(0.9, 1.0),
                 realized_max_utilization: 0.8,
                 floorplan: floorplan(),
             },
-            output: LinkOutput {
+            LinkOutput {
                 bitstream: format!("candidate_{index:03}.vbin").into(),
                 requested_mhz: 333,
                 recorded_mhz: 333.0,
-                timing_report: Some(format!("candidate_{index:03}.rpt").into()),
-                timing: Some(timing),
+                timing: Some(RoutedTiming {
+                    kernel: timing,
+                    report: format!("candidate_{index:03}.rpt").into(),
+                }),
                 stdout: String::new(),
                 stderr: String::new(),
             },
-            vitis_job: None,
-            timing,
-        }
+        )
+    }
+
+    fn success(index: usize, fmax_mhz: f64) -> ImplementationWinner {
+        let (candidate, output) = completed_link(index, fmax_mhz);
+        ImplementationWinner::from_link(candidate, output, None).expect("successful link")
     }
 
     fn vitis_target(versal: bool) -> PlTarget {
@@ -858,7 +873,7 @@ ap_clk              0.400        0.000
         let outcomes = vec![Ok(loser), Ok(winner)];
         let winner = finish_with_winner(dir.path(), outcomes, &runner).expect("winner final link");
         assert_eq!(winner.candidate.index, 1);
-        assert!((winner.timing.fmax_mhz - final_fmax).abs() < f64::EPSILON);
+        assert!((winner.timing.kernel.fmax_mhz - final_fmax).abs() < f64::EPSILON);
         winner
             .publish_artifacts(dir.path(), 300)
             .expect("publication");
@@ -906,11 +921,11 @@ ap_clk              0.400        0.000
         fs_err::write(&active, "previous floorplan").expect("write active marker");
         fs_err::write(&state_path, "previous state").expect("write state");
         fs_err::write(&rtl_path, "previous RTL").expect("write RTL");
-        let mut slow = success(0, 320.0);
-        slow.output.timing.as_mut().expect("timing").wns_ns = -0.125;
+        let (candidate, mut output) = completed_link(0, 320.0);
+        output.timing.as_mut().expect("timing").kernel.wns_ns = -0.125;
         let outcomes = vec![ImplementationWinner::from_link(
-            slow.candidate,
-            slow.output,
+            candidate,
+            output,
             Some(Box::new(vitis_job(dir.path(), 0))),
         )];
         let published = std::cell::Cell::new(false);
@@ -1094,8 +1109,8 @@ ap_clk              0.400        0.000
         let mut winner = success(0, 350.0);
         winner.candidate.caps = CandidateCaps::Relaxing(0.7);
         winner.candidate.realized_max_utilization = 0.82;
-        winner.output.timing_report = Some(crate::util::utf8(source_timing));
-        winner.output.bitstream = crate::util::utf8(source_bitstream);
+        winner.timing.report = crate::util::utf8(source_timing);
+        winner.bitstream = crate::util::utf8(source_bitstream);
 
         winner
             .publish_artifacts(dir.path(), 300)

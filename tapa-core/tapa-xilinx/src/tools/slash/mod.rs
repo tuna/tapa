@@ -7,7 +7,7 @@ mod vbin;
 use camino::{Utf8Path, Utf8PathBuf};
 use serde::Serialize;
 
-use super::{validate_input, LinkOutput};
+use super::{validate_input, LinkOutput, RoutedTiming};
 use crate::error::{Result, XilinxError};
 use crate::runtime::process::{ToolInvocation, ToolOutput, ToolRunner};
 use crate::tools::vitis::timing::{KernelTiming, TimingSummary};
@@ -227,13 +227,9 @@ fn build_invocation(job: &SlashLinkJob, prepared: &PreparedLink, vivado: &str) -
         prepared.hook.clone(),
         prepared.place_hook.clone(),
     ];
-    if let Some(xdc) = &prepared.floorplan_xdc {
-        invocation.uploads.push(xdc.clone());
-    }
+    invocation.uploads.extend(prepared.floorplan_xdc.clone());
     invocation.downloads = vec![prepared.output.clone()];
-    if let Some(timing_report) = &prepared.timing_report {
-        invocation.downloads.push(timing_report.clone());
-    }
+    invocation.downloads.extend(prepared.timing_report.clone());
     invocation
 }
 
@@ -264,14 +260,13 @@ fn finish_link(
         )));
     }
     let requested_hz = requested_hz(job.target_mhz);
-    let (timing, fixed_wns_ns, recorded_mhz) = if let Some(timing_report) = &prepared.timing_report
-    {
+    let (timing, fixed_wns_ns, recorded_mhz) = if let Some(timing_report) = prepared.timing_report {
         validate_input(
-            timing_report,
+            &timing_report,
             "SLASH routed timing report",
             XilinxError::SlashLink,
         )?;
-        let report = fs_err::read_to_string(timing_report)?;
+        let report = fs_err::read_to_string(&timing_report)?;
         let summary = TimingSummary::named(&report, KERNEL_CLOCK)?;
         let timing = summary.kernel;
         let fixed_wns_ns = summary.wns(FIXED_CLOCK)?;
@@ -300,7 +295,14 @@ fn finish_link(
                      leaving shell timing unchanged",
             );
         }
-        (Some(timing), Some(fixed_wns_ns), hz_to_mhz(clock_hz))
+        (
+            Some(RoutedTiming {
+                kernel: timing,
+                report: timing_report,
+            }),
+            Some(fixed_wns_ns),
+            hz_to_mhz(clock_hz),
+        )
     } else {
         (None, None, hz_to_mhz(requested_hz))
     };
@@ -310,7 +312,6 @@ fn finish_link(
         requested_mhz: job.target_mhz,
         recorded_mhz,
         timing,
-        timing_report: prepared.timing_report,
         stdout: tool_output.stdout,
         stderr: tool_output.stderr,
     };
@@ -430,16 +431,17 @@ fn write_metrics(
     output: &LinkOutput,
     fixed_domain_wns_ns: Option<f64>,
 ) -> Result<()> {
+    let timing = output.timing.as_ref();
     let metrics = LinkMetrics {
         platform: platform.name,
         shell_type: platform.shell,
         requested_mhz: output.requested_mhz,
         recorded_mhz: output.recorded_mhz,
-        kernel_wns_ns: output.timing.map(|timing| timing.wns_ns),
-        kernel_fmax_mhz: output.timing.map(|timing| timing.fmax_mhz),
-        timing_closed: output.timing.map(|timing| timing.wns_ns >= 0.0),
+        kernel_wns_ns: timing.map(|routed| routed.kernel.wns_ns),
+        kernel_fmax_mhz: timing.map(|routed| routed.kernel.fmax_mhz),
+        timing_closed: timing.map(|routed| routed.kernel.wns_ns >= 0.0),
         fixed_domain_wns_ns,
-        timing_report: output.timing_report.as_deref(),
+        timing_report: timing.map(|routed| routed.report.as_path()),
     };
     let mut bytes = serde_json::to_vec_pretty(&metrics)?;
     bytes.push(b'\n');
@@ -622,12 +624,13 @@ mod tests {
         )
         .expect("negative kernel/fixed slack still links");
 
-        let timing = result.hardware_timing().expect("hardware timing");
-        let expected_recorded = recorded_clock_hz(300_000_000, timing).expect("recorded clock");
+        let timing = result.timing.expect("hardware timing");
+        let expected_recorded =
+            recorded_clock_hz(300_000_000, &timing.kernel).expect("recorded clock");
         assert!(expected_recorded < 300_000_000);
         assert_eq!(result.recorded_mhz, hz_to_mhz(expected_recorded));
         assert_eq!(result.bitstream, output);
-        assert_eq!(result.timing_report, Some(report_path.clone()));
+        assert_eq!(timing.report, report_path);
         assert_eq!(result.stdout, "linked");
         assert_eq!(result.stderr, "warning");
         assert_eq!(
@@ -728,7 +731,6 @@ mod tests {
         assert_eq!(result.requested_mhz, 300);
         assert_eq!(result.recorded_mhz, 300.0);
         assert_eq!(result.timing, None);
-        assert_eq!(result.timing_report, None);
         assert_eq!(result.stdout, "simulated");
         assert_eq!(
             vbin::read_system_map(&result.bitstream)

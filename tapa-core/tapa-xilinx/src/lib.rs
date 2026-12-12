@@ -77,4 +77,4 @@ pub use tools::package_xo::{
 pub use tools::vitis::timing::KernelTiming;
 pub use tools::vitis::{run_vitis_link, target_frequency_mhz, VitisLinkJob, VitisLinkMode};
 pub use tools::vivado::{run_vivado, VivadoJob, VivadoOutput};
-pub use tools::LinkOutput;
+pub use tools::{LinkOutput, RoutedTiming};

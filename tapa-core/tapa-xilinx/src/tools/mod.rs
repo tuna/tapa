@@ -10,41 +10,22 @@ use crate::runtime::process::{ToolInvocation, ToolOutput, ToolRunner};
 use camino::{Utf8Path, Utf8PathBuf};
 use vitis::timing::KernelTiming;
 
-/// Artifacts and kernel-clock measurements produced by one link.
-///
-/// Hardware links carry the routed kernel timing and the report it was read
-/// from; simulation links produce no routed timing report, so both fields are
-/// `None` for them.
+/// A routed PL kernel measurement and the report it came from.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RoutedTiming {
+    pub kernel: KernelTiming,
+    pub report: Utf8PathBuf,
+}
+
+/// Simulation and AI Engine-only links have no routed PL kernel timing.
 #[derive(Debug, Clone, PartialEq)]
 pub struct LinkOutput {
     pub bitstream: Utf8PathBuf,
     pub requested_mhz: u32,
     pub recorded_mhz: f64,
-    pub timing: Option<KernelTiming>,
-    pub timing_report: Option<Utf8PathBuf>,
+    pub timing: Option<RoutedTiming>,
     pub stdout: String,
     pub stderr: String,
-}
-
-impl LinkOutput {
-    /// The routed kernel timing, which only a hardware link produces.
-    ///
-    /// Consumers that rank or publish implementations (floorplan DSE, the
-    /// implementation metrics) require concrete hardware timing; a simulation
-    /// link gets an error here instead of a sentinel value.
-    pub fn hardware_timing(&self) -> Result<&KernelTiming> {
-        self.timing
-            .as_ref()
-            .ok_or(XilinxError::MissingHardwareTiming)
-    }
-
-    /// The routed timing report the kernel timing was read from, which only a
-    /// hardware link produces.
-    pub fn hardware_timing_report(&self) -> Result<&Utf8Path> {
-        self.timing_report
-            .as_deref()
-            .ok_or(XilinxError::MissingHardwareTiming)
-    }
 }
 
 fn run_checked(runner: &dyn ToolRunner, inv: &ToolInvocation) -> Result<ToolOutput> {
