@@ -10,49 +10,40 @@ struct FrtInstanceHandle {
     device: Box<dyn Device>,
 }
 
-/// Obtain a shared reference to the `FrtInstanceHandle` behind an opaque pointer.
-///
-/// Returns `None` (and sets the last-error message) when `handle` is null.
-fn with_handle_ref(handle: *const c_void) -> Option<&'static FrtInstanceHandle> {
-    if handle.is_null() {
-        set_last_error("handle is null");
-        return None;
-    }
-    // SAFETY: handle was created by frt_instance_open via Box::into_raw, and
-    // the caller guarantees the pointer remains valid for the duration of
-    // this call.
-    Some(unsafe { &*handle.cast::<FrtInstanceHandle>() })
+// A device borrow may last only for the enclosing FRT call. Keep that
+// lifetime inside the callback for both queries and mutations.
+fn query<T>(handle: *const c_void, read: impl FnOnce(&dyn Device) -> T) -> Option<T> {
+    clear_last_error();
+    // SAFETY: the caller passes null or a live handle from frt_instance_open
+    // and allows shared access throughout this call.
+    let handle = unsafe { handle.cast::<FrtInstanceHandle>().as_ref() };
+    let handle = report(handle.ok_or("handle is null"))?;
+    Some(read(&*handle.device))
 }
 
-/// Obtain an exclusive reference to the `FrtInstanceHandle` behind an opaque pointer.
-///
-/// Returns `None` (and sets the last-error message) when `handle` is null.
-fn with_handle_mut(handle: *mut c_void) -> Option<&'static mut FrtInstanceHandle> {
-    if handle.is_null() {
-        set_last_error("handle is null");
-        return None;
-    }
-    // SAFETY: handle was created by frt_instance_open via Box::into_raw, and
-    // the caller guarantees exclusive access for the duration of this call.
-    Some(unsafe { &mut *handle.cast::<FrtInstanceHandle>() })
+fn update<T>(
+    handle: *mut c_void,
+    method: impl FnOnce(&mut dyn Device) -> crate::error::Result<T>,
+) -> Option<T> {
+    clear_last_error();
+    // SAFETY: the caller passes null or a live handle from frt_instance_open
+    // and allows exclusive access throughout this call.
+    let handle = unsafe { handle.cast::<FrtInstanceHandle>().as_mut() };
+    let handle = report(handle.ok_or("handle is null"))?;
+    report(method(&mut *handle.device))
 }
 
-/// Shared body for the `frt_instance_*` wrappers around fallible,
-/// argument-free `Device` methods: a null handle or an error is recorded
-/// via `set_last_error` and mapped to `-1`, success to `0`.
+fn report<T>(result: Result<T, impl std::fmt::Display>) -> Option<T> {
+    result
+        .map_err(|error| set_last_error(error.to_string()))
+        .ok()
+}
+
 fn instance_method_call(
     handle: *mut c_void,
     method: impl FnOnce(&mut dyn Device) -> crate::error::Result<()>,
 ) -> c_int {
-    clear_last_error();
-    let Some(h) = with_handle_mut(handle) else {
-        return -1;
-    };
-    if let Err(e) = method(&mut *h.device) {
-        set_last_error(e.to_string());
-        return -1;
-    }
-    0
+    update(handle, method).map_or(-1, |()| 0)
 }
 
 thread_local! {
@@ -83,7 +74,7 @@ pub fn clear_last_error() {
     LAST_ERROR.with(|cell| *cell.borrow_mut() = None);
 }
 
-fn to_str<'a>(ptr: *const c_char, field: &str) -> Result<Option<&'a str>, String> {
+fn read_string(ptr: *const c_char, field: &str) -> Result<Option<String>, String> {
     if ptr.is_null() {
         return Ok(None);
     }
@@ -91,7 +82,7 @@ fn to_str<'a>(ptr: *const c_char, field: &str) -> Result<Option<&'a str>, String
     // points to a valid NUL-terminated C string.
     let c = unsafe { CStr::from_ptr(ptr) };
     c.to_str()
-        .map(Some)
+        .map(|value| Some(value.to_owned()))
         .map_err(|e| format!("invalid UTF-8 in {field}: {e}"))
 }
 
@@ -161,31 +152,13 @@ pub extern "C" fn frt_last_error_message() -> *const c_char {
 #[no_mangle]
 pub extern "C" fn frt_instance_open(path: *const c_char, simulator: *const c_char) -> *mut c_void {
     clear_last_error();
-    let path = match to_str(path, "path") {
-        Ok(Some(s)) => s,
-        Ok(None) => {
-            set_last_error("path is null");
-            return std::ptr::null_mut();
-        }
-        Err(e) => {
-            set_last_error(e);
-            return std::ptr::null_mut();
-        }
+    let open = || {
+        let path = read_string(path, "path")?.ok_or("path is null")?;
+        let sim = read_string(simulator, "simulator")?;
+        open_instance(&path, sim.as_deref())
     };
-    let sim = match to_str(simulator, "simulator") {
-        Ok(v) => v,
-        Err(e) => {
-            set_last_error(e);
-            return std::ptr::null_mut();
-        }
-    };
-
-    let device = match open_instance(path, sim) {
-        Ok(d) => d,
-        Err(e) => {
-            set_last_error(e);
-            return std::ptr::null_mut();
-        }
+    let Some(device) = report(open()) else {
+        return std::ptr::null_mut();
     };
     let handle = FrtInstanceHandle { device };
     Box::into_raw(Box::new(handle)).cast::<c_void>()
@@ -213,26 +186,24 @@ pub extern "C" fn frt_instance_set_scalar_bytes(
     value: *const u8,
     size: usize,
 ) -> c_int {
-    clear_last_error();
     if value.is_null() && size != 0 {
         set_last_error("value is null");
         return -1;
     }
-    let bytes = if size == 0 {
-        &[][..]
-    } else {
-        // SAFETY: value is non-null (checked above) and size > 0, and the
-        // caller guarantees [value..value+size) is a valid readable region.
-        unsafe { std::slice::from_raw_parts(value, size) }
-    };
-    let Some(h) = with_handle_mut(handle) else {
-        return -1;
-    };
-    if let Err(e) = h.device.set_scalar_arg(index, bytes) {
-        set_last_error(e.to_string());
+    if size > isize::MAX as usize || value.addr().checked_add(size).is_none() {
+        set_last_error("scalar byte range is too large");
         return -1;
     }
-    0
+    instance_method_call(handle, |device| {
+        let bytes = if size == 0 {
+            &[][..]
+        } else {
+            // SAFETY: the range fits a slice and does not wrap. The caller
+            // guarantees that it is readable until this call returns.
+            unsafe { std::slice::from_raw_parts(value, size) }
+        };
+        device.set_scalar_arg(index, bytes)
+    })
 }
 
 #[no_mangle]
@@ -243,7 +214,6 @@ pub extern "C" fn frt_instance_set_buffer_arg_typed(
     bytes: usize,
     tag: c_int,
 ) -> c_int {
-    clear_last_error();
     if ptr.is_null() && bytes != 0 {
         set_last_error("the buffer pointer is null");
         return -1;
@@ -252,14 +222,9 @@ pub extern "C" fn frt_instance_set_buffer_arg_typed(
         set_last_error(format!("unknown buffer access tag {tag}"));
         return -1;
     };
-    let Some(h) = with_handle_mut(handle) else {
-        return -1;
-    };
-    if let Err(e) = h.device.set_buffer_arg(index, ptr, bytes, access) {
-        set_last_error(e.to_string());
-        return -1;
-    }
-    0
+    instance_method_call(handle, |device| {
+        device.set_buffer_arg(index, ptr, bytes, access)
+    })
 }
 
 #[no_mangle]
@@ -268,23 +233,12 @@ pub extern "C" fn frt_instance_set_stream_arg(
     index: u32,
     shm_path: *const c_char,
 ) -> c_int {
-    clear_last_error();
-    let path = match to_str(shm_path, "shm_path") {
-        Ok(Some(s)) => s,
-        Ok(None) => "",
-        Err(e) => {
-            set_last_error(e);
-            return -1;
-        }
-    };
-    let Some(h) = with_handle_mut(handle) else {
+    let Some(path) = report(read_string(shm_path, "shm_path")) else {
         return -1;
     };
-    if let Err(e) = h.device.set_stream_arg(index, path) {
-        set_last_error(e.to_string());
-        return -1;
-    }
-    0
+    instance_method_call(handle, |device| {
+        device.set_stream_arg(index, path.as_deref().unwrap_or_default())
+    })
 }
 
 /// A UTF-8 name borrowed for the duration of one binding callback.
@@ -315,43 +269,43 @@ pub extern "C" fn frt_instance_bindings(
     inlined: extern "C" fn(*mut c_void, FrtName, u32, FrtName),
     memory: extern "C" fn(*mut c_void, FrtName, u32, u32, FrtName, FrtName, FrtName, FrtName),
 ) -> c_int {
-    clear_last_error();
-    let Some(h) = with_handle_ref(handle) else {
-        return -1;
-    };
-    for port in h.device.host_streams() {
-        stream(
-            context,
-            port.index,
-            port.name.as_str().into(),
-            port.kernel_reads,
-            port.ring
-                .as_ref()
-                .map_or(std::ptr::null(), std::ptr::from_ref),
-        );
-    }
-    for task in h.device.inlined_instances() {
-        inlined(
-            context,
-            task.parent.as_str().into(),
-            task.position,
-            task.name.as_str().into(),
-        );
-    }
-    for port in h.device.memory_crossings() {
-        let channel = |name: &Option<String>| FrtName::from(name.as_deref().unwrap_or_default());
-        memory(
-            context,
-            port.parent.as_str().into(),
-            port.position,
-            port.param,
-            channel(&port.read_requests),
-            channel(&port.read_data),
-            channel(&port.write_requests),
-            channel(&port.write_responses),
-        );
-    }
-    0
+    query(handle, |device| {
+        for port in device.host_streams() {
+            stream(
+                context,
+                port.index,
+                port.name.as_str().into(),
+                port.kernel_reads,
+                port.ring
+                    .as_ref()
+                    .map_or(std::ptr::null(), std::ptr::from_ref),
+            );
+        }
+        for task in device.inlined_instances() {
+            inlined(
+                context,
+                task.parent.as_str().into(),
+                task.position,
+                task.name.as_str().into(),
+            );
+        }
+        for port in device.memory_crossings() {
+            let channel =
+                |name: &Option<String>| FrtName::from(name.as_deref().unwrap_or_default());
+            memory(
+                context,
+                port.parent.as_str().into(),
+                port.position,
+                port.param,
+                channel(&port.read_requests),
+                channel(&port.read_data),
+                channel(&port.write_requests),
+                channel(&port.write_responses),
+            );
+        }
+        0
+    })
+    .unwrap_or(-1)
 }
 
 /// How the instance meets the host's software tasks when it runs only the
@@ -362,15 +316,12 @@ pub extern "C" fn frt_instance_bindings(
 /// software run ends. 0 for any other instance; -1 on an invalid handle.
 #[no_mangle]
 pub extern "C" fn frt_instance_aie_simulation(handle: *const c_void) -> c_int {
-    clear_last_error();
-    let Some(h) = with_handle_ref(handle) else {
-        return -1;
-    };
-    match h.device.aie_simulation() {
+    query(handle, |device| match device.aie_simulation() {
         None => 0,
         Some(crate::device::AieSimulation::Live) => 1,
         Some(crate::device::AieSimulation::Replay) => 2,
-    }
+    })
+    .unwrap_or(-1)
 }
 
 #[no_mangle]
@@ -391,8 +342,7 @@ pub extern "C" fn frt_instance_exec(handle: *mut c_void) -> c_int {
 /// Returns 1 if exec prepared a manual cosim run, 0 otherwise, or -1 for a null handle.
 #[no_mangle]
 pub extern "C" fn frt_instance_cosim_setup_only(handle: *const c_void) -> c_int {
-    clear_last_error();
-    with_handle_ref(handle).map_or(-1, |h| c_int::from(h.device.cosim_setup_only()))
+    query(handle, |device| c_int::from(device.cosim_setup_only())).unwrap_or(-1)
 }
 
 #[no_mangle]
@@ -408,25 +358,14 @@ pub extern "C" fn frt_instance_kill(handle: *mut c_void) -> c_int {
 /// Returns 1 when execution finished, 0 while it is running, or -1 on error.
 #[no_mangle]
 pub extern "C" fn frt_instance_is_finished(handle: *mut c_void) -> c_int {
-    clear_last_error();
-    let Some(h) = with_handle_mut(handle) else {
-        return -1;
-    };
-    match h.device.is_finished() {
-        Ok(done) => i32::from(done),
-        Err(e) => {
-            set_last_error(e.to_string());
-            -1
-        }
-    }
+    update(handle, |device| device.is_finished()).map_or(-1, c_int::from)
 }
 
 /// The launched compute's duration; an invalid handle maps to 0 (the error
 /// is still recorded for `frt_last_error_message`).
 #[no_mangle]
 pub extern "C" fn frt_instance_compute_ns(handle: *mut c_void) -> u64 {
-    clear_last_error();
-    with_handle_ref(handle.cast_const()).map_or(0, |h| h.device.compute_ns())
+    query(handle, |device| device.compute_ns()).unwrap_or(0)
 }
 
 #[cfg(test)]
@@ -521,6 +460,22 @@ mod tests {
             err,
             "unknown simulator `not-a-simulator`; expected `xsim` or `verilator`"
         );
+    }
+
+    #[test]
+    fn impossible_scalar_ranges_never_reach_the_device() {
+        let handle = Box::into_raw(Box::new(FrtInstanceHandle {
+            device: Box::new(ComputeDevice),
+        }))
+        .cast::<c_void>();
+        for (ptr, bytes) in [
+            (std::ptr::from_ref(&0_u8), usize::MAX),
+            (std::ptr::without_provenance(usize::MAX), 2),
+        ] {
+            assert_eq!(frt_instance_set_scalar_bytes(handle, 0, ptr, bytes), -1);
+            assert!(!frt_last_error_message().is_null());
+        }
+        frt_instance_close(handle);
     }
 
     #[test]
