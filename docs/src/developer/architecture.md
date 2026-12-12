@@ -182,11 +182,14 @@ workspaces. It does not depend on compiler engines or the CLI.
 
 The XML reader shared by fast cosimulation and XRT orders kernel arguments
 by numeric ID. IDs may have gaps. Two arguments with the same ID would
-share one host binding, so the reader rejects the package. Both runtimes
-check scalar and memory bindings against the argument kind before changing
-device state. When opening an XO, fast cosimulation resolves each frame
-ring to its argument ID. The ring pump and the PLIO bindings for data and
-frame counts use that ID throughout the run.
+share one host binding, so the reader rejects the package. Fast cosimulation
+uses the XML port to bind M-AXI and AXIS signals and keeps the argument name
+for the host buffer or queue. A case-insensitive match must identify a
+single RTL interface. Both runtimes check scalar and memory bindings
+against the argument kind before changing device state. When opening an
+XO, fast cosimulation resolves each frame ring to its argument ID. The
+ring pump and the PLIO bindings for data and frame counts use that ID
+throughout the run.
 
 `tapa-ir::aie::package` defines the AI Engine simulator manifest and the
 top-level GMIO arguments shared by `tapa-cli` and `frt`. Both package

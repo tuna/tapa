@@ -58,6 +58,9 @@ pub struct ArgSpec {
     pub name: String,
     pub id: u32,
     pub kind: ArgKind,
+    /// Physical bus name from kernel.xml. The logical argument name still
+    /// identifies its host buffer or stream queue.
+    pub port: Option<String>,
     /// C type from kernel.xml, used by XRT to pass a scalar by value.
     pub host_type: String,
     /// Control register as declared by kernel.xml, when present.
@@ -71,6 +74,7 @@ impl ArgSpec {
             id,
             name,
             kind,
+            port: None,
             host_type: String::new(),
             offset: None,
         }

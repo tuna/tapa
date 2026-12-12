@@ -132,6 +132,45 @@ impl Dut {
             .map(|&(width, _)| width)
     }
 
+    /// Vitis HLS can describe `M_AXI_GMEM` in XML and emit `m_axi_gmem` in
+    /// Verilog. Prefer exact spellings. Only a unique declaration can
+    /// establish a different capitalization.
+    fn interface<'a>(&'a self, port: &'a str, suffix: &str) -> &'a str {
+        if self.ports.contains_key(&format!("{port}{suffix}")) {
+            return port;
+        }
+        let mut matches = self
+            .ports
+            .keys()
+            .filter_map(|name| name.strip_suffix(suffix))
+            .filter(|name| name.eq_ignore_ascii_case(port));
+        match (matches.next(), matches.next()) {
+            (Some(name), None) => name,
+            _ => port,
+        }
+    }
+
+    /// One testbench driver can bind an unshared interface directly.
+    fn unique_interfaces<'a>(&'a self, spec: &'a KernelSpec) -> HashMap<u32, &'a str> {
+        let mut owners = HashMap::new();
+        for arg in &spec.args {
+            let Some(port) = &arg.port else { continue };
+            let suffix = match arg.kind {
+                ArgKind::Mmap { .. } => "_ARADDR",
+                ArgKind::Stream { .. } => "_TDATA",
+                ArgKind::Scalar { .. } => continue,
+            };
+            owners
+                .entry(self.interface(port, suffix))
+                .and_modify(|id| *id = None)
+                .or_insert(Some(arg.id));
+        }
+        owners
+            .into_iter()
+            .filter_map(|(port, id)| Some((id?, port)))
+            .collect()
+    }
+
     fn has_peek(&self, name: &str, pins: &HlsPins<'_>) -> bool {
         tapa_protocol::ISTREAM_PORTS
             .iter()
@@ -217,6 +256,7 @@ fn classify_args(
     use names::infer_peek_name;
 
     let pins = dut.pins(spec);
+    let interfaces = dut.unique_interfaces(spec);
     let mut mmaps = vec![];
     let mut scalars = vec![];
     let mut streams_in = vec![];
@@ -234,7 +274,10 @@ fn classify_args(
                     name: arg.name.clone(),
                     ident: (naming.ident)(&arg.name),
                     offset_port: (naming.port)(&pin),
-                    axi: format!("{}{}", tapa_protocol::M_AXI_PREFIX, arg.name),
+                    axi: interfaces.get(&arg.id).map_or_else(
+                        || format!("{}{}", tapa_protocol::M_AXI_PREFIX, arg.name),
+                        |port| (*port).to_owned(),
+                    ),
                     data_width_bytes: (*data_width as usize).div_ceil(8),
                     base_addr: base_addresses.get(&arg.name).copied().unwrap_or(0),
                     reg_offset_lo: offset,
@@ -262,7 +305,10 @@ fn classify_args(
             } => {
                 let w = (*width as usize).div_ceil(8);
                 let axis = *protocol == StreamProtocol::Axis;
-                let base = pins.fifo(&arg.name);
+                let base = interfaces
+                    .get(&arg.id)
+                    .copied()
+                    .unwrap_or_else(|| pins.fifo(&arg.name));
                 let peek = (spec.mode == Mode::Hls && *dir == StreamDir::In)
                     .then(|| pins.fifo(&infer_peek_name(&arg.name)).to_owned())
                     .filter(|cand| dut.has_peek(cand, &pins));
@@ -560,6 +606,25 @@ mod tests {
             HashMap::from([("n_offset".to_owned(), 0x1c_u32)]),
         );
         assert_eq!(classify_offsets(&spec).expect("classify"), vec![0x1c]);
+    }
+
+    #[test]
+    fn xml_buses_bind_dut_pins_without_renaming_host_arguments() {
+        let mut spec = crate::metadata::xo::parse_kernel_xml(
+            r#"<kernel name="Top">
+            <port name="rx" mode="read_only"/>
+            <arg id="0" name="data" addressQualifier="1" port="M_AXI_GMEM"/>
+            <arg id="1" name="source" addressQualifier="4" port="rx"/>
+        </kernel>"#,
+        )
+        .expect("kernel.xml");
+        spec.scalar_register_map.insert("data".into(), 0x10);
+        let dut = Dut::parse("output m_axi_gmem_ARADDR; input rx_TDATA, RX_TDATA;");
+        let (memory, _, streams, _) = classify(&spec, &dut).expect("arguments");
+        assert_eq!(memory[0].name, "data");
+        assert_eq!(memory[0].axi, "m_axi_gmem");
+        assert_eq!(streams[0].name, "source");
+        assert_eq!(streams[0].sig.tdata, "rx_TDATA");
     }
 
     #[test]

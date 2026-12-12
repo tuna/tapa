@@ -325,6 +325,7 @@ fn resolve_arg(port: Option<&PortInfo>, arg: RawArg) -> Result<ArgSpec> {
         name: arg.name,
         id: arg.id,
         kind,
+        port: (!arg.port.is_empty()).then_some(arg.port),
         host_type: arg.c_type,
         offset: arg.offset,
     };
