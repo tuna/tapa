@@ -1,36 +1,36 @@
 #include "roundtrip.h"
 
-void Load(tapa::mmap<vec4i> src, int n, tapa::ostream<vec4i>& dst) {
+void Load(tapa::mmap<vec16i> src, int n, tapa::ostream<vec16i>& dst) {
   for (int i = 0; i < n; ++i) {
     dst.write(src[i]);
   }
 }
 
 [[tapa::target("aie")]]
-void AddOne(tapa::istream<vec4i>& src, tapa::ostream<vec4i>& dst, int n) {
+void AddOne(tapa::istream<vec16i>& src, tapa::ostream<vec16i>& dst, int n) {
   [[tapa::pipeline]] for (int i = 0; i < n; ++i) { dst.write(src.read() + 1); }
 }
 
-void Double(tapa::istream<vec4i>& src, tapa::ostream<vec4i>& dst, int n) {
+void Double(tapa::istream<vec16i>& src, tapa::ostream<vec16i>& dst, int n) {
   [[tapa::pipeline]] for (int i = 0; i < n; ++i) { dst.write(src.read() * 2); }
 }
 
 [[tapa::target("aie")]]
-void AddThree(tapa::istream<vec4i>& src, tapa::ostream<vec4i>& dst, int n) {
+void AddThree(tapa::istream<vec16i>& src, tapa::ostream<vec16i>& dst, int n) {
   [[tapa::pipeline]] for (int i = 0; i < n; ++i) { dst.write(src.read() + 3); }
 }
 
-void Store(tapa::istream<vec4i>& src, tapa::mmap<vec4i> dst, int n) {
+void Store(tapa::istream<vec16i>& src, tapa::mmap<vec16i> dst, int n) {
   for (int i = 0; i < n; ++i) {
     dst[i] = src.read();
   }
 }
 
-void RoundTrip(tapa::mmap<vec4i> src, tapa::mmap<vec4i> dst, int n) {
-  tapa::stream<vec4i> src_q("src_q");
-  tapa::stream<vec4i> plus_one_q("plus_one_q");
-  tapa::stream<vec4i> doubled_q("doubled_q");
-  tapa::stream<vec4i> dst_q("dst_q");
+void RoundTrip(tapa::mmap<vec16i> src, tapa::mmap<vec16i> dst, int n) {
+  tapa::stream<vec16i> src_q("src_q");
+  tapa::stream<vec16i> plus_one_q("plus_one_q");
+  tapa::stream<vec16i> doubled_q("doubled_q");
+  tapa::stream<vec16i> dst_q("dst_q");
 
   tapa::task()
       .invoke(Load, src, n, src_q)

@@ -10,11 +10,14 @@ pub struct BufferEntry {
     pub path: String,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct StreamEntry {
     /// Payload bytes including the EoT/TLAST byte.
     pub dpi_width_bytes: usize,
     pub path: String,
+    /// A hybrid PLIO may carry one host element in several AXIS beats.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub plio: bool,
 }
 
 /// The queues of the host's control-register requests (see

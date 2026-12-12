@@ -311,16 +311,30 @@ impl Port {
         }
         Ok(self.width / u32::BITS)
     }
+
+    /// Width of the PL kernel's AXIS port for this crossing. The PL adapter
+    /// transfers a whole number of beats per element, with no padding.
+    #[must_use]
+    pub fn plio_axis_width(&self) -> Option<u32> {
+        self.aie_plio.map(|limit| plio_beat(self.width, limit))
+    }
+}
+
+/// The widest whole-word beat dividing both an element and the PLIO.
+fn plio_beat(bits: u32, limit: u32) -> u32 {
+    PLIO_WIDTHS
+        .into_iter()
+        .rev()
+        .find(|&w| w <= limit && bits.is_multiple_of(w))
+        .expect("PLIOs carry whole 32-bit words")
 }
 
 impl AieStreamKind {
-    /// PLIO beats have one, two or four words.
-    fn plio(input: bool, bits: u64) -> Self {
-        let width = PLIO_WIDTHS
-            .into_iter()
-            .find(|&width| u64::from(width) >= bits)
-            .expect("checked boundary width");
-        Self::Plio { input, width }
+    fn plio(input: bool, words: u32) -> Self {
+        Self::Plio {
+            input,
+            width: plio_beat(words * u32::BITS, MAX_PLIO_BITS),
+        }
     }
 
     fn net(name: &str, fifo: &InterconnectDefinition, words: u32) -> Result<Self, AieError> {
@@ -331,6 +345,15 @@ impl AieStreamKind {
 }
 
 impl AieStream {
+    /// Bits in each beat at the PL kernel, if this is a PLIO.
+    #[must_use]
+    pub fn plio_axis_width(&self) -> Option<u32> {
+        let AieStreamKind::Plio { width, .. } = self.kind else {
+            return None;
+        };
+        Some(plio_beat(self.words * u32::BITS, width))
+    }
+
     /// A stream argument of a PL-less top, excluding an output's count.
     #[must_use]
     pub fn is_top_frame(&self) -> bool {
@@ -363,7 +386,7 @@ impl AieKernelPort {
 
 /// Legal PLIO beat widths in bits, in ascending order.
 pub const PLIO_WIDTHS: [u32; 3] = [32, 64, 128];
-const MAX_PLIO_BITS: u64 = PLIO_WIDTHS[PLIO_WIDTHS.len() - 1] as u64;
+const MAX_PLIO_BITS: u32 = PLIO_WIDTHS[PLIO_WIDTHS.len() - 1];
 
 impl AiePartition {
     /// The AI Engine partition of `graph`, or `None` when no task is on the
@@ -670,6 +693,13 @@ impl AiePartition {
                     port.ok_or_else(|| missing_stream_port(endpoint, &stream.fifo))?;
                 (&stream.fifo, ctype, bits)
             };
+            if bits != stream.words * u32::BITS {
+                return Err(AieError(format!(
+                    "PLIO `{name}` carries {bits}-bit elements on the PL side and {}-bit \
+                     elements on the AI Engine side",
+                    stream.words * u32::BITS
+                )));
+            }
             top.ports
                 .push(plio_port(name.clone(), input, ctype, bits, width));
         }
@@ -1396,26 +1426,17 @@ impl<'g> Builder<'g> {
             let consumer = endpoint_is_aie(graph, fifo.consumed_by.as_ref());
             (!producer || !consumer).then_some(!producer)
         });
-        let bits = u64::from(aie_port.width);
-        if plio_input.is_some() && bits > MAX_PLIO_BITS {
-            return Err(AieError(format!(
-                "stream `{name}` between the PL and the AI Engine task `{child}` \
-                 carries {bits}-bit elements; a PL↔AI Engine stream carries at most \
-                 {MAX_PLIO_BITS} bits per element, so split it into \
-                 tapa::vec_t<T, 4> elements of 32-bit T"
-            )));
-        }
         let words = aie_port.aie_stream_words(child)?;
         let frame = aie_port.frame;
         let kind = if let Some(input) = plio_input {
-            AieStreamKind::plio(input, bits)
+            AieStreamKind::plio(input, words)
         } else if let Some(fifo) = fifo {
             AieStreamKind::net(name, fifo, words)?
         } else {
             let input = external.is_some_and(|p| p.cat.is_input_stream());
             match self.top_frames {
                 TopFrames::Gmio => AieStreamKind::Gmio { input },
-                TopFrames::Rings => return self.push_ring(child, name, words, frame, input),
+                TopFrames::Rings => return Ok(self.push_ring(name, words, frame, input)),
             }
         };
         Ok(self.push_stream(sanitize_identifier_name(name), name, words, frame, kind))
@@ -1451,8 +1472,8 @@ impl<'g> Builder<'g> {
             let input = pl.cat.is_output_stream();
             let name =
                 sanitize_identifier_name(&scoped_name(path, &format!("{}_{channel}", port.name)));
-            let kind = AieStreamKind::plio(input, u64::from(pl.width));
             let words = pl.width / u32::BITS;
+            let kind = AieStreamKind::plio(input, words);
             Ok::<_, AieError>(self.push_stream(name.clone(), &name, words, None, kind))
         };
         for mover in movers.names() {
@@ -1514,27 +1535,11 @@ impl<'g> Builder<'g> {
         self.streams.len() - 1
     }
 
-    /// The PLIOs of the ring of the PL-less top's stream argument `name`,
-    /// which the AI Engine task `child` reads (`input`) or writes: its
-    /// frames, and for an output its count. The index of the frames'.
-    fn push_ring(
-        &mut self,
-        child: &str,
-        name: &str,
-        words: u32,
-        frame: Option<u32>,
-        input: bool,
-    ) -> Result<usize, AieError> {
-        let bits = u64::from(words) * 32;
-        if bits > MAX_PLIO_BITS {
-            return Err(AieError(format!(
-                "the stream argument `{name}` of the top carries {bits}-bit elements to the AI \
-                 Engine task `{child}`; a PLIO carries at most {MAX_PLIO_BITS} bits per element, \
-                 so split it into tapa::vec_t<T, 4> elements of 32-bit T"
-            )));
-        }
+    /// Add the PLIOs for a top-level frame ring and return the frame
+    /// stream index. An output ring also needs a count stream.
+    fn push_ring(&mut self, name: &str, words: u32, frame: Option<u32>, input: bool) -> usize {
         let mut push = |plio, words, frame, role| {
-            let kind = AieStreamKind::plio(input, u64::from(words) * 32);
+            let kind = AieStreamKind::plio(input, words);
             let index = self.push_stream(plio, name, words, frame, kind);
             self.streams[index].0.ring = Some(role);
             index
@@ -1543,7 +1548,7 @@ impl<'g> Builder<'g> {
         if !input {
             push(ring_count_plio(name), 1, None, RingPlio::Count);
         }
-        Ok(frames)
+        frames
     }
 
     /// Select top-level AI Engine definitions before visiting their
@@ -1725,8 +1730,8 @@ impl<'g> Builder<'g> {
     }
 }
 
-/// The PL top's AXIS port of a PLIO `width` bits wide, named `name`: an
-/// output when the PL produces the stream (`input` to the AI Engine).
+/// The PL top's port carries `width` bits per element through a `plio`-bit
+/// interface. A PL output is an `input` to the AI Engine.
 fn plio_port(name: String, input: bool, ctype: String, width: u32, plio: u32) -> Port {
     Port {
         cat: if input {

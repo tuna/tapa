@@ -12,6 +12,8 @@ pub struct DpiStreamInner {
     pub queue: SharedMemoryQueue,
     /// One full queue token, including any bytes beyond the DPI payload.
     pub bytes: Vec<u8>,
+    /// Next payload byte on a PLIO that transfers several beats per token.
+    pub plio_offset: Option<usize>,
     pub last_istream_valid: bool,
 }
 
@@ -33,6 +35,12 @@ pub enum DpiError {
     ParseError(#[from] serde_json::Error),
     #[error("cannot open the shared-memory segment: {0}")]
     Io(#[from] std::io::Error),
+    #[error("PLIO `{name}` cannot transfer a {element}-byte element in {beat}-byte beats")]
+    PlioWidth {
+        name: String,
+        element: usize,
+        beat: usize,
+    },
 }
 
 impl DpiContext {
@@ -49,6 +57,20 @@ impl DpiContext {
         let mut streams = HashMap::new();
         for (name, entry) in cfg.streams {
             let q = SharedMemoryQueue::open(&entry.path)?;
+            // Both representations carry a separate EoT/TLAST byte. A
+            // regular host queue may have padding, which is never a beat.
+            let split = entry.plio && q.width() != entry.dpi_width_bytes;
+            if split {
+                let element = q.width() - 1;
+                let beat = entry.dpi_width_bytes.saturating_sub(1);
+                if beat == 0 || element == 0 || !element.is_multiple_of(beat) {
+                    return Err(DpiError::PlioWidth {
+                        name,
+                        element,
+                        beat,
+                    });
+                }
+            }
             if crate::stream::stream_debug_enabled() {
                 eprintln!(
                     "frt-dpi: stream '{name}' path={} depth={} width={} dpi_width={}",
@@ -63,6 +85,7 @@ impl DpiContext {
                 DpiStream {
                     inner: Mutex::new(DpiStreamInner {
                         bytes: vec![0; q.width()],
+                        plio_offset: split.then_some(0),
                         queue: q,
                         last_istream_valid: false,
                     }),

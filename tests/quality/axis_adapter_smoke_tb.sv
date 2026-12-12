@@ -26,7 +26,7 @@ module tb #(
     output wire       m_axis_tlast
 );
 
-  axis_to_stream_adapter #(.DATA_WIDTH(DATA_WIDTH)) axis_to_stream (
+  axis_to_stream_adapter #(.DATA_WIDTH(DATA_WIDTH), .AXIS_WIDTH(AXIS_WIDTH)) axis_to_stream (
     .clk(clk),
     .reset(reset),
     .s_axis_tdata(s_axis_tdata),
@@ -38,7 +38,7 @@ module tb #(
     .m_stream_read(m_stream_read)
   );
 
-  stream_to_axis_adapter #(.DATA_WIDTH(DATA_WIDTH)) stream_to_axis (
+  stream_to_axis_adapter #(.DATA_WIDTH(DATA_WIDTH), .AXIS_WIDTH(AXIS_WIDTH)) stream_to_axis (
     .clk(clk),
     .reset(reset),
     .s_stream_din(s_stream_din),

@@ -4,7 +4,7 @@ use crate::metadata::{ArgKind, KernelSpec};
 use frt_shm::config::{BufferEntry, DpiConfig, StreamEntry};
 use frt_shm::{MmapSegment, SharedMemoryQueue};
 use serde::Deserialize as _;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 /// Size of the segment an mmap argument gets before the host binds one.
 ///
@@ -16,7 +16,7 @@ const PLACEHOLDER_BUFFER_BYTES: usize = 1;
 pub struct CosimContext {
     pub buffers: HashMap<String, MmapSegment>,
     pub streams: HashMap<String, SharedMemoryQueue>,
-    pub stream_path_overrides: HashMap<String, String>,
+    pub stream_bindings: BTreeMap<String, StreamEntry>,
     pub base_addresses: HashMap<String, u64>,
     /// A kernel with rings: the host's register requests during the run.
     pub control: Option<std::sync::Arc<Control>>,
@@ -47,7 +47,7 @@ impl CosimContext {
         Ok(Self {
             buffers,
             streams: HashMap::new(),
-            stream_path_overrides: HashMap::new(),
+            stream_bindings: BTreeMap::new(),
             base_addresses,
             control: None,
         })
@@ -56,6 +56,7 @@ impl CosimContext {
     pub fn new(spec: &KernelSpec) -> Result<Self> {
         let mut buffers = HashMap::new();
         let mut streams = HashMap::new();
+        let mut stream_bindings = BTreeMap::new();
         let mut base_addresses = HashMap::new();
 
         let mut mmap_idx = 1u64;
@@ -75,6 +76,18 @@ impl CosimContext {
                     // the MSB of the dout/din FIFO port.
                     let width_bytes = (*width).div_ceil(8) + 1;
                     let q = SharedMemoryQueue::create(&arg.name, *depth, width_bytes)?;
+                    let plio = spec.host_tasks.iter().any(|task| {
+                        matches!(task, tapa_ir::HostTask::Aie { streams, .. }
+                            if streams.iter().flatten().any(|name| name == &arg.name))
+                    });
+                    stream_bindings.insert(
+                        arg.name.clone(),
+                        StreamEntry {
+                            dpi_width_bytes: q.width(),
+                            path: q.path().to_string_lossy().into_owned(),
+                            plio,
+                        },
+                    );
                     streams.insert(arg.name.clone(), q);
                 }
                 ArgKind::Scalar { .. } => {}
@@ -89,7 +102,7 @@ impl CosimContext {
         Ok(Self {
             buffers,
             streams,
-            stream_path_overrides: HashMap::new(),
+            stream_bindings,
             base_addresses,
             control,
         })
@@ -133,13 +146,13 @@ impl CosimContext {
     }
 
     pub fn bind_stream_path(&mut self, name: &str, path: &str) -> Result<()> {
-        if !self.streams.contains_key(name) {
+        let Some(binding) = self.stream_bindings.get_mut(name) else {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::NotFound,
                 format!("the kernel metadata declares no stream argument `{name}`"),
             )
             .into());
-        }
+        };
         if path.is_empty() {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::InvalidInput,
@@ -147,8 +160,7 @@ impl CosimContext {
             )
             .into());
         }
-        self.stream_path_overrides
-            .insert(name.to_owned(), path.to_owned());
+        path.clone_into(&mut binding.path);
         Ok(())
     }
 
@@ -167,23 +179,7 @@ impl CosimContext {
                     )
                 })
                 .collect(),
-            streams: self
-                .streams
-                .iter()
-                .map(|(name, q)| {
-                    (
-                        name.clone(),
-                        StreamEntry {
-                            dpi_width_bytes: q.width(),
-                            path: self
-                                .stream_path_overrides
-                                .get(name)
-                                .cloned()
-                                .unwrap_or_else(|| q.path().to_string_lossy().into_owned()),
-                        },
-                    )
-                })
-                .collect(),
+            streams: self.stream_bindings.clone(),
             control: self.control.as_ref().map(|control| control.entry()),
         };
         serde_json::to_string(&config).expect("DPI configuration is JSON serializable")

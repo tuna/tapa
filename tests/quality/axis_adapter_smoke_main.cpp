@@ -15,8 +15,10 @@ namespace {
 std::unique_ptr<Vtb> top;
 int failures = 0;
 constexpr unsigned kEot = 1u << TEST_DATA_WIDTH;
-constexpr unsigned kAxisBits = ((TEST_DATA_WIDTH + 7) / 8) * 8;
-constexpr unsigned kPadding = ((1u << kAxisBits) - 1) & ~(kEot - 1);
+constexpr unsigned kBeats =
+    (TEST_DATA_WIDTH + TEST_AXIS_WIDTH - 1) / TEST_AXIS_WIDTH;
+constexpr unsigned kMask = (1u << TEST_AXIS_WIDTH) - 1;
+constexpr unsigned kPadding = kMask & ~(kEot - 1);
 
 void check(bool cond, const char* msg) {
   if (!cond) {
@@ -58,45 +60,49 @@ int main(int argc, char** argv) {
   top->reset = 0;
 
   // stream -> AXIS: a write is visible on the AXIS side one cycle later.
-  top->s_stream_din = (kEot | 0x55);
+  const unsigned word = 0x432155 & (kEot - 1);
+  top->s_stream_din = kEot | word;
   top->s_stream_write = 1;
   top->m_axis_tready = 0;
   settle();
   check(top->m_axis_tvalid == 0, "stream_to_axis is registered");
 
   tick();
-  check(top->m_axis_tvalid == 1, "stream_to_axis first beat visible");
-  check((top->m_axis_tlast << TEST_DATA_WIDTH | top->m_axis_tdata) ==
-            (kEot | 0x55),
-        "stream_to_axis first beat payload");
   top->s_stream_write = 0;
-  for (int i = 0; i < 4; ++i) {
+  check(top->m_axis_tvalid, "first beat is visible after one cycle");
+  for (unsigned i = 0; i < kBeats; ++i) {
+    top->m_axis_tready = 0;
+    for (int stall = 0; stall < 4; ++stall) {
+      tick();
+      check(
+          top->m_axis_tvalid && top->m_axis_tlast == (i + 1 == kBeats) &&
+              top->m_axis_tdata == ((word >> (i * TEST_AXIS_WIDTH)) & kMask),
+          "AXIS holds each beat under backpressure with TLAST only at the end");
+    }
+    top->m_axis_tready = 1;
     tick();
-    check(top->m_axis_tvalid && top->m_axis_tlast && top->m_axis_tdata == 0x55,
-          "AXIS payload holds under backpressure with zero padding");
   }
-
-  top->m_axis_tready = 1;
-  tick();
   check(top->m_axis_tvalid == 0, "stream_to_axis drained");
 
-  // AXIS -> stream: a beat is visible on the stream side one cycle later.
-  top->s_axis_tdata = kPadding | 0x11;
-  top->s_axis_tlast = 1;
-  top->s_axis_tvalid = 1;
-  top->m_stream_read = 0;
-  settle();
-  check(top->m_stream_empty_n == 0, "axis_to_stream is registered");
-
-  tick();
-  check(top->m_stream_empty_n == 1, "axis_to_stream first beat visible");
-  check(top->m_stream_dout == (kEot | 0x11),
-        "axis_to_stream first beat payload");
+  // AXIS -> stream: only a complete token is visible, even across stalls.
+  const unsigned reply = 0xabcd11 & (kEot - 1);
+  for (unsigned i = 0; i < kBeats; ++i) {
+    top->s_axis_tdata = kPadding | ((reply >> (i * TEST_AXIS_WIDTH)) & kMask);
+    top->s_axis_tlast = i + 1 == kBeats;
+    top->s_axis_tvalid = 0;
+    tick();
+    top->s_axis_tvalid = 1;
+    settle();
+    check(!top->m_stream_empty_n, "partial element is not readable");
+    tick();
+  }
   top->s_axis_tvalid = 0;
+  check(top->m_stream_empty_n && top->m_stream_dout == (kEot | reply),
+        "axis_to_stream complete element visible");
   for (int i = 0; i < 4; ++i) {
     tick();
-    check(top->m_stream_empty_n && top->m_stream_dout == (kEot | 0x11),
-          "FIFO payload holds under backpressure; input padding is discarded");
+    check(top->m_stream_empty_n && top->m_stream_dout == (kEot | reply),
+          "FIFO holds the unpadded payload under backpressure");
   }
 
   top->m_stream_read = 1;

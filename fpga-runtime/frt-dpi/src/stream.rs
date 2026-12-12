@@ -17,15 +17,51 @@ impl DpiStreamInner {
         buf[n..].fill(0);
     }
 
+    /// A PLIO sends the least significant word first, with TLAST on
+    /// the last word of each element. Hold the token across DPI calls.
+    fn read_axis(&mut self, buf: &mut [u8]) -> bool {
+        if self.plio_offset.unwrap_or(0) == 0 && !self.pop() {
+            return false;
+        }
+        if let Some(offset) = &mut self.plio_offset {
+            let size = buf.len() - 1;
+            let end = *offset + size;
+            let last = end == self.bytes.len() - 1;
+            buf[..size].copy_from_slice(&self.bytes[*offset..end]);
+            buf[size] = u8::from(last);
+            *offset = if last { 0 } else { end };
+        } else {
+            self.copy_to_dpi(buf);
+        }
+        true
+    }
+
     fn push_from_dpi(
         &mut self,
         data: *const u8,
         dpi_width_bytes: usize,
     ) -> Result<bool, &'static str> {
         let n = self.bytes.len().min(dpi_width_bytes);
-        // SAFETY: `data` is a DPI buffer of at least `dpi_width_bytes` bytes;
-        // only its prefix fitting in the host token is accessed.
+        // SAFETY: only the DPI prefix that fits the host token is read.
         let src = unsafe { std::slice::from_raw_parts(data, n) };
+        if let Some(offset) = &mut self.plio_offset {
+            // A single producer owns the queue slot from the first beat
+            // through the last. No partial element is visible to the host.
+            if *offset == 0 && self.queue.is_full() {
+                return Err("the queue is full");
+            }
+            let size = dpi_width_bytes - 1;
+            let end = *offset + size;
+            self.bytes[*offset..end].copy_from_slice(&src[..size]);
+            if end < self.bytes.len() - 1 {
+                *offset = end;
+                return Ok(false);
+            }
+            self.bytes[end] = 0; // PLIO TLAST is never stream EoT.
+            let full = self.queue.try_push_check_full(&self.bytes)?;
+            *offset = 0;
+            return Ok(full);
+        }
         self.bytes[..n].copy_from_slice(src);
         // Clear any extra bytes in a wider host queue.
         self.bytes[n..].fill(0);
@@ -130,13 +166,12 @@ pub fn stream_try_read_impl(ctx: &DpiContext, port: &str, out: *mut u8) -> bool 
     let buf = unsafe { std::slice::from_raw_parts_mut(out, dpi) };
     // pop_into already checks emptiness internally, so calling it directly
     // avoids a redundant pair of atomic loads vs a separate is_empty() check.
-    if !s.pop() {
+    if !s.read_axis(buf) {
         READ_MISS.fetch_add(1, Ordering::Relaxed);
         maybe_report_progress(port, &s.queue);
         maybe_yield();
         return false;
     }
-    s.copy_to_dpi(buf);
     READ_OK.fetch_add(1, Ordering::Relaxed);
     if stream_debug_enabled() {
         eprintln!(
@@ -258,6 +293,7 @@ mod tests {
                 DpiStream {
                     inner: Mutex::new(DpiStreamInner {
                         bytes: vec![0; q.width()],
+                        plio_offset: None,
                         queue: q,
                         last_istream_valid: false,
                     }),
@@ -301,6 +337,27 @@ mod tests {
         ));
         assert_eq!(u32::from_le_bytes(out), 7);
         assert!(stream_can_write_impl(&ctx, "stream_can_write_pop"));
+    }
+
+    #[test]
+    fn plio_publishes_only_whole_elements_under_backpressure() {
+        let port = "multibeat";
+        let ctx = make_ctx_with_stream(port, 1, 13, 5);
+        let stream = &ctx.streams[port].inner;
+        stream.lock().expect("stream lock").plio_offset = Some(0);
+        let beats = [[1, 2, 3, 4, 1], [5, 6, 7, 8, 1], [9, 10, 11, 12, 1]];
+        for beat in &beats {
+            assert!(stream.lock().expect("stream lock").queue.is_empty());
+            assert!(stream_try_write_impl(&ctx, port, beat.as_ptr()));
+        }
+        assert!(!stream_try_write_impl(&ctx, port, beats[0].as_ptr()));
+        for (i, mut expected) in beats.into_iter().enumerate() {
+            let mut out = [0; 5];
+            assert!(stream_try_read_impl(&ctx, port, out.as_mut_ptr()));
+            expected[4] = u8::from(i == 2);
+            assert_eq!(out, expected);
+        }
+        assert!(!stream_try_read_impl(&ctx, port, [0; 5].as_mut_ptr()));
     }
 
     #[test]

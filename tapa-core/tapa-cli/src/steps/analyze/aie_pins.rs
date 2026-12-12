@@ -90,6 +90,14 @@ pub fn apply(graph: &mut Graph, locations: &[AieLocationArg], plios: &[AiePlioAr
                     plio.task
                 ))
             })?;
+        if let Some(previous) = port.aie_plio {
+            if previous != plio.width {
+                return Err(CliError::InvalidArg(format!(
+                    "`{flag}` has conflicting widths {previous} and {}",
+                    plio.width
+                )));
+            }
+        }
         port.aie_plio = Some(plio.width);
     }
     Ok(())
@@ -191,6 +199,7 @@ mod tests {
             ("Load:1,1", None, "not an AI Engine task"),
             ("Mid:1,1", None, "is an upper task"),
             ("Add:1,1", Some("Add.n:64"), "names no single stream port"),
+            ("Add:22,0", Some("Add.a:32"), "conflicting widths 64 and 32"),
         ] {
             let locations = [parse_aie_location(location).expect("tile")];
             let plios: Vec<_> = plio

@@ -118,18 +118,21 @@ fn build_fifo_instance(
 /// A ring PLIO has no HLS declarations. Supply both sides of its adapter.
 pub(super) fn add_plio_adapter(
     mm: &mut MutableModule,
+    task: &tapa_ir::Task,
     name: &str,
-    width: u32,
-    from_aie: bool,
 ) -> Result<(), CodegenError> {
+    let port = task
+        .port(name)
+        .ok_or_else(|| CodegenError::FifoWidthUnresolved(name.to_owned()))?;
+    let from_aie = port.cat.is_input_stream();
     let name = sanitize_array_name(name);
     declare_stream_wires(
         mm,
         &name,
-        crate::stream_wire_width(&name, width)?,
+        crate::stream_wire_width(&name, port.width)?,
         stream_ports(!from_aie),
     )?;
-    let adapter = axis_adapter(mm, &name, width, from_aie, true)?;
+    let adapter = axis_adapter(mm, &name, port.width, from_aie, port.plio_axis_width())?;
     mm.add_instance(adapter);
     Ok(())
 }
@@ -141,15 +144,17 @@ fn axis_adapter(
     name: &str,
     width: u32,
     input: bool,
-    plio: bool,
+    plio_beat: Option<u32>,
 ) -> Result<ModuleInstance, CodegenError> {
+    let plio = plio_beat.is_some();
     let (module, axis_side, stream_side, data, ready) = if input {
         ("axis_to_stream_adapter", "s", "m", Input, Output)
     } else {
         ("stream_to_axis_adapter", "m", "s", Output, Input)
     };
-    let axis_width =
-        tapa_protocol::axis_data_width(width).ok_or_else(|| CodegenError::StreamWidthOverflow {
+    let axis_width = plio_beat
+        .or_else(|| tapa_protocol::axis_data_width(width))
+        .ok_or_else(|| CodegenError::StreamWidthOverflow {
             name: name.to_owned(),
             width,
         })?;
@@ -196,8 +201,12 @@ fn axis_adapter(
         ports.extend(stream);
         ports.extend(axis);
     }
+    let mut params = vec![ParamArg::int("DATA_WIDTH", width)];
+    if axis_width < width {
+        params.push(ParamArg::int("AXIS_WIDTH", axis_width));
+    }
     Ok(ModuleInstance::new(module, format!("tapa_axis_{name}"))
-        .with_params(vec![ParamArg::int("DATA_WIDTH", width)])
+        .with_params(params)
         .with_ports(ports))
 }
 
@@ -368,7 +377,7 @@ fn connect_external(
         }
     }
     let adapter = if axis {
-        let adapter = axis_adapter(mm, &base, port.width, input, port.aie_plio.is_some())?;
+        let adapter = axis_adapter(mm, &base, port.width, input, port.plio_axis_width())?;
         let keep = format!("{base}_TKEEP");
         if !input && mm.inner.find_port(&keep).is_some() {
             let keep_width = port.width.div_ceil(u8::BITS).max(1);
@@ -476,7 +485,7 @@ mod tests {
         let mut mm = MutableModule::from_parsed(
             tapa_rtl::VerilogModule::parse("module m(); endmodule").unwrap(),
         );
-        axis_adapter(&mut mm, name, width, input, false)
+        axis_adapter(&mut mm, name, width, input, None)
             .unwrap()
             .to_string()
     }
@@ -485,10 +494,10 @@ mod tests {
     fn axis_requires_the_byte_aligned_payload_in_the_declared_direction() {
         let header = "module m #(parameter W=40)(input [W-1:0] data_TDATA); endmodule";
         let mut mm = MutableModule::from_parsed(tapa_rtl::VerilogModule::parse(header).unwrap());
-        axis_adapter(&mut mm, "data", 33, true, false).unwrap();
+        axis_adapter(&mut mm, "data", 33, true, None).unwrap();
         for (width, input) in [(41, true), (33, false)] {
             assert!(matches!(
-                axis_adapter(&mut mm, "data", width, input, false),
+                axis_adapter(&mut mm, "data", width, input, None),
                 Err(CodegenError::RtlBuilder(
                     BuilderError::ConflictingDeclaration { .. }
                 ))

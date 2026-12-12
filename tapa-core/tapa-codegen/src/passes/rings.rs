@@ -113,7 +113,7 @@ pub(super) fn instantiate_rings(
         }
         let plain = matches!(channel, Some(RingChannel::Stream(_)));
         if let Some(plio) = &plio {
-            super::fifos::add_plio_adapter(mm, plio, width, !ring.input)?;
+            super::fifos::add_plio_adapter(mm, task, plio)?;
         }
         let mut ports = vec![
             PortArg::signal("clk", HANDSHAKE_CLK),
@@ -156,7 +156,7 @@ pub(super) fn instantiate_rings(
                 .with_ports(ports),
         );
         if plio.is_some() && !ring.input {
-            add_ring_count(mm, ring, &drained)?;
+            add_ring_count(mm, task, ring, &drained)?;
         }
     }
     Ok(())
@@ -183,11 +183,12 @@ fn ring_params(ring: &Ring, width: u32, plain: bool) -> Vec<ParamArg> {
 /// driving the ring's `drained` net from it.
 fn add_ring_count(
     mm: &mut tapa_rtl::mutation::MutableModule,
+    task: &tapa_ir::Task,
     ring: &Ring,
     drained: &str,
 ) -> Result<(), CodegenError> {
     let count = tapa_ir::ring_count_plio(&ring.port);
-    super::fifos::add_plio_adapter(mm, &count, 32, true)?;
+    super::fifos::add_plio_adapter(mm, task, &count)?;
     let [_, kernel_frames, _] = tapa_ir::ring_registers(&ring.port);
     let name = sanitize_array_name(&ring.port);
     let mut ports = vec![

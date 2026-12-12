@@ -4,6 +4,6 @@
 
 #include <tapa.h>
 
-using vec4i = tapa::vec_t<int32_t, 4>;
+using vec16i = tapa::vec_t<int32_t, 16>;
 
-void RoundTrip(tapa::mmap<vec4i> src, tapa::mmap<vec4i> dst, int n);
+void RoundTrip(tapa::mmap<vec16i> src, tapa::mmap<vec16i> dst, int n);

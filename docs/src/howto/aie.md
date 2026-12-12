@@ -7,8 +7,8 @@ connection. Software simulation is unchanged: an AI Engine task runs as an
 ordinary task.
 
 The working example is `tests/functional/aie-vadd/`.
-`tests/functional/aie-roundtrip/` exercises two AIE stages separated by a PL
-stage, covering PL → AIE → PL → AIE → PL data movement.
+`tests/functional/aie-roundtrip/` moves 512-bit vectors through two AI Engine
+stages separated by a PL stage.
 
 ## Marking a task
 
@@ -72,7 +72,7 @@ it just cannot be run through XRT.)
 
 | Construct | On the AI Engine |
 |---|---|
-| `istream`, `ostream`, `istreams`, `ostreams` | Yes. Elements must be a multiple of 32 bits, and at most 128 bits on a stream to or from the PL. |
+| `istream`, `ostream`, `istreams`, `ostreams` | Yes. Elements must be a positive multiple of 32 bits. A PLIO carries a wide element over several [beats](#plio-beats). |
 | `iframes`, `oframes` | Yes: the kernel's buffer ports, filled or drained by DMA; `acquire()` takes the next buffer and its view addresses tile memory directly. Between two AI Engine frame ports the graph connects the buffers, so neighbouring kernels share tile memory and others are joined by DMA. A PL task feeds or drains one through an ordinary `ostream` or `istream`, or through a frame port of its own, whose frame channel sits in the PL kernel's top. See [frame ports](../concepts/streams.md#frame-ports). |
 | `read()`, `write()`, `>>`, `<<`, `read(dst, n)`, `write(src, n)` | Yes, blocking. |
 | `close`, `open`, `eot`, `try_eot`, `TAPA_WHILE_*EOT` | No. AI Engine streams carry no end-of-transmission token: loop over an element count. |
@@ -287,16 +287,27 @@ software ([Hybrid cosimulation](#hybrid-cosimulation));
 | Knob | Where | Effect |
 |---|---|---|
 | `[[tapa::frame(N)]]` | `istream`/`ostream` parameter of a leaf task | The port moves whole frames of `N` elements, and its stream must hold at least one: `tapa analyze` rejects a shallower stream on every target, since the AI Engine fills a frame before its reader sees any of it. On the AI Engine the frames arrive in tile memory, filled by DMA, instead of through the core's stream port. The body is unchanged. A final partial output frame is zero-padded; an input frame releases and discards unused padding when the task returns. On PL the port is an ordinary stream, and on Vitis a stream argument of the top that reaches it moves through a [ring](../concepts/streams.md#frames-from-and-to-the-host). Where both ends of a stream move frames, here or through `tapa::iframes` / `tapa::oframes`, they must agree on `N`. |
-| `tapa analyze --aie-plio TASK.PORT:W` | `istream`, `ostream`, `iframes` or `oframes` port of an AI Engine task | Set the PLIO width `W` of each PL↔AI Engine crossing through this port to 32, 64 or 128 bits. The default rounds the element width up to one of these. |
+| `tapa analyze --aie-plio TASK.PORT:W` | `istream`, `ostream`, `iframes` or `oframes` port of an AI Engine task | Set the PLIO width `W` of each PL↔AI Engine crossing through this port to 32, 64 or 128 bits. The default is the widest of these that divides the element width. |
 | `tapa analyze --aie-location TASK:COL,ROW[,INSTANCE]` | AI Engine leaf task | Pins one kernel to a tile. When the task runs in several instances, `INSTANCE` selects one by its zero-based index in task-graph order, across all parent instances. Repeating the same pin is harmless. Each instance can occupy only one tile and each tile can host only one instance. |
 | `tapa synth --aie-place` | VC1902 (VCK190 or VCK5000) | Assign each remaining kernel to its own tile before compiling the graph. Also available on `tapa compile`. |
+
+### PLIO beats
+
+The stream depth, frame length and loop count all count C++ elements.
+For example, one `tapa::vec_t<int32_t, 16>` takes four 128-bit AXIS beats
+by default, or eight 64-bit beats with `--aie-plio Add.a:64`. A 96-bit
+element takes three 32-bit beats. The PL adapter sends the least significant
+word first, without padding, and delivers an element to a reader only when
+all its beats have arrived. Backpressure can stop a transfer between beats.
 
 A PLIO width can be set on a leaf port or an upper task port that forwards
 the stream. All settings on a single crossing must agree. For example,
 `--aie-plio Add.a:128` selects a 128-bit PLIO wherever `Add.a` reads a
 stream from the PL, including through an upper task. An instance reading
 from another AI Engine task keeps its internal connection. The PL kernel's
-AXIS port keeps the element width. `v++` connects the two interfaces by name.
+AXIS port uses the widest 32-, 64- or 128-bit beat that divides the element
+width and fits the chosen PLIO. If the PLIO is wider, `v++` handles the
+width conversion.
 
 Placement and PLIO widths depend on the device, so they stay out of the
 source; a source annotated for the AI Engine still builds for PL when
@@ -462,9 +473,8 @@ tapa link --package vadd.xo -o vadd.xclbin
   with `aiecompiler --target=hw`, which needs the AI Engine compiler licence,
   and synthesizes only the PL tasks. Each PL↔AI Engine stream becomes an
   AXIS port of the PL kernel named after the stream, and its PLIO runs at the
-  PL kernel clock. It warns about each such stream whose elements are
-  narrower than 128 bits: the PL moves one element per cycle, and only a
-  128-bit PLIO keeps up with an AI Engine stream port.
+  PL kernel clock. TAPA reports the number of AXIS beats per element and
+  warns when the PL transfers fewer than 128 bits per beat.
 
   After a successful hardware AI Engine build, `report.json` and `report.yaml`
   have a root-level `aie` block. It records `tiles_used`, a `plio_map` with each

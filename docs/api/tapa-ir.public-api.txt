@@ -893,6 +893,7 @@ pub tapa_ir::aie::AieStream::words: u32
 impl tapa_ir::aie::AieStream
 pub fn tapa_ir::aie::AieStream::frame_words(&self) -> core::result::Result<core::option::Option<u32>, tapa_ir::aie::AieError>
 pub fn tapa_ir::aie::AieStream::is_top_frame(&self) -> bool
+pub fn tapa_ir::aie::AieStream::plio_axis_width(&self) -> core::option::Option<u32>
 impl core::clone::Clone for tapa_ir::aie::AieStream
 pub fn tapa_ir::aie::AieStream::clone(&self) -> tapa_ir::aie::AieStream
 impl core::cmp::Eq for tapa_ir::aie::AieStream
@@ -3079,6 +3080,8 @@ pub tapa_ir::port::Port::width: u32
 impl tapa_ir::port::Port
 pub fn tapa_ir::port::Port::kernel_arg_count(&self, tapa_ir::target::Target) -> u32
 pub fn tapa_ir::port::Port::kernel_arg_names(&self, tapa_ir::target::Target) -> impl core::iter::traits::exact_size::ExactSizeIterator<Item = alloc::string::String> + core::iter::traits::double_ended::DoubleEndedIterator
+impl tapa_ir::port::Port
+pub fn tapa_ir::port::Port::plio_axis_width(&self) -> core::option::Option<u32>
 impl core::clone::Clone for tapa_ir::port::Port
 pub fn tapa_ir::port::Port::clone(&self) -> tapa_ir::port::Port
 impl core::cmp::Eq for tapa_ir::port::Port
@@ -5162,6 +5165,7 @@ pub tapa_ir::AieStream::words: u32
 impl tapa_ir::aie::AieStream
 pub fn tapa_ir::aie::AieStream::frame_words(&self) -> core::result::Result<core::option::Option<u32>, tapa_ir::aie::AieError>
 pub fn tapa_ir::aie::AieStream::is_top_frame(&self) -> bool
+pub fn tapa_ir::aie::AieStream::plio_axis_width(&self) -> core::option::Option<u32>
 impl core::clone::Clone for tapa_ir::aie::AieStream
 pub fn tapa_ir::aie::AieStream::clone(&self) -> tapa_ir::aie::AieStream
 impl core::cmp::Eq for tapa_ir::aie::AieStream
@@ -6490,6 +6494,8 @@ pub tapa_ir::Port::width: u32
 impl tapa_ir::port::Port
 pub fn tapa_ir::port::Port::kernel_arg_count(&self, tapa_ir::target::Target) -> u32
 pub fn tapa_ir::port::Port::kernel_arg_names(&self, tapa_ir::target::Target) -> impl core::iter::traits::exact_size::ExactSizeIterator<Item = alloc::string::String> + core::iter::traits::double_ended::DoubleEndedIterator
+impl tapa_ir::port::Port
+pub fn tapa_ir::port::Port::plio_axis_width(&self) -> core::option::Option<u32>
 impl core::clone::Clone for tapa_ir::port::Port
 pub fn tapa_ir::port::Port::clone(&self) -> tapa_ir::port::Port
 impl core::cmp::Eq for tapa_ir::port::Port

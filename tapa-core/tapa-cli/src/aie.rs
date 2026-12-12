@@ -251,9 +251,7 @@ pub fn dir(work_dir: &Path, name: &str) -> Utf8PathBuf {
     crate::util::utf8(work_dir.join("aie").join(name))
 }
 
-/// Warns about each PL↔AI Engine stream whose elements are narrower than
-/// one 128-bit PLIO beat. The PL moves one element per cycle, and only a
-/// 128-bit PLIO keeps up with the AI Engine stream port at the other end.
+/// Warn about a crossing that cannot use a full 128-bit PL beat.
 pub fn warn_narrow_boundaries(partition: &AiePartition) {
     // A write acknowledgement is one word, which no element type widens.
     let responses: std::collections::BTreeSet<usize> = partition
@@ -272,12 +270,11 @@ pub fn warn_narrow_boundaries(partition: &AiePartition) {
         if responses.contains(&index) || stream.ring == Some(tapa_ir::RingPlio::Count) {
             continue;
         }
-        let bits = u64::from(stream.words) * 32;
-        if matches!(stream.kind, tapa_ir::AieStreamKind::Plio { .. }) && bits < 128 {
+        if let Some(bits) = stream.plio_axis_width().filter(|&bits| bits < 128) {
             log::warn!(
                 "AI Engine boundary stream `{}` moves {bits} bits per PL cycle, {}% of a \
-                 128-bit PLIO; carry tapa::vec_t<T, 4> elements of 32-bit T across the \
-                 boundary for the full rate",
+                 128-bit PLIO. For full width, use a 128-bit PLIO and elements whose \
+                 width is a multiple of 128 bits",
                 stream.fifo,
                 bits * 100 / 128
             );
@@ -308,10 +305,14 @@ pub fn report_crossings(partition: &AiePartition) {
         } else {
             ("AI Engine -> PL", "drains")
         };
+        let bits = stream.words * u32::BITS;
+        let beat = stream.plio_axis_width().expect("PLIO");
         log::info!(
-            "{direction}: stream `{}` {verb} kernel {} through a {width}-bit PLIO",
+            "{direction}: stream `{}` {verb} kernel {} through a {width}-bit PLIO \
+             ({bits}-bit elements, {} AXIS beat(s) per element)",
             stream.fifo,
-            kernels.join(", ")
+            kernels.join(", "),
+            bits / beat
         );
     }
 }

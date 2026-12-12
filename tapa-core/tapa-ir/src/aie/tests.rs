@@ -285,6 +285,7 @@ fn plio_widths_follow_only_the_instances_on_each_crossing() {
     for (name, width) in [("a_q", 128), ("c_q", 32)] {
         let port = pl.tasks["Top"].port(name).expect("PL crossing");
         assert_eq!((port.width, port.aie_plio), (64, Some(width)));
+        assert_eq!(port.plio_axis_width(), Some(width.min(64)));
     }
     // Both Inc instances carry the settings. The net between them has
     // no PLIO, so its ends' different settings cannot conflict.
@@ -437,7 +438,7 @@ fn unsupported_shapes_are_rejected_with_the_reason() {
         );
         vadd(&add, bits)
     };
-    for bits in [16, 24, 48] {
+    for bits in [16, 24, 48, u32::MAX] {
         let mut g = design(bits);
         let err = AiePartition::derive(&g, TopFrames::Gmio).expect_err("partial word");
         assert!(err.0.contains("multiple of 32 bits"), "{err}");
@@ -448,10 +449,6 @@ fn unsupported_shapes_are_rejected_with_the_reason() {
         );
         g.tasks.get_mut("Add").expect("adder").synth = SynthTarget::Hls;
         g.validate().expect("unrestricted PL stream width");
-    }
-    for bits in [256, u32::MAX] {
-        let err = AiePartition::derive(&design(bits), TopFrames::Gmio).expect_err("wide boundary");
-        assert!(err.0.contains("at most 128 bits"), "{err}");
     }
 
     // The two-word net would wrap to zero, silently dropping its depth.

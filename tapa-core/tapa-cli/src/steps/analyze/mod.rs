@@ -135,7 +135,8 @@ pub struct AnalyzeArgs {
     pub aie_locations: Vec<AieLocationArg>,
 
     /// Set the PLIO width of an AI Engine boundary stream to 32, 64 or
-    /// 128 bits. The default rounds the element width up to one of these.
+    /// 128 bits. The default is the widest of these that divides the
+    /// element width. A wide element uses several beats.
     /// Repeatable. Ports forwarding the same crossing must agree.
     #[arg(long = "aie-plio", value_name = "TASK.PORT:WIDTH", value_parser = parse_aie_plio)]
     pub aie_plios: Vec<AiePlioArg>,

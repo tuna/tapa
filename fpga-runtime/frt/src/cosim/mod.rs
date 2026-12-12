@@ -1244,7 +1244,7 @@ mod tests {
         dev.ctx = CosimContext {
             buffers: HashMap::new(),
             streams: HashMap::new(),
-            stream_path_overrides: HashMap::new(),
+            stream_bindings: std::collections::BTreeMap::new(),
             base_addresses: HashMap::new(),
             control: None,
         };
@@ -1342,9 +1342,9 @@ mod tests {
             .expect("declared stream binds outside resume mode");
         assert_eq!(
             dev.ctx
-                .stream_path_overrides
+                .stream_bindings
                 .get(&stream_name)
-                .map(String::as_str),
+                .map(|binding| binding.path.as_str()),
             Some("/dev/shm/host_s"),
         );
 

@@ -53,7 +53,10 @@ trap 'rm -rf "${tmp}"' EXIT
 # delay controls to schedule. That keeps the generated code buildable by the
 # CI image's gcc-7 (Verilator's --timing output needs C++20 coroutines, and
 # the generated verilated.mk hard-codes `CXX = c++`).
-for width in 8 17; do
+# A byte, a padded element, and three beats per element.
+for shape in 8:8 17:24 24:8; do
+  width="${shape%:*}"
+  beat="${shape#*:}"
   "${VERILATOR}" \
     --cc \
     --exe \
@@ -70,7 +73,8 @@ for width in 8 17; do
     --Mdir "${tmp}/obj_dir" \
     --top-module tb \
     -GDATA_WIDTH="${width}" \
-    -CFLAGS "-DTEST_DATA_WIDTH=${width}"
+    -GAXIS_WIDTH="${beat}" \
+    -CFLAGS "-DTEST_DATA_WIDTH=${width} -DTEST_AXIS_WIDTH=${beat}"
 
   "${tmp}/obj_dir/Vtb"
 done

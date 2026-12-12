@@ -55,7 +55,9 @@ pub(super) fn build_kernel_xml_ports(
             out.push(KernelXmlPort {
                 name,
                 category,
-                width: width.unwrap_or(port.width),
+                width: width
+                    .or_else(|| port.plio_axis_width())
+                    .unwrap_or(port.width),
                 port: String::new(),
                 ctype: ctype.clone(),
             });

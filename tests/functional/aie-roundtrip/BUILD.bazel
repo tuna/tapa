@@ -32,7 +32,7 @@ aie_sim_test(
     top_name = "RoundTrip",
 )
 
-# Hybrid cosimulation: the PL tasks in xsim, both AIE stages in software.
+# Exercise different beat counts in both directions on each invocation.
 sh_test(
     name = "aie-roundtrip-hybrid",
     size = "enormous",
@@ -44,6 +44,8 @@ sh_test(
         "$(rootpath roundtrip.cpp)",
         "xilinx_vck190_base_202520_1",
         "RoundTrip",
+        "--aie-plio=AddOne.src:64",
+        "--aie-plio=AddThree.dst:32",
     ],
     data = [
         "roundtrip.cpp",
