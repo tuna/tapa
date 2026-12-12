@@ -402,52 +402,11 @@ impl AiePartition {
             !endpoint_is_aie(&pl, fifo.produced_by.as_ref())
                 || !endpoint_is_aie(&pl, fifo.consumed_by.as_ref())
         });
-        for stream in &self.streams {
-            let AieStreamKind::Plio { input, width } = stream.kind else {
-                continue;
-            };
-            if let Some(role) = stream.ring {
-                project_ring_plio(&mut top, stream, role, input, width)?;
-                continue;
-            }
-            let Some(fifo) = top.fifos.get_mut(&stream.fifo) else {
-                continue;
-            };
-            fifo.depth = None;
-            let role = if input {
-                fifo.consumed_by = None;
-                EndpointRole::Producer
-            } else {
-                fifo.produced_by = None;
-                EndpointRole::Consumer
-            };
-            let endpoint = pl.fifo_endpoint(&top, &stream.fifo, role).ok_or_else(|| {
-                AieError(format!(
-                    "the PL side of stream `{}` is not connected",
-                    stream.fifo
-                ))
-            })?;
-            let pl_port = endpoint_port(endpoint, &stream.fifo)?;
-            top.ports.push(plio_port(
-                stream.fifo.clone(),
-                input,
-                pl_port.ctype.clone(),
-                pl_port.width,
-                width,
-            ));
-        }
-        // Only original PL tasks conflict with memory on the AI Engine.
-        // Record their first use before the movers join the top.
-        let mut owners = BTreeMap::new();
-        for (child, _, _, arg) in top.arguments() {
-            if let Some(name) = arg.name().filter(|_| arg.cat.is_mmap_like()) {
-                owners
-                    .entry(name.to_owned())
-                    .or_insert_with(|| child.to_owned());
-            }
-        }
+        // Record only original PL owners, before movers join the top.
+        let ports = ScopePorts::new(&pl, &top);
+        self.project_plios(&ports, &mut top)?;
         for (kernel, _, port, memory) in self.memories() {
-            if let Some(child) = owners.get(&memory.memory) {
+            if let Some(child) = ports.memories.get(&memory.memory) {
                 return Err(AieError(format!(
                     "the memory `{}` is bound to the async_mmap port `{port}` of the AI Engine \
                      kernel `{kernel}` and to the PL task `{child}`; nothing orders their \
@@ -481,6 +440,56 @@ impl AiePartition {
         pl.tasks.retain(|_, task| task.synth != SynthTarget::Aie);
         pl.tasks.insert(graph.top.clone(), top);
         Ok(pl)
+    }
+
+    /// The PL kernel exposes an AXIS port for each PLIO. A ring's
+    /// original top argument also records the leaf frame it moves.
+    fn project_plios(&self, ports: &ScopePorts<'_>, top: &mut Task) -> Result<(), AieError> {
+        for stream in &self.streams {
+            let AieStreamKind::Plio { input, width } = stream.kind else {
+                continue;
+            };
+            let (name, ctype, bits) = if let Some(role) = stream.ring {
+                top.fifos.remove(&stream.fifo);
+                let arg = top
+                    .ports
+                    .iter_mut()
+                    .find(|p| p.name == stream.fifo)
+                    .ok_or_else(|| {
+                        AieError(format!("the top has no argument `{}`", stream.fifo))
+                    })?;
+                match role {
+                    RingPlio::Frames => {
+                        arg.frame = stream.frame;
+                        (&stream.name, arg.ctype.clone(), arg.width)
+                    }
+                    RingPlio::Count => (&stream.name, "uint32_t".to_string(), 32),
+                }
+            } else {
+                let Some(fifo) = top.fifos.get_mut(&stream.fifo) else {
+                    continue;
+                };
+                fifo.depth = None;
+                let role = if input {
+                    fifo.consumed_by = None;
+                    EndpointRole::Producer
+                } else {
+                    fifo.produced_by = None;
+                    EndpointRole::Consumer
+                };
+                let endpoint = fifo.endpoint(role).ok_or_else(|| {
+                    AieError(format!(
+                        "the PL side of stream `{}` is not connected",
+                        stream.fifo
+                    ))
+                })?;
+                let pl_port = ports.stream(&stream.fifo, role, endpoint)?;
+                (&stream.fifo, pl_port.ctype.clone(), pl_port.width)
+            };
+            top.ports
+                .push(plio_port(name.clone(), input, ctype, bits, width));
+        }
+        Ok(())
     }
 
     /// Memory ports in kernel and parameter order, shared by PL and host lowering.
@@ -1372,19 +1381,23 @@ impl<'g> Builder<'g> {
     /// A declared FIFO shadows a forwarded port. A depthless endpoint
     /// on the port itself keeps the binding from its enclosing scope.
     fn bind_nets(&mut self, def: &'g Task, scope: &mut Scope<'g>) -> Result<(), AieError> {
-        let graph = self.graph;
+        if def.fifos.is_empty() {
+            return Ok(());
+        }
+        let ports = ScopePorts::new(self.graph, def);
         for (fifo_name, fifo) in &def.fifos {
             if fifo.depth.is_none() && scope.bindings.contains_key(fifo_name.as_str()) {
                 continue;
             }
-            let Some(endpoint) = graph
-                .fifo_endpoint(def, fifo_name, EndpointRole::Producer)
-                .or_else(|| graph.fifo_endpoint(def, fifo_name, EndpointRole::Consumer))
-            else {
+            let (role, endpoint) = if let Some(producer) = &fifo.produced_by {
+                (EndpointRole::Producer, producer)
+            } else if let Some(consumer) = &fifo.consumed_by {
+                (EndpointRole::Consumer, consumer)
+            } else {
                 continue;
             };
-            let aie_port = endpoint_port(endpoint, fifo_name)?;
-            let words = aie_port.aie_stream_words(&endpoint.reference.0)?;
+            let aie_port = ports.stream(fifo_name, role, endpoint)?;
+            let words = aie_port.aie_stream_words(&endpoint.0)?;
             let frame = aie_port.frame;
             let stream = self.push_stream(
                 sanitize_identifier_name(&scoped_name(&self.path, fifo_name)),
@@ -1479,39 +1492,6 @@ impl<'g> Builder<'g> {
     }
 }
 
-/// A PL-less top's ring PLIO in its PL kernel `top`: an AXIS port beside
-/// the ring of the argument, which takes the frame of the kernel port the
-/// argument reaches. The argument's stream to that kernel is gone with it.
-fn project_ring_plio(
-    top: &mut Task,
-    stream: &AieStream,
-    role: RingPlio,
-    input: bool,
-    width: u32,
-) -> Result<(), AieError> {
-    top.fifos.remove(&stream.fifo);
-    let arg = top
-        .ports
-        .iter_mut()
-        .find(|port| port.name == stream.fifo)
-        .ok_or_else(|| AieError(format!("the top has no argument `{}`", stream.fifo)))?;
-    let (ctype, port_width) = match role {
-        RingPlio::Frames => {
-            arg.frame = stream.frame;
-            (arg.ctype.clone(), arg.width)
-        }
-        RingPlio::Count => ("uint32_t".to_string(), 32),
-    };
-    top.ports.push(plio_port(
-        stream.name.clone(),
-        input,
-        ctype,
-        port_width,
-        width,
-    ));
-    Ok(())
-}
-
 /// The PL top's AXIS port of a PLIO `width` bits wide, named `name`: an
 /// output when the PL produces the stream (`input` to the AI Engine).
 fn plio_port(name: String, input: bool, ctype: String, width: u32, plio: u32) -> Port {
@@ -1535,16 +1515,53 @@ fn plio_port(name: String, input: bool, ctype: String, width: u32, plio: u32) ->
     }
 }
 
-fn endpoint_port<'a>(endpoint: crate::FifoEndpoint<'a>, fifo: &str) -> Result<&'a Port, AieError> {
-    endpoint
-        .binding
-        .and_then(|binding| binding.port)
-        .ok_or_else(|| {
-            AieError(format!(
-                "the task `{}` has no port bound to stream `{fifo}`",
-                endpoint.reference.0
-            ))
-        })
+/// First binding per end and per memory argument, in graph order.
+/// A stream array can bind many FIFOs to a single child invocation.
+#[derive(Default)]
+struct ScopePorts<'g> {
+    producers: BTreeMap<String, Option<&'g Port>>,
+    consumers: BTreeMap<String, Option<&'g Port>>,
+    memories: BTreeMap<String, String>,
+}
+
+impl<'g> ScopePorts<'g> {
+    fn new(graph: &'g TaskGraph, parent: &Task) -> Self {
+        let mut ports = Self::default();
+        for (child, index, port, arg) in parent.arguments() {
+            if let Some((name, role)) = arg.stream_endpoint() {
+                let end = parent.fifos.get(name).and_then(|fifo| fifo.endpoint(role));
+                if end.is_some_and(|end| end.0 == child && end.1 as usize == index) {
+                    role.select(&mut ports.producers, &mut ports.consumers)
+                        .entry(name.to_owned())
+                        .or_insert_with(|| graph.tasks.get(child)?.port(port));
+                }
+            } else if let Some(name) = arg.name().filter(|_| arg.cat.is_mmap_like()) {
+                ports
+                    .memories
+                    .entry(name.to_owned())
+                    .or_insert_with(|| child.to_owned());
+            }
+        }
+        ports
+    }
+
+    fn stream(
+        &self,
+        name: &str,
+        role: EndpointRole,
+        endpoint: &EndpointRef,
+    ) -> Result<&'g Port, AieError> {
+        role.select(&self.producers, &self.consumers)
+            .get(name)
+            .copied()
+            .flatten()
+            .ok_or_else(|| {
+                AieError(format!(
+                    "the task `{}` has no port bound to stream `{name}`",
+                    endpoint.0
+                ))
+            })
+    }
 }
 
 /// The stream port `port` of `task` (a channel name like `a[2]` resolves to
