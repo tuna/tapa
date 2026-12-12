@@ -1115,6 +1115,7 @@ pub mod tapa_ir::clock
 pub enum tapa_ir::clock::ClockPeriodError
 pub tapa_ir::clock::ClockPeriodError::NotANumber(alloc::string::String)
 pub tapa_ir::clock::ClockPeriodError::OutOfRange(alloc::string::String)
+pub tapa_ir::clock::ClockPeriodError::ZeroTarget
 impl core::clone::Clone for tapa_ir::clock::ClockPeriodError
 pub fn tapa_ir::clock::ClockPeriodError::clone(&self) -> tapa_ir::clock::ClockPeriodError
 impl core::cmp::Eq for tapa_ir::clock::ClockPeriodError
@@ -1168,6 +1169,7 @@ pub fn tapa_ir::clock::ClockPeriod::from_nanoseconds_str(&str) -> core::result::
 pub const fn tapa_ir::clock::ClockPeriod::from_picoseconds(u64) -> Self
 pub fn tapa_ir::clock::ClockPeriod::nanoseconds(self) -> f64
 pub const fn tapa_ir::clock::ClockPeriod::picoseconds(self) -> u64
+pub fn tapa_ir::clock::ClockPeriod::require_target(self) -> core::result::Result<Self, tapa_ir::clock::ClockPeriodError>
 impl core::clone::Clone for tapa_ir::clock::ClockPeriod
 pub fn tapa_ir::clock::ClockPeriod::clone(&self) -> tapa_ir::clock::ClockPeriod
 impl core::cmp::Eq for tapa_ir::clock::ClockPeriod
@@ -5429,6 +5431,7 @@ pub fn tapa_ir::clock::ClockPeriod::from_nanoseconds_str(&str) -> core::result::
 pub const fn tapa_ir::clock::ClockPeriod::from_picoseconds(u64) -> Self
 pub fn tapa_ir::clock::ClockPeriod::nanoseconds(self) -> f64
 pub const fn tapa_ir::clock::ClockPeriod::picoseconds(self) -> u64
+pub fn tapa_ir::clock::ClockPeriod::require_target(self) -> core::result::Result<Self, tapa_ir::clock::ClockPeriodError>
 impl core::clone::Clone for tapa_ir::clock::ClockPeriod
 pub fn tapa_ir::clock::ClockPeriod::clone(&self) -> tapa_ir::clock::ClockPeriod
 impl core::cmp::Eq for tapa_ir::clock::ClockPeriod

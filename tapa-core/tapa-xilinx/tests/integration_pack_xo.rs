@@ -120,7 +120,7 @@ fn live_pack_xo_roundtrips_vadd_rtl() {
         .hdl_dir(hdl_dir)
         .device_info(DeviceInfo {
             part_num: "xcu250-figd2104-2L-e".into(),
-            clock_period: "3.33".into(),
+            clock_period: tapa_ir::ClockPeriod::from_picoseconds(3330),
         })
         .kernel_xml(kernel_xml_args())
         .kernel_out_path(xo_out)

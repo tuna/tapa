@@ -10,13 +10,14 @@ use camino::Utf8PathBuf;
 use quick_xml::events::Event;
 use quick_xml::Reader;
 use std::io::Read;
+use tapa_ir::ClockPeriod;
 
 use crate::error::{Result, XilinxError};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DeviceInfo {
     pub part_num: String,
-    pub clock_period: String,
+    pub clock_period: ClockPeriod,
 }
 
 /// Local-name helper: strips any namespace prefix.
@@ -53,6 +54,10 @@ fn attr_value(e: &quick_xml::events::BytesStart<'_>, name: &str) -> Result<Optio
 /// and `v++` wires the kernel to the default. This is resilient to
 /// different nesting depths (e.g. root `platform` vs root `component`).
 pub fn parse_hpfm_xml(xml: &[u8]) -> Result<DeviceInfo> {
+    read_device(xml, None)
+}
+
+fn read_device(xml: &[u8], clock_override: Option<ClockPeriod>) -> Result<DeviceInfo> {
     let mut reader = Reader::from_reader(xml);
     reader.config_mut().trim_text(true);
 
@@ -105,23 +110,27 @@ pub fn parse_hpfm_xml(xml: &[u8]) -> Result<DeviceInfo> {
         buf.clear();
     }
 
-    let clock_period = default_clock
-        .and_then(|id| periods.get(&id).cloned())
-        .or_else(|| periods.get("0").cloned());
-    match (part_num, clock_period) {
-        (Some(part_num), Some(clock_period)) => Ok(DeviceInfo {
-            part_num,
-            clock_period,
-        }),
-        (None, _) => Err(XilinxError::DeviceConfig {
-            path: Utf8PathBuf::new(),
-            detail: "the platform XML does not declare a part number".into(),
-        }),
-        (_, None) => Err(XilinxError::DeviceConfig {
-            path: Utf8PathBuf::new(),
-            detail: "the platform XML does not declare a clock period".into(),
-        }),
-    }
+    let invalid = |detail: String| XilinxError::DeviceConfig {
+        path: Utf8PathBuf::new(),
+        detail,
+    };
+    let part_num = part_num
+        .ok_or_else(|| invalid("the platform XML does not declare a part number".into()))?;
+    let default = default_clock.as_deref().unwrap_or("0");
+    let period = periods
+        .get(default)
+        .or_else(|| periods.get("0"))
+        .ok_or_else(|| invalid("the platform XML does not declare a clock period".into()))?;
+    // Only the selected clock is a kernel target. An explicit override
+    // takes precedence over the platform's default.
+    let clock_period = clock_override
+        .map_or_else(|| ClockPeriod::from_nanoseconds_str(period), Ok)
+        .and_then(ClockPeriod::require_target)
+        .map_err(|e| invalid(e.to_string()))?;
+    Ok(DeviceInfo {
+        part_num,
+        clock_period,
+    })
 }
 
 /// Parse an `.xpfm`-adjacent ZIP (`.xsa` / `.dsa`) that holds one
@@ -266,22 +275,21 @@ pub fn platform_is_versal(platform_path: &Utf8PathBuf) -> Result<bool> {
 pub fn parse_device_info(
     platform_path: &Utf8PathBuf,
     part_num_override: Option<&str>,
-    clock_period_override: Option<&str>,
+    clock_period_override: Option<ClockPeriod>,
 ) -> Result<DeviceInfo> {
     let archive_path = platform_archive(platform_path)?;
     let bytes = std::fs::read(&archive_path)?;
-    let mut info = parse_xpfm(&bytes).map_err(|e| match e {
-        XilinxError::DeviceConfig { detail, .. } => XilinxError::DeviceConfig {
-            path: archive_path.clone(),
-            detail,
-        },
-        other => other,
-    })?;
+    let mut info = archive_hpfm(&bytes)
+        .and_then(|xml| read_device(&xml, clock_period_override))
+        .map_err(|e| match e {
+            XilinxError::DeviceConfig { detail, .. } => XilinxError::DeviceConfig {
+                path: archive_path.clone(),
+                detail,
+            },
+            other => other,
+        })?;
     if let Some(p) = part_num_override {
         info.part_num = p.to_string();
-    }
-    if let Some(c) = clock_period_override {
-        info.clock_period = c.to_string();
     }
     Ok(info)
 }
@@ -315,14 +323,14 @@ mod tests {
     fn parses_hpfm_without_namespace() {
         let info = parse_hpfm_xml(HPFM_NO_NS.as_bytes()).unwrap();
         assert_eq!(info.part_num, "xcu250-figd2104-2L-e");
-        assert_eq!(info.clock_period, "3.333");
+        assert_eq!(info.clock_period.picoseconds(), 3333);
     }
 
     #[test]
     fn parses_hpfm_with_xd_prefix() {
         let info = parse_hpfm_xml(HPFM_XD.as_bytes()).unwrap();
         assert_eq!(info.part_num, "xcu250-figd2104-2L-e");
-        assert_eq!(info.clock_period, "3.333");
+        assert_eq!(info.clock_period.picoseconds(), 3333);
     }
 
     #[test]
@@ -338,7 +346,23 @@ mod tests {
           </xd:systemClocks>
         </xd:platformInfo>"#;
         let info = parse_hpfm_xml(xml.as_bytes()).unwrap();
-        assert_eq!(info.clock_period, "3.200000");
+        assert_eq!(info.clock_period.picoseconds(), 3200);
+    }
+
+    #[test]
+    fn selected_platform_clock_must_survive_picosecond_rounding() {
+        let xml = HPFM_XD.replace("3.333", "0.0001");
+        let clock = ClockPeriod::from_picoseconds(3200);
+        assert!(matches!(
+            parse_hpfm_xml(xml.as_bytes()),
+            Err(XilinxError::DeviceConfig { .. })
+        ));
+        assert_eq!(
+            read_device(xml.as_bytes(), Some(clock))
+                .unwrap()
+                .clock_period,
+            clock
+        );
     }
 
     #[test]
@@ -372,7 +396,7 @@ mod tests {
         let zip = build_xpfm_zip(HPFM_XD);
         let info = parse_xpfm(&zip).unwrap();
         assert_eq!(info.part_num, "xcu250-figd2104-2L-e");
-        assert_eq!(info.clock_period, "3.333");
+        assert_eq!(info.clock_period.picoseconds(), 3333);
     }
 
     #[test]

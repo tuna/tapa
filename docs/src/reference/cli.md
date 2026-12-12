@@ -64,7 +64,7 @@ documented for those three stages.
 | `--output FILE` / `-o FILE` | Output path (default: `work.xo`, or `work.zip` for the `xilinx-hls` and `xilinx-slash` targets and for a top on the AI Engine with no PL kernel); a missing `.xo` or `.zip` suffix is appended. |
 | `--part-num PART` | Target FPGA part number (e.g., `xcu250-figd2104-2L-e`). |
 | `--platform PLATFORM` / `-p PLATFORM` | Vitis platform name. Alternative to `--part-num`. |
-| `--clock-period NS` | Target clock period in nanoseconds. |
+| `--clock-period NS` | Target clock period in nanoseconds. It must stay positive when rounded to whole picoseconds. |
 | `--cflags FLAG` / `-c FLAG` | Compiler flag for the kernel (e.g., `-Iinclude`). Repeat the flag for multiple. |
 | `--target {xilinx-vitis,xilinx-slash,xilinx-hls}` | Output target (default: `xilinx-vitis`). Also takes `TASK:TARGET` mappings, see `analyze`. |
 | `-j N` / `--jobs N` | Number of parallel HLS jobs. |
@@ -153,7 +153,7 @@ This stage can run on a remote host via `--remote-host`.
 
 | Flag | Description |
 |------|-------------|
-| `--clock-period NS` | Target clock period in nanoseconds. Derived from `--platform` if not set explicitly; required when only `--part-num` is given. |
+| `--clock-period NS` | Target clock period in nanoseconds. Defaults to the platform clock and is required with `--part-num` alone. The selected period must stay positive when rounded to whole picoseconds. |
 | `--skip-aie` | Build only the PL half of a design with AI Engine tasks, without compiling the AI Engine graph; the `.xo` then serves hybrid cosimulation. Rejected for a top on the AI Engine with no PL kernel; on a VCK5000, the PL kernel TAPA builds for such a top's rings is its PL half. |
 | `--aie-only` | Build only the hardware AI Engine graph. Requires an AI Engine partition and conflicts with `--skip-aie`; does not run HLS, RTL codegen, post-synthesis utilization, or PL timing reporting. |
 | `-j N` / `--jobs N` | Number of parallel HLS and post-synthesis jobs (default: the host's available parallelism). |

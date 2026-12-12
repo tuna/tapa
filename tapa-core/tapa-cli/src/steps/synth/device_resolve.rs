@@ -8,7 +8,7 @@
 use camino::Utf8PathBuf;
 use std::path::Path;
 
-use tapa_ir::{ClockPeriod, Target};
+use tapa_ir::Target;
 use tapa_xilinx::{
     find_slash_platform, parse_device_info as xilinx_parse_device_info, DeviceInfo, SLASH_PLATFORMS,
 };
@@ -28,8 +28,6 @@ use super::SynthArgs;
 /// before the SLASH target existed.
 pub(super) fn resolve_device_info(args: &SynthArgs, target: Target) -> Result<DeviceInfo> {
     let part_override = args.part_num.as_deref();
-    let clock_override_owned = args.clock_period.map(|c| c.to_string());
-    let clock_override = clock_override_owned.as_deref();
 
     if let Some(platform) = args.platform.as_deref() {
         // The SLASH shells have no `.xpfm` on disk, so the typed table
@@ -53,9 +51,7 @@ pub(super) fn resolve_device_info(args: &SynthArgs, target: Target) -> Result<De
             }
             return Ok(DeviceInfo {
                 part_num: shell.part_num.to_string(),
-                clock_period: clock_override
-                    .unwrap_or(shell.default_clock_period)
-                    .to_string(),
+                clock_period: args.clock_period.unwrap_or(shell.default_clock_period),
             });
         }
         if target == Target::XilinxSlash {
@@ -71,13 +67,11 @@ pub(super) fn resolve_device_info(args: &SynthArgs, target: Target) -> Result<De
                  been installed, e.g., in `/opt/xilinx/platforms`?",
             ))
         })?;
-        let info = xilinx_parse_device_info(&resolved, part_override, clock_override)?;
-        ClockPeriod::from_nanoseconds_str(&info.clock_period).map_err(|error| {
-            CliError::InvalidArg(format!(
-                "platform `{platform}` provides an invalid target: {error}"
-            ))
-        })?;
-        return Ok(info);
+        return Ok(xilinx_parse_device_info(
+            &resolved,
+            part_override,
+            args.clock_period,
+        )?);
     }
 
     if target == Target::XilinxSlash {
@@ -94,7 +88,7 @@ pub(super) fn resolve_device_info(args: &SynthArgs, target: Target) -> Result<De
                 .to_string(),
         ));
     };
-    let Some(clock_period) = clock_override else {
+    let Some(clock_period) = args.clock_period else {
         return Err(CliError::InvalidArg(
             "cannot determine the target clock period; please either specify \
              `--platform` so the target clock period can be extracted from it, or \
@@ -104,7 +98,7 @@ pub(super) fn resolve_device_info(args: &SynthArgs, target: Target) -> Result<De
     };
     Ok(DeviceInfo {
         part_num: part_num.to_string(),
-        clock_period: clock_period.to_string(),
+        clock_period,
     })
 }
 
@@ -189,7 +183,7 @@ mod tests {
         ]);
         let info = resolve_device_info(&args, Target::XilinxVitis).expect("must resolve");
         assert_eq!(info.part_num, "xcvu37p-fsvh2892-2L-e");
-        assert_eq!(info.clock_period, "3.33");
+        assert_eq!(info.clock_period.picoseconds(), 3330);
     }
 
     #[test]
@@ -225,14 +219,14 @@ mod tests {
         let args = parse_synth(&["--platform", "slash_v80_service"]);
         let info = resolve_device_info(&args, Target::XilinxSlash).expect("must resolve");
         assert_eq!(info.part_num, V80_PART);
-        assert_eq!(info.clock_period, "3.33");
+        assert_eq!(info.clock_period.picoseconds(), 3330);
     }
 
     #[test]
     fn slash_platform_clock_override_wins_over_the_table_default() {
         let args = parse_synth(&["--platform", "slash_v80_service", "--clock-period", "5"]);
         let info = resolve_device_info(&args, Target::XilinxSlash).expect("must resolve");
-        assert_eq!(info.clock_period, "5");
+        assert_eq!(info.clock_period.picoseconds(), 5000);
     }
 
     #[test]

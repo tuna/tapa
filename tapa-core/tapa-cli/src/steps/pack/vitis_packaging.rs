@@ -35,8 +35,9 @@ pub(super) fn pack_vitis(args: &PackArgs, ctx: &CliContext, state: &WorkState) -
     // Keep state validation ahead of custom-RTL overlays: malformed persisted
     // state must not mutate the canonical RTL tree before packaging fails.
     resolve_top_task(&state.graph)?;
-    let (_, clock_period) = resolve_device_settings(&ctx.work_dir, &state.flow)?;
-    let target_mhz = tapa_xilinx::tools::vitis::target_frequency_mhz(clock_period.nanoseconds())?;
+    let device = resolve_device_settings(&ctx.work_dir, &state.flow)?;
+    let target_mhz =
+        tapa_xilinx::tools::vitis::target_frequency_mhz(device.clock_period.nanoseconds())?;
 
     let work = &ctx.work_dir;
     let hdl_dir = work.join("rtl");
@@ -221,7 +222,7 @@ fn prepare_package_inputs(
     let state_root = report_work_dir
         .or_else(|| rtl_dir.parent())
         .unwrap_or(rtl_dir);
-    let (part_num, clock_period) = resolve_device_settings(state_root, flow)?;
+    let device = resolve_device_settings(state_root, flow)?;
     let top_m_axi_bases = top_rtl_m_axi_bases(rtl_dir, &design.top)?;
     let mut kernel_ports = build_kernel_xml_ports(&top_task.ports, &top_m_axi_bases);
     let rings = design.rings();
@@ -247,10 +248,7 @@ fn prepare_package_inputs(
     Ok(PackageXoInputs::builder()
         .top_name(design.top.clone())
         .hdl_dir(crate::util::utf8(rtl_dir))
-        .device_info(DeviceInfo {
-            part_num,
-            clock_period: clock_period.to_string(),
-        })
+        .device_info(device)
         .m_axi_params(m_axi_param_block(&kernel_ports))
         .kernel_xml(KernelXmlArgs {
             top_name: design.top.clone(),
@@ -286,7 +284,7 @@ fn resolve_top_task(design: &Design) -> Result<&tapa_ir::Task> {
     })
 }
 
-fn resolve_device_settings(work_dir: &Path, flow: &FlowSettings) -> Result<(String, ClockPeriod)> {
+fn resolve_device_settings(work_dir: &Path, flow: &FlowSettings) -> Result<DeviceInfo> {
     let state_path = crate::state::work::path_in(work_dir);
     let missing = |field: &str| CliError::MissingState {
         name: format!("`{field}` (run `synth` first to populate it)"),
@@ -300,7 +298,10 @@ fn resolve_device_settings(work_dir: &Path, flow: &FlowSettings) -> Result<(Stri
             "synthesized target clock period is zero; rerun `tapa synth`".to_string(),
         ));
     }
-    Ok((part_num, clock_period))
+    Ok(DeviceInfo {
+        part_num,
+        clock_period,
+    })
 }
 
 /// The M-AXI ports the top RTL declares, by base name, each with the width

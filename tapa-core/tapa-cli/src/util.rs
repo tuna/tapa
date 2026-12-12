@@ -21,18 +21,9 @@ pub fn shell_quote(arg: &str) -> String {
     }
 }
 
-/// Parse a `--clock-period` flag: nanoseconds in decimal. A *target* period
-/// must be positive — zero has no frequency to synthesize for — which is
-/// stricter than [`ClockPeriod`] itself, since a measured period of zero is
-/// a legitimate reading.
-pub fn parse_clock_period(value: &str) -> Result<ClockPeriod, String> {
-    let period = ClockPeriod::from_nanoseconds_str(value).map_err(|error| error.to_string())?;
-    if period == ClockPeriod::ZERO {
-        return Err(format!(
-            "clock period must be greater than zero, got `{value}`"
-        ));
-    }
-    Ok(period)
+/// Parse a synthesis target in decimal nanoseconds.
+pub fn parse_clock_period(value: &str) -> Result<ClockPeriod, tapa_ir::clock::ClockPeriodError> {
+    ClockPeriod::from_nanoseconds_str(value)?.require_target()
 }
 
 /// Convert a path to a [`Utf8PathBuf`] via a lossy conversion. The

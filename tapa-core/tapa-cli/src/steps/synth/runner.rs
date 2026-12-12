@@ -34,10 +34,7 @@ pub fn run_native(args: &SynthArgs, ctx: &CliContext, runner: &dyn ToolRunner) -
         None => Vec::new(),
     };
     let device = resolve_device_info(args, state.graph.target)?;
-    // The vendor tools speak nanoseconds in text; this is the one place
-    // that reading becomes our own typed quantity.
-    let clock_period = ClockPeriod::from_nanoseconds_str(&device.clock_period)
-        .map_err(|error| CliError::InvalidArg(format!("invalid synthesis target: {error}")))?;
+    let clock_period = device.clock_period;
     // Persist invalidation before either build. A graph-only rebuild may
     // reuse PL results only for the exact same device and requested clock.
     if !args.aie_only

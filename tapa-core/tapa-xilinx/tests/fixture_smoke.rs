@@ -45,7 +45,7 @@ fn fixture_hpfm_parses() {
     let xml = std::fs::read(testdata("sample.hpfm")).unwrap();
     let info = parse_hpfm_xml(&xml).unwrap();
     assert_eq!(info.part_num, "xcu250-figd2104-2L-e");
-    assert_eq!(info.clock_period, "3.333");
+    assert_eq!(info.clock_period.picoseconds(), 3333);
 }
 
 #[test]
@@ -69,7 +69,7 @@ fn xpfm_fixture_parses() {
     let bytes = std::fs::read(testdata("sample.xpfm")).unwrap();
     let info = tapa_xilinx::parse_xpfm(&bytes).unwrap();
     assert_eq!(info.part_num, "xcu250-figd2104-2L-e");
-    assert_eq!(info.clock_period, "3.333");
+    assert_eq!(info.clock_period.picoseconds(), 3333);
 }
 
 #[test]

@@ -27,6 +27,9 @@ pub enum ClockPeriodError {
     /// The number was negative, infinite, or NaN.
     #[error("clock period must be a finite, non-negative number of nanoseconds, got `{0}`")]
     OutOfRange(String),
+    /// Rounding to picoseconds left no period for a target clock.
+    #[error("target clock period must be greater than zero")]
+    ZeroTarget,
 }
 
 impl ClockPeriod {
@@ -43,6 +46,14 @@ impl ClockPeriod {
     #[must_use]
     pub const fn picoseconds(self) -> u64 {
         self.0
+    }
+
+    /// A measured period can be zero, a synthesis target cannot.
+    pub fn require_target(self) -> Result<Self, ClockPeriodError> {
+        match self {
+            Self::ZERO => Err(ClockPeriodError::ZeroTarget),
+            period => Ok(period),
+        }
     }
 
     /// Nanoseconds, for vendor tools that want a float.

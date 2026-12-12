@@ -223,7 +223,7 @@ mod tests {
             .hdl_dir(hdl_dir)
             .device_info(DeviceInfo {
                 part_num: "xcu250-figd2104-2L-e".into(),
-                clock_period: "3.33".into(),
+                clock_period: tapa_ir::ClockPeriod::from_picoseconds(3330),
             })
             .kernel_xml(KernelXmlArgs {
                 top_name: "k".into(),
