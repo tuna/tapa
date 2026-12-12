@@ -203,7 +203,7 @@ pub fn instrument_task(
                 .ports
                 .retain(|pin| !tapa_rtl::module::is_input_peek_port(task, &pin.name));
         } else {
-            frames::thread_views(ctx.design, module, task);
+            frames::thread_views(ctx.design, module, task)?;
         }
     }
     let mut control = match control {

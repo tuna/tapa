@@ -69,7 +69,12 @@ pub(super) fn child_mmaps(inputs: &TaskStageInputs) -> BTreeMap<&str, ChildMmaps
 }
 
 impl ChildMmap<'_> {
-    pub(super) fn add_bridge(&self, module: &mut MutableModule, bridge: &Bridge, reset: &Expr) {
+    pub(super) fn add_bridge(
+        &self,
+        module: &mut MutableModule,
+        bridge: &Bridge,
+        reset: &Expr,
+    ) -> Result<(), tapa_rtl::BuilderError> {
         let base = async_mmap::bridge_base_from_m_axi_prefix(&self.prefix);
         // Shared memories have one bridge per slave. Direct memories keep
         // the floorplanned name and bypass the pipeline for pruned channels.
@@ -78,7 +83,7 @@ impl ChildMmap<'_> {
         } else {
             self.parent
         };
-        bridge.add_signals(module, base);
+        bridge.add_signals(module, base)?;
         module.add_instance(
             bridge.instance(
                 base,
@@ -90,6 +95,7 @@ impl ChildMmap<'_> {
                 reset.clone(),
             ),
         );
+        Ok(())
     }
 
     pub(super) fn pad_ids(&self, module: &mut MutableModule) {

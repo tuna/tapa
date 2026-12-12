@@ -20,11 +20,10 @@ use tapa_protocol::{
     frame_signal_width, frame_signals, stream_ports, FrameSignal, PortDir, StreamPort,
     FRAME_BANK_BITS, HANDSHAKE_CLK, HANDSHAKE_RST, ISTREAM_PORTS, OSTREAM_PORTS,
 };
-use tapa_rtl::builder::{ContinuousAssign, Expr, ModuleInstance, ParamArg, PortArg};
+use tapa_rtl::builder::{Expr, ModuleInstance, ParamArg, PortArg};
 use tapa_rtl::module::sanitize_array_name;
 use tapa_rtl::mutation::MutableModule;
-use tapa_rtl::port::Width;
-use tapa_rtl::signal::{Signal, SignalKind::Wire};
+use tapa_rtl::BuilderError;
 
 use crate::error::CodegenError;
 use crate::state::ModuleTable;
@@ -216,10 +215,10 @@ pub(super) fn declare_frame_channel_wires(
     name: &str,
     channel: &FrameChannel,
     split: bool,
-) {
+) -> Result<(), BuilderError> {
     let base = sanitize_array_name(name);
     let elements = |mm: &mut MutableModule, wires: &str, pins: &[StreamPort]| {
-        super::fifos::declare_stream_wires(mm, wires, channel.copy_width, pins);
+        super::fifos::declare_stream_wires(mm, wires, channel.copy_width, pins)
     };
     for (view, cat) in [
         (channel.shape.producer_view, ArgCategory::Oframes),
@@ -227,7 +226,7 @@ pub(super) fn declare_frame_channel_wires(
     ] {
         if !view {
             if !split {
-                elements(mm, &base, stream_ports(cat.is_output_stream()));
+                elements(mm, &base, stream_ports(cat.is_output_stream()))?;
             }
             continue;
         }
@@ -237,25 +236,25 @@ pub(super) fn declare_frame_channel_wires(
             } else {
                 frame_signal_width(signal, channel.data_width, channel.shape.frame)
             };
-            let wire_name = frame_wire(name, cat, suffix);
-            let _ = mm.add_signal(Signal::new(&wire_name, Wire, Width::bits(width)));
+            mm.require_wire(frame_wire(name, cat, suffix), width)?;
         }
     }
     if !split {
-        return;
+        return Ok(());
     }
-    elements(mm, &base, OSTREAM_PORTS);
-    elements(mm, &base, ISTREAM_PORTS);
+    elements(mm, &base, OSTREAM_PORTS)?;
+    elements(mm, &base, ISTREAM_PORTS)?;
     for part in channel.parts(true) {
         let (_, _, half) = layout(name, channel, part);
         if part == Part::Send {
-            elements(mm, &half, ISTREAM_PORTS);
+            elements(mm, &half, ISTREAM_PORTS)?;
             join_streams(mm, &half, &base);
         } else {
-            elements(mm, &half, OSTREAM_PORTS);
+            elements(mm, &half, OSTREAM_PORTS)?;
             join_streams(mm, &base, &half);
         }
     }
+    Ok(())
 }
 
 /// Move elements from the stream read on the wires `from` (`_dout`,
@@ -264,18 +263,19 @@ pub(super) fn declare_frame_channel_wires(
 pub(super) fn join_streams(mm: &mut MutableModule, from: &str, to: &str) {
     let signal = |base: &str, suffix: &str| Expr::ident(format!("{base}{suffix}"));
     let moves = || Expr::logical_and(signal(from, "_empty_n"), signal(to, "_full_n"));
-    mm.add_assign(ContinuousAssign::new(
-        signal(to, "_din"),
-        signal(from, "_dout"),
-    ));
-    mm.add_assign(ContinuousAssign::new(signal(to, "_write"), moves()));
-    mm.add_assign(ContinuousAssign::new(signal(from, "_read"), moves()));
+    mm.drive(format!("{to}_din"), signal(from, "_dout"));
+    mm.drive(format!("{to}_write"), moves());
+    mm.drive(format!("{from}_read"), moves());
 }
 
 /// Replace the stream ports of the upper task that carry a view
 /// (see [`TaskGraph::view_frame`]) with that view's frame-port signals,
 /// which its tasks bind straight through.
-pub(super) fn thread_views(graph: &TaskGraph, mm: &mut MutableModule, task: &Task) {
+pub(super) fn thread_views(
+    graph: &TaskGraph,
+    mm: &mut MutableModule,
+    task: &Task,
+) -> Result<(), BuilderError> {
     // Bindings name each channel of an array separately. Only a channel
     // forwarded to a view changes interface, even in a mixed array.
     let mut views = BTreeMap::<&str, Vec<_>>::new();
@@ -292,12 +292,18 @@ pub(super) fn thread_views(graph: &TaskGraph, mm: &mut MutableModule, task: &Tas
     // Keep the upper task's declaration order independent of its invocations.
     for port in &task.ports {
         for (name, frame) in views.remove(port.name.as_str()).unwrap_or_default() {
-            thread_view(mm, name, port, frame);
+            thread_view(mm, name, port, frame)?;
         }
     }
+    Ok(())
 }
 
-fn thread_view(mm: &mut MutableModule, name: &str, port: &tapa_ir::Port, frame: u32) {
+fn thread_view(
+    mm: &mut MutableModule,
+    name: &str,
+    port: &tapa_ir::Port,
+    frame: u32,
+) -> Result<(), BuilderError> {
     let data = stream_ports(port.cat.is_output_stream())
         .iter()
         .filter_map(|pin| mm.inner.get_port_of(name, pin.suffix))
@@ -311,9 +317,5 @@ fn thread_view(mm: &mut MutableModule, name: &str, port: &tapa_ir::Port, frame: 
     for name in stale {
         mm.remove_port(&name);
     }
-    let mut ports = Vec::new();
-    crate::template::add_frames_ports(&mut ports, name, port.cat, port.width, frame);
-    for port in ports {
-        let _ = mm.add_port(port);
-    }
+    crate::template::frame_ports(name, port, frame).try_for_each(|port| mm.require_port(port))
 }

@@ -61,22 +61,15 @@ fn add_streams(ports: &mut Vec<Port>, port: &tapa_ir::Port) {
     }
 }
 
-pub fn add_frames_ports(
-    ports: &mut Vec<Port>,
-    name: &str,
-    cat: ArgCategory,
-    width: u32,
-    frame: u32,
-) {
+pub fn frame_ports(name: &str, port: &tapa_ir::Port, frame: u32) -> impl Iterator<Item = Port> {
     let name = sanitize_array_name(name);
-    for &(suffix, dir, signal) in frame_signals(cat.is_output_stream()) {
-        let width = frame_signal_width(signal, width, frame);
-        ports.push(Port::new(
-            format!("{name}{suffix}"),
-            dir.into(),
-            Width::bits(width),
-        ));
-    }
+    let width = port.width;
+    frame_signals(port.cat.is_output_stream())
+        .iter()
+        .map(move |&(suffix, dir, signal)| {
+            let bits = frame_signal_width(signal, width, frame);
+            Port::new(format!("{name}{suffix}"), dir.into(), Width::bits(bits))
+        })
 }
 
 fn add_async_mmap_ports(ports: &mut Vec<Port>, name: &str, data_width: u32) {
@@ -130,13 +123,11 @@ pub fn task_shell(name: &str, task: &Task) -> Result<MutableModule, CodegenError
             | ArgCategory::Istreams
             | ArgCategory::Ostream
             | ArgCategory::Ostreams => add_streams(&mut ports, task_port),
-            ArgCategory::Iframes | ArgCategory::Oframes => add_frames_ports(
-                &mut ports,
+            ArgCategory::Iframes | ArgCategory::Oframes => ports.extend(frame_ports(
                 &task_port.name,
-                task_port.cat,
-                task_port.width,
+                task_port,
                 task_port.frame.unwrap_or(1),
-            ),
+            )),
             ArgCategory::AsyncMmap => {
                 add_async_mmap_ports(&mut ports, &task_port.name, task_port.width);
             }

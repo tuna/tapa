@@ -14,11 +14,14 @@ use super::frames::{
 use tapa_protocol::{
     stream_ports, PortDir, StreamPort, HANDSHAKE_CLK, HANDSHAKE_RST, ISTREAM_PORTS, OSTREAM_PORTS,
 };
-use tapa_rtl::builder::{ContinuousAssign, Expr, ModuleInstance, ParamArg, PortArg};
+use tapa_rtl::builder::{Expr, ModuleInstance, ParamArg, PortArg};
 use tapa_rtl::module::sanitize_array_name;
 use tapa_rtl::mutation::MutableModule;
-use tapa_rtl::port::{Port, Width};
-use tapa_rtl::signal::{Signal, SignalKind::Wire};
+use tapa_rtl::port::{
+    Direction::{Input, Output},
+    Port, Width,
+};
+use tapa_rtl::BuilderError;
 
 /// Index the physical top's stream routes once, before any task is rewritten.
 /// A split frame channel pipelines its copy stream between the two halves.
@@ -115,106 +118,91 @@ fn build_fifo_instance(
         .with_ports(fifo_port_args(&name))
 }
 
-/// Build an AXIS-to-stream or stream-to-AXIS adapter instance.
-///
-/// Inputs write the stream. A PLIO supplies its own TLAST connection.
-fn build_axis_adapter(
-    fifo_name: &str,
-    data_width: u32,
-    is_input: bool,
-    tlast: Option<Expr>,
-) -> ModuleInstance {
-    let fifo_name = sanitize_array_name(fifo_name);
-    let (module_name, axis_side, stream_side) = if is_input {
-        ("axis_to_stream_adapter", "s", "m")
-    } else {
-        ("stream_to_axis_adapter", "m", "s")
-    };
-    let instance_name = format!("tapa_axis_{fifo_name}");
-    let mut ports = vec![
-        PortArg::signal("clk", HANDSHAKE_CLK),
-        PortArg::signal("reset", HANDSHAKE_RST),
-    ];
-    let pin = |name: &str, signal| PortArg::new(format!("{axis_side}_axis_{name}"), signal);
-    let wire = |suffix: &str| Expr::ident(format!("{fifo_name}_{suffix}"));
-    let axis = [
-        pin("tdata", wire("TDATA")),
-        pin("tvalid", wire("TVALID")),
-        pin("tready", wire("TREADY")),
-        pin("tlast", tlast.unwrap_or_else(|| wire("TLAST"))),
-    ];
-    let stream = stream_ports(!is_input).iter().map(|pin| {
-        let suffix = pin.suffix;
-        PortArg::signal(
-            format!("{stream_side}_stream{suffix}"),
-            format!("{fifo_name}{suffix}"),
-        )
-    });
-    if is_input {
-        ports.extend(axis);
-        ports.extend(stream);
-    } else {
-        ports.extend(stream);
-        ports.extend(axis);
-    }
-    ModuleInstance::new(module_name, instance_name)
-        .with_params(vec![ParamArg::int("DATA_WIDTH", data_width)])
-        .with_ports(ports)
-}
-
-/// The AXIS ports of the PLIO `name`, `width` bits, in the top `mm`, and its
-/// adapter onto a stream of the same name: `{name}_dout/_empty_n/_read`
-/// from the AI Engine, `{name}_din/_full_n/_write` toward it.
-pub(super) fn add_plio_adapter(mm: &mut MutableModule, name: &str, width: u32, from_aie: bool) {
+/// A ring PLIO has no HLS declarations. Supply both sides of its adapter.
+pub(super) fn add_plio_adapter(
+    mm: &mut MutableModule,
+    name: &str,
+    width: u32,
+    from_aie: bool,
+) -> Result<(), CodegenError> {
     let name = sanitize_array_name(name);
     declare_stream_wires(
         mm,
         &name,
-        tapa_protocol::stream_data_wire_width(width).expect("ring PLIO width is at most 512 bits"),
+        crate::stream_wire_width(&name, width)?,
         stream_ports(!from_aie),
-    );
-    add_axis_adapter(mm, &name, width, from_aie, true);
+    )?;
+    add_axis_adapter(mm, &name, width, from_aie, true)
 }
 
-/// A PLIO has no corresponding HLS port. Supply its AXIS pins and
-/// translate between the two conventions for TLAST.
-fn add_axis_adapter(mm: &mut MutableModule, name: &str, width: u32, input: bool, plio: bool) {
-    // PLIO beats carry TLAST so a lone 32-bit word need not wait for
-    // another in the upsizer. This marks a beat, never stream termination.
-    let tlast = if plio {
-        add_plio_axis_ports(mm, name, width, input);
-        if input {
-            Some(Expr::lit("1'b0"))
-        } else {
-            let unused = format!("{name}_eot_unused");
-            let _ = mm.add_signal(Signal::new(&unused, Wire, None));
-            mm.drive(format!("{name}_TLAST"), Expr::lit("1'b1"));
-            Some(Expr::ident(unused))
-        }
+/// Check existing HLS pins and supply the missing PLIO pins in connection
+/// order. The adapter's FIFO carries payload bits plus end-of-transmission.
+fn add_axis_adapter(
+    mm: &mut MutableModule,
+    name: &str,
+    width: u32,
+    input: bool,
+    plio: bool,
+) -> Result<(), CodegenError> {
+    let (module, axis_side, stream_side, data, ready) = if input {
+        ("axis_to_stream_adapter", "s", "m", Input, Output)
     } else {
-        None
+        ("stream_to_axis_adapter", "m", "s", Output, Input)
     };
-    mm.add_instance(build_axis_adapter(name, width, input, tlast));
-}
-
-/// The AXIS ports of a top-level stream wired to an AI Engine PLIO; the
-/// kernel reads the stream when `is_input`.
-fn add_plio_axis_ports(mm: &mut MutableModule, fifo_name: &str, width: u32, is_input: bool) {
-    use tapa_rtl::port::Direction::{Input, Output};
-    let base = sanitize_array_name(fifo_name);
-    let (data, ready) = if is_input {
-        (Input, Output)
-    } else {
-        (Output, Input)
-    };
-    for port in [
-        Port::new(format!("{base}_TDATA"), data, Width::bits(width)),
-        Port::new(format!("{base}_TVALID"), data, None),
-        Port::new(format!("{base}_TREADY"), ready, None),
-        Port::new(format!("{base}_TLAST"), data, None),
+    let axis_width =
+        tapa_protocol::axis_data_width(width).ok_or_else(|| CodegenError::StreamWidthOverflow {
+            name: name.to_owned(),
+            width,
+        })?;
+    let mut axis = Vec::new();
+    for (suffix, direction, bits) in [
+        ("TDATA", data, axis_width),
+        ("TVALID", data, 1),
+        ("TREADY", ready, 1),
+        ("TLAST", data, 1),
     ] {
-        let _ = mm.add_port(port);
+        let wire = format!("{name}_{suffix}");
+        if plio || mm.inner.find_port(&wire).is_some() {
+            mm.require_port(Port::new(&wire, direction, Width::bits(bits)))?;
+        }
+        // A PLIO marks every beat with TLAST, never a stream termination.
+        let value = match (plio, input, suffix) {
+            (true, true, "TLAST") => Expr::lit("1'b0"),
+            (true, false, "TLAST") => {
+                let unused = format!("{name}_eot_unused");
+                mm.require_wire(&unused, 1)?;
+                mm.drive(wire, Expr::lit("1'b1"));
+                Expr::ident(unused)
+            }
+            _ => Expr::ident(wire),
+        };
+        let pin = format!("{axis_side}_axis_{}", suffix.to_ascii_lowercase());
+        axis.push(PortArg::new(pin, value));
     }
+    let stream = stream_ports(!input).iter().map(|pin| {
+        let suffix = pin.suffix;
+        PortArg::signal(
+            format!("{stream_side}_stream{suffix}"),
+            format!("{name}{suffix}"),
+        )
+    });
+    let mut ports = vec![
+        PortArg::signal("clk", HANDSHAKE_CLK),
+        PortArg::signal("reset", HANDSHAKE_RST),
+    ];
+    if input {
+        ports.extend(axis);
+        ports.extend(stream);
+    } else {
+        ports.extend(stream);
+        ports.extend(axis);
+    }
+    mm.add_instance(
+        ModuleInstance::new(module, format!("tapa_axis_{name}"))
+            .with_params(vec![ParamArg::int("DATA_WIDTH", width)])
+            .with_ports(ports),
+    );
+    Ok(())
 }
 
 /// Storage chosen for each FIFO in the parent. Wiring and ring movers
@@ -338,11 +326,11 @@ pub(super) fn declare_stream_wires(
     name: &str,
     width: u32,
     pins: &[StreamPort],
-) {
+) -> Result<(), BuilderError> {
     for pin in pins {
-        let name = format!("{name}{}", pin.suffix);
-        let _ = mm.add_signal(Signal::new(&name, Wire, Width::bits(pin.width(width))));
+        mm.require_wire(format!("{name}{}", pin.suffix), pin.width(width))?;
     }
+    Ok(())
 }
 
 /// Connect internal wires and bind the element side of external streams.
@@ -362,7 +350,7 @@ pub(super) fn connect_fifos(
             Channel::Ring { wire_width, .. } => Some(*wire_width),
             Channel::Frame { channel, split } => {
                 if let Some(mm) = module.as_deref_mut() {
-                    declare_frame_channel_wires(mm, name, channel, *split);
+                    declare_frame_channel_wires(mm, name, channel, *split)?;
                 }
                 None
             }
@@ -370,8 +358,8 @@ pub(super) fn connect_fifos(
         };
         if let Some(width) = width {
             if let Some(mm) = module.as_deref_mut() {
-                declare_stream_wires(mm, &base, width, ISTREAM_PORTS);
-                declare_stream_wires(mm, &base, width, OSTREAM_PORTS);
+                declare_stream_wires(mm, &base, width, ISTREAM_PORTS)?;
+                declare_stream_wires(mm, &base, width, OSTREAM_PORTS)?;
             }
             continue;
         }
@@ -393,12 +381,13 @@ pub(super) fn connect_fifos(
             &base,
             crate::stream_wire_width(name, port.width)?,
             input,
-        );
+        )?;
         if axis {
-            add_axis_adapter(mm, &base, port.width, input, port.aie_plio.is_some());
+            add_axis_adapter(mm, &base, port.width, input, port.aie_plio.is_some())?;
             let keep = format!("{base}_TKEEP");
             if !input && mm.inner.find_port(&keep).is_some() {
                 let keep_width = port.width.div_ceil(u8::BITS).max(1);
+                mm.require_port(Port::new(&keep, Output, Width::bits(keep_width)))?;
                 mm.drive(
                     keep,
                     Expr::lit(format!("{keep_width}'b{}", "1".repeat(keep_width as usize))),
@@ -413,26 +402,36 @@ pub(super) fn connect_fifos(
 }
 
 /// Bridge canonical FIFO wire names to the spelling used in this HLS header.
-fn connect_external(mm: &mut MutableModule, name: &str, base: &str, width: u32, input: bool) {
+fn connect_external(
+    mm: &mut MutableModule,
+    name: &str,
+    base: &str,
+    width: u32,
+    input: bool,
+) -> Result<(), BuilderError> {
     let pins = stream_ports(!input);
-    declare_stream_wires(mm, base, width, pins);
+    declare_stream_wires(mm, base, width, pins)?;
     for pin in pins {
-        let suffix = pin.suffix;
-        let canonical = format!("{base}{suffix}");
-        let Some(port) = mm.inner.get_port_of(name, suffix) else {
+        let Some(port) = mm.inner.get_port_of(name, pin.suffix) else {
             continue;
         };
-        if port.name == canonical {
+        let external = port.name.clone();
+        mm.require_port(Port::new(
+            &external,
+            pin.direction.into(),
+            Width::bits(pin.width(width)),
+        ))?;
+        let wire = format!("{base}{}", pin.suffix);
+        if external == wire {
             continue;
         }
-        let parent = Expr::ident(&port.name);
-        let internal = Expr::ident(canonical);
-        mm.add_assign(if pin.direction == PortDir::Input {
-            ContinuousAssign::new(internal, parent)
+        if pin.direction == PortDir::Input {
+            mm.drive(wire, Expr::ident(external));
         } else {
-            ContinuousAssign::new(parent, internal)
-        });
+            mm.drive(external, Expr::ident(wire));
+        }
     }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -520,11 +519,33 @@ mod tests {
         assert!(!text.contains("qs[24]"), "got:\n{text}");
     }
 
+    fn adapter(name: &str, width: u32, input: bool) -> String {
+        let mut mm = MutableModule::from_parsed(
+            tapa_rtl::VerilogModule::parse("module m(); endmodule").unwrap(),
+        );
+        add_axis_adapter(&mut mm, name, width, input, false).unwrap();
+        mm.emit().unwrap()
+    }
+
+    #[test]
+    fn axis_requires_the_byte_aligned_payload_in_the_declared_direction() {
+        let header = "module m #(parameter W=40)(input [W-1:0] data_TDATA); endmodule";
+        let mut mm = MutableModule::from_parsed(tapa_rtl::VerilogModule::parse(header).unwrap());
+        add_axis_adapter(&mut mm, "data", 33, true, false).unwrap();
+        for (width, input) in [(41, true), (33, false)] {
+            assert!(matches!(
+                add_axis_adapter(&mut mm, "data", width, input, false),
+                Err(CodegenError::RtlBuilder(
+                    BuilderError::ConflictingDeclaration { .. }
+                ))
+            ));
+        }
+    }
+
     #[test]
     fn axis_input_adapter() {
-        let inst = build_axis_adapter("data_in", 32, true, None);
-        assert_eq!(inst.module_name, "axis_to_stream_adapter");
-        let text = inst.to_string();
+        let text = adapter("data_in", 32, true);
+        assert!(text.contains("axis_to_stream_adapter #("));
         assert!(text.contains(".DATA_WIDTH(32)"), "got:\n{text}");
         assert!(
             text.contains(".s_axis_tdata(data_in_TDATA)"),
@@ -538,9 +559,8 @@ mod tests {
 
     #[test]
     fn axis_output_adapter() {
-        let inst = build_axis_adapter("data_out", 64, false, None);
-        assert_eq!(inst.module_name, "stream_to_axis_adapter");
-        let text = inst.to_string();
+        let text = adapter("data_out", 64, false);
+        assert!(text.contains("stream_to_axis_adapter #("));
         assert!(text.contains(".DATA_WIDTH(64)"), "got:\n{text}");
         assert!(text.contains(".s_stream_din(data_out_din)"), "got:\n{text}");
         assert!(

@@ -15,8 +15,6 @@ use tapa_protocol::{
 use tapa_rtl::builder::{Expr, ModuleInstance, ParamArg, PortArg};
 use tapa_rtl::module::sanitize_array_name;
 use tapa_rtl::mutation::MutableModule;
-use tapa_rtl::port::Width;
-use tapa_rtl::signal::{Signal, SignalKind::Wire};
 use tapa_rtl::VerilogModule;
 
 use crate::rtl_state::routing_id_bits;
@@ -57,9 +55,8 @@ impl EnabledAxiDirections {
 }
 
 fn signal_name(base: &str, channel: AxiChannel, suffix: &str) -> String {
-    let suffix = suffix.trim_start_matches('_');
     format!(
-        "{}_{}__{suffix}",
+        "{}_{}_{suffix}",
         sanitize_array_name(base),
         fifo_tag(channel)
     )
@@ -287,7 +284,11 @@ impl Bridge {
         })
     }
 
-    pub(super) fn add_signals(&self, module: &mut MutableModule, base: &str) {
+    pub(super) fn add_signals(
+        &self,
+        module: &mut MutableModule,
+        base: &str,
+    ) -> Result<(), tapa_rtl::BuilderError> {
         for &channel in &self.channels {
             let width = match channel {
                 ReadAddress | WriteAddress => self.request_width,
@@ -297,11 +298,14 @@ impl Bridge {
                     .expect("byte-aligned width fits the EoT bit"),
                 WriteResponse => 8,
             };
-            for pin in stream_ports(channel.flows_to_memory()) {
-                let name = signal_name(base, channel, pin.suffix);
-                let _ = module.add_signal(Signal::new(&name, Wire, Width::bits(pin.width(width))));
-            }
+            super::fifos::declare_stream_wires(
+                module,
+                &signal_name(base, channel, ""),
+                width,
+                stream_ports(channel.flows_to_memory()),
+            )?;
         }
+        Ok(())
     }
 
     pub(super) fn instance(
@@ -594,7 +598,7 @@ mod tests {
             channels: [ReadAddress, ReadData, WriteData].into(),
             ..Bridge::ring(true, 64, AXI_ADDR_WIDTH)
         };
-        bridge.add_signals(&mut mm, "chan");
+        bridge.add_signals(&mut mm, "chan").unwrap();
         let emitted = mm.emit().unwrap();
         assert!(emitted.contains("chan_read_addr__din"), "got:\n{emitted}");
         assert!(emitted.contains("chan_read_data__dout"), "got:\n{emitted}");

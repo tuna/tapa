@@ -96,7 +96,7 @@ pub fn generate_child_signals(
             &inst,
             &memory,
             matches!(control, TaskControl::Distributed(_)),
-        );
+        )?;
     }
 
     if let TaskControl::Local(fsm) = control {
@@ -229,11 +229,11 @@ fn add_child_instance(
     inst: &ChildInstance<'_>,
     mmaps: &ChildMmaps<'_>,
     distributed: bool,
-) {
+) -> Result<(), tapa_rtl::BuilderError> {
     let (reset_n, bridge_reset) = instance_reset_exprs(distributed, inst.logical_inst_name);
     let graph = stage.design;
     let Some(parent) = stage.modules.get(stage.task_name) else {
-        return;
+        return Ok(());
     };
     let parent_fifos = &graph.tasks[stage.task_name].fifos;
     let child_rtl = stage.modules.get(inst.child_name).map(|mm| &mm.inner);
@@ -255,7 +255,7 @@ fn add_child_instance(
     let has_child_rtl = child_rtl.is_some();
     if let Some(mm) = stage.modules.get_mut(stage.task_name) {
         for (binding, bridge) in bridges {
-            binding.add_bridge(mm, &bridge, &bridge_reset);
+            binding.add_bridge(mm, &bridge, &bridge_reset)?;
         }
         mm.add_instance(child_inst);
         if has_child_rtl {
@@ -264,6 +264,7 @@ fn add_child_instance(
             }
         }
     }
+    Ok(())
 }
 
 /// Resolve the scalar port width from the child module header or the design.

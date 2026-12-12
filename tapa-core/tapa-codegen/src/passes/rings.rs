@@ -84,7 +84,7 @@ pub(super) fn instantiate_rings(
         )?;
         let bridge = format!("{name}_ring");
         let interface = Bridge::ring(ring.input, width, AXI_ADDR_WIDTH + LEN_WIDTH);
-        interface.add_signals(mm, &bridge);
+        interface.add_signals(mm, &bridge)?;
         let m_axi = format!("{M_AXI_PREFIX}{name}");
         mm.add_instance(interface.instance(
             &bridge,
@@ -100,7 +100,7 @@ pub(super) fn instantiate_rings(
         }
         let plain = matches!(channel, Some(Channel::Ring { .. }));
         if let Some(plio) = &plio {
-            super::fifos::add_plio_adapter(mm, plio, width, !ring.input);
+            super::fifos::add_plio_adapter(mm, plio, width, !ring.input)?;
         }
         let mut ports = vec![
             PortArg::signal("clk", HANDSHAKE_CLK),
@@ -143,7 +143,7 @@ pub(super) fn instantiate_rings(
                 .with_ports(ports),
         );
         if plio.is_some() && !ring.input {
-            add_ring_count(mm, &ring, &drained);
+            add_ring_count(mm, &ring, &drained)?;
         }
     }
     Ok(())
@@ -168,9 +168,13 @@ fn ring_params(ring: &Ring, width: u32, plain: bool) -> Vec<ParamArg> {
 
 /// The count PLIO of an AI Engine top's output ring, and the `ring_count`
 /// driving the ring's `drained` net from it.
-fn add_ring_count(mm: &mut tapa_rtl::mutation::MutableModule, ring: &Ring, drained: &str) {
+fn add_ring_count(
+    mm: &mut tapa_rtl::mutation::MutableModule,
+    ring: &Ring,
+    drained: &str,
+) -> Result<(), CodegenError> {
     let count = tapa_ir::ring_count_plio(&ring.port);
-    super::fifos::add_plio_adapter(mm, &count, 32, true);
+    super::fifos::add_plio_adapter(mm, &count, 32, true)?;
     let [_, kernel_frames, _] = tapa_ir::ring_registers(&ring.port);
     let name = sanitize_array_name(&ring.port);
     let mut ports = vec![
@@ -187,6 +191,7 @@ fn add_ring_count(mm: &mut tapa_rtl::mutation::MutableModule, ring: &Ring, drain
     mm.add_instance(
         ModuleInstance::new("ring_count", format!("{name}_ring_count")).with_ports(ports),
     );
+    Ok(())
 }
 
 /// The bits of an element of `ring`: its channel's, or for an AI Engine
