@@ -20,14 +20,10 @@ use tapa_rtl::port::Width;
 use tapa_rtl::signal::SignalKind::{Reg, Wire};
 use tapa_rtl::signal::{Signal, SignalKind};
 
-use super::{invalid_floorplan, passthrough, route_endpoints, ControlSource, Slot};
+use super::{invalid_floorplan, passthrough, route_endpoints, ControlSource, Slot, WirePrefixes};
 use crate::error::CodegenError;
 use crate::instance_signals::{InstanceSignals, CONTROLLER_HANDSHAKE};
 use crate::rtl_state::{MMapConnection, TopologyWithRtl};
-
-const CHILDREN_DONE: &str = "__tapa_control_children_done";
-const CHILDREN_CLEAR: &str = "__tapa_control_children_clear";
-pub const FABRIC_RESET_N: &str = "__tapa_control_fabric_reset_n";
 
 /// Physical leaves that have not yet been matched to a control owner.
 pub(super) type PhysicalChildren<'a> = BTreeMap<String, (&'a str, &'a TaskInstance)>;
@@ -65,6 +61,7 @@ struct ScopeControlPlan {
 /// required typed route is known to be complete and directionally consistent.
 #[derive(Debug)]
 pub struct DistributedControlPlan {
+    prefix: String,
     children: BTreeMap<String, ChildControlPlan>,
     scopes: BTreeMap<OccurrenceId, ScopeControlPlan>,
     root_completion_signals: Option<Vec<String>>,
@@ -76,11 +73,11 @@ impl DistributedControlPlan {
         state: &TopologyWithRtl,
         physical: PhysicalChildren<'_>,
         mmap_connections: &BTreeMap<String, MMapConnection>,
-        wire_prefix: &str,
+        wires: &WirePrefixes,
     ) -> Result<Option<Self>, CodegenError> {
         let Some(floorplan) = state.floorplan.as_ref() else {
             return if state.flat_projection.is_some() {
-                Self::from_topology(state, physical, mmap_connections, wire_prefix).map(Some)
+                Self::from_topology(state, physical, mmap_connections, wires).map(Some)
             } else {
                 Ok(None)
             };
@@ -116,7 +113,7 @@ impl DistributedControlPlan {
             ))
         })?;
 
-        let mut plan = Self::from_topology(state, physical, mmap_connections, wire_prefix)?;
+        let mut plan = Self::from_topology(state, physical, mmap_connections, wires)?;
         plan.flush_cycles = route_children(&mut plan.children, floorplan, global_slot)?;
         Ok(Some(plan))
     }
@@ -127,9 +124,10 @@ impl DistributedControlPlan {
         state: &TopologyWithRtl,
         mut physical: PhysicalChildren<'_>,
         mmap_connections: &BTreeMap<String, MMapConnection>,
-        wire_prefix: &str,
+        wires: &WirePrefixes,
     ) -> Result<Self, CodegenError> {
         let mut plan = Self {
+            prefix: wires.control.clone(),
             children: BTreeMap::new(),
             scopes: BTreeMap::new(),
             root_completion_signals: None,
@@ -141,7 +139,7 @@ impl DistributedControlPlan {
                 projection,
                 &mut physical,
                 mmap_connections,
-                wire_prefix,
+                &wires.child,
             )?;
         }
         for (instance, (definition, invocation)) in physical {
@@ -151,7 +149,7 @@ impl DistributedControlPlan {
                 &instance,
                 invocation,
                 ControlSource::Parent(mmap_connections),
-                wire_prefix,
+                &wires.child,
             )?;
             plan.children.insert(instance, child);
         }
@@ -250,18 +248,26 @@ impl DistributedControlPlan {
         &self,
         module: Option<&mut MutableModule>,
         instance: &str,
-    ) -> Result<&InstanceSignals, CodegenError> {
+    ) -> Result<(&InstanceSignals, Option<String>), CodegenError> {
         let child = self.children.get(instance).ok_or_else(|| {
             invalid_floorplan(format!("generated child `{instance}` has no control plan"))
         })?;
-        if let Some(module) = module {
-            self.instantiate(module, child, Wire)?;
-        }
-        Ok(&child.signals)
+        let reset_n = module
+            .map(|module| self.instantiate(module, child, Wire))
+            .transpose()?;
+        Ok((&child.signals, reset_n))
     }
 
-    pub(super) fn child_reset_name(instance: &str) -> String {
-        format!("{}__reset_n", control_wire_prefix(instance))
+    pub(super) fn fabric_reset_n(&self) -> String {
+        self.signal(None, "fabric_reset_n")
+    }
+
+    fn signal(&self, owner: Option<&str>, name: impl std::fmt::Display) -> String {
+        let prefix = &self.prefix;
+        match owner {
+            Some(instance) => format!("{prefix}{instance}__{name}"),
+            None => format!("{prefix}{name}"),
+        }
     }
 
     fn instantiate(
@@ -269,7 +275,7 @@ impl DistributedControlPlan {
         module: &mut MutableModule,
         child: &ChildControlPlan,
         payload_kind: SignalKind,
-    ) -> Result<(), CodegenError> {
+    ) -> Result<String, CodegenError> {
         use ControlChannel::{Completion, Launch, Reset};
 
         let owner = child
@@ -290,11 +296,11 @@ impl DistributedControlPlan {
             module.add_signal(Signal::new(signals.is_done_name(), Wire, None))?;
         }
 
-        let prefix = control_wire_prefix(instance);
-        let launch_input = format!("{prefix}__launch_input");
-        let launch_output = format!("{prefix}__launch_output");
-        let reset_n = Self::child_reset_name(instance);
-        let local_completion = format!("{prefix}__local_completion");
+        let wire = |name: &str| self.signal(Some(instance), name);
+        let launch_input = wire("launch_input");
+        let launch_output = wire("launch_output");
+        let reset_n = wire("reset_n");
+        let local_completion = wire("local_completion");
 
         for name in [&launch_input, &launch_output] {
             module.add_signal(Signal::new(name, Wire, Width::bits(child.launch_width)))?;
@@ -307,15 +313,15 @@ impl DistributedControlPlan {
         // would otherwise shift every field above it.
         let mut launch_fields = Vec::new();
         for (index, field) in child.payload.iter().enumerate().rev() {
-            let sized = format!("{prefix}__field{index}");
+            let sized = self.signal(Some(instance), format_args!("field{index}"));
             module.add_signal(Signal::new(&sized, Wire, Width::bits(field.width)))?;
             module.drive(&sized, field.source.clone());
             launch_fields.push(Expr::ident(sized));
         }
         if !signals.is_autorun {
-            launch_fields.push(Expr::ident(scope_signal(owner, "release")));
+            launch_fields.push(Expr::ident(self.signal(owner, "release")));
         }
-        launch_fields.push(Expr::ident(scope_signal(owner, "start")));
+        launch_fields.push(Expr::ident(self.signal(owner, "start")));
         module.drive(&launch_input, concat_or_scalar(launch_fields));
 
         child.connect(module, Launch, &launch_input, &launch_output);
@@ -352,7 +358,7 @@ impl DistributedControlPlan {
                 &signals.is_done_name(),
             );
         }
-        Ok(())
+        Ok(reset_n)
     }
 
     pub(super) fn instantiate_global(
@@ -387,8 +393,8 @@ impl DistributedControlPlan {
         rings: &[tapa_ir::Ring],
     ) -> Result<(), CodegenError> {
         let owner = scope.map(InstanceSignals::instance_name);
-        let start = scope_signal(owner, "start");
-        let release = scope_signal(owner, "release");
+        let start = self.signal(owner, "start");
+        let release = self.signal(owner, "release");
         module.add_signal(Signal::new(&start, Wire, None))?;
         module.add_signal(Signal::new(&release, Wire, None))?;
         let name = owner.map_or_else(
@@ -411,18 +417,21 @@ impl DistributedControlPlan {
         let (done, clear, reset) = if scope.is_some() {
             (done, clear, Expr::lit(""))
         } else {
-            for name in [CHILDREN_DONE, CHILDREN_CLEAR, FABRIC_RESET_N] {
+            let done_name = self.signal(None, "children_done");
+            let clear_name = self.signal(None, "children_clear");
+            let reset_name = self.fabric_reset_n();
+            for name in [&done_name, &clear_name, &reset_name] {
                 module.add_signal(Signal::new(name, Wire, None))?;
             }
-            module.drive(CHILDREN_DONE, done);
-            module.drive(CHILDREN_CLEAR, clear);
+            module.drive(&done_name, done);
+            module.drive(&clear_name, clear);
             controller
                 .params
                 .push(ParamArg::int("FLUSH_CYCLES", self.flush_cycles));
             (
-                Expr::ident(CHILDREN_DONE),
-                Expr::ident(CHILDREN_CLEAR),
-                Expr::ident(FABRIC_RESET_N),
+                Expr::ident(done_name),
+                Expr::ident(clear_name),
+                Expr::ident(reset_name),
             )
         };
         let handshake = |pin| {
@@ -846,17 +855,6 @@ fn concat_or_scalar(mut fields: Vec<Expr>) -> Expr {
     } else {
         Expr::concat(fields)
     }
-}
-
-fn control_wire_prefix(instance: &str) -> String {
-    format!("__tapa_control_{}", sanitize_identifier_name(instance))
-}
-
-fn scope_signal(scope: Option<&str>, signal: &str) -> String {
-    scope.map_or_else(
-        || format!("__tapa_control_{signal}"),
-        |instance| format!("{}__{signal}", control_wire_prefix(instance)),
-    )
 }
 
 #[cfg(test)]

@@ -41,6 +41,7 @@ impl DirectAxiPipelinePlan {
     pub(super) fn from_floorplan(
         interfaces: Vec<DirectMmapInterface>,
         floorplan: &FloorplanResult,
+        wire_prefix: &str,
     ) -> Result<Self, CodegenError> {
         let mut expected = BTreeMap::new();
         for interface in interfaces {
@@ -128,7 +129,7 @@ impl DirectAxiPipelinePlan {
             }
             routed.push(RoutedEndpoint {
                 child_prefix: format!(
-                    "__tapa_axi_{}_child",
+                    "{wire_prefix}{}_child",
                     sanitize_identifier_name(&endpoint.top_port)
                 ),
                 interface,

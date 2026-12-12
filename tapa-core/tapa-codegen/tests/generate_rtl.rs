@@ -1272,6 +1272,30 @@ fn test_generate_rtl_distributes_floorplanned_control() {
 }
 
 #[test]
+fn the_routed_reset_is_derived_from_the_instance_name() {
+    // A retained input owns the usual worker reset spelling. Both children
+    // must keep distinct, private resets and their physical instance names.
+    let mut state = distributed_control_state();
+    let pins = parse_module("module top(input __tapa_control_worker_0__reset_n); endmodule");
+    std::sync::Arc::make_mut(state.module_map.get_mut("top").unwrap())
+        .ports
+        .extend(pins.ports);
+    let manifest = generate_manifest(&mut state);
+    let top = rtl_file(&manifest, "top.v");
+    check(
+        top,
+        &[
+            "input wire __tapa_control_worker_0__reset_n",
+            ".ap_rst_n(__tapa_control__worker_0__reset_n)",
+            ".ap_rst_n(__tapa_control__daemon_0__reset_n)",
+            "__tapa_control_worker_0_reset (",
+        ],
+        &[".ap_rst_n(__tapa_control_worker_0__reset_n)"],
+    );
+    lint_distributed_top(&state, top);
+}
+
+#[test]
 fn test_generate_rtl_rejects_malformed_control_without_mutation() {
     // Empty original uppers have no planned control vertex. An original
     // invocation of an empty upper still owns a scope, even with no leaves.
@@ -2834,6 +2858,30 @@ fn test_generate_rtl_pipelines_only_enabled_async_mmap_channels() {
             assert_eq!(top_v.matches(&assign).count(), 1, "{assign}\n{top_v}");
         }
     }
+
+    // Rebinding private nets must reach both ends of the bridge and leave
+    // the hierarchy names used by XDC intact.
+    let source = handshake_module_src("top").replace(
+        "endmodule",
+        "wire __tapa_axi_chan_0_child_ARADDR; parameter __tapa_control_fabric_reset_n=1; endmodule",
+    );
+    state
+        .module_map
+        .insert("top".into(), parse_module(&source).into());
+    check(
+        rtl_file(&generate_manifest(&mut state), "top.v"),
+        &[
+            "wire __tapa_axi_chan_0_child_ARADDR;",
+            ".m_axi_ARADDR(__tapa_axi__chan_0_child_ARADDR)",
+            ".if_din({__tapa_axi__chan_0_child_ARADDR,",
+            "__tapa_axi_chan_0_ar (",
+            ".rst(!__tapa_control__copy_0__reset_n)",
+            ".ap_rst_n(__tapa_control__copy_0__reset_n)",
+            ".fabric_reset_n(__tapa_control__fabric_reset_n)",
+            "assign ap_rst = !__tapa_control__fabric_reset_n",
+        ],
+        &[],
+    );
 }
 
 #[test]

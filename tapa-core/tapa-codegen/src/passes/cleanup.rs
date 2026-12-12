@@ -6,12 +6,10 @@ use tapa_protocol::{
 use tapa_rtl::builder::Expr;
 use tapa_rtl::signal::SignalKind;
 
-use super::distributed_control;
-
 /// Normalize the upper task's retained declarations, handshake and reset.
 pub(super) fn cleanup_hls_artifacts(
     mm: &mut tapa_rtl::mutation::MutableModule,
-    distributed: bool,
+    routed_reset: Option<String>,
 ) -> Result<(), tapa_rtl::BuilderError> {
     mm.cleanup_hls_artifacts();
     mm.demote_output_port_regs_to_wires();
@@ -26,13 +24,13 @@ pub(super) fn cleanup_hls_artifacts(
         }
     }
     let reset = mm.require_wire(HANDSHAKE_RST, 1)?;
-    let reset_n = if distributed {
+    let reset_n = if let Some(name) = routed_reset {
         // Replicate the distributed fabric reset driver locally in each SLR.
         reset.attribute = Some("max_fanout = 256".to_owned());
-        distributed_control::FABRIC_RESET_N
+        Expr::ident(name)
     } else {
-        HANDSHAKE_RST_N
+        Expr::ident(HANDSHAKE_RST_N)
     };
-    mm.drive(HANDSHAKE_RST, Expr::logical_not(Expr::ident(reset_n)));
+    mm.drive(HANDSHAKE_RST, Expr::logical_not(reset_n));
     Ok(())
 }

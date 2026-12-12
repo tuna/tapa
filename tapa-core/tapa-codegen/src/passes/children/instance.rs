@@ -108,10 +108,9 @@ impl ChildMmap<'_> {
     }
 }
 
-/// One invocation with its borrowed bindings, logical name and RTL signals.
+/// One invocation with its borrowed bindings and RTL signals.
 pub(super) struct ChildInstance<'a> {
     pub child_name: &'a str,
-    pub logical_inst_name: &'a str,
     pub sig: &'a InstanceSignals,
     pub args: &'a BTreeMap<String, Arg>,
 }

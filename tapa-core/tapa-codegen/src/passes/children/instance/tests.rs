@@ -25,7 +25,6 @@ fn build_child_instance_test(
     }
     ChildInstance {
         child_name,
-        logical_inst_name: sig.instance_name(),
         sig,
         args,
     }

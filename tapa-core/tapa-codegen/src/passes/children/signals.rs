@@ -16,8 +16,7 @@ use super::fsm::{
 use super::instance::{child_mmaps, ChildInstance, ChildMmaps, StreamSource};
 use crate::instance_signals::{task_handshake, InstanceSignals};
 use crate::passes::{
-    control_arguments, distributed_control, passthrough, ControlSource, DirectAxiPipelinePlan,
-    TaskControl,
+    control_arguments, passthrough, ControlSource, DirectAxiPipelinePlan, TaskControl,
 };
 use crate::program;
 use crate::rtl_state::{MMapConnection, TopologyWithRtl};
@@ -74,31 +73,29 @@ impl<'a> ChildWiring<'a> {
         for (child_name, idx, instance) in task.invocations() {
             let name = instance.canonical_name(child_name, idx);
             let local;
-            let (sig, local_fsm) = match control {
-                TaskControl::Distributed(plan) => (
-                    plan.instantiate_child(self.parent.as_deref_mut(), &name)?,
-                    None,
-                ),
-                TaskControl::Local { fsm, wire_prefix } => {
-                    local = InstanceSignals::for_invocation(&name, instance, wire_prefix);
-                    (&local, Some(fsm))
-                }
-            };
-            let inst = ChildInstance {
+            let bind = |sig| ChildInstance {
                 child_name,
-                logical_inst_name: &name,
                 sig,
                 args: &instance.args,
             };
-            if !sig.is_autorun {
-                is_done.push(sig.is_done_name());
-            }
-            let distributed = local_fsm.is_none();
-            if let Some(fsm) = local_fsm {
-                self.wire_local_child(fsm, &inst)?;
+            let (inst, routed_reset) = match control {
+                TaskControl::Distributed(plan) => {
+                    let (signals, reset_n) =
+                        plan.instantiate_child(self.parent.as_deref_mut(), &name)?;
+                    (bind(signals), reset_n)
+                }
+                TaskControl::Local { fsm, wire_prefix } => {
+                    local = InstanceSignals::for_invocation(&name, instance, wire_prefix);
+                    let inst = bind(&local);
+                    self.wire_local_child(fsm, &inst)?;
+                    (inst, None)
+                }
+            };
+            if !inst.sig.is_autorun {
+                is_done.push(inst.sig.is_done_name());
             }
             let memory = bindings.remove(name.as_ref()).unwrap_or_default();
-            self.add_child_instance(&inst, &memory, distributed, |port| views(child_name, port))?;
+            self.add_child_instance(&inst, &memory, routed_reset, |port| views(child_name, port))?;
         }
 
         if let TaskControl::Local { fsm, .. } = control {
@@ -215,10 +212,10 @@ impl<'a> ChildWiring<'a> {
         &mut self,
         inst: &ChildInstance<'_>,
         mmaps: &ChildMmaps<'_>,
-        distributed: bool,
+        routed_reset: Option<String>,
         view_frame: impl FnMut(&str) -> Option<u32>,
     ) -> Result<(), tapa_rtl::BuilderError> {
-        let (reset_n, bridge_reset) = instance_reset_exprs(distributed, inst.logical_inst_name);
+        let (reset_n, bridge_reset) = instance_reset_exprs(routed_reset);
         let graph = self.design;
         let Some(parent) = self.parent.as_deref_mut() else {
             return Ok(());
@@ -276,11 +273,9 @@ impl<'a> ChildWiring<'a> {
 }
 
 /// A floorplanned async bridge shares its child's routed reset.
-fn instance_reset_exprs(distributed_control: bool, logical_inst_name: &str) -> (Expr, Expr) {
-    if distributed_control {
-        let reset_n = Expr::ident(
-            distributed_control::DistributedControlPlan::child_reset_name(logical_inst_name),
-        );
+fn instance_reset_exprs(routed_reset: Option<String>) -> (Expr, Expr) {
+    if let Some(name) = routed_reset {
+        let reset_n = Expr::ident(name);
         (reset_n.clone(), Expr::logical_not(reset_n))
     } else {
         (Expr::ident(HANDSHAKE_RST_N), Expr::ident(HANDSHAKE_RST))
@@ -293,7 +288,7 @@ mod tests {
 
     #[test]
     fn without_distributed_control_an_instance_uses_the_parent_resets() {
-        let (reset_n, bridge_reset) = instance_reset_exprs(false, "worker_0");
+        let (reset_n, bridge_reset) = instance_reset_exprs(None);
         assert_eq!(reset_n.to_string(), HANDSHAKE_RST_N);
         // Active-high parent reset, not the negation of reset_n: the bridge
         // has no routed reset of its own in a non-floorplanned build.
@@ -302,23 +297,12 @@ mod tests {
 
     #[test]
     fn with_distributed_control_an_instance_uses_its_routed_reset() {
-        let (reset_n, bridge_reset) = instance_reset_exprs(true, "worker_0");
-        assert_eq!(
-            reset_n.to_string(),
-            distributed_control::DistributedControlPlan::child_reset_name("worker_0")
-        );
+        let (reset_n, bridge_reset) = instance_reset_exprs(Some("worker_reset_n".to_owned()));
+        assert_eq!(reset_n.to_string(), "worker_reset_n");
         // The bridge is co-located with its child, so it takes the child's
         // routed reset inverted -- never the parent's. Logical `!`, not
         // bitwise `~`: the reset is one bit and the bridge wants active-high.
         assert_eq!(bridge_reset.to_string(), format!("!{reset_n}"));
         assert_ne!(bridge_reset.to_string(), HANDSHAKE_RST);
-    }
-
-    #[test]
-    fn the_routed_reset_is_derived_from_the_instance_name() {
-        // Two instances must not share a reset net.
-        let (a, _) = instance_reset_exprs(true, "worker_0");
-        let (b, _) = instance_reset_exprs(true, "worker_1");
-        assert_ne!(a.to_string(), b.to_string());
     }
 }

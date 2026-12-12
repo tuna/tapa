@@ -14,6 +14,7 @@ mod s_axi;
 
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
+use std::ops::Bound::{Included, Unbounded};
 
 use tapa_ir::floorplan::Slot;
 use tapa_ir::{Arg, ArgSource, MemoryGeometry, Task};
@@ -28,11 +29,11 @@ use crate::error::CodegenError;
 use crate::rtl_state::{MMapConnection, TopologyWithRtl};
 
 /// Check child identities, retain their logical bindings for the controller,
-/// and choose one collision-free prefix for all child wires.
+/// and choose distinct names for private wires.
 fn checked_children<'a>(
     state: &'a TopologyWithRtl,
     task_name: &str,
-) -> Result<(String, PhysicalChildren<'a>), CodegenError> {
+) -> Result<(WirePrefixes, PhysicalChildren<'a>), CodegenError> {
     let graph = state.data_design();
     let task = &graph.tasks[task_name];
     // Reject colliding RTL identifiers and keep each invocation under
@@ -82,45 +83,68 @@ fn checked_children<'a>(
             }
         }
     }
-    let wire_prefix = child_wire_prefix(
+    let wires = wire_prefixes(
         task,
         state.module_map.get(task_name).map(AsRef::as_ref),
         &instances,
     );
 
-    Ok((wire_prefix, children))
+    Ok((wires, children))
 }
 
-/// The task owns its existing declarations. Escape the child wires together
-/// so the same distinction applies to local FSMs, retained scopes and leaves.
-fn child_wire_prefix(task: &Task, module: Option<&VerilogModule>, instances: &[String]) -> String {
+/// Private nets can move. Task ports, retained declarations and physical
+/// instance names must keep their spelling for RTL users and the floorplan.
+struct WirePrefixes {
+    child: String,
+    control: String,
+    axi: String,
+}
+
+fn wire_prefixes(
+    task: &Task,
+    module: Option<&VerilogModule>,
+    instances: &[String],
+) -> WirePrefixes {
     let mut reserved: BTreeSet<Cow<'_, str>> = task
         .ports
         .iter()
         .map(|port| sanitize_array_name(&port.name))
         .chain(task.fifos.keys().map(|name| sanitize_array_name(name)))
         .map(Cow::Owned)
+        .chain(instances.iter().map(|name| Cow::Borrowed(name.as_str())))
         .collect();
     if let Some(module) = module {
         reserved.extend(module.declared_names().map(Cow::Borrowed));
     }
     let occupied = |prefix: &str| {
         reserved
-            .range::<str, _>((
-                std::ops::Bound::Included(prefix),
-                std::ops::Bound::Unbounded,
-            ))
+            .range::<str, _>((Included(prefix), Unbounded))
             .next()
             .is_some_and(|name| name.starts_with(prefix))
     };
-    if !instances.iter().any(|name| occupied(&format!("{name}__"))) {
-        return String::new();
+    let fresh = |stem: &str| {
+        let mut prefix = stem.to_owned();
+        while occupied(&prefix) {
+            prefix.push('_');
+        }
+        prefix
+    };
+    let control = fresh("__tapa_control_");
+    let axi = fresh("__tapa_axi_");
+    let needs_escape = instances.iter().any(|name| {
+        let base = format!("{name}__");
+        occupied(&base) || base.starts_with(&control) || base.starts_with(&axi)
+    });
+    let child = if needs_escape {
+        fresh("__tapa_child_")
+    } else {
+        String::new()
+    };
+    WirePrefixes {
+        child,
+        control,
+        axi,
     }
-    let mut prefix = "__tapa_child_".to_owned();
-    while occupied(&prefix) || instances.iter().any(|name| name.starts_with(&prefix)) {
-        prefix.push('_');
-    }
-    prefix
 }
 
 /// One controller owns a task's launches and completions throughout wiring.
@@ -144,7 +168,7 @@ pub fn instrument_task(
     let graph = state.data_design();
     let task = &graph.tasks[name];
     let top = name == graph.top;
-    let (wire_prefix, children) = checked_children(state, name)?;
+    let (wires, children) = checked_children(state, name)?;
     for conn in connections.values() {
         m_axi::validate_mmap_connection(conn)?;
     }
@@ -152,12 +176,13 @@ pub fn instrument_task(
         Some(floorplan) if top => Some(DirectAxiPipelinePlan::from_floorplan(
             state.catalog_direct_interfaces(name, connections)?,
             floorplan,
+            &wires.axi,
         )?),
         _ => None,
     };
     let (distributed, rings) = if top {
         (
-            DistributedControlPlan::from_floorplan(state, children, connections, &wire_prefix)?,
+            DistributedControlPlan::from_floorplan(state, children, connections, &wires)?,
             graph.rings(),
         )
     } else {
@@ -168,7 +193,10 @@ pub fn instrument_task(
         .get(name)
         .map(|source| MutableModule::from_interface(source.as_ref().clone()));
     if let Some(module) = &mut parent {
-        cleanup::cleanup_hls_artifacts(module, distributed.is_some())?;
+        let reset_n = distributed
+            .as_ref()
+            .map(DistributedControlPlan::fabric_reset_n);
+        cleanup::cleanup_hls_artifacts(module, reset_n)?;
         if top {
             module
                 .inner
@@ -182,7 +210,7 @@ pub fn instrument_task(
         Some(plan) => TaskControl::Distributed(plan),
         None => TaskControl::Local {
             fsm: crate::template::fsm_shell(&format!("{name}_fsm"))?,
-            wire_prefix,
+            wire_prefix: wires.child,
         },
     };
     let is_done = children::ChildWiring::new(state, name, connections, parent.as_mut()).connect(
