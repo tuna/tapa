@@ -70,7 +70,7 @@ pub use tools::hls::report::{
     csynth_report_path, normalize_hls_report_text, parse_csynth_xml, parse_utilization_rpt,
     CsynthReport, UtilizationReport,
 };
-pub use tools::hls::{run_hls_with_retry, run_hls_with_retry_in_stage, HlsJob, HlsOutput};
+pub use tools::hls::{run_hls_with_retry, HlsJob, HlsOutput};
 pub use tools::package_xo::{
     pack_ip, pack_xo, pack_xo_without_redaction, redact_xo, PackageXoInputs,
 };

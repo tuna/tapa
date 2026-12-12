@@ -323,15 +323,6 @@ fn collect_files(dir: &camino::Utf8Path) -> Result<Vec<Utf8PathBuf>> {
     Ok(out)
 }
 
-/// How the per-attempt staging directory is sourced.
-#[derive(Debug, Clone, Copy)]
-enum StageDir<'a> {
-    /// Fresh tempdir created (and cleaned up) per retry attempt.
-    Ephemeral,
-    /// Caller-owned directory reused across retries; the caller owns cleanup.
-    Borrowed(&'a camino::Utf8Path),
-}
-
 /// Bounded retry wrapper keyed on the production transient-failure
 /// predicate. Retries back off exponentially; `sleep` receives each backoff
 /// delay — production passes [`std::thread::sleep`], tests a recorder, so
@@ -341,7 +332,7 @@ fn run_hls_with_retry_impl(
     runner: &dyn ToolRunner,
     job: &HlsJob,
     max_attempts: u32,
-    stage: StageDir<'_>,
+    stage: Option<&camino::Utf8Path>,
     sleep: impl Fn(Duration) + 'static,
 ) -> Result<HlsOutput> {
     let max_attempts = max_attempts.max(1);
@@ -351,16 +342,12 @@ fn run_hls_with_retry_impl(
         .with_max_times(max_attempts.saturating_sub(1) as usize);
 
     let result = (|| -> std::result::Result<HlsOutput, RetryError> {
-        // Resolve the stage path for this attempt. For `Ephemeral`, the
-        // tempdir guard is kept alive in `_guard` for the whole closure
-        // body so the directory exists during run + harvest.
-        let (stage_path, _guard): (camino::Utf8PathBuf, Option<tempfile::TempDir>) = match &stage {
-            StageDir::Ephemeral => {
-                let dir = tempfile::tempdir().map_err(|e| RetryError::Fatal(XilinxError::Io(e)))?;
-                let path = crate::util::utf8(dir.path());
-                (path, Some(dir))
-            }
-            StageDir::Borrowed(p) => (p.to_path_buf(), None),
+        // Keep the temporary directory alive through both synthesis and harvest.
+        let (stage_path, _guard) = if let Some(path) = stage {
+            (path.to_path_buf(), None)
+        } else {
+            let dir = tempfile::tempdir().map_err(|e| RetryError::Fatal(XilinxError::Io(e)))?;
+            (crate::util::utf8(dir.path()), Some(dir))
         };
         let out = run_hls_attempt(runner, job, &stage_path).map_err(RetryError::Fatal)?;
         if out.exit_code == 0 {
@@ -385,41 +372,16 @@ fn run_hls_with_retry_impl(
     }
 }
 
-/// Run Vitis HLS with bounded retry; each attempt gets a fresh tempdir.
+/// Run Vitis HLS with bounded retries. Each attempt gets a fresh temporary
+/// directory unless the caller supplies a persistent stage to keep the project
+/// and logs. The caller owns cleanup of a persistent stage, reused across retries.
 pub fn run_hls_with_retry(
     runner: &dyn ToolRunner,
     job: &HlsJob,
     max_attempts: u32,
+    stage: Option<&camino::Utf8Path>,
 ) -> Result<HlsOutput> {
-    run_hls_with_retry_impl(
-        runner,
-        job,
-        max_attempts,
-        StageDir::Ephemeral,
-        std::thread::sleep,
-    )
-}
-
-/// Same as [`run_hls_with_retry`] but uses a caller-owned stage
-/// directory instead of a per-attempt tempdir. Callers that honor
-/// `--keep-hls-work-dir` pass a persistent path here so the Vitis
-/// project / logs survive past `run_hls`. The directory is **not**
-/// cleared between retries — caller is responsible for that (the
-/// `run_hls_for_leaves` wrapper in `tapa-cli` clears it before
-/// creation).
-pub fn run_hls_with_retry_in_stage(
-    runner: &dyn ToolRunner,
-    job: &HlsJob,
-    max_attempts: u32,
-    stage_dir: &camino::Utf8Path,
-) -> Result<HlsOutput> {
-    run_hls_with_retry_impl(
-        runner,
-        job,
-        max_attempts,
-        StageDir::Borrowed(stage_dir),
-        std::thread::sleep,
-    )
+    run_hls_with_retry_impl(runner, job, max_attempts, stage, std::thread::sleep)
 }
 
 #[cfg(test)]
@@ -735,8 +697,7 @@ mod tests {
                 },
             );
         }
-        let err =
-            run_hls_with_retry_impl(&runner, &job, 3, StageDir::Ephemeral, no_sleep).unwrap_err();
+        let err = run_hls_with_retry_impl(&runner, &job, 3, None, no_sleep).unwrap_err();
         assert!(
             matches!(err, XilinxError::HlsRetryExhausted { attempts: 3 }),
             "expected retry budget to be exhausted, got {err:?}"
@@ -768,8 +729,7 @@ mod tests {
                 },
             );
         }
-        let err =
-            run_hls_with_retry_impl(&runner, &job, 3, StageDir::Ephemeral, no_sleep).unwrap_err();
+        let err = run_hls_with_retry_impl(&runner, &job, 3, None, no_sleep).unwrap_err();
         assert!(matches!(
             err,
             XilinxError::HlsRetryExhausted { attempts: 3 }
@@ -789,7 +749,7 @@ mod tests {
                 stderr: "Syntax error at line 42".into(),
             },
         );
-        let err = run_hls_with_retry(&runner, &job, 3).unwrap_err();
+        let err = run_hls_with_retry(&runner, &job, 3, None).unwrap_err();
         assert!(matches!(err, XilinxError::ToolFailure { code: 2, .. }));
     }
 
@@ -820,8 +780,7 @@ mod tests {
             );
         }
         let err =
-            run_hls_with_retry_impl(&runner, &job, 2, StageDir::Borrowed(&persistent), no_sleep)
-                .unwrap_err();
+            run_hls_with_retry_impl(&runner, &job, 2, Some(&persistent), no_sleep).unwrap_err();
         assert!(matches!(
             err,
             XilinxError::HlsRetryExhausted { attempts: 2 }
@@ -852,7 +811,7 @@ mod tests {
         }
         let sleeps = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
         let recorded = std::rc::Rc::clone(&sleeps);
-        let err = run_hls_with_retry_impl(&runner, &job, 5, StageDir::Ephemeral, move |dur| {
+        let err = run_hls_with_retry_impl(&runner, &job, 5, None, move |dur| {
             recorded.borrow_mut().push(dur);
         })
         .unwrap_err();

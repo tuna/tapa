@@ -7,7 +7,7 @@ use std::fs;
 use std::path::Path;
 
 use tapa_ir::{ClockPeriod, Design, SynthTarget, Task};
-use tapa_xilinx::{run_hls_with_retry, run_hls_with_retry_in_stage, HlsJob, HlsOutput, ToolRunner};
+use tapa_xilinx::{run_hls_with_retry, HlsJob, HlsOutput, ToolRunner};
 
 use crate::error::{CliError, Result};
 use crate::steps::synth::hls_sources::TaskSources;
@@ -74,12 +74,8 @@ pub fn run_hls_for_tasks(
     sources: &TaskSources,
     options: &HlsRunOptions,
 ) -> Result<Vec<(String, TaskHlsLayout, HlsOutput)>> {
-    // Plan pass: enumerate every task that needs HLS, resolve its
-    // layout + cpp source, and either record a cache-hit short-circuit
-    // or a live Vitis job. This keeps the parallel loop straightforward
-    // (just dispatch the live jobs) and preserves the original output
-    // order even when jobs run out-of-order.
-    let mut plan: Vec<(String, TaskHlsLayout, Work)> = Vec::new();
+    // Resolve all cache and preflight checks before launching any workers.
+    let mut plan = Vec::new();
     for (task_name, task) in &design.tasks {
         if task.synth == SynthTarget::Ignore {
             continue;
@@ -122,7 +118,7 @@ pub fn run_hls_for_tasks(
                 match cached_hls_output(&layout, task_name, hdl_files, options) {
                     Ok(output) => {
                         log::info!("reusing HLS output for `{task_name}`");
-                        plan.push((task_name.clone(), layout, Work::Skip(output)));
+                        plan.push((task_name.clone(), layout, Work::Cached(output)));
                         continue;
                     }
                     Err(error)
@@ -145,51 +141,36 @@ pub fn run_hls_for_tasks(
         fs::create_dir_all(&layout.reports_dir)?;
         fs::create_dir_all(&layout.hdl_dir)?;
 
-        // `--keep-hls-work-dir`: stage under
-        // `<work_dir>/hls/<task>/project` so the Vitis project + logs
-        // survive the run for post-mortem inspection. The retry
-        // wrapper reuses that single dir across attempts (a
-        // partially-failed `project/` may contaminate the next
-        // attempt, but the operator opted in).
-        //
-        // Default path: hand the job off to `run_hls_with_retry`,
-        // which allocates a *fresh* `tempfile::tempdir()` for every
-        // attempt. Each transient `Pre-synthesis failed.` retry starts
-        // from a clean project tree.
-        let work = if options.keep_work_dir {
-            let persistent =
-                crate::util::utf8(work_dir.join("hls").join(task_name).join("project"));
-            // Clear any leftover from a previous run so the first
-            // attempt doesn't trip Vitis's project-already-open logic.
-            if persistent.exists() {
-                let _ = fs::remove_dir_all(&persistent);
+        // Keep a diagnostic project across retries only when requested.
+        let stage = options
+            .keep_work_dir
+            .then(|| layout.hdl_dir.with_file_name("project"));
+        if let Some(path) = &stage {
+            if path.exists() {
+                let _ = fs::remove_dir_all(path);
             }
-            fs::create_dir_all(&persistent)?;
-            Work::RunInStage(job, persistent)
-        } else {
-            Work::RunFresh(job)
-        };
-
-        plan.push((task_name.clone(), layout, work));
+            fs::create_dir_all(path)?;
+        }
+        plan.push((
+            task_name.clone(),
+            layout,
+            Work::Run {
+                job,
+                cache_key,
+                stage,
+            },
+        ));
     }
 
-    let worker_count = resolve_worker_count(options.jobs, plan.len());
-    let results: Vec<Result<Option<HlsOutput>>> = dispatch_plan(runner, &plan, worker_count)?;
-
-    // No explicit cleanup: `RunFresh` lets `run_hls_with_retry` own
-    // its per-attempt tempdir and drop it. `RunInStage` is kept on
-    // disk intentionally under `<work_dir>/hls/<task>/project`.
-
-    // Assemble output in the original plan order, surfacing the first
-    // error.
-    let mut out = Vec::with_capacity(plan.len());
-    for ((task_name, layout, work), result) in plan.into_iter().zip(results) {
-        let hls_out = match work {
-            Work::Skip(pre) => pre,
-            Work::RunInStage(..) | Work::RunFresh(_) => result?.expect("Run must yield Some"),
-        };
-        out.push((task_name, layout, hls_out));
-    }
+    // Collect every indexed result before selecting the first error in task
+    // order. Parallel Result collection would short-circuit in completion order.
+    let workers = resolve_worker_count(options.jobs, plan.len());
+    let results = crate::util::run_in_pool(workers, "HLS worker", CliError::Codegen, || {
+        plan.into_par_iter()
+            .map(|(name, layout, work)| work.execute(runner).map(|output| (name, layout, output)))
+            .collect()
+    })?;
+    let out = results.into_iter().collect::<Result<_>>()?;
     prune_inactive_hls_outputs(work_dir, design)?;
     Ok(out)
 }
@@ -225,64 +206,40 @@ fn prune_inactive_hls_outputs(work_dir: &Path, design: &Design) -> Result<()> {
     Ok(())
 }
 
-fn dispatch_plan(
-    runner: &dyn ToolRunner,
-    plan: &[(String, TaskHlsLayout, Work)],
-    worker_count: usize,
-) -> Result<Vec<Result<Option<HlsOutput>>>> {
-    crate::util::run_in_pool(worker_count, "HLS worker", CliError::Codegen, || {
-        plan.par_iter()
-            .map(|(_, _, work)| work.execute(runner))
-            .collect()
-    })
+enum Work {
+    Cached(HlsOutput),
+    Run {
+        job: HlsJob,
+        cache_key: String,
+        stage: Option<Utf8PathBuf>,
+    },
 }
 
 impl Work {
-    fn execute(&self, runner: &dyn ToolRunner) -> Result<Option<HlsOutput>> {
-        let job = match self {
-            Self::Skip(_) => return Ok(None),
-            Self::RunInStage(job, _) | Self::RunFresh(job) => job,
-        };
-        let settings_path = job.hdl_out_dir.with_file_name("settings");
-        // A failed attempt may have partially replaced output. Never leave
-        // the previous run's settings certifying that output as a cache hit.
-        if settings_path.exists() {
-            fs::remove_file(&settings_path)?;
-        }
-        let out = match self {
-            Self::RunInStage(job, stage_dir) => {
-                run_hls_with_retry_in_stage(runner, job, HLS_MAX_ATTEMPTS, stage_dir)?
+    fn execute(self, runner: &dyn ToolRunner) -> Result<HlsOutput> {
+        match self {
+            Self::Cached(output) => Ok(output),
+            Self::Run {
+                job,
+                cache_key,
+                stage,
+            } => {
+                // A failed attempt may have partially replaced output. Invalidate
+                // earlier settings before the run and certify only successful output.
+                let settings = job.hdl_out_dir.with_file_name("settings");
+                if settings.exists() {
+                    fs::remove_file(&settings)?;
+                }
+                let output = run_hls_with_retry(runner, &job, HLS_MAX_ATTEMPTS, stage.as_deref())?;
+                crate::state::json::write_bytes_atomic(
+                    settings.parent().expect("task directory").as_std_path(),
+                    "settings",
+                    cache_key.as_bytes(),
+                )?;
+                Ok(output)
             }
-            Self::RunFresh(job) => run_hls_with_retry(runner, job, HLS_MAX_ATTEMPTS)?,
-            Self::Skip(_) => unreachable!(),
-        };
-        crate::state::json::write_bytes_atomic(
-            settings_path
-                .parent()
-                .expect("task directory")
-                .as_std_path(),
-            "settings",
-            job.cache_key()?.as_bytes(),
-        )?;
-        Ok(Some(out))
+        }
     }
-}
-
-/// Internal work state for the plan pass. Kept module-private.
-#[allow(
-    clippy::large_enum_variant,
-    reason = "Work is held briefly; \
-    boxing adds allocations without removing the size difference \
-    between the large `HlsJob + PathBuf` variant and the trivial Skip"
-)]
-enum Work {
-    Skip(HlsOutput),
-    /// `--keep-hls-work-dir`: persistent project under
-    /// `<work_dir>/hls/<task>/project` reused across retries.
-    RunInStage(HlsJob, Utf8PathBuf),
-    /// Default: each retry attempt gets its own fresh tempdir so a
-    /// partially-failed `project/` cannot contaminate the next try.
-    RunFresh(HlsJob),
 }
 
 /// Per-task HLS cflags: the task manifest's rewritten-tree include

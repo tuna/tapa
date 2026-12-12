@@ -55,7 +55,7 @@ fn run_vadd_hls<R: ToolRunner>(runner: &R) {
         .reports_out_dir(reports.clone())
         .hdl_out_dir(hdl.clone())
         .build();
-    let out = match run_hls_with_retry(runner, &job, 3) {
+    let out = match run_hls_with_retry(runner, &job, 3, None) {
         Ok(out) => out,
         Err(e) => panic!(
             "real run_hls must succeed against vadd fixture — err: {e}\n\
@@ -175,7 +175,7 @@ fn vitis_hls_round_trips_shared_vadd_fixture() {
     // mask regressions in the shared-fixture code path. If the
     // remote is missing vendor pieces needed to build the fixture,
     // gate on that via the explicit skips above instead.
-    let out = run_hls_with_retry(runner.as_ref(), &job, 3)
+    let out = run_hls_with_retry(runner.as_ref(), &job, 3, None)
         .expect("run_hls_with_retry on shared vadd fixture must succeed");
 
     // Exact-compatibility check against the committed golden. The
