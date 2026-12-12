@@ -79,6 +79,40 @@ std::string Rewrite(const std::string& name, const std::string& code,
 
 std::string RewriteVadd() { return Rewrite("vadd", kVadd, "VecAdd"); }
 
+TEST(Rewrite, ComputedIncludesUseTheSpelledSite) {
+  // The selector consists entirely of preprocessor directives. It can
+  // choose differently on each inclusion, but its mirror has one spelling.
+  constexpr char code[] = R"tapa(
+#include "select.inc"
+#define ITEM "first.h"
+#include "select.inc"
+#undef ITEM
+#define ITEM SECOND
+#include "select.inc"
+void Top(int x) {}
+)tapa";
+  for (const std::string second : {"first.h", "other.h"}) {
+    const auto run = test_support::RunTreePipeline(
+        {VirtualTu{"/proj/src/top.cpp", code}}, "Top",
+        TempRoot("rewrite", "include_" + second),
+        {"-std=c++17", "-I/proj/inc", "-DSECOND=\"" + second + "\""},
+        {{"/proj/src/select.inc", "#ifdef ITEM\n#include ITEM\n#endif\n"},
+         {"/proj/inc/first.h", "int first();\n"},
+         {"/proj/inc/other.h", "int other();\n"}});
+    if (second == "first.h") {
+      ASSERT_TRUE(run.ok);
+      const auto& selector = run.files.at("select.inc");
+      EXPECT_TRUE(Contains(selector, "#include \"_external/")) << selector;
+      EXPECT_TRUE(Contains(selector, "/first.h\"")) << selector;
+    } else {
+      ASSERT_FALSE(run.ok);
+      ASSERT_FALSE(run.diags.empty());
+      EXPECT_TRUE(Contains(run.diags.front(), "different rewrites"))
+          << run.diags.front();
+    }
+  }
+}
+
 TEST(Rewrite, VitisStreamsUseByteAlignedPayloadForSignatureAndWrites) {
   const TreePipelineRun run = test_support::RunTreePipeline(
       {VirtualTu{"/proj/src/stream.cpp", R"cpp(

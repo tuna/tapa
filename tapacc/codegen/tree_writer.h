@@ -37,7 +37,7 @@ struct IncludeDirective {
   // where in it: one site, however often its file is entered.
   std::string writing_file;
   unsigned offset = 0;
-  // The include argument exactly as written, without quotes or brackets.
+  // The expanded include argument, without quotes or brackets.
   std::string spelling;
   // The resolved file (canonical absolute path); empty when unresolved.
   std::string resolved;
@@ -47,8 +47,8 @@ struct IncludeDirective {
   // or a system framework dir): such targets are not mirrored, per the
   // "include closure reached through a non-isystem include" rule.
   bool from_system_search = false;
-  // The quotes/brackets range in the writing file, driving in-place
-  // rewriting. Only valid against the SourceManager of the TU that
+  // The quoted, bracketed or computed argument in the writing file, driving
+  // in-place rewriting. Only valid against the SourceManager of the TU that
   // recorded it.
   clang::CharSourceRange filename_range;
   // The resolved file's entry (null when unresolved), so the writer can
@@ -158,6 +158,9 @@ class TreeFileBuffer {
   // rejects the edit (macro locations are not rewritable).
   bool ReplaceWithLineResnap(clang::CharSourceRange range,
                              llvm::StringRef text);
+
+  // Multiple inclusions get separate FileIDs for one physical source.
+  bool ReplaceInclude(clang::CharSourceRange range, llvm::StringRef text);
 
   // Guard text around `range`, inserted as two halves: `opening` right before
   // it, `closing` right after its last token, each followed by a `#line`

@@ -68,7 +68,9 @@ void IncludeRecorder::InclusionDirective(
   // lookups, C_System/C_ExternCSystem for -isystem-style entries.
   record.from_system_search = file_type == clang::SrcMgr::C_System ||
                               file_type == clang::SrcMgr::C_ExternCSystem;
-  record.filename_range = filename_range;
+  // A computed header name belongs to the preprocessor. Its spelling
+  // can be in a file with no parser tokens at all.
+  record.filename_range = sm_.getExpansionRange(filename_range);
   if (file) {
     record.resolved = path(file->getName());
     record.resolved_entry = file;
@@ -245,6 +247,14 @@ bool TreeFileBuffer::ReplaceWithLineResnap(clang::CharSourceRange range,
                             : text.str();
   const auto length = ReplaceFileRange(rewriter_, range, composed);
   return length && ResnapAfterEdit(begin, *length, composed);
+}
+
+bool TreeFileBuffer::ReplaceInclude(clang::CharSourceRange range,
+                                    llvm::StringRef text) {
+  const auto start = sm_.getLocForStartOfFile(file_);
+  range.setBegin(start.getLocWithOffset(sm_.getFileOffset(range.getBegin())));
+  range.setEnd(start.getLocWithOffset(sm_.getFileOffset(range.getEnd())));
+  return ReplaceWithLineResnap(range, text);
 }
 
 bool TreeFileBuffer::InsertGuardOpening(clang::SourceRange range,
@@ -453,19 +463,30 @@ bool TreeWriter::AddTu(clang::ASTContext& ctx,
   // any include that reached its target through a user `-I` directory. The
   // rest keep what the user wrote. These edits share the same per-file
   // buffers as the caller's decl rewrites.
-  for (const IncludeDirective& record : log) {
-    if (record.resolved.empty() || record.from_system_search ||
-        layout_.ResolvesAsWritten(record)) {
-      continue;
-    }
+  std::map<std::pair<llvm::StringRef, unsigned>, std::string> sites;
+  for (const auto& record : log) {
     TreeFileBuffer* const buffer = session.BufferForPath(record.writing_file);
-    if (buffer == nullptr) continue;
-    const std::string key = layout_.TreeKey(record.resolved);
-    session.edits().Describe("include directive");
-    if (!session.edits().CanRewrite(record.filename_range) ||
-        !buffer->ReplaceWithLineResnap(
-            record.filename_range,
-            record.angled ? "<" + key + ">" : "\"" + key + "\"")) {
+    if (!buffer) continue;
+    std::string replacement;
+    if (!record.resolved.empty() && !record.from_system_search &&
+        !layout_.ResolvesAsWritten(record)) {
+      const auto key = layout_.TreeKey(record.resolved);
+      replacement = record.angled ? "<" + key + ">" : "\"" + key + "\"";
+    }
+    // A repeated macro include can resolve to several headers. All can
+    // keep the original macro, or all must need the same replacement.
+    const auto [it, first] =
+        sites.try_emplace({record.writing_file, record.offset}, replacement);
+    if (!first && it->second != replacement) {
+      const auto line = ctx.getSourceManager().getSpellingLineNumber(
+          record.filename_range.getBegin());
+      *error = "include directive in '" + record.writing_file + "' at line " +
+               std::to_string(line) +
+               " needs different rewrites on repeated inclusions";
+      return false;
+    }
+    if (!first || replacement.empty()) continue;
+    if (!buffer->ReplaceInclude(record.filename_range, replacement)) {
       *error = "cannot rewrite the include of '" + record.resolved + "' in '" +
                record.writing_file + "'";
       return false;
