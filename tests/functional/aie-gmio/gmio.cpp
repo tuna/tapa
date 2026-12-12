@@ -15,7 +15,18 @@ void AddOne(tapa::iframes<int, kFrame>& in, tapa::oframes<int, kFrame>& out,
 
 void Scale([[tapa::frame(kFrame)]] tapa::istream<int>& in,
            [[tapa::frame(kFrame)]] tapa::ostream<int>& out, int factor, int n) {
-  for (int i = 0; i < n * kFrame; ++i) out.write(in.read() * factor);
+  // Start one element into the frame so vectors span buffer releases.
+  const int count = n * kFrame;
+  if (count == 0) return;
+  out.write(in.read() * factor);
+  int i = 1;
+  for (; i + 4 <= count; i += 4) {
+    tapa::vec_t<int, 4> values;
+    in.read(&values, 1);
+    values *= factor;
+    out.write(&values, 1);
+  }
+  for (; i < count; ++i) out.write(in.read() * factor);
 }
 
 [[tapa::target("aie")]]

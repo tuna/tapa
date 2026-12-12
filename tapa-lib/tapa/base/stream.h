@@ -91,13 +91,14 @@ void bulk_read(Stream& s, U* dst, int n) {
         parts[k] = s.read();
       }
       // Wrapping U also permits bit_cast to return a C array value.
-      const auto value = bit_cast<std::array<U, 1>>(parts);
+      const auto value = ::tapa::bit_cast<std::array<U, 1>>(parts);
       bulk_copy(dst[i], value[0]);
     }
   } else {
     for (int i = 0; i < n; i += layout::kPer) {
       TAPA_STREAM_PIPELINE
-      const auto values = bit_cast<std::array<U, layout::kPer>>(s.read());
+      const auto values =
+          ::tapa::bit_cast<std::array<U, layout::kPer>>(s.read());
       for (int k = 0; k < layout::kPer; ++k) {
         TAPA_STREAM_UNROLL
         bulk_copy(dst[i + k], values[k]);
@@ -121,7 +122,7 @@ void bulk_write(Stream& s, const U* src, int n) {
       TAPA_STREAM_PIPELINE
       std::array<U, 1> value;
       bulk_copy(value[0], src[i]);
-      const auto parts = bit_cast<std::array<T, layout::kPer>>(value);
+      const auto parts = ::tapa::bit_cast<std::array<T, layout::kPer>>(value);
       for (int k = 0; k < layout::kPer; ++k) {
         TAPA_STREAM_UNROLL
         s.write(parts[k]);
@@ -135,7 +136,7 @@ void bulk_write(Stream& s, const U* src, int n) {
         TAPA_STREAM_UNROLL
         bulk_copy(values[k], src[i + k]);
       }
-      s.write(bit_cast<T>(values));
+      s.write(::tapa::bit_cast<T>(values));
     }
   }
 }

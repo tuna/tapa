@@ -150,15 +150,44 @@ struct frame_cursor {
       release();
     }
   }
-  // The most values of `value_words` words that still fit in the frame, for
-  // a stream element of `elem_words` words.
-  TAPA_AIE_INLINE int values_left(int elem_words, int value_words) const {
-    return (N * elem_words - pos_) / value_words;
-  }
-  // Accounts for `m` stepped values at the end of a bulk copy.
-  TAPA_AIE_INLINE void advance_values(int m, int elem_words, int value_words) {
-    pos_ += m * value_words;
-    if (pos_ == N * elem_words) release();
+  // Transfer whole runs directly in tile memory. A scalar access may
+  // have left us between the boundaries of wider values. In that case,
+  // or when a value straddles frames, let bulk_read/bulk_write move
+  // complete stream elements through the ordinary cursor instead.
+  template <typename T, typename U>
+  TAPA_AIE_INLINE bool copy_values(U* values, int n) {
+    using value_type = std::remove_all_extents_t<U>;
+    using E = std::remove_const_t<value_type>;
+    constexpr int kFrameWords = N * kWords<T>;
+    constexpr int kValueWords = kWords<E>;
+    if constexpr (sizeof(E) % sizeof(int32) != 0 ||
+                  kFrameWords % kValueWords != 0) {
+      return false;
+    } else {
+      if (kWords<T> % kValueWords != 0 && pos_ % kValueWords != 0) return false;
+      // Rows of an array are contiguous. A const pointer supplies the
+      // values to write, a mutable one receives the values read.
+      auto* data = reinterpret_cast<value_type*>(values);
+      n *= int(sizeof(U) / sizeof(E));
+      while (n > 0) {
+        if (pos_ == 0) acquire();
+        const int room = (kFrameWords - pos_) / kValueWords;
+        const int m = n < room ? n : room;
+        for (int i = 0; i < m; ++i) chess_prepare_for_pipelining {
+            if constexpr (std::is_const_v<value_type>) {
+              elem_io<E>::store(ptr_, data[i]);
+            } else {
+              data[i] = elem_io<E>::load(ptr_);
+            }
+            ptr_ += kValueWords;
+          }
+        data += m;
+        n -= m;
+        pos_ += m * kValueWords;
+        if (pos_ == kFrameWords) release();
+      }
+      return true;
+    }
   }
 };
 
@@ -384,30 +413,10 @@ class iframe {
     value = read();
     return *this;
   }
-  // Copies straight out of the frame buffers, a frame's worth per boundary
-  // test instead of one test per element; a value must not straddle frames.
   template <typename U>
   TAPA_AIE_INLINE void read(U* dst, int n) {
-    if constexpr (std::is_array<U>::value) {  // rows are contiguous
-      using E = std::remove_all_extents_t<U>;
-      read(reinterpret_cast<E*>(dst), n * int(sizeof(U) / sizeof(E)));
-    } else {
-      constexpr int kElemWords = internal::aie::kWords<T>;
-      constexpr int kValueWords = internal::aie::kWords<U>;
-      static_assert(N * kElemWords % kValueWords == 0,
-                    "a frame must hold a whole number of values");
-      while (n > 0) {
-        if (cursor_.pos_ == 0) cursor_.acquire();
-        const int room = cursor_.values_left(kElemWords, kValueWords);
-        const int m = n < room ? n : room;
-        for (int i = 0; i < m; ++i) chess_prepare_for_pipelining {
-            dst[i] = internal::aie::elem_io<U>::load(cursor_.ptr_);
-            cursor_.ptr_ += kValueWords;
-          }
-        dst += m;
-        n -= m;
-        cursor_.advance_values(m, kElemWords, kValueWords);
-      }
+    if (!cursor_.template copy_values<T>(dst, n)) {
+      internal::bulk_read<T>(*this, dst, n);
     }
   }
   // A final frame may be padded; unread padding is discarded on release.
@@ -435,33 +444,13 @@ class oframe {
     write(value);
     return *this;
   }
-  // Copies straight into the frame buffers, a frame's worth per boundary test
-  // instead of one test per element; a value must not straddle frames.
   template <typename U>
   TAPA_AIE_INLINE void write(const U* src, int n) {
-    if constexpr (std::is_array<U>::value) {  // rows are contiguous
-      using E = std::remove_all_extents_t<U>;
-      write(reinterpret_cast<const E*>(src), n * int(sizeof(U) / sizeof(E)));
-    } else {
-      constexpr int kElemWords = internal::aie::kWords<T>;
-      constexpr int kValueWords = internal::aie::kWords<U>;
-      static_assert(N * kElemWords % kValueWords == 0,
-                    "a frame must hold a whole number of values");
-      while (n > 0) {
-        if (cursor_.pos_ == 0) cursor_.acquire();
-        const int room = cursor_.values_left(kElemWords, kValueWords);
-        const int m = n < room ? n : room;
-        for (int i = 0; i < m; ++i) chess_prepare_for_pipelining {
-            internal::aie::elem_io<U>::store(cursor_.ptr_, src[i]);
-            cursor_.ptr_ += kValueWords;
-          }
-        src += m;
-        n -= m;
-        cursor_.advance_values(m, kElemWords, kValueWords);
-      }
+    if (!cursor_.template copy_values<T>(src, n)) {
+      internal::bulk_write<T>(*this, src, n);
     }
   }
-  // A final partial frame is zero-padded and released when the task returns.
+  // Zero-pad and release any final partial frame.
   ~oframe() {
     if (cursor_.pos_ != 0) {
       std::memset(
