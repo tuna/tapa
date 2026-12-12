@@ -75,18 +75,11 @@ bool EditSink::CanEdit(clang::SourceLocation begin, clang::SourceLocation end) {
   // Each end needs a home (a mirrored file or an invocation's splice); the
   // edit then anchors at one end or the other. A task whose body is spelled
   // by a macro is exactly this shape: file signature, expansion-owned end.
-  bool ok = true;
-  if (begin.isMacroID()) {
-    ok = MacroSide(begin) != nullptr;
-  } else {
-    ok = Mirrored(begin);
-  }
-  if (end.isMacroID()) {
-    ok = MacroSide(end) != nullptr && ok;
-  } else {
-    ok = Mirrored(end) && ok;
-  }
-  return ok;
+  const auto can_edit = [&](clang::SourceLocation loc) {
+    return loc.isMacroID() ? MacroSide(loc) != nullptr : Mirrored(loc);
+  };
+  const bool first = can_edit(begin);
+  return begin == end ? first : can_edit(end) && first;
 }
 
 void EditSink::ReportSpliceReject(clang::SourceLocation loc,
@@ -136,72 +129,68 @@ bool EditSink::Finish(clang::SourceLocation begin, unsigned length,
   return true;
 }
 
-unsigned EditSink::OriginalLength(clang::CharSourceRange range) const {
-  clang::SourceManager& sm = rewriter_.getSourceMgr();
-  const unsigned begin = sm.getFileOffset(range.getBegin());
-  unsigned end = sm.getFileOffset(range.getEnd());
-  if (range.isTokenRange()) {
-    end += clang::Lexer::MeasureTokenLength(range.getEnd(), sm,
-                                            rewriter_.getLangOpts());
+std::optional<unsigned> ReplaceFileRange(clang::Rewriter& rewriter,
+                                         clang::CharSourceRange range,
+                                         llvm::StringRef text) {
+  auto& sm = rewriter.getSourceMgr();
+  const auto begin = range.getBegin();
+  auto end = range.getEnd();
+  if (begin.isMacroID() || end.isMacroID()) return std::nullopt;
+  if (range.isTokenRange())
+    end = clang::Lexer::getLocForEndOfToken(end, 0, sm, rewriter.getLangOpts());
+  if (begin.isInvalid() || end.isInvalid() || end < begin ||
+      sm.getFileID(begin) != sm.getFileID(end))
+    return std::nullopt;
+  // A zero-length replacement records its delta after the resnap marker.
+  // Use an insertion so the marker follows the new text.
+  if (begin == end) {
+    if (rewriter.InsertTextAfter(begin, text)) return std::nullopt;
+    return 0;
   }
-  return end - begin;
+  clang::Rewriter::RewriteOptions span;
+  span.IncludeInsertsAtBeginOfRange = false;
+  span.IncludeInsertsAtEndOfRange = false;
+  const int current = rewriter.getRangeSize(
+      clang::CharSourceRange::getCharRange(begin, end), span);
+  if (current < 0 || rewriter.ReplaceText(begin, current, text))
+    return std::nullopt;
+  return sm.getFileOffset(end) - sm.getFileOffset(begin);
 }
 
-bool EditSink::ReplaceText(clang::SourceRange range, llvm::StringRef text) {
-  if (range.getBegin().isMacroID() || range.getEnd().isMacroID()) {
-    return ViaSplice(range.getBegin(), range.getEnd(),
+bool EditSink::Replace(clang::CharSourceRange range, llvm::StringRef text) {
+  const auto begin = range.getBegin();
+  auto end = range.getEnd();
+  // The splice takes inclusive token anchors.
+  if (range.isCharRange() && begin != end) end = end.getLocWithOffset(-1);
+  if (begin.isMacroID() || end.isMacroID()) {
+    return ViaSplice(begin, end,
                      [&](ExpansionSplice* splice, std::string* why) {
-                       return splice->Replace(range.getBegin(), range.getEnd(),
-                                              text, why);
+                       return splice->Replace(begin, end, text, why);
                      });
   }
-  if (!CanEdit(range.getBegin(), range.getEnd())) return true;
-  const unsigned length =
-      OriginalLength(clang::CharSourceRange::getTokenRange(range));
-  return Finish(range.getBegin(), length, text,
-                rewriter_.ReplaceText(range, text));
-}
-
-bool EditSink::ReplaceText(clang::SourceLocation start, unsigned length,
-                           llvm::StringRef text) {
-  const clang::SourceLocation end =
-      length == 0 ? start : start.getLocWithOffset(length - 1);
-  if (start.isMacroID() || end.isMacroID()) {
-    return ViaSplice(start, end,
-                     [&](ExpansionSplice* splice, std::string* why) {
-                       return splice->Replace(start, end, text, why);
-                     });
+  if (!CanEdit(begin, end)) return true;
+  const auto length = ReplaceFileRange(rewriter_, range, text);
+  if (!length) {
+    ReportCustomDiag(ctx_, clang::DiagnosticsEngine::Error, begin,
+                     "cannot rewrite %0: expected a range in one source file")
+        << construct_;
+    return true;
   }
-  if (!CanEdit(start, end)) return true;
-  return Finish(start, length, text,
-                rewriter_.ReplaceText(start, length, text));
+  return Finish(begin, *length, text, false);
 }
 
-bool EditSink::InsertTextBefore(clang::SourceLocation loc,
-                                llvm::StringRef text) {
+bool EditSink::Insert(clang::SourceLocation loc, llvm::StringRef text,
+                      bool after) {
   if (loc.isMacroID()) {
+    // Both insertion orders anchor before the token. Only the file
+    // rewriter distinguishes their ordering at the same offset.
     return ViaSplice(loc, loc, [&](ExpansionSplice* splice, std::string* why) {
       return splice->InsertBefore(loc, text, why);
     });
   }
-  if (!CanEdit(loc, loc)) return true;
-  const std::string composed = ComposeInsertion(loc, text);
-  return Finish(loc, 0, composed, rewriter_.InsertTextBefore(loc, composed));
-}
-
-bool EditSink::InsertTextAfter(clang::SourceLocation loc,
-                               llvm::StringRef text) {
-  if (loc.isMacroID()) {
-    // The Rewriter's InsertTextAfter inserts before the character at the
-    // location (ordering same-offset insertions after it); at a token
-    // anchor that is the slot before that token.
-    return ViaSplice(loc, loc, [&](ExpansionSplice* splice, std::string* why) {
-      return splice->InsertBefore(loc, text, why);
-    });
-  }
-  if (!CanEdit(loc, loc)) return true;
-  const std::string composed = ComposeInsertion(loc, text);
-  return Finish(loc, 0, composed, rewriter_.InsertTextAfter(loc, composed));
+  if (!Mirrored(loc)) return true;
+  const auto composed = lead_ ? lead_(loc, text) : text.str();
+  return Finish(loc, 0, composed, rewriter_.InsertText(loc, composed, after));
 }
 
 bool EditSink::InsertTextAfterToken(clang::SourceLocation loc,
@@ -211,51 +200,13 @@ bool EditSink::InsertTextAfterToken(clang::SourceLocation loc,
       return splice->InsertAfter(loc, text, why);
     });
   }
-  if (!CanEdit(loc, loc)) return true;
-  const clang::SourceLocation after = clang::Lexer::getLocForEndOfToken(
-      loc, 0, rewriter_.getSourceMgr(), rewriter_.getLangOpts());
-  const std::string composed = ComposeInsertion(after, text);
-  const bool rejected = rewriter_.InsertTextAfterToken(loc, composed);
-  return rejected ? true : Finish(after, 0, composed, false);
-}
-
-// One home for the insertion composition: absent a lead (tests that build
-// an EditSink without a session), the text passes through unchanged.
-std::string EditSink::ComposeInsertion(clang::SourceLocation loc,
-                                       llvm::StringRef text) const {
-  return lead_ ? lead_(loc, text) : text.str();
-}
-
-bool EditSink::RemoveText(clang::SourceLocation start, unsigned length) {
-  const clang::SourceLocation end =
-      length == 0 ? start : start.getLocWithOffset(length - 1);
-  if (start.isMacroID() || end.isMacroID()) {
-    return ViaSplice(start, end,
-                     [&](ExpansionSplice* splice, std::string* why) {
-                       return splice->Replace(start, end, {}, why);
-                     });
-  }
-  if (!CanEdit(start, end)) return true;
-  return Finish(start, length, {}, rewriter_.RemoveText(start, length));
-}
-
-bool EditSink::RemoveText(clang::SourceRange range) {
-  if (range.getBegin().isMacroID() || range.getEnd().isMacroID()) {
-    return ViaSplice(range.getBegin(), range.getEnd(),
-                     [&](ExpansionSplice* splice, std::string* why) {
-                       return splice->Replace(range.getBegin(), range.getEnd(),
-                                              {}, why);
-                     });
-  }
-  // Remove original tokens only. Rewriter's range overload would count
-  // insertions at the same offset, including the task guard and extern "C".
-  return RemoveText(
-      range.getBegin(),
-      OriginalLength(clang::CharSourceRange::getTokenRange(range)));
+  return InsertTextAfter(
+      clang::Lexer::getLocForEndOfToken(loc, 0, getSourceMgr(), getLangOpts()),
+      text);
 }
 
 std::string EditSink::getRewrittenText(clang::SourceRange range) const {
-  return rewriter_.getRewrittenText(range);
+  return getRewrittenText(clang::CharSourceRange::getTokenRange(range));
 }
 
 std::string EditSink::getRewrittenText(clang::CharSourceRange range) const {

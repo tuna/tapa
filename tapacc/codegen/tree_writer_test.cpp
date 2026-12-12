@@ -484,6 +484,20 @@ TEST(TreeSession, DeclEditSinkResnapsInsideTheFile) {
             "  one = 1;\n"
             "}\n"
             "int two;\n");
+
+  // A later replacement consumes changes to the last token, preserving
+  // insertions at both ends, even when the replacement changes length.
+  auto& edits = session.edits();
+  const auto begin =
+      RangeOf(sm, std::string(kLinesCode).find("one = 1"), 7).getBegin();
+  const clang::SourceRange assignment(begin, begin.getLocWithOffset(6));
+  ASSERT_FALSE(edits.InsertTextBefore(begin, "/*a*/"));
+  ASSERT_FALSE(edits.InsertTextAfterToken(assignment.getEnd(), "/*b*/"));
+  ASSERT_FALSE(edits.ReplaceText(assignment.getEnd(), "12345"));
+  ASSERT_FALSE(edits.ReplaceText(assignment, "one = 42"));
+  EXPECT_NE(buffer->Render().find("/*a*/one = 42/*b*/;"), std::string::npos);
+  ASSERT_FALSE(edits.RemoveText(assignment));
+  EXPECT_NE(buffer->Render().find("/*a*//*b*/;"), std::string::npos);
 }
 
 TEST(TreeFileBuffer, GuardWrappingResnapsBothHalves) {

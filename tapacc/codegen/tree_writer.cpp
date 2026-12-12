@@ -268,21 +268,20 @@ TreeFileBuffer::TreeFileBuffer(clang::SourceManager& sm,
 
 bool TreeFileBuffer::ReplaceWithLineResnap(clang::CharSourceRange range,
                                            llvm::StringRef text) {
-  if (!range.getBegin().isFileID() || !range.getEnd().isFileID()) return false;
-  const unsigned begin = sm_.getFileOffset(range.getBegin());
-  unsigned end = sm_.getFileOffset(range.getEnd());
-  if (range.isTokenRange()) {
-    // The preprocessor hands out char ranges, but stay correct for token
-    // ranges: extend to the end of the last token, as the Rewriter does.
-    end += clang::Lexer::MeasureTokenLength(range.getEnd(), sm_,
-                                            rewriter_.getLangOpts());
-  }
-  return ApplyEdit(range.getBegin(), end - begin, text);
+  const auto begin = range.getBegin();
+  if (!begin.isFileID() || sm_.getFileID(begin) != file_) return false;
+  const auto composed = range.isCharRange() && begin == range.getEnd()
+                            ? SyntheticLead(begin, text)
+                            : text.str();
+  const auto length = ReplaceFileRange(rewriter_, range, composed);
+  return length && ResnapAfterEdit(begin, *length, composed);
 }
 
 bool TreeFileBuffer::InsertGuardOpening(clang::SourceRange range,
                                         llvm::StringRef opening) {
-  return range.getBegin().isFileID() && ApplyEdit(range.getBegin(), 0, opening);
+  return ReplaceWithLineResnap(
+      clang::CharSourceRange::getCharRange(range.getBegin(), range.getBegin()),
+      opening);
 }
 
 bool TreeFileBuffer::InsertGuardClosing(clang::SourceRange range,
@@ -290,7 +289,9 @@ bool TreeFileBuffer::InsertGuardClosing(clang::SourceRange range,
   const clang::SourceLocation after_last_token =
       clang::Lexer::getLocForEndOfToken(range.getEnd(), 0, sm_,
                                         rewriter_.getLangOpts());
-  return after_last_token.isFileID() && ApplyEdit(after_last_token, 0, closing);
+  return ReplaceWithLineResnap(
+      clang::CharSourceRange::getCharRange(after_last_token, after_last_token),
+      closing);
 }
 
 std::string TreeFileBuffer::SyntheticLead(clang::SourceLocation begin,
@@ -306,28 +307,6 @@ std::string TreeFileBuffer::SyntheticLead(clang::SourceLocation begin,
                                            : sm_.getSpellingLineNumber(begin);
   return "\n#line " + std::to_string(line) + " \"tapa:" + abs_path_ + "\"\n" +
          text.str();
-}
-
-bool TreeFileBuffer::ApplyEdit(clang::SourceLocation begin, unsigned length,
-                               llvm::StringRef text) {
-  if (!begin.isFileID() || sm_.getFileID(begin) != file_) return false;
-  const std::string composed =
-      length == 0 ? SyntheticLead(begin, text) : text.str();
-  // Insertions go through InsertTextAfter, not ReplaceText(len 0): a
-  // replace records its delta at an offset the marker's own mapping then
-  // excludes, which would place the marker before the inserted text.
-  // Account for edits inside a definition (such as skipped attributes)
-  // without swallowing line markers at either boundary.
-  clang::Rewriter::RewriteOptions span;
-  span.IncludeInsertsAtBeginOfRange = false;
-  span.IncludeInsertsAtEndOfRange = false;
-  const auto range = clang::CharSourceRange::getCharRange(
-      begin, begin.getLocWithOffset(length));
-  const bool rejected =
-      length == 0 ? rewriter_.InsertTextAfter(begin, composed)
-                  : rewriter_.ReplaceText(
-                        begin, rewriter_.getRangeSize(range, span), composed);
-  return !rejected && ResnapAfterEdit(begin, length, composed);
 }
 
 bool TreeFileBuffer::ResnapAfterEdit(clang::SourceLocation begin,

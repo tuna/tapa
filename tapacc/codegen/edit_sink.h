@@ -3,6 +3,7 @@
 
 #include <functional>
 #include <map>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -17,6 +18,13 @@
 #include "macro_splice.h"
 
 namespace tapa::cc {
+
+// Apply one file edit, keeping insertions at both boundaries and consuming
+// edits inside. Return the original number of bytes for line bookkeeping,
+// or nullopt when the edit cannot be applied.
+std::optional<unsigned> ReplaceFileRange(clang::Rewriter& rewriter,
+                                         clang::CharSourceRange range,
+                                         llvm::StringRef text);
 
 // The edit surface every decl-rewrite rule writes through: the exact
 // clang::Rewriter calls the rules make, behind one type. The caller
@@ -55,14 +63,26 @@ class EditSink {
   bool CanRewrite(clang::SourceRange range);
   bool CanRewrite(clang::CharSourceRange range);
 
-  bool ReplaceText(clang::SourceRange range, llvm::StringRef text);
+  bool ReplaceText(clang::SourceRange range, llvm::StringRef text) {
+    return Replace(clang::CharSourceRange::getTokenRange(range), text);
+  }
   bool ReplaceText(clang::SourceLocation start, unsigned length,
-                   llvm::StringRef text);
-  bool InsertTextBefore(clang::SourceLocation loc, llvm::StringRef text);
-  bool InsertTextAfter(clang::SourceLocation loc, llvm::StringRef text);
+                   llvm::StringRef text) {
+    return Replace(clang::CharSourceRange::getCharRange(
+                       start, start.getLocWithOffset(length)),
+                   text);
+  }
+  bool InsertTextBefore(clang::SourceLocation loc, llvm::StringRef text) {
+    return Insert(loc, text, /*after=*/false);
+  }
+  bool InsertTextAfter(clang::SourceLocation loc, llvm::StringRef text) {
+    return Insert(loc, text, /*after=*/true);
+  }
   bool InsertTextAfterToken(clang::SourceLocation loc, llvm::StringRef text);
-  bool RemoveText(clang::SourceLocation start, unsigned length);
-  bool RemoveText(clang::SourceRange range);
+  bool RemoveText(clang::SourceLocation start, unsigned length) {
+    return ReplaceText(start, length, {});
+  }
+  bool RemoveText(clang::SourceRange range) { return ReplaceText(range, {}); }
 
   // Neighbors in the same editable source: the spelled file or the
   // expansion of one macro invocation, never across that boundary.
@@ -88,8 +108,8 @@ class EditSink {
   ExpansionSplice* MacroHome(clang::SourceLocation begin,
                              clang::SourceLocation end);
   void ReportSpliceReject(clang::SourceLocation loc, llvm::StringRef why);
-  std::string ComposeInsertion(clang::SourceLocation loc,
-                               llvm::StringRef text) const;
+  bool Replace(clang::CharSourceRange range, llvm::StringRef text);
+  bool Insert(clang::SourceLocation loc, llvm::StringRef text, bool after);
   // Routes one macro-owned edit through MacroHome; reports and returns
   // true (rejected) when the splice cannot compose it.
   template <typename F>
@@ -97,7 +117,6 @@ class EditSink {
                  F&& apply);
   bool Finish(clang::SourceLocation begin, unsigned length,
               llvm::StringRef text, bool rejected);
-  unsigned OriginalLength(clang::CharSourceRange range) const;
 
   clang::ASTContext& ctx_;
   clang::Rewriter& rewriter_;

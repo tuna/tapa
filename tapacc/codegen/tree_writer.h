@@ -184,11 +184,6 @@ class TreeFileBuffer {
   std::string Render();
 
  private:
-  // One edit of `length` original bytes at `begin`; emits the re-snap
-  // marker when the replacement changes the line count.
-  bool ApplyEdit(clang::SourceLocation begin, unsigned length,
-                 llvm::StringRef text);
-
   clang::SourceManager& sm_;
   clang::Rewriter& rewriter_;
   clang::FileID file_;
