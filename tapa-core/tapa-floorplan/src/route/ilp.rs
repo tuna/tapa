@@ -17,7 +17,6 @@ use std::collections::BTreeSet;
 use crate::device::model::Device;
 use crate::route::paths::{enumerate_paths, Cell};
 use crate::solver::assign::{add_one_of_k_row, read_one_of_k, OneOfKError};
-use crate::solver::sparse::SparseRow;
 use crate::solver::{
     Comparison, LinExpr, LpModel, LpStatus, LpVar, SolveOpts, Solver, SolverError,
 };
@@ -279,7 +278,7 @@ fn add_capacity_rows(
     balance: Option<LpVar>,
 ) {
     for (row, &(limit, capacity)) in candidates.limits.iter().enumerate() {
-        let mut terms = SparseRow::new();
+        let mut terms = LinExpr::new();
         for ((net, paths), choices) in nets.iter().zip(candidates.iter()).zip(vars) {
             for (path, &var) in paths.iter().zip(choices) {
                 let units = path.loads[row];
@@ -296,10 +295,10 @@ fn add_capacity_rows(
             Limit::Wires(i, ..) if capacity > 0 => balance.map(|max| (i, max, terms.clone())),
             Limit::Registers(_) | Limit::Wires(..) => None,
         };
-        lp.add_constraint(name, terms.into_expr(), Comparison::Le, capacity.as_f64());
+        lp.add_constraint(name, terms, Comparison::Le, capacity.as_f64());
         if let Some((i, max, mut row)) = normalized {
             row.push(-capacity.as_f64(), max);
-            lp.add_constraint(format!("bound_{i}"), row.into_expr(), Comparison::Le, 0.0);
+            lp.add_constraint(format!("bound_{i}"), row, Comparison::Le, 0.0);
         }
     }
 }
@@ -311,7 +310,7 @@ fn add_capacity_rows(
 /// width. Without this the search explores the same routing once per
 /// permutation — factorially many for a wide bundle between two slots.
 fn add_symmetry_rows(lp: &mut LpModel, nets: &[RouteNet], path_vars: &[Vec<LpVar>]) {
-    let rank_terms = |vars: &[LpVar], sign: f64, terms: &mut SparseRow| {
+    let rank_terms = |vars: &[LpVar], sign: f64, terms: &mut LinExpr| {
         for (rank, &var) in vars.iter().enumerate() {
             let rank = u64::try_from(rank).expect("candidate count fits u64");
             if rank > 0 {
@@ -325,12 +324,12 @@ fn add_symmetry_rows(lp: &mut LpModel, nets: &[RouteNet], path_vars: &[Vec<LpVar
         let Some(earlier) = previous.insert((net.src, net.dst, net.width), net_index) else {
             continue;
         };
-        let mut terms = SparseRow::new();
+        let mut terms = LinExpr::new();
         rank_terms(&path_vars[earlier], 1.0, &mut terms);
         rank_terms(&path_vars[net_index], -1.0, &mut terms);
         lp.add_constraint(
             format!("symmetry_{earlier}_{net_index}"),
-            terms.into_expr(),
+            terms,
             Comparison::Le,
             0.0,
         );
@@ -430,7 +429,7 @@ fn describe_congestion(nets: &[RouteNet], candidates: &Candidates) -> String {
 /// The total-hop objective over the path variables, used on devices with no
 /// bounded boundary and to pin an unconstrained primary solve.
 fn hop_objective(candidates: &Candidates, path_vars: &[Vec<LpVar>]) -> LinExpr {
-    let mut terms = SparseRow::new();
+    let mut terms = LinExpr::new();
     for (paths, vars) in candidates.iter().zip(path_vars) {
         for (path, &var) in paths.iter().zip(vars) {
             let hops =
@@ -440,7 +439,7 @@ fn hop_objective(candidates: &Candidates, path_vars: &[Vec<LpVar>]) -> LinExpr {
             }
         }
     }
-    terms.into_expr()
+    terms
 }
 
 /// Route every net, returning a chosen slot path (`src` first, `dst` last) per

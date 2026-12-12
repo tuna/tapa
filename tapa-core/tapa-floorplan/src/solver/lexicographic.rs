@@ -11,7 +11,6 @@
 //! norm variable or hop objective).
 
 use crate::solver::solve::SOLUTION_TOLERANCE;
-use crate::solver::sparse::SparseRow;
 use crate::solver::{
     Comparison, LinExpr, LpModel, LpSolution, LpVar, SolveOpts, Solver, SolverError,
 };
@@ -62,7 +61,7 @@ pub fn refine(
 /// The stable candidate ranking `Σ candidate_index·var` over the one-of-k
 /// rows; the zero-ranked candidate of every row is free.
 fn rank_objective(rank_rows: &[Vec<LpVar>]) -> LinExpr {
-    let mut terms = SparseRow::new();
+    let mut terms = LinExpr::new();
     for row in rank_rows {
         for (index, &var) in row.iter().enumerate() {
             let rank = u32::try_from(index).expect("candidate count fits u32");
@@ -71,7 +70,7 @@ fn rank_objective(rank_rows: &[Vec<LpVar>]) -> LinExpr {
             }
         }
     }
-    terms.into_expr()
+    terms
 }
 
 #[cfg(test)]

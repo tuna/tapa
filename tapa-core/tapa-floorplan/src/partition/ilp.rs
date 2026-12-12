@@ -29,7 +29,6 @@ use crate::graph::{FloorGraph, PlacementEdge, Vertex};
 use crate::partition::cut::{find_cuts_for_regions, Cut};
 use crate::route::paths::Cell;
 use crate::solver::assign::{add_one_of_k_row, read_one_of_k, OneOfKError};
-use crate::solver::sparse::SparseRow;
 use crate::solver::{
     Comparison, LinExpr, LpModel, LpSolution, LpStatus, LpVar, SolveOpts, Solver, SolverError,
 };
@@ -1231,10 +1230,10 @@ fn add_coupling(
         // Re-bucket the shared enumeration into this edge's 2-D plane: one
         // source row per source candidate, one destination column per
         // destination candidate.
-        let mut src_rows: Vec<SparseRow> = std::iter::repeat_with(SparseRow::new)
+        let mut src_rows: Vec<LinExpr> = std::iter::repeat_with(LinExpr::new)
             .take(domains[edge.src].len())
             .collect();
-        let mut dst_cols: Vec<SparseRow> = std::iter::repeat_with(SparseRow::new)
+        let mut dst_cols: Vec<LinExpr> = std::iter::repeat_with(LinExpr::new)
             .take(domains[edge.dst].len())
             .collect();
         for term in edge_y_terms(ei, edge, domains) {
@@ -1247,7 +1246,7 @@ fn add_coupling(
             terms.push(-1.0, x[edge.src][src_ci]);
             lp.add_constraint(
                 format!("edge_{ei}_src_{src_ci}"),
-                terms.into_expr(),
+                terms,
                 Comparison::Eq,
                 0.0,
             );
@@ -1257,7 +1256,7 @@ fn add_coupling(
             terms.push(-1.0, x[edge.dst][dst_ci]);
             lp.add_constraint(
                 format!("edge_{ei}_dst_{dst_ci}"),
-                terms.into_expr(),
+                terms,
                 Comparison::Eq,
                 0.0,
             );
@@ -1291,7 +1290,7 @@ fn add_resource_constraints(
                 // constraints; Vivado remains the final legality authority.
                 continue;
             }
-            let mut terms = SparseRow::new();
+            let mut terms = LinExpr::new();
             for (vi, vertex) in graph.vertices().iter().enumerate() {
                 if let Some(ci) = domains[vi]
                     .iter()
@@ -1311,7 +1310,7 @@ fn add_resource_constraints(
             let max_rhs = scaled_amount(resource.amount(&total), limit).as_f64();
             lp.add_constraint(
                 format!("node_{}_{}_usage", region.region_name(), resource.name()),
-                terms.into_expr(),
+                terms,
                 Comparison::Le,
                 max_rhs,
             );
@@ -1335,7 +1334,7 @@ fn add_resource_constraints(
 /// channels, so the count is not on hand, and one LUT against a slot's hundreds
 /// of thousands is not worth carrying a second counter for.
 fn add_crossing_head_terms(
-    terms: &mut SparseRow,
+    terms: &mut LinExpr,
     graph: &FloorGraph,
     domains: &[Vec<Coor>],
     y: &[Vec<Vec<LpVar>>],
@@ -1372,7 +1371,7 @@ fn add_nmu_constraints(
 ) {
     let active_regions: BTreeSet<Coor> = domains.iter().flatten().copied().collect();
     for region in active_regions {
-        let mut terms = SparseRow::new();
+        let mut terms = LinExpr::new();
         for (vi, vertex) in graph.vertices().iter().enumerate() {
             if vertex.nmus == 0 {
                 continue;
@@ -1384,13 +1383,12 @@ fn add_nmu_constraints(
                 terms.push(f64::from(vertex.nmus), x[vi][ci]);
             }
         }
-        let expr = terms.into_expr();
-        if expr.terms.is_empty() {
+        if terms.terms.is_empty() {
             continue;
         }
         lp.add_constraint(
             format!("node_{}_nmu_usage", region.region_name()),
-            expr,
+            terms,
             Comparison::Le,
             f64::from(device.region_nmus(&region)),
         );
@@ -1415,7 +1413,7 @@ fn add_cut_constraints(
     for cut in cuts {
         let lhs: BTreeSet<Coor> = cut.lhs.iter().copied().collect();
         let rhs: BTreeSet<Coor> = cut.rhs.iter().copied().collect();
-        let mut terms = SparseRow::new();
+        let mut terms = LinExpr::new();
         for term in y_terms(graph, domains) {
             let crosses = (lhs.contains(term.src) && rhs.contains(term.dst))
                 || (rhs.contains(term.src) && lhs.contains(term.dst));
@@ -1425,7 +1423,7 @@ fn add_cut_constraints(
         }
         lp.add_constraint(
             format!("cut_{}_capacity", cut.name),
-            terms.into_expr(),
+            terms,
             Comparison::Le,
             cut.capacity.as_f64(),
         );
@@ -1447,7 +1445,7 @@ fn add_objective(
         .flatten()
         .map(|region| centroid_quarters(device, region).map(|centroid| (*region, centroid)))
         .collect::<Result<_, _>>()?;
-    let mut objective = SparseRow::new();
+    let mut objective = LinExpr::new();
     for term in y_terms(graph, domains) {
         let src_location = vertex_location_quarters(
             device,
@@ -1466,7 +1464,7 @@ fn add_objective(
             objective.push(coefficient, term.var(y));
         }
     }
-    lp.set_objective(objective.into_expr().plus_constant(1.0));
+    lp.set_objective(objective.plus_constant(1.0));
     Ok(())
 }
 

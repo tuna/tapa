@@ -8,7 +8,6 @@ pub(crate) mod lexicographic;
 pub mod lp_writer;
 pub mod model;
 pub mod solve;
-pub(crate) mod sparse;
 
 #[cfg(test)]
 pub(crate) use cbc::missing_cbc;

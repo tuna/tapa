@@ -60,6 +60,11 @@ impl LinExpr {
         }
     }
 
+    /// Append a sparse term in model-build order.
+    pub(crate) fn push(&mut self, coefficient: f64, var: LpVar) {
+        self.terms.push((coefficient, var));
+    }
+
     /// Set the constant offset.
     #[must_use]
     pub fn plus_constant(mut self, constant: f64) -> Self {
@@ -170,5 +175,47 @@ impl LpModel {
     #[must_use]
     pub fn num_constraints(&self) -> usize {
         self.constraints.len()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn insertion_order_is_preserved() {
+        let mut model = LpModel::new();
+        let a = model.add_binary("a");
+        let b = model.add_binary("b");
+        let c = model.add_binary("c");
+
+        let mut row = LinExpr::new();
+        row.push(2.0, c);
+        row.push(-1.0, a);
+        row.push(3.0, b);
+        assert_eq!(row.terms, vec![(2.0, c), (-1.0, a), (3.0, b)]);
+        assert_eq!(
+            row.constant.to_bits(),
+            0.0_f64.to_bits(),
+            "a collected row carries no constant offset",
+        );
+    }
+
+    #[test]
+    fn a_cloned_row_extends_independently() {
+        let mut model = LpModel::new();
+        let a = model.add_binary("a");
+        let b = model.add_binary("b");
+        let cap = model.add_continuous("cap", 0.0, f64::INFINITY);
+
+        let mut crossings = LinExpr::new();
+        crossings.push(4.0, a);
+        crossings.push(4.0, b);
+        let hard_row = crossings.clone();
+        let mut normalization = crossings;
+        normalization.push(-8.0, cap);
+
+        assert_eq!(hard_row.terms, vec![(4.0, a), (4.0, b)]);
+        assert_eq!(normalization.terms, vec![(4.0, a), (4.0, b), (-8.0, cap)]);
     }
 }
