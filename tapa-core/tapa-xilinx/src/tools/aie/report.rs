@@ -59,7 +59,9 @@ pub fn read_mapping(
     job: &super::AieCompileJob,
     partition: &tapa_ir::AiePartition,
 ) -> Result<AieReport> {
-    let report = read_report_with_control(&job.graph_dir, job.pl_control)?;
+    // Keep the controller in the mapping until synth checks the physical
+    // channels. Each of its ports occupies one channel on its own column.
+    let report = read_report_with_control(&job.graph_dir, false)?;
     for kernel in &partition.kernels {
         let function = super::graph::kernel_function(&kernel.name);
         let actual = report
@@ -82,9 +84,9 @@ pub fn read_mapping(
 
 /// Read a graph report, excluding the reserved PL-control PLIOs (`tapa_ctrl`
 /// and its return `tapa_ctrl_ret`) when present.
-pub fn read_report_with_control(graph_dir: &Utf8Path, pl_control: bool) -> Result<AieReport> {
+pub fn read_report_with_control(graph_dir: &Utf8Path, exclude_control: bool) -> Result<AieReport> {
     let (path, compiler) = read_report(graph_dir, "compiler_report.json")?;
-    let (plio_map, kernels) = parse_compiler(compiler, pl_control)
+    let (plio_map, kernels) = parse_compiler(compiler, exclude_control)
         .map_err(|detail| XilinxError::AieReportParse { path, detail })?;
 
     let mut per_kernel = BTreeMap::new();
@@ -184,7 +186,7 @@ type CompilerPieces = (BTreeMap<String, AiePlioReport>, BTreeMap<String, AieTile
 
 fn parse_compiler(
     report: CompilerReport,
-    pl_control: bool,
+    exclude_control: bool,
 ) -> std::result::Result<CompilerPieces, String> {
     let mut kernel_tiles = BTreeMap::new();
     let mut kernels = BTreeMap::new();
@@ -232,7 +234,12 @@ fn parse_compiler(
             }
             "plio" => {
                 let name = required_name(instance.logical_name.as_deref(), "logicalName", &id)?;
-                if pl_control && (name == "tapa_ctrl" || name == "tapa_ctrl_ret") {
+                if exclude_control
+                    && matches!(
+                        name,
+                        super::pl_control::INPUT_PLIO | super::pl_control::OUTPUT_PLIO
+                    )
+                {
                     continue;
                 }
                 let mapping = report

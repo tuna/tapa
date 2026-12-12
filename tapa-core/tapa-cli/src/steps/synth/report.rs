@@ -39,6 +39,7 @@ use std::path::Path;
 use indexmap::IndexMap;
 use serde::Serialize;
 use tapa_ir::{AiePartition, AieStreamKind, Area, ClockPeriod, Design, Resource, TaskLevel};
+use tapa_xilinx::tools::aie::pl_control::{INPUT_PLIO, OUTPUT_PLIO};
 use tapa_xilinx::tools::aie::report::{AieReport, PlioDirection};
 
 use crate::error::{CliError, Result};
@@ -221,8 +222,16 @@ fn build_task_report(
 
 /// Join the compiler's logical PLIO placements to the typed partition's
 /// widths and directions. Neither side is allowed to have unmatched PLIOs.
-pub(super) fn build_aie_section(report: AieReport, partition: &AiePartition) -> Result<AieSection> {
+pub(super) fn build_aie_section(
+    report: AieReport,
+    partition: &AiePartition,
+    pl_control: bool,
+) -> Result<AieSection> {
     let mut partition_plios = BTreeMap::new();
+    if pl_control {
+        partition_plios.insert(INPUT_PLIO, (true, 32));
+        partition_plios.insert(OUTPUT_PLIO, (false, 32));
+    }
     for stream in &partition.streams {
         let AieStreamKind::Plio { input, width } = stream.kind else {
             continue;
@@ -283,12 +292,17 @@ pub(super) fn build_aie_section(report: AieReport, partition: &AiePartition) -> 
             },
         );
     }
-    let section = AieSection {
+    let mut section = AieSection {
         tiles_used: report.tiles_used,
         plio_map,
         per_kernel: report.per_kernel,
     };
     check_aie1_channel_limits(&section)?;
+    // Keep the public map keyed by the design's logical ports.
+    if pl_control {
+        section.plio_map.remove(INPUT_PLIO);
+        section.plio_map.remove(OUTPUT_PLIO);
+    }
     Ok(section)
 }
 
@@ -483,7 +497,7 @@ mod tests {
         };
         let (aie_report, partition) = aie_fixture();
 
-        let section = build_aie_section(aie_report, &partition).expect("check mapping");
+        let section = build_aie_section(aie_report, &partition, false).expect("check mapping");
         write_top_report(dir.path(), &design, "", Some(&section)).expect("write AIE report");
         let parsed: Value = serde_json::from_str(
             &fs::read_to_string(dir.path().join("report.json")).expect("read report"),
@@ -539,7 +553,7 @@ mod tests {
     #[test]
     fn plio_width_join_and_mixed_column_accounting_use_64_bit_channels() {
         let (report, partition) = aie_fixture();
-        let section = build_aie_section(report, &partition).expect("join PLIOs");
+        let section = build_aie_section(report, &partition, false).expect("join PLIOs");
         assert_eq!(section.plio_map["a_q"].width_bits, 32);
         assert_eq!(section.plio_map["a_q"].channels, 1);
         assert_eq!(section.plio_map["b_q"].width_bits, 128);
@@ -562,44 +576,58 @@ mod tests {
     fn aie_join_rejects_missing_duplicate_and_mismatched_plios() {
         let (mut report, partition) = aie_fixture();
         report.plio_map.remove("a_q");
-        let error = build_aie_section(report, &partition).expect_err("missing report PLIO");
+        let error = build_aie_section(report, &partition, false).expect_err("missing report PLIO");
         assert!(error.to_string().contains("missing logical PLIO `a_q`"));
 
         let (report, mut partition) = aie_fixture();
         partition.streams.push(partition.streams[0].clone());
-        let error = build_aie_section(report, &partition).expect_err("duplicate partition PLIO");
+        let error =
+            build_aie_section(report, &partition, false).expect_err("duplicate partition PLIO");
         assert!(error.to_string().contains("duplicate logical PLIO `a_q`"));
 
         let (mut report, partition) = aie_fixture();
         report.plio_map.get_mut("a_q").expect("a_q").direction = PlioDirection::Output;
-        let error = build_aie_section(report, &partition).expect_err("direction mismatch");
+        let error = build_aie_section(report, &partition, false).expect_err("direction mismatch");
         assert!(error
             .to_string()
             .contains("logical PLIO `a_q` direction mismatch"));
     }
 
     #[test]
-    fn aie1_channel_overflow_identifies_column_direction_and_usage() {
-        let section = AieSection {
-            tiles_used: 0,
-            plio_map: (0..7)
-                .map(|index| {
-                    (
-                        format!("out_{index}"),
-                        AiePlioSection {
-                            direction: PlioDirection::Output,
-                            column: 24,
-                            width_bits: 64,
-                            channels: 1,
-                        },
-                    )
-                })
-                .collect(),
-            per_kernel: BTreeMap::new(),
-        };
-        let error = check_aie1_channel_limits(&section).expect_err("seven outputs exceed six");
+    fn aie1_limits_count_the_controller_on_its_mapped_columns() {
+        let (mut report, mut partition) = aie_fixture();
+        // Six user outputs fill column 7. The controller normally uses
+        // other columns and stays out of the application's PLIO map.
+        for i in 1..6 {
+            let name = format!("out_{i}");
+            partition.streams.push(plio_stream(&name, false, 64));
+            report.plio_map.insert(name, report.plio_map["c_q"]);
+        }
+        report.plio_map.insert(
+            INPUT_PLIO.to_string(),
+            AiePlioReport {
+                column: 6,
+                direction: PlioDirection::Input,
+            },
+        );
+        report.plio_map.insert(
+            OUTPUT_PLIO.to_string(),
+            AiePlioReport {
+                column: 44,
+                direction: PlioDirection::Output,
+            },
+        );
+        let section =
+            build_aie_section(report.clone(), &partition, true).expect("separate columns");
+        assert_eq!(section.plio_map.len(), partition.streams.len());
+        assert!(!section.plio_map.contains_key(INPUT_PLIO));
+        assert!(!section.plio_map.contains_key(OUTPUT_PLIO));
+
+        report.plio_map.get_mut(OUTPUT_PLIO).expect("return").column = 7;
+        let error =
+            build_aie_section(report, &partition, true).expect_err("seven outputs exceed six");
         let message = error.to_string();
-        assert!(message.contains("interface column 24"), "{message}");
+        assert!(message.contains("interface column 7"), "{message}");
         assert!(message.contains("AIE→PL (output)"), "{message}");
         assert!(message.contains("uses 7"), "{message}");
         assert!(message.contains("limit of 6"), "{message}");

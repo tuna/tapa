@@ -257,7 +257,7 @@ fn build_aie(
     let (mapping, archive) = tapa_xilinx::tools::aie::synthesize(runner, &job, partition)?;
     // A graph-only build can leave reusable PL results without writing
     // a top report. Validate the interface before pack can see the graph.
-    let section = build_aie_section(mapping, partition)?;
+    let section = build_aie_section(mapping, partition, job.pl_control)?;
     fs_err::rename(archive, job.graph_dir.join("libadf.a"))?;
     Ok(section)
 }
@@ -495,7 +495,7 @@ mod tests {
                 },
             )]),
         };
-        let section = build_aie_section(aie, &partition).expect("check mapping");
+        let section = build_aie_section(aie, &partition, false).expect("check mapping");
         write_top_report(work, kernel, "", Some(&section)).expect("write report");
     }
 

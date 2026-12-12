@@ -19,6 +19,7 @@ use tapa_ir::{
     ScalarBinding,
 };
 
+use super::pl_control::{INPUT_PLIO, OUTPUT_PLIO};
 use crate::error::{Result, XilinxError};
 
 /// The per-instance wrapper name also identifies the kernel in ADF reports.
@@ -116,7 +117,7 @@ pub fn render_graph(partition: &AiePartition, options: &GraphOptions) -> Result<
         ..GraphText::default()
     };
     for (index, stream) in partition.streams.iter().enumerate() {
-        if options.pl_control && matches!(stream.name.as_str(), "tapa_ctrl" | "tapa_ctrl_ret") {
+        if options.pl_control && matches!(stream.name.as_str(), INPUT_PLIO | OUTPUT_PLIO) {
             return Err(XilinxError::AieGraph(format!(
                 "`{}` is reserved for PL graph control",
                 stream.name
@@ -646,10 +647,10 @@ impl GraphText<'_> {
         );
         let _ = writeln!(
             self.body,
-            "    p_tapa_ctrl = adf::input_plio::create(\"tapa_ctrl\", \
-             adf::plio_32_bits, \"data/tapa_ctrl.txt\"{freq});\n    \
-             p_tapa_ctrl_ret = adf::output_plio::create(\"tapa_ctrl_ret\", \
-             adf::plio_32_bits, \"data/tapa_ctrl_ret.txt\"{freq});\n    \
+            "    p_tapa_ctrl = adf::input_plio::create(\"{INPUT_PLIO}\", \
+             adf::plio_32_bits, \"data/{INPUT_PLIO}.txt\"{freq});\n    \
+             p_tapa_ctrl_ret = adf::output_plio::create(\"{OUTPUT_PLIO}\", \
+             adf::plio_32_bits, \"data/{OUTPUT_PLIO}.txt\"{freq});\n    \
              tapa_ctrl_split = adf::pktsplit<{n}>::create();\n    \
              tapa_ctrl_merge = adf::pktmerge<{n}>::create();\n    \
              adf::connect<adf::pktstream> n_tapa_ctrl\

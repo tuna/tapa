@@ -17,6 +17,9 @@ const SOURCE: &str = include_str!("pl_control.cpp");
 /// The controller's table of tiles, generated beside `SOURCE`.
 const TILES_HEADER: &str = "pl_control_tiles.h";
 pub const KERNEL_NAME: &str = "tapa_aie_pl_control";
+/// The graph's two 32-bit controller ports, named in ADF and v++.
+pub const INPUT_PLIO: &str = "tapa_ctrl";
+pub const OUTPUT_PLIO: &str = "tapa_ctrl_ret";
 
 #[must_use]
 pub fn required(platform: &str) -> bool {

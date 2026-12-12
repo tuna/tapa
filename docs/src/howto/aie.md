@@ -536,7 +536,9 @@ tapa link --package vadd.xo -o vadd.xclbin
   and `--skip-aie` omit this block. For
   the supported AIE1 flow, synth also logs each occupied interface column's
   usage against 8 PL-to-AI Engine and 6 AI Engine-to-PL 64-bit channels; a
-  128-bit PLIO consumes two channels. A mapping over either limit is an error.
+  128-bit PLIO consumes two channels. The check includes the two VCK5000
+  controller PLIOs on their mapped columns. The report's `plio_map` lists
+  only the design's PLIOs. A mapping over either limit is an error.
 - `tapa pack` writes the PL kernel as `vadd.xo` and, next to it, the graph as
   `vadd.libadf.a` and the PLIO connectivity as `vadd.aie.cfg`, one
   `stream_connect` per boundary stream between the kernel's compute unit

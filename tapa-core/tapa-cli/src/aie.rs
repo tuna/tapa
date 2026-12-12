@@ -325,10 +325,12 @@ pub fn report_crossings(partition: &AiePartition) {
 pub fn link_config(top: &str, partition: &AiePartition, pl_control: bool) -> String {
     let mut out = String::from("[connectivity]\n");
     if pl_control {
-        out.push_str(
-            "nk=tapa_aie_pl_control:1:controller_1\n\
-             stream_connect=controller_1.output:ai_engine_0.tapa_ctrl\n\
-             stream_connect=ai_engine_0.tapa_ctrl_ret:controller_1.response\n",
+        use tapa_xilinx::tools::aie::pl_control::{INPUT_PLIO, KERNEL_NAME, OUTPUT_PLIO};
+        let _ = writeln!(
+            out,
+            "nk={KERNEL_NAME}:1:controller_1\n\
+             stream_connect=controller_1.output:ai_engine_0.{INPUT_PLIO}\n\
+             stream_connect=ai_engine_0.{OUTPUT_PLIO}:controller_1.response"
         );
     }
     for stream in &partition.streams {
