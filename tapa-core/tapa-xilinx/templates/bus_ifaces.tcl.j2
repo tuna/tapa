@@ -1,6 +1,6 @@
 {% if let Some(iface) = abi.control %}ipx::associate_bus_interfaces -busif {{ iface }} -clock ap_clk [ipx::current_core]
 {% endif %}
-{% for arg in abi.args %}{% if arg.axis.is_some() %}ipx::associate_bus_interfaces -busif {{ arg.port }} -clock ap_clk [ipx::current_core]
+{% for arg in abi.interfaces() %}{% if arg.axis.is_some() %}ipx::associate_bus_interfaces -busif {{ arg.port }} -clock ap_clk [ipx::current_core]
 {% endif %}{% endfor %}
 {% for arg in abi.interfaces() %}{% if arg.is_mmap() %}ipx::associate_bus_interfaces -busif {{ arg.port }} -clock ap_clk [ipx::current_core]
 {% if let Some(params) = params.get(arg.port.as_ref()) %}{% for (k, v) in params %}set_property value {{ v }} [ipx::add_bus_parameter {{ k }} [ipx::get_bus_interfaces {{ arg.port }}]]

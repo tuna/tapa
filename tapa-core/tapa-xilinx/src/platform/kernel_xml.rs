@@ -8,7 +8,7 @@ use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap};
 use std::fmt::Write as _;
 
-use tapa_protocol::{axis_data_width, kernel_port_index, M_AXI_PREFIX, S_AXI_NAME};
+use tapa_protocol::{axis_data_width, M_AXI_PREFIX, S_AXI_NAME};
 
 use crate::error::{Result, XilinxError};
 
@@ -40,7 +40,8 @@ pub struct KernelXmlPort {
     /// Streams and memory default to `name`, scalars to the control interface.
     /// Explicit registers always use the control interface. Memory arguments
     /// can share one bundle by naming the same interface with the same data
-    /// width. Names that collide only after sanitization are rejected.
+    /// width. Each AXI stream has one binding. Names that collide only
+    /// after sanitization are rejected.
     pub port: String,
     /// C type string (escaped on emission).
     pub ctype: String,
@@ -115,6 +116,7 @@ pub(crate) struct KernelAbi<'a> {
     name: &'a str,
     control: Option<&'static str>,
     args: Vec<XmlArg<'a>>,
+    interfaces: Vec<usize>,
     memories: BTreeMap<String, Vec<&'a KernelXmlPort>>,
 }
 
@@ -212,32 +214,45 @@ pub(crate) fn project_kernel_xml(kernel: &KernelXmlArgs) -> Result<KernelAbi<'_>
         .iter()
         .any(|arg| arg.axis.is_none())
         .then_some(S_AXI_NAME);
-    let abi = KernelAbi {
+    let memories = memory_interfaces(&kernel.ports)?;
+    // XML and Vivado declare each physical bus at its first argument.
+    // Shared masters have separate address registers, but two streams
+    // cannot share a single ready/valid handshake.
+    let mut owners = HashMap::new();
+    let mut interfaces = Vec::new();
+    for arg in args
+        .iter()
+        .filter(|arg| arg.axis.is_some() || arg.is_mmap())
+    {
+        if control == Some(arg.port.as_ref()) {
+            return Err(XilinxError::KernelXml(format!(
+                "stream argument {} `{}` shadows control port `{S_AXI_NAME}`",
+                arg.id, arg.source.name
+            )));
+        }
+        if let Some(previous) = owners.insert(arg.port.as_ref(), arg) {
+            if previous.is_mmap() && arg.is_mmap() {
+                continue;
+            }
+            return Err(XilinxError::KernelXml(format!(
+                "physical port `{}` is bound to argument {} `{}` and argument {} `{}`; an AXI stream has one binding",
+                arg.port, previous.id, previous.source.name, arg.id, arg.source.name
+            )));
+        }
+        interfaces.push(arg.id);
+    }
+    Ok(KernelAbi {
         name: &kernel.top_name,
         control,
         args,
-        memories: memory_interfaces(&kernel.ports)?,
-    };
-    // Addressable ports have disjoint names (m_axi_* and s_axi_control).
-    // A stream must agree with any stream of the same name, and must never
-    // shadow an addressable port. Compare the emitted, byte-aligned width.
-    kernel_port_index(
-        abi.interfaces()
-            .map(|arg| (arg.port.as_ref(), arg.axis))
-            .chain(control.map(|name| (name, None))),
-    )
-    .map_err(XilinxError::KernelXml)?;
-    Ok(abi)
+        interfaces,
+        memories,
+    })
 }
 
 impl KernelAbi<'_> {
-    /// Each physical port is declared at its first argument. The argument
-    /// list itself keeps every member of a memory bundle and its offset.
     fn interfaces(&self) -> impl Iterator<Item = &XmlArg<'_>> {
-        self.args.iter().filter(|arg| {
-            arg.axis.is_some()
-                || arg.is_mmap() && std::ptr::eq(self.memories[arg.port.as_ref()][0], arg.source)
-        })
+        self.interfaces.iter().map(|&id| &self.args[id])
     }
 
     pub(crate) fn xml(&self) -> Result<String> {
@@ -456,6 +471,18 @@ mod tests {
         assert!(!tcl.contains("s_axi_control"));
         assert!(xml.contains("dataWidth=\"24\""));
         assert!(xml.contains("dataWidth=\"544\""));
+
+        args.ports.push(KernelXmlPort {
+            name: "i1".into(),
+            width: 24, // same byte-aligned width and direction
+            ..args.ports[0].clone()
+        });
+        let error = emit_kernel_xml(&args).expect_err("one physical handshake");
+        let message = error.to_string();
+        for label in ["input_bus", "argument 0 `i0`", "argument 2 `i1`"] {
+            assert!(message.contains(label), "{error}");
+        }
+        args.ports.pop();
 
         args.ports[1].width = u32::MAX - 7;
         assert!(emit_kernel_xml(&args)
