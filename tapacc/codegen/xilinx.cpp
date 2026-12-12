@@ -469,32 +469,15 @@ bool XilinxBackend::RewriteHelperFunc(const clang::FunctionDecl* func,
 
 namespace {
 
-std::string FormatPipeline(int ii, const std::string& style) {
+std::string FormatPipeline(const clang::TapaPipelineAttr& attr) {
+  const int ii = attr.getII();
   if (ii == 0) return "HLS pipeline off";
   std::string pragma = "HLS pipeline";
-  if (!style.empty()) pragma += " style = " + style;
+  if (!attr.getStyle().empty()) pragma += " style = " + attr.getStyle().str();
   // The omitted sentinel (0xFFFFFFFF) arrives as -1.
   if (ii > 0) pragma += " II = " + std::to_string(ii);
   return pragma;
 }
-
-}  // namespace
-
-void XilinxBackend::LowerPipeline(int ii, const std::string& style,
-                                  const clang::Stmt* body,
-                                  EditSink& edits) const {
-  if (body) AddPragmaToBody(edits, body, FormatPipeline(ii, style));
-}
-
-void XilinxBackend::LowerUnroll(int factor, const clang::Stmt* body,
-                                EditSink& edits) const {
-  if (body == nullptr) return;
-  std::string pragma = "HLS unroll";
-  if (factor != 0) pragma += " factor = " + std::to_string(factor);
-  AddPragmaToBody(edits, body, pragma);
-}
-
-namespace {
 
 // 0xFFFFFFFF (-1) is the "omitted" sentinel for optional integers whose
 // zero is meaningful (array_map offset, storage/bind_op latency).
@@ -512,6 +495,15 @@ std::string FormatBounds(std::string pragma, int min, int max) {
 // statement and declaration lowering paths.
 std::string FormatRegionPragma(const clang::Attr& attr, EditSink& edits) {
   return llvm::TypeSwitch<const clang::Attr*, std::string>(&attr)
+      .Case([](const clang::TapaPipelineAttr* attr) {
+        return FormatPipeline(*attr);
+      })
+      .Case([](const clang::TapaUnrollAttr* attr) {
+        std::string pragma = "HLS unroll";
+        if (const int factor = attr->getFactor())
+          pragma += " factor = " + std::to_string(factor);
+        return pragma;
+      })
       .Case([](const clang::TapaTripcountAttr* attr) {
         return FormatBounds("HLS loop_tripcount", attr->getMin(),
                             attr->getMax());
@@ -628,16 +620,15 @@ void XilinxBackend::EmitShellPragmas(const TaskModel& task,
     }
   }
   for (const auto* attr : task.def->specific_attrs<clang::TapaPipelineAttr>())
-    out.Pragma({FormatPipeline(attr->getII(), attr->getStyle().str())});
+    out.Pragma({FormatPipeline(*attr)});
   if (!out.Lines().empty()) out.Line("");
 }
 
-void XilinxBackend::LowerStmtAttr(const clang::Attr& attr,
-                                  const clang::Stmt* body,
-                                  EditSink& edits) const {
-  if (body == nullptr) return;
+void XilinxBackend::LowerRegionAttr(const clang::Attr& attr,
+                                    const clang::Stmt& body, PragmaRegion,
+                                    EditSink& edits) const {
   const std::string pragma = FormatRegionPragma(attr, edits);
-  if (!pragma.empty()) AddPragmaToBody(edits, body, pragma);
+  if (!pragma.empty()) AddPragmaToBody(edits, &body, pragma);
 }
 
 void XilinxBackend::LowerDeclAttr(const clang::Attr& attr,

@@ -18,10 +18,6 @@ class IgnoreBackend final : public Backend {
                       EditSink& edits) const override;
   bool RewriteHelperFunc(const clang::FunctionDecl* func,
                          EditSink& edits) const override;
-  // Loop attributes vanish with the replaced body; nothing to lower.
-  void LowerPipeline(int, const std::string&, const clang::Stmt*,
-                     EditSink&) const override {}
-  void LowerUnroll(int, const clang::Stmt*, EditSink&) const override {}
 
  protected:
   void EmitStreamPort(const PortContext&, CodeSink&) const override;

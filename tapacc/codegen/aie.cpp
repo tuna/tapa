@@ -5,7 +5,6 @@
 #include "clang/AST/ASTContext.h"
 #include "clang/AST/Attr.h"
 #include "clang/AST/Decl.h"
-#include "clang/AST/ParentMapContext.h"
 #include "clang/AST/Stmt.h"
 #include "clang/AST/TypeLoc.h"
 
@@ -76,30 +75,6 @@ void UnrollNestedLoops(const clang::Stmt* stmt, EditSink& edits) {
   }
 }
 
-}  // namespace
-
-void AieBackend::LowerPipeline(int /*ii*/, const std::string& /*style*/,
-                               const clang::Stmt* body, EditSink& edits) const {
-  // Match HLS nested-loop pipelining: the outer loop is pipelined and every
-  // inner loop without an unroll attribute is fully unrolled.
-  if (body != nullptr) {
-    UnrollNestedLoops(body, edits);
-    edits.InsertTextBefore(body->getBeginLoc(),
-                           "chess_prepare_for_pipelining ");
-  }
-}
-
-void AieBackend::LowerUnroll(int factor, const clang::Stmt* body,
-                             EditSink& edits) const {
-  if (body == nullptr) return;
-  edits.InsertTextBefore(
-      body->getBeginLoc(),
-      factor == 0 ? std::string("chess_flatten_loop ")
-                  : "chess_unroll_loop(" + std::to_string(factor) + ") ");
-}
-
-namespace {
-
 void ReportUnsupportedAttr(const clang::Attr& attr, EditSink& edits) {
   ReportCustomDiag(edits.getASTContext(), clang::DiagnosticsEngine::Remark,
                    attr.getRange().getBegin(),
@@ -107,42 +82,45 @@ void ReportUnsupportedAttr(const clang::Attr& attr, EditSink& edits) {
       << attr.getSpelling();
 }
 
-bool IsLoopBody(const clang::Stmt* body, clang::ASTContext& ctx) {
-  for (const clang::DynTypedNode& parent : ctx.getParents(*body)) {
-    const auto* loop = parent.get<clang::Stmt>();
-    if (loop != nullptr && LoopBody(loop) == body) return true;
-  }
-  return false;
-}
-
 }  // namespace
 
-void AieBackend::LowerFuncPipeline(int, const std::string&,
-                                   const clang::Stmt* body,
-                                   EditSink& edits) const {
-  if (body != nullptr) {
-    ReportCustomDiag(edits.getASTContext(), clang::DiagnosticsEngine::Remark,
-                     body->getBeginLoc(),
-                     "function-level [[tapa::pipeline]] is ignored for the AI "
-                     "Engine; put it on the loop to pipeline the loop there");
+void AieBackend::LowerRegionAttr(const clang::Attr& attr,
+                                 const clang::Stmt& body, PragmaRegion region,
+                                 EditSink& edits) const {
+  if (llvm::isa<clang::TapaPipelineAttr>(attr)) {
+    if (region == PragmaRegion::kFunction) {
+      ReportCustomDiag(
+          edits.getASTContext(), clang::DiagnosticsEngine::Remark,
+          body.getBeginLoc(),
+          "function-level [[tapa::pipeline]] is ignored for the AI "
+          "Engine; put it on the loop to pipeline the loop there");
+    } else {
+      // Match HLS by fully unrolling inner loops without an unroll attribute.
+      UnrollNestedLoops(&body, edits);
+      edits.InsertTextBefore(body.getBeginLoc(),
+                             "chess_prepare_for_pipelining ");
+    }
+    return;
   }
-}
-
-void AieBackend::LowerStmtAttr(const clang::Attr& attr, const clang::Stmt* body,
-                               EditSink& edits) const {
+  if (const auto* unroll = llvm::dyn_cast<clang::TapaUnrollAttr>(&attr)) {
+    const int factor = unroll->getFactor();
+    edits.InsertTextBefore(
+        body.getBeginLoc(),
+        factor == 0 ? std::string("chess_flatten_loop ")
+                    : "chess_unroll_loop(" + std::to_string(factor) + ") ");
+    return;
+  }
   // HLS only reports a trip-count range; chess optimizes on it, so on the AI
   // Engine a loop that runs outside it is undefined.
   if (const auto* tripcount = llvm::dyn_cast<clang::TapaTripcountAttr>(&attr);
-      tripcount != nullptr && body != nullptr &&
-      IsLoopBody(body, edits.getASTContext())) {
-    edits.InsertTextBefore(body->getBeginLoc(),
+      tripcount != nullptr && region == PragmaRegion::kLoop) {
+    edits.InsertTextBefore(body.getBeginLoc(),
                            "chess_loop_range(" +
                                std::to_string(tripcount->getMin()) + ", " +
                                std::to_string(tripcount->getMax()) + ") ");
     return;
   }
-  // chess has no loop-nest merge, and its automatic step is the unroll that
-  // LowerPipeline adds, which `unroll(k)` controls.
+  // chess has no loop-nest merge. Pipelining unrolls nested loops instead.
   if (attr.getKind() == clang::attr::TapaFlatten) {
     ReportCustomDiag(edits.getASTContext(), clang::DiagnosticsEngine::Remark,
                      attr.getRange().getBegin(),

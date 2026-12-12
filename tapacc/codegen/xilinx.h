@@ -20,12 +20,8 @@ class XilinxBackend final : public Backend {
                       EditSink& edits) const override;
   bool RewriteHelperFunc(const clang::FunctionDecl* func,
                          EditSink& edits) const override;
-  void LowerPipeline(int ii, const std::string& style, const clang::Stmt* body,
-                     EditSink& edits) const override;
-  void LowerUnroll(int factor, const clang::Stmt* body,
-                   EditSink& edits) const override;
-  void LowerStmtAttr(const clang::Attr& attr, const clang::Stmt* body,
-                     EditSink& edits) const override;
+  void LowerRegionAttr(const clang::Attr& attr, const clang::Stmt& body,
+                       PragmaRegion region, EditSink& edits) const override;
   void LowerDeclAttr(const clang::Attr& attr, const clang::VarDecl& var,
                      const clang::DeclStmt& decl,
                      EditSink& edits) const override;

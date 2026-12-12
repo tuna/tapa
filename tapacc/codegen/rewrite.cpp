@@ -84,8 +84,7 @@ void LowerSignaturePragmas(const clang::FunctionDecl* func,
   if (!body) return;
   const auto pipeline = [&] {
     for (const auto* attr : func->specific_attrs<clang::TapaPipelineAttr>())
-      backend.LowerFuncPipeline(attr->getII(), attr->getStyle().str(), body,
-                                edits);
+      backend.LowerRegionAttr(*attr, *body, PragmaRegion::kFunction, edits);
   };
   if (!params_first) pipeline();
   for (const auto* param : func->parameters()) {
@@ -178,29 +177,18 @@ void LowerAttrs(const clang::Stmt* stmt, const Backend& backend,
     sub = if_stmt->getThen();
   }
   if (!keep_body) return;
-  const clang::Stmt* body = LoopBody(sub);
-  if (body == nullptr) body = sub;
+  const auto* loop = LoopBody(sub);
+  const auto& body = *(loop ? loop : sub);
+  const auto region = loop ? PragmaRegion::kLoop : PragmaRegion::kStatement;
   std::vector<clang::SourceRange> lowered;
   for (const clang::Attr* attr : attributed->getAttrs()) {
     if (!IsTapaAttr(attr)) continue;
-    switch (attr->getKind()) {
-      case clang::attr::TapaPipeline: {
-        const auto* pa = llvm::cast<clang::TapaPipelineAttr>(attr);
-        backend.LowerPipeline(pa->getII(), pa->getStyle().str(), body, edits);
-        break;
-      }
-      case clang::attr::TapaUnroll:
-        backend.LowerUnroll(
-            llvm::cast<clang::TapaUnrollAttr>(attr)->getFactor(), body, edits);
-        break;
-      default:
-        backend.LowerStmtAttr(*attr, body, edits);
-        break;
-    }
+    backend.LowerRegionAttr(*attr, body, region, edits);
     lowered.push_back(attr->getRange());
   }
   RemoveLoweredAttrs(edits, std::move(lowered));
 }
+
 // In skipped source and in the final mirror, an attribute can have no AST
 // node. Use Clang's raw lexer so comments, quoted text, digit separators and
 // escaped newlines have the same boundaries as in the original parse.

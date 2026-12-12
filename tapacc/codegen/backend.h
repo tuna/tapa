@@ -25,6 +25,8 @@ struct PortContext {
   bool ring = false;
 };
 
+enum class PragmaRegion { kFunction, kLoop, kStatement };
+
 // A synthesis backend (vendor). The base class owns non-virtual routers that
 // dispatch by kind; a vendor overrides the small per-category hooks and the
 // whole-task operations it needs. Vendors are grouped: one class per family
@@ -75,7 +77,6 @@ class Backend {
   //  - StripOtherTask: reduce a non-current task in this file to a signature.
   //  - RewriteHelperFunc: rewrite a non-task helper function (same in every
   //    file).
-  //  - LowerPipeline/LowerUnroll: lower a loop attribute to backend pragmas.
   virtual void RewriteSignature(const TaskModel& task, bool is_top,
                                 EditSink& edits) const = 0;
   virtual bool RewriteTaskFunc(const TaskModel& task, bool is_top,
@@ -84,25 +85,9 @@ class Backend {
                               EditSink& edits) const = 0;
   virtual bool RewriteHelperFunc(const clang::FunctionDecl* func,
                                  EditSink& edits) const = 0;
-  virtual void LowerPipeline(int ii, const std::string& style,
-                             const clang::Stmt* body,
-                             EditSink& edits) const = 0;
-  virtual void LowerUnroll(int factor, const clang::Stmt* body,
-                           EditSink& edits) const = 0;
-  //  - LowerFuncPipeline: lower a function-level [[tapa::pipeline]] into
-  //    the function body; the loop form's lowering unless overridden.
-  virtual void LowerFuncPipeline(int ii, const std::string& style,
-                                 const clang::Stmt* body,
-                                 EditSink& edits) const {
-    LowerPipeline(ii, style, body, edits);
-  }
-  //  - LowerStmtAttr: lower a non-pipeline/unroll statement attribute
-  //    (tripcount, flatten, latency, dependence, balance) attached to a
-  //    loop. Backends that ignore attributes need not override.
-  //  - LowerDeclAttr: lower a variable attribute (partition, storage,
-  //    aggregate, bind_op) attached to a declaration.
-  virtual void LowerStmtAttr(const clang::Attr& attr, const clang::Stmt* body,
-                             EditSink& edits) const {}
+  // The traversal has already selected and validated the pragma's region.
+  virtual void LowerRegionAttr(const clang::Attr& attr, const clang::Stmt& body,
+                               PragmaRegion region, EditSink& edits) const {}
   //  - LowerParamAttr: lower a variable attribute on a function PARAMETER
   //    (array ports); the pragma lands at the top of the body.
   virtual void LowerParamAttr(const clang::Attr& attr,
