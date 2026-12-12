@@ -7,7 +7,6 @@ edition = "2021"
 tapa-ir = { workspace = true }
 tapa-protocol = { workspace = true }
 thiserror = { workspace = true }
-streaming-iterator = { workspace = true }
 tree-sitter = { workspace = true }
 tree-sitter-systemverilog = { workspace = true }
 

@@ -302,6 +302,37 @@ mod tests {
     }
 
     #[test]
+    fn escaped_or_implicit_drivers_keep_a_zero_assigned_pin_live() {
+        for driver in [r"assign \active = live;", "provider inst(.*);"] {
+            let source = format!(
+                "module M(input live, output wor active); assign active = 1'b0; {driver} endmodule"
+            );
+            let module = VerilogModule::parse(&source).unwrap();
+            assert!(!module
+                .unconditionally_zero_driven_names()
+                .contains("active"));
+        }
+    }
+
+    #[test]
+    fn nested_expressions_fit_a_small_stack() {
+        let zero = format!("{}1'b0{}", "(".repeat(256), ")".repeat(256));
+        let source = format!(
+            "module M(output p); wire w = {zero}; assign p = {zero}; child inst(.data({zero})); endmodule"
+        );
+        std::thread::Builder::new()
+            .stack_size(128 * 1024)
+            .spawn(move || {
+                let module = VerilogModule::parse(&source).unwrap();
+                assert!(module.unconditionally_zero_driven_names().contains("p"));
+                crate::mutation::MutableModule::from_parsed(module).cleanup_hls_artifacts();
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+    }
+
+    #[test]
     fn zero_driver_query_requires_literal_full_width_module_assignments() {
         let source = "module Drivers(output [1:0] plain, sliced, ambiguous, delayed, connected);\n\
                       assign plain = (2'b0_0);\n\

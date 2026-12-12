@@ -1367,7 +1367,6 @@ version = "0.1.0"
 name = "tapa-rtl"
 version = "0.1.0"
 dependencies = [
- "streaming-iterator",
  "tapa-ir",
  "tapa-protocol",
  "thiserror",

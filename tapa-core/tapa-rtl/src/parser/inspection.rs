@@ -2,14 +2,13 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
-use std::sync::LazyLock;
 
-use streaming_iterator::StreamingIterator;
-use tree_sitter::{Node, Query, QueryCursor};
+use tree_sitter::Node;
 
 use super::tree_sitter::{
-    children_of, find_first_module, signal_kind_of, sv_language, sv_parser, text_of,
+    children_of, find_first_module, signal_kind_of, sv_parser, text_of, walk,
 };
+use crate::module::identifier;
 
 pub fn is_hls_signal(name: &str) -> bool {
     use tapa_protocol::{HLS_CE_REG, HLS_FSM_CS, HLS_FSM_NS, HLS_RST_INV};
@@ -26,24 +25,30 @@ pub fn is_hls_signal(name: &str) -> bool {
 
 fn hls_artifact(node: Node, src: &[u8]) -> bool {
     use tapa_protocol::{HANDSHAKE_DONE, HANDSHAKE_IDLE, HANDSHAKE_READY};
-    let first = || node.named_child(0).map_or("", |n| text_of(n, src));
-    let owned = match node.kind() {
-        "simple_identifier" => return is_hls_signal(text_of(node, src)),
+    walk(node, |parent, child| match parent.kind() {
         "attribute_instance"
         | "generate_region"
         | "conditional_generate_construct"
-        | "loop_generate_construct" => return false,
-        "named_port_connection" => {
-            return children_of(node).any(|n| n.kind() == "expression" && hls_artifact(n, src))
+        | "loop_generate_construct" => false,
+        "named_port_connection" => child.kind() == "expression",
+        _ => true,
+    })
+    .any(|node| {
+        let first = || node.named_child(0).map_or("", |n| text_of(n, src));
+        match node.kind() {
+            "simple_identifier" => is_hls_signal(text_of(node, src)),
+            "initial_construct" => {
+                first().split([':', ' ', '\n', '\r', '\t']).next() == Some("begin")
+            }
+            "net_assignment" => {
+                matches!(first(), HANDSHAKE_DONE | HANDSHAKE_IDLE | HANDSHAKE_READY)
+            }
+            "module_instantiation" | "interface_instantiation" | "name_of_instance" => {
+                first().ends_with("_regslice_both")
+            }
+            _ => false,
         }
-        "initial_construct" => first().split([':', ' ', '\n', '\r', '\t']).next() == Some("begin"),
-        "net_assignment" => matches!(first(), HANDSHAKE_DONE | HANDSHAKE_IDLE | HANDSHAKE_READY),
-        "module_instantiation" | "interface_instantiation" | "name_of_instance" => {
-            first().ends_with("_regslice_both")
-        }
-        _ => false,
-    };
-    owned || children_of(node).any(|child| hls_artifact(child, src))
+    })
 }
 
 /// Drop whole module items so multiline instances, nested blocks and
@@ -91,96 +96,62 @@ pub fn clean_hls_body(body: &str) -> Option<String> {
     Some(result)
 }
 
-static Q_DRIVER_USES: LazyLock<Query> = LazyLock::new(|| {
-    Query::new(
-        &sv_language(),
-        "[(net_lvalue) (variable_lvalue) (nonrange_variable_lvalue)] @lhs
-         [(module_instantiation) (interface_instantiation) (program_instantiation)
-          (checker_instantiation) (gate_instantiation) (udp_instantiation)
-          (subroutine_call) (function_subroutine_call)
-          (net_decl_assignment) (variable_decl_assignment)] @ambiguous",
-    )
-    .expect("Q_DRIVER_USES parses")
-});
-
-/// Plain zero literals, with optional parentheses; no constant folding.
-fn is_zero_expression(node: Node, src: &[u8]) -> bool {
-    match node.kind() {
-        "unbased_unsized_literal" => text_of(node, src) == "'0",
-        "unsigned_number" => text_of(node, src).chars().all(|ch| ch == '0' || ch == '_'),
-        "decimal_number" | "binary_number" | "octal_number" | "hex_number" => {
-            node.child_by_field_name("value").map_or_else(
-                || {
-                    node.named_child(0)
-                        .is_some_and(|child| is_zero_expression(child, src))
-                },
-                |value| text_of(value, src).chars().all(|ch| ch == '0' || ch == '_'),
-            )
+/// Plain zero literals, with optional parentheses. Each wrapper must
+/// enclose exactly one expression, so an operator can never prove zero.
+fn is_zero_expression(mut node: Node, src: &[u8]) -> bool {
+    loop {
+        match node.kind() {
+            "unbased_unsized_literal" => return text_of(node, src) == "'0",
+            "unsigned_number" | "decimal_number" | "binary_number" | "octal_number"
+            | "hex_number" => {
+                let digits = node.child_by_field_name("value").unwrap_or(node);
+                return text_of(digits, src)
+                    .chars()
+                    .all(|ch| ch == '0' || ch == '_');
+            }
+            "expression"
+            | "primary"
+            | "primary_literal"
+            | "integral_number"
+            | "mintypmax_expression" => {}
+            _ => return false,
         }
-        "expression"
-        | "primary"
-        | "primary_literal"
-        | "integral_number"
-        | "mintypmax_expression" => {
-            let mut cursor = node.walk();
-            let mut children = node
-                .named_children(&mut cursor)
-                .filter(|child| !matches!(child.kind(), "one_line_comment" | "block_comment"));
-            let Some(child) = children.next() else {
-                return false;
-            };
-            children.next().is_none() && is_zero_expression(child, src)
-        }
-        _ => false,
+        let mut children = children_of(node).filter(|child| {
+            child.is_named() && !matches!(child.kind(), "one_line_comment" | "block_comment")
+        });
+        let (Some(child), None) = (children.next(), children.next()) else {
+            return false;
+        };
+        node = child;
     }
 }
 
 /// Only assignments directly in the module, without delay or drive strength,
 /// establish a constant driver. Generate and procedural scopes stay unknown.
-fn is_module_zero_assignment(lhs: Node, module: Node, src: &[u8]) -> bool {
-    let Some(assignment) = lhs.parent().filter(|node| node.kind() == "net_assignment") else {
-        return false;
-    };
-    let Some(rhs) = assignment.named_child(1) else {
-        return false;
-    };
-    if !is_zero_expression(rhs, src) {
-        return false;
+fn zero_driver<'a>(lhs: Node, module: Node, src: &'a [u8]) -> Option<&'a str> {
+    let mut node = lhs.parent().filter(|n| n.kind() == "net_assignment")?;
+    if !is_zero_expression(node.named_child(1)?, src) {
+        return None;
     }
-    let mut node = assignment;
-    while let Some(parent) = node.parent() {
-        if parent.id() == module.id() {
-            return true;
+    loop {
+        node = node.parent()?;
+        match node.kind() {
+            "list_of_net_assignments" | "module_item" => {}
+            "continuous_assign" if node.named_child_count() == 1 => {}
+            _ if node == module => return Some(identifier(text_of(lhs, src))),
+            _ => return None,
         }
-        if !matches!(
-            parent.kind(),
-            "list_of_net_assignments" | "continuous_assign" | "module_item"
-        ) || (parent.kind() == "continuous_assign" && parent.named_child_count() != 1)
-        {
-            return false;
-        }
-        node = parent;
     }
-    false
 }
 
-fn record_identifiers<'a>(
-    node: Node<'a>,
-    src: &'a [u8],
-    proven_name: Option<&str>,
-    names: &mut BTreeMap<&'a str, bool>,
-) {
-    if node.kind() == "simple_identifier" {
-        let name = text_of(node, src);
-        let proven = proven_name == Some(name);
-        names
-            .entry(name)
-            .and_modify(|previous| *previous &= proven)
-            .or_insert(proven);
-    } else {
-        for child in children_of(node) {
-            record_identifiers(child, src, proven_name, names);
+fn driver_use(node: Node) -> bool {
+    match node.kind() {
+        "net_decl_assignment" | "variable_decl_assignment" => {
+            children_of(node).any(|child| child.kind() == "=")
         }
+        "subroutine_call" | "function_subroutine_call" => true,
+        // All forms of lvalue and instance, including gates and UDPs.
+        kind => kind.ends_with("_lvalue") || kind.ends_with("_instantiation"),
     }
 }
 
@@ -188,33 +159,34 @@ fn record_identifiers<'a>(
 /// initializers, instance connections and subroutine arguments stay ambiguous.
 pub fn unconditionally_zero_driven_names(source: &str) -> BTreeSet<String> {
     let src = source.as_bytes();
-    let mut parser = sv_parser();
-    let Some(tree) = parser.parse(src, None) else {
+    let Some(tree) = sv_parser().parse(src, None) else {
         return BTreeSet::new();
     };
-    let Some(module) = find_first_module(tree.root_node()) else {
+    let Some(module) = find_first_module(tree.root_node()).filter(|n| !n.has_error()) else {
         return BTreeSet::new();
     };
-    if module.has_error() {
-        return BTreeSet::new();
-    }
 
+    // Every identifier under an ambiguous use is ambiguous, so process
+    // only the outermost such uses and visit their contents just once.
     let mut names = BTreeMap::new();
-    let mut cursor = QueryCursor::new();
-    let mut matches = cursor.matches(&Q_DRIVER_USES, module, src);
-    while let Some(found) = matches.next() {
-        let capture = found.captures()[0];
-        let lhs = capture.node;
-        if matches!(
-            lhs.kind(),
-            "net_decl_assignment" | "variable_decl_assignment"
-        ) && !children_of(lhs).any(|child| child.kind() == "=")
-        {
-            continue;
+    let uses = walk(module, |parent, _| !driver_use(parent));
+    for driver in uses.filter(|node| driver_use(*node)) {
+        let zero = zero_driver(driver, module, src);
+        for node in walk(driver, |_, _| true) {
+            match node.kind() {
+                // Without the child interface, any pin might be connected.
+                ".*" => return BTreeSet::new(),
+                "simple_identifier" | "escaped_identifier" => {
+                    let name = identifier(text_of(node, src));
+                    let proven = zero == Some(name);
+                    names
+                        .entry(name)
+                        .and_modify(|prior| *prior &= proven)
+                        .or_insert(proven);
+                }
+                _ => {}
+            }
         }
-        let proven_name = (capture.index == 0 && is_module_zero_assignment(lhs, module, src))
-            .then(|| text_of(lhs, src));
-        record_identifiers(lhs, src, proven_name, &mut names);
     }
     names
         .into_iter()

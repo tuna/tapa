@@ -5,7 +5,7 @@
 
 use std::collections::HashSet;
 
-use tree_sitter::{Language, Node, Parser};
+use tree_sitter::{Node, Parser};
 
 use crate::error::ParseError;
 use crate::expression::tokenize_expression;
@@ -15,33 +15,44 @@ use crate::port::{Direction, Port, Width};
 use crate::signal::{Signal, SignalKind};
 use crate::VerilogModule;
 
-pub(super) fn sv_language() -> Language {
-    tree_sitter_systemverilog::LANGUAGE.into()
-}
-
 pub(super) fn sv_parser() -> Parser {
     let mut p = Parser::new();
-    p.set_language(&sv_language())
+    p.set_language(&tree_sitter_systemverilog::LANGUAGE.into())
         .expect("systemverilog grammar loads");
     p
 }
 
 // ── Text helpers ────────────────────────────────────────────────────
 
-pub(super) fn text_of<'a>(node: Node<'a>, src: &'a [u8]) -> &'a str {
+pub(super) fn text_of<'a>(node: Node<'_>, src: &'a [u8]) -> &'a str {
     std::str::from_utf8(&src[node.byte_range()]).unwrap_or("")
 }
 
 /// A node's children, without the cursor tree-sitter's `children` needs.
-pub(super) fn children_of(node: Node<'_>) -> impl Iterator<Item = Node<'_>> {
+pub(super) fn children_of(node: Node<'_>) -> impl DoubleEndedIterator<Item = Node<'_>> {
     (0..node.child_count()).map(move |i| node.child(i).unwrap())
 }
 
+/// Preorder walk, pruning at scope boundaries chosen by the caller. Defer
+/// expansion until the next item so finding a module need not scan its body.
+pub(super) fn walk<'t>(
+    mut node: Node<'t>,
+    descend: impl Fn(Node<'t>, Node<'t>) -> bool,
+) -> impl Iterator<Item = Node<'t>> {
+    let mut pending = Vec::new();
+    std::iter::once(node).chain(std::iter::from_fn(move || {
+        for child in children_of(node).rev() {
+            if descend(node, child) {
+                pending.push(child);
+            }
+        }
+        node = pending.pop()?;
+        Some(node)
+    }))
+}
+
 fn first_node<'a>(node: Node<'a>, kind: &str) -> Option<Node<'a>> {
-    if node.kind() == kind {
-        return Some(node);
-    }
-    children_of(node).find_map(|child| first_node(child, kind))
+    walk(node, |_, _| true).find(|node| node.kind() == kind)
 }
 
 fn extract_width(node: Node, src: &[u8]) -> Option<Width> {
@@ -156,20 +167,19 @@ fn extract_parameters(declaration: Node, list: Node, src: &[u8], out: &mut Vec<P
 /// Error recovery may swallow a malformed declaration. Only port and
 /// parameter errors are fatal here. Procedural bodies stay opaque.
 fn interface_issue(node: Node, src: &[u8]) -> Option<&'static str> {
-    if !node.has_error() {
-        return None;
-    }
-    if node.is_error() {
-        let text = text_of(node, src).trim_start();
+    let errors = walk(node, |parent, child| {
+        !parent.is_error() && child.has_error()
+    });
+    for error in errors.filter(Node::is_error) {
+        let text = text_of(error, src).trim_start();
         if text.starts_with("parameter") {
             return Some("malformed parameter");
         }
         if text.starts_with("input") || text.starts_with("output") || text.starts_with("inout") {
             return Some("malformed port declaration");
         }
-        return None;
     }
-    children_of(node).find_map(|child| interface_issue(child, src))
+    None
 }
 
 // ── Signal extraction ───────────────────────────────────────────────
