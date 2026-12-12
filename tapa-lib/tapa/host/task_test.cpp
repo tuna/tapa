@@ -6,7 +6,8 @@
 
 #include <atomic>
 #include <chrono>
-#include <filesystem>
+#include <cstdio>
+#include <cstdlib>
 #include <fstream>
 #include <functional>
 #include <future>
@@ -87,13 +88,13 @@ TEST(HybridBindings, MissingOrStaleOwnershipStopsBeforeScheduling) {
 }
 
 TEST(HybridBindings, LongScopedNamesReachEveryHostBindingIntact) {
-  const auto package =
-      std::filesystem::path(testing::TempDir()) / "hybrid-names";
-  std::filesystem::create_directories(package);
+  auto package = testing::TempDir() + "/hybrid-names-XXXXXX";
+  ASSERT_NE(mkdtemp(package.data()), nullptr);
+  const auto manifest = package + "/manifest.json";
   const std::string scope(1024, 'a');
   const auto requests = scope + "_requests";
   const auto data = scope + "_data";
-  std::ofstream(package / "manifest.json")
+  std::ofstream(manifest)
       << R"({"simulator":"aiesim","runtime_parameters":[],"gmios":[],)"
       << R"("host_tasks":[{"inline":{"name":"","invokes":1}},)"
       << R"({"inline":{"invokes":1,"name":")" << scope
@@ -101,9 +102,9 @@ TEST(HybridBindings, LongScopedNamesReachEveryHostBindingIntact) {
       << R"(","read_data":")" << data << R"("}]}],)"
       << R"("plios":[{"index":5,"name":")" << requests
       << R"(","input":true,"element_words":1,"beat_words":2,"transfer_words":2}]})";
-  internal::frt::Instance instance(package.string());
-  std::filesystem::remove(package / "manifest.json");
-  std::filesystem::remove(package);
+  internal::frt::Instance instance(package);
+  EXPECT_EQ(std::remove(manifest.c_str()), 0);
+  EXPECT_EQ(std::remove(package.c_str()), 0);
   const auto& tasks = instance.HostTasks();
   ASSERT_EQ(tasks.size(), 3u);
   ASSERT_EQ(instance.HostStreams().size(), 1u);
