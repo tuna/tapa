@@ -804,10 +804,7 @@ mod tests {
                 port: "mem".to_string(),
                 top_port: "mem".to_string(),
             },
-            bank: MemoryBank {
-                kind: tapa_ir::MemoryKind::Ddr,
-                index: Some(0),
-            },
+            bank: MemoryBank::Ddr { index: Some(0) },
             channel_widths: tapa_ir::AxiChannelWidths {
                 read_address: 80,
                 read_data: 38,
@@ -834,7 +831,7 @@ mod tests {
             // An index no device models — a typo in the connectivity file —
             // must be caught before CBC is handed an unsolvable problem.
             let mut unmodeled = interface.clone();
-            unmodeled.bank.index = Some(99);
+            unmodeled.bank = MemoryBank::Ddr { index: Some(99) };
             let error = plan_with_inputs(
                 &state,
                 &PlanOptions::default(),

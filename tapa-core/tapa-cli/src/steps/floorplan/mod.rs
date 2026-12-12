@@ -490,7 +490,7 @@ pub fn run(args: &FloorplanArgs, ctx: &CliContext) -> Result<()> {
 mod tests {
     use super::*;
     use std::collections::BTreeMap;
-    use tapa_ir::{AxiChannelWidths, AxiEndpoint, MemoryBank, MemoryKind};
+    use tapa_ir::{AxiChannelWidths, AxiEndpoint, MemoryBank};
 
     use crate::testutil::{ctx_at, state_from_json};
 
@@ -620,10 +620,7 @@ mod tests {
             inputs.memory,
             vec![MemoryInterface {
                 endpoint: interfaces[0].endpoint.clone(),
-                bank: MemoryBank {
-                    kind: MemoryKind::Hbm,
-                    index: Some(7),
-                },
+                bank: MemoryBank::Hbm { index: 7 },
                 channel_widths: interfaces[0].channel_widths,
                 bridge_instance: None,
             }]

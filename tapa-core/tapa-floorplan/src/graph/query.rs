@@ -291,10 +291,7 @@ pub mod tests {
                 port: "data".to_string(),
                 top_port: "mem".to_string(),
             },
-            bank: MemoryBank {
-                kind: tapa_ir::MemoryKind::Hbm,
-                index: Some(0),
-            },
+            bank: MemoryBank::Hbm { index: 0 },
             channel_widths: AxiChannelWidths {
                 read_address: 80,
                 read_data: 38,
@@ -322,10 +319,7 @@ pub mod tests {
                 port: "data".to_string(),
                 top_port: "mem".to_string(),
             },
-            bank: MemoryBank {
-                kind: tapa_ir::MemoryKind::Hbm,
-                index: Some(0),
-            },
+            bank: MemoryBank::Hbm { index: 0 },
             channel_widths: AxiChannelWidths {
                 read_address: if read { 80 } else { 0 },
                 read_data: if read { 38 } else { 0 },
@@ -385,10 +379,7 @@ pub mod tests {
                 port: "data".to_string(),
                 top_port: "mem".to_string(),
             },
-            bank: MemoryBank {
-                kind: tapa_ir::MemoryKind::Hbm,
-                index: Some(0),
-            },
+            bank: MemoryBank::Hbm { index: 0 },
             channel_widths: AxiChannelWidths {
                 read_address: 80,
                 read_data: 38,

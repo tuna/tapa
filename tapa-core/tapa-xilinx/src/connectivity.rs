@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::ops::Range;
 
-use tapa_ir::{MemoryBank, MemoryBinding, MemoryBindings, MemoryEndpoint, MemoryKind};
+use tapa_ir::{MemoryBank, MemoryBinding, MemoryBindings, MemoryEndpoint};
 
 use crate::platform::kernel_xml::{memory_interfaces, KernelXmlPort};
 use crate::SlashPlatform;
@@ -380,10 +380,10 @@ fn slash_bindings(
     }
     let bindings = bindings.finish();
     for binding in bindings.iter() {
-        let available = match (binding.bank.kind, binding.bank.index) {
-            (MemoryKind::Hbm, Some(index)) => index < platform.hbm_ports,
-            (MemoryKind::Ddr, Some(index)) => index < platform.ddr_ports,
-            _ => false,
+        let available = match binding.bank {
+            MemoryBank::Hbm { index } => index < platform.hbm_ports,
+            MemoryBank::Ddr { index: Some(index) } => index < platform.ddr_ports,
+            MemoryBank::Ddr { index: None } | MemoryBank::Lpddr {} => false,
         };
         if !available {
             return Err(format!(
@@ -467,7 +467,6 @@ fn is_port_name(value: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use tapa_ir::MemoryKind;
 
     #[test]
     fn vitis_link_config_respells_only_indexed_connectivity_endpoints() {
@@ -553,10 +552,7 @@ mod tests {
         assert_eq!(bindings.get("VecAdd", "b"), bindings.get("VecAdd", "a"));
         assert_eq!(
             bindings.get("VecAdd", "a"),
-            Some(MemoryBank {
-                kind: MemoryKind::Hbm,
-                index: Some(0),
-            })
+            Some(MemoryBank::Hbm { index: 0 })
         );
     }
 
@@ -619,18 +615,12 @@ mod tests {
         );
         assert_eq!(
             bindings.get("kernel_1", "input"),
-            Some(MemoryBank {
-                kind: MemoryKind::Hbm,
-                index: Some(3),
-            }),
+            Some(MemoryBank::Hbm { index: 3 }),
             "HBM binding must be parsed",
         );
         assert_eq!(
             bindings.get("kernel_1", "output"),
-            Some(MemoryBank {
-                kind: MemoryKind::Ddr,
-                index: Some(1),
-            }),
+            Some(MemoryBank::Ddr { index: Some(1) }),
             "DDR binding must be parsed",
         );
         assert_eq!(
@@ -655,12 +645,11 @@ mod tests {
     fn parses_unindexed_versal_memory_tags() {
         let config = "[connectivity]\nsp=VecAdd.a:DDR\nsp=VecAdd.b:LPDDR\n";
         let bindings = parse_vitis_config(config).expect("parse Versal tags");
-        for (port, kind) in [("a", MemoryKind::Ddr), ("b", MemoryKind::Lpddr)] {
-            assert_eq!(
-                bindings.get("VecAdd", port),
-                Some(MemoryBank { kind, index: None }),
-            );
-        }
+        assert_eq!(
+            bindings.get("VecAdd", "a"),
+            Some(MemoryBank::Ddr { index: None })
+        );
+        assert_eq!(bindings.get("VecAdd", "b"), Some(MemoryBank::Lpddr {}));
     }
 
     #[test]
@@ -685,18 +674,12 @@ mod tests {
         assert_eq!(bindings.len(), 2);
         assert_eq!(
             bindings.get("Sextans", "edge_list_ch[0]"),
-            Some(MemoryBank {
-                kind: MemoryKind::Hbm,
-                index: Some(1),
-            }),
+            Some(MemoryBank::Hbm { index: 1 }),
             "bracketed port name must be retained verbatim",
         );
         assert_eq!(
             bindings.get("Sextans", "edge_list_ch[7]"),
-            Some(MemoryBank {
-                kind: MemoryKind::Hbm,
-                index: Some(8),
-            }),
+            Some(MemoryBank::Hbm { index: 8 }),
         );
     }
 
@@ -725,14 +708,8 @@ mod tests {
                     port: "p".to_string(),
                 },
                 first_line: 2,
-                first_bank: MemoryBank {
-                    kind: MemoryKind::Hbm,
-                    index: Some(0),
-                },
-                second_bank: MemoryBank {
-                    kind: MemoryKind::Ddr,
-                    index: Some(1),
-                },
+                first_bank: MemoryBank::Hbm { index: 0 },
+                second_bank: MemoryBank::Ddr { index: Some(1) },
             },
             "conflict diagnostics must retain source locations and banks",
         );

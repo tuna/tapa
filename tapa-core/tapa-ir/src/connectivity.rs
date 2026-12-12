@@ -19,40 +19,31 @@ impl fmt::Display for MemoryEndpoint {
     }
 }
 
-/// A kind of external memory bank supported by the connectivity schema.
+/// One external memory target, spelled as the platform's `sp` tag.
+/// Alveo indexes HBM and DDR. Versal base platforms use bare DDR and LPDDR.
 #[derive(
     Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize, serde::Deserialize,
 )]
-#[serde(rename_all = "snake_case")]
-pub enum MemoryKind {
-    Hbm,
-    Ddr,
-    Lpddr,
-}
-
-/// One external memory target, spelled as the platform's `sp` tag: an
-/// indexed bank (`HBM[0]`, `DDR[1]`) or a memory the platform names without
-/// an index, as Versal base platforms name `DDR` and `LPDDR`.
-#[derive(
-    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize, serde::Deserialize,
-)]
-#[serde(rename_all = "snake_case", deny_unknown_fields)]
-pub struct MemoryBank {
-    pub kind: MemoryKind,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub index: Option<u32>,
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum MemoryBank {
+    Hbm {
+        index: u32,
+    },
+    Ddr {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        index: Option<u32>,
+    },
+    // A unit variant would silently accept unknown fields such as an index.
+    Lpddr {},
 }
 
 impl fmt::Display for MemoryBank {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let kind = match self.kind {
-            MemoryKind::Hbm => "HBM",
-            MemoryKind::Ddr => "DDR",
-            MemoryKind::Lpddr => "LPDDR",
-        };
-        match self.index {
-            Some(index) => write!(f, "{kind}[{index}]"),
-            None => f.write_str(kind),
+        match self {
+            Self::Hbm { index } => write!(f, "HBM[{index}]"),
+            Self::Ddr { index: Some(index) } => write!(f, "DDR[{index}]"),
+            Self::Ddr { index: None } => f.write_str("DDR"),
+            Self::Lpddr {} => f.write_str("LPDDR"),
         }
     }
 }
@@ -67,29 +58,26 @@ impl std::str::FromStr for MemoryBank {
     type Err = MemoryBankParseError;
 
     fn from_str(tag: &str) -> Result<Self, Self::Err> {
-        let unindexed = |kind| Ok(Self { kind, index: None });
+        let invalid = || MemoryBankParseError(tag.to_owned());
         match tag {
-            "DDR" => return unindexed(MemoryKind::Ddr),
-            "LPDDR" => return unindexed(MemoryKind::Lpddr),
+            "DDR" => return Ok(Self::Ddr { index: None }),
+            "LPDDR" => return Ok(Self::Lpddr {}),
             _ => {}
         }
-        let (kind, rest) = tag
-            .strip_prefix("HBM[")
-            .map(|rest| (MemoryKind::Hbm, rest))
-            .or_else(|| tag.strip_prefix("DDR[").map(|rest| (MemoryKind::Ddr, rest)))
-            .ok_or_else(|| MemoryBankParseError(tag.to_string()))?;
-        let digits = rest
+        let (kind, digits) = tag
             .strip_suffix(']')
-            .map(str::trim)
-            .filter(|digits| !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()))
-            .ok_or_else(|| MemoryBankParseError(tag.to_string()))?;
-        let index = digits
-            .parse()
-            .map_err(|_| MemoryBankParseError(tag.to_string()))?;
-        Ok(Self {
-            kind,
-            index: Some(index),
-        })
+            .and_then(|text| text.split_once('['))
+            .ok_or_else(invalid)?;
+        let digits = digits.trim();
+        if !digits.bytes().all(|b| b.is_ascii_digit()) {
+            return Err(invalid());
+        }
+        let index = digits.parse().map_err(|_| invalid())?;
+        match kind {
+            "HBM" => Ok(Self::Hbm { index }),
+            "DDR" => Ok(Self::Ddr { index: Some(index) }),
+            _ => Err(invalid()),
+        }
     }
 }
 
@@ -201,20 +189,14 @@ mod tests {
                     kernel: "kernel_1".to_string(),
                     port: "input".to_string(),
                 },
-                bank: MemoryBank {
-                    kind: MemoryKind::Hbm,
-                    index: Some(3),
-                },
+                bank: MemoryBank::Hbm { index: 3 },
             },
             MemoryBinding {
                 endpoint: MemoryEndpoint {
                     kernel: "kernel_1".to_string(),
                     port: "output".to_string(),
                 },
-                bank: MemoryBank {
-                    kind: MemoryKind::Ddr,
-                    index: Some(1),
-                },
+                bank: MemoryBank::Ddr { index: Some(1) },
             },
         ])
         .expect("unique bindings");
@@ -273,20 +255,14 @@ mod tests {
                 kernel: "k".to_string(),
                 port: "p".to_string(),
             },
-            bank: MemoryBank {
-                kind: MemoryKind::Hbm,
-                index: Some(0),
-            },
+            bank: MemoryBank::Hbm { index: 0 },
         };
         let error = MemoryBindings::try_from_bindings(vec![binding.clone(), binding.clone()])
             .expect_err("repeated endpoint must fail");
         assert_eq!(error.to_string(), "memory endpoint `k.p` is repeated");
 
         let conflicting = MemoryBinding {
-            bank: MemoryBank {
-                kind: MemoryKind::Ddr,
-                index: Some(1),
-            },
+            bank: MemoryBank::Ddr { index: Some(1) },
             ..binding.clone()
         };
         let error = MemoryBindings::try_from_bindings(vec![binding, conflicting])
@@ -299,16 +275,14 @@ mod tests {
 
     #[test]
     fn memory_bank_display_round_trips_through_fromstr() {
-        for (tag, kind, index) in [
-            ("HBM[0]", MemoryKind::Hbm, Some(0)),
-            ("HBM[31]", MemoryKind::Hbm, Some(31)),
-            ("DDR[3]", MemoryKind::Ddr, Some(3)),
-            // `platforminfo` sp tags of the Versal base platforms.
-            ("DDR", MemoryKind::Ddr, None),
-            ("LPDDR", MemoryKind::Lpddr, None),
+        for (tag, bank) in [
+            ("HBM[0]", MemoryBank::Hbm { index: 0 }),
+            ("HBM[31]", MemoryBank::Hbm { index: 31 }),
+            ("DDR[3]", MemoryBank::Ddr { index: Some(3) }),
+            ("DDR", MemoryBank::Ddr { index: None }),
+            ("LPDDR", MemoryBank::Lpddr {}),
         ] {
-            let bank: MemoryBank = tag.parse().expect("parse");
-            assert_eq!((bank.kind, bank.index), (kind, index));
+            assert_eq!(tag.parse::<MemoryBank>().expect("parse"), bank);
             assert_eq!(bank.to_string(), tag);
         }
         for bad in [
@@ -317,7 +291,10 @@ mod tests {
             assert!(bad.parse::<MemoryBank>().is_err(), "{bad} must not parse");
         }
         // Connectivity files tolerate whitespace around the index.
-        assert_eq!("HBM[ 3 ]".parse::<MemoryBank>().unwrap().index, Some(3));
+        assert_eq!(
+            "HBM[ 3 ]".parse::<MemoryBank>().unwrap(),
+            MemoryBank::Hbm { index: 3 }
+        );
     }
 
     /// Persisted plans and goldens keep their indexed spelling; only an
@@ -326,12 +303,24 @@ mod tests {
     fn memory_bank_serializes_its_index_only_when_present() {
         for (tag, json) in [
             ("HBM[3]", r#"{"kind":"hbm","index":3}"#),
+            ("DDR[0]", r#"{"kind":"ddr","index":0}"#),
+            ("DDR", r#"{"kind":"ddr"}"#),
             ("LPDDR", r#"{"kind":"lpddr"}"#),
         ] {
             let bank: MemoryBank = tag.parse().expect("parse");
             assert_eq!(serde_json::to_string(&bank).expect("serialize"), json);
             let restored: MemoryBank = serde_json::from_str(json).expect("deserialize");
             assert_eq!(restored, bank);
+        }
+        for malformed in [
+            r#"{"kind":"hbm"}"#,
+            r#"{"kind":"hbm","index":null}"#,
+            r#"{"kind":"lpddr","index":0}"#,
+        ] {
+            assert!(
+                serde_json::from_str::<MemoryBank>(malformed).is_err(),
+                "{malformed}"
+            );
         }
     }
 }

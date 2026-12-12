@@ -157,8 +157,10 @@ fn prepare_link(job: &SlashLinkJob) -> Result<PreparedLink> {
     .map_err(XilinxError::SlashLink)?;
     let mut hbm_indices = bindings
         .iter()
-        .filter(|binding| binding.bank.kind == tapa_ir::MemoryKind::Hbm)
-        .filter_map(|binding| binding.bank.index)
+        .filter_map(|binding| match binding.bank {
+            tapa_ir::MemoryBank::Hbm { index } => Some(index),
+            _ => None,
+        })
         .collect::<Vec<_>>();
     hbm_indices.sort_unstable();
     hbm_indices.dedup();

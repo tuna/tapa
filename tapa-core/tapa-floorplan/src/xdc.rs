@@ -783,7 +783,7 @@ mod tests {
     use tapa_ir::{
         async_mmap_bridge_instance_name, control_pipeline_instance_name,
         local_controller_instance_name, Area, AxiChannel, AxiEndpoint, ControlChannel, MemoryBank,
-        MemoryKind, PipelineRoute, PipelineScheme,
+        PipelineRoute, PipelineScheme,
     };
 
     #[test]
@@ -1455,10 +1455,7 @@ if {[llength $tapa_reset_nets]} {
             routes: vec![PipelineRoute {
                 channel: RoutedChannel::Axi {
                     endpoint,
-                    bank: MemoryBank {
-                        kind: MemoryKind::Hbm,
-                        index: Some(0),
-                    },
+                    bank: MemoryBank::Hbm { index: 0 },
                     channel: AxiChannel::ReadData,
                 },
                 // Read data runs from the bank to the child.

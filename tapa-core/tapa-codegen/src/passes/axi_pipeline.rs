@@ -353,7 +353,6 @@ fn invalid_route_direction(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use tapa_ir::MemoryKind;
 
     const CHILD: (u32, u32) = (1, 0);
     const BANK_SIDE: (u32, u32) = (0, 0);
@@ -367,10 +366,7 @@ mod tests {
     }
 
     fn bank(index: u32) -> MemoryBank {
-        MemoryBank {
-            kind: MemoryKind::Hbm,
-            index: Some(index),
-        }
+        MemoryBank::Hbm { index }
     }
 
     fn check(channel: AxiChannel, path: &[Slot]) -> Result<(), CodegenError> {

@@ -521,10 +521,7 @@ fn mmap_floor_graph() -> FloorGraph {
                 port: "m".to_string(),
                 top_port: "mem".to_string(),
             },
-            bank: tapa_ir::MemoryBank {
-                kind: tapa_ir::MemoryKind::Hbm,
-                index: Some(7),
-            },
+            bank: tapa_ir::MemoryBank::Hbm { index: 7 },
             channel_widths: tapa_ir::AxiChannelWidths {
                 read_address: 80,
                 read_data: 518,

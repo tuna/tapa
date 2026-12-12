@@ -91,6 +91,13 @@ string-keyed maps or ad hoc JSON.
 | `tapa-xilinx` | Xilinx tool discovery and invocation, platform/XML handling, XO packaging, local/remote runners, SSH transport | Vendor-neutral transforms or floorplan algorithms |
 | `tapa-cli` | Command parsing, step ordering, work-directory layout, state I/O, reports, and user-facing errors | Duplicate engine algorithms |
 
+The connectivity parser, floorplanner and RTL generator share
+`tapa_ir::MemoryBank`. Its four forms match the
+[platform memory tags](../reference/cli.md#connectivity-file). Persisted
+plans use `hbm`, `ddr` or `lpddr` for `kind`. The unsigned 32-bit `index`
+is required for HBM and for DDR banks on Alveo. The VCK190 platform uses
+DDR and LPDDR without an index.
+
 Floorplan candidates share the parsed HLS interfaces in `tapa-codegen`.
 Code generation edits a local copy of each upper task and emits it and its
 controller directly into the manifest. Parents always read their children's

@@ -704,7 +704,6 @@ pub struct FloorplanResult {
 mod tests {
     use super::*;
 
-    use crate::connectivity::MemoryKind;
     use serde_json::json;
 
     #[test]
@@ -922,10 +921,7 @@ mod tests {
                             port: "mem".to_string(),
                             top_port: "arg_mem".to_string(),
                         },
-                        bank: MemoryBank {
-                            kind: MemoryKind::Hbm,
-                            index: Some(0),
-                        },
+                        bank: MemoryBank::Hbm { index: 0 },
                         channel: AxiChannel::ReadData,
                     },
                     route: vec![(1, 2), (1, 0)],

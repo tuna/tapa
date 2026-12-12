@@ -1236,118 +1236,12 @@ impl<T> core::convert::From<T> for tapa_ir::clock::ClockPeriod
 pub fn tapa_ir::clock::ClockPeriod::from(T) -> T
 impl<T> serde_core::de::DeserializeOwned for tapa_ir::clock::ClockPeriod where T: for<'de> serde_core::de::Deserialize<'de>
 pub mod tapa_ir::connectivity
-pub enum tapa_ir::connectivity::MemoryKind
-pub tapa_ir::connectivity::MemoryKind::Ddr
-pub tapa_ir::connectivity::MemoryKind::Hbm
-pub tapa_ir::connectivity::MemoryKind::Lpddr
-impl core::clone::Clone for tapa_ir::connectivity::MemoryKind
-pub fn tapa_ir::connectivity::MemoryKind::clone(&self) -> tapa_ir::connectivity::MemoryKind
-impl core::cmp::Eq for tapa_ir::connectivity::MemoryKind
-impl core::cmp::Ord for tapa_ir::connectivity::MemoryKind
-pub fn tapa_ir::connectivity::MemoryKind::cmp(&self, &tapa_ir::connectivity::MemoryKind) -> core::cmp::Ordering
-impl core::cmp::PartialEq for tapa_ir::connectivity::MemoryKind
-pub fn tapa_ir::connectivity::MemoryKind::eq(&self, &tapa_ir::connectivity::MemoryKind) -> bool
-impl core::cmp::PartialOrd for tapa_ir::connectivity::MemoryKind
-pub fn tapa_ir::connectivity::MemoryKind::partial_cmp(&self, &tapa_ir::connectivity::MemoryKind) -> core::option::Option<core::cmp::Ordering>
-impl core::fmt::Debug for tapa_ir::connectivity::MemoryKind
-pub fn tapa_ir::connectivity::MemoryKind::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
-impl core::hash::Hash for tapa_ir::connectivity::MemoryKind
-pub fn tapa_ir::connectivity::MemoryKind::hash<__H: core::hash::Hasher>(&self, &mut __H)
-impl core::marker::Copy for tapa_ir::connectivity::MemoryKind
-impl core::marker::StructuralPartialEq for tapa_ir::connectivity::MemoryKind
-impl serde_core::ser::Serialize for tapa_ir::connectivity::MemoryKind
-pub fn tapa_ir::connectivity::MemoryKind::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
-impl<'de> serde_core::de::Deserialize<'de> for tapa_ir::connectivity::MemoryKind
-pub fn tapa_ir::connectivity::MemoryKind::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
-impl core::marker::Freeze for tapa_ir::connectivity::MemoryKind
-impl core::marker::Send for tapa_ir::connectivity::MemoryKind
-impl core::marker::Sync for tapa_ir::connectivity::MemoryKind
-impl core::marker::Unpin for tapa_ir::connectivity::MemoryKind
-impl core::marker::UnsafeUnpin for tapa_ir::connectivity::MemoryKind
-impl core::panic::unwind_safe::RefUnwindSafe for tapa_ir::connectivity::MemoryKind
-impl core::panic::unwind_safe::UnwindSafe for tapa_ir::connectivity::MemoryKind
-impl<Q, K> equivalent::Comparable<K> for tapa_ir::connectivity::MemoryKind where Q: core::cmp::Ord + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
-pub fn tapa_ir::connectivity::MemoryKind::compare(&self, &K) -> core::cmp::Ordering
-impl<Q, K> equivalent::Equivalent<K> for tapa_ir::connectivity::MemoryKind where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
-pub fn tapa_ir::connectivity::MemoryKind::equivalent(&self, &K) -> bool
-impl<Q, K> hashbrown::Equivalent<K> for tapa_ir::connectivity::MemoryKind where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
-pub fn tapa_ir::connectivity::MemoryKind::equivalent(&self, &K) -> bool
-impl<T, U> core::convert::Into<U> for tapa_ir::connectivity::MemoryKind where U: core::convert::From<T>
-pub fn tapa_ir::connectivity::MemoryKind::into(self) -> U
-impl<T, U> core::convert::TryFrom<U> for tapa_ir::connectivity::MemoryKind where U: core::convert::Into<T>
-pub type tapa_ir::connectivity::MemoryKind::Error = core::convert::Infallible
-pub fn tapa_ir::connectivity::MemoryKind::try_from(U) -> core::result::Result<T, <T as core::convert::TryFrom<U>>::Error>
-impl<T, U> core::convert::TryInto<U> for tapa_ir::connectivity::MemoryKind where U: core::convert::TryFrom<T>
-pub type tapa_ir::connectivity::MemoryKind::Error = <U as core::convert::TryFrom<T>>::Error
-pub fn tapa_ir::connectivity::MemoryKind::try_into(self) -> core::result::Result<U, <U as core::convert::TryFrom<T>>::Error>
-impl<T> alloc::borrow::ToOwned for tapa_ir::connectivity::MemoryKind where T: core::clone::Clone
-pub type tapa_ir::connectivity::MemoryKind::Owned = T
-pub fn tapa_ir::connectivity::MemoryKind::clone_into(&self, &mut T)
-pub fn tapa_ir::connectivity::MemoryKind::to_owned(&self) -> T
-impl<T> core::any::Any for tapa_ir::connectivity::MemoryKind where T: 'static + ?core::marker::Sized
-pub fn tapa_ir::connectivity::MemoryKind::type_id(&self) -> core::any::TypeId
-impl<T> core::borrow::Borrow<T> for tapa_ir::connectivity::MemoryKind where T: ?core::marker::Sized
-pub fn tapa_ir::connectivity::MemoryKind::borrow(&self) -> &T
-impl<T> core::borrow::BorrowMut<T> for tapa_ir::connectivity::MemoryKind where T: ?core::marker::Sized
-pub fn tapa_ir::connectivity::MemoryKind::borrow_mut(&mut self) -> &mut T
-impl<T> core::clone::CloneToUninit for tapa_ir::connectivity::MemoryKind where T: core::clone::Clone
-pub unsafe fn tapa_ir::connectivity::MemoryKind::clone_to_uninit(&self, *mut u8)
-impl<T> core::convert::From<T> for tapa_ir::connectivity::MemoryKind
-pub fn tapa_ir::connectivity::MemoryKind::from(T) -> T
-impl<T> serde_core::de::DeserializeOwned for tapa_ir::connectivity::MemoryKind where T: for<'de> serde_core::de::Deserialize<'de>
-pub struct tapa_ir::connectivity::DuplicateMemoryEndpoint
-pub tapa_ir::connectivity::DuplicateMemoryEndpoint::endpoint: tapa_ir::connectivity::MemoryEndpoint
-pub tapa_ir::connectivity::DuplicateMemoryEndpoint::new_bank: tapa_ir::connectivity::MemoryBank
-pub tapa_ir::connectivity::DuplicateMemoryEndpoint::previous_bank: tapa_ir::connectivity::MemoryBank
-impl core::clone::Clone for tapa_ir::connectivity::DuplicateMemoryEndpoint
-pub fn tapa_ir::connectivity::DuplicateMemoryEndpoint::clone(&self) -> tapa_ir::connectivity::DuplicateMemoryEndpoint
-impl core::cmp::Eq for tapa_ir::connectivity::DuplicateMemoryEndpoint
-impl core::cmp::PartialEq for tapa_ir::connectivity::DuplicateMemoryEndpoint
-pub fn tapa_ir::connectivity::DuplicateMemoryEndpoint::eq(&self, &tapa_ir::connectivity::DuplicateMemoryEndpoint) -> bool
-impl core::error::Error for tapa_ir::connectivity::DuplicateMemoryEndpoint
-impl core::fmt::Debug for tapa_ir::connectivity::DuplicateMemoryEndpoint
-pub fn tapa_ir::connectivity::DuplicateMemoryEndpoint::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
-impl core::fmt::Display for tapa_ir::connectivity::DuplicateMemoryEndpoint
-pub fn tapa_ir::connectivity::DuplicateMemoryEndpoint::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
-impl core::marker::StructuralPartialEq for tapa_ir::connectivity::DuplicateMemoryEndpoint
-impl core::marker::Freeze for tapa_ir::connectivity::DuplicateMemoryEndpoint
-impl core::marker::Send for tapa_ir::connectivity::DuplicateMemoryEndpoint
-impl core::marker::Sync for tapa_ir::connectivity::DuplicateMemoryEndpoint
-impl core::marker::Unpin for tapa_ir::connectivity::DuplicateMemoryEndpoint
-impl core::marker::UnsafeUnpin for tapa_ir::connectivity::DuplicateMemoryEndpoint
-impl core::panic::unwind_safe::RefUnwindSafe for tapa_ir::connectivity::DuplicateMemoryEndpoint
-impl core::panic::unwind_safe::UnwindSafe for tapa_ir::connectivity::DuplicateMemoryEndpoint
-impl<Q, K> equivalent::Equivalent<K> for tapa_ir::connectivity::DuplicateMemoryEndpoint where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
-pub fn tapa_ir::connectivity::DuplicateMemoryEndpoint::equivalent(&self, &K) -> bool
-impl<Q, K> hashbrown::Equivalent<K> for tapa_ir::connectivity::DuplicateMemoryEndpoint where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
-pub fn tapa_ir::connectivity::DuplicateMemoryEndpoint::equivalent(&self, &K) -> bool
-impl<T, U> core::convert::Into<U> for tapa_ir::connectivity::DuplicateMemoryEndpoint where U: core::convert::From<T>
-pub fn tapa_ir::connectivity::DuplicateMemoryEndpoint::into(self) -> U
-impl<T, U> core::convert::TryFrom<U> for tapa_ir::connectivity::DuplicateMemoryEndpoint where U: core::convert::Into<T>
-pub type tapa_ir::connectivity::DuplicateMemoryEndpoint::Error = core::convert::Infallible
-pub fn tapa_ir::connectivity::DuplicateMemoryEndpoint::try_from(U) -> core::result::Result<T, <T as core::convert::TryFrom<U>>::Error>
-impl<T, U> core::convert::TryInto<U> for tapa_ir::connectivity::DuplicateMemoryEndpoint where U: core::convert::TryFrom<T>
-pub type tapa_ir::connectivity::DuplicateMemoryEndpoint::Error = <U as core::convert::TryFrom<T>>::Error
-pub fn tapa_ir::connectivity::DuplicateMemoryEndpoint::try_into(self) -> core::result::Result<U, <U as core::convert::TryFrom<T>>::Error>
-impl<T> alloc::borrow::ToOwned for tapa_ir::connectivity::DuplicateMemoryEndpoint where T: core::clone::Clone
-pub type tapa_ir::connectivity::DuplicateMemoryEndpoint::Owned = T
-pub fn tapa_ir::connectivity::DuplicateMemoryEndpoint::clone_into(&self, &mut T)
-pub fn tapa_ir::connectivity::DuplicateMemoryEndpoint::to_owned(&self) -> T
-impl<T> alloc::string::ToString for tapa_ir::connectivity::DuplicateMemoryEndpoint where T: core::fmt::Display + ?core::marker::Sized
-pub fn tapa_ir::connectivity::DuplicateMemoryEndpoint::to_string(&self) -> alloc::string::String
-impl<T> core::any::Any for tapa_ir::connectivity::DuplicateMemoryEndpoint where T: 'static + ?core::marker::Sized
-pub fn tapa_ir::connectivity::DuplicateMemoryEndpoint::type_id(&self) -> core::any::TypeId
-impl<T> core::borrow::Borrow<T> for tapa_ir::connectivity::DuplicateMemoryEndpoint where T: ?core::marker::Sized
-pub fn tapa_ir::connectivity::DuplicateMemoryEndpoint::borrow(&self) -> &T
-impl<T> core::borrow::BorrowMut<T> for tapa_ir::connectivity::DuplicateMemoryEndpoint where T: ?core::marker::Sized
-pub fn tapa_ir::connectivity::DuplicateMemoryEndpoint::borrow_mut(&mut self) -> &mut T
-impl<T> core::clone::CloneToUninit for tapa_ir::connectivity::DuplicateMemoryEndpoint where T: core::clone::Clone
-pub unsafe fn tapa_ir::connectivity::DuplicateMemoryEndpoint::clone_to_uninit(&self, *mut u8)
-impl<T> core::convert::From<T> for tapa_ir::connectivity::DuplicateMemoryEndpoint
-pub fn tapa_ir::connectivity::DuplicateMemoryEndpoint::from(T) -> T
-pub struct tapa_ir::connectivity::MemoryBank
-pub tapa_ir::connectivity::MemoryBank::index: core::option::Option<u32>
-pub tapa_ir::connectivity::MemoryBank::kind: tapa_ir::connectivity::MemoryKind
+pub enum tapa_ir::connectivity::MemoryBank
+pub tapa_ir::connectivity::MemoryBank::Ddr
+pub tapa_ir::connectivity::MemoryBank::Ddr::index: core::option::Option<u32>
+pub tapa_ir::connectivity::MemoryBank::Hbm
+pub tapa_ir::connectivity::MemoryBank::Hbm::index: u32
+pub tapa_ir::connectivity::MemoryBank::Lpddr
 impl core::clone::Clone for tapa_ir::connectivity::MemoryBank
 pub fn tapa_ir::connectivity::MemoryBank::clone(&self) -> tapa_ir::connectivity::MemoryBank
 impl core::cmp::Eq for tapa_ir::connectivity::MemoryBank
@@ -1410,6 +1304,56 @@ pub unsafe fn tapa_ir::connectivity::MemoryBank::clone_to_uninit(&self, *mut u8)
 impl<T> core::convert::From<T> for tapa_ir::connectivity::MemoryBank
 pub fn tapa_ir::connectivity::MemoryBank::from(T) -> T
 impl<T> serde_core::de::DeserializeOwned for tapa_ir::connectivity::MemoryBank where T: for<'de> serde_core::de::Deserialize<'de>
+pub struct tapa_ir::connectivity::DuplicateMemoryEndpoint
+pub tapa_ir::connectivity::DuplicateMemoryEndpoint::endpoint: tapa_ir::connectivity::MemoryEndpoint
+pub tapa_ir::connectivity::DuplicateMemoryEndpoint::new_bank: tapa_ir::connectivity::MemoryBank
+pub tapa_ir::connectivity::DuplicateMemoryEndpoint::previous_bank: tapa_ir::connectivity::MemoryBank
+impl core::clone::Clone for tapa_ir::connectivity::DuplicateMemoryEndpoint
+pub fn tapa_ir::connectivity::DuplicateMemoryEndpoint::clone(&self) -> tapa_ir::connectivity::DuplicateMemoryEndpoint
+impl core::cmp::Eq for tapa_ir::connectivity::DuplicateMemoryEndpoint
+impl core::cmp::PartialEq for tapa_ir::connectivity::DuplicateMemoryEndpoint
+pub fn tapa_ir::connectivity::DuplicateMemoryEndpoint::eq(&self, &tapa_ir::connectivity::DuplicateMemoryEndpoint) -> bool
+impl core::error::Error for tapa_ir::connectivity::DuplicateMemoryEndpoint
+impl core::fmt::Debug for tapa_ir::connectivity::DuplicateMemoryEndpoint
+pub fn tapa_ir::connectivity::DuplicateMemoryEndpoint::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::fmt::Display for tapa_ir::connectivity::DuplicateMemoryEndpoint
+pub fn tapa_ir::connectivity::DuplicateMemoryEndpoint::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for tapa_ir::connectivity::DuplicateMemoryEndpoint
+impl core::marker::Freeze for tapa_ir::connectivity::DuplicateMemoryEndpoint
+impl core::marker::Send for tapa_ir::connectivity::DuplicateMemoryEndpoint
+impl core::marker::Sync for tapa_ir::connectivity::DuplicateMemoryEndpoint
+impl core::marker::Unpin for tapa_ir::connectivity::DuplicateMemoryEndpoint
+impl core::marker::UnsafeUnpin for tapa_ir::connectivity::DuplicateMemoryEndpoint
+impl core::panic::unwind_safe::RefUnwindSafe for tapa_ir::connectivity::DuplicateMemoryEndpoint
+impl core::panic::unwind_safe::UnwindSafe for tapa_ir::connectivity::DuplicateMemoryEndpoint
+impl<Q, K> equivalent::Equivalent<K> for tapa_ir::connectivity::DuplicateMemoryEndpoint where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
+pub fn tapa_ir::connectivity::DuplicateMemoryEndpoint::equivalent(&self, &K) -> bool
+impl<Q, K> hashbrown::Equivalent<K> for tapa_ir::connectivity::DuplicateMemoryEndpoint where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
+pub fn tapa_ir::connectivity::DuplicateMemoryEndpoint::equivalent(&self, &K) -> bool
+impl<T, U> core::convert::Into<U> for tapa_ir::connectivity::DuplicateMemoryEndpoint where U: core::convert::From<T>
+pub fn tapa_ir::connectivity::DuplicateMemoryEndpoint::into(self) -> U
+impl<T, U> core::convert::TryFrom<U> for tapa_ir::connectivity::DuplicateMemoryEndpoint where U: core::convert::Into<T>
+pub type tapa_ir::connectivity::DuplicateMemoryEndpoint::Error = core::convert::Infallible
+pub fn tapa_ir::connectivity::DuplicateMemoryEndpoint::try_from(U) -> core::result::Result<T, <T as core::convert::TryFrom<U>>::Error>
+impl<T, U> core::convert::TryInto<U> for tapa_ir::connectivity::DuplicateMemoryEndpoint where U: core::convert::TryFrom<T>
+pub type tapa_ir::connectivity::DuplicateMemoryEndpoint::Error = <U as core::convert::TryFrom<T>>::Error
+pub fn tapa_ir::connectivity::DuplicateMemoryEndpoint::try_into(self) -> core::result::Result<U, <U as core::convert::TryFrom<T>>::Error>
+impl<T> alloc::borrow::ToOwned for tapa_ir::connectivity::DuplicateMemoryEndpoint where T: core::clone::Clone
+pub type tapa_ir::connectivity::DuplicateMemoryEndpoint::Owned = T
+pub fn tapa_ir::connectivity::DuplicateMemoryEndpoint::clone_into(&self, &mut T)
+pub fn tapa_ir::connectivity::DuplicateMemoryEndpoint::to_owned(&self) -> T
+impl<T> alloc::string::ToString for tapa_ir::connectivity::DuplicateMemoryEndpoint where T: core::fmt::Display + ?core::marker::Sized
+pub fn tapa_ir::connectivity::DuplicateMemoryEndpoint::to_string(&self) -> alloc::string::String
+impl<T> core::any::Any for tapa_ir::connectivity::DuplicateMemoryEndpoint where T: 'static + ?core::marker::Sized
+pub fn tapa_ir::connectivity::DuplicateMemoryEndpoint::type_id(&self) -> core::any::TypeId
+impl<T> core::borrow::Borrow<T> for tapa_ir::connectivity::DuplicateMemoryEndpoint where T: ?core::marker::Sized
+pub fn tapa_ir::connectivity::DuplicateMemoryEndpoint::borrow(&self) -> &T
+impl<T> core::borrow::BorrowMut<T> for tapa_ir::connectivity::DuplicateMemoryEndpoint where T: ?core::marker::Sized
+pub fn tapa_ir::connectivity::DuplicateMemoryEndpoint::borrow_mut(&mut self) -> &mut T
+impl<T> core::clone::CloneToUninit for tapa_ir::connectivity::DuplicateMemoryEndpoint where T: core::clone::Clone
+pub unsafe fn tapa_ir::connectivity::DuplicateMemoryEndpoint::clone_to_uninit(&self, *mut u8)
+impl<T> core::convert::From<T> for tapa_ir::connectivity::DuplicateMemoryEndpoint
+pub fn tapa_ir::connectivity::DuplicateMemoryEndpoint::from(T) -> T
 pub struct tapa_ir::connectivity::MemoryBankParseError(pub alloc::string::String)
 impl core::clone::Clone for tapa_ir::connectivity::MemoryBankParseError
 pub fn tapa_ir::connectivity::MemoryBankParseError::clone(&self) -> tapa_ir::connectivity::MemoryBankParseError
@@ -4145,65 +4089,74 @@ pub unsafe fn tapa_ir::aie::HostTask::clone_to_uninit(&self, *mut u8)
 impl<T> core::convert::From<T> for tapa_ir::aie::HostTask
 pub fn tapa_ir::aie::HostTask::from(T) -> T
 impl<T> serde_core::de::DeserializeOwned for tapa_ir::aie::HostTask where T: for<'de> serde_core::de::Deserialize<'de>
-pub enum tapa_ir::MemoryKind
-pub tapa_ir::MemoryKind::Ddr
-pub tapa_ir::MemoryKind::Hbm
-pub tapa_ir::MemoryKind::Lpddr
-impl core::clone::Clone for tapa_ir::connectivity::MemoryKind
-pub fn tapa_ir::connectivity::MemoryKind::clone(&self) -> tapa_ir::connectivity::MemoryKind
-impl core::cmp::Eq for tapa_ir::connectivity::MemoryKind
-impl core::cmp::Ord for tapa_ir::connectivity::MemoryKind
-pub fn tapa_ir::connectivity::MemoryKind::cmp(&self, &tapa_ir::connectivity::MemoryKind) -> core::cmp::Ordering
-impl core::cmp::PartialEq for tapa_ir::connectivity::MemoryKind
-pub fn tapa_ir::connectivity::MemoryKind::eq(&self, &tapa_ir::connectivity::MemoryKind) -> bool
-impl core::cmp::PartialOrd for tapa_ir::connectivity::MemoryKind
-pub fn tapa_ir::connectivity::MemoryKind::partial_cmp(&self, &tapa_ir::connectivity::MemoryKind) -> core::option::Option<core::cmp::Ordering>
-impl core::fmt::Debug for tapa_ir::connectivity::MemoryKind
-pub fn tapa_ir::connectivity::MemoryKind::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
-impl core::hash::Hash for tapa_ir::connectivity::MemoryKind
-pub fn tapa_ir::connectivity::MemoryKind::hash<__H: core::hash::Hasher>(&self, &mut __H)
-impl core::marker::Copy for tapa_ir::connectivity::MemoryKind
-impl core::marker::StructuralPartialEq for tapa_ir::connectivity::MemoryKind
-impl serde_core::ser::Serialize for tapa_ir::connectivity::MemoryKind
-pub fn tapa_ir::connectivity::MemoryKind::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
-impl<'de> serde_core::de::Deserialize<'de> for tapa_ir::connectivity::MemoryKind
-pub fn tapa_ir::connectivity::MemoryKind::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
-impl core::marker::Freeze for tapa_ir::connectivity::MemoryKind
-impl core::marker::Send for tapa_ir::connectivity::MemoryKind
-impl core::marker::Sync for tapa_ir::connectivity::MemoryKind
-impl core::marker::Unpin for tapa_ir::connectivity::MemoryKind
-impl core::marker::UnsafeUnpin for tapa_ir::connectivity::MemoryKind
-impl core::panic::unwind_safe::RefUnwindSafe for tapa_ir::connectivity::MemoryKind
-impl core::panic::unwind_safe::UnwindSafe for tapa_ir::connectivity::MemoryKind
-impl<Q, K> equivalent::Comparable<K> for tapa_ir::connectivity::MemoryKind where Q: core::cmp::Ord + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
-pub fn tapa_ir::connectivity::MemoryKind::compare(&self, &K) -> core::cmp::Ordering
-impl<Q, K> equivalent::Equivalent<K> for tapa_ir::connectivity::MemoryKind where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
-pub fn tapa_ir::connectivity::MemoryKind::equivalent(&self, &K) -> bool
-impl<Q, K> hashbrown::Equivalent<K> for tapa_ir::connectivity::MemoryKind where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
-pub fn tapa_ir::connectivity::MemoryKind::equivalent(&self, &K) -> bool
-impl<T, U> core::convert::Into<U> for tapa_ir::connectivity::MemoryKind where U: core::convert::From<T>
-pub fn tapa_ir::connectivity::MemoryKind::into(self) -> U
-impl<T, U> core::convert::TryFrom<U> for tapa_ir::connectivity::MemoryKind where U: core::convert::Into<T>
-pub type tapa_ir::connectivity::MemoryKind::Error = core::convert::Infallible
-pub fn tapa_ir::connectivity::MemoryKind::try_from(U) -> core::result::Result<T, <T as core::convert::TryFrom<U>>::Error>
-impl<T, U> core::convert::TryInto<U> for tapa_ir::connectivity::MemoryKind where U: core::convert::TryFrom<T>
-pub type tapa_ir::connectivity::MemoryKind::Error = <U as core::convert::TryFrom<T>>::Error
-pub fn tapa_ir::connectivity::MemoryKind::try_into(self) -> core::result::Result<U, <U as core::convert::TryFrom<T>>::Error>
-impl<T> alloc::borrow::ToOwned for tapa_ir::connectivity::MemoryKind where T: core::clone::Clone
-pub type tapa_ir::connectivity::MemoryKind::Owned = T
-pub fn tapa_ir::connectivity::MemoryKind::clone_into(&self, &mut T)
-pub fn tapa_ir::connectivity::MemoryKind::to_owned(&self) -> T
-impl<T> core::any::Any for tapa_ir::connectivity::MemoryKind where T: 'static + ?core::marker::Sized
-pub fn tapa_ir::connectivity::MemoryKind::type_id(&self) -> core::any::TypeId
-impl<T> core::borrow::Borrow<T> for tapa_ir::connectivity::MemoryKind where T: ?core::marker::Sized
-pub fn tapa_ir::connectivity::MemoryKind::borrow(&self) -> &T
-impl<T> core::borrow::BorrowMut<T> for tapa_ir::connectivity::MemoryKind where T: ?core::marker::Sized
-pub fn tapa_ir::connectivity::MemoryKind::borrow_mut(&mut self) -> &mut T
-impl<T> core::clone::CloneToUninit for tapa_ir::connectivity::MemoryKind where T: core::clone::Clone
-pub unsafe fn tapa_ir::connectivity::MemoryKind::clone_to_uninit(&self, *mut u8)
-impl<T> core::convert::From<T> for tapa_ir::connectivity::MemoryKind
-pub fn tapa_ir::connectivity::MemoryKind::from(T) -> T
-impl<T> serde_core::de::DeserializeOwned for tapa_ir::connectivity::MemoryKind where T: for<'de> serde_core::de::Deserialize<'de>
+pub enum tapa_ir::MemoryBank
+pub tapa_ir::MemoryBank::Ddr
+pub tapa_ir::MemoryBank::Ddr::index: core::option::Option<u32>
+pub tapa_ir::MemoryBank::Hbm
+pub tapa_ir::MemoryBank::Hbm::index: u32
+pub tapa_ir::MemoryBank::Lpddr
+impl core::clone::Clone for tapa_ir::connectivity::MemoryBank
+pub fn tapa_ir::connectivity::MemoryBank::clone(&self) -> tapa_ir::connectivity::MemoryBank
+impl core::cmp::Eq for tapa_ir::connectivity::MemoryBank
+impl core::cmp::Ord for tapa_ir::connectivity::MemoryBank
+pub fn tapa_ir::connectivity::MemoryBank::cmp(&self, &tapa_ir::connectivity::MemoryBank) -> core::cmp::Ordering
+impl core::cmp::PartialEq for tapa_ir::connectivity::MemoryBank
+pub fn tapa_ir::connectivity::MemoryBank::eq(&self, &tapa_ir::connectivity::MemoryBank) -> bool
+impl core::cmp::PartialOrd for tapa_ir::connectivity::MemoryBank
+pub fn tapa_ir::connectivity::MemoryBank::partial_cmp(&self, &tapa_ir::connectivity::MemoryBank) -> core::option::Option<core::cmp::Ordering>
+impl core::fmt::Debug for tapa_ir::connectivity::MemoryBank
+pub fn tapa_ir::connectivity::MemoryBank::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::fmt::Display for tapa_ir::connectivity::MemoryBank
+pub fn tapa_ir::connectivity::MemoryBank::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::hash::Hash for tapa_ir::connectivity::MemoryBank
+pub fn tapa_ir::connectivity::MemoryBank::hash<__H: core::hash::Hasher>(&self, &mut __H)
+impl core::marker::Copy for tapa_ir::connectivity::MemoryBank
+impl core::marker::StructuralPartialEq for tapa_ir::connectivity::MemoryBank
+impl core::str::traits::FromStr for tapa_ir::connectivity::MemoryBank
+pub type tapa_ir::connectivity::MemoryBank::Err = tapa_ir::connectivity::MemoryBankParseError
+pub fn tapa_ir::connectivity::MemoryBank::from_str(&str) -> core::result::Result<Self, Self::Err>
+impl serde_core::ser::Serialize for tapa_ir::connectivity::MemoryBank
+pub fn tapa_ir::connectivity::MemoryBank::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
+impl<'de> serde_core::de::Deserialize<'de> for tapa_ir::connectivity::MemoryBank
+pub fn tapa_ir::connectivity::MemoryBank::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
+impl core::marker::Freeze for tapa_ir::connectivity::MemoryBank
+impl core::marker::Send for tapa_ir::connectivity::MemoryBank
+impl core::marker::Sync for tapa_ir::connectivity::MemoryBank
+impl core::marker::Unpin for tapa_ir::connectivity::MemoryBank
+impl core::marker::UnsafeUnpin for tapa_ir::connectivity::MemoryBank
+impl core::panic::unwind_safe::RefUnwindSafe for tapa_ir::connectivity::MemoryBank
+impl core::panic::unwind_safe::UnwindSafe for tapa_ir::connectivity::MemoryBank
+impl<Q, K> equivalent::Comparable<K> for tapa_ir::connectivity::MemoryBank where Q: core::cmp::Ord + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
+pub fn tapa_ir::connectivity::MemoryBank::compare(&self, &K) -> core::cmp::Ordering
+impl<Q, K> equivalent::Equivalent<K> for tapa_ir::connectivity::MemoryBank where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
+pub fn tapa_ir::connectivity::MemoryBank::equivalent(&self, &K) -> bool
+impl<Q, K> hashbrown::Equivalent<K> for tapa_ir::connectivity::MemoryBank where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
+pub fn tapa_ir::connectivity::MemoryBank::equivalent(&self, &K) -> bool
+impl<T, U> core::convert::Into<U> for tapa_ir::connectivity::MemoryBank where U: core::convert::From<T>
+pub fn tapa_ir::connectivity::MemoryBank::into(self) -> U
+impl<T, U> core::convert::TryFrom<U> for tapa_ir::connectivity::MemoryBank where U: core::convert::Into<T>
+pub type tapa_ir::connectivity::MemoryBank::Error = core::convert::Infallible
+pub fn tapa_ir::connectivity::MemoryBank::try_from(U) -> core::result::Result<T, <T as core::convert::TryFrom<U>>::Error>
+impl<T, U> core::convert::TryInto<U> for tapa_ir::connectivity::MemoryBank where U: core::convert::TryFrom<T>
+pub type tapa_ir::connectivity::MemoryBank::Error = <U as core::convert::TryFrom<T>>::Error
+pub fn tapa_ir::connectivity::MemoryBank::try_into(self) -> core::result::Result<U, <U as core::convert::TryFrom<T>>::Error>
+impl<T> alloc::borrow::ToOwned for tapa_ir::connectivity::MemoryBank where T: core::clone::Clone
+pub type tapa_ir::connectivity::MemoryBank::Owned = T
+pub fn tapa_ir::connectivity::MemoryBank::clone_into(&self, &mut T)
+pub fn tapa_ir::connectivity::MemoryBank::to_owned(&self) -> T
+impl<T> alloc::string::ToString for tapa_ir::connectivity::MemoryBank where T: core::fmt::Display + ?core::marker::Sized
+pub fn tapa_ir::connectivity::MemoryBank::to_string(&self) -> alloc::string::String
+impl<T> core::any::Any for tapa_ir::connectivity::MemoryBank where T: 'static + ?core::marker::Sized
+pub fn tapa_ir::connectivity::MemoryBank::type_id(&self) -> core::any::TypeId
+impl<T> core::borrow::Borrow<T> for tapa_ir::connectivity::MemoryBank where T: ?core::marker::Sized
+pub fn tapa_ir::connectivity::MemoryBank::borrow(&self) -> &T
+impl<T> core::borrow::BorrowMut<T> for tapa_ir::connectivity::MemoryBank where T: ?core::marker::Sized
+pub fn tapa_ir::connectivity::MemoryBank::borrow_mut(&mut self) -> &mut T
+impl<T> core::clone::CloneToUninit for tapa_ir::connectivity::MemoryBank where T: core::clone::Clone
+pub unsafe fn tapa_ir::connectivity::MemoryBank::clone_to_uninit(&self, *mut u8)
+impl<T> core::convert::From<T> for tapa_ir::connectivity::MemoryBank
+pub fn tapa_ir::connectivity::MemoryBank::from(T) -> T
+impl<T> serde_core::de::DeserializeOwned for tapa_ir::connectivity::MemoryBank where T: for<'de> serde_core::de::Deserialize<'de>
 pub enum tapa_ir::ParseError
 pub tapa_ir::ParseError::FrameChannel
 pub tapa_ir::ParseError::FrameChannel::problem: alloc::string::String
@@ -6097,71 +6050,6 @@ pub unsafe fn tapa_ir::interconnect::InterconnectDefinition::clone_to_uninit(&se
 impl<T> core::convert::From<T> for tapa_ir::interconnect::InterconnectDefinition
 pub fn tapa_ir::interconnect::InterconnectDefinition::from(T) -> T
 impl<T> serde_core::de::DeserializeOwned for tapa_ir::interconnect::InterconnectDefinition where T: for<'de> serde_core::de::Deserialize<'de>
-pub struct tapa_ir::MemoryBank
-pub tapa_ir::MemoryBank::index: core::option::Option<u32>
-pub tapa_ir::MemoryBank::kind: tapa_ir::connectivity::MemoryKind
-impl core::clone::Clone for tapa_ir::connectivity::MemoryBank
-pub fn tapa_ir::connectivity::MemoryBank::clone(&self) -> tapa_ir::connectivity::MemoryBank
-impl core::cmp::Eq for tapa_ir::connectivity::MemoryBank
-impl core::cmp::Ord for tapa_ir::connectivity::MemoryBank
-pub fn tapa_ir::connectivity::MemoryBank::cmp(&self, &tapa_ir::connectivity::MemoryBank) -> core::cmp::Ordering
-impl core::cmp::PartialEq for tapa_ir::connectivity::MemoryBank
-pub fn tapa_ir::connectivity::MemoryBank::eq(&self, &tapa_ir::connectivity::MemoryBank) -> bool
-impl core::cmp::PartialOrd for tapa_ir::connectivity::MemoryBank
-pub fn tapa_ir::connectivity::MemoryBank::partial_cmp(&self, &tapa_ir::connectivity::MemoryBank) -> core::option::Option<core::cmp::Ordering>
-impl core::fmt::Debug for tapa_ir::connectivity::MemoryBank
-pub fn tapa_ir::connectivity::MemoryBank::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
-impl core::fmt::Display for tapa_ir::connectivity::MemoryBank
-pub fn tapa_ir::connectivity::MemoryBank::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
-impl core::hash::Hash for tapa_ir::connectivity::MemoryBank
-pub fn tapa_ir::connectivity::MemoryBank::hash<__H: core::hash::Hasher>(&self, &mut __H)
-impl core::marker::Copy for tapa_ir::connectivity::MemoryBank
-impl core::marker::StructuralPartialEq for tapa_ir::connectivity::MemoryBank
-impl core::str::traits::FromStr for tapa_ir::connectivity::MemoryBank
-pub type tapa_ir::connectivity::MemoryBank::Err = tapa_ir::connectivity::MemoryBankParseError
-pub fn tapa_ir::connectivity::MemoryBank::from_str(&str) -> core::result::Result<Self, Self::Err>
-impl serde_core::ser::Serialize for tapa_ir::connectivity::MemoryBank
-pub fn tapa_ir::connectivity::MemoryBank::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
-impl<'de> serde_core::de::Deserialize<'de> for tapa_ir::connectivity::MemoryBank
-pub fn tapa_ir::connectivity::MemoryBank::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
-impl core::marker::Freeze for tapa_ir::connectivity::MemoryBank
-impl core::marker::Send for tapa_ir::connectivity::MemoryBank
-impl core::marker::Sync for tapa_ir::connectivity::MemoryBank
-impl core::marker::Unpin for tapa_ir::connectivity::MemoryBank
-impl core::marker::UnsafeUnpin for tapa_ir::connectivity::MemoryBank
-impl core::panic::unwind_safe::RefUnwindSafe for tapa_ir::connectivity::MemoryBank
-impl core::panic::unwind_safe::UnwindSafe for tapa_ir::connectivity::MemoryBank
-impl<Q, K> equivalent::Comparable<K> for tapa_ir::connectivity::MemoryBank where Q: core::cmp::Ord + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
-pub fn tapa_ir::connectivity::MemoryBank::compare(&self, &K) -> core::cmp::Ordering
-impl<Q, K> equivalent::Equivalent<K> for tapa_ir::connectivity::MemoryBank where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
-pub fn tapa_ir::connectivity::MemoryBank::equivalent(&self, &K) -> bool
-impl<Q, K> hashbrown::Equivalent<K> for tapa_ir::connectivity::MemoryBank where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
-pub fn tapa_ir::connectivity::MemoryBank::equivalent(&self, &K) -> bool
-impl<T, U> core::convert::Into<U> for tapa_ir::connectivity::MemoryBank where U: core::convert::From<T>
-pub fn tapa_ir::connectivity::MemoryBank::into(self) -> U
-impl<T, U> core::convert::TryFrom<U> for tapa_ir::connectivity::MemoryBank where U: core::convert::Into<T>
-pub type tapa_ir::connectivity::MemoryBank::Error = core::convert::Infallible
-pub fn tapa_ir::connectivity::MemoryBank::try_from(U) -> core::result::Result<T, <T as core::convert::TryFrom<U>>::Error>
-impl<T, U> core::convert::TryInto<U> for tapa_ir::connectivity::MemoryBank where U: core::convert::TryFrom<T>
-pub type tapa_ir::connectivity::MemoryBank::Error = <U as core::convert::TryFrom<T>>::Error
-pub fn tapa_ir::connectivity::MemoryBank::try_into(self) -> core::result::Result<U, <U as core::convert::TryFrom<T>>::Error>
-impl<T> alloc::borrow::ToOwned for tapa_ir::connectivity::MemoryBank where T: core::clone::Clone
-pub type tapa_ir::connectivity::MemoryBank::Owned = T
-pub fn tapa_ir::connectivity::MemoryBank::clone_into(&self, &mut T)
-pub fn tapa_ir::connectivity::MemoryBank::to_owned(&self) -> T
-impl<T> alloc::string::ToString for tapa_ir::connectivity::MemoryBank where T: core::fmt::Display + ?core::marker::Sized
-pub fn tapa_ir::connectivity::MemoryBank::to_string(&self) -> alloc::string::String
-impl<T> core::any::Any for tapa_ir::connectivity::MemoryBank where T: 'static + ?core::marker::Sized
-pub fn tapa_ir::connectivity::MemoryBank::type_id(&self) -> core::any::TypeId
-impl<T> core::borrow::Borrow<T> for tapa_ir::connectivity::MemoryBank where T: ?core::marker::Sized
-pub fn tapa_ir::connectivity::MemoryBank::borrow(&self) -> &T
-impl<T> core::borrow::BorrowMut<T> for tapa_ir::connectivity::MemoryBank where T: ?core::marker::Sized
-pub fn tapa_ir::connectivity::MemoryBank::borrow_mut(&mut self) -> &mut T
-impl<T> core::clone::CloneToUninit for tapa_ir::connectivity::MemoryBank where T: core::clone::Clone
-pub unsafe fn tapa_ir::connectivity::MemoryBank::clone_to_uninit(&self, *mut u8)
-impl<T> core::convert::From<T> for tapa_ir::connectivity::MemoryBank
-pub fn tapa_ir::connectivity::MemoryBank::from(T) -> T
-impl<T> serde_core::de::DeserializeOwned for tapa_ir::connectivity::MemoryBank where T: for<'de> serde_core::de::Deserialize<'de>
 pub struct tapa_ir::MemoryBinding
 pub tapa_ir::MemoryBinding::bank: tapa_ir::connectivity::MemoryBank
 pub tapa_ir::MemoryBinding::endpoint: tapa_ir::connectivity::MemoryEndpoint

@@ -506,14 +506,11 @@ fn control_launch_width(
 }
 
 fn bank_terminal_name(bank: MemoryBank) -> String {
-    let kind = match bank.kind {
-        tapa_ir::MemoryKind::Hbm => "hbm",
-        tapa_ir::MemoryKind::Ddr => "ddr",
-        tapa_ir::MemoryKind::Lpddr => "lpddr",
-    };
-    match bank.index {
-        Some(index) => format!("__tapa_bank_{kind}_{index}"),
-        None => format!("__tapa_bank_{kind}"),
+    match bank {
+        MemoryBank::Hbm { index } => format!("__tapa_bank_hbm_{index}"),
+        MemoryBank::Ddr { index: Some(index) } => format!("__tapa_bank_ddr_{index}"),
+        MemoryBank::Ddr { index: None } => "__tapa_bank_ddr".into(),
+        MemoryBank::Lpddr {} => "__tapa_bank_lpddr".into(),
     }
 }
 

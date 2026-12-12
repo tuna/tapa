@@ -36,7 +36,7 @@ pub use aie::{
 pub use bindings::{FifoBindings, FifoEndpoint, PortBinding};
 pub use clock::ClockPeriod;
 pub use connectivity::{
-    DuplicateMemoryEndpoint, MemoryBank, MemoryBinding, MemoryBindings, MemoryEndpoint, MemoryKind,
+    DuplicateMemoryEndpoint, MemoryBank, MemoryBinding, MemoryBindings, MemoryEndpoint,
 };
 pub use error::ParseError;
 pub use floorplan::{

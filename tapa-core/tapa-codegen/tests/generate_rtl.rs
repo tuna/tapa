@@ -1527,15 +1527,10 @@ fn direct_axi_endpoint() -> tapa_ir::AxiEndpoint {
 }
 
 fn direct_axi_routes() -> Vec<tapa_ir::PipelineRoute> {
-    use tapa_ir::{
-        AxiChannel, MemoryBank, MemoryKind, PipelineRoute, PipelineScheme, RoutedChannel,
-    };
+    use tapa_ir::{AxiChannel, MemoryBank, PipelineRoute, PipelineScheme, RoutedChannel};
 
     let endpoint = direct_axi_endpoint();
-    let bank = MemoryBank {
-        kind: MemoryKind::Hbm,
-        index: Some(0),
-    };
+    let bank = MemoryBank::Hbm { index: 0 };
     [
         AxiChannel::ReadAddress,
         AxiChannel::ReadData,
@@ -2660,7 +2655,7 @@ fn async_mmap_state(floorplanned: bool, port: &str) -> TopologyWithRtl {
     use tapa_ir::{
         async_mmap_bridge_instance_name, global_controller_instance_name,
         local_controller_instance_name, AxiChannel, AxiEndpoint, ControlChannel, FloorplanResult,
-        MemoryBank, MemoryKind, PipelineRoute, PipelineScheme, RoutedChannel,
+        MemoryBank, PipelineRoute, PipelineScheme, RoutedChannel,
     };
 
     let top = task("top", "upper", |t| {
@@ -2689,10 +2684,7 @@ fn async_mmap_state(floorplanned: bool, port: &str) -> TopologyWithRtl {
             port: port.to_owned(),
             top_port: "chan[0]".to_string(),
         };
-        let bank = MemoryBank {
-            kind: MemoryKind::Hbm,
-            index: Some(0),
-        };
+        let bank = MemoryBank::Hbm { index: 0 };
         let mut routes = [AxiChannel::ReadAddress, AxiChannel::ReadData]
             .into_iter()
             .map(|channel| {
