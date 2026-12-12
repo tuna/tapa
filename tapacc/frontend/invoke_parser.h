@@ -23,8 +23,18 @@ struct InvokeArguments {
                   const clang::FunctionDecl* callee);
 
   // Merge on the graph value, independent of spelling. Direct parameters
-  // use their position, local and indexed channels their name, constants
-  // the bits the child port will receive. Only seq varies by lane.
+  // use their position, constants the bits the child port will receive.
+  // A local FIFO's name alone cannot identify its storage in a shared
+  // upper body. Each TU can select different dimensions for that name.
+  struct Named {
+    std::string name;
+    uint32_t channels;
+    int64_t depth;
+    bool operator==(const Named& other) const {
+      return name == other.name && channels == other.channels &&
+             depth == other.depth;
+    }
+  };
   struct Constant {
     uint64_t width;
     std::optional<uint64_t> bits;  // No fixed value for a seq{}.
@@ -33,7 +43,7 @@ struct InvokeArguments {
     }
   };
   enum class Error { kUnbound, kBadIndex, kWideConstant };
-  using Binding = std::variant<Error, unsigned, std::string, Constant>;
+  using Binding = std::variant<Error, unsigned, Named, Constant>;
 
   struct PortArg {
     const clang::Expr* expr;

@@ -339,6 +339,38 @@ TEST(Merge, DivergentSharedUpperInvokeIsAnError) {
   }
 }
 
+TEST(Merge, SharedUpperBindingsIncludeFifoDimensions) {
+  constexpr char kHeader[] = R"cpp(
+    void Send(tapa::ostream<int>& out) {}
+    void Read(tapa::istream<int>& in) {}
+    void Shared() {
+      tapa::FIFO q;
+      tapa::task().invoke(Send, ARG).invoke(Read, ARG);
+    }
+  )cpp";
+  const auto run = [&](const std::string& lhs, const std::string& rhs,
+                       const std::string& arg = "q") {
+    const auto include = [&](const std::string& type) {
+      return "#define FIFO " + type + "\n#define ARG " + arg +
+             "\n#include \"shared.h\"\n";
+    };
+    return test_support::RunTreePipeline(
+        {VirtualTu{"/proj/a.cpp", include(lhs)},
+         VirtualTu{"/proj/b.cpp", include(rhs)}},
+        "Shared", TempRoot("merge", "fifo"), {"-std=c++17", "-I/proj"},
+        {{"/proj/shared.h", kHeader}});
+  };
+  for (const auto& mismatch :
+       {run("stream<int,2>", "stream<int,4>"),
+        run("streams<int,1>", "streams<int,2>"),
+        run("streams<int,2,2>", "streams<int,2,4>", "q[1]")}) {
+    EXPECT_FALSE(mismatch.ok);
+    EXPECT_TRUE(Contains(OneError(mismatch.builder),
+                         "'Shared' builds a different task graph"));
+  }
+  EXPECT_TRUE(run("stream<int>", "stream<int,1+1>").ok);
+}
+
 TEST(Merge, IdenticalSharedUpperInvokesMerge) {
   constexpr auto call = "invoke(ConsumeA, in, a)";
   const auto m = RunConsumerTus("identical_graph", call, call);

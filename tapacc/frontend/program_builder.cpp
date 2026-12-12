@@ -658,7 +658,7 @@ bool ProgramBuilder::MergeAndDiscover() {
              " but " + sighting_loc(first) + " invokes " +
              invoke_list(first.invokes) +
              "; each invoke must agree on its callee, mode, lane count, "
-             "name and port bindings");
+             "name and port bindings, including FIFO counts and depths");
         return false;
       }
     }

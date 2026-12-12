@@ -157,11 +157,11 @@ void Top(tapa::mmaps<int, 4> mem) {
 
 ## Task builds a different task graph in two translation units
 
-**Symptom:** `tapacc` reports `task 'X' builds a different task graph in two translation units: … invokes 'A' but … invokes 'B'; a task sighted in several translation units must build the same task graph in each`.
+**Symptom:** `tapacc` reports `task 'X' builds a different task graph in two translation units` and lists the source files and invoked tasks.
 
-**Cause:** A task definition shared by several translation units — usually in a header every input includes — invokes different tasks in each, typically because a macro each translation unit defines differently selects the invoked task. The merged program keeps exactly one graph per task, so both variants cannot be honored; an identical shared definition is required, not just an identical signature.
+**Cause:** A shared upper task builds different hardware in each file. For example, a per-file macro can select a different child or change the depth of a local FIFO. Even when the lists of child tasks match, their modes, lane counts, instance names, port bindings, and channel dimensions must agree.
 
-**Fix:** Make the shared definition build the same graph wherever it is sighted: define the selecting macro to the same value before the header is included in every translation unit, or hoist the selection out of the shared body — give each variant its own task and choose between them at the parent's invoke site.
+**Fix:** Give each macro affecting the graph the same value in every translation unit that includes the shared definition. If the variants are intentional, give each its own task and choose between them at the parent's invoke site.
 
 ---
 

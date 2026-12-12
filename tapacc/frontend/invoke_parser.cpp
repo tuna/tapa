@@ -23,6 +23,14 @@ namespace tapa::cc {
 
 namespace {
 
+// Read the declared FIFO depth both when comparing bindings and when
+// constructing the owner's channels. Ports have no local storage.
+int64_t StreamDepth(const clang::ValueDecl* decl, TapaKind kind) {
+  if (!IsStreamInstance(kind)) return 0;
+  return IntTemplateArg(decl->getType(), kind == TapaKind::kStreams ? 2 : 1)
+      .value_or(0);
+}
+
 // The element an indexed channel array argument (`q[2]`) names: hardware
 // binds one fixed channel, so the index must be an integer constant inside
 // the array.
@@ -33,13 +41,16 @@ InvokeArguments::Binding ArrayElementArg(const clang::ASTContext& ctx,
   const auto* base =
       llvm::dyn_cast<clang::DeclRefExpr>(op->getArg(0)->IgnoreParenImpCasts());
   if (base == nullptr) return invalid;
-  const std::optional<llvm::APSInt> index =
-      op->getArg(1)->getIntegerConstantExpr(ctx);
+  const auto* decl = base->getDecl();
+  const uint32_t channels = ArraySize(decl);
+  const auto index = op->getArg(1)->getIntegerConstantExpr(ctx);
   if (!index || index->isNegative() || index->getActiveBits() > 32 ||
-      index->getZExtValue() >= ArraySize(base->getDecl())) {
+      index->getZExtValue() >= channels) {
     return invalid;
   }
-  return ArrayNameAt(base->getNameInfo().getAsString(), index->getZExtValue());
+  return InvokeArguments::Named{
+      ArrayNameAt(decl->getNameAsString(), index->getZExtValue()), channels,
+      StreamDepth(decl, ClassifyTapaType(decl->getType()))};
 }
 
 // Whether an evaluated value survives the task graph's 64-bit constant
@@ -95,7 +106,11 @@ InvokeArguments::Binding ResolveBinding(InvokeArguments::PortArg& port,
       value.bits = dest.Convert(eval.Val.getInt());
     return value;
   }
-  if (ref) return ref->getNameInfo().getAsString();
+  if (ref) {
+    const auto* decl = ref->getDecl();
+    return InvokeArguments::Named{decl->getNameAsString(), port.channels,
+                                  StreamDepth(decl, port.kind)};
+  }
   return Error::kUnbound;
 }
 
@@ -302,8 +317,7 @@ void CollectStreamDecls(UpperTaskContext& uc, const clang::Stmt* stmt,
       continue;
     }
     const bool array = kind == TapaKind::kStreams;
-    const int64_t depth =
-        IntTemplateArg(var->getType(), array ? 2 : 1).value_or(0);
+    const int64_t depth = StreamDepth(var, kind);
     // A zero-depth FIFO would block its writer forever.
     if (depth < 1 || depth > std::numeric_limits<uint32_t>::max()) {
       ReportCustomDiag(uc.ctx, clang::DiagnosticsEngine::Error,
@@ -407,8 +421,9 @@ void BindPort(UpperTaskContext& uc, Instance& instance,
   std::string name;
   if (parent) {
     name = uc.task.def->getParamDecl(*parent)->getNameAsString();
-  } else if (const auto* local = std::get_if<std::string>(&binding)) {
-    name = *local;
+  } else if (const auto* local =
+                 std::get_if<InvokeArguments::Named>(&binding)) {
+    name = local->name;
   } else if (const auto* failure = std::get_if<Error>(&binding)) {
     if (*failure == Error::kBadIndex) {
       ReportCustomDiag(uc.ctx, error, loc,
