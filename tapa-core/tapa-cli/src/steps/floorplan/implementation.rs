@@ -29,58 +29,57 @@ const CANDIDATE_ROOT: &str = "dse";
 const CANDIDATE_DIAGNOSTICS: &str = "candidates.json";
 const CANDIDATE_DIAGNOSTIC: &str = "candidate.json";
 
-/// The utilization limits one candidate was planned under, in the shape the
-/// diagnostics publish them.
-///
-/// `effective_block_utilization_cap` is absent exactly on the relaxing
-/// (non-DSE) path, whose single cap is a starting point the planner may raise
-/// rather than a per-resource limit it was held to — so the policy and the
-/// presence of a block cap are one fact, and [`CandidateCaps::relaxing`] and
-/// [`CandidateCaps::exact`] are the only ways to state it.
-#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
-pub(super) struct CandidateCaps {
-    pub requested_utilization_cap: f64,
-    pub effective_block_utilization_cap: Option<f64>,
-    pub multilevel_block_margin_applied: bool,
-    pub utilization_cap_policy: UtilizationCapPolicy,
+/// Ordinary planning may relax one starting cap. Exact DSE holds the
+/// planner to a pair of resource limits.
+#[derive(Debug, Clone, Copy, Serialize)]
+#[serde(into = "CapReport")]
+pub(super) enum CandidateCaps {
+    Relaxing(f64),
+    Exact(ExactDseResourceCaps),
+}
+
+#[derive(Serialize)]
+struct CapReport {
+    requested_utilization_cap: f64,
+    effective_block_utilization_cap: Option<f64>,
+    multilevel_block_margin_applied: bool,
+    utilization_cap_policy: &'static str,
+}
+
+impl From<CandidateCaps> for CapReport {
+    fn from(caps: CandidateCaps) -> Self {
+        let (logic, block, margin, policy) = match caps {
+            CandidateCaps::Relaxing(logic) => (logic, None, false, "relaxing"),
+            CandidateCaps::Exact(caps) => (
+                caps.logic_utilization_cap,
+                Some(caps.effective_block_utilization_cap),
+                caps.multilevel_block_margin_applied,
+                "exact",
+            ),
+        };
+        Self {
+            requested_utilization_cap: logic,
+            effective_block_utilization_cap: block,
+            multilevel_block_margin_applied: margin,
+            utilization_cap_policy: policy,
+        }
+    }
 }
 
 impl CandidateCaps {
-    /// A cap the planner may raise when it proves infeasible.
-    pub(super) fn relaxing(requested_utilization_cap: f64) -> Self {
-        Self {
-            requested_utilization_cap,
-            effective_block_utilization_cap: None,
-            multilevel_block_margin_applied: false,
-            utilization_cap_policy: UtilizationCapPolicy::Relaxing,
-        }
-    }
-
-    /// The exact per-resource limits an exact-cap plan was held to.
-    pub(super) fn exact(caps: ExactDseResourceCaps) -> Self {
-        Self {
-            requested_utilization_cap: caps.logic_utilization_cap,
-            effective_block_utilization_cap: Some(caps.effective_block_utilization_cap),
-            multilevel_block_margin_applied: caps.multilevel_block_margin_applied,
-            utilization_cap_policy: UtilizationCapPolicy::Exact,
-        }
-    }
-
     fn summary(self, precision: usize) -> String {
-        let label = self.utilization_cap_policy.label();
-        let logic_cap = self.requested_utilization_cap;
-        let Some(block_cap) = self.effective_block_utilization_cap else {
-            return format!("{label} logic cap {logic_cap:.precision$}");
-        };
-        let margin = if self.multilevel_block_margin_applied {
-            ", multilevel block margin applied"
-        } else {
-            ""
-        };
-        format!(
-            "{label} logic cap {logic_cap:.precision$}, \
-             effective block cap {block_cap:.precision$}{margin}",
-        )
+        let caps = CapReport::from(self);
+        let logic = caps.requested_utilization_cap;
+        let policy = caps.utilization_cap_policy;
+        let mut text = format!("{policy} logic cap {logic:.precision$}");
+        if let Some(block) = caps.effective_block_utilization_cap {
+            use std::fmt::Write as _;
+            write!(text, ", effective block cap {block:.precision$}").expect("write String");
+        }
+        if caps.multilevel_block_margin_applied {
+            text.push_str(", multilevel block margin applied");
+        }
+        text
     }
 }
 
@@ -91,23 +90,6 @@ pub(super) struct PlannedCandidate {
     pub caps: CandidateCaps,
     pub realized_max_utilization: f64,
     pub floorplan: FloorplanResult,
-}
-
-/// Whether the planner may raise a requested cap when it is infeasible.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub(super) enum UtilizationCapPolicy {
-    Relaxing,
-    Exact,
-}
-
-impl UtilizationCapPolicy {
-    const fn label(self) -> &'static str {
-        match self {
-            Self::Relaxing => "relaxing",
-            Self::Exact => "exact",
-        }
-    }
 }
 
 /// Planning and implementation keep the sweep order. Rejections retain
@@ -226,7 +208,10 @@ impl Implementation<'_> {
             Ok((output, vitis_job)) => {
                 ImplementationWinner::from_link(candidate, output, vitis_job)
             }
-            Err(error) => Err(CandidateDiagnostic::failed(&candidate, error.to_string())),
+            Err(error) => Err(CandidateDiagnostic::planned(
+                &candidate,
+                Err(error.to_string()),
+            )),
         };
         match &outcome {
             Ok(success) => log::info!(
@@ -378,7 +363,7 @@ impl ImplementationWinner {
             ),
             Err(error) => error.to_string(),
         };
-        Err(CandidateDiagnostic::failed(&candidate, error))
+        Err(CandidateDiagnostic::planned(&candidate, Err(error)))
     }
 
     fn outranks(&self, other: &Self) -> bool {
@@ -427,11 +412,7 @@ impl ImplementationWinner {
             caps: self.candidate.caps,
             realized_max_utilization: self.candidate.realized_max_utilization,
             target_mhz,
-            reported_target_period_ns: self.timing.reported_target_period_ns,
-            reported_target_mhz: self.timing.reported_target_mhz,
-            wns_ns: self.timing.wns_ns,
-            achieved_period_ns: self.timing.achieved_period_ns,
-            fmax_mhz: self.timing.fmax_mhz,
+            timing: self.timing,
             timing_closed: self.timing.wns_ns >= 0.0,
             timing_report: IMPLEMENTATION_TIMING_REPORT,
         };
@@ -463,7 +444,10 @@ fn finish_with_winner(
     let mut winner: Option<ImplementationWinner> = None;
     for outcome in outcomes {
         let (diagnostic, success) = match outcome {
-            Ok(success) => (CandidateDiagnostic::succeeded(&success), Some(success)),
+            Ok(success) => (
+                CandidateDiagnostic::planned(&success.candidate, Ok(success.timing)),
+                Some(success),
+            ),
             Err(rejection) => (rejection, None),
         };
         if diagnostic.status != CandidateStatus::Infeasible {
@@ -471,16 +455,12 @@ fn finish_with_winner(
             fs_err::create_dir_all(&root)?;
             write_json(&root, CANDIDATE_DIAGNOSTIC, &diagnostic)?;
             if let Some(success) = success {
-                json::write_bytes_atomic(
-                    &root,
-                    "vitis.stdout.log",
-                    success.output.stdout.as_bytes(),
-                )?;
-                json::write_bytes_atomic(
-                    &root,
-                    "vitis.stderr.log",
-                    success.output.stderr.as_bytes(),
-                )?;
+                for (name, log) in [
+                    ("vitis.stdout.log", &success.output.stdout),
+                    ("vitis.stderr.log", &success.output.stderr),
+                ] {
+                    json::write_bytes_atomic(&root, name, log.as_bytes())?;
+                }
                 if winner
                     .as_ref()
                     .is_none_or(|current| success.outranks(current))
@@ -545,36 +525,30 @@ pub(super) struct CandidateDiagnostic {
 }
 
 impl CandidateDiagnostic {
-    fn succeeded(success: &ImplementationWinner) -> Self {
-        Self {
-            index: success.candidate.index,
-            caps: success.candidate.caps,
-            realized_max_utilization: Some(success.candidate.realized_max_utilization),
-            status: CandidateStatus::Succeeded,
-            fmax_mhz: Some(success.timing.fmax_mhz),
-            achieved_period_ns: Some(success.timing.achieved_period_ns),
-            timing_closed: Some(success.timing.wns_ns >= 0.0),
-            error: None,
-        }
-    }
-
-    fn failed(candidate: &PlannedCandidate, error: String) -> Self {
+    fn planned(
+        candidate: &PlannedCandidate,
+        result: std::result::Result<KernelTiming, String>,
+    ) -> Self {
+        let (status, timing, error) = match result {
+            Ok(timing) => (CandidateStatus::Succeeded, Some(timing), None),
+            Err(error) => (CandidateStatus::Failed, None, Some(error)),
+        };
         Self {
             index: candidate.index,
             caps: candidate.caps,
             realized_max_utilization: Some(candidate.realized_max_utilization),
-            status: CandidateStatus::Failed,
-            fmax_mhz: None,
-            achieved_period_ns: None,
-            timing_closed: None,
-            error: Some(error),
+            status,
+            fmax_mhz: timing.map(|t| t.fmax_mhz),
+            achieved_period_ns: timing.map(|t| t.achieved_period_ns),
+            timing_closed: timing.map(|t| t.wns_ns >= 0.0),
+            error,
         }
     }
 
     pub(super) fn infeasible(index: usize, caps: ExactDseResourceCaps) -> Self {
         Self {
             index,
-            caps: CandidateCaps::exact(caps),
+            caps: CandidateCaps::Exact(caps),
             realized_max_utilization: None,
             status: CandidateStatus::Infeasible,
             fmax_mhz: None,
@@ -592,11 +566,8 @@ struct WinnerMetrics<'a> {
     caps: CandidateCaps,
     realized_max_utilization: f64,
     target_mhz: u32,
-    reported_target_period_ns: f64,
-    reported_target_mhz: f64,
-    wns_ns: f64,
-    achieved_period_ns: f64,
-    fmax_mhz: f64,
+    #[serde(flatten)]
+    timing: KernelTiming,
     timing_closed: bool,
     timing_report: &'a str,
 }
@@ -731,7 +702,7 @@ mod tests {
     }
 
     fn exact_caps(logic: f64, block: f64) -> CandidateCaps {
-        CandidateCaps::exact(ExactDseResourceCaps {
+        CandidateCaps::Exact(ExactDseResourceCaps {
             logic_utilization_cap: logic,
             effective_block_utilization_cap: block,
             multilevel_block_margin_applied: true,
@@ -1113,7 +1084,7 @@ ap_clk              0.400        0.000
         let source_bitstream = dir.path().join("candidate.vbin");
         fs_err::write(&source_bitstream, "vbin").expect("write bitstream");
         let mut winner = success(0, 350.0);
-        winner.candidate.caps = CandidateCaps::relaxing(0.7);
+        winner.candidate.caps = CandidateCaps::Relaxing(0.7);
         winner.candidate.realized_max_utilization = 0.82;
         winner.output.timing_report = Some(crate::util::utf8(source_timing));
         winner.output.bitstream = crate::util::utf8(source_bitstream);

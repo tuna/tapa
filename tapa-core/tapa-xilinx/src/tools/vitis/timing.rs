@@ -7,7 +7,7 @@ use crate::error::{Result, XilinxError};
 /// conservative whole-MHz `--kernel_frequency` rounds, so allow ±1 MHz.
 const FREQUENCY_MATCH_TOLERANCE_MHZ: f64 = 1.0;
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize)]
 pub struct KernelTiming {
     pub reported_target_period_ns: f64,
     pub reported_target_mhz: f64,

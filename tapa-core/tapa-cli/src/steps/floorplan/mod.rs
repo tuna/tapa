@@ -335,7 +335,7 @@ fn plan_implementation_candidates(
             .map_err(|error| CliError::Floorplan(error.to_string()))?;
         return Ok(vec![Ok(PlannedCandidate {
             index: 0,
-            caps: CandidateCaps::relaxing(args.usage_limit),
+            caps: CandidateCaps::Relaxing(args.usage_limit),
             realized_max_utilization: implementation::realized_max_utilization(&floorplan)?,
             floorplan,
         })]);
@@ -353,7 +353,7 @@ fn plan_implementation_candidates(
                 floorplan,
             } => Ok(PlannedCandidate {
                 index,
-                caps: CandidateCaps::exact(caps),
+                caps: CandidateCaps::Exact(caps),
                 realized_max_utilization: max_utilization,
                 floorplan,
             }),
