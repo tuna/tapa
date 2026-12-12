@@ -825,38 +825,41 @@ fn host_invocations(
     mut inlined: Option<&mut Vec<InlinedInstance>>,
     mut sites: Option<&mut KernelSites>,
 ) -> Result<(), AieError> {
-    let expanded = expanded_uppers(graph, true)?;
-    let mut scopes = vec![(String::new(), graph.top.as_str())];
-    while let Some((scope, task)) = scopes.pop() {
+    let expanded = expansion(graph)?;
+    let mut scopes = vec![(graph.top.as_str(), String::new(), String::new())];
+    while let Some((task, scope, path)) = scopes.pop() {
         let Some(def) = graph.tasks.get(task) else {
             continue;
         };
         let mut found = false;
         for (child, index, instance) in def.invocations() {
-            let name = || scoped_name(&scope, &instance.canonical_name(child, index));
-            if expanded.contains(child) {
-                let name = name();
-                if let Some(inlined) = &mut inlined {
-                    inlined.push(InlinedInstance {
-                        parent: scope.clone(),
-                        position: instance.position,
-                        name: name.clone(),
-                    });
-                    found = true;
-                }
-                scopes.push((name, child));
-            } else if let Some(sites) = &mut sites {
-                if graph
-                    .tasks
-                    .get(child)
-                    .is_some_and(|def| def.synth == SynthTarget::Aie)
-                {
-                    sites.insert(
-                        sanitize_identifier_name(&name()),
-                        (scope.clone(), instance.position),
-                    );
+            let memory = expanded.memory.get(child);
+            if memory.is_none() && !expanded.mixed.contains(child) {
+                continue;
+            }
+            // Host scopes use source names. Hardware first lifts mixed
+            // scopes as written, then sanitizes each remaining AIE scope.
+            let local = instance.canonical_name(child, index);
+            let mut kernel = scoped_name(&path, &local);
+            if let Some(level) = memory {
+                kernel = sanitize_identifier_name(&kernel);
+                if *level == TaskLevel::Lower {
+                    if let Some(sites) = &mut sites {
+                        sites.insert(kernel, (scope.clone(), instance.position));
+                    }
+                    continue;
                 }
             }
+            let name = scoped_name(&scope, &local);
+            if let Some(inlined) = &mut inlined {
+                inlined.push(InlinedInstance {
+                    parent: scope.clone(),
+                    position: instance.position,
+                    name: name.clone(),
+                });
+                found = true;
+            }
+            scopes.push((child, name, kernel));
         }
         let mut positions = BTreeSet::new();
         if found
@@ -907,9 +910,15 @@ fn crossings(
     Ok(crossings)
 }
 
-/// Every mixed upper task expands into its parent. The host also records
-/// AI Engine upper tasks that reach memory served at the invoke site.
-fn expanded_uppers(graph: &TaskGraph, host: bool) -> Result<BTreeSet<&str>, AieError> {
+/// Mixed scopes expand before hardware partitioning. The host also
+/// traverses pure AIE scopes to find the leaves whose memory it serves.
+#[derive(Default)]
+struct Expansion<'g> {
+    mixed: BTreeSet<&'g str>,
+    memory: BTreeMap<&'g str, TaskLevel>,
+}
+
+fn expansion(graph: &TaskGraph) -> Result<Expansion<'_>, AieError> {
     #[derive(Default)]
     struct Leaves {
         pl: bool,
@@ -917,46 +926,40 @@ fn expanded_uppers(graph: &TaskGraph, host: bool) -> Result<BTreeSet<&str>, AieE
         memory: bool,
     }
 
-    let leaves = graph
-        .summarize_hierarchy(|task, descendants: &BTreeMap<_, Leaves>| {
+    let mut expanded = Expansion::default();
+    graph
+        .summarize_hierarchy(|name, task, descendants: &BTreeMap<_, Leaves>| {
+            let aie = task.synth == SynthTarget::Aie;
+            let mut below = Leaves::default();
             if task.level == TaskLevel::Lower {
-                let aie = task.synth == SynthTarget::Aie;
-                return Leaves {
-                    pl: !aie,
-                    aie,
-                    memory: task
-                        .ports
-                        .iter()
-                        .any(|port| port.cat == ArgCategory::AsyncMmap),
-                };
+                below.aie = aie;
+                below.pl = !aie;
+                below.memory = task
+                    .ports
+                    .iter()
+                    .any(|port| port.cat == ArgCategory::AsyncMmap);
+            } else {
+                for child in task
+                    .tasks
+                    .keys()
+                    .filter_map(|name| descendants.get(name.as_str()))
+                {
+                    below.pl |= child.pl;
+                    below.aie |= child.aie;
+                    below.memory |= child.memory;
+                }
             }
-            let mut leaves = Leaves::default();
-            for child in task
-                .tasks
-                .keys()
-                .filter_map(|name| descendants.get(name.as_str()))
-            {
-                leaves.pl |= child.pl;
-                leaves.aie |= child.aie;
-                leaves.memory |= child.memory;
+            if name != graph.top {
+                if (aie && below.pl) || (!aie && below.aie) {
+                    expanded.mixed.insert(name);
+                } else if aie && below.memory {
+                    expanded.memory.insert(name, task.level);
+                }
             }
-            leaves
+            below
         })
         .map_err(|error| AieError(error.to_string()))?;
-    Ok(graph
-        .tasks
-        .iter()
-        .filter(|(name, def)| *name != &graph.top && def.level == TaskLevel::Upper)
-        .filter(|(name, def)| {
-            let below = &leaves[name.as_str()];
-            if def.synth == SynthTarget::Aie {
-                below.pl || (host && below.memory)
-            } else {
-                below.aie
-            }
-        })
-        .map(|(name, _)| name.as_str())
-        .collect())
+    Ok(expanded)
 }
 
 /// `graph` with every non-top upper task whose leaves are not all on its own
@@ -964,7 +967,7 @@ fn expanded_uppers(graph: &TaskGraph, host: bool) -> Result<BTreeSet<&str>, AieE
 /// top is purely PL or purely AI Engine. An upper task's tag is only the
 /// default its leaves inherit; the leaves decide where the work runs.
 fn by_fabric(graph: &TaskGraph) -> Result<Cow<'_, TaskGraph>, AieError> {
-    let mixed = expanded_uppers(graph, false)?;
+    let mixed = expansion(graph)?.mixed;
     if mixed.is_empty() {
         return Ok(Cow::Borrowed(graph));
     }

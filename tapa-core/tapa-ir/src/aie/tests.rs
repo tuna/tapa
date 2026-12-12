@@ -922,6 +922,36 @@ fn an_ai_engine_upper_task_hands_memory_to_its_tasks() {
     assert_eq!(mixed.tasks["Top"], pl.tasks["Top"]);
 }
 
+/// The generated name of the nested Scale kernel is also the name
+/// of an unrelated upper. Only the leaf is a memory invoke site.
+#[test]
+fn host_memory_bindings_follow_the_generated_kernel_path() {
+    let mut g = memory_graph(false);
+    let mut stage = g.tasks["Top"].clone();
+    stage.synth = SynthTarget::Aie;
+    stage.tasks.get_mut("Scale").expect("scale")[0].name = Some("Step[4]".into());
+    g.tasks.insert("Stage".into(), stage);
+    g.tasks.extend(
+        graph(json!({
+            "Other": {"level": "upper", "synth": "aie", "tasks": {"Idle": [{"args": {}}]}},
+            "Idle": leaf(&json!([]), "aie")
+        }))
+        .tasks,
+    );
+    g.tasks.get_mut("Top").expect("top").tasks = serde_json::from_value(json!({
+        "Stage": [{"name": "Stage[3]", "args": {"buf": arg("buf", "mmap"), "n": arg("n", "scalar")}}],
+        "Other": [{"name": "Stage_3_Step_4", "position": 1, "args": {}}]
+    })).expect("top calls");
+    g.validate().expect("distinct generated kernel names");
+    let (_, memories) = aie_host_bindings(&g).expect("host sites");
+    let site = &memories[0];
+    assert_eq!((site.parent.as_str(), site.position), ("Stage[3]", 0));
+    assert_eq!(
+        site.read_data.as_deref(),
+        Some("Stage_3_Step_4_mem_read_data")
+    );
+}
+
 /// A top on the AI Engine whose stream arguments reach the frame ports of
 /// `Pass` (`in_frame` elements per frame, `None` for a stream port), joined
 /// or `detached`.

@@ -247,7 +247,7 @@ impl TaskGraph {
         })?;
         self.validate_literals()?;
         self.validate_invocations()?;
-        let frames = self.summarize_hierarchy(Task::port_frames)?;
+        let frames = self.summarize_hierarchy(|_, task, frames| task.port_frames(frames))?;
         self.validate_stream_depths()?;
         // The channel's bank count divides by its frame size.
         self.validate_port_field("frame", |task, _, port| {
@@ -676,10 +676,10 @@ impl TaskGraph {
     /// Include unreachable declarations in graph-wide checks.
     pub(crate) fn summarize_hierarchy<'g, T>(
         &'g self,
-        summarize: impl Fn(&'g Task, &BTreeMap<&'g str, T>) -> T,
+        mut summarize: impl FnMut(&'g str, &'g Task, &BTreeMap<&'g str, T>) -> T,
     ) -> Result<BTreeMap<&'g str, T>, ParseError> {
-        self.try_summarize_hierarchy(self.tasks.keys().map(String::as_str), |_, task, done| {
-            Ok(summarize(task, done))
+        self.try_summarize_hierarchy(self.tasks.keys().map(String::as_str), |name, task, done| {
+            Ok(summarize(name, task, done))
         })
     }
 
