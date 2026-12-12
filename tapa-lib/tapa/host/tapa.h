@@ -34,8 +34,9 @@ template <typename Func, typename... Args>
 inline int64_t invoke(Func&& f, const std::string& bitstream, Args&&... args) {
   static_assert(std::is_function_v<std::remove_reference_t<Func>>,
                 "the first argument for tapa::invoke() must be a function");
-  return internal::invoker<Func>::invoke(std::forward<Func>(f), bitstream,
-                                         std::forward<Args>(args)...);
+  return internal::invoker<Func>::template invoke_top<Args...>(
+      std::forward<Func>(f), bitstream, std::index_sequence_for<Args...>{},
+      std::forward<Args>(args)...);
 }
 
 template <typename T>

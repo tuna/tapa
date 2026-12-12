@@ -182,8 +182,13 @@ void InnerStage(int b, tapa::istreams<pkt_t, kN / 2>& in_q0,
 ```
 
 An invoke may also bind one element, such as `q[2]`, to a single stream port.
-Hardware binds one fixed channel, so `tapa analyze` requires the index to be
-an integer constant inside the array.
+An explicit index leaves the next automatic selection unchanged. Hardware
+binds one fixed channel, so `tapa analyze` requires the index to be an integer
+constant inside the array.
+
+A new top-level `tapa::invoke` starts automatic selection at the first
+lane again. Calling the top twice with the same array reuses the queues,
+including any unread elements.
 
 ---
 

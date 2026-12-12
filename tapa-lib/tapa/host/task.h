@@ -368,19 +368,27 @@ struct invoker {
     recording->push_back(std::move(invoke));
   }
 
-  template <typename... Args>
-  static int64_t invoke(F&& f, const std::string& bitstream, Args&&... args) {
-    if (bitstream.empty()) {
-      LOG(INFO) << "running software simulation with TAPA library";
-      const auto tic = std::chrono::steady_clock::now();
-      invoke_software(f, std::index_sequence_for<Args...>{},
-                      std::forward<Args>(args)...);
-      const auto toc = std::chrono::steady_clock::now();
-      return std::chrono::duration_cast<std::chrono::nanoseconds>(toc - tic)
-          .count();
-    } else {
-      return invoke_frt(f, bitstream, std::forward<Args>(args)...);
+  // A top-level call shares the queues, but owns its array cursors. The
+  // device binding and the recorded body each start from the same view.
+  template <size_t I, typename Arg>
+  using top_arg = std::conditional_t<
+      is_stream_array<std::decay_t<std::tuple_element_t<I, Params>>>,
+      std::decay_t<Arg>, Arg&&>;
+
+  template <typename... Args, size_t... Is>
+  static int64_t invoke_top(F&& f, const std::string& bitstream,
+                            std::index_sequence<Is...> indices,
+                            top_arg<Is, Args>... args) {
+    if (!bitstream.empty()) {
+      return invoke_frt(f, bitstream, indices, std::forward<Args>(args)...);
     }
+    LOG(INFO) << "running software simulation with TAPA library";
+    const auto tic = std::chrono::steady_clock::now();
+    f(forward_scalar<std::tuple_element_t<Is, Params>>(
+        std::forward<Args>(args))...);
+    const auto toc = std::chrono::steady_clock::now();
+    return std::chrono::duration_cast<std::chrono::nanoseconds>(toc - tic)
+        .count();
   }
 
   // Sets the kernel arguments; returns how many it set. With `streams`,
@@ -397,13 +405,6 @@ struct invoker {
   }
 
  private:
-  template <size_t... Is, typename... Args>
-  static void invoke_software(F& f, std::index_sequence<Is...>,
-                              Args&&... args) {
-    f(forward_scalar<std::tuple_element_t<Is, Params>>(
-        std::forward<Args>(args))...);
-  }
-
   template <typename Param, typename Arg>
   static void set_fpga_arg(frt::Instance& instance, int& idx,
                            std::map<int, stream_use>* streams, Arg&& arg) {
@@ -415,8 +416,9 @@ struct invoker {
     }
   }
 
-  template <typename... Args>
+  template <size_t... Is, typename... Args>
   static int64_t invoke_frt(F&& f, const std::string& bitstream,
+                            std::index_sequence<Is...> indices,
                             Args&&... args) {
     auto instance = frt::Instance(bitstream);
 
@@ -425,8 +427,7 @@ struct invoker {
     std::map<int, stream_use> streams;
     const bool replay = instance.SimulatesAie() == frt::AieSimulation::kReplay;
     const int bound = set_fpga_args(instance, replay ? &streams : nullptr,
-                                    std::index_sequence_for<Args...>{},
-                                    std::forward<Args>(args)...);
+                                    indices, top_arg<Is, Args>(args)...);
     // The PL kernel TAPA builds for an AI Engine top carries the top's
     // stream arguments through rings to PLIOs: the top's tasks, which run in
     // software, take streams named after the PLIOs in place of the host's,
@@ -439,8 +440,7 @@ struct invoker {
     }
     std::vector<std::shared_ptr<void>> substitutes;
     if (!hybrid_run(instance, bound, streams, [&] {
-          on_plios(f, plios, substitutes, std::index_sequence_for<Args...>{},
-                   args...);
+          on_plios(f, plios, substitutes, indices, args...);
         })) {
       instance.WriteToDevice();
       instance.Exec();

@@ -332,14 +332,16 @@ void ReverseLanes(tapa::istreams<int, 3>& in, tapa::ostreams<int, 3>& out) {
 
 TEST(StreamAccessorTest, FrameViewsFollowIndexedAndSequentialLanes) {
   tapa::streams<int, 3, 2, 4> in, out;
-  for (int i = 0; i < 3; ++i) {
-    in[i].write(2 * i);
-    in[i].write(2 * i + 1);
-  }
-  tapa::task().invoke(ReverseLanes, in, out);
-  for (int i = 0; i < 3; ++i) {
-    EXPECT_EQ(out[i].read(), 2 * i + 1);
-    EXPECT_EQ(out[i].read(), 2 * i);
+  for (int base : {0, 10}) {
+    for (int i = 0; i < 3; ++i) {
+      in[i].write(base + 2 * i);
+      in[i].write(base + 2 * i + 1);
+    }
+    tapa::invoke(ReverseLanes, /*bitstream=*/"", in, out);
+    for (int i = 0; i < 3; ++i) {
+      EXPECT_EQ(out[i].read(), base + 2 * i + 1);
+      EXPECT_EQ(out[i].read(), base + 2 * i);
+    }
   }
 }
 

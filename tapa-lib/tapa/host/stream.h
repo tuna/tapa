@@ -290,6 +290,11 @@ class basic_stream {
   std::shared_ptr<base_queue<elem_t<T>>> queue;
 };
 
+template <typename View>
+inline constexpr bool is_stream_array = false;
+template <typename T, uint64_t S, bool Reads>
+inline constexpr bool is_stream_array<stream_array<T, S, Reads>> = true;
+
 // A slice borrows the same channels as the original array. Keep its bounds
 // with the view, so a nested slice never copies a vector of channel handles.
 template <typename T>
@@ -319,7 +324,7 @@ class basic_streams {
   template <typename View>
   View select(uint64_t& pos, bool reads, bool slice) const {
     const char* direction = reads ? "istream" : "ostream";
-    if constexpr (std::is_base_of_v<basic_streams, View>) {
+    if constexpr (is_stream_array<View>) {
       View result;
       result.begin_ = take(pos, View::length, direction, slice);
       result.size_ = View::length;
@@ -1074,8 +1079,7 @@ struct stream_port<stream_array<T, S, Reads>> : stream_direction<T, Reads> {};
 
 template <typename View, typename Fn>
 void visit_streams(const View& view, Fn visit) {
-  using T = typename stream_port<View>::element_type;
-  if constexpr (std::is_base_of_v<basic_streams<T>, View>) {
+  if constexpr (is_stream_array<View>) {
     for (uint64_t i = 0; i < View::length; ++i) visit(view[i]);
   } else {
     visit(view);
