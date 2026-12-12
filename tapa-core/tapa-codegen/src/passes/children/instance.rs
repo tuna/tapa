@@ -62,7 +62,7 @@ pub(super) fn child_mmaps<'a>(
                     parent,
                     interface: child_memory_interface(&slave.port, channel),
                     prefix,
-                    data_width: conn.geometry.data_width(),
+                    data_width: conn.bus_width,
                     shared_ids: shared.then_some((conn.slave_id_width(), slave.id_width)),
                 });
         }

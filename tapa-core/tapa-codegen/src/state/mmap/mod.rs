@@ -17,48 +17,35 @@ use tapa_protocol::{AxiWidth, AXI_ADDR_WIDTH};
 use crate::error::CodegenError;
 use crate::state::rtl_state::{routing_id_bits, TopologyWithRtl};
 
-/// The geometry of the M-AXI bus `parent` hands `child`: `bus_width` when
-/// the child presents one (see `child_mmap_summary`), else the element width.
+/// The memory the parent hands the child, in the host element layout.
 fn merge_mmap_port_metadata(
     parent_task_name: &str,
     parent_port_name: &str,
     binding: &PortBinding<'_>,
-    bus_width: Option<u32>,
 ) -> Result<MemoryGeometry, CodegenError> {
     let (parent, child) = (binding.parent_port, binding.port);
     let (child_task_name, child_port_name) = (binding.invocation.0, binding.port_name);
-    if let (Some(parent), Some(child)) = (parent, child) {
-        if parent.width != child.width {
-            return Err(CodegenError::InvalidMmapConnection(format!(
-                "mmap width mismatch: `{parent_task_name}.{parent_port_name}` is {} bits, but \
-                 `{child_task_name}.{child_port_name}` is {} bits",
-                parent.width, child.width,
-            )));
-        }
-    }
-
-    let element_width = parent.or(child).map(|port| port.width).ok_or_else(|| {
-        CodegenError::InvalidMmapConnection(format!(
-            "no port named `{parent_port_name}` on task `{parent_task_name}` or \
-             `{child_port_name}` on child `{child_task_name}` to derive the mmap data width from",
-        ))
-    })?;
-    let dimension = |field: &str, get: fn(&IrPort) -> Option<u32>| match (
+    let dimension = |field: &str, unit: &str, get: fn(&IrPort) -> Option<u32>| match (
         parent.and_then(get),
         child.and_then(get),
     ) {
         (Some(p), Some(c)) if p != c => Err(CodegenError::InvalidMmapConnection(format!(
-            "mmap channel-{field} mismatch: \
-                 `{parent_task_name}.{parent_port_name}` declares {p}, but \
-                 `{child_task_name}.{child_port_name}` declares {c}",
+            "mmap {field} mismatch: `{parent_task_name}.{parent_port_name}` declares {p}{unit}, \
+                 but `{child_task_name}.{child_port_name}` declares {c}{unit}"
         ))),
         (p, c) => Ok(p.or(c)),
     };
+    let element_width = dimension("width", " bits", |p| Some(p.width))?.ok_or_else(|| {
+        CodegenError::InvalidMmapConnection(format!(
+            "neither `{parent_task_name}.{parent_port_name}` nor `{child_task_name}.{child_port_name}` \
+             declares the mmap element width"
+        ))
+    })?;
     MMapConnection::axi_geometry(
         format_args!("mmap argument `{parent_task_name}.{parent_port_name}`"),
-        bus_width.unwrap_or(element_width),
-        dimension("count", |port| port.chan_count)?,
-        dimension("size", |port| port.chan_size)?,
+        element_width,
+        dimension("channel-count", "", |p| p.chan_count)?,
+        dimension("channel-size", "", |p| p.chan_size)?,
     )
 }
 
@@ -96,8 +83,10 @@ pub struct MMapSlave {
 pub struct MMapConnection {
     /// Argument name.
     pub arg_name: String,
-    /// Validated data width and optional hmap channel shape.
+    /// Host element width and optional hmap channel shape.
     pub geometry: MemoryGeometry,
+    /// Physical M-AXI data width. HLS may move several elements per beat.
+    pub bus_width: u32,
     ports: Vec<MMapSlave>,
     slave_count: u32,
     slave_id_width: u32,
@@ -110,11 +99,11 @@ impl MMapConnection {
     /// The channel selector followed by its byte offset must fit without aliasing.
     pub(crate) fn axi_geometry(
         label: impl std::fmt::Display,
-        data_width: u32,
+        element_width: u32,
         count: Option<u32>,
         size: Option<u32>,
     ) -> Result<MemoryGeometry, CodegenError> {
-        let geometry = MemoryGeometry::new(data_width, count, size)
+        let geometry = MemoryGeometry::new(element_width, count, size)
             .map_err(|err| CodegenError::InvalidMmapConnection(format!("{label}: {err}")))?;
         if let Some(width) = geometry.channel_addr_width() {
             let bits = width + routing_id_bits(geometry.channel_count());
@@ -131,11 +120,17 @@ impl MMapConnection {
     pub(crate) fn new(
         arg_name: &str,
         geometry: MemoryGeometry,
+        bus_width: u32,
         ports: Vec<MMapSlave>,
     ) -> Result<Self, CodegenError> {
         let invalid = |reason: &str| {
             CodegenError::InvalidMmapConnection(format!("{reason} for argument `{arg_name}`"))
         };
+        if bus_width == 0 || !bus_width.is_multiple_of(8) {
+            return Err(invalid(&format!(
+                "M-AXI data width must be a nonzero multiple of 8 bits, got {bus_width}"
+            )));
+        }
         let mut slave_count = 0_u32;
         let mut slave_id_width = 1;
         let mut total_threads = 0;
@@ -170,6 +165,7 @@ impl MMapConnection {
         Ok(Self {
             arg_name: arg_name.to_owned(),
             geometry,
+            bus_width,
             ports,
             slave_count,
             slave_id_width,
@@ -279,14 +275,7 @@ impl crate::state::Interfaces<'_> {
 
         for binding in self.declarations.bindings(task_name, task) {
             let arg = binding.argument;
-            if !arg.cat.is_mmap_like() {
-                continue;
-            }
-
-            // Group by parent scope arg name, not child port name. An
-            // mmap never binds a constant, so an unnamed one has no
-            // connection to record.
-            let Some(parent_arg_name) = arg.name() else {
+            let Some(parent_arg_name) = arg.name().filter(|_| arg.cat.is_mmap_like()) else {
                 continue;
             };
             let (child_task_name, index, instance) = binding.invocation;
@@ -301,25 +290,16 @@ impl crate::state::Interfaces<'_> {
             let (child_id_width, child_threads, child_bus_width) =
                 self.child_mmap_summary(child_task_name, child_port_name, upper)?;
 
-            let geometry =
-                merge_mmap_port_metadata(task_name, parent_arg_name, &binding, child_bus_width)?;
-            let (existing, slaves) = groups
+            let geometry = merge_mmap_port_metadata(task_name, parent_arg_name, &binding)?;
+            let bus_width = child_bus_width.unwrap_or_else(|| geometry.data_width());
+            let (existing, width, slaves) = groups
                 .entry(parent_arg_name)
-                .or_insert_with(|| (geometry, Vec::new()));
-            if existing.data_width() != geometry.data_width() {
+                .or_insert_with(|| (geometry, bus_width, Vec::new()));
+            if *width != bus_width || *existing != geometry {
                 return Err(CodegenError::InvalidMmapConnection(format!(
                     "mmap argument `{task_name}.{parent_arg_name}` has conflicting data \
-                     widths: {} vs {} at `{child_task_name}.{child_port_name}`",
-                    existing.data_width(),
-                    geometry.data_width()
-                )));
-            }
-            if existing.channels() != geometry.channels() {
-                return Err(CodegenError::InvalidMmapConnection(format!(
-                    "mmap argument `{task_name}.{parent_arg_name}` has conflicting \
-                     channel shapes: {:?} vs {:?} at `{child_task_name}.{child_port_name}`",
-                    existing.channels(),
-                    geometry.channels()
+                     widths or channel shapes at `{child_task_name}.{child_port_name}`: \
+                     {existing:?} on {width} bits vs {geometry:?} on {bus_width} bits"
                 )));
             }
             slaves.push(MMapSlave {
@@ -335,8 +315,8 @@ impl crate::state::Interfaces<'_> {
 
         groups
             .into_iter()
-            .map(|(name, (geometry, slaves))| {
-                let conn = MMapConnection::new(name, geometry, slaves)?;
+            .map(|(name, (geometry, width, slaves))| {
+                let conn = MMapConnection::new(name, geometry, width, slaves)?;
                 Ok((name.to_owned(), conn))
             })
             .collect()
@@ -360,11 +340,7 @@ impl crate::state::Interfaces<'_> {
         let (nested_id_width, threads, mut bus_width) = upper
             .and_then(|connections| connections.get(child_port_name))
             .map_or((1, 1, None), |conn| {
-                (
-                    conn.id_width(),
-                    conn.parent_threads(),
-                    Some(conn.geometry.data_width()),
-                )
+                (conn.id_width(), conn.parent_threads(), Some(conn.bus_width))
             });
         let Some(pins) = self.get(child_task_name) else {
             return Ok((nested_id_width, threads, bus_width));

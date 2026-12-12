@@ -1,6 +1,6 @@
 //! Validated geometry of an mmap after parent and child metadata are merged.
 
-/// Memory geometry independent of a vendor's address-bus width.
+/// Memory geometry in host elements, independent of AXI transfer widths.
 ///
 /// A plain mmap has no channel shape. An hmap has a nonzero channel count
 /// and a power-of-two byte size per channel, including single-channel hmaps.
@@ -33,7 +33,7 @@ impl MemoryGeometry {
         };
         if data_width == 0 || !data_width.is_multiple_of(8) {
             return Err(MemoryGeometryError(format!(
-                "M-AXI data width must be a nonzero multiple of 8 bits, got {data_width}"
+                "mmap element width must be a nonzero multiple of 8 bits, got {data_width}"
             )));
         }
         if let Some((_, size)) = channels {
@@ -56,6 +56,7 @@ impl MemoryGeometry {
         })
     }
 
+    /// Bits in one element of the backing buffer.
     #[must_use]
     pub const fn data_width(self) -> u32 {
         self.data_width

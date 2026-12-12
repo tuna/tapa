@@ -140,7 +140,7 @@ fn crossbar_parameters(conn: &MMapConnection, rtl: &mut String) -> Vec<ParamArg>
         let _ = write!(rtl, "\n  parameter {} = {default}", param.param_name);
         params.push(param);
     };
-    declare(ParamArg::int("DATA_WIDTH", conn.geometry.data_width()), &32);
+    declare(ParamArg::int("DATA_WIDTH", conn.bus_width), &32);
     declare(ParamArg::int("ADDR_WIDTH", AXI_ADDR_WIDTH), &AXI_ADDR_WIDTH);
     declare(
         ParamArg::int("S_ID_WIDTH", conn.slave_id_width()),
@@ -233,7 +233,7 @@ fn add_crossbar(
     let id_width = conn.slave_id_width();
     for (idx, _) in conn.slaves().enumerate() {
         let prefix = crossbar_slave_prefix(&conn.arg_name, idx);
-        for (suffix, width) in compact_widths(conn.geometry.data_width(), id_width) {
+        for (suffix, width) in compact_widths(conn.bus_width, id_width) {
             let signal = format!("{prefix}{suffix}");
             module.require_wire(&signal, width)?;
             ports.push(PortArg::signal(format!("s{idx:02}{suffix}"), signal));
@@ -454,13 +454,7 @@ pub(crate) fn add_m_axi_and_crossbars(
         if let Some(mm) = module.as_deref_mut() {
             let id_width = conn.id_width();
             for (_, port) in master_ports(conn) {
-                add_m_axi_ports_with_id_width(
-                    mm,
-                    &port,
-                    conn.geometry.data_width(),
-                    AXI_ADDR_WIDTH,
-                    id_width,
-                )?;
+                add_m_axi_ports_with_id_width(mm, &port, conn.bus_width, AXI_ADDR_WIDTH, id_width)?;
                 tie_optional_address_ports(mm, &port);
             }
         }
@@ -501,7 +495,7 @@ mod tests {
                 id_width,
             })
             .collect();
-        MMapConnection::new(name, geometry, slaves)
+        MMapConnection::new(name, geometry, width, slaves)
     }
 
     fn crossbar_text(conn: &MMapConnection) -> String {
@@ -598,7 +592,7 @@ mod tests {
     fn crossbar_slave_suffix_width_only_widens_id_ports() {
         let conn = connection("mem", 32, None, &[(1, 2), (1, 1)]).unwrap();
 
-        let widths = compact_widths(conn.geometry.data_width(), conn.slave_id_width())
+        let widths = compact_widths(conn.bus_width, conn.slave_id_width())
             .collect::<std::collections::BTreeMap<_, _>>();
         assert_eq!(widths["_ARID"], 2);
         assert_eq!(widths["_ARVALID"], 1);

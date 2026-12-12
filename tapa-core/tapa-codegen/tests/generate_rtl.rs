@@ -2126,19 +2126,19 @@ fn test_generate_rtl_upper_child_takes_whole_hmap() {
     let top = task("top", "upper", |t| {
         t["ports"] = serde_json::json!([hmap_port("h")]);
         t["tasks"] = serde_json::json!({
-            "leaf": [{"args": {"d": mmap_arg("h")}}],
+            "leaf": [{"args": {"data": mmap_arg("h")}}],
             "mid": [{"args": {"g": mmap_arg("h")}}]
         });
     });
     let mid = task("mid", "upper", |t| {
         t["ports"] = serde_json::json!([hmap_port("g")]);
         t["tasks"] = serde_json::json!({
-            "leaf": [{"args": {"d": mmap_arg("g")}}, {"args": {"d": mmap_arg("g")}}]
+            "leaf": [{"args": {"data": mmap_arg("g")}}, {"args": {"data": mmap_arg("g")}}]
         });
     });
     let leaf = task("leaf", "lower", |t| {
         t["ports"] =
-            serde_json::json!([{"cat": "mmap", "name": "d", "type": "float*", "width": 32}]);
+            serde_json::json!([{"cat": "mmap", "name": "data", "type": "float*", "width": 32}]);
     });
     let prog = design(
         "top",
@@ -2146,16 +2146,21 @@ fn test_generate_rtl_upper_child_takes_whole_hmap() {
         &[("top", top), ("mid", mid), ("leaf", leaf)],
     );
 
-    let manifest = run_manifest(prog, &["top", "mid", "leaf"], &[]);
+    // HLS widened the reader to sixteen floats per beat. Both
+    // crossbars must still split the host buffer every 1024 floats.
+    let reader = compact_m_axi_child_module_src(512).replace("reader", "leaf");
+    let manifest = run_manifest(prog, &["top", "mid"], &[("leaf", &reader)]);
 
     check(
         rtl_file(&manifest, "top.v"),
         &[
+            ".DATA_WIDTH(512)",
+            ".M01_BASE_ADDR(64'd4096)",
             "axi_crossbar_3x2",
             "S00_THREADS(32'd1)",
             "S01_THREADS(32'd2)",
             "S02_THREADS(32'd2)",
-            ".m_axi_d_ARADDR(m_axi_h_s0_ARADDR)",
+            ".m_axi_data_ARADDR(m_axi_h_s0_ARADDR)",
             ".m_axi_g_0_ARADDR(m_axi_h_s1_ARADDR)",
             ".m_axi_g_1_ARADDR(m_axi_h_s2_ARADDR)",
             ".g_0_offset(mid_0__g_0_offset)",

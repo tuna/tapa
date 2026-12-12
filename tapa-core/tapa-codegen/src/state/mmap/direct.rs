@@ -84,7 +84,7 @@ impl crate::state::Interfaces<'_> {
                 slave.task
             ))
         })?;
-        let data_width = connection.geometry.data_width();
+        let data_width = connection.bus_width;
         let child_port = tapa_ir::port::sanitize_array_name(&slave.port);
         let prefix = crate::m_axi::wire_prefix(&slave.port);
         let direct = match MmapPins::resolve(Some(ports), &child_port, slave.category) {
