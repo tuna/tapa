@@ -1,15 +1,54 @@
 #ifndef TAPA_FRONTEND_INVOKE_PARSER_H_
 #define TAPA_FRONTEND_INVOKE_PARSER_H_
 
+#include <cstdint>
+#include <optional>
 #include <string>
+#include <variant>
 #include <vector>
 
 #include "clang/AST/ASTContext.h"
+#include "clang/AST/ExprCXX.h"
 #include "llvm/ADT/STLFunctionalExtras.h"
 
 #include "program.h"
 
 namespace tapa::cc {
+
+// Decode the selected overload once. Each port argument's index is the
+// position of its parameter, independent of names and host executables.
+struct InvokeArguments {
+  InvokeArguments(const clang::CXXMemberCallExpr* invoke,
+                  const clang::FunctionDecl* caller,
+                  const clang::FunctionDecl* callee);
+
+  // Merge on the graph value, independent of spelling. Direct parameters
+  // use their position, local and indexed channels their name, constants
+  // the bits the child port will receive. Only seq varies by lane.
+  struct Constant {
+    uint64_t width;
+    std::optional<uint64_t> bits;  // No fixed value for a seq{}.
+    bool operator==(const Constant& other) const {
+      return width == other.width && bits == other.bits;
+    }
+  };
+  enum class Error { kUnbound, kBadIndex, kWideConstant };
+  using Binding = std::variant<Error, unsigned, std::string, Constant>;
+
+  struct PortArg {
+    const clang::Expr* expr;
+    TapaKind kind;
+    Binding binding;
+    uint32_t channels = 0;  // Nonzero for an array handed out in order.
+  };
+
+  int64_t step = 0;
+  // An explicit repeat count names each lane, even the only lane.
+  std::optional<int64_t> repeat;
+  std::optional<std::string> name;
+  const clang::Expr* invalid_name = nullptr;
+  std::vector<PortArg> ports;
+};
 
 // Borrow the definition's facts for the duration of an invoke. Its
 // declaration in the caller can rename or omit every parameter name.

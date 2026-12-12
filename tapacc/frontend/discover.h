@@ -1,9 +1,6 @@
 #ifndef TAPA_FRONTEND_DISCOVER_H_
 #define TAPA_FRONTEND_DISCOVER_H_
 
-#include <cstdint>
-#include <optional>
-#include <string>
 #include <vector>
 
 #include "clang/AST/Attr.h"
@@ -30,28 +27,6 @@ std::vector<const clang::CXXMemberCallExpr*> GetInvokes(
 // not a plain function reference. A cross-TU invoke yields the declaration
 // visible in the invoking TU, not the definition.
 const clang::FunctionDecl* InvokeCallee(const clang::CXXMemberCallExpr* invoke);
-
-// Decode the selected overload once. Each port argument's index is the
-// position of its parameter, independent of names and host executables.
-struct InvokeArguments {
-  InvokeArguments(const clang::CXXMemberCallExpr* invoke,
-                  const clang::FunctionDecl* caller);
-
-  struct PortArg {
-    const clang::Expr* expr;
-    const clang::DeclRefExpr* ref;
-    TapaKind kind;
-    std::optional<unsigned> parent = std::nullopt;
-    uint32_t channels = 0;  // Nonzero for an array handed out in order.
-  };
-
-  int64_t step = 0;
-  // An explicit repeat count names each lane, even the only lane.
-  std::optional<int64_t> repeat;
-  std::optional<std::string> name;
-  const clang::Expr* invalid_name = nullptr;
-  std::vector<PortArg> ports;
-};
 
 // The body of a loop statement, or nullptr if it is not a loop.
 const clang::Stmt* LoopBody(const clang::Stmt* stmt);

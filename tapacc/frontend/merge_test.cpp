@@ -231,9 +231,9 @@ TEST(Merge, SecondDefinitionSiteIsAnError) {
 
 // Each TU selects a call in the same shared upper definition. Its
 // rewritten shell is identical even when the selected hardware differs.
-TreePipelineRun RunConsumerTus(
-    const std::string& name, const std::string& call,
-    const std::string& first = "invoke(ConsumeA, in, a)") {
+TreePipelineRun RunConsumerTus(const std::string& name,
+                               const std::string& first,
+                               const std::string& second) {
   constexpr char kHeader[] = R"cpp(
     void ConsumeA(tapa::istream<float>& in, int n);
     void ConsumeB(tapa::istream<float>& in, int n);
@@ -248,14 +248,16 @@ TreePipelineRun RunConsumerTus(
                    void Top(tapa::istream<float>& x) { tapa::task().invoke(Shared, x, 1, 2); }
                  )cpp"},
        VirtualTu{"/proj/b.cpp",
-                 include(call) +
+                 include(second) +
                      "void ConsumeB(tapa::istream<float>& in, int n) {}\n"}},
       "Top", TempRoot("merge", name), {"-std=c++17", "-I/proj"},
       {{"/proj/shared.h", kHeader}});
 }
 
 TEST(Merge, DivergentSharedUpperInvokeIsAnError) {
-  const auto m = RunConsumerTus("divergent_graph", "invoke(ConsumeB, in, a)");
+  constexpr auto direct = "invoke(ConsumeA, in, a)";
+  const auto m =
+      RunConsumerTus("divergent_graph", direct, "invoke(ConsumeB, in, a)");
   EXPECT_FALSE(m.ok);
   const std::string error = OneError(m.builder);
   EXPECT_TRUE(Contains(error, "'Shared' builds a different task graph"));
@@ -264,29 +266,35 @@ TEST(Merge, DivergentSharedUpperInvokeIsAnError) {
   EXPECT_TRUE(Contains(error, "/proj/a.cpp"));
   EXPECT_TRUE(Contains(error, "/proj/b.cpp"));
 
-  for (const auto* call :
-       {"invoke<-1>(ConsumeA, in, a)", "invoke<0, 2>(ConsumeA, in, a)",
-        "invoke(ConsumeA, in, b)"}) {
-    const auto mismatch = RunConsumerTus("divergent_bindings", call);
-    EXPECT_FALSE(mismatch.ok) << call;
+  const char* cases[][2] = {
+      {direct, "invoke<-1>(ConsumeA, in, a)"},
+      {direct, "invoke<0, 2>(ConsumeA, in, a)"},
+      {direct, "invoke(ConsumeA, in, b)"},
+      {R"(invoke(ConsumeA, "worker", in, a))",
+       R"(invoke(ConsumeA, "reader", in, a))"},
+      {"invoke(ConsumeA, in, 1)", "invoke(ConsumeA, in, 2)"},
+      {"invoke(ConsumeA, in, 1)", "invoke(ConsumeA, in, tapa::seq{})"},
+  };
+  for (const auto& [first, second] : cases) {
+    const auto mismatch = RunConsumerTus("divergent_bindings", first, second);
+    EXPECT_FALSE(mismatch.ok) << second;
     EXPECT_TRUE(Contains(OneError(mismatch.builder),
                          "'Shared' builds a different task graph"))
-        << call;
+        << second;
   }
-  const auto names =
-      RunConsumerTus("divergent_names", R"(invoke(ConsumeA, "worker", in, a))",
-                     R"(invoke(ConsumeA, "reader", in, a))");
-  EXPECT_FALSE(names.ok);
-  EXPECT_TRUE(Contains(OneError(names.builder),
-                       "'Shared' builds a different task graph"));
 }
 
 TEST(Merge, IdenticalSharedUpperInvokesMerge) {
-  const auto m = RunConsumerTus("identical_graph", "invoke(ConsumeA, in, a)");
+  constexpr auto call = "invoke(ConsumeA, in, a)";
+  const auto m = RunConsumerTus("identical_graph", call, call);
   EXPECT_TRUE(m.ok) << (m.diags.empty() ? "" : m.diags.front());
   EXPECT_TRUE(m.builder.errors().empty());
   EXPECT_EQ(nlohmann::json::parse(m.json)["tasks"].size(), 3u)
       << "Top, Shared, ConsumeA";
+  const auto converted = RunConsumerTus("same_bits", "invoke(ConsumeA, in, -1)",
+                                        "invoke(ConsumeA, in, 0xffffffffu)");
+  EXPECT_TRUE(converted.ok)
+      << (converted.diags.empty() ? "" : converted.diags.front());
 }
 
 // ── Rule 3: template specializations merge by mangled key ──────────────

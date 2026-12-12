@@ -342,11 +342,11 @@ std::map<std::string, const clang::FunctionDecl*> ProgramBuilder::ScanFunctions(
       edge.callee_fqn = callee->getQualifiedNameAsString();
       edge.callee_name = callee->getNameAsString();
       edge.loc = PresumedLocString(ctx, invoke->getBeginLoc());
-      const InvokeArguments args(invoke, func);
+      const InvokeArguments args(invoke, func, callee);
       edge.step = args.step;
       edge.repeat = args.repeat;
       edge.name = args.name;
-      for (const auto& port : args.ports) edge.forwarded.push_back(port.parent);
+      for (const auto& port : args.ports) edge.bindings.push_back(port.binding);
     }
   }
   return visible;
@@ -519,8 +519,9 @@ bool ProgramBuilder::ResolveHierarchy(const std::string& top_key,
       if (!visit(edge.callee_key)) return false;
       for (unsigned i : *frames.at(edge.callee_key)) {
         // The invoke parser diagnoses missing arguments.
-        if (i < edge.forwarded.size() && edge.forwarded[i])
-          ports.insert(*edge.forwarded[i]);
+        if (i >= edge.bindings.size()) continue;
+        if (const auto* parent = std::get_if<unsigned>(&edge.bindings[i]))
+          ports.insert(*parent);
       }
     }
     it->second = std::move(ports);
@@ -616,7 +617,7 @@ bool ProgramBuilder::MergeAndDiscover() {
              " but " + sighting_loc(first) + " invokes " +
              invoke_list(first.invokes) +
              "; each invoke must agree on its callee, mode, lane count, "
-             "name and forwarded parameters");
+             "name and port bindings");
         return false;
       }
     }
