@@ -129,7 +129,7 @@ fn request_width(child_rtl: &VerilogModule, child_port: &str) -> u32 {
         .filter_map(|channel| {
             child_rtl
                 .find_port_by_affixes(&format!("{child_port}_{}", fifo_tag(channel)), "_din")
-                .and_then(tapa_rtl::port::Port::bit_width)
+                .and_then(|pin| pin.bit_width_with_parameters(&child_rtl.parameters))
         })
         .max()
         .unwrap_or(AXI_ADDR_WIDTH)
@@ -590,24 +590,26 @@ mod tests {
 
     #[test]
     fn a_burst_request_port_expands_in_the_bridge() {
-        let module = VerilogModule::parse(
-            "module child(\n\
-             output wire [95:0] mem_read_addr_s_din,\n\
-             input wire [512:0] mem_read_data_s_dout\n\
-             ); endmodule",
-        )
-        .unwrap();
-        let bridge = Bridge::from_child(&module, "mem", 512).unwrap();
-        assert_eq!(bridge.request_width, 96);
-        let inst = bridge.instance(
-            "chan",
-            "chan__m_axi",
-            "m_axi_chan",
-            "m_axi_chan",
-            AXI_ID_WIDTH,
-            Expr::ident("bridge_reset"),
-        );
-        assert!(inst.to_string().contains("ReqLenWidth(32)"), "got:\n{inst}");
+        for msb in ["95", "REQUEST - 1"] {
+            let module = VerilogModule::parse(&format!(
+                "module child #(parameter REQUEST = 96) (\n\
+                 output wire [{msb}:0] mem_read_addr_s_din,\n\
+                 input wire [512:0] mem_read_data_s_dout\n\
+                 ); endmodule",
+            ))
+            .unwrap();
+            let bridge = Bridge::from_child(&module, "mem", 512).unwrap();
+            assert_eq!(bridge.request_width, 96);
+            let inst = bridge.instance(
+                "chan",
+                "chan__m_axi",
+                "m_axi_chan",
+                "m_axi_chan",
+                AXI_ID_WIDTH,
+                Expr::ident("bridge_reset"),
+            );
+            assert!(inst.to_string().contains("ReqLenWidth(32)"), "got:\n{inst}");
+        }
     }
 
     #[test]
