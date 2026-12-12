@@ -15,7 +15,6 @@
 #include <map>
 #include <memory>
 #include <mutex>
-#include <optional>
 #include <string>
 #include <string_view>
 #include <thread>
@@ -450,11 +449,8 @@ class istream : virtual public internal::basic_stream<T> {
   /// Sets @p is_eot and returns true if next token is available (non-blocking,
   /// non-destructive).
   bool try_eot(bool& is_eot) const {
-    auto elem = try_front();
-    if (!elem) {
-      return false;
-    }
-    is_eot = elem->eot;
+    if (empty()) return false;
+    is_eot = this->get_queue().front().eot;
     return true;
   }
 
@@ -468,14 +464,8 @@ class istream : virtual public internal::basic_stream<T> {
   /// Sets @p value to the next non-EoT token and returns true if available
   /// (non-blocking).
   bool try_peek(T& value) const {
-    auto elem = try_front();
-    if (!elem) {
-      return false;
-    }
-    if (elem->eot) {
-      LOG(FATAL) << "channel '" << this->get_name() << "' peeked when closed";
-    }
-    value = elem->val;
+    if (empty()) return false;
+    assign_data(value, this->get_queue().front(), "peeked");
     return true;
   }
 
@@ -488,30 +478,27 @@ class istream : virtual public internal::basic_stream<T> {
 
   /// Returns next token value or @c T() if empty (non-blocking, non-EoT).
   T peek(std::nullptr_t) const {
-    T val{};
-    try_peek(val);
-    return val;
+    bool ignored;
+    return peek(ignored);
   }
 
   /// Returns next token and sets @p is_success and @p is_eot (non-blocking).
   T peek(bool& is_success, bool& is_eot) const {
-    auto elem = try_front();
-    is_success = elem.has_value();
-    is_eot = elem && elem->eot;
-    return elem ? elem->val : T{};
+    is_success = !empty();
+    if (!is_success) {
+      is_eot = false;
+      return T{};
+    }
+    auto elem = this->get_queue().front();
+    is_eot = elem.eot;
+    return elem.val;
   }
 
   /// Sets @p value and returns true if a non-EoT token was popped
   /// (non-blocking).
   bool try_read(T& value) {
-    auto elem = try_pop();
-    if (!elem) {
-      return false;
-    }
-    if (elem->eot) {
-      LOG(FATAL) << "channel '" << this->get_name() << "' read when closed";
-    }
-    value = elem->val;
+    if (empty()) return false;
+    assign_data(value, this->get_queue().pop(), "read");
     return true;
   }
 
@@ -537,9 +524,8 @@ class istream : virtual public internal::basic_stream<T> {
 
   /// Non-blocking read; returns value or @c T() if empty.
   T read(std::nullptr_t) {
-    T val{};
-    try_read(val);
-    return val;
+    bool ignored;
+    return read(ignored);
   }
 
   /// Blocking read of @p n values of @c U into @p dst, lined up with the
@@ -551,11 +537,8 @@ class istream : virtual public internal::basic_stream<T> {
 
   /// Non-blocking consume of an EoT token; returns true if consumed.
   bool try_open() {
-    auto elem = try_pop();
-    if (!elem) {
-      return false;
-    }
-    if (!elem->eot) {
+    if (empty()) return false;
+    if (!this->get_queue().pop().eot) {
       LOG(FATAL) << "channel '" << this->get_name()
                  << "' opened when not closed";
     }
@@ -571,20 +554,13 @@ class istream : virtual public internal::basic_stream<T> {
   istream() : internal::basic_stream<T>() {}
 
  private:
-  // The next token, without consuming it; none if the stream is empty.
-  std::optional<internal::elem_t<T>> try_front() const {
-    if (empty()) {
-      return std::nullopt;
+  void assign_data(T& value, internal::elem_t<T> elem,
+                   const char* action) const {
+    if (elem.eot) {
+      LOG(FATAL) << "channel '" << this->get_name() << "' " << action
+                 << " when closed";
     }
-    return this->get_queue().front();
-  }
-
-  // The next token, consumed; none if the stream is empty.
-  std::optional<internal::elem_t<T>> try_pop() {
-    if (empty()) {
-      return std::nullopt;
-    }
-    return this->get_queue().pop();
+    value = elem.val;
   }
 
   friend class internal::basic_streams<T>;
