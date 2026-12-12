@@ -766,6 +766,28 @@ TEST(InvokeParser, EveryInvokeSitsInTheFirstTaskStatement) {
             (std::multiset<std::string>{"Looped", "Named", "Nested", "Top"}));
 }
 
+TEST(InvokeParser, AnEmptyArrayCanOnlySupplyZeroChannels) {
+  constexpr char kCode[] = R"cpp(
+    void Read(tapa::istream<int>& in) {}
+    void Store(tapa::mmap<int> out) {}
+    void Top(tapa::istreams<int, 0>& q, tapa::mmaps<int, 0> mem) {
+      tapa::task()
+          .invoke<0, 0>(Read, q)
+          .invoke<0, 0>(Store, mem)
+          .invoke(Read, q)
+          .invoke(Store, mem);
+    }
+  )cpp";
+  const auto run = test_support::RunTreePipeline(
+      {test_support::VirtualTu{"/proj/empty_arrays.cpp", kCode}}, "Top",
+      testing::TempDir() + "/empty_arrays", {"-std=c++17"});
+  ASSERT_EQ(run.diags.size(), 2u);
+  EXPECT_NE(run.diags[0].find("empty channel array 'q'"), std::string::npos)
+      << run.diags[0];
+  EXPECT_NE(run.diags[1].find("empty channel array 'mem'"), std::string::npos)
+      << run.diags[1];
+}
+
 TEST(InvokeParser, AChannelArrayIndexIsAConstantInsideTheArray) {
   // Hardware binds one fixed channel. A runtime index used to fold to
   // channel 0 and an index past the end to name no channel at all.
@@ -853,6 +875,55 @@ TEST(InvokeParser, AnInvokeNamesItsTaskFunction) {
   }
 }
 
+TEST(InvokeParser, AStreamAliasRetainsItsEndpointAndArrayPosition) {
+  const auto parsed = ParseCode(R"cpp(
+                                  void Send(tapa::ostream<int>& out) {}
+                                  void Read(tapa::istream<int>& in) {}
+                                  void Top(tapa::istreams<int, 3>& inputs) {
+                                    auto& same = inputs;
+                                    auto&& last = same[2];
+                                    tapa::streams<int, 1> q;
+                                    auto local = q[0];
+                                    tapa::task()
+                                        .invoke(Read, same)
+                                        .invoke(Read, inputs)
+                                        .invoke(Read, last)
+                                        .invoke(Send, q[0])
+                                        .invoke(Read, local);
+                                  }
+                                )cpp",
+                                "Top");
+  const auto& top = parsed.Task("Top");
+  const auto& reads = top.instances.at("Read");
+  ASSERT_EQ(reads.size(), 4u);
+  for (int i = 0; i < 3; ++i)
+    EXPECT_EQ(reads[i].args.at("in").arg, "inputs[" + std::to_string(i) + "]");
+  EXPECT_EQ(reads[3].args.at("in").arg, "q[0]");
+  EXPECT_EQ(top.streams.size(), 4u);
+}
+
+TEST(InvokeParser, SameSpellingDoesNotIdentifyAStream) {
+  // The global has no hardware endpoint. A copy of the array handle shares
+  // the channels but starts with its own cursor, so both reads select q[0].
+  constexpr char kCode[] = R"cpp(
+    extern tapa::istreams<int, 2>& q;
+    void Read(tapa::istream<int>& in) {}
+    void Top(tapa::istreams<int, 2>& q) {
+      auto copy = q;
+      tapa::task().invoke(Read, ::q[1]).invoke(Read, q).invoke(Read, copy);
+    }
+  )cpp";
+  const auto run = test_support::RunTreePipeline(
+      {test_support::VirtualTu{"/proj/stream_identity.cpp", kCode}}, "Top",
+      testing::TempDir() + "/stream_identity", {"-std=c++17"});
+  ASSERT_EQ(run.diags.size(), 2u);
+  EXPECT_NE(run.diags[0].find("a port of the parent task"), std::string::npos)
+      << run.diags[0];
+  EXPECT_NE(run.diags[1].find("'q[0]' consumed more than once"),
+            std::string::npos)
+      << run.diags[1];
+}
+
 TEST(InvokeParser, AStreamPortGoesToOneTask) {
   // A non-top task's stream port is wired through by name, not as a FIFO,
   // so only the top's were checked: a middle task could pass one stream to
@@ -916,15 +987,19 @@ TEST(InvokeParser, MemoryArgumentsNameParentParameters) {
   // names no port of the parent.
   constexpr char kCode[] = R"cpp(
     void Fill(tapa::mmap<int> m) {}
-    void Top(tapa::mmap<int> m, tapa::mmap<int> other) {
+    void Top(tapa::mmap<int> m, tapa::mmap<int> other, tapa::istreams<int, 1>& q) {
       tapa::mmap<int> copy = m;
-      tapa::task().invoke(Fill, copy).invoke(Fill, other);
+      tapa::task().invoke(Fill, copy).invoke(Fill, other).invoke(Fill, q[0]);
     }
   )cpp";
   const test_support::TreePipelineRun run = test_support::RunTreePipeline(
       {test_support::VirtualTu{"/proj/memory_origin.cpp", kCode}}, "Top",
       testing::TempDir() + "/memory_origin", {"-std=c++17"});
-  ASSERT_EQ(run.diags.size(), 1u) << run.json;
+  ASSERT_EQ(run.diags.size(), 2u) << run.json;
+  EXPECT_NE(run.diags.back().find("memory argument 'q[0]' for task port 'm' "
+                                  "must name a parent task parameter"),
+            std::string::npos)
+      << run.diags.back();
   EXPECT_NE(run.diags.front().find("memory argument 'copy' for task port 'm' "
                                    "must name a parent task parameter"),
             std::string::npos)

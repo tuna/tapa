@@ -22,16 +22,23 @@ struct InvokeArguments {
                   const clang::FunctionDecl* caller,
                   const clang::FunctionDecl* callee);
 
-  // Merge on the graph value, independent of spelling. Direct parameters
-  // use their position, constants the bits the child port will receive.
-  // A local FIFO's name alone cannot identify its storage in a shared
-  // upper body. Each TU can select different dimensions for that name.
+  // A parent parameter is identified by position, a local channel by its
+  // declaration in the upper body. A fixed lane belongs to that endpoint.
+  // Only a whole array handed out in order needs a cursor. References share
+  // the original cursor, while a copied handle advances independently.
   struct Named {
-    std::string name;
-    uint32_t channels;
-    int64_t depth;
+    std::variant<unsigned, std::string> declaration;
+    std::optional<uint32_t> lane;
+    std::string cursor;
+    std::optional<uint32_t>
+        channels;  // Present for arrays, including empty ones.
+    int64_t depth = 0;
+    const unsigned* parameter() const {
+      return std::get_if<unsigned>(&declaration);
+    }
     bool operator==(const Named& other) const {
-      return name == other.name && channels == other.channels &&
+      return declaration == other.declaration && lane == other.lane &&
+             cursor == other.cursor && channels == other.channels &&
              depth == other.depth;
     }
   };
@@ -42,14 +49,19 @@ struct InvokeArguments {
       return width == other.width && bits == other.bits;
     }
   };
-  enum class Error { kUnbound, kBadIndex, kIndexedMmap, kWideConstant };
-  using Binding = std::variant<Error, unsigned, Named, Constant>;
+  enum class Error {
+    kUnbound,
+    kBadIndex,
+    kIndexedMmap,
+    kWideConstant,
+    kNoStream
+  };
+  using Binding = std::variant<Error, Named, Constant>;
 
   struct PortArg {
     const clang::Expr* expr;
     TapaKind kind;
     Binding binding;
-    uint32_t channels = 0;  // Nonzero for an array handed out in order.
   };
 
   int64_t step = 0;

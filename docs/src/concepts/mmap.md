@@ -168,7 +168,8 @@ takes the next region as its `mmap<T>`. `tapa synth` rejects a leaf task's
 upper task's `mmaps<T, N>` parameter of the same type, which hands its
 regions out afresh from the first, whichever regions its parent has already
 handed out; an `hmap` passes whole to an `hmap` parameter of the same type
-alike.
+alike. An empty `mmaps<T, 0>` can pass through as a whole array. It has no
+region to bind to an individual `mmap<T>` port.
 
 ---
 

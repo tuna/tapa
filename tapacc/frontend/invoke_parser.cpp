@@ -42,9 +42,26 @@ bool FitsIn64Bits(const clang::Expr::EvalResult& result) {
                             : value.getActiveBits() <= 64;
 }
 
+// A stream reference, a handle copied from an existing stream, or a
+// selected lane denotes existing storage. Constructors of new channels do
+// not. A task parameter always names the caller's endpoint.
+const clang::Expr* StreamAlias(const clang::VarDecl* var) {
+  if (llvm::isa<clang::ParmVarDecl>(var) || !var->hasInit()) return nullptr;
+  const auto* init =
+      var->getInit()->IgnoreUnlessSpelledInSource()->IgnoreParenImpCasts();
+  if (const auto* copy = llvm::dyn_cast<clang::CXXConstructExpr>(init);
+      copy && copy->getConstructor()->isCopyOrMoveConstructor())
+    init = copy->getArg(0)->IgnoreParenImpCasts();
+  const auto kind = ClassifyTapaType(init->getType());
+  if (!IsStreamInterface(kind) && !IsStreamInstance(kind)) return nullptr;
+  return llvm::isa<clang::DeclRefExpr>(init) || GetChannelSubscript(init)
+             ? init
+             : nullptr;
+}
+
 // Decode one argument before expanding lanes. Only the owner diagnoses a
 // bad binding, after task discovery, arity and target selection.
-InvokeArguments::Binding ResolveBinding(InvokeArguments::PortArg& port,
+InvokeArguments::Binding ResolveBinding(const InvokeArguments::PortArg& port,
                                         const clang::FunctionDecl* caller,
                                         clang::QualType type) {
   using Error = InvokeArguments::Error;
@@ -52,29 +69,58 @@ InvokeArguments::Binding ResolveBinding(InvokeArguments::PortArg& port,
   if (arg->isValueDependent() || type->isDependentType())
     return Error::kUnbound;
   auto& ctx = caller->getASTContext();
-  if (port.kind == TapaKind::kSeq)
+  const bool stream = IsStreamInterface(ClassifyTapaType(type));
+  if (!stream && port.kind == TapaKind::kSeq)
     return InvokeArguments::Constant{ScalarType(ctx, type).Width(),
                                      std::nullopt};
-  const auto* core = arg->IgnoreParenImpCasts();
-  const auto* ref = llvm::dyn_cast<clang::DeclRefExpr>(core);
-  if (ref) {
-    if (IsChannelArray(port.kind)) port.channels = ArraySize(ref->getDecl());
-    // A local copy or same-named global cannot stand in for a parameter.
-    if (const auto* own = llvm::dyn_cast<clang::ParmVarDecl>(ref->getDecl());
-        own && own->getDeclContext() == caller)
-      return own->getFunctionScopeIndex();
+
+  InvokeArguments::Named binding;
+  const clang::ValueDecl* decl = nullptr;
+  std::set<const clang::ValueDecl*> aliases;
+  for (const auto* core = arg->IgnoreParenImpCasts();;) {
+    if (const auto* ref = llvm::dyn_cast<clang::DeclRefExpr>(core)) {
+      decl = ref->getDecl();
+    } else if (const auto channel = GetChannelSubscript(core)) {
+      if (channel->kind == TapaKind::kMmaps) return Error::kIndexedMmap;
+      if (!channel->index || binding.lane) return Error::kBadIndex;
+      decl = channel->array;
+      binding.lane = channel->index;
+    } else {
+      if (stream) return Error::kUnbound;
+      break;
+    }
+    if (!stream) break;
+    const auto* var = llvm::dyn_cast<clang::VarDecl>(decl);
+    if (!var || var->getDeclContext() != caller || var->hasExternalStorage())
+      return Error::kNoStream;
+    core = StreamAlias(var);
+    if (!core) break;
+    if (!aliases.insert(decl).second) return Error::kNoStream;
+    if (!decl->getType()->isReferenceType() && !binding.lane &&
+        binding.cursor.empty() &&
+        IsChannelArray(ClassifyTapaType(decl->getType())))
+      binding.cursor = decl->getNameAsString();
   }
-  if (const auto channel = GetChannelSubscript(core)) {
-    if (channel->kind == TapaKind::kMmaps) return Error::kIndexedMmap;
-    if (!channel->index) return Error::kBadIndex;
-    return InvokeArguments::Named{
-        ArrayNameAt(channel->array->getNameAsString(), *channel->index),
-        channel->channels, StreamDepth(channel->array, channel->kind)};
+
+  if (decl) {
+    const auto kind = ClassifyTapaType(decl->getType());
+    if (IsChannelArray(kind)) binding.channels = ArraySize(decl);
+    // A local copy or same-named global cannot stand in for a parameter.
+    if (const auto* own = llvm::dyn_cast<clang::ParmVarDecl>(decl);
+        own && own->getDeclContext() == caller) {
+      if (stream && !IsStreamInterface(kind)) return Error::kNoStream;
+      binding.declaration = own->getFunctionScopeIndex();
+      return binding;
+    }
+    if (stream && !IsStreamInstance(kind)) return Error::kNoStream;
+    binding.declaration = decl->getNameAsString();
+    binding.depth = StreamDepth(decl, kind);
+    if (stream || binding.lane || !arg->isIntegerConstantExpr(ctx))
+      return binding;
   }
   // Only language constants may fold from a named declaration.
   clang::Expr::EvalResult eval;
-  if ((!ref || arg->isIntegerConstantExpr(ctx)) &&
-      arg->EvaluateAsInt(eval, ctx)) {
+  if (arg->EvaluateAsInt(eval, ctx)) {
     if (!FitsIn64Bits(eval)) return Error::kWideConstant;
     const ScalarType dest(ctx, type);
     InvokeArguments::Constant value{dest.Width(), std::nullopt};
@@ -82,11 +128,7 @@ InvokeArguments::Binding ResolveBinding(InvokeArguments::PortArg& port,
       value.bits = dest.Convert(eval.Val.getInt());
     return value;
   }
-  if (ref) {
-    const auto* decl = ref->getDecl();
-    return InvokeArguments::Named{decl->getNameAsString(), port.channels,
-                                  StreamDepth(decl, port.kind)};
-  }
+  if (decl) return binding;
   return Error::kUnbound;
 }
 
@@ -160,25 +202,26 @@ struct UpperTaskContext {
   UpperTaskContext(clang::ASTContext& ctx, TaskModel& task, bool is_top)
       : ctx(ctx), task(task), is_top(is_top) {}
 
-  void MarkEndpoint(const std::string& name, bool input,
+  void MarkEndpoint(const std::string& name, bool input, bool port,
                     const Endpoint& endpoint, clang::SourceLocation loc) {
-    auto it = task.streams.find(name);
-    if (it == task.streams.end()) {
-      const Port* port = FindPort(task, ArrayBaseName(name));
-      if (port == nullptr || !IsStreamInterface(port->kind)) return;
-      // A middle task passes its port through by name to exactly one child.
-      // At the top the port is an external FIFO without a depth.
-      if (!is_top) {
-        if (!passed_ports.insert(name).second) {
-          ReportCustomDiag(
-              ctx, clang::DiagnosticsEngine::Error, loc,
-              "stream port '%0' is passed to more than one task; a "
-              "stream has exactly one reader and one writer")
-              << name;
-        }
-        return;
+    // A middle task hands a parameter to exactly one child. Only the top
+    // represents it as a depth-less external FIFO.
+    if (port && !is_top) {
+      if (!passed_ports.insert(name).second) {
+        ReportCustomDiag(ctx, clang::DiagnosticsEngine::Error, loc,
+                         "stream port '%0' is passed to more than one task; a "
+                         "stream has exactly one reader and one writer")
+            << name;
       }
-      it = task.streams.try_emplace(name).first;
+      return;
+    }
+    const auto it =
+        port ? task.streams.try_emplace(name).first : task.streams.find(name);
+    if (it == task.streams.end()) {
+      ReportCustomDiag(ctx, clang::DiagnosticsEngine::Error, loc,
+                       "stream '%0' has no channel in the parent task")
+          << name;
+      return;
     }
     auto& side = input ? it->second.consumed_by : it->second.produced_by;
     if (side) {
@@ -292,6 +335,7 @@ void CollectStreamDecls(UpperTaskContext& uc, const clang::Stmt* stmt,
           << name;
       continue;
     }
+    if (StreamAlias(var)) continue;
     const bool array = kind == TapaKind::kStreams;
     const int64_t depth = StreamDepth(var, kind);
     // A zero-depth FIFO would block its writer forever.
@@ -334,6 +378,11 @@ void DiagnoseBinding(const clang::ASTContext& ctx, const clang::Expr* arg,
                        "integer constant bound to a task port does not "
                        "fit the task graph's 64-bit constant form");
       break;
+    case Error::kNoStream:
+      ReportCustomDiag(ctx, error, loc,
+                       "a stream argument must name a port of the parent task "
+                       "or a channel declared in its body");
+      break;
     case Error::kUnbound:
       ReportCustomDiag(
           ctx, error, loc,
@@ -350,11 +399,10 @@ void DiagnoseBinding(const clang::ASTContext& ctx, const clang::Expr* arg,
 void BindScalar(const clang::ASTContext& ctx, Instance& instance,
                 const std::string& port, clang::QualType type,
                 const InvokeArguments::PortArg& source, const std::string& name,
-                int64_t lane) {
+                bool parent_param, int64_t lane) {
   const auto* arg = source.expr;
   const auto loc = arg->getBeginLoc();
   constexpr auto error = clang::DiagnosticsEngine::Error;
-  const bool parent_param = std::holds_alternative<unsigned>(source.binding);
   if (const auto* value =
           std::get_if<InvokeArguments::Constant>(&source.binding)) {
     const auto width = value->width;
@@ -407,24 +455,29 @@ void BindPort(UpperTaskContext& uc, Instance& instance,
   const auto loc = arg->getBeginLoc();
   constexpr auto error = clang::DiagnosticsEngine::Error;
   const auto& binding = source.binding;
-  const auto* parent = std::get_if<unsigned>(&binding);
-  std::string name;
-  if (parent) {
-    name = uc.task.def->getParamDecl(*parent)->getNameAsString();
-  } else if (const auto* local =
-                 std::get_if<InvokeArguments::Named>(&binding)) {
-    name = local->name;
-  } else if (const auto* failure = std::get_if<Error>(&binding)) {
+  if (const auto* failure = std::get_if<Error>(&binding)) {
     DiagnoseBinding(uc.ctx, arg, *failure);
     return;
   }
-
-  // Only a whole channel array advances in order of use. An explicitly
-  // indexed element already names a single channel.
+  const auto* named = std::get_if<InvokeArguments::Named>(&binding);
+  const auto* parent = named ? named->parameter() : nullptr;
+  std::string name;
+  if (named) {
+    name = parent ? uc.task.parameters.at(*parent).name
+                  : std::get<std::string>(named->declaration);
+    if (named->channels == 0u && param.channels != 0) {
+      ReportCustomDiag(
+          uc.ctx, error, loc,
+          "empty channel array '%0' has no element for task port '%1'")
+          << name << port;
+      return;
+    }
+    if (named->lane) name = ArrayNameAt(name, *named->lane);
+  }
   const auto next = [&](auto& positions) {
-    return source.channels
-               ? ArrayNameAt(name, positions[name]++ % source.channels)
-               : name;
+    if (!named || !named->channels || named->lane) return name;
+    auto& pos = positions[named->cursor.empty() ? name : named->cursor];
+    return ArrayNameAt(name, pos++ % *named->channels);
   };
   const TapaKind kind = param.kind;
   if (IsStreamInterface(kind)) {
@@ -435,17 +488,18 @@ void BindPort(UpperTaskContext& uc, Instance& instance,
     auto& positions = input ? uc.istreams_pos : uc.ostreams_pos;
     for (uint32_t i = 0; i < param.channels; ++i) {
       const std::string element = next(positions);
-      uc.MarkEndpoint(element, input, endpoint, loc);
+      uc.MarkEndpoint(element, input, parent != nullptr, endpoint, loc);
       instance.args[array ? ArrayNameAt(port, i) : port] =
           Arg::Named(element, channel);
     }
     return;
   }
 
+  const bool direct = parent && !named->lane;
   if (IsMmapArray(kind)) {
     // A whole memory passes through in place. The child starts distributing
     // its regions afresh from the first.
-    if (!parent ||
+    if (!direct ||
         !uc.ctx.hasSameUnqualifiedType(
             arg->IgnoreParenImpCasts()->getType().getNonReferenceType(),
             type.getNonReferenceType())) {
@@ -465,7 +519,7 @@ void BindPort(UpperTaskContext& uc, Instance& instance,
       }
     }
   } else if (IsMmapInterface(kind)) {
-    if (!parent) {
+    if (!direct) {
       ReportCustomDiag(uc.ctx, error, loc,
                        "memory argument '%0' for task port '%1' must "
                        "name a parent task parameter")
@@ -477,7 +531,7 @@ void BindPort(UpperTaskContext& uc, Instance& instance,
     }
     instance.args[port] = Arg::Named(next(uc.mmaps_pos), kind);
   } else {
-    BindScalar(uc.ctx, instance, port, type, source, name, lane);
+    BindScalar(uc.ctx, instance, port, type, source, name, direct, lane);
   }
 }
 

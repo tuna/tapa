@@ -182,9 +182,17 @@ void InnerStage(int b, tapa::istreams<pkt_t, kN / 2>& in_q0,
 ```
 
 An invoke may also bind one element, such as `q[2]`, to a single stream port.
-An explicit index leaves the next automatic selection unchanged. Hardware
-binds one fixed channel, so `tapa analyze` requires the index to be an integer
-constant inside the array.
+Hardware binds one fixed channel, so `tapa analyze` requires the index to be
+an integer constant inside the array. An empty array supplies no channels.
+An invocation with zero instances consumes none.
+
+Each stream argument connects to a port of the enclosing task or to a channel
+declared in that task. A global object with the same spelling has no such
+endpoint. A local reference (`auto& ref = q`) shares the array's positions
+for reads and writes. A copy (`auto copy = q`) refers to the same channels
+and advances its own positions. Selecting a lane (`auto lane = q[2]`) leaves
+both positions unchanged. Each channel still has one reader and one writer
+across all aliases.
 
 A new top-level `tapa::invoke` starts automatic selection at the first
 lane again. Calling the top twice with the same array reuses the queues,

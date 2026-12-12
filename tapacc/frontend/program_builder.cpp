@@ -541,8 +541,10 @@ bool ProgramBuilder::ResolveHierarchy(const std::string& top_key,
       for (unsigned i : *frames.at(&child)) {
         // The invoke parser diagnoses missing arguments.
         if (i >= edge.bindings.size()) continue;
-        if (const auto* parent = std::get_if<unsigned>(&edge.bindings[i]))
-          ports.insert(*parent);
+        if (const auto* source =
+                std::get_if<InvokeArguments::Named>(&edge.bindings[i])) {
+          if (const auto* parent = source->parameter()) ports.insert(*parent);
+        }
       }
     }
     if (model.level == TaskLevel::kUpper) uppers_.push_back(&model);
