@@ -6,16 +6,10 @@ use camino::Utf8Path;
 use tapa_protocol::{kernel_port_index, M_AXI_PREFIX};
 
 use crate::error::Result;
-use crate::platform::kernel_xml::{KernelXmlPort, PortCategory};
+use crate::platform::kernel_xml::{KernelXmlArgs, KernelXmlPort, PortCategory};
 
 use super::super::KernelDocument;
 use super::slash_error;
-
-#[derive(Debug)]
-pub(super) struct PackageMetadata {
-    pub top_name: String,
-    pub ports: Vec<KernelXmlPort>,
-}
 
 /// Extract `impl/ip` and the metadata location slashkit infers from the
 /// extracted component path, replacing what an earlier link extracted. Only
@@ -25,7 +19,7 @@ pub(super) fn extract_package(
     package: &Utf8Path,
     ip_dir: &Utf8Path,
     hls_data_path: &Utf8Path,
-) -> Result<PackageMetadata> {
+) -> Result<KernelXmlArgs> {
     if ip_dir.exists() {
         fs_err::remove_dir_all(ip_dir)?;
     }
@@ -91,7 +85,7 @@ pub(super) fn extract_package(
     )
 }
 
-fn parse_kernel_xml(xml: &str) -> Result<PackageMetadata> {
+fn parse_kernel_xml(xml: &str) -> Result<KernelXmlArgs> {
     let document: KernelDocument = quick_xml::de::from_str(xml)
         .map_err(|error| slash_error(format!("cannot parse SLASH kernel.xml: {error}")))?;
     let kernel = document.kernel;
@@ -131,7 +125,7 @@ fn parse_kernel_xml(xml: &str) -> Result<PackageMetadata> {
             ctype: arg.ctype,
         });
     }
-    Ok(PackageMetadata {
+    Ok(KernelXmlArgs {
         top_name: kernel.name,
         ports,
     })

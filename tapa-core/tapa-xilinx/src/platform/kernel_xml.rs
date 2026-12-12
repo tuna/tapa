@@ -5,7 +5,7 @@
 //! template byte-for-byte (modulo XML-escaping invariants).
 
 use std::borrow::Cow;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::HashMap;
 use std::fmt::Write as _;
 
 use tapa_protocol::{axis_data_width, M_AXI_PREFIX, S_AXI_NAME};
@@ -74,32 +74,37 @@ impl KernelXmlPort {
             _ => self.interface().into(),
         }
     }
+
+    fn check_alias(&self, alias: &Self) -> Result<()> {
+        if self.interface() != alias.interface() {
+            return Err(XilinxError::KernelXml(format!(
+                "M-AXI interfaces `{}` and `{}` both compile to `{}`",
+                self.interface(),
+                alias.interface(),
+                self.compiled_port()
+            )));
+        }
+        if self.width != alias.width {
+            return Err(XilinxError::KernelXml(format!(
+                "M-AXI interface `{}` has conflicting data widths: `{}` uses {} bits, `{}` uses {} bits",
+                self.compiled_port(), self.name, self.width, alias.name, alias.width
+            )));
+        }
+        Ok(())
+    }
 }
 
 /// Group logical arguments by physical M-AXI port, retaining argument order.
 /// Each bundle has one data width, one clock and one memory bank.
 pub(crate) fn memory_interfaces(
     ports: &[KernelXmlPort],
-) -> Result<BTreeMap<String, Vec<&KernelXmlPort>>> {
-    let mut interfaces = BTreeMap::<String, Vec<&KernelXmlPort>>::new();
+) -> Result<HashMap<String, Vec<&KernelXmlPort>>> {
+    let mut interfaces = HashMap::<_, Vec<&KernelXmlPort>>::new();
     for port in ports.iter().filter(|p| p.category == PortCategory::MAxi) {
         let name = port.compiled_port().into_owned();
         let aliases = interfaces.entry(name).or_default();
         if let Some(first) = aliases.first() {
-            if first.interface() != port.interface() {
-                return Err(XilinxError::KernelXml(format!(
-                    "M-AXI interfaces `{}` and `{}` both compile to `{}`",
-                    first.interface(),
-                    port.interface(),
-                    port.compiled_port()
-                )));
-            }
-            if first.width != port.width {
-                return Err(XilinxError::KernelXml(format!(
-                    "M-AXI interface `{}` has conflicting data widths: `{}` uses {} bits, `{}` uses {} bits",
-                    port.compiled_port(), first.name, first.width, port.name, port.width
-                )));
-            }
+            first.check_alias(port)?;
         }
         aliases.push(port);
     }
@@ -117,7 +122,6 @@ pub(crate) struct KernelAbi<'a> {
     control: Option<&'static str>,
     args: Vec<XmlArg<'a>>,
     interfaces: Vec<usize>,
-    memories: BTreeMap<String, Vec<&'a KernelXmlPort>>,
 }
 
 struct XmlArg<'a> {
@@ -214,7 +218,6 @@ pub(crate) fn project_kernel_xml(kernel: &KernelXmlArgs) -> Result<KernelAbi<'_>
         .iter()
         .any(|arg| arg.axis.is_none())
         .then_some(S_AXI_NAME);
-    let memories = memory_interfaces(&kernel.ports)?;
     // XML and Vivado declare each physical bus at its first argument.
     // Shared masters have separate address registers, but two streams
     // cannot share a single ready/valid handshake.
@@ -230,23 +233,26 @@ pub(crate) fn project_kernel_xml(kernel: &KernelXmlArgs) -> Result<KernelAbi<'_>
                 arg.id, arg.source.name
             )));
         }
-        if let Some(previous) = owners.insert(arg.port.as_ref(), arg) {
-            if previous.is_mmap() && arg.is_mmap() {
-                continue;
-            }
+        // Shared masters inherit the first declaration. A conflicting stream
+        // names the immediately preceding binding in its diagnostic.
+        let (first, previous) = owners.entry(arg.port.as_ref()).or_insert((arg, arg));
+        if first.id == arg.id {
+            interfaces.push(arg.id);
+        } else if first.is_mmap() && arg.is_mmap() {
+            first.source.check_alias(arg.source)?;
+            *previous = arg;
+        } else {
             return Err(XilinxError::KernelXml(format!(
                 "physical port `{}` is bound to argument {} `{}` and argument {} `{}`; an AXI stream has one binding",
                 arg.port, previous.id, previous.source.name, arg.id, arg.source.name
             )));
         }
-        interfaces.push(arg.id);
     }
     Ok(KernelAbi {
         name: &kernel.top_name,
         control,
         args,
         interfaces,
-        memories,
     })
 }
 
@@ -277,11 +283,11 @@ impl KernelAbi<'_> {
             abi: self,
             params: HashMap::new(),
         };
-        for (port, aliases) in &self.memories {
-            let values = aliases
-                .iter()
-                .filter_map(|arg| requested.get(&arg.name))
-                .flatten();
+        for arg in self.args.iter().filter(|arg| arg.is_mmap()) {
+            let Some(values) = requested.get(&arg.source.name) else {
+                continue;
+            };
+            let port = arg.port.as_ref();
             let merged = buses.params.entry(port).or_default();
             for (key, value) in values {
                 if let Some((_, previous)) = merged.iter().find(|(k, _)| k == key) {
