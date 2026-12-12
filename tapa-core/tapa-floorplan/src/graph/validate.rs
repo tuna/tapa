@@ -2,7 +2,8 @@
 //! collision rejection, generated-RTL name reservation, memory-binding
 //! expectations, and interface-shape checks.
 
-use std::collections::{BTreeMap, HashMap};
+use std::borrow::Cow;
+use std::collections::{btree_map::Entry, BTreeMap, HashMap};
 
 use tapa_ir::port::{sanitize_array_name, sanitize_identifier_name};
 use tapa_ir::transforms::FlatProjection;
@@ -67,7 +68,7 @@ pub(super) fn validate_control_names(
         reserve_generated_name(
             &mut occupied,
             local_controller_instance_name(&canonical),
-            &format!("local controller for `{canonical}`"),
+            format!("local controller for `{canonical}`"),
         )?;
         let channels = [ControlChannel::Launch, ControlChannel::Reset]
             .into_iter()
@@ -76,7 +77,7 @@ pub(super) fn validate_control_names(
             reserve_generated_name(
                 &mut occupied,
                 control_pipeline_instance_name(&canonical, channel),
-                &format!("{channel:?} pipeline for `{canonical}`"),
+                format!("{channel:?} pipeline for `{canonical}`"),
             )?;
         }
     }
@@ -93,7 +94,7 @@ pub(super) fn validate_control_names(
                 reserve_generated_name(
                     &mut occupied,
                     name,
-                    &format!("upper controller for `{}`", scope.global_name),
+                    format!("upper controller for `{}`", scope.global_name),
                 )?;
             }
         }
@@ -103,14 +104,14 @@ pub(super) fn validate_control_names(
 
 /// Reserve the generated AXI pipeline instance names of one memory interface.
 pub(super) fn reserve_axi_pipeline_names(
-    occupied: &mut BTreeMap<String, OccupiedName>,
+    occupied: &mut OccupiedNames<'_>,
     interface: &MemoryInterface,
 ) -> Result<(), GraphError> {
     for (channel, _) in interface.channel_widths.enabled_channels() {
         reserve_generated_name(
             occupied,
             axi_pipeline_instance_name(&interface.endpoint, channel),
-            &format!(
+            format!(
                 "{channel:?} AXI pipeline for `{}`",
                 interface.endpoint.top_port
             ),
@@ -120,94 +121,81 @@ pub(super) fn reserve_axi_pipeline_names(
 }
 
 pub(super) fn reserve_generated_name(
-    occupied: &mut BTreeMap<String, OccupiedName>,
+    occupied: &mut OccupiedNames<'_>,
     generated: String,
-    owner: &str,
+    owner: impl Into<String>,
 ) -> Result<(), GraphError> {
-    if let Some(existing) = occupied.get(&generated) {
-        return Err(GraphError::GeneratedNameCollision {
-            generated,
-            existing: existing.description.clone(),
-        });
-    }
-    occupied.insert(
-        generated.clone(),
-        OccupiedName {
-            owner: generated,
-            description: owner.to_string(),
-        },
-    );
-    Ok(())
-}
-
-/// One claimed name: the logical object that owns it plus a user-facing
-/// description for collision diagnostics.
-#[derive(Debug, Clone)]
-pub(super) struct OccupiedName {
-    owner: String,
-    description: String,
-}
-
-/// Claim `name` for `owner`; the same logical object may occupy several
-/// spellings (canonical, sanitized, emitted `{name}_fifo`), but two different
-/// owners may never share one name.
-fn occupy(
-    occupied: &mut BTreeMap<String, OccupiedName>,
-    name: String,
-    owner: &str,
-    description: String,
-) -> Result<(), GraphError> {
-    match occupied.get(&name) {
-        Some(existing) if existing.owner != owner => Err(GraphError::NameConflict {
-            name,
-            first: existing.description.clone(),
-            second: description,
+    match occupied.entry(Cow::Owned(generated)) {
+        Entry::Occupied(entry) => Err(GraphError::GeneratedNameCollision {
+            generated: entry.key().to_string(),
+            existing: entry.get().description(),
         }),
-        Some(_) => Ok(()),
-        None => {
-            occupied.insert(
-                name,
-                OccupiedName {
-                    owner: owner.to_string(),
-                    description,
-                },
-            );
+        Entry::Vacant(entry) => {
+            entry.insert(NameOwner::Generated(owner.into()));
             Ok(())
         }
     }
 }
 
-/// Every name a build claims for placement and XDC matching, or the first
-/// collision between two different logical owners.
-pub(super) fn occupied_rtl_names(
-    top: &tapa_ir::Task,
-    vertices: &[Vertex],
-    co_located: &[CoLocatedInstance],
-) -> Result<BTreeMap<String, OccupiedName>, GraphError> {
-    // Owners carry a kind prefix because task, stream, and alias names live
-    // in one published namespace: a stream named like a vertex is a conflict,
-    // not shared ownership.
-    let mut occupied = BTreeMap::new();
+/// Placement, RTL and XDC share one namespace. Borrow the logical identity
+/// and render a diagnostic only when two different owners claim a spelling.
+#[derive(Clone, PartialEq, Eq)]
+pub(super) enum NameOwner<'a> {
+    Vertex(&'a str),
+    Stream(&'a str),
+    Alias(&'a str),
+    Generated(String),
+}
+
+type OccupiedNames<'a> = BTreeMap<Cow<'a, str>, NameOwner<'a>>;
+
+impl NameOwner<'_> {
+    fn description(&self) -> String {
+        match self {
+            Self::Vertex(name) => format!("placement vertex `{name}`"),
+            Self::Stream(name) => format!("stream `{name}`"),
+            Self::Alias(name) => format!("co-located RTL instance `{name}`"),
+            Self::Generated(owner) => owner.clone(),
+        }
+    }
+}
+
+/// A logical object can claim both its source spelling and its emitted name.
+pub(super) fn occupied_rtl_names<'a>(
+    top: &'a tapa_ir::Task,
+    vertices: &'a [Vertex],
+    co_located: &'a [CoLocatedInstance],
+) -> Result<OccupiedNames<'a>, GraphError> {
+    let mut occupied = OccupiedNames::new();
+    let mut claim = |name: &'a str, rtl: String, owner: NameOwner<'a>| {
+        for spelling in [Cow::Borrowed(name), Cow::Owned(rtl)] {
+            match occupied.entry(spelling) {
+                Entry::Occupied(entry) if entry.get() != &owner => {
+                    return Err(GraphError::NameConflict {
+                        name: entry.key().to_string(),
+                        first: entry.get().description(),
+                        second: owner.description(),
+                    })
+                }
+                Entry::Occupied(_) => (),
+                Entry::Vacant(entry) => {
+                    entry.insert(owner.clone());
+                }
+            }
+        }
+        Ok(())
+    };
     for vertex in vertices {
-        let description = || format!("placement vertex `{}`", vertex.name);
-        let owner = format!("vertex:{}", vertex.name);
-        occupy(&mut occupied, vertex.name.clone(), &owner, description())?;
-        occupy(
-            &mut occupied,
-            sanitize_identifier_name(&vertex.name),
-            &owner,
-            description(),
+        let name = &vertex.name;
+        claim(
+            name,
+            sanitize_identifier_name(name),
+            NameOwner::Vertex(name),
         )?;
     }
     for fifo in top.fifos.keys() {
-        let description = || format!("stream `{fifo}`");
-        let owner = format!("stream:{fifo}");
-        // Codegen names the instance with `sanitize_array_name`, which passes
-        // through anything that is not a well-formed `name[index]`. A stream
-        // whose name survives that with characters Verilog identifiers cannot
-        // carry produces RTL nothing downstream can reference — including the
-        // XDC cell patterns, which sanitize as identifiers. Reject it here,
-        // where the name is still known to be a stream.
+        // Codegen rewrites only a final array index. XDC needs the exact
+        // resulting spelling to be a legal Verilog identifier.
         let rtl = format!("{}_fifo", sanitize_array_name(fifo));
         if sanitize_identifier_name(&rtl) != rtl {
             return Err(GraphError::UnrepresentableStreamName {
@@ -215,24 +203,14 @@ pub(super) fn occupied_rtl_names(
                 rtl,
             });
         }
-        occupy(&mut occupied, fifo.clone(), &owner, description())?;
-        occupy(&mut occupied, rtl, &owner, description())?;
+        claim(fifo, rtl, NameOwner::Stream(fifo))?;
     }
     for alias in co_located {
-        // A FIFO's own co-location alias is the same logical object as the
-        // stream entry above, never an independent claimant.
-        if top.fifos.contains_key(&alias.name) {
-            continue;
+        let name = &alias.name;
+        // A FIFO's own co-location alias belongs to its stream.
+        if !top.fifos.contains_key(name) {
+            claim(name, sanitize_identifier_name(name), NameOwner::Alias(name))?;
         }
-        let description = || format!("co-located RTL instance `{}`", alias.name);
-        let owner = format!("alias:{}", alias.name);
-        occupy(&mut occupied, alias.name.clone(), &owner, description())?;
-        occupy(
-            &mut occupied,
-            sanitize_identifier_name(&alias.name),
-            &owner,
-            description(),
-        )?;
     }
     Ok(occupied)
 }

@@ -239,7 +239,7 @@ impl FloorGraphBuilder {
                 reserve_generated_name(
                     &mut occupied,
                     bridge.clone(),
-                    &format!("async mmap bridge for `{}`", interface.endpoint.top_port),
+                    format!("async mmap bridge for `{}`", interface.endpoint.top_port),
                 )?;
             }
         }
