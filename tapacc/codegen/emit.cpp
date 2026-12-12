@@ -15,6 +15,20 @@
 
 namespace tapa::cc {
 
+std::string ParameterType(const clang::ParmVarDecl* param,
+                          std::optional<uint32_t> frame) {
+  auto policy = param->getASTContext().getPrintingPolicy();
+  policy.SuppressTagKeyword = true;
+  auto type = param->getType();
+  if (!frame) return type.getAsString(policy);
+  const auto* pack = type->getAs<clang::PackExpansionType>();
+  if (pack) type = pack->getPattern();
+  // A type alias may include the reference, so its '&' has no source token.
+  return "tapa::aie::frame_t<" +
+         type.getNonReferenceType().getAsString(policy) + ", " +
+         std::to_string(*frame) + ">&" + (pack ? "..." : "");
+}
+
 void EmitDummyStreamRW(const clang::ParmVarDecl* param,
                        const TaskParameter& formal, CodeSink& out, bool qdma) {
   const auto kind = formal.kind;

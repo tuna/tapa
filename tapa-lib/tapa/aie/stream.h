@@ -483,7 +483,7 @@ struct frame_of<tapa::ostream<T>, N> {
   using type = oframe<T, N>;
 };
 template <typename Port, int N>
-using frame_t = typename frame_of<Port, N>::type;
+using frame_t = typename frame_of<std::remove_reference_t<Port>, N>::type;
 
 // The channels of an `istreams`/`ostreams` port, as the generated kernel
 // wrapper passes them.

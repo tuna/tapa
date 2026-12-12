@@ -698,7 +698,7 @@ void RewriteTreeFiles(const Program& program, SynthTarget default_target,
   for (const auto& [name, model] : program.tasks) {
     if (!model.is_template_spec || model.invoker == nullptr) continue;
     emit_after(model.invoker, "wrapper for template task", name,
-               GenerateWrapper(model, BackendFor(model.target, backends), ctx));
+               GenerateWrapper(model, BackendFor(model.target, backends)));
   }
   for (const auto& mover : program.movers)
     emit_after(mover.after, "mover", mover.task.name,

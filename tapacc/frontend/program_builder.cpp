@@ -948,8 +948,14 @@ Program ProgramBuilder::ViewFor(clang::ASTContext& ctx,
         signature.def = written;
         // Bind the pattern once to the names and unexpanded packs in
         // this TU. Only its wrapper uses the concrete parameter list.
-        if (pattern != visible.end())
+        if (pattern != visible.end()) {
           signature.parameters = TaskParameters(written);
+          for (unsigned i = 0; i < signature.parameters.size(); ++i) {
+            const auto frame = frame_sizes_.find({pattern->first, i});
+            if (frame != frame_sizes_.end())
+              signature.parameters[i].frame = frame->second.value;
+          }
+        }
       } else if (std::tie(model.target, model.name) <
                  std::tie(signature.target, signature.name)) {
         // Diagnostics use the first backend's first task.

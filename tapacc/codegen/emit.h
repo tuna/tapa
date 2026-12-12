@@ -1,6 +1,8 @@
 #ifndef TAPA_CODEGEN_EMIT_H_
 #define TAPA_CODEGEN_EMIT_H_
 
+#include <cstdint>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -13,6 +15,11 @@
 #include "frontend/program.h"
 
 namespace tapa::cc {
+
+// A concrete wrapper and its source function take the same port type.
+// Only an AI Engine frame changes the stream's portable spelling.
+std::string ParameterType(const clang::ParmVarDecl* param,
+                          std::optional<uint32_t> frame);
 
 // Emit dummy reads/writes (and peeks) of a stream port so a vendor compiler
 // does not optimize the port away. `qdma` selects the Vitis AXI-stream form

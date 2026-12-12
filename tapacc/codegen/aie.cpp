@@ -9,6 +9,7 @@
 #include "clang/AST/Stmt.h"
 #include "clang/AST/TypeLoc.h"
 
+#include "emit.h"
 #include "frontend/diag.h"
 #include "frontend/discover.h"
 
@@ -26,18 +27,12 @@ bool AieBackend::RewriteTaskFunc(const TaskModel& task, bool /*is_top*/,
   // The signature stub was captured before this runs, so the frame type
   // lands in the task's own variant only; every other variant keeps the
   // portable `tapa::istream<T>&` spelling.
-  for (unsigned index = 0; index < task.def->getNumParams(); ++index) {
-    const clang::ParmVarDecl* param = task.def->getParamDecl(index);
-    if (index >= task.parameters.size()) break;
-    const auto& frame = task.parameters[index].frame;
-    const clang::TypeSourceInfo* info = param->getTypeSourceInfo();
-    if (!frame || info == nullptr) continue;
-    const auto ref = info->getTypeLoc().getAs<clang::ReferenceTypeLoc>();
-    if (ref.isNull()) continue;
-    const clang::SourceRange stream = ref.getPointeeLoc().getSourceRange();
-    edits.InsertTextBefore(stream.getBegin(), "tapa::aie::frame_t<");
-    edits.InsertTextAfterToken(stream.getEnd(),
-                               ", " + std::to_string(*frame) + ">");
+  for (const auto* param : task.def->parameters()) {
+    const auto frame = task.Parameter(param).frame;
+    const auto* info = param->getTypeSourceInfo();
+    if (frame && info)
+      edits.ReplaceText(info->getTypeLoc().getSourceRange(),
+                        ParameterType(param, frame));
   }
   return true;
 }

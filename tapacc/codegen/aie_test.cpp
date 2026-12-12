@@ -135,6 +135,28 @@ TEST(AieTest, LeafFrameReachesTheGraphAndItsOwnVariant) {
       << "no HLS interface pragmas in the AI Engine variant: " << full;
 }
 
+TEST(AieTest, FramedTemplateAndWrapperShareTheStreamType) {
+  const auto run = Analyze("frame_alias", R"cpp(
+    template <class T>
+    using In = tapa::istream<T>&;
+    template <class T>
+    [[tapa::target("aie")]]
+    void Read([[tapa::frame(8)]] In<T> in) {
+      in.read();
+    }
+    void Top(tapa::istream<int>& src) { tapa::task().invoke(Read<int>, src); }
+  )cpp");
+  ASSERT_TRUE(run.ok) << (run.diags.empty() ? run.json : run.diags.front());
+  const auto& code = run.files.at("frame_alias.cpp");
+  EXPECT_NE(code.find("tapa::aie::frame_t<tapa::istream<T>, 8>& in"),
+            std::string::npos)
+      << code;
+  EXPECT_NE(code.find("tapa::aie::frame_t<tapa::istream<int>, 8>& in"),
+            std::string::npos)
+      << code;
+  EXPECT_NE(code.find("In<T> in) ;"), std::string::npos) << code;
+}
+
 TEST(AieTest, AnAsyncMmapGetsAMoverPerDirectionItsBodyUses) {
   const TreePipelineRun run = Analyze("memory", R"cpp(
     [[tapa::target("aie")]]

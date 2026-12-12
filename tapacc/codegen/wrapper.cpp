@@ -4,7 +4,6 @@
 #include <vector>
 
 #include "clang/AST/Decl.h"
-#include "clang/Basic/LangOptions.h"
 
 #include "code_sink.h"
 #include "emit.h"
@@ -12,13 +11,7 @@
 
 namespace tapa::cc {
 
-std::string GenerateWrapper(const TaskModel& task, const Backend& backend,
-                            clang::ASTContext& ctx) {
-  // Suppress the tag keyword ("class"/"struct") so the printed parameter types
-  // match the header the vendor toolchain sees.
-  clang::PrintingPolicy policy = ctx.getPrintingPolicy();
-  policy.SuppressTagKeyword = true;
-
+std::string GenerateWrapper(const TaskModel& task, const Backend& backend) {
   // The concrete signature, call and interface pragmas follow the same
   // parameter order. An upper task's wrapper is just its interface shell.
   const bool upper = task.level == TaskLevel::kUpper;
@@ -34,7 +27,8 @@ std::string GenerateWrapper(const TaskModel& task, const Backend& backend,
       }
     } else {
       const auto& name = formal.name;
-      params.push_back(param->getType().getAsString(policy) + " " + name);
+      const auto frame = task.IsAieKernel() ? formal.frame : std::nullopt;
+      params.push_back(ParameterType(param, frame) + " " + name);
       if (!upper) args.push_back(name);
     }
     backend.EmitPortPreamble({param, formal, task.level, false}, sink);
