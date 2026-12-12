@@ -3,11 +3,11 @@
 
 #include <map>
 #include <memory>
+#include <optional>
 #include <set>
 #include <string>
+#include <tuple>
 #include <vector>
-
-#include <optional>
 
 #include "clang/Basic/FileEntry.h"
 #include "clang/Basic/SourceLocation.h"
@@ -74,6 +74,10 @@ class IncludeRecorder : public clang::PPCallbacks {
       clang::SrcMgr::CharacteristicKind file_type) override;
 
  private:
+  bool Remember(const IncludeDirective& record);
+  std::set<std::tuple<unsigned, std::string, std::string, std::string, bool>>
+      sites_;
+  std::map<std::string, std::string> paths_;
   clang::SourceManager& sm_;
   std::vector<IncludeDirective>* log_;
 };

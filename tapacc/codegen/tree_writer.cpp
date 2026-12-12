@@ -31,7 +31,17 @@ std::string CanonicalPath(llvm::StringRef name) {
 
 IncludeRecorder::IncludeRecorder(clang::SourceManager& sm,
                                  std::vector<IncludeDirective>* log)
-    : sm_(sm), log_(log) {}
+    : sm_(sm), log_(log) {
+  for (const auto& record : *log_) Remember(record);
+}
+
+// A repeated header can resolve the same macro include differently.
+bool IncludeRecorder::Remember(const IncludeDirective& record) {
+  return sites_
+      .emplace(record.offset, record.writing_file, record.spelling,
+               record.resolved, record.angled)
+      .second;
+}
 
 void IncludeRecorder::InclusionDirective(
     clang::SourceLocation hash_loc, const clang::Token&,
@@ -43,8 +53,13 @@ void IncludeRecorder::InclusionDirective(
       sm_.getFileEntryRefForID(sm_.getFileID(hash_loc));
   if (!writing) return;  // built-in virtual buffers carry no file entry
 
+  const auto path = [&](llvm::StringRef name) -> const std::string& {
+    auto [it, fresh] = paths_.try_emplace(name.str());
+    if (fresh) it->second = CanonicalPath(name);
+    return it->second;
+  };
   IncludeDirective record;
-  record.writing_file = CanonicalPath(writing->getName());
+  record.writing_file = path(writing->getName());
   record.offset = sm_.getFileOffset(hash_loc);
   record.spelling = file_name.str();
   record.angled = is_angled;
@@ -55,20 +70,10 @@ void IncludeRecorder::InclusionDirective(
                               file_type == clang::SrcMgr::C_ExternCSystem;
   record.filename_range = filename_range;
   if (file) {
-    record.resolved = CanonicalPath(file->getName());
+    record.resolved = path(file->getName());
     record.resolved_entry = file;
   }
-  // A file entered again sights its directives again: keep the first
-  // sighting of each site. Two directives at different sites are two
-  // records, each with its own spelling to rewrite.
-  for (const IncludeDirective& seen : *log_) {
-    if (seen.writing_file == record.writing_file &&
-        seen.offset == record.offset && seen.spelling == record.spelling &&
-        seen.angled == record.angled && seen.resolved == record.resolved) {
-      return;
-    }
-  }
-  log_->push_back(std::move(record));
+  if (Remember(record)) log_->push_back(std::move(record));
 }
 
 std::map<std::string, clang::FileID> MirrorFiles(
@@ -106,48 +111,18 @@ std::map<std::string, clang::FileID> MirrorFiles(
 
 // ── Mirror layout ─────────────────────────────────────────────────────────
 
+// Match a directory boundary so "/a" never contains "/ab/main.cpp".
+static bool Under(llvm::StringRef root, llvm::StringRef path) {
+  return path.consume_front(root) && (root == "/" || path.starts_with("/"));
+}
+
 std::string TreeLayout::SrcRoot(const std::vector<std::string>& main_files) {
   assert(!main_files.empty());
-  // The root is a directory, so the file names never participate: reduce
-  // every input to its parent's components and keep the shared prefix.
-  // Canonical absolute paths have no "." or ".." components, so a plain
-  // split matches llvm::sys::path::components without its iterator dance.
-  std::vector<std::vector<std::string>> dirs;
-  dirs.reserve(main_files.size());
-  for (const std::string& file : main_files) {
-    std::vector<std::string> parts;
-    llvm::StringRef parent =
-        llvm::sys::path::parent_path(file, llvm::sys::path::Style::native);
-    if (parent.starts_with("/")) parts.emplace_back("/");
-    llvm::SmallVector<llvm::StringRef, 16> pieces;
-    parent.split(pieces, '/');
-    for (const llvm::StringRef piece : pieces) {
-      if (!piece.empty() && piece != ".") parts.emplace_back(piece.str());
-    }
-    dirs.push_back(std::move(parts));
-  }
-  size_t count = dirs.front().size();
-  for (const std::vector<std::string>& parts : dirs) {
-    count = std::min(count, parts.size());
-  }
-  size_t shared = 0;
-  while (shared < count) {
-    bool equal = true;
-    for (const std::vector<std::string>& parts : dirs) {
-      equal = equal && parts[shared] == dirs.front()[shared];
-    }
-    if (!equal) break;
-    ++shared;
-  }
-  llvm::SmallString<256> root;
-  for (size_t i = 0; i < shared; ++i) {
-    if (dirs.front()[i] == "/") {
-      root = "/";
-    } else {
-      llvm::sys::path::append(root, dirs.front()[i]);
-    }
-  }
-  return root.str().str();
+  auto root = llvm::sys::path::parent_path(main_files.front());
+  for (const auto& file : main_files)
+    while (!root.empty() && !Under(root, file))
+      root = llvm::sys::path::parent_path(root);
+  return root.str();
 }
 
 TreeLayout::TreeLayout(std::string src_root) : src_root_(std::move(src_root)) {
@@ -157,12 +132,7 @@ TreeLayout::TreeLayout(std::string src_root) : src_root_(std::move(src_root)) {
 }
 
 bool TreeLayout::InRoot(llvm::StringRef abs_path) const {
-  // A raw string prefix would swallow "/ab" under root "/a"
-  // (replace_path_prefix does exactly that), so test the boundary here.
-  if (!abs_path.starts_with(src_root_)) return false;
-  if (src_root_ == "/") return true;
-  return abs_path.size() > src_root_.size() &&
-         abs_path[src_root_.size()] == '/';
+  return Under(src_root_, abs_path);
 }
 
 std::string TreeLayout::InRootKey(llvm::StringRef abs_path) const {
