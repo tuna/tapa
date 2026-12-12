@@ -211,8 +211,9 @@ impl TaskGraph {
     /// names within a task, an invocation of an undeclared task, a cycle in
     /// the task hierarchy, an invalid invoke-site constant, an argument bound
     /// to a port its child lacks or to an incompatible parent-scope port/FIFO,
-    /// a stream with duplicate readers or writers or mismatched element
-    /// widths, an AI Engine stream that does not carry whole 32-bit words,
+    /// a stream with duplicate readers or writers, contradictory endpoint
+    /// references or mismatched element widths, an AI Engine stream that
+    /// does not carry whole 32-bit words,
     /// a zero-width port, a stream of depth 0, a misplaced ring or one whose
     /// slot count is not a nonzero power of two, an `async_mmap`
     /// element that is not a power of two of at least 8 bits, or a stream
@@ -426,14 +427,11 @@ impl TaskGraph {
                         ),
                     ));
                 }
-                // Record a binding even when this end moves elements, or
-                // when a forwarded stream has no local FIFO declaration.
-                let frame = frames[child].get(port).filter(|_| {
-                    fifo.and_then(|fifo| fifo.endpoint(role))
-                        .is_some_and(|end| end.0 == child && end.1 as usize == index)
-                });
+                // The invocation owns the binding. Endpoint metadata may be
+                // incomplete, but cannot change which ports exchange frames.
                 let (producer, consumer) = channels.entry(stream).or_insert((None, None));
-                if role.select(producer, consumer).replace(frame).is_some() {
+                let slot = role.select(producer, consumer);
+                if slot.replace((child, index, port)).is_some() {
                     let action = role.select("produced", "consumed");
                     return Err(ParseError::Schema {
                         path: format!("tasks.{task_name}.tasks.{child}[{index}].args.{port}"),
@@ -444,7 +442,28 @@ impl TaskGraph {
                 }
             }
             for (stream, (producer, consumer)) in channels {
-                if let (Some(a), Some(b)) = (producer.flatten(), consumer.flatten()) {
+                let fifo = task.fifos.get(stream);
+                let frame = |binding, role: EndpointRole| {
+                    let Some((child, index, port)) = binding else {
+                        return Ok(None);
+                    };
+                    if let Some(end) = fifo.and_then(|fifo| fifo.endpoint(role)) {
+                        if end.0 != child || end.1 as usize != index {
+                            let field = role.select("produced_by", "consumed_by");
+                            return Err(ParseError::Schema {
+                                path: format!("tasks.{task_name}.fifos.{stream}.{field}"),
+                                message: format!(
+                                    "stream `{stream}` names `{}[{}]` as its endpoint, but is bound \
+                                     to `{child}[{index}].{port}`", end.0, end.1
+                                ),
+                            });
+                        }
+                    }
+                    Ok(frames[child].get(port).copied())
+                };
+                let writer = frame(producer, EndpointRole::Producer)?;
+                let reader = frame(consumer, EndpointRole::Consumer)?;
+                if let (Some(a), Some(b)) = (writer, reader) {
                     if a != b {
                         return Err(error(
                             stream,
@@ -1527,6 +1546,21 @@ mod tests {
             "stream `q` of task `T` cannot be a frame channel: its producer moves frames of 8 \
              elements and its consumer frames of 4",
         );
+        // Missing metadata cannot hide an incompatible frame. An
+        // explicit endpoint must identify the instance that binds it.
+        let mut partial = pair(writer(), reader(), "hls");
+        partial["T"]["fifos"]["q"]["consumed_by"] = Value::Null;
+        check(partial.clone()).expect("matching frames with partial metadata");
+        partial["Dst"]["ports"][0]["frame"] = json!(4);
+        rejects(partial, "consumer frames of 4");
+        let mut stale = pair(writer(), reader(), "hls");
+        stale["T"]["fifos"]["q"]["produced_by"] = json!(["Src", 1]);
+        reject(
+            &hls("T", stale),
+            "tasks.T.fifos.q.produced_by",
+            "bound to `Src[0].out`",
+        );
+
         // A PL frame port at a PLIO gets its channel in the PL kernel's top.
         check(pair(writer(), port("in", "istream"), "aie")).expect("PL view into a PLIO");
 
