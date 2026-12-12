@@ -370,9 +370,7 @@ fn run_pump(api: &Api, gmio: &GmioApi, device: &Owned, pump: &Pump) -> Result<()
         0,
         &format!("the buffer of GMIO `{}`", pump.gmio.name),
     )?;
-    // SAFETY: XRT maps `bytes` bytes for the buffer's life.
-    let frame = unsafe { std::slice::from_raw_parts_mut(map.cast::<u8>(), bytes) };
-
+    let map = map.cast::<u8>();
     let transfer = |direction| -> Result<()> {
         // SAFETY: live device and buffer; a valid C string.
         let rc = unsafe {
@@ -395,32 +393,41 @@ fn run_pump(api: &Api, gmio: &GmioApi, device: &Owned, pump: &Pump) -> Result<()
         let rc = unsafe { (api.bo_sync)(bo.raw(), direction, bytes, 0) };
         check(rc, &format!("sync the buffer of GMIO `{}`", pump.gmio.name))
     };
-    loop {
-        if pump.gmio.input {
+    // The host owns the mapping only between completed transfers.
+    if pump.gmio.input {
+        // SAFETY: XRT mapped this entire buffer for the pump. Initialize
+        // it before the first mutable slice, even if the host stops early.
+        unsafe { map.write_bytes(0, bytes) };
+        loop {
+            // SAFETY: no DMA is pending and fill releases the slice before sync.
+            let frame = unsafe { std::slice::from_raw_parts_mut(map, bytes) };
             if !pump.frames.fill(frame)? {
-                return Ok(());
+                break;
             }
             sync(SYNC_TO_DEVICE)?;
             transfer(SYNC_GMIO_TO_AIE)?;
-        } else {
-            while pump.idle.load(Ordering::Acquire) {
-                if pump.frames.stopped() {
-                    return Ok(());
-                }
-                std::thread::sleep(POLL);
-            }
+        }
+    } else {
+        while pump
+            .frames
+            .until(|| Ok(!pump.idle.load(Ordering::Acquire)))?
+        {
             transfer(SYNC_AIE_TO_GMIO)?;
             if pump.drain.swap(false, Ordering::AcqRel) {
                 pump.idle.store(true, Ordering::Release);
                 continue;
             }
             sync(SYNC_FROM_DEVICE)?;
+            // SAFETY: sync initialized this frame. Drain finishes before
+            // the next transfer can write the mapping.
+            let frame = unsafe { std::slice::from_raw_parts(map, bytes) };
             if !pump.frames.drain(frame)? {
-                return Ok(());
+                break;
             }
             pump.delivered.fetch_add(1, Ordering::AcqRel);
         }
     }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -496,6 +503,17 @@ mod tests {
             beat_words: 4.try_into().unwrap(),
             transfer_words: 4.try_into().unwrap(),
         }
+    }
+
+    #[test]
+    fn a_stopped_output_posts_no_more_transfers() {
+        let fake = Fake::leak();
+        let top = device(fake, vec![port(false)]);
+        let pump = &top.pumps[0];
+        pump.idle.store(false, Ordering::Release);
+        pump.frames.stop();
+        run_pump(&API, &GMIO, &top.graph.device, pump).expect("stopped");
+        assert_eq!(fake.count("sync_bo_nb"), 0);
     }
 
     #[test]
