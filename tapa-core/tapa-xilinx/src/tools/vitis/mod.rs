@@ -2,6 +2,7 @@
 
 use crate::ToolValue;
 use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
 
 use camino::{Utf8Path, Utf8PathBuf};
 use tapa_ir::ClockPeriod;
@@ -261,16 +262,38 @@ impl ResolvedJob {
     }
 }
 
+fn aie_sidecars(xo: &Path) -> std::result::Result<[PathBuf; 4], &'static str> {
+    let parent = xo.parent().ok_or("XO path has no parent directory")?;
+    let stem = xo.file_stem().ok_or("XO path has no file stem")?;
+    // Append to the literal stem: replacing the extension of "..xo"
+    // can otherwise produce the parent directory "..".
+    Ok([
+        ".libadf.a",
+        ".aie.cfg",
+        ".aie_control.xo",
+        ".aie_control.so",
+    ]
+    .map(|suffix| {
+        let mut name = stem.to_owned();
+        name.push(suffix);
+        parent.join(name)
+    }))
+}
+
+/// Clear the previous graph and controller after publishing a new XO.
+/// Return the graph, connectivity and PL controller paths the linker reads.
+pub fn reset_aie_sidecars(xo: &Path) -> std::io::Result<[PathBuf; 3]> {
+    let [graph, config, controller, legacy] = aie_sidecars(xo).map_err(std::io::Error::other)?;
+    for path in [&graph, &config, &controller, &legacy] {
+        remove_stale_output(path)?;
+    }
+    Ok([graph, config, controller])
+}
+
 fn discover_aie_inputs(xo: &Utf8Path, platform: &str) -> Result<Option<AieInputs>> {
-    let parent = xo
-        .parent()
-        .ok_or_else(|| XilinxError::VitisLink("XO path has no parent directory".into()))?;
-    let stem = xo
-        .file_stem()
-        .ok_or_else(|| XilinxError::VitisLink("XO path has no file stem".into()))?;
-    let libadf = parent.join(format!("{stem}.libadf.a"));
-    let config = parent.join(format!("{stem}.aie.cfg"));
-    let pl_control = parent.join(format!("{stem}.aie_control.xo"));
+    let [libadf, config, pl_control, _] = aie_sidecars(xo.as_std_path())
+        .map_err(|message| XilinxError::VitisLink(message.into()))?
+        .map(crate::util::utf8);
     if !libadf.exists() && !config.exists() && !pl_control.exists() {
         return Ok(None);
     }
@@ -634,11 +657,11 @@ fn append_tool_text(first: &mut String, second: &str) {
     first.push_str(second);
 }
 
-fn remove_stale_output(path: &Utf8Path) -> Result<()> {
+fn remove_stale_output(path: impl AsRef<Path>) -> std::io::Result<()> {
     match fs_err::remove_file(path) {
         Ok(()) => Ok(()),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(error) => Err(error.into()),
+        Err(error) => Err(error),
     }
 }
 

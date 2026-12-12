@@ -408,17 +408,6 @@ pub fn arguments_json(graph: &Graph, partition: &AiePartition) -> Result<String>
         .map_err(|e| CliError::Report(format!("cannot serialize the argument list: {e}")))
 }
 
-/// The AI Engine sidecars of a packaged `.xo`: `<name>.libadf.a` and
-/// `<name>.aie.cfg` next to `<name>.xo`.
-pub fn sidecars(xo: &Path) -> (std::path::PathBuf, std::path::PathBuf) {
-    (xo.with_extension("libadf.a"), xo.with_extension("aie.cfg"))
-}
-
-/// The PL control-kernel sidecar used on VCK5000.
-pub fn pl_control_sidecar(xo: &Path) -> std::path::PathBuf {
-    xo.with_extension("aie_control.xo")
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

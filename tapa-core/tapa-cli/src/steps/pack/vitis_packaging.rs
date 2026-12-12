@@ -11,7 +11,7 @@
 //! [`super::apply_pack_overlays`], shared with the other pack flows.
 
 use camino::Utf8PathBuf;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use tapa_ir::{AiePartition, ClockPeriod, Design, Graph, WorkState};
 // Share the M-AXI suffix vocabulary with the other protocol readers.
 use tapa_protocol::{axi_subport_from_suffix, m_axi_suffixes, M_AXI_PREFIX};
@@ -54,16 +54,9 @@ pub(super) fn pack_vitis(args: &PackArgs, ctx: &CliContext, state: &WorkState) -
     let xo = enforce_xo_suffix(args.output.as_ref());
     ctx.with_tool_runner(|runner| {
         package_prepared_vitis_rtl(runner, state, projected.as_ref(), &hdl_dir, &xo, Some(work))?;
-        if let Some(partition) = write_aie_sidecars(work, state, partition, &xo)? {
+        if let Some((output, run_forever)) = write_aie_sidecars(work, state, partition, &xo)? {
             let platform = state.flow.platform.as_deref().unwrap_or_default();
-            write_aie_pl_control(
-                runner,
-                work,
-                platform,
-                target_mhz,
-                partition.run_forever,
-                &xo,
-            )?;
+            write_aie_pl_control(runner, work, platform, target_mhz, run_forever, &output)?;
         }
         Ok(())
     })
@@ -466,27 +459,6 @@ fn is_report_table_rule(line: &str) -> bool {
     !line.is_empty() && line.starts_with('+') && line.chars().all(|c| c == '+' || c == '-')
 }
 
-fn remove_aie_control(xo: &Path) -> Result<()> {
-    for path in [
-        crate::aie::pl_control_sidecar(xo),
-        xo.with_extension("aie_control.so"),
-    ] {
-        if path.exists() {
-            fs_err::remove_file(path)?;
-        }
-    }
-    Ok(())
-}
-
-fn remove_aie_sidecars(xo: &Path) -> Result<()> {
-    for path in <[_; 2]>::from(crate::aie::sidecars(xo)) {
-        if path.exists() {
-            fs_err::remove_file(path)?;
-        }
-    }
-    remove_aie_control(xo)
-}
-
 /// The VCK5000's PL controller, built for the graph `tapa synth` compiled:
 /// a `run_forever` one restarts its buffers too at each start.
 fn write_aie_pl_control(
@@ -495,13 +467,9 @@ fn write_aie_pl_control(
     platform: &str,
     target_mhz: u32,
     run_forever: bool,
-    xo: &Path,
+    output: &Path,
 ) -> Result<()> {
     use tapa_xilinx::tools::aie::pl_control;
-    if !pl_control::required(platform) {
-        return Ok(());
-    }
-    let output = crate::aie::pl_control_sidecar(xo);
     let graph_dir = crate::aie::dir(work_dir, "hw");
     let tiles = pl_control::control_tiles(&graph_dir)?;
     let reset = if run_forever {
@@ -511,7 +479,7 @@ fn write_aie_pl_control(
     };
     // A failed v++ may leave a partial file. Keep it out of the paths
     // that link discovers, including when repacking an existing design.
-    let staging = tempfile::tempdir_in(xo.parent().unwrap_or_else(|| Path::new(".")))?;
+    let staging = tempfile::tempdir_in(output.parent().unwrap_or_else(|| Path::new(".")))?;
     let job = pl_control::AiePlControlJob::builder()
         .platform(platform.to_string())
         .target_mhz(target_mhz)
@@ -527,23 +495,20 @@ fn write_aie_pl_control(
             "v++ did not produce an AI Engine PL controller".into(),
         ));
     }
-    fs_err::rename(&job.output, &output)?;
+    fs_err::rename(&job.output, output)?;
     log::info!("AI Engine PL control: {}", output.display());
     Ok(())
 }
 
-/// Copy the AI Engine graph `tapa synth` compiled next to the `.xo` as
-/// `<name>.libadf.a`, with its link connectivity as `<name>.aie.cfg`;
-/// returns the partition packaged, if any.
+/// Publish the AI Engine graph and connectivity beside the XO. A graph
+/// with PL control also needs a controller built for its restart policy.
 fn write_aie_sidecars(
     work_dir: &Path,
     state: &WorkState,
     partition: Option<AiePartition>,
     xo: &Path,
-) -> Result<Option<AiePartition>> {
-    // The PL kernel has changed. Discard the previous graph and its
-    // tile-specific controller before installing any new sidecar.
-    remove_aie_sidecars(xo)?;
+) -> Result<Option<(PathBuf, bool)>> {
+    let [libadf_out, cfg_out, controller] = tapa_xilinx::tools::vitis::reset_aie_sidecars(xo)?;
     let Some(partition) = partition else {
         return Ok(None);
     };
@@ -561,7 +526,6 @@ fn write_aie_sidecars(
             path: libadf.into(),
         });
     }
-    let (libadf_out, cfg_out) = crate::aie::sidecars(xo);
     let platform = state.flow.platform.as_deref().unwrap_or_default();
     let control = tapa_xilinx::tools::aie::pl_control::required(platform);
     fs_err::copy(&libadf, &libadf_out)?;
@@ -574,7 +538,7 @@ fn write_aie_sidecars(
         libadf_out.display(),
         cfg_out.display()
     );
-    Ok(Some(partition))
+    Ok(control.then_some((controller, partition.run_forever)))
 }
 
 #[cfg(test)]
@@ -672,93 +636,76 @@ mod tests {
         state
     }
 
-    fn write_sidecars(work: &Path, state: &WorkState, xo: &Path) -> Result<Option<AiePartition>> {
+    fn write_sidecars(
+        work: &Path,
+        state: &WorkState,
+        xo: &Path,
+    ) -> Result<Option<(PathBuf, bool)>> {
         write_aie_sidecars(work, state, crate::aie::partition(state)?, xo)
-    }
-
-    fn write_stale_sidecars(xo: &Path) {
-        let (libadf, cfg) = crate::aie::sidecars(xo);
-        fs_err::write(libadf, "stale graph").expect("write stale graph");
-        fs_err::write(cfg, "stale connectivity").expect("write stale connectivity");
-        fs_err::write(crate::aie::pl_control_sidecar(xo), "stale control")
-            .expect("write stale control");
-        fs_err::write(xo.with_extension("aie_control.so"), "stale APU control")
-            .expect("write stale APU control");
-    }
-
-    fn assert_no_aie_control(xo: &Path) {
-        assert!(!crate::aie::pl_control_sidecar(xo).exists());
-        assert!(!xo.with_extension("aie_control.so").exists());
     }
 
     #[test]
     fn aie_sidecars_require_a_current_graph_and_remove_stale_outputs() {
-        for skip_aie in [false, true] {
-            let dir = tempfile::tempdir().expect("tempdir");
-            let xo = dir.path().join("k.xo");
-            write_stale_sidecars(&xo);
-            let state = aie_state(skip_aie);
-            let result = write_sidecars(dir.path(), &state, &xo);
-            if skip_aie {
-                assert!(result.expect("intentional skip").is_none());
-            } else {
-                assert!(matches!(result, Err(CliError::MissingState { .. })));
+        for (state, missing) in [
+            (pl_only_state(), false),
+            (aie_state(true), false),
+            (aie_state(false), true),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let xo = dir.path().join("..xo");
+            let paths = ["libadf.a", "aie.cfg", "aie_control.xo", "aie_control.so"]
+                .map(|suffix| dir.path().join(format!("..{suffix}")));
+            for path in &paths {
+                fs_err::write(path, "stale").unwrap();
             }
-            let (libadf, cfg) = crate::aie::sidecars(&xo);
-            assert!(!libadf.exists() && !cfg.exists(), "stale sidecars remain");
-            assert_no_aie_control(&xo);
+            let result = write_sidecars(dir.path(), &state, &xo);
+            if missing {
+                assert!(matches!(result, Err(CliError::MissingState { .. })));
+            } else {
+                assert!(result.unwrap().is_none());
+            }
+            assert!(paths.iter().all(|p| !p.exists()));
         }
+    }
 
-        let dir = tempfile::tempdir().expect("tempdir");
-        let xo = dir.path().join("k.xo");
-        write_stale_sidecars(&xo);
-        let state = pl_only_state();
-        assert!(write_sidecars(dir.path(), &state, &xo)
-            .expect("PL-only package")
-            .is_none());
-        let (libadf, cfg) = crate::aie::sidecars(&xo);
-        assert!(!libadf.exists() && !cfg.exists(), "stale sidecars remain");
-        assert_no_aie_control(&xo);
+    fn current_aie_graph() -> (tempfile::TempDir, PathBuf) {
+        let dir = tempfile::tempdir().unwrap();
+        let graph_dir = dir.path().join("aie").join("hw");
+        fs_err::create_dir_all(&graph_dir).unwrap();
+        fs_err::write(graph_dir.join("libadf.a"), "current graph").unwrap();
+        let xo = dir.path().join("k.v1.xo");
+        (dir, xo)
     }
 
     #[test]
     fn aie_sidecars_copy_the_current_graph() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let graph_dir = dir.path().join("aie").join("hw");
-        fs_err::create_dir_all(&graph_dir).expect("create graph directory");
-        fs_err::write(graph_dir.join("libadf.a"), "current graph").expect("write graph");
-        let xo = dir.path().join("k.xo");
+        let (dir, xo) = current_aie_graph();
         let state = aie_state(false);
-        assert!(write_sidecars(dir.path(), &state, &xo)
-            .expect("package graph")
-            .is_some());
-        let (libadf, cfg) = crate::aie::sidecars(&xo);
+        let cfg = xo.with_extension("aie.cfg");
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(dir.path().join("missing"), &cfg).unwrap();
+        assert!(write_sidecars(dir.path(), &state, &xo).unwrap().is_none());
+        assert!(!dir.path().join("missing").exists());
         assert_eq!(
-            fs_err::read_to_string(libadf).expect("read graph"),
+            fs_err::read_to_string(xo.with_extension("libadf.a")).unwrap(),
             "current graph"
         );
-        assert_eq!(
-            fs_err::read_to_string(cfg).expect("read connectivity"),
-            "[connectivity]
-"
-        );
+        assert_eq!(fs_err::read_to_string(&cfg).unwrap(), "[connectivity]\n");
     }
 
     #[test]
     fn vck5000_sidecars_include_pl_control_connectivity() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let graph_dir = dir.path().join("aie").join("hw");
-        fs_err::create_dir_all(&graph_dir).expect("create graph directory");
-        fs_err::write(graph_dir.join("libadf.a"), "current graph").expect("write graph");
-        let xo = dir.path().join("k.xo");
+        let (dir, xo) = current_aie_graph();
         let mut state = aie_state(false);
         state.flow.platform = Some("xilinx_vck5000_gen4x8_qdma_2_202220_1".into());
-        write_stale_sidecars(&xo);
-        assert!(write_sidecars(dir.path(), &state, &xo)
-            .expect("package graph")
-            .is_some());
-        assert_no_aie_control(&xo);
-        let (_, cfg) = crate::aie::sidecars(&xo);
+        let cfg = xo.with_extension("aie.cfg");
+        let control = xo.with_extension("aie_control.xo");
+        fs_err::write(&control, "stale").unwrap();
+        let (output, _) = write_sidecars(dir.path(), &state, &xo)
+            .unwrap()
+            .expect("PL control");
+        assert_eq!(output, control);
+        assert!(!control.exists());
         assert_eq!(
             fs_err::read_to_string(cfg).expect("read connectivity"),
             "[connectivity]\n\
