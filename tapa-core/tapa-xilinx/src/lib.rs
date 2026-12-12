@@ -46,6 +46,7 @@ pub mod platform;
 pub mod runtime;
 pub mod tools;
 mod util;
+pub use util::open_archive;
 
 pub use runtime::value::ToolValue;
 

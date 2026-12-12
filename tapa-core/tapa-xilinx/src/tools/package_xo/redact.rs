@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 use std::fs::File;
-use std::io::{BufReader, BufWriter, Read, Seek, Write};
+use std::io::{BufWriter, Read, Seek, Write};
 
 use camino::{Utf8Path, Utf8PathBuf};
 
@@ -187,7 +187,7 @@ pub(super) fn rewrite_xo(path: &Utf8Path, reports: &[(Utf8PathBuf, String)]) -> 
     };
     let file = File::open(&target)?;
     let permissions = file.metadata()?.permissions();
-    let mut archive = zip::ZipArchive::new(BufReader::new(file)).map_err(|e| {
+    let mut archive = crate::open_archive(&file).map_err(|e| {
         XilinxError::XoRedaction(format!("cannot open `{path}` as a zip archive: {e}"))
     })?;
     let mut entries = BTreeMap::new();
@@ -249,6 +249,7 @@ pub(super) fn rewrite_xo(path: &Utf8Path, reports: &[(Utf8PathBuf, String)]) -> 
         })?
         .flush()?;
     drop(archive);
+    drop(file);
 
     // Report bundles are shared build outputs. Standalone redaction keeps
     // the original mode instead of inheriting NamedTempFile's private mode.

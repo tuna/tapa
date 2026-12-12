@@ -7,9 +7,9 @@
 //! Xilinx tooling.
 
 use camino::Utf8PathBuf;
-use quick_xml::events::Event;
+use quick_xml::events::{BytesStart, Event};
 use quick_xml::Reader;
-use std::io::Read;
+use std::io::{Cursor, Read, Seek};
 use tapa_ir::ClockPeriod;
 
 use crate::error::{Result, XilinxError};
@@ -20,25 +20,36 @@ pub struct DeviceInfo {
     pub clock_period: ClockPeriod,
 }
 
-/// Local-name helper: strips any namespace prefix.
-fn local_name(qname: &str) -> &str {
-    qname.rsplit_once(':').map_or(qname, |(_, n)| n)
+fn invalid(detail: impl Into<String>) -> XilinxError {
+    XilinxError::DeviceConfig {
+        path: Utf8PathBuf::new(),
+        detail: detail.into(),
+    }
+}
+
+fn first_element<'a>(xml: &'a [u8], name: &str) -> Result<Option<BytesStart<'a>>> {
+    let mut reader = Reader::from_reader(xml);
+    loop {
+        match reader.read_event()? {
+            Event::Eof => return Ok(None),
+            Event::Start(e) | Event::Empty(e) if e.local_name().as_ref() == name => {
+                return Ok(Some(e))
+            }
+            _ => {}
+        }
+    }
 }
 
 /// Extract an attribute value by its local name.
-fn attr_value(e: &quick_xml::events::BytesStart<'_>, name: &str) -> Result<Option<String>> {
+fn attr_value(e: &BytesStart<'_>, name: &str) -> Result<Option<String>> {
     for attr in e.attributes() {
-        let attr = attr.map_err(|err| XilinxError::DeviceConfig {
-            path: Utf8PathBuf::new(),
-            detail: format!("cannot parse an attribute of the .hpfm platform XML: {err}"),
-        })?;
-        let key: &str = attr.key.as_ref();
-        if local_name(key) == name {
-            let val = attr
-                .normalized_value(quick_xml::XmlVersion::Implicit1_0)
-                .map_err(XilinxError::Xml)?
-                .to_string();
-            return Ok(Some(val));
+        let attr =
+            attr.map_err(|e| invalid(format!("cannot parse a platform XML attribute: {e}")))?;
+        if attr.key.local_name().as_ref() == name {
+            return Ok(Some(
+                attr.normalized_value(quick_xml::XmlVersion::Implicit1_0)?
+                    .into_owned(),
+            ));
         }
     }
     Ok(None)
@@ -59,25 +70,19 @@ pub fn parse_hpfm_xml(xml: &[u8]) -> Result<DeviceInfo> {
 
 fn read_device(xml: &[u8], clock_override: Option<ClockPeriod>) -> Result<DeviceInfo> {
     let mut reader = Reader::from_reader(xml);
-    reader.config_mut().trim_text(true);
-
-    let mut buf = Vec::new();
     let mut part_num: Option<String> = None;
     let mut default_clock: Option<String> = None;
     let mut periods: std::collections::BTreeMap<String, String> = std::collections::BTreeMap::new();
     let mut in_platform_info = false;
 
     loop {
-        match reader.read_event_into(&mut buf) {
-            Err(e) => {
-                return Err(XilinxError::DeviceConfig {
-                    path: Utf8PathBuf::new(),
-                    detail: format!("cannot parse the .hpfm platform XML: {e}"),
-                });
-            }
-            Ok(Event::Eof) => break,
-            Ok(Event::Start(ref e) | Event::Empty(ref e)) => {
-                let name = local_name(e.name().0);
+        match reader
+            .read_event()
+            .map_err(|e| invalid(format!("cannot parse the .hpfm platform XML: {e}")))?
+        {
+            Event::Eof => break,
+            Event::Start(ref e) | Event::Empty(ref e) => {
+                let name = e.local_name().into_inner();
                 if name == "platformInfo" {
                     in_platform_info = true;
                 } else if in_platform_info {
@@ -99,28 +104,17 @@ fn read_device(xml: &[u8], clock_override: Option<ClockPeriod>) -> Result<Device
                     }
                 }
             }
-            Ok(Event::End(ref e)) => {
-                let name = local_name(e.name().0);
-                if name == "platformInfo" {
-                    in_platform_info = false;
-                }
-            }
-            Ok(_) => {}
+            Event::End(e) if e.local_name().as_ref() == "platformInfo" => in_platform_info = false,
+            _ => {}
         }
-        buf.clear();
     }
-
-    let invalid = |detail: String| XilinxError::DeviceConfig {
-        path: Utf8PathBuf::new(),
-        detail,
-    };
-    let part_num = part_num
-        .ok_or_else(|| invalid("the platform XML does not declare a part number".into()))?;
+    let part_num =
+        part_num.ok_or_else(|| invalid("the platform XML does not declare a part number"))?;
     let default = default_clock.as_deref().unwrap_or("0");
     let period = periods
         .get(default)
         .or_else(|| periods.get("0"))
-        .ok_or_else(|| invalid("the platform XML does not declare a clock period".into()))?;
+        .ok_or_else(|| invalid("the platform XML does not declare a clock period"))?;
     // Only the selected clock is a kernel target. An explicit override
     // takes precedence over the platform's default.
     let clock_period = clock_override
@@ -136,42 +130,39 @@ fn read_device(xml: &[u8], clock_override: Option<ClockPeriod>) -> Result<Device
 /// Parse an `.xpfm`-adjacent ZIP (`.xsa` / `.dsa`) that holds one
 /// `.hpfm` XML entry.
 pub fn parse_xpfm(bytes: &[u8]) -> Result<DeviceInfo> {
-    parse_hpfm_xml(&archive_hpfm(bytes)?)
+    parse_hpfm_xml(&archive_hpfm(Cursor::new(bytes))?)
 }
 
 /// The `.hpfm` XML entry of a platform archive (`.xsa` / `.dsa`).
-fn archive_hpfm(bytes: &[u8]) -> Result<Vec<u8>> {
-    let mut archive = zip::ZipArchive::new(std::io::Cursor::new(bytes)).map_err(|e| {
-        XilinxError::DeviceConfig {
-            path: Utf8PathBuf::new(),
-            detail: format!("cannot open the platform archive: {e}"),
-        }
-    })?;
-
-    let hpfm_idx = (0..archive.len()).find(|&i| {
-        archive
-            .by_index(i)
-            .is_ok_and(|e| e.name().is_ok_and(|n| n.ends_with(".hpfm")))
-    });
-    let Some(idx) = hpfm_idx else {
-        return Err(XilinxError::DeviceConfig {
-            path: Utf8PathBuf::new(),
-            detail: "the platform archive contains no .hpfm entry".into(),
-        });
-    };
-    let mut entry = archive
-        .by_index(idx)
-        .map_err(|e| XilinxError::DeviceConfig {
-            path: Utf8PathBuf::new(),
-            detail: format!("cannot read the .hpfm entry: {e}"),
-        })?;
-    #[allow(
-        clippy::cast_possible_truncation,
-        reason = "ZIP entry sizes always fit in usize on target platforms"
-    )]
-    let mut xml = Vec::with_capacity(entry.size() as usize);
-    entry.read_to_end(&mut xml)?;
+fn archive_hpfm(reader: impl Read + Seek + Clone) -> Result<Vec<u8>> {
+    let mut archive = crate::open_archive(reader)
+        .map_err(|e| invalid(format!("cannot open the platform archive: {e}")))?;
+    let index = archive
+        .file_names()
+        .position(|name| name.is_ok_and(|name| name.ends_with(".hpfm")))
+        .ok_or_else(|| invalid("the platform archive contains no .hpfm entry"))?;
+    let mut xml = Vec::new();
+    archive
+        .by_index(index)
+        .map_err(|e| invalid(format!("cannot read the .hpfm entry: {e}")))?
+        .read_to_end(&mut xml)?;
     Ok(xml)
+}
+
+/// Read only the platform description, even for an archive with a bitstream.
+fn read_platform<T>(platform: &Utf8PathBuf, parse: impl FnOnce(&[u8]) -> Result<T>) -> Result<T> {
+    let path = platform_archive(platform)?;
+    let file = std::fs::File::open(&path)?;
+    archive_hpfm(&file)
+        .and_then(|xml| parse(&xml))
+        .map_err(|error| match error {
+            XilinxError::DeviceConfig { detail, .. } => XilinxError::DeviceConfig { path, detail },
+            XilinxError::Xml(e) => XilinxError::DeviceConfig {
+                path,
+                detail: format!("cannot parse the .hpfm platform XML: {e}"),
+            },
+            other => other,
+        })
 }
 
 /// The hardware archive (`.xsa`/`.dsa`) of the platform at `platform_path`:
@@ -220,54 +211,27 @@ fn platform_archive(platform_path: &Utf8PathBuf) -> Result<Utf8PathBuf> {
 
 /// The `<path>/<name>` of an `.xpfm`'s `hardwarePlatform` element.
 fn xpfm_hardware_platform(xml: &[u8]) -> std::result::Result<Utf8PathBuf, String> {
-    let mut reader = Reader::from_reader(xml);
-    let mut buf = Vec::new();
-    loop {
-        match reader.read_event_into(&mut buf) {
-            Err(e) => return Err(format!("cannot parse the .xpfm platform XML: {e}")),
-            Ok(Event::Eof) => return Err("the .xpfm names no `hardwarePlatform`".into()),
-            Ok(Event::Start(ref e) | Event::Empty(ref e))
-                if local_name(e.name().0) == "hardwarePlatform" =>
-            {
-                let attr = |name| {
-                    attr_value(e, name)
-                        .map_err(|error| error.to_string())?
-                        .ok_or_else(|| format!("the .xpfm `hardwarePlatform` has no `{name}`"))
-                };
-                return Ok(Utf8PathBuf::from(attr("path")?).join(attr("name")?));
-            }
-            Ok(_) => {}
-        }
-        buf.clear();
-    }
+    let element = first_element(xml, "hardwarePlatform")
+        .map_err(|e| format!("cannot parse the .xpfm platform XML: {e}"))?
+        .ok_or_else(|| "the .xpfm names no `hardwarePlatform`".to_owned())?;
+    let attr = |name| {
+        attr_value(&element, name)
+            .map_err(|error| error.to_string())?
+            .ok_or_else(|| format!("the .xpfm `hardwarePlatform` has no `{name}`"))
+    };
+    Ok(Utf8PathBuf::from(attr("path")?).join(attr("name")?))
 }
 
 /// Whether the platform installed at `platform_path` is a Versal device,
 /// its `deviceInfo` declaring the `versal` architecture: `v++ --link` makes
 /// an `.xsa` for it, which `v++ --package` turns into the xclbin.
 pub fn platform_is_versal(platform_path: &Utf8PathBuf) -> Result<bool> {
-    let archive_path = platform_archive(platform_path)?;
-    let xml = archive_hpfm(&std::fs::read(&archive_path)?)?;
-    let mut reader = Reader::from_reader(xml.as_slice());
-    let mut buf = Vec::new();
-    loop {
-        match reader.read_event_into(&mut buf) {
-            Err(e) => {
-                return Err(XilinxError::DeviceConfig {
-                    path: archive_path,
-                    detail: format!("cannot parse the .hpfm platform XML: {e}"),
-                });
-            }
-            Ok(Event::Eof) => return Ok(false),
-            Ok(Event::Start(ref e) | Event::Empty(ref e))
-                if local_name(e.name().0) == "deviceInfo" =>
-            {
-                return Ok(attr_value(e, "architecture")?.as_deref() == Some("versal"));
-            }
-            Ok(_) => {}
-        }
-        buf.clear();
-    }
+    read_platform(platform_path, |xml| {
+        let Some(device) = first_element(xml, "deviceInfo")? else {
+            return Ok(false);
+        };
+        Ok(attr_value(&device, "architecture")?.as_deref() == Some("versal"))
+    })
 }
 
 /// Resolve the `.xsa`/`.dsa` file under `<platform_path>/hw/`, then
@@ -277,17 +241,7 @@ pub fn parse_device_info(
     part_num_override: Option<&str>,
     clock_period_override: Option<ClockPeriod>,
 ) -> Result<DeviceInfo> {
-    let archive_path = platform_archive(platform_path)?;
-    let bytes = std::fs::read(&archive_path)?;
-    let mut info = archive_hpfm(&bytes)
-        .and_then(|xml| read_device(&xml, clock_period_override))
-        .map_err(|e| match e {
-            XilinxError::DeviceConfig { detail, .. } => XilinxError::DeviceConfig {
-                path: archive_path.clone(),
-                detail,
-            },
-            other => other,
-        })?;
+    let mut info = read_platform(platform_path, |xml| read_device(xml, clock_period_override))?;
     if let Some(p) = part_num_override {
         info.part_num = p.to_string();
     }
@@ -395,6 +349,8 @@ mod tests {
     fn parse_xpfm_round_trips_fixture() {
         let zip = build_xpfm_zip(HPFM_XD);
         let info = parse_xpfm(&zip).unwrap();
+        let with_preamble = [b"preamble".as_slice(), &zip].concat();
+        assert_eq!(parse_xpfm(&with_preamble).unwrap(), info);
         assert_eq!(info.part_num, "xcu250-figd2104-2L-e");
         assert_eq!(info.clock_period.picoseconds(), 3333);
     }

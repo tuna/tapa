@@ -1,6 +1,18 @@
 //! Small shared helpers.
 
 use camino::Utf8PathBuf;
+use std::io::{Read, Seek};
+use zip::read::{ArchiveOffset, Config, ZipArchive};
+
+/// Open a platform or kernel archive. Ordinary ZIPs begin at byte zero,
+/// so their directory offsets are absolute. Automatic prefix detection
+/// can scan a whole bitstream. Reserve that for archives with a preamble.
+pub fn open_archive<R: Read + Seek + Clone>(reader: R) -> zip::result::ZipResult<ZipArchive<R>> {
+    let config = Config {
+        archive_offset: ArchiveOffset::Known(0),
+    };
+    ZipArchive::with_config(config, reader.clone()).or_else(|_| ZipArchive::new(reader))
+}
 
 /// Lossy conversion to `Utf8PathBuf` (TAPA paths are UTF-8 in
 /// practice; a non-UTF-8 path degrades to its lossy form rather than
