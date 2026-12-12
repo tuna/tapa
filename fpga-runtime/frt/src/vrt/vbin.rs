@@ -51,12 +51,11 @@ pub(super) struct Arg {
     pub(super) index: u32,
     pub(super) name: String,
     pub(super) kind: ArgKind,
-    pub(super) offset: u32,
-    /// Width in bits as recorded in the system map. Zero means 32, matching
-    /// VRT's treatment of an omitted register width.
-    pub(super) range: u32,
+    /// Absolute address of the first 32-bit word.
+    pub(super) address: u64,
+    pub(super) bits: u32,
     pub(super) writable: bool,
-    pub(super) port: Option<String>,
+    port: Option<String>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -69,14 +68,14 @@ pub(super) struct Kernel {
 }
 
 impl Kernel {
-    pub(super) fn arg(&self, index: u32) -> Result<&Arg> {
-        self.args
-            .iter()
-            .find(|arg| arg.index == index)
-            .ok_or_else(|| FrtError::Vrt(format!("unknown VRT argument index {index}")))
+    fn arg(&self, index: u32) -> Result<&Arg> {
+        let Ok(pos) = self.args.binary_search_by_key(&index, |arg| arg.index) else {
+            return Err(FrtError::Vrt(format!("unknown VRT argument index {index}")));
+        };
+        Ok(&self.args[pos])
     }
 
-    pub(super) fn memory_target(&self, arg: &Arg) -> Result<MemoryTarget> {
+    fn memory_target(&self, arg: &Arg) -> Result<MemoryTarget> {
         let port = arg.port.as_deref().ok_or_else(|| {
             FrtError::Vrt(format!(
                 "buffer argument {} (`{}`) has no AXI port",
@@ -91,9 +90,8 @@ impl Kernel {
         })
     }
 
-    /// Reject a scalar binding whose kind, register width, or offset is
-    /// invalid, before the caller stages it.
-    pub(super) fn validate_scalar_arg(&self, index: u32, value: &[u8]) -> Result<()> {
+    /// Zero-pad one scalar to its register image before staging it.
+    pub(super) fn scalar_value(&self, index: u32, value: &[u8]) -> Result<u64> {
         let arg = self.arg(index)?;
         if arg.kind != ArgKind::Scalar {
             return Err(FrtError::Vrt(format!(
@@ -101,8 +99,17 @@ impl Kernel {
                 arg.name
             )));
         }
-        register_words(arg.offset, arg.range, value)?;
-        Ok(())
+        if value.len() > arg.bits.div_ceil(8) as usize {
+            return Err(FrtError::Vrt(format!(
+                "{}-byte value does not fit the {}-bit register at {:#x}",
+                value.len(),
+                arg.bits,
+                arg.address
+            )));
+        }
+        let mut padded = [0; 8];
+        padded[..value.len()].copy_from_slice(value);
+        Ok(u64::from_le_bytes(padded))
     }
 
     /// Reject an invalid buffer binding and resolve its memory target and
@@ -115,7 +122,7 @@ impl Kernel {
         bytes: usize,
     ) -> Result<(MemoryTarget, u64)> {
         let arg = self.arg(index)?;
-        if arg.kind != ArgKind::Buffer || arg.range != 64 {
+        if arg.kind != ArgKind::Buffer || arg.bits != 64 {
             return Err(FrtError::Vrt(format!(
                 "argument {index} (`{}`) is not a 64-bit buffer pointer",
                 arg.name
@@ -135,7 +142,7 @@ pub(super) const PLACEHOLDER_BYTES: u64 = 4096;
 #[derive(Debug)]
 pub(super) struct Vbin {
     /// Owns every extracted path for as long as a backend needs them.
-    temp_dir: TempDir,
+    pub(super) temp_dir: TempDir,
     pub(super) platform: Platform,
     pub(super) shell: ShellType,
     pub(super) clock_frequency_hz: u64,
@@ -402,7 +409,7 @@ fn parse_system_map(xml: &str) -> Result<Metadata> {
         .args
         .entries
         .into_iter()
-        .map(parse_arg)
+        .map(|arg| parse_arg(arg, base_address))
         .collect::<Result<Vec<_>>>()?;
     args.sort_by_key(|arg| arg.index);
     if let Some(pair) = args.windows(2).find(|pair| pair[0].index == pair[1].index) {
@@ -437,7 +444,7 @@ fn parse_system_map(xml: &str) -> Result<Metadata> {
     })
 }
 
-fn parse_arg(raw: RawArg) -> Result<Arg> {
+fn parse_arg(raw: RawArg, base: u64) -> Result<Arg> {
     let index = parse_u32(&raw.index, "argument idx")?;
     let kind = match raw.kind.trim() {
         "scalar" => ArgKind::Scalar,
@@ -454,22 +461,33 @@ fn parse_arg(raw: RawArg) -> Result<Arg> {
             "argument {index} offset {offset:#x} is not 32-bit aligned"
         )));
     }
-    let range = if raw.range.trim().is_empty() {
-        32
+    let width = if raw.range.trim().is_empty() {
+        0
     } else {
         parse_u32(&raw.range, "argument range")?
     };
-    if range > 64 {
-        return Err(FrtError::Vrt(format!(
-            "argument {index} is {range} bits wide; VRT supports at most 64"
-        )));
-    }
+    let bits = match width {
+        0 => 32,
+        bits @ 1..=64 => bits,
+        bits => {
+            return Err(FrtError::Vrt(format!(
+                "argument {index} is {bits} bits wide; VRT supports at most 64"
+            )))
+        }
+    };
+    // Both the relative offset and the last absolute word have to fit
+    // before either backend can start issuing register writes.
+    let last = offset
+        .checked_add(if bits > 32 { 4 } else { 0 })
+        .ok_or_else(|| FrtError::Vrt("register offset overflow".into()))?;
+    base.checked_add(u64::from(last))
+        .ok_or_else(|| FrtError::Vrt("kernel register address overflow".into()))?;
     Ok(Arg {
         index,
         name: raw.name,
         kind,
-        offset,
-        range,
+        address: base + u64::from(offset),
+        bits,
         writable: parse_bool(&raw.writable, "argument w")?,
         port: (!raw.port.trim().is_empty()).then(|| raw.port.trim().to_owned()),
     })
@@ -521,49 +539,6 @@ fn parse_bool(text: &str, field: &str) -> Result<bool> {
         return Ok(false);
     }
     Ok(parse_u32(text, field)? != 0)
-}
-
-/// Lower a scalar or device address to little-endian 32-bit register writes.
-/// Values narrower than their recorded register are zero-padded, including
-/// sub-u32 scalars; wider host values are rejected rather than truncated.
-pub(super) fn register_words(offset: u32, range: u32, value: &[u8]) -> Result<Vec<(u32, u32)>> {
-    if !offset.is_multiple_of(4) {
-        return Err(FrtError::Vrt(format!(
-            "register offset {offset:#x} is not 32-bit aligned"
-        )));
-    }
-    let bits = if range == 0 { 32 } else { range };
-    if bits > 64 {
-        return Err(FrtError::Vrt(format!(
-            "register at {offset:#x} is {bits} bits wide; VRT supports at most 64"
-        )));
-    }
-    let word_count = bits.div_ceil(32).max(1);
-    let byte_count = usize::try_from(word_count * 4)
-        .map_err(|error| FrtError::Vrt(format!("invalid register width: {error}")))?;
-    let value_byte_count = usize::try_from(bits.div_ceil(8))
-        .map_err(|error| FrtError::Vrt(format!("invalid value width: {error}")))?;
-    if value.len() > value_byte_count {
-        return Err(FrtError::Vrt(format!(
-            "{}-byte value does not fit the {bits}-bit register at {offset:#x}",
-            value.len()
-        )));
-    }
-    let mut padded = vec![0; byte_count];
-    padded[..value.len()].copy_from_slice(value);
-    padded
-        .as_chunks::<4>()
-        .0
-        .iter()
-        .enumerate()
-        .map(|(index, chunk)| {
-            let word_offset = u32::try_from(index * 4)
-                .ok()
-                .and_then(|delta| offset.checked_add(delta))
-                .ok_or_else(|| FrtError::Vrt("register offset overflow".into()))?;
-            Ok((word_offset, u32::from_le_bytes(*chunk)))
-        })
-        .collect()
 }
 
 #[cfg(test)]
@@ -729,18 +704,35 @@ mod tests {
 
     #[test]
     fn register_writes_zero_pad_narrow_values() {
-        assert_eq!(
-            super::register_words(0x20, 32, &[0x34, 0x12]).expect("u16 scalar"),
-            vec![(0x20, 0x1234)]
-        );
-        assert_eq!(
-            super::register_words(0x10, 64, &0x0123_4567_89ab_cdefu64.to_le_bytes())
-                .expect("device address"),
-            vec![(0x10, 0x89ab_cdef), (0x14, 0x0123_4567)]
-        );
-        assert!(super::register_words(0x20, 16, &[1, 2, 3])
-            .expect_err("wide scalar")
-            .to_string()
-            .contains("does not fit"));
+        for (bits, bytes) in [(0, 4), (16, 2), (32, 4), (33, 5), (64, 8)] {
+            let xml = VADD_MAP.replace(r#"range="64""#, &format!(r#"range="{bits}""#));
+            let kernel = parse_system_map(&xml).expect("valid register width").kernel;
+            assert_eq!(
+                kernel.scalar_value(2, &[0x34, 0x12]).expect("u16 scalar"),
+                0x1234
+            );
+            kernel
+                .scalar_value(2, &[1; 8][..bytes])
+                .expect("value fits");
+            assert!(kernel
+                .scalar_value(2, &[1; 9][..=bytes])
+                .expect_err("wide scalar")
+                .to_string()
+                .contains("does not fit"));
+        }
+    }
+
+    #[test]
+    fn register_addresses_must_include_the_upper_word() {
+        for (from, to) in [
+            (r#"offset="0x20""#, r#"offset="0xfffffffc""#),
+            ("0x20200000000", "0xffffffffffffffdc"),
+        ] {
+            let xml = VADD_MAP.replace(from, to);
+            assert!(parse_system_map(&xml)
+                .expect_err("upper word wraps")
+                .to_string()
+                .contains("overflow"));
+        }
     }
 }

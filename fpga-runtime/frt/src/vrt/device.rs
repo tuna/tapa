@@ -5,7 +5,7 @@ use super::api::{
     ALLOC_DIR_HOST_TO_DEVICE, ALLOC_TYPE_DDR, ALLOC_TYPE_HBM, ALLOC_TYPE_HBM_VNOC,
     CLOCK_REGION_USER, MM_CHANNEL_AUTO,
 };
-use super::vbin::{Kernel, MemoryTarget, Vbin};
+use super::vbin::{MemoryTarget, Vbin};
 use crate::device::{BufferAccess, Device, ExecutionState, HostBuffer};
 use crate::error::{FrtError, Result};
 use frt_shm::env_non_empty;
@@ -15,7 +15,7 @@ use std::path::Path;
 use std::ptr;
 use std::time::Duration;
 
-use super::ctrl::{ControlChannel, FINISH_TIMEOUT};
+use super::ctrl::{Control, ControlChannel, FINISH_TIMEOUT};
 
 const VRTD_SOCKET: &str = "/run/vrtd.sock";
 const PROGRAM_SETTLE: Duration = Duration::from_secs(1);
@@ -60,12 +60,9 @@ pub struct VrtDevice {
     api: &'static Api,
     fd: c_int,
     device_index: u32,
-    kernel: Kernel,
     bar: Option<BarFile>,
-    scalars: BTreeMap<u32, Vec<u8>>,
+    control: Control,
     buffers: BTreeMap<u32, BufferBinding>,
-    execution_state: ExecutionState,
-    compute_ns: u64,
 }
 
 // SAFETY: a VrtDevice is moved, never shared: all operations require &mut self
@@ -117,7 +114,7 @@ fn normalize_bdf(bdf: &str) -> String {
 }
 
 impl VrtDevice {
-    pub fn open(vbin: &Vbin) -> Result<Self> {
+    pub fn open(vbin: Vbin) -> Result<Self> {
         if vbin.pdi_paths.is_empty() {
             return Err(FrtError::Vrt(
                 "hardware VBIN contains no PDI to program".into(),
@@ -149,12 +146,9 @@ impl VrtDevice {
             api,
             fd,
             device_index: 0,
-            kernel: vbin.kernel.clone(),
             bar: None,
-            scalars: BTreeMap::new(),
+            control: Control::new(vbin.kernel),
             buffers: BTreeMap::new(),
-            execution_state: ExecutionState::Idle,
-            compute_ns: 0,
         };
         let mut device_index = 0;
         // SAFETY: live socket and C string; device_index points to writable
@@ -293,39 +287,15 @@ impl VrtDevice {
         Ok(unsafe { bar.map.cast::<u8>().add(offset).cast::<u32>() })
     }
 
-    /// Resolve `offset` against the open BAR and return it with the mapped
+    /// Resolve an absolute address against the open BAR and return it with the mapped
     /// register pointer.
-    fn register_access(&self, offset: u32) -> Result<(&BarFile, *mut u32)> {
+    fn register_access(&self, address: u64) -> Result<(&BarFile, *mut u32)> {
         let bar = self
             .bar
             .as_ref()
             .ok_or_else(|| FrtError::Vrt("BAR0 is closed".into()))?;
-        let absolute = self
-            .kernel
-            .base_address
-            .checked_add(u64::from(offset))
-            .ok_or_else(|| FrtError::Vrt("kernel register address overflow".into()))?;
-        let pointer = Self::register_ptr(bar, absolute)?;
+        let pointer = Self::register_ptr(bar, address)?;
         Ok((bar, pointer))
-    }
-
-    fn read_register(&self, offset: u32) -> Result<u32> {
-        let (bar, pointer) = self.register_access(offset)?;
-        Self::bar_sync(bar, DMA_BUF_SYNC_START_READ)?;
-        // SAFETY: pointer is aligned, in bounds, and bracketed for a single
-        // volatile MMIO read; &mut VrtDevice prevents concurrent BAR access.
-        let value = unsafe { ptr::read_volatile(pointer) };
-        Self::bar_sync(bar, DMA_BUF_SYNC_END_READ)?;
-        Ok(value)
-    }
-
-    fn write_register(&self, offset: u32, value: u32) -> Result<()> {
-        let (bar, pointer) = self.register_access(offset)?;
-        Self::bar_sync(bar, DMA_BUF_SYNC_START_WRITE)?;
-        // SAFETY: pointer is aligned, in bounds, and bracketed for a single
-        // volatile MMIO write; &mut VrtDevice prevents concurrent BAR access.
-        unsafe { ptr::write_volatile(pointer, value) };
-        Self::bar_sync(bar, DMA_BUF_SYNC_END_WRITE)
     }
 
     fn close_buffer(api: &Api, index: u32, handle: *mut VrtdBuffer) {
@@ -381,32 +351,31 @@ impl VrtDevice {
 impl ControlChannel for VrtDevice {
     const LABEL: &'static str = "VRT kernel";
 
-    fn ctrl_write(&mut self, offset: u32, value: u32) -> Result<()> {
-        self.write_register(offset, value)
+    fn ctrl_read(&mut self, address: u64) -> Result<u32> {
+        let (bar, pointer) = self.register_access(address)?;
+        Self::bar_sync(bar, DMA_BUF_SYNC_START_READ)?;
+        // SAFETY: pointer is aligned, in bounds, and bracketed for a single
+        // volatile MMIO read; &mut VrtDevice prevents concurrent BAR access.
+        let value = unsafe { ptr::read_volatile(pointer) };
+        Self::bar_sync(bar, DMA_BUF_SYNC_END_READ)?;
+        Ok(value)
     }
 
-    fn ctrl_read(&mut self, offset: u32) -> Result<u32> {
-        self.read_register(offset)
+    fn ctrl_write(&mut self, address: u64, value: u32) -> Result<()> {
+        let (bar, pointer) = self.register_access(address)?;
+        Self::bar_sync(bar, DMA_BUF_SYNC_START_WRITE)?;
+        // SAFETY: pointer is aligned, in bounds, and bracketed for a single
+        // volatile MMIO write; &mut VrtDevice prevents concurrent BAR access.
+        unsafe { ptr::write_volatile(pointer, value) };
+        Self::bar_sync(bar, DMA_BUF_SYNC_END_WRITE)
     }
 
-    fn execution_state(&mut self) -> &mut ExecutionState {
-        &mut self.execution_state
+    fn control(&self) -> &Control {
+        &self.control
     }
 
-    fn compute_ns(&mut self) -> &mut u64 {
-        &mut self.compute_ns
-    }
-
-    fn kernel(&self) -> &Kernel {
-        &self.kernel
-    }
-
-    fn scalars(&self) -> &BTreeMap<u32, Vec<u8>> {
-        &self.scalars
-    }
-
-    fn scalars_mut(&mut self) -> &mut BTreeMap<u32, Vec<u8>> {
-        &mut self.scalars
+    fn control_mut(&mut self) -> &mut Control {
+        &mut self.control
     }
 
     fn buffer_address(&self, index: u32) -> Option<u64> {
@@ -416,7 +385,7 @@ impl ControlChannel for VrtDevice {
 
 impl Drop for VrtDevice {
     fn drop(&mut self) {
-        if matches!(self.execution_state, ExecutionState::Running(_)) {
+        if matches!(self.control.state, ExecutionState::Running(_)) {
             if let Err(error) = self.finish() {
                 tracing::warn!(%error, "retaining VRT resources because a running kernel cannot be cancelled");
                 self.abandon_native_for_running_kernel();
@@ -433,9 +402,13 @@ impl Device for VrtDevice {
     }
 
     fn set_buffer_arg(&mut self, index: u32, host: HostBuffer) -> Result<()> {
-        self.execution_state
+        self.control
+            .state
             .ensure_not_running("change an argument", "VRT kernel")?;
-        let (target, size) = self.kernel.validate_buffer_arg(index, host.bytes())?;
+        let (target, size) = self
+            .control
+            .kernel
+            .validate_buffer_arg(index, host.bytes())?;
         let allocation = allocation(target, host.access());
         let mut handle = ptr::null_mut();
         // SAFETY: live vrtd connection and valid output pointer. No host
@@ -491,7 +464,8 @@ impl Device for VrtDevice {
     }
 
     fn write_to_device(&mut self) -> Result<()> {
-        self.execution_state
+        self.control
+            .state
             .ensure_not_running("upload buffers", "VRT kernel")?;
         for (index, binding) in &self.buffers {
             let Some((ptr, bytes)) = binding.host.upload() else {
@@ -512,7 +486,7 @@ impl Device for VrtDevice {
     }
 
     fn read_from_device(&mut self) -> Result<()> {
-        if matches!(self.execution_state, ExecutionState::Running(_)) {
+        if matches!(self.control.state, ExecutionState::Running(_)) {
             self.finish()?;
         }
         for (index, binding) in &self.buffers {
@@ -538,7 +512,7 @@ impl Device for VrtDevice {
     }
 
     fn finish(&mut self) -> Result<()> {
-        if matches!(self.execution_state, ExecutionState::Running(_)) {
+        if matches!(self.control.state, ExecutionState::Running(_)) {
             tracing::debug!(
                 timeout_seconds = FINISH_TIMEOUT.as_secs(),
                 "waiting for VRT kernel"
@@ -565,7 +539,7 @@ impl Device for VrtDevice {
     }
 
     fn compute_ns(&self) -> u64 {
-        self.compute_ns
+        self.control.compute_ns
     }
 }
 

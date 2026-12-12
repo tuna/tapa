@@ -1,7 +1,7 @@
 //! RTL simulation of one SLASH VBIN through its `vpp_sim` process.
 
-use super::ctrl::ControlChannel;
-use super::vbin::{Kernel, MemoryTarget, Vbin};
+use super::ctrl::{Control, ControlChannel};
+use super::vbin::{MemoryTarget, Vbin};
 use super::zmq::{FrameTransport, ZmqTransport};
 use crate::device::{Device, ExecutionState, HostBuffer};
 use crate::error::{FrtError, Result};
@@ -163,15 +163,13 @@ impl Drop for SimProcess {
 pub struct SimDevice {
     transport: Box<dyn FrameTransport>,
     process: Option<SimProcess>,
-    // Own the archive and its TempDir until after the process and transport
+    // Own the extraction directory until after the process and transport
     // have stopped; xsim.dir and the IPC endpoint live under this directory.
-    vbin: Vbin,
+    _extraction: tempfile::TempDir,
     allocators: AddressAllocators,
-    scalars: BTreeMap<u32, Vec<u8>>,
+    control: Control,
     buffers: BTreeMap<u32, BufferBinding>,
-    execution_state: ExecutionState,
     session_active: bool,
-    compute_ns: u64,
 }
 
 fn reply_error(reply: &[u8], command: &str) -> Result<()> {
@@ -305,13 +303,11 @@ impl SimDevice {
         Self {
             transport,
             process,
-            vbin,
+            _extraction: vbin.temp_dir,
             allocators: AddressAllocators::new(),
-            scalars: BTreeMap::new(),
+            control: Control::new(vbin.kernel),
             buffers: BTreeMap::new(),
-            execution_state: ExecutionState::Idle,
             session_active: false,
-            compute_ns: 0,
         }
     }
 
@@ -331,32 +327,6 @@ impl SimDevice {
         result
     }
 
-    fn register_address(&self, offset: u32) -> Result<u64> {
-        self.vbin
-            .kernel
-            .base_address
-            .checked_add(u64::from(offset))
-            .ok_or_else(|| FrtError::Vrt("simulation register address overflow".into()))
-    }
-
-    fn write_register(&mut self, offset: u32, value: u32) -> Result<()> {
-        let address = self.register_address(offset)?;
-        let reply = self.transport.command(
-            &json!({"command": "reg", "addr": address, "val": value}),
-            None,
-        )?;
-        expect_ok(&reply, "reg")
-    }
-
-    fn read_register(&mut self, offset: u32) -> Result<u32> {
-        let address = self.register_address(offset)?;
-        let reply = self.transport.command(
-            &json!({"command": "fetch", "type": "scalar", "addr": address}),
-            None,
-        )?;
-        json_reply(&reply, "scalar fetch")
-    }
-
     fn shutdown(&mut self) {
         if self.session_active {
             if let Err(error) = self.exit_session() {
@@ -373,32 +343,28 @@ impl SimDevice {
 impl ControlChannel for SimDevice {
     const LABEL: &'static str = "SLASH simulation kernel";
 
-    fn ctrl_write(&mut self, offset: u32, value: u32) -> Result<()> {
-        self.write_register(offset, value)
+    fn ctrl_write(&mut self, address: u64, value: u32) -> Result<()> {
+        let reply = self.transport.command(
+            &json!({"command": "reg", "addr": address, "val": value}),
+            None,
+        )?;
+        expect_ok(&reply, "reg")
     }
 
-    fn ctrl_read(&mut self, offset: u32) -> Result<u32> {
-        self.read_register(offset)
+    fn ctrl_read(&mut self, address: u64) -> Result<u32> {
+        let reply = self.transport.command(
+            &json!({"command": "fetch", "type": "scalar", "addr": address}),
+            None,
+        )?;
+        json_reply(&reply, "scalar fetch")
     }
 
-    fn execution_state(&mut self) -> &mut ExecutionState {
-        &mut self.execution_state
+    fn control(&self) -> &Control {
+        &self.control
     }
 
-    fn compute_ns(&mut self) -> &mut u64 {
-        &mut self.compute_ns
-    }
-
-    fn kernel(&self) -> &Kernel {
-        &self.vbin.kernel
-    }
-
-    fn scalars(&self) -> &BTreeMap<u32, Vec<u8>> {
-        &self.scalars
-    }
-
-    fn scalars_mut(&mut self) -> &mut BTreeMap<u32, Vec<u8>> {
-        &mut self.scalars
+    fn control_mut(&mut self) -> &mut Control {
+        &mut self.control
     }
 
     fn buffer_address(&self, index: u32) -> Option<u64> {
@@ -418,9 +384,13 @@ impl Device for SimDevice {
     }
 
     fn set_buffer_arg(&mut self, index: u32, host: HostBuffer) -> Result<()> {
-        self.execution_state
+        self.control
+            .state
             .ensure_not_running("change an argument", "SLASH simulation kernel")?;
-        let (target, size) = self.vbin.kernel.validate_buffer_arg(index, host.bytes())?;
+        let (target, size) = self
+            .control
+            .kernel
+            .validate_buffer_arg(index, host.bytes())?;
         let address = self.allocators.allocate(target, size)?;
         self.buffers.insert(index, BufferBinding { host, address });
         Ok(())
@@ -433,7 +403,8 @@ impl Device for SimDevice {
     }
 
     fn write_to_device(&mut self) -> Result<()> {
-        self.execution_state
+        self.control
+            .state
             .ensure_not_running("upload buffers", "SLASH simulation kernel")?;
         for (index, binding) in &self.buffers {
             let Some(data) = binding.host.input() else {
@@ -451,7 +422,7 @@ impl Device for SimDevice {
     }
 
     fn read_from_device(&mut self) -> Result<()> {
-        if matches!(self.execution_state, ExecutionState::Running(_)) {
+        if matches!(self.control.state, ExecutionState::Running(_)) {
             self.finish()?;
         }
         for (index, binding) in &mut self.buffers {
@@ -494,15 +465,15 @@ impl Device for SimDevice {
     }
 
     fn compute_ns(&self) -> u64 {
-        self.compute_ns
+        self.control.compute_ns
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::{
-        endpoint, validated_vpp_sim, AddressAllocators, FrameTransport, SimDevice, SimProcess,
-        DDR_BASE, HBM_BASE, MEMORY_WINDOW_BYTES,
+        endpoint, validated_vpp_sim, AddressAllocators, ControlChannel, FrameTransport, SimDevice,
+        SimProcess, DDR_BASE, HBM_BASE, MEMORY_WINDOW_BYTES,
     };
     use crate::device::{BufferAccess, Device, HostBuffer};
     use crate::error::{FrtError, Result};
@@ -695,9 +666,9 @@ mod tests {
     fn protocol_uses_json_frame_zero_and_binary_populate_frame_one() {
         let (mut device, state) = fake_device();
         device.start_session().expect("start");
-        device.write_register(0x34, 0x89ab_cdef).expect("reg");
+        device.ctrl_write(BASE + 0x34, 0x89ab_cdef).expect("reg");
         assert_eq!(
-            device.read_register(0x34).expect("fetch scalar"),
+            device.ctrl_read(BASE + 0x34).expect("fetch scalar"),
             0x89ab_cdef
         );
         device
@@ -753,6 +724,13 @@ mod tests {
         }
         .expect("host buffer");
         device.set_buffer_arg(0, buffer).expect("bind buffer");
+        // A missing scalar must leave both address registers untouched.
+        assert!(device
+            .exec()
+            .expect_err("unbound n")
+            .to_string()
+            .contains("unbound scalar"));
+        assert!(state.lock().expect("fake state").registers.is_empty());
         device
             .set_scalar_arg(1, &0x0123_4567_89ab_cdef_u64.to_le_bytes())
             .expect("bind scalar");

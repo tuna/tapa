@@ -17,7 +17,7 @@ use vbin::{Platform, Vbin};
 pub fn open(path: &Path) -> Result<Box<dyn Device>> {
     let vbin = Vbin::open(path)?;
     match vbin.platform {
-        Platform::Hardware => Ok(Box::new(device::VrtDevice::open(&vbin)?)),
+        Platform::Hardware => Ok(Box::new(device::VrtDevice::open(vbin)?)),
         Platform::Simulation => Ok(Box::new(sim::SimDevice::open(vbin)?)),
         Platform::Emulation => Err(FrtError::Vrt(
             "SLASH emulation VBINs are unsupported: TAPA packages contain RTL, not HLS C models"
