@@ -646,15 +646,20 @@ TEST(AieTest, HelpersGetTargetVariants) {
       )cpp"));
   ASSERT_TRUE(run.ok) << (run.diags.empty() ? "" : run.diags.front());
   const std::string& tu = run.files.at("helper_pipeline.cpp");
-  const auto guard = tu.find("#ifdef TAPA_TARGET_AIE_");
+  const auto first = tu.find("void Copy(");
+  const auto second = tu.rfind("void Copy(");
+  const auto guard = tu.rfind("#ifdef TAPA_TARGET_AIE_", first);
   const auto fallback = tu.find("#else", guard);
   const auto end = tu.find("#endif", fallback);
-  const auto chess = tu.find("chess_prepare_for_pipelining");
-  const auto pl = tu.find("__attribute__((noinline))");
-  EXPECT_LT(guard, chess) << tu;
+  const auto chess = tu.find("chess_prepare_for_pipelining", first);
+  const auto pl = tu.find("__attribute__((noinline))", fallback);
+  EXPECT_LT(guard, first) << tu;
+  EXPECT_LT(first, chess) << tu;
   EXPECT_LT(chess, fallback) << tu;
   EXPECT_LT(fallback, pl) << tu;
-  EXPECT_LT(pl, end) << tu;
+  EXPECT_LT(pl, second) << tu;
+  EXPECT_LT(second, end) << tu;
+  EXPECT_NE(end, std::string::npos) << tu;
   EXPECT_EQ(CountOccurrences(tu, "void Copy("), 2u) << tu;
 }
 
@@ -740,7 +745,10 @@ TEST(AieTest, HelperVariantsRewriteThroughMacros) {
   const std::string& tu = run.files.at("helper_macro.cpp");
   // First and Second come from one invocation and share one guard.
   // A constructor initializer list needs a body in every branch.
-  EXPECT_EQ(CountOccurrences(tu, "#ifdef TAPA_TARGET_AIE_"), 4u) << tu;
+  const auto macros = tu.find("#define PIPE ");
+  ASSERT_NE(macros, std::string::npos) << tu;
+  EXPECT_EQ(CountOccurrences(tu.substr(macros), "#ifdef TAPA_TARGET_AIE_"), 4u)
+      << tu;
   EXPECT_NE(tu.find("chess_prepare_for_pipelining"), std::string::npos) << tu;
   EXPECT_NE(tu.find("_Pragma(\"HLS pipeline\")"), std::string::npos) << tu;
   EXPECT_EQ(tu.find("PIPE for"), std::string::npos) << tu;
