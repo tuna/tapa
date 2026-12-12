@@ -557,7 +557,12 @@ impl Device for CosimDevice {
     }
 
     fn set_buffer_arg(&mut self, index: u32, host: HostBuffer) -> Result<()> {
-        let name = mmap_name(&self.spec.args, index)?;
+        let is_ring = self
+            .spec
+            .rings
+            .binary_search_by_key(&index, |&(id, _)| id)
+            .is_ok();
+        let name = mmap_name(&self.spec.args, index, is_ring)?;
         self.ctx
             .resize_buffer(name, padded_buffer_bytes(host.bytes())?)?;
         self.pending_buffers.insert(name.to_owned(), host);
@@ -1036,6 +1041,26 @@ mod tests {
             .expect("idle simulation should not be finished"));
         dev.finish().expect("finish idle simulation");
         assert!(dev.is_finished().expect("idle finish should mark finished"));
+    }
+
+    #[test]
+    fn a_frame_ring_cannot_be_replaced_with_a_host_buffer() {
+        let mut word = 0;
+        let mut dev = make_test_device_with_mmap(false);
+        dev.spec.rings.push((
+            0,
+            tapa_ir::Ring {
+                port: "buf0".into(),
+                input: true,
+                frame: 4,
+                slots: 2,
+            },
+        ));
+        // SAFETY: the word outlives the device and is idle during transfers.
+        let buffer = unsafe { word_buffer(&raw mut word) };
+        dev.set_buffer_arg(0, buffer)
+            .expect_err("ring storage belongs to the pump");
+        assert!(dev.pending_buffers.is_empty());
     }
 
     #[test]

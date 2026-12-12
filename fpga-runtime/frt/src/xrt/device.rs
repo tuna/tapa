@@ -566,7 +566,7 @@ impl Device for XrtDevice {
     }
 
     fn set_buffer_arg(&mut self, index: u32, host: HostBuffer) -> Result<()> {
-        mmap_name(&self.args, index)?;
+        mmap_name(&self.args, index, self.ring(index).is_some())?;
         let (ptr, bytes) = host.raw_parts();
         let arg = c_int::try_from(index)
             .map_err(|e| FrtError::Xrt(format!("argument index {index}: {e}")))?;

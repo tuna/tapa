@@ -145,7 +145,14 @@ pub fn bind_scalar(
     Ok(())
 }
 
-pub fn mmap_name(args: &[ArgSpec], index: u32) -> Result<&str> {
+/// A frame ring is physically an mmap, but the host binds a stream.
+/// Replacing its backing storage disconnects the pump from the kernel.
+pub fn mmap_name(args: &[ArgSpec], index: u32, is_ring: bool) -> Result<&str> {
+    if is_ring {
+        return Err(FrtError::MetadataParse(format!(
+            "argument {index} is a frame ring and requires a stream"
+        )));
+    }
     argument(args, index)
         .filter(|arg| matches!(arg.kind, ArgKind::Mmap { .. }))
         .map(|arg| arg.name.as_str())
