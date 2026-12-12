@@ -51,12 +51,12 @@ uint64_t ElementWidth(const clang::ParmVarDecl* param);
 // for any other type.
 std::optional<uint32_t> ArbitraryIntWidth(clang::QualType type);
 
-// Stream payload width: arbitrary-precision integers use their declared W,
+// Stream payload width: bit-precise integers use their declared W,
 // while other elements retain their object-layout width.
 uint64_t StreamElementWidth(const clang::ParmVarDecl* param);
 
 // A scalar port's width, as HLS sizes its control register: an
-// arbitrary-precision integer's declared W (its object is wider: a
+// bit-precise integer's declared W (its object is wider: a
 // `tapa::u<80>` occupies 128 bits), any other type's object-layout width.
 uint64_t ScalarWidth(const clang::ASTContext& ctx, clang::QualType type);
 

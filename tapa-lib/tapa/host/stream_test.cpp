@@ -209,6 +209,8 @@ void CheckStreamFrame() {
   token.eot = true;
   const std::string bytes = internal::frt::ToBinaryString(token);
   ASSERT_EQ(bytes.size(), kDataBytes + 1);
+  EXPECT_EQ(internal::frt::ToBinaryString(token.val),
+            bytes.substr(0, kDataBytes));
   EXPECT_EQ(static_cast<unsigned char>(bytes[0]) & 1u, 1u);
   EXPECT_EQ(static_cast<unsigned char>(bytes[kDataBytes - 1]),
             (1u << ((kBits - 1) % 8)) | (kDataBytes == 1 ? 1u : 0u));
@@ -236,6 +238,18 @@ TEST(StringifyTest, StreamFramesKeepPayloadAndEotSeparate) {
   CheckStreamFrame<u<544>>();
   CheckStreamFrame<i<544>>();
   CheckStreamFrame<u<512>>();
+#ifdef __BITINT_MAXWIDTH__
+  using Native = _BitInt(17);
+  static_assert(widthof<Native>() == 17);
+  static_assert(widthof<unsigned _BitInt(7)>() == 7);
+  const internal::elem_t<Native> token{-3, true};
+  const auto bytes = internal::frt::ToBinaryString(token);
+  EXPECT_EQ(bytes, "\xfd\xff\x01\x01"sv);
+  const auto decoded =
+      internal::frt::FromBinaryString<internal::elem_t<Native>>(bytes);
+  EXPECT_EQ(static_cast<int>(decoded.val), -3);
+  EXPECT_TRUE(decoded.eot);
+#endif
 }
 
 TEST(StreamNameTest, StreamsHaveIndexedNames) {

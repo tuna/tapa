@@ -22,6 +22,7 @@
 #include <vector>
 
 #include "tapa/host/frt/instance.h"
+#include "tapa/host/frt/types.h"
 #include "tapa/host/mmap.h"
 #include "tapa/host/stream.h"
 
@@ -72,8 +73,9 @@ struct accessor {
                   "a kernel's memory parameter takes a tapa::read_only_mmap, "
                   "write_only_mmap, read_write_mmap or placeholder_mmap of its "
                   "element type (or mmaps of its count)");
-    Param val = static_cast<Param>(arg);
-    instance.SetScalarArg(idx++, &val, sizeof(val));
+    using Value = std::remove_cv_t<std::remove_reference_t<Param>>;
+    const auto bytes = frt::StreamCodec<Value>::Encode(static_cast<Param>(arg));
+    instance.SetScalarArg(idx++, bytes.data(), bytes.size());
   }
 };
 
@@ -81,8 +83,7 @@ template <typename T>
 struct accessor<T, seq> {
   static T access(seq&& arg) { return arg.pos++; }
   static void access(frt::Instance& instance, int& idx, seq&& arg) {
-    T val = static_cast<T>(arg.pos++);
-    instance.SetScalarArg(idx++, &val, sizeof(val));
+    accessor<T, int>::access(instance, idx, arg.pos++);
   }
 };
 

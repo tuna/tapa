@@ -17,6 +17,17 @@ namespace tapa {
 
 namespace internal {
 
+// Native bit-precise integers have a padded object layout, just like
+// arbitrary-precision classes, but no static width member.
+template <typename T>
+struct bitint_width : std::integral_constant<int, 0> {};
+#ifdef __BITINT_MAXWIDTH__
+template <int W>
+struct bitint_width<_BitInt(W)> : std::integral_constant<int, W> {};
+template <int W>
+struct bitint_width<unsigned _BitInt(W)> : std::integral_constant<int, W> {};
+#endif
+
 template <typename T, int width = T::width>
 inline constexpr int widthof(int) {
   return T::width;
@@ -24,7 +35,8 @@ inline constexpr int widthof(int) {
 
 template <typename T>
 inline constexpr int widthof(short) {
-  return sizeof(T) * CHAR_BIT;
+  constexpr int width = bitint_width<typename std::remove_cv<T>::type>::value;
+  return width ? width : sizeof(T) * CHAR_BIT;
 }
 
 }  // namespace internal
@@ -35,7 +47,7 @@ inline constexpr int widthof() {
 }
 
 template <typename T>
-inline constexpr int widthof(T object) {
+inline constexpr int widthof(T) {
   return internal::widthof<T>(0);
 }
 

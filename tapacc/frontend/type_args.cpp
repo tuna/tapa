@@ -136,6 +136,8 @@ uint64_t StreamElementWidth(const clang::ParmVarDecl* param) {
 uint64_t ScalarWidth(const clang::ASTContext& ctx, clang::QualType type) {
   // A declaration can expose W without instantiating the integer's layout.
   if (const auto width = ArbitraryIntWidth(type)) return *width;
+  if (type->isIntegerType() && !type->isBooleanType())
+    return ctx.getIntWidth(type);
   return BitWidth(ctx, type);
 }
 

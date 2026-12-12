@@ -114,7 +114,13 @@ tapa::task().invoke(MyKernel, tapa::executable("my_kernel.xo"), arg1, arg2);
 
 Streams are the fundamental inter-task communication primitive. Each stream is a fixed-depth FIFO. Blocking operations stall until data or space is available; non-blocking operations return immediately.
 
-For direct integer elements (`tapa::u<W>`, `tapa::i<W>`, `ap_uint<W>` and `ap_int<W>`), the task graph records the declared payload width `W`, independently of the C++ object's size and alignment. Internal FIFO data wires carry `W` data bits plus one EoT bit. Vitis top-level AXI4-Stream ports carry `8 * ceil(W / 8)` TDATA bits, with zero padding above the payload and EoT on TLAST. The unsigned QDMA envelope preserves signed payloads as their `W`-bit two's-complement pattern; all TKEEP bytes are valid.
+For direct elements of type `tapa::u`, `tapa::i`, their vendor equivalents or
+a native `_BitInt(W)`, the payload is the declared `W` bits. Internal FIFO
+wires carry these bits plus one EoT bit. The host transports `ceil(W / 8)`
+payload bytes followed by one EoT byte. Vitis top-level AXI4-Stream ports
+carry `8 * ceil(W / 8)` TDATA bits, with zero padding above the payload and EoT
+on TLAST. The unsigned QDMA envelope preserves the raw bit pattern, including
+the sign bit. All TKEEP bytes are valid.
 
 ### `tapa::stream<T, Depth>`
 
@@ -546,7 +552,11 @@ The simulation no-op is intentional: call `tapa::wait()` without a
 
 ### `tapa::widthof<T>()`
 
-Returns the bit width of type `T`. For `tapa::u<W>`/`tapa::i<W>` (and `ap_int<W>`/`ap_uint<W>` on vendor targets), returns `W`. For plain C++ types, returns `sizeof(T) * CHAR_BIT`.
+Returns `T::width` when available. For native signed and unsigned `_BitInt(W)`
+on compilers that support them, it returns `W`. All other types use
+`sizeof(T) * CHAR_BIT`. Scalar ports and stream payloads use the declared
+`W` for bit-precise integers. Memory elements retain their C++ size and
+alignment.
 
 ```cpp
 template <typename T>

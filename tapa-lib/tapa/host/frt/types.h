@@ -11,6 +11,7 @@
 
 #include "tapa/base/int.h"
 #include "tapa/base/stream.h"
+#include "tapa/base/util.h"
 
 // Recognize vendor integer payloads without requiring vendor headers on hosts.
 template <int W>
@@ -22,8 +23,8 @@ namespace tapa {
 namespace internal {
 namespace frt {
 
-template <typename T>
-struct StreamWidth : std::integral_constant<int, 0> {};
+template <typename T, typename = void>
+struct StreamWidth : bitint_width<T> {};
 template <int W>
 struct StreamWidth<tapa::u<W>> : std::integral_constant<int, W> {};
 template <int W>
@@ -33,39 +34,44 @@ struct StreamWidth<ap_uint<W>> : std::integral_constant<int, W> {};
 template <int W>
 struct StreamWidth<ap_int<W>> : std::integral_constant<int, W> {};
 
-// Stream transport only: object and mmap layouts remain unchanged.
+// Scalar registers and stream payloads use the declared bits. Objects in
+// memory, including mmap elements, retain their full C++ layout.
 template <typename T, typename = void>
 struct StreamCodec {
-  static constexpr size_t kBytes = sizeof(T);
+  static constexpr size_t kBits = StreamWidth<T>::value;
+  static constexpr size_t kBytes = kBits == 0 ? sizeof(T) : (kBits + 7) / 8;
+  static_assert(kBytes <= sizeof(T));
+
+  static void Copy(void* dst, const void* src) {
+    memcpy(dst, src, kBytes);
+    if constexpr (kBits % 8 != 0)
+      static_cast<unsigned char*>(dst)[kBytes - 1] &= (1u << (kBits % 8)) - 1;
+  }
 
   static std::array<char, kBytes> Encode(const T& val) {
     std::array<char, kBytes> bytes;
-    memcpy(bytes.data(), &val, sizeof(val));
+    Copy(bytes.data(), &val);
     return bytes;
   }
 
   template <typename Bytes>
   static T Decode(const Bytes& bytes) {
     CHECK_EQ(bytes.size(), kBytes);
-    T val;
-    memcpy(&val, bytes.data(), sizeof(val));
+    T val{};
+    Copy(&val, bytes.data());
     return val;
   }
 };
 
 template <typename T>
 struct StreamCodec<elem_t<T>, std::enable_if_t<(StreamWidth<T>::value > 0)>> {
-  static constexpr int kBits = StreamWidth<T>::value;
-  static constexpr size_t kDataBytes = (kBits + 7) / 8;
-  static constexpr size_t kBytes = kDataBytes + 1;
+  using Payload = StreamCodec<T>;
+  static constexpr size_t kBytes = Payload::kBytes + 1;
 
   static std::array<char, kBytes> Encode(const elem_t<T>& val) {
     std::array<char, kBytes> bytes;
-    memcpy(bytes.data(), &val.val, kDataBytes);
-    if constexpr (kBits % 8 != 0) {
-      bytes[kDataBytes - 1] &= (1u << (kBits % 8)) - 1;
-    }
-    bytes[kDataBytes] = val.eot;
+    Payload::Copy(bytes.data(), &val.val);
+    bytes.back() = val.eot;
     return bytes;
   }
 
@@ -73,12 +79,8 @@ struct StreamCodec<elem_t<T>, std::enable_if_t<(StreamWidth<T>::value > 0)>> {
   static elem_t<T> Decode(const Bytes& bytes) {
     CHECK_EQ(bytes.size(), kBytes);
     elem_t<T> val{};
-    memcpy(&val.val, bytes.data(), kDataBytes);
-    if constexpr (kBits % 8 != 0) {
-      reinterpret_cast<unsigned char*>(&val.val)[kDataBytes - 1] &=
-          (1u << (kBits % 8)) - 1;
-    }
-    val.eot = bytes[kDataBytes] != 0;
+    Payload::Copy(&val.val, bytes.data());
+    val.eot = bytes[Payload::kBytes] != 0;
     return val;
   }
 };
