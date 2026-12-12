@@ -73,7 +73,7 @@ pub fn run_hls_for_tasks(
     design: &Design,
     sources: &TaskSources,
     options: &HlsRunOptions,
-) -> Result<Vec<(String, TaskHlsLayout, HlsOutput)>> {
+) -> Result<Vec<(String, HlsOutput)>> {
     // Resolve all cache and preflight checks before launching any workers.
     let mut plan = Vec::new();
     for (task_name, task) in &design.tasks {
@@ -98,11 +98,11 @@ pub fn run_hls_for_tasks(
             .target_part(options.part_num.clone())
             .top_name(task_name.clone())
             .clock_period(options.clock_period)
-            .reports_out_dir(layout.reports_dir.clone())
-            .hdl_out_dir(layout.hdl_dir.clone())
+            .reports_out_dir(layout.reports_dir)
+            .hdl_out_dir(layout.hdl_dir)
             .other_configs(options.other_configs.clone())
             .build();
-        let settings_path = layout.hdl_dir.with_file_name("settings");
+        let settings_path = job.hdl_out_dir.with_file_name("settings");
         let cache_key = job.cache_key()?;
         let settings_match =
             fs::read(&settings_path).is_ok_and(|saved| saved == cache_key.as_bytes());
@@ -111,14 +111,14 @@ pub fn run_hls_for_tasks(
         if (options.reuse != HlsReuse::Never && settings_match)
             || options.reuse == HlsReuse::Fixtures
         {
-            let hdl_files = list_hdl_files(&layout.hdl_dir)?;
+            let hdl_files = list_hdl_files(&job.hdl_out_dir)?;
             if hdl_files.iter().any(|path| is_verilog(path))
                 && hdl_files_are_newer_than(&hdl_files, sources.freshness_deps())
             {
-                match cached_hls_output(&layout, task_name, hdl_files, options) {
+                match cached_hls_output(&job, hdl_files) {
                     Ok(output) => {
                         log::info!("reusing HLS output for `{task_name}`");
-                        plan.push((task_name.clone(), layout, Work::Cached(output)));
+                        plan.push(Work::Cached(job.task_name, output));
                         continue;
                     }
                     Err(error)
@@ -138,28 +138,24 @@ pub fn run_hls_for_tasks(
             )));
         }
 
-        fs::create_dir_all(&layout.reports_dir)?;
-        fs::create_dir_all(&layout.hdl_dir)?;
+        fs::create_dir_all(&job.reports_out_dir)?;
+        fs::create_dir_all(&job.hdl_out_dir)?;
 
         // Keep a diagnostic project across retries only when requested.
         let stage = options
             .keep_work_dir
-            .then(|| layout.hdl_dir.with_file_name("project"));
+            .then(|| job.hdl_out_dir.with_file_name("project"));
         if let Some(path) = &stage {
             if path.exists() {
                 let _ = fs::remove_dir_all(path);
             }
             fs::create_dir_all(path)?;
         }
-        plan.push((
-            task_name.clone(),
-            layout,
-            Work::Run {
-                job,
-                cache_key,
-                stage,
-            },
-        ));
+        plan.push(Work::Run {
+            job,
+            cache_key,
+            stage,
+        });
     }
 
     // Collect every indexed result before selecting the first error in task
@@ -167,7 +163,7 @@ pub fn run_hls_for_tasks(
     let workers = resolve_worker_count(options.jobs, plan.len());
     let results = crate::util::run_in_pool(workers, "HLS worker", CliError::Codegen, || {
         plan.into_par_iter()
-            .map(|(name, layout, work)| work.execute(runner).map(|output| (name, layout, output)))
+            .map(|work| work.execute(runner))
             .collect()
     })?;
     let out = results.into_iter().collect::<Result<_>>()?;
@@ -207,7 +203,7 @@ fn prune_inactive_hls_outputs(work_dir: &Path, design: &Design) -> Result<()> {
 }
 
 enum Work {
-    Cached(HlsOutput),
+    Cached(String, HlsOutput),
     Run {
         job: HlsJob,
         cache_key: String,
@@ -216,9 +212,9 @@ enum Work {
 }
 
 impl Work {
-    fn execute(self, runner: &dyn ToolRunner) -> Result<HlsOutput> {
+    fn execute(self, runner: &dyn ToolRunner) -> Result<(String, HlsOutput)> {
         match self {
-            Self::Cached(output) => Ok(output),
+            Self::Cached(name, output) => Ok((name, output)),
             Self::Run {
                 job,
                 cache_key,
@@ -236,7 +232,7 @@ impl Work {
                     "settings",
                     cache_key.as_bytes(),
                 )?;
-                Ok(output)
+                Ok((job.task_name, output))
             }
         }
     }
@@ -319,22 +315,17 @@ fn is_verilog(path: &camino::Utf8Path) -> bool {
     path.extension() == Some("v")
 }
 
-fn cached_hls_output(
-    layout: &TaskHlsLayout,
-    task_name: &str,
-    hdl_files: Vec<Utf8PathBuf>,
-    options: &HlsRunOptions,
-) -> Result<HlsOutput> {
-    let csynth = find_and_parse_csynth(&layout.reports_dir, task_name)?;
-    if csynth.part != options.part_num
-        || !report_clock_matches(&csynth.target_clock_period_ns, options.clock_period)
+fn cached_hls_output(job: &HlsJob, hdl_files: Vec<Utf8PathBuf>) -> Result<HlsOutput> {
+    let csynth = find_and_parse_csynth(&job.reports_out_dir, &job.top_name)?;
+    if csynth.part != job.target_part
+        || !report_clock_matches(&csynth.target_clock_period_ns, job.clock_period)
     {
         return Err(CliError::Codegen(format!(
-            "cached HLS report for `{task_name}` does not match requested part {} and clock {} ns",
-            options.part_num, options.clock_period,
+            "cached HLS report for `{}` does not match requested part {} and clock {} ns",
+            job.task_name, job.target_part, job.clock_period,
         )));
     }
-    let report_paths = list_hdl_files(&layout.reports_dir)?;
+    let report_paths = list_hdl_files(&job.reports_out_dir)?;
     Ok(HlsOutput {
         csynth,
         verilog_files: hdl_files,
@@ -807,7 +798,7 @@ mod tests {
         )
         .expect("cache hit path must succeed");
         assert_eq!(out.len(), 1);
-        let (_, _, hls_out) = &out[0];
+        let (_, hls_out) = &out[0];
         assert!(
             !hls_out.verilog_files.is_empty(),
             "cache hit must carry the existing HDL files forward",

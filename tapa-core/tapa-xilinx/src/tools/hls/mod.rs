@@ -62,7 +62,9 @@ impl HlsJob {
 #[derive(Debug, Clone)]
 pub struct HlsOutput {
     pub csynth: CsynthReport,
+    /// Sorted paths to all staged HDL files, including nested generator sidecars.
     pub verilog_files: Vec<Utf8PathBuf>,
+    /// Sorted paths to all staged reports.
     pub report_paths: Vec<Utf8PathBuf>,
     pub stdout: String,
     pub stderr: String,
@@ -235,22 +237,16 @@ fn run_hls_attempt(
     runner.run(&inv)
 }
 
-fn normalize_staged_reports(dir: &camino::Utf8Path) -> std::io::Result<()> {
-    for entry in walkdir::WalkDir::new(dir) {
-        let entry = entry?;
-        if !entry.file_type().is_file()
-            || !matches!(
-                entry.path().extension().and_then(|ext| ext.to_str()),
-                Some("xml" | "rpt")
-            )
-        {
+fn normalize_staged_reports(files: &[Utf8PathBuf]) -> std::io::Result<()> {
+    for path in files {
+        if !matches!(path.extension(), Some("xml" | "rpt")) {
             continue;
         }
-        let bytes = fs_err::read(entry.path())?;
+        let bytes = fs_err::read(path)?;
         if let Ok(text) = std::str::from_utf8(&bytes) {
             let normalized = normalize_hls_report_text(text);
             if normalized != text {
-                fs_err::write(entry.path(), normalized)?;
+                fs_err::write(path, normalized)?;
             }
         }
     }
@@ -278,10 +274,7 @@ fn harvest_and_stage(
         XilinxError::HlsReportParse(format!("missing csynth.xml at {}", report_xml.as_str()))
     })?;
     let csynth = parse_csynth_xml(&bytes)?;
-    if !collect_files(&hdl)?
-        .iter()
-        .any(|file| file.extension() == Some("v"))
-    {
+    if !has_verilog(&hdl)? {
         return Err(XilinxError::ToolFailure {
             program: "vitis_hls".into(),
             code: 0,
@@ -289,16 +282,16 @@ fn harvest_and_stage(
         });
     }
 
-    for (source, destination) in [(&reports, &job.reports_out_dir), (&hdl, &job.hdl_out_dir)] {
+    let install = |source: &camino::Utf8Path, destination: &camino::Utf8Path| {
         if destination.exists() {
             fs_err::remove_dir_all(destination)?;
         }
         fs_err::create_dir_all(destination)?;
-        crate::util::copy_tree(source, destination)?;
-    }
-    normalize_staged_reports(&job.reports_out_dir)?;
-    let verilog_files = collect_files(&job.hdl_out_dir)?;
-    let report_paths = collect_files(&job.reports_out_dir)?;
+        crate::util::copy_tree(source, destination)
+    };
+    let report_paths = install(&reports, &job.reports_out_dir)?;
+    let verilog_files = install(&hdl, &job.hdl_out_dir)?;
+    normalize_staged_reports(&report_paths)?;
     Ok(HlsOutput {
         csynth,
         verilog_files,
@@ -308,19 +301,19 @@ fn harvest_and_stage(
     })
 }
 
-fn collect_files(dir: &camino::Utf8Path) -> Result<Vec<Utf8PathBuf>> {
+/// Fresh synthesis must provide a top-level Verilog file. Inspect every
+/// entry so a directory error cannot certify a partially readable project.
+fn has_verilog(dir: &camino::Utf8Path) -> std::io::Result<bool> {
     if !dir.exists() {
-        return Ok(Vec::new());
+        return Ok(false);
     }
-    let mut out = Vec::new();
-    for ent in fs_err::read_dir(dir)? {
-        let ent = ent?;
-        if ent.file_type()?.is_file() {
-            out.push(crate::util::utf8(ent.path()));
-        }
+    let mut found = false;
+    for entry in fs_err::read_dir(dir)? {
+        let entry = entry?;
+        found |=
+            entry.file_type()?.is_file() && entry.path().extension().is_some_and(|ext| ext == "v");
     }
-    out.sort();
-    Ok(out)
+    Ok(found)
 }
 
 /// Bounded retry wrapper keyed on the production transient-failure
@@ -588,8 +581,16 @@ mod tests {
 
         fs_err::remove_file(syn.join("verilog/obsolete.v")).unwrap();
         fs_err::remove_file(syn.join("report/obsolete.rpt")).unwrap();
+        fs_err::create_dir_all(syn.join("verilog/inc")).unwrap();
+        fs_err::write(syn.join("verilog/inc/k.vh"), "localparam N = 3;").unwrap();
         let output = harvest_and_stage(&job, &stage, ToolOutput::default()).unwrap();
-        assert_eq!(output.verilog_files, [job.hdl_out_dir.join("k.v")]);
+        assert_eq!(
+            output.verilog_files,
+            [
+                job.hdl_out_dir.join("inc/k.vh"),
+                job.hdl_out_dir.join("k.v")
+            ]
+        );
         assert_eq!(
             output.report_paths,
             [job.reports_out_dir.join("k_csynth.xml")]

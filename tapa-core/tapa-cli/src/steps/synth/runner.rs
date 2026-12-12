@@ -190,15 +190,11 @@ fn build_pl(
     let hls_results = run_hls_for_tasks(runner, &ctx.work_dir, pl_graph, &sources, &opts)?;
 
     let mut hdl_inputs: TaskHdlInputs = TaskHdlInputs::new();
-    for (task_name, layout, out) in hls_results {
-        let mut files = out.verilog_files;
-        files.extend(super::hls_run::list_hdl_files(&layout.hdl_dir)?);
-        files.sort();
-        files.dedup();
+    for (task_name, out) in hls_results {
         if let Some(task) = pl_graph.tasks.get_mut(&task_name) {
             apply_hls_metrics(&task_name, task, &out.csynth)?;
         }
-        hdl_inputs.insert(task_name, files);
+        hdl_inputs.insert(task_name, out.verilog_files);
     }
     let projection = flatten_hierarchy
         .then(|| tapa_ir::transforms::flatten_with_origins(pl_graph))

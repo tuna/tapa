@@ -35,10 +35,14 @@ pub fn absolutize(p: impl AsRef<camino::Utf8Path>) -> Utf8PathBuf {
 }
 
 /// Copy every regular file under `src` into `dest`, recreating the
-/// directory layout as it goes. Does nothing if `src` does not exist.
-pub fn copy_tree(src: &camino::Utf8Path, dest: &camino::Utf8Path) -> std::io::Result<()> {
+/// directory layout as it goes. Return the sorted destination paths.
+pub fn copy_tree(
+    src: &camino::Utf8Path,
+    dest: &camino::Utf8Path,
+) -> std::io::Result<Vec<Utf8PathBuf>> {
+    let mut files = Vec::new();
     if !src.is_dir() {
-        return Ok(());
+        return Ok(files);
     }
     for entry in walkdir::WalkDir::new(src) {
         let entry = entry?;
@@ -52,9 +56,11 @@ pub fn copy_tree(src: &camino::Utf8Path, dest: &camino::Utf8Path) -> std::io::Re
         if let Some(parent) = dest_path.parent() {
             fs_err::create_dir_all(parent)?;
         }
-        fs_err::copy(src_path, dest_path)?;
+        fs_err::copy(src_path, &dest_path)?;
+        files.push(dest_path);
     }
-    Ok(())
+    files.sort();
+    Ok(files)
 }
 
 /// Write a `.xo`-shaped zip archive of `entries` at `path` (test helper
