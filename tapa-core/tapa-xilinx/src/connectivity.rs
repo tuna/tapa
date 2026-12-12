@@ -2,6 +2,7 @@
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
+use std::ops::Range;
 
 use tapa_ir::{MemoryBank, MemoryBinding, MemoryBindings, MemoryEndpoint, MemoryKind};
 
@@ -43,12 +44,20 @@ pub enum ConnectivityParseError {
     },
 }
 
-/// Nonempty INI lines after comments, with their original one-based positions.
-fn scan_ini(input: &str) -> impl Iterator<Item = (usize, &str)> {
-    input.lines().enumerate().filter_map(|(index, raw)| {
-        let text = strip_comment(raw).trim();
-        (!text.is_empty()).then_some((index + 1, text))
-    })
+/// Nonempty settings with a one-based line number and the original byte
+/// range excluding the line ending. Edits leave unrelated bytes intact.
+fn scan_ini(input: &str) -> impl Iterator<Item = (usize, Range<usize>, &str)> {
+    let mut offset = 0;
+    input
+        .split_inclusive('\n')
+        .enumerate()
+        .filter_map(move |(index, raw)| {
+            let start = offset;
+            offset += raw.len();
+            let text = strip_comment(raw).trim();
+            let end = start + raw.trim_end_matches(['\r', '\n']).len();
+            (!text.is_empty()).then_some((index + 1, start..end, text))
+        })
 }
 
 /// The Vitis config `v++ --link` reads for a connectivity file TAPA accepts.
@@ -59,54 +68,40 @@ fn scan_ini(input: &str) -> impl Iterator<Item = (usize, &str)> {
 #[must_use]
 pub fn vitis_link_config(input: &str) -> String {
     let mut output = String::with_capacity(input.len());
+    let mut cursor = 0;
+    // v++ owns diagnostics on the direct link path. Rewrite only recognized
+    // array endpoints and preserve unrecognized lines verbatim.
     let mut in_connectivity = false;
-    for line in input.split_inclusive('\n') {
-        let text = strip_comment(line).trim();
-        if text.starts_with('[') {
-            in_connectivity = text
-                .strip_prefix('[')
-                .and_then(|section| section.strip_suffix(']'))
-                .is_some_and(|section| section.trim() == "connectivity");
-        } else if let Some((kernel, port, target)) = in_connectivity
-            .then(|| sp_endpoint(text))
-            .flatten()
-            .filter(|(_, port, _)| is_port_name(port) && port.contains('['))
-        {
-            let ending = &line[line.trim_end_matches(['\r', '\n']).len()..];
-            let port = tapa_ir::port::sanitize_array_name(port);
-            write!(output, "sp={kernel}.{port}:{target}{ending}").expect("write String");
+    for (line, span, text) in scan_ini(input) {
+        let Ok(Some((kernel, port, target))) = sp_endpoint(text, line, &mut in_connectivity) else {
             continue;
+        };
+        let port = port.trim();
+        if port.contains('[') && is_port_name(port) {
+            output.push_str(&input[cursor..span.start]);
+            let port = tapa_ir::port::sanitize_array_name(port);
+            write!(output, "sp={}.{port}:{}", kernel.trim(), target.trim()).expect("write String");
+            cursor = span.end;
         }
-        output.push_str(line);
     }
+    output.push_str(&input[cursor..]);
     output
-}
-
-/// The `(kernel, port, target)` of an `sp=kernel.port:target` entry.
-fn sp_endpoint(text: &str) -> Option<(&str, &str, &str)> {
-    let (key, value) = text.split_once('=')?;
-    if key.trim() != "sp" {
-        return None;
-    }
-    let (endpoint, target) = value.trim().split_once(':')?;
-    let (kernel, port) = endpoint.trim().split_once('.')?;
-    Some((kernel.trim(), port.trim(), target.trim()))
 }
 
 /// Both config formats allow repeated bindings to the same bank. Report
 /// conflicts against the original line, keeping first-occurrence order.
 #[derive(Default)]
-struct ParsedBindings {
+struct ParsedBindings<'a> {
     bindings: Vec<MemoryBinding>,
-    sources: BTreeMap<MemoryEndpoint, (usize, MemoryBank)>,
+    sources: BTreeMap<(&'a str, &'a str), (usize, MemoryBank)>,
 }
 
-impl ParsedBindings {
+impl<'a> ParsedBindings<'a> {
     fn add(
         &mut self,
         line: usize,
-        kernel: &str,
-        port: &str,
+        kernel: &'a str,
+        port: &'a str,
         target: &str,
     ) -> Result<(), ConnectivityParseError> {
         if target.contains("]:") {
@@ -115,15 +110,16 @@ impl ParsedBindings {
                 value: format!("{kernel}.{port}:{target}"),
             });
         }
-        if !is_identifier(kernel.trim()) || !is_port_name(port.trim()) {
+        let key = (kernel.trim(), port.trim());
+        if !is_identifier(key.0) || !is_port_name(key.1) {
             return Err(ConnectivityParseError::MalformedEndpoint {
                 line,
                 endpoint: format!("{kernel}.{port}").trim().into(),
             });
         }
         let endpoint = MemoryEndpoint {
-            kernel: kernel.trim().into(),
-            port: port.trim().into(),
+            kernel: key.0.into(),
+            port: key.1.into(),
         };
         let target = target.trim();
         let bank = target
@@ -132,7 +128,7 @@ impl ParsedBindings {
                 line,
                 target: target.into(),
             })?;
-        if let Some(&(first_line, first_bank)) = self.sources.get(&endpoint) {
+        if let Some(&(first_line, first_bank)) = self.sources.get(&key) {
             if first_bank != bank {
                 return Err(ConnectivityParseError::ConflictingBinding {
                     line,
@@ -143,7 +139,7 @@ impl ParsedBindings {
                 });
             }
         } else {
-            self.sources.insert(endpoint.clone(), (line, bank));
+            self.sources.insert(key, (line, bank));
             self.bindings.push(MemoryBinding { endpoint, bank });
         }
         Ok(())
@@ -157,46 +153,56 @@ impl ParsedBindings {
 
 /// Parse memory assignments from a Vitis configuration string.
 pub fn parse_vitis_config(input: &str) -> Result<MemoryBindings, ConnectivityParseError> {
-    let mut in_connectivity = false;
     let mut bindings = ParsedBindings::default();
-
-    for (line, text) in scan_ini(input) {
-        // A line ending in `]` outside `[connectivity]` (e.g.
-        // `connectivity]`) is a malformed section header, not an entry;
-        // `sp=k.p:HBM[0]` values only end in `]` inside the section.
-        if text.starts_with('[') || (!in_connectivity && text.ends_with(']')) {
-            in_connectivity = parse_section(text, line)? == "connectivity";
-            continue;
+    let mut in_connectivity = false;
+    for (line, _, text) in scan_ini(input) {
+        if let Some((kernel, port, target)) = sp_endpoint(text, line, &mut in_connectivity)? {
+            bindings.add(line, kernel, port, target)?;
         }
-        if !in_connectivity {
-            continue;
-        }
-        let Some((key, value)) = text.split_once('=') else {
-            return Err(ConnectivityParseError::MalformedEntry {
-                line,
-                text: text.into(),
-            });
-        };
-        if key.trim() != "sp" {
-            continue;
-        }
-        let value = value.trim();
-        let Some((endpoint, target)) = value.split_once(':') else {
-            return Err(ConnectivityParseError::MalformedBinding {
-                line,
-                value: value.into(),
-            });
-        };
-        let Some((kernel, port)) = endpoint.split_once('.') else {
-            return Err(ConnectivityParseError::MalformedEndpoint {
-                line,
-                endpoint: endpoint.trim().into(),
-            });
-        };
-        bindings.add(line, kernel, port, target)?;
     }
-
     Ok(bindings.finish())
+}
+
+/// The kernel, port and target of a Vitis `sp` line, before validation.
+fn sp_endpoint<'a>(
+    text: &'a str,
+    line: usize,
+    in_connectivity: &mut bool,
+) -> Result<Option<(&'a str, &'a str, &'a str)>, ConnectivityParseError> {
+    // A line ending in `]` outside `[connectivity]` (e.g.
+    // `connectivity]`) is a malformed section header, not an entry;
+    // `sp=k.p:HBM[0]` values only end in `]` inside the section.
+    if text.starts_with('[') || (!*in_connectivity && text.ends_with(']')) {
+        let section = parse_section(text, line);
+        *in_connectivity = matches!(section, Ok("connectivity"));
+        return section.map(|_| None);
+    }
+    if !*in_connectivity {
+        return Ok(None);
+    }
+    let Some((key, value)) = text.split_once('=') else {
+        return Err(ConnectivityParseError::MalformedEntry {
+            line,
+            text: text.into(),
+        });
+    };
+    if key.trim() != "sp" {
+        return Ok(None);
+    }
+    let value = value.trim();
+    let Some((endpoint, target)) = value.split_once(':') else {
+        return Err(ConnectivityParseError::MalformedBinding {
+            line,
+            value: value.into(),
+        });
+    };
+    let Some((kernel, port)) = endpoint.split_once('.') else {
+        return Err(ConnectivityParseError::MalformedEndpoint {
+            line,
+            endpoint: endpoint.trim().into(),
+        });
+    };
+    Ok(Some((kernel, port, target)))
 }
 
 /// Resolve a single-kernel SLASH configuration to TAPA's logical top ports.
@@ -227,9 +233,27 @@ pub fn prepare_slash_config(
 ) -> Result<(MemoryBindings, String), String> {
     let parsed = parse_slash(input, top, platform)?;
     let bindings = slash_bindings(&parsed, top, ports, platform)?;
-    let mut config = enforce_slash_clock(input, &parsed, requested_hz)?;
-    if !parsed.has_shell {
-        insert_shell_line(input, &mut config, platform.shell);
+    if requested_hz == 0 {
+        return Err("SLASH clock must be positive".to_string());
+    }
+    for lines in &parsed.clocks {
+        validate_clock_section(lines, parsed.instance, requested_hz)?;
+    }
+
+    let mut config = input.to_string();
+    if parsed.clocks.is_empty() {
+        if !config.ends_with('\n') {
+            config.push('\n');
+        }
+        writeln!(
+            config,
+            "\n[clock]\nkrnl={}\nfreqhz={requested_hz}",
+            parsed.instance
+        )
+        .expect("write String");
+    }
+    if let Some(offset) = parsed.insert_shell_at {
+        config.insert_str(offset, &format!("\nshell={}", platform.shell));
     }
     Ok((bindings, config))
 }
@@ -241,7 +265,7 @@ struct SlashConfig<'a> {
     instance: &'a str,
     entries: Vec<(usize, &'a str)>,
     clocks: Vec<Vec<&'a str>>,
-    has_shell: bool,
+    insert_shell_at: Option<usize>,
 }
 
 fn parse_slash<'a>(
@@ -255,10 +279,14 @@ fn parse_slash<'a>(
     let mut instance = None;
     let mut entries = Vec::new();
     let mut has_shell = false;
-    for (line, text) in scan_ini(input) {
+    let mut header_end = None;
+    for (line, span, text) in scan_ini(input) {
         if text.starts_with('[') {
             clocks.extend(clock_lines.take());
             in_connectivity = text == "[connectivity]";
+            if in_connectivity {
+                header_end.get_or_insert(span.end);
+            }
             clock_lines = text.eq_ignore_ascii_case("[clock]").then(Vec::new);
             continue;
         }
@@ -301,7 +329,7 @@ fn parse_slash<'a>(
         instance,
         entries,
         clocks,
-        has_shell,
+        insert_shell_at: header_end.filter(|_| !has_shell),
     })
 }
 
@@ -357,73 +385,23 @@ fn slash_bindings(
     Ok(bindings)
 }
 
-/// Insert `shell=<shell>` directly under the `[connectivity]` header. The
-/// line offsets of `input` index into `output` as well, whose only edit so
-/// far is an appended `[clock]` section.
-fn insert_shell_line(input: &str, output: &mut String, shell: &str) {
-    let mut offset = 0;
-    for line in input.split_inclusive('\n') {
-        if strip_comment(line).trim() == "[connectivity]" {
-            output.insert_str(
-                offset + line.trim_end_matches(['\r', '\n']).len(),
-                &format!("\nshell={shell}"),
-            );
-            return;
-        }
-        offset += line.len();
-    }
-}
-
-/// Validate every `[clock]` section against the one kernel instance and
-/// append the requested clock when the config has no `[clock]` section.
-fn enforce_slash_clock(
-    input: &str,
-    parsed: &SlashConfig<'_>,
-    requested_hz: u64,
-) -> Result<String, String> {
-    if requested_hz == 0 {
-        return Err("SLASH clock must be positive".to_string());
-    }
-    for clock_lines in &parsed.clocks {
-        let mut kernel = None;
-        let mut frequency = None;
-        for line in clock_lines {
-            let Some((key, value)) = line.split_once('=') else {
-                return Err(format!("invalid SLASH [clock] entry `{line}`"));
-            };
-            match key.trim().to_ascii_lowercase().as_str() {
-                "krnl" => kernel = Some(value.trim()),
-                "freqhz" => frequency = Some(value.trim()),
-                _ => {}
-            }
-        }
-        validate_clock_section(kernel, frequency, parsed.instance, requested_hz)?;
-    }
-
-    let mut output = input.to_string();
-    if parsed.clocks.is_empty() {
-        if !output.is_empty() && !output.ends_with('\n') {
-            output.push('\n');
-        }
-        if !output.is_empty() {
-            output.push('\n');
-        }
-        writeln!(
-            output,
-            "[clock]\nkrnl={}\nfreqhz={requested_hz}",
-            parsed.instance
-        )
-        .expect("write String");
-    }
-    Ok(output)
-}
-
 fn validate_clock_section(
-    kernel: Option<&str>,
-    frequency: Option<&str>,
+    clock_lines: &[&str],
     instance: &str,
     requested_hz: u64,
 ) -> Result<(), String> {
+    let mut kernel = None;
+    let mut frequency = None;
+    for line in clock_lines {
+        let Some((key, value)) = line.split_once('=') else {
+            return Err(format!("invalid SLASH [clock] entry `{line}`"));
+        };
+        if key.trim().eq_ignore_ascii_case("krnl") {
+            kernel = Some(value.trim());
+        } else if key.trim().eq_ignore_ascii_case("freqhz") {
+            frequency = Some(value.trim());
+        }
+    }
     let actual_kernel =
         kernel.ok_or_else(|| "incomplete SLASH [clock]: missing `krnl`".to_string())?;
     let actual_frequency = frequency

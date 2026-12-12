@@ -6,6 +6,7 @@
 //! Its presence in the state switches codegen and `pack` onto the floorplanned
 //! path.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use clap::{Parser, ValueEnum};
@@ -74,69 +75,60 @@ fn memory_plan_inputs(
     interfaces: &[DirectMmapInterface],
     connectivity: Option<&ConnectivityInput>,
 ) -> Result<PlanInputs> {
-    let bindings = connectivity.map(|input| &input.bindings);
-
-    if interfaces.is_empty() {
-        if let Some(binding) = bindings.and_then(|bindings| bindings.iter().next()) {
-            return Err(CliError::InvalidArg(format!(
-                "connectivity binding `{}` does not name a direct M-AXI port of kernel `{top}`; the kernel has no direct M-AXI ports",
-                binding.endpoint,
-            )));
+    let ports = || interfaces.iter().map(|i| i.endpoint.top_port.as_str());
+    let Some(input) = connectivity else {
+        if interfaces.is_empty() {
+            return Ok(PlanInputs::default());
         }
-        return Ok(PlanInputs::default());
-    }
-
-    let bindings = bindings.ok_or_else(|| {
-        let entries = interfaces
-            .iter()
-            .map(|interface| format!("sp={top}.{}:<bank>", interface.endpoint.top_port))
+        let entries = ports()
+            .map(|port| format!("sp={top}.{port}:<bank>"))
             .collect::<Vec<_>>()
             .join(", ");
-        CliError::InvalidArg(format!(
+        return Err(CliError::InvalidArg(format!(
             "floorplanning direct M-AXI ports requires `--connectivity` with {entries}",
-        ))
-    })?;
+        )));
+    };
 
-    for binding in bindings.iter() {
-        let known = binding.endpoint.kernel == top
-            && interfaces
-                .iter()
-                .any(|interface| interface.endpoint.top_port == binding.endpoint.port);
-        if !known {
-            let ports = interfaces
-                .iter()
-                .map(|interface| interface.endpoint.top_port.as_str())
-                .collect::<Vec<_>>()
-                .join("`, `");
+    // Match exact logical names in source order, then build the plan in
+    // interface order. Both determine which error is reported first.
+    let mut banks = ports().map(|port| (port, None)).collect::<BTreeMap<_, _>>();
+    for binding in input.bindings.iter() {
+        let endpoint = &binding.endpoint;
+        let Some(bank) = banks
+            .get_mut(endpoint.port.as_str())
+            .filter(|_| endpoint.kernel == top)
+        else {
+            let detail = if interfaces.is_empty() {
+                "the kernel has no direct M-AXI ports".to_owned()
+            } else {
+                format!(
+                    "direct M-AXI ports are `{}`",
+                    ports().collect::<Vec<_>>().join("`, `")
+                )
+            };
             return Err(CliError::InvalidArg(format!(
-                "connectivity binding `{}` does not name a direct M-AXI port of kernel `{top}`; direct M-AXI ports are `{ports}`",
-                binding.endpoint,
+                "connectivity binding `{endpoint}` does not name a direct M-AXI port of kernel `{top}`; {detail}"
             )));
-        }
+        };
+        *bank = Some(binding.bank);
     }
 
-    let memory = interfaces
-        .iter()
-        .map(|interface| {
-            let bank = bindings
-                .get(top, &interface.endpoint.top_port)
-                .ok_or_else(|| {
-                    CliError::InvalidArg(format!(
-                        "connectivity is missing `sp={top}.{}:<bank>` for direct M-AXI endpoint `{}.{}`",
-                        interface.endpoint.top_port,
-                        interface.endpoint.instance,
-                        interface.endpoint.port,
-                    ))
-                })?;
-            Ok(MemoryInterface {
-                endpoint: interface.endpoint.clone(),
-                bank,
-                channel_widths: interface.channel_widths,
-                bridge_instance: interface.bridge_instance.clone(),
-            })
-        })
-        .collect::<Result<Vec<_>>>()?;
-
+    let mut memory = Vec::with_capacity(interfaces.len());
+    for interface in interfaces {
+        let endpoint = &interface.endpoint;
+        let Some(bank) = banks[endpoint.top_port.as_str()] else {
+            return Err(CliError::InvalidArg(format!(
+                "connectivity is missing `sp={top}.{}:<bank>` for direct M-AXI endpoint `{}.{}`",
+                endpoint.top_port, endpoint.instance, endpoint.port,
+            )));
+        };
+        memory.push(MemoryInterface {
+            endpoint: endpoint.clone(),
+            bank,
+            channel_widths: interface.channel_widths,
+            bridge_instance: interface.bridge_instance.clone(),
+        });
+    }
     Ok(PlanInputs {
         memory,
         ..PlanInputs::default()
