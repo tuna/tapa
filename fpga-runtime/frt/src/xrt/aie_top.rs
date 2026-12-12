@@ -28,7 +28,7 @@ use super::api::{
 };
 use super::device::{bootstrap_emulation_env_once, load_xclbin, update_rtps};
 use super::metadata::{extract_platform_vbnv, parse_aie_graph, xclbin_target, AieGraph};
-use crate::device::{Device, HostBuffer};
+use crate::device::{Device, ExecutionState, HostBuffer};
 use crate::error::{FrtError, Result};
 use crate::host_frames::{FrameQueue, POLL};
 use tapa_ir::aie::package::{HostStream, TopArguments};
@@ -61,9 +61,7 @@ pub struct XrtAieTopDevice {
     scalars: HashMap<u32, Vec<u8>>,
     pumps: Vec<Arc<Pump>>,
     threads: Vec<JoinHandle<Result<()>>>,
-    run: Option<JoinHandle<Result<u64>>>,
-    finished: bool,
-    compute_ns: u64,
+    state: ExecutionState<JoinHandle<Result<u64>>>,
 }
 
 impl XrtAieTopDevice {
@@ -122,9 +120,7 @@ impl XrtAieTopDevice {
             scalars: HashMap::new(),
             pumps,
             threads: Vec::new(),
-            run: None,
-            finished: false,
-            compute_ns: 0,
+            state: ExecutionState::Idle,
         })
     }
 
@@ -150,6 +146,12 @@ impl XrtAieTopDevice {
             self.threads.push(thread);
         }
         Ok(())
+    }
+
+    fn stop_pumps(&self) {
+        for pump in &self.pumps {
+            pump.frames.stop();
+        }
     }
 
     /// The first pump that stopped, with why.
@@ -199,6 +201,8 @@ impl Device for XrtAieTopDevice {
     }
 
     fn exec(&mut self) -> Result<()> {
+        self.state
+            .ensure_not_running("start the graph again", "AI Engine")?;
         self.start_pumps()?;
         let drains = self
             .meta
@@ -236,105 +240,111 @@ impl Device for XrtAieTopDevice {
         // SAFETY: live graph handle.
         let rc = unsafe { (self.api.graph_run)(self.graph.handle.raw(), 1) };
         check(rc, "run the AI Engine graph")?;
-        self.finished = false;
         let (api, gmio, graph) = (self.api, self.gmio, Arc::clone(&self.graph));
-        self.run = Some(
-            std::thread::Builder::new()
-                .name("aie-run".into())
-                .spawn(move || {
-                    let handle = graph.handle.raw();
-                    // SAFETY: live graph handle; 0 waits for the graph to finish.
-                    let rc = unsafe { (api.graph_wait)(handle, 0) };
-                    check(rc, "wait for the AI Engine graph")?;
-                    for (pump, before, alias) in &outputs {
-                        let before = *before;
-                        let mut frames = [0u8; 4];
-                        // SAFETY: live graph handle; the buffer holds 4 bytes.
-                        let rc = unsafe {
-                            (gmio.graph_read_rtp)(
-                                handle,
-                                alias.as_ptr(),
-                                frames.as_mut_ptr().cast::<c_char>(),
-                                frames.len(),
-                            )
-                        };
-                        check(rc, &format!("read the frame count of `{}`", pump.gmio.name))?;
-                        let frames = u64::from(u32::from_le_bytes(frames));
-                        pump.frames.wait_for(|| {
-                            Ok(pump.delivered.load(Ordering::Acquire) - before >= frames)
-                        })?;
-                    }
-                    let elapsed = crate::elapsed_ns(started);
-                    // The drain run fills the transfer each output left
-                    // posted. With no output there is none, and no kernel
-                    // takes a drain flag: a run would be a whole one more,
-                    // taking the next invoke's input.
-                    if outputs.is_empty() {
-                        return Ok(elapsed);
-                    }
-                    for (pump, _, _) in &outputs {
-                        pump.drain.store(true, Ordering::Release);
-                    }
-                    set_drains(api, handle, &drains, true)?;
-                    // SAFETY: live graph handle.
-                    check(unsafe { (api.graph_run)(handle, 1) }, "run the drain run")?;
-                    // SAFETY: live graph handle; 0 waits for the graph to finish.
-                    let rc = unsafe { (api.graph_wait)(handle, 0) };
-                    check(rc, "wait for the drain run")?;
-                    for (pump, _, _) in &outputs {
-                        pump.frames
-                            .wait_for(|| Ok(pump.idle.load(Ordering::Acquire)))?;
-                    }
-                    Ok(elapsed)
-                })?,
-        );
+        let wait = move || {
+            let handle = graph.handle.raw();
+            // SAFETY: live graph handle; 0 waits for the graph to finish.
+            let rc = unsafe { (api.graph_wait)(handle, 0) };
+            check(rc, "wait for the AI Engine graph")?;
+            for (pump, before, alias) in &outputs {
+                let before = *before;
+                let mut frames = [0u8; 4];
+                // SAFETY: live graph handle; the buffer holds 4 bytes.
+                let rc = unsafe {
+                    (gmio.graph_read_rtp)(
+                        handle,
+                        alias.as_ptr(),
+                        frames.as_mut_ptr().cast::<c_char>(),
+                        frames.len(),
+                    )
+                };
+                check(rc, &format!("read the frame count of `{}`", pump.gmio.name))?;
+                let frames = u64::from(u32::from_le_bytes(frames));
+                pump.frames
+                    .wait_for(|| Ok(pump.delivered.load(Ordering::Acquire) - before >= frames))?;
+            }
+            let elapsed = crate::elapsed_ns(started);
+            // The drain run fills the transfer each output left
+            // posted. With no output there is none, and no kernel
+            // takes a drain flag: a run would be a whole one more,
+            // taking the next invoke's input.
+            if outputs.is_empty() {
+                return Ok(elapsed);
+            }
+            for (pump, _, _) in &outputs {
+                pump.drain.store(true, Ordering::Release);
+            }
+            set_drains(api, handle, &drains, true)?;
+            // SAFETY: live graph handle.
+            check(unsafe { (api.graph_run)(handle, 1) }, "run the drain run")?;
+            // SAFETY: live graph handle; 0 waits for the graph to finish.
+            let rc = unsafe { (api.graph_wait)(handle, 0) };
+            check(rc, "wait for the drain run")?;
+            for (pump, _, _) in &outputs {
+                pump.frames
+                    .wait_for(|| Ok(pump.idle.load(Ordering::Acquire)))?;
+            }
+            Ok(elapsed)
+        };
+        match std::thread::Builder::new()
+            .name("aie-run".into())
+            .spawn(wait)
+        {
+            Ok(run) => self.state = ExecutionState::Running(run),
+            Err(error) => {
+                self.kill()?;
+                return Err(error.into());
+            }
+        }
         Ok(())
     }
 
     fn finish(&mut self) -> Result<()> {
-        let Some(run) = self.run.take() else {
-            return Ok(());
-        };
-        while !run.is_finished() {
-            if let Some(error) = self.pump_failure() {
-                for pump in &self.pumps {
-                    pump.frames.stop();
-                }
-                return Err(error);
-            }
+        while matches!(self.state, ExecutionState::Running(_)) && !self.is_finished()? {
             std::thread::sleep(POLL);
         }
-        self.compute_ns = run
-            .join()
-            .map_err(|_panic| FrtError::Xrt("the AI Engine run panicked".into()))??;
-        self.finished = true;
         Ok(())
     }
 
     fn kill(&mut self) -> Result<()> {
-        for pump in &self.pumps {
-            pump.frames.stop();
-        }
+        self.stop_pumps();
+        self.state = ExecutionState::Finished(self.compute_ns());
         // SAFETY: live graph handle.
         let rc = unsafe { (self.api.graph_reset)(self.graph.handle.raw()) };
-        self.finished = true;
         check(rc, "reset the AI Engine graph")
     }
 
     fn is_finished(&mut self) -> Result<bool> {
-        Ok(self.finished || self.run.as_ref().is_some_and(JoinHandle::is_finished))
+        // The graph thread can be waiting on the very pump that failed.
+        // Polling hosts must observe that error before they call finish.
+        self.state = match std::mem::replace(&mut self.state, ExecutionState::Finished(0)) {
+            ExecutionState::Running(run) => {
+                if let Some(error) = self.pump_failure() {
+                    self.kill()?;
+                    return Err(error);
+                }
+                if run.is_finished() {
+                    let elapsed = run
+                        .join()
+                        .map_err(|_panic| FrtError::Xrt("the AI Engine run panicked".into()))??;
+                    ExecutionState::Finished(elapsed)
+                } else {
+                    ExecutionState::Running(run)
+                }
+            }
+            state @ (ExecutionState::Idle | ExecutionState::Finished(_)) => state,
+        };
+        Ok(matches!(self.state, ExecutionState::Finished(_)))
     }
 
     fn compute_ns(&self) -> u64 {
-        self.compute_ns
+        self.state.compute_ns()
     }
 }
 
 impl Drop for XrtAieTopDevice {
     fn drop(&mut self) {
-        for pump in &self.pumps {
-            pump.frames.stop();
-        }
+        self.stop_pumps();
     }
 }
 
@@ -457,8 +467,13 @@ mod tests {
         let mut top = device(fake, vec![]);
         top.api = &BLOCKED;
         top.exec().expect("exec");
-        let run = top.run.take().expect("graph thread");
         WAIT.wait();
+        top.exec().expect_err("already running");
+        assert_eq!(fake.count("graph_run"), 1);
+        let ExecutionState::Running(run) = std::mem::replace(&mut top.state, ExecutionState::Idle)
+        else {
+            panic!("lost active graph thread");
+        };
         drop(top);
         let before = fake.calls();
         WAIT.wait();
@@ -472,6 +487,54 @@ mod tests {
             .ends_with(&["graph_close".into(), "device_close".into()]));
     }
 
+    fn port(input: bool) -> HostStream {
+        HostStream {
+            index: 0,
+            name: "frames".into(),
+            input,
+            element_words: std::num::NonZeroU32::MIN,
+            beat_words: 4.try_into().unwrap(),
+            transfer_words: 4.try_into().unwrap(),
+        }
+    }
+
+    #[test]
+    fn poll_reports_a_failed_gmio_while_the_graph_waits_for_its_frame() {
+        unsafe extern "C" fn one_frame(
+            _: Handle,
+            _: *const c_char,
+            value: *mut c_char,
+            _: usize,
+        ) -> std::ffi::c_int {
+            // SAFETY: the graph thread passes a zeroed four-byte count.
+            unsafe { *value = 1 };
+            0
+        }
+        static ONE_FRAME: GmioApi = GmioApi {
+            graph_read_rtp: one_frame,
+            ..GMIO
+        };
+        let fake = Fake::leak();
+        let mut top = device(fake, vec![port(false)]);
+        top.gmio = &ONE_FRAME;
+        let queue = SharedMemoryQueue::create("aie_top_narrow", 4, 1).expect("queue");
+        top.set_stream_arg(0, &queue.path().to_string_lossy())
+            .expect("bind");
+        top.exec().expect("exec");
+        let start = Instant::now();
+        while !top.threads[0].is_finished() {
+            assert!(
+                start.elapsed().as_secs() < 10,
+                "GMIO did not read the binding"
+            );
+            std::thread::sleep(POLL);
+        }
+        let error = top.is_finished().expect_err("failed transfer").to_string();
+        assert!(error.contains("too narrow"), "{error}");
+        assert_eq!(fake.count("graph_reset"), 1);
+        assert!(top.is_finished().expect("stopped"));
+    }
+
     /// The drain run retires the transfer an output leaves posted; a graph
     /// that writes no GMIO has none and takes no drain flag, so a second
     /// run would be a whole one, taking the next invoke's input.
@@ -479,15 +542,7 @@ mod tests {
     fn a_graph_writing_no_gmio_runs_once_per_invoke() {
         let fake = Fake::leak();
         let queue = SharedMemoryQueue::create("aie_top_input", 4, 5).expect("queue");
-        let input = HostStream {
-            index: 0,
-            name: "in".into(),
-            input: true,
-            element_words: std::num::NonZeroU32::MIN,
-            beat_words: 4.try_into().unwrap(),
-            transfer_words: 4.try_into().unwrap(),
-        };
-        let mut top = device(fake, vec![input]);
+        let mut top = device(fake, vec![port(true)]);
         top.set_stream_arg(0, &queue.path().to_string_lossy())
             .expect("bind");
         top.exec().expect("exec");
