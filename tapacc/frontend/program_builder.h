@@ -260,6 +260,10 @@ class ProgramBuilder {
   std::map<std::string, MergedTask> tasks_;
   // Stable nodes in tasks_, indexed by the name used in hardware.
   std::map<std::string, const MergedTask*> by_name_;
+  // The frame walk orders upper tasks after all their children. Reuse
+  // that order for stream routing once pass 2 has bound every lane.
+  std::vector<const TaskModel*> uppers_;
+  bool has_aie_kernels_ = false;
   std::vector<std::string> errors_;
   std::map<std::string, SynthTarget> task_targets_;
   // Leaked-attribute spellings already reported this run ("file:name"), so a

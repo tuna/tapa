@@ -839,6 +839,33 @@ TEST(AieTest, APlTaskMustNotCloseThroughHelpersAliasesOrUpperTasks) {
   }
 }
 
+TEST(AieTest, AStreamCloseFollowsOnlyItsOwnArrayLane) {
+  const std::string code = R"cpp(
+    void Finish(tapa::ostreams<int, 2>& pair, int i) {
+      auto&& out = pair[LANE];
+      out.close();
+    }
+    void Load(tapa::ostreams<int, 2>& out, int i) { Finish(out, i); }
+    void Kernel(tapa::istream<int>& in) { in.read(); }
+    [[tapa::target("hls")]] void Drain(tapa::istream<int>& in) {}
+    [[tapa::target("aie")]] void Route(tapa::istreams<int, 2>& in) {
+      tapa::task().invoke(Kernel, in[1]).invoke(Drain, in[0]);
+    }
+    void Top(int i) {
+      tapa::streams<int, 2> fifo;
+      tapa::task().invoke(Load, fifo, i).invoke(Route, fifo);
+    }
+  )cpp";
+  for (const std::string lane : {"0", "1", "i"}) {
+    std::string source = code;
+    source.replace(source.find("LANE"), 4, lane);
+    const auto run = Analyze("lane_close_" + lane, source);
+    EXPECT_EQ(run.ok, lane == "0") << lane;
+    EXPECT_EQ(AnyDiagContains(run, "closes its stream 'out[1]'"), lane != "0")
+        << lane;
+  }
+}
+
 TEST(AieTest, APlTaskMustNotCloseIntoAPlUpperTaskOfAnAiEngineTask) {
   // The reader is the AI Engine task a PL upper task hands the stream to:
   // only a directly invoked AI Engine reader used to be checked.

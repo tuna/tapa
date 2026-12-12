@@ -134,6 +134,10 @@ struct TaskModel {
   // annotations by position even when they rename or omit those names.
   std::vector<TaskParameter> parameters;
 
+  bool IsAieKernel() const {
+    return target == SynthTarget::kAie && level == TaskLevel::kLower;
+  }
+
   bool HasRing(unsigned index) const {
     return index < parameters.size() && parameters[index].ring.has_value();
   }

@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cstdint>
 #include <map>
+#include <optional>
 #include <set>
 #include <string>
 #include <utility>
@@ -15,8 +16,8 @@
 #include "llvm/ADT/ArrayRef.h"
 
 #include "classify.h"
+#include "codegen/conventions.h"
 #include "diag.h"
-#include "names.h"
 
 namespace tapa::cc {
 
@@ -62,7 +63,9 @@ class CallVisitor : public clang::RecursiveASTVisitor<Visitor> {
 // call. Only the function definition owns the names: a forward declaration
 // can rename or omit every parameter.
 class CloseAnalysis {
-  using Parameters = std::set<const clang::ParmVarDecl*>;
+  // Formal position and, when known, the particular lane of that port.
+  using Selection = std::pair<unsigned, std::optional<uint32_t>>;
+  using Parameters = std::set<Selection>;
 
  public:
   const Parameters& Closed(const clang::FunctionDecl* func) {
@@ -75,33 +78,33 @@ class CloseAnalysis {
       explicit Visitor(CloseAnalysis& self) : self(self) {}
 
       CloseAnalysis& self;
-      std::map<const clang::ValueDecl*, const clang::ParmVarDecl*> aliases;
+      std::map<const clang::ValueDecl*, Selection> aliases;
       Parameters closed;
 
       // Follow casts, stream subscripts and local aliases by declaration.
-      const clang::ParmVarDecl* PortOf(const clang::Expr* expr) const {
-        if (expr == nullptr) return nullptr;
+      std::optional<Selection> PortOf(const clang::Expr* expr) const {
+        if (!expr) return std::nullopt;
         expr = expr->IgnoreParenImpCasts();
-        if (const auto* call =
-                llvm::dyn_cast<clang::CXXOperatorCallExpr>(expr)) {
-          if (call->getOperator() == clang::OO_Subscript &&
-              call->getNumArgs()) {
-            return PortOf(call->getArg(0));
-          }
-        }
         const auto* ref = llvm::dyn_cast<clang::DeclRefExpr>(expr);
-        if (ref == nullptr) return nullptr;
-        const auto it = aliases.find(ref->getDecl());
-        return it == aliases.end() ? nullptr : it->second;
+        const auto channel = GetChannelSubscript(expr);
+        const auto* decl = ref ? ref->getDecl() : nullptr;
+        const auto it = aliases.find(channel ? channel->array : decl);
+        if (it == aliases.end()) return std::nullopt;
+        auto selection = it->second;
+        if (channel) selection.second = channel->index;
+        return selection;
       }
 
       bool VisitVarDecl(clang::VarDecl* var) {
-        if (const auto* port = PortOf(var->getInit())) aliases[var] = port;
+        if (auto port = PortOf(var->getInit())) aliases[var] = *port;
         return true;
       }
 
-      void Close(const clang::Expr* expr) {
-        if (const auto* port = PortOf(expr)) closed.insert(port);
+      void Close(const clang::Expr* expr, std::optional<uint32_t> lane = {}) {
+        if (auto port = PortOf(expr)) {
+          if (lane) port->second = lane;
+          closed.insert(*port);
+        }
       }
 
       bool VisitCXXMemberCallExpr(clang::CXXMemberCallExpr* call) {
@@ -116,13 +119,12 @@ class CloseAnalysis {
       }
 
       void Follow(const clang::FunctionDecl* callee, Args args) {
-        for (const auto* param : self.Closed(callee)) {
-          const unsigned i = param->getFunctionScopeIndex();
-          if (i < args.size()) Close(args[i]);
-        }
+        for (const auto& [i, lane] : self.Closed(callee))
+          if (i < args.size()) Close(args[i], lane);
       }
     } visitor(*this);
-    for (const auto* param : def->parameters()) visitor.aliases[param] = param;
+    for (const auto* param : def->parameters())
+      visitor.aliases[param] = {param->getFunctionScopeIndex(), std::nullopt};
     visitor.TraverseBody(def);
     return entry->second = std::move(visitor.closed);
   }
@@ -296,13 +298,12 @@ std::map<unsigned, MemoryUse> AnalyzeAieTask(TaskModel& task) {
   return std::move(kernel.memories);
 }
 
-std::set<std::string> ClosedPorts(const clang::FunctionDecl* def) {
+void RecordClosedPorts(TaskModel& task) {
   CloseAnalysis analysis;
-  std::set<std::string> ports;
-  for (const auto* param : analysis.Closed(def)) {
-    ports.insert(TaskPortName(param));
+  for (const auto& [i, lane] : analysis.Closed(task.def)) {
+    const auto& name = task.parameters.at(i).name;
+    task.closed_ports.insert(lane ? ArrayNameAt(name, *lane) : name);
   }
-  return ports;
 }
 
 }  // namespace tapa::cc

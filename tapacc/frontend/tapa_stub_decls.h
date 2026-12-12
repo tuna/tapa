@@ -42,9 +42,9 @@ inline constexpr char kTapaStubDecls[] = R"cpp(
   template <typename T, int N, int Depth = 2>
   struct streams { stream<T, Depth> operator[](int) const; };
   template <typename T, int N>
-  struct istreams {};
+  struct istreams { istream<T> operator[](int) const; };
   template <typename T, int N>
-  struct ostreams {};
+  struct ostreams { ostream<T> operator[](int) const; };
   template <typename T>
   struct mmap {
     T& operator[](unsigned long long);

@@ -547,7 +547,8 @@ bool ProgramBuilder::ResolveHierarchy(const std::string& top_key,
     if (!inserted) return it->second.has_value();
     const auto& def = FirstSighting(key);
     FramePorts ports;
-    const auto& parameters = tasks_.at(key).model.parameters;
+    const auto& model = tasks_.at(key).model;
+    const auto& parameters = model.parameters;
     for (unsigned i = 0; i < parameters.size(); ++i) {
       if (IsFramesPort(parameters[i].kind) || parameters[i].frame)
         ports.insert(i);
@@ -561,6 +562,7 @@ bool ProgramBuilder::ResolveHierarchy(const std::string& top_key,
           ports.insert(*parent);
       }
     }
+    if (model.level == TaskLevel::kUpper) uppers_.push_back(&model);
     it->second = std::move(ports);
     return true;
   };
@@ -885,8 +887,8 @@ bool ProgramBuilder::MergeAndDiscover() {
     by_name_.emplace(model.name, &task);
     // Which directions the body actually uses is known in pass 2. Reserve
     // both now so that the input file order cannot decide a collision.
-    if (model.target != SynthTarget::kAie || model.level != TaskLevel::kLower)
-      continue;
+    if (!model.IsAieKernel()) continue;
+    has_aie_kernels_ = true;
     for (unsigned i = 0; i < model.parameters.size(); ++i) {
       const auto& param = model.parameters[i];
       if (!IsAsyncMmap(param.kind)) continue;
@@ -985,8 +987,9 @@ void ProgramBuilder::FillOwnedTasks(int tu, Program& view,
     model.ports = BuildPorts(ctx, model);
     if (model.target == SynthTarget::kAie) {
       FillAieTask(task, model, view, movers);
-    } else if (model.target != SynthTarget::kIgnore) {
-      model.closed_ports = ClosedPorts(model.def);
+    } else if (has_aie_kernels_ && model.level == TaskLevel::kLower &&
+               model.target != SynthTarget::kIgnore) {
+      RecordClosedPorts(model);
     }
     // An ignored task's body is only its software model, free to invoke.
     if (model.target != SynthTarget::kIgnore) {
@@ -1068,69 +1071,44 @@ void ProgramBuilder::RewriteTreeTu(
 bool ProgramBuilder::CheckAieEot() {
   // A PL task that closes a stream feeding an AI Engine task would put an
   // end-of-transmission token on it; the AI Engine reads that as data.
-  if (std::none_of(tasks_.begin(), tasks_.end(), [](const auto& entry) {
-        return entry.second.model.target == SynthTarget::kAie;
-      })) {
-    return true;
-  }
-  // Follow a close and an AI Engine reader through the same forwarding
-  // bindings. Summarize all ports of a task together, once per task.
+  if (!has_aie_kernels_) return true;
+  // The invoke bindings already select an exact instance and array lane
+  // for each end. Propagate reads and closes over those bindings once.
   struct PortUse {
-    std::optional<std::string> closed;
+    const std::string* closed = nullptr;
     const TaskModel* reader = nullptr;
   };
-  std::map<const TaskModel*, std::map<std::string, PortUse>> cache;
-  std::function<const PortUse&(const TaskModel&, const std::string&)> use =
-      [&](const TaskModel& task, const std::string& port) -> const PortUse& {
-    auto [it, fresh] = cache.try_emplace(&task);
-    auto& ports = it->second;
-    auto& result = ports[port];
-    if (task.target == SynthTarget::kAie) result.reader = &task;
-    if (!fresh) return result;
-    for (const auto& name : task.closed_ports) ports[name].closed = name;
-    for (const auto& [child_name, instances] : task.instances) {
-      const auto* child = FindTask(child_name);
+  using Uses = std::map<std::string, PortUse>;
+  std::map<const TaskModel*, Uses> uses;
+  for (const auto* upper : uppers_) {
+    auto& ports = uses[upper];
+    for (const auto& [name, instances] : upper->instances) {
+      const auto* child = FindTask(name);
       if (!child) continue;
+      auto& inner = uses[child];
       for (const auto& instance : instances) {
         for (const auto& [formal, arg] : instance.args) {
-          if (arg.arg.empty()) continue;
-          const auto& inner = use(*child, ArrayBaseName(formal));
-          const auto name = ArrayBaseName(arg.arg);
-          auto& outer = ports[name];
-          if (inner.closed && FindPort(task, name)) outer.closed = name;
-          if (!outer.reader) outer.reader = inner.reader;
+          if (!IsStreamInterface(arg.cat)) continue;
+          auto& outer = ports[arg.arg];
+          if (IsInputStream(arg.cat)) {
+            // An upper target is only a default. Follow the actual reader.
+            outer.reader = child->IsAieKernel() ? child : inner[formal].reader;
+          } else if (inner[formal].closed ||
+                     child->closed_ports.count(formal) ||
+                     child->closed_ports.count(ArrayBaseName(formal))) {
+            outer.closed = &formal;
+          }
         }
       }
     }
-    return result;
-  };
-  // At a FIFO endpoint the binding must match the exact instance and lane.
-  const auto endpoint_use = [&](const TaskModel& upper, const std::string& fifo,
-                                const Endpoint& endpoint) {
-    PortUse result;
-    const auto* child = FindTask(endpoint.task);
-    const auto instances = upper.instances.find(endpoint.task);
-    if (!child || instances == upper.instances.end() ||
-        endpoint.index >= instances->second.size()) {
-      return result;
-    }
-    for (const auto& [formal, arg] : instances->second[endpoint.index].args) {
-      if (arg.arg != fifo) continue;
-      const auto& bound = use(*child, ArrayBaseName(formal));
-      if (!result.reader) result.reader = bound.reader;
-      if (!result.closed) result.closed = bound.closed;
-    }
-    return result;
-  };
+  }
   for (const auto& [key, task] : tasks_) {
     const TaskModel& upper = task.model;
+    auto& ports = uses[&upper];
     for (const auto& [fifo, stream] : upper.streams) {
       if (!stream.produced_by || !stream.consumed_by) continue;
-      const auto* reader =
-          endpoint_use(upper, fifo, *stream.consumed_by).reader;
-      if (!reader) continue;
-      const auto closed = endpoint_use(upper, fifo, *stream.produced_by).closed;
-      if (!closed) continue;
+      const auto [closed, reader] = ports[fifo];
+      if (!closed || !reader) continue;
       Fail("task '" + stream.produced_by->task + "' closes its stream '" +
            *closed + "', which feeds the AI Engine task '" + reader->name +
            "' through '" + fifo + "' in '" + upper.name +
@@ -1173,7 +1151,7 @@ nlohmann::json ProgramBuilder::EmitJson() const {
     // HLS builds the whole tree. An AI Engine kernel includes just the TU
     // that provides its entry point. A template wrapper is spliced into its
     // invoker, which need not be where the specialization was first seen.
-    if (model.target == SynthTarget::kAie && model.level == TaskLevel::kLower) {
+    if (model.IsAieKernel()) {
       const auto& owner =
           task->invoker_key ? tasks_.at(*task->invoker_key) : *task;
       const auto& file = tu_files_.at(owner.owner_tu);

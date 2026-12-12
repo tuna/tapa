@@ -2,10 +2,6 @@
 #define TAPA_FRONTEND_AIE_CHECK_H_
 
 #include <map>
-#include <set>
-#include <string>
-
-#include "clang/AST/Decl.h"
 
 #include "program.h"
 
@@ -27,8 +23,9 @@ struct MemoryUse {
 // memory directions used at each async_mmap parameter position.
 std::map<unsigned, MemoryUse> AnalyzeAieTask(TaskModel& task);
 
-// The stream ports a leaf body closes (`close()` / `try_close()`).
-std::set<std::string> ClosedPorts(const clang::FunctionDecl* def);
+// Follow close and try_close to the corresponding leaf output lanes.
+// A dynamic subscript can close any lane in its array.
+void RecordClosedPorts(TaskModel& task);
 
 }  // namespace tapa::cc
 

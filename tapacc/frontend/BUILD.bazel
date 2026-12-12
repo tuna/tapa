@@ -87,8 +87,8 @@ cc_library(
     deps = [
         ":classify",
         ":diag",
-        ":names",
         ":program",
+        "//tapacc/codegen:conventions",
         CLANG_TOOLING,
     ],
 )
