@@ -66,13 +66,15 @@ std::string DefinitionSite(const clang::FunctionDecl* func) {
 // declaration and its definition (possibly in different TUs) compute the
 // same key.
 std::string CanonicalSignature(const clang::FunctionDecl* func) {
-  clang::PrintingPolicy policy(func->getASTContext().getPrintingPolicy());
+  const auto& ctx = func->getASTContext();
+  clang::PrintingPolicy policy(ctx.getPrintingPolicy());
   policy.SuppressTagKeyword = true;
   std::string signature;
-  for (unsigned i = 0; i < func->getNumParams(); ++i) {
-    if (i > 0) signature += ",";
-    signature +=
-        func->getParamDecl(i)->getType().getCanonicalType().getAsString(policy);
+  for (const auto* param : func->parameters()) {
+    if (!signature.empty()) signature += ",";
+    // A by-value parameter's top-level qualifiers belong to the body.
+    const clang::QualType type = ctx.getCanonicalParamType(param->getType());
+    signature += type.getAsString(policy);
   }
   return signature;
 }

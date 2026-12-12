@@ -44,7 +44,7 @@ std::string OneError(const ProgramBuilder& builder) {
 // The top (TU A) sees only Worker's declaration; TU B owns the definition.
 constexpr char kCrossCaller[] = R"cpp(
   void Worker(tapa::istream<float>& input, tapa::ostream<float>&,
-              int advertised_count, int, unsigned);
+              int advertised_count, const int, unsigned);
 
   void Top(tapa::istream<float>& x, tapa::ostream<float>& y, int n) {
     tapa::stream<float> q;
@@ -53,8 +53,8 @@ constexpr char kCrossCaller[] = R"cpp(
 )cpp";
 
 constexpr char kCrossCallee[] = R"cpp(
-  void Worker(tapa::istream<float>& in, tapa::ostream<float>& out, int count,
-              int offset, unsigned flags) {
+  void Worker(tapa::istream<float>& in, tapa::ostream<float>& out,
+              const int count, int offset, unsigned flags) {
     for (int i = 0; i < 3; ++i) out.write(in.read());
   }
 )cpp";
@@ -75,7 +75,8 @@ TEST(Merge, CrossTuInvokeTakesBodyFromOwningTu) {
   const auto& workers = top.instances.at("Worker");
   ASSERT_EQ(workers.size(), 2u);
   ASSERT_EQ(top.streams.count("q"), 1u);
-  // Calls are positional: declarations may rename or omit parameter names.
+  // By-value top-level qualifiers need not match across TUs. Calls are
+  // positional, so declarations may also rename or omit parameters' names.
   // Preserve both unnamed scalar arguments before creating the name-keyed map.
   ASSERT_EQ(workers[0].args.size(), 5u);
   ASSERT_EQ(workers[1].args.size(), 5u);
