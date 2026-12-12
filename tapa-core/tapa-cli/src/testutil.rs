@@ -70,6 +70,20 @@ pub fn state_from_json(json: &str) -> WorkState {
     WorkState::new(TaskGraph::from_json(json).expect("parse fixture graph"))
 }
 
+/// Single HLS kernel with a 32-bit scalar control interface.
+pub fn scalar_top() -> WorkState {
+    let mut top = task("Top");
+    top.readable_name = "Top".into();
+    top.ports.push(port("n", ArgCategory::Scalar, "int", 32));
+    WorkState::new(TaskGraph {
+        schema_version: tapa_ir::graph::SCHEMA_VERSION,
+        cflags: Vec::new(),
+        top: "Top".into(),
+        target: tapa_ir::Target::XilinxVitis,
+        tasks: BTreeMap::from([("Top".into(), top)]),
+    })
+}
+
 /// A minimal context rooted at `work_dir`: no remote runner.
 pub fn ctx_at(work_dir: &Path) -> CliContext {
     CliContext {

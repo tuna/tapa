@@ -406,6 +406,11 @@ pub fn run(args: &FloorplanArgs, ctx: &CliContext) -> Result<()> {
             "the top runs on the AI Engine and has no PL kernel to floorplan".into(),
         ));
     }
+    if partition.is_some() && implementation_target.is_some() && state.flow.skip_aie {
+        return Err(CliError::InvalidArg(
+            "implementing a mixed design requires the AI Engine graph; run `tapa synth` without `--skip-aie`".into(),
+        ));
+    }
     let design = projected.unwrap_or_else(|| state.graph.clone());
     let projection = flatten_with_origins(&design)
         .map_err(|e| CliError::Floorplan(format!("cannot flatten the task graph: {e}")))?;
@@ -459,6 +464,7 @@ pub fn run(args: &FloorplanArgs, ctx: &CliContext) -> Result<()> {
                 runner,
                 work_dir: &ctx.work_dir,
                 state: &state,
+                partition: partition.as_ref(),
                 rtl: &rtl_state,
                 hdl_inputs: &hdl_inputs,
                 connectivity,
@@ -941,12 +947,10 @@ mod tests {
         );
     }
 
-    #[test]
-    fn floorplan_keeps_plios_and_places_only_pl_tasks() {
-        let dir = tempfile::tempdir().unwrap();
+    pub(super) fn mixed_vadd_state() -> WorkState {
         let mut state = synthed_vadd_state();
         state.flow.part_num = Some("xcvc1902-vsva2197-2MP-e-S".into());
-        state.flow.skip_aie = true;
+        state.flow.clock_period = Some(tapa_ir::ClockPeriod::from_picoseconds(3330));
         state.graph.tasks.get_mut("B").unwrap().synth = tapa_ir::SynthTarget::Aie;
         let top = state.graph.tasks.get_mut("VecAdd").unwrap();
         top.ports.push(crate::testutil::port(
@@ -956,6 +960,14 @@ mod tests {
             32,
         ));
 
+        state
+    }
+
+    #[test]
+    fn floorplan_keeps_plios_and_places_only_pl_tasks() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = mixed_vadd_state();
+        state.flow.skip_aie = true;
         let Some(plan) = floorplan_vadd(dir.path(), &state) else {
             return;
         };

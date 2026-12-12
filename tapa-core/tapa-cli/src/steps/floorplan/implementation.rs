@@ -7,7 +7,7 @@ use serde::Serialize;
 use tapa_codegen::rtl_state::TopologyWithRtl;
 use tapa_floorplan::device::select::select_device;
 use tapa_floorplan::ExactDseResourceCaps;
-use tapa_ir::{FloorplanResult, Target, WorkState};
+use tapa_ir::{AiePartition, FloorplanResult, Target, WorkState};
 use tapa_xilinx::{
     run_vitis_link, target_frequency_mhz, KernelTiming, LinkOutput, RoutedTiming, ToolRunner,
     VitisLinkJob, VitisLinkMode, XilinxError,
@@ -16,7 +16,9 @@ use tapa_xilinx::{
 use crate::error::{CliError, Result};
 use crate::state::json;
 use crate::steps::link::{run_plan, LinkPlan, PlBackend, PlTarget};
-use crate::steps::pack::vitis_packaging::{package_prepared_slash_zip, package_prepared_vitis_rtl};
+use crate::steps::pack::vitis_packaging::{
+    package_aie_sidecars, package_prepared_slash_zip, package_prepared_vitis_rtl,
+};
 use crate::steps::synth::rtl_codegen::{emit_prepared_rtl_tree, TaskHdlInputs};
 
 use super::{FLOORPLAN_CONNECTIVITY, FLOORPLAN_XDC};
@@ -167,6 +169,7 @@ pub(super) struct Implementation<'a> {
     pub runner: &'a dyn ToolRunner,
     pub work_dir: &'a Path,
     pub state: &'a WorkState,
+    pub partition: Option<&'a AiePartition>,
     pub rtl: &'a TopologyWithRtl,
     pub hdl_inputs: &'a TaskHdlInputs,
     pub connectivity: Option<&'a [u8]>,
@@ -232,17 +235,7 @@ impl Implementation<'_> {
         &self,
         candidate: &PlannedCandidate,
     ) -> Result<(LinkOutput, Option<Box<VitisLinkJob>>)> {
-        let Self {
-            runner,
-            work_dir,
-            state,
-            rtl,
-            hdl_inputs,
-            connectivity,
-            target,
-        } = *self;
-        let top = &state.graph.top;
-        let paths = CandidatePaths::new(work_dir, candidate.index);
+        let paths = CandidatePaths::new(self.work_dir, candidate.index);
         paths.recreate()?;
 
         log::info!(
@@ -251,31 +244,24 @@ impl Implementation<'_> {
             candidate.caps.summary(3),
             candidate.realized_max_utilization,
         );
-        let mut rtl_state = rtl.clone();
-        rtl_state.floorplan = Some(candidate.floorplan.clone());
-        emit_prepared_rtl_tree(&paths.root, &mut rtl_state, hdl_inputs)?;
+        let mut rtl = self.rtl.clone();
+        rtl.floorplan = Some(candidate.floorplan.clone());
+        emit_prepared_rtl_tree(&paths.root, &mut rtl, self.hdl_inputs)?;
+        drop(rtl); // Release the candidate graph before starting Vivado.
 
         let xdc = tapa_floorplan::render_xdc(&candidate.floorplan)
             .map_err(|error| CliError::Floorplan(error.to_string()))?;
         json::write_bytes_atomic(&paths.constraints, FLOORPLAN_XDC, xdc.as_bytes())?;
-        if let Some(bytes) = connectivity {
+        if let Some(bytes) = self.connectivity {
             json::write_bytes_atomic(&paths.constraints, FLOORPLAN_CONNECTIVITY, bytes)?;
         }
 
-        let package = package_candidate(
-            runner,
-            state,
-            &paths,
-            work_dir,
-            &target.backend,
-            &candidate.floorplan,
-        )?;
+        let plan = self.prepare_link(&paths, &candidate.floorplan)?;
         log::info!(
             "floorplan candidate_{:03} [3/3]: running implementation",
             candidate.index
         );
-        let plan = paths.plan(top, package, target, connectivity.is_some())?;
-        let output = run_plan(runner, &plan)?;
+        let output = run_plan(self.runner, &plan)?;
         let job = if let LinkPlan::Vitis(job) = plan {
             Some(Box::new(job))
         } else {
@@ -283,42 +269,67 @@ impl Implementation<'_> {
         };
         Ok((output, job))
     }
-}
 
-fn package_candidate(
-    runner: &dyn ToolRunner,
-    state: &WorkState,
-    paths: &CandidatePaths,
-    report_work_dir: &Path,
-    backend: &PlBackend,
-    floorplan: &FloorplanResult,
-) -> Result<camino::Utf8PathBuf> {
-    match backend {
-        PlBackend::Vitis { .. } => {
-            log::info!("floorplan candidate [2/3]: packaging XO with Vivado");
-            let (_, projected) = crate::aie::split(state)?;
-            package_prepared_vitis_rtl(
-                runner,
-                state,
-                projected.as_ref(),
-                &paths.rtl,
-                &paths.package.join(format!("{}.xo", state.graph.top)),
-                None,
-            )
+    fn prepare_link(
+        &self,
+        paths: &CandidatePaths,
+        floorplan: &FloorplanResult,
+    ) -> Result<LinkPlan> {
+        let top = &self.rtl.design.top;
+        let (package, extension) = match self.target.backend {
+            PlBackend::Vitis { .. } => {
+                log::info!("floorplan candidate [2/3]: packaging XO with Vivado");
+                let xo = package_prepared_vitis_rtl(
+                    self.runner,
+                    &self.state.flow,
+                    &self.rtl.design,
+                    &paths.rtl,
+                    &paths.package.join(format!("{top}.xo")),
+                    None,
+                )?;
+                package_aie_sidecars(
+                    self.runner,
+                    self.work_dir,
+                    self.state,
+                    self.partition,
+                    xo.as_std_path(),
+                    self.target.target_mhz,
+                )?;
+                (xo, "xclbin")
+            }
+            PlBackend::Slash { .. } => {
+                log::info!("floorplan candidate [2/3]: packaging SLASH ZIP with Vivado");
+                // Only the ZIP embeds the candidate's work state.
+                let mut packaged = self.state.clone();
+                packaged.floorplan = Some(floorplan.clone());
+                let zip = package_prepared_slash_zip(
+                    self.runner,
+                    packaged,
+                    &paths.rtl,
+                    &paths.package.join(format!("{top}.zip")),
+                    self.work_dir,
+                )?;
+                (zip, "vbin")
+            }
+        };
+        let mut plan = self.target.plan(
+            top,
+            &paths.link,
+            package,
+            &paths
+                .link
+                .join("artifacts")
+                .join(format!("{top}.{extension}")),
+            self.connectivity
+                .map(|_| paths.constraints.join(FLOORPLAN_CONNECTIVITY))
+                .as_deref(),
+            Some(&paths.constraints.join(FLOORPLAN_XDC)),
+        )?;
+        // AI Engine sidecars require a full Vitis link, including the XSA package.
+        if let (LinkPlan::Vitis(job), None) = (&mut plan, self.partition) {
+            job.mode = VitisLinkMode::PostRouteTiming;
         }
-        PlBackend::Slash { .. } => {
-            log::info!("floorplan candidate [2/3]: packaging SLASH ZIP with Vivado");
-            // Only the ZIP embeds the candidate's work state.
-            let mut packaged = state.clone();
-            packaged.floorplan = Some(floorplan.clone());
-            package_prepared_slash_zip(
-                runner,
-                packaged,
-                &paths.rtl,
-                &paths.package.join(format!("{}.zip", state.graph.top)),
-                report_work_dir,
-            )
-        }
+        Ok(plan)
     }
 }
 
@@ -329,8 +340,8 @@ pub(super) struct ImplementationWinner {
     bitstream: camino::Utf8PathBuf,
     stdout: String,
     stderr: String,
-    /// The completed post-route job, retained so only the winner is rerun in
-    /// full mode. SLASH winners already ran their complete hardware flow.
+    /// All Vitis candidates must meet setup timing. Only a post-route
+    /// exploration still needs a full link after selection.
     vitis_job: Option<Box<VitisLinkJob>>,
     /// Exploration timing drives ranking; the final Vitis link replaces it
     /// before artifact and metrics publication.
@@ -390,7 +401,11 @@ impl ImplementationWinner {
     /// constraints, connectivity, and tool paths. Candidate selection and its
     /// persisted diagnostics deliberately remain based on exploration timing.
     fn run_final_vitis_link(mut self, runner: &dyn ToolRunner) -> Result<Self> {
-        let Some(job) = self.vitis_job.as_mut() else {
+        let Some(job) = self
+            .vitis_job
+            .as_mut()
+            .filter(|job| job.mode == VitisLinkMode::PostRouteTiming)
+        else {
             return Ok(self);
         };
         job.mode = VitisLinkMode::Full;
@@ -602,36 +617,6 @@ impl CandidatePaths {
         }
     }
 
-    fn plan(
-        &self,
-        top: &str,
-        package: camino::Utf8PathBuf,
-        target: &PlTarget,
-        connectivity: bool,
-    ) -> Result<LinkPlan> {
-        let extension = match target.backend {
-            PlBackend::Vitis { .. } => "xclbin",
-            PlBackend::Slash { .. } => "vbin",
-        };
-        let mut plan = target.plan(
-            top,
-            &self.link,
-            package,
-            &self
-                .link
-                .join("artifacts")
-                .join(format!("{top}.{extension}")),
-            connectivity
-                .then(|| self.constraints.join(FLOORPLAN_CONNECTIVITY))
-                .as_deref(),
-            Some(&self.constraints.join(FLOORPLAN_XDC)),
-        )?;
-        if let LinkPlan::Vitis(job) = &mut plan {
-            job.mode = VitisLinkMode::PostRouteTiming;
-        }
-        Ok(plan)
-    }
-
     fn recreate(&self) -> Result<()> {
         recreate_dir(&self.root)?;
         for directory in [
@@ -690,6 +675,23 @@ mod tests {
     use tapa_ir::ClockPeriod;
     use tapa_xilinx::{MockToolRunner, ToolInvocation, ToolOutput};
 
+    const TIMING_REPORT: &[u8] = b"
+| Clock Summary
+| -------------
+
+Clock   Waveform(ns)         Period(ns)      Frequency(MHz)
+-----   ------------         ----------      --------------
+ap_clk  {0.000 1.667}        3.333           300.030
+
+| Intra Clock Table
+| -----------------
+
+Clock             WNS(ns)      TNS(ns)
+-----             -------      -------
+ap_clk              0.400        0.000
+
+";
+
     struct SlashZipPackRunner;
 
     impl ToolRunner for SlashZipPackRunner {
@@ -720,13 +722,7 @@ mod tests {
     }
 
     fn floorplan() -> FloorplanResult {
-        FloorplanResult {
-            device: "u280".to_string(),
-            grid: (2, 3),
-            regions: std::collections::BTreeMap::new(),
-            routes: Vec::new(),
-            slot_usage: std::collections::BTreeMap::new(),
-        }
+        crate::testutil::mock_floorplan_result("u280", (2, 3))
     }
 
     fn completed_link(index: usize, fmax_mhz: f64) -> (PlannedCandidate, LinkOutput) {
@@ -775,22 +771,37 @@ mod tests {
         }
     }
 
-    fn vitis_job(work_dir: &Path, index: usize) -> VitisLinkJob {
-        vitis_job_for(work_dir, index, &vitis_target(false))
+    fn single_kernel(target: Target, part: &str) -> WorkState {
+        let mut state = crate::testutil::scalar_top();
+        state.graph.target = target;
+        state.flow.part_num = Some(part.into());
+        state.flow.clock_period = Some(ClockPeriod::from_picoseconds(3330));
+
+        state
     }
 
-    fn vitis_job_for(work_dir: &Path, index: usize, target: &PlTarget) -> VitisLinkJob {
+    fn vitis_job(work_dir: &Path, index: usize) -> VitisLinkJob {
+        let state = single_kernel(Target::XilinxVitis, "xcu280-fsvh2892-2L-e");
+        vitis_job_for(work_dir, index, &state, &MockToolRunner::new(), false)
+    }
+
+    fn vitis_job_for(
+        work_dir: &Path,
+        index: usize,
+        state: &WorkState,
+        runner: &MockToolRunner,
+        versal: bool,
+    ) -> VitisLinkJob {
+        runner.push_ok("vivado", ToolOutput::default());
+        let xo = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()))
+            .finish()
+            .unwrap();
+        runner.attach_output(xo.into_inner());
         let paths = CandidatePaths::new(work_dir, index);
-        paths.recreate().expect("candidate directories");
-        let xo = paths.package.join("Top.xo");
-        fs_err::write(&xo, "prepared XO").expect("write prepared XO");
-        fs_err::write(paths.constraints.join(FLOORPLAN_XDC), "constraints")
-            .expect("write constraints");
-        let LinkPlan::Vitis(job) = paths
-            .plan("Top", crate::util::utf8(xo), target, false)
-            .expect("plan Vitis candidate")
+        let LinkPlan::Vitis(job) =
+            prepare_candidate(work_dir, &paths, state, runner, &vitis_target(versal))
         else {
-            panic!("expected Vitis")
+            panic!("expected Vitis");
         };
         job
     }
@@ -801,28 +812,13 @@ mod tests {
     #[test]
     fn a_versal_candidate_links_an_xsa() {
         let dir = tempfile::tempdir().expect("tempdir");
-        let job = vitis_job_for(dir.path(), 0, &vitis_target(true));
+        let state = single_kernel(Target::XilinxVitis, "xcvc1902-vsva2197-2MP-e-S");
+        let job = vitis_job_for(dir.path(), 0, &state, &MockToolRunner::new(), true);
         let runner = MockToolRunner::new();
         runner.push_ok("v++", ToolOutput::default());
         runner.attach_download(
             job.artifacts_dir.join("timing_summary.rpt"),
-            b"
-| Clock Summary
-| -------------
-
-Clock   Waveform(ns)         Period(ns)      Frequency(MHz)
------   ------------         ----------      --------------
-ap_clk  {0.000 1.667}        3.333           300.030
-
-| Intra Clock Table
-| -----------------
-
-Clock             WNS(ns)      TNS(ns)
------             -------      -------
-ap_clk              0.400        0.000
-
-"
-            .to_vec(),
+            TIMING_REPORT.to_vec(),
         );
         run_vitis_link(&runner, &job).expect("exploration link");
 
@@ -851,23 +847,7 @@ ap_clk              0.400        0.000
         runner.attach_download(final_xclbin.clone(), b"final full xclbin".to_vec());
         runner.attach_download(
             job.artifacts_dir.join("timing_summary.rpt"),
-            b"
-| Clock Summary
-| -------------
-
-Clock   Waveform(ns)         Period(ns)      Frequency(MHz)
------   ------------         ----------      --------------
-ap_clk  {0.000 1.667}        3.333           300.030
-
-| Intra Clock Table
-| -----------------
-
-Clock             WNS(ns)      TNS(ns)
------             -------      -------
-ap_clk              0.400        0.000
-
-"
-            .to_vec(),
+            TIMING_REPORT.to_vec(),
         );
         winner.vitis_job = Some(Box::new(job));
         let outcomes = vec![Ok(loser), Ok(winner)];
@@ -985,42 +965,93 @@ ap_clk              0.400        0.000
         }
     }
 
+    fn prepare_candidate(
+        work_dir: &Path,
+        paths: &CandidatePaths,
+        state: &WorkState,
+        runner: &dyn ToolRunner,
+        target: &PlTarget,
+    ) -> LinkPlan {
+        paths.recreate().unwrap();
+        let top = &state.graph.top;
+        fs_err::write(
+            paths.rtl.join(format!("{top}.v")),
+            format!("module {top}(input wire ap_clk, input wire [31:0] n); endmodule\n"),
+        )
+        .unwrap();
+        fs_err::write(paths.constraints.join(FLOORPLAN_XDC), "constraints").unwrap();
+        let (partition, projected) = crate::aie::split(state).unwrap();
+        Implementation {
+            runner,
+            work_dir,
+            state,
+            partition: partition.as_ref(),
+            rtl: &TopologyWithRtl::new(projected.unwrap_or_else(|| state.graph.clone())),
+            hdl_inputs: &TaskHdlInputs::new(),
+            connectivity: (state.graph.target == Target::XilinxSlash).then_some(b""),
+            target,
+        }
+        .prepare_link(paths, &floorplan())
+        .unwrap()
+    }
+
+    #[test]
+    fn mixed_candidate_links_its_own_graph_and_reuses_the_complete_result() {
+        let dir = tempfile::tempdir().unwrap();
+        let work = dir.path();
+        let state = super::super::tests::mixed_vadd_state();
+        let graph = crate::aie::dir(work, "hw");
+        fs_err::create_dir_all(&graph).unwrap();
+        fs_err::write(graph.join("libadf.a"), b"graph").unwrap();
+        let runner = MockToolRunner::new();
+        let job = vitis_job_for(work, 0, &state, &runner, true);
+        let config = job.xo.with_extension("aie.cfg");
+        let libadf = job.xo.with_extension("libadf.a");
+        assert_eq!(fs_err::read(&libadf).unwrap(), b"graph");
+        assert!(fs_err::read_to_string(&config)
+            .unwrap()
+            .contains("stream_connect=VecAdd.fifo:ai_engine_0.fifo"));
+        runner.push_ok("v++", ToolOutput::default());
+        runner.attach_download(job.artifacts_dir.join("VecAdd.xsa"), b"xsa".to_vec());
+        runner.attach_download(
+            job.artifacts_dir.join("timing_summary.rpt"),
+            TIMING_REPORT.to_vec(),
+        );
+        runner.push_ok("v++", ToolOutput::default());
+        runner.attach_download(&job.output_xclbin, b"mixed".to_vec());
+        let output = run_vitis_link(&runner, &job).unwrap();
+        let (candidate, _) = completed_link(0, 300.0);
+        let outcome = ImplementationWinner::from_link(candidate, output, Some(Box::new(job)));
+        let winner = finish_with_winner(work, vec![outcome], &runner).unwrap();
+        assert_eq!(fs_err::read(winner.bitstream).unwrap(), b"mixed");
+        let calls = runner.calls();
+        assert_eq!(calls.len(), 3, "one pack, one full link and one package");
+        assert!(calls[1].uploads.contains(&libadf));
+        assert!(calls[1].uploads.contains(&config));
+        assert!(calls[2].uploads.contains(&libadf));
+    }
+
     #[test]
     fn slash_candidate_is_packaged_as_a_k5_zip_not_an_xo() {
         let dir = tempfile::tempdir().expect("tempdir");
         let paths = CandidatePaths::new(dir.path(), 0);
-        paths.recreate().expect("candidate directories");
-        fs_err::write(
-            paths.rtl.join("Top.v"),
-            "module Top(input wire ap_clk, input wire [31:0] n); endmodule\n",
-        )
-        .expect("write RTL");
         fs_err::write(dir.path().join("report.yaml"), "candidate: report\n").expect("write report");
-        let mut state = crate::testutil::state_from_json(
-            r#"{
-                "schema_version": 4,
-                "cflags": [], "top": "Top", "target": "xilinx-slash",
-                "tasks": {"Top": {"readable_name": "Top", "srcs": ["Top.cpp"], "include_dirs": [], "defines": [], "level": "lower",
-                    "synth": "hls", "ports": [{"cat": "scalar", "name": "n", "type": "int", "width": 32}],
-                    "tasks": {}, "fifos": {}}}
-            }"#,
-        );
-        state.flow.part_num = Some("xcv80-lsva4737-2MHP-e-S".into());
-        state.flow.clock_period = Some(ClockPeriod::from_picoseconds(3330));
-
-        let package = package_candidate(
-            &SlashZipPackRunner,
-            &state,
-            &paths,
-            dir.path(),
-            &PlBackend::Slash {
+        let mut state = single_kernel(Target::XilinxSlash, "xcv80-lsva4737-2MHP-e-S");
+        let target = PlTarget {
+            backend: PlBackend::Slash {
                 platform: tapa_xilinx::find_slash_platform("slash_v80_service").expect("SLASH"),
                 slashkit: "slashkit".into(),
                 vivado: "vivado".into(),
             },
-            &floorplan(),
-        )
-        .expect("package SLASH candidate");
+            target_mhz: 300,
+            jobs: 1,
+        };
+        let LinkPlan::Slash(job) =
+            prepare_candidate(dir.path(), &paths, &state, &SlashZipPackRunner, &target)
+        else {
+            panic!("expected SLASH");
+        };
+        let package = job.package;
 
         assert_eq!(package, crate::util::utf8(paths.package.join("Top.zip")));
         assert!(package.is_file());

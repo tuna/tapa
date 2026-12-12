@@ -53,12 +53,9 @@ pub(super) fn pack_vitis(args: &PackArgs, ctx: &CliContext, state: &WorkState) -
 
     let xo = enforce_xo_suffix(args.output.as_ref());
     ctx.with_tool_runner(|runner| {
-        package_prepared_vitis_rtl(runner, state, projected.as_ref(), &hdl_dir, &xo, Some(work))?;
-        if let Some((output, run_forever)) = write_aie_sidecars(work, state, partition, &xo)? {
-            let platform = state.flow.platform.as_deref().unwrap_or_default();
-            write_aie_pl_control(runner, work, platform, target_mhz, run_forever, &output)?;
-        }
-        Ok(())
+        let kernel = projected.as_ref().unwrap_or(&state.graph);
+        package_prepared_vitis_rtl(runner, &state.flow, kernel, &hdl_dir, &xo, Some(work))?;
+        package_aie_sidecars(runner, work, state, partition.as_ref(), &xo, target_mhz)
     })
 }
 
@@ -93,17 +90,16 @@ fn pack_aie_zip(
 ///
 /// Passing `Some(work_dir)` preserves the normal `pack` behavior by bundling
 /// its sanitized HLS reports. Passing `None` is the isolated-candidate path:
-/// it reads only `state` and `rtl_dir`, and does not stage or modify anything
-/// in a canonical work directory.
+/// it uses the same PL design as RTL emission without staging reports.
 pub fn package_prepared_vitis_rtl(
     runner: &dyn ToolRunner,
-    state: &WorkState,
-    projected: Option<&Graph>,
+    flow: &FlowSettings,
+    design: &Graph,
     rtl_dir: &Path,
     xo_path: &Path,
     report_work_dir: Option<&Path>,
 ) -> Result<Utf8PathBuf> {
-    let inputs = prepare_package_inputs(state, projected, rtl_dir, xo_path, report_work_dir)?;
+    let inputs = prepare_package_inputs(flow, design, rtl_dir, xo_path, report_work_dir)?;
     Ok(xilinx_pack_xo(runner, &inputs)?)
 }
 
@@ -156,7 +152,8 @@ pub fn package_prepared_slash_zip(
     let staging = tempfile::tempdir()?;
     let ip_dir = staging.path().join("impl/ip");
     let (_, projected) = crate::aie::split(&state)?;
-    let inputs = prepare_package_inputs(&state, projected.as_ref(), rtl_dir, &ip_dir, None)?;
+    let design = projected.as_ref().unwrap_or(&state.graph);
+    let inputs = prepare_package_inputs(&state.flow, design, rtl_dir, &ip_dir, None)?;
     let packaged = pack_ip(runner, &inputs)?;
     write_slash_zip(zip_path, &packaged, report_work_dir, state)?;
     Ok(crate::util::utf8(zip_path))
@@ -190,14 +187,12 @@ fn validate_slash_top(state: &WorkState) -> Result<()> {
 }
 
 fn prepare_package_inputs(
-    state: &WorkState,
-    projected: Option<&Graph>,
+    flow: &FlowSettings,
+    design: &Graph,
     rtl_dir: &Path,
     output_path: &Path,
     report_work_dir: Option<&Path>,
 ) -> Result<PackageXoInputs> {
-    let design = projected.unwrap_or(&state.graph);
-    let flow = &state.flow;
     let top_task = resolve_top_task(design)?;
     let state_root = report_work_dir
         .or_else(|| rtl_dir.parent())
@@ -435,17 +430,22 @@ fn canonicalize_report_tables(text: &str) -> String {
     out
 }
 
-/// The VCK5000's PL controller, built for the graph `tapa synth` compiled:
-/// a `run_forever` one restarts its buffers too at each start.
-fn write_aie_pl_control(
+/// Publish the same graph and PLIO connections beside a regular or
+/// candidate XO. The VCK5000 also needs a controller that restarts the
+/// buffers at each start of a `run_forever` graph.
+pub fn package_aie_sidecars(
     runner: &dyn ToolRunner,
     work_dir: &Path,
-    platform: &str,
+    state: &WorkState,
+    partition: Option<&AiePartition>,
+    xo: &Path,
     target_mhz: u32,
-    run_forever: bool,
-    output: &Path,
 ) -> Result<()> {
     use tapa_xilinx::tools::aie::pl_control;
+    let Some((output, run_forever)) = stage_aie_graph(work_dir, state, partition, xo)? else {
+        return Ok(());
+    };
+    let platform = state.flow.platform.as_deref().unwrap_or_default();
     let graph_dir = crate::aie::dir(work_dir, "hw");
     let tiles = pl_control::control_tiles(&graph_dir)?;
     let reset = if run_forever {
@@ -471,17 +471,17 @@ fn write_aie_pl_control(
             "v++ did not produce an AI Engine PL controller".into(),
         ));
     }
-    fs_err::rename(&job.output, output)?;
+    fs_err::rename(&job.output, &output)?;
     log::info!("AI Engine PL control: {}", output.display());
     Ok(())
 }
 
 /// Publish the AI Engine graph and connectivity beside the XO. A graph
 /// with PL control also needs a controller built for its restart policy.
-fn write_aie_sidecars(
+fn stage_aie_graph(
     work_dir: &Path,
     state: &WorkState,
-    partition: Option<AiePartition>,
+    partition: Option<&AiePartition>,
     xo: &Path,
 ) -> Result<Option<(PathBuf, bool)>> {
     let [libadf_out, cfg_out, controller] = tapa_xilinx::tools::vitis::reset_aie_sidecars(xo)?;
@@ -507,7 +507,7 @@ fn write_aie_sidecars(
     fs_err::copy(&libadf, &libadf_out)?;
     fs_err::write(
         &cfg_out,
-        crate::aie::link_config(&state.graph.top, &partition, control),
+        crate::aie::link_config(&state.graph.top, partition, control),
     )?;
     log::info!(
         "AI Engine graph: {} and {}",
@@ -537,16 +537,7 @@ mod tests {
     }
 
     fn packaging_state() -> WorkState {
-        let mut state = crate::testutil::state_from_json(
-            r#"{
-                "schema_version": 4,
-                "cflags": [], "top": "Top", "target": "xilinx-vitis",
-                "tasks": {"Top": {"readable_name": "Top", "srcs": ["Top.cpp"], "include_dirs": [], "defines": [], "level": "lower",
-                    "synth": "hls",
-                    "ports": [{"cat": "scalar", "name": "n", "type": "int", "width": 32}],
-                    "tasks": {}, "fifos": {}}}
-            }"#,
-        );
+        let mut state = crate::testutil::scalar_top();
         state.flow.synthed = true;
         state.flow.part_num = Some("xcvu37p-fsvh2892-2L-e".to_string());
         state.flow.clock_period = Some(ClockPeriod::from_picoseconds(3330));
@@ -617,7 +608,7 @@ mod tests {
         state: &WorkState,
         xo: &Path,
     ) -> Result<Option<(PathBuf, bool)>> {
-        write_aie_sidecars(work, state, crate::aie::partition(state)?, xo)
+        stage_aie_graph(work, state, crate::aie::partition(state)?.as_ref(), xo)
     }
 
     #[test]
@@ -757,9 +748,16 @@ mod tests {
         let xo_path = dir.path().join("artifacts/candidate.xo");
         let runner = mock_pack_runner(dir.path(), "candidate-seed.xo");
 
-        let output =
-            package_prepared_vitis_rtl(&runner, &packaging_state(), None, &rtl_dir, &xo_path, None)
-                .expect("package candidate");
+        let state = packaging_state();
+        let output = package_prepared_vitis_rtl(
+            &runner,
+            &state.flow,
+            &state.graph,
+            &rtl_dir,
+            &xo_path,
+            None,
+        )
+        .expect("package candidate");
 
         assert_eq!(output.as_std_path(), xo_path);
         assert!(xo_entry(&xo_path, "report.yaml").is_none());
@@ -770,16 +768,16 @@ mod tests {
             .local_args()
             .iter()
             .any(|arg| arg == rtl_dir.to_str().unwrap()));
-        let stage = &calls[0].downloads[0];
-        assert_eq!(stage.as_std_path().file_name(), xo_path.file_name());
+        let download = &calls[0].downloads[0];
+        assert_eq!(download.as_std_path().file_name(), xo_path.file_name());
         assert_eq!(
-            stage.as_std_path().parent().unwrap().parent(),
+            download.as_std_path().parent().unwrap().parent(),
             xo_path.parent()
         );
         assert!(calls[0]
             .local_args()
             .iter()
-            .any(|arg| arg == stage.as_str()));
+            .any(|arg| arg == download.as_str()));
     }
 
     #[test]
@@ -787,18 +785,18 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let rtl_dir = write_prepared_rtl(dir.path());
         fs_err::write(dir.path().join("report.yaml"), "normal: report\n").expect("write report");
+        let state = packaging_state();
         fs_err::write(
             dir.path().join(crate::state::work::FILE_NAME),
-            crate::state::work::to_bytes(&packaging_state()).expect("serialize state"),
+            crate::state::work::to_bytes(&state).expect("serialize state"),
         )
         .expect("write state");
         let xo_path = dir.path().join("normal.xo");
         let runner = mock_pack_runner(dir.path(), "normal-seed.xo");
-
         package_prepared_vitis_rtl(
             &runner,
-            &packaging_state(),
-            None,
+            &state.flow,
+            &state.graph,
             &rtl_dir,
             &xo_path,
             Some(dir.path()),

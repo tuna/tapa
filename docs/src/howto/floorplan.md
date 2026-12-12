@@ -142,15 +142,21 @@ Review:
 - `work.out/floorplan.xclbin` (Vitis) or `work.out/floorplan.vbin` (SLASH),
   the implemented bitstream of the measured plan.
 
-For Vitis, candidate exploration stops after post-route timing. A candidate
-must meet setup timing to enter the ranking. SLASH ranks by achieved frequency
-even when the requested clock was missed.
+Every Vitis candidate must meet setup timing to enter the ranking. SLASH
+ranks by achieved frequency even when the requested clock was missed.
 
-TAPA runs one full `v++ --link` with the winning Vitis candidate's prepared
-package and constraints to produce `floorplan.xclbin`. The top-level metrics
-and timing report come from this final link. `dse/candidates.json`
-retains the exploration measurements used for ranking. SLASH already completes
-its hardware implementation during exploration and needs no additional link.
+For a PL-only Vitis design, exploration stops after post-route timing. TAPA
+runs one full `v++ --link` with the winning package and constraints to
+produce `floorplan.xclbin`. The top-level metrics and timing report come
+from this final link. `dse/candidates.json` retains the exploration
+measurements used for ranking.
+
+A mixed PL and AI Engine design requires the graph built by `tapa synth`.
+After `--skip-aie`, complete synthesis with `tapa synth --aie-only` at the
+same platform, part and clock before running implementation. Each candidate links
+its PL kernel with the compiled AI Engine graph and packages the resulting
+XSA. Both mixed designs and SLASH complete hardware implementation during
+exploration, so the winner needs no additional link.
 
 If implementation fails inside one task's combinational logic, change the HLS
 source rather than increasing floorplan effort. Add pipelining or split the
