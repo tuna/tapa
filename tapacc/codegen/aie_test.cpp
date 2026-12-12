@@ -788,6 +788,17 @@ TEST(AieTest, APlTaskMustNotCloseThroughHelpersAliasesOrUpperTasks) {
          void Finish(tapa::ostream<float>& out, tapa::ostream<float>& spare) {
            out.close();
          })cpp"},
+      {"constructor_eot", R"cpp(
+         struct Finish {
+           explicit Finish(tapa::ostream<float>& out) { out.close(); }
+         };
+         struct Pipeline {
+           Finish finish;
+           explicit Pipeline(tapa::ostream<float>& out) : finish(out) {}
+         };
+         void Load(tapa::mmap<const float> mem, int n, tapa::ostream<float>& out) {
+           Pipeline pipeline(out);
+         })cpp"},
       {"lambda_eot", R"cpp(
          void Load(tapa::mmap<const float> mem, int n,
                    tapa::ostream<float>& out) {

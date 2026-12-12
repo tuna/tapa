@@ -12,6 +12,7 @@
 #include "clang/AST/Expr.h"
 #include "clang/AST/ExprCXX.h"
 #include "clang/AST/RecursiveASTVisitor.h"
+#include "llvm/ADT/ArrayRef.h"
 
 #include "classify.h"
 #include "diag.h"
@@ -20,6 +21,42 @@
 namespace tapa::cc {
 
 namespace {
+
+// Visit explicit arguments by formal position, including constructors.
+// Initializers are part of a constructor's execution, ahead of its body.
+template <typename Visitor>
+class CallVisitor : public clang::RecursiveASTVisitor<Visitor> {
+ public:
+  using Args = llvm::ArrayRef<clang::Expr*>;
+
+  bool VisitCallExpr(clang::CallExpr* call) {
+    const auto* callee = call->getDirectCallee();
+    if (!callee) return true;
+    Args args(call->getArgs(), call->getNumArgs());
+    // Member operators (including lambdas) put their object before the
+    // arguments that correspond to formal parameters.
+    const auto* method = llvm::dyn_cast<clang::CXXMethodDecl>(callee);
+    if (llvm::isa<clang::CXXOperatorCallExpr>(call) && method &&
+        method->isImplicitObjectMemberFunction())
+      args = args.drop_front();
+    this->getDerived().Follow(callee, args);
+    return true;
+  }
+
+  bool VisitCXXConstructExpr(clang::CXXConstructExpr* call) {
+    this->getDerived().Follow(call->getConstructor(),
+                              {call->getArgs(), call->getNumArgs()});
+    return true;
+  }
+
+  void TraverseBody(const clang::FunctionDecl* def) {
+    if (const auto* ctor = llvm::dyn_cast<clang::CXXConstructorDecl>(def)) {
+      for (const auto* init : ctor->inits())
+        this->TraverseStmt(init->getInit());
+    }
+    this->TraverseStmt(def->getBody());
+  }
+};
 
 // Map helpers' closed parameters back through the actual arguments at each
 // call. Only the function definition owns the names: a forward declaration
@@ -34,7 +71,7 @@ class CloseAnalysis {
     auto [entry, fresh] = cache_.try_emplace(def);
     if (!fresh || def == nullptr || !def->hasBody()) return entry->second;
 
-    struct Visitor : public clang::RecursiveASTVisitor<Visitor> {
+    struct Visitor : public CallVisitor<Visitor> {
       explicit Visitor(CloseAnalysis& self) : self(self) {}
 
       CloseAnalysis& self;
@@ -78,23 +115,15 @@ class CloseAnalysis {
         return true;
       }
 
-      bool VisitCallExpr(clang::CallExpr* call) {
-        const auto* callee = call->getDirectCallee();
-        if (callee == nullptr) return true;
-        // A member operator (including a lambda call) puts its implicit
-        // object before its parameters in the argument list.
-        const auto* method = llvm::dyn_cast<clang::CXXMethodDecl>(callee);
-        const bool object = llvm::isa<clang::CXXOperatorCallExpr>(call) &&
-                            method && method->isImplicitObjectMemberFunction();
+      void Follow(const clang::FunctionDecl* callee, Args args) {
         for (const auto* param : self.Closed(callee)) {
-          const unsigned i = param->getFunctionScopeIndex() + object;
-          if (i < call->getNumArgs()) Close(call->getArg(i));
+          const unsigned i = param->getFunctionScopeIndex();
+          if (i < args.size()) Close(args[i]);
         }
-        return true;
       }
     } visitor(*this);
     for (const auto* param : def->parameters()) visitor.aliases[param] = param;
-    visitor.TraverseStmt(def->getBody());
+    visitor.TraverseBody(def);
     return entry->second = std::move(visitor.closed);
   }
 
@@ -128,7 +157,7 @@ const char* AieStreamOpProblem(llvm::StringRef op, unsigned num_args) {
 // The AI Engine compiler inlines callees and constructors into the kernel.
 // Check stream operations and count local storage once per definition.
 // Only the kernel's formal memory ports can name PL movers.
-class KernelVisitor : public clang::RecursiveASTVisitor<KernelVisitor> {
+class KernelVisitor : public CallVisitor<KernelVisitor> {
  public:
   explicit KernelVisitor(const TaskModel& task)
       : task_(task), ctx_(task.def->getASTContext()) {}
@@ -136,28 +165,10 @@ class KernelVisitor : public clang::RecursiveASTVisitor<KernelVisitor> {
   uint64_t bytes = 0;
   std::map<unsigned, MemoryUse> memories;
 
-  bool VisitCallExpr(clang::CallExpr* call) {
-    Follow(call->getDirectCallee());
-    return true;
-  }
-
-  bool VisitCXXConstructExpr(clang::CXXConstructExpr* construct) {
-    Follow(construct->getConstructor());
-    return true;
-  }
-
-  void Follow(const clang::FunctionDecl* callee) {
+  void Follow(const clang::FunctionDecl* callee, Args = {}) {
     const clang::FunctionDecl* def = nullptr;
-    if (callee == nullptr || !callee->hasBody(def) ||
-        !visited_.insert(def).second) {
-      return;
-    }
-    if (const auto* ctor = llvm::dyn_cast<clang::CXXConstructorDecl>(def)) {
-      for (const clang::CXXCtorInitializer* init : ctor->inits()) {
-        TraverseStmt(init->getInit());
-      }
-    }
-    TraverseStmt(def->getBody());
+    if (callee && callee->hasBody(def) && visited_.insert(def).second)
+      TraverseBody(def);
   }
 
   bool VisitCXXMemberCallExpr(clang::CXXMemberCallExpr* call) {
