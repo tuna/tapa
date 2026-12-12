@@ -88,6 +88,7 @@ pub struct VitisLinkJob {
     pub work_dir: Utf8PathBuf,
     /// Compact directory downloaded by a remote runner. It contains the
     /// timing hook/report, Vitis reports, and Vitis logs.
+    #[builder(default = work_dir.join("artifacts"))]
     pub artifacts_dir: Utf8PathBuf,
     pub output_xclbin: Utf8PathBuf,
     /// The platform is a Versal device (`platform_is_versal`): `v++ --link`
@@ -95,10 +96,13 @@ pub struct VitisLinkJob {
     /// for a design with an AI Engine graph on any platform.
     #[builder(default)]
     pub versal: bool,
+    #[builder(default = artifacts_dir.join("reports"))]
     pub report_dir: Utf8PathBuf,
+    #[builder(default = artifacts_dir.join("logs"))]
     pub log_dir: Utf8PathBuf,
     /// Vitis implementation project. This path must be outside
     /// `artifacts_dir`, and is deliberately never downloaded.
+    #[builder(default = work_dir.join("vitis.tmp"))]
     pub temp_dir: Utf8PathBuf,
     #[builder(default)]
     pub floorplan_xdc: Option<Utf8PathBuf>,
@@ -635,12 +639,8 @@ mod tests {
                 .xo(xo)
                 .platform("xilinx_test_platform".into())
                 .target_mhz(300)
-                .work_dir(work.clone())
-                .artifacts_dir(artifacts.clone())
+                .work_dir(work)
                 .output_xclbin(artifacts.join("Top.xclbin"))
-                .report_dir(artifacts.join("reports"))
-                .log_dir(artifacts.join("logs"))
-                .temp_dir(work.join("vitis.tmp"))
                 .mode(VitisLinkMode::PostRouteTiming)
                 .floorplan_xdc(Some(xdc))
                 .connectivity_config(Some(config))
@@ -649,7 +649,7 @@ mod tests {
         }
 
         fn timing_report(&self) -> Utf8PathBuf {
-            self.job.work_dir.join("artifacts").join(TIMING_REPORT_NAME)
+            self.job.artifacts_dir.join(TIMING_REPORT_NAME)
         }
 
         fn attach_success(&self, runner: &MockToolRunner) {

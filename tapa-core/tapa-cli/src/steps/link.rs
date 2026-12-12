@@ -9,9 +9,7 @@ use std::path::{Path, PathBuf};
 use tapa_ir::{Target, WorkState};
 use tapa_xilinx::tools::aie::link::AieLinkJob;
 use tapa_xilinx::tools::slash::{SlashLinkJob, SlashLinkMode};
-use tapa_xilinx::{
-    run_vitis_link, target_frequency_mhz, LinkOutput, ToolRunner, VitisLinkJob, VitisLinkMode,
-};
+use tapa_xilinx::{run_vitis_link, target_frequency_mhz, LinkOutput, ToolRunner, VitisLinkJob};
 
 #[derive(Debug, Parser)]
 pub struct LinkArgs {
@@ -60,17 +58,17 @@ pub struct ToolPrograms {
 
 impl ToolPrograms {
     /// The `v++` of a Vitis link; SLASH's programs are rejected.
-    pub(crate) fn vitis(&self) -> Result<String> {
+    pub(crate) fn vitis(&self) -> Result<&str> {
         for (flag, value) in [("--slashkit", &self.slashkit), ("--vivado", &self.vivado)] {
             if value.is_some() {
                 return Err(wrong_target(flag, Target::XilinxSlash, Target::XilinxVitis));
             }
         }
-        Ok(self.vpp.clone().unwrap_or_else(|| "v++".to_string()))
+        Ok(self.vpp.as_deref().unwrap_or("v++"))
     }
 
     /// The `slashkit` and `vivado` of a SLASH link; `--vpp` is rejected.
-    pub(crate) fn slash(&self) -> Result<(String, String)> {
+    pub(crate) fn slash(&self) -> Result<(&str, &str)> {
         if self.vpp.is_some() {
             return Err(wrong_target(
                 "--vpp",
@@ -79,10 +77,8 @@ impl ToolPrograms {
             ));
         }
         Ok((
-            self.slashkit
-                .clone()
-                .unwrap_or_else(|| "slashkit".to_string()),
-            self.vivado.clone().unwrap_or_else(|| "vivado".to_string()),
+            self.slashkit.as_deref().unwrap_or("slashkit"),
+            self.vivado.as_deref().unwrap_or("vivado"),
         ))
     }
 }
@@ -96,7 +92,7 @@ fn wrong_target(flag: &str, applies_to: Target, target: Target) -> CliError {
 }
 
 #[derive(Debug)]
-enum LinkPlan {
+pub(crate) enum LinkPlan {
     Vitis(VitisLinkJob),
     /// A top on the AI Engine: the graph alone, from the package's entries.
     Aie(AieLinkJob),
@@ -143,7 +139,7 @@ fn link_summary(backend: &str, output: &LinkOutput) -> String {
     line
 }
 
-fn run_plan(runner: &dyn ToolRunner, plan: &LinkPlan) -> Result<LinkOutput> {
+pub(crate) fn run_plan(runner: &dyn ToolRunner, plan: &LinkPlan) -> Result<LinkOutput> {
     match plan {
         LinkPlan::Vitis(job) => Ok(run_vitis_link(runner, job)?),
         LinkPlan::Aie(job) => Ok(tapa_xilinx::tools::aie::link::link(runner, job)?),
@@ -170,11 +166,11 @@ fn plan_link(args: &LinkArgs, work_dir: &Path, state: &WorkState) -> Result<Link
                 .map_err(|error| CliError::InvalidArg(error.to_string()))?
         }
     };
-    let link_work = crate::util::utf8(work_dir.join("link"));
+    let work = work_dir.join("link");
     match state.graph.target {
         Target::XilinxVitis => {
             if args.package.extension().is_some_and(|ext| ext == "zip") {
-                return plan_aie_link(args, link_work, state);
+                return plan_aie_link(args, crate::util::utf8(work), state);
             }
             if args.sim {
                 return Err(CliError::InvalidArg(
@@ -185,62 +181,143 @@ fn plan_link(args: &LinkArgs, work_dir: &Path, state: &WorkState) -> Result<Link
             }
             require_extension(&args.package, "xo", "Vitis package")?;
             require_extension(&args.output, "xclbin", "Vitis link output")?;
-            let platform = vitis_platform(state)?;
-            let artifacts = link_work.join("artifacts");
-            // A platform installed elsewhere, as for a remote runner, is
-            // left to v++ to judge.
-            let versal = platform_is_versal(&platform)?;
-            Ok(LinkPlan::Vitis(
-                VitisLinkJob::builder()
-                    .kernel_name(state.graph.top.clone())
-                    .xo(crate::util::utf8(&args.package))
-                    .platform(platform)
-                    .target_mhz(target_mhz)
-                    .work_dir(link_work.clone())
-                    .artifacts_dir(artifacts.clone())
-                    .output_xclbin(crate::util::utf8(&args.output))
-                    .versal(versal)
-                    .report_dir(artifacts.join("reports"))
-                    .log_dir(artifacts.join("logs"))
-                    .temp_dir(link_work.join("vitis.tmp"))
-                    .vivado_threads(args.jobs)
-                    .mode(VitisLinkMode::Full)
-                    .vpp(args.programs.vitis()?)
-                    .floorplan_xdc(args.floorplan_xdc.as_ref().map(crate::util::utf8))
-                    .connectivity_config(args.connectivity.as_ref().map(crate::util::utf8))
-                    .build(),
-            ))
         }
         Target::XilinxSlash => {
             require_extension(&args.package, "zip", "SLASH package")?;
             require_extension(&args.output, "vbin", "SLASH link output")?;
-            let connectivity = args.connectivity.as_ref().ok_or_else(|| {
-                CliError::InvalidArg("SLASH link requires `--connectivity <config.cfg>`".into())
-            })?;
-            let (slashkit, vivado) = args.programs.slash()?;
-            Ok(LinkPlan::Slash(SlashLinkJob {
-                platform: slash_platform(state)?,
-                package: crate::util::utf8(&args.package),
-                config: crate::util::utf8(connectivity),
-                output: crate::util::utf8(&args.output),
-                work_dir: link_work,
+        }
+        Target::XilinxHls => {}
+    }
+    let target = PlTarget::resolve(state, &args.programs, target_mhz, args.jobs)?;
+    let mut plan = target.plan(
+        &state.graph.top,
+        &work,
+        crate::util::utf8(&args.package),
+        &args.output,
+        args.connectivity.as_deref(),
+        args.floorplan_xdc.as_deref(),
+    )?;
+    if let (true, LinkPlan::Slash(job)) = (args.sim, &mut plan) {
+        job.mode = SlashLinkMode::Simulation;
+    }
+    Ok(plan)
+}
+
+/// A PL implementation has exactly one toolchain and platform. A remote
+/// Vitis platform may be unknown locally, in which case v++ resolves it.
+#[derive(Debug)]
+pub(crate) enum PlBackend {
+    Vitis {
+        platform: String,
+        vpp: String,
+        versal: bool,
+    },
+    Slash {
+        platform: &'static tapa_xilinx::SlashPlatform,
+        slashkit: String,
+        vivado: String,
+    },
+}
+
+#[derive(Debug)]
+pub(crate) struct PlTarget {
+    pub backend: PlBackend,
+    pub target_mhz: u32,
+    pub jobs: u32,
+}
+
+impl PlTarget {
+    pub fn resolve(
+        state: &WorkState,
+        programs: &ToolPrograms,
+        target_mhz: u32,
+        jobs: u32,
+    ) -> Result<Self> {
+        let backend = match state.graph.target {
+            Target::XilinxVitis => {
+                let platform = vitis_platform(state)?;
+                PlBackend::Vitis {
+                    versal: platform_is_versal(&platform)?,
+                    platform,
+                    vpp: programs.vitis()?.into(),
+                }
+            }
+            Target::XilinxSlash => {
+                let (slashkit, vivado) = programs.slash()?;
+                PlBackend::Slash {
+                    platform: slash_platform(state)?,
+                    slashkit: slashkit.into(),
+                    vivado: vivado.into(),
+                }
+            }
+            Target::XilinxHls => return Err(CliError::InvalidArg(
+                "`tapa link` requires a package persisted for `xilinx-vitis` or `xilinx-slash`; \
+                 `xilinx-hls` has no link backend"
+                    .into(),
+            )),
+        };
+        Ok(Self {
+            backend,
+            target_mhz,
+            jobs,
+        })
+    }
+
+    /// Bind the run-specific files, using the same layout for a standalone
+    /// link and each isolated candidate in a floorplan sweep.
+    pub fn plan(
+        &self,
+        top: &str,
+        work: &Path,
+        package: camino::Utf8PathBuf,
+        output: &Path,
+        connectivity: Option<&Path>,
+        xdc: Option<&Path>,
+    ) -> Result<LinkPlan> {
+        let work_dir = crate::util::utf8(work);
+        let output = crate::util::utf8(output);
+        let floorplan_xdc = xdc.map(crate::util::utf8);
+        let config = connectivity.map(crate::util::utf8);
+        match &self.backend {
+            PlBackend::Vitis {
+                platform,
+                versal,
+                vpp,
+            } => Ok(LinkPlan::Vitis(
+                VitisLinkJob::builder()
+                    .kernel_name(top.to_string())
+                    .xo(package)
+                    .platform(platform.clone())
+                    .target_mhz(self.target_mhz)
+                    .work_dir(work_dir)
+                    .output_xclbin(output)
+                    .versal(*versal)
+                    .vivado_threads(self.jobs)
+                    .vpp(vpp.clone())
+                    .floorplan_xdc(floorplan_xdc)
+                    .connectivity_config(config)
+                    .build(),
+            )),
+            PlBackend::Slash {
+                platform,
                 slashkit,
                 vivado,
-                jobs: args.jobs,
-                target_mhz,
-                floorplan_xdc: args.floorplan_xdc.as_ref().map(crate::util::utf8),
-                mode: if args.sim {
-                    SlashLinkMode::Simulation
-                } else {
-                    SlashLinkMode::Hardware
-                },
-            }))
+            } => Ok(LinkPlan::Slash(SlashLinkJob {
+                platform,
+                package,
+                config: config.ok_or_else(|| {
+                    CliError::InvalidArg("SLASH link requires `--connectivity <config.cfg>`".into())
+                })?,
+                output,
+                work_dir,
+                slashkit: slashkit.clone(),
+                vivado: vivado.clone(),
+                jobs: self.jobs,
+                target_mhz: self.target_mhz,
+                floorplan_xdc,
+                mode: SlashLinkMode::Hardware,
+            })),
         }
-        Target::XilinxHls => Err(CliError::InvalidArg(
-            "`tapa link` requires a package persisted for `xilinx-vitis` or `xilinx-slash`; \
-             `xilinx-hls` has no link backend"
-                .into(),
-        )),
     }
 }
 
@@ -280,7 +357,7 @@ fn plan_aie_link(
             .arguments(work.join(crate::aie::PACKAGE_ARGUMENTS))
             .work_dir(work)
             .output_xclbin(crate::util::utf8(&args.output))
-            .vpp(args.programs.vitis()?)
+            .vpp(args.programs.vitis()?.into())
             .build(),
     ))
 }
@@ -415,11 +492,7 @@ mod tests {
                 "tasks": {{"Top": {{"readable_name":"Top", "srcs": ["Top.cpp"], "include_dirs": [], "defines": [], "level":"lower",
                     "synth":"hls", "ports":[], "tasks":{{}}, "fifos":{{}}}}}}
             }}"#,
-            match target {
-                Target::XilinxVitis => "xilinx-vitis",
-                Target::XilinxSlash => "xilinx-slash",
-                Target::XilinxHls => "xilinx-hls",
-            }
+            target.as_str()
         ));
         if target == Target::XilinxSlash {
             state.flow.platform = Some("slash_v80_service".into());
@@ -516,7 +589,7 @@ mod tests {
         let LinkPlan::Vitis(job) = plan else {
             panic!("expected Vitis plan");
         };
-        assert_eq!(job.mode, VitisLinkMode::Full);
+        assert_eq!(job.mode, tapa_xilinx::VitisLinkMode::Full);
         assert_eq!(job.platform, "platform_from_package");
         assert_eq!(job.kernel_name, "Top");
         assert_eq!(job.target_mhz, 300);

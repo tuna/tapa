@@ -392,15 +392,19 @@ pub fn run(args: &FloorplanArgs, ctx: &CliContext) -> Result<()> {
     // Completed-synthesis validation lives in `PipelineStep::check`
     // (chain.rs). A program flag for the other backend is an error whether
     // or not this run implements.
-    match state.graph.target {
-        tapa_ir::Target::XilinxSlash => drop(args.programs.slash()?),
-        tapa_ir::Target::XilinxVitis | tapa_ir::Target::XilinxHls => {
-            drop(args.programs.vitis()?);
+    let implementation_target = if args.run_impl || args.dse {
+        Some(implementation::validate_target(&state, args)?)
+    } else {
+        match state.graph.target {
+            tapa_ir::Target::XilinxSlash => {
+                args.programs.slash()?;
+            }
+            tapa_ir::Target::XilinxVitis | tapa_ir::Target::XilinxHls => {
+                args.programs.vitis()?;
+            }
         }
-    }
-    let implementation_target = (args.run_impl || args.dse)
-        .then(|| implementation::validate_target(&state, args))
-        .transpose()?;
+        None
+    };
 
     // Derive placement and controller ownership together. Parse RTL interfaces
     // before solving and reuse them directly for code generation below.
@@ -465,7 +469,7 @@ pub fn run(args: &FloorplanArgs, ctx: &CliContext) -> Result<()> {
         })?;
         (
             winner.floorplan().clone(),
-            Some((winner, target.target_mhz())),
+            Some((winner, target.target_mhz)),
         )
     } else {
         let plan = plan_with_inputs(&state, &options, &inputs)
