@@ -27,29 +27,15 @@ struct PortContext {
 
 enum class PragmaRegion { kFunction, kLoop, kStatement };
 
-// A synthesis backend (vendor). The base class owns non-virtual routers that
-// dispatch by kind; a vendor overrides the small per-category hooks and the
-// whole-task operations it needs. Vendors are grouped: one class per family
-// (e.g. Xilinx HLS + Vitis via a flag). RTTI-free by construction.
+// A synthesis backend emits each port in its task context. HLS and Vitis
+// share a backend; the AI Engine keeps the original ports unchanged.
 class Backend {
  public:
   virtual ~Backend() = default;
 
-  // Router: emit the interface pragmas + anti-DCE stubs for one port.
-  void EmitPortPreamble(const PortContext& p, CodeSink& out) const {
-    if (IsStreamInterface(p.kind)) {
-      EmitStreamPort(p, out);
-    } else if (IsAsyncMmap(p.kind)) {
-      EmitAsyncMmapPort(p, out);
-    } else if (IsMmapInterface(p.kind)) {
-      EmitMmapPort(p, out);
-    } else {
-      EmitScalarPort(p, out);
-    }
-  }
+  virtual void EmitPortPreamble(const PortContext&, CodeSink&) const {}
 
-  // The per-parameter form of the router above: every parameter's preamble,
-  // blank-line separated (the lower-level body preamble / ignore shell).
+  // Ordinary function bodies separate the parameters by a blank line.
   void EmitPortPreambles(const TaskModel& task, bool is_top,
                          CodeSink& out) const {
     for (const clang::ParmVarDecl* param : task.def->parameters()) {
@@ -102,14 +88,6 @@ class Backend {
   //    declarations keep the AI Engine spelling, an overload the vendor
   //    leaves aside. Only a PL backend has one.
   virtual void RewritePlKernel(const TaskModel&, EditSink&) const {}
-
- protected:
-  // Per-category port hooks: a vendor overrides only what it needs; the
-  // defaults emit nothing.
-  virtual void EmitStreamPort(const PortContext&, CodeSink&) const {}
-  virtual void EmitMmapPort(const PortContext&, CodeSink&) const {}
-  virtual void EmitAsyncMmapPort(const PortContext&, CodeSink&) const {}
-  virtual void EmitScalarPort(const PortContext&, CodeSink&) const {}
 };
 
 }  // namespace tapa::cc

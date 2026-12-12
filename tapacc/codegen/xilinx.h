@@ -14,6 +14,7 @@ class XilinxBackend final : public Backend {
   void EmitShellPragmas(const TaskModel& task, CodeSink& out) const override;
   void RewriteSignature(const TaskModel& task, bool is_top,
                         EditSink& edits) const override;
+  void EmitPortPreamble(const PortContext&, CodeSink&) const override;
   bool RewriteTaskFunc(const TaskModel& task, bool is_top,
                        EditSink& edits) const override;
   void StripOtherTask(const clang::FunctionDecl* func,
@@ -27,12 +28,6 @@ class XilinxBackend final : public Backend {
                     const clang::Stmt& site, EditSink& edits) const override;
   std::string GenerateMover(const Mover& mover) const override;
   void RewritePlKernel(const TaskModel& top, EditSink& edits) const override;
-
- protected:
-  void EmitStreamPort(const PortContext&, CodeSink&) const override;
-  void EmitMmapPort(const PortContext&, CodeSink&) const override;
-  void EmitAsyncMmapPort(const PortContext&, CodeSink&) const override;
-  void EmitScalarPort(const PortContext&, CodeSink&) const override;
 
  private:
   // One non-defining declaration of the Vitis top, wrapped in extern "C"

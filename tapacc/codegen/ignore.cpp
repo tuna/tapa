@@ -12,23 +12,15 @@
 
 namespace tapa::cc {
 
-void IgnoreBackend::EmitStreamPort(const PortContext& p, CodeSink& out) const {
-  EmitDummyStreamRW(p.param, p.kind, out, /*qdma=*/false);
-}
-
-void IgnoreBackend::EmitMmapPort(const PortContext& p, CodeSink& out) const {
-  // The ignored task keeps its original signature, including memory ports.
-  EmitDummyRead(TaskPortName(p.param), out,
-                p.param->getType().getNonReferenceType().isConstQualified());
-}
-
-void IgnoreBackend::EmitAsyncMmapPort(const PortContext& p,
-                                      CodeSink& out) const {
-  EmitMmapPort(p, out);
-}
-
-void IgnoreBackend::EmitScalarPort(const PortContext& p, CodeSink& out) const {
-  EmitMmapPort(p, out);
+void IgnoreBackend::EmitPortPreamble(const PortContext& p,
+                                     CodeSink& out) const {
+  if (IsStreamInterface(p.kind)) {
+    EmitDummyStreamRW(p.param, p.kind, out, /*qdma=*/false);
+  } else {
+    // The ignored task keeps its original signature, including memory ports.
+    EmitDummyRead(TaskPortName(p.param), out,
+                  p.param->getType().getNonReferenceType().isConstQualified());
+  }
 }
 
 bool IgnoreBackend::RewriteTaskFunc(const TaskModel& task, bool /*is_top*/,
