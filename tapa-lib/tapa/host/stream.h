@@ -1048,20 +1048,12 @@ class stream_copy {
   bool closed_ = false;
 };
 
-// One stream a recorded invoke touches (hybrid cosimulation, see
-// `hybrid_run`): the queue it names, the stream's name, whether the task
-// reads it, and how to hand it to a kernel argument. `frt_path` binds the
-// stream itself. `frt_path_dropping_eot` binds a fresh queue for the kernel
-// to write and sets `forward` to the task that moves its elements into the
-// stream with the end-of-transmission bit cleared, until the kernel is done
-// and the queue drained: a stream into the AI Engine asserts TLAST on every
-// beat, which the cosimulation reads as EoT. `close` ends the stream with
-// an EoT token, which tells an AI Engine simulator its input is complete.
-// `frt_path_counting` binds a fresh queue for the kernel to read and sets
-// `forward` to the task that moves what tasks push on the stream into it,
-// then, once `written` and the stream is drained, calls `moved` with how
-// many elements it moved: software's frames on an AI Engine top's output
-// ring, whose count the kernel waits for (see `HostStream::ring`).
+// One stream a recorded invoke touches (see `hybrid_run`). `frt_path`
+// binds the stream itself. `forwarded_path` binds a fresh kernel queue
+// and supplies the task that drains the writer into the reader. The
+// kernel marks every output beat with TLAST, which software must strip.
+// In the other direction, the ring needs the final data element count.
+// `close` tells the AI Engine simulator that a software input has ended.
 // `copy` starts a `stream_copy` of what tasks push on the stream, or with
 // `reads` of what they pop from it, and returns its path and the function
 // that closes it.
@@ -1071,17 +1063,35 @@ struct stream_use {
   bool task_reads;
   std::function<std::string()> frt_path;
   std::function<std::string(std::function<void()>& forward,
-                            std::function<bool()> kernel_done)>
-      frt_path_dropping_eot;
-  std::function<std::string(std::function<void()>& forward,
-                            std::function<bool()> written,
+                            std::function<bool()> done,
                             std::function<void(uint64_t)> moved)>
-      frt_path_counting;
+      forwarded_path;
   std::function<void()> close;
   std::function<std::pair<std::string, std::function<void()>>(bool reads)> copy;
 };
 
 struct stream_access {
+  template <typename T>
+  static uint64_t drain(base_queue<elem_t<T>>& src, base_queue<elem_t<T>>& dst,
+                        const std::function<bool()>& done, bool strip_eot) {
+    uint64_t count = 0;
+    for (;;) {
+      while (src.empty()) {
+        // The writer can publish its last element between the empty poll
+        // and completion. Check the queue again after acquiring completion.
+        if (done() && src.empty()) return count;
+        yield(src.get_name(), "empty");
+      }
+      auto elem = src.pop();
+      note_poll_progress();
+      if (strip_eot) elem.eot = false;
+      while (dst.full()) yield(dst.get_name(), "full");
+      dst.push(elem);
+      note_poll_progress();
+      if (!elem.eot) ++count;
+    }
+  }
+
   template <typename T>
   static stream_use use(const basic_stream<T>& stream, bool task_reads) {
     const std::string name = stream.get_queue().get_name();
@@ -1089,51 +1099,22 @@ struct stream_access {
             name,
             task_reads,
             [stream] { return stream.get_queue().get_frt_stream().path(); },
-            [stream, name](std::function<void()>& forward,
-                           std::function<bool()> kernel_done) {
+            [stream, name, task_reads](std::function<void()>& forward,
+                                       std::function<bool()> done,
+                                       std::function<void(uint64_t)> moved) {
               auto beats = std::make_shared<frt_queue<elem_t<T>>>(
                   kHybridForwardDepth, name + ".beats");
-              const std::string path = beats->get_frt_stream().path();
-              forward = [beats, stream, name, kernel_done] {
-                for (;;) {
-                  while (beats->empty()) {
-                    if (kernel_done()) {
-                      stream.get_queue().mark_kernel_done();
-                      return;
-                    }
-                    yield(name, "empty");
-                  }
-                  const elem_t<T> beat = beats->pop();
-                  while (stream.get_queue().full()) yield(name, "full");
-                  stream.get_queue().push({beat.val, false});
+              forward = [stream, task_reads, beats, done = std::move(done),
+                         moved = std::move(moved)] {
+                auto& queue = stream.get_queue();
+                if (task_reads) {
+                  drain(*beats, queue, done, /*strip_eot=*/true);
+                  queue.mark_kernel_done();
+                } else {
+                  moved(drain(queue, *beats, done, /*strip_eot=*/false));
                 }
               };
-              return path;
-            },
-            [stream, name](std::function<void()>& forward,
-                           std::function<bool()> written,
-                           std::function<void(uint64_t)> moved) {
-              auto beats = std::make_shared<frt_queue<elem_t<T>>>(
-                  kHybridForwardDepth, name + ".beats");
-              const std::string path = beats->get_frt_stream().path();
-              forward = [beats, stream, name, written, moved] {
-                uint64_t count = 0;
-                for (;;) {
-                  while (stream.get_queue().empty()) {
-                    // Done once the writer returned and left nothing.
-                    if (written() && stream.get_queue().empty()) {
-                      moved(count);
-                      return;
-                    }
-                    yield(name, "empty");
-                  }
-                  const elem_t<T> elem = stream.get_queue().pop();
-                  while (beats->full()) yield(name, "full");
-                  beats->push(elem);
-                  if (!elem.eot) ++count;
-                }
-              };
-              return path;
+              return beats->get_frt_stream().path();
             },
             [stream, name] {
               while (stream.get_queue().full()) yield(name, "full");

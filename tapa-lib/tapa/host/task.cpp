@@ -552,7 +552,7 @@ bool hybrid_run(frt::Instance& instance, int bound_args,
       forwards.emplace_back();
       instance.SetStreamArg(
           port.index,
-          bound->frt_path_counting(
+          bound->forwarded_path(
               forwards.back(),
               [written] { return written->load(std::memory_order_acquire); },
               [counts, frame = port.ring->frame](uint64_t moved) {
@@ -566,10 +566,12 @@ bool hybrid_run(frt::Instance& instance, int bound_args,
     } else {
       forwards.emplace_back();
       instance.SetStreamArg(
-          port.index,
-          bound->frt_path_dropping_eot(forwards.back(), [kernel_done] {
-            return kernel_done->load(std::memory_order_acquire);
-          }));
+          port.index, bound->forwarded_path(forwards.back(),
+                                            [kernel_done] {
+                                              return kernel_done->load(
+                                                  std::memory_order_acquire);
+                                            },
+                                            {}));
     }
   }
 

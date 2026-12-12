@@ -444,13 +444,30 @@ TEST(StreamCompletionDeathTest, FinalTransferAfterBlockedPollRemainsUsable) {
       testing::ExitedWithCode(0), "");
 }
 
+TEST(StreamCompletionTest, LastBeatPublishedAtCompletionIsForwarded) {
+  internal::frt_queue<internal::elem_t<int>> src(1, "kernel");
+  internal::frt_queue<internal::elem_t<int>> dst(1, "host");
+  bool finished = false;
+  const auto done = [&] {
+    if (!finished) src.push({42, true});
+    finished = true;
+    return true;
+  };
+  internal::stream_access::drain(src, dst, done, /*strip_eot=*/true);
+  EXPECT_TRUE(src.empty());
+  ASSERT_FALSE(dst.empty());
+  const auto elem = dst.pop();
+  EXPECT_EQ(elem.val, 42);
+  EXPECT_FALSE(elem.eot);
+}
+
 TEST(StreamCompletionDeathTest, HybridForwarderMarksDestinationDone) {
   EXPECT_DEATH(
       {
         tapa::stream<int> stream("hybrid_done");
         auto use = internal::stream_access::use(stream, /*task_reads=*/true);
         std::function<void()> forward;
-        use.frt_path_dropping_eot(forward, [] { return true; });
+        use.forwarded_path(forward, [] { return true; }, {});
         forward();
         (void)stream.read();
       },
