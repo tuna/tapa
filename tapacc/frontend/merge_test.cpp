@@ -311,6 +311,20 @@ TEST(Merge, TemplateSpecializationSightedInBothTusMerges) {
 
 // ── Rule 4: internal-linkage tasks are a hard error ────────────────────
 
+TEST(Merge, AStaticHelperDoesNotAliasAnExternalTask) {
+  const std::string task = "void Worker(int x) {}\n";
+  const std::string helper = "static " + task;
+  const std::string top = "void Top(int x) { tapa::task().invoke(Worker, x); }";
+  const auto good = RunTwoTus("local_helper", task + top, helper, "Top");
+  ASSERT_TRUE(good.ok);
+  EXPECT_FALSE(Contains(good.files.at("b.cpp"), "TAPA_TASK_DEF_Worker"));
+
+  // Moving the caller into the helper's TU invokes the static function.
+  const auto bad = RunTwoTus("local_task", task, helper + top, "Top");
+  EXPECT_FALSE(bad.ok);
+  EXPECT_TRUE(Contains(OneError(bad.builder), "not an externally linked"));
+}
+
 TEST(Merge, InternalLinkageUpperTaskIsAnError) {
   const TreePipelineRun m = test_support::RunTreePipeline(
       {VirtualTu{

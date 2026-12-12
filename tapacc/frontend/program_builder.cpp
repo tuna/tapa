@@ -235,10 +235,15 @@ std::string ProgramBuilder::KeyOf(clang::MangleContext& mangler,
   if (const clang::FunctionDecl* definition = func->getDefinition()) {
     func = definition;
   }
-  return func->isFunctionTemplateSpecialization()
-             ? MangledTaskName(mangler, func)
-             : func->getQualifiedNameAsString() + "(" +
-                   CanonicalSignature(func) + ")";
+  auto key = func->isFunctionTemplateSpecialization()
+                 ? MangledTaskName(mangler, func)
+                 : func->getQualifiedNameAsString() + "(" +
+                       CanonicalSignature(func) + ")";
+  // A TU-local helper can have the exact name and signature of a task
+  // in another TU. Neither its invokes nor its rewrites belong to that task.
+  if (!IsExternalFreeFunction(func))
+    key += "@" + MainFilePath(func->getASTContext());
+  return key;
 }
 
 ProgramBuilder::DefSighting ProgramBuilder::MakeFacts(
@@ -809,7 +814,7 @@ bool ProgramBuilder::MergeAndDiscover() {
   for (const auto& [key, task] : tasks_) {
     const DefSighting& first = FirstSighting(key);
     for (const DefSighting& other : defs_.at(key)) {
-      if (other.implicit_spec || other.internal) continue;
+      if (other.implicit_spec) continue;
       if (other.site == first.site) continue;
       Fail("task '" + first.name + "' is defined at two locations: " +
            sighting_loc(first) + " and " + sighting_loc(other) +
