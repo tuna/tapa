@@ -6,4 +6,4 @@ mod fsm;
 mod instance;
 mod signals;
 
-pub use signals::generate_child_signals;
+pub(super) use signals::ChildWiring;

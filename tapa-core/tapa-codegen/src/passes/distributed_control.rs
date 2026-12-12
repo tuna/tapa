@@ -30,7 +30,7 @@ const CHILDREN_CLEAR: &str = "__tapa_control_children_clear";
 pub const FABRIC_RESET_N: &str = "__tapa_control_fabric_reset_n";
 
 /// Physical leaves that have not yet been matched to a control owner.
-type PhysicalChildren<'a> = BTreeMap<String, (&'a str, &'a TaskInstance)>;
+pub(super) type PhysicalChildren<'a> = BTreeMap<String, (&'a str, &'a TaskInstance)>;
 
 #[derive(PartialEq, Eq)]
 struct FeedForwardRoute<'a> {

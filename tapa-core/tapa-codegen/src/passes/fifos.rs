@@ -21,13 +21,12 @@ use tapa_rtl::port::{
 };
 use tapa_rtl::BuilderError;
 
-/// Index the physical top's stream routes once, before any task is rewritten.
+/// Check the physical top's routes against its resolved stream bindings.
 /// A split frame channel pipelines its copy stream between the two halves.
-pub(super) fn stream_crossings(
-    graph: &tapa_ir::TaskGraph,
-    floorplan: &FloorplanResult,
-) -> Result<BTreeMap<String, u32>, CodegenError> {
-    let streams = graph.fifo_bindings(&graph.tasks[&graph.top]);
+fn stream_crossings<'a>(
+    streams: &BTreeMap<&str, FifoBindings<'_>>,
+    floorplan: &'a FloorplanResult,
+) -> Result<BTreeMap<&'a str, u32>, CodegenError> {
     let mut levels = BTreeMap::new();
     for route in &floorplan.routes {
         let RoutedChannel::Stream { fifo } = &route.channel else {
@@ -49,7 +48,7 @@ pub(super) fn stream_crossings(
             )));
         }
         let level = super::handshake_level(route, depth, describe)?;
-        if levels.insert(fifo.clone(), level).is_some() {
+        if levels.insert(fifo.as_str(), level).is_some() {
             return Err(super::invalid_floorplan(format!(
                 "stream `{fifo}` has more than one route"
             )));
@@ -209,7 +208,6 @@ pub(super) fn instantiate_fifos<'a>(
     state: &'a TopologyWithRtl,
     mut parent: Option<&mut MutableModule>,
     task_name: &str,
-    stream_levels: &BTreeMap<String, u32>,
 ) -> Result<BTreeMap<&'a str, RingChannel>, CodegenError> {
     let graph = state.data_design();
     let modules = &state.module_map;
@@ -218,8 +216,13 @@ pub(super) fn instantiate_fifos<'a>(
     let mut rings = BTreeMap::new();
     let mut adapters = Vec::new();
     let axis = crate::uses_axis(graph, task_name);
-    for (name, fifo) in graph.fifo_bindings(task) {
-        let level = stream_levels.get(name).copied();
+    let streams = graph.fifo_bindings(task);
+    let crossings = match &state.floorplan {
+        Some(floorplan) if task_name == graph.top => stream_crossings(&streams, floorplan)?,
+        _ => BTreeMap::new(),
+    };
+    for (name, fifo) in streams {
+        let level = crossings.get(name).copied();
         let ring = fifo
             .port
             .filter(|p| task_name == graph.top && p.ring.is_some());

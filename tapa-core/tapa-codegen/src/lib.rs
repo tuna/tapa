@@ -18,7 +18,6 @@ pub use state::rtl_state;
 use tapa_ir::{task::TaskLevel, ArgCategory, Design, SynthTarget, Target};
 
 use crate::error::CodegenError;
-use crate::passes::TaskStageInputs;
 use crate::rtl_state::TopologyWithRtl;
 
 fn uses_axis(graph: &Design, task: &str) -> bool {
@@ -80,8 +79,7 @@ pub fn generate_rtl(state: &mut TopologyWithRtl) -> Result<ArtifactManifest, Cod
         if task.synth == SynthTarget::Ignore || task.level != TaskLevel::Upper {
             continue;
         }
-        let inputs = TaskStageInputs::prepare(state, name, connections)?;
-        passes::instrument_task(state, &mut artifacts, name, &inputs)?;
+        passes::instrument_task(state, &mut artifacts, name, &connections)?;
     }
     Ok(artifacts)
 }

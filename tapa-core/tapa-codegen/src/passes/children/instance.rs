@@ -19,8 +19,9 @@ use crate::passes::async_mmap::{Bridge, MmapPins};
 use crate::passes::frames::frame_wire;
 use crate::passes::{
     async_mmap, child_memory_interface, child_offset_wire, m_axi, passthrough,
-    resolve_peek_port_name, DirectAxiPipelinePlan, TaskStageInputs,
+    resolve_peek_port_name, DirectAxiPipelinePlan,
 };
+use crate::rtl_state::MMapConnection;
 
 /// Physical child interfaces, in the same port and channel order as the
 /// validated M-AXI connection. Only shared buses need ID adaptation.
@@ -34,14 +35,16 @@ pub(super) struct ChildMmap<'a> {
     shared_ids: Option<(u32, u32)>,
 }
 
-pub(super) fn child_mmaps(inputs: &TaskStageInputs) -> BTreeMap<&str, ChildMmaps<'_>> {
-    let pipelines: BTreeMap<_, _> = inputs
-        .axi_pipeline_plan
-        .iter()
+pub(super) fn child_mmaps<'a>(
+    connections: &'a BTreeMap<String, MMapConnection>,
+    plan: Option<&DirectAxiPipelinePlan>,
+) -> BTreeMap<&'a str, ChildMmaps<'a>> {
+    let pipelines: BTreeMap<_, _> = plan
+        .into_iter()
         .flat_map(DirectAxiPipelinePlan::child_wire_prefixes)
         .collect();
     let mut children = BTreeMap::new();
-    for (parent, conn) in &inputs.mmap_conns {
+    for (parent, conn) in connections {
         for (index, (slave, channel)) in conn.slaves().enumerate() {
             let shared = conn.needs_crossbar();
             let prefix = if shared {

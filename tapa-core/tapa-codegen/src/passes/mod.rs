@@ -22,125 +22,72 @@ use tapa_rtl::mutation::MutableModule;
 use tapa_rtl::VerilogModule;
 
 use self::axi_pipeline::DirectAxiPipelinePlan;
-use self::distributed_control::DistributedControlPlan;
+use self::distributed_control::{DistributedControlPlan, PhysicalChildren};
 use crate::error::CodegenError;
 use crate::rtl_state::{MMapConnection, TopologyWithRtl};
 
-/// Checked inputs for one upper task.
-pub struct TaskStageInputs {
-    /// Top-level frame arguments in interface order, shared by control and movers.
-    rings: Vec<tapa_ir::Ring>,
-    /// Escape for private child wires when a parent already occupies their names.
-    wire_prefix: String,
-    /// Aggregated + validated mmap connections for the task.
-    mmap_conns: BTreeMap<String, MMapConnection>,
-    /// Physical stream crossings belong to the flattened top's FIFO namespace.
-    stream_levels: BTreeMap<String, u32>,
-    /// Floorplan-routed direct M-AXI pipeline plan (top task only).
-    axi_pipeline_plan: Option<DirectAxiPipelinePlan>,
-    /// Distributed control plan (top task only).
-    control_plan: Option<DistributedControlPlan>,
-    /// Value of `TopologyWithRtl::top_instantiates_control_s_axi`, staged
-    /// here because the predicate reads across design + module table. The
-    /// value is stable: no pass adds or removes `s_axi_control_*` ports.
-    top_instantiates_control_s_axi: bool,
-}
-
-impl TaskStageInputs {
-    /// Reject ambiguous child identities and malformed memory geometry
-    /// before generating this task's RTL.
-    pub fn prepare(
-        state: &TopologyWithRtl,
-        task_name: &str,
-        mmap_conns: BTreeMap<String, MMapConnection>,
-    ) -> Result<Self, CodegenError> {
-        let is_top_task = task_name == state.design.top;
-
-        let task = &state.data_design().tasks[task_name];
-        // Reject colliding RTL identifiers and keep each invocation under
-        // its original name for the floorplan and controller.
-        let mut instance_names = BTreeMap::new();
-        for (child_name, index, instance) in task.invocations() {
-            let logical_name = instance.canonical_name(child_name, index);
-            let rtl_name = sanitize_identifier_name(&logical_name);
-            let binding = (logical_name.to_string(), (child_name, instance));
-            if let Some((previous, _)) = instance_names.insert(rtl_name.clone(), binding) {
-                return Err(CodegenError::InvalidChildInstanceNames(format!(
-                    "task `{task_name}`: `{previous}` and `{logical_name}` both \
-                     produce RTL identifier `{rtl_name}`"
-                )));
-            }
+/// Check child identities, retain their logical bindings for the controller,
+/// and choose one collision-free prefix for all child wires.
+fn checked_children<'a>(
+    state: &'a TopologyWithRtl,
+    task_name: &str,
+) -> Result<(String, PhysicalChildren<'a>), CodegenError> {
+    let graph = state.data_design();
+    let task = &graph.tasks[task_name];
+    // Reject colliding RTL identifiers and keep each invocation under
+    // its original name for the floorplan and controller.
+    let mut instance_names = BTreeMap::new();
+    for (child_name, index, instance) in task.invocations() {
+        let logical_name = instance.canonical_name(child_name, index);
+        let rtl_name = sanitize_identifier_name(&logical_name);
+        let binding = (logical_name.to_string(), (child_name, instance));
+        if let Some((previous, _)) = instance_names.insert(rtl_name.clone(), binding) {
+            return Err(CodegenError::InvalidChildInstanceNames(format!(
+                "task `{task_name}`: `{previous}` and `{logical_name}` both \
+                 produce RTL identifier `{rtl_name}`"
+            )));
         }
-
-        // A local controller can use the RTL header when declarations are
-        // absent. A present declaration must agree before any module is edited.
-        for binding in state.data_design().bindings(task) {
-            if let Some(port) = binding
-                .port
-                .filter(|p| binding.argument.cat.is_scalar() && !p.cat.is_scalar())
-            {
-                let child = binding.invocation.0;
-                let name = binding.port_name;
-                return Err(tapa_ir::ParseError::Schema {
-                    path: format!("tasks.{task_name}.tasks.{child}.args.{name}"),
-                    message: format!(
-                        "a scalar argument cannot bind the `{}` port `{child}.{name}`",
-                        port.cat.as_str()
-                    ),
-                }
-                .into());
-            }
-        }
-
-        let (mut instances, children): (Vec<_>, BTreeMap<_, _>) =
-            instance_names.into_iter().unzip();
-        if let Some(projection) = state.flat_projection.as_ref().filter(|_| is_top_task) {
-            for scope in projection.occurrences.iter().skip(1) {
-                if scope.flat_endpoint.is_none() {
-                    instances.push(sanitize_identifier_name(&scope.global_name));
-                }
-            }
-        }
-        let wire_prefix = child_wire_prefix(
-            task,
-            state.module_map.get(task_name).map(AsRef::as_ref),
-            &instances,
-        );
-
-        // Reject malformed memory geometry before mutating any RTL state.
-        for conn in mmap_conns.values() {
-            crate::m_axi::validate_mmap_connection(conn)?;
-        }
-        let (axi_pipeline_plan, stream_levels) = match &state.floorplan {
-            Some(floorplan) if is_top_task => (
-                Some(DirectAxiPipelinePlan::from_floorplan(
-                    state.catalog_direct_interfaces(task_name, &mmap_conns)?,
-                    floorplan,
-                )?),
-                fifos::stream_crossings(state.data_design(), floorplan)?,
-            ),
-            _ => (None, BTreeMap::new()),
-        };
-        let control_plan = if is_top_task {
-            DistributedControlPlan::from_floorplan(state, children, &mmap_conns, &wire_prefix)?
-        } else {
-            None
-        };
-
-        Ok(Self {
-            rings: if is_top_task {
-                state.data_design().rings()
-            } else {
-                Vec::new()
-            },
-            wire_prefix,
-            mmap_conns,
-            stream_levels,
-            axi_pipeline_plan,
-            control_plan,
-            top_instantiates_control_s_axi: is_top_task && state.top_instantiates_control_s_axi(),
-        })
     }
+
+    // A local controller can use the RTL header when declarations are
+    // absent. A present declaration must agree before any module is edited.
+    for binding in graph.bindings(task) {
+        if let Some(port) = binding
+            .port
+            .filter(|p| binding.argument.cat.is_scalar() && !p.cat.is_scalar())
+        {
+            let child = binding.invocation.0;
+            let name = binding.port_name;
+            return Err(tapa_ir::ParseError::Schema {
+                path: format!("tasks.{task_name}.tasks.{child}.args.{name}"),
+                message: format!(
+                    "a scalar argument cannot bind the `{}` port `{child}.{name}`",
+                    port.cat.as_str()
+                ),
+            }
+            .into());
+        }
+    }
+
+    let (mut instances, children): (Vec<_>, BTreeMap<_, _>) = instance_names.into_iter().unzip();
+    if let Some(projection) = state
+        .flat_projection
+        .as_ref()
+        .filter(|_| task_name == graph.top)
+    {
+        for scope in projection.occurrences.iter().skip(1) {
+            if scope.flat_endpoint.is_none() {
+                instances.push(sanitize_identifier_name(&scope.global_name));
+            }
+        }
+    }
+    let wire_prefix = child_wire_prefix(
+        task,
+        state.module_map.get(task_name).map(AsRef::as_ref),
+        &instances,
+    );
+
+    Ok((wire_prefix, children))
 }
 
 /// The task owns its existing declarations. Escape the child wires together
@@ -177,9 +124,12 @@ fn child_wire_prefix(task: &Task, module: Option<&VerilogModule>, instances: &[S
 }
 
 /// One controller owns a task's launches and completions throughout wiring.
-enum TaskControl<'a> {
-    Local(MutableModule),
-    Distributed(&'a DistributedControlPlan),
+enum TaskControl {
+    Local {
+        fsm: MutableModule,
+        wire_prefix: String,
+    },
+    Distributed(DistributedControlPlan),
 }
 
 /// Instrument one upper task in emission order. Distributed control owns
@@ -189,17 +139,37 @@ pub fn instrument_task(
     state: &TopologyWithRtl,
     artifacts: &mut crate::ArtifactManifest,
     name: &str,
-    inputs: &TaskStageInputs,
+    connections: &BTreeMap<String, MMapConnection>,
 ) -> Result<(), CodegenError> {
     let graph = state.data_design();
     let task = &graph.tasks[name];
+    let top = name == graph.top;
+    let (wire_prefix, children) = checked_children(state, name)?;
+    for conn in connections.values() {
+        m_axi::validate_mmap_connection(conn)?;
+    }
+    let pipelines = match &state.floorplan {
+        Some(floorplan) if top => Some(DirectAxiPipelinePlan::from_floorplan(
+            state.catalog_direct_interfaces(name, connections)?,
+            floorplan,
+        )?),
+        _ => None,
+    };
+    let (distributed, rings) = if top {
+        (
+            DistributedControlPlan::from_floorplan(state, children, connections, &wire_prefix)?,
+            graph.rings(),
+        )
+    } else {
+        (None, Vec::new())
+    };
     let mut parent = state
         .module_map
         .get(name)
         .map(|source| MutableModule::from_parsed(source.as_ref().clone()));
     if let Some(module) = &mut parent {
-        cleanup::cleanup_hls_artifacts(module, inputs.control_plan.is_some())?;
-        if name == graph.top {
+        cleanup::cleanup_hls_artifacts(module, distributed.is_some())?;
+        if top {
             module
                 .inner
                 .ports
@@ -208,33 +178,37 @@ pub fn instrument_task(
             frames::thread_views(graph, module, task)?;
         }
     }
-    let mut control = match &inputs.control_plan {
+    let mut control = match distributed {
         Some(plan) => TaskControl::Distributed(plan),
-        None => TaskControl::Local(crate::template::fsm_shell(&format!("{name}_fsm"))?),
+        None => TaskControl::Local {
+            fsm: crate::template::fsm_shell(&format!("{name}_fsm"))?,
+            wire_prefix,
+        },
     };
-
-    let is_done =
-        children::generate_child_signals(state, parent.as_mut(), &mut control, name, inputs)?;
-    let ring_channels =
-        fifos::instantiate_fifos(state, parent.as_mut(), name, &inputs.stream_levels)?;
-    rings::instantiate_rings(task, &inputs.rings, parent.as_mut(), &ring_channels)?;
-    m_axi::add_m_axi_and_crossbars(parent.as_mut(), artifacts, &inputs.mmap_conns)?;
-    if let (Some(plan), Some(module)) = (&inputs.axi_pipeline_plan, &mut parent) {
+    let is_done = children::ChildWiring::new(state, name, connections, parent.as_mut()).connect(
+        &mut control,
+        pipelines.as_ref(),
+        &rings,
+    )?;
+    let ring_channels = fifos::instantiate_fifos(state, parent.as_mut(), name)?;
+    rings::instantiate_rings(task, &rings, parent.as_mut(), &ring_channels)?;
+    m_axi::add_m_axi_and_crossbars(parent.as_mut(), artifacts, connections)?;
+    if let (Some(plan), Some(module)) = (pipelines, &mut parent) {
         plan.instantiate(module)?;
     }
     match control {
         TaskControl::Distributed(plan) => {
             if let Some(module) = &mut parent {
-                plan.instantiate_global(module, &is_done, &inputs.rings)?;
+                plan.instantiate_global(module, &is_done, &rings)?;
             }
         }
-        TaskControl::Local(mut fsm) => {
+        TaskControl::Local { mut fsm, .. } => {
             crate::program::apply_global_fsm(&mut fsm, &is_done)?;
             artifacts.add_rtl(&fsm.inner.name, fsm.emit()?)?;
         }
     }
     if let Some(mut module) = parent {
-        if inputs.top_instantiates_control_s_axi {
+        if top && state.top_instantiates_control_s_axi() {
             s_axi::instantiate_top_control_s_axi(name, task, &mut module)?;
         }
         artifacts.add_rtl(name, module.emit()?)?;
