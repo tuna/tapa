@@ -8,9 +8,8 @@ use std::collections::BTreeSet;
 
 use tapa_ir::AxiChannel::{self, ReadAddress, ReadData, WriteAddress, WriteData, WriteResponse};
 use tapa_protocol::{
-    m_axi_channel, m_axi_compact_suffixes, stream_port_direction, AxiWidth, PortDir,
-    AXI_ADDR_WIDTH, AXI_ID_WIDTH, HANDSHAKE_CLK, ISTREAM_SUFFIXES, M_AXI_PREFIX, OSTREAM_SUFFIXES,
-    STREAM_DATA_SUFFIXES,
+    m_axi_compact_suffixes, stream_port_direction, AxiWidth, PortDir, AXI_ADDR_WIDTH, AXI_ID_WIDTH,
+    HANDSHAKE_CLK, ISTREAM_SUFFIXES, M_AXI_PREFIX, OSTREAM_SUFFIXES, STREAM_DATA_SUFFIXES,
 };
 use tapa_rtl::builder::{Expr, ModuleInstance, ParamArg, PortArg};
 use tapa_rtl::module::sanitize_array_name;
@@ -42,6 +41,16 @@ pub fn fifo_tag(channel: AxiChannel) -> &'static str {
 pub struct EnabledAxiDirections {
     pub read: bool,
     pub write: bool,
+}
+
+impl EnabledAxiDirections {
+    pub(crate) fn contains(self, channel: AxiChannel) -> bool {
+        if READ.contains(&channel) {
+            self.read
+        } else {
+            self.write
+        }
+    }
 }
 
 fn suffixes(channel: AxiChannel) -> &'static [&'static str] {
@@ -351,19 +360,12 @@ impl Bridge {
 
         // The bridge's AXI side lists writes first.
         for channel in WRITE.into_iter().chain(READ) {
-            let channel_enabled = if READ.contains(&channel) {
-                self.enabled.read
-            } else {
-                self.enabled.write
-            };
-            let channel_prefix = if channel_enabled {
+            let channel_prefix = if self.enabled.contains(channel) {
                 active_m_axi_prefix
             } else {
                 inactive_m_axi_prefix
             };
-            let info =
-                m_axi_channel(&channel.rtl_name().to_ascii_uppercase()).expect("known AXI channel");
-            for port in info.ports {
+            for port in super::m_axi::channel_info(channel).ports {
                 let suffix = port.suffix;
                 let wire = Expr::ident(format!("{channel_prefix}{suffix}"));
                 let connection = if !(port.is_compact || self.connect_optional_axi_ports) {

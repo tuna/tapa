@@ -319,6 +319,15 @@ impl AxiChannelInfo {
         self.ports.iter().filter(|port| port.is_compact)
     }
 
+    /// Total compact channel width including VALID and READY. The sum can
+    /// exceed u32 even when every individual signal width is representable.
+    #[must_use]
+    pub fn compact_width(&self, data_width: u32, addr_width: u32, id_width: u32) -> Option<u32> {
+        self.compact_ports().try_fold(0_u32, |sum, port| {
+            sum.checked_add(port.width(data_width, addr_width, id_width))
+        })
+    }
+
     pub fn compact_suffixes(&self) -> impl Iterator<Item = &'static str> + '_ {
         self.compact_ports().map(|port| port.suffix)
     }

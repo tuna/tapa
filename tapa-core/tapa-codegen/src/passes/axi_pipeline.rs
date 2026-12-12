@@ -6,7 +6,7 @@ use tapa_ir::{
     axi_pipeline_instance_name, AxiChannel, AxiEndpoint, FloorplanResult, MemoryBank,
     PipelineRoute, RoutedChannel,
 };
-use tapa_protocol::{m_axi_channel, AxiChannelInfo, HANDSHAKE_CLK, HANDSHAKE_RST};
+use tapa_protocol::{AxiChannelInfo, HANDSHAKE_CLK, HANDSHAKE_RST};
 use tapa_rtl::builder::{Expr, ModuleInstance, ParamArg, PortArg};
 use tapa_rtl::module::sanitize_identifier_name;
 
@@ -162,8 +162,7 @@ impl DirectAxiPipelinePlan {
             let top_prefix = super::m_axi::wire_prefix(&interface.endpoint.top_port);
 
             for &(channel, body_level) in &routed.body_levels {
-                let info = m_axi_channel(&channel.rtl_name().to_ascii_uppercase())
-                    .expect("known AXI channel");
+                let info = super::m_axi::channel_info(channel);
                 for port in info.compact_ports() {
                     let suffix = port.suffix;
                     let width = port.width(
@@ -265,12 +264,11 @@ fn build_channel_instance(
     child_prefix: &str,
     top_prefix: &str,
 ) -> Result<ModuleInstance, CodegenError> {
-    let payload_ports = info
-        .compact_ports()
-        .filter(|port| port.suffix != info.valid && port.suffix != info.ready)
-        .collect::<Vec<_>>();
-    let payload_width = payload_ports
-        .iter()
+    let payload_ports = || {
+        info.compact_ports()
+            .filter(|port| port.suffix != info.valid && port.suffix != info.ready)
+    };
+    let payload_width = payload_ports()
         .map(|port| {
             port.width(
                 interface.data_width,
@@ -278,7 +276,8 @@ fn build_channel_instance(
                 interface.id_width,
             )
         })
-        .sum::<u32>();
+        .map(u64::from)
+        .sum::<u64>();
     let expected_width = interface
         .channel_widths
         .physical_width(channel)
@@ -290,7 +289,7 @@ fn build_channel_instance(
                 channel,
             ))
         })?;
-    if payload_width != expected_width || payload_width == 0 {
+    if payload_width != u64::from(expected_width) || payload_width == 0 {
         return Err(invalid_floorplan(format!(
             "direct M-AXI endpoint {} {:?} payload width is {payload_width}, expected {expected_width}",
             display_endpoint(&interface.endpoint),
@@ -305,8 +304,7 @@ fn build_channel_instance(
     };
     let concat_payload = |prefix: &str| {
         Expr::concat(
-            payload_ports
-                .iter()
+            payload_ports()
                 .map(|port| Expr::ident(format!("{prefix}{}", port.suffix)))
                 .collect(),
         )
@@ -317,7 +315,7 @@ fn build_channel_instance(
         axi_pipeline_instance_name(&interface.endpoint, channel),
     )
     .with_params(vec![
-        ParamArg::new("DATA_WIDTH", Expr::int(u64::from(payload_width))),
+        ParamArg::new("DATA_WIDTH", Expr::int(payload_width)),
         ParamArg::new("DEPTH", Expr::int(2)),
         ParamArg::new("BODY_LEVEL", Expr::int(u64::from(body_level))),
     ])

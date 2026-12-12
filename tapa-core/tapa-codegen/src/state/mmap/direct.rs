@@ -6,8 +6,8 @@
 //! resolution for the protocol channels.
 
 use tapa_ir::task::TaskLevel;
-use tapa_ir::{ArgCategory, AxiChannelWidths, AxiEndpoint, Design};
-use tapa_protocol::{m_axi_channel, m_axi_compact_ports, AXI_ADDR_WIDTH, AXI_ID_WIDTH};
+use tapa_ir::{ArgCategory, AxiChannel, AxiChannelWidths, AxiEndpoint, Design};
+use tapa_protocol::{m_axi_compact_ports, AXI_ADDR_WIDTH, AXI_ID_WIDTH};
 use tapa_rtl::expression::expression_source;
 use tapa_rtl::port::{Direction, Port as RtlPort};
 use tapa_rtl::VerilogModule;
@@ -153,31 +153,26 @@ fn catalog_direct_mmap_rtl(
         )
     };
 
-    // A channel bundles the payload, sidebands and handshake. Their sum
-    // can exceed u32 even when every individual port is representable.
-    let width = |channel: &str, active: bool| {
-        if !active {
+    let width = |channel: AxiChannel| {
+        if !enabled.contains(channel) {
             return Ok(0);
         }
-        m_axi_channel(channel)
-            .expect("known AXI channel")
-            .compact_ports()
-            .try_fold(0u32, |sum, port| {
-                sum.checked_add(port.width(data_width, AXI_ADDR_WIDTH, id_width))
-            })
+        crate::m_axi::channel_info(channel)
+            .compact_width(data_width, AXI_ADDR_WIDTH, id_width)
             .ok_or_else(|| {
+                let name = channel.rtl_name().to_ascii_uppercase();
                 invalid_direct_mmap(
                     interface,
-                    &format!("has a channel width exceeding u32 on {channel}"),
+                    &format!("has a channel width exceeding u32 on {name}"),
                 )
             })
     };
     let widths = AxiChannelWidths {
-        read_address: width("AR", enabled.read)?,
-        read_data: width("R", enabled.read)?,
-        write_address: width("AW", enabled.write)?,
-        write_data: width("W", enabled.write)?,
-        write_response: width("B", enabled.write)?,
+        read_address: width(AxiChannel::ReadAddress)?,
+        read_data: width(AxiChannel::ReadData)?,
+        write_address: width(AxiChannel::WriteAddress)?,
+        write_data: width(AxiChannel::WriteData)?,
+        write_response: width(AxiChannel::WriteResponse)?,
     };
     Ok((id_width, widths, bridge))
 }

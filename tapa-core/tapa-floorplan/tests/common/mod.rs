@@ -18,7 +18,7 @@
 
 use tapa_floorplan::{ControlInterface, MemoryInterface, PlanInputs, PlanOptions};
 use tapa_ir::{AxiChannelWidths, AxiEndpoint, FlowSettings, MemoryBank, TaskGraph, WorkState};
-use tapa_protocol::{axi_subport_from_suffix, axi_subport_width, m_axi_channel};
+use tapa_protocol::{m_axi_channel, AXI_ADDR_WIDTH};
 
 /// One golden floorplanned case: its directory under `testdata/golden/`
 /// and its `--connectivity` story, one `((instance, port, top port),
@@ -112,19 +112,13 @@ pub fn case_plan_options() -> PlanOptions {
     }
 }
 
-/// Physical widths of the five AXI ready/valid channels for a plain direct
-/// mmap child — the same arithmetic `tapa-codegen`'s `DirectMmapInterface`
-/// computes from the child's compact M-AXI port set (replicated here via
-/// the shared protocol tables so these tests never depend on codegen).
+/// Share the compact protocol geometry with codegen without depending on it.
 fn direct_mmap_channel_widths(data_width: u32, id_width: u32) -> AxiChannelWidths {
     let physical_width = |channel: &str| {
         m_axi_channel(channel)
             .expect("known AXI channel")
-            .compact_suffixes()
-            .map(|suffix| {
-                axi_subport_width(axi_subport_from_suffix(suffix), data_width, 64, id_width)
-            })
-            .sum()
+            .compact_width(data_width, AXI_ADDR_WIDTH, id_width)
+            .expect("fixture AXI channel width fits in u32")
     };
 
     AxiChannelWidths {

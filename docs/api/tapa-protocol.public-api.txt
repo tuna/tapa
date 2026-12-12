@@ -130,6 +130,7 @@ pub tapa_protocol::AxiChannelInfo::valid: &'static str
 impl tapa_protocol::AxiChannelInfo
 pub fn tapa_protocol::AxiChannelInfo::compact_ports(&self) -> impl core::iter::traits::iterator::Iterator<Item = &tapa_protocol::AxiPort>
 pub fn tapa_protocol::AxiChannelInfo::compact_suffixes(&self) -> impl core::iter::traits::iterator::Iterator<Item = &'static str> + '_
+pub fn tapa_protocol::AxiChannelInfo::compact_width(&self, u32, u32, u32) -> core::option::Option<u32>
 impl core::marker::Freeze for tapa_protocol::AxiChannelInfo
 impl core::marker::Send for tapa_protocol::AxiChannelInfo
 impl core::marker::Sync for tapa_protocol::AxiChannelInfo

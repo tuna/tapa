@@ -1,9 +1,10 @@
 //! M-AXI port generation and parameterized AXI crossbar emission.
 
+use tapa_ir::AxiChannel;
 use tapa_protocol::{
-    m_axi_compact_ports, m_axi_compact_suffixes, m_axi_ports, AxiPort, AxiWidth, PortDir,
-    AXI_ADDR_WIDTH, AXI_ID_WIDTH, HANDSHAKE_CLK, HANDSHAKE_RST, M_AXI_MAX_OUTSTANDING,
-    M_AXI_PREFIX,
+    m_axi_channel, m_axi_compact_ports, m_axi_compact_suffixes, m_axi_ports, AxiChannelInfo,
+    AxiPort, AxiWidth, PortDir, AXI_ADDR_WIDTH, AXI_ID_WIDTH, HANDSHAKE_CLK, HANDSHAKE_RST,
+    M_AXI_MAX_OUTSTANDING, M_AXI_PREFIX,
 };
 use tapa_rtl::builder::{ContinuousAssign, Expr, ModuleInstance, ParamArg, PortArg};
 use tapa_rtl::module::sanitize_array_name;
@@ -65,6 +66,11 @@ pub(crate) fn crossbar_module_name(conn: &MMapConnection) -> String {
         conn.slave_count(),
         conn.channel_count()
     )
+}
+
+/// Translate the IR's channel name to the RTL protocol vocabulary.
+pub(crate) fn channel_info(channel: AxiChannel) -> &'static AxiChannelInfo {
+    m_axi_channel(&channel.rtl_name().to_ascii_uppercase()).expect("known AXI channel")
 }
 
 pub(crate) fn wire_prefix(name: &str) -> String {
