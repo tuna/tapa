@@ -125,12 +125,12 @@ tapa link \
 Artifact produced: `vadd.xilinx_u55c_gen3x16_xdma_3_202210_1.hw.xclbin`
 
 ```admonish note
-`tapa link` builds a PL kernel's hardware bitstream only, which typically
-takes several hours. For a Vitis hardware-emulation build
-(`v++ --target hw_emu`), invoke `v++` directly as shown in
-[Vitis Cosimulation](../howto/vitis-cosim.md). A top on the AI Engine with
-no PL kernel is the exception: `tapa link --sim` builds its hardware
-emulation (see [AI Engine Tasks](../howto/aie.md#a-top-with-no-pl-kernel)).
+Building the hardware bitstream typically takes several hours. For Vitis
+hardware emulation of a PL-only kernel, invoke `v++ --target hw_emu`
+directly as shown in [Vitis Cosimulation](../howto/vitis-cosim.md).
+For an embedded design with AI Engine tasks, use
+[`tapa link --sim`](../howto/aie.md#hardware-emulation) on the mixed
+design's `.xo` or the graph-only design's `.zip`.
 If linking fails with `[v++ 60-1299]`, the platform is not supported by your
 Vitis version — see [Common Errors](../troubleshoot/common-errors.md).
 ```

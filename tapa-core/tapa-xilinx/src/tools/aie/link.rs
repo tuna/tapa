@@ -33,6 +33,23 @@ pub fn xsa(xclbin: &Utf8Path) -> Utf8PathBuf {
     xclbin.with_extension("xsa")
 }
 
+// The Versal SystemC bridge uses C declarations with unspecified parameter
+// lists. XSIM's Clang accepts them. Host GCC 15 defaults to C23, where an
+// empty parameter list means zero arguments.
+pub(in crate::tools) const XSIM_CLANG: &str =
+    "--vivado.prop=fileset.sim_1.xsim.elaborate.xelab.more_options={--cc clang}";
+
+/// The embedded host starts the graph after writing its runtime parameters.
+/// The caller can package a boot image later with the matching XSA and host.
+pub(in crate::tools) fn sd_package(inv: ToolInvocation, work: &Utf8Path) -> ToolInvocation {
+    inv.arg("--package.boot_mode")
+        .arg("sd")
+        .arg("--package.defer_aie_run")
+        .arg("--package.no_image")
+        .arg("--package.out_dir")
+        .arg(ToolValue::path(work.join("package")))
+}
+
 fn vpp(job: &AieLinkJob, step: &str) -> ToolInvocation {
     ToolInvocation::new(job.vpp.clone())
         .arg(step)
@@ -68,11 +85,7 @@ pub fn link(runner: &dyn ToolRunner, job: &AieLinkJob) -> Result<LinkOutput> {
     }
     let mut link = vpp(job, "--link");
     if job.emulation {
-        // The Versal SystemC bridge uses C declarations with unspecified
-        // parameter lists. XSIM's Clang accepts them. Host GCC 15 defaults
-        // to C23, where an empty parameter list means zero arguments.
-        link =
-            link.arg("--vivado.prop=fileset.sim_1.xsim.elaborate.xelab.more_options={--cc clang}");
+        link = link.arg(XSIM_CLANG);
     }
     let link = link
         .arg("--temp_dir")
@@ -80,15 +93,9 @@ pub fn link(runner: &dyn ToolRunner, job: &AieLinkJob) -> Result<LinkOutput> {
         .arg("--output")
         .arg(ToolValue::path(&xsa))
         .arg(ToolValue::path(&job.libadf));
-    let package = vpp(job, "--package")
+    let package = sd_package(vpp(job, "--package"), &job.work_dir)
         .arg("--temp_dir")
         .arg(ToolValue::path(job.work_dir.join("package.tmp")))
-        .arg("--package.boot_mode")
-        .arg("sd")
-        .arg("--package.defer_aie_run")
-        .arg("--package.no_image")
-        .arg("--package.out_dir")
-        .arg(ToolValue::path(job.work_dir.join("package")))
         .arg("--output")
         .arg(ToolValue::path(&packaged))
         .arg(ToolValue::path(&xsa))

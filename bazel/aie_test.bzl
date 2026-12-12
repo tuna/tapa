@@ -1,4 +1,4 @@
-"""VCK190 system emulation of a design whose top runs on the AI Engine."""
+"""VCK190 system emulation of an AI Engine graph with or without PL tasks."""
 
 def _host_platform_transition_impl(settings, _attr):
     return {
@@ -35,7 +35,8 @@ exec "${{ROOT}}/{vpp_env}" "${{ROOT}}/{runner}" \
   "${{ROOT}}/{host}" \
   "${{ROOT}}/{kernel}" \
   {top} \
-  {platform}
+  {platform} \
+  {package_format} "$@"
 """.format(
         runner = runner.short_path,
         vpp_env = vpp_env.short_path,
@@ -44,6 +45,7 @@ exec "${{ROOT}}/{vpp_env}" "${{ROOT}}/{runner}" \
         kernel = kernel.short_path,
         top = ctx.attr.top,
         platform = ctx.attr.platform,
+        package_format = ctx.attr.package_format,
     )
     ctx.actions.write(script, script_body, is_executable = True)
     runfiles = ctx.runfiles(files = [tapa, host, runner, vpp_env, kernel] + ctx.files.headers)
@@ -61,6 +63,7 @@ aie_vck190_test = rule(
         ),
         "headers": attr.label_list(allow_files = True),
         "kernel": attr.label(allow_single_file = True, mandatory = True),
+        "package_format": attr.string(default = "zip", values = ["zip", "xo"]),
         "platform": attr.string(mandatory = True),
         "top": attr.string(mandatory = True),
         "host": attr.label(

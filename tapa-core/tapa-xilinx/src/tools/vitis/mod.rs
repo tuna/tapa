@@ -12,7 +12,7 @@ use crate::runtime::process::{ToolInvocation, ToolRunner};
 pub mod timing;
 
 use self::timing::{parse_kernel_timing_summary, parse_named_clock_timing_summary};
-use super::{validate_input, LinkOutput};
+use super::{aie::link as aie_link, validate_input, LinkOutput};
 
 const TIMING_REPORT_NAME: &str = "timing_summary.rpt";
 const KERNEL_CLOCK_NAME: &str = "kernel_clock.txt";
@@ -59,6 +59,8 @@ pub enum VitisLinkMode {
     Full,
     /// Stop after post-route physical optimization and read kernel timing.
     PostRouteTiming,
+    /// Link the PL kernel and the AI Engine graph for embedded hardware emulation.
+    HardwareEmulation,
 }
 
 #[derive(Debug)]
@@ -68,7 +70,7 @@ struct AieInputs {
     pl_control: Option<Utf8PathBuf>,
 }
 
-/// One portable Vitis hardware-link job.
+/// One portable Vitis link job.
 ///
 /// `platform` must be an installed platform name. Platform paths are rejected
 /// because they cannot be transferred safely to a remote tool host without
@@ -202,7 +204,22 @@ impl ResolvedJob {
         if aie.is_some() && job.mode == VitisLinkMode::PostRouteTiming {
             return link_error("AI Engine sidecars require a full Vitis link");
         }
-        let xsa = if aie.is_some() || job.versal {
+        let xsa = if job.mode == VitisLinkMode::HardwareEmulation {
+            let Some(graph) = &aie else {
+                return link_error(
+                    "hardware emulation needs the .libadf.a and .aie.cfg beside the XO",
+                );
+            };
+            if graph.pl_control.is_some() {
+                return link_error("AI Engine hardware emulation requires an embedded platform with host graph control");
+            }
+            if job.floorplan_xdc.is_some() {
+                return link_error(
+                    "hardware emulation has no implementation step for a floorplan XDC",
+                );
+            }
+            Some(aie_link::xsa(output))
+        } else if aie.is_some() || job.versal {
             let stem = output
                 .file_stem()
                 .ok_or_else(|| XilinxError::VitisLink("xclbin path has no file stem".into()))?;
@@ -229,10 +246,14 @@ impl ResolvedJob {
         let mut inv = ToolInvocation::new(job.vpp.clone())
             .arg(action)
             .arg("--target")
-            .arg("hw")
+            .arg(if job.mode == VitisLinkMode::HardwareEmulation {
+                "hw_emu"
+            } else {
+                "hw"
+            })
             .with_cwd_and_home(&job.work_dir);
         inv.downloads.push(job.artifacts_dir.clone());
-        if job.mode == VitisLinkMode::Full && !output.starts_with(&job.artifacts_dir) {
+        if job.mode != VitisLinkMode::PostRouteTiming && !output.starts_with(&job.artifacts_dir) {
             inv.downloads.push(output.to_path_buf());
         }
         inv
@@ -336,6 +357,7 @@ fn hooked_kernel_clock(path: &Utf8Path) -> Result<Option<String>> {
 
 fn build_link_invocation(resolved: &ResolvedJob) -> ToolInvocation {
     let job = &resolved.job;
+    let emulation = job.mode == VitisLinkMode::HardwareEmulation;
     let output = resolved.link_output();
     let mut inv = resolved.invocation("--link", output).arg("--save-temps");
     if job.mode == VitisLinkMode::PostRouteTiming {
@@ -353,9 +375,10 @@ fn build_link_invocation(resolved: &ResolvedJob) -> ToolInvocation {
         .arg("--log_dir")
         .arg(ToolValue::path(&job.log_dir))
         .arg("--temp_dir")
-        .arg(ToolValue::path(&job.temp_dir))
-        .arg("--optimize")
-        .arg("3");
+        .arg(ToolValue::path(&job.temp_dir));
+    if !emulation {
+        inv = inv.arg("--optimize").arg("3");
+    }
     // On Versal, `--kernel_frequency` 300 lands at 303.03 MHz, which the
     // timing summary then lacks; the default-clock flag lands on target.
     let versal = resolved.xsa.is_some();
@@ -370,11 +393,16 @@ fn build_link_invocation(resolved: &ResolvedJob) -> ToolInvocation {
     }
     inv = inv
         .arg("--connectivity.nk")
-        .arg(format!("{}:1:{}", job.kernel_name, job.kernel_name))
-        .arg("--vivado.synth.jobs")
-        .arg(job.vivado_threads.to_string());
-    for (key, value) in impl_step_props(versal) {
-        inv = inv.arg(format!("--vivado.prop=run.impl_1.STEPS.{key}={value}"));
+        .arg(format!("{}:1:{}", job.kernel_name, job.kernel_name));
+    if emulation {
+        inv = inv.arg(aie_link::XSIM_CLANG);
+    } else {
+        inv = inv
+            .arg("--vivado.synth.jobs")
+            .arg(job.vivado_threads.to_string());
+        for (key, value) in impl_step_props(versal) {
+            inv = inv.arg(format!("--vivado.prop=run.impl_1.STEPS.{key}={value}"));
+        }
     }
     if let Some(aie) = &resolved.aie {
         inv = inv.arg("--config").arg(ToolValue::path(&aie.config));
@@ -388,14 +416,15 @@ fn build_link_invocation(resolved: &ResolvedJob) -> ToolInvocation {
             xdc,
         ));
     }
-    inv = inv
-        .arg(ToolValue::prefixed_path(
+    inv.uploads.push(job.xo.clone());
+    if !emulation {
+        inv = inv.arg(ToolValue::prefixed_path(
             "--vivado.prop=run.impl_1.STEPS.POST_ROUTE_PHYS_OPT_DESIGN.TCL.POST=",
             &resolved.timing_hook,
-        ))
-        .arg(ToolValue::path(&job.xo));
-    inv.uploads
-        .extend([job.xo.clone(), resolved.timing_hook.clone()]);
+        ));
+        inv.uploads.push(resolved.timing_hook.clone());
+    }
+    inv = inv.arg(ToolValue::path(&job.xo));
     inv.uploads.extend(job.floorplan_xdc.clone());
     inv.uploads.extend(job.connectivity_config.clone());
     if let Some(aie) = &resolved.aie {
@@ -419,7 +448,9 @@ fn build_package_invocation(resolved: &ResolvedJob, xsa: &Utf8Path) -> ToolInvoc
         .arg("--temp_dir")
         .arg(ToolValue::path(format!("{}.package", job.temp_dir)));
     let aie = resolved.aie.as_ref();
-    if aie.is_some_and(|aie| aie.pl_control.is_some()) {
+    if job.mode == VitisLinkMode::HardwareEmulation {
+        inv = aie_link::sd_package(inv, &job.work_dir);
+    } else if aie.is_some_and(|aie| aie.pl_control.is_some()) {
         // The PL controller starts the graph once it has set the RTPs;
         // otherwise the xclbin's load starts it, with every RTP at 0.
         inv = inv.arg("--package.defer_aie_run");
@@ -436,7 +467,7 @@ fn build_package_invocation(resolved: &ResolvedJob, xsa: &Utf8Path) -> ToolInvoc
     inv
 }
 
-/// Run one hardware link and return its kernel-clock timing result.
+/// Run one link and return the routed kernel timing if implemented.
 pub fn run_vitis_link(runner: &dyn ToolRunner, job: &VitisLinkJob) -> Result<LinkOutput> {
     let mut resolved = ResolvedJob::new(job)?;
     let job = &mut resolved.job;
@@ -471,11 +502,13 @@ pub fn run_vitis_link(runner: &dyn ToolRunner, job: &VitisLinkJob) -> Result<Lin
     }
     remove_stale_output(&resolved.timing_report)?;
     remove_stale_output(&resolved.kernel_clock)?;
-    fs_err::write(&resolved.timing_hook, final_timing_tcl(&job.kernel_name))?;
+    if job.mode != VitisLinkMode::HardwareEmulation {
+        fs_err::write(&resolved.timing_hook, final_timing_tcl(&job.kernel_name))?;
+    }
 
     let job = &resolved.job;
     let mut link = super::run_checked(runner, &build_link_invocation(&resolved))?;
-    if job.mode == VitisLinkMode::Full {
+    if job.mode != VitisLinkMode::PostRouteTiming {
         let output = resolved.link_output();
         if !output.is_file() {
             return link_error(format!(
@@ -493,6 +526,25 @@ pub fn run_vitis_link(runner: &dyn ToolRunner, job: &VitisLinkJob) -> Result<Lin
             append_tool_text(&mut link.stderr, &package.stderr);
         }
     }
+    let (recorded_mhz, timing, timing_report) = if job.mode == VitisLinkMode::HardwareEmulation {
+        (f64::from(job.target_mhz), None, None)
+    } else {
+        let (mhz, timing) = routed_timing(&resolved)?;
+        (mhz, Some(timing), Some(resolved.timing_report))
+    };
+    Ok(LinkOutput {
+        requested_mhz: job.target_mhz,
+        bitstream: resolved.job.output_xclbin,
+        recorded_mhz,
+        timing,
+        timing_report,
+        stdout: link.stdout,
+        stderr: link.stderr,
+    })
+}
+
+fn routed_timing(resolved: &ResolvedJob) -> Result<(f64, timing::KernelTiming)> {
+    let job = &resolved.job;
     if !resolved.timing_report.is_file() {
         return link_error(format!(
             "v++ exited successfully but did not produce timing report `{}`",
@@ -516,15 +568,7 @@ pub fn run_vitis_link(runner: &dyn ToolRunner, job: &VitisLinkJob) -> Result<Lin
         );
     }
 
-    Ok(LinkOutput {
-        requested_mhz: job.target_mhz,
-        bitstream: resolved.job.output_xclbin,
-        recorded_mhz,
-        timing: Some(timing),
-        timing_report: Some(resolved.timing_report),
-        stdout: link.stdout,
-        stderr: link.stderr,
-    })
+    Ok((recorded_mhz, timing))
 }
 
 fn append_tool_text(first: &mut String, second: &str) {
@@ -872,6 +916,48 @@ packaged"
         assert!(!package_args.iter().any(|arg| arg.contains("rootfs")));
         assert!(!package_args.iter().any(|arg| arg.contains("sd_file")));
         assert!(!package_args.iter().any(|arg| arg.contains("defer_aie_run")));
+    }
+
+    #[test]
+    fn embedded_emulation_returns_the_xsa_across_tool_hosts_without_routed_timing() {
+        let mut fixture = Fixture::new();
+        let job = &mut fixture.job;
+        job.mode = VitisLinkMode::HardwareEmulation;
+        job.floorplan_xdc = None;
+        job.output_xclbin = job.xo.with_extension("hw_emu.xclbin");
+        let xsa = job.xo.with_extension("hw_emu.xsa");
+        let runner = MockToolRunner::new();
+        run_vitis_link(&runner, job).expect_err("a hybrid-only build has no graph");
+        assert!(runner.calls().is_empty());
+        fs_err::write(job.xo.with_extension("libadf.a"), "adf").expect("graph");
+        fs_err::write(job.xo.with_extension("aie.cfg"), "config").expect("config");
+        runner.push_ok("v++", ToolOutput::default());
+        runner.attach_download(&xsa, b"xsa".to_vec());
+        runner.push_ok("v++", ToolOutput::default());
+        runner.attach_download(&job.output_xclbin, b"xclbin".to_vec());
+
+        let output = run_vitis_link(&runner, job).expect("emulate");
+        assert!(output.timing.is_none() && output.timing_report.is_none());
+        let calls = runner.calls();
+        assert!(calls[0].downloads.contains(&xsa));
+        assert!(calls[1].uploads.contains(&xsa));
+        assert!(calls[1].downloads.contains(&job.output_xclbin));
+        assert!(calls[0]
+            .local_args()
+            .contains(&aie_link::XSIM_CLANG.to_string()));
+        assert!(calls[1]
+            .local_args()
+            .iter()
+            .any(|arg| arg == "--package.defer_aie_run"));
+        for call in calls {
+            let args = call.local_args();
+            assert!(args.windows(2).any(|args| args == ["--target", "hw_emu"]));
+            assert!(!args.iter().any(|arg| arg.contains("impl_1")));
+            assert!(!call
+                .uploads
+                .iter()
+                .any(|path| path.ends_with(FINAL_TIMING_HOOK_NAME)));
+        }
     }
 
     #[test]

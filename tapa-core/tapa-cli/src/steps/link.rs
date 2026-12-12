@@ -8,7 +8,9 @@ use std::path::{Path, PathBuf};
 use tapa_ir::{Target, WorkState};
 use tapa_xilinx::tools::aie::link::AieLinkJob;
 use tapa_xilinx::tools::slash::{SlashLinkJob, SlashLinkMode};
-use tapa_xilinx::{run_vitis_link, target_frequency_mhz, LinkOutput, ToolRunner, VitisLinkJob};
+use tapa_xilinx::{
+    run_vitis_link, target_frequency_mhz, LinkOutput, ToolRunner, VitisLinkJob, VitisLinkMode,
+};
 
 #[derive(Debug, Parser)]
 pub struct LinkArgs {
@@ -32,9 +34,8 @@ pub struct LinkArgs {
     /// TAPA floorplan constraints to apply during implementation.
     #[arg(long)]
     pub floorplan_xdc: Option<PathBuf>,
-    /// Produce a simulation image instead of a hardware one: a SLASH
-    /// simulation vbin, or the Vitis hardware emulation (`hw_emu`) xclbin of
-    /// a top on the AI Engine.
+    /// Produce a SLASH simulation vbin or a Vitis hardware emulation
+    /// (`hw_emu`) xclbin for an embedded AI Engine design.
     #[arg(long)]
     pub sim: bool,
 }
@@ -104,6 +105,13 @@ pub fn run(args: &LinkArgs, ctx: &CliContext) -> Result<()> {
     // Each backend records the clock its bitstream runs at and warns when it
     // missed the request; the result line reports both with the routed timing.
     match plan {
+        LinkPlan::Vitis(job) if job.mode == VitisLinkMode::HardwareEmulation => {
+            log::info!(
+                "Vitis hardware emulation link produced {} and {}",
+                output.bitstream,
+                tapa_xilinx::tools::aie::link::xsa(&output.bitstream)
+            );
+        }
         LinkPlan::Vitis(_) => log::info!("{}", link_summary("Vitis", &output)),
         LinkPlan::Aie(job) => log::info!(
             "AI Engine link produced {}, with no PL kernel, and {}",
@@ -166,10 +174,9 @@ fn plan_link(args: &LinkArgs, work_dir: &Path, state: &WorkState) -> Result<Link
             if args.package.extension().is_some_and(|ext| ext == "zip") {
                 return plan_aie_link(args, crate::util::utf8(work), state);
             }
-            if args.sim {
+            if args.sim && crate::aie::partition(state)?.is_none() {
                 return Err(CliError::InvalidArg(
-                    "`--sim` is available for the `xilinx-slash` target, and for a Vitis package \
-                     whose top runs on the AI Engine"
+                    "`--sim` requires the `xilinx-slash` target or a Vitis package with AI Engine tasks"
                         .into(),
                 ));
             }
@@ -191,8 +198,10 @@ fn plan_link(args: &LinkArgs, work_dir: &Path, state: &WorkState) -> Result<Link
         args.connectivity.as_deref(),
         args.floorplan_xdc.as_deref(),
     )?;
-    if let (true, LinkPlan::Slash(job)) = (args.sim, &mut plan) {
-        job.mode = SlashLinkMode::Simulation;
+    match (args.sim, &mut plan) {
+        (true, LinkPlan::Slash(job)) => job.mode = SlashLinkMode::Simulation,
+        (true, LinkPlan::Vitis(job)) => job.mode = VitisLinkMode::HardwareEmulation,
+        _ => {}
     }
     Ok(plan)
 }
@@ -580,7 +589,7 @@ mod tests {
         let LinkPlan::Vitis(job) = plan else {
             panic!("expected Vitis plan");
         };
-        assert_eq!(job.mode, tapa_xilinx::VitisLinkMode::Full);
+        assert_eq!(job.mode, VitisLinkMode::Full);
         assert_eq!(job.platform, "platform_from_package");
         assert_eq!(job.kernel_name, "Top");
         assert_eq!(job.target_mhz, 300);
@@ -589,7 +598,7 @@ mod tests {
     }
 
     #[test]
-    fn slash_plan_preserves_sim_and_rejects_it_for_vitis() {
+    fn slash_plan_preserves_sim_and_rejects_it_for_pl_only_vitis() {
         let mut parsed = args_with("Top.zip", "Top.sim.vbin", SLASH_PROGRAMS);
         parsed.sim = true;
         let plan = plan_link(&parsed, Path::new("/work"), &state(Target::XilinxSlash))
@@ -609,8 +618,8 @@ mod tests {
         let mut parsed = args("Top.xo", "Top.xclbin");
         parsed.sim = true;
         let error = plan_link(&parsed, Path::new("/work"), &state(Target::XilinxVitis))
-            .expect_err("Vitis sim must fail");
-        assert!(error.to_string().contains("top runs on the AI Engine"));
+            .expect_err("a PL-only XO has no simulation link");
+        assert!(error.to_string().contains("with AI Engine tasks"));
     }
 
     /// The work state of a top on the AI Engine, which is all it runs.

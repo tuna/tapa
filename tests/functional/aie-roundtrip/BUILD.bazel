@@ -2,6 +2,7 @@
 
 load("@rules_cc//cc:defs.bzl", "cc_binary")
 load("@rules_shell//shell:sh_test.bzl", "sh_test")
+load("//bazel:aie_test.bzl", "aie_vck190_test")
 load("//bazel:test_rules.bzl", "aie_sim_test")
 
 cc_binary(
@@ -66,6 +67,25 @@ aie_sim_test(
     kernel = "roundtrip",
     simulator = "aiesim",
     top_name = "RoundTrip",
+)
+
+# The Arm host uses XRT to start both halves with a runtime element count.
+aie_vck190_test(
+    name = "aie-roundtrip-hw-emu",
+    size = "enormous",
+    args = [
+        "--aie-place",
+        "--aie-plio=AddOne.src:64",
+        "--aie-plio=AddThree.dst:32",
+    ],
+    exec_compatible_with = ["@platforms//cpu:x86_64"],
+    headers = ["roundtrip.h"],
+    host = ":aie-roundtrip-host",
+    kernel = "roundtrip.cpp",
+    package_format = "xo",
+    platform = "xilinx_vck190_base_202520_1",
+    tags = ["manual"],
+    top = "RoundTrip",
 )
 
 # Physical VCK5000 with PL graph control and two complete invocations.

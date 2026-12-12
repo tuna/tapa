@@ -8,6 +8,10 @@ than TAPA's simplified fast-cosim environment. Even a simple design can take
 several minutes, and large designs take much longer. Run
 [Fast Hardware Simulation](fast-cosim.md) first to catch RTL logic errors.
 
+The commands below target a PL-only kernel. For an embedded design with
+AI Engine tasks, follow the [AI Engine hardware emulation](aie.md#hardware-emulation)
+steps to link the graph and build the SD image for QEMU.
+
 ## What you need
 
 - A `.xo` kernel object from `tapa compile`

@@ -25,6 +25,11 @@ the xclbin for the runtime. Link writes `<name>.xsa` beside the `.xclbin`.
 On a VCK5000 such a top gets a PL kernel TAPA builds for its rings, so pack
 writes an `.xo` and its sidecars as above.
 
+For [embedded AI Engine hardware emulation](../howto/aie.md#hardware-emulation),
+`tapa link --sim` leaves the `.xsa` beside the `.xclbin` for both kinds of
+package. The two files share the output stem, for example
+`vadd.hw_emu.xsa` and `vadd.hw_emu.xclbin`.
+
 `tapa compile --aie-sim` writes a directory at `--output` instead: the AI
 Engine graph compiled for the simulator, and `manifest.json`, which tells
 the runtime how the host's arguments and streams reach it. The manifest

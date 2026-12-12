@@ -269,33 +269,9 @@ void Pipeline(tapa::istream<int>& src, tapa::ostream<int>& dst, int n) {
 
 With nothing to make an `.xo` of, `tapa pack` writes a `.zip` holding the
 graph and the top's argument list. `tapa link` links the graph alone,
-records the argument list in the xclbin, and leaves the `.xsa` beside it;
-`--sim` links for hardware emulation. TAPA selects XSIM's bundled Clang
-for the generated C code that connects the Versal SystemC models. This
-keeps elaboration independent of the host compiler's default C standard.
-The SD image the board or QEMU boots
-comes from `v++ --package` with the Versal common image and the host
-program, which loads that xclbin:
-
-```bash
-tapa --work-dir work.out compile -f pipeline.cpp -t Pipeline \
-  --platform xilinx_vck190_base_202520_1 -o pipeline.zip
-tapa --work-dir work.out link --package pipeline.zip --sim \
-  -o pipeline.hw_emu.xclbin
-unzip pipeline.zip libadf.a
-v++ --package --target hw_emu --platform xilinx_vck190_base_202520_1 \
-  --package.boot_mode sd --package.defer_aie_run \
-  --package.kernel_image $COMMON/Image --package.rootfs $COMMON/rootfs.ext4 \
-  --package.sd_file pipeline-host --package.sd_file pipeline.hw_emu.xclbin \
-  --package.out_dir package -o package/sd.xclbin pipeline.hw_emu.xsa libadf.a
-cd package && ./launch_hw_emu.sh \
-  -run-app "./pipeline-host --bitstream=pipeline.hw_emu.xclbin"
-```
-
-Build the host program for the board's processor; in this repository,
-`--config=vck190` cross-builds it, and
-`//tests/functional/aie-gmio:aie-gmio-hw-emu` runs the steps above
-(`--test_env=VERSAL_COMMON=<common image>`).
+records the argument list in the xclbin, and leaves the `.xsa` beside it
+for packaging an SD image. See [hardware emulation](#hardware-emulation)
+for the VCK190 flow.
 
 ### On a VCK5000
 
@@ -560,6 +536,54 @@ A stream into the AI Engine asserts TLAST on every beat, and the last word of
 every element an AI Engine task writes toward the PL carries TLAST, which the
 PL ignores. The AI Engine interface would otherwise hold a lone 32-bit word,
 in either direction, until a second one arrives.
+
+### Hardware emulation
+
+On an embedded platform such as the VCK190, `tapa link --sim` builds a
+`hw_emu` xclbin for a Linux host running under QEMU. The Arm host controls
+the simulated AI Engine graph through XRT. Any PL tasks run in XSIM.
+Emulation skips PL placement and routing, so omit `--floorplan-xdc`.
+TAPA selects XSIM's bundled Clang for the generated C code that connects
+the Versal SystemC models. This keeps elaboration independent of the host
+compiler's default C standard.
+
+For a graph-only top, extract the archive from the ZIP. Build the SD image
+with the matching Versal common image in `$COMMON` and the Arm host
+executable beside the xclbin.
+
+```bash
+tapa --work-dir work.out compile -f pipeline.cpp -t Pipeline \
+  --platform xilinx_vck190_base_202520_1 -o pipeline.zip
+tapa --work-dir work.out link --package pipeline.zip --sim \
+  -o pipeline.hw_emu.xclbin
+unzip pipeline.zip libadf.a
+v++ --package --target hw_emu --platform xilinx_vck190_base_202520_1 \
+  --package.boot_mode sd --package.defer_aie_run \
+  --package.kernel_image $COMMON/Image --package.rootfs $COMMON/rootfs.ext4 \
+  --package.sd_file pipeline-host --package.sd_file pipeline.hw_emu.xclbin \
+  --package.out_dir package -o package/sd.xclbin pipeline.hw_emu.xsa libadf.a
+cd package && ./launch_hw_emu.sh \
+  -run-app "./pipeline-host --bitstream=pipeline.hw_emu.xclbin"
+```
+
+In this repository, Bazel's `--config=vck190` cross-builds the host and
+`//tests/functional/aie-gmio:aie-gmio-hw-emu` runs the steps above
+(`--test_env=VERSAL_COMMON=<common image>`).
+
+For a mixed PL and AI Engine design, use the `.xo` from
+[building and linking](#building-and-linking), keeping the graph and
+connectivity files next to it. The graph must be compiled for hardware,
+so leave `--skip-aie` and `--aie-sim` off.
+
+```bash
+tapa --work-dir work.out link --package vadd.xo --sim -o vadd.hw_emu.xclbin
+```
+
+Use the same SD packaging command with your Arm host, `vadd.hw_emu.xclbin`,
+`vadd.hw_emu.xsa` and `vadd.libadf.a`. The graph is already a separate file.
+`//tests/functional/aie-roundtrip:aie-roundtrip-hw-emu` exercises this path
+with a 512-bit element crossing between PL and AI Engine tasks four times.
+The VCK5000 uses a PL controller and has no embedded host for this flow.
 
 ### Iterating on the AI Engine only
 

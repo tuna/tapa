@@ -379,7 +379,7 @@ use `EarlyBlockPlacement`.
 | `--clock-mhz MHZ` | Requested kernel clock. Defaults to the clock period the package's flow was synthesized with. A SLASH `[clock]` section in the config must match this value; TAPA appends one when absent. |
 | `--floorplan-xdc FILE` | Floorplan constraints (`tapa floorplan`'s `floorplan.xdc`) applied during implementation. |
 | `-j N` / `--jobs N` | Vivado parallelism per link (`--vivado.synth.jobs` for Vitis, `--jobs` for slashkit; default `8`). |
-| `--sim` | Produce a simulation image instead of a hardware one: a SLASH simulation vbin, or the hardware emulation (`hw_emu`) xclbin of a top on the AI Engine. A PL kernel's `.xo` has no `--sim` link. |
+| `--sim` | Produce a SLASH simulation vbin or a Vitis hardware emulation (`hw_emu`) xclbin for an embedded AI Engine design. Vitis accepts the graph's `.zip` or a mixed PL and AI Engine `.xo` with its `.libadf.a` and `.aie.cfg`. PL-only and VCK5000 packages have no simulation link. |
 | `--vpp PROGRAM` | Vitis linker/packager on the tool host (default `v++`; Vitis links only, an error for a SLASH link). |
 | `--slashkit PROGRAM` | SLASH linker on the tool host (default `slashkit`; SLASH links only, an error for a Vitis link). |
 | `--vivado PROGRAM` | Vivado on the tool host (default `vivado`; SLASH links only, an error for a Vitis link). |
@@ -390,13 +390,11 @@ clock derates the recorded frequency with a warning instead of failing, and
 and the pinned SLASH commit. A Vitis link reads the routed kernel timing from
 its post-route report and reports its WNS and Fmax; a missed kernel clock is
 scaled down by v++ to what the routed design achieves, and the link warns and
-reports that clock. A SLASH `--sim` link has no routed timing report — its
-metrics record the commit and the requested versus recorded MHz only. The
-`.zip` of a top on the AI Engine with no PL kernel
-links the graph alone: it reports no kernel timing and leaves the `.xsa`
-beside the xclbin for packaging an SD image (see [AI Engine
-Tasks](../howto/aie.md#a-top-with-no-pl-kernel)). On a VCK5000 such a top
-packs as an `.xo` and links like any other.
+reports that clock. Simulation links have no routed timing report. SLASH
+simulation metrics record the commit and the requested versus recorded MHz.
+A [Vitis emulation link](../howto/aie.md#hardware-emulation) leaves the
+`.xsa` beside the xclbin for packaging an SD image. A graph-only `.zip`
+also produces both files on hardware, with no PL kernel timing.
 
 ### Example
 
