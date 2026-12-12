@@ -7,6 +7,7 @@
 #include "clang/Lex/PPCallbacks.h"
 #include "clang/Lex/Pragma.h"
 #include "clang/Lex/Preprocessor.h"
+#include "llvm/ADT/iterator_range.h"
 
 namespace tapa::cc {
 
@@ -245,23 +246,30 @@ std::string ExpansionSplice::Render() const {
 
 MacroSplices::MacroSplices(const clang::syntax::TokenBuffer& tokens,
                            const clang::SourceManager& sm,
-                           std::vector<ExpansionPragma> pragmas)
-    : tokens_(tokens), sm_(sm), pragmas_(std::move(pragmas)) {}
+                           std::vector<ExpansionPragma> pragmas) {
+  Input input{tokens, sm, {}};
+  for (auto& pragma : pragmas) {
+    const auto key = OutermostInvocation(sm, pragma.loc).getBegin();
+    input.pragmas.emplace(key, std::move(pragma));
+  }
+  input_ = std::make_shared<const Input>(std::move(input));
+}
 
 ExpansionSplice* MacroSplices::SpliceFor(clang::SourceLocation loc,
                                          std::string* why) {
-  const clang::CharSourceRange invocation = OutermostInvocation(sm_, loc);
+  const auto& [tokens, sm, pragmas] = *input_;
+  const auto invocation = OutermostInvocation(sm, loc);
   const clang::SourceLocation key = invocation.getBegin();
   const auto it = splices_.find(key);
   if (it != splices_.end()) return it->second.get();
   auto splice = std::make_unique<ExpansionSplice>(
-      sm_, invocation, ExpansionOf(tokens_, sm_, invocation));
+      sm, invocation, ExpansionOf(tokens, sm, invocation));
   if (splice->tokens().empty()) {
     *why = "the token stream records no expansion for its invocation";
     return nullptr;
   }
-  for (const ExpansionPragma& pragma : pragmas_) {
-    if (OutermostInvocation(sm_, pragma.loc).getBegin() != key) continue;
+  for (const auto& [site, pragma] :
+       llvm::make_range(pragmas.equal_range(key))) {
     if (!pragma.text) {
       *why =
           "its expansion carries a _Pragma that a rendered expansion "

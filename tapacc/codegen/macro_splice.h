@@ -6,6 +6,7 @@
 #include <optional>
 #include <set>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "clang/Basic/SourceLocation.h"
@@ -133,15 +134,24 @@ class MacroSplices {
   // expansion.
   ExpansionSplice* SpliceFor(clang::SourceLocation loc, std::string* why);
 
-  const clang::syntax::TokenBuffer& tokens() const { return tokens_; }
+  const clang::syntax::TokenBuffer& tokens() const { return input_->tokens; }
+
+  // Scratch rewrites share the same recording, never each other's edits.
+  MacroSplices Scratch() const { return MacroSplices(input_); }
 
   // The splices carrying edits, in invocation source order.
   std::vector<ExpansionSplice*> Edited();
 
  private:
-  const clang::syntax::TokenBuffer& tokens_;
-  const clang::SourceManager& sm_;
-  std::vector<ExpansionPragma> pragmas_;
+  struct Input {
+    const clang::syntax::TokenBuffer& tokens;
+    const clang::SourceManager& sm;
+    // Preserve encounter order among pragmas of one outermost invocation.
+    std::multimap<clang::SourceLocation, ExpansionPragma> pragmas;
+  };
+  explicit MacroSplices(std::shared_ptr<const Input> input)
+      : input_(std::move(input)) {}
+  std::shared_ptr<const Input> input_;
   std::map<clang::SourceLocation, std::unique_ptr<ExpansionSplice>> splices_;
 };
 

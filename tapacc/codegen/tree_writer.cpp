@@ -411,12 +411,10 @@ TreeSession::TreeSession(clang::ASTContext& ctx,
                          const clang::syntax::TokenBuffer* tokens,
                          std::vector<ExpansionPragma> pragmas)
     : rewriter_(ctx.getSourceManager(), ctx.getLangOpts()),
-      edits_(ctx, rewriter_),
-      tokens_(tokens),
-      pragmas_(std::move(pragmas)) {
+      edits_(ctx, rewriter_) {
   clang::SourceManager& sm = ctx.getSourceManager();
   if (tokens != nullptr) {
-    splices_.emplace(*tokens, sm, pragmas_);
+    splices_.emplace(*tokens, sm, std::move(pragmas));
     edits_.RouteMacroEdits(&*splices_);
   }
   // Insertions routed through EditSink compose with the same synthetic
@@ -448,9 +446,7 @@ std::set<clang::FileID> TreeSession::FileIds() const {
 }
 
 void TreeSession::ScratchSplices(std::optional<MacroSplices>& splices) const {
-  if (tokens_ != nullptr) {
-    splices.emplace(*tokens_, rewriter_.getSourceMgr(), pragmas_);
-  }
+  if (splices_) splices.emplace(splices_->Scratch());
 }
 
 TreeFileBuffer* TreeSession::BufferForPath(llvm::StringRef path) {

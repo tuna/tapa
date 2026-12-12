@@ -251,8 +251,6 @@ class TreeSession {
  private:
   clang::Rewriter rewriter_;
   EditSink edits_;
-  const clang::syntax::TokenBuffer* tokens_;
-  std::vector<ExpansionPragma> pragmas_;
   std::optional<MacroSplices> splices_;
   std::map<std::string, std::unique_ptr<TreeFileBuffer>> buffers_;
   std::map<clang::FileID, TreeFileBuffer*> buffers_by_file_;
