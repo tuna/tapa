@@ -298,7 +298,7 @@ pub(super) fn thread_views(graph: &TaskGraph, modules: &mut ModuleTable<'_>, tas
     // Bindings name each channel of an array separately. Only a channel
     // forwarded to a view changes interface, even in a mixed array.
     let mut views = BTreeMap::<&str, Vec<_>>::new();
-    for (child, _, child_port, arg) in task.arguments() {
+    for ((child, ..), child_port, arg) in task.arguments() {
         let Some(name) = arg.name() else { continue };
         if !arg.cat.is_stream() || task.fifos.contains_key(name) {
             continue;

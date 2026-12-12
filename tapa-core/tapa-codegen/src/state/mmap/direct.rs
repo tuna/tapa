@@ -74,245 +74,147 @@ impl TopologyWithRtl {
         task: &tapa_ir::Task,
         connection: &MMapConnection,
     ) -> Result<DirectMmapInterface, CodegenError> {
-        let qualified_port = format!("{task_name}.{}", connection.arg_name);
-        validate_plain_parent_mmap(task, connection, &qualified_port)?;
-        let (slave, instance) = direct_mmap_child_instance(task, connection, &qualified_port)?;
-        let child_category =
-            validate_direct_child_mmap(self.data_design(), instance, slave, &qualified_port)?;
-        let module = self.module_map.get(&slave.task).ok_or_else(|| {
-            invalid_direct_mmap(
-                &qualified_port,
-                &format!("has no RTL module attached for child task `{}`", slave.task),
+        let top_port = &connection.arg_name;
+        let interface = &format!("{task_name}.{top_port}");
+        let invalid = |reason: &str| invalid_direct_mmap(interface, reason);
+        let slave = direct_slave(self.data_design(), task, connection, interface)?;
+        let module = &self
+            .module_map
+            .get(&slave.task)
+            .ok_or_else(|| {
+                invalid(&format!(
+                    "has no RTL module attached for child task `{}`",
+                    slave.task
+                ))
+            })?
+            .inner;
+        let data_width = connection.geometry.data_width();
+        let child_port = tapa_ir::port::sanitize_array_name(&slave.port);
+        let pins = MmapPins::resolve(Some(module), &child_port, slave.category);
+        let (id_width, enabled, bridge_instance) = if matches!(pins, MmapPins::Fifo) {
+            let bridge = Bridge::from_fifo(module, &child_port, data_width)
+                .ok_or_else(|| invalid(&format!(
+                    "has async mmap child `{}.{}` with neither FIFO-style async ports nor a compact M-AXI interface",
+                    slave.task, slave.port
+                )))?;
+            (
+                AXI_ID_WIDTH,
+                bridge.enabled,
+                Some(tapa_ir::async_mmap_bridge_instance_name(top_port)),
             )
-        })?;
-        let (id_width, channel_widths, bridge_instance) = catalog_direct_mmap_rtl(
-            &module.inner,
-            child_category,
-            slave,
-            &qualified_port,
-            connection.geometry.data_width(),
-            &connection.arg_name,
-        )?;
+        } else {
+            let prefix = crate::m_axi::wire_prefix(&slave.port);
+            let id_width = validate_compact_m_axi_ports(module, interface, &prefix, data_width)?;
+            (
+                id_width,
+                EnabledAxiDirections {
+                    read: true,
+                    write: true,
+                },
+                None,
+            )
+        };
 
+        let width = |channel: AxiChannel| {
+            if !enabled.contains(channel) {
+                return Ok(0);
+            }
+            crate::m_axi::channel_info(channel)
+                .compact_width(data_width, AXI_ADDR_WIDTH, id_width)
+                .ok_or_else(|| {
+                    let name = channel.rtl_name().to_ascii_uppercase();
+                    invalid(&format!("has a channel width exceeding u32 on {name}"))
+                })
+        };
         Ok(DirectMmapInterface {
             endpoint: AxiEndpoint {
-                instance: instance
-                    .canonical_name(&slave.task, slave.inst_idx)
-                    .into_owned(),
+                instance: slave.instance.clone(),
                 port: slave.port.clone(),
-                top_port: connection.arg_name.clone(),
+                top_port: top_port.clone(),
             },
-            data_width: connection.geometry.data_width(),
+            data_width,
             addr_width: AXI_ADDR_WIDTH,
             id_width,
-            channel_widths,
+            channel_widths: AxiChannelWidths {
+                read_address: width(AxiChannel::ReadAddress)?,
+                read_data: width(AxiChannel::ReadData)?,
+                write_address: width(AxiChannel::WriteAddress)?,
+                write_data: width(AxiChannel::WriteData)?,
+                write_response: width(AxiChannel::WriteResponse)?,
+            },
             bridge_instance,
         })
     }
 }
 
-fn catalog_direct_mmap_rtl(
-    module: &VerilogModule,
-    child_category: ArgCategory,
-    slave: &MMapSlave,
-    interface: &str,
-    data_width: u32,
-    top_port: &str,
-) -> Result<(u32, AxiChannelWidths, Option<String>), CodegenError> {
-    let child_port = tapa_ir::port::sanitize_array_name(&slave.port);
-    let pins = MmapPins::resolve(Some(module), &child_port, child_category);
-    let (id_width, enabled, bridge) = if matches!(pins, MmapPins::Fifo) {
-        let bridge = Bridge::from_fifo(module, &child_port, data_width)
-            .ok_or_else(|| invalid_direct_mmap(
-                interface,
-                &format!(
-                    "has async mmap child `{}.{}` with neither FIFO-style async ports nor a compact M-AXI interface",
-                    slave.task, slave.port
-                ),
-            ))?;
-        (
-            AXI_ID_WIDTH,
-            bridge.enabled,
-            Some(tapa_ir::async_mmap_bridge_instance_name(top_port)),
-        )
-    } else {
-        let rtl_prefix = crate::m_axi::wire_prefix(&slave.port);
-        let id_width = validate_compact_m_axi_ports(module, interface, &rtl_prefix, data_width)?;
-        (
-            id_width,
-            EnabledAxiDirections {
-                read: true,
-                write: true,
-            },
-            None,
-        )
-    };
-
-    let width = |channel: AxiChannel| {
-        if !enabled.contains(channel) {
-            return Ok(0);
-        }
-        crate::m_axi::channel_info(channel)
-            .compact_width(data_width, AXI_ADDR_WIDTH, id_width)
-            .ok_or_else(|| {
-                let name = channel.rtl_name().to_ascii_uppercase();
-                invalid_direct_mmap(
-                    interface,
-                    &format!("has a channel width exceeding u32 on {name}"),
-                )
-            })
-    };
-    let widths = AxiChannelWidths {
-        read_address: width(AxiChannel::ReadAddress)?,
-        read_data: width(AxiChannel::ReadData)?,
-        write_address: width(AxiChannel::WriteAddress)?,
-        write_data: width(AxiChannel::WriteData)?,
-        write_response: width(AxiChannel::WriteResponse)?,
-    };
-    Ok((id_width, widths, bridge))
-}
-
-fn validate_plain_parent_mmap(
+/// Aggregation has resolved each memory binding to its invocation. Direct
+/// routing additionally requires a plain parent port and one leaf interface.
+fn direct_slave<'a>(
+    design: &Design,
     task: &tapa_ir::Task,
-    connection: &MMapConnection,
+    connection: &'a MMapConnection,
     interface: &str,
-) -> Result<(), CodegenError> {
+) -> Result<&'a MMapSlave, CodegenError> {
+    let invalid = |reason: &str| invalid_direct_mmap(interface, reason);
     if connection.geometry.is_hmap() {
-        return Err(invalid_direct_mmap(
-            interface,
+        return Err(invalid(
             "is an hmap; channelized memory interfaces are not supported",
         ));
     }
-    let parent_port = task
+    let parent = task
         .ports
         .iter()
         .find(|port| port.name == connection.arg_name)
-        .ok_or_else(|| invalid_direct_mmap(interface, "has no corresponding parent task port"))?;
-    validate_plain_mmap_category(parent_port.cat, interface, "parent port")
-}
-
-fn direct_mmap_child_instance<'task, 'connection>(
-    task: &'task tapa_ir::Task,
-    connection: &'connection MMapConnection,
-    interface: &str,
-) -> Result<(&'connection MMapSlave, &'task tapa_ir::TaskInstance), CodegenError> {
+        .ok_or_else(|| invalid("has no corresponding parent task port"))?;
+    if parent.cat == ArgCategory::AsyncMmap {
+        return Err(invalid(
+            "is connected to async mmap parent port; async memory interfaces are not supported",
+        ));
+    }
+    if parent.cat != ArgCategory::Mmap {
+        return Err(invalid(&format!(
+            "has category `{}` at parent port, expected plain mmap",
+            parent.cat.as_str()
+        )));
+    }
     let [slave] = connection.ports.as_slice() else {
-        return Err(invalid_direct_mmap(
-            interface,
-            &format!(
-                "is shared by {} child ports; shared memory interfaces are not supported",
-                connection.slave_count()
-            ),
-        ));
+        return Err(invalid(&format!(
+            "is shared by {} child ports; shared memory interfaces are not supported",
+            connection.slave_count()
+        )));
     };
-    let child_instances = task.tasks.get(&slave.task).ok_or_else(|| {
-        invalid_direct_mmap(
-            interface,
-            &format!("references missing child task definition `{}`", slave.task),
-        )
+    let child = design.tasks.get(&slave.task).ok_or_else(|| {
+        invalid(&format!(
+            "references missing child task definition `{}`",
+            slave.task
+        ))
     })?;
-    let instance = child_instances.get(slave.inst_idx).ok_or_else(|| {
-        invalid_direct_mmap(
-            interface,
-            &format!(
-                "references missing child instance `{}[{}]`",
-                slave.task, slave.inst_idx
-            ),
-        )
-    })?;
-    Ok((slave, instance))
-}
-
-fn validate_direct_child_mmap(
-    design: &Design,
-    instance: &tapa_ir::TaskInstance,
-    slave: &MMapSlave,
-    interface: &str,
-) -> Result<ArgCategory, CodegenError> {
-    let binding = instance.args.get(&slave.port).ok_or_else(|| {
-        invalid_direct_mmap(
-            interface,
-            &format!(
-                "references missing child binding `{}.{}`",
-                slave.task, slave.port
-            ),
-        )
-    })?;
-    let child_location = format!("child port `{}.{}`", slave.task, slave.port);
-    if !binding.cat.is_mmap_like() {
-        return Err(invalid_direct_mmap(
-            interface,
-            &format!(
-                "has category `{}` at binding {child_location}, expected mmap or async_mmap",
-                binding.cat.as_str()
-            ),
-        ));
+    if child.level != TaskLevel::Lower {
+        return Err(invalid(&format!(
+            "reaches upper-level child task `{}`; catalog a flattened design",
+            slave.task
+        )));
     }
-
-    let child_task = design.tasks.get(&slave.task).ok_or_else(|| {
-        invalid_direct_mmap(
-            interface,
-            &format!("references missing child task definition `{}`", slave.task),
-        )
-    })?;
-    if child_task.level != TaskLevel::Lower {
-        return Err(invalid_direct_mmap(
-            interface,
-            &format!(
-                "reaches upper-level child task `{}`; catalog a flattened design",
-                slave.task
-            ),
-        ));
-    }
-    let child_port = child_task
+    let port = child
         .ports
         .iter()
         .find(|port| port.name == slave.port)
         .ok_or_else(|| {
-            invalid_direct_mmap(
-                interface,
-                &format!(
-                    "has no child port metadata for `{}.{}`",
-                    slave.task, slave.port
-                ),
-            )
+            invalid(&format!(
+                "has no child port metadata for `{}.{}`",
+                slave.task, slave.port
+            ))
         })?;
-    if child_port.cat != binding.cat {
-        return Err(invalid_direct_mmap(
-            interface,
-            &format!(
-                "has category `{}` at binding {child_location} but `{}` in child port metadata",
-                binding.cat.as_str(),
-                child_port.cat.as_str()
-            ),
-        ));
+    if port.cat != slave.category {
+        return Err(invalid(&format!(
+            "has category `{}` at binding child port `{}.{}` but `{}` in child port metadata",
+            slave.category.as_str(),
+            slave.task,
+            slave.port,
+            port.cat.as_str()
+        )));
     }
-    Ok(child_port.cat)
-}
-
-fn validate_plain_mmap_category(
-    category: ArgCategory,
-    interface: &str,
-    location: &str,
-) -> Result<(), CodegenError> {
-    if category == ArgCategory::AsyncMmap {
-        return Err(invalid_direct_mmap(
-            interface,
-            &format!(
-                "is connected to async mmap {location}; async memory interfaces are not supported"
-            ),
-        ));
-    }
-    if category != ArgCategory::Mmap {
-        return Err(invalid_direct_mmap(
-            interface,
-            &format!(
-                "has category `{}` at {location}, expected plain mmap",
-                category.as_str()
-            ),
-        ));
-    }
-    Ok(())
+    Ok(slave)
 }
 
 fn invalid_direct_mmap(interface: &str, reason: &str) -> CodegenError {

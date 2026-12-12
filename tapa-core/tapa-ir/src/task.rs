@@ -147,14 +147,14 @@ impl Task {
         Ok(())
     }
 
-    /// Each binding as (child name, instance index, child port, argument),
+    /// Each binding as (invocation, child port, argument),
     /// in definition, instance and port order.
-    pub fn arguments(&self) -> impl Iterator<Item = (&str, usize, &str, &Arg)> {
-        self.invocations().flat_map(|(child, index, instance)| {
+    pub fn arguments(&self) -> impl Iterator<Item = (Invocation<'_>, &str, &Arg)> {
+        self.invocations().flat_map(|call @ (_, _, instance)| {
             instance
                 .args
                 .iter()
-                .map(move |(port, arg)| (child, index, port.as_str(), arg))
+                .map(move |(port, arg)| (call, port.as_str(), arg))
         })
     }
 

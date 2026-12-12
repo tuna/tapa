@@ -1539,7 +1539,7 @@ struct ScopePorts<'g> {
 impl<'g> ScopePorts<'g> {
     fn new(children: &PortDeclarations<'g>, parent: &Task) -> Self {
         let mut ports = Self::default();
-        for (child, index, port, arg) in parent.arguments() {
+        for ((child, index, _), port, arg) in parent.arguments() {
             if let Some((name, role)) = arg.stream_endpoint() {
                 let end = parent.fifos.get(name).and_then(|fifo| fifo.endpoint(role));
                 if end.is_some_and(|end| end.0 == child && end.1 as usize == index) {

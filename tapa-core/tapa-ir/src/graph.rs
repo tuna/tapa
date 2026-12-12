@@ -416,7 +416,7 @@ impl TaskGraph {
                 problem,
             };
             let mut channels = BTreeMap::new();
-            for (child, index, port, arg) in task.arguments() {
+            for ((child, index, _), port, arg) in task.arguments() {
                 let Some((stream, role)) = arg.stream_endpoint() else {
                     continue;
                 };
@@ -583,7 +583,7 @@ impl TaskGraph {
     /// simulation could deadlock a design the AI Engine runs.
     fn validate_frame_depths(&self, frames: &PortFrames<'_>) -> Result<(), ParseError> {
         for (task_name, task) in &self.tasks {
-            for (child, _, port, arg) in task.arguments() {
+            for ((child, ..), port, arg) in task.arguments() {
                 let (Some(&frame), Some(stream)) = (frames[child].get(port), arg.name()) else {
                     continue;
                 };
@@ -770,7 +770,7 @@ impl TaskGraph {
     /// ports at the boundary, before they render invalid Verilog downstream.
     fn validate_literals(&self, ports: &PortDeclarations<'_>) -> Result<(), ParseError> {
         for (task_name, task) in &self.tasks {
-            for (child, _, port_name, arg) in task.arguments() {
+            for ((child, ..), port_name, arg) in task.arguments() {
                 let ArgSource::Literal(value) = &arg.arg else {
                     continue;
                 };
@@ -824,7 +824,7 @@ impl Task {
             .iter()
             .filter_map(|port| Some((port.name.as_str(), port.frame?)))
             .collect();
-        for (child, _, port, arg) in self.arguments() {
+        for ((child, ..), port, arg) in self.arguments() {
             if let (Some(&frame), Some(outer)) = (complete[child].get(port), arg.name()) {
                 if ports.port(name, outer).is_some() {
                     let entry = frames.entry(outer).or_default();

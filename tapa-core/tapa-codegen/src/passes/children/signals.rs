@@ -82,7 +82,7 @@ pub fn generate_child_signals<'ctx>(
             sig,
             args: &instance.args,
         };
-        let memory = bindings.remove(&(child_name, idx)).unwrap_or_default();
+        let memory = bindings.remove(name.as_ref()).unwrap_or_default();
         wire_child_instance(&mut stage, control, &inst, &memory)?;
     }
 

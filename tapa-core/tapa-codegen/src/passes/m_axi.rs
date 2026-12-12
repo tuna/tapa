@@ -518,7 +518,8 @@ mod tests {
             .enumerate()
             .map(|(inst_idx, &(threads, id_width))| MMapSlave {
                 task: "child".into(),
-                inst_idx,
+                instance: format!("child_{inst_idx}"),
+                category: tapa_ir::ArgCategory::Mmap,
                 port: "data".into(),
                 channels: None,
                 threads,

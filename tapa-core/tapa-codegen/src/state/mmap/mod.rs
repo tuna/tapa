@@ -11,37 +11,11 @@ pub mod direct;
 use std::collections::BTreeMap;
 
 use tapa_ir::task::TaskLevel;
-use tapa_ir::{MemoryGeometry, Port as IrPort};
+use tapa_ir::{ArgCategory, MemoryGeometry, Port as IrPort};
 use tapa_protocol::{m_axi_compact_ports, AxiPort, AxiWidth, AXI_ADDR_WIDTH};
 
 use crate::error::CodegenError;
 use crate::state::rtl_state::{routing_id_bits, TopologyWithRtl};
-
-fn validate_mmap_channel_geometry(
-    parent_task_name: &str,
-    parent_port_name: &str,
-    parent: &IrPort,
-    child_task_name: &str,
-    child_port_name: &str,
-    child: &IrPort,
-) -> Result<(), CodegenError> {
-    let check = |field: &str, parent_value: Option<u32>, child_value: Option<u32>| match (
-        parent_value,
-        child_value,
-    ) {
-        (Some(parent_value), Some(child_value)) if parent_value != child_value => {
-            Err(CodegenError::InvalidMmapConnection(format!(
-                "mmap channel-{field} mismatch: \
-                     `{parent_task_name}.{parent_port_name}` declares {parent_value}, but \
-                     `{child_task_name}.{child_port_name}` declares {child_value}",
-            )))
-        }
-        _ => Ok(()),
-    };
-    check("count", parent.chan_count, child.chan_count)?;
-    check("size", parent.chan_size, child.chan_size)?;
-    Ok(())
-}
 
 /// The geometry of the M-AXI bus `parent` hands `child`: `bus_width` when
 /// the child presents one (see `child_mmap_summary`), else the element width.
@@ -62,14 +36,6 @@ fn merge_mmap_port_metadata(
                 parent.width, child.width,
             )));
         }
-        validate_mmap_channel_geometry(
-            parent_task_name,
-            parent_port_name,
-            parent,
-            child_task_name,
-            child_port_name,
-            child,
-        )?;
     }
 
     let element_width = parent.or(child).map(|port| port.width).ok_or_else(|| {
@@ -78,18 +44,22 @@ fn merge_mmap_port_metadata(
              `{child_port_name}` on child `{child_task_name}` to derive the mmap data width from",
         ))
     })?;
-    let data_width = bus_width.unwrap_or(element_width);
-    let chan_count = parent
-        .and_then(|port| port.chan_count)
-        .or_else(|| child.and_then(|port| port.chan_count));
-    let chan_size = parent
-        .and_then(|port| port.chan_size)
-        .or_else(|| child.and_then(|port| port.chan_size));
+    let dimension = |field: &str, get: fn(&IrPort) -> Option<u32>| match (
+        parent.and_then(get),
+        child.and_then(get),
+    ) {
+        (Some(p), Some(c)) if p != c => Err(CodegenError::InvalidMmapConnection(format!(
+            "mmap channel-{field} mismatch: \
+                 `{parent_task_name}.{parent_port_name}` declares {p}, but \
+                 `{child_task_name}.{child_port_name}` declares {c}",
+        ))),
+        (p, c) => Ok(p.or(c)),
+    };
     MMapConnection::axi_geometry(
         format_args!("mmap argument `{parent_task_name}.{parent_port_name}`"),
-        data_width,
-        chan_count,
-        chan_size,
+        bus_width.unwrap_or(element_width),
+        dimension("count", |port| port.chan_count)?,
+        dimension("size", |port| port.chan_size)?,
     )
 }
 
@@ -106,8 +76,10 @@ pub fn child_memory_channels(count: Option<u32>) -> impl Iterator<Item = Option<
 pub struct MMapSlave {
     /// Child task name.
     pub task: String,
-    /// Instance index within the child task's instantiation list.
-    pub inst_idx: usize,
+    /// Canonical name of the invocation owning this binding.
+    pub instance: String,
+    /// Binding kind determines whether FIFO-style async pins are allowed.
+    pub category: ArgCategory,
     /// Child-side port name.
     pub port: String,
     /// A plain child mmap addresses the entire memory through one port.
@@ -296,7 +268,7 @@ impl TopologyWithRtl {
     ) -> Result<BTreeMap<String, MMapConnection>, CodegenError> {
         let mut groups = BTreeMap::new();
 
-        for (child_task_name, inst_idx, child_port_name, arg) in task.arguments() {
+        for ((child_task_name, index, instance), child_port_name, arg) in task.arguments() {
             if !arg.cat.is_mmap_like() {
                 continue;
             }
@@ -347,7 +319,8 @@ impl TopologyWithRtl {
             }
             slaves.push(MMapSlave {
                 task: child_task_name.to_owned(),
-                inst_idx,
+                instance: instance.canonical_name(child_task_name, index).into_owned(),
+                category: arg.cat,
                 port: child_port_name.to_owned(),
                 channels: port.and_then(|port| port.chan_count),
                 threads: child_threads,

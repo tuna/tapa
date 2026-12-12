@@ -34,7 +34,7 @@ pub(super) struct ChildMmap<'a> {
     shared_ids: Option<(u32, u32)>,
 }
 
-pub(super) fn child_mmaps(inputs: &TaskStageInputs) -> BTreeMap<(&str, usize), ChildMmaps<'_>> {
+pub(super) fn child_mmaps(inputs: &TaskStageInputs) -> BTreeMap<&str, ChildMmaps<'_>> {
     let pipelines: BTreeMap<_, _> = inputs
         .axi_pipeline_plan
         .iter()
@@ -52,7 +52,7 @@ pub(super) fn child_mmaps(inputs: &TaskStageInputs) -> BTreeMap<(&str, usize), C
                     .map_or_else(|| m_axi::wire_prefix(parent), |s| (*s).to_owned())
             };
             children
-                .entry((slave.task.as_str(), slave.inst_idx))
+                .entry(slave.instance.as_str())
                 .or_insert_with(ChildMmaps::new)
                 .entry(&slave.port)
                 .or_default()
