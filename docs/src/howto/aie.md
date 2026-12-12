@@ -111,12 +111,30 @@ may define `TAPA_AIE_PHASE_ORDERED_STREAMS` before including `tapa.h`; those
 tasks then skip the fence after every write, which is what lets a loop that
 computes also write the cycle at full speed.
 
-These habits decide AI Engine performance:
+### Vector lanes
+
+On AIE1, `tapa::vec_t<T, N>` uses native vectors for the following lane
+types and counts. Other whole-word shapes, such as `vec_t<float, 3>`, use
+an array with scalar operations. Both let you read and assign lanes with
+`v[i]`.
+
+| Lane type | Native lane counts |
+|---|---|
+| `int8_t`, `uint8_t` | 16, 32, 64, 128 |
+| `int16_t`, `uint16_t` | 8, 16, 32, 64 |
+| `int32_t`, `uint32_t`, `float` | 4, 8, 16, 32 |
+
+For example, `tapa::vec_t<uint16_t, 16>` carries 16 unsigned samples in
+two 128-bit PLIO beats. `tapa::min` and `tapa::max` compare those samples
+in unsigned order, including values above 32767. The `Pack` task in
+`tests/functional/aie-elements/` clips samples, reinterprets them as
+32-bit words, and broadcasts one lane in a multiply-accumulate.
+
+### Performance
 
 - Write the inner loop with `tapa::vec_t`. On the AI Engine a native `vec_t<float, 4>`
   is one vector register, `a + b` is one vector add, and `acc += a * b` is one
-  multiply-accumulate. Other whole-word `vec_t` shapes use scalar operations;
-  scalar loops run far slower than native vector code.
+  multiply-accumulate.
 - Use a 32-bit loop counter and `[[tapa::pipeline]]` on the hot loop. A 64-bit
   counter keeps the loop from being software-pipelined. Pipeline the loops
   that fill and drain local arrays too, so that a short loop nested in them,

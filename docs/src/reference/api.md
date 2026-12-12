@@ -406,7 +406,13 @@ struct vec_t {
 };
 ```
 
-Related free functions: `truncated<begin, end>(vec)`, `cat(v1, v2)`, `make_vec<N>(val)`.
+On the [AI Engine](../howto/aie.md#vector-lanes), a native vector's
+mutable subscript returns a lane proxy. Assign to it directly or use
+`get(i)` to capture a scalar before changing the vector. Unsigned lanes
+keep their unsigned values for scalar access and for `tapa::min` and
+`tapa::max`.
+
+Related free functions include `truncated<begin, end>(vec)`, `cat(v1, v2)` and `make_vec<N>(val)`.
 
 Lane shuffles, on every target including the AI Engine:
 `interleave_zip<step>(a, b)` returns the lanes `{a[0:step], b[0:step],

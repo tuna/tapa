@@ -74,40 +74,33 @@ struct elem_io : word_io<T> {
 
 template <typename E, int N>
 struct elem_io<vec_t<E, N>> {
+  using lane_type = native_lane_t<E>;
   static TAPA_AIE_INLINE vec_t<E, N> read(input_stream<int32>* s) {
-    if constexpr (requires {
-                    typename ::aie::detail::native_vector_type_t<E, N>;
-                  }) {
-      return readincr_v<N>(reinterpret_cast<input_stream<E>*>(s));
+    if constexpr (is_native_vector<E, N>::value) {
+      return readincr_v<N>(reinterpret_cast<input_stream<lane_type>*>(s));
     } else {
       return word_io<vec_t<E, N>>::read(s);
     }
   }
   static TAPA_AIE_INLINE void write(output_stream<int32>* s,
                                     const vec_t<E, N>& value) {
-    if constexpr (requires {
-                    typename ::aie::detail::native_vector_type_t<E, N>;
-                  }) {
+    if constexpr (is_native_vector<E, N>::value) {
       // TLAST on the last word, as `word_io::write` explains.
-      writeincr(reinterpret_cast<output_stream<E>*>(s), value.v, true);
+      writeincr(reinterpret_cast<output_stream<lane_type>*>(s), value.v, true);
     } else {
       word_io<vec_t<E, N>>::write(s, value);
     }
   }
   static TAPA_AIE_INLINE vec_t<E, N> load(const int32* p) {
-    if constexpr (requires {
-                    typename ::aie::detail::native_vector_type_t<E, N>;
-                  }) {
-      return ::aie::load_v<N>(reinterpret_cast<const E*>(p));
+    if constexpr (is_native_vector<E, N>::value) {
+      return ::aie::load_v<N>(reinterpret_cast<const lane_type*>(p));
     } else {
       return word_io<vec_t<E, N>>::load(p);
     }
   }
   static TAPA_AIE_INLINE void store(int32* p, const vec_t<E, N>& value) {
-    if constexpr (requires {
-                    typename ::aie::detail::native_vector_type_t<E, N>;
-                  }) {
-      ::aie::store_v(reinterpret_cast<E*>(p), value.v);
+    if constexpr (is_native_vector<E, N>::value) {
+      ::aie::store_v(reinterpret_cast<lane_type*>(p), value.v);
     } else {
       word_io<vec_t<E, N>>::store(p, value);
     }

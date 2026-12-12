@@ -22,7 +22,7 @@ sh_test(
     data = [":aie-elements-host"],
 )
 
-# Whole-word generic and non-native vector element I/O.
+# Whole-word aggregates, scalar vector fallback and unsigned native lanes.
 aie_sim_test(
     name = "aie-elements-x86sim",
     host = ":aie-elements-host",

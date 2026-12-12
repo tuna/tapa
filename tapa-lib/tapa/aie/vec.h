@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cstdint>
 #include <type_traits>
 #include <utility>
 
@@ -26,23 +27,52 @@ namespace tapa {
 
 namespace internal {
 
-// Whether `aie::vector<T, N>` is a native vector shape. A trait, not a
-// `requires` expression: a default template argument is part of the mangled
-// name of every function template taking the type, and the AI Engine
-// compiler of Vitis 2022.2 cannot mangle a `requires` expression.
+// AIE1 has signed 16- and 32-bit vector lanes. The low bits of sums,
+// differences and products are independent of the signed interpretation.
+// Keep the public lane type for scalar access and bias ordered comparisons.
+template <typename T>
+using native_lane_t = std::conditional_t<
+    std::is_same_v<T, uint16_t>, int16_t,
+    std::conditional_t<std::is_same_v<T, uint32_t>, int32_t, T>>;
+
+// Vitis 2022.2 cannot mangle a `requires` expression in a default
+// template argument. Use a trait to share the test with the stream ports.
 template <typename T, int N, typename = void>
 struct is_native_vector : std::false_type {};
 template <typename T, int N>
-struct is_native_vector<T, N,
-                        std::void_t<::aie::detail::native_vector_type_t<T, N>>>
+struct is_native_vector<
+    T, N, std::void_t<::aie::detail::native_vector_type_t<native_lane_t<T>, N>>>
     : std::true_type {};
 
-template <typename T, int N, bool Native = is_native_vector<T, N>::value>
-struct vec_product;
+// A non-const subscript remains assignable and converts to an unsigned
+// scalar. Keep the lane reference for a broadcast multiply.
+template <typename T, unsigned N>
+struct unsigned_lane {
+  ::aie::vector_elem_ref<native_lane_t<T>, N> ref;
+  TAPA_AIE_INLINE operator T() const { return static_cast<T>(ref.get()); }
+  TAPA_AIE_INLINE unsigned_lane& operator=(T value) {
+    ref = static_cast<native_lane_t<T>>(value);
+    return *this;
+  }
+};
 
-template <typename T, int N>
-struct vec_product<T, N, true> {
-  ::aie::vector<T, N> lhs;
+// Flipping the sign bit maps unsigned order to signed order and back.
+template <typename T, typename V>
+TAPA_AIE_INLINE V ordered(const V& v) {
+  if constexpr (std::is_same_v<T, native_lane_t<T>>) {
+    return v;
+  } else {
+    constexpr auto bias =
+        static_cast<native_lane_t<T>>(T{1} << (sizeof(T) * 8 - 1));
+    return ::aie::add(v, bias);
+  }
+}
+
+// The left operand can be a full vector or a lane of another vector.
+// Keep the lane reference intact until the multiply or MAC.
+template <typename T, int N, typename Left>
+struct native_product {
+  Left lhs;
   ::aie::vector<T, N> rhs;
 
   TAPA_AIE_INLINE ::aie::vector<T, N> eval() const {
@@ -57,26 +87,8 @@ struct vec_product<T, N, true> {
   }
 };
 
-// `x[k] * v`, with `x[k]` a lane of an `M`-lane native vector.
-template <typename T, int N, unsigned M>
-struct vec_lane_product {
-  ::aie::vector_elem_ref<T, M> lane;
-  ::aie::vector<T, N> vec;
-
-  TAPA_AIE_INLINE ::aie::vector<T, N> eval() const {
-    return ::aie::mul(lane, vec).template to_vector<T>();
-  }
-  TAPA_AIE_INLINE ::aie::vector<T, N> mac(const ::aie::vector<T, N>& acc,
-                                          bool sub) const {
-    decltype(::aie::mul(lane, vec)) a;
-    a.from_vector(acc);
-    a = sub ? ::aie::msc(a, lane, vec) : ::aie::mac(a, lane, vec);
-    return a.template to_vector<T>();
-  }
-};
-
 template <typename T, int N>
-struct vec_product<T, N, false> {
+struct vec_product {
   std::array<T, N> lhs;
   std::array<T, N> rhs;
 
@@ -106,23 +118,34 @@ struct vec_t<T, N, true> {
   static constexpr int length = N;
   static constexpr int width = widthof<T>() * N;
   using value_type = T;
-  using vector_type = ::aie::vector<T, N>;
+  using lane_type = internal::native_lane_t<T>;
+  using vector_type = ::aie::vector<lane_type, N>;
+  template <typename Left = vector_type>
+  using product = internal::native_product<lane_type, N, Left>;
 
   vector_type v;
 
   vec_t() = default;
   TAPA_AIE_INLINE vec_t(const vector_type& x) : v(x) {}
-  TAPA_AIE_INLINE vec_t(const internal::vec_product<T, N>& p) : v(p.eval()) {}
-  template <unsigned M>
-  TAPA_AIE_INLINE vec_t(const internal::vec_lane_product<T, N, M>& p)
-      : v(p.eval()) {}
+  template <typename Left>
+  TAPA_AIE_INLINE vec_t(const product<Left>& p) : v(p.eval()) {}
   TAPA_AIE_INLINE operator vector_type() const { return v; }
 
-  TAPA_AIE_INLINE T operator[](int pos) const { return v.get(pos); }
-  TAPA_AIE_INLINE auto operator[](int pos) { return v[pos]; }
-  TAPA_AIE_INLINE T get(int pos) const { return v.get(pos); }
-  TAPA_AIE_INLINE void set(int pos, T value) { v.set(value, pos); }
-  TAPA_AIE_INLINE void set(T value) { v = ::aie::broadcast<T, N>(value); }
+  TAPA_AIE_INLINE T operator[](int pos) const { return get(pos); }
+  TAPA_AIE_INLINE auto operator[](int pos) {
+    if constexpr (std::is_same_v<T, lane_type>) {
+      return v[pos];
+    } else {
+      return internal::unsigned_lane<T, N>{v[pos]};
+    }
+  }
+  TAPA_AIE_INLINE T get(int pos) const { return static_cast<T>(v.get(pos)); }
+  TAPA_AIE_INLINE void set(int pos, T value) {
+    v.set(static_cast<lane_type>(value), pos);
+  }
+  TAPA_AIE_INLINE void set(T value) {
+    v = ::aie::broadcast<lane_type, N>(static_cast<lane_type>(value));
+  }
   TAPA_AIE_INLINE vec_t& operator=(T value) {
     set(value);
     return *this;
@@ -135,32 +158,39 @@ struct vec_t<T, N, true> {
     return ::aie::sub(a.v, b.v);
   }
   friend TAPA_AIE_INLINE vec_t operator+(const vec_t& a, T b) {
-    return ::aie::add(a.v, b);
+    return ::aie::add(a.v, static_cast<lane_type>(b));
   }
   friend TAPA_AIE_INLINE vec_t operator-(const vec_t& a, T b) {
-    return ::aie::sub(a.v, b);
+    return ::aie::sub(a.v, static_cast<lane_type>(b));
   }
-  friend TAPA_AIE_INLINE internal::vec_product<T, N> operator*(const vec_t& a,
-                                                               const vec_t& b) {
+  friend TAPA_AIE_INLINE product<> operator*(const vec_t& a, const vec_t& b) {
     return {a.v, b.v};
   }
-  friend TAPA_AIE_INLINE internal::vec_product<T, N> operator*(const vec_t& a,
-                                                               T b) {
-    return {a.v, ::aie::broadcast<T, N>(b)};
+  friend TAPA_AIE_INLINE product<> operator*(const vec_t& a, T b) {
+    return {a.v, ::aie::broadcast<lane_type, N>(static_cast<lane_type>(b))};
   }
-  friend TAPA_AIE_INLINE internal::vec_product<T, N> operator*(T a,
-                                                               const vec_t& b) {
-    return {::aie::broadcast<T, N>(a), b.v};
+  friend TAPA_AIE_INLINE product<> operator*(T a, const vec_t& b) {
+    return {::aie::broadcast<lane_type, N>(static_cast<lane_type>(a)), b.v};
   }
   template <unsigned M>
-  friend TAPA_AIE_INLINE internal::vec_lane_product<T, N, M> operator*(
-      ::aie::vector_elem_ref<T, M> a, const vec_t& b) {
-    return {a, b.v};
+  friend TAPA_AIE_INLINE auto operator*(::aie::vector_elem_ref<lane_type, M> a,
+                                        const vec_t& b) {
+    return product<decltype(a)>{a, b.v};
   }
   template <unsigned M>
-  friend TAPA_AIE_INLINE internal::vec_lane_product<T, N, M> operator*(
-      const vec_t& a, ::aie::vector_elem_ref<T, M> b) {
-    return {b, a.v};
+  friend TAPA_AIE_INLINE auto operator*(
+      const vec_t& a, ::aie::vector_elem_ref<lane_type, M> b) {
+    return b * a;
+  }
+  template <unsigned M>
+  friend TAPA_AIE_INLINE auto operator*(internal::unsigned_lane<T, M> a,
+                                        const vec_t& b) {
+    return a.ref * b;
+  }
+  template <unsigned M>
+  friend TAPA_AIE_INLINE auto operator*(const vec_t& a,
+                                        internal::unsigned_lane<T, M> b) {
+    return a * b.ref;
   }
   TAPA_AIE_INLINE vec_t operator-() const { return ::aie::neg(v); }
 
@@ -176,23 +206,13 @@ struct vec_t<T, N, true> {
   TAPA_AIE_INLINE vec_t& operator+=(T o) { return *this = *this + o; }
   TAPA_AIE_INLINE vec_t& operator-=(T o) { return *this = *this - o; }
   TAPA_AIE_INLINE vec_t& operator*=(T o) { return *this = *this * o; }
-  TAPA_AIE_INLINE vec_t& operator+=(const internal::vec_product<T, N>& p) {
+  template <typename Left>
+  TAPA_AIE_INLINE vec_t& operator+=(const product<Left>& p) {
     v = p.mac(v, /*sub=*/false);
     return *this;
   }
-  TAPA_AIE_INLINE vec_t& operator-=(const internal::vec_product<T, N>& p) {
-    v = p.mac(v, /*sub=*/true);
-    return *this;
-  }
-  template <unsigned M>
-  TAPA_AIE_INLINE vec_t& operator+=(
-      const internal::vec_lane_product<T, N, M>& p) {
-    v = p.mac(v, /*sub=*/false);
-    return *this;
-  }
-  template <unsigned M>
-  TAPA_AIE_INLINE vec_t& operator-=(
-      const internal::vec_lane_product<T, N, M>& p) {
+  template <typename Left>
+  TAPA_AIE_INLINE vec_t& operator-=(const product<Left>& p) {
     v = p.mac(v, /*sub=*/true);
     return *this;
   }
@@ -213,7 +233,7 @@ struct vec_t<T, N, false> {
   TAPA_AIE_INLINE operator vector_type() const { return v; }
 
   TAPA_AIE_INLINE T operator[](int pos) const { return v[pos]; }
-  TAPA_AIE_INLINE auto operator[](int pos) { return v[pos]; }
+  TAPA_AIE_INLINE T& operator[](int pos) { return v[pos]; }
   TAPA_AIE_INLINE T get(int pos) const { return v[pos]; }
   TAPA_AIE_INLINE void set(int pos, T value) { v[pos] = value; }
   TAPA_AIE_INLINE void set(T value) { v.fill(value); }
@@ -306,9 +326,7 @@ template <int kStep, typename T, int N>
 TAPA_AIE_INLINE std::pair<vec_t<T, N>, vec_t<T, N>> interleave_zip(
     const vec_t<T, N>& a, const vec_t<T, N>& b) {
   static_assert(kStep > 0 && N % kStep == 0, "a run of lanes divides N");
-  if constexpr (requires {
-                  typename ::aie::detail::native_vector_type_t<T, N>;
-                }) {
+  if constexpr (internal::is_native_vector<T, N>::value) {
     const auto [lo, hi] = ::aie::interleave_zip(a.v, b.v, kStep);
     return {vec_t<T, N>(lo), vec_t<T, N>(hi)};
   } else {
@@ -327,9 +345,7 @@ template <int kStep, typename T, int N>
 TAPA_AIE_INLINE std::pair<vec_t<T, N>, vec_t<T, N>> interleave_unzip(
     const vec_t<T, N>& a, const vec_t<T, N>& b) {
   static_assert(kStep > 0 && N % kStep == 0, "a run of lanes divides N");
-  if constexpr (requires {
-                  typename ::aie::detail::native_vector_type_t<T, N>;
-                }) {
+  if constexpr (internal::is_native_vector<T, N>::value) {
     const auto [lo, hi] = ::aie::interleave_unzip(a.v, b.v, kStep);
     return {vec_t<T, N>(lo), vec_t<T, N>(hi)};
   } else {
@@ -346,10 +362,8 @@ TAPA_AIE_INLINE std::pair<vec_t<T, N>, vec_t<T, N>> interleave_unzip(
 
 template <typename T, int N>
 TAPA_AIE_INLINE T sum(const vec_t<T, N>& vec) {
-  if constexpr (requires {
-                  typename ::aie::detail::native_vector_type_t<T, N>;
-                }) {
-    return ::aie::reduce_add(vec.v);
+  if constexpr (internal::is_native_vector<T, N>::value) {
+    return static_cast<T>(::aie::reduce_add(vec.v));
   } else {
     T out{};
     for (int i = 0; i < N; ++i) out += vec.v[i];
@@ -359,10 +373,9 @@ TAPA_AIE_INLINE T sum(const vec_t<T, N>& vec) {
 
 template <typename T, int N>
 TAPA_AIE_INLINE vec_t<T, N> max(const vec_t<T, N>& a, const vec_t<T, N>& b) {
-  if constexpr (requires {
-                  typename ::aie::detail::native_vector_type_t<T, N>;
-                }) {
-    return ::aie::max(a.v, b.v);
+  if constexpr (internal::is_native_vector<T, N>::value) {
+    using internal::ordered;
+    return ordered<T>(::aie::max(ordered<T>(a.v), ordered<T>(b.v)));
   } else {
     vec_t<T, N> out;
     for (int i = 0; i < N; ++i) out.v[i] = std::max(a.v[i], b.v[i]);
@@ -372,10 +385,9 @@ TAPA_AIE_INLINE vec_t<T, N> max(const vec_t<T, N>& a, const vec_t<T, N>& b) {
 
 template <typename T, int N>
 TAPA_AIE_INLINE vec_t<T, N> min(const vec_t<T, N>& a, const vec_t<T, N>& b) {
-  if constexpr (requires {
-                  typename ::aie::detail::native_vector_type_t<T, N>;
-                }) {
-    return ::aie::min(a.v, b.v);
+  if constexpr (internal::is_native_vector<T, N>::value) {
+    using internal::ordered;
+    return ordered<T>(::aie::min(ordered<T>(a.v), ordered<T>(b.v)));
   } else {
     vec_t<T, N> out;
     for (int i = 0; i < N; ++i) out.v[i] = std::min(a.v[i], b.v[i]);
