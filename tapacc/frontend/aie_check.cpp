@@ -230,8 +230,9 @@ void StreamCloses::Collect(
     const std::map<const clang::FunctionDecl*, TaskModel*>& leaves) {
   struct Visitor : CallVisitor<Visitor> {
     Visitor(StreamCloses& graph, clang::ASTContext& ctx)
-        : graph(graph), names(ctx) {}
+        : graph(graph), ctx(ctx), names(ctx) {}
     StreamCloses& graph;
+    const clang::ASTContext& ctx;
     clang::ASTNameGenerator names;
     std::map<const clang::FunctionDecl*, Parameters*> seen;
     std::vector<const clang::FunctionDecl*> work;
@@ -265,6 +266,16 @@ void StreamCloses::Collect(
       auto selection = it->second;
       if (channel) selection.lane = channel->index;
       return selection;
+    }
+
+    // A constexpr if still executes its initializer. Only a discarded
+    // branch cannot close a stream or pass one to a helper.
+    bool TraverseIfStmt(clang::IfStmt* stmt) {
+      if (const auto active = stmt->getNondiscardedCase(ctx))
+        return TraverseStmt(stmt->getInit()) &&
+               TraverseStmt(stmt->getConditionVariableDeclStmt()) &&
+               TraverseStmt(*active);
+      return CallVisitor<Visitor>::TraverseIfStmt(stmt);
     }
 
     bool VisitVarDecl(clang::VarDecl* var) {

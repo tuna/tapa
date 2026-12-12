@@ -890,8 +890,11 @@ TEST(AieTest, AStreamCloseFollowsTheLinkedHelperSpecialization) {
 TEST(AieTest, AStreamCloseFollowsOnlyItsOwnArrayLane) {
   const std::string code = R"cpp(
     void Finish(tapa::ostreams<int, 2>& pair, int i) {
-      auto&& out = pair[LANE];
-      out.close();
+      if constexpr (auto&& out = pair[LANE]; true) {
+        out.close();
+      } else {
+        pair[1].close();
+      }
     }
     void Load(tapa::ostreams<int, 2>& out, int i) { Finish(out, i); }
     void Kernel(tapa::istream<int>& in) { in.read(); }
