@@ -2,7 +2,7 @@
 //! hardware or in hardware emulation. Neither libfrt nor the host program
 //! links XRT, so software simulation and cosimulation need no XRT install.
 
-use std::ffi::{c_char, c_int, c_uint, c_void};
+use std::ffi::{c_char, c_int, c_uint, c_void, CString};
 use std::sync::OnceLock;
 
 use crate::dl::dl_sym;
@@ -22,7 +22,7 @@ pub(super) fn check(rc: c_int, action: &str) -> Result<()> {
     }
 }
 
-pub(super) fn non_null(handle: Handle, action: &str) -> Result<Handle> {
+fn non_null(handle: Handle, action: &str) -> Result<Handle> {
     if handle.is_null() {
         Err(FrtError::Xrt(format!("cannot {action}")))
     } else {
@@ -128,17 +128,63 @@ pub struct Api {
 }
 
 impl Api {
+    /// Both the PL top and an AI Engine controller use a single reusable
+    /// run. A ring also needs register access during that run.
+    pub(super) fn kernel_run(
+        &self,
+        device: &Owned,
+        uuid: &[u8; 16],
+        name: &str,
+        exclusive: bool,
+    ) -> Result<(Owned, Owned)> {
+        let c_name = CString::new(name).map_err(|e| FrtError::Xrt(format!("kernel name: {e}")))?;
+        let open = if exclusive {
+            self.kernel_open_exclusive
+        } else {
+            self.kernel_open
+        };
+        // SAFETY: live device, loaded UUID, and valid C string.
+        let kernel = unsafe { open(device.raw(), uuid.as_ptr(), c_name.as_ptr()) };
+        // SAFETY: fresh kernel, closed before its device.
+        let kernel =
+            unsafe { Owned::new(kernel, self.kernel_close, &format!("open kernel `{name}`")) }?;
+        // SAFETY: live kernel.
+        let run = unsafe { (self.run_open)(kernel.raw()) };
+        // SAFETY: fresh run, closed before its kernel.
+        let run = unsafe { Owned::new(run, self.run_close, "create a kernel run") }?;
+        Ok((kernel, run))
+    }
+
+    pub(super) fn open_graph(
+        &self,
+        device: &Owned,
+        uuid: &[u8; 16],
+        name: &str,
+    ) -> Result<Owned<()>> {
+        let c_name = CString::new(name).map_err(|e| FrtError::Xrt(format!("graph name: {e}")))?;
+        // SAFETY: live device, loaded UUID and valid C string.
+        let graph = unsafe { (self.graph_open)(device.raw(), uuid.as_ptr(), c_name.as_ptr()) };
+        // SAFETY: fresh graph. The caller keeps the device open until it closes.
+        unsafe {
+            Owned::new(
+                graph,
+                self.graph_close,
+                &format!("open AI Engine graph `{name}`"),
+            )
+        }
+    }
+
     /// A frame buffer and its host mapping. XRT unmaps the storage when
     /// the last owner frees the buffer.
     pub(super) fn mapped_buffer(
         &self,
-        device: Handle,
+        device: &Owned,
         bytes: usize,
         group: u32,
         name: &str,
     ) -> Result<(Owned, Handle)> {
         // SAFETY: the caller holds the device open for the buffer's life.
-        let handle = unsafe { (self.bo_alloc)(device, bytes, 0, group) };
+        let handle = unsafe { (self.bo_alloc)(device.raw(), bytes, 0, group) };
         // SAFETY: a newly allocated XRT buffer with its matching closer.
         let bo = unsafe { Owned::new(handle, self.bo_free, &format!("allocate {name}")) }?;
         // SAFETY: live buffer handle.
@@ -146,12 +192,6 @@ impl Api {
         Ok((bo, non_null(map, &format!("map {name}"))?))
     }
 }
-
-// SAFETY: plain function pointers into a library loaded for the process's
-// lifetime, callable from any thread.
-unsafe impl Send for Api {}
-// SAFETY: as above; the struct is immutable after loading.
-unsafe impl Sync for Api {}
 
 /// XRT's core library by its soname.
 const LIBRARY: &str = "libxrt_coreutil.so.2";
@@ -238,11 +278,6 @@ pub struct GmioApi {
     pub wait: unsafe extern "C" fn(Handle, *const c_char) -> c_int,
     pub graph_read_rtp: unsafe extern "C" fn(Handle, *const c_char, *mut c_char, usize) -> c_int,
 }
-
-// SAFETY: as for `Api`.
-unsafe impl Send for GmioApi {}
-// SAFETY: as for `Api`.
-unsafe impl Sync for GmioApi {}
 
 /// The GMIO entry points, loading them on first use.
 pub fn gmio_api() -> Result<&'static GmioApi> {

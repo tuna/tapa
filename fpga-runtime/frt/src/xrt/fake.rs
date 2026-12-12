@@ -30,6 +30,13 @@ impl Fake {
         std::ptr::from_ref(self).cast_mut().cast()
     }
 
+    pub fn device(&'static self) -> std::sync::Arc<super::api::Owned> {
+        // SAFETY: the fake device has a matching fake closer and lives for the test.
+        let handle =
+            unsafe { super::api::Owned::new(self.handle(), API.device_close, "open fake") };
+        std::sync::Arc::new(handle.expect("fake device"))
+    }
+
     /// The calls so far, each as its name and arguments.
     pub fn calls(&self) -> Vec<String> {
         self.calls.lock().expect("calls").clone()

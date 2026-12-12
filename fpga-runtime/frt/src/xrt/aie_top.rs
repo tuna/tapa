@@ -23,7 +23,7 @@ use std::thread::JoinHandle;
 use std::time::Instant;
 
 use super::api::{
-    api, check, gmio_api, non_null, Api, GmioApi, Handle, SYNC_AIE_TO_GMIO, SYNC_FROM_DEVICE,
+    api, check, gmio_api, Api, GmioApi, Handle, Owned, SYNC_AIE_TO_GMIO, SYNC_FROM_DEVICE,
     SYNC_GMIO_TO_AIE, SYNC_TO_DEVICE,
 };
 use super::device::{bootstrap_emulation_env_once, load_xclbin, update_rtps};
@@ -33,15 +33,12 @@ use crate::error::{FrtError, Result};
 use crate::host_frames::{FrameQueue, POLL};
 use tapa_ir::aie::package::{HostStream, TopArguments};
 
-/// An XRT handle the pumps share with the device.
-#[derive(Clone, Copy)]
-struct Shared(Handle);
-
-// SAFETY: XRT handles are reference-counted objects inside XRT, callable
-// from any thread; the device outlives every use (see `Drop`).
-unsafe impl Send for Shared {}
-// SAFETY: as above.
-unsafe impl Sync for Shared {}
+/// The run thread owns the graph until its final XRT call. A GMIO
+/// transfer can outlive even that thread and keeps only the device open.
+struct Graph {
+    handle: Owned<()>,
+    device: Arc<Owned>,
+}
 
 /// One GMIO and the host queue bound to it for the current run.
 struct Pump {
@@ -59,8 +56,7 @@ struct Pump {
 pub struct XrtAieTopDevice {
     api: &'static Api,
     gmio: &'static GmioApi,
-    device: Handle,
-    graph: Handle,
+    graph: Arc<Graph>,
     meta: AieGraph,
     scalars: HashMap<u32, Vec<u8>>,
     pumps: Vec<Arc<Pump>>,
@@ -69,10 +65,6 @@ pub struct XrtAieTopDevice {
     finished: bool,
     compute_ns: u64,
 }
-
-// SAFETY: the device is used from one thread at a time; its XRT handles are
-// reference-counted objects inside XRT.
-unsafe impl Send for XrtAieTopDevice {}
 
 impl XrtAieTopDevice {
     pub fn open(xclbin_path: &Path, bytes: &[u8], arguments: TopArguments) -> Result<Self> {
@@ -94,20 +86,18 @@ impl XrtAieTopDevice {
         let api = api()?;
         let gmio = gmio_api()?;
         let (device, uuid) = load_xclbin(api, xclbin_path)?;
-        let name = CString::new(meta.name.clone())
-            .map_err(|e| FrtError::Xrt(format!("graph name: {e}")))?;
-        // SAFETY: live device, the UUID it reported, a valid C string.
-        let graph = unsafe { (api.graph_open)(device, uuid.as_ptr(), name.as_ptr()) };
-        let graph = match non_null(graph, &format!("open the AI Engine graph `{}`", meta.name)) {
-            Ok(graph) => graph,
-            Err(error) => {
-                // SAFETY: live device handle with no open children.
-                unsafe { (api.device_close)(device) };
-                return Err(error);
-            }
-        };
-        let pumps = arguments
-            .gmios
+        let handle = api.open_graph(&device, &uuid, &meta.name)?;
+        Self::from_graph(api, gmio, Graph { handle, device }, meta, arguments.gmios)
+    }
+
+    fn from_graph(
+        api: &'static Api,
+        gmio: &'static GmioApi,
+        graph: Graph,
+        meta: AieGraph,
+        gmios: Vec<HostStream>,
+    ) -> Result<Self> {
+        let pumps = gmios
             .into_iter()
             .map(|gmio| {
                 let name = CString::new(gmio.name.clone())
@@ -127,8 +117,7 @@ impl XrtAieTopDevice {
         Ok(Self {
             api,
             gmio,
-            device,
-            graph,
+            graph: Arc::new(graph),
             meta,
             scalars: HashMap::new(),
             pumps,
@@ -153,11 +142,11 @@ impl XrtAieTopDevice {
             }
         }
         for pump in &self.pumps {
-            let (api, gmio, device) = (self.api, self.gmio, Shared(self.device));
+            let (api, gmio, device) = (self.api, self.gmio, Arc::clone(&self.graph.device));
             let pump = Arc::clone(pump);
             let thread = std::thread::Builder::new()
                 .name(format!("gmio-{}", pump.gmio.name))
-                .spawn(move || run_pump(api, gmio, device, &pump))?;
+                .spawn(move || run_pump(api, gmio, &device, &pump))?;
             self.threads.push(thread);
         }
         Ok(())
@@ -220,8 +209,13 @@ impl Device for XrtAieTopDevice {
                     .map_err(|e| FrtError::Xrt(format!("drain flag name: {e}")))
             })
             .collect::<Result<Vec<_>>>()?;
-        set_drains(self.api, Shared(self.graph), &drains, false)?;
-        update_rtps(self.api, self.graph, &self.meta.rtps, &self.scalars)?;
+        set_drains(self.api, self.graph.handle.raw(), &drains, false)?;
+        update_rtps(
+            self.api,
+            self.graph.handle.raw(),
+            &self.meta.rtps,
+            &self.scalars,
+        )?;
         // What each output had delivered before this run.
         let outputs: Vec<(Arc<Pump>, u64, CString)> = self
             .pumps
@@ -240,18 +234,17 @@ impl Device for XrtAieTopDevice {
         }
         let started = Instant::now();
         // SAFETY: live graph handle.
-        let rc = unsafe { (self.api.graph_run)(self.graph, 1) };
+        let rc = unsafe { (self.api.graph_run)(self.graph.handle.raw(), 1) };
         check(rc, "run the AI Engine graph")?;
         self.finished = false;
-        let (api, gmio, graph) = (self.api, self.gmio, Shared(self.graph));
+        let (api, gmio, graph) = (self.api, self.gmio, Arc::clone(&self.graph));
         self.run = Some(
             std::thread::Builder::new()
                 .name("aie-run".into())
                 .spawn(move || {
-                    // The whole handle moves in, not only its pointer.
-                    let graph = graph;
+                    let handle = graph.handle.raw();
                     // SAFETY: live graph handle; 0 waits for the graph to finish.
-                    let rc = unsafe { (api.graph_wait)(graph.0, 0) };
+                    let rc = unsafe { (api.graph_wait)(handle, 0) };
                     check(rc, "wait for the AI Engine graph")?;
                     for (pump, before, alias) in &outputs {
                         let before = *before;
@@ -259,7 +252,7 @@ impl Device for XrtAieTopDevice {
                         // SAFETY: live graph handle; the buffer holds 4 bytes.
                         let rc = unsafe {
                             (gmio.graph_read_rtp)(
-                                graph.0,
+                                handle,
                                 alias.as_ptr(),
                                 frames.as_mut_ptr().cast::<c_char>(),
                                 frames.len(),
@@ -282,11 +275,11 @@ impl Device for XrtAieTopDevice {
                     for (pump, _, _) in &outputs {
                         pump.drain.store(true, Ordering::Release);
                     }
-                    set_drains(api, graph, &drains, true)?;
+                    set_drains(api, handle, &drains, true)?;
                     // SAFETY: live graph handle.
-                    check(unsafe { (api.graph_run)(graph.0, 1) }, "run the drain run")?;
+                    check(unsafe { (api.graph_run)(handle, 1) }, "run the drain run")?;
                     // SAFETY: live graph handle; 0 waits for the graph to finish.
-                    let rc = unsafe { (api.graph_wait)(graph.0, 0) };
+                    let rc = unsafe { (api.graph_wait)(handle, 0) };
                     check(rc, "wait for the drain run")?;
                     for (pump, _, _) in &outputs {
                         pump.frames
@@ -323,7 +316,7 @@ impl Device for XrtAieTopDevice {
             pump.frames.stop();
         }
         // SAFETY: live graph handle.
-        let rc = unsafe { (self.api.graph_reset)(self.graph) };
+        let rc = unsafe { (self.api.graph_reset)(self.graph.handle.raw()) };
         self.finished = true;
         check(rc, "reset the AI Engine graph")
     }
@@ -338,28 +331,20 @@ impl Device for XrtAieTopDevice {
 }
 
 impl Drop for XrtAieTopDevice {
-    // A pump may still wait inside XRT on a transfer no run will fill, so
-    // the device stays open under it for the rest of the process.
     fn drop(&mut self) {
         for pump in &self.pumps {
             pump.frames.stop();
-        }
-        // SAFETY: live graph handle, closed once.
-        unsafe { (self.api.graph_close)(self.graph) };
-        if self.threads.is_empty() {
-            // SAFETY: live device handle with no open children.
-            unsafe { (self.api.device_close)(self.device) };
         }
     }
 }
 
 /// Sets every kernel's drain flag.
-fn set_drains(api: &Api, graph: Shared, drains: &[CString], on: bool) -> Result<()> {
+fn set_drains(api: &Api, handle: Handle, drains: &[CString], on: bool) -> Result<()> {
     let value = i32::from(on).to_le_bytes();
     for alias in drains {
         // SAFETY: live graph handle; `value` holds 4 bytes.
         let rc = unsafe {
-            (api.graph_update_rtp)(graph.0, alias.as_ptr(), value.as_ptr().cast(), value.len())
+            (api.graph_update_rtp)(handle, alias.as_ptr(), value.as_ptr().cast(), value.len())
         };
         check(rc, "set a kernel's drain flag")?;
     }
@@ -367,10 +352,10 @@ fn set_drains(api: &Api, graph: Shared, drains: &[CString], on: bool) -> Result<
 }
 
 /// Moves one GMIO's frames until the device stops it.
-fn run_pump(api: &Api, gmio: &GmioApi, device: Shared, pump: &Pump) -> Result<()> {
+fn run_pump(api: &Api, gmio: &GmioApi, device: &Owned, pump: &Pump) -> Result<()> {
     let bytes = pump.gmio.transfer_words.get() as usize * 4;
     let (bo, map) = api.mapped_buffer(
-        device.0,
+        device,
         bytes,
         0,
         &format!("the buffer of GMIO `{}`", pump.gmio.name),
@@ -381,11 +366,18 @@ fn run_pump(api: &Api, gmio: &GmioApi, device: Shared, pump: &Pump) -> Result<()
     let transfer = |direction| -> Result<()> {
         // SAFETY: live device and buffer; a valid C string.
         let rc = unsafe {
-            (gmio.sync_bo_nb)(device.0, bo.raw(), pump.name.as_ptr(), direction, bytes, 0)
+            (gmio.sync_bo_nb)(
+                device.raw(),
+                bo.raw(),
+                pump.name.as_ptr(),
+                direction,
+                bytes,
+                0,
+            )
         };
         check(rc, &format!("post a transfer on GMIO `{}`", pump.gmio.name))?;
         // SAFETY: live device; a valid C string.
-        let rc = unsafe { (gmio.wait)(device.0, pump.name.as_ptr()) };
+        let rc = unsafe { (gmio.wait)(device.raw(), pump.name.as_ptr()) };
         check(rc, &format!("wait for GMIO `{}`", pump.gmio.name))
     };
     let sync = |direction| {
@@ -435,38 +427,49 @@ mod tests {
             .then(|| "tapa_aie.drain_k".to_owned())
             .into_iter()
             .collect();
-        XrtAieTopDevice {
-            api: &API,
-            gmio: &GMIO,
-            device: fake.handle(),
-            graph: fake.handle(),
-            meta: AieGraph {
-                name: "tapa_aie".into(),
-                run_forever: false,
-                cores: Vec::new(),
-                iterations: Vec::new(),
-                rtps: Vec::new(),
-                drains,
-            },
-            scalars: HashMap::new(),
-            pumps: gmios
-                .into_iter()
-                .map(|gmio| {
-                    Arc::new(Pump {
-                        name: CString::new(gmio.name.clone()).expect("name"),
-                        frames: FrameQueue::new(gmio.name.clone(), 4),
-                        gmio,
-                        delivered: AtomicU64::new(0),
-                        drain: AtomicBool::new(false),
-                        idle: AtomicBool::new(true),
-                    })
-                })
-                .collect(),
-            threads: Vec::new(),
-            run: None,
-            finished: false,
-            compute_ns: 0,
+        let device = fake.device();
+        let meta = AieGraph {
+            name: "tapa_aie".into(),
+            run_forever: false,
+            cores: Vec::new(),
+            iterations: Vec::new(),
+            rtps: Vec::new(),
+            drains,
+        };
+        let handle = API.open_graph(&device, &[0; 16], &meta.name).expect("open");
+        XrtAieTopDevice::from_graph(&API, &GMIO, Graph { handle, device }, meta, gmios)
+            .expect("device")
+    }
+
+    #[test]
+    fn dropping_the_device_keeps_an_active_graph_alive() {
+        static WAIT: std::sync::Barrier = std::sync::Barrier::new(2);
+        unsafe extern "C" fn wait(_: Handle, _: u64) -> std::ffi::c_int {
+            WAIT.wait();
+            WAIT.wait();
+            0
         }
+        static BLOCKED: Api = Api {
+            graph_wait: wait,
+            ..API
+        };
+        let fake = Fake::leak();
+        let mut top = device(fake, vec![]);
+        top.api = &BLOCKED;
+        top.exec().expect("exec");
+        let run = top.run.take().expect("graph thread");
+        WAIT.wait();
+        drop(top);
+        let before = fake.calls();
+        WAIT.wait();
+        run.join().expect("join").expect("completed");
+        assert!(
+            !before.iter().any(|call| call.ends_with("_close")),
+            "{before:?}"
+        );
+        assert!(fake
+            .calls()
+            .ends_with(&["graph_close".into(), "device_close".into()]));
     }
 
     /// The drain run retires the transfer an output leaves posted; a graph
@@ -490,5 +493,15 @@ mod tests {
         top.exec().expect("exec");
         top.finish().expect("finish");
         assert_eq!(fake.count("graph_run"), 1, "{:?}", fake.calls());
+        // The idle pump can still be inside XRT when the owner goes away.
+        let input = top.threads.pop().expect("input pump");
+        drop(top);
+        input.join().expect("join").expect("stopped");
+        assert_eq!(fake.count("bo_free"), 1);
+        assert_eq!(fake.count("device_close"), 1);
+        assert_eq!(
+            fake.calls().last().map(String::as_str),
+            Some("device_close")
+        );
     }
 }

@@ -1,9 +1,9 @@
 use std::collections::{BTreeSet, HashMap};
-use std::ffi::CString;
+use std::sync::Arc;
 
 use tapa_ir::aie::package::{tile_key, MAX_CONTROL_ADDRESS};
 
-use super::api::{check, non_null, Api, Handle, Owned, RUN_COMPLETED, SYNC_TO_DEVICE};
+use super::api::{check, Api, Owned, RUN_COMPLETED, SYNC_TO_DEVICE};
 use super::metadata::{AieGraph, AieTile};
 use crate::error::{FrtError, Result};
 
@@ -14,30 +14,21 @@ const CORE_DISABLE: u32 = 0;
 
 pub(super) struct PlControl {
     api: &'static Api,
-    device: Handle,
-    kernel: Handle,
-    run: Handle,
+    // Drop the run before the kernel and its device.
+    run: Owned,
+    kernel: Owned,
+    device: Arc<Owned>,
 }
 
-// SAFETY: FRT accesses each PL controller from one thread at a time; its XRT
-// handles are reference-counted objects inside XRT.
-unsafe impl Send for PlControl {}
-
 impl PlControl {
-    pub(super) fn open(api: &'static Api, device: Handle, uuid: &[u8; 16]) -> Result<Self> {
-        let name = CString::new(KERNEL_NAME).expect("PL-control kernel name has no NUL");
-        // SAFETY: live device and xclbin UUID, and a valid C string.
-        let kernel = unsafe { (api.kernel_open)(device, uuid.as_ptr(), name.as_ptr()) };
-        let mut this = Self {
+    pub(super) fn open(api: &'static Api, device: &Arc<Owned>, uuid: &[u8; 16]) -> Result<Self> {
+        let (kernel, run) = api.kernel_run(device, uuid, KERNEL_NAME, false)?;
+        Ok(Self {
             api,
-            device,
-            kernel: non_null(kernel, "open the AIE PL control kernel")?,
-            run: std::ptr::null_mut(),
-        };
-        // SAFETY: live PL-kernel handle.
-        let run = unsafe { (api.run_open)(this.kernel) };
-        this.run = non_null(run, "create an AIE PL control run")?;
-        Ok(this)
+            device: Arc::clone(device),
+            kernel,
+            run,
+        })
     }
 
     /// Runs the controller on `commands`. With `reset`, it first restarts
@@ -48,11 +39,11 @@ impl PlControl {
             return Err(FrtError::Xrt("empty AIE PL control command".into()));
         }
         // SAFETY: live PL-kernel handle and argument one is its command BO.
-        let group = unsafe { (self.api.kernel_arg_group_id)(self.kernel, 1) };
+        let group = unsafe { (self.api.kernel_arg_group_id)(self.kernel.raw(), 1) };
         let group = u32::try_from(group)
             .map_err(|e| FrtError::Xrt(format!("PL command buffer has no memory bank: {e}")))?;
         // SAFETY: live device handle.
-        let bo = unsafe { (self.api.bo_alloc)(self.device, commands.len(), 0, group) };
+        let bo = unsafe { (self.api.bo_alloc)(self.device.raw(), commands.len(), 0, group) };
         // SAFETY: fresh command buffer, used only during this call.
         let bo = unsafe { Owned::new(bo, self.api.bo_free, "allocate the AIE PL command buffer") }?;
         // SAFETY: `commands` holds `commands.len()` readable bytes.
@@ -63,36 +54,23 @@ impl PlControl {
         let rc = unsafe { (self.api.bo_sync)(bo.raw(), SYNC_TO_DEVICE, commands.len(), 0) };
         check(rc, "sync the AIE PL command buffer")?;
         // SAFETY: live run and BO handles; argument one is the command BO.
-        let rc = unsafe { (self.api.run_set_arg)(self.run, 1, bo.raw()) };
+        let rc = unsafe { (self.api.run_set_arg)(self.run.raw(), 1, bo.raw()) };
         check(rc, "bind the AIE PL command buffer")?;
         // SAFETY: live run handle; argument two is a 32-bit scalar,
         // which XRT reads as one.
-        let rc = unsafe { (self.api.run_set_arg)(self.run, 2, u32::from(reset)) };
+        let rc = unsafe { (self.api.run_set_arg)(self.run.raw(), 2, u32::from(reset)) };
         check(rc, "set the AIE PL control reset")?;
         // SAFETY: live run handle with its argument set.
-        let rc = unsafe { (self.api.run_start)(self.run) };
+        let rc = unsafe { (self.api.run_start)(self.run.raw()) };
         check(rc, "start the AIE PL control kernel")?;
         // SAFETY: live run handle.
-        let state = unsafe { (self.api.run_wait)(self.run) };
+        let state = unsafe { (self.api.run_wait)(self.run.raw()) };
         if state != RUN_COMPLETED {
             return Err(FrtError::Xrt(format!(
                 "the AIE PL control run ended in state {state}, not completed"
             )));
         }
         Ok(())
-    }
-}
-
-impl Drop for PlControl {
-    fn drop(&mut self) {
-        if !self.run.is_null() {
-            // SAFETY: live run handle, closed once here.
-            unsafe { (self.api.run_close)(self.run) };
-        }
-        if !self.kernel.is_null() {
-            // SAFETY: live PL-kernel handle with no open run.
-            unsafe { (self.api.kernel_close)(self.kernel) };
-        }
     }
 }
 

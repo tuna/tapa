@@ -1,5 +1,5 @@
 use super::api::{
-    api, check, non_null, Api, Handle, Owned, RUN_ABORT, RUN_COMPLETED, RUN_ERROR, RUN_NORESPONSE,
+    api, check, Api, Handle, Owned, RUN_ABORT, RUN_COMPLETED, RUN_ERROR, RUN_NORESPONSE,
     RUN_SKCRASHED, RUN_SKERROR, RUN_TIMEOUT, SYNC_FROM_DEVICE, SYNC_TO_DEVICE,
 };
 use super::metadata::{
@@ -17,6 +17,7 @@ use std::collections::{HashMap, HashSet};
 use std::ffi::{c_int, c_void, CStr, CString};
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::Arc;
 use std::time::Instant;
 
 use crate::elapsed_ns;
@@ -30,16 +31,16 @@ struct BufferBinding {
     staged: bool,
 }
 
-/// The AI Engine graph an xclbin carries, open for control.
+/// The PL controller restarts its kernels on every start. A native
+/// run-forever graph needs a reset after its first invocation.
+enum Control {
+    Native { handle: Owned<()>, has_run: bool },
+    Pl(PlControl),
+}
+
 struct Graph {
-    handle: Handle,
-    pl_control: Option<PlControl>,
+    control: Control,
     meta: AieGraph,
-    /// Whether it ran since this process opened it: under XRT's graph API a
-    /// run-forever graph is reset before it runs again, so its kernels
-    /// restart from their entry (the PL controller restarts one at every
-    /// start).
-    has_run: bool,
 }
 
 /// XRT's user-pointer buffers must start on a 4 KiB boundary.
@@ -53,23 +54,21 @@ pub struct XrtDevice {
     /// Kernel arguments in ID order, excluding registers owned by the rings.
     args: Vec<ArgSpec>,
     api: &'static Api,
-    device: Handle,
-    kernel: Handle,
-    run: Handle,
+    // Fields drop in declaration order. Close the run before its buffers,
+    // then join the ring pumps before closing the kernel and device.
     graph: Option<Graph>,
+    run: Owned,
     scalars: HashMap<u32, Vec<u8>>,
     buffers: HashMap<u32, BufferBinding>,
     /// The top's frame arguments in device memory (see `rings`).
     rings: Vec<XrtRing>,
+    kernel: Arc<Owned>,
+    device: Arc<Owned>,
     /// `read_from_device` came during a run: `finish` copies back.
     readback_scheduled: bool,
     execution_state: ExecutionState,
     compute_ns: u64,
 }
-
-// SAFETY: XrtDevice is only accessed from a single thread at a time; the
-// XRT handles it owns are reference-counted objects inside XRT.
-unsafe impl Send for XrtDevice {}
 
 /// Sets each runtime parameter of the graph to the low bytes of the scalar
 /// argument it carries (`values`, by argument index).
@@ -97,7 +96,7 @@ pub(super) fn update_rtps(
 /// first by index. XRT has no C device-name enumeration API, so xclbin
 /// acceptance is the platform check; a refused candidate is closed before
 /// the next index.
-pub(super) fn load_xclbin(api: &Api, xclbin_path: &Path) -> Result<(Handle, [u8; 16])> {
+pub(super) fn load_xclbin(api: &Api, xclbin_path: &Path) -> Result<(Arc<Owned>, [u8; 16])> {
     let requested_bdf = env_non_empty(frt_shm::env::FRT_XOCL_BDF);
     let bdf = requested_bdf
         .as_deref()
@@ -128,14 +127,13 @@ pub(super) fn load_xclbin(api: &Api, xclbin_path: &Path) -> Result<(Handle, [u8;
         if let (true, Some(rc)) = (device.is_null(), refused) {
             return Err(refused_by_all(rc));
         }
-        let device = non_null(device, "open a device")?;
+        // SAFETY: newly opened device. A rejected candidate closes before retry.
+        let device = unsafe { Owned::new(device, api.device_close, "open a device") }?;
         // SAFETY: live device handle and a valid C string.
-        let rc = unsafe { (api.device_load_xclbin_file)(device, path.as_ptr()) };
+        let rc = unsafe { (api.device_load_xclbin_file)(device.raw(), path.as_ptr()) };
         if rc == 0 {
             break device;
         }
-        // SAFETY: live device handle with no open children.
-        unsafe { (api.device_close)(device) };
         if bdf.is_some() {
             return Err(FrtError::Xrt(format!(
                 "cannot load the xclbin on the requested device (XRT returned {rc})"
@@ -149,13 +147,9 @@ pub(super) fn load_xclbin(api: &Api, xclbin_path: &Path) -> Result<(Handle, [u8;
     };
     let mut uuid = [0u8; 16];
     // SAFETY: XRT writes the 16-byte xclbin UUID.
-    let rc = unsafe { (api.device_get_xclbin_uuid)(device, uuid.as_mut_ptr()) };
-    if let Err(error) = check(rc, "read the xclbin UUID") {
-        // SAFETY: live device handle with no open children.
-        unsafe { (api.device_close)(device) };
-        return Err(error);
-    }
-    Ok((device, uuid))
+    let rc = unsafe { (api.device_get_xclbin_uuid)(device.raw(), uuid.as_mut_ptr()) };
+    check(rc, "read the xclbin UUID")?;
+    Ok((Arc::new(device), uuid))
 }
 
 /// Whether an `ert_cmd_state` is a terminal failure rather than a pending
@@ -187,64 +181,43 @@ impl XrtDevice {
         let api = api()?;
 
         let (device, uuid) = load_xclbin(api, xclbin_path)?;
+        let ring_args = rings::ring_args(&meta.args);
+        let (kernel, run) =
+            api.kernel_run(&device, &uuid, &meta.top_name, !ring_args.is_empty())?;
         let mut this = Self {
-            args: meta.args,
+            args: Vec::new(),
             api,
             device,
-            kernel: std::ptr::null_mut(),
-            run: std::ptr::null_mut(),
+            kernel: Arc::new(kernel),
+            run,
             graph: None,
             scalars: HashMap::new(),
             buffers: HashMap::new(),
-            rings: Vec::new(),
+            rings: Vec::with_capacity(ring_args.len()),
             readback_scheduled: false,
             execution_state: ExecutionState::Idle,
             compute_ns: 0,
         };
-        let name = CString::new(meta.top_name.as_str())
-            .map_err(|e| FrtError::Xrt(format!("kernel name: {e}")))?;
-        // The host reads and writes a ring's registers during a run, which
-        // XRT allows only on a kernel opened for exclusive access.
-        let ring_args = rings::ring_args(&this.args);
-        let open = if ring_args.is_empty() {
-            api.kernel_open
-        } else {
-            api.kernel_open_exclusive
-        };
-        // SAFETY: live device, the UUID it reported, a valid C string.
-        let kernel = unsafe { open(this.device, uuid.as_ptr(), name.as_ptr()) };
-        this.kernel = non_null(kernel, &format!("open kernel `{}`", meta.top_name))?;
-        // SAFETY: live kernel handle.
-        let run = unsafe { (api.run_open)(this.kernel) };
-        this.run = non_null(run, "create a kernel run")?;
         let mut hidden = HashSet::new();
         for (arg, registers) in ring_args {
             hidden.extend(registers.map(|reg| reg.id));
-            let ring = XrtRing::open(api, this.device, this.kernel, this.run, arg, registers)?;
+            let ring = XrtRing::open(api, &this.device, &this.kernel, &this.run, arg, registers)?;
             this.rings.push(ring);
         }
+        this.args = meta.args;
         this.args.retain(|arg| !hidden.contains(&arg.id));
         if let Some(graph) = parse_aie_graph(bytes)? {
-            let (handle, control) = if meta.aie_pl_control {
-                (
-                    std::ptr::null_mut(),
-                    Some(PlControl::open(api, this.device, &uuid)?),
-                )
+            let control = if meta.aie_pl_control {
+                Control::Pl(PlControl::open(api, &this.device, &uuid)?)
             } else {
-                let name = CString::new(graph.name.as_str())
-                    .map_err(|e| FrtError::Xrt(format!("graph name: {e}")))?;
-                // SAFETY: live device, the UUID it reported, a valid C string.
-                let handle = unsafe { (api.graph_open)(this.device, uuid.as_ptr(), name.as_ptr()) };
-                (
-                    non_null(handle, &format!("open AI Engine graph `{}`", graph.name))?,
-                    None,
-                )
+                Control::Native {
+                    handle: api.open_graph(&this.device, &uuid, &graph.name)?,
+                    has_run: false,
+                }
             };
             this.graph = Some(Graph {
-                handle,
-                pl_control: control,
+                control,
                 meta: graph,
-                has_run: false,
             });
         }
         Ok(this)
@@ -266,23 +239,26 @@ impl XrtDevice {
         let Some(graph) = &mut self.graph else {
             return Ok(());
         };
-        if let Some(control) = &graph.pl_control {
-            let program = pl_control::start(&graph.meta, values)?;
-            control.execute(&program, graph.meta.run_forever)?;
-            graph.has_run = true;
-            return Ok(());
-        }
-        if graph.meta.run_forever && graph.has_run {
+        let (handle, has_run) = match &mut graph.control {
+            Control::Pl(control) => {
+                return control.execute(
+                    &pl_control::start(&graph.meta, values)?,
+                    graph.meta.run_forever,
+                )
+            }
+            Control::Native { handle, has_run } => (handle.raw(), has_run),
+        };
+        if graph.meta.run_forever && *has_run {
             // SAFETY: live graph handle.
-            let rc = unsafe { (self.api.graph_reset)(graph.handle) };
+            let rc = unsafe { (self.api.graph_reset)(handle) };
             check(rc, "reset the AI Engine graph")?;
         }
-        update_rtps(self.api, graph.handle, &graph.meta.rtps, values)?;
+        update_rtps(self.api, handle, &graph.meta.rtps, values)?;
         let iterations = if graph.meta.run_forever { -1 } else { 1 };
         // SAFETY: live graph handle.
-        let rc = unsafe { (self.api.graph_run)(graph.handle, iterations) };
+        let rc = unsafe { (self.api.graph_run)(handle, iterations) };
         check(rc, "run the AI Engine graph")?;
-        graph.has_run = true;
+        *has_run = true;
         Ok(())
     }
 
@@ -293,12 +269,13 @@ impl XrtDevice {
         let Some(graph) = &self.graph else {
             return Ok(());
         };
-        if let Some(control) = &graph.pl_control {
-            return control.execute(&pl_control::stop(&graph.meta)?, false);
-        }
+        let handle = match &graph.control {
+            Control::Pl(control) => return control.execute(&pl_control::stop(&graph.meta)?, false),
+            Control::Native { handle, .. } => handle.raw(),
+        };
         let cycles = u64::from(graph.meta.run_forever);
         // SAFETY: live graph handle.
-        let rc = unsafe { (self.api.graph_wait)(graph.handle, cycles) };
+        let rc = unsafe { (self.api.graph_wait)(handle, cycles) };
         check(rc, "wait for the AI Engine graph")
     }
 
@@ -309,11 +286,14 @@ impl XrtDevice {
         let Some(graph) = &self.graph else {
             return Ok(());
         };
-        if let Some(control) = &graph.pl_control {
-            return control.execute(&pl_control::abort(&graph.meta)?, false);
-        }
+        let handle = match &graph.control {
+            Control::Pl(control) => {
+                return control.execute(&pl_control::abort(&graph.meta)?, false)
+            }
+            Control::Native { handle, .. } => handle.raw(),
+        };
         // SAFETY: live graph handle.
-        let rc = unsafe { (self.api.graph_reset)(graph.handle) };
+        let rc = unsafe { (self.api.graph_reset)(handle) };
         check(rc, "reset the AI Engine graph after a kernel failure")
     }
 
@@ -333,37 +313,6 @@ impl XrtDevice {
             }
         }
         Ok(())
-    }
-}
-
-impl Drop for XrtDevice {
-    fn drop(&mut self) {
-        // Each handle is live or null and closed once, children first.
-        if let Some(graph) = &mut self.graph {
-            if !graph.handle.is_null() {
-                // SAFETY: live native graph handle.
-                unsafe { (self.api.graph_close)(graph.handle) };
-            }
-            if let Some(control) = graph.pl_control.take() {
-                drop(control);
-            }
-        }
-        // The pumps stop before the run and kernel they use close.
-        let rings = std::mem::take(&mut self.rings);
-        if !self.run.is_null() {
-            // SAFETY: live run handle.
-            unsafe { (self.api.run_close)(self.run) };
-        }
-        for ring in rings {
-            ring.close();
-        }
-        self.buffers.clear();
-        if !self.kernel.is_null() {
-            // SAFETY: live kernel handle with no open run.
-            unsafe { (self.api.kernel_close)(self.kernel) };
-        }
-        // SAFETY: live device handle with no open children.
-        unsafe { (self.api.device_close)(self.device) };
     }
 }
 
@@ -549,22 +498,28 @@ impl Device for XrtDevice {
         let arg = c_int::try_from(index)
             .map_err(|e| FrtError::Xrt(format!("argument index {index}: {e}")))?;
         // SAFETY: live kernel handle.
-        let group = unsafe { (self.api.kernel_arg_group_id)(self.kernel, arg) };
+        let group = unsafe { (self.api.kernel_arg_group_id)(self.kernel.raw(), arg) };
         let group = u32::try_from(group)
             .map_err(|e| FrtError::Xrt(format!("argument {index} has no memory bank: {e}")))?;
         let staged = !(ptr as usize).is_multiple_of(USER_PTR_ALIGNMENT);
         let bo = if bytes == 0 {
             // No transfer touches it (see `write_to_device`).
             // SAFETY: live device handle.
-            unsafe { (self.api.bo_alloc)(self.device, PLACEHOLDER_BYTES, 0, group) }
+            unsafe { (self.api.bo_alloc)(self.device.raw(), PLACEHOLDER_BYTES, 0, group) }
         } else if staged {
             // SAFETY: live device handle.
-            unsafe { (self.api.bo_alloc)(self.device, bytes, 0, group) }
+            unsafe { (self.api.bo_alloc)(self.device.raw(), bytes, 0, group) }
         } else {
             // SAFETY: live device; `ptr` holds `bytes` bytes that outlive the
             // run.
             unsafe {
-                (self.api.bo_alloc_user_ptr)(self.device, ptr.cast::<c_void>(), bytes, 0, group)
+                (self.api.bo_alloc_user_ptr)(
+                    self.device.raw(),
+                    ptr.cast::<c_void>(),
+                    bytes,
+                    0,
+                    group,
+                )
             }
         };
         // SAFETY: a fresh XRT buffer owned until replaced or the run closes.
@@ -579,7 +534,7 @@ impl Device for XrtDevice {
         // the argument it is bound to, and `write_to_device` runs first.
         // SAFETY: live run and buffer handles; a buffer argument reads a
         // buffer handle.
-        let rc = unsafe { (self.api.run_set_arg)(self.run, arg, bo.raw()) };
+        let rc = unsafe { (self.api.run_set_arg)(self.run.raw(), arg, bo.raw()) };
         check(rc, &format!("bind argument {index}"))?;
         self.buffers
             .insert(index, BufferBinding { host, bo, staged });
@@ -638,12 +593,16 @@ impl Device for XrtDevice {
                     // (see `va_scalar`).
                     let rc = match va_scalar(arg.id, &arg.host_type, &raw)? {
                         // SAFETY: live run handle; XRT reads a 32-bit word.
-                        VaScalar::U32(v) => unsafe { (self.api.run_set_arg)(self.run, index, v) },
+                        VaScalar::U32(v) => unsafe {
+                            (self.api.run_set_arg)(self.run.raw(), index, v)
+                        },
                         // SAFETY: live run handle; XRT reads a `size_t`.
-                        VaScalar::U64(v) => unsafe { (self.api.run_set_arg)(self.run, index, v) },
+                        VaScalar::U64(v) => unsafe {
+                            (self.api.run_set_arg)(self.run.raw(), index, v)
+                        },
                         // SAFETY: live run handle; XRT reads a `double`.
                         VaScalar::Double(v) => unsafe {
-                            (self.api.run_set_arg)(self.run, index, v)
+                            (self.api.run_set_arg)(self.run.raw(), index, v)
                         },
                     };
                     check(rc, &format!("set scalar argument {}", arg.id))?;
@@ -670,7 +629,7 @@ impl Device for XrtDevice {
             self.abort_graph()?;
             return Err(error);
         }
-        if let Err(error) = rings::start_run(self.api, self.run, &self.rings) {
+        if let Err(error) = rings::start_run(self.api, self.run.raw(), &self.rings) {
             self.abort_graph()?;
             return Err(error);
         }
@@ -684,7 +643,7 @@ impl Device for XrtDevice {
     fn finish(&mut self) -> Result<()> {
         if let ExecutionState::Running(start) = self.execution_state {
             // SAFETY: live run handle.
-            let state = unsafe { (self.api.run_wait)(self.run) };
+            let state = unsafe { (self.api.run_wait)(self.run.raw()) };
             self.compute_ns = elapsed_ns(start);
             self.execution_state = ExecutionState::Finished;
             if state != RUN_COMPLETED {
@@ -717,7 +676,7 @@ impl Device for XrtDevice {
             return Ok(matches!(self.execution_state, ExecutionState::Finished));
         };
         // SAFETY: live run handle.
-        let state = unsafe { (self.api.run_state)(self.run) };
+        let state = unsafe { (self.api.run_state)(self.run.raw()) };
         if state == RUN_COMPLETED {
             // Done once the host has every output frame; it takes them on
             // this thread, between these polls.
@@ -813,6 +772,10 @@ mod tests {
         use frt_cosim::metadata::{ArgKind, ArgSpec};
 
         let fake = Fake::leak();
+        let parent = fake.device();
+        let (kernel, run) = API
+            .kernel_run(&parent, &[0; 16], "test", false)
+            .expect("kernel");
         let mut device = super::XrtDevice {
             args: vec![ArgSpec::new(
                 0,
@@ -823,9 +786,9 @@ mod tests {
                 },
             )],
             api: &API,
-            device: fake.handle(),
-            kernel: fake.handle(),
-            run: fake.handle(),
+            device: parent,
+            kernel: std::sync::Arc::new(kernel),
+            run,
             graph: None,
             scalars: std::collections::HashMap::new(),
             buffers: std::collections::HashMap::new(),

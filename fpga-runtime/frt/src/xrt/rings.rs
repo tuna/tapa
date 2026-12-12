@@ -24,20 +24,10 @@ use crate::error::{FrtError, Result};
 use crate::host_frames::{FrameQueue, POLL};
 use crate::ring::{RingAccess, RingLayout, RingPump};
 
-/// An XRT handle the pump thread shares with the device.
-#[derive(Clone, Copy)]
-struct Shared(Handle);
-
-// SAFETY: XRT handles are reference-counted objects inside XRT, callable
-// from any thread; the device stops and joins the pumps before closing them.
-unsafe impl Send for Shared {}
-// SAFETY: as above.
-unsafe impl Sync for Shared {}
-
 /// One ring's buffer, as the pump reaches it.
 struct Access {
     api: &'static Api,
-    kernel: Shared,
+    kernel: Arc<Owned>,
     bo: Owned,
     /// The buffer, mapped into the host.
     map: usize,
@@ -69,12 +59,12 @@ fn read_register(api: &Api, kernel: Handle, offset: u32) -> Result<u32> {
 
 impl RingAccess for Access {
     fn read_register(&self, offset: u32) -> Result<u32> {
-        read_register(self.api, self.kernel.0, offset)
+        read_register(self.api, self.kernel.raw(), offset)
     }
 
     fn write_register(&self, offset: u32, value: u32) -> Result<()> {
         // SAFETY: live kernel opened for exclusive access.
-        let rc = unsafe { (self.api.kernel_write_register)(self.kernel.0, offset, value) };
+        let rc = unsafe { (self.api.kernel_write_register)(self.kernel.raw(), offset, value) };
         check(rc, &format!("write the kernel register at {offset:#x}"))
     }
 
@@ -131,12 +121,13 @@ impl XrtRing {
     /// bound to the run, with the shape the kernel reports.
     pub(super) fn open(
         api: &'static Api,
-        device: Handle,
-        kernel: Handle,
-        run: Handle,
+        device: &Owned,
+        parent: &Arc<Owned>,
+        run: &Owned,
         arg: &ArgSpec,
         registers: [&ArgSpec; 3],
     ) -> Result<Self> {
+        let kernel = parent.raw();
         let arg_index = |spec: &ArgSpec| {
             c_int::try_from(spec.id)
                 .map_err(|e| FrtError::Xrt(format!("argument index {}: {e}", spec.id)))
@@ -177,14 +168,14 @@ impl XrtRing {
         let (bo, map) =
             api.mapped_buffer(device, bytes, group, &format!("the ring of `{}`", arg.name))?;
         // SAFETY: live run and buffer handles. A buffer argument reads a buffer handle.
-        let rc = unsafe { (api.run_set_arg)(run, index, bo.raw()) };
+        let rc = unsafe { (api.run_set_arg)(run.raw(), index, bo.raw()) };
         check(rc, &format!("bind the ring of `{}`", arg.name))?;
         Ok(Self {
             host_arg,
             pump: Arc::new(RingPump::new(layout, ring.port, start)),
             access: Arc::new(Access {
                 api,
-                kernel: Shared(kernel),
+                kernel: Arc::clone(parent),
                 map: map as usize,
                 bytes,
                 base,
@@ -256,10 +247,12 @@ impl XrtRing {
             }
         })
     }
+}
 
+impl Drop for XrtRing {
     /// Stops the pump, leaves its count in the host's register, where XRT
     /// may have left an older one, and frees the ring.
-    pub(super) fn close(mut self) {
+    fn drop(&mut self) {
         self.pump.frames.stop();
         if let Some(thread) = self.thread.take() {
             let _ = thread.join();
@@ -306,8 +299,9 @@ mod tests {
         // The fake assigns one register pair per argument starting at 0x10.
         fake.set_register(0x28, 2);
         fake.set_register(0x2c, 2);
-        let handle = fake.handle();
-        XrtRing::open(api, handle, handle, handle, &arg, regs.each_ref())
+        let device = fake.device();
+        let (kernel, run) = api.kernel_run(&device, &[0; 16], "test", true)?;
+        XrtRing::open(api, &device, &Arc::new(kernel), &run, &arg, regs.each_ref())
     }
 
     #[test]
