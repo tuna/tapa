@@ -212,7 +212,8 @@ void RewriteDeclSignature(const TaskModel& task, Lvl lvl,
                       ", uint64_t&" + named(RingShapeName(port));
         }
       }
-      edits.ReplaceText(param->getSourceRange(), text);
+      // Empty expansions and their attributes share a single edit.
+      if (!text.empty()) edits.ReplaceText(param->getSourceRange(), text);
     } else if (lvl == Lvl::kTop && IsSingleStreamPort(kind)) {
       // Vitis top-level streams become axis interfaces. Rewrite the type to
       // hls::stream<qdma_axis<W>> so Vitis HLS emits `{name}_TDATA/_TVALID/

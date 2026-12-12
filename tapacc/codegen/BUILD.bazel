@@ -94,6 +94,7 @@ cc_library(
         ":conventions",
         ":edit_sink",
         "//tapacc/frontend:classify",
+        "//tapacc/frontend:diag",
         "//tapacc/frontend:program",
         "//tapacc/frontend:type_args",
         CLANG_TOOLING,

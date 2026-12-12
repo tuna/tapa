@@ -679,6 +679,27 @@ void Mid(tapa::mmap<int> m, tapa::mmaps<int, 2> ms, int n) {
       Contains(code, "void Mid(uint64_t m_offset, uint64_t ms_0_offset, "));
 }
 
+// Empty arrays pass through whole and never occupy an address slot.
+// The stubs and declarations must consume exactly the same separators.
+TEST(Rewrite, EmptyMmapsHaveNoPlaceholderArguments) {
+  const auto code = Rewrite("empty_mmaps", R"tapa(
+using Empty = tapa::mmaps<int, 0>;
+#define NONE(x) [[tapa::aggregate]] Empty x
+void Leaf(int n) {}
+void Mid(Empty,int,Empty,Empty);
+void Mid(NONE(a),int n,NONE(b),NONE(c)) {
+  tapa::task().invoke(Leaf, n);
+}
+void Top(Empty a, int n, Empty b, Empty c) {
+  tapa::task().invoke(Mid, a, n, b, c);
+}
+)tapa",
+                            "Top");
+  EXPECT_TRUE(Contains(code, "void Mid(int);")) << code;
+  EXPECT_TRUE(Contains(code, "void Mid(int n) {")) << code;
+  EXPECT_TRUE(Contains(code, "void Mid(int n) ;")) << code;
+}
+
 TEST(Rewrite, UnreachableTaskIsStrippedLikeOtherTasks) {
   const std::string code = RewriteVadd();
 

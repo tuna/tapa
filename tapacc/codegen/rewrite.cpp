@@ -52,29 +52,40 @@ bool IsTapaDeclAttr(const clang::Attr* attr) {
 
 // Consume the complete signature before copying a stub, even when
 // its body is unreachable or emitted separately in a mangled wrapper.
-void RemoveSignatureAttrs(const clang::FunctionDecl* func, EditSink& edits) {
+void CleanSignature(const clang::FunctionDecl* func, EditSink& edits,
+                    const TaskModel* task = nullptr) {
   std::vector<clang::SourceRange> lowered;
   for (const auto* attr : func->attrs()) {
+    if (llvm::isa<clang::TapaPipelineAttr>(attr) &&
+        !func->isThisDeclarationADefinition()) {
+      ReportCustomDiag(func->getASTContext(), clang::DiagnosticsEngine::Error,
+                       attr->getRange().getBegin(),
+                       "[[tapa::%0]] on a function declaration: the pragma "
+                       "lowers into the body, so put it on the definition")
+          .AddString(attr->getSpelling());
+    }
     if (llvm::isa<clang::TapaPipelineAttr, clang::TapaTargetAttr>(attr))
       lowered.push_back(attr->getRange());
   }
+  // A parameter with no addresses owns its full spelling. Handle its
+  // attributes here too so a macro invocation is edited exactly once.
+  bool has_previous = false;
   for (const auto* param : func->parameters()) {
+    if (task && task->level == TaskLevel::kUpper &&
+        task->target != SynthTarget::kAie) {
+      const auto& formal = task->Parameter(param);
+      if (!formal.channels && ControlPortNames(formal).empty()) {
+        RemoveEmptyParameter(func, param->getFunctionScopeIndex(), has_previous,
+                             edits);
+        continue;
+      }
+    }
+    has_previous = true;
     for (const auto* attr : param->attrs()) {
       if (IsTapaDeclAttr(attr)) lowered.push_back(attr->getRange());
     }
   }
   RemoveLoweredAttrs(edits, std::move(lowered));
-}
-
-void RewriteDeclaration(const clang::FunctionDecl* func, EditSink& edits) {
-  for (const auto* attr : func->specific_attrs<clang::TapaPipelineAttr>()) {
-    ReportCustomDiag(func->getASTContext(), clang::DiagnosticsEngine::Error,
-                     attr->getRange().getBegin(),
-                     "[[tapa::%0]] on a function declaration: the pragma "
-                     "lowers into the body, so put it on the definition")
-        .AddString(attr->getSpelling());
-  }
-  RemoveSignatureAttrs(func, edits);
 }
 
 // Only retained bodies still have an insertion point at their opening brace.
@@ -398,11 +409,12 @@ const Backend& BackendFor(SynthTarget target, const Backends& backends) {
   return backends.hls;
 }
 
-std::string CaptureStub(const clang::FunctionDecl* func,
-                        clang::SourceLocation begin, EditSink& edits) {
+std::string CaptureStub(const TaskModel& task, clang::SourceLocation begin,
+                        EditSink& edits) {
+  const auto* func = task.def;
   // The declaration stub has no body to hold pragmas. Consume its
   // signature attributes before copying the text shared by both branches.
-  RemoveSignatureAttrs(func, edits);
+  CleanSignature(func, edits, &task);
   clang::SourceLocation end = func->getBody()->getBeginLoc();
   if (end.isMacroID()) {
     // The body is spelled by a macro invocation; the signature text ends
@@ -471,8 +483,7 @@ std::string GuardClosing(const std::string& fallback) {
 template <typename Variants, typename Rewrite>
 void GuardVariants(TreeSession& session, const std::vector<SkippedAttr>& attrs,
                    clang::SourceRange definition, const Variants& variants,
-                   const Rewrite& rewrite,
-                   const clang::FunctionDecl* task = nullptr) {
+                   const Rewrite& rewrite, const TaskModel* task = nullptr) {
   auto& edits = session.edits();
   // Rewrite the entire spelled range once, including a macro spelling the
   // body. Each variant and the stub compose their own edits independently.
@@ -497,7 +508,7 @@ void GuardVariants(TreeSession& session, const std::vector<SkippedAttr>& attrs,
   std::string guarded, fallback;
   if (task != nullptr) {
     fallback = render([&](EditSink& sink) {
-      return CaptureStub(task, source.getBegin(), sink);
+      return CaptureStub(*task, source.getBegin(), sink);
     });
   }
   for (const auto& entry : variants) {
@@ -524,7 +535,7 @@ void RewriteHelper(const clang::FunctionDecl* func, const Backend& backend,
   sink.Describe("helper function '" + func->getNameAsString() + "'");
   const bool keep_body = backend.RewriteHelperFunc(func, sink);
   if (keep_body) LowerSignaturePragmas(func, backend, sink, params_first);
-  RemoveSignatureAttrs(func, sink);
+  CleanSignature(func, sink);
   LowerAttrs(func->getBody(), backend, sink, keep_body);
 }
 
@@ -585,7 +596,7 @@ void RewriteTreeFiles(const Program& program, SynthTarget default_target,
     if (!model.is_template_spec) {
       backend.RewriteSignature(model, model.name == program.top, edits);
     }
-    const auto stub = CaptureStub(model.def, definition.getBegin(), edits);
+    const auto stub = CaptureStub(model, definition.getBegin(), edits);
     const std::string construct = "definition of task '" + model.name + "'";
     if (!session.InsertGuardOpening(definition, GuardOpening(defines),
                                     construct)) {
@@ -613,14 +624,14 @@ void RewriteTreeFiles(const Program& program, SynthTarget default_target,
         session, attrs, definition, variants,
         [&](const TaskModel& model, EditSink& sink) {
           const auto& backend = BackendFor(model.target, backends);
-          RemoveSignatureAttrs(model.def, sink);
+          CleanSignature(model.def, sink, &model);
           if (model.name == program.top && model.target != SynthTarget::kAie) {
             backend.RewritePlKernel(model, sink);
           } else {
             rewrite_task(model, backend, sink);
           }
         },
-        task.def);
+        &task);
   };
 
   // Own the whole redeclaration chain once, including in a TU that
@@ -634,7 +645,7 @@ void RewriteTreeFiles(const Program& program, SynthTarget default_target,
       if (decl->isThisDeclarationADefinition()) continue;
       edits.Describe("declaration of task '" + model.name + "'");
       RemoveInline(decl, edits);
-      RewriteDeclaration(decl, edits);
+      CleanSignature(decl, edits, &model);
     }
     if (!model.def->isThisDeclarationADefinition()) {
       backend.RewriteSignature(model, name == program.top, edits);
@@ -661,14 +672,20 @@ void RewriteTreeFiles(const Program& program, SynthTarget default_target,
     if (plain_tasks.count(canonical)) continue;
     const auto spec = specs.find(canonical);
     // A primary template selected by a specialization keeps its signature.
-    const auto other = program.other_uppers.find(canonical);
-    if (spec == specs.end() && other != program.other_uppers.end() &&
-        func == other->second.def) {
-      edits.Describe("unreachable task '" + func->getNameAsString() + "'");
-      shared.RewriteSignature(other->second, /*is_top=*/false, edits);
+    if (const auto other = program.other_uppers.find(canonical);
+        spec == specs.end() && other != program.other_uppers.end()) {
+      const auto& model = other->second;
+      if (func == model.def) {
+        edits.Describe("unreachable task '" + func->getNameAsString() + "'");
+        shared.RewriteSignature(model, /*is_top=*/false, edits);
+      }
+      CleanSignature(func, edits, &model);
+      if (func->isThisDeclarationADefinition())
+        shared.StripOtherTask(func, edits);
+      continue;
     }
     if (!func->isThisDeclarationADefinition()) {
-      RewriteDeclaration(func, edits);
+      CleanSignature(func, edits);
       continue;
     }
     if (spec != specs.end() &&
@@ -677,7 +694,7 @@ void RewriteTreeFiles(const Program& program, SynthTarget default_target,
       // shell, so the specialization keeps its signature -- one rewritten
       // would specialize nothing -- and gives up its body.
       edits.Describe("upper task '" + spec->second.front()->name + "'");
-      RemoveSignatureAttrs(func, edits);
+      CleanSignature(func, edits);
       shared.StripOtherTask(func, edits);
     } else if (spec != specs.end()) {
       std::map<SynthTarget, std::vector<const TaskModel*>> by_target;
@@ -703,9 +720,6 @@ void RewriteTreeFiles(const Program& program, SynthTarget default_target,
       } else {
         guard_mixed_task(variants);
       }
-    } else if (other != program.other_uppers.end()) {
-      RemoveSignatureAttrs(func, edits);
-      shared.StripOtherTask(func, edits);
     } else if (guards.size() > 1) {
       const auto begin =
           edits.getSourceMgr().getExpansionLoc(func->getBeginLoc());

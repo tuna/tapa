@@ -4,11 +4,13 @@
 #include <string>
 
 #include "clang/AST/Stmt.h"
+#include "clang/AST/TypeLoc.h"
 #include "clang/Basic/TokenKinds.h"
 #include "edit_sink.h"
 
 #include "conventions.h"
 #include "frontend/classify.h"
+#include "frontend/diag.h"
 #include "frontend/type_args.h"
 
 namespace tapa::cc {
@@ -115,6 +117,46 @@ clang::SourceLocation AttributeListBegin(const clang::Attr& attr,
     if (depth) --depth;
   }
   return begin;
+}
+
+void RemoveEmptyParameter(const clang::FunctionDecl* decl, unsigned index,
+                          bool has_previous, EditSink& edits) {
+  namespace tok = clang::tok;
+  const auto& sm = edits.getSourceMgr();
+  const auto loc = decl->getParamDecl(index)->getBeginLoc();
+  const auto tokens = edits.TokensAt(loc, /*expanded=*/true);
+  // The separator precedes the next declarator and any attributes on it.
+  // Start at the AST anchor so commas in types and defaults never count.
+  const auto boundary = [&](unsigned i) {
+    if (i == decl->getNumParams())
+      return TokenIndex(sm, tokens, decl->getFunctionTypeLoc().getRParenLoc());
+    auto at = TokenIndex(sm, tokens, decl->getParamDecl(i)->getBeginLoc());
+    if (at == tokens.size()) return at;
+    unsigned depth = 0;
+    while (at > 0) {
+      const auto kind = tokens[--at].kind();
+      if (!depth && (kind == tok::comma || kind == tok::l_paren)) return at;
+      if (kind == tok::r_paren || kind == tok::r_square) ++depth;
+      if (depth && (kind == tok::l_paren || kind == tok::l_square)) --depth;
+    }
+    return tokens.size();
+  };
+  size_t first = boundary(index), end = boundary(index + 1);
+  if (first >= end || end == tokens.size()) {
+    ReportCustomDiag(decl->getASTContext(), clang::DiagnosticsEngine::Error,
+                     loc,
+                     "cannot locate the delimiters of an empty task parameter");
+    return;
+  }
+  // Leading empty parameters each consume the following comma. Once a
+  // parameter survives, every empty parameter takes its preceding comma.
+  if (!has_previous) {
+    ++first;
+    if (tokens[end].kind() == tok::comma) ++end;
+  }
+  // A macro can provide just the type, the separator or several parameters.
+  for (const auto& token : tokens.slice(first, end - first))
+    edits.RemoveText(clang::SourceRange(token.location()));
 }
 
 void RemoveInline(const clang::FunctionDecl* func, EditSink& edits) {

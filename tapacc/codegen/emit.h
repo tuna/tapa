@@ -39,6 +39,10 @@ void AddPragmaToBody(EditSink& edits, const clang::Stmt* body,
 void AddPragmaAfterStmt(EditSink& edits, const clang::Stmt* stmt,
                         const std::string& pragma);
 
+// A zero-lane expansion contributes no argument or separator to the shell.
+void RemoveEmptyParameter(const clang::FunctionDecl* decl, unsigned index,
+                          bool has_previous, EditSink& edits);
+
 // Vitis HLS rejects `inline` on task functions; strips the keyword
 // from this declaration's spelling (call for every redeclaration).
 void RemoveInline(const clang::FunctionDecl* func, EditSink& edits);
