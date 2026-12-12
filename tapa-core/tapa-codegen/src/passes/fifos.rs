@@ -15,8 +15,7 @@ use super::frames::{
     FrameChannel,
 };
 use tapa_protocol::{
-    stream_port_direction, PortDir, FIFO_READ_PORTS, FIFO_WRITE_PORTS, HANDSHAKE_CLK,
-    HANDSHAKE_RST, ISTREAM_SUFFIXES, OSTREAM_SUFFIXES, STREAM_DATA_SUFFIXES,
+    stream_ports, PortDir, StreamPort, HANDSHAKE_CLK, HANDSHAKE_RST, ISTREAM_PORTS, OSTREAM_PORTS,
 };
 use tapa_rtl::builder::{ContinuousAssign, Expr, ModuleInstance, ParamArg, PortArg};
 use tapa_rtl::module::sanitize_array_name;
@@ -74,16 +73,18 @@ fn fifo_port_args(name: &str) -> Vec<PortArg> {
         PortArg::new("clk", Expr::ident(HANDSHAKE_CLK)),
         PortArg::new("reset", Expr::ident(HANDSHAKE_RST)),
     ];
-    // `if_*` module ports strip the `if` prefix to name the wire; the `_ce`
-    // enables are tied high.
-    for port_name in FIFO_READ_PORTS.iter().chain(FIFO_WRITE_PORTS) {
-        let wire_suffix = port_name.strip_prefix("if").unwrap_or(port_name);
-        let expr = if *port_name == "if_read_ce" || *port_name == "if_write_ce" {
-            Expr::lit("1'b1")
-        } else {
-            Expr::ident(format!("{name}{wire_suffix}"))
-        };
-        ports.push(PortArg::new(*port_name, expr));
+    for (pins, enable) in [
+        (ISTREAM_PORTS, "if_read_ce"),
+        (OSTREAM_PORTS, "if_write_ce"),
+    ] {
+        ports.extend(pins.iter().map(|pin| {
+            let suffix = pin.suffix;
+            PortArg::new(
+                format!("if{suffix}"),
+                Expr::ident(format!("{name}{suffix}")),
+            )
+        }));
+        ports.push(PortArg::new(enable, Expr::lit("1'b1")));
     }
     ports
 }
@@ -135,10 +136,10 @@ fn build_axis_adapter(
     tlast: Option<Expr>,
 ) -> ModuleInstance {
     let fifo_name = sanitize_array_name(fifo_name);
-    let (module_name, axis_side, stream_side, suffixes) = if is_input {
-        ("axis_to_stream_adapter", "s", "m", ISTREAM_SUFFIXES)
+    let (module_name, axis_side, stream_side) = if is_input {
+        ("axis_to_stream_adapter", "s", "m")
     } else {
-        ("stream_to_axis_adapter", "m", "s", OSTREAM_SUFFIXES)
+        ("stream_to_axis_adapter", "m", "s")
     };
     let instance_name = format!("tapa_axis_{fifo_name}");
     let mut ports = vec![
@@ -153,7 +154,8 @@ fn build_axis_adapter(
         pin("tready", wire("TREADY")),
         pin("tlast", tlast.unwrap_or_else(|| wire("TLAST"))),
     ];
-    let stream = suffixes.iter().map(|suffix| {
+    let stream = stream_ports(!is_input).iter().map(|pin| {
+        let suffix = pin.suffix;
         PortArg::new(
             format!("{stream_side}_stream{suffix}"),
             Expr::ident(format!("{fifo_name}{suffix}")),
@@ -179,16 +181,11 @@ fn build_axis_adapter(
 /// from the AI Engine, `{name}_din/_full_n/_write` toward it.
 pub(super) fn add_plio_adapter(mm: &mut MutableModule, name: &str, width: u32, from_aie: bool) {
     let name = sanitize_array_name(name);
-    let suffixes = if from_aie {
-        ISTREAM_SUFFIXES
-    } else {
-        OSTREAM_SUFFIXES
-    };
     declare_stream_wires(
         mm,
         &name,
         tapa_protocol::stream_data_wire_width(width).expect("ring PLIO width is at most 512 bits"),
-        suffixes,
+        stream_ports(!from_aie),
     );
     add_axis_adapter(mm, &name, width, from_aie, true);
 }
@@ -324,9 +321,9 @@ fn resolve_fifo_width(
 ) -> Result<u32, CodegenError> {
     let rtl = modules.get(&producer.reference.0).and_then(|module| {
         let header = &module.inner;
+        let data = [OSTREAM_PORTS[0].suffix, ISTREAM_PORTS[0].suffix];
         if let Some(binding) = producer.binding {
-            ["_din", "_dout"]
-                .into_iter()
+            data.into_iter()
                 .find_map(|suffix| header.get_port_of(binding.port_name, suffix)?.bit_width())
         } else {
             // Incomplete external topology may lack a logical port. Use
@@ -334,11 +331,7 @@ fn resolve_fifo_width(
             header
                 .ports
                 .iter()
-                .filter(|port| {
-                    STREAM_DATA_SUFFIXES
-                        .iter()
-                        .any(|suffix| port.name.ends_with(suffix))
-                })
+                .filter(|port| data.iter().any(|suffix| port.name.ends_with(suffix)))
                 .find_map(tapa_rtl::port::Port::bit_width)
         }
     });
@@ -360,15 +353,11 @@ pub(super) fn declare_stream_wires(
     mm: &mut MutableModule,
     name: &str,
     width: u32,
-    suffixes: &[&str],
+    pins: &[StreamPort],
 ) {
-    for suffix in suffixes {
-        let bits = if STREAM_DATA_SUFFIXES.contains(suffix) {
-            width
-        } else {
-            1
-        };
-        let _ = mm.add_signal(super::width_wire(&format!("{name}{suffix}"), bits));
+    for pin in pins {
+        let name = format!("{name}{}", pin.suffix);
+        let _ = mm.add_signal(super::width_wire(&name, pin.width(width)));
     }
 }
 
@@ -398,8 +387,8 @@ pub(super) fn connect_fifos(
         };
         if let Some(width) = width {
             if let Some(mm) = module.as_deref_mut() {
-                declare_stream_wires(mm, &base, width, ISTREAM_SUFFIXES);
-                declare_stream_wires(mm, &base, width, OSTREAM_SUFFIXES);
+                declare_stream_wires(mm, &base, width, ISTREAM_PORTS);
+                declare_stream_wires(mm, &base, width, OSTREAM_PORTS);
             }
             continue;
         }
@@ -442,13 +431,10 @@ pub(super) fn connect_fifos(
 
 /// Bridge canonical FIFO wire names to the spelling used in this HLS header.
 fn connect_external(mm: &mut MutableModule, name: &str, base: &str, width: u32, input: bool) {
-    let suffixes = if input {
-        ISTREAM_SUFFIXES
-    } else {
-        OSTREAM_SUFFIXES
-    };
-    declare_stream_wires(mm, base, width, suffixes);
-    for suffix in suffixes {
+    let pins = stream_ports(!input);
+    declare_stream_wires(mm, base, width, pins);
+    for pin in pins {
+        let suffix = pin.suffix;
         let canonical = format!("{base}{suffix}");
         let Some(port) = mm.inner.get_port_of(name, suffix) else {
             continue;
@@ -458,7 +444,7 @@ fn connect_external(mm: &mut MutableModule, name: &str, base: &str, width: u32, 
         }
         let parent = Expr::ident(&port.name);
         let internal = Expr::ident(canonical);
-        mm.add_assign(if stream_port_direction(suffix) == Some(PortDir::Input) {
+        mm.add_assign(if pin.direction == PortDir::Input {
             ContinuousAssign::new(internal, parent)
         } else {
             ContinuousAssign::new(parent, internal)

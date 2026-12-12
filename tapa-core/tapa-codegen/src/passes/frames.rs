@@ -18,8 +18,8 @@ use tapa_ir::interconnect::EndpointRole;
 use tapa_ir::port::ArgCategory;
 use tapa_ir::{frame_channel_half_instance_names, InterconnectDefinition, Task, TaskGraph};
 use tapa_protocol::{
-    frame_signal_width, frame_signals, FrameSignal, PortDir, FRAME_BANK_BITS, HANDSHAKE_CLK,
-    HANDSHAKE_RST, ISTREAM_SUFFIXES, OSTREAM_SUFFIXES,
+    frame_signal_width, frame_signals, stream_ports, FrameSignal, PortDir, StreamPort,
+    FRAME_BANK_BITS, HANDSHAKE_CLK, HANDSHAKE_RST, ISTREAM_PORTS, OSTREAM_PORTS,
 };
 use tapa_rtl::builder::{ContinuousAssign, Expr, ModuleInstance, ParamArg, PortArg};
 use tapa_rtl::module::sanitize_array_name;
@@ -172,9 +172,9 @@ pub(super) fn build_frame_channel_instance(
         PortArg::new("clk", Expr::ident(HANDSHAKE_CLK)),
         PortArg::new("reset", Expr::ident(HANDSHAKE_RST)),
     ];
-    for (view, cat, stream_suffixes) in [
-        (views[0], ArgCategory::Oframes, OSTREAM_SUFFIXES),
-        (views[1], ArgCategory::Iframes, ISTREAM_SUFFIXES),
+    for (view, cat) in [
+        (views[0], ArgCategory::Oframes),
+        (views[1], ArgCategory::Iframes),
     ] {
         let side = if cat.is_output_stream() { "w" } else { "r" };
         for &(suffix, dir, _) in frame_signals(cat.is_output_stream()) {
@@ -191,14 +191,15 @@ pub(super) fn build_frame_channel_instance(
             };
             ports.push(PortArg::new(port, connection));
         }
-        for suffix in stream_suffixes {
+        for pin in stream_ports(cat.is_output_stream()) {
+            let suffix = pin.suffix;
             let port = format!("if{suffix}");
             if !view {
                 ports.push(PortArg::new(
                     port,
                     Expr::ident(format!("{elements}{suffix}")),
                 ));
-            } else if matches!(*suffix, "_din" | "_write" | "_read") {
+            } else if pin.direction == PortDir::Output {
                 ports.push(PortArg::new(port, Expr::lit("'d0")));
             }
         }
@@ -226,24 +227,16 @@ pub(super) fn declare_frame_channel_wires(
     split: bool,
 ) {
     let base = sanitize_array_name(name);
-    let elements = |mm: &mut MutableModule, wires: &str, suffixes: &[&str]| {
-        super::fifos::declare_stream_wires(mm, wires, channel.copy_width, suffixes);
+    let elements = |mm: &mut MutableModule, wires: &str, pins: &[StreamPort]| {
+        super::fifos::declare_stream_wires(mm, wires, channel.copy_width, pins);
     };
-    for (view, cat, stream_suffixes) in [
-        (
-            channel.shape.producer_view,
-            ArgCategory::Oframes,
-            OSTREAM_SUFFIXES,
-        ),
-        (
-            channel.shape.consumer_view,
-            ArgCategory::Iframes,
-            ISTREAM_SUFFIXES,
-        ),
+    for (view, cat) in [
+        (channel.shape.producer_view, ArgCategory::Oframes),
+        (channel.shape.consumer_view, ArgCategory::Iframes),
     ] {
         if !view {
             if !split {
-                elements(mm, &base, stream_suffixes);
+                elements(mm, &base, stream_ports(cat.is_output_stream()));
             }
             continue;
         }
@@ -260,15 +253,15 @@ pub(super) fn declare_frame_channel_wires(
     if !split {
         return;
     }
-    elements(mm, &base, OSTREAM_SUFFIXES);
-    elements(mm, &base, ISTREAM_SUFFIXES);
+    elements(mm, &base, OSTREAM_PORTS);
+    elements(mm, &base, ISTREAM_PORTS);
     for part in channel.parts(true) {
         let (_, _, half) = layout(name, channel, part);
         if part == Part::Send {
-            elements(mm, &half, ISTREAM_SUFFIXES);
+            elements(mm, &half, ISTREAM_PORTS);
             join_streams(mm, &half, &base);
         } else {
-            elements(mm, &half, OSTREAM_SUFFIXES);
+            elements(mm, &half, OSTREAM_PORTS);
             join_streams(mm, &base, &half);
         }
     }
@@ -316,18 +309,13 @@ pub(super) fn thread_views(graph: &TaskGraph, mm: &mut MutableModule, task: &Tas
 }
 
 fn thread_view(mm: &mut MutableModule, name: &str, port: &tapa_ir::Port, frame: u32) {
-    let suffixes = if port.cat.is_input_stream() {
-        ISTREAM_SUFFIXES
-    } else {
-        OSTREAM_SUFFIXES
-    };
-    let data = suffixes
+    let data = stream_ports(port.cat.is_output_stream())
         .iter()
-        .filter_map(|suffix| mm.inner.get_port_of(name, suffix))
+        .filter_map(|pin| mm.inner.get_port_of(name, pin.suffix))
         .map(|port| port.name.clone());
-    let peek = ISTREAM_SUFFIXES
+    let peek = ISTREAM_PORTS
         .iter()
-        .copied()
+        .map(|pin| pin.suffix)
         .chain([""])
         .filter_map(|suffix| super::resolve_peek_port_name(&mm.inner, name, suffix));
     let stale: Vec<_> = data.chain(peek).collect();

@@ -121,9 +121,9 @@ impl VerilogModule {
 /// An explicit declaration or an ordinary stream pin wins over a peek alias.
 #[must_use]
 pub fn is_input_peek_port(task: &tapa_ir::Task, pin: &str) -> bool {
-    let Some(stem) = tapa_protocol::ISTREAM_SUFFIXES
+    let Some(stem) = tapa_protocol::ISTREAM_PORTS
         .iter()
-        .find_map(|suffix| pin.strip_suffix(suffix))
+        .find_map(|port| pin.strip_suffix(port.suffix))
     else {
         return false;
     };

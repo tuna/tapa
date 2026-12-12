@@ -6,8 +6,8 @@ use std::collections::BTreeMap;
 use tapa_ir::port::ArgCategory;
 use tapa_ir::Arg;
 use tapa_protocol::{
-    frame_signals, m_axi_compact_ports, stream_port_name, HANDSHAKE_CLK, HANDSHAKE_RST_N,
-    ISTREAM_SUFFIXES, OSTREAM_SUFFIXES,
+    frame_signals, m_axi_compact_ports, stream_port_name, stream_ports, PortDir, HANDSHAKE_CLK,
+    HANDSHAKE_RST_N,
 };
 use tapa_rtl::builder::{Expr, ModuleInstance, PortArg};
 use tapa_rtl::module::sanitize_array_name;
@@ -218,12 +218,8 @@ fn add_stream_portargs(
     }
 
     let peek_port = |suffix: &str| resolve_peek_port_name(child_rtl?, child, suffix);
-    let suffixes = if output {
-        OSTREAM_SUFFIXES
-    } else {
-        ISTREAM_SUFFIXES
-    };
-    for &suffix in suffixes {
+    for pin in stream_ports(output) {
+        let suffix = pin.suffix;
         let signal = match source {
             StreamSource::Fifo => format!("{base}{suffix}"),
             StreamSource::Kernel(module) | StreamSource::Forwarded(module) => {
@@ -234,7 +230,7 @@ fn add_stream_portargs(
             resolve_stream_port(child_rtl, child, suffix),
             Expr::ident(&signal),
         ));
-        if !output && matches!(suffix, "_dout" | "_empty_n") {
+        if !output && pin.direction == PortDir::Input {
             if let Some(port) = peek_port(suffix) {
                 let peek = match source {
                     StreamSource::Forwarded(module) => {

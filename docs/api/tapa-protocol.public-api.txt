@@ -195,10 +195,48 @@ impl<T> core::clone::CloneToUninit for tapa_protocol::AxiPort where T: core::clo
 pub unsafe fn tapa_protocol::AxiPort::clone_to_uninit(&self, *mut u8)
 impl<T> core::convert::From<T> for tapa_protocol::AxiPort
 pub fn tapa_protocol::AxiPort::from(T) -> T
+pub struct tapa_protocol::StreamPort
+pub tapa_protocol::StreamPort::direction: tapa_protocol::PortDir
+pub tapa_protocol::StreamPort::is_data: bool
+pub tapa_protocol::StreamPort::suffix: &'static str
+impl tapa_protocol::StreamPort
+pub const fn tapa_protocol::StreamPort::width(self, u32) -> u32
+impl core::clone::Clone for tapa_protocol::StreamPort
+pub fn tapa_protocol::StreamPort::clone(&self) -> tapa_protocol::StreamPort
+impl core::fmt::Debug for tapa_protocol::StreamPort
+pub fn tapa_protocol::StreamPort::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for tapa_protocol::StreamPort
+impl core::marker::Freeze for tapa_protocol::StreamPort
+impl core::marker::Send for tapa_protocol::StreamPort
+impl core::marker::Sync for tapa_protocol::StreamPort
+impl core::marker::Unpin for tapa_protocol::StreamPort
+impl core::marker::UnsafeUnpin for tapa_protocol::StreamPort
+impl core::panic::unwind_safe::RefUnwindSafe for tapa_protocol::StreamPort
+impl core::panic::unwind_safe::UnwindSafe for tapa_protocol::StreamPort
+impl<T, U> core::convert::Into<U> for tapa_protocol::StreamPort where U: core::convert::From<T>
+pub fn tapa_protocol::StreamPort::into(self) -> U
+impl<T, U> core::convert::TryFrom<U> for tapa_protocol::StreamPort where U: core::convert::Into<T>
+pub type tapa_protocol::StreamPort::Error = core::convert::Infallible
+pub fn tapa_protocol::StreamPort::try_from(U) -> core::result::Result<T, <T as core::convert::TryFrom<U>>::Error>
+impl<T, U> core::convert::TryInto<U> for tapa_protocol::StreamPort where U: core::convert::TryFrom<T>
+pub type tapa_protocol::StreamPort::Error = <U as core::convert::TryFrom<T>>::Error
+pub fn tapa_protocol::StreamPort::try_into(self) -> core::result::Result<U, <U as core::convert::TryFrom<T>>::Error>
+impl<T> alloc::borrow::ToOwned for tapa_protocol::StreamPort where T: core::clone::Clone
+pub type tapa_protocol::StreamPort::Owned = T
+pub fn tapa_protocol::StreamPort::clone_into(&self, &mut T)
+pub fn tapa_protocol::StreamPort::to_owned(&self) -> T
+impl<T> core::any::Any for tapa_protocol::StreamPort where T: 'static + ?core::marker::Sized
+pub fn tapa_protocol::StreamPort::type_id(&self) -> core::any::TypeId
+impl<T> core::borrow::Borrow<T> for tapa_protocol::StreamPort where T: ?core::marker::Sized
+pub fn tapa_protocol::StreamPort::borrow(&self) -> &T
+impl<T> core::borrow::BorrowMut<T> for tapa_protocol::StreamPort where T: ?core::marker::Sized
+pub fn tapa_protocol::StreamPort::borrow_mut(&mut self) -> &mut T
+impl<T> core::clone::CloneToUninit for tapa_protocol::StreamPort where T: core::clone::Clone
+pub unsafe fn tapa_protocol::StreamPort::clone_to_uninit(&self, *mut u8)
+impl<T> core::convert::From<T> for tapa_protocol::StreamPort
+pub fn tapa_protocol::StreamPort::from(T) -> T
 pub const tapa_protocol::AXI_ADDR_WIDTH: u32
 pub const tapa_protocol::AXI_ID_WIDTH: u32
-pub const tapa_protocol::FIFO_READ_PORTS: &[&str]
-pub const tapa_protocol::FIFO_WRITE_PORTS: &[&str]
 pub const tapa_protocol::FRAME_BANK_BITS: u32
 pub const tapa_protocol::HANDSHAKE_CLK: &str
 pub const tapa_protocol::HANDSHAKE_DONE: &str
@@ -212,11 +250,10 @@ pub const tapa_protocol::HLS_FSM_CS: &str
 pub const tapa_protocol::HLS_FSM_NS: &str
 pub const tapa_protocol::HLS_FSM_STATE_PREFIX: &str
 pub const tapa_protocol::HLS_RST_INV: &str
-pub const tapa_protocol::ISTREAM_SUFFIXES: &[&str]
+pub const tapa_protocol::ISTREAM_PORTS: &[tapa_protocol::StreamPort; 3]
 pub const tapa_protocol::M_AXI_MAX_OUTSTANDING: u32
 pub const tapa_protocol::M_AXI_PREFIX: &str
-pub const tapa_protocol::OSTREAM_SUFFIXES: &[&str]
-pub const tapa_protocol::STREAM_DATA_SUFFIXES: &[&str]
+pub const tapa_protocol::OSTREAM_PORTS: &[tapa_protocol::StreamPort; 3]
 pub const tapa_protocol::S_AXI_LITE_CTRL_PORTS: &[&str]
 pub const tapa_protocol::S_AXI_NAME: &str
 pub fn tapa_protocol::axi_subport_from_suffix(&str) -> &str
@@ -236,3 +273,4 @@ pub const fn tapa_protocol::stream_data_wire_width(u32) -> core::option::Option<
 pub fn tapa_protocol::stream_peek_port_name(&str, &str) -> alloc::string::String
 pub fn tapa_protocol::stream_port_direction(&str) -> core::option::Option<tapa_protocol::PortDir>
 pub fn tapa_protocol::stream_port_name(&str, &str) -> alloc::string::String
+pub const fn tapa_protocol::stream_ports(bool) -> &'static [tapa_protocol::StreamPort; 3]

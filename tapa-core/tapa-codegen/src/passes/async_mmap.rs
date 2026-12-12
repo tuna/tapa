@@ -9,8 +9,8 @@ use std::collections::BTreeSet;
 use tapa_ir::ArgCategory;
 use tapa_ir::AxiChannel::{self, ReadAddress, ReadData, WriteAddress, WriteData, WriteResponse};
 use tapa_protocol::{
-    m_axi_compact_suffixes, stream_port_direction, PortDir, AXI_ADDR_WIDTH, AXI_ID_WIDTH,
-    HANDSHAKE_CLK, ISTREAM_SUFFIXES, M_AXI_PREFIX, OSTREAM_SUFFIXES, STREAM_DATA_SUFFIXES,
+    m_axi_compact_suffixes, stream_ports, PortDir, StreamPort, AXI_ADDR_WIDTH, AXI_ID_WIDTH,
+    HANDSHAKE_CLK, M_AXI_PREFIX,
 };
 use tapa_rtl::builder::{Expr, ModuleInstance, ParamArg, PortArg};
 use tapa_rtl::module::sanitize_array_name;
@@ -54,14 +54,6 @@ impl EnabledAxiDirections {
     }
 }
 
-fn suffixes(channel: AxiChannel) -> &'static [&'static str] {
-    if channel.flows_to_memory() {
-        OSTREAM_SUFFIXES
-    } else {
-        ISTREAM_SUFFIXES
-    }
-}
-
 fn signal_name(base: &str, channel: AxiChannel, suffix: &str) -> String {
     let suffix = suffix.trim_start_matches('_');
     format!(
@@ -72,13 +64,13 @@ fn signal_name(base: &str, channel: AxiChannel, suffix: &str) -> String {
 }
 
 /// The bridge and its user have opposite FIFO port directions.
-fn fifo_portargs(mut connect: impl FnMut(AxiChannel, &str) -> Expr) -> Vec<PortArg> {
+fn fifo_portargs(mut connect: impl FnMut(AxiChannel, &StreamPort) -> Expr) -> Vec<PortArg> {
     let mut ports = Vec::new();
     for channel in fifo_channels() {
-        for &suffix in suffixes(channel) {
+        for pin in stream_ports(channel.flows_to_memory()) {
             ports.push(PortArg::new(
-                format!("{}{suffix}", fifo_tag(channel)),
-                connect(channel, suffix),
+                format!("{}{}", fifo_tag(channel), pin.suffix),
+                connect(channel, pin),
             ));
         }
     }
@@ -206,14 +198,15 @@ impl Bridge {
             };
             let address = matches!(channel, ReadAddress | WriteAddress);
             let mut live = true;
-            for &suffix in suffixes(channel) {
+            for pin in stream_ports(channel.flows_to_memory()) {
+                let suffix = pin.suffix;
                 let Some((_, first)) = matching(suffix).next() else {
                     continue;
                 };
                 channels.insert(channel);
                 // A burst request carries {count, address}. Older HLS
                 // modules use a single address instead.
-                if address && suffix == "_din" {
+                if address && pin.is_data {
                     request_width =
                         request_width.max(first.bit_width_with_parameters(&module.parameters));
                 }
@@ -222,16 +215,16 @@ impl Bridge {
                 let mut primary = matching(suffix)
                     .filter(|(tail, _)| !tail.starts_with("_peek"))
                     .peekable();
-                if let Some((_, pin)) = primary.peek() {
-                    connect(&pin.name, channel, suffix);
+                if let Some((_, port)) = primary.peek() {
+                    connect(&port.name, channel, suffix);
                     // Prune only when every activity output is proven zero.
                     // A missing or ambiguous activity pin keeps this group live.
-                    if matches!(suffix, "_write" | "_read") {
+                    if !pin.is_data && pin.direction == PortDir::Output {
                         let zero = module.unconditionally_zero_driven_names();
                         live = primary.any(|(_, pin)| !zero.contains(&pin.name));
                     }
                 }
-                if matches!(suffix, "_dout" | "_empty_n") {
+                if !channel.flows_to_memory() && pin.direction == PortDir::Input {
                     if let Some((_, pin)) =
                         matching(suffix).find(|(tail, _)| tail.starts_with("_peek"))
                     {
@@ -281,10 +274,10 @@ impl Bridge {
     }
 
     pub(super) fn user_portargs(&self, base: &str) -> Vec<PortArg> {
-        fifo_portargs(|channel, suffix| {
+        fifo_portargs(|channel, pin| {
             if self.channels.contains(&channel) {
-                Expr::ident(signal_name(base, channel, suffix))
-            } else if stream_port_direction(suffix) == Some(PortDir::Input) {
+                Expr::ident(signal_name(base, channel, pin.suffix))
+            } else if pin.direction == PortDir::Input {
                 Expr::lit("'d0")
             } else {
                 Expr::lit("")
@@ -302,14 +295,9 @@ impl Bridge {
                     .expect("byte-aligned width fits the EoT bit"),
                 WriteResponse => 8,
             };
-            for &suffix in suffixes(channel) {
-                let bits = if STREAM_DATA_SUFFIXES.contains(&suffix) {
-                    width
-                } else {
-                    1
-                };
-                let name = signal_name(base, channel, suffix);
-                let _ = module.add_signal(super::width_wire(&name, bits));
+            for pin in stream_ports(channel.flows_to_memory()) {
+                let name = signal_name(base, channel, pin.suffix);
+                let _ = module.add_signal(super::width_wire(&name, pin.width(width)));
             }
         }
     }
@@ -376,15 +364,15 @@ impl Bridge {
             }
         }
 
-        ports.extend(fifo_portargs(|channel, suffix| {
+        ports.extend(fifo_portargs(|channel, pin| {
             if self.channels.contains(&channel) {
-                bridge_connection_expr(bridge_base, channel, suffix, data_width)
+                bridge_connection_expr(bridge_base, channel, pin.suffix, data_width)
+            } else if pin.direction == PortDir::Input {
+                Expr::lit("")
+            } else if pin.is_data {
+                Expr::lit("'d0")
             } else {
-                match suffix {
-                    "_read" | "_write" => Expr::lit("1'b0"),
-                    "_din" => Expr::lit("'d0"),
-                    _ => Expr::lit(""),
-                }
+                Expr::lit("1'b0")
             }
         }));
         ModuleInstance::new("async_mmap", instance_name)

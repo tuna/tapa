@@ -4,8 +4,8 @@ use tapa_ir::port::ArgCategory;
 use tapa_ir::{AxiChannel, Target, Task};
 use tapa_protocol::{
     frame_signal_width, frame_signals, stream_data_wire_width, stream_peek_port_name,
-    stream_port_direction, stream_port_name, AXI_ADDR_WIDTH, AXI_ID_WIDTH, HANDSHAKE_CLK,
-    HANDSHAKE_RST_N, HANDSHAKE_START, ISTREAM_SUFFIXES, OSTREAM_SUFFIXES, STREAM_DATA_SUFFIXES,
+    stream_port_name, stream_ports, AXI_ADDR_WIDTH, AXI_ID_WIDTH, HANDSHAKE_CLK, HANDSHAKE_RST_N,
+    HANDSHAKE_START,
 };
 use tapa_rtl::module::sanitize_array_name;
 use tapa_rtl::mutation::simple_port;
@@ -17,25 +17,14 @@ use crate::passes::{async_mmap, port_with_width};
 /// Input streams carry a second FIFO interface for peek. An output's
 /// extra input is either its peek value or an async address offset.
 fn add_stream_ports(ports: &mut Vec<Port>, name: &str, extra: &str, writes: bool, width: u32) {
-    let suffixes = if writes {
-        OSTREAM_SUFFIXES
-    } else {
-        ISTREAM_SUFFIXES
-    };
     let mut add_fifo = |base: &str| {
-        for &suffix in suffixes {
-            let direction = stream_port_direction(suffix).expect("protocol stream suffix");
-            let bits = if STREAM_DATA_SUFFIXES.contains(&suffix) {
-                width
-            } else {
-                1
-            };
-            ports.push(port_with_width(
-                format!("{base}{suffix}"),
-                direction.into(),
-                bits,
-            ));
-        }
+        ports.extend(stream_ports(writes).iter().map(|pin| {
+            port_with_width(
+                format!("{base}{}", pin.suffix),
+                pin.direction.into(),
+                pin.width(width),
+            )
+        }));
     };
     add_fifo(&stream_port_name(name, ""));
     if writes {

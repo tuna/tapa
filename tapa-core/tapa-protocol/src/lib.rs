@@ -33,9 +33,54 @@ pub const HLS_FSM_STATE_PREFIX: &str = "ap_ST_fsm_state";
 
 // ── Stream port suffixes ────────────────────────────────────────────
 
-pub const ISTREAM_SUFFIXES: &[&str] = &["_dout", "_empty_n", "_read"];
-pub const OSTREAM_SUFFIXES: &[&str] = &["_din", "_full_n", "_write"];
-pub const STREAM_DATA_SUFFIXES: &[&str] = &["_dout", "_din"];
+/// A stream pin as seen by the task. A data pin carries the full wire
+/// width, including any end-of-transmission bit. Handshakes use one bit.
+#[derive(Debug, Clone, Copy)]
+pub struct StreamPort {
+    pub suffix: &'static str,
+    pub direction: PortDir,
+    pub is_data: bool,
+}
+
+impl StreamPort {
+    const fn new(suffix: &'static str, direction: PortDir, is_data: bool) -> Self {
+        Self {
+            suffix,
+            direction,
+            is_data,
+        }
+    }
+
+    pub const fn width(self, wire_width: u32) -> u32 {
+        if self.is_data {
+            wire_width
+        } else {
+            1
+        }
+    }
+}
+
+pub const ISTREAM_PORTS: &[StreamPort; 3] = &[
+    StreamPort::new("_dout", PortDir::Input, true),
+    StreamPort::new("_empty_n", PortDir::Input, false),
+    StreamPort::new("_read", PortDir::Output, false),
+];
+
+pub const OSTREAM_PORTS: &[StreamPort; 3] = &[
+    StreamPort::new("_din", PortDir::Output, true),
+    StreamPort::new("_full_n", PortDir::Input, false),
+    StreamPort::new("_write", PortDir::Output, false),
+];
+
+/// Data and handshake pins in emission order, as for frame ports.
+#[must_use]
+pub const fn stream_ports(writes: bool) -> &'static [StreamPort; 3] {
+    if writes {
+        OSTREAM_PORTS
+    } else {
+        ISTREAM_PORTS
+    }
+}
 
 /// An element and the end-of-transmission bit, when the wire width fits.
 pub const fn stream_data_wire_width(elem_width: u32) -> Option<u32> {
@@ -63,11 +108,11 @@ pub fn stream_peek_port_name(base: &str, suffix: &str) -> String {
 /// Port-name suffix → wire direction.
 #[must_use]
 pub fn stream_port_direction(suffix: &str) -> Option<PortDir> {
-    match suffix {
-        "_dout" | "_empty_n" | "_full_n" => Some(PortDir::Input),
-        "_read" | "_din" | "_write" => Some(PortDir::Output),
-        _ => None,
-    }
+    ISTREAM_PORTS
+        .iter()
+        .chain(OSTREAM_PORTS)
+        .find(|port| port.suffix == suffix)
+        .map(|port| port.direction)
 }
 
 // ── Frame ports ─────────────────────────────────────────────────────
@@ -142,11 +187,6 @@ pub const fn frame_signal_width(signal: FrameSignal, data_width: u32, frame: u32
         FrameSignal::Bit => 1,
     }
 }
-
-// ── FIFO interface ports ────────────────────────────────────────────
-
-pub const FIFO_READ_PORTS: &[&str] = &["if_dout", "if_empty_n", "if_read", "if_read_ce"];
-pub const FIFO_WRITE_PORTS: &[&str] = &["if_din", "if_full_n", "if_write", "if_write_ce"];
 
 // ── AXI naming prefixes ─────────────────────────────────────────────
 
@@ -506,24 +546,30 @@ mod control_register_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::collections::BTreeSet;
 
-    /// The stream tables must agree on which suffixes exist.
+    /// Data, status and transfer have distinct direction and width rules.
     #[test]
-    fn stream_suffix_tables_cover_the_same_ports() {
-        let declared: BTreeSet<&str> = ISTREAM_SUFFIXES
-            .iter()
-            .chain(OSTREAM_SUFFIXES.iter())
-            .copied()
-            .collect();
-        assert!(
-            declared.iter().all(|s| stream_port_direction(s).is_some()),
-            "every declared stream suffix must have a wire direction"
-        );
-        assert!(
-            STREAM_DATA_SUFFIXES.iter().all(|s| declared.contains(s)),
-            "data suffixes must be declared stream suffixes"
-        );
+    fn stream_ports_match_each_side_of_the_fifo() {
+        use PortDir::{Input, Output};
+        let pins = |writes| {
+            stream_ports(writes).map(|pin| {
+                assert_eq!(stream_port_direction(pin.suffix), Some(pin.direction));
+                (pin.suffix, pin.direction, pin.width(33))
+            })
+        };
+        let read = [
+            ("_dout", Input, 33),
+            ("_empty_n", Input, 1),
+            ("_read", Output, 1),
+        ];
+        let write = [
+            ("_din", Output, 33),
+            ("_full_n", Input, 1),
+            ("_write", Output, 1),
+        ];
+        assert_eq!(pins(false), read);
+        assert_eq!(pins(true), write);
+        assert_eq!(stream_port_direction("_peek"), None);
     }
 
     /// The suffix lookup is table-driven and rejects unknown shapes.
