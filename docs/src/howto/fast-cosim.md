@@ -48,8 +48,12 @@ Issues](../troubleshoot/cosim-issues.md) for the full diagnosis.
 
 Verilator generates models for supported HLS floating-point and unsigned
 divider IP from the packaged Tcl configuration, including the declared
-latency and clock enable. Single-precision unfused multiply-add rounds the
-product before addition; it does not use fused multiply-add semantics.
+latency and clock enable. A shared add/subtract unit selects subtraction
+with bit 0 of the operation input. Single-precision unfused multiply-add
+rounds the product before addition. For unsigned division, the quotient
+occupies the high bits and the remainder occupies the low bits. The
+divider requires positive operand widths and latency. Cosim reports an
+error if the combined output width overflows.
 
 Cosim reads the target part from the archive's `tapa.json` for both XO and
 HLS ZIP inputs, so `-xsim_part_num` is usually unnecessary. Pass it only to

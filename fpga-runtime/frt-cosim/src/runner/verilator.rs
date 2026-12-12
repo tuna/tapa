@@ -3,6 +3,7 @@ use crate::context::CosimContext;
 use crate::error::{CosimError, Result};
 use crate::metadata::KernelSpec;
 use crate::tb::verilator::VerilatorTbGenerator;
+use askama::Template;
 use regex_lite::Regex;
 use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
@@ -246,30 +247,6 @@ fn num_cpus_str() -> String {
     std::thread::available_parallelism().map_or_else(|_| "4".into(), |n| n.to_string())
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct XilinxFpIpConfig {
-    dpi_func: &'static str,
-    /// An `Add_Subtract` IP configured for both: the DPI function for a
-    /// subtract, chosen by bit 0 of its operation port.
-    subtract_func: Option<&'static str>,
-    is_double: bool,
-    latency: usize,
-    operands: usize,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct XilinxDividerIpConfig {
-    quotient_width: usize,
-    divisor_width: usize,
-    latency: usize,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-enum XilinxIpModel {
-    FloatingPoint(XilinxFpIpConfig),
-    UnsignedDivider(XilinxDividerIpConfig),
-}
-
 /// Inspect each staged source once. Finish rewriting the original files
 /// before adding models so a protected stub cannot overwrite its replacement.
 fn prepare_rtl(rtl_dir: &Path) -> Result<()> {
@@ -302,16 +279,12 @@ fn prepare_rtl(rtl_dir: &Path) -> Result<()> {
     }
 
     for name in required.difference(&implemented) {
-        if let Some(model) = parse_xilinx_ip_model(name, rtl_dir)? {
-            let replacement = match model {
-                XilinxIpModel::FloatingPoint(config) => {
-                    generate_xilinx_fp_ip_replacement(name, &config)
-                }
-                XilinxIpModel::UnsignedDivider(config) => {
-                    generate_xilinx_divider_ip_replacement(name, &config)
-                }
-            };
+        let tcl = std::fs::read_to_string(rtl_dir.join(format!("{name}.tcl"))).unwrap_or_default();
+        if let Some(model) = parse_xilinx_ip(name, &tcl)? {
+            let replacement = model.render().map_err(CosimError::metadata)?;
             std::fs::write(rtl_dir.join(format!("{name}.sv")), replacement)?;
+        } else {
+            warn_if_unmodeled_fp_ip(name);
         }
     }
     Ok(())
@@ -399,144 +372,122 @@ fn rewrite_combinational_nba(content: &str) -> String {
     result
 }
 
-fn parse_xilinx_ip_model(ip_module: &str, rtl_dir: &Path) -> Result<Option<XilinxIpModel>> {
-    let tcl_path = rtl_dir.join(format!("{ip_module}.tcl"));
-    if let Ok(content) = std::fs::read_to_string(tcl_path) {
-        if let Some(config) = parse_xilinx_fp_ip_tcl_text(&content)? {
-            return Ok(Some(XilinxIpModel::FloatingPoint(config)));
-        }
-        if let Some(config) = parse_xilinx_divider_ip_tcl_text(&content)? {
-            return Ok(Some(XilinxIpModel::UnsignedDivider(config)));
-        }
-    }
-    warn_if_unmodeled_fp_ip(ip_module);
-    Ok(None)
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FpOp {
+    Add,
+    Subtract,
+    AddSubtract,
+    Multiply,
+    UnfusedMultiplyAdd,
 }
 
-fn parse_xilinx_fp_ip_tcl_text(content: &str) -> Result<Option<XilinxFpIpConfig>> {
-    if !content.contains("create_ip -name floating_point") {
-        return Ok(None);
+impl FpOp {
+    fn suffix(self) -> &'static str {
+        match self {
+            Self::Add | Self::AddSubtract => "add",
+            Self::Subtract => "sub",
+            Self::Multiply => "mul",
+            Self::UnfusedMultiplyAdd => "unfused_madd",
+        }
     }
+}
 
-    let config = parse_xilinx_tcl_config(content)?;
+enum IpKind {
+    FloatingPoint(FpOp),
+    UnsignedDivider { quotient: usize, divisor: usize },
+}
 
-    let precision = config
-        .get("a_precision_type")
-        .map_or("single", String::as_str);
-    let is_double = precision == "double";
+#[derive(Template)]
+#[template(path = "xilinx_ip.sv.j2", escape = "none")]
+struct XilinxIp<'a> {
+    module: &'a str,
+    kind: IpKind,
+    width: usize,
+    latency: usize,
+}
 
-    let op = if let Some(operation_type) = config.get("operation_type") {
-        if operation_type.contains("multiply_add") {
-            operation_type.contains("unfused").then_some(("madd", 3))
-        } else if operation_type.contains("multiply") {
-            Some(("mul", 2))
-        } else if operation_type.contains("add") || operation_type.contains("subtract") {
-            // add_sub_value tells an adder from a subtractor, or from a unit
-            // that does both, picked per operation (HLS shares one that way).
-            match config.get("add_sub_value").map(String::as_str) {
-                Some("subtract" | "sub") => Some(("sub", 2)),
-                Some("both") => Some(("addsub", 2)),
-                _ => Some(("add", 2)),
-            }
+fn parse_xilinx_ip<'a>(module: &'a str, tcl: &str) -> Result<Option<XilinxIp<'a>>> {
+    static CONFIG: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"CONFIG\.([A-Za-z0-9_]+)\s+([^\s\\]+)").unwrap());
+    let config: HashMap<_, _> = CONFIG
+        .captures_iter(tcl)
+        .map(|caps| {
+            let value = caps[2].trim_start_matches('{').trim_end_matches([']', '}']);
+            (caps[1].to_ascii_lowercase(), value.to_ascii_lowercase())
+        })
+        .collect();
+    let get = |name: &str| config.get(name).map_or("", String::as_str);
+
+    if tcl.contains("create_ip -name floating_point") {
+        let width = if get("a_precision_type") == "double" {
+            64
+        } else {
+            32
+        };
+        let kind = get("operation_type");
+        let op = if kind.contains("multiply_add") {
+            (width == 32 && kind.contains("unfused")).then_some(FpOp::UnfusedMultiplyAdd)
+        } else if kind.contains("multiply") {
+            Some(FpOp::Multiply)
+        } else if kind.contains("add") || kind.contains("subtract") {
+            // An HLS adder can select subtraction at run time via its operation port.
+            Some(match get("add_sub_value") {
+                "subtract" | "sub" => FpOp::Subtract,
+                "both" => FpOp::AddSubtract,
+                _ => FpOp::Add,
+            })
         } else {
             None
+        };
+        if let Some(op) = op {
+            let s = config
+                .get("c_latency")
+                .ok_or_else(|| CosimError::Metadata("FP IP TCL missing CONFIG.c_latency".into()))?;
+            let latency = s.parse().map_err(|e| {
+                CosimError::Metadata(format!(
+                    "invalid c_latency `{s}` in the floating-point IP Tcl: {e}"
+                ))
+            })?;
+            return Ok(Some(XilinxIp {
+                module,
+                kind: IpKind::FloatingPoint(op),
+                width,
+                latency,
+            }));
         }
-    } else {
-        None
-    };
+    }
 
-    let Some((op, operands)) = op else {
-        return Ok(None);
-    };
-
-    let (dpi_func, subtract_func) = match (is_double, op) {
-        (false, "add") => ("fp32_add", None),
-        (false, "sub") => ("fp32_sub", None),
-        (false, "addsub") => ("fp32_add", Some("fp32_sub")),
-        (false, "mul") => ("fp32_mul", None),
-        (false, "madd") => ("fp32_unfused_madd", None),
-        (true, "add") => ("fp64_add", None),
-        (true, "sub") => ("fp64_sub", None),
-        (true, "addsub") => ("fp64_add", Some("fp64_sub")),
-        (true, "mul") => ("fp64_mul", None),
-        _ => return Ok(None),
-    };
-    let latency = match config.get("c_latency") {
-        Some(s) => s.parse::<usize>().map_err(|e| {
-            CosimError::Metadata(format!(
-                "invalid c_latency `{s}` in the floating-point IP Tcl: {e}"
-            ))
-        })?,
-        None => {
-            return Err(CosimError::Metadata(
-                "FP IP TCL missing CONFIG.c_latency".into(),
-            ));
-        }
-    };
-
-    Ok(Some(XilinxFpIpConfig {
-        dpi_func,
-        subtract_func,
-        is_double,
-        latency,
-        operands,
-    }))
-}
-
-fn parse_xilinx_divider_ip_tcl_text(content: &str) -> Result<Option<XilinxDividerIpConfig>> {
-    if !content.contains("create_ip -name div_gen") {
+    if !tcl.contains("create_ip -name div_gen") || get("operand_sign") != "unsigned" {
         return Ok(None);
     }
-    let config = parse_xilinx_tcl_config(content)?;
-    if config.get("operand_sign").map(String::as_str) != Some("unsigned") {
-        return Ok(None);
-    }
-    let parse_width = |name: &str| -> Result<usize> {
+    let number = |name: &str| -> Result<usize> {
         config
             .get(name)
             .ok_or_else(|| CosimError::Metadata(format!("divider IP TCL missing CONFIG.{name}")))?
-            .parse::<usize>()
+            .parse()
             .map_err(|e| {
                 CosimError::Metadata(format!("invalid CONFIG.{name} in divider IP TCL: {e}"))
             })
     };
-    let quotient_width = parse_width("dividend_and_quotient_width")?;
-    let divisor_width = parse_width("divisor_width")?;
-    let latency = parse_width("latency")?;
-    if quotient_width == 0 || divisor_width == 0 || latency == 0 {
+    let quotient = number("dividend_and_quotient_width")?;
+    let divisor = number("divisor_width")?;
+    let latency = number("latency")?;
+    if quotient == 0 || divisor == 0 || latency == 0 {
         return Err(CosimError::Metadata(
             "divider IP widths and latency must be nonzero".into(),
         ));
     }
-    Ok(Some(XilinxDividerIpConfig {
-        quotient_width,
-        divisor_width,
+    let width = quotient.checked_add(divisor).ok_or_else(|| {
+        CosimError::Metadata(format!(
+            "divider IP output width {quotient} + {divisor} overflows"
+        ))
+    })?;
+    Ok(Some(XilinxIp {
+        module,
+        kind: IpKind::UnsignedDivider { quotient, divisor },
+        width,
         latency,
     }))
-}
-
-fn parse_xilinx_tcl_config(content: &str) -> Result<HashMap<String, String>> {
-    let config_re = Regex::new(r"CONFIG\.([A-Za-z0-9_]+)\s+([^\s\\]+)")
-        .map_err(|e| CosimError::Metadata(format!("regex compile failed: {e}")))?;
-    Ok(config_re
-        .captures_iter(content)
-        .map(|caps| {
-            let key = caps
-                .get(1)
-                .map(|m| m.as_str())
-                .unwrap_or_default()
-                .to_ascii_lowercase();
-            let value = caps
-                .get(2)
-                .map(|m| m.as_str())
-                .unwrap_or_default()
-                .trim_start_matches('{')
-                .trim_end_matches('}')
-                .trim_end_matches(']')
-                .to_ascii_lowercase();
-            (key, value)
-        })
-        .collect())
 }
 
 /// Without the IP's TCL there is no latency to model, so a module whose
@@ -553,164 +504,6 @@ fn warn_if_unmodeled_fp_ip(ip_module: &str) {
              skipping replacement",
         );
     }
-}
-
-fn generate_xilinx_fp_ip_replacement(ip_module: &str, model: &XilinxFpIpConfig) -> String {
-    let bit_width = if model.is_double { 64 } else { 32 };
-    let ret_type = if bit_width == 64 {
-        "longint unsigned"
-    } else {
-        "int unsigned"
-    };
-    let latency = model.latency;
-    let dpi_func = model.dpi_func;
-    let (third_port, dpi_args, dpi_call, valid_expr) = if model.operands == 3 {
-        (
-            format!(
-                "    input  wire        s_axis_c_tvalid,\n    input  wire [{data_hi}:0] s_axis_c_tdata,\n",
-                data_hi = bit_width - 1,
-            ),
-            format!("input {ret_type} a, input {ret_type} b, input {ret_type} c"),
-            format!("{dpi_func}(s_axis_a_tdata, s_axis_b_tdata, s_axis_c_tdata)"),
-            "s_axis_a_tvalid & s_axis_b_tvalid & s_axis_c_tvalid",
-        )
-    } else if let Some(subtract) = model.subtract_func {
-        (
-            "    input  wire        s_axis_operation_tvalid,\n    input  wire [7:0] s_axis_operation_tdata,\n".to_owned(),
-            format!("input {ret_type} a, input {ret_type} b"),
-            format!(
-                "(s_axis_operation_tdata[0] ? {subtract}(s_axis_a_tdata, s_axis_b_tdata) \
-                 : {dpi_func}(s_axis_a_tdata, s_axis_b_tdata))"
-            ),
-            "s_axis_a_tvalid & s_axis_b_tvalid & s_axis_operation_tvalid",
-        )
-    } else {
-        (
-            String::new(),
-            format!("input {ret_type} a, input {ret_type} b"),
-            format!("{dpi_func}(s_axis_a_tdata, s_axis_b_tdata)"),
-            "s_axis_a_tvalid & s_axis_b_tvalid",
-        )
-    };
-    let subtract_import = model.subtract_func.map_or_else(String::new, |subtract| {
-        format!("import \"DPI-C\" function {ret_type} {subtract}({dpi_args});\n")
-    });
-
-    // Only the body differs between a combinational model and a
-    // `latency`-deep pipeline; the shell (ports and the DPI import) is shared.
-    let body = if latency == 0 {
-        format!(
-            "assign m_axis_result_tdata = {dpi_call};\n\
-             assign m_axis_result_tvalid = {valid_expr};\n"
-        )
-    } else {
-        let depth = latency;
-        let depth_hi = depth - 1;
-        format!(
-            "\
-reg [{data_hi}:0] pipe [0:{depth_hi}];
-reg [{depth_hi}:0]  valid_pipe;
-
-integer i;
-
-always @(posedge aclk) begin
-    if (aclken) begin
-        pipe[0] <= {dpi_call};
-        valid_pipe[0] <= {valid_expr};
-        for (i = 1; i < {depth}; i = i + 1) begin
-            pipe[i] <= pipe[i-1];
-            valid_pipe[i] <= valid_pipe[i-1];
-        end
-    end
-end
-
-assign m_axis_result_tdata  = pipe[{depth_hi}];
-assign m_axis_result_tvalid = valid_pipe[{depth_hi}];
-",
-            data_hi = bit_width - 1,
-        )
-    };
-    format!(
-        r#"`timescale 1ns/1ps
-
-module {ip_module} (
-    input  wire        aclk,
-    input  wire        aclken,
-    input  wire        s_axis_a_tvalid,
-    input  wire [{data_hi}:0] s_axis_a_tdata,
-    input  wire        s_axis_b_tvalid,
-    input  wire [{data_hi}:0] s_axis_b_tdata,
-{third_port}
-    output wire        m_axis_result_tvalid,
-    output wire [{data_hi}:0] m_axis_result_tdata
-);
-
-import "DPI-C" function {ret_type} {dpi_func}({dpi_args});
-{subtract_import}
-{body}
-endmodule
-"#,
-        ip_module = ip_module,
-        data_hi = bit_width - 1,
-        ret_type = ret_type,
-        dpi_func = model.dpi_func,
-        third_port = third_port,
-        dpi_args = dpi_args,
-    )
-}
-
-fn generate_xilinx_divider_ip_replacement(
-    ip_module: &str,
-    model: &XilinxDividerIpConfig,
-) -> String {
-    let data_width = model.quotient_width + model.divisor_width;
-    let depth_hi = model.latency - 1;
-    format!(
-        "`timescale 1ns/1ps
-
-module {ip_module} (
-    input  wire                    aclk,
-    input  wire                    aclken,
-    input  wire                    s_axis_dividend_tvalid,
-    input  wire [{quotient_hi}:0] s_axis_dividend_tdata,
-    input  wire                    s_axis_divisor_tvalid,
-    input  wire [{divisor_hi}:0] s_axis_divisor_tdata,
-    output wire                    m_axis_dout_tvalid,
-    output wire [{data_hi}:0]     m_axis_dout_tdata
-);
-
-localparam DATA_WIDTH = {data_width};
-wire [{quotient_hi}:0] quotient = s_axis_dividend_tdata / s_axis_divisor_tdata;
-wire [{divisor_hi}:0] remainder = s_axis_dividend_tdata % s_axis_divisor_tdata;
-wire [DATA_WIDTH-1:0] result = {{quotient, remainder}};
-reg [DATA_WIDTH-1:0] data_pipe [0:{depth_hi}];
-reg [{depth_hi}:0] valid_pipe = '0;
-integer i;
-
-always @(posedge aclk) begin
-    if (aclken) begin
-        data_pipe[0] <= result;
-        valid_pipe[0] <= s_axis_dividend_tvalid & s_axis_divisor_tvalid;
-        for (i = 1; i < {latency}; i = i + 1) begin
-            data_pipe[i] <= data_pipe[i-1];
-            valid_pipe[i] <= valid_pipe[i-1];
-        end
-    end
-end
-
-assign m_axis_dout_tdata = data_pipe[{depth_hi}];
-assign m_axis_dout_tvalid = valid_pipe[{depth_hi}];
-
-endmodule
-",
-        ip_module = ip_module,
-        quotient_hi = model.quotient_width - 1,
-        divisor_hi = model.divisor_width - 1,
-        data_hi = data_width - 1,
-        data_width = data_width,
-        depth_hi = depth_hi,
-        latency = model.latency,
-    )
 }
 
 #[cfg(test)]
@@ -891,6 +684,14 @@ endmodule
         assert!(verilator_root_from_layout(&bin).is_none());
     }
 
+    fn render_ip(module: &str, tcl: &str) -> String {
+        parse_xilinx_ip(module, tcl)
+            .expect("parse IP Tcl")
+            .expect("supported IP")
+            .render()
+            .unwrap()
+    }
+
     #[test]
     fn parses_xilinx_floating_point_tcl() {
         let tcl = r"
@@ -900,12 +701,16 @@ set_property -dict [list CONFIG.a_precision_type Single \
                           CONFIG.c_latency 5 \
                           CONFIG.operation_type Add_Subtract] -objects [get_ips Add_fadd_32ns_32ns_32_7_full_dsp_1_ip] -quiet
 ";
-        let model = parse_xilinx_fp_ip_tcl_text(tcl)
-            .expect("parse tcl")
-            .expect("fp model");
-        assert_eq!(model.dpi_func, "fp32_add");
-        assert_eq!(model.latency, 5);
-        assert_eq!(model.operands, 2);
+        let model = parse_xilinx_ip("Add_fadd_ip", tcl).unwrap().unwrap();
+        assert!(matches!(
+            model,
+            XilinxIp {
+                kind: IpKind::FloatingPoint(FpOp::Add),
+                width: 32,
+                latency: 5,
+                ..
+            }
+        ));
     }
 
     #[test]
@@ -914,21 +719,11 @@ set_property -dict [list CONFIG.a_precision_type Single \
         let tcl = r"
 create_ip -name floating_point -version 7.1 -vendor xilinx.com -library ip -module_name RowPass_faddfsub_32ns_32ns_32_7_full_dsp_1_ip
 set_property -dict [list CONFIG.a_precision_type Single \
-                          CONFIG.add_sub_value Both \
+                          CONFIG.operation_type Add_Subtract \
                           CONFIG.c_latency 5 \
-                          CONFIG.operation_type Add_Subtract] -objects [get_ips RowPass_faddfsub_32ns_32ns_32_7_full_dsp_1_ip] -quiet
+                          CONFIG.add_sub_value {Both}] -objects [get_ips RowPass_faddfsub_32ns_32ns_32_7_full_dsp_1_ip] -quiet
 ";
-        let model = parse_xilinx_fp_ip_tcl_text(tcl)
-            .expect("parse tcl")
-            .expect("fp model");
-        assert_eq!(
-            (model.dpi_func, model.subtract_func),
-            ("fp32_add", Some("fp32_sub"))
-        );
-        let replacement = generate_xilinx_fp_ip_replacement(
-            "RowPass_faddfsub_32ns_32ns_32_7_full_dsp_1_ip",
-            &model,
-        );
+        let replacement = render_ip("RowPass_faddfsub_32ns_32ns_32_7_full_dsp_1_ip", tcl);
         assert!(replacement.contains("input  wire [7:0] s_axis_operation_tdata"));
         assert!(replacement.contains("import \"DPI-C\" function int unsigned fp32_sub"));
         assert!(replacement.contains(
@@ -943,15 +738,10 @@ set_property -dict [list CONFIG.a_precision_type Single \
 create_ip -name floating_point -module_name Fmadd_ip
 set_property -dict [list CONFIG.Operation_Type {Unfused_Multiply_Add} \
                           CONFIG.A_Precision_Type {Single} \
-                          CONFIG.c_latency 2] [get_ips Fmadd_ip]
+                          CONFIG.c_latency {2}] [get_ips Fmadd_ip]
 ";
-        let model = parse_xilinx_fp_ip_tcl_text(tcl)
-            .expect("parse tcl")
-            .expect("fma model");
-        assert_eq!(model.dpi_func, "fp32_unfused_madd");
-        assert_eq!(model.latency, 2);
-        assert_eq!(model.operands, 3);
-        let replacement = generate_xilinx_fp_ip_replacement("Fmadd_ip", &model);
+        let replacement = render_ip("Fmadd_ip", tcl);
+        assert!(replacement.contains("valid_pipe[1]"));
         assert!(replacement.contains("s_axis_c_tdata"));
         assert!(replacement.contains("s_axis_c_tvalid"));
         assert!(replacement
@@ -966,32 +756,28 @@ set_property -dict [list CONFIG.dividend_and_quotient_width 32 \
                           CONFIG.divisor_width 32 \
                           CONFIG.operand_sign {Unsigned} \
                           CONFIG.latency_configuration {Manual} \
-                          CONFIG.latency 18 \
-                          CONFIG.ACLKEN {true}] [get_ips Divide_ip]
+                          CONFIG.ACLKEN {true} \
+                          CONFIG.latency {18}] [get_ips Divide_ip]
 ";
-        let config = parse_xilinx_divider_ip_tcl_text(tcl)
-            .expect("parse tcl")
-            .expect("divider model");
-        assert_eq!(config.quotient_width, 32);
-        assert_eq!(config.divisor_width, 32);
-        assert_eq!(config.latency, 18);
-        let model = generate_xilinx_divider_ip_replacement("Divide_ip", &config);
+        let model = render_ip("Divide_ip", tcl);
+        assert!(model.contains("wire [31:0] quotient"));
+        assert!(model.contains("wire [31:0] remainder"));
         assert!(model.contains("s_axis_dividend_tdata / s_axis_divisor_tdata"));
         assert!(model.contains("reg [17:0] valid_pipe"));
         assert!(model.contains("data_pipe[17]"));
+
+        let invalid = tcl.replacen("32", &usize::MAX.to_string(), 1);
+        assert!(matches!(parse_xilinx_ip("Divide_ip", &invalid),
+            Err(CosimError::Metadata(message)) if message.contains("overflows")));
     }
 
     #[test]
     fn generates_behavioral_replacement_for_floating_point_ip() {
-        let model = XilinxFpIpConfig {
-            dpi_func: "fp32_mul",
-            subtract_func: None,
-            is_double: false,
-            latency: 5,
-            operands: 2,
-        };
-        let replacement =
-            generate_xilinx_fp_ip_replacement("ProcElem_fmul_32ns_32ns_32_4_max_dsp_1_ip", &model);
+        let replacement = render_ip(
+            "ProcElem_fmul_32ns_32ns_32_4_max_dsp_1_ip",
+            "create_ip -name floating_point\nCONFIG.operation_type Multiply CONFIG.c_latency 0",
+        );
+        assert!(replacement.contains("assign m_axis_result_tdata = fp32_mul("));
         assert!(replacement.contains("module ProcElem_fmul_32ns_32ns_32_4_max_dsp_1_ip"));
         assert!(replacement.contains("import \"DPI-C\" function int unsigned fp32_mul"));
         assert!(replacement.contains("m_axis_result_tvalid"));
