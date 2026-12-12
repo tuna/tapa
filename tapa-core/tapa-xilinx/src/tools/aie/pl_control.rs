@@ -89,7 +89,7 @@ pub fn control_tiles(graph_dir: &Utf8Path) -> Result<Vec<ControlTile>> {
         };
         let placed = report
             .per_kernel
-            .get(&format!("tapa_aie_{kernel}"))
+            .get(&super::graph::kernel_function(kernel))
             .ok_or_else(|| parse_error(format!("`{control}` controls no placed kernel")))?;
         let [Some(packet), Some(reply)] = ends else {
             return Err(parse_error(format!(

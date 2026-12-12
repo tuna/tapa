@@ -289,6 +289,7 @@ software ([Hybrid cosimulation](#hybrid-cosimulation));
 | `[[tapa::frame(N)]]` | `istream`/`ostream` parameter of a leaf task | The port moves whole frames of `N` elements, and its stream must hold at least one: `tapa analyze` rejects a shallower stream on every target, since the AI Engine fills a frame before its reader sees any of it. On the AI Engine the frames arrive in tile memory, filled by DMA, instead of through the core's stream port. The body is unchanged. A final partial output frame is zero-padded; an input frame releases and discards unused padding when the task returns. On PL the port is an ordinary stream, and on Vitis a stream argument of the top that reaches it moves through a [ring](../concepts/streams.md#frames-from-and-to-the-host). Where both ends of a stream move frames, here or through `tapa::iframes` / `tapa::oframes`, they must agree on `N`. |
 | `tapa analyze --aie-plio TASK.PORT:W` | `istream`, `ostream`, `iframes` or `oframes` port of an AI Engine task | Set the PLIO width `W` of each PL↔AI Engine crossing through this port to 32, 64 or 128 bits. The default rounds the element width up to one of these. |
 | `tapa analyze --aie-location TASK:COL,ROW[,INSTANCE]` | AI Engine leaf task | Pins one kernel to a tile. When the task runs in several instances, `INSTANCE` selects one by its zero-based index in task-graph order, across all parent instances. Repeating the same pin is harmless. Each instance can occupy only one tile and each tile can host only one instance. |
+| `tapa synth --aie-place` | VC1902 (VCK190 or VCK5000) | Assign each remaining kernel to its own tile before compiling the graph. Also available on `tapa compile`. |
 
 A PLIO width can be set on a leaf port or an upper task port that forwards
 the stream. All settings on a single crossing must agree. For example,
@@ -300,6 +301,23 @@ AXIS port keeps the element width. `v++` connects the two interfaces by name.
 Placement and PLIO widths depend on the device, so they stay out of the
 source; a source annotated for the AI Engine still builds for PL when
 `--target` leaves the task there.
+
+By default `aiecompiler` places all unpinned kernels. With `--aie-place`,
+TAPA starts at the pinned kernels and at kernels with external connections.
+It tries to put the two ends of each frame channel on neighbouring tiles so
+they can share memory, then favours shorter routes between kernels and to
+the interface below row 0. This is a deterministic heuristic. It leaves
+memory banks, DMA channels, interface ports and routing to `aiecompiler`.
+The VC1902 has columns 0–49 and compute rows 0–7. If you give both a
+platform and a part number, they must agree for automatic placement.
+
+Use `--aie-place` on each synthesis that should use this policy. It keeps
+the pins from analysis and writes all assignments to `aie/hw/graph.cpp`.
+TAPA checks the compiler's hardware mapping against every assignment.
+If a layout leaves too little room for buffers or routes, adjust the pins
+or rerun without `--aie-place`. With `tapa compile --aie-sim aiesim` the
+same switch places the simulated graph. The functional x86 simulator
+does not model tile distances.
 
 Where the two targets want different code, guard the AI Engine side with
 `#if defined(TAPA_TARGET_AIE_)`. The AI Engine compile defines it, on x86sim
@@ -480,7 +498,7 @@ After `tapa analyze`, rebuild just the hardware graph with the usual device and
 clock arguments:
 
 ```bash
-tapa --work-dir work.out synth --aie-only \
+tapa --work-dir work.out synth --aie-only --aie-place \
   --platform xilinx_vck190_base_202520_1
 ```
 

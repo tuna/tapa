@@ -19,6 +19,7 @@ use crate::aie::{device, host_streams, kernel_args, prepare, GraphBuild};
 use crate::context::CliContext;
 use crate::error::{CliError, Result};
 use crate::state::work as work_io;
+use crate::steps::synth::{platform_info, SynthArgs};
 
 /// The simulator a package is built for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
@@ -39,9 +40,7 @@ const RUN_FOREVER_CYCLES: u64 = 100_000;
 /// Build the package for `sim` at `output` from the analyzed work dir.
 pub fn package(
     sim: AieSim,
-    platform: Option<&str>,
-    part: Option<&str>,
-    clock_period: Option<ClockPeriod>,
+    synth: &SynthArgs,
     output: Option<&Path>,
     ctx: &CliContext,
 ) -> Result<()> {
@@ -52,10 +51,21 @@ pub fn package(
     check_replaceable(&output)?;
     let state = work_io::load(&ctx.work_dir)?;
     // The simulators move a PL-less top's frames by GMIO.
-    let partition =
+    let mut partition =
         AiePartition::derive(&state.graph, tapa_ir::TopFrames::Gmio)?.ok_or_else(|| {
             CliError::InvalidArg("`--aie-sim` needs an AI Engine task; the design has none".into())
         })?;
+    let device = device(synth.platform.as_deref(), synth.part_num.as_deref())?;
+    if synth.aie_place {
+        let part = match &device {
+            AieDevice::Part(part) => part.clone(),
+            AieDevice::Platform(xpfm) => {
+                let dir = xpfm.parent().expect("resolved platform file").to_owned();
+                platform_info(&dir, synth)?.part_num
+            }
+        };
+        tapa_floorplan::aie::place(&mut partition, &part)?;
+    }
     // Before the build: it wipes `output` and takes minutes.
     let projected = crate::aie::project_kernel(&state.graph, Some(&partition))?;
     let args = kernel_args(projected.as_ref().unwrap_or(&state.graph))?;
@@ -66,12 +76,15 @@ pub fn package(
         &state.graph,
         &partition,
         &args,
-        simulator_graph_build(sim, &output, device(platform, part)?, clock_period),
+        simulator_graph_build(sim, &output, device, synth.clock_period),
     )?;
     std::fs::write(output.join(BUILD_MARKER), b"")?;
     ctx.with_tool_runner(|runner| -> Result<()> {
         Ok(tapa_xilinx::tools::aie::compile(runner, &job)?)
     })?;
+    if job.target == AieTarget::Hw && partition.kernels.iter().any(|k| k.location.is_some()) {
+        tapa_xilinx::tools::aie::report::read_mapping(&job, &partition)?;
+    }
     let manifest = Manifest {
         simulator: match sim {
             AieSim::X86sim => AieSimulation::Live,

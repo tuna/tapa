@@ -19,6 +19,7 @@ use std::alloc::Layout;
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 
+use self::package::AieTile;
 use crate::instance::{Arg, ArgSource, TaskInstance, WireValue};
 use crate::interconnect::{EndpointRef, InterconnectDefinition};
 use crate::port::{append_identifier_name, sanitize_identifier_name, ArgCategory, Port};
@@ -72,8 +73,8 @@ pub struct AieKernel {
     pub call: String,
     /// The task's parameters, in declaration order.
     pub ports: Vec<AieKernelPort>,
-    /// A `tapa analyze --aie-location` tile pin.
-    pub location: Option<(u32, u32)>,
+    /// The tile assigned by a manual pin or by the AI Engine placer.
+    pub location: Option<AieTile>,
     /// The bytes of the task's local variables, which the kernel's stack
     /// must hold on top of its own needs.
     pub stack_bytes: Option<u32>,
@@ -849,11 +850,13 @@ impl AiePartition {
                          but the task has {instances}"
                     )));
                 };
-                let previous = location.get_or_insert((col, row));
-                if *previous != (col, row) {
+                let tile = AieTile { column: col, row };
+                let previous = location.get_or_insert(tile);
+                if *previous != tile {
                     return Err(AieError(format!(
                         "instance {index} of the AI Engine task `{name}` is pinned to both \
-                         {previous:?} and ({col}, {row})"
+                         ({}, {}) and ({col}, {row})",
+                        previous.column, previous.row
                     )));
                 }
             }
@@ -865,7 +868,7 @@ impl AiePartition {
                     return Err(AieError(format!(
                         "the AI Engine kernels `{other}` and `{}` are both pinned to tile \
                          ({}, {})",
-                        kernel.name, tile.0, tile.1
+                        kernel.name, tile.column, tile.row
                     )));
                 }
             }
@@ -945,6 +948,24 @@ impl AiePartition {
         )
     }
 
+    /// Producer and consumer kernel indices of each stream in partition
+    /// order. Only explicit stream and frame ports have kernel endpoints
+    /// here. PL tasks, memory movers and host transfers are external.
+    pub fn stream_endpoints(&self) -> Vec<(Option<usize>, Option<usize>)> {
+        let mut ends = vec![(None, None); self.streams.len()];
+        for (index, kernel) in self.kernels.iter().enumerate() {
+            for port in &kernel.ports {
+                if let AiePortKind::Streams { input, streams, .. } = &port.kind {
+                    for &stream in streams {
+                        let (producer, consumer) = &mut ends[stream];
+                        *if *input { consumer } else { producer } = Some(index);
+                    }
+                }
+            }
+        }
+        ends
+    }
+
     /// Sets [`AieKernel::ordered`] on every kernel a stream cycle runs
     /// through, by way of other kernels or the top's PL instances.
     fn mark_cycles<'g>(&mut self, graph: &TaskGraph, top: &'g Task) {
@@ -959,19 +980,8 @@ impl AiePartition {
             let next = self.kernels.len() + pl_nodes.len();
             Some(*pl_nodes.entry((&end.0, end.1)).or_insert(next))
         };
-        let mut ends = vec![(None, None); self.streams.len()];
-        for (index, kernel) in self.kernels.iter().enumerate() {
-            for port in &kernel.ports {
-                if let AiePortKind::Streams { input, streams, .. } = &port.kind {
-                    for &stream in streams {
-                        let (producer, consumer) = &mut ends[stream];
-                        *if *input { consumer } else { producer } = Some(index);
-                    }
-                }
-            }
-        }
         let mut edges = Vec::new();
-        for (stream, (producer, consumer)) in self.streams.iter().zip(ends) {
+        for (stream, (producer, consumer)) in self.streams.iter().zip(self.stream_endpoints()) {
             let fifo = top.fifos.get(&stream.fifo);
             let producer = producer.or_else(|| pl(fifo.and_then(|f| f.produced_by.as_ref())));
             let consumer = consumer.or_else(|| pl(fifo.and_then(|f| f.consumed_by.as_ref())));

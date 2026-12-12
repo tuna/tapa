@@ -40,14 +40,7 @@ pub struct CompileArgs {
 pub fn run_compile_composite(args: &CompileArgs, ctx: &mut CliContext) -> Result<()> {
     if let Some(sim) = args.aie_sim {
         run_pipeline_step(PipelineStep::Analyze(&args.analyze), ctx)?;
-        return aie_sim::package(
-            sim,
-            args.synth.platform.as_deref(),
-            args.synth.part_num.as_deref(),
-            args.synth.clock_period,
-            args.pack.output.as_deref(),
-            ctx,
-        );
+        return aie_sim::package(sim, &args.synth, args.pack.output.as_deref(), ctx);
     }
     for step in [
         PipelineStep::Analyze(&args.analyze),

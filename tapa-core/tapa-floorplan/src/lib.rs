@@ -10,6 +10,7 @@
 //! codegen consumes.
 //!
 //! Module map:
+//! - [`aie`] — kernel placement on the AI Engine array, before ADF compilation.
 //! - [`device`] — device model (`Area`/`Coor`/`Slot`/`Device`), embedded
 //!   per-part JSON tables, and `part_num → Device` selection.
 //! - `solver` — an `LpModel` + CPLEX-LP writer + `Solver` trait, with a
@@ -21,6 +22,7 @@
 //!   the public error enums.
 //! - `xdc` — placement and timing XDC emission from a `FloorplanResult`.
 
+pub mod aie;
 pub mod device;
 pub mod dse;
 pub mod graph;

@@ -28,12 +28,18 @@ use super::SynthArgs;
 /// shells included) → RTL codegen.
 pub fn run_native(args: &SynthArgs, ctx: &CliContext, runner: &dyn ToolRunner) -> Result<()> {
     let mut state = work_io::load(&ctx.work_dir)?;
-    let partition = synth_partition(args, &state.graph)?;
+    let mut partition = synth_partition(args, &state.graph)?;
     state.host_tasks = match &partition {
         Some(partition) => partition.host_tasks(&state.graph)?,
         None => Vec::new(),
     };
     let device = resolve_device_info(args, state.graph.target)?;
+    if args.aie_place {
+        let p = partition.as_mut().ok_or_else(|| {
+            CliError::InvalidArg("`--aie-place` requires an AI Engine task".into())
+        })?;
+        tapa_floorplan::aie::place(p, &device.part_num)?;
+    }
     let clock_period = device.clock_period;
     // Persist invalidation before either build. A graph-only rebuild may
     // reuse PL results only for the exact same device and requested clock.
@@ -249,9 +255,8 @@ fn build_aie(
         job.graph_dir.join("libadf.a")
     );
     tapa_xilinx::tools::aie::compile(runner, &job)?;
-    Ok(tapa_xilinx::tools::aie::report::read_report_with_control(
-        &job.graph_dir,
-        job.pl_control,
+    Ok(tapa_xilinx::tools::aie::report::read_mapping(
+        &job, partition,
     )?)
 }
 

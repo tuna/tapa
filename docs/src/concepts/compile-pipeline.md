@@ -51,7 +51,8 @@ commands.
 usually the most time-consuming step. With `-j N`, up to N tasks are
 synthesized in parallel. With `--remote-host`, synthesis runs on a remote
 Linux machine that has Vitis HLS installed. For a design with AI Engine
-tasks it also compiles the AI Engine graph, unless `--skip-aie` leaves it out
+tasks it also compiles the AI Engine graph, unless `--skip-aie` leaves it out.
+With `--aie-place` it places the kernels on the array before graph compilation
 (see [AI Engine Tasks](../howto/aie.md)).
 
 **`tapa floorplan`** *(optional)* — Assigns tasks to SLRs on a supported

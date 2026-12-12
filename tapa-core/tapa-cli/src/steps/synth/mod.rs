@@ -37,6 +37,7 @@ pub(crate) mod report;
 pub(crate) mod rtl_codegen;
 mod runner;
 
+pub(super) use device_resolve::platform_info;
 pub(crate) use device_resolve::resolve_platform_dir;
 use runner::run_native;
 
@@ -118,6 +119,11 @@ pub struct SynthArgs {
     /// runs the AI Engine tasks in software.
     #[arg(long = "skip-aie", default_value_t = false)]
     pub skip_aie: bool,
+
+    /// Place unpinned AI Engine kernels on the VC1902 array before
+    /// compiling the graph. Keep all --aie-location pins.
+    #[arg(long, conflicts_with = "skip_aie")]
+    pub aie_place: bool,
 
     /// Build only the AI Engine graph, reusing PL synthesis results only
     /// when their device, platform, and requested clock are unchanged.

@@ -1,0 +1,225 @@
+//! Assign AI Engine kernels to compute tiles before the ADF graph is built.
+//!
+//! ADF still allocates the banks, DMA channels and interface ports and routes
+//! the graph. Only the kernels receive absolute location constraints.
+
+use std::cmp::Reverse;
+use std::collections::BTreeSet;
+
+use tapa_ir::aie::package::AieTile;
+use tapa_ir::{AieError, AiePartition, AiePortKind, AieStreamKind};
+
+// VC1902 (VCK190 and VCK5000). ADF numbers compute rows from zero above
+// the interface row. One TAPA kernel uses one core (runtime ratio 0.9).
+const COLUMNS: u32 = 50;
+const ROWS: u32 = 8;
+
+#[derive(Default)]
+struct Kernel {
+    // Each stream contributes once at each end. Two frame ports can
+    // share a ping-pong buffer when their kernels are neighbours.
+    peers: Vec<(usize, bool)>,
+    external: usize,
+}
+
+fn connectivity(partition: &AiePartition) -> Vec<Kernel> {
+    let mut framed = vec![0; partition.streams.len()];
+    let mut kernels = Vec::with_capacity(partition.kernels.len());
+    for kernel in &partition.kernels {
+        let mut node = Kernel::default();
+        for port in &kernel.ports {
+            for i in port.kind.streams() {
+                if matches!(port.kind, AiePortKind::Streams { frame: Some(_), .. }) {
+                    framed[i] += 1;
+                }
+                if !matches!(partition.streams[i].kind, AieStreamKind::Net { .. }) {
+                    node.external += 1;
+                }
+            }
+        }
+        kernels.push(node);
+    }
+    for ((src, dst), frames) in partition.stream_endpoints().into_iter().zip(framed) {
+        if let (Some(a), Some(b)) = (src, dst) {
+            if a != b {
+                kernels[a].peers.push((b, frames == 2));
+                kernels[b].peers.push((a, frames == 2));
+            }
+        }
+    }
+    kernels
+}
+
+fn distance(a: AieTile, b: AieTile) -> u32 {
+    a.column.abs_diff(b.column) + a.row.abs_diff(b.row)
+}
+
+fn neighbours(AieTile { column, row }: AieTile) -> impl Iterator<Item = AieTile> {
+    [(1, 0), (-1, 0), (0, 1), (0, -1)]
+        .into_iter()
+        .filter_map(move |(x, y)| {
+            Some(AieTile {
+                column: column.checked_add_signed(x)?,
+                row: row.checked_add_signed(y)?,
+            })
+        })
+}
+
+/// Minimize separated frame connections first, then total routing distance.
+/// Look one kernel ahead on a frame path. In particular, when placing three
+/// corners of a four-kernel cycle, leave a common neighbour for the fourth.
+fn cost(
+    node: &Kernel,
+    tile: AieTile,
+    kernels: &[Kernel],
+    locations: &[Option<AieTile>],
+    free: &BTreeSet<AieTile>,
+) -> (usize, usize, u32, u32) {
+    let mut separated = 0;
+    let mut hops = node.external * tile.row as usize;
+    for &(peer, frame) in &node.peers {
+        if let Some(other) = locations[peer] {
+            let d = distance(tile, other);
+            separated += usize::from(frame && d > 1);
+            hops += d as usize;
+        } else if frame {
+            let fits = neighbours(tile).any(|next| {
+                free.contains(&next)
+                    && kernels[peer].peers.iter().all(|&(i, shared)| {
+                        !shared || locations[i].is_none_or(|loc| distance(loc, next) == 1)
+                    })
+            });
+            separated += usize::from(!fits);
+        }
+    }
+    // Break ties near the centre, leaving space to grow in either direction.
+    (separated, hops, tile.column.abs_diff(COLUMNS / 2), tile.row)
+}
+
+/// Place one kernel per tile, honouring every explicit pin.
+///
+/// Grow from pinned kernels, then those with the most interface traffic.
+/// The stable instance and tile order make repeated builds reproducible.
+pub fn place(partition: &mut AiePartition, part: &str) -> Result<(), AieError> {
+    if !part
+        .split('-')
+        .next()
+        .is_some_and(|p| p.eq_ignore_ascii_case("xcvc1902"))
+    {
+        return Err(AieError(format!(
+            "automatic AI Engine placement requires a VC1902 array, got `{part}`"
+        )));
+    }
+    let mut free: BTreeSet<_> = (0..COLUMNS)
+        .flat_map(|column| (0..ROWS).map(move |row| AieTile { column, row }))
+        .collect();
+    let n = partition.kernels.len();
+    if n > free.len() {
+        return Err(AieError(format!(
+            "{n} AI Engine kernels need more than the {} tiles of `{part}`",
+            free.len()
+        )));
+    }
+    let mut locations = Vec::with_capacity(n);
+    for kernel in &partition.kernels {
+        if let Some(tile) = kernel.location {
+            if !free.remove(&tile) {
+                return Err(AieError(format!(
+                    "AI Engine kernel `{}` is pinned to unavailable tile ({}, {}) \
+                     on the {COLUMNS} by {ROWS} array of `{part}`",
+                    kernel.name, tile.column, tile.row
+                )));
+            }
+        }
+        locations.push(kernel.location);
+    }
+    let kernels = connectivity(partition);
+    while let Some((i, node)) = kernels
+        .iter()
+        .enumerate()
+        .filter(|(i, _)| locations[*i].is_none())
+        .max_by_key(|(i, node)| {
+            let placed = node
+                .peers
+                .iter()
+                .filter(|(j, _)| locations[*j].is_some())
+                .count();
+            (placed, node.external, node.peers.len(), Reverse(*i))
+        })
+    {
+        let tile = free
+            .iter()
+            .copied()
+            .min_by_key(|&tile| cost(node, tile, &kernels, &locations, &free))
+            .expect("one free tile per remaining kernel");
+        free.remove(&tile);
+        locations[i] = Some(tile);
+    }
+    for (kernel, location) in partition.kernels.iter_mut().zip(locations) {
+        kernel.location = location;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tapa_ir::{AieKernel, AieKernelPort, AieStream};
+
+    /// Four frame channels in a cycle can all be shared. A greedy walk
+    /// along a row would strand the last stage far from the first.
+    #[test]
+    fn frame_cycle_closes_around_a_pinned_stage() {
+        let port = |input, i| AieKernelPort {
+            name: if input { "in" } else { "out" }.into(),
+            kind: AiePortKind::Streams {
+                input,
+                plural: false,
+                streams: vec![i],
+                words: 4,
+                frame: Some(16),
+            },
+        };
+        let mut graph = AiePartition {
+            kernels: (0..4)
+                .map(|i| AieKernel {
+                    name: format!("Stage_{i}"),
+                    task: "Stage".into(),
+                    call: "Stage".into(),
+                    ports: vec![port(true, (i + 3) % 4), port(false, i)],
+                    location: None,
+                    stack_bytes: None,
+                    ordered: true,
+                })
+                .collect(),
+            streams: (0..4)
+                .map(|i| AieStream {
+                    name: format!("s{i}"),
+                    fifo: format!("s{i}"),
+                    words: 4,
+                    frame: Some(16),
+                    kind: AieStreamKind::Net { depth_words: 64 },
+                    ring: None,
+                })
+                .collect(),
+            pl_less: true,
+            run_forever: false,
+        };
+        let pin = AieTile { column: 10, row: 3 };
+        graph.kernels[2].location = Some(pin);
+        let mut again = graph.clone();
+        place(&mut graph, "xcvc1902-vsva2197-2MP-e-S").expect("VCK190");
+        place(&mut again, "xcvc1902-vsvd1760-2MP-e-S").expect("VCK5000");
+        assert_eq!(graph, again, "only the array matters");
+        let tiles: Vec<_> = graph
+            .kernels
+            .iter()
+            .map(|k| k.location.expect("placed"))
+            .collect();
+        assert_eq!(tiles.iter().collect::<BTreeSet<_>>().len(), 4);
+        assert_eq!(tiles[2], pin);
+        for i in 0..4 {
+            assert_eq!(distance(tiles[i], tiles[(i + 1) % 4]), 1, "{tiles:?}");
+        }
+    }
+}

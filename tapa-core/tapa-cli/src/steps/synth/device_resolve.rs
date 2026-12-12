@@ -17,6 +17,20 @@ use crate::error::{CliError, Result};
 
 use super::SynthArgs;
 
+/// The graph compiler takes a platform in preference to a part. Place on
+/// that same array, even when the PL build has a part override.
+pub(in crate::steps) fn platform_info(dir: &Utf8PathBuf, args: &SynthArgs) -> Result<DeviceInfo> {
+    let part = args.part_num.as_deref();
+    let info = xilinx_parse_device_info(dir, part.filter(|_| !args.aie_place), args.clock_period)?;
+    if let Some(part) = part.filter(|part| !part.eq_ignore_ascii_case(&info.part_num)) {
+        return Err(CliError::InvalidArg(format!(
+            "`--aie-place` requires `--part-num {part}` to match platform part `{}`",
+            info.part_num
+        )));
+    }
+    Ok(info)
+}
+
 /// Resolve the device from the `--platform` / `--part-num` /
 /// `--clock-period` flags, cross-checked against the work directory's
 /// flow `target`.
@@ -67,11 +81,7 @@ pub(super) fn resolve_device_info(args: &SynthArgs, target: Target) -> Result<De
                  been installed, e.g., in `/opt/xilinx/platforms`?",
             ))
         })?;
-        return Ok(xilinx_parse_device_info(
-            &resolved,
-            part_override,
-            args.clock_period,
-        )?);
+        return platform_info(&resolved, args);
     }
 
     if target == Target::XilinxSlash {

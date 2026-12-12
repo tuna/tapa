@@ -11,7 +11,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
-use tapa_ir::aie::package::{ScalarArg, GMIO_FRAMES_FILE};
+use tapa_ir::aie::package::{AieTile, ScalarArg, GMIO_FRAMES_FILE};
 use tapa_ir::aie::PLIO_WIDTHS;
 use tapa_ir::port::sanitize_identifier_name;
 use tapa_ir::{
@@ -20,6 +20,11 @@ use tapa_ir::{
 };
 
 use crate::error::{Result, XilinxError};
+
+/// The per-instance wrapper name also identifies the kernel in ADF reports.
+pub(super) fn kernel_function(name: &str) -> String {
+    format!("tapa_aie_{name}")
+}
 
 /// The instance name of the generated graph, which XRT addresses it by. A
 /// graph with a never-returning kernel is named apart, so the runtime knows
@@ -136,7 +141,11 @@ pub fn render_graph(partition: &AiePartition, options: &GraphOptions) -> Result<
     );
     for kernel in &partition.kernels {
         let params = kernel_params(kernel, &mut text, options)?;
-        let signature = format!("void tapa_aie_{}({})", kernel.name, params.decls.join(", "));
+        let signature = format!(
+            "void {}({})",
+            kernel_function(&kernel.name),
+            params.decls.join(", ")
+        );
         let _ = writeln!(decls, "{signature};");
         let source = options.sources.get(&kernel.task).ok_or_else(|| {
             XilinxError::AieGraph(format!(
@@ -543,15 +552,16 @@ impl GraphText<'_> {
         let _ = writeln!(self.members, "  adf::kernel {k};");
         let _ = writeln!(
             self.body,
-            "    {k} = adf::kernel::create(tapa_aie_{name});\n    \
+            "    {k} = adf::kernel::create({function});\n    \
              adf::source({k}) = \"kernels/{name}.cc\";\n    \
              adf::runtime<adf::ratio>({k}) = 0.9;",
+            function = kernel_function(&kernel.name),
             name = kernel.name
         );
-        if let Some((col, row)) = kernel.location {
+        if let Some(AieTile { column, row }) = kernel.location {
             let _ = writeln!(
                 self.body,
-                "    adf::location<adf::kernel>({k}) = adf::tile({col}, {row});"
+                "    adf::location<adf::kernel>({k}) = adf::tile({column}, {row});"
             );
         }
         if let Some(locals) = kernel.stack_bytes {
@@ -1004,7 +1014,7 @@ mod tests {
                             },
                         ),
                     ],
-                    location: Some((10, 1)),
+                    location: Some(AieTile { column: 10, row: 1 }),
                     stack_bytes: Some(100),
                     ordered: true,
                 },

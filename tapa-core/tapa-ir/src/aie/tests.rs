@@ -399,7 +399,10 @@ fn tile_pins_select_one_occurrence_across_reused_upper_tasks() {
     let partition = derive(&g).expect("derive").expect("AI Engine");
     assert_eq!(partition.kernels[0].location, None);
     assert_eq!(partition.kernels[1].name, "Mid_1_Leaf_0");
-    assert_eq!(partition.kernels[1].location, Some((22, 0)));
+    assert_eq!(
+        partition.kernels[1].location,
+        Some(AieTile { column: 22, row: 0 })
+    );
 
     let pins = &mut g.tasks.get_mut("Leaf").expect("leaf").aie_location;
     pins.push(crate::task::AieLocation { col: 23, ..pins[0] });

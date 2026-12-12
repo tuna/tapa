@@ -24,11 +24,12 @@ aie_sim_test(
     top_name = "Fft2d",
 )
 
-# Cycle-approximate: aiesimulator replays the PLIO streams of a software run.
+# Place the frame-connected passes and replay a software run in aiesimulator.
 aie_sim_test(
     name = "fft2d-aie-aiesim",
     size = "enormous",
     compile_flags = [
+        "--aie-place",
         "--target=RowPass:aie",
         "--target=ColPass:aie",
     ],

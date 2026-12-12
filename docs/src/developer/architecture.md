@@ -54,7 +54,9 @@ persists typed state from `tapa-ir`. The engines produce floorplans and RTL;
    collects reports and Verilog, and asks `tapa-codegen` for the connected RTL
    tree. For a design with AI Engine tasks it also compiles the graph with
    `aiecompiler` (unless `--skip-aie`), and HLS and codegen see only the PL
-   tasks. Work can run locally or through the remote tool runner.
+   tasks. With `--aie-place`, `tapa-floorplan` assigns kernels to VC1902 tiles
+   on the derived partition before graph emission. Only explicit pins persist
+   in the analyzed graph. Work can run locally or through the remote tool runner.
 3. **Floorplan (optional).** `tapa floorplan` reads the synthesized graph and
    per-task areas. It places and routes the design, inserts pipeline stages,
    stores the typed floorplan in `tapa.json`, and publishes `floorplan.xdc`.

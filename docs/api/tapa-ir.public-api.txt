@@ -603,7 +603,7 @@ impl<T> core::convert::From<T> for tapa_ir::aie::AieError
 pub fn tapa_ir::aie::AieError::from(T) -> T
 pub struct tapa_ir::aie::AieKernel
 pub tapa_ir::aie::AieKernel::call: alloc::string::String
-pub tapa_ir::aie::AieKernel::location: core::option::Option<(u32, u32)>
+pub tapa_ir::aie::AieKernel::location: core::option::Option<tapa_ir::aie::package::AieTile>
 pub tapa_ir::aie::AieKernel::name: alloc::string::String
 pub tapa_ir::aie::AieKernel::ordered: bool
 pub tapa_ir::aie::AieKernel::ports: alloc::vec::Vec<tapa_ir::aie::AieKernelPort>
@@ -841,6 +841,7 @@ pub fn tapa_ir::aie::AiePartition::derive(&tapa_ir::graph::TaskGraph, tapa_ir::a
 pub fn tapa_ir::aie::AiePartition::has_rings(&self) -> bool
 pub fn tapa_ir::aie::AiePartition::host_tasks(&self, &tapa_ir::graph::TaskGraph) -> core::result::Result<alloc::vec::Vec<tapa_ir::aie::HostTask>, tapa_ir::aie::AieError>
 pub fn tapa_ir::aie::AiePartition::pl_projection(&self, &tapa_ir::graph::TaskGraph) -> core::result::Result<tapa_ir::graph::TaskGraph, tapa_ir::aie::AieError>
+pub fn tapa_ir::aie::AiePartition::stream_endpoints(&self) -> alloc::vec::Vec<(core::option::Option<usize>, core::option::Option<usize>)>
 impl core::clone::Clone for tapa_ir::aie::AiePartition
 pub fn tapa_ir::aie::AiePartition::clone(&self) -> tapa_ir::aie::AiePartition
 impl core::cmp::Eq for tapa_ir::aie::AiePartition
@@ -4820,7 +4821,7 @@ impl<T> core::convert::From<T> for tapa_ir::aie::AieError
 pub fn tapa_ir::aie::AieError::from(T) -> T
 pub struct tapa_ir::AieKernel
 pub tapa_ir::AieKernel::call: alloc::string::String
-pub tapa_ir::AieKernel::location: core::option::Option<(u32, u32)>
+pub tapa_ir::AieKernel::location: core::option::Option<tapa_ir::aie::package::AieTile>
 pub tapa_ir::AieKernel::name: alloc::string::String
 pub tapa_ir::AieKernel::ordered: bool
 pub tapa_ir::AieKernel::ports: alloc::vec::Vec<tapa_ir::aie::AieKernelPort>
@@ -5109,6 +5110,7 @@ pub fn tapa_ir::aie::AiePartition::derive(&tapa_ir::graph::TaskGraph, tapa_ir::a
 pub fn tapa_ir::aie::AiePartition::has_rings(&self) -> bool
 pub fn tapa_ir::aie::AiePartition::host_tasks(&self, &tapa_ir::graph::TaskGraph) -> core::result::Result<alloc::vec::Vec<tapa_ir::aie::HostTask>, tapa_ir::aie::AieError>
 pub fn tapa_ir::aie::AiePartition::pl_projection(&self, &tapa_ir::graph::TaskGraph) -> core::result::Result<tapa_ir::graph::TaskGraph, tapa_ir::aie::AieError>
+pub fn tapa_ir::aie::AiePartition::stream_endpoints(&self) -> alloc::vec::Vec<(core::option::Option<usize>, core::option::Option<usize>)>
 impl core::clone::Clone for tapa_ir::aie::AiePartition
 pub fn tapa_ir::aie::AiePartition::clone(&self) -> tapa_ir::aie::AiePartition
 impl core::cmp::Eq for tapa_ir::aie::AiePartition
