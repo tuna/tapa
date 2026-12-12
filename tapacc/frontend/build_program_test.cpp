@@ -85,6 +85,11 @@ TEST(BuildProgram, RewriteRequiresTheIndexedDefinitionAndCalls) {
   for (const auto* indexed : {"", "tapa::task();", "tapa::task().invoke(B);"})
     check(prefix + indexed + "}", prefix + "tapa::task().invoke(A);}",
           "task 'probe' changed its invokes between compiler passes");
+  const std::string call =
+      "void Worker(int n) {} void probe() { tapa::task().invoke";
+  for (const auto* after : {"<0, 2>(Worker, 1);}", "(Worker, 2);}"})
+    check(call + "(Worker, 1);}", call + after,
+          "task 'probe' changed its invokes between compiler passes");
 }
 
 // Stop at the merge. A boundary case reaches the last representable

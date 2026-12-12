@@ -21,9 +21,8 @@ inline int64_t InvokeCount(std::optional<int64_t> repeat) {
   return std::max<int64_t>(0, repeat.value_or(1));
 }
 
-// Decode the selected overload once while indexing. Store only the
-// argument positions needed to recover expressions from the owner's
-// fresh AST, never pointers into the first translation unit.
+// Store call semantics without AST pointers. The owner's fresh parse
+// must agree before its argument positions can feed the graph.
 struct InvokeArguments {
   InvokeArguments(const clang::CXXMemberCallExpr* invoke,
                   const clang::FunctionDecl* caller,
@@ -92,11 +91,10 @@ struct InvokeArguments {
 // declaration in the caller can rename or omit every parameter name.
 struct InvokeTarget {
   const TaskModel& task;
-  const InvokeArguments& arguments;
   bool returning_pl_leaf;
 };
 using ResolveInvoke = llvm::function_ref<std::optional<InvokeTarget>(
-    const clang::FunctionDecl*, unsigned)>;
+    const clang::FunctionDecl*, const InvokeArguments&)>;
 
 // Only the first direct tapa::task statement describes hardware. Diagnose
 // stray invokes in any task. For an upper, bind that statement's instances

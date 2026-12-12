@@ -1018,21 +1018,22 @@ bool ProgramBuilder::FillOwnedTasks(int tu, Program& view,
     if (model.target != SynthTarget::kIgnore) {
       const auto& edges = task.source->invokes;
       size_t next = 0;
-      const auto resolve = [&, active = !task.calls.empty()](
-                               const clang::FunctionDecl* callee,
-                               unsigned arity) -> std::optional<InvokeTarget> {
-        if (next == edges.size() ||
-            edges[next].callee_key != keys.Get(callee) ||
-            edges[next].args.arity != arity)
-          return std::nullopt;
+      const auto resolve =
+          [&, active = !task.calls.empty()](
+              const clang::FunctionDecl* callee,
+              const InvokeArguments& args) -> std::optional<InvokeTarget> {
+        if (next == edges.size()) return std::nullopt;
         const auto& edge = edges[next++];
+        if (edge.callee_key != keys.Get(callee) ||
+            edge.args.arity != args.arity ||
+            edge.args.invalid_name != args.invalid_name || !(edge.args == args))
+          return std::nullopt;
         const auto& child = tasks_.at(edge.callee_key);
         const auto& def = child.model;
-        return InvokeTarget{def, edge.args,
-                            active && child.source->returns &&
-                                def.level == TaskLevel::kLower &&
-                                def.target != SynthTarget::kAie &&
-                                def.target != SynthTarget::kIgnore};
+        return InvokeTarget{def, active && child.source->returns &&
+                                     def.level == TaskLevel::kLower &&
+                                     def.target != SynthTarget::kAie &&
+                                     def.target != SynthTarget::kIgnore};
       };
       const bool complete =
           ParseTaskBody(ctx, model, model.name == top_, resolve);

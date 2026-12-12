@@ -536,9 +536,9 @@ bool ParseInvocations(UpperTaskContext& uc, const clang::Expr* task_obj,
     }
     // `invoke` forwards its arguments to the task through a function
     // reference, which applies no default argument: one per parameter.
-    const auto target = resolve(task_fn, invoke->getNumArgs());
+    const InvokeArguments args(invoke, uc.task.def, task_fn);
+    const auto target = resolve(task_fn, args);
     if (!target) return false;
-    const auto& args = target->arguments;
     const auto& child = target->task;
     if (args.ports.size() != task_fn->getNumParams()) {
       ReportCustomDiag(uc.ctx, clang::DiagnosticsEngine::Error,
