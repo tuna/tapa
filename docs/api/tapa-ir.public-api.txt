@@ -3358,6 +3358,7 @@ pub tapa_ir::task::Task::tasks: alloc::collections::btree::map::BTreeMap<alloc::
 pub tapa_ir::task::Task::total_area: core::option::Option<tapa_ir::floorplan::Area>
 impl tapa_ir::task::Task
 pub fn tapa_ir::task::Task::arguments(&self) -> impl core::iter::traits::iterator::Iterator<Item = (tapa_ir::task::Invocation<'_>, &str, &tapa_ir::instance::Arg)>
+pub fn tapa_ir::task::Task::indexed_ports<'a>(&'a self) -> impl core::ops::function::Fn(&str) -> core::option::Option<&'a tapa_ir::port::Port>
 pub fn tapa_ir::task::Task::invocations(&self) -> impl core::iter::traits::iterator::Iterator<Item = tapa_ir::task::Invocation<'_>>
 pub fn tapa_ir::task::Task::port(&self, &str) -> core::option::Option<&tapa_ir::port::Port>
 impl core::clone::Clone for tapa_ir::task::Task
@@ -6657,6 +6658,7 @@ pub tapa_ir::Task::tasks: alloc::collections::btree::map::BTreeMap<alloc::string
 pub tapa_ir::Task::total_area: core::option::Option<tapa_ir::floorplan::Area>
 impl tapa_ir::task::Task
 pub fn tapa_ir::task::Task::arguments(&self) -> impl core::iter::traits::iterator::Iterator<Item = (tapa_ir::task::Invocation<'_>, &str, &tapa_ir::instance::Arg)>
+pub fn tapa_ir::task::Task::indexed_ports<'a>(&'a self) -> impl core::ops::function::Fn(&str) -> core::option::Option<&'a tapa_ir::port::Port>
 pub fn tapa_ir::task::Task::invocations(&self) -> impl core::iter::traits::iterator::Iterator<Item = tapa_ir::task::Invocation<'_>>
 pub fn tapa_ir::task::Task::port(&self, &str) -> core::option::Option<&tapa_ir::port::Port>
 impl core::clone::Clone for tapa_ir::task::Task

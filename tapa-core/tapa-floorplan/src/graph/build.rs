@@ -456,63 +456,50 @@ fn control_launch_width(
     instance_name: &str,
 ) -> Result<u32, GraphError> {
     let mut width = if instance.step < 0 { 1_u32 } else { 2_u32 };
-
+    let metadata = |port: &str, detail| GraphError::ScalarMetadata {
+        instance: instance_name.to_owned(),
+        port: port.to_owned(),
+        detail,
+    };
+    let overflow = || GraphError::ControlWidthOverflow {
+        instance: instance_name.to_owned(),
+        channel: ControlChannel::Launch,
+    };
     for port in task.ports.iter().filter(|port| port.cat.is_scalar()) {
-        let argument = instance
-            .args
-            .get(&port.name)
-            .ok_or_else(|| GraphError::ScalarMetadata {
-                instance: instance_name.to_string(),
-                port: port.name.clone(),
-                detail: "child scalar port has no instance argument".to_string(),
-            })?;
+        let Some(argument) = instance.args.get(&port.name) else {
+            return Err(metadata(
+                &port.name,
+                "child scalar port has no instance argument".into(),
+            ));
+        };
         if !argument.cat.is_scalar() {
-            return Err(GraphError::ScalarMetadata {
-                instance: instance_name.to_string(),
-                port: port.name.clone(),
-                detail: format!(
+            return Err(metadata(
+                &port.name,
+                format!(
                     "child port is scalar but its instance argument is {}",
                     argument.cat.as_str()
                 ),
-            });
+            ));
         }
         if port.width == 0 {
-            return Err(GraphError::ScalarMetadata {
-                instance: instance_name.to_string(),
-                port: port.name.clone(),
-                detail: "scalar width must be greater than zero".to_string(),
-            });
+            return Err(metadata(
+                &port.name,
+                "scalar width must be greater than zero".into(),
+            ));
         }
-        width = width
-            .checked_add(port.width)
-            .ok_or_else(|| GraphError::ControlWidthOverflow {
-                instance: instance_name.to_string(),
-                channel: ControlChannel::Launch,
-            })?;
+        width = width.checked_add(port.width).ok_or_else(overflow)?;
     }
 
-    for (port_name, argument) in &instance.args {
-        if argument.cat.is_scalar()
-            && task
-                .ports
-                .iter()
-                .find(|port| port.name == *port_name)
-                .is_none_or(|port| !port.cat.is_scalar())
-        {
-            return Err(GraphError::ScalarMetadata {
-                instance: instance_name.to_string(),
-                port: port_name.clone(),
-                detail: "instance argument is scalar but child scalar port metadata is missing"
-                    .to_string(),
-            });
+    let declaration = task.indexed_ports();
+    for (name, argument) in &instance.args {
+        if argument.cat.is_scalar() && declaration(name).is_none_or(|port| !port.cat.is_scalar()) {
+            return Err(metadata(
+                name,
+                "instance argument is scalar but child scalar port metadata is missing".into(),
+            ));
         }
         if argument.cat.is_mmap_like() {
-            width = width
-                .checked_add(64)
-                .ok_or_else(|| GraphError::ControlWidthOverflow {
-                    instance: instance_name.to_string(),
-                    channel: ControlChannel::Launch,
-                })?;
+            width = width.checked_add(64).ok_or_else(overflow)?;
         }
     }
     Ok(width)

@@ -158,8 +158,10 @@ impl Task {
         })
     }
 
-    /// Resolve many names with the same exact/array precedence as [`Self::port`].
-    pub(crate) fn indexed_ports<'a>(&'a self) -> impl Fn(&str) -> Option<&'a Port> {
+    /// Build a lookup for repeated [`Self::port`] queries. Exact declarations
+    /// win over indexed stream channels, including an expanded memory port
+    /// whose name already has an index.
+    pub fn indexed_ports<'a>(&'a self) -> impl Fn(&str) -> Option<&'a Port> {
         // As for the linear lookup, the first declaration wins.
         let ports: BTreeMap<_, _> = self
             .ports

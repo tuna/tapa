@@ -17,7 +17,8 @@ use super::fsm::{
 use super::instance::{child_mmaps, ChildInstance, ChildMmaps, StreamSource};
 use crate::instance_signals::{task_handshake, InstanceSignals};
 use crate::passes::{
-    distributed_control, passthrough, ControlSource, TaskControl, TaskStageInputs,
+    control_arguments, distributed_control, passthrough, ControlSource, TaskControl,
+    TaskStageInputs,
 };
 use crate::program;
 use crate::rtl_state::MMapConnection;
@@ -161,10 +162,10 @@ fn wire_local_child(
     // Register each control value for one cycle in the FSM module.
     let child = stage.design.tasks.get(inst.child_name);
     let source = ControlSource::Parent(stage.mmap_conns);
-    for (port, arg) in inst.args {
-        for (output, driver) in source.signals(child, inst.sig.wire_base(), port, arg)? {
+    for (port, arg, declaration) in control_arguments(child, inst.args) {
+        for (output, driver) in source.signals(declaration, inst.sig.wire_base(), port, arg)? {
             let width = if arg.cat.is_scalar() {
-                resolve_child_scalar_width(stage, inst.child_name, port)
+                resolve_child_scalar_width(stage, inst.child_name, port, declaration)
             } else {
                 Width::bits(tapa_protocol::AXI_ADDR_WIDTH)
             };
@@ -269,6 +270,7 @@ fn resolve_child_scalar_width(
     stage: &ChildStageCtx<'_>,
     child_name: &str,
     port_name: &str,
+    declaration: Option<&tapa_ir::Port>,
 ) -> Option<Width> {
     if let Some(module) = stage.modules.get(child_name) {
         let module = &module.inner;
@@ -281,11 +283,7 @@ fn resolve_child_scalar_width(
             };
         }
     }
-    stage
-        .design
-        .tasks
-        .get(child_name)?
-        .port(port_name)
+    declaration
         .filter(|port| port.cat.is_scalar())
         .and_then(|port| Width::bits(port.width))
 }

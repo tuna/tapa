@@ -101,6 +101,26 @@ impl TaskStageInputs {
             }
         }
 
+        // A local controller can use the RTL header when declarations are
+        // absent. A present declaration must agree before any module is edited.
+        for binding in state.data_design().bindings(task) {
+            if let Some(port) = binding
+                .port
+                .filter(|p| binding.argument.cat.is_scalar() && !p.cat.is_scalar())
+            {
+                let child = binding.invocation.0;
+                let name = binding.port_name;
+                return Err(tapa_ir::ParseError::Schema {
+                    path: format!("tasks.{task_name}.tasks.{child}.args.{name}"),
+                    message: format!(
+                        "a scalar argument cannot bind the `{}` port `{child}.{name}`",
+                        port.cat.as_str()
+                    ),
+                }
+                .into());
+            }
+        }
+
         let (mut instances, children): (Vec<_>, BTreeMap<_, _>) =
             instance_names.into_iter().unzip();
         if let Some(projection) = state.flat_projection.as_ref().filter(|_| is_top_task) {
@@ -310,6 +330,24 @@ const OPTIONAL_AXI_ADDRESS_PORTS: [(&str, &str); 8] = [
     ("arqos", "4'b0000"),
 ];
 
+/// Resolve the declarations used for both memory offsets and scalar widths.
+/// An invocation containing only streams carries no control fields.
+fn control_arguments<'a>(
+    child: Option<&'a Task>,
+    args: &'a BTreeMap<String, Arg>,
+) -> impl Iterator<Item = (&'a str, &'a Arg, Option<&'a tapa_ir::Port>)> {
+    let mut index = None;
+    args.iter()
+        .filter(|(_, arg)| !arg.cat.is_stream())
+        .map(move |(name, arg)| {
+            let declaration = child.and_then(|task| {
+                let lookup = index.get_or_insert_with(|| task.indexed_ports());
+                lookup(name)
+            });
+            (name.as_str(), arg, declaration)
+        })
+}
+
 /// A control argument comes either from this module's physical connections
 /// or from the forwarding registers of a retained upper-task invocation.
 #[derive(Clone, Copy)]
@@ -323,7 +361,7 @@ impl ControlSource<'_> {
     /// and base addresses. Streams have no control payload.
     fn signals(
         self,
-        child: Option<&Task>,
+        declaration: Option<&tapa_ir::Port>,
         instance: &str,
         port: &str,
         arg: &Arg,
@@ -344,7 +382,6 @@ impl ControlSource<'_> {
         let Some(parent) = arg.name().filter(|_| arg.cat.is_mmap_like()) else {
             return Ok(Vec::new());
         };
-        let declaration = child.and_then(|task| task.port(port));
         crate::rtl_state::child_memory_channels(declaration.and_then(|port| port.chan_count))
             .map(|channel| {
                 Ok((

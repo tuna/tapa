@@ -723,10 +723,10 @@ fn build_child_plan(
     let mut next_lsb = if signals.is_autorun { 1 } else { 2 };
     let mut fields = Vec::new();
     let rtl_instance = signals.wire_base();
-    for (port_name, arg) in &invocation.args {
-        for (output, source) in source.signals(child, rtl_instance, port_name, arg)? {
+    for (port_name, arg, declaration) in super::control_arguments(child, &invocation.args) {
+        for (output, source) in source.signals(declaration, rtl_instance, port_name, arg)? {
             let width = if arg.cat.is_scalar() {
-                resolve_scalar_width(state, child_name, child, port_name)?
+                resolve_scalar_width(state, child_name, declaration, port_name)?
             } else {
                 tapa_protocol::AXI_ADDR_WIDTH
             };
@@ -761,7 +761,7 @@ fn build_child_plan(
 fn resolve_scalar_width(
     state: &TopologyWithRtl,
     child_name: &str,
-    child: Option<&tapa_ir::Task>,
+    declaration: Option<&tapa_ir::Port>,
     port_name: &str,
 ) -> Result<u32, CodegenError> {
     let rtl_width = state.module_map.get(child_name).and_then(|module| {
@@ -770,14 +770,14 @@ fn resolve_scalar_width(
             .find_port(port_name)?
             .bit_width_with_parameters(&module.parameters)
     });
-    let topology_width = child
-        .and_then(|task| task.port(port_name))
-        .map(|port| port.width);
-    let topology_width = topology_width.filter(|width| *width > 0).ok_or_else(|| {
-        invalid_floorplan(format!(
-            "cannot resolve topology scalar width for `{child_name}.{port_name}`",
-        ))
-    })?;
+    let topology_width = declaration
+        .filter(|port| port.cat.is_scalar() && port.width > 0)
+        .map(|port| port.width)
+        .ok_or_else(|| {
+            invalid_floorplan(format!(
+                "cannot resolve topology scalar width for `{child_name}.{port_name}`",
+            ))
+        })?;
     if let Some(rtl_width) = rtl_width {
         if rtl_width != topology_width {
             return Err(invalid_floorplan(format!(

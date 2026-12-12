@@ -1282,6 +1282,14 @@ fn test_generate_rtl_rejects_malformed_control_without_mutation() {
     }
     let mut cases = Vec::new();
 
+    // Matching RTL widths cannot turn a stream declaration into a scalar.
+    let mut stream = distributed_control_state();
+    stream.design.tasks.get_mut("worker").unwrap().ports[0].cat = tapa_ir::ArgCategory::Istream;
+    let mismatch = "a scalar argument cannot bind the `istream` port `worker.count`";
+    cases.push((stream.clone(), mismatch));
+    stream.floorplan = None;
+    cases.push((stream, mismatch));
+
     let mut missing = distributed_control_state();
     missing.floorplan.as_mut().unwrap().routes.remove(1);
     cases.push((missing, "missing its Reset route"));
