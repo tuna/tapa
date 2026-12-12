@@ -8,7 +8,7 @@ use typed_builder::TypedBuilder;
 
 use crate::error::{Result, XilinxError};
 use crate::runtime::process::{ToolInvocation, ToolRunner};
-use crate::tools::aie::report::{read_report_with_control, AieTile};
+use crate::tools::aie::report::{read_report, read_report_with_control, AieTile};
 use crate::tools::tool_failure;
 use crate::ToolValue;
 
@@ -39,25 +39,14 @@ fn read_optional_report<T: DeserializeOwned + Default>(
     graph_dir: &Utf8Path,
     name: &str,
 ) -> Result<(Utf8PathBuf, T)> {
-    let path = graph_dir.join("Work").join("reports").join(name);
-    if path.exists() {
-        read_report(graph_dir, name)
-    } else {
-        Ok((path, T::default()))
+    match read_report(graph_dir, name) {
+        Err(XilinxError::AieReportIo { path, source })
+            if source.kind() == std::io::ErrorKind::NotFound =>
+        {
+            Ok((path, T::default()))
+        }
+        report => report,
     }
-}
-
-fn read_report<T: DeserializeOwned>(graph_dir: &Utf8Path, name: &str) -> Result<(Utf8PathBuf, T)> {
-    let path = graph_dir.join("Work").join("reports").join(name);
-    let text = fs_err::read_to_string(&path).map_err(|source| XilinxError::AieReportIo {
-        path: path.clone(),
-        source,
-    })?;
-    let report = serde_json::from_str(&text).map_err(|source| XilinxError::AieReportJson {
-        path: path.clone(),
-        source,
-    })?;
-    Ok((path, report))
 }
 
 /// The tiles of the graph compiled in `graph_dir` that the PL controller

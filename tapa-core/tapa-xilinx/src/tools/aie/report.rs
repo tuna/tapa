@@ -5,9 +5,10 @@
 //! logical names and directions with block instance IDs. Program sizes come
 //! from each tile's Chess linker map, whose PM section declares 8-bit units.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
-use camino::Utf8Path;
+use camino::{Utf8Path, Utf8PathBuf};
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 use crate::error::{Result, XilinxError};
@@ -25,7 +26,7 @@ pub struct AieReport {
 }
 
 /// An AI Engine core tile coordinate (`CR(column,row)`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct AieTile {
     pub column: u32,
     pub row: u32,
@@ -61,29 +62,19 @@ pub struct AieKernelReport {
 /// Read a graph report, excluding the reserved PL-control PLIOs (`tapa_ctrl`
 /// and its return `tapa_ctrl_ret`) when present.
 pub fn read_report_with_control(graph_dir: &Utf8Path, pl_control: bool) -> Result<AieReport> {
-    let reports = graph_dir.join("Work").join("reports");
-    let compiler_path = reports.join("compiler_report.json");
-    let compiler_text = read_text(&compiler_path)?;
-    let compiler: CompilerReport =
-        serde_json::from_str(&compiler_text).map_err(|source| XilinxError::AieReportJson {
-            path: compiler_path.clone(),
-            source,
-        })?;
-    let (tiles, plio_map, kernels) =
-        parse_compiler(compiler, pl_control).map_err(|detail| XilinxError::AieReportParse {
-            path: compiler_path,
-            detail,
-        })?;
+    let (path, compiler) = read_report(graph_dir, "compiler_report.json")?;
+    let (plio_map, kernels) = parse_compiler(compiler, pl_control)
+        .map_err(|detail| XilinxError::AieReportParse { path, detail })?;
 
     let mut per_kernel = BTreeMap::new();
-    for kernel in kernels {
-        let tile = format!("{}_{}", kernel.tile.column, kernel.tile.row);
+    for (name, tile) in kernels {
+        let dir = format!("{}_{}", tile.column, tile.row);
         let pm_path = graph_dir
             .join("Work")
             .join("aie")
-            .join(&tile)
+            .join(&dir)
             .join("Release")
-            .join(format!("{tile}.map"));
+            .join(format!("{dir}.map"));
         let pm_text = read_text(&pm_path)?;
         let program_bytes =
             parse_program_size(&pm_text).map_err(|detail| XilinxError::AieReportParse {
@@ -91,18 +82,32 @@ pub fn read_report_with_control(graph_dir: &Utf8Path, pl_control: bool) -> Resul
                 detail,
             })?;
         per_kernel.insert(
-            kernel.name,
+            name,
             AieKernelReport {
-                tile: kernel.tile,
+                tile,
                 program_bytes,
             },
         );
     }
     Ok(AieReport {
-        tiles_used: tiles.len(),
+        tiles_used: per_kernel.len(),
         plio_map,
         per_kernel,
     })
+}
+
+/// Read one aiecompiler JSON report, retaining its path for diagnostics.
+pub(super) fn read_report<T: DeserializeOwned>(
+    graph_dir: &Utf8Path,
+    name: &str,
+) -> Result<(Utf8PathBuf, T)> {
+    let path = graph_dir.join("Work/reports").join(name);
+    let text = read_text(&path)?;
+    let report = serde_json::from_str(&text).map_err(|source| XilinxError::AieReportJson {
+        path: path.clone(),
+        source,
+    })?;
+    Ok((path, report))
 }
 
 fn read_text(path: &Utf8Path) -> Result<String> {
@@ -144,14 +149,8 @@ struct Mapping {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct BlockMapping {
-    core_info: Option<CoreInfo>,
+    core_info: Option<AieTile>,
     plio_info: Option<PlioInfo>,
-}
-
-#[derive(Deserialize)]
-struct CoreInfo {
-    column: u32,
-    row: u32,
 }
 
 #[derive(Deserialize)]
@@ -160,25 +159,14 @@ struct PlioInfo {
     direction: String,
 }
 
-struct KernelPlacement {
-    name: String,
-    tile: AieTile,
-}
-
-type CompilerPieces = (
-    BTreeSet<AieTile>,
-    BTreeMap<String, AiePlioReport>,
-    Vec<KernelPlacement>,
-);
+type CompilerPieces = (BTreeMap<String, AiePlioReport>, BTreeMap<String, AieTile>);
 
 fn parse_compiler(
     report: CompilerReport,
     pl_control: bool,
 ) -> std::result::Result<CompilerPieces, String> {
-    let mut tiles = BTreeSet::new();
     let mut kernel_tiles = BTreeMap::new();
-    let mut kernels = Vec::new();
-    let mut kernel_names = BTreeSet::new();
+    let mut kernels = BTreeMap::new();
     let mut plios = BTreeMap::new();
     for (id, instance) in report.block_instances {
         let block_type = report
@@ -201,35 +189,28 @@ fn parse_compiler(
                         ))
                     }
                 }
-                let name = required_name(block_type.function.clone(), "function", &id)?;
+                let name = required_name(block_type.function.as_deref(), "function", &id)?;
                 let mapping = report
                     .mapping
                     .block_instance_mapping
                     .get(&id)
                     .ok_or_else(|| format!("no blockInstanceMapping for kernel instance `{id}`"))?;
-                let core = mapping
+                let tile = mapping
                     .core_info
-                    .as_ref()
                     .ok_or_else(|| format!("no coreInfo for kernel instance `{id}` (`{name}`)"))?;
-                let tile = AieTile {
-                    column: core.column,
-                    row: core.row,
-                };
-                if let Some(previous) = kernel_tiles.insert(tile, name.clone()) {
+                if let Some(previous) = kernel_tiles.insert(tile, name) {
                     return Err(format!(
                         "kernels `{previous}` and `{name}` share CR({},{}); per-kernel program \
                          memory is ambiguous",
                         tile.column, tile.row
                     ));
                 }
-                if !kernel_names.insert(name.clone()) {
+                if kernels.insert(name.to_owned(), tile).is_some() {
                     return Err(format!("duplicate ADF kernel function name `{name}`"));
                 }
-                tiles.insert(tile);
-                kernels.push(KernelPlacement { name, tile });
             }
             "plio" => {
-                let name = required_name(instance.logical_name, "logicalName", &id)?;
+                let name = required_name(instance.logical_name.as_deref(), "logicalName", &id)?;
                 if pl_control && (name == "tapa_ctrl" || name == "tapa_ctrl_ret") {
                     continue;
                 }
@@ -253,25 +234,23 @@ fn parse_compiler(
                     column: info.column,
                     direction,
                 };
-                if plios.insert(name.clone(), plio).is_some() {
+                if plios.insert(name.to_owned(), plio).is_some() {
                     return Err(format!("duplicate logical PLIO name `{name}`"));
                 }
             }
             _ => {}
         }
     }
-    Ok((tiles, plios, kernels))
+    Ok((plios, kernels))
 }
 
-fn required_name(
-    name: Option<String>,
+fn required_name<'a>(
+    name: Option<&'a str>,
     field: &str,
     id: &str,
-) -> std::result::Result<String, String> {
-    match name {
-        Some(name) if !name.is_empty() => Ok(name),
-        _ => Err(format!("block instance `{id}` has no non-empty {field}")),
-    }
+) -> std::result::Result<&'a str, String> {
+    name.filter(|n| !n.is_empty())
+        .ok_or_else(|| format!("block instance `{id}` has no non-empty {field}"))
 }
 
 fn parse_program_size(text: &str) -> std::result::Result<u64, String> {
