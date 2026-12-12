@@ -932,6 +932,33 @@ fn direct_memory_crossings_require_distinct_invoke_positions() {
 }
 
 #[test]
+fn mover_channels_match_the_generated_pl_ports() {
+    let mut graph = memory_graph(false);
+    graph.tasks.get_mut("Writes").expect("writer").ports[2].name = "other".into();
+    let err = AiePartition::derive(&graph, TopFrames::Gmio).expect_err("misnamed response");
+    assert!(err.0.contains("responses"), "{err}");
+    graph.tasks.get_mut("Writes").expect("writer").ports.pop();
+    let partition = AiePartition::derive(&graph, TopFrames::Gmio)
+        .expect("write responses are optional")
+        .expect("aie");
+    let pl = partition.pl_projection(&graph).expect("projection");
+    assert_eq!(pl.tasks["Top"].tasks["Writes"][0].args.len(), 2);
+
+    // A mover has no call in the source graph to expose a bad signature.
+    graph.tasks.get_mut("Reads").expect("reader").ports[2].width = 64;
+    graph.validate().expect("well-formed task declarations");
+    let err = AiePartition::derive(&graph, TopFrames::Gmio).expect_err("data width");
+    assert!(
+        err.0.contains("Reads.data") && err.0.contains("32-bit"),
+        "{err}"
+    );
+    assert_eq!(
+        partition.pl_projection(&graph).expect_err("changed mover"),
+        err
+    );
+}
+
+#[test]
 fn pl_movers_require_distinct_top_ports_and_valid_plio_indices() {
     let graph = memory_graph(false);
     let mut partition = AiePartition::derive(&graph, TopFrames::Gmio)
@@ -952,6 +979,11 @@ fn pl_movers_require_distinct_top_ports_and_valid_plio_indices() {
         let err = partition.pl_projection(&graph).expect_err(reason);
         assert_eq!(partition.host_tasks(&graph).expect_err(reason), err);
     };
+    partition.streams[0].kind = AieStreamKind::Plio {
+        input: true,
+        width: 128,
+    };
+    reject(&partition, "reversed request channel");
     partition.streams[0].kind = AieStreamKind::Net { depth_words: 2 };
     reject(&partition, "wrong PLIO kind");
     partition.streams.clear();
