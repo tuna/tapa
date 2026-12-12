@@ -119,7 +119,7 @@ struct recorded_invoke {
   std::vector<stream_use> uses;
   std::vector<memory_use> memories;
   // Where it is made: the inlined instance whose body makes it (empty: the
-  // top), and its index among that body's invokes (see `flatten`).
+  // top), and its index among that body's invokes (see `record_invokes`).
   std::string scope;
   size_t position = 0;
 };
@@ -254,8 +254,11 @@ struct memory_uses<async_mmap<T>> {
   }
 };
 
-// Run an upper task body, collecting its invokes instead of scheduling them.
-std::vector<recorded_invoke> record_invokes(const std::function<void()>& body);
+// Record an upper task's invokes in order, replacing inlined calls with
+// their bodies while retaining each leaf's original invocation site.
+std::vector<recorded_invoke> record_invokes(
+    const std::function<void()>& body,
+    const std::vector<frt::InlinedTask>& inlined = {});
 
 // Hybrid cosimulation of a kernel whose PL half leaves stream arguments to
 // the host: an AI Engine design's PL kernel has one AXIS port per stream

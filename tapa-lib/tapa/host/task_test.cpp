@@ -8,6 +8,7 @@
 #include <chrono>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <future>
 #include <memory>
 #include <stdexcept>
@@ -34,6 +35,33 @@ TEST(HybridBindings, OnlyTheActiveBodyRecordsInvokes) {
     EXPECT_EQ(internal::current_recording(), outer);
   });
   EXPECT_EQ(internal::current_recording(), nullptr);
+}
+
+TEST(HybridBindings, InlinedBodiesResumeAtTheOriginalInvokePosition) {
+  constexpr size_t kDepth = 4096;
+  std::vector<internal::frt::InlinedTask> tasks;
+  std::string parent;
+  for (size_t i = 0; i < kDepth; ++i) {
+    tasks.push_back({parent, 0, std::to_string(i)});
+    parent = tasks.back().name;
+  }
+  // Each body calls the next, then a leaf of its own. The deepest calls
+  // two leaves. Record the bodies without starting a worker pool.
+  const std::function<void()> body = [&body] {
+    auto& calls = *internal::current_recording();
+    calls.resize(2);
+    calls[0].functor = body;
+  };
+  const auto flat = internal::record_invokes(body, tasks);
+  ASSERT_EQ(flat.size(), kDepth + 2);
+  EXPECT_EQ(flat.front().scope, parent);
+  EXPECT_EQ(flat.front().position, 0u);
+  for (size_t i = 1; i <= kDepth; ++i) {
+    EXPECT_EQ(flat[i].scope, tasks[kDepth - i].name);
+    EXPECT_EQ(flat[i].position, 1u);
+  }
+  EXPECT_TRUE(flat.back().scope.empty());
+  EXPECT_EQ(flat.back().position, 1u);
 }
 
 TEST(HybridBindings, LongScopedNamesReachEveryHostBindingIntact) {

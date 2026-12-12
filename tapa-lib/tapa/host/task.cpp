@@ -21,6 +21,7 @@
 #include <queue>
 #include <set>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <unordered_map>
 
@@ -334,54 +335,19 @@ std::pair<size_t, const stream_use*> find_binding(
   return {0, nullptr};
 }
 
-// The invokes of an upper task's body, flattened as the kernel was built:
-// the invoke of an instance the kernel inlined is replaced by the invokes
-// of that instance's body, and a stream declared in that body is named
-// after the instance, e.g. `Stage_0_mid` (tapa-ir's `scoped_name`). Each
-// inlined instance is found by its position, as the host makes a body's
-// invokes in the order tapacc records. `scope` names the body: empty for
-// the top, else an inlined instance.
-std::vector<recorded_invoke> flatten(
-    std::vector<recorded_invoke> invokes, const std::string& scope,
-    const std::vector<frt::InlinedTask>& inlined) {
-  std::vector<recorded_invoke> flat;
-  for (size_t i = 0; i < invokes.size(); ++i) {
-    const auto task = std::find_if(
-        inlined.begin(), inlined.end(), [&](const frt::InlinedTask& task) {
-          return task.parent == scope && task.position == i;
-        });
-    if (task == inlined.end()) {
-      invokes[i].scope = scope;
-      invokes[i].position = i;
-      flat.push_back(std::move(invokes[i]));
-      continue;
-    }
-    std::unordered_map<const void*, std::string> outer;
-    for (const stream_use& use : invokes[i].uses) {
-      outer.emplace(use.queue, use.name);
-    }
-    auto children = record_invokes(invokes[i].functor);
-    for (recorded_invoke& child : children) {
-      for (stream_use& use : child.uses) {
-        const auto known = outer.find(use.queue);
-        use.name =
-            known != outer.end() ? known->second : task->name + "_" + use.name;
-      }
-    }
-    for (recorded_invoke& child :
-         flatten(std::move(children), task->name, inlined)) {
-      flat.push_back(std::move(child));
-    }
-  }
-  for (const frt::InlinedTask& task : inlined) {
-    LOG_IF(FATAL, task.parent == scope && task.position >= invokes.size())
-        << "the kernel inlines '" << task.name << "', invoke " << task.position
-        << " of " << (scope.empty() ? "the top" : scope)
-        << ", which makes only " << invokes.size() << " invokes; rebuild "
-        << "the kernel from this source";
-  }
-  return flat;
+std::vector<recorded_invoke> record_body(const std::function<void()>& body) {
+  std::vector<recorded_invoke> invokes;
+  struct restore {
+    std::vector<recorded_invoke>* outer;
+    ~restore() { recording = outer; }
+  } const guard{recording};
+  recording = &invokes;
+  body();
+  return invokes;
 }
+
+// The parent's scope and the order in which tapacc recorded the invoke.
+using InvokeSite = std::pair<std::string_view, size_t>;
 
 // Adds the software tasks of every AI Engine async_mmap port in `crossings`
 // to `invokes`, `side` of each; the invoke a port belongs to tells them when
@@ -392,20 +358,22 @@ std::vector<bool> cross_memories(
     const std::vector<frt::MemoryCrossing>& crossings, memory_side side) {
   const size_t original = invokes.size();
   std::vector<bool> crossing(original, false);
-  std::vector<std::vector<std::function<void()>>> returned(original);
+  if (crossings.empty()) return crossing;
+  std::map<InvokeSite, size_t> sites;
+  for (size_t i = 0; i < original; ++i) {
+    sites.emplace(InvokeSite{invokes[i].scope, invokes[i].position}, i);
+  }
+  std::map<size_t, std::vector<std::function<void()>>> returned;
   std::vector<recorded_invoke> added;
   for (const frt::MemoryCrossing& memory : crossings) {
     const std::string invoke =
         "invoke " + std::to_string(memory.position) + " of " +
         (memory.parent.empty() ? "the top" : memory.parent);
-    size_t i = 0;
-    while (i < original && (invokes[i].scope != memory.parent ||
-                            invokes[i].position != memory.position)) {
-      ++i;
-    }
-    LOG_IF(FATAL, i == original)
+    const auto site = sites.find({memory.parent, memory.position});
+    LOG_IF(FATAL, site == sites.end())
         << "the kernel serves the memory of " << invoke << ", which this "
         << "program does not make; rebuild the kernel from this source";
+    const size_t i = site->second;
     auto use = std::find_if(
         invokes[i].memories.begin(), invokes[i].memories.end(),
         [&](const memory_use& use) { return use.param == memory.param; });
@@ -417,10 +385,9 @@ std::vector<bool> cross_memories(
     use->serve = nullptr;  // its channels, not host memory, serve it
     crossing[i] = true;
   }
-  for (size_t i = 0; i < original; ++i) {
-    if (returned[i].empty()) continue;
+  for (auto& [i, callbacks] : returned) {
     invokes[i].functor = [functor = std::move(invokes[i].functor),
-                          returned = std::move(returned[i])] {
+                          returned = std::move(callbacks)] {
       functor();
       for (const std::function<void()>& done : returned) done();
     };
@@ -501,15 +468,72 @@ void replay(frt::Instance& instance,
 
 std::vector<recorded_invoke>* current_recording() { return recording; }
 
-std::vector<recorded_invoke> record_invokes(const std::function<void()>& body) {
-  std::vector<recorded_invoke> invokes;
-  struct restore {
-    std::vector<recorded_invoke>* outer;
-    ~restore() { recording = outer; }
-  } const guard{recording};
-  recording = &invokes;
-  body();
-  return invokes;
+std::vector<recorded_invoke> record_invokes(
+    const std::function<void()>& body,
+    const std::vector<frt::InlinedTask>& inlined) {
+  std::map<InvokeSite, const frt::InlinedTask*> tasks;
+  for (const auto& task : inlined) {
+    const auto site = InvokeSite{task.parent, task.position};
+    const bool inserted = tasks.emplace(site, &task).second;
+    CHECK(inserted) << "duplicate inlined invoke " << task.position << " of "
+                    << task.parent;
+  }
+
+  // Resume a parent after its children, preserving source order without
+  // walking the native call stack or copying whole subtrees into each parent.
+  struct Body {
+    std::string_view scope;
+    std::vector<recorded_invoke> invokes;
+    size_t next = 0;
+  };
+  std::vector<Body> stack;
+  stack.push_back({{}, record_body(body)});
+  std::vector<recorded_invoke> flat;
+  while (!stack.empty()) {
+    auto& [scope, invokes, next] = stack.back();
+    if (next == invokes.size()) {
+      const auto missing = tasks.lower_bound({scope, next});
+      if (missing != tasks.end() && missing->first.first == scope) {
+        LOG(FATAL) << "the kernel inlines '" << missing->second->name
+                   << "', invoke " << missing->second->position << " of "
+                   << (scope.empty() ? "the top" : scope)
+                   << ", which makes only " << next
+                   << " invokes; rebuild the kernel from this source";
+      }
+      stack.pop_back();
+      continue;
+    }
+    const size_t position = next++;
+    auto& invoke = invokes[position];
+    const auto task = tasks.extract({scope, position});
+    if (task.empty()) {
+      invoke.scope = scope;
+      invoke.position = position;
+      flat.push_back(std::move(invoke));
+      continue;
+    }
+    const auto& name = task.mapped()->name;
+    std::unordered_map<const void*, std::string_view> outer;
+    for (const auto& use : invoke.uses) outer.emplace(use.queue, use.name);
+    auto children = record_body(invoke.functor);
+    for (auto& child : children) {
+      for (auto& use : child.uses) {
+        // Forwarded streams keep their original names. Local streams take
+        // the same instance prefix as tapa-ir's scoped_name.
+        const auto known = outer.find(use.queue);
+        if (known == outer.end()) {
+          use.name = name + "_" + use.name;
+        } else {
+          use.name = known->second;
+        }
+      }
+    }
+    stack.push_back({name, std::move(children)});
+  }
+  CHECK(tasks.empty()) << "unreachable inlined task "
+                       << tasks.begin()->second->name
+                       << "; rebuild the kernel from this source";
+  return flat;
 }
 
 bool hybrid_run(frt::Instance& instance, int bound_args,
@@ -529,7 +553,7 @@ bool hybrid_run(frt::Instance& instance, int bound_args,
   if (ports.empty() && (top_ports.empty() || !replaying)) return false;
 
   std::vector<recorded_invoke> invokes =
-      flatten(record_invokes(top_body), "", instance.InlinedTasks());
+      record_invokes(top_body, instance.InlinedTasks());
   const auto& memories = instance.MemoryCrossings();
 
   // An AI Engine task's async_mmap meets its channels through software
