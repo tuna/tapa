@@ -103,9 +103,9 @@ struct AxiWriteReq {
   uint8_t size;
 };
 
-{% for arg in mmap_args %}{% let axi = self::cpp_identifier(arg.axi) %}
-static MemRegion mem_{{ arg.ident }}(0x{{ "{:016x}"|format(arg.base_addr) }}ULL);
-static std::deque<AxiReadReq<std::remove_reference_t<decltype(dut->{{ axi }}_ARID)>>> rd_q_{{ arg.ident }};
+{% for bus in buses %}{% let arg = bus.port %}{% let axi = self::cpp_identifier(arg.axi) %}
+{% for region in bus.regions %}static MemRegion mem_{{ region.ident }}(0x{{ "{:016x}"|format(region.base_addr) }}ULL);
+{% endfor %}static std::deque<AxiReadReq<std::remove_reference_t<decltype(dut->{{ axi }}_ARID)>>> rd_q_{{ arg.ident }};
 static bool rd_have_data_{{ arg.ident }} = false;
 static std::deque<AxiWriteReq<std::remove_reference_t<decltype(dut->{{ axi }}_AWID)>>> wr_q_{{ arg.ident }};
 static std::deque<std::remove_reference_t<decltype(dut->{{ axi }}_AWID)>> b_q_{{ arg.ident }};
@@ -131,7 +131,7 @@ static void tick() {
     stream_in_consumed_{{ arg.ident }} = stream_in_have_{{ arg.ident }} && dut->{{ arg.sig.read }};
 {% endfor %}
 {% endif %}
-{% for arg in mmap_args %}{% let axi = self::cpp_identifier(arg.axi) %}
+{% for bus in buses %}{% let arg = bus.port %}{% let axi = self::cpp_identifier(arg.axi) %}
     if (dut->{{ axi }}_ARVALID && dut->{{ axi }}_ARREADY) {
       rd_q_{{ arg.ident }}.push_back({dut->{{ axi }}_ARADDR, (uint8_t)dut->{{ axi }}_ARLEN,
                                       dut->{{ axi }}_ARID, 0, (uint8_t)dut->{{ axi }}_ARSIZE});
@@ -151,8 +151,8 @@ static void tick() {
       const size_t beat_bytes = size_t{1} << w.size;
       const uint64_t addr = w.addr + (uint64_t)w.beat * beat_bytes;
       const size_t lane = axi_lane("{{ arg.name }}", addr, beat_bytes,
-                                   {{ arg.data_width_bytes }});
-      mem_{{ arg.ident }}.write(addr, &dut->{{ axi }}_WDATA,
+                                   {{ arg.data_width_bytes() }});
+      {{ bus.cpp_memory() }}.write(addr, &dut->{{ axi }}_WDATA,
                                 &dut->{{ axi }}_WSTRB, beat_bytes, lane);
       w.beat++;
       if (dut->{{ axi }}_WLAST) {
@@ -189,7 +189,7 @@ static void tick() {
 }
 
 static void service_all_axi() {
-{% for arg in mmap_args %}{% let axi = self::cpp_identifier(arg.axi) %}
+{% for bus in buses %}{% let arg = bus.port %}{% let axi = self::cpp_identifier(arg.axi) %}
   // ---- AR channel: advertise available queue capacity ----
   dut->{{ axi }}_ARREADY = (int(rd_q_{{ arg.ident }}.size()) < kMaxOutstanding) ? 1 : 0;
   // ---- R channel: serve head of read queue ----
@@ -201,9 +201,9 @@ static void service_all_axi() {
       const size_t beat_bytes = size_t{1} << r.size;
       const uint64_t addr = r.addr + (uint64_t)r.beat * beat_bytes;
       const size_t lane = axi_lane("{{ arg.name }}", addr, beat_bytes,
-                                   {{ arg.data_width_bytes }});
+                                   {{ arg.data_width_bytes() }});
       std::memset(&dut->{{ axi }}_RDATA, 0, sizeof(dut->{{ axi }}_RDATA));
-      mem_{{ arg.ident }}.read(addr,
+      {{ bus.cpp_memory() }}.read(addr,
                                reinterpret_cast<uint8_t*>(&dut->{{ axi }}_RDATA) + lane,
                                beat_bytes);
       dut->{{ axi }}_RLAST = (r.beat == r.len) ? 1 : 0;
@@ -425,10 +425,10 @@ int main(int argc, char** argv) {
   dut->s_axi_control_BREADY = 0;
   dut->s_axi_control_RREADY = 0;
 {% endif %}
-{% for arg in mmap_args %}{% let axi = self::cpp_identifier(arg.axi) %}
+{% for bus in buses %}{% let arg = bus.port %}{% let axi = self::cpp_identifier(arg.axi) %}
   dut->{{ axi }}_ARREADY = 0;
   dut->{{ axi }}_RVALID = 0;
-{% if arg.data_width_bytes > 8 %}
+{% if arg.data_width_bytes() > 8 %}
   std::memset(&dut->{{ axi }}_RDATA, 0, sizeof(dut->{{ axi }}_RDATA));
 {% else %}
   dut->{{ axi }}_RDATA = 0;

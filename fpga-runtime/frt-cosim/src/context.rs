@@ -1,6 +1,6 @@
 use crate::control::Control;
-use crate::error::Result;
-use crate::metadata::{ArgKind, KernelSpec};
+use crate::error::{CosimError, Result};
+use crate::metadata::{memory_groups, ArgKind, KernelSpec};
 use frt_shm::config::{BufferEntry, DpiConfig, StreamEntry};
 use frt_shm::{MmapSegment, SharedMemoryQueue};
 use serde::Deserialize as _;
@@ -12,6 +12,7 @@ use std::collections::{BTreeMap, HashMap};
 /// this is a stand-in and nothing reads it: an argument the host never binds
 /// reads as zero and its writes go nowhere, whatever the size.
 const PLACEHOLDER_BUFFER_BYTES: usize = 1;
+const BUFFER_STRIDE: u64 = 0x1000_0000;
 
 pub struct CosimContext {
     pub buffers: HashMap<String, MmapSegment>,
@@ -44,13 +45,15 @@ impl CosimContext {
             }
         }
 
-        Ok(Self {
+        let mut ctx = Self {
             buffers,
             streams: HashMap::new(),
             stream_bindings: BTreeMap::new(),
             base_addresses,
             control: None,
-        })
+        };
+        ctx.place_buffers(spec, true)?;
+        Ok(ctx)
     }
 
     pub fn new(spec: &KernelSpec) -> Result<Self> {
@@ -64,7 +67,7 @@ impl CosimContext {
             match &arg.kind {
                 ArgKind::Mmap { .. } => {
                     let seg = MmapSegment::create(&arg.name, PLACEHOLDER_BUFFER_BYTES)?;
-                    let base = mmap_idx * 0x1000_0000u64;
+                    let base = mmap_idx * BUFFER_STRIDE;
                     buffers.insert(arg.name.clone(), seg);
                     base_addresses.insert(arg.name.clone(), base);
                     mmap_idx += 1;
@@ -106,6 +109,66 @@ impl CosimContext {
             base_addresses,
             control,
         })
+    }
+
+    /// Settle the address map after hosts and rings bind their segments,
+    /// before emitting either testbench or passing that map to DPI.
+    pub fn prepare_buffers(&mut self, spec: &KernelSpec) -> Result<()> {
+        self.place_buffers(spec, false)
+    }
+
+    fn place_buffers(&mut self, spec: &KernelSpec, resume: bool) -> Result<()> {
+        let buses = memory_groups(spec.args.iter().filter_map(|arg| {
+            let ArgKind::Mmap { addr_width, .. } = arg.kind else {
+                return None;
+            };
+            let base = self.base_addresses.get(&arg.name).copied();
+            let segment = self.buffers.get(&arg.name);
+            Some((
+                arg.memory_port(),
+                (base, arg.name.as_str(), addr_width, segment),
+            ))
+        }));
+        let mut updates = Vec::new();
+        for mut regions in buses {
+            if regions.len() < 2 {
+                continue;
+            }
+            regions.sort_by_key(|row| row.0);
+            // The exclusive upper bound of a valid allocation can be 2^64.
+            let mut end = 0_u128;
+            for (base, name, width, segment) in regions {
+                let (Some(base), Some(segment)) = (base, segment) else {
+                    return Err(CosimError::Metadata(format!(
+                        "missing shared AXI buffer {name:?}"
+                    )));
+                };
+                let mut start = u128::from(base);
+                if start < end {
+                    if resume {
+                        return Err(CosimError::Metadata(format!(
+                            "buffer {name:?} at {base:#x} overlaps another buffer on the same AXI interface"
+                        )));
+                    }
+                    start = end.next_multiple_of(u128::from(BUFFER_STRIDE));
+                }
+                let bytes = segment.byte_len();
+                end = start + bytes as u128;
+                if bytes == 0 || end > 1_u128 << width.min(64) {
+                    return Err(CosimError::Metadata(format!(
+                        "shared AXI buffer {name:?} ({bytes} bytes) exceeds its {width}-bit address space"
+                    )));
+                }
+                if start != u128::from(base) {
+                    updates.push((
+                        name.to_owned(),
+                        u64::try_from(start).expect("checked address"),
+                    ));
+                }
+            }
+        }
+        self.base_addresses.extend(updates);
+        Ok(())
     }
 
     fn resize_buffer_with<F>(&mut self, name: &str, size: usize, create: F) -> Result<()>
@@ -252,6 +315,38 @@ mod tests {
         let addrs: Vec<_> = ctx.base_addresses.values().collect();
         assert_eq!(addrs.len(), 1);
         assert_eq!(*addrs[0], 0x1000_0000u64);
+    }
+
+    #[test]
+    fn shared_buffers_are_disjoint_even_after_resize_and_checked_on_resume() {
+        let spec = crate::metadata::xo::parse_kernel_xml(
+            r#"<kernel name="Top">
+            <arg id="0" name="a" addressQualifier="1" port="m_axi_gmem"/>
+            <arg id="1" name="b" addressQualifier="1" port="m_axi_gmem"/>
+            <arg id="2" name="c" addressQualifier="1" port="m_axi_other"/>
+        </kernel>"#,
+        )
+        .unwrap();
+        let mut ctx = CosimContext::new(&spec).unwrap();
+        // Force an overlap with a tiny segment and an independent third bus.
+        ctx.base_addresses.insert("b".into(), BUFFER_STRIDE + 4);
+        ctx.base_addresses.insert("c".into(), BUFFER_STRIDE + 4);
+        ctx.resize_buffer("a", 8).unwrap();
+        let saved = serde_json::from_str(&ctx.dpi_config_json()).unwrap();
+        let err = CosimContext::open_from_config(&spec, &saved).err().unwrap();
+        assert!(err.to_string().contains("overlaps"), "{err}");
+        ctx.prepare_buffers(&spec).unwrap();
+        assert_eq!(ctx.base_addresses["b"], 2 * BUFFER_STRIDE);
+        assert_eq!(ctx.base_addresses["c"], BUFFER_STRIDE + 4);
+        ctx.base_addresses.insert("b".into(), u64::MAX);
+        ctx.prepare_buffers(&spec)
+            .expect("last address fits one byte");
+        ctx.resize_buffer("b", 2).unwrap();
+        let error = ctx.prepare_buffers(&spec).unwrap_err();
+        assert!(
+            error.to_string().contains("64-bit address space"),
+            "{error}"
+        );
     }
 
     #[test]

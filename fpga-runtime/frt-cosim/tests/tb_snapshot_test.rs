@@ -430,6 +430,40 @@ fn xsim_hls_escapes_banked_mmap_names() {
 }
 
 #[test]
+fn one_shared_axi_bus_routes_distinct_buffers_without_reordering_registers() {
+    use frt_cosim::tb::xsim::{XsimOptions, XsimTbGenerator};
+    let mut spec = frt_cosim::metadata::xo::parse_kernel_xml(
+        r#"<kernel name="Top">
+            <arg id="0" name="a" addressQualifier="1" port="m_axi_gmem"/>
+            <arg id="1" name="result" addressQualifier="1" port="m_axi_gmem"/>
+        </kernel>"#,
+    )
+    .unwrap();
+    spec.scalar_register_map = HashMap::from([("a".into(), 0x10), ("result".into(), 0x1c)]);
+    let bases = HashMap::from([("a".into(), 0x2000), ("result".into(), 0x1000)]);
+    let values = HashMap::new();
+    let cpp = VerilatorTbGenerator::new(&spec, &bases, &values)
+        .render_tb()
+        .unwrap();
+    let sv = XsimTbGenerator::new(
+        &spec,
+        std::path::Path::new("dpi"),
+        &bases,
+        &values,
+        "part",
+        XsimOptions::default(),
+    )
+    .render_tb()
+    .unwrap();
+    assert_eq!(sv.matches(".m_axi_gmem_ARADDR(").count(), 1);
+    assert_eq!(cpp.matches("dut->m_axi_gmem_ARADDR").count(), 1);
+    assert!(cpp.contains("addr >= 0x0000000000002000ULL ? mem_a : mem_result"));
+    assert!(sv.contains(r#"addr >= 64'h0000000000002000 ? string'("a") : string'("result")"#));
+    assert!(sv.contains("ctrl_write(8'h10, 32'h00002000)"));
+    assert!(sv.contains("ctrl_write(8'h1c, 32'h00001000)"));
+}
+
+#[test]
 fn xsim_vitis_tb_contains_control_sequence() {
     use frt_cosim::tb::xsim::{XsimOptions, XsimTbGenerator};
     let spec = vitis_spec();

@@ -3,6 +3,7 @@ pub mod xo;
 pub mod zip_pkg;
 
 use crate::error::{CosimError, Result};
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -80,6 +81,13 @@ impl ArgSpec {
         }
     }
 
+    pub(crate) fn memory_port(&self) -> Cow<'_, str> {
+        self.port.as_deref().map_or_else(
+            || format!("{}{}", tapa_protocol::M_AXI_PREFIX, self.name).into(),
+            Into::into,
+        )
+    }
+
     /// The testbench writes a 64-bit memory address or every scalar word.
     /// Check the highest word before allocating its scalar image.
     pub(crate) fn check_register_offset(&self, offset: u32) -> Result<u32> {
@@ -115,6 +123,23 @@ impl ArgSpec {
             ArgKind::Stream { .. } => None,
         }
     }
+}
+
+/// Keep the first-argument order of interfaces in the generated testbench.
+/// The host places the same groups in independent address spaces.
+pub(crate) fn memory_groups<'a, T>(
+    arguments: impl IntoIterator<Item = (Cow<'a, str>, T)>,
+) -> Vec<Vec<T>> {
+    let mut groups = Vec::new();
+    let mut indices = HashMap::new();
+    for (port, arg) in arguments {
+        let index = indices.entry(port).or_insert_with(|| {
+            groups.push(Vec::new());
+            groups.len() - 1
+        });
+        groups[*index].push(arg);
+    }
+    groups
 }
 
 /// Resolve the XML names referenced by generated ports and registers.
@@ -290,6 +315,7 @@ pub fn load_spec(path: &Path) -> Result<(KernelSpec, tempfile::TempDir)> {
     spec.tcl_files = files.tcl;
     spec.xci_files = files.xci;
     spec.scalar_register_map = registers;
+    crate::tb::resolve_interfaces(&mut spec);
     Ok((spec, dir))
 }
 

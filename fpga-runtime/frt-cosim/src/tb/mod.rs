@@ -8,7 +8,7 @@ use std::sync::LazyLock;
 use tapa_protocol::{HlsPins, PortDir};
 
 use crate::error::{CosimError, Result};
-use crate::metadata::{normalized_scalar_bytes, ArgKind, ArgSpec, KernelSpec, Mode};
+use crate::metadata::{memory_groups, normalized_scalar_bytes, ArgKind, ArgSpec, KernelSpec, Mode};
 
 pub(crate) struct ScalarWord {
     pub reg_offset: u32,
@@ -132,45 +132,6 @@ impl Dut {
             .map(|&(width, _)| width)
     }
 
-    /// Vitis HLS can describe `M_AXI_GMEM` in XML and emit `m_axi_gmem` in
-    /// Verilog. Prefer exact spellings. Only a unique declaration can
-    /// establish a different capitalization.
-    fn interface<'a>(&'a self, port: &'a str, suffix: &str) -> &'a str {
-        if self.ports.contains_key(&format!("{port}{suffix}")) {
-            return port;
-        }
-        let mut matches = self
-            .ports
-            .keys()
-            .filter_map(|name| name.strip_suffix(suffix))
-            .filter(|name| name.eq_ignore_ascii_case(port));
-        match (matches.next(), matches.next()) {
-            (Some(name), None) => name,
-            _ => port,
-        }
-    }
-
-    /// One testbench driver can bind an unshared interface directly.
-    fn unique_interfaces<'a>(&'a self, spec: &'a KernelSpec) -> HashMap<u32, &'a str> {
-        let mut owners = HashMap::new();
-        for arg in &spec.args {
-            let Some(port) = &arg.port else { continue };
-            let suffix = match arg.kind {
-                ArgKind::Mmap { .. } => "_ARADDR",
-                ArgKind::Stream { .. } => "_TDATA",
-                ArgKind::Scalar { .. } => continue,
-            };
-            owners
-                .entry(self.interface(port, suffix))
-                .and_modify(|id| *id = None)
-                .or_insert(Some(arg.id));
-        }
-        owners
-            .into_iter()
-            .filter_map(|(port, id)| Some((id?, port)))
-            .collect()
-    }
-
     fn has_peek(&self, name: &str, pins: &HlsPins<'_>) -> bool {
         tapa_protocol::ISTREAM_PORTS
             .iter()
@@ -240,6 +201,48 @@ impl Dut {
     }
 }
 
+/// Vitis HLS can describe `M_AXI_GMEM` in XML and emit `m_axi_gmem` in
+/// Verilog. Resolve explicit XML ports before both placement and rendering.
+/// Exact spellings win. Only a unique match can establish different case.
+pub(crate) fn resolve_interfaces(spec: &mut KernelSpec) {
+    if spec.mode == Mode::Hls {
+        return;
+    }
+    let dut = Dut::read(spec);
+    let mut aliases = HashMap::new();
+    for pin in dut.ports.keys() {
+        if let Some((base, suffix @ ("ARADDR" | "TDATA"))) = pin.rsplit_once('_') {
+            aliases
+                .entry((suffix, base.to_ascii_lowercase()))
+                .and_modify(|found| *found = None)
+                .or_insert(Some(base));
+        }
+    }
+    for arg in &mut spec.args {
+        let Some(port) = &mut arg.port else { continue };
+        let (prefix, suffix) = match arg.kind {
+            ArgKind::Mmap { .. } => (tapa_protocol::M_AXI_PREFIX, "ARADDR"),
+            ArgKind::Stream { .. } => ("", "TDATA"),
+            ArgKind::Scalar { .. } => continue,
+        };
+        if dut.ports.contains_key(&format!("{port}_{suffix}")) {
+            continue;
+        }
+        match aliases.get(&(suffix, port.to_ascii_lowercase())) {
+            Some(Some(base)) => (*base).clone_into(port),
+            // Some foreign XML labels have no matching interface. Retain
+            // the conventional name only if that pin exists on the DUT.
+            None if dut
+                .ports
+                .contains_key(&format!("{prefix}{}_{suffix}", arg.name)) =>
+            {
+                arg.port = None;
+            }
+            _ => {}
+        }
+    }
+}
+
 /// The four groups [`classify_args`] sorts a spec's args into:
 /// mmaps, scalars, input streams, output streams.
 type ClassifiedArgs = (Vec<MmapArg>, Vec<ScalarArg>, Vec<StreamArg>, Vec<StreamArg>);
@@ -256,7 +259,6 @@ fn classify_args(
     use names::infer_peek_name;
 
     let pins = dut.pins(spec);
-    let interfaces = dut.unique_interfaces(spec);
     let mut mmaps = vec![];
     let mut scalars = vec![];
     let mut streams_in = vec![];
@@ -264,7 +266,10 @@ fn classify_args(
 
     for arg in &spec.args {
         match &arg.kind {
-            ArgKind::Mmap { data_width, .. } => {
+            ArgKind::Mmap {
+                data_width,
+                addr_width,
+            } => {
                 let offset = required_register_offset(spec, arg)?;
                 let pin = match spec.mode {
                     Mode::Hls => dut.direct_offset(&arg.name, &pins)?,
@@ -274,11 +279,9 @@ fn classify_args(
                     name: arg.name.clone(),
                     ident: (naming.ident)(&arg.name),
                     offset_port: (naming.port)(&pin),
-                    axi: interfaces.get(&arg.id).map_or_else(
-                        || format!("{}{}", tapa_protocol::M_AXI_PREFIX, arg.name),
-                        |port| (*port).to_owned(),
-                    ),
-                    data_width_bytes: (*data_width as usize).div_ceil(8),
+                    axi: arg.memory_port().into_owned(),
+                    data_width: *data_width,
+                    addr_width: *addr_width,
                     base_addr: base_addresses.get(&arg.name).copied().unwrap_or(0),
                     reg_offset_lo: offset,
                     reg_offset_hi: offset + 4,
@@ -305,10 +308,7 @@ fn classify_args(
             } => {
                 let w = (*width as usize).div_ceil(8);
                 let axis = *protocol == StreamProtocol::Axis;
-                let base = interfaces
-                    .get(&arg.id)
-                    .copied()
-                    .unwrap_or_else(|| pins.fifo(&arg.name));
+                let base = arg.port.as_deref().unwrap_or_else(|| pins.fifo(&arg.name));
                 let peek = (spec.mode == Mode::Hls && *dir == StreamDir::In)
                     .then(|| pins.fifo(&infer_peek_name(&arg.name)).to_owned())
                     .filter(|cand| dut.has_peek(cand, &pins));
@@ -422,10 +422,64 @@ pub(crate) struct MmapArg {
     /// Unescaped M-AXI bus name. Escaped Verilog includes the pin suffix
     /// inside the escape, while C++ member names share a mangled prefix.
     pub axi: String,
-    pub data_width_bytes: usize,
+    pub data_width: u32,
+    pub addr_width: u32,
     pub base_addr: u64,
     pub reg_offset_lo: u32,
     pub reg_offset_hi: u32,
+}
+
+impl MmapArg {
+    fn data_width_bytes(&self) -> usize {
+        (self.data_width as usize).div_ceil(8)
+    }
+}
+
+/// One handshake and queue set per physical port. Arguments retain their
+/// own registers and buffers in host order, independent of bus grouping.
+struct MmapBus<'a> {
+    port: &'a MmapArg,
+    regions: Vec<&'a MmapArg>,
+}
+
+fn mmap_buses(args: &[MmapArg]) -> Result<Vec<MmapBus<'_>>> {
+    let groups = memory_groups(args.iter().map(|arg| (arg.axi.as_str().into(), arg)));
+    let mut buses = Vec::with_capacity(groups.len());
+    for mut regions in groups {
+        let port = regions[0];
+        regions.sort_unstable_by_key(|arg| arg.base_addr);
+        for pair in regions.windows(2) {
+            let (a, b) = (pair[0], pair[1]);
+            if a.data_width != b.data_width
+                || a.addr_width != b.addr_width
+                || a.base_addr == b.base_addr
+            {
+                return Err(CosimError::Metadata(format!(
+                    "arguments {:?} and {:?} on {:?} need the same bus widths and distinct base addresses",
+                    a.name, b.name, port.axi
+                )));
+            }
+        }
+        buses.push(MmapBus { port, regions });
+    }
+    Ok(buses)
+}
+
+impl MmapBus<'_> {
+    /// Select the region with greatest base at or below the beat address.
+    /// Each selected region checks the actual buffer bounds, including gaps.
+    fn select(&self, base: fn(u64) -> String, region: fn(&MmapArg) -> String) -> String {
+        use std::fmt::Write;
+        if self.regions.len() == 1 {
+            return region(self.port);
+        }
+        let mut expr = String::from("(");
+        for arg in self.regions[1..].iter().rev() {
+            write!(expr, "addr >= {} ? {} : ", base(arg.base_addr), region(arg)).unwrap();
+        }
+        write!(expr, "{})", region(self.regions[0])).unwrap();
+        expr
+    }
 }
 
 /// One scalar argument as both testbench templates see it.
@@ -615,16 +669,25 @@ mod tests {
             <port name="rx" mode="read_only"/>
             <arg id="0" name="data" addressQualifier="1" port="M_AXI_GMEM"/>
             <arg id="1" name="source" addressQualifier="4" port="rx"/>
+            <arg id="2" name="sink" addressQualifier="4" port="different_label"/>
         </kernel>"#,
         )
         .expect("kernel.xml");
         spec.scalar_register_map.insert("data".into(), 0x10);
-        let dut = Dut::parse("output m_axi_gmem_ARADDR; input rx_TDATA, RX_TDATA;");
-        let (memory, _, streams, _) = classify(&spec, &dut).expect("arguments");
+        let rtl = tempfile::NamedTempFile::new().unwrap();
+        std::fs::write(
+            rtl.path(),
+            "module Top(output m_axi_gmem_ARADDR, input rx_TDATA, RX_TDATA, output sink_TDATA); endmodule",
+        )
+        .unwrap();
+        spec.verilog_files.push(rtl.path().to_owned());
+        super::resolve_interfaces(&mut spec);
+        let (memory, _, streams, outputs) = classify(&spec, &Dut::default()).expect("arguments");
         assert_eq!(memory[0].name, "data");
         assert_eq!(memory[0].axi, "m_axi_gmem");
         assert_eq!(streams[0].name, "source");
         assert_eq!(streams[0].sig.tdata, "rx_TDATA");
+        assert_eq!(outputs[0].sig.tdata, "sink_TDATA");
     }
 
     #[test]

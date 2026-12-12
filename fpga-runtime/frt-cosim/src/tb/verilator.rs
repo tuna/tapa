@@ -2,9 +2,9 @@ use askama::Template;
 use std::collections::HashMap;
 
 use crate::error::{CosimError, Result};
-use crate::metadata::KernelSpec;
+use crate::metadata::{KernelSpec, Mode};
 use crate::tb::names::cpp_identifier;
-use crate::tb::{classify_args, Dut, MmapArg, Naming, ScalarArg, StreamArg};
+use crate::tb::{classify_args, mmap_buses, Dut, MmapArg, MmapBus, Naming, ScalarArg, StreamArg};
 
 /// Verilator exposes every DUT port as a C++ member, so both kinds of name
 /// are the same mangling.
@@ -13,12 +13,22 @@ const NAMING: Naming = Naming {
     port: cpp_identifier,
 };
 
+impl MmapBus<'_> {
+    fn cpp_memory(&self) -> String {
+        self.select(
+            |base| format!("0x{base:016x}ULL"),
+            |arg| format!("mem_{}", arg.ident),
+        )
+    }
+}
+
 #[derive(Template)]
 #[template(path = "tb_verilator.cpp.j2", escape = "none")]
 struct TbTemplate<'a> {
     top_name: &'a str,
     mode: &'a str,
-    mmap_args: Vec<MmapArg>,
+    mmap_args: &'a [MmapArg],
+    buses: Vec<MmapBus<'a>>,
     scalar_args: Vec<ScalarArg>,
     stream_args: Vec<StreamArg>,
     stream_out_args: Vec<StreamArg>,
@@ -48,7 +58,10 @@ impl<'a> VerilatorTbGenerator<'a> {
     pub fn render_tb(&self) -> Result<String> {
         let mode_str = self.spec.mode.as_str();
 
-        let dut = Dut::read(self.spec);
+        let dut = match self.spec.mode {
+            Mode::Hls => Dut::read(self.spec),
+            Mode::Vitis => Dut::default(),
+        };
         let (mmap_args, scalar_args, stream_args, stream_out_args) = classify_args(
             self.spec,
             self.scalar_values,
@@ -61,7 +74,8 @@ impl<'a> VerilatorTbGenerator<'a> {
         let tmpl = TbTemplate {
             top_name: &self.spec.top_name,
             mode: mode_str,
-            mmap_args,
+            mmap_args: &mmap_args,
+            buses: mmap_buses(&mmap_args)?,
             scalar_args,
             stream_args,
             stream_out_args,
@@ -83,7 +97,7 @@ fn bytes_to_cpp_initializer(bytes: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::metadata::{ArgKind, ArgSpec, Mode};
+    use crate::metadata::{ArgKind, ArgSpec};
 
     #[test]
     fn control_write_address_does_not_truncate_large_offsets() {

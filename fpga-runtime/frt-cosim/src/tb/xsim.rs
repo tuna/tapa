@@ -6,7 +6,10 @@ use tapa_protocol::{AxiPort, AxiWidth, PortDir, AXI_ADDR_WIDTH};
 use crate::error::{CosimError, Result};
 use crate::metadata::KernelSpec;
 use crate::tb::names::{escape_verilog_identifier, verilator_identifier};
-use crate::tb::{classify_args, control_addr_width, Dut, MmapArg, Naming, ScalarArg, StreamArg};
+use crate::tb::{
+    classify_args, control_addr_width, mmap_buses, Dut, MmapArg, MmapBus, Naming, ScalarArg,
+    StreamArg,
+};
 
 /// xsim drives the DUT through escaped Verilog port references, while the
 /// testbench state it declares around them must stay bare identifiers.
@@ -30,8 +33,8 @@ impl MmapArg {
             AxiWidth::Fixed(1) => None,
             AxiWidth::Fixed(n) => Some(n as usize),
             AxiWidth::Address => Some(AXI_ADDR_WIDTH as usize),
-            AxiWidth::Data => Some(self.data_width_bytes * 8),
-            AxiWidth::Strobe => Some(self.data_width_bytes),
+            AxiWidth::Data => Some(self.data_width_bytes() * 8),
+            AxiWidth::Strobe => Some(self.data_width_bytes()),
             AxiWidth::Id => Some(id_width),
         };
         let range = width.map_or_else(String::new, |bits| format!("[{}:0] ", bits - 1));
@@ -45,6 +48,18 @@ impl MmapArg {
     }
 }
 
+impl MmapBus<'_> {
+    fn sv_memory(&self) -> String {
+        if self.regions.len() == 1 {
+            return format!("\"{}\"", self.port.name);
+        }
+        self.select(
+            |base| format!("64'h{base:016x}"),
+            |arg| format!("string'(\"{}\")", arg.name),
+        )
+    }
+}
+
 #[derive(Template)]
 #[template(path = "tb_xsim.sv.j2", escape = "none")]
 struct SvTemplate<'a> {
@@ -52,7 +67,8 @@ struct SvTemplate<'a> {
     mode: &'a str,
     control_addr_width: u32,
     dut: Dut,
-    mmap_args: Vec<MmapArg>,
+    mmap_args: &'a [MmapArg],
+    buses: Vec<MmapBus<'a>>,
     scalar_args: Vec<ScalarArg>,
     stream_args: Vec<StreamArg>,
     stream_out_args: Vec<StreamArg>,
@@ -142,7 +158,8 @@ impl<'a> XsimTbGenerator<'a> {
             mode,
             control_addr_width,
             dut,
-            mmap_args,
+            mmap_args: &mmap_args,
+            buses: mmap_buses(&mmap_args)?,
             scalar_args,
             stream_args,
             stream_out_args,

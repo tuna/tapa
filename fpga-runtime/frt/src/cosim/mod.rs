@@ -637,6 +637,7 @@ impl Device for CosimDevice {
         for ring in &self.rings {
             ring.size(&mut self.ctx)?;
         }
+        self.ctx.prepare_buffers(&self.spec)?;
         self.runner
             .prepare(&self.spec, &self.ctx, &self.scalars, self.tb_dir.path())?;
         if self.setup_only {
