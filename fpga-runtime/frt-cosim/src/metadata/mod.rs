@@ -6,6 +6,7 @@ use crate::error::{CosimError, Result};
 use std::borrow::Cow;
 use std::collections::HashMap;
 use std::io::Read;
+use std::ops::RangeInclusive;
 use std::path::{Path, PathBuf};
 use tapa_ir::work_state::{WorkState, FILE_NAME};
 
@@ -90,19 +91,19 @@ impl ArgSpec {
 
     /// The testbench writes a 64-bit memory address or every scalar word.
     /// Check the highest word before allocating its scalar image.
-    pub(crate) fn check_register_offset(&self, offset: u32) -> Result<u32> {
+    pub(crate) fn register_span(&self, offset: u32) -> Result<RangeInclusive<u32>> {
         let last_word = match self.kind {
             ArgKind::Mmap { .. } => 1,
             ArgKind::Scalar { width } => width.saturating_sub(1) / 32,
             ArgKind::Stream { .. } => 0,
         };
-        if offset.checked_add(last_word * 4).is_none() {
-            return Err(CosimError::Metadata(format!(
+        let last = offset.checked_add(last_word * 4).ok_or_else(|| {
+            CosimError::Metadata(format!(
                 "control register offset {offset:#x} of argument {:?} overflows 32 bits at word {last_word}",
                 self.name
-            )));
-        }
-        Ok(offset)
+            ))
+        })?;
+        Ok(offset..=last)
     }
 
     /// An mmap binds the address pin `<name>_offset`. A scalar can have

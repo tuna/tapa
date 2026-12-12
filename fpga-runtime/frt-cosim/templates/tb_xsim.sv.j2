@@ -179,7 +179,7 @@ wire stream_out_tlast_{{ arg.ident }};
   .{{ arg.valid }}(stream_out_write_{{ arg.ident }}),
 {% endfor %}
 {% for arg in scalar_args %}
-  .{{ arg.port }}({{ arg.value }}),
+  .{{ arg.port }}({{ arg.width }}'h{% for byte in arg.bytes.iter().rev() %}{{ "{:02x}"|format(byte) }}{% endfor %}),
 {% endfor %}
   .ap_clk(ap_clk),
   .ap_rst_n(ap_rst_n),
@@ -236,12 +236,12 @@ initial begin
   ctrl_write({{ control_addr_width }}'h04, 32'h0000_0001);
   ctrl_write({{ control_addr_width }}'h08, 32'h0000_0001);
 {% for arg in mmap_args %}
-  ctrl_write({{ control_addr_width }}'h{{ "{:02x}"|format(arg.reg_offset_lo) }}, 32'h{{ "{:08x}"|format(arg.base_addr bitand 0xffffffff) }});
-  ctrl_write({{ control_addr_width }}'h{{ "{:02x}"|format(arg.reg_offset_hi) }}, 32'h{{ "{:08x}"|format((arg.base_addr >> 32) bitand 0xffffffff) }});
+  ctrl_write({{ control_addr_width }}'h{{ "{:02x}"|format(arg.registers.start()) }}, 32'h{{ "{:08x}"|format(arg.base_addr bitand 0xffffffff) }});
+  ctrl_write({{ control_addr_width }}'h{{ "{:02x}"|format(arg.registers.end()) }}, 32'h{{ "{:08x}"|format((arg.base_addr >> 32) bitand 0xffffffff) }});
 {% endfor %}
 {% for arg in scalar_args %}
-{% for word in arg.words %}
-  ctrl_write({{ control_addr_width }}'h{{ "{:02x}"|format(word.reg_offset) }}, 32'h{{ "{:08x}"|format(word.value_u32) }});
+{% for (offset, value) in arg.words() %}
+  ctrl_write({{ control_addr_width }}'h{{ "{:02x}"|format(offset) }}, 32'h{{ "{:08x}"|format(value) }});
 {% endfor %}
 {% endfor %}
   ctrl_write({{ control_addr_width }}'h00, 32'h0000_0001);

@@ -330,7 +330,7 @@ fn resolve_arg(port: Option<&PortInfo>, arg: RawArg) -> Result<ArgSpec> {
         offset: arg.offset,
     };
     if let Some(offset) = arg.offset {
-        arg.check_register_offset(offset)?;
+        arg.register_span(offset)?;
     }
     Ok(arg)
 }

@@ -448,7 +448,7 @@ int main(int argc, char** argv) {
 {% endfor %}
 {% for arg in scalar_args %}
   {
-    const uint8_t scalar_bytes[] = { {{ arg.value }} };
+    const uint8_t scalar_bytes[] = { {% for byte in arg.bytes %}0x{{ "{:02x}"|format(byte) }}{% if !loop.last %}, {% endif %}{% endfor %} };
     std::memset(&dut->{{ arg.port }}, 0, sizeof(dut->{{ arg.port }}));
     std::memcpy(
         &dut->{{ arg.port }},
@@ -463,12 +463,12 @@ int main(int argc, char** argv) {
   ctrl_write(0x04, 1);
   ctrl_write(0x08, 1);
 {% for arg in mmap_args %}
-  ctrl_write(0x{{ "{:02x}"|format(arg.reg_offset_lo) }}, (uint32_t)(0x{{ "{:016x}"|format(arg.base_addr) }}ULL));
-  ctrl_write(0x{{ "{:02x}"|format(arg.reg_offset_hi) }}, (uint32_t)(0x{{ "{:016x}"|format(arg.base_addr) }}ULL >> 32));
+  ctrl_write(0x{{ "{:02x}"|format(arg.registers.start()) }}, (uint32_t)(0x{{ "{:016x}"|format(arg.base_addr) }}ULL));
+  ctrl_write(0x{{ "{:02x}"|format(arg.registers.end()) }}, (uint32_t)(0x{{ "{:016x}"|format(arg.base_addr) }}ULL >> 32));
 {% endfor %}
 {% for arg in scalar_args %}
-{% for word in arg.words %}
-  ctrl_write(0x{{ "{:02x}"|format(word.reg_offset) }}, 0x{{ "{:08x}"|format(word.value_u32) }});
+{% for (offset, value) in arg.words() %}
+  ctrl_write(0x{{ "{:02x}"|format(offset) }}, 0x{{ "{:08x}"|format(value) }});
 {% endfor %}
 {% endfor %}
   ctrl_write(0x00, 1);

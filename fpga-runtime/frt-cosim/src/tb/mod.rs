@@ -4,28 +4,19 @@ pub mod xsim;
 
 use regex_lite::Regex;
 use std::collections::HashMap;
+use std::ops::RangeInclusive;
 use std::sync::LazyLock;
 use tapa_protocol::{HlsPins, PortDir};
 
 use crate::error::{CosimError, Result};
 use crate::metadata::{memory_groups, normalized_scalar_bytes, ArgKind, ArgSpec, KernelSpec, Mode};
 
-pub(crate) struct ScalarWord {
-    pub reg_offset: u32,
-    pub value_u32: u32,
-}
-
-/// Resolve the AXI-lite register offset an arg's value is written to.
-///
-/// Vitis-mode testbenches program args through the `s_axi_control`
-/// register file, so a missing map entry there means every such write
-/// would land on offset 0 and silently corrupt the kernel state — hard
-/// error instead. HLS-mode testbenches drive the ports directly and
-/// never touch the register file, so no offset is fine.
-fn required_register_offset(spec: &KernelSpec, arg: &ArgSpec) -> Result<u32> {
+/// Vitis programs scalars and addresses through `s_axi_control`. A missing
+/// offset would overwrite control registers. Direct HLS pins need no map.
+fn required_registers(spec: &KernelSpec, arg: &ArgSpec) -> Result<RangeInclusive<u32>> {
     match arg.register_offset(&spec.scalar_register_map) {
-        Some(offset) => arg.check_register_offset(offset),
-        None if spec.mode == Mode::Hls => Ok(0),
+        Some(offset) => arg.register_span(offset),
+        None if spec.mode == Mode::Hls => arg.register_span(0),
         None => Err(CosimError::Metadata(format!(
             "no control register offset for arg {:?}: the s_axi control register map is \
              missing or incomplete (the map is read from packaged Verilog named \
@@ -285,7 +276,6 @@ fn classify_args(
     dut: &Dut,
     base_addresses: &HashMap<String, u64>,
     naming: Naming,
-    literal: fn(u32, &[u8]) -> String,
 ) -> Result<ClassifiedArgs> {
     use crate::metadata::{StreamDir, StreamProtocol};
     use names::infer_peek_name;
@@ -302,7 +292,7 @@ fn classify_args(
                 data_width,
                 addr_width,
             } => {
-                let offset = required_register_offset(spec, arg)?;
+                let registers = required_registers(spec, arg)?;
                 let pin = match spec.mode {
                     Mode::Hls => dut.direct_offset(&arg.name, &pins)?,
                     Mode::Vitis => String::new(),
@@ -315,22 +305,20 @@ fn classify_args(
                     data_width: *data_width,
                     addr_width: *addr_width,
                     base_addr: base_addresses.get(&arg.name).copied().unwrap_or(0),
-                    reg_offset_lo: offset,
-                    reg_offset_hi: offset + 4,
+                    registers,
                 });
             }
             ArgKind::Scalar { width } => {
-                let offset = required_register_offset(spec, arg)?;
-                let bytes =
-                    normalized_scalar_bytes(*width, scalar_values.get(&arg.id).map(Vec::as_slice));
-                let pin = pins.scalar(&arg.name).unwrap_or(&arg.name);
-                scalars.push(ScalarArg::new(
-                    naming,
-                    pin,
-                    literal(*width, &bytes),
-                    offset,
-                    &bytes,
-                ));
+                let registers = required_registers(spec, arg)?;
+                scalars.push(ScalarArg {
+                    port: (naming.port)(pins.scalar(&arg.name).unwrap_or(&arg.name)),
+                    registers,
+                    width: (*width).max(1),
+                    bytes: normalized_scalar_bytes(
+                        *width,
+                        scalar_values.get(&arg.id).map(Vec::as_slice),
+                    ),
+                });
             }
             ArgKind::Stream {
                 width,
@@ -423,8 +411,7 @@ pub(crate) struct MmapArg {
     pub data_width: u32,
     pub addr_width: u32,
     pub base_addr: u64,
-    pub reg_offset_lo: u32,
-    pub reg_offset_hi: u32,
+    pub registers: RangeInclusive<u32>,
 }
 
 impl MmapArg {
@@ -484,19 +471,20 @@ impl MmapBus<'_> {
 pub(crate) struct ScalarArg {
     /// Backend spelling of the DUT port carrying this scalar.
     pub port: String,
-    /// The value, spelled in the template's own language.
-    pub value: String,
-    /// The `s_axi_control` writes that program the value.
-    pub words: Vec<ScalarWord>,
+    pub registers: RangeInclusive<u32>,
+    pub width: u32,
+    pub bytes: Vec<u8>,
 }
 
 impl ScalarArg {
-    fn new(naming: Naming, name: &str, value: String, reg_offset: u32, bytes: &[u8]) -> Self {
-        Self {
-            port: (naming.port)(name),
-            value,
-            words: scalar_words(reg_offset, bytes),
-        }
+    /// Only Vitis writes the little-endian value as AXI-Lite words.
+    fn words(&self) -> impl Iterator<Item = (u32, u32)> + '_ {
+        let values = self.bytes.chunks(4).map(|chunk| {
+            let mut word = [0; 4];
+            word[..chunk.len()].copy_from_slice(chunk);
+            u32::from_le_bytes(word)
+        });
+        self.registers.clone().step_by(4).zip(values)
     }
 }
 
@@ -518,36 +506,6 @@ pub(crate) struct StreamArg {
     pub payload_width_bits: usize,
     /// True when the stream uses AXI-Stream (Vitis mode).
     pub axis: bool,
-}
-
-/// Minimum width needed to address every AXI-Lite control register programmed
-/// by a testbench, including the fixed interrupt/control registers through 0x0c.
-pub(crate) fn control_addr_width(mmap_args: &[MmapArg], scalar_args: &[ScalarArg]) -> u32 {
-    let mmap_offsets = mmap_args
-        .iter()
-        .flat_map(|arg| [arg.reg_offset_lo, arg.reg_offset_hi]);
-    let scalar_offsets = scalar_args
-        .iter()
-        .flat_map(|arg| arg.words.iter().map(|word| word.reg_offset));
-    let max_offset = mmap_offsets
-        .chain(scalar_offsets)
-        .max()
-        .unwrap_or(0)
-        .max(0x0c);
-    max_offset.bit_width()
-}
-
-pub(crate) fn scalar_words(base_offset: u32, bytes: &[u8]) -> Vec<ScalarWord> {
-    let mut words = Vec::new();
-    for (i, chunk) in bytes.chunks(4).enumerate() {
-        let mut raw = [0u8; 4];
-        raw[..chunk.len()].copy_from_slice(chunk);
-        words.push(ScalarWord {
-            reg_offset: base_offset + (i as u32) * 4,
-            value_u32: u32::from_le_bytes(raw),
-        });
-    }
-    words
 }
 
 #[cfg(test)]
@@ -580,21 +538,14 @@ mod tests {
             ident: str::to_owned,
             port: str::to_owned,
         };
-        classify_args(
-            spec,
-            &HashMap::new(),
-            dut,
-            &HashMap::new(),
-            naming,
-            |_, _| String::new(),
-        )
+        classify_args(spec, &HashMap::new(), dut, &HashMap::new(), naming)
     }
 
     fn classify_offsets(spec: &KernelSpec) -> crate::error::Result<Vec<u32>> {
         let (_, scalars, _, _) = classify(spec, &Dut::default())?;
         Ok(scalars
             .iter()
-            .map(|scalar| scalar.words[0].reg_offset)
+            .map(|scalar| scalar.words().next().unwrap().0)
             .collect())
     }
 

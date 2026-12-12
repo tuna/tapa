@@ -68,7 +68,6 @@ impl<'a> VerilatorTbGenerator<'a> {
             &dut,
             self.base_addresses,
             NAMING,
-            |_, bytes| bytes_to_cpp_initializer(bytes),
         )?;
 
         let tmpl = TbTemplate {
@@ -84,14 +83,6 @@ impl<'a> VerilatorTbGenerator<'a> {
         tmpl.render()
             .map_err(|e| CosimError::Metadata(format!("template render failed: {e}")))
     }
-}
-
-fn bytes_to_cpp_initializer(bytes: &[u8]) -> String {
-    bytes
-        .iter()
-        .map(|b| format!("0x{b:02x}"))
-        .collect::<Vec<_>>()
-        .join(", ")
 }
 
 #[cfg(test)]

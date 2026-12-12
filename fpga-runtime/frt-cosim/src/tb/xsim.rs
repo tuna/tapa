@@ -6,10 +6,7 @@ use tapa_protocol::{AxiPort, AxiWidth, PortDir, AXI_ADDR_WIDTH};
 use crate::error::{CosimError, Result};
 use crate::metadata::KernelSpec;
 use crate::tb::names::{escape_verilog_identifier, verilator_identifier};
-use crate::tb::{
-    classify_args, control_addr_width, mmap_buses, Dut, MmapArg, MmapBus, Naming, ScalarArg,
-    StreamArg,
-};
+use crate::tb::{classify_args, mmap_buses, Dut, MmapArg, MmapBus, Naming, ScalarArg, StreamArg};
 
 /// xsim drives the DUT through escaped Verilog port references, while the
 /// testbench state it declares around them must stay bare identifiers.
@@ -140,10 +137,16 @@ impl<'a> XsimTbGenerator<'a> {
             &dut,
             self.base_addresses,
             NAMING,
-            sv_literal,
         )?;
         let mode = self.spec.mode.as_str();
-        let required_control_width = control_addr_width(&mmap_args, &scalar_args);
+        // Include the fixed control and interrupt registers through 0x0c.
+        let required_control_width = mmap_args
+            .iter()
+            .map(|a| a.registers.end())
+            .chain(scalar_args.iter().map(|a| a.registers.end()))
+            .copied()
+            .fold(0x0c, u32::max)
+            .bit_width();
         let control_addr_width = match dut.control_width {
             Some(declared) if declared < required_control_width => {
                 return Err(CosimError::Metadata(format!(
@@ -220,16 +223,6 @@ fn tcl_word(path: &Path) -> String {
 
 fn tcl_words(paths: &[PathBuf]) -> Vec<String> {
     paths.iter().map(|path| tcl_word(path)).collect()
-}
-
-fn sv_literal(width_bits: u32, bytes_le: &[u8]) -> String {
-    use std::fmt::Write;
-    let width = width_bits.max(1);
-    let hex = bytes_le.iter().rev().fold(String::new(), |mut acc, b| {
-        let _ = write!(acc, "{b:02x}");
-        acc
-    });
-    format!("{width}'h{hex}")
 }
 
 #[cfg(test)]
