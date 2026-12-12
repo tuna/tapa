@@ -613,6 +613,9 @@ void RewriteTreeFiles(const Program& program, SynthTarget default_target,
       edits.Describe("declaration of task '" + model.name + "'");
       RemoveInline(decl, edits);
       CleanSignature(decl, edits, &model);
+      if (model.IsAieKernel())
+        RewriteFrameParameters(model, decl, edits,
+                               GuardOpening({TaskGuardDefine(name)}));
     }
     if (!model.def->isThisDeclarationADefinition()) {
       backend.RewriteSignature(model, name == program.top, edits);
@@ -652,8 +655,12 @@ void RewriteTreeFiles(const Program& program, SynthTarget default_target,
         if (!variants.empty() && func->isThisDeclarationADefinition())
           edits.Describe("upper task '" + model.name + "'");
         CleanSignature(func, edits, variants.empty() ? &model : nullptr);
-        if (func->isThisDeclarationADefinition())
+        if (func->isThisDeclarationADefinition()) {
           shared.StripOtherTask(func, edits);
+        } else if (auto aie = variants.find(SynthTarget::kAie);
+                   aie != variants.end()) {
+          RewriteFrameParameters(model, func, edits, GuardOpening(aie->second));
+        }
       } else if (variants.size() == 1) {
         guard_definition(model, variants.begin()->second);
       } else {

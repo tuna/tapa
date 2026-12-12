@@ -7,7 +7,6 @@
 #include "clang/AST/AttrIterator.h"
 #include "clang/AST/Decl.h"
 #include "clang/AST/Stmt.h"
-#include "clang/AST/TypeLoc.h"
 
 #include "emit.h"
 #include "frontend/diag.h"
@@ -27,13 +26,7 @@ bool AieBackend::RewriteTaskFunc(const TaskModel& task, bool /*is_top*/,
   // The signature stub was captured before this runs, so the frame type
   // lands in the task's own variant only; every other variant keeps the
   // portable `tapa::istream<T>&` spelling.
-  for (const auto* param : task.def->parameters()) {
-    const auto frame = task.Parameter(param).frame;
-    const auto* info = param->getTypeSourceInfo();
-    if (frame && info)
-      edits.ReplaceText(info->getTypeLoc().getSourceRange(),
-                        ParameterType(param, frame));
-  }
+  RewriteFrameParameters(task, task.def, edits);
   return true;
 }
 

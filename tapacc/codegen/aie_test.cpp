@@ -140,6 +140,8 @@ TEST(AieTest, FramedTemplateAndWrapperShareTheStreamType) {
     template <class T>
     using In = tapa::istream<T>&;
     template <class T>
+    void Read(In<T>);
+    template <class T>
     [[tapa::target("aie")]]
     void Read([[tapa::frame(8)]] In<T> in) {
       in.read();
@@ -148,6 +150,9 @@ TEST(AieTest, FramedTemplateAndWrapperShareTheStreamType) {
   )cpp");
   ASSERT_TRUE(run.ok) << (run.diags.empty() ? run.json : run.diags.front());
   const auto& code = run.files.at("frame_alias.cpp");
+  EXPECT_EQ(CountOccurrences(code, "tapa::aie::frame_t<tapa::istream<T>, 8>&"),
+            2u)
+      << code;
   EXPECT_NE(code.find("tapa::aie::frame_t<tapa::istream<T>, 8>& in"),
             std::string::npos)
       << code;

@@ -21,6 +21,12 @@ namespace tapa::cc {
 std::string ParameterType(const clang::ParmVarDecl* param,
                           std::optional<uint32_t> frame);
 
+// Only a task's active AI Engine variant accepts frame buffers. A
+// declaration outside its definition guard needs both type spellings.
+void RewriteFrameParameters(const TaskModel& task,
+                            const clang::FunctionDecl* decl, EditSink& edits,
+                            const std::string& guard = {});
+
 // Emit dummy reads/writes (and peeks) of a stream port so a vendor compiler
 // does not optimize the port away. `qdma` selects the Vitis AXI-stream form
 // (no peek; a qdma_axis write type).

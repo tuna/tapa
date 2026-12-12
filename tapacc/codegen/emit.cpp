@@ -29,6 +29,25 @@ std::string ParameterType(const clang::ParmVarDecl* param,
          std::to_string(*frame) + ">&" + (pack ? "..." : "");
 }
 
+void RewriteFrameParameters(const TaskModel& task,
+                            const clang::FunctionDecl* decl, EditSink& edits,
+                            const std::string& guard) {
+  for (const auto* param : decl->parameters()) {
+    const auto frame = task.Parameter(param).frame;
+    const auto* info = param->getTypeSourceInfo();
+    if (!frame || !info) continue;
+    const auto range = info->getTypeLoc().getSourceRange();
+    const auto type = ParameterType(param, frame);
+    if (guard.empty()) {
+      edits.ReplaceText(range, type);
+    } else {
+      edits.InsertTextBefore(range.getBegin(),
+                             "\n" + guard + type + "\n#else\n");
+      edits.InsertTextAfterToken(range.getEnd(), "\n#endif\n");
+    }
+  }
+}
+
 void EmitDummyStreamRW(const clang::ParmVarDecl* param,
                        const TaskParameter& formal, CodeSink& out, bool qdma) {
   const auto kind = formal.kind;
