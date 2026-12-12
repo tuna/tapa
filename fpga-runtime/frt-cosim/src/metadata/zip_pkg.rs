@@ -1,7 +1,6 @@
 use super::{ArgKind, ArgSpec, KernelSpec, Mode, StreamDir, StreamProtocol};
 
 use crate::error::{CosimError, Result};
-use std::collections::HashMap;
 use tapa_ir::port::{sanitize_array_name, ArgCategory, Port};
 use tapa_ir::{Target, TaskGraph};
 
@@ -65,20 +64,7 @@ pub fn spec_from_task_graph(graph: &TaskGraph) -> Result<KernelSpec> {
         }
     }
 
-    Ok(KernelSpec {
-        top_name: graph.top.clone(),
-        mode: Mode::Hls,
-        args,
-        // Recovered by the caller from the state file's flow settings, the
-        // one place the resolved part number is written.
-        part_num: None,
-        verilog_files: vec![],
-        tcl_files: vec![],
-        xci_files: vec![],
-        scalar_register_map: HashMap::new(),
-        host_tasks: Vec::new(),
-        rings: Vec::new(),
-    })
+    Ok(KernelSpec::new(graph.top.clone(), Mode::Hls, args))
 }
 
 fn required_cosim_metadata<T>(value: Option<T>, port: &Port, field: &str) -> Result<T> {

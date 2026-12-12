@@ -440,37 +440,21 @@ fn missing_top_task_is_rejected() {
 
 #[test]
 fn slash_zip_dispatches_to_the_xo_loader_by_content() {
-    use std::io::Write as _;
-
     let dir = tempfile::tempdir().expect("tempdir");
     let path = dir.path().join("vadd.zip");
-    let mut archive = zip::ZipWriter::new(std::fs::File::create(&path).expect("create zip"));
-    let options = zip::write::SimpleFileOptions::default();
-    archive
-        .start_file("kernel.xml", options)
-        .expect("kernel.xml entry");
-    archive
-        .write_all(KERNEL_XML.as_bytes())
-        .expect("write kernel.xml");
     let mut state = tapa_ir::WorkState::new(task_graph(vec![]));
     state.flow.part_num = Some("xcv80-lsva4737-2MHP-e-S".to_owned());
-    archive
-        .start_file("tapa.json", options)
-        .expect("state entry");
-    archive
-        .write_all(
-            serde_json::to_string(&state)
-                .expect("state JSON")
-                .as_bytes(),
-        )
-        .expect("write state");
-    archive
-        .start_file("impl/ip/hdl/vadd.v", options)
-        .expect("RTL entry");
-    archive
-        .write_all(b"module vadd; endmodule\n")
-        .expect("write RTL");
-    archive.finish().expect("finish zip");
+    let state_json = serde_json::to_string(&state).expect("state JSON");
+    write_archive(
+        &path,
+        &[
+            ("kernel.xml", KERNEL_XML),
+            ("tapa.json", &state_json),
+            ("impl/ip/hdl/vadd.v", "module vadd; endmodule\n"),
+            ("impl/ip/kernel.xml", "<kernel name=\"inner\"/>"),
+            ("impl/ip/tapa.json", "{}"),
+        ],
+    );
 
     let (spec, extracted) = metadata::load_spec(&path).expect("load SLASH package");
     assert_eq!(spec.mode, Mode::Vitis);
@@ -485,7 +469,8 @@ fn slash_zip_dispatches_to_the_xo_loader_by_content() {
 fn only_root_kernel_xml_selects_the_xo_loader() {
     let dir = tempfile::tempdir().expect("tempdir");
     let path = dir.path().join("vadd.zip");
-    let state = tapa_ir::WorkState::new(task_graph(vec![]));
+    let mut state = tapa_ir::WorkState::new(task_graph(vec![]));
+    state.flow.part_num = Some("part".to_owned());
     let state_json = serde_json::to_string(&state).expect("state JSON");
     write_archive(
         &path,
@@ -493,11 +478,23 @@ fn only_root_kernel_xml_selects_the_xo_loader() {
             ("mykernel.xml", KERNEL_XML),
             ("rtl/vendor/kernel.xml", KERNEL_XML),
             ("tapa.json", &state_json),
+            ("rtl/vendor/tapa.json", "{}"),
         ],
     );
 
     let (spec, _) = metadata::load_spec(&path).expect("load HLS package");
     assert_eq!(spec.mode, Mode::Hls);
+
+    // Vivado can nest the kernel metadata inside its XO.
+    let xo = path.with_extension("xo");
+    write_archive(
+        &xo,
+        &[("ip/kernel.xml", KERNEL_XML), ("ip/tapa.json", &state_json)],
+    );
+    let (spec, _) = metadata::load_spec(&xo).expect("load nested XO metadata");
+    assert_eq!(spec.mode, Mode::Vitis);
+    assert_eq!(spec.top_name, "vadd");
+    assert_eq!(spec.part_num, state.flow.part_num);
 }
 
 #[test]

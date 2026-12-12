@@ -11,18 +11,7 @@ pub fn parse_kernel_xml(xml: &str) -> Result<KernelSpec> {
 }
 
 pub(super) fn spec(parsed: KernelXml) -> KernelSpec {
-    KernelSpec {
-        top_name: parsed.top_name,
-        mode: Mode::Vitis,
-        args: parsed.args,
-        part_num: None,
-        verilog_files: vec![],
-        tcl_files: vec![],
-        xci_files: vec![],
-        scalar_register_map: HashMap::new(),
-        host_tasks: Vec::new(),
-        rings: Vec::new(),
-    }
+    KernelSpec::new(parsed.top_name, Mode::Vitis, parsed.args)
 }
 
 /// On a card XRT writes each argument at the offset `kernel.xml` gives it,

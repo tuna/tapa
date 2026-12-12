@@ -6,6 +6,7 @@ use crate::error::{CosimError, Result};
 use std::collections::HashMap;
 use std::io::Read;
 use std::path::{Path, PathBuf};
+use tapa_ir::work_state::{WorkState, FILE_NAME};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Mode {
@@ -101,6 +102,40 @@ pub struct KernelSpec {
     pub rings: Vec<(u32, tapa_ir::Ring)>,
 }
 
+impl KernelSpec {
+    fn new(top_name: String, mode: Mode, args: Vec<ArgSpec>) -> Self {
+        Self {
+            top_name,
+            mode,
+            args,
+            part_num: None,
+            verilog_files: Vec::new(),
+            tcl_files: Vec::new(),
+            xci_files: Vec::new(),
+            scalar_register_map: HashMap::new(),
+            host_tasks: Vec::new(),
+            rings: Vec::new(),
+        }
+    }
+
+    fn apply_state(&mut self, state: WorkState) -> Result<()> {
+        self.part_num = state.flow.part_num;
+        self.host_tasks = state.host_tasks;
+        let rings = state.graph.rings();
+        if self.mode == Mode::Vitis && !rings.is_empty() {
+            let args = args_by_name(&self.args);
+            for ring in rings {
+                let arg = args.get(ring.port.as_str()).ok_or_else(|| {
+                    CosimError::Metadata(format!("the ring `{}` has no argument", ring.port))
+                })?;
+                self.rings.push((arg.id, ring));
+            }
+            self.rings.sort_unstable_by_key(|&(id, _)| id);
+        }
+        Ok(())
+    }
+}
+
 /// An argument's offset in a control slave's register map (see
 /// [`KernelSpec::scalar_register_map`]), matched without case sensitivity;
 /// an mmap's register is its address, spelled `<name>_offset`.
@@ -145,166 +180,87 @@ pub fn normalized_scalar_bytes(width_bits: u32, raw: Option<&[u8]>) -> Vec<u8> {
     out
 }
 
-pub fn load_spec(path: &Path) -> Result<(KernelSpec, tempfile::TempDir)> {
-    let file = std::fs::File::open(path)?;
-    let reader = std::io::BufReader::new(file);
-    let mut zip = zip::ZipArchive::new(reader).map_err(CosimError::metadata)?;
-
-    match path.extension().and_then(|e| e.to_str()) {
-        Some("xo") => load_xo_spec(&mut zip, path),
-        Some("zip") if zip_contains_root_kernel_xml(&mut zip)? => load_xo_spec(&mut zip, path),
-        Some("zip") => load_zip_spec(&mut zip, path),
-        other => Err(CosimError::Metadata(format!(
-            "unsupported cosim package extension: {other:?}"
-        ))),
-    }
-}
-
-/// Whether the final path component of an archive entry is exactly `file_name`.
-/// Vivado nests `kernel.xml` in its XO, so the full entry path is not fixed.
-fn has_file_name(entry: &str, file_name: &str) -> bool {
-    Path::new(entry).file_name().and_then(|name| name.to_str()) == Some(file_name)
-}
-
-/// `.zip` is used by both the HLS and SLASH pack flows. A SLASH package has
-/// `kernel.xml` at its root; a nested file with that basename can belong to
-/// the HLS archive's RTL tree and is not the format discriminator.
-fn zip_contains_root_kernel_xml<R: Read + std::io::Seek>(
-    zip: &mut zip::ZipArchive<R>,
-) -> Result<bool> {
-    for index in 0..zip.len() {
-        let entry = zip.by_index(index).map_err(CosimError::metadata)?;
-        if entry.name().map_err(CosimError::metadata)? == "kernel.xml" {
-            return Ok(true);
-        }
-    }
-    Ok(false)
-}
-
-fn load_xo_spec<R: Read + std::io::Seek>(
-    zip: &mut zip::ZipArchive<R>,
-    src: &Path,
-) -> Result<(KernelSpec, tempfile::TempDir)> {
-    let mut xml_text = None;
-    let mut part_num = None;
-    let mut host_tasks = Vec::new();
-    let mut rings = Vec::new();
-    let mut scalar_register_map = HashMap::new();
-
-    let (extract_dir, files) = extract_archive(zip, "xo", |name, path, files| {
-        if has_file_name(name, "kernel.xml") {
-            xml_text = Some(std::fs::read_to_string(path)?);
-            return Ok(());
-        }
-        if has_file_name(name, tapa_ir::work_state::FILE_NAME) {
-            let state = tapa_ir::WorkState::from_json(&std::fs::read_to_string(path)?)
-                .map_err(CosimError::metadata)?;
-            part_num = state.flow.part_num;
-            host_tasks = state.host_tasks;
-            rings = state.graph.rings();
-            return Ok(());
-        }
-        // TAPA generates `<TopName>_control_s_axi.v`; pre-2021 Vitis HLS
-        // and hand-crafted XO files may use `s_axi_control.v`.
-        if name.ends_with("_control_s_axi.v") || name.ends_with("s_axi_control.v") {
-            scalar_register_map =
-                tapa_protocol::control_register_offsets(&std::fs::read_to_string(path)?)
-                    .into_iter()
-                    .collect();
-        }
-        files.classify(name, path.to_path_buf());
-        Ok(())
-    })?;
-
-    let xml = xml_text.ok_or_else(|| {
-        CosimError::Metadata(format!("no kernel.xml found in `{}`", src.display()))
-    })?;
-    let parsed = kernel_xml::parse(&xml)?;
-    xo::check_register_offsets(&parsed, &scalar_register_map)?;
-    let mut spec = xo::spec(parsed);
-    spec.part_num = part_num;
-    spec.host_tasks = host_tasks;
-    if !rings.is_empty() {
-        let args = args_by_name(&spec.args);
-        for ring in rings {
-            let arg = args.get(ring.port.as_str()).ok_or_else(|| {
-                CosimError::Metadata(format!("the ring `{}` has no argument", ring.port))
-            })?;
-            spec.rings.push((arg.id, ring));
-        }
-        spec.rings.sort_unstable_by_key(|&(id, _)| id);
-    }
-    spec.verilog_files = files.verilog;
-    spec.tcl_files = files.tcl;
-    spec.xci_files = files.xci;
-    spec.scalar_register_map = scalar_register_map;
-    Ok((spec, extract_dir))
-}
-
-/// Load a `tapa pack` HLS archive.
+/// Read the package metadata while extracting the RTL in archive order.
 ///
-/// The archive carries exactly one metadata entry — `tapa.json`, the
-/// work-directory state file plus the cosim port metadata `tapa pack`
-/// stamps for the archive reader — which strict-parses back into
-/// [`tapa_ir::WorkState`]: the same types `tapa pack` wrote it from.
-fn load_zip_spec<R: Read + std::io::Seek>(
-    zip: &mut zip::ZipArchive<R>,
-    src: &Path,
-) -> Result<(KernelSpec, tempfile::TempDir)> {
-    let mut state_json = None;
-
-    let (extract_dir, files) = extract_archive(zip, "zip", |name, path, files| {
-        if has_file_name(name, tapa_ir::work_state::FILE_NAME) {
-            state_json = Some(std::fs::read_to_string(path)?);
-            return Ok(());
+/// Only a root `kernel.xml` selects SLASH for a ZIP. Vivado can nest the
+/// metadata in an XO, and HLS packages can carry unrelated vendor XML.
+pub fn load_spec(path: &Path) -> Result<(KernelSpec, tempfile::TempDir)> {
+    let reader = std::io::BufReader::new(std::fs::File::open(path)?);
+    let mut zip = zip::ZipArchive::new(reader).map_err(CosimError::metadata)?;
+    let root_xml = zip.index_for_name("kernel.xml");
+    let root_state = zip.index_for_name(FILE_NAME);
+    let vitis = match path.extension().and_then(|e| e.to_str()) {
+        Some("xo") => true,
+        Some("zip") => root_xml.is_some(),
+        other => {
+            return Err(CosimError::Metadata(format!(
+                "unsupported cosim package extension: {other:?}"
+            )))
         }
-        files.classify(name, path.to_path_buf());
-        Ok(())
-    })?;
+    };
 
-    let json = state_json.ok_or_else(|| {
-        CosimError::Metadata(format!(
-            "no {} in {}",
-            tapa_ir::work_state::FILE_NAME,
-            src.display(),
-        ))
-    })?;
-    let state = tapa_ir::WorkState::from_json(&json).map_err(CosimError::metadata)?;
-    let mut spec = zip_pkg::spec_from_task_graph(&state.graph)?;
-    spec.part_num = state.flow.part_num;
-    spec.host_tasks = state.host_tasks;
-    spec.verilog_files = files.verilog;
-    spec.tcl_files = files.tcl;
-    spec.xci_files = files.xci;
-    Ok((spec, extract_dir))
-}
-
-/// Extract every real file entry into a fresh `frt-cosim-<tag>-` dir,
-/// feeding each (name, extracted path) to the format's own handler; entries
-/// the handler does not claim land in the classified file lists.
-fn extract_archive<R: Read + std::io::Seek>(
-    zip: &mut zip::ZipArchive<R>,
-    tag: &str,
-    mut on_entry: impl FnMut(&str, &Path, &mut ExtractedFiles) -> Result<()>,
-) -> Result<(tempfile::TempDir, ExtractedFiles)> {
+    let tag = if vitis { "xo" } else { "zip" };
+    let dir = tempfile::Builder::new()
+        .prefix(&format!("frt-cosim-{tag}-"))
+        .tempdir()?;
     let mut files = ExtractedFiles::default();
-    let extract_dir = make_extract_dir(tag)?;
-    for i in 0..zip.len() {
-        let mut file = zip.by_index(i).map_err(CosimError::metadata)?;
-        let name = file.name().map_err(CosimError::metadata)?.into_owned();
+    let mut xml = None;
+    let mut state = None;
+    let mut registers = HashMap::new();
+
+    for index in 0..zip.len() {
+        let mut entry = zip.by_index(index).map_err(CosimError::metadata)?;
+        let name = entry.name().map_err(CosimError::metadata)?.into_owned();
         if name.ends_with('/') {
             continue;
         }
-        let path = extract_file(&mut file, &name, extract_dir.path())?;
-        on_entry(&name, &path, &mut files)?;
+        let extracted = extract_file(&mut entry, &name, dir.path())?;
+        // The root entry wins regardless of archive order. Only fall back
+        // to a nested basename when the package has no root entry.
+        let metadata = |root: Option<usize>, expected: &str| match root {
+            Some(i) => i == index,
+            None => Path::new(&name).file_name().is_some_and(|n| n == expected),
+        };
+        if vitis && metadata(root_xml, "kernel.xml") {
+            xml = Some(std::fs::read_to_string(extracted)?);
+        } else if metadata(root_state, FILE_NAME) {
+            state = Some(
+                WorkState::from_json(&std::fs::read_to_string(extracted)?)
+                    .map_err(CosimError::metadata)?,
+            );
+        } else {
+            // TAPA emits <Top>_control_s_axi.v. Older HLS outputs use s_axi_control.v.
+            if vitis && (name.ends_with("_control_s_axi.v") || name.ends_with("s_axi_control.v")) {
+                registers =
+                    tapa_protocol::control_register_offsets(&std::fs::read_to_string(&extracted)?)
+                        .into_iter()
+                        .collect();
+            }
+            files.classify(&name, extracted);
+        }
     }
-    Ok((extract_dir, files))
-}
 
-fn make_extract_dir(tag: &str) -> Result<tempfile::TempDir> {
-    Ok(tempfile::Builder::new()
-        .prefix(&format!("frt-cosim-{tag}-"))
-        .tempdir()?)
+    let mut spec = if vitis {
+        let xml = xml.ok_or_else(|| {
+            CosimError::Metadata(format!("no kernel.xml found in `{}`", path.display()))
+        })?;
+        let parsed = kernel_xml::parse(&xml)?;
+        xo::check_register_offsets(&parsed, &registers)?;
+        xo::spec(parsed)
+    } else {
+        let state = state
+            .as_ref()
+            .ok_or_else(|| CosimError::Metadata(format!("no {FILE_NAME} in {}", path.display())))?;
+        zip_pkg::spec_from_task_graph(&state.graph)?
+    };
+    if let Some(state) = state {
+        spec.apply_state(state)?;
+    }
+    spec.verilog_files = files.verilog;
+    spec.tcl_files = files.tcl;
+    spec.xci_files = files.xci;
+    spec.scalar_register_map = registers;
+    Ok((spec, dir))
 }
 
 /// Files more than two directories deep (e.g. inside `ip_repo`
@@ -324,12 +280,10 @@ impl ExtractedFiles {
     fn classify(&mut self, name: &str, path: PathBuf) {
         let name_path = Path::new(name);
         if crate::has_ext(name_path, &["v", "sv", "vh", "dat"], true) {
-            self.verilog.push(path.clone());
-        }
-        if crate::has_ext(name_path, &["tcl"], true) {
-            self.tcl.push(path.clone());
-        }
-        if crate::has_ext(name_path, &["xci"], true) && !is_deeply_nested(name) {
+            self.verilog.push(path);
+        } else if crate::has_ext(name_path, &["tcl"], true) {
+            self.tcl.push(path);
+        } else if crate::has_ext(name_path, &["xci"], true) && !is_deeply_nested(name) {
             self.xci.push(path);
         }
     }
