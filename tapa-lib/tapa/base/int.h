@@ -111,37 +111,22 @@ struct limbs {
   alignas(bytes) native v[stored] = {};
 };
 
-// Marker for the tapa integer family (int_base and its u/i derivations):
-// excludes them from the duck-typed vendor bridge below.
-// Classic member-detection idiom (no void_t: some TUs compile without it).
+// Detection also runs in C++14, before std::void_t.
+template <typename...>
+using void_t = void;
+template <typename T, typename = void>
+struct has_tapa_int_marker : std::false_type {};
 template <typename T>
-struct has_tapa_int_marker {
-  template <typename U>
-  static char (&probe(typename U::tapa_int_base*))[1];
-  template <typename U>
-  static char (&probe(...))[2];
-  static constexpr bool value = sizeof(probe<T>(nullptr)) == 1;
-};
+struct has_tapa_int_marker<T, void_t<typename T::tapa_int_base>>
+    : std::true_type {};
 
-// Detects the vendor integer's bit accessors. ap_int_base exposes
-// length()/test()/sign(), so a source wider than 64 bits can be copied
-// whole rather than funnelled through the 64-bit to_uint64().
+template <typename T, typename = void>
+struct has_vendor_bits : std::false_type {};
 template <typename T>
-struct has_vendor_bits {
-  template <typename U>
-  static char (&probe(typename std::remove_reference<
-                      decltype(std::declval<const U&>().test(0),
-                               std::declval<const U&>().length(),
-                               std::declval<const U&>().sign())>::type*))[1];
-  template <typename U>
-  static char (&probe(...))[2];
-  static constexpr bool value = sizeof(probe<T>(nullptr)) == 1;
-};
-
-template <typename T>
-struct is_int_base : std::false_type {};
-template <int W, bool S>
-struct is_int_base<int_base<W, S>> : std::true_type {};
+struct has_vendor_bits<T, void_t<decltype(std::declval<const T&>().test(0)),
+                                 decltype(std::declval<const T&>().length()),
+                                 decltype(std::declval<const T&>().sign())>>
+    : std::true_type {};
 
 // __int128 is an extension type: is_integral is false for it, yet it must
 // mix like any builtin integer (native arithmetic would silently lose the
@@ -157,9 +142,7 @@ struct is_builtin_int
 };
 
 template <typename T>
-using enable_if_integral =
-    typename std::enable_if<is_builtin_int<T>::value &&
-                            !is_int_base<T>::value>::type;
+using enable_if_integral = std::enable_if_t<is_builtin_int<T>::value>;
 template <typename T>
 using enable_if_floating =
     typename std::enable_if<std::is_floating_point<T>::value>::type;
@@ -301,29 +284,15 @@ class int_base {
               !internal::has_tapa_int_marker<T>::value,
           decltype(std::declval<const T&>().to_uint64())>::type* = nullptr>
   int_base(const T& x) {
-    if constexpr (internal::has_vendor_bits<T>::value) {
-      // to_uint64() is a 64-bit accessor, so an ap_uint<512> source would
-      // otherwise arrive with everything above bit 63 dropped — and under
-      // the Xilinx target, where tapa::u IS ap_uint, the same line is an
-      // identity. Copy the bits instead.
-      const int src_w = static_cast<int>(x.length());
-      if (src_w > 64) {
-        const int n = src_w < W ? src_w : W;
-        for (int b = 0; b < n; ++b) set_bit(b, x.test(b));
-        const bool fill = x.sign();  // false for unsigned vendor types
-        for (int b = n; b < W; ++b) set_bit(b, fill);
-        return;
-      }
-      // A signed source no wider than 64 bits must still sign-extend into
-      // a wider tapa target: to_uint64() carries the value's low 64 bits
-      // (sign-extended), but the limbs above them would stay zero.
-      set_int(x.to_uint64());
-      if (x.sign()) {
-        for (int b = 64; b < W; ++b) set_bit(b, true);
-      }
-      return;
-    }
+    // The vendor sign-extends a narrow source into its 64-bit accessor.
+    // For a wider destination, copy or sign-extend only the remaining bits.
     set_int(x.to_uint64());
+    if constexpr (W > 64 && internal::has_vendor_bits<T>::value) {
+      const int width = static_cast<int>(x.length());
+      const bool fill = x.sign();
+      for (int bit = 64; bit < W; ++bit)
+        set_bit(bit, bit < width ? x.test(bit) : fill);
+    }
   }
 #ifdef __SIZEOF_INT128__
   int_base(__int128 x) { set_int(x); }
@@ -337,11 +306,11 @@ class int_base {
     v_.trim();
   }
   template <int W2, bool S2>
-  int_base(const range_ref<W2, S2>& x);
+  int_base(const range_ref<W2, S2>& x) : int_base(x.value()) {}
   template <int W2, bool S2>
-  int_base(const bit_ref<W2, S2>& x);
+  int_base(const bit_ref<W2, S2>& x) : int_base(static_cast<bool>(x) ? 1 : 0) {}
   template <int W1, bool S1, int W2, bool S2>
-  int_base(const concat_ref<W1, S1, W2, S2>& x);
+  int_base(const concat_ref<W1, S1, W2, S2>& x) : int_base(x.value()) {}
 
   int_base& operator=(const int_base&) = default;
   template <int W2, bool S2>
@@ -1078,9 +1047,15 @@ class bit_ref {
   int idx_;
 };
 
+/// Read-only concatenation value.
 template <int W1, bool S1, int W2, bool S2>
 inline u<W1 + W2> concat_value(const int_base<W1, S1>& hi,
-                               const int_base<W2, S2>& lo);
+                               const int_base<W2, S2>& lo) {
+  u<W1 + W2> v(0);
+  for (int b = 0; b < W2; ++b) v.set_bit(b, lo.get_bit(b));
+  for (int b = 0; b < W1; ++b) v.set_bit(b + W2, hi.get_bit(b));
+  return v;
+}
 
 // hi_ bits over lo_ bits, as an lvalue of width W1 + W2.
 template <int W1, bool S1, int W2, bool S2>
@@ -1109,7 +1084,6 @@ class concat_ref {
   int_base<W2, S2>& lo_;
 };
 
-// Proxy-taking constructors (defined now that the proxies are complete).
 // Slice expressions evaluate at the parent's full width, like the vendor's
 // ap_range_ref. Without these overloads, template argument deduction
 // ignores the implicit conversions and overload resolution lands on the
@@ -1162,30 +1136,6 @@ TAPA_RANGE_REF_OP(^)
 TAPA_RANGE_REF_OP(<<)
 TAPA_RANGE_REF_OP(>>)
 #undef TAPA_RANGE_REF_OP
-
-template <int W, bool S>
-template <int W2, bool S2>
-int_base<W, S>::int_base(const range_ref<W2, S2>& x) : int_base(x.value()) {}
-
-template <int W, bool S>
-template <int W2, bool S2>
-int_base<W, S>::int_base(const bit_ref<W2, S2>& x)
-    : int_base(static_cast<bool>(x) ? 1 : 0) {}
-
-template <int W, bool S>
-template <int W1, bool S1, int W2, bool S2>
-int_base<W, S>::int_base(const concat_ref<W1, S1, W2, S2>& x)
-    : int_base(x.value()) {}
-
-/// Read-only concatenation value.
-template <int W1, bool S1, int W2, bool S2>
-inline u<W1 + W2> concat_value(const int_base<W1, S1>& hi,
-                               const int_base<W2, S2>& lo) {
-  u<W1 + W2> v(0);
-  for (int b = 0; b < W2; ++b) v.set_bit(b, lo.get_bit(b));
-  for (int b = 0; b < W1; ++b) v.set_bit(b + W2, hi.get_bit(b));
-  return v;
-}
 
 /// Concatenation, hi bits from @p hi and lo bits from @p lo: a writable
 /// proxy for lvalues, a value for const or temporary operands.
