@@ -11,15 +11,14 @@
 use std::path::Path;
 
 use tapa_ir::aie::package::{AieSimulation, Manifest, MANIFEST};
-use tapa_ir::{AiePartition, ClockPeriod};
+use tapa_ir::{AiePartition, ClockPeriod, Graph};
 use tapa_xilinx::tools::aie::graph::SimMain;
 use tapa_xilinx::tools::aie::{AieDevice, AieTarget};
 
 use crate::aie::{device, host_streams, kernel_args, prepare, GraphBuild};
 use crate::context::CliContext;
 use crate::error::{CliError, Result};
-use crate::state::work as work_io;
-use crate::steps::synth::{platform_info, SynthArgs};
+use crate::steps::synth::platform_info;
 
 /// The simulator a package is built for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
@@ -37,21 +36,21 @@ const BUILD_MARKER: &str = ".tapa-aie-sim-build";
 /// Cycles a graph that never returns runs before the host ends it.
 const RUN_FOREVER_CYCLES: u64 = 100_000;
 
-/// Build the package for `sim` at `output` from the analyzed work dir.
+/// Build the selected simulator package from the analyzed graph.
 pub fn package(
     sim: AieSim,
-    synth: &SynthArgs,
-    output: Option<&Path>,
+    compile: &super::CompileArgs,
     ctx: &CliContext,
+    graph: &Graph,
 ) -> Result<()> {
-    let output = output.ok_or_else(|| {
+    let synth = &compile.synth;
+    let output = compile.pack.output.as_deref().ok_or_else(|| {
         CliError::InvalidArg("`--aie-sim` builds a package at `--output`; name it".to_string())
     })?;
     let output = std::path::absolute(output)?;
     check_replaceable(&output)?;
-    let state = work_io::load(&ctx.work_dir)?;
     // The simulators move a PL-less top's frames by GMIO.
-    let (partition, projected) = AiePartition::split(&state.graph, tapa_ir::TopFrames::Gmio)?;
+    let (partition, projected) = AiePartition::split(graph, tapa_ir::TopFrames::Gmio)?;
     let mut partition = partition.ok_or_else(|| {
         CliError::InvalidArg("`--aie-sim` needs an AI Engine task; the design has none".into())
     })?;
@@ -67,12 +66,12 @@ pub fn package(
         tapa_floorplan::aie::place(&mut partition, &part)?;
     }
     // Before the build: it wipes `output` and takes minutes.
-    let args = kernel_args(projected.as_ref().unwrap_or(&state.graph))?;
+    let args = kernel_args(projected.as_ref().unwrap_or(graph))?;
     let (plios, gmios) = host_streams(&partition, &args)?;
-    let host_tasks = partition.host_tasks(&state.graph)?;
+    let host_tasks = partition.host_tasks(graph)?;
     let (job, runtime_parameters) = prepare(
         &ctx.work_dir,
-        &state.graph,
+        graph,
         &partition,
         &args,
         simulator_graph_build(sim, &output, device, synth.clock_period),

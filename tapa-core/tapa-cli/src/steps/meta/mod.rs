@@ -36,13 +36,13 @@ pub struct CompileArgs {
     pub aie_sim: Option<aie_sim::AieSim>,
 }
 
-pub fn run_compile_composite(args: &CompileArgs, ctx: &mut CliContext) -> Result<()> {
-    analyze::run(&args.analyze, ctx)?;
+pub fn run_compile_composite(args: &CompileArgs, ctx: &CliContext) -> Result<()> {
+    let state = analyze::run(&args.analyze, ctx)?;
     if let Some(sim) = args.aie_sim {
-        return aie_sim::package(sim, &args.synth, args.pack.output.as_deref(), ctx);
+        return aie_sim::package(sim, args, ctx, &state.graph);
     }
-    synth::run(&args.synth, ctx)?;
-    pack::run(&args.pack, ctx)
+    let state = synth::run(&args.synth, ctx, state)?;
+    pack::package(&args.pack, ctx, state)
 }
 
 #[cfg(test)]

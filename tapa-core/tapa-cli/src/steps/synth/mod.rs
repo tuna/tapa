@@ -22,6 +22,7 @@
 //! `post_synth_util::emit_post_synth_util`.
 
 use clap::Parser;
+use tapa_ir::WorkState;
 
 use crate::context::CliContext;
 use crate::error::Result;
@@ -139,14 +140,9 @@ pub struct SynthArgs {
     pub override_report_schema_version: String,
 }
 
-/// Top-level dispatcher.
-///
-/// AIE-only returns before the HLS + codegen pipeline. When
-/// `ctx.remote_config` is populated (via `~/.taparc` or
-/// `--remote-host`), HLS dispatches through `RemoteToolRunner`;
-/// otherwise `LocalToolRunner`.
-pub fn run(args: &SynthArgs, ctx: &CliContext) -> Result<()> {
-    ctx.with_tool_runner(|runner| run_native(args, ctx, runner))
+/// Synthesize the analyzed graph and return the published snapshot.
+pub fn run(args: &SynthArgs, ctx: &CliContext, state: WorkState) -> Result<WorkState> {
+    ctx.with_tool_runner(|runner| run_native(args, ctx, runner, state))
 }
 
 #[cfg(test)]

@@ -72,8 +72,10 @@ persists typed state from `tapa-ir`. The engines produce floorplans and RTL;
 5. **Link (optional).** `tapa link` turns a package into an `.xclbin`
    through `v++` or a `.vbin` through SLASH.
 
-`tapa compile` composes analyze, synth, and pack. Floorplanning is a separate
-step between synth and pack.
+`tapa compile` passes the typed state from analyze to synth to pack. Each
+stage still publishes its usual files. Standalone and chained commands
+load the preceding stage's state from the work directory. Floorplanning
+is a separate step between synth and pack.
 
 ## Crate responsibilities and layer rule
 

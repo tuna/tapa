@@ -6,7 +6,7 @@
 //! owns the unsupported-flag gating and the HLS cflag construction; the
 //! recursive Verilog-file walker feeding codegen lives in `hls_run`.
 
-use tapa_ir::{ClockPeriod, Graph, Task};
+use tapa_ir::{ClockPeriod, Graph, Task, WorkState};
 use tapa_xilinx::{CsynthReport, ToolRunner};
 
 use crate::context::CliContext;
@@ -26,8 +26,12 @@ use super::SynthArgs;
 /// Validate the flag surface, resolve the device, persist settings,
 /// then drive manifest staging → HLS for every HLS-targeted task (upper
 /// shells included) → RTL codegen.
-pub fn run_native(args: &SynthArgs, ctx: &CliContext, runner: &dyn ToolRunner) -> Result<()> {
-    let mut state = work_io::load(&ctx.work_dir)?;
+pub(super) fn run_native(
+    args: &SynthArgs,
+    ctx: &CliContext,
+    runner: &dyn ToolRunner,
+    mut state: WorkState,
+) -> Result<WorkState> {
     let (mut partition, mut projected) = synth_partition(args, &state.graph)?;
     state.host_tasks = match &partition {
         Some(partition) => partition.host_tasks(&state.graph)?,
@@ -91,7 +95,7 @@ pub fn run_native(args: &SynthArgs, ctx: &CliContext, runner: &dyn ToolRunner) -
             report(kernel)?;
             log::info!("refreshed the root report with the new AI Engine mapping");
         }
-        return Ok(());
+        return Ok(state);
     }
     let has_pl = partition.is_none() || projected.is_some();
     let kernel = projected.as_mut().unwrap_or(&mut state.graph);
@@ -125,7 +129,7 @@ pub fn run_native(args: &SynthArgs, ctx: &CliContext, runner: &dyn ToolRunner) -
     if has_pl {
         report_timing_summary(clock_period, projected.as_ref().unwrap_or(&state.graph));
     }
-    Ok(())
+    Ok(state)
 }
 
 fn synth_partition(
@@ -369,9 +373,16 @@ mod tests {
     use tapa_xilinx::tools::aie::report::{AieKernelReport, AieReport, AieTile};
     use tapa_xilinx::{MockToolRunner, ToolInvocation, ToolOutput};
 
-    use crate::state::work::WorkState;
     use crate::steps::synth::fixtures;
     use crate::testutil::ctx_at;
+
+    fn synthesize(
+        args: &SynthArgs,
+        ctx: &CliContext,
+        runner: &dyn ToolRunner,
+    ) -> Result<WorkState> {
+        run_native(args, ctx, runner, work_io::load(&ctx.work_dir)?)
+    }
 
     fn parse_synth(extra: &[&str]) -> SynthArgs {
         let mut argv = vec!["synth"];
@@ -512,7 +523,7 @@ mod tests {
         let runner = MockToolRunner::new();
 
         // No device flags: the missing partition must be reported first.
-        let error = run_native(&parse_synth(&["--aie-only"]), &ctx_at(dir.path()), &runner)
+        let error = synthesize(&parse_synth(&["--aie-only"]), &ctx_at(dir.path()), &runner)
             .expect_err("no AIE partition");
 
         assert!(error.to_string().contains("no AI Engine task"), "{error}");
@@ -529,7 +540,7 @@ mod tests {
         let mut args = aie_only_args(AIE_PART, "3.33");
         args.enable_synth_util = true;
 
-        run_native(&args, &ctx_at(work), &runner).expect("AIE-only synth");
+        synthesize(&args, &ctx_at(work), &runner).expect("AIE-only synth");
         assert_eq!(
             fs_err::read(work.join("aie/hw/libadf.a")).expect("published archive"),
             b"compiled graph"
@@ -569,7 +580,7 @@ mod tests {
         write_current_report(work, &state, 1);
         let runner = mock_aie_compile(work, 4096);
 
-        run_native(&aie_only_args(AIE_PART, "3.33"), &ctx_at(work), &runner)
+        synthesize(&aie_only_args(AIE_PART, "3.33"), &ctx_at(work), &runner)
             .expect("AIE-only synth");
 
         let persisted = work_io::load(work).expect("load state");
@@ -600,9 +611,9 @@ mod tests {
         state.graph.tasks.get_mut("Top").expect("top").synth = SynthTarget::Aie;
         prepare_aie_work(work, &state);
         let args = parse_synth(&["--part-num", AIE_PART, "--clock-period", "3.33"]);
-        run_native(&args, &ctx_at(work), &mock_aie_compile(work, 1)).expect("graph-only synth");
+        synthesize(&args, &ctx_at(work), &mock_aie_compile(work, 1)).expect("graph-only synth");
 
-        run_native(
+        synthesize(
             &aie_only_args(AIE_PART, "3.33"),
             &ctx_at(work),
             &mock_aie_compile(work, 4096),
@@ -628,7 +639,7 @@ mod tests {
             write_current_report(work, &state, 1);
             let runner = mock_aie_compile(work, 4096);
 
-            run_native(&aie_only_args(part, clock), &ctx_at(work), &runner)
+            synthesize(&aie_only_args(part, clock), &ctx_at(work), &runner)
                 .expect("AIE-only synth");
 
             let persisted = work_io::load(work).expect("load state");
@@ -671,7 +682,7 @@ mod tests {
         fs_err::write(&graph, "previous graph").expect("old archive");
         let mut args = aie_only_args(AIE_PART, "3.33");
         args.aie_place = true;
-        let error = run_native(&args, &ctx_at(work), &mock_aie_compile(work, 4096))
+        let error = synthesize(&args, &ctx_at(work), &mock_aie_compile(work, 4096))
             .expect_err("compiler placed Add at (1, 0)");
         assert!(
             error.to_string().contains("assigned tile (4, 1)"),
@@ -705,7 +716,7 @@ mod tests {
                 crate::util::utf8(work.join("aie/hw/Work/reports/compiler_report.json")),
                 report.to_string().into_bytes(),
             );
-            let error = run_native(&aie_only_args(AIE_PART, "3.33"), &ctx_at(work), &runner)
+            let error = synthesize(&aie_only_args(AIE_PART, "3.33"), &ctx_at(work), &runner)
                 .expect_err("compiler mapped a different graph");
             assert!(error.to_string().contains(diagnostic), "{error}");
             assert!(!work.join("aie/hw/libadf.a").exists());
@@ -723,7 +734,7 @@ mod tests {
             let runner = MockToolRunner::new();
             runner.push_failure("aiecompiler", 1, "synthetic failure");
 
-            run_native(&aie_only_args(AIE_PART, "3.33"), &ctx_at(work), &runner)
+            synthesize(&aie_only_args(AIE_PART, "3.33"), &ctx_at(work), &runner)
                 .expect_err("compiler failure");
 
             let persisted = work_io::load(work).expect("load state");
@@ -912,7 +923,7 @@ mod tests {
             "--clock-period",
             "3.33",
         ]);
-        run_native(&args, &ctx, &runner).expect("native synth must succeed end-to-end");
+        synthesize(&args, &ctx, &runner).expect("native synth must succeed end-to-end");
 
         assert!(work.join("tapa.json").is_file(), "tapa.json must persist");
         assert!(

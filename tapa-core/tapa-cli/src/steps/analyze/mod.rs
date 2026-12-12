@@ -186,7 +186,7 @@ impl AnalyzeArgs {
 /// Merges the task graphs into `<work_dir>/tapa.json` and materializes the
 /// mirrored source tree under `<work_dir>/rewritten/`. The stored graph always
 /// retains hierarchy; `--flatten-hierarchy` selects the later RTL layout.
-pub fn run(args: &AnalyzeArgs, ctx: &CliContext) -> Result<()> {
+pub fn run(args: &AnalyzeArgs, ctx: &CliContext) -> Result<WorkState> {
     // `--tapacc` overrides the walk-up `find_resource` search. Used by
     // the Bazel driver to inject the exact sandbox paths; direct
     // `tapa analyze` runs on a developer machine still fall through to
@@ -235,8 +235,7 @@ pub fn run(args: &AnalyzeArgs, ctx: &CliContext) -> Result<()> {
     let mut state = WorkState::new(graph);
     state.flow.flatten_hierarchy = args.flatten_hierarchy;
     work_io::store(work_dir, &state)?;
-
-    Ok(())
+    Ok(state)
 }
 
 #[cfg(test)]

@@ -14,6 +14,7 @@ use clap::{Parser, Subcommand};
 
 use crate::context::CliContext;
 use crate::error::{CliError, Result};
+use crate::state::work;
 use crate::steps::{analyze, floorplan, gcc, link, meta, pack, synth, version};
 use crate::update;
 
@@ -136,8 +137,8 @@ impl Step {
     pub fn run(self, ctx: &mut CliContext) -> Result<()> {
         match self {
             Self::Link(step) => link::run(&step.args, ctx),
-            Self::Analyze(step) => analyze::run(&step.args, ctx),
-            Self::Synth(step) => synth::run(&step.args, ctx),
+            Self::Analyze(step) => analyze::run(&step.args, ctx).map(drop),
+            Self::Synth(step) => synth::run(&step.args, ctx, work::load(&ctx.work_dir)?).map(drop),
             Self::Floorplan(step) => floorplan::run(&step.args, ctx),
             Self::Pack(step) => pack::run(&step.args, ctx),
             Self::Compile(step) => meta::run_compile_composite(&step.args, ctx),

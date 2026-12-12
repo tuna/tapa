@@ -47,9 +47,13 @@ pub struct PackArgs {
     pub custom_rtl: Vec<PathBuf>,
 }
 
-/// Check and package the same synthesis snapshot for every target.
+/// Package a previously synthesized work directory.
 pub fn run(args: &PackArgs, ctx: &CliContext) -> Result<()> {
-    let state = work_io::load(&ctx.work_dir)?;
+    package(args, ctx, work_io::load(&ctx.work_dir)?)
+}
+
+/// Check and package the same synthesis snapshot for every target.
+pub(super) fn package(args: &PackArgs, ctx: &CliContext, state: WorkState) -> Result<()> {
     if !state.flow.synthed {
         return Err(CliError::MissingState {
             name: "completed synthesis (run `tapa synth` first)".into(),
