@@ -212,8 +212,9 @@ impl TaskGraph {
     /// the task hierarchy, an invalid invoke-site constant, an argument bound
     /// to a port its child lacks or to an incompatible parent-scope port/FIFO,
     /// a stream with duplicate readers or writers, contradictory endpoint
-    /// references or mismatched element widths, an AI Engine stream that
-    /// does not carry whole 32-bit words,
+    /// references or mismatched element widths, a runtime scalar forwarded
+    /// at a different width, an AI Engine stream that does not carry whole
+    /// 32-bit words,
     /// a zero-width port, a stream of depth 0, a misplaced ring or one whose
     /// slot count is not a nonzero power of two, an `async_mmap`
     /// element that is not a power of two of at least 8 bits, or a stream
@@ -594,6 +595,13 @@ impl<'g> PortDeclarations<'g> {
                 arg.cat.as_str(),
                 parent.cat.as_str()
             ),
+            // A named scalar forwards its bits. Only literals are converted
+            // to the child's width by the frontend.
+            Some(parent) if port.cat.is_scalar() && port.width != parent.width => format!(
+                "the scalar port `{child}.{name}` is {} bits wide, \
+                 but the parent scalar port `{owner}.{bound}` is {} bits wide",
+                port.width, parent.width
+            ),
             Some(parent) if port.cat.is_stream() && port.width != parent.width => format!(
                 "the stream port `{child}.{name}` has {}-bit elements, \
                  but the parent stream port `{owner}.{bound}` has {}-bit elements",
@@ -822,6 +830,25 @@ mod tests {
             "tasks.T.tasks.A.args.n",
             "invalid constant",
         );
+    }
+
+    #[test]
+    fn forwarded_scalars_preserve_the_port_width() {
+        let mut graph = constant_graph("tapa::u<32>", 32, 1);
+        let top = &mut graph["tasks"]["T"];
+        top["ports"] = json!([port("x", "scalar")]);
+        top["tasks"]["A"][0]["args"]["n"] = arg("x", "scalar");
+        parse(&graph).expect("an int can supply a 32-bit unsigned port");
+        for width in [17, 64] {
+            graph["tasks"]["T"]["ports"][0] = json!({
+                "name": "x", "cat": "scalar", "type": format!("tapa::i<{width}>"), "width": width
+            });
+            reject(
+                &graph,
+                "tasks.T.tasks.A.args.n",
+                &format!("parent scalar port `T.x` is {width} bits wide"),
+            );
+        }
     }
 
     #[test]
