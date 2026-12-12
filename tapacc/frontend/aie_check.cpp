@@ -344,7 +344,7 @@ void StreamCloses::Resolve() {
     for (const auto& [i, param] : *parameters) {
       if (param.closed.empty()) continue;
       const auto& name = task->parameters.at(i).name;
-      for (const auto lane : param.closed)
+      for (const auto& lane : param.closed)
         task->closed_ports.insert(lane ? ArrayNameAt(name, *lane) : name);
     }
   }
