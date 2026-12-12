@@ -7,14 +7,14 @@
 
 use tapa_ir::task::TaskLevel;
 use tapa_ir::{ArgCategory, AxiChannel, AxiChannelWidths, AxiEndpoint, Design};
-use tapa_protocol::{m_axi_compact_ports, AXI_ADDR_WIDTH, AXI_ID_WIDTH};
+use tapa_protocol::{m_axi_compact_ports, AxiWidth, AXI_ADDR_WIDTH, AXI_ID_WIDTH};
 use tapa_rtl::expression::expression_source;
 use tapa_rtl::port::{Direction, Port as RtlPort};
 use tapa_rtl::VerilogModule;
 
 use crate::error::CodegenError;
 use crate::passes::async_mmap::{self, EnabledAxiDirections};
-use crate::state::mmap::{resolve_rtl_port_width, rtl_m_axi_id_widths, MMapConnection, MMapSlave};
+use crate::state::mmap::{MMapConnection, MMapSlave};
 use crate::state::rtl_state::TopologyWithRtl;
 
 /// One child M-AXI interface connected directly to a top-level mmap port.
@@ -330,9 +330,9 @@ fn validate_compact_m_axi_ports(
     rtl_prefix: &str,
     data_width: u32,
 ) -> Result<u32, CodegenError> {
+    let mut ports = Vec::new();
     for entry in m_axi_compact_ports() {
-        let suffix = entry.suffix;
-        let port_name = format!("{rtl_prefix}{suffix}");
+        let port_name = format!("{rtl_prefix}{}", entry.suffix);
         let port = module.find_port(&port_name).ok_or_else(|| {
             invalid_direct_mmap(
                 interface,
@@ -352,37 +352,40 @@ fn validate_compact_m_axi_ports(
                 ),
             ));
         }
+        ports.push((
+            entry,
+            port,
+            port.bit_width_with_parameters(&module.parameters),
+        ));
     }
 
-    // Validation policy (strict): unlike the `max` fold used for crossbar
-    // planning, a directly wired interface must agree with the
-    // topology-derived channel widths exactly, so every ID port must
-    // resolve to one identical width.
+    // Direct wiring requires every ID port to resolve to the same width.
     let mut id_width = None;
-    for (suffix, port, resolved_width) in rtl_m_axi_id_widths(module, rtl_prefix) {
+    for &(entry, port, resolved_width) in &ports {
+        if !matches!(entry.width_rule(), AxiWidth::Id) {
+            continue;
+        }
         let width = resolved_width.ok_or_else(|| {
             invalid_direct_mmap(
                 interface,
                 &format!(
-                    "cannot resolve ID width of child RTL port `{}.{rtl_prefix}{suffix}`{}",
+                    "cannot resolve ID width of child RTL port `{}.{}`{}",
                     module.name,
+                    port.name,
                     render_port_width(port)
                 ),
             )
         })?;
-        if let Some(previous) = id_width {
-            if width != previous {
-                return Err(invalid_direct_mmap(
-                    interface,
-                    &format!(
-                        "has inconsistent child RTL ID widths: `{}.{rtl_prefix}{suffix}` is \
-                         {width} bits, expected {previous} bits",
-                        module.name
-                    ),
-                ));
-            }
-        } else {
-            id_width = Some(width);
+        let previous = id_width.get_or_insert(width);
+        if width != *previous {
+            return Err(invalid_direct_mmap(
+                interface,
+                &format!(
+                    "has inconsistent child RTL ID widths: `{}.{}` is \
+                     {width} bits, expected {previous} bits",
+                    module.name, port.name
+                ),
+            ));
         }
     }
 
@@ -396,13 +399,8 @@ fn validate_compact_m_axi_ports(
     // Literal or simply parameterized widths are cheap to verify. More complex
     // non-ID expressions remain topology-authoritative; only ID widths must be
     // resolved because they are not represented in the topology.
-    for entry in m_axi_compact_ports() {
-        let suffix = entry.suffix;
-        let port_name = format!("{rtl_prefix}{suffix}");
-        let port = module
-            .find_port(&port_name)
-            .expect("compact port presence was validated above");
-        let Some(actual_width) = resolve_rtl_port_width(module, port) else {
+    for (entry, port, actual_width) in ports {
+        let Some(actual_width) = actual_width else {
             continue;
         };
         let expected_width = entry.width(data_width, AXI_ADDR_WIDTH, id_width);
@@ -410,9 +408,9 @@ fn validate_compact_m_axi_ports(
             return Err(invalid_direct_mmap(
                 interface,
                 &format!(
-                    "has child RTL port `{}.{port_name}` width {actual_width}, expected \
+                    "has child RTL port `{}.{}` width {actual_width}, expected \
                      {expected_width}",
-                    module.name
+                    module.name, port.name
                 ),
             ));
         }

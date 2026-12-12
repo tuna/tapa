@@ -2,7 +2,8 @@
 
 use tapa_protocol::PortDir;
 
-use crate::expression::{expression_as_u32, Expression};
+use crate::expression::{expression_as_u32, expression_source, Expression};
+use crate::param::Parameter;
 
 /// Direction of a port.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -44,11 +45,30 @@ impl Port {
     /// Symbolic ranges and spans beyond `u32` return `None`.
     #[must_use]
     pub fn bit_width(&self) -> Option<u32> {
+        self.bit_width_with_parameters(&[])
+    }
+
+    /// Resolve a range using literal parameter defaults. Along with plain
+    /// integers, accept `PARAM` and `PARAM - 1` at either end of the range.
+    /// Other symbolic expressions and unrepresentable spans return `None`.
+    #[must_use]
+    pub fn bit_width_with_parameters(&self, parameters: &[Parameter]) -> Option<u32> {
         let Some(width) = &self.width else {
             return Some(1);
         };
-        let msb = expression_as_u32(&width.msb)?;
-        let lsb = expression_as_u32(&width.lsb)?;
+        let endpoint = |expr: &Expression| {
+            if let Some(value) = expression_as_u32(expr) {
+                return Some(value);
+            }
+            let source = expression_source(expr).replace(' ', "");
+            let (name, offset) = source
+                .strip_suffix("-1")
+                .map_or((source.as_str(), 0), |name| (name, 1));
+            let parameter = parameters.iter().find(|p| p.name == name)?;
+            expression_as_u32(&parameter.default)?.checked_sub(offset)
+        };
+        let msb = endpoint(&width.msb)?;
+        let lsb = endpoint(&width.lsb)?;
         msb.abs_diff(lsb).checked_add(1)
     }
 }

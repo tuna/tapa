@@ -695,6 +695,7 @@ pub tapa_rtl::port::Port::name: alloc::string::String
 pub tapa_rtl::port::Port::width: core::option::Option<tapa_rtl::port::Width>
 impl tapa_rtl::port::Port
 pub fn tapa_rtl::port::Port::bit_width(&self) -> core::option::Option<u32>
+pub fn tapa_rtl::port::Port::bit_width_with_parameters(&self, &[tapa_rtl::param::Parameter]) -> core::option::Option<u32>
 impl core::clone::Clone for tapa_rtl::port::Port
 pub fn tapa_rtl::port::Port::clone(&self) -> tapa_rtl::port::Port
 impl core::cmp::Eq for tapa_rtl::port::Port

@@ -12,10 +12,8 @@ use std::collections::BTreeMap;
 
 use tapa_ir::task::TaskLevel;
 use tapa_ir::{MemoryGeometry, Port as IrPort};
-use tapa_protocol::{m_axi_compact_ports, AxiWidth, AXI_ADDR_WIDTH};
-use tapa_rtl::expression::{expression_as_u32, expression_source, Expression};
+use tapa_protocol::{m_axi_compact_ports, AxiPort, AxiWidth, AXI_ADDR_WIDTH};
 use tapa_rtl::port::Port as RtlPort;
-use tapa_rtl::VerilogModule;
 
 use crate::error::CodegenError;
 use crate::state::rtl_state::{routing_id_bits, TopologyWithRtl};
@@ -382,38 +380,37 @@ impl TopologyWithRtl {
         child_port_name: &str,
         upper: Option<&BTreeMap<String, MMapConnection>>,
     ) -> (u32, u32, Option<u32>) {
-        let prefix = crate::m_axi::wire_prefix(child_port_name);
-        // Planning policy: fold the ID-port widths with `max` for a safe
-        // upper estimate (ID wires that are too narrow would corrupt
-        // routing; wider ones cost a few bits). Absent modules and symbolic
-        // widths fall back to the single-bit minimum.
-        let module_id_width = self
-            .module_map
-            .get(child_task_name)
-            .and_then(|module| {
-                rtl_m_axi_id_widths(&module.inner, &prefix)
-                    .into_iter()
-                    .filter_map(|(_, _, width)| width)
-                    .max()
-            })
-            .unwrap_or(1);
-
-        let (nested_id_width, threads, bus_width) = if let Some(upper) = upper {
-            upper.get(child_port_name).map_or((1, 1, None), |conn| {
+        let (nested_id_width, threads, mut bus_width) = upper
+            .and_then(|connections| connections.get(child_port_name))
+            .map_or((1, 1, None), |conn| {
                 (
                     conn.id_width(),
                     conn.parent_threads(),
                     Some(conn.geometry.data_width()),
                 )
-            })
-        } else {
-            let bus_width = self
-                .module_map
-                .get(child_task_name)
-                .and_then(|module| rtl_m_axi_data_width(&module.inner, &prefix));
-            (1, 1, bus_width)
+            });
+        let Some(module) = self.module_map.get(child_task_name) else {
+            return (nested_id_width, threads, bus_width);
         };
-        (module_id_width.max(nested_id_width), threads, bus_width)
+        let module = &module.inner;
+        let prefix = crate::m_axi::wire_prefix(child_port_name);
+        let declared = |entry: &AxiPort| module.find_port(&format!("{prefix}{}", entry.suffix));
+        let width = |port: &RtlPort| port.bit_width_with_parameters(&module.parameters);
+
+        // Routing needs at least the widest declared or aggregated ID.
+        // Unlike direct wiring, unresolved widths use the nested minimum.
+        let id_width = m_axi_compact_ports()
+            .filter(|port| matches!(port.width_rule(), AxiWidth::Id))
+            .filter_map(declared)
+            .filter_map(width)
+            .fold(nested_id_width, u32::max);
+        if upper.is_none() {
+            bus_width = m_axi_compact_ports()
+                .filter(|port| matches!(port.width_rule(), AxiWidth::Data))
+                .find_map(declared)
+                .and_then(width);
+        }
+        (id_width, threads, bus_width)
     }
 }
 
@@ -422,67 +419,6 @@ impl TopologyWithRtl {
 /// distinguish the `n` crossbar slaves.
 fn id_width_for_slaves(child_id_width: u32, n: u32) -> Option<u32> {
     child_id_width.checked_add(routing_id_bits(n))
-}
-
-/// The ID ports declared on `module` under the compact M-AXI `prefix`, each
-/// paired with its resolved bit width (`None` when the width expression is
-/// symbolic beyond a parameter default).
-///
-/// The folding policy is deliberately left to the caller — connection
-/// *planning* (`child_mmap_summary`) takes the `max` for a safe upper
-/// estimate, while direct-interface *validation* (`direct` submodule)
-/// requires every listed width to resolve to one identical value. What must
-/// not diverge between callers is *which* ports count as ID ports and how
-/// widths are resolved, so both go through this helper.
-fn rtl_m_axi_id_widths<'m>(
-    module: &'m VerilogModule,
-    prefix: &str,
-) -> Vec<(&'static str, &'m RtlPort, Option<u32>)> {
-    m_axi_compact_ports()
-        .filter(|port| matches!(port.width_rule(), AxiWidth::Id))
-        .filter_map(|entry| {
-            let suffix = entry.suffix;
-            let port = module.find_port(&format!("{prefix}{suffix}"))?;
-            Some((suffix, port, resolve_rtl_port_width(module, port)))
-        })
-        .collect()
-}
-
-/// The width of the data ports `module` declares under the compact M-AXI
-/// `prefix`, if it has any and their width resolves.
-fn rtl_m_axi_data_width(module: &VerilogModule, prefix: &str) -> Option<u32> {
-    m_axi_compact_ports()
-        .filter(|port| matches!(port.width_rule(), AxiWidth::Data))
-        .find_map(|entry| module.find_port(&format!("{prefix}{}", entry.suffix)))
-        .and_then(|port| resolve_rtl_port_width(module, port))
-}
-
-fn resolve_rtl_port_width(module: &VerilogModule, port: &RtlPort) -> Option<u32> {
-    let Some(width) = &port.width else {
-        return Some(1);
-    };
-    let msb = resolve_width_endpoint(module, &width.msb)?;
-    let lsb = resolve_width_endpoint(module, &width.lsb)?;
-    msb.abs_diff(lsb).checked_add(1)
-}
-
-fn resolve_width_endpoint(module: &VerilogModule, expression: &Expression) -> Option<u32> {
-    if let Some(value) = expression_as_u32(expression) {
-        return Some(value);
-    }
-    let source = expression_source(expression).replace(' ', "");
-    source.strip_suffix("-1").map_or_else(
-        || resolve_parameter_default(module, &source),
-        |parameter| resolve_parameter_default(module, parameter)?.checked_sub(1),
-    )
-}
-
-fn resolve_parameter_default(module: &VerilogModule, name: &str) -> Option<u32> {
-    let parameter = module
-        .parameters
-        .iter()
-        .find(|parameter| parameter.name == name)?;
-    expression_as_u32(&parameter.default)
 }
 
 #[cfg(test)]
