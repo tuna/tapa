@@ -188,6 +188,11 @@ for the host buffer or queue. It prefers the exact port name and accepts
 a case-insensitive match only when unique. If neither name exists, it
 checks the conventional pins derived from the argument name.
 
+Verilator setup writes the testbench with conventional C++ identifiers.
+When `verilator --cc` renames DUT ports, the runner binds them to the
+members declared by its generated header before compiling the testbench.
+Escaped pin spellings never rename the host buffer or stream.
+
 When memory arguments share a physical M-AXI interface, the simulators
 use one set of AXI handshakes and route each beat by address. Each
 argument keeps its control register and bounded host segment. The host

@@ -1,6 +1,6 @@
 use super::Backend;
 
-impl Backend {
+impl Backend<'_> {
     /// Testbench state needs a bare identifier, even for escaped Verilog pins.
     pub(super) fn ident(self, name: &str) -> String {
         use std::fmt::Write;
@@ -8,7 +8,7 @@ impl Backend {
         for ch in name.chars() {
             if ch.is_ascii_alphanumeric() || ch == '_' {
                 out.push(ch);
-            } else if self == Self::Xsim {
+            } else if matches!(self, Self::Xsim) {
                 let _ = write!(out, "__{:03x}", ch as u32);
             } else if ch != ']' {
                 out.push('_');
@@ -22,7 +22,9 @@ impl Backend {
 
     pub(super) fn port(self, name: &str) -> String {
         match self {
-            Self::Verilator => self.ident(name),
+            Self::Verilator(pins) => pins
+                .get(name)
+                .map_or_else(|| self.ident(name), |pin| (*pin).to_owned()),
             Self::Xsim if is_bare_verilog_identifier(name) => name.to_owned(),
             Self::Xsim => format!("\\{name} "),
         }
@@ -75,11 +77,13 @@ mod tests {
     }
 
     #[test]
-    fn creates_cpp_safe_identifiers_like_the_verilator_headers() {
-        assert_eq!(Backend::Verilator.ident("plain_name"), "plain_name");
-        assert_eq!(Backend::Verilator.ident("chan[0]"), "chan_0");
-        assert_eq!(Backend::Verilator.ident("a.b"), "a_b");
-        assert_eq!(Backend::Verilator.ident("foo-bar"), "foo_bar");
+    fn conventional_cpp_spelling_without_a_verilated_header() {
+        let members = std::collections::HashMap::new();
+        let backend = Backend::Verilator(&members);
+        assert_eq!(backend.ident("plain_name"), "plain_name");
+        assert_eq!(backend.ident("chan[0]"), "chan_0");
+        assert_eq!(backend.ident("a.b"), "a_b");
+        assert_eq!(backend.ident("foo-bar"), "foo_bar");
     }
 
     #[test]

@@ -246,7 +246,7 @@ fn verilator_hls_escapes_banked_mmap_names() {
     let scalar_vals = std::collections::HashMap::from([(1u32, vec![7u8, 0, 0, 0])]);
     let generator = VerilatorTbGenerator::new(&spec, &base_addrs, &scalar_vals);
     let tb = generator.render_tb().expect("render");
-    // Verilator strips brackets: chan[0] → chan_0 in C++ member names
+    // Setup uses the conventional array spelling before Verilator emits its header.
     assert!(tb.contains("rd_q_chan_0"), "{tb}");
     assert!(tb.contains("dut->m_axi_chan_0_ARREADY"), "{tb}");
     // Attaching the port's segment still uses the original name

@@ -172,7 +172,7 @@ pub struct KernelSpec {
 }
 
 impl KernelSpec {
-    fn new(top_name: String, mode: Mode, args: Vec<ArgSpec>) -> Self {
+    pub(crate) fn new(top_name: String, mode: Mode, args: Vec<ArgSpec>) -> Self {
         Self {
             top_name,
             mode,

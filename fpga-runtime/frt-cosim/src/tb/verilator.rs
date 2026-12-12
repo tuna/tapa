@@ -1,4 +1,6 @@
+use regex_lite::{Captures, Regex};
 use std::collections::HashMap;
+use std::sync::LazyLock;
 
 use crate::error::Result;
 use crate::metadata::KernelSpec;
@@ -33,7 +35,39 @@ impl<'a> VerilatorTbGenerator<'a> {
     }
 
     pub fn render_tb(&self) -> Result<String> {
-        Backend::Verilator.render(self.spec, self.base_addresses, self.scalar_values)
+        self.render(&HashMap::new())
+    }
+
+    fn render(&self, pins: &HashMap<String, &str>) -> Result<String> {
+        Backend::Verilator(pins).render(self.spec, self.base_addresses, self.scalar_values)
+    }
+
+    /// `--cc` also emits the top's C++ header. Keep the initial testbench
+    /// when Verilator left every port name unchanged. Otherwise use the
+    /// actual member spelling for each renamed DUT pin.
+    pub(crate) fn bind_header(&self, header: &str) -> Result<Option<String>> {
+        static PORT: LazyLock<Regex> = LazyLock::new(|| {
+            Regex::new(r"(?m)^\s*VL_(?:IN|OUT|INOUT)(?:[0-9]+|W)?\(\s*&?(\w+)\s*,").unwrap()
+        });
+        static ESCAPE: LazyLock<Regex> =
+            LazyLock::new(|| Regex::new("__0([[:xdigit:]]{2})").unwrap());
+        let mut pins = HashMap::new();
+        for decl in PORT.captures_iter(header) {
+            let member = decl.get(1).unwrap().as_str();
+            if !member.contains("__") {
+                continue;
+            }
+            // Keywords receive __SYM__. Escaped identifier bytes (including
+            // the second underscore of a pair) use __0 followed by two hex digits.
+            let name = member.strip_prefix("__SYM__").unwrap_or(member);
+            let raw = ESCAPE.replace_all(name, |cap: &Captures<'_>| {
+                char::from(u8::from_str_radix(&cap[1], 16).unwrap()).to_string()
+            });
+            if raw != member {
+                pins.insert(raw.into_owned(), member);
+            }
+        }
+        (!pins.is_empty()).then(|| self.render(&pins)).transpose()
     }
 }
 
@@ -43,23 +77,46 @@ mod tests {
     use crate::metadata::{ArgKind, ArgSpec, Mode};
 
     #[test]
-    fn control_write_address_does_not_truncate_large_offsets() {
-        let spec = KernelSpec {
-            top_name: "Top".to_owned(),
-            mode: Mode::Vitis,
-            args: vec![ArgSpec::new(
-                0,
-                "value".to_owned(),
-                ArgKind::Scalar { width: 32 },
-            )],
-            part_num: None,
-            verilog_files: vec![],
-            tcl_files: vec![],
-            xci_files: vec![],
-            scalar_register_map: HashMap::from([("value".to_owned(), 0x100)]),
-            host_tasks: Vec::new(),
-            rings: Vec::new(),
+    fn header_selects_actual_pins_without_changing_the_host_buffer_name() {
+        let memory = ArgKind::Mmap {
+            data_width: 64,
+            addr_width: 64,
         };
+        let scalar = ArgKind::Scalar { width: 32 };
+        let args = vec![
+            ArgSpec::new(0, "chan[0]".into(), memory),
+            ArgSpec::new(1, "class".into(), scalar.clone()),
+            ArgSpec::new(2, "a.b".into(), scalar.clone()),
+            ArgSpec::new(3, "a_b".into(), scalar),
+        ];
+        let spec = KernelSpec::new("Top".into(), Mode::Hls, args);
+        let tb = VerilatorTbGenerator::new(&spec, &HashMap::new(), &HashMap::new())
+            .bind_header(
+                "VL_OUT64(&m_axi_chan__05b0__05d_ARADDR,63,0);
+                VL_IN64(&chan__05b0__05d_offset,63,0);
+                VL_IN(&__SYM__class,31,0);
+                VL_IN(&a__02eb,31,0);
+                VL_IN(&a_b,31,0);",
+            )
+            .unwrap()
+            .expect("renamed members");
+        for pin in [
+            "m_axi_chan__05b0__05d_ARADDR",
+            "chan__05b0__05d_offset",
+            "__SYM__class",
+            "a__02eb",
+            "a_b",
+        ] {
+            assert!(tb.contains(&format!("dut->{pin}")), "missing {pin}");
+        }
+        assert!(tb.contains(r#"mem_chan_0.attach("chan[0]")"#));
+    }
+
+    #[test]
+    fn control_write_address_does_not_truncate_large_offsets() {
+        let value = ArgSpec::new(0, "value".to_owned(), ArgKind::Scalar { width: 32 });
+        let mut spec = KernelSpec::new("Top".into(), Mode::Vitis, vec![value]);
+        spec.scalar_register_map.insert("value".into(), 0x100);
         let base_addresses = HashMap::new();
         let scalar_values = HashMap::from([(0, vec![0; 4])]);
         let tb = VerilatorTbGenerator::new(&spec, &base_addresses, &scalar_values)

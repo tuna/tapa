@@ -438,24 +438,25 @@ struct Testbench<'a> {
     control: bool,
     /// `XSim` declares the control and memory wires with the DUT widths.
     xsim: Option<(&'a Dut, u32)>,
+    backend: Backend<'a>,
     args: &'a Arguments<'a>,
     buses: Vec<MmapBus<'a>>,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Backend {
+#[derive(Clone, Copy)]
+enum Backend<'a> {
     Xsim,
-    Verilator,
+    Verilator(&'a HashMap<String, &'a str>),
 }
 
-impl Backend {
+impl Backend<'_> {
     fn render(
         self,
         spec: &KernelSpec,
         base_addresses: &HashMap<String, u64>,
         scalar_values: &HashMap<u32, Vec<u8>>,
     ) -> Result<String> {
-        let dut = if self == Self::Verilator && spec.mode == Mode::Vitis {
+        let dut = if matches!(self, Self::Verilator(_)) && spec.mode == Mode::Vitis {
             Dut::default()
         } else {
             Dut::read(spec, Dut::parse)
@@ -463,13 +464,14 @@ impl Backend {
         let args = classify_args(spec, scalar_values, &dut, base_addresses, self)?;
         let xsim = match self {
             Self::Xsim => Some((&dut, dut.control_width(&args)?)),
-            Self::Verilator => None,
+            Self::Verilator(_) => None,
         };
         Testbench {
             top_name: &spec.top_name,
             mode: spec.mode.as_str(),
             control: !spec.rings.is_empty(),
             xsim,
+            backend: self,
             args: &args,
             buses: mmap_buses(&args.mmaps)?,
         }

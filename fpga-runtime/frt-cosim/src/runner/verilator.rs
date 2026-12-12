@@ -162,6 +162,12 @@ impl SimRunner for VerilatorRunner {
         );
         run_status(&mut verilate, tb_dir)?;
 
+        let header = std::fs::read_to_string(tb_dir.join("obj_dir").join(format!("V{top}.h")))?;
+        let generator = VerilatorTbGenerator::new(spec, &ctx.base_addresses, &ctx.scalars);
+        if let Some(bound) = generator.bind_header(&header)? {
+            std::fs::write(tb_dir.join("tb.cpp"), bound)?;
+        }
+
         let mut make = Command::new("make");
         make.args([
             "-j",
