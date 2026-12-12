@@ -15,10 +15,11 @@
 
 #include "clang/AST/ASTConsumer.h"
 #include "clang/AST/ASTContext.h"
-#include "clang/AST/RecursiveASTVisitor.h"
+#include "clang/AST/Decl.h"
 #include "clang/Frontend/CompilerInstance.h"
 #include "clang/Frontend/FrontendActions.h"
 #include "clang/Tooling/Tooling.h"
+#include "llvm/ADT/STLFunctionalExtras.h"
 #include "llvm/Support/FileSystem.h"
 #include "llvm/Support/Path.h"
 #include "llvm/Support/raw_ostream.h"
@@ -33,23 +34,21 @@ using test_support::ReadFile;
 using test_support::ReadTree;
 using test_support::TempRoot;
 
-// Parses one virtual TU (code mapped at `main_file`, extra virtual files,
-// extra args) with the include recorder attached, and absorbs the log into
-// `writer` -- inside the action, where the SourceManager is still alive.
-// Returns the recorded log for assertions.
-std::vector<IncludeDirective> ParseInto(
-    TreeWriter* writer, const std::string& code, const std::string& main_file,
-    const std::vector<std::string>& args,
-    const FileContentMappings& virtual_files, bool* parsed) {
-  class TreeAction : public clang::ASTFrontendAction {
+// Keep the log and the caller's edits within the owning SourceManager's life.
+bool ParseTree(const std::string& code, const std::string& main_file,
+               const std::vector<std::string>& args,
+               const FileContentMappings& virtual_files,
+               std::vector<IncludeDirective>& log,
+               llvm::function_ref<void(clang::ASTContext&)> visit) {
+  using Visit = decltype(visit);
+  class Action : public clang::ASTFrontendAction {
    public:
-    TreeAction(TreeWriter* writer, std::vector<IncludeDirective>* log,
-               bool* absorbed)
-        : writer_(writer), log_(log), absorbed_(absorbed) {}
+    Action(std::vector<IncludeDirective>& log, Visit visit)
+        : log_(log), visit_(visit) {}
 
     bool BeginSourceFileAction(clang::CompilerInstance& ci) override {
       ci.getPreprocessor().addPPCallbacks(
-          std::make_unique<IncludeRecorder>(ci.getSourceManager(), log_));
+          std::make_unique<IncludeRecorder>(ci.getSourceManager(), &log_));
       return true;
     }
 
@@ -57,36 +56,39 @@ std::vector<IncludeDirective> ParseInto(
         clang::CompilerInstance&, llvm::StringRef) override {
       class Consumer : public clang::ASTConsumer {
        public:
-        Consumer(TreeWriter* writer, std::vector<IncludeDirective>* log,
-                 bool* absorbed)
-            : writer_(writer), log_(log), absorbed_(absorbed) {}
-
+        explicit Consumer(Visit visit) : visit_(visit) {}
         void HandleTranslationUnit(clang::ASTContext& ctx) override {
-          std::string error;
-          *absorbed_ = writer_->AddTu(ctx, *log_, &error);
-          ASSERT_TRUE(*absorbed_) << error;
+          visit_(ctx);
         }
 
        private:
-        TreeWriter* writer_;
-        std::vector<IncludeDirective>* log_;
-        bool* absorbed_;
+        Visit visit_;
       };
-      return std::make_unique<Consumer>(writer_, log_, absorbed_);
+      return std::make_unique<Consumer>(visit_);
     }
 
    private:
-    TreeWriter* writer_;
-    std::vector<IncludeDirective>* log_;
-    bool* absorbed_;
+    std::vector<IncludeDirective>& log_;
+    Visit visit_;
   };
+  return clang::tooling::runToolOnCodeWithArgs(
+      std::make_unique<Action>(log, visit), code, args, main_file,
+      "tree_writer_test", std::make_shared<clang::PCHContainerOperations>(),
+      virtual_files);
+}
 
+std::vector<IncludeDirective> ParseInto(
+    TreeWriter* writer, const std::string& code, const std::string& main_file,
+    const std::vector<std::string>& args,
+    const FileContentMappings& virtual_files, bool* parsed) {
   std::vector<IncludeDirective> log;
   bool absorbed = false;
-  *parsed = clang::tooling::runToolOnCodeWithArgs(
-      std::make_unique<TreeAction>(writer, &log, &absorbed), code, args,
-      main_file, "tree_writer_test",
-      std::make_shared<clang::PCHContainerOperations>(), virtual_files);
+  *parsed = ParseTree(code, main_file, args, virtual_files, log,
+                      [&](clang::ASTContext& ctx) {
+                        std::string error;
+                        absorbed = writer->AddTu(ctx, log, &error);
+                        ASSERT_TRUE(absorbed) << error;
+                      });
   EXPECT_TRUE(*parsed);
   EXPECT_TRUE(absorbed);
   return log;
@@ -720,80 +722,25 @@ bool AbsorbRenamingTu(TreeWriter* writer, const std::string& code,
                       const std::vector<std::string>& args,
                       const FileContentMappings& virtual_files,
                       llvm::StringRef replacement, std::string* error) {
-  class RenameAction : public clang::ASTFrontendAction {
-   public:
-    RenameAction(TreeWriter* writer, llvm::StringRef replacement,
-                 std::string* error, bool& absorbed)
-        : writer_(writer),
-          replacement_(replacement),
-          error_(error),
-          absorbed_(absorbed) {}
-
-    bool BeginSourceFileAction(clang::CompilerInstance& ci) override {
-      ci.getPreprocessor().addPPCallbacks(
-          std::make_unique<IncludeRecorder>(ci.getSourceManager(), &log_));
-      return true;
-    }
-
-    std::unique_ptr<clang::ASTConsumer> CreateASTConsumer(
-        clang::CompilerInstance&, llvm::StringRef) override {
-      class Consumer : public clang::ASTConsumer {
-       public:
-        Consumer(RenameAction* owner) : owner_(owner) {}
-        void HandleTranslationUnit(clang::ASTContext& ctx) override {
-          TreeSession session(ctx, owner_->log_,
-                              {"/proj/src/a.cpp", "/proj/src/sub/b.cpp"},
-                              /*tokens=*/nullptr);
-          // The header-defined helper, located through the AST the way a
-          // decl-rewrite rule would.
-          const clang::FunctionDecl* helper = nullptr;
-          class Find : public clang::RecursiveASTVisitor<Find> {
-           public:
-            Find(const clang::FunctionDecl** out) : out_(out) {}
-            bool VisitFunctionDecl(clang::FunctionDecl* decl) {
-              if (decl->getNameAsString() == "shared") *out_ = decl;
-              return true;
-            }
-            const clang::FunctionDecl** out_;
-          };
-          Find find(&helper);
-          find.TraverseDecl(ctx.getTranslationUnitDecl());
-          ASSERT_NE(helper, nullptr) << "shared.h must define 'shared'";
-          session.edits().Describe("helper 'shared'");
-          // The Rewriter convention: true means the edit was rejected.
-          if (session.edits().ReplaceText(
-                  helper->getLocation(),
-                  static_cast<unsigned>(llvm::StringRef("shared").size()),
-                  owner_->replacement_)) {
-            *owner_->error_ = "the test edit was rejected";
-            owner_->absorbed_ = false;
-            return;
-          }
-          std::string error;
-          owner_->absorbed_ = owner_->writer_->AddTu(
-              ctx, std::move(owner_->log_), session, &error);
-          if (!owner_->absorbed_) *owner_->error_ = error;
-        }
-
-       private:
-        RenameAction* owner_;
-      };
-      return std::make_unique<Consumer>(this);
-    }
-
-   private:
-    TreeWriter* writer_;
-    llvm::StringRef replacement_;
-    std::string* error_;
-    bool& absorbed_;
-    std::vector<IncludeDirective> log_;
-  };
-
+  std::vector<IncludeDirective> log;
   bool absorbed = false;
-  const bool parsed = clang::tooling::runToolOnCodeWithArgs(
-      std::make_unique<RenameAction>(writer, replacement, error, absorbed),
-      code, args, main_file, "tree_writer_test",
-      std::make_shared<clang::PCHContainerOperations>(), virtual_files);
+  const bool parsed = ParseTree(
+      code, main_file, args, virtual_files, log, [&](clang::ASTContext& ctx) {
+        const auto* helper = ctx.getTranslationUnitDecl()
+                                 ->lookup(&ctx.Idents.get("shared"))
+                                 .find_first<clang::FunctionDecl>();
+        ASSERT_NE(helper, nullptr) << "shared.h must define 'shared'";
+        TreeSession session(ctx, log,
+                            {"/proj/src/a.cpp", "/proj/src/sub/b.cpp"},
+                            /*tokens=*/nullptr);
+        session.edits().Describe("helper 'shared'");
+        if (session.edits().ReplaceText(
+                helper->getLocation(), helper->getName().size(), replacement)) {
+          *error = "the test edit was rejected";
+          return;
+        }
+        absorbed = writer->AddTu(ctx, std::move(log), session, error);
+      });
   return parsed && absorbed;
 }
 
