@@ -284,23 +284,26 @@ impl Port {
         self.kernel_channels(target).unwrap_or(1)
     }
 
-    /// Kernel argument names in declaration order, before synthesized RTL overrides.
+    /// Yield kernel argument names on demand in declaration order, before RTL overrides.
     ///
     /// HLS single streams bind to `ap_fifo` names ending in `_s`; plural streams
     /// and hmaps expand into channels, including a one-channel hmap. Vitis
     /// keeps the boundary name unless a nonzero channel count requests fan-out.
-    #[must_use]
-    pub fn kernel_arg_names(&self, target: crate::Target) -> Vec<String> {
-        let base = sanitize_array_name(&self.name);
-        match self.kernel_channels(target) {
-            Some(count) => (0..count).map(|i| format!("{base}_{i}")).collect(),
-            None if target == crate::Target::XilinxHls
-                && matches!(self.cat, ArgCategory::Istream | ArgCategory::Ostream) =>
-            {
-                vec![format!("{base}_s")]
-            }
-            None => vec![base],
+    pub fn kernel_arg_names(
+        &self,
+        target: crate::Target,
+    ) -> impl ExactSizeIterator<Item = String> + DoubleEndedIterator {
+        let mut base = sanitize_array_name(&self.name);
+        let channels = self.kernel_channels(target);
+        if target == crate::Target::XilinxHls
+            && matches!(self.cat, ArgCategory::Istream | ArgCategory::Ostream)
+        {
+            base.push_str("_s");
         }
+        (0..channels.unwrap_or(1)).map(move |i| match channels {
+            Some(_) => format!("{base}_{i}"),
+            None => std::mem::take(&mut base),
+        })
     }
 }
 

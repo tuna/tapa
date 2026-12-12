@@ -41,7 +41,7 @@ pub(super) fn build_kernel_xml_ports(
         } else {
             port.ctype.clone()
         };
-        for name in projected_port_names(port, m_axi_bases) {
+        let mut emit = |name| {
             let width = m_axi_bases.get(&name).copied().flatten();
             out.push(KernelXmlPort {
                 name,
@@ -50,7 +50,21 @@ pub(super) fn build_kernel_xml_ports(
                 port: String::new(),
                 ctype: ctype.clone(),
             });
+        };
+        let names = || port.kernel_arg_names(Target::XilinxVitis);
+        if port.cat.is_mmap_like() && !m_axi_bases.is_empty() {
+            let base = sanitize_array_name(&port.name);
+            if m_axi_bases.contains_key(&base) {
+                emit(base);
+                continue;
+            }
+            let mut live = names().filter(|n| m_axi_bases.contains_key(n)).peekable();
+            if live.peek().is_some() {
+                live.for_each(emit);
+                continue;
+            }
         }
+        names().for_each(emit);
     }
     out
 }
@@ -93,20 +107,6 @@ pub(super) fn ring_register_ports(
         }
     }
     Ok(out)
-}
-
-fn projected_port_names(port: &Port, m_axi_bases: &BTreeMap<String, Option<u32>>) -> Vec<String> {
-    if port.cat.is_mmap_like() {
-        let base = sanitize_array_name(&port.name);
-        if m_axi_bases.contains_key(&base) {
-            return vec![base];
-        }
-    }
-    let mut names = port.kernel_arg_names(Target::XilinxVitis);
-    if port.cat.is_mmap_like() && names.iter().any(|name| m_axi_bases.contains_key(name)) {
-        names.retain(|name| m_axi_bases.contains_key(name));
-    }
-    names
 }
 
 #[cfg(test)]
