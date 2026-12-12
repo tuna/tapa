@@ -13,30 +13,6 @@
 
 namespace tapa::cc {
 
-namespace {
-
-// Whether a member call is `tapa::task::invoke`.
-bool IsTaskInvoke(const clang::CXXMemberCallExpr* call) {
-  const clang::CXXRecordDecl* record = call->getRecordDecl();
-  const clang::CXXMethodDecl* method = call->getMethodDecl();
-  return record != nullptr && method != nullptr &&
-         record->getQualifiedNameAsString() == "tapa::task" &&
-         method->getName() == "invoke";
-}
-
-void GetInvokesInto(const clang::Stmt* stmt,
-                    std::vector<const clang::CXXMemberCallExpr*>& out) {
-  if (stmt == nullptr) return;
-  for (const clang::Stmt* child : stmt->children()) {
-    GetInvokesInto(child, out);
-  }
-  if (const auto* call = llvm::dyn_cast<clang::CXXMemberCallExpr>(stmt)) {
-    if (IsTaskInvoke(call)) out.push_back(call);
-  }
-}
-
-}  // namespace
-
 bool CanReturn(const clang::FunctionDecl* func, ReturnCache& cache) {
   const clang::FunctionDecl* def = nullptr;
   if (func == nullptr || !func->hasBody(def)) return false;
@@ -124,7 +100,13 @@ const clang::Expr* GetTapaTaskObject(const clang::Stmt* body) {
 std::vector<const clang::CXXMemberCallExpr*> GetInvokes(
     const clang::Stmt* stmt) {
   std::vector<const clang::CXXMemberCallExpr*> out;
-  GetInvokesInto(stmt, out);
+  VisitStatements(stmt, [&](const auto* node, const auto*) {
+    const auto* call = llvm::dyn_cast<clang::CXXMemberCallExpr>(node);
+    const auto* method = call ? call->getMethodDecl() : nullptr;
+    if (method && method->getIdentifier() && method->getName() == "invoke" &&
+        ClassifyTapaType(call->getObjectType()) == TapaKind::kTask)
+      out.push_back(call);
+  });
   return out;
 }
 

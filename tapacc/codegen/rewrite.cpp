@@ -98,22 +98,13 @@ void LowerSignaturePragmas(const clang::FunctionDecl* func,
   if (params_first) pipeline();
 }
 
-// Lower every [[tapa::*]] loop and variable attribute in a function body to
-// backend pragmas and remove the attribute text. Walks only this body.
 // A shell replaces the body wholesale. Keep diagnostics on its original
 // statements, but never edit a source range the backend already replaced.
-void LowerAttrs(const clang::Stmt* stmt, const Backend& backend,
-                EditSink& edits, bool keep_body, bool in_block = false) {
-  if (stmt == nullptr) return;
+void LowerStmtAttrs(const clang::Stmt* stmt, const clang::Stmt* parent,
+                    const Backend& backend, EditSink& edits, bool keep_body) {
   auto& ctx = edits.getASTContext();
-  // A DeclStmt is "in a block" exactly when its parent statement is one;
-  // the recursion knows the parent, so no parent-map query is needed.
-  const bool children_in_block = llvm::isa<clang::CompoundStmt>(stmt);
-  for (const clang::Stmt* child : stmt->children()) {
-    LowerAttrs(child, backend, edits, keep_body, children_in_block);
-  }
-
   if (const auto* decls = llvm::dyn_cast<clang::DeclStmt>(stmt)) {
+    const bool in_block = llvm::isa_and_nonnull<clang::CompoundStmt>(parent);
     if (keep_body) backend.LowerDecl(*decls, edits);
     // A declaration not directly inside a block (a for-init, an
     // if/switch init-statement) has nowhere a following pragma can go:
@@ -190,6 +181,13 @@ void LowerAttrs(const clang::Stmt* stmt, const Backend& backend,
     lowered.push_back(attr->getRange());
   }
   RemoveLoweredAttrs(edits, std::move(lowered));
+}
+
+void LowerAttrs(const clang::Stmt* body, const Backend& backend,
+                EditSink& edits, bool keep_body) {
+  VisitStatements(body, [&](const auto* stmt, const auto* parent) {
+    LowerStmtAttrs(stmt, parent, backend, edits, keep_body);
+  });
 }
 
 // In skipped source and in the final mirror, an attribute can have no AST

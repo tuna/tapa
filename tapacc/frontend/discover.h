@@ -9,10 +9,38 @@
 #include "clang/AST/Decl.h"
 #include "clang/AST/Expr.h"
 #include "clang/AST/ExprCXX.h"
+#include "clang/AST/Stmt.h"
+#include "llvm/ADT/SmallVector.h"
 
 #include "program.h"
 
 namespace tapa::cc {
+
+// Visit each statement occurrence after its children, in source order.
+// Deep expressions and invoke chains need only the explicit stack. Channel
+// discovery stops at declarations, while calls and pragmas enter initializers.
+template <typename Visit>
+void VisitStatements(const clang::Stmt* root, Visit visit,
+                     bool visit_initializers = true) {
+  struct Frame {
+    const clang::Stmt* stmt;
+    clang::Stmt::const_child_iterator next = stmt->child_begin();
+    clang::Stmt::const_child_iterator end = stmt->child_end();
+  };
+  llvm::SmallVector<Frame, 8> stack;
+  if (root) stack.push_back({root});
+  while (!stack.empty()) {
+    auto& frame = stack.back();
+    const auto* stmt = frame.stmt;
+    if (frame.next != frame.end &&
+        (visit_initializers || !llvm::isa<clang::DeclStmt>(stmt))) {
+      if (const auto* child = *frame.next++) stack.push_back({child});
+      continue;
+    }
+    stack.pop_back();
+    visit(stmt, stack.empty() ? nullptr : stack.back().stmt);
+  }
+}
 
 // The `tapa::task` builder object in a function body, or nullptr if the body
 // contains none (i.e. the function is a leaf, not an upper-level task).

@@ -301,16 +301,8 @@ void DiagnoseUpperBody(UpperTaskContext& uc, const clang::FunctionDecl* func) {
 
 // Each declarator of a top-level statement can introduce a FIFO or a FIFO
 // array. A nested declaration is invisible to hardware.
-void CollectStreamDecls(UpperTaskContext& uc, const clang::Stmt* stmt,
+void CollectStreamDecls(UpperTaskContext& uc, const clang::DeclStmt* decls,
                         bool nested) {
-  if (stmt == nullptr) return;
-  const auto* decls = llvm::dyn_cast<clang::DeclStmt>(stmt);
-  if (decls == nullptr) {
-    for (const clang::Stmt* child : stmt->children()) {
-      CollectStreamDecls(uc, child, /*nested=*/true);
-    }
-    return;
-  }
   for (const clang::Decl* decl : decls->decls()) {
     const auto* var = llvm::dyn_cast<clang::VarDecl>(decl);
     if (var == nullptr) continue;
@@ -647,10 +639,15 @@ bool ParseTaskBody(clang::ASTContext& ctx, TaskModel& task, bool is_top,
 
   UpperTaskContext uc(ctx, task, is_top);
   DiagnoseUpperBody(uc, func);
-  for (const clang::Stmt* stmt : body->children()) {
-    if (uc.HasFatalError()) return false;
-    CollectStreamDecls(uc, stmt, /*nested=*/false);
-  }
+  VisitStatements(
+      body,
+      [&](const auto* stmt, const auto* parent) {
+        if (const auto* decls = llvm::dyn_cast<clang::DeclStmt>(stmt);
+            decls && !uc.HasFatalError())
+          CollectStreamDecls(uc, decls, parent != body);
+      },
+      /*visit_initializers=*/false);
+  if (uc.HasFatalError()) return false;
   const bool complete = ParseInvocations(uc, first, resolve);
   if (!uc.HasFatalError()) ValidateStreams(uc);
   return complete;

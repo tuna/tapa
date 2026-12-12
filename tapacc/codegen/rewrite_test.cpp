@@ -79,6 +79,17 @@ std::string Rewrite(const std::string& name, const std::string& code,
 
 std::string RewriteVadd() { return Rewrite("vadd", kVadd, "VecAdd"); }
 
+// The expression forms a deep AST even though it is never evaluated.
+// Attribute lowering must still reach the declaration that follows it.
+TEST(Rewrite, DeepExpressionBeforePragma) {
+  std::string body = "void Top(int x) { (void)sizeof(x";
+  for (int i = 0; i < 8192; ++i) body += "+x";
+  body += R"tapa(); [[tapa::partition("complete")]] int values[4]; })tapa";
+  const auto code = Rewrite("deep", body, "Top");
+  EXPECT_TRUE(
+      Contains(code, "array_partition variable = values type = complete"));
+}
+
 TEST(Rewrite, RepeatedHeadersCombineOnlyCompatibleEdits) {
   constexpr char code[] = R"tapa(
 #define NAME First
