@@ -54,7 +54,7 @@ TEST(Conventions, MatchesCrossLanguageFixture) {
       ASSERT_EQ(f.size(), 6u) << line;
       int index = std::stoi(f[2]);
       EXPECT_EQ(ArrayNameAt(f[1], index), f[3]) << line;
-      EXPECT_EQ(ArrayElemOffset(f[1], index), f[5]) << line;
+      EXPECT_EQ(OffsetName(ArrayElemName(f[1], index)), f[5]) << line;
     } else if (f[0] == "fifo_var") {
       ASSERT_EQ(f.size(), 3u) << line;
       EXPECT_EQ(FifoVar(f[1]), f[2]) << line;

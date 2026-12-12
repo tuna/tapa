@@ -1,8 +1,8 @@
 #include "gmio.h"
 
-// A top with no PL task: both stages run on the AI Engine, and the top's
-// stream arguments reach them as frames moved by GMIO, one input through a
-// frame port and one output through a `[[tapa::frame(N)]]` stream port.
+// Each lane reaches the AI Engine through a frame port on input and a
+// frame-annotated stream on output. GMIO moves the frames on the VCK190.
+// On the VCK5000 the input and output rings wrap at different counts.
 
 void AddOne(tapa::iframes<int, kFrame>& in, tapa::oframes<int, kFrame>& out,
             int n) {
@@ -30,8 +30,11 @@ void Scale([[tapa::frame(kFrame)]] tapa::istream<int>& in,
 }
 
 [[tapa::target("aie")]]
-void Pipeline(tapa::istream<int>& src, tapa::ostream<int>& dst, int factor,
+void Pipeline(tapa::istreams<int, kLanes>& src,
+              [[tapa::ring(2)]] tapa::ostreams<int, kLanes>& dst, int factor,
               int n) {
-  tapa::stream<int, 2 * kFrame> mid("mid");
-  tapa::task().invoke(AddOne, src, mid, n).invoke(Scale, mid, dst, factor, n);
+  tapa::streams<int, kLanes, 2 * kFrame> mid("mid");
+  tapa::task()
+      .invoke<tapa::join, kLanes>(AddOne, src, mid, n)
+      .invoke<tapa::join, kLanes>(Scale, mid, dst, factor, n);
 }

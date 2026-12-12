@@ -246,7 +246,7 @@ void Pipeline(tapa::istream<int>& src, tapa::ostream<int>& dst, int n) {
 
 - Each stream argument must reach a frame port of a task below:
   `tapa::iframes` / `tapa::oframes`, or a `[[tapa::frame(N)]]` stream port.
-  On a GMIO top this applies to each lane of an `istreams` or `ostreams`
+  This applies to each lane of an `istreams` or `ostreams`
   argument. The lanes bind to consecutive host arguments in array order,
   each with its own queue. A transfer is one frame, so a frame port
   addresses it directly in tile memory. TAPA selects the largest 64-, 128-
@@ -308,10 +308,17 @@ writing an output argument sends how many frames it released, once it
 returns, on a 32-bit PLIO `<argument>_count`; the kernel is done once that
 many frames are in memory. Its scalars stay runtime parameters, which the
 PL controller writes. `[[tapa::ring(S)]]` on a stream argument sets the
-ring's frames, unused where GMIO moves them.
+number of slots per ring. GMIO ignores this setting.
+
+An array has one ring per lane. For example,
+`[[tapa::ring(8)]] tapa::ostreams<int, 2>& dst` gives each of `dst[0]` and
+`dst[1]` eight slots, with separate addresses and frame counters. Their
+data PLIOs are `dst_0_plio` and `dst_1_plio`. Their count PLIOs are
+`dst_0_count` and `dst_1_count`. The leaf each lane reaches determines its
+frame length, even if the tasks use the lanes in a different order.
 
 `tapa compile` writes an `.xo` with the graph and the PL controller beside
-it, which `tapa link` links like a hybrid design's. Each output argument
+it, which `tapa link` links like a hybrid design's. Each output lane
 takes two AI Engine-to-PL PLIOs, its frames and its count: two of the six
 64-bit channels an interface column has in that direction, or three when
 the data PLIO is 128 bits wide. The PL controller takes one more. With

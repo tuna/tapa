@@ -4,6 +4,7 @@
 
 // Elements per frame.
 constexpr int kFrame = 64;
+constexpr int kLanes = 2;
 
-void Pipeline(tapa::istream<int>& src, tapa::ostream<int>& dst, int factor,
-              int n);
+void Pipeline(tapa::istreams<int, kLanes>& src,
+              tapa::ostreams<int, kLanes>& dst, int factor, int n);

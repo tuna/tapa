@@ -9,6 +9,7 @@
 #include "tapa/host/coroutine.h"
 #include "tapa/host/logging.h"
 
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <csignal>
@@ -391,29 +392,29 @@ struct invoker {
         .count();
   }
 
-  // Sets the kernel arguments; returns how many it set. With `streams`,
-  // also keeps the stream each stream argument binds (see `hybrid_run`).
+  // Bind in declaration order. Return each parameter's first argument
+  // index and the total at the end. A stream array consumes one per lane.
   template <size_t... Is, typename... CapturedArgs>
-  static int set_fpga_args(frt::Instance& instance,
-                           std::map<int, stream_use>* streams,
-                           std::index_sequence<Is...>, CapturedArgs&&... args) {
+  static std::array<int, sizeof...(Is) + 1> set_fpga_args(
+      frt::Instance& instance, std::map<int, stream_use>* streams,
+      std::index_sequence<Is...>, CapturedArgs&&... args) {
     int idx = 0;
-    (set_fpga_arg<std::tuple_element_t<Is, Params>>(
-         instance, idx, streams, std::forward<CapturedArgs>(args)),
-     ...);
-    return idx;
+    return {0,
+            set_fpga_arg<std::tuple_element_t<Is, Params>>(
+                instance, idx, streams, std::forward<CapturedArgs>(args))...};
   }
 
  private:
   template <typename Param, typename Arg>
-  static void set_fpga_arg(frt::Instance& instance, int& idx,
-                           std::map<int, stream_use>* streams, Arg&& arg) {
+  static int set_fpga_arg(frt::Instance& instance, int& idx,
+                          std::map<int, stream_use>* streams, Arg&& arg) {
     using Access = accessor<Param, Arg>;
     if constexpr (stream_port<std::decay_t<Param>>::value) {
       Access::access(instance, idx, std::forward<Arg>(arg), streams);
     } else {
       Access::access(instance, idx, std::forward<Arg>(arg));
     }
+    return idx;
   }
 
   template <size_t... Is, typename... Args>
@@ -426,8 +427,8 @@ struct invoker {
 
     std::map<int, stream_use> streams;
     const bool replay = instance.SimulatesAie() == frt::AieSimulation::kReplay;
-    const int bound = set_fpga_args(instance, replay ? &streams : nullptr,
-                                    indices, top_arg<Is, Args>(args)...);
+    const auto offsets = set_fpga_args(instance, replay ? &streams : nullptr,
+                                       indices, top_arg<Is, Args>(args)...);
     // The PL kernel TAPA builds for an AI Engine top carries the top's
     // stream arguments through rings to PLIOs: the top's tasks, which run in
     // software, take streams named after the PLIOs in place of the host's,
@@ -439,8 +440,9 @@ struct invoker {
       }
     }
     std::vector<std::shared_ptr<void>> substitutes;
-    if (!hybrid_run(instance, bound, streams, [&] {
-          on_plios(f, plios, substitutes, indices, args...);
+    if (!hybrid_run(instance, offsets.back(), streams, [&] {
+          f(on_plio<std::tuple_element_t<Is, Params>>(offsets[Is], plios,
+                                                      substitutes, args)...);
         })) {
       instance.WriteToDevice();
       instance.Exec();
@@ -451,18 +453,6 @@ struct invoker {
     return instance.ComputeTimeNanoSeconds();
   }
 
-  // Calls `f` with each argument at an index in `plios`, a stream, replaced
-  // by a stream of its own named after the PLIO, kept in `substitutes`. The
-  // top of such a kernel takes no memory, so an argument's position is its
-  // index.
-  template <size_t... Is, typename... CapturedArgs>
-  static void on_plios(F& f, const std::map<size_t, std::string>& plios,
-                       std::vector<std::shared_ptr<void>>& substitutes,
-                       std::index_sequence<Is...>, CapturedArgs&... args) {
-    f(on_plio<std::tuple_element_t<Is, Params>>(Is, plios, substitutes,
-                                                args)...);
-  }
-
   template <typename Param, typename Arg>
   static Param on_plio(size_t index, const std::map<size_t, std::string>& plios,
                        std::vector<std::shared_ptr<void>>& substitutes,
@@ -470,7 +460,14 @@ struct invoker {
     if constexpr (is_tapa_stream<std::decay_t<Arg>>::value) {
       const auto plio = plios.find(index);
       if (plio != plios.end()) {
-        auto substitute = stream_factory::named(arg, plio->second);
+        auto substitute = std::make_shared<std::decay_t<Arg>>();
+        if constexpr (is_stream_array<std::decay_t<Param>>) {
+          for (size_t i = 0; i < std::decay_t<Param>::length; ++i) {
+            (*substitute)[i].set_name(plios.at(index + i));
+          }
+        } else {
+          substitute->set_name(plio->second);
+        }
         substitutes.push_back(substitute);
         return *substitute;
       }

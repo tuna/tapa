@@ -114,9 +114,11 @@ void EmitStreamPort(const PortContext& p, Lvl lvl, CodeSink& out) {
   const auto name = TaskPortName(p.param);
   if (lvl == Lvl::kTop && p.ring) {
     // The ring's base address; its counters follow the last parameter.
-    const std::string offset = OffsetName(name);
-    EmitControl(offset, lvl, out);
-    EmitDummyRead(offset, out);
+    for (const auto& offset :
+         ControlPortNames(p.param, p.kind, /*ring=*/true)) {
+      EmitControl(offset, lvl, out);
+      EmitDummyRead(offset, out);
+    }
   } else if (lvl == Lvl::kTop) {
     out.Pragma({"HLS interface axis port =", name});
     EmitDummyStreamRW(p.param, p.kind, out, /*qdma=*/true);
@@ -191,25 +193,25 @@ void RewriteDeclSignature(const TaskModel& task, Lvl lvl,
     const TapaKind kind = ClassifyTapaType(param);
     const bool ring =
         lvl == Lvl::kTop && task.HasRing(param->getFunctionScopeIndex());
-    if (ring || kind == TapaKind::kMmap || IsAsyncMmap(kind)) {
+    if (kind == TapaKind::kMmap || IsAsyncMmap(kind)) {
       edits.ReplaceText(
           param->getTypeSourceInfo()->getTypeLoc().getSourceRange(),
           "uint64_t");
       if (!name.empty()) {
         edits.ReplaceText(param->getLocation(), OffsetName(name));
       }
-      if (ring) {
-        // Keep the base address in place and append all registers after
-        // the last parameter to preserve the host's argument indices.
-        counters += ", uint32_t" + named(RingHostFramesName(name)) +
-                    ", uint32_t&" + named(RingKernelFramesName(name)) +
-                    ", uint64_t&" + named(RingShapeName(name));
-      }
-    } else if (IsMmapArray(kind)) {
+    } else if (ring || IsMmapArray(kind)) {
+      // Keep each base address in place. All extra ring registers follow
+      // the last parameter to preserve the host's argument indices.
       std::string text;
-      for (const auto& offset : ControlPortNames(param, kind)) {
+      for (const auto& port : AddressPortNames(param, kind)) {
         if (!text.empty()) text += ", ";
-        text += "uint64_t" + named(offset);
+        text += "uint64_t" + named(OffsetName(port));
+        if (ring) {
+          counters += ", uint32_t" + named(RingHostFramesName(port)) +
+                      ", uint32_t&" + named(RingKernelFramesName(port)) +
+                      ", uint64_t&" + named(RingShapeName(port));
+        }
       }
       edits.ReplaceText(param->getSourceRange(), text);
     } else if (lvl == Lvl::kTop && IsSingleStreamPort(kind)) {
@@ -339,8 +341,10 @@ std::string XilinxBackend::InterfaceLines(const TaskModel& task,
   if (lvl == Lvl::kTop) {
     // The generated pragmas are ordered by name, the signature by position.
     std::set<std::string> ring_names;
-    for (const auto& param : task.parameters) {
-      if (param.ring) ring_names.insert(param.name);
+    for (const auto* param : task.def->parameters()) {
+      if (!task.HasRing(param->getFunctionScopeIndex())) continue;
+      for (const auto& name : AddressPortNames(param, ClassifyTapaType(param)))
+        ring_names.insert(name);
     }
     for (const std::string& name : ring_names) {
       const std::string host = RingHostFramesName(name);
@@ -547,10 +551,8 @@ void XilinxBackend::EmitShellPragmas(const TaskModel& task,
   for (const auto* param : task.def->parameters()) {
     if (!param->hasAttrs()) continue;
     // A ring or memory argument becomes one or more base addresses.
-    const auto names =
-        task.HasRing(param->getFunctionScopeIndex())
-            ? std::vector<std::string>{OffsetName(TaskPortName(param))}
-            : ControlPortNames(param, ClassifyTapaType(param));
+    const bool ring = task.HasRing(param->getFunctionScopeIndex());
+    const auto names = ControlPortNames(param, ClassifyTapaType(param), ring);
     for (const auto* attr : param->attrs()) {
       for (const auto& name : names) {
         const auto pragma = FormatDeclPragma(*attr, name);

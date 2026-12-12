@@ -367,8 +367,8 @@ impl TaskGraph {
         Ok(ports)
     }
 
-    /// A ring belongs only to a Vitis graph and a single stream port of the
-    /// upper top that reaches a frame port. Its slot count is a nonzero power
+    /// A ring belongs to a Vitis top stream reaching a frame port, including
+    /// each lane of an AI Engine top. Its slot count is a nonzero power
     /// of two: both sides count frames modulo 2^32, but the host selects
     /// `count % slots` while the RTL advances through slots in order, so only
     /// a power of two keeps them in step when the counter wraps.
@@ -390,8 +390,12 @@ impl TaskGraph {
         }
         let is_top_frame_stream = name == self.top
             && task.level == TaskLevel::Upper
-            && port.cat.is_single_stream()
-            && frame(name, &port.name, Some(port)).is_some();
+            && (port.cat.is_single_stream()
+                || (task.synth == crate::SynthTarget::Aie
+                    && port.stream_channels().is_some_and(|n| n > 0)))
+            && port
+                .stream_names()
+                .all(|lane| frame(name, &lane, Some(port)).is_some());
         if !is_top_frame_stream {
             return Some(format!(
                 "ring annotation on port `{}` of task `{name}`; only a stream \
@@ -480,15 +484,16 @@ impl TaskGraph {
         let mut frame = self.frame_lookup(true);
         top.ports
             .iter()
-            .filter_map(|port| {
-                let slots = port.ring?;
+            .filter(|port| port.ring.is_some())
+            .flat_map(|port| port.stream_names().map(move |lane| (port, lane)))
+            .filter_map(|(port, lane)| {
                 Some(Ring {
-                    port: port.name.clone(),
-                    input: port.cat == ArgCategory::Istream,
+                    input: port.cat.is_input_stream(),
                     // A PL-less top's argument reaches the AI Engine graph,
                     // whose PL projection records the frame.
-                    frame: frame(&self.top, &port.name, Some(port)).or(port.frame)?,
-                    slots,
+                    frame: frame(&self.top, &lane, Some(port)).or(port.frame)?,
+                    port: lane.into_owned(),
+                    slots: port.ring?,
                 })
             })
             .collect()

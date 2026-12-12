@@ -188,10 +188,10 @@ TEST(AieTest, AnAieTopAlsoGetsItsPlKernelStub) {
                      for (int i = 0; i < n * 64; ++i) out.write(in.read());
                    }
                    [[tapa::target("aie")]]
-                   void Top(tapa::istream<float>& rows,
-                            [[tapa::ring(8)]] tapa::ostream<float>& cols,
+                   void Top(tapa::istreams<float, 2>& rows,
+                            [[tapa::ring(8)]] tapa::ostreams<float, 2>& cols,
                             int n) {
-                     tapa::task().invoke(Turn, rows, cols, n);
+                     tapa::task().invoke<0, 2>(Turn, rows, cols, n);
                    }
                  )cpp"}},
       "Top", testing::TempDir() + "/aie_pl_kernel", {"-std=c++17"}, {}, {},
@@ -217,18 +217,21 @@ TEST(AieTest, AnAieTopAlsoGetsItsPlKernelStub) {
   const std::string pl = tu.substr(kernel, stub - kernel);
   const std::string other = tu.substr(stub, tu.find("#endif", stub) - stub);
   EXPECT_NE(aie.find("TAPA_AIE_INLINE void Top("), std::string::npos) << aie;
-  EXPECT_NE(aie.find(".invoke(Turn"), std::string::npos) << aie;
+  EXPECT_NE(aie.find(".invoke<0, 2>(Turn"), std::string::npos) << aie;
   EXPECT_NE(pl.find("extern \"C\""), std::string::npos) << pl;
-  EXPECT_NE(pl.find("Top(uint64_t rows_offset"), std::string::npos) << pl;
-  EXPECT_NE(pl.find("uint32_t rows_host_frames, uint32_t& rows_kernel_frames, "
-                    "uint64_t& rows_ring_shape, uint32_t cols_host_frames"),
+  EXPECT_NE(pl.find("Top(uint64_t rows_0_offset, uint64_t rows_1_offset"),
             std::string::npos)
       << pl;
-  EXPECT_NE(pl.find("HLS interface s_axilite port = cols_kernel_frames"),
+  EXPECT_NE(
+      pl.find("uint32_t rows_1_host_frames, uint32_t& rows_1_kernel_frames, "
+              "uint64_t& rows_1_ring_shape, uint32_t cols_0_host_frames"),
+      std::string::npos)
+      << pl;
+  EXPECT_NE(pl.find("HLS interface s_axilite port = cols_1_kernel_frames"),
             std::string::npos)
       << pl;
-  EXPECT_EQ(pl.find(".invoke("), std::string::npos) << pl;
-  EXPECT_NE(other.find("void Top(tapa::istream<float>& rows"),
+  EXPECT_EQ(pl.find(".invoke"), std::string::npos) << pl;
+  EXPECT_NE(other.find("void Top(tapa::istreams<float, 2>& rows"),
             std::string::npos)
       << other;
   EXPECT_EQ(tu.find("[[tapa::"), std::string::npos) << tu;

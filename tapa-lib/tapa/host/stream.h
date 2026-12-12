@@ -1028,29 +1028,20 @@ struct stream_access {
   static constexpr int64_t kHybridForwardDepth = 64;
 };
 
-// Whether `V` is a `tapa::stream`.
+// Concrete streams and arrays can provide independent queues for PLIOs.
 template <typename V>
 struct is_tapa_stream : std::false_type {};
 template <typename T, uint64_t N, uint64_t SimulationDepth>
 struct is_tapa_stream<stream<T, N, SimulationDepth>> : std::true_type {};
+template <typename T, uint64_t S, uint64_t N, uint64_t SimulationDepth>
+struct is_tapa_stream<streams<T, S, N, SimulationDepth>> : std::true_type {};
 
-// A `tapa::stream` named at run time, which the host makes for itself (see
-// `hybrid_run`): the type of `like`, a stream of its own.
 struct stream_factory {
   // A stream logged as `log_name` (see `type_erased_queue`).
   template <typename T, uint64_t N>
   static stream<T, N> logged(const std::string& name,
                              const std::string& log_name) {
     return stream<T, N>(basic_stream<T>(name, N, log_name));
-  }
-
-  template <typename T, uint64_t N, uint64_t SimulationDepth>
-  static std::shared_ptr<stream<T, N, SimulationDepth>> named(
-      const stream<T, N, SimulationDepth>& like, const std::string& name) {
-    (void)like;
-    return std::shared_ptr<stream<T, N, SimulationDepth>>(
-        new stream<T, N, SimulationDepth>(
-            basic_stream<T>(name, SimulationDepth)));
   }
 };
 

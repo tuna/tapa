@@ -566,13 +566,19 @@ bool ProgramBuilder::ResolveHierarchy(const std::string& top_key,
   const bool vitis = target == SynthTarget::kXilinxVitis ||
                      (target == SynthTarget::kAie &&
                       default_target_ == SynthTarget::kXilinxVitis);
+  // An AI Engine top moves every lane as frames. Its PL shell owns one
+  // ring per lane, even though the source declares a single array.
+  const auto ring_port = [target](TapaKind kind) {
+    return IsSingleStreamPort(kind) ||
+           (target == SynthTarget::kAie && IsStreamArrayPort(kind));
+  };
   for (const auto& [id, ring] : ring_slots_) {
     const auto it = tasks_.find(id.first);
     if (it == tasks_.end()) continue;
     auto& model = it->second.model;
     auto& param = model.parameters.at(id.second);
     if (id.first != top_key || model.level != TaskLevel::kUpper ||
-        !IsSingleStreamPort(param.kind) || !top_frames.count(id.second)) {
+        !ring_port(param.kind) || !top_frames.count(id.second)) {
       Fail("[[tapa::ring]] at " + ring.loc + " is on '" + param.name +
            "' of '" + model.name +
            "': only a stream argument of the top task that reaches a frame "
@@ -597,7 +603,7 @@ bool ProgramBuilder::ResolveHierarchy(const std::string& top_key,
   if (vitis && top.level == TaskLevel::kUpper) {
     for (const unsigned index : top_frames) {
       auto& param = top.parameters.at(index);
-      if (IsSingleStreamPort(param.kind) && !param.ring) param.ring = 4;
+      if (ring_port(param.kind) && !param.ring) param.ring = 4;
     }
   }
 
@@ -610,7 +616,7 @@ bool ProgramBuilder::ResolveHierarchy(const std::string& top_key,
   for (const auto& param : top.parameters) {
     count += param.channels;
     if (xml && !param.channels && param.kind != TapaKind::kMmaps) ++count;
-    if (xml && param.ring) count += 3;
+    if (xml && param.ring) count += 3ULL * param.channels;
   }
   if (count > (uint64_t{1} << 32)) {
     Fail("top task '" + top.name + "' needs " + std::to_string(count) +

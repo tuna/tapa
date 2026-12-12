@@ -34,10 +34,9 @@ inline std::string RingShapeName(std::string_view base) {
   return std::string(base) + "_ring_shape";
 }
 
-// The i-th channel of an `mmaps` port as a flat offset parameter:
-// "<base>_<i>_offset".
-inline std::string ArrayElemOffset(std::string_view base, uint32_t i) {
-  return std::string(base) + "_" + std::to_string(i) + "_offset";
+// The i-th channel of an array interface at the kernel boundary.
+inline std::string ArrayElemName(std::string_view base, uint32_t i) {
+  return std::string(base) + "_" + std::to_string(i);
 }
 
 // The i-th element of an array interface as a C++ subscript: "<base>[<i>]".

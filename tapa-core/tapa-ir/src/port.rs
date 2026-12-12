@@ -341,7 +341,7 @@ pub fn checked_kernel_arg_count(ports: &[Port], target: crate::Target) -> Result
     if target == crate::Target::XilinxVitis {
         for port in ports.iter().filter(|p| p.ring.is_some()) {
             for register in crate::ring_registers(&port.name) {
-                append(&register.name, 1)?;
+                append(&register.name, port.kernel_arg_count(target))?;
             }
         }
     }

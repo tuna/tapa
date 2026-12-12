@@ -21,18 +21,23 @@ int main(int argc, char* argv[]) {
     return 1;
   }
 
-  tapa::stream<int, kMaxFrames * kFrame> in("in");
-  tapa::stream<int, kMaxFrames * kFrame> out("out");
-  for (int i = 0; i < n * kFrame; ++i) in.write(i);
+  tapa::streams<int, kLanes, kMaxFrames * kFrame> in("in");
+  tapa::streams<int, kLanes, kMaxFrames * kFrame> out("out");
+  const int count = n * kFrame;
+  for (int lane = 0; lane < kLanes; ++lane) {
+    for (int i = 0; i < count; ++i) in[lane].write(lane * count + i);
+  }
   tapa::invoke(Pipeline, FLAGS_bitstream, in, out, factor, n);
 
   int errors = 0;
-  for (int i = 0; i < n * kFrame; ++i) {
-    const int expected = (i + 1) * factor;
-    const int actual = out.read();
-    if (actual != expected && errors++ < 10) {
-      std::clog << "element " << i << ": expected " << expected << ", actual "
-                << actual << std::endl;
+  for (int lane = 0; lane < kLanes; ++lane) {
+    for (int i = 0; i < count; ++i) {
+      const int expected = (lane * count + i + 1) * factor;
+      const int actual = out[lane].read();
+      if (actual != expected && errors++ < 10) {
+        std::clog << "lane " << lane << ", element " << i << ": expected "
+                  << expected << ", actual " << actual << std::endl;
+      }
     }
   }
   std::clog << (errors == 0 ? "PASS!" : "FAIL!") << std::endl;

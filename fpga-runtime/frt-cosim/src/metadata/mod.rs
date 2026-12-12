@@ -125,7 +125,8 @@ impl KernelSpec {
         if self.mode == Mode::Vitis && !rings.is_empty() {
             let args = args_by_name(&self.args);
             for ring in rings {
-                let arg = args.get(ring.port.as_str()).ok_or_else(|| {
+                let name = tapa_ir::port::sanitize_array_name(&ring.port);
+                let arg = args.get(name.as_str()).ok_or_else(|| {
                     CosimError::Metadata(format!("the ring `{}` has no argument", ring.port))
                 })?;
                 self.rings.push((arg.id, ring));

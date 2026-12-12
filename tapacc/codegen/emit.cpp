@@ -43,16 +43,23 @@ void EmitDummyStreamRW(const clang::ParmVarDecl* param, TapaKind kind,
   }
 }
 
-std::vector<std::string> ControlPortNames(const clang::ParmVarDecl* param,
+std::vector<std::string> AddressPortNames(const clang::ParmVarDecl* param,
                                           TapaKind kind) {
   const std::string name = TaskPortName(param);
-  if (!IsMmapArray(kind))
-    return {IsMmapInterface(kind) ? OffsetName(name) : name};
+  if (!IsMmapArray(kind) && !IsStreamArrayPort(kind)) return {name};
   std::vector<std::string> names;
   const uint32_t count = ArraySize(param);
   for (uint32_t i = 0; i < count; ++i) {
-    names.push_back(ArrayElemOffset(name, i));
+    names.push_back(ArrayElemName(name, i));
   }
+  return names;
+}
+
+std::vector<std::string> ControlPortNames(const clang::ParmVarDecl* param,
+                                          TapaKind kind, bool ring) {
+  if (!ring && !IsMmapInterface(kind)) return {TaskPortName(param)};
+  auto names = AddressPortNames(param, kind);
+  for (auto& name : names) name = OffsetName(name);
   return names;
 }
 

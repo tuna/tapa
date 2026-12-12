@@ -578,6 +578,30 @@ impl AiePartition {
         if rings {
             top.synth = SynthTarget::Hls;
             top.defines = std::mem::take(&mut top.pl_kernel_defines);
+            // The PL shell has one address per lane. Different lanes may
+            // reach leaves with different frame lengths.
+            for port in std::mem::take(&mut top.ports) {
+                if port.stream_channels().is_none() {
+                    top.ports.push(port);
+                    continue;
+                }
+                if port.ring.is_none() {
+                    return Err(AieError(format!(
+                        "stream array `{}` has no ring slots; re-run `tapa analyze`",
+                        port.name
+                    )));
+                }
+                top.ports.extend(port.stream_names().map(|name| Port {
+                    name: name.into_owned(),
+                    cat: if port.cat.is_input_stream() {
+                        ArgCategory::Istream
+                    } else {
+                        ArgCategory::Ostream
+                    },
+                    chan_count: None,
+                    ..port.clone()
+                }));
+            }
         }
         // Only the top's own nets disappear here. A nested net may
         // have the same local name as a PL FIFO in the top.

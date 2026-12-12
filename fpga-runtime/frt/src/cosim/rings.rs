@@ -81,7 +81,7 @@ impl CosimRing {
                         .ok_or_else(|| missing(name, "control register"))
                 };
                 Ok(Self {
-                    name: ring.port.clone(),
+                    name: arg.name.clone(),
                     layout: RingLayout::new(arg, ring, offset(&host.name)?, offset(&kernel.name)?)?,
                     path: None,
                     running: None,

@@ -20,10 +20,13 @@ namespace tapa::cc {
 void EmitDummyStreamRW(const clang::ParmVarDecl* param, TapaKind kind,
                        CodeSink& out, bool qdma);
 
-// Upper-task control registers, in signature order. A memory interface
-// contributes its base address or one address per channel.
-std::vector<std::string> ControlPortNames(const clang::ParmVarDecl* param,
+// A memory interface or a host ring has one base address per lane.
+std::vector<std::string> AddressPortNames(const clang::ParmVarDecl* param,
                                           TapaKind kind);
+
+// Upper-task control registers, in signature order.
+std::vector<std::string> ControlPortNames(const clang::ParmVarDecl* param,
+                                          TapaKind kind, bool ring = false);
 
 void EmitDummyRead(const std::string& name, CodeSink& out,
                    bool is_const = false);

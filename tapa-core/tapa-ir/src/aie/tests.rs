@@ -1222,6 +1222,61 @@ fn a_top_on_the_ai_engine_moves_its_stream_arguments_over_gmio() {
 }
 
 #[test]
+fn rings_keep_lane_order_and_individual_frames_when_the_leaves_are_reversed() {
+    let mut sources = stream("istreams", "src", 512);
+    let mut sinks = stream("ostreams", "dst", 512);
+    for port in [&mut sources, &mut sinks] {
+        port["chan_count"] = json!(2);
+        port["ring"] = json!(8);
+    }
+    sources["aie_plio"] = json!(64);
+    let stage = |frame| {
+        let mut input = stream("istream", "in", 512);
+        let mut output = stream("ostream", "out", 512);
+        input["frame"] = json!(frame);
+        output["frame"] = json!(frame);
+        output["aie_plio"] = json!(32);
+        leaf(&json!([input, output]), "aie")
+    };
+    let g = graph(json!({
+        "Top": {"level": "upper", "synth": "aie",
+            "ports": [sources, scalar("n"), sinks],
+            "tasks": {
+                "First": [{"args": {"in": arg("src[1]", "istream"), "out": arg("dst[0]", "ostream")}}],
+                "Second": [{"args": {"in": arg("src[0]", "istream"), "out": arg("dst[1]", "ostream")}}]}},
+        "First": stage(8), "Second": stage(16),
+    }));
+    g.validate().expect("each lane reaches a frame");
+    let graph = AiePartition::derive(&g, TopFrames::Rings)
+        .expect("partition")
+        .expect("array")
+        .pl_projection(&g)
+        .expect("PL shell");
+    let rings = graph.rings();
+    assert_eq!(rings, g.rings());
+    let shapes: Vec<_> = rings
+        .iter()
+        .map(|r| (r.port.as_str(), r.input, r.frame, r.slots))
+        .collect();
+    assert_eq!(
+        shapes,
+        [
+            ("src[0]", true, 16, 8),
+            ("src[1]", true, 8, 8),
+            ("dst[0]", false, 8, 8),
+            ("dst[1]", false, 16, 8),
+        ]
+    );
+    let top = &graph.tasks["Top"];
+    for i in 0..2 {
+        let width = |name: &str| top.port(name).expect("PLIO").aie_plio;
+        assert_eq!(width(&format!("src_{i}_plio")), Some(64));
+        assert_eq!(width(&format!("dst_{i}_plio")), Some(32));
+        assert_eq!(width(&format!("dst_{i}_count")), Some(32));
+    }
+}
+
+#[test]
 fn where_only_pl_drives_the_graph_a_pl_less_top_gets_rings() {
     let mut g = gmio_graph(Some(16), false);
     g.tasks.get_mut("Pass").expect("leaf").ports[0].aie_plio = Some(64);
