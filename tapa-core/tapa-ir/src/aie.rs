@@ -468,76 +468,71 @@ impl AiePartition {
             })
             .map(|s| (s.fifo.as_str(), s.name.as_str()))
             .collect();
-        let mut pending = vec![(
-            graph.top.as_str(),
-            None::<&TaskInstance>,
-            String::new(),
-            String::new(),
-            BTreeMap::new(),
-        )];
         let mut tasks = Vec::new();
-        while let Some((name, incoming, scope, path, bindings)) = pending.pop() {
+        let top = task(graph, &graph.top)?;
+        let calls = host_calls(&mut tasks, &graph.top, top, "")?;
+        // Only a memory crossing needs the hardware kernel's instance path.
+        let path = (!memories.is_empty()).then(String::new);
+        let mut stack = vec![(Some(top), String::new(), path, BTreeMap::new(), calls)];
+        while let Some((owner, scope, path, bindings, calls)) = stack.last_mut() {
+            let Some((name, index, call)) = calls.next() else {
+                stack.pop();
+                continue;
+            };
             let def = task(graph, name)?;
-            if let Some(call) = incoming.filter(|_| !expanded.inline_on_host(name)) {
-                // The host records stream arguments in formal parameter
-                // order and the channels of each bundle in ascending order.
-                let mut streams = Vec::new();
-                for port in def
-                    .ports
+            let local = || call.canonical_name(name, index);
+            let source = || scoped_name(scope, &local());
+            let crossing = |arg: &Arg| bound_plio(arg, *owner, scope, bindings, &plios);
+            let mixed = expanded.mixed.contains(name);
+            // A mixed scope keeps its source name until it is lifted.
+            let child_path = || {
+                path.as_ref().map(|prefix| {
+                    let raw = scoped_name(prefix, &local());
+                    if mixed {
+                        raw
+                    } else {
+                        sanitize_identifier_name(&raw)
+                    }
+                })
+            };
+            if expanded.inline.contains(name) {
+                let next = call
+                    .args
                     .iter()
-                    .filter(|p| p.cat.is_stream())
-                    .flat_map(Port::stream_names)
-                {
-                    // Check each channel before growing the plan. Even a
-                    // malformed, very wide bundle stops at its first gap.
-                    if !call.args.contains_key(port.as_ref()) {
-                        return Err(AieError(format!(
-                            "no binding for stream `{name}.{port}` in `{scope}`"
-                        )));
-                    }
-                    streams.push(
-                        bindings
-                            .get(port.as_ref())
-                            .map(|fifo| plios[fifo].to_owned()),
-                    );
-                }
-                tasks.push(if def.synth == SynthTarget::Aie {
-                    HostTask::Aie {
-                        streams,
-                        memories: memories.remove(path.as_str()).unwrap_or_default(),
-                    }
-                } else {
-                    HostTask::Pl { streams }
-                });
+                    .filter_map(|(port, arg)| crossing(arg).map(|fifo| (port.as_str(), fifo)))
+                    .collect();
+                let scope = source();
+                let calls = host_calls(&mut tasks, name, def, &scope)?;
+                let path = child_path();
+                stack.push((mixed.then_some(def), scope, path, next, calls));
                 continue;
             }
 
-            // The graph groups invokes by definition. The host calls them
-            // in source order, including every lane of a vectorized invoke.
-            let mut calls: Vec<_> = def.invocations().collect();
-            calls.sort_unstable_by_key(|(_, _, call)| call.position);
-            tasks.push(HostTask::Inline {
-                name: scope.clone(),
-                invokes: u32::try_from(calls.len())
-                    .map_err(|_| AieError(format!("too many invokes in `{name}`")))?,
-            });
-            for (i, (child, index, call)) in calls.into_iter().enumerate().rev() {
-                if call.position as usize != i {
-                    return Err(AieError(format!(
-                        "`{name}` has invokes at the same position or a gap in its invoke positions; re-run `tapa analyze`",
-                    )));
-                }
-                // Mixed scopes keep their source names until lifted. Hardware
-                // sanitizes each remaining AI Engine scope on the way down.
-                let local = call.canonical_name(child, index);
-                let mut kernel = scoped_name(&path, &local);
-                if expanded.memory.contains_key(child) {
-                    kernel = sanitize_identifier_name(&kernel);
-                }
-                let owner = (scope.is_empty() || expanded.mixed.contains(name)).then_some(def);
-                let next = plio_bindings(call, owner, &scope, &bindings, &plios);
-                pending.push((child, Some(call), scoped_name(&scope, &local), kernel, next));
+            // Host slots follow formal parameter order and ascending lane
+            // order. Stop a malformed wide bundle at its first missing lane.
+            let mut streams = Vec::new();
+            for port in def
+                .ports
+                .iter()
+                .filter(|p| p.cat.is_stream())
+                .flat_map(Port::stream_names)
+            {
+                let arg = call.args.get(port.as_ref()).ok_or_else(|| {
+                    AieError(format!(
+                        "no binding for stream `{name}.{port}` in `{}`",
+                        source()
+                    ))
+                })?;
+                streams.push(crossing(arg).map(|fifo| plios[fifo].to_owned()));
             }
+            tasks.push(if def.synth == SynthTarget::Aie {
+                let memories = child_path()
+                    .and_then(|key| memories.remove(key.as_str()))
+                    .unwrap_or_default();
+                HostTask::Aie { streams, memories }
+            } else {
+                HostTask::Pl { streams }
+            });
         }
         if let Some((kernel, _)) = memories.first_key_value() {
             return Err(AieError(format!(
@@ -1012,12 +1007,16 @@ impl AiePartition {
             |(end, owner, bindings), (child, index, instance)| {
                 path.truncate(*end);
                 let def = task(graph, child)?;
-                let mut next = plio_bindings(instance, *owner, &path, bindings, &plios);
-                next.retain(|&port, fifo| {
-                    plios[*fifo].0 == instance.args[port].cat.is_input_stream()
-                });
-                for (&port, &fifo) in &next {
-                    let (_, width, previous) = plios.get_mut(fifo).expect("forwarded PLIO");
+                let mut next = BTreeMap::new();
+                for (port, arg) in &instance.args {
+                    let Some(fifo) = bound_plio(arg, *owner, &path, bindings, &plios) else {
+                        continue;
+                    };
+                    let (input, width, previous) = plios.get_mut(fifo).expect("forwarded PLIO");
+                    if *input != arg.cat.is_input_stream() {
+                        continue;
+                    }
+                    next.insert(port.as_str(), fifo);
                     let Some(bits) = requested(child, port)? else {
                         continue;
                     };
@@ -1109,31 +1108,53 @@ impl AiePartition {
     }
 }
 
+/// The host calls tasks in source order, including each vectorized lane.
+fn host_calls<'g>(
+    tasks: &mut Vec<HostTask>,
+    name: &str,
+    def: &'g Task,
+    scope: &str,
+) -> Result<std::vec::IntoIter<Invocation<'g>>, AieError> {
+    let mut calls: Vec<_> = def.invocations().collect();
+    calls.sort_unstable_by_key(|(_, _, call)| call.position);
+    let invokes = u32::try_from(calls.len())
+        .map_err(|_| AieError(format!("too many invokes in `{name}`")))?;
+    if calls
+        .iter()
+        .map(|(_, _, call)| call.position)
+        .ne(0..invokes)
+    {
+        return Err(AieError(format!(
+            "`{name}` has invokes at the same position or a gap in its invoke positions; re-run `tapa analyze`",
+        )));
+    }
+    tasks.push(HostTask::Inline {
+        name: scope.to_owned(),
+        invokes,
+    });
+    Ok(calls.into_iter())
+}
+
 /// Resolve streams in the original hierarchy before a mixed upper is
 /// inlined. Only such an owner or the top can introduce another PLIO.
 /// Forwarded arguments keep the FIFO that the caller bound.
-fn plio_bindings<'g, 'p, T>(
-    call: &'g TaskInstance,
+fn bound_plio<'p, T>(
+    arg: &Arg,
     owner: Option<&Task>,
     path: &str,
     bindings: &BTreeMap<&str, &'p str>,
     plios: &BTreeMap<&'p str, T>,
-) -> BTreeMap<&'g str, &'p str> {
-    call.args
-        .iter()
-        .filter_map(|(port, arg)| {
-            let local = arg.name().filter(|_| arg.cat.is_stream())?;
-            let fifo = bindings.get(local).copied().or_else(|| {
-                if !path.is_empty() {
-                    owner?.fifos.get(local)?.depth?;
-                }
-                plios
-                    .get_key_value(scoped_name(path, local).as_str())
-                    .map(|(&name, _)| name)
-            })?;
-            Some((port.as_str(), fifo))
-        })
-        .collect()
+) -> Option<&'p str> {
+    let local = arg.name().filter(|_| arg.cat.is_stream())?;
+    if let Some(&fifo) = bindings.get(local) {
+        return Some(fifo);
+    }
+    if !path.is_empty() {
+        owner?.fifos.get(local)?.depth?;
+    }
+    plios
+        .get_key_value(scoped_name(path, local).as_str())
+        .map(|(&name, _)| name)
 }
 
 /// One call in the compiler's host plan, in preorder.
@@ -1179,16 +1200,10 @@ pub struct MemoryCrossing {
 #[derive(Default)]
 struct Expansion<'g> {
     mixed: BTreeSet<&'g str>,
-    memory: BTreeMap<&'g str, TaskLevel>,
+    inline: BTreeSet<&'g str>,
     empty: BTreeSet<&'g str>,
     kernels: usize,
     host_entries: usize,
-}
-
-impl Expansion<'_> {
-    fn inline_on_host(&self, name: &str) -> bool {
-        self.mixed.contains(name) || self.memory.get(name) == Some(&TaskLevel::Upper)
-    }
 }
 
 fn expansion(graph: &TaskGraph) -> Result<Expansion<'_>, AieError> {
@@ -1259,18 +1274,18 @@ fn expansion(graph: &TaskGraph) -> Result<Expansion<'_>, AieError> {
                     wide.push(name);
                 }
             }
-            if name != graph.top && ((aie && below.pl) || (!aie && below.aie)) {
+            let mixed = name != graph.top && ((aie && below.pl) || (!aie && below.aie));
+            if mixed {
                 expanded.mixed.insert(name);
             } else {
-                if name != graph.top && aie && below.memory {
-                    expanded.memory.insert(name, task.level);
-                }
                 below.slots = 1;
             }
             if name == graph.top {
                 expanded.kernels = below.kernels;
                 expanded.host_entries = below.host_entries;
-            } else if !expanded.inline_on_host(name) {
+            } else if mixed || (aie && below.memory && task.level == TaskLevel::Upper) {
+                expanded.inline.insert(name);
+            } else {
                 below.host_entries = 1;
             }
             below
