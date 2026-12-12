@@ -26,15 +26,17 @@ void EmitDummyStreamRW(const clang::ParmVarDecl* param, TapaKind kind,
   const uint32_t count = array ? ArraySize(param) : 1;
   std::string type;
   if (!IsInputStream(kind)) {
+    // A functional cast needs a single type name. The alias accepts
+    // multi-token types and still calls explicit default constructors.
     type = qdma ? "qdma_axis<" + std::to_string(AxisDataWidth(param)) +
                       ", 0, 0, 0>"
-                : ElementTypeName(param);
+                : "::std::remove_reference_t<" + ElementTypeName(param) + ">";
   }
   for (uint32_t i = 0; i < count; ++i) {
     const std::string n = array ? ArrayNameAt(name, i) : name;
     if (IsInputStream(kind)) {
-      out.Line("{ auto val = " + n + ".read(); }");
-      if (!qdma) out.Line("{ auto val = " + n + ".peek(nullptr); }");
+      out.Line("void(" + n + ".read());");
+      if (!qdma) out.Line("void(" + n + ".peek(nullptr));");
     } else {
       out.Line(n + ".write(" + type + "());");
     }
@@ -56,8 +58,10 @@ std::vector<std::string> ControlPortNames(const clang::ParmVarDecl* param,
 
 void EmitDummyRead(const std::string& name, CodeSink& out, bool is_const) {
   const std::string qual = is_const ? "const " : "";
-  out.Line("{ auto val = reinterpret_cast<volatile " + qual + "uint8_t&>(" +
-           name + "); }");
+  // Unary + reads the volatile byte before discarding it. A named
+  // temporary could shadow the very parameter being read.
+  out.Line("void(+reinterpret_cast<volatile " + qual + "uint8_t&>(" + name +
+           "));");
 }
 
 void EmitDummyMmapOrScalarRW(const clang::ParmVarDecl* param, TapaKind kind,

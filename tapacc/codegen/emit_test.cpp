@@ -33,16 +33,19 @@ TEST(Emit, IStreamReadAndPeek) {
   CodeSink out;
   EmitDummyStreamRW(b.param, TapaKind::kIStream, out, /*qdma=*/false);
   ASSERT_EQ(out.Lines().size(), 2u);
-  EXPECT_EQ(out.Lines()[0], "{ auto val = in.read(); }");
-  EXPECT_EQ(out.Lines()[1], "{ auto val = in.peek(nullptr); }");
+  EXPECT_EQ(out.Lines()[0], "void(in.read());");
+  EXPECT_EQ(out.Lines()[1], "void(in.peek(nullptr));");
 }
 
 TEST(Emit, OStreamWrite) {
-  auto b = BuildParam("void probe(tapa::ostream<float>& out);");
-  CodeSink out;
-  EmitDummyStreamRW(b.param, TapaKind::kOStream, out, /*qdma=*/false);
-  ASSERT_EQ(out.Lines().size(), 1u);
-  EXPECT_EQ(out.Lines()[0], "out.write(float());");
+  for (const std::string type : {"float", "unsigned long long"}) {
+    auto b = BuildParam("void probe(tapa::ostream<" + type + ">& out);");
+    CodeSink out;
+    EmitDummyStreamRW(b.param, TapaKind::kOStream, out, /*qdma=*/false);
+    ASSERT_EQ(out.Lines().size(), 1u);
+    EXPECT_EQ(out.Lines()[0],
+              "out.write(::std::remove_reference_t<" + type + ">());");
+  }
 }
 
 TEST(Emit, OStreamQdmaWrite) {
@@ -59,16 +62,15 @@ TEST(Emit, MmapOffset) {
   EmitDummyMmapOrScalarRW(b.param, TapaKind::kMmap, out);
   ASSERT_EQ(out.Lines().size(), 1u);
   EXPECT_EQ(out.Lines()[0],
-            "{ auto val = reinterpret_cast<volatile uint8_t&>(m_offset); }");
+            "void(+reinterpret_cast<volatile uint8_t&>(m_offset));");
 }
 
 TEST(Emit, Scalar) {
-  auto b = BuildParam("void probe(int n);");
+  auto b = BuildParam("void probe(int val);");
   CodeSink out;
   EmitDummyMmapOrScalarRW(b.param, TapaKind::kNotTapa, out);
   ASSERT_EQ(out.Lines().size(), 1u);
-  EXPECT_EQ(out.Lines()[0],
-            "{ auto val = reinterpret_cast<volatile uint8_t&>(n); }");
+  EXPECT_EQ(out.Lines()[0], "void(+reinterpret_cast<volatile uint8_t&>(val));");
 }
 
 TEST(Emit, ConstScalarKeepsConst) {
@@ -77,7 +79,7 @@ TEST(Emit, ConstScalarKeepsConst) {
   EmitDummyMmapOrScalarRW(b.param, TapaKind::kNotTapa, out);
   ASSERT_EQ(out.Lines().size(), 1u);
   EXPECT_EQ(out.Lines()[0],
-            "{ auto val = reinterpret_cast<volatile const uint8_t&>(n); }");
+            "void(+reinterpret_cast<volatile const uint8_t&>(n));");
 }
 
 TEST(Emit, MmapsArrayChannels) {
@@ -86,9 +88,9 @@ TEST(Emit, MmapsArrayChannels) {
   EmitDummyMmapOrScalarRW(b.param, TapaKind::kMmaps, out);
   ASSERT_EQ(out.Lines().size(), 2u);
   EXPECT_EQ(out.Lines()[0],
-            "{ auto val = reinterpret_cast<volatile uint8_t&>(m_0_offset); }");
+            "void(+reinterpret_cast<volatile uint8_t&>(m_0_offset));");
   EXPECT_EQ(out.Lines()[1],
-            "{ auto val = reinterpret_cast<volatile uint8_t&>(m_1_offset); }");
+            "void(+reinterpret_cast<volatile uint8_t&>(m_1_offset));");
 }
 
 }  // namespace
