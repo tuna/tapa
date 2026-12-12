@@ -7,6 +7,7 @@
 
 #include "tapa/host/fixed.h"
 
+#include <limits>
 #include <sstream>
 #include <type_traits>
 
@@ -94,6 +95,17 @@ TEST(FixedTest, OverflowModes) {
   EXPECT_EQ((ufixed<4, 4, q_mode::trn, o_mode::wrap>(100).V), u<4>(4));
   // In range, the mode does not matter.
   EXPECT_EQ((fixed<4, 4, q_mode::trn, o_mode::sat>(5).V), i<4>(5));
+}
+
+// Avoid the undefined cast of a non-finite mantissa to an integer.
+TEST(FixedTest, NonFiniteValuesFollowTheOverflowMode) {
+  using Saturated = fixed<5, 3, q_mode::trn, o_mode::sat>;
+  for (const double x : {std::numeric_limits<double>::infinity(),
+                         std::numeric_limits<double>::quiet_NaN()}) {
+    EXPECT_EQ(Saturated(x).V, i<5>(15));
+    EXPECT_EQ(Saturated(-x).V, i<5>(-16));
+    EXPECT_EQ((fixed<5, 3>(x).V), i<5>(0));
+  }
 }
 
 TEST(FixedTest, ArithmeticWidensSoResultsAreExact) {

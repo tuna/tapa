@@ -50,6 +50,7 @@ enum class o_mode {
 // tapa/xilinx/hls/fixed.h aliases the vendor types.
 #if !defined(TAPA_TARGET_XILINX_HLS_)
 
+#include <algorithm>
 #include <cassert>
 #include <climits>
 #include <cmath>
@@ -137,74 +138,47 @@ inline i<Wq> quantize(const int_base<Wm, Sm>& m, int fs, int ft, q_mode q_arg) {
   return inc ? i<Wq>(trunc + i<Wq>(1)) : trunc;
 }
 
-/// Bring the exact multiplier @p q into the W-bit range under mode O.
-///
-/// @param src_negative  Sign of the value being converted, which AP_WRAP
-///                      with saturation bits and AP_WRAP_SM both read.
-/// @param low_deleted   The bit just above the ones the target keeps, which
-///                      AP_WRAP_SM reads.
-template <int W, bool S, o_mode O, int N, int Wq>
-inline typename std::conditional<S, i<W>, u<W>>::type overflow_adjust(
-    const i<Wq>& q, bool src_negative, bool low_deleted) {
-  using raw_type = typename std::conditional<S, i<W>, u<W>>::type;
-  raw_type raw(q);  // the low W bits: AP_WRAP with no saturation bits
+// Convert a raw integer by a binary scale, retaining the low `width` bits.
+// The host knows the format statically. The compiler reads it from the
+// declaration and uses the same conversion when binding a constant.
+// Wq must hold the shifted source, the target range and a rounding carry.
+template <int Wq, int Wm, bool Sm>
+inline i<Wq> fixed_bits(const int_base<Wm, Sm>& src, int64_t scale, int width,
+                        bool sign, q_mode rounding, o_mode overflow,
+                        int saturation_bits) {
+  // Past the source's sign extension a further right shift cannot change a
+  // rounding decision. Past the high discarded bit every retained bit is
+  // zero, and only the direction of overflow still matters.
+  const int shift =
+      static_cast<int>(std::clamp<int64_t>(scale, -Wm - 1, width + 1));
+  auto raw = quantize<Wq>(src, 0, shift, rounding);
+  if (overflow == o_mode::wrap && saturation_bits == 0) return raw;
 
   const i<Wq> one(1);
-  const i<Wq> hi = S ? i<Wq>((one << (W - 1)) - one) : i<Wq>((one << W) - one);
-  const i<Wq> lo = S ? i<Wq>(-(one << (W - 1))) : i<Wq>(0);
-  bool overflow = q > hi;
-  bool underflow = q < lo;
-  // A symmetric range gives up the one extra negative value.
-  if (O == o_mode::sat_sym && S && q == lo) underflow = true;
-  if (!overflow && !underflow && O != o_mode::wrap_sm) {
-    if (O != o_mode::wrap || N == 0) return raw;
-  }
+  const i<Wq> hi((one << (width - sign)) - one);
+  i<Wq> lo = sign ? i<Wq>(-(one << (width - 1))) : i<Wq>(0);
+  if (sign && overflow == o_mode::sat_sym) lo = lo + one;
+  if (raw >= lo && raw <= hi) return raw;
+  if (overflow == o_mode::sat_zero) return i<Wq>(0);
+  if (overflow == o_mode::sat || overflow == o_mode::sat_sym)
+    return raw > hi ? hi : lo;
 
-  switch (O) {
-    case o_mode::wrap: {
-      if (N == 0) return raw;
-      if (!overflow && !underflow) return raw;
-      if (S) {
-        raw.set_bit(W - 1, src_negative);
-        for (int b = W - N; b <= W - 2; ++b) raw.set_bit(b, !src_negative);
-      } else {
-        for (int b = W - N; b <= W - 1; ++b) raw.set_bit(b, true);
-      }
+  const bool negative = Sm && src.get_bit(Wm - 1);
+  const int kept = width - std::clamp(saturation_bits, 0, width);
+  if (overflow == o_mode::wrap_sm) {
+    const bool msb = raw.get_bit(width - 1);
+    if (saturation_bits == 0) {
+      if (bit_at(src, width - shift) != msb) raw = ~raw;
       return raw;
     }
-    case o_mode::sat_zero:
-      return raw_type(0);
-    case o_mode::wrap_sm: {
-      if (!S) {
-        // The vendor's sign-magnitude wrap is a no-op without a sign bit.
-        return raw;
-      }
-      if (!overflow && !underflow) return raw;
-      const bool ro = raw.get_bit(W - 1);
-      if (N == 0) {
-        if (low_deleted != ro) {
-          raw = raw_type(~raw);
-          raw.set_bit(W - 1, low_deleted);
-        }
-      } else {
-        if (N == 1 && src_negative != ro) {
-          raw = raw_type(~raw);
-        } else if (N > 1) {
-          if (raw.get_bit(W - N) == src_negative) raw = raw_type(~raw);
-          for (int b = W - N; b <= W - 2; ++b) raw.set_bit(b, !src_negative);
-        }
-        raw.set_bit(W - 1, src_negative);
-      }
-      return raw;
-    }
-    default: {  // sat and sat_sym
-      if (S) {
-        if (overflow) return raw_type(hi);
-        return raw_type(O == o_mode::sat_sym ? i<Wq>(lo + one) : lo);
-      }
-      return overflow ? raw_type(~u<W>(0)) : raw_type(0);
-    }
+    if ((saturation_bits == 1 && negative != msb) ||
+        (saturation_bits > 1 && raw.get_bit(kept) == negative))
+      raw = ~raw;
   }
+  // Both wrapping modes pin the high saturation bits on overflow.
+  if (sign) raw.set_bit(width - 1, negative);
+  for (int b = kept; b < width - sign; ++b) raw.set_bit(b, !sign || !negative);
+  return raw;
 }
 
 // Result types of mixed fixed-point arithmetic, term for term the vendor's
@@ -272,26 +246,36 @@ class fixed_base {
   template <typename T,
             typename std::enable_if<std::is_integral<T>::value, int>::type = 0>
   fixed_base(T x) {  // NOLINT(google-explicit-constructor)
-    assign_int(x);
+    using integer = std::conditional_t<std::is_signed_v<T>, i<64>, u<64>>;
+    assign_raw(integer(x));
   }
-  fixed_base(double x) { assign_double(x); }                      // NOLINT
-  fixed_base(float x) { assign_double(static_cast<double>(x)); }  // NOLINT
+  fixed_base(double x) {  // NOLINT(google-explicit-constructor)
+    // A finite double is an exact 53-bit integer times a power of two.
+    // Non-finite values overflow in the direction of their sign bit.
+    if (!std::isfinite(x)) {
+      assign_raw(i<64>(std::signbit(x) ? -1 : 1), int64_t{W} + 1);
+      return;
+    }
+    int exp = 0;
+    const double mant = std::frexp(x, &exp);
+    const int64_t bits = static_cast<int64_t>(std::ldexp(mant, 53));
+    assign_raw(i<64>(bits), kScale + exp - 53);
+  }
+  fixed_base(float x) : fixed_base(static_cast<double>(x)) {}  // NOLINT
 
   template <int W2, int I2, bool S2, q_mode Q2, o_mode O2, int N2>
   fixed_base(const fixed_base<W2, I2, S2, Q2, O2, N2>& x) {  // NOLINT
-    assign_fixed(x);
+    assign_raw(x.V, kScale - W2 + I2);
   }
 
-  /// From an arbitrary-width integer, which is a fixed-point value with no
-  /// fractional bits.
   template <int W2, bool S2>
   fixed_base(const int_base<W2, S2>& x) {  // NOLINT
-    assign_raw<W2, 0>(x, S2 && x.get_bit(W2 - 1));
+    assign_raw(x);
   }
 
   template <int W2, int I2, bool S2, q_mode Q2, o_mode O2, int N2>
   fixed_base& operator=(const fixed_base<W2, I2, S2, Q2, O2, N2>& x) {
-    assign_fixed(x);
+    assign_raw(x.V, kScale - W2 + I2);
     return *this;
   }
 
@@ -377,42 +361,12 @@ class fixed_base {
   bool operator!() const { return V.is_zero(); }
 
  private:
-  template <int, int, bool, q_mode, o_mode, int>
-  friend class fixed_base;
+  static constexpr int64_t kScale = int64_t{W} - I;
 
-  template <typename T>
-  static bool is_negative(T x) {
-    return std::is_signed<T>::value && x < T(0);
+  template <int W2, bool S2>
+  void assign_raw(const int_base<W2, S2>& src, int64_t scale = kScale) {
+    V = internal::fixed_bits<W2 + W + 3>(src, scale, W, S, Q, O, N);
   }
-
-  template <typename T>
-  void assign_int(T x) {
-    // An integer is a fixed-point value with no fractional bits; from there
-    // the same quantization and overflow rules apply.
-    using widened =
-        typename std::conditional<std::is_signed<T>::value, i<64>, u<64>>::type;
-    assign_raw<64, 0>(widened(x), is_negative(x));
-  }
-
-  template <int W2, int I2, bool S2, q_mode Q2, o_mode O2, int N2>
-  void assign_fixed(const fixed_base<W2, I2, S2, Q2, O2, N2>& x) {
-    assign_raw<W2, W2 - I2>(x.V, S2 && x.V.get_bit(W2 - 1));
-  }
-
-  // The one path every conversion goes through: quantize the source onto
-  // this scale exactly, then bring the result into range.
-  template <int W2, int Fs, typename Src>
-  void assign_raw(const Src& src, bool negative) {
-    // Room for the source shifted onto this scale, for the target range it
-    // is compared against, and for a rounding carry.
-    static constexpr int kWq =
-        internal::imax(W2 + internal::imax(fwidth - Fs, 0), W) + 3;
-    const i<kWq> q = internal::quantize<kWq>(src, Fs, fwidth, Q);
-    const bool low_deleted = internal::bit_at(src, W + Fs - fwidth);
-    V = internal::overflow_adjust<W, S, O, N>(q, negative, low_deleted);
-  }
-
-  void assign_double(double x);
 };
 
 /// Signed fixed-point, the portable ap_fixed.
@@ -873,42 +827,6 @@ inline std::ostream& operator<<(std::ostream& os,
     for (unsigned k = 0; k < width - text.size(); ++k) os << fill;
   }
   return os << text;
-}
-
-// The double conversion, out of line because it needs the class complete.
-//
-// A finite double is an exact binary fraction: frexp splits it into a
-// 53-bit integer and a power of two, which is a fixed-point value like any
-// other and goes down the same path. Only the extreme exponents need care,
-// where the shift would be wider than any integer worth building: the value
-// is then so far out of range that its low bits are all zero, which is what
-// wrapping keeps and saturating ignores.
-template <int W, int I, bool S, q_mode Q, o_mode O, int N>
-inline void fixed_base<W, I, S, Q, O, N>::assign_double(double x) {
-  if (!(x != 0)) {  // zero, and NaN, for which the vendor also stores zero
-    V = raw_type(0);
-    return;
-  }
-  int exp = 0;
-  const double mant = std::frexp(x, &exp);  // |mant| in [0.5, 1)
-  const int64_t bits = static_cast<int64_t>(std::ldexp(mant, 53));
-  const int fs = 53 - exp;  // value == bits * 2^-fs
-  const bool negative = x < 0;
-
-  // Below this the shift is bounded by the widths the type already carries.
-  constexpr int kWq = internal::imax(W, 64) + 70;
-  if (fwidth - fs >= kWq - 64) {
-    // Astronomically large: every retained bit is zero, and the sign
-    // decides which end a saturating mode clamps to.
-    const i<kWq> huge =
-        negative ? i<kWq>(-1) << (kWq - 2) : i<kWq>(1) << (kWq - 2);
-    V = internal::overflow_adjust<W, S, O, N>(huge, negative, false);
-    return;
-  }
-  const i<64> src(bits);
-  const i<kWq> q = internal::quantize<kWq>(src, fs, fwidth, Q);
-  const bool low_deleted = internal::bit_at(src, W + fs - fwidth);
-  V = internal::overflow_adjust<W, S, O, N>(q, negative, low_deleted);
 }
 
 }  // namespace tapa
