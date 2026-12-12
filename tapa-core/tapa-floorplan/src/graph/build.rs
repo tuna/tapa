@@ -6,20 +6,20 @@ use std::collections::{BTreeMap, HashMap};
 use tapa_ir::transforms::FlatProjection;
 use tapa_ir::{
     floorplanned_fifo_storage_depth, global_controller_instance_name,
-    local_controller_instance_name, scope_controller_instance_name, Area, ControlChannel,
-    EndpointRef, FifoBindings, FifoEndpoint, MemoryBank, TaskGraph,
+    local_controller_instance_name, Area, ControlChannel, EndpointRef, FifoBindings, FifoEndpoint,
+    MemoryBank, TaskGraph,
 };
 
 use crate::graph::floor_graph::{
     fifo_area, ram_area, AxiNet, CoLocatedInstance, ControlInterface, ControlNet, GraphError,
-    MemoryInterface, PlacementEdge, Stream, Vertex, CONTROL_S_AXI_INSTANCE,
+    MemoryInterface, PlacementEdge, Stream, Vertex,
 };
 
-use super::child_instance;
 use super::validate::{
     matched_memory_interfaces, occupied_rtl_names, reserve_axi_pipeline_names,
-    reserve_generated_name, validate_control_names, validate_memory_interface_shape,
+    reserve_control_names, reserve_generated_name, validate_memory_interface_shape,
 };
+use super::{child_instance, control_channels};
 
 /// The widths flowing each way across one endpoint pair, accumulated while the
 /// graph is built and summed into a [`PlacementEdge`] at the end.
@@ -333,7 +333,7 @@ impl FloorGraphBuilder {
         global_anchor: Option<&str>,
         projection: Option<&FlatProjection>,
     ) -> Result<Vec<ControlNet>, GraphError> {
-        validate_control_names(
+        let aliases = reserve_control_names(
             top,
             memory,
             control,
@@ -343,12 +343,6 @@ impl FloorGraphBuilder {
         )?;
 
         let global_name = global_controller_instance_name().to_string();
-        if self.index.contains_key(&global_name) {
-            return Err(GraphError::GeneratedNameCollision {
-                generated: global_name,
-                existing: "placement vertex".to_string(),
-            });
-        }
         let global = self.vertices.len();
         self.vertices.push(Vertex {
             name: global_name.clone(),
@@ -366,29 +360,12 @@ impl FloorGraphBuilder {
             nmus: 0,
         });
         self.index.insert(global_name, global);
-        if control.has_s_axi_control {
-            self.co_located.push(CoLocatedInstance {
-                name: CONTROL_S_AXI_INSTANCE.to_string(),
+        self.co_located
+            .extend(aliases.into_iter().map(|name| CoLocatedInstance {
+                name,
                 host: global,
                 apart_from: None,
-            });
-        }
-        if let Some(projection) = projection {
-            for scope in projection.occurrences.iter().filter(|occurrence| {
-                occurrence.parent.is_some() && occurrence.flat_endpoint.is_none()
-            }) {
-                for name in [
-                    scope_controller_instance_name(&scope.global_name),
-                    local_controller_instance_name(&scope.global_name),
-                ] {
-                    self.co_located.push(CoLocatedInstance {
-                        name,
-                        host: global,
-                        apart_from: None,
-                    });
-                }
-            }
-        }
+            }));
 
         let mut nets = Vec::new();
         for (definition, canonical, endpoint_index, instance) in
@@ -406,31 +383,25 @@ impl FloorGraphBuilder {
             });
 
             let launch_width = control_launch_width(task, instance, &canonical)?;
-            self.add_control_net(
-                &mut nets,
-                &canonical,
-                ControlChannel::Launch,
-                global,
-                child,
-                launch_width,
-            )?;
-            self.add_control_net(
-                &mut nets,
-                &canonical,
-                ControlChannel::Reset,
-                global,
-                child,
-                1,
-            )?;
-            if instance.step >= 0 {
-                self.add_control_net(
-                    &mut nets,
-                    &canonical,
-                    ControlChannel::Completion,
-                    child,
-                    global,
-                    1,
-                )?;
+            for channel in control_channels(instance) {
+                let (src, dst, width) = match channel {
+                    ControlChannel::Launch => (global, child, launch_width),
+                    ControlChannel::Reset => (global, child, 1),
+                    ControlChannel::Completion => (child, global, 1),
+                };
+                self.add_placement_width(src, dst, width).ok_or_else(|| {
+                    GraphError::ControlWidthOverflow {
+                        instance: canonical.clone(),
+                        channel,
+                    }
+                })?;
+                nets.push(ControlNet {
+                    instance: canonical.clone(),
+                    channel,
+                    src,
+                    dst,
+                    width,
+                });
             }
         }
         Ok(nets)
@@ -476,32 +447,6 @@ impl FloorGraphBuilder {
         // wrapping in finish().
         entry.forward.checked_add(entry.reverse)?;
         Some(())
-    }
-
-    /// Append one control net, accumulating its placement-crossing width.
-    fn add_control_net(
-        &mut self,
-        nets: &mut Vec<ControlNet>,
-        instance: &str,
-        channel: ControlChannel,
-        src: usize,
-        dst: usize,
-        width: u32,
-    ) -> Result<(), GraphError> {
-        self.add_placement_width(src, dst, width).ok_or_else(|| {
-            GraphError::ControlWidthOverflow {
-                instance: instance.to_string(),
-                channel,
-            }
-        })?;
-        nets.push(ControlNet {
-            instance: instance.to_string(),
-            channel,
-            src,
-            dst,
-            width,
-        });
-        Ok(())
     }
 }
 

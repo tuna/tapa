@@ -10,10 +10,10 @@ use tapa_ir::transforms::FlatProjection;
 use tapa_ir::{
     async_mmap_bridge_instance_name, axi_pipeline_instance_name, control_pipeline_instance_name,
     global_controller_instance_name, local_controller_instance_name,
-    scope_controller_instance_name, AxiEndpoint, ControlChannel, TaskGraph,
+    scope_controller_instance_name, AxiEndpoint, TaskGraph,
 };
 
-use super::child_instance;
+use super::{child_instance, control_channels};
 use crate::graph::floor_graph::{
     CoLocatedInstance, ControlInterface, ExpectedMemoryEndpoint, GraphError, MemoryInterface,
     Vertex, CONTROL_S_AXI_INSTANCE,
@@ -38,15 +38,16 @@ pub(super) fn validate_sanitized_instance_names(top: &tapa_ir::Task) -> Result<(
     Ok(())
 }
 
-/// Reserve the generated distributed-control names against real RTL names.
-pub(super) fn validate_control_names(
+/// Reserve control names against the RTL, retaining the aliases placed
+/// with the global controller in their placement order.
+pub(super) fn reserve_control_names(
     top: &tapa_ir::Task,
     memory: &[MemoryInterface],
     control: ControlInterface,
     vertices: &[Vertex],
     co_located: &[CoLocatedInstance],
     projection: Option<&FlatProjection>,
-) -> Result<(), GraphError> {
+) -> Result<Vec<String>, GraphError> {
     let mut occupied = occupied_rtl_names(top, vertices, co_located)?;
     for interface in memory {
         reserve_axi_pipeline_names(&mut occupied, interface)?;
@@ -57,12 +58,14 @@ pub(super) fn validate_control_names(
         global_controller_instance_name().to_string(),
         "global controller",
     )?;
+    let mut aliases = Vec::new();
     if control.has_s_axi_control {
         reserve_generated_name(
             &mut occupied,
             CONTROL_S_AXI_INSTANCE.to_string(),
             "S-AXI control block",
         )?;
+        aliases.push(CONTROL_S_AXI_INSTANCE.to_string());
     }
     for (_, canonical, _, instance) in top.invocations().map(child_instance) {
         reserve_generated_name(
@@ -70,10 +73,7 @@ pub(super) fn validate_control_names(
             local_controller_instance_name(&canonical),
             format!("local controller for `{canonical}`"),
         )?;
-        let channels = [ControlChannel::Launch, ControlChannel::Reset]
-            .into_iter()
-            .chain((instance.step >= 0).then_some(ControlChannel::Completion));
-        for channel in channels {
+        for channel in control_channels(instance) {
             reserve_generated_name(
                 &mut occupied,
                 control_pipeline_instance_name(&canonical, channel),
@@ -93,13 +93,14 @@ pub(super) fn validate_control_names(
             ] {
                 reserve_generated_name(
                     &mut occupied,
-                    name,
+                    name.clone(),
                     format!("upper controller for `{}`", scope.global_name),
                 )?;
+                aliases.push(name);
             }
         }
     }
-    Ok(())
+    Ok(aliases)
 }
 
 /// Reserve the generated AXI pipeline instance names of one memory interface.
