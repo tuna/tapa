@@ -288,7 +288,7 @@ pub fn flatten_with_origins(graph: &TaskGraph) -> Result<FlatProjection, Transfo
         |task, (_, names, _)| lift_fifos(task, names, &mut top.fifos),
     )?;
 
-    backfill_endpoints(&top.tasks, &mut top.fifos);
+    backfill_endpoints(&mut top);
     new_tasks.insert(top_name.clone(), top);
 
     Ok(FlatProjection {
@@ -337,12 +337,11 @@ pub(crate) fn inline_uppers(
     // An earlier caller inlines the original definition. A later
     // caller sees its already expanded children. Preserve that ordering
     // without expanding owners only ever used in their original form.
+    let selected = |name: &String| inline.get(name.as_str()).copied();
     let mut last_caller = BTreeMap::new();
-    for (&parent, &task) in live {
-        for child in task.children() {
-            if inline.contains(child.as_str()) {
-                last_caller.insert(child.as_str(), parent);
-            }
+    for (&parent, task) in live {
+        for child in task.children().filter_map(selected) {
+            last_caller.insert(child, parent);
         }
     }
     let mut tasks = BTreeMap::new();
@@ -352,23 +351,20 @@ pub(crate) fn inline_uppers(
         }
         let mut owner = definition.clone();
         owner.tasks.retain(|_, calls| !calls.is_empty());
-        let mut changed = false;
-        while let Some(&child) = owner
-            .tasks
-            .keys()
-            .find_map(|name| inline.get(name.as_str()))
-        {
-            let def = tasks.get(child).unwrap_or_else(|| &graph.tasks[child]);
-            expand(name, &mut owner, child, def)?;
-            changed = true;
-            // Any caller lifting this reference indirectly must have
-            // processed it before the last direct caller.
-            if last_caller.get(child) == Some(&name) {
-                tasks.remove(child);
+        // Always expand the first eligible child, including newly lifted
+        // children, without rescanning retained siblings.
+        let mut pending = BTreeSet::from_iter(owner.children().filter_map(selected));
+        if !pending.is_empty() {
+            while let Some(child) = pending.pop_first() {
+                let def = tasks.get(child).unwrap_or_else(|| &graph.tasks[child]);
+                pending.extend(def.children().filter_map(selected));
+                expand(name, &mut owner, child, def)?;
+                // Indirect references were lifted before the last direct caller.
+                if last_caller.get(child) == Some(&name) {
+                    tasks.remove(child);
+                }
             }
-        }
-        if changed {
-            backfill_endpoints(&owner.tasks, &mut owner.fifos);
+            backfill_endpoints(&mut owner);
         }
         tasks.insert(name.to_owned(), owner);
     }
@@ -500,33 +496,29 @@ fn offset_array_binding(bound: &str, offset: u32) -> Result<String, TransformErr
     Ok(format!("{base}[{channel}]{suffix}"))
 }
 
-/// Index the first binding of each stream end in task, instance and
-/// argument order. Only internal ends need a new instance index.
-fn backfill_endpoints(
-    instances: &BTreeMap<String, Vec<TaskInstance>>,
-    fifos: &mut BTreeMap<String, InterconnectDefinition>,
-) {
-    let mut producers = BTreeMap::new();
-    let mut consumers = BTreeMap::new();
-    for (task, invocations) in instances {
-        for (index, instance) in invocations.iter().enumerate() {
-            for (name, role) in instance.args.values().filter_map(Arg::stream_endpoint) {
-                let endpoints = role.select(&mut producers, &mut consumers);
-                endpoints.entry(name).or_insert_with(|| {
-                    EndpointRef(
-                        task.clone(),
-                        u32::try_from(index).expect("instance count fits u32"),
-                    )
-                });
-            }
+/// Rebind only declared internal ends, once, in argument order.
+/// An end with no surviving binding becomes external.
+fn backfill_endpoints(owner: &mut Task) {
+    let mut fifos = std::mem::take(&mut owner.fifos);
+    let mut slots = BTreeMap::new();
+    for (name, fifo) in &mut fifos {
+        let producer = fifo.produced_by.take().map(|_| &mut fifo.produced_by);
+        let consumer = fifo.consumed_by.take().map(|_| &mut fifo.consumed_by);
+        slots.insert(name.as_str(), (producer, consumer));
+    }
+    for ((task, index, _), _, arg) in owner.arguments() {
+        let Some((name, role)) = arg.stream_endpoint() else {
+            continue;
+        };
+        if let Some(slot) = slots
+            .get_mut(name)
+            .and_then(|(p, c)| role.select(p, c).take())
+        {
+            *slot = Some(EndpointRef(
+                task.to_owned(),
+                u32::try_from(index).expect("instance count fits u32"),
+            ));
         }
     }
-    for (name, fifo) in fifos {
-        if fifo.produced_by.is_some() {
-            fifo.produced_by = producers.remove(name.as_str());
-        }
-        if fifo.consumed_by.is_some() {
-            fifo.consumed_by = consumers.remove(name.as_str());
-        }
-    }
+    owner.fifos = fifos;
 }
