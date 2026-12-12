@@ -22,6 +22,12 @@ pub const HANDSHAKE: [&str; 4] = [
     HANDSHAKE_READY,
 ];
 
+/// Controller interfaces declare ready before idle.
+pub const CONTROLLER_HANDSHAKE: [&str; 4] = {
+    let [start, done, idle, ready] = HANDSHAKE;
+    [start, done, ready, idle]
+};
+
 pub fn task_handshake() -> impl Iterator<Item = &'static str> {
     [HANDSHAKE_CLK, HANDSHAKE_RST_N]
         .into_iter()
@@ -127,17 +133,18 @@ impl InstanceSignals {
     }
 
     /// A detached child holds start until ready. Nothing waits for it to finish.
-    fn uses(&self, pin: &str) -> bool {
-        !self.is_autorun || matches!(pin, HANDSHAKE_START | HANDSHAKE_READY)
-    }
-
-    pub fn handshake(&self) -> impl Iterator<Item = &'static str> + '_ {
-        HANDSHAKE.into_iter().filter(|pin| self.uses(pin))
+    pub fn handshake(&self) -> &'static [&'static str] {
+        if self.is_autorun {
+            &[HANDSHAKE_START, HANDSHAKE_READY]
+        } else {
+            &HANDSHAKE
+        }
     }
 
     pub fn instance_portargs(&self) -> impl Iterator<Item = PortArg> + '_ {
         self.handshake()
-            .map(|pin| PortArg::new(pin, self.expr(pin)))
+            .iter()
+            .map(|&pin| PortArg::new(pin, self.expr(pin)))
     }
 
     /// The FSM lists the start and ready pair before completion inputs.
@@ -150,7 +157,7 @@ impl InstanceSignals {
             (HANDSHAKE_IDLE, Input),
         ]
         .into_iter()
-        .filter(|(pin, _)| self.uses(pin))
+        .filter(|(pin, _)| self.handshake().contains(pin))
         .map(|(pin, direction)| Port::new(self.name(pin), direction, None))
     }
 }

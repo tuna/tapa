@@ -15,7 +15,7 @@ use tapa_rtl::port::{Direction, Port, Width};
 use tapa_rtl::VerilogModule;
 
 use crate::error::CodegenError;
-use crate::instance_signals::{task_handshake, HANDSHAKE};
+use crate::instance_signals::{task_handshake, CONTROLLER_HANDSHAKE};
 use crate::passes::async_mmap;
 
 /// Input streams carry a second FIFO interface for peek. An output's
@@ -111,7 +111,7 @@ fn handshake_port(pin: &str) -> Port {
 
 /// The local controller declares ready before idle.
 pub fn fsm_shell(name: &str) -> Result<MutableModule, CodegenError> {
-    let [start, done, idle, ready] = HANDSHAKE;
+    let [start, done, ready, idle] = CONTROLLER_HANDSHAKE;
     let ports = [HANDSHAKE_CLK, HANDSHAKE_RST_N, start, done, ready, idle];
     shell(name, &ports.map(handshake_port))
 }

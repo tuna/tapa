@@ -70,7 +70,9 @@ pub fn generate_child_signals(
         let name = instance.canonical_name(child_name, idx);
         let local;
         let sig = match control {
-            TaskControl::Distributed(plan) => (*plan).signals(&name)?,
+            TaskControl::Distributed(plan) => {
+                (*plan).instantiate_child(stage.modules.get_mut(task_name), &name)?
+            }
             TaskControl::Local(_) => {
                 local = InstanceSignals::for_invocation(&name, instance, &inputs.wire_prefix);
                 &local
@@ -82,8 +84,19 @@ pub fn generate_child_signals(
             sig,
             args: &instance.args,
         };
+        if !sig.is_autorun {
+            stage.is_done_signals.push(sig.is_done_name());
+        }
+        if let TaskControl::Local(fsm) = control {
+            wire_local_child(&mut stage, fsm, &inst)?;
+        }
         let memory = bindings.remove(name.as_ref()).unwrap_or_default();
-        wire_child_instance(&mut stage, control, &inst, &memory)?;
+        add_child_instance(
+            &mut stage,
+            &inst,
+            &memory,
+            matches!(control, TaskControl::Distributed(_)),
+        );
     }
 
     if let TaskControl::Local(fsm) = control {
@@ -110,62 +123,30 @@ pub fn generate_child_signals(
     Ok(stage.is_done_signals)
 }
 
-/// Wire one child instance: handshake, FSM logic, pipelines, mmap, instance.
-fn wire_child_instance(
+/// The local FSM owns the child handshake and the scalar/offset stages.
+fn wire_local_child(
     stage: &mut ChildStageCtx<'_>,
-    control: &mut TaskControl<'_>,
+    fsm: &mut MutableModule,
     inst: &ChildInstance<'_>,
-    mmaps: &ChildMmaps<'_>,
 ) -> Result<(), crate::error::CodegenError> {
     let sig = inst.sig;
-    let distributed = matches!(control, TaskControl::Distributed(_));
-    if !sig.is_autorun {
-        stage.is_done_signals.push(sig.is_done_name());
-    }
     if let Some(parent) = stage.modules.get_mut(stage.task_name) {
-        declare_parent_handshake_wires(parent, sig, distributed);
-        if let TaskControl::Distributed(plan) = control {
-            plan.instantiate_child(parent, inst.logical_inst_name)?;
+        if sig.is_autorun {
+            for pin in sig.handshake() {
+                parent.add_signal(Signal::new(sig.name(pin), Wire, None))?;
+            }
+        } else {
+            for signal in sig.all_signals() {
+                parent.add_signal(signal)?;
+            }
         }
     }
-    if let TaskControl::Local(fsm) = control {
-        for port in sig.fsm_ports() {
-            stage.forward(fsm, port)?;
-        }
-        if !sig.is_autorun {
-            stage.forward(fsm, Port::new(sig.is_done_name(), Direction::Output, None))?;
-        }
-        add_fsm_control_logic(fsm, sig)?;
-        pipeline_instance_signals(stage, fsm, inst)?;
-    }
-    add_child_instance(stage, inst, mmaps, distributed);
-    Ok(())
-}
-
-/// Declare the parent-side handshake wires for one child instance.
-fn declare_parent_handshake_wires(
-    mm: &mut MutableModule,
-    sig: &InstanceSignals,
-    distributed: bool,
-) {
-    if !distributed && !sig.is_autorun {
-        for signal in sig.all_signals() {
-            let _ = mm.add_signal(signal);
-        }
-        return;
-    }
-    for pin in sig.handshake() {
-        let _ = mm.add_signal(Signal::new(sig.name(pin), Wire, None));
+    for port in sig.fsm_ports() {
+        stage.forward(fsm, port)?;
     }
     if !sig.is_autorun {
-        let _ = mm.add_signal(Signal::new(sig.is_done_name(), Wire, None));
+        stage.forward(fsm, Port::new(sig.is_done_name(), Direction::Output, None))?;
     }
-}
-
-fn add_fsm_control_logic(
-    fsm: &mut MutableModule,
-    sig: &InstanceSignals,
-) -> Result<(), tapa_rtl::BuilderError> {
     for signal in sig.all_signals() {
         fsm.add_signal(signal)?;
     }
@@ -180,15 +161,7 @@ fn add_fsm_control_logic(
         fsm.add_assign(generate_start_assign(sig));
         fsm.add_assign(generate_is_done_assign(sig));
     }
-    Ok(())
-}
-
-/// Register each control value for one cycle in the FSM module.
-fn pipeline_instance_signals(
-    stage: &mut ChildStageCtx<'_>,
-    fsm: &mut MutableModule,
-    inst: &ChildInstance<'_>,
-) -> Result<(), crate::error::CodegenError> {
+    // Register each control value for one cycle in the FSM module.
     let child = stage.design.tasks.get(inst.child_name);
     let source = ControlSource::Parent(stage.mmap_conns);
     for (port, arg) in inst.args {
@@ -216,7 +189,7 @@ fn add_pipeline_stage(
     let input = signals.private_name(format!("{output}_in"));
     let register = signals.private_name(format!("{output}_reg"));
     if let Some(mm) = stage.modules.get_mut(stage.task_name) {
-        let _ = mm.add_signal(Signal::new(output, Wire, width.clone()));
+        mm.add_signal(Signal::new(output, Wire, width.clone()))?;
     }
     for (name, direction) in [
         (input.as_str(), Direction::Input),
@@ -238,29 +211,16 @@ fn add_pipeline_stage(
     Ok(())
 }
 
-/// Compute the child-local reset and the async-bridge reset for one instance.
-///
-/// Takes the presence of a distributed control plan rather than the plan
-/// itself: presence is all the choice depends on, and a plan can only be
-/// built from a floorplan, which would put a whole pipeline behind a
-/// two-branch decision.
+/// A floorplanned async bridge shares its child's routed reset.
 fn instance_reset_exprs(distributed_control: bool, logical_inst_name: &str) -> (Expr, Expr) {
-    let reset_n = if distributed_control {
-        Expr::ident(
+    if distributed_control {
+        let reset_n = Expr::ident(
             distributed_control::DistributedControlPlan::child_reset_name(logical_inst_name),
-        )
+        );
+        (reset_n.clone(), Expr::logical_not(reset_n))
     } else {
-        Expr::ident(HANDSHAKE_RST_N)
-    };
-    // A floorplanned async bridge is co-located with its child, so the
-    // routed child reset is also its physically local reset;
-    // non-floorplanned builds use the parent reset.
-    let bridge_reset = if distributed_control {
-        Expr::logical_not(reset_n.clone())
-    } else {
-        Expr::ident(HANDSHAKE_RST)
-    };
-    (reset_n, bridge_reset)
+        (Expr::ident(HANDSHAKE_RST_N), Expr::ident(HANDSHAKE_RST))
+    }
 }
 
 /// Build the child module instance and add it to the parent task module.

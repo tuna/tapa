@@ -1,6 +1,6 @@
 //! Validation and RTL wiring for floorplanned distributed control.
 
-use std::collections::{btree_map::Entry, BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet};
 
 use tapa_ir::floorplan::FloorplanResult;
 use tapa_ir::transforms::{FlatProjection, OccurrenceId};
@@ -13,18 +13,16 @@ use tapa_protocol::{
     HANDSHAKE_CLK, HANDSHAKE_DONE, HANDSHAKE_IDLE, HANDSHAKE_READY, HANDSHAKE_RST_N,
     HANDSHAKE_START,
 };
-use tapa_rtl::builder::{
-    AlwaysBlock, ContinuousAssign, Expr, ModuleInstance, ParamArg, PortArg, Statement,
-};
+use tapa_rtl::builder::{AlwaysBlock, Expr, ModuleInstance, ParamArg, PortArg, Statement};
 use tapa_rtl::module::sanitize_identifier_name;
 use tapa_rtl::mutation::MutableModule;
 use tapa_rtl::port::Width;
-use tapa_rtl::signal::Signal;
 use tapa_rtl::signal::SignalKind::{Reg, Wire};
+use tapa_rtl::signal::{Signal, SignalKind};
 
 use super::{invalid_floorplan, passthrough, route_endpoints, ControlSource, Slot};
 use crate::error::CodegenError;
-use crate::instance_signals::InstanceSignals;
+use crate::instance_signals::{InstanceSignals, CONTROLLER_HANDSHAKE};
 use crate::rtl_state::{MMapConnection, TopologyWithRtl};
 
 const CHILDREN_DONE: &str = "__tapa_control_children_done";
@@ -76,8 +74,7 @@ struct PayloadField {
 
 #[derive(Debug)]
 struct ChildControlPlan {
-    owner: Option<String>,
-    is_scope: bool,
+    owner: Option<OccurrenceId>,
     signals: InstanceSignals,
     launch_width: u32,
     payload: Vec<PayloadField>,
@@ -89,7 +86,7 @@ struct ChildControlPlan {
 
 #[derive(Debug)]
 struct ScopeControlPlan {
-    instance: String,
+    child: ChildControlPlan,
     completion_signals: Vec<String>,
 }
 
@@ -101,7 +98,7 @@ struct ScopeControlPlan {
 #[derive(Debug)]
 pub struct DistributedControlPlan {
     children: BTreeMap<String, ChildControlPlan>,
-    scopes: Vec<ScopeControlPlan>,
+    scopes: BTreeMap<OccurrenceId, ScopeControlPlan>,
     root_completion_signals: Option<Vec<String>>,
     /// The `drained` nets of the top's output rings: the root is done only
     /// once each holds, but a drained ring is also the idle state, so they
@@ -113,13 +110,13 @@ pub struct DistributedControlPlan {
 impl DistributedControlPlan {
     pub(super) fn from_floorplan(
         state: &TopologyWithRtl,
-        task_name: &str,
+        physical: PhysicalChildren<'_>,
         mmap_connections: &BTreeMap<String, MMapConnection>,
         wire_prefix: &str,
     ) -> Result<Option<Self>, CodegenError> {
         let Some(floorplan) = state.floorplan.as_ref() else {
             return if state.flat_projection.is_some() {
-                Self::from_topology(state, mmap_connections, wire_prefix).map(Some)
+                Self::from_topology(state, physical, mmap_connections, wire_prefix).map(Some)
             } else {
                 Ok(None)
             };
@@ -141,9 +138,10 @@ impl DistributedControlPlan {
             }
             return Ok(None);
         };
-        if task_name != state.design.top || !state.supports_distributed_control() {
+        if !state.supports_distributed_control() {
             return Err(invalid_floorplan(format!(
-                "global controller placement cannot be realized for task `{task_name}`",
+                "global controller placement cannot be realized for task `{}`",
+                state.design.top,
             )));
         }
 
@@ -154,7 +152,7 @@ impl DistributedControlPlan {
             ))
         })?;
 
-        let mut plan = Self::from_topology(state, mmap_connections, wire_prefix)?;
+        let mut plan = Self::from_topology(state, physical, mmap_connections, wire_prefix)?;
         let (mut planned_routes, max_data_latency) =
             collect_control_routes(floorplan, &plan.children)?;
         let (flush_cycles, max_reset_latency) = route_children(
@@ -180,36 +178,17 @@ impl DistributedControlPlan {
     /// Physical routes supply only the pipeline depths.
     fn from_topology(
         state: &TopologyWithRtl,
+        mut physical: PhysicalChildren<'_>,
         mmap_connections: &BTreeMap<String, MMapConnection>,
         wire_prefix: &str,
     ) -> Result<Self, CodegenError> {
         let mut plan = Self {
             children: BTreeMap::new(),
-            scopes: Vec::new(),
+            scopes: BTreeMap::new(),
             root_completion_signals: None,
             drained_signals: drained_signals(state),
             flush_cycles: 0,
         };
-        let task = state
-            .data_design()
-            .tasks
-            .get(&state.design.top)
-            .ok_or_else(|| CodegenError::TaskNotFound(state.design.top.clone()))?;
-        let mut physical = PhysicalChildren::new();
-        for (definition, index, invocation) in task.invocations() {
-            let instance = invocation.canonical_name(definition, index).into_owned();
-            match physical.entry(instance) {
-                Entry::Vacant(entry) => {
-                    entry.insert((definition, invocation));
-                }
-                Entry::Occupied(entry) => {
-                    return Err(invalid_floorplan(format!(
-                        "flattened child instance `{}` is not unique",
-                        entry.key()
-                    )));
-                }
-            }
-        }
         if let Some(projection) = &state.flat_projection {
             plan.retain_scopes(
                 state,
@@ -243,7 +222,7 @@ impl DistributedControlPlan {
         wire_prefix: &str,
     ) -> Result<(), CodegenError> {
         validate_scope_inventory(state, projection)?;
-        let mut completions = BTreeMap::<OccurrenceId, Vec<String>>::new();
+        let mut root = Vec::new();
         for (index, occurrence) in projection.occurrences.iter().enumerate().skip(1) {
             let id = OccurrenceId(index);
             let invocation = projection
@@ -252,8 +231,7 @@ impl DistributedControlPlan {
                     invalid_floorplan("flat projection has an unresolved original invocation")
                 })?;
             let parent = occurrence.parent.expect("non-root occurrence has an owner");
-            let owner = (parent != OccurrenceId(0))
-                .then(|| projection.occurrences[parent.0].global_name.clone());
+            let owner = (parent != OccurrenceId(0)).then_some(parent);
             let instance = &occurrence.global_name;
             let is_scope = occurrence.flat_endpoint.is_none();
             if is_scope {
@@ -273,14 +251,26 @@ impl DistributedControlPlan {
                     flat_invocation,
                 )?;
             }
-            let source = match owner.as_deref() {
-                None => ControlSource::Parent(mmap_connections),
-                Some(instance) => ControlSource::Scope {
-                    instance: self.signals(instance)?.wire_base(),
-                    task: projection
-                        .source_task(&state.design, parent)
-                        .expect("resolved invocation has an owner task"),
-                },
+            // Projection order is parent first. The owner supplies both the
+            // forwarding registers and the controller that waits for this child.
+            let (source, completions) = match owner {
+                None => (ControlSource::Parent(mmap_connections), &mut root),
+                Some(id) => {
+                    let scope = self.scopes.get_mut(&id).ok_or_else(|| {
+                        invalid_floorplan(format!(
+                            "generated child `{instance}` has no control owner"
+                        ))
+                    })?;
+                    (
+                        ControlSource::Scope {
+                            instance: scope.child.signals.wire_base(),
+                            task: projection
+                                .source_task(&state.design, id)
+                                .expect("resolved invocation has an owner task"),
+                        },
+                        &mut scope.completion_signals,
+                    )
+                }
             };
             let mut child = build_child_plan(
                 state,
@@ -291,60 +281,73 @@ impl DistributedControlPlan {
                 wire_prefix,
             )?;
             if !child.signals.is_autorun {
-                completions
-                    .entry(parent)
-                    .or_default()
-                    .push(child.signals.is_done_name());
+                completions.push(child.signals.is_done_name());
             }
             child.owner = owner;
-            child.is_scope = is_scope;
-            self.children.insert(instance.clone(), child);
-        }
-        for (index, scope) in projection.occurrences.iter().enumerate().skip(1) {
-            if scope.flat_endpoint.is_none() {
-                self.scopes.push(ScopeControlPlan {
-                    instance: scope.global_name.clone(),
-                    completion_signals: completions
-                        .remove(&OccurrenceId(index))
-                        .unwrap_or_default(),
-                });
+            if is_scope {
+                self.scopes.insert(
+                    id,
+                    ScopeControlPlan {
+                        child,
+                        completion_signals: Vec::new(),
+                    },
+                );
+            } else {
+                self.children.insert(instance.clone(), child);
             }
         }
-        self.root_completion_signals =
-            Some(completions.remove(&OccurrenceId(0)).unwrap_or_default());
+        self.root_completion_signals = Some(root);
         Ok(())
     }
 
-    pub(super) fn signals(&self, logical_instance: &str) -> Result<&InstanceSignals, CodegenError> {
-        self.children
-            .get(logical_instance)
-            .map(|child| &child.signals)
-            .ok_or_else(|| {
-                invalid_floorplan(format!(
-                    "generated child `{logical_instance}` has no control plan",
-                ))
-            })
+    pub(super) fn instantiate_child(
+        &self,
+        module: Option<&mut MutableModule>,
+        instance: &str,
+    ) -> Result<&InstanceSignals, CodegenError> {
+        let child = self.children.get(instance).ok_or_else(|| {
+            invalid_floorplan(format!("generated child `{instance}` has no control plan"))
+        })?;
+        if let Some(module) = module {
+            self.instantiate(module, child, Wire)?;
+        }
+        Ok(&child.signals)
     }
 
     pub(super) fn child_reset_name(instance: &str) -> String {
         format!("{}__reset_n", control_wire_prefix(instance))
     }
 
-    #[allow(
-        clippy::too_many_lines,
-        reason = "child control wiring is kept together so bundle slices remain auditable"
-    )]
-    pub(super) fn instantiate_child(
+    fn instantiate(
         &self,
         module: &mut MutableModule,
-        logical_instance: &str,
+        child: &ChildControlPlan,
+        payload_kind: SignalKind,
     ) -> Result<(), CodegenError> {
-        let child = &self.children[logical_instance];
+        use ControlChannel::{Completion, Launch, Reset};
+
+        let owner = child
+            .owner
+            .map(|id| self.scopes[&id].child.signals.instance_name());
         let signals = &child.signals;
-        let prefix = control_wire_prefix(logical_instance);
+        let instance = signals.instance_name();
+        // A scope exposes its full controller handshake even when detached.
+        let pins = if payload_kind == Reg {
+            &CONTROLLER_HANDSHAKE
+        } else {
+            signals.handshake()
+        };
+        for pin in pins {
+            module.add_signal(Signal::new(signals.name(pin), Wire, None))?;
+        }
+        if !signals.is_autorun {
+            module.add_signal(Signal::new(signals.is_done_name(), Wire, None))?;
+        }
+
+        let prefix = control_wire_prefix(instance);
         let launch_input = format!("{prefix}__launch_input");
         let launch_output = format!("{prefix}__launch_output");
-        let reset_n = Self::child_reset_name(logical_instance);
+        let reset_n = Self::child_reset_name(instance);
         let local_completion = format!("{prefix}__local_completion");
 
         for name in [&launch_input, &launch_output] {
@@ -364,34 +367,21 @@ impl DistributedControlPlan {
             launch_fields.push(Expr::ident(sized));
         }
         if !signals.is_autorun {
-            launch_fields.push(Expr::ident(scope_signal(child.owner.as_deref(), "release")));
+            launch_fields.push(Expr::ident(scope_signal(owner, "release")));
         }
-        launch_fields.push(Expr::ident(scope_signal(child.owner.as_deref(), "start")));
+        launch_fields.push(Expr::ident(scope_signal(owner, "start")));
         module.drive(&launch_input, concat_or_scalar(launch_fields));
 
-        instantiate_or_connect_pipeline(
-            module,
-            logical_instance,
-            ControlChannel::Launch,
-            child.launch_reset_body_level,
-            child.launch_width,
-            Expr::ident(&launch_input),
-            Expr::ident(&launch_output),
-        );
-        instantiate_or_connect_pipeline(
-            module,
-            logical_instance,
-            ControlChannel::Reset,
-            child.launch_reset_body_level,
-            1,
-            Expr::ident(HANDSHAKE_RST_N),
-            Expr::ident(&reset_n),
-        );
+        child.connect(module, Launch, &launch_input, &launch_output);
+        child.connect(module, Reset, HANDSHAKE_RST_N, &reset_n);
 
-        let kind = if child.is_scope { Reg } else { Wire };
         for field in &child.payload {
-            module.add_signal(Signal::new(&field.output, kind, Width::bits(field.width)))?;
-            if child.is_scope {
+            module.add_signal(Signal::new(
+                &field.output,
+                payload_kind,
+                Width::bits(field.width),
+            ))?;
+            if payload_kind == Reg {
                 module.add_always(AlwaysBlock::posedge(
                     HANDSHAKE_CLK,
                     vec![Statement::NonblockingAssign {
@@ -407,55 +397,13 @@ impl DistributedControlPlan {
             }
         }
 
-        let launch_start = if child.launch_width == 1 {
-            Expr::ident(&launch_output)
-        } else {
-            Expr::index(Expr::ident(&launch_output), Expr::int(0))
-        };
-        let launch_release = if signals.is_autorun {
-            Expr::lit("1'b0")
-        } else {
-            Expr::index(Expr::ident(&launch_output), Expr::int(1))
-        };
-        let tie_low_if_autorun = |pin| {
-            if signals.is_autorun {
-                Expr::lit("1'b0")
-            } else {
-                signals.expr(pin)
-            }
-        };
-        // A detached child's start is held until it takes it with ready.
-        let child_done = tie_low_if_autorun(HANDSHAKE_DONE);
-        let child_ready = signals.expr(HANDSHAKE_READY);
-        let child_idle = tie_low_if_autorun(HANDSHAKE_IDLE);
-        module.add_instance(
-            ModuleInstance::new(
-                "tapa_local_controller",
-                local_controller_instance_name(logical_instance),
-            )
-            .with_params(vec![ParamArg::int("AUTORUN", signals.is_autorun)])
-            .with_ports(vec![
-                passthrough(HANDSHAKE_CLK),
-                PortArg::signal("reset_n", &reset_n),
-                PortArg::new("launch_start", launch_start),
-                PortArg::new("launch_release", launch_release),
-                PortArg::new("child_done", child_done),
-                PortArg::new("child_ready", child_ready),
-                PortArg::new("child_idle", child_idle),
-                PortArg::new("child_start", signals.expr(HANDSHAKE_START)),
-                PortArg::signal("completion", &local_completion),
-            ]),
-        );
-
+        module.add_instance(child.controller(&launch_output, &reset_n, &local_completion));
         if !signals.is_autorun {
-            instantiate_or_connect_pipeline(
+            child.connect(
                 module,
-                logical_instance,
-                ControlChannel::Completion,
-                child.completion_body_level,
-                1,
-                Expr::ident(&local_completion),
-                Expr::ident(signals.is_done_name()),
+                Completion,
+                &local_completion,
+                &signals.is_done_name(),
             );
         }
         Ok(())
@@ -466,26 +414,11 @@ impl DistributedControlPlan {
         module: &mut MutableModule,
         completion_signals: &[String],
     ) -> Result<(), CodegenError> {
-        for scope in &self.scopes {
-            let child = &self.children[&scope.instance];
-            let signals = &child.signals;
-            // The controller for a retained scope exposes the whole handshake,
-            // even if its parent does not wait for it.
-            for pin in [
-                HANDSHAKE_START,
-                HANDSHAKE_DONE,
-                HANDSHAKE_READY,
-                HANDSHAKE_IDLE,
-            ] {
-                module.add_signal(Signal::new(signals.name(pin), Wire, None))?;
-            }
-            if !signals.is_autorun {
-                module.add_signal(Signal::new(signals.is_done_name(), Wire, None))?;
-            }
-            self.instantiate_child(module, &scope.instance)?;
+        for scope in self.scopes.values() {
+            self.instantiate(module, &scope.child, Reg)?;
             self.instantiate_controller(
                 module,
-                Some((&scope.instance, signals)),
+                Some(&scope.child.signals),
                 &scope.completion_signals,
             )?;
         }
@@ -501,10 +434,10 @@ impl DistributedControlPlan {
     fn instantiate_controller(
         &self,
         module: &mut MutableModule,
-        scope: Option<(&str, &InstanceSignals)>,
+        scope: Option<&InstanceSignals>,
         completions: &[String],
     ) -> Result<(), CodegenError> {
-        let owner = scope.map(|(instance, _)| instance);
+        let owner = scope.map(InstanceSignals::instance_name);
         let start = scope_signal(owner, "start");
         let release = scope_signal(owner, "release");
         module.add_signal(Signal::new(&start, Wire, None))?;
@@ -534,7 +467,7 @@ impl DistributedControlPlan {
             )
         };
         let handshake = |pin| {
-            let signal = scope.map_or_else(|| Expr::ident(pin), |(_, signals)| signals.expr(pin));
+            let signal = scope.map_or_else(|| Expr::ident(pin), |signals| signals.expr(pin));
             PortArg::new(pin, signal)
         };
         module.add_instance(controller.with_ports(vec![
@@ -626,7 +559,7 @@ fn collect_control_routes<'a>(
             max_data_latency = max_data_latency.max(latency);
             continue;
         };
-        if children.get(instance).is_none_or(|child| child.is_scope) {
+        if !children.contains_key(instance) {
             return Err(invalid_floorplan(format!(
                 "control route names unknown child instance `{instance}`",
             )));
@@ -661,9 +594,6 @@ fn route_children<'a>(
     let mut flush_cycles = 0;
     let mut max_reset_latency = 0;
     for (instance, child) in children {
-        if child.is_scope {
-            continue;
-        }
         let child_slot = child_placement_slot(floorplan, instance)?;
         let mut take = |channel| {
             let route = planned_routes.remove(&(instance.as_str(), channel));
@@ -855,7 +785,6 @@ fn build_child_plan(
     }
     Ok(ChildControlPlan {
         owner: None,
-        is_scope: false,
         signals,
         launch_width: next_lsb,
         payload: fields,
@@ -894,33 +823,72 @@ fn resolve_scalar_width(
     Ok(topology_width)
 }
 
-fn instantiate_or_connect_pipeline(
-    module: &mut tapa_rtl::mutation::MutableModule,
-    instance: &str,
-    channel: ControlChannel,
-    body_level: Option<u32>,
-    width: u32,
-    input: Expr,
-    output: Expr,
-) {
-    if let Some(body_level) = body_level {
-        module.add_instance(
-            ModuleInstance::new(
-                "tapa_control_pipeline",
-                control_pipeline_instance_name(instance, channel),
-            )
-            .with_params(vec![
-                ParamArg::int("WIDTH", width),
-                ParamArg::int("BODY_LEVEL", body_level),
-            ])
+impl ChildControlPlan {
+    /// Detached children hold start until ready. Only joined children
+    /// consume release and report done and idle.
+    fn controller(&self, launch: &str, reset_n: &str, completion: &str) -> ModuleInstance {
+        let signals = &self.signals;
+        let start = if self.launch_width == 1 {
+            Expr::ident(launch)
+        } else {
+            Expr::index(Expr::ident(launch), Expr::int(0))
+        };
+        let joined = |value| {
+            if signals.is_autorun {
+                Expr::lit("1'b0")
+            } else {
+                value
+            }
+        };
+        let name = local_controller_instance_name(signals.instance_name());
+        ModuleInstance::new("tapa_local_controller", name)
+            .with_params(vec![ParamArg::int("AUTORUN", signals.is_autorun)])
             .with_ports(vec![
-                PortArg::signal("clk", HANDSHAKE_CLK),
-                PortArg::new("in_data", input),
-                PortArg::new("out_data", output),
-            ]),
+                passthrough(HANDSHAKE_CLK),
+                PortArg::signal("reset_n", reset_n),
+                PortArg::new("launch_start", start),
+                PortArg::new(
+                    "launch_release",
+                    joined(Expr::index(Expr::ident(launch), Expr::int(1))),
+                ),
+                PortArg::new("child_done", joined(signals.expr(HANDSHAKE_DONE))),
+                PortArg::new("child_ready", signals.expr(HANDSHAKE_READY)),
+                PortArg::new("child_idle", joined(signals.expr(HANDSHAKE_IDLE))),
+                PortArg::new("child_start", signals.expr(HANDSHAKE_START)),
+                PortArg::signal("completion", completion),
+            ])
+    }
+
+    /// Launch and reset take the same path. Completion travels back alone.
+    fn connect(
+        &self,
+        module: &mut MutableModule,
+        channel: ControlChannel,
+        input: &str,
+        output: &str,
+    ) {
+        let (level, width) = match channel {
+            ControlChannel::Launch => (self.launch_reset_body_level, self.launch_width),
+            ControlChannel::Reset => (self.launch_reset_body_level, 1),
+            ControlChannel::Completion => (self.completion_body_level, 1),
+        };
+        let Some(level) = level else {
+            module.drive(output, Expr::ident(input));
+            return;
+        };
+        let name = control_pipeline_instance_name(self.signals.instance_name(), channel);
+        module.add_instance(
+            ModuleInstance::new("tapa_control_pipeline", name)
+                .with_params(vec![
+                    ParamArg::int("WIDTH", width),
+                    ParamArg::int("BODY_LEVEL", level),
+                ])
+                .with_ports(vec![
+                    PortArg::signal("clk", HANDSHAKE_CLK),
+                    PortArg::signal("in_data", input),
+                    PortArg::signal("out_data", output),
+                ]),
         );
-    } else {
-        module.add_assign(ContinuousAssign::new(output, input));
     }
 }
 

@@ -17,7 +17,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use tapa_ir::floorplan::Slot;
 use tapa_ir::{Arg, ArgSource, Design, MemoryGeometry, Task};
 use tapa_rtl::builder::{Expr, PortArg};
-use tapa_rtl::module::sanitize_array_name;
+use tapa_rtl::module::{sanitize_array_name, sanitize_identifier_name};
 use tapa_rtl::mutation::MutableModule;
 use tapa_rtl::VerilogModule;
 
@@ -88,11 +88,14 @@ impl TaskStageInputs {
         let is_top_task = task_name == state.design.top;
 
         let task = &state.data_design().tasks[task_name];
+        // Reject colliding RTL identifiers and keep each invocation under
+        // its original name for the floorplan and controller.
         let mut instance_names = BTreeMap::new();
         for (child_name, index, instance) in task.invocations() {
             let logical_name = instance.canonical_name(child_name, index);
-            let rtl_name = tapa_rtl::module::sanitize_identifier_name(&logical_name);
-            if let Some(previous) = instance_names.insert(rtl_name.clone(), logical_name.clone()) {
+            let rtl_name = sanitize_identifier_name(&logical_name);
+            let binding = (logical_name.to_string(), (child_name, instance));
+            if let Some((previous, _)) = instance_names.insert(rtl_name.clone(), binding) {
                 return Err(CodegenError::InvalidChildInstanceNames(format!(
                     "task `{task_name}`: `{previous}` and `{logical_name}` both \
                      produce RTL identifier `{rtl_name}`"
@@ -100,11 +103,14 @@ impl TaskStageInputs {
             }
         }
 
-        let mut instances: BTreeSet<_> = instance_names.into_keys().collect();
+        let (mut instances, children): (Vec<_>, BTreeMap<_, _>) =
+            instance_names.into_iter().unzip();
         if let Some(projection) = state.flat_projection.as_ref().filter(|_| is_top_task) {
-            instances.extend(projection.occurrences.iter().skip(1).map(|occurrence| {
-                tapa_ir::port::sanitize_identifier_name(&occurrence.global_name)
-            }));
+            for scope in projection.occurrences.iter().skip(1) {
+                if scope.flat_endpoint.is_none() {
+                    instances.push(sanitize_identifier_name(&scope.global_name));
+                }
+            }
         }
         let wire_prefix = child_wire_prefix(task, state.module_map.get(task_name), &instances);
 
@@ -123,7 +129,7 @@ impl TaskStageInputs {
             _ => (None, BTreeMap::new()),
         };
         let control_plan = if is_top_task {
-            DistributedControlPlan::from_floorplan(state, task_name, &mmap_conns, &wire_prefix)?
+            DistributedControlPlan::from_floorplan(state, children, &mmap_conns, &wire_prefix)?
         } else {
             None
         };
@@ -142,11 +148,7 @@ impl TaskStageInputs {
 
 /// The task owns its existing declarations. Escape the child wires together
 /// so the same distinction applies to local FSMs, retained scopes and leaves.
-fn child_wire_prefix(
-    task: &Task,
-    module: Option<&MutableModule>,
-    instances: &BTreeSet<String>,
-) -> String {
+fn child_wire_prefix(task: &Task, module: Option<&MutableModule>, instances: &[String]) -> String {
     let mut reserved: BTreeSet<_> = task
         .ports
         .iter()
