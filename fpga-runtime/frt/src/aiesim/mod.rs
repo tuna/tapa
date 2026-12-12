@@ -29,7 +29,7 @@ mod plio;
 use std::collections::{BTreeMap, VecDeque};
 use std::fmt::Write as _;
 use std::fs::{File, OpenOptions};
-use std::io::{BufWriter, Read};
+use std::io::BufWriter;
 use std::os::unix::fs::OpenOptionsExt;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -357,26 +357,11 @@ fn plio_file(dir: &Path, plio: &Plio, gmio: bool) -> PathBuf {
 fn check_outputs(expected: &[Expected]) -> Result<()> {
     let mut differing = Vec::new();
     for (file, plio, want) in expected {
-        let mut parser = plio::LineParser::default();
-        let mut got = Vec::new();
-        // An output the graph never wrote to has no file.
-        if let Ok(text) = std::fs::read(file) {
-            parser.feed(&text, &mut got);
-            parser.feed(b"\n", &mut got);
+        let (line, mismatch) = plio::compare_output(file, want, plio.transfer_words)?;
+        if mismatch.is_some() {
+            differing.push(plio.name.as_str());
         }
-        let mut line = format!("{}: {} of {} words", plio.name, got.len(), want.len());
-        line.push_str(&plio::timing(&parser.beat_times_ns));
-        if let Some(index) = plio::first_mismatch(&got, want, plio.transfer_words.get() as usize) {
-            differing.push(plio.name.clone());
-            let _ = match (got.get(index), want.get(index)) {
-                (Some(got), Some(want)) => write!(
-                    line,
-                    ", first mismatch at word {index}: got {got}, expected {want}"
-                ),
-                _ => write!(line, ", unexpected data at word {index}"),
-            };
-        }
-        println!("{line}");
+        println!("{}: {line}", plio.name);
     }
     if differing.is_empty() {
         println!("AI Engine simulation matches software simulation");
@@ -623,42 +608,26 @@ fn relay_output(
     exited: &AtomicBool,
     killed: &AtomicBool,
 ) -> Result<()> {
-    let width = queue.width();
-    let per_element = plio.element_words.get() as usize;
-    let mut parser = plio::LineParser::default();
-    let mut words = Vec::new();
-    let mut input: Option<File> = None;
-    let mut chunk = vec![0u8; 1 << 16];
-    loop {
-        let done = exited.load(Ordering::Acquire);
-        if input.is_none() {
-            input = File::open(file).ok();
-        }
-        let read = match &mut input {
-            Some(f) => f.read(&mut chunk)?,
-            None => 0,
-        };
-        if read == 0 {
-            if done {
-                break;
-            }
-            std::thread::sleep(POLL);
-            continue;
-        }
-        parser.feed(&chunk[..read], &mut words);
-        let whole = words.len() / per_element * per_element;
-        for value in words[..whole].chunks(per_element) {
-            // The flag and the padding stay clear.
-            let mut element: Vec<u8> = value.iter().flat_map(|w| w.to_le_bytes()).collect();
-            element.resize(width, 0);
-            while queue.try_push(&element).is_err() {
-                if killed.load(Ordering::Acquire) {
-                    return Ok(());
+    let mut element = vec![0; queue.width()];
+    let mut pos = 0;
+    plio::read_output(
+        file,
+        || exited.load(Ordering::Acquire),
+        |word| {
+            // The flag byte and padding stay zero for the entire run.
+            element[pos..pos + 4].copy_from_slice(&word.to_le_bytes());
+            pos += 4;
+            if pos == eot_offset(plio) {
+                pos = 0;
+                while queue.try_push(&element).is_err() {
+                    if killed.load(Ordering::Acquire) {
+                        return false;
+                    }
+                    std::thread::sleep(POLL);
                 }
-                std::thread::sleep(POLL);
             }
-        }
-        words.drain(..whole);
-    }
+            true
+        },
+    )?;
     Ok(())
 }
