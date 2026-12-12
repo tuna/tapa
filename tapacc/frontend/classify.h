@@ -49,16 +49,15 @@ inline TapaKind ClassifyTapaType(const clang::ParmVarDecl* param) {
   return ClassifyTapaType(param->getType());
 }
 
-// An indexed channel, distinguished from an arbitrary overloaded operator.
-// A missing index denotes a dynamic or invalid lane. Only a named array
-// with an in-range constant subscript identifies one hardware channel.
-struct ChannelSubscript {
+// A named argument or an explicit channel subscript. A subscript can be
+// dynamic or invalid, in which case it selects no fixed index.
+struct NamedSource {
+  const clang::ValueDecl* decl;
   TapaKind kind;
-  const clang::ValueDecl* array = nullptr;
-  uint32_t channels = 0;
+  bool indexed = false;
   std::optional<uint32_t> index = std::nullopt;
 };
-std::optional<ChannelSubscript> GetChannelSubscript(const clang::Expr* expr);
+std::optional<NamedSource> GetNamedSource(const clang::Expr* expr);
 
 // --- category predicates (enum checks, no strings) ---
 
@@ -89,6 +88,9 @@ constexpr bool IsInputStream(TapaKind k) {
 // stream / streams (a FIFO *instance*, declared inside an upper task).
 constexpr bool IsStreamInstance(TapaKind k) {
   return k == TapaKind::kStream || k == TapaKind::kStreams;
+}
+constexpr bool IsStream(TapaKind k) {
+  return IsStreamInterface(k) || IsStreamInstance(k);
 }
 // mmap / mmaps / async_mmap / hmap.
 constexpr bool IsMmapInterface(TapaKind k) {

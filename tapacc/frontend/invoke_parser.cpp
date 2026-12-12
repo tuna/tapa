@@ -42,21 +42,12 @@ bool FitsIn64Bits(const clang::Expr::EvalResult& result) {
                             : value.getActiveBits() <= 64;
 }
 
-// A stream reference, a handle copied from an existing stream, or a
-// selected lane denotes existing storage. Constructors of new channels do
-// not. A task parameter always names the caller's endpoint.
-const clang::Expr* StreamAlias(const clang::VarDecl* var) {
-  if (llvm::isa<clang::ParmVarDecl>(var) || !var->hasInit()) return nullptr;
-  const auto* init =
-      var->getInit()->IgnoreUnlessSpelledInSource()->IgnoreParenImpCasts();
-  if (const auto* copy = llvm::dyn_cast<clang::CXXConstructExpr>(init);
-      copy && copy->getConstructor()->isCopyOrMoveConstructor())
-    init = copy->getArg(0)->IgnoreParenImpCasts();
-  const auto kind = ClassifyTapaType(init->getType());
-  if (!IsStreamInterface(kind) && !IsStreamInstance(kind)) return nullptr;
-  return llvm::isa<clang::DeclRefExpr>(init) || GetChannelSubscript(init)
-             ? init
-             : nullptr;
+// An initialized handle can alias an existing channel. A parameter always
+// refers to the caller's endpoint, even if it has a default argument.
+std::optional<NamedSource> StreamAlias(const clang::VarDecl* var) {
+  if (llvm::isa<clang::ParmVarDecl>(var)) return std::nullopt;
+  auto source = GetNamedSource(var->getInit());
+  return source && IsStream(source->kind) ? source : std::nullopt;
 }
 
 // Decode one argument before expanding lanes. Only the owner diagnoses a
@@ -75,35 +66,30 @@ InvokeArguments::Binding ResolveBinding(const InvokeArguments::PortArg& port,
                                      std::nullopt};
 
   InvokeArguments::Named binding;
-  const clang::ValueDecl* decl = nullptr;
   std::set<const clang::ValueDecl*> aliases;
-  for (const auto* core = arg->IgnoreParenImpCasts();;) {
-    if (const auto* ref = llvm::dyn_cast<clang::DeclRefExpr>(core)) {
-      decl = ref->getDecl();
-    } else if (const auto channel = GetChannelSubscript(core)) {
-      if (channel->kind == TapaKind::kMmaps) return Error::kIndexedMmap;
-      if (!channel->index || binding.lane) return Error::kBadIndex;
-      decl = channel->array;
-      binding.lane = channel->index;
-    } else {
-      if (stream) return Error::kUnbound;
-      break;
+  auto source = GetNamedSource(arg);
+  while (source) {
+    if (source->indexed) {
+      if (source->kind == TapaKind::kMmaps) return Error::kIndexedMmap;
+      if (!source->index || binding.lane) return Error::kBadIndex;
+      binding.lane = source->index;
     }
     if (!stream) break;
-    const auto* var = llvm::dyn_cast<clang::VarDecl>(decl);
+    const auto* var = llvm::dyn_cast<clang::VarDecl>(source->decl);
     if (!var || var->getDeclContext() != caller || var->hasExternalStorage())
       return Error::kNoStream;
-    core = StreamAlias(var);
-    if (!core) break;
-    if (!aliases.insert(decl).second) return Error::kNoStream;
-    if (!decl->getType()->isReferenceType() && !binding.lane &&
-        binding.cursor.empty() &&
-        IsChannelArray(ClassifyTapaType(decl->getType())))
-      binding.cursor = decl->getNameAsString();
+    const auto alias = StreamAlias(var);
+    if (!alias) break;
+    if (!aliases.insert(var).second) return Error::kNoStream;
+    if (!var->getType()->isReferenceType() && !binding.lane &&
+        binding.cursor.empty() && IsChannelArray(source->kind))
+      binding.cursor = var->getNameAsString();
+    source = alias;
   }
-
-  if (decl) {
-    const auto kind = ClassifyTapaType(decl->getType());
+  if (stream && !source) return Error::kUnbound;
+  if (source) {
+    const auto* decl = source->decl;
+    const auto kind = source->kind;
     if (IsChannelArray(kind)) binding.channels = ArraySize(decl);
     // A local copy or same-named global cannot stand in for a parameter.
     if (const auto* own = llvm::dyn_cast<clang::ParmVarDecl>(decl);
@@ -128,7 +114,7 @@ InvokeArguments::Binding ResolveBinding(const InvokeArguments::PortArg& port,
       value.bits = dest.Convert(eval.Val.getInt());
     return value;
   }
-  if (decl) return binding;
+  if (source) return binding;
   return Error::kUnbound;
 }
 

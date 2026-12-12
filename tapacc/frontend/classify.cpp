@@ -59,21 +59,36 @@ TapaKind ClassifyTapaType(clang::QualType type) {
   return TapaKind::kNotTapa;
 }
 
-std::optional<ChannelSubscript> GetChannelSubscript(const clang::Expr* expr) {
+std::optional<NamedSource> GetNamedSource(const clang::Expr* expr) {
+  if (!expr) return std::nullopt;
+  expr = expr->IgnoreParenImpCasts();
+  // A copied stream handle still refers to the same queue. In C++14 a
+  // selected lane can have a copy even when the source spells none.
+  if (!llvm::isa<clang::DeclRefExpr, clang::CXXOperatorCallExpr>(expr) &&
+      !expr->getType().isNull() &&
+      IsStream(ClassifyTapaType(expr->getType()))) {
+    expr = expr->IgnoreUnlessSpelledInSource()->IgnoreParenImpCasts();
+    if (const auto* copy = llvm::dyn_cast<clang::CXXConstructExpr>(expr);
+        copy && copy->getConstructor()->isCopyOrMoveConstructor())
+      expr = copy->getArg(0)->IgnoreParenImpCasts();
+  }
+  if (const auto* ref = llvm::dyn_cast<clang::DeclRefExpr>(expr)) {
+    const auto* decl = ref->getDecl();
+    return NamedSource{decl, ClassifyTapaType(decl->getType())};
+  }
   const auto* op = llvm::dyn_cast<clang::CXXOperatorCallExpr>(expr);
   if (!op || op->getOperator() != clang::OO_Subscript || op->getNumArgs() != 2)
     return std::nullopt;
   const auto* array = op->getArg(0)->IgnoreParenImpCasts();
   const auto kind = ClassifyTapaType(array->getType());
   if (!IsChannelArray(kind)) return std::nullopt;
-  ChannelSubscript element{kind};
+  NamedSource element{nullptr, kind, true};
   if (const auto* ref = llvm::dyn_cast<clang::DeclRefExpr>(array)) {
-    element.array = ref->getDecl();
-    element.channels = ArraySize(element.array);
+    element.decl = ref->getDecl();
     const auto index =
-        op->getArg(1)->getIntegerConstantExpr(element.array->getASTContext());
+        op->getArg(1)->getIntegerConstantExpr(element.decl->getASTContext());
     if (index && !index->isNegative() && index->getActiveBits() <= 32 &&
-        index->getZExtValue() < element.channels)
+        index->getZExtValue() < ArraySize(element.decl))
       element.index = static_cast<uint32_t>(index->getZExtValue());
   }
   return element;

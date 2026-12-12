@@ -816,6 +816,14 @@ TEST(AieTest, APlTaskMustNotCloseThroughHelpersAliasesOrUpperTasks) {
            auto& alias = out;
            (alias).close();
          })cpp"},
+      {"copied_alias_eot", R"cpp(
+         void Finish(tapa::ostream<float> out) {
+           auto copy = out;
+           copy.close();
+         }
+         void Load(tapa::mmap<const float> mem, int n, tapa::ostream<float>& out) {
+           Finish(out);
+         })cpp"},
       {"shadowed_alias_eot", R"cpp(
          void Finish(tapa::ostream<float>& out, tapa::ostream<float>& other) {
            auto& alias = out;

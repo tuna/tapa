@@ -88,9 +88,10 @@ it just cannot be run through XRT.)
 | `[[tapa::tripcount(min, max)]]` on a loop | Lowered to `chess_loop_range(min, max)`. HLS only reports the range, but the AI Engine compiler optimizes on it: a loop that runs fewer than `min` or more than `max` times is undefined behavior on the AI Engine. |
 | HLS-only attributes such as `partition`, `dependence` and `flatten` | Ignored with a remark; they still affect the PL build. The AI Engine compiler does not merge loop nests, so `flatten` has nothing to control there. |
 
-A PL task must not `close()` a stream that feeds an AI Engine task, because
-the end-of-transmission token would be read as data; `tapa analyze` rejects
-it.
+A PL task must not `close()` a stream that feeds an AI Engine task.
+The AI Engine would read the end-of-transmission token as data.
+`tapa analyze` checks which lane feeds the task, including calls through a
+helper or a copied stream handle.
 
 An AI Engine task that a cycle of streams runs through, such as a ring of
 tasks or a round trip through a PL task, keeps every stream access behind its

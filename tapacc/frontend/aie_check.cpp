@@ -256,15 +256,12 @@ void StreamCloses::Collect(
 
     // Follow casts, stream subscripts and local aliases by declaration.
     std::optional<Selection> PortOf(const clang::Expr* expr) const {
-      if (!expr) return std::nullopt;
-      expr = expr->IgnoreParenImpCasts();
-      const auto* ref = llvm::dyn_cast<clang::DeclRefExpr>(expr);
-      const auto channel = GetChannelSubscript(expr);
-      const auto* decl = ref ? ref->getDecl() : nullptr;
-      const auto it = aliases.find(channel ? channel->array : decl);
+      const auto source = GetNamedSource(expr);
+      if (!source) return std::nullopt;
+      const auto it = aliases.find(source->decl);
       if (it == aliases.end()) return std::nullopt;
       auto selection = it->second;
-      if (channel) selection.lane = channel->index;
+      if (source->indexed) selection.lane = source->index;
       return selection;
     }
 
@@ -311,7 +308,7 @@ void StreamCloses::Collect(
         continue;
       for (const auto* param : func->parameters()) {
         const auto kind = ClassifyTapaType(param);
-        if (IsStreamInterface(kind) || IsStreamInstance(kind)) {
+        if (IsStream(kind)) {
           visitor.Bind(func);
           break;
         }
