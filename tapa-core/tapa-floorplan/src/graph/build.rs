@@ -15,7 +15,7 @@ use crate::graph::floor_graph::{
     MemoryInterface, PlacementEdge, Stream, Vertex, CONTROL_S_AXI_INSTANCE,
 };
 
-use super::child_instances;
+use super::child_instance;
 use super::validate::{
     expected_memory_interfaces, occupied_rtl_names, reserve_axi_pipeline_names,
     reserve_generated_name, validate_control_names, validate_memory_interface_shape,
@@ -71,7 +71,7 @@ impl FloorGraphBuilder {
         flat: &TaskGraph,
         top: &tapa_ir::Task,
     ) -> Result<(), GraphError> {
-        for (def_name, name, inst_idx, _) in child_instances(top) {
+        for (def_name, name, inst_idx, _) in top.invocations().map(child_instance) {
             let def = flat
                 .tasks
                 .get(def_name)
@@ -429,7 +429,9 @@ impl FloorGraphBuilder {
         }
 
         let mut nets = Vec::new();
-        for (definition, canonical, endpoint_index, instance) in child_instances(top) {
+        for (definition, canonical, endpoint_index, instance) in
+            top.invocations().map(child_instance)
+        {
             let task = flat
                 .tasks
                 .get(definition)

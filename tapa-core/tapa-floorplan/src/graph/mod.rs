@@ -12,20 +12,15 @@ pub use floor_graph::{
     Stream, Vertex,
 };
 
-/// Every child instance of `top` in declaration order, as `(definition name,
-/// canonical name, instance index, instance)`.
-///
-/// The one pass over `top.tasks` shared by graph construction and validation,
-/// so every pass resolves canonical names and `u32` indices identically.
-fn child_instances(
-    top: &tapa_ir::Task,
-) -> impl Iterator<Item = (&str, String, u32, &tapa_ir::TaskInstance)> + '_ {
-    top.invocations().map(|(definition, index, instance)| {
-        (
-            definition,
-            instance.canonical_name(definition, index).into_owned(),
-            u32::try_from(index).expect("instance count fits u32"),
-            instance,
-        )
-    })
+/// Resolve canonical names and endpoint indices identically for graph
+/// construction, memory binding and generated RTL name validation.
+fn child_instance(
+    (definition, index, instance): tapa_ir::task::Invocation<'_>,
+) -> (&str, String, u32, &tapa_ir::TaskInstance) {
+    (
+        definition,
+        instance.canonical_name(definition, index).into_owned(),
+        u32::try_from(index).expect("instance count fits u32"),
+        instance,
+    )
 }

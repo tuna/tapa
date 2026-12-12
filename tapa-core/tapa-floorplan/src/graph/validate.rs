@@ -12,7 +12,7 @@ use tapa_ir::{
     scope_controller_instance_name, AxiEndpoint, ControlChannel, TaskGraph,
 };
 
-use super::child_instances;
+use super::child_instance;
 use crate::graph::floor_graph::{
     CoLocatedInstance, ControlInterface, ExpectedMemoryEndpoint, GraphError, MemoryInterface,
     Vertex, CONTROL_S_AXI_INSTANCE,
@@ -22,7 +22,7 @@ use crate::graph::floor_graph::{
 /// constrained independently. Runs for every build mode.
 pub(super) fn validate_sanitized_instance_names(top: &tapa_ir::Task) -> Result<(), GraphError> {
     let mut sanitized_instances = BTreeMap::<String, String>::new();
-    for (_, canonical, _, _) in child_instances(top) {
+    for (_, canonical, _, _) in top.invocations().map(child_instance) {
         let sanitized = sanitize_identifier_name(&canonical);
         if let Some(first) = sanitized_instances.insert(sanitized.clone(), canonical.clone()) {
             if first != canonical {
@@ -63,7 +63,7 @@ pub(super) fn validate_control_names(
             "S-AXI control block",
         )?;
     }
-    for (_, canonical, _, instance) in child_instances(top) {
+    for (_, canonical, _, instance) in top.invocations().map(child_instance) {
         reserve_generated_name(
             &mut occupied,
             local_controller_instance_name(&canonical),
@@ -299,82 +299,68 @@ pub(super) fn expected_memory_interfaces(
     task_endpoints: &HashMap<tapa_ir::EndpointRef, usize>,
 ) -> Result<BTreeMap<AxiEndpoint, ExpectedMemoryEndpoint>, GraphError> {
     let mut expected = BTreeMap::new();
-    let mut top_port_users = BTreeMap::<String, Vec<String>>::new();
+    let mut top_port_users = BTreeMap::<&str, Vec<String>>::new();
 
-    for (definition, instance_name, endpoint_index, instance) in child_instances(top) {
-        let task = flat
-            .tasks
-            .get(definition)
-            .ok_or_else(|| GraphError::MissingTaskDef(definition.to_owned()))?;
-        let task_vertex =
-            task_endpoints[&tapa_ir::EndpointRef(definition.to_owned(), endpoint_index)];
-        for (child_port, argument) in &instance.args {
-            if !argument.cat.is_mmap_like() {
-                continue;
-            }
-            let parent_port =
-                argument
-                    .name()
-                    .ok_or_else(|| GraphError::UnsupportedMemoryInterface {
-                        port: child_port.clone(),
-                        detail: format!(
-                            "child endpoint `{instance_name}.{child_port}` binds a constant, \
-                             not a top-level mmap"
-                        ),
-                    })?;
-
-            let child =
-                task.port(child_port)
-                    .ok_or_else(|| GraphError::UnsupportedMemoryInterface {
-                        port: parent_port.to_owned(),
-                        detail: format!(
-                            "child endpoint `{instance_name}.{child_port}` has no port metadata"
-                        ),
-                    })?;
-            let parent =
-                top.port(parent_port)
-                    .ok_or_else(|| GraphError::UnsupportedMemoryInterface {
-                        port: parent_port.to_owned(),
-                        detail: "top-level mmap port metadata is missing".to_string(),
-                    })?;
-            if child.cat != argument.cat || parent.cat != tapa_ir::ArgCategory::Mmap {
-                return Err(GraphError::UnsupportedMemoryInterface {
-                    port: parent_port.to_owned(),
-                    detail: format!(
-                        "child binding category `{}` must match child metadata `{}` and connect to a plain top mmap",
-                        argument.cat.as_str(),
-                        child.cat.as_str(),
-                    ),
-                });
-            }
-            if child.chan_count.is_some()
-                || child.chan_size.is_some()
-                || parent.chan_count.is_some()
-                || parent.chan_size.is_some()
-            {
-                return Err(GraphError::UnsupportedMemoryInterface {
-                    port: parent_port.to_owned(),
-                    detail: "hierarchical mmap channels are not modeled".to_string(),
-                });
-            }
-
-            let endpoint = AxiEndpoint {
-                instance: instance_name.clone(),
-                port: child_port.clone(),
-                top_port: parent_port.to_owned(),
-            };
-            top_port_users
-                .entry(parent_port.to_owned())
-                .or_default()
-                .push(format!("{instance_name}.{child_port}"));
-            expected.insert(
-                endpoint,
-                ExpectedMemoryEndpoint {
-                    task_vertex,
-                    child_category: child.cat,
-                },
-            );
+    for binding in flat.bindings(top) {
+        let argument = binding.argument;
+        if !argument.cat.is_mmap_like() {
+            continue;
         }
+        let (definition, instance_name, endpoint_index, _) = child_instance(binding.invocation);
+        let task_vertex = *task_endpoints
+            .get(&tapa_ir::EndpointRef(definition.to_owned(), endpoint_index))
+            .ok_or_else(|| GraphError::MissingTaskDef(definition.to_owned()))?;
+        let child_port = binding.port_name;
+        let unsupported = |detail| GraphError::UnsupportedMemoryInterface {
+            port: argument.name().unwrap_or(child_port).to_owned(),
+            detail,
+        };
+        let Some(parent_port) = argument.name() else {
+            return Err(unsupported(format!(
+                "child endpoint `{instance_name}.{child_port}` binds a constant, \
+                 not a top-level mmap"
+            )));
+        };
+        let child = binding.port.ok_or_else(|| {
+            unsupported(format!(
+                "child endpoint `{instance_name}.{child_port}` has no port metadata"
+            ))
+        })?;
+        let parent = binding
+            .parent_port
+            .ok_or_else(|| unsupported("top-level mmap port metadata is missing".to_owned()))?;
+        if child.cat != argument.cat || parent.cat != tapa_ir::ArgCategory::Mmap {
+            return Err(unsupported(format!(
+                "child binding category `{}` must match child metadata `{}` and connect to a plain top mmap",
+                argument.cat.as_str(),
+                child.cat.as_str(),
+            )));
+        }
+        if child.chan_count.is_some()
+            || child.chan_size.is_some()
+            || parent.chan_count.is_some()
+            || parent.chan_size.is_some()
+        {
+            return Err(unsupported(
+                "hierarchical mmap channels are not modeled".to_owned(),
+            ));
+        }
+
+        top_port_users
+            .entry(parent_port)
+            .or_default()
+            .push(format!("{instance_name}.{child_port}"));
+        expected.insert(
+            AxiEndpoint {
+                instance: instance_name,
+                port: child_port.to_owned(),
+                top_port: parent_port.to_owned(),
+            },
+            ExpectedMemoryEndpoint {
+                task_vertex,
+                child_category: child.cat,
+            },
+        );
     }
 
     if let Some((top_port, users)) = top_port_users
@@ -382,7 +368,7 @@ pub(super) fn expected_memory_interfaces(
         .find(|(_, users)| users.len() > 1)
     {
         return Err(GraphError::UnsupportedMemoryInterface {
-            port: top_port,
+            port: top_port.to_owned(),
             detail: format!("shared by {} child endpoints", users.join(", ")),
         });
     }

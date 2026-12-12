@@ -11,7 +11,7 @@ pub mod direct;
 use std::collections::BTreeMap;
 
 use tapa_ir::task::TaskLevel;
-use tapa_ir::{ArgCategory, MemoryGeometry, Port as IrPort};
+use tapa_ir::{ArgCategory, MemoryGeometry, Port as IrPort, PortBinding};
 use tapa_protocol::{m_axi_compact_ports, AxiPort, AxiWidth, AXI_ADDR_WIDTH};
 
 use crate::error::CodegenError;
@@ -22,12 +22,11 @@ use crate::state::rtl_state::{routing_id_bits, TopologyWithRtl};
 fn merge_mmap_port_metadata(
     parent_task_name: &str,
     parent_port_name: &str,
-    parent: Option<&IrPort>,
-    child_task_name: &str,
-    child_port_name: &str,
-    child: Option<&IrPort>,
+    binding: &PortBinding<'_>,
     bus_width: Option<u32>,
 ) -> Result<MemoryGeometry, CodegenError> {
+    let (parent, child) = (binding.parent_port, binding.port);
+    let (child_task_name, child_port_name) = (binding.invocation.0, binding.port_name);
     if let (Some(parent), Some(child)) = (parent, child) {
         if parent.width != child.width {
             return Err(CodegenError::InvalidMmapConnection(format!(
@@ -268,7 +267,8 @@ impl TopologyWithRtl {
     ) -> Result<BTreeMap<String, MMapConnection>, CodegenError> {
         let mut groups = BTreeMap::new();
 
-        for ((child_task_name, index, instance), child_port_name, arg) in task.arguments() {
+        for binding in self.data_design().bindings(task) {
+            let arg = binding.argument;
             if !arg.cat.is_mmap_like() {
                 continue;
             }
@@ -279,25 +279,19 @@ impl TopologyWithRtl {
             let Some(parent_arg_name) = arg.name() else {
                 continue;
             };
-            let child = self.data_design().tasks.get(child_task_name);
-            let port = child.and_then(|task| task.port(child_port_name));
-            let upper = child
+            let (child_task_name, index, instance) = binding.invocation;
+            let child_port_name = binding.port_name;
+            let upper = self
+                .data_design()
+                .tasks
+                .get(child_task_name)
                 .filter(|task| task.level == TaskLevel::Upper)
                 .and_then(|_| done.get(child_task_name));
             let (child_id_width, child_threads, child_bus_width) =
                 self.child_mmap_summary(child_task_name, child_port_name, upper)?;
 
-            let parent_port = task.port(parent_arg_name);
-
-            let geometry = merge_mmap_port_metadata(
-                task_name,
-                parent_arg_name,
-                parent_port,
-                child_task_name,
-                child_port_name,
-                port,
-                child_bus_width,
-            )?;
+            let geometry =
+                merge_mmap_port_metadata(task_name, parent_arg_name, &binding, child_bus_width)?;
             let (existing, slaves) = groups
                 .entry(parent_arg_name)
                 .or_insert_with(|| (geometry, Vec::new()));
@@ -322,7 +316,7 @@ impl TopologyWithRtl {
                 instance: instance.canonical_name(child_task_name, index).into_owned(),
                 category: arg.cat,
                 port: child_port_name.to_owned(),
-                channels: port.and_then(|port| port.chan_count),
+                channels: binding.port.and_then(|port| port.chan_count),
                 threads: child_threads,
                 id_width: child_id_width,
             });

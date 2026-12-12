@@ -8,10 +8,21 @@ use crate::{Arg, EndpointRef, FrameChannel, InterconnectDefinition, Port, Task, 
 /// A child's bound argument and its declaration, when metadata is available.
 #[derive(Debug, Clone, Copy)]
 pub struct PortBinding<'a> {
+    pub invocation: Invocation<'a>,
     pub port_name: &'a str,
     pub argument: &'a Arg,
     /// Exact channel declarations take precedence over an array's base port.
     pub port: Option<&'a Port>,
+    /// The parent declaration of a forwarded argument, when present.
+    pub parent_port: Option<&'a Port>,
+}
+
+impl PortBinding<'_> {
+    /// The frame view reached through this child binding. See [`TaskGraph::view_frame`].
+    #[must_use]
+    pub fn view_frame(&self, graph: &TaskGraph) -> Option<u32> {
+        graph.reached_frame(self.invocation.0, self.port_name, self.port?, false)
+    }
 }
 
 /// A declared FIFO endpoint, which may have incomplete task/port metadata.
@@ -52,26 +63,30 @@ impl FifoBindings<'_> {
 
 impl TaskGraph {
     /// Child bindings in definition, instance, and argument order.
-    pub fn bindings<'a>(
+    pub fn bindings<'a>(&'a self, parent: &'a Task) -> impl Iterator<Item = PortBinding<'a>> {
+        self.indexed_bindings(parent, parent.indexed_ports())
+    }
+
+    fn indexed_bindings<'a>(
         &'a self,
         parent: &'a Task,
-    ) -> impl Iterator<Item = (Invocation<'a>, PortBinding<'a>)> {
+        parent_port: impl Fn(&str) -> Option<&'a Port> + 'a,
+    ) -> impl Iterator<Item = PortBinding<'a>> {
         let mut declarations = PortDeclarations::default();
         for name in parent.tasks.keys() {
             if let Some(child) = self.tasks.get(name) {
                 declarations.add(name, child);
             }
         }
-        parent.arguments().map(move |(call, port_name, argument)| {
-            (
-                call,
-                PortBinding {
-                    port_name,
-                    argument,
-                    port: declarations.port(call.0, port_name),
-                },
-            )
-        })
+        parent
+            .arguments()
+            .map(move |(invocation, port_name, argument)| PortBinding {
+                invocation,
+                port_name,
+                argument,
+                port: declarations.port(invocation.0, port_name),
+                parent_port: argument.name().and_then(&parent_port),
+            })
     }
 
     /// Resolve all FIFOs in declaration order.
@@ -120,7 +135,7 @@ impl TaskGraph {
                 },
             );
         }
-        for ((child, index, _), binding) in self.bindings(parent) {
+        for binding in self.indexed_bindings(parent, port) {
             let Some((name, role)) = binding.argument.stream_endpoint() else {
                 continue;
             };
@@ -136,6 +151,7 @@ impl TaskGraph {
             }
             // Feedback can bind both directions of the same instance.
             if let Some(end) = end {
+                let (child, index, _) = binding.invocation;
                 if end.reference.0 == child && end.reference.1 as usize == index {
                     end.binding.get_or_insert(binding);
                 }
@@ -146,10 +162,7 @@ impl TaskGraph {
 
     /// Only a view changes the channel, not an ordinary framed leaf stream.
     fn frame_channel(&self, fifo: &FifoBindings<'_>) -> Option<FrameChannel> {
-        let view = |end: FifoEndpoint<'_>| {
-            let binding = end.binding?;
-            self.reached_frame(&end.reference.0, binding.port_name, binding.port?, false)
-        };
+        let view = |end: FifoEndpoint<'_>| end.binding?.view_frame(self);
         let producer = fifo.producer.and_then(view);
         let consumer = fifo.consumer.and_then(view);
         let frame = producer.or(consumer)?;
