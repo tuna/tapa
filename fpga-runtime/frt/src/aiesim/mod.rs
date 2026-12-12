@@ -360,11 +360,8 @@ impl Device for AieSimDevice {
             .collect()
     }
 
-    fn inlined_instances(&self) -> &[tapa_ir::InlinedInstance] {
-        &self.manifest.inlined
-    }
-    fn memory_crossings(&self) -> &[tapa_ir::MemoryCrossing] {
-        &self.manifest.memories
+    fn host_tasks(&self) -> &[tapa_ir::HostTask] {
+        &self.manifest.host_tasks
     }
 
     fn aie_simulation(&self) -> Option<AieSimulation> {

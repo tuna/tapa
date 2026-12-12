@@ -231,8 +231,7 @@ mod tests {
             tcl_files: vec![PathBuf::from("/x/a b/[ip].tcl")],
             xci_files: Vec::new(),
             scalar_register_map: HashMap::new(),
-            inlined: Vec::new(),
-            memories: Vec::new(),
+            host_tasks: Vec::new(),
             rings: Vec::new(),
         };
         let tcl = XsimTbGenerator::new(
@@ -295,8 +294,7 @@ mod tests {
             tcl_files: vec![],
             xci_files: vec![],
             scalar_register_map: HashMap::from([("buf".to_owned(), 0x10)]),
-            inlined: Vec::new(),
-            memories: Vec::new(),
+            host_tasks: Vec::new(),
             rings: Vec::new(),
         };
         let base_addresses = HashMap::from([("buf".to_owned(), 0xdead_beef_1234_5678_u64)]);
@@ -336,8 +334,7 @@ mod tests {
             tcl_files: vec![],
             xci_files: vec![],
             scalar_register_map: HashMap::from([("value".to_owned(), 0x100)]),
-            inlined: Vec::new(),
-            memories: Vec::new(),
+            host_tasks: Vec::new(),
             rings: Vec::new(),
         };
         let base_addresses = HashMap::new();

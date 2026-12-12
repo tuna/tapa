@@ -46,6 +46,10 @@ pub struct WorkState {
     pub graph: TaskGraph,
     /// Flow-level settings resolved by the pipeline steps.
     pub flow: FlowSettings,
+    /// Execution ownership for hybrid cosimulation, compiled from the
+    /// original hierarchy before projecting either fabric.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub host_tasks: Vec<crate::HostTask>,
     /// The floorplan the `floorplan` step computed, when it has run. Its
     /// presence switches codegen and pack into the floorplanned path; absent,
     /// the flow is byte-for-byte as before.
@@ -62,6 +66,7 @@ impl WorkState {
             version: VERSION,
             graph,
             flow: FlowSettings::default(),
+            host_tasks: Vec::new(),
             floorplan: None,
         }
     }

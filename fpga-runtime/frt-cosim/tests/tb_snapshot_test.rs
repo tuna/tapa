@@ -15,8 +15,7 @@ fn hls_spec() -> KernelSpec {
         tcl_files: vec![],
         xci_files: vec![],
         scalar_register_map: HashMap::from([("n".into(), 0x18u32)]),
-        inlined: Vec::new(),
-        memories: Vec::new(),
+        host_tasks: Vec::new(),
         rings: Vec::new(),
         args: vec![
             ArgSpec::new(
@@ -51,8 +50,7 @@ fn vitis_spec() -> KernelSpec {
         tcl_files: vec![],
         xci_files: vec![],
         scalar_register_map: HashMap::from([("a".into(), 0x10u32), ("n".into(), 0x1cu32)]),
-        inlined: Vec::new(),
-        memories: Vec::new(),
+        host_tasks: Vec::new(),
         rings: Vec::new(),
         args: vec![
             ArgSpec::new(
@@ -87,8 +85,7 @@ fn vitis_stream_out_spec() -> KernelSpec {
         tcl_files: vec![],
         xci_files: vec![],
         scalar_register_map: HashMap::from([("n".into(), 0x10u32)]),
-        inlined: Vec::new(),
-        memories: Vec::new(),
+        host_tasks: Vec::new(),
         rings: Vec::new(),
         args: vec![
             ArgSpec::new(0, "n".into(), ArgKind::Scalar { width: 32 }),
@@ -124,8 +121,7 @@ fn two_stream_out_spec(mode: Mode) -> KernelSpec {
         tcl_files: vec![],
         xci_files: vec![],
         scalar_register_map: HashMap::from([("n".into(), 0x10u32)]),
-        inlined: Vec::new(),
-        memories: Vec::new(),
+        host_tasks: Vec::new(),
         rings: Vec::new(),
         args: vec![
             ArgSpec::new(0, "n".into(), ArgKind::Scalar { width: 32 }),
@@ -162,8 +158,7 @@ fn banked_hls_spec() -> KernelSpec {
         tcl_files: vec![],
         xci_files: vec![],
         scalar_register_map: HashMap::from([("n".into(), 0x18u32)]),
-        inlined: Vec::new(),
-        memories: Vec::new(),
+        host_tasks: Vec::new(),
         rings: Vec::new(),
         args: vec![
             ArgSpec::new(
@@ -188,8 +183,7 @@ fn hls_stream_out_spec() -> KernelSpec {
         tcl_files: vec![],
         xci_files: vec![],
         scalar_register_map: HashMap::from([("n".into(), 0x18u32)]),
-        inlined: Vec::new(),
-        memories: Vec::new(),
+        host_tasks: Vec::new(),
         rings: Vec::new(),
         args: vec![
             ArgSpec::new(0, "n".into(), ArgKind::Scalar { width: 32 }),

@@ -24,7 +24,7 @@ exec sleep 60
 
 const MANIFEST: &str = r#"{"simulator": "x86sim",
   "runtime_parameters": [{"name": "n", "index": 2}, {"name": "m", "index": 1},
-                         {"name": "n", "index": 2}], "inlined": [], "gmios": [], "memories": [],
+                         {"name": "n", "index": 2}], "host_tasks": [{"inline":{"name":"","invokes":0}}], "gmios": [],
   "plios": [{"index": 0, "name": "o", "input": false,
              "element_words": 1, "beat_words": 1, "transfer_words": 1}]}"#;
 

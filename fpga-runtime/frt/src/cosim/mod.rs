@@ -637,11 +637,8 @@ impl Device for CosimDevice {
         Ok(())
     }
 
-    fn inlined_instances(&self) -> &[tapa_ir::InlinedInstance] {
-        &self.spec.inlined
-    }
-    fn memory_crossings(&self) -> &[tapa_ir::MemoryCrossing] {
-        &self.spec.memories
+    fn host_tasks(&self) -> &[tapa_ir::HostTask] {
+        &self.spec.host_tasks
     }
 
     fn host_streams(&self) -> Vec<crate::device::HostStream> {
@@ -890,8 +887,7 @@ mod tests {
             tcl_files: vec![],
             xci_files: vec![],
             scalar_register_map: HashMap::new(),
-            inlined: Vec::new(),
-            memories: Vec::new(),
+            host_tasks: Vec::new(),
             rings: Vec::new(),
         };
         let arg_names = HashMap::new();

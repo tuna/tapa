@@ -3,6 +3,19 @@ use crate::fixtures::{self, arg};
 
 use serde_json::{json, Value};
 
+fn host_tasks(graph: &TaskGraph) -> Result<Vec<HostTask>, AieError> {
+    AiePartition::derive(graph, TopFrames::Gmio)?
+        .expect("aie")
+        .host_tasks(graph)
+}
+
+fn inline(name: &str, invokes: u32) -> HostTask {
+    HostTask::Inline {
+        name: name.into(),
+        invokes,
+    }
+}
+
 fn leaf(ports: &Value, synth: &str) -> Value {
     json!({"level": "lower", "synth": synth, "ports": ports})
 }
@@ -26,9 +39,9 @@ fn vadd(add: &Value, add_width: u32) -> TaskGraph {
         "Top": {"level": "upper", "synth": "hls", "ports": [scalar("n")],
             "tasks": {
                 "Load": [{"args": {"out": arg("a_q", "ostream")}}],
-                "Add": [{"args": {"a": arg("a_q", "istream"), "c": arg("c_q", "ostream"),
+                "Add": [{"position": 1, "args": {"a": arg("a_q", "istream"), "c": arg("c_q", "ostream"),
                                   "n": arg("n", "scalar")}}],
-                "Store": [{"args": {"in": arg("c_q", "istream")}}]},
+                "Store": [{"position": 2, "args": {"in": arg("c_q", "istream")}}]},
             "fifos": {
                 "a_q": {"depth": 2, "produced_by": ["Load", 0], "consumed_by": ["Add", 0]},
                 "c_q": {"depth": 2, "produced_by": ["Add", 0], "consumed_by": ["Store", 0]}}},
@@ -449,7 +462,7 @@ fn an_upper_task_mixing_fabrics_is_inlined_into_its_parent() {
         .and_then(|top| top.tasks.get_mut("Mid"))
         .expect("Mid instances");
     mids.push(mids[0].clone());
-    let err = crate::inlined_instances(&twice).expect_err("same position");
+    let err = host_tasks(&twice).expect_err("same position");
     assert!(err.0.contains("re-run `tapa analyze`"), "{err}");
     twice
         .tasks
@@ -459,16 +472,18 @@ fn an_upper_task_mixing_fabrics_is_inlined_into_its_parent() {
         .get_mut("Mid")
         .expect("Mid")[0]
         .position = 1;
-    let found: Vec<_> = crate::inlined_instances(&twice)
-        .expect("inlined")
-        .into_iter()
-        .map(|i| (i.parent, i.position, i.name))
-        .collect();
     assert_eq!(
-        found,
+        host_tasks(&twice).expect("host calls"),
         [
-            (String::new(), 1, "Mid_0".into()),
-            (String::new(), 0, "Mid_1".into())
+            inline("", 2),
+            inline("Mid_1", 3),
+            HostTask::Pl,
+            HostTask::Aie(vec![]),
+            HostTask::Pl,
+            inline("Mid_0", 3),
+            HostTask::Pl,
+            HostTask::Aie(vec![]),
+            HostTask::Pl,
         ]
     );
 }
@@ -793,16 +808,17 @@ fn an_async_mmap_port_is_served_by_pl_movers_over_plio() {
     );
 
     assert_eq!(
-        memory_crossings(&g).expect("crossings"),
-        [MemoryCrossing {
-            parent: String::new(),
-            position: 0,
-            param: 0,
-            read_requests: Some("Scale_0_mem_read_addr".into()),
-            read_data: Some("Scale_0_mem_read_data".into()),
-            write_requests: Some("Scale_0_mem_write".into()),
-            write_responses: Some("Scale_0_mem_write_resp".into()),
-        }]
+        host_tasks(&g).expect("crossings"),
+        [
+            inline("", 1),
+            HostTask::Aie(vec![MemoryCrossing {
+                param: 0,
+                read_requests: Some("Scale_0_mem_read_addr".into()),
+                read_data: Some("Scale_0_mem_read_data".into()),
+                write_requests: Some("Scale_0_mem_write".into()),
+                write_responses: Some("Scale_0_mem_write_resp".into()),
+            }])
+        ]
     );
 
     let g = memory_graph(true);
@@ -823,13 +839,8 @@ fn direct_memory_crossings_require_distinct_invoke_positions() {
     let top = graph.tasks.get_mut("Top").expect("top");
     let calls = top.tasks.get_mut("Scale").expect("scale");
     calls.push(calls[0].clone());
-    assert!(inlined_instances(&graph).expect("no upper").is_empty());
-    let err = memory_crossings(&graph).expect_err("ambiguous memory owner");
+    let err = host_tasks(&graph).expect_err("ambiguous memory owner");
     assert!(err.0.contains("same position"), "{err}");
-    assert_eq!(
-        aie_host_bindings(&graph).expect_err("ambiguous memory owner"),
-        err
-    );
 }
 
 #[test]
@@ -851,7 +862,7 @@ fn pl_movers_require_distinct_top_ports_and_valid_plio_indices() {
 
     let reject = |partition: &AiePartition, reason: &str| {
         let err = partition.pl_projection(&graph).expect_err(reason);
-        assert_eq!(partition.host_bindings(&graph).expect_err(reason), err);
+        assert_eq!(partition.host_tasks(&graph).expect_err(reason), err);
     };
     partition.streams[0].kind = AieStreamKind::Net { depth_words: 2 };
     reject(&partition, "wrong PLIO kind");
@@ -889,40 +900,22 @@ fn an_ai_engine_upper_task_hands_memory_to_its_tasks() {
     }));
     g.tasks.extend(more.tasks);
 
-    let (inlined, memories) = aie_host_bindings(&g).expect("host bindings");
-    let inlined: Vec<_> = inlined
-        .into_iter()
-        .map(|i| (i.parent, i.position, i.name))
-        .collect();
-    assert_eq!(
-        inlined,
-        [
-            (String::new(), 0, "Split_0".to_owned()),
-            ("Split_0".to_owned(), 1, "Split_0_Forward_0".to_owned()),
-        ]
-    );
-    let mut sites: Vec<_> = memories
-        .into_iter()
-        .map(|c| (c.parent, c.position, c.param, c.read_data))
-        .collect();
-    sites.sort();
-    assert_eq!(
-        sites,
-        [
-            (
-                "Split_0".to_owned(),
-                0,
-                0,
-                Some("Split_0_Scale_0_mem_read_data".to_owned())
-            ),
-            (
-                "Split_0_Forward_0".to_owned(),
-                0,
-                0,
-                Some("Split_0_Forward_0_Scale_0_mem_read_data".to_owned())
-            ),
-        ]
-    );
+    let tasks = host_tasks(&g).expect("host bindings");
+    let [top, split, HostTask::Aie(first), forward, HostTask::Aie(second)] = tasks.as_slice()
+    else {
+        panic!("unexpected plan: {tasks:?}");
+    };
+    assert_eq!(*top, inline("", 1));
+    assert_eq!(*split, inline("Split_0", 2));
+    assert_eq!(*forward, inline("Split_0_Forward_0", 1));
+    for (memories, name) in [
+        (first, "Split_0_Scale_0_mem_read_data"),
+        (second, "Split_0_Forward_0_Scale_0_mem_read_data"),
+    ] {
+        assert_eq!(memories.len(), 1);
+        assert_eq!(memories[0].param, 0);
+        assert_eq!(memories[0].read_data.as_deref(), Some(name));
+    }
     // Each Scale gets its own movers on the one memory.
     let project = |g: &TaskGraph| {
         AiePartition::derive(g, TopFrames::Gmio)
@@ -974,9 +967,13 @@ fn host_memory_bindings_follow_the_generated_kernel_path() {
         "Other": [{"name": "Stage_3_Step_4", "position": 1, "args": {}}]
     })).expect("top calls");
     g.validate().expect("distinct generated kernel names");
-    let (_, memories) = aie_host_bindings(&g).expect("host sites");
+    let tasks = host_tasks(&g).expect("host sites");
+    let [_, stage, HostTask::Aie(memories), HostTask::Aie(other)] = tasks.as_slice() else {
+        panic!("unexpected plan: {tasks:?}");
+    };
+    assert_eq!(*stage, inline("Stage[3]", 1));
+    assert!(other.is_empty());
     let site = &memories[0];
-    assert_eq!((site.parent.as_str(), site.position), ("Stage[3]", 0));
     assert_eq!(
         site.read_data.as_deref(),
         Some("Stage_3_Step_4_mem_read_data")

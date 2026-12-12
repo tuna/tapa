@@ -60,7 +60,7 @@ pub fn package(
     let projected = crate::aie::project_kernel(&state.graph, Some(&partition))?;
     let args = kernel_args(projected.as_ref().unwrap_or(&state.graph))?;
     let (plios, gmios) = host_streams(&partition, &args)?;
-    let (inlined, memories) = partition.host_bindings(&state.graph)?;
+    let host_tasks = partition.host_tasks(&state.graph)?;
     let (job, runtime_parameters) = prepare(
         &ctx.work_dir,
         &state.graph,
@@ -80,8 +80,7 @@ pub fn package(
         runtime_parameters,
         plios,
         gmios,
-        inlined,
-        memories,
+        host_tasks,
     };
     let text = serde_json::to_string_pretty(&manifest)
         .map_err(|e| CliError::Report(format!("cannot serialize {MANIFEST}: {e}")))?;

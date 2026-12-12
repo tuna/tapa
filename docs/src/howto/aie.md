@@ -395,13 +395,18 @@ tapa --work-dir work.out compile -f vadd.cpp -t VecAdd \
 ./vadd-host --bitstream=vadd.xo 256
 ```
 
-The kernel leaves one AXIS stream per AI Engine stream to the host. TAPA runs
-the top task's body, and the body of every upper task dissolved into it,
-binds each of those streams by name, and runs in software the invocations on
-the AI Engine side of them. The PL invocations run in the kernel, as in any
-`.xo` cosimulation. As with a simulator package, name each boundary stream
-after its variable. An AI Engine task's `async_mmap` runs in software too,
-its requests carried over the kernel's streams to the PL movers in the RTL.
+The kernel leaves one AXIS port per boundary stream to the host. The compiler
+records where each invocation runs, including tasks connected only by
+private streams. The host expands the upper bodies listed in that plan,
+runs the AI Engine calls in software and binds the boundary streams by
+name. Name each one after its variable, as with a simulator package. The
+PL calls run in the kernel. A software bridge carries each AI Engine
+`async_mmap` request to its PL mover in the RTL.
+
+Hybrid cosimulation needs the execution plan in the kernel's `tapa.json`.
+Rebuild the kernel and host from the same source if the plan is missing
+or the call counts disagree. An ordinary `.xo` whose arguments the host
+binds directly needs no plan.
 
 The PL kernel of a top with no PL task on a VCK5000 ([On a
 VCK5000](#on-a-vck5000)) runs the same way: the host's streams feed its

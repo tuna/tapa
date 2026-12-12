@@ -29,6 +29,10 @@ use super::SynthArgs;
 pub fn run_native(args: &SynthArgs, ctx: &CliContext, runner: &dyn ToolRunner) -> Result<()> {
     let mut state = work_io::load(&ctx.work_dir)?;
     let partition = synth_partition(args, &state.graph)?;
+    state.host_tasks = match &partition {
+        Some(partition) => partition.host_tasks(&state.graph)?,
+        None => Vec::new(),
+    };
     let device = resolve_device_info(args, state.graph.target)?;
     // The vendor tools speak nanoseconds in text; this is the one place
     // that reading becomes our own typed quantity.

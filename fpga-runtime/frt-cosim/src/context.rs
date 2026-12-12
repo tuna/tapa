@@ -204,8 +204,7 @@ mod tests {
             tcl_files: vec![],
             xci_files: vec![],
             scalar_register_map: HashMap::new(),
-            inlined: Vec::new(),
-            memories: Vec::new(),
+            host_tasks: Vec::new(),
             rings: Vec::new(),
             args: vec![
                 ArgSpec::new(

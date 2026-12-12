@@ -29,9 +29,9 @@ mod error;
 mod fixtures;
 
 pub use aie::{
-    aie_host_bindings, inlined_instances, memory_crossings, AieError, AieKernel, AieKernelPort,
-    AieMemoryPort, AieMemoryReads, AieMemoryWrites, AiePartition, AiePortKind, AieStream,
-    AieStreamKind, InlinedInstance, MemoryCrossing, RingPlio, ScalarBinding, TopFrames,
+    AieError, AieKernel, AieKernelPort, AieMemoryPort, AieMemoryReads, AieMemoryWrites,
+    AiePartition, AiePortKind, AieStream, AieStreamKind, HostTask, MemoryCrossing, RingPlio,
+    ScalarBinding, TopFrames,
 };
 pub use bindings::{FifoEndpoint, PortBinding};
 pub use clock::ClockPeriod;

@@ -118,10 +118,6 @@ struct recorded_invoke {
   std::function<void()> functor;
   std::vector<stream_use> uses;
   std::vector<memory_use> memories;
-  // Where it is made: the inlined instance whose body makes it (empty: the
-  // top), and its index among that body's invokes (see `record_invokes`).
-  std::string scope;
-  size_t position = 0;
 };
 
 // Which end of an AI Engine task's async_mmap runs in software.
@@ -254,34 +250,18 @@ struct memory_uses<async_mmap<T>> {
   }
 };
 
-// Record an upper task's invokes in order, replacing inlined calls with
-// their bodies while retaining each leaf's original invocation site.
+// Expand the compiler's plan in source order, retaining the software
+// calls and the tasks that serve their memory crossings.
 std::vector<recorded_invoke> record_invokes(
-    const std::function<void()>& body,
-    const std::vector<frt::InlinedTask>& inlined = {});
+    const std::function<void()>& body, const std::vector<frt::HostTask>& tasks,
+    frt::AieSimulation aie);
 
-// Hybrid cosimulation of a kernel whose PL half leaves stream arguments to
-// the host: an AI Engine design's PL kernel has one AXIS port per stream
-// to or from the AI Engine. Runs `top_body` recording its invokes; an
-// invoke that reads a stream the kernel writes, or writes one the kernel
-// reads, is on the AI Engine side, and so is every invoke it shares a
-// stream with that is not a kernel port. Those run in software, with the
-// kernel's streams bound by name, alongside the kernel; the PL invokes run
-// in the kernel. An AI Engine simulator is the other way around: live, the
-// AI Engine side runs in it and everything else in software; replaying,
-// everything runs in software and the simulator replays the streams (see
-// `frt::AieSimulation`). An invoke of an upper task the kernel was built
-// with inlined, because its tasks are on both sides, is replaced by the
-// invokes its body records. An AI Engine task's async_mmap meets the
-// kernel's streams through software tasks (see `memory_side`): the PL
-// movers on host memory against an AI Engine simulator, a bridge of the
-// task's requests against a PL kernel. A top with no PL task leaves the
-// simulator its own stream arguments (GMIOs), bound as the caller set them
-// (`top_streams`, by argument index); a replay binds copies of them
-// instead: of what software simulation takes from each input and pushes
-// on each output. Returns false, doing nothing, when the kernel leaves no
-// stream to the host past the `bound_args` the caller set and does not
-// replay its own.
+// Hybrid cosimulation runs AI Engine calls against the PL kernel. Live
+// simulation runs PL calls against the AI Engine simulator. Replay runs
+// both in software and sends copies of the streams to the simulator.
+// The kernel names its boundary streams. A top with no PL task leaves the
+// simulator its own streams (GMIOs), bound by argument index. Returns
+// false when the kernel needs no software calls or stream replay.
 bool hybrid_run(frt::Instance& instance, int bound_args,
                 const std::map<int, stream_use>& top_streams,
                 const std::function<void()>& top_body);

@@ -13,13 +13,13 @@
 #include <deque>
 #include <exception>
 #include <functional>
+#include <iterator>
 #include <list>
 #include <map>
 #include <memory>
 #include <mutex>
 #include <new>
 #include <queue>
-#include <set>
 #include <string>
 #include <string_view>
 #include <thread>
@@ -317,13 +317,10 @@ std::string KernelArgName(const std::string& name) {
   return out;
 }
 
-// The invoke that binds the kernel stream `name`, among those `in` marks,
-// and its use of that stream.
+// The software call that binds the kernel stream and its use of that stream.
 std::pair<size_t, const stream_use*> find_binding(
-    const std::vector<recorded_invoke>& invokes, const std::vector<bool>& in,
-    const std::string& name) {
+    const std::vector<recorded_invoke>& invokes, const std::string& name) {
   for (size_t i = 0; i < invokes.size(); ++i) {
-    if (!in[i]) continue;
     for (const stream_use& use : invokes[i].uses) {
       if (KernelArgName(use.name) == name) return {i, &use};
     }
@@ -346,54 +343,29 @@ std::vector<recorded_invoke> record_body(const std::function<void()>& body) {
   return invokes;
 }
 
-// The parent's scope and the order in which tapacc recorded the invoke.
-using InvokeSite = std::pair<std::string_view, size_t>;
-
-// Adds the software tasks of every AI Engine async_mmap port in `crossings`
-// to `invokes`, `side` of each; the invoke a port belongs to tells them when
-// it returns. Returns which of the original invokes have such a port; their
-// async_mmap is no longer served from host memory (see `serve_memories`).
-std::vector<bool> cross_memories(
-    std::vector<recorded_invoke>& invokes,
-    const std::vector<frt::MemoryCrossing>& crossings, memory_side side) {
-  const size_t original = invokes.size();
-  std::vector<bool> crossing(original, false);
-  if (crossings.empty()) return crossing;
-  std::map<InvokeSite, size_t> sites;
-  for (size_t i = 0; i < original; ++i) {
-    sites.emplace(InvokeSite{invokes[i].scope, invokes[i].position}, i);
-  }
-  std::map<size_t, std::vector<std::function<void()>>> returned;
-  std::vector<recorded_invoke> added;
-  for (const frt::MemoryCrossing& memory : crossings) {
-    const std::string invoke =
-        "invoke " + std::to_string(memory.position) + " of " +
-        (memory.parent.empty() ? "the top" : memory.parent);
-    const auto site = sites.find({memory.parent, memory.position});
-    LOG_IF(FATAL, site == sites.end())
-        << "the kernel serves the memory of " << invoke << ", which this "
-        << "program does not make; rebuild the kernel from this source";
-    const size_t i = site->second;
+// An AI Engine call owns its memory crossings. Live simulation runs
+// only the movers, hybrid cosimulation only the bridges. Replay runs both.
+void cross_memories(recorded_invoke& invoke,
+                    const std::vector<frt::MemoryCrossing>& ports,
+                    memory_side side, std::vector<recorded_invoke>& added) {
+  std::vector<std::function<void()>> returned;
+  for (const auto& port : ports) {
     auto use = std::find_if(
-        invokes[i].memories.begin(), invokes[i].memories.end(),
-        [&](const memory_use& use) { return use.param == memory.param; });
-    LOG_IF(FATAL, use == invokes[i].memories.end() || !use->cross)
-        << "the kernel serves parameter " << memory.param << " of " << invoke
-        << " as an AI Engine async_mmap, which it is not here; rebuild the "
-        << "kernel from this source";
-    returned[i].push_back(use->cross(memory, side, added));
-    use->serve = nullptr;  // its channels, not host memory, serve it
-    crossing[i] = true;
+        invoke.memories.begin(), invoke.memories.end(),
+        [&](const memory_use& use) { return use.param == port.param; });
+    LOG_IF(FATAL, use == invoke.memories.end() || !use->cross || !use->serve)
+        << "the compiler expects AI Engine async_mmap parameter " << port.param
+        << " here; rebuild the kernel from this source";
+    returned.push_back(use->cross(port, side, added));
+    use->serve = nullptr;
   }
-  for (auto& [i, callbacks] : returned) {
-    invokes[i].functor = [functor = std::move(invokes[i].functor),
-                          returned = std::move(callbacks)] {
+  if (!returned.empty() && side != memory_side::kMemory) {
+    invoke.functor = [functor = std::move(invoke.functor),
+                      returned = std::move(returned)] {
       functor();
-      for (const std::function<void()>& done : returned) done();
+      for (const auto& done : returned) done();
     };
   }
-  for (recorded_invoke& invoke : added) invokes.push_back(std::move(invoke));
-  return crossing;
 }
 
 // Serves from host memory every async_mmap of `invoke` that no AI Engine
@@ -413,11 +385,10 @@ void replay(frt::Instance& instance,
             const std::vector<frt::HostStream>& top_ports,
             const std::map<int, stream_use>& top_streams,
             const std::vector<recorded_invoke>& invokes) {
-  const std::vector<bool> every(invokes.size(), true);
   auto closes = std::make_shared<std::vector<std::function<void()>>>();
   for (const auto& [name, port] : ports) {
     auto [path, close] =
-        find_binding(invokes, every, name).second->copy(/*reads=*/false);
+        find_binding(invokes, name).second->copy(/*reads=*/false);
     instance.SetStreamArg(port.index, path);
     closes->push_back(std::move(close));
   }
@@ -469,71 +440,56 @@ void replay(frt::Instance& instance,
 std::vector<recorded_invoke>* current_recording() { return recording; }
 
 std::vector<recorded_invoke> record_invokes(
-    const std::function<void()>& body,
-    const std::vector<frt::InlinedTask>& inlined) {
-  std::map<InvokeSite, const frt::InlinedTask*> tasks;
-  for (const auto& task : inlined) {
-    const auto site = InvokeSite{task.parent, task.position};
-    const bool inserted = tasks.emplace(site, &task).second;
-    CHECK(inserted) << "duplicate inlined invoke " << task.position << " of "
-                    << task.parent;
-  }
+    const std::function<void()>& body, const std::vector<frt::HostTask>& tasks,
+    frt::AieSimulation aie) {
+  CHECK(!tasks.empty() && tasks.front().kind == FrtTaskKind::Inline &&
+        tasks.front().name.empty())
+      << "hybrid execution requires a compiler host plan; rebuild the kernel "
+         "with TAPA";
+  const bool replaying = aie == frt::AieSimulation::kReplay;
+  const bool live = aie == frt::AieSimulation::kLive;
+  const auto side = replaying ? memory_side::kBoth
+                    : live    ? memory_side::kMemory
+                              : memory_side::kTask;
+  std::vector<recorded_invoke> pending, software, added;
+  pending.push_back({false, body, {}, {}});
+  for (const auto& task : tasks) {
+    CHECK(!pending.empty())
+        << "extra call in the compiler host plan; rebuild the kernel";
+    auto invoke = std::move(pending.back());
+    pending.pop_back();
+    if (task.kind != FrtTaskKind::Inline) {
+      const bool on_aie = task.kind == FrtTaskKind::Aie;
+      if (on_aie) cross_memories(invoke, task.memories, side, added);
+      if (replaying || on_aie != live) software.push_back(std::move(invoke));
+      continue;
+    }
 
-  // Resume a parent after its children, preserving source order without
-  // walking the native call stack or copying whole subtrees into each parent.
-  struct Body {
-    std::string_view scope;
-    std::vector<recorded_invoke> invokes;
-    size_t next = 0;
-  };
-  std::vector<Body> stack;
-  stack.push_back({{}, record_body(body)});
-  std::vector<recorded_invoke> flat;
-  while (!stack.empty()) {
-    auto& [scope, invokes, next] = stack.back();
-    if (next == invokes.size()) {
-      const auto missing = tasks.lower_bound({scope, next});
-      if (missing != tasks.end() && missing->first.first == scope) {
-        LOG(FATAL) << "the kernel inlines '" << missing->second->name
-                   << "', invoke " << missing->second->position << " of "
-                   << (scope.empty() ? "the top" : scope)
-                   << ", which makes only " << next
-                   << " invokes; rebuild the kernel from this source";
-      }
-      stack.pop_back();
-      continue;
-    }
-    const size_t position = next++;
-    auto& invoke = invokes[position];
-    const auto task = tasks.extract({scope, position});
-    if (task.empty()) {
-      invoke.scope = scope;
-      invoke.position = position;
-      flat.push_back(std::move(invoke));
-      continue;
-    }
-    const auto& name = task.mapped()->name;
-    std::unordered_map<const void*, std::string_view> outer;
-    for (const auto& use : invoke.uses) outer.emplace(use.queue, use.name);
     auto children = record_body(invoke.functor);
-    for (auto& child : children) {
-      for (auto& use : child.uses) {
-        // Forwarded streams keep their original names. Local streams take
-        // the same instance prefix as tapa-ir's scoped_name.
-        const auto known = outer.find(use.queue);
-        if (known == outer.end()) {
-          use.name = name + "_" + use.name;
-        } else {
-          use.name = known->second;
+    CHECK_EQ(children.size(), task.invokes)
+        << "wrong call count in " << (task.name.empty() ? "the top" : task.name)
+        << "; rebuild the kernel from this source";
+    if (!task.name.empty()) {
+      // Forwarded streams keep their names. Local ones take the instance
+      // prefix used by tapa-ir's scoped_name.
+      std::unordered_map<const void*, std::string_view> outer;
+      for (const auto& use : invoke.uses) outer.emplace(use.queue, use.name);
+      for (auto& child : children) {
+        for (auto& use : child.uses) {
+          const auto known = outer.find(use.queue);
+          if (known == outer.end())
+            use.name = task.name + "_" + use.name;
+          else
+            use.name = known->second;
         }
       }
     }
-    stack.push_back({name, std::move(children)});
+    // Visit the first call next, leaving its siblings on the stack.
+    std::move(children.rbegin(), children.rend(), std::back_inserter(pending));
   }
-  CHECK(tasks.empty()) << "unreachable inlined task "
-                       << tasks.begin()->second->name
-                       << "; rebuild the kernel from this source";
-  return flat;
+  CHECK(pending.empty()) << "incomplete compiler host plan; rebuild the kernel";
+  std::move(added.begin(), added.end(), std::back_inserter(software));
+  return software;
 }
 
 bool hybrid_run(frt::Instance& instance, int bound_args,
@@ -552,83 +508,14 @@ bool hybrid_run(frt::Instance& instance, int bound_args,
   const bool replaying = aie == frt::AieSimulation::kReplay;
   if (ports.empty() && (top_ports.empty() || !replaying)) return false;
 
-  std::vector<recorded_invoke> invokes =
-      record_invokes(top_body, instance.InlinedTasks());
-  const auto& memories = instance.MemoryCrossings();
-
-  // An AI Engine task's async_mmap meets its channels through software
-  // tasks: replaying, both ends of each run, joined by the streams the
-  // simulator replays; live, the movers serve the simulator from host
-  // memory; in hybrid cosimulation, a bridge carries the software task's
-  // requests to the kernel's movers.
+  const auto invokes = record_invokes(top_body, instance.HostTasks(), aie);
   if (replaying) {
-    cross_memories(invokes, memories, memory_side::kBoth);
-    for (const recorded_invoke& invoke : invokes) serve_memories(invoke);
+    for (const auto& invoke : invokes) serve_memories(invoke);
     replay(instance, ports, top_ports, top_streams, invokes);
     return true;
   }
 
-  // Each side of the kernel streams: an invoke binding one from the far
-  // side, or from the kernel's own (near) side, and everything it reaches
-  // through streams the kernel does not own. A PL kernel runs every invoke
-  // not on the far side, so only the far side runs in software; a live AI
-  // Engine simulator runs only its near side, so everything else does.
   const bool aie_device = aie == frt::AieSimulation::kLive;
-  const std::vector<bool> crossing =
-      cross_memories(invokes, memories,
-                     aie_device ? memory_side::kMemory : memory_side::kTask);
-  const auto side = [&](bool far) {
-    std::vector<bool> marked(invokes.size(), false);
-    for (size_t i = 0; i < invokes.size(); ++i) {
-      for (const stream_use& use : invokes[i].uses) {
-        const auto port = ports.find(KernelArgName(use.name));
-        if (port != ports.end() &&
-            (use.task_reads != port->second.kernel_reads) == far) {
-          marked[i] = true;
-        }
-      }
-    }
-    for (bool changed = true; changed;) {
-      changed = false;
-      std::set<const void*> reached;
-      for (size_t i = 0; i < invokes.size(); ++i) {
-        if (!marked[i]) continue;
-        for (const stream_use& use : invokes[i].uses) {
-          if (ports.count(KernelArgName(use.name)) == 0)
-            reached.insert(use.queue);
-        }
-      }
-      for (size_t i = 0; i < invokes.size(); ++i) {
-        if (marked[i]) continue;
-        for (const stream_use& use : invokes[i].uses) {
-          if (reached.count(use.queue) != 0) {
-            marked[i] = true;
-            changed = true;
-          }
-        }
-      }
-    }
-    return marked;
-  };
-  std::vector<bool> software = side(/*far=*/true);
-  // A task whose async_mmap the kernel serves is an AI Engine task, though
-  // it may bind no stream of the kernel's.
-  for (size_t i = 0; i < crossing.size(); ++i) {
-    if (crossing[i] && !aie_device) software[i] = true;
-  }
-  if (aie_device) {
-    std::vector<bool> near = side(/*far=*/false);
-    for (size_t i = 0; i < crossing.size(); ++i) {
-      if (crossing[i]) near[i] = true;
-    }
-    for (size_t i = 0; i < invokes.size(); ++i) {
-      LOG_IF(FATAL, near[i] && software[i])
-          << "a task binds AI Engine streams from both sides, which only an "
-          << "upper task the kernel was built with inlined can do; rebuild "
-          << "the kernel from this source with this version of TAPA";
-      software[i] = !near[i];
-    }
-  }
   // An AI Engine simulator learns that an input is complete when its
   // software producer returns and the host closes it.
   std::vector<std::vector<std::function<void()>>> closes(invokes.size());
@@ -638,7 +525,10 @@ bool hybrid_run(frt::Instance& instance, int bound_args,
   for (const auto& [name, port] : ports) {
     // A ring's frame count goes with its frames, below.
     if (port.ring && port.ring->count) continue;
-    const auto [producer, bound] = find_binding(invokes, software, name);
+    const auto [producer, bound] = find_binding(invokes, name);
+    CHECK_NE(bound->task_reads, port.kernel_reads)
+        << "software and kernel disagree on the direction of stream '" << name
+        << "'; rebuild the kernel from this source";
     if (port.kernel_reads && port.ring) {
       // The frames software releases on an AI Engine top's output ring,
       // counted, then their count once the writer returns, which the AI
@@ -683,13 +573,14 @@ bool hybrid_run(frt::Instance& instance, int bound_args,
     }
   }
 
-  const size_t count = std::count(software.begin(), software.end(), true);
   if (aie_device) {
-    LOG(INFO) << "AI Engine simulation: " << count << " PL task(s) run in "
+    LOG(INFO) << "AI Engine simulation: " << invokes.size()
+              << " PL task(s) run in "
               << "software against the simulator's " << ports.size()
               << " PLIO stream(s)";
   } else {
-    LOG(INFO) << "hybrid cosimulation: " << count << " AI Engine task(s) run "
+    LOG(INFO) << "hybrid cosimulation: " << invokes.size()
+              << " AI Engine task(s) run "
               << "in software against the kernel's " << ports.size()
               << " AI Engine stream(s)";
   }
@@ -698,7 +589,6 @@ bool hybrid_run(frt::Instance& instance, int bound_args,
     schedule(/*detach=*/false, forward);
   }
   for (size_t i = 0; i < invokes.size(); ++i) {
-    if (!software[i]) continue;
     serve_memories(invokes[i]);
     if (closes[i].empty()) {
       schedule(invokes[i].detach, invokes[i].functor);

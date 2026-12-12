@@ -20,8 +20,7 @@ pub(super) fn spec(parsed: KernelXml) -> KernelSpec {
         tcl_files: vec![],
         xci_files: vec![],
         scalar_register_map: HashMap::new(),
-        inlined: Vec::new(),
-        memories: Vec::new(),
+        host_tasks: Vec::new(),
         rings: Vec::new(),
     }
 }

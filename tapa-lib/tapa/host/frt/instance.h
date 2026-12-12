@@ -22,26 +22,22 @@ struct HostStream {
   std::optional<HostRing> ring;
 };
 
-// An upper task instance the instance was built with inlined: the host
-// runs its body itself to bind the streams inside it (see `hybrid_run`).
-struct InlinedTask {
-  std::string parent;  // the inlined instance that invokes it; empty: the top
-  uint32_t position;   // where it sits among the parent's invokes
-  std::string name;    // its name once inlined, which prefixes its streams
-};
-
-// An AI Engine task's async_mmap port whose channels the instance leaves to
-// the host: the invoke, as an InlinedTask places it, the parameter, and the
-// stream of each channel, empty when the body does not use it (see
-// `hybrid_run`).
+// An AI Engine task's async_mmap port and its channels. Unused
+// channels have empty names.
 struct MemoryCrossing {
-  std::string parent;  // the inlined instance that invokes it; empty: the top
-  uint32_t position;   // where it sits among the parent's invokes
-  uint32_t param;      // the parameter's index
+  uint32_t param;  // the parameter's index
   std::string read_requests;
   std::string read_data;
   std::string write_requests;  // each followed by its data
   std::string write_responses;
+};
+
+// One entry in the compiler's preorder plan, starting with the top body.
+struct HostTask {
+  FrtTaskKind kind;
+  std::string name;  // prefix for streams declared by an inline body
+  uint32_t invokes;  // number of immediate calls in that body
+  std::vector<MemoryCrossing> memories;
 };
 
 // How an instance that runs only the design's AI Engine graph meets the
@@ -73,12 +69,8 @@ class Instance {
   // The stream arguments the host binds, in argument order; none on
   // hardware.
   const std::vector<HostStream>& HostStreams() const;
-  // The upper task instances the instance was built with inlined, each
-  // after its parent; none on hardware.
-  const std::vector<InlinedTask>& InlinedTasks() const;
-  // The AI Engine tasks' async_mmap ports the host serves; none on
-  // hardware.
-  const std::vector<MemoryCrossing>& MemoryCrossings() const;
+  // Empty for an instance without a hybrid execution plan.
+  const std::vector<HostTask>& HostTasks() const;
   // How the instance meets the host's software tasks if it runs only the
   // design's AI Engine graph. Live, the host runs every task off the
   // graph's side in software and closes each stream the instance reads

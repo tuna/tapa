@@ -35,7 +35,40 @@
   tapa::task().invoke(Scale, src, dst, n, 2, 1).invoke(Forward, src, dst, n);
 }
 
-// The first half from the top, the rest through AI Engine upper tasks.
+// A private AI Engine pipeline. Only the memory ports identify its side
+// to the host. Running Double on the PL side would strand it on a stream
+// whose producer is in the simulator.
+[[tapa::target("aie")]] void Load(tapa::async_mmap<float>& src,
+                                  tapa::ostream<float>& raw, uint64_t n) {
+  for (uint64_t i = 0; i < n / 4; i += kTile) {
+    src.read_addr.write({i, kTile});
+    for (int j = 0; j < kTile; ++j) raw.write(src.read_data.read());
+  }
+}
+
+[[tapa::target("aie")]] void Double(tapa::istream<float>& raw,
+                                    tapa::ostream<float>& scaled, uint64_t n) {
+  for (uint64_t i = 0; i < n / 4; ++i) scaled.write(2 * raw.read());
+}
+
+[[tapa::target("aie")]] void Store(tapa::istream<float>& scaled,
+                                   tapa::async_mmap<float>& dst, uint64_t n) {
+  for (uint64_t i = 0; i < n / 4; i += kTile) {
+    dst.write_addr.write({i, kTile});
+    for (int j = 0; j < kTile; ++j) dst.write_data.write(scaled.read());
+  }
+  for (uint64_t acked = 0; acked < n / 4;) {
+    acked += uint64_t{dst.write_resp.read()} + 1;
+  }
+}
+
+// The first two quarters from the top, the rest through AI Engine upper tasks.
 void Top(tapa::mmap<float> src, tapa::mmap<float> dst, uint64_t n) {
-  tapa::task().invoke(Scale, src, dst, n, 0, 2).invoke(Halves, src, dst, n);
+  tapa::stream<float> raw("raw"), scaled("scaled");
+  tapa::task()
+      .invoke(Load, src, raw, n)
+      .invoke(Double, raw, scaled, n)
+      .invoke(Store, scaled, dst, n)
+      .invoke(Scale, src, dst, n, 1, 1)
+      .invoke(Halves, src, dst, n);
 }

@@ -259,8 +259,17 @@ impl From<&str> for FrtName {
     }
 }
 
+/// How to handle a call in the hybrid plan.
+#[repr(u8)]
+pub enum FrtTaskKind {
+    Pl,
+    Aie,
+    Inline,
+}
+
 /// Visit the immutable hybrid bindings once when the host opens the device.
 /// Callbacks copy borrowed names and the optional ring before returning.
+/// Each task precedes its memory channels and any nested tasks.
 /// The memory channels are read requests, read data, write requests and
 /// write responses. An unused channel has an empty name.
 #[no_mangle]
@@ -268,8 +277,8 @@ pub extern "C" fn frt_instance_bindings(
     handle: *const c_void,
     context: *mut c_void,
     stream: extern "C" fn(*mut c_void, u32, FrtName, bool, *const HostRing),
-    inlined: extern "C" fn(*mut c_void, FrtName, u32, FrtName),
-    memory: extern "C" fn(*mut c_void, FrtName, u32, u32, FrtName, FrtName, FrtName, FrtName),
+    task: extern "C" fn(*mut c_void, FrtTaskKind, FrtName, u32),
+    memory: extern "C" fn(*mut c_void, u32, FrtName, FrtName, FrtName, FrtName),
 ) -> c_int {
     query(handle, |device| {
         for port in device.host_streams() {
@@ -283,27 +292,29 @@ pub extern "C" fn frt_instance_bindings(
                     .map_or(std::ptr::null(), std::ptr::from_ref),
             );
         }
-        for task in device.inlined_instances() {
-            inlined(
-                context,
-                task.parent.as_str().into(),
-                task.position,
-                task.name.as_str().into(),
-            );
-        }
-        for port in device.memory_crossings() {
-            let channel =
-                |name: &Option<String>| FrtName::from(name.as_deref().unwrap_or_default());
-            memory(
-                context,
-                port.parent.as_str().into(),
-                port.position,
-                port.param,
-                channel(&port.read_requests),
-                channel(&port.read_data),
-                channel(&port.write_requests),
-                channel(&port.write_responses),
-            );
+        for call in device.host_tasks() {
+            match call {
+                tapa_ir::HostTask::Pl => task(context, FrtTaskKind::Pl, "".into(), 0),
+                tapa_ir::HostTask::Inline { name, invokes } => {
+                    task(context, FrtTaskKind::Inline, name.as_str().into(), *invokes);
+                }
+                tapa_ir::HostTask::Aie(ports) => {
+                    task(context, FrtTaskKind::Aie, "".into(), 0);
+                    for port in ports {
+                        let channel = |name: &Option<String>| {
+                            FrtName::from(name.as_deref().unwrap_or_default())
+                        };
+                        memory(
+                            context,
+                            port.param,
+                            channel(&port.read_requests),
+                            channel(&port.read_data),
+                            channel(&port.write_requests),
+                            channel(&port.write_responses),
+                        );
+                    }
+                }
+            }
         }
         0
     })

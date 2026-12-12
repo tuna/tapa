@@ -86,12 +86,8 @@ pub struct KernelSpec {
     pub tcl_files: Vec<PathBuf>,
     pub xci_files: Vec<PathBuf>,
     pub scalar_register_map: HashMap<String, u32>,
-    /// The upper task instances the design's PL kernel was built with
-    /// inlined (see [`tapa_ir::InlinedInstance`]); none without the
-    /// design's task graph.
-    pub inlined: Vec<tapa_ir::InlinedInstance>,
-    /// The AI Engine tasks' `async_mmap` ports the host program serves.
-    pub memories: Vec<tapa_ir::MemoryCrossing>,
+    /// Source-order execution ownership compiled by TAPA for hybrid runs.
+    pub host_tasks: Vec<tapa_ir::HostTask>,
     /// The top's frame arguments rings in device memory carry (see
     /// [`tapa_ir::Ring`]); none without the design's task graph.
     pub rings: Vec<tapa_ir::Ring>,
@@ -183,8 +179,7 @@ fn load_xo_spec<R: Read + std::io::Seek>(
 ) -> Result<(KernelSpec, tempfile::TempDir)> {
     let mut xml_text = None;
     let mut part_num = None;
-    let mut inlined = Vec::new();
-    let mut memories = Vec::new();
+    let mut host_tasks = Vec::new();
     let mut rings = Vec::new();
     let mut scalar_register_map = HashMap::new();
 
@@ -197,8 +192,7 @@ fn load_xo_spec<R: Read + std::io::Seek>(
             let state = tapa_ir::WorkState::from_json(&std::fs::read_to_string(path)?)
                 .map_err(CosimError::metadata)?;
             part_num = state.flow.part_num;
-            (inlined, memories) =
-                tapa_ir::aie_host_bindings(&state.graph).map_err(CosimError::metadata)?;
+            host_tasks = state.host_tasks;
             rings = state.graph.rings();
             return Ok(());
         }
@@ -221,8 +215,7 @@ fn load_xo_spec<R: Read + std::io::Seek>(
     xo::check_register_offsets(&parsed, &scalar_register_map)?;
     let mut spec = xo::spec(parsed);
     spec.part_num = part_num;
-    spec.inlined = inlined;
-    spec.memories = memories;
+    spec.host_tasks = host_tasks;
     spec.rings = rings;
     spec.verilog_files = files.verilog;
     spec.tcl_files = files.tcl;
@@ -262,8 +255,7 @@ fn load_zip_spec<R: Read + std::io::Seek>(
     let state = tapa_ir::WorkState::from_json(&json).map_err(CosimError::metadata)?;
     let mut spec = zip_pkg::spec_from_task_graph(&state.graph)?;
     spec.part_num = state.flow.part_num;
-    (spec.inlined, spec.memories) =
-        tapa_ir::aie_host_bindings(&state.graph).map_err(CosimError::metadata)?;
+    spec.host_tasks = state.host_tasks;
     spec.verilog_files = files.verilog;
     spec.tcl_files = files.tcl;
     spec.xci_files = files.xci;

@@ -22,46 +22,68 @@
 namespace tapa {
 namespace {
 
+using internal::frt::AieSimulation;
+using internal::frt::HostTask;
+
 TEST(HybridBindings, OnlyTheActiveBodyRecordsInvokes) {
-  internal::record_invokes([] {
-    auto* outer = internal::current_recording();
-    ASSERT_NE(outer, nullptr);
-    std::thread([] {
-      EXPECT_EQ(internal::current_recording(), nullptr);
-    }).join();
-    EXPECT_THROW(
-        internal::record_invokes([] { throw std::runtime_error("abort"); }),
-        std::runtime_error);
-    EXPECT_EQ(internal::current_recording(), outer);
-  });
+  const std::vector<HostTask> top{{FrtTaskKind::Inline, "", 0, {}}};
+  internal::record_invokes(
+      [&] {
+        auto* outer = internal::current_recording();
+        ASSERT_NE(outer, nullptr);
+        std::thread([] {
+          EXPECT_EQ(internal::current_recording(), nullptr);
+        }).join();
+        EXPECT_THROW(
+            internal::record_invokes([] { throw std::runtime_error("abort"); },
+                                     top, AieSimulation::kReplay),
+            std::runtime_error);
+        EXPECT_EQ(internal::current_recording(), outer);
+      },
+      top, AieSimulation::kReplay);
   EXPECT_EQ(internal::current_recording(), nullptr);
 }
 
 TEST(HybridBindings, InlinedBodiesResumeAtTheOriginalInvokePosition) {
   constexpr size_t kDepth = 4096;
-  std::vector<internal::frt::InlinedTask> tasks;
-  std::string parent;
+  std::vector<HostTask> tasks{{FrtTaskKind::Inline, "", 2, {}}};
   for (size_t i = 0; i < kDepth; ++i) {
-    tasks.push_back({parent, 0, std::to_string(i)});
-    parent = tasks.back().name;
+    tasks.push_back({FrtTaskKind::Inline, std::to_string(i), 2, {}});
   }
-  // Each body calls the next, then a leaf of its own. The deepest calls
-  // two leaves. Record the bodies without starting a worker pool.
-  const std::function<void()> body = [&body] {
+  // Each body calls the next, then a PL leaf of its own. Only the
+  // innermost body starts with an AI Engine call. No stream gives this away.
+  tasks.push_back({FrtTaskKind::Aie, "", 0, {}});
+  tasks.insert(tasks.end(), kDepth + 1, {FrtTaskKind::Pl, "", 0, {}});
+  size_t level = 0;
+  std::vector<size_t> order;
+  const std::function<void()> body = [&] {
     auto& calls = *internal::current_recording();
     calls.resize(2);
-    calls[0].functor = body;
+    if (level < kDepth)
+      calls[0].functor = body;
+    else
+      calls[0].functor = [&] { order.push_back(kDepth + 1); };
+    calls[1].functor = [&, here = level++] { order.push_back(here); };
   };
-  const auto flat = internal::record_invokes(body, tasks);
-  ASSERT_EQ(flat.size(), kDepth + 2);
-  EXPECT_EQ(flat.front().scope, parent);
-  EXPECT_EQ(flat.front().position, 0u);
-  for (size_t i = 1; i <= kDepth; ++i) {
-    EXPECT_EQ(flat[i].scope, tasks[kDepth - i].name);
-    EXPECT_EQ(flat[i].position, 1u);
+  for (auto mode :
+       {AieSimulation::kReplay, AieSimulation::kLive, AieSimulation::kNone}) {
+    level = 0;
+    order.clear();
+    for (const auto& call : internal::record_invokes(body, tasks, mode))
+      call.functor();
+    const size_t first = mode == AieSimulation::kLive ? kDepth : kDepth + 1;
+    ASSERT_EQ(order.size(), mode == AieSimulation::kNone ? 1 : first + 1);
+    for (size_t i = 0; i < order.size(); ++i) EXPECT_EQ(order[i], first - i);
   }
-  EXPECT_TRUE(flat.back().scope.empty());
-  EXPECT_EQ(flat.back().position, 1u);
+}
+
+TEST(HybridBindings, MissingOrStaleOwnershipStopsBeforeScheduling) {
+  const auto body = [] { internal::current_recording()->resize(1); };
+  EXPECT_DEATH(internal::record_invokes(body, {}, AieSimulation::kNone),
+               "compiler host plan");
+  const std::vector<HostTask> stale{{FrtTaskKind::Inline, "", 0, {}}};
+  EXPECT_DEATH(internal::record_invokes(body, stale, AieSimulation::kLive),
+               "wrong call count");
 }
 
 TEST(HybridBindings, LongScopedNamesReachEveryHostBindingIntact) {
@@ -73,23 +95,25 @@ TEST(HybridBindings, LongScopedNamesReachEveryHostBindingIntact) {
   const auto data = scope + "_data";
   std::ofstream(package / "manifest.json")
       << R"({"simulator":"aiesim","runtime_parameters":[],"gmios":[],)"
-      << R"("inlined":[{"parent":"","position":2,"name":")" << scope
-      << R"("}],)"
-      << R"("memories":[{"parent":")" << scope
-      << R"(","position":3,"param":7,"read_requests":")" << requests
-      << R"(","read_data":")" << data << R"("}],)"
+      << R"("host_tasks":[{"inline":{"name":"","invokes":1}},)"
+      << R"({"inline":{"invokes":1,"name":")" << scope
+      << R"("}},{"aie":[{"param":7,"read_requests":")" << requests
+      << R"(","read_data":")" << data << R"("}]}],)"
       << R"("plios":[{"index":5,"name":")" << requests
       << R"(","input":true,"element_words":1,"beat_words":2,"transfer_words":2}]})";
   internal::frt::Instance instance(package.string());
   std::filesystem::remove(package / "manifest.json");
   std::filesystem::remove(package);
-  ASSERT_EQ(instance.InlinedTasks().size(), 1u);
+  const auto& tasks = instance.HostTasks();
+  ASSERT_EQ(tasks.size(), 3u);
   ASSERT_EQ(instance.HostStreams().size(), 1u);
-  ASSERT_EQ(instance.MemoryCrossings().size(), 1u);
-  const auto& memory = instance.MemoryCrossings().front();
-  EXPECT_EQ(instance.InlinedTasks().front().name, scope);
+  EXPECT_EQ(tasks[1].name, scope);
+  EXPECT_EQ(tasks[1].invokes, 1u);
+  EXPECT_EQ(tasks[2].kind, FrtTaskKind::Aie);
+  ASSERT_EQ(tasks[2].memories.size(), 1u);
+  const auto& memory = tasks[2].memories.front();
+  EXPECT_EQ(memory.param, 7u);
   EXPECT_EQ(instance.HostStreams().front().name, requests);
-  EXPECT_EQ(memory.parent, scope);
   EXPECT_EQ(memory.read_requests, requests);
   EXPECT_EQ(memory.read_data, data);
   EXPECT_TRUE(memory.write_requests.empty());

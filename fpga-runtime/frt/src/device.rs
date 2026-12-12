@@ -161,15 +161,9 @@ pub trait Device: Send {
     fn host_streams(&self) -> Vec<HostStream> {
         Vec::new()
     }
-    /// The upper task instances the device was built with inlined, whose
-    /// bodies the host runs itself to bind the streams inside them; none
-    /// for a device without host streams.
-    fn inlined_instances(&self) -> &[tapa_ir::InlinedInstance] {
-        &[]
-    }
-    /// The AI Engine tasks' `async_mmap` ports whose channels are host
-    /// streams; none for a device without host streams.
-    fn memory_crossings(&self) -> &[tapa_ir::MemoryCrossing] {
+    /// The top body and its calls in preorder. Empty for a device with
+    /// no compiler-supplied hybrid plan.
+    fn host_tasks(&self) -> &[tapa_ir::HostTask] {
         &[]
     }
     /// How the device meets the host's software tasks when it runs only a

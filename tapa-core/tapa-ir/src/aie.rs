@@ -353,15 +353,76 @@ impl AiePartition {
         Ok(Some(partition))
     }
 
-    /// Bind the original host invoke sites to this partition's memory channels.
-    pub fn host_bindings(
-        &self,
-        graph: &TaskGraph,
-    ) -> Result<(Vec<InlinedInstance>, Vec<MemoryCrossing>), AieError> {
-        let mut inlined = Vec::new();
-        let mut sites = KernelSites::new();
-        host_invocations(graph, Some(&mut inlined), Some(&mut sites))?;
-        Ok((inlined, crossings(self, &sites)?))
+    /// The source-order schedule used by both hybrid cosimulation and the
+    /// AI Engine simulators. The first entry describes the top body.
+    pub fn host_tasks(&self, graph: &TaskGraph) -> Result<Vec<HostTask>, AieError> {
+        let mut memories = self.host_memories()?;
+        let expanded = expansion(graph)?;
+        let mut pending = vec![(graph.top.as_str(), String::new(), String::new())];
+        let mut tasks = Vec::new();
+        while let Some((name, scope, path)) = pending.pop() {
+            let def = task(graph, name)?;
+            if name != graph.top
+                && !expanded.mixed.contains(name)
+                && expanded.memory.get(name) != Some(&TaskLevel::Upper)
+            {
+                tasks.push(if def.synth == SynthTarget::Aie {
+                    HostTask::Aie(memories.remove(path.as_str()).unwrap_or_default())
+                } else {
+                    HostTask::Pl
+                });
+                continue;
+            }
+
+            // The graph groups invokes by definition. The host calls them
+            // in source order, including every lane of a vectorized invoke.
+            let mut calls: Vec<_> = def.invocations().collect();
+            calls.sort_unstable_by_key(|(_, _, call)| call.position);
+            tasks.push(HostTask::Inline {
+                name: scope.clone(),
+                invokes: u32::try_from(calls.len())
+                    .map_err(|_| AieError(format!("too many invokes in `{name}`")))?,
+            });
+            for (i, (child, index, call)) in calls.into_iter().enumerate().rev() {
+                if call.position as usize != i {
+                    return Err(AieError(format!(
+                        "`{name}` has invokes at the same position or a gap in its invoke positions; re-run `tapa analyze`",
+                    )));
+                }
+                // The host prefixes source names. Hardware first lifts mixed
+                // scopes as written, then sanitizes each remaining AIE scope.
+                let local = call.canonical_name(child, index);
+                let mut kernel = scoped_name(&path, &local);
+                if expanded.memory.contains_key(child) {
+                    kernel = sanitize_identifier_name(&kernel);
+                }
+                pending.push((child, scoped_name(&scope, &local), kernel));
+            }
+        }
+        if let Some((kernel, _)) = memories.first_key_value() {
+            return Err(AieError(format!(
+                "AI Engine memory of `{kernel}` has no host invoke"
+            )));
+        }
+        Ok(tasks)
+    }
+
+    fn host_memories(&self) -> Result<BTreeMap<&str, Vec<MemoryCrossing>>, AieError> {
+        let name = |index| self.memory_plio(index).map(|(name, ..)| name.to_owned());
+        let mut memories = BTreeMap::<_, Vec<_>>::new();
+        for (kernel, param, _, memory) in self.memories() {
+            let reads = memory.reads.as_ref();
+            let writes = memory.writes.as_ref();
+            memories.entry(kernel).or_default().push(MemoryCrossing {
+                param: u32::try_from(param)
+                    .map_err(|_| AieError(format!("too many parameters of `{kernel}`")))?,
+                read_requests: reads.map(|r| name(r.requests)).transpose()?,
+                read_data: reads.map(|r| name(r.data)).transpose()?,
+                write_requests: writes.map(|w| name(w.requests)).transpose()?,
+                write_responses: writes.and_then(|w| w.responses).map(name).transpose()?,
+            });
+        }
+        Ok(memories)
     }
 
     /// TAPA builds a PL kernel for this PL-less top, holding its rings
@@ -742,49 +803,27 @@ impl AiePartition {
     }
 }
 
-/// An upper task instance whose body a host program running the design
-/// against one fabric makes invoke by invoke.
+/// One call in the compiler's host plan, in preorder.
 ///
-/// Either the partition and the PL projection dissolve it into its parent
-/// for running on both fabrics, or it is an AI Engine upper task with a
-/// memory port below it, which the host serves where its task is invoked.
-/// The host runs the instance's body itself, so it has to find the
-/// instance among its parent's invokes.
+/// Expand mixed bodies and AI Engine bodies with memory below them.
+/// Other calls run wholly on the indicated side.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub struct InlinedInstance {
-    /// The inlined instance that invokes it; empty for the top.
-    pub parent: String,
-    /// Where it sits in the parent's chain of invokes.
-    pub position: u32,
-    /// Its name once inlined, which prefixes the names of its streams.
-    /// (An AI Engine upper task keeps its streams inside the graph.)
-    pub name: String,
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub enum HostTask {
+    Pl,
+    /// The task and the memory channels its software counterpart serves.
+    Aie(Vec<MemoryCrossing>),
+    /// Expand the next `invokes` direct calls, including their subtrees.
+    Inline {
+        name: String,
+        invokes: u32,
+    },
 }
 
-/// Every instance whose body the host makes invoke by invoke (see
-/// [`InlinedInstance`]), each after its parent.
-///
-/// # Errors
-///
-/// A parent whose invokes do not have distinct positions: the task graph
-/// is older than invoke positions.
-pub fn inlined_instances(graph: &TaskGraph) -> Result<Vec<InlinedInstance>, AieError> {
-    let mut inlined = Vec::new();
-    host_invocations(graph, Some(&mut inlined), None)?;
-    Ok(inlined)
-}
-
-/// An `async_mmap` port of an AI Engine task as the host program reaches it.
-///
-/// The invoke is named by its parent and position as in
-/// [`InlinedInstance`]; the channels are the PLIOs of each direction the
-/// body uses.
+/// The channels of one AI Engine `async_mmap` argument on its owning call.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct MemoryCrossing {
-    /// The inlined instance whose body makes the invoke, or empty for the top.
-    pub parent: String,
-    /// The invoke's position in that body.
-    pub position: u32,
     /// The parameter's index in the task's parameters.
     pub param: u32,
     /// The read requests, from the AI Engine.
@@ -799,128 +838,6 @@ pub struct MemoryCrossing {
     /// The write acknowledgements, to the AI Engine, when the body reads them.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub write_responses: Option<String>,
-}
-
-/// Every `async_mmap` port of an AI Engine task, at the invoke the host
-/// program makes: from the top, or from an upper task whose body the host
-/// makes (see [`InlinedInstance`]).
-///
-/// # Errors
-///
-/// No valid partition.
-pub fn memory_crossings(graph: &TaskGraph) -> Result<Vec<MemoryCrossing>, AieError> {
-    // A design with memory has a PL kernel of its own: no GMIO, no ring.
-    let Some(partition) = AiePartition::derive(graph, TopFrames::Gmio)? else {
-        return Ok(Vec::new());
-    };
-    let mut sites = KernelSites::new();
-    host_invocations(graph, None, Some(&mut sites))?;
-    crossings(&partition, &sites)
-}
-
-/// The inlined instances and memory crossings recorded together in a host
-/// simulation package. Discover both in one walk of the original hierarchy.
-pub fn aie_host_bindings(
-    graph: &TaskGraph,
-) -> Result<(Vec<InlinedInstance>, Vec<MemoryCrossing>), AieError> {
-    match AiePartition::derive(graph, TopFrames::Gmio)? {
-        Some(partition) => partition.host_bindings(graph),
-        None => Ok((Vec::new(), Vec::new())),
-    }
-}
-
-/// Kernel name to its invoking scope and position in the host program.
-type KernelSites = BTreeMap<String, (String, u32)>;
-
-fn host_invocations(
-    graph: &TaskGraph,
-    mut inlined: Option<&mut Vec<InlinedInstance>>,
-    mut sites: Option<&mut KernelSites>,
-) -> Result<(), AieError> {
-    let expanded = expansion(graph)?;
-    let mut scopes = vec![(graph.top.as_str(), String::new(), String::new())];
-    while let Some((task, scope, path)) = scopes.pop() {
-        let Some(def) = graph.tasks.get(task) else {
-            continue;
-        };
-        let mut needs_positions = false;
-        for (child, index, instance) in def.invocations() {
-            let memory = expanded.memory.get(child);
-            if memory.is_none() && !expanded.mixed.contains(child) {
-                continue;
-            }
-            // Host scopes use source names. Hardware first lifts mixed
-            // scopes as written, then sanitizes each remaining AIE scope.
-            let local = instance.canonical_name(child, index);
-            let mut kernel = scoped_name(&path, &local);
-            if let Some(level) = memory {
-                kernel = sanitize_identifier_name(&kernel);
-                if *level == TaskLevel::Lower {
-                    if let Some(sites) = &mut sites {
-                        sites.insert(kernel, (scope.clone(), instance.position));
-                        needs_positions = true;
-                    }
-                    continue;
-                }
-            }
-            let name = scoped_name(&scope, &local);
-            if let Some(inlined) = &mut inlined {
-                inlined.push(InlinedInstance {
-                    parent: scope.clone(),
-                    position: instance.position,
-                    name: name.clone(),
-                });
-                needs_positions = true;
-            }
-            scopes.push((child, name, kernel));
-        }
-        let mut positions = BTreeSet::new();
-        if needs_positions
-            && def
-                .tasks
-                .values()
-                .flatten()
-                .any(|instance| !positions.insert(instance.position))
-        {
-            return Err(AieError(format!(
-                "`{task}` has invokes at the same position; re-run `tapa analyze` so the task \
-                 graph records where each invoke sits"
-            )));
-        }
-    }
-    Ok(())
-}
-
-fn crossings(
-    partition: &AiePartition,
-    sites: &KernelSites,
-) -> Result<Vec<MemoryCrossing>, AieError> {
-    let name = |index| {
-        partition
-            .memory_plio(index)
-            .map(|(name, ..)| name.to_owned())
-    };
-    let mut crossings = Vec::new();
-    for (kernel, param, port, memory) in partition.memories() {
-        let Some((parent, position)) = sites.get(kernel) else {
-            return Err(AieError(format!(
-                "the AI Engine kernel `{kernel}` with the memory `{port}` has no invoke the host \
-                 program makes"
-            )));
-        };
-        let reads = memory.reads.as_ref();
-        let writes = memory.writes.as_ref();
-        crossings.push(MemoryCrossing {
-            parent: parent.clone(),
-            position: *position,
-            param: u32::try_from(param).unwrap_or(u32::MAX),
-            read_requests: reads.map(|r| name(r.requests)).transpose()?,
-            read_data: reads.map(|r| name(r.data)).transpose()?,
-            write_requests: writes.map(|w| name(w.requests)).transpose()?,
-            write_responses: writes.and_then(|w| w.responses).map(name).transpose()?,
-        });
-    }
-    Ok(crossings)
 }
 
 /// Mixed scopes expand before hardware partitioning. The host also

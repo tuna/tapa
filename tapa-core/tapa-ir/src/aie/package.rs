@@ -6,7 +6,7 @@ use std::num::NonZeroU32;
 
 use serde::{Deserialize, Serialize};
 
-use super::{InlinedInstance, MemoryCrossing};
+use super::HostTask;
 
 pub const MANIFEST: &str = "manifest.json";
 /// Output frame counts for replay, in GMIO declaration order.
@@ -62,8 +62,6 @@ pub struct Manifest {
     pub plios: Vec<HostStream>,
     /// Stream arguments of a PL-less top.
     pub gmios: Vec<HostStream>,
-    /// The host runs the inlined bodies to bind their internal streams.
-    pub inlined: Vec<InlinedInstance>,
-    /// AI Engine `async_mmap` ports served by the host.
-    pub memories: Vec<MemoryCrossing>,
+    /// The top body followed by its source-order calls in preorder.
+    pub host_tasks: Vec<HostTask>,
 }

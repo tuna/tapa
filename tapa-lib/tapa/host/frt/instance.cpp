@@ -49,8 +49,7 @@ int Index(uint32_t value) {
 struct Instance::Impl {
   void* handle;
   std::vector<HostStream> streams;
-  std::vector<InlinedTask> tasks;
-  std::vector<MemoryCrossing> memories;
+  std::vector<HostTask> tasks;
 
   // The C callbacks own no borrowed data after returning and never unwind
   // through Rust.
@@ -63,17 +62,17 @@ struct Instance::Impl {
       streams.back().ring = *ring;
     }
   }
-  static void Inlined(void* self, FrtName parent, uint32_t position,
-                      FrtName name) noexcept {
-    static_cast<Impl*>(self)->tasks.push_back(
-        {Copy(parent), position, Copy(name)});
+  static void Task(void* self, FrtTaskKind kind, FrtName name,
+                   uint32_t invokes) noexcept {
+    static_cast<Impl*>(self)->tasks.push_back({kind, Copy(name), invokes, {}});
   }
-  static void Memory(void* self, FrtName parent, uint32_t position,
-                     uint32_t param, FrtName read_requests, FrtName read_data,
-                     FrtName write_requests, FrtName write_responses) noexcept {
-    static_cast<Impl*>(self)->memories.push_back(
-        {Copy(parent), position, param, Copy(read_requests), Copy(read_data),
-         Copy(write_requests), Copy(write_responses)});
+
+  static void Memory(void* self, uint32_t param, FrtName read_requests,
+                     FrtName read_data, FrtName write_requests,
+                     FrtName write_responses) noexcept {
+    static_cast<Impl*>(self)->tasks.back().memories.push_back(
+        {param, Copy(read_requests), Copy(read_data), Copy(write_requests),
+         Copy(write_responses)});
   }
 
   explicit Impl(const std::string& bitstream) {
@@ -81,7 +80,7 @@ struct Instance::Impl {
     handle = frt_instance_open(bitstream.c_str(), SimulatorFlag());
     LOG_IF(FATAL, handle == nullptr)
         << "failed to open '" << bitstream << "': " << LastErr();
-    CheckFfi(frt_instance_bindings(handle, this, Stream, Inlined, Memory),
+    CheckFfi(frt_instance_bindings(handle, this, Stream, Task, Memory),
              "read hybrid bindings");
   }
 
@@ -106,12 +105,8 @@ const std::vector<HostStream>& Instance::HostStreams() const {
   return impl_->streams;
 }
 
-const std::vector<InlinedTask>& Instance::InlinedTasks() const {
+const std::vector<HostTask>& Instance::HostTasks() const {
   return impl_->tasks;
-}
-
-const std::vector<MemoryCrossing>& Instance::MemoryCrossings() const {
-  return impl_->memories;
 }
 
 AieSimulation Instance::SimulatesAie() const {

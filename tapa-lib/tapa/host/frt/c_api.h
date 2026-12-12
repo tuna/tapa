@@ -13,6 +13,13 @@
 #include <ostream>
 #include <new>
 
+/// How to handle a call in the hybrid plan.
+enum class FrtTaskKind : uint8_t {
+  Pl,
+  Aie,
+  Inline,
+};
+
 /// What the *kernel* does with a buffer, which is what decides the
 /// transfers: a buffer the kernel reads has to be loaded from the host
 /// first, one it writes has to be stored back.
@@ -76,20 +83,14 @@ int frt_instance_set_stream_arg(void *handle, uint32_t index, const char *shm_pa
 
 /// Visit the immutable hybrid bindings once when the host opens the device.
 /// Callbacks copy borrowed names and the optional ring before returning.
+/// Each task precedes its memory channels and any nested tasks.
 /// The memory channels are read requests, read data, write requests and
 /// write responses. An unused channel has an empty name.
 int frt_instance_bindings(const void *handle,
                           void *context,
                           void (*stream)(void*, uint32_t, FrtName, bool, const HostRing*),
-                          void (*inlined)(void*, FrtName, uint32_t, FrtName),
-                          void (*memory)(void*,
-                                         FrtName,
-                                         uint32_t,
-                                         uint32_t,
-                                         FrtName,
-                                         FrtName,
-                                         FrtName,
-                                         FrtName));
+                          void (*task)(void*, FrtTaskKind, FrtName, uint32_t),
+                          void (*memory)(void*, uint32_t, FrtName, FrtName, FrtName, FrtName));
 
 /// How the instance meets the host's software tasks when it runs only the
 /// design's AI Engine graph: 1 relays every stream live, so the host runs
