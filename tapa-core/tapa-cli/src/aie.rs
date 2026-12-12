@@ -326,12 +326,11 @@ pub fn link_config(top: &str, partition: &AiePartition, pl_control: bool) -> Str
              stream_connect=ai_engine_0.{OUTPUT_PLIO}:controller_1.response"
         );
     }
+    let aie = "ai_engine_0";
     for stream in &partition.streams {
-        if let tapa_ir::AieStreamKind::Plio { input, .. } = stream.kind {
-            let pl = format!("{top}.{}", stream.name);
-            let aie = format!("ai_engine_0.{}", stream.name);
-            let (src, dst) = if input { (pl, aie) } else { (aie, pl) };
-            let _ = writeln!(out, "stream_connect={src}:{dst}");
+        if let AieStreamKind::Plio { input, .. } = stream.kind {
+            let (src, dst) = if input { (top, aie) } else { (aie, top) };
+            let _ = writeln!(out, "stream_connect={src}.{0}:{dst}.{0}", stream.name);
         }
     }
     out

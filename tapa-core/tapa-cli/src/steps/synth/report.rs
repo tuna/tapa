@@ -37,6 +37,7 @@ use std::fs;
 use std::path::Path;
 
 use serde::Serialize;
+use tapa_ir::aie::PLIO_WIDTHS;
 use tapa_ir::{AiePartition, AieStreamKind, Area, ClockPeriod, Design, Resource, TaskLevel};
 use tapa_xilinx::tools::aie::pl_control::{INPUT_PLIO, OUTPUT_PLIO};
 use tapa_xilinx::tools::aie::report::{AieReport, PlioDirection};
@@ -237,6 +238,8 @@ pub(super) fn build_aie_section(
     partition: &AiePartition,
     pl_control: bool,
 ) -> Result<AieSection> {
+    use PlioDirection::{Input, Output};
+
     let mut partition_plios = BTreeMap::new();
     if pl_control {
         partition_plios.insert(INPUT_PLIO, (true, 32));
@@ -246,18 +249,15 @@ pub(super) fn build_aie_section(
         let AieStreamKind::Plio { input, width } = stream.kind else {
             continue;
         };
-        if partition_plios
-            .insert(stream.name.as_str(), (input, width))
-            .is_some()
-        {
+        let name = stream.name.as_str();
+        if partition_plios.insert(name, (input, width)).is_some() {
             return Err(CliError::Report(format!(
-                "duplicate logical PLIO `{}` in the AI Engine partition",
-                stream.name
+                "duplicate logical PLIO `{name}` in the AI Engine partition"
             )));
         }
     }
-    for name in partition_plios.keys() {
-        if !report.plio_map.contains_key(*name) {
+    for &name in partition_plios.keys() {
+        if !report.plio_map.contains_key(name) {
             return Err(CliError::Report(format!(
                 "AI Engine mapping report is missing logical PLIO `{name}`"
             )));
@@ -265,40 +265,36 @@ pub(super) fn build_aie_section(
     }
 
     let mut plio_map = BTreeMap::new();
-    for (name, plio) in &report.plio_map {
+    for (name, plio) in report.plio_map {
         let Some(&(input, width_bits)) = partition_plios.get(name.as_str()) else {
             return Err(CliError::Report(format!(
                 "AI Engine mapping report has logical PLIO `{name}`, but the partition does not"
             )));
         };
-        let direction = if input {
-            PlioDirection::Input
-        } else {
-            PlioDirection::Output
-        };
+        let direction = if input { Input } else { Output };
         if plio.direction != direction {
+            let description = |d| match d {
+                Input => "input (PL→AIE)",
+                Output => "output (AIE→PL)",
+            };
             return Err(CliError::Report(format!(
                 "logical PLIO `{name}` direction mismatch: partition has {}, mapping report has {}",
-                direction_name(direction),
-                direction_name(plio.direction)
+                description(direction),
+                description(plio.direction)
             )));
         }
-        let channels = match width_bits {
-            32 | 64 => 1,
-            128 => 2,
-            width => {
-                return Err(CliError::Report(format!(
-                "logical PLIO `{name}` has unsupported width {width} bits; expected 32, 64, or 128"
-            )))
-            }
-        };
+        if !PLIO_WIDTHS.contains(&width_bits) {
+            return Err(CliError::Report(format!(
+                "logical PLIO `{name}` has unsupported width {width_bits} bits; expected 32, 64, or 128"
+            )));
+        }
         plio_map.insert(
-            name.clone(),
+            name,
             AiePlioSection {
                 direction,
                 column: plio.column,
                 width_bits,
-                channels,
+                channels: u64::from(width_bits.div_ceil(64)),
             },
         );
     }
@@ -314,13 +310,6 @@ pub(super) fn build_aie_section(
         section.plio_map.remove(OUTPUT_PLIO);
     }
     Ok(section)
-}
-
-fn direction_name(direction: PlioDirection) -> &'static str {
-    match direction {
-        PlioDirection::Input => "input (PL→AIE)",
-        PlioDirection::Output => "output (AIE→PL)",
-    }
 }
 
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -347,25 +336,19 @@ fn aie1_channel_usage(section: &AieSection) -> BTreeMap<u32, Aie1ChannelUsage> {
 fn check_aie1_channel_limits(section: &AieSection) -> Result<()> {
     const INPUT_LIMIT: u64 = 8;
     const OUTPUT_LIMIT: u64 = 6;
-    for (column, usage) in aie1_channel_usage(section) {
+    for (column, Aie1ChannelUsage { input, output }) in aie1_channel_usage(section) {
         log::info!(
-            "AI Engine interface column {column}: {}/{} PL→AIE and {}/{} AIE→PL 64-bit channels",
-            usage.input,
-            INPUT_LIMIT,
-            usage.output,
-            OUTPUT_LIMIT
+            "AI Engine interface column {column}: {input}/{INPUT_LIMIT} PL→AIE and {output}/{OUTPUT_LIMIT} AIE→PL 64-bit channels"
         );
-        if usage.input > INPUT_LIMIT {
-            return Err(CliError::Report(format!(
-                "AI Engine interface column {column} uses {} PL→AIE (input) 64-bit channels, exceeding the AIE1 limit of {INPUT_LIMIT}",
-                usage.input
-            )));
-        }
-        if usage.output > OUTPUT_LIMIT {
-            return Err(CliError::Report(format!(
-                "AI Engine interface column {column} uses {} AIE→PL (output) 64-bit channels, exceeding the AIE1 limit of {OUTPUT_LIMIT}",
-                usage.output
-            )));
+        for (count, limit, direction) in [
+            (input, INPUT_LIMIT, "PL→AIE (input)"),
+            (output, OUTPUT_LIMIT, "AIE→PL (output)"),
+        ] {
+            if count > limit {
+                return Err(CliError::Report(format!(
+                    "AI Engine interface column {column} uses {count} {direction} 64-bit channels, exceeding the AIE1 limit of {limit}"
+                )));
+            }
         }
     }
     Ok(())
