@@ -67,7 +67,7 @@ pub struct SlashLinkJob {
 pub fn link(runner: &dyn ToolRunner, job: &SlashLinkJob) -> Result<LinkOutput> {
     let prepared = prepare_link(job)?;
     let vivado = resolve_tool_host_program(runner, &job.vivado)?;
-    let tool_output = runner.run(&build_invocation(job, &prepared, &vivado))?;
+    let tool_output = super::run_checked(runner, &build_invocation(job, &prepared, &vivado))?;
     finish_link(job, prepared, tool_output)
 }
 
@@ -236,9 +236,6 @@ fn finish_link(
     prepared: PreparedLink,
     tool_output: ToolOutput,
 ) -> Result<LinkOutput> {
-    if tool_output.exit_code != 0 {
-        return Err(super::tool_failure(&job.slashkit, tool_output));
-    }
     validate_input(
         &prepared.output,
         "SLASH vbin output",

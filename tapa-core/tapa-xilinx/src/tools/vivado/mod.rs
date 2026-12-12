@@ -34,28 +34,6 @@ pub struct VivadoOutput {
     pub stderr: String,
 }
 
-pub(crate) fn build_invocation(job: &VivadoJob, tcl_path: &camino::Utf8Path) -> ToolInvocation {
-    let mut inv = ToolInvocation::new("vivado")
-        .arg("-mode")
-        .arg("batch")
-        .arg("-source")
-        .arg(ToolValue::path(tcl_path))
-        .arg("-nojournal")
-        .arg("-nolog");
-    if !job.tclargs.is_empty() {
-        inv = inv.arg("-tclargs");
-        for a in &job.tclargs {
-            inv = inv.arg(a.clone());
-        }
-    }
-    if let Some(cwd) = job.work_dir.clone() {
-        inv.cwd = Some(cwd);
-    }
-    inv.uploads = job.uploads.clone();
-    inv.downloads = job.downloads.clone();
-    inv
-}
-
 /// Invoke Vivado via the provided runner. Writes the TCL script into a
 /// tempfile on the local side and points `vivado -source` at it.
 ///
@@ -69,27 +47,29 @@ pub fn run_vivado(runner: &dyn ToolRunner, job: &VivadoJob) -> Result<VivadoOutp
     let tmp = tempfile::NamedTempFile::new()?;
     std::fs::write(tmp.path(), job.tcl.as_bytes())?;
     let tmp_path = crate::util::utf8(tmp.path());
-    let scratch = if job.work_dir.is_none() {
-        Some(tempfile::tempdir()?)
+    let scratch;
+    let work_dir = if let Some(dir) = &job.work_dir {
+        dir.clone()
     } else {
-        None
+        scratch = tempfile::tempdir()?;
+        crate::util::utf8(scratch.path())
     };
-    let mut inv = build_invocation(job, &tmp_path);
-    inv.uploads.push(tmp_path);
-    let home_dir = match (&job.work_dir, &scratch) {
-        (Some(p), _) => p.clone(),
-        (None, Some(t)) => {
-            let p = crate::util::utf8(t.path());
-            inv.cwd = Some(p.clone());
-            p
-        }
-        (None, None) => unreachable!("scratch tempdir is allocated when work_dir is None"),
-    };
-    inv.env.insert("HOME".into(), ToolValue::path(home_dir));
-    let out = runner.run(&inv)?;
-    if out.exit_code != 0 {
-        return Err(super::tool_failure("vivado", out));
+    let mut inv = ToolInvocation::new("vivado")
+        .arg("-mode")
+        .arg("batch")
+        .arg("-source")
+        .arg(ToolValue::path(&tmp_path))
+        .arg("-nojournal")
+        .arg("-nolog")
+        .with_cwd_and_home(work_dir);
+    if !job.tclargs.is_empty() {
+        inv = inv.arg("-tclargs");
+        inv.args.extend_from_slice(&job.tclargs);
     }
+    inv.uploads.clone_from(&job.uploads);
+    inv.uploads.push(tmp_path);
+    inv.downloads.clone_from(&job.downloads);
+    let out = super::run_checked(runner, &inv)?;
     Ok(VivadoOutput {
         stdout: out.stdout,
         stderr: out.stderr,

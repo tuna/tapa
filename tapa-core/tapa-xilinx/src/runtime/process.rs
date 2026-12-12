@@ -43,6 +43,15 @@ impl ToolInvocation {
         self
     }
 
+    /// Keep Xilinx's shared `~/.Xilinx` state in this run's working
+    /// directory. A typed HOME lets the remote runner remap both paths.
+    #[must_use]
+    pub(crate) fn with_cwd_and_home(mut self, dir: impl Into<Utf8PathBuf>) -> Self {
+        let dir = dir.into();
+        self.cwd = Some(dir.clone());
+        self.env("HOME", ToolValue::path(dir))
+    }
+
     /// The argv a local tool receives. Typed paths are made absolute against
     /// this process's cwd, the same reading the remote runner gives them, so a
     /// relative path still names its file once the tool runs in `cwd`.

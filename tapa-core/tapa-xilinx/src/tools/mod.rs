@@ -6,7 +6,7 @@ pub mod vitis;
 pub mod vivado;
 
 use crate::error::{Result, XilinxError};
-use crate::runtime::process::ToolOutput;
+use crate::runtime::process::{ToolInvocation, ToolOutput, ToolRunner};
 use camino::{Utf8Path, Utf8PathBuf};
 use vitis::timing::KernelTiming;
 
@@ -45,6 +45,14 @@ impl LinkOutput {
             .as_deref()
             .ok_or(XilinxError::MissingHardwareTiming)
     }
+}
+
+fn run_checked(runner: &dyn ToolRunner, inv: &ToolInvocation) -> Result<ToolOutput> {
+    let output = runner.run(inv)?;
+    if output.exit_code != 0 {
+        return Err(tool_failure(&inv.program, output));
+    }
+    Ok(output)
 }
 
 /// Map a failed (non-zero-exit) tool run into a

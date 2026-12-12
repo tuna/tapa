@@ -10,7 +10,7 @@ use typed_builder::TypedBuilder;
 use crate::error::{Result, XilinxError};
 use crate::runtime::process::{ToolInvocation, ToolRunner};
 use crate::tools::aie::report::{read_report, read_report_with_control, AieTile};
-use crate::tools::tool_failure;
+use crate::tools::run_checked;
 use crate::ToolValue;
 
 const SOURCE: &str = include_str!("pl_control.cpp");
@@ -485,16 +485,11 @@ pub fn compile(runner: &dyn ToolRunner, job: &AiePlControlJob) -> Result<()> {
         .arg(KERNEL_NAME)
         .arg(ToolValue::path(&source))
         .arg("--output")
-        .arg(ToolValue::path(&output));
-    inv.env.insert("HOME".into(), ToolValue::path(&work_dir));
-    inv.cwd = Some(work_dir);
-    inv.uploads.push(source);
-    inv.uploads.push(header);
+        .arg(ToolValue::path(&output))
+        .with_cwd_and_home(work_dir);
+    inv.uploads.extend([source, header]);
     inv.downloads.push(output);
-    let out = runner.run(&inv)?;
-    if out.exit_code != 0 {
-        return Err(tool_failure("v++", out));
-    }
+    run_checked(runner, &inv)?;
     Ok(())
 }
 

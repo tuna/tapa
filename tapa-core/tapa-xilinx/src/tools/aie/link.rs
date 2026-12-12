@@ -9,7 +9,7 @@ use typed_builder::TypedBuilder;
 
 use crate::error::{Result, XilinxError};
 use crate::runtime::process::{ToolInvocation, ToolRunner};
-use crate::tools::{tool_failure, validate_input, LinkOutput};
+use crate::tools::{run_checked, validate_input, LinkOutput};
 use crate::ToolValue;
 
 #[derive(Debug, Clone, TypedBuilder)]
@@ -105,33 +105,21 @@ pub fn link(runner: &dyn ToolRunner, job: &AieLinkJob) -> Result<LinkOutput> {
         .arg(ToolValue::path(&job.output_xclbin))
         .arg("--force");
     // What each step reads and writes, for a remote tool host.
-    let vpp = job.vpp.as_str();
     let steps = [
-        (link, vpp, vec![job.libadf.clone()], vec![xsa.clone()]),
-        (
-            package,
-            vpp,
-            vec![xsa, job.libadf.clone()],
-            vec![packaged.clone()],
-        ),
+        (link, vec![job.libadf.clone()], xsa.clone()),
+        (package, vec![xsa, job.libadf.clone()], packaged.clone()),
         (
             annotate,
-            "xclbinutil",
             vec![packaged, job.arguments.clone()],
-            vec![job.output_xclbin.clone()],
+            job.output_xclbin.clone(),
         ),
     ];
     let (mut stdout, mut stderr) = (String::new(), String::new());
-    for (mut inv, program, uploads, downloads) in steps {
-        inv.cwd = Some(job.work_dir.clone());
-        inv.env
-            .insert("HOME".into(), ToolValue::path(&job.work_dir));
+    for (inv, uploads, output) in steps {
+        let mut inv = inv.with_cwd_and_home(&job.work_dir);
         inv.uploads = uploads;
-        inv.downloads = downloads;
-        let out = runner.run(&inv)?;
-        if out.exit_code != 0 {
-            return Err(tool_failure(program, out));
-        }
+        inv.downloads.push(output);
+        let out = run_checked(runner, &inv)?;
         stdout.push_str(&out.stdout);
         stderr.push_str(&out.stderr);
     }

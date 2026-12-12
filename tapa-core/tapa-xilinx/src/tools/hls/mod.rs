@@ -204,14 +204,8 @@ fn run_hls_attempt(
     fs_err::write(&tcl_path, tcl.as_bytes())?;
     let mut inv = ToolInvocation::new("vitis_hls")
         .arg("-f")
-        .arg(ToolValue::path(&tcl_path));
-    inv.cwd = Some(stage_dir.to_path_buf());
-    // Pin `HOME` to the per-run stage dir. Vitis HLS otherwise writes shared
-    // `~/.Xilinx` state that pollutes the workspace and races under
-    // sandboxed/parallel Bazel builds. Using `inv.env` (vs
-    // `Command::env`) lets the remote runner's path rewriter remap
-    // the value to its rootfs counterpart.
-    inv.env.insert("HOME".into(), ToolValue::path(stage_dir));
+        .arg(ToolValue::path(&tcl_path))
+        .with_cwd_and_home(stage_dir);
     // Uploads: TCL, every source file's parent directory (the remote
     // runner dedupes), and every `-I` / `-isystem` include directory
     // referenced by the cflags.
@@ -231,9 +225,7 @@ fn run_hls_attempt(
     // the remote-env forwarding allowlist, and the remote runner's
     // path rewriter remaps absolute local paths in the values to
     // their rootfs counterparts.
-    for (k, v) in kernel_env_entries(job, &cflags) {
-        inv.env.insert(k, v);
-    }
+    inv.env.extend(kernel_env_entries(job, &cflags));
 
     // Ask the runner to bring the HLS project tree — at least the
     // `syn/{report,verilog}` subtree — back onto the local filesystem.

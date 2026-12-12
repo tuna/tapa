@@ -230,8 +230,7 @@ impl ResolvedJob {
             .arg(action)
             .arg("--target")
             .arg("hw")
-            .env("HOME", ToolValue::path(&job.work_dir));
-        inv.cwd = Some(job.work_dir.clone());
+            .with_cwd_and_home(&job.work_dir);
         inv.downloads.push(job.artifacts_dir.clone());
         if job.mode == VitisLinkMode::Full && !output.starts_with(&job.artifacts_dir) {
             inv.downloads.push(output.to_path_buf());
@@ -475,10 +474,7 @@ pub fn run_vitis_link(runner: &dyn ToolRunner, job: &VitisLinkJob) -> Result<Lin
     fs_err::write(&resolved.timing_hook, final_timing_tcl(&job.kernel_name))?;
 
     let job = &resolved.job;
-    let mut link = runner.run(&build_link_invocation(&resolved))?;
-    if link.exit_code != 0 {
-        return Err(super::tool_failure(&job.vpp, link));
-    }
+    let mut link = super::run_checked(runner, &build_link_invocation(&resolved))?;
     if job.mode == VitisLinkMode::Full {
         let output = resolved.link_output();
         if !output.is_file() {
@@ -487,10 +483,7 @@ pub fn run_vitis_link(runner: &dyn ToolRunner, job: &VitisLinkJob) -> Result<Lin
             ));
         }
         if let Some(xsa) = &resolved.xsa {
-            let package = runner.run(&build_package_invocation(&resolved, xsa))?;
-            if package.exit_code != 0 {
-                return Err(super::tool_failure(&job.vpp, package));
-            }
+            let package = super::run_checked(runner, &build_package_invocation(&resolved, xsa))?;
             validate_input(
                 &job.output_xclbin,
                 "packaged xclbin",

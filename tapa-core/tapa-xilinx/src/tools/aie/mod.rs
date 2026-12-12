@@ -7,12 +7,12 @@ pub mod link;
 pub mod pl_control;
 pub mod report;
 
-use camino::{Utf8Path, Utf8PathBuf};
+use camino::Utf8PathBuf;
 use typed_builder::TypedBuilder;
 
 use crate::error::{Result, XilinxError};
 use crate::runtime::process::{ToolInvocation, ToolRunner};
-use crate::tools::tool_failure;
+use crate::tools::run_checked;
 use crate::ToolValue;
 
 /// What `aiecompiler` builds.
@@ -107,40 +107,22 @@ fn run_compiler(runner: &dyn ToolRunner, job: &AieCompileJob, archive: Option<&s
         inv = inv.arg("-use-async-rtp-locks=false");
     }
     inv = inv.arg("graph.cpp");
-    run_in(runner, inv, &job.graph_dir, "aiecompiler").map_err(|error| match error {
-        XilinxError::ToolFailure {
-            program,
-            code,
-            stderr,
-        } if matches!(job.device, AieDevice::Part(_))
-            && stderr.contains("Unknown command line argument '--part") =>
+    inv.cwd = Some(job.graph_dir.clone());
+    inv.uploads.push(job.graph_dir.clone());
+    inv.downloads.push(job.graph_dir.clone());
+    run_checked(runner, &inv).map_err(|mut error| {
+        if let (AieDevice::Part(_), XilinxError::ToolFailure { stderr, .. }) =
+            (&job.device, &mut error)
         {
-            XilinxError::ToolFailure {
-                program,
-                code,
-                stderr: format!(
-                    "{stderr}\nthis aiecompiler has no `--part` (Vitis 2022.2 has none); \
-                     name the device with `--platform` instead"
-                ),
+            if stderr.contains("Unknown command line argument '--part") {
+                stderr.push_str(
+                    "\nthis aiecompiler has no `--part` (Vitis 2022.2 has none); \
+                     name the device with `--platform` instead",
+                );
             }
         }
-        other => other,
-    })
-}
-
-fn run_in(
-    runner: &dyn ToolRunner,
-    mut inv: ToolInvocation,
-    dir: &Utf8Path,
-    program: &str,
-) -> Result<()> {
-    inv.cwd = Some(dir.to_path_buf());
-    inv.uploads.push(dir.to_path_buf());
-    inv.downloads.push(dir.to_path_buf());
-    let out = runner.run(&inv)?;
-    if out.exit_code != 0 {
-        return Err(tool_failure(program, out));
-    }
+        error
+    })?;
     Ok(())
 }
 
