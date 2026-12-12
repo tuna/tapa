@@ -301,18 +301,28 @@ TEST(StreamAccessorTest, BitstreamArraySlicesAdvance) {
   }
 }
 
-void ReverseFrame(tapa::iframes<int, 2>& in, tapa::oframes<int, 2>& out) {
+template <typename T>
+void ReverseFrame(tapa::iframes<T, 2>& in, tapa::oframes<T, 2>& out) {
   auto src = in.acquire();
   auto dst = out.acquire();
   dst[0] = src[1];
   dst[1] = src[0];
 }
 
+TEST(StreamAccessorTest, BooleanFrameElementsStayAddressable) {
+  tapa::stream<bool, 2> in, out;
+  in.write(false);
+  in.write(true);
+  tapa::task().invoke(ReverseFrame<bool>, in, out);
+  EXPECT_TRUE(out.read());
+  EXPECT_FALSE(out.read());
+}
+
 void ReverseLanes(tapa::istreams<int, 3>& in, tapa::ostreams<int, 3>& out) {
   // Explicit lanes leave the cursors for the two replicas untouched.
   tapa::task()
-      .invoke(ReverseFrame, in[2], out[2])
-      .invoke<tapa::join, 2>(ReverseFrame, in, out);
+      .invoke(ReverseFrame<int>, in[2], out[2])
+      .invoke<tapa::join, 2>(ReverseFrame<int>, in, out);
 }
 
 TEST(StreamAccessorTest, FrameViewsFollowIndexedAndSequentialLanes) {

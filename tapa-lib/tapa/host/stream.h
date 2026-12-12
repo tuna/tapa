@@ -48,13 +48,10 @@ class istreams;
 template <typename T, uint64_t S>
 class ostreams;
 
-template <typename T, uint64_t N>
-class iframes;
-
-template <typename T, uint64_t N>
-class oframes;
-
 namespace internal {
+
+template <typename T, uint64_t N, bool Writes>
+class frame_port;
 
 template <typename Param, typename Arg>
 struct accessor;
@@ -589,8 +586,8 @@ class istream : virtual public internal::basic_stream<T> {
   friend class istreams;
   template <typename U, uint64_t S, uint64_t N, uint64_t SimulationDepth>
   friend class streams;
-  template <typename U, uint64_t N>
-  friend class iframes;
+  template <typename U, uint64_t N, bool Writes>
+  friend class internal::frame_port;
   istream(const internal::basic_stream<T>& base)
       : internal::basic_stream<T>(base) {}
 };
@@ -660,96 +657,68 @@ class ostream : virtual public internal::basic_stream<T> {
   friend class ostreams;
   template <typename U, uint64_t S, uint64_t N, uint64_t SimulationDepth>
   friend class streams;
-  template <typename U, uint64_t N>
-  friend class oframes;
+  template <typename U, uint64_t N, bool Writes>
+  friend class internal::frame_port;
   ostream(const internal::basic_stream<T>& base)
       : internal::basic_stream<T>(base) {}
 };
 
-/// Consumer-side frame port of a @c tapa::stream: the stream arrives as
-/// frames of @p N elements, each read whole and in any order through the
-/// view `acquire()` returns. Use only as a task parameter.
-///
-/// Software simulation copies a frame out of the stream when it is acquired,
-/// so the stream holds up to its depth besides the frame each end holds.
-template <typename T, uint64_t N>
-class iframes : virtual public internal::basic_stream<T> {
+namespace internal {
+
+// Simulation copies one whole frame at acquire (input) or release (output).
+// Each end can hold that frame in addition to the depth of the stream.
+template <typename T, uint64_t N, bool Writes>
+class frame_port : virtual public basic_stream<T> {
   static_assert(N > 0, "a frame holds at least one element");
 
- public:
-  /// One frame, read-only, until `release()` or the end of its scope.
-  class view {
+  class frame {
    public:
-    view(view&& other) noexcept
+    frame(frame&& other) noexcept
         : port_(std::exchange(other.port_, nullptr)),
           data_(std::move(other.data_)) {}
-    view(const view&) = delete;
-    view& operator=(const view&) = delete;
-    view& operator=(view&&) = delete;
-    ~view() { release(); }
+    ~frame() { release(); }
 
-    const T& operator[](int i) const {
-      CHECK(port_ != nullptr) << "a released frame of a frame port was read";
+    void release() {
+      if (auto* port = std::exchange(port_, nullptr)) {
+        if constexpr (Writes) {
+          ostream<T> out(*port);
+          for (uint64_t i = 0; i < N; ++i) out.write(data_[i]);
+        }
+        port->live_ = false;
+      }
+    }
+
+   protected:
+    friend class frame_port;
+    explicit frame(frame_port& port)
+        : port_(&port), data_(std::make_unique<T[]>(N)) {}
+
+    T& element(int i) const {
+      constexpr const char* op = Writes ? "written" : "read";
+      CHECK(port_ != nullptr) << "a released frame of a frame port was " << op;
       CHECK(i >= 0 && static_cast<uint64_t>(i) < N)
-          << "frame port '" << port_->get_name() << "' read at " << i
+          << "frame port '" << port_->get_name() << "' " << op << " at " << i
           << ", outside its frame of " << N;
       return data_[i];
     }
 
-    /// Hands the frame back to the stream before the view's scope ends.
-    void release() {
-      if (port_ != nullptr) std::exchange(port_, nullptr)->live_ = false;
-    }
-
    private:
-    friend class iframes;
-    explicit view(iframes& port) : port_(&port), data_(N) {}
-    iframes* port_;
-    std::vector<T> data_;
+    frame_port* port_;
+    // Views need addressable elements even for bool.
+    std::unique_ptr<T[]> data_;
   };
 
-  /// Blocks until a whole frame has arrived and returns it.
-  view acquire() {
-    CHECK(!live_) << "frame port '" << this->get_name()
-                  << "' acquired while a frame of it is still held; release "
-                     "one before acquiring the next";
-    view frame(*this);
-    istream<T> in(*this);
-    for (uint64_t i = 0; i < N; ++i) {
-      bool is_eot = false;
-      internal::wait_nonempty(this->get_queue(),
-                              [&] { return in.try_eot(is_eot); });
-      CHECK(!is_eot) << "frame port '" << this->get_name()
-                     << "' received an end-of-transmission token; a frame "
-                        "port's stream carries none";
-      frame.data_[i] = in.read();
-    }
-    live_ = true;
-    return frame;
-  }
+  class iview : public frame {
+    using frame::frame;
 
- private:
-  template <typename Param, typename Arg>
-  friend struct internal::accessor;
-  iframes(const internal::basic_stream<T>& base)
-      : internal::basic_stream<T>(base) {}
-  bool live_ = false;
-};
-
-/// Producer-side frame port of a @c tapa::stream: the task fills each frame
-/// of @p N elements in any order through the view `acquire()` returns, and
-/// the frame enters the stream when the view is released. Use only as a
-/// task parameter.
-template <typename T, uint64_t N>
-class oframes : virtual public internal::basic_stream<T> {
-  static_assert(N > 0, "a frame holds at least one element");
-
- public:
-  /// One frame, write-only, until `release()` or the end of its scope. A
-  /// slot the task does not write holds an unspecified value.
-  class view {
    public:
-    /// Element `i` of the frame; it can only be assigned.
+    const T& operator[](int i) const { return this->element(i); }
+  };
+
+  class oview : public frame {
+    using frame::frame;
+
+   public:
     class slot {
      public:
       slot& operator=(const T& value) {
@@ -758,59 +727,48 @@ class oframes : virtual public internal::basic_stream<T> {
       }
 
      private:
-      friend class view;
-      explicit slot(T* value) : value_(value) {}
+      friend class oview;
+      explicit slot(T& value) : value_(std::addressof(value)) {}
       T* value_;
     };
 
-    view(view&& other) noexcept
-        : port_(std::exchange(other.port_, nullptr)),
-          data_(std::move(other.data_)) {}
-    view(const view&) = delete;
-    view& operator=(const view&) = delete;
-    view& operator=(view&&) = delete;
-    ~view() { release(); }
-
-    slot operator[](int i) {
-      CHECK(port_ != nullptr) << "a released frame of a frame port was written";
-      CHECK(i >= 0 && static_cast<uint64_t>(i) < N)
-          << "frame port '" << port_->get_name() << "' written at " << i
-          << ", outside its frame of " << N;
-      return slot(&data_[i]);
-    }
-
-    /// Puts the frame on the stream before the view's scope ends.
-    void release() {
-      if (port_ == nullptr) return;
-      oframes* port = std::exchange(port_, nullptr);
-      ostream<T> out(*port);
-      for (const T& value : data_) out.write(value);
-      port->live_ = false;
-    }
-
-   private:
-    friend class oframes;
-    explicit view(oframes& port) : port_(&port), data_(N) {}
-    oframes* port_;
-    std::vector<T> data_;
+    slot operator[](int i) { return slot(this->element(i)); }
   };
 
-  /// Returns an empty frame to fill.
+ public:
+  using view = std::conditional_t<Writes, oview, iview>;
+
   view acquire() {
     CHECK(!live_) << "frame port '" << this->get_name()
                   << "' acquired while a frame of it is still held; release "
                      "one before acquiring the next";
+    view result(*this);
+    if constexpr (!Writes) {
+      istream<T> in(*this);
+      for (uint64_t i = 0; i < N; ++i) result.data_[i] = in.read();
+    }
     live_ = true;
-    return view(*this);
+    return result;
   }
 
  private:
   template <typename Param, typename Arg>
-  friend struct internal::accessor;
-  oframes(const internal::basic_stream<T>& base)
-      : internal::basic_stream<T>(base) {}
+  friend struct accessor;
+  explicit frame_port(const basic_stream<T>& base) : basic_stream<T>(base) {}
   bool live_ = false;
 };
+
+}  // namespace internal
+
+/// Consumer-side frame port. Acquire a read-only view of N elements.
+template <typename T, uint64_t N>
+using iframes = internal::frame_port<T, N, false>;
+
+/// Producer-side frame port. Fill N elements in any order through a write-only
+/// view. Unwritten slots are unspecified. The frame enters the stream on
+/// release.
+template <typename T, uint64_t N>
+using oframes = internal::frame_port<T, N, true>;
 
 namespace internal {
 struct stream_factory;
@@ -1142,10 +1100,8 @@ template <typename T>
 struct stream_port<istream<T>> : stream_direction<T, true> {};
 template <typename T>
 struct stream_port<ostream<T>> : stream_direction<T, false> {};
-template <typename T, uint64_t N>
-struct stream_port<iframes<T, N>> : stream_port<istream<T>> {};
-template <typename T, uint64_t N>
-struct stream_port<oframes<T, N>> : stream_port<ostream<T>> {};
+template <typename T, uint64_t N, bool Writes>
+struct stream_port<frame_port<T, N, Writes>> : stream_direction<T, !Writes> {};
 template <typename T, uint64_t S>
 struct stream_port<istreams<T, S>> : stream_port<istream<T>> {};
 template <typename T, uint64_t S>
