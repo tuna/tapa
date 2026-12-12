@@ -89,83 +89,6 @@ pub fn bridge_base_from_m_axi_prefix(prefix: &str) -> &str {
     prefix.strip_prefix(M_AXI_PREFIX).unwrap_or(prefix)
 }
 
-/// A peek pin shares the main channel's prefix and suffix. Distinguish
-/// the two before picking a port, regardless of HLS declaration order.
-fn primary_pins<'a>(
-    module: &'a VerilogModule,
-    prefix: &'a str,
-    suffix: &'a str,
-) -> impl Iterator<Item = &'a tapa_rtl::port::Port> {
-    module.ports.iter().filter(move |port| {
-        port.name
-            .strip_prefix(prefix)
-            .is_some_and(|tail| !tail.starts_with("_peek") && tail.ends_with(suffix))
-    })
-}
-
-/// The channels present on a FIFO-style child interface.
-fn active_channels(child_rtl: &VerilogModule, child_port: &str) -> BTreeSet<AxiChannel> {
-    fifo_channels()
-        .filter(|&channel| {
-            let prefix = format!("{child_port}_{}", fifo_tag(channel));
-            suffixes(channel)
-                .iter()
-                .chain(std::iter::once(&"_offset"))
-                .any(|suffix| child_rtl.find_port_by_affixes(&prefix, suffix).is_some())
-        })
-        .collect()
-}
-
-/// Bits of one address request of a FIFO-style async mmap: an element
-/// address, or `{count, address}` when the task's TAPA headers issue bursts.
-/// Read from the child's own ports, so RTL built before bursts keeps
-/// one-address requests.
-fn request_width(child_rtl: &VerilogModule, child_port: &str) -> u32 {
-    [ReadAddress, WriteAddress]
-        .into_iter()
-        .filter_map(|channel| {
-            child_rtl
-                .find_port_by_affixes(&format!("{child_port}_{}", fifo_tag(channel)), "_din")
-                .and_then(|pin| pin.bit_width_with_parameters(&child_rtl.parameters))
-        })
-        .max()
-        .unwrap_or(AXI_ADDR_WIDTH)
-}
-
-/// Conservatively determine which AXI halves a FIFO-style async mmap uses.
-///
-/// Vitis HLS can retain every async FIFO port even when one direction is
-/// unused. A direction is disabled only when every present activity output in
-/// that group is an unconditional continuous assignment to zero. Missing or
-/// otherwise ambiguous activity outputs keep a present group enabled.
-fn enabled_axi_directions(
-    child_rtl: &VerilogModule,
-    child_port: &str,
-    channels: &BTreeSet<AxiChannel>,
-) -> EnabledAxiDirections {
-    let zero_driven = child_rtl.unconditionally_zero_driven_names();
-    let group_enabled = |group: &[AxiChannel]| {
-        group.iter().any(|&channel| {
-            if !channels.contains(&channel) {
-                return false;
-            }
-            let prefix = format!("{child_port}_{}", fifo_tag(channel));
-            let activity = if channel.flows_to_memory() {
-                "_write"
-            } else {
-                "_read"
-            };
-            let mut outputs = primary_pins(child_rtl, &prefix, activity).peekable();
-            outputs.peek().is_none() || outputs.any(|port| !zero_driven.contains(&port.name))
-        })
-    };
-
-    EnabledAxiDirections {
-        read: group_enabled(&READ),
-        write: group_enabled(&WRITE),
-    }
-}
-
 /// Floorplanning and child wiring must agree on which interface owns the
 /// bus, even if synthesis retains FIFO pins alongside a direct interface.
 pub enum MmapPins<'a> {
@@ -221,47 +144,23 @@ fn bridge_connection_expr(base: &str, channel: AxiChannel, suffix: &str, data_wi
     }
 }
 
-pub fn child_portargs(
-    child_rtl: &VerilogModule,
-    child_port: &str,
-    bridge_base: &str,
-    offset_signal: &str,
-) -> Vec<PortArg> {
-    let mut ports = Vec::new();
-    for channel in fifo_channels() {
-        let prefix = format!("{child_port}_{}", fifo_tag(channel));
-        let peek = format!("{prefix}_peek");
-        for &suffix in suffixes(channel) {
-            let mut bind = |port: &tapa_rtl::port::Port| {
-                ports.push(PortArg::new(
-                    port.name.clone(),
-                    child_connection_expr(bridge_base, channel, suffix),
-                ));
-            };
-            if let Some(port) = primary_pins(child_rtl, &prefix, suffix).next() {
-                bind(port);
-            }
-            if matches!(suffix, "_dout" | "_empty_n") {
-                if let Some(port) = child_rtl.find_port_by_affixes(&peek, suffix) {
-                    bind(port);
-                }
-            }
-        }
-        // The unified HLS stream type leaves an input-only peek member on
-        // output channels. It has no protocol role for an ostream, but Vitis
-        // retains it on some async-mmap channels, so drive the artifact.
-        if channel.flows_to_memory() {
-            if let Some(port) = child_rtl.find_port(&peek) {
-                ports.push(PortArg::new(port.name.clone(), Expr::lit("'d0")));
-            }
-        }
-        if matches!(channel, ReadAddress | WriteAddress) {
-            if let Some(port) = child_rtl.find_port_by_affixes(&prefix, "_offset") {
-                ports.push(PortArg::new(port.name.clone(), Expr::ident(offset_signal)));
-            }
-        }
-    }
-    ports
+/// Emit child connections in protocol order as the bridge discovers them.
+pub(super) fn connect_child(
+    module: &VerilogModule,
+    port: &str,
+    base: &str,
+    offset: &str,
+    data_width: u32,
+    args: &mut Vec<PortArg>,
+) -> Option<Bridge> {
+    Bridge::inspect_fifo(module, port, data_width, |pin, channel, suffix| {
+        let signal = match suffix {
+            "_peek" => Expr::lit("'d0"),
+            "_offset" => Expr::ident(offset),
+            _ => child_connection_expr(base, channel, suffix),
+        };
+        args.push(PortArg::new(pin, signal));
+    })
 }
 
 /// Present FIFO pins and enabled AXI halves are separate facts. HLS can
@@ -276,15 +175,96 @@ pub struct Bridge {
 
 impl Bridge {
     pub(crate) fn from_fifo(module: &VerilogModule, port: &str, data_width: u32) -> Option<Self> {
-        let channels = active_channels(module, port);
-        if channels.is_empty() {
-            return None;
+        Self::inspect_fifo(module, port, data_width, |_, _, _| {})
+    }
+
+    /// Resolve the pins of each FIFO once for channel presence, pruning,
+    /// request width and wiring. A disabled half can still have child pins.
+    fn inspect_fifo(
+        module: &VerilogModule,
+        port: &str,
+        data_width: u32,
+        mut connect: impl FnMut(&str, AxiChannel, &str),
+    ) -> Option<Self> {
+        let mut channels = BTreeSet::new();
+        let mut enabled = EnabledAxiDirections {
+            read: false,
+            write: false,
+        };
+        let mut request_width = None;
+        for channel in fifo_channels() {
+            let prefix = format!("{port}_{}", fifo_tag(channel));
+            let pins: Vec<_> = module
+                .ports
+                .iter()
+                .filter_map(|pin| pin.name.strip_prefix(&prefix).map(|tail| (tail, pin)))
+                .collect();
+            let matching = |suffix: &'static str| {
+                pins.iter()
+                    .copied()
+                    .filter(move |(tail, _)| tail.ends_with(suffix))
+            };
+            let address = matches!(channel, ReadAddress | WriteAddress);
+            let mut live = true;
+            for &suffix in suffixes(channel) {
+                let Some((_, first)) = matching(suffix).next() else {
+                    continue;
+                };
+                channels.insert(channel);
+                // A burst request carries {count, address}. Older HLS
+                // modules use a single address instead.
+                if address && suffix == "_din" {
+                    request_width =
+                        request_width.max(first.bit_width_with_parameters(&module.parameters));
+                }
+                // Peek pins share the primary pin's prefix and suffix.
+                // Keep both in protocol order regardless of HLS order.
+                let mut primary = matching(suffix)
+                    .filter(|(tail, _)| !tail.starts_with("_peek"))
+                    .peekable();
+                if let Some((_, pin)) = primary.peek() {
+                    connect(&pin.name, channel, suffix);
+                    // Prune only when every activity output is proven zero.
+                    // A missing or ambiguous activity pin keeps this group live.
+                    if matches!(suffix, "_write" | "_read") {
+                        let zero = module.unconditionally_zero_driven_names();
+                        live = primary.any(|(_, pin)| !zero.contains(&pin.name));
+                    }
+                }
+                if matches!(suffix, "_dout" | "_empty_n") {
+                    if let Some((_, pin)) =
+                        matching(suffix).find(|(tail, _)| tail.starts_with("_peek"))
+                    {
+                        connect(&pin.name, channel, suffix);
+                    }
+                }
+            }
+            // Some output channels retain the unified stream's unused peek member.
+            if channel.flows_to_memory() {
+                if let Some((_, pin)) = pins.iter().find(|(tail, _)| *tail == "_peek") {
+                    connect(&pin.name, channel, "_peek");
+                }
+            }
+            if let Some((_, pin)) = matching("_offset").next() {
+                channels.insert(channel);
+                if address {
+                    connect(&pin.name, channel, "_offset");
+                }
+            }
+            if channels.contains(&channel) && live {
+                if READ.contains(&channel) {
+                    enabled.read = true;
+                } else {
+                    enabled.write = true;
+                }
+            }
         }
-        Some(Self {
-            enabled: enabled_axi_directions(module, port, &channels),
+
+        (!channels.is_empty()).then_some(Self {
             channels,
+            enabled,
             data_width,
-            request_width: request_width(module, port),
+            request_width: request_width.unwrap_or(AXI_ADDR_WIDTH),
             // The M-AXI pass drives optional address outputs on child buses.
             connect_optional_axi_ports: false,
         })
@@ -431,7 +411,7 @@ mod tests {
              ); endmodule",
         )
         .unwrap();
-        let tags = active_channels(&module, "mem");
+        let tags = Bridge::from_fifo(&module, "mem", 512).unwrap().channels;
         assert!(tags.contains(&ReadAddress));
         assert!(tags.contains(&ReadData));
         assert!(tags.contains(&WriteAddress));
@@ -442,8 +422,7 @@ mod tests {
     #[test]
     fn active_channels_empty_when_no_ports() {
         let module = VerilogModule::parse("module child(input wire ap_clk); endmodule").unwrap();
-        let tags = active_channels(&module, "mem");
-        assert!(tags.is_empty());
+        assert!(Bridge::from_fifo(&module, "mem", 512).is_none());
     }
 
     #[test]
@@ -464,10 +443,9 @@ mod tests {
              endmodule",
         )
         .unwrap();
-        let tags = active_channels(&module, "mem");
 
         assert_eq!(
-            enabled_axi_directions(&module, "mem", &tags),
+            Bridge::from_fifo(&module, "mem", 512).unwrap().enabled,
             EnabledAxiDirections {
                 read: true,
                 write: false,
@@ -490,9 +468,8 @@ mod tests {
              endmodule",
         )
         .unwrap();
-        let tags = active_channels(&module, "mem");
 
-        assert!(enabled_axi_directions(&module, "mem", &tags).read);
+        assert!(Bridge::from_fifo(&module, "mem", 512).unwrap().enabled.read);
     }
 
     #[test]
@@ -518,9 +495,8 @@ mod tests {
                  );\n{body}\nendmodule"
             );
             let module = VerilogModule::parse(&source).unwrap();
-            let tags = active_channels(&module, "mem");
             assert!(
-                enabled_axi_directions(&module, "mem", &tags).read,
+                Bridge::from_fifo(&module, "mem", 512).unwrap().enabled.read,
                 "ambiguous activity must keep reads enabled:\n{source}"
             );
         }
@@ -565,7 +541,9 @@ mod tests {
         )
         .unwrap();
         for _ in 0..2 {
-            let ports = child_portargs(&module, "mem", "chan", "chan_offset");
+            let mut ports = Vec::new();
+            let bridge =
+                connect_child(&module, "mem", "chan", "chan_offset", 512, &mut ports).unwrap();
             assert_eq!(
                 ports
                     .iter()
@@ -579,7 +557,7 @@ mod tests {
                     "mem_read_data_s_read",
                 ]
             );
-            assert!(enabled_axi_directions(&module, "mem", &active_channels(&module, "mem")).read);
+            assert!(bridge.enabled.read);
             module.ports.reverse();
         }
     }
@@ -595,7 +573,8 @@ mod tests {
              ); endmodule",
         )
         .unwrap();
-        let ports = child_portargs(&module, "mem", "chan", "chan_offset");
+        let mut ports = Vec::new();
+        connect_child(&module, "mem", "chan", "chan_offset", 512, &mut ports).unwrap();
         let peek = ports
             .iter()
             .find(|port| port.port_name == "mem_write_data_peek")

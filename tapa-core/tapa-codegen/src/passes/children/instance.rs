@@ -281,13 +281,14 @@ impl ChildMmap<'_> {
             MmapPins::Fifo => {
                 let module = child_rtl?;
                 let base = async_mmap::bridge_base_from_m_axi_prefix(&self.prefix);
-                port_args.extend(async_mmap::child_portargs(
+                return async_mmap::connect_child(
                     module,
                     child_port,
                     base,
                     &offset_sig,
-                ));
-                return Bridge::from_fifo(module, child_port, self.data_width);
+                    self.data_width,
+                    port_args,
+                );
             }
         };
         for port in m_axi_compact_ports() {
