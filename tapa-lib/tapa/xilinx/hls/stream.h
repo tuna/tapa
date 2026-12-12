@@ -220,6 +220,15 @@ class tapa_frames {
   // cannot split a port up that an object outliving a loop refers to.
   class frame {
    public:
+    frame(frame&& other) noexcept
+        : buf_(other.buf_),
+          release_(other.release_),
+          base_(other.base_),
+          live_(other.live_) {
+#pragma HLS inline
+      other.live_ = false;
+    }
+
     // The release waits for every access before it: HLS orders accesses to
     // different ports only by their data, and would otherwise hand the bank
     // back while an access to it is still to come.

@@ -60,6 +60,7 @@ class iframes {
  public:
   class view {
    public:
+    view(view&&) noexcept;
     const T& operator[](int i) const;
     void release();
   };
@@ -73,6 +74,7 @@ class oframes {
  public:
   class view {
    public:
+    view(view&&) noexcept;
     class slot {
      public:
       slot& operator=(const T& value);

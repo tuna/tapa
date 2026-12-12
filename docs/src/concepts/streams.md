@@ -256,8 +256,9 @@ HLS from scheduling the read before the frame is available. See the
 
 Rules:
 
-- A port holds one view at a time: release the frame before acquiring the
-  next.
+- A port holds one view at a time. Release the frame before acquiring the
+  next. Moving a view transfers responsibility for the release to the new
+  view. A view cannot be copied.
 - A frame port's stream carries no end-of-transmission token; loop over a
   frame count.
 - Frames on one port never overlap in time. In HLS the loop around an

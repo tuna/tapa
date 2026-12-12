@@ -304,6 +304,10 @@ class iframes {
 
   class view {
    public:
+    TAPA_AIE_INLINE view(view&& other) noexcept
+        : buf_(other.buf_), data_(other.data_) {
+      other.buf_ = nullptr;
+    }
     TAPA_AIE_INLINE T operator[](int i) const {
       return internal::aie::elem_io<T>::load(data_ +
                                              i * internal::aie::kWords<T>);
@@ -358,6 +362,10 @@ class oframes {
       int32* data_;
     };
 
+    TAPA_AIE_INLINE view(view&& other) noexcept
+        : buf_(other.buf_), data_(other.data_), released_(other.released_) {
+      other.buf_ = nullptr;
+    }
     TAPA_AIE_INLINE slot operator[](int i) {
       return slot(data_ + i * internal::aie::kWords<T>);
     }

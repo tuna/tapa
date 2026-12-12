@@ -1,3 +1,5 @@
+#include <utility>
+
 #include "corner.h"
 
 // Three turns in a row: the first between two frame ports, fed by an
@@ -17,8 +19,11 @@ void Load(tapa::mmap<const float> src, tapa::ostream<float>& out, int n) {
 void Turn(tapa::iframes<float, kFrame>& in, tapa::oframes<float, kFrame>& out,
           int n) {
   for (int f = 0; f < n; ++f) {
-    auto src = in.acquire();
-    auto dst = out.acquire();
+    // The two original views must not release the same buffers again.
+    auto input = in.acquire();
+    auto output = out.acquire();
+    auto src = std::move(input);
+    auto dst = std::move(output);
     for (int r = 0; r < kEdge; ++r) {
       [[tapa::pipeline(1)]] for (int c = 0; c < kEdge; ++c) {
         dst[c * kEdge + r] = src[r * kEdge + c];
