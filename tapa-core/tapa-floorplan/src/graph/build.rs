@@ -6,8 +6,8 @@ use std::collections::{BTreeMap, HashMap};
 use tapa_ir::transforms::FlatProjection;
 use tapa_ir::{
     floorplanned_fifo_storage_depth, global_controller_instance_name,
-    local_controller_instance_name, scope_controller_instance_name, Area, AxiEndpoint,
-    ControlChannel, EndpointRef, FifoBindings, FifoEndpoint, MemoryBank, TaskGraph,
+    local_controller_instance_name, scope_controller_instance_name, Area, ControlChannel,
+    EndpointRef, FifoBindings, FifoEndpoint, MemoryBank, TaskGraph,
 };
 
 use crate::graph::floor_graph::{
@@ -17,7 +17,7 @@ use crate::graph::floor_graph::{
 
 use super::child_instance;
 use super::validate::{
-    expected_memory_interfaces, occupied_rtl_names, reserve_axi_pipeline_names,
+    matched_memory_interfaces, occupied_rtl_names, reserve_axi_pipeline_names,
     reserve_generated_name, validate_control_names, validate_memory_interface_shape,
 };
 
@@ -223,10 +223,6 @@ impl FloorGraphBuilder {
     /// nets. An interface bound to a bank in `noc` enters the hard NoC beside
     /// its task, so it gets neither: nothing to anchor, no fabric crossing.
     /// It takes one of the NMUs of its task's slot instead.
-    #[allow(
-        clippy::too_many_lines,
-        reason = "memory graph construction validates and expands every interface in one pass"
-    )]
     pub(super) fn add_memory_interfaces(
         &mut self,
         flat: &TaskGraph,
@@ -234,50 +230,26 @@ impl FloorGraphBuilder {
         memory: &[MemoryInterface],
         noc: &std::collections::BTreeSet<MemoryBank>,
     ) -> Result<Vec<AxiNet>, GraphError> {
-        let expected = expected_memory_interfaces(flat, top, &self.task_endpoints)?;
-        let mut provided = BTreeMap::<AxiEndpoint, &MemoryInterface>::new();
-        for interface in memory {
-            if provided
-                .insert(interface.endpoint.clone(), interface)
-                .is_some()
-            {
-                return Err(GraphError::DuplicateMemoryInterface {
-                    instance: interface.endpoint.instance.clone(),
-                    port: interface.endpoint.port.clone(),
-                });
-            }
-        }
-
-        for endpoint in expected.keys() {
-            if !provided.contains_key(endpoint) {
-                return Err(GraphError::MissingMemoryInterface {
-                    instance: endpoint.instance.clone(),
-                    port: endpoint.port.clone(),
-                    top_port: endpoint.top_port.clone(),
-                });
-            }
-        }
-        for endpoint in provided.keys() {
-            if !expected.contains_key(endpoint) {
-                return Err(GraphError::UnknownMemoryInterface {
-                    instance: endpoint.instance.clone(),
-                    port: endpoint.port.clone(),
-                    top_port: endpoint.top_port.clone(),
-                });
-            }
-        }
-
+        let interfaces = matched_memory_interfaces(flat, top, &self.task_endpoints, memory)?;
         let mut occupied = occupied_rtl_names(top, &self.vertices, &self.co_located)?;
-        for (endpoint, expected_endpoint) in &expected {
-            let interface = provided[endpoint];
-            validate_memory_interface_shape(interface, *expected_endpoint)?;
+        for &(interface, expected) in &interfaces {
+            validate_memory_interface_shape(interface, expected)?;
             reserve_axi_pipeline_names(&mut occupied, interface)?;
             if let Some(bridge) = &interface.bridge_instance {
                 reserve_generated_name(
                     &mut occupied,
                     bridge.clone(),
-                    &format!("async mmap bridge for `{}`", endpoint.top_port),
+                    &format!("async mmap bridge for `{}`", interface.endpoint.top_port),
                 )?;
+            }
+        }
+
+        let mut terminals = BTreeMap::<MemoryBank, usize>::new();
+        let mut nets = Vec::with_capacity(memory.len().saturating_mul(5));
+        for (interface, expected) in interfaces {
+            let endpoint = &interface.endpoint;
+            let task_vertex = expected.task_vertex;
+            if let Some(bridge) = &interface.bridge_instance {
                 // The bridge is generated above the HLS leaf, and current task
                 // metadata has no standalone post-synthesis bridge area to charge
                 // without inventing an estimate. Co-location still makes the
@@ -285,26 +257,16 @@ impl FloorGraphBuilder {
                 // route source.
                 self.co_located.push(CoLocatedInstance {
                     name: bridge.clone(),
-                    host: expected_endpoint.task_vertex,
+                    host: task_vertex,
                     apart_from: None,
                 });
             }
-        }
-
-        let mut terminals = BTreeMap::<MemoryBank, usize>::new();
-        let mut nets = Vec::with_capacity(memory.len().saturating_mul(5));
-        for (endpoint, expected_endpoint) in &expected {
-            let interface = provided[endpoint];
-            let task_vertex = expected_endpoint.task_vertex;
             if noc.contains(&interface.bank) {
                 self.vertices[task_vertex].nmus += 1;
                 continue;
             }
-            let enabled_channels = interface
-                .channel_widths
-                .enabled_channels()
-                .collect::<Vec<_>>();
-            if enabled_channels.is_empty() {
+            let mut enabled_channels = interface.channel_widths.enabled_channels().peekable();
+            if enabled_channels.peek().is_none() {
                 continue;
             }
             let terminal = if let Some(&terminal) = terminals.get(&interface.bank) {

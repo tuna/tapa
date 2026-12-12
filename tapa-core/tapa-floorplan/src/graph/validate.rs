@@ -241,59 +241,92 @@ pub(super) fn validate_memory_interface_shape(
     interface: &MemoryInterface,
     expected: ExpectedMemoryEndpoint,
 ) -> Result<(), GraphError> {
-    let endpoint = &interface.endpoint;
-    let unsupported = |detail: String| GraphError::UnsupportedMemoryInterface {
-        port: endpoint.top_port.clone(),
+    let AxiEndpoint {
+        instance,
+        port,
+        top_port,
+    } = &interface.endpoint;
+    let unsupported = |detail| GraphError::UnsupportedMemoryInterface {
+        port: top_port.clone(),
         detail,
     };
-    match (expected.child_category, &interface.bridge_instance) {
-        (tapa_ir::ArgCategory::Mmap, Some(_)) => {
+    if let Some(actual) = &interface.bridge_instance {
+        if expected.child_category != tapa_ir::ArgCategory::AsyncMmap {
             return Err(unsupported(format!(
-                "plain mmap endpoint `{}.{}` cannot own an async bridge",
-                endpoint.instance, endpoint.port
+                "plain mmap endpoint `{instance}.{port}` cannot own an async bridge"
             )));
         }
-        (tapa_ir::ArgCategory::AsyncMmap, Some(actual)) => {
-            let stable = async_mmap_bridge_instance_name(&endpoint.top_port);
-            if *actual != stable {
-                return Err(unsupported(format!(
-                    "async bridge name `{actual}` does not match stable hierarchy `{stable}`"
-                )));
-            }
+        let stable = async_mmap_bridge_instance_name(top_port);
+        if *actual != stable {
+            return Err(unsupported(format!(
+                "async bridge name `{actual}` does not match stable hierarchy `{stable}`"
+            )));
         }
-        (tapa_ir::ArgCategory::Mmap | tapa_ir::ArgCategory::AsyncMmap, None) => {}
-        _ => unreachable!("expected memory endpoint has a direct mmap category"),
     }
 
     let widths = interface.channel_widths;
-    let read_enabled = (widths.read_address != 0, widths.read_data != 0);
-    if read_enabled.0 != read_enabled.1 {
-        return Err(unsupported(format!(
-            "endpoint `{}.{}` has a partial read channel group",
-            endpoint.instance, endpoint.port
-        )));
+    let partial = |group| {
+        unsupported(format!(
+            "endpoint `{instance}.{port}` has a partial {group} channel group"
+        ))
+    };
+    let read = widths.read_address != 0;
+    let write = widths.write_address != 0;
+    if read != (widths.read_data != 0) {
+        return Err(partial("read"));
     }
-    let write_enabled = (
-        widths.write_address != 0,
-        widths.write_data != 0,
-        widths.write_response != 0,
-    );
-    if write_enabled.0 != write_enabled.1 || write_enabled.0 != write_enabled.2 {
-        return Err(unsupported(format!(
-            "endpoint `{}.{}` has a partial write channel group",
-            endpoint.instance, endpoint.port
-        )));
+    if write != (widths.write_data != 0) || write != (widths.write_response != 0) {
+        return Err(partial("write"));
     }
-    if interface.bridge_instance.is_none() && (!read_enabled.0 || !write_enabled.0) {
+    if interface.bridge_instance.is_none() && (!read || !write) {
         return Err(unsupported(format!(
-            "direct compact M-AXI endpoint `{}.{}` must expose all five channels",
-            endpoint.instance, endpoint.port
+            "direct compact M-AXI endpoint `{instance}.{port}` must expose all five channels"
         )));
     }
     Ok(())
 }
 
-pub(super) fn expected_memory_interfaces(
+/// Pair every physical interface with one declared endpoint. Validate the
+/// complete set before reserving names or materializing placement vertices.
+pub(super) fn matched_memory_interfaces<'a>(
+    flat: &TaskGraph,
+    top: &tapa_ir::Task,
+    task_endpoints: &HashMap<tapa_ir::EndpointRef, usize>,
+    memory: &'a [MemoryInterface],
+) -> Result<Vec<(&'a MemoryInterface, ExpectedMemoryEndpoint)>, GraphError> {
+    let expected = expected_memory_interfaces(flat, top, task_endpoints)?;
+    let mut provided = BTreeMap::new();
+    for interface in memory {
+        let endpoint = &interface.endpoint;
+        if provided.insert(endpoint, interface).is_some() {
+            return Err(GraphError::DuplicateMemoryInterface {
+                instance: endpoint.instance.clone(),
+                port: endpoint.port.clone(),
+            });
+        }
+    }
+    let mut matched = Vec::with_capacity(expected.len());
+    for (endpoint, binding) in expected {
+        let Some(interface) = provided.remove(&endpoint) else {
+            return Err(GraphError::MissingMemoryInterface {
+                instance: endpoint.instance,
+                port: endpoint.port,
+                top_port: endpoint.top_port,
+            });
+        };
+        matched.push((interface, binding));
+    }
+    if let Some(endpoint) = provided.into_keys().next() {
+        return Err(GraphError::UnknownMemoryInterface {
+            instance: endpoint.instance.clone(),
+            port: endpoint.port.clone(),
+            top_port: endpoint.top_port.clone(),
+        });
+    }
+    Ok(matched)
+}
+
+fn expected_memory_interfaces(
     flat: &TaskGraph,
     top: &tapa_ir::Task,
     task_endpoints: &HashMap<tapa_ir::EndpointRef, usize>,
