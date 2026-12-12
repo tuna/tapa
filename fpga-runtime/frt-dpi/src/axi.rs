@@ -1,5 +1,4 @@
 use crate::context::DpiContext;
-use frt_shm::MmapSegment;
 
 /// The memory of the mmap argument `port`, mapped from the host's segment,
 /// and its size in `size`; null when there is none.
@@ -8,19 +7,13 @@ pub fn axi_memory_impl(ctx: &DpiContext, port: &str, size: &mut u64) -> *mut u8 
         *size = 0;
         return std::ptr::null_mut();
     };
-    *size = segment.as_slice().len() as u64;
+    *size = segment.byte_len() as u64;
     segment.shared_ptr()
 }
 
-/// Resolve `(segment, byte offset)` for `addr` on `port`, reporting `op`'s
+/// Resolve the address for `addr` on `port`, reporting `op`'s
 /// failure mode and returning None.
-fn resolve_span<'c>(
-    ctx: &'c DpiContext,
-    port: &str,
-    addr: u64,
-    len: usize,
-    op: &str,
-) -> Option<(&'c MmapSegment, usize)> {
+fn resolve_span(ctx: &DpiContext, port: &str, addr: u64, len: usize, op: &str) -> Option<*mut u8> {
     let Some((seg, base)) = ctx.buffers.get(port) else {
         eprintln!("frt-dpi: {op}: unknown port '{port}'");
         return None;
@@ -34,21 +27,19 @@ fn resolve_span<'c>(
     };
     if offset
         .checked_add(len)
-        .is_none_or(|end| end > seg.as_slice().len())
+        .is_none_or(|end| end > seg.byte_len())
     {
         eprintln!("frt-dpi: {op}: out of bounds on '{port}' offset={offset} len={len}");
         return None;
     }
-    Some((seg, offset))
+    Some(seg.shared_ptr().wrapping_add(offset))
 }
 
 pub fn axi_read_impl(ctx: &DpiContext, port: &str, addr: u64, width: u32, out: *mut u8) {
     let len = width as usize;
-    let Some((seg, offset)) = resolve_span(ctx, port, addr, len, "axi_read") else {
+    let Some(src) = resolve_span(ctx, port, addr, len, "axi_read") else {
         return;
     };
-    // SAFETY: `offset` is within the mmap segment (bounds checked above).
-    let src = unsafe { seg.as_slice().as_ptr().add(offset) };
     // SAFETY: `src` points into the mmap segment with at least `len` bytes
     // remaining, and `out` is a valid DPI-provided buffer of at least `len` bytes.
     unsafe { std::ptr::copy_nonoverlapping(src, out, len) }
@@ -56,17 +47,18 @@ pub fn axi_read_impl(ctx: &DpiContext, port: &str, addr: u64, width: u32, out: *
 
 pub fn axi_write_impl(ctx: &DpiContext, port: &str, addr: u64, width: u32, data: *const u8) {
     let len = width as usize;
-    let Some((seg, offset)) = resolve_span(ctx, port, addr, len, "axi_write") else {
+    let Some(dst) = resolve_span(ctx, port, addr, len, "axi_write") else {
         return;
     };
-    // SAFETY: bounds checked above; MmapSegment::write_at writes through the
-    // raw mmap pointer without creating a &mut reference from &self.
-    unsafe { seg.write_at(offset, data, len) }
+    // SAFETY: resolve_span checks the destination. DPI supplies len
+    // readable bytes in a separate buffer.
+    unsafe { std::ptr::copy_nonoverlapping(data, dst, len) }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use frt_shm::MmapSegment;
     use std::collections::HashMap;
 
     fn make_ctx_with_buf(name: &str, data: &[u8]) -> DpiContext {

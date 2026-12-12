@@ -722,7 +722,7 @@ impl Device for CosimDevice {
         }
         for (name, host) in &self.pending_buffers {
             if let (Some(data), Some(segment)) = (host.input(), self.ctx.buffers.get_mut(name)) {
-                let len = data.len().min(segment.as_slice().len());
+                let len = data.len().min(segment.byte_len());
                 segment.as_mut_slice()[..len].copy_from_slice(&data[..len]);
             }
         }
@@ -1212,10 +1212,10 @@ mod tests {
         // Whole pages, as XRT allocates: the last beat of an mmap whose
         // elements are not a power of two bytes runs past the host's end.
         let padded = bytes.next_multiple_of(BUFFER_GRANULE);
-        assert_eq!(dev.ctx.buffers["buf0"].as_slice().len(), padded);
+        assert_eq!(dev.ctx.buffers["buf0"].byte_len(), padded);
         dev.write_to_device().expect("write to device");
         let buf = dev.ctx.buffers.get("buf0").expect("buffer");
-        assert_eq!(buf.as_slice().len(), padded);
+        assert_eq!(buf.byte_len(), padded);
         assert_eq!(buf.as_slice()[0], 0x11);
         assert_eq!(buf.as_slice()[bytes - 1], 0x22);
     }

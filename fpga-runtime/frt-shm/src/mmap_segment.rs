@@ -1,10 +1,10 @@
-use memmap2::MmapMut;
+use memmap2::MmapRaw;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 pub struct MmapSegment {
     path: PathBuf,
-    mmap: MmapMut,
+    mmap: MmapRaw,
     owner: bool,
 }
 
@@ -20,12 +20,9 @@ impl MmapSegment {
             .create_new(true)
             .open(&path)?;
         file.set_len(size_bytes as u64)?;
-        // SAFETY: The file was atomically created and sized. TAPA shares its
-        // path only after this mapping succeeds, and peer processes do not resize it.
-        let mmap = unsafe { MmapMut::map_mut(&file)? };
         Ok(Self {
+            mmap: MmapRaw::map_raw(&file)?,
             path,
-            mmap,
             owner: true,
         })
     }
@@ -36,11 +33,9 @@ impl MmapSegment {
             .read(true)
             .write(true)
             .open(&path)?;
-        // SAFETY: The file exists and is opened read-write; the caller ensures correct size.
-        let mmap = unsafe { MmapMut::map_mut(&file)? };
         Ok(Self {
+            mmap: MmapRaw::map_raw(&file)?,
             path,
-            mmap,
             owner: false,
         })
     }
@@ -58,37 +53,28 @@ impl MmapSegment {
         }
     }
 
+    pub fn byte_len(&self) -> usize {
+        self.mmap.len()
+    }
+
+    /// Host access while the simulator is quiescent.
     pub fn as_slice(&self) -> &[u8] {
-        &self.mmap
+        // SAFETY: The host owns the bytes during setup and readback. The
+        // mapping lives as long as self and peers never resize it.
+        unsafe { std::slice::from_raw_parts(self.mmap.as_ptr(), self.byte_len()) }
     }
 
+    /// Host setup before the simulator can access the segment.
     pub fn as_mut_slice(&mut self) -> &mut [u8] {
-        &mut self.mmap
+        // SAFETY: The host has exclusive access to this fixed-size mapping
+        // during initialization.
+        unsafe { std::slice::from_raw_parts_mut(self.shared_ptr(), self.byte_len()) }
     }
 
-    /// Write `len` bytes from `src` into the mmap at `offset` without
-    /// requiring `&mut self`.  This is correct for `MAP_SHARED` memory
-    /// that is concurrently accessed by another process (the simulator).
-    ///
-    /// # Safety
-    /// `src` must be valid for `len` bytes and `offset + len` must not
-    /// exceed the mapping length.
-    pub unsafe fn write_at(&self, offset: usize, src: *const u8, len: usize) {
-        debug_assert!(offset + len <= self.mmap.len(), "write_at out of bounds");
-        // SAFETY: Caller guarantees `offset + len <= mmap.len()`, so the
-        // pointer arithmetic stays within the allocation.  We derive from
-        // `MmapMut::as_ptr` (not `&[u8]`) to avoid aliasing issues on
-        // MAP_SHARED memory.
-        let dst = unsafe { self.mmap.as_ptr().add(offset) };
-        // SAFETY: Caller guarantees `src` is valid for `len` bytes and the
-        // destination range is in-bounds (checked above via debug_assert).
-        unsafe { std::ptr::copy_nonoverlapping(src, dst.cast_mut(), len) };
-    }
-
-    /// The start of the mapping, for code in this process that reads and
-    /// writes it as the other process does (a testbench's memory model).
+    /// A live queue or device uses raw pointers to its own bytes. Forming a
+    /// slice over the whole mapping would alias other concurrent accesses.
     pub fn shared_ptr(&self) -> *mut u8 {
-        self.mmap.as_ptr().cast_mut()
+        self.mmap.as_mut_ptr()
     }
 }
 
@@ -148,7 +134,7 @@ mod tests {
         let seg = MmapSegment::create("test_open", 32).expect("create");
         let path = seg.path().to_str().expect("utf8").to_owned();
         let mapped = MmapSegment::open(&path).expect("open");
-        assert_eq!(mapped.as_slice().len(), 32);
+        assert_eq!(mapped.byte_len(), 32);
     }
 
     #[cfg(unix)]

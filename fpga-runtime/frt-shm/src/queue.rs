@@ -1,5 +1,4 @@
 use crate::MmapSegment;
-use std::ops::Range;
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -53,11 +52,6 @@ impl QueueLayout {
             byte_len,
         })
     }
-
-    fn slot(&self, index: u64) -> Range<usize> {
-        let start = std::mem::size_of::<QueueHeader>() + (index % self.depth) as usize * self.width;
-        start..start + self.width
-    }
 }
 
 impl SharedMemoryQueue {
@@ -78,14 +72,20 @@ impl SharedMemoryQueue {
 
     pub fn open(path: &str) -> std::io::Result<Self> {
         let seg = MmapSegment::open(path)?;
-        let layout = validate_header(seg.as_slice())?;
+        let layout = validate_header(&seg)?;
         Ok(Self { seg, layout })
     }
 
     fn hdr(&self) -> &QueueHeader {
         // SAFETY: The segment is always at least 32 bytes (header size) and
         // was either initialised by `create` or validated by `open`.
-        unsafe { &*self.seg.as_slice().as_ptr().cast::<QueueHeader>() }
+        unsafe { &*self.seg.shared_ptr().cast::<QueueHeader>() }
+    }
+
+    fn slot(&self, index: u64) -> *mut u8 {
+        let lane = (index % self.layout.depth) as usize;
+        let offset = std::mem::size_of::<QueueHeader>() + lane * self.layout.width;
+        self.seg.shared_ptr().wrapping_add(offset)
     }
 
     pub fn depth(&self) -> u64 {
@@ -132,9 +132,11 @@ impl SharedMemoryQueue {
         if data.len() != self.layout.width {
             return Err("the input size does not match the queue width");
         }
-        self.seg.as_mut_slice()[self.layout.slot(tail)].copy_from_slice(data);
+        // SAFETY: The validated layout holds a complete slot. The acquired
+        // head gives the sole producer this slot until it publishes tail.
+        unsafe { std::ptr::copy_nonoverlapping(data.as_ptr(), self.slot(tail), data.len()) };
         let new_tail = tail + 1;
-        self.hdr().tail.store(new_tail, Ordering::Release);
+        h.tail.store(new_tail, Ordering::Release);
         Ok(new_tail - head >= self.layout.depth)
     }
 
@@ -163,7 +165,9 @@ impl SharedMemoryQueue {
             return None;
         }
         let dst = buf.get_mut(..self.layout.width)?;
-        dst.copy_from_slice(&self.seg.as_slice()[self.layout.slot(head)]);
+        // SAFETY: The acquired tail publishes this complete slot to the
+        // sole reader. It cannot be reused until head advances.
+        unsafe { std::ptr::copy_nonoverlapping(self.slot(head), dst.as_mut_ptr(), dst.len()) };
         Some(head)
     }
 
@@ -177,16 +181,16 @@ impl SharedMemoryQueue {
     }
 }
 
-fn validate_header(bytes: &[u8]) -> std::io::Result<QueueLayout> {
-    if bytes.len() < std::mem::size_of::<QueueHeader>() {
+fn validate_header(seg: &MmapSegment) -> std::io::Result<QueueLayout> {
+    if seg.byte_len() < std::mem::size_of::<QueueHeader>() {
         return Err(std::io::Error::new(
             std::io::ErrorKind::InvalidData,
-            format!("shared-memory queue file is too small: {}", bytes.len()),
+            format!("shared-memory queue file is too small: {}", seg.byte_len()),
         ));
     }
-    // SAFETY: `bytes` starts at the page-aligned mapping opened above, and
+    // SAFETY: The segment starts at a page-aligned mapping and
     // contains at least `size_of::<QueueHeader>()` bytes.
-    let hdr = unsafe { &*bytes.as_ptr().cast::<QueueHeader>() };
+    let hdr = unsafe { &*seg.shared_ptr().cast::<QueueHeader>() };
     if hdr.magic != *b"tapa" {
         return Err(std::io::Error::new(
             std::io::ErrorKind::InvalidData,
@@ -204,12 +208,12 @@ fn validate_header(bytes: &[u8]) -> std::io::Result<QueueLayout> {
     }
     let layout = QueueLayout::new(hdr.depth, hdr.width)
         .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
-    if bytes.len() < layout.byte_len {
+    if seg.byte_len() < layout.byte_len {
         return Err(std::io::Error::new(
             std::io::ErrorKind::InvalidData,
             format!(
                 "shared-memory queue payload is too small: {} bytes; need {}",
-                bytes.len(),
+                seg.byte_len(),
                 layout.byte_len
             ),
         ));
@@ -312,9 +316,9 @@ mod tests {
     #[test]
     fn open_rejects_a_valid_header_with_truncated_payload() {
         let q = SharedMemoryQueue::create("test_q_payload_source", 2, 4).expect("create");
-        let mut seg = MmapSegment::create("test_q_truncated_payload", q.seg.as_slice().len() - 1)
+        let mut seg = MmapSegment::create("test_q_truncated_payload", q.seg.byte_len() - 1)
             .expect("create truncated segment");
-        let len = seg.as_slice().len();
+        let len = seg.byte_len();
         seg.as_mut_slice().copy_from_slice(&q.seg.as_slice()[..len]);
 
         match SharedMemoryQueue::open(seg.path().to_str().expect("utf8")) {
