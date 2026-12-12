@@ -38,25 +38,9 @@ pub(super) fn extract_package(
     for index in 0..archive.len() {
         let mut entry = archive.by_index(index)?;
         let name = entry.name()?.to_string();
-        match name.as_str() {
-            "kernel.xml" => {
-                if kernel_xml.is_some() {
-                    return Err(slash_error("SLASH package contains duplicate kernel.xml"));
-                }
-                let mut bytes = Vec::new();
-                entry.read_to_end(&mut bytes)?;
-                kernel_xml = Some(bytes);
-            }
-            "hls_data.json" => {
-                if hls_data.is_some() {
-                    return Err(slash_error(
-                        "SLASH package contains duplicate hls_data.json",
-                    ));
-                }
-                let mut bytes = Vec::new();
-                entry.read_to_end(&mut bytes)?;
-                hls_data = Some(bytes);
-            }
+        let metadata = match name.as_str() {
+            "kernel.xml" => &mut kernel_xml,
+            "hls_data.json" => &mut hls_data,
             _ if name.starts_with("impl/ip/") && !entry.is_dir() => {
                 let enclosed = entry
                     .enclosed_name()
@@ -72,9 +56,16 @@ pub(super) fn extract_package(
                 }
                 let mut output = fs_err::File::create(destination)?;
                 std::io::copy(&mut entry, &mut output)?;
+                continue;
             }
-            _ => {}
+            _ => continue,
+        };
+        if metadata.is_some() {
+            return Err(slash_error(format!(
+                "SLASH package contains duplicate {name}"
+            )));
         }
+        entry.read_to_end(metadata.insert(Vec::new()))?;
     }
 
     let kernel_xml = kernel_xml
@@ -94,11 +85,10 @@ pub(super) fn extract_package(
     }
     fs_err::write(hls_data_path, hls_data)?;
 
-    let metadata = parse_kernel_xml(
+    parse_kernel_xml(
         std::str::from_utf8(&kernel_xml)
             .map_err(|error| slash_error(format!("SLASH kernel.xml is not UTF-8: {error}")))?,
-    )?;
-    Ok(metadata)
+    )
 }
 
 fn parse_kernel_xml(xml: &str) -> Result<PackageMetadata> {

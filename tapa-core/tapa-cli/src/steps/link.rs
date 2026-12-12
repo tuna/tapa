@@ -4,7 +4,6 @@
 use crate::context::CliContext;
 use crate::error::{CliError, Result};
 use clap::Parser;
-use std::io::Read as _;
 use std::path::{Path, PathBuf};
 use tapa_ir::{Target, WorkState};
 use tapa_xilinx::tools::aie::link::AieLinkJob;
@@ -100,11 +99,7 @@ pub(crate) enum LinkPlan {
 }
 
 pub fn run(args: &LinkArgs, ctx: &CliContext) -> Result<()> {
-    let state = read_package_state(&args.package)?;
-    let plan = plan_link(args, &ctx.work_dir, &state)?;
-    if let LinkPlan::Aie(job) = &plan {
-        extract_aie_package(&args.package, job)?;
-    }
+    let plan = read_package_plan(args, &ctx.work_dir)?;
     let output = ctx.with_tool_runner(|runner| run_plan(runner, &plan))?;
     // Each backend records the clock its bitstream runs at and warns when it
     // missed the request; the result line reports both with the routed timing.
@@ -362,34 +357,6 @@ fn plan_aie_link(
     ))
 }
 
-/// Writes the graph and the argument list of a top on the AI Engine out of
-/// its package, where the link reads them.
-fn extract_aie_package(package: &Path, job: &AieLinkJob) -> Result<()> {
-    let file = fs_err::File::open(package)?;
-    let mut archive = zip::ZipArchive::new(file).map_err(|error| {
-        CliError::Archive(format!(
-            "cannot open link package `{}` as a ZIP archive: {error}",
-            package.display()
-        ))
-    })?;
-    fs_err::create_dir_all(&job.work_dir)?;
-    for (name, path) in [
-        (crate::aie::PACKAGE_LIBADF, &job.libadf),
-        (crate::aie::PACKAGE_ARGUMENTS, &job.arguments),
-    ] {
-        let mut entry = archive.by_name(name).map_err(|error| {
-            CliError::Archive(format!(
-                "link package `{}` has no `{name}`: {error}",
-                package.display()
-            ))
-        })?;
-        let mut bytes = Vec::new();
-        entry.read_to_end(&mut bytes)?;
-        fs_err::write(path, bytes)?;
-    }
-    Ok(())
-}
-
 /// Whether `platform` is a Versal device, whose `v++ --link` makes an `.xsa`
 /// that `v++ --package` turns into the xclbin. A platform not installed here,
 /// as for a remote tool host, is left to v++ to judge.
@@ -431,7 +398,11 @@ fn require_extension(path: &Path, expected: &str, label: &str) -> Result<()> {
     }
 }
 
-fn read_package_state(package: &Path) -> Result<WorkState> {
+/// Read the plan and any AI Engine inputs from the same package. Stage
+/// both entries before publishing either, so a malformed archive cannot
+/// leave a new graph paired with an old argument list.
+fn read_package_plan(args: &LinkArgs, work_dir: &Path) -> Result<LinkPlan> {
+    let package = &args.package;
     let file = fs_err::File::open(package)?;
     let mut archive = zip::ZipArchive::new(file).map_err(|error| {
         CliError::Archive(format!(
@@ -439,7 +410,7 @@ fn read_package_state(package: &Path) -> Result<WorkState> {
             package.display()
         ))
     })?;
-    let mut entry = archive
+    let entry = archive
         .by_name(crate::state::work::FILE_NAME)
         .map_err(|error| {
             CliError::Archive(format!(
@@ -448,9 +419,30 @@ fn read_package_state(package: &Path) -> Result<WorkState> {
                 crate::state::work::FILE_NAME
             ))
         })?;
-    let mut text = String::new();
-    entry.read_to_string(&mut text)?;
-    WorkState::from_json(&text).map_err(Into::into)
+    let state = WorkState::from_json(&std::io::read_to_string(entry)?)?;
+    let plan = plan_link(args, work_dir, &state)?;
+    if let LinkPlan::Aie(job) = &plan {
+        fs_err::create_dir_all(&job.work_dir)?;
+        let mut staged = Vec::new();
+        for (name, path) in [
+            (crate::aie::PACKAGE_LIBADF, &job.libadf),
+            (crate::aie::PACKAGE_ARGUMENTS, &job.arguments),
+        ] {
+            let mut entry = archive.by_name(name).map_err(|error| {
+                CliError::Archive(format!(
+                    "link package `{}` has no `{name}`: {error}",
+                    package.display()
+                ))
+            })?;
+            let mut temp = crate::state::json::staging_file_in(job.work_dir.as_std_path())?;
+            std::io::copy(&mut entry, temp.as_file_mut())?;
+            staged.push((temp, path));
+        }
+        for (temp, path) in staged {
+            fs_err::rename(temp.path(), path)?;
+        }
+    }
+    Ok(plan)
 }
 
 #[cfg(test)]
@@ -646,16 +638,31 @@ mod tests {
 
     #[test]
     fn a_top_on_the_ai_engine_links_its_zip_and_simulates_as_hw_emu() {
+        let dir = tempfile::tempdir().expect("tempdir");
         let mut parsed = args("Top.zip", "Top.xclbin");
+        parsed.package = dir.path().join("Top.zip");
         parsed.sim = true;
-        let plan = plan_link(&parsed, Path::new("/work"), &aie_top_state()).expect("plan");
+        let top = aie_top_state();
+        let graph = (crate::aie::PACKAGE_LIBADF, b"graph\0\xff".as_slice());
+        let arguments = (crate::aie::PACKAGE_ARGUMENTS, b"{}".as_slice());
+        write_package(&parsed.package, &top, &[graph, arguments]);
+        let plan = read_package_plan(&parsed, dir.path()).expect("plan");
         let LinkPlan::Aie(job) = plan else {
             panic!("expected an AI Engine link");
         };
         assert!(job.emulation);
         assert_eq!(job.platform, "xilinx_vck190_base_202520_1");
-        assert_eq!(job.libadf, "/work/link/libadf.a");
-        assert_eq!(job.arguments, "/work/link/arguments.json");
+        let libadf = dir.path().join("link/libadf.a");
+        let metadata = dir.path().join("link/arguments.json");
+        assert_eq!(job.libadf.as_std_path(), libadf);
+        assert_eq!(job.arguments.as_std_path(), metadata);
+        assert_eq!(fs_err::read(&libadf).unwrap(), graph.1);
+        assert_eq!(fs_err::read(&metadata).unwrap(), arguments.1);
+
+        write_package(&parsed.package, &top, &[(graph.0, b"replacement")]);
+        let error = read_package_plan(&parsed, dir.path()).expect_err("incomplete package");
+        assert!(error.to_string().contains(arguments.0), "{error}");
+        assert_eq!(fs_err::read(&libadf).unwrap(), graph.1);
 
         let error = plan_link(&parsed, Path::new("/work"), &state(Target::XilinxVitis))
             .expect_err("a PL top packs an .xo");
@@ -698,23 +705,27 @@ mod tests {
         );
     }
 
+    fn write_package(package: &Path, state: &WorkState, entries: &[(&str, &[u8])]) {
+        let file = fs_err::File::create(package).expect("create package");
+        let mut zip = zip::ZipWriter::new(file);
+        let state = crate::state::work::to_bytes(state).expect("state");
+        let root = (crate::state::work::FILE_NAME, state.as_slice());
+        for (name, bytes) in std::iter::once(root).chain(entries.iter().copied()) {
+            zip.start_file(name, zip::write::FileOptions::<'_, '_, ()>::default())
+                .expect("package entry");
+            zip.write_all(bytes).expect("write package entry");
+        }
+        zip.finish().expect("finish package");
+    }
+
     #[test]
     fn target_is_read_from_the_package_not_the_work_directory() {
         let dir = tempfile::tempdir().expect("tempdir");
-        let package = dir.path().join("Top.xo");
-        let file = fs_err::File::create(&package).expect("create package");
-        let mut zip = zip::ZipWriter::new(file);
-        zip.start_file(
-            crate::state::work::FILE_NAME,
-            zip::write::FileOptions::<'_, '_, ()>::default(),
-        )
-        .expect("state entry");
-        zip.write_all(&crate::state::work::to_bytes(&state(Target::XilinxVitis)).expect("state"))
-            .expect("write state");
-        zip.finish().expect("finish package");
-
-        let packed = read_package_state(&package).expect("read package state");
-        assert_eq!(packed.graph.target, Target::XilinxVitis);
+        let mut parsed = args("Top.xo", "Top.xclbin");
+        parsed.package = dir.path().join("Top.xo");
+        write_package(&parsed.package, &state(Target::XilinxVitis), &[]);
+        let plan = read_package_plan(&parsed, dir.path()).expect("packaged flow");
+        assert!(matches!(plan, LinkPlan::Vitis(_)));
         assert!(!dir.path().join("tapa.json").exists());
     }
 }
