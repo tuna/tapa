@@ -65,10 +65,12 @@ impl Control {
         self.call(Request::Write { offset, value }).map(drop)
     }
 
-    /// Asks the testbench to end the simulation.
-    pub fn finish(&self) -> Result<()> {
-        let queues = self.queues.lock().expect("control queues");
-        self.push(&queues.0, Request::Finish)
+    /// Request shutdown without waiting on a register transaction. The
+    /// polling thread must remain free to detect a stalled or exited child.
+    pub fn try_finish(&self) -> bool {
+        self.queues
+            .try_lock()
+            .is_ok_and(|queues| queues.0.try_push(&Request::Finish.encode()).is_ok())
     }
 
     /// Whether the testbench said the kernel is done.

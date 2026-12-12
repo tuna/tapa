@@ -5,7 +5,7 @@
 //! kernel's registers through the testbench (`frt_cosim::control`). Every
 //! run is a new simulation, so its pumps start from zero counts.
 
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::thread::JoinHandle;
 
 use frt_cosim::context::CosimContext;
@@ -18,6 +18,8 @@ use crate::ring::{RingAccess, RingLayout, RingPump};
 /// A ring's segment and the testbench, as a pump reaches them.
 struct Access {
     control: Arc<Control>,
+    /// The first kernel counter sampled after DONE is final.
+    final_count: OnceLock<u32>,
     /// The ring's segment, mapped into the host.
     memory: usize,
     bytes: usize,
@@ -25,7 +27,17 @@ struct Access {
 
 impl RingAccess for Access {
     fn read_register(&self, offset: u32) -> Result<u32> {
-        Ok(self.control.read(offset)?)
+        if let Some(&count) = self.final_count.get() {
+            return Ok(count);
+        }
+        // DONE may arrive during a read, so observe it before issuing the
+        // request. Only the pump reads this ring's kernel counter.
+        let done = self.control.done();
+        let count = self.control.read(offset)?;
+        if done {
+            self.final_count.set(count).expect("one pump per ring");
+        }
+        Ok(count)
     }
 
     fn write_register(&self, offset: u32, value: u32) -> Result<()> {
@@ -121,6 +133,7 @@ impl CosimRing {
             .ok_or_else(|| missing(&self.name, "segment"))?;
         let access = Arc::new(Access {
             control,
+            final_count: OnceLock::new(),
             memory: segment.shared_ptr() as usize,
             bytes: segment.byte_len(),
         });
@@ -141,11 +154,12 @@ impl CosimRing {
     }
 
     /// Whether the host has every output frame the kernel wrote.
-    pub(super) fn delivered(&self) -> Result<bool> {
-        match &self.running {
-            Some(running) => running.pump.delivered(running.access.as_ref()),
-            None => Ok(true),
-        }
+    pub(super) fn delivered(&self) -> bool {
+        self.layout.input
+            || self
+                .running
+                .as_ref()
+                .is_none_or(|run| run.access.final_count.get() == Some(&run.pump.host_frames()))
     }
 
     /// Why the pump stopped, if it did.

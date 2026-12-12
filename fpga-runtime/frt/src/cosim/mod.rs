@@ -193,7 +193,7 @@ impl CosimDevice {
                 crate::terminate_simulator(&mut run.child, libc::SIGINT)?;
                 break Some(FrtError::CosimTimeout { timeout_secs });
             }
-            run.end_ring_run(&self.ctx, &self.rings)?;
+            run.end_ring_run(&self.ctx, &self.rings);
             if !wait {
                 return Ok(false);
             }
@@ -222,21 +222,13 @@ impl CosimDevice {
 impl RunningSimulation {
     /// Ends a run with rings, which the testbench leaves to the host: once
     /// the kernel is done and the host has every output frame.
-    fn end_ring_run(&mut self, ctx: &CosimContext, rings: &[CosimRing]) -> Result<()> {
+    fn end_ring_run(&mut self, ctx: &CosimContext, rings: &[CosimRing]) {
         let Some(control) = &ctx.control else {
-            return Ok(());
+            return;
         };
-        if self.finish_sent || !control.done() {
-            return Ok(());
+        if !self.finish_sent && control.done() && rings.iter().all(CosimRing::delivered) {
+            self.finish_sent = control.try_finish();
         }
-        for ring in rings {
-            if !ring.delivered()? {
-                return Ok(());
-            }
-        }
-        control.finish()?;
-        self.finish_sent = true;
-        Ok(())
     }
 }
 
@@ -1030,24 +1022,78 @@ mod tests {
         assert!(dev.is_finished().expect("idle finish should mark finished"));
     }
 
-    #[test]
-    fn a_frame_ring_cannot_be_replaced_with_a_host_buffer() {
-        let mut word = 0;
+    fn device_with_output_ring() -> CosimDevice {
         let mut dev = make_test_device_with_mmap(false);
         dev.spec.rings.push((
             0,
             tapa_ir::Ring {
                 port: "buf0".into(),
-                input: true,
+                input: false,
                 frame: 4,
                 slots: 2,
             },
         ));
+        for (reg, offset) in tapa_ir::ring_registers("buf0")
+            .into_iter()
+            .zip([16, 20, 24])
+        {
+            dev.spec
+                .scalar_register_map
+                .insert(reg.name.to_lowercase(), offset);
+        }
+        dev.ctx = CosimContext::new(&dev.spec).expect("ring context");
+        dev.rings = CosimRing::of(&dev.spec).expect("ring");
+        dev
+    }
+
+    #[test]
+    fn a_frame_ring_cannot_be_replaced_with_a_host_buffer() {
+        let mut word = 0;
+        let mut dev = device_with_output_ring();
         // SAFETY: the word outlives the device and is idle during transfers.
         let buffer = unsafe { word_buffer(&raw mut word) };
         dev.set_buffer_arg(0, buffer)
             .expect_err("ring storage belongs to the pump");
         assert!(dev.pending_buffers.is_empty());
+    }
+
+    #[test]
+    fn a_stalled_register_reply_after_done_cannot_block_host_polling() {
+        use frt_shm::SharedMemoryQueue;
+
+        let mut dev = device_with_output_ring();
+        dev.runner = Box::new(SleepRunner {
+            sleep_seconds: 30.0,
+        });
+        let control = dev.ctx.control.clone().expect("control");
+        let entry = control.entry();
+        let requests = SharedMemoryQueue::open(&entry.requests).expect("requests");
+        let replies = SharedMemoryQueue::open(&entry.replies).expect("replies");
+        let stream = SharedMemoryQueue::create("ring_out", 4, 5).expect("stream");
+        dev.set_stream_arg(0, &stream.path().to_string_lossy())
+            .expect("bind");
+        dev.exec().expect("run");
+
+        // The testbench reports DONE but never answers the pump's read.
+        let start = Instant::now();
+        while !requests.pop_into(&mut [0; frt_shm::control::REQUEST_BYTES]) {
+            assert!(start.elapsed().as_secs() < 5, "no ring request");
+            std::thread::yield_now();
+        }
+        replies.try_push(&[1, 0, 0, 0, 0, 0, 0, 0]).expect("DONE");
+        while !control.done() {
+            assert!(start.elapsed().as_secs() < 5, "missed DONE");
+            std::thread::yield_now();
+        }
+        let (tx, rx) = std::sync::mpsc::channel();
+        let poll = std::thread::spawn(move || {
+            let _ = tx.send(dev.is_finished());
+            dev
+        });
+        let status = rx.recv_timeout(Duration::from_secs(2));
+        control.close();
+        poll.join().expect("host").kill().expect("kill");
+        assert!(!status.expect("poll blocked").expect("poll"));
     }
 
     #[test]
