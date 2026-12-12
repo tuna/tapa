@@ -87,50 +87,39 @@ fn apply_pack_overlays(args: &PackArgs, ctx: &CliContext, rtl_dir: &Path) -> Res
     Ok(())
 }
 
-/// Walk each `<work_dir>/hls/<task>/report/` directory for the files
-/// `keep` accepts and return `(source, archive_name)` pairs sorted by
-/// archive name, so both pack flows emit a stable archive order. The
-/// `report/<task>/` layout in the archive name keeps same-named reports from
-/// different tasks from collapsing into a single entry. Filtering, and what
-/// happens to the source bytes (redact-and-zip for HLS, sanitize-and-stage
-/// for Vitis), stays with the callers.
+fn archive_name(dir: &Path, prefix: &str, path: &Path) -> Result<String> {
+    let rel = path.strip_prefix(dir).map_err(|_| {
+        CliError::Archive(format!(
+            "file `{}` is not under the directory `{}`",
+            path.display(),
+            dir.display()
+        ))
+    })?;
+    Ok(format!("{prefix}/{}", rel.to_slash_lossy()))
+}
+
+/// Keep each task's reports in a distinct archive directory.
 pub(super) fn collect_hls_reports(
     work_dir: &Path,
     keep: impl Fn(&Path) -> bool,
 ) -> Result<Vec<(PathBuf, String)>> {
     let mut files = Vec::new();
-    let hls_root = work_dir.join("hls");
-    if hls_root.is_dir() {
-        for task_entry in fs_err::read_dir(hls_root)? {
-            let task_entry = task_entry?;
-            if !task_entry.file_type()?.is_dir() {
-                continue;
-            }
-            let report_root = task_entry.path().join("report");
-            if !report_root.is_dir() {
-                continue;
-            }
-            let task_name = task_entry.file_name().to_string_lossy().into_owned();
-            for entry in walkdir::WalkDir::new(&report_root) {
-                let entry = entry.map_err(std::io::Error::other)?;
-                if !entry.file_type().is_file() {
-                    continue;
-                }
-                let path = entry.path();
-                if !keep(path) {
-                    continue;
-                }
-                let rel = path.strip_prefix(&report_root).map_err(|_| {
-                    CliError::Archive(format!(
-                        "report file `{}` is not under the HLS report root `{}`",
-                        path.display(),
-                        report_root.display(),
-                    ))
-                })?;
-                files.push((
-                    path.to_path_buf(),
-                    format!("report/{task_name}/{}", rel.to_slash_lossy()),
-                ));
+    let root = work_dir.join("hls");
+    if !root.is_dir() {
+        return Ok(files);
+    }
+    for task in fs_err::read_dir(root)? {
+        let task = task?;
+        let report = task.path().join("report");
+        if !task.file_type()?.is_dir() || !report.is_dir() {
+            continue;
+        }
+        let prefix = format!("report/{}", task.file_name().to_string_lossy());
+        for path in crate::util::regular_files(&report, |_| true) {
+            let path = path?;
+            if keep(&path) {
+                let name = archive_name(&report, &prefix, &path)?;
+                files.push((path, name));
             }
         }
     }
@@ -232,32 +221,18 @@ fn write_zip(
 /// Every file under `dir`, sorted by path, added under the archive's
 /// `<prefix>/` tree.
 fn add_dir_to_zip(z: &mut PackageZip, dir: &Path, prefix: &str, destination: &Path) -> Result<()> {
-    let mut files: Vec<PathBuf> = Vec::new();
-    for entry in walkdir::WalkDir::new(dir)
-        .into_iter()
-        .filter_entry(|entry| {
+    let mut files = crate::util::regular_files(dir, |entry| {
+        if entry.file_type().is_dir() {
             let name = entry.file_name().to_string_lossy();
-            !(entry.file_type().is_dir()
-                && name.starts_with(ZIP_STAGING_PREFIX)
-                && name.ends_with(ZIP_STAGING_SUFFIX))
-        })
-    {
-        let entry = entry.map_err(std::io::Error::other)?;
-        if entry.file_type().is_file() && entry.path() != destination {
-            files.push(entry.path().to_path_buf());
+            return !(name.starts_with(ZIP_STAGING_PREFIX) && name.ends_with(ZIP_STAGING_SUFFIX));
         }
-    }
+        entry.path() != destination
+    })
+    .collect::<std::io::Result<Vec<_>>>()?;
     files.sort();
-    for file in &files {
-        let rel = file.strip_prefix(dir).map_err(|_| {
-            CliError::Archive(format!(
-                "file `{}` is not under the directory `{}`",
-                file.display(),
-                dir.display(),
-            ))
-        })?;
-        let name = format!("{prefix}/{}", rel.to_slash_lossy());
-        add_zip_entry(z, &name, &fs_err::read(file)?)?;
+    for path in files {
+        let name = archive_name(dir, prefix, &path)?;
+        add_zip_entry(z, &name, &fs_err::read(path)?)?;
     }
     Ok(())
 }

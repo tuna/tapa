@@ -175,13 +175,8 @@ fn report_settings(rtl_digest: &str, module_name: &str, part_num: &str) -> Strin
 /// (`*.v`, `*.tcl`, and IP `*.xci`), by relative path and content.
 fn rtl_tree_digest(rtl_dir: &Path) -> Result<String> {
     use sha2::{Digest, Sha256};
-    let mut files = Vec::new();
-    for entry in walkdir::WalkDir::new(rtl_dir) {
-        let entry = entry.map_err(std::io::Error::other)?;
-        if entry.file_type().is_file() {
-            files.push(entry.into_path());
-        }
-    }
+    let mut files =
+        crate::util::regular_files(rtl_dir, |_| true).collect::<std::io::Result<Vec<_>>>()?;
     files.sort();
     let mut hasher = Sha256::new();
     for file in &files {

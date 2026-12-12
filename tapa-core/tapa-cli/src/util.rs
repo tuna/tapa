@@ -33,6 +33,22 @@ pub fn utf8(p: impl AsRef<std::path::Path>) -> Utf8PathBuf {
     Utf8PathBuf::from(p.as_ref().to_string_lossy().into_owned())
 }
 
+/// Regular files in walk order. Prune excluded directories before
+/// descending, and report traversal errors to the caller.
+pub fn regular_files(
+    root: impl AsRef<std::path::Path>,
+    include: impl Fn(&walkdir::DirEntry) -> bool,
+) -> impl Iterator<Item = std::io::Result<PathBuf>> {
+    walkdir::WalkDir::new(root)
+        .into_iter()
+        .filter_entry(include)
+        .filter_map(|entry| match entry {
+            Ok(entry) if entry.file_type().is_file() => Some(Ok(entry.into_path())),
+            Ok(_) => None,
+            Err(error) => Some(Err(std::io::Error::other(error))),
+        })
+}
+
 /// Build a dedicated rayon pool of `workers` threads, run `f` inside
 /// it, and return the `Vec` `f` collects. Callers collect with
 /// indexed `par_iter().map().collect()`, so entry order is stable

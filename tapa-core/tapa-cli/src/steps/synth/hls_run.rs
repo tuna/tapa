@@ -279,22 +279,13 @@ fn hdl_files_are_newer_than(hdl_files: &[Utf8PathBuf], sources: &TaskSources) ->
 }
 
 pub fn list_hdl_files(dir: &camino::Utf8Path) -> Result<Vec<Utf8PathBuf>> {
-    let mut out = Vec::new();
     if !dir.is_dir() {
-        return Ok(out);
+        return Ok(Vec::new());
     }
-    for ent in walkdir::WalkDir::new(dir) {
-        let ent = ent.map_err(|e| {
-            CliError::Codegen(format!(
-                "cannot inspect HDL directory `{}`: {e}",
-                dir.as_str()
-            ))
-        })?;
-        if ent.file_type().is_file() {
-            let p = ent.path().to_path_buf();
-            out.push(crate::util::utf8(p));
-        }
-    }
+    let mut out = crate::util::regular_files(dir, |_| true)
+        .map(|entry| entry.map(crate::util::utf8))
+        .collect::<std::io::Result<Vec<_>>>()
+        .map_err(|e| CliError::Codegen(format!("cannot inspect HDL directory `{dir}`: {e}")))?;
     out.sort();
     Ok(out)
 }

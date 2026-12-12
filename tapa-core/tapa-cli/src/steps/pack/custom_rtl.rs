@@ -98,15 +98,11 @@ fn expand_custom_rtl_paths(rtl_paths: &[PathBuf]) -> Result<Vec<PathBuf>> {
             continue;
         }
         if path.is_dir() {
-            let mut had_file = false;
-            for entry in walkdir::WalkDir::new(path) {
-                let entry = entry.map_err(std::io::Error::other)?;
-                if entry.file_type().is_file() {
-                    out.push(entry.path().to_path_buf());
-                    had_file = true;
-                }
+            let start = out.len();
+            for file in crate::util::regular_files(path, |_| true) {
+                out.push(file?);
             }
-            if !had_file {
+            if out.len() == start {
                 return Err(CliError::InvalidArg(format!(
                     "no RTL files found in `{}`",
                     path.display()
