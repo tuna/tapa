@@ -81,9 +81,6 @@ pub struct MutableModule {
     pub inner: VerilogModule,
     /// Raw body text between port declarations and `endmodule`.
     pub body_text: String,
-    /// Raw source after the first module: later modules and trailing
-    /// text, emitted verbatim once this module is closed.
-    trailing_text: String,
     /// New module instances to append to the body.
     added_instances: Vec<ModuleInstance>,
     /// New continuous assigns to append.
@@ -95,18 +92,12 @@ pub struct MutableModule {
 impl MutableModule {
     /// Create a mutable module from a parsed `VerilogModule`.
     ///
-    /// Extracts the original body after the module's declaration prefix, plus
-    /// the trailing source after the first module, using parser-derived
-    /// boundaries, independently of line formatting.
+    /// Only the editable body is copied. Later modules and trailing text
+    /// are emitted directly from the original source.
     pub fn from_parsed(module: VerilogModule) -> Self {
-        let (body_text, trailing_text) = {
-            let (body, trailing) = crate::parser::original_module_text(&module.source);
-            (body.to_owned(), trailing.to_owned())
-        };
         Self {
+            body_text: module.source()[module.body.clone()].to_owned(),
             inner: module,
-            body_text,
-            trailing_text,
             added_instances: Vec::new(),
             added_assigns: Vec::new(),
             added_always: Vec::new(),
@@ -330,7 +321,7 @@ impl MutableModule {
 
         // Later modules and trailing text pass through untouched; only the
         // boundary before this suffix is normalized by the terminator above.
-        let _ = write!(out, "{}", self.trailing_text);
+        out.push_str(&self.inner.source()[self.inner.tail_start..]);
         Ok(out)
     }
 

@@ -490,12 +490,12 @@ pub tapa_rtl::module::VerilogModule::name: alloc::string::String
 pub tapa_rtl::module::VerilogModule::parameters: alloc::vec::Vec<tapa_rtl::param::Parameter>
 pub tapa_rtl::module::VerilogModule::ports: alloc::vec::Vec<tapa_rtl::port::Port>
 pub tapa_rtl::module::VerilogModule::signals: alloc::vec::Vec<tapa_rtl::signal::Signal>
-pub tapa_rtl::module::VerilogModule::source: alloc::string::String
 impl tapa_rtl::module::VerilogModule
 pub fn tapa_rtl::module::VerilogModule::find_port(&self, &str) -> core::option::Option<&tapa_rtl::port::Port>
 pub fn tapa_rtl::module::VerilogModule::find_port_by_affixes(&self, &str, &str) -> core::option::Option<&tapa_rtl::port::Port>
 pub fn tapa_rtl::module::VerilogModule::get_port_of(&self, &str, &str) -> core::option::Option<&tapa_rtl::port::Port>
 pub fn tapa_rtl::module::VerilogModule::parse(&str) -> core::result::Result<Self, tapa_rtl::ParseError>
+pub fn tapa_rtl::module::VerilogModule::source(&self) -> &str
 pub fn tapa_rtl::module::VerilogModule::unconditionally_zero_driven_names(&self) -> alloc::collections::btree::set::BTreeSet<alloc::string::String>
 impl core::clone::Clone for tapa_rtl::module::VerilogModule
 pub fn tapa_rtl::module::VerilogModule::clone(&self) -> tapa_rtl::module::VerilogModule
@@ -967,12 +967,12 @@ pub tapa_rtl::VerilogModule::name: alloc::string::String
 pub tapa_rtl::VerilogModule::parameters: alloc::vec::Vec<tapa_rtl::param::Parameter>
 pub tapa_rtl::VerilogModule::ports: alloc::vec::Vec<tapa_rtl::port::Port>
 pub tapa_rtl::VerilogModule::signals: alloc::vec::Vec<tapa_rtl::signal::Signal>
-pub tapa_rtl::VerilogModule::source: alloc::string::String
 impl tapa_rtl::module::VerilogModule
 pub fn tapa_rtl::module::VerilogModule::find_port(&self, &str) -> core::option::Option<&tapa_rtl::port::Port>
 pub fn tapa_rtl::module::VerilogModule::find_port_by_affixes(&self, &str, &str) -> core::option::Option<&tapa_rtl::port::Port>
 pub fn tapa_rtl::module::VerilogModule::get_port_of(&self, &str, &str) -> core::option::Option<&tapa_rtl::port::Port>
 pub fn tapa_rtl::module::VerilogModule::parse(&str) -> core::result::Result<Self, tapa_rtl::ParseError>
+pub fn tapa_rtl::module::VerilogModule::source(&self) -> &str
 pub fn tapa_rtl::module::VerilogModule::unconditionally_zero_driven_names(&self) -> alloc::collections::btree::set::BTreeSet<alloc::string::String>
 impl core::clone::Clone for tapa_rtl::module::VerilogModule
 pub fn tapa_rtl::module::VerilogModule::clone(&self) -> tapa_rtl::module::VerilogModule

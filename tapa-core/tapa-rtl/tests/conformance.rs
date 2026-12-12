@@ -53,7 +53,7 @@ fn lower_level_signals() {
 fn lower_level_source_preserved() {
     let src = fixture("LowerLevelTask.v");
     let m = VerilogModule::parse(&src).expect("parse");
-    assert_eq!(m.source, src, "source preserved verbatim");
+    assert_eq!(m.source(), src, "source preserved verbatim");
 }
 
 // ── Upper task parsing ──────────────────────────────────────────────

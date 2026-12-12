@@ -6,7 +6,7 @@
 mod inspection;
 mod tree_sitter;
 
-pub use inspection::{original_module_text, unconditionally_zero_driven_names};
+pub use inspection::unconditionally_zero_driven_names;
 pub use tree_sitter::parse_module;
 
 #[cfg(test)]

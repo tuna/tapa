@@ -1,5 +1,8 @@
 //! Top-level `VerilogModule` type aggregating parsed interface elements.
 
+use std::ops::Range;
+use std::sync::Arc;
+
 use crate::error::ParseError;
 use crate::param::Parameter;
 use crate::parser;
@@ -19,8 +22,11 @@ pub struct VerilogModule {
     pub parameters: Vec<Parameter>,
     /// Signal declarations (wire/reg).
     pub signals: Vec<Signal>,
-    /// Raw Verilog source text, preserved verbatim.
-    pub source: String,
+    // Keep the original source immutable so the byte boundaries computed
+    // from the parse stay valid across interface edits and module clones.
+    pub(crate) source: Arc<str>,
+    pub(crate) body: Range<usize>,
+    pub(crate) tail_start: usize,
 }
 
 /// Vitis-generated RTL infixes tried when looking up a FIFO port by its
@@ -40,6 +46,14 @@ impl VerilogModule {
             return Err(ParseError::EmptyInput);
         }
         parser::parse_module(source)
+    }
+
+    /// The original Verilog source, including later modules and trailing text.
+    /// Parse a new source to replace it, or use [`crate::mutation::MutableModule`]
+    /// to edit the interface and body while preserving the remaining source.
+    #[must_use]
+    pub fn source(&self) -> &str {
+        &self.source
     }
 
     /// Names driven by plain module-scope zero assignments in the original
@@ -120,11 +134,8 @@ mod tests {
 
     fn module(ports: Vec<Port>) -> VerilogModule {
         VerilogModule {
-            name: "m".into(),
             ports,
-            parameters: Vec::new(),
-            signals: Vec::new(),
-            source: String::new(),
+            ..VerilogModule::parse("module m(); endmodule").unwrap()
         }
     }
 

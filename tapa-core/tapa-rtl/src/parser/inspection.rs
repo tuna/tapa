@@ -1,13 +1,14 @@
 //! Conservative inspection of original RTL through a transient CST.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::ops::Range;
 use std::sync::LazyLock;
 
 use streaming_iterator::StreamingIterator;
 use tree_sitter::{Node, Query, QueryCursor};
 
 use super::tree_sitter::{
-    children_of, find_first_module, module_header, signal_kind_of, sv_language, sv_parser, text_of,
+    children_of, find_first_module, signal_kind_of, sv_language, sv_parser, text_of,
 };
 
 static Q_DRIVER_USES: LazyLock<Query> = LazyLock::new(|| {
@@ -160,26 +161,16 @@ fn is_declaration_prefix(node: Node, src: &[u8]) -> bool {
     }
 }
 
-/// Locate the original body and trailing source with the same CST grammar
-/// used for the interface: the body runs from the end of the declaration
-/// prefix to the module's `endmodule`, and the tail holds everything after
-/// the first `module_declaration` — later modules and trailing text, except
-/// the terminator's own same-line comment, which emission rewrites.
-/// No body nodes or rewritten source are retained between inspections.
-pub fn original_module_text(source: &str) -> (&str, &str) {
-    let empty = ("", "");
+/// Preserve the original body after the leading declarations, and the
+/// source after the first module. Validate every byte boundary before
+/// dropping the syntax tree.
+pub(super) fn source_ranges(
+    root: Node,
+    module: Node,
+    header: Node,
+    source: &str,
+) -> Option<(Range<usize>, usize)> {
     let src = source.as_bytes();
-    let mut parser = sv_parser();
-    let Some(tree) = parser.parse(src, None) else {
-        return empty;
-    };
-    let root = tree.root_node();
-    let Some(module) = find_first_module(root) else {
-        return empty;
-    };
-    let Some(header) = module_header(module) else {
-        return empty;
-    };
     let body_end = children_of(module)
         .find(|node| node.kind() == "endmodule")
         .map_or_else(|| module.end_byte(), |node| node.start_byte());
@@ -207,5 +198,8 @@ pub fn original_module_text(source: &str) -> (&str, &str) {
                 && matches!(node.kind(), "one_line_comment" | "block_comment"))
         })
         .map_or_else(|| source.len(), |node| node.start_byte());
-    (&source[body_start..body_end], &source[tail_start..])
+    let body = body_start..body_end;
+    source.get(body.clone())?;
+    source.get(tail_start..)?;
+    Some((body, tail_start))
 }

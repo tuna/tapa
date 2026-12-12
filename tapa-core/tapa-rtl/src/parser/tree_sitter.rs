@@ -314,7 +314,7 @@ pub(super) fn find_first_module(root: Node) -> Option<Node> {
     first_node(root, "module_declaration")
 }
 
-pub(super) fn module_header(module: Node) -> Option<Node> {
+fn module_header(module: Node) -> Option<Node> {
     module.child_by_field_name("header").or_else(|| {
         children_of(module)
             .find(|node| matches!(node.kind(), "module_nonansi_header" | "module_ansi_header"))
@@ -387,16 +387,20 @@ pub fn parse_module(source: &str) -> Result<VerilogModule, ParseError> {
     if let Some(message) = interface_issue(root, src) {
         return Err(parse_failure(name, message));
     }
-    let (Some(_), Some(name)) = (header, name) else {
+    let (Some(header), Some(name)) = (header, name) else {
         return Err(parse_failure(name, BAD_HEADER));
     };
 
+    let (body, tail_start) = super::inspection::source_ranges(root, module, header, source)
+        .ok_or_else(|| parse_failure(Some(name), "invalid module body boundaries"))?;
     let mut parsed = VerilogModule {
         name: name.into(),
         parameters: Vec::new(),
         ports: Vec::new(),
         signals: Vec::new(),
-        source: source.to_owned(),
+        source: source.into(),
+        body,
+        tail_start,
     };
     let mut header_names = Vec::new();
     collect_declarations(module, src, &mut parsed, &mut header_names)?;
