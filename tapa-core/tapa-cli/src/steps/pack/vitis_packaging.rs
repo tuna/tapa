@@ -154,12 +154,10 @@ pub fn package_prepared_slash_zip(
     }
 
     let staging = tempfile::tempdir()?;
-    let unused_xo = staging.path().join("unused.xo");
-    let (_, projected) = crate::aie::split(&state)?;
-    let inputs = prepare_package_inputs(&state, projected.as_ref(), rtl_dir, &unused_xo, None)?;
     let ip_dir = staging.path().join("impl/ip");
-    fs_err::create_dir_all(ip_dir.parent().expect("IP parent"))?;
-    let packaged = pack_ip(runner, &inputs, &crate::util::utf8(&ip_dir))?;
+    let (_, projected) = crate::aie::split(&state)?;
+    let inputs = prepare_package_inputs(&state, projected.as_ref(), rtl_dir, &ip_dir, None)?;
+    let packaged = pack_ip(runner, &inputs)?;
     write_slash_zip(zip_path, &packaged, report_work_dir, state)?;
     Ok(crate::util::utf8(zip_path))
 }

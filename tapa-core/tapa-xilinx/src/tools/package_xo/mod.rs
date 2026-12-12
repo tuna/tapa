@@ -17,7 +17,7 @@ use crate::tools::vivado::{run_vivado, VivadoJob};
 mod redact;
 pub use redact::redact_xo;
 
-/// Inputs to `.xo` packaging; the TCL template is rendered from these.
+/// Inputs to Vivado packaging, shared by Vitis XO and SLASH IP builds.
 #[derive(Debug, Clone, TypedBuilder)]
 pub struct PackageXoInputs {
     /// Directory of Verilog/SystemVerilog sources glob'd by the TCL.
@@ -25,6 +25,7 @@ pub struct PackageXoInputs {
     pub device_info: DeviceInfo,
     /// Vivado and kernel.xml use the same top name and port declarations.
     pub kernel_xml: KernelXmlArgs,
+    /// The output file for [`pack_xo`] or the output directory for [`pack_ip`].
     pub kernel_out_path: Utf8PathBuf,
     /// Optional bus parameters keyed by the M-AXI argument name, without a
     /// prefix. Arguments sharing a physical interface contribute parameters
@@ -79,7 +80,7 @@ pub struct PackagedIp {
 fn run_vivado_packaging(
     runner: &dyn ToolRunner,
     inputs: &PackageXoInputs,
-    ip_dir: Option<&camino::Utf8Path>,
+    package_xo: bool,
 ) -> Result<PackagedIp> {
     if !inputs.hdl_dir.is_dir() {
         return Err(XilinxError::KernelXml(format!(
@@ -87,99 +88,86 @@ fn run_vivado_packaging(
             inputs.hdl_dir.as_str()
         )));
     }
-    // The Vivado job runs with `cwd = tmp.path()`, so a relative
-    // `--output` would end up inside the temp dir and vanish after
-    // run_vivado returns (and the downstream `is_file` / redaction
-    // check would miss it or pick up a stale file from the caller's
-    // cwd). Absolutize before wiring the TCL args and the download
-    // list so remote + local paths agree on one absolute target.
-    let kernel_out_path = crate::util::absolutize(&inputs.kernel_out_path);
+    // Vivado runs in a temporary directory. Resolve the output once for
+    // the Tcl arguments, remote transfers and local publication.
+    let output = crate::util::absolutize(&inputs.kernel_out_path);
     let tmp = tempfile::tempdir()?;
     let kernel_xml_path = crate::util::utf8(tmp.path().join("kernel.xml"));
     let abi = project_kernel_xml(&inputs.kernel_xml)?;
     let kernel_xml = abi.xml()?;
     std::fs::write(&kernel_xml_path, &kernel_xml)?;
     let bus_ifaces = abi.bus_ifaces(&inputs.m_axi_params)?;
-    let (registers, hls_data) = if ip_dir.is_some() {
-        abi.slash_registers_and_hls_data()?
-    } else {
+    let (registers, hls_data) = if package_xo {
         (String::new(), String::new())
+    } else {
+        abi.slash_registers_and_hls_data()?
     };
     let tcl = PackageScript {
         inputs,
         bus_ifaces,
         registers,
-        package_xo: ip_dir.is_none(),
+        package_xo,
     }
     .render()
     .map_err(|e| XilinxError::Template(e.to_string()))?;
 
-    if let Some(parent) = kernel_out_path.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
+    let parent = output.parent().ok_or_else(|| {
+        XilinxError::XoRedaction(format!("package output has no parent: {output}"))
+    })?;
+    std::fs::create_dir_all(parent)?;
     let tmp_path = crate::util::utf8(tmp.path());
 
     let mut job = VivadoJob::new(tcl);
     job.tclargs = vec![
         ToolValue::path(&tmp_path),
         ToolValue::path(&inputs.hdl_dir),
-        ToolValue::path(&kernel_out_path),
+        ToolValue::path(&output),
         ToolValue::path(&kernel_xml_path),
     ];
     job.work_dir = Some(tmp_path.clone());
     job.uploads = vec![inputs.hdl_dir.clone(), tmp_path.clone(), kernel_xml_path];
-    job.downloads = if ip_dir.is_some() {
-        vec![tmp_path]
-    } else if let Some(parent) = kernel_out_path.parent() {
-        vec![parent.to_path_buf()]
+    job.downloads = vec![if package_xo {
+        parent.to_owned()
     } else {
-        Vec::new()
-    };
+        tmp_path
+    }];
 
     run_vivado(runner, &job)?;
-    let path = if let Some(dir) = ip_dir {
-        copy_packaged_ip(tmp.path(), dir)?
-    } else if kernel_out_path.is_file() {
-        kernel_out_path
+    if package_xo {
+        if !output.is_file() {
+            return Err(XilinxError::XoRedaction(format!(
+                "pack_xo: Vivado returned success but {output} is missing"
+            )));
+        }
     } else {
-        return Err(XilinxError::XoRedaction(format!(
-            "pack_xo: Vivado returned success but {} is missing",
-            kernel_out_path.as_str()
-        )));
-    };
+        let source = tmp.path().join("tmp_ip_dir");
+        if !source.join("component.xml").is_file() {
+            return Err(XilinxError::XoRedaction(format!(
+                "pack_ip: Vivado returned success but {} is missing",
+                source.join("component.xml").display()
+            )));
+        }
+        if output.exists() {
+            return Err(XilinxError::XoRedaction(format!(
+                "pack_ip output directory already exists: {output}"
+            )));
+        }
+        // A failed copy must not leave a partially packaged IP directory.
+        let stage = tempfile::tempdir_in(parent)?;
+        crate::util::copy_tree(&crate::util::utf8(source), &crate::util::utf8(stage.path()))?;
+        fs_err::rename(stage.path(), &output)?;
+    }
     Ok(PackagedIp {
-        path,
+        path: output,
         kernel_xml,
         hls_data,
     })
 }
 
 /// Package an IP-XACT directory through `ipx::save_core`, without `package_xo`.
-/// SLASH uses this directory directly; Vitis continues through [`pack_xo`].
-pub fn pack_ip(
-    runner: &dyn ToolRunner,
-    inputs: &PackageXoInputs,
-    ip_dir: &camino::Utf8Path,
-) -> Result<PackagedIp> {
-    run_vivado_packaging(runner, inputs, Some(ip_dir))
-}
-
-fn copy_packaged_ip(work: &std::path::Path, ip_dir: &camino::Utf8Path) -> Result<Utf8PathBuf> {
-    let source = work.join("tmp_ip_dir");
-    if !source.join("component.xml").is_file() {
-        return Err(XilinxError::XoRedaction(format!(
-            "pack_ip: Vivado returned success but {} is missing",
-            source.join("component.xml").display()
-        )));
-    }
-    let output = crate::util::absolutize(ip_dir);
-    if output.exists() {
-        return Err(XilinxError::XoRedaction(format!(
-            "pack_ip output directory already exists: {output}"
-        )));
-    }
-    crate::util::copy_tree(&crate::util::utf8(&source), &output)?;
-    Ok(output)
+/// SLASH uses this directory directly. Vitis continues through [`pack_xo`].
+pub fn pack_ip(runner: &dyn ToolRunner, inputs: &PackageXoInputs) -> Result<PackagedIp> {
+    run_vivado_packaging(runner, inputs, false)
 }
 
 /// Same as [`pack_xo`] but returns the raw Vivado-produced `.xo`
@@ -191,7 +179,7 @@ pub fn pack_xo_without_redaction(
     runner: &dyn ToolRunner,
     inputs: &PackageXoInputs,
 ) -> Result<Utf8PathBuf> {
-    Ok(run_vivado_packaging(runner, inputs, None)?.path)
+    Ok(run_vivado_packaging(runner, inputs, true)?.path)
 }
 
 #[cfg(test)]
@@ -455,11 +443,15 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let hdl = Utf8PathBuf::from_path_buf(dir.path().join("hdl")).unwrap();
         std::fs::create_dir(&hdl).unwrap();
-        let inputs = minimal_inputs(hdl, Utf8PathBuf::from("unused.xo"));
         let output = Utf8PathBuf::from_path_buf(dir.path().join("impl/ip")).unwrap();
-        std::fs::create_dir_all(output.parent().unwrap()).unwrap();
+        let inputs = minimal_inputs(hdl, output.clone());
+        let missing = MockToolRunner::new();
+        missing.push_ok("vivado", ToolOutput::default());
+        let error = pack_ip(&missing, &inputs).unwrap_err();
+        assert!(error.to_string().contains("component.xml"));
+        assert!(!output.exists());
 
-        let packaged = pack_ip(&SaveCoreRunner, &inputs, &output).expect("package IP");
+        let packaged = pack_ip(&SaveCoreRunner, &inputs).expect("package IP");
 
         assert_eq!(packaged.path, output);
         assert_eq!(
@@ -475,6 +467,8 @@ mod tests {
             std::fs::read_to_string(output.join("hdl/k.v")).unwrap(),
             "module k; endmodule"
         );
-        assert!(!dir.path().join("unused.xo").exists());
+        assert!(std::fs::read_dir(output.parent().unwrap())
+            .unwrap()
+            .all(|entry| entry.unwrap().path() == output.as_std_path()));
     }
 }
