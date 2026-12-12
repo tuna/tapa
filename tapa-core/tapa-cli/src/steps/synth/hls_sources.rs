@@ -11,6 +11,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::Path;
+use std::time::SystemTime;
 
 use camino::Utf8PathBuf;
 use tapa_ir::{Design, TaskLevel};
@@ -46,12 +47,21 @@ impl TaskSources {
         }
     }
 
-    /// Every TAPA-owned file in the rewritten tree, plus the ownership
-    /// manifest itself. This set is shared by all tasks: the manifest
-    /// covers their common translation units and all mirrored headers.
-    pub fn freshness_deps(&self) -> &[Utf8PathBuf] {
-        &self.freshness_deps
+    /// Read every owned file and the manifest at cache-check time. A
+    /// dependency deleted after staging can never certify a cached output.
+    pub fn dependencies_match(&self, check: impl Fn(SystemTime) -> bool) -> bool {
+        self.freshness_deps
+            .iter()
+            .all(|path| optional_mtime(path).is_some_and(&check))
     }
+}
+
+pub(super) fn optional_mtime(path: impl AsRef<Path>) -> Option<SystemTime> {
+    let metadata = fs::metadata(path).ok()?;
+    if !metadata.is_file() {
+        return None;
+    }
+    metadata.modified().ok()
 }
 
 /// Verify every task's manifest and resolve it against the work dir's
@@ -371,7 +381,7 @@ mod tests {
             [crate::util::utf8(tree.join("Add.cpp"))]
         );
         assert_eq!(
-            sources.freshness_deps(),
+            sources.freshness_deps,
             [
                 crate::util::utf8(tree.join("Add.cpp")),
                 crate::util::utf8(tree.join("Add.h")),

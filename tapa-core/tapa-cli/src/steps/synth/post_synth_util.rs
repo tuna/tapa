@@ -7,7 +7,7 @@
 //! each unique child task of the top task this module:
 //!
 //!   1. Reuses `<work_dir>/report/<task>.hier.util.rpt` only when it is
-//!      newer than every one of the rewritten tree's freshness
+//!      at least as new as every one of the rewritten tree's freshness
 //!      dependencies and the `.settings` recorded beside it still match:
 //!      the Vivado script (part and top module) and a digest of the RTL
 //!      tree it reads. Re-synthesizing for another part or clock changes
@@ -35,7 +35,7 @@ use tapa_xilinx::{parse_utilization_rpt, run_vivado, ToolRunner, UtilizationRepo
 
 use crate::error::{CliError, Result};
 
-use super::hls_sources::TaskSources;
+use super::hls_sources::{optional_mtime, TaskSources};
 use super::resolve_worker_count;
 
 /// Render the out-of-context Vivado utilization script for one module.
@@ -119,9 +119,10 @@ fn run_and_parse_one(
     let settings_path = rpt_path.with_extension("settings");
     let prev_mtime = optional_mtime(&rpt_path);
     let settings = report_settings(rtl_digest, module_name, part_num);
-    let settings_match = fs::read(&settings_path).is_ok_and(|saved| saved == settings.as_bytes());
+    let reusable = fs::read(&settings_path).is_ok_and(|saved| saved == settings.as_bytes())
+        && prev_mtime.is_some_and(|report| sources.dependencies_match(|dep| dep <= report));
 
-    if !settings_match || should_run_vivado(sources.freshness_deps(), prev_mtime) {
+    if !reusable {
         // A failed run must not leave the old settings certifying the report.
         if settings_path.exists() {
             fs::remove_file(&settings_path)?;
@@ -159,10 +160,6 @@ fn post_syn_rpt_path(work_dir: &Path, module_name: &str) -> PathBuf {
     work_dir
         .join("report")
         .join(format!("{module_name}.hier.util.rpt"))
-}
-
-fn optional_mtime(path: &Path) -> Option<SystemTime> {
-    fs::metadata(path).and_then(|m| m.modified()).ok()
 }
 
 /// What a utilization report was computed from: the Vivado script, which
@@ -205,30 +202,10 @@ fn rtl_tree_digest(rtl_dir: &Path) -> Result<String> {
         }))
 }
 
-/// Re-run Vivado if any staged dependency is strictly newer than the cached
-/// report. A missing report counts as infinitely old; staging rejects
-/// missing dependency files before this check.
-fn should_run_vivado(deps: &[camino::Utf8PathBuf], rpt_mtime: Option<SystemTime>) -> bool {
-    let Some(prev) = rpt_mtime else {
-        return true;
-    };
-    deps.iter().any(|dep| {
-        fs::metadata(dep)
-            .and_then(|meta| meta.modified())
-            .is_ok_and(|dep_mtime| dep_mtime > prev)
-    })
-}
-
 /// After Vivado returns success, require the report to exist and be
 /// strictly newer than it was before the run.
 fn report_is_fresh(rpt_path: &Path, prev_mtime: Option<SystemTime>) -> bool {
-    let Some(new_mtime) = optional_mtime(rpt_path) else {
-        return false;
-    };
-    match prev_mtime {
-        None => true,
-        Some(prev) => new_mtime > prev,
-    }
+    optional_mtime(rpt_path).is_some_and(|new| prev_mtime.is_none_or(|prev| new > prev))
 }
 
 fn run_one(
@@ -578,34 +555,29 @@ mod tests {
         fs::write(tree.join("Add.h"), "#define VALUE 1\n").expect("write header");
         fixtures::write_manifest(work, &["Add.cpp", "Add.h", "VecAdd.cpp"]);
 
-        fs::create_dir_all(work.join("report")).expect("mkdir report");
-        let rpt_path = work.join("report").join("Add.hier.util.rpt");
-        std::thread::sleep(Duration::from_millis(10));
-        fs::write(&rpt_path, sample_rpt("Add")).expect("seed rpt");
-        std::thread::sleep(Duration::from_millis(10));
-        fs::write(tree.join("Add.h"), "#define VALUE 2\n").expect("update header");
-
+        let part = "xcu250-figd2104-2L-e";
         let mut design = fixtures::vadd_design();
-        let runner = MockToolRunner::new();
-        runner.push_ok("vivado", ToolOutput::default());
-        runner.attach_download(crate::util::utf8(rpt_path), sample_rpt("Add").into_bytes());
         let sources = fixtures::staged(work, &design);
-        emit_post_synth_util(
-            work,
-            &mut design,
-            "xcu250-figd2104-2L-e",
-            None,
-            &runner,
-            &sources,
-            None,
-        )
-        .expect("newer header must rerun post-synth utilization");
+        std::thread::sleep(Duration::from_millis(10));
+        seed_report(work, "Add", part);
+        let rpt_path = crate::util::utf8(post_syn_rpt_path(work, "Add"));
 
-        assert_eq!(
-            runner.calls().len(),
-            1,
-            "post-synth freshness must use the same owned dependencies as HLS"
-        );
+        // The settings and complete RTL tree still match. An edit or a
+        // deletion after staging must independently invalidate the report.
+        for update in [Some("#define VALUE 2\n"), None] {
+            std::thread::sleep(Duration::from_millis(10));
+            if let Some(text) = update {
+                fs::write(tree.join("Add.h"), text).expect("update header");
+            } else {
+                fs::remove_file(tree.join("Add.h")).expect("remove header");
+            }
+            let runner = MockToolRunner::new();
+            runner.push_ok("vivado", ToolOutput::default());
+            runner.attach_download(rpt_path.clone(), sample_rpt("Add").into_bytes());
+            emit_post_synth_util(work, &mut design, part, None, &runner, &sources, None)
+                .expect("changed header must rerun post-synth utilization");
+            assert_eq!(runner.calls().len(), 1, "header change: {update:?}");
+        }
     }
 
     #[test]

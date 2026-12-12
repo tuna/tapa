@@ -10,7 +10,7 @@ use tapa_ir::{ClockPeriod, Design, SynthTarget, Task};
 use tapa_xilinx::{run_hls_with_retry, HlsJob, HlsOutput, ToolRunner};
 
 use crate::error::{CliError, Result};
-use crate::steps::synth::hls_sources::TaskSources;
+use crate::steps::synth::hls_sources::{optional_mtime, TaskSources};
 
 use super::resolve_worker_count;
 
@@ -113,7 +113,7 @@ pub fn run_hls_for_tasks(
         {
             let hdl_files = list_hdl_files(&job.hdl_out_dir)?;
             if hdl_files.iter().any(|path| is_verilog(path))
-                && hdl_files_are_newer_than(&hdl_files, sources.freshness_deps())
+                && hdl_files_are_newer_than(&hdl_files, sources)
             {
                 match cached_hls_output(&job, hdl_files) {
                     Ok(output) => {
@@ -270,23 +270,11 @@ fn task_cflags(user: &[String], tree_root: &Path, task: &Task, tail: &[String]) 
     flags
 }
 
-fn hdl_files_are_newer_than(hdl_files: &[Utf8PathBuf], deps: &[Utf8PathBuf]) -> bool {
-    if hdl_files.is_empty() || deps.is_empty() {
-        return false;
-    }
-    // Every emitted HDL file must postdate the newest dependency;
-    // a metadata gap on any input conservatively reports stale.
-    let mut newest_dep = std::time::SystemTime::UNIX_EPOCH;
-    for dep in deps {
-        let Ok(t) = fs::metadata(dep).and_then(|meta| meta.modified()) else {
-            return false;
-        };
-        newest_dep = newest_dep.max(t);
-    }
-    hdl_files.iter().all(|hdl| {
-        fs::metadata(hdl)
-            .and_then(|metadata| metadata.modified())
-            .is_ok_and(|hdl_t| hdl_t > newest_dep)
+fn hdl_files_are_newer_than(hdl_files: &[Utf8PathBuf], sources: &TaskSources) -> bool {
+    // None sorts first, so a missing output invalidates the entire set.
+    let oldest = hdl_files.iter().map(optional_mtime).min().flatten();
+    oldest.is_some_and(|output| {
+        output > std::time::SystemTime::UNIX_EPOCH && sources.dependencies_match(|dep| dep < output)
     })
 }
 
@@ -1014,11 +1002,9 @@ mod tests {
         fs::write(hdl.join("Add.v"), b"module Add(); wire fresh; endmodule\n").unwrap();
 
         let files = list_hdl_files(&crate::util::utf8(hdl)).unwrap();
-        let srcs = [crate::util::utf8(
-            work.join(crate::tapacc::REWRITTEN_DIR).join("Add.cpp"),
-        )];
+        let sources = fixtures::staged(work, &leaf_design());
         assert!(
-            !hdl_files_are_newer_than(&files, &srcs),
+            !hdl_files_are_newer_than(&files, &sources),
             "one stale emitted file must invalidate the HLS cache"
         );
     }
