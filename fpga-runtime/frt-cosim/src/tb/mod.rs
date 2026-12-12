@@ -230,14 +230,16 @@ fn classify_args(
                     Mode::Hls => dut.direct_offset(&arg.name, &pins)?,
                     Mode::Vitis => String::new(),
                 };
-                mmaps.push(MmapArg::new(
-                    naming,
-                    &arg.name,
-                    &pin,
-                    (*data_width as usize).div_ceil(8),
-                    base_addresses.get(&arg.name).copied().unwrap_or(0),
-                    offset,
-                ));
+                mmaps.push(MmapArg {
+                    name: arg.name.clone(),
+                    ident: (naming.ident)(&arg.name),
+                    offset_port: (naming.port)(&pin),
+                    axi: format!("{}{}", tapa_protocol::M_AXI_PREFIX, arg.name),
+                    data_width_bytes: (*data_width as usize).div_ceil(8),
+                    base_addr: base_addresses.get(&arg.name).copied().unwrap_or(0),
+                    reg_offset_lo: offset,
+                    reg_offset_hi: offset + 4,
+                });
             }
             ArgKind::Scalar { width } => {
                 let offset = required_register_offset(spec, arg)?;
@@ -327,33 +329,6 @@ impl Naming {
     }
 }
 
-// Each template field is the lower-case spelling of its AXI suffix.
-// Derive both together so a field cannot silently bind a different pin.
-macro_rules! axi_signals {
-    ($($field:ident),+ $(,)?) => {
-        pub(crate) struct AxiSignals {
-            $(pub $field: String,)+
-        }
-
-        impl AxiSignals {
-            fn new(name: &str, naming: Naming) -> Self {
-                let prefix = format!("{}{name}_", tapa_protocol::M_AXI_PREFIX);
-                Self {
-                    $($field: naming.signal(&prefix, &stringify!($field).to_ascii_uppercase()),)+
-                }
-            }
-        }
-    };
-}
-
-axi_signals! {
-    araddr, arburst, arcache, arid, arlen, arlock, arprot, arqos, arready, arsize, arvalid,
-    awaddr, awburst, awcache, awid, awlen, awlock, awprot, awqos, awready, awsize, awvalid,
-    bid, bready, bresp, bvalid,
-    rdata, rid, rlast, rready, rresp, rvalid,
-    wdata, wlast, wready, wstrb, wvalid,
-}
-
 /// Stream signal names for a single stream port.
 pub(crate) struct StreamSignals {
     pub empty_n: String,
@@ -398,41 +373,13 @@ pub(crate) struct MmapArg {
     /// Backend spelling of the direct-offset scalar port (`<name>_offset`,
     /// or `<name>_r` on Vitis HLS 2025.1+ modules).
     pub offset_port: String,
-    pub axi: AxiSignals,
+    /// Unescaped M-AXI bus name. Escaped Verilog includes the pin suffix
+    /// inside the escape, while C++ member names share a mangled prefix.
+    pub axi: String,
     pub data_width_bytes: usize,
     pub base_addr: u64,
     pub reg_offset_lo: u32,
     pub reg_offset_hi: u32,
-    /// ARID width the packaged RTL declares. Only xsim declares the AXI
-    /// signals itself and so needs it; Verilator leaves it zero.
-    pub id_width: usize,
-    /// ARLOCK/AWLOCK width the packaged RTL declares. AXI4 uses one bit while
-    /// older AXI3 modules use two; only xsim needs to mirror it.
-    pub lock_width: usize,
-}
-
-impl MmapArg {
-    fn new(
-        naming: Naming,
-        name: &str,
-        offset_port: &str,
-        data_width_bytes: usize,
-        base_addr: u64,
-        reg_offset_lo: u32,
-    ) -> Self {
-        Self {
-            name: name.to_owned(),
-            ident: (naming.ident)(name),
-            offset_port: (naming.port)(offset_port),
-            axi: AxiSignals::new(name, naming),
-            data_width_bytes,
-            base_addr,
-            reg_offset_lo,
-            reg_offset_hi: reg_offset_lo + 4,
-            id_width: 0,
-            lock_width: 0,
-        }
-    }
 }
 
 /// One scalar argument as both testbench templates see it.

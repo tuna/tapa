@@ -88,48 +88,13 @@ bit control_finished = 1'b0;
 {% endif %}
 
 {% for arg in mmap_args %}
-wire [63:0] m_axi_{{ arg.ident }}_ARADDR;
-wire [1:0] m_axi_{{ arg.ident }}_ARBURST;
-wire [3:0] m_axi_{{ arg.ident }}_ARCACHE;
-wire [{{ arg.id_width - 1 }}:0] m_axi_{{ arg.ident }}_ARID;
-wire [7:0] m_axi_{{ arg.ident }}_ARLEN;
-wire [{{ arg.lock_width - 1 }}:0] m_axi_{{ arg.ident }}_ARLOCK;
-wire [2:0] m_axi_{{ arg.ident }}_ARPROT;
-wire [3:0] m_axi_{{ arg.ident }}_ARQOS;
-reg  m_axi_{{ arg.ident }}_ARREADY = 0;
-wire [2:0] m_axi_{{ arg.ident }}_ARSIZE;
-wire m_axi_{{ arg.ident }}_ARVALID;
-
-wire [63:0] m_axi_{{ arg.ident }}_AWADDR;
-wire [1:0] m_axi_{{ arg.ident }}_AWBURST;
-wire [3:0] m_axi_{{ arg.ident }}_AWCACHE;
-wire [{{ arg.id_width - 1 }}:0] m_axi_{{ arg.ident }}_AWID;
-wire [7:0] m_axi_{{ arg.ident }}_AWLEN;
-wire [{{ arg.lock_width - 1 }}:0] m_axi_{{ arg.ident }}_AWLOCK;
-wire [2:0] m_axi_{{ arg.ident }}_AWPROT;
-wire [3:0] m_axi_{{ arg.ident }}_AWQOS;
-reg  m_axi_{{ arg.ident }}_AWREADY = 1;
-wire [2:0] m_axi_{{ arg.ident }}_AWSIZE;
-wire m_axi_{{ arg.ident }}_AWVALID;
-
-reg [{{ arg.data_width_bytes * 8 - 1 }}:0] m_axi_{{ arg.ident }}_RDATA = 0;
-reg [{{ arg.id_width - 1 }}:0] m_axi_{{ arg.ident }}_RID = 0;
-reg m_axi_{{ arg.ident }}_RLAST = 0;
-wire m_axi_{{ arg.ident }}_RREADY;
-reg [1:0] m_axi_{{ arg.ident }}_RRESP = 0;
-reg m_axi_{{ arg.ident }}_RVALID = 0;
-
-wire [{{ arg.data_width_bytes * 8 - 1 }}:0] m_axi_{{ arg.ident }}_WDATA;
-wire m_axi_{{ arg.ident }}_WLAST;
-reg  m_axi_{{ arg.ident }}_WREADY = 1;
-wire [{{ arg.data_width_bytes - 1 }}:0] m_axi_{{ arg.ident }}_WSTRB;
-wire m_axi_{{ arg.ident }}_WVALID;
-
-reg [{{ arg.id_width - 1 }}:0] m_axi_{{ arg.ident }}_BID = 0;
-wire m_axi_{{ arg.ident }}_BREADY;
-reg [1:0] m_axi_{{ arg.ident }}_BRESP = 0;
-reg m_axi_{{ arg.ident }}_BVALID = 0;
-
+{% let id_width = dut.axi_width(arg, "_ARID") -%}
+{% let lock_width = dut.axi_width(arg, "_ARLOCK") -%}
+{% for channel in ["AR", "AW", "R", "W", "B"] -%}
+{% for port in tapa_protocol::m_axi_channel(channel).unwrap().ports -%}
+{{ arg.declaration(port, (id_width, lock_width)) }}
+{% endfor %}
+{% endfor -%}
 byte unsigned axi_{{ arg.ident }}_bytes[0:{{ arg.data_width_bytes - 1 }}];
 
 // Multi-outstanding read support: AR requests are queued so the DUT can
@@ -137,7 +102,7 @@ byte unsigned axi_{{ arg.ident }}_bytes[0:{{ arg.data_width_bytes - 1 }}];
 typedef struct {
   logic [63:0] addr;
   logic [7:0]  len;
-  logic [{{ arg.id_width - 1 }}:0]  id;
+  logic [{{ id_width - 1 }}:0]  id;
   logic [2:0] size;
 } axi_{{ arg.ident }}_rd_req_t;
 axi_{{ arg.ident }}_rd_req_t axi_{{ arg.ident }}_rd_q[$];
@@ -148,11 +113,11 @@ bit axi_{{ arg.ident }}_rd_active = 0;
 // with the head entry.  Completed writes are queued for B responses.
 typedef struct {
   logic [63:0] addr;
-  logic [{{ arg.id_width - 1 }}:0]  id;
+  logic [{{ id_width - 1 }}:0]  id;
   logic [2:0] size;
 } axi_{{ arg.ident }}_wr_req_t;
 axi_{{ arg.ident }}_wr_req_t axi_{{ arg.ident }}_wr_q[$];
-logic [{{ arg.id_width - 1 }}:0] axi_{{ arg.ident }}_b_q[$];
+logic [{{ id_width - 1 }}:0] axi_{{ arg.ident }}_b_q[$];
 reg [7:0] axi_{{ arg.ident }}_wr_beat = 0;
 {% endfor %}
 
@@ -198,44 +163,8 @@ wire stream_out_tlast_{{ arg.ident }};
 {% if mode == "hls" %}
   .{{ arg.offset_port }}(64'h{{ "{:016x}"|format(arg.base_addr) }}),
 {% endif %}
-  .{{ arg.axi.araddr }}(m_axi_{{ arg.ident }}_ARADDR),
-  .{{ arg.axi.arburst }}(m_axi_{{ arg.ident }}_ARBURST),
-  .{{ arg.axi.arcache }}(m_axi_{{ arg.ident }}_ARCACHE),
-  .{{ arg.axi.arid }}(m_axi_{{ arg.ident }}_ARID),
-  .{{ arg.axi.arlen }}(m_axi_{{ arg.ident }}_ARLEN),
-  .{{ arg.axi.arlock }}(m_axi_{{ arg.ident }}_ARLOCK),
-  .{{ arg.axi.arprot }}(m_axi_{{ arg.ident }}_ARPROT),
-  .{{ arg.axi.arqos }}(m_axi_{{ arg.ident }}_ARQOS),
-  .{{ arg.axi.arready }}(m_axi_{{ arg.ident }}_ARREADY),
-  .{{ arg.axi.arsize }}(m_axi_{{ arg.ident }}_ARSIZE),
-  .{{ arg.axi.arvalid }}(m_axi_{{ arg.ident }}_ARVALID),
-  .{{ arg.axi.awaddr }}(m_axi_{{ arg.ident }}_AWADDR),
-  .{{ arg.axi.awburst }}(m_axi_{{ arg.ident }}_AWBURST),
-  .{{ arg.axi.awcache }}(m_axi_{{ arg.ident }}_AWCACHE),
-  .{{ arg.axi.awid }}(m_axi_{{ arg.ident }}_AWID),
-  .{{ arg.axi.awlen }}(m_axi_{{ arg.ident }}_AWLEN),
-  .{{ arg.axi.awlock }}(m_axi_{{ arg.ident }}_AWLOCK),
-  .{{ arg.axi.awprot }}(m_axi_{{ arg.ident }}_AWPROT),
-  .{{ arg.axi.awqos }}(m_axi_{{ arg.ident }}_AWQOS),
-  .{{ arg.axi.awready }}(m_axi_{{ arg.ident }}_AWREADY),
-  .{{ arg.axi.awsize }}(m_axi_{{ arg.ident }}_AWSIZE),
-  .{{ arg.axi.awvalid }}(m_axi_{{ arg.ident }}_AWVALID),
-  .{{ arg.axi.bid }}(m_axi_{{ arg.ident }}_BID),
-  .{{ arg.axi.bready }}(m_axi_{{ arg.ident }}_BREADY),
-  .{{ arg.axi.bresp }}(m_axi_{{ arg.ident }}_BRESP),
-  .{{ arg.axi.bvalid }}(m_axi_{{ arg.ident }}_BVALID),
-  .{{ arg.axi.rdata }}(m_axi_{{ arg.ident }}_RDATA),
-  .{{ arg.axi.rid }}(m_axi_{{ arg.ident }}_RID),
-  .{{ arg.axi.rlast }}(m_axi_{{ arg.ident }}_RLAST),
-  .{{ arg.axi.rready }}(m_axi_{{ arg.ident }}_RREADY),
-  .{{ arg.axi.rresp }}(m_axi_{{ arg.ident }}_RRESP),
-  .{{ arg.axi.rvalid }}(m_axi_{{ arg.ident }}_RVALID),
-  .{{ arg.axi.wdata }}(m_axi_{{ arg.ident }}_WDATA),
-  .{{ arg.axi.wlast }}(m_axi_{{ arg.ident }}_WLAST),
-  .{{ arg.axi.wready }}(m_axi_{{ arg.ident }}_WREADY),
-  .{{ arg.axi.wstrb }}(m_axi_{{ arg.ident }}_WSTRB),
-  .{{ arg.axi.wvalid }}(m_axi_{{ arg.ident }}_WVALID),
-{% endfor %}
+{% for port in tapa_protocol::m_axi_ports() %}  .{{ self::NAMING.signal(arg.axi, port.suffix) }}(m_axi_{{ arg.ident }}{{ port.suffix }}),
+{% endfor %}{% endfor %}
 {% if mode == "hls" %}
 {% for arg in stream_args %}
   .{{ arg.sig.dout }}({stream_in_eos_{{ arg.ident }}, stream_in_data_{{ arg.ident }}[{{ arg.payload_width_bits - 1 }}:0]}),

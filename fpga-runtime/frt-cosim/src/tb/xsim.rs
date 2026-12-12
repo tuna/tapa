@@ -1,6 +1,7 @@
 use askama::Template;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use tapa_protocol::{AxiPort, AxiWidth, PortDir, AXI_ADDR_WIDTH};
 
 use crate::error::{CosimError, Result};
 use crate::metadata::KernelSpec;
@@ -14,12 +15,43 @@ const NAMING: Naming = Naming {
     port: escape_verilog_identifier,
 };
 
+impl Dut {
+    fn axi_width(&self, arg: &MmapArg, suffix: &str) -> usize {
+        self.width(&format!("{}{suffix}", arg.axi)).unwrap_or(1)
+    }
+}
+
+impl MmapArg {
+    fn declaration(&self, port: &AxiPort, &(id_width, lock_width): &(usize, usize)) -> String {
+        // Keep a packed range for parameterized pins even at one bit.
+        // AXI3 modules declare two-bit LOCK signals instead of AXI4's one.
+        let width = match port.width_rule() {
+            AxiWidth::Fixed(1) if port.suffix.ends_with("LOCK") => Some(lock_width),
+            AxiWidth::Fixed(1) => None,
+            AxiWidth::Fixed(n) => Some(n as usize),
+            AxiWidth::Address => Some(AXI_ADDR_WIDTH as usize),
+            AxiWidth::Data => Some(self.data_width_bytes * 8),
+            AxiWidth::Strobe => Some(self.data_width_bytes),
+            AxiWidth::Id => Some(id_width),
+        };
+        let range = width.map_or_else(String::new, |bits| format!("[{}:0] ", bits - 1));
+        let (kind, init) = match (port.direction, port.suffix) {
+            (PortDir::Output, _) => ("wire", ""),
+            (PortDir::Input, "_AWREADY" | "_WREADY") => ("reg ", " = 1"),
+            (PortDir::Input, "_ARREADY") => ("reg ", " = 0"),
+            (PortDir::Input, _) => ("reg", " = 0"),
+        };
+        format!("{kind} {range}m_axi_{}{}{init};", self.ident, port.suffix)
+    }
+}
+
 #[derive(Template)]
 #[template(path = "tb_xsim.sv.j2", escape = "none")]
 struct SvTemplate<'a> {
     top_name: &'a str,
     mode: &'a str,
     control_addr_width: u32,
+    dut: Dut,
     mmap_args: Vec<MmapArg>,
     scalar_args: Vec<ScalarArg>,
     stream_args: Vec<StreamArg>,
@@ -86,7 +118,7 @@ impl<'a> XsimTbGenerator<'a> {
 
     pub fn render_tb(&self) -> Result<String> {
         let dut = Dut::read(self.spec);
-        let (mut mmap_args, scalar_args, stream_args, stream_out_args) = classify_args(
+        let (mmap_args, scalar_args, stream_args, stream_out_args) = classify_args(
             self.spec,
             self.scalar_values,
             &dut,
@@ -94,11 +126,6 @@ impl<'a> XsimTbGenerator<'a> {
             NAMING,
             sv_literal,
         )?;
-        // Only xsim declares AXI signals. Probe the exact names the template drives.
-        for arg in &mut mmap_args {
-            arg.id_width = dut.width(&arg.axi.arid).unwrap_or(1);
-            arg.lock_width = dut.width(&arg.axi.arlock).unwrap_or(1);
-        }
         let mode = self.spec.mode.as_str();
         let required_control_width = control_addr_width(&mmap_args, &scalar_args);
         let control_addr_width = match dut.control_width {
@@ -114,6 +141,7 @@ impl<'a> XsimTbGenerator<'a> {
             top_name: &self.spec.top_name,
             mode,
             control_addr_width,
+            dut,
             mmap_args,
             scalar_args,
             stream_args,
