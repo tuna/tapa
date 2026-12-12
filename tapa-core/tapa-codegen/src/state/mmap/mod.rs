@@ -405,10 +405,12 @@ impl TopologyWithRtl {
             .filter_map(width)
             .fold(nested_id_width, u32::max);
         if upper.is_none() {
+            // Either data channel can state the physical bus width. A
+            // symbolic range on one does not hide a known width on the other.
             bus_width = m_axi_compact_ports()
                 .filter(|port| matches!(port.width_rule(), AxiWidth::Data))
-                .find_map(declared)
-                .and_then(width);
+                .filter_map(declared)
+                .find_map(width);
         }
         (id_width, threads, bus_width)
     }

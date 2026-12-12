@@ -1534,18 +1534,26 @@ fn test_generate_rtl_floorplanned_direct_axi_pipelines_all_five_channels() {
 /// ("Unsupported AXI-MM data width: 96").
 #[test]
 fn test_generate_rtl_m_axi_port_takes_the_leafs_bus_width() {
-    let mut state = direct_axi_state_with(None, 96, 128);
-    let manifest = generate_manifest(&mut state);
-    let top_v = rtl_file(&manifest, "top.v");
-    check(
-        top_v,
-        &[
-            "input wire [127:0] m_axi_mem_RDATA",
-            "output wire [127:0] m_axi_mem_WDATA",
-            "output wire [15:0] m_axi_mem_WSTRB",
-        ],
-        &["[95:0]"],
-    );
+    for msb in ["127", "2*64-1"] {
+        let mut state = direct_axi_state_with(None, 96, 128);
+        let child = compact_m_axi_child_module_src(128).replace(
+            "[127:0] m_axi_data_RDATA",
+            &format!("[{msb}:0] m_axi_data_RDATA"),
+        );
+        state.module_map.remove("reader");
+        state.attach_module("reader", parse_module(&child)).unwrap();
+        let manifest = generate_manifest(&mut state);
+        let top_v = rtl_file(&manifest, "top.v");
+        check(
+            top_v,
+            &[
+                "input wire [127:0] m_axi_mem_RDATA",
+                "output wire [127:0] m_axi_mem_WDATA",
+                "output wire [15:0] m_axi_mem_WSTRB",
+            ],
+            &["[95:0]"],
+        );
+    }
 }
 
 #[test]
