@@ -165,7 +165,8 @@ work.out/
   frontend only, so that it accepts the Vitis HLS headers; synthesis never
   sees it.
 - **`pack_reports/`** holds the per-task HLS reports `tapa pack` bundles into
-  the `.xo`, with work-directory paths removed; each pack rewrites it.
+  the `.xo`. Each pack rewrites this directory and shortens absolute and
+  parent-relative paths to generated sources to `rewritten/<path>`.
 - **`floorplan.xdc`** contains the constraints produced by `tapa floorplan`.
   The package does not carry it; pass it, with
   `floorplan-connectivity.ini`, to `tapa link` (`--floorplan-xdc`,

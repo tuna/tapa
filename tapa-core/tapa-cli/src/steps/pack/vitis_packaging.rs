@@ -341,7 +341,7 @@ fn top_rtl_m_axi_bases(
 /// `report.{json,yaml}` at the archive root, plus each task's `.xml` (the
 /// primary schema downstream tooling reads) and `.rpt` files. The `.xml` /
 /// `.rpt` sources are staged under `<work_dir>/pack_reports/` with work-dir
-/// paths scrubbed by [`sanitize_hls_report_text`] before they are bundled;
+/// paths scrubbed by [`hls_report_sanitizer`] before they are bundled;
 /// [`super::collect_hls_reports`] owns the walk and the per-task
 /// `report/<task>/` archive layout.
 fn collect_hls_report_paths(work_dir: &Path) -> Result<Vec<(Utf8PathBuf, String)>> {
@@ -367,6 +367,7 @@ fn collect_hls_report_paths(work_dir: &Path) -> Result<Vec<(Utf8PathBuf, String)
             reports.push((crate::util::utf8(path), file.to_owned()));
         }
     }
+    let sanitize = hls_report_sanitizer(work_dir)?;
     for (source, arcname) in super::collect_hls_reports(work_dir, |path| {
         matches!(
             path.extension().and_then(|s| s.to_str()),
@@ -381,82 +382,60 @@ fn collect_hls_report_paths(work_dir: &Path) -> Result<Vec<(Utf8PathBuf, String)
             fs_err::create_dir_all(parent)?;
         }
         let text = fs_err::read_to_string(&source)?;
-        fs_err::write(&staged_path, sanitize_hls_report_text(&text, work_dir))?;
+        fs_err::write(&staged_path, sanitize(&text))?;
         reports.push((crate::util::utf8(staged_path), arcname));
     }
     reports.sort();
     Ok(reports)
 }
 
-fn sanitize_hls_report_text(text: &str, work_dir: &Path) -> String {
-    let abs_work_dir = fs_err::canonicalize(work_dir).unwrap_or_else(|_| work_dir.to_path_buf());
-    let mut out = normalize_hls_report_text(text);
-    for base in [abs_work_dir.as_path(), work_dir] {
-        let base = base.to_string_lossy();
-        if let Some(stripped) = base.strip_prefix('/') {
-            replace_report_rewritten_prefixes(&mut out, stripped);
+/// Collapse absolute and parent-relative source paths to `rewritten/…`.
+/// The whole package uses the same roots, including any symlink spelling.
+fn hls_report_sanitizer(work_dir: &Path) -> Result<impl Fn(&str) -> String> {
+    let canonical = fs_err::canonicalize(work_dir).ok();
+    let mut roots = Vec::new();
+    for path in canonical.as_deref().into_iter().chain([work_dir]) {
+        let path = path.to_string_lossy().replace('\\', "/");
+        if path.starts_with('/') {
+            roots.push(regex::escape(&path));
         }
-        replace_report_rewritten_prefixes(&mut out, &base);
+        let relative = regex::escape(path.strip_prefix('/').unwrap_or(&path));
+        roots.push(format!(r"(?:\.\./)+{relative}"));
     }
-    canonicalize_report_tables(&out)
-}
-
-/// Collapse `<work_dir>/rewritten/` source paths (absolute or
-/// `../`-relative) to tree-relative `rewritten/…` so archives built in
-/// different work dirs stay byte-identical.
-fn replace_report_rewritten_prefixes(text: &mut String, base: &str) {
-    if base.is_empty() {
-        return;
-    }
-    let normalized = base.replace('\\', "/");
-    let prefix = format!("{normalized}/rewritten/");
-    if normalized.starts_with('/') {
-        *text = text.replace(&prefix, "rewritten/");
-    } else {
-        for ups in (1..=8).rev() {
-            let relative_prefix = format!("{}{}", "../".repeat(ups), prefix);
-            *text = text.replace(&relative_prefix, "rewritten/");
-        }
-    }
+    let paths = regex::Regex::new(&format!("(?:{})/rewritten/", roots.join("|")))
+        .map_err(|error| CliError::Archive(format!("cannot match report source paths: {error}")))?;
+    Ok(move |text: &str| {
+        let text = normalize_hls_report_text(text);
+        canonicalize_report_tables(&paths.replace_all(&text, "rewritten/"))
+    })
 }
 
 fn canonicalize_report_tables(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     for line in text.lines() {
-        let trimmed = line.trim();
-        if is_report_table_rule(trimmed) {
-            let cols = trimmed.matches('+').count().saturating_sub(1).max(1);
+        let row = line.trim();
+        if row.starts_with('+') && row.chars().all(|c| c == '+' || c == '-') {
+            let cols = row.matches('+').count().saturating_sub(1).max(1);
             for _ in 0..cols {
                 out.push_str("+---");
             }
-            out.push_str("+\n");
-        } else if trimmed.starts_with('|') && trimmed.ends_with('|') {
-            let cells: Vec<_> = trimmed
-                .trim_matches('|')
-                .split('|')
-                .map(str::trim)
-                .collect();
-            out.push('|');
-            for cell in cells {
+            out.push('+');
+        } else if row.starts_with('|') && row.ends_with('|') {
+            for cell in row.trim_matches('|').split('|') {
+                out.push_str("| ");
+                out.push_str(cell.trim());
                 out.push(' ');
-                out.push_str(cell);
-                out.push(' ');
-                out.push('|');
             }
-            out.push('\n');
+            out.push('|');
         } else {
             out.push_str(line);
-            out.push('\n');
         }
+        out.push('\n');
     }
     if !text.ends_with('\n') {
         out.pop();
     }
     out
-}
-
-fn is_report_table_rule(line: &str) -> bool {
-    !line.is_empty() && line.starts_with('+') && line.chars().all(|c| c == '+' || c == '-')
 }
 
 /// The VCK5000's PL controller, built for the graph `tapa synth` compiled:
@@ -879,13 +858,18 @@ mod tests {
     #[test]
     fn sanitize_hls_report_text_removes_work_dir_paths() {
         let work_dir =
-            Path::new("/home/tapa/execroot/_main/bazel-out/bin/tests/apps/vadd/vadd-xo.tapa");
+            Path::new("/home/tapa/execroot/_main/bazel-out/bin/tests/apps/vadd/vadd-xo[0].tapa");
         let text = "\
-SOURCE=\"/home/tapa/execroot/_main/bazel-out/bin/tests/apps/vadd/vadd-xo.tapa/rewritten/Add.cpp:39\"\n\
-| ../../home/tapa/execroot/_main/bazel-out/bin/tests/apps/vadd/vadd-xo.tapa/rewritten/Add.cpp:17 in add |\n";
+SOURCE=\"/home/tapa/execroot/_main/bazel-out/bin/tests/apps/vadd/vadd-xo[0].tapa/rewritten/Add.cpp:39\"\n\
+| ../../home/tapa/execroot/_main/bazel-out/bin/tests/apps/vadd/vadd-xo[0].tapa/rewritten/Add.cpp:17 in add |\n";
 
-        let sanitized = sanitize_hls_report_text(text, work_dir);
-        assert!(!sanitized.contains("vadd-xo.tapa"));
+        let sanitize = hls_report_sanitizer(work_dir).unwrap();
+        let sanitized = sanitize(text);
+        assert_eq!(
+            sanitize(&text.replace("../../", &"../".repeat(32))),
+            sanitized
+        );
+        assert!(!sanitized.contains("vadd-xo[0].tapa"));
         assert!(sanitized.contains("SOURCE=\"rewritten/Add.cpp:39\""));
         assert!(sanitized.contains("| rewritten/Add.cpp:17 in add |"));
     }
@@ -900,7 +884,7 @@ SOURCE=\"/home/tapa/execroot/_main/bazel-out/bin/tests/apps/vadd/vadd-xo.tapa/re
 | rewritten/Add.cpp  | /home/tapa/.cache/bazel/x/sandbox/processwrapper-sandbox/8697/execroot/_main/bazel-out/k8-opt-exec/bin/tapa/tapa.runfiles/_main/tapa-lib/tapa/xilinx/hls/stream.h:150:11     |\n\
 +--------------+------------------------------------------------------------------------------------------------------------------------------------+\n";
 
-        let sanitized = sanitize_hls_report_text(text, work_dir);
+        let sanitized = hls_report_sanitizer(work_dir).unwrap()(text);
         assert!(!sanitized.contains("processwrapper-sandbox"));
         assert!(sanitized.contains("tapa-lib/tapa/xilinx/hls/stream.h:150:11"));
         assert!(sanitized.contains("+---+---+"));
@@ -915,7 +899,7 @@ SOURCE=\"/home/tapa/execroot/_main/bazel-out/bin/tests/apps/vadd/vadd-xo.tapa/re
 </row>
 "#;
 
-        let sanitized = sanitize_hls_report_text(text, work_dir);
+        let sanitized = hls_report_sanitizer(work_dir).unwrap()(text);
         assert!(!sanitized.contains(r#"row id="1""#));
         assert!(!sanitized.contains(r#"row id="2""#));
         assert_eq!(sanitized.matches(r#"row id="0""#).count(), 2);
