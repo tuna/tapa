@@ -888,9 +888,4 @@ void deallocate(void* addr, size_t length) {
 
 }  // namespace internal
 
-task& task::invoke_frt(std::shared_ptr<internal::frt::Instance> instance) {
-  internal::schedule_frt_instance(std::move(instance));
-  return *this;
-}
-
 }  // namespace tapa

@@ -511,30 +511,7 @@ struct task {
   task(const task&) = delete;
   task& operator=(const task&) = delete;
 
-  template <typename Func, typename... Args>
-  task& invoke(Func&& func, Args&&... args) {
-    return invoke<join>(std::forward<Func>(func), "",
-                        std::forward<Args>(args)...);
-  }
-
-  template <internal::InvokeMode mode, typename Func, typename... Args>
-  task& invoke(Func&& func, Args&&... args) {
-    return invoke<mode>(std::forward<Func>(func), "",
-                        std::forward<Args>(args)...);
-  }
-
-  template <typename Func, typename... Args, size_t name_size>
-  task& invoke(Func&& func, const char (&name)[name_size], Args&&... args) {
-    return invoke<join>(std::forward<Func>(func), name,
-                        std::forward<Args>(args)...);
-  }
-
-  template <internal::InvokeMode mode, typename Func, typename... Args,
-            size_t name_size>
-  task& invoke(Func&& func, const char (&name)[name_size], Args&&... args) {
-    return invoke_as<mode>(name, std::forward<Func>(func),
-                           std::forward<Args>(args)...);
-  }
+#include "tapa/base/invoke.inc"
 
   /// Host-only invoke with @c executable to override execution target.
   /// Must be called before any direct @c tapa::stream reader/writer.
@@ -548,33 +525,14 @@ struct task {
     internal::invoker<Func>::set_fpga_args(*instance, /*streams=*/nullptr,
                                            std::index_sequence_for<Args...>{},
                                            std::forward<Args>(args)...);
-    return invoke_frt(std::move(instance));
-  }
-
-  template <internal::InvokeMode mode, int n, typename Func, typename... Args>
-  task& invoke(Func&& func, Args&&... args) {
-    return invoke<mode, n>(std::forward<Func>(func), "",
-                           std::forward<Args>(args)...);
-  }
-
-  template <internal::InvokeMode mode, int n, typename Func, typename... Args,
-            size_t name_size>
-  task& invoke(Func&& func, const char (&name)[name_size], Args&&... args) {
-    for (int i = 0; i < n; ++i) {
-      // Forwarding inside the loop is load-bearing: accessor<T, seq> only
-      // matches rvalue `seq&&` and increments the shared position counter on
-      // each replica; the accessors never move from the forwarded arguments.
-      // A named invoke's instance i is `<name>_<i>`, as in the RTL.
-      invoke_as<mode>(
-          name_size > 1 ? std::string(name) + "_" + std::to_string(i) : "",
-          std::forward<Func>(func), std::forward<Args>(args)...);
-    }
+    internal::schedule_frt_instance(std::move(instance));
     return *this;
   }
 
  private:
   template <internal::InvokeMode mode, typename Func, typename... Args>
-  task& invoke_as(const std::string& name, Func&& func, Args&&... args) {
+  task& invoke_as(std::string name, int replica, Func&& func, Args&&... args) {
+    if (replica >= 0) name += "_" + std::to_string(replica);
     static_assert(
         internal::is_callable_v<typename std::remove_reference_t<Func>>,
         "the first argument for tapa::task::invoke() must be callable");
@@ -583,8 +541,6 @@ struct task {
         std::forward<Func>(func), std::forward<Args>(args)...);
     return *this;
   }
-
-  task& invoke_frt(std::shared_ptr<internal::frt::Instance> instance);
 
   const char* function_;
 };

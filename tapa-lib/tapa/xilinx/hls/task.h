@@ -16,50 +16,19 @@ struct executable {
 };
 
 struct task {
-  template <typename Func, typename... Args>
-  task& invoke(Func&& func, Args&&... args) {
-    return invoke<join>(std::forward<Func>(func), "",
-                        std::forward<Args>(args)...);
-  }
-
-  template <internal::InvokeMode mode, typename Func, typename... Args>
-  task& invoke(Func&& func, Args&&... args) {
-    return invoke<mode>(std::forward<Func>(func), "",
-                        std::forward<Args>(args)...);
-  }
-
-  template <typename Func, typename... Args, size_t name_size>
-  task& invoke(Func&& func, const char (&name)[name_size], Args&&... args) {
-    return invoke<join>(std::forward<Func>(func), name,
-                        std::forward<Args>(args)...);
-  }
-
-  template <internal::InvokeMode mode, typename Func, typename... Args,
-            size_t name_size>
-  task& invoke(Func&& func, const char (&name)[name_size], Args&&... args) {
-    func(std::forward<Args>(args)...);
-    return *this;
-  }
-
-  template <internal::InvokeMode mode, int n, typename Func, typename... Args>
-  task& invoke(Func&& func, Args&&... args) {
-    return invoke<mode, n>(std::forward<Func>(func), "",
-                           std::forward<Args>(args)...);
-  }
-
-  template <internal::InvokeMode mode, int n, typename Func, typename... Args,
-            size_t name_size>
-  task& invoke(Func&& func, const char (&name)[name_size], Args&&... args) {
-    for (int i = 0; i < n; ++i) {
-      invoke<mode>(std::forward<Func>(func), std::forward<Args>(args)...);
-    }
-    return *this;
-  }
+#include "tapa/base/invoke.inc"
 
   template <typename Func, typename... Args>
   task& invoke(Func&& func, executable exe, Args&&... args) {
     return invoke<join>(std::forward<Func>(func), "",
                         std::forward<Args>(args)...);
+  }
+
+ private:
+  template <internal::InvokeMode mode, typename Func, typename... Args>
+  task& invoke_as(const char*, int, Func&& func, Args&&... args) {
+    func(std::forward<Args>(args)...);
+    return *this;
   }
 };
 

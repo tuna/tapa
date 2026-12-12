@@ -6,6 +6,7 @@
 
 #include <cstddef>
 #include <string>
+#include <utility>
 
 #include "tapa/base/task.h"
 
@@ -16,22 +17,14 @@ struct executable {
 };
 
 struct task {
-  template <typename Func, typename... Args>
-  task& invoke(Func&& func, Args&&... args);
-  template <internal::InvokeMode mode, typename Func, typename... Args>
-  task& invoke(Func&& func, Args&&... args);
-  template <typename Func, typename... Args, size_t name_size>
-  task& invoke(Func&& func, const char (&name)[name_size], Args&&... args);
-  template <internal::InvokeMode mode, typename Func, typename... Args,
-            size_t name_size>
-  task& invoke(Func&& func, const char (&name)[name_size], Args&&... args);
-  template <internal::InvokeMode mode, int n, typename Func, typename... Args>
-  task& invoke(Func&& func, Args&&... args);
-  template <internal::InvokeMode mode, int n, typename Func, typename... Args,
-            size_t name_size>
-  task& invoke(Func&& func, const char (&name)[name_size], Args&&... args);
+#include "tapa/base/invoke.inc"
+
   template <typename Func, typename... Args>
   task& invoke(Func&& func, executable exe, Args&&... args);
+
+ private:
+  template <internal::InvokeMode mode, typename Func, typename... Args>
+  task& invoke_as(const char*, int, Func&& func, Args&&... args);
 };
 
 }  // namespace tapa
