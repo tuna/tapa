@@ -1,6 +1,6 @@
 //! Task definition types.
 
-use std::collections::BTreeMap;
+use std::collections::{btree_map::Entry, BTreeMap};
 
 use serde::{Deserialize, Serialize};
 
@@ -164,19 +164,53 @@ impl Task {
     /// A missing channel count is the historical one-channel stream-array form.
     #[must_use]
     pub fn port(&self, name: &str) -> Option<&Port> {
-        self.ports
-            .iter()
-            .find(|port| port.name == name)
-            .or_else(|| {
-                let (base, index, "") = array_channel(name)? else {
-                    return None;
-                };
-                let index = index.parse::<u32>().ok()?;
-                self.ports.iter().find(|port| {
-                    port.name == base && port.stream_channels().is_some_and(|count| index < count)
-                })
-            })
+        resolve_port(name, |key| self.ports.iter().find(|port| port.name == key))
     }
+}
+
+/// One entry per declaration, without expanding individual array channels.
+#[derive(Default)]
+pub(crate) struct PortDeclarations<'g>(BTreeMap<(&'g str, &'g str), &'g Port>);
+
+impl<'g> PortDeclarations<'g> {
+    pub(crate) fn of_tasks(tasks: &'g BTreeMap<String, Task>) -> Self {
+        let mut ports = Self::default();
+        for (name, task) in tasks {
+            ports.add(name, task);
+        }
+        ports
+    }
+
+    /// Keep the first declaration and report the first duplicate in source order.
+    pub(crate) fn add(&mut self, name: &'g str, task: &'g Task) -> Option<(usize, &'g Port)> {
+        let mut duplicate = None;
+        for (index, port) in task.ports.iter().enumerate() {
+            if let Entry::Vacant(entry) = self.0.entry((name, &port.name)) {
+                entry.insert(port);
+            } else {
+                duplicate.get_or_insert((index, port));
+            }
+        }
+        duplicate
+    }
+
+    pub(crate) fn exact(&self, task: &str, name: &str) -> Option<&'g Port> {
+        self.0.get(&(task, name)).copied()
+    }
+
+    pub(crate) fn port(&self, task: &str, name: &str) -> Option<&'g Port> {
+        resolve_port(name, |key| self.exact(task, key))
+    }
+}
+
+fn resolve_port<'g>(name: &str, find: impl Fn(&str) -> Option<&'g Port>) -> Option<&'g Port> {
+    find(name).or_else(|| {
+        let (base, index, "") = array_channel(name)? else {
+            return None;
+        };
+        let index = index.parse::<u32>().ok()?;
+        find(base).filter(|port| port.stream_channels().is_some_and(|count| index < count))
+    })
 }
 
 /// An all-default `Area` (`"self_area": {}`) is how older fixtures spelled

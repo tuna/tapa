@@ -22,7 +22,7 @@ use crate::instance::{Arg, ArgSource, TaskInstance, WireValue};
 use crate::interconnect::{EndpointRef, EndpointRole, InterconnectDefinition};
 use crate::port::{append_identifier_name, sanitize_identifier_name, ArgCategory, Port};
 use crate::synth_target::SynthTarget;
-use crate::task::{Invocation, Task, TaskLevel};
+use crate::task::{Invocation, PortDeclarations, Task, TaskLevel};
 use crate::transforms::{inline_uppers, scoped_name};
 use crate::{ring_count_plio, ring_plio, TaskGraph};
 
@@ -331,6 +331,7 @@ impl AiePartition {
         let pl_less = top.synth == SynthTarget::Aie;
         let mut builder = Builder {
             graph: &projected,
+            declarations: PortDeclarations::of_tasks(&projected.tasks),
             top_frames,
             run_forever: false,
             path: String::new(),
@@ -403,7 +404,7 @@ impl AiePartition {
                 || !endpoint_is_aie(&pl, fifo.consumed_by.as_ref())
         });
         // Record only original PL owners, before movers join the top.
-        let ports = ScopePorts::new(&pl, &top);
+        let ports = ScopePorts::new(&PortDeclarations::of_tasks(&pl.tasks), &top);
         self.project_plios(&ports, &mut top)?;
         for (kernel, _, port, memory) in self.memories() {
             if let Some(child) = ports.memories.get(&memory.memory) {
@@ -431,7 +432,7 @@ impl AiePartition {
                 graph.top
             )));
         }
-        if let Some((_, port)) = top.duplicate_port() {
+        if let Some((_, port)) = PortDeclarations::default().add(&graph.top, &top) {
             return Err(AieError(format!(
                 "the PL projection of `{}` declares port `{}` twice",
                 graph.top, port.name
@@ -1089,6 +1090,7 @@ struct Scope<'g> {
 
 struct Builder<'g> {
     graph: &'g TaskGraph,
+    declarations: PortDeclarations<'g>,
     run_forever: bool,
     top_frames: TopFrames,
     // Retain only the active paths. Nested scopes remember where each
@@ -1135,7 +1137,12 @@ impl<'g> Builder<'g> {
         }
         // An upper task's `mmap` reaches each of its tasks as their own
         // `async_mmap`, as on the PL.
-        if arg.cat.is_mmap_like() && top.port(name).is_some_and(|p| p.cat.is_mmap_like()) {
+        if arg.cat.is_mmap_like()
+            && self
+                .declarations
+                .port(parent, name)
+                .is_some_and(|p| p.cat.is_mmap_like())
+        {
             return Ok(Binding::Memory(name));
         }
         Err(AieError(format!(
@@ -1156,8 +1163,9 @@ impl<'g> Builder<'g> {
     ) -> Result<usize, AieError> {
         let graph = self.graph;
         let fifo = top.fifos.get(name).filter(|fifo| fifo.depth.is_some());
-        let external = top
-            .port(name)
+        let external = self
+            .declarations
+            .port(&graph.top, name)
             .filter(|p| p.cat.is_stream() && top.synth == SynthTarget::Aie);
         if fifo.is_none() && external.is_none() {
             return Err(AieError(format!(
@@ -1166,7 +1174,10 @@ impl<'g> Builder<'g> {
                  stream the top declares"
             )));
         }
-        let aie_port = stream_port(graph, child, port)?;
+        let aie_port = self
+            .declarations
+            .port(child, port)
+            .ok_or_else(|| AieError(format!("the task `{child}` has no port `{port}`")))?;
         let plio_input = fifo.and_then(|fifo| {
             let producer = endpoint_is_aie(graph, fifo.produced_by.as_ref());
             let consumer = endpoint_is_aie(graph, fifo.consumed_by.as_ref());
@@ -1384,7 +1395,7 @@ impl<'g> Builder<'g> {
         if def.fifos.is_empty() {
             return Ok(());
         }
-        let ports = ScopePorts::new(self.graph, def);
+        let ports = ScopePorts::new(&self.declarations, def);
         for (fifo_name, fifo) in &def.fifos {
             if fifo.depth.is_none() && scope.bindings.contains_key(fifo_name.as_str()) {
                 continue;
@@ -1525,7 +1536,7 @@ struct ScopePorts<'g> {
 }
 
 impl<'g> ScopePorts<'g> {
-    fn new(graph: &'g TaskGraph, parent: &Task) -> Self {
+    fn new(children: &PortDeclarations<'g>, parent: &Task) -> Self {
         let mut ports = Self::default();
         for (child, index, port, arg) in parent.arguments() {
             if let Some((name, role)) = arg.stream_endpoint() {
@@ -1533,7 +1544,7 @@ impl<'g> ScopePorts<'g> {
                 if end.is_some_and(|end| end.0 == child && end.1 as usize == index) {
                     role.select(&mut ports.producers, &mut ports.consumers)
                         .entry(name.to_owned())
-                        .or_insert_with(|| graph.tasks.get(child)?.port(port));
+                        .or_insert_with(|| children.port(child, port));
                 }
             } else if let Some(name) = arg.name().filter(|_| arg.cat.is_mmap_like()) {
                 ports
@@ -1562,18 +1573,6 @@ impl<'g> ScopePorts<'g> {
                 ))
             })
     }
-}
-
-/// The stream port `port` of `task` (a channel name like `a[2]` resolves to
-/// its plural port `a`).
-fn stream_port<'g>(
-    graph: &'g TaskGraph,
-    task_name: &str,
-    port: &str,
-) -> Result<&'g Port, AieError> {
-    task(graph, task_name)?
-        .port(port)
-        .ok_or_else(|| AieError(format!("the task `{task_name}` has no port `{port}`")))
 }
 
 #[cfg(test)]

@@ -17,7 +17,7 @@ use crate::instance::ArgSource;
 use crate::interconnect::EndpointRole;
 use crate::port::{ArgCategory, Port};
 use crate::target::Target;
-use crate::task::Task;
+use crate::task::{PortDeclarations, Task};
 
 /// The PL storage of a stream with an end that moves frames by view: one
 /// memory of `banks` frames, handed between the ends in order.
@@ -237,7 +237,7 @@ impl TaskGraph {
                 message: format!("top task `{}` is not declared in `tasks`", self.top),
             });
         }
-        self.validate_names()?;
+        let ports = self.validate_names()?;
         // RTL declarations use width - 1 as their most-significant index.
         self.validate_port_field("width", |task, _, port| {
             (port.width == 0).then(|| {
@@ -247,9 +247,10 @@ impl TaskGraph {
                 )
             })
         })?;
-        self.validate_literals()?;
-        self.validate_invocations()?;
-        let frames = self.summarize_hierarchy(|_, task, frames| task.port_frames(frames))?;
+        self.validate_literals(&ports)?;
+        self.validate_invocations(&ports)?;
+        let frames =
+            self.summarize_hierarchy(|name, task, frames| task.port_frames(name, &ports, frames))?;
         self.validate_stream_depths()?;
         // The channel's bank count divides by its frame size.
         self.validate_port_field("frame", |task, _, port| {
@@ -264,11 +265,12 @@ impl TaskGraph {
         self.validate_rings()?;
         self.validate_element_widths()?;
         self.validate_frame_depths(&frames)?;
-        self.validate_stream_channels(&frames)
+        self.validate_stream_channels(&ports, &frames)
     }
 
     /// RTL modules and invocation arguments are both keyed by name.
-    fn validate_names(&self) -> Result<(), ParseError> {
+    fn validate_names(&self) -> Result<PortDeclarations<'_>, ParseError> {
+        let mut ports = PortDeclarations::default();
         for (name, task) in &self.tasks {
             if is_support_module(name) {
                 return Err(ParseError::Schema {
@@ -279,14 +281,14 @@ impl TaskGraph {
                     ),
                 });
             }
-            if let Some((index, port)) = task.duplicate_port() {
+            if let Some((index, port)) = ports.add(name, task) {
                 return Err(ParseError::Schema {
                     path: format!("tasks.{name}.ports[{index}].name"),
                     message: format!("task `{name}` declares port `{}` twice", port.name),
                 });
             }
         }
-        Ok(())
+        Ok(ports)
     }
 
     /// Keep the schema path and declaration order common to every port check.
@@ -392,7 +394,11 @@ impl TaskGraph {
     /// ends move frames, they agree on the size. A frame port must reach a
     /// stream its invoker declares or one of the invoker's stream ports.
     /// A leaf top has no invoker to hold the channel.
-    fn validate_stream_channels(&self, frames: &PortFrames<'_>) -> Result<(), ParseError> {
+    fn validate_stream_channels(
+        &self,
+        ports: &PortDeclarations<'_>,
+        frames: &PortFrames<'_>,
+    ) -> Result<(), ParseError> {
         let top = &self.tasks[&self.top];
         if let Some(port) = top.ports.iter().find(|port| port.cat.is_frames()) {
             return Err(ParseError::FrameChannel {
@@ -417,7 +423,9 @@ impl TaskGraph {
                 let fifo = task.fifos.get(stream);
                 if arg.cat.is_frames()
                     && fifo.is_none_or(|fifo| fifo.depth.is_none())
-                    && !task.port(stream).is_some_and(|p| p.cat.is_stream())
+                    && !ports
+                        .port(task_name, stream)
+                        .is_some_and(|p| p.cat.is_stream())
                 {
                     return Err(error(
                         stream,
@@ -606,20 +614,19 @@ impl TaskGraph {
     /// promotes to an `async_mmap`, but not the reverse. An upper task's hmap
     /// port takes the parent's hmap of the same shape, whose channels it
     /// shares.
-    fn validate_invocations(&self) -> Result<(), ParseError> {
+    fn validate_invocations(&self, ports: &PortDeclarations<'_>) -> Result<(), ParseError> {
         for (task_name, task) in &self.tasks {
             let mut widths = BTreeMap::new();
             let mut conflict = None;
             for (child_name, instances) in &task.tasks {
-                let child = self
-                    .tasks
-                    .get(child_name)
-                    .ok_or_else(|| ParseError::Schema {
+                if !self.tasks.contains_key(child_name) {
+                    return Err(ParseError::Schema {
                         path: format!("tasks.{task_name}.tasks.{child_name}"),
                         message: format!(
                             "task `{task_name}` invokes undeclared task `{child_name}`"
                         ),
-                    })?;
+                    });
+                }
                 for (port_name, arg) in instances.iter().flat_map(|instance| &instance.args) {
                     let Some(bound) = arg.name() else {
                         continue;
@@ -628,7 +635,7 @@ impl TaskGraph {
                         path: format!("tasks.{task_name}.tasks.{child_name}.args.{port_name}"),
                         message: format!("`{bound}` is bound to `{port_name}`, but {problem}"),
                     };
-                    let Some(port) = child.port(port_name) else {
+                    let Some(port) = ports.port(child_name, port_name) else {
                         return Err(error(format!(
                             "`{child_name}` declares no port `{port_name}`"
                         )));
@@ -643,7 +650,7 @@ impl TaskGraph {
                             conflict = Some((bound, width, port.width));
                         }
                     }
-                    let problem = match task.port(bound) {
+                    let problem = match ports.port(task_name, bound) {
                         _ if !arg.cat.matches_child_port(port.cat) => format!(
                             "a `{}` argument cannot bind the `{}` port `{child_name}.{}`",
                             arg.cat.as_str(), port.cat.as_str(), port.name
@@ -761,7 +768,7 @@ impl TaskGraph {
 
     /// Reject invalid invoke-site constants and undeclared or non-scalar child
     /// ports at the boundary, before they render invalid Verilog downstream.
-    fn validate_literals(&self) -> Result<(), ParseError> {
+    fn validate_literals(&self, ports: &PortDeclarations<'_>) -> Result<(), ParseError> {
         for (task_name, task) in &self.tasks {
             for (child, _, port_name, arg) in task.arguments() {
                 let ArgSource::Literal(value) = &arg.arg else {
@@ -769,11 +776,7 @@ impl TaskGraph {
                 };
                 // Only exact scalar ports take constants. Stream/mmap consumers
                 // resolve their bindings by name and would skip a literal.
-                let port = self
-                    .tasks
-                    .get(child)
-                    .and_then(|task| task.port(port_name))
-                    .filter(|port| port.name == port_name);
+                let port = ports.exact(child, port_name);
                 let message = match port {
                     _ if !value.is_valid() => format!(
                         "invalid constant {value}: the value must fit a width of 1..=64 bits"
@@ -808,18 +811,14 @@ impl TaskGraph {
 }
 
 impl Task {
-    /// A generated PL port shares its task's namespace with source ports.
-    pub(crate) fn duplicate_port(&self) -> Option<(usize, &Port)> {
-        let mut seen = BTreeSet::new();
-        self.ports
-            .iter()
-            .enumerate()
-            .find(|(_, port)| !seen.insert(&port.name))
-    }
-
     /// A port carries the largest of its own frame and any child frames
     /// forwarded through it. Local streams terminate at their declaring task.
-    fn port_frames<'g>(&'g self, complete: &PortFrames<'g>) -> BTreeMap<&'g str, u32> {
+    fn port_frames<'g>(
+        &'g self,
+        name: &str,
+        ports: &PortDeclarations<'_>,
+        complete: &PortFrames<'g>,
+    ) -> BTreeMap<&'g str, u32> {
         let mut frames: BTreeMap<_, _> = self
             .ports
             .iter()
@@ -827,7 +826,7 @@ impl Task {
             .collect();
         for (child, _, port, arg) in self.arguments() {
             if let (Some(&frame), Some(outer)) = (complete[child].get(port), arg.name()) {
-                if self.port(outer).is_some() {
+                if ports.port(name, outer).is_some() {
                     let entry = frames.entry(outer).or_default();
                     *entry = (*entry).max(frame);
                 }
