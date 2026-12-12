@@ -525,7 +525,7 @@ void BindPort(UpperTaskContext& uc, Instance& instance,
 }
 
 // Resolve each invoke once, then bind its ports in source order for each lane.
-void ParseInvocations(UpperTaskContext& uc, const clang::Expr* task_obj,
+bool ParseInvocations(UpperTaskContext& uc, const clang::Expr* task_obj,
                       ResolveInvoke resolve) {
   uint32_t position = 0;
   for (const clang::CXXMemberCallExpr* invoke : GetInvokes(task_obj)) {
@@ -545,7 +545,7 @@ void ParseInvocations(UpperTaskContext& uc, const clang::Expr* task_obj,
     // `invoke` forwards its arguments to the task through a function
     // reference, which applies no default argument: one per parameter.
     const auto target = resolve(task_fn, invoke->getNumArgs());
-    if (!target) return;
+    if (!target) return false;
     const auto& args = target->arguments;
     const auto& child = target->task;
     if (args.ports.size() != task_fn->getNumParams()) {
@@ -575,7 +575,7 @@ void ParseInvocations(UpperTaskContext& uc, const clang::Expr* task_obj,
                       InvokeArguments::Error::kUnbound);
     // A fatal diagnostic stops emission. Continuing to materialize the
     // remaining lanes could still allocate billions of invalid instances.
-    if (uc.HasFatalError()) return;
+    if (uc.HasFatalError()) return false;
     auto& instances = uc.task.instances[child.name];
     for (int64_t lane = 0; lane < count; ++lane) {
       const Endpoint endpoint{child.name,
@@ -589,10 +589,11 @@ void ParseInvocations(UpperTaskContext& uc, const clang::Expr* task_obj,
         BindPort(uc, instance, endpoint, child.parameters.at(i),
                  task_fn->getParamDecl(i)->getType(), source,
                  invoke->getArg(source.index), lane);
-        if (uc.HasFatalError()) return;
+        if (uc.HasFatalError()) return false;
       }
     }
   }
+  return true;
 }
 
 // Prune unused FIFOs and report unbalanced producer/consumer pairs.
@@ -623,11 +624,13 @@ void ValidateStreams(UpperTaskContext& uc) {
 
 }  // namespace
 
-void DiagnoseStrayInvokes(clang::ASTContext& ctx,
-                          const clang::FunctionDecl* func) {
-  if (func == nullptr || !func->hasBody()) return;
+bool ParseTaskBody(clang::ASTContext& ctx, TaskModel& task, bool is_top,
+                   ResolveInvoke resolve) {
+  const auto* func = task.def;
   const auto* body = func->getBody();
   const auto* first = GetTapaTaskObject(body);
+  if ((first != nullptr) != (task.level == TaskLevel::kUpper)) return false;
+  if (!body) return true;
   for (const auto* child : body->children()) {
     if (child == first) continue;
     for (const auto* invoke : GetInvokes(child)) {
@@ -640,23 +643,17 @@ void DiagnoseStrayInvokes(clang::ASTContext& ctx,
           .AddString(func->getNameAsString());
     }
   }
-}
-
-void ParseUpperTask(clang::ASTContext& ctx, TaskModel& task, bool is_top,
-                    ResolveInvoke resolve) {
-  const clang::FunctionDecl* func = task.def;
-  if (func == nullptr || !func->hasBody()) return;
-  const clang::Expr* task_obj = GetTapaTaskObject(func->getBody());
-  if (task_obj == nullptr) return;  // leaf task
+  if (!first) return true;
 
   UpperTaskContext uc(ctx, task, is_top);
   DiagnoseUpperBody(uc, func);
-  for (const clang::Stmt* stmt : func->getBody()->children()) {
-    if (uc.HasFatalError()) return;
+  for (const clang::Stmt* stmt : body->children()) {
+    if (uc.HasFatalError()) return false;
     CollectStreamDecls(uc, stmt, /*nested=*/false);
   }
-  ParseInvocations(uc, task_obj, resolve);
+  const bool complete = ParseInvocations(uc, first, resolve);
   if (!uc.HasFatalError()) ValidateStreams(uc);
+  return complete;
 }
 
 }  // namespace tapa::cc

@@ -9,6 +9,7 @@
 #include "nlohmann/json.hpp"
 
 #include "classify.h"
+#include "codegen/diag_capture.h"
 #include "codegen/tree_pipeline.h"
 #include "codegen/tree_writer.h"
 #include "program.h"
@@ -57,6 +58,30 @@ TEST(BuildProgram, TopAndTaskSet) {
   EXPECT_EQ(b.builder.FindTask("Add")->level, TaskLevel::kLower);
   EXPECT_EQ(b.builder.FindTask("Mmap2Stream")->level, TaskLevel::kLower);
   EXPECT_EQ(b.builder.FindTask("Nope"), nullptr);
+}
+
+TEST(BuildProgram, RewriteRequiresTheIndexedDefinitionAndCalls) {
+  const auto check = [](const std::string& before, const std::string& after,
+                        const std::string& error) {
+    const auto first = ParseProbe(before);
+    ProgramBuilder builder("probe", SynthTarget::kXilinxHls,
+                           {testing::TempDir(), {"input.cc"}});
+    builder.IndexTu(first.ast->getASTContext(), {});
+    ASSERT_TRUE(builder.MergeAndDiscover());
+    CollectingDiagConsumer diags;
+    const auto second = ParseProbe(after);
+    second.ast->getDiagnostics().setClient(&diags, /*ShouldOwn=*/false);
+    builder.RewriteTreeTu(second.ast->getASTContext(), {}, nullptr, {}, {});
+    ASSERT_EQ(diags.errors.size(), 1u) << before << after;
+    EXPECT_NE(diags.errors.front().find(error), std::string::npos)
+        << diags.errors.front();
+  };
+  for (const auto* after : {"void probe();", "void probe(int n) {}"})
+    check("void probe() {}", after, "task 'probe' lost its definition at ");
+  const std::string prefix = "void A() {} void B() {} void probe() {";
+  for (const auto* indexed : {"", "tapa::task();", "tapa::task().invoke(B);"})
+    check(prefix + indexed + "}", prefix + "tapa::task().invoke(A);}",
+          "task 'probe' changed its invokes between compiler passes");
 }
 
 // Stop at the merge. A boundary case reaches the last representable

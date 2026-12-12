@@ -251,6 +251,7 @@ cc_test(
         ":program",
         ":program_builder",
         ":tapa_stub_decls",
+        "//tapacc/codegen:diag_capture",
         "//tapacc/codegen:tree_pipeline",
         "//tapacc/codegen:tree_writer",
         "@googletest//:gtest",

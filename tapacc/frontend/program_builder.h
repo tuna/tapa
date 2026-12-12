@@ -230,7 +230,7 @@ class ProgramBuilder {
   std::set<clang::FileID> TreeFiles(
       clang::ASTContext& ctx, const std::vector<IncludeDirective>& log) const;
   Program ViewFor(clang::ASTContext& ctx, const std::set<clang::FileID>& files);
-  void FillOwnedTasks(int tu, Program& view, clang::ASTContext& ctx);
+  bool FillOwnedTasks(int tu, Program& view, clang::ASTContext& ctx);
   // Check the task and add one PL mover per memory direction in use.
   void FillAieTask(const MergedTask& task, TaskModel& model,
                    Program& view) const;

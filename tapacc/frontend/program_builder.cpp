@@ -935,7 +935,7 @@ Program ProgramBuilder::ViewFor(clang::ASTContext& ctx,
   return view;
 }
 
-void ProgramBuilder::FillOwnedTasks(int tu, Program& view,
+bool ProgramBuilder::FillOwnedTasks(int tu, Program& view,
                                     clang::ASTContext& ctx) {
   FunctionKeys keys(ctx);
   std::map<const clang::FunctionDecl*, TaskModel*> leaves;
@@ -943,9 +943,22 @@ void ProgramBuilder::FillOwnedTasks(int tu, Program& view,
     if (!task.source || task.source->tu != tu) continue;
     // The rewriter needs just the signature and its live AST bindings.
     // Keep that small view separate from the graph being built here.
-    TaskModel model = view.tasks.at(task.model.name);
+    const auto it = view.tasks.find(task.model.name);
+    const auto* local = it == view.tasks.end() ? nullptr : it->second.def;
+    // A declaration or a template pattern suffices to guard a shared
+    // header. The owner needs the concrete definition it indexed.
+    if (!local || !local->isThisDeclarationADefinition() ||
+        local->isFunctionTemplateSpecialization() !=
+            task.model.is_template_spec) {
+      ReportCustomDiag(
+          ctx, clang::DiagnosticsEngine::Error, {},
+          "task '%0' lost its definition at %1 between compiler passes")
+          << task.model.name << task.source->loc;
+      return false;
+    }
+    TaskModel model = it->second;
     model.ports = BuildPorts(ctx, model);
-    if (ctx.getDiagnostics().hasFatalErrorOccurred()) return;
+    if (ctx.getDiagnostics().hasFatalErrorOccurred()) return false;
     if (model.target == SynthTarget::kAie) {
       FillAieTask(task, model, view);
     } else if (stream_closes_ && model.level == TaskLevel::kLower &&
@@ -954,21 +967,15 @@ void ProgramBuilder::FillOwnedTasks(int tu, Program& view,
     }
     // An ignored task's body is only its software model, free to invoke.
     if (model.target != SynthTarget::kIgnore) {
-      DiagnoseStrayInvokes(ctx, model.def);
-    }
-    if (model.level == TaskLevel::kUpper) {
       const auto& edges = task.source->invokes;
       size_t next = 0;
-      bool changed = false;
       const auto resolve = [&, active = !task.calls.empty()](
                                const clang::FunctionDecl* callee,
                                unsigned arity) -> std::optional<InvokeTarget> {
         if (next == edges.size() ||
             edges[next].callee_key != keys.Get(callee) ||
-            edges[next].args.arity != arity) {
-          changed = true;
+            edges[next].args.arity != arity)
           return std::nullopt;
-        }
         const auto& edge = edges[next++];
         const auto& child = tasks_.at(edge.callee_key);
         const auto& def = child.model;
@@ -978,22 +985,26 @@ void ProgramBuilder::FillOwnedTasks(int tu, Program& view,
                                 def.target != SynthTarget::kAie &&
                                 def.target != SynthTarget::kIgnore};
       };
-      ParseUpperTask(ctx, model, /*is_top=*/model.name == top_, resolve);
-      if ((changed || next != edges.size()) &&
-          !ctx.getDiagnostics().hasFatalErrorOccurred())
+      const bool complete =
+          ParseTaskBody(ctx, model, model.name == top_, resolve);
+      if ((!complete || next != edges.size()) &&
+          !ctx.getDiagnostics().hasFatalErrorOccurred()) {
         ReportCustomDiag(
             ctx, clang::DiagnosticsEngine::Error, model.def->getLocation(),
             "task '%0' changed its invokes between compiler passes")
             << model.name;
+        return false;
+      }
     }
     // The graph outlives this translation unit.
     model.def = nullptr;
     model.invoker = nullptr;
     for (auto& [name, stream] : model.streams) stream.decl = nullptr;
     task.model = std::move(model);
-    if (ctx.getDiagnostics().hasFatalErrorOccurred()) return;
+    if (ctx.getDiagnostics().hasFatalErrorOccurred()) return false;
   }
   if (stream_closes_) stream_closes_->Collect(ctx, view, leaves);
+  return true;
 }
 
 void ProgramBuilder::FillAieTask(const MergedTask& task, TaskModel& model,
@@ -1022,8 +1033,7 @@ void ProgramBuilder::RewriteTreeTu(
   const int tu = TuOf(MainFilePath(ctx));
   TreeSession session(ctx, log, tree_writer_->main_files(), tokens, pragmas);
   Program view = ViewFor(ctx, session.FileIds());
-  FillOwnedTasks(tu, view, ctx);
-  if (ctx.getDiagnostics().hasFatalErrorOccurred()) return;
+  if (!FillOwnedTasks(tu, view, ctx)) return;
 
   const XilinxBackend hls(/*is_vitis=*/false);
   const XilinxBackend vitis(/*is_vitis=*/true);
