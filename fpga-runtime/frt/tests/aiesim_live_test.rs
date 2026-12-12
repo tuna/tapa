@@ -18,6 +18,7 @@ mkdir -p \"$out/data\"
 test \"$(cat rtp.txt)\" = \"42
 12
 42\" || exit 1
+echo $$ > \"$0.pid\"
 seq 1 100 > \"$out/data/o.txt\"
 exec sleep 60
 ";
@@ -113,6 +114,14 @@ fn kill_returns_while_the_host_reads_no_more_output() {
         );
         std::thread::sleep(Duration::from_millis(10));
     }
+
+    let pid = std::fs::read_to_string(simulator.with_extension("pid"))
+        .expect("simulator pid")
+        .trim()
+        .parse::<libc::pid_t>()
+        .expect("numeric pid");
+    // SAFETY: getsid only queries the launcher's session.
+    assert_eq!(unsafe { libc::getsid(pid) }, pid, "isolated session");
 
     // A second launch must not orphan the child with its blocked relay.
     assert!(device.exec().is_err());

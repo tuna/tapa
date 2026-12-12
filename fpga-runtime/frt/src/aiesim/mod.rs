@@ -121,8 +121,7 @@ impl Drop for Run {
     fn drop(&mut self) {
         // try_wait reaps an exited child. Its pid is no longer ours to signal.
         if !self.exited.load(Ordering::Acquire) {
-            kill_group(&self.child);
-            let _ = self.child.wait();
+            let _ = crate::terminate_simulator(&mut self.child, libc::SIGTERM);
             self.exited.store(true, Ordering::Release);
         }
     }
@@ -177,8 +176,6 @@ impl AieSimDevice {
     fn spawn(&self, dir: tempfile::TempDir, expected: Vec<Expected>) -> Result<Run> {
         let simulator = self.manifest.simulator;
         let out = File::create(dir.path().join("simulator.log"))?;
-        // The simulator signals its whole process group when it exits, so it
-        // gets one of its own instead of the host program's.
         let program = match simulator {
             AieSimulation::Live => "x86simulator",
             AieSimulation::Replay => "aiesimulator",
@@ -190,6 +187,18 @@ impl AieSimDevice {
         if simulator == AieSimulation::Live && !self.manifest.gmios.is_empty() {
             command.arg("--disable-stop-on-deadlock");
         }
+        // The launcher reads its worker's session ID to forward signals.
+        // If it reads before the worker calls setsid, the inherited session
+        // must also belong to the simulator, never to the host.
+        let new_session = || {
+            // SAFETY: setsid takes no arguments and only affects this child.
+            if unsafe { libc::setsid() } < 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        };
+        // SAFETY: setsid is async-signal-safe and the error only captures errno.
+        unsafe { command.pre_exec(new_session) };
         let child = command
             .arg("--pkg-dir=./Work")
             .arg(format!("--input-dir={}", dir.path().display()))
@@ -201,7 +210,6 @@ impl AieSimDevice {
             .stdin(Stdio::null())
             .stdout(out.try_clone()?)
             .stderr(out)
-            .process_group(0)
             .spawn()
             .map_err(|e| {
                 FrtError::AieSim(format!(
@@ -475,13 +483,6 @@ impl Device for AieSimDevice {
             State::Finished(ns) => ns,
             State::Idle | State::Recording { .. } | State::Running(_) => 0,
         }
-    }
-}
-
-fn kill_group(child: &Child) {
-    if let Ok(pid) = libc::pid_t::try_from(child.id()) {
-        // SAFETY: signals the simulator's own process group.
-        unsafe { libc::kill(-pid, libc::SIGKILL) };
     }
 }
 

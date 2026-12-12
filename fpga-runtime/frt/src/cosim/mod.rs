@@ -159,7 +159,7 @@ impl CosimDevice {
         if matches!(self.simulation_state, SimulationState::Running(_)) {
             if let Some(error) = self.rings.iter_mut().find_map(CosimRing::failure) {
                 if let SimulationState::Running(run) = &mut self.simulation_state {
-                    terminate_running_simulation(run)?;
+                    crate::terminate_simulator(&mut run.child, libc::SIGINT)?;
                 }
                 self.complete_simulation(Some(error));
                 return Ok(true);
@@ -184,7 +184,7 @@ impl CosimDevice {
                 if let Some(timeout_secs) = self.timeout_seconds.filter(|timeout_secs| {
                     run.started_at.elapsed() >= Duration::from_secs(*timeout_secs)
                 }) {
-                    terminate_running_simulation(run)?;
+                    crate::terminate_simulator(&mut run.child, libc::SIGINT)?;
                     self.complete_simulation(Some(FrtError::CosimTimeout { timeout_secs }));
                     return Ok(true);
                 }
@@ -271,14 +271,6 @@ fn validate_resume_stream_bindings(args: &[ArgSpec], config: &serde_json::Value)
     )))
 }
 
-/// How long the simulator is given to act on SIGINT before SIGKILL.
-///
-/// The point of the SIGINT is to let xsim or Verilator close its waveform
-/// database; killing in the same breath means the handler never runs, and a
-/// timed-out run produces no waveform — exactly the artifact needed to
-/// diagnose the hang that caused the timeout.
-const TERMINATE_GRACE: Duration = Duration::from_secs(5);
-
 /// XRT allocates device memory in whole pages, so a kernel's last beat may
 /// run past a buffer's end: HLS gives an mmap of elements that are not a
 /// power of two bytes a wider bus. Cosimulation buffers are rounded up the
@@ -294,35 +286,6 @@ fn padded_buffer_bytes(bytes: usize) -> Result<usize> {
                 "cosimulation buffer size {bytes} is too large to page-align"
             ))
         })
-}
-
-fn terminate_running_simulation(run: &mut RunningSimulation) -> Result<()> {
-    if let Err(err) = signal_child_group(&run.child, libc::SIGINT) {
-        tracing::warn!("failed to send SIGINT to simulator process group: {err}");
-    }
-
-    // A launcher can exit while its waveform writer is still flushing.
-    // Give every worker the grace period, keeping the leader unreaped so its
-    // process group ID cannot be reused before the final signal.
-    std::thread::sleep(TERMINATE_GRACE);
-    if let Err(err) = signal_child_group(&run.child, libc::SIGKILL) {
-        tracing::warn!("failed to send SIGKILL to simulator process group: {err}");
-    }
-    run.child.wait()?;
-    Ok(())
-}
-
-fn signal_child_group(child: &Child, signal: libc::c_int) -> Result<()> {
-    let pgid = child.id() as i32;
-    // SAFETY: killpg sends a signal to a process group; pgid is a valid
-    // process group id obtained from the child we spawned.
-    if unsafe { libc::killpg(pgid, signal) } != 0 {
-        let err = std::io::Error::last_os_error();
-        if err.raw_os_error() != Some(libc::ESRCH) {
-            return Err(err.into());
-        }
-    }
-    Ok(())
 }
 
 fn parse_timeout_seconds(value: Option<&str>) -> Result<Option<u64>> {
@@ -732,7 +695,7 @@ impl Device for CosimDevice {
     fn kill(&mut self) -> Result<()> {
         match &mut self.simulation_state {
             SimulationState::Running(run) => {
-                terminate_running_simulation(run)?;
+                crate::terminate_simulator(&mut run.child, libc::SIGINT)?;
                 self.complete_simulation(None);
             }
             SimulationState::Idle | SimulationState::Resuming => {
