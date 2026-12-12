@@ -15,7 +15,7 @@ use super::fsm::{
 use super::instance::{child_mmaps, ChildInstance, StreamSource};
 use crate::error::CodegenError;
 use crate::instance_signals::{task_handshake, InstanceSignals};
-use crate::passes::{passthrough, ControlSource, DirectAxiPipelinePlan, TaskControl};
+use crate::passes::{add_wire, passthrough, ControlSource, DirectAxiPipelinePlan, TaskControl};
 use crate::program;
 use crate::rtl_state::MMapConnection;
 use crate::state::{Interfaces, ModulePorts};
@@ -93,7 +93,7 @@ pub fn connect(
         // distributed plan gates its own root controller on these wires.
         for drained in crate::passes::rings::drained_signals(rings) {
             is_done.push(drained.clone());
-            wiring.forward(fsm, Port::new(drained, Direction::Input, None))?;
+            wiring.forward(fsm, Port::new(drained, Direction::Input, None));
         }
         if let Some(parent) = wiring.parent.as_deref_mut() {
             parent.add_instance(
@@ -112,13 +112,9 @@ struct Wiring<'a> {
 
 impl Wiring<'_> {
     /// The FSM interface and its parent connection use the same identifier.
-    fn forward(
-        &mut self,
-        fsm: &mut MutableModule,
-        port: Port,
-    ) -> Result<(), tapa_rtl::BuilderError> {
+    fn forward(&mut self, fsm: &mut MutableModule, port: Port) {
         self.fsm_portargs.push(passthrough(&port.name));
-        fsm.add_port(port)
+        fsm.inner.ports.push(port);
     }
 
     /// The local FSM owns the child handshake and the scalar/offset stages.
@@ -133,23 +129,19 @@ impl Wiring<'_> {
         if let Some(parent) = self.parent.as_deref_mut() {
             if sig.is_autorun {
                 for pin in sig.handshake() {
-                    parent.add_signal(Signal::new(sig.name(pin), Wire, None))?;
+                    add_wire(parent, sig.name(pin), 1);
                 }
             } else {
-                for signal in sig.all_signals() {
-                    parent.add_signal(signal)?;
-                }
+                parent.inner.signals.extend(sig.all_signals());
             }
         }
         for port in sig.fsm_ports() {
-            self.forward(fsm, port)?;
+            self.forward(fsm, port);
         }
         if !sig.is_autorun {
-            self.forward(fsm, Port::new(sig.is_done_name(), Direction::Output, None))?;
+            self.forward(fsm, Port::new(sig.is_done_name(), Direction::Output, None));
         }
-        for signal in sig.all_signals() {
-            fsm.add_signal(signal)?;
-        }
+        fsm.inner.signals.extend(sig.all_signals());
         if sig.is_autorun {
             fsm.add_always(generate_autorun_start(sig, program::launch()));
         } else {
@@ -170,7 +162,7 @@ impl Wiring<'_> {
                 } else {
                     Width::bits(tapa_protocol::AXI_ADDR_WIDTH)
                 };
-                self.add_pipeline_stage(fsm, inst.sig, &output, driver, width)?;
+                self.add_pipeline_stage(fsm, inst.sig, &output, driver, width);
             }
         }
         Ok(())
@@ -184,19 +176,19 @@ impl Wiring<'_> {
         output: &str,
         driver: Expr,
         width: Option<Width>,
-    ) -> Result<(), CodegenError> {
+    ) {
         let input = signals.private_name(format!("{output}_in"));
         let register = signals.private_name(format!("{output}_reg"));
         if let Some(mm) = self.parent.as_deref_mut() {
-            mm.add_signal(Signal::new(output, Wire, width.clone()))?;
+            mm.inner
+                .signals
+                .push(Signal::new(output, Wire, width.clone()));
         }
-        for (name, direction) in [
-            (input.as_str(), Direction::Input),
-            (output, Direction::Output),
-        ] {
-            fsm.add_port(Port::new(name, direction, width.clone()))?;
-        }
-        fsm.add_signal(Signal::new(&register, Reg, width))?;
+        fsm.inner.ports.extend([
+            Port::new(&input, Direction::Input, width.clone()),
+            Port::new(output, Direction::Output, width.clone()),
+        ]);
+        fsm.inner.signals.push(Signal::new(&register, Reg, width));
         fsm.add_always(AlwaysBlock::posedge(
             HANDSHAKE_CLK,
             vec![Statement::NonblockingAssign {
@@ -207,7 +199,6 @@ impl Wiring<'_> {
         fsm.drive(output, Expr::ident(register));
         self.fsm_portargs.push(PortArg::new(input, driver));
         self.fsm_portargs.push(passthrough(output));
-        Ok(())
     }
 
     /// Resolve the scalar port width from the child module header or the design.

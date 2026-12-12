@@ -13,7 +13,7 @@ mod rings;
 mod s_axi;
 
 use std::borrow::Cow;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::ops::Bound::{Included, Unbounded};
 
 use tapa_ir::floorplan::Slot;
@@ -21,7 +21,10 @@ use tapa_ir::{Arg, ArgSource, MemoryGeometry, Task};
 use tapa_rtl::builder::{Expr, PortArg};
 use tapa_rtl::module::{sanitize_array_name, sanitize_identifier_name};
 use tapa_rtl::mutation::MutableModule;
-use tapa_rtl::VerilogModule;
+use tapa_rtl::port::Width;
+use tapa_rtl::signal::{Signal, SignalKind::Wire};
+use tapa_rtl::BuilderError::{DuplicatePort, DuplicateSignal};
+use tapa_rtl::{BuilderError, VerilogModule};
 
 use self::axi_pipeline::DirectAxiPipelinePlan;
 use self::distributed_control::{DistributedControlPlan, PhysicalChildren};
@@ -213,6 +216,7 @@ pub fn instrument_task(
     } else {
         None
     };
+    let retained = parent.as_ref().map_or(0, |m| m.inner.signals.len());
     let mut control = match distributed {
         Some(plan) => TaskControl::Distributed(plan),
         None => TaskControl::Local {
@@ -232,25 +236,61 @@ pub fn instrument_task(
     let ring_channels = fifos::instantiate_fifos(interfaces, parent.as_mut(), name)?;
     rings::instantiate_rings(task, &rings, parent.as_mut(), &ring_channels)?;
     m_axi::add_m_axi_and_crossbars(parent.as_mut(), artifacts, connections)?;
-    if let (Some(plan), Some(module)) = (pipelines, &mut parent) {
-        plan.instantiate(module)?;
+    if let Some(module) = &mut parent {
+        if let Some(plan) = pipelines {
+            plan.instantiate(module)?;
+        }
+        if let TaskControl::Distributed(plan) = &control {
+            plan.instantiate_global(module, &is_done, &rings);
+        }
+        check_names(
+            &module.inner.signals,
+            retained,
+            |s| &s.name,
+            DuplicateSignal,
+        )?;
     }
-    match control {
-        TaskControl::Distributed(plan) => {
-            if let Some(module) = &mut parent {
-                plan.instantiate_global(module, &is_done, &rings)?;
-            }
-        }
-        TaskControl::Local { mut fsm, .. } => {
-            crate::program::apply_global_fsm(&mut fsm, &is_done)?;
-            artifacts.add_rtl(&fsm.inner.name, fsm.emit()?)?;
-        }
+    if let TaskControl::Local { mut fsm, .. } = control {
+        crate::program::apply_global_fsm(&mut fsm, &is_done)?;
+        check_names(&fsm.inner.ports, 0, |p| &p.name, DuplicatePort)?;
+        check_names(&fsm.inner.signals, 0, |s| &s.name, DuplicateSignal)?;
+        artifacts.add_rtl(&fsm.inner.name, fsm.emit()?)?;
     }
     if let Some(mut module) = parent {
         if top && state.top_instantiates_control_s_axi() {
             s_axi::instantiate_top_control_s_axi(name, task, &mut module)?;
         }
         artifacts.add_rtl(name, module.emit()?)?;
+    }
+    Ok(())
+}
+
+fn add_wire(module: &mut MutableModule, name: impl Into<String>, bits: u32) {
+    module
+        .inner
+        .signals
+        .push(Signal::new(name, Wire, Width::bits(bits)));
+}
+
+/// Controllers and pipelines append declarations directly in RTL order.
+/// Check each new name once, allowing repeated original HLS declarations
+/// and keeping port and storage names in separate namespaces.
+fn check_names<T>(
+    entries: &[T],
+    retained: usize,
+    name: impl Fn(&T) -> &str,
+    duplicate: fn(String) -> BuilderError,
+) -> Result<(), BuilderError> {
+    let mut seen = HashSet::with_capacity(entries.len());
+    let (original, added) = entries.split_at(retained);
+    seen.extend(original.iter().map(&name));
+    for name in added.iter().map(name) {
+        if name.is_empty() {
+            return Err(BuilderError::EmptyName);
+        }
+        if !seen.insert(name) {
+            return Err(duplicate(name.to_owned()));
+        }
     }
     Ok(())
 }
