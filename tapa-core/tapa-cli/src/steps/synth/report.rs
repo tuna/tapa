@@ -36,7 +36,6 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
 
-use indexmap::IndexMap;
 use serde::Serialize;
 use tapa_ir::{AiePartition, AieStreamKind, Area, ClockPeriod, Design, Resource, TaskLevel};
 use tapa_xilinx::tools::aie::pl_control::{INPUT_PLIO, OUTPUT_PLIO};
@@ -45,15 +44,13 @@ use tapa_xilinx::tools::aie::report::{AieReport, PlioDirection};
 use crate::error::{CliError, Result};
 use crate::steps::version::VERSION as TAPA_VERSION;
 
-use super::metrics::{effective_total_area, instantiated_children};
-
 /// Typed report schema mirroring the on-disk format.
 #[derive(Debug, Clone, Serialize)]
 struct Report<'a> {
     schema: &'a str,
     name: &'a str,
-    performance: Performance,
-    area: AreaSection,
+    performance: Performance<'a>,
+    area: AreaSection<'a>,
     #[serde(skip_serializing_if = "Option::is_none")]
     aie: Option<&'a AieSection>,
 }
@@ -86,43 +83,39 @@ enum MetricSource {
 }
 
 #[derive(Debug, Clone, Serialize)]
-struct Performance {
+struct Performance<'a> {
     source: MetricSource,
     /// Published as decimal nanoseconds; the schema is a document, so the
     /// reading stays the text a user recognizes.
     #[serde(serialize_with = "serialize_nanoseconds", rename = "clock_period")]
     clock: ClockPeriod,
     #[serde(skip_serializing_if = "Option::is_none")]
-    critical_path: Option<IndexMap<String, Self>>,
+    critical_path: Option<BTreeMap<&'a str, Self>>,
 }
 
-#[allow(
-    clippy::trivially_copy_pass_by_ref,
-    reason = "serde's serialize_with contract takes the field by reference"
-)]
 fn serialize_nanoseconds<S: serde::Serializer>(
-    clock: &ClockPeriod,
+    clock: impl std::fmt::Display,
     serializer: S,
 ) -> std::result::Result<S::Ok, S::Error> {
-    serializer.serialize_str(&clock.to_string())
+    serializer.collect_str(&clock)
 }
 
 /// The `area` section of a task's published report: where the numbers came
 /// from, the totals, and the per-child breakdown. [`tapa_ir::Area`] is the
 /// count model behind `total`.
 #[derive(Debug, Clone, Serialize)]
-struct AreaSection {
+struct AreaSection<'a> {
     source: MetricSource,
     #[serde(serialize_with = "serialize_area")]
     total: Option<Area>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    breakdown: Option<IndexMap<String, BreakdownEntry>>,
+    breakdown: Option<BTreeMap<&'a str, BreakdownEntry<'a>>>,
 }
 
 #[derive(Debug, Clone, Serialize)]
-struct BreakdownEntry {
+struct BreakdownEntry<'a> {
     count: usize,
-    area: AreaSection,
+    area: AreaSection<'a>,
 }
 
 /// Write `<work_dir>/report.{json,yaml}` for the design's top task.
@@ -170,41 +163,58 @@ pub(super) fn write_top_report(
 /// effective values are derived here: an upper task's clock is the maximum
 /// of its own estimate and all descendants, while an empty `total_area` is
 /// computed as `self_area` plus every child instance's effective total.
-fn build_task_report(
-    design: &Design,
+fn build_task_report<'a>(
+    design: &'a Design,
     task_name: &str,
-    task: &tapa_ir::Task,
-) -> Result<(Performance, AreaSection)> {
-    let area_source = if task.total_area.is_some() {
-        MetricSource::Synth
-    } else {
-        MetricSource::Hls
-    };
-
-    // Fold both sections over the same child reports. Unmeasured tasks
-    // contribute zero clock delay. Keep every child tied for the maximum.
-    let mut clock = task.clock_period.unwrap_or(ClockPeriod::ZERO);
-    let mut critical_path = IndexMap::new();
-    let mut breakdown = IndexMap::new();
-    for (name, count, child) in instantiated_children(design, task) {
-        let (performance, area) = build_task_report(design, name, child)?;
-        if performance.clock > clock {
-            critical_path.clear();
-            clock = performance.clock;
-        }
-        if performance.clock == clock {
-            critical_path.insert(name.to_owned(), performance);
-        }
-        breakdown.insert(name.to_owned(), BreakdownEntry { count, area });
-    }
-    let total = effective_total_area(
-        task_name,
-        task,
-        breakdown
-            .values()
-            .map(|entry| (entry.count, entry.area.total)),
-    )?;
+    task: &'a tapa_ir::Task,
+) -> Result<(Performance<'a>, AreaSection<'a>)> {
     let upper = task.level == TaskLevel::Upper;
+    let mut clock = task.clock_period.unwrap_or(ClockPeriod::ZERO);
+    let mut critical_path = BTreeMap::new();
+    let mut breakdown = BTreeMap::new();
+    if upper {
+        for (name, calls) in &task.tasks {
+            // Empty groups and externally provided children contribute no report.
+            let Some(child) = design.tasks.get(name).filter(|_| !calls.is_empty()) else {
+                continue;
+            };
+            let (performance, area) = build_task_report(design, name, child)?;
+            if performance.clock > clock {
+                critical_path.clear();
+                clock = performance.clock;
+            }
+            if performance.clock == clock {
+                critical_path.insert(name.as_str(), performance);
+            }
+            let count = calls.len();
+            breakdown.insert(name.as_str(), BreakdownEntry { count, area });
+        }
+    }
+
+    // A post-synthesis measurement wins. Without a local estimate the
+    // task is unannotated, even if its children have measurements.
+    let (source, total) = match (task.total_area, task.self_area) {
+        (Some(total), _) => (MetricSource::Synth, Some(total)),
+        (None, None) => (MetricSource::Hls, None),
+        (None, Some(mut total)) => {
+            for entry in breakdown.values() {
+                let Some(child) = entry.area.total else {
+                    continue;
+                };
+                let count = u64::try_from(entry.count).map_err(|error| {
+                    CliError::Report(format!(
+                        "task `{task_name}` has too many child instances: {error}"
+                    ))
+                })?;
+                total = total.checked_add_scaled(child, count).ok_or_else(|| {
+                    CliError::Report(format!(
+                        "area overflows while aggregating task `{task_name}`"
+                    ))
+                })?;
+            }
+            (MetricSource::Hls, Some(total))
+        }
+    };
 
     Ok((
         Performance {
@@ -213,7 +223,7 @@ fn build_task_report(
             critical_path: upper.then_some(critical_path),
         },
         AreaSection {
-            source: area_source,
+            source,
             total,
             breakdown: upper.then_some(breakdown),
         },

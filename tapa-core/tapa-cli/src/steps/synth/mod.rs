@@ -31,7 +31,6 @@ mod device_resolve;
 mod fixtures;
 mod hls_run;
 mod hls_sources;
-mod metrics;
 mod post_synth_util;
 pub(crate) mod report;
 pub(crate) mod rtl_codegen;

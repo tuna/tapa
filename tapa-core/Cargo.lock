@@ -638,8 +638,6 @@ checksum = "cc4e190f5d26ca7051642629da2c52fc03bde85a03197c99408dcd291734c855"
 dependencies = [
  "equivalent",
  "hashbrown",
- "serde",
- "serde_core",
 ]
 
 [[package]]
@@ -1298,7 +1296,6 @@ dependencies = [
  "env_logger",
  "flate2",
  "fs-err",
- "indexmap",
  "log",
  "path-slash",
  "rayon",
