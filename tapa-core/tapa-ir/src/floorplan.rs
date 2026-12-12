@@ -591,9 +591,9 @@ mod slot_path {
 // Usage is per slot. Keep the rectangle spelling on disk and reject
 // repeated keys even when two spellings designate the same coordinate.
 mod slot_usage {
-    use std::{collections::BTreeMap, fmt};
+    use std::collections::BTreeMap;
 
-    use serde::{de, Deserializer, Serializer};
+    use serde::{Deserializer, Serializer};
 
     use super::{Area, Coor, Slot};
 
@@ -605,28 +605,16 @@ mod slot_usage {
     }
 
     pub fn deserialize<'de, D: Deserializer<'de>>(de: D) -> Result<BTreeMap<Slot, Area>, D::Error> {
-        struct Usage;
-        impl<'de> de::Visitor<'de> for Usage {
-            type Value = BTreeMap<Slot, Area>;
-
-            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-                f.write_str("per-slot resource usage")
-            }
-
-            fn visit_map<M: de::MapAccess<'de>>(self, mut map: M) -> Result<Self::Value, M::Error> {
-                let mut usage = BTreeMap::new();
-                while let Some((region, area)) = map.next_entry::<Coor, Area>()? {
-                    let slot = region.atomic_slot().ok_or_else(|| {
-                        de::Error::custom(format!("usage key `{region}` is not an atomic slot"))
-                    })?;
-                    if usage.insert(slot, area).is_some() {
-                        return Err(de::Error::custom(format!("duplicate usage for `{region}`")));
-                    }
-                }
-                Ok(usage)
-            }
-        }
-        de.deserialize_map(Usage)
+        de.deserialize_map(crate::error::UniqueMap {
+            expected: "per-slot resource usage",
+            entries: BTreeMap::new(),
+            key: |region: Coor| {
+                region
+                    .atomic_slot()
+                    .ok_or_else(|| format!("usage key `{region}` is not an atomic slot"))
+            },
+            duplicate: |&(x, y)| format!("duplicate usage for `{}`", Coor::slot(x, y)),
+        })
     }
 }
 
@@ -702,6 +690,7 @@ pub struct FloorplanResult {
     /// that route: its entry here names only where its Tail storage lives, and
     /// `routes` is authoritative for where each Head/Body/Tail stage goes. Do
     /// not read a routed stream's entry as the placement of the whole channel.
+    #[serde(deserialize_with = "crate::error::named_map")]
     pub regions: BTreeMap<String, Coor>,
     /// One entry per pipelined channel.
     pub routes: Vec<PipelineRoute>,
@@ -972,6 +961,9 @@ mod tests {
         let json = serde_json::to_string(&result).expect("serialize");
         let back: FloorplanResult = serde_json::from_str(&json).expect("parse");
         assert_eq!(back, result, "the contract must survive a JSON round trip");
+        let duplicate = json.replace("Top/b", "Top/a");
+        let err = serde_json::from_str::<FloorplanResult>(&duplicate).unwrap_err();
+        assert!(err.to_string().contains("duplicate key `Top/a`"), "{err}");
         let mut wire = serde_json::to_value(&result).unwrap();
         wire["slot_usage"]["SLOT_X0Y0"] = wire["slot_usage"]["SLOT_X0Y0_TO_SLOT_X0Y0"].clone();
         let err = serde_json::from_value::<FloorplanResult>(wire).unwrap_err();

@@ -211,6 +211,7 @@ pub struct TaskGraph {
     #[serde(default)]
     pub cflags: Vec<String>,
     /// Task definitions keyed by task name.
+    #[serde(deserialize_with = "crate::error::named_map")]
     pub tasks: BTreeMap<String, Task>,
 }
 

@@ -82,10 +82,10 @@ pub struct Task {
     pub ports: Vec<Port>,
     /// Child task instantiations (upper tasks only).
     /// Maps task definition name → list of instantiations.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::error::named_map")]
     pub tasks: BTreeMap<String, Vec<TaskInstance>>,
     /// FIFO / interconnect definitions (upper tasks only).
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::error::named_map")]
     pub fifos: BTreeMap<String, InterconnectDefinition>,
     /// Achieved clock-period estimate, as HLS reported it. `None` until a
     /// synthesis step measures it — including for `synth: ignore` tasks,

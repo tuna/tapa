@@ -94,6 +94,7 @@ pub struct TaskInstance {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
     /// Arguments: maps child-port name → connection info.
+    #[serde(deserialize_with = "crate::error::named_map")]
     pub args: BTreeMap<String, Arg>,
     /// Bulk-synchronous step (can be negative for autorun tasks).
     #[serde(default)]

@@ -208,6 +208,27 @@ fn one_binding_cannot_name_two_declared_ports() {
 }
 
 #[test]
+fn repeated_graph_keys_cannot_overwrite_the_first_binding() {
+    let graph: serde_json::Value =
+        serde_json::from_str(&fixture("task-graph", "vadd.json")).unwrap();
+    let compact = graph.to_string();
+    for (path, key) in [
+        ("/tasks", "Add"),
+        ("/tasks/VecAdd/tasks", "Add"),
+        ("/tasks/VecAdd/fifos", "a_q"),
+        ("/tasks/VecAdd/tasks/Add/0/args", "a"),
+    ] {
+        let member = format!(r#""{key}":{}"#, graph.pointer(path).unwrap()[key]);
+        let raw = compact.replacen(&member, &format!("{member},{member}"), 1);
+        let error = TaskGraph::from_json(&raw).expect_err(path).to_string();
+        assert!(
+            error.contains(&format!("duplicate key `{key}`")),
+            "{path}: {error}"
+        );
+    }
+}
+
+#[test]
 fn channelized_mmap_port_deserializes() {
     let g = TaskGraph::from_json(&fixture("task-graph", "mmap_ports.json")).expect("parse");
     let top = &g.tasks["Top"];

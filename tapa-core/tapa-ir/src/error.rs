@@ -1,6 +1,10 @@
 //! Error types for task-graph parsing.
 
-use serde::de::DeserializeOwned;
+use std::collections::{btree_map::Entry, BTreeMap};
+use std::fmt;
+
+use serde::de::{self, DeserializeOwned};
+use serde::{Deserialize, Deserializer};
 
 /// Errors produced when parsing a task-graph payload.
 #[derive(Debug, thiserror::Error)]
@@ -61,4 +65,49 @@ pub fn parse_json<T: DeserializeOwned>(json: &str) -> Result<T, ParseError> {
     })?;
     de.end()?;
     Ok(value)
+}
+
+/// Detect duplicate keys while reading the original object. Both a JSON
+/// value and serde's default map would have kept only the last occurrence.
+pub struct UniqueMap<W, K, V> {
+    pub expected: &'static str,
+    pub entries: BTreeMap<K, V>,
+    pub key: fn(W) -> Result<K, String>,
+    pub duplicate: fn(&K) -> String,
+}
+
+impl<'de, W: Deserialize<'de>, K: Ord, V: Deserialize<'de>> de::Visitor<'de>
+    for UniqueMap<W, K, V>
+{
+    type Value = BTreeMap<K, V>;
+
+    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.expected)
+    }
+
+    fn visit_map<M: de::MapAccess<'de>>(mut self, mut map: M) -> Result<Self::Value, M::Error> {
+        while let Some(raw) = map.next_key()? {
+            let key = (self.key)(raw).map_err(de::Error::custom)?;
+            match self.entries.entry(key) {
+                Entry::Occupied(entry) => {
+                    return Err(de::Error::custom((self.duplicate)(entry.key())))
+                }
+                Entry::Vacant(entry) => {
+                    entry.insert(map.next_value()?);
+                }
+            }
+        }
+        Ok(self.entries)
+    }
+}
+
+pub fn named_map<'de, D: Deserializer<'de>, V: Deserialize<'de>>(
+    de: D,
+) -> Result<BTreeMap<String, V>, D::Error> {
+    de.deserialize_map(UniqueMap {
+        expected: "a map with unique names",
+        entries: BTreeMap::new(),
+        key: Ok,
+        duplicate: |name| format!("duplicate key `{name}`"),
+    })
 }
