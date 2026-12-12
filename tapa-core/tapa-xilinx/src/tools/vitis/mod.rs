@@ -1,6 +1,7 @@
 //! Direct `v++ --link` orchestration and implementation timing extraction.
 
 use crate::ToolValue;
+use std::collections::BTreeMap;
 
 use camino::{Utf8Path, Utf8PathBuf};
 use tapa_ir::ClockPeriod;
@@ -467,6 +468,49 @@ fn build_package_invocation(resolved: &ResolvedJob, xsa: &Utf8Path) -> ToolInvoc
     inv
 }
 
+/// A logical name shared by several arguments cannot be used in `sp`.
+///
+/// For example, v++ renames both memory `x[0]` and scalar `x_0`, leaving
+/// only the packaged physical port addressable by the linker. Physical port
+/// names also take precedence over argument names.
+fn memory_aliases(job: &VitisLinkJob) -> Result<BTreeMap<String, String>> {
+    let file = fs_err::File::open(&job.xo)?;
+    let mut archive = crate::open_archive(&file)?;
+    let mut aliases = BTreeMap::new();
+    let Some(index) = archive
+        .index_for_name("kernel.xml")
+        .or_else(|| archive.index_for_name(&format!("{}/kernel.xml", job.kernel_name)))
+    else {
+        return Ok(aliases);
+    };
+    let xml = std::io::read_to_string(archive.by_index(index)?)?;
+    let doc: super::KernelDocument = quick_xml::de::from_str(&xml)
+        .map_err(|error| XilinxError::VitisLink(format!("cannot parse XO kernel.xml: {error}")))?;
+    if doc.kernel.name != job.kernel_name {
+        return Ok(aliases);
+    }
+    let args = doc.kernel.args.args;
+    let mut counts = BTreeMap::new();
+    let ports = doc.kernel.ports.ports.iter().map(|port| &port.name);
+    for name in args.iter().map(|arg| &arg.name).chain(ports) {
+        *counts.entry(name).or_insert(0usize) += 1;
+    }
+    for arg in &args {
+        if arg.address_qualifier != 1 || counts[&arg.name] == 1 {
+            continue;
+        }
+        if let Some(previous) = aliases.insert(arg.name.clone(), arg.port.clone()) {
+            if previous != arg.port {
+                return link_error(format!(
+                    "kernel argument `{}` names both `{previous}` and `{}`",
+                    arg.name, arg.port
+                ));
+            }
+        }
+    }
+    Ok(aliases)
+}
+
 /// Run one link and return the routed kernel timing if implemented.
 pub fn run_vitis_link(runner: &dyn ToolRunner, job: &VitisLinkJob) -> Result<LinkOutput> {
     let mut resolved = ResolvedJob::new(job)?;
@@ -482,7 +526,13 @@ pub fn run_vitis_link(runner: &dyn ToolRunner, job: &VitisLinkJob) -> Result<Lin
     fs_err::create_dir_all(&job.work_dir)?;
     if let Some(config) = &job.connectivity_config {
         let text = fs_err::read_to_string(config)?;
-        let linked = crate::connectivity::vitis_link_config(&text);
+        let aliases = memory_aliases(job)?;
+        let linked = crate::connectivity::rewrite_vitis_sp(&text, |kernel, name| {
+            aliases
+                .get(name)
+                .filter(|_| kernel == job.kernel_name)
+                .map(String::as_str)
+        });
         if linked != text {
             let path = job.work_dir.join(LINK_CONFIG_NAME);
             fs_err::write(&path, linked)?;
@@ -608,7 +658,7 @@ mod tests {
             let xo = root.join("kernel.xo");
             let xdc = root.join("floorplan.xdc");
             let config = root.join("connectivity.ini");
-            fs_err::write(&xo, b"xo").expect("write XO");
+            crate::util::write_xo(&xo, &[]);
             fs_err::write(&xdc, b"xdc").expect("write XDC");
             fs_err::write(&config, b"config").expect("write config");
             let job = VitisLinkJob::builder()
@@ -1055,9 +1105,17 @@ packaged"
     fn link_respells_mmaps_channel_endpoints_for_vpp() {
         let fixture = Fixture::new();
         let config = fixture.job.connectivity_config.clone().expect("config");
+        let xml = include_str!("../../../testdata/slash/vadd-kernel.xml")
+            .replace("VecAdd", "Top")
+            .replace(r#"arg name="a""#, r#"arg name="chan_0""#)
+            .replace(r#"arg name="b""#, r#"arg name="m_axi_a""#)
+            .replace(r#"arg name="n""#, r#"arg name="chan_0""#);
+        crate::util::write_xo(&fixture.job.xo, &[("Top/kernel.xml", &xml)]);
         fs_err::write(
             &config,
-            "[connectivity]\nsp=Top.chan[1]:HBM[1]\nsp=Top.n:HBM[2]\n",
+            "[connectivity]\nsp=Top.chan[1]:HBM[1]\nsp=Top.n:HBM[2]\n\
+             sp=Top.chan[0]:DDR\nsp=Other.chan_0:DDR\nsp=Top.chan_0:DDR\n\
+             sp=Top.m_axi_a:LPDDR\nsp=Top.m_axi_c:DDR\n",
         )
         .expect("write config");
         let runner = MockToolRunner::new();
@@ -1075,7 +1133,9 @@ packaged"
         assert!(call.uploads.contains(&linked));
         assert_eq!(
             fs_err::read_to_string(&linked).expect("linked config"),
-            "[connectivity]\nsp=Top.chan_1:HBM[1]\nsp=Top.n:HBM[2]\n"
+            "[connectivity]\nsp=Top.chan_1:HBM[1]\nsp=Top.n:HBM[2]\n\
+             sp=Top.m_axi_a:DDR\nsp=Other.chan_0:DDR\nsp=Top.m_axi_a:DDR\n\
+             sp=Top.m_axi_b:LPDDR\nsp=Top.m_axi_c:DDR\n"
         );
     }
 

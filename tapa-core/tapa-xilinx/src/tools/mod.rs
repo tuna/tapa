@@ -8,7 +8,58 @@ pub mod vivado;
 use crate::error::{Result, XilinxError};
 use crate::runtime::process::{ToolInvocation, ToolOutput, ToolRunner};
 use camino::{Utf8Path, Utf8PathBuf};
+use serde::Deserialize;
 use vitis::timing::KernelTiming;
+
+/// Packaged `kernel.xml` declarations shared by the Vitis and SLASH linkers.
+#[derive(Debug, Deserialize)]
+struct KernelDocument {
+    kernel: KernelMetadata,
+}
+
+#[derive(Debug, Deserialize)]
+struct KernelMetadata {
+    #[serde(rename = "@name")]
+    name: String,
+    #[serde(rename = "@hwControlProtocol")]
+    hw_control_protocol: String,
+    ports: PortList,
+    args: ArgList,
+}
+
+#[derive(Debug, Deserialize)]
+struct PortList {
+    #[serde(rename = "port", default)]
+    ports: Vec<PhysicalPort>,
+}
+
+#[derive(Debug, Deserialize, PartialEq, Eq)]
+struct PhysicalPort {
+    #[serde(rename = "@name")]
+    name: String,
+    #[serde(rename = "@mode")]
+    mode: String,
+    #[serde(rename = "@dataWidth")]
+    data_width: u32,
+}
+
+#[derive(Debug, Deserialize)]
+struct ArgList {
+    #[serde(rename = "arg", default)]
+    args: Vec<KernelArgument>,
+}
+
+#[derive(Debug, Deserialize)]
+struct KernelArgument {
+    #[serde(rename = "@name")]
+    name: String,
+    #[serde(rename = "@addressQualifier")]
+    address_qualifier: u8,
+    #[serde(rename = "@port")]
+    port: String,
+    #[serde(rename = "@type")]
+    ctype: String,
+}
 
 /// A routed PL kernel measurement and the report it came from.
 #[derive(Debug, Clone, PartialEq)]

@@ -67,20 +67,30 @@ fn scan_ini(input: &str) -> impl Iterator<Item = (usize, Range<usize>, &str)> {
 /// other line is kept verbatim.
 #[must_use]
 pub fn vitis_link_config(input: &str) -> String {
+    rewrite_vitis_sp(input, |_, _| None)
+}
+
+pub(crate) fn rewrite_vitis_sp<'a>(
+    input: &str,
+    physical: impl Fn(&str, &str) -> Option<&'a str>,
+) -> String {
     let mut output = String::with_capacity(input.len());
     let mut cursor = 0;
-    // v++ owns diagnostics on the direct link path. Rewrite only recognized
-    // array endpoints and preserve unrecognized lines verbatim.
+    // v++ owns diagnostics on the direct link path. Preserve unrecognized lines.
     let mut in_connectivity = false;
     for (line, span, text) in scan_ini(input) {
         let Ok(Some((kernel, port, target))) = sp_endpoint(text, line, &mut in_connectivity) else {
             continue;
         };
-        let port = port.trim();
-        if port.contains('[') && is_port_name(port) {
+        let (kernel, port) = (kernel.trim(), port.trim());
+        if !is_port_name(port) {
+            continue;
+        }
+        let arg = tapa_ir::port::sanitize_array_name(port);
+        let linked = physical(kernel, &arg).unwrap_or(&arg);
+        if linked != port {
             output.push_str(&input[cursor..span.start]);
-            let port = tapa_ir::port::sanitize_array_name(port);
-            write!(output, "sp={}.{port}:{}", kernel.trim(), target.trim()).expect("write String");
+            write!(output, "sp={kernel}.{linked}:{}", target.trim()).expect("write String");
             cursor = span.end;
         }
     }

@@ -3,12 +3,12 @@
 use std::io::Read as _;
 
 use camino::Utf8Path;
-use serde::Deserialize;
 use tapa_protocol::{kernel_port_index, M_AXI_PREFIX};
 
 use crate::error::Result;
 use crate::platform::kernel_xml::{KernelXmlPort, PortCategory};
 
+use super::super::KernelDocument;
 use super::slash_error;
 
 #[derive(Debug)]
@@ -135,55 +135,6 @@ fn parse_kernel_xml(xml: &str) -> Result<PackageMetadata> {
         top_name: kernel.name,
         ports,
     })
-}
-
-#[derive(Debug, Deserialize)]
-struct KernelDocument {
-    kernel: KernelMetadata,
-}
-
-#[derive(Debug, Deserialize)]
-struct KernelMetadata {
-    #[serde(rename = "@name")]
-    name: String,
-    #[serde(rename = "@hwControlProtocol")]
-    hw_control_protocol: String,
-    ports: PortList,
-    args: ArgList,
-}
-
-#[derive(Debug, Deserialize)]
-struct PortList {
-    #[serde(rename = "port", default)]
-    ports: Vec<PhysicalPort>,
-}
-
-#[derive(Debug, Deserialize, PartialEq, Eq)]
-struct PhysicalPort {
-    #[serde(rename = "@name")]
-    name: String,
-    #[serde(rename = "@mode")]
-    mode: String,
-    #[serde(rename = "@dataWidth")]
-    data_width: u32,
-}
-
-#[derive(Debug, Deserialize)]
-struct ArgList {
-    #[serde(rename = "arg", default)]
-    args: Vec<KernelArgument>,
-}
-
-#[derive(Debug, Deserialize)]
-struct KernelArgument {
-    #[serde(rename = "@name")]
-    name: String,
-    #[serde(rename = "@addressQualifier")]
-    address_qualifier: u8,
-    #[serde(rename = "@port")]
-    port: String,
-    #[serde(rename = "@type")]
-    ctype: String,
 }
 
 #[cfg(test)]

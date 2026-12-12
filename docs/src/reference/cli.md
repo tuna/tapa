@@ -274,7 +274,10 @@ sp=Bandwidth.chan[1]:DDR[1]
 
 The same `sp=` file feeds floorplanning and hardware linking; `tapa link`
 passes it to `v++ --link` for U-series devices, spelling a `tapa::mmaps`
-channel such as `chan[0]` as the kernel argument `chan_0` that `v++` knows. On V80, write slashkit's own
+channel such as `chan[0]` as the kernel argument `chan_0`. If another argument
+or physical interface shares a memory argument’s name, TAPA passes the
+corresponding physical memory port from `kernel.xml` to `v++`. Keep using
+`chan[0]` in your config. On V80, write slashkit's own
 configuration instead (`nk=`, `sp=<instance>.m_axi_x:HBMn`, optional
 `[clock]`); see [Alveo V80 with SLASH](../howto/v80.md#the-slash-configuration).
 
