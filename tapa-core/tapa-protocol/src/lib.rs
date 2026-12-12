@@ -33,6 +33,10 @@ pub const HLS_FSM_STATE_PREFIX: &str = "ap_ST_fsm_state";
 
 // ── Stream port suffixes ────────────────────────────────────────────
 
+/// Default number of elements buffered by cosimulation at a host stream
+/// boundary. Top-level streams have no corresponding RTL FIFO.
+pub const COSIM_STREAM_DEPTH: u32 = 16;
+
 /// A stream pin as seen by the task. A data pin carries the full wire
 /// width, including any end-of-transmission bit. Handshakes use one bit.
 #[derive(Debug, Clone, Copy)]

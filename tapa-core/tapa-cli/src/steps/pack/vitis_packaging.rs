@@ -88,26 +88,9 @@ fn pack_aie_zip(
     let output = enforce_zip_suffix(args.output.as_ref());
     let arguments = crate::aie::arguments_json(&state.graph, partition)?;
     super::write_zip(&output, |zip, _| {
-        let opts = super::zip_entry_options();
-        super::add_zip_entry(
-            zip,
-            opts,
-            crate::state::work::FILE_NAME,
-            &crate::state::work::to_bytes(state)?,
-        )?;
-        super::add_zip_entry(
-            zip,
-            opts,
-            crate::aie::PACKAGE_LIBADF,
-            &fs_err::read(&libadf)?,
-        )?;
-        super::add_zip_entry(
-            zip,
-            opts,
-            crate::aie::PACKAGE_ARGUMENTS,
-            arguments.as_bytes(),
-        )?;
-        Ok(())
+        super::add_state_entry(zip, state)?;
+        super::add_zip_entry(zip, crate::aie::PACKAGE_LIBADF, &fs_err::read(&libadf)?)?;
+        super::add_zip_entry(zip, crate::aie::PACKAGE_ARGUMENTS, arguments.as_bytes())
     })?;
     log::info!("AI Engine graph, with no PL kernel: {}", output.display());
     Ok(())
@@ -133,8 +116,8 @@ pub fn package_prepared_vitis_rtl(
 
 /// Package SLASH directly from the prepared RTL, stopping Vivado after the
 /// IP-XACT core is saved rather than manufacturing an intermediate XO.
-pub(super) fn pack_slash(args: &PackArgs, ctx: &CliContext, state: &WorkState) -> Result<()> {
-    validate_slash_top(state)?;
+pub(super) fn pack_slash(args: &PackArgs, ctx: &CliContext, state: WorkState) -> Result<()> {
+    validate_slash_top(&state)?;
     let hdl_dir = ctx.work_dir.join("rtl");
     super::apply_pack_overlays(args, ctx, &hdl_dir)?;
     let output_path = enforce_zip_suffix(args.output.as_ref());
@@ -151,12 +134,12 @@ pub(super) fn pack_slash(args: &PackArgs, ctx: &CliContext, state: &WorkState) -
 /// to an XO merely because both flows share the IP-XACT Vivado helper.
 pub fn package_prepared_slash_zip(
     runner: &dyn ToolRunner,
-    state: &WorkState,
+    state: WorkState,
     rtl_dir: &Path,
     zip_path: &Path,
     report_work_dir: &Path,
 ) -> Result<Utf8PathBuf> {
-    validate_slash_top(state)?;
+    validate_slash_top(&state)?;
     if !rtl_dir.is_dir() {
         return Err(CliError::MissingState {
             name: "RTL directory (run `tapa synth` first)".into(),
@@ -179,8 +162,8 @@ pub fn package_prepared_slash_zip(
 
     let staging = tempfile::tempdir()?;
     let unused_xo = staging.path().join("unused.xo");
-    let partition = crate::aie::partition(state)?;
-    let inputs = prepare_package_inputs(state, partition.as_ref(), rtl_dir, &unused_xo, None)?;
+    let partition = crate::aie::partition(&state)?;
+    let inputs = prepare_package_inputs(&state, partition.as_ref(), rtl_dir, &unused_xo, None)?;
     let hls_data = emit_slash_hls_data(&inputs.kernel_xml)?;
     let kernel_xml = emit_kernel_xml(&inputs.kernel_xml)?;
     let ip_dir = staging.path().join("impl/ip");
@@ -284,21 +267,13 @@ fn write_slash_zip(
     hls_data: &str,
     kernel_xml: &str,
     work_dir: &Path,
-    state: &WorkState,
+    state: WorkState,
 ) -> Result<()> {
     super::write_zip(output_path, |zip, destination| {
-        let options = super::zip_entry_options();
-        super::add_dir_to_zip(zip, options, ip_dir, "impl/ip", destination)?;
-        super::add_zip_entry(zip, options, "hls_data.json", hls_data.as_bytes())?;
-        super::add_zip_entry(zip, options, "kernel.xml", kernel_xml.as_bytes())?;
-        super::add_zip_entry(
-            zip,
-            options,
-            "report.yaml",
-            &fs_err::read(work_dir.join("report.yaml"))?,
-        )?;
-        super::add_cosim_state_entry(zip, options, state)?;
-        Ok(())
+        super::add_dir_to_zip(zip, ip_dir, "impl/ip", destination)?;
+        super::add_zip_entry(zip, "hls_data.json", hls_data.as_bytes())?;
+        super::add_zip_entry(zip, "kernel.xml", kernel_xml.as_bytes())?;
+        super::add_cosim_entries(zip, work_dir, state)
     })
 }
 
@@ -1023,7 +998,7 @@ SOURCE=\"/home/tapa/execroot/_main/bazel-out/bin/tests/apps/vadd/vadd-xo.tapa/re
                 "{\"Args\":{}}\n",
                 "<root/>\n",
                 dir.path(),
-                &state,
+                state.clone(),
             )
         };
         pack().expect("write SLASH zip");
@@ -1089,12 +1064,12 @@ SOURCE=\"/home/tapa/execroot/_main/bazel-out/bin/tests/apps/vadd/vadd-xo.tapa/re
         stream.name = "input".into();
         stream.cat = tapa_ir::ArgCategory::Istream;
         state.graph.tasks.get_mut("Top").unwrap().ports.push(stream);
-        let error = pack_slash(&args, &ctx, &state).expect_err("host stream must fail");
+        let error = pack_slash(&args, &ctx, state.clone()).expect_err("host stream must fail");
         assert!(error.to_string().contains("host streams"), "{error}");
         assert!(error.to_string().contains("input"), "{error}");
 
         state.graph.tasks.get_mut("Top").unwrap().ports.clear();
-        let error = pack_slash(&args, &ctx, &state).expect_err("ap_ctrl_none must fail");
+        let error = pack_slash(&args, &ctx, state).expect_err("ap_ctrl_none must fail");
         assert!(error.to_string().contains("ap_ctrl_hs"), "{error}");
     }
 }

@@ -11,6 +11,7 @@ use quick_xml::events::Event;
 use quick_xml::Reader;
 use serde::{Deserialize, Deserializer};
 use std::collections::HashMap;
+use tapa_protocol::{AXI_ADDR_WIDTH, COSIM_STREAM_DEPTH};
 
 /// What the `<core target="...">` attribute says the binary was built for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -238,10 +239,6 @@ pub fn parse(xml: &str) -> Result<KernelXml> {
 
 /// Vitis writes 32-bit ports when it writes no width at all.
 const DEFAULT_DATA_WIDTH: u32 = 32;
-/// Vitis's own default AXI address width.
-const DEFAULT_ADDR_WIDTH: u32 = 64;
-/// Stream depth when the XML states none.
-const DEFAULT_STREAM_DEPTH: u32 = 16;
 
 fn platform_name(e: &quick_xml::events::BytesStart) -> String {
     for a in e.attributes().flatten() {
@@ -297,25 +294,23 @@ fn stream_depth<'de, D: Deserializer<'de>>(de: D) -> std::result::Result<Option<
 
 fn resolve_arg(arg: RawArg, ports: &HashMap<String, PortInfo>) -> Result<ArgSpec> {
     let port = ports.get(&arg.port);
+    // The bus declaration takes precedence. A pointer's size does not
+    // describe the width of the data it addresses.
+    let width = port
+        .and_then(|p| p.data_width)
+        .or(arg.data_width)
+        .unwrap_or(DEFAULT_DATA_WIDTH);
     let kind = match arg.qualifier {
         0 => ArgKind::Scalar {
             width: scalar_width(&arg)?,
         },
         1 => ArgKind::Mmap {
-            // Use the port's declared width first; `size` does not help
-            // here, being the 8-byte pointer.
-            data_width: port
-                .and_then(|p| p.data_width)
-                .or(arg.data_width)
-                .unwrap_or(DEFAULT_DATA_WIDTH),
-            addr_width: arg.addr_width.unwrap_or(DEFAULT_ADDR_WIDTH),
+            data_width: width,
+            addr_width: arg.addr_width.unwrap_or(AXI_ADDR_WIDTH),
         },
         4 => ArgKind::Stream {
-            width: port
-                .and_then(|p| p.data_width)
-                .or(arg.data_width)
-                .unwrap_or(DEFAULT_DATA_WIDTH),
-            depth: arg.depth.unwrap_or(DEFAULT_STREAM_DEPTH),
+            width,
+            depth: arg.depth.unwrap_or(COSIM_STREAM_DEPTH),
             dir: stream_dir(port, &arg.port),
             protocol: StreamProtocol::Axis,
         },
@@ -559,21 +554,16 @@ mod tests {
                 arg(&parsed, name).kind,
                 ArgKind::Mmap {
                     data_width: width,
-                    addr_width: DEFAULT_ADDR_WIDTH
+                    addr_width: AXI_ADDR_WIDTH
                 },
                 "mmap {name}"
             );
         }
         for (name, width, depth, dir) in [
             ("s", 128, 8, StreamDir::In),
-            ("t", 64, DEFAULT_STREAM_DEPTH, StreamDir::Out),
+            ("t", 64, COSIM_STREAM_DEPTH, StreamDir::Out),
             ("u", 128, 2, StreamDir::In),
-            (
-                "v",
-                DEFAULT_DATA_WIDTH,
-                DEFAULT_STREAM_DEPTH,
-                StreamDir::Out,
-            ),
+            ("v", DEFAULT_DATA_WIDTH, COSIM_STREAM_DEPTH, StreamDir::Out),
         ] {
             assert_eq!(
                 arg(&parsed, name).kind,

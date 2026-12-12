@@ -202,18 +202,14 @@ pub struct Port {
     /// remains the stream element width.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub aie_plio: Option<u32>,
-    /// FIFO depth (elements) a cosimulation should model for this stream
-    /// port. Stamped by `tapa pack` onto stream-category ports of the top
-    /// task in the archive's embedded state copy; `None` everywhere else,
-    /// including archives written before this field existed, which readers
-    /// must treat as the historical default of 16.
+    /// Cosimulation buffer depth in elements. HLS and SLASH ZIPs require
+    /// this on top-level stream ports. `tapa pack` fills missing values
+    /// in the archive only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stream_depth: Option<u32>,
-    /// AXI address width (bits) of this direct mmap (`mmap` / `async_mmap`)
-    /// port. Stamped by `tapa pack` onto direct-mmap ports of the top task
-    /// in the archive's embedded state copy; `None` everywhere else,
-    /// including archives written before this field existed, which readers
-    /// must treat as the historical default of 64.
+    /// AXI address width in bits. HLS and SLASH ZIPs require this on
+    /// top-level `mmap` and `async_mmap` ports. `tapa pack` fills missing
+    /// values in the archive only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mmap_addr_width: Option<u32>,
     /// An AI Engine task's `async_mmap` port: the PL tasks that serve it,

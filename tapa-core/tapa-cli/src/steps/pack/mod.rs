@@ -71,8 +71,8 @@ pub fn run(args: &PackArgs, ctx: &CliContext) -> Result<()> {
     // match is the dispatch site a new `Target` variant would break.
     match state.graph.target {
         Target::XilinxVitis => pack_vitis(args, ctx, &state),
-        Target::XilinxSlash => pack_slash(args, ctx, &state),
-        Target::XilinxHls => pack_hls_zip(args, ctx, &state),
+        Target::XilinxSlash => pack_slash(args, ctx, state),
+        Target::XilinxHls => pack_hls_zip(args, ctx, state),
     }
 }
 
@@ -138,41 +138,28 @@ pub(super) fn collect_hls_reports(
     Ok(files)
 }
 
-/// Add one stored entry to the archive under `name`. Entry-start
-/// failures name the entry (so an archive-structure problem reads
-/// differently from a payload copy problem), while copying `bytes`
-/// in propagates through the crate's plain `io::Error` conversion.
-fn add_zip_entry<W: std::io::Write + std::io::Seek>(
-    z: &mut zip::ZipWriter<W>,
-    opts: zip::write::FileOptions<'_, '_, ()>,
-    name: &str,
-    bytes: &[u8],
-) -> Result<()> {
+fn add_zip_entry(z: &mut PackageZip, name: &str, bytes: &[u8]) -> Result<()> {
     use std::io::Write as _;
 
+    let opts = zip::write::SimpleFileOptions::default()
+        .compression_method(zip::CompressionMethod::Deflated);
     z.start_file(name, opts)
         .map_err(|e| CliError::Archive(format!("cannot start zip entry `{name}`: {e}")))?;
     z.write_all(bytes)?;
     Ok(())
 }
 
-/// Add the state file, plus the cosim port metadata `frt-cosim`
-/// consumes: `frt-cosim` parses this entry back with the very
-/// `tapa_ir::WorkState` types written here, so the archive's compile
-/// metadata cannot drift from the work dir's — the stamp is a pure
-/// function of the persisted state, re-derived on every pack. The
-/// work-dir `tapa.json` itself is left untouched.
-fn add_cosim_state_entry<W: std::io::Write + std::io::Seek>(
-    z: &mut zip::ZipWriter<W>,
-    opts: zip::write::FileOptions<'_, '_, ()>,
-    state: &WorkState,
-) -> Result<()> {
-    add_zip_entry(
-        z,
-        opts,
-        work_io::FILE_NAME,
-        &work_io::to_bytes(&stamp_cosim_port_metadata(state))?,
-    )
+fn add_state_entry(z: &mut PackageZip, state: &WorkState) -> Result<()> {
+    add_zip_entry(z, work_io::FILE_NAME, &work_io::to_bytes(state)?)
+}
+
+/// SLASH requires the synthesis report. HLS includes it when available.
+fn add_cosim_entries(z: &mut PackageZip, work_dir: &Path, state: WorkState) -> Result<()> {
+    let report = work_dir.join("report.yaml");
+    if state.graph.target == Target::XilinxSlash || report.is_file() {
+        add_zip_entry(z, "report.yaml", &fs_err::read(report)?)?;
+    }
+    add_state_entry(z, &stamp_cosim_port_metadata(state))
 }
 
 const ZIP_STAGING_PREFIX: &str = ".tapa-pack-";
@@ -242,20 +229,9 @@ fn write_zip(
     Ok(())
 }
 
-/// The options every archive entry in a pack zip uses.
-fn zip_entry_options() -> zip::write::FileOptions<'static, 'static, ()> {
-    zip::write::FileOptions::default().compression_method(zip::CompressionMethod::Deflated)
-}
-
 /// Every file under `dir`, sorted by path, added under the archive's
 /// `<prefix>/` tree.
-fn add_dir_to_zip(
-    z: &mut PackageZip,
-    opts: zip::write::FileOptions<'_, '_, ()>,
-    dir: &Path,
-    prefix: &str,
-    destination: &Path,
-) -> Result<()> {
+fn add_dir_to_zip(z: &mut PackageZip, dir: &Path, prefix: &str, destination: &Path) -> Result<()> {
     let mut files: Vec<PathBuf> = Vec::new();
     for entry in walkdir::WalkDir::new(dir)
         .into_iter()
@@ -281,21 +257,13 @@ fn add_dir_to_zip(
             ))
         })?;
         let name = format!("{prefix}/{}", rel.to_slash_lossy());
-        add_zip_entry(z, opts, &name, &fs_err::read(file)?)?;
+        add_zip_entry(z, &name, &fs_err::read(file)?)?;
     }
     Ok(())
 }
 
-/// Package the `xilinx-hls` target. Bundles the synthesized RTL tree
-/// under `rtl/`, every HLS
-/// `_csynth.rpt` under `report/` (with timestamp redaction so the
-/// archive is reproducible), the TAPA report yaml at the archive root
-/// when the synth step emitted one, plus a copy of the `tapa.json` state
-/// file carrying the compile context, stamped with the cosim port
-/// metadata `frt-cosim` reads (the work-dir file itself stays verbatim;
-/// see [`cosim_metadata`]). Output defaults to `work.zip` in the caller's
-/// CWD and is always normalized to a `.zip` suffix.
-fn pack_hls_zip(args: &PackArgs, ctx: &CliContext, state: &WorkState) -> Result<()> {
+/// Bundle the RTL tree, cosim inputs and timestamp-redacted HLS reports.
+fn pack_hls_zip(args: &PackArgs, ctx: &CliContext, state: WorkState) -> Result<()> {
     let work_dir = ctx.work_dir.as_path();
     let rtl_dir = work_dir.join("rtl");
     if !rtl_dir.is_dir() {
@@ -308,31 +276,16 @@ fn pack_hls_zip(args: &PackArgs, ctx: &CliContext, state: &WorkState) -> Result<
     let output_path = enforce_zip_suffix(args.output.as_ref());
     let rtl_dir = fs_err::canonicalize(rtl_dir)?;
     write_zip(&output_path, |z, destination| {
-        let opts = zip_entry_options();
+        add_dir_to_zip(z, &rtl_dir, "rtl", destination)?;
+        add_cosim_entries(z, work_dir, state)?;
 
-        add_dir_to_zip(z, opts, &rtl_dir, "rtl", destination)?;
-
-        // Include the TAPA report at archive root when synth emitted it.
-        // Its absence does not make an otherwise complete RTL archive
-        // invalid.
-        let report_yaml = work_dir.join("report.yaml");
-        if report_yaml.is_file() {
-            add_zip_entry(z, opts, "report.yaml", &fs_err::read(&report_yaml)?)?;
-        }
-
-        add_cosim_state_entry(z, opts, state)?;
-
-        // Store the curated per-task HLS `_csynth.rpt` files under
-        // `report/<task>/<file>` and replace the per-run `Date:` line with the fixed
-        // 1980-01-01 stamp so re-running HLS produces a byte-identical
-        // archive (the same redaction `program.pack_xo` applies to xo).
         let rpt_files = collect_hls_reports(work_dir, |path| {
             path.file_name()
                 .and_then(|s| s.to_str())
                 .is_some_and(|n| n.ends_with("_csynth.rpt"))
         })?;
         for (rpt, name) in &rpt_files {
-            add_zip_entry(z, opts, name, &redact_rpt(&fs_err::read(rpt)?))?;
+            add_zip_entry(z, name, &redact_rpt(&fs_err::read(rpt)?))?;
         }
 
         Ok(())

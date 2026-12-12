@@ -313,7 +313,7 @@ fn package_candidate(
             packaged.floorplan = Some(floorplan.clone());
             package_prepared_slash_zip(
                 runner,
-                &packaged,
+                packaged,
                 &paths.rtl,
                 &paths.package.join(format!("{}.zip", state.graph.top)),
                 report_work_dir,
@@ -1018,7 +1018,15 @@ ap_clk              0.400        0.000
                 .expect("impl/ip/component.xml"),
         );
         drop(archive.by_name("hls_data.json").expect("hls_data.json"));
-        drop(archive.by_name("tapa.json").expect("tapa.json"));
+        let mut packed = Vec::new();
+        std::io::Read::read_to_end(
+            &mut archive.by_name("tapa.json").expect("tapa.json"),
+            &mut packed,
+        )
+        .expect("read state");
+        assert!(state.floorplan.is_none());
+        state.floorplan = Some(floorplan());
+        assert_eq!(packed, crate::state::work::to_bytes(&state).unwrap());
     }
 
     #[test]
