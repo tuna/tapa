@@ -69,8 +69,8 @@ std::vector<TaskParameter> TaskParameters(const clang::FunctionDecl* def) {
     auto& formal = parameters.emplace_back();
     formal.name = TaskPortName(param);
     formal.kind = ClassifyTapaType(param);
-    if (IsStreamArrayPort(formal.kind) || formal.kind == TapaKind::kMmaps)
-      formal.bindings = ArraySize(param);
+    if (IsStreamArrayPort(formal.kind) || IsMmapArray(formal.kind))
+      formal.channels = ArraySize(param);
   }
   return parameters;
 }

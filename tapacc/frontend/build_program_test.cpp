@@ -10,7 +10,10 @@
 
 #include "classify.h"
 #include "codegen/tree_pipeline.h"
+#include "codegen/tree_writer.h"
 #include "program.h"
+#include "program_builder.h"
+#include "tapa_stub_decls.h"
 
 namespace tapa::cc {
 namespace {
@@ -54,6 +57,33 @@ TEST(BuildProgram, TopAndTaskSet) {
   EXPECT_EQ(b.builder.FindTask("Add")->level, TaskLevel::kLower);
   EXPECT_EQ(b.builder.FindTask("Mmap2Stream")->level, TaskLevel::kLower);
   EXPECT_EQ(b.builder.FindTask("Nope"), nullptr);
+}
+
+TEST(BuildProgram, KernelArgumentIdsFitBeforeArrayExpansion) {
+  // Stop at the merge. These signatures reach the final ID without
+  // constructing the billions of channel names the next pass would need.
+  const auto check = [](SynthTarget flow, const std::string& extra, bool fits) {
+    const auto parsed = ParseProbe(
+        "void Read([[tapa::frame(4)]] tapa::istream<int>& in) {}"
+        "void probe(tapa::hmap<int, 2147483647, 1> h, "
+        "tapa::mmaps<int, 2147483646> m, "
+        "tapa::istreams<int, 2>& pair, tapa::istream<int>& in" +
+        extra + ") { tapa::task().invoke(Read, in); }");
+    ProgramBuilder builder("probe", flow, {testing::TempDir(), {"input.cc"}});
+    builder.IndexTu(parsed.ast->getASTContext(), {});
+    EXPECT_EQ(builder.MergeAndDiscover(), fits) << extra;
+    if (!fits) {
+      ASSERT_EQ(builder.errors().size(), 1u);
+      EXPECT_NE(builder.errors().front().find("kernel arguments"),
+                std::string::npos)
+          << builder.errors().front();
+    }
+  };
+  check(SynthTarget::kXilinxHls, "", true);
+  check(SynthTarget::kXilinxHls, ", int n", false);
+  check(SynthTarget::kXilinxVitis, "", false);  // The ring appends three IDs.
+  check(SynthTarget::kXilinxSlash, ", tapa::mmaps<int, 0> empty", true);
+  check(SynthTarget::kXilinxSlash, ", tapa::istreams<int, 0>& empty", false);
 }
 
 TEST(BuildProgram, TopPorts) {

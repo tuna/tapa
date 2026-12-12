@@ -614,6 +614,23 @@ bool ProgramBuilder::ResolveHierarchy(const std::string& top_key,
       if (IsSingleStreamPort(param.kind) && !param.ring) param.ring = 4;
     }
   }
+
+  // Check the complete argument span before expanding any channel names.
+  // kernel.xml gives even a zero-channel port one ID. An empty mmaps
+  // contributes no ports at all. Each ring appends three more registers.
+  const bool xml = default_target_ == SynthTarget::kXilinxVitis ||
+                   default_target_ == SynthTarget::kXilinxSlash;
+  uint64_t count = 0;
+  for (const auto& param : top.parameters) {
+    count += param.channels;
+    if (xml && !param.channels && param.kind != TapaKind::kMmaps) ++count;
+    if (xml && param.ring) count += 3;
+  }
+  if (count > (uint64_t{1} << 32)) {
+    Fail("top task '" + top.name + "' needs " + std::to_string(count) +
+         " kernel arguments; their zero-based IDs must fit in 32 bits");
+    return false;
+  }
   return true;
 }
 

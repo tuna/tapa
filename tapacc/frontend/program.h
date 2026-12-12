@@ -35,7 +35,7 @@ enum class SynthTarget {
 struct TaskParameter {
   std::string name;
   TapaKind kind;
-  uint32_t bindings = 1;  // One per channel of streams and mmaps arrays.
+  uint32_t channels = 1;  // Stream lanes or memory regions, including hmap.
   std::optional<uint32_t> frame;  // Explicit [[tapa::frame(N)]] stream.
   std::optional<uint32_t> ring;   // Slots on a Vitis top, including defaults.
 };

@@ -125,6 +125,9 @@ terminate on program completion.
   leaf-task-only.
 - For the `xilinx-vitis` target (the default) and `xilinx-slash`, the
   top-level task must be an upper-level task — it cannot be a leaf task.
+- The top kernel uses 32-bit argument IDs, so it can have at most
+  `2^32` arguments after expanding stream lanes and memory regions and
+  adding three registers per Vitis frame ring.
 - Leaf templated tasks (template functions that compute directly) are
   supported. An explicit specialization (`template <> void Scale<2>(...)
   {...}`) is a task of its own, leaf or upper, whether or not the primary

@@ -433,7 +433,7 @@ void BindPort(UpperTaskContext& uc, Instance& instance,
     const TapaKind channel =
         array ? (input ? TapaKind::kIStream : TapaKind::kOStream) : kind;
     auto& positions = input ? uc.istreams_pos : uc.ostreams_pos;
-    for (uint32_t i = 0; i < param.bindings; ++i) {
+    for (uint32_t i = 0; i < param.channels; ++i) {
       const std::string element = next(positions);
       uc.MarkEndpoint(element, input, endpoint, loc);
       instance.args[array ? ArrayNameAt(port, i) : port] =
@@ -459,7 +459,7 @@ void BindPort(UpperTaskContext& uc, Instance& instance,
     if (kind == TapaKind::kHmap) {
       instance.args[port] = Arg::Named(name, TapaKind::kMmap);
     } else {
-      for (uint32_t i = 0; i < param.bindings; ++i) {
+      for (uint32_t i = 0; i < param.channels; ++i) {
         instance.args[ArrayNameAt(port, i)] =
             Arg::Named(ArrayNameAt(name, i), TapaKind::kMmap);
       }
