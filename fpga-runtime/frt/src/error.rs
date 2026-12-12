@@ -2,6 +2,11 @@ use std::path::PathBuf;
 
 #[derive(Debug, thiserror::Error)]
 pub enum FrtError {
+    #[error("cannot {action} while the {kernel} kernel is running")]
+    Busy {
+        action: &'static str,
+        kernel: &'static str,
+    },
     #[error("VRT error: {0}")]
     Vrt(String),
     #[error("no device found for {path}")]

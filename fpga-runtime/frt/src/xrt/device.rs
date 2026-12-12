@@ -1,7 +1,4 @@
-use super::api::{
-    api, check, Api, Handle, Owned, RUN_ABORT, RUN_COMPLETED, RUN_ERROR, RUN_NORESPONSE,
-    RUN_SKCRASHED, RUN_SKERROR, RUN_TIMEOUT, SYNC_FROM_DEVICE, SYNC_TO_DEVICE,
-};
+use super::api::{api, check, Api, Handle, Owned, RUN_COMPLETED, SYNC_FROM_DEVICE, SYNC_TO_DEVICE};
 use super::metadata::{
     extract_embedded_xml, extract_platform_vbnv, parse_aie_graph, AieGraph, AieRtp,
 };
@@ -67,7 +64,6 @@ pub struct XrtDevice {
     /// `read_from_device` came during a run: `finish` copies back.
     readback_scheduled: bool,
     execution_state: ExecutionState,
-    compute_ns: u64,
 }
 
 /// Sets each runtime parameter of the graph to the low bytes of the scalar
@@ -152,16 +148,6 @@ pub(super) fn load_xclbin(api: &Api, xclbin_path: &Path) -> Result<(Arc<Owned>, 
     Ok((Arc::new(device), uuid))
 }
 
-/// Whether an `ert_cmd_state` is a terminal failure rather than a pending
-/// state or successful completion. ERT assigns SUBMITTED a value above the
-/// terminal errors, so range comparisons are not a valid state classifier.
-fn is_run_error(state: c_int) -> bool {
-    matches!(
-        state,
-        RUN_ERROR | RUN_ABORT | RUN_TIMEOUT | RUN_NORESPONSE | RUN_SKERROR | RUN_SKCRASHED
-    )
-}
-
 impl XrtDevice {
     pub fn open(xclbin_path: &Path, bytes: &[u8]) -> Result<Self> {
         let xml = extract_embedded_xml(bytes)?;
@@ -196,7 +182,6 @@ impl XrtDevice {
             rings: Vec::with_capacity(ring_args.len()),
             readback_scheduled: false,
             execution_state: ExecutionState::Idle,
-            compute_ns: 0,
         };
         let mut hidden = HashSet::new();
         for (arg, registers) in ring_args {
@@ -295,6 +280,27 @@ impl XrtDevice {
         // SAFETY: live graph handle.
         let rc = unsafe { (self.api.graph_reset)(handle) };
         check(rc, "reset the AI Engine graph after a kernel failure")
+    }
+
+    /// Observe the PL and host transfers together. Retire the graph and
+    /// latch the duration once, whether the host polls or waits.
+    fn advance(&mut self, wait: bool) -> Result<bool> {
+        let ExecutionState::Running(start) = self.execution_state else {
+            return Ok(matches!(self.execution_state, ExecutionState::Finished(_)));
+        };
+        let Some(state) = rings::run_status(self.api, self.run.raw(), &mut self.rings, wait)?
+        else {
+            return Ok(false);
+        };
+        self.execution_state = ExecutionState::Finished(elapsed_ns(start));
+        if state != RUN_COMPLETED {
+            self.abort_graph()?;
+            return Err(FrtError::Xrt(format!(
+                "the kernel run failed in state {state}"
+            )));
+        }
+        self.stop_graph()?;
+        Ok(true)
     }
 
     /// Copies every buffer the kernel writes back to the host.
@@ -493,6 +499,8 @@ impl Device for XrtDevice {
     }
 
     fn set_buffer_arg(&mut self, index: u32, host: HostBuffer) -> Result<()> {
+        self.execution_state
+            .ensure_not_running("change a buffer", "XRT")?;
         mmap_name(&self.args, index, self.ring(index).is_some())?;
         let (ptr, bytes) = host.raw_parts();
         let arg = c_int::try_from(index)
@@ -552,6 +560,8 @@ impl Device for XrtDevice {
     }
 
     fn write_to_device(&mut self) -> Result<()> {
+        self.execution_state
+            .ensure_not_running("upload buffers", "XRT")?;
         for (index, binding) in &self.buffers {
             let Some((ptr, bytes)) = binding.host.upload() else {
                 continue;
@@ -579,6 +589,8 @@ impl Device for XrtDevice {
     }
 
     fn exec(&mut self) -> Result<()> {
+        self.execution_state
+            .ensure_not_running("start the kernel again", "XRT")?;
         let mut values = HashMap::new();
         for arg in &self.args {
             match arg.kind {
@@ -641,22 +653,7 @@ impl Device for XrtDevice {
     }
 
     fn finish(&mut self) -> Result<()> {
-        if let ExecutionState::Running(start) = self.execution_state {
-            // SAFETY: live run handle.
-            let state = unsafe { (self.api.run_wait)(self.run.raw()) };
-            self.compute_ns = elapsed_ns(start);
-            self.execution_state = ExecutionState::Finished;
-            if state != RUN_COMPLETED {
-                self.abort_graph()?;
-                return Err(FrtError::Xrt(format!(
-                    "the kernel run ended in state {state}, not completed"
-                )));
-            }
-            self.stop_graph()?;
-        }
-        for ring in &mut self.rings {
-            ring.deliver_all()?;
-        }
+        self.advance(true)?;
         if std::mem::take(&mut self.readback_scheduled) {
             self.copy_back()?;
         }
@@ -664,47 +661,16 @@ impl Device for XrtDevice {
     }
 
     fn kill(&mut self) -> Result<()> {
-        self.execution_state = ExecutionState::Finished;
+        self.execution_state = ExecutionState::Finished(self.compute_ns());
         self.abort_graph()
     }
 
     fn is_finished(&mut self) -> Result<bool> {
-        if let Some(error) = self.rings.iter_mut().find_map(XrtRing::failure) {
-            return Err(error);
-        }
-        let ExecutionState::Running(start) = self.execution_state else {
-            return Ok(matches!(self.execution_state, ExecutionState::Finished));
-        };
-        // SAFETY: live run handle.
-        let state = unsafe { (self.api.run_state)(self.run.raw()) };
-        if state == RUN_COMPLETED {
-            // Done once the host has every output frame; it takes them on
-            // this thread, between these polls.
-            for ring in &self.rings {
-                if !ring.delivered()? {
-                    return Ok(false);
-                }
-            }
-            self.compute_ns = elapsed_ns(start);
-            self.execution_state = ExecutionState::Finished;
-            self.stop_graph()?;
-            return Ok(true);
-        }
-        if is_run_error(state) {
-            self.compute_ns = elapsed_ns(start);
-            self.execution_state = ExecutionState::Finished;
-            self.abort_graph()?;
-            return Err(FrtError::Xrt(format!(
-                "the kernel run failed in state {state}"
-            )));
-        }
-        // SUBMITTED (7) and any other nonterminal state is still pending;
-        // the numeric ERT values do not form a pending/completed/error order.
-        Ok(false)
+        self.advance(false)
     }
 
     fn compute_ns(&self) -> u64 {
-        self.compute_ns
+        self.execution_state.compute_ns()
     }
 }
 
@@ -759,8 +725,7 @@ fn current_username() -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{emulation_mode_env_value, is_run_error, va_scalar, VaScalar};
-    use crate::xrt::api::RUN_COMPLETED;
+    use super::{emulation_mode_env_value, va_scalar, VaScalar};
     use frt_cosim::metadata::kernel_xml::XclbinTarget;
 
     /// An empty `std::vector` passed as an mmap: the kernel's argument
@@ -795,7 +760,6 @@ mod tests {
             rings: Vec::new(),
             readback_scheduled: false,
             execution_state: ExecutionState::Idle,
-            compute_ns: 0,
         };
         // Invalid slots must fail before the first driver call.
         device
@@ -816,8 +780,18 @@ mod tests {
             .expect("bind an empty buffer");
         device.write_to_device().expect("upload");
         device.exec().expect("exec");
+        // A second launch must not overwrite the run or release its buffer.
+        let launched = fake.calls();
+        device.exec().expect_err("overlapping launch");
+        device.set_buffer_arg(0, empty()).expect_err("live buffer");
+        device.write_to_device().expect_err("live upload");
+        assert_eq!(fake.calls(), launched);
         device.read_from_device().expect("schedule readback");
         device.finish().expect("finish");
+        device.exec().expect("next launch");
+        assert_eq!(device.compute_ns(), 0);
+        assert!(device.is_finished().expect("poll"));
+        device.finish().expect("finish after poll");
         let calls = fake.calls();
         assert!(calls.contains(&"bo_alloc 4096".to_owned()), "{calls:?}");
         for transfer in ["bo_alloc_user_ptr", "bo_write", "bo_read", "bo_sync"] {
@@ -836,15 +810,6 @@ mod tests {
             Some("sw_emu")
         );
         assert_eq!(emulation_mode_env_value(XclbinTarget::Flat), None);
-    }
-
-    #[test]
-    fn submitted_is_pending_not_an_error() {
-        assert!(!is_run_error(7));
-        assert!(!is_run_error(RUN_COMPLETED));
-        for state in [5, 6, 8, 9, 10, 11] {
-            assert!(is_run_error(state), "state {state} must be an error");
-        }
     }
 
     /// `xrtRunSetArg` is variadic and reads each scalar by the type the

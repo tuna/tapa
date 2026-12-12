@@ -15,25 +15,11 @@ const CTRL_DONE: u32 = 1 << 1;
 const FINISH_TIMEOUT: Duration = Duration::from_secs(60);
 const FINISH_POLL: Duration = Duration::from_millis(1);
 
-impl ExecutionState {
-    /// Control-channel mutations are rejected while the kernel runs.
-    fn ensure_not_running(self, action: &str, kernel: &str) -> Result<()> {
-        if matches!(self, Self::Running(_)) {
-            Err(FrtError::Vrt(format!(
-                "cannot {action} while the {kernel} kernel is running"
-            )))
-        } else {
-            Ok(())
-        }
-    }
-}
-
 /// Register bindings and the lifecycle shared by the board and simulator.
 pub(super) struct Control {
     kernel: Kernel,
     scalars: BTreeMap<u32, u64>,
     pub(super) state: ExecutionState,
-    compute_ns: u64,
 }
 
 impl Control {
@@ -42,7 +28,6 @@ impl Control {
             kernel,
             scalars: BTreeMap::new(),
             state: ExecutionState::Idle,
-            compute_ns: 0,
         }
     }
 
@@ -141,24 +126,19 @@ impl<B: Backend> Device for B {
         }
         // START can reach the kernel before a BAR sync or a simulator
         // reply fails. Keep the bindings live until DONE in either case.
-        let control = self.control_mut();
-        control.compute_ns = 0;
-        control.state = ExecutionState::Running(Instant::now());
-        let address = control.kernel.base_address;
-        self.ctrl_write(address, CTRL_START)
+        self.control_mut().state = ExecutionState::Running(Instant::now());
+        self.ctrl_write(self.control().kernel.base_address, CTRL_START)
     }
 
     /// The DONE bit, latching the compute time on the running→finished edge.
     fn is_finished(&mut self) -> Result<bool> {
         let ExecutionState::Running(started) = self.control().state else {
-            return Ok(matches!(self.control().state, ExecutionState::Finished));
+            return Ok(matches!(self.control().state, ExecutionState::Finished(_)));
         };
         if self.ctrl_read(self.control().kernel.base_address)? & CTRL_DONE == 0 {
             return Ok(false);
         }
-        let control = self.control_mut();
-        control.compute_ns = elapsed_ns(started);
-        control.state = ExecutionState::Finished;
+        self.control_mut().state = ExecutionState::Finished(elapsed_ns(started));
         Ok(true)
     }
 
@@ -192,6 +172,6 @@ impl<B: Backend> Device for B {
     }
 
     fn compute_ns(&self) -> u64 {
-        self.control().compute_ns
+        self.control().state.compute_ns()
     }
 }

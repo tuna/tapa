@@ -19,7 +19,10 @@ use std::thread::JoinHandle;
 
 use frt_cosim::metadata::{args_by_name, ArgKind, ArgSpec};
 
-use super::api::{check, Api, Handle, Owned, SYNC_FROM_DEVICE, SYNC_TO_DEVICE};
+use super::api::{
+    check, Api, Handle, Owned, RUN_ABORT, RUN_COMPLETED, RUN_ERROR, RUN_NORESPONSE, RUN_SKCRASHED,
+    RUN_SKERROR, RUN_TIMEOUT, SYNC_FROM_DEVICE, SYNC_TO_DEVICE,
+};
 use crate::error::{FrtError, Result};
 use crate::host_frames::{FrameQueue, POLL};
 use crate::ring::{RingAccess, RingLayout, RingPump};
@@ -218,24 +221,12 @@ impl XrtRing {
     }
 
     /// Whether every output frame the kernel has written reached the host.
-    pub(super) fn delivered(&self) -> Result<bool> {
+    fn delivered(&self) -> Result<bool> {
         self.pump.delivered(self.access.as_ref())
     }
 
-    /// Waits until [`Self::delivered`], or fails with why the pump stopped
-    /// first: the frames it has not delivered will not come.
-    pub(super) fn deliver_all(&mut self) -> Result<()> {
-        while !self.delivered()? {
-            if let Some(error) = self.failure() {
-                return Err(error);
-            }
-            std::thread::sleep(POLL);
-        }
-        Ok(())
-    }
-
     /// Why the pump stopped, if it did.
-    pub(super) fn failure(&mut self) -> Option<FrtError> {
+    fn failure(&mut self) -> Option<FrtError> {
         if !self.thread.as_ref().is_some_and(JoinHandle::is_finished) {
             return None;
         }
@@ -275,11 +266,68 @@ pub(super) fn start_run(api: &Api, run: Handle, rings: &[XrtRing]) -> Result<()>
     check(unsafe { (api.run_start)(run) }, "start the kernel")
 }
 
+/// Whether an `ert_cmd_state` is a terminal failure rather than a pending
+/// state or successful completion. ERT assigns SUBMITTED a value above the
+/// terminal errors, so range comparisons are not a valid state classifier.
+fn is_run_error(state: c_int) -> bool {
+    matches!(
+        state,
+        RUN_ERROR | RUN_ABORT | RUN_TIMEOUT | RUN_NORESPONSE | RUN_SKERROR | RUN_SKCRASHED
+    )
+}
+
+/// The terminal status after all outputs reach the host. A failed pump
+/// can leave the kernel blocked on a stream, so only wait inside XRT
+/// when the run does not depend on pumps.
+pub(super) fn run_status(
+    api: &Api,
+    run: Handle,
+    rings: &mut [XrtRing],
+    wait: bool,
+) -> Result<Option<c_int>> {
+    if wait && rings.is_empty() {
+        // SAFETY: live run handle.
+        return Ok(Some(unsafe { (api.run_wait)(run) }));
+    }
+    loop {
+        if let Some(error) = rings.iter_mut().find_map(XrtRing::failure) {
+            return Err(error);
+        }
+        // SAFETY: live run handle.
+        let state = unsafe { (api.run_state)(run) };
+        if is_run_error(state) {
+            return Ok(Some(state));
+        }
+        if state == RUN_COMPLETED {
+            let mut delivered = true;
+            for ring in &*rings {
+                delivered &= ring.delivered()?;
+            }
+            if delivered {
+                return Ok(Some(state));
+            }
+        }
+        if !wait {
+            return Ok(None);
+        }
+        std::thread::sleep(POLL);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::xrt::fake::{Fake, API};
     use frt_shm::SharedMemoryQueue;
+
+    #[test]
+    fn submitted_is_pending_not_an_error() {
+        assert!(!is_run_error(7));
+        assert!(!is_run_error(RUN_COMPLETED));
+        for state in [5, 6, 8, 9, 10, 11] {
+            assert!(is_run_error(state), "state {state} must be an error");
+        }
+    }
 
     fn open(fake: &'static Fake, api: &'static Api) -> Result<XrtRing> {
         let name = "out";
@@ -337,6 +385,14 @@ mod tests {
     /// why instead of waiting for them.
     #[test]
     fn delivery_fails_with_the_error_that_stopped_the_pump() {
+        // A blocked kernel cannot finish after its consumer has failed.
+        unsafe extern "C" fn pending(_: Handle) -> c_int {
+            7 // SUBMITTED
+        }
+        static BLOCKED: Api = Api {
+            run_state: pending,
+            ..API
+        };
         let fake = Fake::leak();
         let mut ring = open(fake, &API).expect("open");
         let (base, address) = (ring.access.base, ring.access.address);
@@ -349,12 +405,13 @@ mod tests {
         ring.start().expect("start");
         let (delivered, result) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
-            let _ = delivered.send(ring.deliver_all().map_err(|error| error.to_string()));
+            let _ = delivered.send(run_status(&BLOCKED, fake.handle(), &mut [ring], true));
         });
         let error = result
             .recv_timeout(std::time::Duration::from_secs(10))
             .expect("delivery must end once the pump has failed")
-            .expect_err("the pump failed");
+            .expect_err("the pump failed")
+            .to_string();
         assert!(error.contains("too narrow"), "{error}");
     }
 }

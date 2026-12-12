@@ -187,12 +187,29 @@ pub struct HostRing {
     pub frame: u32,
 }
 
-/// Kernel lifecycle: idle, running since the enclosed instant, or finished.
+/// One launch per instance. Only a completed run has a compute time.
 #[derive(Clone, Copy)]
-pub enum ExecutionState {
+pub enum ExecutionState<R = std::time::Instant> {
     Idle,
-    Running(std::time::Instant),
-    Finished,
+    Running(R),
+    Finished(u64),
+}
+
+impl<R> ExecutionState<R> {
+    pub fn ensure_not_running(&self, action: &'static str, kernel: &'static str) -> Result<()> {
+        if matches!(self, Self::Running(_)) {
+            Err(FrtError::Busy { action, kernel })
+        } else {
+            Ok(())
+        }
+    }
+
+    pub fn compute_ns(&self) -> u64 {
+        match self {
+            Self::Finished(ns) => *ns,
+            Self::Idle | Self::Running(_) => 0,
+        }
+    }
 }
 
 pub use tapa_ir::aie::package::AieSimulation;
