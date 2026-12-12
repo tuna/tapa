@@ -284,7 +284,8 @@ impl AieStreamKind {
 
 impl AieStream {
     /// A stream argument of a PL-less top, excluding an output's count.
-    fn is_top_frame(&self) -> bool {
+    #[must_use]
+    pub fn is_top_frame(&self) -> bool {
         matches!(self.kind, AieStreamKind::Gmio { .. }) || self.ring == Some(RingPlio::Frames)
     }
 
