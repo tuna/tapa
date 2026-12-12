@@ -21,7 +21,7 @@ impl PortBinding<'_> {
     /// The frame view reached through this child binding. See [`TaskGraph::view_frame`].
     #[must_use]
     pub fn view_frame(&self, graph: &TaskGraph) -> Option<u32> {
-        graph.reached_frame(self.invocation.0, self.port_name, self.port?, false)
+        graph.frame_lookup(false)(self.invocation.0, self.port_name, Some(self.port?))
     }
 }
 
@@ -99,8 +99,25 @@ impl TaskGraph {
     #[must_use]
     pub fn fifo_bindings<'a>(&'a self, parent: &'a Task) -> BTreeMap<&'a str, FifoBindings<'a>> {
         let mut fifos = self.logical_fifos(parent);
+        let mut lookup = self.frame_lookup(false);
+        let mut view = |end: FifoEndpoint<'_>| {
+            let b = end.binding?;
+            lookup(b.invocation.0, b.port_name, Some(b.port?))
+        };
         for fifo in fifos.values_mut() {
-            fifo.frame = self.frame_channel(fifo);
+            let producer = fifo.producer.and_then(&mut view);
+            let consumer = fifo.consumer.and_then(&mut view);
+            let Some(frame) = producer.or(consumer).and_then(std::num::NonZeroU32::new) else {
+                continue;
+            };
+            // An external stream the task takes has no depth.
+            let depth = fifo.definition.depth.unwrap_or(0);
+            fifo.frame = Some(FrameChannel {
+                frame: frame.get(),
+                banks: (depth / frame).max(2),
+                producer_view: producer.is_some(),
+                consumer_view: consumer.is_some(),
+            });
         }
         fifos
     }
@@ -158,21 +175,5 @@ impl TaskGraph {
             }
         }
         fifos
-    }
-
-    /// Only a view changes the channel, not an ordinary framed leaf stream.
-    fn frame_channel(&self, fifo: &FifoBindings<'_>) -> Option<FrameChannel> {
-        let view = |end: FifoEndpoint<'_>| end.binding?.view_frame(self);
-        let producer = fifo.producer.and_then(view);
-        let consumer = fifo.consumer.and_then(view);
-        let frame = producer.or(consumer)?;
-        // A stream the task takes rather than declares has no depth.
-        let depth = fifo.definition.depth.unwrap_or(0);
-        Some(FrameChannel {
-            frame,
-            banks: depth.checked_div(frame)?.max(2),
-            producer_view: producer.is_some(),
-            consumer_view: consumer.is_some(),
-        })
     }
 }

@@ -2435,6 +2435,7 @@ pub fn tapa_ir::graph::TaskGraph::bindings<'a>(&'a self, &'a tapa_ir::task::Task
 pub fn tapa_ir::graph::TaskGraph::fifo_bindings<'a>(&'a self, &'a tapa_ir::task::Task) -> alloc::collections::btree::map::BTreeMap<&'a str, tapa_ir::bindings::FifoBindings<'a>>
 impl tapa_ir::graph::TaskGraph
 pub fn tapa_ir::graph::TaskGraph::from_json(&str) -> core::result::Result<Self, tapa_ir::ParseError>
+pub fn tapa_ir::graph::TaskGraph::indexed_view_frames(&self) -> impl core::ops::function::FnMut(&str, &str) -> core::option::Option<u32> + '_
 pub fn tapa_ir::graph::TaskGraph::rings(&self) -> alloc::vec::Vec<tapa_ir::graph::Ring>
 pub fn tapa_ir::graph::TaskGraph::try_summarize_hierarchy<'g, T, E: core::convert::From<tapa_ir::ParseError>>(&'g self, impl core::iter::traits::collect::IntoIterator<Item = &'g str>, impl core::ops::function::FnMut(&'g str, &'g tapa_ir::task::Task, &alloc::collections::btree::map::BTreeMap<&'g str, T>) -> core::result::Result<T, E>) -> core::result::Result<alloc::collections::btree::map::BTreeMap<&'g str, T>, E>
 pub fn tapa_ir::graph::TaskGraph::validate(&self) -> core::result::Result<(), tapa_ir::ParseError>
@@ -5564,6 +5565,7 @@ pub fn tapa_ir::graph::TaskGraph::bindings<'a>(&'a self, &'a tapa_ir::task::Task
 pub fn tapa_ir::graph::TaskGraph::fifo_bindings<'a>(&'a self, &'a tapa_ir::task::Task) -> alloc::collections::btree::map::BTreeMap<&'a str, tapa_ir::bindings::FifoBindings<'a>>
 impl tapa_ir::graph::TaskGraph
 pub fn tapa_ir::graph::TaskGraph::from_json(&str) -> core::result::Result<Self, tapa_ir::ParseError>
+pub fn tapa_ir::graph::TaskGraph::indexed_view_frames(&self) -> impl core::ops::function::FnMut(&str, &str) -> core::option::Option<u32> + '_
 pub fn tapa_ir::graph::TaskGraph::rings(&self) -> alloc::vec::Vec<tapa_ir::graph::Ring>
 pub fn tapa_ir::graph::TaskGraph::try_summarize_hierarchy<'g, T, E: core::convert::From<tapa_ir::ParseError>>(&'g self, impl core::iter::traits::collect::IntoIterator<Item = &'g str>, impl core::ops::function::FnMut(&'g str, &'g tapa_ir::task::Task, &alloc::collections::btree::map::BTreeMap<&'g str, T>) -> core::result::Result<T, E>) -> core::result::Result<alloc::collections::btree::map::BTreeMap<&'g str, T>, E>
 pub fn tapa_ir::graph::TaskGraph::validate(&self) -> core::result::Result<(), tapa_ir::ParseError>
@@ -5962,6 +5964,7 @@ pub fn tapa_ir::graph::TaskGraph::bindings<'a>(&'a self, &'a tapa_ir::task::Task
 pub fn tapa_ir::graph::TaskGraph::fifo_bindings<'a>(&'a self, &'a tapa_ir::task::Task) -> alloc::collections::btree::map::BTreeMap<&'a str, tapa_ir::bindings::FifoBindings<'a>>
 impl tapa_ir::graph::TaskGraph
 pub fn tapa_ir::graph::TaskGraph::from_json(&str) -> core::result::Result<Self, tapa_ir::ParseError>
+pub fn tapa_ir::graph::TaskGraph::indexed_view_frames(&self) -> impl core::ops::function::FnMut(&str, &str) -> core::option::Option<u32> + '_
 pub fn tapa_ir::graph::TaskGraph::rings(&self) -> alloc::vec::Vec<tapa_ir::graph::Ring>
 pub fn tapa_ir::graph::TaskGraph::try_summarize_hierarchy<'g, T, E: core::convert::From<tapa_ir::ParseError>>(&'g self, impl core::iter::traits::collect::IntoIterator<Item = &'g str>, impl core::ops::function::FnMut(&'g str, &'g tapa_ir::task::Task, &alloc::collections::btree::map::BTreeMap<&'g str, T>) -> core::result::Result<T, E>) -> core::result::Result<alloc::collections::btree::map::BTreeMap<&'g str, T>, E>
 pub fn tapa_ir::graph::TaskGraph::validate(&self) -> core::result::Result<(), tapa_ir::ParseError>
@@ -6722,6 +6725,7 @@ pub fn tapa_ir::graph::TaskGraph::bindings<'a>(&'a self, &'a tapa_ir::task::Task
 pub fn tapa_ir::graph::TaskGraph::fifo_bindings<'a>(&'a self, &'a tapa_ir::task::Task) -> alloc::collections::btree::map::BTreeMap<&'a str, tapa_ir::bindings::FifoBindings<'a>>
 impl tapa_ir::graph::TaskGraph
 pub fn tapa_ir::graph::TaskGraph::from_json(&str) -> core::result::Result<Self, tapa_ir::ParseError>
+pub fn tapa_ir::graph::TaskGraph::indexed_view_frames(&self) -> impl core::ops::function::FnMut(&str, &str) -> core::option::Option<u32> + '_
 pub fn tapa_ir::graph::TaskGraph::rings(&self) -> alloc::vec::Vec<tapa_ir::graph::Ring>
 pub fn tapa_ir::graph::TaskGraph::try_summarize_hierarchy<'g, T, E: core::convert::From<tapa_ir::ParseError>>(&'g self, impl core::iter::traits::collect::IntoIterator<Item = &'g str>, impl core::ops::function::FnMut(&'g str, &'g tapa_ir::task::Task, &alloc::collections::btree::map::BTreeMap<&'g str, T>) -> core::result::Result<T, E>) -> core::result::Result<alloc::collections::btree::map::BTreeMap<&'g str, T>, E>
 pub fn tapa_ir::graph::TaskGraph::validate(&self) -> core::result::Result<(), tapa_ir::ParseError>

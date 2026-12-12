@@ -233,12 +233,13 @@ pub(super) fn thread_views(
     // Bindings name each channel of an array separately. Only a channel
     // forwarded to a view changes interface, even in a mixed array.
     let mut views = BTreeMap::<&str, Vec<_>>::new();
+    let mut view_frame = graph.indexed_view_frames();
     for binding in graph.bindings(task) {
         let (Some(name), Some(port)) = (binding.argument.name(), binding.parent_port) else {
             continue;
         };
         if binding.argument.cat.is_stream() && !task.fifos.contains_key(name) {
-            if let Some(frame) = binding.view_frame(graph) {
+            if let Some(frame) = view_frame(binding.invocation.0, binding.port_name) {
                 views.entry(&port.name).or_default().push((name, frame));
             }
         }

@@ -130,7 +130,7 @@ impl ChildInstance<'_> {
         &self,
         mmaps: &'a ChildMmaps<'a>,
         source: impl Fn(&str) -> StreamSource<'p>,
-        view_frame: impl Fn(&str) -> Option<u32>,
+        mut view_frame: impl FnMut(&str) -> Option<u32>,
         child_rtl: Option<&VerilogModule>,
         reset_n: Expr,
     ) -> (ModuleInstance, Vec<(&'a ChildMmap<'a>, Bridge)>) {

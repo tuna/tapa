@@ -282,6 +282,7 @@ impl TaskGraph {
     /// the child-first binding checks.
     fn validate_declarations(&self) -> Result<PortDeclarations<'_>, ParseError> {
         let mut ports = PortDeclarations::default();
+        let mut ring_frame = self.frame_lookup(true);
         for (name, task) in &self.tasks {
             if is_support_module(name) {
                 return Err(ParseError::Schema {
@@ -316,7 +317,7 @@ impl TaskGraph {
                     );
                     return Err(issue(index, "frame", message));
                 }
-                if let Some(message) = self.ring_problem(name, task, port) {
+                if let Some(message) = self.ring_problem(name, task, port, &mut ring_frame) {
                     return Err(issue(index, "ring", message));
                 }
                 if name == &self.top && port.cat.is_frames() {
@@ -350,7 +351,13 @@ impl TaskGraph {
     /// of two: both sides count frames modulo 2^32, but the host selects
     /// `count % slots` while the RTL advances through slots in order, so only
     /// a power of two keeps them in step when the counter wraps.
-    fn ring_problem(&self, name: &str, task: &Task, port: &Port) -> Option<String> {
+    fn ring_problem(
+        &self,
+        name: &str,
+        task: &Task,
+        port: &Port,
+        frame: &mut impl FnMut(&str, &str, Option<&Port>) -> Option<u32>,
+    ) -> Option<String> {
         let slots = port.ring?;
         if self.target != Target::XilinxVitis {
             return Some(format!(
@@ -363,7 +370,7 @@ impl TaskGraph {
         let is_top_frame_stream = name == self.top
             && task.level == crate::task::TaskLevel::Upper
             && matches!(port.cat, ArgCategory::Istream | ArgCategory::Ostream)
-            && self.reached_frame(name, &port.name, port, true).is_some();
+            && frame(name, &port.name, Some(port)).is_some();
         if !is_top_frame_stream {
             return Some(format!(
                 "ring annotation on port `{}` of task `{name}`; only a stream \
@@ -387,46 +394,59 @@ impl TaskGraph {
     /// channel independently under its indexed name.
     #[must_use]
     pub fn view_frame(&self, task: &str, port: &str) -> Option<u32> {
-        self.reached_frame(task, port, self.tasks.get(task)?.port(port)?, false)
+        self.frame_lookup(false)(task, port, Some(self.tasks.get(task)?.port(port)?))
     }
 
-    /// [`Self::view_frame`], or with `leaf_streams` also the frame of a
-    /// leaf's `[[tapa::frame(N)]]` stream port, on the PL or the AI Engine,
-    /// which a ring moves whole as it does a view's.
-    pub(crate) fn reached_frame(
+    /// Build a lookup for repeated [`Self::view_frame`] queries. Index only
+    /// the declarations and forwarding paths of tasks the queries visit.
+    pub fn indexed_view_frames(&self) -> impl FnMut(&str, &str) -> Option<u32> + '_ {
+        let mut frame = self.frame_lookup(false);
+        move |task, port| frame(task, port, None)
+    }
+
+    /// A ring also moves whole frames through a leaf's
+    /// `[[tapa::frame(N)]]` stream port. PL views require a frame port.
+    pub(crate) fn frame_lookup(
         &self,
-        task: &str,
-        port: &str,
-        declaration: &Port,
         leaf_streams: bool,
-    ) -> Option<u32> {
-        let mut pending = vec![(task, port, declaration)];
-        let mut visited = BTreeSet::new();
-        while let Some((task, port, own)) = pending.pop() {
-            let Some(def) = self.tasks.get(task) else {
-                continue;
-            };
-            let leaf = def.level == crate::task::TaskLevel::Lower;
-            if own.cat.is_frames() || (leaf_streams && leaf) {
-                if own.frame.is_some() {
-                    return own.frame;
+    ) -> impl FnMut(&str, &str, Option<&Port>) -> Option<u32> + '_ {
+        let mut declarations = BTreeMap::new();
+        let mut forwarded = BTreeMap::new();
+        move |task, port, declaration| {
+            let mut pending = vec![(task, port, declaration)];
+            let mut visited = BTreeSet::new();
+            while let Some((task, port, own)) = pending.pop() {
+                let Some((key, def)) = self.tasks.get_key_value(task) else {
+                    continue;
+                };
+                let Some(own) = own.or_else(|| {
+                    declarations
+                        .entry(key)
+                        .or_insert_with(|| def.indexed_ports())(port)
+                }) else {
+                    continue;
+                };
+                let leaf = def.level == crate::task::TaskLevel::Lower;
+                if own.cat.is_frames() || (leaf_streams && leaf) {
+                    if own.frame.is_some() {
+                        return own.frame;
+                    }
+                } else if !leaf && own.cat.is_stream() && visited.insert((task, port)) {
+                    let links = forwarded
+                        .entry(key)
+                        .or_insert_with(|| def.forwarded_ports());
+                    if let Some(children) = links.get(port) {
+                        pending.extend(
+                            children
+                                .iter()
+                                .rev()
+                                .map(|(&child, &name)| (child, name, None)),
+                        );
+                    }
                 }
-            } else if !leaf && own.cat.is_stream() && visited.insert((task, port)) {
-                // Preserve definition order and the first binding in each.
-                pending.extend(def.tasks.iter().rev().filter_map(|(child, instances)| {
-                    let (name, _) = instances
-                        .iter()
-                        .flat_map(|instance| &instance.args)
-                        .find(|(_, arg)| arg.name() == Some(port))?;
-                    Some((
-                        child.as_str(),
-                        name.as_str(),
-                        self.tasks.get(child)?.port(name)?,
-                    ))
-                }));
             }
+            None
         }
-        None
     }
 
     /// The top's stream arguments a device-memory ring carries (see
@@ -436,6 +456,7 @@ impl TaskGraph {
         let Some(top) = self.tasks.get(&self.top) else {
             return Vec::new();
         };
+        let mut frame = self.frame_lookup(true);
         top.ports
             .iter()
             .filter_map(|port| {
@@ -445,9 +466,7 @@ impl TaskGraph {
                     input: port.cat == ArgCategory::Istream,
                     // A PL-less top's argument reaches the AI Engine graph,
                     // whose PL projection records the frame.
-                    frame: self
-                        .reached_frame(&self.top, &port.name, port, true)
-                        .or(port.frame)?,
+                    frame: frame(&self.top, &port.name, Some(port)).or(port.frame)?,
                     slots,
                 })
             })
@@ -659,6 +678,22 @@ impl<'g> PortDeclarations<'g> {
 }
 
 impl Task {
+    /// Which child ports forward each named argument, in definition order.
+    /// Keep the first binding per child even if its declaration is missing.
+    fn forwarded_ports(&self) -> BTreeMap<&str, BTreeMap<&str, &str>> {
+        let mut links = BTreeMap::<_, BTreeMap<_, _>>::new();
+        for ((child, ..), port, arg) in self.arguments() {
+            if let Some(source) = arg.name() {
+                links
+                    .entry(source)
+                    .or_default()
+                    .entry(child)
+                    .or_insert(port);
+            }
+        }
+        links
+    }
+
     /// Validate every argument once, after its child's frame sizes are
     /// known. Forward the largest frame through each port and check both
     /// ends of each local stream against the actual invocation bindings.

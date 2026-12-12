@@ -70,6 +70,7 @@ impl<'a> ChildWiring<'a> {
         let task = &self.design.tasks[self.task_name];
         let mut bindings = child_mmaps(self.mmap_conns, pipelines);
         let mut is_done = Vec::new();
+        let mut views = self.design.indexed_view_frames();
         for (child_name, idx, instance) in task.invocations() {
             let name = instance.canonical_name(child_name, idx);
             let local;
@@ -97,7 +98,7 @@ impl<'a> ChildWiring<'a> {
                 self.wire_local_child(fsm, &inst)?;
             }
             let memory = bindings.remove(name.as_ref()).unwrap_or_default();
-            self.add_child_instance(&inst, &memory, distributed)?;
+            self.add_child_instance(&inst, &memory, distributed, |port| views(child_name, port))?;
         }
 
         if let TaskControl::Local { fsm, .. } = control {
@@ -215,6 +216,7 @@ impl<'a> ChildWiring<'a> {
         inst: &ChildInstance<'_>,
         mmaps: &ChildMmaps<'_>,
         distributed: bool,
+        view_frame: impl FnMut(&str) -> Option<u32>,
     ) -> Result<(), tapa_rtl::BuilderError> {
         let (reset_n, bridge_reset) = instance_reset_exprs(distributed, inst.logical_inst_name);
         let graph = self.design;
@@ -234,7 +236,7 @@ impl<'a> ChildWiring<'a> {
                     StreamSource::Forwarded(&parent.inner)
                 }
             },
-            |port| graph.view_frame(inst.child_name, port),
+            view_frame,
             child_rtl,
             reset_n,
         );
