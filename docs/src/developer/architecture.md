@@ -148,6 +148,10 @@ and mmap interfaces for software simulation.
 so archive schema changes are checked by Rust types across the two Cargo
 workspaces. It does not depend on compiler engines or the CLI.
 
+The XML reader shared by fast cosimulation and XRT orders kernel arguments
+by numeric ID. IDs may have gaps. Two arguments with the same ID would
+share one host binding, so the reader rejects the package.
+
 `tapa-ir::aie::package` defines the AI Engine simulator manifest and the
 top-level GMIO arguments shared by `tapa-cli` and `frt`. The graph renderer
 records host argument indices in the order its entry point reads parameters.

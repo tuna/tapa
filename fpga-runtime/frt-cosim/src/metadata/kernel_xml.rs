@@ -31,6 +31,7 @@ pub struct KernelXml {
     pub target: XclbinTarget,
     /// The xclbin carries TAPA's PL graph-control kernel.
     pub aie_pl_control: bool,
+    /// Unique kernel argument IDs in ascending order. Gaps are permitted.
     pub args: Vec<ArgSpec>,
 }
 
@@ -101,7 +102,7 @@ struct RawKernel {
 }
 
 /// XO metadata groups declarations; Vitis flattens them in xclbin metadata.
-/// Keeping one ordered sequence also handles mixed layouts without reordering args.
+/// A single sequence accepts both layouts, even in the same kernel.
 #[derive(Deserialize)]
 #[serde(rename_all = "lowercase")]
 enum KernelElement {
@@ -212,10 +213,20 @@ pub fn parse(xml: &str) -> Result<KernelXml> {
         .map(|port| (port.name.clone(), port))
         .collect();
     // Resolve only after reading all ports: XML child order does not change the ABI.
-    let args = raw_args
+    let mut args = raw_args
         .into_iter()
         .map(|arg| resolve_arg(arg, &ports))
-        .collect::<Result<_>>()?;
+        .collect::<Result<Vec<_>>>()?;
+    args.sort_unstable_by_key(|arg| arg.id);
+    for pair in args.windows(2) {
+        let (a, b) = (&pair[0], &pair[1]);
+        if a.id == b.id {
+            return Err(CosimError::Metadata(format!(
+                "kernel arguments {:?} and {:?} share id {}",
+                a.name, b.name, a.id
+            )));
+        }
+    }
     Ok(KernelXml {
         top_name: kernel.name,
         platform,
@@ -474,6 +485,25 @@ mod tests {
             }
         );
         assert_eq!(arg(&parsed, "n").kind, ArgKind::Scalar { width: 32 });
+    }
+
+    #[test]
+    fn argument_ids_define_one_order_across_grouped_and_flat_declarations() {
+        let xml = r#"<root><kernel name="f">
+            <args><arg name="buf" id="7" addressQualifier="1"/></args>
+            <arg name="q" id="2" addressQualifier="4"/>
+            </kernel></root>"#;
+        let parsed = parse(xml).expect("sparse argument ids");
+        assert_eq!(
+            parsed
+                .args
+                .iter()
+                .map(|a| a.name.as_str())
+                .collect::<Vec<_>>(),
+            ["q", "buf"]
+        );
+        let error = parse(&xml.replace('7', "2")).expect_err("one host slot cannot bind two ports");
+        assert!(error.to_string().contains("share id 2"), "{error}");
     }
 
     #[test]
