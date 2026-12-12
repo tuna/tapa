@@ -227,6 +227,7 @@ class ProgramBuilder {
       std::optional<int> index_tu = std::nullopt);
   std::set<clang::FileID> TreeFiles(
       clang::ASTContext& ctx, const std::vector<IncludeDirective>& log) const;
+  Program ViewFor(clang::ASTContext& ctx, const std::set<clang::FileID>& files);
   void FillOwnedTasks(int tu, Program& view, clang::ASTContext& ctx);
   // Check the task and add one PL mover per memory direction in use.
   void FillAieTask(const MergedTask& task, TaskModel& model,
@@ -241,7 +242,6 @@ class ProgramBuilder {
 
   std::string top_;
   SynthTarget default_target_;
-  TreeConfig tree_config_;
   std::unique_ptr<TreeWriter> tree_writer_;
   std::vector<std::string> tu_files_;  // TU id -> main-file path
 

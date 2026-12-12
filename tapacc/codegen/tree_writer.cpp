@@ -100,7 +100,7 @@ std::map<std::string, std::set<clang::FileID>> MirrorFiles(
   clang::SourceManager& sm = ctx.getSourceManager();
   // Both frontend passes use this predicate so indexing and tree
   // materialization agree about whether a source file is user code.
-  std::set<std::string> mirrored(main_files.begin(), main_files.end());
+  std::set<llvm::StringRef> mirrored(main_files.begin(), main_files.end());
   for (const IncludeDirective& record : log) {
     if (!record.resolved.empty() && !record.from_system_search) {
       mirrored.insert(record.resolved);
@@ -203,14 +203,14 @@ bool TreeLayout::Register(const std::string& abs_path, std::string* key,
              assigned + "': '" + owned->second + "' and '" + abs_path + "'";
     return false;
   }
-  path_to_key_[abs_path] = assigned;
   *key = assigned;
   return true;
 }
 
 const std::string* TreeLayout::KeyOf(llvm::StringRef abs_path) const {
-  const auto it = path_to_key_.find(abs_path.str());
-  return it == path_to_key_.end() ? nullptr : &it->second;
+  const auto it = key_to_path_.find(TreeKey(abs_path));
+  return it != key_to_path_.end() && it->second == abs_path ? &it->first
+                                                            : nullptr;
 }
 
 // ── Per-file buffer with #line re-snap ────────────────────────────────────
@@ -426,10 +426,11 @@ TreeSession::TreeSession(clang::ASTContext& ctx,
     const TreeFileBuffer* const buffer = BufferForLocation(loc);
     return buffer == nullptr ? text.str() : buffer->SyntheticLead(loc, text);
   });
-  for (const auto& [path, files] : MirrorFiles(ctx, main_files, log)) {
-    auto buffer = std::make_unique<TreeFileBuffer>(sm, rewriter_, files, path);
+  for (auto& [path, files] : MirrorFiles(ctx, main_files, log)) {
+    auto buffer =
+        std::make_unique<TreeFileBuffer>(sm, rewriter_, std::move(files), path);
     TreeFileBuffer* const ptr = buffer.get();
-    for (const auto file : files) {
+    for (const auto file : ptr->files()) {
       edits_.TrackFile(file, [ptr](clang::SourceLocation begin, unsigned length,
                                    llvm::StringRef text) {
         return ptr->ResnapAfterEdit(begin, length, text);
@@ -438,6 +439,12 @@ TreeSession::TreeSession(clang::ASTContext& ctx,
     }
     buffers_.emplace(path, std::move(buffer));
   }
+}
+
+std::set<clang::FileID> TreeSession::FileIds() const {
+  std::set<clang::FileID> ids;
+  for (const auto& entry : buffers_by_file_) ids.insert(entry.first);
+  return ids;
 }
 
 void TreeSession::ScratchSplices(std::optional<MacroSplices>& splices) const {
@@ -562,15 +569,16 @@ bool TreeWriter::AddTu(clang::ASTContext& ctx,
   for (const auto& [path, buffer] : session.buffers()) {
     auto bytes = buffer->Render(error);
     if (!bytes) return false;
-    const auto [it, inserted] = rendered_.try_emplace(path, std::move(*bytes));
+    const auto [it, inserted] = rendered_.try_emplace(path);
+    auto& file = it->second;
     if (inserted) {
-      owners_[path] = tu;
+      file = {std::move(*bytes), tu, {}};
       continue;
     }
-    if (it->second != *bytes) {
+    if (file.content != *bytes) {
       *error = "mirrored file '" + path +
                "' is rewritten differently by translation units '" +
-               owners_[path] + "' and '" + tu +
+               file.owner + "' and '" + tu +
                "'; a file shared across translation units must rewrite "
                "identically in each (divergence can only come from "
                "context-dependent rewrites such as a macro expanding "
@@ -583,8 +591,8 @@ bool TreeWriter::AddTu(clang::ASTContext& ctx,
 
 std::vector<std::string> TreeWriter::ExternalBuckets() const {
   std::set<std::string> buckets;
-  for (const auto& [path, bytes] : rendered_) {
-    (void)bytes;
+  for (const auto& [path, file] : rendered_) {
+    (void)file;
     if (layout_.InRoot(path)) continue;
     buckets.insert(llvm::sys::path::parent_path(TreeLayout::ExternalKey(path),
                                                 llvm::sys::path::Style::native)
@@ -688,11 +696,9 @@ bool PruneDirectory(const std::string& dir, const std::string& prefix,
 
 bool TreeWriter::Write(std::string* error) {
   std::set<std::string> keys;
-  for (const auto& [path, bytes] : rendered_) {
-    (void)bytes;  // registration is about the paths
-    std::string key;
-    if (!layout_.Register(path, &key, error)) return false;
-    keys.insert(std::move(key));
+  for (auto& [path, file] : rendered_) {
+    if (!layout_.Register(path, &file.key, error)) return false;
+    keys.insert(file.key);
   }
   llvm::SmallString<256> manifest_path(out_root_);
   llvm::sys::path::append(manifest_path, kOwnershipManifestName);
@@ -712,9 +718,8 @@ bool TreeWriter::Write(std::string* error) {
 
   // Check every destination before pruning or writing anything. In
   // particular, equal bytes do not make an existing unowned file ours.
-  for (const auto& [path, content] : rendered_) {
-    (void)content;
-    const std::string key = *layout_.KeyOf(path);
+  for (const auto& [path, file] : rendered_) {
+    const auto& key = file.key;
     llvm::SmallString<256> out(out_root_);
     llvm::sys::path::append(out, key);
     llvm::sys::fs::file_status status;
@@ -746,12 +751,11 @@ bool TreeWriter::Write(std::string* error) {
 
   // Materialize in a fixed order so identical inputs visit the same paths
   // the same way every run; unchanged bytes are skipped.
-  for (const auto& [path, content] : rendered_) {
-    const std::string key = *layout_.KeyOf(path);
+  for (const auto& [path, file] : rendered_) {
     llvm::SmallString<256> out(out_root_);
-    llvm::sys::path::append(out, key);
+    llvm::sys::path::append(out, file.key);
     if (const auto existing = llvm::MemoryBuffer::getFile(out)) {
-      if ((*existing)->getBuffer() == content) continue;
+      if ((*existing)->getBuffer() == file.content) continue;
     }
     llvm::SmallString<256> parent(llvm::sys::path::parent_path(out));
     if (std::error_code ec = llvm::sys::fs::create_directories(parent)) {
@@ -765,7 +769,7 @@ bool TreeWriter::Write(std::string* error) {
       *error = "cannot write '" + out.str().str() + "': " + ec.message();
       return false;
     }
-    stream << content;
+    stream << file.content;
   }
 
   if (std::error_code ec = llvm::sys::fs::create_directories(out_root_)) {

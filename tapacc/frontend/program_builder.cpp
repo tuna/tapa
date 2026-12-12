@@ -216,10 +216,8 @@ ProgramBuilder::ProgramBuilder(std::string top, SynthTarget default_target,
                                TreeConfig tree)
     : top_(std::move(top)),
       default_target_(default_target),
-      tree_config_(std::move(tree)) {
-  tree_writer_ = std::make_unique<TreeWriter>(tree_config_.out_root,
-                                              tree_config_.main_files);
-}
+      tree_writer_(std::make_unique<TreeWriter>(std::move(tree.out_root),
+                                                std::move(tree.main_files))) {}
 
 ProgramBuilder::~ProgramBuilder() = default;
 ProgramBuilder::ProgramBuilder(ProgramBuilder&&) noexcept = default;
@@ -393,7 +391,7 @@ std::set<clang::FileID> ProgramBuilder::TreeFiles(
     clang::ASTContext& ctx, const std::vector<IncludeDirective>& log) const {
   std::set<clang::FileID> files;
   for (const auto& [path, file] :
-       MirrorFiles(ctx, tree_config_.main_files, log)) {
+       MirrorFiles(ctx, tree_writer_->main_files(), log)) {
     (void)path;
     files.insert(file.begin(), file.end());
   }
@@ -897,10 +895,15 @@ bool ProgramBuilder::MergeAndDiscover() {
 
 Program ProgramBuilder::TuView(clang::ASTContext& ctx,
                                const std::vector<IncludeDirective>& log) {
+  return ViewFor(ctx, TreeFiles(ctx, log));
+}
+
+Program ProgramBuilder::ViewFor(clang::ASTContext& ctx,
+                                const std::set<clang::FileID>& files) {
   Program view;
   view.top = top_;
   view.file_funcs = CollectSourceFunctions(
-      ctx, TreeFiles(ctx, log), stream_closes_ ? &view.instantiated : nullptr);
+      ctx, files, stream_closes_ ? &view.instantiated : nullptr);
   const auto visible = ScanFunctions(ctx, view.file_funcs);
   for (const auto& [key, task] : tasks_) {
     if (!task.source) continue;
@@ -1022,14 +1025,14 @@ void ProgramBuilder::RewriteTreeTu(
     const std::vector<clang::SourceRange>& skipped,
     const std::vector<ExpansionPragma>& pragmas) {
   const int tu = TuOf(MainFilePath(ctx));
-  Program view = TuView(ctx, log);
+  TreeSession session(ctx, log, tree_writer_->main_files(), tokens, pragmas);
+  Program view = ViewFor(ctx, session.FileIds());
   FillOwnedTasks(tu, view, ctx);
 
   const XilinxBackend hls(/*is_vitis=*/false);
   const XilinxBackend vitis(/*is_vitis=*/true);
   const IgnoreBackend ignore;
   const AieBackend aie;
-  TreeSession session(ctx, log, tree_config_.main_files, tokens, pragmas);
   RewriteTreeFiles(view, default_target_, Backends{hls, vitis, ignore, aie},
                    ctx, session, skipped);
   // The emitted signatures and the graph use the same ordered ports.
@@ -1050,7 +1053,8 @@ void ProgramBuilder::RewriteTreeTu(
     return;
   }
   for (const auto& [path, buffer] : session.buffers()) {
-    ReportLeakedAttrs(buffer->Render(), path, ctx, reported_leaks_);
+    (void)buffer;
+    ReportLeakedAttrs(tree_writer_->Rendered(path), path, ctx, reported_leaks_);
   }
 }
 
@@ -1118,7 +1122,7 @@ bool ProgramBuilder::WriteTree(std::string* error) {
 
 nlohmann::json ProgramBuilder::EmitJson() const {
   nlohmann::json tree_srcs = nlohmann::json::array();
-  for (const std::string& src : tree_config_.main_files) {
+  for (const std::string& src : tree_writer_->main_files()) {
     tree_srcs.push_back(tree_writer_->MainFileKey(src));
   }
   nlohmann::json tree_include_dirs = nlohmann::json::array();

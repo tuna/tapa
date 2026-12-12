@@ -191,6 +191,9 @@ TEST(TreeLayout, KeyCollisionIsAHardError) {
   ASSERT_TRUE(layout.Register(outside, &key, &error));
   const std::string squatter = "/root/" + key;
   EXPECT_FALSE(layout.Register(squatter, &key, &error));
+  EXPECT_EQ(layout.KeyOf(squatter), nullptr);
+  ASSERT_NE(layout.KeyOf(outside), nullptr);
+  EXPECT_EQ(*layout.KeyOf(outside), key);
   EXPECT_NE(error.find("two distinct files"), std::string::npos);
   EXPECT_NE(error.find(outside), std::string::npos);
   EXPECT_NE(error.find(squatter), std::string::npos);

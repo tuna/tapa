@@ -145,7 +145,6 @@ class TreeLayout {
 
  private:
   std::string src_root_;
-  std::map<std::string, std::string> path_to_key_;
   std::map<std::string, std::string> key_to_path_;
 };
 
@@ -228,6 +227,7 @@ class TreeSession {
               const clang::syntax::TokenBuffer* tokens,
               std::vector<ExpansionPragma> pragmas = {});
 
+  std::set<clang::FileID> FileIds() const;
   EditSink& edits() { return edits_; }
   // Splices of their own for an edit sink that rewrites a scratch copy of
   // a definition, over the same recorded tokens and pragmas; left empty
@@ -275,6 +275,8 @@ class TreeWriter {
   // `out_root` is the directory the tree materializes under.
   TreeWriter(std::string out_root, std::vector<std::string> main_files);
 
+  const std::vector<std::string>& main_files() const { return main_files_; }
+
   // Absorbs one TU's include log and renders the files that TU owns: its
   // main file, every file its records are written in, and every header it
   // resolved that no earlier TU has rendered. Include rewrites land here.
@@ -286,6 +288,12 @@ class TreeWriter {
   // per-decl rewrites. Include edits land in the same buffers before render.
   bool AddTu(clang::ASTContext& ctx, std::vector<IncludeDirective> log,
              TreeSession& session, std::string* error);
+
+  // The exact bytes accepted by AddTu, also used to check for leaked
+  // attributes.
+  llvm::StringRef Rendered(const std::string& path) const {
+    return rendered_.at(path).content;
+  }
 
   // The same tree-relative path used when mirroring a translation unit.
   std::string MainFileKey(llvm::StringRef path) const {
@@ -306,11 +314,12 @@ class TreeWriter {
   std::string out_root_;
   std::vector<std::string> main_files_;
   TreeLayout layout_;
-  // Canonical path -> final bytes, in first-sighting order across TUs.
-  std::map<std::string, std::string> rendered_;
-  // Canonical path -> the main file of the TU that rendered it first, for
-  // the divergence diagnostic.
-  std::map<std::string, std::string> owners_;
+  struct File {
+    std::string content;
+    std::string owner;  // First TU, for divergent rewrite diagnostics.
+    std::string key;    // Validated before any output is written.
+  };
+  std::map<std::string, File> rendered_;
 };
 
 // The canonical form used for every recorded path: the on-disk realpath
