@@ -1,37 +1,37 @@
 #include "emit.h"
 
-#include <memory>
 #include <string>
 
 #include "gtest/gtest.h"
 
-#include "clang/AST/Decl.h"
-#include "clang/Frontend/ASTUnit.h"
-
 #include "code_sink.h"
-#include "frontend/classify.h"
+#include "frontend/ports.h"
 #include "frontend/tapa_stub_decls.h"
+#include "xilinx.h"
 
 namespace tapa::cc {
 namespace {
 
-// Keep the ASTUnit alive: the ParmVarDecl and its ASTContext live in it.
-struct Built {
-  std::unique_ptr<clang::ASTUnit> ast;
-  const clang::ParmVarDecl* param = nullptr;
-};
+CodeSink StreamOps(const std::string& signature, bool qdma = false) {
+  const auto probe = ParseProbe(signature);
+  CodeSink out;
+  EmitDummyStreamRW(FirstParamOf(probe.fn), TaskParameters(probe.fn).front(),
+                    out, qdma);
+  return out;
+}
 
-Built BuildParam(const std::string& signature) {
-  ParsedProbe parsed = ParseProbe(signature);
-  Built b{std::move(parsed.ast), FirstParamOf(parsed.fn)};
-  EXPECT_NE(b.param, nullptr);
-  return b;
+CodeSink ControlOps(const std::string& signature) {
+  const auto probe = ParseProbe(signature);
+  CodeSink out;
+  XilinxBackend(false).EmitPortPreamble(
+      {FirstParamOf(probe.fn), TaskParameters(probe.fn).front(),
+       TaskLevel::kUpper, false},
+      out);
+  return out;
 }
 
 TEST(Emit, IStreamReadAndPeek) {
-  auto b = BuildParam("void probe(tapa::istream<float>& in);");
-  CodeSink out;
-  EmitDummyStreamRW(b.param, TapaKind::kIStream, out, /*qdma=*/false);
+  const auto out = StreamOps("void probe(tapa::istream<float>& in);");
   ASSERT_EQ(out.Lines().size(), 2u);
   EXPECT_EQ(out.Lines()[0], "void(in.read());");
   EXPECT_EQ(out.Lines()[1], "void(in.peek(nullptr));");
@@ -39,9 +39,7 @@ TEST(Emit, IStreamReadAndPeek) {
 
 TEST(Emit, OStreamWrite) {
   for (const std::string type : {"float", "unsigned long long"}) {
-    auto b = BuildParam("void probe(tapa::ostream<" + type + ">& out);");
-    CodeSink out;
-    EmitDummyStreamRW(b.param, TapaKind::kOStream, out, /*qdma=*/false);
+    const auto out = StreamOps("void probe(tapa::ostream<" + type + ">& out);");
     ASSERT_EQ(out.Lines().size(), 1u);
     EXPECT_EQ(out.Lines()[0],
               "out.write(::std::remove_reference_t<" + type + ">());");
@@ -49,47 +47,47 @@ TEST(Emit, OStreamWrite) {
 }
 
 TEST(Emit, OStreamQdmaWrite) {
-  auto b = BuildParam("void probe(tapa::ostream<float>& out);");
-  CodeSink out;
-  EmitDummyStreamRW(b.param, TapaKind::kOStream, out, /*qdma=*/true);
+  const auto out =
+      StreamOps("void probe(tapa::ostream<float>& out);", /*qdma=*/true);
   ASSERT_EQ(out.Lines().size(), 1u);
   EXPECT_EQ(out.Lines()[0], "out.write(qdma_axis<32, 0, 0, 0>());");
 }
 
 TEST(Emit, MmapOffset) {
-  auto b = BuildParam("void probe(tapa::mmap<float> m);");
-  CodeSink out;
-  EmitDummyMmapOrScalarRW(b.param, TapaKind::kMmap, out);
-  ASSERT_EQ(out.Lines().size(), 1u);
+  const auto out = ControlOps("void probe(tapa::mmap<float> m);");
+  ASSERT_EQ(out.Lines().size(), 2u);
   EXPECT_EQ(out.Lines()[0],
+            "#pragma HLS interface ap_none port = m_offset register");
+  EXPECT_EQ(out.Lines()[1],
             "void(+reinterpret_cast<volatile uint8_t&>(m_offset));");
 }
 
 TEST(Emit, Scalar) {
-  auto b = BuildParam("void probe(int val);");
-  CodeSink out;
-  EmitDummyMmapOrScalarRW(b.param, TapaKind::kNotTapa, out);
-  ASSERT_EQ(out.Lines().size(), 1u);
-  EXPECT_EQ(out.Lines()[0], "void(+reinterpret_cast<volatile uint8_t&>(val));");
+  const auto out = ControlOps("void probe(int val);");
+  ASSERT_EQ(out.Lines().size(), 2u);
+  EXPECT_EQ(out.Lines()[0],
+            "#pragma HLS interface ap_none port = val register");
+  EXPECT_EQ(out.Lines()[1], "void(+reinterpret_cast<volatile uint8_t&>(val));");
 }
 
 TEST(Emit, ConstScalarKeepsConst) {
-  auto b = BuildParam("void probe(const int n);");
-  CodeSink out;
-  EmitDummyMmapOrScalarRW(b.param, TapaKind::kNotTapa, out);
-  ASSERT_EQ(out.Lines().size(), 1u);
-  EXPECT_EQ(out.Lines()[0],
+  const auto out = ControlOps("void probe(const int n);");
+  ASSERT_EQ(out.Lines().size(), 2u);
+  EXPECT_EQ(out.Lines()[0], "#pragma HLS interface ap_none port = n register");
+  EXPECT_EQ(out.Lines()[1],
             "void(+reinterpret_cast<volatile const uint8_t&>(n));");
 }
 
 TEST(Emit, MmapsArrayChannels) {
-  auto b = BuildParam("void probe(tapa::mmaps<float, 2> m);");
-  CodeSink out;
-  EmitDummyMmapOrScalarRW(b.param, TapaKind::kMmaps, out);
-  ASSERT_EQ(out.Lines().size(), 2u);
+  const auto out = ControlOps("void probe(tapa::mmaps<float, 2> m);");
+  ASSERT_EQ(out.Lines().size(), 4u);
   EXPECT_EQ(out.Lines()[0],
-            "void(+reinterpret_cast<volatile uint8_t&>(m_0_offset));");
+            "#pragma HLS interface ap_none port = m_0_offset register");
   EXPECT_EQ(out.Lines()[1],
+            "#pragma HLS interface ap_none port = m_1_offset register");
+  EXPECT_EQ(out.Lines()[2],
+            "void(+reinterpret_cast<volatile uint8_t&>(m_0_offset));");
+  EXPECT_EQ(out.Lines()[3],
             "void(+reinterpret_cast<volatile uint8_t&>(m_1_offset));");
 }
 

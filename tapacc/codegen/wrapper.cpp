@@ -9,7 +9,6 @@
 #include "code_sink.h"
 #include "emit.h"
 #include "frontend/classify.h"
-#include "frontend/names.h"
 
 namespace tapa::cc {
 
@@ -28,17 +27,17 @@ std::string GenerateWrapper(const TaskModel& task, const Backend& backend,
   CodeSink sink;
   if (upper) backend.EmitShellPragmas(task, sink);
   for (const auto* param : task.def->parameters()) {
-    const TapaKind kind = ClassifyTapaType(param);
-    if (upper && IsMmapInterface(kind)) {
-      for (const auto& offset : ControlPortNames(param, kind)) {
+    const auto& formal = task.Parameter(param);
+    if (upper && IsMmapInterface(formal.kind)) {
+      for (const auto& offset : ControlPortNames(formal)) {
         params.push_back("uint64_t " + offset);
       }
     } else {
-      const auto name = TaskPortName(param);
+      const auto& name = formal.name;
       params.push_back(param->getType().getAsString(policy) + " " + name);
       if (!upper) args.push_back(name);
     }
-    backend.EmitPortPreamble(PortContext{param, kind, task.level, false}, sink);
+    backend.EmitPortPreamble({param, formal, task.level, false}, sink);
   }
 
   return sink.Wrapper(task.name, params, upper ? "" : task.readable_name, args);

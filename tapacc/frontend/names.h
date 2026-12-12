@@ -24,10 +24,6 @@ std::string MangledTaskName(clang::MangleContext& mangler,
 std::string ReadableTaskName(const clang::ASTContext& ctx,
                              const clang::FunctionDecl* func);
 
-// A concrete task parameter's graph and wrapper name. Clang repeats the
-// spelling of an expanded parameter pack across all its elements.
-std::string TaskPortName(const clang::ParmVarDecl* param);
-
 // The preferred graph name. The merged program disambiguates generated
 // wrappers that would share a source function's definition guard.
 std::string TaskName(clang::MangleContext& mangler,

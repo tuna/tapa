@@ -10,31 +10,25 @@
 #include "edit_sink.h"
 
 #include "code_sink.h"
-#include "frontend/classify.h"
+#include "frontend/program.h"
 
 namespace tapa::cc {
 
 // Emit dummy reads/writes (and peeks) of a stream port so a vendor compiler
 // does not optimize the port away. `qdma` selects the Vitis AXI-stream form
 // (no peek; a qdma_axis write type).
-void EmitDummyStreamRW(const clang::ParmVarDecl* param, TapaKind kind,
-                       CodeSink& out, bool qdma);
+void EmitDummyStreamRW(const clang::ParmVarDecl* param,
+                       const TaskParameter& formal, CodeSink& out, bool qdma);
 
 // A memory interface or a host ring has one base address per lane.
-std::vector<std::string> AddressPortNames(const clang::ParmVarDecl* param,
-                                          TapaKind kind);
+std::vector<std::string> AddressPortNames(const TaskParameter& formal,
+                                          const std::string& spelling);
 
 // Upper-task control registers, in signature order.
-std::vector<std::string> ControlPortNames(const clang::ParmVarDecl* param,
-                                          TapaKind kind, bool ring = false);
+std::vector<std::string> ControlPortNames(const TaskParameter& formal);
 
 void EmitDummyRead(const std::string& name, CodeSink& out,
                    bool is_const = false);
-
-// Emit a dummy volatile read of an mmap offset / scalar (or each channel of an
-// mmap array) so the port survives dead-code elimination.
-void EmitDummyMmapOrScalarRW(const clang::ParmVarDecl* param, TapaKind kind,
-                             CodeSink& out);
 
 // Insert an HLS pragma at the start of a loop body (after the opening brace of
 // a compound statement, or via `_Pragma` before a single statement).

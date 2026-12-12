@@ -8,13 +8,14 @@
 #include "edit_sink.h"
 
 #include "conventions.h"
-#include "frontend/names.h"
+#include "frontend/classify.h"
 #include "frontend/type_args.h"
 
 namespace tapa::cc {
 
-void EmitDummyStreamRW(const clang::ParmVarDecl* param, TapaKind kind,
-                       CodeSink& out, bool qdma) {
+void EmitDummyStreamRW(const clang::ParmVarDecl* param,
+                       const TaskParameter& formal, CodeSink& out, bool qdma) {
+  const auto kind = formal.kind;
   const bool array = IsStreamArrayPort(kind);
   if (!array && !IsSingleStreamPort(kind)) return;
   if (qdma && array) {
@@ -22,8 +23,7 @@ void EmitDummyStreamRW(const clang::ParmVarDecl* param, TapaKind kind,
              " not supported for qdma-based tasks");
     return;
   }
-  const std::string name = TaskPortName(param);
-  const uint32_t count = array ? ArraySize(param) : 1;
+  const auto& name = formal.name;
   std::string type;
   if (!IsInputStream(kind)) {
     // A functional cast needs a single type name. The alias accepts
@@ -32,7 +32,7 @@ void EmitDummyStreamRW(const clang::ParmVarDecl* param, TapaKind kind,
                       ", 0, 0, 0>"
                 : "::std::remove_reference_t<" + ElementTypeName(param) + ">";
   }
-  for (uint32_t i = 0; i < count; ++i) {
+  for (uint32_t i = 0; i < formal.channels; ++i) {
     const std::string n = array ? ArrayNameAt(name, i) : name;
     if (IsInputStream(kind)) {
       out.Line("void(" + n + ".read());");
@@ -43,22 +43,18 @@ void EmitDummyStreamRW(const clang::ParmVarDecl* param, TapaKind kind,
   }
 }
 
-std::vector<std::string> AddressPortNames(const clang::ParmVarDecl* param,
-                                          TapaKind kind) {
-  const std::string name = TaskPortName(param);
-  if (!IsMmapArray(kind) && !IsStreamArrayPort(kind)) return {name};
+std::vector<std::string> AddressPortNames(const TaskParameter& formal,
+                                          const std::string& spelling) {
+  if (!formal.IsArray()) return {spelling};
   std::vector<std::string> names;
-  const uint32_t count = ArraySize(param);
-  for (uint32_t i = 0; i < count; ++i) {
-    names.push_back(ArrayElemName(name, i));
-  }
+  for (uint32_t i = 0; i < formal.channels; ++i)
+    names.push_back(ArrayElemName(spelling, i));
   return names;
 }
 
-std::vector<std::string> ControlPortNames(const clang::ParmVarDecl* param,
-                                          TapaKind kind, bool ring) {
-  if (!ring && !IsMmapInterface(kind)) return {TaskPortName(param)};
-  auto names = AddressPortNames(param, kind);
+std::vector<std::string> ControlPortNames(const TaskParameter& formal) {
+  if (!formal.ring && !IsMmapInterface(formal.kind)) return {formal.name};
+  auto names = AddressPortNames(formal, formal.name);
   for (auto& name : names) name = OffsetName(name);
   return names;
 }
@@ -69,14 +65,6 @@ void EmitDummyRead(const std::string& name, CodeSink& out, bool is_const) {
   // temporary could shadow the very parameter being read.
   out.Line("void(+reinterpret_cast<volatile " + qual + "uint8_t&>(" + name +
            "));");
-}
-
-void EmitDummyMmapOrScalarRW(const clang::ParmVarDecl* param, TapaKind kind,
-                             CodeSink& out) {
-  for (const auto& name : ControlPortNames(param, kind)) {
-    EmitDummyRead(name, out,
-                  !IsMmapArray(kind) && param->getType().isConstQualified());
-  }
 }
 
 void AddPragmaToBody(EditSink& edits, const clang::Stmt* body,

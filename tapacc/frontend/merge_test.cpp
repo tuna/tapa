@@ -392,6 +392,45 @@ TEST(Merge, IdenticalSharedUpperInvokesMerge) {
 
 // ── Rule 3: template specializations merge by mangled key ──────────────
 
+// Each invoking TU has only a declaration of the specialization. The
+// wrapper it emits must name the ports of the definition in the other TU.
+TEST(Merge, SpecializationWrappersUseTheDefinitionsPortNames) {
+  const std::string declarations = R"cpp(
+    template <typename T>
+    void Route(tapa::mmaps<T, 2>, tapa::ostream<T>&);
+    template <typename T>
+    void Read(tapa::mmap<T>, tapa::ostream<T>&);
+  )cpp";
+  const auto run = RunTwoTus(
+      "wrapper_ports", declarations + R"cpp(
+        template <>
+        void Route<int>(tapa::mmaps<int, 2>, tapa::ostream<int>& dec);
+        template <>
+        void Read<int>(tapa::mmap<int> mem, tapa::ostream<int>& out) {
+          out.write(mem[0]);
+        }
+        void Top(tapa::mmaps<int, 2> input, tapa::ostream<int>& output) {
+          tapa::task().invoke(Route<int>, input, output);
+        }
+      )cpp",
+      declarations + R"cpp(
+        template <>
+        void Read<int>(tapa::mmap<int>, tapa::ostream<int>& dec);
+        template <>
+        void Route<int>(tapa::mmaps<int, 2> src, tapa::ostream<int>& dst) {
+          tapa::task().invoke(Read<int>, src, dst);
+        }
+      )cpp",
+      "Top");
+  ASSERT_TRUE(run.ok) << (run.diags.empty() ? run.json : run.diags.front());
+  const auto& upper = run.files.at("a.cpp");
+  EXPECT_TRUE(Contains(upper, "uint64_t src_0_offset, uint64_t src_1_offset"));
+  EXPECT_TRUE(Contains(upper, "ap_fifo port = dst._"));
+  const auto& lower = run.files.at("b.cpp");
+  EXPECT_TRUE(Contains(lower, "Read<int>(mem, out);"));
+  EXPECT_TRUE(Contains(lower, "ap_fifo port = out._"));
+}
+
 constexpr char kTemplate[] = R"cpp(
   template <typename T>
   void Pass(tapa::istream<T>& in, tapa::ostream<T>& out) {

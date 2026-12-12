@@ -38,6 +38,8 @@ struct TaskParameter {
   uint32_t channels = 1;  // Stream lanes or memory regions, including hmap.
   std::optional<uint32_t> frame;  // Explicit [[tapa::frame(N)]] stream.
   std::optional<uint32_t> ring;   // Slots on a Vitis top, including defaults.
+
+  bool IsArray() const { return IsMmapArray(kind) || IsStreamArrayPort(kind); }
 };
 
 // One external port of a task (an entry in the emitted task graph's "ports").
@@ -143,8 +145,8 @@ struct TaskModel {
     return target == SynthTarget::kAie && level == TaskLevel::kLower;
   }
 
-  bool HasRing(unsigned index) const {
-    return index < parameters.size() && parameters[index].ring.has_value();
+  const TaskParameter& Parameter(const clang::ParmVarDecl* param) const {
+    return parameters.at(param->getFunctionScopeIndex());
   }
 
   bool HasPlKernelVariant() const {

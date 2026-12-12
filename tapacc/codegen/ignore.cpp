@@ -8,17 +8,16 @@
 #include "code_sink.h"
 #include "emit.h"
 #include "frontend/classify.h"
-#include "frontend/names.h"
 
 namespace tapa::cc {
 
 void IgnoreBackend::EmitPortPreamble(const PortContext& p,
                                      CodeSink& out) const {
-  if (IsStreamInterface(p.kind)) {
-    EmitDummyStreamRW(p.param, p.kind, out, /*qdma=*/false);
+  if (IsStreamInterface(p.formal.kind)) {
+    EmitDummyStreamRW(p.param, p.formal, out, /*qdma=*/false);
   } else {
     // The ignored task keeps its original signature, including memory ports.
-    EmitDummyRead(TaskPortName(p.param), out,
+    EmitDummyRead(p.formal.name, out,
                   p.param->getType().getNonReferenceType().isConstQualified());
   }
 }

@@ -175,7 +175,7 @@ class KernelVisitor : public CallVisitor<KernelVisitor> {
 std::map<unsigned, MemoryUse> AnalyzeAieTask(TaskModel& task) {
   const auto& ctx = task.def->getASTContext();
   for (const clang::ParmVarDecl* param : task.def->parameters()) {
-    const auto& formal = task.parameters.at(param->getFunctionScopeIndex());
+    const auto& formal = task.Parameter(param);
     const auto kind = formal.kind;
     // An upper task may also hand on a 'tapa::mmap<T>', which each of its
     // tasks takes as its own async_mmap, as on the PL.

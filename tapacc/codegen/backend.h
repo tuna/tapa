@@ -8,21 +8,17 @@
 #include "edit_sink.h"
 
 #include "code_sink.h"
-#include "frontend/classify.h"
 #include "frontend/program.h"
 
 namespace tapa::cc {
 
-// Everything a per-port hook needs to branch on: the parameter, its TAPA kind,
-// the task's level, and whether it is the top-level task. The level x category
-// fan-out is data here, not a method-name explosion.
+// The local declaration supplies type spelling and source locations.
+// Its graph port is identified by position even across translation units.
 struct PortContext {
   const clang::ParmVarDecl* param;
-  TapaKind kind;
+  const TaskParameter& formal;
   TaskLevel level;
   bool is_top;
-  // A top stream argument a device-memory ring carries.
-  bool ring = false;
 };
 
 enum class PragmaRegion { kFunction, kLoop, kStatement };
@@ -39,10 +35,7 @@ class Backend {
   void EmitPortPreambles(const TaskModel& task, bool is_top,
                          CodeSink& out) const {
     for (const clang::ParmVarDecl* param : task.def->parameters()) {
-      const bool ring = task.HasRing(param->getFunctionScopeIndex());
-      EmitPortPreamble(
-          PortContext{param, ClassifyTapaType(param), task.level, is_top, ring},
-          out);
+      EmitPortPreamble({param, task.Parameter(param), task.level, is_top}, out);
       out.Line("");  // blank line between parameters
     }
   }

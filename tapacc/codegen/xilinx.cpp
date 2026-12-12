@@ -18,7 +18,6 @@
 #include "conventions.h"
 #include "emit.h"
 #include "frontend/classify.h"
-#include "frontend/names.h"
 #include "frontend/type_args.h"
 
 namespace tapa::cc {
@@ -111,24 +110,22 @@ void EmitLowerAsyncMmap(const std::string& name, CodeSink& out) {
 }
 
 void EmitStreamPort(const PortContext& p, Lvl lvl, CodeSink& out) {
-  const auto name = TaskPortName(p.param);
-  if (lvl == Lvl::kTop && p.ring) {
+  const auto& port = p.formal;
+  if (lvl == Lvl::kTop && port.ring) {
     // The ring's base address; its counters follow the last parameter.
-    for (const auto& offset :
-         ControlPortNames(p.param, p.kind, /*ring=*/true)) {
+    for (const auto& offset : ControlPortNames(port)) {
       EmitControl(offset, lvl, out);
       EmitDummyRead(offset, out);
     }
   } else if (lvl == Lvl::kTop) {
-    out.Pragma({"HLS interface axis port =", name});
-    EmitDummyStreamRW(p.param, p.kind, out, /*qdma=*/true);
-  } else if (IsFramesPort(p.kind)) {
-    EmitLowerFrames(name, out);
+    out.Pragma({"HLS interface axis port =", port.name});
+    EmitDummyStreamRW(p.param, port, out, /*qdma=*/true);
+  } else if (IsFramesPort(port.kind)) {
+    EmitLowerFrames(port.name, out);
   } else {
-    EmitLowerStream(name, p.kind,
-                    IsStreamArrayPort(p.kind) ? ArraySize(p.param) : 1, out);
+    EmitLowerStream(port.name, port.kind, port.channels, out);
     if (lvl == Lvl::kMiddle)
-      EmitDummyStreamRW(p.param, p.kind, out, /*qdma=*/false);
+      EmitDummyStreamRW(p.param, port, out, /*qdma=*/false);
   }
 }
 
@@ -137,22 +134,24 @@ void EmitStreamPort(const PortContext& p, Lvl lvl, CodeSink& out) {
 void XilinxBackend::EmitPortPreamble(const PortContext& p,
                                      CodeSink& out) const {
   const Lvl lvl = LvlOf(p.level, p.is_top, is_vitis_);
-  if (IsStreamInterface(p.kind)) {
+  const auto& port = p.formal;
+  if (IsStreamInterface(port.kind)) {
     EmitStreamPort(p, lvl, out);
   } else if (lvl != Lvl::kLower) {
     // Scalars and memory addresses share the shell's control interface.
-    for (const auto& name : ControlPortNames(p.param, p.kind))
-      EmitControl(name, lvl, out);
-    EmitDummyMmapOrScalarRW(p.param, p.kind, out);
-  } else if (IsAsyncMmap(p.kind)) {
-    EmitLowerAsyncMmap(TaskPortName(p.param), out);
-  } else if (IsMmapArray(p.kind)) {
-    out.Line(std::string("#error ") + TapaTypeName(p.kind) +
+    const auto names = ControlPortNames(port);
+    for (const auto& name : names) EmitControl(name, lvl, out);
+    const bool is_const =
+        !IsMmapArray(port.kind) && p.param->getType().isConstQualified();
+    for (const auto& name : names) EmitDummyRead(name, out, is_const);
+  } else if (IsAsyncMmap(port.kind)) {
+    EmitLowerAsyncMmap(port.name, out);
+  } else if (IsMmapArray(port.kind)) {
+    out.Line(std::string("#error ") + TapaTypeName(port.kind) +
              " not supported for lower level tasks");
-  } else if (p.kind == TapaKind::kMmap) {
-    const auto name = TaskPortName(p.param);
-    out.Pragma(
-        {"HLS interface m_axi port =", name, "offset = direct bundle =", name});
+  } else if (port.kind == TapaKind::kMmap) {
+    out.Pragma({"HLS interface m_axi port =", port.name,
+                "offset = direct bundle =", port.name});
   }
 }
 
@@ -190,9 +189,9 @@ void RewriteDeclSignature(const TaskModel& task, Lvl lvl,
     const auto named = [&name](const std::string& spelled) {
       return name.empty() ? std::string() : " " + spelled;
     };
-    const TapaKind kind = ClassifyTapaType(param);
-    const bool ring =
-        lvl == Lvl::kTop && task.HasRing(param->getFunctionScopeIndex());
+    const auto& formal = task.Parameter(param);
+    const auto kind = formal.kind;
+    const bool ring = lvl == Lvl::kTop && formal.ring;
     if (kind == TapaKind::kMmap || IsAsyncMmap(kind)) {
       edits.ReplaceText(
           param->getTypeSourceInfo()->getTypeLoc().getSourceRange(),
@@ -204,7 +203,7 @@ void RewriteDeclSignature(const TaskModel& task, Lvl lvl,
       // Keep each base address in place. All extra ring registers follow
       // the last parameter to preserve the host's argument indices.
       std::string text;
-      for (const auto& port : AddressPortNames(param, kind)) {
+      for (const auto& port : AddressPortNames(formal, name)) {
         if (!text.empty()) text += ", ";
         text += "uint64_t" + named(OffsetName(port));
         if (ring) {
@@ -341,9 +340,9 @@ std::string XilinxBackend::InterfaceLines(const TaskModel& task,
   if (lvl == Lvl::kTop) {
     // The generated pragmas are ordered by name, the signature by position.
     std::set<std::string> ring_names;
-    for (const auto* param : task.def->parameters()) {
-      if (!task.HasRing(param->getFunctionScopeIndex())) continue;
-      for (const auto& name : AddressPortNames(param, ClassifyTapaType(param)))
+    for (const auto& formal : task.parameters) {
+      if (!formal.ring) continue;
+      for (const auto& name : AddressPortNames(formal, formal.name))
         ring_names.insert(name);
     }
     for (const std::string& name : ring_names) {
@@ -551,8 +550,7 @@ void XilinxBackend::EmitShellPragmas(const TaskModel& task,
   for (const auto* param : task.def->parameters()) {
     if (!param->hasAttrs()) continue;
     // A ring or memory argument becomes one or more base addresses.
-    const bool ring = task.HasRing(param->getFunctionScopeIndex());
-    const auto names = ControlPortNames(param, ClassifyTapaType(param), ring);
+    const auto names = ControlPortNames(task.Parameter(param));
     for (const auto* attr : param->attrs()) {
       for (const auto& name : names) {
         const auto pragma = FormatDeclPragma(*attr, name);

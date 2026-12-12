@@ -1,6 +1,7 @@
 #include "ports.h"
 
 #include <cstdint>
+#include <map>
 #include <string>
 #include <utility>
 
@@ -9,7 +10,6 @@
 #include "classify.h"
 #include "codegen/conventions.h"
 #include "diag.h"
-#include "names.h"
 #include "type_args.h"
 
 namespace tapa::cc {
@@ -65,12 +65,23 @@ void CheckParamShape(const clang::ASTContext& ctx,
 std::vector<TaskParameter> TaskParameters(const clang::FunctionDecl* def) {
   std::vector<TaskParameter> parameters;
   parameters.reserve(def->getNumParams());
+  std::map<std::string, unsigned> spellings;
   for (const auto* param : def->parameters()) {
     auto& formal = parameters.emplace_back();
-    formal.name = TaskPortName(param);
+    formal.name = param->getNameAsString();
     formal.kind = ClassifyTapaType(param);
-    if (IsStreamArrayPort(formal.kind) || IsMmapArray(formal.kind))
-      formal.channels = ArraySize(param);
+    if (formal.IsArray()) formal.channels = ArraySize(param);
+    if (def->isFunctionTemplateSpecialization()) ++spellings[formal.name];
+  }
+  // Clang repeats the pack's spelling for each element. Distinguish
+  // expansions by position and reserve every original name first.
+  if (!spellings.empty()) {
+    for (unsigned i = 0; i < parameters.size(); ++i) {
+      auto& name = parameters[i].name;
+      if (name.empty() || spellings.at(name) == 1) continue;
+      name += "_" + std::to_string(i);
+      while (spellings.count(name)) name = "tapa_" + name;
+    }
   }
   return parameters;
 }
@@ -79,7 +90,7 @@ std::vector<Port> BuildPorts(const clang::ASTContext& ctx,
                              const TaskModel& task) {
   std::vector<Port> ports;
   for (const auto* param : task.def->parameters()) {
-    const auto& formal = task.parameters.at(param->getFunctionScopeIndex());
+    const auto& formal = task.Parameter(param);
     const auto kind = formal.kind;
     const auto& name = formal.name;
     CheckParamShape(ctx, param, kind);

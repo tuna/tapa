@@ -27,6 +27,7 @@
 #include "frontend/build_program.h"
 #include "frontend/diag.h"
 #include "frontend/discover.h"
+#include "frontend/ports.h"
 
 namespace tapa::cc {
 
@@ -682,6 +683,10 @@ void RewriteTreeFiles(const Program& program, SynthTarget default_target,
       for (const auto& [target, models] : by_target) {
         TaskModel primary = *models.front();
         primary.def = func;
+        // A template pattern can have a different arity and dependent
+        // parameter types. Only its wrapper uses the concrete ports.
+        if (func->getDescribedFunctionTemplate())
+          primary.parameters = TaskParameters(func);
         std::vector<std::string> defines;
         for (const auto* model : models) {
           defines.push_back(TaskGuardDefine(model->name));
@@ -696,6 +701,7 @@ void RewriteTreeFiles(const Program& program, SynthTarget default_target,
     } else if (GetTapaTaskObject(func->getBody()) != nullptr) {
       TaskModel model;
       model.def = func;
+      model.parameters = TaskParameters(func);
       model.level = TaskLevel::kUpper;
       edits.Describe("unreachable task '" + func->getNameAsString() + "'");
       shared.RewriteSignature(model, /*is_top=*/false, edits);
