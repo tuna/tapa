@@ -88,14 +88,13 @@ endmodule
     }
 
     #[test]
-    fn signal_scoping_excludes_nested_and_procedural_decls() {
-        // Only the target module's own declarations are signals: nested
-        // modules, generate regions, and procedural blocks are not
-        // descended into.
+    fn module_scoping_excludes_nested_and_procedural_decls() {
         let src = "\
-module Outer;
+module Outer #(W = 1) ();
 wire own;
-module Inner;
+module Inner(p);
+input p;
+parameter INNER = 2;
 wire inner;
 endmodule
 reg top;
@@ -105,6 +104,7 @@ always @(posedge clk) begin : blk
 end
 generate
 if (1) begin : g
+  parameter LOCAL = 3;
   wire gen_w;
 end
 endgenerate
@@ -112,6 +112,15 @@ endmodule
 ";
         let m = parse_module(src).expect("parse");
         assert_eq!(signal_names(&m), ["own", "top"]);
+        assert!(m.ports.is_empty());
+        assert_eq!(m.parameters.len(), 1);
+        assert_eq!(m.parameters[0].name, "W");
+        let missing = "module Outer(p); module Inner(p); input p; endmodule endmodule";
+        let error = parse_module(missing).unwrap_err().to_string();
+        assert!(
+            error.contains("port `p` listed in header but has no declaration"),
+            "{error}"
+        );
     }
 
     #[test]
