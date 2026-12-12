@@ -1,14 +1,5 @@
-//! The lexicographic tie-breaking refinement loop shared by the placement
-//! and routing formulations.
-//!
-//! Both formulations re-solve after the primary solve to make equal-cost
-//! optima deterministic across solver versions: pin the achieved primary
-//! objective as a new `≤` row, then minimize the *stable candidate
-//! ranking* `Σ candidate_index·var` over the formulation's one-of-k rows.
-//! [`refine`] is that loop, parameterized on the pinned objective
-//! expression — the one place the formulations genuinely differ (the
-//! placement pins its achieved objective expression, the router pins its
-//! norm variable or hop objective).
+//! Break ties in placement and routing by minimizing the sum of candidate
+//! indices at the achieved primary cost. Coupled choices can still tie.
 
 use crate::solver::solve::SOLUTION_TOLERANCE;
 use crate::solver::{
@@ -31,31 +22,29 @@ fn pin_bound(achieved: f64) -> f64 {
     SOLUTION_TOLERANCE.mul_add(achieved.abs().max(1.0), achieved)
 }
 
-/// Pin the achieved primary objective and re-solve minimizing the stable
-/// candidate ranking over `rank_rows` (each row's candidate position is
-/// its rank, so the lowest-ranked feasible candidate wins and the optimum
-/// is unique). `pinned` is set as `pinned <= achieved` and the rank
-/// objective replaces the model's objective, in that order.
-///
-/// Returns the refined incumbent when the refinement solve finds one;
-/// `None` means the caller falls back to the primary incumbent.
+/// Move the current objective into the pin row. Retain the primary
+/// incumbent if the second solve ends without a usable solution.
 pub fn refine(
     lp: &mut LpModel,
     solver: &dyn Solver,
     opts: &SolveOpts,
-    pinned: LinExpr,
-    achieved: f64,
+    primary: LpSolution,
     rank_rows: &[Vec<LpVar>],
-) -> Result<Option<LpSolution>, SolverError> {
+) -> Result<LpSolution, SolverError> {
+    let pinned = std::mem::replace(&mut lp.objective, rank_objective(rank_rows));
     lp.add_constraint(
-        PIN_ROW.to_string(),
+        PIN_ROW,
         pinned,
         Comparison::Le,
-        pin_bound(achieved),
+        pin_bound(primary.objective),
     );
-    lp.set_objective(rank_objective(rank_rows));
     let refined = solver.solve(lp, opts)?;
-    Ok(refined.is_found().then_some(refined))
+    if refined.is_found() {
+        Ok(refined)
+    } else {
+        log::warn!("lexicographic refinement found no incumbent, keeping the primary solution");
+        Ok(primary)
+    }
 }
 
 /// The stable candidate ranking `Σ candidate_index·var` over the one-of-k
@@ -79,8 +68,7 @@ mod tests {
     use crate::solver::assign::add_one_of_k_row;
     use crate::solver::LpStatus;
 
-    /// A scripted solver: hands back a fixed solution and forgets nothing
-    /// about the model, letting the test inspect the mutated model.
+    /// Return a scripted result without invoking an external solver.
     struct ScriptedSolver {
         solution: LpSolution,
     }
@@ -124,7 +112,6 @@ mod tests {
     fn refine_pins_first_then_replaces_the_objective() {
         let (mut model, rows) = tiny_model();
         let rows_before = model.num_constraints();
-        let pin = model.objective.clone();
         let solver = ScriptedSolver {
             solution: LpSolution {
                 status: LpStatus::Optimal,
@@ -133,13 +120,18 @@ mod tests {
             },
         };
 
-        let refined = refine(&mut model, &solver, &SolveOpts::default(), pin, 42.0, &rows)
+        let primary = LpSolution {
+            objective: 42.0,
+            ..solver.solution.clone()
+        };
+        let refined = refine(&mut model, &solver, &SolveOpts::default(), primary, &rows)
             .expect("scripted solve succeeds");
-        assert!(refined.is_some(), "a found incumbent is returned");
+        assert_eq!(refined.objective.to_bits(), 0.0_f64.to_bits());
         assert_eq!(model.num_constraints(), rows_before + 1);
         let pin_row = &model.constraints[rows_before];
         assert_eq!(pin_row.name, PIN_ROW);
         assert_eq!(pin_row.op, Comparison::Le);
+        assert_eq!(pin_row.expr, LinExpr::sum([(1.0, rows[0][0])]));
         assert_eq!(pin_row.rhs.to_bits(), pin_bound(42.0).to_bits());
         assert_eq!(model.objective, rank_objective(&rows));
     }
@@ -164,9 +156,8 @@ mod tests {
     }
 
     #[test]
-    fn refine_returns_none_when_the_refinement_finds_nothing() {
+    fn refine_keeps_the_primary_when_the_refinement_finds_nothing() {
         let (mut model, rows) = tiny_model();
-        let pin = model.objective.clone();
         let solver = ScriptedSolver {
             solution: LpSolution {
                 status: LpStatus::Infeasible,
@@ -174,8 +165,14 @@ mod tests {
                 values: std::collections::HashMap::new(),
             },
         };
-        let refined = refine(&mut model, &solver, &SolveOpts::default(), pin, 1.0, &rows)
+        let primary = LpSolution {
+            status: LpStatus::Feasible,
+            objective: 1.0,
+            values: [(rows[0][0], 1.0)].into(),
+        };
+        let refined = refine(&mut model, &solver, &SolveOpts::default(), primary, &rows)
             .expect("scripted solve succeeds");
-        assert!(refined.is_none(), "no incumbent, caller falls back");
+        assert_eq!(refined.status, LpStatus::Feasible);
+        assert_eq!(refined.value(rows[0][0]).to_bits(), 1.0_f64.to_bits());
     }
 }

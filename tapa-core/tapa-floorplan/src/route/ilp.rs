@@ -489,36 +489,22 @@ pub fn route_nets(
     let mut route_opts = opts.clone();
     route_opts.mip_gap_abs = max_crossings.map(|_| UTILIZATION_MIP_GAP_ABS);
     let solution = solver.solve(&lp, &route_opts)?;
-    if !solution.is_found() {
-        return Err(match solution.status {
-            LpStatus::Infeasible => RouteError::Infeasible(describe_congestion(nets, &candidates)),
-            LpStatus::NotSolved | LpStatus::Unbounded => RouteError::NoIncumbent(solution.status),
-            LpStatus::Optimal | LpStatus::Feasible => {
-                unreachable!("found incumbents are handled above")
-            }
-        });
+    match solution.status {
+        LpStatus::Infeasible => {
+            return Err(RouteError::Infeasible(describe_congestion(
+                nets,
+                &candidates,
+            )))
+        }
+        LpStatus::NotSolved | LpStatus::Unbounded => {
+            return Err(RouteError::NoIncumbent(solution.status))
+        }
+        LpStatus::Optimal | LpStatus::Feasible => {}
     }
 
-    // Lexicographic tie-break: pin the achieved objective, then minimize the
-    // stable candidate-path index so equal-quality routes resolve
-    // identically across solver versions.
-    let pin = lp.objective.clone();
-    let refined = crate::solver::lexicographic::refine(
-        &mut lp,
-        solver,
-        &route_opts,
-        pin,
-        solution.objective,
-        &path_vars,
-    )?;
-    if refined.is_none() {
-        log::warn!(
-            "the routing lexicographic refinement found no incumbent; these routes are still \
-             valid but may not reproduce across solver versions",
-        );
-    }
-    let solution = refined.as_ref().unwrap_or(&solution);
-    selected_routes(nets, &candidates, &path_vars, solution)
+    let solution =
+        crate::solver::lexicographic::refine(&mut lp, solver, &route_opts, solution, &path_vars)?;
+    selected_routes(nets, &candidates, &path_vars, &solution)
 }
 
 #[cfg(test)]

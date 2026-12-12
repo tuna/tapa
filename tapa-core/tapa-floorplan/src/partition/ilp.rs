@@ -522,20 +522,14 @@ impl Placer<'_> {
         }
 
         log::info!("placement succeeded at usage limit {:.2}", rung.usage_limit);
-        let refined = rung
-            .model
-            .refine_lexicographic(self.solver, self.opts, &rung.solution)?;
-        if refined.is_none() {
-            log::warn!(
-                "the placement's lexicographic refinement found no incumbent; this plan is still \
-                 valid but may not reproduce across solver versions",
-            );
-        }
-        let placements = rung.model.read_back(
-            self.graph,
-            &rung.domains,
-            refined.as_ref().unwrap_or(&rung.solution),
+        let solution = crate::solver::lexicographic::refine(
+            &mut rung.model.lp,
+            self.solver,
+            self.opts,
+            rung.solution,
+            &rung.model.x,
         )?;
+        let placements = rung.model.read_back(self.graph, &rung.domains, &solution)?;
         Ok(SolvedIteration {
             placements,
             usage_limit: rung.usage_limit,
@@ -873,29 +867,6 @@ impl FloorplanModel {
         }
 
         Ok(assignments)
-    }
-
-    /// Pin the achieved primary objective and re-solve minimizing the stable
-    /// candidate ranking (`Σ candidate_index·x`), whose optimum is unique:
-    /// each vertex independently selects its lowest-ranked feasible
-    /// candidate, and y is then forced by the coupling rows. This makes
-    /// equal-cost placements deterministic across solver versions. Falls
-    /// back to the primary incumbent when the refinement yields none.
-    fn refine_lexicographic(
-        &mut self,
-        solver: &dyn Solver,
-        opts: &SolveOpts,
-        primary: &LpSolution,
-    ) -> Result<Option<LpSolution>, IlpError> {
-        let pin = self.lp.objective.clone();
-        Ok(crate::solver::lexicographic::refine(
-            &mut self.lp,
-            solver,
-            opts,
-            pin,
-            primary.objective,
-            &self.x,
-        )?)
     }
 }
 
