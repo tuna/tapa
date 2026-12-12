@@ -2,20 +2,18 @@
 //! when the environment supplies either a local Xilinx install or
 //! `VARS.local.bzl`-style remote host variables.
 //!
-//! The live coverage drives the real `run_hls_with_retry` against a
-//! trivial self-contained C++ kernel (no TAPA runtime dependency) so
-//! we exercise the full TCL-emit → upload → invoke-tool →
-//! collect-HDL → parse-report pipeline end-to-end without requiring
-//! the TAPA include tree to be present on the remote host.
+//! The standalone kernel checks runner plumbing. The opt-in shared
+//! fixture checks one real HLS project per task against the vadd graph.
 
 mod common;
 
 use std::sync::Arc;
 
-use tapa_ir::ClockPeriod;
+use camino::{Utf8Path, Utf8PathBuf};
+use tapa_ir::{ClockPeriod, SynthTarget, TaskGraph};
 use tapa_xilinx::{
-    run_hls_with_retry, HlsJob, LocalToolRunner, RemoteToolRunner, SshSession, ToolInvocation,
-    ToolRunner,
+    csynth_report_path, parse_csynth_xml, run_hls_with_retry, HlsJob, LocalToolRunner,
+    RemoteToolRunner, SshSession, ToolInvocation, ToolRunner,
 };
 
 fn write_standalone_kernel(dir: &std::path::Path) -> camino::Utf8PathBuf {
@@ -100,69 +98,59 @@ fn run_vadd_hls<R: ToolRunner>(runner: &R) {
     assert!(has_verilog, "no HDL files under {}", hdl.as_str());
 }
 
+/// Account for every generated file, including tool-specific reports,
+/// loop modules and IP sidecars. Only the task interfaces have stable names.
+fn check_inventory(source: &Utf8Path, staged: &Utf8Path, listed: &[Utf8PathBuf]) {
+    let inventory = |dir: &Utf8Path| {
+        let mut files = walkdir::WalkDir::new(dir)
+            .into_iter()
+            .map(Result::unwrap)
+            .filter(|entry| entry.file_type().is_file())
+            .map(|entry| staged.join(common::utf8(entry.path().strip_prefix(dir).unwrap())))
+            .collect::<Vec<_>>();
+        files.sort();
+        files
+    };
+    assert_eq!(listed, inventory(source), "incomplete harvest of {source}");
+    assert_eq!(listed, inventory(staged), "incorrect inventory of {staged}");
+}
+
 #[test]
 #[ignore = "requires real vitis_hls + TAPA tapa-lib include on the runner"]
-#[allow(
-    clippy::too_many_lines,
-    reason = "shared-fixture flow checks multiple task modules + reports in one linear pass; splitting would hurt readability"
-)]
 fn vitis_hls_round_trips_shared_vadd_fixture() {
-    // Exercises the shared `tests/apps/vadd/vadd.cpp` fixture
-    // against real Vitis HLS.
-    // That source uses `tapa.h`, so the test only runs when the
-    // repo's `tapa-lib` include tree is available (which the
-    // RemoteToolRunner uploads via `-I<dir>` → rootfs mirror). The
-    // simpler self-contained `vitis_hls_round_trips_vadd_fixture`
-    // above stays in place for the runner-plumbing check.
     if common::should_skip_without_env() {
         eprintln!("integration_hls: no XILINX_HLS and no REMOTE_HOST; skipping");
         return;
     }
-    // The shared vadd kernel depends on the full TAPA runtime +
-    // vendor include chain (gflags, glog, `ap_int`, …) being
-    // reachable from HLS. Callers that have staged that on the
-    // runner set `TAPA_SHARED_VADD_HLS=1`; otherwise we can't
-    // distinguish a legitimate HLS regression from a missing
-    // prerequisite (soft-skipping real failures is disallowed).
-    // Gate up front so the test only ever runs when it is
-    // expected to fully succeed.
     if std::env::var("TAPA_SHARED_VADD_HLS").ok().as_deref() != Some("1") {
         eprintln!("integration_hls: TAPA_SHARED_VADD_HLS=1 not set; skipping shared vadd fixture");
         return;
     }
-    let tapa_lib = common::repo_root().join("tapa-lib");
+
+    let root = common::repo_root();
+    let tapa_lib = root.join("tapa-lib");
+    let vadd_cpp = root.join("tests/apps/vadd/vadd.cpp");
     assert!(
         tapa_lib.join("tapa.h").is_file(),
-        "TAPA_SHARED_VADD_HLS=1 set but tapa-lib/tapa.h missing at {}",
-        tapa_lib.as_str()
+        "missing {tapa_lib}/tapa.h"
     );
-    let vadd_cpp = common::repo_root()
-        .join("tests")
-        .join("apps")
-        .join("vadd")
-        .join("vadd.cpp");
-    assert!(
-        vadd_cpp.is_file(),
-        "TAPA_SHARED_VADD_HLS=1 set but {} missing",
-        vadd_cpp.as_str()
-    );
-    let tmp = tempfile::tempdir().expect("tempdir");
-    let reports = common::utf8(tmp.path().join("reports"));
-    let hdl = common::utf8(tmp.path().join("hdl"));
-    let job = HlsJob::builder()
-        .task_name("vadd".into())
-        .srcs(vec![vadd_cpp])
-        .cflags(vec![
-            "-std=c++17".into(),
-            format!("-I{}", tapa_lib.as_str()),
-            "-DAP_INT_MAX_W=4096".into(),
-        ])
-        .target_part("xcu250-figd2104-2L-e".into())
-        .top_name("VecAdd".into())
-        .clock_period(ClockPeriod::from_picoseconds(3330))
-        .reports_out_dir(reports.clone())
-        .hdl_out_dir(hdl.clone())
-        .build();
+    assert!(vadd_cpp.is_file(), "missing {vadd_cpp}");
+
+    let graph = TaskGraph::from_json(include_str!("../../testdata/task-graph/vadd.json")).unwrap();
+    let golden: serde_json::Value = serde_json::from_str(include_str!(
+        "../testdata/xilinx/real/vadd_shared_hls_golden.json"
+    ))
+    .unwrap();
+    let expected = &golden["csynth"];
+    assert_eq!(expected["top"], graph.top);
+    let tasks = graph.tasks.keys().collect::<Vec<_>>();
+    assert_eq!(golden["tasks"], serde_json::json!(tasks));
+    let children: Vec<_> = graph.tasks[&graph.top]
+        .invocations()
+        .map(|(name, _, _)| name)
+        .collect();
+    assert_eq!(golden["top_invocations"], serde_json::json!(children));
+
     let runner: Box<dyn ToolRunner> = if let Some(cfg) = common::has_remote_config() {
         let session = Arc::new(SshSession::new(cfg));
         session.ensure_established().expect("ssh setup");
@@ -170,159 +158,71 @@ fn vitis_hls_round_trips_shared_vadd_fixture() {
     } else {
         Box::new(LocalToolRunner::new())
     };
-    // Once prerequisites (env + tapa-lib + fixture) are all present,
-    // a real HLS failure must fail the test. Soft-skipping would
-    // mask regressions in the shared-fixture code path. If the
-    // remote is missing vendor pieces needed to build the fixture,
-    // gate on that via the explicit skips above instead.
-    let out = run_hls_with_retry(runner.as_ref(), &job, 3, None)
-        .expect("run_hls_with_retry on shared vadd fixture must succeed");
 
-    // Exact-compatibility check against the committed golden. The
-    // manifest lists every field of `HlsOutput` plus the expected
-    // report/HDL basenames. Any divergence — extra reports,
-    // missing modules, drifted csynth scalar — fails the test.
-    assert!(
-        reports.is_dir() && hdl.is_dir(),
-        "output dirs missing: {} / {}",
-        reports.as_str(),
-        hdl.as_str()
-    );
-    // Load the committed golden manifest and compare the live
-    // `HlsOutput` to every field it names. The manifest captures
-    // what `tapa_xilinx::run_hls_with_retry` produces for
-    // the same shared fixture against the same Vitis HLS
-    // toolchain. Keeping the manifest on disk (instead of
-    // hard-coded assertions) lets reviewers update the golden by
-    // editing a JSON file when HLS output evolves, without
-    // touching the Rust test logic.
-    let golden_path = common::repo_root()
-        .join("tapa-core")
-        .join("tapa-xilinx")
-        .join("testdata")
-        .join("xilinx")
-        .join("real")
-        .join("vadd_shared_hls_golden.json");
-    let golden_text = std::fs::read_to_string(&golden_path)
-        .unwrap_or_else(|e| panic!("read golden {}: {e}", golden_path.as_str()));
-    let golden: serde_json::Value =
-        serde_json::from_str(&golden_text).expect("golden manifest must be valid JSON");
-    let expect_csynth = &golden["csynth"];
-    assert_eq!(
-        out.csynth.top,
-        expect_csynth["top"].as_str().expect("golden csynth.top"),
-        "csynth top drifted from golden"
-    );
-    assert_eq!(
-        out.csynth.part,
-        expect_csynth["part"].as_str().expect("golden csynth.part"),
-        "csynth part drifted from golden"
-    );
-    assert_eq!(
-        out.csynth.target_clock_period_ns,
-        expect_csynth["target_clock_period_ns"]
-            .as_str()
-            .expect("golden csynth.target_clock_period_ns"),
-        "csynth target clock period drifted from golden"
-    );
-    // `estimated_clock_period_ns`: may legitimately drift run to
-    // run on real tools, so the golden records `null` to accept
-    // any non-empty value. A string entry in the golden enforces
-    // exact equality; `null` only requires the field to be
-    // non-empty (catches entirely missing reports).
-    if expect_csynth["estimated_clock_period_ns"].is_string() {
-        let expected = expect_csynth["estimated_clock_period_ns"]
-            .as_str()
-            .expect("estimated_clock_period_ns");
+    // This fixture uses the original translation unit with one HLS top
+    // per task definition. The two Mmap2Stream instances share a module.
+    let mut cflags = graph.cflags.clone();
+    cflags.extend([
+        format!("-I{tapa_lib}"),
+        "-DAP_INT_MAX_W=4096".into(),
+        "-DTAPA_TARGET_DEVICE_".into(),
+        "-DTAPA_TARGET_XILINX_HLS_".into(),
+    ]);
+    let mut hdl = Vec::new();
+    let mut reports = Vec::new();
+    for name in tasks {
+        assert_eq!(graph.tasks[name].synth, SynthTarget::Hls);
+        let tmp = tempfile::tempdir().unwrap();
+        let stage = common::utf8(tmp.path());
+        let job = HlsJob::builder()
+            .task_name(name.clone())
+            .srcs(vec![vadd_cpp.clone()])
+            .cflags(cflags.clone())
+            .target_part("xcu250-figd2104-2L-e".into())
+            .top_name(name.clone())
+            .clock_period(ClockPeriod::from_picoseconds(3330))
+            .reports_out_dir(stage.join("reports"))
+            .hdl_out_dir(stage.join("hdl"))
+            .build();
+        let out = run_hls_with_retry(runner.as_ref(), &job, 3, Some(&stage))
+            .unwrap_or_else(|error| panic!("HLS failed for {name}: {error}"));
+        let syn = stage.join("project").join(name).join("syn");
+        check_inventory(&syn.join("report"), &job.reports_out_dir, &out.report_paths);
+        check_inventory(&syn.join("verilog"), &job.hdl_out_dir, &out.verilog_files);
+
+        // Parse the installed report as well as the original. Vitis uses
+        // both TopModelName and TopModuleName for the same field.
+        let xml = csynth_report_path(&job.reports_out_dir, name);
+        let report = parse_csynth_xml(&std::fs::read(&xml).unwrap()).unwrap();
+        assert_eq!(report, out.csynth);
+        assert_eq!(report.top, *name);
+        assert_eq!(expected["part"], report.part);
         assert_eq!(
-            out.csynth.estimated_clock_period_ns, expected,
-            "csynth estimated clock period drifted from golden"
+            expected["target_clock_period_ns"],
+            report.target_clock_period_ns
         );
-    } else {
-        assert!(
-            !out.csynth.estimated_clock_period_ns.is_empty(),
-            "csynth estimated_clock_period_ns must be non-empty"
-        );
-    }
-    // Exact HDL inventory — sorted set equality, no extras or
-    // missing modules.
-    let hdl_basenames: std::collections::BTreeSet<String> = out
-        .verilog_files
-        .iter()
-        .filter_map(|p| p.file_name().map(String::from))
-        .collect();
-    let expected_hdl: std::collections::BTreeSet<String> = golden["hdl_module_basenames"]
-        .as_array()
-        .expect("hdl_module_basenames")
-        .iter()
-        .filter_map(|v| v.as_str().map(String::from))
-        .collect();
-    assert_eq!(
-        hdl_basenames, expected_hdl,
-        "HDL inventory drifted from golden (set difference fails exact compatibility)"
-    );
-    // Exact report inventory — same treatment.
-    let report_basenames: std::collections::BTreeSet<String> = out
-        .report_paths
-        .iter()
-        .filter_map(|p| p.file_name().map(String::from))
-        .collect();
-    let expected_reports: std::collections::BTreeSet<String> = golden["per_task_report_basenames"]
-        .as_array()
-        .expect("per_task_report_basenames")
-        .iter()
-        .filter_map(|v| v.as_str().map(String::from))
-        .collect();
-    assert_eq!(
-        report_basenames, expected_reports,
-        "report inventory drifted from golden (set difference fails exact compatibility)"
-    );
-    // Normalized report content markers. Each per-task `_csynth.xml`
-    // must contain the TopModuleName + Part markers the golden
-    // lists. This verifies HLS actually synthesized the named task
-    // (not just emitted an empty report) and targeted the right
-    // part, on top of the inventory check above.
-    let report_content_markers = golden["per_task_report_content_markers"]
-        .as_object()
-        .expect("per_task_report_content_markers");
-    for (basename, markers) in report_content_markers {
-        let path = out
-            .report_paths
-            .iter()
-            .find(|p| p.file_name() == Some(basename.as_str()))
-            .unwrap_or_else(|| panic!("report {basename} missing from staged outputs"));
-        let body =
-            std::fs::read_to_string(path).unwrap_or_else(|e| panic!("read {}: {e}", path.as_str()));
-        for marker in markers.as_array().expect("markers array") {
-            let needle = marker.as_str().expect("marker string");
+        if let Some(period) = expected["estimated_clock_period_ns"].as_str() {
+            assert_eq!(report.estimated_clock_period_ns, period);
+        } else {
+            assert!(!report.estimated_clock_period_ns.is_empty());
+        }
+        reports.push(xml.file_name().unwrap().to_owned());
+
+        let basename = format!("{name}.v");
+        let body = std::fs::read_to_string(job.hdl_out_dir.join(&basename)).unwrap();
+        for marker in golden["hdl_content_markers"][&basename].as_array().unwrap() {
             assert!(
-                body.contains(needle),
-                "report {basename} missing content marker `{needle}`"
+                body.contains(marker.as_str().unwrap()),
+                "{basename} missing {marker}"
             );
         }
+        hdl.push(basename);
     }
-    // Normalized HDL content markers. Each per-task HDL file must
-    // contain `module <Task>` and `endmodule`, so a corrupt or
-    // truncated HDL emission fails the test.
-    let hdl_content_markers = golden["hdl_content_markers"]
-        .as_object()
-        .expect("hdl_content_markers");
-    for (basename, markers) in hdl_content_markers {
-        let path = out
-            .verilog_files
-            .iter()
-            .find(|p| p.file_name() == Some(basename.as_str()))
-            .unwrap_or_else(|| panic!("HDL {basename} missing from staged outputs"));
-        let body =
-            std::fs::read_to_string(path).unwrap_or_else(|e| panic!("read {}: {e}", path.as_str()));
-        for marker in markers.as_array().expect("markers array") {
-            let needle = marker.as_str().expect("marker string");
-            assert!(
-                body.contains(needle),
-                "HDL {basename} missing content marker `{needle}`"
-            );
-        }
-    }
+    assert_eq!(golden["hdl_module_basenames"], serde_json::json!(hdl));
+    assert_eq!(
+        golden["per_task_report_basenames"],
+        serde_json::json!(reports)
+    );
 }
 
 #[test]

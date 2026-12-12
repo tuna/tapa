@@ -311,6 +311,11 @@ cargo_test(
     cargo_env_files = {
         "@ssh_key//:key": "REMOTE_KEY_FILE",
     } if REMOTE_KEY_FILE else {},
+    data = [
+        "//tapa-lib:include",
+        "//tests/apps/vadd:vadd.cpp",
+        "//tests/apps/vadd:vadd.h",
+    ],
     manifest = "Cargo.toml",
     skip_without_xilinx_env = True,
     tags = ["manual"],
