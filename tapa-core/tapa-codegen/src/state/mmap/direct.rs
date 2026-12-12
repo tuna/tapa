@@ -76,18 +76,19 @@ impl TopologyWithRtl {
         let top_port = &connection.arg_name;
         let interface = &format!("{task_name}.{top_port}");
         let invalid = |reason: &str| invalid_direct_mmap(interface, reason);
-        let slave = direct_slave(self.data_design(), task, connection, interface)?;
+        let (slave, child) = direct_slave(self.data_design(), task, connection, interface)?;
         let module = self.module_map.get(&slave.task).ok_or_else(|| {
             invalid(&format!(
                 "has no RTL module attached for child task `{}`",
                 slave.task
             ))
         })?;
+        let ports = crate::state::ChildPorts::new(module, Some(child));
         let data_width = connection.geometry.data_width();
         let child_port = tapa_ir::port::sanitize_array_name(&slave.port);
         let prefix = crate::m_axi::wire_prefix(&slave.port);
-        let direct = match MmapPins::resolve(Some(module), &child_port, slave.category) {
-            MmapPins::Direct(_) => Some(crate::m_axi::declared_axi(module, &prefix)),
+        let direct = match MmapPins::resolve(Some(&ports), &child_port, slave.category) {
+            MmapPins::Direct(_) => Some(crate::m_axi::declared_axi(&ports, &prefix)),
             MmapPins::Partial(pins) => Some(pins),
             MmapPins::Fifo => None,
         };
@@ -101,7 +102,7 @@ impl TopologyWithRtl {
                 None,
             )
         } else {
-            let bridge = Bridge::from_fifo(module, &child_port, data_width)
+            let bridge = Bridge::from_fifo(&ports, &child_port, data_width)
                 .ok_or_else(|| invalid(&format!(
                     "has async mmap child `{}.{}` with neither FIFO-style async ports nor a compact M-AXI interface",
                     slave.task, slave.port
@@ -148,11 +149,11 @@ impl TopologyWithRtl {
 /// Aggregation has resolved each memory binding to its invocation. Direct
 /// routing additionally requires a plain parent port and one leaf interface.
 fn direct_slave<'a>(
-    design: &Design,
+    design: &'a Design,
     task: &tapa_ir::Task,
     connection: &'a MMapConnection,
     interface: &str,
-) -> Result<&'a MMapSlave, CodegenError> {
+) -> Result<(&'a MMapSlave, &'a tapa_ir::Task), CodegenError> {
     let invalid = |reason: &str| invalid_direct_mmap(interface, reason);
     if connection.geometry.is_hmap() {
         return Err(invalid(
@@ -212,7 +213,7 @@ fn direct_slave<'a>(
             port.cat.as_str()
         )));
     }
-    Ok(slave)
+    Ok((slave, child))
 }
 
 fn invalid_direct_mmap(interface: &str, reason: &str) -> CodegenError {

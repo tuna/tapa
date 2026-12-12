@@ -24,6 +24,7 @@ use super::{invalid_floorplan, passthrough, route_endpoints, ControlSource, Slot
 use crate::error::CodegenError;
 use crate::instance_signals::{InstanceSignals, CONTROLLER_HANDSHAKE};
 use crate::rtl_state::{MMapConnection, TopologyWithRtl};
+use crate::state::ChildPorts;
 
 /// Physical leaves that have not yet been matched to a control owner.
 pub(super) type PhysicalChildren<'a> = BTreeMap<String, (&'a str, &'a TaskInstance)>;
@@ -207,7 +208,7 @@ impl DistributedControlPlan {
                     })?;
                     (
                         ControlSource::Scope {
-                            instance: scope.child.signals.wire_base(),
+                            instance: &scope.child.signals,
                             task: projection
                                 .source_task(&state.design, id)
                                 .expect("resolved invocation has an owner task"),
@@ -700,14 +701,17 @@ fn build_child_plan(
 ) -> Result<ChildControlPlan, CodegenError> {
     let child = state.design.tasks.get(child_name);
     validate_scalar_arguments(child, child_name, instance, invocation)?;
+    let ports = state
+        .module_map
+        .get(child_name)
+        .map(|module| ChildPorts::new(module, child));
     let signals = InstanceSignals::for_invocation(instance, invocation, wire_prefix);
     let mut next_lsb = if signals.is_autorun { 1 } else { 2 };
     let mut fields = Vec::new();
-    let rtl_instance = signals.wire_base();
     for (port_name, arg, declaration) in super::control_arguments(child, &invocation.args) {
-        for (output, source) in source.signals(declaration, rtl_instance, port_name, arg)? {
+        for (output, source) in source.signals(declaration, &signals, port_name, arg)? {
             let width = if arg.cat.is_scalar() {
-                resolve_scalar_width(state, child_name, declaration, port_name)?
+                resolve_scalar_width(ports.as_ref(), child_name, declaration, port_name)?
             } else {
                 tapa_protocol::AXI_ADDR_WIDTH
             };
@@ -740,15 +744,15 @@ fn build_child_plan(
 }
 
 fn resolve_scalar_width(
-    state: &TopologyWithRtl,
+    ports: Option<&ChildPorts<'_>>,
     child_name: &str,
     declaration: Option<&tapa_ir::Port>,
     port_name: &str,
 ) -> Result<u32, CodegenError> {
-    let rtl_width = state.module_map.get(child_name).and_then(|module| {
-        module
-            .find_port(port_name)?
-            .bit_width_with_parameters(&module.parameters)
+    let rtl_width = ports.and_then(|ports| {
+        ports
+            .scalar(port_name)?
+            .bit_width_with_parameters(&ports.module.parameters)
     });
     let topology_width = declaration
         .filter(|port| port.cat.is_scalar() && port.width > 0)

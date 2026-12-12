@@ -359,10 +359,12 @@ impl TopologyWithRtl {
             return Ok((nested_id_width, threads, bus_width));
         };
         let prefix = crate::m_axi::wire_prefix(child_port_name);
+        let pins =
+            crate::state::ChildPorts::new(module, self.data_design().tasks.get(child_task_name));
         // Routing uses the widest declared or aggregated ID. The direct
         // floorplan catalog additionally requires agreement.
         let mut id_width = nested_id_width;
-        for (entry, pin) in crate::m_axi::declared_axi(module, &prefix) {
+        for (entry, pin) in crate::m_axi::declared_axi(&pins, &prefix) {
             let Some(pin) = pin else { continue };
             if matches!(entry.width_rule(), AxiWidth::Id) {
                 if let Some(bits) = pin.bit_width_with_parameters(&module.parameters) {

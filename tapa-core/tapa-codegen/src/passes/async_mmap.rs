@@ -14,9 +14,9 @@ use tapa_protocol::{
 use tapa_rtl::builder::{Expr, ModuleInstance, ParamArg, PortArg};
 use tapa_rtl::module::sanitize_array_name;
 use tapa_rtl::mutation::MutableModule;
-use tapa_rtl::VerilogModule;
 
 use crate::rtl_state::routing_id_bits;
+use crate::state::ChildPorts;
 
 const READ: [AxiChannel; 2] = [ReadAddress, ReadData];
 const WRITE: [AxiChannel; 3] = [WriteAddress, WriteData, WriteResponse];
@@ -91,25 +91,31 @@ pub enum MmapPins<'a> {
 
 impl<'a> MmapPins<'a> {
     pub(crate) fn resolve(
-        module: Option<&'a VerilogModule>,
+        child: Option<&ChildPorts<'a>>,
         port: &str,
         category: ArgCategory,
     ) -> Self {
-        match tapa_protocol::direct_offset_port(port, |pin| {
-            module.is_some_and(|m| m.find_port(pin).is_some())
+        let fallback = match tapa_protocol::direct_offset_port(port, |pin| {
+            child.is_some_and(|child| child.bus_ports().any(|p| p.name == pin))
         }) {
-            Ok(pin) => Self::Direct(pin),
-            Err([fallback, _]) if category == ArgCategory::Mmap => Self::Direct(fallback),
-            Err(_) => {
-                let pins = module
-                    .map(|m| super::m_axi::declared_axi(m, &format!("{M_AXI_PREFIX}{port}")))
-                    .unwrap_or_default();
-                if pins.iter().any(|(_, pin)| pin.is_some()) {
-                    Self::Partial(pins)
-                } else {
-                    Self::Fifo
-                }
-            }
+            Ok(pin) => return Self::Direct(pin),
+            Err([fallback, _]) => fallback,
+        };
+        let alias = || {
+            child
+                .and_then(|child| child.renamed(port))
+                .map(|p| p.name.clone())
+        };
+        if category == ArgCategory::Mmap {
+            return Self::Direct(alias().unwrap_or(fallback));
+        }
+        let pins = child
+            .map(|child| super::m_axi::declared_axi(child, &format!("{M_AXI_PREFIX}{port}")))
+            .unwrap_or_default();
+        if pins.iter().all(|(_, pin)| pin.is_none()) {
+            Self::Fifo
+        } else {
+            alias().map_or(Self::Partial(pins), Self::Direct)
         }
     }
 }
@@ -138,7 +144,7 @@ fn bridge_connection_expr(base: &str, channel: AxiChannel, suffix: &str, data_wi
 
 /// Emit child connections in protocol order as the bridge discovers them.
 pub(super) fn connect_child(
-    module: &VerilogModule,
+    module: &ChildPorts<'_>,
     port: &str,
     base: &str,
     offset: &str,
@@ -166,14 +172,14 @@ pub struct Bridge {
 }
 
 impl Bridge {
-    pub(crate) fn from_fifo(module: &VerilogModule, port: &str, data_width: u32) -> Option<Self> {
+    pub(crate) fn from_fifo(module: &ChildPorts<'_>, port: &str, data_width: u32) -> Option<Self> {
         Self::inspect_fifo(module, port, data_width, |_, _, _| {})
     }
 
     /// Resolve the pins of each FIFO once for channel presence, pruning,
     /// request width and wiring. A disabled half can still have child pins.
     fn inspect_fifo(
-        module: &VerilogModule,
+        child: &ChildPorts<'_>,
         port: &str,
         data_width: u32,
         mut connect: impl FnMut(&str, AxiChannel, &str),
@@ -186,9 +192,8 @@ impl Bridge {
         let mut request_width = None;
         for channel in fifo_channels() {
             let prefix = format!("{port}_{}", fifo_tag(channel));
-            let pins: Vec<_> = module
-                .ports
-                .iter()
+            let pins: Vec<_> = child
+                .bus_ports()
                 .filter_map(|pin| pin.name.strip_prefix(&prefix).map(|tail| (tail, pin)))
                 .collect();
             let matching = |suffix: &'static str| {
@@ -207,8 +212,8 @@ impl Bridge {
                 // A burst request carries {count, address}. Older HLS
                 // modules use a single address instead.
                 if address && pin.is_data {
-                    request_width =
-                        request_width.max(first.bit_width_with_parameters(&module.parameters));
+                    request_width = request_width
+                        .max(first.bit_width_with_parameters(&child.module.parameters));
                 }
                 // Peek pins share the primary pin's prefix and suffix.
                 // Keep both in protocol order regardless of HLS order.
@@ -220,7 +225,7 @@ impl Bridge {
                     // Prune only when every activity output is proven zero.
                     // A missing or ambiguous activity pin keeps this group live.
                     if !pin.is_data && pin.direction == PortDir::Output {
-                        let zero = module.unconditionally_zero_driven_names();
+                        let zero = child.module.unconditionally_zero_driven_names();
                         live = primary.any(|(_, pin)| !zero.contains(&pin.name));
                     }
                 }
@@ -383,6 +388,10 @@ mod tests {
     use super::*;
     use tapa_rtl::VerilogModule;
 
+    fn bridge(module: &VerilogModule) -> Option<Bridge> {
+        Bridge::from_fifo(&ChildPorts::new(module, None), "mem", 512)
+    }
+
     #[test]
     fn active_channels_detects_present_ports() {
         let module = VerilogModule::parse(
@@ -396,7 +405,7 @@ mod tests {
              ); endmodule",
         )
         .unwrap();
-        let tags = Bridge::from_fifo(&module, "mem", 512).unwrap().channels;
+        let tags = bridge(&module).unwrap().channels;
         assert!(tags.contains(&ReadAddress));
         assert!(tags.contains(&ReadData));
         assert!(tags.contains(&WriteAddress));
@@ -407,7 +416,7 @@ mod tests {
     #[test]
     fn active_channels_empty_when_no_ports() {
         let module = VerilogModule::parse("module child(input wire ap_clk); endmodule").unwrap();
-        assert!(Bridge::from_fifo(&module, "mem", 512).is_none());
+        assert!(bridge(&module).is_none());
     }
 
     #[test]
@@ -430,7 +439,7 @@ mod tests {
         .unwrap();
 
         assert_eq!(
-            Bridge::from_fifo(&module, "mem", 512).unwrap().enabled,
+            bridge(&module).unwrap().enabled,
             EnabledAxiDirections {
                 read: true,
                 write: false,
@@ -454,7 +463,7 @@ mod tests {
         )
         .unwrap();
 
-        assert!(Bridge::from_fifo(&module, "mem", 512).unwrap().enabled.read);
+        assert!(bridge(&module).unwrap().enabled.read);
     }
 
     #[test]
@@ -481,7 +490,7 @@ mod tests {
             );
             let module = VerilogModule::parse(&source).unwrap();
             assert!(
-                Bridge::from_fifo(&module, "mem", 512).unwrap().enabled.read,
+                bridge(&module).unwrap().enabled.read,
                 "ambiguous activity must keep reads enabled:\n{source}"
             );
         }
@@ -527,8 +536,9 @@ mod tests {
         .unwrap();
         for _ in 0..2 {
             let mut ports = Vec::new();
+            let pins = ChildPorts::new(&module, None);
             let bridge =
-                connect_child(&module, "mem", "chan", "chan_offset", 512, &mut ports).unwrap();
+                connect_child(&pins, "mem", "chan", "chan_offset", 512, &mut ports).unwrap();
             assert_eq!(
                 ports
                     .iter()
@@ -559,7 +569,8 @@ mod tests {
         )
         .unwrap();
         let mut ports = Vec::new();
-        connect_child(&module, "mem", "chan", "chan_offset", 512, &mut ports).unwrap();
+        let pins = ChildPorts::new(&module, None);
+        connect_child(&pins, "mem", "chan", "chan_offset", 512, &mut ports).unwrap();
         let peek = ports
             .iter()
             .find(|port| port.port_name == "mem_write_data_peek")
@@ -577,7 +588,7 @@ mod tests {
                  ); endmodule",
             ))
             .unwrap();
-            let bridge = Bridge::from_fifo(&module, "mem", 512).unwrap();
+            let bridge = bridge(&module).unwrap();
             assert_eq!(bridge.request_width, 96);
             let inst = bridge.instance(
                 "chan",
@@ -615,7 +626,7 @@ mod tests {
             "module child(output mem_read_addr_s_write, output mem_read_data_s_read); endmodule",
         )
         .unwrap();
-        let bridge = Bridge::from_fifo(&module, "mem", 512).unwrap();
+        let bridge = bridge(&module).unwrap();
         let inst = bridge.instance(
             "chan",
             "chan__m_axi",

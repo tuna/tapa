@@ -95,6 +95,10 @@ Floorplan candidates share the parsed HLS interfaces in `tapa-codegen`.
 Code generation edits a local copy of each upper task and emits it and its
 controller directly into the manifest. Parents always read their children's
 source interfaces, so task order and repeated generation preserve the wiring.
+A child scalar owns its declared pin even if its name resembles a memory
+offset or FIFO signal. HLS may append `_r` and a numeric suffix on a name
+collision. The controller, memory catalog and child wiring resolve the same
+pins and only use an unambiguous alias.
 Private child, control and AXI wires use distinct prefixes when their names
 overlap each other or source declarations. Physical instance names must
 match the floorplan and XDC. A conflicting declaration there is an RTL error.

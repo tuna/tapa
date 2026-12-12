@@ -26,6 +26,7 @@ use tapa_rtl::VerilogModule;
 use self::axi_pipeline::DirectAxiPipelinePlan;
 use self::distributed_control::{DistributedControlPlan, PhysicalChildren};
 use crate::error::CodegenError;
+use crate::instance_signals::InstanceSignals;
 use crate::rtl_state::{MMapConnection, TopologyWithRtl};
 
 /// Check child identities, retain their logical bindings for the controller,
@@ -343,7 +344,10 @@ fn control_arguments<'a>(
 #[derive(Clone, Copy)]
 enum ControlSource<'a> {
     Parent(&'a BTreeMap<String, MMapConnection>),
-    Scope { instance: &'a str, task: &'a Task },
+    Scope {
+        instance: &'a InstanceSignals,
+        task: &'a Task,
+    },
 }
 
 impl ControlSource<'_> {
@@ -352,7 +356,7 @@ impl ControlSource<'_> {
     fn signals(
         self,
         declaration: Option<&tapa_ir::Port>,
-        instance: &str,
+        instance: &InstanceSignals,
         port: &str,
         arg: &Arg,
     ) -> Result<Vec<(String, Expr)>, CodegenError> {
@@ -363,11 +367,11 @@ impl ControlSource<'_> {
                     let name = sanitize_array_name(name);
                     Expr::ident(match self {
                         Self::Parent(_) => name,
-                        Self::Scope { instance, .. } => format!("{instance}__{name}"),
+                        Self::Scope { instance, .. } => instance.name(&name),
                     })
                 }
             };
-            return Ok(vec![(format!("{instance}__{port}"), driver)]);
+            return Ok(vec![(instance.name(port), driver)]);
         }
         let Some(parent) = arg.name().filter(|_| arg.cat.is_mmap_like()) else {
             return Ok(Vec::new());
@@ -375,7 +379,7 @@ impl ControlSource<'_> {
         crate::rtl_state::child_memory_channels(declaration.and_then(|port| port.chan_count))
             .map(|channel| {
                 Ok((
-                    child_offset_wire(instance, &child_memory_interface(port, channel)),
+                    instance.offset(&child_memory_interface(port, channel)),
                     self.offset(parent, declaration, channel)?,
                 ))
             })
@@ -395,10 +399,9 @@ impl ControlSource<'_> {
                 if channel.is_none() && task.port(parent).is_some_and(|p| p.chan_count.is_some()) {
                     return Ok(Expr::lit("64'd0"));
                 }
-                Ok(Expr::ident(child_offset_wire(
-                    instance,
-                    &child_memory_interface(parent, channel),
-                )))
+                Ok(Expr::ident(
+                    instance.offset(&child_memory_interface(parent, channel)),
+                ))
             }
             Self::Parent(connections) => {
                 let geometry = match (connections.get(parent), port) {
@@ -470,9 +473,4 @@ fn child_memory_interface(port: &str, channel: Option<u32>) -> String {
         Some(channel) => format!("{port}_{channel}"),
         None => port,
     }
-}
-
-/// The wire carrying the base address of that interface of `instance`.
-fn child_offset_wire(instance: &str, interface: &str) -> String {
-    format!("{instance}__{interface}_offset")
 }

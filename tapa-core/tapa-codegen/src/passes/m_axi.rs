@@ -23,10 +23,13 @@ use crate::rtl_state::MMapConnection;
 /// missing declarations. A longer bundle name cannot fill a shorter one's slot.
 pub(crate) type DeclaredAxi<'a> = Vec<(&'static AxiPort, Option<&'a Port>)>;
 
-pub(crate) fn declared_axi<'a>(module: &'a VerilogModule, prefix: &str) -> DeclaredAxi<'a> {
+pub(crate) fn declared_axi<'a>(
+    module: &crate::state::ChildPorts<'a>,
+    prefix: &str,
+) -> DeclaredAxi<'a> {
     let mut pins = Vec::with_capacity(m_axi_compact_ports().count());
     pins.extend(m_axi_compact_ports().map(|entry| (entry, None)));
-    for pin in &module.ports {
+    for pin in module.bus_ports() {
         let Some(suffix) = pin.name.strip_prefix(prefix) else {
             continue;
         };

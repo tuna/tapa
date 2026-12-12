@@ -23,8 +23,10 @@ fn build_child_instance_test(
             }],
         );
     }
+    let ports = child_rtl.map(|module| ChildPorts::new(module, None));
     ChildInstance {
         child_name,
+        ports: ports.as_ref(),
         sig,
         args,
     }
@@ -32,7 +34,6 @@ fn build_child_instance_test(
         &mmaps,
         |_| parent_rtl.map_or(StreamSource::Fifo, StreamSource::Forwarded),
         |_| None,
-        child_rtl,
         Expr::ident(HANDSHAKE_RST_N),
     )
     .0
@@ -504,7 +505,9 @@ fn build_child_instance_uses_vitis_2025_offset_spelling_when_present() {
 #[test]
 fn direct_mmap_offset_port_follows_naming_fixture() {
     let direct_mmap_offset_port = |module: Option<&VerilogModule>, base: &str| {
-        let MmapPins::Direct(pin) = MmapPins::resolve(module, base, ArgCategory::Mmap) else {
+        let ports = module.map(|module| ChildPorts::new(module, None));
+        let MmapPins::Direct(pin) = MmapPins::resolve(ports.as_ref(), base, ArgCategory::Mmap)
+        else {
             panic!("plain mmap must use a direct offset");
         };
         pin

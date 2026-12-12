@@ -18,10 +18,11 @@ use crate::instance_signals::InstanceSignals;
 use crate::passes::async_mmap::{Bridge, MmapPins};
 use crate::passes::frames::frame_wire;
 use crate::passes::{
-    async_mmap, child_memory_interface, child_offset_wire, m_axi, passthrough,
-    resolve_peek_port_name, DirectAxiPipelinePlan,
+    async_mmap, child_memory_interface, m_axi, passthrough, resolve_peek_port_name,
+    DirectAxiPipelinePlan,
 };
 use crate::rtl_state::MMapConnection;
+use crate::state::ChildPorts;
 
 /// Physical child interfaces, in the same port and channel order as the
 /// validated M-AXI connection. Only shared buses need ID adaptation.
@@ -112,6 +113,7 @@ impl ChildMmap<'_> {
 pub(super) struct ChildInstance<'a> {
     pub child_name: &'a str,
     pub sig: &'a InstanceSignals,
+    pub ports: Option<&'a ChildPorts<'a>>,
     pub args: &'a BTreeMap<String, Arg>,
 }
 
@@ -130,7 +132,6 @@ impl ChildInstance<'_> {
         mmaps: &'a ChildMmaps<'a>,
         source: impl Fn(&str) -> StreamSource<'p>,
         mut view_frame: impl FnMut(&str) -> Option<u32>,
-        child_rtl: Option<&VerilogModule>,
         reset_n: Expr,
     ) -> (ModuleInstance, Vec<(&'a ChildMmap<'a>, Bridge)>) {
         let mut bridges = Vec::new();
@@ -158,7 +159,11 @@ impl ChildInstance<'_> {
             };
             match (cat, arg.name()) {
                 (ArgCategory::Scalar, _) => {
-                    port_args.push(PortArg::new(child_port, self.sig.expr(child_port)));
+                    let pin = self
+                        .ports
+                        .and_then(|ports| ports.scalar(child_port))
+                        .map_or(child_port, |port| &port.name);
+                    port_args.push(PortArg::new(pin, self.sig.expr(child_port)));
                 }
                 // Non-scalar arguments need a named parent wire.
                 (_, None) => {}
@@ -176,12 +181,12 @@ impl ChildInstance<'_> {
                     parent,
                     cat,
                     source(parent),
-                    child_rtl,
+                    self.ports.map(|ports| ports.module),
                 ),
                 (ArgCategory::Mmap | ArgCategory::AsyncMmap, Some(_)) => {
                     for binding in &mmaps[child_port.as_str()] {
                         if let Some(bridge) =
-                            binding.connect(&mut port_args, self.sig.wire_base(), cat, child_rtl)
+                            binding.connect(&mut port_args, self.sig, cat, self.ports)
                         {
                             bridges.push((binding, bridge));
                         }
@@ -272,12 +277,12 @@ impl ChildMmap<'_> {
     fn connect(
         &self,
         port_args: &mut Vec<PortArg>,
-        instance: &str,
+        instance: &InstanceSignals,
         category: ArgCategory,
-        child_rtl: Option<&VerilogModule>,
+        child_rtl: Option<&ChildPorts<'_>>,
     ) -> Option<Bridge> {
         let child_port = &self.interface;
-        let offset_sig = child_offset_wire(instance, child_port);
+        let offset_sig = instance.offset(child_port);
         let signal = |port: &AxiPort| {
             PortArg::new(
                 format!("m_axi_{child_port}{}", port.suffix),

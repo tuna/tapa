@@ -72,9 +72,8 @@ impl InstanceSignals {
         signals
     }
 
-    /// A scalar may have the same name as a private FSM wire, including
-    /// the input or register of another argument. Keep the scalar's name.
-    /// Generated suffixes are distinct and never end in an underscore.
+    /// A scalar can share a private wire's default name. Keep the scalar
+    /// spelling, appending underscores to the generated suffix as needed.
     pub fn private_name(&self, mut name: String) -> String {
         while self.scalars.contains(&name) {
             name.push('_');
@@ -87,9 +86,10 @@ impl InstanceSignals {
         &self.instance_name
     }
 
-    /// The instance's private wires may need a different name in the parent.
-    pub fn wire_base(&self) -> &str {
-        &self.wire_base
+    /// A scalar such as `data_offset` owns its name even when the child
+    /// also has a memory interface named `data`.
+    pub fn offset(&self, interface: &str) -> String {
+        self.private_name(format!("{}__{interface}_offset", self.wire_base))
     }
 
     pub fn name(&self, pin: &str) -> String {

@@ -20,7 +20,7 @@ use crate::passes::{
 };
 use crate::program;
 use crate::rtl_state::{MMapConnection, TopologyWithRtl};
-use crate::state::ModuleTable;
+use crate::state::{ChildPorts, ModuleTable};
 
 /// The parent task and connections shared by its child instances.
 pub struct ChildWiring<'a> {
@@ -73,8 +73,13 @@ impl<'a> ChildWiring<'a> {
         for (child_name, idx, instance) in task.invocations() {
             let name = instance.canonical_name(child_name, idx);
             let local;
+            let ports = self
+                .modules
+                .get(child_name)
+                .map(|module| ChildPorts::new(module, self.design.tasks.get(child_name)));
             let bind = |sig| ChildInstance {
                 child_name,
+                ports: ports.as_ref(),
                 sig,
                 args: &instance.args,
             };
@@ -161,9 +166,9 @@ impl<'a> ChildWiring<'a> {
         let child = self.design.tasks.get(inst.child_name);
         let source = ControlSource::Parent(self.mmap_conns);
         for (port, arg, declaration) in control_arguments(child, inst.args) {
-            for (output, driver) in source.signals(declaration, inst.sig.wire_base(), port, arg)? {
+            for (output, driver) in source.signals(declaration, inst.sig, port, arg)? {
                 let width = if arg.cat.is_scalar() {
-                    self.resolve_child_scalar_width(inst.child_name, port, declaration)
+                    Self::resolve_child_scalar_width(inst.ports, port, declaration)
                 } else {
                     Width::bits(tapa_protocol::AXI_ADDR_WIDTH)
                 };
@@ -221,7 +226,6 @@ impl<'a> ChildWiring<'a> {
             return Ok(());
         };
         let parent_fifos = &graph.tasks[self.task_name].fifos;
-        let child_rtl = self.modules.get(inst.child_name).map(AsRef::as_ref);
         let (child_inst, bridges) = inst.build(
             mmaps,
             |name| {
@@ -234,14 +238,13 @@ impl<'a> ChildWiring<'a> {
                 }
             },
             view_frame,
-            child_rtl,
             reset_n,
         );
         for (binding, bridge) in bridges {
             binding.add_bridge(parent, &bridge, &bridge_reset)?;
         }
         parent.add_instance(child_inst);
-        if child_rtl.is_some() {
+        if inst.ports.is_some() {
             for binding in mmaps.values().flatten() {
                 binding.pad_ids(parent);
             }
@@ -251,16 +254,15 @@ impl<'a> ChildWiring<'a> {
 
     /// Resolve the scalar port width from the child module header or the design.
     fn resolve_child_scalar_width(
-        &self,
-        child_name: &str,
+        ports: Option<&ChildPorts<'_>>,
         port_name: &str,
         declaration: Option<&tapa_ir::Port>,
     ) -> Option<Width> {
-        if let Some(module) = self.modules.get(child_name) {
-            if let Some(port) = module.find_port(port_name) {
+        if let Some(ports) = ports {
+            if let Some(port) = ports.scalar(port_name) {
                 // A child's parameters are out of scope in the parent and FSM.
                 // Preserve literal ranges and opaque HLS expressions verbatim.
-                return match port.bit_width_with_parameters(&module.parameters) {
+                return match port.bit_width_with_parameters(&ports.module.parameters) {
                     Some(width) if port.bit_width().is_none() => Width::bits(width),
                     _ => port.width.clone(),
                 };

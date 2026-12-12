@@ -2772,16 +2772,60 @@ fn indexed_async_child_uses_the_rtl_name_for_both_sides_of_the_bridge() {
     }
 }
 
+fn direct_copy_module_src(offset: &str) -> String {
+    compact_m_axi_child_module_src(512)
+        .replace("module reader", "module copy")
+        .replace("m_axi_data", "m_axi_mem")
+        .replace("data_offset", offset)
+}
+
+/// Vitis HLS 2025.2 keeps these scalars on a FIFO leaf. On a direct
+/// interface, `mem_r` becomes `mem_r_r` and the base address becomes `mem_r1`.
+#[test]
+fn scalar_pins_cannot_select_or_drive_a_memory_interface() {
+    use serde_json::{from_value, json};
+
+    let direct = direct_copy_module_src("mem_r1");
+    for (fifo, rtl, offset, scalar) in [
+        (true, ASYNC_COPY_MODULE_SRC, "mem_read_addr_offset", "mem_r"),
+        (false, direct.as_str(), "mem_r1", "mem_r_r"),
+    ] {
+        let mut state = async_mmap_state(fifo, "mem");
+        for name in ["mem_offset", "mem_r", "mem_read_addr_tag_din"] {
+            let copy = state.design.tasks.get_mut("copy").unwrap();
+            let port = json!({"cat": "scalar", "name": name, "type": "int", "width": 32});
+            copy.ports.push(from_value(port).unwrap());
+            let top = state.design.tasks.get_mut("top").unwrap();
+            let args = &mut top.tasks.get_mut("copy").unwrap()[0].args;
+            let arg = json!({"cat": "scalar", "arg": {"width": 32, "value": 7}});
+            args.insert(name.into(), from_value(arg).unwrap());
+        }
+        let inputs = format!(
+            "input wire [31:0] mem_offset, {scalar}, mem_read_addr_tag_din, input wire ap_clk"
+        );
+        let rtl = rtl.replace("input wire ap_clk", &inputs);
+        state
+            .module_map
+            .insert("copy".into(), parse_module(&rtl).into());
+
+        let bus = state.direct_mmap_interfaces("top").unwrap();
+        assert_eq!(bus[0].bridge_instance.is_some(), fifo);
+        let manifest = generate_manifest(&mut state);
+        let top = rtl_file(&manifest, "top.v");
+        assert_eq!(top.matches(".mem_read_addr_tag_din(").count(), 1, "{top}");
+        assert!(top.contains(".mem_offset(copy_0__mem_offset)"), "{top}");
+        assert!(top.contains(&format!(".{scalar}(copy_0__mem_r)")), "{top}");
+        assert!(
+            top.contains(&format!(".{offset}(copy_0__mem_offset_)")),
+            "{top}"
+        );
+    }
+}
+
 #[test]
 fn direct_async_mmap_has_one_bus_driver_even_with_a_residual_fifo_pin() {
     let mut state = async_mmap_state(false, "mem");
-    let source = compact_m_axi_child_module_src(512)
-        .replace("module reader", "module copy")
-        .replace("m_axi_data", "m_axi_mem")
-        .replace(
-            "data_offset",
-            "mem_offset, output wire mem_read_addr_s_write",
-        );
+    let source = direct_copy_module_src("mem_offset, output wire mem_read_addr_s_write");
     state.module_map.remove("copy");
     state.attach_module("copy", parse_module(&source)).unwrap();
 
