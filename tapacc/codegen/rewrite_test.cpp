@@ -547,6 +547,38 @@ void Forward(tapa::async_mmap<int>& addr) { tapa::task().invoke(Leaf, addr); }
       Contains(forwarded, "reinterpret_cast<volatile uint8_t&>(addr_offset)"));
 }
 
+// A replaced body has no usable source offset inside it. Signature
+// pragmas belong in the generated shell, before its dummy accesses.
+TEST(Rewrite, UpperSignaturePragmasStayInsideGeneratedBodies) {
+  const auto code = Rewrite("shell_attrs", R"tapa(
+struct Config { int n; };
+void Leaf(Config cfg) {}
+void Other([[tapa::aggregate]] Config hidden) { tapa::task().invoke(Leaf, hidden); }
+template<int K> void Middle(Config);
+template<> [[tapa::pipeline(3)]]
+void Middle<1>([[tapa::aggregate]] Config inner) { tapa::task().invoke(Leaf, inner); }
+#define FORWARD { tapa::task().invoke(Middle<1>, mid); }
+[[tapa::pipeline(2)]] void Forward([[tapa::aggregate]] Config mid) FORWARD
+[[tapa::pipeline(1)]] void Top([[tapa::aggregate]] Config outer) {
+  tapa::task().invoke(Forward, outer);
+}
+)tapa",
+                            "Top");
+  const char* names[] = {"outer", "mid", "inner"};
+  for (int ii = 1; ii <= 3; ++ii) {
+    const std::string name = names[ii - 1];
+    const auto aggregate = code.find("HLS aggregate variable = " + name);
+    const auto pipeline = code.find("HLS pipeline II = " + std::to_string(ii));
+    const auto access =
+        code.find("reinterpret_cast<volatile uint8_t&>(" + name + ")");
+    EXPECT_LT(aggregate, pipeline) << code;
+    EXPECT_LT(pipeline, access) << code;
+    EXPECT_NE(access, std::string::npos) << code;
+  }
+  EXPECT_FALSE(Contains(code, "HLS aggregate variable = hidden")) << code;
+  EXPECT_FALSE(Contains(code, "[[tapa::")) << code;
+}
+
 // A declaration may leave its parameters unnamed. The offset rename used
 // to land on the token after the type, the comma, and rewrite
 // `void Mid(tapa::mmap<int>, int);` into `void Mid(uint64_t_offset int);`.

@@ -59,6 +59,10 @@ class Backend {
     }
   }
 
+  // Generated upper bodies have no original brace to edit. Emit their
+  // signature pragmas alongside the shell's interface lines.
+  virtual void EmitShellPragmas(const TaskModel&, CodeSink&) const {}
+
   // Whole-function operations. Signature rewriting depends on the function's
   // own level (a task's TaskModel.level + whether it is the top), so it is
   // applied to every task in a file, not just the current one.

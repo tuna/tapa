@@ -11,6 +11,7 @@ class XilinxBackend final : public Backend {
  public:
   explicit XilinxBackend(bool is_vitis) : is_vitis_(is_vitis) {}
 
+  void EmitShellPragmas(const TaskModel& task, CodeSink& out) const override;
   void RewriteSignature(const TaskModel& task, bool is_top,
                         EditSink& edits) const override;
   bool RewriteTaskFunc(const TaskModel& task, bool is_top,

@@ -2,6 +2,7 @@
 
 #include <set>
 #include <string>
+#include <vector>
 
 #include "clang/AST/Attr.h"
 #include "clang/AST/Decl.h"
@@ -386,6 +387,7 @@ std::string XilinxBackend::InterfaceLines(const TaskModel& task,
                                           bool is_top) const {
   const Lvl lvl = LvlOf(task.level, is_top, is_vitis_);
   CodeSink sink;
+  if (task.level == TaskLevel::kUpper) EmitShellPragmas(task, sink);
   EmitPortPreambles(task, is_top, sink);
   if (lvl == Lvl::kTop) {
     // The generated pragmas are ordered by name, the signature by position.
@@ -465,23 +467,23 @@ bool XilinxBackend::RewriteHelperFunc(const clang::FunctionDecl* func,
   return true;
 }
 
+namespace {
+
+std::string FormatPipeline(int ii, const std::string& style) {
+  if (ii == 0) return "HLS pipeline off";
+  std::string pragma = "HLS pipeline";
+  if (!style.empty()) pragma += " style = " + style;
+  // The omitted sentinel (0xFFFFFFFF) arrives as -1.
+  if (ii > 0) pragma += " II = " + std::to_string(ii);
+  return pragma;
+}
+
+}  // namespace
+
 void XilinxBackend::LowerPipeline(int ii, const std::string& style,
                                   const clang::Stmt* body,
                                   EditSink& edits) const {
-  if (body == nullptr) return;
-  std::string pragma = "HLS pipeline";
-  // An explicit 0 disables pipelining, mirroring `flatten(false)`.
-  if (ii == 0) {
-    AddPragmaToBody(edits, body, "HLS pipeline off");
-    return;
-  }
-  // Pass the documented style through unchanged: stp = stall, flp =
-  // flushable, frp = free-running.
-  if (!style.empty()) pragma += " style = " + style;
-  // The omitted sentinel (0xFFFFFFFF) arrives here as -1, leaving the
-  // vendor its default initiation interval.
-  if (ii > 0) pragma += " II = " + std::to_string(ii);
-  AddPragmaToBody(edits, body, pragma);
+  if (body) AddPragmaToBody(edits, body, FormatPipeline(ii, style));
 }
 
 void XilinxBackend::LowerUnroll(int factor, const clang::Stmt* body,
@@ -608,6 +610,27 @@ std::string FormatDeclPragma(const clang::Attr& attr, const std::string& name) {
 }
 
 }  // namespace
+
+void XilinxBackend::EmitShellPragmas(const TaskModel& task,
+                                     CodeSink& out) const {
+  for (const auto* param : task.def->parameters()) {
+    if (!param->hasAttrs()) continue;
+    // A ring or memory argument becomes one or more base addresses.
+    const auto names =
+        task.rings.count(param->getFunctionScopeIndex())
+            ? std::vector<std::string>{OffsetName(TaskPortName(param))}
+            : ControlPortNames(param, ClassifyTapaType(param));
+    for (const auto* attr : param->attrs()) {
+      for (const auto& name : names) {
+        const auto pragma = FormatDeclPragma(*attr, name);
+        if (!pragma.empty()) out.Pragma({pragma});
+      }
+    }
+  }
+  for (const auto* attr : task.def->specific_attrs<clang::TapaPipelineAttr>())
+    out.Pragma({FormatPipeline(attr->getII(), attr->getStyle().str())});
+  if (!out.Lines().empty()) out.Line("");
+}
 
 void XilinxBackend::LowerStmtAttr(const clang::Attr& attr,
                                   const clang::Stmt* body,

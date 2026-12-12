@@ -27,6 +27,7 @@ std::string GenerateWrapper(const TaskModel& task, const Backend& backend,
   std::vector<std::string> params;
   std::vector<std::string> args;
   CodeSink sink;
+  if (upper) backend.EmitShellPragmas(task, sink);
   for (const auto* param : task.def->parameters()) {
     const TapaKind kind = ClassifyTapaType(param);
     if (upper && IsMmapInterface(kind)) {

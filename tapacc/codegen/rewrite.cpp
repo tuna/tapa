@@ -48,55 +48,53 @@ bool IsTapaDeclAttr(const clang::Attr* attr) {
          !llvm::isa<clang::TapaPipelineAttr, clang::TapaTargetAttr>(attr);
 }
 
-// Lower a function-level [[tapa::pipeline]] into the function's body.
-void LowerFuncAttrPragmas(const clang::FunctionDecl* func,
-                          const Backend& backend, EditSink& edits) {
-  if (!func->isThisDeclarationADefinition()) return;
-  const clang::Stmt* body = func->getBody();
-  if (body == nullptr) return;
-  for (const clang::Attr* attr : func->attrs()) {
-    if (attr->getKind() != clang::attr::TapaPipeline) continue;
-    const auto* pa = llvm::cast<clang::TapaPipelineAttr>(attr);
-    backend.LowerFuncPipeline(pa->getII(), pa->getStyle().str(), body, edits);
-  }
-}
-
-// Drop the function-level attribute text once it has been consumed: a
-// [[tapa::pipeline]] is lowered into the body (a task's stub branch keeps
-// only its signature, so no body carries the pragma there), and a
-// [[tapa::target]] was read by discovery. Neither may reach the vendor; a
-// target left in front of a Vitis top would precede its `extern "C"`.
-void RemoveFuncAttrs(const clang::FunctionDecl* func, EditSink& edits) {
+// Consume the complete signature before copying a stub, even when
+// its body is unreachable or emitted separately in a mangled wrapper.
+void RemoveSignatureAttrs(const clang::FunctionDecl* func, EditSink& edits) {
   std::vector<clang::SourceRange> lowered;
-  for (const clang::Attr* attr : func->attrs()) {
-    if (attr->getKind() == clang::attr::TapaPipeline ||
-        attr->getKind() == clang::attr::TapaTarget) {
+  for (const auto* attr : func->attrs()) {
+    if (llvm::isa<clang::TapaPipelineAttr, clang::TapaTargetAttr>(attr))
       lowered.push_back(attr->getRange());
+  }
+  for (const auto* param : func->parameters()) {
+    for (const auto* attr : param->attrs()) {
+      if (IsTapaDeclAttr(attr)) lowered.push_back(attr->getRange());
     }
   }
   RemoveLoweredAttrs(edits, std::move(lowered));
 }
 
-// On a definition: lower the pragma, then drop the attribute text. On a
-// declaration: there is no body to lower into and the text would reach the
-// vendor verbatim, so say where the attribute belongs instead.
-void LowerFuncAttrs(const clang::FunctionDecl* func, const Backend& backend,
-                    EditSink& edits) {
-  if (func->isThisDeclarationADefinition()) {
-    LowerFuncAttrPragmas(func, backend, edits);
-  } else {
-    for (const clang::Attr* attr : func->attrs()) {
-      if (attr->getKind() != clang::attr::TapaPipeline) continue;
-      ReportCustomDiag(func->getASTContext(), clang::DiagnosticsEngine::Error,
-                       attr->getRange().getBegin(),
-                       "[[tapa::%0]] on a function declaration: the pragma "
-                       "lowers into the body, so put it on the definition")
-          .AddString(attr->getSpelling());
+void RewriteDeclaration(const clang::FunctionDecl* func, EditSink& edits) {
+  for (const auto* attr : func->specific_attrs<clang::TapaPipelineAttr>()) {
+    ReportCustomDiag(func->getASTContext(), clang::DiagnosticsEngine::Error,
+                     attr->getRange().getBegin(),
+                     "[[tapa::%0]] on a function declaration: the pragma "
+                     "lowers into the body, so put it on the definition")
+        .AddString(attr->getSpelling());
+  }
+  RemoveSignatureAttrs(func, edits);
+}
+
+// Only retained bodies still have an insertion point at their opening brace.
+// Preserve pragma order when function and parameter attributes share it.
+void LowerSignaturePragmas(const clang::FunctionDecl* func,
+                           const Backend& backend, EditSink& edits,
+                           bool params_first = true) {
+  const auto* body = func->getBody();
+  if (!body) return;
+  const auto pipeline = [&] {
+    for (const auto* attr : func->specific_attrs<clang::TapaPipelineAttr>())
+      backend.LowerFuncPipeline(attr->getII(), attr->getStyle().str(), body,
+                                edits);
+  };
+  if (!params_first) pipeline();
+  for (const auto* param : func->parameters()) {
+    for (const auto* attr : param->attrs()) {
+      if (IsTapaDeclAttr(attr))
+        backend.LowerParamAttr(*attr, *param, body, edits);
     }
   }
-  // Discovery consumes targets even on declarations. Remove pipeline
-  // attributes there too so a failed lowering gets only one diagnostic.
-  RemoveFuncAttrs(func, edits);
+  if (params_first) pipeline();
 }
 
 // Lower every [[tapa::*]] loop and variable attribute in a function body to
@@ -203,42 +201,6 @@ void LowerAttrs(const clang::Stmt* stmt, const Backend& backend,
   }
   RemoveLoweredAttrs(edits, std::move(lowered));
 }
-// Lower [[tapa::*]] variable attributes on function parameters (array
-// ports): the pragma goes at the top of the body.
-void LowerParamAttrPragmas(const clang::FunctionDecl* func,
-                           const Backend& backend, EditSink& edits) {
-  if (!func->isThisDeclarationADefinition()) return;
-  const clang::Stmt* body = func->getBody();
-  if (body == nullptr) return;
-  for (const clang::ParmVarDecl* param : func->parameters()) {
-    for (const clang::Attr* attr : param->attrs()) {
-      if (IsTapaDeclAttr(attr)) {
-        backend.LowerParamAttr(*attr, *param, body, edits);
-      }
-    }
-  }
-}
-
-void RemoveParamAttrs(const clang::FunctionDecl* func, EditSink& edits) {
-  std::vector<clang::SourceRange> lowered;
-  for (const clang::ParmVarDecl* param : func->parameters()) {
-    for (const clang::Attr* attr : param->attrs()) {
-      if (IsTapaDeclAttr(attr)) {
-        lowered.push_back(attr->getRange());
-      }
-    }
-  }
-  RemoveLoweredAttrs(edits, std::move(lowered));
-}
-
-void LowerParamAttrs(const clang::FunctionDecl* func, const Backend& backend,
-                     EditSink& edits) {
-  // Only a definition can receive a pragma. Both declarations and
-  // definitions must lose the attribute text.
-  LowerParamAttrPragmas(func, backend, edits);
-  RemoveParamAttrs(func, edits);
-}
-
 // In skipped source and in the final mirror, an attribute can have no AST
 // node. Use Clang's raw lexer so comments, quoted text, digit separators and
 // escaped newlines have the same boundaries as in the original parse.
@@ -440,8 +402,7 @@ std::string CaptureStub(const clang::FunctionDecl* func,
                         clang::SourceLocation begin, EditSink& edits) {
   // The declaration stub has no body to hold pragmas. Consume its
   // signature attributes before copying the text shared by both branches.
-  RemoveParamAttrs(func, edits);
-  RemoveFuncAttrs(func, edits);
+  RemoveSignatureAttrs(func, edits);
   clang::SourceLocation end = func->getBody()->getBeginLoc();
   if (end.isMacroID()) {
     // The body is spelled by a macro invocation; the signature text ends
@@ -562,10 +523,8 @@ void RewriteHelper(const clang::FunctionDecl* func, const Backend& backend,
                    EditSink& sink, bool params_first = false) {
   sink.Describe("helper function '" + func->getNameAsString() + "'");
   const bool keep_body = backend.RewriteHelperFunc(func, sink);
-  // Preserve pragma order at the common body insertion point.
-  if (params_first) LowerParamAttrs(func, backend, sink);
-  LowerFuncAttrs(func, backend, sink);
-  if (!params_first) LowerParamAttrs(func, backend, sink);
+  if (keep_body) LowerSignaturePragmas(func, backend, sink, params_first);
+  RemoveSignatureAttrs(func, sink);
   LowerAttrs(func->getBody(), backend, sink, keep_body);
 }
 
@@ -611,8 +570,7 @@ void RewriteTreeFiles(const Program& program, SynthTarget default_target,
                                 EditSink& sink) {
     const bool keep_body =
         backend.RewriteTaskFunc(model, model.name == program.top, sink);
-    LowerParamAttrPragmas(model.def, backend, sink);
-    LowerFuncAttrPragmas(model.def, backend, sink);
+    if (keep_body) LowerSignaturePragmas(model.def, backend, sink);
     LowerAttrs(model.def->getBody(), backend, sink, keep_body);
   };
 
@@ -655,8 +613,7 @@ void RewriteTreeFiles(const Program& program, SynthTarget default_target,
         session, attrs, definition, variants,
         [&](const TaskModel& model, EditSink& sink) {
           const auto& backend = BackendFor(model.target, backends);
-          RemoveParamAttrs(model.def, sink);
-          RemoveFuncAttrs(model.def, sink);
+          RemoveSignatureAttrs(model.def, sink);
           if (model.name == program.top && model.target != SynthTarget::kAie) {
             backend.RewritePlKernel(model, sink);
           } else {
@@ -677,8 +634,7 @@ void RewriteTreeFiles(const Program& program, SynthTarget default_target,
       if (decl->isThisDeclarationADefinition()) continue;
       edits.Describe("declaration of task '" + model.name + "'");
       RemoveInline(decl, edits);
-      LowerFuncAttrs(decl, backend, edits);
-      LowerParamAttrs(decl, backend, edits);
+      RewriteDeclaration(decl, edits);
     }
     if (!model.def->isThisDeclarationADefinition()) {
       backend.RewriteSignature(model, name == program.top, edits);
@@ -704,8 +660,7 @@ void RewriteTreeFiles(const Program& program, SynthTarget default_target,
     const auto* canonical = func->getCanonicalDecl();
     if (plain_tasks.count(canonical)) continue;
     if (!func->isThisDeclarationADefinition()) {
-      LowerFuncAttrs(func, shared, edits);
-      LowerParamAttrs(func, shared, edits);
+      RewriteDeclaration(func, edits);
       continue;
     }
     const auto spec = specs.find(canonical);
@@ -715,7 +670,7 @@ void RewriteTreeFiles(const Program& program, SynthTarget default_target,
       // shell, so the specialization keeps its signature -- one rewritten
       // would specialize nothing -- and gives up its body.
       edits.Describe("upper task '" + spec->second.front()->name + "'");
-      RemoveFuncAttrs(func, edits);
+      RemoveSignatureAttrs(func, edits);
       shared.StripOtherTask(func, edits);
     } else if (spec != specs.end()) {
       std::map<SynthTarget, std::vector<const TaskModel*>> by_target;
@@ -743,7 +698,7 @@ void RewriteTreeFiles(const Program& program, SynthTarget default_target,
       model.level = TaskLevel::kUpper;
       edits.Describe("unreachable task '" + func->getNameAsString() + "'");
       shared.RewriteSignature(model, /*is_top=*/false, edits);
-      RemoveFuncAttrs(func, edits);
+      RemoveSignatureAttrs(func, edits);
       shared.StripOtherTask(func, edits);
     } else if (guards.size() > 1) {
       const auto begin =
