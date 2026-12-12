@@ -473,9 +473,10 @@ TAPA_DEFINE_MMAP_TAG(read_write, ReadWrite);
 
 namespace internal {
 
-// Whether a hybrid run is recording invokes (see `hybrid_run`), which then
-// chooses who serves each async_mmap.
-bool recording_invokes();
+// A hybrid run chooses who serves each async_mmap after recording its
+// invokes (see `hybrid_run`). Null outside the recorded body.
+struct recorded_invoke;
+std::vector<recorded_invoke>* current_recording();
 
 // Memory handles bind by value. An async_mmap is a set of channels.
 template <typename T>
@@ -495,7 +496,7 @@ inline constexpr bool is_async_mmap<async_mmap<T>> = true;
 template <typename T>
 struct accessor<async_mmap<T>&, mmap<T>&> {
   static async_mmap<T> access(mmap<T>& arg) {
-    return recording_invokes() ? async_mmap<T>::unscheduled(arg)
+    return current_recording() ? async_mmap<T>::unscheduled(arg)
                                : async_mmap<T>::schedule(arg);
   }
 };

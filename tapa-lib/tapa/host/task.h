@@ -254,19 +254,8 @@ struct memory_uses<async_mmap<T>> {
   }
 };
 
-// Collects the invokes of an upper task's body that a hybrid run runs to
-// see them (see `hybrid_run`).
-class hybrid_recorder {
- public:
-  // The recorder of the body running now, or null.
-  static hybrid_recorder* current();
-  void record(recorded_invoke invoke) { invokes_.push_back(std::move(invoke)); }
-  // Runs `body`, which records its invokes here instead of making them.
-  std::vector<recorded_invoke> run(const std::function<void()>& body);
-
- private:
-  std::vector<recorded_invoke> invokes_;
-};
+// Run an upper task body, collecting its invokes instead of scheduling them.
+std::vector<recorded_invoke> record_invokes(const std::function<void()>& body);
 
 // Hybrid cosimulation of a kernel whose PL half leaves stream arguments to
 // the host: an AI Engine design's PL kernel has one AXIS port per stream
@@ -343,10 +332,10 @@ struct invoker {
   template <typename... Args>
   static void invoke(InvokeMode mode, const char* invoking,
                      const std::string& name, F&& f, Args&&... args) {
-    if (hybrid_recorder* recorder = hybrid_recorder::current()) {
-      recorder->record(invoker::recorded(mode, std::forward<F>(f),
-                                         std::index_sequence_for<Args...>{},
-                                         std::forward<Args>(args)...));
+    if (auto* recording = current_recording()) {
+      recording->push_back(invoker::recorded(mode, std::forward<F>(f),
+                                             std::index_sequence_for<Args...>{},
+                                             std::forward<Args>(args)...));
       return;
     }
     const invoke_slot slot = next_invoke_slot(invoking, task_key(f), name);

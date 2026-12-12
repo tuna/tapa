@@ -10,6 +10,7 @@
 #include <fstream>
 #include <future>
 #include <memory>
+#include <stdexcept>
 #include <thread>
 
 #include <gtest/gtest.h>
@@ -19,6 +20,21 @@
 
 namespace tapa {
 namespace {
+
+TEST(HybridBindings, OnlyTheActiveBodyRecordsInvokes) {
+  internal::record_invokes([] {
+    auto* outer = internal::current_recording();
+    ASSERT_NE(outer, nullptr);
+    std::thread([] {
+      EXPECT_EQ(internal::current_recording(), nullptr);
+    }).join();
+    EXPECT_THROW(
+        internal::record_invokes([] { throw std::runtime_error("abort"); }),
+        std::runtime_error);
+    EXPECT_EQ(internal::current_recording(), outer);
+  });
+  EXPECT_EQ(internal::current_recording(), nullptr);
+}
 
 TEST(HybridBindings, LongScopedNamesReachEveryHostBindingIntact) {
   const auto package =

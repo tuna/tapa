@@ -300,7 +300,7 @@ void note_blocked_poll(const std::string& channel_name, const char* state) {
 
 namespace {
 
-hybrid_recorder* current_recorder = nullptr;
+thread_local std::vector<recorded_invoke>* recording = nullptr;
 
 // A stream name as a kernel argument spells it: a channel `a[2]` of a
 // stream array is the argument `a_2`.
@@ -360,8 +360,7 @@ std::vector<recorded_invoke> flatten(
     for (const stream_use& use : invokes[i].uses) {
       outer.emplace(use.queue, use.name);
     }
-    hybrid_recorder body;
-    std::vector<recorded_invoke> children = body.run(invokes[i].functor);
+    auto children = record_invokes(invokes[i].functor);
     for (recorded_invoke& child : children) {
       for (stream_use& use : child.uses) {
         const auto known = outer.find(use.queue);
@@ -500,17 +499,17 @@ void replay(frt::Instance& instance,
 
 }  // namespace
 
-hybrid_recorder* hybrid_recorder::current() { return current_recorder; }
+std::vector<recorded_invoke>* current_recording() { return recording; }
 
-bool recording_invokes() { return current_recorder != nullptr; }
-
-std::vector<recorded_invoke> hybrid_recorder::run(
-    const std::function<void()>& body) {
-  hybrid_recorder* const outer = current_recorder;
-  current_recorder = this;
+std::vector<recorded_invoke> record_invokes(const std::function<void()>& body) {
+  std::vector<recorded_invoke> invokes;
+  struct restore {
+    std::vector<recorded_invoke>* outer;
+    ~restore() { recording = outer; }
+  } const guard{recording};
+  recording = &invokes;
   body();
-  current_recorder = outer;
-  return std::move(invokes_);
+  return invokes;
 }
 
 bool hybrid_run(frt::Instance& instance, int bound_args,
@@ -529,9 +528,8 @@ bool hybrid_run(frt::Instance& instance, int bound_args,
   const bool replaying = aie == frt::AieSimulation::kReplay;
   if (ports.empty() && (top_ports.empty() || !replaying)) return false;
 
-  hybrid_recorder recorder;
   std::vector<recorded_invoke> invokes =
-      flatten(recorder.run(top_body), "", instance.InlinedTasks());
+      flatten(record_invokes(top_body), "", instance.InlinedTasks());
   const auto& memories = instance.MemoryCrossings();
 
   // An AI Engine task's async_mmap meets its channels through software
