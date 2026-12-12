@@ -777,7 +777,7 @@ fn candidate_domains(
             // A zero-area vertex fits even on a slot whose derated area
             // scaled to zero (0 <= 0); only the fitting check decides.
             if !area_fits_on_device(device, vertex.area, available)
-                || vertex.nmus > device.region_nmus(&region)
+                || u64::from(vertex.nmus) > device.region_nmus(&region)
             {
                 continue;
             }
@@ -1322,7 +1322,7 @@ fn add_nmu_constraints(
             format!("node_{}_nmu_usage", region.region_name()),
             terms,
             Comparison::Le,
-            f64::from(device.region_nmus(&region)),
+            device.region_nmus(&region).as_f64(),
         );
     }
 }

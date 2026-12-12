@@ -659,11 +659,11 @@ impl Device {
 
     /// The [NMUs](Slot::nmus) of every slot `region` covers.
     #[must_use]
-    pub fn region_nmus(&self, region: &Coor) -> u32 {
+    pub fn region_nmus(&self, region: &Coor) -> u64 {
         self.slots
             .iter()
             .filter(|slot| slot.coor().is_inside(region))
-            .map(|slot| slot.nmus)
+            .map(|slot| u64::from(slot.nmus))
             .sum()
     }
 
@@ -842,7 +842,7 @@ mod tests {
 
     #[test]
     fn island_area_sums_covered_slots() {
-        let device = grid_2x2();
+        let mut device = grid_2x2();
         // 10 + 20 + 30 + 40 across the whole grid.
         assert_eq!(
             device.island_area(&Coor::span(0, 0, 1, 1)).map(|a| a.lut),
@@ -856,6 +856,9 @@ mod tests {
         assert_eq!(device.island_area(&beyond_grid), None);
         assert!(device.region_has_fabric(&beyond_grid));
         assert_eq!(device.region_nmus(&beyond_grid), 0);
+        device.slots[0].nmus = u32::MAX;
+        device.slots[1].nmus = 1;
+        assert_eq!(device.region_nmus(&Coor::span(0, 0, 1, 0)), 1_u64 << 32);
     }
 
     #[test]
