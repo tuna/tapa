@@ -189,6 +189,34 @@ TEST(TaskTest, YieldingWithoutCoroutineWorks) {
   t2.join();
 }
 
+template <typename T>
+void ForwardInteger(T value, ostream<u<widthof<T>()>>& out) {
+  using Word = u<widthof<T>()>;
+  task().invoke([](Word x, ostream<Word>& q) { q.write(x); }, value, out);
+}
+
+template <typename T>
+void CheckIntegerForwarding() {
+  using Word = u<widthof<T>()>;
+  Word bits = 5;
+  bits[Word::width - 1] = true;
+  stream<Word, 1> out;
+  // Cross integer families at both the top and the nested task boundary.
+  tapa::invoke(ForwardInteger<T>, "", bits, out);
+  ASSERT_FALSE(out.empty());
+  EXPECT_EQ(out.read(), bits);
+}
+
+TEST(TaskTest, EqualWidthScalarsRetainAllBits) {
+  CheckIntegerForwarding<unsigned>();
+#ifdef __SIZEOF_INT128__
+  CheckIntegerForwarding<unsigned __int128>();
+#endif
+#ifdef __BITINT_MAXWIDTH__
+  CheckIntegerForwarding<unsigned _BitInt(67)>();
+#endif
+}
+
 // WARNING: This is not synthesizable.
 TEST(TaskTest, DirectInvocationMixedWithTapaInvocationWorks) {
   tapa::stream<int, kN> data_q;

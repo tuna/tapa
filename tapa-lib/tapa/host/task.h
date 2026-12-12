@@ -64,9 +64,27 @@ class scoped_frt_sigint_handler {
   void (*previous_sigint_)(int) = SIG_DFL;
 };
 
+// Hardware forwards matching integer ports as bits. An implicit conversion
+// between integer families can lose the high limbs or be ambiguous.
+template <typename Param, typename Arg>
+decltype(auto) forward_scalar(Arg&& arg) {
+  using To = std::remove_cv_t<Param>;
+  using From = std::decay_t<Arg>;
+  constexpr int width = frt::IntegerWidth<To>::value;
+  if constexpr (width && width == frt::IntegerWidth<From>::value &&
+                !std::is_same_v<From, To>) {
+    To result{};
+    const From source(arg);
+    frt::StreamCodec<From>::Copy(&result, &source);
+    return result;
+  } else {
+    return std::forward<Arg>(arg);
+  }
+}
+
 template <typename Param, typename Arg>
 struct accessor {
-  static Param access(Arg&& arg) { return arg; }
+  static Param access(Arg&& arg) { return forward_scalar<Param>(arg); }
   static void access(frt::Instance& instance, int& idx, Arg&& arg) {
     static_assert(!is_memory_handle<std::decay_t<Param>> &&
                       !is_async_mmap<std::decay_t<Param>>,
@@ -74,7 +92,8 @@ struct accessor {
                   "write_only_mmap, read_write_mmap or placeholder_mmap of its "
                   "element type (or mmaps of its count)");
     using Value = std::remove_cv_t<std::remove_reference_t<Param>>;
-    const auto bytes = frt::StreamCodec<Value>::Encode(static_cast<Param>(arg));
+    const auto bytes = frt::StreamCodec<Value>::Encode(
+        static_cast<Param>(forward_scalar<Param>(arg)));
     instance.SetScalarArg(idx++, bytes.data(), bytes.size());
   }
 };
@@ -358,7 +377,8 @@ struct invoker {
     if (bitstream.empty()) {
       LOG(INFO) << "running software simulation with TAPA library";
       const auto tic = std::chrono::steady_clock::now();
-      f(std::forward<Args>(args)...);
+      invoke_software(f, std::index_sequence_for<Args...>{},
+                      std::forward<Args>(args)...);
       const auto toc = std::chrono::steady_clock::now();
       return std::chrono::duration_cast<std::chrono::nanoseconds>(toc - tic)
           .count();
@@ -381,6 +401,13 @@ struct invoker {
   }
 
  private:
+  template <size_t... Is, typename... Args>
+  static void invoke_software(F& f, std::index_sequence<Is...>,
+                              Args&&... args) {
+    f(forward_scalar<std::tuple_element_t<Is, Params>>(
+        std::forward<Args>(args))...);
+  }
+
   template <typename Param, typename Arg>
   static void set_fpga_arg(frt::Instance& instance, int& idx,
                            std::map<int, stream_use>* streams, Arg&& arg) {
@@ -455,7 +482,7 @@ struct invoker {
         return *substitute;
       }
     }
-    return arg;
+    return forward_scalar<Param>(arg);
   }
 
   // Which task an invoke makes, to number the parent's invokes of it.

@@ -24,15 +24,22 @@ namespace internal {
 namespace frt {
 
 template <typename T, typename = void>
-struct StreamWidth : bitint_width<T> {};
+struct IntegerWidth : bitint_width<T> {};
+template <typename T>
+struct IntegerWidth<
+    T, std::enable_if_t<is_builtin_int<T>::value && !std::is_same_v<T, bool>>>
+    : std::integral_constant<int, tapa::widthof<T>()> {};
 template <int W>
-struct StreamWidth<tapa::u<W>> : std::integral_constant<int, W> {};
+struct IntegerWidth<tapa::u<W>> : std::integral_constant<int, W> {};
 template <int W>
-struct StreamWidth<tapa::i<W>> : std::integral_constant<int, W> {};
+struct IntegerWidth<tapa::i<W>> : std::integral_constant<int, W> {};
 template <int W>
-struct StreamWidth<ap_uint<W>> : std::integral_constant<int, W> {};
+struct IntegerWidth<ap_uint<W>> : std::integral_constant<int, W> {};
 template <int W>
-struct StreamWidth<ap_int<W>> : std::integral_constant<int, W> {};
+struct IntegerWidth<ap_int<W>> : std::integral_constant<int, W> {};
+
+template <typename T, typename = void>
+struct StreamWidth : IntegerWidth<T> {};
 
 // The vendor's unscoped mode enums cannot be forward declared. Match the
 // fixed-point signature and its format constants for both implementations.
