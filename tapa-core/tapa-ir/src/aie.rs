@@ -438,7 +438,28 @@ impl AiePartition {
                 graph.top
             )));
         }
+        if let Some((_, port)) = top.duplicate_port() {
+            return Err(AieError(format!(
+                "the PL projection of `{}` declares port `{}` twice",
+                graph.top, port.name
+            )));
+        }
         Ok(pl)
+    }
+
+    /// A mover channel's PLIO name, direction and width in the graph.
+    fn memory_plio(&self, index: usize) -> Result<(&str, bool, u32), AieError> {
+        let stream = self
+            .streams
+            .get(index)
+            .ok_or_else(|| AieError(format!("no AI Engine memory stream at index {index}")))?;
+        let AieStreamKind::Plio { input, width } = stream.kind else {
+            return Err(AieError(format!(
+                "AI Engine memory stream `{}` must be a PLIO",
+                stream.name
+            )));
+        };
+        Ok((&stream.name, input, width))
     }
 
     /// The PL movers of one kernel's `async_mmap` port, invoked by the top
@@ -494,30 +515,24 @@ impl AiePartition {
                 Arg::named(memory.memory.clone(), ArgCategory::AsyncMmap),
             );
             for (mover_port, stream) in ports {
-                let stream = &self.streams[stream];
-                let AieStreamKind::Plio { input, width } = stream.kind else {
-                    continue;
-                };
+                let (name, input, width) = self.memory_plio(stream)?;
                 let pl_port = mover.port(mover_port).ok_or_else(|| {
                     AieError(format!(
                         "the mover `{mover_name}` has no port `{mover_port}`"
                     ))
                 })?;
                 top.ports.push(plio_port(
-                    stream.name.clone(),
+                    name.to_owned(),
                     input,
                     pl_port.ctype.clone(),
                     pl_port.width,
                     width,
                 ));
-                args.insert(
-                    mover_port.to_string(),
-                    Arg::named(stream.name.clone(), pl_port.cat),
-                );
+                args.insert(mover_port.to_string(), Arg::named(name, pl_port.cat));
                 // Codegen gives the port its AXIS interface through an
                 // external FIFO, as for any PLIO of the projection.
                 top.fifos.insert(
-                    stream.name.clone(),
+                    name.to_owned(),
                     InterconnectDefinition {
                         depth: None,
                         produced_by: input.then(|| endpoint.clone()),
@@ -863,12 +878,10 @@ fn crossings(
     partition: &AiePartition,
     sites: &KernelSites,
 ) -> Result<Vec<MemoryCrossing>, AieError> {
-    let name = |index: usize| {
+    let name = |index| {
         partition
-            .streams
-            .get(index)
-            .map(|stream| stream.name.clone())
-            .ok_or_else(|| AieError(format!("no AI Engine memory stream at index {index}")))
+            .memory_plio(index)
+            .map(|(name, ..)| name.to_owned())
     };
     let mut crossings = Vec::new();
     for kernel in &partition.kernels {

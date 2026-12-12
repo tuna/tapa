@@ -784,6 +784,33 @@ fn an_async_mmap_port_is_served_by_pl_movers_over_plio() {
     assert!(err.0.contains("nothing orders their accesses"), "{err}");
 }
 
+#[test]
+fn pl_movers_require_distinct_top_ports_and_valid_plio_indices() {
+    let graph = memory_graph(false);
+    let mut partition = AiePartition::derive(&graph, TopFrames::Gmio)
+        .expect("derive")
+        .expect("aie");
+    let mut conflict = graph.clone();
+    let top = conflict.tasks.get_mut("Top").expect("top");
+    let mut scalar = top.port("n").expect("scalar").clone();
+    scalar.name = "Scale_0_mem_read_data".into();
+    top.ports.push(scalar);
+    conflict.validate().expect("distinct user ports");
+    let err = partition
+        .pl_projection(&conflict)
+        .expect_err("mover shadows a user port");
+    assert!(err.0.contains("`Scale_0_mem_read_data` twice"), "{err}");
+
+    let reject = |partition: &AiePartition, reason: &str| {
+        let err = partition.pl_projection(&graph).expect_err(reason);
+        assert_eq!(partition.host_bindings(&graph).expect_err(reason), err);
+    };
+    partition.streams[0].kind = AieStreamKind::Net { depth_words: 2 };
+    reject(&partition, "wrong PLIO kind");
+    partition.streams.clear();
+    reject(&partition, "missing PLIO");
+}
+
 /// The top's memory `buf` reaches `Scale` twice through AI Engine upper
 /// tasks: `Split` takes it as an `mmap` and invokes `Scale` and `Forward`,
 /// which hands it on as its `async_mmap`.

@@ -277,14 +277,11 @@ impl TaskGraph {
                     ),
                 });
             }
-            let mut seen = BTreeSet::new();
-            for (index, port) in task.ports.iter().enumerate() {
-                if !seen.insert(&port.name) {
-                    return Err(ParseError::Schema {
-                        path: format!("tasks.{name}.ports[{index}].name"),
-                        message: format!("task `{name}` declares port `{}` twice", port.name),
-                    });
-                }
+            if let Some((index, port)) = task.duplicate_port() {
+                return Err(ParseError::Schema {
+                    path: format!("tasks.{name}.ports[{index}].name"),
+                    message: format!("task `{name}` declares port `{}` twice", port.name),
+                });
             }
         }
         Ok(())
@@ -789,6 +786,15 @@ impl TaskGraph {
 }
 
 impl Task {
+    /// A generated PL port shares its task's namespace with source ports.
+    pub(crate) fn duplicate_port(&self) -> Option<(usize, &Port)> {
+        let mut seen = BTreeSet::new();
+        self.ports
+            .iter()
+            .enumerate()
+            .find(|(_, port)| !seen.insert(&port.name))
+    }
+
     /// A port carries the largest of its own frame and any child frames
     /// forwarded through it. Local streams terminate at their declaring task.
     fn port_frames<'g>(&'g self, complete: &PortFrames<'g>) -> BTreeMap<&'g str, u32> {
