@@ -441,7 +441,11 @@ Semantics mirror the vendor types:
 - Equality compares bit patterns, not converted values: each operand is sign- or zero-extended into the wider width, at least 32 bits, and the patterns compare; two operands of the same width up to 64 bits extend into 64 bits. So `tapa::i<64>(-1) == tapa::u<64>(~0)` and `tapa::u<33>(0x1ffffffff) == -1` are true, while `tapa::i<32>(-1) == tapa::u<32>(0xffffffff)` is false — unlike C, which would convert the signed operand and call it true.
 - Mixed-sign division and remainder convert at one bit above the wider width, using the wider operand's signedness (signed on an equal-width tie). Division then truncates toward zero, and the remainder takes the converted dividend's sign.
 - A builtin integer divided by a `tapa::u`/`tapa::i`, or taken modulo one, gets the type the vendor gives it, that of the reverse operation, and the exact result truncates into it, as in hardware: `1000 / tapa::i<8>(3)` is a `tapa::i<9>` holding -179.
-- Shifting by a negative amount shifts the other way.
+- Shifting by a negative amount shifts the other way. Software simulation
+  uses the low 32 bits of the magnitude. For counts wider than 32 bits, use
+  `tapa::u` or `tapa::i` counts to get the same conversion in synthesis.
+  Oversized native shift counts can give different results in the vendor
+  simulator and synthesis.
 - Slice assignments read the entire source before writing. If a
   `tapa::u<8>` named `x` holds 5, then `x(7, 1) = x` leaves it holding 11.
 - Assigning to a single bit tests the whole source for a nonzero value.

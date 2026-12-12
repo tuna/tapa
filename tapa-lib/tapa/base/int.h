@@ -8,7 +8,7 @@
 //     equality compares the sign/zero-extended bit patterns at the wider
 //     width, at least 32 bits (64 for two operands of one width);
 //   * shifting by a negative amount shifts the other way; shift counts
-//     truncate to 32 bits, matching the vendor's 32-bit count accessors;
+//     use the low 32 bits of the magnitude, as for vendor ap_int counts;
 //   * `if (x)` tests the FULL width (the vendor truncates its contextual
 //     bool conversion to 64 bits while its operator! is full-width; the
 //     consistent side is deliberate, not an oversight);
@@ -79,92 +79,37 @@ struct rtype {
 
 namespace internal {
 
-// The object size AND alignment the vendor gives an arbitrary-precision
-// integer: the next power of two at or above ceil(W/8) bytes, for both.
-//
-// Both are observable. The size is the mmap element stride and the stream
-// element size; the alignment sets where the value lands inside any struct
-// it is a member of, which is how a packet type built from these ends up
-// the wrong length. Matching only the size is not enough -- ap_uint<288>
-// is 64 bytes because 36 rounds up to 64, not because its limbs need 64.
+// The vendor rounds both size and alignment up to a power of two bytes.
+// Both matter for struct offsets and mmap strides.
 constexpr int object_bytes(int w) {
   int bytes = 1;
-  while (bytes * CHAR_BIT < w) bytes *= 2;
+  while (bytes < 1 + (w - 1) / CHAR_BIT) bytes *= 2;
   return bytes;
 }
 
-// Little-endian 64-bit limbs holding the two's-complement bit pattern; bits
-// at or above W are kept zero. Signed values sign-extend on demand.
-//
-// Only the low `count` limbs are ever read or written; the rest is the
-// vendor's padding and stays zero.
+// Little-endian two's-complement limbs. Use the smallest native word for
+// widths below 64, and widen reads to uint64_t for arithmetic and shifts.
+// Padding stays zero. Signed extension happens only on reads.
 template <int W>
-struct wide_limbs {
-  static_assert(W > 64, "wide limbs are for widths above 64");
-  static constexpr int count = (W + 63) / 64;
+struct limbs {
+  static_assert(W > 0, "integer width must be positive");
+  using native = std::conditional_t<
+      W <= 8, uint8_t,
+      std::conditional_t<W <= 16, uint16_t,
+                         std::conditional_t<W <= 32, uint32_t, uint64_t>>>;
   static constexpr int bytes = object_bytes(W);
-  static constexpr int stored = bytes / 8;
-  static_assert(stored >= count, "padding cannot be narrower than the value");
+  static constexpr int count = 1 + (W - 1) / 64;
+  static constexpr int stored = bytes / sizeof(native);
+  static_assert(stored >= count, "storage cannot be narrower than the value");
   static constexpr uint64_t top_mask =
-      W % 64 == 0 ? ~uint64_t(0) : (uint64_t(1) << (W % 64)) - 1;
+      W % 64 ? (uint64_t(1) << (W % 64)) - 1 : ~uint64_t(0);
 
   void trim() { v[count - 1] &= top_mask; }
-
-  uint64_t& operator[](int i) { return v[i]; }
+  native& operator[](int i) { return v[i]; }
   uint64_t operator[](int i) const { return v[i]; }
 
-  alignas(bytes) uint64_t v[stored] = {};
+  alignas(bytes) native v[stored] = {};
 };
-
-// Up to 64 bits the smallest native integer already has the vendor's size
-// and alignment: 1/2/4/8 bytes is exactly object_bytes(W) there.
-template <int W>
-struct narrow_limbs {
-  static_assert(W > 0 && W <= 64, "narrow limbs are for widths up to 64");
-  using native = typename std::conditional<
-      W <= 8, uint8_t,
-      typename std::conditional<
-          W <= 16, uint16_t,
-          typename std::conditional<W <= 32, uint32_t, uint64_t>::type>::type>::
-      type;
-  static constexpr int count = 1;
-  static constexpr uint64_t top_mask =
-      W == 64 ? ~uint64_t(0) : (uint64_t(1) << (W % 64)) - 1;
-
-  void trim() { v = native(v & native(top_mask)); }
-
-  // The storage member stays addressable through the same [0] surface the
-  // wide form offers; only index 0 exists.
-  struct ref {
-    narrow_limbs& s;
-    operator uint64_t() const { return s.v; }
-    ref& operator=(uint64_t x) {
-      s.v = static_cast<native>(x);
-      return *this;
-    }
-    ref& operator|=(uint64_t x) {
-      s.v = static_cast<native>(s.v | x);
-      return *this;
-    }
-    ref& operator&=(uint64_t x) {
-      s.v = static_cast<native>(s.v & x);
-      return *this;
-    }
-    ref& operator++() {
-      ++s.v;
-      return *this;
-    }
-    uint64_t operator~() const { return ~uint64_t(s.v); }
-  };
-  ref operator[](int) { return {*this}; }
-  uint64_t operator[](int) const { return v; }
-
-  native v = 0;
-};
-
-template <int W>
-using limbs =
-    typename std::conditional<(W > 64), wide_limbs<W>, narrow_limbs<W>>::type;
 
 // Marker for the tapa integer family (int_base and its u/i derivations):
 // excludes them from the duck-typed vendor bridge below.
@@ -381,21 +326,15 @@ class int_base {
     set_int(x.to_uint64());
   }
 #ifdef __SIZEOF_INT128__
-  int_base(__int128 x) { set_wide(x); }
-  int_base(unsigned __int128 x) { set_wide(x); }
+  int_base(__int128 x) { set_int(x); }
+  int_base(unsigned __int128 x) { set_int(x); }
 #endif
 
   // Truncating on narrowing, value-preserving on widening.
   template <int W2, bool S2>
   int_base(const int_base<W2, S2>& x) {
-    if constexpr (W2 < W) {
-      uint64_t buf[storage::count] = {};
-      x.template extend_to<storage::count>(buf);  // sign/zero-extended
-      for (int li = 0; li < storage::count; ++li) v_[li] = buf[li];
-    } else {
-      for (int li = 0; li < storage::count; ++li) v_[li] = x.raw()[li];
-    }
-    v_.trim();  // narrowing truncates
+    for (int li = 0; li < storage::count; ++li) v_[li] = x.extended_limb(li);
+    v_.trim();
   }
   template <int W2, bool S2>
   int_base(const range_ref<W2, S2>& x);
@@ -689,53 +628,46 @@ class int_base {
   bool negative() const { return get_bit(W - 1); }
   bool is_zero() const { return !or_reduce(); }
 
-  // The value's magnitude as a shift count: unsigned counts never
-  // reverse (only a signed operand's sign bit can), and counts whose
-  // magnitude does not fit below the width saturate, since any count
-  // >= W produces the same saturated shift result.
-  // The vendor reads shift counts through its 32-bit accessors, so the
-  // count's magnitude truncates to 32 bits before the shift: a count of
-  // 2**32 shifts by 0, not by "a lot". Saturation past the width still
-  // applies after the truncation.
+  // The vendor reads ap_int and ap_uint shift magnitudes through a 32-bit
+  // accessor. Apply the same rule to native counts in software simulation.
   uint32_t shift_count() const {
     const int_base m = S && negative() ? magnitude() : *this;
     return static_cast<uint32_t>(m.v_[0]);
   }
 
-  // Zero- or sign-extended copy into n limbs; n >= storage::count.
   template <int N>
   void extend_to(uint64_t (&out)[N]) const {
     static_assert(N >= storage::count, "extension target too narrow");
-    for (int li = 0; li < N; ++li) out[li] = li < storage::count ? v_[li] : 0;
-    if (S && negative()) {
-      if constexpr (W % 64 != 0) out[W / 64] |= ~uint64_t(0) << (W % 64);
-      for (int li = (W + 63) / 64; li < N; ++li) out[li] = ~uint64_t(0);
-    }
+    for (int li = 0; li < N; ++li) out[li] = extended_limb(li);
   }
 
  private:
+  template <int, bool>
+  friend class int_base;
+
+  // Below bit zero, reads yield zero. Above bit W-1 they repeat
+  // the sign, including the unused part of the top limb.
+  uint64_t extended_limb(int li) const {
+    if (li < 0) return 0;
+    if (li < storage::count - 1) return v_[li];
+    const uint64_t fill = S && negative() ? ~uint64_t(0) : 0;
+    if (li >= storage::count) return fill;
+    return v_[li] | (fill & ~storage::top_mask);
+  }
+
   storage v_;
 
   template <typename T>
   void set_int(T x) {
-    v_[0] = static_cast<uint64_t>(x);
-    const bool neg = std::is_signed<T>::value && x < 0;
-    for (int li = 1; li < storage::count; ++li) v_[li] = neg ? ~uint64_t(0) : 0;
+    v_[0] = static_cast<typename storage::native>(x);
+    if constexpr (storage::count > 1) {
+      constexpr bool wide = sizeof(T) > sizeof(uint64_t);
+      if constexpr (wide) v_[1] = static_cast<uint64_t>(x >> 64);
+      const uint64_t fill = x < T{} ? ~uint64_t(0) : 0;
+      for (int li = 1 + wide; li < storage::count; ++li) v_[li] = fill;
+    }
     v_.trim();
   }
-
-#ifdef __SIZEOF_INT128__
-  template <typename Wide>
-  void set_wide(Wide x) {
-    static_assert(sizeof(Wide) == 16, "wide ctor is for __int128");
-    const unsigned __int128 bits = static_cast<unsigned __int128>(x);
-    v_[0] = static_cast<uint64_t>(bits);
-    if (storage::count > 1) v_[1] = static_cast<uint64_t>(bits >> 64);
-    for (int li = 2; li < storage::count; ++li)
-      v_[li] = x < 0 ? ~uint64_t(0) : 0;
-    v_.trim();
-  }
-#endif
 
   template <typename T>
   void set_flt(T x) {  // truncation toward zero, at any width
@@ -760,11 +692,7 @@ class int_base {
   template <int W2, bool S2>
   int_base& shift(const int_base<W2, S2>& count, bool left) {
     // Only a signed negative count changes the direction.
-    if (left != (S2 && count.negative()))
-      shl_storage(count.shift_count());
-    else
-      shr_storage(count.shift_count());
-    return *this;
+    return shift_storage(count.shift_count(), left != (S2 && count.negative()));
   }
 
   int_base& rotate_(int n) {
@@ -803,50 +731,24 @@ class int_base {
     v_.trim();
   }
 
-  void shl_storage(uint64_t sh) {
-    if (sh >= uint64_t(W)) {
-      *this = int_base(0);
-      return;
-    }
+  // A shifted limb spans at most two adjacent source limbs. Reading
+  // extended limbs also covers shifts by or beyond the width.
+  int_base& shift_storage(uint32_t count, bool left) {
+    const int whole = static_cast<int>(count >> 6);
+    const int bits = static_cast<int>(count & 63);
     storage out{};
-    const int ls = static_cast<int>(sh >> 6);
-    const int bs = static_cast<int>(sh & 63);
-    for (int li = storage::count - 1; li >= ls; --li) {
-      uint64_t x = v_[li - ls] << bs;
-      if (bs != 0 && li - ls >= 1) x |= v_[li - ls - 1] >> (64 - bs);
-      out[li] = x;
-    }
-    v_ = out;
-    v_.trim();
-  }
-  void shr_storage(uint64_t sh) {
-    if (sh >= uint64_t(W)) {
-      *this = S && negative() ? int_base(-1) : int_base(0);
-      return;
-    }
-    storage out{};
-    const int ls = static_cast<int>(sh >> 6);
-    const int bs = static_cast<int>(sh & 63);
-    for (int li = 0; li < storage::count; ++li) {  // logical limb shift
-      uint64_t x = 0;
-      if (li + ls < storage::count) x = v_[li + ls] >> bs;
-      if (bs != 0) {
-        const int hi = li + ls + 1;
-        // Both arms spelled uint64_t: for narrow storage `v_[hi]` is a
-        // proxy and `0` is an int, so the conditional's composite type
-        // would be int and `<< (64 - bs)` would shift past its width —
-        // undefined, and -fsanitize=shift aborts on it.
-        const uint64_t hi_limb =
-            hi < storage::count ? static_cast<uint64_t>(v_[hi]) : uint64_t(0);
-        x |= hi_limb << (64 - bs);
+    for (int li = 0; li < storage::count; ++li) {
+      const int src = left ? li - whole : li + whole;
+      uint64_t word = extended_limb(src);
+      if (bits) {
+        word = left ? (word << bits) | (extended_limb(src - 1) >> (64 - bits))
+                    : (word >> bits) | (extended_limb(src + 1) << (64 - bits));
       }
-      out[li] = x;
+      out[li] = word;
     }
-    if (S && negative()) {  // arithmetic: fill the sh vacated top bits
-      for (int b = W - 1; b >= W - static_cast<int>(sh); --b)
-        out[b >> 6] |= uint64_t(1) << (b & 63);
-    }
+    out.trim();
     v_ = out;
+    return *this;
   }
 
   // C-semantics division at this width: both operands must already be
@@ -858,7 +760,7 @@ class int_base {
       const int_base a = magnitude();
       const int_base b = d.magnitude();
       for (int bit = W - 1; bit >= 0; --bit) {
-        r.shl_storage(1);
+        r.shift_storage(1, /*left=*/true);
         if (a.get_bit(bit)) r.set_bit(0, true);
         if (geq(r, b)) {
           r.subtract(b);
