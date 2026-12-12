@@ -842,7 +842,7 @@ fn host_invocations(
         let Some(def) = graph.tasks.get(task) else {
             continue;
         };
-        let mut found = false;
+        let mut needs_positions = false;
         for (child, index, instance) in def.invocations() {
             let memory = expanded.memory.get(child);
             if memory.is_none() && !expanded.mixed.contains(child) {
@@ -857,6 +857,7 @@ fn host_invocations(
                 if *level == TaskLevel::Lower {
                     if let Some(sites) = &mut sites {
                         sites.insert(kernel, (scope.clone(), instance.position));
+                        needs_positions = true;
                     }
                     continue;
                 }
@@ -868,12 +869,12 @@ fn host_invocations(
                     position: instance.position,
                     name: name.clone(),
                 });
-                found = true;
+                needs_positions = true;
             }
             scopes.push((child, name, kernel));
         }
         let mut positions = BTreeSet::new();
-        if found
+        if needs_positions
             && def
                 .tasks
                 .values()

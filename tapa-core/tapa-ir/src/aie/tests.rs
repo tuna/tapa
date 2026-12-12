@@ -815,6 +815,23 @@ fn an_async_mmap_port_is_served_by_pl_movers_over_plio() {
     assert!(err.0.contains("nothing orders their accesses"), "{err}");
 }
 
+/// Two direct leaves have no enclosing inlined task. The host still
+/// selects each memory by its invoke position in the top.
+#[test]
+fn direct_memory_crossings_require_distinct_invoke_positions() {
+    let mut graph = memory_graph(false);
+    let top = graph.tasks.get_mut("Top").expect("top");
+    let calls = top.tasks.get_mut("Scale").expect("scale");
+    calls.push(calls[0].clone());
+    assert!(inlined_instances(&graph).expect("no upper").is_empty());
+    let err = memory_crossings(&graph).expect_err("ambiguous memory owner");
+    assert!(err.0.contains("same position"), "{err}");
+    assert_eq!(
+        aie_host_bindings(&graph).expect_err("ambiguous memory owner"),
+        err
+    );
+}
+
 #[test]
 fn pl_movers_require_distinct_top_ports_and_valid_plio_indices() {
     let graph = memory_graph(false);
