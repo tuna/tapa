@@ -8,38 +8,21 @@
 
 #include "clang/AST/ASTContext.h"
 #include "clang/Basic/Diagnostic.h"
-#include "clang/Frontend/ASTConsumers.h"
 #include "clang/Frontend/CompilerInstance.h"
 #include "clang/Frontend/FrontendActions.h"
 #include "clang/Tooling/Tooling.h"
 
+#include "codegen/diag_capture.h"
 #include "codegen/test_util.h"
 
 namespace tapa::cc {
 namespace {
 
-// Collects formatted diagnostics instead of printing them.
-class CapturingDiags : public clang::DiagnosticConsumer {
- public:
-  void HandleDiagnostic(clang::DiagnosticsEngine::Level level,
-                        const clang::Diagnostic& info) override {
-    if (level != clang::DiagnosticsEngine::Remark) return;
-    llvm::SmallVector<char, 128> msg;
-    info.FormatDiagnostic(msg);
-    remarks_.emplace_back(msg.data(), msg.size());
-  }
-
-  const std::vector<std::string>& remarks() const { return remarks_; }
-
- private:
-  std::vector<std::string> remarks_;
-};
-
 // Runs the full PP-phase scan (includes + pragmas) in-process: the action
 // swaps in the capturing client before parsing begins.
-class ScanAction : public clang::ASTFrontendAction {
+class ScanAction : public clang::SyntaxOnlyAction {
  public:
-  explicit ScanAction(CapturingDiags* consumer) : consumer_(consumer) {}
+  explicit ScanAction(CollectingDiagConsumer* consumer) : consumer_(consumer) {}
 
   bool BeginSourceFileAction(clang::CompilerInstance& ci) override {
     ci.getDiagnostics().setClient(consumer_, /*ShouldOwnClient=*/false);
@@ -47,13 +30,8 @@ class ScanAction : public clang::ASTFrontendAction {
     return true;
   }
 
-  std::unique_ptr<clang::ASTConsumer> CreateASTConsumer(
-      clang::CompilerInstance&, llvm::StringRef) override {
-    return std::make_unique<clang::ASTConsumer>();
-  }
-
  private:
-  CapturingDiags* consumer_;
+  CollectingDiagConsumer* consumer_;
 };
 
 using test_support::Contains;
@@ -61,7 +39,7 @@ using test_support::Contains;
 std::vector<std::string> RunScan(
     const std::string& code,
     const clang::tooling::FileContentMappings& virtual_files = {}) {
-  CapturingDiags consumer;
+  CollectingDiagConsumer consumer;
   // The callback only fires for includes that resolve, so virtual headers
   // must be mapped.
   const bool ok = clang::tooling::runToolOnCodeWithArgs(
@@ -69,7 +47,7 @@ std::vector<std::string> RunScan(
       std::vector<std::string>{"-std=c++17"}, "t.cpp", "t",
       std::make_shared<clang::PCHContainerOperations>(), virtual_files);
   EXPECT_TRUE(ok);
-  return consumer.remarks();
+  return consumer.remarks;
 }
 
 TEST(VendorScan, KeywordPragmaNamesAreSuggested) {
@@ -141,7 +119,7 @@ TEST(VendorScan, VendorHeaderIncludeGetsSuggestion) {
 
 TEST(VendorScan, ApWaitCallsGetSuggestion) {
   // The AST scan runs on a built AST with the capturing consumer attached.
-  CapturingDiags consumer;
+  CollectingDiagConsumer consumer;
   auto ast = clang::tooling::buildASTFromCodeWithArgs(
       R"cpp(
         void ap_wait();
@@ -157,9 +135,9 @@ TEST(VendorScan, ApWaitCallsGetSuggestion) {
       clang::tooling::FileContentMappings(), &consumer);
   ASSERT_NE(ast, nullptr);
   ScanVendorAsts(ast->getASTContext());
-  ASSERT_EQ(consumer.remarks().size(), 1);
-  EXPECT_TRUE(Contains(consumer.remarks()[0], "'ap_wait' is vendor-specific"));
-  EXPECT_TRUE(Contains(consumer.remarks()[0], "tapa::wait()"));
+  ASSERT_EQ(consumer.remarks.size(), 1);
+  EXPECT_TRUE(Contains(consumer.remarks[0], "'ap_wait' is vendor-specific"));
+  EXPECT_TRUE(Contains(consumer.remarks[0], "tapa::wait()"));
 }
 
 }  // namespace

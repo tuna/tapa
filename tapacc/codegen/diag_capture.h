@@ -9,22 +9,24 @@
 
 namespace tapa::cc {
 
-// Collects every error-level and warning-level diagnostic as plain text, for
-// tests that run a rewrite pipeline and assert on its refusals and warnings.
+// Collects remarks, warnings and errors as plain text for in-process tests.
 // The consumer must outlive the CompilerInstance whose diagnostics point at
 // it.
 class CollectingDiagConsumer : public clang::DiagnosticConsumer {
  public:
+  std::vector<std::string> remarks;
   std::vector<std::string> errors;
   std::vector<std::string> warnings;
 
   void HandleDiagnostic(clang::DiagnosticsEngine::Level level,
                         const clang::Diagnostic& info) override {
-    if (level < clang::DiagnosticsEngine::Warning) return;
+    if (level < clang::DiagnosticsEngine::Remark) return;
     llvm::SmallVector<char, 128> msg;
     info.FormatDiagnostic(msg);
-    (level < clang::DiagnosticsEngine::Error ? warnings : errors)
-        .emplace_back(msg.data(), msg.size());
+    auto& messages = level == clang::DiagnosticsEngine::Remark    ? remarks
+                     : level == clang::DiagnosticsEngine::Warning ? warnings
+                                                                  : errors;
+    messages.emplace_back(msg.data(), msg.size());
   }
 };
 

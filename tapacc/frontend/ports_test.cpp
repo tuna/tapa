@@ -1,31 +1,19 @@
 #include "ports.h"
 
+#include <string>
 #include <vector>
 
 #include "gtest/gtest.h"
 
 #include "clang/AST/ASTContext.h"
+#include "clang/Basic/Diagnostic.h"
 #include "clang/Frontend/ASTUnit.h"
-
-#include "clang/Basic/DiagnosticIDs.h"
 
 #include "classify.h"
 #include "tapa_stub_decls.h"
 
 namespace tapa::cc {
 namespace {
-
-// Diagnostics sink for error-path tests: the default TextDiagnosticPrinter
-// asserts on diagnostics emitted after source-file processing, which is
-// exactly when BuildPorts runs against a finished test AST.
-class CountingDiags : public clang::DiagnosticConsumer {
- public:
-  void HandleDiagnostic(clang::DiagnosticsEngine::Level level,
-                        const clang::Diagnostic&) override {
-    if (level >= clang::DiagnosticsEngine::Error) ++errors;
-  }
-  unsigned errors = 0;
-};
 
 std::vector<Port> ProbePorts(const ParsedProbe& probe) {
   TaskModel task;
@@ -34,11 +22,14 @@ std::vector<Port> ProbePorts(const ParsedProbe& probe) {
   return BuildPorts(probe.ast->getASTContext(), task);
 }
 
-// Replace the AST's diagnostic client with the counting sink and build ports.
-std::vector<Port> BuildPortsExpectingError(ParsedProbe& b,
-                                           CountingDiags& diags) {
-  b.ast->getDiagnostics().setClient(&diags, /*ShouldOwn=*/false);
-  return ProbePorts(b);
+// BuildPorts runs after parsing. Use Clang's diagnostic counter since
+// the text printer has already finished processing this source file.
+unsigned PortErrors(const std::string& code) {
+  clang::DiagnosticConsumer diags;
+  auto probe = ParseProbe(code);
+  probe.ast->getDiagnostics().setClient(&diags, /*ShouldOwn=*/false);
+  ProbePorts(probe);
+  return diags.getNumErrors();
 }
 
 TEST(Ports, MixedSignature) {
@@ -112,10 +103,7 @@ TEST(Ports, HmapChanSizeFitsIn32Bits) {
            "void probe(tapa::hmap<char, 2, 4294967296LL> h);",
            "void probe(tapa::hmap<char, 2, -1> h);",
        }) {
-    auto b = ParseProbe(signature);
-    CountingDiags diags;
-    BuildPortsExpectingError(b, diags);
-    EXPECT_GT(diags.errors, 0u) << signature;
+    EXPECT_GT(PortErrors(signature), 0u) << signature;
   }
 }
 
@@ -128,17 +116,14 @@ TEST(Ports, IntegralArgsFitIn32Bits) {
            "void probe(tapa::istreams<float, -1>& s);",
            "void probe(tapa::mmaps<float, -2> m);",
        }) {
-    auto b = ParseProbe(signature);
-    CountingDiags diags;
-    BuildPortsExpectingError(b, diags);
-    EXPECT_GT(diags.errors, 0u) << signature;
+    EXPECT_GT(PortErrors(signature), 0u) << signature;
   }
 }
 
 // Narrowing a large object width before validation produced a legal 8-bit
 // port. Arbitrary integers also need a positive, representable width.
 TEST(Ports, WidthsFitInTheGraphBeforeNarrowing) {
-  auto b = ParseProbe(R"cpp(
+  const auto errors = PortErrors(R"cpp(
     struct Wide {
       char data[536870913];
     };
@@ -147,9 +132,7 @@ TEST(Ports, WidthsFitInTheGraphBeforeNarrowing) {
     void probe(Wide value, tapa::mmap<Wide> mem, tapa::istream<Wide>& in,
                ap_uint<-1> invalid, ap_uint<0> empty);
   )cpp");
-  CountingDiags diags;
-  BuildPortsExpectingError(b, diags);
-  EXPECT_EQ(diags.errors, 5u);
+  EXPECT_EQ(errors, 5u);
 }
 
 // A port is known by its parameter's name: an unnamed parameter used to
@@ -159,10 +142,7 @@ TEST(Ports, EveryParameterIsNamed) {
            "void probe(tapa::mmap<int> m, int);",
            "void probe(tapa::istream<int>&, int n);",
        }) {
-    auto b = ParseProbe(signature);
-    CountingDiags diags;
-    BuildPortsExpectingError(b, diags);
-    EXPECT_EQ(diags.errors, 1u) << signature;
+    EXPECT_EQ(PortErrors(signature), 1u) << signature;
   }
 }
 
@@ -174,10 +154,7 @@ TEST(Ports, ScalarsArePassedByValue) {
            "void probe(int& n);",
            "void probe(float&& x);",
        }) {
-    auto b = ParseProbe(signature);
-    CountingDiags diags;
-    BuildPortsExpectingError(b, diags);
-    EXPECT_EQ(diags.errors, 1u) << signature;
+    EXPECT_EQ(PortErrors(signature), 1u) << signature;
   }
 }
 
@@ -191,10 +168,7 @@ TEST(Ports, ElementTypeIsComplete) {
            "struct Opaque; void probe(tapa::istream<Opaque>& s);",
            "struct Opaque; void probe(tapa::ostreams<Opaque, 2>& s);",
        }) {
-    auto b = ParseProbe(signature);
-    CountingDiags diags;
-    BuildPortsExpectingError(b, diags);
-    EXPECT_EQ(diags.errors, 1u) << signature;
+    EXPECT_EQ(PortErrors(signature), 1u) << signature;
   }
 }
 
@@ -277,10 +251,7 @@ TEST(Ports, StreamsAndAsyncMmapRequireReference) {
       "void probe(tapa::async_mmap<int>&& m);",
   };
   for (const char* signature : bad) {
-    auto b = ParseProbe(signature);
-    CountingDiags diags;
-    BuildPortsExpectingError(b, diags);
-    EXPECT_GT(diags.errors, 0u) << signature;
+    EXPECT_GT(PortErrors(signature), 0u) << signature;
   }
 }
 
@@ -296,10 +267,7 @@ TEST(Ports, StreamInstanceIsNotAPort) {
       "void probe(tapa::streams<int, 2>&& s);",
   };
   for (const char* signature : bad) {
-    auto b = ParseProbe(signature);
-    CountingDiags diags;
-    BuildPortsExpectingError(b, diags);
-    EXPECT_GT(diags.errors, 0u) << signature;
+    EXPECT_GT(PortErrors(signature), 0u) << signature;
   }
 }
 
@@ -309,10 +277,7 @@ TEST(Ports, RawPointerIsNotAMemoryPort) {
       "void probe(const float* mem);",
   };
   for (const char* signature : bad) {
-    auto b = ParseProbe(signature);
-    CountingDiags diags;
-    BuildPortsExpectingError(b, diags);
-    EXPECT_GT(diags.errors, 0u) << signature;
+    EXPECT_GT(PortErrors(signature), 0u) << signature;
   }
 }
 
@@ -326,10 +291,7 @@ TEST(Ports, MmapFamilyRequiresValue) {
       "void probe(tapa::hmap<int, 4, 8>&& m);",
   };
   for (const char* signature : bad) {
-    auto b = ParseProbe(signature);
-    CountingDiags diags;
-    BuildPortsExpectingError(b, diags);
-    EXPECT_GT(diags.errors, 0u) << signature;
+    EXPECT_GT(PortErrors(signature), 0u) << signature;
   }
 }
 

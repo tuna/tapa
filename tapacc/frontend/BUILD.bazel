@@ -12,6 +12,7 @@ cc_test(
     visibility = ["//visibility:private"],
     deps = [
         ":vendor_scan",
+        "//tapacc/codegen:diag_capture",
         "//tapacc/codegen:test_util",
         "@googletest//:gtest",
         "@googletest//:gtest_main",
