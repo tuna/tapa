@@ -20,7 +20,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::instance::{Arg, ArgSource, TaskInstance, WireValue};
 use crate::interconnect::{EndpointRef, EndpointRole, InterconnectDefinition};
-use crate::port::{sanitize_identifier_name, ArgCategory, Port};
+use crate::port::{append_identifier_name, sanitize_identifier_name, ArgCategory, Port};
 use crate::synth_target::SynthTarget;
 use crate::task::{Invocation, Task, TaskLevel};
 use crate::transforms::{inline_uppers, scoped_name};
@@ -1368,10 +1368,11 @@ impl<'g> Builder<'g> {
             bindings.insert(port.as_str(), self.binding(parent, child, port, arg)?);
         }
         let name = instance.canonical_name(child, index);
-        self.path = sanitize_identifier_name(&scoped_name(&self.path, &name));
-        if !self.source.is_empty() {
+        if !self.path.is_empty() {
+            self.path.push('_');
             self.source.push('/');
         }
+        append_identifier_name(&mut self.path, &name);
         self.source.push_str(&name);
         let mut scope = Scope {
             task: child,

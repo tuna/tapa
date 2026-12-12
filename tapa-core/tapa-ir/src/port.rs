@@ -53,18 +53,29 @@ pub fn sanitize_array_name(name: &str) -> String {
 /// remaining characters that Verilog identifiers cannot contain become `_`.
 #[must_use]
 pub fn sanitize_identifier_name(name: &str) -> String {
-    if let Some(rtl) = rtl_array_name(name) {
-        return rtl;
+    let mut out = String::new();
+    append_identifier_name(&mut out, name);
+    out
+}
+
+/// Append to an already sanitized identifier. Only an array subscript
+/// needs the whole prefix to decide whether it denotes a channel.
+pub(crate) fn append_identifier_name(out: &mut String, name: &str) {
+    if name.contains('[') {
+        let full = (!out.is_empty()).then(|| format!("{out}{name}"));
+        if let Some(rtl) = rtl_array_name(full.as_deref().unwrap_or(name)) {
+            *out = rtl;
+            return;
+        }
     }
-    let mut out = String::with_capacity(name.len());
-    for (index, character) in name.chars().enumerate() {
+    out.reserve(name.len());
+    for character in name.chars() {
         let valid = character.is_ascii_alphanumeric() || matches!(character, '_' | '$');
-        if index == 0 && character.is_ascii_digit() {
+        if out.is_empty() && character.is_ascii_digit() {
             out.push('_');
         }
         out.push(if valid { character } else { '_' });
     }
-    out
 }
 
 /// Argument / port category.
