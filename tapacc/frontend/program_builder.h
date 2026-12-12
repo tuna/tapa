@@ -211,6 +211,9 @@ class ProgramBuilder {
   };
 
   struct FunctionKeys;
+  void IndexAnnotations(const std::string& key,
+                        const clang::FunctionDecl* func);
+
   // The facts of one definition, pure data with locations pre-rendered.
   DefSighting MakeFacts(FunctionKeys& keys, const clang::FunctionDecl* def,
                         const std::string& key, int tu) const;
@@ -243,6 +246,13 @@ class ProgramBuilder {
   std::unique_ptr<TreeWriter> tree_writer_;
   std::vector<std::string> tu_files_;  // TU id -> main-file path
 
+  // A declaration-only TU can carry an annotation for a task defined elsewhere.
+  template <typename T>
+  struct Annotation {
+    T value;
+    std::string loc;
+  };
+  std::map<std::string, Annotation<SynthTarget>> targets_;
   // key -> sightings, in TU order.
   std::map<std::string, std::vector<DefSighting>> defs_;
   // merged task key -> the task (discovered only).

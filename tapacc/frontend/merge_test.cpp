@@ -115,6 +115,26 @@ TEST(Merge, AieKernelIncludesTheTuThatSeesItsDefinition) {
             nlohmann::json::array({"sub/b.cpp"}));
 }
 
+// An annotation may be visible only to a caller. The definition uses
+// different parameter names and equivalent spellings of the same types.
+TEST(Merge, TargetFromAnotherTranslationUnit) {
+  const std::string caller = R"cpp(
+    using Word = unsigned;
+    [[tapa::target("ignore")]]
+    void Leaf(tapa::istream<signed int>& old, const Word);
+    void Top(tapa::istream<int>& x, unsigned n) { tapa::task().invoke(Leaf, x, n); }
+  )cpp";
+  const std::string callee =
+      "void Leaf(tapa::istream<int>& x, unsigned int count) {}";
+  for (bool reverse : {false, true}) {
+    const auto run = RunTwoTus("target_decl", reverse ? callee : caller,
+                               reverse ? caller : callee, "Top");
+    ASSERT_TRUE(run.ok) << (run.diags.empty() ? "" : run.diags.front());
+    ASSERT_NE(run.builder.FindTask("Leaf"), nullptr);
+    EXPECT_EQ(run.builder.FindTask("Leaf")->target, SynthTarget::kIgnore);
+  }
+}
+
 TEST(Merge, UnmirroredTaskHasARewriteDiagnostic) {
   // Both passes must follow this invoke. The declaration collector skips
   // system headers, but a task defined there still needs a guard.

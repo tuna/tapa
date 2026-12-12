@@ -31,11 +31,6 @@ const clang::FunctionDecl* InvokeCallee(const clang::CXXMemberCallExpr* invoke);
 // The body of a loop statement, or nullptr if it is not a loop.
 const clang::Stmt* LoopBody(const clang::Stmt* stmt);
 
-// The `[[tapa::target]]` written on any declaration of a function, the
-// definition's first: the attribute does not inherit across redeclarations,
-// and a header declaring a task is where it is usually written.
-const clang::TapaTargetAttr* TargetAttr(const clang::FunctionDecl* func);
-
 // Attribute `A` written on parameter `index` of any declaration of `func`,
 // the definition's first.
 template <typename A>
@@ -59,16 +54,8 @@ const A* ParamAttr(const clang::FunctionDecl* func, unsigned index) {
 // body is not visible or cannot be analyzed.
 bool CanReturn(const clang::FunctionDecl* func);
 
-// Whether a function is marked `[[tapa::target("ignore")]]`.
-bool IsIgnored(const clang::FunctionDecl* func);
-
-// The upper/lower level of a task function: upper iff its body holds a
-// `tapa::task` object and it is not ignored.
-TaskLevel LevelOf(const clang::FunctionDecl* func);
-
-// The synthesis target for a task: its `[[tapa::target(...)]]` override, else
-// the tool-wide default.
-SynthTarget ResolveTarget(const clang::FunctionDecl* func,
+// Resolve an explicit target against the flow chosen for this design.
+SynthTarget ResolveTarget(const clang::TapaTargetAttr& attr,
                           SynthTarget default_target);
 
 }  // namespace tapa::cc

@@ -296,22 +296,29 @@ ProgramBuilder::DefSighting ProgramBuilder::MakeFacts(
   }
   sighting.name = TaskName(*keys.mangler, def);
   sighting.readable_name = ReadableTaskName(ctx, def);
-  if (const auto* target = TargetAttr(def)) {
-    sighting.target = ResolveTarget(def, default_target_);
-    for (const clang::FunctionDecl* decl : def->redecls()) {
-      const auto* attr = decl->getAttr<clang::TapaTargetAttr>();
-      if (attr != nullptr && attr->getTarget() != target->getTarget()) {
+  sighting.internal = !IsExternalFreeFunction(def);
+  sighting.loc = PresumedLocString(ctx, def->getLocation());
+  return sighting;
+}
+
+void ProgramBuilder::IndexAnnotations(const std::string& key,
+                                      const clang::FunctionDecl* func) {
+  const auto& ctx = func->getASTContext();
+  for (const auto* decl : func->redecls()) {
+    for (const auto* attr : decl->specific_attrs<clang::TapaTargetAttr>()) {
+      const auto target = ResolveTarget(*attr, default_target_);
+      const auto [it, inserted] = targets_.try_emplace(
+          key, Annotation<SynthTarget>{
+                   target, PresumedLocString(ctx, attr->getLocation())});
+      if (!inserted && it->second.value != target) {
         ReportCustomDiag(ctx, clang::DiagnosticsEngine::Error,
                          attr->getLocation(),
                          "[[tapa::target]] of '%0' differs from the one at %1; "
                          "give every declaration of a task the same target")
-            << sighting.fqn << PresumedLocString(ctx, target->getLocation());
+            << func->getQualifiedNameAsString() << it->second.loc;
       }
     }
   }
-  sighting.internal = !IsExternalFreeFunction(def);
-  sighting.loc = PresumedLocString(ctx, def->getLocation());
-  return sighting;
 }
 
 // Start with every written declaration. Follow selected calls as well:
@@ -325,6 +332,7 @@ std::map<std::string, const clang::FunctionDecl*> ProgramBuilder::ScanFunctions(
   for (size_t i = 0; i < funcs.size(); ++i) {
     const auto* func = funcs[i];
     auto [it, inserted] = visible.try_emplace(keys.Get(func), func);
+    if (index_tu && inserted) IndexAnnotations(it->first, func);
     if (!func->isThisDeclarationADefinition()) continue;
     if (!inserted && it->second->isThisDeclarationADefinition()) continue;
     it->second = func;
@@ -441,7 +449,10 @@ bool ProgramBuilder::ApplyTaskTargets() {
   // An ignored task's body serves only as its software model. Neither
   // discovery nor any graph check may follow its invokes.
   for (auto& [key, sightings] : defs_) {
+    const auto target = targets_.find(key);
     for (auto& def : sightings) {
+      if (!def.target && target != targets_.end())
+        def.target = target->second.value;
       if (def.target == SynthTarget::kIgnore) def.invokes.clear();
     }
   }
