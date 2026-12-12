@@ -2,6 +2,8 @@
 
 use std::collections::BTreeMap;
 
+use tapa_ir::task::PortDeclarations;
+use tapa_protocol::PortDir;
 use tapa_rtl::port::{Direction, Port};
 use tapa_rtl::VerilogModule;
 
@@ -12,14 +14,44 @@ pub mod rtl_state;
 /// needs an editable copy.
 pub type ModuleTable = BTreeMap<String, std::sync::Arc<VerilogModule>>;
 
-/// The child's scalar pins belong to their arguments even when they match
-/// the spelling of an AXI offset, channel or async FIFO pin.
-pub struct ChildPorts<'a> {
-    pub module: &'a VerilogModule,
-    pins: tapa_protocol::HlsPins<'a, &'a Port>,
+/// Borrow each task's original interface once for a generation or a
+/// floorplan query. Retained scopes still have their source definitions.
+pub struct Interfaces<'a> {
+    pub state: &'a rtl_state::TopologyWithRtl,
+    pub declarations: PortDeclarations<'a>,
+    modules: BTreeMap<&'a str, ModulePorts<'a>>,
 }
 
-impl<'a> ChildPorts<'a> {
+impl rtl_state::TopologyWithRtl {
+    pub(crate) fn interfaces(&self) -> Interfaces<'_> {
+        let tasks = &self.design.tasks;
+        let modules = self
+            .module_map
+            .iter()
+            .map(|(name, rtl)| (name.as_str(), ModulePorts::new(rtl, tasks.get(name))))
+            .collect();
+        Interfaces {
+            state: self,
+            declarations: PortDeclarations::of_tasks(tasks),
+            modules,
+        }
+    }
+}
+
+impl<'a> Interfaces<'a> {
+    pub fn get(&self, name: &str) -> Option<&ModulePorts<'a>> {
+        self.modules.get(name)
+    }
+}
+
+/// A module's scalar pins belong to their arguments even when they match
+/// the spelling of an AXI offset, channel or async FIFO pin.
+pub struct ModulePorts<'a> {
+    pub module: &'a VerilogModule,
+    pub pins: tapa_protocol::HlsPins<'a>,
+}
+
+impl<'a> ModulePorts<'a> {
     pub fn new(module: &'a VerilogModule, task: Option<&'a tapa_ir::Task>) -> Self {
         let scalars = task
             .into_iter()
@@ -28,8 +60,14 @@ impl<'a> ChildPorts<'a> {
             .map(|port| port.name.as_str());
         let pins = tapa_protocol::HlsPins::new(
             scalars,
-            &module.ports.iter().map(|pin| (pin.name.as_str(), pin)),
-            |pin, dir| pin.direction == dir.into(),
+            module.ports.iter().map(|pin| {
+                let dir = match pin.direction {
+                    Direction::Input => Some(PortDir::Input),
+                    Direction::Output => Some(PortDir::Output),
+                    Direction::Inout => None,
+                };
+                (pin.name.as_str(), dir)
+            }),
             |stem, writes| {
                 task.is_some_and(|task| {
                     tapa_rtl::module::stream_is_peek(task, stem, writes).is_some()
@@ -40,9 +78,8 @@ impl<'a> ChildPorts<'a> {
     }
 
     pub fn scalar(&self, name: &str) -> Option<&'a Port> {
-        self.pins
-            .scalar(name)
-            .or_else(|| self.module.find_port(name))
+        self.module
+            .find_port(self.pins.scalar(name).unwrap_or(name))
     }
 
     pub fn stream(&self, name: &str, suffix: &str, peek: bool) -> Option<&'a Port> {
@@ -61,13 +98,13 @@ impl<'a> ChildPorts<'a> {
             .filter(|pin| !self.pins.is_scalar(&pin.name))
     }
 
-    pub fn renamed(&self, name: &str) -> Option<&'a Port> {
+    pub fn renamed(&self, name: &str) -> Option<&'a str> {
         let inputs = self
             .module
             .ports
             .iter()
             .filter(|pin| pin.direction == Direction::Input)
-            .map(|pin| (pin.name.as_str(), pin));
-        self.pins.renamed_input(name, inputs).map(|(_, pin)| pin)
+            .map(|pin| pin.name.as_str());
+        self.pins.renamed_input(name, inputs)
     }
 }

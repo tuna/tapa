@@ -74,12 +74,13 @@ pub fn generate_rtl(state: &mut TopologyWithRtl) -> Result<ArtifactManifest, Cod
     state.module_map.extend(shells);
 
     let graph = state.data_design();
-    for (name, connections) in state.plan_mmaps(graph.tasks.keys().map(String::as_str))? {
+    let interfaces = state.interfaces();
+    for (name, connections) in interfaces.plan_mmaps(graph.tasks.keys().map(String::as_str))? {
         let task = &graph.tasks[name];
         if task.synth == SynthTarget::Ignore || task.level != TaskLevel::Upper {
             continue;
         }
-        passes::instrument_task(state, &mut artifacts, name, &connections)?;
+        passes::instrument_task(&interfaces, &mut artifacts, name, &connections)?;
     }
     Ok(artifacts)
 }

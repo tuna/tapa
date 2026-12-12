@@ -3305,6 +3305,36 @@ pub unsafe fn tapa_ir::task::AieLocation::clone_to_uninit(&self, *mut u8)
 impl<T> core::convert::From<T> for tapa_ir::task::AieLocation
 pub fn tapa_ir::task::AieLocation::from(T) -> T
 impl<T> serde_core::de::DeserializeOwned for tapa_ir::task::AieLocation where T: for<'de> serde_core::de::Deserialize<'de>
+pub struct tapa_ir::task::PortDeclarations<'g>(_)
+impl<'g> tapa_ir::task::PortDeclarations<'g>
+pub fn tapa_ir::task::PortDeclarations<'g>::exact(&self, &str, &str) -> core::option::Option<&'g tapa_ir::port::Port>
+pub fn tapa_ir::task::PortDeclarations<'g>::of_tasks(&'g alloc::collections::btree::map::BTreeMap<alloc::string::String, tapa_ir::task::Task>) -> Self
+pub fn tapa_ir::task::PortDeclarations<'g>::port(&self, &str, &str) -> core::option::Option<&'g tapa_ir::port::Port>
+impl<'g> core::default::Default for tapa_ir::task::PortDeclarations<'g>
+pub fn tapa_ir::task::PortDeclarations<'g>::default() -> tapa_ir::task::PortDeclarations<'g>
+impl<'g> core::marker::Freeze for tapa_ir::task::PortDeclarations<'g>
+impl<'g> core::marker::Send for tapa_ir::task::PortDeclarations<'g>
+impl<'g> core::marker::Sync for tapa_ir::task::PortDeclarations<'g>
+impl<'g> core::marker::Unpin for tapa_ir::task::PortDeclarations<'g>
+impl<'g> core::marker::UnsafeUnpin for tapa_ir::task::PortDeclarations<'g>
+impl<'g> core::panic::unwind_safe::RefUnwindSafe for tapa_ir::task::PortDeclarations<'g>
+impl<'g> core::panic::unwind_safe::UnwindSafe for tapa_ir::task::PortDeclarations<'g>
+impl<T, U> core::convert::Into<U> for tapa_ir::task::PortDeclarations<'g> where U: core::convert::From<T>
+pub fn tapa_ir::task::PortDeclarations<'g>::into(self) -> U
+impl<T, U> core::convert::TryFrom<U> for tapa_ir::task::PortDeclarations<'g> where U: core::convert::Into<T>
+pub type tapa_ir::task::PortDeclarations<'g>::Error = core::convert::Infallible
+pub fn tapa_ir::task::PortDeclarations<'g>::try_from(U) -> core::result::Result<T, <T as core::convert::TryFrom<U>>::Error>
+impl<T, U> core::convert::TryInto<U> for tapa_ir::task::PortDeclarations<'g> where U: core::convert::TryFrom<T>
+pub type tapa_ir::task::PortDeclarations<'g>::Error = <U as core::convert::TryFrom<T>>::Error
+pub fn tapa_ir::task::PortDeclarations<'g>::try_into(self) -> core::result::Result<U, <U as core::convert::TryFrom<T>>::Error>
+impl<T> core::any::Any for tapa_ir::task::PortDeclarations<'g> where T: 'static + ?core::marker::Sized
+pub fn tapa_ir::task::PortDeclarations<'g>::type_id(&self) -> core::any::TypeId
+impl<T> core::borrow::Borrow<T> for tapa_ir::task::PortDeclarations<'g> where T: ?core::marker::Sized
+pub fn tapa_ir::task::PortDeclarations<'g>::borrow(&self) -> &T
+impl<T> core::borrow::BorrowMut<T> for tapa_ir::task::PortDeclarations<'g> where T: ?core::marker::Sized
+pub fn tapa_ir::task::PortDeclarations<'g>::borrow_mut(&mut self) -> &mut T
+impl<T> core::convert::From<T> for tapa_ir::task::PortDeclarations<'g>
+pub fn tapa_ir::task::PortDeclarations<'g>::from(T) -> T
 pub struct tapa_ir::task::Task
 pub tapa_ir::task::Task::aie_location: alloc::vec::Vec<tapa_ir::task::AieLocation>
 pub tapa_ir::task::Task::aie_stack_bytes: core::option::Option<u32>

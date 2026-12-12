@@ -2780,7 +2780,7 @@ fn stream_and_scalar_aliases_bind_once_to_their_own_pins() {
     use serde_json::json;
 
     let mut ports = vec![json!({"cat":"istream", "name":"items", "type":"int", "width":32})];
-    let mut args = json!({"items":{"cat":"istream","arg":"in_data"}});
+    let mut args = json!({"items":{"cat":"istream","arg":"items"}});
     for name in [
         "items_V_dout",
         "items_s_empty_n",
@@ -2788,36 +2788,42 @@ fn stream_and_scalar_aliases_bind_once_to_their_own_pins() {
         "items_peek",
     ] {
         ports.push(json!({"cat":"scalar","name":name,"type":"int","width":32}));
-        args[name] = json!({"cat":"scalar","arg":{"width":32,"value":7}});
+        args[name] = json!({"cat":"scalar","arg":name});
     }
     let top = task("top", "upper", |t| {
-        t["ports"] = json!([{"cat":"istream","name":"in_data","type":"int","width":32}]);
+        t["ports"] = json!(ports);
         t["tasks"] = json!({"reader":[{"args":args}]});
     });
     let reader = task("reader", "lower", |t| t["ports"] = json!(ports));
     let graph = design("top", "xilinx-hls", &[("top", top), ("reader", reader)]);
-    let top = stream_consumer_module_src("top").replace("31:0", "32:0");
     let reader = "module reader(
         input [32:0] items_s_dout, items_peek7_dout,
         input items_s_empty_n, items_peek7_empty_n,
         output items_s_read, items_peek7_read,
         input [31:0] items_V_dout, items_s_empty_n_r_r, items_s_empty_n_r, items_peek_r
     ); endmodule";
+    let top = reader.replace("module reader", "module top");
     let manifest = run_manifest(graph, &[], &[("top", &top), ("reader", reader)]);
     let rtl = rtl_file(&manifest, "top.v");
     check(
         rtl,
         &[
-            ".items_s_dout(in_data_dout)",
-            ".items_s_empty_n(in_data_empty_n)",
-            ".items_peek7_dout(in_data_dout)",
-            ".items_peek7_empty_n(in_data_empty_n)",
+            ".items_s_dout(items_s_dout)",
+            ".items_s_empty_n(items_s_empty_n)",
+            ".items_peek7_dout(items_s_dout)",
+            ".items_peek7_empty_n(items_s_empty_n)",
             ".items_V_dout(reader_0__items_V_dout)",
             ".items_s_empty_n_r_r(reader_0__items_s_empty_n)",
             ".items_s_empty_n_r(reader_0__items_s_empty_n_r)",
             ".items_peek_r(reader_0__items_peek)",
+            ".reader_0__items_s_empty_n_in(items_s_empty_n_r_r)",
+            ".reader_0__items_peek_in(items_peek_r)",
         ],
-        &[],
+        &[
+            "input wire [32:0] items_peek7_dout",
+            "input wire items_peek7_empty_n",
+            "output wire items_peek7_read",
+        ],
     );
 }
 

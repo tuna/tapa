@@ -132,7 +132,7 @@ impl Dut {
             .map(|&(width, _)| width)
     }
 
-    fn has_peek(&self, name: &str, pins: &HlsPins<'_, &str>) -> bool {
+    fn has_peek(&self, name: &str, pins: &HlsPins<'_>) -> bool {
         tapa_protocol::ISTREAM_PORTS
             .iter()
             .filter(|pin| pin.direction == PortDir::Input)
@@ -142,7 +142,7 @@ impl Dut {
             })
     }
 
-    fn pins<'a>(&'a self, spec: &'a KernelSpec) -> HlsPins<'a, &'a str> {
+    fn pins<'a>(&'a self, spec: &'a KernelSpec) -> HlsPins<'a> {
         use crate::metadata::{StreamDir, StreamProtocol};
         if spec.mode == Mode::Vitis {
             return HlsPins::default();
@@ -166,13 +166,14 @@ impl Dut {
                 .iter()
                 .filter(|arg| matches!(arg.kind, ArgKind::Scalar { .. }))
                 .map(|arg| arg.name.as_str()),
-            &self.ports.keys().map(|name| (name.as_str(), name.as_str())),
-            |pin, dir| self.ports[pin].1 == Some(dir),
+            self.ports
+                .iter()
+                .map(|(name, &(_, dir))| (name.as_str(), dir)),
             is_fifo,
         )
     }
 
-    fn direct_offset(&self, name: &str, pins: &HlsPins<'_, &str>) -> Result<String> {
+    fn direct_offset(&self, name: &str, pins: &HlsPins<'_>) -> Result<String> {
         let [conventional, renamed] = match tapa_protocol::direct_offset_port(name, |pin| {
             !pins.is_scalar(pin) && self.ports.contains_key(pin)
         }) {
@@ -183,11 +184,11 @@ impl Dut {
             .ports
             .iter()
             .filter(|(_, (_, dir))| *dir == Some(PortDir::Input))
-            .map(|(name, _)| (name.as_str(), name.as_str()));
-        if let Some((alias, _)) = pins.renamed_input(name, inputs) {
+            .map(|(name, _)| name.as_str());
+        if let Some(alias) = pins.renamed_input(name, inputs) {
             return Ok(alias.to_owned());
         }
-        if pins.is_scalar(&conventional) || pins.scalar(&conventional).is_some() {
+        if pins.scalar(&conventional).is_some() {
             return Err(CosimError::Metadata(format!(
                 "the direct offset of mmap {name:?} has no unambiguous pin and {conventional:?} belongs to a scalar"
             )));

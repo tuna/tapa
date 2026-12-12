@@ -24,7 +24,7 @@ use crate::rtl_state::MMapConnection;
 pub(crate) type DeclaredAxi<'a> = Vec<(&'static AxiPort, Option<&'a Port>)>;
 
 pub(crate) fn declared_axi<'a>(
-    module: &crate::state::ChildPorts<'a>,
+    module: &crate::state::ModulePorts<'a>,
     prefix: &str,
 ) -> DeclaredAxi<'a> {
     let mut pins = Vec::with_capacity(m_axi_compact_ports().count());

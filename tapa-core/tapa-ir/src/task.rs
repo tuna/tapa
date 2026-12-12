@@ -191,10 +191,11 @@ impl Task {
 
 /// One entry per declaration, without expanding individual array channels.
 #[derive(Default)]
-pub(crate) struct PortDeclarations<'g>(BTreeMap<(&'g str, &'g str), &'g Port>);
+pub struct PortDeclarations<'g>(BTreeMap<(&'g str, &'g str), &'g Port>);
 
 impl<'g> PortDeclarations<'g> {
-    pub(crate) fn of_tasks(tasks: &'g BTreeMap<String, Task>) -> Self {
+    /// Index each task's declarations once, keeping the first exact spelling.
+    pub fn of_tasks(tasks: &'g BTreeMap<String, Task>) -> Self {
         let mut ports = Self::default();
         for (name, task) in tasks {
             ports.add(name, task);
@@ -215,11 +216,13 @@ impl<'g> PortDeclarations<'g> {
         duplicate
     }
 
-    pub(crate) fn exact(&self, task: &str, name: &str) -> Option<&'g Port> {
+    /// Lookup by declaration name, including expanded memory ports.
+    pub fn exact(&self, task: &str, name: &str) -> Option<&'g Port> {
         self.0.get(&(task, name)).copied()
     }
 
-    pub(crate) fn port(&self, task: &str, name: &str) -> Option<&'g Port> {
+    /// As with [`Task::port`], an indexed stream can refer to its base port.
+    pub fn port(&self, task: &str, name: &str) -> Option<&'g Port> {
         resolve_port(name, |key| self.exact(task, key))
     }
 }

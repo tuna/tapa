@@ -27,14 +27,16 @@ use self::axi_pipeline::DirectAxiPipelinePlan;
 use self::distributed_control::{DistributedControlPlan, PhysicalChildren};
 use crate::error::CodegenError;
 use crate::instance_signals::InstanceSignals;
-use crate::rtl_state::{MMapConnection, TopologyWithRtl};
+use crate::rtl_state::MMapConnection;
+use crate::state::{Interfaces, ModulePorts};
 
 /// Check child identities, retain their logical bindings for the controller,
 /// and choose distinct names for private wires.
 fn checked_children<'a>(
-    state: &'a TopologyWithRtl,
+    interfaces: &'a Interfaces<'_>,
     task_name: &str,
 ) -> Result<(WirePrefixes, PhysicalChildren<'a>), CodegenError> {
+    let state = interfaces.state;
     let graph = state.data_design();
     let task = &graph.tasks[task_name];
     // Reject colliding RTL identifiers and keep each invocation under
@@ -54,13 +56,12 @@ fn checked_children<'a>(
 
     // A local controller can use the RTL header when declarations are
     // absent. A present declaration must agree before any module is edited.
-    for binding in graph.bindings(task) {
-        if let Some(port) = binding
-            .port
-            .filter(|p| binding.argument.cat.is_scalar() && !p.cat.is_scalar())
+    for ((child, _, _), name, arg) in task.arguments() {
+        if let Some(port) = interfaces
+            .declarations
+            .port(child, name)
+            .filter(|p| arg.cat.is_scalar() && !p.cat.is_scalar())
         {
-            let child = binding.invocation.0;
-            let name = binding.port_name;
             return Err(tapa_ir::ParseError::Schema {
                 path: format!("tasks.{task_name}.tasks.{child}.args.{name}"),
                 message: format!(
@@ -165,21 +166,22 @@ enum TaskControl {
 /// the handshake in place of a per-task FSM. Both consume the completion
 /// signals produced by the child wiring.
 pub fn instrument_task(
-    state: &TopologyWithRtl,
+    interfaces: &Interfaces<'_>,
     artifacts: &mut crate::ArtifactManifest,
     name: &str,
     connections: &BTreeMap<String, MMapConnection>,
 ) -> Result<(), CodegenError> {
+    let state = interfaces.state;
     let graph = state.data_design();
     let task = &graph.tasks[name];
     let top = name == graph.top;
-    let (wires, children) = checked_children(state, name)?;
+    let (wires, children) = checked_children(interfaces, name)?;
     for conn in connections.values() {
         m_axi::validate_mmap_connection(conn)?;
     }
     let pipelines = match &state.floorplan {
         Some(floorplan) if top => Some(DirectAxiPipelinePlan::from_floorplan(
-            state.catalog_direct_interfaces(name, connections)?,
+            interfaces.catalog_direct_interfaces(name, connections)?,
             floorplan,
             &wires.axi,
         )?),
@@ -187,30 +189,30 @@ pub fn instrument_task(
     };
     let (distributed, rings) = if top {
         (
-            DistributedControlPlan::from_floorplan(state, children, connections, &wires)?,
+            DistributedControlPlan::from_floorplan(interfaces, children, connections, &wires)?,
             graph.rings(),
         )
     } else {
         (None, Vec::new())
     };
-    let mut parent = state
-        .module_map
-        .get(name)
-        .map(|source| MutableModule::from_interface(source.as_ref().clone()));
-    if let Some(module) = &mut parent {
+    let mut parent = if let Some(source) = interfaces.get(name) {
+        let mut module = MutableModule::from_interface(source.module.clone());
         let reset_n = distributed
             .as_ref()
             .map(DistributedControlPlan::fabric_reset_n);
-        cleanup::cleanup_hls_artifacts(module, reset_n)?;
+        cleanup::cleanup_hls_artifacts(&mut module, reset_n)?;
         if top {
             module
                 .inner
                 .ports
-                .retain(|pin| !tapa_rtl::module::is_input_peek_port(task, &pin.name));
+                .retain(|pin| !tapa_rtl::module::is_input_peek_port(task, &pin.name, &source.pins));
         } else {
-            frames::thread_views(graph, module, task)?;
+            frames::thread_views(graph, &mut module, task, source)?;
         }
-    }
+        Some(module)
+    } else {
+        None
+    };
     let mut control = match distributed {
         Some(plan) => TaskControl::Distributed(plan),
         None => TaskControl::Local {
@@ -218,12 +220,16 @@ pub fn instrument_task(
             wire_prefix: wires.child,
         },
     };
-    let is_done = children::ChildWiring::new(state, name, connections, parent.as_mut()).connect(
+    let is_done = children::connect(
+        interfaces,
+        name,
+        connections,
+        parent.as_mut(),
         &mut control,
         pipelines.as_ref(),
         &rings,
     )?;
-    let ring_channels = fifos::instantiate_fifos(state, parent.as_mut(), name)?;
+    let ring_channels = fifos::instantiate_fifos(interfaces, parent.as_mut(), name)?;
     rings::instantiate_rings(task, &rings, parent.as_mut(), &ring_channels)?;
     m_axi::add_m_axi_and_crossbars(parent.as_mut(), artifacts, connections)?;
     if let (Some(plan), Some(module)) = (pipelines, &mut parent) {
@@ -321,29 +327,14 @@ const OPTIONAL_AXI_ADDRESS_PORTS: [(&str, &str); 8] = [
     ("arqos", "4'b0000"),
 ];
 
-/// Resolve the declarations used for both memory offsets and scalar widths.
-/// An invocation containing only streams carries no control fields.
-fn control_arguments<'a>(
-    child: Option<&'a Task>,
-    args: &'a BTreeMap<String, Arg>,
-) -> impl Iterator<Item = (&'a str, &'a Arg, Option<&'a tapa_ir::Port>)> {
-    let mut index = None;
-    args.iter()
-        .filter(|(_, arg)| !arg.cat.is_stream())
-        .map(move |(name, arg)| {
-            let declaration = child.and_then(|task| {
-                let lookup = index.get_or_insert_with(|| task.indexed_ports());
-                lookup(name)
-            });
-            (name.as_str(), arg, declaration)
-        })
-}
-
 /// A control argument comes either from this module's physical connections
 /// or from the forwarding registers of a retained upper-task invocation.
 #[derive(Clone, Copy)]
 enum ControlSource<'a> {
-    Parent(&'a BTreeMap<String, MMapConnection>),
+    Parent(
+        &'a BTreeMap<String, MMapConnection>,
+        Option<&'a ModulePorts<'a>>,
+    ),
     Scope {
         instance: &'a InstanceSignals,
         task: &'a Task,
@@ -366,7 +357,9 @@ impl ControlSource<'_> {
                 ArgSource::Name(name) => {
                     let name = sanitize_array_name(name);
                     Expr::ident(match self {
-                        Self::Parent(_) => name,
+                        Self::Parent(_, ports) => ports
+                            .and_then(|p| p.pins.scalar(&name))
+                            .map_or(name, str::to_owned),
                         Self::Scope { instance, .. } => instance.name(&name),
                     })
                 }
@@ -403,7 +396,7 @@ impl ControlSource<'_> {
                     instance.offset(&child_memory_interface(parent, channel)),
                 ))
             }
-            Self::Parent(connections) => {
+            Self::Parent(connections, _) => {
                 let geometry = match (connections.get(parent), port) {
                     (Some(connection), _) => Some(connection.geometry),
                     // An unused upper hmap has no physical connection after
@@ -445,13 +438,6 @@ fn idle_stream_pin(pin: &tapa_protocol::StreamPort, driver: tapa_protocol::PortD
     } else {
         Expr::lit("1'b0")
     }
-}
-
-fn resolve_peek_port_name(module: &VerilogModule, name: &str, suffix: &str) -> Option<String> {
-    tapa_rtl::module::resolve_stream_port(name, true, |base| {
-        module.find_port(&format!("{base}{suffix}"))
-    })
-    .map(|pin| pin.name.clone())
 }
 
 /// The child's M-AXI interface through which its port `port` reaches

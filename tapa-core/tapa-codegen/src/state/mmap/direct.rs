@@ -6,7 +6,7 @@
 //! resolution for the protocol channels.
 
 use tapa_ir::task::TaskLevel;
-use tapa_ir::{ArgCategory, AxiChannel, AxiChannelWidths, AxiEndpoint, Design};
+use tapa_ir::{ArgCategory, AxiChannel, AxiChannelWidths, AxiEndpoint};
 use tapa_protocol::{AxiWidth, AXI_ADDR_WIDTH, AXI_ID_WIDTH};
 use tapa_rtl::port::Direction;
 use tapa_rtl::VerilogModule;
@@ -51,50 +51,50 @@ impl TopologyWithRtl {
         &self,
         task_name: &str,
     ) -> Result<Vec<DirectMmapInterface>, CodegenError> {
-        self.catalog_direct_interfaces(task_name, &self.aggregate_mmap_connections(task_name)?)
+        let interfaces = self.interfaces();
+        interfaces.catalog_direct_interfaces(task_name, &interfaces.connections(task_name)?)
     }
+}
 
+impl crate::state::Interfaces<'_> {
     /// Codegen already has the validated connection set for this task.
     pub(crate) fn catalog_direct_interfaces(
         &self,
         task_name: &str,
         connections: &std::collections::BTreeMap<String, MMapConnection>,
     ) -> Result<Vec<DirectMmapInterface>, CodegenError> {
-        let task = &self.data_design().tasks[task_name];
         connections
             .values()
-            .map(|connection| self.direct_mmap_interface(task_name, task, connection))
+            .map(|connection| self.direct_mmap_interface(task_name, connection))
             .collect()
     }
 
     fn direct_mmap_interface(
         &self,
         task_name: &str,
-        task: &tapa_ir::Task,
         connection: &MMapConnection,
     ) -> Result<DirectMmapInterface, CodegenError> {
         let top_port = &connection.arg_name;
         let interface = &format!("{task_name}.{top_port}");
         let invalid = |reason: &str| invalid_direct_mmap(interface, reason);
-        let (slave, child) = direct_slave(self.data_design(), task, connection, interface)?;
-        let module = self.module_map.get(&slave.task).ok_or_else(|| {
+        let slave = direct_slave(self, task_name, connection, interface)?;
+        let ports = self.get(&slave.task).ok_or_else(|| {
             invalid(&format!(
                 "has no RTL module attached for child task `{}`",
                 slave.task
             ))
         })?;
-        let ports = crate::state::ChildPorts::new(module, Some(child));
         let data_width = connection.geometry.data_width();
         let child_port = tapa_ir::port::sanitize_array_name(&slave.port);
         let prefix = crate::m_axi::wire_prefix(&slave.port);
-        let direct = match MmapPins::resolve(Some(&ports), &child_port, slave.category) {
-            MmapPins::Direct(_) => Some(crate::m_axi::declared_axi(&ports, &prefix)),
+        let direct = match MmapPins::resolve(Some(ports), &child_port, slave.category) {
+            MmapPins::Direct(_) => Some(crate::m_axi::declared_axi(ports, &prefix)),
             MmapPins::Partial(pins) => Some(pins),
             MmapPins::Fifo => None,
         };
         let (id_width, enabled, bridge_instance) = if let Some(pins) = direct {
             (
-                validate_compact_m_axi_ports(module, interface, &prefix, data_width, pins)?,
+                validate_compact_m_axi_ports(ports.module, interface, &prefix, data_width, pins)?,
                 EnabledAxiDirections {
                     read: true,
                     write: true,
@@ -102,7 +102,7 @@ impl TopologyWithRtl {
                 None,
             )
         } else {
-            let bridge = Bridge::from_fifo(&ports, &child_port, data_width)
+            let bridge = Bridge::from_fifo(ports, &child_port, data_width)
                 .ok_or_else(|| invalid(&format!(
                     "has async mmap child `{}.{}` with neither FIFO-style async ports nor a compact M-AXI interface",
                     slave.task, slave.port
@@ -149,21 +149,20 @@ impl TopologyWithRtl {
 /// Aggregation has resolved each memory binding to its invocation. Direct
 /// routing additionally requires a plain parent port and one leaf interface.
 fn direct_slave<'a>(
-    design: &'a Design,
-    task: &tapa_ir::Task,
+    interfaces: &crate::state::Interfaces<'_>,
+    task_name: &str,
     connection: &'a MMapConnection,
     interface: &str,
-) -> Result<(&'a MMapSlave, &'a tapa_ir::Task), CodegenError> {
+) -> Result<&'a MMapSlave, CodegenError> {
     let invalid = |reason: &str| invalid_direct_mmap(interface, reason);
     if connection.geometry.is_hmap() {
         return Err(invalid(
             "is an hmap; channelized memory interfaces are not supported",
         ));
     }
-    let parent = task
-        .ports
-        .iter()
-        .find(|port| port.name == connection.arg_name)
+    let parent = interfaces
+        .declarations
+        .exact(task_name, &connection.arg_name)
         .ok_or_else(|| invalid("has no corresponding parent task port"))?;
     if parent.cat == ArgCategory::AsyncMmap {
         return Err(invalid(
@@ -182,22 +181,26 @@ fn direct_slave<'a>(
             connection.slave_count()
         )));
     };
-    let child = design.tasks.get(&slave.task).ok_or_else(|| {
-        invalid(&format!(
-            "references missing child task definition `{}`",
-            slave.task
-        ))
-    })?;
+    let child = interfaces
+        .state
+        .data_design()
+        .tasks
+        .get(&slave.task)
+        .ok_or_else(|| {
+            invalid(&format!(
+                "references missing child task definition `{}`",
+                slave.task
+            ))
+        })?;
     if child.level != TaskLevel::Lower {
         return Err(invalid(&format!(
             "reaches upper-level child task `{}`; catalog a flattened design",
             slave.task
         )));
     }
-    let port = child
-        .ports
-        .iter()
-        .find(|port| port.name == slave.port)
+    let port = interfaces
+        .declarations
+        .exact(&slave.task, &slave.port)
         .ok_or_else(|| {
             invalid(&format!(
                 "has no child port metadata for `{}.{}`",
@@ -213,7 +216,7 @@ fn direct_slave<'a>(
             port.cat.as_str()
         )));
     }
-    Ok((slave, child))
+    Ok(slave)
 }
 
 fn invalid_direct_mmap(interface: &str, reason: &str) -> CodegenError {
@@ -287,7 +290,7 @@ mod tests {
         instance_count: usize,
         binding_category: &str,
         channelized: bool,
-    ) -> Design {
+    ) -> tapa_ir::Design {
         let mut parent_port = serde_json::json!({
             "cat": "mmap",
             "name": "elems",

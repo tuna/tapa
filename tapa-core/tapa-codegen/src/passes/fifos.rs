@@ -3,8 +3,10 @@
 use std::collections::BTreeMap;
 
 use crate::error::CodegenError;
-use crate::rtl_state::{routing_id_bits, TopologyWithRtl};
-use crate::state::ModuleTable;
+use crate::rtl_state::routing_id_bits;
+#[cfg(test)]
+use crate::rtl_state::TopologyWithRtl;
+use crate::state::{Interfaces, ModulePorts};
 use tapa_ir::{floorplanned_fifo_storage_depth, FifoBindings, FloorplanResult, RoutedChannel};
 
 use super::frames::{frame_channel, instantiate_frame_channel, join_streams};
@@ -225,12 +227,12 @@ fn axis_adapter(
 /// Only a ring mover needs the element width after this pass. Keep external
 /// adapters after all storage instances in the emitted module.
 pub(super) fn instantiate_fifos<'a>(
-    state: &'a TopologyWithRtl,
+    modules: &'a Interfaces<'_>,
     mut parent: Option<&mut MutableModule>,
     task_name: &str,
 ) -> Result<BTreeMap<&'a str, RingChannel>, CodegenError> {
+    let state = modules.state;
     let graph = state.data_design();
-    let modules = &state.module_map;
     let floorplanned = state.floorplan.is_some();
     let task = &graph.tasks[task_name];
     let mut rings = BTreeMap::new();
@@ -246,7 +248,7 @@ pub(super) fn instantiate_fifos<'a>(
         let ring = fifo
             .port
             .filter(|p| task_name == graph.top && p.ring.is_some());
-        let frame = frame_channel(modules, name, &fifo)?;
+        let frame = frame_channel(&state.module_map, name, &fifo)?;
         let storage = if let Some(channel) = &frame {
             if ring.is_some() {
                 rings.insert(name, RingChannel::Frame(channel.data_width));
@@ -282,7 +284,12 @@ pub(super) fn instantiate_fifos<'a>(
             }
         }
         if fifo.definition.depth.is_none() && ring.is_none() {
-            adapters.extend(connect_external(parent.as_deref_mut(), name, &fifo, axis)?);
+            adapters.extend(connect_external(
+                parent.as_deref_mut().zip(modules.get(task_name)),
+                name,
+                &fifo,
+                axis,
+            )?);
         }
     }
     if let Some(mm) = parent {
@@ -300,24 +307,23 @@ pub(super) fn instantiate_fifos<'a>(
 /// when neither yields a width, which for a well-formed program only happens
 /// if the producer task, its instance, or its bound stream port is missing.
 fn resolve_fifo_width(
-    modules: &ModuleTable,
+    modules: &Interfaces<'_>,
     producer: &tapa_ir::FifoEndpoint<'_>,
     fifo_name: &str,
 ) -> Result<u32, CodegenError> {
     let rtl = modules.get(&producer.reference.0).and_then(|header| {
         let data = [OSTREAM_PORTS, ISTREAM_PORTS].map(|[data, ..]| data.suffix);
         let width =
-            |port: &tapa_rtl::port::Port| port.bit_width_with_parameters(&header.parameters);
+            |port: &tapa_rtl::port::Port| port.bit_width_with_parameters(&header.module.parameters);
         if let Some(binding) = producer.binding {
             data.into_iter()
-                .filter_map(|suffix| header.get_port_of(binding.port_name, suffix))
+                .filter_map(|suffix| header.stream(binding.port_name, suffix, false))
                 .find_map(width)
         } else {
             // Incomplete external topology may lack a logical port. Use
             // the first stream data signal with a known width.
             header
-                .ports
-                .iter()
+                .bus_ports()
                 .filter(|port| data.iter().any(|suffix| port.name.ends_with(suffix)))
                 .find_map(width)
         }
@@ -351,7 +357,7 @@ pub(super) fn declare_stream_wires(
 /// Bind the element side of an external stream to its HLS spelling and,
 /// for a Vitis or SLASH top, to its AXIS adapter.
 fn connect_external(
-    module: Option<&mut MutableModule>,
+    module: Option<(&mut MutableModule, &ModulePorts<'_>)>,
     name: &str,
     fifo: &FifoBindings<'_>,
     axis: bool,
@@ -359,7 +365,7 @@ fn connect_external(
     let port = fifo
         .port
         .ok_or_else(|| CodegenError::FifoWidthUnresolved(name.to_owned()))?;
-    let Some(mm) = module else {
+    let Some((mm, source)) = module else {
         return Ok(None);
     };
     let base = sanitize_array_name(name);
@@ -368,7 +374,7 @@ fn connect_external(
     let pins = stream_ports(!input);
     declare_stream_wires(mm, &base, width, pins)?;
     for pin in pins {
-        let Some(port) = mm.inner.get_port_of(name, pin.suffix) else {
+        let Some(port) = source.stream(name, pin.suffix, false) else {
             continue;
         };
         let external = port.name.clone();
@@ -609,11 +615,11 @@ mod tests {
         let narrow = fifos["narrow_fifo"].producer.unwrap();
         let wide = fifos["wide_fifo"].producer.unwrap();
         assert_eq!(
-            resolve_fifo_width(&state.module_map, &narrow, "narrow_fifo").unwrap(),
+            resolve_fifo_width(&state.interfaces(), &narrow, "narrow_fifo").unwrap(),
             9
         );
         assert_eq!(
-            resolve_fifo_width(&state.module_map, &wide, "wide_fifo").unwrap(),
+            resolve_fifo_width(&state.interfaces(), &wide, "wide_fifo").unwrap(),
             33
         );
 
@@ -625,12 +631,12 @@ mod tests {
             ).unwrap().into(),
         );
         assert_eq!(
-            resolve_fifo_width(&state.module_map, &narrow, "narrow_fifo").unwrap(),
+            resolve_fifo_width(&state.interfaces(), &narrow, "narrow_fifo").unwrap(),
             17,
             "a known child pin width takes precedence over the logical element"
         );
         assert_eq!(
-            resolve_fifo_width(&state.module_map, &wide, "wide_fifo").unwrap(),
+            resolve_fifo_width(&state.interfaces(), &wide, "wide_fifo").unwrap(),
             33,
             "an opaque RTL width must fall back to the bound topology port"
         );
@@ -689,7 +695,7 @@ mod tests {
         let producer = state.design.fifo_bindings(top)["orphan_fifo"]
             .producer
             .unwrap();
-        let err = resolve_fifo_width(&state.module_map, &producer, "orphan_fifo")
+        let err = resolve_fifo_width(&state.interfaces(), &producer, "orphan_fifo")
             .expect_err("mmap-only producer has no stream width");
         assert!(
             matches!(err, CodegenError::FifoWidthUnresolved(ref f) if f == "orphan_fifo"),

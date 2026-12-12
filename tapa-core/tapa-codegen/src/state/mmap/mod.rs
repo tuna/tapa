@@ -244,6 +244,15 @@ impl TopologyWithRtl {
         &self,
         task_name: &str,
     ) -> Result<BTreeMap<String, MMapConnection>, CodegenError> {
+        self.interfaces().connections(task_name)
+    }
+}
+
+impl crate::state::Interfaces<'_> {
+    fn connections(
+        &self,
+        task_name: &str,
+    ) -> Result<BTreeMap<String, MMapConnection>, CodegenError> {
         self.plan_mmaps([task_name])?
             .remove(task_name)
             .ok_or_else(|| CodegenError::TaskNotFound(task_name.to_owned()))
@@ -255,7 +264,8 @@ impl TopologyWithRtl {
         &'g self,
         roots: impl IntoIterator<Item = &'g str>,
     ) -> Result<MmapPlans<'g>, CodegenError> {
-        self.data_design()
+        self.state
+            .data_design()
             .try_summarize_hierarchy(roots, |name, task, done| self.task_mmaps(name, task, done))
     }
 
@@ -267,7 +277,7 @@ impl TopologyWithRtl {
     ) -> Result<BTreeMap<String, MMapConnection>, CodegenError> {
         let mut groups = BTreeMap::new();
 
-        for binding in self.data_design().bindings(task) {
+        for binding in self.state.data_design().bindings(task) {
             let arg = binding.argument;
             if !arg.cat.is_mmap_like() {
                 continue;
@@ -282,6 +292,7 @@ impl TopologyWithRtl {
             let (child_task_name, index, instance) = binding.invocation;
             let child_port_name = binding.port_name;
             let upper = self
+                .state
                 .data_design()
                 .tasks
                 .get(child_task_name)
@@ -355,16 +366,15 @@ impl TopologyWithRtl {
                     Some(conn.geometry.data_width()),
                 )
             });
-        let Some(module) = self.module_map.get(child_task_name) else {
+        let Some(pins) = self.get(child_task_name) else {
             return Ok((nested_id_width, threads, bus_width));
         };
         let prefix = crate::m_axi::wire_prefix(child_port_name);
-        let pins =
-            crate::state::ChildPorts::new(module, self.data_design().tasks.get(child_task_name));
+        let module = pins.module;
         // Routing uses the widest declared or aggregated ID. The direct
         // floorplan catalog additionally requires agreement.
         let mut id_width = nested_id_width;
-        for (entry, pin) in crate::m_axi::declared_axi(&pins, &prefix) {
+        for (entry, pin) in crate::m_axi::declared_axi(pins, &prefix) {
             let Some(pin) = pin else { continue };
             if matches!(entry.width_rule(), AxiWidth::Id) {
                 if let Some(bits) = pin.bit_width_with_parameters(&module.parameters) {

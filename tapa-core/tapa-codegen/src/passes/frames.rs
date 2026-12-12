@@ -26,7 +26,7 @@ use tapa_rtl::mutation::MutableModule;
 use tapa_rtl::BuilderError;
 
 use crate::error::CodegenError;
-use crate::state::ModuleTable;
+use crate::state::{ModulePorts, ModuleTable};
 
 /// Producer and consumer, in frame channel interface order.
 const SIDES: [ArgCategory; 2] = [ArgCategory::Oframes, ArgCategory::Iframes];
@@ -229,6 +229,7 @@ pub(super) fn thread_views(
     graph: &TaskGraph,
     mm: &mut MutableModule,
     task: &Task,
+    source: &ModulePorts<'_>,
 ) -> Result<(), BuilderError> {
     // Bindings name each channel of an array separately. Only a channel
     // forwarded to a view changes interface, even in a mixed array.
@@ -247,7 +248,7 @@ pub(super) fn thread_views(
     // Keep the upper task's declaration order independent of its invocations.
     for port in &task.ports {
         for (name, frame) in views.remove(port.name.as_str()).unwrap_or_default() {
-            thread_view(mm, name, port, frame)?;
+            thread_view(mm, source, name, port, frame)?;
         }
     }
     Ok(())
@@ -255,22 +256,21 @@ pub(super) fn thread_views(
 
 fn thread_view(
     mm: &mut MutableModule,
+    source: &ModulePorts<'_>,
     name: &str,
     port: &tapa_ir::Port,
     frame: u32,
 ) -> Result<(), BuilderError> {
     let data = stream_ports(port.cat.is_output_stream())
         .iter()
-        .filter_map(|pin| mm.inner.get_port_of(name, pin.suffix))
-        .map(|port| port.name.clone());
+        .filter_map(|pin| source.stream(name, pin.suffix, false));
     let peek = ISTREAM_PORTS
         .iter()
         .map(|pin| pin.suffix)
         .chain([""])
-        .filter_map(|suffix| super::resolve_peek_port_name(&mm.inner, name, suffix));
-    let stale: Vec<_> = data.chain(peek).collect();
-    for name in stale {
-        mm.remove_port(&name);
+        .filter_map(|suffix| source.stream(name, suffix, true));
+    for stale in data.chain(peek) {
+        mm.remove_port(&stale.name);
     }
     crate::template::frame_ports(name, port, frame).try_for_each(|port| mm.require_port(port))
 }

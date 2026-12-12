@@ -99,11 +99,11 @@ is required for HBM and for DDR banks on Alveo. The VCK190 platform uses
 DDR and LPDDR without an index.
 
 Floorplan candidates share the parsed HLS interfaces in `tapa-codegen`.
-Code generation edits a local copy of each upper task and emits it and its
-controller directly into the manifest. Parents always read their children's
-source interfaces, so task order and repeated generation preserve the wiring.
-Child wiring, the controller, the memory catalog and both HLS cosimulation
-testbenches share a physical pin resolver. A scalar keeps its declared pin
+Each generation indexes task declarations and resolves physical pins once
+per original module. Parents, children, controllers and the memory catalog
+borrow that view. Editing a local copy of each upper task keeps wiring
+independent of emission order and repeated generation. Both HLS cosimulation
+testbenches use the same pin resolver. A scalar keeps its declared pin
 when its name merely resembles a memory offset or FIFO signal. HLS may
 disambiguate a memory offset with `_r` and a numeric suffix. When a pin
 belongs to a complete declared FIFO, HLS can append `_r` to the scalar name,

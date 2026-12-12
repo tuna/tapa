@@ -6,4 +6,4 @@ mod fsm;
 mod instance;
 mod signals;
 
-pub(super) use signals::ChildWiring;
+pub(super) use signals::connect;

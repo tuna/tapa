@@ -1,6 +1,7 @@
 // In-src unit tests for child `ModuleInstance` assembly.
 
 use super::*;
+use tapa_rtl::VerilogModule;
 
 fn build_child_instance_test(
     child_name: &str,
@@ -23,7 +24,8 @@ fn build_child_instance_test(
             }],
         );
     }
-    let ports = child_rtl.map(|module| ChildPorts::new(module, None));
+    let parent = parent_rtl.map(|module| ModulePorts::new(module, None));
+    let ports = child_rtl.map(|module| ModulePorts::new(module, None));
     ChildInstance {
         child_name,
         ports: ports.as_ref(),
@@ -31,12 +33,22 @@ fn build_child_instance_test(
         args,
     }
     .build(
+        &mut MutableModule::from_interface(
+            VerilogModule::parse("module parent(); endmodule").unwrap(),
+        ),
         &mmaps,
-        |_| parent_rtl.map_or(StreamSource::Fifo, StreamSource::Forwarded),
-        |_| None,
-        Expr::ident(HANDSHAKE_RST_N),
+        |_| {
+            parent
+                .as_ref()
+                .map_or(StreamSource::Fifo, StreamSource::Forwarded)
+        },
+        |_| false,
+        (
+            Expr::ident(HANDSHAKE_RST_N),
+            Expr::ident(tapa_protocol::HANDSHAKE_RST),
+        ),
     )
-    .0
+    .unwrap()
 }
 
 #[test]
@@ -505,7 +517,7 @@ fn build_child_instance_uses_vitis_2025_offset_spelling_when_present() {
 #[test]
 fn direct_mmap_offset_port_follows_naming_fixture() {
     let direct_mmap_offset_port = |module: Option<&VerilogModule>, base: &str| {
-        let ports = module.map(|module| ChildPorts::new(module, None));
+        let ports = module.map(|module| ModulePorts::new(module, None));
         let MmapPins::Direct(pin) = MmapPins::resolve(ports.as_ref(), base, ArgCategory::Mmap)
         else {
             panic!("plain mmap must use a direct offset");

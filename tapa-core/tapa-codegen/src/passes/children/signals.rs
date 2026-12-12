@@ -2,7 +2,6 @@
 
 use std::collections::BTreeMap;
 
-use tapa_ir::Design;
 use tapa_protocol::{HANDSHAKE_CLK, HANDSHAKE_RST, HANDSHAKE_RST_N};
 use tapa_rtl::builder::{AlwaysBlock, Expr, PortArg, Statement};
 use tapa_rtl::mutation::MutableModule;
@@ -13,42 +12,105 @@ use tapa_rtl::signal::SignalKind::{Reg, Wire};
 use super::fsm::{
     generate_autorun_start, generate_child_fsm, generate_is_done_assign, generate_start_assign,
 };
-use super::instance::{child_mmaps, ChildInstance, ChildMmaps, StreamSource};
+use super::instance::{child_mmaps, ChildInstance, StreamSource};
+use crate::error::CodegenError;
 use crate::instance_signals::{task_handshake, InstanceSignals};
-use crate::passes::{
-    control_arguments, passthrough, ControlSource, DirectAxiPipelinePlan, TaskControl,
-};
+use crate::passes::{passthrough, ControlSource, DirectAxiPipelinePlan, TaskControl};
 use crate::program;
-use crate::rtl_state::{MMapConnection, TopologyWithRtl};
-use crate::state::{ChildPorts, ModuleTable};
+use crate::rtl_state::MMapConnection;
+use crate::state::{Interfaces, ModulePorts};
 
-/// The parent task and connections shared by its child instances.
-pub struct ChildWiring<'a> {
-    design: &'a Design,
-    modules: &'a ModuleTable,
-    parent: Option<&'a mut MutableModule>,
-    task_name: &'a str,
-    mmap_conns: &'a BTreeMap<String, MMapConnection>,
-    fsm_portargs: Vec<PortArg>,
-}
-
-impl<'a> ChildWiring<'a> {
-    pub fn new(
-        state: &'a TopologyWithRtl,
-        task_name: &'a str,
-        mmap_conns: &'a BTreeMap<String, MMapConnection>,
-        parent: Option<&'a mut MutableModule>,
-    ) -> Self {
-        Self {
-            design: state.data_design(),
-            modules: &state.module_map,
-            parent,
-            task_name,
-            mmap_conns,
-            fsm_portargs: Vec::new(),
+/// Instantiate each child and return the completion signals for the controller.
+pub fn connect(
+    interfaces: &Interfaces<'_>,
+    task_name: &str,
+    connections: &BTreeMap<String, MMapConnection>,
+    parent: Option<&mut MutableModule>,
+    control: &mut TaskControl,
+    pipelines: Option<&DirectAxiPipelinePlan>,
+    rings: &[tapa_ir::Ring],
+) -> Result<Vec<String>, CodegenError> {
+    let graph = interfaces.state.data_design();
+    let task = &graph.tasks[task_name];
+    let ports = interfaces.get(task_name);
+    let source = ControlSource::Parent(connections, ports);
+    let mut wiring = Wiring {
+        parent,
+        fsm_portargs: task_handshake().map(passthrough).collect(),
+    };
+    let mut bindings = child_mmaps(connections, pipelines);
+    let mut is_done = Vec::new();
+    let mut views = graph.indexed_view_frames();
+    for (child_name, idx, instance) in task.invocations() {
+        let name = instance.canonical_name(child_name, idx);
+        let local;
+        let bind = |sig| ChildInstance {
+            child_name,
+            ports: interfaces.get(child_name),
+            sig,
+            args: &instance.args,
+        };
+        let (inst, routed_reset) = match control {
+            TaskControl::Distributed(plan) => {
+                let (signals, reset_n) =
+                    plan.instantiate_child(wiring.parent.as_deref_mut(), &name)?;
+                (bind(signals), reset_n)
+            }
+            TaskControl::Local { fsm, wire_prefix } => {
+                local = InstanceSignals::for_invocation(&name, instance, wire_prefix);
+                let inst = bind(&local);
+                wiring.wire_local_child(fsm, &inst, source, &interfaces.declarations)?;
+                (inst, None)
+            }
+        };
+        if !inst.sig.is_autorun {
+            is_done.push(inst.sig.is_done_name());
+        }
+        if let Some((parent, ports)) = wiring.parent.as_deref_mut().zip(ports) {
+            let memory = bindings.remove(name.as_ref()).unwrap_or_default();
+            let source = |name: &str| {
+                if task.fifos.contains_key(name) {
+                    StreamSource::Fifo
+                } else if task_name == graph.top {
+                    StreamSource::Kernel(ports)
+                } else {
+                    StreamSource::Forwarded(ports)
+                }
+            };
+            let child = inst.build(
+                parent,
+                &memory,
+                source,
+                |port| views(child_name, port).is_some(),
+                instance_reset_exprs(routed_reset),
+            )?;
+            parent.add_instance(child);
         }
     }
 
+    if let TaskControl::Local { fsm, .. } = control {
+        // Output rings hold done until their frames are in memory. A
+        // distributed plan gates its own root controller on these wires.
+        for drained in crate::passes::rings::drained_signals(rings) {
+            is_done.push(drained.clone());
+            wiring.forward(fsm, Port::new(drained, Direction::Input, None))?;
+        }
+        if let Some(parent) = wiring.parent.as_deref_mut() {
+            parent.add_instance(
+                tapa_rtl::builder::ModuleInstance::new(&fsm.inner.name, "__tapa_fsm_unit")
+                    .with_ports(wiring.fsm_portargs),
+            );
+        }
+    }
+    Ok(is_done)
+}
+
+struct Wiring<'a> {
+    parent: Option<&'a mut MutableModule>,
+    fsm_portargs: Vec<PortArg>,
+}
+
+impl Wiring<'_> {
     /// The FSM interface and its parent connection use the same identifier.
     fn forward(
         &mut self,
@@ -59,77 +121,14 @@ impl<'a> ChildWiring<'a> {
         fsm.add_port(port)
     }
 
-    /// Instantiate each child and return the completion signals for the controller.
-    pub fn connect(
-        mut self,
-        control: &mut TaskControl,
-        pipelines: Option<&DirectAxiPipelinePlan>,
-        rings: &[tapa_ir::Ring],
-    ) -> Result<Vec<String>, crate::error::CodegenError> {
-        let task = &self.design.tasks[self.task_name];
-        let mut bindings = child_mmaps(self.mmap_conns, pipelines);
-        let mut is_done = Vec::new();
-        let mut views = self.design.indexed_view_frames();
-        for (child_name, idx, instance) in task.invocations() {
-            let name = instance.canonical_name(child_name, idx);
-            let local;
-            let ports = self
-                .modules
-                .get(child_name)
-                .map(|module| ChildPorts::new(module, self.design.tasks.get(child_name)));
-            let bind = |sig| ChildInstance {
-                child_name,
-                ports: ports.as_ref(),
-                sig,
-                args: &instance.args,
-            };
-            let (inst, routed_reset) = match control {
-                TaskControl::Distributed(plan) => {
-                    let (signals, reset_n) =
-                        plan.instantiate_child(self.parent.as_deref_mut(), &name)?;
-                    (bind(signals), reset_n)
-                }
-                TaskControl::Local { fsm, wire_prefix } => {
-                    local = InstanceSignals::for_invocation(&name, instance, wire_prefix);
-                    let inst = bind(&local);
-                    self.wire_local_child(fsm, &inst)?;
-                    (inst, None)
-                }
-            };
-            if !inst.sig.is_autorun {
-                is_done.push(inst.sig.is_done_name());
-            }
-            let memory = bindings.remove(name.as_ref()).unwrap_or_default();
-            self.add_child_instance(&inst, &memory, routed_reset, |port| views(child_name, port))?;
-        }
-
-        if let TaskControl::Local { fsm, .. } = control {
-            // Output rings hold done until their frames are in memory. A
-            // distributed plan gates its own root controller on these wires.
-            for drained in crate::passes::rings::drained_signals(rings) {
-                is_done.push(drained.clone());
-                self.forward(fsm, Port::new(drained, Direction::Input, None))?;
-            }
-            if let Some(parent) = self.parent.as_deref_mut() {
-                let ports = task_handshake()
-                    .map(passthrough)
-                    .chain(self.fsm_portargs)
-                    .collect();
-                parent.add_instance(
-                    tapa_rtl::builder::ModuleInstance::new(&fsm.inner.name, "__tapa_fsm_unit")
-                        .with_ports(ports),
-                );
-            }
-        }
-        Ok(is_done)
-    }
-
     /// The local FSM owns the child handshake and the scalar/offset stages.
     fn wire_local_child(
         &mut self,
         fsm: &mut MutableModule,
         inst: &ChildInstance<'_>,
-    ) -> Result<(), crate::error::CodegenError> {
+        source: ControlSource<'_>,
+        declarations: &tapa_ir::task::PortDeclarations<'_>,
+    ) -> Result<(), CodegenError> {
         let sig = inst.sig;
         if let Some(parent) = self.parent.as_deref_mut() {
             if sig.is_autorun {
@@ -163,9 +162,8 @@ impl<'a> ChildWiring<'a> {
             fsm.add_assign(generate_is_done_assign(sig));
         }
         // Register each control value for one cycle in the FSM module.
-        let child = self.design.tasks.get(inst.child_name);
-        let source = ControlSource::Parent(self.mmap_conns);
-        for (port, arg, declaration) in control_arguments(child, inst.args) {
+        for (port, arg) in inst.args {
+            let declaration = declarations.port(inst.child_name, port);
             for (output, driver) in source.signals(declaration, inst.sig, port, arg)? {
                 let width = if arg.cat.is_scalar() {
                     Self::resolve_child_scalar_width(inst.ports, port, declaration)
@@ -186,7 +184,7 @@ impl<'a> ChildWiring<'a> {
         output: &str,
         driver: Expr,
         width: Option<Width>,
-    ) -> Result<(), crate::error::CodegenError> {
+    ) -> Result<(), CodegenError> {
         let input = signals.private_name(format!("{output}_in"));
         let register = signals.private_name(format!("{output}_reg"));
         if let Some(mm) = self.parent.as_deref_mut() {
@@ -212,49 +210,9 @@ impl<'a> ChildWiring<'a> {
         Ok(())
     }
 
-    /// Build the child module instance and add it to the parent task module.
-    fn add_child_instance(
-        &mut self,
-        inst: &ChildInstance<'_>,
-        mmaps: &ChildMmaps<'_>,
-        routed_reset: Option<String>,
-        view_frame: impl FnMut(&str) -> Option<u32>,
-    ) -> Result<(), tapa_rtl::BuilderError> {
-        let (reset_n, bridge_reset) = instance_reset_exprs(routed_reset);
-        let graph = self.design;
-        let Some(parent) = self.parent.as_deref_mut() else {
-            return Ok(());
-        };
-        let parent_fifos = &graph.tasks[self.task_name].fifos;
-        let (child_inst, bridges) = inst.build(
-            mmaps,
-            |name| {
-                if parent_fifos.contains_key(name) {
-                    StreamSource::Fifo
-                } else if self.task_name == graph.top {
-                    StreamSource::Kernel(&parent.inner)
-                } else {
-                    StreamSource::Forwarded(&parent.inner)
-                }
-            },
-            view_frame,
-            reset_n,
-        );
-        for (binding, bridge) in bridges {
-            binding.add_bridge(parent, &bridge, &bridge_reset)?;
-        }
-        parent.add_instance(child_inst);
-        if inst.ports.is_some() {
-            for binding in mmaps.values().flatten() {
-                binding.pad_ids(parent);
-            }
-        }
-        Ok(())
-    }
-
     /// Resolve the scalar port width from the child module header or the design.
     fn resolve_child_scalar_width(
-        ports: Option<&ChildPorts<'_>>,
+        ports: Option<&ModulePorts<'_>>,
         port_name: &str,
         declaration: Option<&tapa_ir::Port>,
     ) -> Option<Width> {

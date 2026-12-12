@@ -181,12 +181,18 @@ pub fn stream_is_peek(task: &tapa_ir::Task, stem: &str, writes: bool) -> Option<
 
 /// Match a top input's peek pins in either HLS index order.
 #[must_use]
-pub fn is_input_peek_port(task: &tapa_ir::Task, pin: &str) -> bool {
+pub fn is_input_peek_port(
+    task: &tapa_ir::Task,
+    pin: &str,
+    pins: &tapa_protocol::HlsPins<'_>,
+) -> bool {
     tapa_protocol::ISTREAM_PORTS
         .iter()
         .find_map(|port| pin.strip_suffix(port.suffix))
         .is_some_and(|stem| {
-            task.port(pin).is_none() && stream_is_peek(task, stem, false) == Some(true)
+            !pins.is_scalar(pin)
+                && task.port(pin).is_none_or(|port| port.cat.is_scalar())
+                && stream_is_peek(task, pins.logical_fifo(stem), false) == Some(true)
         })
 }
 

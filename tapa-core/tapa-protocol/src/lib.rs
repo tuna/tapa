@@ -280,19 +280,18 @@ pub const M_AXI_PREFIX: &str = "m_axi_";
 
 /// Resolve scalar and FIFO aliases together, borrowing only the claimed pins.
 #[derive(Default)]
-pub struct HlsPins<'a, P> {
-    scalars: BTreeMap<&'a str, Option<(&'a str, P)>>,
+pub struct HlsPins<'a> {
+    scalars: BTreeMap<&'a str, Option<&'a str>>,
     fifos: BTreeMap<&'a str, &'a str>,
 }
 
-impl<'a, P: Copy> HlsPins<'a, P> {
+impl<'a> HlsPins<'a> {
     /// Reserve scalar names first. When a declaration collides with a
     /// complete FIFO pin, HLS appends `_r` until the scalar is unique.
     /// A collision with the base can also number the whole FIFO.
     pub fn new(
         names: impl Iterator<Item = &'a str> + Clone,
-        ports: &(impl Iterator<Item = (&'a str, P)> + Clone),
-        direction: impl Fn(P, PortDir) -> bool,
+        ports: impl Iterator<Item = (&'a str, Option<PortDir>)> + Clone,
         is_fifo: impl Fn(&str, bool) -> bool,
     ) -> Self {
         let mut pins = Self {
@@ -302,23 +301,23 @@ impl<'a, P: Copy> HlsPins<'a, P> {
         if pins.scalars.is_empty() {
             return pins;
         }
-        for (name, pin) in ports.clone() {
+        let all = ports.clone();
+        for (name, _) in ports {
             if let Some(slot) = pins.scalars.get_mut(name) {
-                slot.get_or_insert((name, pin));
+                slot.get_or_insert(name);
             }
         }
         let complete = |base: &str, group: &[StreamPort; 3]| {
             group.iter().all(|pin| {
                 let key = format!("{base}{}", pin.suffix);
-                ports
-                    .clone()
+                all.clone()
                     .find(|&(name, _)| name == key)
-                    .is_some_and(|(_, port)| direction(port, pin.direction))
+                    .is_some_and(|(_, dir)| dir == Some(pin.direction))
             })
         };
-        let inputs = ports
+        let inputs = all
             .clone()
-            .filter(|&(_, port)| direction(port, PortDir::Input));
+            .filter_map(|(name, dir)| (dir == Some(PortDir::Input)).then_some(name));
         for name in names {
             let alias = if pins.scalars[name].is_some() {
                 if ![false, true].into_iter().any(|writes| {
@@ -334,19 +333,19 @@ impl<'a, P: Copy> HlsPins<'a, P> {
                 while pins.scalars.contains_key(key.as_str()) {
                     key.push_str("_r");
                 }
-                inputs.clone().find(|&(pin, _)| pin == key)
+                inputs.clone().find(|&pin| pin == key)
             } else {
                 pins.renamed_input(name, inputs.clone())
             };
             let Some(alias) = alias else { continue };
             pins.scalars.insert(name, Some(alias));
-            pins.scalars.insert(alias.0, Some(alias));
+            pins.scalars.insert(alias, Some(alias));
             for writes in [false, true] {
                 let group = stream_ports(writes);
                 if !is_fifo(name, writes) || complete(name, group) {
                     continue;
                 }
-                let candidates = ports
+                let candidates = all
                     .clone()
                     .filter_map(|(pin, _)| pin.strip_suffix(group[0].suffix))
                     .filter(|base| {
@@ -364,28 +363,37 @@ impl<'a, P: Copy> HlsPins<'a, P> {
     pub fn renamed_input(
         &self,
         name: &str,
-        mut inputs: impl Iterator<Item = (&'a str, P)>,
-    ) -> Option<(&'a str, P)> {
+        mut inputs: impl Iterator<Item = &'a str>,
+    ) -> Option<&'a str> {
         let alias = format!("{name}_r");
         if !self.scalars.contains_key(alias.as_str()) {
-            return inputs.find(|(pin, _)| *pin == alias);
+            return inputs.find(|&pin| pin == alias);
         }
-        unique(inputs.filter(|(pin, _)| !self.scalars.contains_key(pin) && numbered(pin, &alias)))
+        unique(inputs.filter(|pin| !self.scalars.contains_key(pin) && numbered(pin, &alias)))
     }
 
-    pub fn scalar(&self, name: &str) -> Option<P> {
-        self.scalars.get(name)?.map(|(_, pin)| pin)
+    /// Logical and physical scalar names both resolve to the same pin.
+    pub fn scalar(&self, name: &str) -> Option<&'a str> {
+        self.scalars
+            .get_key_value(name)
+            .map(|(&logical, &physical)| physical.unwrap_or(logical))
     }
 
     pub fn is_scalar(&self, pin: &str) -> bool {
-        self.scalars
-            .get(pin)
-            .is_some_and(|entry| entry.is_none_or(|(name, _)| name == pin))
+        self.scalar(pin) == Some(pin)
     }
 
     /// All data and handshake pins of a FIFO share its selected name.
     pub fn fifo<'b>(&'b self, base: &'b str) -> &'b str {
         self.fifos.get(base).copied().unwrap_or(base)
+    }
+
+    /// Recover the declared group when classifying a physical pin.
+    pub fn logical_fifo<'b>(&'b self, base: &'b str) -> &'b str {
+        self.fifos
+            .iter()
+            .find_map(|(&name, &alias)| (alias == base).then_some(name))
+            .unwrap_or(base)
     }
 }
 

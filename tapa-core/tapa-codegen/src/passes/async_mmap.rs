@@ -16,7 +16,7 @@ use tapa_rtl::module::sanitize_array_name;
 use tapa_rtl::mutation::MutableModule;
 
 use crate::rtl_state::routing_id_bits;
-use crate::state::ChildPorts;
+use crate::state::ModulePorts;
 
 const READ: [AxiChannel; 2] = [ReadAddress, ReadData];
 const WRITE: [AxiChannel; 3] = [WriteAddress, WriteData, WriteResponse];
@@ -91,7 +91,7 @@ pub enum MmapPins<'a> {
 
 impl<'a> MmapPins<'a> {
     pub(crate) fn resolve(
-        child: Option<&ChildPorts<'a>>,
+        child: Option<&ModulePorts<'a>>,
         port: &str,
         category: ArgCategory,
     ) -> Self {
@@ -104,7 +104,7 @@ impl<'a> MmapPins<'a> {
         let alias = || {
             child
                 .and_then(|child| child.renamed(port))
-                .map(|p| p.name.clone())
+                .map(str::to_owned)
         };
         if category == ArgCategory::Mmap {
             return Self::Direct(alias().unwrap_or(fallback));
@@ -144,7 +144,7 @@ fn bridge_connection_expr(base: &str, channel: AxiChannel, suffix: &str, data_wi
 
 /// Emit child connections in protocol order as the bridge discovers them.
 pub(super) fn connect_child(
-    module: &ChildPorts<'_>,
+    module: &ModulePorts<'_>,
     port: &str,
     base: &str,
     offset: &str,
@@ -172,14 +172,14 @@ pub struct Bridge {
 }
 
 impl Bridge {
-    pub(crate) fn from_fifo(module: &ChildPorts<'_>, port: &str, data_width: u32) -> Option<Self> {
+    pub(crate) fn from_fifo(module: &ModulePorts<'_>, port: &str, data_width: u32) -> Option<Self> {
         Self::inspect_fifo(module, port, data_width, |_, _, _| {})
     }
 
     /// Resolve the pins of each FIFO once for channel presence, pruning,
     /// request width and wiring. A disabled half can still have child pins.
     fn inspect_fifo(
-        child: &ChildPorts<'_>,
+        child: &ModulePorts<'_>,
         port: &str,
         data_width: u32,
         mut connect: impl FnMut(&str, AxiChannel, &str),
@@ -389,7 +389,7 @@ mod tests {
     use tapa_rtl::VerilogModule;
 
     fn bridge(module: &VerilogModule) -> Option<Bridge> {
-        Bridge::from_fifo(&ChildPorts::new(module, None), "mem", 512)
+        Bridge::from_fifo(&ModulePorts::new(module, None), "mem", 512)
     }
 
     #[test]
@@ -536,7 +536,7 @@ mod tests {
         .unwrap();
         for _ in 0..2 {
             let mut ports = Vec::new();
-            let pins = ChildPorts::new(&module, None);
+            let pins = ModulePorts::new(&module, None);
             let bridge =
                 connect_child(&pins, "mem", "chan", "chan_offset", 512, &mut ports).unwrap();
             assert_eq!(
@@ -569,7 +569,7 @@ mod tests {
         )
         .unwrap();
         let mut ports = Vec::new();
-        let pins = ChildPorts::new(&module, None);
+        let pins = ModulePorts::new(&module, None);
         connect_child(&pins, "mem", "chan", "chan_offset", 512, &mut ports).unwrap();
         let peek = ports
             .iter()

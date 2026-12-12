@@ -24,7 +24,7 @@ use super::{invalid_floorplan, passthrough, route_endpoints, ControlSource, Slot
 use crate::error::CodegenError;
 use crate::instance_signals::{InstanceSignals, CONTROLLER_HANDSHAKE};
 use crate::rtl_state::{MMapConnection, TopologyWithRtl};
-use crate::state::ChildPorts;
+use crate::state::{Interfaces, ModulePorts};
 
 /// Physical leaves that have not yet been matched to a control owner.
 pub(super) type PhysicalChildren<'a> = BTreeMap<String, (&'a str, &'a TaskInstance)>;
@@ -71,14 +71,15 @@ pub struct DistributedControlPlan {
 
 impl DistributedControlPlan {
     pub(super) fn from_floorplan(
-        state: &TopologyWithRtl,
+        interfaces: &Interfaces<'_>,
         physical: PhysicalChildren<'_>,
         mmap_connections: &BTreeMap<String, MMapConnection>,
         wires: &WirePrefixes,
     ) -> Result<Option<Self>, CodegenError> {
+        let state = interfaces.state;
         let Some(floorplan) = state.floorplan.as_ref() else {
             return if state.flat_projection.is_some() {
-                Self::from_topology(state, physical, mmap_connections, wires).map(Some)
+                Self::from_topology(interfaces, physical, mmap_connections, wires).map(Some)
             } else {
                 Ok(None)
             };
@@ -114,7 +115,7 @@ impl DistributedControlPlan {
             ))
         })?;
 
-        let mut plan = Self::from_topology(state, physical, mmap_connections, wires)?;
+        let mut plan = Self::from_topology(interfaces, physical, mmap_connections, wires)?;
         plan.flush_cycles = route_children(&mut plan.children, floorplan, global_slot)?;
         Ok(Some(plan))
     }
@@ -122,7 +123,7 @@ impl DistributedControlPlan {
     /// Build each child's payload from its original invocation exactly once.
     /// Physical routes supply only the pipeline depths.
     fn from_topology(
-        state: &TopologyWithRtl,
+        interfaces: &Interfaces<'_>,
         mut physical: PhysicalChildren<'_>,
         mmap_connections: &BTreeMap<String, MMapConnection>,
         wires: &WirePrefixes,
@@ -134,22 +135,20 @@ impl DistributedControlPlan {
             root_completion_signals: None,
             flush_cycles: 0,
         };
-        if let Some(projection) = &state.flat_projection {
-            plan.retain_scopes(
-                state,
-                projection,
-                &mut physical,
-                mmap_connections,
-                &wires.child,
-            )?;
+        let source = ControlSource::Parent(
+            mmap_connections,
+            interfaces.get(&interfaces.state.design.top),
+        );
+        if let Some(projection) = &interfaces.state.flat_projection {
+            plan.retain_scopes(interfaces, projection, &mut physical, source, &wires.child)?;
         }
         for (instance, (definition, invocation)) in physical {
             let child = build_child_plan(
-                state,
+                interfaces,
                 definition,
                 &instance,
                 invocation,
-                ControlSource::Parent(mmap_connections),
+                source,
                 &wires.child,
             )?;
             plan.children.insert(instance, child);
@@ -160,12 +159,13 @@ impl DistributedControlPlan {
     /// Keep original invocation boundaries while the datapath uses flat leaves.
     fn retain_scopes(
         &mut self,
-        state: &TopologyWithRtl,
+        interfaces: &Interfaces<'_>,
         projection: &FlatProjection,
         physical: &mut PhysicalChildren<'_>,
-        mmap_connections: &BTreeMap<String, MMapConnection>,
+        root_source: ControlSource<'_>,
         wire_prefix: &str,
     ) -> Result<(), CodegenError> {
+        let state = interfaces.state;
         validate_scope_inventory(state, projection)?;
         let mut root = Vec::new();
         for (index, occurrence) in projection.occurrences.iter().enumerate().skip(1) {
@@ -199,7 +199,7 @@ impl DistributedControlPlan {
             // Projection order is parent first. The owner supplies both the
             // forwarding registers and the controller that waits for this child.
             let (source, completions) = match owner {
-                None => (ControlSource::Parent(mmap_connections), &mut root),
+                None => (root_source, &mut root),
                 Some(id) => {
                     let scope = self.scopes.get_mut(&id).ok_or_else(|| {
                         invalid_floorplan(format!(
@@ -218,7 +218,7 @@ impl DistributedControlPlan {
                 }
             };
             let mut child = build_child_plan(
-                state,
+                interfaces,
                 &occurrence.source.as_ref().expect("child definition").0,
                 instance,
                 invocation,
@@ -692,26 +692,24 @@ fn validate_scalar_arguments(
 }
 
 fn build_child_plan(
-    state: &TopologyWithRtl,
+    interfaces: &Interfaces<'_>,
     child_name: &str,
     instance: &str,
     invocation: &TaskInstance,
     source: ControlSource<'_>,
     wire_prefix: &str,
 ) -> Result<ChildControlPlan, CodegenError> {
-    let child = state.design.tasks.get(child_name);
+    let child = interfaces.state.design.tasks.get(child_name);
     validate_scalar_arguments(child, child_name, instance, invocation)?;
-    let ports = state
-        .module_map
-        .get(child_name)
-        .map(|module| ChildPorts::new(module, child));
+    let ports = interfaces.get(child_name);
     let signals = InstanceSignals::for_invocation(instance, invocation, wire_prefix);
     let mut next_lsb = if signals.is_autorun { 1 } else { 2 };
     let mut fields = Vec::new();
-    for (port_name, arg, declaration) in super::control_arguments(child, &invocation.args) {
+    for (port_name, arg) in &invocation.args {
+        let declaration = interfaces.declarations.port(child_name, port_name);
         for (output, source) in source.signals(declaration, &signals, port_name, arg)? {
             let width = if arg.cat.is_scalar() {
-                resolve_scalar_width(ports.as_ref(), child_name, declaration, port_name)?
+                resolve_scalar_width(ports, child_name, declaration, port_name)?
             } else {
                 tapa_protocol::AXI_ADDR_WIDTH
             };
@@ -744,7 +742,7 @@ fn build_child_plan(
 }
 
 fn resolve_scalar_width(
-    ports: Option<&ChildPorts<'_>>,
+    ports: Option<&ModulePorts<'_>>,
     child_name: &str,
     declaration: Option<&tapa_ir::Port>,
     port_name: &str,

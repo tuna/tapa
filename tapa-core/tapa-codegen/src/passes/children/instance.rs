@@ -12,17 +12,15 @@ use tapa_protocol::{
 use tapa_rtl::builder::{Expr, ModuleInstance, PortArg};
 use tapa_rtl::module::sanitize_array_name;
 use tapa_rtl::mutation::MutableModule;
-use tapa_rtl::VerilogModule;
 
 use crate::instance_signals::InstanceSignals;
 use crate::passes::async_mmap::{Bridge, MmapPins};
 use crate::passes::frames::frame_wire;
 use crate::passes::{
-    async_mmap, child_memory_interface, m_axi, passthrough, resolve_peek_port_name,
-    DirectAxiPipelinePlan,
+    async_mmap, child_memory_interface, m_axi, passthrough, DirectAxiPipelinePlan,
 };
 use crate::rtl_state::MMapConnection;
-use crate::state::ChildPorts;
+use crate::state::ModulePorts;
 
 /// Physical child interfaces, in the same port and channel order as the
 /// validated M-AXI connection. Only shared buses need ID adaptation.
@@ -73,7 +71,7 @@ pub(super) fn child_mmaps<'a>(
 }
 
 impl ChildMmap<'_> {
-    pub(super) fn add_bridge(
+    fn add_bridge(
         &self,
         module: &mut MutableModule,
         bridge: &Bridge,
@@ -101,19 +99,13 @@ impl ChildMmap<'_> {
         );
         Ok(())
     }
-
-    pub(super) fn pad_ids(&self, module: &mut MutableModule) {
-        if let Some((wire, child)) = self.shared_ids {
-            m_axi::pad_slave_ids(module, &self.prefix, wire, child);
-        }
-    }
 }
 
 /// One invocation with its borrowed bindings and RTL signals.
 pub(super) struct ChildInstance<'a> {
     pub child_name: &'a str,
     pub sig: &'a InstanceSignals,
-    pub ports: Option<&'a ChildPorts<'a>>,
+    pub ports: Option<&'a ModulePorts<'a>>,
     pub args: &'a BTreeMap<String, Arg>,
 }
 
@@ -122,83 +114,48 @@ pub(super) struct ChildInstance<'a> {
 #[derive(Clone, Copy)]
 pub(super) enum StreamSource<'a> {
     Fifo,
-    Kernel(&'a VerilogModule),
-    Forwarded(&'a VerilogModule),
+    Kernel(&'a ModulePorts<'a>),
+    Forwarded(&'a ModulePorts<'a>),
 }
 
 impl ChildInstance<'_> {
-    pub(super) fn build<'a, 'p>(
+    pub(super) fn build<'p>(
         &self,
-        mmaps: &'a ChildMmaps<'a>,
+        parent: &mut MutableModule,
+        mmaps: &ChildMmaps<'_>,
         source: impl Fn(&str) -> StreamSource<'p>,
-        mut view_frame: impl FnMut(&str) -> Option<u32>,
-        reset_n: Expr,
-    ) -> (ModuleInstance, Vec<(&'a ChildMmap<'a>, Bridge)>) {
-        let mut bridges = Vec::new();
-        let instance_name = self.sig.instance_name();
-        let mut port_args = Vec::new();
-
-        // Clock and reset
-        port_args.push(passthrough(HANDSHAKE_CLK));
-        port_args.push(PortArg::new(HANDSHAKE_RST_N, reset_n));
-
-        // Handshake signals from InstanceSignals
-        port_args.extend(self.sig.instance_portargs());
-
-        // Argument port bindings
-        for (child_port, arg) in self.args {
-            // An upper stream port carrying a frame view below it binds like the view itself.
-            let cat = if view_frame(child_port).is_some() {
-                if arg.cat.is_input_stream() {
-                    ArgCategory::Iframes
-                } else {
-                    ArgCategory::Oframes
-                }
-            } else {
-                arg.cat
-            };
-            match (cat, arg.name()) {
-                (ArgCategory::Scalar, _) => {
-                    let pin = self
-                        .ports
-                        .and_then(|ports| ports.scalar(child_port))
-                        .map_or(child_port, |port| &port.name);
-                    port_args.push(PortArg::new(pin, self.sig.expr(child_port)));
-                }
-                // Non-scalar arguments need a named parent wire.
-                (_, None) => {}
-                (
-                    ArgCategory::Istream
-                    | ArgCategory::Istreams
-                    | ArgCategory::Ostream
-                    | ArgCategory::Ostreams
-                    | ArgCategory::Iframes
-                    | ArgCategory::Oframes,
-                    Some(parent),
-                ) => add_stream_portargs(
-                    &mut port_args,
-                    child_port,
-                    parent,
-                    cat,
-                    source(parent),
-                    self.ports,
-                ),
-                (ArgCategory::Mmap | ArgCategory::AsyncMmap, Some(_)) => {
-                    for binding in &mmaps[child_port.as_str()] {
-                        if let Some(bridge) =
-                            binding.connect(&mut port_args, self.sig, cat, self.ports)
-                        {
-                            bridges.push((binding, bridge));
-                        }
+        mut view_frame: impl FnMut(&str) -> bool,
+        (reset_n, bridge_reset): (Expr, Expr),
+    ) -> Result<ModuleInstance, tapa_rtl::BuilderError> {
+        let mut ports = vec![
+            passthrough(HANDSHAKE_CLK),
+            PortArg::new(HANDSHAKE_RST_N, reset_n),
+        ];
+        ports.extend(self.sig.instance_portargs());
+        for (port, arg) in self.args {
+            if arg.cat.is_scalar() {
+                let pin = self.ports.and_then(|p| p.pins.scalar(port)).unwrap_or(port);
+                ports.push(PortArg::new(pin, self.sig.expr(port)));
+            } else if let Some(wire) = arg.name() {
+                if arg.cat.is_mmap_like() {
+                    for binding in &mmaps[port.as_str()] {
+                        binding.connect(parent, &mut ports, self, arg.cat, &bridge_reset)?;
                     }
+                } else {
+                    // Upper streams may forward frame views.
+                    add_stream_portargs(
+                        &mut ports,
+                        port,
+                        wire,
+                        arg.cat,
+                        source(wire),
+                        self.ports,
+                        arg.cat.is_frames() || view_frame(port),
+                    );
                 }
             }
         }
-
-        (
-            ModuleInstance::new(self.child_name, instance_name).with_ports(port_args),
-            bridges,
-        )
+        Ok(ModuleInstance::new(self.child_name, self.sig.instance_name()).with_ports(ports))
     }
 }
 
@@ -208,11 +165,12 @@ fn add_stream_portargs(
     parent: &str,
     cat: ArgCategory,
     source: StreamSource<'_>,
-    child_rtl: Option<&ChildPorts<'_>>,
+    child_rtl: Option<&ModulePorts<'_>>,
+    frames: bool,
 ) {
     let base = sanitize_array_name(parent);
     let output = cat.is_output_stream();
-    if cat.is_frames() {
+    if frames {
         // A local frame view binds to a channel of banks. A passthrough
         // forwards the view's wires from a channel higher up the graph.
         let child = sanitize_array_name(child);
@@ -237,22 +195,18 @@ fn add_stream_portargs(
         let signal = match source {
             StreamSource::Fifo => format!("{base}{suffix}"),
             StreamSource::Kernel(module) | StreamSource::Forwarded(module) => {
-                stream_signal(module.get_port_of(parent, suffix), parent, suffix)
+                stream_signal(Some(module), parent, suffix)
             }
         };
         port_args.push(PortArg::signal(
-            stream_signal(
-                child_rtl.and_then(|ports| ports.stream(child, suffix, false)),
-                child,
-                suffix,
-            ),
+            stream_signal(child_rtl, child, suffix),
             &signal,
         ));
         if !output && pin.direction == PortDir::Input {
             if let Some(port) = peek_port(suffix) {
                 let peek = match source {
                     StreamSource::Forwarded(module) => {
-                        resolve_peek_port_name(module, parent, suffix)
+                        module.stream(parent, suffix, true).map(|p| p.name.clone())
                     }
                     StreamSource::Fifo | StreamSource::Kernel(_) => None,
                 }
@@ -272,30 +226,33 @@ fn add_stream_portargs(
 
 /// Resolve a stream port against the parsed module, falling back to the
 /// scalar-stream spelling when the module is unavailable or has no such port.
-fn stream_signal(port: Option<&tapa_rtl::port::Port>, name: &str, suffix: &str) -> String {
-    port.map_or_else(
-        || stream_port_name(&sanitize_array_name(name), suffix),
-        |p| p.name.clone(),
-    )
+fn stream_signal(ports: Option<&ModulePorts<'_>>, name: &str, suffix: &str) -> String {
+    ports
+        .and_then(|p| p.stream(name, suffix, false))
+        .map_or_else(
+            || stream_port_name(&sanitize_array_name(name), suffix),
+            |p| p.name.clone(),
+        )
 }
 
 impl ChildMmap<'_> {
     fn connect(
         &self,
+        parent: &mut MutableModule,
         port_args: &mut Vec<PortArg>,
-        instance: &InstanceSignals,
+        child: &ChildInstance<'_>,
         category: ArgCategory,
-        child_rtl: Option<&ChildPorts<'_>>,
-    ) -> Option<Bridge> {
+        reset: &Expr,
+    ) -> Result<(), tapa_rtl::BuilderError> {
         let child_port = &self.interface;
-        let offset_sig = instance.offset(child_port);
+        let offset_sig = child.sig.offset(child_port);
         let signal = |port: &AxiPort| {
             PortArg::new(
                 format!("m_axi_{child_port}{}", port.suffix),
                 m_axi::slave_signal(&self.prefix, port, self.shared_ids),
             )
         };
-        match MmapPins::resolve(child_rtl, child_port, category) {
+        match MmapPins::resolve(child.ports, child_port, category) {
             MmapPins::Direct(offset) => {
                 port_args.push(PortArg::signal(offset, offset_sig));
                 port_args.extend(m_axi_compact_ports().map(signal));
@@ -307,19 +264,26 @@ impl ChildMmap<'_> {
                 );
             }
             MmapPins::Fifo => {
-                let module = child_rtl?;
+                let Some(module) = child.ports else {
+                    return Ok(());
+                };
                 let base = async_mmap::bridge_base_from_m_axi_prefix(&self.prefix);
-                return async_mmap::connect_child(
+                if let Some(bridge) = async_mmap::connect_child(
                     module,
                     child_port,
                     base,
                     &offset_sig,
                     self.data_width,
                     port_args,
-                );
+                ) {
+                    self.add_bridge(parent, &bridge, reset)?;
+                }
             }
         }
-        None
+        if let (Some(_), Some((wire, child))) = (child.ports, self.shared_ids) {
+            m_axi::pad_slave_ids(parent, &self.prefix, wire, child);
+        }
+        Ok(())
     }
 }
 

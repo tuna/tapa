@@ -541,7 +541,7 @@ impl<T> core::clone::CloneToUninit for tapa_rtl::module::VerilogModule where T: 
 pub unsafe fn tapa_rtl::module::VerilogModule::clone_to_uninit(&self, *mut u8)
 impl<T> core::convert::From<T> for tapa_rtl::module::VerilogModule
 pub fn tapa_rtl::module::VerilogModule::from(T) -> T
-pub fn tapa_rtl::module::is_input_peek_port(&tapa_ir::task::Task, &str) -> bool
+pub fn tapa_rtl::module::is_input_peek_port(&tapa_ir::task::Task, &str, &tapa_protocol::HlsPins<'_>) -> bool
 pub fn tapa_rtl::module::resolve_stream_port<'a>(&str, bool, impl core::ops::function::Fn(&str) -> core::option::Option<&'a tapa_rtl::port::Port>) -> core::option::Option<&'a tapa_rtl::port::Port>
 pub fn tapa_rtl::module::stream_is_peek(&tapa_ir::task::Task, &str, bool) -> core::option::Option<bool>
 pub mod tapa_rtl::mutation
