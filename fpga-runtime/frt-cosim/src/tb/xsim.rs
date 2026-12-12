@@ -130,7 +130,7 @@ impl<'a> XsimTbGenerator<'a> {
     }
 
     pub fn render_tb(&self) -> Result<String> {
-        let dut = Dut::read(self.spec);
+        let dut = Dut::read(self.spec, Dut::parse);
         let (mmap_args, scalar_args, stream_args, stream_out_args) = classify_args(
             self.spec,
             self.scalar_values,
@@ -277,7 +277,7 @@ mod tests {
             "(output [2:0] m_axi_mem_ARID, output m_axi_mem_ARLOCK); endmodule"
         )
         .to_owned()];
-        let dut = Dut::find(verilog, "Top");
+        let dut = Dut::find(verilog, "Top", Dut::parse);
         assert_eq!(dut.width("m_axi_mem_ARID"), Some(3));
         assert_eq!(dut.width("m_axi_mem_ARLOCK"), Some(1));
         assert_eq!(dut.control_width, Some(6));

@@ -3,7 +3,7 @@ pub mod verilator;
 pub mod xsim;
 
 use regex_lite::Regex;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ops::RangeInclusive;
 use std::sync::LazyLock;
 use tapa_protocol::{HlsPins, PortDir};
@@ -34,21 +34,27 @@ struct Dut {
     control_width: Option<u32>,
 }
 
+static MASK: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r#"(?s)"(?:\\.|[^"\\])*"|//[^\r\n]*|/\*.*?\*/"#).unwrap());
+static MODULE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"\bmodule\s+(\\\S+|[^\s(#;]+)").unwrap());
+
 impl Dut {
-    fn read(spec: &KernelSpec) -> Self {
+    fn read<T>(spec: &KernelSpec, inspect: impl FnOnce(&str) -> T) -> T {
         Self::find(
             spec.verilog_files
                 .iter()
                 .filter_map(|path| std::fs::read_to_string(path).ok()),
             &spec.top_name,
+            inspect,
         )
     }
 
-    fn find(files: impl IntoIterator<Item = String>, top: &str) -> Self {
-        static MASK: LazyLock<Regex> =
-            LazyLock::new(|| Regex::new(r#"(?s)"(?:\\.|[^"\\])*"|//[^\r\n]*|/\*.*?\*/"#).unwrap());
-        static MODULE: LazyLock<Regex> =
-            LazyLock::new(|| Regex::new(r"\bmodule\s+(\\\S+|[^\s(#;]+)").unwrap());
+    fn find<T>(
+        files: impl IntoIterator<Item = String>,
+        top: &str,
+        inspect: impl FnOnce(&str) -> T,
+    ) -> T {
         static END: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\bendmodule\b").unwrap());
         for file in files {
             if !file.contains(top) {
@@ -58,11 +64,11 @@ impl Dut {
             for decl in MODULE.captures_iter(&code) {
                 if decl[1].trim_start_matches('\\') == top {
                     let body = &code[decl.get(0).unwrap().end()..];
-                    return Self::parse(END.find(body).map_or(body, |end| &body[..end.start()]));
+                    return inspect(END.find(body).map_or(body, |end| &body[..end.start()]));
                 }
             }
         }
-        Self::default()
+        inspect("")
     }
 
     fn parse(code: &str) -> Self {
@@ -224,14 +230,61 @@ impl Dut {
     }
 }
 
+/// A package can contain unrelated control slaves. Prefer the module
+/// instantiated in the top, then its conventional filename. Archive order
+/// cannot determine which of two conflicting register maps is authoritative.
+fn control_registers(spec: &KernelSpec, top: &str) -> Result<HashMap<String, u32>> {
+    static INSTANCE: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?:^|[;\s])(\\\S+|[\w$]+)\s*(?:#\s*\(|\s+(?:\\\S+|[\w$]+)\s*\()").unwrap()
+    });
+    let candidates: Vec<_> = spec
+        .verilog_files
+        .iter()
+        .filter_map(|path| {
+            let file = path.file_name()?.to_str()?;
+            (file.ends_with("_control_s_axi.v") || file.ends_with("s_axi_control.v"))
+                .then_some((path, file))
+        })
+        .collect();
+    let instances = LazyLock::new(|| {
+        INSTANCE
+            .captures_iter(top)
+            .map(|cap| cap.get(1).unwrap().as_str().trim_start_matches('\\'))
+            .collect::<HashSet<_>>()
+    });
+    let expected = format!("{}_control_s_axi.v", spec.top_name);
+    let mut maps = Vec::new();
+    for &(path, file) in &candidates {
+        let text = std::fs::read_to_string(path)?;
+        let claimed = candidates.len() > 1
+            && MODULE
+                .captures_iter(&MASK.replace_all(&text, " "))
+                .any(|decl| instances.contains(decl[1].trim_start_matches('\\')));
+        let rank = (claimed, !claimed && file == expected);
+        maps.push((rank, file, tapa_protocol::control_register_offsets(&text)));
+    }
+    maps.sort_unstable_by_key(|&(rank, file, _)| (rank, file));
+    let Some((rank, file, registers)) = maps.pop() else {
+        return Ok(HashMap::new());
+    };
+    if let Some((_, other, _)) = maps
+        .iter()
+        .find(|(priority, _, map)| *priority == rank && *map != registers)
+    {
+        return Err(CosimError::Metadata(format!(
+            "ambiguous control register maps for kernel {:?} in {other:?} and {file:?}",
+            spec.top_name
+        )));
+    }
+    Ok(registers.into_iter().collect())
+}
+
 /// Vitis HLS can describe `M_AXI_GMEM` in XML and emit `m_axi_gmem` in
 /// Verilog. Resolve explicit XML ports before both placement and rendering.
 /// Exact spellings win. Only a unique match can establish different case.
-pub(crate) fn resolve_interfaces(spec: &mut KernelSpec) {
-    if spec.mode == Mode::Hls {
-        return;
-    }
-    let dut = Dut::read(spec);
+pub(crate) fn resolve_interfaces(spec: &mut KernelSpec) -> Result<()> {
+    let (dut, registers) = Dut::read(spec, |top| (Dut::parse(top), control_registers(spec, top)));
+    spec.scalar_register_map = registers?;
     let mut aliases = HashMap::new();
     for pin in dut.ports.keys() {
         if let Some((base, suffix @ ("ARADDR" | "TDATA"))) = pin.rsplit_once('_') {
@@ -264,6 +317,7 @@ pub(crate) fn resolve_interfaces(spec: &mut KernelSpec) {
             _ => {}
         }
     }
+    Ok(())
 }
 
 /// The four groups [`classify_args`] sorts a spec's args into:
@@ -596,7 +650,6 @@ mod tests {
         </kernel>"#,
         )
         .expect("kernel.xml");
-        spec.scalar_register_map.insert("data".into(), 0x10);
         let rtl = tempfile::NamedTempFile::new().unwrap();
         std::fs::write(
             rtl.path(),
@@ -604,7 +657,8 @@ mod tests {
         )
         .unwrap();
         spec.verilog_files.push(rtl.path().to_owned());
-        super::resolve_interfaces(&mut spec);
+        super::resolve_interfaces(&mut spec).unwrap();
+        spec.scalar_register_map.insert("data".into(), 0x10);
         let (memory, _, streams, outputs) = classify(&spec, &Dut::default()).expect("arguments");
         assert_eq!(memory[0].name, "data");
         assert_eq!(memory[0].axi, "m_axi_gmem");
@@ -692,7 +746,7 @@ mod tests {
     }
 
     fn unclaimed_offset(rtl: Vec<String>, name: &str) -> String {
-        Dut::find(rtl, "m")
+        Dut::find(rtl, "m", Dut::parse)
             .direct_offset(name, &tapa_protocol::HlsPins::default())
             .unwrap()
     }
@@ -739,7 +793,7 @@ mod tests {
             "); endmodule"
         )
         .to_owned()];
-        let dut = Dut::find(verilog, "Top");
+        let dut = Dut::find(verilog, "Top", Dut::parse);
         assert_eq!(dut.width("m_axi_mem_ARID"), Some(3));
         // The scalar declarator must not inherit the sibling's [2:0].
         assert_eq!(dut.width("m_axi_mem_ARLOCK"), Some(1));

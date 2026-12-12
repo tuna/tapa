@@ -1,17 +1,13 @@
-use super::kernel_xml::{self, KernelXml};
+use super::kernel_xml;
 use super::{KernelSpec, Mode};
 use crate::error::{CosimError, Result};
-use std::collections::HashMap;
 
 /// Read an `.xo`/`.zip` `kernel.xml` into a [`KernelSpec`]. The XML itself is
 /// parsed by [`kernel_xml`], which the xclbin path shares; everything else on
 /// a `KernelSpec` comes from the package around it.
 pub fn parse_kernel_xml(xml: &str) -> Result<KernelSpec> {
-    kernel_xml::parse(xml).map(spec)
-}
-
-pub(super) fn spec(parsed: KernelXml) -> KernelSpec {
-    KernelSpec::new(parsed.top_name, Mode::Vitis, parsed.args)
+    let parsed = kernel_xml::parse(xml)?;
+    Ok(KernelSpec::new(parsed.top_name, Mode::Vitis, parsed.args))
 }
 
 /// On a card XRT writes each argument at the offset `kernel.xml` gives it,
@@ -20,12 +16,11 @@ pub(super) fn spec(parsed: KernelXml) -> KernelSpec {
 /// Only what both state is compared: a stream has no register, a foreign
 /// `kernel.xml` may give no offsets, and a hand-written slave may not name
 /// every argument.
-pub(super) fn check_register_offsets(
-    parsed: &KernelXml,
-    slave: &HashMap<String, u32>,
-) -> Result<()> {
-    for arg in &parsed.args {
-        let (Some(declared), Some(decoded)) = (arg.offset, arg.register_offset(slave)) else {
+pub(super) fn check_register_offsets(spec: &KernelSpec) -> Result<()> {
+    for arg in &spec.args {
+        let (Some(declared), Some(decoded)) =
+            (arg.offset, arg.register_offset(&spec.scalar_register_map))
+        else {
             continue;
         };
         if declared != decoded {

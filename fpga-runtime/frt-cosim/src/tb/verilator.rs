@@ -59,7 +59,7 @@ impl<'a> VerilatorTbGenerator<'a> {
         let mode_str = self.spec.mode.as_str();
 
         let dut = match self.spec.mode {
-            Mode::Hls => Dut::read(self.spec),
+            Mode::Hls => Dut::read(self.spec, Dut::parse),
             Mode::Vitis => Dut::default(),
         };
         let (mmap_args, scalar_args, stream_args, stream_out_args) = classify_args(

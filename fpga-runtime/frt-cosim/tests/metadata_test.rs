@@ -512,6 +512,40 @@ fn similarly_named_tapa_json_is_not_accepted_as_state() {
     );
 }
 
+/// A helper can have the same argument names as the top. XML without
+/// offsets would silently program the wrong registers if that helper won.
+#[test]
+fn control_registers_follow_the_simulated_module() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("vadd.xo");
+    let load = |top: &str, other: &str| {
+        write_archive(
+            &path,
+            &[
+                ("kernel.xml", KERNEL_XML),
+                ("top.v", top),
+                (
+                    "s_axi_control.v",
+                    "module Actual;\nlocalparam ADDR_N_0 = 8'h10;\nendmodule",
+                ),
+                (
+                    other,
+                    "module Helper;\nlocalparam ADDR_N_0 = 8'h20;\nendmodule",
+                ),
+            ],
+        );
+        metadata::load_spec(&path).map(|(spec, _)| spec.scalar_register_map["n"])
+    };
+    let top = "module Child; Helper h(); endmodule
+             module vadd; /* Helper h(); */ Actual #(.W(8)) u(); endmodule";
+    assert_eq!(load(top, "vadd_control_s_axi.v").unwrap(), 0x10);
+    assert_eq!(load("", "vadd_control_s_axi.v").unwrap(), 0x20);
+    let error = load("", "child_control_s_axi.v").unwrap_err();
+    assert!(error
+        .to_string()
+        .contains("ambiguous control register maps"));
+}
+
 /// XRT writes an argument at its `kernel.xml` offset and the testbench where
 /// the control slave decodes it, so a package whose two disagree must not
 /// pass cosimulation. The slave is HLS's for an mmap, a `tapa::u<80>` (three
@@ -521,18 +555,12 @@ fn similarly_named_tapa_json_is_not_accepted_as_state() {
 /// kernel argument names coincide, as for an array lane and a scalar.
 #[test]
 fn kernel_xml_offsets_must_match_the_control_slave() {
-    use std::io::Write as _;
-
     const SLAVE: &str = "localparam\n    ADDR_A_OFFSET_DATA_0 = 6'h10,\n    \
                          ADDR_A_DATA_0 = 6'h1c,\n    ADDR_B_DATA_0 = 6'h2c;\n";
     let dir = tempfile::tempdir().expect("tempdir");
     let package = |b_offset: &str| {
         let path = dir.path().join(format!("Top-{b_offset}.xo"));
-        let mut archive = zip::ZipWriter::new(std::fs::File::create(&path).expect("create xo"));
-        let options = zip::write::SimpleFileOptions::default();
-        archive.start_file("kernel.xml", options).expect("entry");
-        write!(
-            archive,
+        let xml = format!(
             r#"<?xml version="1.0"?>
 <root>
   <kernel name="Top">
@@ -543,13 +571,14 @@ fn kernel_xml_offsets_must_match_the_control_slave() {
     </args>
   </kernel>
 </root>"#
-        )
-        .expect("write kernel.xml");
-        archive
-            .start_file("ip/hdl/verilog/Top_control_s_axi.v", options)
-            .expect("entry");
-        archive.write_all(SLAVE.as_bytes()).expect("write slave");
-        archive.finish().expect("finish xo");
+        );
+        write_archive(
+            &path,
+            &[
+                ("kernel.xml", &xml),
+                ("ip/hdl/verilog/Top_control_s_axi.v", SLAVE),
+            ],
+        );
         path
     };
 

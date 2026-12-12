@@ -113,7 +113,7 @@ mod tests {
                 "module TopChild (input [31:0] stream_dout, stream_peek_dout, input stream_peek_empty_n); endmodule".to_owned(),
                 format!("module Shadow(input [63:0] mem_offset); endmodule module {module_name} (input [7:0] stream_dout, input [63:0] mem_r); endmodule"),
             ];
-            let dut = crate::tb::Dut::find(rtl, "Top");
+            let dut = crate::tb::Dut::find(rtl, "Top", crate::tb::Dut::parse);
             assert_eq!(
                 dut.direct_offset("mem", &tapa_protocol::HlsPins::default())
                     .unwrap(),

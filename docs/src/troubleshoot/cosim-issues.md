@@ -66,6 +66,16 @@ older TAPA whose top takes an arbitrary-precision scalar wider than 64 bits
 
 ---
 
+## `ambiguous control register maps for kernel ...`
+
+A package can include control slaves for helper modules. Fast cosim uses
+the slave instantiated by the top kernel, then looks for
+`<top>_control_s_axi.v` if the instantiation cannot be identified. If
+equally plausible files disagree on register offsets, check that the
+archive contains the top module and its matching control slave.
+
+---
+
 ## xsim issues
 
 ### ``cosim error: simulator tool `vivado` not found``

@@ -262,7 +262,6 @@ pub fn load_spec(path: &Path) -> Result<(KernelSpec, tempfile::TempDir)> {
     let mut files = ExtractedFiles::default();
     let mut xml = None;
     let mut state = None;
-    let mut registers = HashMap::new();
 
     for index in 0..zip.len() {
         let mut entry = zip.by_index(index).map_err(CosimError::metadata)?;
@@ -285,13 +284,6 @@ pub fn load_spec(path: &Path) -> Result<(KernelSpec, tempfile::TempDir)> {
                     .map_err(CosimError::metadata)?,
             );
         } else {
-            // TAPA emits <Top>_control_s_axi.v. Older HLS outputs use s_axi_control.v.
-            if vitis && (name.ends_with("_control_s_axi.v") || name.ends_with("s_axi_control.v")) {
-                registers =
-                    tapa_protocol::control_register_offsets(&std::fs::read_to_string(&extracted)?)
-                        .into_iter()
-                        .collect();
-            }
             files.classify(&name, extracted);
         }
     }
@@ -300,23 +292,23 @@ pub fn load_spec(path: &Path) -> Result<(KernelSpec, tempfile::TempDir)> {
         let xml = xml.ok_or_else(|| {
             CosimError::Metadata(format!("no kernel.xml found in `{}`", path.display()))
         })?;
-        let parsed = kernel_xml::parse(&xml)?;
-        xo::check_register_offsets(&parsed, &registers)?;
-        xo::spec(parsed)
+        xo::parse_kernel_xml(&xml)?
     } else {
         let state = state
             .as_ref()
             .ok_or_else(|| CosimError::Metadata(format!("no {FILE_NAME} in {}", path.display())))?;
         zip_pkg::spec_from_task_graph(&state.graph)?
     };
-    if let Some(state) = state {
-        spec.apply_state(state)?;
-    }
     spec.verilog_files = files.verilog;
     spec.tcl_files = files.tcl;
     spec.xci_files = files.xci;
-    spec.scalar_register_map = registers;
-    crate::tb::resolve_interfaces(&mut spec);
+    if vitis {
+        crate::tb::resolve_interfaces(&mut spec)?;
+        xo::check_register_offsets(&spec)?;
+    }
+    if let Some(state) = state {
+        spec.apply_state(state)?;
+    }
     Ok((spec, dir))
 }
 
