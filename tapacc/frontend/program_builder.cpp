@@ -5,9 +5,9 @@
 #include <set>
 #include <tuple>
 
-#include "clang/AST/Mangle.h"
 #include "clang/Basic/SourceManager.h"
 #include "llvm/Support/ErrorHandling.h"
+#include "llvm/Support/raw_ostream.h"
 
 #include "aie_check.h"
 #include "build_program.h"
@@ -42,12 +42,6 @@ std::string PresumedLocString(const clang::ASTContext& ctx,
          std::to_string(presumed.getColumn());
 }
 
-std::string MainFilePath(const clang::ASTContext& ctx) {
-  const clang::SourceManager& sm = ctx.getSourceManager();
-  return std::string(
-      sm.getFilename(sm.getLocForStartOfFile(sm.getMainFileID())));
-}
-
 // The definition's canonical path + file offset: the site identity behind
 // the "one task, one definition site" rule. Distinct from the identity key
 // on purpose -- a declaration and the definition it announces share a key
@@ -60,23 +54,6 @@ std::string DefinitionSite(const clang::FunctionDecl* func) {
   const std::string path = entry ? CanonicalPath(entry->getName())
                                  : CanonicalPath(sm.getFilename(loc));
   return path + ":" + std::to_string(sm.getFileOffset(loc));
-}
-
-// Canonical parameter-type signature: the identity half that makes a
-// declaration and its definition (possibly in different TUs) compute the
-// same key.
-std::string CanonicalSignature(const clang::FunctionDecl* func) {
-  const auto& ctx = func->getASTContext();
-  clang::PrintingPolicy policy(ctx.getPrintingPolicy());
-  policy.SuppressTagKeyword = true;
-  std::string signature;
-  for (const auto* param : func->parameters()) {
-    if (!signature.empty()) signature += ",";
-    // A by-value parameter's top-level qualifiers belong to the body.
-    const clang::QualType type = ctx.getCanonicalParamType(param->getType());
-    signature += type.getAsString(policy);
-  }
-  return signature;
 }
 
 const char* LevelStr(TaskLevel level) {
@@ -175,58 +152,34 @@ ProgramBuilder::~ProgramBuilder() = default;
 ProgramBuilder::ProgramBuilder(ProgramBuilder&&) noexcept = default;
 ProgramBuilder& ProgramBuilder::operator=(ProgramBuilder&&) noexcept = default;
 
-// Rendering the signature or mangling a specialization costs a walk of
-// its type. All references to one canonical declaration in this pass
-// share that work. The cache dies with the translation unit.
-struct ProgramBuilder::FunctionKeys {
-  explicit FunctionKeys(clang::ASTContext& ctx)
-      : mangler(CreateMangleContext(ctx)) {}
-
-  const std::string& Get(const clang::FunctionDecl* func) {
-    auto [it, inserted] = keys.try_emplace(func->getCanonicalDecl());
-    if (!inserted) return it->second;
-    if (const auto* def = func->getDefinition()) func = def;
-    auto& key = it->second;
-    key = func->isFunctionTemplateSpecialization()
-              ? MangledTaskName(*mangler, func)
-              : func->getQualifiedNameAsString() + "(" +
-                    CanonicalSignature(func) + ")";
-    // A local helper may share a task's name and signature in another TU.
-    if (!IsExternalFreeFunction(func))
-      key += "@" + MainFilePath(func->getASTContext());
-    return key;
-  }
-
-  std::unique_ptr<clang::MangleContext> mangler;
-  std::map<const clang::FunctionDecl*, std::string> keys;
-};
-
 ProgramBuilder::DefSighting ProgramBuilder::MakeFacts(
-    FunctionKeys& keys, const clang::FunctionDecl* def, const std::string& key,
-    int tu) const {
+    FunctionNames& names, const clang::FunctionDecl* def,
+    const FunctionName& name, int tu) const {
   DefSighting sighting;
-  const clang::ASTContext& ctx = def->getASTContext();
+  const auto& ctx = names.ctx;
   sighting.tu = tu;
-  sighting.fqn = def->getQualifiedNameAsString();
-  sighting.plain_name = def->getNameAsString();
+  sighting.fqn = name.fqn;
+  sighting.plain_name = name.plain;
   sighting.parameters = TaskParameters(def);
   sighting.is_spec = def->isFunctionTemplateSpecialization();
   sighting.implicit_spec =
       sighting.is_spec &&
       def->getTemplateSpecializationKind() == clang::TSK_ImplicitInstantiation;
   sighting.pattern = def->isDependentContext();
-  sighting.key = key;
+  sighting.key = name.key;
   sighting.site = DefinitionSite(def);
   if (sighting.is_spec) {
     sighting.signature = CanonicalSignature(def);
     if (const clang::FunctionDecl* pattern =
             def->getTemplateInstantiationPattern()) {
-      sighting.primary_key = keys.Get(pattern);
+      sighting.primary_key = names.Get(pattern).key;
     }
   }
-  sighting.name = TaskName(*keys.mangler, def);
-  sighting.readable_name = ReadableTaskName(ctx, def);
-  sighting.internal = !IsExternalFreeFunction(def);
+  sighting.name = sighting.is_spec ? name.mangled : name.plain;
+  llvm::raw_string_ostream readable(sighting.readable_name);
+  def->getNameForDiagnostic(readable, ctx.getPrintingPolicy(),
+                            /*Qualified=*/true);
+  sighting.internal = name.internal;
   sighting.loc = PresumedLocString(ctx, def->getLocation());
   return sighting;
 }
@@ -266,14 +219,14 @@ void ProgramBuilder::IndexAnnotations(const std::string& key,
 // implicit specializations have no spelling, and a definition outside
 // the mirror must reach the rewriter for its non-mirrored file diagnostic.
 std::map<std::string, const clang::FunctionDecl*> ProgramBuilder::ScanFunctions(
-    clang::ASTContext& ctx, std::vector<const clang::FunctionDecl*> funcs,
+    FunctionNames& names, std::vector<const clang::FunctionDecl*> funcs,
     std::optional<int> index_tu) {
   std::map<std::string, const clang::FunctionDecl*> visible;
-  FunctionKeys keys(ctx);
   ReturnCache returns;
   for (size_t i = 0; i < funcs.size(); ++i) {
     const auto* func = funcs[i];
-    auto [it, inserted] = visible.try_emplace(keys.Get(func), func);
+    const auto& name = names.Get(func);
+    auto [it, inserted] = visible.try_emplace(name.key, func);
     if (index_tu && inserted) IndexAnnotations(it->first, func);
     if (!func->isThisDeclarationADefinition()) continue;
     if (!inserted && it->second->isThisDeclarationADefinition()) continue;
@@ -281,8 +234,8 @@ std::map<std::string, const clang::FunctionDecl*> ProgramBuilder::ScanFunctions(
     const auto* task = GetTapaTaskObject(func->getBody());
     DefSighting* caller = nullptr;
     if (index_tu) {
-      const auto& key = it->first;
-      caller = &defs_[key].emplace_back(MakeFacts(keys, func, key, *index_tu));
+      caller = &defs_[name.key].emplace_back(
+          MakeFacts(names, func, name, *index_tu));
       caller->task_shaped = task != nullptr;
       caller->returns = !task && !caller->pattern && CanReturn(func, returns);
     }
@@ -296,10 +249,10 @@ std::map<std::string, const clang::FunctionDecl*> ProgramBuilder::ScanFunctions(
           callee->isFunctionTemplateSpecialization())
         funcs.push_back(callee);
       if (!caller) continue;
+      const auto& child = names.Get(callee);
       caller->invokes.push_back(
-          {keys.Get(callee), callee->getQualifiedNameAsString(),
-           callee->getNameAsString(),
-           PresumedLocString(ctx, invoke->getArg(0)->getBeginLoc()),
+          {child.key, child.fqn, child.plain,
+           PresumedLocString(names.ctx, invoke->getArg(0)->getBeginLoc()),
            InvokeArguments(invoke, func, callee)});
     }
   }
@@ -349,9 +302,10 @@ std::set<clang::FileID> ProgramBuilder::TreeFiles(
 void ProgramBuilder::IndexTu(clang::ASTContext& ctx,
                              const std::vector<IncludeDirective>& log,
                              CallCheck check) {
+  FunctionNames names(ctx);
   ScanFunctions(
-      ctx, CollectSourceFunctions(ctx, TreeFiles(ctx, log), nullptr, check),
-      RegisterTu(MainFilePath(ctx)));
+      names, CollectSourceFunctions(ctx, TreeFiles(ctx, log), nullptr, check),
+      RegisterTu(names.main_file));
 }
 
 void ProgramBuilder::SetTaskTargets(
@@ -872,16 +826,18 @@ bool ProgramBuilder::MergeAndDiscover() {
 
 Program ProgramBuilder::TuView(clang::ASTContext& ctx,
                                const std::vector<IncludeDirective>& log) {
-  return ViewFor(ctx, TreeFiles(ctx, log));
+  FunctionNames names(ctx);
+  return ViewFor(names, TreeFiles(ctx, log));
 }
 
-Program ProgramBuilder::ViewFor(clang::ASTContext& ctx,
+Program ProgramBuilder::ViewFor(FunctionNames& names,
                                 const std::set<clang::FileID>& files) {
+  auto& ctx = names.ctx;
   Program view;
   view.top = top_;
   view.file_funcs = CollectSourceFunctions(
       ctx, files, stream_closes_ ? &view.instantiated : nullptr);
-  const auto visible = ScanFunctions(ctx, view.file_funcs);
+  const auto visible = ScanFunctions(names, view.file_funcs);
   for (const auto& [key, func] : visible) {
     const auto def = defs_.find(key);
     if (def == defs_.end() || !def->second.front().task_shaped ||
@@ -921,7 +877,7 @@ Program ProgramBuilder::ViewFor(clang::ASTContext& ctx,
         const auto& formal = graph.Parameter(param);
         if (!formal.stream_width) continue;
         const auto bits = StreamElementWidth(param);
-        if (!bits && MainFilePath(ctx) != tu_files_[task.source->tu]) continue;
+        if (!bits && names.main_file != tu_files_[task.source->tu]) continue;
         if (bits != formal.stream_width)
           ReportCustomDiag(ctx, clang::DiagnosticsEngine::Error,
                            param->getLocation(),
@@ -985,8 +941,8 @@ Program ProgramBuilder::ViewFor(clang::ASTContext& ctx,
 }
 
 bool ProgramBuilder::FillOwnedTasks(int tu, Program& view,
-                                    clang::ASTContext& ctx) {
-  FunctionKeys keys(ctx);
+                                    FunctionNames& names) {
+  auto& ctx = names.ctx;
   std::map<const clang::FunctionDecl*, TaskModel*> leaves;
   for (auto& [key, task] : tasks_) {
     if (!task.source || task.source->tu != tu) continue;
@@ -1024,7 +980,7 @@ bool ProgramBuilder::FillOwnedTasks(int tu, Program& view,
               const InvokeArguments& args) -> std::optional<InvokeTarget> {
         if (next == edges.size()) return std::nullopt;
         const auto& edge = edges[next++];
-        if (edge.callee_key != keys.Get(callee) ||
+        if (edge.callee_key != names.Get(callee).key ||
             edge.args.arity != args.arity ||
             edge.args.invalid_name != args.invalid_name || !(edge.args == args))
           return std::nullopt;
@@ -1080,10 +1036,11 @@ void ProgramBuilder::RewriteTreeTu(
     const clang::syntax::TokenBuffer* tokens,
     const std::vector<clang::SourceRange>& skipped,
     const std::vector<ExpansionPragma>& pragmas) {
-  const int tu = TuOf(MainFilePath(ctx));
+  FunctionNames names(ctx);
+  const int tu = TuOf(names.main_file);
   TreeSession session(ctx, log, tree_writer_->main_files(), tokens, pragmas);
-  Program view = ViewFor(ctx, session.FileIds());
-  if (!FillOwnedTasks(tu, view, ctx)) return;
+  Program view = ViewFor(names, session.FileIds());
+  if (!FillOwnedTasks(tu, view, names)) return;
 
   const XilinxBackend hls(/*is_vitis=*/false);
   const XilinxBackend vitis(/*is_vitis=*/true);

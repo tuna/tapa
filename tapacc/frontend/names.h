@@ -1,6 +1,7 @@
 #ifndef TAPA_FRONTEND_NAMES_H_
 #define TAPA_FRONTEND_NAMES_H_
 
+#include <map>
 #include <memory>
 #include <string>
 
@@ -10,24 +11,30 @@
 
 namespace tapa::cc {
 
-// The shared Itanium mangler used to mangle task names; one per ASTContext.
-std::unique_ptr<clang::MangleContext> CreateMangleContext(
-    clang::ASTContext& ctx);
+struct FunctionName {
+  std::string key;
+  std::string fqn;
+  std::string plain;
+  std::string mangled;  // Only for specializations, before guard allocation.
+  bool internal;
+};
 
-// The mangled name for a task, prefixed "tapa_mangled" so the emitted symbol
-// never starts with '_' (which Vitis rejects). Used for template
-// specializations, whose plain names would collide.
-std::string MangledTaskName(clang::MangleContext& mangler,
-                            const clang::FunctionDecl* func);
+// One identity per canonical declaration for the lifetime of this AST.
+// Discovery and replay use the same lookup, including for a forward reference.
+class FunctionNames {
+ public:
+  explicit FunctionNames(clang::ASTContext& ctx);
+  const FunctionName& Get(const clang::FunctionDecl* func);
 
-// The human-readable (templated) name, e.g. "Compute<float, 4>".
-std::string ReadableTaskName(const clang::ASTContext& ctx,
-                             const clang::FunctionDecl* func);
+  clang::ASTContext& ctx;
+  std::string main_file;
 
-// The preferred graph name. The merged program disambiguates generated
-// wrappers that would share a source function's definition guard.
-std::string TaskName(clang::MangleContext& mangler,
-                     const clang::FunctionDecl* func);
+ private:
+  std::unique_ptr<clang::MangleContext> mangler_;
+  std::map<const clang::FunctionDecl*, FunctionName> names_;
+};
+
+std::string CanonicalSignature(const clang::FunctionDecl* func);
 
 }  // namespace tapa::cc
 

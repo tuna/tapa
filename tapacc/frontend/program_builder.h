@@ -23,6 +23,8 @@
 namespace tapa::cc {
 
 struct ExpansionPragma;
+struct FunctionName;
+class FunctionNames;
 struct IncludeDirective;
 class StreamCloses;
 class TreeWriter;
@@ -214,23 +216,22 @@ class ProgramBuilder {
     TaskModel model;
   };
 
-  struct FunctionKeys;
   void IndexAnnotations(const std::string& key,
                         const clang::FunctionDecl* func);
 
   // The facts of one definition, pure data with locations pre-rendered.
-  DefSighting MakeFacts(FunctionKeys& keys, const clang::FunctionDecl* def,
-                        const std::string& key, int tu) const;
+  DefSighting MakeFacts(FunctionNames& names, const clang::FunctionDecl* def,
+                        const FunctionName& name, int tu) const;
 
   // Both passes must see the same definition closure. Only the index
   // pass keeps facts after the AST has been released.
   std::map<std::string, const clang::FunctionDecl*> ScanFunctions(
-      clang::ASTContext& ctx, std::vector<const clang::FunctionDecl*> funcs,
+      FunctionNames& names, std::vector<const clang::FunctionDecl*> funcs,
       std::optional<int> index_tu = std::nullopt);
   std::set<clang::FileID> TreeFiles(
       clang::ASTContext& ctx, const std::vector<IncludeDirective>& log) const;
-  Program ViewFor(clang::ASTContext& ctx, const std::set<clang::FileID>& files);
-  bool FillOwnedTasks(int tu, Program& view, clang::ASTContext& ctx);
+  Program ViewFor(FunctionNames& names, const std::set<clang::FileID>& files);
+  bool FillOwnedTasks(int tu, Program& view, FunctionNames& names);
   // Check the task and add one PL mover per memory direction in use.
   void FillAieTask(const MergedTask& task, TaskModel& model,
                    Program& view) const;
