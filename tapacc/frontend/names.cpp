@@ -1,6 +1,8 @@
 #include "names.h"
 
 #include "clang/Basic/SourceManager.h"
+#include "clang/UnifiedSymbolResolution/USRGeneration.h"
+#include "llvm/ADT/SmallString.h"
 #include "llvm/Support/raw_ostream.h"
 
 #include "build_program.h"
@@ -49,7 +51,14 @@ const FunctionName& FunctionNames::Get(const clang::FunctionDecl* func) {
     mangler_->mangleName(func, os);
     name.key = os.str();
   } else {
-    name.key = name.fqn + "(" + CanonicalSignature(func) + ")";
+    // Primary templates can differ only in their template parameters
+    // and methods only in their qualifiers. Clang's USR includes both.
+    llvm::SmallString<128> usr;
+    if ((name.internal || func->getDescribedFunctionTemplate()) &&
+        !clang::index::generateUSRForDecl(func, usr))
+      name.key = usr.str().str();
+    else
+      name.key = name.fqn + "(" + CanonicalSignature(func) + ")";
   }
   // A local helper may share a task's name and signature in another TU.
   if (name.internal) name.key += "@" + main_file;

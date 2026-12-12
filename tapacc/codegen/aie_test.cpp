@@ -139,6 +139,10 @@ TEST(AieTest, FramedTemplateAndWrapperShareTheStreamType) {
   const auto run = Analyze("frame_alias", R"cpp(
     template <class T>
     using In = tapa::istream<T>&;
+    template <class T, int N>
+    void Read(In<T> pl) {
+      pl.read();
+    }
     template <class T>
     void Read(In<T>);
     template <class T>
@@ -146,7 +150,9 @@ TEST(AieTest, FramedTemplateAndWrapperShareTheStreamType) {
     void Read([[tapa::frame(8)]] In<T> in) {
       in.read();
     }
-    void Top(tapa::istream<int>& src) { tapa::task().invoke(Read<int>, src); }
+    void Top(tapa::istream<int>& src, tapa::istream<int>& other) {
+      tapa::task().invoke(Read<int>, src).invoke(Read<int, 2>, other);
+    }
   )cpp");
   ASSERT_TRUE(run.ok) << (run.diags.empty() ? run.json : run.diags.front());
   const auto& code = run.files.at("frame_alias.cpp");

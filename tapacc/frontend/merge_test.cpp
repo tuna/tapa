@@ -561,6 +561,12 @@ TEST(Merge, InternalLinkageUpperTaskIsAnError) {
   const std::string error = OneError(m.builder);
   EXPECT_TRUE(Contains(error, "'Hidden'"));
   EXPECT_TRUE(Contains(error, "external linkage"));
+
+  const auto overload = RunTwoTus(
+      "member_overload", "void Top() {}",
+      "struct C { void f() {} void f() const { tapa::task(); } };", "Top");
+  EXPECT_FALSE(overload.ok);
+  EXPECT_TRUE(Contains(OneError(overload.builder), "'C::f'"));
 }
 
 TEST(Merge, InternalLinkageInvokedTaskIsAnError) {

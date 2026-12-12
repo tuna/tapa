@@ -229,6 +229,7 @@ cc_library(
         "//tapacc/codegen:xilinx",
         "@nlohmann_json//:json",
         "@tapa-llvm-project//clang:tooling_syntax",
+        "@tapa-llvm-project//clang:unified_symbol_resolution",
         CLANG_TOOLING,
     ],
 )

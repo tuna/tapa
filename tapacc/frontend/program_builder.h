@@ -153,9 +153,8 @@ class ProgramBuilder {
   // One function definition sighted in one TU, as pure data: AST pointers
   // are dropped at the end of IndexTu, so the merge never touches dead state.
   struct DefSighting {
-    // Identity key: FQN + canonical parameter signature for plain
-    // functions, the mangled name for template specializations. Only
-    // external free functions can be tasks and share a key across TUs.
+    // The canonical function identity from FunctionNames. Only external
+    // free functions can be tasks and share a key across TUs.
     std::string key;
     // The definition's canonical path + file offset, the site identity: one
     // key sighted at two distinct sites is one function defined twice,

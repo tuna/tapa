@@ -131,11 +131,12 @@ terminate on program completion.
 - The top kernel uses 32-bit argument IDs, so it can have at most
   `2^32` arguments after expanding stream lanes and memory regions and
   adding three registers per Vitis frame ring.
-- Leaf templated tasks (template functions that compute directly) are
-  supported. An explicit specialization (`template <> void Scale<2>(...)
-  {...}`) is a task of its own, leaf or upper, whether or not the primary
-  template is defined. `tapa analyze` rejects an upper task instantiated
-  from a template; give it an explicit specialization instead.
+- A leaf task can be a function template. Overloads such as `Scale<int>`
+  and `Scale<2>` can use different definitions even when their port types
+  match. An explicit specialization (`template <> void Scale<2>(...) {...}`)
+  is a task of its own, leaf or upper, whether or not the primary template
+  is defined. `tapa analyze` rejects upper tasks instantiated from a
+  template. Write an explicit specialization for each upper task.
 - `tapa analyze` generates names for template wrappers and AI Engine memory
   movers. It reserves a read and write name for each memory port and emits
   only the directions the kernel uses. If a generated name would share a

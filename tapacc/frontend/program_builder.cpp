@@ -615,7 +615,7 @@ bool ProgramBuilder::MergeAndDiscover() {
 
   // Rules 4 and 5. Internal definitions cannot be tasks. The top must
   // resolve to one external function, and ordinary tasks need unique names.
-  std::vector<const DefSighting*> top_candidates;
+  const DefSighting* template_top = nullptr;
   std::map<std::string, std::vector<const DefSighting*>> by_plain_name;
   for (const auto& [key, sightings] : defs_) {
     const auto& def = sightings.front();
@@ -627,8 +627,17 @@ bool ProgramBuilder::MergeAndDiscover() {
            "so it can never be a task; give it external linkage");
       return false;
     }
-    if (def.plain_name == top_) top_candidates.push_back(&def);
-    if (!def.is_spec) by_plain_name[def.plain_name].push_back(&def);
+    if (def.is_spec || def.pattern) {
+      if (def.plain_name == top_ && !template_top) template_top = &def;
+    } else {
+      by_plain_name[def.plain_name].push_back(&def);
+    }
+  }
+  const auto& top_candidates = by_plain_name[top_];
+  if (top_candidates.empty() && template_top) {
+    Fail("top-level task '" + top_ + "' (defined at " + template_top->loc +
+         ") is a template; the top must be an ordinary function");
+    return false;
   }
   if (top_candidates.empty()) {
     Fail("top-level task '" + top_ +
@@ -645,13 +654,6 @@ bool ProgramBuilder::MergeAndDiscover() {
   }
   const DefSighting& top = *top_candidates[0];
   const auto& top_key = top.key;
-  if (top.pattern || top.is_spec) {
-    // A task is concrete (its ports need their types' widths), and the
-    // kernel goes by the top's own name, which a specialization lacks.
-    Fail("top-level task '" + top_ + "' (defined at " + top.loc +
-         ") is a template; the top must be an ordinary function");
-    return false;
-  }
   if (top.target == SynthTarget::kIgnore) {
     Fail("tapa top-level task function cannot be ignored (defined at " +
          top.loc + ")");
