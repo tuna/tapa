@@ -115,6 +115,21 @@ TEST(Merge, AieKernelIncludesTheTuThatSeesItsDefinition) {
             nlohmann::json::array({"sub/b.cpp"}));
 }
 
+TEST(Merge, UnmirroredTaskHasARewriteDiagnostic) {
+  // Both passes must follow this invoke. The declaration collector skips
+  // system headers, but a task defined there still needs a guard.
+  const auto m = test_support::RunTreePipeline(
+      {VirtualTu{"/proj/top.cpp",
+                 "#include <leaf.h>\n"
+                 "void Top(int n) { tapa::task().invoke(Leaf, n); }\n"}},
+      "Top", TempRoot("merge", "system_task"), {"-std=c++17", "-isystem/sys"},
+      {{"/sys/leaf.h", "void Leaf(int n) {}\n"}});
+  EXPECT_FALSE(m.ok);
+  ASSERT_FALSE(m.diags.empty());
+  EXPECT_TRUE(Contains(m.diags.front(), "non-mirrored file '/sys/leaf.h'"))
+      << m.diags.front();
+}
+
 TEST(Merge, InvokedTaskWithoutDefinitionAnywhereIsAnError) {
   const TreePipelineRun m = RunTwoTus("nodef", kCrossCaller, "", "Top");
   EXPECT_FALSE(m.ok);

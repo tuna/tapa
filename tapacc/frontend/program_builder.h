@@ -216,9 +216,11 @@ class ProgramBuilder {
                         const clang::FunctionDecl* def, const std::string& key,
                         int tu) const;
 
-  std::map<std::string, const clang::FunctionDecl*> VisibleDecls(
-      clang::ASTContext& ctx,
-      std::vector<const clang::FunctionDecl*> funcs) const;
+  // Both passes must see the same definition closure. Only the index
+  // pass keeps facts after the AST has been released.
+  std::map<std::string, const clang::FunctionDecl*> ScanFunctions(
+      clang::ASTContext& ctx, std::vector<const clang::FunctionDecl*> funcs,
+      std::optional<int> index_tu = std::nullopt);
   std::set<clang::FileID> TreeFiles(
       clang::ASTContext& ctx, const std::vector<IncludeDirective>& log) const;
   void FillOwnedTasks(int tu, Program& view, clang::ASTContext& ctx);

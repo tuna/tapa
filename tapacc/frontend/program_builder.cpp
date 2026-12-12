@@ -304,14 +304,12 @@ ProgramBuilder::DefSighting ProgramBuilder::MakeFacts(
   return sighting;
 }
 
-// The TU's visible declarations: identity key -> a decl of that function
-// visible in this TU, a definition outranking a bare declaration. A
-// template specialization is never RAV-visited, so it enters visibility
-// through the invoke that instantiated it -- the invoke chain of every
-// upper-shaped definition is walked for exactly that.
-std::map<std::string, const clang::FunctionDecl*> ProgramBuilder::VisibleDecls(
-    clang::ASTContext& ctx,
-    std::vector<const clang::FunctionDecl*> funcs) const {
+// Start with every written declaration. Follow selected calls as well:
+// implicit specializations have no spelling, and a definition outside
+// the mirror must reach the rewriter for its non-mirrored file diagnostic.
+std::map<std::string, const clang::FunctionDecl*> ProgramBuilder::ScanFunctions(
+    clang::ASTContext& ctx, std::vector<const clang::FunctionDecl*> funcs,
+    std::optional<int> index_tu) {
   std::map<std::string, const clang::FunctionDecl*> visible;
   const auto mangler = CreateMangleContext(ctx);
   for (size_t i = 0; i < funcs.size(); ++i) {
@@ -320,13 +318,34 @@ std::map<std::string, const clang::FunctionDecl*> ProgramBuilder::VisibleDecls(
     if (!func->isThisDeclarationADefinition()) continue;
     if (!inserted && it->second->isThisDeclarationADefinition()) continue;
     it->second = func;
+    const auto* task = GetTapaTaskObject(func->getBody());
+    DefSighting* caller = nullptr;
+    if (index_tu) {
+      const auto& key = it->first;
+      caller =
+          &defs_[key].emplace_back(MakeFacts(*mangler, func, key, *index_tu));
+      caller->task_shaped = task != nullptr;
+      caller->returns = !task && !caller->pattern && CanReturn(func);
+    }
+
     // A mapping can re-enable a source-ignored upper, including a template
-    // that instantiates another task. Walk the same bodies as IndexTu.
-    for (const auto* invoke : GetInvokes(GetTapaTaskObject(func->getBody()))) {
+    // that instantiates another task.
+    for (const auto* invoke : GetInvokes(task)) {
       const auto* callee = InvokeCallee(invoke);
-      if (callee != nullptr && callee->isFunctionTemplateSpecialization()) {
+      if (!callee) continue;
+      if (callee->isThisDeclarationADefinition() ||
+          callee->isFunctionTemplateSpecialization())
         funcs.push_back(callee);
-      }
+      if (!caller) continue;
+      auto& edge = caller->invokes.emplace_back();
+      edge.callee_key = KeyOf(*mangler, callee);
+      edge.callee_fqn = callee->getQualifiedNameAsString();
+      edge.callee_name = callee->getNameAsString();
+      edge.loc = PresumedLocString(ctx, invoke->getBeginLoc());
+      const InvokeArguments args(invoke, func);
+      edge.step = args.step;
+      edge.repeat = args.repeat;
+      for (const auto& port : args.ports) edge.forwarded.push_back(port.parent);
     }
   }
   return visible;
@@ -374,39 +393,8 @@ std::set<clang::FileID> ProgramBuilder::TreeFiles(
 
 void ProgramBuilder::IndexTu(clang::ASTContext& ctx,
                              const std::vector<IncludeDirective>& log) {
-  const int tu = RegisterTu(MainFilePath(ctx));
-  const auto mangler = CreateMangleContext(ctx);
-  std::set<std::string> sighted;
-  // Visit written definitions before specializations reached through their
-  // invokes, including source-ignored tasks a target mapping can re-enable.
-  auto funcs = CollectSourceFunctions(ctx, TreeFiles(ctx, log));
-  for (size_t i = 0; i < funcs.size(); ++i) {
-    const auto* func = funcs[i];
-    if (!func->isThisDeclarationADefinition()) continue;
-    const auto key = KeyOf(*mangler, func);
-    if (!sighted.insert(key).second) continue;
-    auto& caller = defs_[key].emplace_back(MakeFacts(*mangler, func, key, tu));
-    const auto* task = GetTapaTaskObject(func->getBody());
-    caller.task_shaped = task != nullptr;
-    caller.returns = !task && !caller.pattern && CanReturn(func);
-    for (const auto* invoke : GetInvokes(task)) {
-      const auto* callee = InvokeCallee(invoke);
-      if (callee == nullptr) continue;
-      auto& edge = caller.invokes.emplace_back();
-      edge.callee_key = KeyOf(*mangler, callee);
-      edge.callee_fqn = callee->getQualifiedNameAsString();
-      edge.callee_name = callee->getNameAsString();
-      edge.loc = PresumedLocString(ctx, invoke->getBeginLoc());
-      if (callee->isThisDeclarationADefinition() &&
-          !sighted.count(edge.callee_key)) {
-        funcs.push_back(callee);
-      }
-      const InvokeArguments args(invoke, func);
-      edge.step = args.step;
-      edge.repeat = args.repeat;
-      for (const auto& port : args.ports) edge.forwarded.push_back(port.parent);
-    }
-  }
+  ScanFunctions(ctx, CollectSourceFunctions(ctx, TreeFiles(ctx, log)),
+                RegisterTu(MainFilePath(ctx)));
 }
 
 const ProgramBuilder::DefSighting& ProgramBuilder::FirstSighting(
@@ -838,7 +826,7 @@ Program ProgramBuilder::TuView(clang::ASTContext& ctx,
   Program view;
   view.top = top_;
   view.file_funcs = CollectSourceFunctions(ctx, TreeFiles(ctx, log));
-  const auto visible = VisibleDecls(ctx, view.file_funcs);
+  const auto visible = ScanFunctions(ctx, view.file_funcs);
   for (const auto& [key, task] : tasks_) {
     if (!defs_.count(key)) continue;  // generated movers have no user source
     const auto& graph = task.model;
