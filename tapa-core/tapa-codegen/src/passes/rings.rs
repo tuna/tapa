@@ -4,7 +4,7 @@
 //! `async_mmap` bridge onto the argument's own M-AXI port; its registers
 //! belong to the control slave (see `s_axi`). The channel is the frame
 //! channel of a view, or an ordinary FIFO before a leaf's
-//! `[[tapa::frame(N)]]` stream port (see [`Channel::Ring`]). An output
+//! `[[tapa::frame(N)]]` stream port (see [`RingChannel::Stream`]). An output
 //! ring holds the top's done until everything released into its channel is
 //! in memory: its `drained` net gates the top's done beside the children's
 //! `is_done` nets, but not a distributed controller's clear, since a drained
@@ -16,6 +16,8 @@
 //! `ring_count`'s, which ends a run once the frame count the AI Engine
 //! sends on [`tapa_ir::ring_count_plio`] is in memory.
 
+use std::collections::BTreeMap;
+
 use tapa_ir::port::ArgCategory;
 use tapa_ir::{Ring, RingRegister};
 use tapa_protocol::{
@@ -26,7 +28,6 @@ use tapa_rtl::builder::{Expr, ModuleInstance, ParamArg, PortArg};
 use tapa_rtl::module::sanitize_array_name;
 
 use super::async_mmap::Bridge;
-use super::fifos::{Channel, Channels};
 use super::frames::frame_wire;
 use crate::error::CodegenError;
 
@@ -53,24 +54,36 @@ pub(super) fn ring_registers(ring: &str) -> Vec<RingRegister> {
 /// The net that holds while every frame released into the output ring of
 /// the top's port `ring` is in memory: one of the top's `is_done` nets.
 #[must_use]
-pub(in crate::passes) fn drained_name(ring: &str) -> String {
+fn drained_name(ring: &str) -> String {
     format!("{}_drained", sanitize_array_name(ring))
 }
 
-/// Instantiate the rings of the top `task_name`.
+pub(super) fn drained_signals(rings: &[Ring]) -> impl Iterator<Item = String> + '_ {
+    rings
+        .iter()
+        .filter(|ring| !ring.input)
+        .map(|ring| drained_name(&ring.port))
+}
+
+/// Element width and storage of a ring's local channel. A PLIO has none.
+pub(super) enum RingChannel {
+    Frame(u32),
+    Stream(u32),
+}
+
+/// Instantiate the ring movers in the top's argument order.
 pub(super) fn instantiate_rings(
-    graph: &tapa_ir::Design,
+    task: &tapa_ir::Task,
+    rings: &[Ring],
     mut module: Option<&mut tapa_rtl::mutation::MutableModule>,
-    task_name: &str,
-    channels: &Channels<'_>,
+    channels: &BTreeMap<&str, RingChannel>,
 ) -> Result<(), CodegenError> {
-    let task = &graph.tasks[task_name];
-    for ring in graph.rings() {
+    for ring in rings {
         // The argument's frame channel, or for an AI Engine top's PL kernel
         // the argument's PLIO.
-        let channel = channels.get(ring.port.as_str()).map(|(_, channel)| channel);
+        let channel = channels.get(ring.port.as_str());
         let plio = channel.is_none().then(|| tapa_ir::ring_plio(&ring.port));
-        let width = ring_width(task, &ring, channel)?;
+        let width = ring_width(task, ring, channel)?;
         let Some(mm) = module.as_deref_mut() else {
             continue;
         };
@@ -98,7 +111,7 @@ pub(super) fn instantiate_rings(
         if !ring.input {
             mm.require_wire(&drained, 1)?;
         }
-        let plain = matches!(channel, Some(Channel::Ring { .. }));
+        let plain = matches!(channel, Some(RingChannel::Stream(_)));
         if let Some(plio) = &plio {
             super::fifos::add_plio_adapter(mm, plio, width, !ring.input)?;
         }
@@ -139,18 +152,18 @@ pub(super) fn instantiate_rings(
         ports.extend(interface.user_portargs(&bridge));
         mm.add_instance(
             ModuleInstance::new("frame_ring", format!("{name}_ring"))
-                .with_params(ring_params(&ring, width, plain))
+                .with_params(ring_params(ring, width, plain))
                 .with_ports(ports),
         );
         if plio.is_some() && !ring.input {
-            add_ring_count(mm, &ring, &drained)?;
+            add_ring_count(mm, ring, &drained)?;
         }
     }
     Ok(())
 }
 
 /// The parameters of `ring`'s `frame_ring` mover; `plain` when its channel
-/// is an ordinary FIFO (see [`Channel::Ring`]).
+/// is an ordinary FIFO (see [`RingChannel::Stream`]).
 fn ring_params(ring: &Ring, width: u32, plain: bool) -> Vec<ParamArg> {
     let mut params = vec![
         ParamArg::int("DATA_WIDTH", width),
@@ -199,12 +212,11 @@ fn add_ring_count(
 fn ring_width(
     task: &tapa_ir::Task,
     ring: &Ring,
-    channel: Option<&Channel>,
+    channel: Option<&RingChannel>,
 ) -> Result<u32, CodegenError> {
     let width = match channel {
-        Some(Channel::Frame { channel, .. }) => channel.data_width,
-        Some(Channel::Ring { element_width, .. }) => *element_width,
-        Some(Channel::Buffered { .. } | Channel::External) => {
+        Some(RingChannel::Frame(width) | RingChannel::Stream(width)) => *width,
+        None if task.fifos.contains_key(&ring.port) => {
             return Err(CodegenError::FifoWidthUnresolved(ring.port.clone()));
         }
         None => task.port(&ring.port).map_or(0, |port| port.width),

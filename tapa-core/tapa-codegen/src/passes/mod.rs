@@ -59,8 +59,8 @@ impl<'a> DesignPassCtx<'a> {
 /// stands when the task's group starts, so computing it up front preserves
 /// the validate-before-mutation ordering.
 pub struct TaskStageInputs {
-    /// Whether this task is the design's top task.
-    is_top_task: bool,
+    /// Top-level frame arguments in interface order, shared by control and movers.
+    rings: Vec<tapa_ir::Ring>,
     /// Escape for private child wires when a parent already occupies their names.
     wire_prefix: String,
     /// Aggregated + validated mmap connections for the task.
@@ -135,7 +135,11 @@ impl TaskStageInputs {
         };
 
         Ok(Self {
-            is_top_task,
+            rings: if is_top_task {
+                state.data_design().rings()
+            } else {
+                Vec::new()
+            },
             wire_prefix,
             mmap_conns,
             stream_levels,
@@ -197,7 +201,7 @@ pub fn instrument_task(
     let control = inputs.control_plan.as_ref();
     if let Some(module) = ctx.modules.get_mut(name) {
         cleanup::cleanup_hls_artifacts(module, control.is_some())?;
-        if inputs.is_top_task {
+        if name == ctx.design.top {
             module
                 .inner
                 .ports
@@ -213,7 +217,7 @@ pub fn instrument_task(
 
     let is_done =
         children::generate_child_signals(ctx.design, ctx.modules, &mut control, name, inputs)?;
-    let channels = fifos::instantiate_fifos(
+    let ring_channels = fifos::instantiate_fifos(
         ctx.design,
         ctx.modules,
         name,
@@ -221,10 +225,7 @@ pub fn instrument_task(
         &inputs.stream_levels,
     )?;
     let mut module = ctx.modules.get_mut(name);
-    fifos::connect_fifos(ctx.design, module.as_deref_mut(), name, &channels)?;
-    if inputs.is_top_task {
-        rings::instantiate_rings(ctx.design, module.as_deref_mut(), name, &channels)?;
-    }
+    rings::instantiate_rings(task, &inputs.rings, module.as_deref_mut(), &ring_channels)?;
     m_axi::add_m_axi_and_crossbars(
         module.as_deref_mut(),
         ctx.generated_files,
@@ -236,7 +237,7 @@ pub fn instrument_task(
     match control {
         TaskControl::Distributed(plan) => {
             if let Some(module) = module.as_deref_mut() {
-                plan.instantiate_global(module, &is_done)?;
+                plan.instantiate_global(module, &is_done, &inputs.rings)?;
             }
         }
         TaskControl::Local(fsm) => crate::program::apply_global_fsm(fsm, &is_done)?,

@@ -10,7 +10,7 @@
 //! place of the stream's. A stream the top takes as an argument gets a
 //! channel of two banks in the top, whose element side is that argument.
 //! A channel whose ends the floorplan puts in different slots is copied
-//! (see [`Part`]).
+//! (see [`instantiate_frame_channel`]).
 
 use std::collections::BTreeMap;
 
@@ -27,6 +27,9 @@ use tapa_rtl::BuilderError;
 
 use crate::error::CodegenError;
 use crate::state::ModuleTable;
+
+/// Producer and consumer, in frame channel interface order.
+const SIDES: [ArgCategory; 2] = [ArgCategory::Oframes, ArgCategory::Iframes];
 
 /// One frame channel: its shape, and the widths of its memory.
 pub(super) struct FrameChannel {
@@ -108,67 +111,20 @@ pub(super) fn frame_wire(fifo: &str, cat: ArgCategory, suffix: &str) -> String {
     format!("{}_{side}{suffix}", sanitize_array_name(fifo))
 }
 
-/// What one `frame_channel` instance holds of a channel: all of it, or the
-/// half at one end when the floorplan puts the ends in different slots.
-/// The halves copy frames as an AI Engine tile DMA does: the producer's
-/// half streams each released frame out, the stream's pipeline carries the
-/// elements across the slots, and the consumer's half fills a frame of its
-/// own. An end that is an element stream needs no half: it is the
-/// pipeline's own end.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum Part {
-    Whole,
-    Send,
-    Recv,
-}
-
-impl FrameChannel {
-    /// The instances that hold the channel, split across slots or not.
-    pub(super) fn parts(&self, split: bool) -> Vec<Part> {
-        if !split {
-            return vec![Part::Whole];
-        }
-        [
-            (self.shape.producer_view, Part::Send),
-            (self.shape.consumer_view, Part::Recv),
-        ]
-        .into_iter()
-        .filter_map(|(view, part)| view.then_some(part))
-        .collect()
-    }
-}
-
-/// The instance name of `part` of the channel `name`, which of its sides
-/// are views (producer, consumer), and the base of its element-side wires.
-fn layout(name: &str, channel: &FrameChannel, part: Part) -> (String, [bool; 2], String) {
-    let base = sanitize_array_name(name);
-    let [send, recv] = frame_channel_half_instance_names(name);
-    match part {
-        Part::Whole => (
-            format!("{base}_fifo"),
-            [channel.shape.producer_view, channel.shape.consumer_view],
-            base,
-        ),
-        Part::Send => (send.clone(), [true, false], send),
-        Part::Recv => (recv.clone(), [false, true], recv),
-    }
-}
-
-/// The `frame_channel` instance that holds `holds` of the stream `name`.
-pub(super) fn build_frame_channel_instance(
+/// The two views describe the producer and consumer sides of this
+/// instance, whether it holds the whole channel or a single half.
+fn frame_instance(
     name: &str,
     channel: &FrameChannel,
-    holds: Part,
+    instance: &str,
+    views: [bool; 2],
+    elements: &str,
 ) -> ModuleInstance {
-    let (instance, views, elements) = layout(name, channel, holds);
     let mut ports = vec![
         PortArg::signal("clk", HANDSHAKE_CLK),
         PortArg::signal("reset", HANDSHAKE_RST),
     ];
-    for (view, cat) in [
-        (views[0], ArgCategory::Oframes),
-        (views[1], ArgCategory::Iframes),
-    ] {
+    for (view, cat) in views.into_iter().zip(SIDES) {
         let side = if cat.is_output_stream() { "w" } else { "r" };
         for &(suffix, dir, _) in frame_signals(cat.is_output_stream()) {
             if suffix == "_release_din" {
@@ -207,10 +163,10 @@ pub(super) fn build_frame_channel_instance(
         .with_ports(ports)
 }
 
-/// Declare the wires between the frame channel `name` and its two ends.
-/// Split across slots, its halves join the stream's pipeline, whose wires
-/// (`{name}{suffix}`, the ones an element-stream end binds) it declares.
-pub(super) fn declare_frame_channel_wires(
+/// A local channel shares banks between both ends. Across slots each
+/// view holds its own banks and copies released frames through the stream
+/// pipeline. An element-stream end binds directly to that pipeline.
+pub(super) fn instantiate_frame_channel(
     mm: &mut MutableModule,
     name: &str,
     channel: &FrameChannel,
@@ -220,10 +176,8 @@ pub(super) fn declare_frame_channel_wires(
     let elements = |mm: &mut MutableModule, wires: &str, pins: &[StreamPort]| {
         super::fifos::declare_stream_wires(mm, wires, channel.copy_width, pins)
     };
-    for (view, cat) in [
-        (channel.shape.producer_view, ArgCategory::Oframes),
-        (channel.shape.consumer_view, ArgCategory::Iframes),
-    ] {
+    let views = [channel.shape.producer_view, channel.shape.consumer_view];
+    for (view, cat) in views.into_iter().zip(SIDES) {
         if !view {
             if !split {
                 elements(mm, &base, stream_ports(cat.is_output_stream()))?;
@@ -239,20 +193,23 @@ pub(super) fn declare_frame_channel_wires(
             mm.require_wire(frame_wire(name, cat, suffix), width)?;
         }
     }
+    let instance = |instance, views, wires| frame_instance(name, channel, instance, views, wires);
     if !split {
+        mm.add_instance(instance(&format!("{base}_fifo"), views, &base));
         return Ok(());
     }
     elements(mm, &base, OSTREAM_PORTS)?;
     elements(mm, &base, ISTREAM_PORTS)?;
-    for part in channel.parts(true) {
-        let (_, _, half) = layout(name, channel, part);
-        if part == Part::Send {
-            elements(mm, &half, ISTREAM_PORTS)?;
-            join_streams(mm, &half, &base);
-        } else {
-            elements(mm, &half, OSTREAM_PORTS)?;
-            join_streams(mm, &base, &half);
-        }
+    let [send, recv] = frame_channel_half_instance_names(name);
+    if views[0] {
+        mm.add_instance(instance(&send, [true, false], &send));
+        elements(mm, &send, ISTREAM_PORTS)?;
+        join_streams(mm, &send, &base);
+    }
+    if views[1] {
+        mm.add_instance(instance(&recv, [false, true], &recv));
+        elements(mm, &recv, OSTREAM_PORTS)?;
+        join_streams(mm, &base, &recv);
     }
     Ok(())
 }

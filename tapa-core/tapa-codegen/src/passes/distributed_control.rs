@@ -81,10 +81,6 @@ pub struct DistributedControlPlan {
     children: BTreeMap<String, ChildControlPlan>,
     scopes: BTreeMap<OccurrenceId, ScopeControlPlan>,
     root_completion_signals: Option<Vec<String>>,
-    /// The `drained` nets of the top's output rings: the root is done only
-    /// once each holds, but a drained ring is also the idle state, so they
-    /// never gate its clear.
-    drained_signals: Vec<String>,
     flush_cycles: u32,
 }
 
@@ -167,7 +163,6 @@ impl DistributedControlPlan {
             children: BTreeMap::new(),
             scopes: BTreeMap::new(),
             root_completion_signals: None,
-            drained_signals: drained_signals(state),
             flush_cycles: 0,
         };
         if let Some(projection) = &state.flat_projection {
@@ -394,6 +389,7 @@ impl DistributedControlPlan {
         &self,
         module: &mut MutableModule,
         completion_signals: &[String],
+        rings: &[tapa_ir::Ring],
     ) -> Result<(), CodegenError> {
         for scope in self.scopes.values() {
             self.instantiate(module, &scope.child, Reg)?;
@@ -401,13 +397,14 @@ impl DistributedControlPlan {
                 module,
                 Some(&scope.child.signals),
                 &scope.completion_signals,
+                &[],
             )?;
         }
         let root = self
             .root_completion_signals
             .as_deref()
             .unwrap_or(completion_signals);
-        self.instantiate_controller(module, None, root)
+        self.instantiate_controller(module, None, root, rings)
     }
 
     /// The root and retained scopes use the same controller. Only the
@@ -417,6 +414,7 @@ impl DistributedControlPlan {
         module: &mut MutableModule,
         scope: Option<&InstanceSignals>,
         completions: &[String],
+        rings: &[tapa_ir::Ring],
     ) -> Result<(), CodegenError> {
         let owner = scope.map(InstanceSignals::instance_name);
         let start = scope_signal(owner, "start");
@@ -428,14 +426,24 @@ impl DistributedControlPlan {
             scope_controller_instance_name,
         );
         let mut controller = ModuleInstance::new("tapa_global_controller", name);
+        // A drained ring is also idle, so it gates done and leaves clear unchanged.
+        let done = Expr::all(
+            completions
+                .iter()
+                .map(Expr::ident)
+                .chain(super::rings::drained_signals(rings).map(Expr::ident)),
+        );
+        let clear = Expr::all(
+            completions
+                .iter()
+                .map(|signal| Expr::logical_not(Expr::ident(signal))),
+        );
         let (done, clear, reset) = if scope.is_some() {
-            let (done, clear) = done_and_clear(completions, &[]);
             (done, clear, Expr::lit(""))
         } else {
             for name in [CHILDREN_DONE, CHILDREN_CLEAR, FABRIC_RESET_N] {
                 module.add_signal(Signal::new(name, Wire, None))?;
             }
-            let (done, clear) = done_and_clear(completions, &self.drained_signals);
             module.drive(CHILDREN_DONE, done);
             module.drive(CHILDREN_CLEAR, clear);
             controller
@@ -466,30 +474,6 @@ impl DistributedControlPlan {
         ]));
         Ok(())
     }
-}
-
-/// A controller's `children_done` and `children_clear` conditions: every
-/// completion signal high and every `drained` net held, and every
-/// completion signal low.
-fn done_and_clear(completion_signals: &[String], drained: &[String]) -> (Expr, Expr) {
-    let done = Expr::all(completion_signals.iter().chain(drained).map(Expr::ident));
-    let clear = Expr::all(
-        completion_signals
-            .iter()
-            .map(|signal| Expr::logical_not(Expr::ident(signal))),
-    );
-    (done, clear)
-}
-
-/// The `drained` nets of the top's output rings (see `rings`).
-fn drained_signals(state: &TopologyWithRtl) -> Vec<String> {
-    state
-        .data_design()
-        .rings()
-        .iter()
-        .filter(|ring| !ring.input)
-        .map(|ring| super::rings::drained_name(&ring.port))
-        .collect()
 }
 
 /// Validate the top control AXI-Lite placement against the global controller

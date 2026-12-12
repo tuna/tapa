@@ -102,12 +102,9 @@ pub fn generate_child_signals(
     if let TaskControl::Local(fsm) = control {
         // Output rings hold done until their frames are in memory. A
         // distributed plan gates its own root controller on these wires.
-        if inputs.is_top_task {
-            for ring in design.rings().iter().filter(|ring| !ring.input) {
-                let drained = crate::passes::rings::drained_name(&ring.port);
-                stage.is_done_signals.push(drained.clone());
-                stage.forward(fsm, Port::new(drained, Direction::Input, None))?;
-            }
+        for drained in crate::passes::rings::drained_signals(&inputs.rings) {
+            stage.is_done_signals.push(drained.clone());
+            stage.forward(fsm, Port::new(drained, Direction::Input, None))?;
         }
         if let Some(parent) = stage.modules.get_mut(task_name) {
             let ports = task_handshake()
