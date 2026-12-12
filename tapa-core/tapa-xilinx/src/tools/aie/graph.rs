@@ -8,7 +8,7 @@
 //! through `tapa::aie::invoke`, which builds each parameter from its ADF port.
 //! Invoke-site constants are compiled into the wrapper.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
 use tapa_ir::aie::package::{ScalarArg, GMIO_FRAMES_FILE};
@@ -72,8 +72,17 @@ pub struct GraphOptions {
 /// the top scalar argument `arg` of the PL kernel. The leading index lets
 /// the runtime find which argument value to write: `rtp_<arg>_<kernel>_<port>`.
 #[must_use]
-fn rtp_name(arg: u32, kernel: &str, port: &str) -> String {
-    format!("rtp_{arg}_{kernel}_{}", sanitize_identifier_name(port))
+fn rtp_name(used: &mut BTreeSet<String>, arg: u32, kernel: &str, port: &str) -> String {
+    // Kernel and port names can both contain underscores. Keep the argument
+    // index intact when disambiguating, including an already taken suffix.
+    let base = format!("rtp_{arg}_{kernel}_{}", sanitize_identifier_name(port));
+    let mut name = base.clone();
+    let mut ordinal = 1_usize;
+    while !used.insert(name.clone()) {
+        ordinal += 1;
+        name = format!("{base}_{ordinal}");
+    }
+    name
 }
 
 fn rtp_arg(options: &GraphOptions, kernel: &str, arg: &str) -> Result<u32> {
@@ -483,6 +492,7 @@ struct GraphText {
     members: String,
     body: String,
     pins: String,
+    rtp_names: BTreeSet<String>,
     /// The simulation entry point writes each runtime parameter in graph order.
     rtps: Vec<(String, &'static str, ScalarArg)>,
 }
@@ -559,7 +569,7 @@ impl GraphText {
                 }
                 Binding::Scalar { port, arg, ty } => {
                     let index = rtp_arg(options, &kernel.name, arg)?;
-                    let rtp = rtp_name(index, &kernel.name, port);
+                    let rtp = rtp_name(&mut self.rtp_names, index, &kernel.name, port);
                     self.input_parameter(&k, &rtp, inputs, options.pl_control);
                     if options.sim.is_some() {
                         self.rtps.push((
@@ -1410,6 +1420,30 @@ mod tests {
                 .contains("exceeding the representable size"),
             "{error}"
         );
+    }
+
+    #[test]
+    fn runtime_parameters_distinguish_kernel_and_port_name_boundaries() {
+        let mut part = partition();
+        part.kernels[0].name = "A".into();
+        part.kernels[1].name = "A_B".into();
+        let scalar = part.kernels[1].ports[2].kind.clone();
+        for name in ["B_n", "B_n_2"] {
+            part.kernels[0].ports.push(port(name, scalar.clone()));
+        }
+        let sources = render_with_control(&part, Some(SimMain::default()), false);
+        let graph = &sources.files["graph.cpp"];
+        for (suffix, input) in [("", "A.in[1]"), ("_2", "A.in[2]"), ("_3", "A_B.in[2]")] {
+            let name = format!("rtp_3_A_B_n{suffix}");
+            assert!(
+                graph.contains(&format!("({name}, adf::async(k_{input}));")),
+                "{graph}"
+            );
+            assert!(
+                graph.contains(&format!("tapa_aie.update(tapa_aie.{name}, value)")),
+                "{graph}"
+            );
+        }
     }
 
     /// A kernel wrapper names its parameters and locals by position, so
