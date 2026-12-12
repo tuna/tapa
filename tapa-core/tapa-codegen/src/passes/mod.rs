@@ -216,6 +216,7 @@ fn handshake_level(
     depth: u32,
     describe: impl Fn() -> String,
 ) -> Result<u32, CodegenError> {
+    validate_body_regions(&route.route, &route.reg_regions, &describe)?;
     let level = route
         .body_level()
         .ok_or_else(|| invalid_floorplan(format!("{} Body level exceeds u32", describe())))?;
@@ -224,7 +225,23 @@ fn handshake_level(
     Ok(level)
 }
 
-/// Routed AXI and control bundles must span at least one hop.
+/// A Body cell must be assigned to a slot on its own path.
+fn validate_body_regions(
+    path: &[Slot],
+    regions: &[Slot],
+    describe: impl Fn() -> String,
+) -> Result<(), CodegenError> {
+    if let Some(&region) = regions.iter().find(|region| !path.contains(region)) {
+        return Err(invalid_floorplan(format!(
+            "{} Body region `{}` is not on its route",
+            describe(),
+            tapa_ir::floorplan::slot_tag(region),
+        )));
+    }
+    Ok(())
+}
+
+/// Routed channels must span at least one hop.
 fn route_endpoints(
     path: &[Slot],
     describe: impl Fn() -> String,

@@ -53,7 +53,14 @@ pub(super) fn stream_crossings(
         } else {
             depth
         };
-        let level = super::handshake_level(route, depth, || format!("stream `{fifo}`"))?;
+        let describe = || format!("stream `{fifo}`");
+        let (source, destination) = super::route_endpoints(&route.route, describe)?;
+        if source == destination {
+            return Err(super::invalid_floorplan(format!(
+                "stream `{fifo}` has a route despite co-located endpoints"
+            )));
+        }
+        let level = super::handshake_level(route, depth, describe)?;
         if levels.insert(fifo.clone(), level).is_some() {
             return Err(super::invalid_floorplan(format!(
                 "stream `{fifo}` has more than one route"

@@ -2,7 +2,7 @@
 
 use std::collections::{btree_map::Entry, BTreeMap, BTreeSet};
 
-use tapa_ir::floorplan::{slot_tag, FloorplanResult};
+use tapa_ir::floorplan::FloorplanResult;
 use tapa_ir::transforms::{FlatProjection, OccurrenceId};
 use tapa_ir::{
     control_pipeline_instance_name, global_controller_instance_name,
@@ -671,38 +671,25 @@ fn route_children<'a>(
             continue;
         }
         let child_slot = child_placement_slot(floorplan, instance)?;
-        let launch = take_expected_route(
-            planned_routes,
-            instance,
-            ControlChannel::Launch,
-            global_slot,
-            child_slot,
-        )?;
-        let reset = take_expected_route(
-            planned_routes,
-            instance,
-            ControlChannel::Reset,
-            global_slot,
-            child_slot,
-        )?;
-        if child.is_autorun
-            && planned_routes.contains_key(&(instance.as_str(), ControlChannel::Completion))
-        {
-            return Err(invalid_floorplan(format!(
-                "autorun child `{instance}` must not have a Completion route",
-            )));
-        }
-        let completion = if child.is_autorun {
-            None
-        } else {
-            take_expected_route(
-                planned_routes,
-                instance,
-                ControlChannel::Completion,
-                child_slot,
-                global_slot,
-            )?
+        let mut take = |channel| {
+            let route = planned_routes.remove(&(instance.as_str(), channel));
+            let expected = match channel {
+                ControlChannel::Launch | ControlChannel::Reset => (global_slot, child_slot),
+                ControlChannel::Completion if child.is_autorun => {
+                    if route.is_some() {
+                        return Err(invalid_floorplan(format!(
+                            "autorun child `{instance}` must not have a Completion route",
+                        )));
+                    }
+                    return Ok(None);
+                }
+                ControlChannel::Completion => (child_slot, global_slot),
+            };
+            checked_control_route(instance, channel, route, expected)
         };
+        let launch = take(ControlChannel::Launch)?;
+        let reset = take(ControlChannel::Reset)?;
+        let completion = take(ControlChannel::Completion)?;
         if launch != reset {
             return Err(invalid_floorplan(format!(
                 "child `{instance}` Launch and Reset routes must be identical",
@@ -782,15 +769,13 @@ fn validate_scope_inventory(
     Ok(())
 }
 
-fn take_expected_route<'a>(
-    routes: &mut PlannedRoutes<'a>,
-    instance: &'a str,
+fn checked_control_route<'a>(
+    instance: &str,
     channel: ControlChannel,
-    source: Slot,
-    destination: Slot,
+    route: Option<FeedForwardRoute<'a>>,
+    expected: (Slot, Slot),
 ) -> Result<Option<FeedForwardRoute<'a>>, CodegenError> {
-    let route = routes.remove(&(instance, channel));
-    match (source != destination, route) {
+    match (expected.0 != expected.1, route) {
         (false, None) => Ok(None),
         (false, Some(_)) => Err(invalid_floorplan(format!(
             "child `{instance}` has a {channel:?} route despite co-located endpoints",
@@ -799,34 +784,17 @@ fn take_expected_route<'a>(
             "cross-slot child `{instance}` is missing its {channel:?} route",
         ))),
         (true, Some(route)) => {
-            validate_route(instance, channel, &route, source, destination)?;
+            let describe = || format!("child `{instance}` {channel:?}");
+            if route_endpoints(route.path, describe)? != expected {
+                return Err(invalid_floorplan(format!(
+                    "{} route has inconsistent direction",
+                    describe()
+                )));
+            }
+            super::validate_body_regions(route.path, route.reg_regions, describe)?;
             Ok(Some(route))
         }
     }
-}
-
-fn validate_route(
-    instance: &str,
-    channel: ControlChannel,
-    route: &FeedForwardRoute<'_>,
-    source: Slot,
-    destination: Slot,
-) -> Result<(), CodegenError> {
-    let endpoints = route_endpoints(route.path, || format!("child `{instance}` {channel:?}"))?;
-    if endpoints != (source, destination) {
-        return Err(invalid_floorplan(format!(
-            "child `{instance}` {channel:?} route has inconsistent direction",
-        )));
-    }
-    for region in route.reg_regions {
-        if !route.path.contains(region) {
-            return Err(invalid_floorplan(format!(
-                "child `{instance}` {channel:?} Body region `{}` is not on its route",
-                slot_tag(*region),
-            )));
-        }
-    }
-    Ok(())
 }
 
 fn validate_scalar_arguments(

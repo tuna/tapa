@@ -904,10 +904,18 @@ fn floorplanned_stream_checks_routes_and_tail_capacity() {
     routes.push(routes[0].clone());
     let mut stale = crossing(16);
     stale.design.tasks.get_mut("top").unwrap().fifos.clear();
+    let mut outside = crossing(16);
+    outside.floorplan.as_mut().unwrap().routes[0]
+        .reg_regions
+        .push((1, 1));
+    let mut local = crossing(16);
+    local.floorplan.as_mut().unwrap().routes[0].route[1] = (0, 0);
     for (mut invalid, reason) in [
         (crossing(u32::MAX), "Tail depth overflows u32"),
         (duplicate, "more than one route"),
         (stale, "unknown internal FIFO"),
+        (outside, "Body region `SLOT_X1Y1` is not on its route"),
+        (local, "co-located endpoints"),
     ] {
         let Err(error) = generate_rtl(&mut invalid) else {
             panic!("expected {reason}")
@@ -1572,6 +1580,10 @@ fn test_generate_rtl_rejects_incomplete_or_inconsistent_direct_axi_routes() {
         endpoint.top_port = "other".to_string();
     }
     cases.push((unknown, "unknown direct M-AXI endpoint"));
+
+    let mut outside = direct_axi_routes();
+    outside[0].reg_regions.push((1, 1));
+    cases.push((outside, "Body region `SLOT_X1Y1` is not on its route"));
 
     let mut reversed = direct_axi_routes();
     reversed[0].route.reverse();
