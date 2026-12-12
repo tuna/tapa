@@ -132,14 +132,46 @@ impl Dut {
             .map(|&(width, _)| width)
     }
 
-    fn has_peek(&self, name: &str, pins: &HlsPins<'_>) -> bool {
-        tapa_protocol::ISTREAM_PORTS
+    fn peek(&self, name: &str, pins: &HlsPins<'_>) -> Option<(String, String)> {
+        let [data, valid, _] = tapa_protocol::ISTREAM_PORTS;
+        let [data, valid] = [data, valid].map(|pin| format!("{name}{}", pin.suffix));
+        [&data, &valid]
             .iter()
-            .filter(|pin| pin.direction == PortDir::Input)
-            .all(|pin| {
-                let name = format!("{name}{}", pin.suffix);
-                !pins.is_scalar(&name) && self.width(&name).is_some()
-            })
+            .all(|pin| !pins.is_scalar(pin) && self.ports.contains_key(pin.as_str()))
+            .then_some((data, valid))
+    }
+
+    /// HLS adds an `EoT` bit to the exact payload. The host frame can have
+    /// padding, so it cannot substitute for a scalar or symbolic RTL range.
+    fn fifo_payload_bits(
+        &self,
+        top: &str,
+        data: &str,
+        peek: Option<&(String, String)>,
+        capacity: usize,
+    ) -> Result<usize> {
+        let width = self
+            .width(data)
+            .filter(|width| *width >= 2)
+            .ok_or_else(|| {
+                CosimError::Metadata(format!(
+                    "cannot resolve payload/EoT width of HLS stream port '{data}' in DUT '{top}'"
+                ))
+            })?;
+        let bits = width - 1;
+        if bits > capacity {
+            return Err(CosimError::Metadata(format!(
+                "HLS stream port '{data}' has {bits} payload bits, but its host frame holds only {capacity}"
+            )));
+        }
+        if let Some((pin, _)) = peek {
+            if self.width(pin) != Some(width) {
+                return Err(CosimError::Metadata(format!(
+                    "HLS peek port '{pin}' must match the {width}-bit stream port '{data}'"
+                )));
+            }
+        }
+        Ok(bits)
     }
 
     fn pins<'a>(&'a self, spec: &'a KernelSpec) -> HlsPins<'a> {
@@ -306,48 +338,34 @@ fn classify_args(
                 protocol,
                 ..
             } => {
-                let w = (*width as usize).div_ceil(8);
+                let writes = *dir == StreamDir::Out;
                 let axis = *protocol == StreamProtocol::Axis;
                 let base = arg.port.as_deref().unwrap_or_else(|| pins.fifo(&arg.name));
-                let peek = (spec.mode == Mode::Hls && *dir == StreamDir::In)
-                    .then(|| pins.fifo(&infer_peek_name(&arg.name)).to_owned())
-                    .filter(|cand| dut.has_peek(cand, &pins));
-                let payload_width_bits = if spec.mode == Mode::Hls && !axis {
-                    let suffix = if *dir == StreamDir::In {
-                        "_dout"
-                    } else {
-                        "_din"
-                    };
-                    let data_port = format!("{base}{suffix}");
-                    // A scalar or unresolved symbolic range is reported as one
-                    // bit by the declaration probe; neither describes a positive
-                    // payload plus its EoT bit. Host storage width cannot replace
-                    // the missing RTL width (u<7> occupies eight host bits).
-                    let aggregate_width = dut.width(&data_port)
-                        .filter(|width| *width >= 2)
-                        .ok_or_else(|| CosimError::Metadata(format!(
-                            "cannot resolve payload/EoT width of HLS stream port '{data_port}' in DUT '{}'",
-                            spec.top_name
-                        )))?;
-                    if aggregate_width - 1 > w * 8 {
-                        return Err(CosimError::Metadata(format!(
-                            "HLS stream port '{data_port}' has {} payload bits, but its host frame holds only {}",
-                            aggregate_width - 1, w * 8
-                        )));
-                    }
-                    if let Some(peek_name) = &peek {
-                        let peek_port = format!("{peek_name}_dout");
-                        if dut.width(&peek_port) != Some(aggregate_width) {
-                            return Err(CosimError::Metadata(format!(
-                                "HLS peek port '{peek_port}' must match the {aggregate_width}-bit stream port '{data_port}'"
-                            )));
-                        }
-                    }
-                    aggregate_width - 1
+                let [data, valid, ready] = stream_signals(&spec.mode, writes);
+                let data = format!("{base}{data}");
+                let peek = if spec.mode == Mode::Hls && !writes {
+                    dut.peek(pins.fifo(&infer_peek_name(&arg.name)), &pins)
                 } else {
-                    w * 8
+                    None
                 };
-                let s = StreamArg::new(naming, &arg.name, base, w, payload_width_bits, peek, axis);
+                let width_bytes = (*width as usize).div_ceil(8);
+                let payload_width_bits = if spec.mode == Mode::Hls && !axis {
+                    dut.fifo_payload_bits(&spec.top_name, &data, peek.as_ref(), width_bytes * 8)?
+                } else {
+                    width_bytes * 8
+                };
+                let s = StreamArg {
+                    name: arg.name.clone(),
+                    ident: (naming.ident)(&arg.name),
+                    data: (naming.port)(&data),
+                    valid: naming.signal(base, valid),
+                    ready: naming.signal(base, ready),
+                    last: naming.signal(base, "_TLAST"),
+                    peek: peek.map(|(data, valid)| ((naming.port)(&data), (naming.port)(&valid))),
+                    width_bytes,
+                    payload_width_bits,
+                    axis,
+                };
                 match dir {
                     StreamDir::In => streams_in.push(s),
                     StreamDir::Out => streams_out.push(s),
@@ -375,38 +393,18 @@ impl Naming {
     }
 }
 
-/// Stream signal names for a single stream port.
-pub(crate) struct StreamSignals {
-    pub empty_n: String,
-    pub dout: String,
-    pub din: String,
-    pub read: String,
-    pub full_n: String,
-    pub write: String,
-    pub tdata: String,
-    pub tvalid: String,
-    pub tready: String,
-    pub tlast: String,
-    pub peek_empty_n: String,
-    pub peek_dout: String,
-}
-
-impl StreamSignals {
-    fn new(name: &str, peek_name: &str, naming: Naming) -> Self {
-        Self {
-            empty_n: naming.signal(name, "_empty_n"),
-            dout: naming.signal(name, "_dout"),
-            din: naming.signal(name, "_din"),
-            read: naming.signal(name, "_read"),
-            full_n: naming.signal(name, "_full_n"),
-            write: naming.signal(name, "_write"),
-            tdata: naming.signal(name, "_TDATA"),
-            tvalid: naming.signal(name, "_TVALID"),
-            tready: naming.signal(name, "_TREADY"),
-            tlast: naming.signal(name, "_TLAST"),
-            peek_empty_n: naming.signal(peek_name, "_empty_n"),
-            peek_dout: naming.signal(peek_name, "_dout"),
-        }
+/// The data, valid and ready pins as seen by the testbench. A reader
+/// consumes when `read` and `empty_n` coincide. A writer transfers on `write`
+/// and `full_n`. The templates retain each protocol's handshake timing.
+fn stream_signals(mode: &Mode, writes: bool) -> [&'static str; 3] {
+    if *mode == Mode::Vitis {
+        return ["_TDATA", "_TVALID", "_TREADY"];
+    }
+    let [data, status, transfer] = tapa_protocol::stream_ports(writes).map(|pin| pin.suffix);
+    if writes {
+        [data, transfer, status]
+    } else {
+        [data, status, transfer]
     }
 }
 
@@ -508,44 +506,18 @@ pub(crate) struct StreamArg {
     pub name: String,
     /// Backend identifier used to name this argument's generated state.
     pub ident: String,
-    pub sig: StreamSignals,
+    pub data: String,
+    pub valid: String,
+    pub ready: String,
+    pub last: String,
+    /// The matching data and valid pins of an HLS peek port.
+    pub peek: Option<(String, String)>,
     /// Payload storage bytes in the host frame, before its EoT/TLAST byte.
     pub width_bytes: usize,
     /// Exact RTL payload bits, excluding the `ApFifo` `EoT` bit.
     pub payload_width_bits: usize,
-    /// Total bytes passed to/from the DPI function. Always `width_bytes + 1`:
-    /// the extra byte carries the EOS/TLAST flag. For AXIS streams this maps
-    /// to TLAST; for `ApFifo` streams it maps to the MSB of the `dout`/`din`
-    /// port.
-    pub dpi_width_bytes: usize,
     /// True when the stream uses AXI-Stream (Vitis mode).
     pub axis: bool,
-    /// True when the RTL declares the companion peek ports.
-    pub has_peek: bool,
-}
-
-impl StreamArg {
-    fn new(
-        naming: Naming,
-        name: &str,
-        base: &str,
-        width_bytes: usize,
-        payload_width_bits: usize,
-        peek: Option<String>,
-        axis: bool,
-    ) -> Self {
-        let peek_name = peek.unwrap_or_default();
-        Self {
-            name: name.to_owned(),
-            ident: (naming.ident)(name),
-            sig: StreamSignals::new(base, &peek_name, naming),
-            width_bytes,
-            payload_width_bits,
-            dpi_width_bytes: width_bytes + 1,
-            axis,
-            has_peek: !peek_name.is_empty(),
-        }
-    }
 }
 
 /// Minimum width needed to address every AXI-Lite control register programmed
@@ -686,8 +658,8 @@ mod tests {
         assert_eq!(memory[0].name, "data");
         assert_eq!(memory[0].axi, "m_axi_gmem");
         assert_eq!(streams[0].name, "source");
-        assert_eq!(streams[0].sig.tdata, "rx_TDATA");
-        assert_eq!(outputs[0].sig.tdata, "sink_TDATA");
+        assert_eq!(streams[0].data, "rx_TDATA");
+        assert_eq!(outputs[0].data, "sink_TDATA");
     }
 
     #[test]
@@ -718,12 +690,15 @@ mod tests {
         assert_eq!(scalars[0].port, "din_s_r");
         assert_eq!(scalars[1].port, "din_peek_dout_r");
         assert_eq!(inputs[0].name, "din_s");
-        assert_eq!(inputs[0].sig.dout, "din_s7_dout");
-        assert_eq!(inputs[0].sig.peek_dout, "din_peek_dout");
+        assert_eq!(inputs[0].data, "din_s7_dout");
+        assert_eq!(
+            inputs[0].peek.as_ref().expect("peek pins").0,
+            "din_peek_dout"
+        );
         let partial = ports.replace(", din_peek_read", "");
         let (_, scalars, inputs, _) = classify(&spec, &Dut::parse(&partial)).unwrap();
         assert_eq!(scalars[1].port, "din_peek_dout");
-        assert!(!inputs[0].has_peek, "a scalar is not a peek port");
+        assert!(inputs[0].peek.is_none(), "a scalar is not a peek port");
         let ambiguous =
             format!("{ports} input [32:0] din_s9_dout; input din_s9_empty_n; output din_s9_read;");
         let Err(error) = classify(&spec, &Dut::parse(&ambiguous)) else {

@@ -127,7 +127,7 @@ reg stream_in_have_{{ arg.ident }} = 0;
 {% if mode == "hls" %}
 reg stream_in_have_next_{{ arg.ident }} = 0;
 {% endif %}
-byte unsigned stream_in_bytes_{{ arg.ident }}[0:{{ arg.dpi_width_bytes - 1 }}];
+byte unsigned stream_in_bytes_{{ arg.ident }}[0:{{ arg.width_bytes }}];
 {% if arg.axis %}
 reg stream_in_tlast_{{ arg.ident }} = 0;
 {% endif %}
@@ -139,12 +139,10 @@ wire stream_ready_{{ arg.ident }};
 {% endif %}
 {% endfor %}
 {% for arg in stream_out_args %}
-byte unsigned stream_out_bytes_{{ arg.ident }}[0:{{ arg.dpi_width_bytes - 1 }}];
-{% if mode == "hls" %}
+byte unsigned stream_out_bytes_{{ arg.ident }}[0:{{ arg.width_bytes }}];
+
 wire [{{ arg.payload_width_bits - 1 }}:0] stream_out_data_{{ arg.ident }};
-{% else %}
-wire [{{ arg.width_bytes * 8 - 1 }}:0] stream_out_data_{{ arg.ident }};
-{% endif %}
+
 {% if mode == "hls" %}
 wire stream_out_eos_{{ arg.ident }};
 wire stream_out_write_{{ arg.ident }};
@@ -167,18 +165,18 @@ wire stream_out_tlast_{{ arg.ident }};
 {% endfor %}{% endfor %}
 {% if mode == "hls" %}
 {% for arg in stream_args %}
-  .{{ arg.sig.dout }}({stream_in_eos_{{ arg.ident }}, stream_in_data_{{ arg.ident }}[{{ arg.payload_width_bits - 1 }}:0]}),
-  .{{ arg.sig.empty_n }}(stream_in_have_{{ arg.ident }}),
-  .{{ arg.sig.read }}(stream_read_{{ arg.ident }}),
-{% if arg.has_peek %}
-  .{{ arg.sig.peek_dout }}({stream_in_eos_{{ arg.ident }}, stream_in_data_{{ arg.ident }}[{{ arg.payload_width_bits - 1 }}:0]}),
-  .{{ arg.sig.peek_empty_n }}(stream_in_have_{{ arg.ident }}),
+  .{{ arg.data }}({stream_in_eos_{{ arg.ident }}, stream_in_data_{{ arg.ident }}[{{ arg.payload_width_bits - 1 }}:0]}),
+  .{{ arg.valid }}(stream_in_have_{{ arg.ident }}),
+  .{{ arg.ready }}(stream_read_{{ arg.ident }}),
+{% if let Some((peek_data, peek_valid)) = arg.peek %}
+  .{{ peek_data }}({stream_in_eos_{{ arg.ident }}, stream_in_data_{{ arg.ident }}[{{ arg.payload_width_bits - 1 }}:0]}),
+  .{{ peek_valid }}(stream_in_have_{{ arg.ident }}),
 {% endif %}
 {% endfor %}
 {% for arg in stream_out_args %}
-  .{{ arg.sig.din }}({stream_out_eos_{{ arg.ident }}, stream_out_data_{{ arg.ident }}}),
-  .{{ arg.sig.full_n }}(stream_out_full_n_{{ arg.ident }}),
-  .{{ arg.sig.write }}(stream_out_write_{{ arg.ident }}),
+  .{{ arg.data }}({stream_out_eos_{{ arg.ident }}, stream_out_data_{{ arg.ident }}}),
+  .{{ arg.ready }}(stream_out_full_n_{{ arg.ident }}),
+  .{{ arg.valid }}(stream_out_write_{{ arg.ident }}),
 {% endfor %}
 {% for arg in scalar_args %}
   .{{ arg.port }}({{ arg.value }}),
@@ -191,16 +189,16 @@ wire stream_out_tlast_{{ arg.ident }};
   .ap_idle(ap_idle)
 {% else %}
 {% for arg in stream_args %}
-  .{{ arg.sig.tdata }}(stream_in_data_{{ arg.ident }}),
-  .{{ arg.sig.tvalid }}(stream_in_have_{{ arg.ident }}),
-  .{{ arg.sig.tready }}(stream_ready_{{ arg.ident }}),
-  .{{ arg.sig.tlast }}({% if arg.axis %}stream_in_tlast_{{ arg.ident }}{% endif %}),
+  .{{ arg.data }}(stream_in_data_{{ arg.ident }}),
+  .{{ arg.valid }}(stream_in_have_{{ arg.ident }}),
+  .{{ arg.ready }}(stream_ready_{{ arg.ident }}),
+  .{{ arg.last }}({% if arg.axis %}stream_in_tlast_{{ arg.ident }}{% endif %}),
 {% endfor %}
 {% for arg in stream_out_args %}
-  .{{ arg.sig.tdata }}(stream_out_data_{{ arg.ident }}),
-  .{{ arg.sig.tvalid }}(stream_out_valid_{{ arg.ident }}),
-  .{{ arg.sig.tready }}(stream_out_ready_{{ arg.ident }}),
-  .{{ arg.sig.tlast }}({% if arg.axis %}stream_out_tlast_{{ arg.ident }}{% endif %}),
+  .{{ arg.data }}(stream_out_data_{{ arg.ident }}),
+  .{{ arg.valid }}(stream_out_valid_{{ arg.ident }}),
+  .{{ arg.ready }}(stream_out_ready_{{ arg.ident }}),
+  .{{ arg.last }}({% if arg.axis %}stream_out_tlast_{{ arg.ident }}{% endif %}),
 {% endfor %}
   .s_axi_control_AWVALID(s_axi_control_AWVALID),
   .s_axi_control_AWREADY(s_axi_control_AWREADY),

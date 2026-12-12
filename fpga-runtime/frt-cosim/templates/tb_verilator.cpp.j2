@@ -116,7 +116,7 @@ static bool stream_in_have_{{ arg.ident }} = false;
 {% if mode == "hls" %}
 static bool stream_in_consumed_{{ arg.ident }} = false;
 {% endif %}
-static std::array<uint8_t, {{ arg.dpi_width_bytes }}> stream_in_data_{{ arg.ident }} = {};
+static std::array<uint8_t, {{ arg.width_bytes + 1 }}> stream_in_data_{{ arg.ident }} = {};
 {% endfor %}
 
 static void tick() {
@@ -128,7 +128,7 @@ static void tick() {
     // Capture the handshake at this edge. The state after the edge may
     // request another read before its payload has actually been consumed.
 {% for arg in stream_args %}
-    stream_in_consumed_{{ arg.ident }} = stream_in_have_{{ arg.ident }} && dut->{{ arg.sig.read }};
+    stream_in_consumed_{{ arg.ident }} = stream_in_have_{{ arg.ident }} && dut->{{ arg.ready }};
 {% endfor %}
 {% endif %}
 {% for bus in buses %}{% let arg = bus.port %}{% let axi = self::cpp_identifier(arg.axi) %}
@@ -166,16 +166,16 @@ static void tick() {
 {% endfor %}
 {% if mode == "vitis" %}
 {% for arg in stream_args %}
-    if (stream_in_have_{{ arg.ident }} && dut->{{ arg.sig.tvalid }} && dut->{{ arg.sig.tready }}) {
+    if (stream_in_have_{{ arg.ident }} && dut->{{ arg.valid }} && dut->{{ arg.ready }}) {
       stream_in_have_{{ arg.ident }} = false;
     }
 {% endfor %}
 {% for arg in stream_out_args %}
-    if (dut->{{ arg.sig.tvalid }} && dut->{{ arg.sig.tready }}) {
-      std::array<uint8_t, {{ arg.dpi_width_bytes }}> stream_out_bytes_{{ arg.ident }}{};
-      std::memcpy(stream_out_bytes_{{ arg.ident }}.data(), &dut->{{ arg.sig.tdata }}, {{ arg.width_bytes }});
+    if (dut->{{ arg.valid }} && dut->{{ arg.ready }}) {
+      std::array<uint8_t, {{ arg.width_bytes + 1 }}> stream_out_bytes_{{ arg.ident }}{};
+      std::memcpy(stream_out_bytes_{{ arg.ident }}.data(), &dut->{{ arg.data }}, {{ arg.width_bytes }});
 {% if arg.axis %}
-      stream_out_bytes_{{ arg.ident }}[{{ arg.width_bytes }}] = dut->{{ arg.sig.tlast }};
+      stream_out_bytes_{{ arg.ident }}[{{ arg.width_bytes }}] = dut->{{ arg.last }};
 {% endif %}
       (void)tapa_stream_try_write("{{ arg.name }}", stream_out_bytes_{{ arg.ident }}.data());
     }
@@ -309,9 +309,9 @@ static void service_streams() {
       "{{ arg.name }}",
       stream_in_consumed_{{ arg.ident }},
       stream_in_data_{{ arg.ident }}.data());
-  dut->{{ arg.sig.empty_n }} = stream_in_have_{{ arg.ident }} ? 1 : 0;
-{% if arg.has_peek %}
-  dut->{{ arg.sig.peek_empty_n }} = stream_in_have_{{ arg.ident }} ? 1 : 0;
+  dut->{{ arg.valid }} = stream_in_have_{{ arg.ident }} ? 1 : 0;
+{% if let Some((_, peek_valid)) = arg.peek %}
+  dut->{{ peek_valid }} = stream_in_have_{{ arg.ident }} ? 1 : 0;
 {% endif %}
   if (stream_in_have_{{ arg.ident }}) {
     std::array<uint8_t, {{ (arg.payload_width_bits + 1).div_ceil(8) }}> packed_{{ arg.ident }}{};
@@ -320,41 +320,41 @@ static void service_streams() {
     packed_{{ arg.ident }}[{{ arg.payload_width_bits / 8 }}] &= (1u << {{ arg.payload_width_bits % 8 }}) - 1;
 {% endif %}
     packed_{{ arg.ident }}[{{ arg.payload_width_bits / 8 }}] |= (stream_in_data_{{ arg.ident }}[{{ arg.width_bytes }}] & 1u) << {{ arg.payload_width_bits % 8 }};
-    std::memset(&dut->{{ arg.sig.dout }}, 0, sizeof(dut->{{ arg.sig.dout }}));
-    std::memcpy(&dut->{{ arg.sig.dout }}, packed_{{ arg.ident }}.data(), packed_{{ arg.ident }}.size());
-{% if arg.has_peek %}
-    std::memset(&dut->{{ arg.sig.peek_dout }}, 0, sizeof(dut->{{ arg.sig.peek_dout }}));
-    std::memcpy(&dut->{{ arg.sig.peek_dout }}, packed_{{ arg.ident }}.data(), packed_{{ arg.ident }}.size());
+    std::memset(&dut->{{ arg.data }}, 0, sizeof(dut->{{ arg.data }}));
+    std::memcpy(&dut->{{ arg.data }}, packed_{{ arg.ident }}.data(), packed_{{ arg.ident }}.size());
+{% if let Some((peek_data, _)) = arg.peek %}
+    std::memset(&dut->{{ peek_data }}, 0, sizeof(dut->{{ peek_data }}));
+    std::memcpy(&dut->{{ peek_data }}, packed_{{ arg.ident }}.data(), packed_{{ arg.ident }}.size());
 {% endif %}
   }
 {% endfor %}
 {% for arg in stream_out_args %}
-  std::array<uint8_t, {{ arg.dpi_width_bytes }}> stream_out_bytes_{{ arg.ident }}{};
-  std::memcpy(stream_out_bytes_{{ arg.ident }}.data(), &dut->{{ arg.sig.din }}, {{ arg.payload_width_bits.div_ceil(8) }});
+  std::array<uint8_t, {{ arg.width_bytes + 1 }}> stream_out_bytes_{{ arg.ident }}{};
+  std::memcpy(stream_out_bytes_{{ arg.ident }}.data(), &dut->{{ arg.data }}, {{ arg.payload_width_bits.div_ceil(8) }});
 {% if arg.payload_width_bits % 8 != 0 %}
   stream_out_bytes_{{ arg.ident }}[{{ arg.payload_width_bits / 8 }}] &= (1u << {{ arg.payload_width_bits % 8 }}) - 1;
 {% endif %}
-  stream_out_bytes_{{ arg.ident }}[{{ arg.width_bytes }}] = (reinterpret_cast<const uint8_t*>(&dut->{{ arg.sig.din }})[{{ arg.payload_width_bits / 8 }}] >> {{ arg.payload_width_bits % 8 }}) & 1u;
-  dut->{{ arg.sig.full_n }} = tapa_hls_stream_ostream_step("{{ arg.name }}", dut->{{ arg.sig.write }}, stream_out_bytes_{{ arg.ident }}.data()) ? 1 : 0;
+  stream_out_bytes_{{ arg.ident }}[{{ arg.width_bytes }}] = (reinterpret_cast<const uint8_t*>(&dut->{{ arg.data }})[{{ arg.payload_width_bits / 8 }}] >> {{ arg.payload_width_bits % 8 }}) & 1u;
+  dut->{{ arg.ready }} = tapa_hls_stream_ostream_step("{{ arg.name }}", dut->{{ arg.valid }}, stream_out_bytes_{{ arg.ident }}.data()) ? 1 : 0;
 {% endfor %}
 {% else %}
 {% for arg in stream_args %}
   if (!stream_in_have_{{ arg.ident }}) {
     stream_in_have_{{ arg.ident }} = tapa_stream_try_read("{{ arg.name }}", stream_in_data_{{ arg.ident }}.data());
   }
-  dut->{{ arg.sig.tvalid }} = stream_in_have_{{ arg.ident }} ? 1 : 0;
+  dut->{{ arg.valid }} = stream_in_have_{{ arg.ident }} ? 1 : 0;
 {% if arg.axis %}
-  dut->{{ arg.sig.tlast }} = stream_in_have_{{ arg.ident }} ? stream_in_data_{{ arg.ident }}[{{ arg.width_bytes }}] : 0;
+  dut->{{ arg.last }} = stream_in_have_{{ arg.ident }} ? stream_in_data_{{ arg.ident }}[{{ arg.width_bytes }}] : 0;
 {% else %}
-  dut->{{ arg.sig.tlast }} = 0;
+  dut->{{ arg.last }} = 0;
 {% endif %}
   if (stream_in_have_{{ arg.ident }}) {
-    std::memcpy(&dut->{{ arg.sig.tdata }}, stream_in_data_{{ arg.ident }}.data(), {{ arg.width_bytes }});
+    std::memcpy(&dut->{{ arg.data }}, stream_in_data_{{ arg.ident }}.data(), {{ arg.width_bytes }});
   }
 {% endfor %}
 {% for arg in stream_out_args %}
   bool can_write_{{ arg.ident }} = tapa_stream_can_write("{{ arg.name }}");
-  dut->{{ arg.sig.tready }} = can_write_{{ arg.ident }} ? 1 : 0;
+  dut->{{ arg.ready }} = can_write_{{ arg.ident }} ? 1 : 0;
 {% endfor %}
 {% endif %}
 }
@@ -388,22 +388,18 @@ static void drain_output_streams() {
       std::cerr << "cosim: output stream still has unread beats "
                 << kDrainCycleLimit << " cycles after kernel completion:";
 {% for arg in stream_out_args %}
-{% if mode == "hls" %}
-      if (dut->{{ arg.sig.write }}) std::cerr << " {{ arg.name }}";
-{% else %}
-      if (dut->{{ arg.sig.tvalid }}) std::cerr << " {{ arg.name }}";
-{% endif %}
+
+      if (dut->{{ arg.valid }}) std::cerr << " {{ arg.name }}";
+
 {% endfor %}
       std::cerr << " (host read fewer elements than the kernel wrote)"
                 << std::endl;
       exit(EXIT_FAILURE);
     }
 {% for arg in stream_out_args %}
-{% if mode == "hls" %}
-    if (dut->{{ arg.sig.write }}) idle_cycles = 0;
-{% else %}
-    if (dut->{{ arg.sig.tvalid }}) idle_cycles = 0;
-{% endif %}
+
+    if (dut->{{ arg.valid }}) idle_cycles = 0;
+
 {% endfor %}
   }
 }

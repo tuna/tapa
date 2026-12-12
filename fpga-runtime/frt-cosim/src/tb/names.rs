@@ -125,7 +125,8 @@ mod tests {
                 "DUT {module_name} must supply its own stream width"
             );
             assert!(
-                !dut.has_peek("stream_peek", &tapa_protocol::HlsPins::default()),
+                dut.peek("stream_peek", &tapa_protocol::HlsPins::default())
+                    .is_none(),
                 "DUT {module_name} must not inherit another module's peek ports"
             );
         }
