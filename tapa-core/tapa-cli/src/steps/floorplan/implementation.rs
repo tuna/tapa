@@ -296,11 +296,11 @@ fn package_candidate(
     match backend {
         PlBackend::Vitis { .. } => {
             log::info!("floorplan candidate [2/3]: packaging XO with Vivado");
-            let partition = crate::aie::partition(state)?;
+            let (_, projected) = crate::aie::split(state)?;
             package_prepared_vitis_rtl(
                 runner,
                 state,
-                partition.as_ref(),
+                projected.as_ref(),
                 &paths.rtl,
                 &paths.package.join(format!("{}.xo", state.graph.top)),
                 None,

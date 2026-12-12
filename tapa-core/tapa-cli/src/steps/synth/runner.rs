@@ -28,7 +28,7 @@ use super::SynthArgs;
 /// shells included) → RTL codegen.
 pub fn run_native(args: &SynthArgs, ctx: &CliContext, runner: &dyn ToolRunner) -> Result<()> {
     let mut state = work_io::load(&ctx.work_dir)?;
-    let mut partition = synth_partition(args, &state.graph)?;
+    let (mut partition, mut projected) = synth_partition(args, &state.graph)?;
     state.host_tasks = match &partition {
         Some(partition) => partition.host_tasks(&state.graph)?,
         None => Vec::new(),
@@ -68,7 +68,6 @@ pub fn run_native(args: &SynthArgs, ctx: &CliContext, runner: &dyn ToolRunner) -
         // A graph left from an earlier run must not be packed with this one.
         fs_err::remove_dir_all(&graph_dir)?;
     }
-    let mut projected = crate::aie::project_kernel(&state.graph, partition.as_ref())?;
     let kernel = projected.as_ref().unwrap_or(&state.graph);
     let aie_report = build
         .map(|p| build_aie(args, ctx, runner, &state.graph, kernel, p, clock_period))
@@ -94,7 +93,7 @@ pub fn run_native(args: &SynthArgs, ctx: &CliContext, runner: &dyn ToolRunner) -
         }
         return Ok(());
     }
-    let has_pl = !partition.as_ref().is_some_and(crate::aie::graph_only);
+    let has_pl = partition.is_none() || projected.is_some();
     let kernel = projected.as_mut().unwrap_or(&mut state.graph);
     if has_pl {
         build_pl(
@@ -129,9 +128,12 @@ pub fn run_native(args: &SynthArgs, ctx: &CliContext, runner: &dyn ToolRunner) -
     Ok(())
 }
 
-fn synth_partition(args: &SynthArgs, graph: &Graph) -> Result<Option<tapa_ir::AiePartition>> {
+fn synth_partition(
+    args: &SynthArgs,
+    graph: &Graph,
+) -> Result<(Option<tapa_ir::AiePartition>, Option<Graph>)> {
     let top_frames = crate::aie::top_frames(args.platform.as_deref());
-    let partition = tapa_ir::AiePartition::derive(graph, top_frames)?;
+    let (partition, projected) = tapa_ir::AiePartition::split(graph, top_frames)?;
     if args.aie_only && partition.is_none() {
         return Err(CliError::InvalidArg(
             "`--aie-only` requires an AI Engine partition, but the design has no AI Engine task"
@@ -145,7 +147,7 @@ fn synth_partition(args: &SynthArgs, graph: &Graph) -> Result<Option<tapa_ir::Ai
     }
     if let Some(partition) = &partition {
         crate::aie::warn_narrow_boundaries(partition);
-        if crate::aie::graph_only(partition) && args.skip_aie {
+        if projected.is_none() && args.skip_aie {
             return Err(CliError::InvalidArg(
                 "`--skip-aie` builds the PL half, but the top runs on the AI Engine and the \
                  design has none"
@@ -153,7 +155,7 @@ fn synth_partition(args: &SynthArgs, graph: &Graph) -> Result<Option<tapa_ir::Ai
             ));
         }
     }
-    Ok(partition)
+    Ok((partition, projected))
 }
 
 /// HLS, RTL and optional utilization operate on the same physical graph.
@@ -478,11 +480,10 @@ mod tests {
     }
 
     fn write_current_report(work: &Path, state: &WorkState, program_bytes: u64) {
-        let partition = tapa_ir::AiePartition::derive(&state.graph, tapa_ir::TopFrames::Gmio)
-            .expect("derive partition")
-            .expect("AIE partition");
-        let projected =
-            crate::aie::project_kernel(&state.graph, Some(&partition)).expect("kernel graph");
+        let (partition, projected) =
+            tapa_ir::AiePartition::split(&state.graph, tapa_ir::TopFrames::Gmio)
+                .expect("kernel graph");
+        let partition = partition.expect("AIE partition");
         let kernel = projected.as_ref().unwrap_or(&state.graph);
         let aie = AieReport {
             tiles_used: 1,

@@ -51,10 +51,10 @@ pub fn package(
     check_replaceable(&output)?;
     let state = work_io::load(&ctx.work_dir)?;
     // The simulators move a PL-less top's frames by GMIO.
-    let mut partition =
-        AiePartition::derive(&state.graph, tapa_ir::TopFrames::Gmio)?.ok_or_else(|| {
-            CliError::InvalidArg("`--aie-sim` needs an AI Engine task; the design has none".into())
-        })?;
+    let (partition, projected) = AiePartition::split(&state.graph, tapa_ir::TopFrames::Gmio)?;
+    let mut partition = partition.ok_or_else(|| {
+        CliError::InvalidArg("`--aie-sim` needs an AI Engine task; the design has none".into())
+    })?;
     let device = device(synth.platform.as_deref(), synth.part_num.as_deref())?;
     if synth.aie_place {
         let part = match &device {
@@ -67,7 +67,6 @@ pub fn package(
         tapa_floorplan::aie::place(&mut partition, &part)?;
     }
     // Before the build: it wipes `output` and takes minutes.
-    let projected = crate::aie::project_kernel(&state.graph, Some(&partition))?;
     let args = kernel_args(projected.as_ref().unwrap_or(&state.graph))?;
     let (plios, gmios) = host_streams(&partition, &args)?;
     let host_tasks = partition.host_tasks(&state.graph)?;

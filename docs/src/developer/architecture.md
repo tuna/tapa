@@ -179,8 +179,10 @@ top-level GMIO arguments shared by `tapa-cli` and `frt`. The graph renderer
 records host argument indices in the order its entry point reads parameters.
 The runtime writes `rtp.txt` in that same order.
 
-Before projecting a hybrid design, the compiler stores `host_tasks` in
-`tapa.json` for cosimulation or `manifest.json` for an AI Engine simulator.
+The compiler inlines mixed task bodies once to derive both the AI Engine
+partition and the physical PL kernel. It builds the host schedule from
+the original task graph and stores it as `host_tasks` in `tapa.json` for
+cosimulation or `manifest.json` for an AI Engine simulator.
 The plan starts with the top body and lists calls in source preorder. Each
 entry assigns a call to PL or AI Engine, or expands an upper body with a
 scope name and its direct call count. Each PL or AI Engine call lists

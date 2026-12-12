@@ -109,19 +109,12 @@ fn kernel_sources(
     Ok(sources)
 }
 
-/// Only a top running entirely on the AI Engine without host rings
-/// has no PL kernel. A ring still needs a PL shell to serve it.
-pub fn graph_only(partition: &AiePartition) -> bool {
-    partition.pl_less && !partition.has_rings()
-}
-
-/// Only a mixed or ring-backed design needs a physical graph separate
-/// from the task graph persisted by analysis.
-pub fn project_kernel(graph: &Graph, partition: Option<&AiePartition>) -> Result<Option<Graph>> {
-    Ok(partition
-        .filter(|p| !graph_only(p))
-        .map(|p| p.pl_projection(graph))
-        .transpose()?)
+/// Recreate the physical kernel and the partition that defines its ports.
+pub fn split(state: &tapa_ir::WorkState) -> Result<(Option<AiePartition>, Option<Graph>)> {
+    Ok(AiePartition::split(
+        &state.graph,
+        top_frames(state.flow.platform.as_deref()),
+    )?)
 }
 
 /// Each port of the kernel's top with the index of its first argument,

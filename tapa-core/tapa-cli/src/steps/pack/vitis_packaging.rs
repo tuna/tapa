@@ -12,7 +12,7 @@
 
 use camino::Utf8PathBuf;
 use std::path::Path;
-use tapa_ir::{AiePartition, ClockPeriod, Design, WorkState};
+use tapa_ir::{AiePartition, ClockPeriod, Design, Graph, WorkState};
 // Share the M-AXI suffix vocabulary with the other protocol readers.
 use tapa_protocol::{axi_subport_from_suffix, m_axi_suffixes, M_AXI_PREFIX};
 use tapa_xilinx::{
@@ -28,8 +28,8 @@ use super::kernel_xml_ports::{build_kernel_xml_ports, m_axi_param_block, ring_re
 use super::{enforce_xo_suffix, enforce_zip_suffix, PackArgs};
 
 pub(super) fn pack_vitis(args: &PackArgs, ctx: &CliContext, state: &WorkState) -> Result<()> {
-    let partition = crate::aie::partition(state)?;
-    if let Some(graph) = partition.as_ref().filter(|p| crate::aie::graph_only(p)) {
+    let (partition, projected) = crate::aie::split(state)?;
+    if let (Some(graph), None) = (&partition, &projected) {
         return pack_aie_zip(args, ctx, state, graph);
     }
     // Keep state validation ahead of custom-RTL overlays: malformed persisted
@@ -53,7 +53,7 @@ pub(super) fn pack_vitis(args: &PackArgs, ctx: &CliContext, state: &WorkState) -
 
     let xo = enforce_xo_suffix(args.output.as_ref());
     ctx.with_tool_runner(|runner| {
-        package_prepared_vitis_rtl(runner, state, partition.as_ref(), &hdl_dir, &xo, Some(work))?;
+        package_prepared_vitis_rtl(runner, state, projected.as_ref(), &hdl_dir, &xo, Some(work))?;
         if let Some(partition) = write_aie_sidecars(work, state, partition, &xo)? {
             let platform = state.flow.platform.as_deref().unwrap_or_default();
             write_aie_pl_control(
@@ -105,12 +105,12 @@ fn pack_aie_zip(
 pub fn package_prepared_vitis_rtl(
     runner: &dyn ToolRunner,
     state: &WorkState,
-    partition: Option<&AiePartition>,
+    projected: Option<&Graph>,
     rtl_dir: &Path,
     xo_path: &Path,
     report_work_dir: Option<&Path>,
 ) -> Result<Utf8PathBuf> {
-    let inputs = prepare_package_inputs(state, partition, rtl_dir, xo_path, report_work_dir)?;
+    let inputs = prepare_package_inputs(state, projected, rtl_dir, xo_path, report_work_dir)?;
     Ok(xilinx_pack_xo(runner, &inputs)?)
 }
 
@@ -162,8 +162,8 @@ pub fn package_prepared_slash_zip(
 
     let staging = tempfile::tempdir()?;
     let unused_xo = staging.path().join("unused.xo");
-    let partition = crate::aie::partition(&state)?;
-    let inputs = prepare_package_inputs(&state, partition.as_ref(), rtl_dir, &unused_xo, None)?;
+    let (_, projected) = crate::aie::split(&state)?;
+    let inputs = prepare_package_inputs(&state, projected.as_ref(), rtl_dir, &unused_xo, None)?;
     let hls_data = emit_slash_hls_data(&inputs.kernel_xml)?;
     let kernel_xml = emit_kernel_xml(&inputs.kernel_xml)?;
     let ip_dir = staging.path().join("impl/ip");
@@ -209,13 +209,12 @@ fn validate_slash_top(state: &WorkState) -> Result<()> {
 
 fn prepare_package_inputs(
     state: &WorkState,
-    partition: Option<&AiePartition>,
+    projected: Option<&Graph>,
     rtl_dir: &Path,
     output_path: &Path,
     report_work_dir: Option<&Path>,
 ) -> Result<PackageXoInputs> {
-    let projected = crate::aie::project_kernel(&state.graph, partition)?;
-    let design = projected.as_ref().unwrap_or(&state.graph);
+    let design = projected.unwrap_or(&state.graph);
     let flow = &state.flow;
     let top_task = resolve_top_task(design)?;
     let state_root = report_work_dir

@@ -392,6 +392,29 @@ impl AiePartition {
     /// The AI Engine partition of `graph`, or `None` when no task is on the
     /// AI Engine.
     pub fn derive(graph: &TaskGraph, top_frames: TopFrames) -> Result<Option<Self>, AieError> {
+        Ok(Self::build(graph, top_frames)?.map(|(aie, _)| aie))
+    }
+
+    /// Split a design for synthesis, packaging or simulation. Only a mixed
+    /// design or a ring shell needs a physical PL graph distinct from the
+    /// source. Reuse the hierarchy already inlined to find the crossings.
+    pub fn split(
+        graph: &TaskGraph,
+        top_frames: TopFrames,
+    ) -> Result<(Option<Self>, Option<TaskGraph>), AieError> {
+        let Some((aie, projected)) = Self::build(graph, top_frames)? else {
+            return Ok((None, None));
+        };
+        let pl = (!aie.graph_only())
+            .then(|| aie.project(projected.into_owned()))
+            .transpose()?;
+        Ok((Some(aie), pl))
+    }
+
+    fn build(
+        graph: &TaskGraph,
+        top_frames: TopFrames,
+    ) -> Result<Option<(Self, Cow<'_, TaskGraph>)>, AieError> {
         if !graph
             .tasks
             .values()
@@ -427,7 +450,7 @@ impl AiePartition {
         partition.assign_plio_widths(graph, &projected, &builder.declarations)?;
         partition.check_top_frames(&graph.top)?;
         partition.mark_cycles(&projected, top);
-        Ok(Some(partition))
+        Ok(Some((partition, projected)))
     }
 
     /// The source-order schedule used by both hybrid cosimulation and the
@@ -552,6 +575,12 @@ impl AiePartition {
         self.streams.iter().any(|stream| stream.ring.is_some())
     }
 
+    /// Only a top on the AI Engine without host rings has no PL kernel.
+    #[must_use]
+    pub fn graph_only(&self) -> bool {
+        self.pl_less && !self.has_rings()
+    }
+
     /// The PL half of `graph`, the design `tapa synth` builds as RTL: the AI
     /// Engine tasks and their instances are gone, a net the top declares is
     /// gone, and every PLIO becomes a top-level stream port of the top task,
@@ -561,15 +590,18 @@ impl AiePartition {
     /// carry the `s_axi_control` interface, and a stream-only top packages
     /// as `ap_ctrl_none`, which XRT can neither start nor wait on.
     pub fn pl_projection(&self, graph: &TaskGraph) -> Result<TaskGraph, AieError> {
-        let mut pl = by_fabric(graph, &expansion(graph)?.mixed)?.into_owned();
+        self.project(by_fabric(graph, &expansion(graph)?.mixed)?.into_owned())
+    }
+
+    fn project(&self, mut pl: TaskGraph) -> Result<TaskGraph, AieError> {
         // A PL-less top with rings is itself the PL kernel: its HLS stub, a
         // shell around the rings (see `TopFrames::Rings`).
         let rings = self.has_rings();
         let mut top = pl
             .tasks
-            .remove(&graph.top)
+            .remove(&pl.top)
             .filter(|task| rings || task.synth != SynthTarget::Aie)
-            .ok_or_else(|| AieError(format!("the task graph has no task `{}`", graph.top)))?;
+            .ok_or_else(|| AieError(format!("the task graph has no task `{}`", pl.top)))?;
         top.tasks.retain(|child, _| {
             pl.tasks
                 .get(child)
@@ -642,19 +674,19 @@ impl AiePartition {
                  hybrid top needs at least one scalar or memory-mapped argument so Vitis \
                  emits `ap_ctrl_hs` and XRT can start and wait on the PL kernel, not the \
                  `ap_ctrl_none` of a free-running one",
-                graph.top
+                pl.top
             )));
         }
-        if let Some((_, port)) = PortDeclarations::default().add(&graph.top, &top) {
+        if let Some((_, port)) = PortDeclarations::default().add(&pl.top, &top) {
             return Err(AieError(format!(
                 "the PL projection of `{}` declares port `{}` twice",
-                graph.top, port.name
+                pl.top, port.name
             )));
         }
         // PLIOs and generated movers add ports beyond the source signature.
         crate::port::checked_kernel_arg_count(&top.ports, pl.target).map_err(AieError)?;
         pl.tasks.retain(|_, task| task.synth != SynthTarget::Aie);
-        pl.tasks.insert(graph.top.clone(), top);
+        pl.tasks.insert(pl.top.clone(), top);
         Ok(pl)
     }
 

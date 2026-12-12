@@ -343,7 +343,7 @@ fn plan_aie_link(
 ) -> Result<LinkPlan> {
     if !crate::aie::partition(state)?
         .as_ref()
-        .is_some_and(crate::aie::graph_only)
+        .is_some_and(tapa_ir::AiePartition::graph_only)
     {
         return Err(CliError::InvalidArg(format!(
             "`{}` is a Vitis package of a top that is not on the AI Engine; link its `.xo`",
