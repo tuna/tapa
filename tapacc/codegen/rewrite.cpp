@@ -27,7 +27,6 @@
 #include "frontend/build_program.h"
 #include "frontend/diag.h"
 #include "frontend/discover.h"
-#include "frontend/ports.h"
 
 namespace tapa::cc {
 
@@ -371,29 +370,6 @@ void ReportLeakedAttrs(llvm::StringRef code, llvm::StringRef file,
 
 namespace {
 
-// The definition in the source a template-specialization task's body comes
-// from: the primary-template pattern of an implicit specialization, or an
-// explicit specialization itself, which is a task body of its own; nullptr
-// for any other task.
-const clang::FunctionDecl* SpecPrimary(const TaskModel& model) {
-  if (!model.is_template_spec || model.def == nullptr) return nullptr;
-  if (model.def->getTemplateSpecializationKind() ==
-      clang::TSK_ExplicitSpecialization) {
-    return model.def->getCanonicalDecl();
-  }
-  if (const clang::FunctionDecl* pattern =
-          model.def->getTemplateInstantiationPattern()) {
-    return pattern->getCanonicalDecl();
-  }
-  // A TU that never instantiates the task resolves its model to the primary
-  // template itself (see ProgramBuilder::TuView): the pattern is already in
-  // hand, and the shared header defining it must take the same guard there
-  // as in the instantiating TU.
-  return model.def->getDescribedFunctionTemplate() != nullptr
-             ? model.def->getCanonicalDecl()
-             : nullptr;
-}
-
 const Backend& BackendFor(SynthTarget target, const Backends& backends) {
   switch (target) {
     case SynthTarget::kXilinxHls:
@@ -549,14 +525,6 @@ void RewriteTreeFiles(const Program& program, SynthTarget default_target,
   EditSink& edits = session.edits();
   const Backend& shared = BackendFor(default_target, backends);
 
-  std::map<const clang::FunctionDecl*, std::vector<const TaskModel*>> specs;
-  for (const auto& [name, model] : program.tasks) {
-    (void)name;
-    if (const clang::FunctionDecl* primary = SpecPrimary(model)) {
-      specs[primary].push_back(&model);
-    }
-  }
-
   // The stub branch is the spelled signature text (CaptureStub). A
   // definition whose signature is macro-owned -- the whole definition spelled
   // by one invocation, not merely its body, which the splice machinery
@@ -615,23 +583,22 @@ void RewriteTreeFiles(const Program& program, SynthTarget default_target,
   std::map<clang::SourceLocation, std::vector<const clang::FunctionDecl*>>
       mixed_helpers;
 
-  using MixedVariant = std::pair<TaskModel, std::vector<std::string>>;
-  const auto guard_mixed_task = [&](const std::vector<MixedVariant>& variants) {
-    const auto& task = variants.front().first;
-    const auto definition = DefinitionRange(task.def, edits);
-    if (reject_macro_owned_definition(definition, task.name)) return;
+  const auto guard_mixed_task = [&](TaskModel model, const auto& variants) {
+    const auto definition = DefinitionRange(model.def, edits);
+    if (reject_macro_owned_definition(definition, model.name)) return;
     GuardVariants(
         session, attrs, definition, variants,
-        [&](const TaskModel& model, EditSink& sink) {
-          const auto& backend = BackendFor(model.target, backends);
+        [&](SynthTarget target, EditSink& sink) {
+          model.target = target;
+          const auto& backend = BackendFor(target, backends);
           CleanSignature(model.def, sink, &model);
-          if (model.name == program.top && model.target != SynthTarget::kAie) {
+          if (model.name == program.top && target != SynthTarget::kAie) {
             backend.RewritePlKernel(model, sink);
           } else {
             rewrite_task(model, backend, sink);
           }
         },
-        &task);
+        &model);
   };
 
   // Own the whole redeclaration chain once, including in a TU that
@@ -656,10 +623,11 @@ void RewriteTreeFiles(const Program& program, SynthTarget default_target,
       // definition, and the PL kernel carrying those arguments where only
       // PL drives the graph (see PlKernelGuardDefine); which one a platform
       // builds is synth's choice.
-      TaskModel pl = model;
-      pl.target = default_target;
-      guard_mixed_task({{model, {TaskGuardDefine(model.name)}},
-                        {pl, {PlKernelGuardDefine(model.name)}}});
+      using Variant = std::pair<SynthTarget, std::vector<std::string>>;
+      guard_mixed_task(
+          model, std::vector<Variant>{
+                     {model.target, {TaskGuardDefine(model.name)}},
+                     {default_target, {PlKernelGuardDefine(model.name)}}});
       continue;
     }
     guard_definition(model, {TaskGuardDefine(model.name)});
@@ -670,56 +638,29 @@ void RewriteTreeFiles(const Program& program, SynthTarget default_target,
   for (const auto* func : program.file_funcs) {
     const auto* canonical = func->getCanonicalDecl();
     if (plain_tasks.count(canonical)) continue;
-    const auto spec = specs.find(canonical);
-    // A primary template selected by a specialization keeps its signature.
-    if (const auto other = program.other_uppers.find(canonical);
-        spec == specs.end() && other != program.other_uppers.end()) {
-      const auto& model = other->second;
-      if (func == model.def) {
+    if (const auto it = program.definitions.find(canonical);
+        it != program.definitions.end()) {
+      const auto& [model, variants] = it->second;
+      if (variants.empty() && func == model.def) {
         edits.Describe("unreachable task '" + func->getNameAsString() + "'");
         shared.RewriteSignature(model, /*is_top=*/false, edits);
       }
-      CleanSignature(func, edits, &model);
-      if (func->isThisDeclarationADefinition())
-        shared.StripOtherTask(func, edits);
-      continue;
-    }
-    if (!func->isThisDeclarationADefinition()) {
-      CleanSignature(func, edits);
-      continue;
-    }
-    if (spec != specs.end() &&
-        spec->second.front()->level == TaskLevel::kUpper) {
-      // An explicitly specialized upper task: its wrapper is the whole
-      // shell, so the specialization keeps its signature -- one rewritten
-      // would specialize nothing -- and gives up its body.
-      edits.Describe("upper task '" + spec->second.front()->name + "'");
-      CleanSignature(func, edits);
-      shared.StripOtherTask(func, edits);
-    } else if (spec != specs.end()) {
-      std::map<SynthTarget, std::vector<const TaskModel*>> by_target;
-      for (const TaskModel* model : spec->second) {
-        by_target[model->target].push_back(model);
-      }
-      std::vector<MixedVariant> variants;
-      for (const auto& [target, models] : by_target) {
-        TaskModel primary = *models.front();
-        primary.def = func;
-        // A template pattern can have a different arity and dependent
-        // parameter types. Only its wrapper uses the concrete ports.
-        if (func->getDescribedFunctionTemplate())
-          primary.parameters = TaskParameters(func);
-        std::vector<std::string> defines;
-        for (const auto* model : models) {
-          defines.push_back(TaskGuardDefine(model->name));
-        }
-        variants.emplace_back(std::move(primary), std::move(defines));
-      }
-      if (variants.size() == 1) {
-        guard_definition(variants.front().first, variants.front().second);
+      if (!func->isThisDeclarationADefinition() ||
+          model.level == TaskLevel::kUpper) {
+        // An upper specialization keeps its portable signature. Its
+        // wrapper is the entire shell.
+        if (!variants.empty() && func->isThisDeclarationADefinition())
+          edits.Describe("upper task '" + model.name + "'");
+        CleanSignature(func, edits, variants.empty() ? &model : nullptr);
+        if (func->isThisDeclarationADefinition())
+          shared.StripOtherTask(func, edits);
+      } else if (variants.size() == 1) {
+        guard_definition(model, variants.begin()->second);
       } else {
-        guard_mixed_task(variants);
+        guard_mixed_task(model, variants);
       }
+    } else if (!func->isThisDeclarationADefinition()) {
+      CleanSignature(func, edits);
     } else if (guards.size() > 1) {
       const auto begin =
           edits.getSourceMgr().getExpansionLoc(func->getBeginLoc());

@@ -198,7 +198,6 @@ cc_library(
         "//tapacc/frontend:build_program",
         "//tapacc/frontend:diag",
         "//tapacc/frontend:discover",
-        "//tapacc/frontend:ports",
         "//tapacc/frontend:program",
         CLANG_TOOLING,
     ],

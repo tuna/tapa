@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <queue>
 #include <set>
+#include <tuple>
 
 #include "clang/AST/Mangle.h"
 #include "clang/Basic/SourceManager.h"
@@ -886,7 +887,7 @@ Program ProgramBuilder::ViewFor(clang::ASTContext& ctx,
     if (def == defs_.end() || !def->second.front().task_shaped ||
         tasks_.count(key))
       continue;
-    auto& model = view.other_uppers[func->getCanonicalDecl()];
+    auto& model = view.definitions[func->getCanonicalDecl()].signature;
     model.def = func;
     model.level = TaskLevel::kUpper;
     model.parameters = def->second.front().parameters;
@@ -905,14 +906,13 @@ Program ProgramBuilder::ViewFor(clang::ASTContext& ctx,
       if (graph.target != SynthTarget::kAie || graph.HasPlKernelVariant())
         view.helper_guards.try_emplace(default_target_);
     }
-    // This TU's best decl for the task: the definition when it is visible
-    // here, else a visible redeclaration (the shared header announcing a
-    // task another TU defines). A template specialization is only declared
-    // by its point of instantiation, so a TU that never instantiates it
-    // resolves through the primary template instead: the shared header
-    // defining that pattern must carry the same task guard in every TU
-    // that includes it.
-    const clang::FunctionDecl* def = nullptr;
+    // An implicit specialization shares its source body with the primary,
+    // even in a TU that never instantiates it. An explicit specialization
+    // owns its body and its declarations.
+    const auto pattern = task.source->primary_key.empty()
+                             ? visible.end()
+                             : visible.find(task.source->primary_key);
+    const auto* def = pattern == visible.end() ? nullptr : pattern->second;
     if (auto visible_it = visible.find(key); visible_it != visible.end()) {
       def = visible_it->second;
       // Only the definition needs the payload layout. Wherever visible,
@@ -930,11 +930,6 @@ Program ProgramBuilder::ViewFor(clang::ASTContext& ctx,
               << formal.name << graph.name << std::to_string(bits)
               << task.source->loc << std::to_string(formal.stream_width);
       }
-    } else if (graph.is_template_spec && !task.source->primary_key.empty()) {
-      if (auto primary_it = visible.find(task.source->primary_key);
-          primary_it != visible.end()) {
-        def = primary_it->second;
-      }
     }
     if (def == nullptr) continue;
     TaskModel model;
@@ -945,6 +940,28 @@ Program ProgramBuilder::ViewFor(clang::ASTContext& ctx,
     model.level = graph.level;
     model.target = graph.target;
     model.parameters = graph.parameters;
+    if (graph.is_template_spec) {
+      const auto* written = pattern == visible.end() ? def : pattern->second;
+      auto& [signature, guards] = view.definitions[written->getCanonicalDecl()];
+      if (guards.empty()) {
+        signature = model;
+        signature.def = written;
+        // Bind the pattern once to the names and unexpanded packs in
+        // this TU. Only its wrapper uses the concrete parameter list.
+        if (pattern != visible.end())
+          signature.parameters = TaskParameters(written);
+      } else if (std::tie(model.target, model.name) <
+                 std::tie(signature.target, signature.name)) {
+        // Diagnostics use the first backend's first task.
+        signature.target = model.target;
+        signature.name = model.name;
+        signature.readable_name = model.readable_name;
+      }
+      // A collision can give a specialization a name unlike its key.
+      auto& group = guards[model.target];
+      const auto guard = TaskGuardDefine(model.name);
+      group.insert(std::lower_bound(group.begin(), group.end(), guard), guard);
+    }
     // The mangled wrapper is spliced after its invoker's definition; a TU
     // holding only the invoker's declaration must not splice anything into
     // it, or the header holding that declaration would render differently

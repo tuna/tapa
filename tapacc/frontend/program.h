@@ -205,9 +205,14 @@ struct Program {
   // Linked helper definitions without a body spelling of their own.
   std::vector<const clang::FunctionDecl*> instantiated;
   std::map<std::string, TaskModel> tasks;
-  // These upper signatures are rewritten even in a TU that sees only
-  // their declarations. They have no instances or hardware guard.
-  std::map<const clang::FunctionDecl*, TaskModel> other_uppers;
+  // The signature written in the source can serve many instantiations.
+  // A primary template has one body per backend. Unselected uppers
+  // need the same signature in each TU but no hardware guard.
+  struct Definition {
+    TaskModel signature;
+    std::map<SynthTarget, std::vector<std::string>> guards;
+  };
+  std::map<const clang::FunctionDecl*, Definition> definitions;
   // Helpers can live in a TU that cannot see the tasks that call them.
   // One guard set per backend in the graph. An empty set denotes the
   // fallback backend, including generated movers and a top's PL variant.
