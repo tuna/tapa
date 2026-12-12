@@ -14,7 +14,10 @@ use std::collections::{BTreeMap, HashMap};
 const PLACEHOLDER_BUFFER_BYTES: usize = 1;
 const BUFFER_STRIDE: u64 = 0x1000_0000;
 
+#[derive(Default)]
 pub struct CosimContext {
+    /// Host scalar bytes keyed by the kernel's argument IDs.
+    pub scalars: HashMap<u32, Vec<u8>>,
     pub buffers: HashMap<String, MmapSegment>,
     pub streams: HashMap<String, SharedMemoryQueue>,
     pub stream_bindings: BTreeMap<String, StreamEntry>,
@@ -27,9 +30,7 @@ impl CosimContext {
     /// Reopen only buffers for resume. The caller separately validates the
     /// config's stream attachments against the kernel spec.
     pub fn open_from_config(spec: &KernelSpec, config: &serde_json::Value) -> Result<Self> {
-        let mut buffers = HashMap::new();
-        let mut base_addresses = HashMap::new();
-
+        let mut ctx = Self::default();
         for arg in &spec.args {
             if let ArgKind::Mmap { .. } = &arg.kind {
                 let entry =
@@ -40,36 +41,25 @@ impl CosimContext {
                         )
                     })?;
                 let seg = MmapSegment::open(&entry.path)?;
-                buffers.insert(arg.name.clone(), seg);
-                base_addresses.insert(arg.name.clone(), entry.base_addr);
+                ctx.buffers.insert(arg.name.clone(), seg);
+                ctx.base_addresses.insert(arg.name.clone(), entry.base_addr);
             }
         }
 
-        let mut ctx = Self {
-            buffers,
-            streams: HashMap::new(),
-            stream_bindings: BTreeMap::new(),
-            base_addresses,
-            control: None,
-        };
         ctx.place_buffers(spec, true)?;
         Ok(ctx)
     }
 
     pub fn new(spec: &KernelSpec) -> Result<Self> {
-        let mut buffers = HashMap::new();
-        let mut streams = HashMap::new();
-        let mut stream_bindings = BTreeMap::new();
-        let mut base_addresses = HashMap::new();
-
+        let mut ctx = Self::default();
         let mut mmap_idx = 1u64;
         for arg in &spec.args {
             match &arg.kind {
                 ArgKind::Mmap { .. } => {
                     let seg = MmapSegment::create(&arg.name, PLACEHOLDER_BUFFER_BYTES)?;
                     let base = mmap_idx * BUFFER_STRIDE;
-                    buffers.insert(arg.name.clone(), seg);
-                    base_addresses.insert(arg.name.clone(), base);
+                    ctx.buffers.insert(arg.name.clone(), seg);
+                    ctx.base_addresses.insert(arg.name.clone(), base);
                     mmap_idx += 1;
                 }
                 ArgKind::Stream { width, depth, .. } => {
@@ -83,7 +73,7 @@ impl CosimContext {
                         matches!(task, tapa_ir::HostTask::Aie { streams, .. }
                             if streams.iter().flatten().any(|name| name == &arg.name))
                     });
-                    stream_bindings.insert(
+                    ctx.stream_bindings.insert(
                         arg.name.clone(),
                         StreamEntry {
                             dpi_width_bytes: q.width(),
@@ -91,24 +81,16 @@ impl CosimContext {
                             plio,
                         },
                     );
-                    streams.insert(arg.name.clone(), q);
+                    ctx.streams.insert(arg.name.clone(), q);
                 }
                 ArgKind::Scalar { .. } => {}
             }
         }
 
-        let control = if spec.rings.is_empty() {
-            None
-        } else {
-            Some(std::sync::Arc::new(Control::create()?))
-        };
-        Ok(Self {
-            buffers,
-            streams,
-            stream_bindings,
-            base_addresses,
-            control,
-        })
+        if !spec.rings.is_empty() {
+            ctx.control = Some(std::sync::Arc::new(Control::create()?));
+        }
+        Ok(ctx)
     }
 
     /// Settle the address map after hosts and rings bind their segments,

@@ -78,7 +78,6 @@ pub struct CosimDevice {
     setup_only: bool,
     resume_from_post_sim: bool,
     timeout_seconds: Option<u64>,
-    scalars: HashMap<u32, Vec<u8>>,
     pending_buffers: HashMap<String, HostBuffer>,
     simulation_state: SimulationState,
     readback_scheduled: bool,
@@ -145,7 +144,6 @@ impl CosimDevice {
             setup_only: opts.setup_only,
             resume_from_post_sim: opts.resume_from_post_sim,
             timeout_seconds: opts.timeout_seconds,
-            scalars: HashMap::new(),
             pending_buffers: HashMap::new(),
             simulation_state: SimulationState::Idle,
             readback_scheduled: false,
@@ -514,7 +512,7 @@ fn dpi_library_name(variant: &str) -> String {
 
 impl Device for CosimDevice {
     fn set_scalar_arg(&mut self, index: u32, value: &[u8]) -> Result<()> {
-        bind_scalar(&self.spec.args, &mut self.scalars, index, value)
+        bind_scalar(&self.spec.args, &mut self.ctx.scalars, index, value)
     }
 
     fn set_buffer_arg(&mut self, index: u32, host: HostBuffer) -> Result<()> {
@@ -639,7 +637,7 @@ impl Device for CosimDevice {
         }
         self.ctx.prepare_buffers(&self.spec)?;
         self.runner
-            .prepare(&self.spec, &self.ctx, &self.scalars, self.tb_dir.path())?;
+            .prepare(&self.spec, &self.ctx, self.tb_dir.path())?;
         if self.setup_only {
             let config_path = self.tb_dir.path().join("dpi_config.json");
             std::fs::write(&config_path, self.ctx.dpi_config_json())?;
@@ -741,7 +739,6 @@ mod tests {
             &self,
             _spec: &KernelSpec,
             _ctx: &CosimContext,
-            _scalar_values: &HashMap<u32, Vec<u8>>,
             _tb_dir: &Path,
         ) -> frt_cosim::error::Result<()> {
             Ok(())
@@ -784,7 +781,6 @@ mod tests {
             setup_only: false,
             resume_from_post_sim: false,
             timeout_seconds: None,
-            scalars: HashMap::new(),
             pending_buffers: HashMap::new(),
             simulation_state: SimulationState::Idle,
             readback_scheduled: false,
@@ -1312,13 +1308,7 @@ mod tests {
         ];
         // `CosimContext::open_from_config` builds no streams in resume mode;
         // mirror that without allocating real shm queues.
-        dev.ctx = CosimContext {
-            buffers: HashMap::new(),
-            streams: HashMap::new(),
-            stream_bindings: std::collections::BTreeMap::new(),
-            base_addresses: HashMap::new(),
-            control: None,
-        };
+        dev.ctx = CosimContext::default();
         dev.resume_from_post_sim = true;
         dev
     }
@@ -1359,7 +1349,7 @@ mod tests {
         let mut dev = make_resume_stream_test_device();
         dev.set_scalar_arg(1, &[9]).expect_err("stream as scalar");
         dev.set_scalar_arg(7, &[7]).expect("sparse scalar ID");
-        assert_eq!(dev.scalars, HashMap::from([(7, vec![7])]));
+        assert_eq!(dev.ctx.scalars, HashMap::from([(7, vec![7])]));
         dev.set_stream_arg(1, "/dev/shm/host_s_in")
             .expect("declared and recorded stream binds as a resume no-op");
         dev.set_stream_arg(2, "/dev/shm/host_s_out")

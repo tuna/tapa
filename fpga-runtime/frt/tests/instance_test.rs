@@ -654,7 +654,6 @@ fn cosim_aligned_narrow_incr_bursts_use_requested_bytes_and_bus_lanes() {
         .into_iter()
         .flat_map(u32::to_le_bytes)
         .collect::<Vec<_>>();
-    let scalars = HashMap::new();
     let mut failures = Vec::new();
     for xsim in [false, true] {
         let mut ctx = CosimContext::new(&spec).expect("cosim context");
@@ -677,7 +676,7 @@ fn cosim_aligned_narrow_incr_bursts_use_requested_bytes_and_bus_lanes() {
                 &spec,
                 &dpi,
                 &ctx.base_addresses,
-                &scalars,
+                &ctx.scalars,
                 "",
                 XsimOptions::default(),
             )
@@ -701,7 +700,7 @@ fn cosim_aligned_narrow_incr_bursts_use_requested_bytes_and_bus_lanes() {
             let runner = VerilatorRunner { dpi_lib: dpi };
             let tmp = tempfile::tempdir().expect("Verilator work directory");
             runner
-                .prepare(&spec, &ctx, &scalars, tmp.path())
+                .prepare(&spec, &ctx, tmp.path())
                 .expect("prepare Verilator");
             let mut child = runner
                 .spawn(&spec, &ctx, tmp.path())

@@ -86,14 +86,8 @@ fn verilator_root_from_layout(verilator_bin: &Path) -> Option<PathBuf> {
 }
 
 impl SimRunner for VerilatorRunner {
-    fn prepare(
-        &self,
-        spec: &KernelSpec,
-        ctx: &CosimContext,
-        scalar_values: &HashMap<u32, Vec<u8>>,
-        tb_dir: &Path,
-    ) -> Result<()> {
-        let generator = VerilatorTbGenerator::new(spec, &ctx.base_addresses, scalar_values);
+    fn prepare(&self, spec: &KernelSpec, ctx: &CosimContext, tb_dir: &Path) -> Result<()> {
+        let generator = VerilatorTbGenerator::new(spec, &ctx.base_addresses, &ctx.scalars);
         std::fs::write(tb_dir.join("tb.cpp"), generator.render_tb()?)?;
         let rtl_dir = tb_dir.join("rtl");
         std::fs::create_dir_all(&rtl_dir)?;

@@ -3,7 +3,6 @@ use crate::context::CosimContext;
 use crate::error::{CosimError, Result};
 use crate::metadata::KernelSpec;
 use crate::tb::xsim::{XsimOptions, XsimTbGenerator};
-use std::collections::HashMap;
 use std::io::Read as _;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -17,13 +16,7 @@ pub struct XsimRunner {
 }
 
 impl SimRunner for XsimRunner {
-    fn prepare(
-        &self,
-        spec: &KernelSpec,
-        ctx: &CosimContext,
-        scalar_values: &HashMap<u32, Vec<u8>>,
-        tb_dir: &Path,
-    ) -> Result<()> {
+    fn prepare(&self, spec: &KernelSpec, ctx: &CosimContext, tb_dir: &Path) -> Result<()> {
         let part = self
             .part_num_override
             .as_deref()
@@ -34,7 +27,7 @@ impl SimRunner for XsimRunner {
             spec,
             &self.dpi_lib,
             &ctx.base_addresses,
-            scalar_values,
+            &ctx.scalars,
             part,
             self.options,
         );
