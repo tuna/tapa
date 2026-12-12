@@ -316,16 +316,21 @@ impl Port {
     /// transfers a whole number of beats per element, with no padding.
     #[must_use]
     pub fn plio_axis_width(&self) -> Option<u32> {
-        self.aie_plio.map(|limit| plio_beat(self.width, limit))
+        self.aie_plio
+            .map(|limit| plio_beat(u64::from(self.width), limit))
     }
 }
 
+fn word_bits(words: u32) -> u64 {
+    u64::from(words) * u64::from(u32::BITS)
+}
+
 /// The widest whole-word beat dividing both an element and the PLIO.
-fn plio_beat(bits: u32, limit: u32) -> u32 {
+fn plio_beat(bits: u64, limit: u32) -> u32 {
     PLIO_WIDTHS
         .into_iter()
         .rev()
-        .find(|&w| w <= limit && bits.is_multiple_of(w))
+        .find(|&w| w <= limit && bits.is_multiple_of(u64::from(w)))
         .expect("PLIOs carry whole 32-bit words")
 }
 
@@ -338,7 +343,7 @@ impl AieStreamKind {
     fn plio(input: bool, words: u32) -> Self {
         Self::Plio {
             input,
-            width: plio_beat(words * u32::BITS, MAX_PLIO_BITS),
+            width: plio_beat(word_bits(words), MAX_PLIO_BITS),
         }
     }
 
@@ -350,13 +355,19 @@ impl AieStreamKind {
 }
 
 impl AieStream {
+    /// The full element width, even for a supplied word count too large for a PL port.
+    #[must_use]
+    pub fn element_bits(&self) -> u64 {
+        word_bits(self.words)
+    }
+
     /// Bits in each beat at the PL kernel, if this is a PLIO.
     #[must_use]
     pub fn plio_axis_width(&self) -> Option<u32> {
         let AieStreamKind::Plio { width, .. } = self.kind else {
             return None;
         };
-        Some(plio_beat(self.words * u32::BITS, width))
+        Some(plio_beat(self.element_bits(), width))
     }
 
     /// A stream argument of a PL-less top, excluding an output's count.
@@ -613,29 +624,44 @@ impl AiePartition {
         if rings {
             top.synth = SynthTarget::Hls;
             top.defines = std::mem::take(&mut top.pl_kernel_defines);
-            // The PL shell has one address per lane. Different lanes may
-            // reach leaves with different frame lengths.
+            // Assign the shell's arguments in declaration order. Ring lanes
+            // can reach different leaf frames, even in the same array.
+            let frames: BTreeMap<_, _> = self
+                .streams
+                .iter()
+                .filter(|s| s.ring == Some(RingPlio::Frames))
+                .map(|s| (s.fifo.as_str(), s.frame))
+                .collect();
             for port in std::mem::take(&mut top.ports) {
-                if port.stream_channels().is_none() {
-                    top.ports.push(port);
-                    continue;
-                }
-                if port.ring.is_none() {
+                let array = port.stream_channels().is_some();
+                if array && port.ring.is_none() {
                     return Err(AieError(format!(
                         "stream array `{}` has no ring slots; re-run `tapa analyze`",
                         port.name
                     )));
                 }
-                top.ports.extend(port.stream_names().map(|name| Port {
-                    name: name.into_owned(),
-                    cat: if port.cat.is_input_stream() {
-                        ArgCategory::Istream
-                    } else {
-                        ArgCategory::Ostream
-                    },
-                    chan_count: None,
-                    ..port.clone()
-                }));
+                for name in port.stream_names() {
+                    let mut lane = port.clone();
+                    if let Some(&frame) = frames.get(name.as_ref()) {
+                        lane.frame = frame;
+                        // Only the adapter's data port is wired to the PLIO.
+                        lane.aie_plio = None;
+                    } else if array {
+                        return Err(AieError(format!(
+                            "stream lane `{name}` has no ring binding"
+                        )));
+                    }
+                    if array {
+                        lane.name = name.into_owned();
+                        lane.cat = if port.cat.is_input_stream() {
+                            ArgCategory::Istream
+                        } else {
+                            ArgCategory::Ostream
+                        };
+                        lane.chan_count = None;
+                    }
+                    top.ports.push(lane);
+                }
             }
         }
         // Only the top's own nets disappear here. A nested net may
@@ -694,78 +720,65 @@ impl AiePartition {
         Ok(pl)
     }
 
-    /// The PL kernel exposes an AXIS port for each PLIO. A ring's
-    /// original top argument also records the leaf frame it moves.
+    /// Resolve each PLIO while both sides of every FIFO are still visible.
+    /// The PL kernel exposes one AXIS port per crossing.
     fn project_plios(&self, pl: &TaskGraph, top: &mut Task) -> Result<(), AieError> {
-        // Capture only the PL side's element type before rewriting each FIFO.
         let mut ports = PortDeclarations::of_tasks(&pl.tasks);
         ports.add(&pl.top, top);
         let fifos = ports.logical_fifos(pl, &pl.top, top);
-        let plios: Vec<_> = self
-            .streams
-            .iter()
-            .filter_map(|stream| {
-                let AieStreamKind::Plio { input, width } = stream.kind else {
-                    return None;
-                };
-                let port = fifos
-                    .get(stream.fifo.as_str())
-                    .and_then(|fifo| if input { fifo.producer } else { fifo.consumer })
-                    .and_then(|end| end.binding?.port)
-                    .map(|p| (p.ctype.clone(), p.width));
-                Some((stream, input, width, port))
-            })
-            .collect();
-        for (stream, input, width, port) in plios {
+        let mut plios = Vec::new();
+        for stream in &self.streams {
+            let AieStreamKind::Plio { input, width } = stream.kind else {
+                continue;
+            };
             let (name, ctype, bits) = if let Some(role) = stream.ring {
-                top.fifos.remove(&stream.fifo);
-                let arg = top
-                    .ports
-                    .iter_mut()
-                    .find(|p| p.name == stream.fifo)
-                    .ok_or_else(|| {
-                        AieError(format!("the top has no argument `{}`", stream.fifo))
-                    })?;
+                let arg = ports.exact(&pl.top, &stream.fifo).ok_or_else(|| {
+                    AieError(format!("the top has no argument `{}`", stream.fifo))
+                })?;
                 match role {
-                    RingPlio::Frames => {
-                        arg.frame = stream.frame;
-                        // Only the adapter's data port is wired to the PLIO.
-                        arg.aie_plio = None;
-                        (&stream.name, arg.ctype.clone(), arg.width)
-                    }
+                    RingPlio::Frames => (&stream.name, arg.ctype.clone(), arg.width),
                     RingPlio::Count => (&stream.name, "uint32_t".to_string(), 32),
                 }
             } else {
-                let Some(fifo) = top.fifos.get_mut(&stream.fifo) else {
+                let Some(fifo) = fifos.get(stream.fifo.as_str()) else {
                     continue;
                 };
-                fifo.depth = None;
-                let end = if input {
-                    fifo.consumed_by = None;
-                    &fifo.produced_by
-                } else {
-                    fifo.produced_by = None;
-                    &fifo.consumed_by
-                };
-                let endpoint = end.as_ref().ok_or_else(|| {
+                let end = if input { fifo.producer } else { fifo.consumer };
+                let end = end.ok_or_else(|| {
                     AieError(format!(
                         "the PL side of stream `{}` is not connected",
                         stream.fifo
                     ))
                 })?;
-                let (ctype, bits) =
-                    port.ok_or_else(|| missing_stream_port(endpoint, &stream.fifo))?;
-                (&stream.fifo, ctype, bits)
+                let port = end
+                    .binding
+                    .and_then(|b| b.port)
+                    .ok_or_else(|| missing_stream_port(end.reference, &stream.fifo))?;
+                (&stream.fifo, port.ctype.clone(), port.width)
             };
-            if bits != stream.words * u32::BITS {
+            let aie_bits = stream.element_bits();
+            if u64::from(bits) != aie_bits {
                 return Err(AieError(format!(
-                    "PLIO `{name}` carries {bits}-bit elements on the PL side and {}-bit \
-                     elements on the AI Engine side",
-                    stream.words * u32::BITS
+                    "PLIO `{name}` carries {bits}-bit elements on the PL side and {aie_bits}-bit \
+                     elements on the AI Engine side"
                 )));
             }
-            top.ports
-                .push(plio_port(name.clone(), input, ctype, bits, width));
+            let port = plio_port(name.clone(), input, ctype, bits, width);
+            plios.push((stream, port));
+        }
+        top.ports.reserve(plios.len());
+        for (stream, port) in plios {
+            if stream.ring.is_some() {
+                top.fifos.remove(&stream.fifo);
+            } else if let Some(fifo) = top.fifos.get_mut(&stream.fifo) {
+                fifo.depth = None;
+                if port.cat.is_output_stream() {
+                    fifo.consumed_by = None;
+                } else {
+                    fifo.produced_by = None;
+                }
+            }
+            top.ports.push(port);
         }
         Ok(())
     }

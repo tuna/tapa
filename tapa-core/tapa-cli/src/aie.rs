@@ -298,14 +298,14 @@ pub fn report_crossings(partition: &AiePartition) {
         } else {
             ("AI Engine -> PL", "drains")
         };
-        let bits = stream.words * u32::BITS;
+        let bits = stream.element_bits();
         let beat = stream.plio_axis_width().expect("PLIO");
         log::info!(
             "{direction}: stream `{}` {verb} kernel {} through a {width}-bit PLIO \
              ({bits}-bit elements, {} AXIS beat(s) per element)",
             stream.fifo,
             kernels.join(", "),
-            bits / beat
+            bits / u64::from(beat)
         );
     }
 }

@@ -893,6 +893,7 @@ pub tapa_ir::aie::AieStream::name: alloc::string::String
 pub tapa_ir::aie::AieStream::ring: core::option::Option<tapa_ir::aie::RingPlio>
 pub tapa_ir::aie::AieStream::words: u32
 impl tapa_ir::aie::AieStream
+pub fn tapa_ir::aie::AieStream::element_bits(&self) -> u64
 pub fn tapa_ir::aie::AieStream::frame_words(&self) -> core::result::Result<core::option::Option<u32>, tapa_ir::aie::AieError>
 pub fn tapa_ir::aie::AieStream::is_top_frame(&self) -> bool
 pub fn tapa_ir::aie::AieStream::plio_axis_width(&self) -> core::option::Option<u32>
@@ -5151,6 +5152,7 @@ pub tapa_ir::AieStream::name: alloc::string::String
 pub tapa_ir::AieStream::ring: core::option::Option<tapa_ir::aie::RingPlio>
 pub tapa_ir::AieStream::words: u32
 impl tapa_ir::aie::AieStream
+pub fn tapa_ir::aie::AieStream::element_bits(&self) -> u64
 pub fn tapa_ir::aie::AieStream::frame_words(&self) -> core::result::Result<core::option::Option<u32>, tapa_ir::aie::AieError>
 pub fn tapa_ir::aie::AieStream::is_top_frame(&self) -> bool
 pub fn tapa_ir::aie::AieStream::plio_axis_width(&self) -> core::option::Option<u32>

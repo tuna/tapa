@@ -480,6 +480,15 @@ fn unsupported_shapes_are_rejected_with_the_reason() {
         g.validate().expect("unrestricted PL stream width");
     }
 
+    // A public partition can exceed the width of a graph port. In u32
+    // bits this would alias the 32-bit declaration and pass the check.
+    let g = design(32);
+    let mut p = AiePartition::derive(&g, TopFrames::Gmio).unwrap().unwrap();
+    p.streams[0].words = (1 << 27) + 1;
+    assert_eq!(p.streams[0].plio_axis_width(), Some(32));
+    let err = p.pl_projection(&g).expect_err("oversized PLIO");
+    assert!(err.0.contains("4294967328-bit"), "{err}");
+
     // The two-word net would wrap to zero, silently dropping its depth.
     let mut g = upper_task_graph();
     let pipe = g.tasks.get_mut("Pipe").expect("pipe");
@@ -1267,7 +1276,7 @@ fn rings_keep_lane_order_and_individual_frames_when_the_leaves_are_reversed() {
         output["aie_plio"] = json!(32);
         leaf(&json!([input, output]), "aie")
     };
-    let g = graph(json!({
+    let mut g = graph(json!({
         "Top": {"level": "upper", "synth": "aie",
             "ports": [sources, scalar("n"), sinks],
             "tasks": {
@@ -1303,6 +1312,12 @@ fn rings_keep_lane_order_and_individual_frames_when_the_leaves_are_reversed() {
         assert_eq!(width(&format!("dst_{i}_plio")), Some(32));
         assert_eq!(width(&format!("dst_{i}_count")), Some(32));
     }
+
+    // Direct projection can receive an unchecked graph. Stop at the first
+    // missing lane, even when the declared channel count is much larger.
+    g.tasks.get_mut("Top").expect("top").ports[0].chan_count = Some(3);
+    let error = AiePartition::split(&g, TopFrames::Rings).expect_err("missing ring lane");
+    assert!(error.0.contains("src[2]"), "{error}");
 }
 
 #[test]
