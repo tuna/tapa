@@ -140,8 +140,11 @@ work.out/
   Once the frontend starts updating this tree, analysis must succeed before
   later stages can use the work directory. After an analysis error, correct
   the input and rerun `tapa analyze`, then `tapa synth`.
-- **`rtl/`** contains the RTL prepared for packaging. Custom RTL overlays are
-  applied here by `tapa pack --custom-rtl`.
+- **`rtl/`** contains the RTL prepared for packaging. TAPA replaces each
+  upper task's HLS module with its connected implementation. Other files
+  sharing a filename must have identical contents. A conflict leaves the
+  previous RTL tree in place. `tapa pack --custom-rtl` applies the requested
+  overlays here.
 - **`tapa.json`** carries the task graph and compilation settings between
   stages. Keep it with the rest of the work directory and do not edit it
   manually. If TAPA reports an incompatible version, rerun `tapa analyze`.

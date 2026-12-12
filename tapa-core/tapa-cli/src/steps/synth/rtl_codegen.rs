@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use tapa_codegen::generate_rtl;
 use tapa_codegen::rtl_state::TopologyWithRtl;
 use tapa_ir::transforms::FlatProjection;
-use tapa_ir::{Design, SynthTarget};
+use tapa_ir::{task::TaskLevel, Design, SynthTarget};
 use tapa_rtl::VerilogModule;
 
 use crate::error::{CliError, Result};
@@ -84,18 +84,6 @@ pub fn emit_prepared_rtl_tree(
     let rtl_dir = staged.path().join("rtl");
     fs::create_dir_all(&rtl_dir)?;
 
-    // The HLS outputs are user inputs to codegen, not artifacts it
-    // returns; the pack tree still ships them, so copy them in verbatim.
-    for files in hdl_inputs.values() {
-        for src in files {
-            let Some(name) = src.file_name() else {
-                continue;
-            };
-            let dest = rtl_dir.join(name);
-            fs::copy(src, &dest)?;
-        }
-    }
-
     let manifest = generate_rtl(state).map_err(|e| codegen_to_cli_error("generate", &top, &e))?;
 
     let mut written = Vec::new();
@@ -106,6 +94,36 @@ pub fn emit_prepared_rtl_tree(
         }
         fs::write(&path, content)?;
         written.push(work_dir.join(relative));
+    }
+    // HLS can emit the same helper for several tasks. Only the exact
+    // upper module used for instrumentation may differ from its replacement.
+    for (task_name, files) in hdl_inputs {
+        let upper = state
+            .data_design()
+            .tasks
+            .get(task_name)
+            .filter(|task| task.synth == SynthTarget::Hls && task.level == TaskLevel::Upper)
+            .and_then(|_| state.module_map.get(task_name));
+        for src in files {
+            let Some(name) = src.file_name() else {
+                continue;
+            };
+            let dest = rtl_dir.join(name);
+            if !dest.try_exists()? {
+                fs::copy(src, dest)?;
+                continue;
+            }
+            let bytes = fs::read(src)?;
+            let rewritten = upper.is_some_and(|module| {
+                name.strip_suffix(".v") == Some(task_name.as_str())
+                    && bytes == module.inner.source().as_bytes()
+            });
+            if !rewritten && bytes != fs::read(dest)? {
+                return Err(CliError::Codegen(format!(
+                    "conflicting HDL files for `rtl/{name}`: `{src}` differs from the staged file"
+                )));
+            }
+        }
     }
     // Copy all inputs before replacing either tree: some callers can supply
     // files from the existing RTL directory. Publish only current artifacts.
@@ -237,7 +255,7 @@ mod tests {
     #[test]
     fn generate_rtl_tree_copies_verilog_support_assets() {
         let dir = tempfile::tempdir().expect("tempdir");
-        let hdl_inputs = write_stub_inputs(dir.path(), &["Add", "VecAdd"]);
+        let mut hdl_inputs = write_stub_inputs(dir.path(), &["Add", "VecAdd"]);
         let written = generate_rtl_tree(dir.path(), &fixtures::vadd_design(), &hdl_inputs, None)
             .expect("generate");
 
@@ -255,6 +273,15 @@ mod tests {
         assert!(written
             .iter()
             .any(|path| path.ends_with("tapa_hs_pipeline.v")));
+
+        hdl_inputs
+            .get_mut("Add")
+            .unwrap()
+            .push(write_stub_module(dir.path(), "fifo"));
+        let err =
+            generate_rtl_tree(dir.path(), &fixtures::vadd_design(), &hdl_inputs, None).unwrap_err();
+        assert!(err.to_string().contains("rtl/fifo.v"), "{err}");
+        assert_eq!(fs::read_to_string(rtl_dir.join("fifo.v")).unwrap(), fifo);
     }
 
     #[test]
@@ -269,6 +296,8 @@ mod tests {
         let generator = work_dir.join("hls/Add/verilog/Add_sort_ip.tcl");
         fs::write(&generator, "create_ip -module_name Add_sort_ip\n")
             .expect("write generator sidecar");
+        let shared = work_dir.join("hls/VecAdd/verilog/Add_sort_ip.tcl");
+        fs::copy(&generator, &shared).unwrap();
 
         let inputs =
             collect_hdl_inputs(&work_dir, &fixtures::vadd_design()).expect("collect HLS outputs");
@@ -285,8 +314,15 @@ mod tests {
                 .expect("read copied generator sidecar"),
             "create_ip -module_name Add_sort_ip\n"
         );
+        // A helper with a shared basename must agree across HLS runs.
+        fs::write(&shared, "create_ip -module_name Other\n").unwrap();
+        let err =
+            generate_rtl_tree(&candidate_dir, &fixtures::vadd_design(), &inputs, None).unwrap_err();
+        assert!(err.to_string().contains("rtl/Add_sort_ip.tcl"), "{err}");
+
         // Rerunning after HLS drops an IP must also drop its packaged sidecar.
         fs::remove_file(&generator).unwrap();
+        fs::remove_file(&shared).unwrap();
         let inputs = collect_hdl_inputs(&work_dir, &fixtures::vadd_design()).unwrap();
         fs::create_dir_all(candidate_dir.join("template")).unwrap();
         fs::write(candidate_dir.join("template/Removed.v"), "old shell").unwrap();
