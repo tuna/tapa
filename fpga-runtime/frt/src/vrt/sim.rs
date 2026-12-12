@@ -1,9 +1,9 @@
 //! RTL simulation of one SLASH VBIN through its `vpp_sim` process.
 
-use super::ctrl::{Control, ControlChannel};
+use super::ctrl::{Backend, Control};
 use super::vbin::{MemoryTarget, Vbin};
 use super::zmq::{FrameTransport, ZmqTransport};
-use crate::device::{Device, ExecutionState, HostBuffer};
+use crate::device::HostBuffer;
 use crate::error::{FrtError, Result};
 use serde::de::DeserializeOwned;
 use serde_json::{json, Value};
@@ -340,8 +340,9 @@ impl SimDevice {
     }
 }
 
-impl ControlChannel for SimDevice {
-    const LABEL: &'static str = "SLASH simulation kernel";
+impl Backend for SimDevice {
+    const LABEL: &'static str = "SLASH simulation";
+    const CLOSE: &'static str = "closing the device exits vpp_sim";
 
     fn ctrl_write(&mut self, address: u64, value: u32) -> Result<()> {
         let reply = self.transport.command(
@@ -370,42 +371,20 @@ impl ControlChannel for SimDevice {
     fn buffer_address(&self, index: u32) -> Option<u64> {
         self.buffers.get(&index).map(|binding| binding.address)
     }
-}
 
-impl Drop for SimDevice {
-    fn drop(&mut self) {
-        self.shutdown();
-    }
-}
-
-impl Device for SimDevice {
-    fn set_scalar_arg(&mut self, index: u32, value: &[u8]) -> Result<()> {
-        self.set_scalar(index, value)
-    }
-
-    fn set_buffer_arg(&mut self, index: u32, host: HostBuffer) -> Result<()> {
-        self.control
-            .state
-            .ensure_not_running("change an argument", "SLASH simulation kernel")?;
-        let (target, size) = self
-            .control
-            .kernel
-            .validate_buffer_arg(index, host.bytes())?;
+    fn bind_buffer(
+        &mut self,
+        index: u32,
+        host: HostBuffer,
+        target: MemoryTarget,
+        size: u64,
+    ) -> Result<()> {
         let address = self.allocators.allocate(target, size)?;
         self.buffers.insert(index, BufferBinding { host, address });
         Ok(())
     }
 
-    fn set_stream_arg(&mut self, index: u32, _shm_path: &str) -> Result<()> {
-        Err(FrtError::Vrt(format!(
-            "argument {index}: host streams are unsupported by the SLASH simulation backend"
-        )))
-    }
-
-    fn write_to_device(&mut self) -> Result<()> {
-        self.control
-            .state
-            .ensure_not_running("upload buffers", "SLASH simulation kernel")?;
+    fn upload(&mut self) -> Result<()> {
         for (index, binding) in &self.buffers {
             let Some(data) = binding.host.input() else {
                 continue;
@@ -421,10 +400,7 @@ impl Device for SimDevice {
         Ok(())
     }
 
-    fn read_from_device(&mut self) -> Result<()> {
-        if matches!(self.control.state, ExecutionState::Running(_)) {
-            self.finish()?;
-        }
+    fn download(&mut self) -> Result<()> {
         for (index, binding) in &mut self.buffers {
             let Some((_, bytes)) = binding.host.download() else {
                 continue;
@@ -441,38 +417,18 @@ impl Device for SimDevice {
         }
         Ok(())
     }
+}
 
-    fn exec(&mut self) -> Result<()> {
-        self.start()
-    }
-
-    fn finish(&mut self) -> Result<()> {
-        self.wait_finished(|secs| {
-            FrtError::Vrt(format!(
-                "SLASH simulation kernel did not finish within {secs}s"
-            ))
-        })
-    }
-
-    fn kill(&mut self) -> Result<()> {
-        Err(FrtError::Vrt(
-            "SLASH simulation has no kernel cancellation; closing the device exits vpp_sim".into(),
-        ))
-    }
-
-    fn is_finished(&mut self) -> Result<bool> {
-        self.poll_finished()
-    }
-
-    fn compute_ns(&self) -> u64 {
-        self.control.compute_ns
+impl Drop for SimDevice {
+    fn drop(&mut self) {
+        self.shutdown();
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::{
-        endpoint, validated_vpp_sim, AddressAllocators, ControlChannel, FrameTransport, SimDevice,
+        endpoint, validated_vpp_sim, AddressAllocators, Backend, FrameTransport, SimDevice,
         SimProcess, DDR_BASE, HBM_BASE, MEMORY_WINDOW_BYTES,
     };
     use crate::device::{BufferAccess, Device, HostBuffer};

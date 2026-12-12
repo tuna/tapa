@@ -1,10 +1,10 @@
-//! The `ap_ctrl` handshake both VRT backends drive over their register seam.
+//! One VBIN device lifecycle over the board and simulator transports.
 
 use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
-use super::vbin::{ArgKind, Kernel};
-use crate::device::ExecutionState;
+use super::vbin::{ArgKind, Kernel, MemoryTarget};
+use crate::device::{Device, ExecutionState, HostBuffer};
 use crate::elapsed_ns;
 use crate::error::{FrtError, Result};
 
@@ -12,15 +12,15 @@ const CTRL_START: u32 = 1;
 const CTRL_DONE: u32 = 1 << 1;
 
 /// A kernel has this long to raise DONE; neither backend can cancel a run.
-pub(super) const FINISH_TIMEOUT: Duration = Duration::from_secs(60);
+const FINISH_TIMEOUT: Duration = Duration::from_secs(60);
 const FINISH_POLL: Duration = Duration::from_millis(1);
 
 impl ExecutionState {
     /// Control-channel mutations are rejected while the kernel runs.
-    pub(super) fn ensure_not_running(self, action: &str, kernel: &str) -> Result<()> {
+    fn ensure_not_running(self, action: &str, kernel: &str) -> Result<()> {
         if matches!(self, Self::Running(_)) {
             Err(FrtError::Vrt(format!(
-                "cannot {action} while the {kernel} is running"
+                "cannot {action} while the {kernel} kernel is running"
             )))
         } else {
             Ok(())
@@ -30,10 +30,10 @@ impl ExecutionState {
 
 /// Register bindings and the lifecycle shared by the board and simulator.
 pub(super) struct Control {
-    pub(super) kernel: Kernel,
+    kernel: Kernel,
     scalars: BTreeMap<u32, u64>,
     pub(super) state: ExecutionState,
-    pub(super) compute_ns: u64,
+    compute_ns: u64,
 }
 
 impl Control {
@@ -69,9 +69,11 @@ impl Control {
     }
 }
 
-/// The control channel uses absolute byte addresses for 32-bit words on both backends.
-pub(super) trait ControlChannel {
+/// Backends supply register access (absolute byte addresses, 32-bit
+/// words), buffer allocation and the actual transfers.
+pub(super) trait Backend: Send {
     const LABEL: &'static str;
+    const CLOSE: &'static str;
 
     fn ctrl_write(&mut self, address: u64, value: u32) -> Result<()>;
     fn ctrl_read(&mut self, address: u64) -> Result<u32>;
@@ -79,8 +81,19 @@ pub(super) trait ControlChannel {
     fn control_mut(&mut self) -> &mut Control;
     fn buffer_address(&self, index: u32) -> Option<u64>;
 
-    /// Stage one scalar argument for the next run.
-    fn set_scalar(&mut self, index: u32, value: &[u8]) -> Result<()> {
+    fn bind_buffer(
+        &mut self,
+        index: u32,
+        host: HostBuffer,
+        target: MemoryTarget,
+        size: u64,
+    ) -> Result<()>;
+    fn upload(&mut self) -> Result<()>;
+    fn download(&mut self) -> Result<()>;
+}
+
+impl<B: Backend> Device for B {
+    fn set_scalar_arg(&mut self, index: u32, value: &[u8]) -> Result<()> {
         let control = self.control_mut();
         control
             .state
@@ -90,8 +103,36 @@ pub(super) trait ControlChannel {
         Ok(())
     }
 
+    fn set_buffer_arg(&mut self, index: u32, host: HostBuffer) -> Result<()> {
+        let control = self.control();
+        control
+            .state
+            .ensure_not_running("change an argument", Self::LABEL)?;
+        let (target, size) = control.kernel.validate_buffer_arg(index, host.bytes())?;
+        self.bind_buffer(index, host, target, size)
+    }
+
+    fn set_stream_arg(&mut self, index: u32, _shm_path: &str) -> Result<()> {
+        Err(FrtError::Vrt(format!(
+            "argument {index}: host streams are unsupported by the {} backend",
+            Self::LABEL
+        )))
+    }
+
+    fn write_to_device(&mut self) -> Result<()> {
+        self.control()
+            .state
+            .ensure_not_running("upload buffers", Self::LABEL)?;
+        self.upload()
+    }
+
+    fn read_from_device(&mut self) -> Result<()> {
+        self.finish()?;
+        self.download()
+    }
+
     /// Write every writable argument's register image and pulse START.
-    fn start(&mut self) -> Result<()> {
+    fn exec(&mut self) -> Result<()> {
         self.control()
             .state
             .ensure_not_running("start the kernel again", Self::LABEL)?;
@@ -107,7 +148,7 @@ pub(super) trait ControlChannel {
     }
 
     /// The DONE bit, latching the compute time on the running→finished edge.
-    fn poll_finished(&mut self) -> Result<bool> {
+    fn is_finished(&mut self) -> Result<bool> {
         let ExecutionState::Running(started) = self.control().state else {
             return Ok(matches!(self.control().state, ExecutionState::Finished));
         };
@@ -120,19 +161,36 @@ pub(super) trait ControlChannel {
         Ok(true)
     }
 
-    /// Poll the DONE bit until the kernel finishes; `timeout` builds the
-    /// error reported when `FINISH_TIMEOUT` expires.
-    fn wait_finished(&mut self, timeout: impl FnOnce(u64) -> FrtError) -> Result<()> {
+    fn finish(&mut self) -> Result<()> {
         if !matches!(self.control().state, ExecutionState::Running(_)) {
             return Ok(());
         }
+        let secs = FINISH_TIMEOUT.as_secs();
+        tracing::debug!(timeout_seconds = secs, "waiting for {} kernel", Self::LABEL);
         let wait_started = Instant::now();
-        while !self.poll_finished()? {
+        while !self.is_finished()? {
             if wait_started.elapsed() >= FINISH_TIMEOUT {
-                return Err(timeout(FINISH_TIMEOUT.as_secs()));
+                let error = FrtError::Vrt(format!(
+                    "{} kernel did not finish within {secs}s and cannot be cancelled",
+                    Self::LABEL
+                ));
+                tracing::warn!(%error, "bounded VBIN wait expired");
+                return Err(error);
             }
             std::thread::sleep(FINISH_POLL);
         }
         Ok(())
+    }
+
+    fn kill(&mut self) -> Result<()> {
+        Err(FrtError::Vrt(format!(
+            "{} has no kernel cancellation; {}",
+            Self::LABEL,
+            Self::CLOSE
+        )))
+    }
+
+    fn compute_ns(&self) -> u64 {
+        self.control().compute_ns
     }
 }

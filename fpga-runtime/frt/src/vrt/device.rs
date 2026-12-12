@@ -15,7 +15,7 @@ use std::path::Path;
 use std::ptr;
 use std::time::Duration;
 
-use super::ctrl::{Control, ControlChannel, FINISH_TIMEOUT};
+use super::ctrl::{Backend, Control};
 
 const VRTD_SOCKET: &str = "/run/vrtd.sock";
 const PROGRAM_SETTLE: Duration = Duration::from_secs(1);
@@ -348,8 +348,10 @@ impl VrtDevice {
     }
 }
 
-impl ControlChannel for VrtDevice {
-    const LABEL: &'static str = "VRT kernel";
+impl Backend for VrtDevice {
+    const LABEL: &'static str = "VRT";
+    const CLOSE: &'static str =
+        "finish is bounded and a hung kernel's buffers are retained on close";
 
     fn ctrl_read(&mut self, address: u64) -> Result<u32> {
         let (bar, pointer) = self.register_access(address)?;
@@ -381,34 +383,14 @@ impl ControlChannel for VrtDevice {
     fn buffer_address(&self, index: u32) -> Option<u64> {
         self.buffers.get(&index).map(|binding| binding.phys_addr)
     }
-}
 
-impl Drop for VrtDevice {
-    fn drop(&mut self) {
-        if matches!(self.control.state, ExecutionState::Running(_)) {
-            if let Err(error) = self.finish() {
-                tracing::warn!(%error, "retaining VRT resources because a running kernel cannot be cancelled");
-                self.abandon_native_for_running_kernel();
-                return;
-            }
-        }
-        self.release_native();
-    }
-}
-
-impl Device for VrtDevice {
-    fn set_scalar_arg(&mut self, index: u32, value: &[u8]) -> Result<()> {
-        self.set_scalar(index, value)
-    }
-
-    fn set_buffer_arg(&mut self, index: u32, host: HostBuffer) -> Result<()> {
-        self.control
-            .state
-            .ensure_not_running("change an argument", "VRT kernel")?;
-        let (target, size) = self
-            .control
-            .kernel
-            .validate_buffer_arg(index, host.bytes())?;
+    fn bind_buffer(
+        &mut self,
+        index: u32,
+        host: HostBuffer,
+        target: MemoryTarget,
+        size: u64,
+    ) -> Result<()> {
         let allocation = allocation(target, host.access());
         let mut handle = ptr::null_mut();
         // SAFETY: live vrtd connection and valid output pointer. No host
@@ -457,16 +439,7 @@ impl Device for VrtDevice {
         Ok(())
     }
 
-    fn set_stream_arg(&mut self, index: u32, _shm_path: &str) -> Result<()> {
-        Err(FrtError::Vrt(format!(
-            "argument {index}: host streams are unsupported by the VRT backend"
-        )))
-    }
-
-    fn write_to_device(&mut self) -> Result<()> {
-        self.control
-            .state
-            .ensure_not_running("upload buffers", "VRT kernel")?;
+    fn upload(&mut self) -> Result<()> {
         for (index, binding) in &self.buffers {
             let Some((ptr, bytes)) = binding.host.upload() else {
                 continue;
@@ -485,10 +458,7 @@ impl Device for VrtDevice {
         Ok(())
     }
 
-    fn read_from_device(&mut self) -> Result<()> {
-        if matches!(self.control.state, ExecutionState::Running(_)) {
-            self.finish()?;
-        }
+    fn download(&mut self) -> Result<()> {
         for (index, binding) in &self.buffers {
             let Some((ptr, bytes)) = binding.host.download() else {
                 continue;
@@ -506,40 +476,18 @@ impl Device for VrtDevice {
         }
         Ok(())
     }
+}
 
-    fn exec(&mut self) -> Result<()> {
-        self.start()
-    }
-
-    fn finish(&mut self) -> Result<()> {
+impl Drop for VrtDevice {
+    fn drop(&mut self) {
         if matches!(self.control.state, ExecutionState::Running(_)) {
-            tracing::debug!(
-                timeout_seconds = FINISH_TIMEOUT.as_secs(),
-                "waiting for VRT kernel"
-            );
+            if let Err(error) = self.finish() {
+                tracing::warn!(%error, "retaining VRT resources because a running kernel cannot be cancelled");
+                self.abandon_native_for_running_kernel();
+                return;
+            }
         }
-        self.wait_finished(|secs| {
-            let error = FrtError::Vrt(format!(
-                "VRT kernel did not finish within {secs}s and cannot be cancelled"
-            ));
-            tracing::warn!(%error, "bounded VRT wait expired");
-            error
-        })
-    }
-
-    fn kill(&mut self) -> Result<()> {
-        Err(FrtError::Vrt(
-            "VRT has no kernel cancellation; finish is bounded and a hung kernel's buffers are retained on close"
-                .into(),
-        ))
-    }
-
-    fn is_finished(&mut self) -> Result<bool> {
-        self.poll_finished()
-    }
-
-    fn compute_ns(&self) -> u64 {
-        self.control.compute_ns
+        self.release_native();
     }
 }
 

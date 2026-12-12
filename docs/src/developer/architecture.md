@@ -144,6 +144,10 @@ and mmap interfaces for software simulation.
   artifact path and tracks buffer transfer, execution, completion, and
   timing.
 
+The VRT board and SLASH simulator share argument checks, register writes,
+completion polling and the 60-second wait in `frt/src/vrt/ctrl.rs`. Each
+backend supplies its memory transfers and register access.
+
 `frt-cosim` depends on `tapa-ir` and `tapa-protocol` as its contract crates,
 so archive schema changes are checked by Rust types across the two Cargo
 workspaces. It does not depend on compiler engines or the CLI.
