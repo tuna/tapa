@@ -87,31 +87,6 @@ impl FlatProjection {
     }
 }
 
-struct FlatInstances {
-    leaves: BTreeMap<String, Vec<TaskInstance>>,
-    occurrences: Vec<TaskOccurrence>,
-}
-
-impl FlatInstances {
-    fn push_leaf(&mut self, owner: OccurrenceId, source: EndpointRef, instance: TaskInstance) {
-        let leaves = self.leaves.entry(source.0.clone()).or_default();
-        let global_name = instance
-            .canonical_name(&source.0, leaves.len())
-            .into_owned();
-        let flat_endpoint = EndpointRef(
-            source.0.clone(),
-            u32::try_from(leaves.len()).expect("instance count fits u32"),
-        );
-        self.occurrences.push(TaskOccurrence {
-            parent: Some(owner),
-            source: Some(source),
-            global_name,
-            flat_endpoint: Some(flat_endpoint),
-        });
-        leaves.push(instance);
-    }
-}
-
 /// Error type for graph transforms.
 #[derive(Debug, thiserror::Error)]
 pub enum TransformError {
@@ -223,72 +198,68 @@ pub fn flatten_with_origins(graph: &TaskGraph) -> Result<FlatProjection, Transfo
     }
 
     let mut new_tasks = flat_definitions(graph)?;
-    let mut collected = FlatInstances {
-        leaves: BTreeMap::new(),
-        occurrences: vec![TaskOccurrence {
-            parent: None,
-            source: None,
-            global_name: top_name.clone(),
-            flat_endpoint: None,
-        }],
-    };
-    let mut fifos = BTreeMap::new();
+    let mut top = top_def.clone();
+    top.tasks.clear();
+    top.fifos.clear();
+    let mut occurrences = vec![TaskOccurrence {
+        parent: None,
+        source: None,
+        global_name: top_name.clone(),
+        flat_endpoint: None,
+    }];
     let names = scoped_fifos(top_def, true, |name| format!("{name}_{top_name}"));
     top_def.visit_instances(
         (OccurrenceId(0), names, BTreeMap::new()),
         |(owner, names, bindings), (child, index, instance)| {
-            let def = graph
-                .tasks
-                .get(child)
-                .ok_or_else(|| TransformError::MissingTop(child.to_owned()))?;
-            let source = EndpointRef(
-                child.to_owned(),
-                u32::try_from(index).expect("instance count fits u32"),
-            );
+            let def = &graph.tasks[child];
+            let endpoint = |index| {
+                EndpointRef(
+                    child.to_owned(),
+                    u32::try_from(index).expect("flat_definitions checked endpoint indices"),
+                )
+            };
             let args = scoped_args(instance, names, bindings)?;
-            let path = &collected.occurrences[owner.0].global_name;
+            let path = &occurrences[owner.0].global_name;
             let qualify = |name: &str| format!("{name}_{path}");
-            if def.level == TaskLevel::Lower {
-                // Only explicit names nested below the top need a scope.
-                let name = if *owner == OccurrenceId(0) {
-                    instance.name.clone()
-                } else {
-                    instance.name.as_deref().map(qualify)
-                };
-                collected.push_leaf(
-                    *owner,
-                    source,
-                    TaskInstance {
-                        name,
+            let (global_name, flat_endpoint, next) = match def.level {
+                TaskLevel::Lower => {
+                    // Only explicit names nested below the top need a scope.
+                    let leaf = TaskInstance {
+                        name: if *owner == OccurrenceId(0) {
+                            instance.name.clone()
+                        } else {
+                            instance.name.as_deref().map(qualify)
+                        },
                         args,
                         step: instance.step,
                         position: instance.position,
-                    },
-                );
-                return Ok(None);
-            }
-            let path = qualify(&instance.canonical_name(child, index));
-            let names = scoped_fifos(def, false, |name| format!("{name}_{path}"));
-            let id = OccurrenceId(collected.occurrences.len());
-            collected.occurrences.push(TaskOccurrence {
+                    };
+                    let leaves = top.tasks.entry(child.to_owned()).or_default();
+                    let index = leaves.len();
+                    let name = leaf.canonical_name(child, index).into_owned();
+                    leaves.push(leaf);
+                    (name, Some(endpoint(index)), None)
+                }
+                TaskLevel::Upper => {
+                    let path = qualify(&instance.canonical_name(child, index));
+                    let names = scoped_fifos(def, false, |name| format!("{name}_{path}"));
+                    let id = OccurrenceId(occurrences.len());
+                    (path, None, Some((def, (id, names, args))))
+                }
+            };
+            occurrences.push(TaskOccurrence {
                 parent: Some(*owner),
-                source: Some(source),
-                global_name: path,
-                flat_endpoint: None,
+                source: Some(endpoint(index)),
+                global_name,
+                flat_endpoint,
             });
-            Ok(Some((def, (id, names, args))))
+            Ok(next)
         },
-        |task, (_, names, _)| lift_fifos(task, names, &mut fifos),
+        |task, (_, names, _)| lift_fifos(task, names, &mut top.fifos),
     )?;
 
-    // Endpoints resolve only once every instantiation's argument
-    // bindings are final.
-    backfill_endpoints(&collected.leaves, &mut fifos);
-
-    let mut new_top_def = top_def.clone();
-    new_top_def.tasks = collected.leaves;
-    new_top_def.fifos = fifos;
-    new_tasks.insert(top_name.clone(), new_top_def);
+    backfill_endpoints(&top.tasks, &mut top.fifos);
+    new_tasks.insert(top_name.clone(), top);
 
     Ok(FlatProjection {
         flat: TaskGraph {
@@ -298,7 +269,7 @@ pub fn flatten_with_origins(graph: &TaskGraph) -> Result<FlatProjection, Transfo
             cflags: graph.cflags.clone(),
             tasks: new_tasks,
         },
-        occurrences: collected.occurrences,
+        occurrences,
     })
 }
 
