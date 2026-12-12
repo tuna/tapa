@@ -3,8 +3,7 @@ use std::ffi::CString;
 
 use tapa_ir::aie::package::{tile_key, MAX_CONTROL_ADDRESS};
 
-use super::api::{Api, Handle, RUN_COMPLETED, SYNC_TO_DEVICE};
-use super::device::{check, non_null};
+use super::api::{check, non_null, Api, Handle, Owned, RUN_COMPLETED, SYNC_TO_DEVICE};
 use super::metadata::{AieGraph, AieTile};
 use crate::error::{FrtError, Result};
 
@@ -54,37 +53,33 @@ impl PlControl {
             .map_err(|e| FrtError::Xrt(format!("PL command buffer has no memory bank: {e}")))?;
         // SAFETY: live device handle.
         let bo = unsafe { (self.api.bo_alloc)(self.device, commands.len(), 0, group) };
-        let bo = non_null(bo, "allocate the AIE PL command buffer")?;
-        let result = (|| {
-            // SAFETY: `commands` holds `commands.len()` readable bytes.
-            let rc =
-                unsafe { (self.api.bo_write)(bo, commands.as_ptr().cast(), commands.len(), 0) };
-            check(rc, "write the AIE PL command buffer")?;
-            // SAFETY: live BO of `commands.len()` bytes.
-            let rc = unsafe { (self.api.bo_sync)(bo, SYNC_TO_DEVICE, commands.len(), 0) };
-            check(rc, "sync the AIE PL command buffer")?;
-            // SAFETY: live run and BO handles; argument one is the command BO.
-            let rc = unsafe { (self.api.run_set_arg)(self.run, 1, bo) };
-            check(rc, "bind the AIE PL command buffer")?;
-            // SAFETY: live run handle; argument two is a 32-bit scalar,
-            // which XRT reads as one.
-            let rc = unsafe { (self.api.run_set_arg)(self.run, 2, u32::from(reset)) };
-            check(rc, "set the AIE PL control reset")?;
-            // SAFETY: live run handle with its argument set.
-            let rc = unsafe { (self.api.run_start)(self.run) };
-            check(rc, "start the AIE PL control kernel")?;
-            // SAFETY: live run handle.
-            let state = unsafe { (self.api.run_wait)(self.run) };
-            if state != RUN_COMPLETED {
-                return Err(FrtError::Xrt(format!(
-                    "the AIE PL control run ended in state {state}, not completed"
-                )));
-            }
-            Ok(())
-        })();
-        // SAFETY: the BO is no longer used by the completed run.
-        unsafe { (self.api.bo_free)(bo) };
-        result
+        // SAFETY: fresh command buffer, used only during this call.
+        let bo = unsafe { Owned::new(bo, self.api.bo_free, "allocate the AIE PL command buffer") }?;
+        // SAFETY: `commands` holds `commands.len()` readable bytes.
+        let rc =
+            unsafe { (self.api.bo_write)(bo.raw(), commands.as_ptr().cast(), commands.len(), 0) };
+        check(rc, "write the AIE PL command buffer")?;
+        // SAFETY: live BO of `commands.len()` bytes.
+        let rc = unsafe { (self.api.bo_sync)(bo.raw(), SYNC_TO_DEVICE, commands.len(), 0) };
+        check(rc, "sync the AIE PL command buffer")?;
+        // SAFETY: live run and BO handles; argument one is the command BO.
+        let rc = unsafe { (self.api.run_set_arg)(self.run, 1, bo.raw()) };
+        check(rc, "bind the AIE PL command buffer")?;
+        // SAFETY: live run handle; argument two is a 32-bit scalar,
+        // which XRT reads as one.
+        let rc = unsafe { (self.api.run_set_arg)(self.run, 2, u32::from(reset)) };
+        check(rc, "set the AIE PL control reset")?;
+        // SAFETY: live run handle with its argument set.
+        let rc = unsafe { (self.api.run_start)(self.run) };
+        check(rc, "start the AIE PL control kernel")?;
+        // SAFETY: live run handle.
+        let state = unsafe { (self.api.run_wait)(self.run) };
+        if state != RUN_COMPLETED {
+            return Err(FrtError::Xrt(format!(
+                "the AIE PL control run ended in state {state}, not completed"
+            )));
+        }
+        Ok(())
     }
 }
 

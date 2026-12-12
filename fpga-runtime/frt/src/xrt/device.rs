@@ -1,6 +1,6 @@
 use super::api::{
-    api, Api, Handle, RUN_ABORT, RUN_COMPLETED, RUN_ERROR, RUN_NORESPONSE, RUN_SKCRASHED,
-    RUN_SKERROR, RUN_TIMEOUT, SYNC_FROM_DEVICE, SYNC_TO_DEVICE,
+    api, check, non_null, Api, Handle, Owned, RUN_ABORT, RUN_COMPLETED, RUN_ERROR, RUN_NORESPONSE,
+    RUN_SKCRASHED, RUN_SKERROR, RUN_TIMEOUT, SYNC_FROM_DEVICE, SYNC_TO_DEVICE,
 };
 use super::metadata::{
     extract_embedded_xml, extract_platform_vbnv, parse_aie_graph, AieGraph, AieRtp,
@@ -26,7 +26,7 @@ use crate::elapsed_ns;
 /// through a device-side copy.
 struct BufferBinding {
     host: HostBuffer,
-    bo: Handle,
+    bo: Owned,
     staged: bool,
 }
 
@@ -70,25 +70,6 @@ pub struct XrtDevice {
 // SAFETY: XrtDevice is only accessed from a single thread at a time; the
 // XRT handles it owns are reference-counted objects inside XRT.
 unsafe impl Send for XrtDevice {}
-
-/// Fails with what XRT was asked to do when a call returns non-zero.
-pub(super) fn check(rc: c_int, action: &str) -> Result<()> {
-    if rc == 0 {
-        Ok(())
-    } else {
-        Err(FrtError::Xrt(format!(
-            "cannot {action} (XRT returned {rc})"
-        )))
-    }
-}
-
-pub(super) fn non_null(handle: Handle, action: &str) -> Result<Handle> {
-    if handle.is_null() {
-        Err(FrtError::Xrt(format!("cannot {action}")))
-    } else {
-        Ok(handle)
-    }
-}
 
 /// Sets each runtime parameter of the graph to the low bytes of the scalar
 /// argument it carries (`values`, by argument index).
@@ -343,11 +324,11 @@ impl XrtDevice {
                 continue;
             };
             // SAFETY: live buffer handle of `bytes` bytes.
-            let rc = unsafe { (self.api.bo_sync)(binding.bo, SYNC_FROM_DEVICE, bytes, 0) };
+            let rc = unsafe { (self.api.bo_sync)(binding.bo.raw(), SYNC_FROM_DEVICE, bytes, 0) };
             check(rc, &format!("read argument {index} from the device"))?;
             if binding.staged {
                 // SAFETY: `ptr` holds `bytes` writable bytes.
-                let rc = unsafe { (self.api.bo_read)(binding.bo, ptr.cast(), bytes, 0) };
+                let rc = unsafe { (self.api.bo_read)(binding.bo.raw(), ptr.cast(), bytes, 0) };
                 check(rc, &format!("unstage argument {index}"))?;
             }
         }
@@ -376,10 +357,7 @@ impl Drop for XrtDevice {
         for ring in rings {
             ring.close();
         }
-        for binding in self.buffers.values() {
-            // SAFETY: live buffer handle, no longer used by the closed run.
-            unsafe { (self.api.bo_free)(binding.bo) };
-        }
+        self.buffers.clear();
         if !self.kernel.is_null() {
             // SAFETY: live kernel handle with no open run.
             unsafe { (self.api.kernel_close)(self.kernel) };
@@ -589,25 +567,22 @@ impl Device for XrtDevice {
                 (self.api.bo_alloc_user_ptr)(self.device, ptr.cast::<c_void>(), bytes, 0, group)
             }
         };
-        let bo = non_null(bo, &format!("allocate the buffer of argument {index}"))?;
+        // SAFETY: a fresh XRT buffer owned until replaced or the run closes.
+        let bo = unsafe {
+            Owned::new(
+                bo,
+                self.api.bo_free,
+                &format!("allocate the buffer of argument {index}"),
+            )
+        }?;
         // Bind now rather than in `exec`: XRT derives the buffer's bank from
         // the argument it is bound to, and `write_to_device` runs first.
         // SAFETY: live run and buffer handles; a buffer argument reads a
         // buffer handle.
-        let rc = unsafe { (self.api.run_set_arg)(self.run, arg, bo) };
-        if let Err(error) = check(rc, &format!("bind argument {index}")) {
-            // SAFETY: `bo` was allocated above and ownership was never
-            // transferred to `self.buffers`.
-            unsafe { (self.api.bo_free)(bo) };
-            return Err(error);
-        }
-        if let Some(old) = self
-            .buffers
-            .insert(index, BufferBinding { host, bo, staged })
-        {
-            // SAFETY: the replaced buffer handle is no longer bound.
-            unsafe { (self.api.bo_free)(old.bo) };
-        }
+        let rc = unsafe { (self.api.run_set_arg)(self.run, arg, bo.raw()) };
+        check(rc, &format!("bind argument {index}"))?;
+        self.buffers
+            .insert(index, BufferBinding { host, bo, staged });
         Ok(())
     }
 
@@ -628,11 +603,11 @@ impl Device for XrtDevice {
             };
             if binding.staged {
                 // SAFETY: `ptr` holds `bytes` bytes; live buffer handle.
-                let rc = unsafe { (self.api.bo_write)(binding.bo, ptr.cast(), bytes, 0) };
+                let rc = unsafe { (self.api.bo_write)(binding.bo.raw(), ptr.cast(), bytes, 0) };
                 check(rc, &format!("stage argument {index}"))?;
             }
             // SAFETY: live buffer handle of `bytes` bytes.
-            let rc = unsafe { (self.api.bo_sync)(binding.bo, SYNC_TO_DEVICE, bytes, 0) };
+            let rc = unsafe { (self.api.bo_sync)(binding.bo.raw(), SYNC_TO_DEVICE, bytes, 0) };
             check(rc, &format!("write argument {index} to the device"))?;
         }
         Ok(())

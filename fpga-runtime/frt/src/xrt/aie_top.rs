@@ -23,10 +23,10 @@ use std::thread::JoinHandle;
 use std::time::Instant;
 
 use super::api::{
-    api, gmio_api, Api, GmioApi, Handle, SYNC_AIE_TO_GMIO, SYNC_FROM_DEVICE, SYNC_GMIO_TO_AIE,
-    SYNC_TO_DEVICE,
+    api, check, gmio_api, non_null, Api, GmioApi, Handle, SYNC_AIE_TO_GMIO, SYNC_FROM_DEVICE,
+    SYNC_GMIO_TO_AIE, SYNC_TO_DEVICE,
 };
-use super::device::{bootstrap_emulation_env_once, check, load_xclbin, non_null, update_rtps};
+use super::device::{bootstrap_emulation_env_once, load_xclbin, update_rtps};
 use super::metadata::{extract_platform_vbnv, parse_aie_graph, xclbin_target, AieGraph};
 use crate::device::{Device, HostBuffer};
 use crate::error::{FrtError, Result};
@@ -369,26 +369,20 @@ fn set_drains(api: &Api, graph: Shared, drains: &[CString], on: bool) -> Result<
 /// Moves one GMIO's frames until the device stops it.
 fn run_pump(api: &Api, gmio: &GmioApi, device: Shared, pump: &Pump) -> Result<()> {
     let bytes = pump.gmio.transfer_words.get() as usize * 4;
-    // SAFETY: live device; default flags in the default memory group.
-    let bo = non_null(
-        unsafe { (api.bo_alloc)(device.0, bytes, 0, 0) },
-        &format!("allocate the buffer of GMIO `{}`", pump.gmio.name),
+    let (bo, map) = api.mapped_buffer(
+        device.0,
+        bytes,
+        0,
+        &format!("the buffer of GMIO `{}`", pump.gmio.name),
     )?;
-    // SAFETY: live buffer handle.
-    let map = unsafe { (api.bo_map)(bo) }.cast::<u8>();
-    if map.is_null() {
-        return Err(FrtError::Xrt(format!(
-            "cannot map the buffer of GMIO `{}`",
-            pump.gmio.name
-        )));
-    }
     // SAFETY: XRT maps `bytes` bytes for the buffer's life.
-    let frame = unsafe { std::slice::from_raw_parts_mut(map, bytes) };
+    let frame = unsafe { std::slice::from_raw_parts_mut(map.cast::<u8>(), bytes) };
 
     let transfer = |direction| -> Result<()> {
         // SAFETY: live device and buffer; a valid C string.
-        let rc =
-            unsafe { (gmio.sync_bo_nb)(device.0, bo, pump.name.as_ptr(), direction, bytes, 0) };
+        let rc = unsafe {
+            (gmio.sync_bo_nb)(device.0, bo.raw(), pump.name.as_ptr(), direction, bytes, 0)
+        };
         check(rc, &format!("post a transfer on GMIO `{}`", pump.gmio.name))?;
         // SAFETY: live device; a valid C string.
         let rc = unsafe { (gmio.wait)(device.0, pump.name.as_ptr()) };
@@ -396,7 +390,7 @@ fn run_pump(api: &Api, gmio: &GmioApi, device: Shared, pump: &Pump) -> Result<()
     };
     let sync = |direction| {
         // SAFETY: live buffer handle; the range is the whole buffer.
-        let rc = unsafe { (api.bo_sync)(bo, direction, bytes, 0) };
+        let rc = unsafe { (api.bo_sync)(bo.raw(), direction, bytes, 0) };
         check(rc, &format!("sync the buffer of GMIO `{}`", pump.gmio.name))
     };
     loop {

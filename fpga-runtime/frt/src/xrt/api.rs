@@ -11,6 +11,65 @@ use crate::error::{FrtError, Result};
 /// An opaque XRT handle (device, kernel, run, buffer or graph).
 pub type Handle = *mut c_void;
 
+/// Fails with what XRT was asked to do when a call returns non-zero.
+pub(super) fn check(rc: c_int, action: &str) -> Result<()> {
+    if rc == 0 {
+        Ok(())
+    } else {
+        Err(FrtError::Xrt(format!(
+            "cannot {action} (XRT returned {rc})"
+        )))
+    }
+}
+
+pub(super) fn non_null(handle: Handle, action: &str) -> Result<Handle> {
+    if handle.is_null() {
+        Err(FrtError::Xrt(format!("cannot {action}")))
+    } else {
+        Ok(handle)
+    }
+}
+
+/// An XRT object released once, including when setup fails. Graphs have
+/// a void closer, while the other XRT close functions return an int.
+pub(super) struct Owned<R = c_int> {
+    handle: Handle,
+    close: unsafe extern "C" fn(Handle) -> R,
+}
+
+impl<R> Owned<R> {
+    /// # Safety
+    /// `handle` must be null or newly owned, with the corresponding XRT
+    /// closer. Its parent objects must stay open until it is dropped.
+    pub(super) unsafe fn new(
+        handle: Handle,
+        close: unsafe extern "C" fn(Handle) -> R,
+        action: &str,
+    ) -> Result<Self> {
+        Ok(Self {
+            handle: non_null(handle, action)?,
+            close,
+        })
+    }
+
+    pub(super) fn raw(&self) -> Handle {
+        self.handle
+    }
+}
+
+// SAFETY: XRT handles are reference-counted objects callable from any
+// thread. The owner alone closes the handle after all users have finished.
+unsafe impl<R> Send for Owned<R> {}
+// SAFETY: as above. All operations on a borrowed raw handle remain unsafe.
+unsafe impl<R> Sync for Owned<R> {}
+
+impl<R> Drop for Owned<R> {
+    fn drop(&mut self) {
+        // SAFETY: a live handle with its matching closer, owned since new.
+        unsafe { (self.close)(self.handle) };
+    }
+}
+
 /// `xclBOSyncDirection`.
 pub(super) const SYNC_TO_DEVICE: c_int = 0;
 pub(super) const SYNC_FROM_DEVICE: c_int = 1;
@@ -66,6 +125,26 @@ pub struct Api {
     pub graph_wait: unsafe extern "C" fn(Handle, u64) -> c_int,
     pub graph_update_rtp:
         unsafe extern "C" fn(Handle, *const c_char, *const c_char, usize) -> c_int,
+}
+
+impl Api {
+    /// A frame buffer and its host mapping. XRT unmaps the storage when
+    /// the last owner frees the buffer.
+    pub(super) fn mapped_buffer(
+        &self,
+        device: Handle,
+        bytes: usize,
+        group: u32,
+        name: &str,
+    ) -> Result<(Owned, Handle)> {
+        // SAFETY: the caller holds the device open for the buffer's life.
+        let handle = unsafe { (self.bo_alloc)(device, bytes, 0, group) };
+        // SAFETY: a newly allocated XRT buffer with its matching closer.
+        let bo = unsafe { Owned::new(handle, self.bo_free, &format!("allocate {name}")) }?;
+        // SAFETY: live buffer handle.
+        let map = unsafe { (self.bo_map)(bo.raw()) };
+        Ok((bo, non_null(map, &format!("map {name}"))?))
+    }
 }
 
 // SAFETY: plain function pointers into a library loaded for the process's

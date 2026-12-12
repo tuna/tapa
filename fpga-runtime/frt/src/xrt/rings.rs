@@ -19,8 +19,7 @@ use std::thread::JoinHandle;
 
 use frt_cosim::metadata::{args_by_name, ArgKind, ArgSpec};
 
-use super::api::{Api, Handle, SYNC_FROM_DEVICE, SYNC_TO_DEVICE};
-use super::device::{check, non_null};
+use super::api::{check, Api, Handle, Owned, SYNC_FROM_DEVICE, SYNC_TO_DEVICE};
 use crate::error::{FrtError, Result};
 use crate::host_frames::{FrameQueue, POLL};
 use crate::ring::{RingAccess, RingLayout, RingPump};
@@ -39,7 +38,7 @@ unsafe impl Sync for Shared {}
 struct Access {
     api: &'static Api,
     kernel: Shared,
-    bo: Shared,
+    bo: Owned,
     /// The buffer, mapped into the host.
     map: usize,
     bytes: usize,
@@ -60,13 +59,17 @@ impl Access {
     }
 }
 
+fn read_register(api: &Api, kernel: Handle, offset: u32) -> Result<u32> {
+    let mut value = 0;
+    // SAFETY: live kernel opened for exclusive access. XRT writes one word.
+    let rc = unsafe { (api.kernel_read_register)(kernel, offset, &raw mut value) };
+    check(rc, &format!("read the kernel register at {offset:#x}"))?;
+    Ok(value)
+}
+
 impl RingAccess for Access {
     fn read_register(&self, offset: u32) -> Result<u32> {
-        let mut value = 0;
-        // SAFETY: live kernel opened for exclusive access; XRT writes one word.
-        let rc = unsafe { (self.api.kernel_read_register)(self.kernel.0, offset, &raw mut value) };
-        check(rc, &format!("read the kernel register at {offset:#x}"))?;
-        Ok(value)
+        read_register(self.api, self.kernel.0, offset)
     }
 
     fn write_register(&self, offset: u32, value: u32) -> Result<()> {
@@ -81,13 +84,13 @@ impl RingAccess for Access {
         let ring = unsafe { std::slice::from_raw_parts_mut(self.map as *mut u8, self.bytes) };
         ring[at..at + data.len()].copy_from_slice(data);
         // SAFETY: live buffer handle; the range is in the buffer.
-        let rc = unsafe { (self.api.bo_sync)(self.bo.0, SYNC_TO_DEVICE, data.len(), at) };
+        let rc = unsafe { (self.api.bo_sync)(self.bo.raw(), SYNC_TO_DEVICE, data.len(), at) };
         check(rc, "write a frame to its ring")
     }
 
     fn read_ring(&self, at: usize, data: &mut [u8]) -> Result<()> {
         // SAFETY: live buffer handle; the range is in the buffer.
-        let rc = unsafe { (self.api.bo_sync)(self.bo.0, SYNC_FROM_DEVICE, data.len(), at) };
+        let rc = unsafe { (self.api.bo_sync)(self.bo.raw(), SYNC_FROM_DEVICE, data.len(), at) };
         check(rc, "read a frame from its ring")?;
         // SAFETY: XRT maps the whole ring, for the buffer's life.
         let ring = unsafe { std::slice::from_raw_parts(self.map as *const u8, self.bytes) };
@@ -145,63 +148,49 @@ impl XrtRing {
             })
         };
         let [host, kernel_frames, shape] = registers;
-        let probe = Access {
-            api,
-            kernel: Shared(kernel),
-            bo: Shared(std::ptr::null_mut()),
-            map: 0,
-            bytes: 0,
-            base: 0,
-            address: 0,
+        let index = arg_index(arg)?;
+        let register_pair = |spec: &ArgSpec| {
+            let low = offset(spec)?;
+            let high = low.checked_add(4).ok_or_else(|| {
+                FrtError::MetadataParse(format!("register pair of `{}` overflows", spec.name))
+            })?;
+            Ok::<_, FrtError>((low, high))
         };
-        let shape_offset = offset(shape)?;
-        let high = shape_offset.checked_add(4).ok_or_else(|| {
-            FrtError::MetadataParse(format!("shape register of `{}` overflows", arg.name))
-        })?;
-        let flags = probe.read_register(high)?;
+        let (base, _) = register_pair(arg)?;
+        let host_arg = arg_index(host)?;
+        let (shape_offset, high) = register_pair(shape)?;
+        let flags = read_register(api, kernel, high)?;
         let ring = tapa_ir::Ring {
             port: arg.name.clone(),
             input: flags >> 31 != 0,
-            frame: probe.read_register(shape_offset)?,
+            frame: read_register(api, kernel, shape_offset)?,
             slots: flags & 0x7fff_ffff,
         };
         let layout = RingLayout::new(arg, &ring, offset(host)?, offset(kernel_frames)?)?;
+        // An earlier process may have left its count in this register.
+        let start = read_register(api, kernel, layout.host_frames)?;
         let bytes = layout.ring_bytes();
         // SAFETY: live kernel handle; a valid argument index.
-        let group = unsafe { (api.kernel_arg_group_id)(kernel, arg_index(arg)?) };
+        let group = unsafe { (api.kernel_arg_group_id)(kernel, index) };
         let group = u32::try_from(group)
             .map_err(|e| FrtError::Xrt(format!("the ring of `{}` has no bank: {e}", arg.name)))?;
-        // SAFETY: live device handle.
-        let bo = non_null(
-            unsafe { (api.bo_alloc)(device, bytes, 0, group) },
-            &format!("allocate the ring of `{}`", arg.name),
-        )?;
-        // SAFETY: live run and buffer handles; a buffer argument reads a
-        // buffer handle.
-        let rc = unsafe { (api.run_set_arg)(run, arg_index(arg)?, bo) };
-        // SAFETY: live buffer handle.
-        let map = unsafe { (api.bo_map)(bo) };
-        if let Err(error) = check(rc, &format!("bind the ring of `{}`", arg.name))
-            .and_then(|()| non_null(map, &format!("map the ring of `{}`", arg.name)))
-        {
-            // SAFETY: `bo` is no buffer anything else holds.
-            unsafe { (api.bo_free)(bo) };
-            return Err(error);
-        }
-        // The count left by an earlier process, which ran on the same kernel.
-        let start = probe.read_register(layout.host_frames)?;
+        let (bo, map) =
+            api.mapped_buffer(device, bytes, group, &format!("the ring of `{}`", arg.name))?;
+        // SAFETY: live run and buffer handles. A buffer argument reads a buffer handle.
+        let rc = unsafe { (api.run_set_arg)(run, index, bo.raw()) };
+        check(rc, &format!("bind the ring of `{}`", arg.name))?;
         Ok(Self {
-            host_arg: arg_index(host)?,
+            host_arg,
             pump: Arc::new(RingPump::new(layout, ring.port, start)),
             access: Arc::new(Access {
                 api,
                 kernel: Shared(kernel),
-                bo: Shared(bo),
                 map: map as usize,
                 bytes,
-                base: offset(arg)?,
+                base,
                 // SAFETY: live buffer handle.
-                address: unsafe { (api.bo_address)(bo) },
+                address: unsafe { (api.bo_address)(bo.raw()) },
+                bo,
             }),
             thread: None,
         })
@@ -278,8 +267,6 @@ impl XrtRing {
         let _ = self
             .access
             .write_register(self.pump.layout.host_frames, self.pump.host_frames());
-        // SAFETY: live buffer handle no thread uses any more.
-        unsafe { (self.access.api.bo_free)(self.access.bo.0) };
     }
 }
 
@@ -301,46 +288,69 @@ mod tests {
     use crate::xrt::fake::{Fake, API};
     use frt_shm::SharedMemoryQueue;
 
+    fn open(fake: &'static Fake, api: &'static Api) -> Result<XrtRing> {
+        let name = "out";
+        let arg = ArgSpec::new(
+            0,
+            name.into(),
+            ArgKind::Mmap {
+                data_width: 8,
+                addr_width: 64,
+            },
+        );
+        let mut index = 0;
+        let regs = tapa_ir::ring_registers(name).map(|reg| {
+            index += 1;
+            ArgSpec::new(index, reg.name, ArgKind::Scalar { width: reg.bits })
+        });
+        // The fake assigns one register pair per argument starting at 0x10.
+        fake.set_register(0x28, 2);
+        fake.set_register(0x2c, 2);
+        let handle = fake.handle();
+        XrtRing::open(api, handle, handle, handle, &arg, regs.each_ref())
+    }
+
+    #[test]
+    fn failed_setup_never_leaves_a_bound_or_allocated_ring() {
+        unsafe extern "C" fn read(kernel: Handle, offset: u32, value: *mut u32) -> c_int {
+            if offset == 0x18 {
+                return -1;
+            }
+            // SAFETY: same fake kernel and writable word as the wrapped call.
+            unsafe { (API.kernel_read_register)(kernel, offset, value) }
+        }
+        unsafe extern "C" fn no_map(_: Handle) -> Handle {
+            std::ptr::null_mut()
+        }
+        static COUNT_FAILURE: Api = Api {
+            kernel_read_register: read,
+            ..API
+        };
+        static MAPPING_FAILURE: Api = Api {
+            bo_map: no_map,
+            ..API
+        };
+        for (api, allocations) in [(&COUNT_FAILURE, 0), (&MAPPING_FAILURE, 1)] {
+            let fake = Fake::leak();
+            assert!(matches!(open(fake, api), Err(FrtError::Xrt(_))));
+            assert_eq!(fake.count("run_set_arg"), 0);
+            assert_eq!(fake.count("bo_alloc"), allocations);
+            assert_eq!(fake.count("bo_free"), allocations);
+        }
+    }
+
     /// A pump that fails leaves no frames to wait for: `finish` reports
     /// why instead of waiting for them.
     #[test]
     fn delivery_fails_with_the_error_that_stopped_the_pump() {
         let fake = Fake::leak();
-        // SAFETY: the fake API; a 4-byte buffer.
-        let bo = unsafe { (API.bo_alloc)(fake.handle(), 4, 0, 0) };
-        // SAFETY: as above.
-        let map = unsafe { (API.bo_map)(bo) } as usize;
-        // SAFETY: as above.
-        let address = unsafe { (API.bo_address)(bo) };
-        let (base, host_frames, kernel_frames) = (0x40, 0x48, 0x4c);
+        let mut ring = open(fake, &API).expect("open");
+        let (base, address) = (ring.access.base, ring.access.address);
         fake.set_register(base, address as u32);
         fake.set_register(base + 4, (address >> 32) as u32);
         // The kernel wrote a frame, which the host stream is too narrow for.
-        fake.set_register(kernel_frames, 1);
+        fake.set_register(ring.pump.layout.kernel_frames, 1);
         let queue = SharedMemoryQueue::create("xrt_ring_narrow", 4, 1).expect("queue");
-        let layout = RingLayout {
-            index: 0,
-            input: false,
-            element_bytes: 1,
-            frame_bytes: 2,
-            slots: 2,
-            host_frames,
-            kernel_frames,
-        };
-        let mut ring = XrtRing {
-            pump: Arc::new(RingPump::new(layout, "out".into(), 0)),
-            access: Arc::new(Access {
-                api: &API,
-                kernel: Shared(fake.handle()),
-                bo: Shared(bo),
-                map,
-                bytes: 4,
-                base,
-                address,
-            }),
-            host_arg: 0,
-            thread: None,
-        };
         ring.bind(&queue.path().to_string_lossy());
         ring.start().expect("start");
         let (delivered, result) = std::sync::mpsc::channel();
