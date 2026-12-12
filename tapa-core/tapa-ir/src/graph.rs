@@ -237,39 +237,7 @@ impl TaskGraph {
                 message: format!("top task `{}` is not declared in `tasks`", self.top),
             });
         }
-        let ports = self.validate_names()?;
-        // RTL declarations use width - 1 as their most-significant index.
-        self.validate_port_field("width", |task, _, port| {
-            (port.width == 0).then(|| {
-                format!(
-                    "port `{}` of task `{task}` has width 0; a port carries at least one bit",
-                    port.name
-                )
-            })
-        })?;
-        self.validate_stream_depths()?;
-        // The channel's bank count divides by its frame size.
-        self.validate_port_field("frame", |task, _, port| {
-            (port.frame == Some(0)).then(|| {
-                format!(
-                    "port `{}` of task `{task}` moves frames of 0 elements; a frame \
-                     holds at least one",
-                    port.name
-                )
-            })
-        })?;
-        self.validate_rings()?;
-        self.validate_element_widths()?;
-        let top = &self.tasks[&self.top];
-        if let Some(port) = top.ports.iter().find(|port| port.cat.is_frames()) {
-            return Err(ParseError::FrameChannel {
-                task: self.top.clone(),
-                stream: port.name.clone(),
-                problem: "a top task's frame port has no task to hold its frame \
-                          channel; invoke the leaf from an upper top task"
-                    .to_string(),
-            });
-        }
+        let ports = self.validate_declarations()?;
         self.try_summarize_hierarchy(
             self.tasks.keys().map(String::as_str),
             |name, task, frames| task.validate_bindings(name, &ports, frames),
@@ -277,8 +245,9 @@ impl TaskGraph {
         Ok(())
     }
 
-    /// RTL modules and invocation arguments are both keyed by name.
-    fn validate_names(&self) -> Result<PortDeclarations<'_>, ParseError> {
+    /// Check the schema in declaration order and index the ports once for
+    /// the child-first binding checks.
+    fn validate_declarations(&self) -> Result<PortDeclarations<'_>, ParseError> {
         let mut ports = PortDeclarations::default();
         for (name, task) in &self.tasks {
             if is_support_module(name) {
@@ -290,33 +259,57 @@ impl TaskGraph {
                     ),
                 });
             }
+            let issue = |index: usize, field: &str, message| ParseError::Schema {
+                path: format!("tasks.{name}.ports[{index}].{field}"),
+                message,
+            };
             if let Some((index, port)) = ports.add(name, task) {
-                return Err(ParseError::Schema {
-                    path: format!("tasks.{name}.ports[{index}].name"),
-                    message: format!("task `{name}` declares port `{}` twice", port.name),
-                });
+                return Err(issue(
+                    index,
+                    "name",
+                    format!("task `{name}` declares port `{}` twice", port.name),
+                ));
             }
-        }
-        Ok(ports)
-    }
-
-    /// Keep the schema path and declaration order common to every port check.
-    fn validate_port_field(
-        &self,
-        field: &str,
-        problem: impl Fn(&str, &Task, &Port) -> Option<String>,
-    ) -> Result<(), ParseError> {
-        for (name, task) in &self.tasks {
             for (index, port) in task.ports.iter().enumerate() {
-                if let Some(message) = problem(name, task, port) {
+                if let Some(message) = port.width_problem(name, task) {
+                    return Err(issue(index, "width", message));
+                }
+                // The channel's bank count divides by its frame size.
+                if port.frame == Some(0) {
+                    let message = format!(
+                        "port `{}` of task `{name}` moves frames of 0 elements; a frame \
+                         holds at least one",
+                        port.name
+                    );
+                    return Err(issue(index, "frame", message));
+                }
+                if let Some(message) = self.ring_problem(name, task, port) {
+                    return Err(issue(index, "ring", message));
+                }
+                if name == &self.top && port.cat.is_frames() {
+                    return Err(ParseError::FrameChannel {
+                        task: name.clone(),
+                        stream: port.name.clone(),
+                        problem: "a top task's frame port has no task to hold its frame \
+                                  channel; invoke the leaf from an upper top task"
+                            .to_string(),
+                    });
+                }
+            }
+            // A writer to a zero-depth FIFO could never write.
+            for (stream, fifo) in &task.fifos {
+                if fifo.depth == Some(0) {
                     return Err(ParseError::Schema {
-                        path: format!("tasks.{name}.ports[{index}].{field}"),
-                        message,
+                        path: format!("tasks.{name}.fifos.{stream}.depth"),
+                        message: format!(
+                            "stream `{stream}` of task `{name}` has depth 0; a \
+                             stream holds at least one element"
+                        ),
                     });
                 }
             }
         }
-        Ok(())
+        Ok(ports)
     }
 
     /// A ring belongs only to a Vitis graph and a single stream port of the
@@ -324,79 +317,34 @@ impl TaskGraph {
     /// of two: both sides count frames modulo 2^32, but the host selects
     /// `count % slots` while the RTL advances through slots in order, so only
     /// a power of two keeps them in step when the counter wraps.
-    fn validate_rings(&self) -> Result<(), ParseError> {
-        self.validate_port_field("ring", |name, task, port| {
-            let slots = port.ring?;
-            if self.target != Target::XilinxVitis {
-                return Some(format!(
-                    "ring port `{}` of task `{name}` appears in target `{}`; rings \
-                     exist only in `xilinx-vitis` graphs",
-                    port.name,
-                    self.target.as_str()
-                ));
-            }
-            let is_top_frame_stream = name == self.top
-                && task.level == crate::task::TaskLevel::Upper
-                && matches!(port.cat, ArgCategory::Istream | ArgCategory::Ostream)
-                && self.reached_frame(name, &port.name, true).is_some();
-            if !is_top_frame_stream {
-                return Some(format!(
-                    "ring annotation on port `{}` of task `{name}`; only a stream \
-                     port of the upper top task `{}` that reaches a frame port has a ring",
-                    port.name, self.top
-                ));
-            }
-            (!slots.is_power_of_two()).then(|| {
-                format!(
-                    "ring port `{}` of task `{name}` has {slots} slots; a ring holds \
-                     a nonzero power-of-two number of frames",
-                    port.name
-                )
-            })
-        })
-    }
-
-    /// AI Engine streams move whole words. An `async_mmap` bridge moves
-    /// one element per AXI beat, a power of two of bytes.
-    fn validate_element_widths(&self) -> Result<(), ParseError> {
-        self.validate_port_field("width", |name, task, port| {
-            if task.synth == crate::SynthTarget::Aie && port.cat.is_stream() {
-                return port.aie_stream_words(name).err().map(|error| error.0);
-            }
-            let width = port.width;
-            if port.cat != ArgCategory::AsyncMmap || (width >= 8 && width.is_power_of_two()) {
-                return None;
-            }
-            let guidance = width.max(8).checked_next_power_of_two().map_or_else(
-                || "use a power-of-two width representable in 32 bits".to_string(),
-                |padded| format!("pad the element type to {padded} bits"),
-            );
-            Some(format!(
-                "async_mmap port `{}` of task `{name}` has {width}-bit elements; \
-                 an async_mmap element is a power of two of at least 8 bits; {guidance}",
-                port.name
-            ))
-        })
-    }
-
-    /// A stream a task declares holds at least one element. With a depth of
-    /// 0 its writer could never write, yet software simulation runs it
-    /// anyway and its RTL FIFO never fills, overwriting what it holds.
-    fn validate_stream_depths(&self) -> Result<(), ParseError> {
-        for (task_name, task) in &self.tasks {
-            for (stream, fifo) in &task.fifos {
-                if fifo.depth == Some(0) {
-                    return Err(ParseError::Schema {
-                        path: format!("tasks.{task_name}.fifos.{stream}.depth"),
-                        message: format!(
-                            "stream `{stream}` of task `{task_name}` has depth 0; a \
-                             stream holds at least one element"
-                        ),
-                    });
-                }
-            }
+    fn ring_problem(&self, name: &str, task: &Task, port: &Port) -> Option<String> {
+        let slots = port.ring?;
+        if self.target != Target::XilinxVitis {
+            return Some(format!(
+                "ring port `{}` of task `{name}` appears in target `{}`; rings \
+                 exist only in `xilinx-vitis` graphs",
+                port.name,
+                self.target.as_str()
+            ));
         }
-        Ok(())
+        let is_top_frame_stream = name == self.top
+            && task.level == crate::task::TaskLevel::Upper
+            && matches!(port.cat, ArgCategory::Istream | ArgCategory::Ostream)
+            && self.reached_frame(name, &port.name, true).is_some();
+        if !is_top_frame_stream {
+            return Some(format!(
+                "ring annotation on port `{}` of task `{name}`; only a stream \
+                 port of the upper top task `{}` that reaches a frame port has a ring",
+                port.name, self.top
+            ));
+        }
+        (!slots.is_power_of_two()).then(|| {
+            format!(
+                "ring port `{}` of task `{name}` has {slots} slots; a ring holds \
+                 a nonzero power-of-two number of frames",
+                port.name
+            )
+        })
     }
 
     /// The frame size of the port `port` of `task` when the port moves
@@ -551,6 +499,36 @@ impl TaskGraph {
             }
         }
         Ok(complete)
+    }
+}
+
+impl Port {
+    /// AI Engine streams move whole words. An `async_mmap` bridge moves
+    /// one element per AXI beat, a power of two of bytes.
+    fn width_problem(&self, name: &str, task: &Task) -> Option<String> {
+        let width = self.width;
+        // RTL declarations use width - 1 as their most-significant index.
+        if width == 0 {
+            return Some(format!(
+                "port `{}` of task `{name}` has width 0; a port carries at least one bit",
+                self.name
+            ));
+        }
+        if task.synth == crate::SynthTarget::Aie && self.cat.is_stream() {
+            return self.aie_stream_words(name).err().map(|error| error.0);
+        }
+        if self.cat != ArgCategory::AsyncMmap || (width >= 8 && width.is_power_of_two()) {
+            return None;
+        }
+        let guidance = width.max(8).checked_next_power_of_two().map_or_else(
+            || "use a power-of-two width representable in 32 bits".to_string(),
+            |padded| format!("pad the element type to {padded} bits"),
+        );
+        Some(format!(
+            "async_mmap port `{}` of task `{name}` has {width}-bit elements; \
+             an async_mmap element is a power of two of at least 8 bits; {guidance}",
+            self.name
+        ))
     }
 }
 
