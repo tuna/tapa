@@ -510,6 +510,13 @@ template <typename Param>
 struct arg {
   Param value;
   explicit arg(Param v) : value(v) {}
+  // An RTP carries the host's bits. Its ADF type can differ from the
+  // task's type, for example an integer transport for a float alias.
+  template <typename Wire,
+            typename = std::enable_if_t<std::is_arithmetic_v<Param> &&
+                                        std::is_arithmetic_v<Wire> &&
+                                        sizeof(Param) == sizeof(Wire)>>
+  explicit arg(Wire v) : value(tapa::bit_cast<Param>(v)) {}
   explicit arg(bits b) {
     static_assert(sizeof(Param) <= sizeof(b.value), "scalar wider than 64");
     std::memcpy(&value, &b.value, sizeof(Param));

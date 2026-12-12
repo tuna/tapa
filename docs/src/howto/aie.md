@@ -82,7 +82,7 @@ it just cannot be run through XRT.)
 | `peek`, `empty`, `full` | No. AI Engine streams expose no occupancy. |
 | `async_mmap` | Yes, served from the PL; see [Memory](#memory). Elements must be 32, 64 or 128 bits. |
 | `mmap`, `mmaps`, `hmap` | No, except a `tapa::mmap` an upper task hands on (see [Memory](#memory)). Use an `async_mmap`, or read memory in a PL task and stream the data in. |
-| Scalars | Yes. One bound to a scalar argument of the top is a runtime parameter, and must be an 8-, 16-, 32- or 64-bit integer, a `bool` or a `float`; an invoke-site constant is compiled into the kernel. |
+| Scalars | Yes. A runtime parameter carries the bits of a top scalar argument unchanged. It may be an 8-, 16-, 32- or 64-bit integer, a `bool` or a `float`, including a type alias. An invoke-site constant is compiled into the kernel. |
 | Local variables and arrays | Yes. They live on the kernel's stack, which the graph sizes as ADF's default 1 KB plus every local the body and the functions it calls declare. The stack must fit in the tile's 32 KB data memory. |
 | `[[tapa::pipeline]]` on a loop | Lowered to `chess_prepare_for_pipelining`. Every loop nested in it is fully unrolled, as HLS does when it pipelines a loop; `[[tapa::unroll(k)]]` on a nested loop unrolls it `k` times instead. On a function it is ignored with a remark: put it on the loop. |
 | `[[tapa::unroll]]` | Lowered to `chess_flatten_loop`, the AI Engine compiler's full unroll, when full and `chess_unroll_loop(k)` with a factor. |

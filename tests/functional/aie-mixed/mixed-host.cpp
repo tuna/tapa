@@ -18,13 +18,14 @@ int main(int argc, char* argv[]) {
     a[i] = static_cast<float>(i);
     b[i] = static_cast<float>(i) * 2;
   }
+  constexpr float kBias = 1.5f;
   tapa::invoke(Mixed, FLAGS_bitstream,
                tapa::read_only_mmap<float>(a).vectorized<4>(),
                tapa::read_only_mmap<float>(b).vectorized<4>(),
-               tapa::write_only_mmap<float>(c).vectorized<4>(), n);
+               tapa::write_only_mmap<float>(c).vectorized<4>(), n, kBias);
   int num_errors = 0;
   for (int i = 0; i < n * 4; ++i) {
-    if (c[i] != static_cast<float>(i) * 6) ++num_errors;
+    if (c[i] != static_cast<float>(i) * 6 + 2 * kBias) ++num_errors;
   }
   std::clog << (num_errors == 0 ? "PASS!" : "FAIL!") << std::endl;
   return num_errors > 0 ? 1 : 0;
