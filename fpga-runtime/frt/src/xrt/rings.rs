@@ -25,7 +25,7 @@ use super::api::{
 };
 use crate::error::{FrtError, Result};
 use crate::host_frames::{FrameQueue, POLL};
-use crate::ring::{RingAccess, RingLayout, RingPump};
+use crate::ring::{RingAccess, RingLayout, RingMapping, RingPump};
 
 /// One ring's buffer, as the pump reaches it.
 struct Access {
@@ -33,8 +33,7 @@ struct Access {
     kernel: Arc<Owned>,
     bo: Owned,
     /// The buffer, mapped into the host.
-    map: usize,
-    bytes: usize,
+    memory: RingMapping,
     /// The register of the ring's argument, and the buffer's address.
     base: u32,
     address: u64,
@@ -72,22 +71,21 @@ impl RingAccess for Access {
     }
 
     fn write_ring(&self, at: usize, data: &[u8]) -> Result<()> {
-        // SAFETY: XRT maps the whole ring, for the buffer's life; only the
-        // pump writes it from the host.
-        let ring = unsafe { std::slice::from_raw_parts_mut(self.map as *mut u8, self.bytes) };
-        ring[at..at + data.len()].copy_from_slice(data);
+        let dst = self.memory.frame(at, data.len());
+        // SAFETY: the pump owns this free slot. Its scratch frame is separate.
+        unsafe { dst.copy_from_nonoverlapping(data.as_ptr(), data.len()) };
         // SAFETY: live buffer handle; the range is in the buffer.
         let rc = unsafe { (self.api.bo_sync)(self.bo.raw(), SYNC_TO_DEVICE, data.len(), at) };
         check(rc, "write a frame to its ring")
     }
 
     fn read_ring(&self, at: usize, data: &mut [u8]) -> Result<()> {
+        let src = self.memory.frame(at, data.len());
         // SAFETY: live buffer handle; the range is in the buffer.
         let rc = unsafe { (self.api.bo_sync)(self.bo.raw(), SYNC_FROM_DEVICE, data.len(), at) };
         check(rc, "read a frame from its ring")?;
-        // SAFETY: XRT maps the whole ring, for the buffer's life.
-        let ring = unsafe { std::slice::from_raw_parts(self.map as *const u8, self.bytes) };
-        data.copy_from_slice(&ring[at..at + data.len()]);
+        // SAFETY: the kernel released this initialized slot to the pump.
+        unsafe { src.copy_to_nonoverlapping(data.as_mut_ptr(), data.len()) };
         Ok(())
     }
 }
@@ -182,8 +180,7 @@ impl XrtRing {
             access: Arc::new(Access {
                 api,
                 kernel: Arc::clone(parent),
-                map: map as usize,
-                bytes,
+                memory: RingMapping::new(map.cast(), bytes),
                 base,
                 // SAFETY: live buffer handle.
                 address: unsafe { (api.bo_address)(bo.raw()) },

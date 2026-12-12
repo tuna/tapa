@@ -13,7 +13,7 @@ use frt_cosim::control::Control;
 use frt_cosim::metadata::KernelSpec;
 
 use crate::error::{FrtError, Result};
-use crate::ring::{RingAccess, RingLayout, RingPump};
+use crate::ring::{RingAccess, RingLayout, RingMapping, RingPump};
 
 /// A ring's segment and the testbench, as a pump reaches them.
 struct Access {
@@ -21,8 +21,7 @@ struct Access {
     /// The first kernel counter sampled after DONE is final.
     final_count: OnceLock<u32>,
     /// The ring's segment, mapped into the host.
-    memory: usize,
-    bytes: usize,
+    memory: RingMapping,
 }
 
 impl RingAccess for Access {
@@ -45,17 +44,16 @@ impl RingAccess for Access {
     }
 
     fn write_ring(&self, at: usize, data: &[u8]) -> Result<()> {
-        // SAFETY: the segment holds `bytes` bytes, outlives the pump, and
-        // only the pump writes it from the host.
-        let ring = unsafe { std::slice::from_raw_parts_mut(self.memory as *mut u8, self.bytes) };
-        ring[at..at + data.len()].copy_from_slice(data);
+        let dst = self.memory.frame(at, data.len());
+        // SAFETY: the pump owns this free slot. Its scratch frame is separate.
+        unsafe { dst.copy_from_nonoverlapping(data.as_ptr(), data.len()) };
         Ok(())
     }
 
     fn read_ring(&self, at: usize, data: &mut [u8]) -> Result<()> {
-        // SAFETY: the segment holds `bytes` bytes and outlives the pump.
-        let ring = unsafe { std::slice::from_raw_parts(self.memory as *const u8, self.bytes) };
-        data.copy_from_slice(&ring[at..at + data.len()]);
+        let src = self.memory.frame(at, data.len());
+        // SAFETY: the kernel released this initialized slot to the pump.
+        unsafe { src.copy_to_nonoverlapping(data.as_mut_ptr(), data.len()) };
         Ok(())
     }
 }
@@ -134,8 +132,7 @@ impl CosimRing {
         let access = Arc::new(Access {
             control,
             final_count: OnceLock::new(),
-            memory: segment.shared_ptr() as usize,
-            bytes: segment.byte_len(),
+            memory: RingMapping::new(segment.shared_ptr(), segment.byte_len()),
         });
         let pump = Arc::new(RingPump::new(self.layout.clone(), self.name.clone(), 0));
         pump.frames.bind(path);

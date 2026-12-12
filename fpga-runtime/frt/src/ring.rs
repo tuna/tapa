@@ -20,6 +20,30 @@ use frt_cosim::metadata::{ArgKind, ArgSpec};
 use crate::error::{FrtError, Result};
 use crate::host_frames::FrameQueue;
 
+/// A mapping shared with a running kernel. The counters grant the pump
+/// access to one frame, never a Rust borrow of every slot in the ring.
+pub struct RingMapping(*mut [u8]);
+
+// SAFETY: the backend keeps the mapping live until the pump joins.
+unsafe impl Send for RingMapping {}
+// SAFETY: sharing the address grants no access. Only the pump dereferences
+// a frame, after the backend and the counters have handed it over.
+unsafe impl Sync for RingMapping {}
+
+impl RingMapping {
+    pub fn new(ptr: *mut u8, bytes: usize) -> Self {
+        Self(std::ptr::slice_from_raw_parts_mut(ptr, bytes))
+    }
+
+    pub fn frame(&self, at: usize, bytes: usize) -> *mut u8 {
+        assert!(
+            at.checked_add(bytes).is_some_and(|end| end <= self.0.len()),
+            "frame outside the ring mapping"
+        );
+        self.0.cast::<u8>().wrapping_add(at)
+    }
+}
+
 /// What a ring's backend provides: the top's control registers and the
 /// ring's memory.
 pub trait RingAccess: Send + Sync {
@@ -150,6 +174,20 @@ mod tests {
     use crate::host_frames::POLL;
     use frt_shm::SharedMemoryQueue;
     use std::sync::{Arc, Mutex};
+
+    #[test]
+    fn a_frame_access_leaves_the_adjacent_slot_with_the_kernel() {
+        let mut slots = [[0u8; 4], [0; 4], [2; 4]];
+        let mapping = RingMapping::new(slots.as_mut_ptr().cast(), std::mem::size_of_val(&slots));
+        // Miri catches a borrow covering the middle slot during the copy.
+        let kernel = &mut slots[1];
+        let src = mapping.frame(8, 4);
+        let dst = mapping.frame(0, 4);
+        // SAFETY: the pump owns both disjoint outer slots.
+        unsafe { src.copy_to_nonoverlapping(dst, 4) };
+        kernel.fill(3);
+        assert_eq!(slots, [[2; 4], [3; 4], [2; 4]]);
+    }
 
     /// A kernel that takes (input) or writes (output) a frame whenever the
     /// test says, over a ring in host memory.
