@@ -58,9 +58,17 @@ pub fn spec_from_task_graph(graph: &TaskGraph) -> Result<KernelSpec> {
                 )));
             }
         };
-        for name in port.kernel_arg_names(Target::XilinxHls) {
+        let template = (top_task.synth == tapa_ir::SynthTarget::Ignore && port.cat.is_stream())
+            .then(|| sanitize_array_name(&port.name));
+        let names = port.kernel_arg_names(Target::XilinxHls);
+        let count = names.len();
+        for (index, name) in names.enumerate() {
             let id = u32::try_from(args.len()).expect("checked argument span");
-            args.push(ArgSpec::new(id, name, kind.clone()));
+            let mut arg = ArgSpec::new(id, name, kind.clone());
+            arg.port = template
+                .as_deref()
+                .map(|base| tapa_protocol::template_stream_names(base, count, index).0);
+            args.push(arg);
         }
     }
 

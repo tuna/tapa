@@ -60,8 +60,8 @@ pub struct ArgSpec {
     pub name: String,
     pub id: u32,
     pub kind: ArgKind,
-    /// Physical bus name from kernel.xml. The logical argument name still
-    /// identifies its host buffer or stream queue.
+    /// Physical interface from kernel.xml or a custom RTL template.
+    /// The logical name still identifies the host buffer or stream queue.
     pub port: Option<String>,
     /// C type from kernel.xml, used by XRT to pass a scalar by value.
     pub host_type: String,

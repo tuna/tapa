@@ -431,16 +431,23 @@ fn expanded_stream_channels_use_rtl_names() {
 fn stream_arrays_keep_queue_names_and_bind_distinct_peek_groups() {
     use frt_cosim::tb::xsim::{XsimOptions, XsimTbGenerator};
     use std::fmt::Write;
-    for (order, [first, second, peek]) in [
-        (["q", "q_peek"], ["q_0", "q_peek_0_r", "q_peek_0"]),
-        (["q_peek", "q"], ["q_0", "q_peek_0", "q_peek_0_r"]),
+    use SynthTarget::{Hls, Ignore};
+    for (target, order, [first, second, peek]) in [
+        (Ignore, ["q", "q_peek"], ["q_0_s", "q_peek_0_s", "q_peek_0"]),
+        (Hls, ["q", "q_peek"], ["q_0", "q_peek_0_r", "q_peek_0"]),
+        (Hls, ["q_peek", "q"], ["q_0", "q_peek_0", "q_peek_0_r"]),
     ] {
-        let graph = task_graph(vec![
+        let mut graph = task_graph(vec![
             port(order[0], ArgCategory::Istreams, 32, Some(2)),
             port(order[1], ArgCategory::Istreams, 32, Some(2)),
             port("tail", ArgCategory::Ostreams, 32, Some(1)),
         ]);
+        graph.tasks.get_mut("vadd").unwrap().synth = target;
         let mut spec = metadata::zip_pkg::spec_from_task_graph(&graph).unwrap();
+        assert_eq!(
+            spec.args[0].port.as_deref(),
+            (target == Ignore).then_some(first)
+        );
         let rtl = tempfile::NamedTempFile::new().unwrap();
         let mut src = String::from(
             "module vadd(); output [32:0] tail_s_din; output tail_s_write; input tail_s_full_n;\n",

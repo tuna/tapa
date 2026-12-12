@@ -313,3 +313,4 @@ pub fn tapa_protocol::stream_peek_port_name(&str, &str) -> alloc::string::String
 pub fn tapa_protocol::stream_port_direction(&str) -> core::option::Option<tapa_protocol::PortDir>
 pub fn tapa_protocol::stream_port_name(&str, &str) -> alloc::string::String
 pub const fn tapa_protocol::stream_ports(bool) -> &'static [tapa_protocol::StreamPort; 3]
+pub fn tapa_protocol::template_stream_names(&str, usize, usize) -> (alloc::string::String, alloc::string::String)

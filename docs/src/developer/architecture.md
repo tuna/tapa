@@ -114,7 +114,9 @@ belongs to a complete declared FIFO, HLS can append `_r` to the scalar name,
 repeating it for reserved spellings. A collision with the FIFO base can
 number the entire interface. Only a unique group with the expected data and
 handshake directions can replace the original FIFO. Host queues retain
-their logical argument names.
+their logical argument names. For a custom RTL top, cosimulation uses the
+same pin names as the generated template. For example, a two-channel array
+binds `q_0` to `q_0_s_dout`, while a one-channel array binds it to `q_s_dout`.
 In native HLS, `q[0]`'s peek and `q_peek[0]`'s primary can both request
 `q_peek_0`. When the RTL supplies both complete groups, the first declaration
 owns `q_peek_0` and the second owns `q_peek_0_r`. A lone primary cannot also

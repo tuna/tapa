@@ -6,8 +6,8 @@ use tapa_ir::port::ArgCategory;
 use tapa_ir::{AxiChannel, Target, Task};
 use tapa_protocol::{
     frame_signal_width, frame_signals, stream_data_wire_width, stream_peek_port_name,
-    stream_port_name, stream_ports, AXI_ADDR_WIDTH, AXI_ID_WIDTH, HANDSHAKE_CLK, HANDSHAKE_RST_N,
-    HANDSHAKE_START,
+    stream_port_name, stream_ports, template_stream_names, AXI_ADDR_WIDTH, AXI_ID_WIDTH,
+    HANDSHAKE_CLK, HANDSHAKE_RST_N, HANDSHAKE_START,
 };
 use tapa_rtl::module::sanitize_array_name;
 use tapa_rtl::mutation::MutableModule;
@@ -30,7 +30,7 @@ fn add_stream_ports(ports: &mut Vec<Port>, name: &str, extra: &str, writes: bool
             )
         }));
     };
-    add_fifo(&stream_port_name(name, ""));
+    add_fifo(name);
     if writes {
         ports.push(Port::new(extra, Direction::Input, Width::bits(width)));
     } else {
@@ -40,23 +40,11 @@ fn add_stream_ports(ports: &mut Vec<Port>, name: &str, extra: &str, writes: bool
 
 fn add_streams(ports: &mut Vec<Port>, port: &tapa_ir::Port) {
     let name = sanitize_array_name(&port.name);
-    let peek = stream_peek_port_name(&name, "");
     let width = stream_data_wire_width(port.width).expect("checked stream port");
     let writes = port.cat.is_output_stream();
-    let count = port.kernel_arg_count(Target::XilinxHls);
-    // HLS indexes only multi-channel streams, with the peek index
-    // following the peek marker.
-    if count > 1 {
-        for idx in 0..count {
-            add_stream_ports(
-                ports,
-                &format!("{name}_{idx}"),
-                &format!("{peek}_{idx}"),
-                writes,
-                width,
-            );
-        }
-    } else {
+    let count = port.kernel_arg_count(Target::XilinxHls) as usize;
+    for index in 0..count.max(1) {
+        let (name, peek) = template_stream_names(&name, count, index);
         add_stream_ports(ports, &name, &peek, writes, width);
     }
 }
@@ -90,7 +78,13 @@ fn add_async_mmap_ports(ports: &mut Vec<Port>, name: &str, data_width: u32) {
                 (stream_peek_port_name(&stream, ""), width)
             }
         };
-        add_stream_ports(ports, &stream, &extra, channel.flows_to_memory(), width);
+        add_stream_ports(
+            ports,
+            &stream_port_name(&stream, ""),
+            &extra,
+            channel.flows_to_memory(),
+            width,
+        );
     }
 }
 

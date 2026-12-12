@@ -109,6 +109,21 @@ pub fn stream_peek_port_name(base: &str, suffix: &str) -> String {
     format!("{base}_peek{suffix}")
 }
 
+/// FIFO and peek stems in a custom RTL task shell. A one-channel
+/// array uses the same physical names as a single stream.
+#[must_use]
+pub fn template_stream_names(base: &str, count: usize, index: usize) -> (String, String) {
+    let suffix = if count > 1 {
+        format!("_{index}")
+    } else {
+        String::new()
+    };
+    (
+        stream_port_name(&format!("{base}{suffix}"), ""),
+        stream_peek_port_name(base, &suffix),
+    )
+}
+
 /// HLS infix order for a logical FIFO stem.
 const FIFO_INFIXES: &[&str] = &["_V", "_r", "_s", ""];
 
