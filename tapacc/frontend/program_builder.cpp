@@ -118,23 +118,6 @@ const char* FlowStr(SynthTarget default_target) {
   return "xilinx-hls";
 }
 
-nlohmann::json PortJson(const Port& port) {
-  nlohmann::json j{{kFieldCat, TapaKindCat(port.kind)},
-                   {kFieldName, port.name},
-                   {kFieldType, port.ctype},
-                   {kFieldWidth, port.width}};
-  if (port.chan_count) j[kFieldChanCount] = *port.chan_count;
-  if (port.chan_size) j[kFieldChanSize] = *port.chan_size;
-  if (port.frame) j[kFieldFrame] = *port.frame;
-  if (port.ring) j[kFieldRing] = *port.ring;
-  if (port.aie_reads || port.aie_writes) {
-    nlohmann::json& movers = j[kFieldAieMovers] = nlohmann::json::object();
-    if (port.aie_reads) movers[kFieldReads] = *port.aie_reads;
-    if (port.aie_writes) movers[kFieldWrites] = *port.aie_writes;
-  }
-  return j;
-}
-
 // The task serving one direction of an AI Engine task's async_mmap port.
 // HLS folds a run of underscores in a top's name into one, so a mover's
 // name never has two in a row.
@@ -167,38 +150,6 @@ std::vector<Port> MoverPorts(const Port& memory, bool writes, bool responses) {
         {"data", TapaKind::kOStream, memory.ElementType(), memory.width});
   }
   return ports;
-}
-
-nlohmann::json InstanceJson(const Instance& inst) {
-  nlohmann::json j;
-  j[kFieldStep] = inst.step;
-  j[kFieldPosition] = inst.position;
-  if (inst.name) j[kFieldName] = *inst.name;
-  j[kFieldArgs] = nlohmann::json::object();
-  for (const auto& [port, arg] : inst.args) {
-    // A name serializes as a string; a constant as {width, value}, leaving
-    // the Verilog spelling to the RTL backend.
-    nlohmann::json bound = arg.value ? nlohmann::json{{kFieldWidth, arg.width},
-                                                      {kFieldValue, *arg.value}}
-                                     : nlohmann::json(arg.arg);
-    j[kFieldArgs][port] = {{kFieldArg, std::move(bound)},
-                           {kFieldCat, TapaKindCat(arg.cat)}};
-  }
-  return j;
-}
-
-nlohmann::json StreamJson(const StreamDecl& stream) {
-  nlohmann::json j;
-  // External top-level stream ports have no depth; the key is omitted so
-  // tapa-ir parses the entry as an external (kernel-boundary) FIFO.
-  if (stream.depth) j[kFieldDepth] = *stream.depth;
-  if (stream.produced_by) {
-    j[kFieldProducedBy] = {stream.produced_by->task, stream.produced_by->index};
-  }
-  if (stream.consumed_by) {
-    j[kFieldConsumedBy] = {stream.consumed_by->task, stream.consumed_by->index};
-  }
-  return j;
 }
 
 // The TU id of `file` in the TU table, or -1 when never registered.
@@ -1161,65 +1112,91 @@ bool ProgramBuilder::WriteTree(std::string* error) {
   return tree_writer_->Write(error);
 }
 
-nlohmann::json ProgramBuilder::EmitJson() const {
-  nlohmann::json tree_srcs = nlohmann::json::array();
+using nlohmann::json;
+
+// Let the serializer handle nested maps and arrays, including empty
+// groups. Only the element types know the task graph's wire fields.
+static void to_json(json& j, const Port& port) {
+  j = {{kFieldCat, TapaKindCat(port.kind)},
+       {kFieldName, port.name},
+       {kFieldType, port.ctype},
+       {kFieldWidth, port.width}};
+  if (port.chan_count) j[kFieldChanCount] = *port.chan_count;
+  if (port.chan_size) j[kFieldChanSize] = *port.chan_size;
+  if (port.frame) j[kFieldFrame] = *port.frame;
+  if (port.ring) j[kFieldRing] = *port.ring;
+  if (port.aie_reads) j[kFieldAieMovers][kFieldReads] = *port.aie_reads;
+  if (port.aie_writes) j[kFieldAieMovers][kFieldWrites] = *port.aie_writes;
+}
+
+static void to_json(json& j, const Arg& arg) {
+  j[kFieldCat] = TapaKindCat(arg.cat);
+  // The RTL backend chooses the Verilog spelling of a constant.
+  if (arg.value)
+    j[kFieldArg] = {{kFieldWidth, arg.width}, {kFieldValue, *arg.value}};
+  else
+    j[kFieldArg] = arg.arg;
+}
+
+static void to_json(json& j, const Instance& inst) {
+  j[kFieldStep] = inst.step;
+  j[kFieldPosition] = inst.position;
+  if (inst.name) j[kFieldName] = *inst.name;
+  j[kFieldArgs] = inst.args;
+}
+
+static void to_json(json& j, const StreamDecl& stream) {
+  // An absent depth identifies an external FIFO on the kernel boundary.
+  if (stream.depth) j[kFieldDepth] = *stream.depth;
+  if (stream.produced_by)
+    j[kFieldProducedBy] = {stream.produced_by->task, stream.produced_by->index};
+  if (stream.consumed_by)
+    j[kFieldConsumedBy] = {stream.consumed_by->task, stream.consumed_by->index};
+}
+
+json ProgramBuilder::EmitJson() const {
+  json tree_srcs = json::array();
   for (const std::string& src : tree_writer_->main_files()) {
     tree_srcs.push_back(tree_writer_->MainFileKey(src));
   }
-  nlohmann::json tree_include_dirs = nlohmann::json::array();
-  tree_include_dirs.push_back("");
-  for (const std::string& dir : tree_writer_->ExternalBuckets()) {
-    tree_include_dirs.push_back(dir);
-  }
+  auto dirs = tree_writer_->ExternalBuckets();
+  dirs.insert(dirs.begin(), "");
+  const json tree_include_dirs = dirs;
 
-  nlohmann::json out;
+  json out;
   out[kFieldSchemaVersion] = kSchemaVersion;
   out[kFieldTop] = top_;
   out[kFieldTarget] = FlowStr(default_target_);
-  out[kFieldTasks] = nlohmann::json::object();
+  auto& tasks = out[kFieldTasks] = json::object();
   for (const auto& [name, task] : by_name_) {
     const TaskModel& model = task->model;
-    nlohmann::json& t = out[kFieldTasks][name];
+    auto& t = tasks[name];
     // HLS builds the whole tree. An AI Engine kernel includes just the TU
     // that provides its entry point. A template wrapper is spliced into its
     // invoker, which need not be where the specialization was first seen.
     if (model.IsAieKernel()) {
       const auto* owner = task->invoker ? task->invoker : task->source;
       const auto& file = tu_files_.at(owner->tu);
-      t[kFieldSrcs] = nlohmann::json::array(
-          {tree_writer_->MainFileKey(CanonicalPath(file))});
+      t[kFieldSrcs] =
+          json::array({tree_writer_->MainFileKey(CanonicalPath(file))});
     } else {
       t[kFieldSrcs] = tree_srcs;
     }
     t[kFieldIncludeDirs] = tree_include_dirs;
-    t[kFieldDefines] = nlohmann::json::array({TaskGuardDefine(model.name)});
+    t[kFieldDefines] = json::array({TaskGuardDefine(model.name)});
     if (model.HasPlKernelVariant()) {
-      t[kFieldPlKernelDefines] =
-          nlohmann::json::array({PlKernelGuardDefine(model.name)});
+      t[kFieldPlKernelDefines] = json::array({PlKernelGuardDefine(model.name)});
     }
     t[kFieldLevel] = LevelStr(model.level);
     t[kFieldSynth] = SynthStr(model.target);
     t[kFieldReadableName] = model.readable_name;
-    t[kFieldPorts] = nlohmann::json::array();
-    for (const Port& port : model.ports) {
-      t[kFieldPorts].push_back(PortJson(port));
-    }
+    t[kFieldPorts] = model.ports;
     if (model.aie_stack_bytes > 0) {
       t[kFieldAieStackBytes] = model.aie_stack_bytes;
     }
     if (model.level == TaskLevel::kUpper) {
-      t[kFieldTasks] = nlohmann::json::object();
-      for (const auto& [child, instances] : model.instances) {
-        nlohmann::json arr = nlohmann::json::array();
-        for (const Instance& inst : instances) {
-          arr.push_back(InstanceJson(inst));
-        }
-        t[kFieldTasks][child] = std::move(arr);
-      }
-      t[kFieldFifos] = nlohmann::json::object();
-      for (const auto& [fifo, stream] : model.streams) {
-        t[kFieldFifos][fifo] = StreamJson(stream);
-      }
+      t[kFieldTasks] = model.instances;
+      t[kFieldFifos] = model.streams;
     }
   }
   return out;
