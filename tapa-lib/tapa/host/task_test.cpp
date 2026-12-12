@@ -192,9 +192,10 @@ TEST(TaskTest, YieldingWithoutCoroutineWorks) {
 }
 
 template <typename T>
-void ForwardInteger(T value, ostream<u<widthof<T>()>>& out) {
+void ForwardInteger(T value, ostream<u<widthof<T>()>>& out) noexcept {
   using Word = u<widthof<T>()>;
-  task().invoke([](Word x, ostream<Word>& q) { q.write(x); }, value, out);
+  task().invoke([](Word x, ostream<Word>& q) noexcept { q.write(x); }, value,
+                out);
 }
 
 template <typename T>

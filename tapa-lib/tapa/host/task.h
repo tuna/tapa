@@ -297,34 +297,30 @@ constexpr bool check_task_parameter() {
   return true;
 }
 
-template <typename T>
-struct function_traits : public function_traits<decltype(&T::operator())> {};
-template <typename R, typename... Args>
-struct function_traits<R (*)(Args...)> {
+// Inspect the declared signature before decay. A function name binds a
+// task directly, while a pointer variable cannot name a hardware instance.
+template <typename T, typename = void>
+struct task_signature {
+  static_assert(std::is_function_v<T>,
+                "the first argument for tapa::task::invoke() must be callable");
+};
+template <typename R, bool Noexcept, typename... Args>
+struct task_signature<R(Args...) noexcept(Noexcept)> {
+  static_assert(std::is_same_v<R, void>, "task function must return void");
   static_assert((check_task_parameter<Args>() && ...));
-  using return_type = R;
   using params = std::tuple<Args...>;
 };
-template <typename C, typename R, typename... Args>
-struct function_traits<R (C::*)(Args...) const>
-    : function_traits<R (*)(Args...)> {};
-
-template <typename F, typename = void>
-struct is_callable : std::is_function<F> {};
-template <typename F>
-struct is_callable<F, std::void_t<decltype(&F::operator())>> : std::true_type {
-};
-template <typename F>
-inline constexpr bool is_callable_v = is_callable<F>::value;
+template <typename T>
+struct task_signature<T, std::void_t<decltype(&T::operator())>>
+    : task_signature<decltype(&T::operator())> {};
+template <typename C, typename R, bool Noexcept, typename... Args>
+struct task_signature<R (C::*)(Args...) const noexcept(Noexcept)>
+    : task_signature<R(Args...)> {};
 
 template <typename F>
 struct invoker {
   using FuncType = std::decay_t<F>;
-  using Params = typename function_traits<FuncType>::params;
-
-  static_assert(
-      std::is_same_v<void, typename function_traits<FuncType>::return_type>,
-      "task function must return void");
+  using Params = typename task_signature<std::remove_reference_t<F>>::params;
 
   // `invoking` is the function whose body invokes, `name` the invoke's own
   // name ("" if it has none); they place the new instance (see
@@ -533,9 +529,6 @@ struct task {
   template <internal::InvokeMode mode, typename Func, typename... Args>
   task& invoke_as(std::string name, int replica, Func&& func, Args&&... args) {
     if (replica >= 0) name += "_" + std::to_string(replica);
-    static_assert(
-        internal::is_callable_v<typename std::remove_reference_t<Func>>,
-        "the first argument for tapa::task::invoke() must be callable");
     internal::invoker<Func>::invoke(
         mode, function_, name, std::index_sequence_for<Args...>{},
         std::forward<Func>(func), std::forward<Args>(args)...);

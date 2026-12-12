@@ -54,6 +54,9 @@ struct task {
 };
 ```
 
+For synthesis, pass the task function itself as `func`. Declaring a task
+`noexcept` leaves its ports and scheduling unchanged.
+
 Each form also takes an instance name, a string literal, right after `func`:
 `.invoke(Worker, "worker", args...)`. It names the instance in the generated
 RTL and the floorplan, in place of the task name and index; with a repeat
