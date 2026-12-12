@@ -95,7 +95,9 @@ class tapa_stream {
 
   bool try_read(T& value) {
 #pragma HLS inline
-    internal::elem_t<T> elem{};
+    // read_nb supplies the whole token on success. Zero-initializing the
+    // packed temporary makes Vitis HLS 2025.2 reject a burst's first field.
+    internal::elem_t<T> elem;
     const bool is_success = _.read_nb(elem);
     if (is_success) value = elem.val;
     return is_success;
