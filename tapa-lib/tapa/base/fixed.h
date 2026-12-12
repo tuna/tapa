@@ -50,7 +50,6 @@ enum class o_mode {
 // tapa/xilinx/hls/fixed.h aliases the vendor types.
 #if !defined(TAPA_TARGET_XILINX_HLS_)
 
-#include <algorithm>
 #include <cassert>
 #include <climits>
 #include <cmath>
@@ -73,6 +72,10 @@ namespace internal {
 
 constexpr int imax(int a, int b) { return a > b ? a : b; }
 constexpr int imin(int a, int b) { return a < b ? a : b; }
+
+constexpr int clamp(int64_t value, int lo, int hi) {
+  return value < lo ? lo : value > hi ? hi : static_cast<int>(value);
+}
 
 // Bit `k` of the infinite two's-complement extension of `x`: above the
 // stored width every bit repeats the sign, which is zero when unsigned.
@@ -149,8 +152,7 @@ inline i<Wq> fixed_bits(const int_base<Wm, Sm>& src, int64_t scale, int width,
   // Past the source's sign extension a further right shift cannot change a
   // rounding decision. Past the high discarded bit every retained bit is
   // zero, and only the direction of overflow still matters.
-  const int shift =
-      static_cast<int>(std::clamp<int64_t>(scale, -Wm - 1, width + 1));
+  const int shift = clamp(scale, -Wm - 1, width + 1);
   auto raw = quantize<Wq>(src, 0, shift, rounding);
   if (overflow == o_mode::wrap && saturation_bits == 0) return raw;
 
@@ -164,7 +166,7 @@ inline i<Wq> fixed_bits(const int_base<Wm, Sm>& src, int64_t scale, int width,
     return raw > hi ? hi : lo;
 
   const bool negative = Sm && src.get_bit(Wm - 1);
-  const int kept = width - std::clamp(saturation_bits, 0, width);
+  const int kept = width - clamp(saturation_bits, 0, width);
   if (overflow == o_mode::wrap_sm) {
     const bool msb = raw.get_bit(width - 1);
     if (saturation_bits == 0) {
@@ -246,7 +248,7 @@ class fixed_base {
   template <typename T,
             typename std::enable_if<std::is_integral<T>::value, int>::type = 0>
   fixed_base(T x) {  // NOLINT(google-explicit-constructor)
-    using integer = std::conditional_t<std::is_signed_v<T>, i<64>, u<64>>;
+    using integer = std::conditional_t<std::is_signed<T>::value, i<64>, u<64>>;
     assign_raw(integer(x));
   }
   fixed_base(double x) {  // NOLINT(google-explicit-constructor)
