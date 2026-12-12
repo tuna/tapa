@@ -223,7 +223,7 @@ impl<'a> ResolvedJob<'a> {
                 "temp directory must be outside the downloadable artifacts directory",
             );
         }
-        let aie = discover_aie_inputs(&xo)?;
+        let aie = discover_aie_inputs(&xo, &job.platform)?;
         if aie.is_some() && job.mode == VitisLinkMode::PostRouteTiming {
             return link_error("AI Engine sidecars require a full Vitis link");
         }
@@ -261,7 +261,7 @@ impl<'a> ResolvedJob<'a> {
     }
 }
 
-fn discover_aie_inputs(xo: &Utf8Path) -> Result<Option<AieInputs>> {
+fn discover_aie_inputs(xo: &Utf8Path, platform: &str) -> Result<Option<AieInputs>> {
     let parent = xo
         .parent()
         .ok_or_else(|| XilinxError::VitisLink("XO path has no parent directory".into()))?;
@@ -284,7 +284,8 @@ fn discover_aie_inputs(xo: &Utf8Path) -> Result<Option<AieInputs>> {
         "AI Engine connectivity (`<name>.aie.cfg`)",
         XilinxError::VitisLink,
     )?;
-    let pl_control = pl_control.exists().then_some(pl_control);
+    let pl_control =
+        (super::aie::pl_control::required(platform) || pl_control.exists()).then_some(pl_control);
     if let Some(path) = &pl_control {
         validate_input(
             path,
@@ -991,7 +992,7 @@ packaged"
 
     #[test]
     fn incomplete_aie_sidecars_fail_before_invocation() {
-        let fixture = Fixture::new();
+        let mut fixture = Fixture::new();
         let libadf = fixture
             .job
             .xo
@@ -1002,6 +1003,10 @@ packaged"
         let runner = MockToolRunner::new();
         let error = run_vitis_link(&runner, &fixture.job).expect_err("missing AIE config");
         assert!(error.to_string().contains("kernel.aie.cfg"));
+        fixture.job.platform = "xilinx_vck5000_gen4x8_qdma_2_202220_1".into();
+        fs_err::write(fixture.job.xo.with_extension("aie.cfg"), b"config").expect("write config");
+        let error = run_vitis_link(&runner, &fixture.job).expect_err("missing PL controller");
+        assert!(error.to_string().contains("kernel.aie_control.xo"));
         assert!(runner.calls().is_empty());
     }
 

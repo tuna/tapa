@@ -547,8 +547,12 @@ tapa link --package vadd.xo -o vadd.xclbin
   `xilinx_vck5000_gen4x8_qdma_2_202220_1`) also writes
   `vadd.aie_control.xo`, a PL kernel that controls the graph through two
   32-bit PLIOs of its own, `tapa_ctrl` into the graph and `tapa_ctrl_ret`
-  back, one 64-bit channel in each direction; no APU control program is
-  needed.
+  back, one 64-bit channel in each direction. No APU control program is
+  needed. The controller addresses the tiles of this build. Repacking
+  removes the previous controller before installing a new graph. If the
+  controller build fails, rerun `tapa pack` with the platform's
+  [Vitis release](#mixing-vitis-releases). `tapa link` requires the
+  controller alongside the VCK5000 graph.
 - `tapa link` finds the sidecars next to the `.xo`, links the graph, PL XOs and
   connectivity into an `.xsa`, and packages that into the `.xclbin`.
 

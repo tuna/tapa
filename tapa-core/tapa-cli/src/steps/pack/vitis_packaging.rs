@@ -512,7 +512,6 @@ fn write_aie_pl_control(
 ) -> Result<()> {
     use tapa_xilinx::tools::aie::pl_control;
     if !pl_control::required(platform) {
-        remove_aie_control(xo)?;
         return Ok(());
     }
     let output = crate::aie::pl_control_sidecar(xo);
@@ -523,15 +522,25 @@ fn write_aie_pl_control(
     } else {
         Vec::new()
     };
+    // A failed v++ may leave a partial file. Keep it out of the paths
+    // that link discovers, including when repacking an existing design.
+    let staging = tempfile::tempdir_in(xo.parent().unwrap_or_else(|| Path::new(".")))?;
     let job = pl_control::AiePlControlJob::builder()
         .platform(platform.to_string())
         .target_mhz(target_mhz)
         .work_dir(crate::aie::dir(work_dir, "pl-control"))
-        .output(crate::util::utf8(&output))
+        .output(crate::util::utf8(staging.path().join("controller.xo")))
         .tiles(tiles)
         .reset(reset)
         .build();
     pl_control::compile(runner, &job)?;
+    let metadata = fs_err::metadata(&job.output)?;
+    if !metadata.is_file() || metadata.len() == 0 {
+        return Err(CliError::Codegen(
+            "v++ did not produce an AI Engine PL controller".into(),
+        ));
+    }
+    fs_err::rename(&job.output, &output)?;
     log::info!("AI Engine PL control: {}", output.display());
     Ok(())
 }
@@ -545,13 +554,14 @@ fn write_aie_sidecars(
     partition: Option<AiePartition>,
     xo: &Path,
 ) -> Result<Option<AiePartition>> {
+    // The PL kernel has changed. Discard the previous graph and its
+    // tile-specific controller before installing any new sidecar.
+    remove_aie_sidecars(xo)?;
     let Some(partition) = partition else {
-        remove_aie_sidecars(xo)?;
         return Ok(None);
     };
     let libadf = crate::aie::dir(work_dir, "hw").join("libadf.a");
     if !libadf.is_file() {
-        remove_aie_sidecars(xo)?;
         if state.flow.skip_aie {
             log::warn!(
                 "no AI Engine graph to package (synthesized with `--skip-aie`): the .xo serves \
@@ -756,9 +766,11 @@ mod tests {
         let xo = dir.path().join("k.xo");
         let mut state = aie_state(false);
         state.flow.platform = Some("xilinx_vck5000_gen4x8_qdma_2_202220_1".into());
+        write_stale_sidecars(&xo);
         assert!(write_sidecars(dir.path(), &state, &xo)
             .expect("package graph")
             .is_some());
+        assert_no_aie_control(&xo);
         let (_, cfg) = crate::aie::sidecars(&xo);
         assert_eq!(
             fs_err::read_to_string(cfg).expect("read connectivity"),
