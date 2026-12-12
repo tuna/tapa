@@ -1,6 +1,5 @@
 #include "discover.h"
 
-#include <map>
 #include <memory>
 #include <optional>
 #include <set>
@@ -36,60 +35,78 @@ void GetInvokesInto(const clang::Stmt* stmt,
   }
 }
 
-// Whether the body of `def` can return (see CanReturn), or nullopt when it
-// has no CFG. `memo` holds every function decided so far; one still being
-// decided, a recursive call, counts as returning.
-std::optional<bool> ReachesExit(
-    const clang::FunctionDecl* def,
-    std::map<const clang::FunctionDecl*, std::optional<bool>>& memo) {
-  if (const auto it = memo.find(def); it != memo.end()) {
-    return it->second.value_or(true);
-  }
-  memo[def] = true;
-  const std::unique_ptr<clang::CFG> cfg = clang::CFG::buildCFG(
-      def, def->getBody(), &def->getASTContext(), clang::CFG::BuildOptions());
-  if (cfg == nullptr) return memo[def] = std::nullopt;
-  // A call that never returns ends its block's path. The CFG ends a block at
-  // a call to a `[[noreturn]]` function, but links that block to the exit.
-  const auto ends_path = [&](const clang::CFGBlock& block) {
-    if (block.hasNoReturnElement()) return true;
-    for (const clang::CFGElement& element : block) {
-      const std::optional<clang::CFGStmt> stmt =
-          element.getAs<clang::CFGStmt>();
-      const auto* call =
-          stmt ? llvm::dyn_cast<clang::CallExpr>(stmt->getStmt()) : nullptr;
-      const clang::FunctionDecl* callee =
-          call == nullptr ? nullptr : call->getDirectCallee();
-      const clang::FunctionDecl* callee_def = nullptr;
-      if (callee != nullptr && callee->hasBody(callee_def) &&
-          ReachesExit(callee_def, memo) == false) {
-        return true;
-      }
-    }
-    return false;
-  };
-  std::vector<const clang::CFGBlock*> work = {&cfg->getEntry()};
-  std::set<const clang::CFGBlock*> seen;
-  bool reaches = false;
-  while (!work.empty() && !reaches) {
-    const clang::CFGBlock* block = work.back();
-    work.pop_back();
-    if (!seen.insert(block).second || ends_path(*block)) continue;
-    reaches = block == &cfg->getExit();
-    for (const clang::CFGBlock* next : block->succs()) {
-      if (next != nullptr) work.push_back(next);
-    }
-  }
-  return memo[def] = reaches;
-}
-
 }  // namespace
 
-bool CanReturn(const clang::FunctionDecl* func) {
+bool CanReturn(const clang::FunctionDecl* func, ReturnCache& cache) {
   const clang::FunctionDecl* def = nullptr;
   if (func == nullptr || !func->hasBody(def)) return false;
-  std::map<const clang::FunctionDecl*, std::optional<bool>> memo;
-  return ReachesExit(def, memo).value_or(false);
+  struct Search {
+    std::optional<bool>& result;
+    std::unique_ptr<clang::CFG> cfg;
+    std::vector<const clang::CFGBlock*> work{&cfg->getEntry()};
+    std::set<const clang::CFGBlock*> seen{};
+    const clang::CFGBlock* block = nullptr;
+    size_t next = 0;
+  };
+  std::vector<Search> stack;
+  std::vector<ReturnCache::iterator> added;
+  bool recursive = false;
+  // Suspend at a fresh call until its body is known. An unfinished entry
+  // means recursion or a missing CFG, neither of which proves non-return.
+  const auto visit =
+      [&](const clang::FunctionDecl* body) -> std::optional<bool> {
+    auto [it, fresh] = cache.try_emplace(body);
+    if (!fresh) {
+      recursive |= !it->second;
+      return it->second.value_or(true);
+    }
+    added.push_back(it);
+    auto cfg =
+        clang::CFG::buildCFG(body, body->getBody(), &body->getASTContext(),
+                             clang::CFG::BuildOptions());
+    if (!cfg) return true;
+    stack.push_back({it->second, std::move(cfg)});
+    return std::nullopt;
+  };
+  visit(def);
+  while (!stack.empty()) {
+    auto& s = stack.back();
+    if (!s.block) {
+      if (s.work.empty() || s.work.back() == &s.cfg->getExit()) {
+        s.result = !s.work.empty();
+        stack.pop_back();
+        continue;
+      }
+      const auto* block = s.work.back();
+      s.work.pop_back();
+      if (block->hasNoReturnElement() || !s.seen.insert(block).second) continue;
+      s.block = block;
+      s.next = 0;
+    }
+    if (s.next == s.block->size()) {
+      for (const clang::CFGBlock* next : s.block->succs())
+        if (next) s.work.push_back(next);
+      s.block = nullptr;
+      continue;
+    }
+    const auto stmt = (*s.block)[s.next].getAs<clang::CFGStmt>();
+    const auto* call =
+        stmt ? llvm::dyn_cast<clang::CallExpr>(stmt->getStmt()) : nullptr;
+    const auto* callee = call ? call->getDirectCallee() : nullptr;
+    const clang::FunctionDecl* child = nullptr;
+    if (callee && callee->hasBody(child)) {
+      const auto returns = visit(child);
+      if (!returns) continue;
+      if (!*returns) s.block = nullptr;
+    }
+    ++s.next;
+  }
+  const bool result = cache.at(def).value_or(false);
+  // A recursive call was provisionally counted as returning. Do not reuse
+  // conclusions based on that assumption when starting at another root.
+  if (recursive)
+    for (auto it : added) cache.erase(it);
+  return result;
 }
 
 const clang::Expr* GetTapaTaskObject(const clang::Stmt* body) {

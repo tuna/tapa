@@ -1,6 +1,8 @@
 #ifndef TAPA_FRONTEND_DISCOVER_H_
 #define TAPA_FRONTEND_DISCOVER_H_
 
+#include <map>
+#include <optional>
 #include <vector>
 
 #include "clang/AST/Attr.h"
@@ -31,13 +33,20 @@ const clang::FunctionDecl* InvokeCallee(const clang::CXXMemberCallExpr* invoke);
 // The body of a loop statement, or nullptr if it is not a loop.
 const clang::Stmt* LoopBody(const clang::Stmt* stmt);
 
+// Reuse results only while the definitions' translation unit is alive.
+using ReturnCache = std::map<const clang::FunctionDecl*, std::optional<bool>>;
+
 // Whether a function's body can return: some path through it reaches its end,
 // a `return`, or a `throw` without first calling a function that never
 // returns, one declared `[[noreturn]]` or whose own body cannot return by
 // this rule. A loop without a condition, or with a constant true one, ends
 // only through a `break`, `return`, or `goto` that leaves it. False when the
 // body is not visible or cannot be analyzed.
-bool CanReturn(const clang::FunctionDecl* func);
+bool CanReturn(const clang::FunctionDecl* func, ReturnCache& cache);
+inline bool CanReturn(const clang::FunctionDecl* func) {
+  ReturnCache cache;
+  return CanReturn(func, cache);
+}
 
 // Resolve an explicit target against the flow chosen for this design.
 SynthTarget ResolveTarget(const clang::TapaTargetAttr& attr,

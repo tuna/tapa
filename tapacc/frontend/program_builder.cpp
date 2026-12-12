@@ -317,6 +317,7 @@ std::map<std::string, const clang::FunctionDecl*> ProgramBuilder::ScanFunctions(
     std::optional<int> index_tu) {
   std::map<std::string, const clang::FunctionDecl*> visible;
   FunctionKeys keys(ctx);
+  ReturnCache returns;
   for (size_t i = 0; i < funcs.size(); ++i) {
     const auto* func = funcs[i];
     auto [it, inserted] = visible.try_emplace(keys.Get(func), func);
@@ -330,7 +331,7 @@ std::map<std::string, const clang::FunctionDecl*> ProgramBuilder::ScanFunctions(
       const auto& key = it->first;
       caller = &defs_[key].emplace_back(MakeFacts(keys, func, key, *index_tu));
       caller->task_shaped = task != nullptr;
-      caller->returns = !task && !caller->pattern && CanReturn(func);
+      caller->returns = !task && !caller->pattern && CanReturn(func, returns);
     }
 
     // A mapping can re-enable a source-ignored upper, including a template

@@ -262,6 +262,15 @@ TEST(InvokeParser, DetachedLeafThatCanReturnWarns) {
       }
     }
     void Delegate(int n) { Loop(n); }
+    // MutualB appears to return while MutualA is being analyzed. As a
+    // task in its own right, it reaches the endless loop in MutualA.
+    void MutualB(int n);
+    void MutualA(int n) {
+      MutualB(n);
+      for (;;) {
+      }
+    }
+    void MutualB(int n) { MutualA(n); }
     [[noreturn]] void Stop();
     void Fail(int n) { Stop(); }
     void Leave(int n) {
@@ -282,6 +291,8 @@ TEST(InvokeParser, DetachedLeafThatCanReturnWarns) {
           .invoke<-1>(Forever, n)
           .invoke<-1>(Spin, n)
           .invoke<-1>(Delegate, n)
+          .invoke<-1>(MutualA, n)
+          .invoke<-1>(MutualB, n)
           .invoke<-1>(Fail, n)
           .invoke<-1>(Leave, n)
           .invoke<-1>(Quit, n)
