@@ -312,10 +312,8 @@ void cross_memories(recorded_invoke& invoke,
   if (mode != frt::AieSimulation::kLive) {
     auto done = std::make_shared<std::atomic<bool>>(false);
     returned = [done] { return done->load(std::memory_order_acquire); };
-    invoke.functor = [functor = std::move(invoke.functor), done] {
-      functor();
-      done->store(true, std::memory_order_release);
-    };
+    invoke.on_return.push_back(
+        [done] { done->store(true, std::memory_order_release); });
   }
   for (const auto& port : ports) {
     auto use = std::find_if(
@@ -329,28 +327,39 @@ void cross_memories(recorded_invoke& invoke,
   }
 }
 
-// Serves from host memory every async_mmap of `invoke` that no AI Engine
-// port takes over (see `cross_memories`).
-void serve_memories(const recorded_invoke& invoke) {
-  for (const memory_use& use : invoke.memories) {
-    if (use.serve) use.serve();
+// In every mode, host memory servers run in the scheduler of the call
+// they serve. Only the call owns the actions to run when it returns.
+void schedule_invoke(recorded_invoke& invoke) {
+  for (const auto& memory : invoke.memories) {
+    if (memory.serve) memory.serve();
   }
+  if (invoke.on_return.empty()) {
+    schedule(invoke.detach, invoke.functor);
+    return;
+  }
+  schedule(invoke.detach, [run = std::move(invoke.functor),
+                           actions = std::move(invoke.on_return)] {
+    run();
+    for (const auto& action : actions) action();
+  });
 }
 
-// An AI Engine simulator that replays: every invoke runs in software, each
-// kernel stream gets a copy of what is pushed on it, and the copies close
-// once every joined invoke has returned. The instance takes the copies
-// from the moment it runs, so it runs before any task.
-void replay(frt::Instance& instance,
-            const std::vector<recorded_invoke>& invokes,
-            std::vector<type_erased_queue::Queue> copies) {
+// A replay consumes copies from the moment the simulator runs. Start it
+// before any producer, closing all copies once the last joined call returns.
+void start_replay(frt::Instance& instance,
+                  std::vector<recorded_invoke>& invokes,
+                  std::vector<type_erased_queue::Queue> copies) {
   auto streams = std::make_shared<decltype(copies)>(std::move(copies));
   const auto close_all = [streams] {
     for (const auto& stream : *streams) stream->close();
   };
   auto joined = std::make_shared<std::atomic<size_t>>(0);
-  for (const recorded_invoke& invoke : invokes) {
-    if (!invoke.detach) joined->fetch_add(1);
+  for (auto& invoke : invokes) {
+    if (invoke.detach) continue;
+    joined->fetch_add(1);
+    invoke.on_return.push_back([joined, close_all] {
+      if (joined->fetch_sub(1) == 1) close_all();
+    });
   }
 
   LOG(INFO) << "AI Engine simulation: the design runs in software, then the "
@@ -358,23 +367,6 @@ void replay(frt::Instance& instance,
   instance.WriteToDevice();
   instance.Exec();
   if (joined->load() == 0) close_all();
-  task scope;
-  for (const recorded_invoke& invoke : invokes) {
-    serve_memories(invoke);
-    if (invoke.detach) {
-      schedule(/*detach=*/true, invoke.functor);
-      continue;
-    }
-    schedule(/*detach=*/false, [functor = invoke.functor, joined, close_all] {
-      functor();
-      if (joined->fetch_sub(1) == 1) close_all();
-    });
-  }
-  schedule(/*detach=*/false, [&instance] {
-    while (!instance.IsFinished()) yield("the AI Engine simulator is running");
-    instance.ReadFromDevice();
-    instance.Finish();
-  });
 }
 
 // Only a call-count diagnostic needs the full path. Walk backward over
@@ -465,7 +457,7 @@ bool hybrid_run(frt::Instance& instance, int bound_args,
   if (tasks.empty() && !crossings && aie == frt::AieSimulation::kNone) {
     return false;
   }
-  const auto invokes = record_invokes(top_body, tasks, aie);
+  auto invokes = record_invokes(top_body, tasks, aie);
   // Both ends run during replay. Copy each crossing at its writer.
   std::unordered_map<std::string_view, std::pair<size_t, const stream_use*>>
       bindings;
@@ -477,9 +469,6 @@ bool hybrid_run(frt::Instance& instance, int bound_args,
           << "'";
     }
   }
-  // Live inputs close when their producers return. Replay copies all
-  // close together once the last joined task returns.
-  std::vector<std::vector<std::function<void()>>> closes(invokes.size());
   std::vector<std::function<void()>> forwards;
   std::vector<type_erased_queue::Queue> copies;
   for (const auto& port : ports) {
@@ -522,7 +511,7 @@ bool hybrid_run(frt::Instance& instance, int bound_args,
       auto counts = std::make_shared<frt_queue<uint32_t>>(
           2, count->second->name + ".count");
       instance.SetStreamArg(count->second->index, counts);
-      closes[producer].push_back(
+      invokes[producer].on_return.push_back(
           [queue = bound->queue] { queue->mark_peer_done(); });
       forwards.emplace_back();
       instance.SetStreamArg(
@@ -537,7 +526,8 @@ bool hybrid_run(frt::Instance& instance, int bound_args,
     if (port.kernel_reads) {
       instance.SetStreamArg(port.index, bound->queue);
       if (aie_device)
-        closes[producer].push_back([queue = bound->queue] { queue->close(); });
+        invokes[producer].on_return.push_back(
+            [queue = bound->queue] { queue->close(); });
     } else {
       forwards.emplace_back();
       instance.SetStreamArg(
@@ -550,10 +540,8 @@ bool hybrid_run(frt::Instance& instance, int bound_args,
                           << bindings.begin()->first
                           << "'; rebuild the kernel from this source";
   if (replaying) {
-    replay(instance, invokes, std::move(copies));
-    return true;
-  }
-  if (aie_device) {
+    start_replay(instance, invokes, std::move(copies));
+  } else if (aie_device) {
     LOG(INFO) << "AI Engine simulation: " << invokes.size()
               << " PL task(s) run in "
               << "software against the simulator's " << crossings
@@ -565,22 +553,18 @@ bool hybrid_run(frt::Instance& instance, int bound_args,
               << " AI Engine stream(s)";
   }
   task scope;
-  for (const std::function<void()>& forward : forwards) {
-    schedule(/*detach=*/false, forward);
+  for (const auto& forward : forwards) schedule(/*detach=*/false, forward);
+  for (auto& invoke : invokes) schedule_invoke(invoke);
+  if (replaying) {
+    schedule(/*detach=*/false, [&instance] {
+      while (!instance.IsFinished())
+        yield("the AI Engine simulator is running");
+      instance.ReadFromDevice();
+      instance.Finish();
+    });
+  } else {
+    schedule_frt_instance(&instance);
   }
-  for (size_t i = 0; i < invokes.size(); ++i) {
-    serve_memories(invokes[i]);
-    if (closes[i].empty()) {
-      schedule(invokes[i].detach, invokes[i].functor);
-      continue;
-    }
-    schedule(invokes[i].detach,
-             [functor = invokes[i].functor, closes = std::move(closes[i])] {
-               functor();
-               for (const std::function<void()>& close : closes) close();
-             });
-  }
-  schedule_frt_instance(&instance);
   return true;
 }
 

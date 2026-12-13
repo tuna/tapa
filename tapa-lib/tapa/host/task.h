@@ -135,6 +135,7 @@ struct recorded_invoke {
   std::function<void()> functor;
   std::vector<stream_use> uses;
   std::vector<memory_use> memories;
+  std::vector<std::function<void()>> on_return = {};
 };
 
 // One async_mmap argument of a recorded invoke.
