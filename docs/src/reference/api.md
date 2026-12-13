@@ -424,6 +424,10 @@ keep their unsigned values for scalar access and for `tapa::min` and
 `tapa::max`. When two `uint16_t` lanes multiply, the result keeps the low
 16 bits of the unsigned product on every target, including in `product(v)`.
 
+When you save a product with `const auto p = x[k] * y;`, it captures
+both operands. You can change `x` or `y` before `acc += p;` and still
+accumulate the original product.
+
 These lane operations work on the host, in HLS and on the AI Engine.
 
 - `truncated<begin, end>(v)` selects lanes from `begin` up to but excluding

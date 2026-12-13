@@ -38,9 +38,11 @@ void Pack(tapa::istream<Samples>& in, tapa::ostream<Packed>& out, int n) {
     hi.shift(hi[0]);
     hi *= hi;
     auto words = tapa::bit_cast<Packed>(tapa::cat(lo, hi));
-    auto result = tapa::max(uint32_t{0x40000000}, words);
-    result += words[0] * words;
-    out.write(result);
+    // The broadcast must use the original lane even after the clamp.
+    const auto scaled = words[0] * words;
+    words = tapa::max(uint32_t{0x40000000}, words);
+    words += scaled;
+    out.write(words);
   }
 }
 

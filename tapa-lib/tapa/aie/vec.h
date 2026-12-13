@@ -69,21 +69,32 @@ TAPA_AIE_INLINE V ordered(const V& v) {
   }
 }
 
-// The left operand can be a full vector or a lane of another vector.
-// Keep the lane reference intact until the multiply or MAC.
+// A lane reference borrows its vector. Save the vector and lane index by
+// value so a later write cannot change the product. Recreate the reference
+// at the multiply so the MAC can still broadcast the lane in place.
 template <typename T, int N, typename Left>
 struct native_product {
   Left lhs;
   ::aie::vector<T, N> rhs;
 
+  TAPA_AIE_INLINE auto left() const {
+    if constexpr (std::is_same_v<Left, ::aie::vector<T, N>>) {
+      return lhs;
+    } else {
+      const auto& [parent, offset] = lhs;
+      return parent[offset];
+    }
+  }
+
   TAPA_AIE_INLINE ::aie::vector<T, N> eval() const {
-    return ::aie::mul(lhs, rhs).template to_vector<T>();
+    return ::aie::mul(left(), rhs).template to_vector<T>();
   }
   TAPA_AIE_INLINE ::aie::vector<T, N> mac(const ::aie::vector<T, N>& acc,
                                           bool sub) const {
-    decltype(::aie::mul(lhs, rhs)) a;
+    const auto x = left();
+    decltype(::aie::mul(x, rhs)) a;
     a.from_vector(acc);
-    a = sub ? ::aie::msc(a, lhs, rhs) : ::aie::mac(a, lhs, rhs);
+    a = sub ? ::aie::msc(a, x, rhs) : ::aie::mac(a, x, rhs);
     return a.template to_vector<T>();
   }
 };
@@ -185,7 +196,8 @@ struct vec_t<T, N, true> {
   template <unsigned M>
   friend TAPA_AIE_INLINE auto operator*(::aie::vector_elem_ref<lane_type, M> a,
                                         const vec_t& b) {
-    return product<decltype(a)>{a, b.v};
+    auto lane = std::make_pair(a.parent, a.offset);
+    return product<decltype(lane)>{lane, b.v};
   }
   template <unsigned M>
   friend TAPA_AIE_INLINE auto operator*(
