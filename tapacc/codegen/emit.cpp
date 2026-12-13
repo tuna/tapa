@@ -31,7 +31,7 @@ std::string ParameterType(const clang::ParmVarDecl* param,
          std::to_string(*frame) + ">&" + (pack ? "..." : "");
 }
 
-void RewriteFrameParameters(const TaskModel& task,
+void RewriteFrameParameters(const TaskDecl& task,
                             const clang::FunctionDecl* decl, EditSink& edits,
                             const std::string& guard) {
   // A framed template becomes an overload. Preserve the original declaration

@@ -23,7 +23,7 @@ std::string ParameterType(const clang::ParmVarDecl* param,
 
 // Only a task's active AI Engine variant accepts frame buffers. A
 // declaration outside its definition guard needs both type spellings.
-void RewriteFrameParameters(const TaskModel& task,
+void RewriteFrameParameters(const TaskDecl& task,
                             const clang::FunctionDecl* decl, EditSink& edits,
                             const std::string& guard = {});
 

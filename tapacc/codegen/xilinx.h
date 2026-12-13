@@ -11,11 +11,11 @@ class XilinxBackend final : public Backend {
  public:
   explicit XilinxBackend(bool is_vitis) : is_vitis_(is_vitis) {}
 
-  void EmitShellPragmas(const TaskModel& task, CodeSink& out) const override;
-  void RewriteSignature(const TaskModel& task, bool is_top,
+  void EmitShellPragmas(const TaskDecl& task, CodeSink& out) const override;
+  void RewriteSignature(const TaskDecl& task, bool is_top,
                         EditSink& edits) const override;
   void EmitPortPreamble(const PortContext&, CodeSink&) const override;
-  bool RewriteTaskFunc(const TaskModel& task, bool is_top,
+  bool RewriteTaskFunc(const TaskDecl& task, bool is_top,
                        EditSink& edits) const override;
   bool RewriteHelperFunc(const clang::FunctionDecl* func,
                          EditSink& edits) const override;
@@ -27,7 +27,7 @@ class XilinxBackend final : public Backend {
   std::string GenerateMover(const Mover& mover) const;
   // The PL variant of an AI Engine top owns only its definition.
   // The declarations keep the original signature for the AI Engine.
-  void RewritePlKernel(const TaskModel& top, EditSink& edits) const;
+  void RewritePlKernel(const TaskDecl& top, EditSink& edits) const;
 
  private:
   // One non-defining declaration of the Vitis top, wrapped in extern "C"
@@ -37,7 +37,7 @@ class XilinxBackend final : public Backend {
                            EditSink& edits) const;
   // The interface pragmas of a task's shell or body preamble: every port's,
   // and on a Vitis top each ring's registers.
-  std::string InterfaceLines(const TaskModel& task, bool is_top) const;
+  std::string InterfaceLines(const TaskDecl& task, bool is_top) const;
 
   bool is_vitis_;
 };

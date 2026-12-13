@@ -100,8 +100,8 @@ using ResolveInvoke = llvm::function_ref<std::optional<InvokeTarget>(
 // stray invokes in any task. For an upper, bind that statement's instances
 // and check its FIFO endpoints and detached calls. Return false if replay
 // stopped or the fresh body disagrees with the indexed call structure.
-bool ParseTaskBody(clang::ASTContext& ctx, TaskModel& task, bool is_top,
-                   ResolveInvoke resolve);
+bool ParseTaskBody(const clang::FunctionDecl* func, TaskModel& task,
+                   bool is_top, ResolveInvoke resolve);
 
 }  // namespace tapa::cc
 

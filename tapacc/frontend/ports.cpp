@@ -86,9 +86,9 @@ std::vector<Port> IndexPorts(const clang::FunctionDecl* def) {
   return parameters;
 }
 
-void CompletePorts(TaskModel& task) {
-  const auto& ctx = task.def->getASTContext();
-  for (const auto* param : task.def->parameters()) {
+void CompletePorts(const clang::FunctionDecl* def, TaskModel& task) {
+  const auto& ctx = def->getASTContext();
+  for (const auto* param : def->parameters()) {
     auto& port = task.ports.at(param->getFunctionScopeIndex());
     const auto kind = port.kind;
     const auto& name = port.name;
@@ -101,7 +101,7 @@ void CompletePorts(TaskModel& task) {
                        "parameter %0 of task '%1' has no name; every task "
                        "parameter is a port, which its name identifies")
           << std::to_string(param->getFunctionScopeIndex() + 1)
-          << task.def->getNameAsString();
+          << def->getNameAsString();
     }
     if (ctx.getDiagnostics().hasFatalErrorOccurred()) break;
     const bool stream = IsStreamInterface(kind);
@@ -125,14 +125,14 @@ void CompletePorts(TaskModel& task) {
                          "element type '%0' of %3 parameter '%1' is "
                          "incomplete where task '%2' is defined; the port's "
                          "width is the element's, so define the type there")
-            << elem << name << task.def->getNameAsString()
+            << elem << name << def->getNameAsString()
             << (stream ? "stream" : "memory");
       } else {
         ReportCustomDiag(ctx, clang::DiagnosticsEngine::Error,
                          param->getLocation(),
                          "type '%0' of port '%1' of task '%2' has a width "
                          "outside the task graph's range of 1 to 2^32 - 1 bits")
-            << elem << name << task.def->getNameAsString();
+            << elem << name << def->getNameAsString();
       }
       port.width = 0;
       continue;

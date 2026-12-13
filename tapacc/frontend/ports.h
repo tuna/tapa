@@ -13,7 +13,7 @@ namespace tapa::cc {
 std::vector<Port> IndexPorts(const clang::FunctionDecl* def);
 
 // Complete the same ports at the owning definition after merging annotations.
-void CompletePorts(TaskModel& task);
+void CompletePorts(const clang::FunctionDecl* def, TaskModel& task);
 
 }  // namespace tapa::cc
 

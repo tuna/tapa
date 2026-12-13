@@ -111,17 +111,9 @@ class ProgramBuilder {
                      const std::vector<clang::SourceRange>& skipped,
                      const std::vector<ExpansionPragma>& pragmas);
 
-  // The written functions of the TU's mirrored files, plus one TaskModel per
-  // task visible in this TU — the definition if owned here, else a visible
-  // redeclaration, else omitted since its text does not exist in this TU's
-  // selected source files. The rewriter only needs signatures and AST
-  // bindings. Valid only while `ctx` is alive.
-  Program TuView(clang::ASTContext& ctx,
-                 const std::vector<IncludeDirective>& log);
-
   // The merged model of a task by graph name (the JSON `tasks` key), or
   // nullptr. Ports/instances/streams are filled once the owning TU has gone
-  // through RewriteTreeTu. AST pointers are null in the retained graph.
+  // through RewriteTreeTu. The retained graph contains no AST pointers.
   const TaskModel* FindTask(const std::string& name) const;
 
   // Materializes the guarded mirror accumulated by RewriteTreeTu.
@@ -237,11 +229,12 @@ class ProgramBuilder {
       std::optional<int> index_tu = std::nullopt);
   std::set<clang::FileID> TreeFiles(
       clang::ASTContext& ctx, const std::vector<IncludeDirective>& log) const;
+  // Bind signatures only to declarations visible in this translation unit.
   Program ViewFor(FunctionNames& names, const std::set<clang::FileID>& files);
   bool FillOwnedTasks(int tu, Program& view, FunctionNames& names);
   // Check the task and add one PL mover per memory direction in use.
-  void FillAieTask(const MergedTask& task, TaskModel& model,
-                   Program& view) const;
+  void FillAieTask(MergedTask& task, const clang::FunctionDecl* def,
+                   Program& view);
   int RegisterTu(const std::string& file);
   int TuOf(const std::string& file) const;
   void Fail(std::string message);

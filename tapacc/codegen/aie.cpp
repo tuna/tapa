@@ -20,7 +20,7 @@ namespace {
 // A frame parameter changes the signature. A specialization with that
 // signature no longer names its primary, so give the body its concrete
 // wrapper name. For an out-of-namespace definition, reopen its scope.
-void DefineFrameEntry(const TaskModel& task, EditSink& edits) {
+void DefineFrameEntry(const TaskDecl& task, EditSink& edits) {
   const auto* func = task.def;
   const auto* lexical = func->getLexicalDeclContext()->getRedeclContext();
   std::string open, close;
@@ -58,7 +58,7 @@ void ReportUnsupportedAttr(const clang::Attr& attr, EditSink& edits) {
 
 }  // namespace
 
-bool AieBackend::RewriteTaskFunc(const TaskModel& task, bool /*is_top*/,
+bool AieBackend::RewriteTaskFunc(const TaskDecl& task, bool /*is_top*/,
                                  EditSink& edits) const {
   if (!task.def->hasBody()) return false;
   if (!task.aie_entry.empty() && task.def->getTemplateSpecializationKind() ==

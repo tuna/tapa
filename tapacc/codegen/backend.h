@@ -32,7 +32,7 @@ class Backend {
   virtual void EmitPortPreamble(const PortContext&, CodeSink&) const {}
 
   // Ordinary function bodies separate the parameters by a blank line.
-  void EmitPortPreambles(const TaskModel& task, bool is_top,
+  void EmitPortPreambles(const TaskDecl& task, bool is_top,
                          CodeSink& out) const {
     for (const clang::ParmVarDecl* param : task.def->parameters()) {
       EmitPortPreamble({param, task.Parameter(param), task.level, is_top}, out);
@@ -42,13 +42,13 @@ class Backend {
 
   // Generated upper bodies have no original brace to edit. Emit their
   // signature pragmas alongside the shell's interface lines.
-  virtual void EmitShellPragmas(const TaskModel&, CodeSink&) const {}
+  virtual void EmitShellPragmas(const TaskDecl&, CodeSink&) const {}
 
   // PL shells replace memory arguments with offsets and Vitis streams with
   // AXIS ports on every declaration. Other backends keep the signature.
-  virtual void RewriteSignature(const TaskModel&, bool, EditSink&) const {}
+  virtual void RewriteSignature(const TaskDecl&, bool, EditSink&) const {}
   // Return true only when the original body remains available for edits.
-  virtual bool RewriteTaskFunc(const TaskModel& task, bool is_top,
+  virtual bool RewriteTaskFunc(const TaskDecl& task, bool is_top,
                                EditSink& edits) const = 0;
   virtual bool RewriteHelperFunc(const clang::FunctionDecl* func,
                                  EditSink& edits) const = 0;

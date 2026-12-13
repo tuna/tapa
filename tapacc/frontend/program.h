@@ -26,8 +26,11 @@ enum class TaskLevel { kUpper, kLower };
 enum class FlowTarget { kXilinxHls, kXilinxVitis, kXilinxSlash };
 using SynthTarget = clang::TapaTargetAttr::TargetType;
 
+struct TaskModel;
+
 // One port per C++ parameter, indexed by position even across declarations
-// with different names. Only the wire format expands an mmaps into regions.
+// with different names. Preserve each mmaps as a unit until emitting its
+// individual graph ports and shell arguments.
 struct Port {
   std::string name;
   TapaKind kind;
@@ -39,8 +42,8 @@ struct Port {
   std::optional<uint32_t> ring =
       std::nullopt;  // Vitis top, including defaults.
   // PL tasks serving the directions used by an AI Engine async_mmap.
-  std::optional<std::string> aie_reads = std::nullopt;
-  std::optional<std::string> aie_writes = std::nullopt;
+  const TaskModel* aie_reads = nullptr;
+  const TaskModel* aie_writes = nullptr;
 
   bool IsArray() const { return IsMmapArray(kind) || IsStreamArrayPort(kind); }
 
@@ -98,24 +101,16 @@ struct Endpoint {
 
 // A FIFO inside an upper task: either a declared `tapa::stream`/`tapa::streams`
 // (depth set) or a top-level stream port bound to a child (no depth) whose
-// other endpoint is the kernel boundary. A local FIFO's declaration is
-// available during analysis for diagnostics in its translation unit.
+// other endpoint is the kernel boundary.
 struct StreamDecl {
   std::optional<uint64_t> depth;
-  const clang::VarDecl* decl = nullptr;
   std::optional<Endpoint> produced_by = std::nullopt;
   std::optional<Endpoint> consumed_by = std::nullopt;
 };
 
-// The typed model of one TAPA task. Built by the frontend with no source
-// rewriting; consumed by codegen and the JSON serializer. Every field is
-// computed once here, so level/target/name are never recomputed downstream.
-struct TaskModel {
-  const clang::FunctionDecl* def = nullptr;  // the definition
-  // The function whose body instantiates this task; the mangled wrapper for a
-  // template specialization is emitted right after it. Null for non-specialized
-  // tasks.
-  const clang::FunctionDecl* invoker = nullptr;
+// Port order, spelling and target are shared by the task graph, the
+// declaration rewriter and template wrappers.
+struct TaskSignature {
   bool is_template_spec = false;
 
   std::string name;           // task key (mangled for template specializations)
@@ -127,13 +122,6 @@ struct TaskModel {
   SynthTarget target = SynthTarget::HLS;
 
   std::vector<Port> ports;
-  // AI Engine leaf tasks only: the bytes of the body's local variables,
-  // which the kernel keeps on its stack.
-  uint32_t aie_stack_bytes = 0;
-  // Stream ports the body closes (`close()`/`try_close()`): an end-of-
-  // transmission token must never cross into an AI Engine task.
-  std::set<std::string> closed_ports;
-
   bool IsAieKernel() const {
     return target == SynthTarget::Aie && level == TaskLevel::kLower;
   }
@@ -153,6 +141,23 @@ struct TaskModel {
            std::any_of(ports.begin(), ports.end(),
                        [](const auto& p) { return p.ring.has_value(); });
   }
+};
+
+// AST bindings belong to the current translation unit. A template wrapper
+// follows the function that instantiates the task.
+struct TaskDecl : TaskSignature {
+  const clang::FunctionDecl* def = nullptr;
+  const clang::FunctionDecl* invoker = nullptr;
+};
+
+// The graph survives the Clang actions that contributed its definitions.
+struct TaskModel : TaskSignature {
+  // AI Engine leaf tasks only: the bytes of the body's local variables,
+  // which the kernel keeps on its stack.
+  uint32_t aie_stack_bytes = 0;
+  // Stream ports the body closes (`close()`/`try_close()`): an end-of-
+  // transmission token must never cross into an AI Engine task.
+  std::set<std::string> closed_ports;
 
   // Upper tasks only: child instantiations keyed by child task name, and FIFOs
   // keyed by variable name. Ordered maps -> deterministic output (§8.5), never
@@ -172,7 +177,7 @@ inline std::string ArrayBaseName(std::string_view name) {
 // `serve_writes` (tapa/base/mover.h), spliced right after the AI Engine
 // task's definition under its own guard.
 struct Mover {
-  TaskModel task;
+  const TaskModel& task;
   bool writes = false;
   const clang::FunctionDecl* after = nullptr;
 };
@@ -186,12 +191,12 @@ struct Program {
   std::vector<const clang::FunctionDecl*> file_funcs;
   // Linked helper definitions without a body spelling of their own.
   std::vector<const clang::FunctionDecl*> instantiated;
-  std::map<std::string, TaskModel> tasks;
+  std::map<std::string, TaskDecl> tasks;
   // The signature written in the source can serve many instantiations.
   // A primary template has one body per backend. Unselected uppers
   // need the same signature in each TU but no hardware guard.
   struct Definition {
-    TaskModel signature;
+    TaskDecl signature;
     std::map<SynthTarget, std::vector<std::string>> guards;
   };
   std::map<const clang::FunctionDecl*, Definition> definitions;

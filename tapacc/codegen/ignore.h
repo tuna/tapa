@@ -11,7 +11,7 @@ namespace tapa::cc {
 class IgnoreBackend final : public Backend {
  public:
   void EmitPortPreamble(const PortContext&, CodeSink&) const override;
-  bool RewriteTaskFunc(const TaskModel& task, bool is_top,
+  bool RewriteTaskFunc(const TaskDecl& task, bool is_top,
                        EditSink& edits) const override;
   bool RewriteHelperFunc(const clang::FunctionDecl* func,
                          EditSink& edits) const override;

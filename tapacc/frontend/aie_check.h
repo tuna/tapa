@@ -26,7 +26,8 @@ struct MemoryUse {
 // Check AI Engine port and operation restrictions. For a leaf, one walk
 // of the kernel and its callees also sizes the stack and records the
 // memory directions used at each async_mmap parameter position.
-std::map<unsigned, MemoryUse> AnalyzeAieTask(TaskModel& task);
+std::map<unsigned, MemoryUse> AnalyzeAieTask(const clang::FunctionDecl* def,
+                                             TaskModel& task);
 
 // Follow closes to PL leaf outputs, including calls whose definitions
 // live in other translation units. No AST pointers survive Collect.

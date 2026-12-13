@@ -10,7 +10,7 @@ namespace tapa::cc {
 // concrete types, giving a changed explicit specialization its own entry.
 class AieBackend final : public Backend {
  public:
-  bool RewriteTaskFunc(const TaskModel& task, bool is_top,
+  bool RewriteTaskFunc(const TaskDecl& task, bool is_top,
                        EditSink& edits) const override;
   bool RewriteHelperFunc(const clang::FunctionDecl*, EditSink&) const override {
     return true;

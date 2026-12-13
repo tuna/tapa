@@ -209,6 +209,14 @@ TEST(AieTest, AnAsyncMmapGetsAMoverPerDirectionItsBodyUses) {
             nlohmann::json({{"reads", "tapa_mover_Scale_src_reads"}}));
   EXPECT_EQ(tasks["Scale"]["ports"][1]["aie_movers"],
             nlohmann::json({{"writes", "tapa_mover_Scale_dst_writes"}}));
+  // The retained links still point at the generated tasks after the
+  // translation unit and its temporary rewriter view have gone away.
+  const auto* scale = run.builder.FindTask("Scale");
+  ASSERT_NE(scale, nullptr);
+  EXPECT_EQ(scale->ports.at(0).aie_reads,
+            run.builder.FindTask("tapa_mover_Scale_src_reads"));
+  EXPECT_EQ(scale->ports.at(1).aie_writes,
+            run.builder.FindTask("tapa_mover_Scale_dst_writes"));
   const nlohmann::json& writes = tasks["tapa_mover_Scale_dst_writes"];
   EXPECT_EQ(writes["synth"], tasks["Top"]["synth"]);
   // The body never reads `write_resp`, so the mover has no response port,

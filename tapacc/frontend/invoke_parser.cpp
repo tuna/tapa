@@ -178,15 +178,19 @@ namespace {
 // Access positions belong to the whole upper task. A stream array hands out
 // its read and write ends independently.
 struct UpperTaskContext {
+  const clang::FunctionDecl* func;
   clang::ASTContext& ctx;
   TaskModel& task;
+  // One diagnostic location per declaration, shared by all its lanes.
+  std::map<std::string, clang::SourceLocation> stream_locs;
   const bool is_top;
   std::map<std::string, int64_t> istreams_pos;
   std::map<std::string, int64_t> ostreams_pos;
   std::map<std::string, int64_t> mmaps_pos;
 
-  UpperTaskContext(clang::ASTContext& ctx, TaskModel& task, bool is_top)
-      : ctx(ctx), task(task), is_top(is_top) {}
+  UpperTaskContext(const clang::FunctionDecl* func, TaskModel& task,
+                   bool is_top)
+      : func(func), ctx(func->getASTContext()), task(task), is_top(is_top) {}
 
   bool HasFatalError() const {
     return ctx.getDiagnostics().hasFatalErrorOccurred();
@@ -318,6 +322,7 @@ void CollectStreamDecls(UpperTaskContext& uc, const clang::DeclStmt* decls,
       continue;
     }
     if (StreamAlias(var)) continue;
+    uc.stream_locs.emplace(name, var->getBeginLoc());
     const bool array = kind == TapaKind::kStreams;
     const int64_t depth = StreamDepth(var, kind);
     // A zero-depth FIFO would block its writer forever.
@@ -333,7 +338,7 @@ void CollectStreamDecls(UpperTaskContext& uc, const clang::DeclStmt* decls,
     if (uc.HasFatalError()) return;
     for (uint32_t i = 0; i < n; ++i) {
       uc.task.streams[array ? ArrayNameAt(name, i) : name] =
-          StreamDecl{static_cast<uint64_t>(depth), var};
+          StreamDecl{static_cast<uint64_t>(depth)};
     }
   }
 }
@@ -538,7 +543,7 @@ bool ParseInvocations(UpperTaskContext& uc, const clang::Expr* task_obj,
     }
     // `invoke` forwards its arguments to the task through a function
     // reference, which applies no default argument: one per parameter.
-    const InvokeArguments args(invoke, uc.task.def, task_fn);
+    const InvokeArguments args(invoke, uc.func, task_fn);
     const auto target = resolve(task_fn, args);
     if (!target) return false;
     const auto& child = target->task;
@@ -562,7 +567,7 @@ bool ParseInvocations(UpperTaskContext& uc, const clang::Expr* task_obj,
                        "once per invocation of '%1', which does not wait for "
                        "it to finish; a task meant to run continuously must "
                        "never return")
-          << task_fn->getNameAsString() << uc.task.def->getNameAsString();
+          << task_fn->getNameAsString() << uc.func->getNameAsString();
     }
     if (args.invalid_name)
       DiagnoseBinding(uc.ctx, invoke->getArg(1),
@@ -594,11 +599,11 @@ bool ParseInvocations(UpperTaskContext& uc, const clang::Expr* task_obj,
 void ValidateStreams(UpperTaskContext& uc) {
   for (auto it = uc.task.streams.begin(); it != uc.task.streams.end();) {
     const auto& [name, stream] = *it;
-    if (stream.decl == nullptr) {
+    if (!stream.depth) {
       ++it;  // The kernel boundary provides the other endpoint.
       continue;
     }
-    const auto loc = stream.decl->getBeginLoc();
+    const auto loc = uc.stream_locs.at(ArrayBaseName(name));
     if (!stream.produced_by && !stream.consumed_by) {
       ReportCustomDiag(uc.ctx, clang::DiagnosticsEngine::Warning, loc,
                        "stream '%0' is declared but never used")
@@ -618,9 +623,9 @@ void ValidateStreams(UpperTaskContext& uc) {
 
 }  // namespace
 
-bool ParseTaskBody(clang::ASTContext& ctx, TaskModel& task, bool is_top,
-                   ResolveInvoke resolve) {
-  const auto* func = task.def;
+bool ParseTaskBody(const clang::FunctionDecl* func, TaskModel& task,
+                   bool is_top, ResolveInvoke resolve) {
+  auto& ctx = func->getASTContext();
   const auto* body = func->getBody();
   const auto* first = GetTapaTaskObject(body);
   if ((first != nullptr) != (task.level == TaskLevel::kUpper)) return false;
@@ -639,7 +644,7 @@ bool ParseTaskBody(clang::ASTContext& ctx, TaskModel& task, bool is_top,
   }
   if (!first) return true;
 
-  UpperTaskContext uc(ctx, task, is_top);
+  UpperTaskContext uc(func, task, is_top);
   DiagnoseUpperBody(uc, func);
   VisitStatements(
       body,

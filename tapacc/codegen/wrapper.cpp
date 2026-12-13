@@ -11,7 +11,7 @@
 
 namespace tapa::cc {
 
-std::string GenerateWrapper(const TaskModel& task, const Backend& backend) {
+std::string GenerateWrapper(const TaskDecl& task, const Backend& backend) {
   // The concrete signature, call and interface pragmas follow the same
   // parameter order. An upper task's wrapper is just its interface shell.
   const bool upper = task.level == TaskLevel::kUpper;

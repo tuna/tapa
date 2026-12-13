@@ -57,7 +57,7 @@ bool IsTapaDeclAttr(const clang::Attr* attr) {
 // Consume the complete signature before copying a stub, even when
 // its body is unreachable or emitted separately in a mangled wrapper.
 void CleanSignature(const clang::FunctionDecl* func, EditSink& edits,
-                    const TaskModel* task = nullptr) {
+                    const TaskDecl* task = nullptr) {
   std::vector<clang::SourceRange> lowered;
   for (const auto* attr : func->attrs()) {
     if (llvm::isa<clang::TapaPipelineAttr>(attr) &&
@@ -375,7 +375,7 @@ void ReportLeakedAttrs(llvm::StringRef code, llvm::StringRef file,
 
 namespace {
 
-std::string CaptureStub(const TaskModel& task, clang::SourceLocation begin,
+std::string CaptureStub(const TaskDecl& task, clang::SourceLocation begin,
                         EditSink& edits) {
   const auto* func = task.def;
   // The declaration stub has no body to hold pragmas. Consume its
@@ -449,7 +449,7 @@ std::string GuardClosing(const std::string& fallback) {
 template <typename Variants, typename Rewrite>
 void GuardVariants(TreeSession& session, const std::vector<SkippedAttr>& attrs,
                    clang::SourceRange definition, const Variants& variants,
-                   const Rewrite& rewrite, const TaskModel* task = nullptr) {
+                   const Rewrite& rewrite, const TaskDecl* task = nullptr) {
   auto& edits = session.edits();
   // Rewrite the entire spelled range once, including a macro spelling the
   // body. Each variant and the stub compose their own edits independently.
@@ -547,7 +547,7 @@ void RewriteTreeFiles(const Program& program, FlowTarget flow,
     return true;
   };
 
-  const auto rewrite_task = [&](const TaskModel& model, const Backend& backend,
+  const auto rewrite_task = [&](const TaskDecl& model, const Backend& backend,
                                 EditSink& sink) {
     const bool keep_body =
         backend.RewriteTaskFunc(model, model.name == program.top, sink);
@@ -555,7 +555,7 @@ void RewriteTreeFiles(const Program& program, FlowTarget flow,
     LowerAttrs(model.def->getBody(), backend, sink, keep_body);
   };
 
-  const auto guard_definition = [&](const TaskModel& model,
+  const auto guard_definition = [&](const TaskDecl& model,
                                     const std::vector<std::string>& defines) {
     const auto definition = DefinitionRange(model.def, edits);
     if (reject_macro_owned_definition(definition, model.name)) return;
@@ -585,7 +585,7 @@ void RewriteTreeFiles(const Program& program, FlowTarget flow,
   std::map<clang::SourceLocation, std::vector<const clang::FunctionDecl*>>
       mixed_helpers;
 
-  const auto guard_mixed_task = [&](TaskModel model, const auto& variants) {
+  const auto guard_mixed_task = [&](TaskDecl model, const auto& variants) {
     const auto definition = DefinitionRange(model.def, edits);
     if (reject_macro_owned_definition(definition, model.name)) return;
     GuardVariants(

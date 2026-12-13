@@ -837,12 +837,6 @@ bool ProgramBuilder::MergeAndDiscover() {
   return true;
 }
 
-Program ProgramBuilder::TuView(clang::ASTContext& ctx,
-                               const std::vector<IncludeDirective>& log) {
-  FunctionNames names(ctx);
-  return ViewFor(names, TreeFiles(ctx, log));
-}
-
 Program ProgramBuilder::ViewFor(FunctionNames& names,
                                 const std::set<clang::FileID>& files) {
   auto& ctx = names.ctx;
@@ -901,15 +895,7 @@ Program ProgramBuilder::ViewFor(FunctionNames& names,
       }
     }
     if (def == nullptr) continue;
-    TaskModel model;
-    model.def = def;
-    model.is_template_spec = graph.is_template_spec;
-    model.name = graph.name;
-    model.readable_name = graph.readable_name;
-    model.level = graph.level;
-    model.target = graph.target;
-    model.ports = graph.ports;
-    model.aie_entry = graph.aie_entry;
+    TaskDecl model{graph, def};
     if (graph.is_template_spec) {
       const auto* written = pattern == visible.end() ? def : pattern->second;
       auto& [signature, guards] = view.definitions[written->getCanonicalDecl()];
@@ -961,29 +947,26 @@ bool ProgramBuilder::FillOwnedTasks(int tu, Program& view,
   std::map<const clang::FunctionDecl*, TaskModel*> leaves;
   for (auto& [key, task] : tasks_) {
     if (!task.source || task.source->tu != tu) continue;
-    // The rewriter needs just the signature and its live AST bindings.
-    // Keep that small view separate from the graph being built here.
-    const auto it = view.tasks.find(task.model.name);
+    auto& model = task.model;
+    const auto it = view.tasks.find(model.name);
     const auto* local = it == view.tasks.end() ? nullptr : it->second.def;
     // A declaration or a template pattern suffices to guard a shared
     // header. The owner needs the concrete definition it indexed.
     if (!local || !local->isThisDeclarationADefinition() ||
-        local->isFunctionTemplateSpecialization() !=
-            task.model.is_template_spec) {
+        local->isFunctionTemplateSpecialization() != model.is_template_spec) {
       ReportCustomDiag(
           ctx, clang::DiagnosticsEngine::Error, {},
           "task '%0' lost its definition at %1 between compiler passes")
-          << task.model.name << task.source->loc;
+          << model.name << task.source->loc;
       return false;
     }
-    TaskModel model = it->second;
-    CompletePorts(model);
+    CompletePorts(local, model);
     if (ctx.getDiagnostics().hasFatalErrorOccurred()) return false;
     if (model.target == SynthTarget::Aie) {
-      FillAieTask(task, model, view);
+      FillAieTask(task, local, view);
     } else if (stream_closes_ && model.level == TaskLevel::kLower &&
                model.target == SynthTarget::HLS) {
-      leaves.emplace(model.def, &task.model);
+      leaves.emplace(local, &model);
     }
     // An ignored task's body is only its software model, free to invoke.
     if (model.target != SynthTarget::Ignore) {
@@ -1006,40 +989,41 @@ bool ProgramBuilder::FillOwnedTasks(int tu, Program& view,
                                      def.target == SynthTarget::HLS};
       };
       const bool complete =
-          ParseTaskBody(ctx, model, model.name == top_, resolve);
+          ParseTaskBody(local, model, model.name == top_, resolve);
       if ((!complete || next != edges.size()) &&
           !ctx.getDiagnostics().hasFatalErrorOccurred()) {
         ReportCustomDiag(
-            ctx, clang::DiagnosticsEngine::Error, model.def->getLocation(),
+            ctx, clang::DiagnosticsEngine::Error, local->getLocation(),
             "task '%0' changed its invokes between compiler passes")
             << model.name;
         return false;
       }
     }
-    // The graph outlives this translation unit.
-    model.def = nullptr;
-    model.invoker = nullptr;
-    for (auto& [name, stream] : model.streams) stream.decl = nullptr;
-    task.model = std::move(model);
     if (ctx.getDiagnostics().hasFatalErrorOccurred()) return false;
   }
   if (stream_closes_) stream_closes_->Collect(ctx, view, leaves);
   return true;
 }
 
-void ProgramBuilder::FillAieTask(const MergedTask& task, TaskModel& model,
-                                 Program& view) const {
-  for (const auto& [i, use] : AnalyzeAieTask(model)) {
+void ProgramBuilder::FillAieTask(MergedTask& task,
+                                 const clang::FunctionDecl* def,
+                                 Program& view) {
+  auto& model = task.model;
+  for (const auto& [i, use] : AnalyzeAieTask(def, model)) {
     auto& port = model.ports.at(i);
     if (!port.width) continue;
     for (const bool writes : {false, true}) {
       if (!(writes ? use.writes : use.reads)) continue;
-      TaskModel mover;
-      mover.name = task.mover_names.at({i, writes});
-      mover.readable_name = mover.name;
+      // The graph owns the generated task. The kernel port and the
+      // rewriter both refer to that stable node.
+      const auto& name = task.mover_names.at({i, writes});
+      auto& generated = tasks_[name];
+      auto& mover = generated.model;
+      mover.name = mover.readable_name = name;
       mover.ports = MoverPorts(port, writes, use.responses);
-      (writes ? port.aie_writes : port.aie_reads) = mover.name;
-      view.movers.push_back({std::move(mover), writes, model.def});
+      by_name_.emplace(name, &generated);
+      (writes ? port.aie_writes : port.aie_reads) = &mover;
+      view.movers.push_back({mover, writes, def});
     }
   }
 }
@@ -1056,12 +1040,6 @@ void ProgramBuilder::RewriteTreeTu(
   if (!FillOwnedTasks(tu, view, names)) return;
 
   RewriteTreeFiles(view, flow_, ctx, session, skipped);
-  // The emitted signatures and the graph use the same ordered ports.
-  for (auto& mover : view.movers) {
-    auto& generated = tasks_[mover.task.name];
-    generated.model = std::move(mover.task);
-    by_name_.emplace(generated.model.name, &generated);
-  }
   session.FlushMacroSplices();
 
   std::string error;
@@ -1155,8 +1133,8 @@ static json PortJson(const Port& port, const std::string& name) {
   if (port.chan_size) j[kFieldChanSize] = *port.chan_size;
   if (port.frame) j[kFieldFrame] = *port.frame;
   if (port.ring) j[kFieldRing] = *port.ring;
-  if (port.aie_reads) j[kFieldAieMovers][kFieldReads] = *port.aie_reads;
-  if (port.aie_writes) j[kFieldAieMovers][kFieldWrites] = *port.aie_writes;
+  if (port.aie_reads) j[kFieldAieMovers][kFieldReads] = port.aie_reads->name;
+  if (port.aie_writes) j[kFieldAieMovers][kFieldWrites] = port.aie_writes->name;
   return j;
 }
 

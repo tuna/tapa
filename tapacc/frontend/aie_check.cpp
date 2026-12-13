@@ -88,8 +88,8 @@ const char* AieStreamOpProblem(llvm::StringRef op, unsigned num_args) {
 // Only the kernel's formal memory ports can name PL movers.
 class KernelVisitor : public CallVisitor<KernelVisitor> {
  public:
-  explicit KernelVisitor(const TaskModel& task)
-      : task_(task), ctx_(task.def->getASTContext()) {}
+  KernelVisitor(const clang::FunctionDecl* def, const TaskModel& task)
+      : def_(def), task_(task), ctx_(def->getASTContext()) {}
 
   uint64_t bytes = 0;
   std::map<unsigned, MemoryUse> memories;
@@ -159,11 +159,12 @@ class KernelVisitor : public CallVisitor<KernelVisitor> {
   MemoryUse* Memory(const clang::DeclRefExpr* ref) {
     if (!ref) return nullptr;
     const auto* param = llvm::dyn_cast<clang::ParmVarDecl>(ref->getDecl());
-    if (!param || param->getDeclContext() != task_.def) return nullptr;
+    if (!param || param->getDeclContext() != def_) return nullptr;
     const auto i = param->getFunctionScopeIndex();
     return IsAsyncMmap(task_.ports.at(i).kind) ? &memories[i] : nullptr;
   }
 
+  const clang::FunctionDecl* def_;
   const TaskModel& task_;
   const clang::ASTContext& ctx_;
   std::set<const clang::FunctionDecl*> visited_;
@@ -172,9 +173,10 @@ class KernelVisitor : public CallVisitor<KernelVisitor> {
 
 }  // namespace
 
-std::map<unsigned, MemoryUse> AnalyzeAieTask(TaskModel& task) {
-  const auto& ctx = task.def->getASTContext();
-  for (const clang::ParmVarDecl* param : task.def->parameters()) {
+std::map<unsigned, MemoryUse> AnalyzeAieTask(const clang::FunctionDecl* def,
+                                             TaskModel& task) {
+  const auto& ctx = def->getASTContext();
+  for (const clang::ParmVarDecl* param : def->parameters()) {
     const auto& port = task.Parameter(param);
     const auto kind = port.kind;
     // An upper task may also hand on a 'tapa::mmap<T>', which each of its
@@ -219,8 +221,8 @@ std::map<unsigned, MemoryUse> AnalyzeAieTask(TaskModel& task) {
     }
   }
   if (task.level != TaskLevel::kLower) return {};
-  KernelVisitor kernel(task);
-  kernel.Follow(task.def);
+  KernelVisitor kernel(def, task);
+  kernel.Follow(def);
   task.aie_stack_bytes =
       static_cast<uint32_t>(std::min<uint64_t>(kernel.bytes, UINT32_MAX));
   return std::move(kernel.memories);

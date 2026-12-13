@@ -178,7 +178,7 @@ namespace {
 
 // One declaration's parameter list of a middle or top task (see
 // RewriteSignature).
-void RewriteDeclSignature(const TaskModel& task, Lvl lvl,
+void RewriteDeclSignature(const TaskDecl& task, Lvl lvl,
                           const clang::FunctionDecl* decl, EditSink& edits) {
   bool rewrote_axis_stream = false;
   std::string counters;
@@ -265,7 +265,7 @@ void WrapTopDefinition(const clang::FunctionDecl* def, const std::string& lines,
 
 }  // namespace
 
-void XilinxBackend::RewriteSignature(const TaskModel& task, bool is_top,
+void XilinxBackend::RewriteSignature(const TaskDecl& task, bool is_top,
                                      EditSink& edits) const {
   const Lvl lvl = LvlOf(task.level, is_top, is_vitis_);
   if (lvl == Lvl::kLower) return;  // lower-level signatures are unchanged
@@ -294,7 +294,7 @@ void XilinxBackend::WrapTaskDeclExternC(const clang::FunctionDecl* decl,
   edits.InsertTextBefore(after_semi, "\n\n}  // extern \"C\"\n");
 }
 
-bool XilinxBackend::RewriteTaskFunc(const TaskModel& task, bool is_top,
+bool XilinxBackend::RewriteTaskFunc(const TaskDecl& task, bool is_top,
                                     EditSink& edits) const {
   const clang::FunctionDecl* func = task.def;
   const Lvl lvl = LvlOf(task.level, is_top, is_vitis_);
@@ -322,13 +322,13 @@ bool XilinxBackend::RewriteTaskFunc(const TaskModel& task, bool is_top,
   return false;
 }
 
-void XilinxBackend::RewritePlKernel(const TaskModel& top,
+void XilinxBackend::RewritePlKernel(const TaskDecl& top,
                                     EditSink& edits) const {
   RewriteDeclSignature(top, Lvl::kTop, top.def, edits);
   WrapTopDefinition(top.def, InterfaceLines(top, /*is_top=*/true), edits);
 }
 
-std::string XilinxBackend::InterfaceLines(const TaskModel& task,
+std::string XilinxBackend::InterfaceLines(const TaskDecl& task,
                                           bool is_top) const {
   const Lvl lvl = LvlOf(task.level, is_top, is_vitis_);
   CodeSink sink;
@@ -535,7 +535,7 @@ std::string FormatDeclPragma(const clang::Attr& attr, const std::string& name) {
 
 }  // namespace
 
-void XilinxBackend::EmitShellPragmas(const TaskModel& task,
+void XilinxBackend::EmitShellPragmas(const TaskDecl& task,
                                      CodeSink& out) const {
   for (const auto* param : task.def->parameters()) {
     if (!param->hasAttrs()) continue;

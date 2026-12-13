@@ -11,7 +11,7 @@ namespace tapa::cc {
 // <ReadableName>(<args>); }` that HLS can synthesize (a template can't be a
 // top-level module). An upper task's wrapper is its shell alone: the
 // signature and interface preamble of any upper task, with no call.
-std::string GenerateWrapper(const TaskModel& task, const Backend& backend);
+std::string GenerateWrapper(const TaskDecl& task, const Backend& backend);
 
 }  // namespace tapa::cc
 

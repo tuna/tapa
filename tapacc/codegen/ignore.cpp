@@ -22,7 +22,7 @@ void IgnoreBackend::EmitPortPreamble(const PortContext& p,
   }
 }
 
-bool IgnoreBackend::RewriteTaskFunc(const TaskModel& task, bool /*is_top*/,
+bool IgnoreBackend::RewriteTaskFunc(const TaskDecl& task, bool /*is_top*/,
                                     EditSink& edits) const {
   const clang::FunctionDecl* func = task.def;
   if (!func->hasBody()) return false;

@@ -166,13 +166,15 @@ own reports and projects directly.
 The C++ frontend and Rust IR must agree on every schema field and invocation
 binding. `tapacc` tracks one port per C++ parameter position, so a
 declaration can rename or omit a parameter without changing its binding.
-The task definition supplies the names. In the graph, `mmaps<T, N>`
-expands into `N` individually named memory ports. Stream arrays and
-`hmap` each keep one port with a channel count.
+The task definition supplies the names. Each translation unit binds
+the signature to its own Clang declarations for rewriting. The retained
+graph owns the generated AI Engine movers and holds no AST pointers.
 
-Port names must be unique within a task because each invocation binds its
-arguments by port name. `tapa-ir` uses strict deserialization, including
-unknown-field rejection and full-document validation.
+In the graph, `mmaps<T, N>` expands into `N` individually named memory
+ports. Stream arrays and `hmap` each keep one port with a channel count.
+Port names must be unique within a task because each invocation binds
+its arguments by port name. `tapa-ir` uses strict deserialization,
+including unknown-field rejection and full-document validation.
 
 `//tapa-core:tapacc_conformance_test` runs the real frontend on reference
 kernels and parses its output with the production Rust types. This catches

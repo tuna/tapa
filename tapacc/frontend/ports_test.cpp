@@ -17,9 +17,8 @@ namespace {
 
 std::vector<Port> ProbePorts(const ParsedProbe& probe) {
   TaskModel task;
-  task.def = probe.fn;
   task.ports = IndexPorts(probe.fn);
-  CompletePorts(task);
+  CompletePorts(probe.fn, task);
   return task.ports;
 }
 
