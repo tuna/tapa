@@ -25,7 +25,7 @@ use crate::interconnect::{EndpointRef, InterconnectDefinition};
 use crate::port::{append_identifier_name, sanitize_identifier_name, ArgCategory, Port};
 use crate::synth_target::SynthTarget;
 use crate::task::{Invocation, PortDeclarations, Task, TaskLevel};
-use crate::transforms::{append_scope, expansion_counts, inline_uppers, mover_names, scoped_name};
+use crate::transforms::{append_scope, expansion_counts, inline_uppers, scoped_name};
 use crate::{ring_count_plio, ring_plio, TaskGraph};
 
 /// Why a task graph has no valid AI Engine partition.
@@ -127,11 +127,11 @@ impl AiePortKind {
             Self::Scalar { .. } => (&[][..], None),
             Self::Memory(memory) => (&[][..], Some(memory)),
         };
-        let memory = memory.into_iter().flat_map(AieMemoryPort::channels);
-        channels
-            .iter()
-            .copied()
-            .chain(memory.filter_map(|(_, i)| i))
+        let pins = memory
+            .into_iter()
+            .flat_map(AieMemoryPort::channels)
+            .flatten();
+        channels.iter().copied().chain(pins.map(|(_, i)| i))
     }
 }
 
@@ -185,14 +185,14 @@ const RESPONSES: MoverPort = MoverPort::new("responses", ArgCategory::Ostream);
 
 impl AieMemoryPort {
     /// Mover pins in kernel argument order, including optional write replies.
-    fn channels(&self) -> [(MoverPort, Option<usize>); 4] {
+    fn channels(&self) -> [Option<(MoverPort, usize)>; 4] {
         let reads = self.reads.as_ref();
         let writes = self.writes.as_ref();
         [
-            (REQUESTS, reads.map(|r| r.requests)),
-            (DATA, reads.map(|r| r.data)),
-            (REQUESTS, writes.map(|w| w.requests)),
-            (RESPONSES, writes.and_then(|w| w.responses)),
+            reads.map(|r| (REQUESTS, r.requests)),
+            reads.map(|r| (DATA, r.data)),
+            writes.map(|w| (REQUESTS, w.requests)),
+            writes.and_then(|w| w.responses).map(|i| (RESPONSES, i)),
         ]
     }
 }
@@ -575,9 +575,9 @@ impl AiePartition {
         let mut memories = BTreeMap::<_, Vec<_>>::new();
         for (kernel, param, _, memory) in self.memories() {
             let [read_requests, read_data, write_requests, write_responses] =
-                memory.channels().map(|(pin, index)| {
-                    index
-                        .map(|i| self.memory_plio(pin, i).map(|(s, _)| s.name.clone()))
+                memory.channels().map(|channel| {
+                    channel
+                        .map(|(pin, i)| self.memory_plio(pin, i).map(|(s, _)| s.name.clone()))
                         .transpose()
                 });
             memories.entry(kernel).or_default().push(MemoryCrossing {
@@ -846,19 +846,16 @@ impl AiePartition {
         port: &str,
         memory: &AieMemoryPort,
     ) -> Result<(), AieError> {
+        let [read, data, write, responses] = memory.channels();
         let reads = memory
             .reads
             .as_ref()
-            .map(|r| ("reads", &r.mover, r.requests, Some((DATA, r.data))));
-        let writes = memory.writes.as_ref().map(|w| {
-            (
-                "writes",
-                &w.mover,
-                w.requests,
-                w.responses.map(|i| (RESPONSES, i)),
-            )
-        });
-        for (direction, mover_name, requests, reply) in reads.into_iter().chain(writes) {
+            .map(|r| ("reads", &r.mover, [read, data]));
+        let writes = memory
+            .writes
+            .as_ref()
+            .map(|w| ("writes", &w.mover, [write, responses]));
+        for (direction, mover_name, pins) in reads.into_iter().chain(writes) {
             let calls = top.tasks.entry(mover_name.clone()).or_default();
             let endpoint = EndpointRef(
                 mover_name.clone(),
@@ -866,7 +863,7 @@ impl AiePartition {
             );
             let mut args =
                 BTreeMap::from([(MEM.name.to_string(), Arg::named(&memory.memory, MEM.cat))]);
-            for (pin, index) in std::iter::once((REQUESTS, requests)).chain(reply) {
+            for (pin, index) in pins.into_iter().flatten() {
                 let (stream, width) = self.memory_plio(pin, index)?;
                 let pl_port = pin.resolve(graph, mover_name, stream.words * u32::BITS)?;
                 let input = pin.cat.is_output_stream();
@@ -1274,11 +1271,7 @@ fn expansion(graph: &TaskGraph) -> Result<Expansion<'_>, AieError> {
             Task::children,
             |name, task, descendants: &BTreeMap<_, Leaves>| {
                 expanded.live.insert(name, task);
-                for mover in mover_names(task) {
-                    if let Some(definition) = graph.tasks.get(mover) {
-                        expanded.live.insert(mover, definition);
-                    }
-                }
+                expanded.live.extend(graph.movers(task));
                 let aie = task.synth == SynthTarget::Aie;
                 let mut below = Leaves {
                     host_entries: 1,

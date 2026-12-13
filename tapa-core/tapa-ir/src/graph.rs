@@ -501,6 +501,19 @@ impl TaskGraph {
             .collect()
     }
 
+    /// PL projection instantiates these definitions later. Until then a
+    /// kernel's memory port is the only reference to its movers.
+    pub(crate) fn movers<'g>(
+        &'g self,
+        task: &'g Task,
+    ) -> impl Iterator<Item = (&'g str, &'g Task)> {
+        task.ports
+            .iter()
+            .filter_map(|port| port.aie_movers.as_ref())
+            .flat_map(crate::AieMovers::names)
+            .filter_map(|name| Some((name.as_str(), self.tasks.get(name)?)))
+    }
+
     /// Summarize each definition reachable from `roots` once, after its
     /// children. The callback receives the definition name, task and all
     /// completed summaries. Missing definitions are left to invocation

@@ -15,7 +15,6 @@ use std::collections::{BTreeMap, BTreeSet};
 use crate::graph::TaskGraph;
 use crate::instance::{Arg, ArgSource, TaskInstance};
 use crate::interconnect::{EndpointRef, InterconnectDefinition};
-use crate::port::AieMovers;
 use crate::task::{Task, TaskLevel};
 
 /// Index of one original task occurrence in [`FlatProjection::occurrences`].
@@ -161,15 +160,6 @@ pub(crate) fn expansion_counts<'g>(
     Ok(counts)
 }
 
-// PL projection instantiates these after hierarchy transforms. Until
-// then a kernel's memory port is the only reference to its movers.
-pub(crate) fn mover_names(task: &Task) -> impl Iterator<Item = &String> {
-    task.ports
-        .iter()
-        .filter_map(|port| port.aie_movers.as_ref())
-        .flat_map(AieMovers::names)
-}
-
 fn flat_definitions(graph: &TaskGraph) -> Result<BTreeMap<String, Task>, TransformError> {
     let counts = expansion_counts(graph, &graph.top, |_, task| task.level == TaskLevel::Upper)?;
     let mut tasks = BTreeMap::new();
@@ -181,13 +171,9 @@ fn flat_definitions(graph: &TaskGraph) -> Result<BTreeMap<String, Task>, Transfo
         total = total.saturating_add(usize::try_from(copies).unwrap_or(usize::MAX));
         if task.level == TaskLevel::Lower {
             tasks.insert(name.to_owned(), task.clone());
-            for mover in mover_names(task) {
-                if let Some(def) = graph
-                    .tasks
-                    .get(mover)
-                    .filter(|t| t.level == TaskLevel::Lower)
-                {
-                    tasks.entry(mover.clone()).or_insert_with(|| def.clone());
+            for (mover, def) in graph.movers(task) {
+                if def.level == TaskLevel::Lower {
+                    tasks.entry(mover.to_owned()).or_insert_with(|| def.clone());
                 }
             }
         }
