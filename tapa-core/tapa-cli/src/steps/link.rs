@@ -356,6 +356,7 @@ fn plan_aie_link(
         AieLinkJob::builder()
             .platform(platform)
             .emulation(args.sim)
+            .vivado_threads(args.jobs)
             .libadf(work.join(crate::aie::PACKAGE_LIBADF))
             .arguments(work.join(crate::aie::PACKAGE_ARGUMENTS))
             .work_dir(work)
@@ -660,6 +661,7 @@ mod tests {
         };
         assert!(job.emulation);
         assert_eq!(job.platform, "xilinx_vck190_base_202520_1");
+        assert_eq!(job.vivado_threads, 3);
         let libadf = dir.path().join("link/libadf.a");
         let metadata = dir.path().join("link/arguments.json");
         assert_eq!(job.libadf.as_std_path(), libadf);

@@ -9,7 +9,7 @@ use typed_builder::TypedBuilder;
 
 use crate::error::{Result, XilinxError};
 use crate::runtime::process::{ToolInvocation, ToolRunner};
-use crate::tools::{run_checked, validate_input, LinkOutput};
+use crate::tools::{run_checked, validate_input, vitis, LinkOutput};
 use crate::ToolValue;
 
 #[derive(Debug, Clone, TypedBuilder)]
@@ -17,6 +17,9 @@ pub struct AieLinkJob {
     pub platform: String,
     /// Hardware emulation (`hw_emu`) instead of hardware.
     pub emulation: bool,
+    /// Vivado synthesizes the platform IP even when there is no PL kernel.
+    #[builder(default = vitis::DEFAULT_VIVADO_THREADS)]
+    pub vivado_threads: u32,
     pub libadf: Utf8PathBuf,
     /// The JSON the runtime reads from the xclbin.
     pub arguments: Utf8PathBuf,
@@ -32,12 +35,6 @@ pub struct AieLinkJob {
 pub fn xsa(xclbin: &Utf8Path) -> Utf8PathBuf {
     xclbin.with_extension("xsa")
 }
-
-// The Versal SystemC bridge uses C declarations with unspecified parameter
-// lists. XSIM's Clang accepts them. Host GCC 15 defaults to C23, where an
-// empty parameter list means zero arguments.
-pub(in crate::tools) const XSIM_CLANG: &str =
-    "--vivado.prop=fileset.sim_1.xsim.elaborate.xelab.more_options={--cc clang}";
 
 /// The embedded host starts the graph after writing its runtime parameters.
 /// The caller can package a boot image later with the matching XSA and host.
@@ -62,6 +59,7 @@ fn vpp(job: &AieLinkJob, step: &str) -> ToolInvocation {
 
 /// Links, packages and annotates the graph, returning the xclbin.
 pub fn link(runner: &dyn ToolRunner, job: &AieLinkJob) -> Result<LinkOutput> {
+    vitis::validate_vpp(&job.vpp, job.vivado_threads)?;
     // The tools run in the work directory, where a relative path would land.
     let job = &AieLinkJob {
         libadf: crate::util::absolutize(&job.libadf),
@@ -83,11 +81,7 @@ pub fn link(runner: &dyn ToolRunner, job: &AieLinkJob) -> Result<LinkOutput> {
             fs_err::remove_file(stale)?;
         }
     }
-    let mut link = vpp(job, "--link");
-    if job.emulation {
-        link = link.arg(XSIM_CLANG);
-    }
-    let link = link
+    let link = vitis::vivado_args(vpp(job, "--link"), job.emulation, job.vivado_threads)
         .arg("--temp_dir")
         .arg(ToolValue::path(job.work_dir.join("link.tmp")))
         .arg("--output")
@@ -147,7 +141,7 @@ mod tests {
     use crate::MockToolRunner;
 
     #[test]
-    fn link_uses_absolute_paths_and_selects_the_xsim_compiler_only_for_emulation() {
+    fn link_uses_absolute_paths_and_selects_vivado_options_by_target() {
         let dir = tempfile::tempdir().expect("tempdir");
         let root = crate::util::utf8(dir.path());
         fs_err::write(root.join("libadf.a"), "graph").expect("graph");
@@ -155,6 +149,7 @@ mod tests {
         let mut job = AieLinkJob::builder()
             .platform("xilinx_vck190_base_202520_1".into())
             .emulation(false)
+            .vivado_threads(1)
             .libadf(root.join("libadf.a"))
             .arguments(root.join("arguments.json"))
             .work_dir(root.join("work"))
@@ -169,6 +164,11 @@ mod tests {
             let output = args.iter().skip_while(|arg| *arg != "--output").nth(1);
             let output = output.expect("--output");
             assert!(Utf8Path::new(output).is_absolute(), "{output}");
+            let jobs = args
+                .iter()
+                .skip_while(|arg| *arg != "--vivado.synth.jobs")
+                .nth(1);
+            assert_eq!(jobs.map(String::as_str), (!emulation).then_some("1"));
             assert_eq!(
                 args.iter()
                     .any(|arg| arg.ends_with("xelab.more_options={--cc clang}")),

@@ -21,6 +21,13 @@ const KERNEL_CLOCK_NAME: &str = "kernel_clock.txt";
 /// The connectivity config respelled for `v++`, in the link work directory.
 const LINK_CONFIG_NAME: &str = "connectivity.ini";
 const FINAL_TIMING_HOOK_NAME: &str = "final_timing.tcl";
+pub(super) const DEFAULT_VIVADO_THREADS: u32 = 2;
+
+// The Versal SystemC bridge uses C declarations with unspecified parameter
+// lists. XSIM's Clang accepts them. Host GCC 15 defaults to C23, where an
+// empty parameter list means zero arguments.
+const XSIM_CLANG: &str =
+    "--vivado.prop=fileset.sim_1.xsim.elaborate.xelab.more_options={--cc clang}";
 
 /// Vivado's advanced flow on Versal rejects EarlyBlockPlacement.
 fn impl_step_props(versal: bool) -> [(&'static str, &'static str); 6] {
@@ -110,7 +117,7 @@ pub struct VitisLinkJob {
     pub connectivity_config: Option<Utf8PathBuf>,
     /// Parallel Vivado synthesis job count for this link, forwarded to
     /// `--vivado.synth.jobs`. Acts as the per-link thread budget.
-    #[builder(default = 2)]
+    #[builder(default = DEFAULT_VIVADO_THREADS)]
     pub vivado_threads: u32,
     #[builder(default)]
     pub mode: VitisLinkMode,
@@ -148,10 +155,14 @@ fn validate_job(job: &VitisLinkJob) -> Result<()> {
             "target frequency must be positive, got `0` MHz".into(),
         ));
     }
-    if job.vivado_threads == 0 {
+    validate_vpp(&job.vpp, job.vivado_threads)
+}
+
+pub(super) fn validate_vpp(vpp: &str, vivado_threads: u32) -> Result<()> {
+    if vivado_threads == 0 {
         return link_error("Vivado thread count must be greater than zero, got `0`");
     }
-    if job.vpp.trim().is_empty() {
+    if vpp.trim().is_empty() {
         return link_error("v++ program name must not be empty");
     }
     Ok(())
@@ -379,6 +390,14 @@ fn hooked_kernel_clock(path: &Utf8Path) -> Result<Option<String>> {
     })
 }
 
+pub(super) fn vivado_args(inv: ToolInvocation, emulation: bool, jobs: u32) -> ToolInvocation {
+    if emulation {
+        inv.arg(XSIM_CLANG)
+    } else {
+        inv.arg("--vivado.synth.jobs").arg(jobs.to_string())
+    }
+}
+
 fn build_link_invocation(resolved: &ResolvedJob) -> ToolInvocation {
     let job = &resolved.job;
     let emulation = job.mode == VitisLinkMode::HardwareEmulation;
@@ -418,12 +437,8 @@ fn build_link_invocation(resolved: &ResolvedJob) -> ToolInvocation {
     inv = inv
         .arg("--connectivity.nk")
         .arg(format!("{}:1:{}", job.kernel_name, job.kernel_name));
-    if emulation {
-        inv = inv.arg(aie_link::XSIM_CLANG);
-    } else {
-        inv = inv
-            .arg("--vivado.synth.jobs")
-            .arg(job.vivado_threads.to_string());
+    inv = vivado_args(inv, emulation, job.vivado_threads);
+    if !emulation {
         for (key, value) in impl_step_props(versal) {
             inv = inv.arg(format!("--vivado.prop=run.impl_1.STEPS.{key}={value}"));
         }
@@ -1029,9 +1044,7 @@ packaged"
         assert!(calls[0].downloads.contains(&xsa));
         assert!(calls[1].uploads.contains(&xsa));
         assert!(calls[1].downloads.contains(&job.output_xclbin));
-        assert!(calls[0]
-            .local_args()
-            .contains(&aie_link::XSIM_CLANG.to_string()));
+        assert!(calls[0].local_args().contains(&XSIM_CLANG.to_string()));
         assert!(calls[1]
             .local_args()
             .iter()
