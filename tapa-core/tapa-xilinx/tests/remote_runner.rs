@@ -107,18 +107,20 @@ fn a_tool_failure_mentioning_a_broken_pipe_is_not_retried() {
 }
 
 #[test]
-fn a_successful_tool_output_is_downloaded_to_the_local_path() {
+fn successful_tool_outputs_are_downloaded_to_their_own_paths() {
     let (_temp, root) = temp_root();
     let work = root.join("local work");
     std::fs::write(work.join("input.txt"), "uploaded\n").expect("input");
     let mut inv = ToolInvocation::new("sh")
         .arg("-c")
-        .arg("mkdir -p 'out dir' && cp input.txt 'out dir/result.txt'");
+        .arg("mkdir -p 'out dir' && cp input.txt 'out dir/result.txt' && echo done > log");
     inv.cwd = Some(work.clone());
-    inv.downloads.push(work.join("out dir"));
+    inv.downloads
+        .extend([work.join("out dir"), work.join("log")]);
 
     let out = runner(&root).run(&inv).expect("remote run");
     assert_eq!(out.exit_code, 0, "{}", out.stderr);
+    assert_eq!(std::fs::read_to_string(work.join("log")).unwrap(), "done\n");
     assert_eq!(
         std::fs::read_to_string(work.join("out dir/result.txt")).expect("downloaded"),
         "uploaded\n"

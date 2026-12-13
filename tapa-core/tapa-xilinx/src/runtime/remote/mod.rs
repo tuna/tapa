@@ -45,24 +45,6 @@ impl Drop for SessionCleanup<'_> {
     }
 }
 
-impl RemoteToolRunner {
-    pub fn new(session: Arc<SshSession>) -> Self {
-        Self { session }
-    }
-
-    fn classify_remote_failure(&self, stderr: &str) -> XilinxError {
-        match classify_ssh_error(stderr) {
-            SshErrorKind::TransientMux => {
-                self.session.invalidate();
-                XilinxError::SshMuxLost {
-                    detail: stderr.to_string(),
-                }
-            }
-            _ => XilinxError::RemoteTransfer(stderr.to_string()),
-        }
-    }
-}
-
 /// The status OpenSSH exits with for a failure of its own; any other status
 /// is the remote command's.
 const SSH_FAILURE_EXIT: i32 = 255;
@@ -75,52 +57,48 @@ fn is_forwardable_env(key: &str) -> bool {
     REMOTE_ENV_ALLOWLIST.contains(&key) || key.starts_with("TAPA_")
 }
 
-/// Everything [`RemoteToolRunner::run_once`] stages before the
-/// transport is touched: the freshly minted session directory, the
-/// existing paths worth uploading, and the
-/// absolutized cwd/downloads that mirror `ToolInvocation` positionally
-/// so the collect stage can map them back to the caller-facing paths.
-struct UploadPlan {
-    session_dir: String,
-    to_upload: Vec<Utf8PathBuf>,
-    cwd_abs: Option<Utf8PathBuf>,
-    downloads_abs: Vec<Utf8PathBuf>,
+/// One tool invocation projected into its session's rootfs. Each remote
+/// output carries the original local path requested by the caller.
+struct RemoteInvocation<'a> {
+    uploads: Vec<Utf8PathBuf>,
+    script: String,
+    downloads: Vec<(&'a Utf8Path, String)>,
 }
 
-/// Second stage of [`RemoteToolRunner::run_once`]: assemble the remote
-/// shell script for a planned invocation -- mkdir each download
-/// target, source the Xilinx settings script when configured, export
-/// the forwardable env entries with absolute local paths rewritten to
-/// their session-scoped counterparts, then `cd` into the remote cwd
-/// and `exec` the rewritten command line. Kept pure (no session /
-/// transport access) so unit tests can pin the generated text without
-/// ssh.
-fn build_remote_script(
-    plan: &UploadPlan,
-    inv: &ToolInvocation,
+fn prepare_remote<'a>(
+    inv: &'a ToolInvocation,
+    session_dir: &str,
     xilinx_settings: Option<&str>,
-) -> String {
-    let remote_cwd = match plan.cwd_abs.as_ref() {
-        Some(cwd) => local_to_remote_path(cwd, &plan.session_dir),
-        None => format!("{}/rootfs", plan.session_dir),
+) -> RemoteInvocation<'a> {
+    // Relative paths, including the default work directory, are relative to
+    // the caller. Upload the work tree first, then each existing extra once.
+    let cwd = inv.cwd.as_ref().map(crate::util::absolutize);
+    let remote_cwd = match &cwd {
+        Some(cwd) => local_to_remote_path(cwd, session_dir),
+        None => format!("{session_dir}/rootfs"),
     };
-
-    let mut parts: Vec<String> = Vec::new();
-    for dl in &plan.downloads_abs {
-        let remote_dl = local_to_remote_path(dl, &plan.session_dir);
+    let mut seen = std::collections::HashSet::new();
+    let uploads = cwd
+        .into_iter()
+        .chain(inv.uploads.iter().map(crate::util::absolutize))
+        .filter(|p| p.exists() && seen.insert(p.clone()))
+        .collect();
+    let relocate =
+        |path: &Utf8Path| local_to_remote_path(&crate::util::absolutize(path), session_dir);
+    let mut parts = Vec::new();
+    let mut downloads = Vec::with_capacity(inv.downloads.len());
+    for dl in &inv.downloads {
+        let remote_dl = relocate(dl);
         let remote_parent = Path::new(&remote_dl)
             .parent()
             .and_then(Path::to_str)
             .unwrap_or("/");
         parts.push(format!("mkdir -p {}", shell_quote(remote_parent)));
+        downloads.push((dl.as_path(), remote_dl));
     }
-    if let Some(xs) = xilinx_settings {
-        if !xs.trim().is_empty() {
-            parts.push(format!("source {}", shell_quote(xs)));
-        }
+    if let Some(xs) = xilinx_settings.filter(|s| !s.trim().is_empty()) {
+        parts.push(format!("source {}", shell_quote(xs)));
     }
-    let relocate =
-        |path: &Utf8Path| local_to_remote_path(&crate::util::absolutize(path), &plan.session_dir);
     for (k, v) in &inv.env {
         if !is_forwardable_env(k) {
             continue;
@@ -129,23 +107,19 @@ fn build_remote_script(
         parts.push(format!("export {}={}", k, shell_quote(&rv)));
     }
     let rewritten_args: Vec<String> = inv.args.iter().map(|a| a.render(relocate)).collect();
-    let exec = std::iter::once(shell_quote(&inv.program))
-        .chain(rewritten_args.iter().map(|a| shell_quote(a)))
-        .collect::<Vec<_>>()
-        .join(" ");
+    let command = |program: &str, args: &[String]| {
+        std::iter::once(shell_quote(program))
+            .chain(args.iter().map(|a| shell_quote(a)))
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+    let exec = command(&inv.program, &rewritten_args);
     if xilinx_tool_name(&inv.program) == "vitis_hls" {
         // Vitis 2025.1+ removed the classic `vitis_hls` executable in
         // favor of the unified `vitis-run` CLI. Which form applies is a
         // property of the remote installation, so decide in the remote
         // shell (after its settings script populated PATH).
-        let unified_exec = std::iter::once(shell_quote("vitis-run"))
-            .chain(
-                unified_hls_args(&rewritten_args)
-                    .iter()
-                    .map(|a| shell_quote(a)),
-            )
-            .collect::<Vec<_>>()
-            .join(" ");
+        let unified_exec = command("vitis-run", &unified_hls_args(&rewritten_args));
         parts.push(format!(
             "cd {} && if ! command -v vitis_hls >/dev/null 2>&1 \
                 && command -v vitis-run >/dev/null 2>&1; \
@@ -157,85 +131,34 @@ fn build_remote_script(
     } else {
         parts.push(format!("cd {} && exec {}", shell_quote(&remote_cwd), exec));
     }
-    let full_cmd = parts.join(" ; ");
-    format!("bash -c {}", shell_quote(&full_cmd))
+    RemoteInvocation {
+        uploads,
+        script: format!("bash -c {}", shell_quote(&parts.join(" ; "))),
+        downloads,
+    }
 }
 
 impl RemoteToolRunner {
-    /// Opens a per-invocation session directory with a `rootfs/`
-    /// subtree, mirrors the local `cwd` plus any extra uploads under
-    /// that rootfs, relocates typed local paths in command arguments
-    /// and environment values to their session-relative remote
-    /// equivalents, executes the command with the remote working
-    /// directory pointed at the rewritten cwd, and then tar-pipes
-    /// each requested download path back from its rootfs
-    /// counterpart.
+    pub fn new(session: Arc<SshSession>) -> Self {
+        Self { session }
+    }
+
+    /// Each attempt owns its staging directory until collection finishes.
     fn run_once(&self, inv: &ToolInvocation) -> Result<ToolOutput> {
         self.session.ensure_established()?;
-        let plan = self.prepare_upload(inv);
+        let config = self.session.config();
+        let directory = format!("{}/{}", config.work_dir, unique_session_id());
+        let plan = prepare_remote(inv, &directory, config.xilinx_settings.as_deref());
         let _cleanup = SessionCleanup {
             session: &self.session,
-            directory: &plan.session_dir,
+            directory: &directory,
         };
-        upload_batch(&self.session, &plan.session_dir, &plan.to_upload)?;
-        let wrapped =
-            build_remote_script(&plan, inv, self.session.config().xilinx_settings.as_deref());
-        self.exec_and_collect(inv, &plan, &wrapped)
+        upload_batch(&self.session, &directory, &plan.uploads)?;
+        self.exec_and_collect(&plan)
     }
 
-    /// First stage of [`run_once`](Self::run_once): mint the session
-    /// directory, then plan the upload -- absolutize the invocation's
-    /// cwd / upload / download paths against the caller's working
-    /// directory and pick the existing paths for the transport to upload.
-    fn prepare_upload(&self, inv: &ToolInvocation) -> UploadPlan {
-        let session_dir = format!("{}/{}", self.session.config().work_dir, unique_session_id());
-
-        // Accept relative `--work-dir ./work.out` and
-        // relative upload/download paths by absolutizing against the
-        // caller's cwd. Without this, the default `tapa synth` / `pack`
-        // invocation drops the work tree + RTL + C++ sources from the
-        // upload batch, leaving the remote Vitis HLS with nothing to
-        // compile.
-        let cwd_abs: Option<Utf8PathBuf> = inv.cwd.as_ref().map(crate::util::absolutize);
-        let uploads_abs: Vec<Utf8PathBuf> =
-            inv.uploads.iter().map(crate::util::absolutize).collect();
-        let downloads_abs: Vec<Utf8PathBuf> =
-            inv.downloads.iter().map(crate::util::absolutize).collect();
-
-        let mut to_upload: Vec<Utf8PathBuf> = Vec::new();
-        if let Some(cwd) = cwd_abs.as_ref() {
-            if cwd.exists() {
-                to_upload.push(cwd.clone());
-            }
-        }
-        for p in &uploads_abs {
-            if p.exists() {
-                to_upload.push(p.clone());
-            }
-        }
-        let mut seen = std::collections::HashSet::new();
-        to_upload.retain(|p| seen.insert(p.clone()));
-
-        UploadPlan {
-            session_dir,
-            to_upload,
-            cwd_abs,
-            downloads_abs,
-        }
-    }
-
-    /// Final stage of [`run_once`](Self::run_once): execute the
-    /// wrapped remote script through the transport and collect the
-    /// results -- classify transient mux failures and otherwise download
-    /// requested artifacts regardless of
-    /// exit code so failure logs survive. The attempt guard owns cleanup.
-    fn exec_and_collect(
-        &self,
-        inv: &ToolInvocation,
-        plan: &UploadPlan,
-        wrapped: &str,
-    ) -> Result<ToolOutput> {
-        let mut ssh = self.session.exec_cmd(wrapped);
+    fn exec_and_collect(&self, plan: &RemoteInvocation<'_>) -> Result<ToolOutput> {
+        let mut ssh = self.session.exec_cmd(&plan.script);
         ssh.stdout(Stdio::piped());
         ssh.stderr(Stdio::piped());
         let child = ssh.spawn().map_err(|e| {
@@ -254,7 +177,8 @@ impl RemoteToolRunner {
             && !stderr.is_empty()
             && classify_ssh_error(&stderr) == SshErrorKind::TransientMux
         {
-            return Err(self.classify_remote_failure(&stderr));
+            self.session.invalidate();
+            return Err(XilinxError::SshMuxLost { detail: stderr });
         }
 
         // Download artifacts regardless of exit code so that failure logs
@@ -262,11 +186,8 @@ impl RemoteToolRunner {
         // failed tool usually leaves some requested output unwritten; that
         // download failure must not replace the tool's own exit code and
         // diagnostics, so after a failure each download is best-effort.
-        for (raw, abs) in inv.downloads.iter().zip(plan.downloads_abs.iter()) {
-            let remote_src = local_to_remote_path(abs, &plan.session_dir);
-            // Download back to the caller's requested path (raw), which
-            // may be relative — keeping the caller-facing contract.
-            match download_path(&self.session, &remote_src, raw.as_std_path()) {
+        for (raw, remote_src) in &plan.downloads {
+            match download_path(&self.session, remote_src, raw.as_std_path()) {
                 Ok(()) => {}
                 Err(error) if code != 0 => {
                     log::warn!("cannot download `{raw}` after the remote tool failed: {error}");
@@ -327,9 +248,7 @@ fn is_recoverable_mux_error(err: &XilinxError) -> bool {
 
 #[cfg(test)]
 mod tests {
-    //! Unit tests for the `run_with_mux_retry` helper and the pure
-    //! `build_remote_script` stage. Neither needs a live SSH session,
-    //! so this block pins their contracts independently of any host.
+    //! Unit tests for `run_with_mux_retry` and `prepare_remote` run locally.
     //! Integration tests that drive a real `RemoteToolRunner` live
     //! under `tests/integration_remote.rs`.
 
@@ -453,19 +372,19 @@ mod tests {
         // whose value is rewritten (with a non-allowlisted entry
         // dropped), and absolute paths rewritten in the args before
         // the `cd && exec` line.
-        let plan = UploadPlan {
-            session_dir: "/tmp/tapa-remote/tapa-1-2-3".to_string(),
-            to_upload: vec![Utf8PathBuf::from("/work/top")],
-            cwd_abs: Some(Utf8PathBuf::from("/work/top")),
-            downloads_abs: vec![Utf8PathBuf::from("/work/top/work.out")],
-        };
-        let inv = ToolInvocation::new("vitis_hls")
+        let mut inv = ToolInvocation::new("vitis_hls")
             .arg("-f")
             .arg(ToolValue::path("/work/top/run.tcl"))
             .env("TAPA_TCL", ToolValue::path("/work/top/run.tcl"))
             .env("AWS_SECRET_KEY", "s3cr3t");
-        let script =
-            build_remote_script(&plan, &inv, Some("/opt/Xilinx/Vitis/2023.2/settings64.sh"));
+        inv.cwd = Some("/work/top".into());
+        inv.downloads.push("/work/top/work.out".into());
+        let script = prepare_remote(
+            &inv,
+            "/tmp/tapa-remote/tapa-1-2-3",
+            Some("/opt/Xilinx/Vitis/2023.2/settings64.sh"),
+        )
+        .script;
         assert_eq!(
             script,
             "bash -c 'mkdir -p /tmp/tapa-remote/tapa-1-2-3/rootfs/work/top ; \
@@ -483,13 +402,7 @@ mod tests {
 
     #[test]
     fn build_script_relocates_only_explicit_paths() {
-        let plan = UploadPlan {
-            session_dir: "/tmp/tapa-remote/tapa-9-9-9".to_string(),
-            to_upload: vec![Utf8PathBuf::from("/opt/a")],
-            cwd_abs: Some(Utf8PathBuf::from("/opt/a")),
-            downloads_abs: vec![],
-        };
-        let inv = ToolInvocation::new("vivado")
+        let mut inv = ToolInvocation::new("vivado")
             .arg("-source")
             .arg(ToolValue::path("/opt/a/b/run.tcl"))
             .arg(ToolValue::prefixed_path("-log=", "/opt/a/vivado.log"))
@@ -504,7 +417,8 @@ mod tests {
                     " ",
                 ),
             );
-        let script = build_remote_script(&plan, &inv, None);
+        inv.cwd = Some("/opt/a".into());
+        let script = prepare_remote(&inv, "/tmp/tapa-remote/tapa-9-9-9", None).script;
         let full_cmd =
             "export TAPA_CFLAGS='-I/tmp/tapa-remote/tapa-9-9-9/rootfs/opt/a -DROOT=/opt/a' ; \
             cd /tmp/tapa-remote/tapa-9-9-9/rootfs/opt/a && \
@@ -519,18 +433,13 @@ mod tests {
         // point of use. The outer `bash -c` wrap re-quotes the
         // assembled script via `shell_quote` (pinned separately in
         // `transport`), so this test pins the assembled script text.
-        let plan = UploadPlan {
-            session_dir: "/tmp/tapa-remote/tapa-7-7-7".to_string(),
-            to_upload: vec![Utf8PathBuf::from("/proj/hello world")],
-            cwd_abs: Some(Utf8PathBuf::from("/proj/hello world")),
-            downloads_abs: vec![],
-        };
-        let inv = ToolInvocation::new("v++")
+        let mut inv = ToolInvocation::new("v++")
             .arg("--kernel")
             .arg(ToolValue::path("/proj/hello world/kernel.cpp"))
             .arg("--output")
             .arg("my kernel.xo");
-        let script = build_remote_script(&plan, &inv, None);
+        inv.cwd = Some("/proj/hello world".into());
+        let script = prepare_remote(&inv, "/tmp/tapa-remote/tapa-7-7-7", None).script;
         let full_cmd = "cd '/tmp/tapa-remote/tapa-7-7-7/rootfs/proj/hello world' \
             && exec v++ --kernel '/tmp/tapa-remote/tapa-7-7-7/rootfs/proj/hello world/kernel.cpp' \
             --output 'my kernel.xo'";
@@ -542,14 +451,8 @@ mod tests {
         // No cwd -> the remote cwd falls back to the session's
         // `rootfs/`; a whitespace-only `xilinx_settings` contributes
         // no source line and empty download/env lists add no parts.
-        let plan = UploadPlan {
-            session_dir: "/tmp/tapa-remote/tapa-5-5-5".to_string(),
-            to_upload: vec![],
-            cwd_abs: None,
-            downloads_abs: vec![],
-        };
         let inv = ToolInvocation::new("echo").arg("hello");
-        let script = build_remote_script(&plan, &inv, Some("  "));
+        let script = prepare_remote(&inv, "/tmp/tapa-remote/tapa-5-5-5", Some("  ")).script;
         assert_eq!(
             script,
             "bash -c 'cd /tmp/tapa-remote/tapa-5-5-5/rootfs && exec echo hello'"
