@@ -492,14 +492,7 @@ impl AiePartition {
         let expanded = expansion(graph)?;
         Layout::array::<HostTask>(expanded.host_entries)
             .map_err(|_| AieError("too many calls in the AI Engine host plan".into()))?;
-        let plios: BTreeMap<_, _> = self
-            .streams
-            .iter()
-            .filter(|s| {
-                matches!(s.kind, AieStreamKind::Plio { .. }) && s.ring != Some(RingPlio::Count)
-            })
-            .map(|s| (s.fifo.as_str(), s.name.as_str()))
-            .collect();
+        let plios = self.data_plios().collect();
         let mut tasks = Vec::new();
         let top = task(graph, &graph.top)?;
         let calls = host_calls(&mut tasks, &graph.top, top, String::new())?;
@@ -523,7 +516,7 @@ impl AiePartition {
                 let next = call
                     .args
                     .iter()
-                    .filter_map(|(port, arg)| crossing(arg).map(|fifo| (port.as_str(), fifo)))
+                    .filter_map(|(port, arg)| crossing(arg).map(|plio| (port.as_str(), plio)))
                     .collect();
                 let local = local();
                 append_scope(&mut scope, &local);
@@ -554,7 +547,7 @@ impl AiePartition {
                         scoped_name(&scope, &local())
                     ))
                 })?;
-                streams.push(crossing(arg).map(|fifo| plios[fifo].to_owned()));
+                streams.push(crossing(arg).map(|(i, _)| self.streams[i].name.clone()));
             }
             tasks.push(if def.synth == SynthTarget::Aie {
                 // An upper may share a name with an unrelated kernel.
@@ -1003,11 +996,26 @@ impl AiePartition {
         Ok(())
     }
 
+    /// Only data PLIOs inherit a stream binding. Ring counts share
+    /// the FIFO of the frames they count.
+    fn data_plios(&self) -> impl Iterator<Item = (&str, DataPlio)> {
+        self.streams
+            .iter()
+            .enumerate()
+            .filter_map(|(index, stream)| {
+                let AieStreamKind::Plio { input, .. } = stream.kind else {
+                    return None;
+                };
+                (stream.ring != Some(RingPlio::Count))
+                    .then_some((stream.fifo.as_str(), (index, input)))
+            })
+    }
+
     /// Follow each crossing through its original stream bindings. A mixed
     /// upper may carry a request even though inlining removed its ports.
-    fn assign_plio_widths(
+    fn assign_plio_widths<'g>(
         &mut self,
-        graph: &TaskGraph,
+        graph: &'g TaskGraph,
         projected: &TaskGraph,
         declarations: &PortDeclarations<'_>,
     ) -> Result<(), AieError> {
@@ -1019,58 +1027,50 @@ impl AiePartition {
         {
             return Ok(());
         }
-        let requested = |task: &str, port: &str| {
-            declarations
+        let mut requests = BTreeMap::new();
+        let mut request = |(index, input): DataPlio, source: Option<(&'g str, &'g str)>| {
+            let fifo = self.streams[index].fifo.as_str();
+            let top = (graph.top.as_str(), fifo);
+            let (task, port) = source.unwrap_or(top);
+            let bits = declarations
                 .port(task, port)
-                .map_or(Ok(None), |p| p.requested_plio(task, port))
+                .map_or(Ok(None), |p| p.requested_plio(task, port))?;
+            let Some(bits) = bits else {
+                return Ok(());
+            };
+            if let Some((_, old, previous)) = requests.insert(index, (input, bits, source)) {
+                if old != bits {
+                    let (parent, name) = previous.unwrap_or(top);
+                    return Err(AieError(format!(
+                        "stream `{fifo}` has conflicting PLIO widths of {old} for \
+                         `{parent}.{name}` and {bits} for `{task}.{port}`"
+                    )));
+                }
+            }
+            Ok(())
         };
         let mut plios = BTreeMap::new();
-        for stream in &mut self.streams {
-            // The count and frame PLIOs share a FIFO name. Only the data
-            // PLIO inherits requests along the path from the top argument.
-            if stream.ring == Some(RingPlio::Count) {
-                continue;
-            }
-            if let AieStreamKind::Plio { input, width } = &mut stream.kind {
-                let fifo = stream.fifo.as_str();
-                let previous = requested(&graph.top, fifo)?.map(|bits| {
-                    *width = bits;
-                    (graph.top.as_str(), fifo)
-                });
-                plios.insert(fifo, (*input, width, previous));
-            }
+        for (fifo, plio) in self.data_plios() {
+            request(plio, None)?;
+            plios.insert(fifo, plio);
         }
         let top = task(graph, &graph.top)?;
         let mut path = String::new();
         top.visit_instances(
-            (0, Some(top), BTreeMap::<&str, &str>::new()),
+            (0, Some(top), BTreeMap::new()),
             |(end, owner, bindings), (child, index, instance)| {
                 path.truncate(*end);
                 let def = task(graph, child)?;
                 let mut next = BTreeMap::new();
                 for (port, arg) in &instance.args {
-                    let Some(fifo) = bound_plio(arg, *owner, &path, bindings, &plios) else {
+                    let Some(plio @ (_, input)) = bound_plio(arg, *owner, &path, bindings, &plios)
+                    else {
                         continue;
                     };
-                    let (input, width, previous) = plios.get_mut(fifo).expect("forwarded PLIO");
-                    if *input != arg.cat.is_input_stream() {
-                        continue;
+                    if input == arg.cat.is_input_stream() {
+                        next.insert(port.as_str(), plio);
+                        request(plio, Some((child, port.as_str())))?;
                     }
-                    next.insert(port.as_str(), fifo);
-                    let Some(bits) = requested(child, port)? else {
-                        continue;
-                    };
-                    if let Some((parent, name)) = previous {
-                        if **width != bits {
-                            return Err(AieError(format!(
-                                "stream `{fifo}` has conflicting PLIO widths of {} for \
-                                 `{parent}.{name}` and {bits} for `{child}.{port}`",
-                                **width
-                            )));
-                        }
-                    }
-                    **width = bits;
-                    *previous = Some((child, port));
                 }
                 // Only inlined tasks lift local FIFOs into the top scope.
                 let mixed = !projected.tasks.contains_key(child);
@@ -1081,7 +1081,11 @@ impl AiePartition {
                 Ok(Some((def, (path.len(), mixed.then_some(def), next))))
             },
             |_, _| Ok(()),
-        )
+        )?;
+        for (index, (input, width, ..)) in requests {
+            self.streams[index].kind = AieStreamKind::Plio { input, width };
+        }
+        Ok(())
     }
 
     /// Producer and consumer kernel indices of each stream in partition
@@ -1173,26 +1177,27 @@ fn host_calls<'g>(
     Ok(calls.into_iter().flatten())
 }
 
-/// Resolve streams in the original hierarchy before a mixed upper is
-/// inlined. Only such an owner or the top can introduce another PLIO.
-/// Forwarded arguments keep the FIFO that the caller bound.
-fn bound_plio<'p, T>(
+/// Stream index and direction as seen from the AI Engine.
+type DataPlio = (usize, bool);
+
+/// Forwarded streams keep their PLIO. Only a mixed scope that gets
+/// inlined or the top itself can introduce a new crossing.
+fn bound_plio(
     arg: &Arg,
     owner: Option<&Task>,
     path: &str,
-    bindings: &BTreeMap<&str, &'p str>,
-    plios: &BTreeMap<&'p str, T>,
-) -> Option<&'p str> {
-    let local = arg.name().filter(|_| arg.cat.is_stream())?;
-    if let Some(&fifo) = bindings.get(local) {
-        return Some(fifo);
+    bindings: &BTreeMap<&str, DataPlio>,
+    plios: &BTreeMap<&str, DataPlio>,
+) -> Option<DataPlio> {
+    let (local, _) = arg.stream_endpoint()?;
+    if let Some(&plio) = bindings.get(local) {
+        return Some(plio);
     }
-    if !path.is_empty() {
-        owner?.fifos.get(local)?.depth?;
+    if path.is_empty() {
+        return plios.get(local).copied();
     }
-    plios
-        .get_key_value(scoped_name(path, local).as_str())
-        .map(|(&name, _)| name)
+    owner?.fifos.get(local)?.depth?;
+    plios.get(scoped_name(path, local).as_str()).copied()
 }
 
 /// One call in the compiler's host plan, in preorder.
