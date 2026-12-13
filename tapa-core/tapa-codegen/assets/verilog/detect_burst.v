@@ -26,7 +26,7 @@ module detect_burst #(
 
   input  wire [BurstLenWidth+AddrWidth-1:0] addr_dout,
   input  wire                               addr_empty_n,
-  output reg                                addr_read,
+  output wire                               addr_read,
 
   output wire [BurstLenWidth+AddrWidth-1:0] addr_din,
   input  wire                               addr_full_n,
@@ -61,11 +61,8 @@ module detect_burst #(
   reg [BurstLenWidth-1:0] burst_len_next;
   reg [WaitTimeWidth-1:0] wait_time_next;
 
-  wire [NextAddrWidth-1:0] next_addr_next =
-      base_addr_next[AddrWidth-1:DataWidthBytesLog] +
-      {{(NextAddrWidth-BurstLenWidth){1'b0}}, burst_len_next} +
-      {{(NextAddrWidth-1){1'b0}}, 1'b1};
-
+  wire ready = addr_full_n && burst_len_0_full_n && burst_len_1_full_n;
+  assign addr_read = ready && addr_empty_n;
   assign addr_write = write_enable;
   assign burst_len_0_write = write_enable;
   assign burst_len_1_write = write_enable;
@@ -77,7 +74,7 @@ module detect_burst #(
   reg addr_empty_n_q;
   reg [BurstLenWidth+AddrWidth-1:0] addr_dout_q;
   always @(posedge clk) begin
-    if (addr_full_n && burst_len_0_full_n && burst_len_1_full_n) begin
+    if (ready) begin
       addr_empty_n_q <= addr_empty_n;
       addr_dout_q <= addr_dout;
     end
@@ -87,20 +84,7 @@ module detect_burst #(
   // the open burst extended by the current piece, and whether it fits
   wire [BurstLenWidth:0] merged_len = burst_len + curr_len + 1'b1;
   wire                   merged_fits = eager || curr_len != 0 ?
-      merged_len <= max_request_burst_len : burst_len < max_burst_len;
-
-  always @* begin
-    // defaults
-    addr_read = 1'b0;
-    if (!addr_full_n || !burst_len_0_full_n || !burst_len_1_full_n) begin
-      addr_read = 1'b0;
-    end else if (addr_empty_n) begin
-      // read new item if non-empty
-      addr_read = 1'b1;
-    end else if (base_valid) begin
-      addr_read = 1'b0;
-    end
-  end
+      merged_len <= {1'b0, max_request_burst_len} : burst_len < max_burst_len;
 
   always @* begin
     // defaults
@@ -110,7 +94,7 @@ module detect_burst #(
     eager_next = eager;
     wait_time_next = wait_time;
     burst_len_next = burst_len;
-    if (!addr_full_n || !burst_len_0_full_n || !burst_len_1_full_n) begin
+    if (!ready) begin
       // output FIFO full, do nothing
     end else if (addr_empty_n_q) begin
       wait_time_next = 0;
@@ -182,7 +166,12 @@ module detect_burst #(
       eager <= eager_next;
       burst_len <= burst_len_next;
       wait_time <= wait_time_next;
-      next_addr <= next_addr_next;
+      // Whether this piece starts a burst or extends one, its end
+      // is the next address. Compute it independently of the merge.
+      if (ready && addr_empty_n_q) begin
+        next_addr <= curr_addr[AddrWidth-1:DataWidthBytesLog] +
+                     {{(NextAddrWidth-BurstLenWidth){1'b0}}, curr_len} + 1'b1;
+      end
     end
   end
 

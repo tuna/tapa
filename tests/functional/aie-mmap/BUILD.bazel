@@ -55,8 +55,8 @@ aie_sim_test(
     top_name = "Top",
 )
 
-# Run the movers in RTL with 17 vectors in the first quarter. The last
-# vector starts a new write request after a full batch of 16.
+# The first quarter's 65 vectors cross a 4 KB page in one read request.
+# The final vector starts a new write request after four batches of 16.
 sh_test(
     name = "aie-mmap-hybrid",
     size = "enormous",
@@ -77,7 +77,7 @@ sh_test(
         "//tapa-core:tapa",
         "//tests/functional/aie-vadd:run_hybrid.sh",
     ],
-    env = {"HYBRID_HOST_ARG": "1088"},
+    env = {"HYBRID_HOST_ARG": "4160"},
     tags = ["manual"],
 )
 

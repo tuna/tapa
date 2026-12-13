@@ -608,7 +608,9 @@ int main(int argc, char** argv) {
 
 #[test]
 fn random_requests_and_stalls_keep_axi_rules_and_data() {
-    for (data_width, req_len_width, max_burst_len) in [(32, 0, 255), (512, 32, 15)] {
+    // A page holds four 256-beat bursts of 32-bit elements, but only
+    // 64 beats of 512-bit elements. Exercise both limits under stalls.
+    for (data_width, req_len_width, max_burst_len) in [(32, 0, 255), (32, 32, 255), (512, 32, 15)] {
         let testbench =
             format!("#define DW {data_width}\n#define RLW {req_len_width}\n{STRESS_TESTBENCH}");
         run_cosim(

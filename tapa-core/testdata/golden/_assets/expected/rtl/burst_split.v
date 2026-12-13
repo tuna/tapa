@@ -39,9 +39,14 @@ module burst_split #(
   wire [LenWidth-1:0]  cur_left  = busy ? left : req_len;
   wire [12:0]          page_left = (13'd4096 - {1'b0, cur_addr[11:0]}) >> DataWidthBytesLog;
   wire [12:0]          cap       = page_left < MaxBeats ? page_left : MaxBeats;
-  wire [LenWidth-1:0]  beats     = cur_left < cap ? cur_left : cap;
+  wire [AddrWidth-1:0] step      = {{(AddrWidth-13){1'b0}}, cap};
+  wire                 more      = cur_left > cap;
 
-  assign addr_dout    = {beats[BurstLenWidth-1:0] - 1'b1, cur_addr};
+  // Encode both AXI lengths before selecting the shorter piece.
+  wire [BurstLenWidth-1:0] len = more ? cap[BurstLenWidth-1:0] - 1'b1
+                                    : cur_left[BurstLenWidth-1:0] - 1'b1;
+
+  assign addr_dout    = {len, cur_addr};
   assign addr_empty_n = busy || (req_empty_n && req_len != 0);
   assign req_read     = !busy && req_empty_n && (req_len == 0 || addr_read);
 
@@ -49,9 +54,11 @@ module burst_split #(
     if (rst) begin
       busy <= 1'b0;
     end else if (addr_empty_n && addr_read) begin
-      busy <= beats != cur_left;
-      addr <= cur_addr + (beats << DataWidthBytesLog);
-      left <= cur_left - beats;
+      busy <= more;
+      // Only a full piece can leave a remainder. Compute its next
+      // address and count in parallel with the length comparison.
+      addr <= cur_addr + (step << DataWidthBytesLog);
+      left <= cur_left - step[LenWidth-1:0];
     end
   end
 
