@@ -10,6 +10,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <condition_variable>
 #include <deque>
 #include <exception>
 #include <functional>
@@ -25,6 +26,7 @@
 #include <thread>
 #include <tuple>
 #include <unordered_map>
+#include <utility>
 
 #include <sys/mman.h>
 #include <time.h>
@@ -604,7 +606,6 @@ using coroutine_stack = boost::coroutines2::segmented_stack;
 #include <boost/context/fixedsize_stack.hpp>
 using coroutine_stack = boost::context::fixedsize_stack;
 #endif
-#include <condition_variable>
 using std::condition_variable;
 using std::mutex;
 
@@ -761,9 +762,12 @@ namespace internal {
 
 namespace {
 
-std::deque<std::thread>* threads = nullptr;
+// Owned by the top task. A static deque would destroy joinable threads
+// if the synchronous device handler exits with a simulation in flight.
+std::deque<std::thread>* joined = nullptr;
 const task* top_task = nullptr;
-std::atomic<int> active_task_count{0};
+size_t host_scopes = 0;
+std::condition_variable host_done;
 std::mutex mtx;
 
 // The invokes whose top task was constructed (under `mtx`), and those whose
@@ -811,9 +815,9 @@ void schedule(bool detach, const std::function<void()>& f,
     }
   };
   if (detach) {
-    std::thread(run).detach();
+    std::thread(std::move(run)).detach();
   } else {
-    threads->emplace_back(run);
+    joined->emplace_back(std::move(run));
   }
 }
 
@@ -823,50 +827,43 @@ void schedule_cleanup(const std::function<void()>&) {}
 }  // namespace internal
 
 task::task(const char* function) : function_(function) {
-  std::unique_lock<std::mutex> lock(internal::mtx);
-  ++internal::active_task_count;
-  // Only the invoke's own thread starts one: a detached task outliving an
-  // invoke would otherwise become the next invoke's top, which then waits
-  // on nothing.
-  if (internal::top_task == nullptr && internal::thread_invoke == 0) {
+  // A detached task may construct its own task after its invoke ends.
+  // Only the host starts a new invoke.
+  if (internal::thread_invoke != 0) return;
+  std::lock_guard lock(internal::mtx);
+  if (internal::top_task == nullptr) {
+    internal::joined = new std::deque<std::thread>;
     internal::top_task = this;
     ++internal::invokes_begun;
     internal::reset_root_instance();
   }
-  if (internal::threads == nullptr) {
-    internal::threads = new std::deque<std::thread>;
-  }
+  ++internal::host_scopes;
 }
 
 task::~task() {
-  if (this == internal::top_task) {
-    for (;;) {
-      std::thread t;
-      {
-        std::unique_lock<std::mutex> lock(internal::mtx, std::defer_lock);
-        if (internal::active_task_count == 1 && lock.try_lock()) {
-          if (internal::threads->empty()) {
-            break;
-          }
-          t = std::move(internal::threads->front());
-          internal::threads->pop_front();
-        }
-      }
-      if (t.joinable()) {
-        // Joining is progress: back off only while no task can be joined.
-        t.join();
-        internal::blocked_poll_streak = 0;
-      } else {
-        reschedule_this_thread();
-      }
-    }
-    std::unique_lock<std::mutex> lock(internal::mtx);
-    internal::invokes_ended.store(internal::invokes_begun,
-                                  std::memory_order_release);
-    internal::top_task = nullptr;
+  if (internal::thread_invoke != 0) return;
+  std::unique_lock lock(internal::mtx);
+  if (--internal::host_scopes == 0) internal::host_done.notify_one();
+  if (this != internal::top_task) return;
+  // A joined upper task enqueues all its children before it returns.
+  // Release the lock while joining so it can do so. Only detached tasks
+  // remain once the queue drains, and their children are detached too.
+  auto& joined = *internal::joined;
+  for (;;) {
+    // Another host scope can still enqueue work while the lock is free.
+    internal::host_done.wait(lock, [] { return internal::host_scopes == 0; });
+    if (joined.empty()) break;
+    auto thread = std::move(joined.front());
+    joined.pop_front();
+    lock.unlock();
+    thread.join();
+    internal::blocked_poll_streak = 0;
+    lock.lock();
   }
-  std::unique_lock<std::mutex> lock(internal::mtx);
-  --internal::active_task_count;
+  delete std::exchange(internal::joined, nullptr);
+  internal::invokes_ended.store(internal::invokes_begun,
+                                std::memory_order_release);
+  internal::top_task = nullptr;
 }
 
 }  // namespace tapa

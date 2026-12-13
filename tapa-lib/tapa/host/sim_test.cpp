@@ -94,16 +94,23 @@ TEST(TapaSimTest, DetachedUpperTaskDoesNotHoldUpCompletion) {
 
 std::atomic<bool> idle_task_ended{false};
 
-void Idle(tapa::istream<int>& in) {
+void Idle(tapa::istream<int>& in, tapa::ostream<int>& ready) {
   struct OnEnd {
     ~OnEnd() { idle_task_ended = true; }
   } on_end;
+  // Keep a nested task alive at the blocked poll. Its lifetime must
+  // not count as joined work or the invoke can never end.
+  tapa::task nested;
+  nested.invoke(Nop);
+  ready.write(1);
   in.read();
 }
 
 void IdleTop() {
-  tapa::stream<int> q("idle");
-  tapa::task().invoke<tapa::detach>(Idle, q);
+  tapa::stream<int> q("idle"), ready("ready");
+  tapa::task parent;
+  parent.invoke<tapa::detach>(Idle, q, ready);
+  ready.read();
 }
 
 // A detached task ends with its invoke, at the stream operation it waits
