@@ -156,181 +156,14 @@ impl FloorGraph {
 }
 
 #[cfg(test)]
-pub mod tests {
+mod tests {
     use super::*;
+    use crate::graph::fixtures::*;
     use crate::graph::floor_graph::CONTROL_S_AXI_INSTANCE;
     use tapa_ir::{
-        async_mmap_bridge_instance_name, global_controller_instance_name,
-        local_controller_instance_name, Area, AxiChannel, AxiChannelWidths, AxiEndpoint,
-        ControlChannel, MemoryBank,
+        global_controller_instance_name, local_controller_instance_name, Area, AxiChannel,
+        ControlChannel,
     };
-
-    /// A two-leaf `A -> fifo -> B` design, mirroring the flatten test graph.
-    pub fn vadd_graph() -> TaskGraph {
-        let json = r#"{
-            "schema_version": 4,
-            "cflags": [],
-            "top": "VecAdd",
-            "target": "xilinx-hls",
-            "tasks": {
-                "VecAdd": {
-                    "readable_name": "VecAdd",
-                    "srcs": ["VecAdd.cpp"], "include_dirs": [], "defines": [],
-                    "level": "upper",
-                    "synth": "hls",
-                    "ports": [],
-                    "tasks": {
-                        "A": [{"args": {"out": {"arg": "fifo", "cat": "ostream"}}, "step": 0}],
-                        "B": [{"args": {"in": {"arg": "fifo", "cat": "istream"}}, "step": 0}]
-                    },
-                    "fifos": {
-                        "fifo": {"depth": 2, "consumed_by": ["B", 0], "produced_by": ["A", 0]}
-                    }
-                },
-                "A": {
-                    "readable_name": "A", "srcs": ["A.cpp"], "include_dirs": [], "defines": [], "level": "lower", "synth": "hls",
-                    "ports": [{"cat": "ostream", "name": "out", "type": "float", "width": 32}],
-                    "self_area": {"lut": 100, "ff": 200}
-                },
-                "B": {
-                    "readable_name": "B", "srcs": ["B.cpp"], "include_dirs": [], "defines": [], "level": "lower", "synth": "hls",
-                    "ports": [{"cat": "istream", "name": "in", "type": "float", "width": 32}],
-                    "self_area": {"lut": 50, "ff": 60}
-                }
-            }
-        }"#;
-        tapa_ir::TaskGraph::from_json(json).expect("parse vadd graph")
-    }
-
-    pub fn mmap_graph() -> TaskGraph {
-        TaskGraph::from_json(
-            r#"{
-                "schema_version": 4,
-                "cflags": [], "top": "Top", "target": "xilinx-hls",
-                "tasks": {
-                    "Top": {
-                        "readable_name": "Top", "srcs": ["Top.cpp"], "include_dirs": [], "defines": [], "level": "upper", "synth": "hls",
-                        "ports": [{"cat":"mmap","name":"mem","type":"int*","width":32}],
-                        "tasks": {"Reader": [{"args":{"data":{"arg":"mem","cat":"mmap"}},"step":0}]},
-                        "fifos": {}
-                    },
-                    "Reader": {
-                        "readable_name": "Reader", "srcs": ["Reader.cpp"], "include_dirs": [], "defines": [], "level": "lower", "synth": "hls",
-                        "ports": [{"cat":"mmap","name":"data","type":"int*","width":32}],
-                        "self_area": {"lut":10,"ff":20}
-                    }
-                }
-            }"#,
-        )
-        .expect("parse mmap graph")
-    }
-
-    pub fn mmap_interface() -> MemoryInterface {
-        MemoryInterface {
-            endpoint: AxiEndpoint {
-                instance: "Reader_0".to_string(),
-                port: "data".to_string(),
-                top_port: "mem".to_string(),
-            },
-            bank: MemoryBank::Hbm { index: 0 },
-            channel_widths: AxiChannelWidths {
-                read_address: 80,
-                read_data: 38,
-                write_address: 80,
-                write_data: 39,
-                write_response: 5,
-            },
-            bridge_instance: None,
-        }
-    }
-
-    pub fn async_mmap_graph(instance_name: &str) -> TaskGraph {
-        let mut value = serde_json::to_value(mmap_graph()).expect("serialize mmap graph");
-        value["tasks"]["Top"]["tasks"]["Reader"][0]["name"] = serde_json::json!(instance_name);
-        value["tasks"]["Top"]["tasks"]["Reader"][0]["args"]["data"]["cat"] =
-            serde_json::json!("async_mmap");
-        value["tasks"]["Reader"]["ports"][0]["cat"] = serde_json::json!("async_mmap");
-        TaskGraph::from_json(&value.to_string()).expect("parse async mmap graph")
-    }
-
-    pub fn async_mmap_interface(instance_name: &str, read: bool, write: bool) -> MemoryInterface {
-        MemoryInterface {
-            endpoint: AxiEndpoint {
-                instance: instance_name.to_string(),
-                port: "data".to_string(),
-                top_port: "mem".to_string(),
-            },
-            bank: MemoryBank::Hbm { index: 0 },
-            channel_widths: AxiChannelWidths {
-                read_address: if read { 80 } else { 0 },
-                read_data: if read { 38 } else { 0 },
-                write_address: if write { 80 } else { 0 },
-                write_data: if write { 39 } else { 0 },
-                write_response: if write { 5 } else { 0 },
-            },
-            bridge_instance: Some(async_mmap_bridge_instance_name("mem")),
-        }
-    }
-
-    pub fn distributed_control_graph() -> TaskGraph {
-        TaskGraph::from_json(
-            r#"{
-                "schema_version": 4,
-                "cflags": [], "top": "Top", "target": "xilinx-vitis",
-                "tasks": {
-                    "Top": {
-                        "readable_name": "Top", "srcs": ["Top.cpp"], "include_dirs": [], "defines": [], "level": "upper", "synth": "hls",
-                        "ports": [
-                            {"cat":"scalar","name":"n","type":"unsigned","width":32},
-                            {"cat":"scalar","name":"mode","type":"char","width":8},
-                            {"cat":"mmap","name":"mem","type":"int*","width":32}
-                        ],
-                        "tasks": {
-                            "Worker": [{"name":"worker#0","args":{
-                                "count":{"arg":"n","cat":"scalar"},
-                                "data":{"arg":"mem","cat":"mmap"}
-                            },"step":0}],
-                            "Ticker": [{"name":"ticker[1]","args":{
-                                "mode":{"arg":"mode","cat":"scalar"}
-                            },"step":-1}]
-                        },
-                        "fifos": {}
-                    },
-                    "Worker": {
-                        "readable_name":"Worker","srcs": ["Worker.cpp"], "include_dirs": [], "defines": [],"level":"lower","synth":"hls",
-                        "ports":[
-                            {"cat":"scalar","name":"count","type":"unsigned","width":32},
-                            {"cat":"mmap","name":"data","type":"int*","width":32}
-                        ]
-                    },
-                    "Ticker": {
-                        "readable_name":"Ticker","srcs": ["Ticker.cpp"], "include_dirs": [], "defines": [],"level":"lower","synth":"hls",
-                        "ports":[{"cat":"scalar","name":"mode","type":"char","width":8}]
-                    }
-                }
-            }"#,
-        )
-        .expect("parse control graph")
-    }
-
-    pub fn control_memory_interface() -> MemoryInterface {
-        MemoryInterface {
-            endpoint: AxiEndpoint {
-                instance: "worker#0".to_string(),
-                port: "data".to_string(),
-                top_port: "mem".to_string(),
-            },
-            bank: MemoryBank::Hbm { index: 0 },
-            channel_widths: AxiChannelWidths {
-                read_address: 80,
-                read_data: 38,
-                write_address: 80,
-                write_data: 39,
-                write_response: 5,
-            },
-            bridge_instance: None,
-        }
-    }
 
     #[test]
     fn distributed_control_tracks_exact_widths_and_autorun_inventory() {
@@ -520,52 +353,11 @@ pub mod tests {
 
     #[test]
     fn placement_aggregates_parallel_streams_without_losing_routing_records() {
-        let design = TaskGraph::from_json(
-            r#"{
-                "schema_version": 4,
-                "cflags": [], "top": "Top", "target": "xilinx-hls",
-                "tasks": {
-                    "Top": {
-                        "readable_name": "Top", "srcs": ["Top.cpp"], "include_dirs": [], "defines": [],
-                        "level": "upper", "synth": "hls", "ports": [],
-                        "tasks": {
-                            "A": [{"args": {
-                                "out32": {"arg": "q32", "cat": "ostream"},
-                                "out64": {"arg": "q64", "cat": "ostream"},
-                                "in8": {"arg": "reply", "cat": "istream"}
-                            }, "step": 0}],
-                            "B": [{"args": {
-                                "in32": {"arg": "q32", "cat": "istream"},
-                                "in64": {"arg": "q64", "cat": "istream"},
-                                "out8": {"arg": "reply", "cat": "ostream"}
-                            }, "step": 0}]
-                        },
-                        "fifos": {
-                            "q32": {"depth": 2, "produced_by": ["A", 0], "consumed_by": ["B", 0]},
-                            "q64": {"depth": 2, "produced_by": ["A", 0], "consumed_by": ["B", 0]},
-                            "reply": {"depth": 2, "produced_by": ["B", 0], "consumed_by": ["A", 0]}
-                        }
-                    },
-                    "A": {
-                        "readable_name": "A", "srcs": ["A.cpp"], "include_dirs": [], "defines": [], "level": "lower", "synth": "hls",
-                        "ports": [
-                            {"cat": "ostream", "name": "out32", "type": "int", "width": 32},
-                            {"cat": "ostream", "name": "out64", "type": "long", "width": 64},
-                            {"cat": "istream", "name": "in8", "type": "char", "width": 8}
-                        ]
-                    },
-                    "B": {
-                        "readable_name": "B", "srcs": ["B.cpp"], "include_dirs": [], "defines": [], "level": "lower", "synth": "hls",
-                        "ports": [
-                            {"cat": "istream", "name": "in32", "type": "int", "width": 32},
-                            {"cat": "istream", "name": "in64", "type": "long", "width": 64},
-                            {"cat": "ostream", "name": "out8", "type": "char", "width": 8}
-                        ]
-                    }
-                }
-            }"#,
-        )
-        .expect("parse parallel graph");
+        let mut design = design("Top", &[("A", Area::default()), ("B", Area::default())]);
+        connect(&mut design, "q32", ("A", "out32"), ("B", "in32"), 32, 2);
+        connect(&mut design, "q64", ("A", "out64"), ("B", "in64"), 64, 2);
+        connect(&mut design, "reply", ("B", "out8"), ("A", "in8"), 8, 2);
+        design.validate().expect("parallel graph");
         let flat = tapa_ir::flatten(&design).expect("flatten parallel graph");
         let graph = FloorGraph::build(&flat).expect("build parallel graph");
         let a = graph.index_of("A_0").expect("A");

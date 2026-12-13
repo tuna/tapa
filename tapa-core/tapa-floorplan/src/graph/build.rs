@@ -508,31 +508,12 @@ fn resolve_fifo_data_width(fifo: &FifoBindings<'_>, fifo_name: &str) -> Result<u
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::graph::fixtures::vadd_graph;
     use crate::graph::floor_graph::FloorGraph;
-    use crate::graph::query::tests::vadd_graph;
 
     #[test]
     fn producer_consumer_width_mismatch_fails_closed() {
-        let json = r#"{
-            "schema_version": 4,
-            "cflags": [], "top": "Top", "target": "xilinx-hls",
-            "tasks": {
-                "Top": {
-                    "readable_name": "Top", "srcs": ["Top.cpp"], "include_dirs": [], "defines": [], "level": "upper", "synth": "hls",
-                    "ports": [],
-                    "tasks": {
-                        "A": [{"args": {"out": {"arg": "q", "cat": "ostream"}}, "step": 0}],
-                        "B": [{"args": {"in": {"arg": "q", "cat": "istream"}}, "step": 0}]
-                    },
-                    "fifos": {"q": {"depth": 2, "consumed_by": ["B", 0], "produced_by": ["A", 0]}}
-                },
-                "A": {"readable_name": "A", "srcs": ["A.cpp"], "include_dirs": [], "defines": [], "level": "lower", "synth": "hls",
-                    "ports": [{"cat": "ostream", "name": "out", "type": "uint32", "width": 32}]},
-                "B": {"readable_name": "B", "srcs": ["B.cpp"], "include_dirs": [], "defines": [], "level": "lower", "synth": "hls",
-                    "ports": [{"cat": "istream", "name": "in", "type": "uint32", "width": 32}]}
-            }
-        }"#;
-        let mut design = TaskGraph::from_json(json).expect("parse");
+        let mut design = vadd_graph();
         design.tasks.get_mut("B").expect("consumer").ports[0].width = 64;
         let flat = tapa_ir::flatten(&design).expect("flatten");
         let error = FloorGraph::build(&flat).expect_err("32 vs 64 must fail");

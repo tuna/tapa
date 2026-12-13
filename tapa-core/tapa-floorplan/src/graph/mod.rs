@@ -1,6 +1,8 @@
 //! The placement graph built from a flattened task graph.
 
 mod build;
+#[cfg(test)]
+pub(crate) mod fixtures;
 pub mod floor_graph;
 mod query;
 mod validate;

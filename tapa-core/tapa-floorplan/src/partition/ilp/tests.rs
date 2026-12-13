@@ -6,6 +6,7 @@ use super::*;
 use crate::device::model::DEFAULT_USAGE_LIMIT;
 use crate::device::model::{DeviceAnchor, DirCaps, PlacementStyle, PlannedResources, Slot};
 use crate::device::select::select_device;
+use crate::graph::fixtures::{design, stream_graph, vadd_graph};
 use crate::solver::{LpSolution, VarKind};
 use crate::ExactInt;
 
@@ -258,90 +259,17 @@ impl Solver for StatusSolver {
 }
 
 fn vadd_floor_graph() -> FloorGraph {
-    let json = r#"{
-        "schema_version": 4,
-        "cflags": [], "top": "VecAdd", "target": "xilinx-hls",
-        "tasks": {
-            "VecAdd": {
-                "readable_name": "VecAdd", "srcs": ["VecAdd.cpp"], "include_dirs": [], "defines": [], "level": "upper", "synth": "hls",
-                "ports": [],
-                "tasks": {
-                    "A": [{"args": {"out": {"arg": "fifo", "cat": "ostream"}}, "step": 0}],
-                    "B": [{"args": {"in": {"arg": "fifo", "cat": "istream"}}, "step": 0}]
-                },
-                "fifos": {"fifo": {"depth": 2, "consumed_by": ["B", 0], "produced_by": ["A", 0]}}
-            },
-            "A": {"readable_name": "A", "srcs": ["A.cpp"], "include_dirs": [], "defines": [], "level": "lower", "synth": "hls",
-                "ports": [{"cat": "ostream", "name": "out", "type": "float", "width": 32}],
-                "self_area": {"lut": 100, "ff": 200}},
-            "B": {"readable_name": "B", "srcs": ["B.cpp"], "include_dirs": [], "defines": [], "level": "lower", "synth": "hls",
-                "ports": [{"cat": "istream", "name": "in", "type": "float", "width": 32}],
-                "self_area": {"lut": 50, "ff": 60}}
-        }
-    }"#;
-    let graph = tapa_ir::TaskGraph::from_json(json).expect("parse");
-    let flat = tapa_ir::flatten(&graph).expect("flatten");
+    let flat = tapa_ir::flatten(&vadd_graph()).expect("flatten");
     FloorGraph::build(&flat).expect("floor graph")
 }
 
 fn parallel_floor_graph(stream_count: usize) -> FloorGraph {
-    let mut producer_args = serde_json::Map::new();
-    let mut consumer_args = serde_json::Map::new();
-    let mut producer_ports = Vec::new();
-    let mut consumer_ports = Vec::new();
-    let mut fifos = serde_json::Map::new();
-    for index in 0..stream_count {
-        let port = format!("p{index}");
-        let fifo = format!("q{index}");
-        producer_args.insert(
-            port.clone(),
-            serde_json::json!({"arg": fifo.clone(), "cat": "ostream"}),
-        );
-        consumer_args.insert(
-            port.clone(),
-            serde_json::json!({"arg": fifo.clone(), "cat": "istream"}),
-        );
-        producer_ports
-            .push(serde_json::json!({"cat": "ostream", "name": port, "type": "int", "width": 32}));
-        consumer_ports
-            .push(serde_json::json!({"cat": "istream", "name": port, "type": "int", "width": 32}));
-        fifos.insert(
-            fifo,
-            serde_json::json!({
-                "depth": 2,
-                "produced_by": ["Producer", 0],
-                "consumed_by": ["Consumer", 0]
-            }),
-        );
-    }
-    let design = serde_json::json!({
-        "schema_version": 4,
-        "cflags": [],
-        "top": "Top",
-        "target": "xilinx-hls",
-        "tasks": {
-            "Top": {
-                "readable_name": "Top", "srcs": ["Top.cpp"], "include_dirs": [], "defines": [],
-                "level": "upper", "synth": "hls", "ports": [],
-                "tasks": {
-                    "Producer": [{"args": producer_args, "step": 0}],
-                    "Consumer": [{"args": consumer_args, "step": 0}]
-                },
-                "fifos": fifos
-            },
-            "Producer": {
-                "readable_name": "Producer", "srcs": ["Producer.cpp"], "include_dirs": [], "defines": [],
-                "level": "lower", "synth": "hls", "ports": producer_ports
-            },
-            "Consumer": {
-                "readable_name": "Consumer", "srcs": ["Consumer.cpp"], "include_dirs": [], "defines": [],
-                "level": "lower", "synth": "hls", "ports": consumer_ports
-            }
-        }
-    });
-    let graph = tapa_ir::TaskGraph::from_json(&design.to_string()).expect("parse");
-    let flat = tapa_ir::flatten(&graph).expect("flatten");
-    FloorGraph::build(&flat).expect("floor graph")
+    stream_graph(
+        (0..stream_count).map(|i| (format!("q{i}"), 32)),
+        2,
+        Area::default(),
+        Area::default(),
+    )
 }
 
 fn single_task_floor_graph(lut: u64) -> FloorGraph {
@@ -352,38 +280,8 @@ fn single_task_floor_graph(lut: u64) -> FloorGraph {
 }
 
 fn single_task_floor_graph_with_area(area: Area) -> FloorGraph {
-    let json = serde_json::json!({
-        "schema_version": 4,
-        "cflags": [],
-        "top": "Top",
-        "target": "xilinx-hls",
-        "tasks": {
-            "Top": {
-                "readable_name": "Top",
-                "srcs": ["Top.cpp"], "include_dirs": [], "defines": [],
-                "level": "upper",
-                "synth": "hls",
-                "ports": [],
-                "tasks": {"A": [{"args": {}, "step": 0}]},
-                "fifos": {}
-            },
-            "A": {
-                "readable_name": "A",
-                "srcs": ["A.cpp"], "include_dirs": [], "defines": [],
-                "level": "lower",
-                "synth": "hls",
-                "ports": [],
-                "self_area": {
-                    "lut": area.lut,
-                    "ff": area.ff,
-                    "bram_18k": area.bram_18k,
-                    "dsp": area.dsp,
-                    "uram": area.uram
-                }
-            }
-        }
-    });
-    let graph = tapa_ir::TaskGraph::from_json(&json.to_string()).expect("parse");
+    let graph = design("Top", &[("A", area)]);
+    graph.validate().expect("single task graph");
     let flat = tapa_ir::flatten(&graph).expect("flatten");
     FloorGraph::build(&flat).expect("floor graph")
 }

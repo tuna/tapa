@@ -388,34 +388,41 @@ fn expected_memory_interfaces<'g>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::graph::floor_graph::FloorGraph;
-    use crate::graph::query::tests::{
-        async_mmap_graph, async_mmap_interface, control_memory_interface,
-        distributed_control_graph, mmap_graph, vadd_graph,
+    use crate::graph::fixtures::{
+        async_mmap_graph, async_mmap_interface, control_memory_interface, design,
+        distributed_control_graph, mmap_graph, vadd_graph, vadd_with_fifo,
     };
+    use crate::graph::floor_graph::FloorGraph;
     use tapa_ir::TaskGraph;
 
-    #[test]
-    fn ambiguous_names_are_rejected_without_control_too() {
-        let cases = [
+    fn name_graph(tasks: serde_json::Value) -> TaskGraph {
+        let mut graph = design("VecAdd", &[("A", tapa_ir::Area::default())]);
+        let top = graph.tasks.get_mut("VecAdd").unwrap();
+        top.tasks.clear();
+        let empty = top.clone();
+        top.tasks = serde_json::from_value(tasks).unwrap();
+        graph.tasks.insert("Empty".into(), empty);
+        graph.validate().expect("name graph");
+        graph
+    }
+
+    fn ambiguous_names() -> [(serde_json::Value, &'static str); 2] {
+        [
             (
-                serde_json::json!({
-                    "A": [{"name":"same","args":{}}, {"name":"same","args":{}}]
-                }),
+                serde_json::json!({"A": [{"name":"same","args":{}}, {"name":"same","args":{}}]}),
                 "duplicate flattened instance canonical name",
             ),
             (
-                serde_json::json!({
-                    "A": [{"name":"same#name","args":{}}, {"name":"same?name","args":{}}]
-                }),
+                serde_json::json!({"A": [{"name":"same#name","args":{}}, {"name":"same?name","args":{}}]}),
                 "both sanitize to RTL name",
             ),
-        ];
-        for (tasks, expected) in cases {
-            let mut value = serde_json::to_value(vadd_graph()).expect("serialize graph");
-            value["tasks"]["VecAdd"]["tasks"] = tasks;
-            value["tasks"]["VecAdd"]["fifos"] = serde_json::json!({});
-            let design = TaskGraph::from_json(&value.to_string()).expect("parse case");
+        ]
+    }
+
+    #[test]
+    fn ambiguous_names_are_rejected_without_control_too() {
+        for (tasks, expected) in ambiguous_names() {
+            let design = name_graph(tasks);
             for control in [None, Some(ControlInterface::default())] {
                 let error = FloorGraph::build_with_interfaces(&design, &[], control, None)
                     .expect_err("ambiguous names must fail in every build mode");
@@ -432,17 +439,16 @@ mod tests {
         // Flattening globally names the stream `q` as `q_VecAdd`, which would
         // share one `regions` key with a task explicitly named `q_VecAdd`:
         // the co-location alias would silently overwrite that placement.
-        let mut value = serde_json::to_value(vadd_graph()).expect("serialize graph");
-        value["tasks"]["VecAdd"]["fifos"] = serde_json::json!({
-            "q": {"depth": 2, "consumed_by": ["B", 0], "produced_by": ["A", 0]}
-        });
-        value["tasks"]["VecAdd"]["tasks"]["A"][0]["args"] =
-            serde_json::json!({"out": {"arg": "q", "cat": "ostream"}});
-        value["tasks"]["VecAdd"]["tasks"]["B"][0]["name"] =
-            serde_json::Value::String("q_VecAdd".to_string());
-        value["tasks"]["VecAdd"]["tasks"]["B"][0]["args"] =
-            serde_json::json!({"in": {"arg": "q", "cat": "istream"}});
-        let design = TaskGraph::from_json(&value.to_string()).expect("parse");
+        let mut design = vadd_with_fifo("q");
+        design
+            .tasks
+            .get_mut("VecAdd")
+            .unwrap()
+            .tasks
+            .get_mut("B")
+            .unwrap()[0]
+            .name = Some("q_VecAdd".into());
+        design.validate().expect("named consumer");
         let flat = tapa_ir::flatten(&design).expect("flatten");
         let error = FloorGraph::build(&flat).expect_err("stream named q_VecAdd must fail");
         assert!(
@@ -457,15 +463,7 @@ mod tests {
     /// would then match nothing; reject the design instead.
     #[test]
     fn stream_name_that_cannot_become_an_identifier_fails_closed() {
-        let mut value = serde_json::to_value(vadd_graph()).expect("serialize graph");
-        value["tasks"]["VecAdd"]["fifos"] = serde_json::json!({
-            "q[bad]": {"depth": 2, "consumed_by": ["B", 0], "produced_by": ["A", 0]}
-        });
-        value["tasks"]["VecAdd"]["tasks"]["A"][0]["args"] =
-            serde_json::json!({"out": {"arg": "q[bad]", "cat": "ostream"}});
-        value["tasks"]["VecAdd"]["tasks"]["B"][0]["args"] =
-            serde_json::json!({"in": {"arg": "q[bad]", "cat": "istream"}});
-        let design = TaskGraph::from_json(&value.to_string()).expect("parse");
+        let design = vadd_with_fifo("q[bad]");
         let flat = tapa_ir::flatten(&design).expect("flatten");
         let error = FloorGraph::build(&flat).expect_err("unrepresentable stream name");
         assert!(
@@ -483,10 +481,16 @@ mod tests {
     fn fifo_rtl_name_collision_with_task_name_fails_closed() {
         // A task `fifo_VecAdd_fifo` would be claimed by stream `fifo_VecAdd`'s
         // emitted `{sanitized}_fifo` hierarchy.
-        let mut value = serde_json::to_value(vadd_graph()).expect("serialize graph");
-        value["tasks"]["VecAdd"]["tasks"]["A"][0]["name"] =
-            serde_json::Value::String("fifo_VecAdd_fifo".to_string());
-        let design = TaskGraph::from_json(&value.to_string()).expect("parse");
+        let mut design = vadd_graph();
+        design
+            .tasks
+            .get_mut("VecAdd")
+            .unwrap()
+            .tasks
+            .get_mut("A")
+            .unwrap()[0]
+            .name = Some("fifo_VecAdd_fifo".into());
+        design.validate().expect("named producer");
         let flat = tapa_ir::flatten(&design).expect("flatten");
         let error = FloorGraph::build(&flat).expect_err("task name fifo_VecAdd_fifo must fail");
         assert!(
@@ -498,18 +502,6 @@ mod tests {
     #[test]
     fn distributed_control_rejects_ambiguous_or_missing_names_and_scalars() {
         let cases = [
-            (
-                serde_json::json!({
-                    "A": [{"name":"same","args":{}}, {"name":"same","args":{}}]
-                }),
-                "duplicate flattened instance canonical name",
-            ),
-            (
-                serde_json::json!({
-                    "A": [{"name":"same#name","args":{}}, {"name":"same?name","args":{}}]
-                }),
-                "both sanitize to RTL name",
-            ),
             (
                 serde_json::json!({
                     "A": [{"name":"__tapa_global_controller","args":{}}]
@@ -537,14 +529,8 @@ mod tests {
                 "__tapa_control_scope_stage_VecAdd",
             ),
         ];
-        for (tasks, expected) in cases {
-            let mut value = serde_json::to_value(vadd_graph()).expect("serialize graph");
-            value["tasks"]["VecAdd"]["tasks"] = tasks;
-            value["tasks"]["VecAdd"]["fifos"] = serde_json::json!({});
-            let mut empty = value["tasks"]["VecAdd"].clone();
-            empty["tasks"] = serde_json::json!({});
-            value["tasks"]["Empty"] = empty;
-            let design = TaskGraph::from_json(&value.to_string()).expect("parse case");
+        for (tasks, expected) in ambiguous_names().into_iter().chain(cases) {
+            let design = name_graph(tasks);
             let projection =
                 tapa_ir::transforms::flatten_with_origins(&design).expect("projection");
             let error = FloorGraph::build_with_projection(
@@ -558,9 +544,17 @@ mod tests {
             assert!(error.to_string().contains(expected), "{error}");
         }
 
-        let mut value = serde_json::to_value(distributed_control_graph()).expect("serialize graph");
-        value["tasks"]["Top"]["tasks"]["Ticker"][0]["args"] = serde_json::json!({});
-        let design = TaskGraph::from_json(&value.to_string()).expect("parse missing scalar");
+        let mut design = distributed_control_graph();
+        design
+            .tasks
+            .get_mut("Top")
+            .unwrap()
+            .tasks
+            .get_mut("Ticker")
+            .unwrap()[0]
+            .args
+            .clear();
+        design.validate().expect("missing scalar");
         let flat = tapa_ir::flatten(&design).expect("flatten missing scalar");
         let error = FloorGraph::build_with_interfaces(
             &flat,

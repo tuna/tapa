@@ -485,133 +485,20 @@ fn validate_realized_usage(
 mod tests {
     use super::*;
     use crate::device::select::select_device;
+    use crate::graph::fixtures::{mmap_graph, mmap_interface, stream_graph};
     use tapa_ir::global_controller_instance_name;
 
     fn scaled_area(area: Area, limit: f64) -> Area {
         Area::from_amounts(|resource| scaled_amount(resource.amount(&area), limit))
     }
 
-    fn two_task_stream_graph() -> FloorGraph {
-        let design = tapa_ir::TaskGraph::from_json(
-            r#"{
-                "schema_version": 4,
-                "cflags": [], "top": "Top", "target": "xilinx-hls",
-                "tasks": {
-                    "Top": {
-                        "readable_name": "Top", "srcs": ["Top.cpp"], "include_dirs": [], "defines": [],
-                        "level": "upper", "synth": "hls", "ports": [],
-                        "tasks": {
-                            "Producer": [{"args": {
-                                "out32": {"arg": "q32", "cat": "ostream"},
-                                "out64": {"arg": "q64", "cat": "ostream"}
-                            }, "step": 0}],
-                            "Consumer": [{"args": {
-                                "in32": {"arg": "q32", "cat": "istream"},
-                                "in64": {"arg": "q64", "cat": "istream"}
-                            }, "step": 0}]
-                        },
-                        "fifos": {
-                            "q32": {"depth": 2, "produced_by": ["Producer", 0], "consumed_by": ["Consumer", 0]},
-                            "q64": {"depth": 2, "produced_by": ["Producer", 0], "consumed_by": ["Consumer", 0]}
-                        }
-                    },
-                    "Producer": {
-                        "readable_name": "Producer", "srcs": ["Producer.cpp"], "include_dirs": [], "defines": [],
-                        "level": "lower", "synth": "hls",
-                        "ports": [
-                            {"cat": "ostream", "name": "out32", "type": "int", "width": 32},
-                            {"cat": "ostream", "name": "out64", "type": "long", "width": 64}
-                        ]
-                    },
-                    "Consumer": {
-                        "readable_name": "Consumer", "srcs": ["Consumer.cpp"], "include_dirs": [], "defines": [],
-                        "level": "lower", "synth": "hls",
-                        "ports": [
-                            {"cat": "istream", "name": "in32", "type": "int", "width": 32},
-                            {"cat": "istream", "name": "in64", "type": "long", "width": 64}
-                        ]
-                    }
-                }
-            }"#,
-        )
-        .expect("parse graph");
-        let flat = tapa_ir::flatten(&design).expect("flatten graph");
-        FloorGraph::build(&flat).expect("floor graph")
-    }
-
-    fn one_stream_graph(depth: u32, producer_area: Area, consumer_area: Area) -> FloorGraph {
-        let design = serde_json::json!({
-            "schema_version": 4,
-            "cflags": [], "top": "Top", "target": "xilinx-hls",
-            "tasks": {
-                "Top": {
-                    "readable_name": "Top", "srcs": ["Top.cpp"], "include_dirs": [], "defines": [],
-                    "level": "upper", "synth": "hls", "ports": [],
-                    "tasks": {
-                        "Producer": [{"args": {"out": {"arg": "q", "cat": "ostream"}}, "step": 0}],
-                        "Consumer": [{"args": {"in": {"arg": "q", "cat": "istream"}}, "step": 0}]
-                    },
-                    "fifos": {
-                        "q": {"depth": depth, "produced_by": ["Producer", 0], "consumed_by": ["Consumer", 0]}
-                    }
-                },
-                "Producer": {
-                    "readable_name": "Producer", "srcs": ["Producer.cpp"], "include_dirs": [], "defines": [],
-                    "level": "lower", "synth": "hls",
-                    "ports": [{"cat": "ostream", "name": "out", "type": "int", "width": 32}],
-                    "self_area": {"lut": producer_area.lut, "ff": producer_area.ff}
-                },
-                "Consumer": {
-                    "readable_name": "Consumer", "srcs": ["Consumer.cpp"], "include_dirs": [], "defines": [],
-                    "level": "lower", "synth": "hls",
-                    "ports": [{"cat": "istream", "name": "in", "type": "int", "width": 32}],
-                    "self_area": {"lut": consumer_area.lut, "ff": consumer_area.ff}
-                }
-            }
-        });
-        let design = tapa_ir::TaskGraph::from_json(&design.to_string()).expect("parse graph");
-        let flat = tapa_ir::flatten(&design).expect("flatten graph");
-        FloorGraph::build(&flat).expect("floor graph")
+    fn one_stream_graph(depth: u32, producer: Area, consumer: Area) -> FloorGraph {
+        stream_graph([("q".into(), 32)], depth, producer, consumer)
     }
 
     fn one_mmap_graph() -> FloorGraph {
-        let design = tapa_ir::TaskGraph::from_json(
-            r#"{
-                "schema_version": 4,
-                "cflags": [], "top": "Top", "target": "xilinx-hls",
-                "tasks": {
-                    "Top": {"readable_name":"Top","srcs": ["Top.cpp"], "include_dirs": [], "defines": [],"level":"upper","synth":"hls",
-                        "ports":[{"cat":"mmap","name":"mem","type":"int*","width":32}],
-                        "tasks":{"Reader":[{"args":{"data":{"arg":"mem","cat":"mmap"}},"step":0}]},
-                        "fifos":{}},
-                    "Reader": {"readable_name":"Reader","srcs": ["Reader.cpp"], "include_dirs": [], "defines": [],"level":"lower","synth":"hls",
-                        "ports":[{"cat":"mmap","name":"data","type":"int*","width":32}],
-                        "self_area":{"lut":10,"ff":20}}
-                }
-            }"#,
-        )
-        .expect("parse mmap graph");
-        let flat = tapa_ir::flatten(&design).expect("flatten mmap graph");
-        FloorGraph::build_with_memory(
-            &flat,
-            &[crate::graph::MemoryInterface {
-                endpoint: tapa_ir::AxiEndpoint {
-                    instance: "Reader_0".to_string(),
-                    port: "data".to_string(),
-                    top_port: "mem".to_string(),
-                },
-                bank: tapa_ir::MemoryBank::Hbm { index: 0 },
-                channel_widths: tapa_ir::AxiChannelWidths {
-                    read_address: 80,
-                    read_data: 38,
-                    write_address: 80,
-                    write_data: 39,
-                    write_response: 5,
-                },
-                bridge_instance: None,
-            }],
-        )
-        .expect("floor graph")
+        let flat = tapa_ir::flatten(&mmap_graph()).expect("flatten mmap graph");
+        FloorGraph::build_with_memory(&flat, &[mmap_interface()]).expect("floor graph")
     }
 
     fn one_controlled_task_graph() -> FloorGraph {
@@ -671,7 +558,12 @@ mod tests {
 
     #[test]
     fn routing_retains_parallel_streams_aggregated_by_placement() {
-        let graph = two_task_stream_graph();
+        let graph = stream_graph(
+            [("q32".into(), 32), ("q64".into(), 64)],
+            2,
+            Area::default(),
+            Area::default(),
+        );
         let regions = placed_regions(
             &graph,
             &BTreeMap::from([
