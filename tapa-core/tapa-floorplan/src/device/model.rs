@@ -718,6 +718,42 @@ pub(crate) fn bounded_border_capacity(lhs: u64, rhs: u64) -> Option<u64> {
     (lhs.min(rhs) < WIRE_CAPACITY_INF).then(|| usable_wire_capacity(lhs.min(rhs)))
 }
 
+/// A row-major grid with unit-spacing centroids and unconstrained links.
+/// Tests specify only the physical resources and limits they exercise.
+#[cfg(test)]
+pub(crate) fn test_grid(key: &str, rows: u32, cols: u32) -> Device {
+    let mut slots = Vec::new();
+    for y in 0..rows {
+        for x in 0..cols {
+            slots.push(Slot {
+                x,
+                y,
+                area: Area::default(),
+                centroid_x: UNIT_DIST_X * i64::from(x),
+                centroid_y: UNIT_DIST_Y * i64::from(y),
+                pblock_ranges: Vec::new(),
+                wire_cap: DirCaps::default(),
+                tags: Vec::new(),
+                nmus: 0,
+            });
+        }
+    }
+    Device {
+        key: key.into(),
+        part_num: "xctoy".into(),
+        platform_name: None,
+        rows,
+        cols,
+        placement: PlacementStyle::default(),
+        planned_resources: PlannedResources::default(),
+        usage_ceiling: None,
+        noc_memory: Vec::new(),
+        user_pblock_name: None,
+        anchors: Vec::new(),
+        slots,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -768,42 +804,13 @@ mod tests {
     /// A 2×2 device with centroids on the `(100, 150)` grid, used for the
     /// geometry tests.
     fn grid_2x2() -> Device {
-        let slot = |x: u32, y: u32, lut: u64| Slot {
-            x,
-            y,
-            area: Area {
-                lut,
-                ff: 0,
-                bram_18k: 0,
-                dsp: 0,
-                uram: 0,
-            },
-            centroid_x: UNIT_DIST_X * i64::from(x),
-            centroid_y: UNIT_DIST_Y * i64::from(y),
-            pblock_ranges: vec!["CLOCKREGION_X0Y0:CLOCKREGION_X0Y0".to_string()],
-            wire_cap: DirCaps::default(),
-            tags: Vec::new(),
-            nmus: 0,
-        };
-        Device {
-            key: "toy".to_string(),
-            part_num: "xctoy".to_string(),
-            platform_name: None,
-            rows: 2,
-            cols: 2,
-            placement: PlacementStyle::default(),
-            planned_resources: PlannedResources::default(),
-            usage_ceiling: None,
-            noc_memory: Vec::new(),
-            user_pblock_name: None,
-            anchors: Vec::new(),
-            slots: vec![
-                slot(0, 0, 10),
-                slot(1, 0, 20),
-                slot(0, 1, 30),
-                slot(1, 1, 40),
-            ],
+        let mut device = test_grid("toy", 2, 2);
+        for (slot, lut) in device.slots.iter_mut().zip([10, 20, 30, 40]) {
+            slot.area.lut = lut;
+            slot.pblock_ranges
+                .push("CLOCKREGION_X0Y0:CLOCKREGION_X0Y0".into());
         }
+        device
     }
 
     #[test]

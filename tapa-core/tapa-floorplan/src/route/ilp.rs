@@ -510,10 +510,9 @@ mod tests {
     use std::collections::HashMap;
 
     use super::*;
-    use crate::device::model::{DirCaps, PlacementStyle, PlannedResources, Slot};
+    use crate::device::model::{test_grid, DirCaps};
     use crate::device::select::select_device;
     use crate::solver::{CbcSolver, LpSolution, LpStatus};
-    use tapa_ir::Area;
 
     #[derive(Debug)]
     struct FixedSolver {
@@ -575,63 +574,26 @@ mod tests {
     }
 
     fn toy_device(direct_capacity: u64) -> Device {
-        let mut slots = Vec::new();
-        for y in 0..2 {
-            for x in 0..2 {
-                let mut wire_cap = DirCaps::default();
-                if x == 0 {
-                    wire_cap.east = if y == 0 { direct_capacity } else { 100 };
-                } else {
-                    wire_cap.west = if y == 0 { direct_capacity } else { 100 };
-                }
-                if y == 0 {
-                    wire_cap.north = 100;
-                } else {
-                    wire_cap.south = 100;
-                }
-                slots.push(Slot {
-                    x,
-                    y,
-                    area: Area::default(),
-                    centroid_x: i64::from(x) * 100,
-                    centroid_y: i64::from(y) * 150,
-                    pblock_ranges: Vec::new(),
-                    wire_cap,
-                    tags: Vec::new(),
-                    nmus: 0,
-                });
+        let mut device = toy_unbounded_device();
+        for slot in &mut device.slots {
+            let horizontal = if slot.y == 0 { direct_capacity } else { 100 };
+            if slot.x == 0 {
+                slot.wire_cap.east = horizontal;
+            } else {
+                slot.wire_cap.west = horizontal;
+            }
+            if slot.y == 0 {
+                slot.wire_cap.north = 100;
+            } else {
+                slot.wire_cap.south = 100;
             }
         }
-        Device {
-            key: "toy".to_string(),
-            part_num: "xctoy".to_string(),
-            platform_name: None,
-            rows: 2,
-            cols: 2,
-            placement: PlacementStyle::default(),
-            planned_resources: PlannedResources::default(),
-            usage_ceiling: None,
-            noc_memory: Vec::new(),
-            user_pblock_name: None,
-            anchors: Vec::new(),
-            slots,
-        }
+        device
     }
 
     /// A 2x2 device whose boundaries are all unconstrained.
     fn toy_unbounded_device() -> Device {
-        let device = toy_device(100);
-        Device {
-            slots: device
-                .slots
-                .into_iter()
-                .map(|slot| Slot {
-                    wire_cap: DirCaps::default(),
-                    ..slot
-                })
-                .collect(),
-            ..device
-        }
+        test_grid("toy", 2, 2)
     }
 
     fn route_with_cbc(nets: &[RouteNet], device: &Device) -> Vec<Vec<Cell>> {
@@ -698,61 +660,25 @@ mod tests {
     /// (0,0) to (2,2) crosses a zero-capacity boundary; only the staircase
     /// R-U-R-U remains.
     fn staircase_only_device() -> Device {
-        let mut slots = Vec::new();
-        for y in 0..3 {
-            for x in 0..3 {
-                let mut wire_cap = DirCaps {
-                    north: 100,
-                    south: 100,
-                    east: 100,
-                    west: 100,
-                };
-                // Block h(1,0)-(2,0), v(0,0)-(0,1), and v(1,1)-(1,2).
-                if (x, y) == (1, 0) {
-                    wire_cap.east = 0;
-                }
-                if (x, y) == (2, 0) {
-                    wire_cap.west = 0;
-                }
-                if (x, y) == (0, 0) {
-                    wire_cap.north = 0;
-                }
-                if (x, y) == (0, 1) {
-                    wire_cap.south = 0;
-                }
-                if (x, y) == (1, 1) {
-                    wire_cap.north = 0;
-                }
-                if (x, y) == (1, 2) {
-                    wire_cap.south = 0;
-                }
-                slots.push(Slot {
-                    x,
-                    y,
-                    area: Area::default(),
-                    centroid_x: i64::from(x) * 100,
-                    centroid_y: i64::from(y) * 100,
-                    pblock_ranges: Vec::new(),
-                    wire_cap,
-                    tags: Vec::new(),
-                    nmus: 0,
-                });
+        let mut device = test_grid("staircase", 3, 3);
+        for slot in &mut device.slots {
+            slot.centroid_y = i64::from(slot.y) * 100;
+            slot.wire_cap = DirCaps {
+                north: 100,
+                south: 100,
+                east: 100,
+                west: 100,
+            };
+            // Block h(1,0)-(2,0), v(0,0)-(0,1), and v(1,1)-(1,2).
+            match (slot.x, slot.y) {
+                (1, 0) => slot.wire_cap.east = 0,
+                (2, 0) => slot.wire_cap.west = 0,
+                (0, 0) | (1, 1) => slot.wire_cap.north = 0,
+                (0, 1) | (1, 2) => slot.wire_cap.south = 0,
+                _ => {}
             }
         }
-        Device {
-            key: "staircase".to_string(),
-            part_num: "xctoy".to_string(),
-            platform_name: None,
-            rows: 3,
-            cols: 3,
-            placement: PlacementStyle::default(),
-            planned_resources: PlannedResources::default(),
-            usage_ceiling: None,
-            noc_memory: Vec::new(),
-            user_pblock_name: None,
-            anchors: Vec::new(),
-            slots,
-        }
+        device
     }
 
     #[test]

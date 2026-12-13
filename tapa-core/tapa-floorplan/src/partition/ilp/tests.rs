@@ -3,8 +3,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
 
 use super::*;
-use crate::device::model::DEFAULT_USAGE_LIMIT;
-use crate::device::model::{DeviceAnchor, DirCaps, PlacementStyle, PlannedResources, Slot};
+use crate::device::model::{test_grid, DeviceAnchor, DEFAULT_USAGE_LIMIT};
 use crate::device::select::select_device;
 use crate::graph::fixtures::{design, stream_graph, vadd_graph};
 use crate::solver::{LpSolution, VarKind};
@@ -294,64 +293,24 @@ fn one_slot_device(lut: u64) -> Device {
 }
 
 fn one_slot_device_with_area(area: Area) -> Device {
-    Device {
-        key: "one-slot".to_string(),
-        part_num: "xcone".to_string(),
-        platform_name: None,
-        rows: 1,
-        cols: 1,
-        placement: PlacementStyle::default(),
-        planned_resources: PlannedResources::default(),
-        usage_ceiling: None,
-        noc_memory: Vec::new(),
-        user_pblock_name: None,
-        anchors: Vec::new(),
-        slots: vec![Slot {
-            x: 0,
-            y: 0,
-            area,
-            centroid_x: 0,
-            centroid_y: 0,
-            pblock_ranges: Vec::new(),
-            wire_cap: DirCaps::default(),
-            tags: Vec::new(),
-            nmus: 0,
-        }],
-    }
+    let mut device = test_grid("one-slot", 1, 1);
+    device.part_num = "xcone".into();
+    device.slots[0].area = area;
+    device
 }
 
 fn two_slot_golden_device() -> Device {
-    let slot = |y, centroid_y| Slot {
-        x: 0,
-        y,
-        area: Area {
+    let mut device = test_grid("two-slot-golden", 2, 1);
+    for slot in &mut device.slots {
+        slot.area = Area {
             lut: 1_000,
             ff: 1_000,
             bram_18k: 100,
             dsp: 100,
             uram: 100,
-        },
-        centroid_x: 0,
-        centroid_y,
-        pblock_ranges: Vec::new(),
-        wire_cap: DirCaps::default(),
-        tags: Vec::new(),
-        nmus: 0,
-    };
-    Device {
-        key: "two-slot-golden".to_string(),
-        part_num: "xctoy".to_string(),
-        platform_name: None,
-        rows: 2,
-        cols: 1,
-        placement: PlacementStyle::default(),
-        planned_resources: PlannedResources::default(),
-        usage_ceiling: None,
-        noc_memory: Vec::new(),
-        user_pblock_name: None,
-        anchors: Vec::new(),
-        slots: vec![slot(0, 0), slot(1, 150)],
+        };
     }
+    device
 }
 
 /// The capacities of every region a domain list mentions.
@@ -766,39 +725,11 @@ fn multilevel_recovers_when_an_aggregate_parent_has_no_feasible_child() {
         bram_18k: 75,
         ..Area::default()
     });
-    let slot = |x, y, bram_18k| Slot {
-        x,
-        y,
-        area: Area {
-            bram_18k,
-            ..Area::default()
-        },
-        centroid_x: i64::from(x) * 100,
-        centroid_y: i64::from(y) * 100,
-        pblock_ranges: Vec::new(),
-        wire_cap: DirCaps::default(),
-        tags: Vec::new(),
-        nmus: 0,
-    };
-    let device = Device {
-        key: "non-decomposable-row".to_string(),
-        part_num: "xctoy".to_string(),
-        platform_name: None,
-        rows: 2,
-        cols: 2,
-        placement: PlacementStyle::default(),
-        planned_resources: PlannedResources::default(),
-        usage_ceiling: None,
-        noc_memory: Vec::new(),
-        user_pblock_name: None,
-        anchors: Vec::new(),
-        slots: vec![
-            slot(0, 0, 50),
-            slot(1, 0, 50),
-            slot(0, 1, 100),
-            slot(1, 1, 0),
-        ],
-    };
+    let mut device = test_grid("non-decomposable-row", 2, 2);
+    for (slot, bram) in device.slots.iter_mut().zip([50, 50, 100, 0]) {
+        slot.area.bram_18k = bram;
+        slot.centroid_y = i64::from(slot.y) * 100;
+    }
     let solver = RecordingSolver::first();
 
     let result = floorplan_with_strategy(
@@ -1116,34 +1047,12 @@ fn exact_multilevel_candidate_filter_honors_block_overrides() {
 
 #[test]
 fn rectangular_centroid_coefficients_preserve_half_units() {
-    let mk_slot = |x, centroid_x| Slot {
-        x,
-        y: 0,
-        area: Area {
-            lut: 1000,
-            ..Area::default()
-        },
-        centroid_x,
-        centroid_y: 0,
-        pblock_ranges: Vec::new(),
-        wire_cap: DirCaps::default(),
-        tags: Vec::new(),
-        nmus: 0,
-    };
-    let device = Device {
-        key: "odd".to_string(),
-        part_num: "odd".to_string(),
-        platform_name: None,
-        rows: 1,
-        cols: 3,
-        placement: PlacementStyle::default(),
-        planned_resources: PlannedResources::default(),
-        usage_ceiling: None,
-        noc_memory: Vec::new(),
-        user_pblock_name: None,
-        anchors: Vec::new(),
-        slots: vec![mk_slot(0, 0), mk_slot(1, 1), mk_slot(2, 4)],
-    };
+    let mut device = test_grid("odd", 1, 3);
+    device.part_num = "odd".into();
+    for (slot, centroid) in device.slots.iter_mut().zip([0, 1, 4]) {
+        slot.area.lut = 1000;
+        slot.centroid_x = centroid;
+    }
     let graph = vadd_floor_graph();
     let domains = vec![vec![Coor::span(0, 0, 1, 0)], vec![Coor::slot(2, 0)]];
     let model = FloorplanModel::build(

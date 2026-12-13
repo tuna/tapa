@@ -66,9 +66,7 @@ pub fn find_cuts_for_regions(device: &Device, regions: &[Coor]) -> Vec<Cut> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::device::model::{
-        usable_wire_capacity, DirCaps, PlacementStyle, PlannedResources, Slot, WIRE_CAPACITY_INF,
-    };
+    use crate::device::model::{test_grid, usable_wire_capacity, WIRE_CAPACITY_INF};
     use crate::device::select::select_device;
     use tapa_ir::Area;
 
@@ -81,44 +79,19 @@ mod tests {
         find_cuts_for_regions(device, &regions)
     }
 
-    /// An ordinary slot: some fabric, and the given vertical budgets.
-    fn mk_slot(x: u32, y: u32, north: u64, south: u64) -> Slot {
-        Slot {
-            x,
-            y,
-            area: Area {
-                lut: 1,
-                ..Area::default()
-            },
-            centroid_x: i64::from(x),
-            centroid_y: i64::from(y),
-            pblock_ranges: Vec::new(),
-            wire_cap: DirCaps {
-                north,
-                south,
-                east: WIRE_CAPACITY_INF,
-                west: WIRE_CAPACITY_INF,
-            },
-            tags: Vec::new(),
-            nmus: 0,
+    /// One pair of facing north/south declarations per column.
+    fn row_border(pairs: &[(u64, u64)]) -> Device {
+        let mut device = test_grid("toy", 2, u32::try_from(pairs.len()).unwrap());
+        device.part_num = "toy".into();
+        for slot in &mut device.slots {
+            let (north, south) = pairs[slot.x as usize];
+            slot.area.lut = 1;
+            slot.centroid_x = i64::from(slot.x);
+            slot.centroid_y = i64::from(slot.y);
+            slot.wire_cap.north = if slot.y == 0 { north } else { 0 };
+            slot.wire_cap.south = if slot.y == 1 { south } else { 0 };
         }
-    }
-
-    fn toy_device(rows: u32, cols: u32, slots: Vec<Slot>) -> Device {
-        Device {
-            key: "toy".to_string(),
-            part_num: "toy".to_string(),
-            platform_name: None,
-            rows,
-            cols,
-            placement: PlacementStyle::default(),
-            planned_resources: PlannedResources::default(),
-            usage_ceiling: None,
-            noc_memory: Vec::new(),
-            user_pblock_name: None,
-            anchors: Vec::new(),
-            slots,
-        }
+        device
     }
 
     #[test]
@@ -166,16 +139,7 @@ mod tests {
         // each region's full side first (min(101, 101) = 101) would credit
         // capacity that neither boundary can support — routing models the
         // same per-pair minimum.
-        let device = toy_device(
-            2,
-            2,
-            vec![
-                mk_slot(0, 0, 100, 0),
-                mk_slot(1, 0, 1, 0),
-                mk_slot(0, 1, 0, 1),
-                mk_slot(1, 1, 0, 100),
-            ],
-        );
+        let device = row_border(&[(100, 1), (1, 100)]);
         let rows = [Coor::span(0, 0, 1, 0), Coor::span(0, 1, 1, 1)];
         let cuts = find_cuts_for_regions(&device, &rows);
         assert_eq!(cuts[0].capacity, 2, "round(1 * 0.7) + round(1 * 0.7)");
@@ -183,18 +147,7 @@ mod tests {
 
     #[test]
     fn partially_aligned_borders_count_only_the_shared_interval() {
-        let device = toy_device(
-            2,
-            3,
-            vec![
-                mk_slot(0, 0, 10, 0),
-                mk_slot(1, 0, 10, 0),
-                mk_slot(2, 0, 10, 0),
-                mk_slot(0, 1, 0, 10),
-                mk_slot(1, 1, 0, 10),
-                mk_slot(2, 1, 0, 10),
-            ],
-        );
+        let device = row_border(&[(10, 10); 3]);
         // The narrow region below shares only x=1 with the wide region above;
         // its other two slots border vertical cuts, not this pair.
         let narrow = Coor::span(1, 0, 1, 0);
@@ -208,16 +161,7 @@ mod tests {
 
     #[test]
     fn one_unconstrained_cell_pair_drops_the_whole_cut() {
-        let device = toy_device(
-            2,
-            2,
-            vec![
-                mk_slot(0, 0, 10, 0),
-                mk_slot(1, 0, WIRE_CAPACITY_INF, 0),
-                mk_slot(0, 1, 0, 10),
-                mk_slot(1, 1, 0, WIRE_CAPACITY_INF),
-            ],
-        );
+        let device = row_border(&[(10, 10), (WIRE_CAPACITY_INF, WIRE_CAPACITY_INF)]);
         let rows = [Coor::span(0, 0, 1, 0), Coor::span(0, 1, 1, 1)];
         assert!(
             find_cuts_for_regions(&device, &rows).is_empty(),
@@ -227,16 +171,7 @@ mod tests {
 
     #[test]
     fn bounded_pairs_keep_the_cut_even_when_their_sum_is_huge() {
-        let device = toy_device(
-            2,
-            2,
-            vec![
-                mk_slot(0, 0, 60_000_000, 0),
-                mk_slot(1, 0, 60_000_000, 0),
-                mk_slot(0, 1, 0, 60_000_000),
-                mk_slot(1, 1, 0, 60_000_000),
-            ],
-        );
+        let device = row_border(&[(60_000_000, 60_000_000); 2]);
         let rows = [Coor::span(0, 0, 1, 0), Coor::span(0, 1, 1, 1)];
         let cuts = find_cuts_for_regions(&device, &rows);
         assert_eq!(
