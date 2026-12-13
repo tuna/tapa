@@ -15,7 +15,6 @@
 
 use std::ffi::c_int;
 use std::sync::Arc;
-use std::thread::JoinHandle;
 
 use frt_cosim::metadata::{args_by_name, ArgKind, ArgSpec};
 
@@ -25,10 +24,12 @@ use super::api::{
 };
 use crate::error::{FrtError, Result};
 use crate::host_frames::{FrameQueue, POLL};
-use crate::ring::{RingAccess, RingLayout, RingMapping, RingPump};
+use crate::ring::{Ring, RingAccess, RingLayout, RingMapping};
 
 /// One ring's buffer, as the pump reaches it.
-struct Access {
+pub(super) struct Access {
+    /// The kernel argument of the host's count.
+    host_arg: c_int,
     api: &'static Api,
     kernel: Arc<Owned>,
     bo: Owned,
@@ -37,18 +38,6 @@ struct Access {
     /// The register of the ring's argument, and the buffer's address.
     base: u32,
     address: u64,
-}
-
-impl Access {
-    /// Waits until the kernel's argument holds the ring's address; false
-    /// once the device stops the pump.
-    fn wait_for_base(&self, frames: &FrameQueue) -> Result<bool> {
-        frames.until(|| {
-            let low = self.read_register(self.base)?;
-            let high = self.read_register(self.base + 4)?;
-            Ok(((u64::from(high) << 32) | u64::from(low)) == self.address)
-        })
-    }
 }
 
 fn read_register(api: &Api, kernel: Handle, offset: u32) -> Result<u32> {
@@ -60,6 +49,23 @@ fn read_register(api: &Api, kernel: Handle, offset: u32) -> Result<u32> {
 }
 
 impl RingAccess for Access {
+    const ERROR: fn(String) -> FrtError = FrtError::Xrt;
+
+    /// Waits until the kernel's argument holds the ring's address; false
+    /// once the device stops the pump.
+    fn wait_for_base(&self, frames: &FrameQueue) -> Result<bool> {
+        frames.until(|| {
+            let low = self.read_register(self.base)?;
+            let high = self.read_register(self.base + 4)?;
+            Ok(((u64::from(high) << 32) | u64::from(low)) == self.address)
+        })
+    }
+
+    // XRT may have left an older count in the register.
+    fn persist_host_frames(&self, offset: u32, frames: u32) {
+        let _ = self.write_register(offset, frames);
+    }
+
     fn read_register(&self, offset: u32) -> Result<u32> {
         read_register(self.api, self.kernel.raw(), offset)
     }
@@ -90,14 +96,7 @@ impl RingAccess for Access {
     }
 }
 
-/// One ring of the kernel.
-pub(super) struct XrtRing {
-    pump: Arc<RingPump>,
-    access: Arc<Access>,
-    /// The kernel argument of the host's count.
-    host_arg: c_int,
-    thread: Option<JoinHandle<Result<()>>>,
-}
+pub(super) type XrtRing = Ring<Access>;
 
 /// The rings among `args`: each memory argument with every register of
 /// `tapa_ir::ring_registers` beside it. Their registers are no argument
@@ -175,24 +174,17 @@ impl XrtRing {
         // SAFETY: live run and buffer handles. A buffer argument reads a buffer handle.
         let rc = unsafe { (api.run_set_arg)(run.raw(), index, bo.raw()) };
         check(rc, format_args!("bind the ring of `{name}`"))?;
-        Ok(Self {
+        let access = Access {
             host_arg,
-            pump: Arc::new(RingPump::new(layout, ring.port, start)),
-            access: Arc::new(Access {
-                api,
-                kernel: Arc::clone(parent),
-                memory: RingMapping::new(map.cast(), bytes),
-                base,
-                // SAFETY: live buffer handle.
-                address: unsafe { (api.bo_address)(bo.raw()) },
-                bo,
-            }),
-            thread: None,
-        })
-    }
-
-    pub(super) fn bind(&self, path: &str) {
-        self.pump.frames.bind(path);
+            api,
+            kernel: Arc::clone(parent),
+            memory: RingMapping::new(map.cast(), bytes),
+            base,
+            // SAFETY: live buffer handle.
+            address: unsafe { (api.bo_address)(bo.raw()) },
+            bo,
+        };
+        Ok(Self::new(layout, ring.port, start, access))
     }
 
     pub(super) fn index(&self) -> u32 {
@@ -202,57 +194,6 @@ impl XrtRing {
     pub(super) fn is_bound(&self) -> bool {
         self.pump.frames.is_bound()
     }
-
-    /// Starts the pump, once.
-    pub(super) fn start(&mut self) -> Result<()> {
-        if self.thread.is_none() {
-            let (pump, access) = (Arc::clone(&self.pump), Arc::clone(&self.access));
-            self.thread = Some(
-                std::thread::Builder::new()
-                    .name(format!("ring-{}", pump.frames.name))
-                    .spawn(move || {
-                        if !access.wait_for_base(&pump.frames)? {
-                            return Ok(());
-                        }
-                        pump.run(access.as_ref())
-                    })?,
-            );
-        }
-        Ok(())
-    }
-
-    /// Whether every output frame the kernel has written reached the host.
-    fn delivered(&self) -> Result<bool> {
-        self.pump.delivered(self.access.as_ref())
-    }
-
-    /// Why the pump stopped, if it did.
-    fn failure(&mut self) -> Option<FrtError> {
-        if !self.thread.as_ref().is_some_and(JoinHandle::is_finished) {
-            return None;
-        }
-        Some(match self.thread.take()?.join() {
-            Ok(Err(error)) => error,
-            Ok(Ok(())) => FrtError::Xrt(format!("the ring of `{}` stopped", self.pump.frames.name)),
-            Err(_panic) => {
-                FrtError::Xrt(format!("the ring of `{}` panicked", self.pump.frames.name))
-            }
-        })
-    }
-}
-
-impl Drop for XrtRing {
-    /// Stops the pump, leaves its count in the host's register, where XRT
-    /// may have left an older one, and frees the ring.
-    fn drop(&mut self) {
-        self.pump.frames.stop();
-        if let Some(thread) = self.thread.take() {
-            let _ = thread.join();
-        }
-        let _ = self
-            .access
-            .write_register(self.pump.layout.host_frames, self.pump.host_frames());
-    }
 }
 
 /// Starts `run` with each ring's host count set to the one its pump last
@@ -260,7 +201,8 @@ impl Drop for XrtRing {
 pub(super) fn start_run(api: &Api, run: Handle, rings: &[XrtRing]) -> Result<()> {
     for ring in rings {
         // SAFETY: live run handle; XRT reads a 32-bit word.
-        let rc = unsafe { (api.run_set_arg)(run, ring.host_arg, ring.pump.host_frames()) };
+        let rc =
+            unsafe { (api.run_set_arg)(run, ring.pump.access.host_arg, ring.pump.host_frames()) };
         check(rc, "set a ring's host count")?;
     }
     // SAFETY: live run handle with every argument set.
@@ -302,7 +244,7 @@ pub(super) fn run_status(
         if state == RUN_COMPLETED {
             let mut delivered = true;
             for ring in &*rings {
-                delivered &= ring.delivered()?;
+                delivered &= ring.pump.delivered()?;
             }
             if delivered {
                 return Ok(Some(state));
@@ -396,7 +338,7 @@ mod tests {
         };
         let fake = Fake::leak();
         let mut ring = open(fake, &API).expect("open");
-        let (base, address) = (ring.access.base, ring.access.address);
+        let (base, address) = (ring.pump.access.base, ring.pump.access.address);
         fake.set_register(base, address as u32);
         fake.set_register(base + 4, (address >> 32) as u32);
         // The kernel wrote a frame, which the host stream is too narrow for.

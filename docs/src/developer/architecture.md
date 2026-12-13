@@ -235,6 +235,11 @@ Both runtimes check scalar and memory bindings against the argument kind
 before changing device state. When opening an XO, fast cosimulation
 resolves each frame ring to its argument ID. The ring pump and the PLIO
 bindings for data and frame counts use that ID throughout the run.
+`frt/src/ring.rs` owns each pump and joins it before releasing the mapping.
+XRT retains pumps across launches and restores each host counter on close.
+Cosimulation owns its pumps for one run and closes the register queues
+before joining them. Only the pump samples the final kernel count in
+cosimulation, so a pending register reply cannot block host polling.
 
 `tapa-ir::aie::package` defines the AI Engine simulator manifest and the
 top-level GMIO arguments shared by `tapa-cli` and `frt`. Both package

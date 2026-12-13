@@ -14,6 +14,8 @@
 //! once every frame it released is in memory: an output delivers up to it.
 
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::Arc;
+use std::thread::JoinHandle;
 
 use frt_cosim::metadata::{ArgKind, ArgSpec};
 
@@ -46,7 +48,16 @@ impl RingMapping {
 
 /// What a ring's backend provides: the top's control registers and the
 /// ring's memory.
-pub trait RingAccess: Send + Sync {
+pub trait RingAccess: Send + Sync + 'static {
+    const ERROR: fn(String) -> FrtError;
+
+    /// XRT programs the base asynchronously. A testbench starts with it set.
+    fn wait_for_base(&self, _frames: &FrameQueue) -> Result<bool> {
+        Ok(true)
+    }
+    /// XRT preserves the host counter across processes.
+    fn persist_host_frames(&self, _offset: u32, _frames: u32) {}
+
     fn read_register(&self, offset: u32) -> Result<u32>;
     fn write_register(&self, offset: u32, value: u32) -> Result<()>;
     /// Writes `data` at byte `at` of the ring, visible to the kernel.
@@ -98,46 +109,115 @@ impl RingLayout {
     }
 }
 
-/// One ring's pump state, shared by its thread and the device.
-pub struct RingPump {
+/// A device owns the worker until it joins. The worker shares only the
+/// pump and the backend's access to this ring.
+pub struct Ring<A: RingAccess> {
+    pub pump: Arc<RingPump<A>>,
+    thread: Option<JoinHandle<Result<()>>>,
+}
+
+pub struct RingPump<A> {
     pub layout: RingLayout,
     pub frames: FrameQueue,
-    /// The host's count, as last written.
+    pub access: A,
     host: AtomicU32,
 }
 
-impl RingPump {
-    /// A pump that starts from the host's count `host`.
-    pub fn new(layout: RingLayout, name: String, host: u32) -> Self {
+impl<A: RingAccess> Ring<A> {
+    pub fn new(layout: RingLayout, name: String, host: u32, access: A) -> Self {
         let frames = FrameQueue::new(name, layout.element_bytes);
         Self {
-            layout,
-            frames,
-            host: AtomicU32::new(host),
+            pump: Arc::new(RingPump {
+                layout,
+                frames,
+                access,
+                host: AtomicU32::new(host),
+            }),
+            thread: None,
         }
     }
 
+    pub fn bind(&self, path: &str) {
+        self.pump.frames.bind(path);
+    }
+
+    pub fn start(&mut self) -> Result<()> {
+        if self.thread.is_none() {
+            let pump = Arc::clone(&self.pump);
+            self.thread = Some(
+                std::thread::Builder::new()
+                    .name(format!("ring-{}", pump.frames.name))
+                    .spawn(move || pump.run())?,
+            );
+        }
+        Ok(())
+    }
+
+    fn join(&mut self) -> Result<()> {
+        let Some(thread) = self.thread.take() else {
+            return Ok(());
+        };
+        let reason = match thread.join() {
+            Ok(Err(error)) => return Err(error),
+            Ok(Ok(())) if self.pump.frames.stopped() => return Ok(()),
+            Ok(Ok(())) => "stopped",
+            Err(_panic) => "panicked",
+        };
+        Err((A::ERROR)(format!(
+            "the ring of `{}` {reason}",
+            self.pump.frames.name
+        )))
+    }
+
+    /// A failed pump may be the only reason its kernel is still waiting.
+    pub fn failure(&mut self) -> Option<FrtError> {
+        if !self.thread.as_ref()?.is_finished() {
+            return None;
+        }
+        self.join().err()
+    }
+
+    fn stop(&mut self) -> Result<()> {
+        self.pump.frames.stop();
+        self.join()
+    }
+}
+
+impl<A: RingAccess> Drop for Ring<A> {
+    fn drop(&mut self) {
+        let _ = self.stop();
+        self.pump
+            .access
+            .persist_host_frames(self.pump.layout.host_frames, self.pump.host_frames());
+    }
+}
+
+impl<A: RingAccess> RingPump<A> {
     /// The host's count, as last written.
     pub fn host_frames(&self) -> u32 {
         self.host.load(Ordering::Acquire)
     }
 
     /// Whether the host has every output frame the kernel has written.
-    pub fn delivered(&self, access: &dyn RingAccess) -> Result<bool> {
+    pub fn delivered(&self) -> Result<bool> {
         if self.layout.input {
             return Ok(true);
         }
-        let written = access.read_register(self.layout.kernel_frames)?;
-        Ok(self.host.load(Ordering::Acquire) == written)
+        let written = self.access.read_register(self.layout.kernel_frames)?;
+        Ok(self.host_frames() == written)
     }
 
     /// Moves the ring's frames until the device stops the pump.
-    pub fn run(&self, access: &dyn RingAccess) -> Result<()> {
+    fn run(&self) -> Result<()> {
+        let access = &self.access;
+        if !access.wait_for_base(&self.frames)? {
+            return Ok(());
+        }
         let layout = &self.layout;
         let mut frame = vec![0u8; layout.frame_bytes];
 
         loop {
-            let count = self.host.load(Ordering::Acquire);
+            let count = self.host_frames();
             let at = (count % layout.slots) as usize * layout.frame_bytes;
             // A free slot (input) or a frame to take (output).
             let ready = || -> Result<bool> {
@@ -162,8 +242,9 @@ impl RingPump {
                     return Ok(());
                 }
             }
-            access.write_register(layout.host_frames, count.wrapping_add(1))?;
-            self.host.store(count.wrapping_add(1), Ordering::Release);
+            let next = count.wrapping_add(1);
+            access.write_register(layout.host_frames, next)?;
+            self.host.store(next, Ordering::Release);
         }
     }
 }
@@ -173,7 +254,7 @@ mod tests {
     use super::*;
     use crate::host_frames::POLL;
     use frt_shm::SharedMemoryQueue;
-    use std::sync::{Arc, Mutex};
+    use std::sync::Mutex;
 
     #[test]
     fn a_frame_access_leaves_the_adjacent_slot_with_the_kernel() {
@@ -197,6 +278,8 @@ mod tests {
     }
 
     impl RingAccess for FakeRing {
+        const ERROR: fn(String) -> FrtError = FrtError::Xrt;
+
         fn read_register(&self, offset: u32) -> Result<u32> {
             Ok(self.registers.lock().expect("registers")[offset as usize])
         }
@@ -234,22 +317,30 @@ mod tests {
         }
     }
 
+    fn start(
+        queue: &SharedMemoryQueue,
+        layout: RingLayout,
+        start: u32,
+        memory: Vec<u8>,
+    ) -> Ring<FakeRing> {
+        let access = FakeRing {
+            registers: Mutex::new([start; 2]),
+            memory: Mutex::new(memory),
+        };
+        let mut ring = Ring::new(layout, "test".into(), start, access);
+        ring.bind(&queue.path().to_string_lossy());
+        ring.start().expect("pump");
+        ring
+    }
+
     #[test]
     fn an_input_ring_fills_free_slots_only_and_wraps() {
         let queue = SharedMemoryQueue::create("frt_ring_input", 8, 2).expect("queue");
         for value in 1..=6u8 {
             queue.try_push(&[value, 0]).expect("push");
         }
-        let ring = Arc::new(FakeRing {
-            registers: Mutex::new([0, 0]),
-            memory: Mutex::new(vec![0; 4]),
-        });
-        let pump = Arc::new(RingPump::new(layout(true), "in".into(), 0));
-        pump.frames.bind(&queue.path().to_string_lossy());
-        let thread = {
-            let (ring, pump) = (Arc::clone(&ring), Arc::clone(&pump));
-            std::thread::spawn(move || pump.run(ring.as_ref()))
-        };
+        let mut running = start(&queue, layout(true), 0, vec![0; 4]);
+        let ring = &running.pump.access;
         // Two slots: the third frame waits for the kernel to take one.
         wait(|| ring.registers.lock().expect("registers")[0] == 2);
         std::thread::sleep(POLL * 20);
@@ -258,34 +349,24 @@ mod tests {
         ring.registers.lock().expect("registers")[1] = 1;
         wait(|| ring.registers.lock().expect("registers")[0] == 3);
         assert_eq!(*ring.memory.lock().expect("memory"), [5, 6, 3, 4]);
-        pump.frames.stop();
-        thread.join().expect("join").expect("pump");
+        running.stop().expect("pump");
     }
 
     #[test]
     fn an_output_ring_delivers_every_frame_the_kernel_wrote() {
         let queue = SharedMemoryQueue::create("frt_ring_output", 8, 2).expect("queue");
-        let ring = Arc::new(FakeRing {
-            registers: Mutex::new([1, 1]),
-            memory: Mutex::new(vec![0, 0, 7, 8]),
-        });
         // The host took frame 0 in an earlier run; the kernel writes frame 1.
-        let pump = Arc::new(RingPump::new(layout(false), "out".into(), 1));
-        pump.frames.bind(&queue.path().to_string_lossy());
-        let thread = {
-            let (ring, pump) = (Arc::clone(&ring), Arc::clone(&pump));
-            std::thread::spawn(move || pump.run(ring.as_ref()))
-        };
+        let mut running = start(&queue, layout(false), 1, vec![0, 0, 7, 8]);
+        let ring = &running.pump.access;
         ring.registers.lock().expect("registers")[1] = 2;
-        wait(|| pump.delivered(ring.as_ref()).expect("delivered"));
+        wait(|| running.pump.delivered().expect("delivered"));
         let mut slot = [0u8; 2];
         assert!(queue.pop_into(&mut slot));
         assert_eq!(slot, [7, 0]);
         assert!(queue.pop_into(&mut slot));
         assert_eq!(slot, [8, 0]);
         assert_eq!(ring.registers.lock().expect("registers")[0], 2);
-        pump.frames.stop();
-        thread.join().expect("join").expect("pump");
+        running.stop().expect("pump");
     }
 
     /// Moves `FRAMES` frames through a 4-slot ring whose counts start just
@@ -298,26 +379,19 @@ mod tests {
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
         let element = |n: u32| (n % 251) as u8 + 1;
         let queue = SharedMemoryQueue::create("frt_ring_wrap", 8, 2).expect("queue");
-        let ring = Arc::new(FakeRing {
-            registers: Mutex::new([START, START]),
-            memory: Mutex::new(vec![0; 8]),
-        });
-        let pump = Arc::new(RingPump::new(
+        let mut running = start(
+            &queue,
             RingLayout {
                 slots: 4,
                 ..layout(input)
             },
-            "wrap".into(),
             START,
-        ));
-        pump.frames.bind(&queue.path().to_string_lossy());
-        let thread = {
-            let (ring, pump) = (Arc::clone(&ring), Arc::clone(&pump));
-            std::thread::spawn(move || pump.run(ring.as_ref()))
-        };
+            vec![0; 8],
+        );
         let kernel = {
-            let ring = Arc::clone(&ring);
+            let pump = Arc::clone(&running.pump);
             std::thread::spawn(move || {
+                let ring = &pump.access;
                 for frame in 0..FRAMES {
                     let want = [element(frame * 2), element(frame * 2 + 1)];
                     loop {
@@ -356,9 +430,8 @@ mod tests {
             }
         }
         kernel.join().expect("kernel");
-        wait(|| pump.host_frames() == START.wrapping_add(FRAMES));
-        pump.frames.stop();
-        thread.join().expect("join").expect("pump");
+        wait(|| running.pump.host_frames() == START.wrapping_add(FRAMES));
+        running.stop().expect("pump");
     }
 
     #[test]

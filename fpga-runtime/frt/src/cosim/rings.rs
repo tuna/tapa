@@ -6,17 +6,16 @@
 //! run is a new simulation, so its pumps start from zero counts.
 
 use std::sync::{Arc, OnceLock};
-use std::thread::JoinHandle;
 
 use frt_cosim::context::CosimContext;
 use frt_cosim::control::Control;
 use frt_cosim::metadata::KernelSpec;
 
 use crate::error::{FrtError, Result};
-use crate::ring::{RingAccess, RingLayout, RingMapping, RingPump};
+use crate::ring::{Ring, RingAccess, RingLayout, RingMapping};
 
 /// A ring's segment and the testbench, as a pump reaches them.
-struct Access {
+pub(super) struct Access {
     control: Arc<Control>,
     /// The first kernel counter sampled after DONE is final.
     final_count: OnceLock<u32>,
@@ -25,6 +24,8 @@ struct Access {
 }
 
 impl RingAccess for Access {
+    const ERROR: fn(String) -> FrtError = FrtError::MetadataParse;
+
     fn read_register(&self, offset: u32) -> Result<u32> {
         if let Some(&count) = self.final_count.get() {
             return Ok(count);
@@ -58,20 +59,12 @@ impl RingAccess for Access {
     }
 }
 
-/// A ring's pump while a simulation runs.
-struct Running {
-    pump: Arc<RingPump>,
-    access: Arc<Access>,
-    thread: JoinHandle<Result<()>>,
-}
-
-/// One ring of the kernel, and its pump while a simulation runs.
+/// One ring's metadata and host binding, valid across runs.
 pub(super) struct CosimRing {
     name: String,
     layout: RingLayout,
     /// The host queue bound to it.
     path: Option<String>,
-    running: Option<Running>,
 }
 
 impl CosimRing {
@@ -94,7 +87,6 @@ impl CosimRing {
                     name: arg.name.clone(),
                     layout: RingLayout::new(arg, ring, offset(&host.name)?, offset(&kernel.name)?)?,
                     path: None,
-                    running: None,
                 })
             })
             .collect()
@@ -113,8 +105,8 @@ impl CosimRing {
         Ok(ctx.resize_buffer(&self.name, self.layout.ring_bytes())?)
     }
 
-    /// Starts the pump of a simulation just spawned.
-    pub(super) fn start(&mut self, ctx: &CosimContext) -> Result<()> {
+    /// Bind the pump to the segment and queue of this simulation.
+    pub(super) fn open(&self, ctx: &CosimContext) -> Result<RunningRing> {
         let path = self.path.as_deref().ok_or_else(|| {
             FrtError::MetadataParse(format!(
                 "the stream argument {} (`{}`) was never bound",
@@ -129,58 +121,25 @@ impl CosimRing {
             .buffers
             .get(&self.name)
             .ok_or_else(|| missing(&self.name, "segment"))?;
-        let access = Arc::new(Access {
+        let access = Access {
             control,
             final_count: OnceLock::new(),
             memory: RingMapping::new(segment.shared_ptr(), segment.byte_len()),
-        });
-        let pump = Arc::new(RingPump::new(self.layout.clone(), self.name.clone(), 0));
-        pump.frames.bind(path);
-        let thread = {
-            let (pump, access) = (Arc::clone(&pump), Arc::clone(&access));
-            std::thread::Builder::new()
-                .name(format!("ring-{}", self.name))
-                .spawn(move || pump.run(access.as_ref()))?
         };
-        self.running = Some(Running {
-            pump,
-            access,
-            thread,
-        });
-        Ok(())
+        let ring = Ring::new(self.layout.clone(), self.name.clone(), 0, access);
+        ring.bind(path);
+        Ok(ring)
     }
+}
 
-    /// Whether the host has every output frame the kernel wrote.
+pub(super) type RunningRing = Ring<Access>;
+
+impl RunningRing {
+    /// The simulation's host thread can poll for completion even if
+    /// the pump is waiting for a register reply.
     pub(super) fn delivered(&self) -> bool {
-        self.layout.input
-            || self
-                .running
-                .as_ref()
-                .is_none_or(|run| run.access.final_count.get() == Some(&run.pump.host_frames()))
-    }
-
-    /// Why the pump stopped, if it did.
-    pub(super) fn failure(&mut self) -> Option<FrtError> {
-        if !self
-            .running
-            .as_ref()
-            .is_some_and(|running| running.thread.is_finished())
-        {
-            return None;
-        }
-        Some(match self.running.take()?.thread.join() {
-            Ok(Err(error)) => error,
-            Ok(Ok(())) => FrtError::MetadataParse(format!("the ring of `{}` stopped", self.name)),
-            Err(_panic) => FrtError::MetadataParse(format!("the ring of `{}` panicked", self.name)),
-        })
-    }
-
-    /// Stops the pump once its simulation ended.
-    pub(super) fn stop(&mut self) {
-        if let Some(running) = self.running.take() {
-            running.pump.frames.stop();
-            let _ = running.thread.join();
-        }
+        self.pump.layout.input
+            || self.pump.access.final_count.get() == Some(&self.pump.host_frames())
     }
 }
 

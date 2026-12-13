@@ -16,7 +16,7 @@ use frt_shm::env_non_empty;
 
 mod rings;
 
-use rings::CosimRing;
+use rings::{CosimRing, RunningRing};
 
 enum TbDir {
     Temp(tempfile::TempDir),
@@ -48,6 +48,7 @@ struct RunningSimulation {
     started_at: Instant,
     /// This run's testbench was told to end the simulation.
     finish_sent: bool,
+    rings: Vec<RunningRing>,
 }
 
 enum SimulationState {
@@ -172,11 +173,11 @@ impl CosimDevice {
             SimulationState::Running(run) => run,
         };
         let error = loop {
-            if let Some(error) = self.rings.iter_mut().find_map(CosimRing::failure) {
+            if let Some(error) = run.rings.iter_mut().find_map(RunningRing::failure) {
                 crate::terminate_simulator(&mut run.child, libc::SIGINT)?;
                 break Some(error);
             }
-            let status = if wait && self.timeout_seconds.is_none() && self.rings.is_empty() {
+            let status = if wait && self.timeout_seconds.is_none() && run.rings.is_empty() {
                 Some(run.child.wait()?)
             } else {
                 run.child.try_wait()?
@@ -191,7 +192,7 @@ impl CosimDevice {
                 crate::terminate_simulator(&mut run.child, libc::SIGINT)?;
                 break Some(FrtError::CosimTimeout { timeout_secs });
             }
-            run.end_ring_run(&self.ctx, &self.rings);
+            run.end_ring_run(&self.ctx);
             if !wait {
                 return Ok(false);
             }
@@ -210,9 +211,7 @@ impl CosimDevice {
         if let Some(control) = &self.ctx.control {
             control.close();
         }
-        for ring in &mut self.rings {
-            ring.stop();
-        }
+        // Drop the pumps only after closing control unblocks register waits.
         self.simulation_state = SimulationState::Finished { elapsed, error };
     }
 }
@@ -220,11 +219,11 @@ impl CosimDevice {
 impl RunningSimulation {
     /// Ends a run with rings, which the testbench leaves to the host: once
     /// the kernel is done and the host has every output frame.
-    fn end_ring_run(&mut self, ctx: &CosimContext, rings: &[CosimRing]) {
+    fn end_ring_run(&mut self, ctx: &CosimContext) {
         let Some(control) = &ctx.control else {
             return;
         };
-        if !self.finish_sent && control.done() && rings.iter().all(CosimRing::delivered) {
+        if !self.finish_sent && control.done() && self.rings.iter().all(RunningRing::delivered) {
             self.finish_sent = control.try_finish();
         }
     }
@@ -644,22 +643,28 @@ impl Device for CosimDevice {
             self.simulation_state = SimulationState::SetupOnly;
             return Ok(());
         }
+        let mut rings = self
+            .rings
+            .iter()
+            .map(|ring| ring.open(&self.ctx))
+            .collect::<Result<Vec<_>>>()?;
         if let Some(control) = &self.ctx.control {
             control.reopen();
         }
         let child = self
             .runner
             .spawn(&self.spec, &self.ctx, self.tb_dir.path())?;
+        let started_at = Instant::now();
+        let started = rings.iter_mut().try_for_each(RunningRing::start);
         self.simulation_state = SimulationState::Running(RunningSimulation {
             child,
-            started_at: Instant::now(),
+            started_at,
             finish_sent: false,
+            rings,
         });
-        for ring in &mut self.rings {
-            if let Err(error) = ring.start(&self.ctx) {
-                self.kill()?;
-                return Err(error);
-            }
+        if let Err(error) = started {
+            self.kill()?;
+            return Err(error);
         }
         Ok(())
     }
