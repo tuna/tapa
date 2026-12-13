@@ -245,6 +245,9 @@ TEST(FixedTest, TextIsTheVendors) {
   EXPECT_EQ(printed(fixed<32, 20>(1234.5678), 3), "1.23e+03");
   EXPECT_EQ(printed(fixed<32, 20>(1234.5678), 6), "1234.57");
   EXPECT_EQ(printed(fixed<16, -2>(0.0001), 6), "9.91821e-05");
+  // No significant digit remains to locate a scientific exponent.
+  EXPECT_EQ(printed(fixed<8, 4>(1.5), 0), "0");
+  EXPECT_EQ(printed(fixed<8, 4>(-1.5), 0), "-0");
 }
 
 // `x = 0` has to pick the literal over a conversion to the fixed type, or

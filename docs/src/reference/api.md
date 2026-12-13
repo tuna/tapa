@@ -615,8 +615,9 @@ decimal `to_string` rounded half up to the stream's precision in
 significant digits, scientific when an integer needs more digits than that
 (`1.23e+03` at precision 3) or a fraction starts with four or more zeros
 (`9.91821e-05`), and pads it to the stream's width with its fill character as the vendor
-does; the basefield plays no part. Where the vendor's text is `-0`, which
-its output routine reads past, it prints `-0`.
+does. The basefield plays no part. Where the vendor's output routine reads
+past `-0`, TAPA prints `-0`. With a nonpositive precision no significant
+digits remain, so TAPA prints `0` or `-0` according to the sign.
 
 ### `tapa::axis<T, WUser, WId, WDest>`
 

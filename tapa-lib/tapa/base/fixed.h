@@ -618,116 +618,61 @@ inline std::string fixed_base<W, I, S, Q, O, N>::to_string(int radix,
 
 namespace internal {
 
-// The vendor's scientific form of an unsigned decimal string: its
-// significant digits as d.ddd, then e+XX or e-XX (at least two exponent
-// digits), or nothing for an exponent of 0.
-inline std::string vendor_scientific(const std::string& digits) {
-  if (digits.empty()) return digits;
-  const auto significant = [](char c) { return c >= '1' && c <= '9'; };
-  size_t point = digits.find('.');
-  if (point == std::string::npos) point = digits.size();
-  size_t first = 0;
-  while (!significant(digits[first])) ++first;
-  int exponent = first > point
-                     ? static_cast<int>(point) - static_cast<int>(first)
-                     : static_cast<int>(point) - static_cast<int>(first) - 1;
-  std::string tail;
-  if (exponent != 0) {
-    tail = exponent < 0 ? "e-" : "e+";
-    if (exponent < 0) exponent = -exponent;
-    if (exponent < 10) tail += '0';
-    tail += std::to_string(exponent);
-  }
-  size_t last = digits.size() - 1;
-  while (!significant(digits[last])) --last;
-  std::string text(1, digits[first]);
-  if (first != last) {
-    text += '.';
-    for (size_t k = first + 1; k <= last; ++k) {
-      if (digits[k] != '.') text += digits[k];
-    }
-  }
-  return text + tail;
-}
+// The vendor rounds the exact decimal text to significant digits. Keep
+// the decimal point's position separately while trimming and formatting.
+inline std::string vendor_precision(std::string text,
+                                    std::streamsize precision) {
+  const size_t sign = !text.empty() && text.front() == '-';
+  auto first = text.find_first_not_of("-0.");
+  // The vendor reads past "-0" and past the last digit at precision 0.
+  if (first == std::string::npos || precision <= 0) return sign ? "-0" : "0";
 
-// The vendor's decimal text of an ap_fixed reduced to `precision`
-// significant digits, as its ostream prints it: digits beyond the
-// precision round half up, and a number that then needs more digits than
-// it shows, or a fraction with four or more leading zeros, goes
-// scientific.
-inline std::string vendor_precision(const std::string& text, int precision) {
-  const auto significant = [](char c) { return c >= '1' && c <= '9'; };
-  if (text.find_first_not_of(".0") == std::string::npos) return "0";
-  // "-0", from a signed type with I > W (see `to_string`): the vendor reads
-  // past its text looking for a significant digit; print it as it is.
-  if (text.find_first_of("123456789") == std::string::npos) return text;
-  const int length = static_cast<int>(text.size());
-  int first = 0;
-  while (!significant(text[first])) ++first;
-  int last = length - 1;
-  while (!significant(text[last])) --last;
-  int point = static_cast<int>(text.find('.'));
-  if (point < 0) point = length;
-  const bool minus = text[0] == '-';
-  int cut;  // the position whose digit decides the rounding
-  if (point > last) {
-    if (last - first + 1 <= precision) return text;
-    cut = first + precision;
-  } else if (point < first) {
-    if (last - first + 1 <= precision) {
-      if (first - point - 1 < 4) return text;
-      return minus ? "-" + vendor_scientific(text.substr(1))
-                   : vendor_scientific(text);
+  const auto keep = static_cast<size_t>(precision);
+  const auto last = text.find_last_not_of("0.");
+  auto point = text.find('.');
+  if (point == std::string::npos) point = text.size();
+  // With significant digits on both sides the vendor counts the point
+  // even when the rounding digit would fall in the integer part.
+  const auto cut = first + keep + (first < point && point < last);
+  if (cut > last && first <= point + 4) return text;
+
+  bool carry = cut <= last && text[cut] >= '5';
+  for (size_t i = cut; carry && i > sign;) {
+    char& digit = text[--i];
+    if (digit == '.') continue;
+    carry = digit == '9';
+    digit = carry ? '0' : digit + 1;
+  }
+  if (carry) {
+    text.insert(sign, 1, '1');
+    ++point;
+  }
+
+  text.erase(point, 1);
+  first = text.find_first_not_of("-0");
+  if (first + keep < text.size()) text.resize(first + keep);
+  text.erase(text.find_last_not_of('0') + 1);
+  if (text.size() <= point) {
+    if (point - sign <= keep) {
+      text.resize(point, '0');
+      return text;
     }
-    cut = first + precision;
-  } else {
-    if (last - first <= precision) return text;
-    cut = first + precision + 1;
+  } else if (text.compare(point, 4, "0000") != 0) {
+    text.insert(point, 1, '.');
+    return text;
   }
-  // One more leading digit for the carry; the sign's place serves.
-  std::string digits = minus ? "0" + text.substr(1) : (++cut, "0" + text);
-  bool carry = digits[cut] > '4';
-  for (int k = cut - 1; k >= 0 && carry; --k) {
-    if (digits[k] == '.') continue;
-    if (digits[k] == '9') {
-      digits[k] = '0';
-    } else {
-      ++digits[k];
-      carry = false;
-    }
+
+  // Scientific notation for long integers and four leading fractional zeros.
+  auto exponent = static_cast<int64_t>(point) - static_cast<int64_t>(first) - 1;
+  text.erase(sign, first - sign);
+  if (text.size() > sign + 1) text.insert(sign + 1, 1, '.');
+  if (exponent != 0) {
+    text += exponent < 0 ? "e-" : "e+";
+    if (exponent < 0) exponent = -exponent;
+    if (exponent < 10) text += '0';
+    text += std::to_string(exponent);
   }
-  int start = 0;
-  if (digits[0] != '1') {
-    while (!significant(digits[start])) ++start;
-  }
-  int counted = 0;
-  for (size_t k = start; k < digits.size(); ++k) {
-    if (digits[k] == '.') continue;
-    if (++counted > precision) digits[k] = '0';
-  }
-  size_t end = digits.size();
-  if (digits.find('.') != std::string::npos) {
-    for (int k = static_cast<int>(digits.size()) - 1; k >= 0; --k) {
-      if (digits[k] == '.') {
-        end = k;
-        break;
-      }
-      if (digits[k] != '0') {
-        end = k + 1;
-        break;
-      }
-    }
-  }
-  digits = digits[0] == '1' ? digits.substr(0, end) : digits.substr(1, end - 1);
-  const std::string sign = minus ? "-" : "";
-  const size_t dot = digits.find('.');
-  if (dot != std::string::npos) {
-    size_t k = dot + 1;
-    while (k < digits.size() && digits[k] == '0') ++k;
-    return sign + (k - dot - 1 < 4 ? digits : vendor_scientific(digits));
-  }
-  if (static_cast<int>(digits.size()) <= precision) return sign + digits;
-  return sign + vendor_scientific(digits);
+  return text;
 }
 
 }  // namespace internal
@@ -740,10 +685,9 @@ template <int W, int I, bool S, q_mode Q, o_mode O, int N>
 inline std::ostream& operator<<(std::ostream& os,
                                 const fixed_base<W, I, S, Q, O, N>& x) {
   const unsigned width = static_cast<unsigned>(os.width());
-  const int precision = static_cast<int>(os.precision());
   const char fill = os.fill();
   const std::string text =
-      internal::vendor_precision(x.to_string(10, S), precision);
+      internal::vendor_precision(x.to_string(10, S), os.precision());
   if (width > text.size()) {
     for (unsigned k = 0; k < width - text.size(); ++k) os << fill;
   }
