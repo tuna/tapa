@@ -440,14 +440,15 @@ impl TaskGraph {
     ) -> impl FnMut(&str, &str, Option<&Port>) -> Option<u32> + '_ {
         let mut declarations = BTreeMap::new();
         let mut forwarded = BTreeMap::new();
-        move |task, port, declaration| {
-            let mut pending = vec![(task, port, declaration)];
+        move |task, port, mut declaration| {
+            let mut next = Some((task, port));
+            let mut pending = Vec::new();
             let mut visited = BTreeSet::new();
-            while let Some((task, port, own)) = pending.pop() {
+            while let Some((task, port)) = next.take().or_else(|| pending.pop()) {
                 let Some((key, def)) = self.tasks.get_key_value(task) else {
                     continue;
                 };
-                let Some(own) = own.or_else(|| {
+                let Some(own) = declaration.take().or_else(|| {
                     declarations
                         .entry(key)
                         .or_insert_with(|| def.indexed_ports())(port)
@@ -463,14 +464,11 @@ impl TaskGraph {
                     let links = forwarded
                         .entry(key)
                         .or_insert_with(|| def.forwarded_ports());
-                    if let Some(children) = links.get(port) {
-                        pending.extend(
-                            children
-                                .iter()
-                                .rev()
-                                .map(|(&child, &name)| (child, name, None)),
-                        );
-                    }
+                    let start = links.partition_point(|&(name, ..)| name < port);
+                    let end = links.partition_point(|&(name, ..)| name <= port);
+                    let mut children = links[start..end].iter().map(|&(_, child, p)| (child, p));
+                    next = children.next();
+                    pending.extend(children.rev());
                 }
             }
             None
@@ -708,19 +706,16 @@ impl<'g> PortDeclarations<'g> {
 }
 
 impl Task {
-    /// Which child ports forward each named argument, in definition order.
-    /// Keep the first binding per child even if its declaration is missing.
-    fn forwarded_ports(&self) -> BTreeMap<&str, BTreeMap<&str, &str>> {
-        let mut links = BTreeMap::<_, BTreeMap<_, _>>::new();
-        for ((child, ..), port, arg) in self.arguments() {
-            if let Some(source) = arg.name() {
-                links
-                    .entry(source)
-                    .or_default()
-                    .entry(child)
-                    .or_insert(port);
-            }
-        }
+    /// A stream has one reader or writer. Before binding validation,
+    /// ring queries can encounter duplicates. Keep the first port per
+    /// child in definition order to preserve their diagnostics.
+    fn forwarded_ports(&self) -> Vec<(&str, &str, &str)> {
+        let mut links: Vec<_> = self
+            .arguments()
+            .filter_map(|((child, ..), port, arg)| Some((arg.name()?, child, port)))
+            .collect();
+        links.sort_by_key(|&(name, ..)| name);
+        links.dedup_by_key(|&mut (name, child, _)| (name, child));
         links
     }
 
