@@ -161,7 +161,7 @@ class KernelVisitor : public CallVisitor<KernelVisitor> {
     const auto* param = llvm::dyn_cast<clang::ParmVarDecl>(ref->getDecl());
     if (!param || param->getDeclContext() != task_.def) return nullptr;
     const auto i = param->getFunctionScopeIndex();
-    return IsAsyncMmap(task_.parameters.at(i).kind) ? &memories[i] : nullptr;
+    return IsAsyncMmap(task_.ports.at(i).kind) ? &memories[i] : nullptr;
   }
 
   const TaskModel& task_;
@@ -175,8 +175,8 @@ class KernelVisitor : public CallVisitor<KernelVisitor> {
 std::map<unsigned, MemoryUse> AnalyzeAieTask(TaskModel& task) {
   const auto& ctx = task.def->getASTContext();
   for (const clang::ParmVarDecl* param : task.def->parameters()) {
-    const auto& formal = task.Parameter(param);
-    const auto kind = formal.kind;
+    const auto& port = task.Parameter(param);
+    const auto kind = port.kind;
     // An upper task may also hand on a 'tapa::mmap<T>', which each of its
     // tasks takes as its own async_mmap, as on the PL.
     const bool upper_mmap =
@@ -192,30 +192,30 @@ std::map<unsigned, MemoryUse> AnalyzeAieTask(TaskModel& task) {
           << task.name << param->getNameAsString();
       continue;
     }
-    const Port* port = FindPort(task, formal.name);
+    if (!port.width) continue;  // Already diagnosed at the definition.
     if (IsAsyncMmap(kind)) {
       // A memory beat holds a whole number of AI Engine words. The AXI
       // size field encodes up to 128 bytes per beat.
-      if (port != nullptr && (port->width < 32 || port->width > 1024 ||
-                              (port->width & (port->width - 1)) != 0)) {
+      if (port.width < 32 || port.width > 1024 ||
+          (port.width & (port.width - 1)) != 0) {
         ReportCustomDiag(ctx, clang::DiagnosticsEngine::Error,
                          param->getLocation(),
                          "async_mmap '%0' of AI Engine task '%1' has %2-bit "
                          "elements. Use a power-of-two width from 32 to 1024 "
                          "bits")
-            << param->getNameAsString() << task.name << port->width;
+            << param->getNameAsString() << task.name << port.width;
       }
       continue;
     }
     if (!IsStreamInterface(kind)) continue;
-    if (port != nullptr && (port->width == 0 || port->width % 32 != 0)) {
+    if (port.width % 32 != 0) {
       ReportCustomDiag(ctx, clang::DiagnosticsEngine::Error,
                        param->getLocation(),
                        "stream '%0' of AI Engine task '%1' carries %2-bit "
                        "elements; an AI Engine stream element must be a "
                        "multiple of 32 bits, so pack narrower data into a "
                        "tapa::vec_t or a wider integer")
-          << param->getNameAsString() << task.name << port->width;
+          << param->getNameAsString() << task.name << port.width;
     }
   }
   if (task.level != TaskLevel::kLower) return {};
@@ -341,7 +341,7 @@ void StreamCloses::Resolve() {
   for (const auto& [task, parameters] : leaves_) {
     for (const auto& [i, param] : *parameters) {
       if (param.closed.empty()) continue;
-      const auto& name = task->parameters.at(i).name;
+      const auto& name = task->ports.at(i).name;
       for (const auto& lane : param.closed)
         task->closed_ports.insert(lane ? ArrayNameAt(name, *lane) : name);
     }

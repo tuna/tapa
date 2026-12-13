@@ -49,7 +49,7 @@ void RewriteFrameParameters(const TaskModel& task,
     edits.InsertTextAfter(primary->getBeginLoc(), original);
   }
   for (const auto* param : decl->parameters()) {
-    const auto frame = task.Parameter(param).frame;
+    const auto frame = task.Parameter(param).FrameAttribute();
     const auto* info = param->getTypeSourceInfo();
     if (!frame || !info) continue;
     const auto range = info->getTypeLoc().getSourceRange();
@@ -64,8 +64,8 @@ void RewriteFrameParameters(const TaskModel& task,
   }
 }
 
-void EmitDummyStreamRW(const clang::ParmVarDecl* param,
-                       const TaskParameter& formal, CodeSink& out, bool qdma) {
+void EmitDummyStreamRW(const clang::ParmVarDecl* param, const Port& formal,
+                       CodeSink& out, bool qdma) {
   const auto kind = formal.kind;
   const bool array = IsStreamArrayPort(kind);
   if (!array && !IsSingleStreamPort(kind)) return;
@@ -94,7 +94,7 @@ void EmitDummyStreamRW(const clang::ParmVarDecl* param,
   }
 }
 
-std::vector<std::string> AddressPortNames(const TaskParameter& formal,
+std::vector<std::string> AddressPortNames(const Port& formal,
                                           const std::string& spelling) {
   if (!formal.IsArray()) return {spelling};
   std::vector<std::string> names;
@@ -103,7 +103,7 @@ std::vector<std::string> AddressPortNames(const TaskParameter& formal,
   return names;
 }
 
-std::vector<std::string> ControlPortNames(const TaskParameter& formal) {
+std::vector<std::string> ControlPortNames(const Port& formal) {
   if (!formal.ring && !IsMmapInterface(formal.kind)) return {formal.name};
   auto names = AddressPortNames(formal, formal.name);
   for (auto& name : names) name = OffsetName(name);

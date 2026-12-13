@@ -26,38 +26,32 @@ enum class TaskLevel { kUpper, kLower };
 enum class FlowTarget { kXilinxHls, kXilinxVitis, kXilinxSlash };
 using SynthTarget = clang::TapaTargetAttr::TargetType;
 
-// Facts that travel together by parameter position across declarations.
-struct TaskParameter {
+// One port per C++ parameter, indexed by position even across declarations
+// with different names. Only the wire format expands an mmaps into regions.
+struct Port {
   std::string name;
   TapaKind kind;
-  uint32_t channels = 1;      // Stream lanes or memory regions, including hmap.
-  uint64_t stream_width = 0;  // Payload bits at the task definition.
-  std::optional<uint32_t> frame;  // Explicit [[tapa::frame(N)]] stream.
-  std::optional<uint32_t> ring;   // Slots on a Vitis top, including defaults.
+  std::string ctype;   // Graph spelling, e.g. "const float*" or "uint64_t".
+  uint64_t width = 0;  // Stream payload at index time, all widths at emission.
+  uint32_t channels = 1;  // Stream lanes or memory regions, including hmap.
+  std::optional<uint32_t> chan_size = std::nullopt;  // hmap
+  std::optional<uint32_t> frame = std::nullopt;      // Attribute or frame port.
+  std::optional<uint32_t> ring =
+      std::nullopt;  // Vitis top, including defaults.
+  // PL tasks serving the directions used by an AI Engine async_mmap.
+  std::optional<std::string> aie_reads = std::nullopt;
+  std::optional<std::string> aie_writes = std::nullopt;
 
   bool IsArray() const { return IsMmapArray(kind) || IsStreamArrayPort(kind); }
 
-  // Byte-aligned TDATA width of the Vitis top's QDMA envelope.
-  uint64_t AxisDataWidth() const { return (stream_width + 7) / 8 * 8; }
-};
+  // A frame port already spells its frame type. Only [[tapa::frame(N)]]
+  // asks the AI Engine backend to change the signature.
+  std::optional<uint32_t> FrameAttribute() const {
+    return IsFramesPort(kind) ? std::nullopt : frame;
+  }
 
-// One external port of a task (an entry in the emitted task graph's "ports").
-struct Port {
-  std::string name;
-  TapaKind kind;      // serialized "cat" via TapaKindCat(kind)
-  std::string ctype;  // C++ type string, e.g. "const float*", "uint64_t"
-  uint32_t width = 0;
-  std::optional<uint32_t> chan_count =
-      std::nullopt;  // hmap / istreams / ostreams
-  std::optional<uint32_t> chan_size = std::nullopt;  // hmap
-  std::optional<uint32_t> frame = std::nullopt;      // [[tapa::frame(N)]]
-  // An AI Engine task's async_mmap: the PL tasks serving the directions its
-  // body uses (see Mover).
-  std::optional<std::string> aie_reads = std::nullopt;
-  std::optional<std::string> aie_writes = std::nullopt;
-  // A Vitis top's stream argument that reaches a frame port: the slots of
-  // the device-memory ring that carries it ([[tapa::ring(S)]], default 4).
-  std::optional<uint32_t> ring = std::nullopt;
+  // Byte-aligned TDATA width of the Vitis top's QDMA envelope.
+  uint64_t AxisDataWidth() const { return (width + 7) / 8 * 8; }
 
   // The graph spells memory ports as pointers to their element.
   std::string ElementType() const {
@@ -139,26 +133,24 @@ struct TaskModel {
   // Stream ports the body closes (`close()`/`try_close()`): an end-of-
   // transmission token must never cross into an AI Engine task.
   std::set<std::string> closed_ports;
-  // The definition names the parameters. Other declarations supply
-  // annotations by position even when they rename or omit those names.
-  std::vector<TaskParameter> parameters;
 
   bool IsAieKernel() const {
     return target == SynthTarget::Aie && level == TaskLevel::kLower;
   }
 
-  const TaskParameter& Parameter(const clang::ParmVarDecl* param) const {
-    return parameters.at(param->getFunctionScopeIndex());
+  const Port& Parameter(const clang::ParmVarDecl* param) const {
+    return ports.at(param->getFunctionScopeIndex());
   }
 
   bool HasFrame() const {
-    return std::any_of(parameters.begin(), parameters.end(),
-                       [](const auto& p) { return p.frame.has_value(); });
+    return std::any_of(ports.begin(), ports.end(), [](const auto& p) {
+      return p.FrameAttribute().has_value();
+    });
   }
 
   bool HasPlKernelVariant() const {
     return target == SynthTarget::Aie &&
-           std::any_of(parameters.begin(), parameters.end(),
+           std::any_of(ports.begin(), ports.end(),
                        [](const auto& p) { return p.ring.has_value(); });
   }
 
@@ -168,19 +160,6 @@ struct TaskModel {
   std::map<std::string, std::vector<Instance>> instances;
   std::map<std::string, StreamDecl> streams;
 };
-
-// The port of `task` named `name`, or null when it has none. Port names are
-// unique per task — they derive from the parameter names, which are distinct.
-inline const Port* FindPort(const TaskModel& task, std::string_view name) {
-  for (const Port& port : task.ports) {
-    if (port.name == name) return &port;
-  }
-  return nullptr;
-}
-
-inline Port* FindPort(TaskModel& task, std::string_view name) {
-  return const_cast<Port*>(FindPort(static_cast<const TaskModel&>(task), name));
-}
 
 // The base name behind a possibly array-subscripted spelling ("q[2]" -> "q");
 // the name itself when it carries no subscript.

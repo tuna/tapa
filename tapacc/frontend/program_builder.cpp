@@ -139,7 +139,7 @@ ProgramBuilder::DefSighting ProgramBuilder::MakeFacts(
   sighting.tu = tu;
   sighting.fqn = name.fqn;
   sighting.plain_name = name.plain;
-  sighting.parameters = TaskParameters(def);
+  sighting.ports = IndexPorts(def);
   sighting.is_spec = def->isFunctionTemplateSpecialization();
   sighting.implicit_spec =
       sighting.is_spec &&
@@ -398,7 +398,7 @@ bool ProgramBuilder::PropagateAie(MergedTask& top) {
   // PL and it takes no memory, which only PL movers serve: it stays on the
   // AI Engine, its stream arguments GMIOs and its scalars runtime
   // parameters.
-  const auto& parameters = top.model.parameters;
+  const auto& parameters = top.model.ports;
   if (pl_below ||
       std::any_of(parameters.begin(), parameters.end(),
                   [](const auto& p) { return IsMmapInterface(p.kind); }))
@@ -411,7 +411,7 @@ bool ProgramBuilder::ResolveHierarchy(const std::string& top_key) {
     const auto it = tasks_.find(id.first);
     if (it == tasks_.end()) continue;
     auto& model = it->second.model;
-    auto& param = model.parameters.at(id.second);
+    auto& param = model.ports.at(id.second);
     if (model.level != TaskLevel::kLower || !IsSingleStreamPort(param.kind) ||
         frame.value <= 0) {
       Fail(frame.loc +
@@ -455,7 +455,7 @@ bool ProgramBuilder::ResolveHierarchy(const std::string& top_key) {
 
       auto& ports = result.emplace();
       const auto& model = task.model;
-      const auto& parameters = model.parameters;
+      const auto& parameters = model.ports;
       for (unsigned i = 0; i < parameters.size(); ++i) {
         if (IsFramesPort(parameters[i].kind) || parameters[i].frame)
           ports.insert(i);
@@ -499,7 +499,7 @@ bool ProgramBuilder::ResolveHierarchy(const std::string& top_key) {
     const auto it = tasks_.find(id.first);
     if (it == tasks_.end()) continue;
     auto& model = it->second.model;
-    auto& param = model.parameters.at(id.second);
+    auto& param = model.ports.at(id.second);
     if (id.first != top_key || model.level != TaskLevel::kUpper ||
         !ring_port(param.kind) || !top_frames.count(id.second)) {
       Fail("[[tapa::ring]] at " + ring.loc + " is on '" + param.name +
@@ -525,7 +525,7 @@ bool ProgramBuilder::ResolveHierarchy(const std::string& top_key) {
   }
   if (vitis && top.level == TaskLevel::kUpper) {
     for (const unsigned index : top_frames) {
-      auto& param = top.parameters.at(index);
+      auto& param = top.ports.at(index);
       if (ring_port(param.kind) && !param.ring) param.ring = 4;
     }
   }
@@ -535,7 +535,7 @@ bool ProgramBuilder::ResolveHierarchy(const std::string& top_key) {
   // contributes no ports at all. Each ring appends three more registers.
   const bool xml = flow_ != FlowTarget::kXilinxHls;
   uint64_t count = 0;
-  for (const auto& param : top.parameters) {
+  for (const auto& param : top.ports) {
     count += param.channels;
     if (xml && !param.channels && param.kind != TapaKind::kMmaps) ++count;
     if (xml && param.ring) count += 3ULL * param.channels;
@@ -679,7 +679,7 @@ bool ProgramBuilder::MergeAndDiscover() {
     MergedTask& task = it->second;
     task.source = &sighting;
     if (sighting.is_spec) task.invoker = invoker;
-    task.model.parameters = sighting.parameters;
+    task.model.ports = sighting.ports;
     task.model.is_template_spec = sighting.is_spec;
     task.model.name = sighting.name;
     task.model.readable_name = sighting.readable_name;
@@ -821,8 +821,8 @@ bool ProgramBuilder::MergeAndDiscover() {
     if (!model.IsAieKernel()) continue;
     if (model.is_template_spec && model.HasFrame())
       model.aie_entry = task.EntryOwner()->entry_scope + model.name;
-    for (unsigned i = 0; i < model.parameters.size(); ++i) {
-      const auto& param = model.parameters[i];
+    for (unsigned i = 0; i < model.ports.size(); ++i) {
+      const auto& param = model.ports[i];
       if (!IsAsyncMmap(param.kind)) continue;
       for (bool writes : {false, true})
         task.mover_names[{i, writes}] =
@@ -859,7 +859,7 @@ Program ProgramBuilder::ViewFor(FunctionNames& names,
     auto& model = view.definitions[func->getCanonicalDecl()].signature;
     model.def = func;
     model.level = TaskLevel::kUpper;
-    model.parameters = def->second.front().parameters;
+    model.ports = def->second.front().ports;
   }
   for (const auto& [key, task] : tasks_) {
     if (!task.source) continue;
@@ -888,16 +888,16 @@ Program ProgramBuilder::ViewFor(FunctionNames& names,
       // it must agree with the width shared by the graph and all shells.
       for (const auto* param : def->parameters()) {
         const auto& formal = graph.Parameter(param);
-        if (!formal.stream_width) continue;
+        if (!IsStreamInterface(formal.kind) || !formal.width) continue;
         const auto bits = StreamElementWidth(param);
         if (!bits && names.main_file != tu_files_[task.source->tu]) continue;
-        if (bits != formal.stream_width)
+        if (bits != formal.width)
           ReportCustomDiag(ctx, clang::DiagnosticsEngine::Error,
                            param->getLocation(),
                            "stream parameter '%0' of task '%1' has width %2 "
                            "bits, but its definition at %3 has width %4 bits")
               << formal.name << graph.name << std::to_string(bits)
-              << task.source->loc << std::to_string(formal.stream_width);
+              << task.source->loc << std::to_string(formal.width);
       }
     }
     if (def == nullptr) continue;
@@ -908,7 +908,7 @@ Program ProgramBuilder::ViewFor(FunctionNames& names,
     model.readable_name = graph.readable_name;
     model.level = graph.level;
     model.target = graph.target;
-    model.parameters = graph.parameters;
+    model.ports = graph.ports;
     model.aie_entry = graph.aie_entry;
     if (graph.is_template_spec) {
       const auto* written = pattern == visible.end() ? def : pattern->second;
@@ -919,11 +919,11 @@ Program ProgramBuilder::ViewFor(FunctionNames& names,
         // Bind the pattern once to the names and unexpanded packs in
         // this TU. Only its wrapper uses the concrete parameter list.
         if (pattern != visible.end()) {
-          signature.parameters = TaskParameters(written);
-          for (unsigned i = 0; i < signature.parameters.size(); ++i) {
+          signature.ports = IndexPorts(written);
+          for (unsigned i = 0; i < signature.ports.size(); ++i) {
             const auto frame = frame_sizes_.find({pattern->first, i});
             if (frame != frame_sizes_.end())
-              signature.parameters[i].frame = frame->second.value;
+              signature.ports[i].frame = frame->second.value;
           }
         }
       } else if (std::tie(model.target, model.name) <
@@ -977,7 +977,7 @@ bool ProgramBuilder::FillOwnedTasks(int tu, Program& view,
       return false;
     }
     TaskModel model = it->second;
-    model.ports = BuildPorts(ctx, model);
+    CompletePorts(model);
     if (ctx.getDiagnostics().hasFatalErrorOccurred()) return false;
     if (model.target == SynthTarget::Aie) {
       FillAieTask(task, model, view);
@@ -1030,15 +1030,15 @@ bool ProgramBuilder::FillOwnedTasks(int tu, Program& view,
 void ProgramBuilder::FillAieTask(const MergedTask& task, TaskModel& model,
                                  Program& view) const {
   for (const auto& [i, use] : AnalyzeAieTask(model)) {
-    Port* port = FindPort(model, model.parameters.at(i).name);
-    if (!port) continue;
+    auto& port = model.ports.at(i);
+    if (!port.width) continue;
     for (const bool writes : {false, true}) {
       if (!(writes ? use.writes : use.reads)) continue;
       TaskModel mover;
       mover.name = task.mover_names.at({i, writes});
       mover.readable_name = mover.name;
-      mover.ports = MoverPorts(*port, writes, use.responses);
-      (writes ? port->aie_writes : port->aie_reads) = mover.name;
+      mover.ports = MoverPorts(port, writes, use.responses);
+      (writes ? port.aie_writes : port.aie_reads) = mover.name;
       view.movers.push_back({std::move(mover), writes, model.def});
     }
   }
@@ -1145,17 +1145,19 @@ using nlohmann::json;
 
 // Let the serializer handle nested maps and arrays, including empty
 // groups. Only the element types know the task graph's wire fields.
-static void to_json(json& j, const Port& port) {
-  j = {{kFieldCat, TapaKindCat(port.kind)},
-       {kFieldName, port.name},
-       {kFieldType, port.ctype},
-       {kFieldWidth, port.width}};
-  if (port.chan_count) j[kFieldChanCount] = *port.chan_count;
+static json PortJson(const Port& port, const std::string& name) {
+  json j = {{kFieldCat, TapaKindCat(port.kind)},
+            {kFieldName, name},
+            {kFieldType, port.ctype},
+            {kFieldWidth, port.width}};
+  if (IsStreamArrayPort(port.kind) || port.kind == TapaKind::kHmap)
+    j[kFieldChanCount] = port.channels;
   if (port.chan_size) j[kFieldChanSize] = *port.chan_size;
   if (port.frame) j[kFieldFrame] = *port.frame;
   if (port.ring) j[kFieldRing] = *port.ring;
   if (port.aie_reads) j[kFieldAieMovers][kFieldReads] = *port.aie_reads;
   if (port.aie_writes) j[kFieldAieMovers][kFieldWrites] = *port.aie_writes;
+  return j;
 }
 
 static void to_json(json& j, const Arg& arg) {
@@ -1220,7 +1222,15 @@ json ProgramBuilder::EmitJson() const {
         clang::TapaTargetAttr::ConvertTargetTypeToStr(model.target);
     t[kFieldReadableName] = model.readable_name;
     if (!model.aie_entry.empty()) t[kFieldAieEntry] = model.aie_entry;
-    t[kFieldPorts] = model.ports;
+    auto& ports = t[kFieldPorts] = json::array();
+    for (const auto& port : model.ports) {
+      if (port.kind == TapaKind::kMmaps) {
+        for (uint32_t i = 0; i < port.channels; ++i)
+          ports.push_back(PortJson(port, ArrayNameAt(port.name, i)));
+      } else {
+        ports.push_back(PortJson(port, port.name));
+      }
+    }
     if (model.aie_stack_bytes > 0) {
       t[kFieldAieStackBytes] = model.aie_stack_bytes;
     }

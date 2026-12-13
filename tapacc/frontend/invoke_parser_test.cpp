@@ -1082,6 +1082,14 @@ TEST(InvokeParser, AnUpperTaskHandsItsMmapsAndHmapToAnother) {
   auto p = ParseCode(kCode, "Top");
   const Instance& mid = p.Task("Top").instances.at("Mid").at(0);
   ASSERT_EQ(mid.args.size(), 3u);
+  const auto ports = nlohmann::json::parse(p.run.json)["tasks"]["Mid"]["ports"];
+  ASSERT_EQ(ports.size(), 3u);
+  EXPECT_EQ(ports[0]["name"], "ms[0]");
+  EXPECT_EQ(ports[1]["name"], "ms[1]");
+  EXPECT_EQ(ports[1]["cat"], "mmap");
+  EXPECT_FALSE(ports[1].contains("chan_count"));
+  EXPECT_EQ(ports[2]["chan_count"], 2u);
+  EXPECT_EQ(ports[2]["chan_size"], 1024u);
   for (const auto& [port, arg] :
        {std::pair{"ms[0]", "a[0]"}, {"ms[1]", "a[1]"}, {"hm", "h"}}) {
     EXPECT_EQ(mid.args.at(port).arg, arg) << port;

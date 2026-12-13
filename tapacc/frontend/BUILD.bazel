@@ -76,7 +76,6 @@ cc_library(
         ":diag",
         ":program",
         ":type_args",
-        "//tapacc/codegen:conventions",
         CLANG_TOOLING,
     ],
 )

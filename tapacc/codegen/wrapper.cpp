@@ -27,7 +27,8 @@ std::string GenerateWrapper(const TaskModel& task, const Backend& backend) {
       }
     } else {
       const auto& name = formal.name;
-      const auto frame = task.IsAieKernel() ? formal.frame : std::nullopt;
+      const auto frame =
+          task.IsAieKernel() ? formal.FrameAttribute() : std::nullopt;
       params.push_back(ParameterType(param, frame) + " " + name);
       if (!upper) args.push_back(name);
     }

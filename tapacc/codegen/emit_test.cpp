@@ -15,8 +15,8 @@ namespace {
 CodeSink StreamOps(const std::string& signature, bool qdma = false) {
   const auto probe = ParseProbe(signature);
   CodeSink out;
-  EmitDummyStreamRW(FirstParamOf(probe.fn), TaskParameters(probe.fn).front(),
-                    out, qdma);
+  EmitDummyStreamRW(FirstParamOf(probe.fn), IndexPorts(probe.fn).front(), out,
+                    qdma);
   return out;
 }
 
@@ -24,8 +24,8 @@ CodeSink ControlOps(const std::string& signature) {
   const auto probe = ParseProbe(signature);
   CodeSink out;
   XilinxBackend(false).EmitPortPreamble(
-      {FirstParamOf(probe.fn), TaskParameters(probe.fn).front(),
-       TaskLevel::kUpper, false},
+      {FirstParamOf(probe.fn), IndexPorts(probe.fn).front(), TaskLevel::kUpper,
+       false},
       out);
   return out;
 }

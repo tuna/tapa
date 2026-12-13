@@ -18,11 +18,12 @@ namespace {
 std::vector<Port> ProbePorts(const ParsedProbe& probe) {
   TaskModel task;
   task.def = probe.fn;
-  task.parameters = TaskParameters(probe.fn);
-  return BuildPorts(probe.ast->getASTContext(), task);
+  task.ports = IndexPorts(probe.fn);
+  CompletePorts(task);
+  return task.ports;
 }
 
-// BuildPorts runs after parsing. Use Clang's diagnostic counter since
+// CompletePorts runs after parsing. Use Clang's diagnostic counter since
 // the text printer has already finished processing this source file.
 unsigned PortErrors(const std::string& code) {
   clang::DiagnosticConsumer diags;
@@ -38,8 +39,8 @@ TEST(Ports, MixedSignature) {
       "tapa::mmaps<float, 2> m, tapa::hmap<int, 4, 8> h);");
   const std::vector<Port> ports = ProbePorts(b);
 
-  // mmaps expands to 2 channels, so 4 scalar/single params -> 6 ports.
-  ASSERT_EQ(ports.size(), 6u);
+  // A memory array keeps one position until the graph is serialized.
+  ASSERT_EQ(ports.size(), 5u);
 
   EXPECT_EQ(ports[0].name, "a");
   EXPECT_STREQ(TapaKindCat(ports[0].kind), "mmap");
@@ -56,19 +57,16 @@ TEST(Ports, MixedSignature) {
   EXPECT_EQ(ports[2].ctype, "int");
   EXPECT_EQ(ports[2].width, 32u);
 
-  EXPECT_EQ(ports[3].name, "m[0]");
+  EXPECT_EQ(ports[3].name, "m");
+  EXPECT_EQ(ports[3].channels, 2u);
   EXPECT_STREQ(TapaKindCat(ports[3].kind), "mmap");
   EXPECT_EQ(ports[3].ctype, "float*");
-  EXPECT_EQ(ports[4].name, "m[1]");
-  EXPECT_STREQ(TapaKindCat(ports[4].kind), "mmap");
 
-  EXPECT_EQ(ports[5].name, "h");
-  EXPECT_STREQ(TapaKindCat(ports[5].kind), "mmap");
-  EXPECT_EQ(ports[5].ctype, "int*");
-  ASSERT_TRUE(ports[5].chan_count.has_value());
-  EXPECT_EQ(*ports[5].chan_count, 4u);
-  ASSERT_TRUE(ports[5].chan_size.has_value());
-  EXPECT_EQ(*ports[5].chan_size, 8u);
+  EXPECT_EQ(ports[4].name, "h");
+  EXPECT_STREQ(TapaKindCat(ports[4].kind), "mmap");
+  EXPECT_EQ(ports[4].ctype, "int*");
+  EXPECT_EQ(ports[4].channels, 4u);
+  EXPECT_EQ(ports[4].chan_size, 8u);
 }
 
 TEST(Ports, StreamsCarryChanCountNotExpanded) {
@@ -77,8 +75,7 @@ TEST(Ports, StreamsCarryChanCountNotExpanded) {
   ASSERT_EQ(ports.size(), 1u);
   EXPECT_EQ(ports[0].name, "s");
   EXPECT_STREQ(TapaKindCat(ports[0].kind), "istreams");
-  ASSERT_TRUE(ports[0].chan_count.has_value());
-  EXPECT_EQ(*ports[0].chan_count, 3u);
+  EXPECT_EQ(ports[0].channels, 3u);
   EXPECT_FALSE(ports[0].chan_size.has_value());
 }
 

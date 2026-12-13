@@ -337,7 +337,7 @@ std::string XilinxBackend::InterfaceLines(const TaskModel& task,
   if (lvl == Lvl::kTop) {
     // The generated pragmas are ordered by name, the signature by position.
     std::set<std::string> ring_names;
-    for (const auto& formal : task.parameters) {
+    for (const auto& formal : task.ports) {
       if (!formal.ring) continue;
       for (const auto& name : AddressPortNames(formal, formal.name))
         ring_names.insert(name);

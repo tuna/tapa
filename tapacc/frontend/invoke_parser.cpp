@@ -427,9 +427,9 @@ void BindScalar(const clang::ASTContext& ctx, Instance& instance,
 }
 
 void BindPort(UpperTaskContext& uc, Instance& instance,
-              const Endpoint& endpoint, const TaskParameter& param,
-              clang::QualType type, const InvokeArguments::PortArg& source,
-              const clang::Expr* arg, int64_t lane) {
+              const Endpoint& endpoint, const Port& param, clang::QualType type,
+              const InvokeArguments::PortArg& source, const clang::Expr* arg,
+              int64_t lane) {
   const auto& port = param.name;
   using Error = InvokeArguments::Error;
   const auto loc = arg->getBeginLoc();
@@ -443,7 +443,7 @@ void BindPort(UpperTaskContext& uc, Instance& instance,
   const auto* parent = named ? named->parameter() : nullptr;
   std::string name;
   if (named) {
-    name = parent ? uc.task.parameters.at(*parent).name
+    name = parent ? uc.task.ports.at(*parent).name
                   : std::get<std::string>(named->declaration);
     if (named->channels == 0u && param.channels != 0) {
       ReportCustomDiag(
@@ -580,7 +580,7 @@ bool ParseInvocations(UpperTaskContext& uc, const clang::Expr* task_obj,
         *instance.name += "_" + std::to_string(lane);
       for (unsigned i = 0; i < args.ports.size(); ++i) {
         const auto& source = args.ports[i];
-        BindPort(uc, instance, endpoint, child.parameters.at(i),
+        BindPort(uc, instance, endpoint, child.ports.at(i),
                  task_fn->getParamDecl(i)->getType(), source,
                  invoke->getArg(source.index), lane);
         if (uc.HasFatalError()) return false;

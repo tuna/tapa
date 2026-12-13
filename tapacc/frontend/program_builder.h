@@ -176,7 +176,7 @@ class ProgramBuilder {
     // Scope of a wrapper after this upper, or of a concrete leaf body.
     std::string entry_scope;
     std::string signature;  // specialization only, otherwise in key
-    std::vector<TaskParameter> parameters;
+    std::vector<Port> ports;
     std::string loc;  // rendered file:line:col of the definition
     int tu = 0;
     bool is_spec = false;

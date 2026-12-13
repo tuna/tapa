@@ -3,12 +3,10 @@
 #include <cstdint>
 #include <map>
 #include <string>
-#include <utility>
 
 #include "clang/Basic/Diagnostic.h"
 
 #include "classify.h"
-#include "codegen/conventions.h"
 #include "diag.h"
 #include "type_args.h"
 
@@ -62,8 +60,8 @@ void CheckParamShape(const clang::ASTContext& ctx,
 
 }  // namespace
 
-std::vector<TaskParameter> TaskParameters(const clang::FunctionDecl* def) {
-  std::vector<TaskParameter> parameters;
+std::vector<Port> IndexPorts(const clang::FunctionDecl* def) {
+  std::vector<Port> parameters;
   parameters.reserve(def->getNumParams());
   std::map<std::string, unsigned> spellings;
   for (const auto* param : def->parameters()) {
@@ -72,7 +70,7 @@ std::vector<TaskParameter> TaskParameters(const clang::FunctionDecl* def) {
     formal.kind = ClassifyTapaType(param);
     if (formal.IsArray()) formal.channels = ArraySize(param);
     if (IsStreamInterface(formal.kind) && !param->getType()->isDependentType())
-      formal.stream_width = StreamElementWidth(param);
+      formal.width = StreamElementWidth(param);
     if (def->isFunctionTemplateSpecialization()) ++spellings[formal.name];
   }
   // Clang repeats the pack's spelling for each element. Distinguish
@@ -88,13 +86,12 @@ std::vector<TaskParameter> TaskParameters(const clang::FunctionDecl* def) {
   return parameters;
 }
 
-std::vector<Port> BuildPorts(const clang::ASTContext& ctx,
-                             const TaskModel& task) {
-  std::vector<Port> ports;
+void CompletePorts(TaskModel& task) {
+  const auto& ctx = task.def->getASTContext();
   for (const auto* param : task.def->parameters()) {
-    const auto& formal = task.Parameter(param);
-    const auto kind = formal.kind;
-    const auto& name = formal.name;
+    auto& port = task.ports.at(param->getFunctionScopeIndex());
+    const auto kind = port.kind;
+    const auto& name = port.name;
     CheckParamShape(ctx, param, kind);
     if (name.empty()) {
       // A port is known by its parameter's name, in the graph and in the
@@ -114,7 +111,7 @@ std::vector<Port> BuildPorts(const clang::ASTContext& ctx,
         scalar ? param->getType().getAsString(ctx.getPrintingPolicy())
                : ElementTypeName(param);
     const uint64_t bits = scalar   ? ScalarType(ctx, param->getType()).Width()
-                          : stream ? formal.stream_width
+                          : stream ? port.width
                                    : ElementWidth(param);
     if (!bits || bits > UINT32_MAX) {
       // A stream of arbitrary-precision numbers can carry its declared
@@ -137,24 +134,17 @@ std::vector<Port> BuildPorts(const clang::ASTContext& ctx,
                          "outside the task graph's range of 1 to 2^32 - 1 bits")
             << elem << name << task.def->getNameAsString();
       }
+      port.width = 0;
       continue;
     }
-    const auto width = static_cast<uint32_t>(bits);
-    if (kind == TapaKind::kMmaps) {
-      // Expand to one mmap port per channel.
-      const uint32_t n = GraphSizeArg(param, 1, "channel count").value_or(0);
-      for (uint32_t i = 0; i < n; ++i) {
-        ports.push_back(
-            Port{ArrayNameAt(name, i), TapaKind::kMmap, elem + "*", width});
-      }
-      continue;
-    }
-    Port port{name, scalar ? TapaKind::kNotTapa : kind,
-              memory ? elem + "*" : elem, width};
-    port.ring = formal.ring;
-    port.frame = formal.frame;
-    if (IsStreamArrayPort(kind)) {
-      port.chan_count = GraphSizeArg(param, 1, "channel count");
+    port.width = bits;
+    port.ctype = memory ? elem + "*" : elem;
+    if (port.IsArray()) {
+      const bool hmap = kind == TapaKind::kHmap;
+      port.channels =
+          GraphSizeArg(param, 1, hmap ? "chan_count" : "channel count")
+              .value_or(0);
+      if (hmap) port.chan_size = GraphSizeArg(param, 2, "chan_size");
     } else if (IsFramesPort(kind)) {
       if (task.level != TaskLevel::kLower) {
         ReportCustomDiag(
@@ -165,13 +155,8 @@ std::vector<Port> BuildPorts(const clang::ASTContext& ctx,
             << TapaTypeName(kind) << name << task.name;
       }
       port.frame = GraphSizeArg(param, 1, "frame size");
-    } else if (kind == TapaKind::kHmap) {
-      port.chan_count = GraphSizeArg(param, 1, "chan_count");
-      port.chan_size = GraphSizeArg(param, 2, "chan_size");
     }
-    ports.push_back(std::move(port));
   }
-  return ports;
 }
 
 }  // namespace tapa::cc

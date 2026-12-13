@@ -16,7 +16,7 @@ namespace tapa::cc {
 // Its graph port is identified by position even across translation units.
 struct PortContext {
   const clang::ParmVarDecl* param;
-  const TaskParameter& formal;
+  const Port& formal;
   TaskLevel level;
   bool is_top;
 };
