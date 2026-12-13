@@ -204,13 +204,6 @@ fn stack_size(locals: u32) -> u64 {
     (u64::from(DEFAULT_STACK_BYTES) + u64::from(locals)).next_multiple_of(16)
 }
 
-fn gmio_words(stream: &AieStream) -> Result<u32> {
-    Ok(stream
-        .frame_words()
-        .map_err(|err| XilinxError::AieGraph(err.0))?
-        .unwrap_or(stream.words))
-}
-
 /// Use the largest NoC burst that divides a frame evenly. The minimum
 /// supported burst is 64 bytes, including for shorter frames.
 fn gmio_burst(words: u32) -> u32 {
@@ -545,9 +538,11 @@ struct GraphText<'s> {
     rtp_names: BTreeSet<String>,
     /// The simulation entry point writes each runtime parameter in graph order.
     rtps: Vec<(String, &'static str, ScalarArg)>,
+    /// GMIO name, direction and transfer size in declaration order.
+    gmios: Vec<(&'s str, bool, u32)>,
 }
 
-impl GraphText<'_> {
+impl<'s> GraphText<'s> {
     fn kernel(&mut self, kernel: &AieKernel) -> String {
         let k = format!("k_{}", kernel.name);
         let _ = writeln!(self.members, "  adf::kernel {k};");
@@ -592,7 +587,7 @@ impl GraphText<'_> {
     }
 
     /// A PLIO streams one beat at a time. A GMIO transfers whole frames.
-    fn external(&mut self, connection: &mut Connection<'_>, freq: &str) -> Result<()> {
+    fn external(&mut self, connection: &mut Connection<'s>, freq: &str) -> Result<()> {
         let stream = connection.stream;
         let name = &stream.name;
         let (input, kind, id, args, frame) = match stream.kind {
@@ -609,13 +604,20 @@ impl GraphText<'_> {
                 format!("adf::plio_{width}_bits, \"data/{name}.txt\"{freq}"),
                 false,
             ),
-            AieStreamKind::Gmio { input } => (
-                input,
-                "gmio",
-                format!("g_{name}"),
-                format!("{}, {GMIO_MBPS}", gmio_burst(gmio_words(stream)?)),
-                true,
-            ),
+            AieStreamKind::Gmio { input } => {
+                let words = stream
+                    .frame_words()
+                    .map_err(|err| XilinxError::AieGraph(err.0))?
+                    .unwrap_or(stream.words);
+                self.gmios.push((name, input, words));
+                (
+                    input,
+                    "gmio",
+                    format!("g_{name}"),
+                    format!("{}, {GMIO_MBPS}", gmio_burst(words)),
+                    true,
+                )
+            }
         };
         let (direction, end) = if input {
             ("input", "out")
@@ -729,7 +731,7 @@ fn graph(
     // `aiecompiler --target=hw` builds a simulation model of the PS side
     // too, which needs an entry point even when only `libadf.a` is wanted.
     match &options.sim {
-        Some(sim) => out.push_str(&sim_main(partition, &text.rtps, sim, text.drain)?),
+        Some(sim) => sim_main(&mut out, graph, partition, &text, sim),
         None => {
             let _ = write!(
                 out,
@@ -813,25 +815,17 @@ void tapa_feed(adf::input_gmio& gmio, const char* path) {
 "#;
 
 fn sim_main(
+    out: &mut String,
+    graph: &str,
     partition: &AiePartition,
-    rtps: &[(String, &'static str, ScalarArg)],
+    text: &GraphText<'_>,
     sim: &SimMain,
-    drain: bool,
-) -> Result<String> {
-    let graph = graph_instance(partition.run_forever);
-    let gmios: Vec<(&AieStream, bool)> = partition
-        .streams
-        .iter()
-        .filter_map(|stream| match stream.kind {
-            AieStreamKind::Gmio { input } => Some((stream, input)),
-            _ => None,
-        })
-        .collect();
-    let mut out = String::from(
+) {
+    out.push_str(
         "\n#if defined(__AIESIM__) || defined(__X86SIM__)\n#include <cstdint>\n\
          #include <cstring>\n#include <fstream>\n",
     );
-    if !gmios.is_empty() {
+    if !text.gmios.is_empty() {
         out.push_str(
             "#include <atomic>\n#include <cstdio>\n#include <cstdlib>\n#include <string>\n\
              #include <thread>\n#include <vector>\n",
@@ -843,12 +837,12 @@ fn sim_main(
         "\nint main() {{\n  {graph}.init();\n  std::ifstream rtp(\"rtp.txt\");\n"
     );
     // A simulation runs once, so it never drains.
-    if drain {
+    if text.drain {
         for kernel in &partition.kernels {
             let _ = writeln!(out, "  {graph}.update({graph}.drain_{}, 0);", kernel.name);
         }
     }
-    for (rtp, ty, _) in rtps {
+    for (rtp, ty, _) in &text.rtps {
         let _ = writeln!(
             out,
             "  {{\n    uint64_t bits = 0;\n    rtp >> bits;\n    {ty} value;\n    \
@@ -859,26 +853,23 @@ fn sim_main(
     // ADF's `run(0)` runs zero iterations; `run()` runs until `end()`.
     if partition.run_forever {
         let _ = writeln!(out, "  {graph}.run();\n  {graph}.wait({});", sim.cycles);
-    } else if gmios.is_empty() {
+    } else if text.gmios.is_empty() {
         let _ = writeln!(out, "  {graph}.run(1);");
     } else {
-        out.push_str(&gmio_run(graph, &gmios)?);
+        gmio_run(out, graph, &text.gmios);
     }
     let _ = writeln!(out, "  {graph}.end();\n  return 0;\n}}\n#endif");
-    Ok(out)
 }
 
 /// One run of a graph with GMIOs: live on x86sim, a replay on aiesim. Each
 /// waits until every output has the frames the kernels report writing.
-fn gmio_run(graph: &str, gmios: &[(&AieStream, bool)]) -> Result<String> {
+fn gmio_run(out: &mut String, graph: &str, gmios: &[(&str, bool, u32)]) {
     let mut live = String::new();
     let mut replay = format!("  std::ifstream expected(\"{GMIO_FRAMES_FILE}\");\n");
     let mut live_wait = String::new();
     let mut replay_wait = String::new();
-    for (stream, input) in gmios {
-        let name = &stream.name;
-        let words = gmio_words(stream)?;
-        if *input {
+    for &(name, input, words) in gmios {
+        if input {
             let _ = writeln!(
                 live,
                 "  std::thread(tapa_feed, std::ref({graph}.g_{name}), \"data/{name}.txt\", \
@@ -927,9 +918,10 @@ fn gmio_run(graph: &str, gmios: &[(&AieStream, bool)]) -> Result<String> {
     let run = format!("  {graph}.run(1);\n  {graph}.wait();\n");
     // Feeds and drains still wait on transfers no run will fill.
     live_wait.push_str("  std::fflush(nullptr);\n  std::_Exit(0);\n");
-    Ok(format!(
+    let _ = write!(
+        out,
         "#if defined(__X86SIM__)\n{live}{run}{live_wait}#else\n{replay}{run}{replay_wait}#endif\n"
-    ))
+    );
 }
 
 #[cfg(test)]
