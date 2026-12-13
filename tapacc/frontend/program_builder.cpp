@@ -13,6 +13,7 @@
 #include "build_program.h"
 #include "classify.h"
 #include "codegen/conventions.h"
+#include "codegen/edit_sink.h"
 #include "codegen/rewrite.h"
 #include "codegen/schema_fields.h"
 #include "codegen/tree_writer.h"
@@ -108,6 +109,13 @@ std::vector<Port> MoverPorts(const Port& memory, bool writes, bool responses) {
         {"data", TapaKind::kOStream, memory.ElementType(), memory.width});
   }
   return ports;
+}
+
+std::set<clang::FileID> FileIds(const MirroredFiles& files) {
+  std::set<clang::FileID> ids;
+  for (const auto& entry : files)
+    ids.insert(entry.second.begin(), entry.second.end());
+  return ids;
 }
 
 // The TU id of `file` in the TU table, or -1 when never registered.
@@ -285,24 +293,14 @@ void ProgramBuilder::Fail(std::string message) {
   errors_.push_back(std::move(message));
 }
 
-std::set<clang::FileID> ProgramBuilder::TreeFiles(
-    clang::ASTContext& ctx, const std::vector<IncludeDirective>& log) const {
-  std::set<clang::FileID> files;
-  for (const auto& [path, file] :
-       MirrorFiles(ctx, tree_writer_->main_files(), log)) {
-    (void)path;
-    files.insert(file.begin(), file.end());
-  }
-  return files;
-}
-
 void ProgramBuilder::IndexTu(clang::ASTContext& ctx,
                              const std::vector<IncludeDirective>& log,
                              CallCheck check) {
   FunctionNames names(ctx);
-  ScanFunctions(
-      names, CollectSourceFunctions(ctx, TreeFiles(ctx, log), nullptr, check),
-      RegisterTu(names.main_file));
+  const auto files = MirrorFiles(ctx, tree_writer_->main_files(), log);
+  ScanFunctions(names,
+                CollectSourceFunctions(ctx, FileIds(files), nullptr, check),
+                RegisterTu(names.main_file));
 }
 
 void ProgramBuilder::SetTaskTargets(
@@ -1029,21 +1027,21 @@ void ProgramBuilder::FillAieTask(MergedTask& task,
 }
 
 void ProgramBuilder::RewriteTreeTu(
-    clang::ASTContext& ctx, std::vector<IncludeDirective> log,
+    clang::ASTContext& ctx, const std::vector<IncludeDirective>& log,
     const clang::syntax::TokenBuffer* tokens,
     const std::vector<clang::SourceRange>& skipped,
     const std::vector<ExpansionPragma>& pragmas) {
   FunctionNames names(ctx);
   const int tu = TuOf(names.main_file);
-  TreeSession session(ctx, log, tree_writer_->main_files(), tokens, pragmas);
-  Program view = ViewFor(names, session.FileIds());
+  auto files = MirrorFiles(ctx, tree_writer_->main_files(), log);
+  Program view = ViewFor(names, FileIds(files));
   if (!FillOwnedTasks(tu, view, names)) return;
 
-  RewriteTreeFiles(view, flow_, ctx, session, skipped);
-  session.FlushMacroSplices();
+  EditSink edits(ctx, std::move(files), tokens, pragmas);
+  RewriteTreeFiles(view, flow_, edits, skipped);
 
   std::string error;
-  if (!tree_writer_->AddTu(ctx, std::move(log), session, &error)) {
+  if (!tree_writer_->AddTu(edits, log, &error)) {
     ReportCustomDiag(ctx, clang::DiagnosticsEngine::Error,
                      ctx.getSourceManager().getLocForStartOfFile(
                          ctx.getSourceManager().getMainFileID()),
@@ -1051,9 +1049,9 @@ void ProgramBuilder::RewriteTreeTu(
         << error;
     return;
   }
-  for (const auto& [path, buffer] : session.buffers()) {
-    (void)buffer;
-    ReportLeakedAttrs(tree_writer_->Rendered(path), path, ctx, reported_leaks_);
+  for (const auto& file : edits.buffers()) {
+    ReportLeakedAttrs(tree_writer_->Rendered(file.first), file.first, ctx,
+                      reported_leaks_);
   }
 }
 

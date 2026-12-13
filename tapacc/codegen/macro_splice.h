@@ -23,7 +23,7 @@ namespace tapa::cc {
 
 // Selective macro expansion: a rewrite edit anchored
 // inside a macro expansion is composed into token slots on the OUTERMOST
-// spelled invocation that owns it; at session end that invocation's spelled
+// spelled invocation that owns it. At the end of the rewrite, its spelled
 // range is replaced once by the rendered expansion, so invocations holding
 // no rewrite stay spelled and neighbors on the same line are untouched.
 
@@ -140,7 +140,7 @@ class MacroSplices {
   MacroSplices Scratch() const { return MacroSplices(input_); }
 
   // The splices carrying edits, in invocation source order.
-  std::vector<ExpansionSplice*> Edited();
+  std::vector<const ExpansionSplice*> Edited() const;
 
  private:
   struct Input {
@@ -152,7 +152,7 @@ class MacroSplices {
   explicit MacroSplices(std::shared_ptr<const Input> input)
       : input_(std::move(input)) {}
   std::shared_ptr<const Input> input_;
-  std::map<clang::SourceLocation, std::unique_ptr<ExpansionSplice>> splices_;
+  std::map<clang::SourceLocation, ExpansionSplice> splices_;
 };
 
 }  // namespace tapa::cc

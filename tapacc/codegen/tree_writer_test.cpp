@@ -87,12 +87,13 @@ std::vector<IncludeDirective> ParseInto(
     const FileContentMappings& virtual_files, bool* parsed) {
   std::vector<IncludeDirective> log;
   bool absorbed = false;
-  *parsed = ParseTree(code, main_file, args, virtual_files, log,
-                      [&](clang::ASTContext& ctx) {
-                        std::string error;
-                        absorbed = writer->AddTu(ctx, log, &error);
-                        ASSERT_TRUE(absorbed) << error;
-                      });
+  *parsed = ParseTree(
+      code, main_file, args, virtual_files, log, [&](clang::ASTContext& ctx) {
+        std::string error;
+        EditSink edits(ctx, MirrorFiles(ctx, writer->main_files(), log));
+        absorbed = writer->AddTu(edits, log, &error);
+        ASSERT_TRUE(absorbed) << error;
+      });
   EXPECT_TRUE(*parsed);
   EXPECT_TRUE(absorbed);
   return log;
@@ -352,7 +353,7 @@ TEST(TreeFileBuffer, MultiLineReplacementResnapsWithLineMarker) {
   ASSERT_NE(ast, nullptr);
   clang::SourceManager& sm = ast->getSourceManager();
   clang::Rewriter rewriter(sm, ast->getLangOpts());
-  TreeFileBuffer buffer(sm, rewriter, sm.getMainFileID(), "/src/main.cpp");
+  TreeFileBuffer buffer(rewriter, {sm.getMainFileID()}, "/src/main.cpp");
 
   // Replace f's 3-line definition with a 4-line one (+1 line): the edit
   // itself shifts `int two;` down, so a marker must pin it back to line 5.
@@ -390,7 +391,7 @@ static_assert(__builtin_strcmp(__FILE__, "logical.cpp") == 0);
   ASSERT_NE(ast, nullptr);
   clang::SourceManager& sm = ast->getSourceManager();
   clang::Rewriter rewriter(sm, ast->getLangOpts());
-  TreeFileBuffer buffer(sm, rewriter, sm.getMainFileID(), "/src/main.cpp");
+  TreeFileBuffer buffer(rewriter, {sm.getMainFileID()}, "/src/main.cpp");
 
   const std::string body = "void f() {\n  one = 1;\n}";
   const size_t offset = std::string(code).find(body);
@@ -429,8 +430,9 @@ TEST(TreeFileBuffer, ForeignInsertionAtMarkerOffsetDoesNotGlueTheMarker) {
       kLinesCode, std::vector<std::string>{"-std=c++17"}, "main.cpp");
   ASSERT_NE(ast, nullptr);
   clang::SourceManager& sm = ast->getSourceManager();
-  clang::Rewriter rewriter(sm, ast->getLangOpts());
-  TreeFileBuffer buffer(sm, rewriter, sm.getMainFileID(), "/src/main.cpp");
+  EditSink edits(ast->getASTContext(),
+                 {{"/src/main.cpp", {sm.getMainFileID()}}});
+  auto& buffer = *edits.BufferForPath("/src/main.cpp");
 
   const std::string body = "void f() {\n  one = 1;\n}";
   const size_t offset = std::string(kLinesCode).find(body);
@@ -439,14 +441,13 @@ TEST(TreeFileBuffer, ForeignInsertionAtMarkerOffsetDoesNotGlueTheMarker) {
       sm.getLocForStartOfFile(sm.getMainFileID()).getLocWithOffset(offset);
   const clang::SourceLocation last_token =
       begin.getLocWithOffset(body.size() - 1);
-  ASSERT_TRUE(buffer.InsertGuardOpening(clang::SourceRange(begin, last_token),
-                                        "#ifdef TAPA_TASK_DEF_F\n") &&
-              buffer.InsertGuardClosing(clang::SourceRange(begin, last_token),
-                                        "#else\nvoid f();\n#endif\n"));
+  ASSERT_FALSE(edits.InsertTextAfter(begin, "#ifdef TAPA_TASK_DEF_F\n"));
+  ASSERT_FALSE(
+      edits.InsertTextAfterToken(last_token, "#else\nvoid f();\n#endif\n"));
   // The foreign insertion: an attribute at the next declaration's begin —
   // the exact offset the guard's closing marker also targets.
   const clang::SourceLocation helper = begin.getLocWithOffset(body.size() + 2);
-  rewriter.InsertTextBefore(helper, " __attribute__((noinline)) ");
+  ASSERT_FALSE(edits.InsertTextBefore(helper, " __attribute__((noinline)) "));
 
   const std::string rendered = buffer.Render();
   // No line may contain non-directive text ahead of `#line`.
@@ -463,23 +464,22 @@ TEST(TreeFileBuffer, ForeignInsertionAtMarkerOffsetDoesNotGlueTheMarker) {
   EXPECT_NE(rendered.find("__attribute__((noinline))"), std::string::npos);
 }
 
-TEST(TreeSession, DeclEditSinkResnapsInsideTheFile) {
+TEST(EditSink, DeclEditsResnapInsideTheFile) {
   auto ast = clang::tooling::buildASTFromCodeWithArgs(
       kLinesCode, std::vector<std::string>{"-std=c++17"}, "main.cpp");
   ASSERT_NE(ast, nullptr);
   clang::SourceManager& sm = ast->getSourceManager();
-  TreeSession session(ast->getASTContext(), /*log=*/{}, {"main.cpp"},
-                      /*tokens=*/nullptr);
-  session.edits().Describe("function 'f'");
+  EditSink edits(ast->getASTContext(),
+                 MirrorFiles(ast->getASTContext(), {"main.cpp"}, {}));
+  edits.Describe("function 'f'");
 
   const size_t brace_offset = std::string(kLinesCode).find("void f() {") + 9;
   const clang::SourceLocation brace =
       sm.getLocForStartOfFile(sm.getMainFileID())
           .getLocWithOffset(brace_offset);
-  ASSERT_FALSE(
-      session.edits().InsertTextAfterToken(brace, "\n  int inserted;"));
+  ASSERT_FALSE(edits.InsertTextAfterToken(brace, "\n  int inserted;"));
 
-  TreeFileBuffer* const buffer = session.BufferForPath("main.cpp");
+  TreeFileBuffer* const buffer = edits.BufferForPath("main.cpp");
   ASSERT_NE(buffer, nullptr);
   EXPECT_EQ(buffer->Render(),
             "#line 1 \"main.cpp\"\n"
@@ -496,7 +496,6 @@ TEST(TreeSession, DeclEditSinkResnapsInsideTheFile) {
 
   // A later replacement consumes changes to the last token, preserving
   // insertions at both ends, even when the replacement changes length.
-  auto& edits = session.edits();
   const auto begin =
       RangeOf(sm, std::string(kLinesCode).find("one = 1"), 7).getBegin();
   const clang::SourceRange assignment(begin, begin.getLocWithOffset(6));
@@ -514,8 +513,9 @@ TEST(TreeFileBuffer, GuardWrappingResnapsBothHalves) {
       kLinesCode, std::vector<std::string>{"-std=c++17"}, "main.cpp");
   ASSERT_NE(ast, nullptr);
   clang::SourceManager& sm = ast->getSourceManager();
-  clang::Rewriter rewriter(sm, ast->getLangOpts());
-  TreeFileBuffer buffer(sm, rewriter, sm.getMainFileID(), "/src/main.cpp");
+  EditSink edits(ast->getASTContext(),
+                 {{"/src/main.cpp", {sm.getMainFileID()}}});
+  auto& buffer = *edits.BufferForPath("/src/main.cpp");
 
   const std::string body = "void f() {\n  one = 1;\n}";
   const size_t offset = std::string(kLinesCode).find(body);
@@ -523,13 +523,12 @@ TEST(TreeFileBuffer, GuardWrappingResnapsBothHalves) {
   const clang::SourceLocation begin =
       sm.getLocForStartOfFile(sm.getMainFileID()).getLocWithOffset(offset);
   // A SourceRange end names the START of the last token (the closing
-  // brace), the way AST ranges do; InsertGuardClosing extends past it itself.
+  // brace), the way AST ranges do; InsertTextAfterToken extends past it itself.
   const clang::SourceLocation last_token =
       begin.getLocWithOffset(body.size() - 1);
-  ASSERT_TRUE(buffer.InsertGuardOpening(clang::SourceRange(begin, last_token),
-                                        "#ifdef TAPA_TASK_DEF_F\n") &&
-              buffer.InsertGuardClosing(clang::SourceRange(begin, last_token),
-                                        "\n#else\nvoid f();\n#endif\n"));
+  ASSERT_FALSE(edits.InsertTextAfter(begin, "#ifdef TAPA_TASK_DEF_F\n"));
+  ASSERT_FALSE(
+      edits.InsertTextAfterToken(last_token, "\n#else\nvoid f();\n#endif\n"));
   // The closing text ends the `}` line; the original newline that
   // followed it then reads as a blank line before the marker (still
   // logically line 4), and `int two;` re-snaps to its original line 5.
@@ -561,7 +560,7 @@ TEST(TreeFileBuffer, LaterEditEarlierInTheFileStillResnaps) {
   ASSERT_NE(ast, nullptr);
   clang::SourceManager& sm = ast->getSourceManager();
   clang::Rewriter rewriter(sm, ast->getLangOpts());
-  TreeFileBuffer buffer(sm, rewriter, sm.getMainFileID(), "/src/main.cpp");
+  TreeFileBuffer buffer(rewriter, {sm.getMainFileID()}, "/src/main.cpp");
 
   // Edit the later region first, then the earlier one: both markers are
   // computed in original coordinates, so each pins the text that follows
@@ -594,7 +593,7 @@ TEST(TreeFileBuffer, LineCountPreservingEditsEmitNoMarker) {
   ASSERT_NE(ast, nullptr);
   clang::SourceManager& sm = ast->getSourceManager();
   clang::Rewriter rewriter(sm, ast->getLangOpts());
-  TreeFileBuffer buffer(sm, rewriter, sm.getMainFileID(), "/src/main.cpp");
+  TreeFileBuffer buffer(rewriter, {sm.getMainFileID()}, "/src/main.cpp");
 
   const size_t offset = std::string(kLinesCode).find("one = 1");
   ASSERT_NE(offset, std::string::npos);
@@ -614,7 +613,7 @@ TEST(TreeFileBuffer, UneditedBuffersRenderByteIdentical) {
   ASSERT_NE(ast, nullptr);
   clang::SourceManager& sm = ast->getSourceManager();
   clang::Rewriter rewriter(sm, ast->getLangOpts());
-  TreeFileBuffer buffer(sm, rewriter, sm.getMainFileID(), "/src/main.cpp");
+  TreeFileBuffer buffer(rewriter, {sm.getMainFileID()}, "/src/main.cpp");
   EXPECT_EQ(buffer.Render(), kLinesCode);
 }
 
@@ -737,7 +736,7 @@ TEST(TreeWriter, IdenticalInputsProduceIdenticalTrees) {
 // ── multi-TU ownership ────────────────────────────────────────────────────
 
 // Parses one TU, rewrites the shared header's helper name through the
-// session's edit sink (the surface the decl-rewrite rules write through),
+// same edit sink as the declaration rewrite rules,
 // then absorbs the TU: the shape of one tree-mode rewrite pass, with the
 // replacement standing for whatever the real rewrites compute per TU.
 bool AbsorbRenamingTu(TreeWriter* writer, const std::string& code,
@@ -753,16 +752,14 @@ bool AbsorbRenamingTu(TreeWriter* writer, const std::string& code,
                                  ->lookup(&ctx.Idents.get("shared"))
                                  .find_first<clang::FunctionDecl>();
         ASSERT_NE(helper, nullptr) << "shared.h must define 'shared'";
-        TreeSession session(ctx, log,
-                            {"/proj/src/a.cpp", "/proj/src/sub/b.cpp"},
-                            /*tokens=*/nullptr);
-        session.edits().Describe("helper 'shared'");
-        if (session.edits().ReplaceText(
-                helper->getLocation(), helper->getName().size(), replacement)) {
+        EditSink edits(ctx, MirrorFiles(ctx, writer->main_files(), log));
+        edits.Describe("helper 'shared'");
+        if (edits.ReplaceText(helper->getLocation(), helper->getName().size(),
+                              replacement)) {
           *error = "the test edit was rejected";
           return;
         }
-        absorbed = writer->AddTu(ctx, std::move(log), session, error);
+        absorbed = writer->AddTu(edits, log, error);
       });
   return parsed && absorbed;
 }

@@ -1,9 +1,9 @@
 #ifndef TAPA_CODEGEN_EDIT_SINK_H_
 #define TAPA_CODEGEN_EDIT_SINK_H_
 
-#include <functional>
 #include <map>
 #include <optional>
+#include <set>
 #include <string>
 #include <utility>
 #include <vector>
@@ -19,49 +19,87 @@
 
 namespace tapa::cc {
 
-// Apply one file edit, keeping insertions at both boundaries and consuming
-// edits inside. Return the original number of bytes for line bookkeeping,
-// or nullopt when the edit cannot be applied.
-std::optional<unsigned> ReplaceFileRange(clang::Rewriter& rewriter,
-                                         clang::CharSourceRange range,
-                                         llvm::StringRef text);
+// One mirrored file under rewrite: its original bytes plus edits, with
+// `#line` bookkeeping keeping diagnostics pointed at the original file.
+// Every edit that changes the line count is followed by a `#line` marker
+// re-snapping the following text to its original presumed identity (or its
+// canonical physical identity when no user #line directive remaps it).
+// Markers are computed in original-file coordinates: each line-count change
+// re-snaps immediately, so a later edit's marker is correct no matter how
+// many earlier edits shifted the text physically.
+class TreeFileBuffer {
+ public:
+  TreeFileBuffer(clang::Rewriter& rewriter, std::set<clang::FileID> files,
+                 std::string abs_path)
+      : sm_(rewriter.getSourceMgr()),
+        rewriter_(rewriter),
+        files_(std::move(files)),
+        abs_path_(std::move(abs_path)) {}
 
-// The edit surface every decl-rewrite rule writes through: the exact
-// clang::Rewriter calls the rules make, behind one type. The caller
-// registers one tracker per mirrored file, so every edit gets `#line`
-// re-snap bookkeeping, while a rewrite outside the mirror is a hard
-// diagnostic. A macro-owned edit never reaches the Rewriter: it composes
-// into token slots on the outermost spelled invocation owning it
-// (MacroSplices) and the invocation is spliced once at session end.
-//
-// Return-value convention, stated once: the mutation methods return true
-// when the edit was REJECTED (the clang::Rewriter convention), while
-// CanRewrite returns true when a range can anchor an edit. TreeSession's
-// guard helpers invert back to true-on-success, as their callers read
-// them.
+  const std::set<clang::FileID>& files() const { return files_; }
+
+  // Replaces the character range with `text`. False when the Rewriter
+  // rejects the edit (macro locations are not rewritable).
+  bool ReplaceWithLineResnap(clang::CharSourceRange range,
+                             llvm::StringRef text);
+
+  // Keep subsequent user text at its original presumed location.
+  bool ResnapAfterEdit(clang::SourceLocation begin, unsigned length,
+                       llvm::StringRef text);
+
+  // The composed form of a pure insertion: text TAPA inserts (guards,
+  // interface preambles, stubs, wrappers) carries lines the original file
+  // does not have, so a multi-line insertion is prefixed with a marker
+  // adopting the synthetic identity `tapa:<original path>` at the anchor's
+  // original presumed line. Diagnostics inside the inserted span then name
+  // the file and construct it belongs to while saying the text is TAPA's; the
+  // trailing re-snap restores the original identity for the text that
+  // follows. Insertions without a newline (an attribute prefix decorating
+  // one original line) pass through unchanged.
+  std::string SyntheticLead(clang::SourceLocation begin,
+                            llvm::StringRef text) const;
+
+  // The whole file: original bytes when unedited, else the rewritten text.
+  std::string Render() const { return Render(nullptr).value(); }
+  std::optional<std::string> Render(std::string* error) const;
+
+ private:
+  clang::SourceManager& sm_;
+  clang::Rewriter& rewriter_;
+  std::set<clang::FileID> files_;
+  // Original offsets of the edits to merge in a repeatedly entered file.
+  struct Edit {
+    unsigned begin, end;
+    clang::FileID file;
+  };
+  std::vector<Edit> edits_;
+  std::string abs_path_;
+  bool had_edits_ = false;
+};
+
+using MirroredFiles = std::map<std::string, std::set<clang::FileID>>;
+
+// One translation unit shares a Rewriter, one buffer per mirrored source
+// and one splice per edited macro invocation. Like clang::Rewriter,
+// mutation methods return true on failure.
 class EditSink {
  public:
-  using Resnap =
-      std::function<bool(clang::SourceLocation, unsigned, llvm::StringRef)>;
-  // Maps an insertion anchor and its text to the bytes actually inserted.
-  using Lead =
-      std::function<std::string(clang::SourceLocation, llvm::StringRef)>;
+  EditSink(clang::ASTContext& ctx, MirroredFiles files,
+           const clang::syntax::TokenBuffer* tokens = nullptr,
+           std::vector<ExpansionPragma> pragmas = {});
+  // A backend variant shares the recording but has independent edits.
+  // The final replacement supplies its line markers.
+  EditSink(const EditSink& original, clang::FileID file);
+  EditSink(const EditSink&) = delete;
+  EditSink& operator=(const EditSink&) = delete;
 
-  // Rejected edits report through `ctx`; call TrackFile for every mirrored
-  // FileID before applying rewrite rules.
-  explicit EditSink(clang::ASTContext& ctx, clang::Rewriter& rewriter);
+  TreeFileBuffer* BufferForPath(const std::string& path);
+  TreeFileBuffer* BufferForLocation(clang::SourceLocation loc);
+  const auto& buffers() const { return buffers_; }
+  void FlushMacroSplices();
 
-  void TrackFile(clang::FileID file, Resnap resnap);
-  // Installs the composition every pure insertion passes through (the
-  // session's buffers prefix multi-line tool text with its synthetic
-  // `tapa:` line identity; see TreeFileBuffer::SyntheticLead).
-  void ComposeInsertions(Lead compose) { lead_ = std::move(compose); }
-  // Installs the splice queue for macro-owned edits (requires a recorded
-  // token stream).
-  void RouteMacroEdits(MacroSplices* splices) { splices_ = splices; }
   void Describe(std::string construct) { construct_ = std::move(construct); }
   bool CanRewrite(clang::SourceRange range);
-  bool CanRewrite(clang::CharSourceRange range);
 
   bool ReplaceText(clang::SourceRange range, llvm::StringRef text) {
     return Replace(clang::CharSourceRange::getTokenRange(range), text);
@@ -97,21 +135,14 @@ class EditSink {
   const clang::LangOptions& getLangOpts() const;
 
  private:
-  bool CanEdit(clang::SourceLocation begin, clang::SourceLocation end);
   // A file location names a mirrored file (reports once when it does not).
   bool Mirrored(clang::SourceLocation loc);
   // The splice a macro-owned location composes into; nullptr after
   // reporting the precise reason.
   ExpansionSplice* MacroSide(clang::SourceLocation loc);
-  // The one splice an edit over [begin, end] composes into: the whole
-  // range in one invocation, spelled in a mirrored file.
-  ExpansionSplice* MacroHome(clang::SourceLocation begin,
-                             clang::SourceLocation end);
   void ReportSpliceReject(clang::SourceLocation loc, llvm::StringRef why);
   bool Replace(clang::CharSourceRange range, llvm::StringRef text);
   bool Insert(clang::SourceLocation loc, llvm::StringRef text, bool after);
-  // Routes one macro-owned edit through MacroHome; reports and returns
-  // true (rejected) when the splice cannot compose it.
   template <typename F>
   bool ViaSplice(clang::SourceLocation begin, clang::SourceLocation end,
                  F&& apply);
@@ -119,11 +150,13 @@ class EditSink {
               llvm::StringRef text, bool rejected);
 
   clang::ASTContext& ctx_;
-  clang::Rewriter& rewriter_;
-  MacroSplices* splices_ = nullptr;
-  std::map<clang::FileID, Resnap> resnaps_;
+  clang::Rewriter rewriter_;
+  std::optional<MacroSplices> splices_;
+  std::map<std::string, TreeFileBuffer> buffers_;
+  // All inclusions of a mirrored file point to the same buffer. A scratch
+  // variant tracks its one allowed FileID without emitting line markers.
+  std::map<clang::FileID, TreeFileBuffer*> buffers_by_file_;
   std::map<clang::FileID, std::vector<clang::syntax::Token>> unrecorded_;
-  Lead lead_;
   std::string construct_ = "source construct";
 };
 

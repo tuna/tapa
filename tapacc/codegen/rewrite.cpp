@@ -1,7 +1,6 @@
 #include "rewrite.h"
 
 #include <map>
-#include <optional>
 #include <set>
 #include <string>
 #include <utility>
@@ -25,7 +24,6 @@
 #include "emit.h"
 #include "ignore.h"
 #include "macro_splice.h"
-#include "tree_writer.h"
 #include "wrapper.h"
 #include "xilinx.h"
 
@@ -294,13 +292,13 @@ struct SkippedAttr {
 };
 
 std::vector<SkippedAttr> StripSkippedAttrs(
-    const std::vector<clang::SourceRange>& skipped, TreeSession& session) {
+    const std::vector<clang::SourceRange>& skipped, EditSink& edits) {
   std::vector<SkippedAttr> attrs;
-  auto& ctx = session.edits().getASTContext();
+  auto& ctx = edits.getASTContext();
   const clang::SourceManager& sm = ctx.getSourceManager();
   for (const auto& range : skipped) {
     const auto begin = range.getBegin();
-    const auto* buffer = session.BufferForLocation(begin);
+    const auto* buffer = edits.BufferForLocation(begin);
     if (!buffer) continue;
     const auto code = clang::Lexer::getSourceText(
         clang::CharSourceRange::getCharRange(range), sm, ctx.getLangOpts());
@@ -342,7 +340,7 @@ std::vector<SkippedAttr> StripSkippedAttrs(
                        .str();
           }
           attrs.push_back({at, end - open, std::move(kept)});
-          attrs.back().Apply(session.edits());
+          attrs.back().Apply(edits);
         });
   }
   return attrs;
@@ -447,23 +445,15 @@ std::string GuardClosing(const std::string& fallback) {
 }
 
 template <typename Variants, typename Rewrite>
-void GuardVariants(TreeSession& session, const std::vector<SkippedAttr>& attrs,
+void GuardVariants(EditSink& edits, const std::vector<SkippedAttr>& attrs,
                    clang::SourceRange definition, const Variants& variants,
                    const Rewrite& rewrite, const TaskDecl* task = nullptr) {
-  auto& edits = session.edits();
   // Rewrite the entire spelled range once, including a macro spelling the
   // body. Each variant and the stub compose their own edits independently.
   const auto& sm = edits.getSourceMgr();
   const auto source = sm.getExpansionRange(definition);
   const auto render = [&](const auto& apply) {
-    clang::Rewriter rewriter(edits.getSourceMgr(), edits.getLangOpts());
-    std::optional<MacroSplices> splices;
-    EditSink sink(edits.getASTContext(), rewriter);
-    sink.TrackFile(
-        sm.getFileID(source.getBegin()),
-        [](clang::SourceLocation, unsigned, llvm::StringRef) { return true; });
-    session.ScratchSplices(splices);
-    if (splices) sink.RouteMacroEdits(&*splices);
+    EditSink sink(edits, sm.getFileID(source.getBegin()));
     for (const auto& attr : attrs) {
       if (source.getAsRange().fullyContains(attr.begin)) attr.Apply(sink);
     }
@@ -491,7 +481,7 @@ void GuardVariants(TreeSession& session, const std::vector<SkippedAttr>& attrs,
     guarded += text + "\n";
   }
   guarded += GuardClosing(fallback);
-  if (TreeFileBuffer* buffer = session.BufferForLocation(source.getBegin())) {
+  if (TreeFileBuffer* buffer = edits.BufferForLocation(source.getBegin())) {
     buffer->ReplaceWithLineResnap(source, "\n" + guarded);
   }
 }
@@ -507,11 +497,10 @@ void RewriteHelper(const clang::FunctionDecl* func, const Backend& backend,
 
 }  // namespace
 
-void RewriteTreeFiles(const Program& program, FlowTarget flow,
-                      clang::ASTContext& ctx, TreeSession& session,
+void RewriteTreeFiles(const Program& program, FlowTarget flow, EditSink& edits,
                       const std::vector<clang::SourceRange>& skipped) {
-  const auto attrs = StripSkippedAttrs(skipped, session);
-  EditSink& edits = session.edits();
+  const auto attrs = StripSkippedAttrs(skipped, edits);
+  auto& ctx = edits.getASTContext();
   const XilinxBackend pl(/*is_vitis=*/flow != FlowTarget::kXilinxHls);
   const IgnoreBackend ignore;
   const AieBackend aie;
@@ -568,13 +557,12 @@ void RewriteTreeFiles(const Program& program, FlowTarget flow,
     }
     const auto stub = CaptureStub(model, definition.getBegin(), edits);
     const std::string construct = "definition of task '" + model.name + "'";
-    if (!session.InsertGuardOpening(definition, GuardOpening(defines),
-                                    construct)) {
-      return;
-    }
     edits.Describe(construct);
+    if (!edits.CanRewrite(definition) ||
+        edits.InsertTextAfter(definition.getBegin(), GuardOpening(defines)))
+      return;
     rewrite_task(model, backend, edits);
-    session.InsertGuardClosing(definition, GuardClosing(stub), construct);
+    edits.InsertTextAfterToken(definition.getEnd(), GuardClosing(stub));
   };
 
   // A shared header must render identically even when its including TUs see
@@ -589,7 +577,7 @@ void RewriteTreeFiles(const Program& program, FlowTarget flow,
     const auto definition = DefinitionRange(model.def, edits);
     if (reject_macro_owned_definition(definition, model.name)) return;
     GuardVariants(
-        session, attrs, definition, variants,
+        edits, attrs, definition, variants,
         [&](SynthTarget target, EditSink& sink) {
           model.target = target;
           const auto& backend = backend_for(target);
@@ -686,7 +674,7 @@ void RewriteTreeFiles(const Program& program, FlowTarget flow,
 
   for (const auto& group : mixed_helpers) {
     const auto& funcs = group.second;
-    GuardVariants(session, attrs, DefinitionRange(funcs.front(), edits), guards,
+    GuardVariants(edits, attrs, DefinitionRange(funcs.front(), edits), guards,
                   [&](SynthTarget target, EditSink& sink) {
                     const auto& backend = backend_for(target);
                     for (const auto* func : funcs) {

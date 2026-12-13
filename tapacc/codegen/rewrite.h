@@ -14,7 +14,6 @@
 namespace tapa::cc {
 
 class EditSink;
-class TreeSession;
 
 // Apply the per-decl rewrite rules once across the mirrored files of one
 // TU: each task definition is wrapped in its sanitized guard with an exact
@@ -23,8 +22,7 @@ class TreeSession;
 // Strip TAPA attributes the preprocessor skips before any definition is
 // copied or replaced. Each skipped attribute takes no effect and gets a
 // remark, even when another compiler activates the branch.
-void RewriteTreeFiles(const Program& program, FlowTarget flow,
-                      clang::ASTContext& ctx, TreeSession& session,
+void RewriteTreeFiles(const Program& program, FlowTarget flow, EditSink& edits,
                       const std::vector<clang::SourceRange>& skipped = {});
 
 // Reports any lowered attribute text left in one final emitted file. The

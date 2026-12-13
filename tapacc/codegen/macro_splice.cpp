@@ -261,10 +261,9 @@ ExpansionSplice* MacroSplices::SpliceFor(clang::SourceLocation loc,
   const auto invocation = OutermostInvocation(sm, loc);
   const clang::SourceLocation key = invocation.getBegin();
   const auto it = splices_.find(key);
-  if (it != splices_.end()) return it->second.get();
-  auto splice = std::make_unique<ExpansionSplice>(
-      sm, invocation, ExpansionOf(tokens, sm, invocation));
-  if (splice->tokens().empty()) {
+  if (it != splices_.end()) return &it->second;
+  ExpansionSplice splice(sm, invocation, ExpansionOf(tokens, sm, invocation));
+  if (splice.tokens().empty()) {
     *why = "the token stream records no expansion for its invocation";
     return nullptr;
   }
@@ -276,18 +275,15 @@ ExpansionSplice* MacroSplices::SpliceFor(clang::SourceLocation loc,
           "cannot reproduce";
       return nullptr;
     }
-    splice->KeepPragma(pragma.loc, *pragma.text);
+    splice.KeepPragma(pragma.loc, *pragma.text);
   }
-  ExpansionSplice* const raw = splice.get();
-  splices_.emplace(key, std::move(splice));
-  return raw;
+  return &splices_.emplace(key, std::move(splice)).first->second;
 }
 
-std::vector<ExpansionSplice*> MacroSplices::Edited() {
-  std::vector<ExpansionSplice*> edited;
-  for (auto& [key, splice] : splices_) {
-    (void)key;
-    if (splice->has_edits()) edited.push_back(splice.get());
+std::vector<const ExpansionSplice*> MacroSplices::Edited() const {
+  std::vector<const ExpansionSplice*> edited;
+  for (const auto& entry : splices_) {
+    if (entry.second.has_edits()) edited.push_back(&entry.second);
   }
   return edited;
 }

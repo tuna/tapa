@@ -106,7 +106,8 @@ class ProgramBuilder {
   // `skipped` lists the ranges the preprocessor skipped in this TU, and
   // `pragmas` the `_Pragma` operators its macro expansions carry, which a
   // splice must keep.
-  void RewriteTreeTu(clang::ASTContext& ctx, std::vector<IncludeDirective> log,
+  void RewriteTreeTu(clang::ASTContext& ctx,
+                     const std::vector<IncludeDirective>& log,
                      const clang::syntax::TokenBuffer* tokens,
                      const std::vector<clang::SourceRange>& skipped,
                      const std::vector<ExpansionPragma>& pragmas);
@@ -227,8 +228,6 @@ class ProgramBuilder {
   std::map<std::string, const clang::FunctionDecl*> ScanFunctions(
       FunctionNames& names, std::vector<const clang::FunctionDecl*> funcs,
       std::optional<int> index_tu = std::nullopt);
-  std::set<clang::FileID> TreeFiles(
-      clang::ASTContext& ctx, const std::vector<IncludeDirective>& log) const;
   // Bind signatures only to declarations visible in this translation unit.
   Program ViewFor(FunctionNames& names, const std::set<clang::FileID>& files);
   bool FillOwnedTasks(int tu, Program& view, FunctionNames& names);

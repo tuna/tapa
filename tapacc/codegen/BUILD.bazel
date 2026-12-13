@@ -80,6 +80,7 @@ cc_library(
         "//tapacc/frontend:diag",
         CLANG_TOOLING,
         "@tapa-llvm-project//clang:tooling_syntax",
+        "@tapa-llvm-project//llvm:Support",
     ],
 )
 
@@ -196,7 +197,6 @@ cc_library(
         ":emit",
         ":ignore",
         ":macro_splice",
-        ":tree_writer",
         ":wrapper",
         ":xilinx",
         "//tapacc/frontend:build_program",

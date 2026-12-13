@@ -226,8 +226,7 @@ void Task(Fifo& fifo) {
         const auto* loop = MacroStatements(ctx).loop;
         if (loop == nullptr) return false;
         ctx.getDiagnostics().setClient(&diags, /*ShouldOwnClient=*/false);
-        TreeSession session(ctx, {}, {}, &tokens);
-        EditSink& edits = session.edits();
+        EditSink edits(ctx, MirrorFiles(ctx, {}, {}), &tokens);
         edits.Describe("loop condition");
         const clang::Expr* cond = loop->getCond();
         EXPECT_FALSE(edits.ReplaceText(cond->getSourceRange(), "a"));

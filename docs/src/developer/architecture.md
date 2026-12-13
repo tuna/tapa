@@ -170,6 +170,13 @@ The task definition supplies the names. Each translation unit binds
 the signature to its own Clang declarations for rewriting. The retained
 graph owns the generated AI Engine movers and holds no AST pointers.
 
+Each translation unit rewrites one buffer per mirrored source path.
+Repeated inclusions can contribute disjoint edits. Overlapping edits
+must agree, and all translation units that share a header must produce
+identical bytes. Backend variants share the recorded macro tokens but
+compose their edits independently. Generated `#line` directives preserve
+user locations and identify inserted lines with a `tapa:` prefix.
+
 In the graph, `mmaps<T, N>` expands into `N` individually named memory
 ports. Stream arrays and `hmap` each keep one port with a channel count.
 Port names must be unique within a task because each invocation binds

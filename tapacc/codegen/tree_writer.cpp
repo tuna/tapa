@@ -1,16 +1,12 @@
 #include "tree_writer.h"
 
-#include <algorithm>
 #include <array>
 #include <cassert>
 #include <set>
 #include <utility>
 
 #include "clang/AST/ASTContext.h"
-#include "clang/Basic/LangOptions.h"
 #include "clang/Basic/SourceManager.h"
-#include "clang/Lex/Lexer.h"
-#include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/SmallString.h"
 #include "llvm/ADT/StringRef.h"
 #include "llvm/Support/FileSystem.h"
@@ -94,9 +90,9 @@ void IncludeRecorder::InclusionDirective(
   if (pending_ == log_->size()) log_->push_back(std::move(record));
 }
 
-std::map<std::string, std::set<clang::FileID>> MirrorFiles(
-    clang::ASTContext& ctx, const std::vector<std::string>& main_files,
-    const std::vector<IncludeDirective>& log) {
+MirroredFiles MirrorFiles(clang::ASTContext& ctx,
+                          const std::vector<std::string>& main_files,
+                          const std::vector<IncludeDirective>& log) {
   clang::SourceManager& sm = ctx.getSourceManager();
   // Both frontend passes use this predicate so indexing and tree
   // materialization agree about whether a source file is user code.
@@ -106,7 +102,7 @@ std::map<std::string, std::set<clang::FileID>> MirrorFiles(
       mirrored.insert(record.resolved);
     }
   }
-  std::map<std::string, std::set<clang::FileID>> files;
+  MirroredFiles files;
   if (const auto main = sm.getFileEntryRefForID(sm.getMainFileID()))
     files[CanonicalPath(main->getName())].insert(sm.getMainFileID());
   for (const auto& record : log) {
@@ -213,292 +209,6 @@ const std::string* TreeLayout::KeyOf(llvm::StringRef abs_path) const {
                                                             : nullptr;
 }
 
-// ── Per-file buffer with #line re-snap ────────────────────────────────────
-
-namespace {
-
-// Writes the identity of original text at `loc`. In an ordinary file the
-// mirror keeps using its canonical physical path. If a user #line directive
-// remaps either component, the presumed identity is authoritative so the
-// generated marker preserves both __FILE__ and __LINE__.
-void WriteOriginalLineIdentity(llvm::raw_ostream& os,
-                               const clang::SourceManager& sm,
-                               clang::SourceLocation loc,
-                               const std::string& physical_path) {
-  const clang::PresumedLoc presumed = sm.getPresumedLoc(loc);
-  const clang::PresumedLoc physical =
-      sm.getPresumedLoc(loc, /*UseLineDirectives=*/false);
-  const bool remapped =
-      presumed.isValid() &&
-      (!physical.isValid() || presumed.getLine() != physical.getLine() ||
-       llvm::StringRef(presumed.getFilename()) != physical.getFilename());
-  if (remapped) {
-    os << presumed.getLine() << " \"" << presumed.getFilename() << "\"";
-    return;
-  }
-  os << (presumed.isValid() ? presumed.getLine()
-                            : sm.getSpellingLineNumber(loc))
-     << " \"" << physical_path << "\"";
-}
-
-}  // namespace
-
-TreeFileBuffer::TreeFileBuffer(clang::SourceManager& sm,
-                               clang::Rewriter& rewriter, clang::FileID file,
-                               std::string abs_path)
-    : TreeFileBuffer(sm, rewriter, std::set<clang::FileID>{file},
-                     std::move(abs_path)) {}
-
-TreeFileBuffer::TreeFileBuffer(clang::SourceManager& sm,
-                               clang::Rewriter& rewriter,
-                               std::set<clang::FileID> files,
-                               std::string abs_path)
-    : sm_(sm),
-      rewriter_(rewriter),
-      files_(std::move(files)),
-      abs_path_(std::move(abs_path)) {}
-
-bool TreeFileBuffer::ReplaceWithLineResnap(clang::CharSourceRange range,
-                                           llvm::StringRef text) {
-  const auto begin = range.getBegin();
-  if (!begin.isFileID() || !files_.count(sm_.getFileID(begin))) return false;
-  const auto composed = range.isCharRange() && begin == range.getEnd()
-                            ? SyntheticLead(begin, text)
-                            : text.str();
-  const auto length = ReplaceFileRange(rewriter_, range, composed);
-  return length && ResnapAfterEdit(begin, *length, composed);
-}
-
-bool TreeFileBuffer::InsertGuardOpening(clang::SourceRange range,
-                                        llvm::StringRef opening) {
-  return ReplaceWithLineResnap(
-      clang::CharSourceRange::getCharRange(range.getBegin(), range.getBegin()),
-      opening);
-}
-
-bool TreeFileBuffer::InsertGuardClosing(clang::SourceRange range,
-                                        llvm::StringRef closing) {
-  const clang::SourceLocation after_last_token =
-      clang::Lexer::getLocForEndOfToken(range.getEnd(), 0, sm_,
-                                        rewriter_.getLangOpts());
-  return ReplaceWithLineResnap(
-      clang::CharSourceRange::getCharRange(after_last_token, after_last_token),
-      closing);
-}
-
-std::string TreeFileBuffer::SyntheticLead(clang::SourceLocation begin,
-                                          llvm::StringRef text) const {
-  if (!begin.isFileID() || text.empty() || !text.contains('\n')) {
-    return text.str();
-  }
-  // The leading newline keeps the marker on its own line whatever precedes
-  // the anchor; the trailing one ends it. The anchor's presumed line names
-  // the same user construct even when a #line directive remapped it.
-  const clang::PresumedLoc presumed = sm_.getPresumedLoc(begin);
-  const unsigned line = presumed.isValid() ? presumed.getLine()
-                                           : sm_.getSpellingLineNumber(begin);
-  return "\n#line " + std::to_string(line) + " \"tapa:" + abs_path_ + "\"\n" +
-         text.str();
-}
-
-bool TreeFileBuffer::ResnapAfterEdit(clang::SourceLocation begin,
-                                     unsigned length, llvm::StringRef text) {
-  if (!begin.isFileID() || !files_.count(sm_.getFileID(begin))) return false;
-  const auto file = sm_.getFileID(begin);
-  const llvm::StringRef original = sm_.getBufferData(file);
-  const unsigned begin_offset = sm_.getFileOffset(begin);
-  const unsigned end_offset = begin_offset + length;
-  const unsigned old_lines =
-      llvm::count(original.substr(begin_offset, length), '\n');
-  had_edits_ = true;
-  if (files_.size() > 1) edits_.push_back({begin_offset, end_offset, file});
-  if (old_lines == llvm::count(text, '\n')) return true;  // count preserved
-
-  // The marker must start its own line and pin the line number of the
-  // original character that follows the edit, in original coordinates
-  // (every line-count change re-snaps immediately, so original numbering
-  // stays the truth no matter what earlier edits did physically).
-  const llvm::StringRef rest = original.substr(
-      std::min(end_offset, static_cast<unsigned>(original.size())));
-  if (rest.empty()) return true;  // nothing follows the edit
-  unsigned marker_offset = end_offset;
-  if (rest.front() == '\n') {
-    // The edit ends exactly at a line boundary: pin the NEXT line from its
-    // own start (the unchanged newline already terminates the last written
-    // line).
-    if (rest.size() == 1) return true;  // only the final newline follows
-    marker_offset = end_offset + 1;
-  }
-  const clang::SourceLocation at =
-      sm_.getLocForStartOfFile(file).getLocWithOffset(marker_offset);
-  if (files_.size() > 1) edits_.push_back({marker_offset, marker_offset, file});
-  std::string marker;
-  llvm::raw_string_ostream os(marker);
-  // The marker always starts its own line, unconditionally: another edit
-  // recorded at the same offset (a helper's inline attribute, a guard edge)
-  // can be emitted ahead of it, and a `#line` directive glued to prior
-  // text is a syntax error. A leading blank line is legal and harmless;
-  // pins are absolute.
-  os << (begin_offset > 0 ? "\n" : "") << "#line ";
-  WriteOriginalLineIdentity(os, sm_, at, abs_path_);
-  os << "\n";
-  // InsertTextAfter, not Before: an edit at the same offset (a pure
-  // insertion's own marker) must land after the inserted text, and
-  // RewriteBuffer maps equal offsets through that flag.
-  rewriter_.InsertTextAfter(at, marker);
-  return true;
-}
-
-std::optional<std::string> TreeFileBuffer::Render(std::string* error) {
-  // Untouched files are byte-identical copies of the original. An edited
-  // file opens by adopting the original physical identity (`#line 1
-  // "<abs>"`), so diagnostics and `__FILE__` in its untouched head cite the
-  // user's source, not the mirror. This initial adoption deliberately
-  // precedes any user #line directive; re-snap markers use presumed identity
-  // for the original text after later edits.
-  const auto first = *files_.begin();
-  const auto original = sm_.getBufferData(first);
-  if (!had_edits_) return original.str();
-  std::string out = "#line 1 \"" + abs_path_ + "\"\n";
-  if (edits_.empty()) {
-    llvm::raw_string_ostream os(out);
-    rewriter_.getEditBuffer(first).write(os);
-    return out;
-  }
-
-  // Clang edits each inclusion in its own coordinates. Disjoint edits
-  // compose directly. For an overlap, each contributing inclusion must
-  // have rendered the same bytes (including insertions on either edge).
-  llvm::stable_sort(
-      edits_, [](const Edit& a, const Edit& b) { return a.begin < b.begin; });
-  unsigned cursor = 0;
-  for (size_t i = 0; i < edits_.size();) {
-    const auto begin = edits_[i].begin;
-    auto end = edits_[i].end;
-    std::set<clang::FileID> contributors;
-    do {
-      end = std::max(end, edits_[i].end);
-      contributors.insert(edits_[i++].file);
-    } while (i < edits_.size() && edits_[i].begin <= end);
-    out += original.slice(cursor, begin);
-    const auto render = [&](clang::FileID file) {
-      auto start = sm_.getLocForStartOfFile(file);
-      return rewriter_.getRewrittenText(clang::CharSourceRange::getCharRange(
-          start.getLocWithOffset(begin), start.getLocWithOffset(end)));
-    };
-    const auto bytes = render(*contributors.begin());
-    for (const auto file : contributors) {
-      if (file != *contributors.begin() && render(file) != bytes) {
-        if (error)
-          *error = "mirrored file '" + abs_path_ + "' at line " +
-                   std::to_string(sm_.getLineNumber(file, begin)) +
-                   " needs different rewrites on repeated inclusions";
-        return std::nullopt;
-      }
-    }
-    out += bytes;
-    cursor = end;
-  }
-  out += original.substr(cursor);
-  return out;
-}
-
-// ── One-TU editing session ────────────────────────────────────────────────
-
-TreeSession::TreeSession(clang::ASTContext& ctx,
-                         const std::vector<IncludeDirective>& log,
-                         const std::vector<std::string>& main_files,
-                         const clang::syntax::TokenBuffer* tokens,
-                         std::vector<ExpansionPragma> pragmas)
-    : rewriter_(ctx.getSourceManager(), ctx.getLangOpts()),
-      edits_(ctx, rewriter_) {
-  clang::SourceManager& sm = ctx.getSourceManager();
-  if (tokens != nullptr) {
-    splices_.emplace(*tokens, sm, std::move(pragmas));
-    edits_.RouteMacroEdits(&*splices_);
-  }
-  // Insertions routed through EditSink compose with the same synthetic
-  // identity TreeFileBuffer::ApplyEdit applies to its own.
-  edits_.ComposeInsertions([this](clang::SourceLocation loc,
-                                  llvm::StringRef text) {
-    const TreeFileBuffer* const buffer = BufferForLocation(loc);
-    return buffer == nullptr ? text.str() : buffer->SyntheticLead(loc, text);
-  });
-  for (auto& [path, files] : MirrorFiles(ctx, main_files, log)) {
-    auto buffer =
-        std::make_unique<TreeFileBuffer>(sm, rewriter_, std::move(files), path);
-    TreeFileBuffer* const ptr = buffer.get();
-    for (const auto file : ptr->files()) {
-      edits_.TrackFile(file, [ptr](clang::SourceLocation begin, unsigned length,
-                                   llvm::StringRef text) {
-        return ptr->ResnapAfterEdit(begin, length, text);
-      });
-      buffers_by_file_[file] = ptr;
-    }
-    buffers_.emplace(path, std::move(buffer));
-  }
-}
-
-std::set<clang::FileID> TreeSession::FileIds() const {
-  std::set<clang::FileID> ids;
-  for (const auto& entry : buffers_by_file_) ids.insert(entry.first);
-  return ids;
-}
-
-void TreeSession::ScratchSplices(std::optional<MacroSplices>& splices) const {
-  if (splices_) splices.emplace(splices_->Scratch());
-}
-
-TreeFileBuffer* TreeSession::BufferForPath(llvm::StringRef path) {
-  const auto it = buffers_.find(path.str());
-  return it == buffers_.end() ? nullptr : it->second.get();
-}
-
-TreeFileBuffer* TreeSession::BufferForLocation(clang::SourceLocation loc) {
-  if (!loc.isFileID()) return nullptr;
-  const auto it = buffers_by_file_.find(edits_.getSourceMgr().getFileID(loc));
-  return it == buffers_by_file_.end() ? nullptr : it->second;
-}
-
-// The opening renders immediately before the definition and the closing
-// immediately after it. A macro-owned anchor (a body spelled by a macro:
-// the closing brace, or the whole definition) composes into that
-// invocation's splice, at the slot before its first / after its last
-// token -- exactly where the definition renders.
-bool TreeSession::InsertGuardOpening(clang::SourceRange range,
-                                     llvm::StringRef opening,
-                                     std::string construct) {
-  edits_.Describe(std::move(construct));
-  if (range.getBegin().isMacroID())
-    return !edits_.InsertTextBefore(range.getBegin(), opening);
-  if (!edits_.CanRewrite(range)) return false;
-  TreeFileBuffer* const buffer = BufferForLocation(range.getBegin());
-  return buffer != nullptr && buffer->InsertGuardOpening(range, opening);
-}
-
-bool TreeSession::InsertGuardClosing(clang::SourceRange range,
-                                     llvm::StringRef closing,
-                                     std::string construct) {
-  edits_.Describe(std::move(construct));
-  if (range.getEnd().isMacroID())
-    return !edits_.InsertTextAfterToken(range.getEnd(), closing);
-  if (!edits_.CanRewrite(range)) return false;
-  TreeFileBuffer* const buffer = BufferForLocation(range.getBegin());
-  return buffer != nullptr && buffer->InsertGuardClosing(range, closing);
-}
-
-void TreeSession::FlushMacroSplices() {
-  if (!splices_.has_value()) return;
-  for (ExpansionSplice* splice : splices_->Edited()) {
-    TreeFileBuffer* const buffer =
-        BufferForLocation(splice->invocation().getBegin());
-    // An unmirrored spelling file was rejected when its edits arrived.
-    if (buffer != nullptr) {
-      buffer->ReplaceWithLineResnap(splice->invocation(), splice->Render());
-    }
-  }
-}
-
 // ── The writer ────────────────────────────────────────────────────────────
 
 TreeWriter::TreeWriter(std::string out_root,
@@ -507,15 +217,11 @@ TreeWriter::TreeWriter(std::string out_root,
       main_files_(std::move(main_files)),
       layout_(TreeLayout::SrcRoot(main_files_)) {}
 
-bool TreeWriter::AddTu(clang::ASTContext& ctx,
-                       std::vector<IncludeDirective> log, std::string* error) {
-  TreeSession session(ctx, log, main_files_, /*tokens=*/nullptr);
-  return AddTu(ctx, std::move(log), session, error);
-}
-
-bool TreeWriter::AddTu(clang::ASTContext& ctx,
-                       std::vector<IncludeDirective> log, TreeSession& session,
+bool TreeWriter::AddTu(EditSink& edits,
+                       const std::vector<IncludeDirective>& log,
                        std::string* error) {
+  edits.FlushMacroSplices();
+  const auto& sm = edits.getSourceMgr();
   // Include-line rewriting: an include of a mirrored file whose spelling
   // the mirror does not resolve as written moves to the file's tree key
   // (the tree root is on the include path, so it resolves), keeping its
@@ -525,7 +231,7 @@ bool TreeWriter::AddTu(clang::ASTContext& ctx,
   // buffers as the caller's decl rewrites.
   std::map<std::pair<llvm::StringRef, unsigned>, std::string> sites;
   for (const auto& record : log) {
-    TreeFileBuffer* const buffer = session.BufferForPath(record.writing_file);
+    TreeFileBuffer* const buffer = edits.BufferForPath(record.writing_file);
     if (!buffer) continue;
     std::string replacement;
     if (!record.resolved.empty() && !record.from_system_search &&
@@ -538,8 +244,8 @@ bool TreeWriter::AddTu(clang::ASTContext& ctx,
     const auto [it, first] =
         sites.try_emplace({record.writing_file, record.offset}, replacement);
     if (!first && it->second != replacement) {
-      const auto line = ctx.getSourceManager().getSpellingLineNumber(
-          record.filename_range.getBegin());
+      const auto line =
+          sm.getSpellingLineNumber(record.filename_range.getBegin());
       *error = "include directive in '" + record.writing_file + "' at line " +
                std::to_string(line) +
                " needs different rewrites on repeated inclusions";
@@ -553,17 +259,13 @@ bool TreeWriter::AddTu(clang::ASTContext& ctx,
     }
   }
 
-  // The session covers every mirrored file this TU can speak for. First
-  // sighting owns a file; an unedited buffer renders its original bytes.
-  // Every later sighting must compute the same bytes: one mirror serves
-  // every task variant, so a header rewritten differently per TU (which
-  // can only happen through context-dependent rewrites, e.g. a macro that
-  // expands differently per TU) has no single honest rendering.
-  const clang::SourceManager& sm = ctx.getSourceManager();
+  // The first TU that sees a file owns it. A header shared by multiple
+  // TUs must render identically in all of them, even when their macro
+  // definitions differ.
   const std::string tu = CanonicalPath(
       sm.getFilename(sm.getLocForStartOfFile(sm.getMainFileID())));
-  for (const auto& [path, buffer] : session.buffers()) {
-    auto bytes = buffer->Render(error);
+  for (const auto& [path, buffer] : edits.buffers()) {
+    auto bytes = buffer.Render(error);
     if (!bytes) return false;
     const auto [it, inserted] = rendered_.try_emplace(path);
     auto& file = it->second;

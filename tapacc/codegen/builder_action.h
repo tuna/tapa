@@ -2,7 +2,6 @@
 #define TAPA_CODEGEN_BUILDER_ACTION_H_
 
 #include <memory>
-#include <utility>
 #include <vector>
 
 #include "clang/AST/ASTConsumer.h"
@@ -67,8 +66,8 @@ class BuilderAction : public clang::ASTFrontendAction {
               ctx, owner_.include_log_,
               owner_.vendor_scan_ ? ScanVendorCall : nullptr);
         } else {
-          owner_.builder_.RewriteTreeTu(ctx, std::move(owner_.include_log_),
-                                        tokens, owner_.skipped_,
+          owner_.builder_.RewriteTreeTu(ctx, owner_.include_log_, tokens,
+                                        owner_.skipped_,
                                         owner_.recorder_->pragmas());
         }
       }
