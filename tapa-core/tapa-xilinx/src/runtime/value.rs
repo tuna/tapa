@@ -33,6 +33,14 @@ impl ToolValue {
         Self(parts)
     }
 
+    /// Local paths in argument order, excluding literal fragments.
+    pub(crate) fn paths(&self) -> impl Iterator<Item = &Utf8PathBuf> {
+        self.0.iter().filter_map(|part| match part {
+            Part::Path(path) => Some(path),
+            Part::Literal(_) => None,
+        })
+    }
+
     pub(crate) fn render(&self, resolve: impl Fn(&Utf8Path) -> String) -> String {
         self.0
             .iter()

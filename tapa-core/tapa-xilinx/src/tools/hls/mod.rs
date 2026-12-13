@@ -57,6 +57,34 @@ impl HlsJob {
             self.cflags,
         ))
     }
+
+    /// Pass files and flags through the Tcl environment so a remote
+    /// tool can relocate only their typed paths. Upload source directories
+    /// for sibling headers and every existing include directory.
+    fn add_inputs(&self, inv: &mut ToolInvocation) {
+        let flags = kernel_flags(&self.cflags);
+        inv.env.insert(
+            "TAPA_KERNEL_COUNT".into(),
+            self.srcs.len().to_string().into(),
+        );
+        for (index, src) in self.srcs.iter().enumerate() {
+            let upload = src
+                .parent()
+                .filter(|p| p.is_absolute() && p.is_dir())
+                .unwrap_or(src);
+            inv.uploads.push(upload.to_owned());
+            inv.env
+                .insert(format!("TAPA_KERNEL_PATH_{index}"), ToolValue::path(src));
+            inv.env
+                .insert(format!("TAPA_KERNEL_CFLAGS_{index}"), flags.clone());
+        }
+        inv.uploads.extend(
+            flags
+                .paths()
+                .map(crate::util::absolutize)
+                .filter(|p| p.is_dir()),
+        );
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -70,79 +98,35 @@ pub struct HlsOutput {
     pub stderr: String,
 }
 
-/// Collect every `-I<dir>` / `-isystem<dir>` destination from the
-/// job's CFLAGS.  Existing directories are uploaded verbatim so the
-/// remote `vitis_hls` resolves sibling headers the same way the local
-/// run would. Relative paths are absolutized against the current
-/// working directory.
-/// Handles both fused (`-I/dir`) and split (`-I`, `/dir`) forms.
-fn kernel_flags(cflags: &[String]) -> (ToolValue, Vec<Utf8PathBuf>) {
-    let mut values: Vec<ToolValue> = cflags.iter().cloned().map(Into::into).collect();
-    let mut out: Vec<Utf8PathBuf> = Vec::new();
-    let mut i = 0;
-    while i < cflags.len() {
-        let trimmed = cflags[i].trim();
-        let mut matched = None;
-        for flag in ["-isystem", "-I"] {
-            if let Some(rest) = trimmed.strip_prefix(flag) {
-                let rest = rest.trim();
-                matched = Some(if rest.is_empty() && i + 1 < cflags.len() {
-                    (cflags[i + 1].trim(), 2)
-                } else {
-                    (rest, 1)
-                });
-                break;
-            }
-        }
-        let Some((dir_str, consumed)) = matched else {
-            i += 1;
-            continue;
+/// Vitis reads one Tcl string. Keep every literal byte and mark just
+/// the include path in each fused or split `-I` / `-isystem` argument.
+fn kernel_flags(cflags: &[String]) -> ToolValue {
+    let mut split = false;
+    let flags = cflags.iter().map(|text| {
+        let flag = text.trim();
+        let path = if std::mem::take(&mut split) {
+            flag
+        } else {
+            let Some(value) = flag
+                .strip_prefix("-isystem")
+                .or_else(|| flag.strip_prefix("-I"))
+            else {
+                return text.as_str().into();
+            };
+            split = value.is_empty();
+            value.trim()
         };
-        if !dir_str.is_empty() {
-            let index = i + consumed - 1;
-            let text = &cflags[index];
-            let end = text.trim_end().len();
-            let start = end - dir_str.len();
-            values[index] = ToolValue::join(
-                [
-                    ToolValue::prefixed_path(&text[..start], dir_str),
-                    text[end..].into(),
-                ],
-                "",
-            );
-            let p = crate::util::absolutize(Utf8PathBuf::from(dir_str));
-            if p.is_dir() {
-                out.push(p);
-            }
+        if path.is_empty() {
+            return text.as_str().into();
         }
-        i += consumed;
-    }
-    (ToolValue::join(values, " "), out)
-}
-
-/// Kernel metadata passed through the
-/// `TAPA_KERNEL_COUNT / TAPA_KERNEL_PATH_$i / TAPA_KERNEL_CFLAGS_$i`
-/// environment contract. Keeping the
-/// per-task paths in env entries (instead of baking them into the
-/// TCL body) lets the remote runner rewrite them through its
-/// rootfs-mirroring path-rewriter just like every other absolute
-/// local path.
-fn kernel_env_entries(job: &HlsJob, cflags: &ToolValue) -> Vec<(String, ToolValue)> {
-    let mut env = Vec::new();
-    env.push((
-        "TAPA_KERNEL_COUNT".into(),
-        job.srcs.len().to_string().into(),
-    ));
-    // One path/cflags pair per source file, sharing the job's cflags
-    // string — the flags are identical across the task's files.
-    // Vitis `add_files -cflags` receives the value as a Tcl string,
-    // not a shell command — shell quoting is treated literally and
-    // breaks flags like `-D__builtin_FILE()=__FILE__`.
-    for (index, src) in job.srcs.iter().enumerate() {
-        env.push((format!("TAPA_KERNEL_PATH_{index}"), ToolValue::path(src)));
-        env.push((format!("TAPA_KERNEL_CFLAGS_{index}"), cflags.clone()));
-    }
-    env
+        let end = text.trim_end().len();
+        let prefix = &text[..end - path.len()];
+        ToolValue::join(
+            [ToolValue::prefixed_path(prefix, path), text[end..].into()],
+            "",
+        )
+    });
+    ToolValue::join(flags, " ")
 }
 
 /// Build the Vitis HLS TCL script for the given job.
@@ -208,31 +192,8 @@ fn run_hls_attempt(
         .arg("-f")
         .arg(ToolValue::path(&tcl_path))
         .with_cwd_and_home(stage_dir);
-    // Uploads: TCL, every source file's parent directory (the remote
-    // runner dedupes), and every `-I` / `-isystem` include directory
-    // referenced by the cflags.
     inv.uploads.push(tcl_path);
-    for src in &job.srcs {
-        match src.parent() {
-            Some(src_dir) if src_dir.is_absolute() && src_dir.is_dir() => {
-                inv.uploads.push(src_dir.to_path_buf());
-            }
-            _ => inv.uploads.push(src.clone()),
-        }
-    }
-    let (cflags, include_dirs) = kernel_flags(&job.cflags);
-    inv.uploads.extend(include_dirs);
-
-    // Kernel metadata via env entries — the `TAPA_*` prefix passes
-    // the remote-env forwarding allowlist, and the remote runner's
-    // path rewriter remaps absolute local paths in the values to
-    // their rootfs counterparts.
-    inv.env.extend(kernel_env_entries(job, &cflags));
-
-    // Ask the runner to bring the HLS project tree — at least the
-    // `syn/{report,verilog}` subtree — back onto the local filesystem.
-    // On local runs the files are already under `cwd` (stage_dir); on
-    // remote runs the runner tar-pipes the rootfs mirror back in place.
+    job.add_inputs(&mut inv);
     inv.downloads.push(stage_dir.to_path_buf());
     runner.run(&inv)
 }
@@ -396,6 +357,12 @@ mod tests {
             .build()
     }
 
+    fn kernel_inputs(job: &HlsJob) -> ToolInvocation {
+        let mut inv = ToolInvocation::default();
+        job.add_inputs(&mut inv);
+        inv
+    }
+
     /// Injected sleeper for retry tests: exercises the backoff schedule
     /// without waiting it out.
     fn no_sleep(_: Duration) {}
@@ -458,18 +425,9 @@ mod tests {
             Utf8PathBuf::from("/abs/src/sub/b.cpp"),
         ];
         job.cflags = vec!["-I/abs/inc".into(), "-DFOO=/abs/inc".into()];
-        let env = kernel_env_entries(&job, &kernel_flags(&job.cflags).0);
-        let lookup = |key: &str| {
-            env.iter()
-                .find(|(k, _)| k == key)
-                .map(|(_, v)| v.to_string())
-                .unwrap_or_default()
-        };
-        let flags = &env
-            .iter()
-            .find(|(key, _)| key == "TAPA_KERNEL_CFLAGS_0")
-            .unwrap()
-            .1;
+        let env = kernel_inputs(&job).env;
+        let lookup = |key: &str| env[key].to_string();
+        let flags = &env["TAPA_KERNEL_CFLAGS_0"];
         assert_eq!(
             flags.render(|path| format!("/remote{path}")),
             "-I/remote/abs/inc -DFOO=/abs/inc"
@@ -496,13 +454,13 @@ mod tests {
     #[test]
     fn kernel_include_dirs_absolutizes_relative_dirs() {
         let td = tempfile::tempdir().unwrap();
-        let existing = Utf8PathBuf::from_path_buf(td.path().join("inc")).unwrap();
+        let root = crate::util::utf8(td.path());
+        let existing = root.join("inc");
         fs_err::create_dir_all(&existing).unwrap();
-        let cflags = vec![
-            format!("-I{}", existing.as_str()),
-            format!("-isystem{}", existing.as_str()),
-            // Relative paths are now absolutized against cwd so they can be
-            // uploaded for remote HLS runs.
+        let mut job = fixture_job(&root);
+        job.cflags = vec![
+            format!("-I{existing}"),
+            format!("-isystem{existing}"),
             "-Irelative/should/be/ignored".into(),
             "-I/nonexistent/should/be/ignored".into(),
             "-DJUST_A_DEFINE".into(),
@@ -510,14 +468,13 @@ mod tests {
             existing.as_str().into(),
             "-isystem".into(),
             existing.as_str().into(),
+            "  -I .  ".into(),
         ];
-        let dirs = kernel_flags(&cflags).1;
-        // 4 absolute + 1 absolutized relative (if it exists under cwd)
-        // The relative one won't exist, so still 4.
-        assert_eq!(dirs.len(), 4);
-        for d in &dirs {
-            assert_eq!(d, existing.as_path());
-        }
+        let uploads = kernel_inputs(&job).uploads;
+        assert_eq!(uploads.len(), 6);
+        assert_eq!(uploads[0], root);
+        assert_eq!(uploads[1..5], vec![existing; 4]);
+        assert_eq!(uploads[5], crate::util::absolutize("."));
     }
 
     #[test]
@@ -830,76 +787,38 @@ mod tests {
         );
     }
 
+    // Vitis passes -cflags as a Tcl string, including literal quotes and spaces.
+    fn first_cflags(flags: &[&str]) -> String {
+        let mut job = fixture_job(camino::Utf8Path::new("/tmp"));
+        job.cflags = flags.iter().copied().map(str::to_owned).collect();
+        kernel_inputs(&job).env["TAPA_KERNEL_CFLAGS_0"].to_string()
+    }
+
     #[test]
     fn cflags_with_spaces_preserved_in_kernel_env() {
-        let tmp = tempfile::tempdir().unwrap();
-        let mut job = fixture_job(&Utf8PathBuf::from_path_buf(tmp.path().to_path_buf()).unwrap());
-        job.cflags = vec!["-I/tmp/inc".into(), "-DMSG=\"hello world\"".into()];
-        let env = kernel_env_entries(&job, &kernel_flags(&job.cflags).0);
-        let cflags = env
-            .iter()
-            .find(|(k, _)| k == "TAPA_KERNEL_CFLAGS_0")
-            .map(|(_, v)| v.to_string())
-            .unwrap();
-        assert!(
-            cflags.contains("-DMSG=\"hello world\""),
-            "spaces preserved: {cflags}"
+        assert_eq!(
+            first_cflags(&["-I/tmp/inc", "-DMSG=\"hello world\""]),
+            "-I/tmp/inc -DMSG=\"hello world\""
         );
     }
 
     #[test]
     fn cflags_path_with_spaces_not_shell_quoted() {
-        let tmp = tempfile::tempdir().unwrap();
-        let mut job = fixture_job(&Utf8PathBuf::from_path_buf(tmp.path().to_path_buf()).unwrap());
-        // Fused form: include path contains spaces — we do NOT shell-quote
-        // because Vitis `add_files -cflags` is a Tcl string, not a shell
-        // command.  Quoting would be treated literally and break compilation.
-        job.cflags = vec!["-I/path with spaces/include".into()];
-        let env = kernel_env_entries(&job, &kernel_flags(&job.cflags).0);
-        let cflags = env
-            .iter()
-            .find(|(k, _)| k == "TAPA_KERNEL_CFLAGS_0")
-            .map(|(_, v)| v.to_string())
-            .unwrap();
-        assert!(
-            cflags.contains("-I/path with spaces/include"),
-            "raw join (no shell quoting): {cflags}"
-        );
+        let flag = "-I/path with spaces/include";
+        assert_eq!(first_cflags(&[flag]), flag);
     }
 
     #[test]
     fn cflags_split_include_with_spaces_not_shell_quoted() {
-        let tmp = tempfile::tempdir().unwrap();
-        let mut job = fixture_job(&Utf8PathBuf::from_path_buf(tmp.path().to_path_buf()).unwrap());
-        // Split form: -I and path are separate arguments — joined raw.
-        job.cflags = vec!["-I".into(), "/path with spaces/include".into()];
-        let env = kernel_env_entries(&job, &kernel_flags(&job.cflags).0);
-        let cflags = env
-            .iter()
-            .find(|(k, _)| k == "TAPA_KERNEL_CFLAGS_0")
-            .map(|(_, v)| v.to_string())
-            .unwrap();
-        assert!(
-            cflags.contains("-I /path with spaces/include"),
-            "raw join (no shell quoting): {cflags}"
+        assert_eq!(
+            first_cflags(&["-I", "/path with spaces/include"]),
+            "-I /path with spaces/include"
         );
     }
 
     #[test]
     fn cflags_single_quotes_not_shell_escaped() {
-        let tmp = tempfile::tempdir().unwrap();
-        let mut job = fixture_job(&Utf8PathBuf::from_path_buf(tmp.path().to_path_buf()).unwrap());
-        job.cflags = vec!["-DMSG='hello'".into()];
-        let env = kernel_env_entries(&job, &kernel_flags(&job.cflags).0);
-        let cflags = env
-            .iter()
-            .find(|(k, _)| k == "TAPA_KERNEL_CFLAGS_0")
-            .map(|(_, v)| v.to_string())
-            .unwrap();
-        // Raw join — no shell escaping because Vitis Tcl does not shell-parse.
-        assert!(
-            cflags.contains("-DMSG='hello'"),
-            "raw join (no shell quoting): {cflags}"
-        );
+        let flag = "-DMSG='hello'";
+        assert_eq!(first_cflags(&[flag]), flag);
     }
 }
