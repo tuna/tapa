@@ -75,66 +75,42 @@ constexpr int clamp(int64_t value, int lo, int hi) {
   return value < lo ? lo : value > hi ? hi : static_cast<int>(value);
 }
 
-// Bit `k` of the infinite two's-complement extension of `x`: above the
-// stored width every bit repeats the sign, which is zero when unsigned.
-template <int W, bool S>
-inline bool bit_at(const int_base<W, S>& x, int k) {
-  if (k < 0) return false;
-  if (k < W) return x.get_bit(k);
-  return S && x.get_bit(W - 1);
-}
-
-// Whether any of bits [0, k] is set, with the same extension.
+// Whether any bit in [0, k] is set. Beyond the width the sign bit
+// repeats, so the full-width reduction already includes it.
 template <int W, bool S>
 inline bool any_up_to(const int_base<W, S>& x, int k) {
   if (k < 0) return false;
-  if (k >= W && S && x.get_bit(W - 1)) return true;
-  const int top = imin(k, W - 1);
-  for (int b = 0; b <= top; ++b) {
-    if (x.get_bit(b)) return true;
+  if (k >= W - 1) return x.or_reduce();
+  for (int li = 0; li < k / 64; ++li) {
+    if (x.raw()[li]) return true;
   }
-  return false;
+  return (x.raw()[k / 64] << (63 - k % 64)) != 0;
 }
 
-// Scale by 2^shift and round once. Overflow is handled separately.
+// Scale by 2^shift and round once. A negative shift already floors the
+// signed result. Nearest modes agree except on an exact half.
 template <int Wq, int Wm, bool Sm>
-inline i<Wq> quantize(const int_base<Wm, Sm>& m, int shift, q_mode q_arg) {
-  const i<Wq> wide(m);
-  if (shift >= 0) return i<Wq>(wide << shift);
-  const int s = -shift;
+inline i<Wq> quantize(const int_base<Wm, Sm>& m, int shift, q_mode mode) {
+  i<Wq> result(m);
+  result <<= shift;
+  const bool nearest = mode >= q_mode::rnd && mode <= q_mode::rnd_conv;
+  if (shift >= 0 || (!nearest && mode != q_mode::trn_zero)) return result;
 
-  // An arithmetic shift right floors, which is AP_TRN itself; every other
-  // mode is that plus a carry decided by the bit below the new LSB (`qb`)
-  // and whether anything below THAT is set (`r`).
-  const i<Wq> trunc(wide >> imin(s, Wq - 1));
-  const bool sign = Sm && m.get_bit(Wm - 1);
-  const bool qb = bit_at(m, s - 1);
-  const bool r = any_up_to(m, s - 2);
-  bool inc = false;
-  switch (q_arg) {
-    case q_mode::trn:
-      inc = false;
-      break;
-    case q_mode::rnd:
-      inc = qb;
-      break;
-    case q_mode::rnd_zero:
-      inc = qb && (sign || r);
-      break;
-    case q_mode::rnd_min_inf:
-      inc = qb && r;
-      break;
-    case q_mode::rnd_inf:
-      inc = qb && (!sign || r);
-      break;
-    case q_mode::rnd_conv:
-      inc = qb && (trunc.get_bit(0) || r);
-      break;
-    case q_mode::trn_zero:
-      inc = sign && (qb || r);
-      break;
+  const int guard = -(shift + 1);
+  const bool half = bit_at(m, guard);
+  const bool rest = any_up_to(m, guard - 1);
+  const bool negative = Sm && m.negative();
+  if (mode == q_mode::trn_zero) {
+    if (negative && (half || rest)) ++result;
+  } else if (half) {
+    // rnd_min_inf always keeps the floor on a tie.
+    const bool tie_up = mode == q_mode::rnd ||
+                        (mode == q_mode::rnd_zero && negative) ||
+                        (mode == q_mode::rnd_inf && !negative) ||
+                        (mode == q_mode::rnd_conv && result.get_bit(0));
+    if (rest || tie_up) ++result;
   }
-  return inc ? i<Wq>(trunc + i<Wq>(1)) : trunc;
+  return result;
 }
 
 // Convert a raw integer by a binary scale, retaining the low `width` bits.

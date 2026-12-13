@@ -710,6 +710,12 @@ class i : public int_base<W, true> {
 
 namespace internal {
 
+// Read a sign-extended bit, returning zero below bit zero.
+template <int W, bool S>
+inline bool bit_at(const int_base<W, S>& x, int k) {
+  return k >= 0 && ((x.extended_limb(k / 64) >> (k % 64)) & 1);
+}
+
 // What the vendor's ap_private::toString prints (Vitis 2025.2), which every
 // text form of its arbitrary-precision integers goes through, quirks and
 // all. A negative value of a signed type prints, when `want_signed`, as '-'
