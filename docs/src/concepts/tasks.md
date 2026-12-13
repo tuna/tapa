@@ -117,10 +117,13 @@ terminate on program completion.
   renames such a module, so `tapa analyze` rejects it.
 - An upper-level task body must contain only channel declarations,
   constants, `assert`s, and one `tapa::task()` statement chaining every
-  `.invoke(...)` — no loops, arithmetic, or other computation. `tapa analyze`
-  rejects any other statement, and any invoke outside that one statement
-  (in a second `tapa::task()` statement, a nested block, or a leaf task);
-  hardware drops the `assert`s, as an `NDEBUG` build does.
+  `.invoke(...)` call. Hardware instantiates every child in the chain.
+  `tapa analyze` rejects conditional invokes, including calls in the arms
+  of `?:` or the right operand of `&&` or `||`. Put the choice in a leaf
+  task. The analyzer also rejects loops, arithmetic, other computation,
+  and invokes outside that one statement (in a second `tapa::task()`
+  statement, a nested block, or a leaf task). Hardware drops the `assert`s,
+  as an `NDEBUG` build does.
 - `async_mmap` channel operations (`read_addr`, `read_data`, etc.) are
   leaf-task-only.
 - For the `xilinx-vitis` target (the default) and `xilinx-slash`, the

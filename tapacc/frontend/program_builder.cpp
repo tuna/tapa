@@ -236,7 +236,10 @@ std::map<std::string, const clang::FunctionDecl*> ProgramBuilder::ScanFunctions(
 
     // A mapping can re-enable a source-ignored upper, including a template
     // that instantiates another task.
-    for (const auto* invoke : GetInvokes(task)) {
+    const auto invokes = GetInvokes(task);
+    if (caller && invokes.branch.isValid())
+      caller->branch = PresumedLocString(names.ctx, invokes.branch);
+    for (const auto* invoke : invokes.calls) {
       const auto* callee = InvokeCallee(invoke);
       if (!callee) continue;
       if (callee->isThisDeclarationADefinition() ||
@@ -688,6 +691,18 @@ bool ProgramBuilder::MergeAndDiscover() {
   while (!work.empty()) {
     const auto& caller = *work.front();
     work.pop();
+    // Check every TU, even when a branch and a straight chain spell the
+    // same calls. Ignored software models can choose their calls freely.
+    if (caller.Level() == TaskLevel::kUpper) {
+      for (const auto& def : defs_.at(caller.key)) {
+        if (def.branch.empty()) continue;
+        Fail(def.branch + ": upper task '" + caller.name +
+             "' invokes a child conditionally; hardware instantiates every "
+             "child, so keep the invokes unconditional and move the choice "
+             "into a leaf task");
+        return false;
+      }
+    }
     uint64_t positions = 0;
     for (const auto& edge : caller.invokes) {
       auto found = defs_.find(edge.callee_key);

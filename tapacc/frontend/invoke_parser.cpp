@@ -520,7 +520,9 @@ void BindPort(UpperTaskContext& uc, Instance& instance,
 bool ParseInvocations(UpperTaskContext& uc, const clang::Expr* task_obj,
                       ResolveInvoke resolve) {
   uint32_t position = 0;
-  for (const clang::CXXMemberCallExpr* invoke : GetInvokes(task_obj)) {
+  const auto invokes = GetInvokes(task_obj);
+  if (invokes.branch.isValid()) return false;
+  for (const auto* invoke : invokes.calls) {
     const clang::FunctionDecl* task_fn = InvokeCallee(invoke);
     // The graph instantiates a task by its function; a callable reached
     // any other way would silently drop out of it.
@@ -625,7 +627,7 @@ bool ParseTaskBody(clang::ASTContext& ctx, TaskModel& task, bool is_top,
   if (!body) return true;
   for (const auto* child : body->children()) {
     if (child == first) continue;
-    for (const auto* invoke : GetInvokes(child)) {
+    for (const auto* invoke : GetInvokes(child).calls) {
       ReportCustomDiag(
           ctx, clang::DiagnosticsEngine::Error, invoke->getExprLoc(),
           "task '%0' invokes a task outside the first tapa::task() "

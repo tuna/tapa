@@ -161,6 +161,7 @@ class ProgramBuilder {
     // which a single mirrored tree cannot honor.
     std::string site;
     std::vector<InvokeEdge> invokes;
+    std::string branch;  // Location of a conditional invoke, if any.
     // For a template specialization: the identity key of its primary
     // template pattern, so a TU that never instantiates the task can still
     // find (and identically guard) the shared header that defines the

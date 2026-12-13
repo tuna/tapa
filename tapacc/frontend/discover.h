@@ -47,10 +47,13 @@ void VisitStatements(const clang::Stmt* root, Visit visit,
 // compared against the canonical string "struct tapa::task".
 const clang::Expr* GetTapaTaskObject(const clang::Stmt* body);
 
-// Every `tapa::task::invoke(...)` call under a statement, in source (DFS)
-// order.
-std::vector<const clang::CXXMemberCallExpr*> GetInvokes(
-    const clang::Stmt* stmt);
+// Every `tapa::task::invoke(...)` under a statement in source order.
+// An upper task cannot make any of these calls conditional.
+struct InvokeList {
+  std::vector<const clang::CXXMemberCallExpr*> calls;
+  clang::SourceLocation branch;
+};
+InvokeList GetInvokes(const clang::Stmt* stmt);
 
 // The task function an invoke references, or nullptr if its first argument is
 // not a plain function reference. A cross-TU invoke yields the declaration

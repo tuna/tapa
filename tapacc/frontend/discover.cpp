@@ -96,15 +96,29 @@ const clang::Expr* GetTapaTaskObject(const clang::Stmt* body) {
   return nullptr;
 }
 
-std::vector<const clang::CXXMemberCallExpr*> GetInvokes(
-    const clang::Stmt* stmt) {
-  std::vector<const clang::CXXMemberCallExpr*> out;
-  VisitStatements(stmt, [&](const auto* node, const auto*) {
+InvokeList GetInvokes(const clang::Stmt* stmt) {
+  InvokeList out;
+  const clang::Stmt* subtree = nullptr;
+  VisitStatements(stmt, [&](const auto* node, const auto* parent) {
     const auto* call = llvm::dyn_cast<clang::CXXMemberCallExpr>(node);
     const auto* method = call ? call->getMethodDecl() : nullptr;
     if (method && method->getIdentifier() && method->getName() == "invoke" &&
-        ClassifyTapaType(call->getObjectType()) == TapaKind::kTask)
-      out.push_back(call);
+        ClassifyTapaType(call->getObjectType()) == TapaKind::kTask) {
+      out.calls.push_back(call);
+      subtree = node;
+    }
+    // Postorder visits a parent after all its children. Carry the latest
+    // invoke up to its ancestors, even through casts and comma expressions.
+    // A conditional in an argument alone does not guard the call.
+    if (!parent || node != subtree || out.branch.isValid()) return;
+    subtree = parent;
+    if (const auto* cond =
+            llvm::dyn_cast<clang::AbstractConditionalOperator>(parent);
+        cond && (node == cond->getTrueExpr() || node == cond->getFalseExpr()))
+      out.branch = cond->getQuestionLoc();
+    if (const auto* op = llvm::dyn_cast<clang::BinaryOperator>(parent);
+        op && op->isLogicalOp() && node == op->getRHS())
+      out.branch = op->getOperatorLoc();
   });
   return out;
 }

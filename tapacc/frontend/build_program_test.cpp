@@ -107,6 +107,28 @@ void CheckMerge(const std::string& code, FlowTarget flow,
   }
 }
 
+TEST(BuildProgram, EveryInvokeInTheChainIsUnconditional) {
+  const std::string code = R"cpp(
+    using Chain = tapa::task;
+    void A() {}
+    void B() {}
+    [[tapa::target("ignore")]] void Model(bool flag) {
+      flag ? Chain().invoke(A) : Chain().invoke(B);
+    }
+    void probe(bool flag) {
+      Chain t;
+  )cpp";
+  const auto flow = FlowTarget::kXilinxHls;
+  for (const auto* body : {"flag ? t.invoke(A) : t.invoke(B);",
+                           "(flag ? t.invoke(A) : t).invoke(B);",
+                           "(flag && (t.invoke(A), true), t.invoke(B));"})
+    CheckMerge(code + body + "}", flow, "invokes a child conditionally");
+  // The comma evaluates both calls. A choice of receiver still executes
+  // the call, and the ignored software model may branch freely.
+  CheckMerge(code + "(t.invoke(A), (flag ? t : t).invoke(Model, flag));}",
+             flow);
+}
+
 TEST(BuildProgram, KernelArgumentIdsFitBeforeArrayExpansion) {
   const auto check = [](FlowTarget flow, const std::string& extra, bool fits) {
     CheckMerge(
