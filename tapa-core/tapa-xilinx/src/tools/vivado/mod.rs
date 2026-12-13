@@ -54,21 +54,22 @@ pub fn run_vivado(runner: &dyn ToolRunner, job: &VivadoJob) -> Result<VivadoOutp
         scratch = tempfile::tempdir()?;
         crate::util::utf8(scratch.path())
     };
-    let mut inv = ToolInvocation::new("vivado")
-        .arg("-mode")
-        .arg("batch")
-        .arg("-source")
-        .arg(ToolValue::path(&tmp_path))
-        .arg("-nojournal")
-        .arg("-nolog")
-        .with_cwd_and_home(work_dir);
+    let mut inv = ToolInvocation {
+        uploads: job.uploads.clone(),
+        downloads: job.downloads.clone(),
+        ..ToolInvocation::new("vivado")
+    }
+    .arg("-mode")
+    .arg("batch")
+    .arg("-source")
+    .input_arg(ToolValue::path(tmp_path))
+    .arg("-nojournal")
+    .arg("-nolog")
+    .with_cwd_and_home(work_dir);
     if !job.tclargs.is_empty() {
         inv = inv.arg("-tclargs");
         inv.args.extend_from_slice(&job.tclargs);
     }
-    inv.uploads.clone_from(&job.uploads);
-    inv.uploads.push(tmp_path);
-    inv.downloads.clone_from(&job.downloads);
     let out = super::run_checked(runner, &inv)?;
     Ok(VivadoOutput {
         stdout: out.stdout,

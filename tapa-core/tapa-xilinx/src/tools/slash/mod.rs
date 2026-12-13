@@ -205,34 +205,30 @@ fn prepare_link(job: &SlashLinkJob) -> Result<PreparedLink> {
 }
 
 fn build_invocation(job: &SlashLinkJob, prepared: &PreparedLink, vivado: &str) -> ToolInvocation {
-    let mut invocation = ToolInvocation::new(job.slashkit.clone())
-        .arg("link")
-        .arg("-p")
-        .arg(job.mode.slashkit_name())
-        .arg("--vivado")
-        .arg(vivado)
-        .arg("--jobs")
-        .arg(job.jobs.to_string())
-        .arg("-c")
-        .arg(ToolValue::path(&prepared.config))
-        .arg("-k")
-        .arg(ToolValue::path(prepared.ip.join("component.xml")))
-        .arg("-o")
-        .arg(ToolValue::path(&prepared.output))
-        .arg("--clock-hz")
-        .arg(requested_hz(job.target_mhz).to_string())
-        .arg("--pre-synth-tcls")
-        .arg(ToolValue::path(&prepared.hook));
-    invocation.cwd = Some(prepared.work.clone());
-    invocation.uploads = vec![
-        prepared.ip.clone(),
-        prepared.hls_data.clone(),
-        prepared.config.clone(),
-        prepared.hook.clone(),
-        prepared.place_hook.clone(),
-    ];
+    let mut invocation = ToolInvocation {
+        cwd: Some(prepared.work.clone()),
+        uploads: vec![prepared.ip.clone(), prepared.hls_data.clone()],
+        ..ToolInvocation::new(job.slashkit.clone())
+    }
+    .arg("link")
+    .arg("-p")
+    .arg(job.mode.slashkit_name())
+    .arg("--vivado")
+    .arg(vivado)
+    .arg("--jobs")
+    .arg(job.jobs.to_string())
+    .arg("-c")
+    .input_arg(ToolValue::path(&prepared.config))
+    .arg("-k")
+    .arg(ToolValue::path(prepared.ip.join("component.xml")))
+    .arg("-o")
+    .output_arg(ToolValue::path(&prepared.output))
+    .arg("--clock-hz")
+    .arg(requested_hz(job.target_mhz).to_string())
+    .arg("--pre-synth-tcls")
+    .input_arg(ToolValue::path(&prepared.hook));
+    invocation.uploads.push(prepared.place_hook.clone());
     invocation.uploads.extend(prepared.floorplan_xdc.clone());
-    invocation.downloads = vec![prepared.output.clone()];
     invocation.downloads.extend(prepared.timing_report.clone());
     invocation
 }

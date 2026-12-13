@@ -483,12 +483,11 @@ pub fn compile(runner: &dyn ToolRunner, job: &AiePlControlJob) -> Result<()> {
         .arg((u64::from(job.target_mhz) * 1_000_000).to_string())
         .arg("--kernel")
         .arg(KERNEL_NAME)
-        .arg(ToolValue::path(&source))
+        .input_arg(ToolValue::path(source))
         .arg("--output")
-        .arg(ToolValue::path(&output))
+        .output_arg(ToolValue::path(output))
         .with_cwd_and_home(work_dir);
-    inv.uploads.extend([source, header]);
-    inv.downloads.push(output);
+    inv.uploads.push(header);
     run_checked(runner, &inv)?;
     Ok(())
 }

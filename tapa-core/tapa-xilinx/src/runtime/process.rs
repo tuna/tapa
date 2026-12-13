@@ -37,6 +37,21 @@ impl ToolInvocation {
         self
     }
 
+    /// Stage every path embedded in an input argument, including paths
+    /// following literal option prefixes.
+    #[must_use]
+    pub(crate) fn input_arg(mut self, value: ToolValue) -> Self {
+        self.uploads.extend(value.paths().cloned());
+        self.arg(value)
+    }
+
+    /// Collect the output paths named by this argument.
+    #[must_use]
+    pub(crate) fn output_arg(mut self, value: ToolValue) -> Self {
+        self.downloads.extend(value.paths().cloned());
+        self.arg(value)
+    }
+
     #[must_use]
     pub fn env(mut self, key: impl Into<String>, value: impl Into<ToolValue>) -> Self {
         self.env.insert(key.into(), value.into());

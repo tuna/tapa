@@ -497,11 +497,9 @@ fn build_package_invocation(resolved: &ResolvedJob, xsa: &Utf8Path) -> ToolInvoc
     inv = inv
         .arg("--output")
         .arg(ToolValue::path(&job.output_xclbin))
-        .arg(ToolValue::path(xsa));
-    inv.uploads.push(xsa.to_path_buf());
+        .input_arg(ToolValue::path(xsa));
     if let Some(aie) = aie {
-        inv = inv.arg(ToolValue::path(&aie.libadf));
-        inv.uploads.push(aie.libadf.clone());
+        inv = inv.input_arg(ToolValue::path(&aie.libadf));
     }
     inv
 }

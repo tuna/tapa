@@ -85,42 +85,29 @@ pub fn link(runner: &dyn ToolRunner, job: &AieLinkJob) -> Result<LinkOutput> {
         .arg("--temp_dir")
         .arg(ToolValue::path(job.work_dir.join("link.tmp")))
         .arg("--output")
-        .arg(ToolValue::path(&xsa))
-        .arg(ToolValue::path(&job.libadf));
+        .output_arg(ToolValue::path(&xsa))
+        .input_arg(ToolValue::path(&job.libadf));
     let package = sd_package(vpp(job, "--package"), &job.work_dir)
         .arg("--temp_dir")
         .arg(ToolValue::path(job.work_dir.join("package.tmp")))
         .arg("--output")
-        .arg(ToolValue::path(&packaged))
-        .arg(ToolValue::path(&xsa))
-        .arg(ToolValue::path(&job.libadf));
+        .output_arg(ToolValue::path(&packaged))
+        .input_arg(ToolValue::path(&xsa))
+        .input_arg(ToolValue::path(&job.libadf));
     let annotate = ToolInvocation::new("xclbinutil")
         .arg("--input")
-        .arg(ToolValue::path(&packaged))
+        .input_arg(ToolValue::path(&packaged))
         .arg("--add-section")
-        .arg(ToolValue::prefixed_path(
+        .input_arg(ToolValue::prefixed_path(
             "USER_METADATA:RAW:",
             &job.arguments,
         ))
         .arg("--output")
-        .arg(ToolValue::path(&job.output_xclbin))
+        .output_arg(ToolValue::path(&job.output_xclbin))
         .arg("--force");
-    // What each step reads and writes, for a remote tool host.
-    let steps = [
-        (link, vec![job.libadf.clone()], xsa.clone()),
-        (package, vec![xsa, job.libadf.clone()], packaged.clone()),
-        (
-            annotate,
-            vec![packaged, job.arguments.clone()],
-            job.output_xclbin.clone(),
-        ),
-    ];
     let (mut stdout, mut stderr) = (String::new(), String::new());
-    for (inv, uploads, output) in steps {
-        let mut inv = inv.with_cwd_and_home(&job.work_dir);
-        inv.uploads = uploads;
-        inv.downloads.push(output);
-        let out = run_checked(runner, &inv)?;
+    for inv in [link, package, annotate] {
+        let out = run_checked(runner, &inv.with_cwd_and_home(&job.work_dir))?;
         stdout.push_str(&out.stdout);
         stderr.push_str(&out.stderr);
     }

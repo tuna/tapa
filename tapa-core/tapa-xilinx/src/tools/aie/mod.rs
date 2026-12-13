@@ -94,8 +94,7 @@ fn run_compiler(runner: &dyn ToolRunner, job: &AieCompileJob, archive: Option<&s
         AieDevice::Part(part) => inv.arg(format!("--part={part}")),
     };
     for dir in &job.include_dirs {
-        inv = inv.arg(ToolValue::prefixed_path("--include=", dir));
-        inv.uploads.push(dir.clone());
+        inv = inv.input_arg(ToolValue::prefixed_path("--include=", dir));
     }
     for define in &job.defines {
         inv = inv.arg(format!("--Xpreproc=-D{define}"));

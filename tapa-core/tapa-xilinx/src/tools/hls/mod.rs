@@ -190,9 +190,8 @@ fn run_hls_attempt(
     fs_err::write(&tcl_path, tcl.as_bytes())?;
     let mut inv = ToolInvocation::new("vitis_hls")
         .arg("-f")
-        .arg(ToolValue::path(&tcl_path))
+        .input_arg(ToolValue::path(tcl_path))
         .with_cwd_and_home(stage_dir);
-    inv.uploads.push(tcl_path);
     job.add_inputs(&mut inv);
     inv.downloads.push(stage_dir.to_path_buf());
     runner.run(&inv)
