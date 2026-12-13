@@ -716,6 +716,24 @@ inline bool bit_at(const int_base<W, S>& x, int k) {
   return k >= 0 && ((x.extended_limb(k / 64) >> (k % 64)) & 1);
 }
 
+constexpr int bits_per_digit(int radix) {
+  return radix == 16 ? 4 : radix == 8 ? 3 : radix == 2 ? 1 : 0;
+}
+
+// Group the bits from the top digit down. Integers can need zero padding
+// above their top bit, fractions below their last one.
+template <int W>
+inline void append_digits(std::string& text, const u<W>& bits, int top,
+                          int step, bool uppercase) {
+  const char* digits = uppercase ? "0123456789ABCDEF" : "0123456789abcdef";
+  for (; top >= 0; top -= step) {
+    unsigned digit = 0;
+    for (int offset = 0; offset < step; ++offset)
+      digit = 2 * digit + bit_at(bits, top - offset);
+    text += digits[digit];
+  }
+}
+
 // What the vendor's ap_private::toString prints (Vitis 2025.2), which every
 // text form of its arbitrary-precision integers goes through, quirks and
 // all. A negative value of a signed type prints, when `want_signed`, as '-'
@@ -729,15 +747,10 @@ template <int W, bool S>
 inline std::string vendor_text(const int_base<W, S>& x, int radix,
                                bool want_signed) {
   constexpr bool kWide = W > 64;
-  switch (radix) {
-    case 2:
-    case 8:
-    case 10:
-    case 16:
-      break;
-    default:
-      assert(false && "to_string base must be 2, 8, 10, or 16");
-      radix = 10;
+  const int step = bits_per_digit(radix);
+  if (!step && radix != 10) {
+    assert(false && "to_string base must be 2, 8, 10, or 16");
+    radix = 10;
   }
   const bool minus = want_signed && S && x.negative();
   // The magnitude's bit pattern must print unsigned, or RetType re-sign-
@@ -762,24 +775,13 @@ inline std::string vendor_text(const int_base<W, S>& x, int radix,
   }
   const char* prefix = radix == 16 ? "0x" : radix == 8 ? "0o" : "0b";
   if (x.is_zero()) return kWide ? "0" : std::string(prefix) + "0";
-  const int shift = radix == 16 ? 4 : radix == 8 ? 3 : 1;
-  const char* alphabet = kWide ? "0123456789ABCDEF" : "0123456789abcdef";
   int top = W - 1;
   while (!rest.get_bit(top)) --top;
-  const int count = top / shift + 1;
-  std::string digits;
-  bool high_bit = false;  // of the top digit
-  for (int d = count - 1; d >= 0; --d) {
-    unsigned digit = 0;
-    for (int k = shift - 1; k >= 0; --k) {
-      const int idx = d * shift + k;
-      digit = digit * 2 + (idx < W && rest.get_bit(idx) ? 1 : 0);
-    }
-    if (d == count - 1) high_bit = (digit >> (shift - 1)) != 0;
-    digits += alphabet[digit];
-  }
-  const bool lead = !minus && count * shift < W && (kWide || high_bit);
-  return sign + prefix + (lead ? "0" : "") + digits;
+  const int width = (top / step + 1) * step;
+  std::string text = sign + prefix;
+  if (!minus && width < W && (kWide || top == width - 1)) text += '0';
+  append_digits(text, rest, width - 1, step, kWide);
+  return text;
 }
 
 }  // namespace internal

@@ -537,35 +537,22 @@ TAPA_FIXED_FLOAT_COMPARE(>=)
 template <int W, int I, bool S, q_mode Q, o_mode O, int N>
 inline std::string fixed_base<W, I, S, Q, O, N>::to_string(int radix,
                                                            bool sign) const {
-  switch (radix) {
-    case 2:
-    case 8:
-    case 10:
-    case 16:
-      break;
-    default:
-      assert(false && "to_string radix must be 2, 8, 10, or 16");
-      radix = 10;
+  const int step = internal::bits_per_digit(radix);
+  if (!step && radix != 10) {
+    assert(false && "to_string radix must be 2, 8, 10, or 16");
+    radix = 10;
   }
   const bool minus = sign && S && V.get_bit(W - 1);
   i<W + 1> value(V);
   if (minus) value = i<W + 1>(-value);
   const u<W + 1> pattern(value);
   std::string text = minus ? "-" : "";
-  if constexpr (I > 0) {
-    u<I + 1> whole;
-    if constexpr (W - I >= 0) {
-      whole = u<I + 1>(pattern >> (W - I));
-    } else {
-      // With I > W the vendor reads its range [W - I, W] of the W + 1 bits
-      // as the pattern shifted up and cut back to W + 1 bits.
-      whole = u<I + 1>(u<W + 1>(pattern << (I - W)));
-    }
-    text += internal::vendor_text(whole, radix, false);
-  } else {
-    text += radix == 16 ? "0x0" : radix == 8 ? "0o0" : radix == 2 ? "0b0" : "0";
-  }
-  constexpr int F = W - I > 1 ? W - I : 1;
+  // A negative fractional width shifts the W + 1 bits left, discarding
+  // any overflow at that width before the whole part widens.
+  u<internal::imax(I, 0) + 1> whole;
+  if constexpr (I > 0) whole = pattern >> (W - I);
+  text += internal::vendor_text(whole, radix, false);
+  constexpr int F = internal::imax(W - I, 1);
   // Sign-extended: an unsigned fraction of a negative value wraps.
   const u<F> fraction = W - I > 0 ? u<F>(value) : u<F>(0);
   if (fraction.is_zero()) return text;
@@ -580,14 +567,7 @@ inline std::string fixed_base<W, I, S, Q, O, N>::to_string(int radix,
     }
     return text;
   }
-  const int step = radix == 16 ? 4 : radix == 8 ? 3 : 1;
-  for (int top = F - 1; top >= 0; top -= step) {
-    unsigned digit = 0;
-    for (int b = top; b > top - step; --b) {
-      digit = digit * 2 + (b >= 0 && fraction.get_bit(b) ? 1 : 0);
-    }
-    text += char(digit < 10 ? '0' + digit : 'a' + digit - 10);
-  }
+  internal::append_digits(text, fraction, F - 1, step, /*uppercase=*/false);
   if (radix == 16) text += "p0";
   return text;
 }
