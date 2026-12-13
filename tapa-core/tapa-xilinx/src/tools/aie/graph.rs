@@ -141,12 +141,7 @@ pub fn render_graph(partition: &AiePartition, options: &GraphOptions) -> Result<
          #pragma once\n\n#include <adf.h>\n#include <tapa/aie/frame.h>\n\n",
     );
     for kernel in &partition.kernels {
-        let params = kernel_params(kernel, &mut text, options)?;
-        let signature = format!(
-            "void {}({})",
-            kernel_function(&kernel.name),
-            params.decls.join(", ")
-        );
+        let (signature, body) = kernel_wrapper(kernel, &mut text, options)?;
         let _ = writeln!(decls, "{signature};");
         let source = options.sources.get(&kernel.task).ok_or_else(|| {
             XilinxError::AieGraph(format!(
@@ -156,7 +151,7 @@ pub fn render_graph(partition: &AiePartition, options: &GraphOptions) -> Result<
         })?;
         files.insert(
             format!("kernels/{}.cc", kernel.name),
-            wrapper(kernel, &params, source, &signature),
+            kernel_source(kernel, source, &signature, &body),
         );
     }
     files.insert("kernels.h".to_string(), decls);
@@ -226,17 +221,7 @@ struct KernelParams<'a> {
     /// ADF numbers inputs, outputs and inouts separately in declaration order.
     inputs: usize,
     outputs: usize,
-    frame_counts: usize,
     decls: Vec<String>,
-    /// What the task receives, in its parameter order.
-    args: Vec<String>,
-    /// Each output GMIO leaves a transfer posted. On the host's drain
-    /// run, every kernel skips its task and releases one frame on each
-    /// GMIO it writes, retiring the pending transfers.
-    drain: Option<String>,
-    /// Each counted output's frame, local counter, report parameter and
-    /// whether the report goes through a ring's count PLIO.
-    counted: Vec<(String, String, String, bool)>,
 }
 
 impl KernelParams<'_> {
@@ -288,36 +273,61 @@ impl KernelParams<'_> {
         Ok((self.push(&ty, what), connection.stream))
     }
 
-    /// After the task returns, report the number of frames it released
-    /// to the host via a ring's count PLIO or a GMIO runtime parameter.
-    fn report_frames(
-        &mut self,
+    /// Finish the wrapper in ADF parameter order. Declare each frame
+    /// report together with the code that writes it after the task runs.
+    fn finish(
+        mut self,
         graph: &mut GraphText<'_>,
-        stream: &AieStream,
-        frame: String,
-        local: String,
-    ) -> Result<()> {
-        let what = format!("frames of {}", stream.name);
-        let plio = stream.ring == Some(RingPlio::Frames);
-        let report = if plio {
-            let fifo = &stream.fifo;
-            let index = graph.counts.get(fifo.as_str()).ok_or_else(|| {
-                XilinxError::AieGraph(format!("the ring of `{fifo}` has no count PLIO"))
-            })?;
-            self.stream(graph, &what, *index, false, None)?.0
-        } else {
-            let rtp = format!("frames_{}", stream.name);
-            let _ = writeln!(graph.members, "  adf::port<adf::inout> {rtp};");
-            let _ = writeln!(
-                graph.body,
-                "    adf::connect<adf::parameter>(adf::async(k_{}.inout[{}]), {rtp});",
-                self.kernel, self.frame_counts
-            );
-            self.frame_counts += 1;
-            self.push("int32 &", &what)
-        };
-        self.counted.push((frame, local, report, plio));
-        Ok(())
+        k: &str,
+        invoke: &str,
+        reports: &[(&AieStream, String, String)],
+    ) -> Result<(String, String)> {
+        let mut body = String::new();
+        // Every output GMIO leaves a transfer posted. On the host's drain
+        // run, skip the task and release one frame to retire each transfer.
+        if graph.drain {
+            graph.input_parameter(k, &format!("drain_{}", self.kernel), self.inputs, false);
+            let drain = self.push("int32", "drain");
+            let _ = writeln!(body, "  if ({drain} != 0) {{");
+            for (_, frame, _) in reports {
+                let _ = writeln!(body, "    {frame}.acquire();\n    {frame}.release();");
+            }
+            body.push_str("    return;\n  }\n");
+        }
+        for (_, _, local) in reports {
+            let _ = writeln!(body, "  int32 {local} = 0;");
+        }
+        body.push_str(invoke);
+
+        let mut inout = 0usize;
+        for (stream, _, local) in reports {
+            let what = format!("frames of {}", stream.name);
+            if stream.ring == Some(RingPlio::Frames) {
+                let fifo = &stream.fifo;
+                let index = graph.counts.get(fifo.as_str()).ok_or_else(|| {
+                    XilinxError::AieGraph(format!("the ring of `{fifo}` has no count PLIO"))
+                })?;
+                let (report, _) = self.stream(graph, &what, *index, false, None)?;
+                // TLAST releases the lone word without waiting for a second.
+                let _ = writeln!(body, "  writeincr({report}, {local}, true);");
+            } else {
+                let rtp = format!("frames_{}", stream.name);
+                let _ = writeln!(graph.members, "  adf::port<adf::inout> {rtp};");
+                let _ = writeln!(
+                    graph.body,
+                    "    adf::connect<adf::parameter>(adf::async({k}.inout[{inout}]), {rtp});"
+                );
+                inout += 1;
+                let report = self.push("int32 &", &what);
+                let _ = writeln!(body, "  {report} = {local};");
+            }
+        }
+        let signature = format!(
+            "void {}({})",
+            kernel_function(self.kernel),
+            self.decls.join(", ")
+        );
+        Ok((signature, body))
     }
 
     /// A write request and its data share one port. A channel the task
@@ -352,14 +362,15 @@ impl KernelParams<'_> {
 /// One ADF kernel parameter per stream channel, frame or runtime scalar,
 /// then the drain flag, then one frame count per GMIO or ring
 /// the kernel writes.
-fn kernel_params<'a>(
-    kernel: &'a AieKernel,
+fn kernel_wrapper(
+    kernel: &AieKernel,
     graph: &mut GraphText<'_>,
     options: &GraphOptions,
-) -> Result<KernelParams<'a>> {
+) -> Result<(String, String)> {
     // Counts follow the output streams in parameter order. Keep each
     // counter with its frame until the trailing report ports are declared.
     let mut reports = Vec::new();
+    let mut invoke = format!("  tapa::aie::invoke({}", kernel.call);
     let k = graph.kernel(kernel);
     let mut params = KernelParams {
         kernel: &kernel.name,
@@ -439,24 +450,13 @@ fn kernel_params<'a>(
             } => format!("tapa::aie::bits{{{:#x}ULL}}", value.value),
             AiePortKind::Memory(memory) => params.memory(graph, &name, memory)?,
         };
-        params.args.push(arg);
+        let _ = write!(invoke, ", {arg}");
     }
-    if graph.drain {
-        graph.input_parameter(&k, &format!("drain_{}", kernel.name), params.inputs, false);
-        params.drain = Some(params.push("int32", "drain"));
-    }
-    for (channel, frame, local) in reports {
-        params.report_frames(graph, channel, frame, local)?;
-    }
-    Ok(params)
+    invoke.push_str(");\n");
+    params.finish(graph, &k, &invoke, &reports)
 }
 
-fn wrapper(
-    kernel: &AieKernel,
-    params: &KernelParams<'_>,
-    source: &KernelSource,
-    signature: &str,
-) -> String {
+fn kernel_source(kernel: &AieKernel, source: &KernelSource, signature: &str, body: &str) -> String {
     let mut out = format!(
         "// Generated by TAPA: AI Engine kernel `{}` of task `{}`.\n",
         kernel.name, kernel.task
@@ -467,32 +467,11 @@ fn wrapper(
     if kernel.ordered {
         let _ = writeln!(out, "#define TAPA_AIE_ORDERED_STREAMS");
     }
-    let _ = write!(out, "#include \"{}\"\n\n{signature} {{\n", source.tu);
-    if let Some(drain) = &params.drain {
-        let _ = writeln!(out, "  if ({drain} != 0) {{");
-        for (frame, ..) in &params.counted {
-            let _ = writeln!(out, "    {frame}.acquire();\n    {frame}.release();");
-        }
-        out.push_str("    return;\n  }\n");
-    }
-    for (_, local, ..) in &params.counted {
-        let _ = writeln!(out, "  int32 {local} = 0;");
-    }
-    let _ = write!(out, "  tapa::aie::invoke({}", kernel.call);
-    for arg in &params.args {
-        let _ = write!(out, ", {arg}");
-    }
-    out.push_str(");\n");
-    for (_, local, report, plio) in &params.counted {
-        let _ = if *plio {
-            // With TLAST: the interface to the PL holds a lone 32-bit word
-            // until a second one arrives, and none follows the count.
-            writeln!(out, "  writeincr({report}, {local}, true);")
-        } else {
-            writeln!(out, "  {report} = {local};")
-        };
-    }
-    out.push_str("}\n");
+    let _ = write!(
+        out,
+        "#include \"{}\"\n\n{signature} {{\n{body}}}\n",
+        source.tu
+    );
     out
 }
 
