@@ -92,12 +92,7 @@ pub fn read_report_with_control(graph_dir: &Utf8Path, exclude_control: bool) -> 
     let mut per_kernel = BTreeMap::new();
     for (name, tile) in kernels {
         let dir = format!("{}_{}", tile.column, tile.row);
-        let pm_path = graph_dir
-            .join("Work")
-            .join("aie")
-            .join(&dir)
-            .join("Release")
-            .join(format!("{dir}.map"));
+        let pm_path = graph_dir.join(format!("Work/aie/{dir}/Release/{dir}.map"));
         let pm_text = read_text(&pm_path)?;
         let program_bytes =
             parse_program_size(&pm_text).map_err(|detail| XilinxError::AieReportParse {
@@ -201,6 +196,13 @@ fn parse_compiler(
                     instance.block_type
                 )
             })?;
+        let mapping = |kind: &str| {
+            report
+                .mapping
+                .block_instance_mapping
+                .get(&id)
+                .ok_or_else(|| format!("no blockInstanceMapping for {kind} instance `{id}`"))
+        };
         match block_type.kind.as_str() {
             "function" => {
                 match instance.fabric.as_deref() {
@@ -213,12 +215,7 @@ fn parse_compiler(
                     }
                 }
                 let name = required_name(block_type.function.as_deref(), "function", &id)?;
-                let mapping = report
-                    .mapping
-                    .block_instance_mapping
-                    .get(&id)
-                    .ok_or_else(|| format!("no blockInstanceMapping for kernel instance `{id}`"))?;
-                let tile = mapping
+                let tile = mapping("kernel")?
                     .core_info
                     .ok_or_else(|| format!("no coreInfo for kernel instance `{id}` (`{name}`)"))?;
                 if let Some(previous) = kernel_tiles.insert(tile, name) {
@@ -242,12 +239,7 @@ fn parse_compiler(
                 {
                     continue;
                 }
-                let mapping = report
-                    .mapping
-                    .block_instance_mapping
-                    .get(&id)
-                    .ok_or_else(|| format!("no blockInstanceMapping for PLIO instance `{id}`"))?;
-                let info = mapping
+                let info = mapping("PLIO")?
                     .plio_info
                     .as_ref()
                     .ok_or_else(|| format!("no plioInfo for PLIO instance `{id}` (`{name}`)"))?;
@@ -282,32 +274,32 @@ fn required_name<'a>(
 }
 
 fn parse_program_size(text: &str) -> std::result::Result<u64, String> {
-    let mut in_pm = false;
-    let mut found_pm = false;
+    const PM: &str = "Memory map for memory 'PM':";
+    let mut lines = text.lines().map(str::trim);
+    if !lines.any(|line| line == PM) {
+        return Err("missing PM memory map".into());
+    }
     let mut byte_units = false;
     let mut used = None;
-    for line in text.lines().map(str::trim) {
-        if line == "Memory map for memory 'PM':" {
-            if found_pm {
-                return Err("duplicate PM memory map".into());
-            }
-            found_pm = true;
-            in_pm = true;
-            continue;
+    for line in lines {
+        if line == PM {
+            return Err("duplicate PM memory map".into());
         }
-        if in_pm && line.starts_with("Memory map for memory '") {
+        if line.starts_with("Memory map for memory '") {
             break;
         }
-        if !in_pm {
-            continue;
-        }
-        let fields = line.split_whitespace().collect::<Vec<_>>();
-        match fields.as_slice() {
-            ["Width", "=", "8", "bits"] => byte_units = true,
-            ["Width", "=", ..] => {
-                return Err(format!("PM width is not 8 bits: `{line}`"));
+        let mut fields = line.split_whitespace();
+        match (fields.next(), fields.next()) {
+            (Some("Width"), Some("=")) => {
+                if !fields.eq(["8", "bits"]) {
+                    return Err(format!("PM width is not 8 bits: `{line}`"));
+                }
+                byte_units = true;
             }
-            ["Used", "=", value] => {
+            (Some("Used"), Some("=")) => {
+                let (Some(value), None) = (fields.next(), fields.next()) else {
+                    continue;
+                };
                 if used.is_some() {
                     return Err("duplicate Used count in PM memory map".into());
                 }
@@ -319,9 +311,6 @@ fn parse_program_size(text: &str) -> std::result::Result<u64, String> {
             }
             _ => {}
         }
-    }
-    if !found_pm {
-        return Err("missing PM memory map".into());
     }
     if !byte_units {
         return Err("PM memory map does not declare its 8-bit units".into());
