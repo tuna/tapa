@@ -303,8 +303,20 @@ std::vector<recorded_invoke> record_body(const std::function<void()>& body) {
 // only the movers, hybrid cosimulation only the bridges. Replay runs both.
 void cross_memories(recorded_invoke& invoke,
                     const std::vector<frt::MemoryCrossing>& ports,
-                    memory_side side, std::vector<recorded_invoke>& added) {
-  std::vector<std::function<void()>> returned;
+                    frt::AieSimulation mode,
+                    std::vector<recorded_invoke>& added) {
+  if (ports.empty()) return;
+  // All bridges of a task see the same return, irrespective of the number
+  // of ports or the directions used on each port.
+  std::function<bool()> returned;
+  if (mode != frt::AieSimulation::kLive) {
+    auto done = std::make_shared<std::atomic<bool>>(false);
+    returned = [done] { return done->load(std::memory_order_acquire); };
+    invoke.functor = [functor = std::move(invoke.functor), done] {
+      functor();
+      done->store(true, std::memory_order_release);
+    };
+  }
   for (const auto& port : ports) {
     auto use = std::find_if(
         invoke.memories.begin(), invoke.memories.end(),
@@ -312,15 +324,8 @@ void cross_memories(recorded_invoke& invoke,
     LOG_IF(FATAL, use == invoke.memories.end() || !use->cross || !use->serve)
         << "the compiler expects AI Engine async_mmap parameter " << port.param
         << " here; rebuild the kernel from this source";
-    returned.push_back(use->cross(port, side, added));
+    use->cross(port, mode != frt::AieSimulation::kNone, returned, added);
     use->serve = nullptr;
-  }
-  if (!returned.empty() && side != memory_side::kMemory) {
-    invoke.functor = [functor = std::move(invoke.functor),
-                      returned = std::move(returned)] {
-      functor();
-      for (const auto& done : returned) done();
-    };
   }
 }
 
@@ -407,9 +412,6 @@ std::vector<recorded_invoke> record_invokes(
          "with TAPA";
   const bool replaying = aie == frt::AieSimulation::kReplay;
   const bool live = aie == frt::AieSimulation::kLive;
-  const auto side = replaying ? memory_side::kBoth
-                    : live    ? memory_side::kMemory
-                              : memory_side::kTask;
   std::vector<recorded_invoke> pending, software, added;
   pending.push_back({false, body, {}, {}});
   for (const auto& task : tasks) {
@@ -425,7 +427,7 @@ std::vector<recorded_invoke> record_invokes(
         invoke.uses[i].crossing = &task.streams[i];
       }
       const bool on_aie = task.kind == FrtTaskKind::Aie;
-      if (on_aie) cross_memories(invoke, task.memories, side, added);
+      if (on_aie) cross_memories(invoke, task.memories, aie, added);
       if (replaying || on_aie != live) software.push_back(std::move(invoke));
       continue;
     }
