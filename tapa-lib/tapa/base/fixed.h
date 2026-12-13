@@ -223,7 +223,7 @@ class fixed_base {
   template <typename T,
             typename std::enable_if<std::is_integral<T>::value, int>::type = 0>
   fixed_base(T x) {  // NOLINT(google-explicit-constructor)
-    assign_raw(typename internal::to_base<T>::type(x));
+    assign_raw(internal::integer_operand<T>(x));
   }
   fixed_base(double x) {  // NOLINT(google-explicit-constructor)
     // A finite double is an exact 53-bit integer times a power of two.
@@ -478,12 +478,12 @@ namespace internal {
 template <int W, bool S>
 inline fixed_base<W, W, S, q_mode::trn, o_mode::wrap, 0> as_fixed(
     const int_base<W, S>& value) {
-  return value;
+  return {raw_tag{}, value};
 }
 
 template <typename T, typename = std::enable_if_t<std::is_integral<T>::value>>
 inline auto as_fixed(T value) {
-  return as_fixed(typename to_base<T>::type(value));
+  return as_fixed(integer_operand<T>(value));
 }
 
 }  // namespace internal

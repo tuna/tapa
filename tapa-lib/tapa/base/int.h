@@ -14,6 +14,7 @@
 #include <cmath>
 #include <cstdint>
 #include <istream>
+#include <limits>
 #include <ostream>
 #include <string>
 #include <type_traits>
@@ -42,14 +43,14 @@ struct rtype {
   static constexpr int kPlusW =
       kAdjustedW1 > kAdjustedW2 ? kAdjustedW1 : kAdjustedW2;
   static constexpr bool kSigned = S1 || S2;
-  static constexpr int kModW2 = W2 + (!S2 && S1 ? 1 : 0);
+  static constexpr int kModW2 = kAdjustedW2;
   template <int W, bool S>
   using kind = std::conditional_t<S, i<W>, u<W>>;
   using mult = kind<W1 + W2, kSigned>;
   using plus = kind<kPlusW + 1, kSigned>;
   using minus = kind<kPlusW + 1, true>;
   using div = kind<W1 + S2, kSigned>;
-  using mod = kind < W1<kModW2 ? W1 : kModW2, S1>;
+  using mod = kind<(W1 < kModW2 ? W1 : kModW2), S1>;
   using logic = kind<kPlusW, kSigned>;
   using arg1 = kind<W1, S1>;
   using predicate = bool;
@@ -132,26 +133,29 @@ template <typename T>
 using enable_if_floating =
     typename std::enable_if<std::is_floating_point<T>::value>::type;
 
-// One conversion for mixed integer expressions. A selected bit has the
-// same width as bool. A slice has the unsigned width of its parent.
+// An operand's bits and the type that determines its result width. The
+// two agree except for a slice, which reads unsigned at its parent's width
+// but keeps the parent's sign when mixed with a TAPA integer.
 template <typename T, typename = void>
 struct to_base {};
 template <typename T>
 struct to_base<T, enable_if_integral<T>> {
-  using type = std::conditional_t<
-      std::is_same<T, bool>::value, u<1>,
-      std::conditional_t<std::is_signed<T>::value,
-                         i<static_cast<int>(8 * sizeof(T))>,
-                         u<static_cast<int>(8 * sizeof(T))>>>;
+  // numeric_limits counts the value bits of bool and of __int128, even
+  // where the standard type traits exclude the latter.
+  using limits = std::numeric_limits<T>;
+  using type = std::conditional_t<limits::is_signed, i<limits::digits + 1>,
+                                  u<limits::digits>>;
+  using declared = type;
 };
 template <int W, bool S>
-struct to_base<bit_ref<W, S>> {
-  using type = u<1>;
-};
+struct to_base<bit_ref<W, S>> : to_base<bool> {};
 template <typename T>
 struct to_base<T, void_t<typename T::slice_parent>> {
-  using type = u<T::slice_parent::width>;
+  using declared = typename T::slice_parent;
+  using type = u<declared::width>;
 };
+template <typename T>
+using integer_operand = typename to_base<std::remove_cv_t<T>>::type;
 
 // Const and temporary slices own their bits but participate in the same
 // mixed expressions as lvalue slices. Never retain a temporary by reference.
@@ -162,16 +166,6 @@ struct slice_value : u<W> {
 
   u<W> value() const { return *this; }
 };
-template <typename T>
-using integer_operand = typename to_base<std::remove_cv_t<T>>::type;
-
-#ifdef __SIZEOF_INT128__
-// Like is_integral, is_signed excludes __int128 in strict C++ mode.
-template <>
-struct to_base<__int128> {
-  using type = i<128>;
-};
-#endif
 
 // Read extended input limbs on demand. Each result is computed modulo
 // its width, so the caller only needs to trim the last limb once.
@@ -911,7 +905,7 @@ class range_ref {
 
   template <typename T, typename = internal::enable_if_integral<T>>
   range_ref& operator=(T value) {
-    return *this = typename internal::to_base<T>::type(value);
+    return *this = internal::integer_operand<T>(value);
   }
   range_ref& operator=(uint64_t bits) { return *this = u<64>(bits); }
   template <int W2, bool S2>
@@ -1009,7 +1003,7 @@ class concat_ref {
 
   template <typename T, typename = internal::enable_if_integral<T>>
   concat_ref& operator=(T value) {
-    return *this = typename internal::to_base<T>::type(value);
+    return *this = internal::integer_operand<T>(value);
   }
   concat_ref& operator=(uint64_t bits) { return *this = u<64>(bits); }
   template <int W3, bool S3>
@@ -1120,17 +1114,8 @@ inline typename rtype<W1, S1, W2, S2>::arg1 operator>>(
 
 namespace internal {
 
-// Only an operation between a tapa integer and a slice uses the sign of
-// the parent to choose its result type. The bits still read as unsigned.
-template <typename T, typename = void>
-struct declared_operand : to_base<T> {};
-template <typename T>
-struct declared_operand<T, void_t<typename T::slice_parent>> {
-  using type = typename T::slice_parent;
-};
-
 template <int W, bool S, typename T,
-          typename D = typename declared_operand<std::remove_cv_t<T>>::type>
+          typename D = typename to_base<std::remove_cv_t<T>>::declared>
 struct mixed_result {
   using rhs = rtype<W, S, D::width, D::sign_flag>;
   using lhs = rtype<D::width, D::sign_flag, W, S>;
