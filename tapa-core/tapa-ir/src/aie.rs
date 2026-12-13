@@ -504,13 +504,18 @@ impl AiePartition {
         let top = task(graph, &graph.top)?;
         let calls = host_calls(&mut tasks, &graph.top, top, String::new())?;
         let mut scope = String::new();
-        let mut stack = vec![(Some(top), 0, BTreeMap::new(), calls)];
-        while let Some((owner, end, bindings, calls)) = stack.last_mut() {
+        let mut kernel = String::new();
+        // Keep both spellings of the path through the last retained scope.
+        // A mixed scope joins the next retained name before sanitization.
+        let mut stack = vec![(Some(top), 0, (0, 0), BTreeMap::new(), calls)];
+        while let Some((owner, end, prefix, bindings, calls)) = stack.last_mut() {
             let Some((name, index, call)) = calls.next() else {
                 stack.pop();
                 continue;
             };
             scope.truncate(*end);
+            let (start, cut) = *prefix;
+            kernel.truncate(cut);
             let def = task(graph, name)?;
             let local = || call.canonical_name(name, index);
             let crossing = |arg: &Arg| bound_plio(arg, *owner, &scope, bindings, &plios);
@@ -524,7 +529,13 @@ impl AiePartition {
                 append_scope(&mut scope, &local);
                 let calls = host_calls(&mut tasks, name, def, local.into_owned())?;
                 let mixed = expanded.mixed.contains(name);
-                stack.push((mixed.then_some(def), scope.len(), next, calls));
+                let prefix = if mixed || memories.is_empty() {
+                    *prefix
+                } else {
+                    append_identifier_name(&mut kernel, &scope[start..]);
+                    (scope.len(), kernel.len())
+                };
+                stack.push((mixed.then_some(def), scope.len(), prefix, next, calls));
                 continue;
             }
 
@@ -550,19 +561,9 @@ impl AiePartition {
                 let memories = if def.level == TaskLevel::Upper || memories.is_empty() {
                     Vec::new()
                 } else {
-                    // Match the hardware walk. Mixed scopes lift into the next
-                    // retained instance before its name is sanitized.
-                    let raw = scoped_name(&scope, &local());
-                    let mut path = String::new();
-                    let mut start = 0;
-                    for (owner, end, _, _) in &stack {
-                        if owner.is_none() {
-                            append_identifier_name(&mut path, &raw[start..*end]);
-                            start = *end;
-                        }
-                    }
-                    append_identifier_name(&mut path, &raw[start..]);
-                    memories.remove(path.as_str()).unwrap_or_default()
+                    append_scope(&mut scope, &local());
+                    append_identifier_name(&mut kernel, &scope[start..]);
+                    memories.remove(kernel.as_str()).unwrap_or_default()
                 };
                 HostTask::Aie { streams, memories }
             } else {
