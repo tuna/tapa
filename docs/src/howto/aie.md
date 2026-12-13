@@ -292,8 +292,8 @@ void Pipeline(tapa::istream<int>& src, tapa::ostream<int>& dst, int n) {
 With nothing to make an `.xo` of, `tapa pack` writes a `.zip` holding the
 graph and the top's argument list. `tapa link` links the graph alone,
 records the argument list in the xclbin, and leaves the `.xsa` beside it
-for packaging an SD image. See [hardware emulation](#hardware-emulation)
-for the VCK190 flow.
+for packaging an SD image. See [VCK190 boot files](#vck190-boot-files)
+and [hardware emulation](#hardware-emulation).
 
 ### On a VCK5000
 
@@ -593,6 +593,27 @@ v++ --package --target hw --platform xilinx_vck190_base_202520_1 \
 including `BOOT.BIN`, `boot.scr`, `Image`, the host and `vadd.xclbin`.
 After booting, run `./aie-vadd-host --bitstream=vadd.xclbin` from the
 directory containing both files.
+
+For a graph-only design, include the xclbin from `tapa link` as a separate
+SD file. The host reads the stream arguments from its `USER_METADATA`
+section. The xclbin that `v++ --package` generates lacks that section.
+
+For example, build the GMIO test from the repository root. Even without
+a PL kernel, Vivado synthesizes platform IP. Here `-j 1` limits that step
+to one synthesis job at a time.
+
+```bash
+bazel build --config=vck190 //tests/functional/aie-gmio:aie-gmio-host
+tapa --work-dir work.out compile -f tests/functional/aie-gmio/gmio.cpp \
+  -t Pipeline --platform xilinx_vck190_base_202520_1 --aie-place -o pipeline.zip
+tapa --work-dir work.out link --package pipeline.zip -o pipeline.xclbin -j 1
+unzip pipeline.zip libadf.a
+```
+
+In the `v++` command above, use `pipeline.xsa` and `libadf.a` as inputs.
+Set the host path to `bazel-bin/tests/functional/aie-gmio/aie-gmio-host`,
+add `--package.sd_file pipeline.xclbin` and use `-o package/sd.xclbin`.
+On the board, run `./aie-gmio-host --bitstream=pipeline.xclbin`.
 
 ### Hardware emulation
 
