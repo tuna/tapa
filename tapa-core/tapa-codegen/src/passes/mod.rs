@@ -27,43 +27,41 @@ use tapa_rtl::BuilderError::{DuplicatePort, DuplicateSignal};
 use tapa_rtl::{BuilderError, VerilogModule};
 
 use self::axi_pipeline::DirectAxiPipelinePlan;
-use self::distributed_control::{DistributedControlPlan, PhysicalChildren};
+use self::distributed_control::DistributedControlPlan;
 use crate::error::CodegenError;
 use crate::instance_signals::InstanceSignals;
 use crate::rtl_state::MMapConnection;
 use crate::state::{Interfaces, ModulePorts};
 
-/// Check child identities, retain their logical bindings for the controller,
-/// and choose distinct names for private wires.
-fn checked_children<'a>(
-    interfaces: &'a Interfaces<'_>,
+/// Check child identities and choose distinct names for private wires.
+fn checked_children(
+    interfaces: &Interfaces<'_>,
     task_name: &str,
-) -> Result<(WirePrefixes, PhysicalChildren<'a>), CodegenError> {
+) -> Result<WirePrefixes, CodegenError> {
     let state = interfaces.state;
     let graph = state.data_design();
     let task = &graph.tasks[task_name];
-    // Reject colliding RTL identifiers and keep each invocation under
-    // its original name for the floorplan and controller.
     let mut instance_names = BTreeMap::new();
     for (child_name, index, instance) in task.invocations() {
-        let logical_name = instance.canonical_name(child_name, index);
-        let rtl_name = sanitize_identifier_name(&logical_name);
-        let binding = (logical_name.to_string(), (child_name, instance));
-        if let Some((previous, _)) = instance_names.insert(rtl_name.clone(), binding) {
+        let logical = instance.canonical_name(child_name, index);
+        let entry = instance_names.entry(sanitize_identifier_name(&logical));
+        if let std::collections::btree_map::Entry::Occupied(previous) = entry {
             return Err(CodegenError::InvalidChildInstanceNames(format!(
-                "task `{task_name}`: `{previous}` and `{logical_name}` both \
-                 produce RTL identifier `{rtl_name}`"
+                "task `{task_name}`: `{}` and `{logical}` both produce RTL identifier `{}`",
+                previous.get(),
+                previous.key()
             )));
         }
+        entry.or_insert(logical);
     }
 
     // A local controller can use the RTL header when declarations are
     // absent. A present declaration must agree before any module is edited.
-    for ((child, _, _), name, arg) in task.arguments() {
+    for ((child, _, _), name, _) in task.arguments().filter(|(_, _, arg)| arg.cat.is_scalar()) {
         if let Some(port) = interfaces
             .declarations
             .port(child, name)
-            .filter(|p| arg.cat.is_scalar() && !p.cat.is_scalar())
+            .filter(|p| !p.cat.is_scalar())
         {
             return Err(tapa_ir::ParseError::Schema {
                 path: format!("tasks.{task_name}.tasks.{child}.args.{name}"),
@@ -76,7 +74,7 @@ fn checked_children<'a>(
         }
     }
 
-    let (mut instances, children): (Vec<_>, BTreeMap<_, _>) = instance_names.into_iter().unzip();
+    let mut instances: Vec<_> = instance_names.into_keys().collect();
     if let Some(projection) = state
         .flat_projection
         .as_ref()
@@ -88,13 +86,11 @@ fn checked_children<'a>(
             }
         }
     }
-    let wires = wire_prefixes(
+    Ok(wire_prefixes(
         task,
         state.module_map.get(task_name).map(AsRef::as_ref),
         &instances,
-    );
-
-    Ok((wires, children))
+    ))
 }
 
 /// Private nets can move. Task ports, retained declarations and physical
@@ -178,7 +174,7 @@ pub fn instrument_task(
     let graph = state.data_design();
     let task = &graph.tasks[name];
     let top = name == graph.top;
-    let (wires, children) = checked_children(interfaces, name)?;
+    let wires = checked_children(interfaces, name)?;
     for conn in connections.values() {
         m_axi::validate_mmap_connection(conn)?;
     }
@@ -192,7 +188,7 @@ pub fn instrument_task(
     };
     let (distributed, rings) = if top {
         (
-            DistributedControlPlan::from_floorplan(interfaces, children, connections, &wires)?,
+            DistributedControlPlan::from_floorplan(interfaces, connections, &wires)?,
             graph.rings(),
         )
     } else {
@@ -384,13 +380,14 @@ enum ControlSource<'a> {
 impl ControlSource<'_> {
     /// The local FSM and distributed Launch bundle carry the same scalars
     /// and base addresses. Streams have no control payload.
-    fn signals(
+    fn drive(
         self,
         declaration: Option<&tapa_ir::Port>,
         instance: &InstanceSignals,
         port: &str,
         arg: &Arg,
-    ) -> Result<Vec<(String, Expr)>, CodegenError> {
+        mut emit: impl FnMut(String, Expr) -> Result<(), CodegenError>,
+    ) -> Result<(), CodegenError> {
         if arg.cat.is_scalar() {
             let driver = match &arg.arg {
                 ArgSource::Literal(value) => Expr::lit(value.to_string()),
@@ -404,19 +401,18 @@ impl ControlSource<'_> {
                     })
                 }
             };
-            return Ok(vec![(instance.name(port), driver)]);
+            return emit(instance.name(port), driver);
         }
-        let Some(parent) = arg.name().filter(|_| arg.cat.is_mmap_like()) else {
-            return Ok(Vec::new());
-        };
-        crate::rtl_state::child_memory_channels(declaration.and_then(|port| port.chan_count))
-            .map(|channel| {
-                Ok((
+        if let Some(parent) = arg.name().filter(|_| arg.cat.is_mmap_like()) {
+            let count = declaration.and_then(|p| p.chan_count);
+            for channel in crate::rtl_state::child_memory_channels(count) {
+                emit(
                     instance.offset(&child_memory_interface(port, channel)),
                     self.offset(parent, declaration, channel)?,
-                ))
-            })
-            .collect()
+                )?;
+            }
+        }
+        Ok(())
     }
 
     /// A child hmap receives each channel's base, while a single mmap

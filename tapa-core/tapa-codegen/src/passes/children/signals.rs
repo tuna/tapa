@@ -156,14 +156,15 @@ impl Wiring<'_> {
         // Register each control value for one cycle in the FSM module.
         for (port, arg) in inst.args {
             let declaration = declarations.port(inst.child_name, port);
-            for (output, driver) in source.signals(declaration, inst.sig, port, arg)? {
+            source.drive(declaration, inst.sig, port, arg, |output, driver| {
                 let width = if arg.cat.is_scalar() {
                     Self::resolve_child_scalar_width(inst.ports, port, declaration)
                 } else {
                     Width::bits(tapa_protocol::AXI_ADDR_WIDTH)
                 };
                 self.add_pipeline_stage(fsm, inst.sig, &output, driver, width);
-            }
+                Ok(())
+            })?;
         }
         Ok(())
     }

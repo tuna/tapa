@@ -1,5 +1,6 @@
 //! Validation and RTL wiring for floorplanned distributed control.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 
 use tapa_ir::floorplan::FloorplanResult;
@@ -29,7 +30,7 @@ use crate::rtl_state::{MMapConnection, TopologyWithRtl};
 use crate::state::{Interfaces, ModulePorts};
 
 /// Physical leaves that have not yet been matched to a control owner.
-pub(super) type PhysicalChildren<'a> = BTreeMap<String, (&'a str, &'a TaskInstance)>;
+type PhysicalChildren<'a> = BTreeMap<Cow<'a, str>, (&'a str, &'a TaskInstance)>;
 
 #[derive(Debug)]
 struct PayloadField {
@@ -74,14 +75,13 @@ pub struct DistributedControlPlan {
 impl DistributedControlPlan {
     pub(super) fn from_floorplan(
         interfaces: &Interfaces<'_>,
-        physical: PhysicalChildren<'_>,
         mmap_connections: &BTreeMap<String, MMapConnection>,
         wires: &WirePrefixes,
     ) -> Result<Option<Self>, CodegenError> {
         let state = interfaces.state;
         let Some(floorplan) = state.floorplan.as_ref() else {
             return if state.flat_projection.is_some() {
-                Self::from_topology(interfaces, physical, mmap_connections, wires).map(Some)
+                Self::from_topology(interfaces, mmap_connections, wires).map(Some)
             } else {
                 Ok(None)
             };
@@ -117,7 +117,7 @@ impl DistributedControlPlan {
             ))
         })?;
 
-        let mut plan = Self::from_topology(interfaces, physical, mmap_connections, wires)?;
+        let mut plan = Self::from_topology(interfaces, mmap_connections, wires)?;
         plan.flush_cycles = route_children(&mut plan.children, floorplan, global_slot)?;
         Ok(Some(plan))
     }
@@ -126,7 +126,6 @@ impl DistributedControlPlan {
     /// Physical routes supply only the pipeline depths.
     fn from_topology(
         interfaces: &Interfaces<'_>,
-        mut physical: PhysicalChildren<'_>,
         mmap_connections: &BTreeMap<String, MMapConnection>,
         wires: &WirePrefixes,
     ) -> Result<Self, CodegenError> {
@@ -137,10 +136,12 @@ impl DistributedControlPlan {
             root_completion_signals: None,
             flush_cycles: 0,
         };
-        let source = ControlSource::Parent(
-            mmap_connections,
-            interfaces.get(&interfaces.state.design.top),
-        );
+        let graph = interfaces.state.data_design();
+        let source = ControlSource::Parent(mmap_connections, interfaces.get(&graph.top));
+        let mut physical: PhysicalChildren<'_> = graph.tasks[&graph.top]
+            .invocations()
+            .map(|(task, index, call)| (call.canonical_name(task, index), (task, call)))
+            .collect();
         if let Some(projection) = &interfaces.state.flat_projection {
             plan.retain_scopes(interfaces, projection, &mut physical, source, &wires.child)?;
         }
@@ -153,7 +154,7 @@ impl DistributedControlPlan {
                 source,
                 &wires.child,
             )?;
-            plan.children.insert(instance, child);
+            plan.children.insert(instance.into_owned(), child);
         }
         Ok(plan)
     }
@@ -182,15 +183,18 @@ impl DistributedControlPlan {
             let instance = &occurrence.global_name;
             let is_scope = occurrence.flat_endpoint.is_none();
             if is_scope {
-                if physical.contains_key(instance) {
+                if physical.contains_key(instance.as_str()) {
                     return Err(invalid_floorplan(format!(
                         "upper scope `{instance}` collides with a physical child"
                     )));
                 }
             } else {
-                let (definition, flat_invocation) = physical.remove(instance).ok_or_else(|| {
-                    invalid_floorplan(format!("projected leaf `{instance}` has no control plan"))
-                })?;
+                let (definition, flat_invocation) =
+                    physical.remove(instance.as_str()).ok_or_else(|| {
+                        invalid_floorplan(format!(
+                            "projected leaf `{instance}` has no control plan"
+                        ))
+                    })?;
                 validate_scalar_arguments(
                     state.design.tasks.get(definition),
                     definition,
@@ -613,22 +617,23 @@ fn validate_scope_inventory(
 ) -> Result<(), CodegenError> {
     let mut names = BTreeSet::from([global_controller_instance_name().to_owned()]);
     for occurrence in projection.occurrences.iter().skip(1) {
-        let mut generated = vec![local_controller_instance_name(&occurrence.global_name)];
-        if occurrence.flat_endpoint.is_some() {
-            generated.push(sanitize_identifier_name(&occurrence.global_name));
+        let scope = occurrence.flat_endpoint.is_none();
+        let controller = local_controller_instance_name(&occurrence.global_name);
+        let instance = if scope {
+            scope_controller_instance_name(&occurrence.global_name)
         } else {
-            generated.push(scope_controller_instance_name(&occurrence.global_name));
-            if let Some(floorplan) = &state.floorplan {
-                let global_region = floorplan.regions.get(global_controller_instance_name());
-                for name in &generated {
-                    if floorplan.regions.get(name) != global_region {
-                        return Err(invalid_floorplan(format!(
-                            "upper scope controller `{name}` must be placed with the global controller")));
-                    }
+            sanitize_identifier_name(&occurrence.global_name)
+        };
+        for name in [controller, instance] {
+            if let Some(floorplan) = state.floorplan.as_ref().filter(|_| scope) {
+                if floorplan.regions.get(&name)
+                    != floorplan.regions.get(global_controller_instance_name())
+                {
+                    return Err(invalid_floorplan(format!(
+                        "upper scope controller `{name}` must be placed with the global controller"
+                    )));
                 }
             }
-        }
-        for name in generated {
             if !names.insert(name.clone()) {
                 return Err(invalid_floorplan(format!(
                     "generated control instance `{name}` is not unique"
@@ -702,21 +707,16 @@ fn build_child_plan(
     validate_scalar_arguments(child, child_name, instance, invocation)?;
     let ports = interfaces.get(child_name);
     let signals = InstanceSignals::for_invocation(instance, invocation, wire_prefix);
-    let mut next_lsb = if signals.is_autorun { 1 } else { 2 };
+    let mut next_lsb: u32 = if signals.is_autorun { 1 } else { 2 };
     let mut fields = Vec::new();
     for (port_name, arg) in &invocation.args {
         let declaration = interfaces.declarations.port(child_name, port_name);
-        for (output, source) in source.signals(declaration, &signals, port_name, arg)? {
+        source.drive(declaration, &signals, port_name, arg, |output, source| {
             let width = if arg.cat.is_scalar() {
                 resolve_scalar_width(ports, child_name, declaration, port_name)?
             } else {
                 tapa_protocol::AXI_ADDR_WIDTH
             };
-            if width == 0 {
-                return Err(invalid_floorplan(format!(
-                    "child `{instance}` argument `{port_name}` has zero width",
-                )));
-            }
             fields.push(PayloadField {
                 output,
                 source,
@@ -728,7 +728,8 @@ fn build_child_plan(
                     "the Launch width of child `{instance}` exceeds u32::MAX"
                 ))
             })?;
-        }
+            Ok(())
+        })?;
     }
     Ok(ChildControlPlan {
         owner: None,
