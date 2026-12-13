@@ -51,6 +51,7 @@ impl<'a> Interfaces<'a> {
 pub struct ModulePorts<'a> {
     pub module: &'a VerilogModule,
     pub pins: tapa_protocol::HlsPins<'a>,
+    task: Option<&'a tapa_ir::Task>,
     by_name: HashMap<&'a str, &'a Port>,
 }
 
@@ -66,6 +67,7 @@ impl<'a> ModulePorts<'a> {
         Self {
             module,
             pins: module.hls_pins(task),
+            task,
             by_name,
         }
     }
@@ -91,6 +93,26 @@ impl<'a> ModulePorts<'a> {
             };
             self.bus_pin(&format!("{base}{suffix}"))
         })
+    }
+
+    /// A prefix alone cannot distinguish an async mmap member from an
+    /// ordinary stream such as `mem_write_data_aux`. Only reserve the pin
+    /// selected for the declared stream, even if its name ends in `_s`.
+    pub fn is_stream_pin(&self, pin: &str, suffix: &str, writes: bool) -> bool {
+        let Some((task, stem)) = self.task.zip(pin.strip_suffix(suffix)) else {
+            return false;
+        };
+        tapa_protocol::fifo_is_peek(self.pins.logical_fifo(stem), writes, |base, index| {
+            let indexed = index.map(|i| format!("{base}[{i}]"));
+            let name = indexed.as_deref().unwrap_or(base);
+            task.port(name)
+                .is_some_and(|p| p.cat.is_stream() && p.cat.is_output_stream() == writes)
+                && [false, true].into_iter().any(|peek| {
+                    self.stream(name, suffix, peek)
+                        .is_some_and(|p| p.name == pin)
+                })
+        })
+        .is_some()
     }
 
     pub fn bus_ports(&self) -> impl Iterator<Item = &'a Port> + '_ {

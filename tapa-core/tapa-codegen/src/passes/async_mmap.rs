@@ -188,9 +188,16 @@ impl Bridge {
         let mut request_width = None;
         for channel in fifo_channels() {
             let prefix = format!("{port}_{}", fifo_tag(channel));
+            let writes = channel.flows_to_memory();
             let pins: Vec<_> = child
                 .bus_ports()
-                .filter_map(|pin| pin.name.strip_prefix(&prefix).map(|tail| (tail, pin)))
+                .filter_map(|pin| {
+                    let tail = pin.name.strip_prefix(&prefix)?;
+                    let claimed = stream_ports(writes).iter().any(|p| {
+                        tail.ends_with(p.suffix) && child.is_stream_pin(&pin.name, p.suffix, writes)
+                    });
+                    (!claimed).then_some((tail, pin))
+                })
                 .collect();
             let matching = |suffix: &'static str| {
                 pins.iter()
@@ -199,7 +206,7 @@ impl Bridge {
             };
             let address = matches!(channel, ReadAddress | WriteAddress);
             let mut live = true;
-            for pin in stream_ports(channel.flows_to_memory()) {
+            for pin in stream_ports(writes) {
                 let suffix = pin.suffix;
                 let Some((_, first)) = matching(suffix).next() else {
                     continue;
@@ -225,7 +232,7 @@ impl Bridge {
                         live = primary.any(|(_, pin)| !zero.contains(&pin.name));
                     }
                 }
-                if !channel.flows_to_memory() && pin.direction == PortDir::Input {
+                if !writes && pin.direction == PortDir::Input {
                     if let Some((_, pin)) =
                         matching(suffix).find(|(tail, _)| tail.starts_with("_peek"))
                     {
@@ -234,7 +241,7 @@ impl Bridge {
                 }
             }
             // Some output channels retain the unified stream's unused peek member.
-            if channel.flows_to_memory() {
+            if writes {
                 if let Some((_, pin)) = pins.iter().find(|(tail, _)| *tail == "_peek") {
                     connect(&pin.name, channel, "_peek");
                 }
