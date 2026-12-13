@@ -21,12 +21,12 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use self::package::AieTile;
 use crate::instance::{Arg, ArgSource, TaskInstance, WireValue};
-use crate::interconnect::{EndpointRef, InterconnectDefinition};
+use crate::interconnect::{EndpointRef, EndpointRole, InterconnectDefinition};
 use crate::port::{append_identifier_name, sanitize_identifier_name, ArgCategory, Port};
 use crate::synth_target::SynthTarget;
 use crate::task::{Invocation, PortDeclarations, Task, TaskLevel};
 use crate::transforms::{append_scope, expansion_counts, inline_uppers, scoped_name};
-use crate::{ring_count_plio, ring_plio, TaskGraph};
+use crate::{ring_count_plio, ring_plio, FifoEndpoint, TaskGraph};
 
 /// Why a task graph has no valid AI Engine partition.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -456,6 +456,7 @@ impl AiePartition {
         let pl_less = top.synth == SynthTarget::Aie;
         let mut builder = Builder {
             graph: &projected,
+            top,
             declarations: PortDeclarations::of_tasks(&graph.tasks),
             empty: expanded.empty,
             top_frames,
@@ -465,7 +466,7 @@ impl AiePartition {
             kernels: Vec::new(),
             streams: Vec::new(),
         };
-        builder.visit(top)?;
+        builder.visit()?;
         let mut partition = Self {
             kernels: unique("kernel", builder.kernels, |k| &k.name)?,
             streams: unique("stream", builder.streams, |s| &s.name)?,
@@ -676,10 +677,7 @@ impl AiePartition {
         }
         // Only the top's own nets disappear here. A nested net may
         // have the same local name as a PL FIFO in the top.
-        top.fifos.retain(|_, fifo| {
-            !endpoint_is_aie(&pl, fifo.produced_by.as_ref())
-                || !endpoint_is_aie(&pl, fifo.consumed_by.as_ref())
-        });
+        top.fifos.retain(|_, fifo| pl_end(&pl, fifo).is_some());
         self.project_plios(&pl, &mut top)?;
         // Record only original PL owners, before movers join the top.
         let mut owners = BTreeMap::new();
@@ -760,10 +758,7 @@ impl AiePartition {
                         stream.fifo
                     ))
                 })?;
-                let port = end
-                    .binding
-                    .and_then(|b| b.port)
-                    .ok_or_else(|| missing_stream_port(end.reference, &stream.fifo))?;
+                let port = end.stream_port(&stream.fifo)?;
                 (&stream.fifo, port.ctype.clone(), port.width)
             };
             let aie_bits = stream.element_bits();
@@ -1433,11 +1428,16 @@ fn task<'g>(graph: &'g TaskGraph, name: &str) -> Result<&'g Task, AieError> {
         .ok_or_else(|| AieError(format!("the task graph has no task `{name}`")))
 }
 
-/// Whether the endpoint resolves to a task synthesized for the AI Engine.
-fn endpoint_is_aie(graph: &TaskGraph, endpoint: Option<&EndpointRef>) -> bool {
-    endpoint
-        .and_then(|e| graph.tasks.get(&e.0))
-        .is_some_and(|t| t.synth == SynthTarget::Aie)
+/// An external or unresolved end stays on the PL side. Only a FIFO
+/// whose two ends run on the array is internal to the AI Engine graph.
+fn pl_end(graph: &TaskGraph, fifo: &InterconnectDefinition) -> Option<EndpointRole> {
+    [EndpointRole::Producer, EndpointRole::Consumer]
+        .into_iter()
+        .find(|&role| {
+            fifo.endpoint(role)
+                .and_then(|end| graph.tasks.get(&end.0))
+                .is_none_or(|task| task.synth != SynthTarget::Aie)
+        })
 }
 
 /// Forward references to the original top argument or invoke-site constant
@@ -1477,6 +1477,7 @@ struct Scope<'g> {
 
 struct Builder<'g> {
     graph: &'g TaskGraph,
+    top: &'g Task,
     declarations: PortDeclarations<'g>,
     empty: BTreeSet<&'g str>,
     run_forever: bool,
@@ -1514,12 +1515,11 @@ impl<'g> Builder<'g> {
         if arg.cat.is_scalar() {
             return Ok(Binding::Scalar(&arg.arg));
         }
-        let top = task(self.graph, parent)?;
         if arg.cat.is_stream() {
             if let Some(&binding) = scope.bindings.get(name) {
                 return Ok(binding);
             }
-            let binding = Binding::Stream(self.top_stream(top, child, port, name)?);
+            let binding = Binding::Stream(self.top_stream(child, port, name)?);
             scope.bindings.insert(name, binding);
             return Ok(binding);
         }
@@ -1542,14 +1542,9 @@ impl<'g> Builder<'g> {
 
     /// A FIFO at the top can cross fabrics. An external stream of a
     /// PL-less top carries frames over GMIO or a ring.
-    fn top_stream(
-        &mut self,
-        top: &Task,
-        child: &str,
-        port: &str,
-        name: &str,
-    ) -> Result<usize, AieError> {
+    fn top_stream(&mut self, child: &str, port: &str, name: &str) -> Result<usize, AieError> {
         let graph = self.graph;
+        let top = self.top;
         let fifo = top.fifos.get(name).filter(|fifo| fifo.depth.is_some());
         let external = self
             .declarations
@@ -1566,17 +1561,13 @@ impl<'g> Builder<'g> {
             .declarations
             .port(child, port)
             .ok_or_else(|| AieError(format!("the task `{child}` has no port `{port}`")))?;
-        let plio_input = fifo.and_then(|fifo| {
-            let producer = endpoint_is_aie(graph, fifo.produced_by.as_ref());
-            let consumer = endpoint_is_aie(graph, fifo.consumed_by.as_ref());
-            (!producer || !consumer).then_some(!producer)
-        });
         let words = aie_port.aie_stream_words(child)?;
         let frame = aie_port.frame;
-        let kind = if let Some(input) = plio_input {
-            AieStreamKind::plio(input, words)
-        } else if let Some(fifo) = fifo {
-            AieStreamKind::net(name, fifo, words)?
+        let kind = if let Some(fifo) = fifo {
+            match pl_end(graph, fifo) {
+                Some(role) => AieStreamKind::plio(role == EndpointRole::Producer, words),
+                None => AieStreamKind::net(name, fifo, words)?,
+            }
         } else {
             let input = external.is_some_and(|p| p.cat.is_input_stream());
             match self.top_frames {
@@ -1699,14 +1690,14 @@ impl<'g> Builder<'g> {
 
     /// Select top-level AI Engine definitions before visiting their
     /// instances, including declarations with no instances.
-    fn visit(&mut self, top: &'g Task) -> Result<(), AieError> {
+    fn visit(&mut self) -> Result<(), AieError> {
         let mut root = Scope {
             task: &self.graph.top,
             path_end: 0,
             source_end: 0,
             bindings: BTreeMap::new(),
         };
-        for (child, instances) in &top.tasks {
+        for (child, instances) in &self.top.tasks {
             if task(self.graph, child)?.synth != SynthTarget::Aie {
                 continue;
             }
@@ -1779,10 +1770,7 @@ impl<'g> Builder<'g> {
             let Some(end) = fifo.producer.or(fifo.consumer) else {
                 continue;
             };
-            let aie_port = end
-                .binding
-                .and_then(|b| b.port)
-                .ok_or_else(|| missing_stream_port(end.reference, fifo_name))?;
+            let aie_port = end.stream_port(fifo_name)?;
             let words = aie_port.aie_stream_words(&end.reference.0)?;
             let frame = aie_port.frame;
             let stream = self.push_stream(
@@ -1899,11 +1887,15 @@ fn plio_port(name: String, input: bool, ctype: String, width: u32, plio: u32) ->
     }
 }
 
-fn missing_stream_port(endpoint: &EndpointRef, name: &str) -> AieError {
-    AieError(format!(
-        "the task `{}` has no port bound to stream `{name}`",
-        endpoint.0
-    ))
+impl<'g> FifoEndpoint<'g> {
+    fn stream_port(&self, name: &str) -> Result<&'g Port, AieError> {
+        self.binding.and_then(|b| b.port).ok_or_else(|| {
+            AieError(format!(
+                "the task `{}` has no port bound to stream `{name}`",
+                self.reference.0
+            ))
+        })
+    }
 }
 
 #[cfg(test)]
