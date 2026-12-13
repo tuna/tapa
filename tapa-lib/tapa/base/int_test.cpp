@@ -6,6 +6,7 @@
 
 #include <gtest/gtest.h>
 
+#include <climits>
 #include <cmath>
 #include <cstdint>
 #include <sstream>
@@ -630,6 +631,11 @@ TEST(IntTest, Rotations) {
   v.set_bit(0, (v & tapa::u<16>(0x2d)).xor_reduce());  // 0x2d -> 0x2c
   v.rrotate(1);
   EXPECT_EQ(v, 0x16);
+  // A signed count can reverse direction even at INT_MIN. For seven
+  // bits that many positions to the left is two to the right.
+  tapa::i<7> signed_bits = -64;
+  signed_bits.lrotate(INT_MIN);
+  EXPECT_EQ(signed_bits, 16);
 }
 
 TEST(IntTest, OstreamAndToString) {

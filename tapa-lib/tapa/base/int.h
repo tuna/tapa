@@ -342,8 +342,8 @@ class int_base {
     return *this;
   }
 
-  // Bit rotations within W (vendor semantics: positions wrap mod W).
-  int_base& lrotate(int n) { return rotate_(W - n); }
+  // Host rotations wrap modulo W, including negative counts.
+  int_base& lrotate(int n) { return rotate_(-int64_t{n}); }
   int_base& rrotate(int n) { return rotate_(n); }
 
   int_base& reverse() {
@@ -561,8 +561,8 @@ class int_base {
   // The vendor reads ap_int and ap_uint shift magnitudes through a 32-bit
   // accessor. Apply the same rule to native counts in software simulation.
   uint32_t shift_count() const {
-    const int_base m = S && negative() ? magnitude() : *this;
-    return static_cast<uint32_t>(m.v_[0]);
+    const auto low = static_cast<uint32_t>(to_uint64());
+    return S && negative() ? -low : low;
   }
 
   template <int N>
@@ -627,14 +627,10 @@ class int_base {
     return shift_storage(count.shift_count(), left != (S2 && count.negative()));
   }
 
-  int_base& rotate_(int n) {
-    const int m = ((n % W) + W) % W;
-    const storage t = v_;
-    for (int b = 0; b < W; ++b) {
-      const int src = (b + m) % W;
-      set_bit(b, t[src >> 6] >> (src & 63) & 1);
-    }
-    return *this;
+  int_base& rotate_(int64_t n) {
+    const int count = (n % W + W) % W;
+    const u<W> bits(*this);  // a logical shift even for a signed value
+    return *this = (bits >> count) | (bits << (W - count));
   }
 
   static bool parity(uint64_t x) {

@@ -490,6 +490,9 @@ different results for mixed signed and unsigned operands.
   `tapa::u` or `tapa::i` counts to get the same conversion in synthesis.
   Oversized native shift counts can give different results in the vendor
   simulator and synthesis.
+- In software simulation, `lrotate(n)` and `rrotate(n)` rotate the `W` bits
+  modulo `W`. A negative count reverses direction. Use counts in
+  `[0, W)` for the vendor types.
 - With a TAPA integer, a selected bit acts as `tapa::u<1>`. A slice
   reference supplies unsigned bits at the parent width. For arithmetic
   with a TAPA integer, the parent's signedness determines the result type
