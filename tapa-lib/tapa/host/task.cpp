@@ -355,6 +355,7 @@ void replay(frt::Instance& instance,
   if (joined->load() == 0) close_all();
   task scope;
   for (const recorded_invoke& invoke : invokes) {
+    serve_memories(invoke);
     if (invoke.detach) {
       schedule(/*detach=*/true, invoke.functor);
       continue;
@@ -547,7 +548,6 @@ bool hybrid_run(frt::Instance& instance, int bound_args,
                           << bindings.begin()->first
                           << "'; rebuild the kernel from this source";
   if (replaying) {
-    for (const auto& invoke : invokes) serve_memories(invoke);
     replay(instance, invokes, std::move(copies));
     return true;
   }

@@ -100,24 +100,31 @@ TEST(HybridBindings, IndependentFabricsRunWithoutBoundaryStreams) {
   auto package = testing::TempDir() + "/hybrid-tasks-XXXXXX";
   ASSERT_NE(mkdtemp(package.data()), nullptr);
   const auto manifest = package + "/manifest.json";
-  const auto simulator = package + "/x86simulator";
-  std::ofstream(simulator) << "#!/bin/sh\nexit 0\n";
-  ASSERT_EQ(chmod(simulator.c_str(), S_IRWXU), 0);
-  std::ofstream(manifest)
-      << R"({"simulator":"x86sim","runtime_parameters":[],"gmios":[],"plios":[],)"
-      << R"("host_tasks":[{"inline":{"name":"","invokes":2}},)"
-      << R"({"aie":{"streams":[],"memories":[]}},{"pl":{"streams":[]}}]})";
   tapa_testing::ScopedSetEnv tools("PATH", package.c_str());
-  internal::frt::Instance instance(package);
-  std::atomic<int> ran{0};
-  ASSERT_TRUE(internal::hybrid_run(instance, 0, {}, [&] {
-    auto& calls = *internal::current_recording();
-    calls.resize(2);
-    calls[0].functor = [&] { ran += 1; };
-    calls[1].functor = [&] { ran += 2; };
-  }));
-  EXPECT_EQ(ran.load(), 2);
-  EXPECT_EQ(std::remove(simulator.c_str()), 0);
+  for (const std::string mode : {"x86sim", "aiesim"}) {
+    const auto simulator = package + "/" + mode + "ulator";
+    std::ofstream(simulator) << "#!/bin/sh\nexit 0\n";
+    ASSERT_EQ(chmod(simulator.c_str(), S_IRWXU), 0);
+    std::ofstream(manifest)
+        << R"({"simulator":")" << mode
+        << R"(","runtime_parameters":[],"gmios":[],"plios":[],)"
+        << R"("host_tasks":[{"inline":{"name":"","invokes":2}},)"
+        << R"({"aie":{"streams":[],"memories":[]}},{"pl":{"streams":[]}}]})";
+    internal::frt::Instance instance(package);
+    std::atomic<int> ran{0};
+    // Both modes need a running scheduler for the PL memory server.
+    int two = 2;
+    mmap<int> memory(&two, 1);
+    const auto pl = [&](async_mmap<int>& mem) {
+      mem.read_addr.write(0);
+      ran += mem.read_data.read();
+    };
+    ASSERT_TRUE(internal::hybrid_run(instance, 0, {}, [&] {
+      task().invoke([&] { ++ran; }).invoke(pl, memory);
+    }));
+    EXPECT_EQ(ran.load(), mode == "aiesim" ? 3 : 2);
+    EXPECT_EQ(std::remove(simulator.c_str()), 0);
+  }
   EXPECT_EQ(std::remove(manifest.c_str()), 0);
   EXPECT_EQ(std::remove(package.c_str()), 0);
 }
