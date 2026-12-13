@@ -13,6 +13,7 @@
 #include <climits>
 #include <cmath>
 #include <cstdint>
+#include <functional>
 #include <istream>
 #include <limits>
 #include <ostream>
@@ -169,29 +170,18 @@ struct slice_value : u<W> {
 
 // Read extended input limbs on demand. Each result is computed modulo
 // its width, so the caller only needs to trim the last limb once.
-template <int W, typename A, typename B>
-inline void add_limbs(const A& a, const B& b, limbs<W>& out) {
-  uint64_t carry = 0;
+template <bool Subtract, int W, typename A, typename B>
+inline void sum_limbs(const A& a, const B& b, limbs<W>& out) {
+  // Subtraction adds ~b with a carry-in of one. Read both inputs before
+  // writing as negation and division reuse one of their operands.
+  uint64_t carry = Subtract;
   for (int li = 0; li < limbs<W>::count; ++li) {
     const uint64_t x = a.extended_limb(li);
-    const uint64_t t = x + b.extended_limb(li);
+    const uint64_t y = b.extended_limb(li);
+    const uint64_t t = x + (Subtract ? ~y : y);
     const uint64_t sum = t + carry;
     carry = uint64_t(t < x) | uint64_t(sum < t);
     out[li] = sum;
-  }
-}
-
-template <int W, typename A, typename B>
-inline void sub_limbs(const A& a, const B& b, limbs<W>& out) {
-  uint64_t borrow = 0;
-  for (int li = 0; li < limbs<W>::count; ++li) {
-    // Compute both borrows before writing. The output may alias either
-    // operand in division or negation.
-    const uint64_t x = a.extended_limb(li), y = b.extended_limb(li);
-    const uint64_t t = x - y;
-    const uint64_t diff = t - borrow;
-    borrow = uint64_t(x < y) | uint64_t(t < borrow);
-    out[li] = diff;
   }
 }
 
@@ -229,20 +219,10 @@ inline void mul_limbs(const A& a, const B& b, limbs<W>& out) {
   }
 }
 
-template <int W, typename A, typename B>
-inline void and_limbs(const A& a, const B& b, limbs<W>& out) {
+template <typename Op, int W, typename A, typename B>
+inline void bitwise_limbs(const A& a, const B& b, limbs<W>& out) {
   for (int li = 0; li < limbs<W>::count; ++li)
-    out[li] = a.extended_limb(li) & b.extended_limb(li);
-}
-template <int W, typename A, typename B>
-inline void or_limbs(const A& a, const B& b, limbs<W>& out) {
-  for (int li = 0; li < limbs<W>::count; ++li)
-    out[li] = a.extended_limb(li) | b.extended_limb(li);
-}
-template <int W, typename A, typename B>
-inline void xor_limbs(const A& a, const B& b, limbs<W>& out) {
-  for (int li = 0; li < limbs<W>::count; ++li)
-    out[li] = a.extended_limb(li) ^ b.extended_limb(li);
+    out[li] = Op{}(a.extended_limb(li), b.extended_limb(li));
 }
 
 }  // namespace internal
@@ -644,7 +624,7 @@ class int_base {
     return d;
   }
   void negate() {
-    internal::sub_limbs(int_base{}, *this, v_);
+    internal::sum_limbs</*Subtract=*/true>(int_base{}, *this, v_);
     v_.trim();
   }
 
@@ -684,7 +664,7 @@ class int_base {
           r.shift_storage(1, /*left=*/true);
           if (a.get_bit(bit)) r.set_bit(0, true);
           if (r.compare_bits(b) >= 0) {
-            internal::sub_limbs(r, b, r.v_);
+            internal::sum_limbs</*Subtract=*/true>(r, b, r.v_);
             r.v_.trim();
             q.set_bit(bit, true);
           }
@@ -1062,20 +1042,18 @@ inline void operator,(const T&, const concat_ref<W1, S1, W2, S2>&) = delete;
   inline typename rtype<W1, S1, W2, S2>::rt operator op(      \
       const int_base<W1, S1>& a, const int_base<W2, S2>& b) { \
     using R = typename rtype<W1, S1, W2, S2>::rt;             \
-    typename R::storage bits;                                 \
-    internal::combine(a, b, bits);                            \
     R r;                                                      \
-    r.raw() = bits;                                           \
+    internal::combine(a, b, r.raw());                         \
     r.raw().trim();                                           \
     return r;                                                 \
   }
 
-TAPA_INT_BIN_OP(+, plus, add_limbs)
-TAPA_INT_BIN_OP(-, minus, sub_limbs)
+TAPA_INT_BIN_OP(+, plus, sum_limbs<false>)
+TAPA_INT_BIN_OP(-, minus, sum_limbs<true>)
 TAPA_INT_BIN_OP(*, mult, mul_limbs)
-TAPA_INT_BIN_OP(&, logic, and_limbs)
-TAPA_INT_BIN_OP(|, logic, or_limbs)
-TAPA_INT_BIN_OP(^, logic, xor_limbs)
+TAPA_INT_BIN_OP(&, logic, bitwise_limbs<std::bit_and<>>)
+TAPA_INT_BIN_OP(|, logic, bitwise_limbs<std::bit_or<>>)
+TAPA_INT_BIN_OP(^, logic, bitwise_limbs<std::bit_xor<>>)
 
 #undef TAPA_INT_BIN_OP
 
