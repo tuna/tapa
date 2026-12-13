@@ -1,6 +1,6 @@
 //! Enriched topology, attached RTL and memory connection plans.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
 use tapa_ir::task::PortDeclarations;
 use tapa_rtl::port::Port;
@@ -48,19 +48,35 @@ impl<'a> Interfaces<'a> {
 pub struct ModulePorts<'a> {
     pub module: &'a VerilogModule,
     pub pins: tapa_protocol::HlsPins<'a>,
+    by_name: HashMap<&'a str, &'a Port>,
 }
 
 impl<'a> ModulePorts<'a> {
     pub fn new(module: &'a VerilogModule, task: Option<&'a tapa_ir::Task>) -> Self {
+        // The first declaration wins, as in VerilogModule::find_port.
+        let by_name = module
+            .ports
+            .iter()
+            .rev()
+            .map(|p| (p.name.as_str(), p))
+            .collect();
         Self {
             module,
             pins: module.hls_pins(task),
+            by_name,
         }
     }
 
+    pub fn pin(&self, name: &str) -> Option<&'a Port> {
+        self.by_name.get(name).copied()
+    }
+
     pub fn scalar(&self, name: &str) -> Option<&'a Port> {
-        self.module
-            .find_port(self.pins.scalar(name).unwrap_or(name))
+        self.pin(self.pins.scalar(name).unwrap_or(name))
+    }
+
+    pub fn bus_pin(&self, name: &str) -> Option<&'a Port> {
+        self.pin(name).filter(|_| !self.pins.is_scalar(name))
     }
 
     pub fn stream(&self, name: &str, suffix: &str, peek: bool) -> Option<&'a Port> {
@@ -70,10 +86,7 @@ impl<'a> ModulePorts<'a> {
             } else {
                 self.pins.fifo(base)
             };
-            let name = format!("{base}{suffix}");
-            self.module
-                .find_port(&name)
-                .filter(|_| !self.pins.is_scalar(&name))
+            self.bus_pin(&format!("{base}{suffix}"))
         })
     }
 

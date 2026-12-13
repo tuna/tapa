@@ -96,9 +96,7 @@ impl<'a> MmapPins<'a> {
         category: ArgCategory,
     ) -> Self {
         let fallback = match tapa_protocol::direct_offset_port(port, |pin| {
-            child.is_some_and(|child| {
-                !child.pins.is_scalar(pin) && child.module.find_port(pin).is_some()
-            })
+            child.is_some_and(|child| child.bus_pin(pin).is_some())
         }) {
             Ok(pin) => return Self::Direct(pin),
             Err([fallback, _]) => fallback,

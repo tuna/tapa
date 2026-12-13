@@ -27,22 +27,9 @@ pub(crate) fn declared_axi<'a>(
     module: &crate::state::ModulePorts<'a>,
     prefix: &str,
 ) -> DeclaredAxi<'a> {
-    let mut pins = Vec::with_capacity(m_axi_compact_ports().count());
-    pins.extend(m_axi_compact_ports().map(|entry| (entry, None)));
-    for pin in module.bus_ports() {
-        let Some(suffix) = pin.name.strip_prefix(prefix) else {
-            continue;
-        };
-        // The last underscore separates the bundle from its AXI pin.
-        if suffix.rfind('_') != Some(0) {
-            continue;
-        }
-        if let Some((_, slot)) = pins.iter_mut().find(|(entry, _)| entry.suffix == suffix) {
-            // As in VerilogModule::find_port, the first declaration wins.
-            slot.get_or_insert(pin);
-        }
-    }
-    pins
+    m_axi_compact_ports()
+        .map(|entry| (entry, module.bus_pin(&format!("{prefix}{}", entry.suffix))))
+        .collect()
 }
 
 /// Merge one RDATA or WDATA declaration into its physical bus width.

@@ -69,11 +69,11 @@ pub(super) fn frame_channel(
         ports
             .iter()
             .filter_map(|&(binding, module)| {
-                let module = module?.module;
+                let ports = module?;
                 let name = format!("{}{suffix}", sanitize_array_name(binding.port_name));
-                module
-                    .find_port(&name)?
-                    .bit_width_with_parameters(&module.parameters)
+                ports
+                    .pin(&name)?
+                    .bit_width_with_parameters(&ports.module.parameters)
             })
             .max()
     };
