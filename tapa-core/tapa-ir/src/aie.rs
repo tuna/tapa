@@ -312,12 +312,26 @@ impl Port {
         Ok(self.width / u32::BITS)
     }
 
+    /// Check both persisted annotations and requests read directly from a
+    /// graph. The PL projection carries the same metadata on its HLS top.
+    pub(crate) fn requested_plio(&self, task: &str, port: &str) -> Result<Option<u32>, AieError> {
+        match self.aie_plio {
+            Some(bits) if !PLIO_WIDTHS.contains(&bits) => Err(AieError(format!(
+                "PLIO width of `{task}.{port}` is {bits}, expected 32, 64 or 128"
+            ))),
+            Some(_) if self.plio_axis_width().is_none() => Err(AieError(format!(
+                "PLIO `{task}.{port}` requires a stream carrying whole 32-bit words"
+            ))),
+            width => Ok(width),
+        }
+    }
+
     /// Width of the PL kernel's AXIS port for this crossing. The PL adapter
     /// transfers a whole number of beats per element, with no padding.
     #[must_use]
     pub fn plio_axis_width(&self) -> Option<u32> {
-        self.aie_plio
-            .map(|limit| plio_beat(u64::from(self.width), limit))
+        let limit = self.aie_plio.filter(|_| self.cat.is_stream())?;
+        plio_beat(u64::from(self.width), limit)
     }
 }
 
@@ -326,12 +340,14 @@ fn word_bits(words: u32) -> u64 {
 }
 
 /// The widest whole-word beat dividing both an element and the PLIO.
-fn plio_beat(bits: u64, limit: u32) -> u32 {
+fn plio_beat(bits: u64, limit: u32) -> Option<u32> {
+    if bits == 0 || !PLIO_WIDTHS.contains(&limit) {
+        return None;
+    }
     PLIO_WIDTHS
         .into_iter()
         .rev()
         .find(|&w| w <= limit && bits.is_multiple_of(u64::from(w)))
-        .expect("PLIOs carry whole 32-bit words")
 }
 
 // One AXI memory beat, from one AI Engine word to 2^7 bytes (AxSIZE).
@@ -343,7 +359,7 @@ impl AieStreamKind {
     fn plio(input: bool, words: u32) -> Self {
         Self::Plio {
             input,
-            width: plio_beat(word_bits(words), MAX_PLIO_BITS),
+            width: plio_beat(word_bits(words), MAX_PLIO_BITS).expect("whole 32-bit words"),
         }
     }
 
@@ -367,7 +383,7 @@ impl AieStream {
         let AieStreamKind::Plio { width, .. } = self.kind else {
             return None;
         };
-        Some(plio_beat(self.element_bits(), width))
+        plio_beat(self.element_bits(), width)
     }
 
     /// A stream argument of a PL-less top, excluding an output's count.
@@ -1003,13 +1019,9 @@ impl AiePartition {
             return Ok(());
         }
         let requested = |task: &str, port: &str| {
-            let width = declarations.port(task, port).and_then(|p| p.aie_plio);
-            if let Some(bits) = width.filter(|w| !PLIO_WIDTHS.contains(w)) {
-                return Err(AieError(format!(
-                    "PLIO width of `{task}.{port}` is {bits}, expected 32, 64 or 128"
-                )));
-            }
-            Ok(width)
+            declarations
+                .port(task, port)
+                .map_or(Ok(None), |p| p.requested_plio(task, port))
         };
         let mut plios = BTreeMap::new();
         for stream in &mut self.streams {

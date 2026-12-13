@@ -247,8 +247,8 @@ impl TaskGraph {
     /// a stream with duplicate readers or writers, contradictory endpoint
     /// references or mismatched element widths, a runtime scalar forwarded
     /// at a different width, an AI Engine stream that does not carry whole
-    /// 32-bit words, a kernel argument ID that exceeds 32 bits,
-    /// a zero-width port, a stream of depth 0, a misplaced ring or one whose
+    /// 32-bit words, an invalid PLIO setting, a kernel argument ID that exceeds
+    /// 32 bits, a zero-width port, a stream of depth 0, a misplaced ring or one whose
     /// slot count is not a nonzero power of two, an `async_mmap`
     /// element that is not a power of two of at least 8 bits, a frame
     /// size missing from a view or specified on an incompatible port,
@@ -315,6 +315,9 @@ impl TaskGraph {
             for (index, port) in task.ports.iter().enumerate() {
                 if let Some(message) = port.width_problem(name, task) {
                     return Err(issue(index, "width", message));
+                }
+                if let Err(error) = port.requested_plio(name, &port.name) {
+                    return Err(issue(index, "aie_plio", error.0));
                 }
                 // The channel's bank count divides by its frame size.
                 if port.frame == Some(0) {
@@ -1326,6 +1329,27 @@ mod tests {
             "{error}"
         );
         parse(&graph(1)).expect("a one-bit port");
+    }
+
+    #[test]
+    fn plio_ports_must_have_a_legal_beat_before_axis_lowering() {
+        // A projected PLIO on an HLS top also reaches kernel.xml generation.
+        let graph = |cat: &str, width: u32, beat: u32| {
+            let mut p = port("q", cat);
+            p["width"] = json!(width);
+            p["aie_plio"] = json!(beat);
+            let tasks = json!({"T": {"level": "upper", "ports": [p]}});
+            fixtures::graph("T", Target::XilinxVitis, tasks)
+        };
+        let field = "tasks.T.ports[0].aie_plio";
+        for beat in [16, 96] {
+            reject(&graph("istream", 32, beat), field, "expected 32, 64 or 128");
+        }
+        for (cat, width) in [("istream", 8), ("scalar", 32)] {
+            reject(&graph(cat, width, 64), field, "whole 32-bit words");
+        }
+        let valid = parse(&graph("istream", 96, 64)).expect("three words per element");
+        assert_eq!(valid.tasks["T"].ports[0].plio_axis_width(), Some(32));
     }
 
     #[test]
