@@ -977,8 +977,7 @@ bool ProgramBuilder::FillOwnedTasks(int tu, Program& view,
         if (next == edges.size()) return std::nullopt;
         const auto& edge = edges[next++];
         if (edge.callee_key != names.Get(callee).key ||
-            edge.args.arity != args.arity ||
-            edge.args.invalid_name != args.invalid_name || !(edge.args == args))
+            edge.args.arity != args.arity || !(edge.args == args))
           return std::nullopt;
         const auto& child = tasks_.at(edge.callee_key);
         const auto& def = child.model;

@@ -383,6 +383,8 @@ TEST(Merge, DivergentSharedUpperInvokeIsAnError) {
       {direct, "invoke<-1>(ConsumeA, in, a)"},
       {direct, "invoke<0, 2>(ConsumeA, in, a)"},
       {direct, "invoke(ConsumeA, in, b)"},
+      {R"(invoke(ConsumeA, "", in, a))",
+       R"(invoke(ConsumeA, (a ? "one" : "two"), in, a))"},
       {R"(invoke(ConsumeA, "worker", in, a))",
        R"(invoke(ConsumeA, "reader", in, a))"},
       {"invoke(ConsumeA, in, 1)", "invoke(ConsumeA, in, 2)"},

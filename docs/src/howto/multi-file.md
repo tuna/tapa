@@ -119,8 +119,9 @@ source containing the generated wrapper.
   `static`, put it in an anonymous namespace, or make it a member function.
 - A task definition shared by multiple translation units must be identical
   everywhere and build the same task graph. In particular, do not use a
-  per-file macro to change a shared upper task's children, port bindings,
-  FIFO depths, or number of channels.
+  per-file macro to change a shared upper task's children, instance names,
+  port bindings, FIFO depths, or number of channels. For graph comparison,
+  the empty name `""` is equivalent to omitting the name.
 - Repeated inclusions of a header share one rewritten file. Separate
   conditional branches can define different tasks. If two inclusions need
   different rewrites of the same text, put those definitions in separate
