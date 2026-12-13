@@ -351,6 +351,20 @@ AXIS port uses the widest 32-, 64- or 128-bit beat that divides the element
 width and fits the chosen PLIO. If the PLIO is wider, `v++` handles the
 width conversion.
 
+The PL adapter asserts `TLAST` on the last beat of each element it sends.
+For example, it sends a 512-bit element on a 64-bit AXIS port in eight
+beats, with `TKEEP` set to `0xff` on all eight and `TLAST` asserted only on
+the eighth. An earlier `TLAST` could interrupt a 128-bit vector read and
+halt the core.
+
+In the other direction, a core writing an unframed stream marks the last
+word of each element with `TLAST`. This flushes a lone 32-bit word. DMA
+from a frame port can mark just the end of each frame. For example, with
+both passes of `tests/apps/fft2d` on the AI Engine, `cols` carries 512
+vectors of 128 bits per matrix and `TLAST` marks the last vector. The PL
+adapter ignores incoming `TLAST` and assembles elements by width. Tasks use
+their element counts to finish the stream.
+
 On a VCK5000, a width set on the top argument or a task it reaches applies
 to the ring's frame data. An output ring's count always uses 32 bits.
 For example, `--aie-plio Pipeline.dst:64` sets the width of `dst_plio`
@@ -443,11 +457,12 @@ when the PL task writing it returns; it is then zero-padded to a whole frame
 and PLIO beat. A final partial output frame arrives zero-padded, as on
 hardware, and its padding is left unread in the stream.
 
-Both simulators read one PLIO beat per line. A `TLAST` marker precedes
-a beat that ends on an element boundary. For a 512-bit element on a
-64-bit PLIO this marks every eighth beat. When the width converter puts
-an element boundary inside a beat, the file can mark only the boundaries
-that coincide with line ends.
+TAPA writes one PLIO beat per line to both simulators. A `TLAST` marker
+precedes each beat that ends on an element boundary. For a 512-bit element
+on a 64-bit PLIO this marks every eighth beat. When the width converter
+puts an element boundary inside a beat, the file can mark only the
+boundaries that coincide with line ends. TAPA ignores `TLAST` when reading
+simulator output, just as the [PL adapter](#plio-beats) does.
 
 `--aie-sim aiesim` builds the graph for the cycle-approximate `aiesimulator`
 instead, with `aiecompiler --target=hw` as for hardware, which needs the AI
@@ -563,13 +578,6 @@ tapa --work-dir work.out link --package vadd.xo -o vadd.xclbin
   connectivity into an `.xsa`, and packages that into the `.xclbin` with
   `--package.defer_aie_run`. This keeps the cores idle until XRT or the PL
   controller has written the runtime parameters and starts the graph.
-
-In both directions, TLAST marks the last word of each element. This
-flushes a lone 32-bit word without interrupting a 128-bit vector read,
-which would halt the core. For example, the PL sends a 512-bit element
-on a 64-bit AXIS port in eight beats, with TKEEP set to `0xff` on all
-eight and TLAST asserted only on the eighth. The tasks use their element
-counts to finish the stream.
 
 ### VCK190 boot files
 
