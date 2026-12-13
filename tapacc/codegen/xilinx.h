@@ -17,8 +17,6 @@ class XilinxBackend final : public Backend {
   void EmitPortPreamble(const PortContext&, CodeSink&) const override;
   bool RewriteTaskFunc(const TaskModel& task, bool is_top,
                        EditSink& edits) const override;
-  void StripOtherTask(const clang::FunctionDecl* func,
-                      EditSink& edits) const override;
   bool RewriteHelperFunc(const clang::FunctionDecl* func,
                          EditSink& edits) const override;
   void LowerRegionAttr(const clang::Attr& attr, const clang::Stmt& body,
@@ -26,8 +24,10 @@ class XilinxBackend final : public Backend {
   void LowerDecl(const clang::DeclStmt& decl, EditSink& edits) const override;
   void LowerVarAttr(const clang::Attr& attr, const clang::VarDecl& var,
                     const clang::Stmt& site, EditSink& edits) const override;
-  std::string GenerateMover(const Mover& mover) const override;
-  void RewritePlKernel(const TaskModel& top, EditSink& edits) const override;
+  std::string GenerateMover(const Mover& mover) const;
+  // The PL variant of an AI Engine top owns only its definition.
+  // The declarations keep the original signature for the AI Engine.
+  void RewritePlKernel(const TaskModel& top, EditSink& edits) const;
 
  private:
   // One non-defining declaration of the Vitis top, wrapped in extern "C"

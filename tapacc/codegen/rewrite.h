@@ -9,21 +9,12 @@
 #include "clang/Basic/SourceLocation.h"
 #include "llvm/ADT/StringRef.h"
 
-#include "backend.h"
 #include "frontend/program.h"
 
 namespace tapa::cc {
 
 class EditSink;
 class TreeSession;
-
-// One backend per synthesis target.
-struct Backends {
-  const Backend& hls;
-  const Backend& vitis;
-  const Backend& ignore;
-  const Backend& aie;
-};
 
 // Apply the per-decl rewrite rules once across the mirrored files of one
 // TU: each task definition is wrapped in its sanitized guard with an exact
@@ -32,9 +23,8 @@ struct Backends {
 // Strip TAPA attributes the preprocessor skips before any definition is
 // copied or replaced. Each skipped attribute takes no effect and gets a
 // remark, even when another compiler activates the branch.
-void RewriteTreeFiles(const Program& program, SynthTarget default_target,
-                      const Backends& backends, clang::ASTContext& ctx,
-                      TreeSession& session,
+void RewriteTreeFiles(const Program& program, FlowTarget flow,
+                      clang::ASTContext& ctx, TreeSession& session,
                       const std::vector<clang::SourceRange>& skipped = {});
 
 // Reports any lowered attribute text left in one final emitted file. The

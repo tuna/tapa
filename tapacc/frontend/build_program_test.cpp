@@ -64,7 +64,7 @@ TEST(BuildProgram, RewriteRequiresTheIndexedDefinitionAndCalls) {
   const auto check = [](const std::string& before, const std::string& after,
                         const std::string& error) {
     const auto first = ParseProbe(before);
-    ProgramBuilder builder("probe", SynthTarget::kXilinxHls,
+    ProgramBuilder builder("probe", FlowTarget::kXilinxHls,
                            {testing::TempDir(), {"input.cc"}});
     builder.IndexTu(first.ast->getASTContext(), {});
     ASSERT_TRUE(builder.MergeAndDiscover());
@@ -94,7 +94,7 @@ TEST(BuildProgram, RewriteRequiresTheIndexedDefinitionAndCalls) {
 
 // Stop at the merge. A boundary case reaches the last representable
 // position without allocating billions of channel names or instances.
-void CheckMerge(const std::string& code, SynthTarget flow,
+void CheckMerge(const std::string& code, FlowTarget flow,
                 const std::string& error = {}) {
   const auto parsed = ParseProbe(code);
   ProgramBuilder builder("probe", flow, {testing::TempDir(), {"input.cc"}});
@@ -108,7 +108,7 @@ void CheckMerge(const std::string& code, SynthTarget flow,
 }
 
 TEST(BuildProgram, KernelArgumentIdsFitBeforeArrayExpansion) {
-  const auto check = [](SynthTarget flow, const std::string& extra, bool fits) {
+  const auto check = [](FlowTarget flow, const std::string& extra, bool fits) {
     CheckMerge(
         "void Read([[tapa::frame(4)]] tapa::istream<int>& in) {}"
         "void probe(tapa::hmap<int, 2147483647, 1> h, "
@@ -117,11 +117,11 @@ TEST(BuildProgram, KernelArgumentIdsFitBeforeArrayExpansion) {
             extra + ") { tapa::task().invoke(Read, in); }",
         flow, fits ? "" : "kernel arguments");
   };
-  check(SynthTarget::kXilinxHls, "", true);
-  check(SynthTarget::kXilinxHls, ", int n", false);
-  check(SynthTarget::kXilinxVitis, "", false);  // The ring appends three IDs.
-  check(SynthTarget::kXilinxSlash, ", tapa::mmaps<int, 0> empty", true);
-  check(SynthTarget::kXilinxSlash, ", tapa::istreams<int, 0>& empty", false);
+  check(FlowTarget::kXilinxHls, "", true);
+  check(FlowTarget::kXilinxHls, ", int n", false);
+  check(FlowTarget::kXilinxVitis, "", false);  // The ring appends three IDs.
+  check(FlowTarget::kXilinxSlash, ", tapa::mmaps<int, 0> empty", true);
+  check(FlowTarget::kXilinxSlash, ", tapa::istreams<int, 0>& empty", false);
 }
 
 TEST(BuildProgram, InvokePositionsFitBeforeReplication) {
@@ -140,8 +140,8 @@ TEST(BuildProgram, InvokePositionsFitBeforeReplication) {
     }
     void probe() { tapa::task().invoke(Mid); }
   )cpp";
-  CheckMerge("constexpr int kLast = 1;" + body, SynthTarget::kXilinxHls);
-  CheckMerge("constexpr int kLast = 2;" + body, SynthTarget::kXilinxHls,
+  CheckMerge("constexpr int kLast = 1;" + body, FlowTarget::kXilinxHls);
+  CheckMerge("constexpr int kLast = 2;" + body, FlowTarget::kXilinxHls,
              "task 'Mid' needs 4294967297 child instances after invoking "
              "'Other' at last.cpp:74:");
 }
@@ -163,13 +163,14 @@ TEST(BuildProgram, OnlyIssuedCallsPropagateTaskRequirements) {
   )cpp";
   // An unissued parent on the opposite fabric also names Read. Neither
   // it nor the dormant frame port or self-call affects the hardware.
-  constexpr auto pl = SynthTarget::kXilinxVitis;
-  constexpr auto aie = SynthTarget::kAie;
+  constexpr auto pl = SynthTarget::HLS;
+  constexpr auto aie = SynthTarget::Aie;
   for (bool on_aie : {false, true}) {
     const auto run = test_support::RunTreePipeline(
         {{"/proj/issued.cpp", kCode}}, "Top", testing::TempDir() + "/issued",
         {"-std=c++17"}, {},
-        {{"Top", on_aie ? aie : pl}, {"Dormant", on_aie ? pl : aie}}, pl);
+        {{"Top", on_aie ? aie : pl}, {"Dormant", on_aie ? pl : aie}},
+        FlowTarget::kXilinxVitis);
     ASSERT_TRUE(run.ok) << (run.diags.empty() ? run.json : run.diags.front());
     const auto tasks = nlohmann::json::parse(run.json).at("tasks");
     const auto& top = tasks.at("Top");
@@ -185,7 +186,8 @@ TEST(BuildProgram, OnlyIssuedCallsPropagateTaskRequirements) {
                void Dormant() { tapa::task().invoke(Dormant); }
                void probe() { tapa::task().invoke<0, 0>(Dormant); }
              )cpp",
-             pl, "task invocation cycle reaches 'Dormant()'");
+             FlowTarget::kXilinxVitis,
+             "task invocation cycle reaches 'Dormant()'");
 }
 
 TEST(BuildProgram, TopPorts) {

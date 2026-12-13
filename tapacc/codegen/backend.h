@@ -44,24 +44,12 @@ class Backend {
   // signature pragmas alongside the shell's interface lines.
   virtual void EmitShellPragmas(const TaskModel&, CodeSink&) const {}
 
-  // Whole-function operations. Signature rewriting depends on the function's
-  // own level (a task's TaskModel.level + whether it is the top), so it is
-  // applied to every task in a file, not just the current one.
-  //  - RewriteSignature: rewrite the parameter list (mmap -> uint64 offset,
-  //    Vitis stream -> qdma_axis). Applied to every task func in the file.
-  //  - RewriteTaskFunc and RewriteHelperFunc return true when the
-  //    original body remains available for further edits.
-  //  - RewriteTaskFunc: rewrite the body/shell of the *current* task (top-level
-  //    extern-C shell, middle-level connection shell, lower-level preamble).
-  //  - StripOtherTask: reduce a non-current task in this file to a signature.
-  //  - RewriteHelperFunc: rewrite a non-task helper function (same in every
-  //    file).
-  virtual void RewriteSignature(const TaskModel& task, bool is_top,
-                                EditSink& edits) const = 0;
+  // PL shells replace memory arguments with offsets and Vitis streams with
+  // AXIS ports on every declaration. Other backends keep the signature.
+  virtual void RewriteSignature(const TaskModel&, bool, EditSink&) const {}
+  // Return true only when the original body remains available for edits.
   virtual bool RewriteTaskFunc(const TaskModel& task, bool is_top,
                                EditSink& edits) const = 0;
-  virtual void StripOtherTask(const clang::FunctionDecl* func,
-                              EditSink& edits) const = 0;
   virtual bool RewriteHelperFunc(const clang::FunctionDecl* func,
                                  EditSink& edits) const = 0;
   // The traversal has already selected and validated the pragma's region.
@@ -72,15 +60,6 @@ class Backend {
   // A local's site is its DeclStmt, a parameter's the function body.
   virtual void LowerVarAttr(const clang::Attr& attr, const clang::VarDecl& var,
                             const clang::Stmt& site, EditSink& edits) const {}
-  //  - GenerateMover: the definition of a PL mover (see Mover); only a PL
-  //    backend has one.
-  virtual std::string GenerateMover(const Mover&) const { return ""; }
-  //  - RewritePlKernel: rewrite an AI Engine top's definition into the PL
-  //    kernel carrying its frame arguments (see PlKernelGuardDefine): the
-  //    top's signature and shell, on the definition alone. Its other
-  //    declarations keep the AI Engine spelling, an overload the vendor
-  //    leaves aside. Only a PL backend has one.
-  virtual void RewritePlKernel(const TaskModel&, EditSink&) const {}
 };
 
 }  // namespace tapa::cc

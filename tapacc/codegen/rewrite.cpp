@@ -17,12 +17,17 @@
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/StringRef.h"
+#include "llvm/Support/ErrorHandling.h"
 
+#include "aie.h"
+#include "backend.h"
 #include "conventions.h"
 #include "emit.h"
+#include "ignore.h"
 #include "macro_splice.h"
 #include "tree_writer.h"
 #include "wrapper.h"
+#include "xilinx.h"
 
 #include "frontend/build_program.h"
 #include "frontend/diag.h"
@@ -71,7 +76,7 @@ void CleanSignature(const clang::FunctionDecl* func, EditSink& edits,
   bool has_previous = false;
   for (const auto* param : func->parameters()) {
     if (task && task->level == TaskLevel::kUpper &&
-        task->target != SynthTarget::kAie) {
+        task->target != SynthTarget::Aie) {
       const auto& formal = task->Parameter(param);
       if (!formal.channels && ControlPortNames(formal).empty()) {
         RemoveEmptyParameter(func, param->getFunctionScopeIndex(), has_previous,
@@ -370,21 +375,6 @@ void ReportLeakedAttrs(llvm::StringRef code, llvm::StringRef file,
 
 namespace {
 
-const Backend& BackendFor(SynthTarget target, const Backends& backends) {
-  switch (target) {
-    case SynthTarget::kXilinxHls:
-      return backends.hls;
-    case SynthTarget::kXilinxVitis:
-    case SynthTarget::kXilinxSlash:
-      return backends.vitis;
-    case SynthTarget::kIgnore:
-      return backends.ignore;
-    case SynthTarget::kAie:
-      return backends.aie;
-  }
-  return backends.hls;
-}
-
 std::string CaptureStub(const TaskModel& task, clang::SourceLocation begin,
                         EditSink& edits) {
   const auto* func = task.def;
@@ -517,13 +507,25 @@ void RewriteHelper(const clang::FunctionDecl* func, const Backend& backend,
 
 }  // namespace
 
-void RewriteTreeFiles(const Program& program, SynthTarget default_target,
-                      const Backends& backends, clang::ASTContext& ctx,
-                      TreeSession& session,
+void RewriteTreeFiles(const Program& program, FlowTarget flow,
+                      clang::ASTContext& ctx, TreeSession& session,
                       const std::vector<clang::SourceRange>& skipped) {
   const auto attrs = StripSkippedAttrs(skipped, session);
   EditSink& edits = session.edits();
-  const Backend& shared = BackendFor(default_target, backends);
+  const XilinxBackend pl(/*is_vitis=*/flow != FlowTarget::kXilinxHls);
+  const IgnoreBackend ignore;
+  const AieBackend aie;
+  const auto backend_for = [&](SynthTarget target) -> const Backend& {
+    switch (target) {
+      case SynthTarget::HLS:
+        return pl;
+      case SynthTarget::Ignore:
+        return ignore;
+      case SynthTarget::Aie:
+        return aie;
+    }
+    llvm_unreachable("unknown task target");
+  };
 
   // The stub branch is the spelled signature text (CaptureStub). A
   // definition whose signature is macro-owned -- the whole definition spelled
@@ -557,7 +559,7 @@ void RewriteTreeFiles(const Program& program, SynthTarget default_target,
                                     const std::vector<std::string>& defines) {
     const auto definition = DefinitionRange(model.def, edits);
     if (reject_macro_owned_definition(definition, model.name)) return;
-    const auto& backend = BackendFor(model.target, backends);
+    const auto& backend = backend_for(model.target);
     edits.Describe("signature of task '" + model.name + "'");
     // A template keeps its portable signature. Its mangled wrapper carries
     // the interface specific to each instantiation.
@@ -590,10 +592,10 @@ void RewriteTreeFiles(const Program& program, SynthTarget default_target,
         session, attrs, definition, variants,
         [&](SynthTarget target, EditSink& sink) {
           model.target = target;
-          const auto& backend = BackendFor(target, backends);
+          const auto& backend = backend_for(target);
           CleanSignature(model.def, sink, &model);
-          if (model.name == program.top && target != SynthTarget::kAie) {
-            backend.RewritePlKernel(model, sink);
+          if (model.name == program.top && target == SynthTarget::HLS) {
+            pl.RewritePlKernel(model, sink);
           } else {
             rewrite_task(model, backend, sink);
           }
@@ -607,7 +609,7 @@ void RewriteTreeFiles(const Program& program, SynthTarget default_target,
   for (const auto& [name, model] : program.tasks) {
     if (model.is_template_spec) continue;
     plain_tasks.insert(model.def->getCanonicalDecl());
-    const auto& backend = BackendFor(model.target, backends);
+    const auto& backend = backend_for(model.target);
     for (const auto* decl : model.def->getMostRecentDecl()->redecls()) {
       if (decl->isThisDeclarationADefinition()) continue;
       edits.Describe("declaration of task '" + model.name + "'");
@@ -630,7 +632,7 @@ void RewriteTreeFiles(const Program& program, SynthTarget default_target,
       guard_mixed_task(
           model, std::vector<Variant>{
                      {model.target, {TaskGuardDefine(model.name)}},
-                     {default_target, {PlKernelGuardDefine(model.name)}}});
+                     {SynthTarget::HLS, {PlKernelGuardDefine(model.name)}}});
       continue;
     }
     guard_definition(model, {TaskGuardDefine(model.name)});
@@ -646,7 +648,7 @@ void RewriteTreeFiles(const Program& program, SynthTarget default_target,
       const auto& [model, variants] = it->second;
       if (variants.empty() && func == model.def) {
         edits.Describe("unreachable task '" + func->getNameAsString() + "'");
-        shared.RewriteSignature(model, /*is_top=*/false, edits);
+        pl.RewriteSignature(model, /*is_top=*/false, edits);
       }
       if (!func->isThisDeclarationADefinition() ||
           model.level == TaskLevel::kUpper) {
@@ -656,11 +658,13 @@ void RewriteTreeFiles(const Program& program, SynthTarget default_target,
           edits.Describe("upper task '" + model.name + "'");
         CleanSignature(func, edits, variants.empty() ? &model : nullptr);
         if (func->isThisDeclarationADefinition()) {
-          shared.StripOtherTask(func, edits);
-        } else if (auto aie = variants.find(SynthTarget::kAie);
-                   aie != variants.end() &&
+          if (func->hasBody())
+            edits.ReplaceText(func->getBody()->getSourceRange(), ";");
+        } else if (auto aie_variant = variants.find(SynthTarget::Aie);
+                   aie_variant != variants.end() &&
                    func->getDescribedFunctionTemplate()) {
-          RewriteFrameParameters(model, func, edits, GuardOpening(aie->second));
+          RewriteFrameParameters(model, func, edits,
+                                 GuardOpening(aie_variant->second));
         }
       } else if (variants.size() == 1) {
         guard_definition(model, variants.begin()->second);
@@ -674,10 +678,9 @@ void RewriteTreeFiles(const Program& program, SynthTarget default_target,
           edits.getSourceMgr().getExpansionLoc(func->getBeginLoc());
       mixed_helpers[begin].push_back(func);
     } else {
-      RewriteHelper(
-          func,
-          guards.empty() ? shared : BackendFor(guards.begin()->first, backends),
-          edits, /*params_first=*/!IsExternalFreeFunction(func));
+      RewriteHelper(func,
+                    guards.empty() ? pl : backend_for(guards.begin()->first),
+                    edits, /*params_first=*/!IsExternalFreeFunction(func));
     }
   }
 
@@ -685,7 +688,7 @@ void RewriteTreeFiles(const Program& program, SynthTarget default_target,
     const auto& funcs = group.second;
     GuardVariants(session, attrs, DefinitionRange(funcs.front(), edits), guards,
                   [&](SynthTarget target, EditSink& sink) {
-                    const auto& backend = BackendFor(target, backends);
+                    const auto& backend = backend_for(target);
                     for (const auto* func : funcs) {
                       RewriteHelper(func, backend, sink);
                     }
@@ -706,11 +709,10 @@ void RewriteTreeFiles(const Program& program, SynthTarget default_target,
   for (const auto& [name, model] : program.tasks) {
     if (!model.is_template_spec || model.invoker == nullptr) continue;
     emit_after(model.invoker, "wrapper for template task", name,
-               GenerateWrapper(model, BackendFor(model.target, backends)));
+               GenerateWrapper(model, backend_for(model.target)));
   }
   for (const auto& mover : program.movers)
-    emit_after(mover.after, "mover", mover.task.name,
-               shared.GenerateMover(mover));
+    emit_after(mover.after, "mover", mover.task.name, pl.GenerateMover(mover));
 }
 
 }  // namespace tapa::cc

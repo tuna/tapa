@@ -248,7 +248,7 @@ TEST(AieTest, AnAieTopAlsoGetsItsPlKernelStub) {
                    }
                  )cpp"}},
       "Top", testing::TempDir() + "/aie_pl_kernel", {"-std=c++17"}, {}, {},
-      SynthTarget::kXilinxVitis);
+      FlowTarget::kXilinxVitis);
   ASSERT_TRUE(run.ok) << (run.diags.empty() ? run.json : run.diags.front());
   const nlohmann::json top = nlohmann::json::parse(run.json)["tasks"]["Top"];
   EXPECT_EQ(top["synth"], "aie");
@@ -385,7 +385,7 @@ TEST(AieTest, PlOnlyAttrsAreIgnoredWithoutChangingThePlVariant) {
             c.write(a.read() + bias[i % 4]);
         }
       )cpp"),
-      {{"Add", SynthTarget::kXilinxHls}});
+      {{"Add", SynthTarget::HLS}});
   ASSERT_TRUE(pl.ok) << (pl.diags.empty() ? "" : pl.diags.front());
   const std::string& tu = pl.files.at("pl_only_attrs_hls.cpp");
   EXPECT_NE(tu.find("HLS array_partition"), std::string::npos) << tu;
@@ -426,7 +426,7 @@ TEST(AieTest, MappingWinsOverTheAttributeAndNamesARealTask) {
   // Mapped to PL, the same source builds there; its frame stays in the graph
   // as the channel contract every target checks.
   const TreePipelineRun pl =
-      Analyze("map_hls", Design(add), {{"Add", SynthTarget::kXilinxHls}});
+      Analyze("map_hls", Design(add), {{"Add", SynthTarget::HLS}});
   ASSERT_TRUE(pl.ok) << (pl.diags.empty() ? "" : pl.diags.front());
   const nlohmann::json pl_add = nlohmann::json::parse(pl.json)["tasks"]["Add"];
   EXPECT_EQ(pl_add["synth"], "hls");
@@ -438,7 +438,7 @@ TEST(AieTest, MappingWinsOverTheAttributeAndNamesARealTask) {
           for (int i = 0; i < n; ++i) c.write(a.read());
         }
       )cpp"),
-      {{"Add", SynthTarget::kAie}});
+      {{"Add", SynthTarget::Aie}});
   ASSERT_TRUE(aie.ok);
   EXPECT_EQ(nlohmann::json::parse(aie.json)["tasks"]["Add"]["synth"], "aie");
   // With no attribute before `void`, the guard and the inline marker share
@@ -450,7 +450,7 @@ TEST(AieTest, MappingWinsOverTheAttributeAndNamesARealTask) {
       << mapped;
 
   const TreePipelineRun typo =
-      Analyze("map_typo", Design(add), {{"Ad", SynthTarget::kAie}});
+      Analyze("map_typo", Design(add), {{"Ad", SynthTarget::Aie}});
   EXPECT_FALSE(typo.ok);
   EXPECT_TRUE(AnyDiagContains(typo, "--target maps 'Ad'"));
 
@@ -462,7 +462,7 @@ TEST(AieTest, MappingWinsOverTheAttributeAndNamesARealTask) {
   )cpp";
   for (const char* name : {"Scale", "Spare"}) {
     const TreePipelineRun unreached =
-        Analyze("map_unreached", Design(extra), {{name, SynthTarget::kAie}});
+        Analyze("map_unreached", Design(extra), {{name, SynthTarget::Aie}});
     EXPECT_FALSE(unreached.ok) << name;
     ASSERT_EQ(unreached.builder.errors().size(), 1u) << name;
     EXPECT_NE(unreached.builder.errors().front().find(
@@ -524,7 +524,7 @@ TEST(AieTest, AnUpperTaskTargetIsItsSubtreesDefault) {
           tapa::task().invoke(Add, a, mid, n).invoke(Model, mid, c, n);
         }
       )cpp",
-      {{"Add", SynthTarget::kIgnore}, {"Model", SynthTarget::kAie}});
+      {{"Add", SynthTarget::Ignore}, {"Model", SynthTarget::Aie}});
   ASSERT_TRUE(swapped.ok) << swapped.json;
   EXPECT_EQ(nlohmann::json::parse(swapped.json)["tasks"]["Inc"]["synth"],
             "aie");
@@ -747,7 +747,7 @@ TEST(AieTest, HelpersGetTargetVariants) {
 // The leaf TU sees no top declaration. Both TUs still need the same
 // helper variants in their shared header, even when every task is on AIE.
 TEST(AieTest, SharedHelpersUseWholeProgramTargets) {
-  for (const auto target : {SynthTarget::kXilinxHls, SynthTarget::kAie}) {
+  for (const auto target : {SynthTarget::HLS, SynthTarget::Aie}) {
     const auto run = test_support::RunTreePipeline(
         {VirtualTu{"/proj/src/top.cpp", R"tapa(
           #include "copy.h"
@@ -777,7 +777,7 @@ TEST(AieTest, SharedHelpersUseWholeProgramTargets) {
     EXPECT_NE(header.find("chess_prepare_for_pipelining"), std::string::npos)
         << header;
     EXPECT_EQ(header.find("HLS pipeline") != std::string::npos,
-              target == SynthTarget::kXilinxHls)
+              target == SynthTarget::HLS)
         << header;
   }
 }
@@ -1055,7 +1055,7 @@ TEST(AieTest, ForwardDeclarationsCarryFramesWithoutLeaking) {
   EXPECT_EQ(tu.find("[[tapa::frame"), std::string::npos) << tu;
 
   const TreePipelineRun pl =
-      Analyze("decl_hls", code, {{"Add", SynthTarget::kXilinxHls}});
+      Analyze("decl_hls", code, {{"Add", SynthTarget::HLS}});
   ASSERT_TRUE(pl.ok) << (pl.diags.empty() ? "" : pl.diags.front());
   const nlohmann::json pl_add = nlohmann::json::parse(pl.json)["tasks"]["Add"];
   EXPECT_EQ(pl_add["ports"][0]["frame"], 64);

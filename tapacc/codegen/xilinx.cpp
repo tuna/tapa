@@ -357,13 +357,6 @@ std::string XilinxBackend::InterfaceLines(const TaskModel& task,
   return sink.Str();
 }
 
-void XilinxBackend::StripOtherTask(const clang::FunctionDecl* func,
-                                   EditSink& edits) const {
-  if (func->hasBody()) {
-    edits.ReplaceText(func->getBody()->getSourceRange(), ";");
-  }
-}
-
 bool XilinxBackend::RewriteHelperFunc(const clang::FunctionDecl* func,
                                       EditSink& edits) const {
   if (!func->isThisDeclarationADefinition()) return false;

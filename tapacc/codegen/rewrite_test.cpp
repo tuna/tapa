@@ -191,7 +191,7 @@ TEST(Rewrite, VitisStreamsUseByteAlignedPayloadForSignatureAndWrites) {
           void Top(tapa::istream<Word>& in, tapa::ostream<Word>& out,
                    tapa::ostream<tapa::i<17>>& narrow);
         )cpp"}},
-      {{"Top", SynthTarget::kXilinxVitis}});
+      {}, FlowTarget::kXilinxVitis);
   ASSERT_TRUE(run.ok) << (run.diags.empty() ? run.json : run.diags.front());
   const auto& code = run.files.at("stream.cpp");
   const auto& header = run.files.at("stream.h");
@@ -232,8 +232,8 @@ TEST(Rewrite, VitisStreamHeadersGoAtFileScope) {
                    }  // namespace inner
                    }  // namespace outer
                  )cpp"}},
-      "Top", TempRoot("rewrite", "scoped"), {"-std=c++17"}, {},
-      {{"Top", SynthTarget::kXilinxVitis}});
+      "Top", TempRoot("rewrite", "scoped"), {"-std=c++17"}, {}, {},
+      FlowTarget::kXilinxVitis);
   ASSERT_TRUE(run.ok) << (run.diags.empty() ? run.json : run.diags.front());
   const std::string& code = run.files.at("scoped.cpp");
   EXPECT_TRUE(Contains(code, "hls::stream<qdma_axis<32, 0, 0, 0> >& in"));
@@ -269,7 +269,7 @@ TEST(Rewrite, TopFrameArgumentsBecomeRings) {
       {{"/proj/src/ring.h",
         "void Top(tapa::istream<float>& input, "
         "tapa::ostream<float>&, int);\n"}},
-      {{"Top", SynthTarget::kXilinxVitis}});
+      {}, FlowTarget::kXilinxVitis);
   ASSERT_TRUE(run.ok) << (run.diags.empty() ? run.json : run.diags.front());
   const nlohmann::json ports =
       nlohmann::json::parse(run.json)["tasks"]["Top"]["ports"];
@@ -313,8 +313,8 @@ TEST(Rewrite, TopFrameArgumentsBecomeRings) {
   )cpp";
   const TreePipelineRun stray = test_support::RunTreePipeline(
       {VirtualTu{"/proj/src/stray.cpp", kStray}}, "Top",
-      TempRoot("rewrite", "stray"), {"-std=c++17"}, {},
-      {{"Top", SynthTarget::kXilinxVitis}});
+      TempRoot("rewrite", "stray"), {"-std=c++17"}, {}, {},
+      FlowTarget::kXilinxVitis);
   EXPECT_FALSE(stray.ok);
   bool reported = false;
   for (const std::string& error : stray.builder.errors()) {
@@ -344,8 +344,8 @@ void Top([[tapa::ring(SLOTS)]] tapa::istream<float>& in,
     code.replace(code.find("SLOTS"), 5, slots);
     const TreePipelineRun run = test_support::RunTreePipeline(
         {VirtualTu{"/proj/src/ring_slots.cpp", code}}, "Top",
-        TempRoot("rewrite", "ring_slots"), {"-std=c++17"}, {},
-        {{"Top", SynthTarget::kXilinxVitis}});
+        TempRoot("rewrite", "ring_slots"), {"-std=c++17"}, {}, {},
+        FlowTarget::kXilinxVitis);
     EXPECT_FALSE(run.ok) << slots;
     ASSERT_EQ(run.builder.errors().size(), 1u) << slots;
     EXPECT_TRUE(Contains(run.builder.errors().front(),
@@ -1042,7 +1042,7 @@ TEST(Rewrite, TargetOnADeclarationApplies) {
           [[tapa::target("hls")]] void Top(tapa::istream<float>& in,
                                            tapa::ostream<float>& out);
         )cpp"}},
-      {}, SynthTarget::kXilinxVitis);
+      {}, FlowTarget::kXilinxVitis);
   ASSERT_TRUE(run.ok) << (run.diags.empty() ? run.json : run.diags.front());
   const nlohmann::json graph = nlohmann::json::parse(run.json);
   EXPECT_EQ(graph["tasks"]["Model"]["synth"], "ignore");
@@ -1204,7 +1204,7 @@ TEST(Rewrite, VitisDeclarationOnlyTuClosesExternCAtSemicolon) {
       {{"/proj/src/top.h",
         "inline void Top(tapa::mmap<const float> mem);\n"
         "void inline Top(tapa::mmap<const float> mem);\n"}},
-      {{"Top", SynthTarget::kXilinxVitis}});
+      {}, FlowTarget::kXilinxVitis);
   ASSERT_TRUE(run.ok) << (run.diags.empty() ? run.json : run.diags.front());
   // Both TUs must emit both declarations, each once with C linkage.
   const auto& header = run.files.at("top.h");

@@ -10,11 +10,8 @@ namespace tapa::cc {
 // concrete types, giving a changed explicit specialization its own entry.
 class AieBackend final : public Backend {
  public:
-  void RewriteSignature(const TaskModel&, bool, EditSink&) const override {}
   bool RewriteTaskFunc(const TaskModel& task, bool is_top,
                        EditSink& edits) const override;
-  // Never the flow-wide backend: the flow is always a PL one.
-  void StripOtherTask(const clang::FunctionDecl*, EditSink&) const override {}
   bool RewriteHelperFunc(const clang::FunctionDecl*, EditSink&) const override {
     return true;
   }

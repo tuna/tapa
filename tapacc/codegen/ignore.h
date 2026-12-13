@@ -10,13 +10,9 @@ namespace tapa::cc {
 // dead-code elimination (dummy reads/writes) and whose body is otherwise empty.
 class IgnoreBackend final : public Backend {
  public:
-  // Ignore never rewrites signatures (no mmap -> offset).
-  void RewriteSignature(const TaskModel&, bool, EditSink&) const override {}
   void EmitPortPreamble(const PortContext&, CodeSink&) const override;
   bool RewriteTaskFunc(const TaskModel& task, bool is_top,
                        EditSink& edits) const override;
-  void StripOtherTask(const clang::FunctionDecl* func,
-                      EditSink& edits) const override;
   bool RewriteHelperFunc(const clang::FunctionDecl* func,
                          EditSink& edits) const override;
 };

@@ -10,6 +10,7 @@
 #include <string_view>
 #include <vector>
 
+#include "clang/AST/Attr.h"
 #include "clang/AST/Decl.h"
 
 #include "classify.h"
@@ -19,17 +20,11 @@ namespace tapa::cc {
 // Where a task is in the dataflow hierarchy.
 enum class TaskLevel { kUpper, kLower };
 
-// The synthesis target resolved for a task: the tool-wide `--target` unless a
-// `[[tapa::target(...)]]` attribute or a `--task-target` mapping overrides
-// it. The Xilinx flows have distinct values but share one Vitis backend.
-// `kAie` puts the task on the AI Engine array.
-enum class SynthTarget {
-  kXilinxHls,
-  kXilinxVitis,
-  kXilinxSlash,
-  kIgnore,
-  kAie
-};
+// The flow applies to the entire graph. Each task chooses how it is built
+// within that flow. Use the same vocabulary as [[tapa::target(...)]] for
+// annotations, command-line overrides and the emitted task graph.
+enum class FlowTarget { kXilinxHls, kXilinxVitis, kXilinxSlash };
+using SynthTarget = clang::TapaTargetAttr::TargetType;
 
 // Facts that travel together by parameter position across declarations.
 struct TaskParameter {
@@ -135,7 +130,7 @@ struct TaskModel {
   // remain available to other specializations.
   std::string aie_entry;
   TaskLevel level = TaskLevel::kLower;
-  SynthTarget target = SynthTarget::kXilinxHls;
+  SynthTarget target = SynthTarget::HLS;
 
   std::vector<Port> ports;
   // AI Engine leaf tasks only: the bytes of the body's local variables,
@@ -149,7 +144,7 @@ struct TaskModel {
   std::vector<TaskParameter> parameters;
 
   bool IsAieKernel() const {
-    return target == SynthTarget::kAie && level == TaskLevel::kLower;
+    return target == SynthTarget::Aie && level == TaskLevel::kLower;
   }
 
   const TaskParameter& Parameter(const clang::ParmVarDecl* param) const {
@@ -162,7 +157,7 @@ struct TaskModel {
   }
 
   bool HasPlKernelVariant() const {
-    return target == SynthTarget::kAie &&
+    return target == SynthTarget::Aie &&
            std::any_of(parameters.begin(), parameters.end(),
                        [](const auto& p) { return p.ring.has_value(); });
   }

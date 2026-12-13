@@ -135,7 +135,7 @@ TEST(Merge, AieKernelIncludesTheTuThatSeesItsDefinition) {
                  std::string("// TAPA_TASK_DEF_Worker\n") + kCrossCaller},
        VirtualTu{"/proj/sub/b.cpp", "#include \"worker.h\"\n"}},
       "Top", TempRoot("merge", "aie_owner"), {"-std=c++17"},
-      {{"/proj/sub/worker.h", kCrossCallee}}, {{"Worker", SynthTarget::kAie}});
+      {{"/proj/sub/worker.h", kCrossCallee}}, {{"Worker", SynthTarget::Aie}});
   ASSERT_TRUE(m.ok) << (m.diags.empty() ? "" : m.diags.front());
   const auto tasks = nlohmann::json::parse(m.json).at("tasks");
   EXPECT_EQ(tasks.at("Top").at("srcs"),
@@ -160,7 +160,7 @@ TEST(Merge, TargetFromAnotherTranslationUnit) {
                                reverse ? caller : callee, "Top");
     ASSERT_TRUE(run.ok) << (run.diags.empty() ? "" : run.diags.front());
     ASSERT_NE(run.builder.FindTask("Leaf"), nullptr);
-    EXPECT_EQ(run.builder.FindTask("Leaf")->target, SynthTarget::kIgnore);
+    EXPECT_EQ(run.builder.FindTask("Leaf")->target, SynthTarget::Ignore);
   }
 }
 
@@ -179,7 +179,7 @@ void Top(tapa::istream<Word>& x) { tapa::task().invoke(Leaf, x); }
         "Top", TempRoot("merge", "stream_width"), {"-std=c++17"},
         {{"/proj/stream.h",
           "struct Word; using In = tapa::istream<Word>&; void Top(In);"}},
-        {}, SynthTarget::kXilinxVitis);
+        {}, FlowTarget::kXilinxVitis);
   };
   const auto valid = run("");
   ASSERT_TRUE(valid.ok) << (valid.diags.empty() ? valid.json
@@ -208,7 +208,7 @@ TEST(Merge, CrossTuFramesAndRingsAgreeByParameterPosition) {
   const auto run = test_support::RunTreePipeline(
       {VirtualTu{"/proj/defs.cpp", defs}, VirtualTu{"/proj/decls.cpp", decls}},
       "Top", TempRoot("merge", "frame_decl"), {"-std=c++17"}, {}, {},
-      SynthTarget::kXilinxVitis);
+      FlowTarget::kXilinxVitis);
   ASSERT_TRUE(run.ok) << (run.diags.empty() ? "" : run.diags.front());
   const auto tasks = nlohmann::json::parse(run.json).at("tasks");
   EXPECT_EQ(tasks.at("Leaf").at("ports").at(0).at("frame"), 4);
@@ -847,8 +847,8 @@ TEST(Merge, SingleTuReachableSetAndLevels) {
   EXPECT_EQ(b.builder.FindTask("Leaf")->level, TaskLevel::kLower);
   // Ignored tasks are lower-level (their children are user-supplied RTL).
   EXPECT_EQ(b.builder.FindTask("LeafIgn")->level, TaskLevel::kLower);
-  EXPECT_EQ(b.builder.FindTask("LeafIgn")->target, SynthTarget::kIgnore);
-  EXPECT_EQ(b.builder.FindTask("Leaf")->target, SynthTarget::kXilinxHls);
+  EXPECT_EQ(b.builder.FindTask("LeafIgn")->target, SynthTarget::Ignore);
+  EXPECT_EQ(b.builder.FindTask("Leaf")->target, SynthTarget::HLS);
 }
 
 TEST(Merge, SingleTuSrcsNameTheTuUnderOneIncludeRoot) {

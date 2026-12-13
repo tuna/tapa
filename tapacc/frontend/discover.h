@@ -5,14 +5,11 @@
 #include <optional>
 #include <vector>
 
-#include "clang/AST/Attr.h"
 #include "clang/AST/Decl.h"
 #include "clang/AST/Expr.h"
 #include "clang/AST/ExprCXX.h"
 #include "clang/AST/Stmt.h"
 #include "llvm/ADT/SmallVector.h"
-
-#include "program.h"
 
 namespace tapa::cc {
 
@@ -77,10 +74,6 @@ inline bool CanReturn(const clang::FunctionDecl* func) {
   ReturnCache cache;
   return CanReturn(func, cache);
 }
-
-// Resolve an explicit target against the flow chosen for this design.
-SynthTarget ResolveTarget(const clang::TapaTargetAttr& attr,
-                          SynthTarget default_target);
 
 }  // namespace tapa::cc
 

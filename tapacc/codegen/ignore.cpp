@@ -34,12 +34,6 @@ bool IgnoreBackend::RewriteTaskFunc(const TaskModel& task, bool /*is_top*/,
   return false;
 }
 
-void IgnoreBackend::StripOtherTask(const clang::FunctionDecl* /*func*/,
-                                   EditSink& /*edits*/) const {
-  // The ignore shell leaves other task functions untouched (unlike the Xilinx
-  // backend); only the ignored task becomes a shell and helpers are cleared.
-}
-
 bool IgnoreBackend::RewriteHelperFunc(const clang::FunctionDecl* func,
                                       EditSink& edits) const {
   // Clear non-task helper bodies in the ignore shell.

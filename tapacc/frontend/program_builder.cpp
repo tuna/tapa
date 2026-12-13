@@ -12,13 +12,10 @@
 #include "aie_check.h"
 #include "build_program.h"
 #include "classify.h"
-#include "codegen/aie.h"
 #include "codegen/conventions.h"
-#include "codegen/ignore.h"
 #include "codegen/rewrite.h"
 #include "codegen/schema_fields.h"
 #include "codegen/tree_writer.h"
-#include "codegen/xilinx.h"
 #include "diag.h"
 #include "discover.h"
 #include "invoke_parser.h"
@@ -60,41 +57,17 @@ const char* LevelStr(TaskLevel level) {
   return level == TaskLevel::kUpper ? "upper" : "lower";
 }
 
-// Maps the per-task synthesis policy to its wire string. tapa-ir's SynthTarget
-// is closed over {"hls", "ignore", "aie"}, so both HLS and Vitis tasks
-// collapse to "hls": the per-task field only says how to build the task. The
-// flow itself is emitted once at the graph root (see FlowStr).
-const char* SynthStr(SynthTarget target) {
-  switch (target) {
-    case SynthTarget::kIgnore:
-      return "ignore";
-    case SynthTarget::kAie:
-      return "aie";
-    case SynthTarget::kXilinxHls:
-    case SynthTarget::kXilinxVitis:
-    case SynthTarget::kXilinxSlash:
-      return "hls";
-  }
-  // Unreachable for a valid enumerator; keeps -Wswitch (not -Wswitch-default)
-  // free to flag a future enumerator that needs a policy decision here.
-  return "hls";
-}
-
-// Wire string for the root-level vendor flow. Kebab-case, unlike the
-// per-task policy above.
-const char* FlowStr(SynthTarget default_target) {
-  switch (default_target) {
-    case SynthTarget::kXilinxHls:
+// Wire string for the root-level vendor flow.
+const char* FlowStr(FlowTarget flow) {
+  switch (flow) {
+    case FlowTarget::kXilinxHls:
       return "xilinx-hls";
-    case SynthTarget::kXilinxVitis:
+    case FlowTarget::kXilinxVitis:
       return "xilinx-vitis";
-    case SynthTarget::kXilinxSlash:
+    case FlowTarget::kXilinxSlash:
       return "xilinx-slash";
-    case SynthTarget::kIgnore:
-    case SynthTarget::kAie:
-      break;
   }
-  return "xilinx-hls";
+  llvm_unreachable("unknown vendor flow");
 }
 
 // The task serving one direction of an AI Engine task's async_mmap port.
@@ -147,10 +120,10 @@ int FindTu(const std::vector<std::string>& tu_files, const std::string& file) {
 
 }  // namespace
 
-ProgramBuilder::ProgramBuilder(std::string top, SynthTarget default_target,
+ProgramBuilder::ProgramBuilder(std::string top, FlowTarget flow,
                                TreeConfig tree)
     : top_(std::move(top)),
-      default_target_(default_target),
+      flow_(flow),
       tree_writer_(std::make_unique<TreeWriter>(std::move(tree.out_root),
                                                 std::move(tree.main_files))) {}
 
@@ -217,8 +190,7 @@ void ProgramBuilder::IndexAnnotations(const std::string& key,
   };
   for (const auto* decl : func->redecls()) {
     for (const auto* attr : decl->specific_attrs<clang::TapaTargetAttr>())
-      record(targets_, key, attr, ResolveTarget(*attr, default_target_),
-             "target");
+      record(targets_, key, attr, attr->getTarget(), "target");
     for (const auto* param : decl->parameters()) {
       if (!param->hasAttrs()) continue;
       const ParameterKey id{key, param->getFunctionScopeIndex()};
@@ -374,30 +346,28 @@ bool ProgramBuilder::ApplyTaskAnnotations() {
       if (!def.target && target != targets_.end())
         def.target = target->second.value;
       // An ignored task's body serves only as its software model.
-      if (def.target == SynthTarget::kIgnore) def.invokes.clear();
+      if (def.target == SynthTarget::Ignore) def.invokes.clear();
     }
   }
   return true;
 }
 
-bool ProgramBuilder::PropagateAie(MergedTask& top, bool aie_top) {
+bool ProgramBuilder::PropagateAie(MergedTask& top) {
   // A task with an explicit target keeps it and passes it down. The top
   // can set a default even if it needs the PL control interface itself.
   // Visit the nearest explicit defaults first for a stable conflict site.
-  const auto aie_scope = [&](const MergedTask& task) {
-    return (&task == &top && aie_top) || task.model.target == SynthTarget::kAie;
-  };
   std::queue<const MergedTask*> work;
   for (const auto& [key, task] : tasks_)
-    if (!task.calls.empty() && aie_scope(task)) work.push(&task);
+    if (!task.calls.empty() && task.model.target == SynthTarget::Aie)
+      work.push(&task);
   std::map<const MergedTask*, const MergedTask*> inherited_from;
   while (!work.empty()) {
     const auto& parent = *work.front();
     work.pop();
     for (const auto& [edge, child] : parent.calls) {
-      if (child.source->target || child.model.target == SynthTarget::kAie)
+      if (child.source->target || child.model.target == SynthTarget::Aie)
         continue;
-      child.model.target = SynthTarget::kAie;
+      child.model.target = SynthTarget::Aie;
       inherited_from.emplace(&child, &parent);
       if (!child.calls.empty()) work.push(&child);
     }
@@ -407,10 +377,10 @@ bool ProgramBuilder::PropagateAie(MergedTask& top, bool aie_top) {
   bool pl_below = false;
   for (const auto& [key, task] : tasks_) {
     for (const auto& [edge, child] : task.calls) {
-      if (child.model.target != SynthTarget::kAie) pl_below = true;
+      if (child.model.target != SynthTarget::Aie) pl_below = true;
       if (child.model.IsAieKernel() && !stream_closes_)
         stream_closes_ = std::make_unique<StreamCloses>();
-      if (aie_scope(task)) continue;
+      if (task.model.target == SynthTarget::Aie) continue;
       const auto parent = inherited_from.find(&child);
       if (parent == inherited_from.end()) continue;
       Fail("task '" + child.model.name + "' inherits the AI Engine from '" +
@@ -426,16 +396,14 @@ bool ProgramBuilder::PropagateAie(MergedTask& top, bool aie_top) {
   // AI Engine, its stream arguments GMIOs and its scalars runtime
   // parameters.
   const auto& parameters = top.model.parameters;
-  if (aie_top && !pl_below &&
-      std::none_of(parameters.begin(), parameters.end(),
-                   [](const auto& p) { return IsMmapInterface(p.kind); })) {
-    top.model.target = SynthTarget::kAie;
-  }
+  if (pl_below ||
+      std::any_of(parameters.begin(), parameters.end(),
+                  [](const auto& p) { return IsMmapInterface(p.kind); }))
+    top.model.target = SynthTarget::HLS;
   return true;
 }
 
-bool ProgramBuilder::ResolveHierarchy(const std::string& top_key,
-                                      bool aie_top) {
+bool ProgramBuilder::ResolveHierarchy(const std::string& top_key) {
   for (const auto& [id, frame] : frame_sizes_) {
     const auto it = tasks_.find(id.first);
     if (it == tasks_.end()) continue;
@@ -510,21 +478,19 @@ bool ProgramBuilder::ResolveHierarchy(const std::string& top_key,
   // be acyclic too, without imposing a fabric or frame on live calls.
   for (auto& [key, task] : tasks_)
     if (!visit(task, false)) return false;
-  if (!PropagateAie(root, aie_top)) return false;
+  if (!PropagateAie(root)) return false;
   const auto& top_frames = *frames.at(&root);
 
   // Validate explicit rings on every target. Only XRT moves frames through
   // memory, including on an AI Engine top driven by a Vitis PL kernel.
   auto& top = root.model;
   const auto target = top.target;
-  const bool vitis = target == SynthTarget::kXilinxVitis ||
-                     (target == SynthTarget::kAie &&
-                      default_target_ == SynthTarget::kXilinxVitis);
+  const bool vitis = flow_ == FlowTarget::kXilinxVitis;
   // An AI Engine top moves every lane as frames. Its PL shell owns one
   // ring per lane, even though the source declares a single array.
   const auto ring_port = [target](TapaKind kind) {
     return IsSingleStreamPort(kind) ||
-           (target == SynthTarget::kAie && IsStreamArrayPort(kind));
+           (target == SynthTarget::Aie && IsStreamArrayPort(kind));
   };
   for (const auto& [id, ring] : ring_slots_) {
     const auto it = tasks_.find(id.first);
@@ -564,8 +530,7 @@ bool ProgramBuilder::ResolveHierarchy(const std::string& top_key,
   // Check the complete argument span before expanding any channel names.
   // kernel.xml gives even a zero-channel port one ID. An empty mmaps
   // contributes no ports at all. Each ring appends three more registers.
-  const bool xml = default_target_ == SynthTarget::kXilinxVitis ||
-                   default_target_ == SynthTarget::kXilinxSlash;
+  const bool xml = flow_ != FlowTarget::kXilinxHls;
   uint64_t count = 0;
   for (const auto& param : top.parameters) {
     count += param.channels;
@@ -620,8 +585,8 @@ bool ProgramBuilder::MergeAndDiscover() {
       const DefSighting& first = sightings.front();
       const DefSighting& other = sightings[i];
       if (first.Level() != other.Level() ||
-          first.target.value_or(default_target_) !=
-              other.target.value_or(default_target_) ||
+          first.target.value_or(SynthTarget::HLS) !=
+              other.target.value_or(SynthTarget::HLS) ||
           first.readable_name != other.readable_name ||
           first.signature != other.signature) {
         Fail("task '" + first.name +
@@ -687,7 +652,7 @@ bool ProgramBuilder::MergeAndDiscover() {
   }
   const DefSighting& top = *top_candidates[0];
   const auto& top_key = top.key;
-  if (top.target == SynthTarget::kIgnore) {
+  if (top.target == SynthTarget::Ignore) {
     Fail("tapa top-level task function cannot be ignored (defined at " +
          top.loc + ")");
     return false;
@@ -696,9 +661,7 @@ bool ProgramBuilder::MergeAndDiscover() {
   // itself is the PL kernel unless it needs none (see PropagateAie). A leaf
   // top has nothing to hand the default to, and the PL kernel owns the
   // control interface.
-  const bool aie_top =
-      top.target.value_or(default_target_) == SynthTarget::kAie;
-  if (aie_top && top.Level() != TaskLevel::kUpper) {
+  if (top.target == SynthTarget::Aie && top.Level() != TaskLevel::kUpper) {
     Fail("top-level task '" + top_ + "' (defined at " + top.loc +
          ") is a leaf and cannot run on the AI Engine: the PL kernel owns the "
          "control interface, so invoke the AI Engine work from an upper top");
@@ -718,11 +681,10 @@ bool ProgramBuilder::MergeAndDiscover() {
     task.model.name = sighting.name;
     task.model.readable_name = sighting.readable_name;
     task.model.level = sighting.Level();
-    task.model.target = sighting.target.value_or(default_target_);
+    task.model.target = sighting.target.value_or(SynthTarget::HLS);
     work.push(&sighting);
   };
   discover(top, nullptr);
-  if (aie_top) tasks_.at(top_key).model.target = default_target_;
   while (!work.empty()) {
     const auto& caller = *work.front();
     work.pop();
@@ -785,7 +747,7 @@ bool ProgramBuilder::MergeAndDiscover() {
       return false;
     }
   }
-  if (!ResolveHierarchy(top_key, aie_top)) return false;
+  if (!ResolveHierarchy(top_key)) return false;
 
   // Vitis HLS renames a top function whose name begins with '_' (`_Fill`
   // becomes module `p_Fill`), so the task's RTL and reports never appear
@@ -793,8 +755,7 @@ bool ProgramBuilder::MergeAndDiscover() {
   for (const auto& [key, task] : tasks_) {
     const TaskModel& model = task.model;
     if (model.name.empty() || model.name.front() != '_' ||
-        model.target == SynthTarget::kAie ||
-        model.target == SynthTarget::kIgnore) {
+        model.target != SynthTarget::HLS) {
       continue;
     }
     Fail("task '" + model.name + "' (defined at " + task.source->loc +
@@ -891,13 +852,13 @@ Program ProgramBuilder::ViewFor(FunctionNames& names,
     // The AI Engine compiler sets this target macro for every kernel.
     // All Xilinx flows share one PL helper policy and therefore one
     // unconditional fallback, including generated movers and ring kernels.
-    if (graph.target == SynthTarget::kIgnore) {
+    if (graph.target == SynthTarget::Ignore) {
       view.helper_guards[graph.target].push_back(TaskGuardDefine(graph.name));
     } else {
-      if (graph.target == SynthTarget::kAie)
+      if (graph.target == SynthTarget::Aie)
         view.helper_guards.try_emplace(graph.target, 1, "TAPA_TARGET_AIE_");
-      if (graph.target != SynthTarget::kAie || graph.HasPlKernelVariant())
-        view.helper_guards.try_emplace(default_target_);
+      if (graph.target != SynthTarget::Aie || graph.HasPlKernelVariant())
+        view.helper_guards.try_emplace(SynthTarget::HLS);
     }
     // An implicit specialization shares its source body with the primary,
     // even in a TU that never instantiates it. An explicit specialization
@@ -1003,14 +964,14 @@ bool ProgramBuilder::FillOwnedTasks(int tu, Program& view,
     TaskModel model = it->second;
     model.ports = BuildPorts(ctx, model);
     if (ctx.getDiagnostics().hasFatalErrorOccurred()) return false;
-    if (model.target == SynthTarget::kAie) {
+    if (model.target == SynthTarget::Aie) {
       FillAieTask(task, model, view);
     } else if (stream_closes_ && model.level == TaskLevel::kLower &&
-               model.target != SynthTarget::kIgnore) {
+               model.target == SynthTarget::HLS) {
       leaves.emplace(model.def, &task.model);
     }
     // An ignored task's body is only its software model, free to invoke.
-    if (model.target != SynthTarget::kIgnore) {
+    if (model.target != SynthTarget::Ignore) {
       const auto& edges = task.source->invokes;
       size_t next = 0;
       const auto resolve =
@@ -1027,8 +988,7 @@ bool ProgramBuilder::FillOwnedTasks(int tu, Program& view,
         const auto& def = child.model;
         return InvokeTarget{def, active && child.source->returns &&
                                      def.level == TaskLevel::kLower &&
-                                     def.target != SynthTarget::kAie &&
-                                     def.target != SynthTarget::kIgnore};
+                                     def.target == SynthTarget::HLS};
       };
       const bool complete =
           ParseTaskBody(ctx, model, model.name == top_, resolve);
@@ -1062,7 +1022,6 @@ void ProgramBuilder::FillAieTask(const MergedTask& task, TaskModel& model,
       TaskModel mover;
       mover.name = task.mover_names.at({i, writes});
       mover.readable_name = mover.name;
-      mover.target = default_target_;
       mover.ports = MoverPorts(*port, writes, use.responses);
       (writes ? port->aie_writes : port->aie_reads) = mover.name;
       view.movers.push_back({std::move(mover), writes, model.def});
@@ -1081,12 +1040,7 @@ void ProgramBuilder::RewriteTreeTu(
   Program view = ViewFor(names, session.FileIds());
   if (!FillOwnedTasks(tu, view, names)) return;
 
-  const XilinxBackend hls(/*is_vitis=*/false);
-  const XilinxBackend vitis(/*is_vitis=*/true);
-  const IgnoreBackend ignore;
-  const AieBackend aie;
-  RewriteTreeFiles(view, default_target_, Backends{hls, vitis, ignore, aie},
-                   ctx, session, skipped);
+  RewriteTreeFiles(view, flow_, ctx, session, skipped);
   // The emitted signatures and the graph use the same ordered ports.
   for (auto& mover : view.movers) {
     auto& generated = tasks_[mover.task.name];
@@ -1226,7 +1180,7 @@ json ProgramBuilder::EmitJson() const {
   json out;
   out[kFieldSchemaVersion] = kSchemaVersion;
   out[kFieldTop] = top_;
-  out[kFieldTarget] = FlowStr(default_target_);
+  out[kFieldTarget] = FlowStr(flow_);
   auto& tasks = out[kFieldTasks] = json::object();
   for (const auto& [name, task] : by_name_) {
     const TaskModel& model = task->model;
@@ -1247,7 +1201,8 @@ json ProgramBuilder::EmitJson() const {
       t[kFieldPlKernelDefines] = json::array({PlKernelGuardDefine(model.name)});
     }
     t[kFieldLevel] = LevelStr(model.level);
-    t[kFieldSynth] = SynthStr(model.target);
+    t[kFieldSynth] =
+        clang::TapaTargetAttr::ConvertTargetTypeToStr(model.target);
     t[kFieldReadableName] = model.readable_name;
     if (!model.aie_entry.empty()) t[kFieldAieEntry] = model.aie_entry;
     t[kFieldPorts] = model.ports;

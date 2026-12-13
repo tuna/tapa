@@ -73,7 +73,7 @@ struct TreeConfig {
 
 class ProgramBuilder {
  public:
-  ProgramBuilder(std::string top, SynthTarget default_target, TreeConfig tree);
+  ProgramBuilder(std::string top, FlowTarget flow, TreeConfig tree);
   ~ProgramBuilder();
   ProgramBuilder(ProgramBuilder&&) noexcept;
   ProgramBuilder& operator=(ProgramBuilder&&) noexcept;
@@ -190,8 +190,8 @@ class ProgramBuilder {
     std::optional<SynthTarget> target;
 
     TaskLevel Level() const {
-      return task_shaped && target != SynthTarget::kIgnore ? TaskLevel::kUpper
-                                                           : TaskLevel::kLower;
+      return task_shaped && target != SynthTarget::Ignore ? TaskLevel::kUpper
+                                                          : TaskLevel::kLower;
     }
 
     bool Matches(const std::string& task) const {
@@ -245,12 +245,12 @@ class ProgramBuilder {
   int TuOf(const std::string& file) const;
   void Fail(std::string message);
   bool ApplyTaskAnnotations();
-  bool PropagateAie(MergedTask& top, bool aie_top);
-  bool ResolveHierarchy(const std::string& top_key, bool aie_top);
+  bool PropagateAie(MergedTask& top);
+  bool ResolveHierarchy(const std::string& top_key);
   std::string ScannedTus() const;
 
   std::string top_;
-  SynthTarget default_target_;
+  FlowTarget flow_;
   std::unique_ptr<TreeWriter> tree_writer_;
   std::vector<std::string> tu_files_;  // TU id -> main-file path
 

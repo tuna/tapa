@@ -4,7 +4,6 @@
 #include <optional>
 #include <set>
 
-#include "clang/AST/Attr.h"
 #include "clang/AST/Stmt.h"
 #include "clang/AST/StmtCXX.h"
 #include "clang/Analysis/CFG.h"
@@ -129,22 +128,6 @@ const clang::Stmt* LoopBody(const clang::Stmt* stmt) {
     return s->getBody();
   }
   return nullptr;
-}
-
-SynthTarget ResolveTarget(const clang::TapaTargetAttr& attr,
-                          SynthTarget default_target) {
-  // `hls` builds the task in the design's flow, as a `--target TASK:hls`
-  // mapping does; the flow itself is chosen once, on the command line.
-  using TT = clang::TapaTargetAttr::TargetType;
-  switch (attr.getTarget()) {
-    case TT::HLS:
-      return default_target;
-    case TT::Ignore:
-      return SynthTarget::kIgnore;
-    case TT::Aie:
-      return SynthTarget::kAie;
-  }
-  return default_target;
 }
 
 }  // namespace tapa::cc

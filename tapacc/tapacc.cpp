@@ -34,11 +34,7 @@
 // crate parses both as closed enums with deny_unknown_fields:
 //   - root "target": the vendor FLOW, kebab-case
 //     "xilinx-vitis"/"xilinx-slash"/"xilinx-hls".
-//   - per-task "synth": the synthesis POLICY, "hls"/"ignore"/"aie" -- it
-//     answers how the task is built: HLS, skipped, or on the AI Engine. The
-//     internal SynthTarget still carries the flow per task so the right
-//     backend gets picked, but the HLS/Vitis distinction collapses on the
-//     wire.
+//   - per-task "synth": the synthesis POLICY, "hls"/"ignore"/"aie".
 //
 // Changing what this file emits changes a contract with Rust code that cannot
 // see it. `bazel test //tapa-core:tapacc_conformance_test` (Linux only) is the
@@ -86,14 +82,14 @@ llvm::cl::opt<std::string> g_emit_dir(
     llvm::cl::desc("Directory to write rewritten sources to"),
     llvm::cl::value_desc("dir"), llvm::cl::cat(g_category));
 
-llvm::cl::opt<SynthTarget> g_target(
+llvm::cl::opt<FlowTarget> g_target(
     "target", llvm::cl::desc("Target flow (default xilinx-hls)"),
-    llvm::cl::init(SynthTarget::kXilinxHls), llvm::cl::cat(g_category),
+    llvm::cl::init(FlowTarget::kXilinxHls), llvm::cl::cat(g_category),
     llvm::cl::values(
-        clEnumValN(SynthTarget::kXilinxHls, "xilinx-hls",
+        clEnumValN(FlowTarget::kXilinxHls, "xilinx-hls",
                    "Xilinx HLS (default)"),
-        clEnumValN(SynthTarget::kXilinxVitis, "xilinx-vitis", "Xilinx Vitis"),
-        clEnumValN(SynthTarget::kXilinxSlash, "xilinx-slash", "Xilinx SLASH")));
+        clEnumValN(FlowTarget::kXilinxVitis, "xilinx-vitis", "Xilinx Vitis"),
+        clEnumValN(FlowTarget::kXilinxSlash, "xilinx-slash", "Xilinx SLASH")));
 
 // Per-task target mappings from `tapa analyze --target TASK:T`; they win
 // over the source attribute so one source builds both PL-only and PL+AIE.
@@ -140,23 +136,22 @@ int main(int argc, const char** argv) {
   for (const std::string& source : sources) {
     main_files.push_back(CanonicalPath(source));
   }
-  const SynthTarget flow = g_target.getValue();
+  const FlowTarget flow = g_target.getValue();
   std::map<std::string, SynthTarget> task_targets;
   for (const std::string& mapping : g_task_targets) {
     const size_t colon = mapping.rfind(':');
     const std::string task = mapping.substr(0, colon);
     const std::string target =
         colon == std::string::npos ? "" : mapping.substr(colon + 1);
+    SynthTarget policy;
     if (task.empty() ||
-        (target != "aie" && target != "hls" && target != "ignore")) {
+        !clang::TapaTargetAttr::ConvertStrToTargetType(target, policy)) {
       llvm::errs() << "error: -task-target " << mapping
                    << " is not TASK:TARGET with TARGET one of aie, hls, "
                       "ignore\n";
       return 1;
     }
-    task_targets[task] = target == "aie"      ? SynthTarget::kAie
-                         : target == "ignore" ? SynthTarget::kIgnore
-                                              : flow;
+    task_targets[task] = policy;
   }
   ProgramBuilder builder(
       g_top.getValue(), flow,
