@@ -474,9 +474,9 @@ fn build_package_invocation(resolved: &ResolvedJob, xsa: &Utf8Path) -> ToolInvoc
     let aie = resolved.aie.as_ref();
     if job.mode == VitisLinkMode::HardwareEmulation {
         inv = aie_link::sd_package(inv, &job.work_dir);
-    } else if aie.is_some_and(|aie| aie.pl_control.is_some()) {
-        // The PL controller starts the graph once it has set the RTPs;
-        // otherwise the xclbin's load starts it, with every RTP at 0.
+    } else if aie.is_some() {
+        // XRT or the PL controller starts the graph after setting its
+        // runtime parameters. Otherwise the PDI enables the cores on load.
         inv = inv.arg("--package.defer_aie_run");
     }
     inv = inv
@@ -1000,7 +1000,9 @@ packaged"
         assert!(!package_args.iter().any(|arg| arg.contains("kernel_image")));
         assert!(!package_args.iter().any(|arg| arg.contains("rootfs")));
         assert!(!package_args.iter().any(|arg| arg.contains("sd_file")));
-        assert!(!package_args.iter().any(|arg| arg.contains("defer_aie_run")));
+        assert!(package_args
+            .iter()
+            .any(|arg| arg == "--package.defer_aie_run"));
     }
 
     #[test]

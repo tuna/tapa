@@ -395,14 +395,19 @@ use `EarlyBlockPlacement`.
 A SLASH link succeeds whenever slashkit produces a vbin: a missed kernel
 clock derates the recorded frequency with a warning instead of failing, and
 `link-metrics.json` records requested versus recorded MHz, the kernel WNS,
-and the pinned SLASH commit. A Vitis link reads the routed kernel timing from
-its post-route report and reports its WNS and Fmax; a missed kernel clock is
-scaled down by v++ to what the routed design achieves, and the link warns and
-reports that clock. Simulation links have no routed timing report. SLASH
-simulation metrics record the commit and the requested versus recorded MHz.
+and the pinned SLASH commit. After a successful Vitis link, TAPA reports the
+kernel's routed WNS and Fmax. If `v++` lowers the kernel clock to meet
+timing, TAPA warns and reports the lower frequency. On the VCK190, `v++`
+can fail the link when the design misses timing.
+
+Simulation links have no routed timing report. SLASH simulation metrics
+record the commit and the requested versus recorded MHz.
 A [Vitis emulation link](../howto/aie.md#hardware-emulation) leaves the
 `.xsa` beside the xclbin for packaging an SD image. A graph-only `.zip`
 also produces both files on hardware, with no PL kernel timing.
+For a [VCK190 hardware link from an XO](../howto/aie.md#vck190-boot-files),
+the `.xsa` is under `link/artifacts/` in the work directory. AI Engine
+links defer graph startup until the runtime has set the parameters.
 
 ### Example
 

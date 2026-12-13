@@ -518,12 +518,12 @@ the task writing it returns. Elsewhere such a top has no PL half, and
 
 `tapa compile` (or `analyze`, `synth`, `pack`) builds both halves. The flow
 must be `xilinx-vitis`, because `v++` links the AI Engine graph with the PL
-kernel:
+kernel. Run this example from the repository root.
 
 ```bash
-tapa --work-dir work.out compile -f vadd.cpp -t VecAdd \
+tapa --work-dir work.out compile -f tests/functional/aie-vadd/vadd.cpp -t VecAdd \
   --platform xilinx_vck190_base_202520_1 -o vadd.xo
-tapa link --package vadd.xo -o vadd.xclbin
+tapa --work-dir work.out link --package vadd.xo -o vadd.xclbin
 ```
 
 - `tapa synth` compiles the AI Engine tasks into `work.out/aie/hw/libadf.a`
@@ -558,7 +558,9 @@ tapa link --package vadd.xo -o vadd.xclbin
   [Vitis release](#mixing-vitis-releases). `tapa link` requires the
   controller alongside the VCK5000 graph.
 - `tapa link` finds the sidecars next to the `.xo`, links the graph, PL XOs and
-  connectivity into an `.xsa`, and packages that into the `.xclbin`.
+  connectivity into an `.xsa`, and packages that into the `.xclbin` with
+  `--package.defer_aie_run`. This keeps the cores idle until XRT or the PL
+  controller has written the runtime parameters and starts the graph.
 
 In both directions, TLAST marks the last word of each element. This
 flushes a lone 32-bit word without interrupting a 128-bit vector read,
@@ -566,6 +568,29 @@ which would halt the core. For example, the PL sends a 512-bit element
 on a 64-bit AXIS port in eight beats, with TKEEP set to `0xff` on all
 eight and TLAST asserted only on the eighth. The tasks use their element
 counts to finish the stream.
+
+### VCK190 boot files
+
+For a VCK190 SD card with a Linux root filesystem, set `COMMON` to the
+matching Versal common image directory. Cross-build the Arm host and
+package it with the hardware archive and graph from the build above.
+Keep `--package.defer_aie_run` when generating the boot files too.
+
+```bash
+bazel build --config=vck190 //tests/functional/aie-vadd:aie-vadd-host
+v++ --package --target hw --platform xilinx_vck190_base_202520_1 \
+  --package.boot_mode sd --package.defer_aie_run --package.no_image \
+  --package.kernel_image "$COMMON/Image" \
+  --package.sd_file bazel-bin/tests/functional/aie-vadd/aie-vadd-host \
+  --package.out_dir package -o package/vadd.xclbin \
+  work.out/link/artifacts/vadd.xsa vadd.libadf.a
+```
+
+`--package.no_image` stages the files for the boot partition in
+`package/sd_card/` without creating a disk image. Use the set together,
+including `BOOT.BIN`, `boot.scr`, `Image`, the host and `vadd.xclbin`.
+After booting, run `./aie-vadd-host --bitstream=vadd.xclbin` from the
+directory containing both files.
 
 ### Hardware emulation
 

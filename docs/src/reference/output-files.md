@@ -19,6 +19,11 @@ graph through two PLIOs of its own; link includes it in the same hardware
 image. Repacking the same XO clears its previous AI Engine sidecars,
 including symbolic links, even when the new design needs none.
 
+For a Versal hardware link from an XO, the hardware archive is
+`<work-dir>/link/artifacts/<name>.xsa`, where `<name>` is the output
+xclbin's stem. Keep it with the graph to generate the
+[VCK190 boot files](../howto/aie.md#vck190-boot-files).
+
 A design whose top runs on the AI Engine has no PL kernel, so `tapa pack`
 writes a `.zip` instead: `tapa.json`, the graph as `libadf.a`, and
 `arguments.json`, the top's stream arguments, which `tapa link` records in
