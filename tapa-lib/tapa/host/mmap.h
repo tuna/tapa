@@ -171,12 +171,6 @@ class async_mmap : public mmap<T> {
 
   // Each channel's log takes the place of the invoke binding the argument
   // (see `internal::binding_log_prefix`).
-  stream<burst, 64> read_addr_q_ = channel<burst>("read_addr");
-  stream<T, 64> read_data_q_ = channel<T>("read_data");
-  stream<burst, 64> write_addr_q_ = channel<burst>("write_addr");
-  stream<T, 64> write_data_q_ = channel<T>("write_data");
-  stream<resp_t, 64> write_resp_q_ = channel<resp_t>("write_resp");
-
   template <typename U>
   static stream<U, 64> channel(const std::string& name) {
     return internal::stream_factory::logged<U, 64>(
@@ -192,14 +186,7 @@ class async_mmap : public mmap<T> {
     return index;
   }
 
-  // Only constructible via schedule().
-  async_mmap(const super& mem)
-      : super(mem),
-        read_addr(read_addr_q_),
-        read_data(read_data_q_),
-        write_addr(write_addr_q_),
-        write_data(write_data_q_),
-        write_resp(write_resp_q_) {}
+  async_mmap(const super& mem) : super(mem) {}
 
   // Direct pointer access is not permitted; use the channel APIs. Deleting
   // the steps also hides the ones `mmap` defines, which would move only this
@@ -213,17 +200,17 @@ class async_mmap : public mmap<T> {
  public:
   /// Read address channel: write an element index, or a `burst` of
   /// consecutive elements, to trigger an async read.
-  internal::request_ostream read_addr;
+  internal::request_ostream read_addr{channel<burst>("read_addr")};
   /// Read data channel: read the data returned by a prior read request.
-  istream<T> read_data;
+  istream<T> read_data{channel<T>("read_data")};
   /// Write address channel: write an element index, or a `burst` of
   /// consecutive elements, to trigger an async write.
-  internal::request_ostream write_addr;
+  internal::request_ostream write_addr{channel<burst>("write_addr")};
   /// Write data channel: write data to supply to the pending write request.
-  ostream<T> write_data;
+  ostream<T> write_data{channel<T>("write_data")};
   /// Write response channel: read to consume a write-completion
   /// acknowledgement.
-  istream<resp_t> write_resp;
+  istream<resp_t> write_resp{channel<resp_t>("write_resp")};
 
   // Serves each request element by element, in order; a write response
   // acknowledges up to 256 element writes, as the hardware bridge does.
@@ -231,28 +218,29 @@ class async_mmap : public mmap<T> {
 
   // The same, until `stop` is set, when it is not null.
   void run(const std::atomic<bool>* stop) {
+    // Only the server and bridges need the other end of each channel.
+    istream<burst> reads(read_addr), writes(write_addr);
+    ostream<T> results(read_data);
+    istream<T> data(write_data);
+    ostream<resp_t> responses(write_resp);
     int16_t write_count = 0;
     burst read{0, 0};     // what is left of the read request being served
     burst written{0, 0};  // what is left of the write request being served
     while (stop == nullptr || !stop->load(std::memory_order_acquire)) {
-      if (read.n <= 0 && !read_addr_q_.empty()) {
-        read = read_addr_q_.read();
-      }
-      if (read.n > 0 && !read_data_q_.full()) {
-        read_data_q_.write(this->ptr_[checked(read.offset)]);
+      if (read.n <= 0) reads.try_read(read);
+      if (read.n > 0 && !results.full()) {
+        results.write(this->ptr_[checked(read.offset)]);
         ++read.offset;
         --read.n;
       }
-      if (written.n <= 0 && !write_addr_q_.empty()) {
-        written = write_addr_q_.read();
-      }
-      if (write_count != 256 && written.n > 0 && !write_data_q_.empty()) {
-        this->ptr_[checked(written.offset)] = write_data_q_.read();
+      if (written.n <= 0) writes.try_read(written);
+      if (write_count != 256 && written.n > 0 && !data.empty()) {
+        this->ptr_[checked(written.offset)] = data.read();
         ++written.offset;
         --written.n;
         ++write_count;
       } else if (write_count > 0 &&
-                 this->write_resp_q_.try_write(resp_t(write_count - 1))) {
+                 responses.try_write(resp_t(write_count - 1))) {
         CHECK_LE(write_count, 256);
         write_count = 0;
       }
@@ -291,20 +279,22 @@ class async_mmap : public mmap<T> {
   // when the data of every request is in.
   void bridge_reads(ostream<burst>& requests, istream<T>& data,
                     const std::function<bool()>& returned) {
+    istream<burst> addresses(read_addr);
+    ostream<T> results(read_data);
     int64_t requested = 0;
     int64_t delivered = 0;
     bool ended = false;
     for (;;) {
-      if (!read_addr_q_.empty() && !requests.full()) {
-        const burst request = read_addr_q_.read();
+      if (!addresses.empty() && !requests.full()) {
+        const burst request = addresses.read();
         requests.write(request);
         requested += request.n;
-      } else if (!ended && returned() && read_addr_q_.empty()) {
+      } else if (!ended && returned() && addresses.empty()) {
         requests.write(internal::end_of_requests());
         ended = true;
       }
-      if (!data.empty() && !read_data_q_.full()) {
-        read_data_q_.write(data.read());
+      if (!data.empty() && !results.full()) {
+        results.write(data.read());
         ++delivered;
       }
       if (ended && delivered == requested) return;
@@ -318,10 +308,12 @@ class async_mmap : public mmap<T> {
   void bridge_writes(ostream<internal::write_beat<T>>& requests,
                      istream<uint32_t>* responses,
                      const std::function<bool()>& returned) {
+    istream<burst> addresses(write_addr);
+    istream<T> data(write_data);
+    ostream<resp_t> acks(write_resp);
     const auto drain = [&] {
-      if (responses != nullptr && !responses->empty() &&
-          !write_resp_q_.full()) {
-        write_resp_q_.write(static_cast<resp_t>(responses->read()));
+      if (responses != nullptr && !responses->empty() && !acks.full()) {
+        acks.write(static_cast<resp_t>(responses->read()));
       }
     };
     const auto send = [&](const auto& value) {
@@ -334,14 +326,14 @@ class async_mmap : public mmap<T> {
     int64_t left = 0;  // elements of data still to go for the last request
     bool ended = false;
     while (!ended) {
-      if (left == 0 && !write_addr_q_.empty()) {
-        const burst request = write_addr_q_.read();
+      if (left == 0 && !addresses.empty()) {
+        const burst request = addresses.read();
         send(request);
         left = request.n;
-      } else if (left > 0 && !write_data_q_.empty() && !requests.full()) {
-        send(write_data_q_.read());
+      } else if (left > 0 && !data.empty() && !requests.full()) {
+        send(data.read());
         --left;
-      } else if (left == 0 && returned() && write_addr_q_.empty()) {
+      } else if (left == 0 && returned() && addresses.empty()) {
         send(internal::end_of_requests());
         ended = true;
       }

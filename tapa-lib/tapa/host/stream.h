@@ -579,6 +579,8 @@ class istream : virtual public internal::basic_stream<T> {
   friend class streams;
   template <typename U, uint64_t N, bool Writes>
   friend class internal::frame_port;
+  template <typename U>
+  friend class async_mmap;
   istream(const internal::basic_stream<T>& base)
       : internal::basic_stream<T>(base) {}
 };
@@ -651,6 +653,8 @@ class ostream : virtual public internal::basic_stream<T> {
   friend class streams;
   template <typename U, uint64_t N, bool Writes>
   friend class internal::frame_port;
+  template <typename U>
+  friend class async_mmap;
   ostream(const internal::basic_stream<T>& base)
       : internal::basic_stream<T>(base) {}
 };
