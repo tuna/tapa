@@ -22,7 +22,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use tapa_ir::Area;
 
-use crate::device::model::{Coor, Device, Resource, DEFAULT_USAGE_LIMIT, VERTICAL_DIST_PENALTY};
+use crate::device::model::{Coor, Device, Resource, VERTICAL_DIST_PENALTY};
 use crate::graph::{FloorGraph, PlacementEdge, Vertex};
 use crate::partition::cut::{find_cuts_for_regions, Cut};
 use crate::route::paths::Cell;
@@ -81,29 +81,6 @@ impl RegionBudget {
 }
 
 type RegionBudgets = BTreeMap<Coor, RegionBudget>;
-
-/// Per-region, per-resource fractional limits.
-type RegionResourceLimits = BTreeMap<Coor, BTreeMap<Resource, f64>>;
-
-/// Configuration for [`floorplan_with_config`].
-#[derive(Debug, Clone)]
-struct PlacementConfig {
-    usage_limit: f64,
-    retry_ceiling: f64,
-    strategy: PartitionStrategy,
-    max_resource_limits: RegionResourceLimits,
-}
-
-impl Default for PlacementConfig {
-    fn default() -> Self {
-        Self {
-            usage_limit: DEFAULT_USAGE_LIMIT,
-            retry_ceiling: MAX_USAGE_LIMIT,
-            strategy: PartitionStrategy::Auto,
-            max_resource_limits: RegionResourceLimits::default(),
-        }
-    }
-}
 
 /// A completed atomic placement and the resources used in occupied slots.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -187,26 +164,19 @@ pub(crate) fn floorplan_with_strategy(
     solver: &dyn Solver,
     opts: &SolveOpts,
 ) -> Result<Assignment, IlpError> {
-    floorplan_with_config(
+    Placer {
         graph,
         device,
-        &PlacementConfig {
-            usage_limit: base_usage_limit,
-            retry_ceiling,
-            strategy,
-            max_resource_limits: RegionResourceLimits::default(),
-        },
+        retry_ceiling,
+        block_limit: None,
         solver,
         opts,
-    )
+    }
+    .solve(base_usage_limit, resolve_strategy(graph, device, strategy))
 }
 
-/// Plan one exact-cap candidate, applying separate logic and block-resource
-/// limits only when the requested schedule resolves to multilevel placement.
-///
-/// The resource overrides change only the right-hand sides of the existing
-/// per-region resource rows, and candidate filtering honors those same limits.
-/// Flat placement retains the ordinary single-cap formulation.
+/// Exact candidates have no retry ladder. Only a multilevel solve has a
+/// separate block cap, including when its refinement falls back to a flat LP.
 pub(crate) fn floorplan_with_exact_resource_caps(
     graph: &FloorGraph,
     device: &Device,
@@ -217,79 +187,22 @@ pub(crate) fn floorplan_with_exact_resource_caps(
     opts: &SolveOpts,
 ) -> Result<Assignment, IlpError> {
     let strategy = resolve_strategy(graph, device, strategy);
-    let max_resource_limits = if strategy == PartitionStrategy::MultiLevel {
-        exact_resource_cap_limits(device, block_limit)
-    } else {
-        RegionResourceLimits::default()
-    };
-    floorplan_with_config(
+    Placer {
         graph,
         device,
-        &PlacementConfig {
-            usage_limit: logic_limit,
-            retry_ceiling: logic_limit,
-            strategy,
-            max_resource_limits,
-        },
+        retry_ceiling: logic_limit,
+        block_limit: (strategy == PartitionStrategy::MultiLevel).then_some(block_limit),
         solver,
         opts,
-    )
-}
-
-fn exact_resource_cap_limits(device: &Device, block_limit: f64) -> RegionResourceLimits {
-    let by_resource: BTreeMap<_, _> = Resource::ALL
-        .into_iter()
-        .filter(|resource| device.plans_resource(*resource) && !resource.is_logic())
-        .map(|resource| (resource, block_limit))
-        .collect();
-    row_regions(device)
-        .into_iter()
-        .chain(atomic_regions(device))
-        .map(|region| (region, by_resource.clone()))
-        .collect()
-}
-
-/// Plan using an explicit schedule and optional per-resource limits.
-fn floorplan_with_config(
-    graph: &FloorGraph,
-    device: &Device,
-    config: &PlacementConfig,
-    solver: &dyn Solver,
-    opts: &SolveOpts,
-) -> Result<Assignment, IlpError> {
-    validate_config(config)?;
-    check_nmu_supply(graph, device)?;
-    let placer = Placer {
-        graph,
-        device,
-        config,
-        solver,
-        opts,
-    };
-    let mut base = config.usage_limit;
-    let slots = atomic_regions(device);
-    if resolve_strategy(graph, device, config.strategy) == PartitionStrategy::MultiLevel {
-        // A row has the sum of its slots' capacities and the same horizontal
-        // cuts. Every feasible slot assignment induces a row assignment, so
-        // the atomic pass can start at the first feasible row limit.
-        let rows = placer.iteration(&row_regions(device), None, base)?;
-        base = rows.usage_limit;
-        match placer.iteration(&slots, Some(&rows.placements), base) {
-            Ok(refined) => return complete_assignment(graph, &refined.placements),
-            // A feasible row assignment need not decompose into slots. Drop
-            // the provisional parents and use the ordinary flat pass below.
-            Err(IlpError::Infeasible { .. } | IlpError::NoCandidates { .. }) => {}
-            Err(error) => return Err(error),
-        }
     }
-    let assignment = placer.iteration(&slots, None, base)?;
-    complete_assignment(graph, &assignment.placements)
+    .solve(logic_limit, strategy)
 }
 
 struct Placer<'a> {
     graph: &'a FloorGraph,
     device: &'a Device,
-    config: &'a PlacementConfig,
+    retry_ceiling: f64,
+    block_limit: Option<f64>,
     solver: &'a dyn Solver,
     opts: &'a SolveOpts,
 }
@@ -347,38 +260,30 @@ pub(crate) fn select_strategy(device: &Device, edge_count: usize) -> PartitionSt
     }
 }
 
-fn validate_config(config: &PlacementConfig) -> Result<(), IlpError> {
-    validate_limit("base", "all regions", config.usage_limit, false)?;
-    validate_limit("retry ceiling", "all regions", config.retry_ceiling, false)?;
-    if config.retry_ceiling < config.usage_limit {
+fn validate_limits(base: f64, ceiling: f64, block: Option<f64>) -> Result<(), IlpError> {
+    validate_limit("base", base, false)?;
+    validate_limit("retry ceiling", ceiling, false)?;
+    if ceiling < base {
         return Err(IlpError::InvalidLimit {
             kind: "retry ceiling",
             region: "all regions".to_string(),
-            value: config.retry_ceiling,
+            value: ceiling,
             range: "base limit <= ceiling <= 1",
         });
     }
-    for (region, by_resource) in &config.max_resource_limits {
-        for &value in by_resource.values() {
-            validate_limit("maximum", &region.region_name(), value, true)?;
-        }
+    if let Some(limit) = block {
+        validate_limit("maximum", limit, true)?;
     }
     Ok(())
 }
 
-fn validate_limit(
-    kind: &'static str,
-    region: &str,
-    value: f64,
-    allow_zero: bool,
-) -> Result<(), IlpError> {
-    let lower_bound_ok = value > 0.0 || (allow_zero && value >= 0.0);
-    if value.is_finite() && lower_bound_ok && value <= 1.0 {
+fn validate_limit(kind: &'static str, value: f64, allow_zero: bool) -> Result<(), IlpError> {
+    if (0.0..=1.0).contains(&value) && (allow_zero || value > 0.0) {
         Ok(())
     } else {
         Err(IlpError::InvalidLimit {
             kind,
-            region: region.to_string(),
+            region: "all regions".to_string(),
             value,
             range: if allow_zero {
                 "0 <= limit <= 1"
@@ -480,6 +385,26 @@ fn usage_ladder(base: f64, ceiling: f64) -> Vec<f64> {
 }
 
 impl Placer<'_> {
+    fn solve(&self, mut base: f64, strategy: PartitionStrategy) -> Result<Assignment, IlpError> {
+        validate_limits(base, self.retry_ceiling, self.block_limit)?;
+        check_nmu_supply(self.graph, self.device)?;
+        let slots = atomic_regions(self.device);
+        if strategy == PartitionStrategy::MultiLevel {
+            // Every atomic assignment induces a row assignment. The rows
+            // therefore prove every lower utilization rung infeasible.
+            let rows = self.iteration(&row_regions(self.device), None, base)?;
+            base = rows.usage_limit;
+            match self.iteration(&slots, Some(&rows.placements), base) {
+                Ok(refined) => return complete_assignment(self.graph, &refined.placements),
+                // A row assignment need not decompose. Retry globally.
+                Err(IlpError::Infeasible { .. } | IlpError::NoCandidates { .. }) => {}
+                Err(error) => return Err(error),
+            }
+        }
+        let assignment = self.iteration(&slots, None, base)?;
+        complete_assignment(self.graph, &assignment.placements)
+    }
+
     /// Find the lowest feasible utilization, then refine just its incumbent.
     fn iteration(
         &self,
@@ -489,7 +414,7 @@ impl Placer<'_> {
     ) -> Result<SolvedIteration, IlpError> {
         let cuts = find_cuts_for_regions(self.device, regions);
         let capacities = region_capacities(self.device, regions)?;
-        let ladder = usage_ladder(base, self.config.retry_ceiling);
+        let ladder = usage_ladder(base, self.retry_ceiling);
         let probe = |index: usize| self.place(&capacities, parents, &cuts, ladder[index]);
 
         // Increasing utilization can only widen domains and relax capacity
@@ -541,7 +466,10 @@ impl Placer<'_> {
         cuts: &[Cut],
         usage_limit: f64,
     ) -> Result<FeasibleRung, IlpError> {
-        let budgets = derate(capacities, usage_limit, &self.config.max_resource_limits);
+        let block = self.block_limit.unwrap_or(usage_limit);
+        let budgets = derate(capacities, |_, resource| {
+            resource_limit(self.device, resource, usage_limit, block)
+        });
         let domains = candidate_domains(self.graph, self.device, &budgets, parents)?;
         let model = FloorplanModel::build(self.graph, self.device, &domains, &budgets, cuts)?;
         let solution = self.solver.solve(&model.lp, self.opts)?;
@@ -657,27 +585,23 @@ fn region_has_tag(device: &Device, region: &Coor, required: &str) -> bool {
         .any(|slot| slot.coor().is_inside(region))
 }
 
-pub(crate) fn scaled_area(area: Area, limit: f64) -> Area {
-    Area::from_amounts(|resource| scaled_amount(resource.amount(&area), limit))
+/// Placement and post-routing checks use the same split and rounding.
+pub(crate) fn resource_limit(device: &Device, resource: Resource, logic: f64, block: f64) -> f64 {
+    if resource.is_logic() || !device.plans_resource(resource) {
+        logic
+    } else {
+        block
+    }
 }
 
-/// Apply each region's resource limits once per rung. Filtering and
-/// resource rows must use the same whole-unit floor.
-fn derate(
-    capacities: &RegionBudgets,
-    default: f64,
-    limits: &RegionResourceLimits,
-) -> RegionBudgets {
+/// Scale total capacity once per rung, before filtering domains or
+/// building the LP. Each override is relative to the unscaled region.
+fn derate(capacities: &RegionBudgets, limit: impl Fn(Coor, Resource) -> f64) -> RegionBudgets {
     capacities
         .iter()
         .map(|(&region, &budget)| {
-            let overrides = limits.get(&region);
             let area = Area::from_amounts(|resource| {
-                let limit = overrides
-                    .and_then(|values| values.get(&resource))
-                    .copied()
-                    .unwrap_or(default);
-                scaled_amount(resource.amount(&budget.area), limit)
+                scaled_amount(resource.amount(&budget.area), limit(region, resource))
             });
             (region, RegionBudget { area, ..budget })
         })
@@ -690,7 +614,7 @@ fn derate(
     clippy::cast_precision_loss,
     reason = "the formulation converts the positive scaled resource amount with int(), i.e. floor"
 )]
-fn scaled_amount(amount: u64, limit: f64) -> u64 {
+pub(crate) fn scaled_amount(amount: u64, limit: f64) -> u64 {
     (amount as f64 * limit) as u64
 }
 

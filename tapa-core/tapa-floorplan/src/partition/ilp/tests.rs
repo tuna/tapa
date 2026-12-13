@@ -3,6 +3,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
 
 use super::*;
+use crate::device::model::DEFAULT_USAGE_LIMIT;
 use crate::device::model::{DeviceAnchor, DirCaps, PlacementStyle, PlannedResources, Slot};
 use crate::device::select::select_device;
 use crate::solver::{LpSolution, VarKind};
@@ -456,11 +457,7 @@ fn two_slot_golden_device() -> Device {
 }
 
 /// The capacities of every region a domain list mentions.
-fn domain_budgets(
-    device: &Device,
-    domains: &[Vec<Coor>],
-    limits: &RegionResourceLimits,
-) -> RegionBudgets {
+fn domain_budgets(device: &Device, domains: &[Vec<Coor>]) -> RegionBudgets {
     let regions: Vec<Coor> = domains
         .iter()
         .flatten()
@@ -470,8 +467,7 @@ fn domain_budgets(
         .collect();
     derate(
         &region_capacities(device, &regions).expect("capacities"),
-        DEFAULT_USAGE_LIMIT,
-        limits,
+        |_, _| DEFAULT_USAGE_LIMIT,
     )
 }
 
@@ -484,7 +480,7 @@ fn two_slot_golden_model(graph: &FloorGraph) -> FloorplanModel {
         graph,
         &device,
         &domains,
-        &domain_budgets(&device, &domains, &RegionResourceLimits::default()),
+        &domain_budgets(&device, &domains),
         &[Cut {
             name: "y=0".to_string(),
             lhs: vec![bottom],
@@ -667,7 +663,7 @@ fn anchor_objective_prices_quarter_unit_site_offsets() {
         &graph,
         &device,
         &domains,
-        &domain_budgets(&device, &domains, &RegionResourceLimits::default()),
+        &domain_budgets(&device, &domains),
         &[],
     )
     .expect("model");
@@ -779,8 +775,7 @@ fn sparse_domains_encode_exact_terminals() {
     let regions = atomic_regions(&device);
     let budgets = derate(
         &region_capacities(&device, &regions).expect("capacities"),
-        DEFAULT_USAGE_LIMIT,
-        &RegionResourceLimits::default(),
+        |_, _| DEFAULT_USAGE_LIMIT,
     );
     let domains = candidate_domains(&graph, &device, &budgets, None).expect("domains");
 
@@ -827,7 +822,7 @@ fn sparse_domains_encode_exact_terminals() {
         &stream_graph,
         &device,
         &sparse_domains,
-        &domain_budgets(&device, &sparse_domains, &RegionResourceLimits::default()),
+        &domain_budgets(&device, &sparse_domains),
         &[],
     )
     .expect("sparse model");
@@ -952,12 +947,10 @@ fn multilevel_infeasible_refinement_reuses_the_flat_atomic_formulation() {
         5,
         "row primary and refinement, rejected parent-atomic primary, atomic-fallback primary and refinement"
     );
-    let constraints = exact_resource_cap_limits(&device, block_limit);
     let regions = atomic_regions(&device);
     let budgets = derate(
         &region_capacities(&device, &regions).expect("capacities"),
-        logic_limit,
-        &constraints,
+        |_, resource| resource_limit(&device, resource, logic_limit, block_limit),
     );
     let domains = candidate_domains(&graph, &device, &budgets, None).expect("flat domains");
     let expected = FloorplanModel::build(
@@ -985,7 +978,7 @@ fn readback_rejects_missing_and_fractional_assignments() {
         &graph,
         &device,
         &domains,
-        &domain_budgets(&device, &domains, &RegionResourceLimits::default()),
+        &domain_budgets(&device, &domains),
         &[],
     )
     .expect("model");
@@ -1022,16 +1015,15 @@ fn resource_overrides_use_total_region_capacity() {
     let device = select_device("u280").expect("u280");
     let region = Coor::slot(0, 0);
     let domains = vec![vec![region]; graph.vertices().len()];
-    let mut constraints = RegionResourceLimits::default();
-    constraints.insert(region, BTreeMap::from([(Resource::Lut, 0.5)]));
-    let model = FloorplanModel::build(
-        &graph,
-        &device,
-        &domains,
-        &domain_budgets(&device, &domains, &constraints),
-        &[],
-    )
-    .expect("model");
+    let capacities = region_capacities(&device, &[region]).expect("capacities");
+    let budgets = derate(&capacities, |slot, resource| {
+        if slot == region && resource == Resource::Lut {
+            0.5
+        } else {
+            DEFAULT_USAGE_LIMIT
+        }
+    });
+    let model = FloorplanModel::build(&graph, &device, &domains, &budgets, &[]).expect("model");
     let total_lut = device.island_area(&region).expect("area").lut.as_f64();
     let max = model
         .lp
@@ -1260,7 +1252,7 @@ fn rectangular_centroid_coefficients_preserve_half_units() {
         &graph,
         &device,
         &domains,
-        &domain_budgets(&device, &domains, &RegionResourceLimits::default()),
+        &domain_budgets(&device, &domains),
         &[],
     )
     .expect("model");
@@ -1479,14 +1471,8 @@ fn invalid_usage_limit_is_rejected_before_model_building() {
         Err(IlpError::InvalidLimit { .. })
     ));
 
-    let zero_override = PlacementConfig {
-        max_resource_limits: BTreeMap::from([(
-            Coor::slot(0, 0),
-            BTreeMap::from([(Resource::Lut, 0.0)]),
-        )]),
-        ..PlacementConfig::default()
-    };
-    validate_config(&zero_override).expect("a zero override can intentionally empty a slot");
+    validate_limits(DEFAULT_USAGE_LIMIT, MAX_USAGE_LIMIT, Some(0.0))
+        .expect("a zero override can exclude block resources");
 }
 
 #[test]

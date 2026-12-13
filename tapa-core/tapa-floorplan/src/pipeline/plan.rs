@@ -21,9 +21,9 @@ use tapa_ir::{
 
 use crate::device::model::{Coor, Device, Resource};
 use crate::graph::floor_graph::{fifo_area, FloorGraph};
-use crate::partition::ilp::scaled_area;
 #[cfg(test)]
 use crate::partition::ilp::MAX_USAGE_LIMIT;
+use crate::partition::ilp::{resource_limit, scaled_amount};
 use crate::route::ilp::{route_nets, RegisterBudget, RouteError, RouteNet};
 use crate::route::paths::Cell;
 use crate::solver::{SolveOpts, Solver};
@@ -238,7 +238,7 @@ fn register_budgets(
         .iter()
         .map(|slot| {
             let capacity = if slot.has_fabric() {
-                scaled_area(slot.area, logic_capacity_limit).ff
+                scaled_amount(slot.area.ff, logic_capacity_limit)
             } else {
                 0
             };
@@ -458,8 +458,6 @@ fn validate_realized_usage(
         let capacity = device
             .island_area(&coor)
             .ok_or_else(|| PipelineError::BadRegion(coor.region_name()))?;
-        let logic_limit = scaled_area(capacity, logic_capacity_limit);
-        let block_limit = scaled_area(capacity, block_capacity_limit);
         for resource in Resource::ALL {
             if !device.plans_resource(resource) {
                 // Resource classes excluded by this table are not placement
@@ -467,11 +465,9 @@ fn validate_realized_usage(
                 continue;
             }
             let used = resource.amount(used_area);
-            let allowed = if resource.is_logic() {
-                resource.amount(&logic_limit)
-            } else {
-                resource.amount(&block_limit)
-            };
+            let limit =
+                resource_limit(device, resource, logic_capacity_limit, block_capacity_limit);
+            let allowed = scaled_amount(resource.amount(&capacity), limit);
             if used > allowed {
                 return Err(PipelineError::RealizedCapacity {
                     region: coor.region_name(),
@@ -490,6 +486,10 @@ mod tests {
     use super::*;
     use crate::device::select::select_device;
     use tapa_ir::global_controller_instance_name;
+
+    fn scaled_area(area: Area, limit: f64) -> Area {
+        Area::from_amounts(|resource| scaled_amount(resource.amount(&area), limit))
+    }
 
     fn two_task_stream_graph() -> FloorGraph {
         let design = tapa_ir::TaskGraph::from_json(
