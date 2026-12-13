@@ -85,7 +85,10 @@ void forward_writes(tapa::async_mmap<T>& mem,
     if (!ending && !mem.write_addr.full() && !mem.write_data.full() &&
         requests.try_read(value)) {
       if (left > 0) {
-        data[part] = value;
+        // Fixed indices let HLS shift in a beat each cycle. A write at
+        // data[part] can infer a RAM that stalls the whole loop.
+        for (int i = 1; i < kData; ++i) data[i - 1] = data[i];
+        data[kData - 1] = value;
         if (++part == kData) {
           part = 0;
           mem.write_data.write(::tapa::bit_cast<T>(data));

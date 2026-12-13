@@ -198,9 +198,11 @@ Offsets, burst lengths and acknowledgements count memory elements. For
 example, a `tapa::async_mmap<tapa::vec_t<float, 16>>` transfers one
 512-bit element per memory beat. On the write PLIO a request for three
 elements takes one 128-bit beat for the request and twelve more for the
-data, four per vector. The PL mover reassembles each vector before writing
-it to memory. The `Load` and `Store` tasks in
-`tests/functional/aie-mmap/` use this layout.
+data, four per vector. The PL mover shifts in the least significant beat
+first and writes each complete vector to memory. Its loop targets one
+beat per PL clock and can drain write responses while waiting for the
+next beat. The `Load` and `Store` tasks in `tests/functional/aie-mmap/`
+use this layout.
 
 ```cpp
 [[tapa::target("aie")]] void Scale(tapa::async_mmap<float>& src,
