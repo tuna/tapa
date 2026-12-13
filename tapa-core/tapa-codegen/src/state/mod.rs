@@ -51,6 +51,7 @@ impl<'a> Interfaces<'a> {
 pub struct ModulePorts<'a> {
     pub module: &'a VerilogModule,
     pub pins: tapa_protocol::HlsPins<'a>,
+    pub async_mmaps: Vec<String>,
     task: Option<&'a tapa_ir::Task>,
     by_name: HashMap<&'a str, &'a Port>,
 }
@@ -67,6 +68,12 @@ impl<'a> ModulePorts<'a> {
         Self {
             module,
             pins: module.hls_pins(task),
+            async_mmaps: task
+                .into_iter()
+                .flat_map(|t| &t.ports)
+                .filter(|p| p.cat == tapa_ir::ArgCategory::AsyncMmap)
+                .map(|p| tapa_ir::port::sanitize_array_name(&p.name))
+                .collect(),
             task,
             by_name,
         }

@@ -2940,29 +2940,50 @@ fn test_generate_rtl_instantiates_async_mmap_bridge() {
     // An unrelated output can precede the disabled write FIFO in the HLS
     // header. It must neither enable AXI writes nor get wired twice.
     let stream = "mem_write_data_s";
-    let port = serde_json::json!({"name":stream,"cat":"ostream","width":32,"type":"int"});
+    let aux = "mem_write_data_aux";
     for name in ["top", "copy"] {
         let task = state.design.tasks.get_mut(name).unwrap();
-        task.ports
-            .push(serde_json::from_value(port.clone()).unwrap());
+        let mut memory = task.ports[0].clone();
+        memory.name = aux.into();
+        task.ports.push(memory);
+        task.ports.push(
+            serde_json::from_value(serde_json::json!({
+                "name":stream,"cat":"ostream","width":32,"type":"int"
+            }))
+            .unwrap(),
+        );
     }
     let top = state.design.tasks.get_mut("top").unwrap();
-    let arg = serde_json::json!({"arg":stream, "cat":"ostream"});
-    top.tasks.get_mut("copy").unwrap()[0]
-        .args
-        .insert(stream.into(), serde_json::from_value(arg).unwrap());
+    let args = &mut top.tasks.get_mut("copy").unwrap()[0].args;
+    args.insert(
+        stream.into(),
+        tapa_ir::Arg::named(stream, tapa_ir::ArgCategory::Ostream),
+    );
+    args.insert(
+        aux.into(),
+        tapa_ir::Arg::named(aux, tapa_ir::ArgCategory::AsyncMmap),
+    );
     let rtl = ASYNC_COPY_MODULE_SRC.replace("input wire ap_clk", &format!(
-        "output wire [32:0] {stream}_s_din, input wire {stream}_s_full_n, output wire {stream}_s_write, input wire ap_clk"
+        "output wire [32:0] {stream}_s_din, input wire {stream}_s_full_n, output wire {stream}_s_write,
+         output wire [63:0] {aux}_read_addr_s_din, input wire {aux}_read_addr_s_full_n, output wire {aux}_read_addr_s_write,
+         input wire ap_clk"
     ));
     state
         .module_map
         .insert("copy".into(), parse_module(&rtl).into());
     let bus = state.direct_mmap_interfaces("top").unwrap();
-    assert_eq!(bus[0].channel_widths.write_data, 0);
+    assert_eq!(bus.len(), 2);
+    assert!(bus.iter().all(|b| b.channel_widths.write_data == 0));
     let manifest = generate_manifest(&mut state);
 
     let top_v = rtl_file(&manifest, "top.v");
     assert_eq!(top_v.matches(".mem_write_data_s_s_write(").count(), 1);
+    assert_eq!(
+        top_v
+            .matches(".mem_write_data_aux_read_addr_s_write(")
+            .count(),
+        1
+    );
     check(
         top_v,
         &[

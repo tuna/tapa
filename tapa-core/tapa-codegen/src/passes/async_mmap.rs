@@ -36,6 +36,17 @@ pub fn fifo_tag(channel: AxiChannel) -> &'static str {
     }
 }
 
+/// Split a physical pin at the memory name and FIFO tag. The remaining
+/// spelling (infix, peek marker and suffix) depends on the HLS version.
+fn fifo_member<'a>(pin: &'a str, port: &str) -> Option<(AxiChannel, &'a str)> {
+    let member = pin.strip_prefix(port)?.strip_prefix('_')?;
+    fifo_channels().find_map(|channel| {
+        member
+            .strip_prefix(fifo_tag(channel))
+            .map(|tail| (channel, tail))
+    })
+}
+
 /// AXI directions that survive synthesis in one FIFO-style async mmap leaf.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct EnabledAxiDirections {
@@ -186,24 +197,28 @@ impl Bridge {
             write: false,
         };
         let mut request_width = None;
+        // A pin such as mem_write_data_aux_read_addr_s_din belongs to
+        // the longest declared memory prefix followed by a FIFO tag.
+        let members: Vec<_> = child
+            .bus_ports()
+            .filter_map(|pin| {
+                let (channel, tail) = fifo_member(&pin.name, port)?;
+                let writes = channel.flows_to_memory();
+                let claimed = child.async_mmaps.iter().any(|other| {
+                    other.len() > port.len() && fifo_member(&pin.name, other).is_some()
+                }) || stream_ports(writes).iter().any(|p| {
+                    tail.ends_with(p.suffix) && child.is_stream_pin(&pin.name, p.suffix, writes)
+                });
+                (!claimed).then_some((channel, tail, pin))
+            })
+            .collect();
         for channel in fifo_channels() {
-            let prefix = format!("{port}_{}", fifo_tag(channel));
             let writes = channel.flows_to_memory();
-            let pins: Vec<_> = child
-                .bus_ports()
-                .filter_map(|pin| {
-                    let tail = pin.name.strip_prefix(&prefix)?;
-                    let claimed = stream_ports(writes).iter().any(|p| {
-                        tail.ends_with(p.suffix) && child.is_stream_pin(&pin.name, p.suffix, writes)
-                    });
-                    (!claimed).then_some((tail, pin))
-                })
-                .collect();
-            let matching = |suffix: &'static str| {
-                pins.iter()
-                    .copied()
-                    .filter(move |(tail, _)| tail.ends_with(suffix))
-            };
+            let pins = members
+                .iter()
+                .filter_map(|&(owner, tail, pin)| (owner == channel).then_some((tail, pin)));
+            let matching =
+                |suffix: &'static str| pins.clone().filter(move |(tail, _)| tail.ends_with(suffix));
             let address = matches!(channel, ReadAddress | WriteAddress);
             let mut live = true;
             for pin in stream_ports(writes) {
@@ -242,7 +257,7 @@ impl Bridge {
             }
             // Some output channels retain the unified stream's unused peek member.
             if writes {
-                if let Some((_, pin)) = pins.iter().find(|(tail, _)| *tail == "_peek") {
+                if let Some((_, pin)) = pins.clone().find(|(tail, _)| *tail == "_peek") {
                     connect(&pin.name, channel, "_peek");
                 }
             }
