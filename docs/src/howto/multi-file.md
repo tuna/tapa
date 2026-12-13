@@ -121,7 +121,9 @@ source containing the generated wrapper.
   everywhere and build the same task graph. In particular, do not use a
   per-file macro to change a shared upper task's children, instance names,
   port bindings, FIFO depths, or number of channels. For graph comparison,
-  the empty name `""` is equivalent to omitting the name.
+  the empty name `""` is equivalent to omitting the name. The analyzer
+  checks each shared upper body for computation and calls outside its
+  invocation chain before replacing the body with a hardware interface.
 - Repeated inclusions of a header share one rewritten file. Separate
   conditional branches can define different tasks. If two inclusions need
   different rewrites of the same text, put those definitions in separate

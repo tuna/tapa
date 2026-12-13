@@ -280,29 +280,6 @@ bool IsPassiveStmt(clang::ASTContext& ctx, const clang::Stmt* stmt) {
          ClassifyTapaType(expr->getType()) == TapaKind::kTask;
 }
 
-void DiagnoseUpperBody(UpperTaskContext& uc, const clang::FunctionDecl* func) {
-  // An explicit specialization spells a body of its own, which is lowered
-  // like any upper task's; an instantiated body is not.
-  if (func->isTemplateInstantiation() ||
-      func->getDescribedFunctionTemplate() != nullptr) {
-    ReportCustomDiag(uc.ctx, clang::DiagnosticsEngine::Error,
-                     func->getLocation(),
-                     "upper task '%0' is instantiated from a template; only a "
-                     "leaf task may be, and an upper task may be an explicit "
-                     "specialization (template <>) instead")
-        .AddString(func->getNameAsString());
-  }
-  for (const clang::Stmt* child : func->getBody()->children()) {
-    if (IsPassiveStmt(uc.ctx, child)) continue;
-    ReportCustomDiag(uc.ctx, clang::DiagnosticsEngine::Error,
-                     child->getBeginLoc(),
-                     "upper task '%0' computes outside its invokes; hardware "
-                     "keeps only its channel declarations and invokes, so "
-                     "move this into a leaf task")
-        .AddString(func->getNameAsString());
-  }
-}
-
 // Each declarator of a top-level statement can introduce a FIFO or a FIFO
 // array. A nested declaration is invisible to hardware.
 void CollectStreamDecls(UpperTaskContext& uc, const clang::DeclStmt* decls,
@@ -529,18 +506,7 @@ bool ParseInvocations(UpperTaskContext& uc, const clang::Expr* task_obj,
   if (invokes.branch.isValid()) return false;
   for (const auto* invoke : invokes.calls) {
     const clang::FunctionDecl* task_fn = InvokeCallee(invoke);
-    // The graph instantiates a task by its function; a callable reached
-    // any other way would silently drop out of it.
-    if (task_fn == nullptr) {
-      const clang::Expr* what =
-          invoke->getNumArgs() == 0 ? invoke : invoke->getArg(0);
-      ReportCustomDiag(uc.ctx, clang::DiagnosticsEngine::Error,
-                       what->getBeginLoc(),
-                       "an invoke must name its task function directly; a "
-                       "function pointer, a lambda or any other callable "
-                       "names no task to instantiate");
-      continue;
-    }
+    if (!task_fn) continue;  // Diagnosed in every TU before replay.
     // `invoke` forwards its arguments to the task through a function
     // reference, which applies no default argument: one per parameter.
     const InvokeArguments args(invoke, uc.func, task_fn);
@@ -623,13 +589,11 @@ void ValidateStreams(UpperTaskContext& uc) {
 
 }  // namespace
 
-bool ParseTaskBody(const clang::FunctionDecl* func, TaskModel& task,
-                   bool is_top, ResolveInvoke resolve) {
-  auto& ctx = func->getASTContext();
+void DiagnoseTaskBody(const clang::FunctionDecl* func, const clang::Expr* first,
+                      const InvokeList& invokes) {
   const auto* body = func->getBody();
-  const auto* first = GetTapaTaskObject(body);
-  if ((first != nullptr) != (task.level == TaskLevel::kUpper)) return false;
-  if (!body) return true;
+  if (!body) return;
+  auto& ctx = func->getASTContext();
   for (const auto* child : body->children()) {
     if (child == first) continue;
     for (const auto* invoke : GetInvokes(child).calls) {
@@ -641,11 +605,45 @@ bool ParseTaskBody(const clang::FunctionDecl* func, TaskModel& task,
           "so chain every invoke onto one tapa::task() statement")
           .AddString(func->getNameAsString());
     }
+    if (!first || IsPassiveStmt(ctx, child)) continue;
+    ReportCustomDiag(ctx, clang::DiagnosticsEngine::Error, child->getBeginLoc(),
+                     "upper task '%0' computes outside its invokes; hardware "
+                     "keeps only its channel declarations and invokes, so "
+                     "move this into a leaf task")
+        .AddString(func->getNameAsString());
   }
-  if (!first) return true;
+  if (!first) return;
 
+  // An explicit specialization spells a body of its own, which is lowered
+  // like any upper task's; an instantiated body is not.
+  if (func->isTemplateInstantiation() ||
+      func->getDescribedFunctionTemplate() != nullptr) {
+    ReportCustomDiag(ctx, clang::DiagnosticsEngine::Error, func->getLocation(),
+                     "upper task '%0' is instantiated from a template; only a "
+                     "leaf task may be, and an upper task may be an explicit "
+                     "specialization (template <>) instead")
+        .AddString(func->getNameAsString());
+  }
+  // Only direct function references identify hardware tasks. An indirect
+  // call otherwise disappears when the shared upper becomes a shell.
+  for (const auto* invoke : invokes.calls) {
+    if (InvokeCallee(invoke)) continue;
+    const clang::Expr* what =
+        invoke->getNumArgs() == 0 ? invoke : invoke->getArg(0);
+    ReportCustomDiag(ctx, clang::DiagnosticsEngine::Error, what->getBeginLoc(),
+                     "an invoke must name its task function directly; a "
+                     "function pointer, a lambda or any other callable "
+                     "names no task to instantiate");
+  }
+}
+
+bool ParseTaskBody(const clang::FunctionDecl* func, TaskModel& task,
+                   bool is_top, ResolveInvoke resolve) {
+  const auto* body = func->getBody();
+  const auto* first = GetTapaTaskObject(body);
+  if ((first != nullptr) != (task.level == TaskLevel::kUpper)) return false;
+  if (!first) return true;
   UpperTaskContext uc(func, task, is_top);
-  DiagnoseUpperBody(uc, func);
   VisitStatements(
       body,
       [&](const auto* stmt, const auto* parent) {

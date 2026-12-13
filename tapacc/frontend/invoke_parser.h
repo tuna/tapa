@@ -97,10 +97,14 @@ struct InvokeTarget {
 using ResolveInvoke = llvm::function_ref<std::optional<InvokeTarget>(
     const clang::FunctionDecl*, const InvokeArguments&)>;
 
-// Only the first direct tapa::task statement describes hardware. Diagnose
-// stray invokes in any task. For an upper, bind that statement's instances
-// and check its FIFO endpoints and detached calls. Return false if replay
-// stopped or the fresh body disagrees with the indexed call structure.
+struct InvokeList;
+// Only the first direct tapa::task statement describes hardware. Check
+// every definition, including those whose bodies become identical shells.
+void DiagnoseTaskBody(const clang::FunctionDecl* func, const clang::Expr* first,
+                      const InvokeList& invokes);
+
+// Bind the owner's instances and check FIFO endpoints and detached calls.
+// Return false when replay disagrees with the indexed call structure.
 bool ParseTaskBody(const clang::FunctionDecl* func, TaskModel& task,
                    bool is_top, ResolveInvoke resolve);
 

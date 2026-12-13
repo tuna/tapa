@@ -245,8 +245,14 @@ std::map<std::string, const clang::FunctionDecl*> ProgramBuilder::ScanFunctions(
     // A mapping can re-enable a source-ignored upper, including a template
     // that instantiates another task.
     const auto invokes = GetInvokes(task);
-    if (caller && invokes.branch.isValid())
-      caller->branch = PresumedLocString(names.ctx, invokes.branch);
+    if (caller) {
+      if (invokes.branch.isValid())
+        caller->branch = PresumedLocString(names.ctx, invokes.branch);
+    } else if (const auto merged = tasks_.find(name.key);
+               merged != tasks_.end() &&
+               merged->second.model.target != SynthTarget::Ignore) {
+      DiagnoseTaskBody(func, task, invokes);
+    }
     for (const auto* invoke : invokes.calls) {
       const auto* callee = InvokeCallee(invoke);
       if (!callee) continue;

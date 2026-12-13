@@ -399,6 +399,22 @@ TEST(Merge, DivergentSharedUpperInvokeIsAnError) {
   }
 }
 
+TEST(Merge, SharedUpperChecksTheNonOwningBodyBeforeReplacingIt) {
+  const std::string direct = "invoke(ConsumeA, in, a)";
+  const char* cases[][2] = {
+      {".invoke(&ConsumeA, in, b)", "must name its task function directly"},
+      {"; int x = a + b", "computes outside its invokes"},
+      {"; tapa::task().invoke(ConsumeA, in, b)",
+       "outside the first tapa::task()"},
+  };
+  for (const auto& [extra, diagnostic] : cases) {
+    const auto run = RunConsumerTus("shared_body", direct, direct + extra);
+    EXPECT_FALSE(run.ok) << extra;
+    ASSERT_FALSE(run.diags.empty()) << extra;
+    EXPECT_TRUE(Contains(run.diags.front(), diagnostic)) << run.diags.front();
+  }
+}
+
 TEST(Merge, SharedUpperBindingsIncludeFifoDimensions) {
   constexpr char kHeader[] = R"cpp(
     void Send(tapa::ostream<int>& out) {}
