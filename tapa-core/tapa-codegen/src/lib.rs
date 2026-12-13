@@ -41,6 +41,7 @@ fn stream_wire_width(name: &str, width: u32) -> Result<u32, CodegenError> {
 /// Port-only shells are staged alongside the original HLS interfaces.
 /// Each parent reads the same source headers independently of task order,
 /// and repeated generation starts with fresh wiring and controllers.
+/// Failed generation leaves the source modules unchanged.
 pub fn generate_rtl(state: &mut TopologyWithRtl) -> Result<ArtifactManifest, CodegenError> {
     let mut artifacts = ArtifactManifest::new();
     let graph = state.data_design();
@@ -67,14 +68,15 @@ pub fn generate_rtl(state: &mut TopologyWithRtl) -> Result<ArtifactManifest, Cod
         if task.synth == SynthTarget::Ignore {
             let shell = template::task_shell(name, task)?;
             artifacts.add_template(name, shell.emit()?)?;
-            shells.push((name.clone(), shell.inner.into()));
+            shells.push((name.clone(), std::sync::Arc::new(shell.inner)));
         }
     }
-    // Every ignored child needs its authoritative header for connection planning.
-    state.module_map.extend(shells);
-
-    let graph = state.data_design();
-    let interfaces = state.interfaces();
+    // Use the authoritative shell headers for planning, but publish them
+    // only once every task has generated successfully.
+    let mut interfaces = state.interfaces();
+    for (name, rtl) in &shells {
+        interfaces.insert(name, rtl);
+    }
     for (name, connections) in interfaces.plan_mmaps(graph.tasks.keys().map(String::as_str))? {
         let task = &graph.tasks[name];
         if task.synth == SynthTarget::Ignore || task.level != TaskLevel::Upper {
@@ -82,6 +84,7 @@ pub fn generate_rtl(state: &mut TopologyWithRtl) -> Result<ArtifactManifest, Cod
         }
         passes::instrument_task(&interfaces, &mut artifacts, name, &connections)?;
     }
+    state.module_map.extend(shells);
     Ok(artifacts)
 }
 

@@ -1394,6 +1394,9 @@ fn test_generate_rtl_rejects_malformed_control_without_mutation() {
     cases.push((stream, mismatch));
 
     let mut missing = distributed_control_state();
+    // Preparing a custom RTL shell before this failure must leave no header behind.
+    missing.design.tasks.get_mut("worker").unwrap().synth = tapa_ir::SynthTarget::Ignore;
+    missing.module_map.remove("worker");
     missing.floorplan.as_mut().unwrap().routes.remove(1);
     cases.push((missing, "missing its Reset route"));
 

@@ -23,21 +23,24 @@ pub struct Interfaces<'a> {
 
 impl rtl_state::TopologyWithRtl {
     pub(crate) fn interfaces(&self) -> Interfaces<'_> {
-        let tasks = &self.design.tasks;
-        let modules = self
-            .module_map
-            .iter()
-            .map(|(name, rtl)| (name.as_str(), ModulePorts::new(rtl, tasks.get(name))))
-            .collect();
-        Interfaces {
+        let mut interfaces = Interfaces {
             state: self,
-            declarations: PortDeclarations::of_tasks(tasks),
-            modules,
+            declarations: PortDeclarations::of_tasks(&self.design.tasks),
+            modules: BTreeMap::new(),
+        };
+        for (name, rtl) in &self.module_map {
+            interfaces.insert(name, rtl);
         }
+        interfaces
     }
 }
 
 impl<'a> Interfaces<'a> {
+    pub(super) fn insert(&mut self, name: &'a str, rtl: &'a VerilogModule) {
+        let task = self.state.design.tasks.get(name);
+        self.modules.insert(name, ModulePorts::new(rtl, task));
+    }
+
     pub fn get(&self, name: &str) -> Option<&ModulePorts<'a>> {
         self.modules.get(name)
     }
