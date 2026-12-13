@@ -128,6 +128,11 @@ terminate on program completion.
   leaf-task-only.
 - For the `xilinx-vitis` target (the default) and `xilinx-slash`, the
   top-level task must be an upper-level task — it cannot be a leaf task.
+- An optional instance name follows the task function, as in
+  `.invoke(Worker, "worker", n)`. The analyzer reads string literals and
+  constant character arrays up to the first null character. For repeated
+  calls it appends `_0`, `_1`, and so on when the name array has more than
+  one element. An empty literal `""` leaves each instance unnamed.
 - Each upper task numbers its children in invocation order using zero-based
   32-bit positions. Every replica takes one position, so a single upper task
   can have at most `2^32` child instances.

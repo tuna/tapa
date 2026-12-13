@@ -125,6 +125,23 @@ InvokeArguments::InvokeArguments(const clang::CXXMemberCallExpr* invoke,
     : arity(invoke->getNumArgs()) {
   const auto* method = invoke->getMethodDecl();
   const auto* primary = method->getPrimaryTemplate();
+  const auto* spec = method->getTemplateSpecializationArgs();
+  // Only mode and count precede the callable type. Inspect the overload's
+  // parameters: with an empty Args pack, a name length in the flattened
+  // argument list can otherwise look like an explicit count.
+  const auto number = [&](unsigned i) -> std::optional<int64_t> {
+    if (!primary || !spec) return std::nullopt;
+    const auto params = primary->getTemplateParameters()->asArray();
+    const auto args = spec->asArray();
+    if (i >= params.size() || i >= args.size() ||
+        !llvm::isa<clang::NonTypeTemplateParmDecl>(params[i]) ||
+        args[i].getKind() != clang::TemplateArgument::Integral)
+      return std::nullopt;
+    return args[i].getAsIntegral().getSExtValue();
+  };
+  step = number(0).value_or(0);
+  repeat = number(1);
+
   // Check the declared overload. An array forwarded through Args&&
   // also becomes an array reference after substitution.
   const auto* overload = primary ? primary->getTemplatedDecl() : method;
@@ -134,13 +151,25 @@ InvokeArguments::InvokeArguments(const clang::CXXMemberCallExpr* invoke,
           ->getType()
           .getNonReferenceType()
           ->isArrayType()) {
-    const auto* arg = invoke->getArg(first++);
-    const auto* core = arg->IgnoreParenImpCasts();
-    if (const auto* str = llvm::dyn_cast<clang::StringLiteral>(core)) {
-      if (!str->getString().empty()) name = str->getString().str();
-    } else if (!llvm::isa<clang::DeclRefExpr>(core)) {
-      invalid_name = true;
+    const auto* arg = invoke->getArg(first++)->IgnoreParenImpCasts();
+    auto& ctx = caller->getASTContext();
+    const auto* array = ctx.getAsConstantArrayType(arg->getType());
+    if (array && !arg->isValueDependent() && !arg->HasSideEffects(ctx)) {
+      // The host constructs a C string. Model the array decay locally:
+      // Clang's cast node borrows a mutable pointer, but evaluation only
+      // reads the original expression.
+      const clang::ImplicitCastExpr ptr(
+          clang::ImplicitCastExpr::OnStack,
+          ctx.getPointerType(array->getElementType()),
+          clang::CK_ArrayToPointerDecay, const_cast<clang::Expr*>(arg),
+          clang::VK_PRValue, {});
+      name = ptr.tryEvaluateString(ctx);
     }
+    invalid_name = !name && !llvm::isa<clang::DeclRefExpr>(arg);
+    // invoke.inc appends a replica suffix when the array extent exceeds
+    // one, even when the first character is a null.
+    if (name && name->empty() && (!repeat || array->getSize().isOne()))
+      name.reset();
   }
   for (unsigned i = first; i < arity; ++i) {
     const auto* arg = invoke->getArg(i);
@@ -154,23 +183,6 @@ InvokeArguments::InvokeArguments(const clang::CXXMemberCallExpr* invoke,
                                     callee->getParamDecl(index)->getType());
     }
   }
-
-  const auto* spec = method->getTemplateSpecializationArgs();
-  if (!primary || !spec) return;
-  // Only mode and count precede the callable type. Inspect the overload's
-  // parameters: with an empty Args pack, a name length in the flattened
-  // argument list can otherwise look like an explicit count.
-  const auto params = primary->getTemplateParameters()->asArray();
-  const auto args = spec->asArray();
-  const auto number = [&](unsigned i) -> std::optional<int64_t> {
-    if (i >= params.size() || i >= args.size() ||
-        !llvm::isa<clang::NonTypeTemplateParmDecl>(params[i]) ||
-        args[i].getKind() != clang::TemplateArgument::Integral)
-      return std::nullopt;
-    return args[i].getAsIntegral().getSExtValue();
-  };
-  step = number(0).value_or(0);
-  repeat = number(1);
 }
 
 namespace {

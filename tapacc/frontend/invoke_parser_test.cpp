@@ -141,24 +141,32 @@ TEST(InvokeParser, ProducerConsumerEndpoints) {
 
 TEST(InvokeParser, ReplicatedExplicitNameIsUniquePerLane) {
   constexpr char kCode[] = R"cpp(
+    constexpr char label[] = "other";
     void Worker(int value) {}
     void Top() {
+      constexpr auto& alias = label;
       tapa::task()
           .invoke<-1, 3>(Worker, "worker", 42)
           .invoke<-1, 1>(Worker, "solo", 42)
           .invoke<-1, 1>(Worker, 42)
-          .invoke<-1, 1>(Worker, "", 42);
+          .invoke<-1, 1>(Worker, "", 42)
+          .invoke<-1, 1>(Worker, alias, 42)
+          .invoke<-1, 1>(Worker, "part\0tail", 42)
+          .invoke<-1, 1>(Worker, "\0tail", 42);
     }
   )cpp";
   auto p = ParseCode(kCode, "Top");
   const auto& instances = p.Task("Top").instances.at("Worker");
-  ASSERT_EQ(instances.size(), 6u);
+  ASSERT_EQ(instances.size(), 9u);
   EXPECT_EQ(instances[0].name, "worker_0");
   EXPECT_EQ(instances[1].name, "worker_1");
   EXPECT_EQ(instances[2].name, "worker_2");
   EXPECT_EQ(instances[3].name, "solo_0");
   EXPECT_FALSE(instances[4].name);
   EXPECT_FALSE(instances[5].name);
+  EXPECT_EQ(instances[6].name, "other_0");
+  EXPECT_EQ(instances[7].name, "part_0");
+  EXPECT_EQ(instances[8].name, "_0");
 }
 
 TEST(InvokeParser, NonpositiveReplicationCountCreatesNoInstances) {
