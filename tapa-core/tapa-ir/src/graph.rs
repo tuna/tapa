@@ -13,10 +13,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::{Deserialize, Serialize};
 
 use crate::error::ParseError;
-use crate::instance::{Arg, ArgSource};
+use crate::instance::ArgSource;
 use crate::port::{ArgCategory, Port};
 use crate::target::Target;
 use crate::task::{PortDeclarations, Task, TaskLevel};
+use crate::{InterconnectDefinition, PortBinding};
 
 /// The PL storage of a stream with an end that moves frames by view: one
 /// memory of `banks` frames, handed between the ends in order.
@@ -596,17 +597,15 @@ impl Port {
     }
 }
 
-impl<'g> PortDeclarations<'g> {
-    /// Resolve the child's declaration and any parent port through which
-    /// this argument is forwarded. Only exact scalar ports take literals.
-    fn validate_argument(
-        &self,
+impl<'g> PortBinding<'g> {
+    /// Validate the same declarations used for planning and wiring. A
+    /// constant always names a scalar declaration exactly.
+    fn validate(
+        self,
         owner: &str,
-        task: &Task,
-        child: &str,
-        name: &str,
-        arg: &Arg,
-    ) -> Result<(&'g Port, Option<&'g Port>), ParseError> {
+        fifo: Option<&InterconnectDefinition>,
+    ) -> Result<&'g Port, ParseError> {
+        let (child, name, arg) = (self.invocation.0, self.port_name, self.argument);
         let schema = |message| ParseError::Schema {
             path: format!("tasks.{owner}.tasks.{child}.args.{name}"),
             message,
@@ -614,7 +613,7 @@ impl<'g> PortDeclarations<'g> {
         let bound = match &arg.arg {
             ArgSource::Name(bound) => bound.as_str(),
             ArgSource::Literal(value) => {
-                let message = match self.exact(child, name) {
+                let message = match self.port.filter(|p| p.name == name) {
                     _ if !value.is_valid() => format!(
                         "invalid constant {value}: the value must fit a width of 1..=64 bits"
                     ),
@@ -635,18 +634,17 @@ impl<'g> PortDeclarations<'g> {
                          `{child}.{name}` is {} bits wide",
                         value.width, port.width
                     ),
-                    Some(port) => return Ok((port, None)),
+                    Some(port) => return Ok(port),
                 };
                 return Err(schema(message));
             }
         };
         let error =
             |problem: String| schema(format!("`{bound}` is bound to `{name}`, but {problem}"));
-        let Some(port) = self.port(child, name) else {
+        let Some(port) = self.port else {
             return Err(error(format!("`{child}` declares no port `{name}`")));
         };
-        let parent = self.port(owner, bound);
-        let problem = match parent {
+        let problem = match self.parent_port {
             _ if !arg.cat.matches_child_port(port.cat) => format!(
                 "a `{}` argument cannot bind the `{}` port `{child}.{}`",
                 arg.cat.as_str(),
@@ -682,14 +680,14 @@ impl<'g> PortDeclarations<'g> {
                     port.name
                 )
             }
-            None if !task.fifos.contains_key(bound) => {
+            None if fifo.is_none() => {
                 format!("`{owner}` declares no port or FIFO `{bound}`")
             }
             None if !arg.cat.is_stream() => format!(
                 "a `{}` argument cannot bind the FIFO `{owner}.{bound}`",
                 arg.cat.as_str()
             ),
-            None if arg.cat.is_frames() && task.fifos[bound].depth.is_none() => {
+            None if arg.cat.is_frames() && fifo.is_some_and(|f| f.depth.is_none()) => {
                 return Err(ParseError::FrameChannel {
                     task: owner.to_owned(),
                     stream: bound.to_owned(),
@@ -699,7 +697,7 @@ impl<'g> PortDeclarations<'g> {
                     ),
                 });
             }
-            Some(_) | None => return Ok((port, parent)),
+            Some(_) | None => return Ok(port),
         };
         Err(error(problem))
     }
@@ -740,21 +738,22 @@ impl Task {
             })
         };
         let mut streams = BTreeMap::new();
-        for ((child, index, _), name, arg) in self.arguments() {
-            // Literals carry their own shape. Only a named argument can
-            // forward a frame from its child's port.
-            let frame = match &arg.arg {
-                ArgSource::Name(_) => child_frames(child)?.get(name).copied(),
-                ArgSource::Literal(_) => None,
+        for binding in ports.bindings(task, self) {
+            let (child, index, _) = binding.invocation;
+            let name = binding.port_name;
+            let source = binding.argument.name();
+            let frame = match source {
+                Some(_) => child_frames(child)?.get(name).copied(),
+                None => None,
             };
-            let (port, parent) = ports.validate_argument(task, self, child, name, arg)?;
-            let Some(stream) = arg.name() else {
+            let fifo = source.and_then(|s| self.fifos.get(s));
+            let port = binding.validate(task, fifo)?;
+            let Some(stream) = source else {
                 continue;
             };
-            let fifo = self.fifos.get(stream);
             let depth = fifo.and_then(|f| f.depth);
             if let Some(frame) = frame {
-                if parent.is_some() {
+                if binding.parent_port.is_some() {
                     let entry = frames.entry(stream).or_default();
                     *entry = (*entry).max(frame);
                 }
@@ -768,7 +767,7 @@ impl Task {
                     });
                 }
             }
-            let end = arg.stream_endpoint();
+            let end = binding.argument.stream_endpoint();
             if depth.is_none() && end.is_none() {
                 continue;
             }
