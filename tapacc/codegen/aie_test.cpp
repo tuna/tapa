@@ -70,26 +70,37 @@ std::string Design(const std::string& add, const std::string& load = R"cpp(
 
 // A constructor is a function the task calls: its locals share the
 // kernel's stack, and an AI Engine stack sized without them overflows.
-TEST(AieTest, StackCountsConstructorLocals) {
+TEST(AieTest, StackCountsConstructorAndLambdaLocalsOnce) {
   const TreePipelineRun run = Analyze(
       "ctor_stack", Design(R"cpp(
         struct Table {
           float t;
           Table() {
             float scratch[64] = {};
-            t = scratch[0];
+            t = [](float x) {
+              float bias[2048] = {};
+              return x + bias[0];
+            }(scratch[0]);
           }
         };
         [[tapa::target("aie")]]
         void Add(tapa::istream<float>& a, tapa::ostream<float>& c, int n) {
           Table table;
-          for (int i = 0; i < n; ++i) c.write(a.read() + table.t);
+          for (int i = 0; i < n; ++i) {
+            c.write([](auto x) {
+              float offsets[2048] = {};
+              return x + offsets[0];
+            }(a.read()) +
+                    table.t);
+          }
         }
       )cpp"));
   ASSERT_TRUE(run.ok) << (run.diags.empty() ? "" : run.diags.front());
-  // `table`, the loop counter, and the constructor's `scratch`.
+  // Counting either lambda through its call operator and again through
+  // its enclosing body would overstate the stack. Counting both twice
+  // would exceed the tile's 32 KiB of data memory.
   EXPECT_EQ(nlohmann::json::parse(run.json)["tasks"]["Add"]["aie_stack_bytes"],
-            4 + 4 + 64 * 4);
+            4 + 4 + (64 + 2048 + 2048) * 4);
 }
 
 TEST(AieTest, LeafFrameReachesTheGraphAndItsOwnVariant) {

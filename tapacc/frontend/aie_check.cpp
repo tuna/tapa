@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <deque>
 #include <map>
 #include <optional>
 #include <set>
@@ -51,13 +52,30 @@ class CallVisitor : public clang::RecursiveASTVisitor<Visitor> {
     return true;
   }
 
-  void TraverseBody(const clang::FunctionDecl* def) {
-    if (const auto* ctor = llvm::dyn_cast<clang::CXXConstructorDecl>(def)) {
-      for (const auto* init : ctor->inits())
-        this->TraverseStmt(init->getInit());
-    }
-    this->TraverseStmt(def->getBody());
+  // A fresh callee waits until the current body has been visited. A long
+  // chain of helpers then consumes no extra C++ call stack.
+  void QueueBody(const clang::FunctionDecl* func) {
+    const clang::FunctionDecl* def = nullptr;
+    if (func->hasBody(def)) work_.push_back(def);
   }
+
+  void EnterBody(const clang::FunctionDecl*) {}
+
+  void TraverseBodies() {
+    while (!work_.empty()) {
+      const auto* def = work_.front();
+      work_.pop_front();
+      this->getDerived().EnterBody(def);
+      if (const auto* ctor = llvm::dyn_cast<clang::CXXConstructorDecl>(def)) {
+        for (const auto* init : ctor->inits())
+          this->TraverseStmt(init->getInit());
+      }
+      this->TraverseStmt(def->getBody());
+    }
+  }
+
+ private:
+  std::deque<const clang::FunctionDecl*> work_;
 };
 
 // Why a stream operation has no AI Engine form, or null when it has one.
@@ -95,9 +113,8 @@ class KernelVisitor : public CallVisitor<KernelVisitor> {
   std::map<unsigned, MemoryUse> memories;
 
   void Follow(const clang::FunctionDecl* callee, Args = {}) {
-    const clang::FunctionDecl* def = nullptr;
-    if (callee && callee->hasBody(def) && visited_.insert(def).second)
-      TraverseBody(def);
+    if (callee && visited_.insert(callee->getCanonicalDecl()).second)
+      QueueBody(callee);
   }
 
   bool VisitCXXMemberCallExpr(clang::CXXMemberCallExpr* call) {
@@ -119,9 +136,12 @@ class KernelVisitor : public CallVisitor<KernelVisitor> {
 
   bool VisitVarDecl(clang::VarDecl* var) {
     const clang::QualType type = var->getType();
+    // Clang visits a lambda both at its definition and through operator().
+    // Only concrete declarations occupy storage, once per specialization.
     if (var->isLocalVarDecl() && !var->isStaticLocal() &&
+        !var->getDeclContext()->isDependentContext() &&
         !type->isDependentType() && !type->isIncompleteType() &&
-        type->isConstantSizeType()) {
+        type->isConstantSizeType() && visited_.insert(var).second) {
       bytes +=
           static_cast<uint64_t>(ctx_.getTypeSizeInChars(type).getQuantity());
     }
@@ -167,7 +187,7 @@ class KernelVisitor : public CallVisitor<KernelVisitor> {
   const clang::FunctionDecl* def_;
   const TaskModel& task_;
   const clang::ASTContext& ctx_;
-  std::set<const clang::FunctionDecl*> visited_;
+  std::set<const clang::Decl*> visited_;
   std::set<const clang::DeclRefExpr*> members_;
 };
 
@@ -223,6 +243,7 @@ std::map<unsigned, MemoryUse> AnalyzeAieTask(const clang::FunctionDecl* def,
   if (task.level != TaskLevel::kLower) return {};
   KernelVisitor kernel(def, task);
   kernel.Follow(def);
+  kernel.TraverseBodies();
   task.aie_stack_bytes =
       static_cast<uint32_t>(std::min<uint64_t>(kernel.bytes, UINT32_MAX));
   return std::move(kernel.memories);
@@ -238,7 +259,6 @@ void StreamCloses::Collect(
     const clang::ASTContext& ctx;
     clang::ASTNameGenerator names;
     std::map<const clang::FunctionDecl*, Parameters*> seen;
-    std::vector<const clang::FunctionDecl*> work;
     std::map<const clang::ValueDecl*, Selection> aliases;
 
     // A redeclaration can rename or omit every parameter. Match by
@@ -251,10 +271,17 @@ void StreamCloses::Collect(
             func->isExternallyVisible() ? names.getName(func) : "";
         it->second = symbol.empty() ? &graph.locals_.emplace_back()
                                     : &graph.symbols_[symbol];
-        const clang::FunctionDecl* def = nullptr;
-        if (func->hasBody(def)) work.push_back(def);
+        QueueBody(func);
       }
       return *it->second;
+    }
+
+    void EnterBody(const clang::FunctionDecl* def) {
+      auto& parameters = Bind(def);
+      aliases.clear();
+      for (const auto* param : def->parameters())
+        aliases[param] = {&parameters[param->getFunctionScopeIndex()],
+                          std::nullopt};
     }
 
     // Follow casts, stream subscripts and local aliases by declaration.
@@ -319,16 +346,7 @@ void StreamCloses::Collect(
     }
   }
   for (const auto& [def, task] : leaves) leaves_[task] = &visitor.Bind(def);
-  while (!visitor.work.empty()) {
-    const auto* def = visitor.work.back();
-    visitor.work.pop_back();
-    auto& parameters = visitor.Bind(def);
-    visitor.aliases.clear();
-    for (const auto* param : def->parameters())
-      visitor.aliases[param] = {&parameters[param->getFunctionScopeIndex()],
-                                std::nullopt};
-    visitor.TraverseBody(def);
-  }
+  visitor.TraverseBodies();
 }
 
 void StreamCloses::Resolve() {
