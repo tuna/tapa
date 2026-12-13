@@ -662,9 +662,11 @@ Versal common image directory containing `Image` and `rootfs.ext4`.
 The tests cross-build their Arm hosts automatically. Use `--config=vck190`
 when building a host separately. Allow time for compilation and packaging
 as well as the emulator, which can run for up to two hours per test.
+This example limits memory use by running one local test at a time.
 
 ```bash
-bazel test --test_env=VERSAL_COMMON="$COMMON" --test_timeout=10800 \
+bazel test --test_env=VERSAL_COMMON="$COMMON" \
+  --local_test_jobs=1 --test_timeout=14400 \
   //tests/functional/aie-gmio:aie-gmio-hw-emu \
   //tests/functional/aie-mmap:aie-mmap-hw-emu \
   //tests/functional/aie-roundtrip:aie-roundtrip-hw-emu
@@ -676,6 +678,12 @@ their PL movers together, doubling one quarter of the input in place
 with 512-bit accesses and the other three with scalar accesses. The
 round trip sends each 512-bit element across the PL and AI Engine
 boundary four times.
+
+The Bazel wrapper runs Vitis with `HOME=/tmp`. If `aiecompiler` works in
+your shell but reports `AIEbuild feature license not found` in a test,
+export `XILINXD_LICENSE_FILE` with the absolute path of your license file
+and add `--test_env=XILINXD_LICENSE_FILE` to `bazel test`. This also
+applies to the AI Engine simulator tests.
 
 ### Iterating on the AI Engine only
 
