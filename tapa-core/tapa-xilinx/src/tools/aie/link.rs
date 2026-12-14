@@ -208,11 +208,25 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn stale_dangling_outputs_are_unlinked_before_the_tools_run() {
+    fn output_symlinks_are_replaced_only_if_the_input_does_not_use_them() {
+        use std::os::unix::fs::symlink;
         let dir = tempfile::tempdir().unwrap();
-        let job = job(&dir);
+        let mut job = job(&dir);
+        let alias = dir.path().join("alias");
+        symlink(dir.path(), &job.output_xclbin).unwrap();
+        symlink(&job.output_xclbin, &alias).unwrap();
+        let graph = job.libadf.clone();
+        job.libadf = crate::util::utf8(alias.join("libadf.a"));
+        let runner = tools(None);
+        link(&runner, &job).expect_err("would break the path to the graph");
+        assert!(runner.calls().is_empty());
+        assert_eq!(fs_err::read_to_string(&job.libadf).unwrap(), "graph");
+
+        job.libadf = graph;
+        link(&runner, &job).expect("an unrelated symlink may be unlinked");
+        fs_err::remove_file(&job.output_xclbin).unwrap();
         let unrelated = dir.path().join("unrelated");
-        std::os::unix::fs::symlink(&unrelated, &job.output_xclbin).unwrap();
+        symlink(&unrelated, &job.output_xclbin).unwrap();
         link(&tools(None), &job).unwrap();
         assert!(!unrelated.exists());
         assert_eq!(

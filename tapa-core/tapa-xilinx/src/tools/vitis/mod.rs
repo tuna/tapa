@@ -676,12 +676,17 @@ impl LinkFiles {
             label,
             XilinxError::VitisLink,
         )?;
-        // Removing even an intermediate link changes the user's input.
-        let mut file = std::path::absolute(path)?;
-        while self.0.insert(entry(&file)?) && file.is_symlink() {
-            let target = fs_err::read_link(&file)?;
-            file.pop();
-            file.push(target);
+        self.0.insert(fs_err::canonicalize(path)?);
+        // Unlinking any symlink along the way breaks the user's input.
+        // Its target can itself traverse other directory or file symlinks.
+        let mut pending = vec![std::path::absolute(path)?];
+        while let Some(path) = pending.pop() {
+            for link in path.ancestors().filter(|p| p.is_symlink()) {
+                if self.0.insert(entry(link)?) {
+                    let parent = link.parent().expect("a symlink has a parent");
+                    pending.push(parent.join(fs_err::read_link(link)?));
+                }
+            }
         }
         Ok(())
     }
