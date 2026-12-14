@@ -113,7 +113,11 @@ disambiguate a memory offset with `_r` and a numeric suffix. HLS also
 distinguishes scalar names that differ only in case by appending `_r`,
 repeating or numbering the suffix as needed. The top's AXI-Lite slave
 and each child can assign different aliases to the same argument. Resolve
-each against its own RTL declarations before connecting the task. When a pin
+each against its own RTL declarations before connecting the task. The
+slave allocates names across scalars, addresses and ring counters in
+signature order. A kernel-written counter tied to a constant in the HLS
+shell retains its physical name on the corresponding `_ap_vld` signal.
+When a pin
 belongs to a complete declared FIFO, HLS can append `_r` to the scalar name,
 repeating it for reserved spellings. A collision with the FIFO base can
 number the entire interface. Only a unique group with the expected data and

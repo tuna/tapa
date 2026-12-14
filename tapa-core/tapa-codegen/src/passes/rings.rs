@@ -19,7 +19,7 @@
 use std::collections::BTreeMap;
 
 use tapa_ir::port::{ArgCategory, ControlNames};
-use tapa_ir::{Ring, RingRegister};
+use tapa_ir::Ring;
 use tapa_protocol::{
     stream_ports, PortDir, AXI_ADDR_WIDTH, AXI_ID_WIDTH, HANDSHAKE_CLK, HANDSHAKE_IDLE,
     HANDSHAKE_RST, HANDSHAKE_START, M_AXI_PREFIX,
@@ -37,19 +37,6 @@ const LEN_WIDTH: u32 = 32;
 /// Elements the ordinary FIFO of a ring holds: the mover moves elements as
 /// they come, so it needs no whole frame.
 pub(super) const RING_FIFO_DEPTH: u32 = 2;
-
-/// The control registers of the ring of the top's port `ring`: its base
-/// address, then [`tapa_ir::ring_registers`].
-#[must_use]
-pub(super) fn ring_registers(controls: &ControlNames<'_>, ring: &str) -> Vec<RingRegister> {
-    let mut registers = vec![RingRegister {
-        name: controls.offset(&sanitize_array_name(ring)),
-        bits: AXI_ADDR_WIDTH,
-        host_writes: true,
-    }];
-    registers.extend(controls.ring_registers(ring));
-    registers
-}
 
 /// The net that holds while every frame released into the output ring of
 /// the top's port `ring` is in memory: one of the top's `is_done` nets.
@@ -120,14 +107,16 @@ pub(super) fn instantiate_rings(
             PortArg::signal("clk", HANDSHAKE_CLK),
             PortArg::signal("rst", HANDSHAKE_RST),
         ];
-        for (register, port) in ring_registers(controls, &ring.port).into_iter().zip([
-            "base",
-            "host_frames",
-            "kernel_frames",
-            "shape",
-        ]) {
+        let base = controls.offset(&name);
+        mm.require_wire(&base, AXI_ADDR_WIDTH)?;
+        ports.push(PortArg::signal("base", base));
+        let registers = controls.ring_registers(&ring.port);
+        for (register, port) in registers
+            .iter()
+            .zip(["host_frames", "kernel_frames", "shape"])
+        {
             mm.require_wire(&register.name, register.bits)?;
-            ports.push(PortArg::signal(port, register.name));
+            ports.push(PortArg::signal(port, &register.name));
         }
         let stream = plio.as_deref().unwrap_or(&name);
         ports.extend(stream_side("out", true, ring.input.then_some(stream)));
@@ -157,7 +146,7 @@ pub(super) fn instantiate_rings(
                 .with_ports(ports),
         );
         if plio.is_some() && !ring.input {
-            add_ring_count(mm, task, ring, controls, &drained)?;
+            add_ring_count(mm, task, ring, &registers[1].name, &drained)?;
         }
     }
     Ok(())
@@ -186,12 +175,11 @@ fn add_ring_count(
     mm: &mut tapa_rtl::mutation::MutableModule,
     task: &tapa_ir::Task,
     ring: &Ring,
-    controls: &ControlNames<'_>,
+    kernel_frames: &str,
     drained: &str,
 ) -> Result<(), CodegenError> {
     let count = tapa_ir::ring_count_plio(&ring.port);
     super::fifos::add_plio_adapter(mm, task, &count)?;
-    let [_, kernel_frames, _] = controls.ring_registers(&ring.port);
     let name = sanitize_array_name(&ring.port);
     let mut ports = vec![
         PortArg::signal("clk", HANDSHAKE_CLK),
@@ -200,7 +188,7 @@ fn add_ring_count(
             "start",
             Expr::lit(format!("{HANDSHAKE_START} & {HANDSHAKE_IDLE}")),
         ),
-        PortArg::signal("kernel_frames", kernel_frames.name),
+        PortArg::signal("kernel_frames", kernel_frames),
     ];
     ports.extend(stream_side("count", false, Some(&count)));
     ports.push(PortArg::signal("ended", drained));

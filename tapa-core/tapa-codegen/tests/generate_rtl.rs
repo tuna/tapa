@@ -2949,19 +2949,23 @@ fn test_generate_rtl_top_instantiates_control_s_axi() {
 #[test]
 fn test_generate_rtl_top_control_unrolls_hmap_offsets() {
     let mut prog = hmap_workers(2, 1);
-    // A user scalar owns the first channel's natural address name.
-    let scalar =
-        serde_json::json!({"cat": "scalar", "name": "mem_0_offset", "type": "int", "width": 32});
+    // C++ escapes an exact collision. HLS resolves a case-only collision
+    // according to declaration order, independently of the wire names.
+    let scalar = |name| {
+        let port = serde_json::json!({"cat": "scalar", "name": name, "type": "int", "width": 32});
+        serde_json::from_value(port).unwrap()
+    };
     let top = prog.tasks.get_mut("top").unwrap();
-    top.ports.push(serde_json::from_value(scalar).unwrap());
+    top.ports.insert(0, scalar("MEM_1_OFFSET"));
+    top.ports.push(scalar("mem_0_offset"));
     let manifest = run_manifest(
         prog,
         &["worker"],
         &[(
             "top",
             &s_axi_top(
-                "wire [31:0] mem_0_offset;
-                 wire [63:0] mem_0_offset_tapa, mem_1_offset;",
+                "wire [31:0] MEM_1_OFFSET, mem_0_offset;
+                 wire [63:0] mem_0_offset_tapa, mem_1_offset_r;",
             ),
         )],
     );
@@ -2972,7 +2976,8 @@ fn test_generate_rtl_top_control_unrolls_hmap_offsets() {
         &[
             ".mem_0_offset(mem_0_offset)",
             ".mem_0_offset_tapa(mem_0_offset_tapa)",
-            ".mem_1_offset(mem_1_offset)",
+            ".MEM_1_OFFSET(MEM_1_OFFSET)",
+            ".mem_1_offset_r(mem_1_offset)",
             "assign m_axi_mem_0_ARADDR = (mem_0_offset_tapa + ",
             "assign m_axi_mem_1_AWADDR = (mem_1_offset + ",
         ],

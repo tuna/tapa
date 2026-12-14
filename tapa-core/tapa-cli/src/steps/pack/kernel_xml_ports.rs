@@ -139,23 +139,27 @@ pub(super) fn ring_register_ports(
     control_s_axi: &str,
 ) -> Result<Vec<KernelXmlPort>, String> {
     let controls = tapa_ir::port::ControlNames::of_ports(ports);
-    let offsets = tapa_protocol::control_register_offsets(control_s_axi);
+    let registers: Vec<_> = rings
+        .iter()
+        .flat_map(|r| controls.ring_registers(&r.port))
+        .collect();
+    let names = registers.iter().map(|r| r.name.clone()).collect::<Vec<_>>();
+    let offsets = tapa_protocol::control_register_bindings(control_s_axi, &names);
     let mut out = Vec::new();
-    for ring in rings {
-        for register in controls.ring_registers(&ring.port) {
-            let offset = offsets
-                .get(&register.name.to_lowercase())
-                .ok_or_else(|| format!("the control slave has no register `{}`", register.name))?;
-            out.push(KernelXmlPort {
-                name: register.name,
-                category: PortCategory::Register {
-                    offset: u64::from(*offset),
-                },
-                width: register.bits,
-                port: String::new(),
-                ctype: format!("uint{}_t", register.bits),
-            });
-        }
+    for register in registers {
+        let offset = offsets
+            .get(&register.name)
+            .or_else(|| offsets.get(&register.name.to_lowercase()))
+            .ok_or_else(|| format!("the control slave has no register `{}`", register.name))?;
+        out.push(KernelXmlPort {
+            name: register.name,
+            category: PortCategory::Register {
+                offset: u64::from(*offset),
+            },
+            width: register.bits,
+            port: String::new(),
+            ctype: format!("uint{}_t", register.bits),
+        });
     }
     Ok(out)
 }
