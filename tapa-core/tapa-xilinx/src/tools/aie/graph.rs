@@ -923,17 +923,27 @@ mod tests {
         }
     }
 
+    fn plio(name: &str, input: bool, width: u32) -> AieStream {
+        AieStream {
+            name: name.into(),
+            fifo: name.into(),
+            words: width / 32,
+            frame: None,
+            kind: AieStreamKind::Plio { input, width },
+            ring: None,
+        }
+    }
+
+    fn source(task: &str) -> KernelSource {
+        KernelSource {
+            tu: "design.cpp".into(),
+            defines: vec![format!("TAPA_TASK_DEF_{task}")],
+        }
+    }
+
     /// PL → `Fan` (a frame in, two channels out) → `Join` (runtime `n`,
     /// constant `k`) → PL; `Join` is pinned.
     fn partition() -> AiePartition {
-        let plio = |name: &str, input| AieStream {
-            name: name.into(),
-            fifo: name.into(),
-            words: 4,
-            frame: None,
-            kind: AieStreamKind::Plio { input, width: 128 },
-            ring: None,
-        };
         let net = |name: &str| AieStream {
             name: name.into(),
             fifo: name.into(),
@@ -989,10 +999,10 @@ mod tests {
                 },
             ],
             streams: vec![
-                plio("a_q", true),
+                plio("a_q", true, 128),
                 net("fan"),
                 net("fan_1"),
-                plio("c_q", false),
+                plio("c_q", false, 128),
             ],
             run_forever: false,
             pl_less: false,
@@ -1001,14 +1011,6 @@ mod tests {
 
     #[test]
     fn a_memory_port_takes_one_adf_port_per_channel_its_body_uses() {
-        let plio = |name: &str, input, width| AieStream {
-            name: name.into(),
-            fifo: name.into(),
-            words: width / 32,
-            frame: None,
-            kind: AieStreamKind::Plio { input, width },
-            ring: None,
-        };
         let memory = tapa_ir::AieMemoryPort {
             memory: "buf".into(),
             reads: Some(tapa_ir::AieMemoryReads {
@@ -1036,17 +1038,8 @@ mod tests {
             pl_less: false,
         };
         let options = GraphOptions {
-            sources: BTreeMap::from([(
-                "Scale".into(),
-                KernelSource {
-                    tu: "design.cpp".into(),
-                    defines: vec!["TAPA_TASK_DEF_Scale".into()],
-                },
-            )]),
-            rtp_args: BTreeMap::new(),
-            plio_mhz: None,
-            pl_control: false,
-            sim: None,
+            sources: BTreeMap::from([("Scale".into(), source("Scale"))]),
+            ..GraphOptions::default()
         };
         let files = render_graph(&partition, &options).expect("render").files;
         assert!(
@@ -1071,10 +1064,6 @@ mod tests {
     }
 
     fn graph_options(sim: Option<SimMain>, pl_control: bool) -> GraphOptions {
-        let source = |task: &str| KernelSource {
-            tu: "design.cpp".into(),
-            defines: vec![format!("TAPA_TASK_DEF_{task}")],
-        };
         GraphOptions {
             sources: BTreeMap::from([
                 ("Fan".into(), source("Fan")),
@@ -1286,8 +1275,7 @@ mod tests {
         assert!(err.to_string().contains("no translation unit"), "{err}");
     }
 
-    #[test]
-    fn a_gmio_feeds_a_frame_buffer_and_its_writer_reports_and_drains_the_frames() {
+    fn frame_pass() -> (AiePartition, GraphOptions) {
         let gmio = |name: &str, input| AieStream {
             name: name.into(),
             fifo: name.into(),
@@ -1321,9 +1309,15 @@ mod tests {
                     defines: Vec::new(),
                 },
             )]),
-            sim: Some(SimMain::default()),
             ..GraphOptions::default()
         };
+        (partition, options)
+    }
+
+    #[test]
+    fn a_gmio_feeds_a_frame_buffer_and_its_writer_reports_and_drains_the_frames() {
+        let (mut partition, mut options) = frame_pass();
+        options.sim = Some(SimMain::default());
         let files = render_graph(&partition, &options).expect("render").files;
         let graph = &files["graph.cpp"];
         for line in [
@@ -1351,7 +1345,6 @@ mod tests {
             "{kernel}"
         );
 
-        let mut partition = partition;
         // A 256-byte burst can corrupt a short frame on a shared GMIO shim.
         for (elements, bytes) in [(4, 64), (8, 128), (12, 64)] {
             partition.kernels[0].ports[1].kind = streams(false, vec![1], Some(elements));
@@ -1415,62 +1408,23 @@ mod tests {
     /// collide with nothing: no port name is an identifier in the wrapper.
     #[test]
     fn no_port_name_collides_with_a_wrapper_identifier() {
-        let stream = |name: &str, kind| AieStream {
-            name: name.into(),
-            fifo: name.into(),
-            words: 4,
-            frame: matches!(kind, AieStreamKind::Gmio { .. }).then_some(16),
-            kind,
-            ring: None,
-        };
-        let plio = AieStreamKind::Plio {
-            input: true,
-            width: 128,
-        };
         let runtime = |arg: &str| AiePortKind::Scalar {
             ctype: "int".into(),
             width: 32,
             value: ScalarBinding::Runtime(arg.into()),
         };
         let names = ["in", "out", "a", "a_0", "tapa_drain", "frames_out"];
-        let partition = AiePartition {
-            kernels: vec![AieKernel {
-                name: "Pass_0".into(),
-                task: "Pass".into(),
-                call: "Pass".into(),
-                ports: vec![
-                    port(names[0], streams(true, vec![0], Some(16))),
-                    port(names[1], streams(false, vec![1], Some(16))),
-                    port(names[2], streams(true, vec![2, 3], None)),
-                    port(names[3], streams(true, vec![4], None)),
-                    port(names[4], runtime("k")),
-                    port(names[5], runtime("m")),
-                ],
-                location: None,
-                stack_bytes: None,
-                ordered: false,
-            }],
-            streams: vec![
-                stream("src", AieStreamKind::Gmio { input: true }),
-                stream("dst", AieStreamKind::Gmio { input: false }),
-                stream("a0", plio),
-                stream("a1", plio),
-                stream("x", plio),
-            ],
-            run_forever: false,
-            pl_less: true,
-        };
-        let options = GraphOptions {
-            sources: BTreeMap::from([(
-                "Pass".into(),
-                KernelSource {
-                    tu: "design.cpp".into(),
-                    defines: Vec::new(),
-                },
-            )]),
-            rtp_args: BTreeMap::from([("k".into(), 0), ("m".into(), 1)]),
-            ..GraphOptions::default()
-        };
+        let (mut partition, mut options) = frame_pass();
+        partition.kernels[0].ports.extend([
+            port(names[2], streams(true, vec![2, 3], None)),
+            port(names[3], streams(true, vec![4], None)),
+            port(names[4], runtime("k")),
+            port(names[5], runtime("m")),
+        ]);
+        partition
+            .streams
+            .extend(["a0", "a1", "x"].map(|name| plio(name, true, 128)));
+        options.rtp_args = BTreeMap::from([("k".into(), 0), ("m".into(), 1)]);
         let files = render_graph(&partition, &options).expect("render").files;
         let kernel = &files["kernels/Pass_0.cc"];
         let mut code = String::new();
@@ -1508,38 +1462,13 @@ mod tests {
             kind: AieStreamKind::Plio { input, width: 32 },
             ring: Some(role),
         };
-        let partition = AiePartition {
-            kernels: vec![AieKernel {
-                name: "Pass_0".into(),
-                task: "Pass".into(),
-                call: "Pass".into(),
-                ports: vec![
-                    port("in", streams(true, vec![0], Some(16))),
-                    port("out", streams(false, vec![1], Some(16))),
-                ],
-                location: None,
-                stack_bytes: None,
-                ordered: false,
-            }],
-            streams: vec![
-                ring("src_plio", "src", true, Some(16), RingPlio::Frames),
-                ring("dst_plio", "dst", false, Some(16), RingPlio::Frames),
-                ring("dst_count", "dst", false, None, RingPlio::Count),
-            ],
-            run_forever: false,
-            pl_less: true,
-        };
-        let options = GraphOptions {
-            sources: BTreeMap::from([(
-                "Pass".into(),
-                KernelSource {
-                    tu: "design.cpp".into(),
-                    defines: Vec::new(),
-                },
-            )]),
-            pl_control: true,
-            ..GraphOptions::default()
-        };
+        let (mut partition, mut options) = frame_pass();
+        partition.streams = vec![
+            ring("src_plio", "src", true, Some(16), RingPlio::Frames),
+            ring("dst_plio", "dst", false, Some(16), RingPlio::Frames),
+            ring("dst_count", "dst", false, None, RingPlio::Count),
+        ];
+        options.pl_control = true;
         let files = render_graph(&partition, &options).expect("render").files;
         let graph = &files["graph.cpp"];
         for line in [
