@@ -197,12 +197,14 @@ integer i;
 initial begin
   repeat (10) @(posedge ap_clk);
   ap_rst_n = 1'b1;
-  repeat (10) @(posedge ap_clk);
 {% if mode == "hls" %}
+  repeat (10) @(negedge ap_clk);
   ap_start = 1'b1;
-  @(posedge ap_clk);
+  do @(posedge ap_clk); while (ap_ready !== 1'b1 && ap_done !== 1'b1);
+  @(negedge ap_clk);
   ap_start = 1'b0;
 {% else %}
+  repeat (10) @(posedge ap_clk);
   ctrl_write({{ control_addr_width }}'h04, 32'h0000_0001);
   ctrl_write({{ control_addr_width }}'h08, 32'h0000_0001);
 {% for arg in args.mmaps %}
@@ -417,10 +419,8 @@ end
 
 initial begin
 {% if mode == "hls" %}
-  // Match the task controller's clocked completion handshake.
-  do begin
-    @(posedge ap_clk);
-  end while (ap_done !== 1'b1);
+  wait (ap_start);
+  do @(posedge ap_clk); while (ap_done !== 1'b1);
   // Drain all pending output stream writes before finishing.
   begin
     bit idle;

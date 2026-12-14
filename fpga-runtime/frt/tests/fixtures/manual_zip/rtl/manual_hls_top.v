@@ -2,8 +2,8 @@ module manual_hls_top (
     input wire ap_clk,
     input wire ap_rst_n,
     input wire ap_start,
-    output reg ap_done,
-    output reg ap_ready,
+    output wire ap_done,
+    output wire ap_ready,
     output reg ap_idle,
 
     input wire [63:0] a_offset,
@@ -57,7 +57,7 @@ module manual_hls_top (
     // input wire [6:0] end_s_dout;
     input wire [7:0] end_s_dout,
     input wire end_s_empty_n,
-    output reg end_s_read,
+    output wire end_s_read,
     /* input wire [6:0] end_peek_dout; */
     input wire [7:0] end_peek_dout,
     input wire end_peek_empty_n,
@@ -91,6 +91,12 @@ module manual_hls_top (
   reg stalled_response;
   reg [3:0] blocked;
 
+  // The final input, output, start acknowledgement and completion
+  // all transfer on the same rising edge, after output backpressure.
+  assign ap_ready = state == ST_OUT_EOT && result_s_write && result_s_full_n;
+  assign ap_done = ap_ready;
+  assign end_s_read = ap_ready;
+
   // Response IDs select destinations with different readiness, as in the AXI crossbar.
   assign m_axi_a_RREADY = ap_rst_n && (!m_axi_a_RID[64] || state == ST_R_ACCEPT);
 
@@ -98,8 +104,6 @@ module manual_hls_top (
     if (!ap_rst_n) begin
       state <= ST_IDLE;
       blocked <= 0;
-      ap_done <= 1'b0;
-      ap_ready <= 1'b0;
       ap_idle <= 1'b1;
 
       m_axi_a_ARADDR <= 64'd0;
@@ -130,7 +134,6 @@ module manual_hls_top (
       m_axi_a_WSTRB <= 4'hF;
       m_axi_a_WVALID <= 1'b0;
       s_s_read <= 1'b0;
-      end_s_read <= 1'b0;
       result_s_din <= 18'd0;
       result_s_write <= 1'b0;
       aw_sent <= 1'b0;
@@ -141,7 +144,6 @@ module manual_hls_top (
       stream_word <= 32'd0;
     end else begin
       s_s_read <= 1'b0;
-      end_s_read <= 1'b0;
       result_s_write <= 1'b0;
       if (stalled_response && !m_axi_a_RVALID) begin
         $fatal(1, "read response withdrawn before RID-selected handshake");
@@ -160,8 +162,6 @@ module manual_hls_top (
       end
       case (state)
         ST_IDLE: begin
-          ap_done <= 1'b0;
-          ap_ready <= 1'b0;
           ap_idle <= 1'b1;
           m_axi_a_ARVALID <= 1'b0;
           m_axi_a_AWVALID <= 1'b0;
@@ -253,7 +253,6 @@ module manual_hls_top (
               $fatal(1, "7-bit stream EoT/peek mismatch: expected 80, got %h/%h",
                      end_s_dout, end_peek_dout);
             end
-            end_s_read <= 1'b1;
             state <= ST_OUT_DATA;
           end
         end
@@ -275,16 +274,16 @@ module manual_hls_top (
           end
           result_s_din <= 18'h20000;
           result_s_write <= 1'b1;
-          if (result_s_write && result_s_full_n) begin
+          if (ap_ready) begin
+            if (!ap_start || !end_s_empty_n)
+              $fatal(1, "start or input missing on the completion edge");
             result_s_write <= 1'b0;
             state <= ST_DONE;
           end
         end
         ST_DONE: begin
-          ap_done <= 1'b1;
-          ap_ready <= 1'b1;
+          if (ap_start) $fatal(1, "second start after completion");
           ap_idle <= 1'b1;
-          state <= ST_DONE;
         end
         default: begin
           state <= ST_IDLE;

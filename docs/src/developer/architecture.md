@@ -236,7 +236,9 @@ When `verilator --cc` renames DUT ports, the runner binds them to the
 members declared by its generated header before compiling the testbench.
 Escaped pin spellings never rename the host buffer or stream.
 
-Both testbenches commit a stream output only on a rising edge with
+Both testbenches hold an HLS kernel's `ap_start` until the rising edge
+that samples `ap_ready` or completion. They retire stream transfers on
+the completion edge before finishing. A stream output transfers with
 `write` and `full_n` asserted for an HLS FIFO, or `TVALID` and `TREADY`
 asserted for AXIS. A held write keeps its place until the handshake.
 

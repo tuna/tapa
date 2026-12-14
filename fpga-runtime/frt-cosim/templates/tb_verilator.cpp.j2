@@ -111,10 +111,20 @@ static bool stream_in_consumed_{{ arg.ident }} = false;
 static std::array<uint8_t, {{ arg.width_bytes + 1 }}> stream_in_data_{{ arg.ident }} = {};
 {% endfor %}
 
+static bool kernel_done = false;
+
 static void tick() {
   // Settle every driven input before sampling the edge handshakes.
   dut->ap_clk = 0;
   dut->eval();
+{% if mode == "hls" %}
+  const bool ready = dut->ap_ready;
+  kernel_done = dut->ap_done;
+{% else %}
+{% for (drive, accept) in CONTROL_WRITE %}
+  const bool accepted_{{ drive }} = dut->s_axi_control_{{ drive }} && dut->s_axi_control_{{ accept }};
+{% endfor %}
+{% endif %}
   if (dut->ap_rst_n) {
 {% if mode == "hls" %}
     // Capture the handshake at this edge. The state after the edge may
@@ -190,6 +200,14 @@ static void tick() {
   dut->eval();
   dut->ap_clk = 0;
   dut->eval();
+{% if mode == "hls" %}
+  if (ready || kernel_done) dut->ap_start = 0;
+{% else %}
+  kernel_done = dut->__SYM__interrupt;
+{% for (drive, _) in CONTROL_WRITE %}
+  if (accepted_{{ drive }}) dut->s_axi_control_{{ drive }} = 0;
+{% endfor %}
+{% endif %}
 }
 
 static void service_all_axi() {
@@ -226,27 +244,24 @@ static void service_all_axi() {
 {% endfor %}
 }
 
-{% if mode == "vitis" %}
 static void service_streams();
-// Set once the kernel starts: register accesses then keep the streams
-// moving.
+{% if mode == "vitis" %}
 static bool running = false;
+{% endif %}
 
-static void ctrl_tick() {
+static void step() {
   service_all_axi();
+{% if mode == "vitis" %}
   if (running) service_streams();
-  // Sample the settled handshakes before the edge and retire only those
-  // transfers afterwards. BVALID after the edge is for the next cycle.
-  dut->eval();
-{% for (drive, accept) in CONTROL_WRITE %}
-  const bool accepted_{{ drive }} = dut->s_axi_control_{{ drive }} && dut->s_axi_control_{{ accept }};
-{% endfor %}
   tick();
-{% for (drive, _) in CONTROL_WRITE %}
-  if (accepted_{{ drive }}) dut->s_axi_control_{{ drive }} = 0;
-{% endfor %}
+{% else %}
+  tick();
+  // Retire every sampled FIFO read, including one on the done edge.
+  service_streams();
+{% endif %}
 }
 
+{% if mode == "vitis" %}
 static void ctrl_write(uint32_t addr, uint32_t data) {
   dut->s_axi_control_AWADDR = addr;
   dut->s_axi_control_WDATA = data;
@@ -255,8 +270,8 @@ static void ctrl_write(uint32_t addr, uint32_t data) {
   dut->s_axi_control_{{ drive }} = 1;
 {% endfor %}
   while (dut->s_axi_control_AWVALID || dut->s_axi_control_WVALID ||
-         dut->s_axi_control_BREADY) ctrl_tick();
-  ctrl_tick();
+         dut->s_axi_control_BREADY) step();
+  step();
 }
 {% if control %}
 
@@ -266,14 +281,14 @@ static uint32_t ctrl_read(uint32_t addr) {
   dut->s_axi_control_ARVALID = 1;
   dut->s_axi_control_ARADDR = addr;
   dut->eval();
-  while (!dut->s_axi_control_ARREADY) ctrl_tick();
-  ctrl_tick();
+  while (!dut->s_axi_control_ARREADY) step();
+  step();
   dut->s_axi_control_ARVALID = 0;
   dut->s_axi_control_RREADY = 1;
   dut->eval();
-  while (!dut->s_axi_control_RVALID) ctrl_tick();
+  while (!dut->s_axi_control_RVALID) step();
   const uint32_t data = dut->s_axi_control_RDATA;
-  ctrl_tick();
+  step();
   dut->s_axi_control_RREADY = 0;
   return data;
 }
@@ -365,18 +380,11 @@ static constexpr uint64_t kDrainCycleLimit = 10000000;
 
 static void drain_output_streams() {
   uint64_t drain_cycle_count = 0;
-{% if mode == "hls" %}
-  // ap_done and ap_ready assert together, so the extra cycles below would
-  // start the kernel over if ap_start were still asserted.
-  dut->ap_start = 0;
-{% endif %}
   // A beat that stays asserted resets the idle count, so a surplus beat the
   // host never reads would drain forever. Bound the total drain instead and
   // name the stuck stream: that is a host/kernel count mismatch, not a hang.
   for (int idle_cycles = 0; idle_cycles < 4;) {
-    service_all_axi();
-    service_streams();
-    tick();
+    step();
     ++idle_cycles;
     if (++drain_cycle_count > kDrainCycleLimit) {
       std::cerr << "cosim: output stream still has unread beats "
@@ -454,8 +462,7 @@ int main(int argc, char** argv) {
   }
 {% endfor %}
   dut->ap_start = 1;
-  service_all_axi();
-  tick();
+  service_streams();
 {% else %}
   ctrl_write(0x04, 1);
   ctrl_write(0x08, 1);
@@ -477,28 +484,15 @@ int main(int argc, char** argv) {
                "(FRT_COSIM_TIMEOUT_SECONDS).\n");
 
   for (uint64_t cycle = 0;; ++cycle) {
-    service_all_axi();
-    service_streams();
-    tick();
-{% if mode == "hls" %}
-    if (dut->ap_done) {
-      std::fprintf(stderr, "Kernel done after %llu cycles\n",
-                   static_cast<unsigned long long>(cycle));
-      break;
-    }
-    if (dut->ap_ready) {
-      dut->ap_start = 0;
-    }
-{% else %}
+    step();
 {% if control %}
     if (cycle % 16 == 0) serve_control();
 {% endif %}
-    if (dut->__SYM__interrupt) {
+    if (kernel_done) {
       std::fprintf(stderr, "Kernel done after %llu cycles\n",
                    static_cast<unsigned long long>(cycle));
       break;
     }
-{% endif %}
   }
 {% if control %}
   {
@@ -506,9 +500,7 @@ int main(int argc, char** argv) {
     tapa_ctrl_reply(reinterpret_cast<const uint8_t*>(done));
   }
   for (uint64_t cycle = 0; !(cycle % 16 == 0 && serve_control()); ++cycle) {
-    service_all_axi();
-    service_streams();
-    tick();
+    step();
   }
 {% endif %}
 
