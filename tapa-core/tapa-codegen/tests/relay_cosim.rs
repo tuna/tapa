@@ -7,67 +7,43 @@
 
 mod common;
 
-use common::verilator::{asset_source, run_cosim};
+use common::verilator::{asset_source, run_fifo_cosim};
 
 /// C++ driver: write as fast as `full_n` allows, read one cycle in three (so
 /// the buffer fills and the grace period is exercised), and assert every
 /// written value comes back exactly once, in order. Exits non-zero on mismatch.
-const TESTBENCH: &str = r#"
-#include <verilated.h>
-#include "Vrelay_station.h"
-#include <vector>
-#include <cstdio>
-
-static Vrelay_station* dut;
-
-static void posedge() {
-    dut->clk = 1; dut->eval();
-    dut->clk = 0; dut->eval();
-}
-
-int main(int argc, char** argv) {
-    Verilated::commandArgs(argc, argv);
-    dut = new Vrelay_station;
-    dut->clk = 0;
-    dut->if_write_ce = 1;
-    dut->if_read_ce = 1;
-    dut->if_write = 0;
-    dut->if_read = 0;
-    dut->if_din = 0;
-
-    // Active-high reset (tapa's ap_rst).
-    dut->reset = 1;
+const SCENARIO: &str = r#"
     for (int i = 0; i < 16; i++) posedge();
-    dut->reset = 0;
-    dut->eval();
+    dut.reset = 0;
+    dut.eval();
 
     // Fill without reads until registered backpressure reaches the producer,
     // hold that full state, then drain. This directly exercises the Tail's
     // retimed SRL address across both pointer directions.
     const int FILL_LIMIT = 512;
     int filled = 0;
-    while (filled < FILL_LIMIT && dut->if_full_n) {
-        dut->if_write = 1;
-        dut->if_din = (unsigned)filled;
-        dut->if_read = 0;
-        dut->eval();
+    while (filled < FILL_LIMIT && dut.if_full_n) {
+        dut.if_write = 1;
+        dut.if_din = (unsigned)filled;
+        dut.if_read = 0;
+        dut.eval();
         posedge();
         filled++;
     }
-    dut->if_write = 0;
-    dut->eval();
-    if (filled == 0 || filled == FILL_LIMIT || dut->if_full_n) {
+    dut.if_write = 0;
+    dut.eval();
+    if (filled == 0 || filled == FILL_LIMIT || dut.if_full_n) {
         printf("FAIL: backpressure did not stop the deterministic fill (%d)\n", filled);
         return 10;
     }
-    if (!dut->if_empty_n) {
+    if (!dut.if_empty_n) {
         printf("FAIL: filled relay reported empty\n");
         return 11;
     }
-    const unsigned held_dout = (unsigned)dut->if_dout;
+    const unsigned held_dout = (unsigned)dut.if_dout;
     for (int i = 0; i < 32; i++) {
-        if (dut->if_full_n || !dut->if_empty_n ||
-            (unsigned)dut->if_dout != held_dout) {
+        if (dut.if_full_n || !dut.if_empty_n ||
+            (unsigned)dut.if_dout != held_dout) {
             printf("FAIL: full relay was not stable under prolonged backpressure\n");
             return 12;
         }
@@ -76,10 +52,10 @@ int main(int argc, char** argv) {
 
     std::vector<unsigned> fill_got;
     for (long cyc = 0; cyc < 20000 && (int)fill_got.size() < filled; cyc++) {
-        int do_read = dut->if_empty_n;
-        dut->if_read = do_read;
-        dut->eval();
-        if (do_read) fill_got.push_back((unsigned)dut->if_dout);
+        int do_read = dut.if_empty_n;
+        dut.if_read = do_read;
+        dut.eval();
+        if (do_read) fill_got.push_back((unsigned)dut.if_dout);
         posedge();
     }
     if ((int)fill_got.size() != filled) {
@@ -95,11 +71,11 @@ int main(int argc, char** argv) {
     }
 
     // Start the long mixed-traffic phase from an independently empty state.
-    dut->if_read = 0;
-    dut->reset = 1;
+    dut.if_read = 0;
+    dut.reset = 1;
     for (int i = 0; i < 16; i++) posedge();
-    dut->reset = 0;
-    dut->eval();
+    dut.reset = 0;
+    dut.eval();
 
     const int N = 500;
     std::vector<unsigned> got;
@@ -107,34 +83,23 @@ int main(int argc, char** argv) {
     int read_phase = 0;
 
     for (long cyc = 0; cyc < 200000 && (int)got.size() < N; cyc++) {
-        int do_write = (next_write < N) && dut->if_full_n;
-        int do_read  = dut->if_empty_n && (read_phase == 0);
+        int do_write = (next_write < N) && dut.if_full_n;
+        int do_read  = dut.if_empty_n && (read_phase == 0);
 
-        dut->if_write = do_write;
-        dut->if_din   = do_write ? (unsigned)next_write : 0u;
-        dut->if_read  = do_read;
-        dut->eval();
+        dut.if_write = do_write;
+        dut.if_din   = do_write ? (unsigned)next_write : 0u;
+        dut.if_read  = do_read;
+        dut.eval();
 
-        if (do_read)  got.push_back((unsigned)dut->if_dout);
+        if (do_read)  got.push_back((unsigned)dut.if_dout);
         if (do_write) next_write++;
         read_phase = (read_phase + 1) % 3;
 
         posedge();
     }
 
-    if ((int)got.size() != N) {
-        printf("FAIL: relayed %d of %d items (deadlock or loss)\n", (int)got.size(), N);
-        return 1;
-    }
-    for (int i = 0; i < N; i++) {
-        if (got[i] != (unsigned)i) {
-            printf("FAIL: got[%d]=%u expected %d (reorder or corruption)\n", i, got[i], i);
-            return 2;
-        }
-    }
+    if (int error = check_relay(got, N)) return error;
     printf("PASS: %d items relayed in order under backpressure\n", N);
-    return 0;
-}
 "#;
 
 #[test]
@@ -151,12 +116,11 @@ fn relay_station_is_functionally_a_fifo() {
     // A shallow and a deep pipeline: the grace-depth math scales with
     // LEVEL, so both must relay the stream losslessly under backpressure.
     for level in [2u32, 8u32] {
-        run_cosim(
+        run_fifo_cosim(
             "relay_station",
             &[("LEVEL", level)],
             &["relay_station.v"],
-            &[],
-            TESTBENCH,
+            SCENARIO,
         );
     }
 }

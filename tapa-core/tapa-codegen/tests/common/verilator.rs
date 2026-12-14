@@ -150,3 +150,69 @@ pub fn run_cosim(
         String::from_utf8_lossy(&run.stderr),
     );
 }
+
+/// Drive all FIFO-compatible primitives from the same reset state. Each
+/// scenario chooses the reset duration and the sequence of transfers.
+pub fn run_fifo_cosim(top: &str, gparams: &[(&str, u32)], assets: &[&str], scenario: &str) {
+    const DRIVER: &str = r#"
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <deque>
+#include <vector>
+
+inline uint32_t next_random(uint32_t* state) {
+    uint32_t value = *state;
+    value ^= value << 13;
+    value ^= value >> 17;
+    value ^= value << 5;
+    *state = value;
+    return value;
+}
+
+inline void check(bool condition, const char* message) {
+    if (!condition) {
+        std::printf("FAIL: %s\n", message);
+        std::exit(1);
+    }
+}
+
+inline int check_relay(const std::vector<unsigned>& got, int count) {
+    if ((int)got.size() != count) {
+        printf("FAIL: relayed %d of %d items (deadlock or loss)\n", (int)got.size(), count);
+        return 1;
+    }
+    for (int i = 0; i < count; i++) {
+        if (got[i] != (unsigned)i) {
+            printf("FAIL: got[%d]=%u expected %d (reorder or corruption)\n", i, got[i], i);
+            return 2;
+        }
+    }
+    return 0;
+}
+
+int main(int argc, char** argv) {
+    Verilated::commandArgs(argc, argv);
+    Dut dut;
+    dut.clk = 0;
+    dut.reset = 1;
+    dut.if_write_ce = 1;
+    dut.if_read_ce = 1;
+    dut.if_write = 0;
+    dut.if_read = 0;
+    dut.if_din = 0;
+    const auto posedge = [&]() {
+        dut.clk = 1; dut.eval();
+        dut.clk = 0; dut.eval();
+    };
+"#;
+    let testbench = format!(
+        r#"#include <verilated.h>
+#include "V{top}.h"
+using Dut = V{top};
+{DRIVER}{scenario}
+}}
+"#
+    );
+    run_cosim(top, gparams, assets, &[], &testbench);
+}
