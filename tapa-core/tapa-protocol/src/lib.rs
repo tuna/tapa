@@ -347,28 +347,26 @@ pub fn kernel_port_index<'a, P: Copy + Eq>(
 /// neither falls back to the `// 0x10 : Data signal of <name>` comments.
 #[must_use]
 pub fn control_register_offsets(verilog: &str) -> BTreeMap<String, u32> {
-    let mut map = BTreeMap::new();
-    for line in verilog.lines() {
+    let params = verilog.lines().filter_map(|line| {
         let line = line.trim_start();
-        let rest = line.strip_prefix("localparam").unwrap_or(line);
-        let Some((name, value)) = rest.split_once('=') else {
-            continue;
-        };
-        let name = name.trim().to_lowercase();
-        let Some(name) = name.strip_prefix("addr_") else {
-            continue;
-        };
-        let Some(name) = name
-            .strip_suffix("_data_0")
-            .or_else(|| name.strip_suffix("_0"))
-        else {
-            continue;
-        };
-        let hex = value.split_once(['h', 'H']).map_or("", |(_, hex)| hex);
-        let hex = &hex[..hex.bytes().take_while(u8::is_ascii_hexdigit).count()];
-        if let Ok(offset) = u32::from_str_radix(hex, 16) {
-            map.entry(name.to_owned()).or_insert(offset);
+        let rest = line.strip_prefix("localparam").unwrap_or(line).trim_start();
+        let (prefix, rest) = rest.split_at_checked("addr_".len())?;
+        if !prefix.eq_ignore_ascii_case("addr_") {
+            return None;
         }
+        let (name, value) = rest.split_once('=')?;
+        let name = name.trim_end().strip_suffix("_0")?;
+        let name = match name.rsplit_once('_') {
+            Some((base, tag)) if tag.eq_ignore_ascii_case("data") => base,
+            _ => name,
+        };
+        let (_, hex) = value.split_once(['h', 'H'])?;
+        let hex = &hex[..hex.bytes().take_while(u8::is_ascii_hexdigit).count()];
+        Some((name, u32::from_str_radix(hex, 16).ok()?))
+    });
+    let mut map = BTreeMap::new();
+    for (name, offset) in params {
+        map.entry(name.to_lowercase()).or_insert(offset);
     }
     if map.is_empty() {
         for (name, offset) in register_comments(verilog) {
