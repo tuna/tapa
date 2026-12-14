@@ -69,34 +69,33 @@ impl CosimContext {
                     // the MSB of the dout/din FIFO port.
                     let width_bytes = (*width).div_ceil(8) + 1;
                     let q = SharedMemoryQueue::create(&arg.name, *depth, width_bytes)?;
-                    let plio = spec.host_tasks.iter().any(|task| {
-                        let tapa_ir::HostTask::Aie { streams, memories } = task else {
-                            return false;
-                        };
-                        // The host owns a queue of whole elements even when
-                        // a PL mover returns each one over several AXIS beats.
-                        streams.iter().flatten().any(|name| name == &arg.name)
-                            || memories.iter().any(|memory| {
-                                [
-                                    memory.read_requests.as_ref(),
-                                    memory.read_data.as_ref(),
-                                    memory.write_requests.as_ref(),
-                                    memory.write_responses.as_ref(),
-                                ]
-                                .contains(&Some(&arg.name))
-                            })
-                    });
                     ctx.stream_bindings.insert(
                         arg.name.clone(),
                         StreamEntry {
                             dpi_width_bytes: q.width(),
                             path: q.path().to_string_lossy().into_owned(),
-                            plio,
+                            plio: false,
                         },
                     );
                     ctx.streams.insert(arg.name.clone(), q);
                 }
                 ArgKind::Scalar { .. } => {}
+            }
+        }
+
+        // A PLIO queues whole elements across one or more AXIS beats.
+        for task in &spec.host_tasks {
+            if let tapa_ir::HostTask::Aie { streams, memories } = task {
+                let ports = memories.iter().flat_map(|m| {
+                    [&m.read_requests, &m.read_data]
+                        .into_iter()
+                        .chain([&m.write_requests, &m.write_responses])
+                });
+                for name in streams.iter().chain(ports).flatten() {
+                    if let Some(binding) = ctx.stream_bindings.get_mut(name) {
+                        binding.plio = true;
+                    }
+                }
             }
         }
 

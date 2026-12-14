@@ -305,8 +305,9 @@ a private stream. AI Engine calls also carry their own memory channels.
 The host checks call and stream counts before scheduling. Stream labels
 remain available for logging.
 
-For hybrid cosimulation, the AI Engine stream slots identify the PLIOs
-in the DPI configuration. A shared queue holds whole C++ elements while
+Hybrid cosimulation visits the host plan once to mark the AI Engine
+stream slots and memory channels as PLIOs in the DPI configuration.
+A shared queue holds whole C++ elements while
 the kernel XML gives the AXIS beat width. `frt-dpi` splits or assembles
 one element at a time, least significant beat first. Even on a one-beat
 PLIO, it sets outgoing TLAST on the last beat of each element and ignores
