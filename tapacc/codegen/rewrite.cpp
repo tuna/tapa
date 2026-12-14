@@ -594,8 +594,7 @@ void RewriteTreeFiles(const Program& program, FlowTarget flow, EditSink& edits,
   // Own the whole redeclaration chain once, including in a TU that
   // sees several forward declarations but no definition.
   std::set<const clang::FunctionDecl*> plain_tasks;
-  for (const auto& [name, model] : program.tasks) {
-    if (model.is_template_spec) continue;
+  for (const auto& [name, model] : program.ordinary) {
     plain_tasks.insert(model.def->getCanonicalDecl());
     const auto& backend = backend_for(model.target);
     for (const auto* decl : model.def->getMostRecentDecl()->redecls()) {
@@ -694,8 +693,7 @@ void RewriteTreeFiles(const Program& program, FlowTarget flow, EditSink& edits,
         after->getEndLoc(),
         "\n#ifdef " + TaskGuardDefine(name) + "\n" + code + "#endif\n");
   };
-  for (const auto& [name, model] : program.tasks) {
-    if (!model.is_template_spec || model.invoker == nullptr) continue;
+  for (const auto& [name, model] : program.wrappers) {
     emit_after(model.invoker, "wrapper for template task", name,
                GenerateWrapper(model, backend_for(model.target)));
   }

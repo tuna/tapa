@@ -237,6 +237,7 @@ class ProgramBuilder {
   VisibleFunctions ScanFunctions(FunctionNames& names,
                                  std::vector<const clang::FunctionDecl*> funcs,
                                  TranslationUnit* index_tu = nullptr);
+  void BindGuards(const MergedTask& task);
   // Bind signatures only to declarations visible in this translation unit.
   void BindTasks(Program& view, FunctionNames& names,
                  const VisibleFunctions& visible);
@@ -273,6 +274,14 @@ class ProgramBuilder {
   std::map<std::string, MergedTask> tasks_;
   // Stable nodes in tasks_, indexed by the name used in hardware.
   std::map<std::string, const MergedTask*> by_name_;
+  // One selection for all shared headers. An empty define list is the
+  // fallback backend, including movers and a top's PL variant.
+  TargetGuards helper_guards_;
+  struct Template {
+    TaskSignature signature;
+    TargetGuards guards;
+  };
+  std::map<std::string, Template> templates_;
   // Children before parents for frame and end-marker routing.
   std::vector<const TaskModel*> uppers_;
   std::unique_ptr<StreamCloses> stream_closes_;

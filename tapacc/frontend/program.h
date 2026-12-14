@@ -182,28 +182,33 @@ struct Mover {
   const clang::FunctionDecl* after = nullptr;
 };
 
+using TargetGuards = std::map<SynthTarget, std::vector<std::string>>;
+
 // One TU's view of the reachable tasks and the functions to rewrite.
 struct Program {
-  std::string top;
+  Program(const std::string& top, const TargetGuards& helpers)
+      : top(top), helper_guards(helpers) {}
+  const std::string& top;
+  // Even a TU that sees no tasks must agree on the shared helpers.
+  const TargetGuards& helper_guards;
   // Every written function in the mirror, including forward declarations,
   // methods and internal-linkage helpers. Template instantiations have no
   // spelling of their own.
   std::vector<const clang::FunctionDecl*> file_funcs;
   // Linked helper definitions without a body spelling of their own.
   std::vector<const clang::FunctionDecl*> instantiated;
-  std::map<std::string, TaskDecl> tasks;
+  // Both lists follow hardware-name order. A concrete specialization
+  // needs an AST binding only in a TU that emits its wrapper.
+  std::map<std::string, TaskDecl> ordinary;
+  std::map<std::string, TaskDecl> wrappers;
   // The signature written in the source can serve many instantiations.
   // A primary template has one body per backend. Unselected uppers
   // need the same signature in each TU but no hardware guard.
   struct Definition {
     TaskDecl signature;
-    std::map<SynthTarget, std::vector<std::string>> guards;
+    TargetGuards guards;
   };
   std::map<const clang::FunctionDecl*, Definition> definitions;
-  // Helpers can live in a TU that cannot see the tasks that call them.
-  // One guard set per backend in the graph. An empty set denotes the
-  // fallback backend, including generated movers and a top's PL variant.
-  std::map<SynthTarget, std::vector<std::string>> helper_guards;
   // The movers of the AI Engine tasks this TU defines.
   std::vector<Mover> movers;
 };

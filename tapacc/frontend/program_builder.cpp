@@ -798,11 +798,12 @@ bool ProgramBuilder::MergeAndDiscover() {
     task.source->tu->owned.push_back(&task);
     task_keys.push_back(model.name);
     by_name_.emplace(model.name, &task);
+    if (model.IsAieKernel() && model.is_template_spec && model.HasFrame())
+      model.aie_entry = task.EntryOwner()->entry_scope + model.name;
+    BindGuards(task);
     // Which directions the body actually uses is known in pass 2. Reserve
     // both now so that the input file order cannot decide a collision.
     if (!model.IsAieKernel()) continue;
-    if (model.is_template_spec && model.HasFrame())
-      model.aie_entry = task.EntryOwner()->entry_scope + model.name;
     for (unsigned i = 0; i < model.ports.size(); ++i) {
       const auto& param = model.ports[i];
       if (!IsAsyncMmap(param.kind)) continue;
@@ -819,106 +820,109 @@ bool ProgramBuilder::MergeAndDiscover() {
   return true;
 }
 
+void ProgramBuilder::BindGuards(const MergedTask& task) {
+  const auto& model = task.model;
+  // The AI Engine compiler sets this target macro for every kernel.
+  // All Xilinx flows share one PL helper policy and therefore one
+  // unconditional fallback, including generated movers and ring kernels.
+  if (model.target == SynthTarget::Ignore) {
+    helper_guards_[model.target].push_back(TaskGuardDefine(model.name));
+  } else {
+    if (model.target == SynthTarget::Aie)
+      helper_guards_.try_emplace(model.target, 1, "TAPA_TARGET_AIE_");
+    if (model.target != SynthTarget::Aie || model.HasPlKernelVariant())
+      helper_guards_.try_emplace(SynthTarget::HLS);
+  }
+
+  if (!model.is_template_spec) return;
+  // Implicit specializations share their primary's body even in files
+  // that never instantiate it. An explicit specialization owns its body.
+  const auto& primary = task.source->primary_key;
+  auto& [signature, guards] =
+      templates_[primary.empty() ? task.source->key : primary];
+  if (guards.empty()) {
+    signature = model;
+  } else if (std::tie(model.target, model.name) <
+             std::tie(signature.target, signature.name)) {
+    // Diagnostics use the first backend's first task.
+    signature.target = model.target;
+    signature.name = model.name;
+    signature.readable_name = model.readable_name;
+  }
+  // A collision can give a specialization a name unlike its key.
+  auto& group = guards[model.target];
+  const auto guard = TaskGuardDefine(model.name);
+  group.insert(std::lower_bound(group.begin(), group.end(), guard), guard);
+}
+
 void ProgramBuilder::BindTasks(Program& view, FunctionNames& names,
                                const VisibleFunctions& visible) {
   auto& ctx = names.ctx;
   for (const auto& [key, source] : visible) {
-    const auto* func = source.decl;
-    const auto def = defs_.find(key);
-    if (def == defs_.end() || !def->second.front().task_shaped ||
-        tasks_.count(key))
-      continue;
-    auto& model = view.definitions[func->getCanonicalDecl()].signature;
-    model.def = func;
-    model.level = TaskLevel::kUpper;
-    model.ports = def->second.front().ports;
-  }
-  for (const auto& [key, task] : tasks_) {
-    if (!task.source) continue;
-    const auto& graph = task.model;
-    // The AI Engine compiler sets this target macro for every kernel.
-    // All Xilinx flows share one PL helper policy and therefore one
-    // unconditional fallback, including generated movers and ring kernels.
-    if (graph.target == SynthTarget::Ignore) {
-      view.helper_guards[graph.target].push_back(TaskGuardDefine(graph.name));
-    } else {
-      if (graph.target == SynthTarget::Aie)
-        view.helper_guards.try_emplace(graph.target, 1, "TAPA_TARGET_AIE_");
-      if (graph.target != SynthTarget::Aie || graph.HasPlKernelVariant())
-        view.helper_guards.try_emplace(SynthTarget::HLS);
-    }
-    // An implicit specialization shares its source body with the primary,
-    // even in a TU that never instantiates it. An explicit specialization
-    // owns its body and its declarations.
-    const auto pattern = task.source->primary_key.empty()
-                             ? visible.end()
-                             : visible.find(task.source->primary_key);
-    const auto* def = pattern == visible.end() ? nullptr : pattern->second.decl;
-    if (auto visible_it = visible.find(key); visible_it != visible.end()) {
-      def = visible_it->second.decl;
-      if (def->isThisDeclarationADefinition() &&
-          graph.target != SynthTarget::Ignore)
-        DiagnoseTaskBody(visible_it->second);
-      // Only the definition needs the payload layout. Wherever visible,
-      // it must agree with the width shared by the graph and all shells.
-      for (const auto* param : def->parameters()) {
-        const auto& formal = graph.Parameter(param);
-        if (!IsStreamInterface(formal.kind) || !formal.width) continue;
-        const auto bits = StreamElementWidth(param);
-        if (!bits && names.main_file != task.source->tu->file) continue;
-        if (bits != formal.width)
-          ReportCustomDiag(ctx, clang::DiagnosticsEngine::Error,
-                           param->getLocation(),
-                           "stream parameter '%0' of task '%1' has width %2 "
-                           "bits, but its definition at %3 has width %4 bits")
-              << formal.name << graph.name << std::to_string(bits)
-              << task.source->loc << std::to_string(formal.width);
-      }
-    }
-    if (def == nullptr) continue;
-    TaskDecl model{graph, def};
-    if (graph.is_template_spec) {
-      const auto* written =
-          pattern == visible.end() ? def : pattern->second.decl;
-      auto& [signature, guards] = view.definitions[written->getCanonicalDecl()];
-      if (guards.empty()) {
-        signature = model;
-        signature.def = written;
-        // Bind the pattern once to the names and unexpanded packs in
-        // this TU. Only its wrapper uses the concrete parameter list.
-        if (pattern != visible.end()) {
-          signature.ports = IndexPorts(written);
-          for (unsigned i = 0; i < signature.ports.size(); ++i) {
-            const auto frame = frame_sizes_.find({pattern->first, i});
-            if (frame != frame_sizes_.end())
-              signature.ports[i].frame = frame->second.value;
-          }
+    const auto* def = source.decl;
+    const auto* canonical = def->getCanonicalDecl();
+    const auto pattern = templates_.find(key);
+    if (pattern != templates_.end()) {
+      auto& [signature, guards] = view.definitions[canonical];
+      signature = {pattern->second.signature, def};
+      guards = pattern->second.guards;
+      // Bind the pattern once to the names and unexpanded packs in
+      // this TU. Only its wrapper uses the concrete parameter list.
+      if (def->getDescribedFunctionTemplate()) {
+        signature.ports = IndexPorts(def);
+        for (unsigned i = 0; i < signature.ports.size(); ++i) {
+          const auto frame = frame_sizes_.find({key, i});
+          if (frame != frame_sizes_.end())
+            signature.ports[i].frame = frame->second.value;
         }
-      } else if (std::tie(model.target, model.name) <
-                 std::tie(signature.target, signature.name)) {
-        // Diagnostics use the first backend's first task.
-        signature.target = model.target;
-        signature.name = model.name;
-        signature.readable_name = model.readable_name;
       }
-      // A collision can give a specialization a name unlike its key.
-      auto& group = guards[model.target];
-      const auto guard = TaskGuardDefine(model.name);
-      group.insert(std::lower_bound(group.begin(), group.end(), guard), guard);
+    }
+    const auto it = tasks_.find(key);
+    if (it == tasks_.end()) {
+      const auto found = defs_.find(key);
+      if (pattern == templates_.end() && found != defs_.end() &&
+          found->second.front().task_shaped) {
+        auto& signature = view.definitions[canonical].signature;
+        signature.def = def;
+        signature.level = TaskLevel::kUpper;
+        signature.ports = found->second.front().ports;
+      }
+      continue;
+    }
+    const auto& task = it->second;
+    const auto& graph = task.model;
+    if (def->isThisDeclarationADefinition() &&
+        graph.target != SynthTarget::Ignore)
+      DiagnoseTaskBody(source);
+    // Only the definition needs the payload layout. Wherever visible,
+    // it must agree with the width shared by the graph and all shells.
+    for (const auto* param : def->parameters()) {
+      const auto& formal = graph.Parameter(param);
+      if (!IsStreamInterface(formal.kind) || !formal.width) continue;
+      const auto bits = StreamElementWidth(param);
+      if (!bits && names.main_file != task.source->tu->file) continue;
+      if (bits != formal.width)
+        ReportCustomDiag(ctx, clang::DiagnosticsEngine::Error,
+                         param->getLocation(),
+                         "stream parameter '%0' of task '%1' has width %2 "
+                         "bits, but its definition at %3 has width %4 bits")
+            << formal.name << graph.name << std::to_string(bits)
+            << task.source->loc << std::to_string(formal.width);
+    }
+    if (!graph.is_template_spec) {
+      view.ordinary.emplace(graph.name, TaskDecl{graph, def});
+      continue;
     }
     // The mangled wrapper is spliced after its invoker's definition; a TU
     // holding only the invoker's declaration must not splice anything into
     // it, or the header holding that declaration would render differently
     // than in the TU that owns the definition.
-    if (task.invoker &&
-        (model.aie_entry.empty() || task.EntryOwner() == task.invoker)) {
-      if (auto invoker_it = visible.find(task.invoker->key);
-          invoker_it != visible.end() &&
-          invoker_it->second.decl->isThisDeclarationADefinition()) {
-        model.invoker = invoker_it->second.decl;
-      }
-    }
-    view.tasks.emplace(model.name, std::move(model));
+    if (!graph.aie_entry.empty() && task.EntryOwner() != task.invoker) continue;
+    if (auto invoker = visible.find(task.invoker->key);
+        invoker != visible.end() &&
+        invoker->second.decl->isThisDeclarationADefinition())
+      view.wrappers.emplace(graph.name,
+                            TaskDecl{graph, def, invoker->second.decl});
   }
 }
 
@@ -1017,8 +1021,7 @@ void ProgramBuilder::RewriteTreeTu(
   FunctionNames names(ctx);
   const auto& tu = UnitFor(names.main_file, /*index=*/false);
   auto files = MirrorFiles(ctx, tree_writer_->main_files(), log);
-  Program view;
-  view.top = top_;
+  Program view(top_, helper_guards_);
   view.file_funcs = CollectSourceFunctions(
       ctx, FileIds(files), stream_closes_ ? &view.instantiated : nullptr);
   const auto visible = ScanFunctions(names, view.file_funcs);
