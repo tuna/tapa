@@ -96,6 +96,7 @@ InvokeArguments::Binding ResolveBinding(const clang::Expr* arg, TapaKind kind,
     source = alias;
   }
   if (stream && !source) return Error::kUnbound;
+  clang::Expr::EvalResult eval;
   if (source) {
     const auto* decl = source->decl;
     const auto kind = source->kind;
@@ -110,21 +111,23 @@ InvokeArguments::Binding ResolveBinding(const clang::Expr* arg, TapaKind kind,
     if (stream && !IsStreamInstance(kind)) return Error::kNoStream;
     binding.declaration = decl->getNameAsString();
     binding.depth = StreamDepth(decl, kind);
-    if (stream || binding.lane || !arg->isIntegerConstantExpr(ctx))
+    // Only language constants may fold from a declaration. A scoped enum
+    // cannot promote to an integer but can bind its own type directly.
+    const auto from = arg->getType();
+    if (stream || binding.lane || !from->isIntegralOrEnumerationType() ||
+        (from->isScopedEnumeralType() &&
+         !ctx.hasSameUnqualifiedType(from, type)) ||
+        !arg->isCXX11ConstantExpr(ctx, &eval.Val) || !eval.Val.isInt())
       return binding;
+  } else if (!arg->EvaluateAsInt(eval, ctx)) {
+    return Error::kUnbound;
   }
-  // Only language constants may fold from a named declaration.
-  clang::Expr::EvalResult eval;
-  if (arg->EvaluateAsInt(eval, ctx)) {
-    if (!FitsIn64Bits(eval)) return Error::kWideConstant;
-    const ScalarType dest(ctx, type);
-    InvokeArguments::Constant value{dest.Width(), std::nullopt};
-    if (value.width && value.width <= 64)
-      value.bits = dest.Convert(eval.Val.getInt());
-    return value;
-  }
-  if (source) return binding;
-  return Error::kUnbound;
+  if (!FitsIn64Bits(eval)) return Error::kWideConstant;
+  const ScalarType dest(ctx, type);
+  InvokeArguments::Constant value{dest.Width(), std::nullopt};
+  if (value.width && value.width <= 64)
+    value.bits = dest.Convert(eval.Val.getInt());
+  return value;
 }
 
 }  // namespace

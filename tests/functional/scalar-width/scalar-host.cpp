@@ -22,7 +22,7 @@ int main(int argc, char** argv) {
   f = (f << 70) + 7;
   const uint64_t g = 0xfedcba9876543210ULL;
 
-  std::vector<uint64_t> result(9);
+  std::vector<uint64_t> result(12);
   tapa::invoke(ScalarWidth, FLAGS_bitstream,
                tapa::write_only_mmap<uint64_t>(result), a, b, c, d, e, f, g);
 
@@ -36,6 +36,9 @@ int main(int argc, char** argv) {
       7,
       0xffc0,
       g,
+      0x8000000000000042ULL,
+      static_cast<uint64_t>(-127),
+      1,
   };
   bool failed = false;
   for (size_t i = 0; i < result.size(); ++i) {
