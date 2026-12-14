@@ -7,7 +7,7 @@ use clap::Parser;
 
 use crate::context::CliContext;
 use crate::error::Result;
-use crate::tapacc::cflags::{get_tapa_cflags, get_tapa_ldflags};
+use crate::tapacc::cflags::{get_gcc_cflags, get_tapa_ldflags};
 use crate::util::shell_quote;
 
 #[derive(Debug, Parser)]
@@ -29,12 +29,7 @@ pub fn run(args: &GccArgs, _ctx: &CliContext) -> Result<()> {
     let mut cmd = Command::new(&args.executable);
     cmd.arg("-std=c++17");
     cmd.arg("-DHLS_NO_XIL_FPO_LIB");
-    cmd.args(get_tapa_cflags());
-
-    if let Some(include) = crate::util::vendor_hls_root().map(|r| r.join("include")) {
-        cmd.arg(format!("-isystem{}", include.display()));
-    }
-
+    cmd.args(get_gcc_cflags());
     cmd.args(&args.argv);
     cmd.args(get_tapa_ldflags());
 

@@ -45,31 +45,34 @@ pub fn get_tapa_cflags() -> Vec<String> {
     flags
 }
 
-/// Compose the CFLAGS that `tapacc` itself wants.
-pub fn get_tapacc_cflags() -> Vec<String> {
-    let include_gcc = is_linux();
-    let mut flags = Vec::<String>::new();
-
-    let vendor_paths = vendor_include_paths(include_gcc);
-    let mut vendor_flags: Vec<String> = vendor_paths
-        .iter()
-        .map(|p| format!("-isystem{}", p.display()))
-        .collect();
-
-    let nostdinc = !vendor_flags.is_empty() && include_gcc;
-    if nostdinc {
-        flags.push("-nostdinc++".to_string());
+/// Local tools share the vendor headers. Only tapacc and local Vitis
+/// HLS use the vendor's GCC headers in place of the host's on Linux.
+fn local_cflags(vendor_gcc: bool) -> Vec<String> {
+    let mut flags = get_tapa_cflags();
+    if let Some(root) = crate::util::vendor_hls_root() {
+        flags.push(format!("-isystem{}", root.join("include").display()));
+        if vendor_gcc {
+            flags.insert(0, "-nostdinc++".into());
+            for dir in vendor_gcc_paths(&root) {
+                flags.push(format!("-isystem{}", dir.display()));
+            }
+        }
     }
-    flags.extend(get_tapa_cflags());
-    flags.append(&mut vendor_flags);
-
     flags
+}
+
+pub fn get_tapacc_cflags() -> Vec<String> {
+    local_cflags(cfg!(target_os = "linux"))
+}
+
+pub(crate) fn get_gcc_cflags() -> Vec<String> {
+    local_cflags(false)
 }
 
 /// CFLAGS for remote-HLS C++ compilation.
 pub fn get_remote_hls_cflags() -> Vec<String> {
     let mut flags = get_tapa_cflags();
-    if is_macos() {
+    if cfg!(target_os = "macos") {
         flags.push(
             "-D__assert_rtn(func,file,line,expr)=__assert_fail(expr,file,line,func)".to_string(),
         );
@@ -99,20 +102,16 @@ pub fn get_system_cflags() -> Vec<String> {
 /// `-lgflags`, `-lglog`, etc.
 pub fn get_tapa_ldflags() -> Vec<String> {
     use std::collections::BTreeSet;
-    let mut libs: BTreeSet<PathBuf> = BTreeSet::new();
-    if let Ok(p) = find_resource(Resource::FpgaRuntimeLib) {
-        libs.insert(p);
-    }
-    if let Ok(p) = find_resource(Resource::TapaLibLib) {
-        libs.insert(p);
-    }
-    libs.extend(find_external_lib_in_runfiles());
-    let mut out = Vec::<String>::new();
-    for lib in &libs {
-        out.push(format!("-Wl,-rpath,{}", lib.display()));
-    }
-    for lib in &libs {
-        out.push(format!("-L{}", lib.display()));
+    let libs: BTreeSet<_> = [Resource::FpgaRuntimeLib, Resource::TapaLibLib]
+        .into_iter()
+        .filter_map(|resource| find_resource(resource).ok())
+        .chain(find_external_lib_in_runfiles())
+        .collect();
+    let mut out = Vec::new();
+    for prefix in ["-Wl,-rpath,", "-L"] {
+        for lib in &libs {
+            out.push(format!("{prefix}{}", lib.display()));
+        }
     }
     // `-lfrt` resolves to the static libfrt.a, whose native dependencies are
     // not carried transitively and must be listed explicitly, after `-lfrt`
@@ -134,64 +133,36 @@ pub fn get_tapa_ldflags() -> Vec<String> {
     out
 }
 
-/// Walks
-/// the parents of the binary looking for a `tapa.runfiles` tree and
-/// returns the external library directories Bazel stages there
-/// (gflags, glog, boost). Outside of Bazel, no `tapa.runfiles` exists
-/// and the helper returns an empty vector.
+/// External library directories in the closest Bazel runfiles tree.
 fn find_external_lib_in_runfiles() -> Vec<PathBuf> {
-    let anchor = search_anchor();
-    let mut cursor: Option<&Path> = Some(anchor.as_path());
-    while let Some(parent) = cursor {
-        let candidate = parent.join("tapa.runfiles");
-        if candidate.is_dir() {
-            return [
-                "gflags+",
-                "glog+",
-                "rules_boost++non_module_dependencies+boost",
-            ]
-            .iter()
-            .map(|leaf| candidate.join(leaf))
-            .filter(|p| p.exists())
-            .collect();
-        }
-        cursor = parent.parent();
-    }
-    Vec::new()
-}
-
-fn vendor_include_paths(include_gcc: bool) -> Vec<PathBuf> {
-    let mut paths = Vec::new();
-    let hls_root = crate::util::vendor_hls_root();
-    if let Some(root) = &hls_root {
-        paths.push(root.join("include"));
-    }
-
-    if include_gcc {
-        if let Some(root) = hls_root {
-            paths.extend(vendor_gcc_paths(&root));
-        }
-    }
-    paths
+    let Some(root) = search_anchor()
+        .ancestors()
+        .map(|dir| dir.join("tapa.runfiles"))
+        .find(|dir| dir.is_dir())
+    else {
+        return Vec::new();
+    };
+    [
+        "gflags+",
+        "glog+",
+        "rules_boost++non_module_dependencies+boost",
+    ]
+    .map(|leaf| root.join(leaf))
+    .into_iter()
+    .filter(|p| p.exists())
+    .collect()
 }
 
 fn vendor_gcc_paths(hls_root: &Path) -> Vec<PathBuf> {
-    let tps = hls_root.join("tps").join("lnx64");
-    let mut versions: Vec<(semver::Version, PathBuf)> = Vec::new();
-    let Ok(entries) = std::fs::read_dir(&tps) else {
+    let Ok(entries) = std::fs::read_dir(hls_root.join("tps/lnx64")) else {
         return Vec::new();
     };
-    for entry in entries.flatten() {
+    let versions = entries.flatten().filter_map(|entry| {
         let name = entry.file_name();
-        let s = name.to_string_lossy();
-        if let Some(rest) = s.strip_prefix("gcc-") {
-            if let Ok(ver) = semver::Version::parse(rest) {
-                versions.push((ver, entry.path()));
-            }
-        }
-    }
-    versions.sort_by(|a, b| a.0.cmp(&b.0));
-    let Some((latest, dir)) = versions.pop() else {
+        let version = semver::Version::parse(name.to_str()?.strip_prefix("gcc-")?).ok()?;
+        Some((version, entry.path()))
+    });
+    let Some((latest, dir)) = versions.max_by(|a, b| a.0.cmp(&b.0)) else {
         return Vec::new();
     };
 
@@ -211,7 +182,7 @@ fn vendor_gcc_paths(hls_root: &Path) -> Vec<PathBuf> {
 }
 
 fn macos_sysroot_flags() -> Vec<String> {
-    if !is_macos() {
+    if !cfg!(target_os = "macos") {
         return Vec::new();
     }
     let Ok(out) = Command::new("xcrun").args(["--show-sdk-path"]).output() else {
@@ -226,14 +197,6 @@ fn macos_sysroot_flags() -> Vec<String> {
     } else {
         vec!["-isysroot".to_string(), path]
     }
-}
-
-fn is_linux() -> bool {
-    cfg!(target_os = "linux")
-}
-
-fn is_macos() -> bool {
-    cfg!(target_os = "macos")
 }
 
 #[cfg(test)]

@@ -70,9 +70,8 @@ pub(super) fn search_anchor() -> PathBuf {
         })
 }
 
-/// Resolve a resource to an absolute path. Walks the parents of
-/// [`search_anchor`] in order, trying each candidate suffix; the first
-/// existing path wins.
+/// Try each candidate suffix under all search roots before falling back
+/// to the next suffix. The first existing path wins.
 pub(crate) fn find_resource(resource: Resource) -> Result<PathBuf> {
     find_resource_from(resource, &search_anchor())
 }
@@ -97,36 +96,16 @@ fn find_resource_from(resource: Resource, anchor: &Path) -> Result<PathBuf> {
     })
 }
 
-fn search_roots(anchor: &Path) -> Vec<PathBuf> {
-    let mut roots = Vec::new();
-    if let Some(prefix) = install_prefix_from_usr_bin(anchor) {
-        roots.push(prefix);
-    }
-
-    let mut cursor = Some(anchor);
-    while let Some(path) = cursor {
-        push_unique(&mut roots, path.to_path_buf());
-        cursor = path.parent();
-    }
-    roots
-}
-
-fn install_prefix_from_usr_bin(anchor: &Path) -> Option<PathBuf> {
-    let bin = anchor.parent()?;
-    if bin.file_name()? != "bin" {
-        return None;
-    }
-    let usr = bin.parent()?;
-    if usr.file_name()? != "usr" {
-        return None;
-    }
-    usr.parent().map(Path::to_path_buf)
-}
-
-fn push_unique(paths: &mut Vec<PathBuf>, path: PathBuf) {
-    if !paths.iter().any(|existing| existing == &path) {
-        paths.push(path);
-    }
+/// An installed executable looks in its prefix first. Otherwise the
+/// closest ancestor wins within each resource suffix.
+fn search_roots(anchor: &Path) -> impl Iterator<Item = &Path> {
+    let prefix = anchor
+        .parent()
+        .filter(|dir| dir.ends_with("usr/bin"))
+        .and_then(|bin| bin.parent()?.parent());
+    prefix
+        .into_iter()
+        .chain(anchor.ancestors().filter(move |&dir| Some(dir) != prefix))
 }
 
 /// Resolve `tapacc` and verify that it prints a parseable `--version`.
