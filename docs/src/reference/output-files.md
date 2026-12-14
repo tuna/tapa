@@ -173,9 +173,11 @@ work.out/
   the `.xo`. Each pack rewrites this directory and shortens absolute and
   parent-relative paths to generated sources to `rewritten/<path>`.
 - **`floorplan.xdc`** contains the constraints produced by `tapa floorplan`.
-  The package does not carry it; pass it, with
-  `floorplan-connectivity.ini`, to `tapa link` (`--floorplan-xdc`,
-  `--connectivity`). You normally do not need to edit it.
+  TAPA writes this file last. If publication stops after TAPA records
+  a plan in `tapa.json`, rerun `tapa floorplan` before packing. The
+  package omits these constraints. Pass them and
+  `floorplan-connectivity.ini` to `tapa link` with `--floorplan-xdc`
+  and `--connectivity`. You normally do not need to edit them.
 
 The final archive includes the interface metadata needed by fast cosimulation,
 so you can move the `.xo` or `.zip` to another machine without also copying the

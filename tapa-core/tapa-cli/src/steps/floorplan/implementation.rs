@@ -19,7 +19,7 @@ use crate::steps::link::{run_plan, LinkPlan, PlBackend, PlTarget};
 use crate::steps::pack::vitis_packaging::{
     package_aie_sidecars, package_prepared_slash_zip, package_prepared_vitis_rtl,
 };
-use crate::steps::synth::rtl_codegen::{emit_prepared_rtl_tree, TaskHdlInputs};
+use crate::steps::synth::rtl_codegen::{stage_rtl_tree, TaskHdlInputs};
 
 use super::{FLOORPLAN_CONNECTIVITY, FLOORPLAN_XDC};
 
@@ -246,7 +246,7 @@ impl Implementation<'_> {
         );
         let mut rtl = self.rtl.clone();
         rtl.floorplan = Some(candidate.floorplan.clone());
-        emit_prepared_rtl_tree(&paths.root, &mut rtl, self.hdl_inputs)?;
+        stage_rtl_tree(&paths.root, &mut rtl, self.hdl_inputs)?.publish()?;
         drop(rtl); // Release the candidate graph before starting Vivado.
 
         let xdc = tapa_floorplan::render_xdc(&candidate.floorplan)

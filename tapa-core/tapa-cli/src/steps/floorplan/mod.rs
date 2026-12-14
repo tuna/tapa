@@ -23,9 +23,7 @@ use tapa_xilinx::connectivity::parse_vitis_config;
 use crate::context::CliContext;
 use crate::error::{CliError, Result};
 use crate::state::{json, work as work_io};
-use crate::steps::synth::rtl_codegen::{
-    collect_hdl_inputs, emit_prepared_rtl_tree, prepare_rtl_state,
-};
+use crate::steps::synth::rtl_codegen::{collect_hdl_inputs, prepare_rtl_state, stage_rtl_tree};
 
 mod implementation;
 
@@ -481,11 +479,14 @@ pub fn run(args: &FloorplanArgs, ctx: &CliContext) -> Result<()> {
     };
     let xdc = render_xdc(&result).map_err(|e| CliError::Floorplan(e.to_string()))?;
 
+    rtl_state.floorplan = Some(result);
+    let rtl = stage_rtl_tree(&ctx.work_dir, &mut rtl_state, &hdl_inputs)?;
+    state.floorplan = rtl_state.floorplan;
     publish_floorplan_after_update(&ctx.work_dir, &xdc, connectivity, || {
-        rtl_state.floorplan = Some(result.clone());
-        emit_prepared_rtl_tree(&ctx.work_dir, &mut rtl_state, &hdl_inputs)?;
-        state.floorplan = Some(result);
+        // Even a first floorplan must require the XDC marker before we
+        // replace RTL. A failed directory swap must leave pack disabled.
         work_io::store(&ctx.work_dir, &state)?;
+        rtl.publish()?;
         if let Some((winner, target_mhz)) = &implemented {
             winner.publish_artifacts(&ctx.work_dir, *target_mhz)?;
         }
@@ -871,7 +872,7 @@ mod tests {
         }
     }
 
-    fn floorplan_vadd(work: &Path, state: &WorkState) -> Option<tapa_ir::FloorplanResult> {
+    fn run_vadd(work: &Path, state: &WorkState) -> Option<Result<()>> {
         work_io::store(work, state).expect("store");
         for (name, task) in &state.graph.tasks {
             if task.synth != tapa_ir::SynthTarget::Hls {
@@ -891,14 +892,47 @@ mod tests {
         match run(&test_args(), &ctx_at(work)) {
             Err(CliError::Floorplan(msg)) if msg.contains("failed to run the solver") => {
                 eprintln!("skipping floorplan: cbc not available ({msg})");
-                return None;
+                None
             }
-            result => result.expect("floorplan"),
+            result => Some(result),
         }
+    }
+
+    fn floorplan_vadd(work: &Path, state: &WorkState) -> Option<tapa_ir::FloorplanResult> {
+        run_vadd(work, state)?.expect("floorplan");
         let mut saved = work_io::load(work).expect("reload");
         let floorplan = saved.floorplan.take().expect("floorplan stored");
         assert_eq!(&saved, state, "floorplanning must retain the source design");
         Some(floorplan)
+    }
+
+    #[test]
+    fn interrupted_first_floorplan_cannot_package_new_rtl_with_old_state() {
+        use crate::steps::pack::{self, PackArgs};
+
+        let dir = tempfile::tempdir().unwrap();
+        let work = dir.path();
+        let mut state = synthed_vadd_state();
+        state.graph.target = tapa_ir::Target::XilinxHls;
+        // Replacing the second tree fails after the first has landed.
+        fs_err::write(work.join("template"), "keep").unwrap();
+        let Some(result) = run_vadd(work, &state) else {
+            return;
+        };
+        result.expect_err("a regular file cannot be replaced as a directory");
+        assert!(work.join("rtl/VecAdd.v").is_file());
+        assert_eq!(
+            fs_err::read_to_string(work.join("template")).unwrap(),
+            "keep"
+        );
+        let args = PackArgs {
+            output: Some(work.join("design.zip")),
+            custom_rtl: vec![],
+        };
+        let err = pack::run(&args, &ctx_at(work)).expect_err("partial floorplan");
+        assert!(
+            matches!(err, CliError::MissingState { path, .. } if path == work.join(FLOORPLAN_XDC))
+        );
     }
 
     #[test]

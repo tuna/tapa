@@ -66,17 +66,36 @@ pub fn prepare_rtl_state(
     Ok(state)
 }
 
-/// Generate and persist RTL from an already-prepared topology.
-///
-/// Packaging is a copy operation: `generate_rtl` returns the complete
-/// [`tapa_codegen::ArtifactManifest`] (generated RTL, FSM files,
-/// `Ignore`-task template shells, and the embedded support assets), and
-/// this function writes every manifest entry to its relative path.
-pub fn emit_prepared_rtl_tree(
-    work_dir: &Path,
+/// Stage both generated trees before invalidating a previous publication.
+/// Some inputs can come from the current RTL directory.
+pub struct StagedRtl<'a> {
+    work_dir: &'a Path,
+    staged: tempfile::TempDir,
+    written: Vec<PathBuf>,
+}
+
+impl StagedRtl<'_> {
+    pub fn publish(self) -> Result<Vec<PathBuf>> {
+        for directory in ["rtl", "template"] {
+            let destination = self.work_dir.join(directory);
+            if destination.exists() {
+                fs::remove_dir_all(&destination)?;
+            }
+            let source = self.staged.path().join(directory);
+            if source.exists() {
+                fs::rename(source, destination)?;
+            }
+        }
+        Ok(self.written)
+    }
+}
+
+/// Generate and check the complete RTL manifest without replacing any outputs.
+pub fn stage_rtl_tree<'a>(
+    work_dir: &'a Path,
     state: &mut TopologyWithRtl,
     hdl_inputs: &TaskHdlInputs,
-) -> Result<Vec<PathBuf>> {
+) -> Result<StagedRtl<'a>> {
     fs::create_dir_all(work_dir)?;
     let staged = tempfile::tempdir_in(work_dir)?;
     let rtl_dir = staged.path().join("rtl");
@@ -128,19 +147,11 @@ pub fn emit_prepared_rtl_tree(
             }
         }
     }
-    // Copy all inputs before replacing either tree: some callers can supply
-    // files from the existing RTL directory. Publish only current artifacts.
-    for directory in ["rtl", "template"] {
-        let destination = work_dir.join(directory);
-        if destination.exists() {
-            fs::remove_dir_all(&destination)?;
-        }
-        let source = staged.path().join(directory);
-        if source.exists() {
-            fs::rename(source, destination)?;
-        }
-    }
-    Ok(written)
+    Ok(StagedRtl {
+        work_dir,
+        staged,
+        written,
+    })
 }
 
 pub fn generate_rtl_tree(
@@ -150,7 +161,7 @@ pub fn generate_rtl_tree(
     projection: Option<&FlatProjection>,
 ) -> Result<Vec<PathBuf>> {
     let mut state = prepare_rtl_state(design.clone(), hdl_inputs, projection.cloned())?;
-    emit_prepared_rtl_tree(work_dir, &mut state, hdl_inputs)
+    stage_rtl_tree(work_dir, &mut state, hdl_inputs)?.publish()
 }
 
 /// Reconstruct [`TaskHdlInputs`] from the on-disk HLS output, for a re-run of
@@ -458,7 +469,10 @@ mod tests {
         let mut state = prepare_rtl_state(fixtures::vadd_design(), &inputs, None).expect("prepare");
         assert_eq!(state.module_map.len(), 2, "both HLS modules are attached");
 
-        emit_prepared_rtl_tree(dir.path(), &mut state, &inputs).expect("emit");
+        stage_rtl_tree(dir.path(), &mut state, &inputs)
+            .expect("stage")
+            .publish()
+            .expect("emit");
         assert!(dir.path().join("rtl/VecAdd.v").is_file());
         assert!(dir.path().join("rtl/VecAdd_fsm.v").is_file());
     }
