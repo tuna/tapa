@@ -3,6 +3,25 @@
 mod common;
 
 use common::verilator::run_cosim;
+use common::{control_floorplan, parse_module};
+use tapa_codegen::rtl_state::TopologyWithRtl;
+use tapa_ir::{Coor, PipelineScheme};
+
+fn control_state(
+    graph: tapa_ir::Design,
+    flattened: bool,
+    modules: &[(&str, &str)],
+) -> TopologyWithRtl {
+    let mut state = TopologyWithRtl::new(graph);
+    if flattened {
+        state.flat_projection =
+            Some(tapa_ir::transforms::flatten_with_origins(&state.design).unwrap());
+    }
+    for &(name, source) in modules {
+        state.attach_module(name, parse_module(source)).unwrap();
+    }
+    state
+}
 
 const HARNESS: &str = "
 `default_nettype none
@@ -506,26 +525,27 @@ fn flattened_scope_rejects_missing_scalar_argument_before_mutation() {
     }
 }
 
-fn scope_state(
-    graph: tapa_ir::Design,
-    sibling: &str,
-    floorplanned: bool,
-) -> tapa_codegen::rtl_state::TopologyWithRtl {
-    let mut state = tapa_codegen::rtl_state::TopologyWithRtl::new(graph);
-    state.flat_projection = Some(tapa_ir::transforms::flatten_with_origins(&state.design).unwrap());
-    for (name, source) in [
-        ("Top", SCOPE_TOP),
-        ("Background", SCOPE_BACKGROUND),
-        ("Once", SCOPE_ONCE),
-        ("Never", sibling),
-        ("Finish", SCOPE_FINISH),
-    ] {
-        state
-            .attach_module(name, common::parse_module(source))
-            .unwrap();
-    }
+fn scope_state(graph: tapa_ir::Design, sibling: &str, floorplanned: bool) -> TopologyWithRtl {
+    let mut state = control_state(
+        graph,
+        true,
+        &[
+            ("Top", SCOPE_TOP),
+            ("Background", SCOPE_BACKGROUND),
+            ("Once", SCOPE_ONCE),
+            ("Never", sibling),
+            ("Finish", SCOPE_FINISH),
+        ],
+    );
     if floorplanned {
-        state.floorplan = Some(scope_floorplan());
+        state.floorplan = Some(scope_floorplan(
+            "bg_Top",
+            &[
+                ("once_bg_Top", true),
+                ("never_bg_Top", true),
+                ("finish", true),
+            ],
+        ));
     }
     state
 }
@@ -571,54 +591,15 @@ fn scope_design() -> tapa_ir::Design {
     )
 }
 
-fn scope_floorplan() -> tapa_ir::FloorplanResult {
-    use std::collections::BTreeMap;
-    use tapa_ir::{
-        global_controller_instance_name, local_controller_instance_name,
-        scope_controller_instance_name, ControlChannel, FloorplanResult, PipelineRoute,
-        PipelineScheme, RoutedChannel,
-    };
-    let central = tapa_ir::Coor::slot(0, 0);
-    let remote = tapa_ir::Coor::slot(1, 0);
-    let mut regions = BTreeMap::from([
-        (global_controller_instance_name().to_owned(), central),
-        (scope_controller_instance_name("bg_Top"), central),
-        (local_controller_instance_name("bg_Top"), central),
+fn scope_floorplan(scope: &str, leaves: &[(&str, bool)]) -> tapa_ir::FloorplanResult {
+    use tapa_ir::{local_controller_instance_name, scope_controller_instance_name};
+    let mut plan = control_floorplan([(0, 0), (1, 0)], PipelineScheme::Double, leaves);
+    let central = Coor::slot(0, 0);
+    plan.regions.extend([
+        (scope_controller_instance_name(scope), central),
+        (local_controller_instance_name(scope), central),
     ]);
-    let mut routes = Vec::new();
-    for instance in ["once_bg_Top", "never_bg_Top", "finish"] {
-        regions.insert(instance.to_owned(), remote);
-        regions.insert(local_controller_instance_name(instance), remote);
-        // Even under a detached ancestor these original joined leaves have
-        // held completion routed back to their own central scope controller.
-        for channel in [
-            ControlChannel::Launch,
-            ControlChannel::Reset,
-            ControlChannel::Completion,
-        ] {
-            let route = if channel == ControlChannel::Completion {
-                vec![(1, 0), (0, 0)]
-            } else {
-                vec![(0, 0), (1, 0)]
-            };
-            routes.push(PipelineRoute {
-                channel: RoutedChannel::Control {
-                    instance: instance.to_owned(),
-                    channel,
-                },
-                route,
-                scheme: PipelineScheme::Double,
-                reg_regions: vec![(0, 0)],
-            });
-        }
-    }
-    FloorplanResult {
-        device: "u280".to_owned(),
-        grid: (2, 1),
-        regions,
-        routes,
-        slot_usage: BTreeMap::new(),
-    }
+    plan
 }
 
 const SCOPE_TOP: &str = "
@@ -764,23 +745,21 @@ fn a_finite_detached_task_runs_once_per_parent_invocation() {
     use common::run_manifest::generate_manifest;
 
     for (flattened, floorplanned) in [(false, false), (true, false), (true, true)] {
-        let mut state = tapa_codegen::rtl_state::TopologyWithRtl::new(detached_design());
-        if flattened {
-            state.flat_projection =
-                Some(tapa_ir::transforms::flatten_with_origins(&state.design).unwrap());
-        }
-        for (name, source) in [
-            ("Top", DETACHED_TOP),
-            ("Group", DETACHED_GROUP),
-            ("Worker", DETACHED_WORKER),
-            ("Finish", SCOPE_FINISH),
-        ] {
-            state
-                .attach_module(name, common::parse_module(source))
-                .unwrap();
-        }
+        let mut state = control_state(
+            detached_design(),
+            flattened,
+            &[
+                ("Top", SCOPE_TOP),
+                ("Group", DETACHED_GROUP),
+                ("Worker", DETACHED_WORKER),
+                ("Finish", SCOPE_FINISH),
+            ],
+        );
         if floorplanned {
-            state.floorplan = Some(detached_floorplan());
+            state.floorplan = Some(scope_floorplan(
+                "g_Top",
+                &[("w", false), ("inner_g_Top", true), ("f", true)],
+            ));
         }
         let manifest = generate_manifest(&mut state);
         let inner = if flattened { "inner_g_Top" } else { "g.inner" };
@@ -846,61 +825,6 @@ fn detached_design() -> tapa_ir::Design {
     )
 }
 
-/// The leaves away from the controllers, so every launch crosses a pipeline.
-fn detached_floorplan() -> tapa_ir::FloorplanResult {
-    use std::collections::BTreeMap;
-    use tapa_ir::{
-        global_controller_instance_name, local_controller_instance_name,
-        scope_controller_instance_name, ControlChannel, FloorplanResult, PipelineRoute,
-        PipelineScheme, RoutedChannel,
-    };
-    let central = tapa_ir::Coor::slot(0, 0);
-    let remote = tapa_ir::Coor::slot(1, 0);
-    let mut regions = BTreeMap::from([
-        (global_controller_instance_name().to_owned(), central),
-        (scope_controller_instance_name("g_Top"), central),
-        (local_controller_instance_name("g_Top"), central),
-    ]);
-    let mut routes = Vec::new();
-    for (instance, joined) in [("w", false), ("inner_g_Top", true), ("f", true)] {
-        regions.insert(instance.to_owned(), remote);
-        regions.insert(local_controller_instance_name(instance), remote);
-        let mut channels = vec![ControlChannel::Launch, ControlChannel::Reset];
-        if joined {
-            channels.push(ControlChannel::Completion);
-        }
-        for channel in channels {
-            let route = if channel == ControlChannel::Completion {
-                vec![(1, 0), (0, 0)]
-            } else {
-                vec![(0, 0), (1, 0)]
-            };
-            routes.push(PipelineRoute {
-                channel: RoutedChannel::Control {
-                    instance: instance.to_owned(),
-                    channel,
-                },
-                route,
-                scheme: PipelineScheme::Double,
-                reg_regions: vec![(0, 0)],
-            });
-        }
-    }
-    FloorplanResult {
-        device: "u280".to_owned(),
-        grid: (2, 1),
-        regions,
-        routes,
-        slot_usage: BTreeMap::new(),
-    }
-}
-
-const DETACHED_TOP: &str = "
-module Top(input wire ap_clk, input wire ap_rst_n, input wire ap_start,
-           output wire ap_done, output wire ap_ready, output wire ap_idle,
-           input wire [31:0] value);
-endmodule
-";
 const DETACHED_GROUP: &str = "
 module Group(input wire ap_clk, input wire ap_rst_n, input wire ap_start,
              output wire ap_done, output wire ap_ready, output wire ap_idle,
@@ -1063,16 +987,19 @@ fn an_output_ring_holds_done_until_its_frames_are_in_memory() {
     }
 }
 
+fn worker_floorplan() -> tapa_ir::FloorplanResult {
+    control_floorplan(
+        [(0, 0), (1, 0)],
+        PipelineScheme::Single,
+        &[("worker#0", true)],
+    )
+}
+
 /// A top whose task writes `n` elements, a frame of 4, to the top's output
 /// ring `out`.
-fn ring_state(floorplanned: bool, flattened: bool) -> tapa_codegen::rtl_state::TopologyWithRtl {
-    use common::{design, parse_module, task};
+fn ring_state(floorplanned: bool, flattened: bool) -> TopologyWithRtl {
+    use common::{design, task};
     use serde_json::json;
-    use std::collections::BTreeMap;
-    use tapa_ir::{
-        global_controller_instance_name, local_controller_instance_name, ControlChannel,
-        FloorplanResult, PipelineRoute, PipelineScheme, RoutedChannel,
-    };
 
     let top = task("top", "upper", |t| {
         t["ports"] = json!([
@@ -1091,63 +1018,24 @@ fn ring_state(floorplanned: bool, flattened: bool) -> tapa_codegen::rtl_state::T
             {"cat": "ostream", "name": "o", "type": "uint32_t", "width": 32, "frame": 4}
         ]);
     });
-    let mut state = tapa_codegen::rtl_state::TopologyWithRtl::new(design(
-        "top",
-        "xilinx-vitis",
-        &[("top", top), ("worker", worker)],
-    ));
-    state
-        .attach_module(
-            "top",
-            parse_module(
+    let graph = design("top", "xilinx-vitis", &[("top", top), ("worker", worker)]);
+    let mut state = control_state(
+        graph,
+        flattened,
+        &[
+            (
+                "top",
                 "module top(input wire ap_clk, input wire ap_rst_n, input wire ap_start,\n\
                  output wire ap_done, output wire ap_idle, output wire ap_ready,\n\
                  input wire [31:0] n);\nendmodule",
             ),
-        )
-        .unwrap();
-    state
-        .attach_module("worker", parse_module(RING_WORKER))
-        .unwrap();
-    if flattened {
-        state.flat_projection =
-            Some(tapa_ir::transforms::flatten_with_origins(&state.design).unwrap());
-    }
+            ("worker", RING_WORKER),
+        ],
+    );
     if floorplanned {
-        let worker = "worker#0";
-        let (central, remote) = (tapa_ir::Coor::slot(0, 0), tapa_ir::Coor::slot(1, 0));
-        let routes = [
-            ControlChannel::Launch,
-            ControlChannel::Reset,
-            ControlChannel::Completion,
-        ]
-        .into_iter()
-        .map(|channel| PipelineRoute {
-            channel: RoutedChannel::Control {
-                instance: worker.to_owned(),
-                channel,
-            },
-            route: if channel == ControlChannel::Completion {
-                vec![(1, 0), (0, 0)]
-            } else {
-                vec![(0, 0), (1, 0)]
-            },
-            scheme: PipelineScheme::Single,
-            reg_regions: Vec::new(),
-        })
-        .collect();
-        state.floorplan = Some(FloorplanResult {
-            device: "u280".to_owned(),
-            grid: (2, 1),
-            regions: BTreeMap::from([
-                (global_controller_instance_name().to_owned(), central),
-                (worker.to_owned(), remote),
-                (local_controller_instance_name(worker), remote),
-                ("out".to_owned(), remote),
-            ]),
-            routes,
-            slot_usage: BTreeMap::new(),
-        });
+        let mut plan = worker_floorplan();
+        plan.regions.insert("out".into(), Coor::slot(1, 0));
+        state.floorplan = Some(plan);
     }
     state
 }
@@ -1253,14 +1141,9 @@ fn every_control_delivers_scalars_at_the_ports_width() {
     }
 }
 
-fn scalar_state(floorplanned: bool, flattened: bool) -> tapa_codegen::rtl_state::TopologyWithRtl {
-    use common::{design, parse_module, task};
+fn scalar_state(floorplanned: bool, flattened: bool) -> TopologyWithRtl {
+    use common::{design, task};
     use serde_json::json;
-    use std::collections::BTreeMap;
-    use tapa_ir::{
-        global_controller_instance_name, local_controller_instance_name, ControlChannel,
-        FloorplanResult, PipelineRoute, PipelineScheme, RoutedChannel,
-    };
 
     let top = task("top", "upper", |t| {
         t["ports"] = json!([
@@ -1282,62 +1165,22 @@ fn scalar_state(floorplanned: bool, flattened: bool) -> tapa_codegen::rtl_state:
             {"cat": "scalar", "name": "is_done", "type": "bool", "width": 1}
         ]);
     });
-    let mut state = tapa_codegen::rtl_state::TopologyWithRtl::new(design(
-        "top",
-        "xilinx-hls",
-        &[("top", top), ("worker", worker)],
-    ));
-    state
-        .attach_module(
-            "top",
-            parse_module(
+    let graph = design("top", "xilinx-hls", &[("top", top), ("worker", worker)]);
+    let mut state = control_state(
+        graph,
+        flattened,
+        &[
+            (
+                "top",
                 "module top(input wire ap_clk, input wire ap_rst_n, input wire ap_start,\n\
                  output wire ap_done, output wire ap_idle, output wire ap_ready,\n\
                  input wire [63:0] worker_0__state, input wire worker_0__ap_start);\nendmodule",
             ),
-        )
-        .unwrap();
-    state
-        .attach_module("worker", parse_module(SCALAR_WORKER))
-        .unwrap();
-    if flattened {
-        state.flat_projection =
-            Some(tapa_ir::transforms::flatten_with_origins(&state.design).unwrap());
-    }
+            ("worker", SCALAR_WORKER),
+        ],
+    );
     if floorplanned {
-        let worker = "worker#0";
-        let (central, remote) = (tapa_ir::Coor::slot(0, 0), tapa_ir::Coor::slot(1, 0));
-        let routes = [
-            ControlChannel::Launch,
-            ControlChannel::Reset,
-            ControlChannel::Completion,
-        ]
-        .into_iter()
-        .map(|channel| PipelineRoute {
-            channel: RoutedChannel::Control {
-                instance: worker.to_owned(),
-                channel,
-            },
-            route: if channel == ControlChannel::Completion {
-                vec![(1, 0), (0, 0)]
-            } else {
-                vec![(0, 0), (1, 0)]
-            },
-            scheme: PipelineScheme::Single,
-            reg_regions: Vec::new(),
-        })
-        .collect();
-        state.floorplan = Some(FloorplanResult {
-            device: "u280".to_owned(),
-            grid: (2, 1),
-            regions: BTreeMap::from([
-                (global_controller_instance_name().to_owned(), central),
-                (worker.to_owned(), remote),
-                (local_controller_instance_name(worker), remote),
-            ]),
-            routes,
-            slot_usage: BTreeMap::new(),
-        });
+        state.floorplan = Some(worker_floorplan());
     }
     state
 }

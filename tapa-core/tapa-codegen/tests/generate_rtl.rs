@@ -1112,11 +1112,7 @@ fn floorplanned_stream_state(
     reason = "fixture includes the complete placement and typed route contract"
 )]
 fn distributed_control_state() -> TopologyWithRtl {
-    use std::collections::BTreeMap;
-    use tapa_ir::{
-        global_controller_instance_name, local_controller_instance_name, ControlChannel,
-        FloorplanResult, PipelineRoute, PipelineScheme, RoutedChannel,
-    };
+    use tapa_ir::{local_controller_instance_name, Coor, PipelineScheme};
 
     let top = task("top", "upper", |task| {
         task["ports"] = serde_json::json!([
@@ -1178,60 +1174,23 @@ fn distributed_control_state() -> TopologyWithRtl {
         .attach_module("daemon", parse_module(&handshake_module_src("daemon")))
         .unwrap();
 
-    let worker = "worker#0";
-    let daemon = "daemon#0";
-    let forward = vec![(0, 0), (1, 0)];
-    let reverse = vec![(1, 0), (0, 0)];
-    state.floorplan = Some(FloorplanResult {
-        device: "u280".to_string(),
-        grid: (2, 1),
-        regions: BTreeMap::from([
-            (
-                global_controller_instance_name().to_string(),
-                tapa_ir::Coor::slot(0, 0),
-            ),
-            (worker.to_string(), tapa_ir::Coor::slot(1, 0)),
-            (
-                local_controller_instance_name(worker),
-                tapa_ir::Coor::slot(1, 0),
-            ),
-            (daemon.to_string(), tapa_ir::Coor::slot(0, 0)),
-            (
-                local_controller_instance_name(daemon),
-                tapa_ir::Coor::slot(0, 0),
-            ),
-        ]),
-        routes: vec![
-            PipelineRoute {
-                channel: RoutedChannel::Control {
-                    instance: worker.to_string(),
-                    channel: ControlChannel::Launch,
-                },
-                route: forward.clone(),
-                scheme: PipelineScheme::Double,
-                reg_regions: vec![(0, 0)],
-            },
-            PipelineRoute {
-                channel: RoutedChannel::Control {
-                    instance: worker.to_string(),
-                    channel: ControlChannel::Reset,
-                },
-                route: forward,
-                scheme: PipelineScheme::Double,
-                reg_regions: vec![(0, 0)],
-            },
-            PipelineRoute {
-                channel: RoutedChannel::Control {
-                    instance: worker.to_string(),
-                    channel: ControlChannel::Completion,
-                },
-                route: reverse,
-                scheme: PipelineScheme::Double,
-                reg_regions: vec![(1, 0), (0, 0)],
-            },
-        ],
-        slot_usage: BTreeMap::new(),
-    });
+    let mut plan = common::control_floorplan(
+        [(0, 0), (1, 0)],
+        PipelineScheme::Double,
+        &[("worker#0", true)],
+    );
+    // The return path takes one more register than Launch and Reset.
+    plan.routes
+        .last_mut()
+        .unwrap()
+        .reg_regions
+        .insert(0, (1, 0));
+    let central = Coor::slot(0, 0);
+    plan.regions.extend([
+        ("daemon#0".into(), central),
+        (local_controller_instance_name("daemon#0"), central),
+    ]);
+    state.floorplan = Some(plan);
     state
 }
 
@@ -1478,43 +1437,15 @@ fn test_generate_rtl_rejects_control_scalar_width_mismatch_without_mutation() {
 
 #[test]
 fn test_generate_rtl_control_launch_packs_direct_mmap_offset() {
-    use tapa_ir::{
-        global_controller_instance_name, local_controller_instance_name, ControlChannel,
-        PipelineRoute, PipelineScheme, RoutedChannel,
-    };
-
     let mut state = direct_axi_state(Some(direct_axi_routes()));
     let floorplan = state.floorplan.as_mut().unwrap();
-    floorplan.regions.extend([
-        (
-            global_controller_instance_name().to_string(),
-            tapa_ir::Coor::slot(1, 0),
-        ),
-        (
-            local_controller_instance_name("reader#0"),
-            tapa_ir::Coor::slot(0, 0),
-        ),
-    ]);
-    for channel in [ControlChannel::Launch, ControlChannel::Reset] {
-        floorplan.routes.push(PipelineRoute {
-            channel: RoutedChannel::Control {
-                instance: "reader#0".to_string(),
-                channel,
-            },
-            route: vec![(1, 0), (0, 0)],
-            scheme: PipelineScheme::Single,
-            reg_regions: Vec::new(),
-        });
-    }
-    floorplan.routes.push(PipelineRoute {
-        channel: RoutedChannel::Control {
-            instance: "reader#0".to_string(),
-            channel: ControlChannel::Completion,
-        },
-        route: vec![(0, 0), (1, 0)],
-        scheme: PipelineScheme::Single,
-        reg_regions: Vec::new(),
-    });
+    let control = common::control_floorplan(
+        [(1, 0), (0, 0)],
+        tapa_ir::PipelineScheme::Single,
+        &[("reader#0", true)],
+    );
+    floorplan.regions.extend(control.regions);
+    floorplan.routes.extend(control.routes);
 
     let manifest = generate_manifest(&mut state);
     let top = rtl_file(&manifest, "top.v");
@@ -2654,16 +2585,10 @@ const ASYNC_COPY_MODULE_SRC: &str = "module copy(\n\
      assign mem_write_resp_s_read = 1'b0;\n\
      endmodule";
 
-#[allow(
-    clippy::too_many_lines,
-    reason = "fixture covers bridge wiring plus the complete typed floorplan contract"
-)]
 fn async_mmap_state(floorplanned: bool, port: &str) -> TopologyWithRtl {
-    use std::collections::BTreeMap;
     use tapa_ir::{
-        async_mmap_bridge_instance_name, global_controller_instance_name,
-        local_controller_instance_name, AxiChannel, AxiEndpoint, ControlChannel, FloorplanResult,
-        MemoryBank, PipelineRoute, PipelineScheme, RoutedChannel,
+        async_mmap_bridge_instance_name, AxiChannel, AxiEndpoint, Coor, MemoryBank, PipelineRoute,
+        PipelineScheme, RoutedChannel,
     };
 
     let top = task("top", "upper", |t| {
@@ -2693,67 +2618,30 @@ fn async_mmap_state(floorplanned: bool, port: &str) -> TopologyWithRtl {
             top_port: "chan[0]".to_string(),
         };
         let bank = MemoryBank::Hbm { index: 0 };
-        let mut routes = [AxiChannel::ReadAddress, AxiChannel::ReadData]
-            .into_iter()
-            .map(|channel| {
-                let outgoing = channel == AxiChannel::ReadAddress;
-                PipelineRoute {
-                    channel: RoutedChannel::Axi {
-                        endpoint: endpoint.clone(),
-                        bank,
-                        channel,
-                    },
-                    route: if outgoing {
-                        vec![(0, 0), (1, 0)]
-                    } else {
-                        vec![(1, 0), (0, 0)]
-                    },
-                    scheme: PipelineScheme::Single,
-                    reg_regions: Vec::new(),
-                }
-            })
-            .collect::<Vec<_>>();
-        for channel in [ControlChannel::Launch, ControlChannel::Reset] {
-            routes.push(PipelineRoute {
-                channel: RoutedChannel::Control {
-                    instance: endpoint.instance.clone(),
+        let mut plan = common::control_floorplan(
+            [(1, 0), (0, 0)],
+            PipelineScheme::Single,
+            &[(&endpoint.instance, true)],
+        );
+        plan.regions
+            .insert(async_mmap_bridge_instance_name("chan[0]"), Coor::slot(0, 0));
+        let data_routes =
+            [AxiChannel::ReadAddress, AxiChannel::ReadData].map(|channel| PipelineRoute {
+                channel: RoutedChannel::Axi {
+                    endpoint: endpoint.clone(),
+                    bank,
                     channel,
                 },
-                route: vec![(1, 0), (0, 0)],
+                route: if channel == AxiChannel::ReadAddress {
+                    vec![(0, 0), (1, 0)]
+                } else {
+                    vec![(1, 0), (0, 0)]
+                },
                 scheme: PipelineScheme::Single,
                 reg_regions: Vec::new(),
             });
-        }
-        routes.push(PipelineRoute {
-            channel: RoutedChannel::Control {
-                instance: endpoint.instance.clone(),
-                channel: ControlChannel::Completion,
-            },
-            route: vec![(0, 0), (1, 0)],
-            scheme: PipelineScheme::Single,
-            reg_regions: Vec::new(),
-        });
-        state.floorplan = Some(FloorplanResult {
-            device: "u280".to_string(),
-            grid: (2, 1),
-            regions: BTreeMap::from([
-                (endpoint.instance.clone(), tapa_ir::Coor::slot(0, 0)),
-                (
-                    async_mmap_bridge_instance_name("chan[0]"),
-                    tapa_ir::Coor::slot(0, 0),
-                ),
-                (
-                    global_controller_instance_name().to_string(),
-                    tapa_ir::Coor::slot(1, 0),
-                ),
-                (
-                    local_controller_instance_name(&endpoint.instance),
-                    tapa_ir::Coor::slot(0, 0),
-                ),
-            ]),
-            routes,
-            slot_usage: BTreeMap::new(),
-        });
+        plan.routes.splice(0..0, data_routes);
+        state.floorplan = Some(plan);
     }
     state
 }
