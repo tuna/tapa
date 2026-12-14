@@ -26,7 +26,7 @@ struct FloorGraphBuilder<'g> {
     ports: PortDeclarations<'g>,
     vertices: Vec<Vertex>,
     index: HashMap<String, usize>,
-    task_endpoints: HashMap<(&'g str, usize), usize>,
+    task_vertices: HashMap<&'g str, std::ops::Range<usize>>,
     placement_edges: BTreeMap<(usize, usize), PlacementEdge>,
     co_located: Vec<CoLocatedInstance>,
 }
@@ -50,7 +50,7 @@ pub(super) fn build_with_scopes(
         ports: PortDeclarations::of_tasks(&flat.tasks),
         vertices: Vec::new(),
         index: HashMap::new(),
-        task_endpoints: HashMap::new(),
+        task_vertices: HashMap::new(),
         placement_edges: BTreeMap::new(),
         co_located: Vec::new(),
     };
@@ -62,7 +62,7 @@ pub(super) fn build_with_scopes(
         .filter(|b| b.argument.cat.is_mmap_like())
         .map(|binding| {
             let (def, index, _) = binding.invocation;
-            let id = builder.task_endpoints[&(def, index)];
+            let id = builder.task_vertices[def].start + index;
             (id, &builder.vertices[id], binding)
         });
     let interfaces = matched_memory_interfaces(bindings, memory)?;
@@ -106,38 +106,36 @@ pub(super) fn build_with_scopes(
 impl FloorGraphBuilder<'_> {
     /// Insert one placement vertex per task instance.
     ///
-    /// Also records the `(definition, instance index)` → vertex endpoint map
-    /// used by the FIFO and memory passes. Task vertices form the prefix
-    /// in graph order, before any terminals or controllers.
+    /// Invocations of the same definition occupy one contiguous range.
+    /// Terminal and controller vertices follow this task prefix.
     fn add_task_vertices(&mut self) -> Result<(), GraphError> {
-        for (def_name, index, instance) in self.top.invocations() {
-            let def = self
+        for (definition, calls) in self.top.tasks.iter().filter(|(_, calls)| !calls.is_empty()) {
+            let task = self
                 .flat
                 .tasks
-                .get(def_name)
-                .ok_or_else(|| GraphError::MissingTaskDef(def_name.to_owned()))?;
-            // One policy for a missing annotation, everywhere: no area means
-            // no resources. `synth: ignore` tasks (custom RTL) never get an
-            // HLS estimate, and refusing to plan them would be worse than
-            // planning them as weightless. A value that is present but not a
-            // count is rejected when the graph is parsed, not here.
-            let area = def.self_area.unwrap_or_default();
-            let vertex_index = self.vertices.len();
-            let name = instance.canonical_name(def_name, index).into_owned();
-            // Duplicate canonical names silently collapse onto one key in
-            // the published `regions` map; always reject them, with or
-            // without distributed control.
-            if self.index.insert(name.clone(), vertex_index).is_some() {
-                return Err(GraphError::DuplicateCanonicalName(name));
+                .get(definition)
+                .ok_or_else(|| GraphError::MissingTaskDef(definition.clone()))?;
+            let start = self.vertices.len();
+            self.task_vertices
+                .insert(definition, start..start + calls.len());
+            for (index, instance) in calls.iter().enumerate() {
+                let name = instance.canonical_name(definition, index).into_owned();
+                if self
+                    .index
+                    .insert(name.clone(), self.vertices.len())
+                    .is_some()
+                {
+                    return Err(GraphError::DuplicateCanonicalName(name));
+                }
+                self.vertices.push(Vertex {
+                    name,
+                    // Custom RTL without an HLS estimate is weightless.
+                    area: task.self_area.unwrap_or_default(),
+                    required_tag: None,
+                    materialize: true,
+                    nmus: 0,
+                });
             }
-            self.task_endpoints.insert((def_name, index), vertex_index);
-            self.vertices.push(Vertex {
-                name,
-                area,
-                required_tag: None,
-                materialize: true,
-                nmus: 0,
-            });
         }
         Ok(())
     }
@@ -182,9 +180,9 @@ impl FloorGraphBuilder<'_> {
             let vertex = |role, end: Option<FifoEndpoint<'_>>| {
                 let Some(end) = end else { return Ok(None) };
                 let key = end.reference;
-                self.task_endpoints
-                    .get(&(key.0.as_str(), key.1 as usize))
-                    .copied()
+                self.task_vertices
+                    .get(key.0.as_str())
+                    .and_then(|range| range.clone().nth(key.1 as usize))
                     .map(Some)
                     .ok_or_else(|| GraphError::DanglingFifoEndpoint {
                         fifo: fifo_name.to_owned(),

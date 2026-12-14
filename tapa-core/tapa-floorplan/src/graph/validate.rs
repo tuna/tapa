@@ -269,29 +269,62 @@ pub(super) fn matched_memory_interfaces<'a, 'g>(
     bindings: impl Iterator<Item = (usize, &'g Vertex, PortBinding<'g>)>,
     memory: &'a [MemoryInterface],
 ) -> Result<Vec<(&'a MemoryInterface, ExpectedMemoryEndpoint)>, GraphError> {
-    let expected = expected_memory_interfaces(bindings)?;
+    let mut expected = Vec::new();
+    for (task_vertex, vertex, binding) in bindings {
+        let top = top_memory_port(&vertex.name, binding)?;
+        let child_category = binding.argument.cat;
+        let owner = ExpectedMemoryEndpoint {
+            task_vertex,
+            child_category,
+        };
+        expected.push((vertex.name.as_str(), binding.port_name, top, owner));
+    }
+    // A stable grouping retains declaration order for the diagnostic.
+    // Only a shared memory needs a printable list of users.
+    expected.sort_by_key(|&(_, _, top, _)| top);
+    if let Some(shared) = expected
+        .chunk_by(|a, b| a.2 == b.2)
+        .find(|group| group.len() > 1)
+    {
+        let users = shared
+            .iter()
+            .map(|(instance, port, ..)| format!("{instance}.{port}"))
+            .collect::<Vec<_>>();
+        return Err(GraphError::UnsupportedMemoryInterface {
+            port: shared[0].2.to_owned(),
+            detail: format!("shared by {} child endpoints", users.join(", ")),
+        });
+    }
+    // Restore AxiEndpoint order before checking and materializing nets.
+    expected.sort_unstable_by_key(|&(instance, port, top, _)| (instance, port, top));
     let mut provided = BTreeMap::new();
     for interface in memory {
-        let endpoint = &interface.endpoint;
-        if provided.insert(endpoint, interface).is_some() {
+        let AxiEndpoint {
+            instance,
+            port,
+            top_port,
+        } = &interface.endpoint;
+        let key = (instance.as_str(), port.as_str(), top_port.as_str());
+        if provided.insert(key, interface).is_some() {
             return Err(GraphError::DuplicateMemoryInterface {
-                instance: endpoint.instance.clone(),
-                port: endpoint.port.clone(),
+                instance: instance.clone(),
+                port: port.clone(),
             });
         }
     }
     let mut matched = Vec::with_capacity(expected.len());
-    for (endpoint, binding) in expected {
-        let Some(interface) = provided.remove(&endpoint) else {
+    for (instance, port, top_port, binding) in expected {
+        let Some(interface) = provided.remove(&(instance, port, top_port)) else {
             return Err(GraphError::MissingMemoryInterface {
-                instance: endpoint.instance,
-                port: endpoint.port,
-                top_port: endpoint.top_port,
+                instance: instance.to_owned(),
+                port: port.to_owned(),
+                top_port: top_port.to_owned(),
             });
         };
         matched.push((interface, binding));
     }
-    if let Some(endpoint) = provided.into_keys().next() {
+    if let Some(interface) = provided.into_values().next() {
+        let endpoint = &interface.endpoint;
         return Err(GraphError::UnknownMemoryInterface {
             instance: endpoint.instance.clone(),
             port: endpoint.port.clone(),
@@ -304,78 +337,48 @@ pub(super) fn matched_memory_interfaces<'a, 'g>(
     Ok(matched)
 }
 
-fn expected_memory_interfaces<'g>(
-    bindings: impl Iterator<Item = (usize, &'g Vertex, PortBinding<'g>)>,
-) -> Result<BTreeMap<AxiEndpoint, ExpectedMemoryEndpoint>, GraphError> {
-    let mut expected = BTreeMap::new();
-    let mut top_port_users = BTreeMap::<&str, Vec<String>>::new();
-
-    for (task_vertex, vertex, binding) in bindings {
-        let argument = binding.argument;
-        let instance_name = &vertex.name;
-        let child_port = binding.port_name;
-        let unsupported = |detail| GraphError::UnsupportedMemoryInterface {
-            port: argument.name().unwrap_or(child_port).to_owned(),
-            detail,
-        };
-        let Some(parent_port) = argument.name() else {
-            return Err(unsupported(format!(
-                "child endpoint `{instance_name}.{child_port}` binds a constant, \
+fn top_memory_port<'g>(
+    instance_name: &str,
+    binding: PortBinding<'g>,
+) -> Result<&'g str, GraphError> {
+    let argument = binding.argument;
+    let child_port = binding.port_name;
+    let unsupported = |detail| GraphError::UnsupportedMemoryInterface {
+        port: argument.name().unwrap_or(child_port).to_owned(),
+        detail,
+    };
+    let Some(parent_port) = argument.name() else {
+        return Err(unsupported(format!(
+            "child endpoint `{instance_name}.{child_port}` binds a constant, \
                  not a top-level mmap"
-            )));
-        };
-        let child = binding.port.ok_or_else(|| {
-            unsupported(format!(
-                "child endpoint `{instance_name}.{child_port}` has no port metadata"
-            ))
-        })?;
-        let parent = binding
-            .parent_port
-            .ok_or_else(|| unsupported("top-level mmap port metadata is missing".to_owned()))?;
-        if child.cat != argument.cat || parent.cat != tapa_ir::ArgCategory::Mmap {
-            return Err(unsupported(format!(
+        )));
+    };
+    let child = binding.port.ok_or_else(|| {
+        unsupported(format!(
+            "child endpoint `{instance_name}.{child_port}` has no port metadata"
+        ))
+    })?;
+    let parent = binding
+        .parent_port
+        .ok_or_else(|| unsupported("top-level mmap port metadata is missing".to_owned()))?;
+    if child.cat != argument.cat || parent.cat != tapa_ir::ArgCategory::Mmap {
+        return Err(unsupported(format!(
                 "child binding category `{}` must match child metadata `{}` and connect to a plain top mmap",
                 argument.cat.as_str(),
                 child.cat.as_str(),
             )));
-        }
-        if child.chan_count.is_some()
-            || child.chan_size.is_some()
-            || parent.chan_count.is_some()
-            || parent.chan_size.is_some()
-        {
-            return Err(unsupported(
-                "hierarchical mmap channels are not modeled".to_owned(),
-            ));
-        }
-
-        top_port_users
-            .entry(parent_port)
-            .or_default()
-            .push(format!("{instance_name}.{child_port}"));
-        expected.insert(
-            AxiEndpoint {
-                instance: instance_name.clone(),
-                port: child_port.to_owned(),
-                top_port: parent_port.to_owned(),
-            },
-            ExpectedMemoryEndpoint {
-                task_vertex,
-                child_category: child.cat,
-            },
-        );
     }
-
-    if let Some((top_port, users)) = top_port_users
-        .into_iter()
-        .find(|(_, users)| users.len() > 1)
+    if child.chan_count.is_some()
+        || child.chan_size.is_some()
+        || parent.chan_count.is_some()
+        || parent.chan_size.is_some()
     {
-        return Err(GraphError::UnsupportedMemoryInterface {
-            port: top_port.to_owned(),
-            detail: format!("shared by {} child endpoints", users.join(", ")),
-        });
+        return Err(unsupported(
+            "hierarchical mmap channels are not modeled".to_owned(),
+        ));
     }
-    Ok(expected)
+
+    Ok(parent_port)
 }
 
 #[cfg(test)]
