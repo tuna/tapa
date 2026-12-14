@@ -16,7 +16,7 @@ use super::instance::{child_mmaps, ChildInstance, StreamSource};
 use crate::error::CodegenError;
 use crate::instance_signals::InstanceSignals;
 use crate::passes::fifos::fifo_base;
-use crate::passes::{add_wire, passthrough, ControlSource, DirectAxiPipelinePlan, TaskControl};
+use crate::passes::{add_wire, passthrough, AxiPipeline, ControlSource, TaskControl};
 use crate::program;
 use crate::rtl_state::MMapConnection;
 use crate::state::{Interfaces, ModulePorts};
@@ -28,7 +28,7 @@ pub fn connect(
     connections: &BTreeMap<String, MMapConnection>,
     parent: Option<&mut MutableModule>,
     control: &mut TaskControl,
-    pipelines: Option<&DirectAxiPipelinePlan>,
+    pipelines: &[AxiPipeline<'_>],
     rings: &[tapa_ir::Ring],
 ) -> Result<(), CodegenError> {
     let graph = interfaces.state.data_design();

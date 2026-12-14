@@ -27,7 +27,7 @@ use tapa_rtl::signal::{Signal, SignalKind::Wire};
 use tapa_rtl::BuilderError::{DuplicatePort, DuplicateSignal};
 use tapa_rtl::{BuilderError, VerilogModule};
 
-use self::axi_pipeline::DirectAxiPipelinePlan;
+use self::axi_pipeline::AxiPipeline;
 use self::distributed_control::DistributedControlPlan;
 use crate::error::CodegenError;
 use crate::instance_signals::InstanceSignals;
@@ -178,13 +178,13 @@ pub fn instrument_task(
     for conn in connections.values() {
         m_axi::validate_mmap_connection(conn)?;
     }
+    let catalog;
     let pipelines = match interfaces.floorplan {
-        Some(floorplan) if top => Some(DirectAxiPipelinePlan::from_floorplan(
-            interfaces.catalog_direct_interfaces(name, connections)?,
-            floorplan,
-            &wires.axi,
-        )?),
-        _ => None,
+        Some(floorplan) if top => {
+            catalog = interfaces.catalog_direct_interfaces(name, connections)?;
+            AxiPipeline::plan(&catalog, floorplan, &wires.axi)?
+        }
+        _ => Vec::new(),
     };
     let (distributed, rings) = if top {
         (
@@ -227,7 +227,7 @@ pub fn instrument_task(
         connections,
         parent.as_mut(),
         &mut control,
-        pipelines.as_ref(),
+        &pipelines,
         &rings,
     )?;
     let ring_channels = fifos::instantiate_fifos(interfaces, parent.as_mut(), name)?;
@@ -236,8 +236,8 @@ pub fn instrument_task(
     rings::instantiate_rings(task, &rings, controls, parent.as_mut(), &ring_channels)?;
     m_axi::add_m_axi_and_crossbars(parent.as_mut(), artifacts, connections, source)?;
     if let Some(module) = &mut parent {
-        if let Some(plan) = pipelines {
-            plan.instantiate(module)?;
+        for pipeline in pipelines {
+            pipeline.instantiate(module)?;
         }
         if let TaskControl::Distributed(plan) = &control {
             plan.instantiate_global(module, &rings);

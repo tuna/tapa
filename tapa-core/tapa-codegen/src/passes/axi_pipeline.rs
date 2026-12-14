@@ -1,12 +1,13 @@
 //! Direct M-AXI channel pipeline validation and RTL generation.
 
 use std::collections::BTreeMap;
+use std::fmt;
 
 use tapa_ir::{
     axi_pipeline_instance_name, AxiChannel, AxiEndpoint, FloorplanResult, MemoryBank,
     PipelineRoute, RoutedChannel,
 };
-use tapa_protocol::{AxiChannelInfo, HANDSHAKE_CLK, HANDSHAKE_RST};
+use tapa_protocol::{HANDSHAKE_CLK, HANDSHAKE_RST};
 use tapa_rtl::builder::{Expr, ModuleInstance, ParamArg, PortArg};
 use tapa_rtl::module::sanitize_identifier_name;
 
@@ -18,38 +19,31 @@ use tapa_rtl::mutation::MutableModule;
 
 type ChannelRoutes<'a> = BTreeMap<AxiChannel, (MemoryBank, &'a PipelineRoute)>;
 
+/// One direct M-AXI crossing. A co-located endpoint needs no pipeline.
+/// Each crossing has one route per enabled channel, including for an
+/// async bridge with only a read or a write direction.
 #[derive(Debug)]
-struct RoutedEndpoint {
-    interface: DirectMmapInterface,
+pub(super) struct AxiPipeline<'a> {
+    interface: &'a DirectMmapInterface,
     child_prefix: String,
     body_levels: Vec<(AxiChannel, u32)>,
 }
 
-/// Validated direct M-AXI routes for one generated top module.
-///
-/// An endpoint is absent when it is co-located with its external memory bank.
-/// A present endpoint contains exactly one route for every enabled typed AXI
-/// channel; read-only and write-only async bridges prune the other group.
-#[derive(Debug)]
-pub struct DirectAxiPipelinePlan {
-    routed: Vec<RoutedEndpoint>,
-}
-
-impl DirectAxiPipelinePlan {
-    pub(super) fn from_floorplan(
-        interfaces: Vec<DirectMmapInterface>,
+impl<'a> AxiPipeline<'a> {
+    pub(super) fn plan(
+        interfaces: &'a [DirectMmapInterface],
         floorplan: &FloorplanResult,
         wire_prefix: &str,
-    ) -> Result<Self, CodegenError> {
+    ) -> Result<Vec<Self>, CodegenError> {
         let mut expected = BTreeMap::new();
         for interface in interfaces {
-            if let Some((duplicate, _)) = expected.insert(
-                interface.endpoint.clone(),
-                (interface, ChannelRoutes::new()),
-            ) {
+            if expected
+                .insert(&interface.endpoint, (interface, ChannelRoutes::new()))
+                .is_some()
+            {
                 return Err(invalid_floorplan(format!(
-                    "direct M-AXI endpoint {} is cataloged more than once",
-                    display_endpoint(&duplicate.endpoint),
+                    "{} is cataloged more than once",
+                    display_endpoint(&interface.endpoint),
                 )));
             }
         }
@@ -63,23 +57,18 @@ impl DirectAxiPipelinePlan {
             else {
                 continue;
             };
+            let name = display_endpoint(endpoint);
             let Some((interface, routes)) = expected.get_mut(endpoint) else {
-                return Err(invalid_floorplan(format!(
-                    "AXI route names unknown direct M-AXI endpoint {}",
-                    display_endpoint(endpoint),
-                )));
+                return Err(invalid_floorplan(format!("AXI route names unknown {name}")));
             };
             if interface.channel_widths.physical_width(*channel) == 0 {
                 return Err(invalid_floorplan(format!(
-                    "direct M-AXI endpoint {} has a route for disabled {channel:?} channel",
-                    display_endpoint(endpoint),
+                    "{name} has a route for disabled {channel:?} channel"
                 )));
             }
             if routes.insert(*channel, (*bank, route)).is_some() {
                 return Err(invalid_floorplan(format!(
-                    "direct M-AXI endpoint {} has more than one {:?} route",
-                    display_endpoint(endpoint),
-                    channel,
+                    "{name} has more than one {channel:?} route"
                 )));
             }
         }
@@ -87,7 +76,7 @@ impl DirectAxiPipelinePlan {
         // Preserve endpoint order for emission and channel order within each endpoint.
         let mut routed = Vec::new();
         for (endpoint, (interface, channel_routes)) in expected {
-            let child_slot = endpoint_slot(&endpoint, floorplan)?;
+            let child_slot = endpoint_slot(endpoint, floorplan)?;
             if channel_routes.is_empty() {
                 continue;
             }
@@ -100,17 +89,16 @@ impl DirectAxiPipelinePlan {
             if !missing.is_empty() {
                 let missing = missing.join(", ");
                 return Err(invalid_floorplan(format!(
-                    "direct M-AXI endpoint {} has a partial AXI route set; missing {missing}",
-                    display_endpoint(&endpoint),
+                    "{} has a partial AXI route set; missing {missing}",
+                    display_endpoint(endpoint),
                 )));
             }
 
             let mut common_bank = None;
-            let mut body_levels = Vec::new();
-            for (channel, _) in interface.channel_widths.enabled_channels() {
-                let (bank, route) = channel_routes[&channel];
+            let mut body_levels = Vec::with_capacity(channel_routes.len());
+            for (channel, (bank, route)) in channel_routes {
                 validate_channel_route(
-                    &endpoint,
+                    endpoint,
                     channel,
                     bank,
                     &route.route,
@@ -118,14 +106,11 @@ impl DirectAxiPipelinePlan {
                     &mut common_bank,
                 )?;
                 let body_level = super::handshake_level(route, AXI_PIPELINE_DEPTH, || {
-                    format!(
-                        "direct M-AXI endpoint {} {channel:?}",
-                        display_endpoint(&endpoint)
-                    )
+                    format!("{} {channel:?}", display_endpoint(endpoint))
                 })?;
                 body_levels.push((channel, body_level));
             }
-            routed.push(RoutedEndpoint {
+            routed.push(Self {
                 child_prefix: format!(
                     "{wire_prefix}{}_child",
                     sanitize_identifier_name(&endpoint.top_port)
@@ -134,46 +119,92 @@ impl DirectAxiPipelinePlan {
                 body_levels,
             });
         }
-        Ok(Self { routed })
+        Ok(routed)
     }
 
     /// The direct catalog maps each top port to exactly one child interface.
-    pub(super) fn child_wire_prefixes(&self) -> impl Iterator<Item = (&str, &str)> {
-        self.routed.iter().map(|route| {
-            (
-                route.interface.endpoint.top_port.as_str(),
-                route.child_prefix.as_str(),
-            )
-        })
+    pub(super) fn child_wire(&self) -> (&str, &str) {
+        (&self.interface.endpoint.top_port, &self.child_prefix)
     }
 
     pub(super) fn instantiate(&self, module: &mut MutableModule) -> Result<(), CodegenError> {
-        for routed in &self.routed {
-            let interface = &routed.interface;
-            let child_prefix = &routed.child_prefix;
-            let top_prefix = super::m_axi::wire_prefix(&interface.endpoint.top_port);
-
-            for &(channel, body_level) in &routed.body_levels {
-                let info = super::m_axi::channel_info(channel);
-                for port in info.compact_ports() {
-                    let suffix = port.suffix;
-                    let width = port.width(
-                        interface.data_width,
-                        interface.addr_width,
-                        interface.id_width,
-                    );
-                    add_wire(module, format!("{child_prefix}{suffix}"), width);
-                }
-                module.add_instance(build_channel_instance(
-                    interface,
-                    channel,
-                    info,
-                    body_level,
-                    child_prefix,
-                    &top_prefix,
-                )?);
-            }
+        let top = super::m_axi::wire_prefix(&self.interface.endpoint.top_port);
+        for &(channel, level) in &self.body_levels {
+            self.add_channel(module, &top, channel, level)?;
         }
+        Ok(())
+    }
+
+    fn add_channel(
+        &self,
+        module: &mut MutableModule,
+        top_prefix: &str,
+        channel: AxiChannel,
+        body_level: u32,
+    ) -> Result<(), CodegenError> {
+        let interface = self.interface;
+        let child_prefix = self.child_prefix.as_str();
+        let info = super::m_axi::channel_info(channel);
+        // Declare child wires and pack the two buses in a single protocol order.
+        let mut payload_width = 0_u64;
+        let mut child = Vec::new();
+        let mut top = Vec::new();
+        for pin in info.compact_ports() {
+            let width = pin.width(
+                interface.data_width,
+                interface.addr_width,
+                interface.id_width,
+            );
+            let suffix = pin.suffix;
+            let wire = format!("{child_prefix}{suffix}");
+            if suffix != info.valid && suffix != info.ready {
+                child.push(Expr::ident(&wire));
+                top.push(Expr::ident(format!("{top_prefix}{suffix}")));
+                payload_width += u64::from(width);
+            }
+            add_wire(module, wire, width);
+        }
+        let name = display_endpoint(&interface.endpoint);
+        let width = interface.channel_widths.physical_width(channel);
+        let expected_width = width.checked_sub(2).ok_or_else(|| {
+            invalid_floorplan(format!(
+                "{name} {channel:?} width does not include VALID and READY"
+            ))
+        })?;
+        if payload_width != u64::from(expected_width) || payload_width == 0 {
+            return Err(invalid_floorplan(format!(
+                "{name} {channel:?} payload width is {payload_width}, expected {expected_width}"
+            )));
+        }
+
+        let (source_prefix, destination_prefix, din, dout) = if channel.flows_to_memory() {
+            (child_prefix, top_prefix, child, top)
+        } else {
+            (top_prefix, child_prefix, top, child)
+        };
+        module.add_instance(
+            ModuleInstance::new(
+                "tapa_hs_pipeline",
+                axi_pipeline_instance_name(&interface.endpoint, channel),
+            )
+            .with_params(vec![
+                ParamArg::int("DATA_WIDTH", payload_width),
+                ParamArg::int("DEPTH", AXI_PIPELINE_DEPTH),
+                ParamArg::int("BODY_LEVEL", body_level),
+            ])
+            .with_ports(vec![
+                PortArg::signal("clk", HANDSHAKE_CLK),
+                PortArg::signal("reset", HANDSHAKE_RST),
+                PortArg::signal("if_full_n", format!("{source_prefix}{}", info.ready)),
+                PortArg::new("if_write_ce", Expr::lit("1'b1")),
+                PortArg::signal("if_write", format!("{source_prefix}{}", info.valid)),
+                PortArg::new("if_din", Expr::concat(din)),
+                PortArg::signal("if_empty_n", format!("{destination_prefix}{}", info.valid)),
+                PortArg::new("if_read_ce", Expr::lit("1'b1")),
+                PortArg::signal("if_read", format!("{destination_prefix}{}", info.ready)),
+                PortArg::new("if_dout", Expr::concat(dout)),
+            ]),
+        );
         Ok(())
     }
 }
@@ -182,16 +213,14 @@ fn endpoint_slot(
     endpoint: &AxiEndpoint,
     floorplan: &FloorplanResult,
 ) -> Result<Slot, CodegenError> {
-    let child_region = floorplan.regions.get(&endpoint.instance).ok_or_else(|| {
-        invalid_floorplan(format!(
-            "direct M-AXI endpoint {} has no instance placement",
-            display_endpoint(endpoint),
-        ))
-    })?;
+    let name = display_endpoint(endpoint);
+    let child_region = floorplan
+        .regions
+        .get(&endpoint.instance)
+        .ok_or_else(|| invalid_floorplan(format!("{name} has no instance placement")))?;
     child_region.atomic_slot().ok_or_else(|| {
         invalid_floorplan(format!(
-            "direct M-AXI endpoint {} has non-atomic instance placement `{child_region}`",
-            display_endpoint(endpoint),
+            "{name} has non-atomic instance placement `{child_region}`"
         ))
     })
 }
@@ -204,27 +233,26 @@ fn validate_channel_route(
     child_slot: Slot,
     common_bank: &mut Option<(MemoryBank, Slot)>,
 ) -> Result<(), CodegenError> {
-    let (source, destination) = route_endpoints(path, || {
-        format!(
-            "direct M-AXI endpoint {} {channel:?}",
-            display_endpoint(endpoint)
-        )
-    })?;
+    let name = display_endpoint(endpoint);
+    let describe = || format!("{name} {channel:?}");
+    let (source, destination) = route_endpoints(path, describe)?;
     let (child_end, bank_slot, position) = if channel.flows_to_memory() {
         (source, destination, "start")
     } else {
         (destination, source, "end")
     };
     if child_end != child_slot {
-        return Err(invalid_route_direction(
-            endpoint, channel, position, child_end, child_slot,
-        ));
+        return Err(invalid_floorplan(format!(
+            "{} route must {position} at child slot {}, got {}",
+            describe(),
+            slot_tag(child_slot),
+            slot_tag(child_end),
+        )));
     }
     if bank_slot == child_slot {
         return Err(invalid_floorplan(format!(
-            "direct M-AXI endpoint {} {:?} has a route even though both endpoints are in {}",
-            display_endpoint(endpoint),
-            channel,
+            "{} has a route even though both endpoints are in {}",
+            describe(),
             slot_tag(child_slot),
         )));
     }
@@ -232,14 +260,12 @@ fn validate_channel_route(
     let (expected, expected_slot) = *common_bank.get_or_insert((bank, bank_slot));
     if expected != bank {
         return Err(invalid_floorplan(format!(
-            "direct M-AXI endpoint {} routes channels to both {expected} and {bank}",
-            display_endpoint(endpoint),
+            "{name} routes channels to both {expected} and {bank}"
         )));
     }
     if expected_slot != bank_slot {
         return Err(invalid_floorplan(format!(
-            "direct M-AXI endpoint {} routes channels to different bank-side slots ({}, {})",
-            display_endpoint(endpoint),
+            "{name} routes channels to different bank-side slots ({}, {})",
             slot_tag(expected_slot),
             slot_tag(bank_slot),
         )));
@@ -247,104 +273,14 @@ fn validate_channel_route(
     Ok(())
 }
 
-fn build_channel_instance(
-    interface: &DirectMmapInterface,
-    channel: AxiChannel,
-    info: &AxiChannelInfo,
-    body_level: u32,
-    child_prefix: &str,
-    top_prefix: &str,
-) -> Result<ModuleInstance, CodegenError> {
-    let payload_ports = || {
-        info.compact_ports()
-            .filter(|port| port.suffix != info.valid && port.suffix != info.ready)
-    };
-    let payload_width = payload_ports()
-        .map(|port| {
-            port.width(
-                interface.data_width,
-                interface.addr_width,
-                interface.id_width,
-            )
-        })
-        .map(u64::from)
-        .sum::<u64>();
-    let expected_width = interface
-        .channel_widths
-        .physical_width(channel)
-        .checked_sub(2)
-        .ok_or_else(|| {
-            invalid_floorplan(format!(
-                "direct M-AXI endpoint {} {:?} width does not include VALID and READY",
-                display_endpoint(&interface.endpoint),
-                channel,
-            ))
-        })?;
-    if payload_width != u64::from(expected_width) || payload_width == 0 {
-        return Err(invalid_floorplan(format!(
-            "direct M-AXI endpoint {} {:?} payload width is {payload_width}, expected {expected_width}",
-            display_endpoint(&interface.endpoint),
-            channel,
-        )));
-    }
-
-    let (source_prefix, destination_prefix) = if channel.flows_to_memory() {
-        (child_prefix, top_prefix)
-    } else {
-        (top_prefix, child_prefix)
-    };
-    let concat_payload = |prefix: &str| {
-        Expr::concat(
-            payload_ports()
-                .map(|port| Expr::ident(format!("{prefix}{}", port.suffix)))
-                .collect(),
+fn display_endpoint(endpoint: &AxiEndpoint) -> impl fmt::Display + '_ {
+    fmt::from_fn(move |f| {
+        write!(
+            f,
+            "direct M-AXI endpoint `{}.{}` (top port `{}`)",
+            endpoint.instance, endpoint.port, endpoint.top_port,
         )
-    };
-
-    Ok(ModuleInstance::new(
-        "tapa_hs_pipeline",
-        axi_pipeline_instance_name(&interface.endpoint, channel),
-    )
-    .with_params(vec![
-        ParamArg::int("DATA_WIDTH", payload_width),
-        ParamArg::int("DEPTH", AXI_PIPELINE_DEPTH),
-        ParamArg::int("BODY_LEVEL", body_level),
-    ])
-    .with_ports(vec![
-        PortArg::signal("clk", HANDSHAKE_CLK),
-        PortArg::signal("reset", HANDSHAKE_RST),
-        PortArg::signal("if_full_n", format!("{source_prefix}{}", info.ready)),
-        PortArg::new("if_write_ce", Expr::lit("1'b1")),
-        PortArg::signal("if_write", format!("{source_prefix}{}", info.valid)),
-        PortArg::new("if_din", concat_payload(source_prefix)),
-        PortArg::signal("if_empty_n", format!("{destination_prefix}{}", info.valid)),
-        PortArg::new("if_read_ce", Expr::lit("1'b1")),
-        PortArg::signal("if_read", format!("{destination_prefix}{}", info.ready)),
-        PortArg::new("if_dout", concat_payload(destination_prefix)),
-    ]))
-}
-
-fn display_endpoint(endpoint: &AxiEndpoint) -> String {
-    format!(
-        "`{}.{}` (top port `{}`)",
-        endpoint.instance, endpoint.port, endpoint.top_port,
-    )
-}
-
-fn invalid_route_direction(
-    endpoint: &AxiEndpoint,
-    channel: AxiChannel,
-    endpoint_name: &str,
-    actual: (u32, u32),
-    expected: (u32, u32),
-) -> CodegenError {
-    invalid_floorplan(format!(
-        "direct M-AXI endpoint {} {:?} route must {endpoint_name} at child slot {}, got {}",
-        display_endpoint(endpoint),
-        channel,
-        slot_tag(expected),
-        slot_tag(actual),
-    ))
+    })
 }
 
 #[cfg(test)]

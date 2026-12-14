@@ -16,9 +16,7 @@ use tapa_rtl::mutation::MutableModule;
 use crate::instance_signals::InstanceSignals;
 use crate::passes::async_mmap::{Bridge, MmapPins};
 use crate::passes::frames::frame_wire;
-use crate::passes::{
-    async_mmap, child_memory_interface, m_axi, passthrough, DirectAxiPipelinePlan,
-};
+use crate::passes::{async_mmap, child_memory_interface, m_axi, passthrough, AxiPipeline};
 use crate::rtl_state::MMapConnection;
 use crate::state::ModulePorts;
 
@@ -36,12 +34,9 @@ pub(super) struct ChildMmap<'a> {
 
 pub(super) fn child_mmaps<'a>(
     connections: &'a BTreeMap<String, MMapConnection>,
-    plan: Option<&DirectAxiPipelinePlan>,
+    plan: &[AxiPipeline<'_>],
 ) -> BTreeMap<&'a str, ChildMmaps<'a>> {
-    let pipelines: BTreeMap<_, _> = plan
-        .into_iter()
-        .flat_map(DirectAxiPipelinePlan::child_wire_prefixes)
-        .collect();
+    let pipelines: BTreeMap<_, _> = plan.iter().map(AxiPipeline::child_wire).collect();
     let mut children = BTreeMap::new();
     for (parent, conn) in connections {
         for (index, (slave, channel)) in conn.slaves().enumerate() {
