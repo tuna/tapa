@@ -162,19 +162,21 @@ class ProgramBuilder {
     const std::string plain_name;  // unqualified name
     const std::string fqn;
     std::string invalid_chain;  // first offending call context in any TU
-    bool hidden = false;
-    std::string entry_scope;  // namespace of wrapper or concrete body
+    std::string entry_scope;    // namespace of wrapper or concrete body
     // A concrete parameter expands one parameter of the primary template.
     Function* primary = nullptr;
     std::vector<unsigned> primary_params;
+    bool hidden = false;
     bool pattern = false;
+    bool selected = false;
     bool returns = false;
     const bool internal;
-    // Only a written target or a command-line mapping blocks inheritance.
-    bool explicit_target = false;
+    // A target is either the flow default, explicitly selected here, or
+    // inherited from the nearest AI Engine parent.
+    const Function* target_owner = nullptr;
     void SetTarget(SynthTarget requested) {
       target = requested;
-      explicit_target = true;
+      target_owner = this;
     }
 
     // Implicit specializations share the primary's annotations and body.
@@ -193,9 +195,7 @@ class ProgramBuilder {
       return false;
     }
 
-    // Discovery selects the declaration itself. A template wrapper
-    // belongs to the declaration containing the first selected invoke.
-    bool selected = false;
+    // A wrapper follows the declaration containing the first selected invoke.
     const Function* invoker = nullptr;
     const Function* EntryOwner() const { return primary ? invoker : this; }
     // Only calls that issue instances from the top belong to the physical

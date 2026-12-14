@@ -6,6 +6,8 @@
 #include <tuple>
 
 #include "clang/Basic/SourceManager.h"
+#include "llvm/ADT/STLExtras.h"
+#include "llvm/ADT/SmallPtrSet.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/Support/ErrorHandling.h"
 #include "llvm/Support/raw_ostream.h"
@@ -343,7 +345,7 @@ bool ProgramBuilder::ApplyTaskAnnotations() {
       }
     }
     const auto target = targets_.find(spec.Written());
-    if (!spec.explicit_target && target != targets_.end())
+    if (!spec.target_owner && target != targets_.end())
       spec.SetTarget(target->second.value);
     // An ignored task's body serves only as its software model.
     if (spec.target == SynthTarget::Ignore) spec.invokes.clear();
@@ -359,15 +361,14 @@ bool ProgramBuilder::PropagateAie(Function& top) {
   for (const Function& task : tasks_)
     if (!task.calls.empty() && task.target == SynthTarget::Aie)
       work.push(&task);
-  std::map<const Function*, const Function*> inherited_from;
   while (!work.empty()) {
     const auto& parent = *work.front();
     work.pop();
     for (const auto* edge : parent.calls) {
       auto& child = edge->callee;
-      if (child.explicit_target || child.target == SynthTarget::Aie) continue;
-      child.target = SynthTarget::Aie;
-      inherited_from.emplace(&child, &parent);
+      if (child.target_owner) continue;
+      child.target = parent.target;
+      child.target_owner = &parent;
       if (!child.calls.empty()) work.push(&child);
     }
   }
@@ -380,11 +381,11 @@ bool ProgramBuilder::PropagateAie(Function& top) {
       if (child.target != SynthTarget::Aie) pl_below = true;
       if (child.IsAieKernel() && !stream_closes_)
         stream_closes_ = std::make_unique<StreamCloses>();
-      if (task.target == SynthTarget::Aie) continue;
-      const auto parent = inherited_from.find(&child);
-      if (parent == inherited_from.end()) continue;
+      if (task.target == SynthTarget::Aie || !child.target_owner ||
+          child.target_owner == &child)
+        continue;
       Fail("task '" + child.name + "' inherits the AI Engine from '" +
-           parent->second->name + "' but is also invoked by the PL task '" +
+           child.target_owner->name + "' but is also invoked by the PL task '" +
            task.plain_name + "' at " + edge->loc +
            "; give it a target with [[tapa::target]] " +
            "or --target so it runs on one fabric");
@@ -419,57 +420,53 @@ bool ProgramBuilder::ResolveHierarchy(Function& top) {
     param.frame = frame.value;
   }
 
-  // A task's frame ports are known once all children have been visited.
-  // Use an explicit stack so task depth is independent of the C++ stack.
+  // A leaf declares frames. An upper can only forward them. Record
+  // those ports once their children have completed, in postorder.
+  llvm::SmallPtrSet<const Port*, 8> forwarded;
+  const auto framed = [&](const Port& port) {
+    return port.frame || IsFramesPort(port.kind) || forwarded.contains(&port);
+  };
   struct Cursor {
     Function& task;
     size_t next = 0;
   };
-  using FramePorts = std::set<unsigned>;
-  std::map<const Function*, std::optional<FramePorts>> frames;
+  std::vector<Cursor> stack;
+  llvm::SmallPtrSet<const Function*, 8> path;
+  const auto enter = [&](Function& task) {
+    if (task.level == TaskLevel::kLower || task.body) return true;
+    if (!path.insert(&task).second) {
+      Fail("task invocation cycle reaches '" + std::string(task.key) + "'");
+      return false;
+    }
+    stack.push_back({task});
+    return true;
+  };
   const auto visit = [&](Function& start, bool active) {
-    if (frames.count(&start)) return true;
-    std::vector<Cursor> stack{{start}};
+    if (!enter(start)) return false;
     while (!stack.empty()) {
       auto& [task, next] = stack.back();
-      auto& result = frames[&task];
-      const auto& edges = task.invokes;
-      if (next < edges.size()) {
-        const auto& edge = edges[next++];
+      if (next < task.invokes.size()) {
+        const auto& edge = task.invokes[next++];
         if (!InvokeCount(edge.args.repeat)) continue;
-        auto& child = edge.callee;
         if (active) task.calls.push_back(&edge);
-        const auto it = frames.find(&child);
-        if (it == frames.end()) {
-          stack.push_back({child});
-        } else if (!it->second) {
-          Fail("task invocation cycle reaches '" + std::string(child.key) +
-               "'");
-          return false;
-        }
+        if (!enter(edge.callee)) return false;
         continue;
       }
-
-      auto& ports = result.emplace();
-      const auto& parameters = task.ports;
-      for (unsigned i = 0; i < parameters.size(); ++i) {
-        if (IsFramesPort(parameters[i].kind) || parameters[i].frame)
-          ports.insert(i);
-      }
       for (const auto* edge : task.calls) {
-        for (unsigned i : *frames.at(&edge->callee)) {
-          // The invoke parser diagnoses missing arguments.
-          if (i >= edge->args.ports.size()) continue;
-          if (const auto* source = std::get_if<InvokeArguments::Named>(
-                  &edge->args.ports[i].binding)) {
-            if (const auto* parent = source->parameter()) ports.insert(*parent);
+        // The invoke parser diagnoses missing arguments.
+        for (const auto& [port, arg] :
+             llvm::zip(edge->callee.ports, edge->args.ports)) {
+          if (!framed(port)) continue;
+          if (const auto* source =
+                  std::get_if<InvokeArguments::Named>(&arg.binding)) {
+            if (const auto* parent = source->parameter())
+              forwarded.insert(&task.ports.at(*parent));
           }
         }
       }
-      if (task.level == TaskLevel::kUpper) {
-        task.body = std::make_unique<TaskBody>();
-        if (active) uppers_.push_back(task.body.get());
-      }
+      task.body = std::make_unique<TaskBody>();
+      if (active) uppers_.push_back(task.body.get());
+      path.erase(&task);
       stack.pop_back();
     }
     return true;
@@ -480,24 +477,22 @@ bool ProgramBuilder::ResolveHierarchy(Function& top) {
   for (Function& task : tasks_)
     if (!visit(task, false)) return false;
   if (!PropagateAie(top)) return false;
-  const auto& top_frames = *frames.at(&top);
 
   // Validate explicit rings on every target. Only XRT moves frames through
   // memory, including on an AI Engine top driven by a Vitis PL kernel.
-  const auto target = top.target;
   const bool vitis = flow_ == FlowTarget::kXilinxVitis;
   // An AI Engine top moves every lane as frames. Its PL shell owns one
   // ring per lane, even though the source declares a single array.
-  const auto ring_port = [target](TapaKind kind) {
-    return IsSingleStreamPort(kind) ||
-           (target == SynthTarget::Aie && IsStreamArrayPort(kind));
+  const auto ring_port = [&](const Port& port) {
+    return top.body && framed(port) &&
+           (IsSingleStreamPort(port.kind) ||
+            (top.target == SynthTarget::Aie && IsStreamArrayPort(port.kind)));
   };
   for (const auto& [id, ring] : ring_slots_) {
     const auto& [model, index] = id;
     if (!model.selected) continue;
     auto& param = model.ports.at(index);
-    if (&model != &top || model.level != TaskLevel::kUpper ||
-        !ring_port(param.kind) || !top_frames.count(index)) {
+    if (&model != &top || !ring_port(param)) {
       Fail("[[tapa::ring]] at " + ring.loc + " is on '" + param.name +
            "' of '" + model.name +
            "': only a stream argument of the top task that reaches a frame "
@@ -519,19 +514,14 @@ bool ProgramBuilder::ResolveHierarchy(Function& top) {
     }
     if (vitis) param.ring = slots;
   }
-  if (vitis && top.level == TaskLevel::kUpper) {
-    for (const unsigned index : top_frames) {
-      auto& param = top.ports.at(index);
-      if (ring_port(param.kind) && !param.ring) param.ring = 4;
-    }
-  }
 
   // Check the complete argument span before expanding any channel names.
   // kernel.xml gives even a zero-channel port one ID. An empty mmaps
   // contributes no ports at all. Each ring appends three more registers.
   const bool xml = flow_ != FlowTarget::kXilinxHls;
   uint64_t count = 0;
-  for (const auto& param : top.ports) {
+  for (auto& param : top.ports) {
+    if (vitis && ring_port(param) && !param.ring) param.ring = 4;
     count += param.channels;
     if (xml && !param.channels && param.kind != TapaKind::kMmaps) ++count;
     if (xml && param.ring) count += 3ULL * param.channels;
