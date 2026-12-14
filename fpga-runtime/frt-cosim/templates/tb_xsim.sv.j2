@@ -33,21 +33,24 @@ wire interrupt;
 {% if mode == "vitis" %}
 task automatic ctrl_write(input [{{ control_addr_width - 1 }}:0] addr, input [31:0] data);
 begin
-  s_axi_control_AWVALID <= 1'b1;
-  s_axi_control_AWADDR <= addr;
-  s_axi_control_WVALID <= 1'b1;
-  s_axi_control_WDATA <= data;
-  s_axi_control_WSTRB <= 4'hF;
-  s_axi_control_BREADY <= 1'b1;
-  repeat (64) begin
-    @(posedge ap_clk);
-    if (s_axi_control_BVALID) begin
-      break;
+  // Drive on falling edges so that both endpoints sample the same
+  // request and response on each rising edge.
+  @(negedge ap_clk);
+  s_axi_control_AWADDR = addr;
+  s_axi_control_WDATA = data;
+  s_axi_control_WSTRB = 4'hF;
+{% for (drive, _) in CONTROL_WRITE %}
+  s_axi_control_{{ drive }} = 1'b1;
+{% endfor %}
+  fork
+{% for (drive, accept) in CONTROL_WRITE %}
+    begin
+      do @(posedge ap_clk); while (s_axi_control_{{ accept }} !== 1'b1);
+      @(negedge ap_clk);
+      s_axi_control_{{ drive }} = 1'b0;
     end
-  end
-  s_axi_control_AWVALID <= 1'b0;
-  s_axi_control_WVALID <= 1'b0;
-  s_axi_control_BREADY <= 1'b0;
+{% endfor %}
+  join
   @(posedge ap_clk);
 end
 endtask
@@ -389,7 +392,7 @@ always @(posedge ap_clk) begin
       stream_in_data_{{ arg.ident }}[i*8 +: 8] <= stream_in_bytes_{{ arg.ident }}[i];
     end
 {% if arg.axis %}
-    stream_in_tlast_{{ arg.ident }} <= stream_in_bytes_{{ arg.ident }}[{{ arg.width_bytes }}];
+    stream_in_tlast_{{ arg.ident }} <= stream_in_bytes_{{ arg.ident }}[{{ arg.width_bytes }}][0];
 {% endif %}
     stream_in_eos_{{ arg.ident }} <= stream_in_bytes_{{ arg.ident }}[{{ arg.width_bytes }}][0];
   end
@@ -418,7 +421,7 @@ always @(posedge ap_clk) begin
         stream_in_data_{{ arg.ident }}[i*8 +: 8] <= stream_in_bytes_{{ arg.ident }}[i];
       end
 {% if arg.axis %}
-      stream_in_tlast_{{ arg.ident }} <= stream_in_bytes_{{ arg.ident }}[{{ arg.width_bytes }}];
+      stream_in_tlast_{{ arg.ident }} <= stream_in_bytes_{{ arg.ident }}[{{ arg.width_bytes }}][0];
 {% endif %}
     end
   end
@@ -438,7 +441,7 @@ always @(posedge ap_clk) begin
       stream_out_bytes_{{ arg.ident }}[i] = stream_out_data_{{ arg.ident }}[i*8 +: 8];
     end
 {% if arg.axis %}
-    stream_out_bytes_{{ arg.ident }}[{{ arg.width_bytes }}] = stream_out_tlast_{{ arg.ident }};
+    stream_out_bytes_{{ arg.ident }}[{{ arg.width_bytes }}] = {7'd0, stream_out_tlast_{{ arg.ident }}};
 {% endif %}
     // tready was only raised after the queue reported room, and this
     // testbench is the queue's only producer, so the push cannot fail.

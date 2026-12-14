@@ -231,14 +231,11 @@ fn open_cosim_verilator_zip_mmap_stream_roundtrip() {
 fn run_xsim_manual_roundtrip(monitor: &str) {
     use frt_cosim::context::CosimContext;
     use frt_cosim::metadata::load_spec;
-    use frt_cosim::tb::xsim::{XsimOptions, XsimTbGenerator};
-    use std::collections::HashMap;
 
     if !ensure_verilator() {
         eprintln!("skipping: verilator not found in PATH");
         return;
     }
-    let dpi_lib = ensure_dpi_lib_built("frt-dpi-xsim");
     let (spec, _extracted) = load_spec(&make_manual_zip()).expect("load manual kernel");
     let mut ctx = CosimContext::new(&spec).expect("create cosim context");
     ctx.resize_buffer("a", 4).expect("resize mmap");
@@ -261,37 +258,7 @@ fn run_xsim_manual_roundtrip(monitor: &str) {
     ctx.bind_stream_path(&spec.args[3].name, &output_queue.path().to_string_lossy())
         .expect("bind padded 17-bit output");
 
-    let scalar_values = HashMap::new();
-    let mut tb = XsimTbGenerator::new(
-        &spec,
-        &dpi_lib,
-        &ctx.base_addresses,
-        &scalar_values,
-        "",
-        XsimOptions::default(),
-    )
-    .render_tb()
-    .expect("render Xsim testbench");
-    tb.insert_str(
-        tb.rfind("endmodule").expect("testbench module end"),
-        monitor,
-    );
-    tb.insert_str(
-        tb.rfind("endmodule").expect("testbench module end"),
-        r#"
-initial begin
-  repeat (200) @(posedge ap_clk);
-  $fatal(1, "mmap/stream roundtrip did not complete");
-end
-"#,
-    );
-    let run = run_xsim_testbench(&spec, &ctx, &dpi_lib, &tb);
-    assert!(
-        run.status.success(),
-        "Xsim mmap/stream roundtrip failed:\n{}\n{}",
-        String::from_utf8_lossy(&run.stdout),
-        String::from_utf8_lossy(&run.stderr)
-    );
+    run_xsim_testbench(&spec, &ctx, monitor).expect("Xsim mmap/stream roundtrip");
     assert_eq!(
         ctx.buffers["a"].as_slice(),
         &17u32.to_le_bytes(),
@@ -342,9 +309,28 @@ fn libcxx_archive(dist: &Path, name: &str) -> Option<PathBuf> {
 fn run_xsim_testbench(
     spec: &frt_cosim::metadata::KernelSpec,
     ctx: &frt_cosim::context::CosimContext,
-    dpi_lib: &Path,
-    tb: &str,
-) -> std::process::Output {
+    monitor: &str,
+) -> Result<(), String> {
+    use frt_cosim::tb::xsim::{XsimOptions, XsimTbGenerator};
+
+    let dpi_lib = ensure_dpi_lib_built("frt-dpi-xsim");
+    let mut tb = XsimTbGenerator::new(
+        spec,
+        &dpi_lib,
+        &ctx.base_addresses,
+        &ctx.scalars,
+        "",
+        XsimOptions::default(),
+    )
+    .render_tb()
+    .expect("render Xsim testbench");
+    let end = tb.rfind("endmodule").expect("testbench module end");
+    tb.insert_str(
+        end,
+        "initial begin repeat (200) @(posedge ap_clk); \
+        $fatal(1, \"cosimulation did not complete\"); end\n",
+    );
+    tb.insert_str(end, monitor);
     let tmp = tempfile::tempdir().expect("testbench directory");
     let tb_path = tmp.path().join("tb.sv");
     std::fs::write(&tb_path, tb).expect("write Xsim testbench");
@@ -418,11 +404,19 @@ fn run_xsim_testbench(
         String::from_utf8_lossy(&build.stdout),
         String::from_utf8_lossy(&build.stderr)
     );
-    Command::new(tmp.path().join(format!("obj_dir/Vtb_{}", spec.top_name)))
+    let run = Command::new(tmp.path().join(format!("obj_dir/Vtb_{}", spec.top_name)))
         .env(frt_shm::env::TAPA_DPI_CONFIG, ctx.dpi_config_json())
         .current_dir(tmp.path())
         .output()
-        .expect("run Xsim testbench")
+        .expect("run Xsim testbench");
+    if run.status.success() {
+        return Ok(());
+    }
+    Err(format!(
+        "Xsim testbench failed:\n{}\n{}",
+        String::from_utf8_lossy(&run.stdout),
+        String::from_utf8_lossy(&run.stderr)
+    ))
 }
 
 #[test]
@@ -482,6 +476,24 @@ initial begin : completion_glitch
 end
 ",
     );
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+fn xsim_control_writes_accept_address_and_data_independently() {
+    if !ensure_verilator() {
+        eprintln!("skipping: verilator not found in PATH");
+        return;
+    }
+    let (spec, _dir) = frt_cosim::metadata::load_spec(&make_manual_xo()).expect("load manual XO");
+    let mut ctx = frt_cosim::context::CosimContext::new(&spec).expect("create cosim context");
+    ctx.resize_buffer("a", 4).expect("resize mmap");
+    ctx.streams["s"]
+        .try_push(&pack_stream_elem_u32(7, false))
+        .expect("push input");
+    ctx.scalars.insert(2, 2u32.to_le_bytes().to_vec());
+    run_xsim_testbench(&spec, &ctx, "").expect("AXI-Lite write handshakes");
+    assert_eq!(ctx.buffers["a"].as_slice(), &9u32.to_le_bytes());
 }
 
 #[test]
@@ -619,7 +631,6 @@ fn cosim_aligned_narrow_incr_bursts_use_requested_bytes_and_bus_lanes() {
     use frt_cosim::context::CosimContext;
     use frt_cosim::metadata::{ArgKind, ArgSpec, KernelSpec, Mode};
     use frt_cosim::runner::{verilator::VerilatorRunner, SimRunner};
-    use frt_cosim::tb::xsim::{XsimOptions, XsimTbGenerator};
     use std::collections::HashMap;
 
     if !ensure_verilator() {
@@ -666,38 +677,12 @@ fn cosim_aligned_narrow_incr_bursts_use_requested_bytes_and_bus_lanes() {
             .as_mut_slice()
             .copy_from_slice(&initial);
         let name = if xsim { "Xsim" } else { "Verilator" };
-        let dpi = ensure_dpi_lib_built(if xsim {
-            "frt-dpi-xsim"
+        let result = if xsim {
+            run_xsim_testbench(&spec, &ctx, "")
         } else {
-            "frt-dpi-verilator"
-        });
-        let success = if xsim {
-            let mut tb = XsimTbGenerator::new(
-                &spec,
-                &dpi,
-                &ctx.base_addresses,
-                &ctx.scalars,
-                "",
-                XsimOptions::default(),
-            )
-            .render_tb()
-            .expect("Xsim testbench");
-            tb.insert_str(
-                tb.rfind("endmodule").expect("module end"),
-                "initial begin repeat (200) @(posedge ap_clk); \
-                 $fatal(1, \"narrow AXI burst did not finish\"); end\n",
-            );
-            let run = run_xsim_testbench(&spec, &ctx, &dpi, &tb);
-            if !run.status.success() {
-                failures.push(format!(
-                    "{name} failed: {}\n{}",
-                    String::from_utf8_lossy(&run.stdout),
-                    String::from_utf8_lossy(&run.stderr)
-                ));
-            }
-            run.status.success()
-        } else {
-            let runner = VerilatorRunner { dpi_lib: dpi };
+            let runner = VerilatorRunner {
+                dpi_lib: ensure_dpi_lib_built("frt-dpi-verilator"),
+            };
             let tmp = tempfile::tempdir().expect("Verilator work directory");
             runner
                 .prepare(&spec, &ctx, tmp.path())
@@ -716,12 +701,15 @@ fn cosim_aligned_narrow_incr_bursts_use_requested_bytes_and_bus_lanes() {
                 }
                 std::thread::sleep(std::time::Duration::from_millis(1));
             };
-            if !status.success() {
-                failures.push(format!("{name} failed: {status}"));
+            if status.success() {
+                Ok(())
+            } else {
+                Err(format!("{name} failed: {status}"))
             }
-            status.success()
         };
-        if success && ctx.buffers["a"].as_slice() != expected {
+        if let Err(error) = result {
+            failures.push(error);
+        } else if ctx.buffers["a"].as_slice() != expected {
             failures.push(format!(
                 "{name} corrupted selected lanes or inactive bytes: {:?}",
                 ctx.buffers["a"].as_slice()

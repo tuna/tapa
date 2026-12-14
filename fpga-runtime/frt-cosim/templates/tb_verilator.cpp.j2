@@ -238,23 +238,27 @@ static bool running = false;
 static void ctrl_tick() {
   service_all_axi();
   if (running) service_streams();
+  // Sample the settled handshakes before the edge and retire only those
+  // transfers afterwards. BVALID after the edge is for the next cycle.
+  dut->eval();
+{% for (drive, accept) in CONTROL_WRITE %}
+  const bool accepted_{{ drive }} = dut->s_axi_control_{{ drive }} && dut->s_axi_control_{{ accept }};
+{% endfor %}
   tick();
+{% for (drive, _) in CONTROL_WRITE %}
+  if (accepted_{{ drive }}) dut->s_axi_control_{{ drive }} = 0;
+{% endfor %}
 }
 
 static void ctrl_write(uint32_t addr, uint32_t data) {
-  dut->s_axi_control_AWVALID = 1;
   dut->s_axi_control_AWADDR = addr;
-  dut->s_axi_control_WVALID = 1;
   dut->s_axi_control_WDATA = data;
   dut->s_axi_control_WSTRB = 0xF;
-  dut->s_axi_control_BREADY = 1;
-  for (int i = 0; i < 20; ++i) {
-    ctrl_tick();
-    if (dut->s_axi_control_BVALID) break;
-  }
-  dut->s_axi_control_AWVALID = 0;
-  dut->s_axi_control_WVALID = 0;
-  dut->s_axi_control_BREADY = 0;
+{% for (drive, _) in CONTROL_WRITE %}
+  dut->s_axi_control_{{ drive }} = 1;
+{% endfor %}
+  while (dut->s_axi_control_AWVALID || dut->s_axi_control_WVALID ||
+         dut->s_axi_control_BREADY) ctrl_tick();
   ctrl_tick();
 }
 {% if control %}

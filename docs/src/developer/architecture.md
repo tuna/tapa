@@ -225,6 +225,10 @@ When `verilator --cc` renames DUT ports, the runner binds them to the
 members declared by its generated header before compiling the testbench.
 Escaped pin spellings never rename the host buffer or stream.
 
+For each AXI-Lite control write, both testbenches hold the address, data
+and response channels until their individual rising-edge handshakes.
+The simulation timeout also covers a stalled control transaction.
+
 When memory arguments share a physical M-AXI interface, the simulators
 use one set of AXI handshakes and route each beat by address. Each
 argument keeps its control register and bounded host segment. The host

@@ -69,8 +69,14 @@ module manual_vitis_top (
     input wire s_TLAST
 );
 
-  assign s_axi_control_AWREADY = 1'b1;
-  assign s_axi_control_WREADY = 1'b1;
+  // Alternate which channel can transfer first. Keep READY high after
+  // acceptance to expose a master that repeats the accepted beat.
+  reg data_first, have_addr, have_data;
+  reg [6:0] write_delay;
+  reg [7:0] write_addr;
+  reg [31:0] write_data;
+  assign s_axi_control_AWREADY = !data_first || have_data;
+  assign s_axi_control_WREADY = (data_first || have_addr) && write_delay == 0;
   assign s_axi_control_ARREADY = 1'b1;
 
   localparam ST_IDLE = 3'd0;
@@ -95,6 +101,10 @@ module manual_vitis_top (
       s_axi_control_RVALID <= 1'b0;
       s_axi_control_RDATA <= 32'd0;
       s_axi_control_RRESP <= 2'b00;
+      write_delay <= 7'd90;  // The first data beat stalls across many edges.
+      data_first <= 1'b0;
+      have_addr <= 1'b0;
+      have_data <= 1'b0;
       s_axi_control_BVALID <= 1'b0;
       s_axi_control_BRESP <= 2'b00;
       interrupt <= 1'b0;
@@ -138,20 +148,33 @@ module manual_vitis_top (
       m_axi_a_WSTRB <= 4'hF;
       m_axi_a_WVALID <= 1'b0;
     end else begin
+      if (write_delay != 0) write_delay <= write_delay - 1'b1;
+      if (s_axi_control_AWVALID && s_axi_control_AWREADY) begin
+        if (have_addr) $fatal(1, "duplicate control write address");
+        write_addr <= s_axi_control_AWADDR;
+        have_addr <= 1'b1;
+      end
+      if (s_axi_control_WVALID && s_axi_control_WREADY) begin
+        if (have_data) $fatal(1, "duplicate control write data");
+        write_data <= s_axi_control_WDATA;
+        have_data <= 1'b1;
+      end
       if (s_axi_control_BVALID && s_axi_control_BREADY) begin
         s_axi_control_BVALID <= 1'b0;
-      end
-      if (s_axi_control_AWVALID && s_axi_control_WVALID && !s_axi_control_BVALID) begin
-        case (s_axi_control_AWADDR)
+        have_addr <= 1'b0;
+        have_data <= 1'b0;
+        data_first <= !data_first;
+      end else if (have_addr && have_data && !s_axi_control_BVALID) begin
+        case (write_addr)
           8'h00: begin
-            if (s_axi_control_WDATA[0]) begin
+            if (write_data[0]) begin
               start_cmd <= 1'b1;
               interrupt <= 1'b0;
             end
           end
-          8'h10: a_base[31:0] <= s_axi_control_WDATA;
-          8'h14: a_base[63:32] <= s_axi_control_WDATA;
-          8'h1c: scalar_n <= s_axi_control_WDATA;
+          8'h10: a_base[31:0] <= write_data;
+          8'h14: a_base[63:32] <= write_data;
+          8'h1c: scalar_n <= write_data;
           default: begin
           end
         endcase
@@ -236,6 +259,7 @@ module manual_vitis_top (
           end
         end
         ST_DONE: begin
+          if (s_axi_control_BVALID) $fatal(1, "unconsumed control write response");
           interrupt <= 1'b1;
           state <= ST_DONE;
         end
