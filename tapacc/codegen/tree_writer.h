@@ -121,6 +121,9 @@ class TreeLayout {
   // The registered key for `abs_path`, or nullptr when unregistered.
   const std::string* KeyOf(llvm::StringRef abs_path) const;
 
+  // The ownership manifest and stale-file check use this same key order.
+  const auto& registered_paths() const { return key_to_path_; }
+
  private:
   std::string src_root_;
   std::map<std::string, std::string> key_to_path_;

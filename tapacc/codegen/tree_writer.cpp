@@ -1,12 +1,12 @@
 #include "tree_writer.h"
 
-#include <array>
 #include <cassert>
 #include <set>
 #include <utility>
 
 #include "clang/AST/ASTContext.h"
 #include "clang/Basic/SourceManager.h"
+#include "llvm/ADT/ArrayRef.h"
 #include "llvm/ADT/SmallString.h"
 #include "llvm/ADT/StringRef.h"
 #include "llvm/Support/FileSystem.h"
@@ -151,13 +151,16 @@ std::string TreeLayout::InRootKey(llvm::StringRef abs_path) const {
   return key.starts_with("/") ? key.substr(1).str() : key.str();
 }
 
-std::string TreeLayout::ExternalKey(llvm::StringRef abs_path) {
+static std::string ExternalBucket(llvm::StringRef abs_path) {
   llvm::SHA256 sha;
   sha.update(abs_path);
-  const std::array<uint8_t, 32> digest = sha.final();
-  const std::string hex = llvm::toHex(digest, /*LowerCase=*/true);
-  return (llvm::Twine("_external/") + llvm::StringRef(hex).substr(0, 8) + "/" +
-          llvm::sys::path::filename(abs_path, llvm::sys::path::Style::native))
+  const auto digest = sha.final();
+  return "_external/" + llvm::toHex(llvm::ArrayRef(digest).take_front(4),
+                                    /*LowerCase=*/true);
+}
+
+std::string TreeLayout::ExternalKey(llvm::StringRef abs_path) {
+  return (ExternalBucket(abs_path) + "/" + llvm::sys::path::filename(abs_path))
       .str();
 }
 
@@ -197,14 +200,14 @@ bool TreeLayout::ResolvesAsWritten(const IncludeDirective& record) const {
 
 bool TreeLayout::Register(const std::string& abs_path, std::string* key,
                           std::string* error) {
-  const std::string assigned = TreeKey(abs_path);
-  const auto [owned, inserted] = key_to_path_.emplace(assigned, abs_path);
+  std::string assigned = TreeKey(abs_path);
+  const auto [owned, inserted] = key_to_path_.try_emplace(assigned, abs_path);
   if (!inserted && owned->second != abs_path)
     return Fail(error,
                 "two distinct files map to the same rewritten-tree path '" +
                     assigned + "': '" + owned->second + "' and '" + abs_path +
                     "'");
-  *key = assigned;
+  *key = std::move(assigned);
   return true;
 }
 
@@ -291,13 +294,8 @@ bool TreeWriter::AddTu(EditSink& edits,
 
 std::vector<std::string> TreeWriter::ExternalBuckets() const {
   std::set<std::string> buckets;
-  for (const auto& [path, file] : rendered_) {
-    (void)file;
-    if (layout_.InRoot(path)) continue;
-    buckets.insert(llvm::sys::path::parent_path(TreeLayout::ExternalKey(path),
-                                                llvm::sys::path::Style::native)
-                       .str());
-  }
+  for (const auto& [path, file] : rendered_)
+    if (!layout_.InRoot(path)) buckets.insert(ExternalBucket(path));
   return {buckets.begin(), buckets.end()};
 }
 
@@ -350,7 +348,7 @@ bool HasOwnedPrefix(const std::set<std::string>& owned,
 // owned link is just a file entry that may be removed.
 bool PruneDirectory(const std::string& dir, const std::string& prefix,
                     const std::set<std::string>& owned,
-                    const std::set<std::string>& keys, std::string* error) {
+                    const TreeLayout& layout, std::string* error) {
   if (owned.empty()) return true;
   std::error_code ec;
   llvm::sys::fs::directory_iterator it(dir, ec);
@@ -361,17 +359,15 @@ bool PruneDirectory(const std::string& dir, const std::string& prefix,
   for (; it != llvm::sys::fs::directory_iterator(); it = it.increment(ec)) {
     if (ec) break;
     const std::string path = it->path();
-    const std::string name = llvm::sys::path::filename(path).str();
+    std::string key = (prefix + llvm::sys::path::filename(path)).str();
     llvm::sys::fs::file_status status;
     if ((ec = llvm::sys::fs::status(path, status, /*follow=*/false))) break;
     if (status.type() == llvm::sys::fs::file_type::directory_file) {
-      const std::string child_prefix = prefix + name + "/";
-      if (HasOwnedPrefix(owned, child_prefix) &&
-          !PruneDirectory(path, child_prefix, owned, keys, error)) {
+      key += '/';
+      if (HasOwnedPrefix(owned, key) &&
+          !PruneDirectory(path, key, owned, layout, error))
         return false;
-      }
-    } else if (owned.count(prefix + name) > 0 &&
-               keys.count(prefix + name) == 0) {
+    } else if (owned.count(key) && !layout.registered_paths().count(key)) {
       ec = llvm::sys::fs::remove(path);
     }
     if (ec) break;
@@ -383,11 +379,8 @@ bool PruneDirectory(const std::string& dir, const std::string& prefix,
 }  // namespace
 
 bool TreeWriter::Write(std::string* error) {
-  std::set<std::string> keys;
-  for (auto& [path, file] : rendered_) {
+  for (auto& [path, file] : rendered_)
     if (!layout_.Register(path, &file.key, error)) return false;
-    keys.insert(file.key);
-  }
   const auto destination = [&](llvm::StringRef key) {
     llvm::SmallString<256> path(out_root_);
     llvm::sys::path::append(path, key);
@@ -398,11 +391,13 @@ bool TreeWriter::Write(std::string* error) {
   if (!ReadOwnershipManifest(manifest, &owned, error)) return false;
 
   const std::string manifest_prefix = std::string(kOwnershipManifestName) + "/";
-  for (const std::string& key : keys) {
+  std::string contents = kOwnershipManifestHeader;
+  for (const auto& [key, path] : layout_.registered_paths()) {
     if (key == kOwnershipManifestName ||
         llvm::StringRef(key).starts_with(manifest_prefix))
       return Fail(error, "rewritten-tree path '" + key +
                              "' collides with TAPA's ownership manifest");
+    contents.append(key).push_back('\n');
   }
 
   // Check every destination before pruning or writing anything. In
@@ -427,7 +422,7 @@ bool TreeWriter::Write(std::string* error) {
 
   // The mirror is a pure function of this run's inputs, but only files TAPA
   // itself wrote on an earlier run are eligible for stale pruning.
-  if (!PruneDirectory(out_root_, "", owned, keys, error)) return false;
+  if (!PruneDirectory(out_root_, "", owned, layout_, error)) return false;
 
   // Write only changed bytes, then publish the manifest last.
   const auto write = [&](const std::string& path, llvm::StringRef content) {
@@ -455,8 +450,6 @@ bool TreeWriter::Write(std::string* error) {
   for (const auto& [path, file] : rendered_) {
     if (!write(destination(file.key), file.content)) return false;
   }
-  std::string contents = kOwnershipManifestHeader;
-  for (const auto& key : keys) contents.append(key).push_back('\n');
   return write(manifest, contents);
 }
 
