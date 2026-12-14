@@ -178,7 +178,7 @@ pub fn instrument_task(
     for conn in connections.values() {
         m_axi::validate_mmap_connection(conn)?;
     }
-    let pipelines = match &state.floorplan {
+    let pipelines = match interfaces.floorplan {
         Some(floorplan) if top => Some(DirectAxiPipelinePlan::from_floorplan(
             interfaces.catalog_direct_interfaces(name, connections)?,
             floorplan,

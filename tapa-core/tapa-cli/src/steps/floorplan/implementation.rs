@@ -160,8 +160,8 @@ fn candidate_worker_count(requested_jobs: usize, candidate_count: usize) -> usiz
     requested_jobs.min(candidate_count)
 }
 
-/// The same parsed modules, interfaces and tool settings serve the whole
-/// sweep. Each worker instruments a private copy of the prepared RTL.
+/// Each worker borrows the same design and parsed modules. Only the
+/// candidate's placement and generated files differ within a sweep.
 pub(super) struct Implementation<'a> {
     pub runner: &'a dyn ToolRunner,
     pub work_dir: &'a Path,
@@ -237,19 +237,17 @@ impl Implementation<'_> {
             candidate.caps.summary(3),
             candidate.realized_max_utilization,
         );
-        let mut rtl = self.rtl.clone();
-        rtl.floorplan = Some(candidate.floorplan.clone());
-        stage_rtl_tree(&paths.root, &mut rtl, self.hdl_inputs)?.publish()?;
-        drop(rtl); // Release the candidate graph before starting Vivado.
+        let floorplan = &candidate.floorplan;
+        stage_rtl_tree(&paths.root, self.rtl, self.hdl_inputs, Some(floorplan))?.publish()?;
 
-        let xdc = tapa_floorplan::render_xdc(&candidate.floorplan)
+        let xdc = tapa_floorplan::render_xdc(floorplan)
             .map_err(|error| CliError::Floorplan(error.to_string()))?;
         json::write_bytes_atomic(&paths.constraints, FLOORPLAN_XDC, xdc.as_bytes())?;
         if let Some(bytes) = self.connectivity {
             json::write_bytes_atomic(&paths.constraints, FLOORPLAN_CONNECTIVITY, bytes)?;
         }
 
-        let plan = self.prepare_link(&paths, &candidate.floorplan)?;
+        let plan = self.prepare_link(&paths, floorplan)?;
         log::info!(
             "floorplan candidate_{:03} [3/3]: running implementation",
             candidate.index

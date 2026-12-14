@@ -8,8 +8,8 @@ use common::{
     stream_consumer_module_src, stream_producer_module_src, task, wide_axi_id_module_src,
     HANDSHAKE,
 };
-use tapa_codegen::generate_rtl;
 use tapa_codegen::rtl_state::TopologyWithRtl;
+use tapa_codegen::{generate_rtl, render_rtl};
 
 /// Assert that `rtl` contains every `contains` needle and none of the
 /// `rejects`, printing the RTL once on failure.
@@ -401,7 +401,12 @@ fn test_generate_rtl_template_task() {
     });
     let prog = design("top", "xilinx-hls", [shell, top]);
 
-    let manifest = run_manifest(prog, &[], &[("top", &module_src("top", &[HANDSHAKE]))]);
+    let mut state = prepare(prog, &[], &[("top", &module_src("top", &[HANDSHAKE]))]);
+    let rendered = render_rtl(&state, None).unwrap();
+    assert!(!state.module_map.contains_key("shell"));
+    let manifest = generate_manifest(&mut state);
+    assert!(state.module_map.contains_key("shell"));
+    assert_eq!(manifest.files(), rendered.files());
 
     // The ignored task is emitted both as a package placeholder and as an
     // author-facing template. It must not create an FSM implementation.
@@ -1010,7 +1015,15 @@ fn generate_floorplanned_stream_pipeline(
     reg_regions: Vec<tapa_ir::floorplan::Slot>,
 ) -> String {
     let mut state = floorplanned_stream_state(16, scheme, reg_regions);
-    generate_manifest(&mut state).files()["rtl/top.v"].clone()
+    let manifest = generate_manifest(&mut state);
+    let plan = state.floorplan.take().unwrap();
+    let rendered = render_rtl(&state, Some(&plan)).unwrap();
+    assert_eq!(
+        rendered.files(),
+        manifest.files(),
+        "the borrowed placement must drive the same FIFO routing"
+    );
+    manifest.files()["rtl/top.v"].clone()
 }
 
 fn floorplanned_stream_state(

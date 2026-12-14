@@ -422,7 +422,7 @@ pub(crate) fn run_from(
     let projection = flatten_with_origins(&design)
         .map_err(|e| CliError::Floorplan(format!("cannot flatten the task graph: {e}")))?;
     let hdl_inputs = collect_hdl_inputs(&ctx.work_dir, &design)?;
-    let mut rtl_state = prepare_rtl_state(design, &hdl_inputs, Some(projection))?;
+    let rtl_state = prepare_rtl_state(design, &hdl_inputs, Some(projection))?;
     let top = &rtl_state.data_design().top;
 
     let (memory, connectivity) = read_connectivity(
@@ -471,9 +471,8 @@ pub(crate) fn run_from(
     };
     let xdc = render_xdc(&result).map_err(|e| CliError::Floorplan(e.to_string()))?;
 
-    rtl_state.floorplan = Some(result);
-    let rtl = stage_rtl_tree(&ctx.work_dir, &mut rtl_state, &hdl_inputs)?;
-    state.floorplan = rtl_state.floorplan;
+    let rtl = stage_rtl_tree(&ctx.work_dir, &rtl_state, &hdl_inputs, Some(&result))?;
+    state.floorplan = Some(result);
     publish_floorplan_after_update(&ctx.work_dir, &xdc, connectivity, || {
         // Even a first floorplan must require the XDC marker before we
         // replace RTL. A failed directory swap must leave pack disabled.

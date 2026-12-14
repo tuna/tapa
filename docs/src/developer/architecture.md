@@ -102,11 +102,11 @@ DDR and LPDDR without an index.
 
 Code generation and placement each build one `PortDeclarations` index for
 FIFO, memory and control bindings. Exact declarations take precedence over
-indexed stream channels. Floorplan candidates share parsed HLS interfaces in
-`tapa-codegen`. Each generation resolves physical pins once per original
-module. Parents, children, controllers and the memory catalog borrow that
-view. Editing a local copy of each upper task keeps wiring
-independent of emission order and repeated generation. Both HLS cosimulation
+indexed stream channels. Floorplan candidates share the original graph, flat
+projection and parsed HLS modules. Each call to `tapa_codegen::render_rtl`
+resolves physical pins once per original module. All passes borrow the same
+placement and pin assignments. Editing a local copy of each upper task keeps
+wiring independent of emission order and repeated generation. Both HLS cosimulation
 testbenches use the same pin resolver. A scalar keeps its declared pin
 when its name merely resembles a memory offset or FIFO signal. HLS may
 disambiguate a memory offset with `_r` and a numeric suffix. HLS allocates

@@ -1,4 +1,4 @@
-//! Drive `tapa_codegen::generate_rtl` against the HLS-produced Verilog
+//! Drive `tapa_codegen::render_rtl` against the HLS-produced Verilog
 //! and persist the resulting RTL tree under `<work_dir>/rtl/`, plus
 //! custom-RTL port shells under `<work_dir>/template/`.
 
@@ -6,10 +6,10 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
 
-use tapa_codegen::generate_rtl;
+use tapa_codegen::render_rtl;
 use tapa_codegen::rtl_state::TopologyWithRtl;
 use tapa_ir::transforms::FlatProjection;
-use tapa_ir::{task::TaskLevel, Design, SynthTarget};
+use tapa_ir::{task::TaskLevel, Design, FloorplanResult, SynthTarget};
 use tapa_rtl::VerilogModule;
 
 use crate::error::{CliError, Result};
@@ -92,15 +92,16 @@ impl StagedRtl<'_> {
 /// Generate and check the complete RTL manifest without replacing any outputs.
 pub fn stage_rtl_tree<'a>(
     work_dir: &'a Path,
-    state: &mut TopologyWithRtl,
+    state: &TopologyWithRtl,
     hdl_inputs: &TaskHdlInputs,
+    candidate: Option<&FloorplanResult>,
 ) -> Result<StagedRtl<'a>> {
     fs::create_dir_all(work_dir)?;
     let staged = tempfile::tempdir_in(work_dir)?;
     let rtl_dir = staged.path().join("rtl");
     fs::create_dir_all(&rtl_dir)?;
 
-    let manifest = generate_rtl(state).map_err(|error| {
+    let manifest = render_rtl(state, candidate).map_err(|error| {
         CliError::Codegen(format!(
             "tapa-codegen `generate` failed for task `{}`: {error}",
             state.design.top
@@ -155,8 +156,8 @@ pub(super) fn generate_rtl_tree(
     hdl_inputs: &TaskHdlInputs,
     projection: Option<FlatProjection>,
 ) -> Result<(Design, Option<Design>)> {
-    let mut state = prepare_rtl_state(design, hdl_inputs, projection)?;
-    stage_rtl_tree(work_dir, &mut state, hdl_inputs)?.publish()?;
+    let state = prepare_rtl_state(design, hdl_inputs, projection)?;
+    stage_rtl_tree(work_dir, &state, hdl_inputs, None)?.publish()?;
     Ok((
         state.design,
         state.flat_projection.map(|projection| projection.flat),
@@ -462,10 +463,10 @@ mod tests {
     fn prepared_state_is_reused_for_emission() {
         let dir = tempfile::tempdir().expect("tempdir");
         let inputs = write_stub_inputs(dir.path(), &["Add", "VecAdd"]);
-        let mut state = prepare_rtl_state(fixtures::vadd_design(), &inputs, None).expect("prepare");
+        let state = prepare_rtl_state(fixtures::vadd_design(), &inputs, None).expect("prepare");
         assert_eq!(state.module_map.len(), 2, "both HLS modules are attached");
 
-        stage_rtl_tree(dir.path(), &mut state, &inputs)
+        stage_rtl_tree(dir.path(), &state, &inputs, None)
             .expect("stage")
             .publish()
             .expect("emit");

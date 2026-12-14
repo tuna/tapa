@@ -75,7 +75,7 @@ impl DistributedControlPlan {
         wires: &WirePrefixes,
     ) -> Result<Option<Self>, CodegenError> {
         let state = interfaces.state;
-        let Some(floorplan) = state.floorplan.as_ref() else {
+        let Some(floorplan) = interfaces.floorplan else {
             return if state.flat_projection.is_some() {
                 Self::from_topology(interfaces, mmap_connections, wires).map(Some)
             } else {
@@ -166,7 +166,7 @@ impl DistributedControlPlan {
         wire_prefix: &str,
     ) -> Result<(), CodegenError> {
         let state = interfaces.state;
-        validate_scope_inventory(state, projection)?;
+        validate_scope_inventory(interfaces.floorplan, projection)?;
         let top = &projection.flat.tasks[&projection.flat.top];
         for (index, occurrence) in projection.occurrences.iter().enumerate().skip(1) {
             let id = OccurrenceId(index);
@@ -589,7 +589,7 @@ fn child_placement_slot(floorplan: &FloorplanResult, instance: &str) -> Result<S
 }
 
 fn validate_scope_inventory(
-    state: &TopologyWithRtl,
+    floorplan: Option<&FloorplanResult>,
     projection: &FlatProjection,
 ) -> Result<(), CodegenError> {
     let mut names = BTreeSet::from([global_controller_instance_name().to_owned()]);
@@ -602,7 +602,7 @@ fn validate_scope_inventory(
             sanitize_identifier_name(&occurrence.global_name)
         };
         for name in [controller, instance] {
-            if let Some(floorplan) = state.floorplan.as_ref().filter(|_| scope) {
+            if let Some(floorplan) = floorplan.filter(|_| scope) {
                 if floorplan.regions.get(&name)
                     != floorplan.regions.get(global_controller_instance_name())
                 {

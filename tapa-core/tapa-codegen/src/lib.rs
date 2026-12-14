@@ -15,7 +15,7 @@ pub use artifact::ArtifactManifest;
 pub use passes::m_axi;
 pub use state::rtl_state;
 
-use tapa_ir::{task::TaskLevel, ArgCategory, Design, SynthTarget, Target};
+use tapa_ir::{task::TaskLevel, ArgCategory, Design, FloorplanResult, SynthTarget, Target};
 
 use crate::error::CodegenError;
 use crate::rtl_state::TopologyWithRtl;
@@ -43,9 +43,30 @@ fn stream_wire_width(name: &str, width: u32) -> Result<u32, CodegenError> {
 /// and repeated generation starts with fresh wiring and controllers.
 /// Failed generation leaves the source modules unchanged.
 pub fn generate_rtl(state: &mut TopologyWithRtl) -> Result<ArtifactManifest, CodegenError> {
+    let (artifacts, shells) = build_rtl(state, None)?;
+    state.module_map.extend(shells);
+    Ok(artifacts)
+}
+
+/// Render a complete RTL tree without changing the prepared design.
+///
+/// A candidate floorplan overrides the state's placement for this call.
+/// Generated custom-RTL shells participate in wiring and the manifest as
+/// in [`generate_rtl`], but are local to this generation.
+pub fn render_rtl(
+    state: &TopologyWithRtl,
+    candidate: Option<&FloorplanResult>,
+) -> Result<ArtifactManifest, CodegenError> {
+    build_rtl(state, candidate).map(|(artifacts, _)| artifacts)
+}
+
+fn build_rtl(
+    state: &TopologyWithRtl,
+    candidate: Option<&FloorplanResult>,
+) -> Result<(ArtifactManifest, state::ModuleTable), CodegenError> {
     let mut artifacts = ArtifactManifest::new();
     let graph = state.data_design();
-    let mut shells = Vec::new();
+    let mut shells = state::ModuleTable::new();
     let mut signatures = std::collections::BTreeMap::new();
     for (name, task) in &graph.tasks {
         // Check wire shapes before building custom RTL shells.
@@ -69,7 +90,7 @@ pub fn generate_rtl(state: &mut TopologyWithRtl) -> Result<ArtifactManifest, Cod
         if task.synth == SynthTarget::Ignore {
             let shell = template::task_shell(name, task)?;
             artifacts.add_template(name, shell.emit()?)?;
-            shells.push((name.clone(), std::sync::Arc::new(shell.inner)));
+            shells.insert(name.clone(), shell.inner.into());
         } else if task.level == TaskLevel::Upper
             && !(name == &graph.top && state.top_instantiates_control_s_axi())
         {
@@ -91,7 +112,8 @@ pub fn generate_rtl(state: &mut TopologyWithRtl) -> Result<ArtifactManifest, Cod
     }
     // Use the authoritative shell headers for planning, but publish them
     // only once every task has generated successfully.
-    let mut interfaces = state.with_inputs(|name| signatures.get(name).map(Vec::as_slice));
+    let mut interfaces =
+        state.with_inputs(candidate, |name| signatures.get(name).map(Vec::as_slice));
     for (name, rtl) in &shells {
         interfaces.insert(name, rtl, None);
     }
@@ -102,8 +124,7 @@ pub fn generate_rtl(state: &mut TopologyWithRtl) -> Result<ArtifactManifest, Cod
         }
         passes::instrument_task(&interfaces, &mut artifacts, name, &connections)?;
     }
-    state.module_map.extend(shells);
-    Ok(artifacts)
+    Ok((artifacts, shells))
 }
 
 /// Test-only: parse a [`tapa_ir::Design`] from fixture JSON.
