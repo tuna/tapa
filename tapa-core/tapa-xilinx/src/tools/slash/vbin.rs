@@ -93,8 +93,9 @@ fn rewrite_archive<W: Write>(mut archive: Vbin, writer: W, recorded_hz: u64) -> 
     let mut maps = 0_u32;
     for entry in archive.entries()? {
         let mut entry = entry?;
-        let mut header = entry.header().clone();
-        if entry.path()? == Path::new("system_map.xml") {
+        let is_map = entry.path()? == Path::new("system_map.xml");
+        let mut header = copy_extensions(&mut builder, &mut entry, is_map)?;
+        if is_map {
             maps += 1;
             let mut xml = Vec::new();
             entry.read_to_end(&mut xml)?;
@@ -112,6 +113,50 @@ fn rewrite_archive<W: Write>(mut archive: Vbin, writer: W, recorded_hz: u64) -> 
         )));
     }
     Ok(builder.into_inner()?)
+}
+
+// The tar reader resolves GNU long names and local PAX records into the
+// entry. Copying just its fixed-width header loses those names and links.
+fn copy_extensions(
+    builder: &mut tar::Builder<impl Write>,
+    entry: &mut tar::Entry<'_, impl Read>,
+    is_map: bool,
+) -> Result<tar::Header> {
+    let mut header = entry.header().clone();
+    let kind = header.entry_type();
+    if kind.is_pax_global_extensions() || kind.is_pax_local_extensions() {
+        return Ok(header); // Standalone extension records are copied as data.
+    }
+
+    let mut attributes = Vec::new();
+    let path = entry.path_bytes();
+    if path != header.path_bytes() {
+        attributes.push(("path", path.into_owned()));
+    }
+    if let Some(link) = entry.link_name_bytes() {
+        if Some(&link) != header.link_name_bytes().as_ref() {
+            attributes.push(("linkpath", link.into_owned()));
+        }
+    }
+    if let Some(pax) = entry.pax_extensions()? {
+        // The reader may already have applied uid and gid to the header.
+        header.set_cksum();
+        // Keep readable fields. The tar reader skips malformed records too.
+        for field in pax.flatten() {
+            let Ok(key) = field.key() else { continue };
+            // Preserve the reader's resolved names and the new XML size.
+            if matches!(key, "path" | "linkpath") || (is_map && key == "size") {
+                continue;
+            }
+            attributes.push((key, field.value_bytes().to_vec()));
+        }
+    }
+    builder.append_pax_extensions(
+        attributes
+            .iter()
+            .map(|(key, value)| (*key, value.as_slice())),
+    )?;
+    Ok(header)
 }
 
 fn rewrite_system_map(xml: &[u8], recorded_hz: u64) -> Result<Vec<u8>> {
@@ -200,6 +245,37 @@ mod tests {
             }));
             assert!(names.contains(&PathBuf::from("report_utilization_vadd_hw.xml")));
         }
+    }
+
+    #[test]
+    fn clock_rewrite_keeps_extended_member_names_and_updates_map_size() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let path = crate::util::utf8(temp.path().join("long.vbin"));
+        let mut archive = tar::Builder::new(fs_err::File::create(&path)?);
+        let mut header = tar::Header::new_gnu();
+        let pdi = format!("{}_partial.pdi", "a".repeat(100));
+        header.set_size(3);
+        archive.append_data(&mut header, &pdi, b"PDI".as_slice())?;
+
+        let xml = fs_err::read(fixture("vadd-system_map.xml"))?;
+        let size = xml.len().to_string();
+        archive.append_pax_extensions([
+            ("path", b"system_map.xml".as_slice()),
+            ("size", size.as_bytes()),
+        ])?;
+        header.set_size(xml.len() as u64);
+        archive.append_data(&mut header, "placeholder", xml.as_slice())?;
+        archive.into_inner()?;
+
+        rewrite_clock(&path, 1)?;
+        assert_eq!(read_system_map(&path)?.clock_hz, 1);
+        let (mut archive, _) = open_vbin(&path)?;
+        let mut entries = archive.entries()?;
+        let image = entries.next().expect("PDI")?;
+        assert_eq!(image.path()?, Path::new(&pdi));
+        let map = entries.next().expect("map")?;
+        assert_eq!(map.size(), map.header().entry_size()?);
+        Ok(())
     }
 
     #[test]
