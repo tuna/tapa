@@ -12,6 +12,7 @@
 #include <cstdlib>
 #include <map>
 #include <memory>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -37,37 +38,33 @@ using test_support::ReadFile;
 using test_support::ReadTree;
 using test_support::TempRoot;
 
-// Keep the log and the caller's edits within the owning SourceManager's life.
-bool ParseTree(const std::string& code, const std::string& main_file,
-               const std::vector<std::string>& args,
-               const FileContentMappings& virtual_files,
-               std::vector<IncludeDirective>& log,
-               llvm::function_ref<void(clang::ASTContext&)> visit) {
-  return test_support::RunClang(
-      code, args, main_file, "tree_writer_test", virtual_files,
-      [&](clang::CompilerInstance& ci) {
-        ci.getPreprocessor().addPPCallbacks(
-            std::make_unique<IncludeRecorder>(ci.getSourceManager(), &log));
-      },
-      visit);
-}
-
-std::vector<IncludeDirective> ParseInto(
-    TreeWriter* writer, const std::string& code, const std::string& main_file,
-    const std::vector<std::string>& args,
-    const FileContentMappings& virtual_files, bool* parsed) {
+struct RunResult {
+  bool ok = false;
+  std::string error;
   std::vector<IncludeDirective> log;
-  bool absorbed = false;
-  *parsed = ParseTree(
-      code, main_file, args, virtual_files, log, [&](clang::ASTContext& ctx) {
-        std::string error;
-        EditSink edits(ctx, MirrorFiles(ctx, writer->main_files(), log));
-        absorbed = writer->AddTu(edits, log, &error);
-        ASSERT_TRUE(absorbed) << error;
+};
+
+// Record includes and apply any edits before the TU releases its source
+// manager. A second TU may legitimately fail AddTu on a divergent header.
+RunResult ParseInto(
+    TreeWriter& writer, size_t tu, const std::string& code,
+    const std::vector<std::string>& args, const FileContentMappings& files,
+    llvm::function_ref<void(EditSink&)> edit = [](auto&) {}) {
+  RunResult result;
+  const bool parsed = test_support::RunClang(
+      code, args, writer.main_files().at(tu), "tree_writer_test", files,
+      [&](clang::CompilerInstance& ci) {
+        ci.getPreprocessor().addPPCallbacks(std::make_unique<IncludeRecorder>(
+            ci.getSourceManager(), &result.log));
+      },
+      [&](clang::ASTContext& ctx) {
+        EditSink edits(ctx, MirrorFiles(ctx, writer.main_files(), result.log));
+        edit(edits);
+        result.ok = writer.AddTu(edits, result.log, &result.error);
       });
-  EXPECT_TRUE(*parsed);
-  EXPECT_TRUE(absorbed);
-  return log;
+  EXPECT_TRUE(parsed);
+  result.ok = parsed && result.ok;
+  return result;
 }
 
 // The multi-file composition shared by the writer-level tests: one TU
@@ -80,38 +77,15 @@ constexpr char kMainCode[] = R"tapa(#include "keep.h"
 int main() { return kept() + moved(); }
 )tapa";
 
-struct Composition {
-  std::vector<std::string> args;
-  FileContentMappings virtual_files;
-};
-
-Composition MakeComposition() {
-  Composition c;
-  c.args = {"-std=c++17", "-I/w/vendor", "-isystem/w/sys"};
-  c.virtual_files = FileContentMappings{
-      {"/w/src/keep.h", "inline int kept() { return 1; }\n"},
-      {"/w/vendor/move.h", "inline int moved() { return 2; }\n"},
-      {"/w/sys/syshdr.h", "#define SYSHDR 0\n"},
-  };
-  return c;
-}
-
-// Runs the composition into `out_root`: parse + absorb, then the
-// byte-level Write() over plain data.
-struct RunResult {
-  bool ok = false;
-  std::string error;
-  std::vector<IncludeDirective> log;
-};
-
 RunResult RunComposition(const std::string& out_root) {
-  const Composition c = MakeComposition();
   TreeWriter writer(out_root, {"/w/src/main.cpp"});
-  RunResult result;
-  bool parsed = false;
-  result.log = ParseInto(&writer, kMainCode, "/w/src/main.cpp", c.args,
-                         c.virtual_files, &parsed);
-  result.ok = parsed && writer.Write(&result.error);
+  auto result = ParseInto(
+      writer, 0, kMainCode, {"-std=c++17", "-I/w/vendor", "-isystem/w/sys"},
+      {{"/w/src/keep.h", "inline int kept() { return 1; }\n"},
+       {"/w/vendor/move.h", "inline int moved() { return 2; }\n"},
+       {"/w/sys/syshdr.h", "#define SYSHDR 0\n"}});
+  EXPECT_TRUE(result.ok) << result.error;
+  if (result.ok) result.ok = writer.Write(&result.error);
   return result;
 }
 
@@ -250,10 +224,10 @@ TEST(TreeWriter, IncludesThroughUserSearchPathsMoveToTheirTreeKeys) {
 #include <flat.h>
 int main() { return near() + leaf() + angle() + deep() + flat(); }
 )tapa";
-  bool parsed = false;
-  ParseInto(&writer, kCode, "/w/src/main.cpp",
-            {"-std=c++17", "-I/w/src/inc", "-I/w/vendor", "-I/w/vendor/flat"},
-            files, &parsed);
+  const auto result = ParseInto(
+      writer, 0, kCode,
+      {"-std=c++17", "-I/w/src/inc", "-I/w/vendor", "-I/w/vendor/flat"}, files);
+  ASSERT_TRUE(result.ok) << result.error;
   std::string error;
   ASSERT_TRUE(writer.Write(&error)) << error;
   EXPECT_EQ(ReadFile(root + "/main.cpp"),
@@ -282,9 +256,9 @@ TEST(TreeWriter, EveryIncludeSiteIsRespelled) {
 #include "ops.def"
 #include "more.def"
 )tapa";
-  bool parsed = false;
-  ParseInto(&writer, kCode, "/w/src/main.cpp",
-            {"-std=c++17", "-I/w/src/inc", "-I/w/vendor"}, files, &parsed);
+  const auto result = ParseInto(
+      writer, 0, kCode, {"-std=c++17", "-I/w/src/inc", "-I/w/vendor"}, files);
+  ASSERT_TRUE(result.ok) << result.error;
   std::string error;
   ASSERT_TRUE(writer.Write(&error)) << error;
   const std::string more =
@@ -309,34 +283,46 @@ void f() {
 int two;
 )tapa";
 
-// A char range over [offset, offset + length) of the main file.
-clang::CharSourceRange RangeOf(clang::SourceManager& sm, size_t offset,
-                               size_t length) {
-  const clang::SourceLocation begin =
-      sm.getLocForStartOfFile(sm.getMainFileID()).getLocWithOffset(offset);
-  return clang::CharSourceRange::getCharRange(begin,
-                                              begin.getLocWithOffset(length));
+constexpr char kBody[] = "void f() {\n  one = 1;\n}";
+constexpr char kLongerBody[] = "void f() {\n  one = 1;\n  one += 1;\n}";
+
+auto ParseMain(llvm::StringRef code = kLinesCode) {
+  auto ast = clang::tooling::buildASTFromCodeWithArgs(code, {"-std=c++17"},
+                                                      "main.cpp");
+  if (!ast) throw std::runtime_error("could not parse main.cpp");
+  return ast;
 }
 
-TEST(TreeFileBuffer, MultiLineReplacementResnapsWithLineMarker) {
-  auto ast = clang::tooling::buildASTFromCodeWithArgs(
-      kLinesCode, std::vector<std::string>{"-std=c++17"}, "main.cpp");
-  ASSERT_NE(ast, nullptr);
+// All edits, including the second edit to a file, use original coordinates.
+clang::CharSourceRange RangeOf(clang::SourceManager& sm, llvm::StringRef text) {
+  const auto main = sm.getMainFileID();
+  const auto offset = sm.getBufferData(main).find(text);
+  if (offset == llvm::StringRef::npos)
+    throw std::out_of_range("missing text in main.cpp: " + text.str());
+  const auto begin = sm.getLocForStartOfFile(main).getLocWithOffset(offset);
+  return clang::CharSourceRange::getCharRange(
+      begin, begin.getLocWithOffset(text.size()));
+}
+
+struct MainFile {
+  explicit MainFile(llvm::StringRef code = kLinesCode) : ast(ParseMain(code)) {}
+  std::unique_ptr<clang::ASTUnit> ast;
   clang::SourceManager& sm = ast->getSourceManager();
-  clang::Rewriter rewriter(sm, ast->getLangOpts());
-  TreeFileBuffer buffer(rewriter, {sm.getMainFileID()}, "/src/main.cpp");
+  EditSink edits{ast->getASTContext(),
+                 {{"/src/main.cpp", {sm.getMainFileID()}}}};
+  TreeFileBuffer& buffer = *edits.BufferForPath("/src/main.cpp");
+};
+
+TEST(TreeFileBuffer, MultiLineReplacementResnapsWithLineMarker) {
+  MainFile file;
 
   // Replace f's 3-line definition with a 4-line one (+1 line): the edit
   // itself shifts `int two;` down, so a marker must pin it back to line 5.
-  const std::string body = "void f() {\n  one = 1;\n}";
-  const size_t offset = std::string(kLinesCode).find(body);
-  ASSERT_NE(offset, std::string::npos);
-  ASSERT_TRUE(
-      buffer.ReplaceWithLineResnap(RangeOf(sm, offset, body.size()),
-                                   "void f() {\n  one = 1;\n  one += 1;\n}"));
+  const auto body = RangeOf(file.sm, kBody);
+  ASSERT_TRUE(file.buffer.ReplaceWithLineResnap(body, kLongerBody));
   // Exact bytes: the marker names the original file and the original line
   // of the text following the edit.
-  EXPECT_EQ(buffer.Render(),
+  EXPECT_EQ(file.buffer.Render(),
             "#line 1 \"/src/main.cpp\"\n"
             "int one;\n"
             "void f() {\n"
@@ -357,27 +343,16 @@ void f() {
 static_assert(__LINE__ == 104);
 static_assert(__builtin_strcmp(__FILE__, "logical.cpp") == 0);
 )tapa";
-  auto ast = clang::tooling::buildASTFromCodeWithArgs(
-      code, std::vector<std::string>{"-std=c++17"}, "main.cpp");
-  ASSERT_NE(ast, nullptr);
-  clang::SourceManager& sm = ast->getSourceManager();
-  clang::Rewriter rewriter(sm, ast->getLangOpts());
-  TreeFileBuffer buffer(rewriter, {sm.getMainFileID()}, "/src/main.cpp");
+  MainFile file(code);
 
-  const std::string body = "void f() {\n  one = 1;\n}";
-  const size_t offset = std::string(code).find(body);
-  ASSERT_NE(offset, std::string::npos);
-  const clang::SourceLocation begin =
-      sm.getLocForStartOfFile(sm.getMainFileID()).getLocWithOffset(offset);
+  const auto body = RangeOf(file.sm, kBody);
   // Synthetic text uses the presumed anchor line, while retaining TAPA's
   // distinct physical-source identity.
-  EXPECT_EQ(buffer.SyntheticLead(begin, "generated\ntext"),
+  EXPECT_EQ(file.buffer.SyntheticLead(body.getBegin(), "generated\ntext"),
             "\n#line 101 \"tapa:/src/main.cpp\"\ngenerated\ntext");
-  ASSERT_TRUE(
-      buffer.ReplaceWithLineResnap(RangeOf(sm, offset, body.size()),
-                                   "void f() {\n  one = 1;\n  one += 1;\n}"));
+  ASSERT_TRUE(file.buffer.ReplaceWithLineResnap(body, kLongerBody));
 
-  const std::string rendered = buffer.Render();
+  const std::string rendered = file.buffer.Render();
   // The initial physical adoption remains; the post-edit marker restores
   // the user's presumed file and line instead of resetting to main.cpp:6.
   EXPECT_TRUE(llvm::StringRef(rendered).starts_with(
@@ -397,30 +372,21 @@ TEST(TreeFileBuffer, ForeignInsertionAtMarkerOffsetDoesNotGlueTheMarker) {
   // offset; the `#line` re-snap must still start its own line. This is the
   // lu_decompose gluing bug: ` __attribute__((noinline)) #line 480 "..."`
   // was emitted as one line, which no compiler parses.
-  auto ast = clang::tooling::buildASTFromCodeWithArgs(
-      kLinesCode, std::vector<std::string>{"-std=c++17"}, "main.cpp");
-  ASSERT_NE(ast, nullptr);
-  clang::SourceManager& sm = ast->getSourceManager();
-  EditSink edits(ast->getASTContext(),
-                 {{"/src/main.cpp", {sm.getMainFileID()}}});
-  auto& buffer = *edits.BufferForPath("/src/main.cpp");
+  MainFile file;
 
-  const std::string body = "void f() {\n  one = 1;\n}";
-  const size_t offset = std::string(kLinesCode).find(body);
-  ASSERT_NE(offset, std::string::npos);
-  const clang::SourceLocation begin =
-      sm.getLocForStartOfFile(sm.getMainFileID()).getLocWithOffset(offset);
-  const clang::SourceLocation last_token =
-      begin.getLocWithOffset(body.size() - 1);
-  ASSERT_FALSE(edits.InsertTextAfter(begin, "#ifdef TAPA_TASK_DEF_F\n"));
+  const auto body = RangeOf(file.sm, kBody);
+  const auto last_token = body.getEnd().getLocWithOffset(-1);
   ASSERT_FALSE(
-      edits.InsertTextAfterToken(last_token, "#else\nvoid f();\n#endif\n"));
+      file.edits.InsertTextAfter(body.getBegin(), "#ifdef TAPA_TASK_DEF_F\n"));
+  ASSERT_FALSE(file.edits.InsertTextAfterToken(last_token,
+                                               "#else\nvoid f();\n#endif\n"));
   // The foreign insertion: an attribute at the next declaration's begin —
   // the exact offset the guard's closing marker also targets.
-  const clang::SourceLocation helper = begin.getLocWithOffset(body.size() + 2);
-  ASSERT_FALSE(edits.InsertTextBefore(helper, " __attribute__((noinline)) "));
+  const auto helper = body.getEnd().getLocWithOffset(2);
+  ASSERT_FALSE(
+      file.edits.InsertTextBefore(helper, " __attribute__((noinline)) "));
 
-  const std::string rendered = buffer.Render();
+  const std::string rendered = file.buffer.Render();
   // No line may contain non-directive text ahead of `#line`.
   size_t pos = 0;
   while ((pos = rendered.find("#line", pos)) != std::string::npos) {
@@ -436,18 +402,13 @@ TEST(TreeFileBuffer, ForeignInsertionAtMarkerOffsetDoesNotGlueTheMarker) {
 }
 
 TEST(EditSink, DeclEditsResnapInsideTheFile) {
-  auto ast = clang::tooling::buildASTFromCodeWithArgs(
-      kLinesCode, std::vector<std::string>{"-std=c++17"}, "main.cpp");
-  ASSERT_NE(ast, nullptr);
-  clang::SourceManager& sm = ast->getSourceManager();
+  auto ast = ParseMain();
+  auto& sm = ast->getSourceManager();
   EditSink edits(ast->getASTContext(),
                  MirrorFiles(ast->getASTContext(), {"main.cpp"}, {}));
   edits.Describe("function 'f'");
 
-  const size_t brace_offset = std::string(kLinesCode).find("void f() {") + 9;
-  const clang::SourceLocation brace =
-      sm.getLocForStartOfFile(sm.getMainFileID())
-          .getLocWithOffset(brace_offset);
+  const auto brace = RangeOf(sm, "void f() {").getEnd().getLocWithOffset(-1);
   ASSERT_FALSE(edits.InsertTextAfterToken(brace, "\n  int inserted;"));
 
   TreeFileBuffer* const buffer = edits.BufferForPath("main.cpp");
@@ -467,8 +428,7 @@ TEST(EditSink, DeclEditsResnapInsideTheFile) {
 
   // A later replacement consumes changes to the last token, preserving
   // insertions at both ends, even when the replacement changes length.
-  const auto begin =
-      RangeOf(sm, std::string(kLinesCode).find("one = 1"), 7).getBegin();
+  const auto begin = RangeOf(sm, "one = 1").getBegin();
   const clang::SourceRange assignment(begin, begin.getLocWithOffset(6));
   ASSERT_FALSE(edits.InsertTextBefore(begin, "/*a*/"));
   ASSERT_FALSE(edits.InsertTextAfterToken(assignment.getEnd(), "/*b*/"));
@@ -480,30 +440,20 @@ TEST(EditSink, DeclEditsResnapInsideTheFile) {
 }
 
 TEST(TreeFileBuffer, GuardWrappingResnapsBothHalves) {
-  auto ast = clang::tooling::buildASTFromCodeWithArgs(
-      kLinesCode, std::vector<std::string>{"-std=c++17"}, "main.cpp");
-  ASSERT_NE(ast, nullptr);
-  clang::SourceManager& sm = ast->getSourceManager();
-  EditSink edits(ast->getASTContext(),
-                 {{"/src/main.cpp", {sm.getMainFileID()}}});
-  auto& buffer = *edits.BufferForPath("/src/main.cpp");
+  MainFile file;
 
-  const std::string body = "void f() {\n  one = 1;\n}";
-  const size_t offset = std::string(kLinesCode).find(body);
-  ASSERT_NE(offset, std::string::npos);
-  const clang::SourceLocation begin =
-      sm.getLocForStartOfFile(sm.getMainFileID()).getLocWithOffset(offset);
+  const auto body = RangeOf(file.sm, kBody);
   // A SourceRange end names the START of the last token (the closing
   // brace), the way AST ranges do; InsertTextAfterToken extends past it itself.
-  const clang::SourceLocation last_token =
-      begin.getLocWithOffset(body.size() - 1);
-  ASSERT_FALSE(edits.InsertTextAfter(begin, "#ifdef TAPA_TASK_DEF_F\n"));
+  const auto last_token = body.getEnd().getLocWithOffset(-1);
   ASSERT_FALSE(
-      edits.InsertTextAfterToken(last_token, "\n#else\nvoid f();\n#endif\n"));
+      file.edits.InsertTextAfter(body.getBegin(), "#ifdef TAPA_TASK_DEF_F\n"));
+  ASSERT_FALSE(file.edits.InsertTextAfterToken(last_token,
+                                               "\n#else\nvoid f();\n#endif\n"));
   // The closing text ends the `}` line; the original newline that
   // followed it then reads as a blank line before the marker (still
   // logically line 4), and `int two;` re-snaps to its original line 5.
-  EXPECT_EQ(buffer.Render(),
+  EXPECT_EQ(file.buffer.Render(),
             "#line 1 \"/src/main.cpp\"\n"
             "int one;\n"
             "\n"
@@ -526,25 +476,16 @@ TEST(TreeFileBuffer, GuardWrappingResnapsBothHalves) {
 }
 
 TEST(TreeFileBuffer, LaterEditEarlierInTheFileStillResnaps) {
-  auto ast = clang::tooling::buildASTFromCodeWithArgs(
-      kLinesCode, std::vector<std::string>{"-std=c++17"}, "main.cpp");
-  ASSERT_NE(ast, nullptr);
-  clang::SourceManager& sm = ast->getSourceManager();
-  clang::Rewriter rewriter(sm, ast->getLangOpts());
-  TreeFileBuffer buffer(rewriter, {sm.getMainFileID()}, "/src/main.cpp");
+  MainFile file;
 
   // Edit the later region first, then the earlier one: both markers are
   // computed in original coordinates, so each pins the text that follows
   // it to that text's original line no matter the application order.
-  const std::string body = "void f() {\n  one = 1;\n}";
-  const size_t body_offset = std::string(kLinesCode).find(body);
-  ASSERT_NE(body_offset, std::string::npos);
   ASSERT_TRUE(
-      buffer.ReplaceWithLineResnap(RangeOf(sm, body_offset, body.size()),
-                                   "void f() {\n  one = 1;\n  one += 1;\n}"));
-  ASSERT_TRUE(
-      buffer.ReplaceWithLineResnap(RangeOf(sm, 0, 8), "int one;\nint one_b;"));
-  EXPECT_EQ(buffer.Render(),
+      file.buffer.ReplaceWithLineResnap(RangeOf(file.sm, kBody), kLongerBody));
+  ASSERT_TRUE(file.buffer.ReplaceWithLineResnap(RangeOf(file.sm, "int one;"),
+                                                "int one;\nint one_b;"));
+  EXPECT_EQ(file.buffer.Render(),
             "#line 1 \"/src/main.cpp\"\n"
             "int one;\n"
             "int one_b;\n"
@@ -559,17 +500,11 @@ TEST(TreeFileBuffer, LaterEditEarlierInTheFileStillResnaps) {
 }
 
 TEST(TreeFileBuffer, LineCountPreservingEditsEmitNoMarker) {
-  auto ast = clang::tooling::buildASTFromCodeWithArgs(
-      kLinesCode, std::vector<std::string>{"-std=c++17"}, "main.cpp");
-  ASSERT_NE(ast, nullptr);
-  clang::SourceManager& sm = ast->getSourceManager();
-  clang::Rewriter rewriter(sm, ast->getLangOpts());
-  TreeFileBuffer buffer(rewriter, {sm.getMainFileID()}, "/src/main.cpp");
+  MainFile file;
 
-  const size_t offset = std::string(kLinesCode).find("one = 1");
-  ASSERT_NE(offset, std::string::npos);
-  ASSERT_TRUE(buffer.ReplaceWithLineResnap(RangeOf(sm, offset, 7), "one = 2"));
-  EXPECT_EQ(buffer.Render(),
+  ASSERT_TRUE(file.buffer.ReplaceWithLineResnap(RangeOf(file.sm, "one = 1"),
+                                                "one = 2"));
+  EXPECT_EQ(file.buffer.Render(),
             "#line 1 \"/src/main.cpp\"\n"
             "int one;\n"
             "void f() {\n"
@@ -579,13 +514,8 @@ TEST(TreeFileBuffer, LineCountPreservingEditsEmitNoMarker) {
 }
 
 TEST(TreeFileBuffer, UneditedBuffersRenderByteIdentical) {
-  auto ast = clang::tooling::buildASTFromCodeWithArgs(
-      kLinesCode, std::vector<std::string>{"-std=c++17"}, "main.cpp");
-  ASSERT_NE(ast, nullptr);
-  clang::SourceManager& sm = ast->getSourceManager();
-  clang::Rewriter rewriter(sm, ast->getLangOpts());
-  TreeFileBuffer buffer(rewriter, {sm.getMainFileID()}, "/src/main.cpp");
-  EXPECT_EQ(buffer.Render(), kLinesCode);
+  MainFile file;
+  EXPECT_EQ(file.buffer.Render(), kLinesCode);
 }
 
 // ── (e) same-content skip ─────────────────────────────────────────────────
@@ -644,10 +574,9 @@ TEST(TreeWriter, OnlyOwnedStaleFilesArePruned) {
   // Render a later, smaller mirror: keep.h and the external header are now
   // stale files from the first run, while user.txt and gone.cpp are not.
   TreeWriter writer(root, {"/w/src/main.cpp"});
-  bool parsed = false;
-  ParseInto(&writer, "int main() { return 0; }\n", "/w/src/main.cpp",
-            {"-std=c++17"}, /*virtual_files=*/{}, &parsed);
-  ASSERT_TRUE(parsed);
+  const auto result =
+      ParseInto(writer, 0, "int main() { return 0; }\n", {"-std=c++17"}, {});
+  ASSERT_TRUE(result.ok) << result.error;
   std::string error;
   ASSERT_TRUE(writer.Write(&error)) << error;
 
@@ -706,35 +635,6 @@ TEST(TreeWriter, IdenticalInputsProduceIdenticalTrees) {
 
 // ── multi-TU ownership ────────────────────────────────────────────────────
 
-// Parses one TU, rewrites the shared header's helper name through the
-// same edit sink as the declaration rewrite rules,
-// then absorbs the TU: the shape of one tree-mode rewrite pass, with the
-// replacement standing for whatever the real rewrites compute per TU.
-bool AbsorbRenamingTu(TreeWriter* writer, const std::string& code,
-                      const std::string& main_file,
-                      const std::vector<std::string>& args,
-                      const FileContentMappings& virtual_files,
-                      llvm::StringRef replacement, std::string* error) {
-  std::vector<IncludeDirective> log;
-  bool absorbed = false;
-  const bool parsed = ParseTree(
-      code, main_file, args, virtual_files, log, [&](clang::ASTContext& ctx) {
-        const auto* helper = ctx.getTranslationUnitDecl()
-                                 ->lookup(&ctx.Idents.get("shared"))
-                                 .find_first<clang::FunctionDecl>();
-        ASSERT_NE(helper, nullptr) << "shared.h must define 'shared'";
-        EditSink edits(ctx, MirrorFiles(ctx, writer->main_files(), log));
-        edits.Describe("helper 'shared'");
-        if (edits.ReplaceText(helper->getLocation(), helper->getName().size(),
-                              replacement)) {
-          *error = "the test edit was rejected";
-          return;
-        }
-        absorbed = writer->AddTu(edits, log, error);
-      });
-  return parsed && absorbed;
-}
-
 TEST(TreeWriter, TwoTusShareTheTreeAndTheirHeaders) {
   // Two TUs under one src root, both including the shared out-of-root
   // header and each their own in-root header. Both TUs' logs feed one
@@ -749,18 +649,17 @@ TEST(TreeWriter, TwoTusShareTheTreeAndTheirHeaders) {
   const std::vector<std::string> args = {"-std=c++17", "-I/w/vendor",
                                          "-I/proj/src"};
 
-  bool parsed = false;
-  ParseInto(&writer,
-            "#include \"a_helper.h\"\n#include \"move.h\"\n"
-            "int A() { return a() + moved(); }\n",
-            "/proj/src/a.cpp", args, files, &parsed);
-  ASSERT_TRUE(parsed);
-  ParseInto(
-      &writer,
+  const auto a = ParseInto(writer, 0,
+                           "#include \"a_helper.h\"\n#include \"move.h\"\n"
+                           "int A() { return a() + moved(); }\n",
+                           args, files);
+  ASSERT_TRUE(a.ok) << a.error;
+  const auto b = ParseInto(
+      writer, 1,
       "#include \"b_helper.h\"\n#include \"a_helper.h\"\n#include \"move.h\"\n"
       "int B() { return b() + a() + moved(); }\n",
-      "/proj/src/sub/b.cpp", args, files, &parsed);
-  ASSERT_TRUE(parsed);
+      args, files);
+  ASSERT_TRUE(b.ok) << b.error;
 
   std::string error;
   ASSERT_TRUE(writer.Write(&error)) << error;
@@ -794,24 +693,24 @@ TEST(TreeWriter, TwoTusShareTheTreeAndTheirHeaders) {
 
 // Two TUs, one shared in-root header defining a helper. The src root is
 // /proj/src, so the header mirrors at "shared.h" and both TUs include it.
-constexpr char kSharedHelper[] = "int shared() { return 7; }\n";
-
-struct TuComposition {
-  FileContentMappings files;
-  std::vector<std::string> args;
-  std::string tu_a;
-  std::string tu_b;
-};
-
-TuComposition SharedHeaderComposition() {
-  TuComposition c;
-  c.files = FileContentMappings{
-      {"/proj/src/shared.h", kSharedHelper},
-  };
-  c.args = {"-std=c++17", "-I/proj/src"};
-  c.tu_a = "#include \"shared.h\"\nint A() { return shared(); }\n";
-  c.tu_b = "#include \"shared.h\"\nint B() { return shared() + 1; }\n";
-  return c;
+RunResult RenameShared(TreeWriter& writer, size_t tu, llvm::StringRef name) {
+  constexpr const char* sources[] = {
+      "#include \"shared.h\"\nint A() { return shared(); }\n",
+      "#include \"shared.h\"\nint B() { return shared() + 1; }\n"};
+  return ParseInto(
+      writer, tu, sources[tu], {"-std=c++17", "-I/proj/src"},
+      {{"/proj/src/shared.h", "int shared() { return 7; }\n"}},
+      [&](EditSink& edits) {
+        auto& ctx = edits.getASTContext();
+        const auto* helper = ctx.getTranslationUnitDecl()
+                                 ->lookup(&ctx.Idents.get("shared"))
+                                 .find_first<clang::FunctionDecl>();
+        ASSERT_NE(helper, nullptr) << "shared.h must define 'shared'";
+        edits.Describe("helper 'shared'");
+        ASSERT_FALSE(edits.ReplaceText(helper->getLocation(),
+                                       helper->getName().size(), name))
+            << "the test edit was rejected";
+      });
 }
 
 TEST(TreeWriter, DivergentHeaderRewriteIsAHardError) {
@@ -819,15 +718,13 @@ TEST(TreeWriter, DivergentHeaderRewriteIsAHardError) {
   // context-dependent rewrite, e.g. a macro expanding differently per TU):
   // one mirror serves every task variant, so that has no single honest
   // rendering and the second TU's absorption fails, naming both TUs.
-  const TuComposition c = SharedHeaderComposition();
   const std::string root = TempRoot("tree_writer", "diverge");
   TreeWriter writer(root, {"/proj/src/a.cpp", "/proj/src/sub/b.cpp"});
-  std::string error;
-  ASSERT_TRUE(AbsorbRenamingTu(&writer, c.tu_a, "/proj/src/a.cpp", c.args,
-                               c.files, "shared_a", &error))
-      << error;
-  EXPECT_FALSE(AbsorbRenamingTu(&writer, c.tu_b, "/proj/src/sub/b.cpp", c.args,
-                                c.files, "shared_b", &error));
+  const auto first = RenameShared(writer, 0, "shared_a");
+  ASSERT_TRUE(first.ok) << first.error;
+  const auto second = RenameShared(writer, 1, "shared_b");
+  EXPECT_FALSE(second.ok);
+  const auto& error = second.error;
   EXPECT_NE(error.find("'/proj/src/shared.h'"), std::string::npos) << error;
   EXPECT_NE(error.find("'/proj/src/a.cpp'"), std::string::npos) << error;
   EXPECT_NE(error.find("'/proj/src/sub/b.cpp'"), std::string::npos) << error;
@@ -837,16 +734,13 @@ TEST(TreeWriter, DivergentHeaderRewriteIsAHardError) {
 TEST(TreeWriter, IdenticalHeaderRewritesMergeSilently) {
   // Same header, same rewrite in both TUs: the first sighting owns the
   // bytes, the second agrees, and the tree carries one edited header.
-  const TuComposition c = SharedHeaderComposition();
   const std::string root = TempRoot("tree_writer", "converge");
   TreeWriter writer(root, {"/proj/src/a.cpp", "/proj/src/sub/b.cpp"});
+  for (size_t tu : {0, 1}) {
+    const auto result = RenameShared(writer, tu, "shared_renamed");
+    ASSERT_TRUE(result.ok) << result.error;
+  }
   std::string error;
-  ASSERT_TRUE(AbsorbRenamingTu(&writer, c.tu_a, "/proj/src/a.cpp", c.args,
-                               c.files, "shared_renamed", &error))
-      << error;
-  ASSERT_TRUE(AbsorbRenamingTu(&writer, c.tu_b, "/proj/src/sub/b.cpp", c.args,
-                               c.files, "shared_renamed", &error))
-      << error;
   ASSERT_TRUE(writer.Write(&error)) << error;
   const std::map<std::string, std::string> tree = ReadTree(root);
   ASSERT_EQ(tree.size(), 3u);
