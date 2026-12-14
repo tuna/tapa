@@ -167,8 +167,10 @@ The C++ frontend and Rust IR must agree on every schema field and invocation
 binding. `tapacc` tracks one port per C++ parameter position, so a
 declaration can rename or omit a parameter without changing its binding.
 The task definition supplies the names. Each translation unit binds
-the signature to its own Clang declarations for rewriting. The retained
-graph owns the generated AI Engine movers and holds no AST pointers.
+the signature to its own Clang declarations. The rewrite pass checks
+the selected calls in every visible definition and uses that same list
+to bind instances in the owning translation unit. The retained graph
+owns the generated AI Engine movers and holds no AST pointers.
 
 Each translation unit rewrites one buffer per mirrored source path.
 Repeated inclusions can contribute disjoint edits. Overlapping edits

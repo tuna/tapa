@@ -41,24 +41,25 @@ void VisitStatements(const clang::Stmt* root, Visit visit,
   }
 }
 
-// The `tapa::task` builder object in a function body, or nullptr if the body
-// contains none (i.e. the function is a leaf, not an upper-level task).
-// Structural: the child expression's type is classified as `kTask`, not
-// compared against the canonical string "struct tapa::task".
-const clang::Expr* GetTapaTaskObject(const clang::Stmt* body);
+// A task invoke expression, independent of how the builder was spelled.
+const clang::CXXMemberCallExpr* TapaInvoke(const clang::Stmt* stmt);
 
-// Every `tapa::task::invoke(...)` under a statement in source order.
-// An upper task cannot make any of these calls conditional.
-struct InvokeList {
-  std::vector<const clang::CXXMemberCallExpr*> calls;
+// The declaration visible in this TU and its first direct task statement.
+// A null callee denotes a call through a pointer or other non-task expression.
+struct SourceFunction {
+  const clang::FunctionDecl* decl = nullptr;
+  const clang::Expr* chain = nullptr;
+  struct Call {
+    const clang::CXXMemberCallExpr* invoke;
+    const clang::FunctionDecl* callee;
+  };
+  std::vector<Call> calls;
   clang::SourceLocation branch;
-};
-InvokeList GetInvokes(const clang::Stmt* stmt);
 
-// The task function an invoke references, or nullptr if its first argument is
-// not a plain function reference. A cross-TU invoke yields the declaration
-// visible in the invoking TU, not the definition.
-const clang::FunctionDecl* InvokeCallee(const clang::CXXMemberCallExpr* invoke);
+  // Prefer the definition over a forward declaration. Return true once,
+  // when its invoke chain is ready for discovery.
+  bool Bind(const clang::FunctionDecl* func);
+};
 
 // The body of a loop statement, or nullptr if it is not a loop.
 const clang::Stmt* LoopBody(const clang::Stmt* stmt);

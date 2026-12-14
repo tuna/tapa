@@ -84,52 +84,56 @@ bool CanReturn(const clang::FunctionDecl* func, ReturnCache& cache) {
   return result;
 }
 
-const clang::Expr* GetTapaTaskObject(const clang::Stmt* body) {
-  if (body == nullptr) return nullptr;
-  for (const clang::Stmt* child : body->children()) {
-    if (const auto* expr = llvm::dyn_cast_or_null<clang::Expr>(child)) {
-      if (ClassifyTapaType(expr->getType()) == TapaKind::kTask) {
-        return expr;
-      }
-    }
-  }
-  return nullptr;
+const clang::CXXMemberCallExpr* TapaInvoke(const clang::Stmt* stmt) {
+  const auto* call = llvm::dyn_cast<clang::CXXMemberCallExpr>(stmt);
+  const auto* method = call ? call->getMethodDecl() : nullptr;
+  if (!method || !method->getIdentifier() || method->getName() != "invoke" ||
+      ClassifyTapaType(call->getObjectType()) != TapaKind::kTask)
+    return nullptr;
+  return call;
 }
 
-InvokeList GetInvokes(const clang::Stmt* stmt) {
-  InvokeList out;
+bool SourceFunction::Bind(const clang::FunctionDecl* func) {
+  const bool definition = func->isThisDeclarationADefinition();
+  if (decl && (!definition || decl->isThisDeclarationADefinition()))
+    return false;
+  decl = func;
+  if (!definition) return false;
+  const auto* body = func->getBody();
+  if (!body) return true;
+  for (const auto* child : body->children()) {
+    const auto* expr = llvm::dyn_cast_or_null<clang::Expr>(child);
+    if (expr && ClassifyTapaType(expr->getType()) == TapaKind::kTask) {
+      chain = expr;
+      break;
+    }
+  }
+
   const clang::Stmt* subtree = nullptr;
-  VisitStatements(stmt, [&](const auto* node, const auto* parent) {
-    const auto* call = llvm::dyn_cast<clang::CXXMemberCallExpr>(node);
-    const auto* method = call ? call->getMethodDecl() : nullptr;
-    if (method && method->getIdentifier() && method->getName() == "invoke" &&
-        ClassifyTapaType(call->getObjectType()) == TapaKind::kTask) {
-      out.calls.push_back(call);
+  VisitStatements(chain, [&](const auto* node, const auto* parent) {
+    if (const auto* call = TapaInvoke(node)) {
+      const auto* arg =
+          call->getNumArgs() ? call->getArg(0)->IgnoreParenImpCasts() : nullptr;
+      const auto* ref = llvm::dyn_cast_or_null<clang::DeclRefExpr>(arg);
+      calls.push_back(
+          {call, ref ? llvm::dyn_cast<clang::FunctionDecl>(ref->getDecl())
+                     : nullptr});
       subtree = node;
     }
     // Postorder visits a parent after all its children. Carry the latest
     // invoke up to its ancestors, even through casts and comma expressions.
     // A conditional in an argument alone does not guard the call.
-    if (!parent || node != subtree || out.branch.isValid()) return;
+    if (!parent || node != subtree || branch.isValid()) return;
     subtree = parent;
     if (const auto* cond =
             llvm::dyn_cast<clang::AbstractConditionalOperator>(parent);
         cond && (node == cond->getTrueExpr() || node == cond->getFalseExpr()))
-      out.branch = cond->getQuestionLoc();
+      branch = cond->getQuestionLoc();
     if (const auto* op = llvm::dyn_cast<clang::BinaryOperator>(parent);
         op && op->isLogicalOp() && node == op->getRHS())
-      out.branch = op->getOperatorLoc();
+      branch = op->getOperatorLoc();
   });
-  return out;
-}
-
-const clang::FunctionDecl* InvokeCallee(
-    const clang::CXXMemberCallExpr* invoke) {
-  if (invoke->getNumArgs() == 0) return nullptr;
-  const clang::Expr* arg0 = invoke->getArg(0)->IgnoreParenImpCasts();
-  const auto* ref = llvm::dyn_cast<clang::DeclRefExpr>(arg0);
-  if (ref == nullptr) return nullptr;
-  return llvm::dyn_cast<clang::FunctionDecl>(ref->getDecl());
+  return true;
 }
 
 const clang::Stmt* LoopBody(const clang::Stmt* stmt) {

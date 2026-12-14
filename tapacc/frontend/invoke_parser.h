@@ -97,16 +97,15 @@ struct InvokeTarget {
 using ResolveInvoke = llvm::function_ref<std::optional<InvokeTarget>(
     const clang::FunctionDecl*, const InvokeArguments&)>;
 
-struct InvokeList;
+struct SourceFunction;
 // Only the first direct tapa::task statement describes hardware. Check
 // every definition, including those whose bodies become identical shells.
-void DiagnoseTaskBody(const clang::FunctionDecl* func, const clang::Expr* first,
-                      const InvokeList& invokes);
+void DiagnoseTaskBody(const SourceFunction& function);
 
 // Bind the owner's instances and check FIFO endpoints and detached calls.
 // Return false when replay disagrees with the indexed call structure.
-bool ParseTaskBody(const clang::FunctionDecl* func, TaskModel& task,
-                   bool is_top, ResolveInvoke resolve);
+bool ParseTaskBody(const SourceFunction& function, TaskModel& task, bool is_top,
+                   ResolveInvoke resolve);
 
 }  // namespace tapa::cc
 

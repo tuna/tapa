@@ -118,14 +118,6 @@ std::set<clang::FileID> FileIds(const MirroredFiles& files) {
   return ids;
 }
 
-// The TU id of `file` in the TU table, or -1 when never registered.
-int FindTu(const std::vector<std::string>& tu_files, const std::string& file) {
-  for (size_t i = 0; i < tu_files.size(); ++i) {
-    if (tu_files[i] == file) return static_cast<int>(i);
-  }
-  return -1;
-}
-
 }  // namespace
 
 ProgramBuilder::ProgramBuilder(std::string top, FlowTarget flow,
@@ -141,10 +133,10 @@ ProgramBuilder& ProgramBuilder::operator=(ProgramBuilder&&) noexcept = default;
 
 ProgramBuilder::DefSighting ProgramBuilder::MakeFacts(
     FunctionNames& names, const clang::FunctionDecl* def,
-    const FunctionName& name, int tu) const {
+    const FunctionName& name, TranslationUnit& tu) const {
   DefSighting sighting;
   const auto& ctx = names.ctx;
-  sighting.tu = tu;
+  sighting.tu = &tu;
   sighting.fqn = name.fqn;
   sighting.plain_name = name.plain;
   sighting.ports = IndexPorts(def);
@@ -213,20 +205,19 @@ void ProgramBuilder::IndexAnnotations(const std::string& key,
 // Start with every written declaration. Follow selected calls as well:
 // implicit specializations have no spelling, and a definition outside
 // the mirror must reach the rewriter for its non-mirrored file diagnostic.
-std::map<std::string, const clang::FunctionDecl*> ProgramBuilder::ScanFunctions(
+ProgramBuilder::VisibleFunctions ProgramBuilder::ScanFunctions(
     FunctionNames& names, std::vector<const clang::FunctionDecl*> funcs,
-    std::optional<int> index_tu) {
-  std::map<std::string, const clang::FunctionDecl*> visible;
+    TranslationUnit* index_tu) {
+  VisibleFunctions visible;
   ReturnCache returns;
   for (size_t i = 0; i < funcs.size(); ++i) {
     const auto* func = funcs[i];
     const auto& name = names.Get(func);
-    auto [it, inserted] = visible.try_emplace(name.key, func);
+    auto [it, inserted] = visible.try_emplace(name.key);
     if (index_tu && inserted) IndexAnnotations(it->first, func);
-    if (!func->isThisDeclarationADefinition()) continue;
-    if (!inserted && it->second->isThisDeclarationADefinition()) continue;
-    it->second = func;
-    const auto* task = GetTapaTaskObject(func->getBody());
+    auto& source = it->second;
+    if (!source.Bind(func)) continue;
+    const auto* task = source.chain;
     DefSighting* caller = nullptr;
     if (index_tu) {
       caller = &defs_[name.key].emplace_back(
@@ -244,17 +235,9 @@ std::map<std::string, const clang::FunctionDecl*> ProgramBuilder::ScanFunctions(
 
     // A mapping can re-enable a source-ignored upper, including a template
     // that instantiates another task.
-    const auto invokes = GetInvokes(task);
-    if (caller) {
-      if (invokes.branch.isValid())
-        caller->branch = PresumedLocString(names.ctx, invokes.branch);
-    } else if (const auto merged = tasks_.find(name.key);
-               merged != tasks_.end() &&
-               merged->second.model.target != SynthTarget::Ignore) {
-      DiagnoseTaskBody(func, task, invokes);
-    }
-    for (const auto* invoke : invokes.calls) {
-      const auto* callee = InvokeCallee(invoke);
+    if (caller && source.branch.isValid())
+      caller->branch = PresumedLocString(names.ctx, source.branch);
+    for (const auto& [invoke, callee] : source.calls) {
       if (!callee) continue;
       if (callee->isThisDeclarationADefinition() ||
           callee->isFunctionTemplateSpecialization())
@@ -270,27 +253,21 @@ std::map<std::string, const clang::FunctionDecl*> ProgramBuilder::ScanFunctions(
   return visible;
 }
 
-int ProgramBuilder::RegisterTu(const std::string& file) {
-  if (const int tu = FindTu(tu_files_, file); tu >= 0) return tu;
-  tu_files_.push_back(file);
-  return static_cast<int>(tu_files_.size() - 1);
-}
-
-int ProgramBuilder::TuOf(const std::string& file) const {
-  const int tu = FindTu(tu_files_, file);
-  if (tu < 0) {
-    llvm::report_fatal_error(
-        "ProgramBuilder: RewriteTreeTu called on a TU that IndexTu never saw");
-  }
-  return tu;
+ProgramBuilder::TranslationUnit& ProgramBuilder::UnitFor(
+    const std::string& file, bool index) {
+  for (auto& unit : units_)
+    if (unit.file == file) return unit;
+  if (index) return units_.emplace_back(TranslationUnit{file, {}});
+  llvm::report_fatal_error(
+      "ProgramBuilder: RewriteTreeTu called on a TU that IndexTu never saw");
 }
 
 // The scanned-TU list every "found nothing anywhere" diagnostic carries.
 std::string ProgramBuilder::ScannedTus() const {
   std::string scanned;
-  for (const std::string& file : tu_files_) {
+  for (const auto& unit : units_) {
     if (!scanned.empty()) scanned += ", ";
-    scanned += file;
+    scanned += unit.file;
   }
   return scanned;
 }
@@ -306,7 +283,7 @@ void ProgramBuilder::IndexTu(clang::ASTContext& ctx,
   const auto files = MirrorFiles(ctx, tree_writer_->main_files(), log);
   ScanFunctions(names,
                 CollectSourceFunctions(ctx, FileIds(files), nullptr, check),
-                RegisterTu(names.main_file));
+                &UnitFor(names.main_file, /*index=*/true));
 }
 
 void ProgramBuilder::SetTaskTargets(
@@ -585,7 +562,7 @@ bool ProgramBuilder::MergeAndDiscover() {
   // "file:line:col (main file)" -- the form every merge diagnostic prints
   // a definition sighting in.
   const auto sighting_loc = [&](const DefSighting& sighting) {
-    return sighting.loc + " (" + tu_files_[sighting.tu] + ")";
+    return sighting.loc + " (" + sighting.tu->file + ")";
   };
   for (const auto& [key, sightings] : defs_) {
     for (size_t i = 1; i < sightings.size(); ++i) {
@@ -818,6 +795,7 @@ bool ProgramBuilder::MergeAndDiscover() {
       return false;
     }
     auto& model = task.model;
+    task.source->tu->owned.push_back(&task);
     task_keys.push_back(model.name);
     by_name_.emplace(model.name, &task);
     // Which directions the body actually uses is known in pass 2. Reserve
@@ -841,15 +819,11 @@ bool ProgramBuilder::MergeAndDiscover() {
   return true;
 }
 
-Program ProgramBuilder::ViewFor(FunctionNames& names,
-                                const std::set<clang::FileID>& files) {
+void ProgramBuilder::BindTasks(Program& view, FunctionNames& names,
+                               const VisibleFunctions& visible) {
   auto& ctx = names.ctx;
-  Program view;
-  view.top = top_;
-  view.file_funcs = CollectSourceFunctions(
-      ctx, files, stream_closes_ ? &view.instantiated : nullptr);
-  const auto visible = ScanFunctions(names, view.file_funcs);
-  for (const auto& [key, func] : visible) {
+  for (const auto& [key, source] : visible) {
+    const auto* func = source.decl;
     const auto def = defs_.find(key);
     if (def == defs_.end() || !def->second.front().task_shaped ||
         tasks_.count(key))
@@ -879,16 +853,19 @@ Program ProgramBuilder::ViewFor(FunctionNames& names,
     const auto pattern = task.source->primary_key.empty()
                              ? visible.end()
                              : visible.find(task.source->primary_key);
-    const auto* def = pattern == visible.end() ? nullptr : pattern->second;
+    const auto* def = pattern == visible.end() ? nullptr : pattern->second.decl;
     if (auto visible_it = visible.find(key); visible_it != visible.end()) {
-      def = visible_it->second;
+      def = visible_it->second.decl;
+      if (def->isThisDeclarationADefinition() &&
+          graph.target != SynthTarget::Ignore)
+        DiagnoseTaskBody(visible_it->second);
       // Only the definition needs the payload layout. Wherever visible,
       // it must agree with the width shared by the graph and all shells.
       for (const auto* param : def->parameters()) {
         const auto& formal = graph.Parameter(param);
         if (!IsStreamInterface(formal.kind) || !formal.width) continue;
         const auto bits = StreamElementWidth(param);
-        if (!bits && names.main_file != tu_files_[task.source->tu]) continue;
+        if (!bits && names.main_file != task.source->tu->file) continue;
         if (bits != formal.width)
           ReportCustomDiag(ctx, clang::DiagnosticsEngine::Error,
                            param->getLocation(),
@@ -901,7 +878,8 @@ Program ProgramBuilder::ViewFor(FunctionNames& names,
     if (def == nullptr) continue;
     TaskDecl model{graph, def};
     if (graph.is_template_spec) {
-      const auto* written = pattern == visible.end() ? def : pattern->second;
+      const auto* written =
+          pattern == visible.end() ? def : pattern->second.decl;
       auto& [signature, guards] = view.definitions[written->getCanonicalDecl()];
       if (guards.empty()) {
         signature = model;
@@ -936,24 +914,24 @@ Program ProgramBuilder::ViewFor(FunctionNames& names,
         (model.aie_entry.empty() || task.EntryOwner() == task.invoker)) {
       if (auto invoker_it = visible.find(task.invoker->key);
           invoker_it != visible.end() &&
-          invoker_it->second->isThisDeclarationADefinition()) {
-        model.invoker = invoker_it->second;
+          invoker_it->second.decl->isThisDeclarationADefinition()) {
+        model.invoker = invoker_it->second.decl;
       }
     }
     view.tasks.emplace(model.name, std::move(model));
   }
-  return view;
 }
 
-bool ProgramBuilder::FillOwnedTasks(int tu, Program& view,
-                                    FunctionNames& names) {
+bool ProgramBuilder::FillOwnedTasks(const TranslationUnit& tu, Program& view,
+                                    FunctionNames& names,
+                                    const VisibleFunctions& visible) {
   auto& ctx = names.ctx;
   std::map<const clang::FunctionDecl*, TaskModel*> leaves;
-  for (auto& [key, task] : tasks_) {
-    if (!task.source || task.source->tu != tu) continue;
+  for (auto* owner : tu.owned) {
+    auto& task = *owner;
     auto& model = task.model;
-    const auto it = view.tasks.find(model.name);
-    const auto* local = it == view.tasks.end() ? nullptr : it->second.def;
+    const auto it = visible.find(task.source->key);
+    const auto* local = it == visible.end() ? nullptr : it->second.decl;
     // A declaration or a template pattern suffices to guard a shared
     // header. The owner needs the concrete definition it indexed.
     if (!local || !local->isThisDeclarationADefinition() ||
@@ -992,7 +970,7 @@ bool ProgramBuilder::FillOwnedTasks(int tu, Program& view,
                                      def.target == SynthTarget::HLS};
       };
       const bool complete =
-          ParseTaskBody(local, model, model.name == top_, resolve);
+          ParseTaskBody(it->second, model, model.name == top_, resolve);
       if ((!complete || next != edges.size()) &&
           !ctx.getDiagnostics().hasFatalErrorOccurred()) {
         ReportCustomDiag(
@@ -1037,10 +1015,15 @@ void ProgramBuilder::RewriteTreeTu(
     const std::vector<clang::SourceRange>& skipped,
     const std::vector<ExpansionPragma>& pragmas) {
   FunctionNames names(ctx);
-  const int tu = TuOf(names.main_file);
+  const auto& tu = UnitFor(names.main_file, /*index=*/false);
   auto files = MirrorFiles(ctx, tree_writer_->main_files(), log);
-  Program view = ViewFor(names, FileIds(files));
-  if (!FillOwnedTasks(tu, view, names)) return;
+  Program view;
+  view.top = top_;
+  view.file_funcs = CollectSourceFunctions(
+      ctx, FileIds(files), stream_closes_ ? &view.instantiated : nullptr);
+  const auto visible = ScanFunctions(names, view.file_funcs);
+  BindTasks(view, names, visible);
+  if (!FillOwnedTasks(tu, view, names, visible)) return;
 
   EditSink edits(ctx, std::move(files), tokens, pragmas);
   RewriteTreeFiles(view, flow_, edits, skipped);
@@ -1187,7 +1170,7 @@ json ProgramBuilder::EmitJson() const {
     // that provides its entry point. An implicit instantiation uses its
     // invoker's template wrapper. An explicit specialization owns its body.
     if (model.IsAieKernel()) {
-      const auto& file = tu_files_.at(task->EntryOwner()->tu);
+      const auto& file = task->EntryOwner()->tu->file;
       t[kFieldSrcs] =
           json::array({tree_writer_->MainFileKey(CanonicalPath(file))});
     } else {

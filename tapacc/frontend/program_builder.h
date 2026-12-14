@@ -2,6 +2,7 @@
 #define TAPA_FRONTEND_PROGRAM_BUILDER_H_
 
 #include <cstdint>
+#include <deque>
 #include <map>
 #include <memory>
 #include <optional>
@@ -17,6 +18,7 @@
 #include "nlohmann/json.hpp"
 
 #include "build_program.h"
+#include "discover.h"
 #include "invoke_parser.h"
 #include "program.h"
 
@@ -143,6 +145,12 @@ class ProgramBuilder {
     }
   };
 
+  struct MergedTask;
+  struct TranslationUnit {
+    std::string file;
+    std::vector<MergedTask*> owned;
+  };
+
   // One function definition sighted in one TU, as pure data: AST pointers
   // are dropped at the end of IndexTu, so the merge never touches dead state.
   struct DefSighting {
@@ -171,7 +179,7 @@ class ProgramBuilder {
     std::string signature;  // specialization only, otherwise in key
     std::vector<Port> ports;
     std::string loc;  // rendered file:line:col of the definition
-    int tu = 0;
+    TranslationUnit* tu = nullptr;
     bool is_spec = false;
     bool implicit_spec = false;  // an implicit instantiation, only sighted
                                  // through the invoke that triggered it
@@ -221,21 +229,23 @@ class ProgramBuilder {
 
   // The facts of one definition, pure data with locations pre-rendered.
   DefSighting MakeFacts(FunctionNames& names, const clang::FunctionDecl* def,
-                        const FunctionName& name, int tu) const;
+                        const FunctionName& name, TranslationUnit& tu) const;
 
   // Both passes must see the same definition closure. Only the index
   // pass keeps facts after the AST has been released.
-  std::map<std::string, const clang::FunctionDecl*> ScanFunctions(
-      FunctionNames& names, std::vector<const clang::FunctionDecl*> funcs,
-      std::optional<int> index_tu = std::nullopt);
+  using VisibleFunctions = std::map<std::string, SourceFunction>;
+  VisibleFunctions ScanFunctions(FunctionNames& names,
+                                 std::vector<const clang::FunctionDecl*> funcs,
+                                 TranslationUnit* index_tu = nullptr);
   // Bind signatures only to declarations visible in this translation unit.
-  Program ViewFor(FunctionNames& names, const std::set<clang::FileID>& files);
-  bool FillOwnedTasks(int tu, Program& view, FunctionNames& names);
+  void BindTasks(Program& view, FunctionNames& names,
+                 const VisibleFunctions& visible);
+  bool FillOwnedTasks(const TranslationUnit& tu, Program& view,
+                      FunctionNames& names, const VisibleFunctions& visible);
   // Check the task and add one PL mover per memory direction in use.
   void FillAieTask(MergedTask& task, const clang::FunctionDecl* def,
                    Program& view);
-  int RegisterTu(const std::string& file);
-  int TuOf(const std::string& file) const;
+  TranslationUnit& UnitFor(const std::string& file, bool index);
   void Fail(std::string message);
   bool ApplyTaskAnnotations();
   bool PropagateAie(MergedTask& top);
@@ -245,7 +255,8 @@ class ProgramBuilder {
   std::string top_;
   FlowTarget flow_;
   std::unique_ptr<TreeWriter> tree_writer_;
-  std::vector<std::string> tu_files_;  // TU id -> main-file path
+  // A definition keeps its owner as more files are indexed.
+  std::deque<TranslationUnit> units_;
 
   // A declaration-only TU can carry an annotation for a task defined elsewhere.
   template <typename T>

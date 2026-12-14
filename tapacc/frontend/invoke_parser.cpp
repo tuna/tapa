@@ -511,13 +511,11 @@ void BindPort(UpperTaskContext& uc, Instance& instance,
 }
 
 // Resolve each invoke once, then bind its ports in source order for each lane.
-bool ParseInvocations(UpperTaskContext& uc, const clang::Expr* task_obj,
+bool ParseInvocations(UpperTaskContext& uc, const SourceFunction& function,
                       ResolveInvoke resolve) {
   uint32_t position = 0;
-  const auto invokes = GetInvokes(task_obj);
-  if (invokes.branch.isValid()) return false;
-  for (const auto* invoke : invokes.calls) {
-    const clang::FunctionDecl* task_fn = InvokeCallee(invoke);
+  if (function.branch.isValid()) return false;
+  for (const auto& [invoke, task_fn] : function.calls) {
     if (!task_fn) continue;  // Diagnosed in every TU before replay.
     // `invoke` forwards its arguments to the task through a function
     // reference, which applies no default argument: one per parameter.
@@ -601,14 +599,17 @@ void ValidateStreams(UpperTaskContext& uc) {
 
 }  // namespace
 
-void DiagnoseTaskBody(const clang::FunctionDecl* func, const clang::Expr* first,
-                      const InvokeList& invokes) {
+void DiagnoseTaskBody(const SourceFunction& function) {
+  const auto* func = function.decl;
+  const auto* first = function.chain;
   const auto* body = func->getBody();
   if (!body) return;
   auto& ctx = func->getASTContext();
   for (const auto* child : body->children()) {
     if (child == first) continue;
-    for (const auto* invoke : GetInvokes(child).calls) {
+    VisitStatements(child, [&](const auto* stmt, const auto*) {
+      const auto* invoke = TapaInvoke(stmt);
+      if (!invoke) return;
       ReportCustomDiag(
           ctx, clang::DiagnosticsEngine::Error, invoke->getExprLoc(),
           "task '%0' invokes a task outside the first tapa::task() "
@@ -616,7 +617,7 @@ void DiagnoseTaskBody(const clang::FunctionDecl* func, const clang::Expr* first,
           "statement's invokes and runs any other as a plain call, "
           "so chain every invoke onto one tapa::task() statement")
           .AddString(func->getNameAsString());
-    }
+    });
     if (!first || IsPassiveStmt(ctx, child)) continue;
     ReportCustomDiag(ctx, clang::DiagnosticsEngine::Error, child->getBeginLoc(),
                      "upper task '%0' computes outside its invokes; hardware "
@@ -638,8 +639,8 @@ void DiagnoseTaskBody(const clang::FunctionDecl* func, const clang::Expr* first,
   }
   // Only direct function references identify hardware tasks. An indirect
   // call otherwise disappears when the shared upper becomes a shell.
-  for (const auto* invoke : invokes.calls) {
-    if (InvokeCallee(invoke)) continue;
+  for (const auto& [invoke, callee] : function.calls) {
+    if (callee) continue;
     const clang::Expr* what =
         invoke->getNumArgs() == 0 ? invoke : invoke->getArg(0);
     ReportCustomDiag(ctx, clang::DiagnosticsEngine::Error, what->getBeginLoc(),
@@ -649,10 +650,11 @@ void DiagnoseTaskBody(const clang::FunctionDecl* func, const clang::Expr* first,
   }
 }
 
-bool ParseTaskBody(const clang::FunctionDecl* func, TaskModel& task,
-                   bool is_top, ResolveInvoke resolve) {
+bool ParseTaskBody(const SourceFunction& function, TaskModel& task, bool is_top,
+                   ResolveInvoke resolve) {
+  const auto* func = function.decl;
   const auto* body = func->getBody();
-  const auto* first = GetTapaTaskObject(body);
+  const auto* first = function.chain;
   if ((first != nullptr) != (task.level == TaskLevel::kUpper)) return false;
   if (!first) return true;
   UpperTaskContext uc(func, task, is_top);
@@ -668,7 +670,7 @@ bool ParseTaskBody(const clang::FunctionDecl* func, TaskModel& task,
         return llvm::isa<clang::DeclStmt>(stmt);
       });
   if (uc.HasFatalError()) return false;
-  const bool complete = ParseInvocations(uc, first, resolve);
+  const bool complete = ParseInvocations(uc, function, resolve);
   if (!uc.HasFatalError()) ValidateStreams(uc);
   return complete;
 }
