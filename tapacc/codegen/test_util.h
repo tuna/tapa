@@ -1,10 +1,10 @@
 #ifndef TAPA_CODEGEN_TEST_UTIL_H_
 #define TAPA_CODEGEN_TEST_UTIL_H_
 
-#include <filesystem>
 #include <map>
 #include <memory>
 #include <string>
+#include <system_error>
 #include <vector>
 
 #include "gtest/gtest.h"
@@ -14,6 +14,8 @@
 #include "clang/Frontend/FrontendAction.h"
 #include "clang/Tooling/Tooling.h"
 #include "llvm/ADT/STLFunctionalExtras.h"
+#include "llvm/ADT/StringRef.h"
+#include "llvm/Support/FileSystem.h"
 #include "llvm/Support/MemoryBuffer.h"
 
 namespace tapa::cc::test_support {
@@ -64,8 +66,8 @@ inline std::string TempRoot(std::string root = {}) {
     root =
         testing::TempDir() + "/" + test->test_suite_name() + "/" + test->name();
   }
-  std::filesystem::remove_all(root);
-  std::filesystem::create_directories(root);
+  EXPECT_FALSE(llvm::sys::fs::remove_directories(root, /*IgnoreErrors=*/false));
+  EXPECT_FALSE(llvm::sys::fs::create_directories(root));
   return root;
 }
 
@@ -84,12 +86,17 @@ inline std::string ReadFile(const std::string& path) {
 // manifest excluded).
 inline std::map<std::string, std::string> ReadTree(const std::string& root) {
   std::map<std::string, std::string> files;
-  for (const auto& file : std::filesystem::recursive_directory_iterator(root)) {
-    if (std::filesystem::is_directory(file.symlink_status())) continue;
-    const auto key = file.path().lexically_relative(root).generic_string();
-    if (key != ".tapa-tree-manifest")
-      files.emplace(key, ReadFile(file.path().string()));
+  namespace fs = llvm::sys::fs;
+  std::error_code ec;
+  for (fs::recursive_directory_iterator it(root, ec, /*follow_symlinks=*/false),
+       end;
+       !ec && it != end; it.increment(ec)) {
+    if (it->type() == fs::file_type::directory_file) continue;
+    const auto& path = it->path();
+    const auto key = llvm::StringRef(path).drop_front(root.size()).ltrim('/');
+    if (key != ".tapa-tree-manifest") files.emplace(key.str(), ReadFile(path));
   }
+  EXPECT_FALSE(ec) << root << " " << ec.message();
   return files;
 }
 
