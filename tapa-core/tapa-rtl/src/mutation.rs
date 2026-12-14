@@ -945,8 +945,8 @@ initial begin_call(); // ap_rst_n_inv"
     #[test]
     fn escaped_identifiers_survive_emit_then_reparse() {
         let source = "\
-module Escaped #(parameter \\W = 4, parameter \\W-1 = 8) (
-  range,
+module \\Escaped[0] #(parameter \\W = 4, parameter \\W-1 = 8) (
+  \\range ,
   \\in[0] ,
   \\out.q ,
   \\q-n
@@ -970,6 +970,7 @@ endmodule
         let emitted = mm.emit().unwrap();
         let reparsed = VerilogModule::parse(&emitted)
             .unwrap_or_else(|error| panic!("{error}\nemitted:\n{emitted}"));
+        assert_eq!(reparsed.name, "\\Escaped[0]");
         assert_eq!(reparsed.ports, mm.inner.ports, "emitted:\n{emitted}");
         assert_eq!(reparsed.parameters, mm.inner.parameters);
         // `\W-1` names one parameter. `\W - 1` subtracts from another.
