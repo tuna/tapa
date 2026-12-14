@@ -19,7 +19,6 @@ pub mod run_manifest;
 pub mod verilator;
 
 use serde_json::{json, Value};
-use tapa_codegen::rtl_state::TopologyWithRtl;
 use tapa_ir::Design;
 use tapa_rtl::VerilogModule;
 
@@ -181,11 +180,7 @@ pub fn stream_consumer_module_src(name: &str) -> String {
     )
 }
 
-/// Attach just the clock and reset to each task in `names`.
-pub fn attach_basic_modules(state: &mut TopologyWithRtl, names: &[&str]) {
-    for name in names {
-        state
-            .attach_module(name, parse_module(&module_src(name, &[])))
-            .unwrap();
-    }
+/// A clock/reset-only HLS interface.
+pub fn stub(name: &str) -> String {
+    module_src(name, &[])
 }

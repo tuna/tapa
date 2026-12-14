@@ -4,10 +4,10 @@ mod common;
 
 use common::run_manifest::{generate_manifest, prepare, rtl_file, run_manifest};
 use common::{
-    attach_basic_modules, design, module_src, narrow_axi_id_module_src, parse_module, plain,
-    stream_consumer_module_src, stream_producer_module_src, task, wide_axi_id_module_src,
-    HANDSHAKE,
+    design, module_src, narrow_axi_id_module_src, parse_module, plain, stream_consumer_module_src,
+    stream_producer_module_src, stub, task, wide_axi_id_module_src, HANDSHAKE,
 };
+use serde_json::{json, Value};
 use tapa_codegen::rtl_state::TopologyWithRtl;
 use tapa_codegen::{generate_rtl, render_rtl};
 
@@ -22,39 +22,20 @@ fn check(rtl: &str, contains: &[&str], rejects: &[&str]) {
     }
 }
 
-// ------------------------------------------------------------------
-// 1. Simple design: one upper task + one lower child
-// ------------------------------------------------------------------
+/// Invocations of one leaf with no arguments.
+fn child_design(calls: Value) -> tapa_ir::Design {
+    let top = task("top", "upper", |t| t["tasks"]["child"] = calls);
+    design("top", "xilinx-hls", [top, plain("child", "lower")])
+}
 
 #[test]
 fn test_generate_rtl_simple_design() {
-    let top = task("top", "upper", |t| {
-        t["tasks"] = serde_json::json!({"child": [{"args": {}}]});
-    });
-    let prog = design("top", "xilinx-hls", [top, plain("child", "lower")]);
+    let prog = child_design(json!([{"args": {}}]));
+    let manifest = run_manifest(prog, &[&stub("top"), &stub("child")]);
 
-    let manifest = run_manifest(prog, &["top", "child"], &[]);
-
-    // The manifest should contain the parent .v and an FSM .v
-    assert!(
-        manifest.files().contains_key("rtl/top.v"),
-        "should emit top.v, got keys: {:?}",
-        manifest.files().keys().collect::<Vec<_>>()
-    );
-    assert!(
-        manifest.files().contains_key("rtl/top_fsm.v"),
-        "should emit top_fsm.v, got keys: {:?}",
-        manifest.files().keys().collect::<Vec<_>>()
-    );
-
-    // The emitted parent module should contain the child instance
-    let parent_v = rtl_file(&manifest, "top.v");
-    check(parent_v, &["child child_0"], &[]);
-
-    // The FSM module should contain __tapa_state and pipeline signals
-    let fsm_v = rtl_file(&manifest, "top_fsm.v");
+    check(rtl_file(&manifest, "top.v"), &["child child_0"], &[]);
     check(
-        fsm_v,
+        rtl_file(&manifest, "top_fsm.v"),
         &["__tapa_state", "__tapa_start_q", "__tapa_done_q"],
         &[],
     );
@@ -67,7 +48,7 @@ fn repeated_generation_uses_original_shared_child_interfaces() {
     let calls = |name, children: &[&str]| {
         task(name, "upper", |task| {
             for &child in children {
-                task["tasks"][child] = serde_json::json!([{"args": {}}]);
+                task["tasks"][child] = json!([{"args": {}}]);
             }
         })
     };
@@ -82,10 +63,15 @@ fn repeated_generation_uses_original_shared_child_interfaces() {
             plain("leaf", "lower"),
         ],
     );
-    let mut state = TopologyWithRtl::new(graph);
-    attach_basic_modules(
-        &mut state,
-        &["top", "a_parent", "z_parent", "middle", "leaf"],
+    let mut state = prepare(
+        graph,
+        &[
+            &stub("top"),
+            &stub("a_parent"),
+            &stub("z_parent"),
+            &stub("middle"),
+            &stub("leaf"),
+        ],
     );
     let headers = state.module_map.clone();
     let first = generate_manifest(&mut state);
@@ -106,11 +92,10 @@ fn repeated_generation_uses_original_shared_child_interfaces() {
 fn generated_tasks_cannot_replace_a_controller_or_support_module() {
     for child in ["top_fsm", "fifo"] {
         let top = task("top", "upper", |task| {
-            task["tasks"] = serde_json::json!({(child): [{"args": {}}]});
+            task["tasks"] = json!({(child): [{"args": {}}]});
         });
         let graph = design("top", "xilinx-hls", [top, plain(child, "upper")]);
-        let mut state = TopologyWithRtl::new(graph);
-        attach_basic_modules(&mut state, &["top", child]);
+        let mut state = prepare(graph, &[&stub("top"), &stub(child)]);
         assert!(matches!(
             generate_rtl(&mut state),
             Err(tapa_codegen::error::CodegenError::ConflictingArtifact(path))
@@ -124,16 +109,8 @@ fn generated_tasks_cannot_replace_a_controller_or_support_module() {
 /// which the parent therefore binds.
 #[test]
 fn test_generate_rtl_detached_start_follows_launch_until_ready() {
-    let top = task("top", "upper", |t| {
-        t["tasks"] = serde_json::json!({"child": [{"step": -1, "args": {}}]});
-    });
-    let prog = design("top", "xilinx-hls", [top, plain("child", "lower")]);
-
-    let manifest = run_manifest(
-        prog,
-        &["top"],
-        &[("child", &module_src("child", &[HANDSHAKE]))],
-    );
+    let prog = child_design(json!([{"step": -1, "args": {}}]));
+    let manifest = run_manifest(prog, &[&stub("top"), &module_src("child", &[HANDSHAKE])]);
 
     let parent_v = rtl_file(&manifest, "top.v");
     let fsm_v = rtl_file(&manifest, "top_fsm.v");
@@ -162,12 +139,8 @@ fn test_generate_rtl_detached_start_follows_launch_until_ready() {
 
 #[test]
 fn test_generate_rtl_fsm_uses_explicit_instance_names() {
-    let top = task("top", "upper", |t| {
-        t["tasks"] = serde_json::json!({"child": [{"name": "child_7", "step": -1, "args": {}}]});
-    });
-    let prog = design("top", "xilinx-hls", [top, plain("child", "lower")]);
-
-    let manifest = run_manifest(prog, &["top", "child"], &[]);
+    let prog = child_design(json!([{"name": "child_7", "step": -1, "args": {}}]));
+    let manifest = run_manifest(prog, &[&stub("top"), &stub("child")]);
 
     let parent_v = rtl_file(&manifest, "top.v");
     let fsm_v = rtl_file(&manifest, "top_fsm.v");
@@ -181,23 +154,17 @@ fn test_generate_rtl_fsm_uses_explicit_instance_names() {
 
 #[test]
 fn test_generate_rtl_sanitizes_explicit_instance_names() {
-    let top = task("top", "upper", |t| {
-        t["tasks"] = serde_json::json!({"child": [{"name": "Module1Func#1", "args": {}}]});
-    });
-    let prog = design("top", "xilinx-hls", [top, plain("child", "lower")]);
-
-    let manifest = run_manifest(
-        prog,
-        &["top"],
-        &[("child", &module_src("child", &[HANDSHAKE]))],
-    );
+    let prog = child_design(json!([{"name": "Module1Func#1", "args": {}}]));
+    let manifest = run_manifest(prog, &[&stub("top"), &module_src("child", &[HANDSHAKE])]);
 
     let parent_v = rtl_file(&manifest, "top.v");
     let fsm_v = rtl_file(&manifest, "top_fsm.v");
-    check(parent_v, &["child Module1Func_1"], &[]);
-    check(fsm_v, &["reg [1:0] Module1Func_1__state;"], &[]);
-    check(parent_v, &[], &["Module1Func#1"]);
-    check(fsm_v, &[], &["Module1Func#1"]);
+    check(parent_v, &["child Module1Func_1"], &["Module1Func#1"]);
+    check(
+        fsm_v,
+        &["reg [1:0] Module1Func_1__state;"],
+        &["Module1Func#1"],
+    );
 }
 
 #[test]
@@ -207,14 +174,10 @@ fn test_generate_rtl_rejects_colliding_child_instance_names_before_mutation() {
         (Some("worker"), Some("worker"), "worker"),
         (None, Some("child_0"), "child_0"),
     ] {
-        let top = task("top", "upper", |t| {
-            t["tasks"] = serde_json::json!({
-                "child": [{"name": first, "args": {}}, {"name": second, "args": {}}]
-            });
-        });
-        let mut state =
-            TopologyWithRtl::new(design("top", "xilinx-hls", [top, plain("child", "lower")]));
-        attach_basic_modules(&mut state, &["top", "child"]);
+        let mut state = prepare(
+            child_design(json!([{"name": first, "args": {}}, {"name": second, "args": {}}])),
+            &[&stub("top"), &stub("child")],
+        );
         let before = state.module_map.clone();
 
         let Err(error) = generate_rtl(&mut state) else {
@@ -240,7 +203,6 @@ fn test_generate_rtl_rejects_colliding_child_instance_names_before_mutation() {
 /// to `worker___x_reg`. A shared wire would have two drivers.
 #[test]
 fn overlapping_child_names_keep_separate_scalar_registers() {
-    use serde_json::json;
     let call = |name: &str, port: &str, value: u32| {
         let arg = json!({"arg": {"width": 32, "value": value}, "cat": "scalar"});
         json!({"name": name, "args": {port: arg}})
@@ -261,7 +223,7 @@ fn overlapping_child_names_keep_separate_scalar_registers() {
         "xilinx-hls",
         [top, child("first", "_x_reg"), child("second", "x")],
     );
-    let manifest = run_manifest(graph, &["top"], &[]);
+    let manifest = run_manifest(graph, &[&stub("top")]);
     check(
         rtl_file(&manifest, "top.v"),
         &["first worker (", "second worker_ ("],
@@ -275,11 +237,10 @@ fn overlapping_child_names_keep_separate_scalar_registers() {
 #[test]
 fn test_generate_rtl_child_scalar_pipeline_preserves_width() {
     let top = task("top", "upper", |t| {
-        t["tasks"] =
-            serde_json::json!({"child": [{"args": {"pe_id": {"arg": "1", "cat": "scalar"}}}]});
+        t["tasks"] = json!({"child": [{"args": {"pe_id": {"arg": "1", "cat": "scalar"}}}]});
     });
     let child = task("child", "lower", |t| {
-        t["ports"] = serde_json::json!([
+        t["ports"] = json!([
             {"cat": "scalar", "name": "pe_id", "type": "uint32_t", "width": 32}
         ]);
     });
@@ -292,7 +253,7 @@ fn test_generate_rtl_child_scalar_pipeline_preserves_width() {
              input wire ap_clk, input wire ap_rst_n, input wire [{msb}:0] pe_id\n\
              );\nendmodule"
         );
-        let manifest = run_manifest(prog, &["top"], &[("child", &rtl)]);
+        let manifest = run_manifest(prog, &[&stub("top"), &rtl]);
         let top_v = rtl_file(&manifest, "top.v");
         let fsm_v = rtl_file(&manifest, "top_fsm.v");
         check(top_v, &["wire [31:0] child_0__pe_id;"], &[]);
@@ -313,12 +274,12 @@ fn test_generate_rtl_child_scalar_pipeline_preserves_width() {
 #[test]
 fn test_generate_rtl_child_scalar_constant_becomes_a_verilog_literal() {
     let top = task("top", "upper", |t| {
-        t["tasks"] = serde_json::json!({
+        t["tasks"] = json!({
             "child": [{"args": {"pe_id": {"arg": {"width": 32, "value": 7}, "cat": "scalar"}}}]
         });
     });
     let child = task("child", "lower", |t| {
-        t["ports"] = serde_json::json!([
+        t["ports"] = json!([
             {"cat": "scalar", "name": "pe_id", "type": "uint32_t", "width": 32}
         ]);
     });
@@ -326,8 +287,10 @@ fn test_generate_rtl_child_scalar_constant_becomes_a_verilog_literal() {
 
     let manifest = run_manifest(
         prog,
-        &["top"],
-        &[("child", &module_src("child", &["input wire [31:0] pe_id"]))],
+        &[
+            &stub("top"),
+            &module_src("child", &["input wire [31:0] pe_id"]),
+        ],
     );
 
     let top_v = rtl_file(&manifest, "top.v");
@@ -337,42 +300,32 @@ fn test_generate_rtl_child_scalar_constant_becomes_a_verilog_literal() {
 #[test]
 fn test_generate_rtl_upper_output_regs_become_nets() {
     let top = task("top", "upper", |t| {
-        t["ports"] =
-            serde_json::json!([{"cat": "ostream", "name": "out_q", "type": "int", "width": 32}]);
-        t["tasks"] =
-            serde_json::json!({"child": [{"args": {"out_q": {"arg": "out_q", "cat": "ostream"}}}]});
+        t["ports"] = json!([{"cat": "ostream", "name": "out_q", "type": "int", "width": 32}]);
+        t["tasks"] = json!({"child": [{"args": {"out_q": {"arg": "out_q", "cat": "ostream"}}}]});
     });
     let child = task("child", "lower", |t| {
-        t["ports"] =
-            serde_json::json!([{"cat": "ostream", "name": "out_q", "type": "int", "width": 32}]);
+        t["ports"] = json!([{"cat": "ostream", "name": "out_q", "type": "int", "width": 32}]);
     });
     let prog = design("top", "xilinx-hls", [top, child]);
 
     let manifest = run_manifest(
         prog,
-        &[],
         &[
-            (
+            &module_src(
                 "top",
-                &module_src(
-                    "top",
-                    &[
-                        "output wire [31:0] out_q_din",
-                        "input wire out_q_full_n",
-                        "output reg out_q_write",
-                    ],
-                ),
+                &[
+                    "output wire [31:0] out_q_din",
+                    "input wire out_q_full_n",
+                    "output reg out_q_write",
+                ],
             ),
-            (
+            &module_src(
                 "child",
-                &module_src(
-                    "child",
-                    &[
-                        "output wire [31:0] out_q_din",
-                        "input wire out_q_full_n",
-                        "output wire out_q_write",
-                    ],
-                ),
+                &[
+                    "output wire [31:0] out_q_din",
+                    "input wire out_q_full_n",
+                    "output wire out_q_write",
+                ],
             ),
         ],
     );
@@ -385,23 +338,20 @@ fn test_generate_rtl_upper_output_regs_become_nets() {
     );
 }
 
-// ------------------------------------------------------------------
-// 2. Ignored task: custom RTL port shell
-// ------------------------------------------------------------------
+// Ignored task: custom RTL port shell
 
 #[test]
 fn test_generate_rtl_template_task() {
     let shell = task("shell", "lower", |t| {
-        t["synth"] = serde_json::json!("ignore");
-        t["ports"] =
-            serde_json::json!([{"cat": "scalar", "name": "n", "type": "int", "width": 32}]);
+        t["synth"] = json!("ignore");
+        t["ports"] = json!([{"cat": "scalar", "name": "n", "type": "int", "width": 32}]);
     });
     let top = task("top", "upper", |t| {
-        t["tasks"] = serde_json::json!({"shell": [{"args": {"n": {"arg": "1", "cat": "scalar"}}}]});
+        t["tasks"] = json!({"shell": [{"args": {"n": {"arg": "1", "cat": "scalar"}}}]});
     });
     let prog = design("top", "xilinx-hls", [shell, top]);
 
-    let mut state = prepare(prog, &[], &[("top", &module_src("top", &[HANDSHAKE]))]);
+    let mut state = prepare(prog, &[&module_src("top", &[HANDSHAKE])]);
     let rendered = render_rtl(&state, None).unwrap();
     assert!(!state.module_map.contains_key("shell"));
     let manifest = generate_manifest(&mut state);
@@ -433,14 +383,14 @@ fn test_generate_rtl_template_task() {
 fn test_generate_rtl_template_stream_array_peek_ports_are_bound() {
     let ignored = |name: &str, cat: &str, port: &str| {
         task(name, "lower", |t| {
-            t["synth"] = serde_json::json!("ignore");
-            t["ports"] = serde_json::json!([
+            t["synth"] = json!("ignore");
+            t["ports"] = json!([
                 {"cat": cat, "name": port, "type": "int", "width": 32, "chan_count": 2}
             ]);
         })
     };
     let top = task("top", "upper", |t| {
-        t["tasks"] = serde_json::json!({
+        t["tasks"] = json!({
             "prod": [{"args": {
                 "o[0]": {"arg": "q[0]", "cat": "ostream"},
                 "o[1]": {"arg": "q[1]", "cat": "ostream"}
@@ -450,7 +400,7 @@ fn test_generate_rtl_template_stream_array_peek_ports_are_bound() {
                 "i[1]": {"arg": "q[1]", "cat": "istream"}
             }}]
         });
-        t["fifos"] = serde_json::json!({
+        t["fifos"] = json!({
             "q[0]": {"depth": 2, "produced_by": ["prod", 0], "consumed_by": ["cons", 0]},
             "q[1]": {"depth": 2, "produced_by": ["prod", 0], "consumed_by": ["cons", 0]}
         });
@@ -465,7 +415,7 @@ fn test_generate_rtl_template_stream_array_peek_ports_are_bound() {
         ],
     );
 
-    let manifest = run_manifest(prog, &[], &[("top", &module_src("top", &[HANDSHAKE]))]);
+    let manifest = run_manifest(prog, &[&module_src("top", &[HANDSHAKE])]);
 
     check(
         &manifest.files()["template/cons.v"],
@@ -492,7 +442,6 @@ fn test_generate_rtl_template_stream_array_peek_ports_are_bound() {
 /// neighboring element stream, even when the output array has one channel.
 #[test]
 fn frame_views_forward_only_their_own_array_channels() {
-    use serde_json::json;
     let top = task("top", "upper", |t| {
         t["tasks"] = json!({
             "source": [{"args": {"out_data": {"arg": "q[0]", "cat": "ostream"}}}],
@@ -539,7 +488,7 @@ fn frame_views_forward_only_their_own_array_channels() {
         output wire i_0_read, i_peek_0_read, i_1_read, i_peek_1_read, o_s_write,
         output wire [32:0] o_s_din
     ); endmodule";
-    let manifest = run_manifest(prog, &["top"], &[("relay", rtl)]);
+    let manifest = run_manifest(prog, &[&stub("top"), rtl]);
     check(
         rtl_file(&manifest, "top.v"),
         &[
@@ -563,46 +512,39 @@ fn frame_views_forward_only_their_own_array_channels() {
     );
 }
 
-// ------------------------------------------------------------------
-// 3. Top task removes peek ports from istream
-// ------------------------------------------------------------------
+// Top task removes peek ports from istream
 
 #[test]
 fn test_generate_rtl_top_task_removes_peek_ports() {
     let top = task("top", "upper", |t| {
-        t["ports"] = serde_json::json!([
+        t["ports"] = json!([
             {"cat": "istream", "name": "data_in", "type": "float", "width": 32},
             {"cat": "scalar", "name": "data_in_peek_count", "type": "int", "width": 32},
             {"cat": "scalar", "name": "data_in_V_peek_dout", "type": "int", "width": 32}
         ]);
-        t["tasks"] = serde_json::json!({"reader": [{"args": {"input": {"arg": "data_in", "cat": "istream"}}}]});
+        t["tasks"] = json!({"reader": [{"args": {"input": {"arg": "data_in", "cat": "istream"}}}]});
     });
     let reader = task("reader", "lower", |t| {
-        t["synth"] = serde_json::json!("ignore");
-        t["ports"] =
-            serde_json::json!([{"cat": "istream", "name": "input", "type": "float", "width": 32}]);
+        t["synth"] = json!("ignore");
+        t["ports"] = json!([{"cat": "istream", "name": "input", "type": "float", "width": 32}]);
     });
     let prog = design("top", "xilinx-hls", [top, reader]);
 
     // The top module has istream_peek_* ports that should be removed
     let manifest = run_manifest(
         prog,
-        &[],
-        &[(
+        &[&module_src(
             "top",
-            &module_src(
-                "top",
-                &[
-                    "input wire [31:0] data_in_peek_count",
-                    "data_in_V_peek_dout",
-                    "input wire [32:0] data_in_dout",
-                    "input wire data_in_empty_n",
-                    "output wire data_in_read",
-                    "input wire [32:0] data_in_peek_dout",
-                    "input wire data_in_peek_empty_n",
-                    "output wire data_in_peek_read",
-                ],
-            ),
+            &[
+                "input wire [31:0] data_in_peek_count",
+                "data_in_V_peek_dout",
+                "input wire [32:0] data_in_dout",
+                "input wire data_in_empty_n",
+                "output wire data_in_read",
+                "input wire [32:0] data_in_peek_dout",
+                "input wire data_in_peek_empty_n",
+                "output wire data_in_peek_read",
+            ],
         )],
     );
 
@@ -644,16 +586,16 @@ fn test_generate_rtl_top_task_removes_peek_ports() {
 #[test]
 fn test_generate_rtl_external_istream_aliases_hls_s_ports() {
     let top = task("top", "upper", |t| {
-        t["ports"] = serde_json::json!([
+        t["ports"] = json!([
             {"cat": "istream", "name": "data_stream", "type": "uint64_t", "width": 64}
         ]);
-        t["tasks"] = serde_json::json!({"consumer": [{"args": {"data_stream": {"arg": "data_stream", "cat": "istream"}}}]});
-        t["fifos"] = serde_json::json!({
+        t["tasks"] = json!({"consumer": [{"args": {"data_stream": {"arg": "data_stream", "cat": "istream"}}}]});
+        t["fifos"] = json!({
             "data_stream": {"consumed_by": ["consumer", 0]}
         });
     });
     let consumer = task("consumer", "lower", |t| {
-        t["ports"] = serde_json::json!([
+        t["ports"] = json!([
             {"cat": "istream", "name": "data_stream", "type": "uint64_t", "width": 64}
         ]);
     });
@@ -666,11 +608,7 @@ fn test_generate_rtl_external_istream_aliases_hls_s_ports() {
     ];
     let manifest = run_manifest(
         prog,
-        &[],
-        &[
-            ("top", &module_src("top", &pins)),
-            ("consumer", &module_src("consumer", &pins)),
-        ],
+        &[&module_src("top", &pins), &module_src("consumer", &pins)],
     );
     let top_v = rtl_file(&manifest, "top.v");
 
@@ -690,12 +628,11 @@ fn test_generate_rtl_external_istream_aliases_hls_s_ports() {
 fn stream_wire_widths_must_fit_before_rtl_mutation() {
     for (target, width) in [("xilinx-vitis", u32::MAX - 6), ("xilinx-hls", u32::MAX)] {
         let top = task("top", "upper", |t| {
-            t["ports"] = serde_json::json!([
+            t["ports"] = json!([
                 {"cat": "ostream", "name": "out", "type": "T", "width": width}
             ]);
         });
-        let mut state = TopologyWithRtl::new(design("top", target, [top]));
-        attach_basic_modules(&mut state, &["top"]);
+        let mut state = prepare(design("top", target, [top]), &[&stub("top")]);
         let before = state.module_map.clone();
         let error = generate_rtl(&mut state).unwrap_err().to_string();
         assert!(
@@ -709,23 +646,23 @@ fn stream_wire_widths_must_fit_before_rtl_mutation() {
 #[test]
 fn test_generate_rtl_vitis_top_streams_use_axis_adapters() {
     let top = task("top", "upper", |t| {
-        t["ports"] = serde_json::json!([
+        t["ports"] = json!([
             {"cat": "istream", "name": "a", "type": "uint48_t", "width": 48},
             {"cat": "ostream", "name": "c", "type": "uint64_t", "width": 64}
         ]);
-        t["tasks"] = serde_json::json!({
+        t["tasks"] = json!({
             "worker": [{"args": {
                 "a": {"arg": "a", "cat": "istream"},
                 "c": {"arg": "c", "cat": "ostream"}
             }}]
         });
-        t["fifos"] = serde_json::json!({
+        t["fifos"] = json!({
             "a": {"consumed_by": ["worker", 0]},
             "c": {"produced_by": ["worker", 0]}
         });
     });
     let worker = task("worker", "lower", |t| {
-        t["ports"] = serde_json::json!([
+        t["ports"] = json!([
             {"cat": "istream", "name": "a", "type": "uint48_t", "width": 48},
             {"cat": "ostream", "name": "c", "type": "uint64_t", "width": 64}
         ]);
@@ -734,11 +671,8 @@ fn test_generate_rtl_vitis_top_streams_use_axis_adapters() {
 
     let manifest = run_manifest(
         prog,
-        &[],
         &[
-            (
-                "top",
-                "module top(\n\
+            "module top(\n\
                  input wire ap_clk,\n\
                  input wire ap_rst_n,\n\
                  input wire [47:0] a_TDATA,\n\
@@ -755,20 +689,16 @@ fn test_generate_rtl_vitis_top_streams_use_axis_adapters() {
                  reg ap_idle;\n\
                  reg ap_ready;\n\
                  endmodule",
-            ),
-            (
+            &module_src(
                 "worker",
-                &module_src(
-                    "worker",
-                    &[
-                        "input wire [48:0] a_s_dout",
-                        "input wire a_s_empty_n",
-                        "output wire a_s_read",
-                        "output wire [64:0] c_s_din",
-                        "input wire c_s_full_n",
-                        "output wire c_s_write",
-                    ],
-                ),
+                &[
+                    "input wire [48:0] a_s_dout",
+                    "input wire a_s_empty_n",
+                    "output wire a_s_read",
+                    "output wire [64:0] c_s_din",
+                    "input wire c_s_full_n",
+                    "output wire c_s_write",
+                ],
             ),
         ],
     );
@@ -801,55 +731,49 @@ fn test_generate_rtl_vitis_top_streams_use_axis_adapters() {
 #[test]
 fn test_generate_rtl_plio_ports_mark_the_last_beat_of_each_element() {
     let top = task("top", "upper", |t| {
-        t["ports"] = serde_json::json!([
+        t["ports"] = json!([
             {"cat": "ostream", "name": "a_q", "type": "vec16i", "width": 512, "aie_plio": 64},
             {"cat": "istream", "name": "c_q", "type": "float", "width": 32, "aie_plio": 32}
         ]);
-        t["tasks"] = serde_json::json!({
+        t["tasks"] = json!({
             "load": [{"args": {"out": {"arg": "a_q", "cat": "ostream"}}}],
             "store": [{"args": {"in": {"arg": "c_q", "cat": "istream"}}}]
         });
-        t["fifos"] = serde_json::json!({
+        t["fifos"] = json!({
             "a_q": {"produced_by": ["load", 0]},
             "c_q": {"consumed_by": ["store", 0]}
         });
     });
     let load = task("load", "lower", |t| {
-        t["ports"] = serde_json::json!([
+        t["ports"] = json!([
             {"cat": "ostream", "name": "out", "type": "vec16i", "width": 512}
         ]);
     });
     let store = task("store", "lower", |t| {
-        t["ports"] = serde_json::json!([
+        t["ports"] = json!([
             {"cat": "istream", "name": "in", "type": "float", "width": 32}
         ]);
     });
     let prog = design("top", "xilinx-vitis", [top, load, store]);
     let manifest = run_manifest(
         prog,
-        &["top"],
         &[
-            (
+            &stub("top"),
+            &module_src(
                 "load",
-                &module_src(
-                    "load",
-                    &[
-                        "output wire [512:0] out_s_din",
-                        "input wire out_s_full_n",
-                        "output wire out_s_write",
-                    ],
-                ),
+                &[
+                    "output wire [512:0] out_s_din",
+                    "input wire out_s_full_n",
+                    "output wire out_s_write",
+                ],
             ),
-            (
+            &module_src(
                 "store",
-                &module_src(
-                    "store",
-                    &[
-                        "input wire [32:0] in_s_dout",
-                        "input wire in_s_empty_n",
-                        "output wire in_s_read",
-                    ],
-                ),
+                &[
+                    "input wire [32:0] in_s_dout",
+                    "input wire in_s_empty_n",
+                    "output wire in_s_read",
+                ],
             ),
         ],
     );
@@ -872,34 +796,32 @@ fn test_generate_rtl_plio_ports_mark_the_last_beat_of_each_element() {
     );
 }
 
-// ------------------------------------------------------------------
-// 4. Upper task with a FIFO between producer and consumer children
-// ------------------------------------------------------------------
+// Upper task with a FIFO between producer and consumer children
 
 fn stream_state(depth: u32) -> TopologyWithRtl {
     let top = task("top", "upper", |t| {
-        t["tasks"] = serde_json::json!({
+        t["tasks"] = json!({
             "producer": [{"args": {"out_data": {"arg": "fifo_0", "cat": "ostream"}}}],
             "consumer": [{"args": {"in_data": {"arg": "fifo_0", "cat": "istream"}}}]
         });
-        t["fifos"] = serde_json::json!({
+        t["fifos"] = json!({
             "fifo_0": {"depth": depth, "produced_by": ["producer", 0], "consumed_by": ["consumer", 0]}
         });
     });
     let producer = task("producer", "lower", |t| {
-        t["ports"] = serde_json::json!([{"cat": "ostream", "name": "out_data", "type": "float", "width": 32}]);
+        t["ports"] = json!([{"cat": "ostream", "name": "out_data", "type": "float", "width": 32}]);
     });
     let consumer = task("consumer", "lower", |t| {
-        t["ports"] = serde_json::json!([{"cat": "istream", "name": "in_data", "type": "float", "width": 32}]);
+        t["ports"] = json!([{"cat": "istream", "name": "in_data", "type": "float", "width": 32}]);
     });
     let prog = design("top", "xilinx-hls", [top, producer, consumer]);
 
     prepare(
         prog,
-        &["top"],
         &[
-            ("producer", &stream_producer_module_src("producer")),
-            ("consumer", &stream_consumer_module_src("consumer")),
+            &stub("top"),
+            &stream_producer_module_src("producer"),
+            &stream_consumer_module_src("consumer"),
         ],
     )
 }
@@ -919,7 +841,7 @@ fn frame_channel_resolves_the_producer_address_parameter() {
         output wire [ADDR_BITS-1:0] out_data_buf_address0,
         output wire [31:0] out_data_buf_d0
     ); endmodule";
-    let manifest = run_manifest(design, &["top", "consumer"], &[("producer", rtl)]);
+    let manifest = run_manifest(design, &[&stub("top"), &stub("consumer"), rtl]);
     check(
         rtl_file(&manifest, "top.v"),
         &[
@@ -1056,10 +978,10 @@ fn distributed_control_state() -> TopologyWithRtl {
     use tapa_ir::{local_controller_instance_name, Coor, PipelineScheme};
 
     let top = task("top", "upper", |task| {
-        task["ports"] = serde_json::json!([
+        task["ports"] = json!([
             {"cat": "scalar", "name": "n", "type": "uint32_t", "width": 17}
         ]);
-        task["tasks"] = serde_json::json!({
+        task["tasks"] = json!({
             "worker": [{
                 "name": "worker#0",
                 "args": {"count": {"arg": "n", "cat": "scalar"}}
@@ -1068,7 +990,7 @@ fn distributed_control_state() -> TopologyWithRtl {
         });
     });
     let worker = task("worker", "lower", |task| {
-        task["ports"] = serde_json::json!([
+        task["ports"] = json!([
             {"cat": "scalar", "name": "count", "type": "uint32_t", "width": 17}
         ]);
     });
@@ -1076,17 +998,10 @@ fn distributed_control_state() -> TopologyWithRtl {
     // A detached child still accepts start through an ordinary ap_ctrl_hs.
     let mut state = prepare(
         graph,
-        &[],
         &[
-            (
-                "top",
-                &module_src("top", &[HANDSHAKE, "input wire [16:0] n"]),
-            ),
-            (
-                "worker",
-                &module_src("worker", &[HANDSHAKE, "input wire [16:0] count"]),
-            ),
-            ("daemon", &module_src("daemon", &[HANDSHAKE])),
+            &module_src("top", &[HANDSHAKE, "input wire [16:0] n"]),
+            &module_src("worker", &[HANDSHAKE, "input wire [16:0] count"]),
+            &module_src("daemon", &[HANDSHAKE]),
         ],
     );
 
@@ -1226,7 +1141,7 @@ fn test_generate_rtl_rejects_malformed_control_without_mutation() {
             [
                 task("top", "upper", |top| {
                     if has_scope {
-                        top["tasks"] = serde_json::json!({"empty": [{"args": {}}]});
+                        top["tasks"] = json!({"empty": [{"args": {}}]});
                     }
                 }),
                 plain("empty", "upper"),
@@ -1452,10 +1367,10 @@ fn direct_axi_state_with(
     use tapa_ir::FloorplanResult;
 
     let top = task("top", "upper", |t| {
-        t["ports"] = serde_json::json!(
+        t["ports"] = json!(
             [{"cat": "mmap", "name": "mem", "type": "int*", "width": element_width}]
         );
-        t["tasks"] = serde_json::json!({
+        t["tasks"] = json!({
             "reader": [{
                 "name": "reader#0",
                 "args": {"data": mmap_arg("mem")}
@@ -1463,20 +1378,16 @@ fn direct_axi_state_with(
         });
     });
     let reader = task("reader", "lower", |t| {
-        t["ports"] = serde_json::json!(
+        t["ports"] = json!(
             [{"cat": "mmap", "name": "data", "type": "int*", "width": element_width}]
         );
     });
     let graph = design("top", "xilinx-hls", [top, reader]);
     let mut state = prepare(
         graph,
-        &[],
         &[
-            (
-                "top",
-                &module_src("top", &[HANDSHAKE, "input wire [63:0] mem_offset"]),
-            ),
-            ("reader", &compact_m_axi_child_module_src(bus_width)),
+            &module_src("top", &[HANDSHAKE, "input wire [63:0] mem_offset"]),
+            &compact_m_axi_child_module_src(bus_width),
         ],
     );
     state.floorplan = routes.map(|routes| FloorplanResult {
@@ -1650,21 +1561,16 @@ fn test_generate_rtl_rejects_incomplete_or_inconsistent_direct_axi_routes() {
 
 #[test]
 fn test_generate_rtl_does_not_reemit_lower_modules() {
-    let top = task("top", "upper", |t| {
-        t["tasks"] = serde_json::json!({"child": [{"args": {}}]});
-    });
-    let prog = design("top", "xilinx-hls", [top, plain("child", "lower")]);
-
+    let prog = child_design(json!([{"args": {}}]));
     let manifest = run_manifest(
         prog,
-        &["top"],
-        &[(
-            "child",
+        &[
+            &stub("top"),
             "module child(\n  input wire ap_clk,\n  output wire ap_done\n);\n\
                  reg ap_done;\n\
                  always @(*) begin ap_done = 1'b1; end\n\
                  endmodule",
-        )],
+        ],
     );
 
     assert!(
@@ -1677,7 +1583,7 @@ fn test_generate_rtl_does_not_reemit_lower_modules() {
 #[test]
 fn test_generate_rtl_fifo_width_uses_bound_producer_port() {
     let top = task("top", "upper", |t| {
-        t["tasks"] = serde_json::json!({
+        t["tasks"] = json!({
             "producer": [{
                 "args": {
                     "small": {"arg": "small_fifo", "cat": "ostream"},
@@ -1691,7 +1597,7 @@ fn test_generate_rtl_fifo_width_uses_bound_producer_port() {
                 }
             }]
         });
-        t["fifos"] = serde_json::json!({
+        t["fifos"] = json!({
             "small_fifo": {
                 "depth": 2,
                 "produced_by": ["producer", 0],
@@ -1705,13 +1611,13 @@ fn test_generate_rtl_fifo_width_uses_bound_producer_port() {
         });
     });
     let producer = task("producer", "lower", |t| {
-        t["ports"] = serde_json::json!([
+        t["ports"] = json!([
             {"cat": "ostream", "name": "small", "type": "uint8_t", "width": 8},
             {"cat": "ostream", "name": "wide", "type": "uint32_t", "width": 32}
         ]);
     });
     let consumer = task("consumer", "lower", |t| {
-        t["ports"] = serde_json::json!([
+        t["ports"] = json!([
             {"cat": "istream", "name": "small_in", "type": "uint8_t", "width": 8},
             {"cat": "istream", "name": "wide_in", "type": "uint32_t", "width": 32}
         ]);
@@ -1720,35 +1626,29 @@ fn test_generate_rtl_fifo_width_uses_bound_producer_port() {
 
     let manifest = run_manifest(
         prog,
-        &["top"],
         &[
-            (
+            &stub("top"),
+            &module_src(
                 "producer",
-                &module_src(
-                    "producer",
-                    &[
-                        "output wire [8:0] small_s_din",
-                        "output wire small_s_write",
-                        "input wire small_s_full_n",
-                        "output wire [32:0] wide_s_din",
-                        "output wire wide_s_write",
-                        "input wire wide_s_full_n",
-                    ],
-                ),
+                &[
+                    "output wire [8:0] small_s_din",
+                    "output wire small_s_write",
+                    "input wire small_s_full_n",
+                    "output wire [32:0] wide_s_din",
+                    "output wire wide_s_write",
+                    "input wire wide_s_full_n",
+                ],
             ),
-            (
+            &module_src(
                 "consumer",
-                &module_src(
-                    "consumer",
-                    &[
-                        "input wire [8:0] small_in_s_dout",
-                        "input wire small_in_s_empty_n",
-                        "output wire small_in_s_read",
-                        "input wire [32:0] wide_in_s_dout",
-                        "input wire wide_in_s_empty_n",
-                        "output wire wide_in_s_read",
-                    ],
-                ),
+                &[
+                    "input wire [8:0] small_in_s_dout",
+                    "input wire small_in_s_empty_n",
+                    "output wire small_in_s_read",
+                    "input wire [32:0] wide_in_s_dout",
+                    "input wire wide_in_s_empty_n",
+                    "output wire wide_in_s_read",
+                ],
             ),
         ],
     );
@@ -1770,15 +1670,13 @@ fn test_generate_rtl_fifo_width_uses_bound_producer_port() {
     );
 }
 
-// ------------------------------------------------------------------
-// 5. Multi-thread mmap: two children sharing an mmap arg
-// ------------------------------------------------------------------
+// Multi-thread mmap: two children sharing an mmap arg
 
 #[test]
 fn test_generate_rtl_multithread_mmap() {
     let top = task("top", "upper", |t| {
-        t["ports"] = serde_json::json!([mmap_port("mem")]);
-        t["tasks"] = serde_json::json!({
+        t["ports"] = json!([mmap_port("mem")]);
+        t["tasks"] = json!({
             "worker": [
                 {"args": {"data": mmap_arg("mem")}},
                 {"args": {"data": mmap_arg("mem")}}
@@ -1788,7 +1686,7 @@ fn test_generate_rtl_multithread_mmap() {
     let worker = mmap_leaf("worker", "data");
     let prog = design("top", "xilinx-hls", [top, worker]);
 
-    let manifest = run_manifest(prog, &["top", "worker"], &[]);
+    let manifest = run_manifest(prog, &[&stub("top"), &stub("worker")]);
 
     let top_v = rtl_file(&manifest, "top.v");
 
@@ -1818,15 +1716,15 @@ fn test_generate_rtl_nested_shared_mmap_threads() {
     // crossbar must provision the aggregated per-slave thread
     // counts (leaf: 1, mid: 2), not a flat 1.
     let top = task("top", "upper", |t| {
-        t["ports"] = serde_json::json!([mmap_port("mem")]);
-        t["tasks"] = serde_json::json!({
+        t["ports"] = json!([mmap_port("mem")]);
+        t["tasks"] = json!({
             "leaf": [{"args": {"d": mmap_arg("mem")}}],
             "mid": [{"args": {"data": mmap_arg("mem")}}]
         });
     });
     let mid = task("mid", "upper", |t| {
-        t["ports"] = serde_json::json!([mmap_port("data")]);
-        t["tasks"] = serde_json::json!({
+        t["ports"] = json!([mmap_port("data")]);
+        t["tasks"] = json!({
             "leaf": [
                 {"args": {"d": mmap_arg("data")}},
                 {"args": {"d": mmap_arg("data")}}
@@ -1836,7 +1734,7 @@ fn test_generate_rtl_nested_shared_mmap_threads() {
     let leaf = mmap_leaf("leaf", "d");
     let prog = design("top", "xilinx-hls", [top, mid, leaf]);
 
-    let manifest = run_manifest(prog, &["top", "mid", "leaf"], &[]);
+    let manifest = run_manifest(prog, &[&stub("top"), &stub("mid"), &stub("leaf")]);
 
     // mid's own crossbar arbitrates two leaves, 1 thread each.
     let mid_v = rtl_file(&manifest, "mid.v");
@@ -1853,21 +1751,21 @@ fn test_generate_rtl_nested_shared_mmap_threads() {
 #[test]
 fn test_generate_rtl_upper_child_takes_whole_mmaps() {
     let top = task("top", "upper", |t| {
-        t["ports"] = serde_json::json!([mmap_port("a[0]"), mmap_port("a[1]")]);
-        t["tasks"] = serde_json::json!({
+        t["ports"] = json!([mmap_port("a[0]"), mmap_port("a[1]")]);
+        t["tasks"] = json!({
             "mid": [{"args": {"m[0]": mmap_arg("a[0]"), "m[1]": mmap_arg("a[1]")}}]
         });
     });
     let mid = task("mid", "upper", |t| {
-        t["ports"] = serde_json::json!([mmap_port("m[0]"), mmap_port("m[1]")]);
-        t["tasks"] = serde_json::json!({
+        t["ports"] = json!([mmap_port("m[0]"), mmap_port("m[1]")]);
+        t["tasks"] = json!({
             "leaf": [{"args": {"d": mmap_arg("m[0]")}}, {"args": {"d": mmap_arg("m[1]")}}]
         });
     });
     let leaf = mmap_leaf("leaf", "d");
     let prog = design("top", "xilinx-hls", [top, mid, leaf]);
 
-    let manifest = run_manifest(prog, &["top", "mid", "leaf"], &[]);
+    let manifest = run_manifest(prog, &[&stub("top"), &stub("mid"), &stub("leaf")]);
 
     for (file, contains) in [
         (
@@ -1902,34 +1800,34 @@ fn test_generate_rtl_upper_child_takes_whole_mmaps() {
     );
 }
 
-fn mmap_port(name: &str) -> serde_json::Value {
-    serde_json::json!({"cat": "mmap", "name": name, "type": "float*", "width": 32})
+fn mmap_port(name: &str) -> Value {
+    json!({"cat": "mmap", "name": name, "type": "float*", "width": 32})
 }
 
-fn mmap_leaf(name: &str, port: &str) -> (String, serde_json::Value) {
+fn mmap_leaf(name: &str, port: &str) -> (String, Value) {
     task(name, "lower", |t| {
-        t["ports"] = serde_json::json!([mmap_port(port)]);
+        t["ports"] = json!([mmap_port(port)]);
     })
 }
 
 fn hmap_workers(channels: u32, workers: usize) -> tapa_ir::Design {
     let top = task("top", "upper", |t| {
-        t["ports"] = serde_json::json!([hmap_port("mem", channels)]);
-        let worker = serde_json::json!({"args": {"data": mmap_arg("mem")}});
-        t["tasks"] = serde_json::json!({"worker": vec![worker;workers]});
+        t["ports"] = json!([hmap_port("mem", channels)]);
+        let worker = json!({"args": {"data": mmap_arg("mem")}});
+        t["tasks"] = json!({"worker": vec![worker;workers]});
     });
     design("top", "xilinx-hls", [top, mmap_leaf("worker", "data")])
 }
 
-fn hmap_port(name: &str, channels: u32) -> serde_json::Value {
+fn hmap_port(name: &str, channels: u32) -> Value {
     let mut port = mmap_port(name);
     port["chan_count"] = channels.into();
     port["chan_size"] = 1024.into();
     port
 }
 
-fn mmap_arg(name: &str) -> serde_json::Value {
-    serde_json::json!({"arg": name, "cat": "mmap"})
+fn mmap_arg(name: &str) -> Value {
+    json!({"arg": name, "cat": "mmap"})
 }
 
 /// An upper task takes its parent's hmap whole, through one M-AXI port a
@@ -1939,15 +1837,15 @@ fn mmap_arg(name: &str) -> serde_json::Value {
 #[test]
 fn test_generate_rtl_upper_child_takes_whole_hmap() {
     let top = task("top", "upper", |t| {
-        t["ports"] = serde_json::json!([hmap_port("h", 2)]);
-        t["tasks"] = serde_json::json!({
+        t["ports"] = json!([hmap_port("h", 2)]);
+        t["tasks"] = json!({
             "leaf": [{"args": {"data": mmap_arg("h")}}],
             "mid": [{"args": {"g": mmap_arg("h")}}]
         });
     });
     let mid = task("mid", "upper", |t| {
-        t["ports"] = serde_json::json!([hmap_port("g", 2)]);
-        t["tasks"] = serde_json::json!({
+        t["ports"] = json!([hmap_port("g", 2)]);
+        t["tasks"] = json!({
             "leaf": [{"args": {"data": mmap_arg("g")}}, {"args": {"data": mmap_arg("g")}}]
         });
     });
@@ -1957,7 +1855,7 @@ fn test_generate_rtl_upper_child_takes_whole_hmap() {
     // HLS widened the reader to sixteen floats per beat. Both
     // crossbars must still split the host buffer every 1024 floats.
     let reader = compact_m_axi_child_module_src(512).replace("reader", "leaf");
-    let manifest = run_manifest(prog, &["top", "mid"], &[("leaf", &reader)]);
+    let manifest = run_manifest(prog, &[&stub("top"), &stub("mid"), &reader]);
 
     check(
         rtl_file(&manifest, "top.v"),
@@ -1993,27 +1891,29 @@ fn test_generate_rtl_upper_child_takes_whole_hmap() {
 #[test]
 fn flattened_hmap_offsets_follow_the_original_control_scopes() {
     let top = task("top", "upper", |t| {
-        t["ports"] = serde_json::json!([hmap_port("h", 2), hmap_port("spare", 2)]);
-        t["tasks"] = serde_json::json!({
+        t["ports"] = json!([hmap_port("h", 2), hmap_port("spare", 2)]);
+        t["tasks"] = json!({
             "outer": [{"args": {"s": mmap_arg("h"), "unused": mmap_arg("spare")}}]
         });
     });
     let outer = task("outer", "upper", |t| {
-        t["ports"] = serde_json::json!([hmap_port("s", 2), hmap_port("unused", 2)]);
-        t["tasks"] = serde_json::json!({"mid": [{"args": {"g": mmap_arg("s")}}]});
+        t["ports"] = json!([hmap_port("s", 2), hmap_port("unused", 2)]);
+        t["tasks"] = json!({"mid": [{"args": {"g": mmap_arg("s")}}]});
     });
     let mid = task("mid", "upper", |t| {
-        t["ports"] = serde_json::json!([hmap_port("g", 2)]);
-        t["tasks"] = serde_json::json!({"leaf": [{"args": {"d": mmap_arg("g")}}]});
+        t["ports"] = json!([hmap_port("g", 2)]);
+        t["tasks"] = json!({"leaf": [{"args": {"d": mmap_arg("g")}}]});
     });
     let leaf = mmap_leaf("leaf", "d");
     let mut prog = design("top", "xilinx-hls", [top, outer, mid, leaf]);
     prog.schema_version = tapa_ir::graph::SCHEMA_VERSION;
     prog.validate().unwrap();
-    let mut state = TopologyWithRtl::new(prog);
+    let mut state = prepare(
+        prog,
+        &[&stub("top"), &stub("outer"), &stub("mid"), &stub("leaf")],
+    );
     state.flat_projection = Some(tapa_ir::transforms::flatten_with_origins(&state.design).unwrap());
     state.data_design().validate().unwrap();
-    attach_basic_modules(&mut state, &["top", "outer", "mid", "leaf"]);
 
     check(
         rtl_file(&generate_manifest(&mut state), "top.v"),
@@ -2035,24 +1935,24 @@ fn flattened_hmap_offsets_follow_the_original_control_scopes() {
 #[test]
 fn test_generate_rtl_two_ports_of_one_task_share_a_memory() {
     for chan_count in [None, Some(2)] {
-        let mut mem =
-            serde_json::json!({"cat": "mmap", "name": "mem", "type": "int*", "width": 32});
+        let mut mem = json!({"cat": "mmap", "name": "mem", "type": "int*", "width": 32});
         if let Some(count) = chan_count {
             mem["chan_count"] = count.into();
             mem["chan_size"] = 1024.into();
         }
         let bind = mmap_arg("mem");
         let top = task("top", "upper", |t| {
-            t["ports"] = serde_json::json!([mem]);
-            t["tasks"] = serde_json::json!({"copy": [{"args": {"src": bind, "dst": bind}}]});
+            t["ports"] = json!([mem]);
+            t["tasks"] = json!({"copy": [{"args": {"src": bind, "dst": bind}}]});
         });
         let copy = task("copy", "lower", |t| {
-            let port = |name: &str| serde_json::json!({"cat": "mmap", "name": name, "type": "int*", "width": 32});
-            t["ports"] = serde_json::json!([port("src"), port("dst")]);
+            let port =
+                |name: &str| json!({"cat": "mmap", "name": name, "type": "int*", "width": 32});
+            t["ports"] = json!([port("src"), port("dst")]);
         });
         let prog = design("top", "xilinx-hls", [top, copy]);
 
-        let manifest = run_manifest(prog, &["top", "copy"], &[]);
+        let manifest = run_manifest(prog, &[&stub("top"), &stub("copy")]);
 
         let crossbar = format!("axi_crossbar_2x{}", chan_count.unwrap_or(1));
         check(
@@ -2073,7 +1973,6 @@ fn test_generate_rtl_two_ports_of_one_task_share_a_memory() {
 /// surrounding scalars, both at the top and in an upper child.
 #[test]
 fn upper_memory_inputs_follow_the_projected_hls_signature() {
-    use serde_json::json;
     let scalar = |name| json!({"cat":"scalar","name":name,"type":"int","width":32});
     let shell = |name, child: &str| {
         task(name, "upper", |t| {
@@ -2102,11 +2001,7 @@ fn upper_memory_inputs_follow_the_projected_hls_signature() {
             ],
         )
     };
-    let manifest = run_manifest(
-        prog,
-        &["leaf"],
-        &[("top", &rtl("top")), ("mid", &rtl("mid"))],
-    );
+    let manifest = run_manifest(prog, &[&stub("leaf"), &rtl("top"), &rtl("mid")]);
     check(
         rtl_file(&manifest, "top.v"),
         &[
@@ -2127,15 +2022,15 @@ fn upper_memory_inputs_follow_the_projected_hls_signature() {
 #[test]
 fn test_generate_rtl_single_child_mmap_preserves_child_id_width() {
     let mid = task("mid", "upper", |t| {
-        t["ports"] = serde_json::json!([mmap_port("data")]);
+        t["ports"] = json!([mmap_port("data")]);
     });
     let top = task("top", "upper", |t| {
-        t["ports"] = serde_json::json!([mmap_port("elems")]);
-        t["tasks"] = serde_json::json!({"mid": [{"args": {"data": mmap_arg("elems")}}]});
+        t["ports"] = json!([mmap_port("elems")]);
+        t["tasks"] = json!({"mid": [{"args": {"data": mmap_arg("elems")}}]});
     });
     let prog = design("top", "xilinx-hls", [mid, top]);
 
-    let manifest = run_manifest(prog, &["top"], &[("mid", &wide_axi_id_module_src("mid"))]);
+    let manifest = run_manifest(prog, &[&stub("top"), &wide_axi_id_module_src("mid")]);
 
     let top_v = rtl_file(&manifest, "top.v");
     check(
@@ -2152,11 +2047,11 @@ fn test_generate_rtl_single_child_mmap_preserves_child_id_width() {
 fn test_generate_rtl_parent_crossbar_zero_extends_narrow_child_ids() {
     let leaf = mmap_leaf("leaf", "mmap");
     let mid = task("mid", "upper", |t| {
-        t["ports"] = serde_json::json!([mmap_port("data")]);
+        t["ports"] = json!([mmap_port("data")]);
     });
     let top = task("top", "upper", |t| {
-        t["ports"] = serde_json::json!([mmap_port("elems")]);
-        t["tasks"] = serde_json::json!({
+        t["ports"] = json!([mmap_port("elems")]);
+        t["tasks"] = json!({
             "leaf": [{"args": {"mmap": mmap_arg("elems")}}],
             "mid": [{"args": {"data": mmap_arg("elems")}}]
         });
@@ -2165,10 +2060,10 @@ fn test_generate_rtl_parent_crossbar_zero_extends_narrow_child_ids() {
 
     let manifest = run_manifest(
         prog,
-        &["top"],
         &[
-            ("leaf", &narrow_axi_id_module_src("leaf")),
-            ("mid", &wide_axi_id_module_src("mid")),
+            &stub("top"),
+            &narrow_axi_id_module_src("leaf"),
+            &wide_axi_id_module_src("mid"),
         ],
     );
 
@@ -2192,31 +2087,28 @@ fn test_generate_rtl_parent_crossbar_zero_extends_narrow_child_ids() {
 #[test]
 fn test_generate_rtl_parent_crossbar_slices_async_mmap_bridge_ids() {
     let top = task("top", "upper", |t| {
-        t["ports"] =
-            serde_json::json!([{"cat": "mmap", "name": "mem", "type": "Elem*", "width": 512}]);
-        t["tasks"] = serde_json::json!({
+        t["ports"] = json!([{"cat": "mmap", "name": "mem", "type": "Elem*", "width": 512}]);
+        t["tasks"] = json!({
             "copy": [{"args": {"mem": {"arg": "mem", "cat": "async_mmap"}}}],
             "mid": [{"args": {"data": mmap_arg("mem")}}]
         });
     });
     let copy = task("copy", "lower", |t| {
-        t["ports"] = serde_json::json!([
+        t["ports"] = json!([
             {"cat": "async_mmap", "name": "mem", "type": "Elem*", "width": 512}
         ]);
     });
     let mid = task("mid", "upper", |t| {
-        t["ports"] =
-            serde_json::json!([{"cat": "mmap", "name": "data", "type": "Elem*", "width": 512}]);
+        t["ports"] = json!([{"cat": "mmap", "name": "data", "type": "Elem*", "width": 512}]);
     });
     let prog = design("top", "xilinx-hls", [top, copy, mid]);
 
     let manifest = run_manifest(
         prog,
-        &[],
         &[
-            ("top", &module_src("top", &[HANDSHAKE])),
-            ("copy", ASYNC_COPY_MODULE_SRC),
-            ("mid", &wide_axi_id_module_src("mid")),
+            &module_src("top", &[HANDSHAKE]),
+            ASYNC_COPY_MODULE_SRC,
+            &wide_axi_id_module_src("mid"),
         ],
     );
 
@@ -2239,12 +2131,12 @@ fn test_generate_rtl_parent_crossbar_slices_generated_narrow_upper_child_ids() {
     let awide = mmap_leaf("Awide", "data");
     let leaf = mmap_leaf("Leaf", "mmap");
     let store = task("Store", "upper", |t| {
-        t["ports"] = serde_json::json!([mmap_port("mmap")]);
-        t["tasks"] = serde_json::json!({"Leaf": [{"args": {"mmap": mmap_arg("mmap")}}]});
+        t["ports"] = json!([mmap_port("mmap")]);
+        t["tasks"] = json!({"Leaf": [{"args": {"mmap": mmap_arg("mmap")}}]});
     });
     let vec_top = task("VecTop", "upper", |t| {
-        t["ports"] = serde_json::json!([mmap_port("elems")]);
-        t["tasks"] = serde_json::json!({
+        t["ports"] = json!([mmap_port("elems")]);
+        t["tasks"] = json!({
             "Awide": [{"args": {"data": mmap_arg("elems")}}],
             "Store": [{"args": {"mmap": mmap_arg("elems")}}]
         });
@@ -2253,10 +2145,11 @@ fn test_generate_rtl_parent_crossbar_slices_generated_narrow_upper_child_ids() {
 
     let manifest = run_manifest(
         prog,
-        &["Store", "VecTop"],
         &[
-            ("Awide", &wide_axi_id_module_src("Awide")),
-            ("Leaf", &narrow_axi_id_module_src("Leaf")),
+            &stub("Store"),
+            &stub("VecTop"),
+            &wide_axi_id_module_src("Awide"),
+            &narrow_axi_id_module_src("Leaf"),
         ],
     );
 
@@ -2279,9 +2172,8 @@ fn test_generate_rtl_hmap_uses_parent_channels() {
     let prog = hmap_workers(2, 2);
     let manifest = run_manifest(
         prog,
-        &["worker"],
-        &[(
-            "top",
+        &[
+            &stub("worker"),
             &module_src(
                 "top",
                 &[
@@ -2289,7 +2181,7 @@ fn test_generate_rtl_hmap_uses_parent_channels() {
                     "input wire [63:0] mem_1_offset",
                 ],
             ),
-        )],
+        ],
     );
 
     let top_v = rtl_file(&manifest, "top.v");
@@ -2315,11 +2207,10 @@ fn test_generate_rtl_single_channel_hmap_keeps_indexed_channel() {
     let prog = hmap_workers(1, 1);
     let manifest = run_manifest(
         prog,
-        &["worker"],
-        &[(
-            "top",
+        &[
+            &stub("worker"),
             &module_src("top", &["input wire [63:0] mem_0_offset"]),
-        )],
+        ],
     );
 
     let top_v = rtl_file(&manifest, "top.v");
@@ -2342,7 +2233,7 @@ fn test_generate_rtl_single_channel_hmap_keeps_indexed_channel() {
 fn test_generate_rtl_rejects_hmap_channels_below_the_crossbar_region() {
     for (chan_size, bytes) in [(1, 1), (2048, 2048)] {
         let top = task("top", "upper", |t| {
-            t["ports"] = serde_json::json!([
+            t["ports"] = json!([
                 {
                     "cat": "mmap",
                     "name": "mem",
@@ -2352,14 +2243,15 @@ fn test_generate_rtl_rejects_hmap_channels_below_the_crossbar_region() {
                     "chan_size": chan_size
                 }
             ]);
-            t["tasks"] = serde_json::json!({"worker": [{"args": {"data": mmap_arg("mem")}}]});
+            t["tasks"] = json!({"worker": [{"args": {"data": mmap_arg("mem")}}]});
         });
         let worker = task("worker", "lower", |t| {
-            t["ports"] =
-                serde_json::json!([{"cat": "mmap", "name": "data", "type": "char*", "width": 8}]);
+            t["ports"] = json!([{"cat": "mmap", "name": "data", "type": "char*", "width": 8}]);
         });
-        let mut state = TopologyWithRtl::new(design("top", "xilinx-hls", [top, worker]));
-        attach_basic_modules(&mut state, &["top", "worker"]);
+        let mut state = prepare(
+            design("top", "xilinx-hls", [top, worker]),
+            &[&stub("top"), &stub("worker")],
+        );
 
         let Err(error) = generate_rtl(&mut state) else {
             panic!("a {bytes}-byte hmap channel must be rejected");
@@ -2376,14 +2268,13 @@ fn test_generate_rtl_rejects_hmap_channels_below_the_crossbar_region() {
 #[test]
 fn test_generate_rtl_sanitizes_indexed_mmap_names() {
     let top = task("top", "upper", |t| {
-        t["ports"] = serde_json::json!([mmap_port("chan[0]")]);
-        t["tasks"] =
-            serde_json::json!({"worker": [{"args": {"mem": {"arg": "chan[0]", "cat": "mmap"}}}]});
+        t["ports"] = json!([mmap_port("chan[0]")]);
+        t["tasks"] = json!({"worker": [{"args": {"mem": {"arg": "chan[0]", "cat": "mmap"}}}]});
     });
     let worker = mmap_leaf("worker", "mem");
     let prog = design("top", "xilinx-hls", [top, worker]);
 
-    let manifest = run_manifest(prog, &["top", "worker"], &[]);
+    let manifest = run_manifest(prog, &[&stub("top"), &stub("worker")]);
 
     let top_v = rtl_file(&manifest, "top.v");
     check(
@@ -2427,12 +2318,11 @@ fn async_mmap_state(floorplanned: bool, port: &str) -> TopologyWithRtl {
     };
 
     let top = task("top", "upper", |t| {
-        t["ports"] =
-            serde_json::json!([{"cat": "mmap", "name": "chan[0]", "type": "Elem*", "width": 512}]);
-        t["tasks"] = serde_json::json!({"copy": [{"args": {(port): {"arg": "chan[0]", "cat": "async_mmap"}}}]});
+        t["ports"] = json!([{"cat": "mmap", "name": "chan[0]", "type": "Elem*", "width": 512}]);
+        t["tasks"] = json!({"copy": [{"args": {(port): {"arg": "chan[0]", "cat": "async_mmap"}}}]});
     });
     let copy = task("copy", "lower", |t| {
-        t["ports"] = serde_json::json!([
+        t["ports"] = json!([
             {"cat": "async_mmap", "name": port, "type": "Elem*", "width": 512}
         ]);
     });
@@ -2440,11 +2330,7 @@ fn async_mmap_state(floorplanned: bool, port: &str) -> TopologyWithRtl {
 
     let rtl_port = tapa_ir::port::sanitize_array_name(port);
     let child = ASYNC_COPY_MODULE_SRC.replace("mem_", &format!("{rtl_port}_"));
-    let mut state = prepare(
-        prog,
-        &[],
-        &[("top", &module_src("top", &[HANDSHAKE])), ("copy", &child)],
-    );
+    let mut state = prepare(prog, &[&module_src("top", &[HANDSHAKE]), &child]);
 
     if floorplanned {
         let endpoint = AxiEndpoint {
@@ -2508,7 +2394,6 @@ fn direct_copy_module_src(offset: &str) -> String {
 /// distinct data, handshake and peek groups at both levels.
 #[test]
 fn indexed_and_single_streams_with_the_same_stem_bind_separately() {
-    use serde_json::json;
     for (count, array, peek, single) in
         [(1, "q_s", "q_peek", "q_0"), (2, "q_0", "q_peek_0", "q_0_s")]
     {
@@ -2540,11 +2425,7 @@ fn indexed_and_single_streams_with_the_same_stem_bind_separately() {
             .collect::<Vec<_>>()
             .join(", ");
         let src = |name: &str| format!("module {name}({pins}); endmodule");
-        let files = run_manifest(
-            graph,
-            &[],
-            &[("top", &src("top")), ("reader", &src("reader"))],
-        );
+        let files = run_manifest(graph, &[&src("top"), &src("reader")]);
         let rtl = rtl_file(&files, "top.v");
         for (primary, peek, wire) in groups {
             check(
@@ -2564,7 +2445,6 @@ fn indexed_and_single_streams_with_the_same_stem_bind_separately() {
 /// The top keeps the primary group and feeds the child's peek from q[0].
 #[test]
 fn overlapping_stream_arrays_use_declaration_order_for_peek() {
-    use serde_json::json;
     let child = "module reader(
         input [32:0] q_0_dout, q_peek_0_dout, q_peek_0_r_dout,
         input q_0_empty_n, q_peek_0_empty_n, q_peek_0_r_empty_n,
@@ -2589,7 +2469,7 @@ fn overlapping_stream_arrays_use_declaration_order_for_peek() {
         });
         let reader = task("reader", "lower", |t| t["ports"] = json!(ports));
         let graph = design("top", "xilinx-hls", [top, reader]);
-        let files = run_manifest(graph, &[], &[("top", &parent), ("reader", &child)]);
+        let files = run_manifest(graph, &[&parent, &child]);
         check(
             rtl_file(&files, "top.v"),
             &[
@@ -2606,8 +2486,6 @@ fn overlapping_stream_arrays_use_declaration_order_for_peek() {
 /// with the peek base can also rename all three pins of that FIFO.
 #[test]
 fn stream_and_scalar_aliases_bind_once_to_their_own_pins() {
-    use serde_json::json;
-
     let mut ports = vec![json!({"cat":"istream", "name":"items", "type":"int", "width":32})];
     let mut args = json!({"items":{"cat":"istream","arg":"items"}});
     for name in [
@@ -2638,7 +2516,7 @@ fn stream_and_scalar_aliases_bind_once_to_their_own_pins() {
         input [31:0] items_V_dout, items_s_empty_n_r_r, items_s_empty_n_r, items_peek_r
     ); endmodule";
     let top = reader.replace("module reader", "module top");
-    let manifest = run_manifest(graph, &[], &[("top", &top), ("reader", reader)]);
+    let manifest = run_manifest(graph, &[&top, reader]);
     let rtl = rtl_file(&manifest, "top.v");
     check(
         rtl,
@@ -2673,7 +2551,7 @@ fn stream_and_scalar_aliases_bind_once_to_their_own_pins() {
 /// interface, `mem_r` becomes `mem_r_r` and the base address becomes `mem_r1`.
 #[test]
 fn scalar_pins_cannot_select_or_drive_a_memory_interface() {
-    use serde_json::{from_value, json};
+    use serde_json::from_value;
 
     let direct = direct_copy_module_src("mem_r1");
     for (fifo, rtl, offset, scalar) in [
@@ -2716,7 +2594,6 @@ fn scalar_pins_cannot_select_or_drive_a_memory_interface() {
 /// The last scalar's simple _r alias belongs to that address.
 #[test]
 fn direct_memory_and_scalar_aliases_follow_signature_order() {
-    use serde_json::json;
     let scalar = |name| json!({"cat":"scalar", "name":name, "type":"int", "width":32});
     let child = task("reader", "lower", |t| {
         t["ports"] = json!([
@@ -2741,8 +2618,7 @@ fn direct_memory_and_scalar_aliases_follow_signature_order() {
         );
     let mut state = prepare(
         design("top", "xilinx-hls", [top, child]),
-        &["top"],
-        &[("reader", &rtl)],
+        &[&stub("top"), &rtl],
     );
     let bus = state.direct_mmap_interfaces("top").unwrap();
     assert_eq!(bus[0].id_width, 3);
@@ -2786,7 +2662,7 @@ fn test_generate_rtl_instantiates_async_mmap_bridge() {
         memory.name = aux.into();
         task.ports.push(memory);
         task.ports.push(
-            serde_json::from_value(serde_json::json!({
+            serde_json::from_value(json!({
                 "name":stream,"cat":"ostream","width":32,"type":"int"
             }))
             .unwrap(),
@@ -2843,24 +2719,19 @@ fn test_generate_rtl_instantiates_async_mmap_bridge() {
 #[test]
 fn test_generate_rtl_gives_each_task_sharing_a_memory_its_own_async_mmap_bridge() {
     let top = task("top", "upper", |t| {
-        t["ports"] =
-            serde_json::json!([{"cat": "mmap", "name": "mem", "type": "Elem*", "width": 512}]);
-        let arg = serde_json::json!({"args": {"mem": {"arg": "mem", "cat": "async_mmap"}}});
-        t["tasks"] = serde_json::json!({"copy": [arg.clone(), arg]});
+        t["ports"] = json!([{"cat": "mmap", "name": "mem", "type": "Elem*", "width": 512}]);
+        let arg = json!({"args": {"mem": {"arg": "mem", "cat": "async_mmap"}}});
+        t["tasks"] = json!({"copy": [arg.clone(), arg]});
     });
     let copy = task("copy", "lower", |t| {
-        t["ports"] = serde_json::json!([
+        t["ports"] = json!([
             {"cat": "async_mmap", "name": "mem", "type": "Elem*", "width": 512}
         ]);
     });
     let prog = design("top", "xilinx-hls", [top, copy]);
     let manifest = run_manifest(
         prog,
-        &[],
-        &[
-            ("top", &module_src("top", &[HANDSHAKE])),
-            ("copy", ASYNC_COPY_MODULE_SRC),
-        ],
+        &[&module_src("top", &[HANDSHAKE]), ASYNC_COPY_MODULE_SRC],
     );
 
     let top_v = rtl_file(&manifest, "top.v");
@@ -2989,25 +2860,24 @@ endmodule"
 fn test_generate_rtl_top_instantiates_control_s_axi() {
     // Vitis folds names for register constants. With n and n_r taken,
     // N becomes N_r_r_r, numbered to make room for the later N_r_r_r.
-    let scalar =
-        |name| serde_json::json!({"cat": "scalar", "name": name, "type": "uint64_t", "width": 64});
-    let arg = |name| serde_json::json!({"arg": name, "cat": "scalar"});
+    let scalar = |name| json!({"cat": "scalar", "name": name, "type": "uint64_t", "width": 64});
+    let arg = |name| json!({"arg": name, "cat": "scalar"});
     let top = task("top", "upper", |t| {
-        t["ports"] = serde_json::json!([
+        t["ports"] = json!([
             mmap_port("mem"),
             scalar("n"),
             scalar("n_r"),
             scalar("N"),
             scalar("N_r_r")
         ]);
-        t["tasks"] = serde_json::json!({
+        t["tasks"] = json!({
             "worker": [{
                 "args": {"data": mmap_arg("mem"), "n": arg("n"), "n_r": arg("n_r"), "N": arg("N"), "N_r_r": arg("N_r_r")}
             }]
         });
     });
     let worker = task("worker", "lower", |t| {
-        t["ports"] = serde_json::json!([
+        t["ports"] = json!([
             mmap_port("data"),
             scalar("n"),
             scalar("n_r"),
@@ -3019,12 +2889,9 @@ fn test_generate_rtl_top_instantiates_control_s_axi() {
 
     let manifest = run_manifest(
         prog,
-        &[],
         &[
-            (
-                "top",
-                &s_axi_top(
-                    "wire [63:0] mem_offset;
+            &s_axi_top(
+                "wire [63:0] mem_offset;
                      wire [63:0] n, n_r, N_r_r1, N_r_r_r;
                      reg [1:0] ap_CS_fsm;
                      always @(posedge ap_clk) begin
@@ -3035,18 +2902,14 @@ fn test_generate_rtl_top_instantiates_control_s_axi() {
                      assign ap_done = ap_start;
                      assign ap_ready = ap_start;
                      assign ap_idle = 1'b1;",
-                ),
             ),
-            (
+            &module_src(
                 "worker",
-                &module_src(
-                    "worker",
-                    &[
-                        HANDSHAKE,
-                        "input wire [63:0] data_offset",
-                        "input wire [63:0] n, n_r, N_r_r71, N_r_r_r",
-                    ],
-                ),
+                &[
+                    HANDSHAKE,
+                    "input wire [63:0] data_offset",
+                    "input wire [63:0] n, n_r, N_r_r71, N_r_r_r",
+                ],
             ),
         ],
     );
@@ -3080,7 +2943,7 @@ fn test_generate_rtl_top_control_unrolls_hmap_offsets() {
     // C++ escapes an exact collision. HLS resolves a case-only collision
     // according to declaration order, independently of the wire names.
     let scalar = |name| {
-        let port = serde_json::json!({"cat": "scalar", "name": name, "type": "int", "width": 32});
+        let port = json!({"cat": "scalar", "name": name, "type": "int", "width": 32});
         serde_json::from_value(port).unwrap()
     };
     let top = prog.tasks.get_mut("top").unwrap();
@@ -3090,14 +2953,13 @@ fn test_generate_rtl_top_control_unrolls_hmap_offsets() {
     top.ports.push(scalar("interrupt"));
     let manifest = run_manifest(
         prog,
-        &["worker"],
-        &[(
-            "top",
+        &[
+            &stub("worker"),
             &s_axi_top(
                 "wire [31:0] MEM_1_OFFSET, mem_0_offset, s_axi_control_AWVALID_r, interrupt_r;
                  wire [63:0] mem_0_offset_tapa, mem_1_offset_r;",
             ),
-        )],
+        ],
     );
 
     let top_v = rtl_file(&manifest, "top.v");

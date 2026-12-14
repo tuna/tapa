@@ -12,29 +12,19 @@ use tapa_codegen::rtl_state::TopologyWithRtl;
 use tapa_codegen::{generate_rtl, ArtifactManifest};
 use tapa_ir::Design;
 
-use super::{attach_basic_modules, parse_module};
+use super::parse_module;
 
 /// Generate a fixture directly, or use [`prepare`] to adjust it first.
-pub fn run_manifest(
-    design: Design,
-    basic_modules: &[&str],
-    custom_modules: &[(&str, &str)],
-) -> ArtifactManifest {
-    generate_manifest(&mut prepare(design, basic_modules, custom_modules))
+pub fn run_manifest(design: Design, modules: &[&str]) -> ArtifactManifest {
+    generate_manifest(&mut prepare(design, modules))
 }
 
 /// Stage clock/reset-only interfaces and explicit HLS sources together.
-pub fn prepare(
-    design: Design,
-    basic_modules: &[&str],
-    custom_modules: &[(&str, &str)],
-) -> TopologyWithRtl {
+pub fn prepare(design: Design, modules: &[&str]) -> TopologyWithRtl {
     let mut state = TopologyWithRtl::new(design);
-    attach_basic_modules(&mut state, basic_modules);
-    for (task_name, source) in custom_modules {
-        state
-            .attach_module(task_name, parse_module(source))
-            .unwrap();
+    for source in modules {
+        let module = parse_module(source);
+        state.attach_module(&module.name.clone(), module).unwrap();
     }
     state
 }
