@@ -1,11 +1,27 @@
 #include "stream.h"
 
+enum Flag : bool { kOff, kOn };
+using Codes = tapa::vec_t<Flag, Flags::length>;
+
+// Both frame banks must have the same byte-wide lanes as the element
+// streams on their other ends. Only the outer streams carry EoT.
+void FrameFlags(tapa::iframes<Flags, 1>& in, tapa::oframes<Codes, 1>& out) {
+  for (int transaction = 0; transaction < kTransactions; ++transaction) {
+    for (int i = 0; i < TransactionSize(transaction); ++i) {
+      auto src = in.acquire();
+      auto dst = out.acquire();
+      dst[0] = static_cast<Codes>(src[0]);
+    }
+  }
+}
+
 void Forward(tapa::istream<Wide>& wide_in, tapa::istream<Signed>& signed_in,
              tapa::istream<Small>& small_in, tapa::istream<Packed>& packed_in,
              tapa::istream<Flags>& flags_in, tapa::ostream<Wide>& wide_out,
              tapa::ostream<Signed>& signed_out, tapa::ostream<Small>& small_out,
-             tapa::ostream<Packed>& packed_out,
-             tapa::ostream<Flags>& flags_out) {
+             tapa::ostream<Packed>& packed_out, tapa::ostream<Flags>& flags_out,
+             tapa::ostream<Flags>& to_frames,
+             tapa::istream<Codes>& from_frames) {
   for (int transaction = 0; transaction < kTransactions; ++transaction) {
     for (int i = 0; i < TransactionSize(transaction); ++i) {
       Wide wide;
@@ -18,7 +34,9 @@ void Forward(tapa::istream<Wide>& wide_in, tapa::istream<Signed>& signed_in,
       auto packed = packed_in.read();
       packed[0] += 1;
       packed_out.write(packed);
-      flags_out.write(flags_in.read());
+      to_frames.write(flags_in.read());
+      tapa::fence();
+      flags_out.write(static_cast<Flags>(from_frames.read()));
     }
     wide_in.open();
     signed_in.open();
@@ -45,9 +63,13 @@ void StreamWidthAlignment(
   tapa::stream<Small> small("small");
   tapa::stream<Packed> packed("packed");
   tapa::stream<Flags> flags("flags");
+  tapa::streams<Flags, 2> to_frames("to_frames");
+  tapa::streams<Codes, 2> from_frames("from_frames");
   tapa::task()
       .invoke(Forward, wide_in, signed_in, small_in, packed_in, flags_in, wide,
-              signed_values, small, packed, flags)
+              signed_values, small, packed, flags, to_frames, from_frames)
       .invoke(Forward, wide, signed_values, small, packed, flags, wide_out,
-              signed_out, small_out, packed_out, flags_out);
+              signed_out, small_out, packed_out, flags_out, to_frames,
+              from_frames)
+      .invoke<tapa::join, 2>(FrameFlags, to_frames, from_frames);
 }

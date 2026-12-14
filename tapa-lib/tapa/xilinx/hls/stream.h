@@ -26,20 +26,34 @@ inline void fence() {
   ap_wait();
 }
 
+namespace internal {
+
+// Keep Boolean lanes byte-wide on both the FIFO and the frame bank.
+// HLS otherwise packs a bool or a bool-backed enum into one bit.
+template <typename T, bool = std::is_enum<T>::value>
+struct IsBoolean : std::is_same<T, bool> {};
+template <typename T>
+struct IsBoolean<T, true> : std::is_same<std::underlying_type_t<T>, bool> {};
+
+template <typename T>
+struct [[gnu::packed]] BooleanBytes {
+  std::array<uint8_t, StreamLanes<T>::count> bytes;
+  BooleanBytes() = default;
+  BooleanBytes(const T& value)
+      : bytes(::tapa::bit_cast<decltype(bytes)>(value)) {}
+  operator T() const { return ::tapa::bit_cast<T>(bytes); }
+};
+
+template <typename T>
+using StreamPayload =
+    std::conditional_t<IsBoolean<typename StreamLanes<T>::Lane>::value,
+                       BooleanBytes<T>, T>;
+
+}  // namespace internal
+
 template <typename T>
 class tapa_stream {
-  // HLS packs bool fields into single bits. Keep one byte per Boolean
-  // lane and the usual one-bit EoT marker on the internal FIFO.
-  using Lanes = internal::StreamLanes<T>;
-  struct [[gnu::packed]] BooleanBytes {
-    std::array<uint8_t, Lanes::count> bytes;
-    BooleanBytes() = default;
-    BooleanBytes(const T& value)
-        : bytes(::tapa::bit_cast<decltype(bytes)>(value)) {}
-    operator T() const { return ::tapa::bit_cast<T>(bytes); }
-  };
-  using Token = internal::elem_t<std::conditional_t<
-      std::is_same<typename Lanes::Lane, bool>::value, BooleanBytes, T>>;
+  using Token = internal::elem_t<internal::StreamPayload<T>>;
 
  public:
   tapa_stream() = default;
@@ -183,7 +197,7 @@ inline constexpr int kFrameBankBits = 8;
 template <typename T, uint64_t N, bool kWrites>
 class tapa_frames {
   using bank_t = ap_uint<internal::kFrameBankBits>;
-  using buf_t = T[N << internal::kFrameBankBits];
+  using buf_t = internal::StreamPayload<T>[N << internal::kFrameBankBits];
   using release_t = hls::stream<ap_uint<1>>;
 
   // What the views of both directions share: the bank they address and its

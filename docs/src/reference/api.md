@@ -139,9 +139,10 @@ vectors use the same order without padding between vectors. For example,
 `vec_t<i<17>, 3>` has 51 payload bits. Its host queue slot holds seven
 payload bytes followed by the EoT byte. Its FIFO wire is 52 bits wide.
 
-A `bool` stream carries one byte per value. Each `bool` lane of a
-`tapa::vec_t` also occupies a byte, including in nested vectors. For
-example, `vec_t<bool, 3>` has a 24-bit payload and a 25-bit FIFO wire.
+A `bool` or an enum with underlying type `bool` occupies a byte in a
+stream or frame, including each lane of a nested `tapa::vec_t`. For
+example, `vec_t<bool, 3>` has a 24-bit payload on a frame bank and
+a 25-bit FIFO wire including EoT.
 
 Host queues keep values aligned for their C++ type. The stream transport
 writes the payload and the EoT byte consecutively, without any trailing
