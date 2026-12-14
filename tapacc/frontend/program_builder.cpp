@@ -135,14 +135,18 @@ ProgramBuilder::Function& ProgramBuilder::BindFunction(
   return functions_.try_emplace(name.key, name).first->second;
 }
 
-ProgramBuilder::Sighting& ProgramBuilder::IndexDefinition(
-    FunctionNames& names, const SourceFunction& source,
-    const FunctionName& name, TranslationUnit& tu, ReturnCache& returns) {
+void ProgramBuilder::IndexDefinition(FunctionNames& names,
+                                     const SourceFunction& source,
+                                     const FunctionName& name,
+                                     TranslationUnit& tu, ReturnCache& returns,
+                                     std::vector<InvokeEdge> invokes) {
   const auto* def = source.decl;
   auto& owner = BindFunction(name);
   const bool first = !owner.tu;
-  Sighting& seen = first ? owner : owner.others.emplace_back();
+  Sighting later;
+  Sighting& seen = first ? owner : later;
   seen.tu = &tu;
+  seen.invokes = std::move(invokes);
   seen.loc = PresumedLocString(names.ctx, def->getLocation());
   seen.site = DefinitionSite(def);
   seen.task_shaped = source.chain != nullptr;
@@ -157,7 +161,14 @@ ProgramBuilder::Sighting& ProgramBuilder::IndexDefinition(
   }
   if (owner.branch.empty() && source.branch.isValid())
     owner.branch = PresumedLocString(names.ctx, source.branch);
-  if (!first) return seen;
+  if (!first) {
+    // Keep differences in input order for target selection and diagnostics.
+    // A repeated header definition otherwise needs no retained copy.
+    if (!owner.SameDefinition(seen) || !owner.SameSite(seen) ||
+        owner.invokes != seen.invokes)
+      owner.others.push_back(std::move(seen));
+    return;
+  }
 
   owner.pattern = def->isDependentContext();
   owner.is_spec = specialization;
@@ -190,7 +201,6 @@ ProgramBuilder::Sighting& ProgramBuilder::IndexDefinition(
         owner.primary_params.push_back(positions.at(param->getLocation()));
     }
   }
-  return seen;
 }
 
 void ProgramBuilder::IndexAnnotations(const FunctionName& id,
@@ -238,9 +248,7 @@ ProgramBuilder::VisibleFunctions ProgramBuilder::ScanFunctions(
     if (index_tu && inserted) IndexAnnotations(name, func);
     auto& source = it->second;
     if (!source.Bind(func)) continue;
-    auto* caller =
-        index_tu ? &IndexDefinition(names, source, name, *index_tu, returns)
-                 : nullptr;
+    std::vector<InvokeEdge> invokes;
     // A mapping can re-enable a source-ignored upper, including a template
     // that instantiates another task.
     for (const auto& [invoke, callee] : source.calls) {
@@ -248,12 +256,15 @@ ProgramBuilder::VisibleFunctions ProgramBuilder::ScanFunctions(
       if (callee->isThisDeclarationADefinition() ||
           callee->isFunctionTemplateSpecialization())
         funcs.push_back(callee);
-      if (!caller) continue;
-      caller->invokes.push_back(
+      if (!index_tu) continue;
+      invokes.push_back(
           {BindFunction(names.Get(callee)),
            PresumedLocString(names.ctx, invoke->getArg(0)->getBeginLoc()),
            InvokeArguments(invoke, func, callee)});
     }
+    if (index_tu)
+      IndexDefinition(names, source, name, *index_tu, returns,
+                      std::move(invokes));
   }
   return visible;
 }
@@ -558,9 +569,7 @@ bool ProgramBuilder::MergeAndDiscover() {
   for (const auto& [key, first] : functions_) {
     const bool ignored = first.target == SynthTarget::Ignore;
     for (const auto& other : first.others) {
-      if ((!ignored && first.task_shaped != other.task_shaped) ||
-          first.readable_name != other.readable_name ||
-          first.signature != other.signature) {
+      if (!first.SameDefinition(other, ignored)) {
         Fail("task '" + first.name +
              "' is defined differently in two "
              "translation units: " +
@@ -751,8 +760,7 @@ bool ProgramBuilder::MergeAndDiscover() {
   for (const auto& [key, task] : tasks_) {
     const auto& first = *task.source;
     for (const auto& other : first.others) {
-      if (other.implicit_spec) continue;
-      if (other.site == first.site) continue;
+      if (first.SameSite(other)) continue;
       Fail("task '" + first.name + "' is defined at two locations: " +
            first.Where() + " and " + other.Where() +
            "; a task must be defined in exactly one place (a task defined "

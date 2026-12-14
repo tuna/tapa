@@ -154,6 +154,14 @@ class ProgramBuilder {
     bool task_shaped = false;
     bool implicit_spec = false;
 
+    bool SameDefinition(const Sighting& other, bool ignored = false) const {
+      return (ignored || task_shaped == other.task_shaped) &&
+             readable_name == other.readable_name &&
+             signature == other.signature;
+    }
+    bool SameSite(const Sighting& other) const {
+      return other.implicit_spec || site == other.site;
+    }
     std::string Where() const { return loc + " (" + tu->file + ")"; }
   };
 
@@ -225,9 +233,9 @@ class ProgramBuilder {
                         const clang::FunctionDecl* func);
 
   Function& BindFunction(const FunctionName& name);
-  Sighting& IndexDefinition(FunctionNames& names, const SourceFunction& source,
-                            const FunctionName& name, TranslationUnit& tu,
-                            ReturnCache& returns);
+  void IndexDefinition(FunctionNames& names, const SourceFunction& source,
+                       const FunctionName& name, TranslationUnit& tu,
+                       ReturnCache& returns, std::vector<InvokeEdge> invokes);
 
   // Both passes must see the same definition closure. Only the index
   // pass keeps facts after the AST has been released.
