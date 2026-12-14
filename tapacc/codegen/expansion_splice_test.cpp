@@ -25,7 +25,6 @@
 #include "clang/AST/Stmt.h"
 #include "clang/Basic/SourceLocation.h"
 #include "clang/Frontend/CompilerInstance.h"
-#include "clang/Frontend/FrontendAction.h"
 #include "clang/Lex/Lexer.h"
 #include "clang/Tooling/Syntax/Tokens.h"
 #include "clang/Tooling/Tooling.h"
@@ -35,6 +34,7 @@
 #include "diag_capture.h"
 #include "frontend/tapa_stub_decls.h"
 #include "macro_splice.h"
+#include "test_util.h"
 #include "tree_writer.h"
 
 namespace tapa::cc {
@@ -51,42 +51,15 @@ using RecordedBody = llvm::function_ref<bool(
 // `body`; only plain data may escape, because the AST dies with the action.
 bool RunRecorded(const std::string& code, const std::vector<std::string>& args,
                  RecordedBody body, const std::string& file_name = "input.cc",
-                 clang::tooling::FileContentMappings mapped = {}) {
-  class Action : public clang::ASTFrontendAction {
-   public:
-    Action(RecordedBody body, bool& ok) : body_(body), ok_(ok) {}
-
-    bool BeginSourceFileAction(clang::CompilerInstance& ci) override {
-      recorded_ = std::make_unique<TokenRecorder>(ci.getPreprocessor());
-      return true;
-    }
-
-    std::unique_ptr<clang::ASTConsumer> CreateASTConsumer(
-        clang::CompilerInstance&, llvm::StringRef) override {
-      class Consumer : public clang::ASTConsumer {
-       public:
-        explicit Consumer(Action& owner) : owner_(owner) {}
-        void HandleTranslationUnit(clang::ASTContext& ctx) override {
-          owner_.ok_ = owner_.body_(ctx, owner_.recorded_->Consume());
-        }
-
-       private:
-        Action& owner_;
-      };
-      return std::make_unique<Consumer>(*this);
-    }
-
-   private:
-    RecordedBody body_;
-    std::unique_ptr<TokenRecorder> recorded_;
-    bool& ok_;
-  };
-
+                 const clang::tooling::FileContentMappings& mapped = {}) {
+  std::unique_ptr<TokenRecorder> recorded;
   bool ok = false;
-  const bool ran = clang::tooling::runToolOnCodeWithArgs(
-      std::make_unique<Action>(body, ok), code, args, file_name,
-      "expansion-splice-test",
-      std::make_shared<clang::PCHContainerOperations>(), mapped);
+  const bool ran = test_support::RunClang(
+      code, args, file_name, "expansion-splice-test", mapped,
+      [&](clang::CompilerInstance& ci) {
+        recorded = std::make_unique<TokenRecorder>(ci.getPreprocessor());
+      },
+      [&](clang::ASTContext& ctx) { ok = body(ctx, recorded->Consume()); });
   return ran && ok;
 }
 

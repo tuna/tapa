@@ -17,7 +17,6 @@
 
 #include "gtest/gtest.h"
 
-#include "clang/AST/ASTConsumer.h"
 #include "clang/AST/ASTContext.h"
 #include "clang/AST/Decl.h"
 #include "clang/Frontend/CompilerInstance.h"
@@ -44,41 +43,13 @@ bool ParseTree(const std::string& code, const std::string& main_file,
                const FileContentMappings& virtual_files,
                std::vector<IncludeDirective>& log,
                llvm::function_ref<void(clang::ASTContext&)> visit) {
-  using Visit = decltype(visit);
-  class Action : public clang::ASTFrontendAction {
-   public:
-    Action(std::vector<IncludeDirective>& log, Visit visit)
-        : log_(log), visit_(visit) {}
-
-    bool BeginSourceFileAction(clang::CompilerInstance& ci) override {
-      ci.getPreprocessor().addPPCallbacks(
-          std::make_unique<IncludeRecorder>(ci.getSourceManager(), &log_));
-      return true;
-    }
-
-    std::unique_ptr<clang::ASTConsumer> CreateASTConsumer(
-        clang::CompilerInstance&, llvm::StringRef) override {
-      class Consumer : public clang::ASTConsumer {
-       public:
-        explicit Consumer(Visit visit) : visit_(visit) {}
-        void HandleTranslationUnit(clang::ASTContext& ctx) override {
-          visit_(ctx);
-        }
-
-       private:
-        Visit visit_;
-      };
-      return std::make_unique<Consumer>(visit_);
-    }
-
-   private:
-    std::vector<IncludeDirective>& log_;
-    Visit visit_;
-  };
-  return clang::tooling::runToolOnCodeWithArgs(
-      std::make_unique<Action>(log, visit), code, args, main_file,
-      "tree_writer_test", std::make_shared<clang::PCHContainerOperations>(),
-      virtual_files);
+  return test_support::RunClang(
+      code, args, main_file, "tree_writer_test", virtual_files,
+      [&](clang::CompilerInstance& ci) {
+        ci.getPreprocessor().addPPCallbacks(
+            std::make_unique<IncludeRecorder>(ci.getSourceManager(), &log));
+      },
+      visit);
 }
 
 std::vector<IncludeDirective> ParseInto(

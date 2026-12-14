@@ -190,6 +190,7 @@ cc_library(
     includes = [".."],
     deps = [
         "@googletest//:gtest",
+        CLANG_TOOLING,
         "@tapa-llvm-project//llvm:Support",
     ],
 )
@@ -240,6 +241,7 @@ cc_test(
     deps = [
         ":diag_capture",
         ":macro_splice",
+        ":test_util",
         ":tree_writer",
         "//tapacc/frontend:tapa_stub_decls",
         "@googletest//:gtest",

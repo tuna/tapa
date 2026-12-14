@@ -4,18 +4,13 @@
 
 #include "gtest/gtest.h"
 
-#include "clang/AST/Decl.h"
-
 #include "tapa_stub_decls.h"
 
 namespace tapa::cc {
 namespace {
 
 TapaKind ClassifyFirstParam(const std::string& decl) {
-  const ParsedProbe parsed = ParseProbe(decl);
-  const clang::ParmVarDecl* param = FirstParamOf(parsed.fn);
-  EXPECT_NE(param, nullptr);
-  return ClassifyTapaType(param);
+  return ClassifyTapaType(ParseProbe(decl).Param());
 }
 
 TEST(Classify, StreamInterfaces) {

@@ -9,7 +9,6 @@
 #include "clang/AST/ASTContext.h"
 #include "clang/Basic/Diagnostic.h"
 #include "clang/Frontend/CompilerInstance.h"
-#include "clang/Frontend/FrontendActions.h"
 #include "clang/Tooling/Tooling.h"
 
 #include "codegen/diag_capture.h"
@@ -17,22 +16,6 @@
 
 namespace tapa::cc {
 namespace {
-
-// Runs the full PP-phase scan (includes + pragmas) in-process: the action
-// swaps in the capturing client before parsing begins.
-class ScanAction : public clang::SyntaxOnlyAction {
- public:
-  explicit ScanAction(CollectingDiagConsumer* consumer) : consumer_(consumer) {}
-
-  bool BeginSourceFileAction(clang::CompilerInstance& ci) override {
-    ci.getDiagnostics().setClient(consumer_, /*ShouldOwnClient=*/false);
-    AttachVendorScan(ci.getPreprocessor());
-    return true;
-  }
-
- private:
-  CollectingDiagConsumer* consumer_;
-};
 
 using test_support::Contains;
 
@@ -42,10 +25,12 @@ std::vector<std::string> RunScan(
   CollectingDiagConsumer consumer;
   // The callback only fires for includes that resolve, so virtual headers
   // must be mapped.
-  const bool ok = clang::tooling::runToolOnCodeWithArgs(
-      std::make_unique<ScanAction>(&consumer), code,
-      std::vector<std::string>{"-std=c++17"}, "t.cpp", "t",
-      std::make_shared<clang::PCHContainerOperations>(), virtual_files);
+  const bool ok = test_support::RunClang(
+      code, {"-std=c++17"}, "t.cpp", "t", virtual_files,
+      [&](clang::CompilerInstance& ci) {
+        ci.getDiagnostics().setClient(&consumer, /*ShouldOwnClient=*/false);
+        AttachVendorScan(ci.getPreprocessor());
+      });
   EXPECT_TRUE(ok);
   return consumer.remarks;
 }

@@ -15,8 +15,7 @@ namespace {
 CodeSink StreamOps(const std::string& signature, bool qdma = false) {
   const auto probe = ParseProbe(signature);
   CodeSink out;
-  EmitDummyStreamRW(FirstParamOf(probe.fn), IndexPorts(probe.fn).front(), out,
-                    qdma);
+  EmitDummyStreamRW(probe.Param(), IndexPorts(probe.fn).front(), out, qdma);
   return out;
 }
 

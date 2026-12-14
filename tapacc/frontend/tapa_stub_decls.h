@@ -2,6 +2,7 @@
 #define TAPA_FRONTEND_TAPA_STUB_DECLS_H_
 
 #include <memory>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -100,6 +101,11 @@ inline constexpr char kTapaStubDecls[] = R"cpp(
 struct ParsedProbe {
   std::unique_ptr<clang::ASTUnit> ast;
   const clang::FunctionDecl* fn = nullptr;
+  const clang::ParmVarDecl* Param(unsigned i = 0) const {
+    if (!fn || i >= fn->getNumParams())
+      throw std::out_of_range("missing probe parameter " + std::to_string(i));
+    return fn->getParamDecl(i);
+  }
 };
 
 // Parses `code` (appended to the stub decls) and finds `probe` in it.
@@ -116,12 +122,6 @@ inline ParsedProbe ParseProbe(const std::string& code) {
     if (func->getNameAsString() == "probe") parsed.fn = func;
   EXPECT_NE(parsed.fn, nullptr);
   return parsed;
-}
-
-// The first parameter of `fn`, or null when `fn` is null or takes none.
-inline const clang::ParmVarDecl* FirstParamOf(const clang::FunctionDecl* fn) {
-  if (fn == nullptr || fn->getNumParams() == 0) return nullptr;
-  return fn->getParamDecl(0);
 }
 
 }  // namespace tapa::cc
