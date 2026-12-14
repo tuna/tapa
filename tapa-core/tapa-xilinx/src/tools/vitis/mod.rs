@@ -694,7 +694,8 @@ mod tests {
             self.job.artifacts_dir.join(TIMING_REPORT_NAME)
         }
 
-        fn attach_success(&self, runner: &MockToolRunner) {
+        fn run_post_route(&self) -> (LinkOutput, Vec<ToolInvocation>) {
+            let runner = MockToolRunner::new();
             runner.push_ok(
                 "v++",
                 ToolOutput {
@@ -704,6 +705,52 @@ mod tests {
                 },
             );
             runner.attach_download(self.timing_report(), timing_report());
+            let output = run_vitis_link(&runner, &self.job).expect("link succeeds");
+            (output, runner.calls())
+        }
+
+        fn add_graph(&self) -> (Utf8PathBuf, Utf8PathBuf) {
+            let libadf = self.job.xo.with_extension("libadf.a");
+            let config = self.job.xo.with_extension("aie.cfg");
+            fs_err::write(&libadf, b"adf").expect("write libadf");
+            fs_err::write(&config, b"aie config").expect("write AIE config");
+            (libadf, config)
+        }
+
+        fn run_xsa(
+            &mut self,
+            [link, package]: [&str; 2],
+            xclbin: &[u8],
+        ) -> (LinkOutput, Vec<ToolInvocation>, Utf8PathBuf) {
+            self.job.mode = VitisLinkMode::Full;
+            let xsa = self.job.output_xclbin.with_extension("xsa");
+            let runner = MockToolRunner::new();
+            let success = |stdout: &str| {
+                runner.push_ok(
+                    "v++",
+                    ToolOutput {
+                        stdout: stdout.into(),
+                        ..ToolOutput::default()
+                    },
+                );
+            };
+            success(link);
+            runner.attach_download(&xsa, b"xsa");
+            runner.attach_download(self.timing_report(), timing_report());
+            success(package);
+            runner.attach_download(&self.job.output_xclbin, xclbin);
+            let output = run_vitis_link(&runner, &self.job).expect("full XSA link succeeds");
+            let calls = runner.calls();
+            assert_eq!(calls.len(), 2);
+            assert_versal_link(&calls[0].local_args(), &xsa);
+            (output, calls, xsa)
+        }
+
+        fn rejected(&self, reason: &str) -> XilinxError {
+            let runner = MockToolRunner::new();
+            let error = run_vitis_link(&runner, &self.job).expect_err(reason);
+            assert!(runner.calls().is_empty());
+            error
         }
     }
 
@@ -748,10 +795,7 @@ ap_clk             -0.100       -1.000
     #[test]
     fn run_builds_exact_direct_invocation_and_transfer_contract() {
         let fixture = Fixture::new();
-        let runner = MockToolRunner::new();
-        fixture.attach_success(&runner);
-
-        let output = run_vitis_link(&runner, &fixture.job).expect("link succeeds");
+        let (output, calls) = fixture.run_post_route();
         assert_eq!(output.stdout, "linked");
         assert_eq!(output.stderr, "warning");
         assert_eq!(
@@ -760,7 +804,6 @@ ap_clk             -0.100       -1.000
         );
         assert!(!fixture.job.output_xclbin.exists());
 
-        let calls = runner.calls();
         assert_eq!(calls.len(), 1);
         let call = &calls[0];
         let hook = fixture
@@ -896,27 +939,9 @@ ap_clk             -0.100       -1.000
     #[test]
     fn versal_pl_link_produces_xsa_then_packages_xclbin() {
         let mut fixture = Fixture::new();
-        fixture.job.mode = VitisLinkMode::Full;
         fixture.job.versal = true;
-        let xsa = fixture
-            .job
-            .output_xclbin
-            .parent()
-            .expect("output parent")
-            .join("Top.xsa");
-        let runner = MockToolRunner::new();
-        runner.push_ok("v++", ToolOutput::default());
-        runner.attach_download(&xsa, b"xsa".to_vec());
-        runner.attach_download(fixture.timing_report(), timing_report());
-        runner.push_ok("v++", ToolOutput::default());
-        runner.attach_download(&fixture.job.output_xclbin, b"xclbin".to_vec());
+        let (_, calls, xsa) = fixture.run_xsa(["", ""], b"xclbin");
 
-        run_vitis_link(&runner, &fixture.job).expect("Versal link succeeds");
-
-        let calls = runner.calls();
-        assert_eq!(calls.len(), 2);
-        let link_args = calls[0].local_args();
-        assert_versal_link(&link_args, &xsa);
         let package_args = calls[1].local_args();
         assert_eq!(package_args[0], "--package");
         assert_eq!(package_args.last(), Some(&xsa.to_string()));
@@ -926,54 +951,15 @@ ap_clk             -0.100       -1.000
     #[test]
     fn aie_full_link_produces_xsa_then_packages_xclbin() {
         let mut fixture = Fixture::new();
-        fixture.job.mode = VitisLinkMode::Full;
-        let parent = fixture.job.xo.parent().expect("XO parent");
-        let libadf = parent.join("kernel.libadf.a");
-        let aie_config = parent.join("kernel.aie.cfg");
-        fs_err::write(&libadf, b"adf").expect("write libadf");
-        fs_err::write(&aie_config, b"aie config").expect("write AIE config");
-        let xsa = fixture
-            .job
-            .output_xclbin
-            .parent()
-            .expect("output parent")
-            .join("Top.xsa");
-        let runner = MockToolRunner::new();
-        runner.push_ok(
-            "v++",
-            ToolOutput {
-                exit_code: 0,
-                stdout: "linked".into(),
-                stderr: String::new(),
-            },
-        );
-        runner.attach_download(&xsa, b"xsa".to_vec());
-        runner.attach_download(fixture.timing_report(), timing_report());
-        runner.push_ok(
-            "v++",
-            ToolOutput {
-                exit_code: 0,
-                stdout: "packaged".into(),
-                stderr: String::new(),
-            },
-        );
-        runner.attach_download(&fixture.job.output_xclbin, b"xclbin".to_vec());
+        let (libadf, aie_config) = fixture.add_graph();
+        let (output, calls, xsa) = fixture.run_xsa(["linked", "packaged"], b"xclbin");
 
-        let output = run_vitis_link(&runner, &fixture.job).expect("AIE link succeeds");
-
-        assert_eq!(
-            output.stdout,
-            "linked
-packaged"
-        );
-        let calls = runner.calls();
-        assert_eq!(calls.len(), 2);
+        assert_eq!(output.stdout, "linked\npackaged");
         let link_args = calls[0].local_args();
         assert!(link_args
             .windows(2)
             .any(|args| args == ["--link", "--target"]));
         assert!(!link_args.iter().any(|arg| arg == "--to_step"));
-        assert_versal_link(&link_args, &xsa);
         assert!(link_args
             .windows(2)
             .any(|args| args == ["--config", aie_config.as_str()]));
@@ -1037,31 +1023,11 @@ packaged"
     #[test]
     fn pl_control_is_linked_and_uploaded_with_aie_inputs() {
         let mut fixture = Fixture::new();
-        fixture.job.mode = VitisLinkMode::Full;
-        let parent = fixture.job.xo.parent().expect("XO parent");
-        let libadf = parent.join("kernel.libadf.a");
-        let aie_config = parent.join("kernel.aie.cfg");
-        let control = parent.join("kernel.aie_control.xo");
-        fs_err::write(&libadf, b"adf").expect("write libadf");
-        fs_err::write(&aie_config, b"aie config").expect("write AIE config");
+        fixture.add_graph();
+        let control = fixture.job.xo.with_extension("aie_control.xo");
         fs_err::write(&control, b"PL control").expect("write PL control");
-        let xsa = fixture
-            .job
-            .output_xclbin
-            .parent()
-            .expect("output parent")
-            .join("Top.xsa");
-        let runner = MockToolRunner::new();
-        runner.push_ok("v++", ToolOutput::default());
-        runner.attach_download(&xsa, b"xsa".to_vec());
-        runner.attach_download(fixture.timing_report(), timing_report());
-        runner.push_ok("v++", ToolOutput::default());
-        runner.attach_download(&fixture.job.output_xclbin, b"controlled".to_vec());
+        let (_, calls, _) = fixture.run_xsa(["", ""], b"controlled");
 
-        run_vitis_link(&runner, &fixture.job).expect("PL-controlled AIE link succeeds");
-
-        let calls = runner.calls();
-        assert_eq!(calls.len(), 2);
         let link_args = calls[0].local_args();
         assert!(link_args
             .windows(2)
@@ -1079,12 +1045,7 @@ packaged"
     #[test]
     fn incomplete_aie_sidecars_fail_before_invocation() {
         let mut fixture = Fixture::new();
-        let libadf = fixture
-            .job
-            .xo
-            .parent()
-            .expect("XO parent")
-            .join("kernel.libadf.a");
+        let libadf = fixture.job.xo.with_extension("libadf.a");
         fs_err::write(libadf, b"adf").expect("write libadf");
         let runner = MockToolRunner::new();
         let error = run_vitis_link(&runner, &fixture.job).expect_err("missing AIE config");
@@ -1101,10 +1062,8 @@ packaged"
         let mut fixture = Fixture::new();
         fixture.job.floorplan_xdc = None;
         fixture.job.connectivity_config = None;
-        let runner = MockToolRunner::new();
-        fixture.attach_success(&runner);
-        run_vitis_link(&runner, &fixture.job).expect("link succeeds");
-        let call = &runner.calls()[0];
+        let (_, calls) = fixture.run_post_route();
+        let call = &calls[0];
         assert!(!call.local_args().iter().any(|arg| arg == "--config"));
         assert!(!call
             .local_args()
@@ -1137,12 +1096,10 @@ packaged"
         let linked = fixture.job.work_dir.join(LINK_CONFIG_NAME);
         fs_err::create_dir_all(&fixture.job.work_dir).unwrap();
         fs_err::hard_link(&config, &linked).unwrap();
-        let runner = MockToolRunner::new();
-        fixture.attach_success(&runner);
-        run_vitis_link(&runner, &fixture.job).expect("link succeeds");
+        let (_, calls) = fixture.run_post_route();
 
         assert_eq!(fs_err::read(&config).unwrap(), original);
-        let call = &runner.calls()[0];
+        let call = &calls[0];
         let args = call.local_args();
         let pos = args
             .iter()
@@ -1160,59 +1117,43 @@ packaged"
 
     #[test]
     fn vivado_threads_defaults_to_two_and_is_forwarded_to_synth_jobs() {
-        let fixture = Fixture::new();
-        let runner = MockToolRunner::new();
-        fixture.attach_success(&runner);
-        run_vitis_link(&runner, &fixture.job).expect("link succeeds");
-        let args = &runner.calls()[0].local_args();
-        let pos = args
-            .iter()
-            .position(|arg| *arg == "--vivado.synth.jobs")
-            .expect("--vivado.synth.jobs is emitted");
-        assert_eq!(args[pos + 1], "2");
-
-        // A caller-provided value is forwarded verbatim.
-        let mut fixture = Fixture::new();
-        fixture.job.vivado_threads = 4;
-        let runner = MockToolRunner::new();
-        fixture.attach_success(&runner);
-        run_vitis_link(&runner, &fixture.job).expect("link succeeds");
-        let args = &runner.calls()[0].local_args();
-        let pos = args
-            .iter()
-            .position(|arg| *arg == "--vivado.synth.jobs")
-            .expect("--vivado.synth.jobs is emitted");
-        assert_eq!(args[pos + 1], "4");
+        for (threads, expected) in [(None, "2"), (Some(4), "4")] {
+            let mut fixture = Fixture::new();
+            if let Some(threads) = threads {
+                fixture.job.vivado_threads = threads;
+            }
+            let (_, calls) = fixture.run_post_route();
+            let args = calls[0].local_args();
+            let pos = args
+                .iter()
+                .position(|arg| *arg == "--vivado.synth.jobs")
+                .expect("--vivado.synth.jobs is emitted");
+            assert_eq!(args[pos + 1], expected);
+        }
     }
 
     #[test]
     fn rejects_zero_vivado_threads_before_invocation() {
         let mut fixture = Fixture::new();
         fixture.job.vivado_threads = 0;
-        let runner = MockToolRunner::new();
-        let error = run_vitis_link(&runner, &fixture.job).expect_err("zero threads must fail");
+        let error = fixture.rejected("zero threads must fail");
         assert!(error.to_string().contains("greater than zero"));
-        assert!(runner.calls().is_empty());
     }
 
     #[test]
     fn rejects_zero_target_before_invocation() {
         let mut fixture = Fixture::new();
         fixture.job.target_mhz = 0;
-        let runner = MockToolRunner::new();
-        let error = run_vitis_link(&runner, &fixture.job).expect_err("zero target must fail");
+        let error = fixture.rejected("zero target must fail");
         assert!(matches!(error, XilinxError::InvalidFrequency(_)));
-        assert!(runner.calls().is_empty());
     }
 
     #[test]
     fn rejects_missing_inputs_before_invocation() {
         let mut fixture = Fixture::new();
         fixture.job.xo = fixture.job.work_dir.join("missing.xo");
-        let runner = MockToolRunner::new();
-        let error = run_vitis_link(&runner, &fixture.job).expect_err("missing XO must fail");
+        let error = fixture.rejected("missing XO must fail");
         assert!(matches!(error, XilinxError::VitisLink(_)));
-        assert!(runner.calls().is_empty());
     }
 
     #[test]
@@ -1220,18 +1161,14 @@ packaged"
         for platform in ["/opt/platform.xpfm", "platforms/test", "test.xpfm"] {
             let mut fixture = Fixture::new();
             fixture.job.platform = platform.to_string();
-            let runner = MockToolRunner::new();
-            let error = run_vitis_link(&runner, &fixture.job).expect_err("path must fail");
+            let error = fixture.rejected("path must fail");
             assert!(error.to_string().contains("installed platform name"));
-            assert!(runner.calls().is_empty());
         }
 
         let mut fixture = Fixture::new();
         fixture.job.output_xclbin = fixture.job.artifacts_dir.join("Top.xsa");
-        let runner = MockToolRunner::new();
-        let error = run_vitis_link(&runner, &fixture.job).expect_err("non-xclbin output must fail");
+        let error = fixture.rejected("non-xclbin output must fail");
         assert!(error.to_string().contains(".xclbin"));
-        assert!(runner.calls().is_empty());
     }
 
     #[test]
@@ -1351,9 +1288,7 @@ io_clk_ddr4_01                                                                  
     fn rejects_temp_directory_inside_downloaded_artifacts() {
         let mut fixture = Fixture::new();
         fixture.job.temp_dir = fixture.job.artifacts_dir.join("large-project");
-        let runner = MockToolRunner::new();
-        let error = run_vitis_link(&runner, &fixture.job).expect_err("temp download must fail");
+        let error = fixture.rejected("temp download must fail");
         assert!(error.to_string().contains("outside the downloadable"));
-        assert!(runner.calls().is_empty());
     }
 }
