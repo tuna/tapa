@@ -232,18 +232,40 @@ void RewriteDeclSignature(const TaskDecl& task, Lvl lvl,
   }
 }
 
-// The Vitis top's definition: a shell of its interface `lines`, wrapped in
-// extern "C" (Vitis only links extern-C kernels).
-void WrapTopDefinition(const clang::FunctionDecl* def, const std::string& lines,
-                       EditSink& edits) {
-  // The shell carries an s_axilite return-control pragma.
-  edits.ReplaceText(def->getBody()->getSourceRange(),
-                    "{\n" + lines +
-                        "#pragma HLS interface s_axilite port = return bundle "
-                        "= control\n}\n");
-  edits.InsertTextAfter(def->getBeginLoc(), "extern \"C\" {\n\n");
-  edits.InsertTextAfterToken(def->getEndLoc(), "\n\n}  // extern \"C\"\n");
-  RemoveInline(def, edits);
+// Vitis links the kernel and all its declarations with C linkage.
+void WrapExternC(const clang::FunctionDecl* decl, EditSink& edits) {
+  edits.InsertTextAfter(decl->getBeginLoc(), "extern \"C\" {\n\n");
+  constexpr char close[] = "\n\n}  // extern \"C\"\n";
+  if (decl->isThisDeclarationADefinition()) {
+    edits.InsertTextAfterToken(decl->getEndLoc(), close);
+    return;
+  }
+  // A declaration ends before its semicolon. Do not consume the next token.
+  const auto end = clang::Lexer::findLocationAfterToken(
+      decl->getEndLoc(), clang::tok::semi, edits.getSourceMgr(),
+      edits.getLangOpts(), /*SkipTrailingWhitespaceAndNewLine=*/false);
+  edits.InsertTextBefore(end, close);
+}
+
+void EmitRingControls(const TaskDecl& task, CodeSink& sink) {
+  // The generated pragmas are ordered by name, the signature by position.
+  std::set<std::string> ring_names;
+  for (const auto& formal : task.ports) {
+    if (!formal.ring) continue;
+    for (const auto& name : AddressPortNames(formal, formal.name))
+      ring_names.insert(name);
+  }
+  for (const std::string& name : ring_names) {
+    const std::string host = RingHostFramesName(name);
+    EmitControl(host, Lvl::kTop, sink);
+    EmitDummyRead(host, sink);
+    for (const auto& output :
+         {RingKernelFramesName(name), RingShapeName(name)}) {
+      EmitControl(output, Lvl::kTop, sink);
+      sink.Line(output + " = 0;");
+    }
+    sink.Line("");
+  }
 }
 
 }  // namespace
@@ -261,83 +283,41 @@ void XilinxBackend::RewriteSignature(const TaskDecl& task, bool is_top,
   for (const auto* decl : task.def->getMostRecentDecl()->redecls()) {
     RewriteDeclSignature(task, lvl, decl, edits);
     if (lvl == Lvl::kTop && !decl->isThisDeclarationADefinition()) {
-      WrapTaskDeclExternC(decl, edits);
+      WrapExternC(decl, edits);
     }
   }
 }
 
-void XilinxBackend::WrapTaskDeclExternC(const clang::FunctionDecl* decl,
-                                        EditSink& edits) const {
-  // Anchor at the first character after the declaration's semicolon. Using
-  // that character as a token anchor could consume the next declaration.
-  const clang::SourceLocation after_semi = clang::Lexer::findLocationAfterToken(
-      decl->getEndLoc(), clang::tok::semi, edits.getSourceMgr(),
-      edits.getLangOpts(), /*SkipTrailingWhitespaceAndNewLine=*/false);
-  edits.InsertTextAfter(decl->getBeginLoc(), "extern \"C\" {\n\n");
-  edits.InsertTextBefore(after_semi, "\n\n}  // extern \"C\"\n");
-}
-
 bool XilinxBackend::RewriteTaskFunc(const TaskDecl& task, bool is_top,
                                     EditSink& edits) const {
-  const clang::FunctionDecl* func = task.def;
-  const Lvl lvl = LvlOf(task.level, is_top, is_vitis_);
+  const auto* func = task.def;
   if (!func->isThisDeclarationADefinition()) return false;
-  const std::string lines = InterfaceLines(task, is_top);
-
+  const Lvl lvl = LvlOf(task.level, is_top, is_vitis_);
+  CodeSink sink;
+  if (lvl != Lvl::kLower) EmitShellPragmas(task, sink);
+  EmitPortPreambles(task, is_top, sink);
+  const auto* body = func->getBody();
   if (lvl == Lvl::kLower) {
-    // Leading newline so the first pragma starts its own line after the brace.
-    edits.InsertTextAfterToken(func->getBody()->getBeginLoc(), "\n" + lines);
-    RemoveInline(func, edits);
-    return true;
+    edits.InsertTextAfterToken(body->getBeginLoc(), "\n" + sink.Str());
+  } else {
+    // An upper task keeps only its interface. The Vitis kernel also
+    // exposes the ring counters and return control to the host.
+    if (lvl == Lvl::kTop) EmitRingControls(task, sink);
+    std::string shell = "{\n" + sink.Str();
+    if (lvl == Lvl::kTop)
+      shell +=
+          "#pragma HLS interface s_axilite port = return bundle = control\n";
+    edits.ReplaceText(body->getSourceRange(), shell + "}\n");
+    if (lvl == Lvl::kTop) WrapExternC(func, edits);
   }
-
-  // Middle level (and top level in non-Vitis mode, which LvlOf maps to
-  // kMiddle): replace the body with a shell carrying just the interface
-  // pragmas.
-  if (lvl == Lvl::kMiddle) {
-    edits.ReplaceText(func->getBody()->getSourceRange(), "{\n" + lines + "}\n");
-    RemoveInline(func, edits);
-    return false;
-  }
-
-  // The Vitis top's other declarations were wrapped with their signatures.
-  WrapTopDefinition(func, lines, edits);
-  return false;
+  RemoveInline(func, edits);
+  return lvl == Lvl::kLower;
 }
 
 void XilinxBackend::RewritePlKernel(const TaskDecl& top,
                                     EditSink& edits) const {
   RewriteDeclSignature(top, Lvl::kTop, top.def, edits);
-  WrapTopDefinition(top.def, InterfaceLines(top, /*is_top=*/true), edits);
-}
-
-std::string XilinxBackend::InterfaceLines(const TaskDecl& task,
-                                          bool is_top) const {
-  const Lvl lvl = LvlOf(task.level, is_top, is_vitis_);
-  CodeSink sink;
-  if (task.level == TaskLevel::kUpper) EmitShellPragmas(task, sink);
-  EmitPortPreambles(task, is_top, sink);
-  if (lvl == Lvl::kTop) {
-    // The generated pragmas are ordered by name, the signature by position.
-    std::set<std::string> ring_names;
-    for (const auto& formal : task.ports) {
-      if (!formal.ring) continue;
-      for (const auto& name : AddressPortNames(formal, formal.name))
-        ring_names.insert(name);
-    }
-    for (const std::string& name : ring_names) {
-      const std::string host = RingHostFramesName(name);
-      EmitControl(host, lvl, sink);
-      EmitDummyRead(host, sink);
-      for (const auto& output :
-           {RingKernelFramesName(name), RingShapeName(name)}) {
-        EmitControl(output, lvl, sink);
-        sink.Line(output + " = 0;");
-      }
-      sink.Line("");
-    }
-  }
-  return sink.Str();
+  RewriteTaskFunc(top, /*is_top=*/true, edits);
 }
 
 bool XilinxBackend::RewriteHelperFunc(const clang::FunctionDecl* func,

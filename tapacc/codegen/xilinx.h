@@ -30,15 +30,6 @@ class XilinxBackend final : public Backend {
   void RewritePlKernel(const TaskDecl& top, EditSink& edits) const;
 
  private:
-  // One non-defining declaration of the Vitis top, wrapped in extern "C"
-  // after its trailing semicolon: the declaration-level half of the
-  // top-level rewrite RewriteTaskFunc applies to every redeclaration.
-  void WrapTaskDeclExternC(const clang::FunctionDecl* decl,
-                           EditSink& edits) const;
-  // The interface pragmas of a task's shell or body preamble: every port's,
-  // and on a Vitis top each ring's registers.
-  std::string InterfaceLines(const TaskDecl& task, bool is_top) const;
-
   bool is_vitis_;
 };
 
