@@ -399,16 +399,16 @@ use `EarlyBlockPlacement`.
 | `--slashkit PROGRAM` | SLASH linker on the tool host (default `slashkit`; SLASH links only, an error for a Vitis link). |
 | `--vivado PROGRAM` | Vivado on the tool host (default `vivado`; SLASH links only, an error for a Vitis link). |
 
-A SLASH link succeeds whenever slashkit produces a vbin: a missed kernel
-clock derates the recorded frequency with a warning instead of failing, and
-`link-metrics.json` records requested versus recorded MHz, the kernel WNS,
-and the pinned SLASH commit. After a successful Vitis link, TAPA reports the
+A SLASH hardware link requires a vbin and a fresh routed timing report.
+A missed kernel clock derates the recorded frequency with a warning.
+`link-metrics.json` records the requested and recorded MHz, kernel WNS
+and Fmax. After a successful Vitis link, TAPA reports the
 kernel's routed WNS and Fmax. If `v++` lowers the kernel clock to meet
 timing, TAPA warns and reports the lower frequency. On the VCK190, `v++`
 can fail the link when the design misses timing.
 
 Simulation links have no routed timing report. SLASH simulation metrics
-record the commit and the requested versus recorded MHz.
+record the platform, shell and requested and recorded MHz.
 A [Vitis emulation link](../howto/aie.md#hardware-emulation) leaves the
 `.xsa` beside the xclbin for packaging an SD image. A graph-only `.zip`
 also produces both files on hardware, with no PL kernel timing.

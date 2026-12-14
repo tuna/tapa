@@ -7,7 +7,7 @@ mod vbin;
 use camino::{Utf8Path, Utf8PathBuf};
 use serde::Serialize;
 
-use super::{stage_file, validate_input, LinkFiles, LinkOutput, RoutedTiming};
+use super::{remove_stale_output, stage_file, validate_input, LinkFiles, LinkOutput, RoutedTiming};
 use crate::error::{Result, XilinxError};
 use crate::runtime::process::{ToolInvocation, ToolOutput, ToolRunner};
 use crate::tools::vitis::timing::{KernelTiming, TimingSummary};
@@ -114,10 +114,9 @@ fn staging_paths(
 }
 
 /// Link a K5 ZIP without Python, base-address relocation, or finalization.
-/// Producing a vbin is success; a missed kernel period is recorded with a
-/// warning, and fixed-shell timing never fails the link. A simulation link
-/// records the requested clock unchanged: slashkit emits no routed timing
-/// report in `sim` mode, so there is nothing to parse or derate from.
+/// Hardware requires a vbin and a fresh routed report. A missed kernel
+/// period derates the recorded clock and fixed-shell violations only warn.
+/// Simulation produces no timing report and keeps the requested clock.
 pub fn link(runner: &dyn ToolRunner, job: &SlashLinkJob) -> Result<LinkOutput> {
     validate_job(job)?;
     let mut files = LinkFiles::new(XilinxError::SlashLink);
@@ -141,6 +140,18 @@ pub fn link(runner: &dyn ToolRunner, job: &SlashLinkJob) -> Result<LinkOutput> {
         fs_err::create_dir_all(parent)?;
     }
     files.output(&output)?;
+    let timing_report = match job.mode {
+        SlashLinkMode::Hardware => {
+            let report = routed_timing_report(&output)?;
+            // Only an existing report can overlap an input. Let slashkit
+            // create the project directory on a fresh link.
+            if report.exists() {
+                files.output(&report)?;
+            }
+            Some(report)
+        }
+        SlashLinkMode::Simulation => None,
+    };
     let relocate_metrics = files.occupied(&root, &[METRICS_NAME])?;
     let (work, hls_data) = staging_paths(&root, &files, relocate_metrics)?;
     let ip = work.join("ip");
@@ -173,10 +184,6 @@ pub fn link(runner: &dyn ToolRunner, job: &SlashLinkJob) -> Result<LinkOutput> {
             )
         })
         .transpose()?;
-    let timing_report = match job.mode {
-        SlashLinkMode::Hardware => Some(routed_timing_report(&output)?),
-        SlashLinkMode::Simulation => None,
-    };
     // Resolve Vivado on the tool host only after all local staging succeeds.
     let component = ip.join("component.xml");
     let mut invocation = ToolInvocation {
@@ -203,7 +210,10 @@ pub fn link(runner: &dyn ToolRunner, job: &SlashLinkJob) -> Result<LinkOutput> {
     .input_arg(ToolValue::path(hook));
     invocation.uploads.push(place_hook);
     invocation.uploads.extend(floorplan_xdc);
-    invocation.downloads.extend(timing_report.clone());
+    if let Some(report) = &timing_report {
+        remove_stale_output(report)?;
+        invocation.downloads.push(report.clone());
+    }
     let tool_output = super::run_checked(runner, &invocation)?;
     let metrics_dir = if relocate_metrics { &work } else { &root };
     finish_link(job, output, metrics_dir, timing_report, tool_output)
@@ -607,6 +617,39 @@ mod tests {
         );
     }
 
+    fn late_report() -> String {
+        // The historical fixture predates SLASH's `user_clk` rename.
+        fs_err::read_to_string(fixture("callipepla-routed-timing.rpt"))
+            .expect("timing fixture")
+            .replace("tapa_user_clk", KERNEL_CLOCK)
+    }
+
+    #[test]
+    fn hardware_link_requires_its_own_routed_report() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut job = job(&crate::util::utf8(temp.path()), SlashLinkMode::Hardware);
+        let report = routed_timing_report(&job.output).unwrap();
+        fs_err::create_dir_all(report.parent().unwrap()).unwrap();
+        let runner = MockToolRunner::new();
+        runner.push_ok(&job.slashkit, ToolOutput::default());
+        let vbin = fs_err::read(fixture("vadd-gzip.vbin")).unwrap();
+        runner.attach_download(&job.output, vbin.clone());
+
+        job.floorplan_xdc = Some(report.clone());
+        fs_err::write(&report, "# constraints").unwrap();
+        let error = link(&runner, &job).expect_err("the report would replace the XDC");
+        assert!(error.to_string().contains(report.as_str()), "{error}");
+        assert!(runner.calls().is_empty());
+        assert_eq!(fs_err::read_to_string(&report).unwrap(), "# constraints");
+
+        job.floorplan_xdc = None;
+        fs_err::write(&report, late_report()).unwrap();
+        let error = link(&runner, &job).expect_err("slashkit did not produce a new report");
+        assert!(error.to_string().contains(report.as_str()), "{error}");
+        assert_eq!(fs_err::read(job.output).unwrap(), vbin);
+        assert!(!job.work_dir.join(METRICS_NAME).exists());
+    }
+
     #[test]
     fn hardware_finish_link_derates_the_recorded_clock_and_rewrites_the_vbin() {
         let temp = tempfile::tempdir().expect("tempdir");
@@ -616,10 +659,6 @@ mod tests {
             ..job(&root, SlashLinkMode::Hardware)
         };
         let report_path = routed_timing_report(&job.output).expect("report path");
-        // The historical fixture predates SLASH's `user_clk` rename.
-        let report = fs_err::read_to_string(fixture("callipepla-routed-timing.rpt"))
-            .expect("timing fixture")
-            .replace("tapa_user_clk", KERNEL_CLOCK);
         let runner = MockToolRunner::new();
         runner.push_ok(
             &job.slashkit,
@@ -633,7 +672,7 @@ mod tests {
             &job.output,
             fs_err::read(fixture("vadd-gzip.vbin")).unwrap(),
         );
-        runner.attach_download(&report_path, report);
+        runner.attach_download(&report_path, late_report());
         let result = link(&runner, &job).expect("negative kernel/fixed slack still links");
 
         let timing = result.timing.expect("hardware timing");
