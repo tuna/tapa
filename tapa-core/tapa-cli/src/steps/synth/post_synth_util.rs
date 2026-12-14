@@ -27,7 +27,6 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::time::SystemTime;
 
 use tapa_ir::{Area, Design};
 use tapa_xilinx::{parse_utilization_rpt, run_vivado, ToolRunner, UtilizationReport, VivadoJob};
@@ -80,7 +79,7 @@ pub(super) fn emit_post_synth_util(
         "post-synth utilization",
         CliError::Codegen,
         |name| {
-            run_and_parse_one(
+            measure_module(
                 runner,
                 work_dir,
                 &rtl_dir,
@@ -92,12 +91,15 @@ pub(super) fn emit_post_synth_util(
         },
     )?;
     for result in results {
-        apply_total_area(design, &result?);
+        let (instance, area) = result?;
+        if let Some(task) = design.tasks.get_mut(&instance) {
+            task.total_area = Some(area);
+        }
     }
     Ok(())
 }
 
-fn run_and_parse_one(
+fn measure_module(
     runner: &dyn ToolRunner,
     work_dir: &Path,
     rtl_dir: &Path,
@@ -105,11 +107,12 @@ fn run_and_parse_one(
     module_name: &str,
     part_num: &str,
     sources: &TaskSources,
-) -> Result<UtilizationReport> {
+) -> Result<(String, Area)> {
     let rpt_path = post_syn_rpt_path(work_dir, module_name);
     let settings_path = rpt_path.with_extension("settings");
     let prev_mtime = optional_mtime(&rpt_path);
-    let settings = report_settings(rtl_digest, module_name, part_num);
+    let tcl = build_report_util_tcl(module_name, part_num);
+    let settings = report_settings(rtl_digest, &tcl);
     let reusable = fs::read(&settings_path).is_ok_and(|saved| saved == settings.as_bytes())
         && prev_mtime.is_some_and(|report| sources.dependencies_match(|dep| dep <= report));
 
@@ -118,8 +121,9 @@ fn run_and_parse_one(
         if settings_path.exists() {
             fs::remove_file(&settings_path)?;
         }
-        run_one(runner, rtl_dir, &rpt_path, module_name, part_num)?;
-        if !report_is_fresh(&rpt_path, prev_mtime) {
+        run_one(runner, rtl_dir, &rpt_path, tcl)?;
+        // A missing report sorts before any timestamp, including on a first run.
+        if optional_mtime(&rpt_path) <= prev_mtime {
             return Err(CliError::Codegen(format!(
                 "post-synth util: Vivado returned success but the \
                  utilization report for `{module_name}` was not \
@@ -130,8 +134,10 @@ fn run_and_parse_one(
         fs::write(&settings_path, settings)?;
     }
 
-    let text = fs::read_to_string(&rpt_path)?;
-    parse_utilization_rpt(&text).map_err(CliError::from)
+    // Validate the entire report, then release the hierarchy in the worker.
+    // Only Vivado's top row contributes to the module's measured area.
+    let mut report = parse_utilization_rpt(&fs::read_to_string(&rpt_path)?)?;
+    Ok((std::mem::take(&mut report.instance), total_area(&report)))
 }
 
 /// Child-task names of the top task — the unique set of
@@ -155,17 +161,15 @@ fn post_syn_rpt_path(work_dir: &Path, module_name: &str) -> PathBuf {
 
 /// What a utilization report was computed from: the Vivado script, which
 /// names the part and the top module, and the RTL tree it reads.
-fn report_settings(rtl_digest: &str, module_name: &str, part_num: &str) -> String {
-    format!(
-        "tapa-util-cache-v1\n{}\n{rtl_digest}\n",
-        build_report_util_tcl(module_name, part_num)
-    )
+fn report_settings(rtl_digest: &str, tcl: &str) -> String {
+    format!("tapa-util-cache-v1\n{tcl}\n{rtl_digest}\n")
 }
 
 /// A digest of every file under the RTL tree the utilization script reads
 /// (`*.v`, `*.tcl`, and IP `*.xci`), by relative path and content.
 fn rtl_tree_digest(rtl_dir: &Path) -> Result<String> {
     use sha2::{Digest, Sha256};
+    use std::fmt::Write as _;
     let mut files =
         crate::util::regular_files(rtl_dir, |_| true).collect::<std::io::Result<Vec<_>>>()?;
     files.sort();
@@ -178,29 +182,15 @@ fn rtl_tree_digest(rtl_dir: &Path) -> Result<String> {
         hasher.update((bytes.len() as u64).to_le_bytes());
         hasher.update(&bytes);
     }
-    Ok(hasher
-        .finalize()
-        .iter()
-        .fold(String::new(), |mut hex, byte| {
-            use std::fmt::Write as _;
-            write!(hex, "{byte:02x}").expect("write String");
-            hex
-        }))
+    let digest = hasher.finalize();
+    let mut hex = String::with_capacity(2 * digest.len());
+    for byte in digest {
+        write!(hex, "{byte:02x}").expect("write String");
+    }
+    Ok(hex)
 }
 
-/// After Vivado returns success, require the report to exist and be
-/// strictly newer than it was before the run.
-fn report_is_fresh(rpt_path: &Path, prev_mtime: Option<SystemTime>) -> bool {
-    optional_mtime(rpt_path).is_some_and(|new| prev_mtime.is_none_or(|prev| new > prev))
-}
-
-fn run_one(
-    runner: &dyn ToolRunner,
-    rtl_dir: &Path,
-    rpt_path: &Path,
-    module_name: &str,
-    part_num: &str,
-) -> Result<()> {
+fn run_one(runner: &dyn ToolRunner, rtl_dir: &Path, rpt_path: &Path, tcl: String) -> Result<()> {
     // `rpt_path` sits under the work dir, which `CliContext` absolutizes
     // at construction (tests pass absolute tempdirs), so it is already
     // absolute and its parent always exists.
@@ -209,7 +199,6 @@ fn run_one(
         crate::util::utf8(fs::canonicalize(rtl_dir).unwrap_or_else(|_| rtl_dir.to_path_buf()));
     let abs_rpt = crate::util::utf8(rpt_path);
 
-    let tcl = build_report_util_tcl(module_name, part_num);
     let mut job = VivadoJob::new(tcl);
     job.tclargs = vec![
         tapa_xilinx::ToolValue::path(&abs_hdl),
@@ -224,43 +213,25 @@ fn run_one(
     Ok(())
 }
 
-/// Apply the total-area formula to `design.tasks[instance]`:
-///
-/// - `BRAM_18K = RAMB36 * 2 + RAMB18`
-/// - `DSP      = "DSP Blocks"`
-/// - `FF       = FFs`
-/// - `LUT      = "Total LUTs"`
-/// - `URAM     = URAM`
-///
-/// Missing or non-integer cells become `0`, so the typed `Area` is fully
-/// populated. An instance absent from `design.tasks` is ignored; the
-/// report's top row normally names the `-top` module passed to Vivado.
-fn apply_total_area(design: &mut Design, util: &UtilizationReport) {
-    let Some(task) = design.tasks.get_mut(&util.instance) else {
-        return;
+/// Vivado reports BRAM in two sizes. Keep signed arithmetic through
+/// the conversion to 18K blocks. Missing or non-integer cells count as zero.
+fn total_area(util: &UtilizationReport) -> Area {
+    let metric = |key: &str| {
+        util.metrics
+            .get(key)
+            .and_then(|value| value.trim().parse::<i64>().ok())
+            .unwrap_or(0)
     };
-    let ramb36 = get_metric_int(util, "RAMB36");
-    let ramb18 = get_metric_int(util, "RAMB18");
-    let bram = ramb36.saturating_mul(2).saturating_add(ramb18);
-    let dsp = get_metric_int(util, "DSP Blocks");
-    let ff = get_metric_int(util, "FFs");
-    let lut = get_metric_int(util, "Total LUTs");
-    let uram = get_metric_int(util, "URAM");
-
-    task.total_area = Some(Area {
-        lut: lut.unsigned_abs(),
-        ff: ff.unsigned_abs(),
-        bram_18k: bram.unsigned_abs(),
-        dsp: dsp.unsigned_abs(),
-        uram: uram.unsigned_abs(),
-    });
-}
-
-fn get_metric_int(util: &UtilizationReport, key: &str) -> i64 {
-    util.metrics
-        .get(key)
-        .and_then(|v| v.trim().parse::<i64>().ok())
-        .unwrap_or(0)
+    Area {
+        lut: metric("Total LUTs").unsigned_abs(),
+        ff: metric("FFs").unsigned_abs(),
+        bram_18k: metric("RAMB36")
+            .saturating_mul(2)
+            .saturating_add(metric("RAMB18"))
+            .unsigned_abs(),
+        dsp: metric("DSP Blocks").unsigned_abs(),
+        uram: metric("URAM").unsigned_abs(),
+    }
 }
 
 #[cfg(test)]
@@ -370,7 +341,7 @@ mod tests {
         let digest = rtl_tree_digest(&work.join("rtl")).expect("digest");
         fs::write(
             rpt_path.with_extension("settings"),
-            report_settings(&digest, module, part),
+            report_settings(&digest, &build_report_util_tcl(module, part)),
         )
         .expect("seed settings");
     }
