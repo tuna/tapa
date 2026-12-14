@@ -393,7 +393,9 @@ class int_base {
   bool xor_reduce() const {
     uint64_t acc = 0;
     for (int li = 0; li < storage::count; ++li) acc ^= v_[li];
-    return parity(acc);  // bits >= W are zero by the storage invariant
+    // Bits above W are zero. Fold the combined limb to one parity bit.
+    for (int n = 32; n; n >>= 1) acc ^= acc >> n;
+    return acc & 1;
   }
   bool xnor_reduce() const { return !xor_reduce(); }
 
@@ -558,16 +560,6 @@ class int_base {
     const int count = (n % W + W) % W;
     const u<W> bits(*this);  // a logical shift even for a signed value
     return *this = (bits >> count) | (bits << (W - count));
-  }
-
-  static bool parity(uint64_t x) {
-    x ^= x >> 32;
-    x ^= x >> 16;
-    x ^= x >> 8;
-    x ^= x >> 4;
-    x ^= x >> 2;
-    x ^= x >> 1;
-    return x & 1;
   }
 
   double to_double_unsigned() const {
@@ -917,10 +909,8 @@ class bit_ref {
 template <int W1, bool S1, int W2, bool S2>
 inline u<W1 + W2> concat_value(const int_base<W1, S1>& hi,
                                const int_base<W2, S2>& lo) {
-  u<W1 + W2> v(0);
-  for (int b = 0; b < W2; ++b) v.set_bit(b, lo.get_bit(b));
-  for (int b = 0; b < W1; ++b) v.set_bit(b + W2, hi.get_bit(b));
-  return v;
+  // Widen before shifting and keep a negative low operand from extending.
+  return (u<W1 + W2>(hi) << W2) | u<W2>(lo);
 }
 
 // hi_ bits over lo_ bits, as an lvalue of width W1 + W2.
