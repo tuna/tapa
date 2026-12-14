@@ -161,8 +161,10 @@ void ProgramBuilder::IndexDefinition(FunctionNames& names,
                          clang::TSK_ImplicitInstantiation;
     seen.signature = CanonicalSignature(def);
   }
-  if (owner.branch.empty() && source.branch.isValid())
-    owner.branch = PresumedLocString(names.ctx, source.branch);
+  if (owner.invalid_chain.empty() && source.invalid_chain.isValid()) {
+    owner.invalid_chain = PresumedLocString(names.ctx, source.invalid_chain);
+    owner.hidden = source.hidden;
+  }
   if (!first) {
     // Keep differences in input order for target selection and diagnostics.
     // A repeated header definition otherwise needs no retained copy.
@@ -666,13 +668,17 @@ bool ProgramBuilder::MergeAndDiscover() {
   while (!work.empty()) {
     const auto& caller = *work.front();
     work.pop();
-    // Check every TU, even when a branch and a straight chain spell the
-    // same calls. Ignored software models can choose their calls freely.
-    if (caller.Level() == TaskLevel::kUpper && !caller.branch.empty()) {
-      Fail(caller.branch + ": upper task '" + caller.name +
-           "' invokes a child conditionally; hardware instantiates every "
-           "child, so keep the invokes unconditional and move the choice "
-           "into a leaf task");
+    // Check every TU even when the calls match. Ignored software models
+    // can choose their calls freely.
+    if (caller.Level() == TaskLevel::kUpper && !caller.invalid_chain.empty()) {
+      Fail(
+          caller.invalid_chain + ": upper task '" + caller.name +
+          (caller.hidden
+               ? "' has an invoke that never executes. Keep invokes out of "
+                 "unevaluated operands and discarded lambda bodies"
+               : "' invokes a child conditionally; hardware instantiates every "
+                 "child, so keep the invokes unconditional and move the choice "
+                 "into a leaf task"));
       return false;
     }
     uint64_t positions = 0;

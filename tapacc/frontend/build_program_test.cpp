@@ -140,6 +140,44 @@ TEST(BuildProgram, EveryInvokeInTheChainIsUnconditional) {
              flow);
 }
 
+TEST(BuildProgram, OnlyExecutedInvokesBuildHardware) {
+  const std::string code = R"cpp(
+    namespace std {
+    class type_info;
+    }
+    struct Poly {
+      virtual void f();
+    };
+    extern Poly p;
+    void A() {}
+    void B() {}
+    void probe(int n) {
+      tapa::task t;
+  )cpp";
+  for (const auto* operand :
+       {"sizeof(t.invoke(A))", "noexcept(t.invoke(A))",
+        "__alignof__(t.invoke(A))", "typeid(t.invoke(A))",
+        "__builtin_constant_p((t.invoke(A), 0))",
+        "__builtin_choose_expr(false, t.invoke(A), t)",
+        "_Generic(0, int: t, default: t.invoke(A))", "[&]{ t.invoke(A); }",
+        "[&]{ [&]{ t.invoke(A); }; }()",
+        "[&]{ if constexpr (false) t.invoke(A); }()",
+        "(void)(n, [&]{ t.invoke(A); })"}) {
+    CheckMerge(code + "(" + operand + ", t.invoke(B));}",
+               FlowTarget::kXilinxHls, "has an invoke that never executes");
+  }
+
+  const auto run = test_support::RunTreePipeline(
+      {{"/proj/probe.cpp",
+        code + "(sizeof(int[(t.invoke(A), n)]), typeid((t.invoke(A), p)),"
+               "[&x = t.invoke(A)] {}, ([&]{ t.invoke(A); })(),"
+               "({ [&]{ t.invoke(A); }; })(), t.invoke(B));}"}},
+      "probe");
+  ASSERT_TRUE(run.ok);
+  EXPECT_EQ(run.Task("probe").instances.at("A").size(), 5u);
+  EXPECT_EQ(run.Task("probe").instances.at("B").size(), 1u);
+}
+
 TEST(BuildProgram, KernelArgumentIdsFitBeforeArrayExpansion) {
   const auto check = [](FlowTarget flow, const std::string& extra, bool fits) {
     CheckMerge(

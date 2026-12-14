@@ -120,7 +120,11 @@ terminate on program completion.
   `.invoke(...)` call. Hardware instantiates every child in the chain.
   `tapa analyze` rejects conditional invokes, including calls in the arms
   of `?:` or the right operand of `&&` or `||`. Put the choice in a leaf
-  task. The analyzer also rejects loops, arithmetic, other computation,
+  task. An invoke in an unevaluated operand, such as
+  `sizeof(t.invoke(A))` or `noexcept(t.invoke(A))`, or in the body of a
+  discarded lambda never runs, so the analyzer rejects it too. A comma
+  expression such as `(t.invoke(A), t.invoke(B))` runs both calls.
+  The analyzer also rejects loops, arithmetic, other computation,
   and invokes outside that one statement (in a second `tapa::task()`
   statement, a nested block, or a leaf task). Hardware drops the `assert`s,
   as an `NDEBUG` build does.

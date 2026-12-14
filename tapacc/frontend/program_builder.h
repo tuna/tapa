@@ -169,7 +169,8 @@ class ProgramBuilder {
     std::string name;              // graph key: plain name, mangled for specs
     const std::string plain_name;  // unqualified name
     const std::string fqn;
-    std::string branch;       // first conditional invoke in any TU
+    std::string invalid_chain;  // first offending call context in any TU
+    bool hidden = false;
     std::string entry_scope;  // namespace of wrapper or concrete body
     std::vector<Port> ports;
     // A concrete parameter expands one parameter of the primary template.

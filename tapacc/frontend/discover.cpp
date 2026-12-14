@@ -93,6 +93,33 @@ const clang::CXXMemberCallExpr* TapaInvoke(const clang::Stmt* stmt) {
   return call;
 }
 
+// Check only the operand containing the invoke. For example, typeid can
+// evaluate a polymorphic glvalue, and sizeof can evaluate a variable bound.
+static bool Unevaluated(const clang::Stmt* parent, const clang::Stmt* child,
+                        const clang::ASTContext& ctx) {
+  if (const auto* trait =
+          llvm::dyn_cast<clang::UnaryExprOrTypeTraitExpr>(parent))
+    return !trait->getTypeOfArgument()->isVariablyModifiedType();
+  if (const auto* type = llvm::dyn_cast<clang::CXXTypeidExpr>(parent))
+    return !type->isPotentiallyEvaluated() &&
+           (type->isTypeOperand() ||
+            !type->getExprOperand()->isTypeDependent());
+  if (const auto* call = llvm::dyn_cast<clang::CallExpr>(parent))
+    return call->isUnevaluatedBuiltinCall(ctx);
+  if (const auto* choice = llvm::dyn_cast<clang::ChooseExpr>(parent))
+    return !choice->isConditionDependent() &&
+           choice->getChosenSubExpr() != child;
+  if (const auto* choice = llvm::dyn_cast<clang::GenericSelectionExpr>(parent))
+    return !choice->isResultDependent() && choice->getResultExpr() != child;
+  if (const auto* stmt = llvm::dyn_cast<clang::IfStmt>(parent)) {
+    if (const auto taken = stmt->getNondiscardedCase(ctx))
+      return (child == stmt->getThen() || child == stmt->getElse()) &&
+             child != *taken;
+  }
+  return llvm::isa<clang::CXXNoexceptExpr, clang::CXXUuidofExpr,
+                   clang::ExpressionTraitExpr>(parent);
+}
+
 bool SourceFunction::Bind(const clang::FunctionDecl* func) {
   const bool definition = func->isThisDeclarationADefinition();
   if (decl && (!definition || decl->isThisDeclarationADefinition()))
@@ -110,6 +137,7 @@ bool SourceFunction::Bind(const clang::FunctionDecl* func) {
   }
 
   const clang::Stmt* subtree = nullptr;
+  const clang::Stmt* deferred = nullptr;
   VisitStatements(chain, [&](const auto* node, const auto* parent) {
     if (const auto* call = TapaInvoke(node)) {
       const auto* arg =
@@ -119,19 +147,52 @@ bool SourceFunction::Bind(const clang::FunctionDecl* func) {
           {call, ref ? llvm::dyn_cast<clang::FunctionDecl>(ref->getDecl())
                      : nullptr});
       subtree = node;
+      deferred = nullptr;
     }
     // Postorder visits a parent after all its children. Carry the latest
     // invoke up to its ancestors, even through casts and comma expressions.
     // A conditional in an argument alone does not guard the call.
-    if (!parent || node != subtree || branch.isValid()) return;
+    if (!parent || node != subtree || invalid_chain.isValid()) return;
     subtree = parent;
     if (const auto* cond =
             llvm::dyn_cast<clang::AbstractConditionalOperator>(parent);
         cond && (node == cond->getTrueExpr() || node == cond->getFalseExpr()))
-      branch = cond->getQuestionLoc();
-    if (const auto* op = llvm::dyn_cast<clang::BinaryOperator>(parent);
-        op && op->isLogicalOp() && node == op->getRHS())
-      branch = op->getOperatorLoc();
+      invalid_chain = cond->getQuestionLoc();
+    const auto* op = llvm::dyn_cast<clang::BinaryOperator>(parent);
+    if (op && op->isLogicalOp() && node == op->getRHS())
+      invalid_chain = op->getOperatorLoc();
+
+    if (Unevaluated(parent, node, func->getASTContext())) {
+      hidden = true;
+      invalid_chain = parent->getBeginLoc();
+      return;
+    }
+
+    // Capture initializers execute immediately. A lambda body runs only
+    // on a call, so follow the value of the closure until it is discarded
+    // or used. The final expression of a GNU statement expression escapes
+    // its compound statement and can still be called.
+    if (const auto* lambda = llvm::dyn_cast<clang::LambdaExpr>(parent);
+        lambda && node == lambda->getBody() && node != deferred) {
+      deferred = lambda;
+      return;
+    }
+    if (!deferred) return;
+    const auto* expr = llvm::dyn_cast<clang::Expr>(node);
+    if ((expr ? expr->IgnoreUnlessSpelledInSource() : node) != deferred) return;
+    if (llvm::isa<clang::CompoundStmt>(node))
+      hidden = !llvm::isa<clang::StmtExpr>(parent);
+    else if (const auto* block = llvm::dyn_cast<clang::CompoundStmt>(parent))
+      hidden = node != block->body_back();
+    else if (op && op->getOpcode() == clang::BO_Comma)
+      hidden = node == op->getLHS();
+    else if (const auto* cast = llvm::dyn_cast<clang::CastExpr>(parent);
+             cast && cast->getCastKind() == clang::CK_ToVoid)
+      hidden = true;
+    else if (!llvm::isa<clang::LambdaExpr>(parent))
+      return;
+    if (hidden) invalid_chain = deferred->getBeginLoc();
+    deferred = parent;
   });
   return true;
 }

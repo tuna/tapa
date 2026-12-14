@@ -54,7 +54,9 @@ struct SourceFunction {
     const clang::FunctionDecl* callee;
   };
   std::vector<Call> calls;
-  clang::SourceLocation branch;
+  // The first control or unevaluated context enclosing an invoke.
+  clang::SourceLocation invalid_chain;
+  bool hidden = false;
 
   // Prefer the definition over a forward declaration. Return true once,
   // when its invoke chain is ready for discovery.

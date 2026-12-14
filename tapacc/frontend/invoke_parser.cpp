@@ -684,7 +684,7 @@ bool ProgramBuilder::ParseTaskBody(const SourceFunction& source,
 
   // Ignore indirect calls here, diagnosed in every TU before replay.
   // Arguments may shift across TUs, but the owner's own arity must agree.
-  bool complete = source.branch.isInvalid();
+  bool complete = source.invalid_chain.isInvalid();
   auto next = edges.begin();
   for (const auto& call : source.calls) {
     if (!complete || uc.HasFatalError()) break;
