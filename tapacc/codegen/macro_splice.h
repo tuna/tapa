@@ -9,13 +9,14 @@
 #include <vector>
 
 #include "clang/Basic/SourceLocation.h"
+#include "clang/Basic/SourceManager.h"
 #include "clang/Tooling/Syntax/Tokens.h"
 #include "llvm/ADT/ArrayRef.h"
+#include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/StringRef.h"
 
 namespace clang {
 class Preprocessor;
-class SourceManager;
 }  // namespace clang
 
 namespace tapa::cc {
@@ -130,8 +131,21 @@ class MacroSplices {
   // Scratch rewrites share the same recording, never each other's edits.
   MacroSplices Scratch() const { return MacroSplices(input_); }
 
-  // The splices carrying edits, in invocation source order.
-  std::vector<const ExpansionSplice*> Edited() const;
+  // A signature needs only invocations starting inside its file range.
+  // Raw source locations are ordered within a FileID. The final flush
+  // visits every edited invocation, including those in other files.
+  auto Edited(clang::SourceRange range = {}) const {
+    auto first = splices_.begin(), last = splices_.end();
+    const auto begin = range.getBegin(), end = range.getEnd();
+    if (range.isValid() && input_->sm.isWrittenInSameFile(begin, end) &&
+        begin <= end) {
+      first = splices_.lower_bound(begin);
+      last = splices_.upper_bound(end);
+    }
+    return llvm::make_filter_range(
+        llvm::make_range(first, last),
+        [](const auto& entry) { return entry.second.has_edits(); });
+  }
 
  private:
   struct Input {

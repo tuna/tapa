@@ -19,12 +19,10 @@ static std::optional<unsigned> ReplaceFileRange(clang::Rewriter& rewriter,
                                                 llvm::StringRef text) {
   auto& sm = rewriter.getSourceMgr();
   const auto begin = range.getBegin();
-  auto end = range.getEnd();
-  if (begin.isMacroID() || end.isMacroID()) return std::nullopt;
-  if (range.isTokenRange())
-    end = clang::Lexer::getLocForEndOfToken(end, 0, sm, rewriter.getLangOpts());
-  if (begin.isInvalid() || end.isInvalid() || end < begin ||
-      sm.getFileID(begin) != sm.getFileID(end))
+  if (begin.isMacroID() || range.getEnd().isMacroID()) return std::nullopt;
+  range = clang::Lexer::getAsCharRange(range, sm, rewriter.getLangOpts());
+  const auto end = range.getEnd();
+  if (range.isInvalid() || !sm.isWrittenInSameFile(begin, end) || end < begin)
     return std::nullopt;
   // A zero-length replacement records its delta after the resnap marker.
   // Use an insertion so the marker follows the new text.
@@ -35,8 +33,7 @@ static std::optional<unsigned> ReplaceFileRange(clang::Rewriter& rewriter,
   clang::Rewriter::RewriteOptions span;
   span.IncludeInsertsAtBeginOfRange = false;
   span.IncludeInsertsAtEndOfRange = false;
-  const int current = rewriter.getRangeSize(
-      clang::CharSourceRange::getCharRange(begin, end), span);
+  const int current = rewriter.getRangeSize(range, span);
   if (current < 0 || rewriter.ReplaceText(begin, current, text))
     return std::nullopt;
   return sm.getFileOffset(end) - sm.getFileOffset(begin);
@@ -233,13 +230,10 @@ TreeFileBuffer* EditSink::BufferForLocation(clang::SourceLocation loc) {
 
 void EditSink::FlushMacroSplices() {
   if (!splices_) return;
-  for (const auto* splice : splices_->Edited()) {
-    TreeFileBuffer* const buffer =
-        BufferForLocation(splice->invocation().getBegin());
+  for (const auto& [begin, splice] : splices_->Edited()) {
     // An unmirrored spelling file was rejected when its edits arrived.
-    if (buffer != nullptr) {
-      buffer->ReplaceWithLineResnap(splice->invocation(), splice->Render());
-    }
+    if (auto* buffer = BufferForLocation(begin))
+      buffer->ReplaceWithLineResnap(splice.invocation(), splice.Render());
   }
 }
 
@@ -390,28 +384,21 @@ std::string EditSink::getRewrittenText(clang::CharSourceRange range) const {
   }
   // Until the final flush, a guard's signature stub must read edited
   // invocations wholly in range from their splices.
-  const clang::SourceManager& sm = rewriter_.getSourceMgr();
-  const clang::LangOptions& lang = rewriter_.getLangOpts();
-  const auto end_of = [&](const clang::CharSourceRange& r) {
-    return r.isTokenRange()
-               ? clang::Lexer::getLocForEndOfToken(r.getEnd(), 0, sm, lang)
-               : r.getEnd();
-  };
-  const clang::SourceLocation end = end_of(range);
-  clang::SourceLocation cursor = range.getBegin();
+  const auto& sm = getSourceMgr();
+  const auto& lang = getLangOpts();
+  const auto end = clang::Lexer::getAsCharRange(range, sm, lang).getEnd();
+  auto cursor = range.getBegin();
   std::string text;
-  for (const auto* splice : splices_->Edited()) {
-    const clang::CharSourceRange invocation = splice->invocation();
-    const clang::SourceLocation invocation_end = end_of(invocation);
-    if (!cursor.isFileID() || !invocation.getBegin().isFileID() ||
-        sm.getFileID(invocation.getBegin()) != sm.getFileID(cursor) ||
-        sm.isBeforeInTranslationUnit(invocation.getBegin(), cursor) ||
-        sm.isBeforeInTranslationUnit(end, invocation_end)) {
+  for (const auto& [begin, splice] : splices_->Edited({cursor, end})) {
+    const auto invocation_end =
+        clang::Lexer::getAsCharRange(splice.invocation(), sm, lang).getEnd();
+    if (!sm.isWrittenInSameFile(begin, cursor) ||
+        sm.isBeforeInTranslationUnit(begin, cursor) ||
+        sm.isBeforeInTranslationUnit(end, invocation_end))
       continue;
-    }
     text += rewriter_.getRewrittenText(
-        clang::CharSourceRange::getCharRange(cursor, invocation.getBegin()));
-    text += splice->Render();
+        clang::CharSourceRange::getCharRange(cursor, begin));
+    text += splice.Render();
     cursor = invocation_end;
   }
   return text + rewriter_.getRewrittenText(

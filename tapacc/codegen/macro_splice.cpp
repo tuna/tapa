@@ -224,12 +224,4 @@ ExpansionSplice* MacroSplices::SpliceFor(clang::SourceLocation loc,
   return &splices_.emplace(key, std::move(splice)).first->second;
 }
 
-std::vector<const ExpansionSplice*> MacroSplices::Edited() const {
-  std::vector<const ExpansionSplice*> edited;
-  for (const auto& entry : splices_) {
-    if (entry.second.has_edits()) edited.push_back(&entry.second);
-  }
-  return edited;
-}
-
 }  // namespace tapa::cc
