@@ -7,8 +7,8 @@ use tapa_ir::task::PortDeclarations;
 use tapa_ir::transforms::FlatProjection;
 use tapa_ir::{
     floorplanned_fifo_storage_depth, global_controller_instance_name,
-    local_controller_instance_name, Area, ControlChannel, EndpointRef, FifoBindings, FifoEndpoint,
-    MemoryBank, TaskGraph,
+    local_controller_instance_name, Area, ControlChannel, FifoBindings, FifoEndpoint, MemoryBank,
+    TaskGraph,
 };
 
 use crate::graph::floor_graph::{
@@ -16,8 +16,8 @@ use crate::graph::floor_graph::{
     ExpectedMemoryEndpoint, FloorGraph, GraphError, MemoryInterface, PlacementEdge, Stream, Vertex,
 };
 
+use super::control_channels;
 use super::validate::{matched_memory_interfaces, reserve_rtl_names};
-use super::{child_instance, control_channels};
 
 /// Share declaration lookups across stream, memory and control connections.
 struct FloorGraphBuilder<'g> {
@@ -26,7 +26,7 @@ struct FloorGraphBuilder<'g> {
     ports: PortDeclarations<'g>,
     vertices: Vec<Vertex>,
     index: HashMap<String, usize>,
-    task_endpoints: HashMap<EndpointRef, usize>,
+    task_endpoints: HashMap<(&'g str, usize), usize>,
     placement_edges: BTreeMap<(usize, usize), PlacementEdge>,
     co_located: Vec<CoLocatedInstance>,
 }
@@ -56,8 +56,16 @@ pub(super) fn build_with_scopes(
     };
     builder.add_task_vertices()?;
     let streams = builder.cluster_internal_fifos()?;
-    let bindings = builder.ports.bindings(&flat.top, top);
-    let interfaces = matched_memory_interfaces(bindings, &builder.task_endpoints, memory)?;
+    let bindings = builder
+        .ports
+        .bindings(&flat.top, top)
+        .filter(|b| b.argument.cat.is_mmap_like())
+        .map(|binding| {
+            let (def, index, _) = binding.invocation;
+            let id = builder.task_endpoints[&(def, index)];
+            (id, &builder.vertices[id], binding)
+        });
+    let interfaces = matched_memory_interfaces(bindings, memory)?;
     let axi_nets = builder.add_memory_interfaces(&interfaces, noc)?;
     let has_children = projection.map_or(!top.tasks.is_empty(), |p| p.occurrences.len() > 1);
     let aliases = reserve_rtl_names(
@@ -99,9 +107,10 @@ impl FloorGraphBuilder<'_> {
     /// Insert one placement vertex per task instance.
     ///
     /// Also records the `(definition, instance index)` → vertex endpoint map
-    /// used by the FIFO clustering and control passes.
+    /// used by the FIFO and memory passes. Task vertices form the prefix
+    /// in graph order, before any terminals or controllers.
     fn add_task_vertices(&mut self) -> Result<(), GraphError> {
-        for (def_name, name, inst_idx, _) in self.top.invocations().map(child_instance) {
+        for (def_name, index, instance) in self.top.invocations() {
             let def = self
                 .flat
                 .tasks
@@ -114,15 +123,14 @@ impl FloorGraphBuilder<'_> {
             // count is rejected when the graph is parsed, not here.
             let area = def.self_area.unwrap_or_default();
             let vertex_index = self.vertices.len();
+            let name = instance.canonical_name(def_name, index).into_owned();
             // Duplicate canonical names silently collapse onto one key in
             // the published `regions` map; always reject them, with or
             // without distributed control.
-            if self.index.contains_key(&name) {
+            if self.index.insert(name.clone(), vertex_index).is_some() {
                 return Err(GraphError::DuplicateCanonicalName(name));
             }
-            self.index.insert(name.clone(), vertex_index);
-            self.task_endpoints
-                .insert(EndpointRef(def_name.to_owned(), inst_idx), vertex_index);
+            self.task_endpoints.insert((def_name, index), vertex_index);
             self.vertices.push(Vertex {
                 name,
                 area,
@@ -175,7 +183,7 @@ impl FloorGraphBuilder<'_> {
                 let Some(end) = end else { return Ok(None) };
                 let key = end.reference;
                 self.task_endpoints
-                    .get(key)
+                    .get(&(key.0.as_str(), key.1 as usize))
                     .copied()
                     .map(Some)
                     .ok_or_else(|| GraphError::DanglingFifoEndpoint {
@@ -357,17 +365,15 @@ impl FloorGraphBuilder<'_> {
             }));
 
         let mut nets = Vec::new();
-        for (definition, canonical, endpoint_index, instance) in
-            self.top.invocations().map(child_instance)
-        {
-            let child = self.task_endpoints[&EndpointRef(definition.to_owned(), endpoint_index)];
+        for (child, (definition, _, instance)) in self.top.invocations().enumerate() {
+            let canonical = &self.vertices[child].name;
             self.co_located.push(CoLocatedInstance {
-                name: local_controller_instance_name(&canonical),
+                name: local_controller_instance_name(canonical),
                 host: child,
                 apart_from: None,
             });
 
-            let launch_width = self.control_launch_width(definition, instance, &canonical)?;
+            let launch_width = self.control_launch_width(definition, instance, canonical)?;
             for channel in control_channels(instance) {
                 let (src, dst, width) = match channel {
                     ControlChannel::Launch => (global, child, launch_width),
@@ -376,12 +382,12 @@ impl FloorGraphBuilder<'_> {
                 };
                 self.add_placement_width(src, dst, width).ok_or_else(|| {
                     GraphError::ControlWidthOverflow {
-                        instance: canonical.clone(),
+                        instance: self.vertices[child].name.clone(),
                         channel,
                     }
                 })?;
                 nets.push(ControlNet {
-                    instance: canonical.clone(),
+                    instance: self.vertices[child].name.clone(),
                     channel,
                     src,
                     dst,

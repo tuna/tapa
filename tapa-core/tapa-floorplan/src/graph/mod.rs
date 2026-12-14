@@ -14,19 +14,6 @@ pub use floor_graph::{
     Stream, Vertex,
 };
 
-/// Resolve canonical names and endpoint indices identically for graph
-/// construction, memory binding and generated RTL name validation.
-fn child_instance(
-    (definition, index, instance): tapa_ir::task::Invocation<'_>,
-) -> (&str, String, u32, &tapa_ir::TaskInstance) {
-    (
-        definition,
-        instance.canonical_name(definition, index).into_owned(),
-        u32::try_from(index).expect("instance count fits u32"),
-        instance,
-    )
-}
-
 /// The control routes in placement order. A detached task never reports
 /// completion, so it has neither a return net nor a pipeline of that name.
 fn control_channels(

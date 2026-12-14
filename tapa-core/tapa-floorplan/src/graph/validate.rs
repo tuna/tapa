@@ -3,7 +3,7 @@
 //! expectations, and interface-shape checks.
 
 use std::borrow::Cow;
-use std::collections::{btree_map::Entry, BTreeMap, HashMap};
+use std::collections::{btree_map::Entry, BTreeMap};
 
 use tapa_ir::port::{sanitize_array_name, sanitize_identifier_name};
 use tapa_ir::transforms::FlatProjection;
@@ -13,7 +13,7 @@ use tapa_ir::{
     scope_controller_instance_name, AxiEndpoint, PortBinding,
 };
 
-use super::{child_instance, control_channels};
+use super::control_channels;
 use crate::graph::floor_graph::{
     CoLocatedInstance, ControlInterface, ExpectedMemoryEndpoint, GraphError, MemoryInterface,
     Vertex, CONTROL_S_AXI_INSTANCE,
@@ -67,14 +67,15 @@ pub(super) fn reserve_rtl_names(
         occupied.generate(CONTROL_S_AXI_INSTANCE.to_string(), "S-AXI control block")?;
         aliases.push(CONTROL_S_AXI_INSTANCE.to_string());
     }
-    for (_, canonical, _, instance) in top.invocations().map(child_instance) {
+    for (vertex, (_, _, instance)) in vertices.iter().zip(top.invocations()) {
+        let canonical = &vertex.name;
         occupied.generate(
-            local_controller_instance_name(&canonical),
+            local_controller_instance_name(canonical),
             format!("local controller for `{canonical}`"),
         )?;
         for channel in control_channels(instance) {
             occupied.generate(
-                control_pipeline_instance_name(&canonical, channel),
+                control_pipeline_instance_name(canonical, channel),
                 format!("{channel:?} pipeline for `{canonical}`"),
             )?;
         }
@@ -265,11 +266,10 @@ fn validate_memory_interface_shape(
 /// Pair every physical interface with one declared endpoint. Validate the
 /// complete set before reserving names or materializing placement vertices.
 pub(super) fn matched_memory_interfaces<'a, 'g>(
-    bindings: impl Iterator<Item = PortBinding<'g>>,
-    task_endpoints: &HashMap<tapa_ir::EndpointRef, usize>,
+    bindings: impl Iterator<Item = (usize, &'g Vertex, PortBinding<'g>)>,
     memory: &'a [MemoryInterface],
 ) -> Result<Vec<(&'a MemoryInterface, ExpectedMemoryEndpoint)>, GraphError> {
-    let expected = expected_memory_interfaces(bindings, task_endpoints)?;
+    let expected = expected_memory_interfaces(bindings)?;
     let mut provided = BTreeMap::new();
     for interface in memory {
         let endpoint = &interface.endpoint;
@@ -305,21 +305,14 @@ pub(super) fn matched_memory_interfaces<'a, 'g>(
 }
 
 fn expected_memory_interfaces<'g>(
-    bindings: impl Iterator<Item = PortBinding<'g>>,
-    task_endpoints: &HashMap<tapa_ir::EndpointRef, usize>,
+    bindings: impl Iterator<Item = (usize, &'g Vertex, PortBinding<'g>)>,
 ) -> Result<BTreeMap<AxiEndpoint, ExpectedMemoryEndpoint>, GraphError> {
     let mut expected = BTreeMap::new();
     let mut top_port_users = BTreeMap::<&str, Vec<String>>::new();
 
-    for binding in bindings {
+    for (task_vertex, vertex, binding) in bindings {
         let argument = binding.argument;
-        if !argument.cat.is_mmap_like() {
-            continue;
-        }
-        let (definition, instance_name, endpoint_index, _) = child_instance(binding.invocation);
-        let task_vertex = *task_endpoints
-            .get(&tapa_ir::EndpointRef(definition.to_owned(), endpoint_index))
-            .ok_or_else(|| GraphError::MissingTaskDef(definition.to_owned()))?;
+        let instance_name = &vertex.name;
         let child_port = binding.port_name;
         let unsupported = |detail| GraphError::UnsupportedMemoryInterface {
             port: argument.name().unwrap_or(child_port).to_owned(),
@@ -362,7 +355,7 @@ fn expected_memory_interfaces<'g>(
             .push(format!("{instance_name}.{child_port}"));
         expected.insert(
             AxiEndpoint {
-                instance: instance_name,
+                instance: instance_name.clone(),
                 port: child_port.to_owned(),
                 top_port: parent_port.to_owned(),
             },
