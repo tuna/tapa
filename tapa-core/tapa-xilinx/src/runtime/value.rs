@@ -1,10 +1,15 @@
 //! Command and environment values with explicit relocatable local paths.
 
+use std::borrow::Cow;
+use std::sync::Arc;
+
 use camino::{Utf8Path, Utf8PathBuf};
 
 /// A tool value whose local paths can be relocated without changing literals.
+/// Clones share the flat, immutable fragments, including the flags passed to
+/// each HLS translation unit.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ToolValue(Vec<Part>);
+pub struct ToolValue(Arc<[Part]>);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Part {
@@ -14,11 +19,14 @@ enum Part {
 
 impl ToolValue {
     pub fn path(path: impl Into<Utf8PathBuf>) -> Self {
-        Self(vec![Part::Path(path.into())])
+        Self(Arc::new([Part::Path(path.into())]))
     }
 
     pub fn prefixed_path(prefix: impl Into<String>, path: impl Into<Utf8PathBuf>) -> Self {
-        Self(vec![Part::Literal(prefix.into()), Part::Path(path.into())])
+        Self(Arc::new([
+            Part::Literal(prefix.into()),
+            Part::Path(path.into()),
+        ]))
     }
 
     /// Join values verbatim, for tool formats such as Vitis's CFLAGS string.
@@ -28,9 +36,9 @@ impl ToolValue {
             if index != 0 {
                 parts.push(Part::Literal(separator.to_string()));
             }
-            parts.extend(value.0);
+            parts.extend_from_slice(&value.0);
         }
-        Self(parts)
+        Self(parts.into())
     }
 
     /// Local paths in argument order, excluding literal fragments.
@@ -45,8 +53,8 @@ impl ToolValue {
         self.0
             .iter()
             .map(|part| match part {
-                Part::Literal(value) => value.clone(),
-                Part::Path(path) => resolve(path),
+                Part::Literal(value) => Cow::Borrowed(value.as_str()),
+                Part::Path(path) => Cow::Owned(resolve(path)),
             })
             .collect()
     }
@@ -61,7 +69,7 @@ impl ToolValue {
 
 impl From<String> for ToolValue {
     fn from(value: String) -> Self {
-        Self(vec![Part::Literal(value)])
+        Self(Arc::new([Part::Literal(value)]))
     }
 }
 
@@ -73,7 +81,7 @@ impl From<&str> for ToolValue {
 
 impl std::fmt::Display for ToolValue {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        for part in &self.0 {
+        for part in self.0.iter() {
             match part {
                 Part::Literal(value) => f.write_str(value)?,
                 Part::Path(path) => f.write_str(path.as_str())?,
