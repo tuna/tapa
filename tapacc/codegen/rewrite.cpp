@@ -17,16 +17,11 @@
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/StringRef.h"
 #include "llvm/ADT/Twine.h"
-#include "llvm/Support/ErrorHandling.h"
 
-#include "aie.h"
 #include "backend.h"
 #include "conventions.h"
 #include "emit.h"
-#include "ignore.h"
 #include "macro_splice.h"
-#include "wrapper.h"
-#include "xilinx.h"
 
 #include "frontend/build_program.h"
 #include "frontend/diag.h"
@@ -505,20 +500,10 @@ void RewriteTreeFiles(const Program& program, FlowTarget flow, EditSink& edits,
                       const std::vector<clang::SourceRange>& skipped) {
   const auto attrs = StripSkippedAttrs(skipped, edits);
   auto& ctx = edits.getASTContext();
-  const XilinxBackend pl(/*is_vitis=*/flow != FlowTarget::kXilinxHls);
-  const IgnoreBackend ignore;
-  const AieBackend aie;
-  const auto backend_for = [&](SynthTarget target) -> const Backend& {
-    switch (target) {
-      case SynthTarget::HLS:
-        return pl;
-      case SynthTarget::Ignore:
-        return ignore;
-      case SynthTarget::Aie:
-        return aie;
-    }
-    llvm_unreachable("unknown task target");
+  const auto backend_for = [flow](SynthTarget target) {
+    return Backend(target, flow);
   };
+  const auto pl = backend_for(SynthTarget::HLS);
 
   // The stub branch is the spelled signature text (CaptureStub). A
   // definition whose signature is macro-owned -- the whole definition spelled
@@ -552,7 +537,7 @@ void RewriteTreeFiles(const Program& program, FlowTarget flow, EditSink& edits,
                                     const std::vector<std::string>& defines) {
     const auto definition = DefinitionRange(model.def, edits);
     if (reject_macro_owned_definition(definition, model.name)) return;
-    const auto& backend = backend_for(model.target);
+    const auto backend = backend_for(model.target);
     edits.Describe("signature of task '" + model.name + "'");
     // A template keeps its portable signature. Its mangled wrapper carries
     // the interface specific to each instantiation.
@@ -584,7 +569,7 @@ void RewriteTreeFiles(const Program& program, FlowTarget flow, EditSink& edits,
         edits, attrs, definition, variants,
         [&](SynthTarget target, EditSink& sink) {
           model.target = target;
-          const auto& backend = backend_for(target);
+          const auto backend = backend_for(target);
           CleanSignature(model.def, sink, &model);
           if (model.name == program.top && target == SynthTarget::HLS) {
             pl.RewritePlKernel(model, sink);
@@ -600,7 +585,7 @@ void RewriteTreeFiles(const Program& program, FlowTarget flow, EditSink& edits,
   std::set<const clang::FunctionDecl*> plain_tasks;
   for (const auto& [name, model] : program.ordinary) {
     plain_tasks.insert(model.def->getCanonicalDecl());
-    const auto& backend = backend_for(model.target);
+    const auto backend = backend_for(model.target);
     for (const auto* decl : model.def->getMostRecentDecl()->redecls()) {
       if (decl->isThisDeclarationADefinition()) continue;
       edits.Describe("declaration of task '" + model.name + "'");
@@ -679,7 +664,7 @@ void RewriteTreeFiles(const Program& program, FlowTarget flow, EditSink& edits,
     const auto& funcs = group.second;
     GuardVariants(edits, attrs, DefinitionRange(funcs.front(), edits), guards,
                   [&](SynthTarget target, EditSink& sink) {
-                    const auto& backend = backend_for(target);
+                    const auto backend = backend_for(target);
                     for (const auto* func : funcs) {
                       RewriteHelper(func, backend, sink);
                     }
@@ -699,7 +684,7 @@ void RewriteTreeFiles(const Program& program, FlowTarget flow, EditSink& edits,
   };
   for (const auto& [name, model] : program.wrappers) {
     emit_after(model.invoker, "wrapper for template task", name,
-               GenerateWrapper(model, backend_for(model.target)));
+               backend_for(model.target).GenerateWrapper(model));
   }
   for (const auto& mover : program.movers)
     emit_after(mover.after, "mover", mover.task.name, pl.GenerateMover(mover));

@@ -1,4 +1,4 @@
-#include "aie.h"
+#include "backend.h"
 
 #include <string>
 
@@ -58,9 +58,7 @@ void ReportUnsupportedAttr(const clang::Attr& attr, EditSink& edits) {
 
 }  // namespace
 
-bool AieBackend::RewriteTaskFunc(const TaskDecl& task, bool /*is_top*/,
-                                 EditSink& edits) const {
-  if (!task.def->hasBody()) return false;
+void Backend::RewriteAieTask(const TaskDecl& task, EditSink& edits) {
   if (!task.aie_entry.empty() && task.def->getTemplateSpecializationKind() ==
                                      clang::TSK_ExplicitSpecialization)
     DefineFrameEntry(task, edits);
@@ -74,12 +72,10 @@ bool AieBackend::RewriteTaskFunc(const TaskDecl& task, bool /*is_top*/,
   // lands in the task's own variant only; every other variant keeps the
   // portable `tapa::istream<T>&` spelling.
   RewriteFrameParameters(task, task.def, edits);
-  return true;
 }
 
-void AieBackend::LowerRegionAttr(const clang::Attr& attr,
-                                 const clang::Stmt& body, PragmaRegion region,
-                                 EditSink& edits) const {
+void Backend::LowerAieRegion(const clang::Attr& attr, const clang::Stmt& body,
+                             PragmaRegion region, EditSink& edits) {
   if (llvm::isa<clang::TapaPipelineAttr>(attr)) {
     if (region == PragmaRegion::kFunction) {
       ReportCustomDiag(
@@ -137,8 +133,7 @@ void AieBackend::LowerRegionAttr(const clang::Attr& attr,
   ReportUnsupportedAttr(attr, edits);
 }
 
-void AieBackend::LowerVarAttr(const clang::Attr& attr, const clang::VarDecl&,
-                              const clang::Stmt&, EditSink& edits) const {
+void Backend::LowerAieVar(const clang::Attr& attr, EditSink& edits) {
   // Frame and ring annotations are consumed during graph construction.
   if (!llvm::isa<clang::TapaFrameAttr, clang::TapaRingAttr>(attr))
     ReportUnsupportedAttr(attr, edits);

@@ -4,10 +4,10 @@
 
 #include "gtest/gtest.h"
 
+#include "backend.h"
 #include "code_sink.h"
 #include "frontend/ports.h"
 #include "frontend/tapa_stub_decls.h"
-#include "xilinx.h"
 
 namespace tapa::cc {
 namespace {
@@ -27,7 +27,8 @@ CodeSink ControlOps(const std::string& signature) {
   task.def = probe.fn;
   task.ports = IndexPorts(probe.fn);
   task.level = TaskLevel::kUpper;
-  XilinxBackend(false).EmitPortPreamble(ProjectPorts(task, false).front(), out);
+  Backend(SynthTarget::HLS, FlowTarget::kXilinxHls)
+      .EmitPortPreamble(ProjectPorts(task, false).front(), out);
   return out;
 }
 

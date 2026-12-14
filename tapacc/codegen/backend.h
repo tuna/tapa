@@ -35,45 +35,44 @@ struct PortContext {
 
 enum class PragmaRegion { kFunction, kLoop, kStatement };
 
-// A synthesis backend emits each port in its task context. HLS and Vitis
-// share a backend; the AI Engine keeps the original ports unchanged.
+// One task's synthesis target and the enclosing flow select its shell,
+// signature and pragma rules. A shared template body gets one per variant.
 class Backend {
  public:
-  virtual ~Backend() = default;
+  Backend(SynthTarget target, FlowTarget flow)
+      : target_(target), is_vitis_(flow != FlowTarget::kXilinxHls) {}
 
-  virtual void EmitPortPreamble(const PortContext&, CodeSink&) const {}
+  void EmitPortPreamble(const PortContext& port, CodeSink& out) const;
+  std::string GenerateWrapper(const TaskDecl& task) const;
+  std::string GenerateMover(const Mover& mover) const;
 
-  // Ordinary function bodies separate the parameters by a blank line.
-  void EmitPortPreambles(const std::vector<PortContext>& ports,
-                         CodeSink& out) const {
-    for (const auto& port : ports) {
-      EmitPortPreamble(port, out);
-      out.Line("");  // blank line between parameters
-    }
-  }
+  // PL shells rewrite every declaration. The PL variant of an AI Engine
+  // top changes only its definition, keeping portable declarations.
+  void RewriteSignature(const TaskDecl& task, bool is_top,
+                        EditSink& edits) const;
+  void RewritePlKernel(const TaskDecl& top, EditSink& edits) const;
+  // Only retained bodies receive further edits.
+  bool RewriteTaskFunc(const TaskDecl& task, bool is_top,
+                       EditSink& edits) const;
+  bool RewriteHelperFunc(const clang::FunctionDecl* func,
+                         EditSink& edits) const;
 
-  // Generated upper bodies have no original brace to edit. Emit their
-  // signature pragmas alongside the shell's interface lines.
-  virtual void EmitShellPragmas(const TaskDecl&,
-                                const std::vector<PortContext>&,
-                                CodeSink&) const {}
+  void LowerRegionAttr(const clang::Attr& attr, const clang::Stmt& body,
+                       PragmaRegion region, EditSink& edits) const;
+  void LowerDecl(const clang::DeclStmt& decl, EditSink& edits) const;
+  void LowerVarAttr(const clang::Attr& attr, const clang::VarDecl& var,
+                    const clang::Stmt& site, EditSink& edits) const;
 
-  // PL shells replace memory arguments with offsets and Vitis streams with
-  // AXIS ports on every declaration. Other backends keep the signature.
-  virtual void RewriteSignature(const TaskDecl&, bool, EditSink&) const {}
-  // Return true only when the original body remains available for edits.
-  virtual bool RewriteTaskFunc(const TaskDecl& task, bool is_top,
-                               EditSink& edits) const = 0;
-  virtual bool RewriteHelperFunc(const clang::FunctionDecl* func,
-                                 EditSink& edits) const = 0;
-  // The traversal has already selected and validated the pragma's region.
-  virtual void LowerRegionAttr(const clang::Attr& attr, const clang::Stmt& body,
-                               PragmaRegion region, EditSink& edits) const {}
-  // Emit any per-declaration pragmas before explicit attributes.
-  virtual void LowerDecl(const clang::DeclStmt&, EditSink&) const {}
-  // A local's site is its DeclStmt, a parameter's the function body.
-  virtual void LowerVarAttr(const clang::Attr& attr, const clang::VarDecl& var,
-                            const clang::Stmt& site, EditSink& edits) const {}
+ private:
+  void EmitPreamble(const TaskDecl& task, const std::vector<PortContext>& ports,
+                    bool separate, CodeSink& out) const;
+  static void RewriteAieTask(const TaskDecl& task, EditSink& edits);
+  static void LowerAieRegion(const clang::Attr& attr, const clang::Stmt& body,
+                             PragmaRegion region, EditSink& edits);
+  static void LowerAieVar(const clang::Attr& attr, EditSink& edits);
+
+  const SynthTarget target_;
+  const bool is_vitis_;
 };
 
 }  // namespace tapa::cc

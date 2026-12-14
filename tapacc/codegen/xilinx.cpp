@@ -1,4 +1,4 @@
-#include "xilinx.h"
+#include "backend.h"
 
 #include <map>
 #include <string>
@@ -119,11 +119,19 @@ void EmitStreamPort(const PortContext& p, Lvl lvl, CodeSink& out) {
 
 }  // namespace
 
-void XilinxBackend::EmitPortPreamble(const PortContext& p,
-                                     CodeSink& out) const {
+void Backend::EmitPortPreamble(const PortContext& p, CodeSink& out) const {
   const Lvl lvl = LvlOf(p.level, p.is_top, is_vitis_);
   const auto& port = p.formal;
-  if (IsStreamInterface(port.kind)) {
+  if (target_ == SynthTarget::Aie) return;
+  if (target_ == SynthTarget::Ignore) {
+    // The black box keeps its portable signature, including memory ports.
+    if (IsStreamInterface(port.kind))
+      EmitDummyStreamRW(p.param, port, out, /*qdma=*/false);
+    else
+      EmitDummyRead(
+          port.name, out,
+          p.param->getType().getNonReferenceType().isConstQualified());
+  } else if (IsStreamInterface(port.kind)) {
     EmitStreamPort(p, lvl, out);
   } else if (lvl != Lvl::kLower) {
     // Scalars and memory addresses share the shell's control interface.
@@ -143,7 +151,7 @@ void XilinxBackend::EmitPortPreamble(const PortContext& p,
   }
 }
 
-std::string XilinxBackend::GenerateMover(const Mover& mover) const {
+std::string Backend::GenerateMover(const Mover& mover) const {
   CodeSink sink;
   std::vector<std::string> params, args;
   for (const auto& port : mover.task.ports) {
@@ -263,10 +271,10 @@ void EmitRingControls(const std::vector<PortContext>& ports, CodeSink& sink) {
 
 }  // namespace
 
-void XilinxBackend::RewriteSignature(const TaskDecl& task, bool is_top,
-                                     EditSink& edits) const {
+void Backend::RewriteSignature(const TaskDecl& task, bool is_top,
+                               EditSink& edits) const {
   const Lvl lvl = LvlOf(task.level, is_top, is_vitis_);
-  if (lvl == Lvl::kLower) return;  // lower-level signatures are unchanged
+  if (target_ != SynthTarget::HLS || lvl == Lvl::kLower) return;
 
   // Middle/top: replace mmap parameters with 64-bit base addresses, on every
   // declaration of the function (the forward declaration and the definition),
@@ -281,21 +289,24 @@ void XilinxBackend::RewriteSignature(const TaskDecl& task, bool is_top,
   }
 }
 
-bool XilinxBackend::RewriteTaskFunc(const TaskDecl& task, bool is_top,
-                                    EditSink& edits) const {
+bool Backend::RewriteTaskFunc(const TaskDecl& task, bool is_top,
+                              EditSink& edits) const {
   const auto* func = task.def;
-  if (!func->isThisDeclarationADefinition()) return false;
+  if (!func->isThisDeclarationADefinition() || !func->hasBody()) return false;
+  if (target_ == SynthTarget::Aie) {
+    RewriteAieTask(task, edits);
+    return true;
+  }
   const Lvl lvl = LvlOf(task.level, is_top, is_vitis_);
+  const bool keep = target_ == SynthTarget::HLS && lvl == Lvl::kLower;
   CodeSink sink;
   const auto ports = ProjectPorts(task, is_top);
-  if (lvl != Lvl::kLower) EmitShellPragmas(task, ports, sink);
-  EmitPortPreambles(ports, sink);
+  EmitPreamble(task, ports, /*separate=*/true, sink);
   const auto* body = func->getBody();
-  if (lvl == Lvl::kLower) {
+  if (keep) {
     edits.InsertTextAfterToken(body->getBeginLoc(), "\n" + sink.Str());
   } else {
-    // An upper task keeps only its interface. The Vitis kernel also
-    // exposes the ring counters and return control to the host.
+    // Upper tasks and black boxes keep only the interface.
     if (lvl == Lvl::kTop) EmitRingControls(ports, sink);
     std::string shell = "{\n" + sink.Str();
     if (lvl == Lvl::kTop)
@@ -304,18 +315,23 @@ bool XilinxBackend::RewriteTaskFunc(const TaskDecl& task, bool is_top,
     edits.ReplaceText(body->getSourceRange(), shell + "}\n");
     if (lvl == Lvl::kTop) WrapExternC(func, edits);
   }
-  RemoveInline(func, edits);
-  return lvl == Lvl::kLower;
+  if (target_ == SynthTarget::HLS) RemoveInline(func, edits);
+  return keep;
 }
 
-void XilinxBackend::RewritePlKernel(const TaskDecl& top,
-                                    EditSink& edits) const {
+void Backend::RewritePlKernel(const TaskDecl& top, EditSink& edits) const {
   RewriteDeclSignature(top, Lvl::kTop, top.def, edits);
   RewriteTaskFunc(top, /*is_top=*/true, edits);
 }
 
-bool XilinxBackend::RewriteHelperFunc(const clang::FunctionDecl* func,
-                                      EditSink& edits) const {
+bool Backend::RewriteHelperFunc(const clang::FunctionDecl* func,
+                                EditSink& edits) const {
+  if (target_ == SynthTarget::Aie) return true;
+  if (target_ == SynthTarget::Ignore) {
+    if (func->hasBody())
+      edits.ReplaceText(func->getBody()->getSourceRange(), "{}\n");
+    return false;
+  }
   if (!func->isThisDeclarationADefinition()) return false;
   // The C++ inline keyword is the portable inlining control: `inline` means
   // always inline, no keyword means never inline. Emit the vendor pragma AND
@@ -459,11 +475,8 @@ std::string FormatDeclPragma(const clang::Attr& attr, const std::string& name) {
   return {};
 }
 
-}  // namespace
-
-void XilinxBackend::EmitShellPragmas(const TaskDecl& task,
-                                     const std::vector<PortContext>& ports,
-                                     CodeSink& out) const {
+void EmitShellPragmas(const TaskDecl& task,
+                      const std::vector<PortContext>& ports, CodeSink& out) {
   for (const auto& port : ports) {
     for (const auto* attr : port.param->attrs()) {
       for (const auto& control : port.controls) {
@@ -477,16 +490,30 @@ void XilinxBackend::EmitShellPragmas(const TaskDecl& task,
   if (!out.Lines().empty()) out.Line("");
 }
 
-void XilinxBackend::LowerRegionAttr(const clang::Attr& attr,
-                                    const clang::Stmt& body, PragmaRegion,
-                                    EditSink& edits) const {
+}  // namespace
+
+void Backend::EmitPreamble(const TaskDecl& task,
+                           const std::vector<PortContext>& ports, bool separate,
+                           CodeSink& out) const {
+  if (target_ == SynthTarget::HLS && task.level == TaskLevel::kUpper)
+    EmitShellPragmas(task, ports, out);
+  for (const auto& port : ports) {
+    EmitPortPreamble(port, out);
+    if (separate) out.Line("");
+  }
+}
+
+void Backend::LowerRegionAttr(const clang::Attr& attr, const clang::Stmt& body,
+                              PragmaRegion region, EditSink& edits) const {
+  if (target_ == SynthTarget::Aie)
+    return LowerAieRegion(attr, body, region, edits);
   const std::string pragma = FormatRegionPragma(attr, edits);
   if (!pragma.empty()) AddPragmaToBody(edits, &body, pragma);
 }
 
 // A shared declaration can introduce several independent FIFOs.
-void XilinxBackend::LowerDecl(const clang::DeclStmt& decl,
-                              EditSink& edits) const {
+void Backend::LowerDecl(const clang::DeclStmt& decl, EditSink& edits) const {
+  if (target_ != SynthTarget::HLS) return;
   for (const auto* d : decl.decls()) {
     const auto* var = llvm::dyn_cast<clang::VarDecl>(d);
     if (!var || ClassifyTapaType(var->getType()) != TapaKind::kStream) continue;
@@ -497,10 +524,9 @@ void XilinxBackend::LowerDecl(const clang::DeclStmt& decl,
   }
 }
 
-void XilinxBackend::LowerVarAttr(const clang::Attr& attr,
-                                 const clang::VarDecl& var,
-                                 const clang::Stmt& site,
-                                 EditSink& edits) const {
+void Backend::LowerVarAttr(const clang::Attr& attr, const clang::VarDecl& var,
+                           const clang::Stmt& site, EditSink& edits) const {
+  if (target_ == SynthTarget::Aie) return LowerAieVar(attr, edits);
   auto pragma = FormatDeclPragma(attr, var.getNameAsString());
   if (llvm::isa<clang::DeclStmt>(site)) {
     // Region attributes before a declaration attach to its variables.

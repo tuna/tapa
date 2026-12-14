@@ -203,7 +203,9 @@ which parameter each expanded port came from. Discovery resolves each
 function to a task once for hierarchy analysis and instance binding.
 
 The merged graph selects the backend guards for helpers and shared
-template bodies once. Each translation unit binds the visible
+template bodies once. Each variant uses the task's synthesis target
+and the enclosing flow to select its signature, interface shell and
+pragma rules. Each translation unit binds the visible
 signatures to its own Clang declarations and emits a template wrapper
 only where the selected invoker is defined. The rewrite pass checks
 the selected calls in every visible definition. The owner pairs each
