@@ -21,20 +21,17 @@ use crate::rtl_state::MMapConnection;
 
 /// One slot per compact protocol pin, in emission order, including
 /// missing declarations. A longer bundle name cannot fill a shorter one's slot.
-pub(crate) type DeclaredAxi<'a> = Vec<(&'static AxiPort, Option<&'a Port>)>;
-
-pub(crate) fn declared_axi<'a>(
-    module: &crate::state::ModulePorts<'a>,
+pub(crate) fn declared_axi<'m, 'a>(
+    module: &'m crate::state::ModulePorts<'a>,
     prefix: &str,
-) -> DeclaredAxi<'a> {
+) -> impl Iterator<Item = (&'static AxiPort, Option<&'a Port>)> + 'm {
     let mut name = prefix.to_owned();
-    m_axi_compact_ports()
-        .map(|entry| {
-            name.truncate(prefix.len());
-            name.push_str(entry.suffix);
-            (entry, module.bus_pin(&name))
-        })
-        .collect()
+    let len = prefix.len();
+    m_axi_compact_ports().map(move |entry| {
+        name.truncate(len);
+        name.push_str(entry.suffix);
+        (entry, module.bus_pin(&name))
+    })
 }
 
 /// Merge one RDATA or WDATA declaration into its physical bus width.

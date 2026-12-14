@@ -9,7 +9,6 @@ use tapa_ir::task::TaskLevel;
 use tapa_ir::{ArgCategory, AxiChannel, AxiChannelWidths, AxiEndpoint};
 use tapa_protocol::{AxiWidth, AXI_ADDR_WIDTH, AXI_ID_WIDTH};
 use tapa_rtl::port::Direction;
-use tapa_rtl::VerilogModule;
 
 use crate::error::CodegenError;
 use crate::passes::async_mmap::{Bridge, EnabledAxiDirections, MmapPins};
@@ -86,32 +85,28 @@ impl crate::state::Interfaces<'_> {
         })?;
         let data_width = connection.bus_width;
         let child_port = tapa_ir::port::sanitize_array_name(&slave.port);
-        let prefix = crate::m_axi::wire_prefix(&slave.port);
-        let direct = match MmapPins::resolve(Some(ports), &child_port, slave.category) {
-            MmapPins::Direct(_) => Some(crate::m_axi::declared_axi(ports, &prefix)),
-            MmapPins::Partial(pins) => Some(pins),
-            MmapPins::Fifo => None,
-        };
-        let (id_width, enabled, bridge_instance) = if let Some(pins) = direct {
-            (
-                validate_compact_m_axi_ports(ports.module, interface, &prefix, data_width, pins)?,
+        let pins = MmapPins::resolve(Some(ports), &child_port, slave.category);
+        let (id_width, enabled, bridge_instance) = match pins {
+            MmapPins::Direct(_) | MmapPins::Partial(_) => (
+                validate_compact_m_axi_ports(ports, interface, &slave.port, data_width)?,
                 EnabledAxiDirections {
                     read: true,
                     write: true,
                 },
                 None,
-            )
-        } else {
-            let bridge = Bridge::from_fifo(ports, &child_port, data_width)
-                .ok_or_else(|| invalid(&format!(
-                    "has async mmap child `{}.{}` with neither FIFO-style async ports nor a compact M-AXI interface",
-                    slave.task, slave.port
-                )))?;
-            (
-                AXI_ID_WIDTH,
-                bridge.enabled,
-                Some(tapa_ir::async_mmap_bridge_instance_name(top_port)),
-            )
+            ),
+            MmapPins::Fifo => {
+                let bridge = Bridge::from_fifo(ports, &child_port, data_width)
+                    .ok_or_else(|| invalid(&format!(
+                        "has async mmap child `{}.{}` with neither FIFO-style async ports nor a compact M-AXI interface",
+                        slave.task, slave.port
+                    )))?;
+                (
+                    AXI_ID_WIDTH,
+                    bridge.enabled,
+                    Some(tapa_ir::async_mmap_bridge_instance_name(top_port)),
+                )
+            }
         };
 
         let width = |channel: AxiChannel| {
@@ -224,16 +219,17 @@ fn invalid_direct_mmap(interface: &str, reason: &str) -> CodegenError {
 }
 
 fn validate_compact_m_axi_ports(
-    module: &VerilogModule,
+    ports: &crate::state::ModulePorts<'_>,
     interface: &str,
-    prefix: &str,
+    port: &str,
     data_width: u32,
-    declared: crate::m_axi::DeclaredAxi<'_>,
 ) -> Result<u32, CodegenError> {
     let invalid = |reason: String| invalid_direct_mmap(interface, &reason);
+    let prefix = crate::m_axi::wire_prefix(port);
+    let module = ports.module;
     let child = &module.name;
     let mut id_width = None;
-    for (entry, port) in declared {
+    for (entry, port) in crate::m_axi::declared_axi(ports, &prefix) {
         let suffix = entry.suffix;
         let port = port.ok_or_else(|| {
             invalid(format!(
@@ -284,6 +280,7 @@ fn validate_compact_m_axi_ports(
 mod tests {
     use super::*;
     use tapa_protocol::{m_axi_compact_ports, PortDir};
+    use tapa_rtl::VerilogModule;
 
     fn direct_mmap_program(
         instance_name: Option<&str>,

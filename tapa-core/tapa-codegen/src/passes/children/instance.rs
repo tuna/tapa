@@ -256,12 +256,7 @@ impl ChildMmap<'_> {
                 port_args.push(PortArg::signal(offset, offset_sig));
                 port_args.extend(m_axi_compact_ports().map(signal));
             }
-            MmapPins::Partial(pins) => {
-                port_args.extend(
-                    pins.into_iter()
-                        .filter_map(|(entry, pin)| pin.map(|_| signal(entry))),
-                );
-            }
+            MmapPins::Partial(pins) => port_args.extend(pins.into_iter().map(signal)),
             MmapPins::Fifo => {
                 let Some(module) = child.ports else {
                     return Ok(());

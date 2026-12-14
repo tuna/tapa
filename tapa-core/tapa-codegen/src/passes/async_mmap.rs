@@ -92,17 +92,17 @@ pub fn bridge_base_from_m_axi_prefix(prefix: &str) -> &str {
 
 /// Floorplanning and child wiring must agree on which interface owns the
 /// bus, even if synthesis retains FIFO pins alongside a direct interface.
-pub enum MmapPins<'a> {
+pub enum MmapPins {
     /// The offset selects a full compact bundle.
     Direct(String),
     /// An async child without an offset connects only declared AXI pins.
-    Partial(super::m_axi::DeclaredAxi<'a>),
+    Partial(Vec<&'static tapa_protocol::AxiPort>),
     Fifo,
 }
 
-impl<'a> MmapPins<'a> {
+impl MmapPins {
     pub(crate) fn resolve(
-        child: Option<&ModulePorts<'a>>,
+        child: Option<&ModulePorts<'_>>,
         port: &str,
         category: ArgCategory,
     ) -> Self {
@@ -116,10 +116,12 @@ impl<'a> MmapPins<'a> {
         if category == ArgCategory::Mmap {
             return Self::Direct(alias().map_or(fallback, str::to_owned));
         }
-        let pins = child
-            .map(|child| super::m_axi::declared_axi(child, &format!("{M_AXI_PREFIX}{port}")))
-            .unwrap_or_default();
-        if pins.iter().all(|(_, pin)| pin.is_none()) {
+        let pins: Vec<_> = child
+            .into_iter()
+            .flat_map(|child| super::m_axi::declared_axi(child, &format!("{M_AXI_PREFIX}{port}")))
+            .filter_map(|(entry, pin)| pin.map(|_| entry))
+            .collect();
+        if pins.is_empty() {
             Self::Fifo
         } else {
             alias().map_or(Self::Partial(pins), |name| Self::Direct(name.to_owned()))
