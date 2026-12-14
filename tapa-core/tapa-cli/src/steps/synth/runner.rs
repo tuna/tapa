@@ -232,23 +232,19 @@ fn build_aie(
     partition: &tapa_ir::AiePartition,
     clock_period: ClockPeriod,
 ) -> Result<AieSection> {
-    use crate::aie::{device, dir, prepare, GraphBuild};
-    let (job, _) = prepare(
-        &ctx.work_dir,
-        graph,
-        partition,
-        &crate::aie::kernel_args(kernel)?,
-        GraphBuild {
-            dir: dir(&ctx.work_dir, "hw"),
-            target: tapa_xilinx::tools::aie::AieTarget::Hw,
-            device: device(args.platform.as_deref(), args.part_num.as_deref())?,
-            pl_freq_mhz: Some(1000.0 / clock_period.nanoseconds()),
-            pl_control: tapa_xilinx::tools::aie::pl_control::required(
-                args.platform.as_deref().unwrap_or_default(),
-            ),
-            sim: None,
-        },
-    )?;
+    use crate::aie::{device, dir, kernel_args, prepare};
+    use tapa_xilinx::tools::aie::{pl_control, AieCompileJob, AieTarget};
+
+    let ports = kernel_args(kernel)?;
+    let platform = args.platform.as_deref();
+    let mut job = AieCompileJob::builder()
+        .graph_dir(dir(&ctx.work_dir, "hw"))
+        .target(AieTarget::Hw)
+        .device(device(platform, args.part_num.as_deref())?)
+        .pl_freq_mhz(Some(1000.0 / clock_period.nanoseconds()))
+        .pl_control(platform.is_some_and(pl_control::required))
+        .build();
+    prepare(&ctx.work_dir, graph, partition, &ports, &mut job, None)?;
     log::info!(
         "compiling {} AI Engine kernel(s) into {}",
         partition.kernels.len(),

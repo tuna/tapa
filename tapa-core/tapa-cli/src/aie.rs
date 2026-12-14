@@ -13,7 +13,7 @@ use camino::{Utf8Path, Utf8PathBuf};
 use tapa_ir::aie::package::{HostStream, ScalarArg, TopArguments};
 use tapa_ir::{AiePartition, AieStreamKind, Graph, TopFrames};
 use tapa_xilinx::tools::aie::graph::{render_graph, GraphOptions, KernelSource, SimMain};
-use tapa_xilinx::tools::aie::{AieCompileJob, AieDevice, AieTarget};
+use tapa_xilinx::tools::aie::{AieCompileJob, AieDevice};
 
 use crate::error::{CliError, Result};
 use crate::tapacc::discover::{find_resource, Resource};
@@ -136,35 +136,18 @@ fn indexed_ports(ports: &[tapa_ir::Port]) -> Result<Vec<(u32, &tapa_ir::Port)>> 
     Ok(args)
 }
 
-/// One graph build: where, for which target and device, at which PL clock,
-/// and with which simulator entry point.
-pub struct GraphBuild {
-    pub dir: Utf8PathBuf,
-    pub target: AieTarget,
-    pub device: AieDevice,
-    pub pl_freq_mhz: Option<f64>,
-    pub pl_control: bool,
-    pub sim: Option<SimMain>,
-}
-
-/// Writes the graph sources of `partition` into the build directory (wiped
-/// first) and returns the compile job and its simulator parameter bindings.
+/// Render the graph with the same settings the compiler will use and
+/// populate its include paths and definitions. Return the parameter
+/// bindings for a simulator entry point.
 pub fn prepare(
     work_dir: &Path,
     graph: &Graph,
     partition: &AiePartition,
     args: &[(u32, &tapa_ir::Port)],
-    build: GraphBuild,
-) -> Result<(AieCompileJob, Vec<ScalarArg>)> {
-    let GraphBuild {
-        dir,
-        target,
-        device,
-        pl_freq_mhz,
-        pl_control,
-        sim,
-    } = build;
-    let dir = dir.as_path();
+    job: &mut AieCompileJob,
+    sim: Option<SimMain>,
+) -> Result<Vec<ScalarArg>> {
+    let dir = &job.graph_dir;
     let tree = crate::util::utf8(work_dir.join(crate::tapacc::REWRITTEN_DIR));
     let options = GraphOptions {
         sources: kernel_sources(&tree, graph, partition)?,
@@ -173,8 +156,8 @@ pub fn prepare(
             .filter(|(_, port)| port.cat.is_scalar())
             .map(|(index, port)| (port.name.clone(), *index))
             .collect(),
-        plio_mhz: pl_freq_mhz,
-        pl_control,
+        plio_mhz: job.pl_freq_mhz,
+        pl_control: job.pl_control,
         sim,
     };
     let sources = render_graph(partition, &options)?;
@@ -192,51 +175,41 @@ pub fn prepare(
 
     // Kernels compile the rewritten tree with the AI Engine target of
     // `tapa.h`; the user's include paths and definitions carry over.
-    let mut include_dirs = vec![tree.clone()];
-    let mut seen = std::collections::BTreeSet::new();
-    for task in graph.tasks.values() {
-        for include in &task.include_dirs {
-            if !include.is_empty() && seen.insert(include.clone()) {
-                include_dirs.push(tree.join(include));
-            }
+    job.include_dirs.push(tree.clone());
+    let mut seen = BTreeSet::new();
+    for include in graph.tasks.values().flat_map(|task| &task.include_dirs) {
+        if !include.is_empty() && seen.insert(include) {
+            job.include_dirs.push(tree.join(include));
         }
     }
-    let mut defines = vec![
+    job.defines.extend([
         "TAPA_TARGET_DEVICE_".to_string(),
         "TAPA_TARGET_AIE_".to_string(),
-    ];
-    let mut flags = graph.cflags.iter();
+    ]);
+    let mut flags = graph.cflags.iter().map(String::as_str);
     while let Some(flag) = flags.next() {
-        for (prefix, out) in [("-I", true), ("-isystem", true), ("-D", false)] {
+        for (prefix, is_include) in [("-I", true), ("-isystem", true), ("-D", false)] {
             let Some(rest) = flag.strip_prefix(prefix) else {
                 continue;
             };
             let value = if rest.is_empty() {
-                flags.next().cloned().unwrap_or_default()
+                flags.next().unwrap_or_default()
             } else {
-                rest.to_string()
+                rest
             };
-            if out {
-                include_dirs.push(crate::util::utf8(std::path::absolute(&value)?));
+            if is_include {
+                job.include_dirs
+                    .push(crate::util::utf8(std::path::absolute(value)?));
             } else {
-                defines.push(value);
+                job.defines.push(value.to_owned());
             }
             break;
         }
     }
     if let Ok(lib) = find_resource(Resource::TapaLibInclude) {
-        include_dirs.push(crate::util::utf8(lib));
+        job.include_dirs.push(crate::util::utf8(lib));
     }
-    let job = AieCompileJob::builder()
-        .graph_dir(dir.to_path_buf())
-        .target(target)
-        .device(device)
-        .include_dirs(include_dirs)
-        .defines(defines)
-        .pl_freq_mhz(pl_freq_mhz)
-        .pl_control(pl_control)
-        .build();
-    Ok((job, sources.runtime_parameters))
+    Ok(sources.runtime_parameters)
 }
 
 /// `<work_dir>/aie/<name>`.

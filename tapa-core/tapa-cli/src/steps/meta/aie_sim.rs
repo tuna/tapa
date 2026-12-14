@@ -13,9 +13,9 @@ use std::path::Path;
 use tapa_ir::aie::package::{AieSimulation, Manifest, MANIFEST};
 use tapa_ir::{AiePartition, ClockPeriod, Graph};
 use tapa_xilinx::tools::aie::graph::SimMain;
-use tapa_xilinx::tools::aie::{AieDevice, AieTarget};
+use tapa_xilinx::tools::aie::{AieCompileJob, AieDevice, AieTarget};
 
-use crate::aie::{device, host_streams, kernel_args, prepare, GraphBuild};
+use crate::aie::{device, host_streams, kernel_args, prepare};
 use crate::context::CliContext;
 use crate::error::{CliError, Result};
 use crate::steps::synth::platform_info;
@@ -69,12 +69,16 @@ pub fn package(
     let args = kernel_args(projected.as_ref().unwrap_or(graph))?;
     let (plios, gmios) = host_streams(&partition, &args)?;
     let host_tasks = partition.host_tasks(graph)?;
-    let (job, runtime_parameters) = prepare(
+    let mut job = simulator_graph_build(sim, &output, device, synth.clock_period);
+    let runtime_parameters = prepare(
         &ctx.work_dir,
         graph,
         &partition,
         &args,
-        simulator_graph_build(sim, &output, device, synth.clock_period),
+        &mut job,
+        Some(SimMain {
+            cycles: RUN_FOREVER_CYCLES,
+        }),
     )?;
     std::fs::write(output.join(BUILD_MARKER), b"")?;
     ctx.with_tool_runner(|runner| -> Result<()> {
@@ -105,20 +109,16 @@ fn simulator_graph_build(
     output: &Path,
     device: AieDevice,
     clock_period: Option<ClockPeriod>,
-) -> GraphBuild {
-    GraphBuild {
-        dir: crate::util::utf8(output),
-        target: match sim {
+) -> AieCompileJob {
+    AieCompileJob::builder()
+        .graph_dir(crate::util::utf8(output))
+        .target(match sim {
             AieSim::X86sim => AieTarget::X86sim,
             AieSim::Aiesim => AieTarget::Hw,
-        },
-        device,
-        pl_freq_mhz: clock_period.map(|period| 1000.0 / period.nanoseconds()),
-        pl_control: false,
-        sim: Some(SimMain {
-            cycles: RUN_FOREVER_CYCLES,
-        }),
-    }
+        })
+        .device(device)
+        .pl_freq_mhz(clock_period.map(|period| 1000.0 / period.nanoseconds()))
+        .build()
 }
 
 /// The build wipes its directory, so it may only replace what a build wrote:
