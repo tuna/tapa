@@ -47,6 +47,30 @@ pub struct PackArgs {
     pub custom_rtl: Vec<PathBuf>,
 }
 
+impl PackArgs {
+    /// Default to `work.<ext>` in the caller's current directory. Preserve
+    /// existing suffixes when appending a missing package extension.
+    fn output_path(&self, ext: &str) -> PathBuf {
+        let mut path = self.output.clone().unwrap_or_else(|| PathBuf::from("work"));
+        if path.extension().is_none_or(|suffix| suffix != ext) {
+            path.as_mut_os_string().push(".");
+            path.as_mut_os_string().push(ext);
+        }
+        path
+    }
+}
+
+pub(super) fn require_extension(path: &Path, expected: &str, label: &str) -> Result<()> {
+    if path.extension().and_then(std::ffi::OsStr::to_str) == Some(expected) {
+        Ok(())
+    } else {
+        Err(CliError::InvalidArg(format!(
+            "{label} `{}` must use the `.{expected}` extension",
+            path.display()
+        )))
+    }
+}
+
 /// Package a previously synthesized work directory.
 pub fn run(args: &PackArgs, ctx: &CliContext) -> Result<()> {
     package(args, ctx, work_io::load(&ctx.work_dir)?)
@@ -209,7 +233,7 @@ fn pack_hls_zip(args: &PackArgs, ctx: &CliContext, state: WorkState) -> Result<(
         });
     }
     apply_pack_overlays(args, ctx, &rtl_dir)?;
-    let output_path = enforce_zip_suffix(args.output.as_ref());
+    let output_path = args.output_path("zip");
     let rtl_dir = fs_err::canonicalize(rtl_dir)?;
     write_zip(&output_path, |z, destination| {
         add_dir_to_zip(z, &rtl_dir, "rtl", destination)?;
@@ -236,31 +260,6 @@ fn redact_rpt(bytes: &[u8]) -> Vec<u8> {
         Ok(text) => tapa_xilinx::normalize_hls_report_text(text).into_bytes(),
         Err(_) => bytes.to_vec(),
     }
-}
-
-/// Return `<default>` in the caller's CWD when `output` is absent;
-/// otherwise append `.{ext}`
-/// unless the path already carries it. Used for both `--output` shapes
-/// (`.zip` for HLS pack, `.xo` for Vitis pack).
-fn enforce_path_suffix(output: Option<&PathBuf>, ext: &str, default: &str) -> PathBuf {
-    match output {
-        None => PathBuf::from(default),
-        Some(p) if p.extension().and_then(|s| s.to_str()) == Some(ext) => p.clone(),
-        Some(p) => {
-            let mut s = p.as_os_str().to_owned();
-            s.push(".");
-            s.push(ext);
-            PathBuf::from(s)
-        }
-    }
-}
-
-fn enforce_zip_suffix(output: Option<&PathBuf>) -> PathBuf {
-    enforce_path_suffix(output, "zip", "work.zip")
-}
-
-fn enforce_xo_suffix(output: Option<&PathBuf>) -> PathBuf {
-    enforce_path_suffix(output, "xo", "work.xo")
 }
 
 #[cfg(test)]
@@ -328,29 +327,15 @@ mod tests {
     }
 
     #[test]
-    fn enforce_path_suffix_appends_only_when_missing() {
-        // A bare default (`work.zip` / `work.xo`) resolves against the
-        // caller's CWD, not <work_dir>. The two wrappers differ only in
-        // the extension and default they pass through.
-        let cases: [(Option<&str>, &str, &str, &str); 6] = [
-            (None, "xo", "work.xo", "work.xo"),
-            (Some("artifact"), "xo", "work.xo", "artifact.xo"),
-            (Some("ok.xo"), "xo", "work.xo", "ok.xo"),
-            (None, "zip", "work.zip", "work.zip"),
-            (Some("artifact"), "zip", "work.zip", "artifact.zip"),
-            (Some("ok.zip"), "zip", "work.zip", "ok.zip"),
-        ];
-        for (output, ext, default, expected) in cases {
-            assert_eq!(
-                enforce_path_suffix(output.map(PathBuf::from).as_ref(), ext, default),
-                PathBuf::from(expected),
-            );
-        }
-        for (wrapped, output) in [
-            (enforce_xo_suffix(None), PathBuf::from("work.xo")),
-            (enforce_zip_suffix(None), PathBuf::from("work.zip")),
-        ] {
-            assert_eq!(wrapped, output);
+    fn package_output_appends_only_a_missing_suffix() {
+        for ext in ["xo", "zip"] {
+            let path = |name: &str| parse_pack(&["-o", name]).output_path(ext);
+            let expected = |stem: &str| PathBuf::from(format!("{stem}.{ext}"));
+            assert_eq!(parse_pack(&[]).output_path(ext), expected("work"));
+            assert_eq!(path("artifact"), expected("artifact"));
+            assert_eq!(path(&format!("ok.{ext}")), expected("ok"));
+            assert_eq!(path("dir/top.rtl"), expected("dir/top.rtl"));
+            assert_eq!(path("top."), expected("top."));
         }
     }
 

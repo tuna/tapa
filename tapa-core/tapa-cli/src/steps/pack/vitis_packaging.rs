@@ -25,7 +25,7 @@ use crate::error::{CliError, Result};
 use crate::state::work::FlowSettings;
 
 use super::kernel_xml_ports::{build_kernel_xml_ports, m_axi_param_block, ring_register_ports};
-use super::{enforce_xo_suffix, enforce_zip_suffix, PackArgs};
+use super::PackArgs;
 
 pub(super) fn pack_vitis(args: &PackArgs, ctx: &CliContext, state: &WorkState) -> Result<()> {
     let (partition, projected) = crate::aie::split(state)?;
@@ -51,7 +51,7 @@ pub(super) fn pack_vitis(args: &PackArgs, ctx: &CliContext, state: &WorkState) -
 
     super::apply_pack_overlays(args, ctx, &hdl_dir)?;
 
-    let xo = enforce_xo_suffix(args.output.as_ref());
+    let xo = args.output_path("xo");
     ctx.with_tool_runner(|runner| {
         let kernel = projected.as_ref().unwrap_or(&state.graph);
         package_prepared_vitis_rtl(runner, &state.flow, kernel, &hdl_dir, &xo, Some(work))?;
@@ -75,7 +75,7 @@ fn pack_aie_zip(
             path: libadf.into(),
         });
     }
-    let output = enforce_zip_suffix(args.output.as_ref());
+    let output = args.output_path("zip");
     let arguments = crate::aie::arguments_json(&state.graph, partition)?;
     super::write_zip(&output, |zip, _| {
         super::add_state_entry(zip, state)?;
@@ -109,7 +109,7 @@ pub(super) fn pack_slash(args: &PackArgs, ctx: &CliContext, state: WorkState) ->
     validate_slash_top(&state)?;
     let hdl_dir = ctx.work_dir.join("rtl");
     super::apply_pack_overlays(args, ctx, &hdl_dir)?;
-    let output_path = enforce_zip_suffix(args.output.as_ref());
+    let output_path = args.output_path("zip");
     ctx.with_tool_runner(|runner| {
         package_prepared_slash_zip(runner, state, &hdl_dir, &output_path, &ctx.work_dir)
     })?;
@@ -142,12 +142,7 @@ pub fn package_prepared_slash_zip(
             path: report_yaml,
         });
     }
-    if zip_path.extension().and_then(std::ffi::OsStr::to_str) != Some("zip") {
-        return Err(CliError::InvalidArg(format!(
-            "SLASH package output `{}` must use the `.zip` extension",
-            zip_path.display()
-        )));
-    }
+    super::require_extension(zip_path, "zip", "SLASH package output")?;
 
     let staging = tempfile::tempdir()?;
     let ip_dir = staging.path().join("impl/ip");

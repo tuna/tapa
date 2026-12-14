@@ -1,6 +1,7 @@
 //! Hardware or simulation linking of a packaged TAPA kernel: an `.xo`, or
 //! the `.zip` of a top on the AI Engine, for Vitis; a `.zip` for SLASH.
 
+use super::pack::require_extension;
 use crate::context::CliContext;
 use crate::error::{CliError, Result};
 use clap::Parser;
@@ -394,17 +395,6 @@ pub(crate) fn slash_platform(state: &WorkState) -> Result<&'static tapa_xilinx::
         )));
     }
     Ok(platform)
-}
-
-fn require_extension(path: &Path, expected: &str, label: &str) -> Result<()> {
-    if path.extension().and_then(std::ffi::OsStr::to_str) == Some(expected) {
-        Ok(())
-    } else {
-        Err(CliError::InvalidArg(format!(
-            "{label} `{}` must use the `.{expected}` extension",
-            path.display()
-        )))
-    }
 }
 
 /// Read the plan and any AI Engine inputs from the same package. Stage
