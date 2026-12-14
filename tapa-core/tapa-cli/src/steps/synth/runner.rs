@@ -7,7 +7,7 @@
 //! recursive Verilog-file walker feeding codegen lives in `hls_run`.
 
 use tapa_ir::{ClockPeriod, Graph, Task, WorkState};
-use tapa_xilinx::{CsynthReport, ToolRunner};
+use tapa_xilinx::{CsynthReport, DeviceInfo, ToolRunner};
 
 use crate::context::CliContext;
 use crate::error::{CliError, Result};
@@ -98,18 +98,16 @@ pub(super) fn run_native(
         return Ok(state);
     }
     let has_pl = partition.is_none() || projected.is_some();
-    let kernel = projected.as_mut().unwrap_or(&mut state.graph);
     if has_pl {
-        build_pl(
-            args,
-            ctx,
-            runner,
-            kernel,
-            device.part_num,
-            clock_period,
-            state.flow.flatten_hierarchy,
-        )?;
+        let flatten = state.flow.flatten_hierarchy;
+        let build = |kernel| build_pl(args, ctx, runner, kernel, device, flatten);
+        if let Some(kernel) = projected {
+            projected = Some(build(kernel)?);
+        } else {
+            state.graph = build(state.graph)?;
+        }
     }
+    let kernel = projected.as_ref().unwrap_or(&state.graph);
     report(kernel)?;
     if has_pl {
         write_templates_info(&ctx.work_dir, kernel)?;
@@ -167,16 +165,15 @@ fn build_pl(
     args: &SynthArgs,
     ctx: &CliContext,
     runner: &dyn ToolRunner,
-    pl_graph: &mut Graph,
-    part_num: String,
-    clock_period: ClockPeriod,
+    mut pl_graph: Graph,
+    device: DeviceInfo,
     flatten_hierarchy: bool,
-) -> Result<()> {
-    let sources = stage_hls_sources(&ctx.work_dir, pl_graph)?;
+) -> Result<Graph> {
+    let sources = stage_hls_sources(&ctx.work_dir, &pl_graph)?;
 
     let opts = HlsRunOptions {
-        part_num,
-        clock_period,
+        part_num: device.part_num,
+        clock_period: device.clock_period,
         other_configs: args.other_hls_configs.clone(),
         cflags: build_hls_cflags(ctx.remote_config.is_some()),
         reuse: if args.hls_fixtures {
@@ -191,7 +188,7 @@ fn build_pl(
         jobs: args.jobs,
         keep_work_dir: args.keep_hls_work_dir,
     };
-    let hls_results = run_hls_for_tasks(runner, &ctx.work_dir, pl_graph, &sources, &opts)?;
+    let hls_results = run_hls_for_tasks(runner, &ctx.work_dir, &pl_graph, &sources, &opts)?;
 
     let mut hdl_inputs: TaskHdlInputs = TaskHdlInputs::new();
     for (task_name, out) in hls_results {
@@ -201,10 +198,11 @@ fn build_pl(
         hdl_inputs.insert(task_name, out.verilog_files);
     }
     let projection = flatten_hierarchy
-        .then(|| tapa_ir::transforms::flatten_with_origins(pl_graph))
+        .then(|| tapa_ir::transforms::flatten_with_origins(&pl_graph))
         .transpose()
         .map_err(|error| CliError::Codegen(format!("cannot flatten the task graph: {error}")))?;
-    generate_rtl_tree(&ctx.work_dir, pl_graph, &hdl_inputs, projection.as_ref())?;
+    let (mut design, emission) =
+        generate_rtl_tree(&ctx.work_dir, pl_graph, &hdl_inputs, projection)?;
 
     // Per-task OOC Vivado synth → hierarchical utilization → `total_area`.
     // When disabled (the default), the report derives effective totals
@@ -212,15 +210,15 @@ fn build_pl(
     if args.enable_synth_util {
         emit_post_synth_util(
             &ctx.work_dir,
-            pl_graph,
+            &mut design,
             &opts.part_num,
             args.jobs,
             runner,
             &sources,
-            projection.as_ref().map(|projection| &projection.flat),
+            emission.as_ref(),
         )?;
     }
-    Ok(())
+    Ok(design)
 }
 
 /// Compile the AI Engine partition for hardware into

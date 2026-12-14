@@ -4,7 +4,7 @@
 
 use std::collections::BTreeMap;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use tapa_codegen::generate_rtl;
 use tapa_codegen::rtl_state::TopologyWithRtl;
@@ -71,11 +71,10 @@ pub fn prepare_rtl_state(
 pub struct StagedRtl<'a> {
     work_dir: &'a Path,
     staged: tempfile::TempDir,
-    written: Vec<PathBuf>,
 }
 
 impl StagedRtl<'_> {
-    pub fn publish(self) -> Result<Vec<PathBuf>> {
+    pub fn publish(self) -> Result<()> {
         for directory in ["rtl", "template"] {
             let destination = self.work_dir.join(directory);
             if destination.exists() {
@@ -86,7 +85,7 @@ impl StagedRtl<'_> {
                 fs::rename(source, destination)?;
             }
         }
-        Ok(self.written)
+        Ok(())
     }
 }
 
@@ -108,14 +107,12 @@ pub fn stage_rtl_tree<'a>(
         ))
     })?;
 
-    let mut written = Vec::new();
     for (relative, content) in manifest.files() {
         let path = staged.path().join(relative);
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent)?;
         }
         fs::write(&path, content)?;
-        written.push(work_dir.join(relative));
     }
     // HLS can emit the same helper for several tasks. Only the exact
     // upper module used for instrumentation may differ from its replacement.
@@ -147,21 +144,23 @@ pub fn stage_rtl_tree<'a>(
             }
         }
     }
-    Ok(StagedRtl {
-        work_dir,
-        staged,
-        written,
-    })
+    Ok(StagedRtl { work_dir, staged })
 }
 
-pub fn generate_rtl_tree(
+/// Pass both graphs through code generation by ownership. Utilization
+/// needs the emitted hierarchy, but the parsed modules can be released.
+pub(super) fn generate_rtl_tree(
     work_dir: &Path,
-    design: &Design,
+    design: Design,
     hdl_inputs: &TaskHdlInputs,
-    projection: Option<&FlatProjection>,
-) -> Result<Vec<PathBuf>> {
-    let mut state = prepare_rtl_state(design.clone(), hdl_inputs, projection.cloned())?;
-    stage_rtl_tree(work_dir, &mut state, hdl_inputs)?.publish()
+    projection: Option<FlatProjection>,
+) -> Result<(Design, Option<Design>)> {
+    let mut state = prepare_rtl_state(design, hdl_inputs, projection)?;
+    stage_rtl_tree(work_dir, &mut state, hdl_inputs)?.publish()?;
+    Ok((
+        state.design,
+        state.flat_projection.map(|projection| projection.flat),
+    ))
 }
 
 /// Reconstruct [`TaskHdlInputs`] from the on-disk HLS output, for a re-run of
@@ -264,7 +263,7 @@ mod tests {
     fn generate_rtl_tree_copies_verilog_support_assets() {
         let dir = tempfile::tempdir().expect("tempdir");
         let mut hdl_inputs = write_stub_inputs(dir.path(), &["Add", "VecAdd"]);
-        let written = generate_rtl_tree(dir.path(), &fixtures::vadd_design(), &hdl_inputs, None)
+        generate_rtl_tree(dir.path(), fixtures::vadd_design(), &hdl_inputs, None)
             .expect("generate");
 
         let rtl_dir = dir.path().join("rtl");
@@ -277,17 +276,13 @@ mod tests {
         let hs_pipeline =
             fs::read_to_string(rtl_dir.join("tapa_hs_pipeline.v")).expect("pipeline asset");
         assert!(hs_pipeline.contains("module tapa_hs_pipeline"));
-        assert!(written.iter().any(|p| p.ends_with("fifo.v")));
-        assert!(written
-            .iter()
-            .any(|path| path.ends_with("tapa_hs_pipeline.v")));
 
         hdl_inputs
             .get_mut("Add")
             .unwrap()
             .push(write_stub_module(dir.path(), "fifo"));
         let err =
-            generate_rtl_tree(dir.path(), &fixtures::vadd_design(), &hdl_inputs, None).unwrap_err();
+            generate_rtl_tree(dir.path(), fixtures::vadd_design(), &hdl_inputs, None).unwrap_err();
         assert!(err.to_string().contains("rtl/fifo.v"), "{err}");
         assert_eq!(fs::read_to_string(rtl_dir.join("fifo.v")).unwrap(), fifo);
     }
@@ -315,8 +310,13 @@ mod tests {
         );
 
         let candidate_dir = dir.path().join("candidate");
-        generate_rtl_tree(&candidate_dir, &fixtures::vadd_design(), &inputs, None)
+        fs::create_dir(&candidate_dir).unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&work_dir, candidate_dir.join("rtl")).unwrap();
+        generate_rtl_tree(&candidate_dir, fixtures::vadd_design(), &inputs, None)
             .expect("emit candidate RTL");
+        assert!(generator.is_file());
+        assert!(!work_dir.join("Add_sort_ip.tcl").exists());
         assert_eq!(
             fs::read_to_string(candidate_dir.join("rtl/Add_sort_ip.tcl"))
                 .expect("read copied generator sidecar"),
@@ -325,7 +325,7 @@ mod tests {
         // A helper with a shared basename must agree across HLS runs.
         fs::write(&shared, "create_ip -module_name Other\n").unwrap();
         let err =
-            generate_rtl_tree(&candidate_dir, &fixtures::vadd_design(), &inputs, None).unwrap_err();
+            generate_rtl_tree(&candidate_dir, fixtures::vadd_design(), &inputs, None).unwrap_err();
         assert!(err.to_string().contains("rtl/Add_sort_ip.tcl"), "{err}");
 
         // Rerunning after HLS drops an IP must also drop its packaged sidecar.
@@ -334,7 +334,7 @@ mod tests {
         let inputs = collect_hdl_inputs(&work_dir, &fixtures::vadd_design()).unwrap();
         fs::create_dir_all(candidate_dir.join("template")).unwrap();
         fs::write(candidate_dir.join("template/Removed.v"), "old shell").unwrap();
-        generate_rtl_tree(&candidate_dir, &fixtures::vadd_design(), &inputs, None).unwrap();
+        generate_rtl_tree(&candidate_dir, fixtures::vadd_design(), &inputs, None).unwrap();
         assert!(!candidate_dir.join("rtl/Add_sort_ip.tcl").exists());
         assert!(!candidate_dir.join("template/Removed.v").exists());
         assert!(candidate_dir.join("rtl/Add.v").is_file());
@@ -387,7 +387,7 @@ mod tests {
             ("VecAdd".to_string(), vec![top_rtl]),
         ]);
 
-        let written = generate_rtl_tree(dir.path(), &design, &hdl_inputs, None).expect("generate");
+        generate_rtl_tree(dir.path(), design, &hdl_inputs, None).expect("generate");
         let template_path = dir.path().join("template/Add_Upper.v");
         let placeholder_path = dir.path().join("rtl/Add_Upper.v");
         let template = fs::read_to_string(&template_path).expect("author template");
@@ -400,10 +400,6 @@ mod tests {
         assert!(
             top.contains("Add_Upper Add_Upper_0"),
             "top should instantiate the ignored task:\n{top}",
-        );
-        assert!(
-            written.contains(&template_path) && written.contains(&placeholder_path),
-            "template and its package placeholder must both be reported: {written:?}",
         );
         assert!(
             !dir.path().join("rtl/Add_Upper_template.v").exists(),
