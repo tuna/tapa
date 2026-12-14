@@ -500,10 +500,10 @@ void RewriteTreeFiles(const Program& program, FlowTarget flow, EditSink& edits,
                       const std::vector<clang::SourceRange>& skipped) {
   const auto attrs = StripSkippedAttrs(skipped, edits);
   auto& ctx = edits.getASTContext();
-  const auto backend_for = [flow](SynthTarget target) {
-    return Backend(target, flow);
+  const auto backend_for = [&](const TaskDecl& task) {
+    return Backend(task,
+                   flow != FlowTarget::kXilinxHls && task.name == program.top);
   };
-  const auto pl = backend_for(SynthTarget::HLS);
 
   // The stub branch is the spelled signature text (CaptureStub). A
   // definition whose signature is macro-owned -- the whole definition spelled
@@ -527,8 +527,7 @@ void RewriteTreeFiles(const Program& program, FlowTarget flow, EditSink& edits,
 
   const auto rewrite_task = [&](const TaskDecl& model, const Backend& backend,
                                 EditSink& sink) {
-    const bool keep_body =
-        backend.RewriteTaskFunc(model, model.name == program.top, sink);
+    const bool keep_body = backend.RewriteTaskFunc(model, sink);
     if (keep_body) LowerSignaturePragmas(model.def, backend, sink);
     LowerAttrs(model.def->getBody(), backend, sink, keep_body);
   };
@@ -537,12 +536,12 @@ void RewriteTreeFiles(const Program& program, FlowTarget flow, EditSink& edits,
                                     const std::vector<std::string>& defines) {
     const auto definition = DefinitionRange(model.def, edits);
     if (reject_macro_owned_definition(definition, model.name)) return;
-    const auto backend = backend_for(model.target);
+    const auto backend = backend_for(model);
     edits.Describe("signature of task '" + model.name + "'");
     // A template keeps its portable signature. Its mangled wrapper carries
     // the interface specific to each instantiation.
     if (!model.is_template_spec) {
-      backend.RewriteSignature(model, model.name == program.top, edits);
+      backend.RewriteSignature(model, edits);
     }
     const auto stub = CaptureStub(model, definition.getBegin(), edits);
     const std::string construct = "definition of task '" + model.name + "'";
@@ -569,10 +568,10 @@ void RewriteTreeFiles(const Program& program, FlowTarget flow, EditSink& edits,
         edits, attrs, definition, variants,
         [&](SynthTarget target, EditSink& sink) {
           model.target = target;
-          const auto backend = backend_for(target);
+          const auto backend = backend_for(model);
           CleanSignature(model.def, sink, &model);
           if (model.name == program.top && target == SynthTarget::HLS) {
-            pl.RewritePlKernel(model, sink);
+            backend.RewritePlKernel(model, sink);
           } else {
             rewrite_task(model, backend, sink);
           }
@@ -585,7 +584,6 @@ void RewriteTreeFiles(const Program& program, FlowTarget flow, EditSink& edits,
   std::set<const clang::FunctionDecl*> plain_tasks;
   for (const auto& [name, model] : program.ordinary) {
     plain_tasks.insert(model.def->getCanonicalDecl());
-    const auto backend = backend_for(model.target);
     for (const auto* decl : model.def->getMostRecentDecl()->redecls()) {
       if (decl->isThisDeclarationADefinition()) continue;
       edits.Describe("declaration of task '" + model.name + "'");
@@ -596,7 +594,7 @@ void RewriteTreeFiles(const Program& program, FlowTarget flow, EditSink& edits,
                                GuardOpening({TaskGuardDefine(name)}));
     }
     if (!model.def->isThisDeclarationADefinition()) {
-      backend.RewriteSignature(model, name == program.top, edits);
+      backend_for(model).RewriteSignature(model, edits);
       continue;
     }
     if (name == program.top && model.HasPlKernelVariant()) {
@@ -624,7 +622,7 @@ void RewriteTreeFiles(const Program& program, FlowTarget flow, EditSink& edits,
       const auto& [model, variants] = it->second;
       if (variants.empty() && func == model.def) {
         edits.Describe("unreachable task '" + func->getNameAsString() + "'");
-        pl.RewriteSignature(model, /*is_top=*/false, edits);
+        backend_for(model).RewriteSignature(model, edits);
       }
       if (!func->isThisDeclarationADefinition() ||
           model.level == TaskLevel::kUpper) {
@@ -634,8 +632,8 @@ void RewriteTreeFiles(const Program& program, FlowTarget flow, EditSink& edits,
           edits.Describe("upper task '" + model.name + "'");
         CleanSignature(func, edits, variants.empty() ? &model : nullptr);
         if (func->isThisDeclarationADefinition()) {
-          if (func->hasBody())
-            edits.ReplaceText(func->getBody()->getSourceRange(), ";");
+          if (const auto* body = func->getBody())
+            edits.ReplaceText(body->getSourceRange(), ";");
         } else if (auto aie_variant = variants.find(SynthTarget::Aie);
                    aie_variant != variants.end() &&
                    func->getDescribedFunctionTemplate()) {
@@ -654,9 +652,10 @@ void RewriteTreeFiles(const Program& program, FlowTarget flow, EditSink& edits,
           edits.getSourceMgr().getExpansionLoc(func->getBeginLoc());
       mixed_helpers[begin].push_back(func);
     } else {
-      RewriteHelper(func,
-                    guards.empty() ? pl : backend_for(guards.begin()->first),
-                    edits, /*params_first=*/!IsExternalFreeFunction(func));
+      RewriteHelper(
+          func,
+          Backend(guards.empty() ? SynthTarget::HLS : guards.begin()->first),
+          edits, /*params_first=*/!IsExternalFreeFunction(func));
     }
   }
 
@@ -664,7 +663,7 @@ void RewriteTreeFiles(const Program& program, FlowTarget flow, EditSink& edits,
     const auto& funcs = group.second;
     GuardVariants(edits, attrs, DefinitionRange(funcs.front(), edits), guards,
                   [&](SynthTarget target, EditSink& sink) {
-                    const auto backend = backend_for(target);
+                    const Backend backend(target);
                     for (const auto* func : funcs) {
                       RewriteHelper(func, backend, sink);
                     }
@@ -684,10 +683,10 @@ void RewriteTreeFiles(const Program& program, FlowTarget flow, EditSink& edits,
   };
   for (const auto& [name, model] : program.wrappers) {
     emit_after(model.invoker, "wrapper for template task", name,
-               backend_for(model.target).GenerateWrapper(model));
+               backend_for(model).GenerateWrapper(model));
   }
   for (const auto& mover : program.movers)
-    emit_after(mover.after, "mover", mover.task.name, pl.GenerateMover(mover));
+    emit_after(mover.after, "mover", mover.task.name, GenerateMover(mover));
 }
 
 }  // namespace tapa::cc

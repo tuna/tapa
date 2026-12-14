@@ -28,6 +28,8 @@ void RewriteFrameParameters(const TaskDecl& task,
                             const clang::FunctionDecl* decl, EditSink& edits,
                             const std::string& guard = {});
 
+std::string GenerateMover(const Mover& mover);
+
 // Emit dummy reads/writes (and peeks) of a stream port so a vendor compiler
 // does not optimize the port away. `qdma` selects the Vitis AXI-stream form
 // (no peek; a qdma_axis write type).
@@ -37,8 +39,7 @@ void EmitDummyStreamRW(const clang::ParmVarDecl* param, const Port& formal,
 // A local declaration may rename or omit parameters. The graph's names
 // supply the shell body and the concrete template wrapper.
 std::vector<PortContext> ProjectPorts(
-    const TaskDecl& task, bool is_top,
-    const clang::FunctionDecl* decl = nullptr);
+    const TaskDecl& task, const clang::FunctionDecl* decl = nullptr);
 
 void EmitDummyRead(const std::string& name, CodeSink& out,
                    bool is_const = false);

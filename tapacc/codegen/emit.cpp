@@ -95,13 +95,13 @@ void EmitDummyStreamRW(const clang::ParmVarDecl* param, const Port& formal,
   }
 }
 
-std::vector<PortContext> ProjectPorts(const TaskDecl& task, bool is_top,
+std::vector<PortContext> ProjectPorts(const TaskDecl& task,
                                       const clang::FunctionDecl* decl) {
   std::vector<PortContext> ports;
   std::set<std::string> taken;
   for (const auto* param : (decl ? decl : task.def)->parameters()) {
     const auto& formal = task.Parameter(param);
-    ports.push_back({param, formal, task.level, is_top, {}});
+    ports.push_back({param, formal, {}});
     if (task.level == TaskLevel::kLower) continue;
 
     auto& controls = ports.back().controls;
@@ -126,6 +126,8 @@ std::vector<PortContext> ProjectPorts(const TaskDecl& task, bool is_top,
                               RingKernelFramesName(base), RingShapeName(base)};
     }
   }
+
+  if (task.level == TaskLevel::kLower) return ports;
 
   // No natural control ends in _tapa, so escaping a conflict cannot
   // take the name of a later control. See tapa_ir::port::ControlNames.
@@ -153,9 +155,10 @@ std::string Backend::GenerateWrapper(const TaskDecl& task) const {
   std::vector<std::string> params;
   std::vector<std::string> args;
   CodeSink sink;
-  const auto ports = ProjectPorts(task, /*is_top=*/false);
-  EmitPreamble(task, ports, /*separate=*/false, sink);
+  const auto ports = ProjectPorts(task);
+  EmitShellPragmas(task, ports, sink);
   for (const auto& port : ports) {
+    EmitPortPreamble(port, sink);
     const auto& formal = port.formal;
     if (upper && IsMmapInterface(formal.kind)) {
       for (const auto& control : port.controls) {
