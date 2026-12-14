@@ -190,15 +190,20 @@ bool TreeLayout::ResolvesAsWritten(const IncludeDirective& record) const {
   return joined(src_root_, record.spelling) == record.resolved;
 }
 
+[[nodiscard]] static bool Fail(std::string* error, std::string message) {
+  *error = std::move(message);
+  return false;
+}
+
 bool TreeLayout::Register(const std::string& abs_path, std::string* key,
                           std::string* error) {
   const std::string assigned = TreeKey(abs_path);
   const auto [owned, inserted] = key_to_path_.emplace(assigned, abs_path);
-  if (!inserted && owned->second != abs_path) {
-    *error = "two distinct files map to the same rewritten-tree path '" +
-             assigned + "': '" + owned->second + "' and '" + abs_path + "'";
-    return false;
-  }
+  if (!inserted && owned->second != abs_path)
+    return Fail(error,
+                "two distinct files map to the same rewritten-tree path '" +
+                    assigned + "': '" + owned->second + "' and '" + abs_path +
+                    "'");
   *key = assigned;
   return true;
 }
@@ -246,17 +251,15 @@ bool TreeWriter::AddTu(EditSink& edits,
     if (!first && it->second != replacement) {
       const auto line =
           sm.getSpellingLineNumber(record.filename_range.getBegin());
-      *error = "include directive in '" + record.writing_file + "' at line " +
-               std::to_string(line) +
-               " needs different rewrites on repeated inclusions";
-      return false;
+      return Fail(
+          error, "include directive in '" + record.writing_file + "' at line " +
+                     std::to_string(line) +
+                     " needs different rewrites on repeated inclusions");
     }
     if (!first || replacement.empty()) continue;
-    if (!buffer->ReplaceWithLineResnap(record.filename_range, replacement)) {
-      *error = "cannot rewrite the include of '" + record.resolved + "' in '" +
-               record.writing_file + "'";
-      return false;
-    }
+    if (!buffer->ReplaceWithLineResnap(record.filename_range, replacement))
+      return Fail(error, "cannot rewrite the include of '" + record.resolved +
+                             "' in '" + record.writing_file + "'");
   }
 
   // The first TU that sees a file owns it. A header shared by multiple
@@ -273,16 +276,15 @@ bool TreeWriter::AddTu(EditSink& edits,
       file = {std::move(*bytes), tu, {}};
       continue;
     }
-    if (file.content != *bytes) {
-      *error = "mirrored file '" + path +
-               "' is rewritten differently by translation units '" +
-               file.owner + "' and '" + tu +
-               "'; a file shared across translation units must rewrite "
-               "identically in each (divergence can only come from "
-               "context-dependent rewrites such as a macro expanding "
-               "differently per translation unit)";
-      return false;
-    }
+    if (file.content != *bytes)
+      return Fail(error,
+                  "mirrored file '" + path +
+                      "' is rewritten differently by translation units '" +
+                      file.owner + "' and '" + tu +
+                      "'; a file shared across translation units must rewrite "
+                      "identically in each (divergence can only come from "
+                      "context-dependent rewrites such as a macro expanding "
+                      "differently per translation unit)");
   }
   return true;
 }
@@ -312,32 +314,24 @@ bool ReadOwnershipManifest(const std::string& path,
   llvm::sys::fs::file_status status;
   std::error_code ec = llvm::sys::fs::status(path, status, /*follow=*/false);
   if (ec == std::errc::no_such_file_or_directory) return true;
-  if (ec) {
-    *error =
-        "cannot inspect ownership manifest '" + path + "': " + ec.message();
-    return false;
-  }
-  if (status.type() != llvm::sys::fs::file_type::regular_file) {
-    *error = "ownership manifest '" + path + "' is not a regular file";
-    return false;
-  }
+  if (ec)
+    return Fail(error, "cannot inspect ownership manifest '" + path +
+                           "': " + ec.message());
+  if (status.type() != llvm::sys::fs::file_type::regular_file)
+    return Fail(error,
+                "ownership manifest '" + path + "' is not a regular file");
   const auto buffer = llvm::MemoryBuffer::getFile(path);
-  if (!buffer) {
-    *error = "cannot read ownership manifest '" + path +
-             "': " + buffer.getError().message();
-    return false;
-  }
+  if (!buffer)
+    return Fail(error, "cannot read ownership manifest '" + path +
+                           "': " + buffer.getError().message());
   llvm::StringRef rest = (*buffer)->getBuffer();
-  if (!rest.consume_front(kOwnershipManifestHeader)) {
-    *error = "ownership manifest '" + path + "' has an unrecognized format";
-    return false;
-  }
+  if (!rest.consume_front(kOwnershipManifestHeader))
+    return Fail(error,
+                "ownership manifest '" + path + "' has an unrecognized format");
   while (!rest.empty()) {
     const size_t end = rest.find('\n');
-    if (end == llvm::StringRef::npos || end == 0) {
-      *error = "ownership manifest '" + path + "' is malformed";
-      return false;
-    }
+    if (end == llvm::StringRef::npos || end == 0)
+      return Fail(error, "ownership manifest '" + path + "' is malformed");
     owned->insert(rest.substr(0, end).str());
     rest = rest.substr(end + 1);
   }
@@ -362,8 +356,7 @@ bool PruneDirectory(const std::string& dir, const std::string& prefix,
   llvm::sys::fs::directory_iterator it(dir, ec);
   if (ec) {
     if (ec == std::errc::no_such_file_or_directory) return true;
-    *error = "cannot scan '" + dir + "': " + ec.message();
-    return false;
+    return Fail(error, "cannot scan '" + dir + "': " + ec.message());
   }
   for (; it != llvm::sys::fs::directory_iterator(); it = it.increment(ec)) {
     if (ec) break;
@@ -383,10 +376,7 @@ bool PruneDirectory(const std::string& dir, const std::string& prefix,
     }
     if (ec) break;
   }
-  if (ec) {
-    *error = "cannot prune '" + dir + "': " + ec.message();
-    return false;
-  }
+  if (ec) return Fail(error, "cannot prune '" + dir + "': " + ec.message());
   return true;
 }
 
@@ -410,11 +400,9 @@ bool TreeWriter::Write(std::string* error) {
   const std::string manifest_prefix = std::string(kOwnershipManifestName) + "/";
   for (const std::string& key : keys) {
     if (key == kOwnershipManifestName ||
-        llvm::StringRef(key).starts_with(manifest_prefix)) {
-      *error = "rewritten-tree path '" + key +
-               "' collides with TAPA's ownership manifest";
-      return false;
-    }
+        llvm::StringRef(key).starts_with(manifest_prefix))
+      return Fail(error, "rewritten-tree path '" + key +
+                             "' collides with TAPA's ownership manifest");
   }
 
   // Check every destination before pruning or writing anything. In
@@ -428,20 +416,13 @@ bool TreeWriter::Write(std::string* error) {
         ec == std::errc::not_a_directory) {
       continue;
     }
-    if (ec) {
-      *error = "cannot inspect '" + out + "': " + ec.message();
-      return false;
-    }
+    if (ec) return Fail(error, "cannot inspect '" + out + "': " + ec.message());
     if (!llvm::sys::fs::exists(status)) continue;
-    if (owned.count(file.key) == 0) {
-      *error = "refusing to overwrite unowned path '" + out + "'";
-      return false;
-    }
-    if (status.type() != llvm::sys::fs::file_type::regular_file) {
-      *error =
-          "cannot write '" + out + "': the owned path is not a regular file";
-      return false;
-    }
+    if (owned.count(file.key) == 0)
+      return Fail(error, "refusing to overwrite unowned path '" + out + "'");
+    if (status.type() != llvm::sys::fs::file_type::regular_file)
+      return Fail(error, "cannot write '" + out +
+                             "': the owned path is not a regular file");
   }
 
   // The mirror is a pure function of this run's inputs, but only files TAPA
@@ -454,11 +435,9 @@ bool TreeWriter::Write(std::string* error) {
         existing && (*existing)->getBuffer() == content)
       return true;
     const auto parent = llvm::sys::path::parent_path(path);
-    if (std::error_code ec = llvm::sys::fs::create_directories(parent)) {
-      *error =
-          "cannot create directory '" + parent.str() + "': " + ec.message();
-      return false;
-    }
+    if (std::error_code ec = llvm::sys::fs::create_directories(parent))
+      return Fail(error, "cannot create directory '" + parent.str() +
+                             "': " + ec.message());
     std::error_code ec;
     llvm::raw_fd_ostream stream(path, ec);
     if (!ec) {
@@ -471,8 +450,7 @@ bool TreeWriter::Write(std::string* error) {
     if (!ec) return true;
     const char* label = path == manifest ? "cannot write ownership manifest '"
                                          : "cannot write '";
-    *error = label + path + "': " + ec.message();
-    return false;
+    return Fail(error, label + path + "': " + ec.message());
   };
   for (const auto& [path, file] : rendered_) {
     if (!write(destination(file.key), file.content)) return false;

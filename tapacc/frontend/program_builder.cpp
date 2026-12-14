@@ -296,8 +296,9 @@ std::string ProgramBuilder::ScannedTus() const {
   return scanned;
 }
 
-void ProgramBuilder::Fail(std::string message) {
+bool ProgramBuilder::Fail(std::string message) {
   errors_.push_back(std::move(message));
+  return false;
 }
 
 void ProgramBuilder::IndexTu(clang::ASTContext& ctx,
@@ -326,13 +327,11 @@ bool ProgramBuilder::ApplyTaskAnnotations() {
       matched = true;
       def.SetTarget(target);
     }
-    if (!matched) {
-      Fail("--target maps '" + name +
-           "', but no task of that name is defined (scanned translation "
-           "units: " +
-           ScannedTus() + ")");
-      return false;
-    }
+    if (!matched)
+      return Fail("--target maps '" + name +
+                  "', but no task of that name is defined (scanned translation "
+                  "units: " +
+                  ScannedTus() + ")");
   }
   for (auto& [key, spec] : functions_) {
     // A specialization may inherit attributes from just one redeclaration.
@@ -384,12 +383,12 @@ bool ProgramBuilder::PropagateAie(Function& top) {
       if (task.target == SynthTarget::Aie || !child.target_owner ||
           child.target_owner == &child)
         continue;
-      Fail("task '" + child.name + "' inherits the AI Engine from '" +
-           child.target_owner->name + "' but is also invoked by the PL task '" +
-           task.plain_name + "' at " + edge->loc +
-           "; give it a target with [[tapa::target]] " +
-           "or --target so it runs on one fabric");
-      return false;
+      return Fail("task '" + child.name + "' inherits the AI Engine from '" +
+                  child.target_owner->name +
+                  "' but is also invoked by the PL task '" + task.plain_name +
+                  "' at " + edge->loc +
+                  "; give it a target with [[tapa::target]] " +
+                  "or --target so it runs on one fabric");
     }
   }
   // An AI Engine top needs no PL kernel when no task below it runs on the
@@ -410,13 +409,11 @@ bool ProgramBuilder::ResolveHierarchy(Function& top) {
     if (!model.selected) continue;
     auto& param = model.ports.at(index);
     if (model.level != TaskLevel::kLower || !IsSingleStreamPort(param.kind) ||
-        frame.value <= 0) {
-      Fail(frame.loc +
-           ": [[tapa::frame(N)]] needs a positive N on a "
-           "tapa::istream or tapa::ostream parameter of a leaf task ('" +
-           param.name + "' of task '" + model.name + "')");
-      return false;
-    }
+        frame.value <= 0)
+      return Fail(frame.loc +
+                  ": [[tapa::frame(N)]] needs a positive N on a "
+                  "tapa::istream or tapa::ostream parameter of a leaf task ('" +
+                  param.name + "' of task '" + model.name + "')");
     param.frame = frame.value;
   }
 
@@ -434,10 +431,9 @@ bool ProgramBuilder::ResolveHierarchy(Function& top) {
   llvm::SmallPtrSet<const Function*, 8> path;
   const auto enter = [&](Function& task) {
     if (task.level == TaskLevel::kLower || task.body) return true;
-    if (!path.insert(&task).second) {
-      Fail("task invocation cycle reaches '" + std::string(task.key) + "'");
-      return false;
-    }
+    if (!path.insert(&task).second)
+      return Fail("task invocation cycle reaches '" + std::string(task.key) +
+                  "'");
     stack.push_back({task});
     return true;
   };
@@ -492,26 +488,24 @@ bool ProgramBuilder::ResolveHierarchy(Function& top) {
     const auto& [model, index] = id;
     if (!model.selected) continue;
     auto& param = model.ports.at(index);
-    if (&model != &top || !ring_port(param)) {
-      Fail("[[tapa::ring]] at " + ring.loc + " is on '" + param.name +
-           "' of '" + model.name +
-           "': only a stream argument of the top task that reaches a frame "
-           "port has a ring");
-      return false;
-    }
+    if (&model != &top || !ring_port(param))
+      return Fail(
+          "[[tapa::ring]] at " + ring.loc + " is on '" + param.name + "' of '" +
+          model.name +
+          "': only a stream argument of the top task that reaches a frame "
+          "port has a ring");
     // The 32-bit frame counts wrap: the host takes slot `count % S` and
     // the RTL steps its slots round-robin, which agree across the wrap
     // only when S divides 2^32. On Vitis, the shape register uses the
     // high bit of the slot word for the transfer direction.
     const uint32_t slots = ring.value;
     if (slots == 0 || (slots & (slots - 1)) != 0 ||
-        (vitis && slots > INT32_MAX)) {
-      Fail("[[tapa::ring(" + std::to_string(slots) + ")]] at " + ring.loc +
-           ": a ring holds a power-of-two number of frames, so its slots "
-           "stay in step when the 32-bit frame count wraps" +
-           (vitis ? ". Vitis encodes the slot count in 31 bits" : ""));
-      return false;
-    }
+        (vitis && slots > INT32_MAX))
+      return Fail(
+          "[[tapa::ring(" + std::to_string(slots) + ")]] at " + ring.loc +
+          ": a ring holds a power-of-two number of frames, so its slots "
+          "stay in step when the 32-bit frame count wraps" +
+          (vitis ? ". Vitis encodes the slot count in 31 bits" : ""));
     if (vitis) param.ring = slots;
   }
 
@@ -527,9 +521,8 @@ bool ProgramBuilder::ResolveHierarchy(Function& top) {
     if (xml && param.ring) count += 3ULL * param.channels;
   }
   if (count > (uint64_t{1} << 32)) {
-    Fail("top task '" + top.name + "' needs " + std::to_string(count) +
-         " kernel arguments; their zero-based IDs must fit in 32 bits");
-    return false;
+    return Fail("top task '" + top.name + "' needs " + std::to_string(count) +
+                " kernel arguments; their zero-based IDs must fit in 32 bits");
   }
   return true;
 }
@@ -563,26 +556,22 @@ bool ProgramBuilder::MergeAndDiscover() {
   for (const auto& [key, first] : functions_) {
     const bool ignored = first.target == SynthTarget::Ignore;
     for (const auto& other : first.others) {
-      if (!first.SameDefinition(other, ignored)) {
-        Fail("task '" + first.name +
-             "' is defined differently in two "
-             "translation units: " +
-             other.Where() + " and " + first.Where() +
-             "; a task sighted in several translation "
-             "units must be identical in each");
-        return false;
-      }
-      if (!ignored && first.invokes != other.invokes) {
-        Fail("task '" + first.name +
-             "' builds a different task graph in two "
-             "translation units: " +
-             other.Where() + " invokes " + invoke_list(other.invokes) +
-             " but " + first.Where() + " invokes " +
-             invoke_list(first.invokes) +
-             "; each invoke must agree on its callee, mode, lane count, "
-             "name and port bindings, including FIFO counts and depths");
-        return false;
-      }
+      if (!first.SameDefinition(other, ignored))
+        return Fail("task '" + first.name +
+                    "' is defined differently in two "
+                    "translation units: " +
+                    other.Where() + " and " + first.Where() +
+                    "; a task sighted in several translation "
+                    "units must be identical in each");
+      if (!ignored && first.invokes != other.invokes)
+        return Fail("task '" + first.name +
+                    "' builds a different task graph in two "
+                    "translation units: " +
+                    other.Where() + " invokes " + invoke_list(other.invokes) +
+                    " but " + first.Where() + " invokes " +
+                    invoke_list(first.invokes) +
+                    "; each invoke must agree on its callee, mode, lane count, "
+                    "name and port bindings, including FIFO counts and depths");
     }
   }
 
@@ -594,11 +583,11 @@ bool ProgramBuilder::MergeAndDiscover() {
     if (!def.tu) continue;
     if (def.internal) {
       if (def.level == TaskLevel::kLower) continue;
-      Fail("'" + def.fqn + "' at " + def.loc +
-           " builds a tapa::task() but is not an externally linked global "
-           "function (static, anonymous namespace, or a member function), "
-           "so it can never be a task; give it external linkage");
-      return false;
+      return Fail(
+          "'" + def.fqn + "' at " + def.loc +
+          " builds a tapa::task() but is not an externally linked global "
+          "function (static, anonymous namespace, or a member function), "
+          "so it can never be a task; give it external linkage");
     }
     if (def.is_template_spec || def.pattern) {
       if (def.plain_name == top_ && !template_top) template_top = &def;
@@ -607,39 +596,32 @@ bool ProgramBuilder::MergeAndDiscover() {
     }
   }
   const auto& top_candidates = by_plain_name[top_];
-  if (top_candidates.empty() && template_top) {
-    Fail("top-level task '" + top_ + "' (defined at " + template_top->loc +
-         ") is a template; the top must be an ordinary function");
-    return false;
-  }
-  if (top_candidates.empty()) {
-    Fail("top-level task '" + top_ +
-         "' not found (scanned translation "
-         "units: " +
-         ScannedTus() + ")");
-    return false;
-  }
-  if (top_candidates.size() > 1) {
-    Fail("top-level task '" + top_ + "' has multiple definitions: " +
-         top_candidates[0]->Where() + " and " + top_candidates[1]->Where());
-    return false;
-  }
+  if (top_candidates.empty() && template_top)
+    return Fail("top-level task '" + top_ + "' (defined at " +
+                template_top->loc +
+                ") is a template; the top must be an ordinary function");
+  if (top_candidates.empty())
+    return Fail("top-level task '" + top_ +
+                "' not found (scanned translation "
+                "units: " +
+                ScannedTus() + ")");
+  if (top_candidates.size() > 1)
+    return Fail("top-level task '" + top_ +
+                "' has multiple definitions: " + top_candidates[0]->Where() +
+                " and " + top_candidates[1]->Where());
   auto& top = *top_candidates[0];
-  if (top.target == SynthTarget::Ignore) {
-    Fail("tapa top-level task function cannot be ignored (defined at " +
-         top.loc + ")");
-    return false;
-  }
+  if (top.target == SynthTarget::Ignore)
+    return Fail("tapa top-level task function cannot be ignored (defined at " +
+                top.loc + ")");
   // An AI Engine top is the default for the tasks it invokes; the top
   // itself is the PL kernel unless it needs none (see PropagateAie). A leaf
   // top has nothing to hand the default to, and the PL kernel owns the
   // control interface.
-  if (top.target == SynthTarget::Aie && top.level != TaskLevel::kUpper) {
-    Fail("top-level task '" + top_ + "' (defined at " + top.loc +
-         ") is a leaf and cannot run on the AI Engine: the PL kernel owns the "
-         "control interface, so invoke the AI Engine work from an upper top");
-    return false;
-  }
+  if (top.target == SynthTarget::Aie && top.level != TaskLevel::kUpper)
+    return Fail(
+        "top-level task '" + top_ + "' (defined at " + top.loc +
+        ") is a leaf and cannot run on the AI Engine: the PL kernel owns the "
+        "control interface, so invoke the AI Engine work from an upper top");
 
   // Appending a new task schedules its calls in breadth-first order.
   top.selected = true;
@@ -648,8 +630,8 @@ bool ProgramBuilder::MergeAndDiscover() {
     const Function& caller = tasks_[i];
     // Check every TU even when the calls match. Ignored software models
     // can choose their calls freely.
-    if (caller.level == TaskLevel::kUpper && !caller.invalid_chain.empty()) {
-      Fail(
+    if (caller.level == TaskLevel::kUpper && !caller.invalid_chain.empty())
+      return Fail(
           caller.invalid_chain + ": upper task '" + caller.name +
           (caller.hidden
                ? "' has an invoke that never executes. Keep invokes out of "
@@ -657,8 +639,6 @@ bool ProgramBuilder::MergeAndDiscover() {
                : "' invokes a child conditionally; hardware instantiates every "
                  "child, so keep the invokes unconditional and move the choice "
                  "into a leaf task"));
-      return false;
-    }
     uint64_t positions = 0;
     for (const auto& edge : caller.invokes) {
       auto& callee = edge.callee;
@@ -678,26 +658,23 @@ bool ProgramBuilder::MergeAndDiscover() {
             break;
           }
         }
-        Fail(std::move(message));
-        return false;
+        return Fail(std::move(message));
       }
       // Rule 4 (invoked half).
-      if (callee.internal) {
-        Fail("task '" + callee.name + "' invoked by '" + caller.plain_name +
-             "' at " + edge.loc +
-             " is not an externally linked free function (static, "
-             "anonymous namespace, or a member function); tasks must be");
-        return false;
-      }
+      if (callee.internal)
+        return Fail(
+            "task '" + callee.name + "' invoked by '" + caller.plain_name +
+            "' at " + edge.loc +
+            " is not an externally linked free function (static, "
+            "anonymous namespace, or a member function); tasks must be");
       // The chain shares one position space across callees. Check it
       // before expanding any replicas into instances in the second pass.
       positions += InvokeCount(edge.args.repeat);
       if (positions > (uint64_t{1} << 32)) {
-        Fail("task '" + caller.name + "' needs " + std::to_string(positions) +
-             " child instances after invoking '" + callee.name + "' at " +
-             edge.loc +
-             "; zero-based invocation positions must fit in 32 bits");
-        return false;
+        return Fail(
+            "task '" + caller.name + "' needs " + std::to_string(positions) +
+            " child instances after invoking '" + callee.name + "' at " +
+            edge.loc + "; zero-based invocation positions must fit in 32 bits");
       }
       if (callee.selected) continue;
       callee.selected = true;
@@ -714,13 +691,11 @@ bool ProgramBuilder::MergeAndDiscover() {
     const bool reached =
         std::any_of(tasks_.begin(), tasks_.end(),
                     [&](const Function& task) { return task.Matches(name); });
-    if (!reached) {
-      Fail("--target maps '" + name +
-           "', but no task of that name runs "
-           "under the top-level task '" +
-           top_ + "'");
-      return false;
-    }
+    if (!reached)
+      return Fail("--target maps '" + name +
+                  "', but no task of that name runs "
+                  "under the top-level task '" +
+                  top_ + "'");
   }
   // Traversal and diagnostics use declaration order, independent of
   // discovery order and the hardware names assigned to specializations.
@@ -735,10 +710,10 @@ bool ProgramBuilder::MergeAndDiscover() {
         task.target != SynthTarget::HLS) {
       continue;
     }
-    Fail("task '" + task.name + "' (defined at " + task.loc +
-         ") begins with '_': Vitis HLS renames such a module (to 'p_...'), so "
-         "its RTL would never appear under the task's name; rename the task");
-    return false;
+    return Fail(
+        "task '" + task.name + "' (defined at " + task.loc +
+        ") begins with '_': Vitis HLS renames such a module (to 'p_...'), so "
+        "its RTL would never appear under the task's name; rename the task");
   }
 
   // Rule 2, site half: the mirror writes one file per source path, so a
@@ -750,12 +725,12 @@ bool ProgramBuilder::MergeAndDiscover() {
   for (const Function& first : tasks_) {
     for (const auto& other : first.others) {
       if (first.SameSite(other)) continue;
-      Fail("task '" + first.name + "' is defined at two locations: " +
-           first.Where() + " and " + other.Where() +
-           "; a task must be defined in exactly one place (a task defined "
-           "in a header shared by several translation units is one "
-           "definition and merges silently)");
-      return false;
+      return Fail(
+          "task '" + first.name + "' is defined at two locations: " +
+          first.Where() + " and " + other.Where() +
+          "; a task must be defined in exactly one place (a task defined "
+          "in a header shared by several translation units is one "
+          "definition and merges silently)");
     }
   }
 
@@ -767,9 +742,9 @@ bool ProgramBuilder::MergeAndDiscover() {
     const auto it = by_plain_name.find(name);
     if (it != by_plain_name.end() && it->second.size() > 1) {
       const auto& defs = it->second;
-      Fail("task '" + name + "' re-defined: " + defs[1]->Where() + " and " +
-           defs[0]->Where() + "; task names must be unique across the program");
-      return false;
+      return Fail("task '" + name + "' re-defined: " + defs[1]->Where() +
+                  " and " + defs[0]->Where() +
+                  "; task names must be unique across the program");
     }
     task.tu->owned.push_back(&task);
     if (!collision) collision = TaskGuardCollision(guards, task.name);
@@ -789,10 +764,7 @@ bool ProgramBuilder::MergeAndDiscover() {
     }
   }
   // A duplicate source name takes precedence over a sanitized-key collision.
-  if (collision) {
-    Fail(std::move(*collision));
-    return false;
-  }
+  if (collision) return Fail(std::move(*collision));
   return true;
 }
 
@@ -1011,12 +983,11 @@ bool ProgramBuilder::CheckAieEot() {
       const auto* reader = follow(*stream.consumed_by).task;
       if (!reader->IsAieKernel() || !stream_closes_->Closed(follow(producer)))
         continue;
-      Fail("task '" + producer.task->name + "' closes its stream '" +
-           producer.PortName() + "', which feeds the AI Engine task '" +
-           reader->name + "' through '" + fifo + "' in '" + task.name +
-           "'; AI Engine streams carry no end-of-transmission token, so "
-           "send an element count instead of closing the stream");
-      return false;
+      return Fail("task '" + producer.task->name + "' closes its stream '" +
+                  producer.PortName() + "', which feeds the AI Engine task '" +
+                  reader->name + "' through '" + fifo + "' in '" + task.name +
+                  "'; AI Engine streams carry no end-of-transmission token, so "
+                  "send an element count instead of closing the stream");
     }
   }
   return true;

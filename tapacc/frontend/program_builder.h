@@ -230,7 +230,7 @@ class ProgramBuilder {
   void FillAieTask(Function& task, const clang::FunctionDecl* def,
                    Program& view);
   TranslationUnit& UnitFor(const std::string& file, bool index);
-  void Fail(std::string message);
+  bool Fail(std::string message);
   bool ApplyTaskAnnotations();
   bool CheckAieEot();
   std::string EmitJson() const;
