@@ -326,6 +326,9 @@ bitstream alike (`hmap<T, 2, 1024> must have size = 2048, got ...`). The
 kernel has one M-AXI port per channel, `<name>_0` to
 `<name>_<chan_count - 1>`, behind a crossbar that every task taking the hmap
 shares, an upper task through one M-AXI port per channel of its own.
+For example, if `a` and `a_0` each have two channels, the ports in argument
+order are `a_0`, `a_1`, `a_0_0` and `a_0_1`. The next argument keeps the
+same index in `kernel.xml` and the AI Engine graph.
 Both dimensions must be positive. The host and `tapa analyze` reject a
 `chan_size` of 2^32 or more, and `tapa synth` requires `chan_size * sizeof(T)`
 to be a power of two of at least 4096 bytes, the smallest channel the crossbar

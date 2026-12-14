@@ -4,7 +4,7 @@
 //! Projects task ports into kernel XML, expands channel arrays, and
 //! emits bus parameters for every `m_axi` port.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use tapa_ir::{ArgCategory, Port, Target};
 use tapa_rtl::module::sanitize_array_name;
 use tapa_xilinx::{KernelXmlPort, PortCategory};
@@ -20,17 +20,9 @@ pub(super) fn build_kernel_xml_ports(
     ports: &[Port],
     m_axi_bases: &BTreeMap<String, Option<u32>>,
 ) -> Vec<KernelXmlPort> {
-    // A sparse hmap can have far more declared channels than live buses.
-    // Only exact spellings emitted by kernel_arg_names are channel names.
-    let channels: BTreeMap<_, _> = m_axi_bases
-        .keys()
-        .filter_map(|name| {
-            let (base, digits) = name.rsplit_once('_')?;
-            Some(((base, tapa_ir::port::channel_index(digits)?), name))
-        })
-        .collect();
+    let mut overrides = hmap_buses(ports, m_axi_bases);
     let mut out = Vec::<KernelXmlPort>::new();
-    for port in ports {
+    for (index, port) in ports.iter().enumerate() {
         let category = match port.cat {
             // A ring in device memory, at the argument's own M-AXI port.
             _ if port.ring.is_some() => PortCategory::MAxi,
@@ -50,7 +42,7 @@ pub(super) fn build_kernel_xml_ports(
         } else {
             port.ctype.clone()
         };
-        let mut emit = |name| {
+        let emit = |name| {
             let width = if category == PortCategory::MAxi {
                 m_axi_bases.get(&name).copied().flatten()
             } else {
@@ -64,24 +56,66 @@ pub(super) fn build_kernel_xml_ports(
                 ctype: ctype.clone(),
             });
         };
-        if port.cat.is_mmap_like() && !m_axi_bases.is_empty() {
+        if let Some(buses) = overrides.remove(&index) {
+            buses.into_iter().cloned().for_each(emit);
+        } else {
+            port.kernel_arg_names(Target::XilinxVitis).for_each(emit);
+        }
+    }
+    out
+}
+
+/// Resolve RTL overrides in name order, then emit in declaration order.
+/// A bus named `a_0` can be channel zero of `a` or an unnumbered override
+/// of another hmap `a_0`. Resolve the shorter base first. An ordinary
+/// mmap such as `a[0]` also owns its exact bus before an hmap can claim it.
+fn hmap_buses<'a>(
+    ports: &[Port],
+    m_axi_bases: &'a BTreeMap<String, Option<u32>>,
+) -> BTreeMap<usize, Vec<&'a String>> {
+    let mut overrides = BTreeMap::new();
+    let mut claimed = BTreeSet::new();
+    let mut hmaps = Vec::new();
+    for (index, port) in ports.iter().enumerate() {
+        if port.cat.is_mmap_like() || port.ring.is_some() {
             let base = sanitize_array_name(&port.name);
-            if m_axi_bases.contains_key(&base) {
-                emit(base);
-                continue;
-            }
             let count = port.chan_count.unwrap_or(0);
-            let mut live = channels
-                .range((base.as_str(), 0)..(base.as_str(), count))
-                .peekable();
-            if live.peek().is_some() {
-                live.for_each(|(_, name)| emit((*name).clone()));
+            if count > 0 && port.cat.is_mmap_like() {
+                hmaps.push((base, count, index));
+            } else if let Some((bus, _)) = m_axi_bases.get_key_value(&base) {
+                claimed.insert(bus);
+            }
+        }
+    }
+    hmaps.sort_unstable();
+    // A sparse hmap can have far more declared channels than live buses.
+    // Only exact spellings emitted by kernel_arg_names are channel names.
+    let channels: BTreeMap<_, _> = m_axi_bases
+        .keys()
+        .filter_map(|name| {
+            let (base, digits) = name.rsplit_once('_')?;
+            Some(((base, tapa_ir::port::channel_index(digits)?), name))
+        })
+        .collect();
+    for (base, count, index) in hmaps {
+        let mut live = channels
+            .range((base.as_str(), 0)..(base.as_str(), count))
+            .map(|(_, &name)| name)
+            .peekable();
+        // Preserve explicitly shared masters when no numbered bus exists.
+        if let Some((bus, _)) = m_axi_bases.get_key_value(&base) {
+            if !claimed.contains(bus) || live.peek().is_none() {
+                overrides.insert(index, vec![bus]);
                 continue;
             }
         }
-        port.kernel_arg_names(Target::XilinxVitis).for_each(emit);
+        if live.peek().is_some() {
+            let buses = live.collect::<Vec<_>>();
+            claimed.extend(buses.iter().copied());
+            overrides.insert(index, buses);
+        }
     }
-    out
+    overrides
 }
 
 /// Add `HAS_BURST=0` and `SUPPORTS_NARROW_BURST=0` to each `m_axi` port.
@@ -164,6 +198,37 @@ mod tests {
         assert_eq!(out[0].name, "chan_0");
         let block = m_axi_param_block(&out);
         assert_eq!(block[0].0, "chan_0");
+    }
+
+    #[test]
+    fn a_channel_named_like_another_hmap_preserves_following_argument_ids() {
+        let hmap = |name, count| Port {
+            chan_count: Some(count),
+            ..port(name, ArgCategory::Mmap, "int*", 32)
+        };
+        let mut ports = [
+            hmap("a", 12),
+            hmap("a_10", 2),
+            hmap("a_10_1", 2),
+            port("b[0]", ArgCategory::Mmap, "int*", 32),
+            hmap("b_0", 2),
+            port("scale", ArgCategory::Scalar, "int", 32),
+        ];
+        let memories = ports.len() - 1;
+        let names = |p: &Port| p.kernel_arg_names(Target::XilinxVitis);
+        let buses = ports[..memories]
+            .iter()
+            .flat_map(names)
+            .map(|name| (name, None))
+            .collect();
+        for _ in 0..2 {
+            let xml = build_kernel_xml_ports(&ports, &buses);
+            assert_eq!(
+                xml.into_iter().map(|p| p.name).collect::<Vec<_>>(),
+                ports.iter().flat_map(names).collect::<Vec<_>>()
+            );
+            ports[..memories].reverse();
+        }
     }
 
     #[test]
