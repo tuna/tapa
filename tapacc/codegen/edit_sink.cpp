@@ -155,8 +155,10 @@ std::optional<std::string> TreeFileBuffer::Render(std::string* error) const {
   if (!had_edits_) return original.str();
   std::string out = "#line 1 \"" + abs_path_ + "\"\n";
   if (edits_.empty()) {
+    const auto& buffer = rewriter_.getEditBuffer(first);
+    out.reserve(out.size() + buffer.size());
     llvm::raw_string_ostream os(out);
-    rewriter_.getEditBuffer(first).write(os);
+    buffer.write(os);
     return out;
   }
 

@@ -29,7 +29,7 @@ void RewriteTreeFiles(const Program& program, FlowTarget flow, EditSink& edits,
 // same file renders in every TU that sights it, so the same leak reaches
 // this scan once per TU; `reported` dedupes per file and spelling across
 // the run (the caller owns the set, one per pipeline run).
-void ReportLeakedAttrs(llvm::StringRef code, llvm::StringRef file,
+void ReportLeakedAttrs(const std::string& code, llvm::StringRef file,
                        clang::ASTContext& ctx, std::set<std::string>& reported);
 
 }  // namespace tapa::cc

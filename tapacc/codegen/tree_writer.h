@@ -169,7 +169,7 @@ class TreeWriter {
 
   // The exact bytes accepted by AddTu, also used to check for leaked
   // attributes.
-  llvm::StringRef Rendered(const std::string& path) const {
+  const std::string& Rendered(const std::string& path) const {
     return rendered_.at(path).content;
   }
 

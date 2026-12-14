@@ -16,6 +16,7 @@
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/StringRef.h"
+#include "llvm/ADT/Twine.h"
 #include "llvm/Support/ErrorHandling.h"
 
 #include "aie.h"
@@ -213,13 +214,15 @@ struct AttributeEntry {
   unsigned scope;        // Offset of "tapa" for the mirror line diagnostic.
 };
 
-template <typename Visit>
-void VisitAttributeLists(llvm::StringRef code, const clang::LangOptions& lang,
+template <typename Source, typename Visit>
+void VisitAttributeLists(const Source& code, const clang::LangOptions& lang,
                          Visit visit) {
-  if (!code.contains("tapa")) return;
+  if (!llvm::StringRef(code).contains("tapa")) return;
   namespace tok = clang::tok;
-  // A skipped range need not end at the original buffer's NUL sentinel.
-  const std::string buffer = code.str();
+  // Clang needs a NUL sentinel. Only skipped slices need a temporary
+  // buffer. A whole rendered file already has one.
+  llvm::SmallVector<char, 256> storage;
+  const auto buffer = llvm::Twine(code).toNullTerminatedStringRef(storage);
   clang::Lexer lexer({}, lang, buffer.data(), buffer.data(),
                      buffer.data() + buffer.size());
   bool directive = false;
@@ -348,7 +351,7 @@ std::vector<SkippedAttr> StripSkippedAttrs(
 
 }  // namespace
 
-void ReportLeakedAttrs(llvm::StringRef code, llvm::StringRef file,
+void ReportLeakedAttrs(const std::string& code, llvm::StringRef file,
                        clang::ASTContext& ctx,
                        std::set<std::string>& reported) {
   // Clang can drop an attribute on an unsupported subject. The vendor
@@ -360,7 +363,8 @@ void ReportLeakedAttrs(llvm::StringRef code, llvm::StringRef file,
           const auto name = entry.name;
           if (name.empty() || name == "target") continue;
           if (!reported.insert((file + ":" + name).str()).second) continue;
-          const unsigned line = code.substr(0, entry.scope).count('\n') + 1;
+          const unsigned line =
+              llvm::StringRef(code).take_front(entry.scope).count('\n') + 1;
           ReportCustomDiag(
               ctx, clang::DiagnosticsEngine::Error, {},
               "[[tapa::%0]] was not lowered and would reach the vendor "
