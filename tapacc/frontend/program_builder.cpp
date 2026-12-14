@@ -160,11 +160,15 @@ ProgramBuilder::Sighting& ProgramBuilder::IndexDefinition(
     owner.branch = PresumedLocString(names.ctx, source.branch);
   if (!first) return seen;
 
-  owner.ports = IndexPorts(def);
   owner.pattern = def->isDependentContext();
   owner.is_spec = specialization;
   owner.name = owner.is_spec ? name.mangled : name.plain;
-  owner.returns = !source.chain && !owner.pattern && CanReturn(def, returns);
+  // Methods and internal helpers cannot become tasks. A leaf's return
+  // analysis still follows any helper it calls, through the same cache.
+  if (!owner.internal) {
+    owner.ports = IndexPorts(def);
+    owner.returns = !source.chain && !owner.pattern && CanReturn(def, returns);
+  }
   if (source.chain || owner.is_spec) {
     const auto* scope =
         source.chain ? def->getLexicalDeclContext() : def->getDeclContext();
