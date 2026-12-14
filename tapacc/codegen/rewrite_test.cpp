@@ -666,6 +666,41 @@ void Forward(tapa::async_mmap<int>& addr) { tapa::task().invoke(Leaf, addr); }
       Contains(forwarded, "reinterpret_cast<volatile uint8_t&>(addr_offset)"));
 }
 
+TEST(Rewrite, GeneratedControlsPreserveExistingParameterNames) {
+  const auto run = test_support::RunTreePipeline(
+      {VirtualTu{"/proj/src/controls.cpp", R"tapa(
+void Leaf(tapa::mmap<int> m, [[tapa::frame(4)]] tapa::istream<int>& in) {}
+void Top(tapa::mmap<int> a, int a_offset, int, tapa::istream<int>&, int);
+void Top([[tapa::aggregate]] tapa::mmap<int> mem, int mem_offset, int mem_offset_tapa,
+         tapa::istream<int>& q, int q_kernel_frames) {
+  tapa::task().invoke(Leaf, mem, q);
+}
+)tapa"}},
+      "Top", TempRoot("rewrite", "controls"), {"-std=c++17"}, {}, {},
+      FlowTarget::kXilinxVitis);
+  ASSERT_TRUE(run.ok) << (run.diags.empty() ? run.json : run.diags.front());
+  const auto& code = run.files.at("controls.cpp");
+  EXPECT_TRUE(Contains(code,
+                       "void Top(uint64_t a_offset_tapa, int a_offset, int, "
+                       "uint64_t, int, uint32_t, uint32_t&, uint64_t&);"))
+      << code;
+  EXPECT_TRUE(Contains(code,
+                       "uint64_t mem_offset_tapa_tapa, int mem_offset, "
+                       "int mem_offset_tapa"))
+      << code;
+  EXPECT_TRUE(Contains(
+      code,
+      "uint64_t q_offset, int q_kernel_frames, uint32_t q_host_frames, "
+      "uint32_t& q_kernel_frames_tapa, uint64_t& q_ring_shape)"))
+      << code;
+  EXPECT_TRUE(Contains(code, "aggregate variable = mem_offset_tapa_tapa"));
+  EXPECT_TRUE(Contains(code, "port = q_kernel_frames_tapa bundle = control"));
+  EXPECT_TRUE(Contains(code, "q_kernel_frames_tapa = 0;"));
+  EXPECT_TRUE(Contains(code, "uint8_t&>(mem_offset_tapa_tapa)"));
+  EXPECT_EQ(nlohmann::json::parse(run.json)["tasks"]["Top"]["ports"][0]["name"],
+            "mem");
+}
+
 // A replaced body has no usable source offset inside it. Signature
 // pragmas belong in the generated shell, before its dummy accesses.
 TEST(Rewrite, UpperSignaturePragmasStayInsideGeneratedBodies) {

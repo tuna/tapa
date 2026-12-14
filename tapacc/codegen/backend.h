@@ -1,7 +1,9 @@
 #ifndef TAPA_CODEGEN_BACKEND_H_
 #define TAPA_CODEGEN_BACKEND_H_
 
+#include <optional>
 #include <string>
+#include <vector>
 
 #include "clang/AST/Decl.h"
 #include "clang/AST/Stmt.h"
@@ -19,6 +21,16 @@ struct PortContext {
   const Port& formal;
   TaskLevel level;
   bool is_top;
+
+  // The names actually present in an upper task's interface shell.
+  struct Ring {
+    std::string base, host, kernel, shape;
+  };
+  struct Control {
+    std::string name;
+    std::optional<Ring> ring = std::nullopt;
+  };
+  std::vector<Control> controls;
 };
 
 enum class PragmaRegion { kFunction, kLoop, kStatement };
@@ -32,17 +44,19 @@ class Backend {
   virtual void EmitPortPreamble(const PortContext&, CodeSink&) const {}
 
   // Ordinary function bodies separate the parameters by a blank line.
-  void EmitPortPreambles(const TaskDecl& task, bool is_top,
+  void EmitPortPreambles(const std::vector<PortContext>& ports,
                          CodeSink& out) const {
-    for (const clang::ParmVarDecl* param : task.def->parameters()) {
-      EmitPortPreamble({param, task.Parameter(param), task.level, is_top}, out);
+    for (const auto& port : ports) {
+      EmitPortPreamble(port, out);
       out.Line("");  // blank line between parameters
     }
   }
 
   // Generated upper bodies have no original brace to edit. Emit their
   // signature pragmas alongside the shell's interface lines.
-  virtual void EmitShellPragmas(const TaskDecl&, CodeSink&) const {}
+  virtual void EmitShellPragmas(const TaskDecl&,
+                                const std::vector<PortContext>&,
+                                CodeSink&) const {}
 
   // PL shells replace memory arguments with offsets and Vitis streams with
   // AXIS ports on every declaration. Other backends keep the signature.

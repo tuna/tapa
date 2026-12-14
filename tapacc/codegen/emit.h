@@ -11,6 +11,7 @@
 #include "clang/AST/Stmt.h"
 #include "edit_sink.h"
 
+#include "backend.h"
 #include "code_sink.h"
 #include "frontend/program.h"
 
@@ -33,12 +34,11 @@ void RewriteFrameParameters(const TaskDecl& task,
 void EmitDummyStreamRW(const clang::ParmVarDecl* param, const Port& formal,
                        CodeSink& out, bool qdma);
 
-// A memory interface or a host ring has one base address per lane.
-std::vector<std::string> AddressPortNames(const Port& formal,
-                                          const std::string& spelling);
-
-// Upper-task control registers, in signature order.
-std::vector<std::string> ControlPortNames(const Port& formal);
+// A local declaration may rename or omit parameters. The graph's names
+// supply the shell body and the concrete template wrapper.
+std::vector<PortContext> ProjectPorts(
+    const TaskDecl& task, bool is_top,
+    const clang::FunctionDecl* decl = nullptr);
 
 void EmitDummyRead(const std::string& name, CodeSink& out,
                    bool is_const = false);

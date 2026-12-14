@@ -1,6 +1,7 @@
 #include "emit.h"
 
 #include <algorithm>
+#include <set>
 #include <string>
 
 #include "clang/AST/DeclTemplate.h"
@@ -94,20 +95,55 @@ void EmitDummyStreamRW(const clang::ParmVarDecl* param, const Port& formal,
   }
 }
 
-std::vector<std::string> AddressPortNames(const Port& formal,
-                                          const std::string& spelling) {
-  if (!formal.IsArray()) return {spelling};
-  std::vector<std::string> names;
-  for (uint32_t i = 0; i < formal.channels; ++i)
-    names.push_back(ArrayElemName(spelling, i));
-  return names;
-}
+std::vector<PortContext> ProjectPorts(const TaskDecl& task, bool is_top,
+                                      const clang::FunctionDecl* decl) {
+  std::vector<PortContext> ports;
+  std::set<std::string> taken;
+  for (const auto* param : (decl ? decl : task.def)->parameters()) {
+    const auto& formal = task.Parameter(param);
+    ports.push_back({param, formal, task.level, is_top, {}});
+    if (task.level == TaskLevel::kLower) continue;
 
-std::vector<std::string> ControlPortNames(const Port& formal) {
-  if (!formal.ring && !IsMmapInterface(formal.kind)) return {formal.name};
-  auto names = AddressPortNames(formal, formal.name);
-  for (auto& name : names) name = OffsetName(name);
-  return names;
+    auto& controls = ports.back().controls;
+    const auto name = decl ? param->getNameAsString() : formal.name;
+    if (!formal.HasBaseAddress()) {
+      taken.insert(name);
+      controls.push_back({name});
+      continue;
+    }
+    for (uint32_t i = 0; i < formal.channels; ++i) {
+      auto& control = controls.emplace_back();
+      // Preserve the arity of unnamed parameters on forward declarations.
+      if (name.empty()) {
+        if (formal.ring) control.ring.emplace();
+        continue;
+      }
+      const auto base = formal.IsArray() ? ArrayElemName(name, i) : name;
+      control.name = OffsetName(base);
+      if (formal.ring)
+        control.ring =
+            PortContext::Ring{base, RingHostFramesName(base),
+                              RingKernelFramesName(base), RingShapeName(base)};
+    }
+  }
+
+  // No natural control ends in _tapa, so escaping a conflict cannot
+  // take the name of a later control. See tapa_ir::port::ControlNames.
+  const auto claim = [&](std::string& name) {
+    while (!name.empty() && !taken.insert(name).second) name += "_tapa";
+  };
+  for (auto& port : ports) {
+    if (!port.formal.HasBaseAddress()) continue;
+    for (auto& control : port.controls) {
+      claim(control.name);
+      if (auto& ring = control.ring) {
+        claim(ring->host);
+        claim(ring->kernel);
+        claim(ring->shape);
+      }
+    }
+  }
+  return ports;
 }
 
 void EmitDummyRead(const std::string& name, CodeSink& out, bool is_const) {

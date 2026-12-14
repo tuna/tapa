@@ -23,10 +23,11 @@ CodeSink StreamOps(const std::string& signature, bool qdma = false) {
 CodeSink ControlOps(const std::string& signature) {
   const auto probe = ParseProbe(signature);
   CodeSink out;
-  XilinxBackend(false).EmitPortPreamble(
-      {FirstParamOf(probe.fn), IndexPorts(probe.fn).front(), TaskLevel::kUpper,
-       false},
-      out);
+  TaskDecl task;
+  task.def = probe.fn;
+  task.ports = IndexPorts(probe.fn);
+  task.level = TaskLevel::kUpper;
+  XilinxBackend(false).EmitPortPreamble(ProjectPorts(task, false).front(), out);
   return out;
 }
 

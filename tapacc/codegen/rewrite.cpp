@@ -76,7 +76,7 @@ void CleanSignature(const clang::FunctionDecl* func, EditSink& edits,
     if (task && task->level == TaskLevel::kUpper &&
         task->target != SynthTarget::Aie) {
       const auto& formal = task->Parameter(param);
-      if (!formal.channels && ControlPortNames(formal).empty()) {
+      if (!formal.channels && formal.HasBaseAddress()) {
         RemoveEmptyParameter(func, param->getFunctionScopeIndex(), has_previous,
                              edits);
         continue;

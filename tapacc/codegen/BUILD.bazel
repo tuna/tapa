@@ -91,6 +91,7 @@ cc_library(
     copts = TAPACC_COPTS,
     includes = [".."],
     deps = [
+        ":backend",
         ":code_sink",
         ":conventions",
         ":edit_sink",

@@ -1,6 +1,6 @@
 #include "xilinx.h"
 
-#include <set>
+#include <map>
 #include <string>
 #include <vector>
 
@@ -101,9 +101,9 @@ void EmitStreamPort(const PortContext& p, Lvl lvl, CodeSink& out) {
   const auto& port = p.formal;
   if (lvl == Lvl::kTop && port.ring) {
     // The ring's base address; its counters follow the last parameter.
-    for (const auto& offset : ControlPortNames(port)) {
-      EmitControl(offset, lvl, out);
-      EmitDummyRead(offset, out);
+    for (const auto& control : p.controls) {
+      EmitControl(control.name, lvl, out);
+      EmitDummyRead(control.name, out);
     }
   } else if (lvl == Lvl::kTop) {
     out.Pragma({"HLS interface axis port =", port.name});
@@ -127,11 +127,11 @@ void XilinxBackend::EmitPortPreamble(const PortContext& p,
     EmitStreamPort(p, lvl, out);
   } else if (lvl != Lvl::kLower) {
     // Scalars and memory addresses share the shell's control interface.
-    const auto names = ControlPortNames(port);
-    for (const auto& name : names) EmitControl(name, lvl, out);
+    for (const auto& control : p.controls) EmitControl(control.name, lvl, out);
     const bool is_const =
         !IsMmapArray(port.kind) && p.param->getType().isConstQualified();
-    for (const auto& name : names) EmitDummyRead(name, out, is_const);
+    for (const auto& control : p.controls)
+      EmitDummyRead(control.name, out, is_const);
   } else if (IsAsyncMmap(port.kind)) {
     EmitStreamFifos(port, out);
   } else if (IsMmapArray(port.kind)) {
@@ -166,34 +166,29 @@ void RewriteDeclSignature(const TaskDecl& task, Lvl lvl,
                           const clang::FunctionDecl* decl, EditSink& edits) {
   bool rewrote_axis_stream = false;
   std::string counters;
-  for (const clang::ParmVarDecl* param : decl->parameters()) {
-    // A declaration may leave a parameter unnamed: its rewrite then names
-    // nothing either, since there is no name token to replace.
-    const std::string name = param->getNameAsString();
-    const auto named = [&name](const std::string& spelled) {
-      return name.empty() ? std::string() : " " + spelled;
-    };
-    const auto& formal = task.Parameter(param);
+  const auto named = [](const std::string& name) {
+    return name.empty() ? std::string() : " " + name;
+  };
+  for (const auto& port : ProjectPorts(task, lvl == Lvl::kTop, decl)) {
+    const auto* param = port.param;
+    const auto& formal = port.formal;
     const auto kind = formal.kind;
-    const bool ring = lvl == Lvl::kTop && formal.ring;
     if (kind == TapaKind::kMmap || IsAsyncMmap(kind)) {
       edits.ReplaceText(
           param->getTypeSourceInfo()->getTypeLoc().getSourceRange(),
           "uint64_t");
-      if (!name.empty()) {
-        edits.ReplaceText(param->getLocation(), OffsetName(name));
-      }
-    } else if (ring || IsMmapArray(kind)) {
+      if (!port.controls.front().name.empty())
+        edits.ReplaceText(param->getLocation(), port.controls.front().name);
+    } else if (formal.HasBaseAddress()) {
       // Keep each base address in place. All extra ring registers follow
       // the last parameter to preserve the host's argument indices.
       std::string text;
-      for (const auto& port : AddressPortNames(formal, name)) {
+      for (const auto& control : port.controls) {
         if (!text.empty()) text += ", ";
-        text += "uint64_t" + named(OffsetName(port));
-        if (ring) {
-          counters += ", uint32_t" + named(RingHostFramesName(port)) +
-                      ", uint32_t&" + named(RingKernelFramesName(port)) +
-                      ", uint64_t&" + named(RingShapeName(port));
+        text += "uint64_t" + named(control.name);
+        if (const auto& ring = control.ring) {
+          counters += ", uint32_t" + named(ring->host) + ", uint32_t&" +
+                      named(ring->kernel) + ", uint64_t&" + named(ring->shape);
         }
       }
       // Empty expansions and their attributes share a single edit.
@@ -248,20 +243,17 @@ void WrapExternC(const clang::FunctionDecl* decl, EditSink& edits) {
   edits.InsertTextBefore(end, close);
 }
 
-void EmitRingControls(const TaskDecl& task, CodeSink& sink) {
+void EmitRingControls(const std::vector<PortContext>& ports, CodeSink& sink) {
   // The generated pragmas are ordered by name, the signature by position.
-  std::set<std::string> ring_names;
-  for (const auto& formal : task.ports) {
-    if (!formal.ring) continue;
-    for (const auto& name : AddressPortNames(formal, formal.name))
-      ring_names.insert(name);
+  std::multimap<std::string, const PortContext::Ring*> rings;
+  for (const auto& port : ports) {
+    for (const auto& control : port.controls)
+      if (const auto& ring = control.ring) rings.emplace(ring->base, &*ring);
   }
-  for (const std::string& name : ring_names) {
-    const std::string host = RingHostFramesName(name);
-    EmitControl(host, Lvl::kTop, sink);
-    EmitDummyRead(host, sink);
-    for (const auto& output :
-         {RingKernelFramesName(name), RingShapeName(name)}) {
+  for (const auto& [base, ring] : rings) {
+    EmitControl(ring->host, Lvl::kTop, sink);
+    EmitDummyRead(ring->host, sink);
+    for (const auto& output : {ring->kernel, ring->shape}) {
       EmitControl(output, Lvl::kTop, sink);
       sink.Line(output + " = 0;");
     }
@@ -295,15 +287,16 @@ bool XilinxBackend::RewriteTaskFunc(const TaskDecl& task, bool is_top,
   if (!func->isThisDeclarationADefinition()) return false;
   const Lvl lvl = LvlOf(task.level, is_top, is_vitis_);
   CodeSink sink;
-  if (lvl != Lvl::kLower) EmitShellPragmas(task, sink);
-  EmitPortPreambles(task, is_top, sink);
+  const auto ports = ProjectPorts(task, is_top);
+  if (lvl != Lvl::kLower) EmitShellPragmas(task, ports, sink);
+  EmitPortPreambles(ports, sink);
   const auto* body = func->getBody();
   if (lvl == Lvl::kLower) {
     edits.InsertTextAfterToken(body->getBeginLoc(), "\n" + sink.Str());
   } else {
     // An upper task keeps only its interface. The Vitis kernel also
     // exposes the ring counters and return control to the host.
-    if (lvl == Lvl::kTop) EmitRingControls(task, sink);
+    if (lvl == Lvl::kTop) EmitRingControls(ports, sink);
     std::string shell = "{\n" + sink.Str();
     if (lvl == Lvl::kTop)
       shell +=
@@ -469,14 +462,12 @@ std::string FormatDeclPragma(const clang::Attr& attr, const std::string& name) {
 }  // namespace
 
 void XilinxBackend::EmitShellPragmas(const TaskDecl& task,
+                                     const std::vector<PortContext>& ports,
                                      CodeSink& out) const {
-  for (const auto* param : task.def->parameters()) {
-    if (!param->hasAttrs()) continue;
-    // A ring or memory argument becomes one or more base addresses.
-    const auto names = ControlPortNames(task.Parameter(param));
-    for (const auto* attr : param->attrs()) {
-      for (const auto& name : names) {
-        const auto pragma = FormatDeclPragma(*attr, name);
+  for (const auto& port : ports) {
+    for (const auto* attr : port.param->attrs()) {
+      for (const auto& control : port.controls) {
+        const auto pragma = FormatDeclPragma(*attr, control.name);
         if (!pragma.empty()) out.Pragma({pragma});
       }
     }

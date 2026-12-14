@@ -18,21 +18,22 @@ std::string GenerateWrapper(const TaskDecl& task, const Backend& backend) {
   std::vector<std::string> params;
   std::vector<std::string> args;
   CodeSink sink;
-  if (upper) backend.EmitShellPragmas(task, sink);
-  for (const auto* param : task.def->parameters()) {
-    const auto& formal = task.Parameter(param);
+  const auto ports = ProjectPorts(task, /*is_top=*/false);
+  if (upper) backend.EmitShellPragmas(task, ports, sink);
+  for (const auto& port : ports) {
+    const auto& formal = port.formal;
     if (upper && IsMmapInterface(formal.kind)) {
-      for (const auto& offset : ControlPortNames(formal)) {
-        params.push_back("uint64_t " + offset);
+      for (const auto& control : port.controls) {
+        params.push_back("uint64_t " + control.name);
       }
     } else {
       const auto& name = formal.name;
       const auto frame =
           task.IsAieKernel() ? formal.FrameAttribute() : std::nullopt;
-      params.push_back(ParameterType(param, frame) + " " + name);
+      params.push_back(ParameterType(port.param, frame) + " " + name);
       if (!upper) args.push_back(name);
     }
-    backend.EmitPortPreamble({param, formal, task.level, false}, sink);
+    backend.EmitPortPreamble(port, sink);
   }
 
   // A helper or parameter at the insertion site can shadow the task.

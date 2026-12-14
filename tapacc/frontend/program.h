@@ -46,6 +46,7 @@ struct Port {
   const TaskModel* aie_writes = nullptr;
 
   bool IsArray() const { return IsMmapArray(kind) || IsStreamArrayPort(kind); }
+  bool HasBaseAddress() const { return ring || IsMmapInterface(kind); }
 
   // A frame port already spells its frame type. Only [[tapa::frame(N)]]
   // asks the AI Engine backend to change the signature.

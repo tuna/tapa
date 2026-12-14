@@ -11,7 +11,9 @@ class XilinxBackend final : public Backend {
  public:
   explicit XilinxBackend(bool is_vitis) : is_vitis_(is_vitis) {}
 
-  void EmitShellPragmas(const TaskDecl& task, CodeSink& out) const override;
+  void EmitShellPragmas(const TaskDecl& task,
+                        const std::vector<PortContext>& ports,
+                        CodeSink& out) const override;
   void RewriteSignature(const TaskDecl& task, bool is_top,
                         EditSink& edits) const override;
   void EmitPortPreamble(const PortContext&, CodeSink&) const override;

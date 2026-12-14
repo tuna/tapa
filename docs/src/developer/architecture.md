@@ -225,6 +225,17 @@ Port names must be unique within a task because each invocation binds
 its arguments by port name. `tapa-ir` uses strict deserialization,
 including unknown-field rejection and full-document validation.
 
+An upper PL task keeps the names of scalar and non-ring stream
+parameters. Each memory or ring lane contributes a `<base>_offset`
+control. A ring also contributes `<base>_host_frames`,
+`<base>_kernel_frames` and `<base>_ring_shape` after the last argument.
+The frontend and RTL generator reserve the unchanged parameter names,
+then claim these controls in parameter and lane order. On a collision,
+append `_tapa` until the name is free. No natural control ends in that
+suffix. For example, a memory `mem` alongside a scalar `mem_offset`
+gets the control `mem_offset_tapa`. Graph names and host
+argument positions stay unchanged.
+
 `//tapa-core:tapacc_conformance_test` runs the real frontend on reference
 kernels and parses its output with the production Rust types. This catches
 schema drift that hand-written fixtures cannot detect.
