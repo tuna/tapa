@@ -3,11 +3,13 @@
 
 #include <cstdint>
 #include <deque>
+#include <functional>
 #include <map>
 #include <memory>
 #include <optional>
 #include <set>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -239,14 +241,14 @@ class ProgramBuilder {
 
   // Both passes must see the same definition closure. Only the index
   // pass keeps facts after the AST has been released.
-  using VisibleFunctions = std::map<std::string, SourceFunction>;
+  // FunctionNames owns the canonical key strings for this TU.
+  using VisibleFunctions = std::map<std::string_view, SourceFunction>;
   VisibleFunctions ScanFunctions(FunctionNames& names,
                                  std::vector<const clang::FunctionDecl*> funcs,
                                  TranslationUnit* index_tu = nullptr);
   void BindGuards(const MergedTask& task);
   // Bind signatures only to declarations visible in this translation unit.
-  void BindTasks(Program& view, FunctionNames& names,
-                 const VisibleFunctions& visible);
+  bool BindTasks(Program& view, clang::ASTContext& ctx);
   bool FillOwnedTasks(const TranslationUnit& tu, Program& view,
                       FunctionNames& names, const VisibleFunctions& visible);
   // Replay the owner's calls against the merged edges before binding lanes.
@@ -281,7 +283,7 @@ class ProgramBuilder {
   std::map<ParameterKey, Annotation<int>> frame_sizes_, ring_slots_;
   // Resolve forward calls in place. An invoked function with no definition
   // keeps a null TU until discovery diagnoses it on a reachable path.
-  std::map<std::string, Function> functions_;
+  std::map<std::string, Function, std::less<>> functions_;
   // merged task key -> the task (discovered only).
   std::map<std::string, MergedTask> tasks_;
   // Stable nodes in tasks_, indexed by the name used in hardware.

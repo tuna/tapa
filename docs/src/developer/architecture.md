@@ -206,13 +206,14 @@ function to a task once for hierarchy analysis and instance binding.
 The merged graph selects the backend guards for helpers and shared
 template bodies once. Each variant uses the task's synthesis target
 and the enclosing flow to select its signature, interface shell and
-pragma rules. Each translation unit binds the visible
-signatures to its own Clang declarations and emits a template wrapper
-only where the selected invoker is defined. The rewrite pass checks
-the selected calls in every visible definition. The owner pairs each
-direct call with its indexed edge and verifies the callee, argument
-count and bindings before expanding the replicas. The retained graph
-owns the generated AI Engine movers and holds no AST pointers.
+pragma rules. Ordinary functions and concrete wrappers bind the graph
+signature to local Clang declarations. A primary template keeps its
+unexpanded parameters. Only the translation unit defining the selected
+invoker emits the wrapper. The rewrite pass checks the selected calls
+in every visible definition. The owner pairs each direct call with
+its indexed edge and verifies the callee, argument count and bindings
+before expanding the replicas. The retained graph owns the generated
+AI Engine movers and holds no AST pointers.
 Each stream endpoint records the child task, instance, parameter
 position and lane. The AI Engine end-of-transmission check follows
 these endpoints through forwarding tasks. The JSON FIFO records only

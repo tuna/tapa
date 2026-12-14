@@ -837,9 +837,10 @@ void ProgramBuilder::BindGuards(const MergedTask& task) {
   group.insert(std::lower_bound(group.begin(), group.end(), guard), guard);
 }
 
-void ProgramBuilder::BindTasks(Program& view, FunctionNames& names,
-                               const VisibleFunctions& visible) {
-  auto& ctx = names.ctx;
+bool ProgramBuilder::BindTasks(Program& view, clang::ASTContext& ctx) {
+  FunctionNames names(ctx);
+  const auto& tu = UnitFor(names.main_file, /*index=*/false);
+  const auto visible = ScanFunctions(names, view.file_funcs);
   for (const auto& [key, source] : visible) {
     const auto* def = source.decl;
     const auto* canonical = def->getCanonicalDecl();
@@ -848,9 +849,9 @@ void ProgramBuilder::BindTasks(Program& view, FunctionNames& names,
     const auto& function = found->second;
     const auto pattern = templates_.find(&function);
     if (pattern != templates_.end()) {
-      auto& [signature, guards] = view.definitions[canonical];
-      signature = {*pattern->second.signature, def};
-      guards = pattern->second.guards;
+      auto& binding = view.definitions[canonical];
+      binding = {*pattern->second.signature, def, &pattern->second.guards};
+      auto& signature = binding.signature;
       // Bind the pattern once to the names and unexpanded packs in
       // this TU. Only its wrapper uses the concrete parameter list.
       if (def->getDescribedFunctionTemplate()) {
@@ -864,10 +865,10 @@ void ProgramBuilder::BindTasks(Program& view, FunctionNames& names,
     }
     if (!function.task) {
       if (pattern == templates_.end() && function.task_shaped) {
-        auto& signature = view.definitions[canonical].signature;
-        signature.def = def;
-        signature.level = TaskLevel::kUpper;
-        signature.ports = function.ports;
+        auto& binding = view.definitions[canonical];
+        binding.def = def;
+        binding.signature.level = TaskLevel::kUpper;
+        binding.signature.ports = function.ports;
       }
       continue;
     }
@@ -892,7 +893,7 @@ void ProgramBuilder::BindTasks(Program& view, FunctionNames& names,
             << task.source->loc << std::to_string(formal.width);
     }
     if (!graph.is_template_spec) {
-      view.ordinary.emplace(graph.name, TaskDecl{graph, def});
+      view.ordinary.insert({graph, def});
       continue;
     }
     // The mangled wrapper is spliced after its invoker's definition; a TU
@@ -903,9 +904,9 @@ void ProgramBuilder::BindTasks(Program& view, FunctionNames& names,
     if (auto invoker = visible.find(task.invoker->key);
         invoker != visible.end() &&
         invoker->second.decl->isThisDeclarationADefinition())
-      view.wrappers.emplace(graph.name,
-                            TaskDecl{graph, def, invoker->second.decl});
+      view.wrappers.insert({graph, def, invoker->second.decl});
   }
+  return FillOwnedTasks(tu, view, names, visible);
 }
 
 bool ProgramBuilder::FillOwnedTasks(const TranslationUnit& tu, Program& view,
@@ -980,15 +981,11 @@ void ProgramBuilder::RewriteTreeTu(
     const clang::syntax::TokenBuffer* tokens,
     const std::vector<clang::SourceRange>& skipped,
     const std::vector<ExpansionPragma>& pragmas) {
-  FunctionNames names(ctx);
-  const auto& tu = UnitFor(names.main_file, /*index=*/false);
   auto files = MirrorFiles(ctx, tree_writer_->main_files(), log);
   Program view(top_, helper_guards_);
   view.file_funcs = CollectSourceFunctions(
       ctx, FileIds(files), stream_closes_ ? &view.instantiated : nullptr);
-  const auto visible = ScanFunctions(names, view.file_funcs);
-  BindTasks(view, names, visible);
-  if (!FillOwnedTasks(tu, view, names, visible)) return;
+  if (!BindTasks(view, ctx)) return;
 
   EditSink edits(ctx, std::move(files), tokens, pragmas);
   RewriteTreeFiles(view, flow_, edits, skipped);

@@ -45,9 +45,10 @@ class Backend {
       : target_(target), level_(InterfaceLevel::kLower) {}
   Backend(const TaskDecl& task, bool vitis_kernel)
       : target_(task.target),
-        level_(task.level == TaskLevel::kLower ? InterfaceLevel::kLower
-               : vitis_kernel                  ? InterfaceLevel::kTop
-                                               : InterfaceLevel::kMiddle) {}
+        level_(task.signature.level == TaskLevel::kLower
+                   ? InterfaceLevel::kLower
+               : vitis_kernel ? InterfaceLevel::kTop
+                              : InterfaceLevel::kMiddle) {}
 
   void EmitPortPreamble(const PortContext& port, CodeSink& out) const;
   std::string GenerateWrapper(const TaskDecl& task) const;

@@ -38,7 +38,7 @@ void RewriteFrameParameters(const TaskDecl& task,
   // A framed template becomes an overload. Preserve the original declaration
   // for explicit siblings, including when a macro spells the declaration.
   if (const auto* primary = decl->getDescribedFunctionTemplate();
-      primary && task.HasFrame()) {
+      primary && task.signature.HasFrame()) {
     auto policy = decl->getASTContext().getPrintingPolicy();
     policy.TerseOutput = true;
     policy.PolishForDeclaration = true;
@@ -50,7 +50,7 @@ void RewriteFrameParameters(const TaskDecl& task,
     edits.InsertTextAfter(primary->getBeginLoc(), original);
   }
   for (const auto* param : decl->parameters()) {
-    const auto frame = task.Parameter(param).FrameAttribute();
+    const auto frame = task.signature.Parameter(param).FrameAttribute();
     const auto* info = param->getTypeSourceInfo();
     if (!frame || !info) continue;
     const auto range = info->getTypeLoc().getSourceRange();
@@ -100,9 +100,9 @@ std::vector<PortContext> ProjectPorts(const TaskDecl& task,
   std::vector<PortContext> ports;
   std::set<std::string> taken;
   for (const auto* param : (decl ? decl : task.def)->parameters()) {
-    const auto& formal = task.Parameter(param);
+    const auto& formal = task.signature.Parameter(param);
     ports.push_back({param, formal, {}});
-    if (task.level == TaskLevel::kLower) continue;
+    if (task.signature.level == TaskLevel::kLower) continue;
 
     auto& controls = ports.back().controls;
     const auto name = decl ? param->getNameAsString() : formal.name;
@@ -127,7 +127,7 @@ std::vector<PortContext> ProjectPorts(const TaskDecl& task,
     }
   }
 
-  if (task.level == TaskLevel::kLower) return ports;
+  if (task.signature.level == TaskLevel::kLower) return ports;
 
   // No natural control ends in _tapa, so escaping a conflict cannot
   // take the name of a later control. See tapa_ir::port::ControlNames.
@@ -148,15 +148,16 @@ std::vector<PortContext> ProjectPorts(const TaskDecl& task,
   return ports;
 }
 
-std::string Backend::GenerateWrapper(const TaskDecl& task) const {
+std::string Backend::GenerateWrapper(const TaskDecl& binding) const {
+  const auto& task = binding.signature;
   // The concrete signature, call and interface pragmas follow the same
   // parameter order. An upper task's wrapper is just its interface shell.
   const bool upper = task.level == TaskLevel::kUpper;
   std::vector<std::string> params;
   std::vector<std::string> args;
   CodeSink sink;
-  const auto ports = ProjectPorts(task);
-  EmitShellPragmas(task, ports, sink);
+  const auto ports = ProjectPorts(binding);
+  EmitShellPragmas(binding, ports, sink);
   for (const auto& port : ports) {
     EmitPortPreamble(port, sink);
     const auto& formal = port.formal;

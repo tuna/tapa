@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <map>
 #include <optional>
+#include <set>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -148,11 +149,17 @@ struct TaskSignature {
   }
 };
 
-// AST bindings belong to the current translation unit. A template wrapper
-// follows the function that instantiates the task.
-struct TaskDecl : TaskSignature {
-  const clang::FunctionDecl* def = nullptr;
+// Bind a graph signature to this translation unit. A shared definition
+// can select a different target per variant without changing the graph.
+struct TaskDecl {
+  const TaskSignature& signature;
+  const clang::FunctionDecl* def;
   const clang::FunctionDecl* invoker = nullptr;
+  SynthTarget target = signature.target;
+
+  bool operator<(const TaskDecl& other) const {
+    return signature.name < other.signature.name;
+  }
 };
 
 // The graph survives the Clang actions that contributed its definitions.
@@ -203,14 +210,15 @@ struct Program {
   std::vector<const clang::FunctionDecl*> instantiated;
   // Both lists follow hardware-name order. A concrete specialization
   // needs an AST binding only in a TU that emits its wrapper.
-  std::map<std::string, TaskDecl> ordinary;
-  std::map<std::string, TaskDecl> wrappers;
+  std::set<TaskDecl> ordinary;
+  std::set<TaskDecl> wrappers;
   // The signature written in the source can serve many instantiations.
   // A primary template has one body per backend. Unselected uppers
   // need the same signature in each TU but no hardware guard.
   struct Definition {
-    TaskDecl signature;
-    TargetGuards guards;
+    TaskSignature signature;
+    const clang::FunctionDecl* def;
+    const TargetGuards* guards = nullptr;
   };
   std::map<const clang::FunctionDecl*, Definition> definitions;
   // The movers of the AI Engine tasks this TU defines.

@@ -23,10 +23,10 @@ CodeSink StreamOps(const std::string& signature, bool qdma = false) {
 CodeSink ControlOps(const std::string& signature) {
   const auto probe = ParseProbe(signature);
   CodeSink out;
-  TaskDecl task;
-  task.def = probe.fn;
-  task.ports = IndexPorts(probe.fn);
-  task.level = TaskLevel::kUpper;
+  TaskSignature model;
+  model.ports = IndexPorts(probe.fn);
+  model.level = TaskLevel::kUpper;
+  const TaskDecl task{model, probe.fn};
   Backend(task, /*vitis_kernel=*/false)
       .EmitPortPreamble(ProjectPorts(task).front(), out);
   return out;

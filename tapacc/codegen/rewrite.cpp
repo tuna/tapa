@@ -69,9 +69,9 @@ void CleanSignature(const clang::FunctionDecl* func, EditSink& edits,
   // attributes here too so a macro invocation is edited exactly once.
   bool has_previous = false;
   for (const auto* param : func->parameters()) {
-    if (task && task->level == TaskLevel::kUpper &&
+    if (task && task->signature.level == TaskLevel::kUpper &&
         task->target != SynthTarget::Aie) {
-      const auto& formal = task->Parameter(param);
+      const auto& formal = task->signature.Parameter(param);
       if (!formal.channels && formal.HasBaseAddress()) {
         RemoveEmptyParameter(func, param->getFunctionScopeIndex(), has_previous,
                              edits);
@@ -501,8 +501,8 @@ void RewriteTreeFiles(const Program& program, FlowTarget flow, EditSink& edits,
   const auto attrs = StripSkippedAttrs(skipped, edits);
   auto& ctx = edits.getASTContext();
   const auto backend_for = [&](const TaskDecl& task) {
-    return Backend(task,
-                   flow != FlowTarget::kXilinxHls && task.name == program.top);
+    return Backend(task, flow != FlowTarget::kXilinxHls &&
+                             task.signature.name == program.top);
   };
 
   // The stub branch is the spelled signature text (CaptureStub). A
@@ -534,17 +534,18 @@ void RewriteTreeFiles(const Program& program, FlowTarget flow, EditSink& edits,
 
   const auto guard_definition = [&](const TaskDecl& model,
                                     const std::vector<std::string>& defines) {
+    const auto& name = model.signature.name;
     const auto definition = DefinitionRange(model.def, edits);
-    if (reject_macro_owned_definition(definition, model.name)) return;
+    if (reject_macro_owned_definition(definition, name)) return;
     const auto backend = backend_for(model);
-    edits.Describe("signature of task '" + model.name + "'");
+    edits.Describe("signature of task '" + name + "'");
     // A template keeps its portable signature. Its mangled wrapper carries
     // the interface specific to each instantiation.
-    if (!model.is_template_spec) {
+    if (!model.signature.is_template_spec) {
       backend.RewriteSignature(model, edits);
     }
     const auto stub = CaptureStub(model, definition.getBegin(), edits);
-    const std::string construct = "definition of task '" + model.name + "'";
+    const std::string construct = "definition of task '" + name + "'";
     edits.Describe(construct);
     if (!edits.CanRewrite(definition) ||
         edits.InsertTextAfter(definition.getBegin(), GuardOpening(defines)))
@@ -562,15 +563,16 @@ void RewriteTreeFiles(const Program& program, FlowTarget flow, EditSink& edits,
       mixed_helpers;
 
   const auto guard_mixed_task = [&](TaskDecl model, const auto& variants) {
+    const auto& name = model.signature.name;
     const auto definition = DefinitionRange(model.def, edits);
-    if (reject_macro_owned_definition(definition, model.name)) return;
+    if (reject_macro_owned_definition(definition, name)) return;
     GuardVariants(
         edits, attrs, definition, variants,
         [&](SynthTarget target, EditSink& sink) {
           model.target = target;
           const auto backend = backend_for(model);
           CleanSignature(model.def, sink, &model);
-          if (model.name == program.top && target == SynthTarget::HLS) {
+          if (name == program.top && target == SynthTarget::HLS) {
             backend.RewritePlKernel(model, sink);
           } else {
             rewrite_task(model, backend, sink);
@@ -582,14 +584,15 @@ void RewriteTreeFiles(const Program& program, FlowTarget flow, EditSink& edits,
   // Own the whole redeclaration chain once, including in a TU that
   // sees several forward declarations but no definition.
   std::set<const clang::FunctionDecl*> plain_tasks;
-  for (const auto& [name, model] : program.ordinary) {
+  for (const auto& model : program.ordinary) {
+    const auto& name = model.signature.name;
     plain_tasks.insert(model.def->getCanonicalDecl());
     for (const auto* decl : model.def->getMostRecentDecl()->redecls()) {
       if (decl->isThisDeclarationADefinition()) continue;
-      edits.Describe("declaration of task '" + model.name + "'");
+      edits.Describe("declaration of task '" + name + "'");
       RemoveInline(decl, edits);
       CleanSignature(decl, edits, &model);
-      if (model.IsAieKernel())
+      if (model.signature.IsAieKernel())
         RewriteFrameParameters(model, decl, edits,
                                GuardOpening({TaskGuardDefine(name)}));
     }
@@ -597,19 +600,19 @@ void RewriteTreeFiles(const Program& program, FlowTarget flow, EditSink& edits,
       backend_for(model).RewriteSignature(model, edits);
       continue;
     }
-    if (name == program.top && model.HasPlKernelVariant()) {
+    if (name == program.top && model.signature.HasPlKernelVariant()) {
       // An AI Engine top whose frame arguments have rings: its graph's
       // definition, and the PL kernel carrying those arguments where only
       // PL drives the graph (see PlKernelGuardDefine); which one a platform
       // builds is synth's choice.
       using Variant = std::pair<SynthTarget, std::vector<std::string>>;
-      guard_mixed_task(
-          model, std::vector<Variant>{
-                     {model.target, {TaskGuardDefine(model.name)}},
-                     {SynthTarget::HLS, {PlKernelGuardDefine(model.name)}}});
+      guard_mixed_task(model,
+                       std::vector<Variant>{
+                           {model.target, {TaskGuardDefine(name)}},
+                           {SynthTarget::HLS, {PlKernelGuardDefine(name)}}});
       continue;
     }
-    guard_definition(model, {TaskGuardDefine(model.name)});
+    guard_definition(model, {TaskGuardDefine(name)});
   }
 
   // A helper and a task can share an unqualified name. Only the
@@ -619,31 +622,32 @@ void RewriteTreeFiles(const Program& program, FlowTarget flow, EditSink& edits,
     if (plain_tasks.count(canonical)) continue;
     if (const auto it = program.definitions.find(canonical);
         it != program.definitions.end()) {
-      const auto& [model, variants] = it->second;
-      if (variants.empty() && func == model.def) {
+      const auto& [signature, def, variants] = it->second;
+      const TaskDecl model{signature, def};
+      const bool defined = func->isThisDeclarationADefinition();
+      if (variants && defined && signature.level == TaskLevel::kLower) {
+        if (variants->size() == 1)
+          guard_definition(model, variants->begin()->second);
+        else
+          guard_mixed_task(model, *variants);
+        continue;
+      }
+      // An upper specialization keeps its portable signature. Its
+      // wrapper is the entire shell.
+      if (!variants && func == def) {
         edits.Describe("unreachable task '" + func->getNameAsString() + "'");
         backend_for(model).RewriteSignature(model, edits);
+      } else if (variants && defined) {
+        edits.Describe("upper task '" + signature.name + "'");
       }
-      if (!func->isThisDeclarationADefinition() ||
-          model.level == TaskLevel::kUpper) {
-        // An upper specialization keeps its portable signature. Its
-        // wrapper is the entire shell.
-        if (!variants.empty() && func->isThisDeclarationADefinition())
-          edits.Describe("upper task '" + model.name + "'");
-        CleanSignature(func, edits, variants.empty() ? &model : nullptr);
-        if (func->isThisDeclarationADefinition()) {
-          if (const auto* body = func->getBody())
-            edits.ReplaceText(body->getSourceRange(), ";");
-        } else if (auto aie_variant = variants.find(SynthTarget::Aie);
-                   aie_variant != variants.end() &&
-                   func->getDescribedFunctionTemplate()) {
-          RewriteFrameParameters(model, func, edits,
-                                 GuardOpening(aie_variant->second));
-        }
-      } else if (variants.size() == 1) {
-        guard_definition(model, variants.begin()->second);
-      } else {
-        guard_mixed_task(model, variants);
+      CleanSignature(func, edits, variants ? nullptr : &model);
+      if (defined) {
+        if (const auto* body = func->getBody())
+          edits.ReplaceText(body->getSourceRange(), ";");
+      } else if (variants && func->getDescribedFunctionTemplate()) {
+        const auto aie = variants->find(SynthTarget::Aie);
+        if (aie != variants->end())
+          RewriteFrameParameters(model, func, edits, GuardOpening(aie->second));
       }
     } else if (!func->isThisDeclarationADefinition()) {
       CleanSignature(func, edits);
@@ -681,8 +685,8 @@ void RewriteTreeFiles(const Program& program, FlowTarget flow, EditSink& edits,
         after->getEndLoc(),
         "\n#ifdef " + TaskGuardDefine(name) + "\n" + code + "#endif\n");
   };
-  for (const auto& [name, model] : program.wrappers) {
-    emit_after(model.invoker, "wrapper for template task", name,
+  for (const auto& model : program.wrappers) {
+    emit_after(model.invoker, "wrapper for template task", model.signature.name,
                backend_for(model).GenerateWrapper(model));
   }
   for (const auto& mover : program.movers)

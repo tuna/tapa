@@ -39,7 +39,7 @@ void DefineFrameEntry(const TaskDecl& task, EditSink& edits) {
     name.setBegin(qualifier.getBeginLoc());
   if (const auto* args = func->getTemplateSpecializationArgsAsWritten())
     name.setEnd(args->getRAngleLoc());
-  edits.ReplaceText(name, task.name);
+  edits.ReplaceText(name, task.signature.name);
   if (!close.empty()) edits.InsertTextAfterToken(func->getEndLoc(), close);
 }
 
@@ -59,8 +59,9 @@ void ReportUnsupportedAttr(const clang::Attr& attr, EditSink& edits) {
 }  // namespace
 
 void Backend::RewriteAieTask(const TaskDecl& task, EditSink& edits) {
-  if (!task.aie_entry.empty() && task.def->getTemplateSpecializationKind() ==
-                                     clang::TSK_ExplicitSpecialization)
+  if (!task.signature.aie_entry.empty() &&
+      task.def->getTemplateSpecializationKind() ==
+          clang::TSK_ExplicitSpecialization)
     DefineFrameEntry(task, edits);
   // chess keeps a large body out of line, and the kernel wrapper then hands
   // it references to its port objects, so every stream or frame access
