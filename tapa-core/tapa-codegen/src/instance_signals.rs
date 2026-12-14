@@ -3,10 +3,7 @@
 use std::collections::BTreeSet;
 
 use tapa_ir::TaskInstance;
-use tapa_protocol::{
-    HANDSHAKE_CLK, HANDSHAKE_DONE, HANDSHAKE_IDLE, HANDSHAKE_READY, HANDSHAKE_RST_N,
-    HANDSHAKE_START,
-};
+use tapa_protocol::{HANDSHAKE, HANDSHAKE_DONE, HANDSHAKE_IDLE, HANDSHAKE_READY, HANDSHAKE_START};
 use tapa_rtl::builder::{Expr, PortArg};
 use tapa_rtl::port::{Direction, Port, Width};
 use tapa_rtl::signal::Signal;
@@ -14,25 +11,11 @@ use tapa_rtl::signal::SignalKind::{Reg, Wire};
 
 use crate::program::StateRegister;
 
-/// HLS task control pins in child connection order.
-pub const HANDSHAKE: [&str; 4] = [
-    HANDSHAKE_START,
-    HANDSHAKE_DONE,
-    HANDSHAKE_IDLE,
-    HANDSHAKE_READY,
-];
-
 /// Controller interfaces declare ready before idle.
 pub const CONTROLLER_HANDSHAKE: [&str; 4] = {
     let [start, done, idle, ready] = HANDSHAKE;
     [start, done, ready, idle]
 };
-
-pub fn task_handshake() -> impl Iterator<Item = &'static str> {
-    [HANDSHAKE_CLK, HANDSHAKE_RST_N]
-        .into_iter()
-        .chain(HANDSHAKE)
-}
 
 /// Handshake signals for a single task instance.
 #[derive(Debug)]
@@ -67,7 +50,7 @@ impl InstanceSignals {
             .args
             .iter()
             .filter(|(_, arg)| arg.cat.is_scalar())
-            .map(|(port, _)| signals.name(port))
+            .map(|(port, _)| signals.scalar_name(port))
             .collect();
         signals
     }
@@ -92,8 +75,12 @@ impl InstanceSignals {
         self.private_name(format!("{}__{interface}_offset", self.wire_base))
     }
 
+    pub fn scalar_name(&self, port: &str) -> String {
+        format!("{}__{port}", self.wire_base)
+    }
+
     pub fn name(&self, pin: &str) -> String {
-        format!("{}__{pin}", self.wire_base)
+        self.private_name(self.scalar_name(pin))
     }
 
     pub fn expr(&self, pin: &str) -> Expr {
@@ -101,7 +88,7 @@ impl InstanceSignals {
     }
 
     pub fn is_done_name(&self) -> String {
-        self.private_name(self.name("is_done"))
+        self.name("is_done")
     }
 
     pub fn start_pending_name(&self) -> String {
@@ -109,7 +96,7 @@ impl InstanceSignals {
     }
 
     fn state_name(&self) -> String {
-        self.private_name(self.name("state"))
+        self.name("state")
     }
 
     pub fn state(&self) -> StateRegister {

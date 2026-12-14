@@ -2611,6 +2611,10 @@ fn stream_and_scalar_aliases_bind_once_to_their_own_pins() {
     let mut ports = vec![json!({"cat":"istream", "name":"items", "type":"int", "width":32})];
     let mut args = json!({"items":{"cat":"istream","arg":"items"}});
     for name in [
+        "ap_start",
+        "ap_start_",
+        "ap_start_r",
+        "s_axi_control_AWVALID",
         "items_V_dout",
         "items_s_empty_n",
         "items_s_empty_n_r",
@@ -2626,6 +2630,8 @@ fn stream_and_scalar_aliases_bind_once_to_their_own_pins() {
     let reader = task("reader", "lower", |t| t["ports"] = json!(ports));
     let graph = design("top", "xilinx-hls", [top, reader]);
     let reader = "module reader(
+        input ap_start,
+        input [31:0] ap_start_r_r, ap_start_, ap_start_r, s_axi_control_AWVALID,
         input [32:0] items_s_dout, items_peek7_dout,
         input items_s_empty_n, items_peek7_empty_n,
         output items_s_read, items_peek7_read,
@@ -2637,6 +2643,12 @@ fn stream_and_scalar_aliases_bind_once_to_their_own_pins() {
     check(
         rtl,
         &[
+            ".ap_start(reader_0__ap_start__)",
+            ".ap_start_r_r(reader_0__ap_start)",
+            ".ap_start_r(reader_0__ap_start_r)",
+            ".ap_start_(reader_0__ap_start_)",
+            ".reader_0__ap_start_in(ap_start_r_r)",
+            ".s_axi_control_AWVALID(reader_0__s_axi_control_AWVALID)",
             ".items_s_dout(items_s_dout)",
             ".items_s_empty_n(items_s_empty_n)",
             ".items_peek7_dout(items_s_dout)",
@@ -2649,6 +2661,7 @@ fn stream_and_scalar_aliases_bind_once_to_their_own_pins() {
             ".reader_0__items_peek_in(items_peek_r)",
         ],
         &[
+            "control_s_axi_U",
             "input wire [32:0] items_peek7_dout",
             "input wire items_peek7_empty_n",
             "output wire items_peek7_read",
@@ -3073,13 +3086,15 @@ fn test_generate_rtl_top_control_unrolls_hmap_offsets() {
     let top = prog.tasks.get_mut("top").unwrap();
     top.ports.insert(0, scalar("MEM_1_OFFSET"));
     top.ports.push(scalar("mem_0_offset"));
+    top.ports.push(scalar("s_axi_control_AWVALID"));
+    top.ports.push(scalar("interrupt"));
     let manifest = run_manifest(
         prog,
         &["worker"],
         &[(
             "top",
             &s_axi_top(
-                "wire [31:0] MEM_1_OFFSET, mem_0_offset;
+                "wire [31:0] MEM_1_OFFSET, mem_0_offset, s_axi_control_AWVALID_r, interrupt_r;
                  wire [63:0] mem_0_offset_tapa, mem_1_offset_r;",
             ),
         )],
@@ -3089,6 +3104,8 @@ fn test_generate_rtl_top_control_unrolls_hmap_offsets() {
     check(
         top_v,
         &[
+            ".s_axi_control_AWVALID_r(s_axi_control_AWVALID_r)",
+            ".interrupt_r(interrupt_r)",
             ".mem_0_offset(mem_0_offset)",
             ".mem_0_offset_tapa(mem_0_offset_tapa)",
             ".MEM_1_OFFSET(MEM_1_OFFSET)",

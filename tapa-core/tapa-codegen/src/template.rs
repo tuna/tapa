@@ -6,8 +6,8 @@ use tapa_ir::port::ArgCategory;
 use tapa_ir::{AxiChannel, Target, Task};
 use tapa_protocol::{
     frame_signal_width, frame_signals, stream_data_wire_width, stream_peek_port_name,
-    stream_port_name, stream_ports, template_stream_names, AXI_ADDR_WIDTH, AXI_ID_WIDTH,
-    HANDSHAKE_CLK, HANDSHAKE_RST_N, HANDSHAKE_START,
+    stream_port_name, stream_ports, task_handshake, template_stream_names, AXI_ADDR_WIDTH,
+    AXI_ID_WIDTH, HANDSHAKE_CLK, HANDSHAKE_RST_N, HANDSHAKE_START,
 };
 use tapa_rtl::module::sanitize_array_name;
 use tapa_rtl::mutation::MutableModule;
@@ -15,7 +15,7 @@ use tapa_rtl::port::{Direction, Port, Width};
 use tapa_rtl::VerilogModule;
 
 use crate::error::CodegenError;
-use crate::instance_signals::{task_handshake, CONTROLLER_HANDSHAKE};
+use crate::instance_signals::CONTROLLER_HANDSHAKE;
 use crate::passes::async_mmap;
 
 /// Input streams carry a second FIFO interface for peek. An output's

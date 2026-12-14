@@ -78,13 +78,9 @@ impl TopologyWithRtl {
     /// distributed-control plan builder and `tapa-cli` read it directly.
     #[must_use]
     pub fn top_instantiates_control_s_axi(&self) -> bool {
-        self.codegen_top_task().is_some()
-            && self.module_map.get(&self.design.top).is_some_and(|module| {
-                module
-                    .ports
-                    .iter()
-                    .any(|port| port.name == "s_axi_control_AWVALID")
-            })
+        self.codegen_top_task()
+            .zip(self.module_map.get(&self.design.top))
+            .is_some_and(|(task, module)| module.has_control_s_axi(Some(task)))
     }
 
     /// Attach a parsed HLS Verilog module to a task.

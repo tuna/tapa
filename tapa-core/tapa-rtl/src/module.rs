@@ -94,6 +94,20 @@ impl VerilogModule {
             .map(identifier)
     }
 
+    /// A scalar can have the slave's usual AWVALID spelling. When
+    /// declared as data, require the matching ready output as evidence.
+    #[must_use]
+    pub fn has_control_s_axi(&self, task: Option<&tapa_ir::Task>) -> bool {
+        let valid = "s_axi_control_AWVALID";
+        self.find_port(valid).is_some()
+            && (task
+                .and_then(|task| task.port(valid))
+                .is_none_or(|p| !p.cat.is_scalar())
+                || self
+                    .find_port("s_axi_control_AWREADY")
+                    .is_some_and(|p| p.direction == Direction::Output))
+    }
+
     /// Claim scalar and FIFO aliases in source declaration order.
     pub fn hls_pins<'a>(&'a self, task: Option<&'a tapa_ir::Task>) -> tapa_protocol::HlsPins<'a> {
         let leaf = task.is_some_and(|t| t.level == tapa_ir::TaskLevel::Lower);
@@ -113,20 +127,25 @@ impl VerilogModule {
         task: Option<&'a tapa_ir::Task>,
         parameters: impl Iterator<Item = (&'a str, bool)> + Clone,
     ) -> tapa_protocol::HlsPins<'a> {
-        let ports = self.ports.iter().map(|pin| {
-            let dir = match pin.direction {
-                Direction::Input => Some(PortDir::Input),
-                Direction::Output => Some(PortDir::Output),
-                Direction::Inout => None,
-            };
-            (pin.name.as_str(), dir)
-        });
+        let control = self.has_control_s_axi(task);
+        let ports = self
+            .ports
+            .iter()
+            .filter(|pin| !control || !tapa_protocol::is_control_pin(&pin.name))
+            .map(|pin| {
+                let dir = match pin.direction {
+                    Direction::Input => Some(PortDir::Input),
+                    Direction::Output => Some(PortDir::Output),
+                    Direction::Inout => None,
+                };
+                (pin.name.as_str(), dir)
+            });
         // Vitis moves the top's scalar inputs behind its AXI-Lite slave.
         // The shell retains those exact names as internal wires.
-        let wires = self
-            .find_port("s_axi_control_AWVALID")
+        let wires = control
+            .then_some(&self.signals)
             .into_iter()
-            .flat_map(|_| &self.signals)
+            .flatten()
             .filter(|signal| signal.kind == crate::signal::SignalKind::Wire)
             .map(|signal| (signal.name.as_str(), Some(PortDir::Input)));
         let declarations = std::cell::LazyCell::new(|| task.map(tapa_ir::Task::ordered_ports));

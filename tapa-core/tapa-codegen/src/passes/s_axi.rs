@@ -1,12 +1,11 @@
 //! Top-task `control_s_axi` instantiation.
 
 use tapa_protocol::{
-    HlsPins, PortDir, HANDSHAKE_CLK, HANDSHAKE_RST, S_AXI_LITE_CTRL_PORTS, S_AXI_NAME,
+    HlsPins, PortDir, HANDSHAKE, HANDSHAKE_CLK, HANDSHAKE_RST, S_AXI_LITE_CTRL_PORTS, S_AXI_NAME,
 };
 use tapa_rtl::builder::{Expr, ParamArg, PortArg};
 
 use super::passthrough;
-use crate::instance_signals::HANDSHAKE;
 
 /// Instantiate the top-level `control_s_axi` slave. The
 /// `top_instantiates_control_s_axi` predicate is staged by the driver

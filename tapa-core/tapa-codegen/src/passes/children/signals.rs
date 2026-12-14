@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use tapa_protocol::{HANDSHAKE_CLK, HANDSHAKE_RST, HANDSHAKE_RST_N};
+use tapa_protocol::{task_handshake, HANDSHAKE_CLK, HANDSHAKE_RST, HANDSHAKE_RST_N};
 use tapa_rtl::builder::{AlwaysBlock, Expr, PortArg, Statement};
 use tapa_rtl::mutation::MutableModule;
 use tapa_rtl::port::{Direction, Port, Width};
@@ -14,7 +14,7 @@ use super::fsm::{
 };
 use super::instance::{child_mmaps, ChildInstance, StreamSource};
 use crate::error::CodegenError;
-use crate::instance_signals::{task_handshake, InstanceSignals};
+use crate::instance_signals::InstanceSignals;
 use crate::passes::fifos::fifo_base;
 use crate::passes::{add_wire, passthrough, ControlSource, DirectAxiPipelinePlan, TaskControl};
 use crate::program;

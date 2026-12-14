@@ -123,8 +123,11 @@ inputs. Resolve each against its own declarations before wiring the task.
 The slave drives internal address wires with their logical names.
 A kernel-written counter tied to a constant in the HLS shell retains its
 physical name on the corresponding `_ap_vld` signal.
-When a pin belongs to a complete declared FIFO, HLS can append `_r` to
-the scalar name, repeating it for reserved spellings. A collision with
+Handshake pins and AXI-Lite pins keep their protocol names. HLS can
+append `_r` to a scalar that collides with one of these pins or with a
+complete declared FIFO, repeating it for reserved spellings. If a scalar
+itself is named `s_axi_control_AWVALID`, the matching `AWREADY` output
+distinguishes a control slave from a direct HLS input. A collision with
 the FIFO base can number the entire interface. Only a unique group
 with the expected data and handshake directions can replace the original
 FIFO. Host queues retain their logical argument names. For a custom RTL top, cosimulation uses the

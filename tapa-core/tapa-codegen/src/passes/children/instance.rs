@@ -134,7 +134,7 @@ impl ChildInstance<'_> {
         for (port, arg) in self.args {
             if arg.cat.is_scalar() {
                 let pin = self.ports.and_then(|p| p.pins.scalar(port)).unwrap_or(port);
-                ports.push(PortArg::new(pin, self.sig.expr(port)));
+                ports.push(PortArg::signal(pin, self.sig.scalar_name(port)));
             } else if let Some(wire) = arg.name() {
                 if arg.cat.is_mmap_like() {
                     for binding in &mmaps[port.as_str()] {

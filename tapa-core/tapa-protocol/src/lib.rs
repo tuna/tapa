@@ -21,6 +21,21 @@ pub const HANDSHAKE_DONE: &str = "ap_done";
 pub const HANDSHAKE_IDLE: &str = "ap_idle";
 pub const HANDSHAKE_READY: &str = "ap_ready";
 
+/// HLS task control pins in child connection order.
+pub const HANDSHAKE: [&str; 4] = [
+    HANDSHAKE_START,
+    HANDSHAKE_DONE,
+    HANDSHAKE_IDLE,
+    HANDSHAKE_READY,
+];
+
+/// Full clock, reset and synchronization interface of an HLS task.
+pub fn task_handshake() -> impl Iterator<Item = &'static str> {
+    [HANDSHAKE_CLK, HANDSHAKE_RST_N]
+        .into_iter()
+        .chain(HANDSHAKE)
+}
+
 // ── HLS-internal artifacts stripped by RTL cleanup ──────────────────
 
 /// Clock-enable register emitted by Vitis HLS for multi-cycle blocks.
@@ -296,6 +311,16 @@ pub const S_AXI_LITE_CTRL_PORTS: &[&str] = &[
     "ARADDR", "RVALID", "RREADY", "RDATA", "RRESP", "BVALID", "BREADY", "BRESP",
 ];
 
+/// Physical pins reserved by a top-level AXI-Lite slave.
+#[must_use]
+pub fn is_control_pin(name: &str) -> bool {
+    name == "interrupt"
+        || name
+            .strip_prefix(S_AXI_NAME)
+            .and_then(|suffix| suffix.strip_prefix('_'))
+            .is_some_and(|suffix| S_AXI_LITE_CTRL_PORTS.contains(&suffix))
+}
+
 /// Index physical kernel ports by their exact XML names. Several logical
 /// arguments can share a bus, but repeated declarations must agree on its
 /// mode and data width, independently of declaration order.
@@ -539,10 +564,7 @@ impl<'a> HlsPins<'a> {
             .is_some()
         };
         let repeated = pins.bind_buses(parameters.clone(), &buses);
-        for (name, memory) in parameters {
-            if memory {
-                continue;
-            }
+        for (name, _) in parameters.filter(|&(_, memory)| !memory) {
             let alias = if pins.scalars[name].is_some() {
                 if ![false, true].into_iter().any(|writes| {
                     let group = stream_ports(writes);
@@ -559,6 +581,7 @@ impl<'a> HlsPins<'a> {
                     .get(name)
                     .and_then(|alias| pins.unclaimed_alias(alias))
                     .or_else(|| pins.renamed_input(name))
+                    .or_else(|| pins.control_alias(name))
             };
             let Some(alias) = alias else { continue };
             pins.scalars.insert(name, Some(alias));
@@ -661,8 +684,28 @@ impl<'a> HlsPins<'a> {
             }
         }
         if let Some(slot) = self.scalars.get_mut(name) {
-            slot.get_or_insert(name);
+            if !task_handshake().any(|pin| pin == name) {
+                slot.get_or_insert(name);
+            }
         }
+    }
+
+    // Control pins reserve names without regard to case. A user
+    // parameter such as ap_start_r can force ap_start to ap_start_r_r.
+    fn control_alias(&self, name: &str) -> Option<&'a str> {
+        if !is_control_pin(name)
+            && !task_handshake()
+                .chain([HANDSHAKE_RST, "ap_return"])
+                .any(|pin| pin.eq_ignore_ascii_case(name))
+        {
+            return None;
+        }
+        let inputs = prefixed(&self.renamed, name, |pin| pin);
+        unique(inputs.iter().copied().filter(|pin| {
+            !self.scalars.contains_key(pin)
+                && !self.memories.contains_key(pin)
+                && hls_alias(name, pin)
+        }))
     }
 
     /// A scalar shadowing a FIFO pin skips each declared scalar spelling.

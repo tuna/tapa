@@ -399,11 +399,11 @@ impl ControlSource<'_> {
                         Self::Parent(_, ports) => ports
                             .and_then(|p| p.pins.scalar(&name))
                             .map_or(name, str::to_owned),
-                        Self::Scope { instance, .. } => instance.name(&name),
+                        Self::Scope { instance, .. } => instance.scalar_name(&name),
                     })
                 }
             };
-            return emit(instance.name(port), driver);
+            return emit(instance.scalar_name(port), driver);
         }
         if let Some(parent) = arg.name().filter(|_| arg.cat.is_mmap_like()) {
             let count = declaration.and_then(|p| p.chan_count);
