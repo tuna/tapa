@@ -209,7 +209,6 @@ cc_library(
         ":builder_action",
         ":diag_capture",
         ":test_util",
-        ":tree_writer",
         "//tapacc/frontend:program_builder",
         "//tapacc/frontend:tapa_stub_decls",
         "@googletest//:gtest",

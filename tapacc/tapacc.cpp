@@ -1,47 +1,8 @@
-// tapacc: the TAPA C-to-HLS rewriter. Parses every input translation unit
-// into one merged task graph and emits that single graph on stdout for the
-// tapa-ir crate to consume:
-// {top, target, tasks:{name:{srcs, include_dirs, defines, level, synth,
-// readable_name, ports, tasks, fifos}}}. `tapa analyze` nests that payload
-// under the "graph" key of the work dir's tapa.json.
-//
-// The inputs are the user's original translation units, any number of TUs in
-// one run: tapacc mirrors the union of the TUs' non-system include closures
-// under `-emit-dir`, rewrites declarations/helpers once per file, and wraps
-// every task definition in its `TAPA_TASK_DEF_*` guard. Every task manifest
-// then names the same mirrored TUs and selects one definition through its
-// guard. A file sighted by several TUs is rendered once, from the first TU
-// in input order, and every later TU's rendering of it must agree byte for
-// byte.
-//
-// Each ClangTool action owns its ASTContext and AST nodes never outlive their
-// TU, so the pipeline runs as TWO passes over the same file list around a
-// pure-data merge (frontend/program_builder.{h,cpp}):
-//
-//   1. an index action per TU: collect definitions and invoke edges from the
-//      TU's mirror closure;
-//   2. the merge: one definition index keyed by function identity plus
-//      canonical definition path/offset, BFS from `--top`, and the
-//      merge-rule diagnostics;
-//   3. a rewrite action per TU: apply one guarded per-file rewrite and
-//      absorb its live include log.
-//
-// The single JSON prints only when both passes ran clean for every TU, so a
-// program that fails a merge rule or a rewrite diagnostic exits non-zero
-// with no graph on stdout.
-//
-// Two distinct notions of "target" live in that schema, and the tapa-ir
-// crate parses both as closed enums with deny_unknown_fields:
-//   - root "target": the vendor FLOW, kebab-case
-//     "xilinx-vitis"/"xilinx-slash"/"xilinx-hls".
-//   - per-task "synth": the synthesis POLICY, "hls"/"ignore"/"aie".
-//
-// Changing what this file emits changes a contract with Rust code that cannot
-// see it. `bazel test //tapa-core:tapacc_conformance_test` (Linux only) is the
-// guard: it runs this binary on tests/apps/vadd/vadd.cpp and strict-parses the
-// stdout below with tapa-ir's real types, so a field tapa-ir does not model --
-// or a required one that stops being emitted -- fails there rather than in
-// someone's build.
+// tapacc builds one merged task graph and guarded source tree from the
+// user's translation units. The flow (--target) selects the vendor ABI.
+// A --task-target override selects HLS, AI Engine or a black box for one
+// task. ProgramBuilder owns the wire format consumed by tapa-ir and
+// checked by //tapa-core:tapacc_conformance_test.
 
 #include <iostream>
 #include <map>
@@ -57,7 +18,6 @@
 #include "llvm/Support/raw_ostream.h"
 
 #include "codegen/builder_action.h"
-#include "codegen/tree_writer.h"
 #include "frontend/program_builder.h"
 
 namespace {
@@ -131,12 +91,6 @@ int main(int argc, const char** argv) {
   }
   const std::vector<std::string>& sources = parser->getSourcePathList();
 
-  std::vector<std::string> main_files;
-  main_files.reserve(sources.size());
-  for (const std::string& source : sources) {
-    main_files.push_back(CanonicalPath(source));
-  }
-  const FlowTarget flow = g_target.getValue();
   std::map<std::string, SynthTarget> task_targets;
   for (const std::string& mapping : g_task_targets) {
     const size_t colon = mapping.rfind(':');
@@ -153,32 +107,22 @@ int main(int argc, const char** argv) {
     }
     task_targets[task] = policy;
   }
-  ProgramBuilder builder(
-      g_top.getValue(), flow,
-      TreeConfig{g_emit_dir.getValue(), std::move(main_files)});
+  ProgramBuilder builder(g_top.getValue(), g_target.getValue(),
+                         {g_emit_dir.getValue(), sources});
   builder.SetTaskTargets(std::move(task_targets));
-
-  const auto fail_with_errors = [&builder] {
-    for (const std::string& error : builder.errors()) {
+  int status = 0;
+  const auto graph = RunBuilder(builder, [&](bool index_pass) {
+    clang::tooling::ClangTool tool(parser->getCompilations(), sources);
+    BuilderActionFactory factory(builder, index_pass);
+    status = tool.run(&factory);
+    return status == 0;
+  });
+  if (status != 0) return status;
+  if (!graph) {
+    for (const auto& error : builder.errors())
       llvm::errs() << "error: " << error << "\n";
-    }
     return 1;
-  };
-
-  clang::tooling::ClangTool index_tool(parser->getCompilations(),
-                                       parser->getSourcePathList());
-  BuilderActionFactory index_factory(builder, /*index_pass=*/true);
-  int rc = index_tool.run(&index_factory);
-  if (rc != 0) return rc;
-  if (!builder.MergeAndDiscover()) return fail_with_errors();
-
-  clang::tooling::ClangTool rewrite_tool(parser->getCompilations(),
-                                         parser->getSourcePathList());
-  BuilderActionFactory rewrite_factory(builder, /*index_pass=*/false);
-  rc = rewrite_tool.run(&rewrite_factory);
-  if (rc != 0) return rc;
-  const auto graph = builder.Emit();
-  if (!graph) return fail_with_errors();
+  }
   std::cout << *graph;
   return 0;
 }

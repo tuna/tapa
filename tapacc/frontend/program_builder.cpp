@@ -118,10 +118,11 @@ std::set<clang::FileID> FileIds(const MirroredFiles& files) {
 
 ProgramBuilder::ProgramBuilder(std::string top, FlowTarget flow,
                                TreeConfig tree)
-    : top_(std::move(top)),
-      flow_(flow),
-      tree_writer_(std::make_unique<TreeWriter>(std::move(tree.out_root),
-                                                std::move(tree.main_files))) {}
+    : top_(std::move(top)), flow_(flow) {
+  for (auto& file : tree.main_files) file = CanonicalPath(file);
+  tree_writer_ = std::make_unique<TreeWriter>(std::move(tree.out_root),
+                                              std::move(tree.main_files));
+}
 
 ProgramBuilder::~ProgramBuilder() = default;
 ProgramBuilder::ProgramBuilder(ProgramBuilder&&) noexcept = default;

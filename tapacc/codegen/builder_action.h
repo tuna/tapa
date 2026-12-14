@@ -2,6 +2,8 @@
 #define TAPA_CODEGEN_BUILDER_ACTION_H_
 
 #include <memory>
+#include <optional>
+#include <string>
 #include <vector>
 
 #include "clang/AST/ASTConsumer.h"
@@ -9,7 +11,7 @@
 #include "clang/Basic/Diagnostic.h"
 #include "clang/Frontend/CompilerInstance.h"
 #include "clang/Frontend/FrontendActions.h"
-#include "clang/Tooling/Syntax/Tokens.h"
+#include "llvm/ADT/STLFunctionalExtras.h"
 
 #include "frontend/program_builder.h"
 #include "frontend/vendor_scan.h"
@@ -18,14 +20,19 @@
 
 namespace tapa::cc {
 
-// One frontend action over one TU, feeding the shared builder. The include
-// log is always recorded; only the rewrite pass records the expanded token
-// stream (selective macro expansion needs it, and only the rewrite pass
-// edits). The index pass carries the vendor scan when `vendor_scan` is set
-// (attached once per TU, preprocessor phase included, so its warnings are
-// not duplicated by the rewrite pass). `diags`, when given, replaces the
-// compiler's diagnostic client so an in-process harness collects diagnostics
-// instead of printing them.
+// The CLI and the virtual-file tests supply different Clang drivers.
+// Both must finish every index action before merging, and must stop on
+// a failed pass before writing the mirror or publishing the graph.
+inline std::optional<std::string> RunBuilder(
+    ProgramBuilder& builder, llvm::function_ref<bool(bool index_pass)> run) {
+  if (!run(/*index_pass=*/true) || !builder.MergeAndDiscover() ||
+      !run(/*index_pass=*/false))
+    return std::nullopt;
+  return builder.Emit();
+}
+
+// One action per TU. Both passes need its include log. Vendor diagnostics
+// run only in the index pass, expanded tokens only in the rewrite pass.
 class BuilderAction : public clang::ASTFrontendAction {
  public:
   BuilderAction(ProgramBuilder& builder, bool index_pass, bool vendor_scan,
@@ -56,19 +63,14 @@ class BuilderAction : public clang::ASTFrontendAction {
      public:
       explicit Consumer(BuilderAction& owner) : owner_(owner) {}
       void HandleTranslationUnit(clang::ASTContext& ctx) override {
-        // Consume before any rewriting: the collector is complete only once
-        // the whole top-level loop has run.
-        const clang::syntax::TokenBuffer* tokens =
-            owner_.recorder_ == nullptr ? nullptr
-                                        : &owner_.recorder_->Consume();
-        if (owner_.index_pass_) {
-          owner_.builder_.IndexTu(
-              ctx, owner_.include_log_,
-              owner_.vendor_scan_ ? ScanVendorCall : nullptr);
+        auto& builder = owner_.builder_;
+        if (auto& recorder = owner_.recorder_) {
+          // The complete token stream is available only after parsing.
+          builder.RewriteTreeTu(ctx, owner_.include_log_, &recorder->Consume(),
+                                owner_.skipped_, recorder->pragmas());
         } else {
-          owner_.builder_.RewriteTreeTu(ctx, owner_.include_log_, tokens,
-                                        owner_.skipped_,
-                                        owner_.recorder_->pragmas());
+          builder.IndexTu(ctx, owner_.include_log_,
+                          owner_.vendor_scan_ ? ScanVendorCall : nullptr);
         }
       }
 

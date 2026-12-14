@@ -15,7 +15,6 @@ cc_binary(
     visibility = ["//visibility:public"],
     deps = [
         "//tapacc/codegen:builder_action",
-        "//tapacc/codegen:tree_writer",
         "//tapacc/frontend:program_builder",
         CLANG_TOOLING,
     ],
