@@ -64,20 +64,10 @@ struct axis_bitwidth<i<W>> {
   static constexpr int value = W;
 };
 
-template <bool kEnabled, int W>
-struct axis_signal {
-  using type = u<W>;
-};
+template <bool Enabled, int Width>
+using axis_signal = std::conditional_t<Enabled, u<Width>, axis_disabled_signal>;
 
-template <int W>
-struct axis_signal<false, W> {
-  using type = axis_disabled_signal;
-};
-
-// Accessing a signal the packet does not carry: assignment and comparison
-// become no-ops, reads yield zero, and printing emits nothing. The
-// alternative -- the vendor's run-time throw -- reports the mistake only if
-// simulation happens to reach that line.
+// A disabled signal ignores writes and reads as zero.
 template <int W>
 inline void axis_set(u<W>& lhs, const u<W>& rhs) {
   lhs = rhs;
@@ -90,21 +80,6 @@ inline u<W> axis_get(const u<W>& value) {
   return value;
 }
 inline u<1> axis_get(const axis_disabled_signal&) { return 0; }
-
-template <int W>
-inline bool axis_eq(const u<W>& lhs, const u<W>& rhs) {
-  return lhs == rhs;
-}
-inline bool axis_eq(const axis_disabled_signal&, const axis_disabled_signal&) {
-  return true;
-}
-
-template <int W>
-inline void axis_print(std::ostream& os, const char* name, const u<W>& value) {
-  os << ", " << name << ": " << value;
-}
-inline void axis_print(std::ostream&, const char*,
-                       const axis_disabled_signal&) {}
 
 }  // namespace internal
 
@@ -147,9 +122,9 @@ struct axis {
   using keep_type = u<width_keep>;
   using strb_type = u<width_strb>;
   using last_type = u<width_last>;
-  using user_type = typename internal::axis_signal<has_user, WUser>::type;
-  using id_type = typename internal::axis_signal<has_id, WId>::type;
-  using dest_type = typename internal::axis_signal<has_dest, WDest>::type;
+  using user_type = internal::axis_signal<has_user, width_user>;
+  using id_type = internal::axis_signal<has_id, width_id>;
+  using dest_type = internal::axis_signal<has_dest, width_dest>;
 
   // Declaration order is the vendor's, and every member offset depends on
   // it. Do not reorder.
@@ -173,18 +148,18 @@ struct axis {
     keep = -1;
     strb = -1;
     last = 0;
-    internal::axis_set(user, u<width_user>(0));
-    internal::axis_set(id, u<width_id>(0));
-    internal::axis_set(dest, u<width_dest>(0));
+    set_user(0);
+    set_id(0);
+    set_dest(0);
   }
 
   axis(const data_type& data, const keep_type& keep, const strb_type& strb,
        const u<width_user>& user, const last_type& last, const u<width_id>& id,
        const u<width_dest>& dest)
       : data(data), keep(keep), strb(strb), last(last) {
-    internal::axis_set(this->user, user);
-    internal::axis_set(this->id, id);
-    internal::axis_set(this->dest, dest);
+    set_user(user);
+    set_id(id);
+    set_dest(dest);
   }
 
   /// Marks every payload byte valid.
@@ -213,9 +188,8 @@ template <typename T, int WUser, int WId, int WDest>
 inline bool operator==(const axis<T, WUser, WId, WDest>& lhs,
                        const axis<T, WUser, WId, WDest>& rhs) {
   return lhs.data == rhs.data && lhs.keep == rhs.keep && lhs.strb == rhs.strb &&
-         lhs.last == rhs.last && internal::axis_eq(lhs.user, rhs.user) &&
-         internal::axis_eq(lhs.id, rhs.id) &&
-         internal::axis_eq(lhs.dest, rhs.dest);
+         lhs.last == rhs.last && lhs.get_user() == rhs.get_user() &&
+         lhs.get_id() == rhs.get_id() && lhs.get_dest() == rhs.get_dest();
 }
 
 template <typename T, int WUser, int WId, int WDest>
@@ -229,9 +203,9 @@ inline std::ostream& operator<<(std::ostream& os,
                                 const axis<T, WUser, WId, WDest>& obj) {
   os << "{data: " << obj.data << ", keep: " << obj.keep
      << ", strb: " << obj.strb << ", last: " << obj.last;
-  internal::axis_print(os, "user", obj.user);
-  internal::axis_print(os, "id", obj.id);
-  internal::axis_print(os, "dest", obj.dest);
+  if (obj.has_user) os << ", user: " << obj.get_user();
+  if (obj.has_id) os << ", id: " << obj.get_id();
+  if (obj.has_dest) os << ", dest: " << obj.get_dest();
   return os << "}";
 }
 
