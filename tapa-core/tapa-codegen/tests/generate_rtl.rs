@@ -31,11 +31,7 @@ fn test_generate_rtl_simple_design() {
     let top = task("top", "upper", |t| {
         t["tasks"] = serde_json::json!({"child": [{"args": {}}]});
     });
-    let prog = design(
-        "top",
-        "xilinx-hls",
-        &[("top", top), ("child", plain("child", "lower"))],
-    );
+    let prog = design("top", "xilinx-hls", [top, plain("child", "lower")]);
 
     let manifest = run_manifest(prog, &["top", "child"], &[]);
 
@@ -78,12 +74,12 @@ fn repeated_generation_uses_original_shared_child_interfaces() {
     let graph = design(
         "top",
         "xilinx-hls",
-        &[
-            ("top", calls("top", &["a_parent", "z_parent"])),
-            ("a_parent", calls("a_parent", &["middle"])),
-            ("z_parent", calls("z_parent", &["middle"])),
-            ("middle", calls("middle", &["leaf"])),
-            ("leaf", plain("leaf", "lower")),
+        [
+            calls("top", &["a_parent", "z_parent"]),
+            calls("a_parent", &["middle"]),
+            calls("z_parent", &["middle"]),
+            calls("middle", &["leaf"]),
+            plain("leaf", "lower"),
         ],
     );
     let mut state = TopologyWithRtl::new(graph);
@@ -112,11 +108,7 @@ fn generated_tasks_cannot_replace_a_controller_or_support_module() {
         let top = task("top", "upper", |task| {
             task["tasks"] = serde_json::json!({(child): [{"args": {}}]});
         });
-        let graph = design(
-            "top",
-            "xilinx-hls",
-            &[("top", top), (child, plain(child, "upper"))],
-        );
+        let graph = design("top", "xilinx-hls", [top, plain(child, "upper")]);
         let mut state = TopologyWithRtl::new(graph);
         attach_basic_modules(&mut state, &["top", child]);
         assert!(matches!(
@@ -135,11 +127,7 @@ fn test_generate_rtl_detached_start_follows_launch_until_ready() {
     let top = task("top", "upper", |t| {
         t["tasks"] = serde_json::json!({"child": [{"step": -1, "args": {}}]});
     });
-    let prog = design(
-        "top",
-        "xilinx-hls",
-        &[("top", top), ("child", plain("child", "lower"))],
-    );
+    let prog = design("top", "xilinx-hls", [top, plain("child", "lower")]);
 
     let manifest = run_manifest(
         prog,
@@ -177,11 +165,7 @@ fn test_generate_rtl_fsm_uses_explicit_instance_names() {
     let top = task("top", "upper", |t| {
         t["tasks"] = serde_json::json!({"child": [{"name": "child_7", "step": -1, "args": {}}]});
     });
-    let prog = design(
-        "top",
-        "xilinx-hls",
-        &[("top", top), ("child", plain("child", "lower"))],
-    );
+    let prog = design("top", "xilinx-hls", [top, plain("child", "lower")]);
 
     let manifest = run_manifest(prog, &["top", "child"], &[]);
 
@@ -200,11 +184,7 @@ fn test_generate_rtl_sanitizes_explicit_instance_names() {
     let top = task("top", "upper", |t| {
         t["tasks"] = serde_json::json!({"child": [{"name": "Module1Func#1", "args": {}}]});
     });
-    let prog = design(
-        "top",
-        "xilinx-hls",
-        &[("top", top), ("child", plain("child", "lower"))],
-    );
+    let prog = design("top", "xilinx-hls", [top, plain("child", "lower")]);
 
     let manifest = run_manifest(
         prog,
@@ -232,11 +212,8 @@ fn test_generate_rtl_rejects_colliding_child_instance_names_before_mutation() {
                 "child": [{"name": first, "args": {}}, {"name": second, "args": {}}]
             });
         });
-        let mut state = TopologyWithRtl::new(design(
-            "top",
-            "xilinx-hls",
-            &[("top", top), ("child", plain("child", "lower"))],
-        ));
+        let mut state =
+            TopologyWithRtl::new(design("top", "xilinx-hls", [top, plain("child", "lower")]));
         attach_basic_modules(&mut state, &["top", "child"]);
         let before = state.module_map.clone();
 
@@ -282,11 +259,7 @@ fn overlapping_child_names_keep_separate_scalar_registers() {
     let graph = design(
         "top",
         "xilinx-hls",
-        &[
-            ("top", top),
-            ("first", child("first", "_x_reg")),
-            ("second", child("second", "x")),
-        ],
+        [top, child("first", "_x_reg"), child("second", "x")],
     );
     let manifest = run_manifest(graph, &["top"], &[]);
     check(
@@ -310,9 +283,9 @@ fn test_generate_rtl_child_scalar_pipeline_preserves_width() {
             {"cat": "scalar", "name": "pe_id", "type": "uint32_t", "width": 32}
         ]);
     });
-    let tasks = [("top", top), ("child", child)];
+    let graph = design("top", "xilinx-hls", [top, child]);
     for msb in ["31", "PE_ID_WIDTH - 1"] {
-        let prog = design("top", "xilinx-hls", &tasks);
+        let prog = graph.clone();
 
         let rtl = format!(
             "module child #(parameter PE_ID_WIDTH = 32) (\n\
@@ -349,7 +322,7 @@ fn test_generate_rtl_child_scalar_constant_becomes_a_verilog_literal() {
             {"cat": "scalar", "name": "pe_id", "type": "uint32_t", "width": 32}
         ]);
     });
-    let prog = design("top", "xilinx-hls", &[("top", top), ("child", child)]);
+    let prog = design("top", "xilinx-hls", [top, child]);
 
     let manifest = run_manifest(
         prog,
@@ -373,7 +346,7 @@ fn test_generate_rtl_upper_output_regs_become_nets() {
         t["ports"] =
             serde_json::json!([{"cat": "ostream", "name": "out_q", "type": "int", "width": 32}]);
     });
-    let prog = design("top", "xilinx-hls", &[("top", top), ("child", child)]);
+    let prog = design("top", "xilinx-hls", [top, child]);
 
     let manifest = run_manifest(
         prog,
@@ -426,7 +399,7 @@ fn test_generate_rtl_template_task() {
     let top = task("top", "upper", |t| {
         t["tasks"] = serde_json::json!({"shell": [{"args": {"n": {"arg": "1", "cat": "scalar"}}}]});
     });
-    let prog = design("top", "xilinx-hls", &[("shell", shell), ("top", top)]);
+    let prog = design("top", "xilinx-hls", [shell, top]);
 
     let manifest = run_manifest(prog, &[], &[("top", &module_src("top", &[HANDSHAKE]))]);
 
@@ -480,10 +453,10 @@ fn test_generate_rtl_template_stream_array_peek_ports_are_bound() {
     let prog = design(
         "top",
         "xilinx-hls",
-        &[
-            ("top", top),
-            ("prod", ignored("prod", "ostreams", "o")),
-            ("cons", ignored("cons", "istreams", "i")),
+        [
+            top,
+            ignored("prod", "ostreams", "o"),
+            ignored("cons", "istreams", "i"),
         ],
     );
 
@@ -552,16 +525,7 @@ fn frame_views_forward_only_their_own_array_channels() {
             {"cat": "oframes", "name": "writer", "type": "int", "width": 32, "frame": 4}
         ]);
     });
-    let mut prog = design(
-        "top",
-        "xilinx-hls",
-        &[
-            ("source", source),
-            ("top", top),
-            ("relay", relay),
-            ("leaf", leaf),
-        ],
-    );
+    let mut prog = design("top", "xilinx-hls", [source, top, relay, leaf]);
     prog.schema_version = tapa_ir::graph::SCHEMA_VERSION;
     prog.validate().unwrap();
     let rtl = "module relay(
@@ -613,7 +577,7 @@ fn test_generate_rtl_top_task_removes_peek_ports() {
         t["ports"] =
             serde_json::json!([{"cat": "istream", "name": "input", "type": "float", "width": 32}]);
     });
-    let prog = design("top", "xilinx-hls", &[("top", top), ("reader", reader)]);
+    let prog = design("top", "xilinx-hls", [top, reader]);
 
     // The top module has istream_peek_* ports that should be removed
     let manifest = run_manifest(
@@ -688,7 +652,7 @@ fn test_generate_rtl_external_istream_aliases_hls_s_ports() {
             {"cat": "istream", "name": "data_stream", "type": "uint64_t", "width": 64}
         ]);
     });
-    let prog = design("top", "xilinx-hls", &[("top", top), ("consumer", consumer)]);
+    let prog = design("top", "xilinx-hls", [top, consumer]);
 
     let pins = [
         "input wire [64:0] data_stream_s_dout",
@@ -725,7 +689,7 @@ fn stream_wire_widths_must_fit_before_rtl_mutation() {
                 {"cat": "ostream", "name": "out", "type": "T", "width": width}
             ]);
         });
-        let mut state = TopologyWithRtl::new(design("top", target, &[("top", top)]));
+        let mut state = TopologyWithRtl::new(design("top", target, [top]));
         attach_basic_modules(&mut state, &["top"]);
         let before = state.module_map.clone();
         let error = generate_rtl(&mut state).unwrap_err().to_string();
@@ -761,7 +725,7 @@ fn test_generate_rtl_vitis_top_streams_use_axis_adapters() {
             {"cat": "ostream", "name": "c", "type": "uint64_t", "width": 64}
         ]);
     });
-    let prog = design("top", "xilinx-vitis", &[("top", top), ("worker", worker)]);
+    let prog = design("top", "xilinx-vitis", [top, worker]);
 
     let manifest = run_manifest(
         prog,
@@ -855,11 +819,7 @@ fn test_generate_rtl_plio_ports_mark_the_last_beat_of_each_element() {
             {"cat": "istream", "name": "in", "type": "float", "width": 32}
         ]);
     });
-    let prog = design(
-        "top",
-        "xilinx-vitis",
-        &[("top", top), ("load", load), ("store", store)],
-    );
+    let prog = design("top", "xilinx-vitis", [top, load, store]);
     let manifest = run_manifest(
         prog,
         &["top"],
@@ -927,11 +887,7 @@ fn stream_state(depth: u32) -> TopologyWithRtl {
     let consumer = task("consumer", "lower", |t| {
         t["ports"] = serde_json::json!([{"cat": "istream", "name": "in_data", "type": "float", "width": 32}]);
     });
-    let prog = design(
-        "top",
-        "xilinx-hls",
-        &[("top", top), ("producer", producer), ("consumer", consumer)],
-    );
+    let prog = design("top", "xilinx-hls", [top, producer, consumer]);
 
     prepare(
         prog,
@@ -1103,15 +1059,7 @@ fn distributed_control_state() -> TopologyWithRtl {
             {"cat": "scalar", "name": "count", "type": "uint32_t", "width": 17}
         ]);
     });
-    let graph = design(
-        "top",
-        "xilinx-hls",
-        &[
-            ("top", top),
-            ("worker", worker),
-            ("daemon", plain("daemon", "lower")),
-        ],
-    );
+    let graph = design("top", "xilinx-hls", [top, worker, plain("daemon", "lower")]);
     // A detached child still accepts start through an ordinary ap_ctrl_hs.
     let mut state = prepare(
         graph,
@@ -1262,16 +1210,13 @@ fn test_generate_rtl_rejects_malformed_control_without_mutation() {
         let source = design(
             "top",
             "xilinx-hls",
-            &[
-                (
-                    "top",
-                    task("top", "upper", |top| {
-                        if has_scope {
-                            top["tasks"] = serde_json::json!({"empty": [{"args": {}}]});
-                        }
-                    }),
-                ),
-                ("empty", plain("empty", "upper")),
+            [
+                task("top", "upper", |top| {
+                    if has_scope {
+                        top["tasks"] = serde_json::json!({"empty": [{"args": {}}]});
+                    }
+                }),
+                plain("empty", "upper"),
             ],
         );
         let mut state = TopologyWithRtl::new(source);
@@ -1509,7 +1454,7 @@ fn direct_axi_state_with(
             [{"cat": "mmap", "name": "data", "type": "int*", "width": element_width}]
         );
     });
-    let graph = design("top", "xilinx-hls", &[("top", top), ("reader", reader)]);
+    let graph = design("top", "xilinx-hls", [top, reader]);
     let mut state = prepare(
         graph,
         &[],
@@ -1695,11 +1640,7 @@ fn test_generate_rtl_does_not_reemit_lower_modules() {
     let top = task("top", "upper", |t| {
         t["tasks"] = serde_json::json!({"child": [{"args": {}}]});
     });
-    let prog = design(
-        "top",
-        "xilinx-hls",
-        &[("top", top), ("child", plain("child", "lower"))],
-    );
+    let prog = design("top", "xilinx-hls", [top, plain("child", "lower")]);
 
     let manifest = run_manifest(
         prog,
@@ -1762,11 +1703,7 @@ fn test_generate_rtl_fifo_width_uses_bound_producer_port() {
             {"cat": "istream", "name": "wide_in", "type": "uint32_t", "width": 32}
         ]);
     });
-    let prog = design(
-        "top",
-        "xilinx-hls",
-        &[("top", top), ("producer", producer), ("consumer", consumer)],
-    );
+    let prog = design("top", "xilinx-hls", [top, producer, consumer]);
 
     let manifest = run_manifest(
         prog,
@@ -1836,7 +1773,7 @@ fn test_generate_rtl_multithread_mmap() {
         });
     });
     let worker = mmap_leaf("worker", "data");
-    let prog = design("top", "xilinx-hls", &[("top", top), ("worker", worker)]);
+    let prog = design("top", "xilinx-hls", [top, worker]);
 
     let manifest = run_manifest(prog, &["top", "worker"], &[]);
 
@@ -1884,11 +1821,7 @@ fn test_generate_rtl_nested_shared_mmap_threads() {
         });
     });
     let leaf = mmap_leaf("leaf", "d");
-    let prog = design(
-        "top",
-        "xilinx-hls",
-        &[("top", top), ("mid", mid), ("leaf", leaf)],
-    );
+    let prog = design("top", "xilinx-hls", [top, mid, leaf]);
 
     let manifest = run_manifest(prog, &["top", "mid", "leaf"], &[]);
 
@@ -1919,11 +1852,7 @@ fn test_generate_rtl_upper_child_takes_whole_mmaps() {
         });
     });
     let leaf = mmap_leaf("leaf", "d");
-    let prog = design(
-        "top",
-        "xilinx-hls",
-        &[("top", top), ("mid", mid), ("leaf", leaf)],
-    );
+    let prog = design("top", "xilinx-hls", [top, mid, leaf]);
 
     let manifest = run_manifest(prog, &["top", "mid", "leaf"], &[]);
 
@@ -1964,7 +1893,7 @@ fn mmap_port(name: &str) -> serde_json::Value {
     serde_json::json!({"cat": "mmap", "name": name, "type": "float*", "width": 32})
 }
 
-fn mmap_leaf(name: &str, port: &str) -> serde_json::Value {
+fn mmap_leaf(name: &str, port: &str) -> (String, serde_json::Value) {
     task(name, "lower", |t| {
         t["ports"] = serde_json::json!([mmap_port(port)]);
     })
@@ -1976,11 +1905,7 @@ fn hmap_workers(channels: u32, workers: usize) -> tapa_ir::Design {
         let worker = serde_json::json!({"args": {"data": mmap_arg("mem")}});
         t["tasks"] = serde_json::json!({"worker": vec![worker;workers]});
     });
-    design(
-        "top",
-        "xilinx-hls",
-        &[("top", top), ("worker", mmap_leaf("worker", "data"))],
-    )
+    design("top", "xilinx-hls", [top, mmap_leaf("worker", "data")])
 }
 
 fn hmap_port(name: &str, channels: u32) -> serde_json::Value {
@@ -2014,11 +1939,7 @@ fn test_generate_rtl_upper_child_takes_whole_hmap() {
         });
     });
     let leaf = mmap_leaf("leaf", "data");
-    let prog = design(
-        "top",
-        "xilinx-hls",
-        &[("top", top), ("mid", mid), ("leaf", leaf)],
-    );
+    let prog = design("top", "xilinx-hls", [top, mid, leaf]);
 
     // HLS widened the reader to sixteen floats per beat. Both
     // crossbars must still split the host buffer every 1024 floats.
@@ -2073,11 +1994,7 @@ fn flattened_hmap_offsets_follow_the_original_control_scopes() {
         t["tasks"] = serde_json::json!({"leaf": [{"args": {"d": mmap_arg("g")}}]});
     });
     let leaf = mmap_leaf("leaf", "d");
-    let mut prog = design(
-        "top",
-        "xilinx-hls",
-        &[("top", top), ("outer", outer), ("mid", mid), ("leaf", leaf)],
-    );
+    let mut prog = design("top", "xilinx-hls", [top, outer, mid, leaf]);
     prog.schema_version = tapa_ir::graph::SCHEMA_VERSION;
     prog.validate().unwrap();
     let mut state = TopologyWithRtl::new(prog);
@@ -2120,7 +2037,7 @@ fn test_generate_rtl_two_ports_of_one_task_share_a_memory() {
             let port = |name: &str| serde_json::json!({"cat": "mmap", "name": name, "type": "int*", "width": 32});
             t["ports"] = serde_json::json!([port("src"), port("dst")]);
         });
-        let prog = design("top", "xilinx-hls", &[("top", top), ("copy", copy)]);
+        let prog = design("top", "xilinx-hls", [top, copy]);
 
         let manifest = run_manifest(prog, &["top", "copy"], &[]);
 
@@ -2148,7 +2065,7 @@ fn test_generate_rtl_single_child_mmap_preserves_child_id_width() {
         t["ports"] = serde_json::json!([mmap_port("elems")]);
         t["tasks"] = serde_json::json!({"mid": [{"args": {"data": mmap_arg("elems")}}]});
     });
-    let prog = design("top", "xilinx-hls", &[("mid", mid), ("top", top)]);
+    let prog = design("top", "xilinx-hls", [mid, top]);
 
     let manifest = run_manifest(prog, &["top"], &[("mid", &wide_axi_id_module_src("mid"))]);
 
@@ -2176,11 +2093,7 @@ fn test_generate_rtl_parent_crossbar_zero_extends_narrow_child_ids() {
             "mid": [{"args": {"data": mmap_arg("elems")}}]
         });
     });
-    let prog = design(
-        "top",
-        "xilinx-hls",
-        &[("leaf", leaf), ("mid", mid), ("top", top)],
-    );
+    let prog = design("top", "xilinx-hls", [leaf, mid, top]);
 
     let manifest = run_manifest(
         prog,
@@ -2227,11 +2140,7 @@ fn test_generate_rtl_parent_crossbar_slices_async_mmap_bridge_ids() {
         t["ports"] =
             serde_json::json!([{"cat": "mmap", "name": "data", "type": "Elem*", "width": 512}]);
     });
-    let prog = design(
-        "top",
-        "xilinx-hls",
-        &[("top", top), ("copy", copy), ("mid", mid)],
-    );
+    let prog = design("top", "xilinx-hls", [top, copy, mid]);
 
     let manifest = run_manifest(
         prog,
@@ -2272,16 +2181,7 @@ fn test_generate_rtl_parent_crossbar_slices_generated_narrow_upper_child_ids() {
             "Store": [{"args": {"mmap": mmap_arg("elems")}}]
         });
     });
-    let prog = design(
-        "VecTop",
-        "xilinx-hls",
-        &[
-            ("Awide", awide),
-            ("Leaf", leaf),
-            ("Store", store),
-            ("VecTop", vec_top),
-        ],
-    );
+    let prog = design("VecTop", "xilinx-hls", [awide, leaf, store, vec_top]);
 
     let manifest = run_manifest(
         prog,
@@ -2390,11 +2290,7 @@ fn test_generate_rtl_rejects_hmap_channels_below_the_crossbar_region() {
             t["ports"] =
                 serde_json::json!([{"cat": "mmap", "name": "data", "type": "char*", "width": 8}]);
         });
-        let mut state = TopologyWithRtl::new(design(
-            "top",
-            "xilinx-hls",
-            &[("top", top), ("worker", worker)],
-        ));
+        let mut state = TopologyWithRtl::new(design("top", "xilinx-hls", [top, worker]));
         attach_basic_modules(&mut state, &["top", "worker"]);
 
         let Err(error) = generate_rtl(&mut state) else {
@@ -2417,7 +2313,7 @@ fn test_generate_rtl_sanitizes_indexed_mmap_names() {
             serde_json::json!({"worker": [{"args": {"mem": {"arg": "chan[0]", "cat": "mmap"}}}]});
     });
     let worker = mmap_leaf("worker", "mem");
-    let prog = design("top", "xilinx-hls", &[("top", top), ("worker", worker)]);
+    let prog = design("top", "xilinx-hls", [top, worker]);
 
     let manifest = run_manifest(prog, &["top", "worker"], &[]);
 
@@ -2472,7 +2368,7 @@ fn async_mmap_state(floorplanned: bool, port: &str) -> TopologyWithRtl {
             {"cat": "async_mmap", "name": port, "type": "Elem*", "width": 512}
         ]);
     });
-    let prog = design("top", "xilinx-hls", &[("top", top), ("copy", copy)]);
+    let prog = design("top", "xilinx-hls", [top, copy]);
 
     let rtl_port = tapa_ir::port::sanitize_array_name(port);
     let child = ASYNC_COPY_MODULE_SRC.replace("mem_", &format!("{rtl_port}_"));
@@ -2563,7 +2459,7 @@ fn indexed_and_single_streams_with_the_same_stem_bind_separately() {
             }
         });
         let reader = task("reader", "lower", |t| t["ports"] = ports);
-        let graph = design("top", "xilinx-hls", &[("top", top), ("reader", reader)]);
+        let graph = design("top", "xilinx-hls", [top, reader]);
         let groups = [
             (array, peek, array),
             ("q_0_s", "q_0_peek", single),
@@ -2624,7 +2520,7 @@ fn overlapping_stream_arrays_use_declaration_order_for_peek() {
             }}]});
         });
         let reader = task("reader", "lower", |t| t["ports"] = json!(ports));
-        let graph = design("top", "xilinx-hls", &[("top", top), ("reader", reader)]);
+        let graph = design("top", "xilinx-hls", [top, reader]);
         let files = run_manifest(graph, &[], &[("top", &parent), ("reader", &child)]);
         check(
             rtl_file(&files, "top.v"),
@@ -2660,7 +2556,7 @@ fn stream_and_scalar_aliases_bind_once_to_their_own_pins() {
         t["tasks"] = json!({"reader":[{"args":args}]});
     });
     let reader = task("reader", "lower", |t| t["ports"] = json!(ports));
-    let graph = design("top", "xilinx-hls", &[("top", top), ("reader", reader)]);
+    let graph = design("top", "xilinx-hls", [top, reader]);
     let reader = "module reader(
         input [32:0] items_s_dout, items_peek7_dout,
         input items_s_empty_n, items_peek7_empty_n,
@@ -2829,7 +2725,7 @@ fn test_generate_rtl_gives_each_task_sharing_a_memory_its_own_async_mmap_bridge(
             {"cat": "async_mmap", "name": "mem", "type": "Elem*", "width": 512}
         ]);
     });
-    let prog = design("top", "xilinx-hls", &[("top", top), ("copy", copy)]);
+    let prog = design("top", "xilinx-hls", [top, copy]);
     let manifest = run_manifest(
         prog,
         &[],
@@ -2980,7 +2876,7 @@ fn test_generate_rtl_top_instantiates_control_s_axi() {
             {"cat": "scalar", "name": "n", "type": "uint64_t", "width": 64}
         ]);
     });
-    let prog = design("top", "xilinx-hls", &[("top", top), ("worker", worker)]);
+    let prog = design("top", "xilinx-hls", [top, worker]);
 
     let manifest = run_manifest(
         prog,

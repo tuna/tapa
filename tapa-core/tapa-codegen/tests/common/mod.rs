@@ -18,6 +18,7 @@
 pub mod run_manifest;
 pub mod verilator;
 
+use serde_json::{json, Value};
 use tapa_codegen::rtl_state::TopologyWithRtl;
 use tapa_ir::Design;
 use tapa_rtl::VerilogModule;
@@ -27,41 +28,21 @@ pub fn parse_module(src: &str) -> VerilogModule {
     VerilogModule::parse(src).expect("valid Verilog")
 }
 
-// ── Design-fixture builder ──────────────────────────────────────────
-//
-// Every test needs a `Design` built from the tapa-ir wire schema. The
-// raw `json!` literals repeat the same defaults (`readable_name`, `level`,
-// one src, `synth: "hls"`, `ports: []`, `tasks: {}`, `fifos: {}`) for
-// every task. These helpers fill the defaults so tests only state what
-// varies. `design` assembles the root envelope; `plain`/`task` build one
-// task; `attach_basic_modules` attaches the standard ap_clk/ap_rst_n
-// module to a set of tasks.
-
-/// Build a `Design` from `(name, task_json)` pairs, wrapped in the
-/// standard `{"top", "target", "tasks"}` envelope.
-pub fn design(top: &str, target: &str, tasks: &[(&str, serde_json::Value)]) -> Design {
-    let tasks: serde_json::Value = tasks
-        .iter()
-        .map(|(name, t)| ((*name).to_string(), t.clone()))
-        .collect::<serde_json::Map<String, serde_json::Value>>()
-        .into();
-    serde_json::from_value(serde_json::json!({
-        "top": top,
-        "target": target,
-        "tasks": tasks,
-    }))
-    .expect("valid design fixture JSON")
+/// A fixture carries its graph key with its definition. Move both into
+/// the wire schema together, as the frontend would.
+pub fn design(top: &str, target: &str, tasks: impl IntoIterator<Item = (String, Value)>) -> Design {
+    let mut graph = json!({"top": top, "target": target});
+    graph["tasks"] = tasks.into_iter().collect();
+    serde_json::from_value(graph).expect("valid design fixture JSON")
 }
 
-/// A task with all defaults (no ports, children, or fifos).
-pub fn plain(name: &str, level: &str) -> serde_json::Value {
+pub fn plain(name: &str, level: &str) -> (String, Value) {
     task(name, level, |_| {})
 }
 
-/// A task with defaults, plus overrides applied by `f` to the JSON object.
-/// `f` receives the task JSON and may set `ports` / `tasks` / `fifos`.
-pub fn task(name: &str, level: &str, f: impl FnOnce(&mut serde_json::Value)) -> serde_json::Value {
-    let mut t = serde_json::json!({
+/// Set only the fields that differ from an HLS task with no ports or children.
+pub fn task(name: &str, level: &str, f: impl FnOnce(&mut Value)) -> (String, Value) {
+    let mut t = json!({
         "readable_name": name,
         "level": level,
         "srcs": [format!("{name}.cpp")],
@@ -73,7 +54,7 @@ pub fn task(name: &str, level: &str, f: impl FnOnce(&mut serde_json::Value)) -> 
         "fifos": {},
     });
     f(&mut t);
-    t
+    (name.into(), t)
 }
 
 /// Global controller in the first slot, leaves and their controllers in

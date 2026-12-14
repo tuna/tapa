@@ -338,10 +338,10 @@ fn shared_memory_state(
                 serde_json::json!([{"cat": "mmap", "name": "mem", "type": "int*", "width": 32}]);
         })
     };
-    let mut tasks = vec![("top", top)];
-    tasks.extend(names.iter().map(|name| (name.as_str(), leaf(name))));
+    let mut tasks = vec![top];
+    tasks.extend(names.iter().map(|name| leaf(name)));
     let mut state =
-        tapa_codegen::rtl_state::TopologyWithRtl::new(design("top", "xilinx-hls", &tasks));
+        tapa_codegen::rtl_state::TopologyWithRtl::new(design("top", "xilinx-hls", tasks));
     let offsets = if hmap {
         "input wire [63:0] mem_0_offset, input wire [63:0] mem_1_offset"
     } else {

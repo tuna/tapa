@@ -556,37 +556,29 @@ fn scope_design() -> tapa_ir::Design {
     design(
         "Top",
         "xilinx-hls",
-        &[
-            (
-                "Top",
-                task("Top", "upper", |t| {
-                    t["ports"] =
-                        json!([{"cat":"scalar", "name":"value", "type":"uint32_t", "width":32}]);
-                    t["tasks"] = json!({
-                        "Background":[{"name":"bg", "step":-1, "args":{"captured":{"cat":"scalar", "arg":"value"}}}],
-                        "Finish":[{"name":"finish", "args":{}}]
-                    });
-                }),
-            ),
-            (
-                "Background",
-                task("Background", "upper", |t| {
-                    t["ports"] =
-                        json!([{"cat":"scalar", "name":"captured", "type":"uint32_t", "width":32}]);
-                    t["tasks"] = json!({
-                        "Once":[{"name":"once", "args":{"value_offset":{"cat":"scalar", "arg":"captured"}}}],
-                        "Never":[{"name":"never", "args":{}}]
-                    });
-                }),
-            ),
-            (
-                "Once",
-                task("Once", "lower", |t| {
-                    t["ports"] = json!([{"cat":"scalar", "name":"value_offset", "type":"uint32_t", "width":32}]);
-                }),
-            ),
-            ("Never", task("Never", "lower", |_| {})),
-            ("Finish", task("Finish", "lower", |_| {})),
+        [
+            task("Top", "upper", |t| {
+                t["ports"] =
+                    json!([{"cat":"scalar", "name":"value", "type":"uint32_t", "width":32}]);
+                t["tasks"] = json!({
+                    "Background":[{"name":"bg", "step":-1, "args":{"captured":{"cat":"scalar", "arg":"value"}}}],
+                    "Finish":[{"name":"finish", "args":{}}]
+                });
+            }),
+            task("Background", "upper", |t| {
+                t["ports"] =
+                    json!([{"cat":"scalar", "name":"captured", "type":"uint32_t", "width":32}]);
+                t["tasks"] = json!({
+                    "Once":[{"name":"once", "args":{"value_offset":{"cat":"scalar", "arg":"captured"}}}],
+                    "Never":[{"name":"never", "args":{}}]
+                });
+            }),
+            task("Once", "lower", |t| {
+                t["ports"] =
+                    json!([{"cat":"scalar", "name":"value_offset", "type":"uint32_t", "width":32}]);
+            }),
+            task("Never", "lower", |_| {}),
+            task("Finish", "lower", |_| {}),
         ],
     )
 }
@@ -790,37 +782,28 @@ fn detached_design() -> tapa_ir::Design {
     design(
         "Top",
         "xilinx-hls",
-        &[
-            (
-                "Top",
-                task("Top", "upper", |t| {
-                    t["ports"] =
-                        json!([{"cat":"scalar", "name":"value", "type":"uint32_t", "width":32}]);
-                    t["tasks"] = json!({
-                        "Worker": [{"name": "w", "step": -1, "args": {"value": value("value")}}],
-                        "Group": [{"name": "g", "step": -1, "args": {"captured": value("value")}}],
-                        "Finish": [{"name": "f", "args": {}}]
-                    });
-                }),
-            ),
-            (
-                "Group",
-                task("Group", "upper", |t| {
-                    t["ports"] =
-                        json!([{"cat":"scalar", "name":"captured", "type":"uint32_t", "width":32}]);
-                    t["tasks"] = json!({
-                        "Worker": [{"name": "inner", "args": {"value": value("captured")}}]
-                    });
-                }),
-            ),
-            (
-                "Worker",
-                task("Worker", "lower", |t| {
-                    t["ports"] =
-                        json!([{"cat":"scalar", "name":"value", "type":"uint32_t", "width":32}]);
-                }),
-            ),
-            ("Finish", task("Finish", "lower", |_| {})),
+        [
+            task("Top", "upper", |t| {
+                t["ports"] =
+                    json!([{"cat":"scalar", "name":"value", "type":"uint32_t", "width":32}]);
+                t["tasks"] = json!({
+                    "Worker": [{"name": "w", "step": -1, "args": {"value": value("value")}}],
+                    "Group": [{"name": "g", "step": -1, "args": {"captured": value("value")}}],
+                    "Finish": [{"name": "f", "args": {}}]
+                });
+            }),
+            task("Group", "upper", |t| {
+                t["ports"] =
+                    json!([{"cat":"scalar", "name":"captured", "type":"uint32_t", "width":32}]);
+                t["tasks"] = json!({
+                    "Worker": [{"name": "inner", "args": {"value": value("captured")}}]
+                });
+            }),
+            task("Worker", "lower", |t| {
+                t["ports"] =
+                    json!([{"cat":"scalar", "name":"value", "type":"uint32_t", "width":32}]);
+            }),
+            task("Finish", "lower", |_| {}),
         ],
     )
 }
@@ -1018,7 +1001,7 @@ fn ring_state(floorplanned: bool, flattened: bool) -> TopologyWithRtl {
             {"cat": "ostream", "name": "o", "type": "uint32_t", "width": 32, "frame": 4}
         ]);
     });
-    let graph = design("top", "xilinx-vitis", &[("top", top), ("worker", worker)]);
+    let graph = design("top", "xilinx-vitis", [top, worker]);
     let mut state = control_state(
         graph,
         flattened,
@@ -1165,7 +1148,7 @@ fn scalar_state(floorplanned: bool, flattened: bool) -> TopologyWithRtl {
             {"cat": "scalar", "name": "is_done", "type": "bool", "width": 1}
         ]);
     });
-    let graph = design("top", "xilinx-hls", &[("top", top), ("worker", worker)]);
+    let graph = design("top", "xilinx-hls", [top, worker]);
     let mut state = control_state(
         graph,
         flattened,
