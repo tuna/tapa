@@ -7,10 +7,9 @@
 //! valid for every device for the process lifetime.
 
 use std::ffi::{c_char, c_int, c_void, OsStr};
-use std::sync::OnceLock;
 
-use crate::dl::dl_sym;
-use crate::error::{FrtError, Result};
+use crate::dl::{dl_api, Library};
+use crate::error::FrtError;
 
 pub(super) const CLOCK_REGION_USER: u32 = 1;
 pub(super) const MM_CHANNEL_AUTO: c_int = 0;
@@ -48,33 +47,27 @@ pub(super) struct VrtdBuffer {
     pub transfer_step_size: u64,
 }
 
-/// The entry points FRT uses, resolved once per process.
-pub(super) struct Api {
-    pub connect: unsafe extern "C" fn(*const c_char) -> c_int,
-    pub get_device_by_bdf: unsafe extern "C" fn(c_int, *const c_char, *mut u32) -> c_int,
-    pub design_write_file: unsafe extern "C" fn(c_int, u32, *const c_char, u8) -> c_int,
-    pub clock_get_rate: unsafe extern "C" fn(c_int, u32, u32, *mut u32) -> c_int,
-    pub clock_set_rate_round_down: unsafe extern "C" fn(c_int, u32, u32, u32, *mut u32) -> c_int,
-    pub open_bar_file: unsafe extern "C" fn(c_int, u32, u8, *mut BarFile) -> c_int,
-    pub close_bar_file: unsafe extern "C" fn(*mut BarFile),
-    pub buffer_open:
-        unsafe extern "C" fn(c_int, u32, u32, u32, u64, u64, c_int, *mut *mut VrtdBuffer) -> c_int,
-    pub buffer_close: unsafe extern "C" fn(*mut VrtdBuffer) -> c_int,
-    pub buffer_sync_to_device: unsafe extern "C" fn(*mut VrtdBuffer, u64, u64) -> c_int,
-    pub buffer_sync_from_device: unsafe extern "C" fn(*mut VrtdBuffer, u64, u64) -> c_int,
+dl_api! {
+    /// The entry points FRT uses, resolved once per process.
+    pub(super) struct Api = api(open, "libvrtd", FrtError::Vrt) {
+        connect(*const c_char) -> c_int = c"vrtd_connect";
+        get_device_by_bdf(c_int, *const c_char, *mut u32) -> c_int = c"vrtd_get_device_by_bdf";
+        design_write_file(c_int, u32, *const c_char, u8) -> c_int = c"vrtd_design_write_file";
+        clock_get_rate(c_int, u32, u32, *mut u32) -> c_int = c"vrtd_clock_get_rate";
+        clock_set_rate_round_down(c_int, u32, u32, u32, *mut u32) -> c_int =
+            c"vrtd_clock_set_rate_round_down";
+        open_bar_file(c_int, u32, u8, *mut BarFile) -> c_int = c"vrtd_open_bar_file";
+        close_bar_file(*mut BarFile) = c"vrtd_close_bar_file";
+        buffer_open(c_int, u32, u32, u32, u64, u64, c_int, *mut *mut VrtdBuffer) -> c_int =
+            c"vrtd_buffer_open";
+        buffer_close(*mut VrtdBuffer) -> c_int = c"vrtd_buffer_close";
+        buffer_sync_to_device(*mut VrtdBuffer, u64, u64) -> c_int = c"vrtd_buffer_sync_to_device";
+        buffer_sync_from_device(*mut VrtdBuffer, u64, u64) -> c_int = c"vrtd_buffer_sync_from_device";
+    }
 }
 
 const LIBRARY: &str = "libvrtd.so";
 const SONAME: &str = "libvrtd.so.1";
-
-/// Load libvrtd on first hardware use. Simulation and archive parsing do not
-/// call this function and therefore need neither a board nor a SLASH install.
-pub(super) fn api() -> Result<&'static Api> {
-    static API: OnceLock<std::result::Result<Api, String>> = OnceLock::new();
-    API.get_or_init(load)
-        .as_ref()
-        .map_err(|reason| FrtError::Vrt(reason.clone()))
-}
 
 fn candidates() -> Vec<String> {
     candidates_with_override(std::env::var_os(frt_shm::env::FRT_VRTD_LIBRARY).as_deref())
@@ -96,29 +89,15 @@ fn candidates_with_override(override_path: Option<&OsStr>) -> Vec<String> {
     )
 }
 
-fn load() -> std::result::Result<Api, String> {
-    let library = crate::dl::open_library(
+fn open() -> std::result::Result<Library, String> {
+    crate::dl::open_library(
         &candidates(),
         libc::RTLD_NOW | libc::RTLD_LOCAL,
         &format!(
             "cannot load libvrtd; install SLASH's libvrtd or set {} to its path",
             frt_shm::env::FRT_VRTD_LIBRARY
         ),
-    )?;
-    // Every field is typed with the C signature in the pinned vrtd.h.
-    Ok(Api {
-        connect: dl_sym!(library, "libvrtd", "vrtd_connect"),
-        get_device_by_bdf: dl_sym!(library, "libvrtd", "vrtd_get_device_by_bdf"),
-        design_write_file: dl_sym!(library, "libvrtd", "vrtd_design_write_file"),
-        clock_get_rate: dl_sym!(library, "libvrtd", "vrtd_clock_get_rate"),
-        clock_set_rate_round_down: dl_sym!(library, "libvrtd", "vrtd_clock_set_rate_round_down"),
-        open_bar_file: dl_sym!(library, "libvrtd", "vrtd_open_bar_file"),
-        close_bar_file: dl_sym!(library, "libvrtd", "vrtd_close_bar_file"),
-        buffer_open: dl_sym!(library, "libvrtd", "vrtd_buffer_open"),
-        buffer_close: dl_sym!(library, "libvrtd", "vrtd_buffer_close"),
-        buffer_sync_to_device: dl_sym!(library, "libvrtd", "vrtd_buffer_sync_to_device"),
-        buffer_sync_from_device: dl_sym!(library, "libvrtd", "vrtd_buffer_sync_from_device"),
-    })
+    )
 }
 
 #[cfg(test)]

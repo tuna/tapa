@@ -5,10 +5,9 @@
 //! or initializes a hardware VRT symbol.
 
 use std::ffi::{c_char, c_int, c_void, CStr, CString, OsStr};
-
-use crate::dl::dl_sym;
 use std::ptr;
-use std::sync::OnceLock;
+
+use crate::dl::{dl_api, Library};
 
 use crate::error::{FrtError, Result};
 
@@ -27,28 +26,24 @@ pub(super) trait FrameTransport: Send {
     fn close(&mut self);
 }
 
-struct Api {
-    ctx_new: unsafe extern "C" fn() -> *mut c_void,
-    socket: unsafe extern "C" fn(*mut c_void, c_int) -> *mut c_void,
-    connect: unsafe extern "C" fn(*mut c_void, *const c_char) -> c_int,
-    setsockopt: unsafe extern "C" fn(*mut c_void, c_int, *const c_void, usize) -> c_int,
-    send: unsafe extern "C" fn(*mut c_void, *const c_void, usize, c_int) -> c_int,
-    msg_recv: unsafe extern "C" fn(*mut Message, *mut c_void, c_int) -> c_int,
-    msg_init: unsafe extern "C" fn(*mut Message) -> c_int,
-    msg_data: unsafe extern "C" fn(*mut Message) -> *mut c_void,
-    msg_size: unsafe extern "C" fn(*const Message) -> usize,
-    msg_close: unsafe extern "C" fn(*mut Message) -> c_int,
-    close: unsafe extern "C" fn(*mut c_void) -> c_int,
-    ctx_term: unsafe extern "C" fn(*mut c_void) -> c_int,
-    errno: unsafe extern "C" fn() -> c_int,
-    strerror: unsafe extern "C" fn(c_int) -> *const c_char,
+dl_api! {
+    struct Api = api(open, LIBRARY, FrtError::Vrt) {
+        ctx_new() -> *mut c_void = c"zmq_ctx_new";
+        socket(*mut c_void, c_int) -> *mut c_void = c"zmq_socket";
+        connect(*mut c_void, *const c_char) -> c_int = c"zmq_connect";
+        setsockopt(*mut c_void, c_int, *const c_void, usize) -> c_int = c"zmq_setsockopt";
+        send(*mut c_void, *const c_void, usize, c_int) -> c_int = c"zmq_send";
+        msg_recv(*mut Message, *mut c_void, c_int) -> c_int = c"zmq_msg_recv";
+        msg_init(*mut Message) -> c_int = c"zmq_msg_init";
+        msg_data(*mut Message) -> *mut c_void = c"zmq_msg_data";
+        msg_size(*const Message) -> usize = c"zmq_msg_size";
+        msg_close(*mut Message) -> c_int = c"zmq_msg_close";
+        close(*mut c_void) -> c_int = c"zmq_close";
+        ctx_term(*mut c_void) -> c_int = c"zmq_ctx_term";
+        errno() -> c_int = c"zmq_errno";
+        strerror(c_int) -> *const c_char = c"zmq_strerror";
+    }
 }
-
-// SAFETY: Api contains immutable function pointers into a library that is
-// intentionally never unloaded. libzmq provides the entry-point thread safety.
-unsafe impl Send for Api {}
-// SAFETY: as above; Api has no interior mutability.
-unsafe impl Sync for Api {}
 
 /// `zmq_msg_t` is 64 bytes with pointer alignment in the pinned C header.
 /// Eight u64 words provide at least that alignment on supported hosts.
@@ -261,13 +256,6 @@ fn native_error(api: &Api, action: &str) -> FrtError {
     FrtError::Vrt(format!("cannot {action}: {reason} (libzmq errno {errno})"))
 }
 
-fn api() -> Result<&'static Api> {
-    static API: OnceLock<std::result::Result<Api, String>> = OnceLock::new();
-    API.get_or_init(load)
-        .as_ref()
-        .map_err(|reason| FrtError::Vrt(reason.clone()))
-}
-
 fn candidates() -> Vec<String> {
     candidates_with_override(std::env::var_os(frt_shm::env::FRT_ZMQ_LIBRARY).as_deref())
 }
@@ -276,31 +264,15 @@ fn candidates_with_override(override_path: Option<&OsStr>) -> Vec<String> {
     crate::dl::candidates_with_override(override_path, [LIBRARY.to_owned()])
 }
 
-fn load() -> std::result::Result<Api, String> {
-    let library = crate::dl::open_library(
+fn open() -> std::result::Result<Library, String> {
+    crate::dl::open_library(
         &candidates(),
         libc::RTLD_NOW | libc::RTLD_LOCAL,
         &format!(
             "cannot load {LIBRARY}; install libzmq or set {} to its path",
             frt_shm::env::FRT_ZMQ_LIBRARY
         ),
-    )?;
-    Ok(Api {
-        ctx_new: dl_sym!(library, LIBRARY, "zmq_ctx_new"),
-        socket: dl_sym!(library, LIBRARY, "zmq_socket"),
-        connect: dl_sym!(library, LIBRARY, "zmq_connect"),
-        setsockopt: dl_sym!(library, LIBRARY, "zmq_setsockopt"),
-        send: dl_sym!(library, LIBRARY, "zmq_send"),
-        msg_recv: dl_sym!(library, LIBRARY, "zmq_msg_recv"),
-        msg_init: dl_sym!(library, LIBRARY, "zmq_msg_init"),
-        msg_data: dl_sym!(library, LIBRARY, "zmq_msg_data"),
-        msg_size: dl_sym!(library, LIBRARY, "zmq_msg_size"),
-        msg_close: dl_sym!(library, LIBRARY, "zmq_msg_close"),
-        close: dl_sym!(library, LIBRARY, "zmq_close"),
-        ctx_term: dl_sym!(library, LIBRARY, "zmq_ctx_term"),
-        errno: dl_sym!(library, LIBRARY, "zmq_errno"),
-        strerror: dl_sym!(library, LIBRARY, "zmq_strerror"),
-    })
+    )
 }
 
 #[cfg(test)]

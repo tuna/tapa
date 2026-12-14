@@ -18,13 +18,12 @@ pub fn candidates_with_override(
     paths
 }
 
+/// A successful handle stays open for the lifetime of the process.
+pub struct Library(*mut c_void);
+
 /// Open the first loadable library among `candidates`, reporting every
 /// loader reason in order. `header` leads the error when none loads.
-pub fn open_library(
-    candidates: &[String],
-    flags: c_int,
-    header: &str,
-) -> Result<*mut c_void, String> {
+pub fn open_library(candidates: &[String], flags: c_int, header: &str) -> Result<Library, String> {
     let mut reasons = Vec::new();
     for candidate in candidates {
         let name = CString::new(candidate.as_str())
@@ -33,7 +32,7 @@ pub fn open_library(
         // never closed, so every resolved pointer stays valid for the process.
         let library = unsafe { libc::dlopen(name.as_ptr(), flags) };
         if !library.is_null() {
-            return Ok(library);
+            return Ok(Library(library));
         }
         // SAFETY: dlerror returns null or a borrowed NUL-terminated
         // thread-local string, copied here before another loader call.
@@ -49,38 +48,51 @@ pub fn open_library(
     Err(format!("{header}: {}", reasons.join("; ")))
 }
 
-/// The `name` symbol of `library` as a function pointer of type `F`.
-///
-/// # Safety
-/// `F` must be the symbol's C function signature.
-pub unsafe fn resolve<F: Copy>(
-    library: *mut c_void,
-    library_name: &str,
-    name: &str,
-) -> Result<F, String> {
-    assert_eq!(
-        std::mem::size_of::<F>(),
-        std::mem::size_of::<*mut c_void>(),
-        "`F` must be a function pointer"
-    );
-    let symbol = CString::new(name).map_err(|error| format!("bad symbol `{name}`: {error}"))?;
-    // SAFETY: library is a live dlopen handle and symbol is NUL-terminated.
-    let pointer = unsafe { libc::dlsym(library, symbol.as_ptr()) };
-    if pointer.is_null() {
-        return Err(format!("{library_name} has no `{name}`"));
+impl Library {
+    pub fn symbol(&self, library: &str, name: &CStr) -> Result<*mut c_void, String> {
+        // SAFETY: open_library produced a live handle and name is NUL-terminated.
+        let pointer = unsafe { libc::dlsym(self.0, name.as_ptr()) };
+        if pointer.is_null() {
+            return Err(format!("{library} has no `{}`", name.to_string_lossy()));
+        }
+        Ok(pointer)
     }
-    // SAFETY: the caller guarantees `F` is the symbol's function type, and
-    // the sizes match (asserted above).
-    Ok(unsafe { std::mem::transmute_copy::<*mut c_void, F>(&pointer) })
 }
 
-/// Resolve one symbol into an Api field, propagating the load error.
-macro_rules! dl_sym {
-    ($library:expr, $library_name:expr, $name:literal) => {
-        // SAFETY: the field this initializes is typed as the symbol's pinned
-        // C signature.
-        unsafe { $crate::dl::resolve($library, $library_name, $name) }?
+/// Declare each foreign symbol with its pinned C signature. Each table has
+/// an independent first-use cache, including its first loader error.
+macro_rules! dl_api {
+    (
+        $(#[$doc:meta])*
+        $vis:vis struct $api:ident = $get:ident($open:path, $lib:expr, $error:path) {
+            $($(#[$attr:meta])* $field:ident($($arg:tt)*) $(-> $ret:ty)? = $symbol:literal;)*
+        }
+    ) => {
+        $(#[$doc])*
+        $vis struct $api {
+            $($(#[$attr])* pub $field: unsafe extern "C" fn($($arg)*) $(-> $ret)?,)*
+        }
+
+        $vis fn $get() -> $crate::Result<&'static $api> {
+            static API: std::sync::OnceLock<std::result::Result<$api, String>> =
+                std::sync::OnceLock::new();
+            API.get_or_init(|| {
+                let library = $open()?;
+                Ok($api {
+                    $($field: {
+                        let address = library.symbol($lib, $symbol)?;
+                        // SAFETY: the declaration gives this symbol's C ABI.
+                        // The library stays open for the process lifetime.
+                        unsafe { std::mem::transmute::<
+                            *mut std::ffi::c_void, unsafe extern "C" fn($($arg)*) $(-> $ret)?
+                        >(address) }
+                    },)*
+                })
+            })
+            .as_ref()
+            .map_err(|reason| $error(reason.clone()))
+        }
     };
 }
 
-pub(crate) use dl_sym;
+pub(crate) use dl_api;
