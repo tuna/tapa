@@ -61,7 +61,7 @@ TEST(VendorScan, KeywordPragmaNamesAreSuggested) {
   )cpp");
   ASSERT_EQ(remarks.size(), 1);
   EXPECT_TRUE(Contains(remarks[0], "'#pragma HLS inline' is vendor-specific"));
-  EXPECT_TRUE(Contains(remarks[0], "the C++ `inline` keyword"));
+  EXPECT_TRUE(Contains(remarks[0], "omit the C++ `inline` keyword"));
 }
 
 TEST(VendorScan, VendorHeaderMatchRequiresBasename) {
@@ -92,6 +92,30 @@ TEST(VendorScan, PragmasGetSuggestions) {
   // swallowed silently by the handler's registration.
   EXPECT_TRUE(Contains(remarks[2], "'#pragma HLS some_unmapped_pragma'"));
   EXPECT_TRUE(Contains(remarks[2], "no portable TAPA form"));
+}
+
+TEST(VendorScan, QualifiersAreSeparateFromValuesAndIdentifierSuffixes) {
+  const auto remarks = RunScan(R"cpp(
+    void F() {
+#pragma HLS stream variable = handoff depth = 8
+#pragma HLS stream variable = off depth = 8
+#pragma HLS stream variable = handoff OFF
+#pragma HLS pipeline II = cutoff
+#pragma HLS pipeline II = 2 ENABLE_FLUSH
+#pragma HLS pipeline OFF
+#pragma HLS loop_flatten off
+#pragma HLS inline region
+    }
+  )cpp");
+  ASSERT_EQ(remarks.size(), 8);
+  EXPECT_TRUE(Contains(remarks[0], "tapa::stream<T, depth>"));
+  EXPECT_TRUE(Contains(remarks[1], "tapa::stream<T, depth>"));
+  EXPECT_TRUE(Contains(remarks[2], "no TAPA equivalent"));
+  EXPECT_TRUE(Contains(remarks[3], "[[tapa::pipeline(II)]]"));
+  EXPECT_TRUE(Contains(remarks[4], "[[tapa::pipeline(II, \"flp\")]]"));
+  EXPECT_TRUE(Contains(remarks[5], "[[tapa::pipeline(false)]]"));
+  EXPECT_TRUE(Contains(remarks[6], "[[tapa::flatten(false)]]"));
+  EXPECT_TRUE(Contains(remarks[7], "on the callee"));
 }
 
 TEST(VendorScan, DataflowRemarkNamesTheMissingForm) {

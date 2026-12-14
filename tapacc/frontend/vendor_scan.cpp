@@ -39,54 +39,55 @@ const char* HeaderSuggestion(llvm::StringRef included) {
 }
 
 // The vendor-pragma scan: `#pragma HLS <name>` -> the portable replacement.
-const char* PragmaSuggestion(llvm::StringRef name) {
+const char* PragmaSuggestion(llvm::StringRef name, clang::Preprocessor& pp,
+                             clang::Token& tok) {
+  // Qualifiers are whole tokens. An assigned variable or II value can
+  // itself be named "off" without disabling the directive.
+  bool off = false, flush = false, region = false;
+  if (name == "pipeline" || name == "loop_flatten" || name == "inline" ||
+      name == "stream") {
+    for (;;) {
+      const bool value = tok.is(clang::tok::equal);
+      pp.LexUnexpandedToken(tok);
+      if (tok.isOneOf(clang::tok::eod, clang::tok::eof)) break;
+      const auto* id = tok.getIdentifierInfo();
+      if (!id || value) continue;
+      const auto word = id->getName();
+      off |= word.equals_insensitive("off");
+      flush |= word.equals_insensitive("enable_flush");
+      region |= word.equals_insensitive("region");
+    }
+  }
   return llvm::StringSwitch<const char*>(name)
-      .CaseLower("pipeline", "[[tapa::pipeline(II)]]")
-      .CaseLower("unroll", "[[tapa::unroll(factor)]]")
-      .CaseLower("loop_tripcount", "[[tapa::tripcount(min, max)]]")
-      .CaseLower("loop_flatten", "[[tapa::flatten]]")
-      .CaseLower("latency", "[[tapa::latency(min, max)]]")
-      .CaseLower("dependence", "[[tapa::dependence(variable)]]")
-      .CaseLower("expression_balance", "[[tapa::balance]]")
-      .CaseLower("array_partition", "[[tapa::partition(type, factor, dim)]]")
-      .CaseLower("bind_storage", "[[tapa::storage(type, impl, latency)]]")
-      .CaseLower("resource",
-                 "[[tapa::storage(...)]] (resource is the legacy spelling)")
-      .CaseLower("aggregate", "[[tapa::aggregate]]")
-      .CaseLower("array_map", "[[tapa::array_map(instance, offset, orient)]]")
-      .CaseLower("bind_op", "[[tapa::bind_op(op, impl, latency)]]")
-      .CaseLower("inline",
-                 "the C++ `inline` keyword (tapacc emits the pragma from it)")
-      .CaseLower("stream", "the tapa::stream<T, depth> template argument")
-      .CaseLower("interface",
-                 "nothing; tapacc synthesizes top-interface pragmas")
-      .CaseLower("dataflow", "nothing; tapa tasks are the dataflow model")
+      .Case("pipeline", off     ? "[[tapa::pipeline(false)]]"
+                        : flush ? "[[tapa::pipeline(II, \"flp\")]]"
+                                : "[[tapa::pipeline(II)]]")
+      .Case("unroll", "[[tapa::unroll(factor)]]")
+      .Case("loop_tripcount", "[[tapa::tripcount(min, max)]]")
+      .Case("loop_flatten",
+            off ? "[[tapa::flatten(false)]]" : "[[tapa::flatten]]")
+      .Case("latency", "[[tapa::latency(min, max)]]")
+      .Case("dependence", "[[tapa::dependence(variable)]]")
+      .Case("expression_balance", "[[tapa::balance]]")
+      .Case("array_partition", "[[tapa::partition(type, factor, dim)]]")
+      .Case("bind_storage", "[[tapa::storage(type, impl, latency)]]")
+      .Case("resource",
+            "[[tapa::storage(...)]] (resource is the legacy spelling)")
+      .Case("aggregate", "[[tapa::aggregate]]")
+      .Case("array_map", "[[tapa::array_map(instance, offset, orient)]]")
+      .Case("bind_op", "[[tapa::bind_op(op, impl, latency)]]")
+      .Case("inline",
+            off ? "to omit the C++ `inline` keyword"
+            : region
+                ? "the C++ `inline` keyword on the callee"
+                : "the C++ `inline` keyword (tapacc emits the pragma from it)")
+      .Case("stream", off ? "no TAPA equivalent yet; keep the vendor pragma"
+                          : "the tapa::stream<T, depth> template argument")
+      .Case("interface", "nothing; tapacc synthesizes top-interface pragmas")
+      .Case("dataflow",
+            "tapa::task().invoke(...) for concurrency between tasks; no TAPA "
+            "equivalent for intra-task dataflow")
       .Default(nullptr);
-}
-
-// Refine a suggestion once the rest of the pragma is known. `rest` holds the
-// pragma's identifier tokens, lowercased and space-separated.
-const char* QualifiedSuggestion(llvm::StringRef name, llvm::StringRef rest,
-                                const char* fallback) {
-  auto has = [&](llvm::StringRef word) {
-    return rest.contains((word + " ").str());
-  };
-  if (name.equals_insensitive("pipeline")) {
-    // `off` disables pipelining, spelled the way flatten(false) is.
-    if (has("off")) return "[[tapa::pipeline(false)]]";
-    // Map the vendor's `enable_flush` qualifier to the flushable style.
-    if (has("enable_flush")) return "[[tapa::pipeline(II, \"flp\")]]";
-  }
-  if (name.equals_insensitive("stream") && has("off")) {
-    return "no TAPA equivalent yet; keep the vendor pragma";
-  }
-  if (name.equals_insensitive("dataflow")) {
-    // Between plain calls inside one task, tapa's task graph cannot express
-    // it: concurrency lives at invoke sites.
-    return "tapa::task().invoke(...) for concurrency between tasks; no TAPA "
-           "equivalent for intra-task dataflow";
-  }
-  return fallback;
 }
 
 // An unmapped pragma has no portable form; it passes through to the vendor
@@ -142,33 +143,15 @@ class VendorPragmaScan : public clang::PragmaHandler {
     pp.LexUnexpandedToken(tok);
     // `inline` lexes as a keyword token, not an identifier: accept any
     // token carrying an IdentifierInfo.
-    if (tok.getIdentifierInfo() == nullptr) return;
-    const llvm::StringRef name = tok.getIdentifierInfo()->getName();
-    const char* suggestion = PragmaSuggestion(name);
-    const clang::SourceLocation loc = tok.getLocation();
-    if (suggestion == nullptr) {  // vendor pragma with no portable form
-      if (!pp.getSourceManager().isInSystemHeader(loc)) {
-        ReportUnmappedPragma(pp.getDiagnostics(), loc, name);
-      }
-      return;
-    }
-    if (pp.getSourceManager().isInSystemHeader(loc)) return;
-
-    // Some qualifiers change what the pragma means, and the attribute set
-    // cannot express them. Naming an attribute anyway sends the reader to a
-    // form that will not do what they wrote, so read the rest of the line.
-    std::string rest;
-    while (true) {
-      pp.LexUnexpandedToken(tok);
-      if (tok.is(clang::tok::eod) || tok.is(clang::tok::eof)) break;
-      if (const clang::IdentifierInfo* id = tok.getIdentifierInfo()) {
-        rest += id->getName().lower();
-        rest += ' ';
-      }
-    }
-    suggestion = QualifiedSuggestion(name, rest, suggestion);
-    ReportVendorUse(pp.getDiagnostics(), loc, "#pragma HLS " + name.lower(),
-                    suggestion);
+    const auto* id = tok.getIdentifierInfo();
+    const auto loc = tok.getLocation();
+    if (!id || pp.getSourceManager().isInSystemHeader(loc)) return;
+    const auto name = id->getName().lower();
+    if (const char* suggestion = PragmaSuggestion(name, pp, tok))
+      ReportVendorUse(pp.getDiagnostics(), loc, "#pragma HLS " + name,
+                      suggestion);
+    else
+      ReportUnmappedPragma(pp.getDiagnostics(), loc, id->getName());
   }
 };
 

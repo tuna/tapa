@@ -39,7 +39,10 @@ After this lab you will understand:
 
 Every directive below becomes a C++ attribute; the full grammar is in the
 [API reference](../reference/api.md). `tapa analyze` reports a remark for
-each vendor pragma it still sees and names the portable form.
+each vendor pragma it still sees and names the portable form. For example,
+`#pragma HLS stream variable = handoff depth = 8` maps to
+`tapa::stream<T, 8>`. Only a separate `off` qualifier changes that
+recommendation.
 
 | Vitis HLS | TAPA |
 |-----------|------|
