@@ -1,9 +1,9 @@
 //! One-of-k binary assignment rows, shared by the placement and routing
 //! formulations.
 //!
-//! Both formulations give each chooser (a vertex's candidate regions, a
-//! net's candidate paths) one binary per candidate and force exactly one
-//! selection. [`add_one_of_k_row`] builds that shape in one place and
+//! Each vertex chooses one region, each edge one pair of endpoints and
+//! each net one path. All three use a binary variable per candidate.
+//! [`add_one_of_k_row`] builds that shape in one place and
 //! [`read_one_of_k`] validates the solved selection; the callers keep their
 //! own variable labels and row names.
 

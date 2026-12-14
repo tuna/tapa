@@ -813,23 +813,21 @@ fn add_assignment_vars(
         .collect()
 }
 
-/// An edge's route variables have one row per source candidate and one
-/// column per destination candidate. Keep their domains with the rows.
+/// One choice per edge, in source-major order over its endpoint domains.
 struct EdgePlane<'a> {
     edge: &'a PlacementEdge,
     src: &'a [Coor],
     dst: &'a [Coor],
-    rows: Vec<Vec<LpVar>>,
+    choices: Vec<LpVar>,
 }
 
 impl EdgePlane<'_> {
     fn terms(&self) -> impl Iterator<Item = (&PlacementEdge, &Coor, &Coor, LpVar)> {
-        self.src.iter().zip(&self.rows).flat_map(move |(src, row)| {
-            self.dst
-                .iter()
-                .zip(row)
-                .map(move |(dst, &var)| (self.edge, src, dst, var))
-        })
+        self.src
+            .iter()
+            .flat_map(|src| self.dst.iter().map(move |dst| (src, dst)))
+            .zip(&self.choices)
+            .map(|((src, dst), &var)| (self.edge, src, dst, var))
     }
 
     /// Row and column sums must match the endpoint assignments.
@@ -838,12 +836,16 @@ impl EdgePlane<'_> {
             terms.push(-1.0, assignment);
             lp.add_constraint(name, terms, Comparison::Eq, 0.0);
         };
-        for (i, row) in self.rows.iter().enumerate() {
-            let sum = LinExpr::sum(row.iter().map(|&var| (1.0, var)));
-            bind(format!("edge_{ei}_src_{i}"), sum, x[self.edge.src][i]);
+        let cols = self.dst.len();
+        let mut choices = self.choices.iter();
+        for (i, &assignment) in x[self.edge.src].iter().enumerate() {
+            let row = choices.by_ref().take(cols);
+            let sum = LinExpr::sum(row.map(|&var| (1.0, var)));
+            bind(format!("edge_{ei}_src_{i}"), sum, assignment);
         }
         for (j, &assignment) in x[self.edge.dst].iter().enumerate() {
-            let sum = LinExpr::sum(self.rows.iter().map(|row| (1.0, row[j])));
+            let column = self.choices.iter().skip(j).step_by(cols);
+            let sum = LinExpr::sum(column.map(|&var| (1.0, var)));
             bind(format!("edge_{ei}_dst_{j}"), sum, assignment);
         }
     }
@@ -860,24 +862,14 @@ fn add_edge_vars<'a>(
     for (ei, edge) in graph.placement_edges().iter().enumerate() {
         let src = &domains[edge.src];
         let dst = &domains[edge.dst];
-        let rows: Vec<Vec<_>> = (0..src.len())
-            .map(|i| {
-                (0..dst.len())
-                    .map(|j| lp.add_binary(format!("y_{ei}_{i}_{j}")))
-                    .collect()
-            })
-            .collect();
-        lp.add_constraint(
-            format!("route_{ei}"),
-            LinExpr::sum(rows.iter().flatten().map(|&var| (1.0, var))),
-            Comparison::Eq,
-            1.0,
-        );
+        let choices = add_one_of_k_row(lp, &format!("route_{ei}"), src.len() * dst.len(), |k| {
+            format!("y_{ei}_{}_{}", k / dst.len(), k % dst.len())
+        });
         planes.push(EdgePlane {
             edge,
             src,
             dst,
-            rows,
+            choices,
         });
     }
     for (ei, plane) in planes.iter().enumerate() {
