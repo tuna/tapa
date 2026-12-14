@@ -12,7 +12,6 @@
 #include "clang/Basic/SourceManager.h"
 #include "clang/Lex/Lexer.h"
 #include "edit_sink.h"
-#include "llvm/ADT/TypeSwitch.h"
 #include "llvm/Support/raw_ostream.h"
 
 #include "conventions.h"
@@ -385,136 +384,97 @@ bool XilinxBackend::RewriteHelperFunc(const clang::FunctionDecl* func,
 
 namespace {
 
+// Optional text uses an empty string. Clang marks omitted integer fields
+// with UINT32_MAX because zero is a valid dimension, latency or offset.
+std::string Option(const char* field, llvm::StringRef value) {
+  return value.empty() ? "" : std::string(" ") + field + " = " + value.str();
+}
+
+std::string Option(const char* field, uint32_t value) {
+  if (value == UINT32_MAX) return {};
+  return Option(field, std::to_string(static_cast<int>(value)));
+}
+
 std::string FormatPipeline(const clang::TapaPipelineAttr& attr) {
   const int ii = attr.getII();
   if (ii == 0) return "HLS pipeline off";
-  std::string pragma = "HLS pipeline";
-  if (!attr.getStyle().empty()) pragma += " style = " + attr.getStyle().str();
-  // The omitted sentinel (0xFFFFFFFF) arrives as -1.
+  std::string pragma = "HLS pipeline" + Option("style", attr.getStyle());
   if (ii > 0) pragma += " II = " + std::to_string(ii);
   return pragma;
 }
 
-// 0xFFFFFFFF (-1) is the "omitted" sentinel for optional integers whose
-// zero is meaningful (array_map offset, storage/bind_op latency).
-bool IsOmitted(uint32_t value) { return value == 0xFFFFFFFF; }
-
-// tripcount/latency bounds are REQUIRED attribute arguments, and zero is a
-// meaningful bound (e.g. `latency max = 0` = combinational): always emit.
-std::string FormatBounds(std::string pragma, int min, int max) {
-  pragma.append(" min = ").append(std::to_string(min));
-  pragma.append(" max = ").append(std::to_string(max));
+std::string FormatDependence(const clang::TapaDependenceAttr& attr,
+                             EditSink& edits) {
+  std::string pragma = "HLS dependence variable = " + attr.getVariable().str() +
+                       Option("class", attr.getClassName()) +
+                       Option("type", attr.getType()) +
+                       Option("direction", attr.getDirection());
+  if (!attr.getDependent()) return pragma + " dependent = false";
+  pragma += " dependent = true";
+  // Keep the spelled macro or constant, or the contents of a string.
+  if (const auto* expr = attr.getDistance()) {
+    const auto* literal =
+        llvm::dyn_cast<clang::StringLiteral>(expr->IgnoreImpCasts());
+    const auto distance =
+        literal
+            ? literal->getString()
+            : clang::Lexer::getSourceText(
+                  clang::CharSourceRange::getTokenRange(expr->getSourceRange()),
+                  edits.getSourceMgr(), edits.getLangOpts());
+    pragma += " distance = " + distance.str();
+  }
   return pragma;
 }
 
-// The single formatting home for region attributes, shared by the
-// statement and declaration lowering paths.
 std::string FormatRegionPragma(const clang::Attr& attr, EditSink& edits) {
-  return llvm::TypeSwitch<const clang::Attr*, std::string>(&attr)
-      .Case([](const clang::TapaPipelineAttr* attr) {
-        return FormatPipeline(*attr);
-      })
-      .Case([](const clang::TapaUnrollAttr* attr) {
-        std::string pragma = "HLS unroll";
-        if (const int factor = attr->getFactor())
-          pragma += " factor = " + std::to_string(factor);
-        return pragma;
-      })
-      .Case([](const clang::TapaTripcountAttr* attr) {
-        return FormatBounds("HLS loop_tripcount", attr->getMin(),
-                            attr->getMax());
-      })
-      .Case([](const clang::TapaFlattenAttr* attr) {
-        return attr->getEnable() == 0 ? std::string{"HLS loop_flatten off"}
-                                      : std::string{"HLS loop_flatten"};
-      })
-      .Case([](const clang::TapaLatencyAttr* attr) {
-        return FormatBounds("HLS latency", attr->getMin(), attr->getMax());
-      })
-      .Case([&edits](const clang::TapaDependenceAttr* attr) {
-        // The vendor's keyword form (accepted since classic vitis_hls, and
-        // what current Vitis documents). Dependent = a real dependence
-        // assertion at `distance`; the default asserts independence.
-        std::string pragma =
-            "HLS dependence variable = " + attr->getVariable().str();
-        if (!attr->getClassName().empty())
-          pragma += " class = " + attr->getClassName().str();
-        if (!attr->getType().empty())
-          pragma += " type = " + attr->getType().str();
-        if (!attr->getDirection().empty())
-          pragma += " direction = " + attr->getDirection().str();
-        pragma += attr->getDependent() != 0 ? " dependent = true"
-                                            : " dependent = false";
-        // Distance keeps the user's spelling: the macro name, the constant,
-        // or the string's content.
-        if (attr->getDependent() != 0) {
-          if (const clang::Expr* d = attr->getDistance()) {
-            const clang::Expr* e = d->IgnoreImpCasts();
-            if (const auto* sl = llvm::dyn_cast<clang::StringLiteral>(e)) {
-              pragma += " distance = " + sl->getString().str();
-            } else {
-              pragma += " distance = " +
-                        clang::Lexer::getSourceText(
-                            clang::CharSourceRange::getTokenRange(
-                                d->getSourceRange()),
-                            edits.getSourceMgr(), edits.getLangOpts())
-                            .str();
-            }
-          }
-        }
-        return pragma;
-      })
-      .Case([](const clang::TapaBalanceAttr*) {
-        return std::string{"HLS expression_balance"};
-      })
-      .Default(std::string{});
+  if (const auto* pipeline = llvm::dyn_cast<clang::TapaPipelineAttr>(&attr))
+    return FormatPipeline(*pipeline);
+  if (const auto* unroll = llvm::dyn_cast<clang::TapaUnrollAttr>(&attr)) {
+    const int factor = unroll->getFactor();
+    return factor ? "HLS unroll factor = " + std::to_string(factor)
+                  : "HLS unroll";
+  }
+  // Both bounds are required, including a combinational latency of zero.
+  const auto bounds = [](int min, int max) {
+    return " min = " + std::to_string(min) + " max = " + std::to_string(max);
+  };
+  if (const auto* trip = llvm::dyn_cast<clang::TapaTripcountAttr>(&attr))
+    return "HLS loop_tripcount" + bounds(trip->getMin(), trip->getMax());
+  if (const auto* latency = llvm::dyn_cast<clang::TapaLatencyAttr>(&attr))
+    return "HLS latency" + bounds(latency->getMin(), latency->getMax());
+  if (const auto* flatten = llvm::dyn_cast<clang::TapaFlattenAttr>(&attr))
+    return flatten->getEnable() ? "HLS loop_flatten" : "HLS loop_flatten off";
+  if (const auto* dependence = llvm::dyn_cast<clang::TapaDependenceAttr>(&attr))
+    return FormatDependence(*dependence, edits);
+  if (llvm::isa<clang::TapaBalanceAttr>(attr)) return "HLS expression_balance";
+  return {};
 }
 
-// One formatting home for variable-targeted pragmas (declarations and
-// function parameters share it): formats the vendor pragma naming @p name.
+// Declarations and function parameters share the same field order.
 std::string FormatDeclPragma(const clang::Attr& attr, const std::string& name) {
-  return llvm::TypeSwitch<const clang::Attr*, std::string>(&attr)
-      .Case([&](const clang::TapaPartitionAttr* attr) {
-        std::string pragma =
-            "HLS array_partition variable = " + name + " type = " +
-            clang::TapaPartitionAttr::ConvertPartTypeToStr(attr->getType());
-        if (!IsOmitted(attr->getFactor()))
-          pragma += " factor = " + std::to_string(int(attr->getFactor()));
-        if (!IsOmitted(attr->getDim()))
-          pragma += " dim = " + std::to_string(int(attr->getDim()));
-        return pragma;
-      })
-      .Case([&](const clang::TapaStorageAttr* attr) {
-        std::string pragma = "HLS bind_storage variable = " + name;
-        if (!attr->getType().empty())
-          pragma += " type = " + attr->getType().str();
-        if (!attr->getImpl().empty())
-          pragma += " impl = " + attr->getImpl().str();
-        if (!IsOmitted(attr->getLatency()))
-          pragma += " latency = " + std::to_string(int(attr->getLatency()));
-        return pragma;
-      })
-      .Case([&](const clang::TapaAggregateAttr*) {
-        return "HLS aggregate variable = " + name;
-      })
-      .Case([&](const clang::TapaArrayMapAttr* attr) {
-        std::string pragma = "HLS array_map variable = " + name +
-                             " instance = " + attr->getInstance().str();
-        if (!IsOmitted(attr->getOffset()))
-          pragma += " offset = " + std::to_string(int(attr->getOffset()));
-        if (!attr->getOrient().empty())
-          pragma += " " + attr->getOrient().str();  // horizontal|vertical
-        return pragma;
-      })
-      .Case([&](const clang::TapaBindOpAttr* attr) {
-        std::string pragma = "HLS bind_op variable = " + name +
-                             " op = " + attr->getOp().str() +
-                             " impl = " + attr->getImpl().str();
-        if (!IsOmitted(attr->getLatency()))
-          pragma += " latency = " + std::to_string(int(attr->getLatency()));
-        return pragma;
-      })
-      .Default(std::string{});
+  const auto variable = " variable = " + name;
+  if (const auto* part = llvm::dyn_cast<clang::TapaPartitionAttr>(&attr))
+    return "HLS array_partition" + variable + " type = " +
+           clang::TapaPartitionAttr::ConvertPartTypeToStr(part->getType()) +
+           Option("factor", part->getFactor()) + Option("dim", part->getDim());
+  if (const auto* storage = llvm::dyn_cast<clang::TapaStorageAttr>(&attr))
+    return "HLS bind_storage" + variable + Option("type", storage->getType()) +
+           Option("impl", storage->getImpl()) +
+           Option("latency", storage->getLatency());
+  if (llvm::isa<clang::TapaAggregateAttr>(attr))
+    return "HLS aggregate" + variable;
+  if (const auto* map = llvm::dyn_cast<clang::TapaArrayMapAttr>(&attr)) {
+    const auto orient = map->getOrient();
+    return "HLS array_map" + variable +
+           " instance = " + map->getInstance().str() +
+           Option("offset", map->getOffset()) +
+           (orient.empty() ? "" : " " + orient.str());
+  }
+  if (const auto* op = llvm::dyn_cast<clang::TapaBindOpAttr>(&attr))
+    return "HLS bind_op" + variable + " op = " + op->getOp().str() +
+           " impl = " + op->getImpl().str() +
+           Option("latency", op->getLatency());
+  return {};
 }
 
 }  // namespace
