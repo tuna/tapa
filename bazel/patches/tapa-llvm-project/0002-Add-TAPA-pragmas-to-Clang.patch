@@ -1,168 +1,91 @@
 diff --git a/clang/include/clang/Basic/Attr.td b/clang/include/clang/Basic/Attr.td
-index 2c62f46d4..8cccc5939 100644
+index 2c62f46d4..1104ec1eb 100644
 --- a/clang/include/clang/Basic/Attr.td
 +++ b/clang/include/clang/Basic/Attr.td
-@@ -5503,3 +5503,163 @@ def Personality : InheritableAttr {
+@@ -5503,3 +5503,86 @@ def Personality : InheritableAttr {
    let Subjects = SubjectList<[Function]>;
    let Documentation = [PersonalityDocs];
  }
 +
 +// Begin TAPA
 +
-+def TapaPipeline : Attr {
-+  let Spellings = [GNU<"tapa_pipeline">,
-+                   CXX11<"tapa","pipeline">,
-+                   C23<"tapa", "pipeline">];
-+  // Style: "" (vendor default), "stp" (stall), "flp" (flushable, and the
-+  // replacement Vitis names for the deprecated enable_flush), "frp" (free-running).
-+  let Args = [IntArgument<"II", /* optional */1>,
-+              StringArgument<"Style", 1>];
-+  let Documentation = [Undocumented];
++// Generate all three spellings from the same mnemonic. Clang uses each
++// record's direct superclass as the C++ base, so emit Attr records here.
++multiclass TapaAttr<string mnemonic, list<Argument> args = []> {
++  def NAME : Attr {
++    let Spellings = [GNU<"tapa_" # mnemonic>, CXX11<"tapa", mnemonic>,
++                     C23<"tapa", mnemonic>];
++    let Args = args;
++    let Documentation = [Undocumented];
++  }
 +}
 +
-+def TapaUnroll : Attr {
-+  let Spellings = [GNU<"tapa_unroll">,
-+                   CXX11<"tapa","unroll">,
-+                   C23<"tapa", "unroll">];
-+  let Args = [IntArgument<"Factor", /* optional */1>];
-+  let Documentation = [Undocumented];
++// An empty style uses the vendor default. "stp" stalls, "flp" is flushable
++// and "frp" is free-running. The latter two replace enable_flush.
++defm TapaPipeline : TapaAttr<"pipeline",
++    [IntArgument<"II", 1>, StringArgument<"Style", 1>]>;
++
++defm TapaUnroll : TapaAttr<"unroll", [IntArgument<"Factor", 1>]>;
++
++// `tapa analyze --target TASK:TARGET` selects HLS in the design's flow,
++// a custom-RTL template or the AI Engine.
++defm TapaTarget : TapaAttr<"target",
++    [EnumArgument<"Target", "TargetType", /*is_string=*/true,
++                  ["hls", "ignore", "aie"], ["HLS", "Ignore", "Aie"]>]>;
++
++defm TapaTripcount : TapaAttr<"tripcount",
++    [IntArgument<"Min">, IntArgument<"Max">]>;
++
++// Enable = 0 (or `false`) lowers to `loop_flatten off`. Absent or nonzero
++// keeps automatic flattening on.
++defm TapaFlatten : TapaAttr<"flatten", [IntArgument<"Enable", 1>]>;
++
++defm TapaLatency : TapaAttr<"latency",
++    [IntArgument<"Min">, IntArgument<"Max">]>;
++
++// Use vendor argument order and check the enum spellings at parse time.
++// An Expr lets Distance take a string for macro passthrough or an
++// unquoted integer constant expression.
++defm TapaDependence : TapaAttr<"dependence",
++    [StringArgument<"Variable">, StringArgument<"ClassName", 1>,
++     StringArgument<"Type", 1>, StringArgument<"Direction", 1>,
++     IntArgument<"Dependent", 1>, ExprArgument<"Distance", 1>]>;
++
++defm TapaBalance : TapaAttr<"balance">;
++
++let Subjects = SubjectList<[Var, ParmVar]> in {
++  defm TapaPartition : TapaAttr<"partition",
++      [EnumArgument<"Type", "PartType", /*is_string=*/false,
++                    ["cyclic", "block", "complete"],
++                    ["Cyclic", "Block", "Complete"]>,
++       IntArgument<"Factor", 1>, IntArgument<"Dim", 1>]>;
++
++  // Type/Impl are vendor storage spellings (e.g. "RAM_2P", "URAM").
++  // An empty string leaves that choice unspecified.
++  defm TapaStorage : TapaAttr<"storage",
++      [StringArgument<"Type", 1>, StringArgument<"Impl", 1>,
++       IntArgument<"Latency", 1>]>;
++
++  defm TapaAggregate : TapaAttr<"aggregate">;
++
++  defm TapaBindOp : TapaAttr<"bind_op",
++      [StringArgument<"Op">, StringArgument<"Impl">,
++       IntArgument<"Latency", 1>]>;
++
++  // Orient is "horizontal" or "vertical". A string keeps the vendor keyword
++  // optional without making subsequent arguments required.
++  defm TapaArrayMap : TapaAttr<"array_map",
++      [StringArgument<"Instance">, IntArgument<"Offset", 1>,
++       StringArgument<"Orient", 1>]>;
 +}
 +
-+def TapaTarget : Attr {
-+  let Spellings = [GNU<"tapa_target">,
-+                   CXX11<"tapa","target">,
-+                   C23<"tapa", "target">];
-+  // How the task is built, as `tapa analyze --target TASK:TARGET` says it:
-+  // HLS in the design's flow, a custom-RTL template, or the AI Engine.
-+  let Args = [EnumArgument<"Target", "TargetType", /*is_string=*/true,
-+                           ["hls", "ignore", "aie"],
-+                           ["HLS", "Ignore", "Aie"]>];
-+  let Documentation = [Undocumented];
-+}
++let Subjects = SubjectList<[ParmVar]> in {
++  // Sema parses the integers and tapacc checks the annotated parameters.
++  // A frame channel holds at least one complete frame of Size elements.
++  defm TapaFrame : TapaAttr<"frame", [IntArgument<"Size">]>;
 +
-+def TapaTripcount : Attr {
-+  let Spellings = [GNU<"tapa_tripcount">,
-+                   CXX11<"tapa","tripcount">,
-+                   C23<"tapa", "tripcount">];
-+  let Args = [IntArgument<"Min">, IntArgument<"Max">];
-+  let Documentation = [Undocumented];
-+}
-+
-+def TapaFlatten : Attr {
-+  let Spellings = [GNU<"tapa_flatten">,
-+                   CXX11<"tapa","flatten">,
-+                   C23<"tapa", "flatten">];
-+  // Enable = 0 (or `false`) lowers to `loop_flatten off`; absent or nonzero
-+  // keeps automatic flattening on.
-+  let Args = [IntArgument<"Enable", 1>];
-+  let Documentation = [Undocumented];
-+}
-+
-+def TapaLatency : Attr {
-+  let Spellings = [GNU<"tapa_latency">,
-+                   CXX11<"tapa","latency">,
-+                   C23<"tapa", "latency">];
-+  let Args = [IntArgument<"Min">, IntArgument<"Max">];
-+  let Documentation = [Undocumented];
-+}
-+
-+def TapaDependence : Attr {
-+  let Spellings = [GNU<"tapa_dependence">,
-+                   CXX11<"tapa","dependence">,
-+                   C23<"tapa", "dependence">];
-+  // Vendor argument order: (variable, class, type, direction, dependent,
-+  // distance). The enum spellings are validated at parse time; distance
-+  // takes a string (macro passthrough) or an integer constant expression
-+  // (an Expr argument so an unquoted constant parses).
-+  let Args = [StringArgument<"Variable">, StringArgument<"ClassName", 1>,
-+              StringArgument<"Type", 1>, StringArgument<"Direction", 1>,
-+              IntArgument<"Dependent", 1>, ExprArgument<"Distance", 1>];
-+  let Documentation = [Undocumented];
-+}
-+
-+def TapaBalance : Attr {
-+  let Spellings = [GNU<"tapa_balance">,
-+                   CXX11<"tapa","balance">,
-+                   C23<"tapa", "balance">];
-+  let Documentation = [Undocumented];
-+}
-+
-+def TapaPartition : Attr {
-+  let Spellings = [GNU<"tapa_partition">,
-+                   CXX11<"tapa","partition">,
-+                   C23<"tapa", "partition">];
-+  let Args = [EnumArgument<"Type", "PartType", /*is_string=*/false,
-+                           ["cyclic", "block", "complete"],
-+                           ["Cyclic", "Block", "Complete"]>,
-+              IntArgument<"Factor", 1>, IntArgument<"Dim", 1>];
-+  let Subjects = SubjectList<[Var, ParmVar]>;
-+  let Documentation = [Undocumented];
-+}
-+
-+def TapaStorage : Attr {
-+  let Spellings = [GNU<"tapa_storage">,
-+                   CXX11<"tapa","storage">,
-+                   C23<"tapa", "storage">];
-+  // Type/Impl are vendor storage spellings (e.g. "RAM_2P", "URAM");
-+  // empty = not requested.
-+  let Args = [StringArgument<"Type", 1>, StringArgument<"Impl", 1>,
-+              IntArgument<"Latency", 1>];
-+  let Subjects = SubjectList<[Var, ParmVar]>;
-+  let Documentation = [Undocumented];
-+}
-+
-+def TapaAggregate : Attr {
-+  let Spellings = [GNU<"tapa_aggregate">,
-+                   CXX11<"tapa","aggregate">,
-+                   C23<"tapa", "aggregate">];
-+  let Subjects = SubjectList<[Var, ParmVar]>;
-+  let Documentation = [Undocumented];
-+}
-+
-+def TapaBindOp : Attr {
-+  let Spellings = [GNU<"tapa_bind_op">,
-+                   CXX11<"tapa","bind_op">,
-+                   C23<"tapa", "bind_op">];
-+  let Args = [StringArgument<"Op">, StringArgument<"Impl">,
-+              IntArgument<"Latency", 1>];
-+  let Subjects = SubjectList<[Var, ParmVar]>;
-+  let Documentation = [Undocumented];
-+}
-+
-+def TapaArrayMap : Attr {
-+  let Spellings = [GNU<"tapa_array_map">,
-+                   CXX11<"tapa","array_map">,
-+                   C23<"tapa", "array_map">];
-+  // Orient is the vendor keyword "horizontal"/"vertical" (a string: an
-+  // optional enum argument would force later args to be required).
-+  let Args = [StringArgument<"Instance">, IntArgument<"Offset", 1>,
-+              StringArgument<"Orient", 1>];
-+  let Subjects = SubjectList<[Var, ParmVar]>;
-+  let Documentation = [Undocumented];
-+}
-+
-+// A stream port that moves whole frames of Size elements, whose channel
-+// holds at least one. The handler only parses the integer; tapacc checks it
-+// against the port it sits on.
-+def TapaFrame : Attr {
-+  let Spellings = [GNU<"tapa_frame">,
-+                   CXX11<"tapa","frame">,
-+                   C23<"tapa", "frame">];
-+  let Args = [IntArgument<"Size">];
-+  let Subjects = SubjectList<[ParmVar]>;
-+  let Documentation = [Undocumented];
-+}
-+
-+// The ring of Slots frames in device memory that carries a PL top's frame
-+// argument on XRT. The handler only parses the integer; tapacc checks it
-+// against the parameter it annotates.
-+def TapaRing : Attr {
-+  let Spellings = [GNU<"tapa_ring">,
-+                   CXX11<"tapa","ring">,
-+                   C23<"tapa", "ring">];
-+  let Args = [IntArgument<"Slots">];
-+  let Subjects = SubjectList<[ParmVar]>;
-+  let Documentation = [Undocumented];
++  // On XRT a PL top passes frames through a ring of Slots in device memory.
++  defm TapaRing : TapaAttr<"ring", [IntArgument<"Slots">]>;
 +}
 +
 +// End TAPA
