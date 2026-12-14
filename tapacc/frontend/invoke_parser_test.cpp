@@ -169,6 +169,33 @@ TEST(InvokeParser, ReplicatedExplicitNameIsUniquePerLane) {
   EXPECT_EQ(instances[8].name, "_0");
 }
 
+TEST(InvokeParser, OnlyEmittedInstanceNamesNeedUtf8) {
+  const auto invalid = RunTop("bad_name", R"cpp(
+    void Worker() {}
+    void Top() { tapa::task().invoke(Worker, "\xff"); }
+  )cpp");
+  EXPECT_FALSE(invalid.ok);
+  ASSERT_EQ(invalid.diags.size(), 1u);
+  EXPECT_NE(invalid.diags.front().find("instance name must be valid UTF-8"),
+            std::string::npos);
+
+  const auto parsed = ParseCode(R"cpp(
+                                  void Worker() {}
+                                  void Top() {
+                                    constexpr char opaque[] = "\xff";
+                                    tapa::task()
+                                        .invoke<0, 0>(Worker, "\xff")
+                                        .invoke(Worker, opaque)
+                                        .invoke(Worker, "\xce\xbb\0\xff");
+                                  }
+                                )cpp",
+                                "Top");
+  const auto& instances = parsed.Task("Top").instances.at("Worker");
+  ASSERT_EQ(instances.size(), 2u);
+  EXPECT_FALSE(instances[0].name);
+  EXPECT_EQ(instances[1].name, "\xce\xbb");
+}
+
 TEST(InvokeParser, NonpositiveReplicationCountCreatesNoInstances) {
   constexpr char kCode[] = R"cpp(
     void Worker(int value) {}

@@ -57,10 +57,12 @@ struct task {
 For synthesis, pass the task function itself as `func`. Declaring a task
 `noexcept` leaves its ports and scheduling unchanged.
 
-Each form also takes an instance name, a string literal, right after `func`:
-`.invoke(Worker, "worker", args...)`. It names the instance in the generated
-RTL and the floorplan, in place of the task name and index; with a repeat
-count `N`, instance `i` is named `<name>_<i>`.
+Each form also takes an optional UTF-8 instance name right after `func`,
+as in `.invoke(Worker, "worker", args...)`. A literal or a constant character
+array names the instance in the generated RTL and the floorplan in place
+of the task name and index. With a repeat count `N`, instance `i` is named
+`<name>_<i>`. See [task naming rules](../concepts/tasks.md) for empty and
+unavailable names.
 
 A zero or negative repeat count creates no instances. The task definition
 remains in the graph, and the call must still name a task and supply its

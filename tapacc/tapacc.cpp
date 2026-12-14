@@ -177,16 +177,8 @@ int main(int argc, const char** argv) {
   BuilderActionFactory rewrite_factory(builder, /*index_pass=*/false);
   rc = rewrite_tool.run(&rewrite_factory);
   if (rc != 0) return rc;
-  if (!builder.CheckAieEot()) return fail_with_errors();
-
-  std::string error;
-  if (!builder.WriteTree(&error)) {
-    llvm::errs() << "error: cannot write the rewritten source tree to "
-                    "-emit-dir "
-                 << g_emit_dir.getValue() << ": " << error << "\n";
-    return 1;
-  }
-
-  std::cout << builder.EmitJson();
+  const auto graph = builder.Emit();
+  if (!graph) return fail_with_errors();
+  std::cout << *graph;
   return 0;
 }

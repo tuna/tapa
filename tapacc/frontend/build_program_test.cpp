@@ -10,6 +10,7 @@
 
 #include "classify.h"
 #include "codegen/diag_capture.h"
+#include "codegen/test_util.h"
 #include "codegen/tree_pipeline.h"
 #include "codegen/tree_writer.h"
 #include "program.h"
@@ -48,6 +49,19 @@ TreePipelineRun Build() {
       testing::TempDir() + "/build_program_vadd", {"-std=c++17"});
   EXPECT_TRUE(run.ok) << (run.diags.empty() ? run.json : run.diags.front());
   return run;
+}
+
+TEST(BuildProgram, InvalidGraphPathFailsBeforeWritingFiles) {
+  const auto root = testing::TempDir() + "/build_program_path";
+  const auto run = test_support::RunTreePipeline(
+      {VirtualTu{"/proj/invalid-\xff.cpp", "void Top() {}"}}, "Top", root,
+      {"-std=c++17"});
+  EXPECT_FALSE(run.ok);
+  EXPECT_TRUE(run.json.empty());
+  ASSERT_EQ(run.builder.errors().size(), 1u);
+  EXPECT_NE(run.builder.errors().front().find("invalid UTF-8"),
+            std::string::npos);
+  EXPECT_TRUE(test_support::ReadTree(root).empty());
 }
 
 TEST(BuildProgram, TopAndTaskSet) {

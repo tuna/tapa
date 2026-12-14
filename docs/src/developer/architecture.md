@@ -191,6 +191,10 @@ A shared table of the five `async_mmap` channels drives both HLS FIFO
 emission and the selection of read, write and response paths for
 AI Engine movers.
 
+Before writing the rewritten tree, `tapacc` serializes the graph as UTF-8
+JSON. A serialization error leaves the previous tree intact. The CLI
+prints the graph only after the source files have been written.
+
 Each translation unit rewrites one buffer per mirrored source path.
 Repeated inclusions can contribute disjoint edits. Overlapping edits
 must agree, and all translation units that share a header must produce

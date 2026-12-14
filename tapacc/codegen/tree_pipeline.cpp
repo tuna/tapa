@@ -1,6 +1,7 @@
 #include "tree_pipeline.h"
 
 #include <memory>
+#include <optional>
 
 #include "clang/Tooling/Tooling.h"
 #include "llvm/Support/FileSystem.h"
@@ -43,20 +44,20 @@ TreePipelineRun RunTreePipeline(
   // tapacc aborts at the first failed stage: an error diagnostic fails the
   // pass it was emitted in, a failed merge skips the rewrite entirely.
   run_pass(/*index_pass=*/true);
-  bool ok = diags.errors.empty() && builder.MergeAndDiscover();
-  if (ok) {
+  std::optional<std::string> graph;
+  if (diags.errors.empty() && builder.MergeAndDiscover()) {
     run_pass(/*index_pass=*/false);
-    std::string error;
-    ok = diags.errors.empty() && builder.CheckAieEot() &&
-         builder.WriteTree(&error);
+    if (diags.errors.empty()) graph = builder.Emit();
   }
 
   TreePipelineRun run{std::move(builder)};
   run.diags = diags.errors;
   run.warnings = diags.warnings;
-  run.json = run.builder.EmitJson().dump();
-  run.ok = ok;
-  if (ok) run.files = ReadTree(out_root);
+  run.ok = graph.has_value();
+  if (graph) {
+    run.json = std::move(*graph);
+    run.files = ReadTree(out_root);
+  }
   return run;
 }
 

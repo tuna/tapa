@@ -12,6 +12,7 @@
 #include "clang/AST/ExprCXX.h"
 #include "clang/Lex/Lexer.h"
 #include "llvm/ADT/APSInt.h"
+#include "llvm/Support/JSON.h"
 
 #include "classify.h"
 #include "codegen/conventions.h"
@@ -165,7 +166,12 @@ InvokeArguments::InvokeArguments(const clang::CXXMemberCallExpr* invoke,
           clang::VK_PRValue, {});
       name = ptr.tryEvaluateString(ctx);
     }
-    invalid_name = !name && !llvm::isa<clang::DeclRefExpr>(arg);
+    if (!name || !llvm::json::isUTF8(*name)) {
+      // A named array that cannot supply a graph string stays unnamed.
+      if (!llvm::isa<clang::DeclRefExpr>(arg))
+        name_error = name ? Error::kInvalidUtf8 : Error::kUnbound;
+      name.reset();
+    }
     // invoke.inc appends a replica suffix when the array extent exceeds
     // one, even when the first character is a null.
     if (name && name->empty() && (!repeat || array->getSize().isOne()))
@@ -354,6 +360,10 @@ void DiagnoseBinding(const clang::ASTContext& ctx, const clang::Expr* arg,
       ReportCustomDiag(ctx, error, loc,
                        "integer constant bound to a task port does not "
                        "fit the task graph's 64-bit constant form");
+      break;
+    case Error::kInvalidUtf8:
+      ReportCustomDiag(ctx, error, loc,
+                       "instance name must be valid UTF-8 in the task graph");
       break;
     case Error::kNoStream:
       ReportCustomDiag(ctx, error, loc,
@@ -545,9 +555,8 @@ bool ParseInvocations(UpperTaskContext& uc, const SourceFunction& function,
                        "never return")
           << task_fn->getNameAsString() << uc.func->getNameAsString();
     }
-    if (args.invalid_name)
-      DiagnoseBinding(uc.ctx, invoke->getArg(1),
-                      InvokeArguments::Error::kUnbound);
+    if (args.name_error)
+      DiagnoseBinding(uc.ctx, invoke->getArg(1), *args.name_error);
     // A fatal diagnostic stops emission. Continuing to materialize the
     // remaining lanes could still allocate billions of invalid instances.
     if (uc.HasFatalError()) return false;

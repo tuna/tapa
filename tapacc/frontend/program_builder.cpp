@@ -8,6 +8,7 @@
 #include "clang/Basic/SourceManager.h"
 #include "llvm/Support/ErrorHandling.h"
 #include "llvm/Support/raw_ostream.h"
+#include "nlohmann/json.hpp"
 
 #include "aie_check.h"
 #include "build_program.h"
@@ -1083,8 +1084,22 @@ const TaskModel* ProgramBuilder::FindTask(const std::string& name) const {
   return it == by_name_.end() ? nullptr : &it->second->model;
 }
 
-bool ProgramBuilder::WriteTree(std::string* error) {
-  return tree_writer_->Write(error);
+std::optional<std::string> ProgramBuilder::Emit() {
+  if (!CheckAieEot()) return std::nullopt;
+  std::string graph;
+  try {
+    graph = EmitJson();
+  } catch (const nlohmann::json::type_error& e) {
+    Fail("cannot encode task graph as JSON: " + std::string(e.what()));
+    return std::nullopt;
+  }
+  std::string error;
+  if (!tree_writer_->Write(&error)) {
+    Fail("cannot write the rewritten source tree to -emit-dir " +
+         tree_writer_->out_root() + ": " + error);
+    return std::nullopt;
+  }
+  return graph;
 }
 
 using nlohmann::json;
@@ -1131,7 +1146,7 @@ static void to_json(json& j, const StreamDecl& stream) {
     j[kFieldConsumedBy] = {stream.consumed_by->task, stream.consumed_by->index};
 }
 
-json ProgramBuilder::EmitJson() const {
+std::string ProgramBuilder::EmitJson() const {
   json tree_srcs = json::array();
   for (const std::string& src : tree_writer_->main_files()) {
     tree_srcs.push_back(tree_writer_->MainFileKey(src));
@@ -1185,7 +1200,7 @@ json ProgramBuilder::EmitJson() const {
       t[kFieldFifos] = model.streams;
     }
   }
-  return out;
+  return out.dump();
 }
 
 }  // namespace tapa::cc

@@ -60,6 +60,7 @@ struct InvokeArguments {
     kBadIndex,
     kIndexedMmap,
     kWideConstant,
+    kInvalidUtf8,
     kNoStream
   };
   using Binding = std::variant<Error, Named, Constant>;
@@ -80,11 +81,11 @@ struct InvokeArguments {
   std::optional<int64_t> repeat;
   std::optional<std::string> name;
   // Empty and omitted names agree. An unsupported expression is distinct.
-  bool invalid_name = false;
+  std::optional<Error> name_error;
   std::vector<PortArg> ports;
   bool operator==(const InvokeArguments& other) const {
     return step == other.step && repeat == other.repeat && name == other.name &&
-           invalid_name == other.invalid_name && ports == other.ports;
+           name_error == other.name_error && ports == other.ports;
   }
 };
 

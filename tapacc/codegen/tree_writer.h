@@ -159,6 +159,7 @@ class TreeWriter {
   // `out_root` is the directory the tree materializes under.
   TreeWriter(std::string out_root, std::vector<std::string> main_files);
 
+  const std::string& out_root() const { return out_root_; }
   const std::vector<std::string>& main_files() const { return main_files_; }
 
   // Finish macro edits and include rewrites in the declaration buffers,

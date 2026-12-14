@@ -15,8 +15,6 @@
 #include "clang/AST/Decl.h"
 #include "clang/Tooling/Syntax/Tokens.h"
 
-#include "nlohmann/json.hpp"
-
 #include "build_program.h"
 #include "discover.h"
 #include "invoke_parser.h"
@@ -44,7 +42,7 @@ class TreeWriter;
 //   pass 2  RewriteTreeTu    build a per-TU Program view and apply one
 //                            guarded rewrite across the mirrored files.
 //
-// after both passes, EmitJson prints the single graph tapa-ir consumes.
+// After both passes, Emit validates the graph and writes the mirror.
 //
 // Merge rules (each with a diagnostic collected into `errors()`):
 //   1. a task defined in one TU and invoked from another takes its ports,
@@ -96,10 +94,6 @@ class ProgramBuilder {
   // the subtree of every AI Engine upper task on the AI Engine.
   bool MergeAndDiscover();
 
-  // After pass 2: rejects a PL task that closes a stream feeding an AI
-  // Engine task. Returns false (and fills `errors()`) on a violation.
-  bool CheckAieEot();
-
   // Pass 2: apply one guarded rewrite across the mirror and absorb the TU
   // while its SourceManager-bound include log is alive. `tokens` is the
   // TU's recorded expanded-token stream (null when this run recorded none);
@@ -119,15 +113,10 @@ class ProgramBuilder {
   // through RewriteTreeTu. The retained graph contains no AST pointers.
   const TaskModel* FindTask(const std::string& name) const;
 
-  // Materializes the guarded mirror accumulated by RewriteTreeTu.
-  bool WriteTree(std::string* error);
+  // Encode the graph before writing any files. Return it only when both
+  // outputs succeeded. The caller reports errors() on failure.
+  std::optional<std::string> Emit();
 
-  // The single merged task graph, in the stable field order and spelling.
-  nlohmann::json EmitJson() const;
-
-  // Merge-rule violations, one entry per failed rule check. The owner of
-  // this class prints them; the builder itself stays silent so tests can
-  // assert on the exact messages.
   const std::vector<std::string>& errors() const { return errors_; }
 
  private:
@@ -252,6 +241,8 @@ class ProgramBuilder {
   TranslationUnit& UnitFor(const std::string& file, bool index);
   void Fail(std::string message);
   bool ApplyTaskAnnotations();
+  bool CheckAieEot();
+  std::string EmitJson() const;
   bool PropagateAie(MergedTask& top);
   bool ResolveHierarchy(const Function& top_source);
   std::string ScannedTus() const;
