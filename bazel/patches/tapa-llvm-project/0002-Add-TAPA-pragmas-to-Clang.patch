@@ -194,48 +194,16 @@ index 8ee45a338..e85f1ea95 100644
  
  unsigned AttributeCommonInfo::calculateAttributeSpellingListIndex() const {
 diff --git a/clang/lib/Sema/SemaDeclAttr.cpp b/clang/lib/Sema/SemaDeclAttr.cpp
-index 1b272b541..3a0899f9e 100644
+index 1b272b541..8d12854c4 100644
 --- a/clang/lib/Sema/SemaDeclAttr.cpp
 +++ b/clang/lib/Sema/SemaDeclAttr.cpp
-@@ -165,6 +165,214 @@ bool Sema::checkStringLiteralArgumentAttr(const ParsedAttr &AL, unsigned ArgNum,
+@@ -165,6 +165,119 @@ bool Sema::checkStringLiteralArgumentAttr(const ParsedAttr &AL, unsigned ArgNum,
    return checkStringLiteralArgumentAttr(AL, ArgExpr, Str, ArgLocation);
  }
  
 +#include "TapaAttrs.h"
 +
 +// Begin TAPA
-+
-+static void handleTapaPipelineAttr(Sema &S, Decl *D, const ParsedAttr &AL) {
-+  // Pipeline belongs on a loop or a function; on a variable it only ever
-+  // surfaces as the leak guard's hard error, far from the cause. Warn at
-+  // parse time, the way unroll does.
-+  if (!isa<FunctionDecl>(D)) {
-+    S.Diag(D->getBeginLoc(), diag::warn_attribute_type_not_supported)
-+        << AL << "unsupported pipeline target";
-+    return;
-+  }
-+  uint32_t ii = 0xFFFFFFFF;  // omitted; an explicit 0 means `pipeline off`
-+  StringRef style;
-+  if (AL.getNumArgs() > 0) {
-+    if (const auto *StrE = dyn_cast<StringLiteral>(AL.getArgAsExpr(0)
-+                                                           ->IgnoreImpCasts())) {
-+      style = StrE->getString();
-+    } else if (!S.checkUInt32Argument(AL, AL.getArgAsExpr(0), ii)) {
-+      return;
-+    }
-+  }
-+  if (AL.getNumArgs() > 1 &&
-+      !S.checkStringLiteralArgumentAttr(AL, 1, style)) {
-+    return;
-+  }
-+
-+  D->addAttr(::new (S.Context) TapaPipelineAttr(S.Context, AL, ii, style));
-+}
-+
-+static void handleTapaUnrollAttr(Sema &S, Decl *D, const ParsedAttr &AL) {
-+  S.Diag(D->getBeginLoc(), diag::warn_attribute_type_not_supported)
-+      << AL << "unsupported unroll target";
-+}
 +
 +static void handleTapaTargetAttr(Sema &S, Decl *D, const ParsedAttr &AL) {
 +  StringRef TargetStr;
@@ -309,26 +277,19 @@ index 1b272b541..3a0899f9e 100644
 +  D->addAttr(::new (S.Context) TapaPartitionAttr(S.Context, AL, type, factor, dim));
 +}
 +
-+static void handleTapaStorageAttr(Sema &S, Decl *D, const ParsedAttr &AL) {
-+  StringRef type, impl;
-+  uint32_t latency = 0xFFFFFFFF;  // sentinel: omitted
-+  if (AL.getNumArgs() > 0 && !S.checkStringLiteralArgumentAttr(AL, 0, type)) return;
-+  if (AL.getNumArgs() > 1 && !S.checkStringLiteralArgumentAttr(AL, 1, impl)) return;
-+  if (AL.getNumArgs() > 2 && !parseOptionalInt(S, AL, 2, latency)) return;
-+  D->addAttr(::new (S.Context) TapaStorageAttr(S.Context, AL, type, impl, latency));
-+}
-+
-+static void handleTapaAggregateAttr(Sema &S, Decl *D, const ParsedAttr &AL) {
-+  D->addAttr(::new (S.Context) TapaAggregateAttr(S.Context, AL));
-+}
-+
-+static void handleTapaBindOpAttr(Sema &S, Decl *D, const ParsedAttr &AL) {
-+  StringRef op, impl;
-+  uint32_t latency = 0xFFFFFFFF;  // sentinel: omitted
-+  if (!S.checkStringLiteralArgumentAttr(AL, 0, op)) return;
-+  if (!S.checkStringLiteralArgumentAttr(AL, 1, impl)) return;
-+  if (AL.getNumArgs() > 2 && !parseOptionalInt(S, AL, 2, latency)) return;
-+  D->addAttr(::new (S.Context) TapaBindOpAttr(S.Context, AL, op, impl, latency));
++// Attr.td controls how many arguments are required. Both storage and
++// bind_op bind a resource and implementation with an optional latency.
++template <typename AttrTy>
++static void handleTapaBindingAttr(Sema &S, Decl *D, const ParsedAttr &AL) {
++  StringRef Resource, Impl;
++  uint32_t Latency = UINT32_MAX;
++  if (AL.getNumArgs() && !S.checkStringLiteralArgumentAttr(AL, 0, Resource))
++    return;
++  if (AL.getNumArgs() > 1 && !S.checkStringLiteralArgumentAttr(AL, 1, Impl))
++    return;
++  if (AL.getNumArgs() > 2 && !parseOptionalInt(S, AL, 2, Latency))
++    return;
++  D->addAttr(::new (S.Context) AttrTy(S.Context, AL, Resource, Impl, Latency));
 +}
 +
 +static void handleTapaArrayMapAttr(Sema &S, Decl *D, const ParsedAttr &AL) {
@@ -337,74 +298,18 @@ index 1b272b541..3a0899f9e 100644
 +  uint32_t offset = 0xFFFFFFFF;  // sentinel: omitted (see parseOptionalInt)
 +  if (AL.getNumArgs() > 1 && !parseOptionalInt(S, AL, 1, offset)) return;
 +  StringRef orient;
-+  SourceLocation loc;
-+  if (AL.getNumArgs() > 2) {
-+    if (!S.checkStringLiteralArgumentAttr(AL, 2, orient, &loc)) return;
-+    if (!orient.empty() && orient != "horizontal" && orient != "vertical") {
-+      S.Diag(loc, diag::warn_attribute_type_not_supported) << AL << orient;
-+      return;
-+    }
-+  }
-+  D->addAttr(::new (S.Context) TapaArrayMapAttr(S.Context, AL, instance, offset, orient));
++  if (!parseTapaKeyword(S, AL, 2, orient, {"horizontal", "vertical"}))
++    return;
++  D->addAttr(::new (S.Context)
++                 TapaArrayMapAttr(S.Context, AL, instance, offset, orient));
 +}
 +
-+// [[tapa::frame(N)]] carries one unsigned integer; tapacc validates it against
-+// the port it annotates.
-+static void handleTapaFrameAttr(Sema &S, Decl *D, const ParsedAttr &AL) {
-+  uint32_t size = 0;
-+  if (!S.checkUInt32Argument(AL, AL.getArgAsExpr(0), size)) return;
-+  D->addAttr(::new (S.Context) TapaFrameAttr(S.Context, AL, size));
-+}
-+
-+// [[tapa::ring(S)]] carries one unsigned integer; tapacc validates it against
-+// the parameter it annotates.
-+static void handleTapaRingAttr(Sema &S, Decl *D, const ParsedAttr &AL) {
-+  uint32_t slots = 0;
-+  if (!S.checkUInt32Argument(AL, AL.getArgAsExpr(0), slots)) return;
-+  D->addAttr(::new (S.Context) TapaRingAttr(S.Context, AL, slots));
-+}
-+
-+// Region attrs (latency, dependence, tripcount, flatten, balance) may sit
-+// before a declaration statement; they then attach to the VarDecl and are
-+// lowered with the same pragma text.
-+static void handleTapaRegionDeclAttr(Sema &S, Decl *D, const ParsedAttr &AL) {
-+  switch (AL.getKind()) {
-+  default: return;
-+  case ParsedAttr::AT_TapaFlatten: {
-+    uint32_t enable = 1;
-+    if (AL.getNumArgs() > 0 && !S.checkUInt32Argument(AL, AL.getArgAsExpr(0), enable))
-+      return;
-+    D->addAttr(::new (S.Context) TapaFlattenAttr(S.Context, AL, enable));
-+    return;
-+  }
-+  case ParsedAttr::AT_TapaBalance:
-+    D->addAttr(::new (S.Context) TapaBalanceAttr(S.Context, AL));
-+    return;
-+  case ParsedAttr::AT_TapaTripcount:
-+  case ParsedAttr::AT_TapaLatency: {
-+    uint32_t first = 0, second = 0;
-+    if (!S.checkUInt32Argument(AL, AL.getArgAsExpr(0), first)) return;
-+    if (!S.checkUInt32Argument(AL, AL.getArgAsExpr(1), second)) return;
-+    if (AL.getKind() == ParsedAttr::AT_TapaTripcount)
-+      D->addAttr(::new (S.Context) TapaTripcountAttr(S.Context, AL, first, second));
-+    else
-+      D->addAttr(::new (S.Context) TapaLatencyAttr(S.Context, AL, first, second));
-+    return;
-+  }
-+  case ParsedAttr::AT_TapaDependence: {
-+    StringRef variable, class_, type, direction;
-+    uint32_t dependent = 0;
-+    if (!parseTapaDependenceArgs(S, AL, variable, class_, type, direction,
-+                                 dependent))
-+      return;
-+    Expr *distance =
-+        AL.getNumArgs() > 5 ? AL.getArgAsExpr(5) : nullptr;
-+    D->addAttr(::new (S.Context) TapaDependenceAttr(S.Context, AL, variable,
-+                                                    class_, type, direction,
-+                                                    dependent, distance));
-+    return;
-+  }
-+  }
++// tapacc checks the frame size and ring slots against their ports.
++template <typename AttrTy>
++static void handleTapaPortAttr(Sema &S, Decl *D, const ParsedAttr &AL) {
++  uint32_t Size;
++  if (S.checkUInt32Argument(AL, AL.getArgAsExpr(0), Size))
++    D->addAttr(::new (S.Context) AttrTy(S.Context, AL, Size));
 +}
 +
 +// End TAPA
@@ -412,20 +317,32 @@ index 1b272b541..3a0899f9e 100644
  /// Check if the passed-in expression is of type int or bool.
  static bool isIntOrBool(Expr *Exp) {
    QualType QT = Exp->getType();
-@@ -8502,6 +8710,47 @@ ProcessDeclAttribute(Sema &S, Scope *scope, Decl *D, const ParsedAttr &AL,
+@@ -8502,6 +8615,52 @@ ProcessDeclAttribute(Sema &S, Scope *scope, Decl *D, const ParsedAttr &AL,
            << AL << AL.isRegularKeywordAttribute() << D->getLocation();
      handleSimpleAttribute<PointerFieldProtectionAttr>(S, D, AL);
      break;
 +
-+  // Tapa attributes.
-+  case ParsedAttr::AT_TapaPipeline:
-+    handleTapaPipelineAttr(S, D, AL);
-+    break;
-+
++  // TAPA attributes.
 +  case ParsedAttr::AT_TapaUnroll:
-+    handleTapaUnrollAttr(S, D, AL);
++    S.Diag(D->getBeginLoc(), diag::warn_attribute_type_not_supported)
++        << AL << "unsupported unroll target";
 +    break;
-+
++  case ParsedAttr::AT_TapaPipeline:
++    if (!isa<FunctionDecl>(D)) {
++      S.Diag(D->getBeginLoc(), diag::warn_attribute_type_not_supported)
++          << AL << "unsupported pipeline target";
++      break;
++    }
++    [[fallthrough]];
++  case ParsedAttr::AT_TapaTripcount:
++  case ParsedAttr::AT_TapaLatency:
++  case ParsedAttr::AT_TapaDependence:
++  case ParsedAttr::AT_TapaFlatten:
++  case ParsedAttr::AT_TapaBalance:
++    // An attribute on a declaration statement attaches to the declaration.
++    if (Attr *Region = parseTapaRegionAttr(S, AL))
++      D->addAttr(Region);
++    break;
 +  case ParsedAttr::AT_TapaTarget:
 +    handleTapaTargetAttr(S, D, AL);
 +    break;
@@ -433,34 +350,27 @@ index 1b272b541..3a0899f9e 100644
 +    handleTapaPartitionAttr(S, D, AL);
 +    break;
 +  case ParsedAttr::AT_TapaStorage:
-+    handleTapaStorageAttr(S, D, AL);
++    handleTapaBindingAttr<TapaStorageAttr>(S, D, AL);
 +    break;
 +  case ParsedAttr::AT_TapaAggregate:
-+    handleTapaAggregateAttr(S, D, AL);
++    D->addAttr(::new (S.Context) TapaAggregateAttr(S.Context, AL));
 +    break;
 +  case ParsedAttr::AT_TapaBindOp:
-+    handleTapaBindOpAttr(S, D, AL);
++    handleTapaBindingAttr<TapaBindOpAttr>(S, D, AL);
 +    break;
 +  case ParsedAttr::AT_TapaArrayMap:
 +    handleTapaArrayMapAttr(S, D, AL);
 +    break;
-+  case ParsedAttr::AT_TapaTripcount:
-+  case ParsedAttr::AT_TapaLatency:
-+  case ParsedAttr::AT_TapaDependence:
-+  case ParsedAttr::AT_TapaFlatten:
-+  case ParsedAttr::AT_TapaBalance:
-+    handleTapaRegionDeclAttr(S, D, AL);
-+    break;
 +  case ParsedAttr::AT_TapaFrame:
-+    handleTapaFrameAttr(S, D, AL);
++    handleTapaPortAttr<TapaFrameAttr>(S, D, AL);
 +    break;
 +  case ParsedAttr::AT_TapaRing:
-+    handleTapaRingAttr(S, D, AL);
++    handleTapaPortAttr<TapaRingAttr>(S, D, AL);
 +    break;
    }
  }
  
-@@ -8712,6 +8961,15 @@ void Sema::checkUnusedDeclAttributes(Declarator &D) {
+@@ -8712,6 +8871,15 @@ void Sema::checkUnusedDeclAttributes(Declarator &D) {
  }
  
  void Sema::DiagnoseUnknownAttribute(const ParsedAttr &AL) {
@@ -477,133 +387,48 @@ index 1b272b541..3a0899f9e 100644
    StringRef ScopeName = AL.getNormalizedScopeName();
    std::optional<StringRef> CorrectedScopeName =
 diff --git a/clang/lib/Sema/SemaStmtAttr.cpp b/clang/lib/Sema/SemaStmtAttr.cpp
-index 3e9dc9c5e..3ec1b7ccd 100644
+index 3e9dc9c5e..5d35f6926 100644
 --- a/clang/lib/Sema/SemaStmtAttr.cpp
 +++ b/clang/lib/Sema/SemaStmtAttr.cpp
-@@ -202,6 +202,96 @@ static Attr *handleLoopHintAttr(Sema &S, Stmt *St, const ParsedAttr &A,
+@@ -202,6 +202,8 @@ static Attr *handleLoopHintAttr(Sema &S, Stmt *St, const ParsedAttr &A,
    return LoopHintAttr::CreateImplicit(S.Context, Option, State, ValueExpr, A);
  }
  
 +#include "TapaAttrs.h"
 +
-+// Begin TAPA
-+
-+static Attr *handleTapaPipelineAttr(Sema &S, Stmt *St, const ParsedAttr &A,
-+                                    SourceRange) {
-+  uint32_t ii = 0xFFFFFFFF;  // omitted; an explicit 0 means `pipeline off`
-+  StringRef style;
-+  // Arguments in order: II (integer, optional), style (string, optional).
-+  // A string literal in position 0 means II was omitted.
-+  if (A.getNumArgs() > 0) {
-+    if (const auto *StrE = dyn_cast<StringLiteral>(A.getArgAsExpr(0)
-+                                                          ->IgnoreImpCasts())) {
-+      style = StrE->getString();
-+    } else if (!S.checkUInt32Argument(A, A.getArgAsExpr(0), ii)) {
-+      return nullptr;
-+    }
-+  }
-+  if (A.getNumArgs() > 1 &&
-+      !S.checkStringLiteralArgumentAttr(A, 1, style)) {
-+    return nullptr;
-+  }
-+
-+  if (St->getStmtClass() != Stmt::DoStmtClass &&
-+      St->getStmtClass() != Stmt::ForStmtClass &&
-+      St->getStmtClass() != Stmt::CXXForRangeStmtClass &&
-+      St->getStmtClass() != Stmt::WhileStmtClass) {
-+    S.Diag(St->getBeginLoc(), diag::warn_attribute_type_not_supported)
-+        << A << "unsupported pipeline target";
-+    return nullptr;
-+  }
-+
-+  return ::new (S.Context) TapaPipelineAttr(S.Context, A, ii, style);
-+}
-+
-+static Attr *handleTapaUnrollAttr(Sema &S, Stmt *St, const ParsedAttr &A,
-+                                  SourceRange) {
-+  uint32_t factor = 0;
-+  if (A.getNumArgs()) {
-+    if (!S.checkUInt32Argument(A, A.getArgAsExpr(0), factor))
-+      return nullptr;
-+  }
-+
-+  if (St->getStmtClass() != Stmt::DoStmtClass &&
-+      St->getStmtClass() != Stmt::ForStmtClass &&
-+      St->getStmtClass() != Stmt::CXXForRangeStmtClass &&
-+      St->getStmtClass() != Stmt::WhileStmtClass) {
-+    S.Diag(St->getBeginLoc(), diag::warn_attribute_type_not_supported)
-+        << A << "unsupported unroll target";
-+    return nullptr;
-+  }
-+
-+  return ::new (S.Context) TapaUnrollAttr(S.Context, A, factor);
-+}
-+
-+static Attr *handleTapaTwoIntAttr(Sema &S, const ParsedAttr &A,
-+                                  bool is_tripcount) {
-+  uint32_t first = 0, second = 0;
-+  if (!S.checkUInt32Argument(A, A.getArgAsExpr(0), first)) return nullptr;
-+  if (!S.checkUInt32Argument(A, A.getArgAsExpr(1), second)) return nullptr;
-+  if (is_tripcount)
-+    return ::new (S.Context) TapaTripcountAttr(S.Context, A, first, second);
-+  return ::new (S.Context) TapaLatencyAttr(S.Context, A, first, second);
-+}
-+
-+static Attr *handleTapaDependenceAttr(Sema &S, const ParsedAttr &A) {
-+  StringRef variable, class_, type, direction;
-+  uint32_t dependent = 0;
-+  if (!parseTapaDependenceArgs(S, A, variable, class_, type, direction,
-+                               dependent))
-+    return nullptr;
-+  Expr *distance = A.getNumArgs() > 5 ? A.getArgAsExpr(5) : nullptr;
-+  return ::new (S.Context) TapaDependenceAttr(S.Context, A, variable, class_,
-+                                              type, direction, dependent,
-+                                              distance);
-+}
-+
-+static Attr *handleTapaFlattenAttr(Sema &S, const ParsedAttr &A) {
-+  uint32_t enable = 1;  // absent = flatten on
-+  if (A.getNumArgs() > 0 && !S.checkUInt32Argument(A, A.getArgAsExpr(0), enable))
-+    return nullptr;
-+  return ::new (S.Context) TapaFlattenAttr(S.Context, A, enable);
-+}
-+
-+static Attr *handleTapaBalanceAttr(Sema &S, const ParsedAttr &A) {
-+  return ::new (S.Context) TapaBalanceAttr(S.Context, A);
-+}
-+
-+// End TAPA
-+
  namespace {
  class CallExprFinder : public ConstEvaluatedExprVisitor<CallExprFinder> {
    bool FoundAsmStmt = false;
-@@ -756,6 +846,20 @@ static Attr *ProcessStmtAttribute(Sema &S, Stmt *St, const ParsedAttr &A,
+@@ -756,6 +758,23 @@ static Attr *ProcessStmtAttribute(Sema &S, Stmt *St, const ParsedAttr &A,
      return S.CreateAnnotationAttr(A);
    case ParsedAttr::AT_Atomic:
      return handleAtomicAttr(S, St, A, Range);
 +  case ParsedAttr::AT_TapaPipeline:
-+    return handleTapaPipelineAttr(S, St, A, Range);
-+  case ParsedAttr::AT_TapaUnroll:
-+    return handleTapaUnrollAttr(S, St, A, Range);
++  case ParsedAttr::AT_TapaUnroll: {
++    Attr *Loop = parseTapaRegionAttr(S, A);
++    if (!Loop || isa<DoStmt, ForStmt, CXXForRangeStmt, WhileStmt>(St))
++      return Loop;
++    S.Diag(St->getBeginLoc(), diag::warn_attribute_type_not_supported)
++        << A << (A.getKind() == ParsedAttr::AT_TapaPipeline
++                     ? "unsupported pipeline target"
++                     : "unsupported unroll target");
++    return nullptr;
++  }
 +  case ParsedAttr::AT_TapaTripcount:
-+    return handleTapaTwoIntAttr(S, A, /*is_tripcount=*/true);
 +  case ParsedAttr::AT_TapaLatency:
-+    return handleTapaTwoIntAttr(S, A, /*is_tripcount=*/false);
 +  case ParsedAttr::AT_TapaDependence:
-+    return handleTapaDependenceAttr(S, A);
 +  case ParsedAttr::AT_TapaFlatten:
-+    return handleTapaFlattenAttr(S, A);
 +  case ParsedAttr::AT_TapaBalance:
-+    return handleTapaBalanceAttr(S, A);
++    return parseTapaRegionAttr(S, A);
    default:
      if (Attr *AT = nullptr; A.getInfo().handleStmtAttribute(S, St, A, AT) !=
                              ParsedAttrInfo::NotHandled) {
 diff --git a/clang/lib/Sema/TapaAttrs.h b/clang/lib/Sema/TapaAttrs.h
 new file mode 100644
-index 000000000..2751c76ae
+index 000000000..ca95d9056
 --- /dev/null
 +++ b/clang/lib/Sema/TapaAttrs.h
-@@ -0,0 +1,54 @@
+@@ -0,0 +1,106 @@
 +// Shared argument parsing for the TAPA attribute handlers, used from both
 +// SemaDeclAttr.cpp and SemaStmtAttr.cpp.
 +
@@ -611,48 +436,100 @@ index 000000000..2751c76ae
 +#define LLVM_CLANG_SEMA_TAPAATTRS_H
 +
 +#include "clang/Sema/Sema.h"
++#include "llvm/ADT/STLExtras.h"
 +
 +namespace clang {
 +
-+// Parse a dependence attribute's arguments in the vendor's order:
-+// (variable, class, type, direction, dependent, distance). The enum
-+// spellings are validated; distance takes a string (macro passthrough) or
-+// an integer constant expression.
-+inline bool parseTapaDependenceArgs(Sema &S, const ParsedAttr &A,
-+                                    StringRef &variable, StringRef &class_,
-+                                    StringRef &type, StringRef &direction,
-+                                    uint32_t &dependent) {
-+  if (!S.checkStringLiteralArgumentAttr(A, 0, variable)) return false;
-+  auto parseEnum = [&](unsigned idx, StringRef &out,
-+                       std::initializer_list<StringRef> allowed) {
-+    if (A.getNumArgs() <= idx) return true;
-+    SourceLocation loc;
-+    if (!S.checkStringLiteralArgumentAttr(A, idx, out, &loc)) return false;
-+    if (out.empty()) return true;
-+    for (StringRef a : allowed)
-+      if (out == a) return true;
-+    S.Diag(loc, diag::warn_attribute_type_not_supported) << A << out;
++// Optional vendor keywords accept an empty string to skip a position.
++inline bool parseTapaKeyword(Sema &S, const ParsedAttr &A, unsigned Index,
++                             StringRef &Word,
++                             std::initializer_list<StringRef> Allowed) {
++  if (A.getNumArgs() <= Index)
++    return true;
++  SourceLocation Loc;
++  if (!S.checkStringLiteralArgumentAttr(A, Index, Word, &Loc))
 +    return false;
-+  };
-+  if (!parseEnum(1, class_, {"array", "pointer"})) return false;
-+  if (!parseEnum(2, type, {"inter", "intra"})) return false;
-+  if (!parseEnum(3, direction, {"RAW", "WAR", "WAW"})) return false;
++  if (Word.empty() || llvm::is_contained(Allowed, Word))
++    return true;
++  S.Diag(Loc, diag::warn_attribute_type_not_supported) << A << Word;
++  return false;
++}
++
++inline Attr *parseTapaDependenceAttr(Sema &S, const ParsedAttr &A) {
++  StringRef Variable, Class, Type, Direction;
++  uint32_t Dependent = 0;
++  if (!S.checkStringLiteralArgumentAttr(A, 0, Variable) ||
++      !parseTapaKeyword(S, A, 1, Class, {"array", "pointer"}) ||
++      !parseTapaKeyword(S, A, 2, Type, {"inter", "intra"}) ||
++      !parseTapaKeyword(S, A, 3, Direction, {"RAW", "WAR", "WAW"}))
++    return nullptr;
 +  if (A.getNumArgs() > 4 &&
-+      !S.checkUInt32Argument(A, A.getArgAsExpr(4), dependent))
-+    return false;
-+  // Distance (arg 5) is any expression syntactically: a string (macro
-+  // passthrough), an integer constant, or an identifier naming one. The
-+  // lowering spells it from the source, so only its shape is validated.
-+  if (A.getNumArgs() > 5) {
-+    const Expr *e = A.getArgAsExpr(5)->IgnoreImpCasts();
-+    if (!isa<StringLiteral>(e) && !isa<IntegerLiteral>(e) &&
-+        !isa<DeclRefExpr>(e) && !e->isEvaluatable(S.Context)) {
++      !S.checkUInt32Argument(A, A.getArgAsExpr(4), Dependent))
++    return nullptr;
++
++  // Lowering keeps the distance's original spelling, including a macro
++  // string or a named constant. Only check its expression shape here.
++  Expr *Distance = A.getNumArgs() > 5 ? A.getArgAsExpr(5) : nullptr;
++  if (Distance) {
++    const Expr *E = Distance->IgnoreImpCasts();
++    if (!isa<StringLiteral, IntegerLiteral, DeclRefExpr>(E) &&
++        !E->isEvaluatable(S.Context)) {
 +      S.Diag(A.getLoc(), diag::err_attribute_argument_type)
 +          << A << AANT_ArgumentString;
-+      return false;
++      return nullptr;
 +    }
 +  }
-+  return true;
++  return ::new (S.Context) TapaDependenceAttr(
++      S.Context, A, Variable, Class, Type, Direction, Dependent, Distance);
++}
++
++// Whether a region is spelled as a statement or a declaration changes its
++// permitted subjects, but its arguments and AST node are the same.
++inline Attr *parseTapaRegionAttr(Sema &S, const ParsedAttr &A) {
++  switch (A.getKind()) {
++  case ParsedAttr::AT_TapaPipeline: {
++    uint32_t II = UINT32_MAX; // Omitted. An explicit zero disables pipelining.
++    StringRef Style;
++    if (A.getNumArgs()) {
++      Expr *First = A.getArgAsExpr(0);
++      if (const auto *Text = dyn_cast<StringLiteral>(First->IgnoreImpCasts()))
++        Style = Text->getString();
++      else if (!S.checkUInt32Argument(A, First, II))
++        return nullptr;
++    }
++    if (A.getNumArgs() > 1 && !S.checkStringLiteralArgumentAttr(A, 1, Style))
++      return nullptr;
++    return ::new (S.Context) TapaPipelineAttr(S.Context, A, II, Style);
++  }
++  case ParsedAttr::AT_TapaUnroll: {
++    uint32_t Factor = 0;
++    if (A.getNumArgs() && !S.checkUInt32Argument(A, A.getArgAsExpr(0), Factor))
++      return nullptr;
++    return ::new (S.Context) TapaUnrollAttr(S.Context, A, Factor);
++  }
++  case ParsedAttr::AT_TapaFlatten: {
++    uint32_t Enable = 1;
++    if (A.getNumArgs() && !S.checkUInt32Argument(A, A.getArgAsExpr(0), Enable))
++      return nullptr;
++    return ::new (S.Context) TapaFlattenAttr(S.Context, A, Enable);
++  }
++  case ParsedAttr::AT_TapaBalance:
++    return ::new (S.Context) TapaBalanceAttr(S.Context, A);
++  case ParsedAttr::AT_TapaTripcount:
++  case ParsedAttr::AT_TapaLatency: {
++    uint32_t First, Second;
++    if (!S.checkUInt32Argument(A, A.getArgAsExpr(0), First) ||
++        !S.checkUInt32Argument(A, A.getArgAsExpr(1), Second))
++      return nullptr;
++    if (A.getKind() == ParsedAttr::AT_TapaTripcount)
++      return ::new (S.Context) TapaTripcountAttr(S.Context, A, First, Second);
++    return ::new (S.Context) TapaLatencyAttr(S.Context, A, First, Second);
++  }
++  case ParsedAttr::AT_TapaDependence:
++    return parseTapaDependenceAttr(S, A);
++  default:
++    llvm_unreachable("expected a TAPA region attribute");
++  }
 +}
 +
 +}  // namespace clang
