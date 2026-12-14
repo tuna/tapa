@@ -8,7 +8,7 @@
 //! deterministically; `tasks` uses [`BTreeMap`] so keys come out
 //! alphabetically, matching the sorted order `tapa analyze` writes.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
@@ -427,7 +427,7 @@ impl TaskGraph {
     }
 
     /// Build a lookup for repeated [`Self::view_frame`] queries. Index only
-    /// the declarations and forwarding paths of tasks the queries visit.
+    /// visited declarations and reuse the result along each forwarding chain.
     pub fn indexed_view_frames(&self) -> impl FnMut(&str, &str) -> Option<u32> + '_ {
         let mut frame = self.frame_lookup(false);
         move |task, port| frame(task, port, None)
@@ -439,13 +439,22 @@ impl TaskGraph {
         &self,
         leaf_streams: bool,
     ) -> impl FnMut(&str, &str, Option<&Port>) -> Option<u32> + '_ {
+        use FrameLink::{Forward, Value};
         let mut declarations = BTreeMap::new();
         let mut forwarded = BTreeMap::new();
+        let mut pending = Vec::new();
+        let mut path = Vec::new();
         move |task, port, mut declaration| {
-            let mut next = Some((task, port));
-            let mut pending = Vec::new();
-            let mut visited = BTreeSet::new();
-            while let Some((task, port)) = next.take().or_else(|| pending.pop()) {
+            let mut next = Some(Forward(task, port));
+            pending.clear();
+            let mut linear = true;
+            let frame = loop {
+                let (task, port) = match next.take().or_else(|| pending.pop()) {
+                    Some(Forward(task, port)) => (task, port),
+                    Some(Value(None)) => continue,
+                    Some(Value(frame)) => break frame,
+                    None => break None,
+                };
                 let Some((key, def)) = self.tasks.get_key_value(task) else {
                     continue;
                 };
@@ -459,20 +468,35 @@ impl TaskGraph {
                 let leaf = def.level == TaskLevel::Lower;
                 if own.cat.is_frames() || (leaf_streams && leaf) {
                     if own.frame.is_some() {
-                        return own.frame;
+                        break own.frame;
                     }
-                } else if !leaf && own.cat.is_stream() && visited.insert((task, port)) {
+                } else if !leaf && own.cat.is_stream() {
                     let links = forwarded
                         .entry(key)
                         .or_insert_with(|| def.forwarded_ports());
-                    let start = links.partition_point(|&(name, ..)| name < port);
-                    let end = links.partition_point(|&(name, ..)| name <= port);
-                    let mut children = links[start..end].iter().map(|&(_, child, p)| (child, p));
-                    next = children.next();
-                    pending.extend(children.rev());
+                    let start = links.partition_point(|&(source, _)| source < port);
+                    let end = links.partition_point(|&(source, _)| source <= port);
+                    let Some(((_, first), others)) = links[start..end].split_first_mut() else {
+                        continue;
+                    };
+                    next = Some(*first);
+                    if matches!(first, Forward(..)) {
+                        // Revisiting an active port must skip this path.
+                        path.push((key, start, *first));
+                        *first = Value(None);
+                        linear &= others.is_empty();
+                        pending.extend(others.iter().rev().map(|&(_, target)| target));
+                    }
                 }
+            };
+            // A single chain shares one result. Before validation a branch
+            // can loop back to an earlier node, so its first reachable frame
+            // depends on the starting point. Forget those visits.
+            while let Some((key, index, original)) = path.pop() {
+                let link = &mut forwarded.get_mut(key).expect("indexed task")[index];
+                link.1 = if linear { Value(frame) } else { original };
             }
-            None
+            frame
         }
     }
 
@@ -717,11 +741,17 @@ impl<'g> PortBinding<'g> {
     }
 }
 
+#[derive(Clone, Copy)]
+enum FrameLink<'g> {
+    Forward(&'g str, &'g str),
+    Value(Option<u32>),
+}
+
 impl Task {
     /// A stream has one reader or writer. Before binding validation,
     /// ring queries can encounter duplicates. Keep the first port per
     /// child in definition order to preserve their diagnostics.
-    fn forwarded_ports(&self) -> Vec<(&str, &str, &str)> {
+    fn forwarded_ports(&self) -> Vec<(&str, FrameLink<'_>)> {
         let mut links: Vec<_> = self
             .arguments()
             .filter_map(|((child, ..), port, arg)| Some((arg.name()?, child, port)))
@@ -729,6 +759,9 @@ impl Task {
         links.sort_by_key(|&(name, ..)| name);
         links.dedup_by_key(|&mut (name, child, _)| (name, child));
         links
+            .into_iter()
+            .map(|(name, child, port)| (name, FrameLink::Forward(child, port)))
+            .collect()
     }
 
     /// Validate every argument once, after its child's frame sizes are
@@ -1070,6 +1103,31 @@ mod tests {
                 "{name}: {error}"
             );
         }
+    }
+
+    #[test]
+    fn indexed_frame_queries_preserve_branch_order_before_validation() {
+        // Ring checks can visit a cycle before hierarchy validation. The
+        // first frame reached depends on which task the query starts at.
+        let upper = |other: &str, leaf: &str| {
+            json!({"level": "upper", "ports": [port("q", "istream")], "tasks": {
+                (other): [{"args": {"q": arg("q", "istream")}}],
+                (leaf): [{"args": {"q": arg("q", "iframes")}}]
+            }})
+        };
+        let graph: TaskGraph = serde_json::from_value(hls(
+            "A",
+            json!({
+                "A": upper("B", "X"), "B": upper("A", "Y"),
+                "X": {"level": "lower", "ports": [framed("q", "iframes", 4)]},
+                "Y": {"level": "lower", "ports": [framed("q", "iframes", 8)]}
+            }),
+        ))
+        .unwrap();
+        let mut frame = graph.indexed_view_frames();
+        assert_eq!(frame("A", "q"), Some(8));
+        assert_eq!(frame("A", "missing"), None);
+        assert_eq!(frame("B", "q"), Some(4));
     }
 
     #[test]
