@@ -9,7 +9,7 @@ use tapa_ir::ClockPeriod;
 use typed_builder::TypedBuilder;
 
 use crate::error::{Result, XilinxError};
-use crate::runtime::process::{ToolInvocation, ToolRunner};
+use crate::runtime::process::{ToolInvocation, ToolOutput, ToolRunner};
 
 pub mod timing;
 
@@ -126,18 +126,7 @@ pub struct VitisLinkJob {
     pub vpp: String,
 }
 
-#[derive(Debug)]
-struct ResolvedJob {
-    job: VitisLinkJob,
-    aie: Option<AieInputs>,
-    /// Versal and AI Engine designs link to an XSA before packaging.
-    xsa: Option<Utf8PathBuf>,
-    timing_hook: Utf8PathBuf,
-    timing_report: Utf8PathBuf,
-    kernel_clock: Utf8PathBuf,
-}
-
-fn validate_job(job: &VitisLinkJob) -> Result<()> {
+fn prepare_job(job: &VitisLinkJob) -> Result<VitisLinkJob> {
     if job.kernel_name.trim().is_empty() {
         return link_error("kernel name must not be empty");
     }
@@ -155,7 +144,48 @@ fn validate_job(job: &VitisLinkJob) -> Result<()> {
             "target frequency must be positive, got `0` MHz".into(),
         ));
     }
-    validate_vpp(&job.vpp, job.vivado_threads)
+    validate_vpp(&job.vpp, job.vivado_threads)?;
+    let mut job = job.clone();
+    for path in [
+        &mut job.xo,
+        &mut job.work_dir,
+        &mut job.artifacts_dir,
+        &mut job.output_xclbin,
+        &mut job.report_dir,
+        &mut job.log_dir,
+        &mut job.temp_dir,
+    ]
+    .into_iter()
+    .chain(&mut job.floorplan_xdc)
+    .chain(&mut job.connectivity_config)
+    {
+        if path.is_relative() {
+            *path = crate::util::absolutize(&*path);
+        }
+    }
+
+    let artifacts = &job.artifacts_dir;
+    let output = &job.output_xclbin;
+    let in_artifacts =
+        |path: &Utf8Path, label| ensure_under(path, artifacts, label, "artifacts directory");
+    let in_work =
+        |path: &Utf8Path, label| ensure_under(path, &job.work_dir, label, "work directory");
+    in_work(artifacts, "artifacts directory")?;
+    if job.mode == VitisLinkMode::PostRouteTiming {
+        in_artifacts(output, "post-route timing output")?;
+    }
+    if output.extension() != Some("xclbin") {
+        return link_error(format!(
+            "Vitis link output `{output}` must use the `.xclbin` extension"
+        ));
+    }
+    in_artifacts(&job.report_dir, "report directory")?;
+    in_artifacts(&job.log_dir, "log directory")?;
+    in_work(&job.temp_dir, "temp directory")?;
+    if job.temp_dir.starts_with(artifacts) {
+        return link_error("temp directory must be outside the downloadable artifacts directory");
+    }
+    Ok(job)
 }
 
 pub(super) fn validate_vpp(vpp: &str, vivado_threads: u32) -> Result<()> {
@@ -168,109 +198,57 @@ pub(super) fn validate_vpp(vpp: &str, vivado_threads: u32) -> Result<()> {
     Ok(())
 }
 
-impl ResolvedJob {
-    fn new(job: &VitisLinkJob) -> Result<Self> {
-        validate_job(job)?;
-        let mut job = job.clone();
-        for path in [
-            &mut job.xo,
-            &mut job.work_dir,
-            &mut job.artifacts_dir,
-            &mut job.output_xclbin,
-            &mut job.report_dir,
-            &mut job.log_dir,
-            &mut job.temp_dir,
-        ]
-        .into_iter()
-        .chain(&mut job.floorplan_xdc)
-        .chain(&mut job.connectivity_config)
-        {
-            if path.is_relative() {
-                *path = crate::util::absolutize(&*path);
-            }
-        }
+/// Versal and AI Engine designs link to an XSA before packaging.
+struct XsaLink {
+    path: Utf8PathBuf,
+    aie: Option<AieInputs>,
+}
 
-        let artifacts = &job.artifacts_dir;
-        let output = &job.output_xclbin;
-        let in_artifacts =
-            |path: &Utf8Path, label| ensure_under(path, artifacts, label, "artifacts directory");
-        let in_work =
-            |path: &Utf8Path, label| ensure_under(path, &job.work_dir, label, "work directory");
-        in_work(artifacts, "artifacts directory")?;
-        if job.mode == VitisLinkMode::PostRouteTiming {
-            in_artifacts(output, "post-route timing output")?;
-        }
-        if output.extension() != Some("xclbin") {
-            return link_error(format!(
-                "Vitis link output `{output}` must use the `.xclbin` extension"
-            ));
-        }
-        in_artifacts(&job.report_dir, "report directory")?;
-        in_artifacts(&job.log_dir, "log directory")?;
-        in_work(&job.temp_dir, "temp directory")?;
-        if job.temp_dir.starts_with(artifacts) {
-            return link_error(
-                "temp directory must be outside the downloadable artifacts directory",
-            );
-        }
-        let aie = discover_aie_inputs(&job.xo, &job.platform)?;
-        if aie.is_some() && job.mode == VitisLinkMode::PostRouteTiming {
-            return link_error("AI Engine sidecars require a full Vitis link");
-        }
-        let xsa = if job.mode == VitisLinkMode::HardwareEmulation {
-            let Some(graph) = &aie else {
-                return link_error(
-                    "hardware emulation needs the .libadf.a and .aie.cfg beside the XO",
-                );
-            };
-            if graph.pl_control.is_some() {
-                return link_error("AI Engine hardware emulation requires an embedded platform with host graph control");
-            }
-            if job.floorplan_xdc.is_some() {
-                return link_error(
-                    "hardware emulation has no implementation step for a floorplan XDC",
-                );
-            }
-            Some(aie_link::xsa(output))
-        } else if aie.is_some() || job.versal {
-            let stem = output
-                .file_stem()
-                .ok_or_else(|| XilinxError::VitisLink("xclbin path has no file stem".into()))?;
-            Some(artifacts.join(format!("{stem}.xsa")))
-        } else {
-            None
+fn xsa_link(job: &VitisLinkJob) -> Result<Option<XsaLink>> {
+    let aie = discover_aie_inputs(&job.xo, &job.platform)?;
+    let output = &job.output_xclbin;
+    if aie.is_some() && job.mode == VitisLinkMode::PostRouteTiming {
+        return link_error("AI Engine sidecars require a full Vitis link");
+    }
+    let path = if job.mode == VitisLinkMode::HardwareEmulation {
+        let Some(graph) = &aie else {
+            return link_error("hardware emulation needs the .libadf.a and .aie.cfg beside the XO");
         };
-        Ok(Self {
-            timing_hook: artifacts.join(FINAL_TIMING_HOOK_NAME),
-            timing_report: artifacts.join(TIMING_REPORT_NAME),
-            kernel_clock: artifacts.join(KERNEL_CLOCK_NAME),
-            job,
-            aie,
-            xsa,
-        })
-    }
-
-    fn link_output(&self) -> &Utf8Path {
-        self.xsa.as_deref().unwrap_or(&self.job.output_xclbin)
-    }
-
-    fn invocation(&self, action: &str, output: &Utf8Path) -> ToolInvocation {
-        let job = &self.job;
-        let mut inv = ToolInvocation::new(job.vpp.clone())
-            .arg(action)
-            .arg("--target")
-            .arg(if job.mode == VitisLinkMode::HardwareEmulation {
-                "hw_emu"
-            } else {
-                "hw"
-            })
-            .with_cwd_and_home(&job.work_dir);
-        inv.downloads.push(job.artifacts_dir.clone());
-        if job.mode != VitisLinkMode::PostRouteTiming && !output.starts_with(&job.artifacts_dir) {
-            inv.downloads.push(output.to_path_buf());
+        if graph.pl_control.is_some() {
+            return link_error("AI Engine hardware emulation requires an embedded platform with host graph control");
         }
-        inv
+        if job.floorplan_xdc.is_some() {
+            return link_error("hardware emulation has no implementation step for a floorplan XDC");
+        }
+        aie_link::xsa(output)
+    } else if aie.is_some() || job.versal {
+        let stem = output
+            .file_stem()
+            .ok_or_else(|| XilinxError::VitisLink("xclbin path has no file stem".into()))?;
+        job.artifacts_dir.join(format!("{stem}.xsa"))
+    } else {
+        return Ok(None);
+    };
+    Ok(Some(XsaLink { path, aie }))
+}
+
+/// Common target selection for both XO and graph-only links and packages.
+pub(super) fn vpp(program: &str, action: &str, emulation: bool) -> ToolInvocation {
+    ToolInvocation::new(program)
+        .arg(action)
+        .arg("--target")
+        .arg(if emulation { "hw_emu" } else { "hw" })
+}
+
+fn invocation(job: &VitisLinkJob, action: &str, output: &Utf8Path) -> ToolInvocation {
+    let emulation = job.mode == VitisLinkMode::HardwareEmulation;
+    let mut inv = vpp(&job.vpp, action, emulation).with_cwd_and_home(&job.work_dir);
+    inv.downloads.push(job.artifacts_dir.clone());
+    // A timing-only output is always below the downloaded artifacts.
+    if !output.starts_with(&job.artifacts_dir) {
+        inv.downloads.push(output.to_path_buf());
     }
+    inv
 }
 
 fn aie_sidecars(xo: &Path) -> std::result::Result<[PathBuf; 4], &'static str> {
@@ -379,13 +357,12 @@ fn hooked_kernel_clock(path: &Utf8Path) -> Result<Option<String>> {
         return Ok(None);
     }
     let text = fs_err::read_to_string(path)?;
-    let clocks: Vec<&str> = text
+    let mut clocks = text
         .lines()
         .map(str::trim)
-        .filter(|line| !line.is_empty())
-        .collect();
-    Ok(match clocks.as_slice() {
-        [clock] => Some((*clock).to_string()),
+        .filter(|clock| !clock.is_empty());
+    Ok(match (clocks.next(), clocks.next()) {
+        (Some(clock), None) => Some(clock.to_owned()),
         _ => None,
     })
 }
@@ -398,11 +375,15 @@ pub(super) fn vivado_args(inv: ToolInvocation, emulation: bool, jobs: u32) -> To
     }
 }
 
-fn build_link_invocation(resolved: &ResolvedJob) -> ToolInvocation {
-    let job = &resolved.job;
+fn run_link(
+    runner: &dyn ToolRunner,
+    job: &VitisLinkJob,
+    xsa: Option<&XsaLink>,
+) -> Result<ToolOutput> {
     let emulation = job.mode == VitisLinkMode::HardwareEmulation;
-    let output = resolved.link_output();
-    let mut inv = resolved.invocation("--link", output).arg("--save-temps");
+    let output = xsa.map_or(&job.output_xclbin, |target| &target.path);
+    let aie = xsa.and_then(|target| target.aie.as_ref());
+    let mut inv = invocation(job, "--link", output).arg("--save-temps");
     if job.mode == VitisLinkMode::PostRouteTiming {
         inv = inv
             .arg("--to_step")
@@ -424,7 +405,7 @@ fn build_link_invocation(resolved: &ResolvedJob) -> ToolInvocation {
     }
     // On Versal, `--kernel_frequency` 300 lands at 303.03 MHz, which the
     // timing summary then lacks; the default-clock flag lands on target.
-    let versal = resolved.xsa.is_some();
+    let versal = xsa.is_some();
     if versal {
         inv = inv
             .arg("--clock.defaultFreqHz")
@@ -443,7 +424,7 @@ fn build_link_invocation(resolved: &ResolvedJob) -> ToolInvocation {
             inv = inv.arg(format!("--vivado.prop=run.impl_1.STEPS.{key}={value}"));
         }
     }
-    if let Some(aie) = &resolved.aie {
+    if let Some(aie) = aie {
         inv = inv.arg("--config").arg(ToolValue::path(&aie.config));
     }
     if let Some(config) = &job.connectivity_config {
@@ -457,36 +438,54 @@ fn build_link_invocation(resolved: &ResolvedJob) -> ToolInvocation {
     }
     inv.uploads.push(job.xo.clone());
     if !emulation {
-        inv = inv.arg(ToolValue::prefixed_path(
+        let hook = job.artifacts_dir.join(FINAL_TIMING_HOOK_NAME);
+        fs_err::write(&hook, final_timing_tcl(&job.kernel_name))?;
+        inv = inv.input_arg(ToolValue::prefixed_path(
             "--vivado.prop=run.impl_1.STEPS.POST_ROUTE_PHYS_OPT_DESIGN.TCL.POST=",
-            &resolved.timing_hook,
+            hook,
         ));
-        inv.uploads.push(resolved.timing_hook.clone());
     }
     inv = inv.arg(ToolValue::path(&job.xo));
     inv.uploads.extend(job.floorplan_xdc.clone());
     inv.uploads.extend(job.connectivity_config.clone());
-    if let Some(aie) = &resolved.aie {
+    if let Some(aie) = aie {
         if let Some(control) = &aie.pl_control {
             inv = inv.arg(ToolValue::path(control));
         }
-        inv = inv.arg(ToolValue::path(&aie.libadf));
-        inv.uploads.extend([aie.libadf.clone(), aie.config.clone()]);
+        inv = inv.input_arg(ToolValue::path(&aie.libadf));
+        inv.uploads.push(aie.config.clone());
         inv.uploads.extend(aie.pl_control.clone());
     }
-    inv
+    let mut link = super::run_checked(runner, &inv)?;
+    if job.mode == VitisLinkMode::PostRouteTiming {
+        return Ok(link);
+    }
+    if !output.is_file() {
+        return link_error(format!(
+            "v++ --link exited successfully but did not produce `{output}`"
+        ));
+    }
+    if let Some(target) = xsa {
+        let package = super::run_checked(runner, &build_package_invocation(job, target))?;
+        validate_input(
+            &job.output_xclbin,
+            "packaged xclbin",
+            XilinxError::VitisLink,
+        )?;
+        append_tool_text(&mut link.stdout, &package.stdout);
+        append_tool_text(&mut link.stderr, &package.stderr);
+    }
+    Ok(link)
 }
 
-fn build_package_invocation(resolved: &ResolvedJob, xsa: &Utf8Path) -> ToolInvocation {
-    let job = &resolved.job;
-    let mut inv = resolved
-        .invocation("--package", &job.output_xclbin)
+fn build_package_invocation(job: &VitisLinkJob, target: &XsaLink) -> ToolInvocation {
+    let aie = target.aie.as_ref();
+    let mut inv = invocation(job, "--package", &job.output_xclbin)
         .arg("--platform")
         .arg(job.platform.clone())
         .arg("--save-temps")
         .arg("--temp_dir")
         .arg(ToolValue::path(format!("{}.package", job.temp_dir)));
-    let aie = resolved.aie.as_ref();
     if job.mode == VitisLinkMode::HardwareEmulation {
         inv = aie_link::sd_package(inv, &job.work_dir);
     } else if aie.is_some() {
@@ -497,7 +496,7 @@ fn build_package_invocation(resolved: &ResolvedJob, xsa: &Utf8Path) -> ToolInvoc
     inv = inv
         .arg("--output")
         .arg(ToolValue::path(&job.output_xclbin))
-        .input_arg(ToolValue::path(xsa));
+        .input_arg(ToolValue::path(&target.path));
     if let Some(aie) = aie {
         inv = inv.input_arg(ToolValue::path(&aie.libadf));
     }
@@ -549,8 +548,8 @@ fn memory_aliases(job: &VitisLinkJob) -> Result<BTreeMap<String, String>> {
 
 /// Run one link and return the routed kernel timing if implemented.
 pub fn run_vitis_link(runner: &dyn ToolRunner, job: &VitisLinkJob) -> Result<LinkOutput> {
-    let mut resolved = ResolvedJob::new(job)?;
-    let job = &mut resolved.job;
+    let mut job = prepare_job(job)?;
+    let xsa = xsa_link(&job)?;
     validate_input(&job.xo, "XO", XilinxError::VitisLink)?;
     if let Some(xdc) = &job.floorplan_xdc {
         validate_input(xdc, "floorplan XDC", XilinxError::VitisLink)?;
@@ -562,7 +561,7 @@ pub fn run_vitis_link(runner: &dyn ToolRunner, job: &VitisLinkJob) -> Result<Lin
     fs_err::create_dir_all(&job.work_dir)?;
     if let Some(config) = &job.connectivity_config {
         let text = fs_err::read_to_string(config)?;
-        let aliases = memory_aliases(job)?;
+        let aliases = memory_aliases(&job)?;
         let linked = crate::connectivity::rewrite_vitis_sp(&text, |kernel, name| {
             aliases
                 .get(name)
@@ -586,48 +585,23 @@ pub fn run_vitis_link(runner: &dyn ToolRunner, job: &VitisLinkJob) -> Result<Lin
     fs_err::create_dir_all(&job.report_dir)?;
     fs_err::create_dir_all(&job.log_dir)?;
     remove_stale_output(&job.output_xclbin)?;
-    if let Some(xsa) = &resolved.xsa {
-        remove_stale_output(xsa)?;
+    if let Some(target) = &xsa {
+        remove_stale_output(&target.path)?;
     }
-    remove_stale_output(&resolved.timing_report)?;
-    remove_stale_output(&resolved.kernel_clock)?;
-    if job.mode != VitisLinkMode::HardwareEmulation {
-        fs_err::write(&resolved.timing_hook, final_timing_tcl(&job.kernel_name))?;
-    }
-
-    let job = &resolved.job;
-    let mut link = super::run_checked(runner, &build_link_invocation(&resolved))?;
-    if job.mode != VitisLinkMode::PostRouteTiming {
-        let output = resolved.link_output();
-        if !output.is_file() {
-            return link_error(format!(
-                "v++ --link exited successfully but did not produce `{output}`"
-            ));
-        }
-        if let Some(xsa) = &resolved.xsa {
-            let package = super::run_checked(runner, &build_package_invocation(&resolved, xsa))?;
-            validate_input(
-                &job.output_xclbin,
-                "packaged xclbin",
-                XilinxError::VitisLink,
-            )?;
-            append_tool_text(&mut link.stdout, &package.stdout);
-            append_tool_text(&mut link.stderr, &package.stderr);
-        }
-    }
+    let timing_report = job.artifacts_dir.join(TIMING_REPORT_NAME);
+    let kernel_clock = job.artifacts_dir.join(KERNEL_CLOCK_NAME);
+    remove_stale_output(&timing_report)?;
+    remove_stale_output(&kernel_clock)?;
+    let link = run_link(runner, &job, xsa.as_ref())?;
     let (recorded_mhz, timing) = if job.mode == VitisLinkMode::HardwareEmulation {
         (f64::from(job.target_mhz), None)
     } else {
-        let (mhz, kernel) = routed_timing(&resolved)?;
-        let timing = RoutedTiming {
-            kernel,
-            report: resolved.timing_report,
-        };
+        let (mhz, timing) = routed_timing(job.target_mhz, timing_report, &kernel_clock)?;
         (mhz, Some(timing))
     };
     Ok(LinkOutput {
         requested_mhz: job.target_mhz,
-        bitstream: resolved.job.output_xclbin,
+        bitstream: job.output_xclbin,
         recorded_mhz,
         timing,
         stdout: link.stdout,
@@ -635,32 +609,34 @@ pub fn run_vitis_link(runner: &dyn ToolRunner, job: &VitisLinkJob) -> Result<Lin
     })
 }
 
-fn routed_timing(resolved: &ResolvedJob) -> Result<(f64, timing::KernelTiming)> {
-    let job = &resolved.job;
-    if !resolved.timing_report.is_file() {
+fn routed_timing(
+    target_mhz: u32,
+    report: Utf8PathBuf,
+    kernel_clock: &Utf8Path,
+) -> Result<(f64, RoutedTiming)> {
+    if !report.is_file() {
         return link_error(format!(
-            "v++ exited successfully but did not produce timing report `{}`",
-            resolved.timing_report
+            "v++ exited successfully but did not produce timing report `{report}`"
         ));
     }
-    let timing_text = fs_err::read_to_string(&resolved.timing_report)?;
-    let timing = match hooked_kernel_clock(&resolved.kernel_clock)? {
+    let timing_text = fs_err::read_to_string(&report)?;
+    let kernel = match hooked_kernel_clock(kernel_clock)? {
         Some(clock) => TimingSummary::named(&timing_text, &clock)?.kernel,
-        None => parse_kernel_timing_summary(&timing_text, job.target_mhz)?,
+        None => parse_kernel_timing_summary(&timing_text, target_mhz)?,
     };
     // A kernel clock that misses timing is scaled down by v++ to what the
     // routed design achieves, and the xclbin records that clock.
-    let recorded_mhz = timing.fmax_mhz.min(f64::from(job.target_mhz));
-    if recorded_mhz < f64::from(job.target_mhz) {
+    let recorded_mhz = kernel.fmax_mhz.min(f64::from(target_mhz));
+    if recorded_mhz < f64::from(target_mhz) {
         log::warn!(
             "Vitis routed kernel timing did not meet {} MHz (WNS {:.3} ns); v++ scales the \
              kernel clock down to about {recorded_mhz:.1} MHz",
-            job.target_mhz,
-            timing.wns_ns,
+            target_mhz,
+            kernel.wns_ns,
         );
     }
 
-    Ok((recorded_mhz, timing))
+    Ok((recorded_mhz, RoutedTiming { kernel, report }))
 }
 
 fn append_tool_text(first: &mut String, second: &str) {

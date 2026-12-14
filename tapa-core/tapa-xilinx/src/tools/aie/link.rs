@@ -47,73 +47,63 @@ pub(in crate::tools) fn sd_package(inv: ToolInvocation, work: &Utf8Path) -> Tool
         .arg(ToolValue::path(work.join("package")))
 }
 
-fn vpp(job: &AieLinkJob, step: &str) -> ToolInvocation {
-    ToolInvocation::new(job.vpp.clone())
-        .arg(step)
-        .arg("--target")
-        .arg(if job.emulation { "hw_emu" } else { "hw" })
-        .arg("--platform")
-        .arg(job.platform.clone())
-        .arg("--save-temps")
-}
-
 /// Links, packages and annotates the graph, returning the xclbin.
 pub fn link(runner: &dyn ToolRunner, job: &AieLinkJob) -> Result<LinkOutput> {
     vitis::validate_vpp(&job.vpp, job.vivado_threads)?;
     // The tools run in the work directory, where a relative path would land.
-    let job = &AieLinkJob {
-        libadf: crate::util::absolutize(&job.libadf),
-        arguments: crate::util::absolutize(&job.arguments),
-        work_dir: crate::util::absolutize(&job.work_dir),
-        output_xclbin: crate::util::absolutize(&job.output_xclbin),
-        ..job.clone()
-    };
-    validate_input(&job.libadf, "AI Engine graph", XilinxError::VitisLink)?;
-    validate_input(&job.arguments, "argument list", XilinxError::VitisLink)?;
-    fs_err::create_dir_all(&job.work_dir)?;
-    if let Some(parent) = job.output_xclbin.parent() {
+    let libadf = crate::util::absolutize(&job.libadf);
+    let arguments = crate::util::absolutize(&job.arguments);
+    let work = crate::util::absolutize(&job.work_dir);
+    let output = crate::util::absolutize(&job.output_xclbin);
+    validate_input(&libadf, "AI Engine graph", XilinxError::VitisLink)?;
+    validate_input(&arguments, "argument list", XilinxError::VitisLink)?;
+    fs_err::create_dir_all(&work)?;
+    if let Some(parent) = output.parent() {
         fs_err::create_dir_all(parent)?;
     }
-    let xsa = xsa(&job.output_xclbin);
-    let packaged = job.work_dir.join("packaged.xclbin");
-    for stale in [&job.output_xclbin, &xsa, &packaged] {
+    let xsa = xsa(&output);
+    let packaged = work.join("packaged.xclbin");
+    for stale in [&output, &xsa, &packaged] {
         if stale.exists() {
             fs_err::remove_file(stale)?;
         }
     }
-    let link = vitis::vivado_args(vpp(job, "--link"), job.emulation, job.vivado_threads)
+    let vpp = |step| {
+        vitis::vpp(&job.vpp, step, job.emulation)
+            .arg("--platform")
+            .arg(job.platform.clone())
+            .arg("--save-temps")
+    };
+    let link = vitis::vivado_args(vpp("--link"), job.emulation, job.vivado_threads)
         .arg("--temp_dir")
-        .arg(ToolValue::path(job.work_dir.join("link.tmp")))
+        .arg(ToolValue::path(work.join("link.tmp")))
         .arg("--output")
         .output_arg(ToolValue::path(&xsa))
-        .input_arg(ToolValue::path(&job.libadf));
-    let package = sd_package(vpp(job, "--package"), &job.work_dir)
+        .input_arg(ToolValue::path(&libadf));
+    let package = sd_package(vpp("--package"), &work)
         .arg("--temp_dir")
-        .arg(ToolValue::path(job.work_dir.join("package.tmp")))
+        .arg(ToolValue::path(work.join("package.tmp")))
         .arg("--output")
         .output_arg(ToolValue::path(&packaged))
-        .input_arg(ToolValue::path(&xsa))
-        .input_arg(ToolValue::path(&job.libadf));
+        .input_arg(ToolValue::path(xsa))
+        .input_arg(ToolValue::path(libadf));
     let annotate = ToolInvocation::new("xclbinutil")
         .arg("--input")
-        .input_arg(ToolValue::path(&packaged))
+        .input_arg(ToolValue::path(packaged))
         .arg("--add-section")
-        .input_arg(ToolValue::prefixed_path(
-            "USER_METADATA:RAW:",
-            &job.arguments,
-        ))
+        .input_arg(ToolValue::prefixed_path("USER_METADATA:RAW:", arguments))
         .arg("--output")
-        .output_arg(ToolValue::path(&job.output_xclbin))
+        .output_arg(ToolValue::path(&output))
         .arg("--force");
     let (mut stdout, mut stderr) = (String::new(), String::new());
     for inv in [link, package, annotate] {
-        let out = run_checked(runner, &inv.with_cwd_and_home(&job.work_dir))?;
+        let out = run_checked(runner, &inv.with_cwd_and_home(&work))?;
         stdout.push_str(&out.stdout);
         stderr.push_str(&out.stderr);
     }
-    validate_input(&job.output_xclbin, "xclbin", XilinxError::VitisLink)?;
+    validate_input(&output, "xclbin", XilinxError::VitisLink)?;
     Ok(LinkOutput {
-        bitstream: job.output_xclbin.clone(),
+        bitstream: output,
         requested_mhz: 0,
         recorded_mhz: 0.0,
         timing: None,
