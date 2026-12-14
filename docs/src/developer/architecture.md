@@ -255,7 +255,9 @@ parameters. Each memory or ring lane contributes a `<base>_offset`
 control. A ring also contributes `<base>_host_frames`,
 `<base>_kernel_frames` and `<base>_ring_shape` after the last argument.
 The frontend and RTL generator reserve the unchanged parameter names,
-then claim these controls in parameter and lane order. On a collision,
+then claim these controls in parameter and lane order. A definition
+shares one layout across its signature, interface pragmas and body.
+Forward declarations use their own parameter spellings. On a collision,
 append `_tapa` until the name is free. No natural control ends in that
 suffix. For example, a memory `mem` alongside a scalar `mem_offset`
 gets the control `mem_offset_tapa`. Graph names and host

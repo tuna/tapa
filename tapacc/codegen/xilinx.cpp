@@ -12,6 +12,7 @@
 #include "clang/Basic/SourceManager.h"
 #include "clang/Lex/Lexer.h"
 #include "edit_sink.h"
+#include "llvm/ADT/STLExtras.h"
 #include "llvm/Support/raw_ostream.h"
 
 #include "conventions.h"
@@ -40,8 +41,8 @@ void EmitFifo(const std::string& fifo, CodeSink& out,
 
 void TouchStream(const std::string& name, TapaKind kind, CodeSink& out) {
   const bool input = IsInputStream(kind);
-  out.Line("void(" + FifoVar(name) + (input ? ".empty());" : ".full());"));
-  if (input) out.Line("void(" + PeekVar(name) + ".empty());");
+  out.Line("void(", FifoVar(name), input ? ".empty());" : ".full());");
+  if (input) out.Line("void(", PeekVar(name), ".empty());");
 }
 
 // Emit all data FIFOs, then the two peek FIFOs, then the accesses that
@@ -62,6 +63,17 @@ void EmitLowerAsyncMmap(const std::string& name, CodeSink& out) {
 void EmitStreamFifos(const Port& port, CodeSink& out) {
   out.Pragma({"HLS disaggregate variable =", port.name});
   if (IsAsyncMmap(port.kind)) return EmitLowerAsyncMmap(port.name, out);
+  if (IsFramesPort(port.kind)) {
+    // A frame has a latency-one bank for its data. The acquire and
+    // release tokens are integer FIFOs with no extra pragmas.
+    const auto& name = port.name;
+    out.Pragma({"HLS interface ap_memory port =", name + "._buf",
+                "storage_type = ram_1p latency = 1"});
+    out.Pragma({"HLS aggregate variable =", name + "._buf", "bit"});
+    out.Line("void(", name, "._acquire.empty());");
+    out.Line("void(", name, "._release.full());");
+    return;
+  }
   const bool array = IsStreamArrayPort(port.kind);
   if (array)
     out.Pragma({"HLS array_partition variable =", port.name, "complete"});
@@ -73,37 +85,27 @@ void EmitStreamFifos(const Port& port, CodeSink& out) {
   }
 }
 
-// The bank port and token FIFOs of the frame port `name` (see `tapa_frames`
-// in tapa/xilinx/hls/stream.h): one memory port, read for an iframes port and
-// written for an oframes port, of latency 1, which the frame channel serves.
-// The token streams of integers are ap_fifo ports without a pragma.
-void EmitLowerFrames(const std::string& name, CodeSink& out) {
-  out.Pragma({"HLS disaggregate variable =", name});
-  out.Pragma({"HLS interface ap_memory port =", name + "._buf",
-              "storage_type = ram_1p latency = 1"});
-  out.Pragma({"HLS aggregate variable =", name + "._buf", "bit"});
-  out.Line("void(" + name + "._acquire.empty());");
-  out.Line("void(" + name + "._release.full());");
-}
-
-void EmitStreamPort(const PortContext& p, InterfaceLevel level, CodeSink& out) {
-  const auto& port = p.formal;
-  if (level == InterfaceLevel::kTop && port.ring) {
-    // The ring's base address; its counters follow the last parameter.
-    for (const auto& control : p.controls) {
-      EmitControl(control, level, out);
-      EmitDummyRead(control, out);
-    }
-  } else if (level == InterfaceLevel::kTop) {
-    out.Pragma({"HLS interface axis port =", port.name});
-    EmitDummyStreamRW(p.param, port, out, /*qdma=*/true);
-  } else if (IsFramesPort(port.kind)) {
-    EmitLowerFrames(port.name, out);
-  } else {
-    EmitStreamFifos(port, out);
-    if (level == InterfaceLevel::kMiddle)
-      EmitDummyStreamRW(p.param, port, out, /*qdma=*/false);
+// The wrapper forwards the graph's parameters in order. Only an upper
+// shell expands ports into addresses, and it makes no call.
+std::string Wrapper(const TaskSignature& task,
+                    const std::vector<std::string>& params,
+                    const CodeSink& body, llvm::StringRef callee) {
+  std::string code;
+  llvm::raw_string_ostream out(code);
+  out << "\n\n";
+  if (!task.aie_entry.empty()) out << "TAPA_AIE_INLINE ";
+  out << "void " << task.name << '(';
+  llvm::interleaveComma(params, out);
+  out << ") {\n";
+  if (!body.Str().empty()) out << body.Str() << '\n';
+  if (!callee.empty()) {
+    out << "  " << callee << '(';
+    llvm::interleaveComma(task.ports, out,
+                          [&](const auto& port) { out << port.name; });
+    out << ");\n";
   }
+  out << "}\n";
+  return code;
 }
 
 }  // namespace
@@ -119,8 +121,20 @@ void Backend::EmitPortPreamble(const PortContext& p, CodeSink& out) const {
       EmitDummyRead(
           port.name, out,
           p.param->getType().getNonReferenceType().isConstQualified());
+  } else if (level_ == InterfaceLevel::kTop && port.ring) {
+    // Emit each base address now and its counters after the last port.
+    for (const auto& control : p.controls) {
+      EmitControl(control, level_, out);
+      EmitDummyRead(control, out);
+    }
   } else if (IsStreamInterface(port.kind)) {
-    EmitStreamPort(p, level_, out);
+    if (level_ == InterfaceLevel::kTop) {
+      out.Pragma({"HLS interface axis port =", port.name});
+    } else {
+      EmitStreamFifos(port, out);
+    }
+    if (level_ != InterfaceLevel::kLower)
+      EmitDummyStreamRW(p.param, port, out, level_ == InterfaceLevel::kTop);
   } else if (level_ != InterfaceLevel::kLower) {
     // Scalars and memory addresses share the shell's control interface.
     for (const auto& control : p.controls) EmitControl(control, level_, out);
@@ -131,7 +145,7 @@ void Backend::EmitPortPreamble(const PortContext& p, CodeSink& out) const {
   } else if (IsAsyncMmap(port.kind)) {
     EmitStreamFifos(port, out);
   } else if (IsMmapArray(port.kind)) {
-    out.Line(std::string("#error ") + TapaTypeName(port.kind) +
+    out.Line("#error ", TapaTypeName(port.kind),
              " not supported for lower level tasks");
   } else if (port.kind == TapaKind::kMmap) {
     out.Pragma({"HLS interface m_axi port =", port.name,
@@ -139,33 +153,61 @@ void Backend::EmitPortPreamble(const PortContext& p, CodeSink& out) const {
   }
 }
 
+std::string Backend::GenerateWrapper(const TaskDecl& binding) const {
+  const auto& task = binding.signature;
+  // The concrete signature, call and interface pragmas follow the same
+  // parameter order. An upper task's wrapper is just its interface shell.
+  const bool upper = task.level == TaskLevel::kUpper;
+  std::vector<std::string> params;
+  CodeSink sink(/*indent=*/true);
+  EmitShellPragmas(binding, sink);
+  for (const auto& port : ports_) {
+    EmitPortPreamble(port, sink);
+    const auto& formal = port.formal;
+    if (upper && IsMmapInterface(formal.kind)) {
+      for (const auto& name : port.controls)
+        params.push_back("uint64_t " + name);
+    } else {
+      const auto frame =
+          task.IsAieKernel() ? formal.FrameAttribute() : std::nullopt;
+      params.push_back(ParameterType(port.param, frame) + " " + formal.name);
+    }
+  }
+
+  // A helper or parameter at the insertion site can shadow the task.
+  return Wrapper(task, params, sink, upper ? "" : "::" + task.readable_name);
+}
+
 std::string GenerateMover(const Mover& mover) {
-  CodeSink sink;
-  std::vector<std::string> params, args;
+  CodeSink sink(/*indent=*/true);
+  std::vector<std::string> params;
   for (const auto& port : mover.task.ports) {
     params.push_back(std::string("tapa::") + TapaTypeName(port.kind) + "<" +
                      port.ElementType() + ">& " + port.name);
-    args.push_back(port.name);
     EmitStreamFifos(port, sink);
   }
-  return sink.Wrapper(mover.task.name, params,
-                      mover.writes ? "tapa::internal::serve_writes"
-                                   : "tapa::internal::serve_reads",
-                      args);
+  return Wrapper(mover.task, params, sink,
+                 mover.writes ? "tapa::internal::serve_writes"
+                              : "tapa::internal::serve_reads");
 }
 
-namespace {
-
-// One declaration's parameter list of a middle or top task (see
-// RewriteSignature).
-void RewriteDeclSignature(const TaskDecl& task, InterfaceLevel level,
-                          const clang::FunctionDecl* decl, EditSink& edits) {
+void Backend::RewriteDeclSignature(const TaskDecl& task,
+                                   const clang::FunctionDecl* decl,
+                                   EditSink& edits) const {
+  // The body uses graph names. Only a different declaration or a
+  // different local spelling needs another parameter layout.
+  std::vector<PortContext> local;
+  if (ports_.empty() || decl != task.def ||
+      llvm::any_of(ports_, [](const auto& p) {
+        return p.param->getName() != p.formal.name;
+      }))
+    local = ProjectPorts(task, decl);
   bool rewrote_axis_stream = false;
   std::string counters;
   const auto named = [](const std::string& name) {
     return name.empty() ? std::string() : " " + name;
   };
-  for (const auto& port : ProjectPorts(task, decl)) {
+  for (const auto& port : local.empty() ? ports_ : local) {
     const auto* param = port.param;
     const auto& formal = port.formal;
     const auto kind = formal.kind;
@@ -189,7 +231,7 @@ void RewriteDeclSignature(const TaskDecl& task, InterfaceLevel level,
       }
       // Empty expansions and their attributes share a single edit.
       if (!text.empty()) edits.ReplaceText(param->getSourceRange(), text);
-    } else if (level == InterfaceLevel::kTop && IsSingleStreamPort(kind)) {
+    } else if (level_ == InterfaceLevel::kTop && IsSingleStreamPort(kind)) {
       // Vitis top-level streams become axis interfaces. Rewrite the type to
       // hls::stream<qdma_axis<W>> so Vitis HLS emits `{name}_TDATA/_TVALID/
       // _TREADY/_TLAST` (what the cosim testbench binds to), instead of the
@@ -224,6 +266,8 @@ void RewriteDeclSignature(const TaskDecl& task, InterfaceLevel level,
   }
 }
 
+namespace {
+
 // Vitis links the kernel and all its declarations with C linkage.
 void WrapExternC(const clang::FunctionDecl* decl, EditSink& edits) {
   edits.InsertTextAfter(decl->getBeginLoc(), "extern \"C\" {\n\n");
@@ -249,7 +293,7 @@ void EmitRingControls(const std::vector<PortContext>& ports, CodeSink& sink) {
     EmitDummyRead(ring->host, sink);
     for (const auto& output : {ring->kernel, ring->shape}) {
       EmitControl(output, InterfaceLevel::kTop, sink);
-      sink.Line(output + " = 0;");
+      sink.Line(output, " = 0;");
     }
     sink.Line("");
   }
@@ -266,7 +310,7 @@ void Backend::RewriteSignature(const TaskDecl& task, EditSink& edits) const {
   // adjacent declarations share line-marker anchors, so the relative edit
   // order in a header must be independent of which declaration this TU owns.
   for (const auto* decl : task.def->getMostRecentDecl()->redecls()) {
-    RewriteDeclSignature(task, level_, decl, edits);
+    RewriteDeclSignature(task, decl, edits);
     if (level_ == InterfaceLevel::kTop &&
         !decl->isThisDeclarationADefinition()) {
       WrapExternC(decl, edits);
@@ -285,9 +329,8 @@ bool Backend::RewriteTaskFunc(const TaskDecl& task, EditSink& edits) const {
   const bool keep =
       target_ == SynthTarget::HLS && level_ == InterfaceLevel::kLower;
   CodeSink sink;
-  const auto ports = ProjectPorts(task);
-  EmitShellPragmas(task, ports, sink);
-  for (const auto& port : ports) {
+  EmitShellPragmas(task, sink);
+  for (const auto& port : ports_) {
     EmitPortPreamble(port, sink);
     sink.Line("");
   }
@@ -295,12 +338,13 @@ bool Backend::RewriteTaskFunc(const TaskDecl& task, EditSink& edits) const {
     edits.InsertTextAfterToken(body->getBeginLoc(), "\n" + sink.Str());
   } else {
     // Upper tasks and black boxes keep only the interface.
-    if (level_ == InterfaceLevel::kTop) EmitRingControls(ports, sink);
+    if (level_ == InterfaceLevel::kTop) EmitRingControls(ports_, sink);
     std::string shell = "{\n" + sink.Str();
     if (level_ == InterfaceLevel::kTop)
       shell +=
           "#pragma HLS interface s_axilite port = return bundle = control\n";
-    edits.ReplaceText(body->getSourceRange(), shell + "}\n");
+    shell += "}\n";
+    edits.ReplaceText(body->getSourceRange(), shell);
     if (level_ == InterfaceLevel::kTop) WrapExternC(func, edits);
   }
   if (target_ == SynthTarget::HLS) RemoveInline(func, edits);
@@ -308,7 +352,7 @@ bool Backend::RewriteTaskFunc(const TaskDecl& task, EditSink& edits) const {
 }
 
 void Backend::RewritePlKernel(const TaskDecl& top, EditSink& edits) const {
-  RewriteDeclSignature(top, InterfaceLevel::kTop, top.def, edits);
+  RewriteDeclSignature(top, top.def, edits);
   RewriteTaskFunc(top, edits);
 }
 
@@ -465,11 +509,9 @@ std::string FormatDeclPragma(const clang::Attr& attr, const std::string& name) {
 
 }  // namespace
 
-void Backend::EmitShellPragmas(const TaskDecl& task,
-                               const std::vector<PortContext>& ports,
-                               CodeSink& out) const {
+void Backend::EmitShellPragmas(const TaskDecl& task, CodeSink& out) const {
   if (target_ != SynthTarget::HLS || level_ == InterfaceLevel::kLower) return;
-  for (const auto& port : ports) {
+  for (const auto& port : ports_) {
     for (const auto* attr : port.param->attrs()) {
       for (const auto& control : port.controls) {
         const auto pragma = FormatDeclPragma(*attr, control);
@@ -479,7 +521,7 @@ void Backend::EmitShellPragmas(const TaskDecl& task,
   }
   for (const auto* attr : task.def->specific_attrs<clang::TapaPipelineAttr>())
     out.Pragma({FormatPipeline(*attr)});
-  if (!out.Lines().empty()) out.Line("");
+  if (!out.Str().empty()) out.Line("");
 }
 
 void Backend::LowerRegionAttr(const clang::Attr& attr, const clang::Stmt& body,

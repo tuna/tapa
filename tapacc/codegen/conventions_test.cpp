@@ -88,11 +88,9 @@ TEST(Conventions, TaskGuardCollisionIsHardAndDeterministic) {
 
 TEST(CodeSink, Accumulates) {
   CodeSink out;
-  EXPECT_TRUE(out.Lines().empty());
+  EXPECT_TRUE(out.Str().empty());
   out.Line("void(x);");
   out.Pragma({"HLS", "interface", "ap_fifo", "port =", "q"});
-  ASSERT_EQ(out.Lines().size(), 2u);
-  EXPECT_EQ(out.Lines()[0], "void(x);");
   EXPECT_EQ(out.Str(), "void(x);\n#pragma HLS interface ap_fifo port = q");
 }
 

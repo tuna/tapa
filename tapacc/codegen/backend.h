@@ -40,12 +40,7 @@ class Backend {
  public:
   explicit Backend(SynthTarget target)
       : target_(target), level_(InterfaceLevel::kLower) {}
-  Backend(const TaskDecl& task, bool vitis_kernel)
-      : target_(task.target),
-        level_(task.signature.level == TaskLevel::kLower
-                   ? InterfaceLevel::kLower
-               : vitis_kernel ? InterfaceLevel::kTop
-                              : InterfaceLevel::kMiddle) {}
+  Backend(const TaskDecl& task, bool vitis_kernel);
 
   void EmitPortPreamble(const PortContext& port, CodeSink& out) const;
   std::string GenerateWrapper(const TaskDecl& task) const;
@@ -66,9 +61,10 @@ class Backend {
                     const clang::Stmt& site, EditSink& edits) const;
 
  private:
-  void EmitShellPragmas(const TaskDecl& task,
-                        const std::vector<PortContext>& ports,
-                        CodeSink& out) const;
+  void RewriteDeclSignature(const TaskDecl& task,
+                            const clang::FunctionDecl* decl,
+                            EditSink& edits) const;
+  void EmitShellPragmas(const TaskDecl& task, CodeSink& out) const;
   static void RewriteAieTask(const TaskDecl& task, EditSink& edits);
   static void LowerAieRegion(const clang::Attr& attr, const clang::Stmt& body,
                              PragmaRegion region, EditSink& edits);
@@ -76,6 +72,7 @@ class Backend {
 
   const SynthTarget target_;
   const InterfaceLevel level_;
+  const std::vector<PortContext> ports_;
 };
 
 }  // namespace tapa::cc

@@ -71,7 +71,7 @@ void EmitDummyStreamRW(const clang::ParmVarDecl* param, const Port& formal,
   const bool array = IsStreamArrayPort(kind);
   if (!array && !IsSingleStreamPort(kind)) return;
   if (qdma && array) {
-    out.Line(std::string("#error ") + TapaTypeName(kind) +
+    out.Line("#error ", TapaTypeName(kind),
              " not supported for qdma-based tasks");
     return;
   }
@@ -87,10 +87,10 @@ void EmitDummyStreamRW(const clang::ParmVarDecl* param, const Port& formal,
   for (uint32_t i = 0; i < formal.channels; ++i) {
     const std::string n = array ? ArrayNameAt(name, i) : name;
     if (IsInputStream(kind)) {
-      out.Line("void(" + n + ".read());");
-      if (!qdma) out.Line("void(" + n + ".peek(nullptr));");
+      out.Line("void(", n, ".read());");
+      if (!qdma) out.Line("void(", n, ".peek(nullptr));");
     } else {
-      out.Line(n + ".write(" + type + "());");
+      out.Line(n, ".write(", type, "());");
     }
   }
 }
@@ -142,42 +142,23 @@ std::vector<PortContext> ProjectPorts(const TaskDecl& task,
   return ports;
 }
 
-std::string Backend::GenerateWrapper(const TaskDecl& binding) const {
-  const auto& task = binding.signature;
-  // The concrete signature, call and interface pragmas follow the same
-  // parameter order. An upper task's wrapper is just its interface shell.
-  const bool upper = task.level == TaskLevel::kUpper;
-  std::vector<std::string> params;
-  std::vector<std::string> args;
-  CodeSink sink;
-  const auto ports = ProjectPorts(binding);
-  EmitShellPragmas(binding, ports, sink);
-  for (const auto& port : ports) {
-    EmitPortPreamble(port, sink);
-    const auto& formal = port.formal;
-    if (upper && IsMmapInterface(formal.kind)) {
-      for (const auto& name : port.controls)
-        params.push_back("uint64_t " + name);
-    } else {
-      const auto& name = formal.name;
-      const auto frame =
-          task.IsAieKernel() ? formal.FrameAttribute() : std::nullopt;
-      params.push_back(ParameterType(port.param, frame) + " " + name);
-      if (!upper) args.push_back(name);
-    }
-  }
-
-  // A helper or parameter at the insertion site can shadow the task.
-  return sink.Wrapper(task.name, params, upper ? "" : "::" + task.readable_name,
-                      args, task.aie_entry.empty() ? "" : "TAPA_AIE_INLINE ");
-}
+// A wrapper and an ordinary PL body each need one layout. Portable
+// AI Engine definitions change only the types of frame parameters.
+Backend::Backend(const TaskDecl& task, bool vitis_kernel)
+    : target_(task.target),
+      level_(task.signature.level == TaskLevel::kLower ? InterfaceLevel::kLower
+             : vitis_kernel ? InterfaceLevel::kTop
+                            : InterfaceLevel::kMiddle),
+      ports_(task.invoker || (target_ != SynthTarget::Aie &&
+                              task.def->isThisDeclarationADefinition())
+                 ? ProjectPorts(task)
+                 : std::vector<PortContext>{}) {}
 
 void EmitDummyRead(const std::string& name, CodeSink& out, bool is_const) {
-  const std::string qual = is_const ? "const " : "";
   // Unary + reads the volatile byte before discarding it. A named
   // temporary could shadow the very parameter being read.
-  out.Line("void(+reinterpret_cast<volatile " + qual + "uint8_t&>(" + name +
-           "));");
+  out.Line("void(+reinterpret_cast<volatile ", is_const ? "const " : "",
+           "uint8_t&>(", name, "));");
 }
 
 void AddPragmaToBody(EditSink& edits, const clang::Stmt* body,
