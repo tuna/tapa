@@ -51,12 +51,15 @@ pub(super) fn pack_vitis(args: &PackArgs, ctx: &CliContext, state: &WorkState) -
 
     super::apply_pack_overlays(args, ctx, &hdl_dir)?;
 
-    let xo = args.output_path("xo");
-    ctx.with_tool_runner(|runner| {
-        let kernel = projected.as_ref().unwrap_or(&state.graph);
-        package_prepared_vitis_rtl(runner, &state.flow, kernel, &hdl_dir, &xo, Some(work))?;
-        package_aie_sidecars(runner, work, state, partition.as_ref(), &xo, target_mhz)
-    })
+    let package = VitisPackage {
+        work_dir: work,
+        state,
+        design: projected.as_ref().unwrap_or(&state.graph),
+        partition: partition.as_ref(),
+        target_mhz,
+    };
+    ctx.with_tool_runner(|runner| package.write(runner, &hdl_dir, &args.output_path("xo"), true))?;
+    Ok(())
 }
 
 /// A top on the AI Engine packs no PL kernel: a `.zip` of the work state,
@@ -84,23 +87,6 @@ fn pack_aie_zip(
     })?;
     log::info!("AI Engine graph, with no PL kernel: {}", output.display());
     Ok(())
-}
-
-/// Package an already prepared RTL tree into an explicit `.xo` path.
-///
-/// Passing `Some(work_dir)` preserves the normal `pack` behavior by bundling
-/// its sanitized HLS reports. Passing `None` is the isolated-candidate path:
-/// it uses the same PL design as RTL emission without staging reports.
-pub fn package_prepared_vitis_rtl(
-    runner: &dyn ToolRunner,
-    flow: &FlowSettings,
-    design: &Graph,
-    rtl_dir: &Path,
-    xo_path: &Path,
-    report_work_dir: Option<&Path>,
-) -> Result<Utf8PathBuf> {
-    let inputs = prepare_package_inputs(flow, design, rtl_dir, xo_path, report_work_dir)?;
-    Ok(xilinx_pack_xo(runner, &inputs)?)
 }
 
 /// Package SLASH directly from the prepared RTL, stopping Vivado after the
@@ -425,91 +411,103 @@ fn canonicalize_report_tables(text: &str) -> String {
     out
 }
 
-/// Publish the same graph and PLIO connections beside a regular or
-/// candidate XO. The VCK5000 also needs a controller that restarts the
-/// buffers at each start of a `run_forever` graph.
-pub fn package_aie_sidecars(
-    runner: &dyn ToolRunner,
-    work_dir: &Path,
-    state: &WorkState,
-    partition: Option<&AiePartition>,
-    xo: &Path,
-    target_mhz: u32,
-) -> Result<()> {
-    use tapa_xilinx::tools::aie::pl_control;
-    let Some((output, run_forever)) = stage_aie_graph(work_dir, state, partition, xo)? else {
-        return Ok(());
-    };
-    let platform = state.flow.platform.as_deref().unwrap_or_default();
-    let graph_dir = crate::aie::dir(work_dir, "hw");
-    let tiles = pl_control::control_tiles(&graph_dir)?;
-    let reset = if run_forever {
-        pl_control::reset_steps(&graph_dir, &tiles)?
-    } else {
-        Vec::new()
-    };
-    // A failed v++ may leave a partial file. Keep it out of the paths
-    // that link discovers, including when repacking an existing design.
-    let staging = tempfile::tempdir_in(output.parent().unwrap_or_else(|| Path::new(".")))?;
-    let job = pl_control::AiePlControlJob::builder()
-        .platform(platform.to_string())
-        .target_mhz(target_mhz)
-        .work_dir(crate::aie::dir(work_dir, "pl-control"))
-        .output(crate::util::utf8(staging.path().join("controller.xo")))
-        .tiles(tiles)
-        .reset(reset)
-        .build();
-    pl_control::compile(runner, &job)?;
-    let metadata = fs_err::metadata(&job.output)?;
-    if !metadata.is_file() || metadata.len() == 0 {
-        return Err(CliError::Codegen(
-            "v++ did not produce an AI Engine PL controller".into(),
-        ));
-    }
-    fs_err::rename(&job.output, &output)?;
-    log::info!("AI Engine PL control: {}", output.display());
-    Ok(())
+/// A Vitis package uses the PL projection for its XO and the original
+/// graph for the AI Engine sidecars. Each candidate has its own output
+/// paths and omits the regular pack's synthesis reports.
+pub struct VitisPackage<'a> {
+    pub work_dir: &'a Path,
+    pub state: &'a WorkState,
+    pub design: &'a Graph,
+    pub partition: Option<&'a AiePartition>,
+    pub target_mhz: u32,
 }
 
-/// Publish the AI Engine graph and connectivity beside the XO. A graph
-/// with PL control also needs a controller built for its restart policy.
-fn stage_aie_graph(
-    work_dir: &Path,
-    state: &WorkState,
-    partition: Option<&AiePartition>,
-    xo: &Path,
-) -> Result<Option<(PathBuf, bool)>> {
-    let [libadf_out, cfg_out, controller] = tapa_xilinx::tools::vitis::reset_aie_sidecars(xo)?;
-    let Some(partition) = partition else {
-        return Ok(None);
-    };
-    let libadf = crate::aie::dir(work_dir, "hw").join("libadf.a");
-    if !libadf.is_file() {
-        if state.flow.skip_aie {
-            log::warn!(
-                "no AI Engine graph to package (synthesized with `--skip-aie`): the .xo serves \
-                 hybrid cosimulation only"
-            );
-            return Ok(None);
+impl VitisPackage<'_> {
+    pub fn write(
+        self,
+        runner: &dyn ToolRunner,
+        rtl_dir: &Path,
+        xo_path: &Path,
+        reports: bool,
+    ) -> Result<Utf8PathBuf> {
+        use tapa_xilinx::tools::aie::pl_control;
+        let inputs = prepare_package_inputs(
+            &self.state.flow,
+            self.design,
+            rtl_dir,
+            xo_path,
+            reports.then_some(self.work_dir),
+        )?;
+        let xo = xilinx_pack_xo(runner, &inputs)?;
+        let Some((output, run_forever)) = self.stage_aie_graph(xo.as_std_path())? else {
+            return Ok(xo);
+        };
+        let platform = self.state.flow.platform.as_deref().unwrap_or_default();
+        let graph_dir = crate::aie::dir(self.work_dir, "hw");
+        let tiles = pl_control::control_tiles(&graph_dir)?;
+        let reset = if run_forever {
+            pl_control::reset_steps(&graph_dir, &tiles)?
+        } else {
+            Vec::new()
+        };
+        // A failed v++ may leave a partial file. Keep it out of the paths
+        // that link discovers, including when repacking an existing design.
+        let staging = tempfile::tempdir_in(output.parent().unwrap_or_else(|| Path::new(".")))?;
+        let job = pl_control::AiePlControlJob::builder()
+            .platform(platform.to_string())
+            .target_mhz(self.target_mhz)
+            .work_dir(crate::aie::dir(self.work_dir, "pl-control"))
+            .output(crate::util::utf8(staging.path().join("controller.xo")))
+            .tiles(tiles)
+            .reset(reset)
+            .build();
+        pl_control::compile(runner, &job)?;
+        let metadata = fs_err::metadata(&job.output)?;
+        if !metadata.is_file() || metadata.len() == 0 {
+            return Err(CliError::Codegen(
+                "v++ did not produce an AI Engine PL controller".into(),
+            ));
         }
-        return Err(CliError::MissingState {
-            name: "AI Engine graph (run `tapa synth` without `--skip-aie`)".to_string(),
-            path: libadf.into(),
-        });
+        fs_err::rename(&job.output, &output)?;
+        log::info!("AI Engine PL control: {}", output.display());
+        Ok(xo)
     }
-    let platform = state.flow.platform.as_deref().unwrap_or_default();
-    let control = tapa_xilinx::tools::aie::pl_control::required(platform);
-    fs_err::copy(&libadf, &libadf_out)?;
-    fs_err::write(
-        &cfg_out,
-        crate::aie::link_config(&state.graph.top, partition, control),
-    )?;
-    log::info!(
-        "AI Engine graph: {} and {}",
-        libadf_out.display(),
-        cfg_out.display()
-    );
-    Ok(control.then_some((controller, partition.run_forever)))
+
+    /// Publish the AI Engine graph and connectivity beside the XO. A graph
+    /// with PL control also needs a controller built for its restart policy.
+    fn stage_aie_graph(&self, xo: &Path) -> Result<Option<(PathBuf, bool)>> {
+        let [libadf_out, cfg_out, controller] = tapa_xilinx::tools::vitis::reset_aie_sidecars(xo)?;
+        let Some(partition) = self.partition else {
+            return Ok(None);
+        };
+        let libadf = crate::aie::dir(self.work_dir, "hw").join("libadf.a");
+        if !libadf.is_file() {
+            if self.state.flow.skip_aie {
+                log::warn!(
+                    "no AI Engine graph to package (synthesized with `--skip-aie`): the .xo serves \
+                     hybrid cosimulation only"
+                );
+                return Ok(None);
+            }
+            return Err(CliError::MissingState {
+                name: "AI Engine graph (run `tapa synth` without `--skip-aie`)".to_string(),
+                path: libadf.into(),
+            });
+        }
+        let platform = self.state.flow.platform.as_deref().unwrap_or_default();
+        let control = tapa_xilinx::tools::aie::pl_control::required(platform);
+        fs_err::copy(&libadf, &libadf_out)?;
+        fs_err::write(
+            &cfg_out,
+            crate::aie::link_config(&self.state.graph.top, partition, control),
+        )?;
+        log::info!(
+            "AI Engine graph: {} and {}",
+            libadf_out.display(),
+            cfg_out.display()
+        );
+        Ok(control.then_some((controller, partition.run_forever)))
+    }
 }
 
 #[cfg(test)]
@@ -598,12 +596,26 @@ mod tests {
         state
     }
 
+    fn package<'a>(
+        work_dir: &'a Path,
+        state: &'a WorkState,
+        partition: Option<&'a AiePartition>,
+    ) -> VitisPackage<'a> {
+        VitisPackage {
+            work_dir,
+            state,
+            design: &state.graph,
+            partition,
+            target_mhz: 300,
+        }
+    }
+
     fn write_sidecars(
         work: &Path,
         state: &WorkState,
         xo: &Path,
     ) -> Result<Option<(PathBuf, bool)>> {
-        stage_aie_graph(work, state, crate::aie::partition(state)?.as_ref(), xo)
+        package(work, state, crate::aie::partition(state)?.as_ref()).stage_aie_graph(xo)
     }
 
     #[test]
@@ -744,15 +756,9 @@ mod tests {
         let runner = mock_pack_runner(dir.path(), "candidate-seed.xo");
 
         let state = packaging_state();
-        let output = package_prepared_vitis_rtl(
-            &runner,
-            &state.flow,
-            &state.graph,
-            &rtl_dir,
-            &xo_path,
-            None,
-        )
-        .expect("package candidate");
+        let output = package(dir.path(), &state, None)
+            .write(&runner, &rtl_dir, &xo_path, false)
+            .expect("package candidate");
 
         assert_eq!(output.as_std_path(), xo_path);
         assert!(xo_entry(&xo_path, "report.yaml").is_none());
@@ -781,28 +787,46 @@ mod tests {
         let rtl_dir = write_prepared_rtl(dir.path());
         fs_err::write(dir.path().join("report.yaml"), "normal: report\n").expect("write report");
         let state = packaging_state();
-        fs_err::write(
-            dir.path().join(crate::state::work::FILE_NAME),
-            crate::state::work::to_bytes(&state).expect("serialize state"),
-        )
-        .expect("write state");
+        crate::state::work::store(dir.path(), &state).unwrap();
         let xo_path = dir.path().join("normal.xo");
         let runner = mock_pack_runner(dir.path(), "normal-seed.xo");
-        package_prepared_vitis_rtl(
-            &runner,
-            &state.flow,
-            &state.graph,
-            &rtl_dir,
-            &xo_path,
-            Some(dir.path()),
-        )
-        .expect("package normal output");
+        let old_graph = xo_path.with_extension("libadf.a");
+        fs_err::write(&old_graph, "old graph").unwrap();
+        package(dir.path(), &state, None)
+            .write(&runner, &rtl_dir, &xo_path, true)
+            .expect("package normal output");
+        assert!(!old_graph.exists());
 
         assert_eq!(
             xo_entry(&xo_path, "report.yaml"),
             Some(b"normal: report\n".to_vec()),
         );
         assert!(xo_entry(&xo_path, crate::state::work::FILE_NAME).is_some());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn sidecars_follow_the_published_xo_when_the_output_is_not_utf8() {
+        use std::os::unix::ffi::OsStrExt as _;
+
+        let dir = tempfile::tempdir().unwrap();
+        let work = dir.path();
+        let requested = work.join(std::ffi::OsStr::from_bytes(b"k\xff.xo"));
+        let published = crate::util::utf8(&requested);
+        let unrelated = requested.with_extension("libadf.a");
+        let old_graph = published.with_extension("libadf.a");
+        fs_err::write(&unrelated, "keep").unwrap();
+        fs_err::write(&old_graph, "old graph").unwrap();
+
+        let state = packaging_state();
+        crate::state::work::store(work, &state).unwrap();
+        let runner = mock_pack_runner(work, "seed.xo");
+        let xo = package(work, &state, None)
+            .write(&runner, &write_prepared_rtl(work), &requested, true)
+            .unwrap();
+        assert_eq!(xo, published);
+        assert!(xo.is_file() && !old_graph.exists());
+        assert_eq!(fs_err::read(&unrelated).unwrap(), b"keep");
     }
 
     #[test]

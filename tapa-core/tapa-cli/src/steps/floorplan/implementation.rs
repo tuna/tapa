@@ -15,9 +15,7 @@ use tapa_xilinx::{
 use crate::error::{CliError, Result};
 use crate::state::json;
 use crate::steps::link::{run_plan, LinkPlan, PlBackend, PlTarget};
-use crate::steps::pack::vitis_packaging::{
-    package_aie_sidecars, package_prepared_slash_zip, package_prepared_vitis_rtl,
-};
+use crate::steps::pack::vitis_packaging::{package_prepared_slash_zip, VitisPackage};
 use crate::steps::synth::rtl_codegen::{stage_rtl_tree, TaskHdlInputs};
 
 use super::{FLOORPLAN_CONNECTIVITY, FLOORPLAN_XDC};
@@ -274,21 +272,18 @@ impl Implementation<'_> {
         let (package, extension) = match self.target.backend {
             PlBackend::Vitis { .. } => {
                 log::info!("floorplan candidate [2/3]: packaging XO with Vivado");
-                let xo = package_prepared_vitis_rtl(
+                let xo = VitisPackage {
+                    work_dir: self.work_dir,
+                    state: self.state,
+                    design: &self.rtl.design,
+                    partition: self.partition,
+                    target_mhz: self.target.target_mhz,
+                }
+                .write(
                     self.runner,
-                    &self.state.flow,
-                    &self.rtl.design,
                     &paths.rtl,
                     &paths.package.join(format!("{top}.xo")),
-                    None,
-                )?;
-                package_aie_sidecars(
-                    self.runner,
-                    self.work_dir,
-                    self.state,
-                    self.partition,
-                    xo.as_std_path(),
-                    self.target.target_mhz,
+                    false,
                 )?;
                 (xo, "xclbin")
             }
