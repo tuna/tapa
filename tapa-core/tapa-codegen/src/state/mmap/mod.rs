@@ -8,7 +8,7 @@
 
 pub mod direct;
 
-use std::collections::BTreeMap;
+use std::collections::{btree_map::Entry, BTreeMap};
 
 use tapa_ir::task::TaskLevel;
 use tapa_ir::{ArgCategory, MemoryGeometry, Port as IrPort, PortBinding};
@@ -272,6 +272,8 @@ impl crate::state::Interfaces<'_> {
         done: &MmapPlans<'_>,
     ) -> Result<BTreeMap<String, MMapConnection>, CodegenError> {
         let mut groups = BTreeMap::new();
+        // All invocations of one child port share its RTL and nested fanout.
+        let mut summaries = BTreeMap::new();
 
         for binding in self.declarations.bindings(task_name, task) {
             let arg = binding.argument;
@@ -280,15 +282,15 @@ impl crate::state::Interfaces<'_> {
             };
             let (child_task_name, index, instance) = binding.invocation;
             let child_port_name = binding.port_name;
-            let upper = self
-                .state
-                .data_design()
-                .tasks
-                .get(child_task_name)
-                .filter(|task| task.level == TaskLevel::Upper)
-                .and_then(|_| done.get(child_task_name));
             let (child_id_width, child_threads, child_bus_width) =
-                self.child_mmap_summary(child_task_name, child_port_name, upper)?;
+                match summaries.entry((child_task_name, child_port_name)) {
+                    Entry::Occupied(entry) => *entry.get(),
+                    Entry::Vacant(entry) => *entry.insert(self.child_mmap_summary(
+                        child_task_name,
+                        child_port_name,
+                        done,
+                    )?),
+                };
 
             let geometry = merge_mmap_port_metadata(task_name, parent_arg_name, &binding)?;
             let bus_width = child_bus_width.unwrap_or_else(|| geometry.data_width());
@@ -335,8 +337,15 @@ impl crate::state::Interfaces<'_> {
         &self,
         child_task_name: &str,
         child_port_name: &str,
-        upper: Option<&BTreeMap<String, MMapConnection>>,
+        done: &MmapPlans<'_>,
     ) -> Result<(u32, u32, Option<u32>), CodegenError> {
+        let upper = self
+            .state
+            .data_design()
+            .tasks
+            .get(child_task_name)
+            .filter(|task| task.level == TaskLevel::Upper)
+            .and_then(|_| done.get(child_task_name));
         let (nested_id_width, threads, mut bus_width) = upper
             .and_then(|connections| connections.get(child_port_name))
             .map_or((1, 1, None), |conn| {

@@ -27,8 +27,13 @@ pub(crate) fn declared_axi<'a>(
     module: &crate::state::ModulePorts<'a>,
     prefix: &str,
 ) -> DeclaredAxi<'a> {
+    let mut name = prefix.to_owned();
     m_axi_compact_ports()
-        .map(|entry| (entry, module.bus_pin(&format!("{prefix}{}", entry.suffix))))
+        .map(|entry| {
+            name.truncate(prefix.len());
+            name.push_str(entry.suffix);
+            (entry, module.bus_pin(&name))
+        })
         .collect()
 }
 
