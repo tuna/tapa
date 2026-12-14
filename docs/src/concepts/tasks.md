@@ -92,8 +92,11 @@ most: invocations that begin while one is already waiting share it.
 return. It follows the body's control flow: a loop with no condition, or a
 constant true one, that no `break`, `return`, or `goto` leaves never returns,
 and neither does a call to a function that is `[[noreturn]]` or whose own body
-never returns. A task meant to run once per invocation may keep the warning;
-one meant to run continuously must never return.
+never returns. This rule also applies when helpers call each other
+recursively. Recursion alone does not prove that a task runs forever.
+The analyzer assumes a call with no visible body may return unless it
+is marked `[[noreturn]]`. A task meant to run once per invocation may keep
+the warning. One meant to run continuously must never return.
 
 ```admonish note
 By default, TAPA tasks are joined: the parent waits for each child to complete.

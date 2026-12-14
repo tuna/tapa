@@ -297,6 +297,12 @@ TEST(InvokeParser, DetachedLeafThatCanReturnWarns) {
       }
     }
     void MutualB(int n) { MutualA(n); }
+    // Neither branch of either task can return. The order in which
+    // the CFG reaches A and B cannot change that conclusion.
+    void Either(int n) { n ? MutualA(n) : MutualB(n); }
+    void Reversed(int n) { n ? MutualB(n) : MutualA(n); }
+    void Unknown(int);
+    void Recursive(int n) { n ? Recursive(n - 1) : Unknown(n); }
     [[noreturn]] void Stop();
     void Fail(int n) { Stop(); }
     void Leave(int n) {
@@ -319,10 +325,13 @@ TEST(InvokeParser, DetachedLeafThatCanReturnWarns) {
           .invoke<-1>(Delegate, n)
           .invoke<-1>(MutualA, n)
           .invoke<-1>(MutualB, n)
+          .invoke<-1>(Either, n)
+          .invoke<-1>(Reversed, n)
           .invoke<-1>(Fail, n)
           .invoke<-1>(Leave, n)
           .invoke<-1>(Quit, n)
-          .invoke<-1>(Group, n);
+          .invoke<-1>(Group, n)
+          .invoke<-1>(Recursive, n);
     }
   )cpp";
   constexpr char kFinite[] = R"cpp(
@@ -336,7 +345,7 @@ TEST(InvokeParser, DetachedLeafThatCanReturnWarns) {
   ASSERT_TRUE(run.ok);
   std::string warnings;
   for (const std::string& warning : run.warnings) warnings += warning + "\n";
-  ASSERT_EQ(run.warnings.size(), 3u) << warnings;
+  ASSERT_EQ(run.warnings.size(), 4u) << warnings;
   EXPECT_THAT(run.warnings[0],
               HasSubstr("detached task 'Finite' can return: in "
                         "hardware it runs once per invocation of "
@@ -345,6 +354,9 @@ TEST(InvokeParser, DetachedLeafThatCanReturnWarns) {
   EXPECT_THAT(run.warnings[1], HasSubstr("detached task 'Leave' can return"))
       << warnings;
   EXPECT_THAT(run.warnings[2], HasSubstr("detached task 'Quit' can return"))
+      << warnings;
+  EXPECT_THAT(run.warnings[3],
+              HasSubstr("detached task 'Recursive' can return"))
       << warnings;
 }
 
