@@ -9,27 +9,30 @@ use tapa_ir::{
     TaskLevel,
 };
 
+fn task(name: &str, level: TaskLevel, area: Area) -> Task {
+    serde_json::from_value(json!({
+        "readable_name": name, "srcs": [format!("{name}.cpp")], "include_dirs": [], "defines": [],
+        "level": level, "synth": "hls", "self_area": area
+    }))
+    .unwrap()
+}
+
+fn call() -> TaskInstance {
+    TaskInstance {
+        name: None,
+        args: BTreeMap::new(),
+        step: 0,
+        position: 0,
+    }
+}
+
 /// One invocation per leaf, with empty argument and port lists.
 pub fn design(top: &str, leaves: &[(&str, Area)]) -> TaskGraph {
-    let task = |name: &str, level: TaskLevel, area: Area| -> Task {
-        serde_json::from_value(json!({
-            "readable_name": name, "srcs": [format!("{name}.cpp")], "include_dirs": [], "defines": [],
-            "level": level, "synth": "hls", "self_area": area
-        })).unwrap()
-    };
     let mut root = task(top, TaskLevel::Upper, Area::default());
     let mut tasks = BTreeMap::new();
     for &(name, area) in leaves {
         tasks.insert(name.into(), task(name, TaskLevel::Lower, area));
-        root.tasks.insert(
-            name.into(),
-            vec![TaskInstance {
-                name: None,
-                args: BTreeMap::new(),
-                step: 0,
-                position: 0,
-            }],
-        );
+        root.tasks.insert(name.into(), vec![call()]);
     }
     tasks.insert(top.into(), root);
     TaskGraph {
@@ -93,27 +96,60 @@ pub fn vadd_with_fifo(fifo: &str) -> TaskGraph {
     graph
 }
 
-pub fn mmap_graph() -> TaskGraph {
-    TaskGraph::from_json(
-        r#"{
-            "schema_version": 4,
-            "cflags": [], "top": "Top", "target": "xilinx-hls",
-            "tasks": {
-                "Top": {
-                    "readable_name": "Top", "srcs": ["Top.cpp"], "include_dirs": [], "defines": [], "level": "upper", "synth": "hls",
-                    "ports": [{"cat":"mmap","name":"mem","type":"int*","width":32}],
-                    "tasks": {"Reader": [{"args":{"data":{"arg":"mem","cat":"mmap"}},"step":0}]},
-                    "fifos": {}
+/// Each (child port, top port, bank) binding describes both the task graph
+/// and the corresponding bus. Repeating a reader invokes it again.
+pub type ReaderCall<const N: usize> = (&'static str, [(&'static str, String, &'static str); N]);
+
+pub fn readers<const N: usize>(
+    area: Area,
+    calls: impl IntoIterator<Item = ReaderCall<N>>,
+) -> (TaskGraph, Vec<MemoryInterface>) {
+    let port = |name: &str| {
+        serde_json::from_value(json!({
+            "cat": "mmap", "name": name, "type": "int*", "width": 32
+        }))
+        .unwrap()
+    };
+    let mut graph = design("Top", &[]);
+    let mut memory = Vec::new();
+    for (name, bindings) in calls {
+        graph.tasks.entry(name.into()).or_insert_with(|| {
+            let mut leaf = task(name, TaskLevel::Lower, area);
+            leaf.ports
+                .extend(bindings.iter().map(|(child, ..)| port(child)));
+            leaf
+        });
+        let top = graph.tasks.get_mut("Top").unwrap();
+        let instances = top.tasks.entry(name.into()).or_default();
+        let mut reader = call();
+        for (child, parent, bank) in bindings {
+            top.ports.push(port(&parent));
+            reader
+                .args
+                .insert(child.into(), Arg::named(&parent, ArgCategory::Mmap));
+            memory.push(MemoryInterface {
+                endpoint: AxiEndpoint {
+                    instance: reader.canonical_name(name, instances.len()).into_owned(),
+                    port: child.into(),
+                    top_port: parent,
                 },
-                "Reader": {
-                    "readable_name": "Reader", "srcs": ["Reader.cpp"], "include_dirs": [], "defines": [], "level": "lower", "synth": "hls",
-                    "ports": [{"cat":"mmap","name":"data","type":"int*","width":32}],
-                    "self_area": {"lut":10,"ff":20}
-                }
-            }
-        }"#,
-    )
-    .expect("parse mmap graph")
+                bank: bank.parse().unwrap(),
+                ..mmap_interface()
+            });
+        }
+        instances.push(reader);
+    }
+    graph.validate().expect("memory graph");
+    (graph, memory)
+}
+
+pub fn mmap_graph() -> TaskGraph {
+    let area = Area {
+        lut: 10,
+        ff: 20,
+        ..Area::default()
+    };
+    readers(area, [("Reader", [("data", "mem".into(), "HBM[0]")])]).0
 }
 
 pub fn mmap_interface() -> MemoryInterface {

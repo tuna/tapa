@@ -362,63 +362,59 @@ pub fn render_xdc(result: &FloorplanResult) -> Result<String, RenderXdcError> {
 }
 
 #[cfg(test)]
-use crate::partition::ilp::IlpError;
-#[cfg(test)]
-use crate::pipeline::plan::PipelineError;
-#[cfg(test)]
-use tapa_ir::MemoryBank;
-
-#[cfg(test)]
 mod tests {
     use super::*;
+    use crate::graph::fixtures;
+    use crate::partition::ilp::IlpError;
+    use crate::pipeline::plan::PipelineError;
     use crate::solver::SolverError;
+    use tapa_ir::{Area, MemoryBank, Target, TaskGraph};
+
+    fn state_for(mut graph: TaskGraph, target: Target) -> WorkState {
+        graph.target = target;
+        graph.validate().expect("valid plan input");
+        WorkState::new(graph)
+    }
+
+    fn solve(state: &WorkState, inputs: &PlanInputs) -> FloorplanResult {
+        match plan_with_inputs(state, &PlanOptions::default(), inputs) {
+            Ok(result) => result,
+            Err(
+                PlanError::Ilp(IlpError::Solver(SolverError::Spawn { .. }))
+                | PlanError::Pipeline(PipelineError::Route(crate::route::ilp::RouteError::Solver(
+                    SolverError::Spawn { .. },
+                ))),
+            ) => crate::solver::missing_cbc(),
+            Err(error) => panic!("plan failed: {error}"),
+        }
+    }
+
+    fn vadd_plan(target: Target, area: Option<Area>) -> FloorplanResult {
+        let mut graph = fixtures::vadd_graph();
+        for name in ["A", "B"] {
+            let task = graph.tasks.get_mut(name).unwrap();
+            task.ports[0].ctype = "float".into();
+            task.self_area = area.or(task.self_area);
+        }
+        let mut state = state_for(graph, target);
+        state.flow.part_num = Some("xcu280-fsvh2892-2L-e".into());
+        solve(&state, &PlanInputs::default())
+    }
 
     #[test]
     fn plan_end_to_end_on_vadd() {
-        let json = r#"{
-            "schema_version": 4,
-            "cflags": [], "top": "VecAdd", "target": "xilinx-hls",
-            "tasks": {
-                "VecAdd": {
-                    "readable_name": "VecAdd", "srcs": ["VecAdd.cpp"], "include_dirs": [], "defines": [], "level": "upper", "synth": "hls",
-                    "ports": [],
-                    "tasks": {
-                        "A": [{"args": {"out": {"arg": "fifo", "cat": "ostream"}}, "step": 0}],
-                        "B": [{"args": {"in": {"arg": "fifo", "cat": "istream"}}, "step": 0}]
-                    },
-                    "fifos": {"fifo": {"depth": 2, "consumed_by": ["B", 0], "produced_by": ["A", 0]}}
-                },
-                "A": {"readable_name": "A", "srcs": ["A.cpp"], "include_dirs": [], "defines": [], "level": "lower", "synth": "hls",
-                    "ports": [{"cat": "ostream", "name": "out", "type": "float", "width": 32}],
-                    "self_area": {"lut": 100, "ff": 200}},
-                "B": {"readable_name": "B", "srcs": ["B.cpp"], "include_dirs": [], "defines": [], "level": "lower", "synth": "hls",
-                    "ports": [{"cat": "istream", "name": "in", "type": "float", "width": 32}],
-                    "self_area": {"lut": 50, "ff": 60}}
-            }
-        }"#;
-        let graph = tapa_ir::TaskGraph::from_json(json).expect("parse");
-        let mut state = WorkState::new(graph);
-        state.flow.part_num = Some("xcu280-fsvh2892-2L-e".to_string());
-
-        match plan_with_inputs(&state, &PlanOptions::default(), &PlanInputs::default()) {
-            Ok(result) => {
-                assert_eq!(result.device, "u280");
-                assert_eq!(result.grid, (2, 3));
-                assert!(result.routes.is_empty(), "the tiny design co-locates");
-                assert_eq!(result.regions.len(), 3, "A_0, B_0, and the FIFO");
-                assert_eq!(
-                    result.regions["fifo_VecAdd"], result.regions["B_0"],
-                    "the physical FIFO is co-located with its consumer Tail"
-                );
-                // The rendered XDC references the assigned pblock.
-                let xdc = render_xdc(&result).expect("render xdc");
-                assert!(xdc.contains("create_pblock SLOT_X"));
-            }
-            Err(PlanError::Ilp(IlpError::Solver(SolverError::Spawn { .. }))) => {
-                crate::solver::missing_cbc()
-            }
-            Err(other) => panic!("plan failed: {other}"),
-        }
+        let result = vadd_plan(Target::XilinxHls, None);
+        assert_eq!(result.device, "u280");
+        assert_eq!(result.grid, (2, 3));
+        assert!(result.routes.is_empty(), "the tiny design co-locates");
+        assert_eq!(result.regions.len(), 3, "A_0, B_0, and the FIFO");
+        assert_eq!(
+            result.regions["fifo_VecAdd"], result.regions["B_0"],
+            "the physical FIFO is co-located with its consumer Tail"
+        );
+        // The rendered XDC references the assigned pblock.
+        let xdc = render_xdc(&result).expect("render xdc");
+        assert!(xdc.contains("create_pblock SLOT_X"));
     }
 
     #[test]
@@ -427,70 +423,44 @@ mod tests {
         // Two tasks whose LUTs together exceed one u280 slot's derated
         // capacity (2 * 120000 > 220800 * 0.7) must split into adjacent slots,
         // so their connecting stream crosses one boundary.
-        let json = r#"{
-            "schema_version": 4,
-            "cflags": [], "top": "VecAdd", "target": "xilinx-vitis",
-            "tasks": {
-                "VecAdd": {
-                    "readable_name": "VecAdd", "srcs": ["VecAdd.cpp"], "include_dirs": [], "defines": [], "level": "upper", "synth": "hls",
-                    "ports": [],
-                    "tasks": {
-                        "A": [{"args": {"out": {"arg": "fifo", "cat": "ostream"}}, "step": 0}],
-                        "B": [{"args": {"in": {"arg": "fifo", "cat": "istream"}}, "step": 0}]
-                    },
-                    "fifos": {"fifo": {"depth": 2, "consumed_by": ["B", 0], "produced_by": ["A", 0]}}
-                },
-                "A": {"readable_name": "A", "srcs": ["A.cpp"], "include_dirs": [], "defines": [], "level": "lower", "synth": "hls",
-                    "ports": [{"cat": "ostream", "name": "out", "type": "float", "width": 32}],
-                    "self_area": {"lut": 120000}},
-                "B": {"readable_name": "B", "srcs": ["B.cpp"], "include_dirs": [], "defines": [], "level": "lower", "synth": "hls",
-                    "ports": [{"cat": "istream", "name": "in", "type": "float", "width": 32}],
-                    "self_area": {"lut": 120000}}
+        let result = vadd_plan(
+            Target::XilinxVitis,
+            Some(Area {
+                lut: 120_000,
+                ..Area::default()
+            }),
+        );
+        assert!(
+            result
+                .regions
+                .values()
+                .collect::<std::collections::BTreeSet<_>>()
+                .len()
+                >= 2,
+            "the two large tasks cannot share a slot",
+        );
+        assert_eq!(result.routes.len(), 1, "the one stream crosses");
+        let route = &result.routes[0];
+        assert_eq!(
+            route.channel,
+            RoutedChannel::Stream {
+                fifo: "fifo_VecAdd".to_string()
             }
-        }"#;
-        let graph = tapa_ir::TaskGraph::from_json(json).expect("parse");
-        let mut state = WorkState::new(graph);
-        state.flow.part_num = Some("xcu280-fsvh2892-2L-e".to_string());
-
-        match plan_with_inputs(&state, &PlanOptions::default(), &PlanInputs::default()) {
-            Ok(result) => {
-                assert!(
-                    result
-                        .regions
-                        .values()
-                        .collect::<std::collections::BTreeSet<_>>()
-                        .len()
-                        >= 2,
-                    "the two large tasks cannot share a slot",
-                );
-                assert_eq!(result.routes.len(), 1, "the one stream crosses");
-                let route = &result.routes[0];
-                assert_eq!(
-                    route.channel,
-                    RoutedChannel::Stream {
-                        fifo: "fifo_VecAdd".to_string()
-                    }
-                );
-                assert_eq!(
-                    result.regions["fifo_VecAdd"], result.regions["B_0"],
-                    "the routed stream must end at the FIFO's physical region"
-                );
-                assert_ne!(
-                    result.regions["fifo_VecAdd"], result.regions["A_0"],
-                    "the forced split keeps the destination-side FIFO off the producer"
-                );
-                assert_eq!(route.route.len(), 2, "adjacent slots, one hop");
-                assert_eq!(
-                    route.reg_regions.len(),
-                    2,
-                    "double scheme, one hop -> 2 stages"
-                );
-            }
-            Err(PlanError::Ilp(IlpError::Solver(SolverError::Spawn { .. }))) => {
-                crate::solver::missing_cbc()
-            }
-            Err(other) => panic!("plan failed: {other}"),
-        }
+        );
+        assert_eq!(
+            result.regions["fifo_VecAdd"], result.regions["B_0"],
+            "the routed stream must end at the FIFO's physical region"
+        );
+        assert_ne!(
+            result.regions["fifo_VecAdd"], result.regions["A_0"],
+            "the forced split keeps the destination-side FIFO off the producer"
+        );
+        assert_eq!(route.route.len(), 2, "adjacent slots, one hop");
+        assert_eq!(
+            route.reg_regions.len(),
+            2,
+            "double scheme, one hop -> 2 stages"
+        );
     }
 
     fn nested_control_graph() -> tapa_ir::TaskGraph {
@@ -522,25 +492,15 @@ mod tests {
         let mut state = WorkState::new(graph);
         state.flow.part_num = Some("xcu280-fsvh2892-2L-e".to_string());
 
-        let result = match plan_with_inputs(
+        let result = solve(
             &state,
-            &PlanOptions::default(),
             &PlanInputs {
                 control: Some(ControlInterface {
                     has_s_axi_control: true,
                 }),
                 ..PlanInputs::default()
             },
-        ) {
-            Ok(result) => result,
-            Err(
-                PlanError::Ilp(IlpError::Solver(SolverError::Spawn { .. }))
-                | PlanError::Pipeline(PipelineError::Route(crate::route::ilp::RouteError::Solver(
-                    SolverError::Spawn { .. },
-                ))),
-            ) => crate::solver::missing_cbc(),
-            Err(error) => panic!("control plan failed: {error}"),
-        };
+        );
         let global = tapa_ir::global_controller_instance_name();
         assert_eq!(
             result.regions[global],
@@ -725,13 +685,7 @@ mod tests {
 
     #[test]
     fn plan_without_part_number_errors() {
-        let graph = tapa_ir::TaskGraph::from_json(
-            r#"{"schema_version": 4, "cflags": [], "top": "T", "target": "xilinx-hls",
-                "tasks": {"T": {"readable_name": "T", "srcs": ["T.cpp"], "include_dirs": [], "defines": [], "level": "upper",
-                    "synth": "hls", "ports": [], "tasks": {}, "fifos": {}}}}"#,
-        )
-        .expect("parse");
-        let state = WorkState::new(graph);
+        let state = state_for(fixtures::design("T", &[]), Target::XilinxHls);
         assert!(matches!(
             plan_with_inputs(&state, &PlanOptions::default(), &PlanInputs::default()),
             Err(PlanError::NoPartNum)
@@ -740,13 +694,7 @@ mod tests {
 
     #[test]
     fn a_plan_requires_the_table_platform_it_records() {
-        let graph = tapa_ir::TaskGraph::from_json(
-            r#"{"schema_version": 4, "cflags": [], "top": "T", "target": "xilinx-vitis",
-                "tasks": {"T": {"readable_name": "T", "srcs": ["T.cpp"], "include_dirs": [], "defines": [], "level": "upper",
-                    "synth": "hls", "ports": [], "tasks": {}, "fifos": {}}}}"#,
-        )
-        .expect("parse");
-        let mut state = WorkState::new(graph);
+        let mut state = state_for(fixtures::design("T", &[]), Target::XilinxVitis);
         let device = select_device("u280").expect("u280");
 
         assert!(matches!(
@@ -775,35 +723,17 @@ mod tests {
 
     #[test]
     fn devices_without_exact_bank_tags_reject_memory_inputs_before_solving() {
-        let graph = tapa_ir::TaskGraph::from_json(
-            r#"{"schema_version": 4, "cflags": [], "top": "T", "target": "xilinx-vitis",
-                "tasks": {"T": {"readable_name": "T", "srcs": ["T.cpp"], "include_dirs": [], "defines": [], "level": "upper",
-                    "synth": "hls", "ports": [], "tasks": {}, "fifos": {}}}}"#,
-        )
-        .expect("parse");
-        let interface = MemoryInterface {
-            endpoint: tapa_ir::AxiEndpoint {
-                instance: "Reader_0".to_string(),
-                port: "mem".to_string(),
-                top_port: "mem".to_string(),
-            },
-            bank: MemoryBank::Ddr { index: Some(0) },
-            channel_widths: tapa_ir::AxiChannelWidths {
-                read_address: 80,
-                read_data: 38,
-                write_address: 80,
-                write_data: 39,
-                write_response: 5,
-            },
-            bridge_instance: None,
-        };
+        let state = state_for(fixtures::design("T", &[]), Target::XilinxVitis);
+        let mut interface = fixtures::mmap_interface();
+        interface.endpoint.port = "mem".into();
+        interface.bank = MemoryBank::Ddr { index: Some(0) };
 
         for (part, modeled) in [
             ("xcu250-figd2104-2L-e", "DDR[0]"),
             ("xcu280-fsvh2892-2L-e", "DDR[0]"),
             ("xcvc1902-vsva2197-2MP-e-S", "DDR"),
         ] {
-            let mut state = WorkState::new(graph.clone());
+            let mut state = state.clone();
             state.flow.part_num = Some(part.to_string());
             // Exact bank locations are only valid for the platform the table
             // was measured on, so the platform check runs first.
@@ -851,78 +781,40 @@ mod tests {
         }
     }
 
+    fn noc_plan<const N: usize>(
+        size: u64,
+        calls: impl IntoIterator<Item = fixtures::ReaderCall<N>>,
+    ) -> FloorplanResult {
+        let area = Area {
+            lut: size,
+            ff: size,
+            ..Area::default()
+        };
+        let (graph, memory) = fixtures::readers(area, calls);
+        let mut state = state_for(graph, Target::XilinxVitis);
+        state.flow.part_num = Some("xcvc1902-vsva2197-2MP-e-S".into());
+        state.flow.platform = Some("xilinx_vck190_base_202410_1".into());
+        solve(
+            &state,
+            &PlanInputs {
+                memory,
+                ..PlanInputs::default()
+            },
+        )
+    }
+
     /// VCK190's `DDR` and `LPDDR` enter the NoC beside each task, so a plan
     /// gives their ports no terminal and no fabric route: the readers place
     /// for their own area alone, and nothing is pipelined.
     #[test]
     fn vck190_noc_memory_needs_no_terminal_or_route() {
-        let reader = |name: &str| {
-            serde_json::json!({
-                "readable_name": name, "srcs": [format!("{name}.cpp")], "include_dirs": [],
-                "defines": [], "level": "lower", "synth": "hls",
-                "ports": [{"cat": "mmap", "name": "data", "type": "int*", "width": 32}],
-                "self_area": {"lut": 150_000, "ff": 150_000}
-            })
-        };
-        let graph = tapa_ir::TaskGraph::from_json(
-            &serde_json::json!({
-                "schema_version": 4, "cflags": [], "top": "Top", "target": "xilinx-vitis",
-                "tasks": {
-                    "Top": {
-                        "readable_name": "Top", "srcs": ["Top.cpp"], "include_dirs": [],
-                        "defines": [], "level": "upper", "synth": "hls",
-                        "ports": [
-                            {"cat": "mmap", "name": "a", "type": "int*", "width": 32},
-                            {"cat": "mmap", "name": "b", "type": "int*", "width": 32}
-                        ],
-                        "tasks": {
-                            "A": [{"args": {"data": {"arg": "a", "cat": "mmap"}}, "step": 0}],
-                            "B": [{"args": {"data": {"arg": "b", "cat": "mmap"}}, "step": 0}]
-                        },
-                        "fifos": {}
-                    },
-                    "A": reader("A"),
-                    "B": reader("B")
-                }
-            })
-            .to_string(),
-        )
-        .expect("parse");
-        let interface = |instance: &str, top_port: &str, tag: &str| MemoryInterface {
-            endpoint: tapa_ir::AxiEndpoint {
-                instance: instance.to_string(),
-                port: "data".to_string(),
-                top_port: top_port.to_string(),
-            },
-            bank: tag.parse().expect("memory tag"),
-            channel_widths: tapa_ir::AxiChannelWidths {
-                read_address: 80,
-                read_data: 38,
-                write_address: 80,
-                write_data: 39,
-                write_response: 5,
-            },
-            bridge_instance: None,
-        };
-        let mut state = WorkState::new(graph);
-        state.flow.part_num = Some("xcvc1902-vsva2197-2MP-e-S".to_string());
-        state.flow.platform = Some("xilinx_vck190_base_202410_1".to_string());
-
-        let result = match plan_with_inputs(
-            &state,
-            &PlanOptions::default(),
-            &PlanInputs {
-                memory: vec![interface("A_0", "a", "DDR"), interface("B_0", "b", "LPDDR")],
-                control: None,
-                projection: None,
-            },
-        ) {
-            Ok(result) => result,
-            Err(PlanError::Ilp(IlpError::Solver(SolverError::Spawn { .. }))) => {
-                crate::solver::missing_cbc()
-            }
-            Err(other) => panic!("plan failed: {other}"),
-        };
+        let result = noc_plan(
+            150_000,
+            [
+                ("A", [("data", "a".into(), "DDR")]),
+                ("B", [("data", "b".into(), "LPDDR")]),
+            ],
+        );
         assert!(result.routes.is_empty(), "{:?}", result.routes);
         assert_eq!(
             result.regions.keys().collect::<Vec<_>>(),
@@ -942,78 +834,18 @@ mod tests {
     /// there and the NoC compiler takes two NMUs from another slot.
     #[test]
     fn vck190_places_no_more_noc_ports_in_a_slot_than_it_has_nmus() {
-        const READERS: usize = 5;
-        let port = |name: &str| serde_json::json!({"cat": "mmap", "name": name, "type": "int*", "width": 32});
-        let top_ports: Vec<_> = (0..2 * READERS).map(|i| port(&format!("p{i}"))).collect();
-        let instances: Vec<_> = (0..READERS)
-            .map(|i| {
-                serde_json::json!({"args": {
-                    "a": {"arg": format!("p{}", 2 * i), "cat": "mmap"},
-                    "b": {"arg": format!("p{}", 2 * i + 1), "cat": "mmap"}
-                }, "step": 0})
-            })
-            .collect();
-        let graph = tapa_ir::TaskGraph::from_json(
-            &serde_json::json!({
-                "schema_version": 4, "cflags": [], "top": "Top", "target": "xilinx-vitis",
-                "tasks": {
-                    "Top": {
-                        "readable_name": "Top", "srcs": ["Top.cpp"], "include_dirs": [],
-                        "defines": [], "level": "upper", "synth": "hls",
-                        "ports": top_ports, "tasks": {"Reader": instances}, "fifos": {}
-                    },
-                    "Reader": {
-                        "readable_name": "Reader", "srcs": ["Reader.cpp"], "include_dirs": [],
-                        "defines": [], "level": "lower", "synth": "hls",
-                        "ports": [port("a"), port("b")],
-                        "self_area": {"lut": 1000, "ff": 1000}
-                    }
-                }
-            })
-            .to_string(),
-        )
-        .expect("parse");
-        let memory = (0..READERS)
-            .flat_map(|i| {
-                [("a", 2 * i, "DDR"), ("b", 2 * i + 1, "LPDDR")].map(|(child, top, tag)| {
-                    MemoryInterface {
-                        endpoint: tapa_ir::AxiEndpoint {
-                            instance: format!("Reader_{i}"),
-                            port: child.to_string(),
-                            top_port: format!("p{top}"),
-                        },
-                        bank: tag.parse().expect("memory tag"),
-                        channel_widths: tapa_ir::AxiChannelWidths {
-                            read_address: 80,
-                            read_data: 38,
-                            write_address: 80,
-                            write_data: 39,
-                            write_response: 5,
-                        },
-                        bridge_instance: None,
-                    }
-                })
-            })
-            .collect();
-        let mut state = WorkState::new(graph);
-        state.flow.part_num = Some("xcvc1902-vsva2197-2MP-e-S".to_string());
-        state.flow.platform = Some("xilinx_vck190_base_202410_1".to_string());
-
-        let result = match plan_with_inputs(
-            &state,
-            &PlanOptions::default(),
-            &PlanInputs {
-                memory,
-                control: None,
-                projection: None,
-            },
-        ) {
-            Ok(result) => result,
-            Err(PlanError::Ilp(IlpError::Solver(SolverError::Spawn { .. }))) => {
-                crate::solver::missing_cbc()
-            }
-            Err(other) => panic!("plan failed: {other}"),
-        };
+        let result = noc_plan(
+            1_000,
+            (0..5).map(|i| {
+                (
+                    "Reader",
+                    [
+                        ("a", format!("p{}", 2 * i), "DDR"),
+                        ("b", format!("p{}", 2 * i + 1), "LPDDR"),
+                    ],
+                )
+            }),
+        );
         let device = select_device("vck190").expect("vck190");
         for slot in &device.slots {
             let name = tapa_ir::Coor::slot(slot.x, slot.y);
@@ -1033,13 +865,7 @@ mod tests {
 
     #[test]
     fn plan_options_fail_before_solver_or_device_lookup() {
-        let graph = tapa_ir::TaskGraph::from_json(
-            r#"{"schema_version": 4, "cflags": [], "top": "T", "target": "xilinx-hls",
-                "tasks": {"T": {"readable_name": "T", "srcs": ["T.cpp"], "include_dirs": [], "defines": [], "level": "upper",
-                    "synth": "hls", "ports": [], "tasks": {}, "fifos": {}}}}"#,
-        )
-        .expect("parse");
-        let state = WorkState::new(graph);
+        let state = state_for(fixtures::design("T", &[]), Target::XilinxHls);
 
         for options in [
             PlanOptions {
