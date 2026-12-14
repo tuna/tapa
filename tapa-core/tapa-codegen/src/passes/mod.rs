@@ -162,8 +162,7 @@ enum TaskControl {
 }
 
 /// Instrument one upper task in emission order. Distributed control owns
-/// the handshake in place of a per-task FSM. Both consume the completion
-/// signals produced by the child wiring.
+/// the handshake in place of a per-task FSM.
 pub fn instrument_task(
     interfaces: &Interfaces<'_>,
     artifacts: &mut crate::ArtifactManifest,
@@ -220,7 +219,7 @@ pub fn instrument_task(
             wire_prefix: wires.child,
         },
     };
-    let is_done = children::connect(
+    children::connect(
         interfaces,
         name,
         connections,
@@ -237,7 +236,7 @@ pub fn instrument_task(
             plan.instantiate(module)?;
         }
         if let TaskControl::Distributed(plan) = &control {
-            plan.instantiate_global(module, &is_done, &rings);
+            plan.instantiate_global(module, &rings);
         }
         check_names(
             &module.inner.signals,
@@ -246,8 +245,7 @@ pub fn instrument_task(
             DuplicateSignal,
         )?;
     }
-    if let TaskControl::Local { mut fsm, .. } = control {
-        crate::program::apply_global_fsm(&mut fsm, &is_done)?;
+    if let TaskControl::Local { fsm, .. } = control {
         check_names(&fsm.inner.ports, 0, |p| &p.name, DuplicatePort)?;
         check_names(&fsm.inner.signals, 0, |s| &s.name, DuplicateSignal)?;
         artifacts.add_rtl(&fsm.inner.name, fsm.emit()?)?;

@@ -80,10 +80,7 @@ impl FlatProjection {
         let occurrence = self.occurrences.get(occurrence.0)?;
         let source = occurrence.source.as_ref()?;
         let parent = self.source_task(graph, occurrence.parent?)?;
-        parent
-            .tasks
-            .get(&source.0)?
-            .get(usize::try_from(source.1).ok()?)
+        parent.invocation(source).map(|(_, _, call)| call)
     }
 }
 

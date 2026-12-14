@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use crate::clock::ClockPeriod;
 use crate::floorplan::Area;
 use crate::instance::{Arg, TaskInstance};
-use crate::interconnect::InterconnectDefinition;
+use crate::interconnect::{EndpointRef, InterconnectDefinition};
 use crate::port::{array_channel, channel_index, Port};
 use crate::synth_target::SynthTarget;
 
@@ -122,6 +122,14 @@ impl Task {
         self.tasks
             .iter()
             .filter_map(|(name, calls)| (!calls.is_empty()).then_some(name))
+    }
+
+    /// Resolve one child in the same order as [`Self::invocations`].
+    #[must_use]
+    pub fn invocation(&self, endpoint: &EndpointRef) -> Option<Invocation<'_>> {
+        let (child, calls) = self.tasks.get_key_value(&endpoint.0)?;
+        let index = usize::try_from(endpoint.1).ok()?;
+        Some((child, index, calls.get(index)?))
     }
 
     /// Each invocation in graph order, indexed within its child definition.

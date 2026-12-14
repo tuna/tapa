@@ -158,8 +158,12 @@ its wrapper so other specializations still see the original declaration.
 Kernels without an `aie_entry` call `readable_name` directly.
 
 The original task hierarchy remains authoritative. `flow.flatten_hierarchy`
-selects physical RTL lowering without replacing that semantic graph. Generated
-RTL, constraints, reports, and metadata are fixed-name artifacts around the
+selects physical RTL lowering without replacing that semantic graph.
+An invocation is identified by its child definition and its index within
+the parent. A flat leaf retains both its physical endpoint and its original
+invocation. Each controller collects completions from its own joined
+children. The root also waits for output rings to drain. Generated RTL,
+constraints, reports, and metadata are fixed-name artifacts around the
 state file, not additional task-graph schemas.
 
 In `FloorplanResult`, placement regions are inclusive `Coor` rectangles and

@@ -21,7 +21,7 @@ use crate::program;
 use crate::rtl_state::MMapConnection;
 use crate::state::{Interfaces, ModulePorts};
 
-/// Instantiate each child and return the completion signals for the controller.
+/// Wire the child instances and finish the local FSM when present.
 pub fn connect(
     interfaces: &Interfaces<'_>,
     task_name: &str,
@@ -30,7 +30,7 @@ pub fn connect(
     control: &mut TaskControl,
     pipelines: Option<&DirectAxiPipelinePlan>,
     rings: &[tapa_ir::Ring],
-) -> Result<Vec<String>, CodegenError> {
+) -> Result<(), CodegenError> {
     let graph = interfaces.state.data_design();
     let task = &graph.tasks[task_name];
     let ports = interfaces.get(task_name);
@@ -61,12 +61,12 @@ pub fn connect(
                 local = InstanceSignals::for_invocation(&name, instance, wire_prefix);
                 let inst = bind(&local);
                 wiring.wire_local_child(fsm, &inst, source, &interfaces.declarations)?;
+                if !local.is_autorun {
+                    is_done.push(local.is_done_name());
+                }
                 (inst, None)
             }
         };
-        if !inst.sig.is_autorun {
-            is_done.push(inst.sig.is_done_name());
-        }
         if let Some((parent, ports)) = wiring.parent.as_deref_mut().zip(ports) {
             let memory = bindings.remove(name.as_ref()).unwrap_or_default();
             let source = |name: &str| {
@@ -96,6 +96,7 @@ pub fn connect(
             is_done.push(drained.clone());
             wiring.forward(fsm, Port::new(drained, Direction::Input, None));
         }
+        program::apply_global_fsm(fsm, &is_done)?;
         if let Some(parent) = wiring.parent.as_deref_mut() {
             parent.add_instance(
                 tapa_rtl::builder::ModuleInstance::new(&fsm.inner.name, "__tapa_fsm_unit")
@@ -103,7 +104,7 @@ pub fn connect(
             );
         }
     }
-    Ok(is_done)
+    Ok(())
 }
 
 struct Wiring<'a> {

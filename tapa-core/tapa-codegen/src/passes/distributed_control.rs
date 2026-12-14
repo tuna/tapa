@@ -1,6 +1,5 @@
 //! Validation and RTL wiring for floorplanned distributed control.
 
-use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 
 use tapa_ir::floorplan::FloorplanResult;
@@ -28,9 +27,6 @@ use crate::error::CodegenError;
 use crate::instance_signals::{InstanceSignals, CONTROLLER_HANDSHAKE};
 use crate::rtl_state::{MMapConnection, TopologyWithRtl};
 use crate::state::{Interfaces, ModulePorts};
-
-/// Physical leaves that have not yet been matched to a control owner.
-type PhysicalChildren<'a> = BTreeMap<Cow<'a, str>, (&'a str, &'a TaskInstance)>;
 
 #[derive(Debug)]
 struct PayloadField {
@@ -68,7 +64,7 @@ pub struct DistributedControlPlan {
     prefix: String,
     children: BTreeMap<String, ChildControlPlan>,
     scopes: BTreeMap<OccurrenceId, ScopeControlPlan>,
-    root_completion_signals: Option<Vec<String>>,
+    root_completion_signals: Vec<String>,
     flush_cycles: u32,
 }
 
@@ -133,28 +129,30 @@ impl DistributedControlPlan {
             prefix: wires.control.clone(),
             children: BTreeMap::new(),
             scopes: BTreeMap::new(),
-            root_completion_signals: None,
+            root_completion_signals: Vec::new(),
             flush_cycles: 0,
         };
         let graph = interfaces.state.data_design();
         let source = ControlSource::Parent(mmap_connections, interfaces.get(&graph.top));
-        let mut physical: PhysicalChildren<'_> = graph.tasks[&graph.top]
-            .invocations()
-            .map(|(task, index, call)| (call.canonical_name(task, index), (task, call)))
-            .collect();
         if let Some(projection) = &interfaces.state.flat_projection {
-            plan.retain_scopes(interfaces, projection, &mut physical, source, &wires.child)?;
-        }
-        for (instance, (definition, invocation)) in physical {
-            let child = build_child_plan(
-                interfaces,
-                definition,
-                &instance,
-                invocation,
-                source,
-                &wires.child,
-            )?;
-            plan.children.insert(instance.into_owned(), child);
+            plan.retain_scopes(interfaces, projection, source, &wires.child)?;
+        } else {
+            for (definition, index, invocation) in graph.tasks[&graph.top].invocations() {
+                let instance = invocation.canonical_name(definition, index);
+                let child = build_child_plan(
+                    interfaces,
+                    definition,
+                    &instance,
+                    invocation,
+                    source,
+                    &wires.child,
+                )?;
+                if !child.signals.is_autorun {
+                    plan.root_completion_signals
+                        .push(child.signals.is_done_name());
+                }
+                plan.children.insert(instance.into_owned(), child);
+            }
         }
         Ok(plan)
     }
@@ -164,13 +162,12 @@ impl DistributedControlPlan {
         &mut self,
         interfaces: &Interfaces<'_>,
         projection: &FlatProjection,
-        physical: &mut PhysicalChildren<'_>,
         root_source: ControlSource<'_>,
         wire_prefix: &str,
     ) -> Result<(), CodegenError> {
         let state = interfaces.state;
         validate_scope_inventory(state, projection)?;
-        let mut root = Vec::new();
+        let top = &projection.flat.tasks[&projection.flat.top];
         for (index, occurrence) in projection.occurrences.iter().enumerate().skip(1) {
             let id = OccurrenceId(index);
             let invocation = projection
@@ -181,31 +178,21 @@ impl DistributedControlPlan {
             let parent = occurrence.parent.expect("non-root occurrence has an owner");
             let owner = (parent != OccurrenceId(0)).then_some(parent);
             let instance = &occurrence.global_name;
-            let is_scope = occurrence.flat_endpoint.is_none();
-            if is_scope {
-                if physical.contains_key(instance.as_str()) {
-                    return Err(invalid_floorplan(format!(
-                        "upper scope `{instance}` collides with a physical child"
-                    )));
-                }
-            } else {
-                let (definition, flat_invocation) =
-                    physical.remove(instance.as_str()).ok_or_else(|| {
+            if let Some(endpoint) = &occurrence.flat_endpoint {
+                let (name, _, flat) = top
+                    .invocation(endpoint)
+                    .filter(|&(task, index, call)| call.canonical_name(task, index) == *instance)
+                    .ok_or_else(|| {
                         invalid_floorplan(format!(
                             "projected leaf `{instance}` has no control plan"
                         ))
                     })?;
-                validate_scalar_arguments(
-                    state.design.tasks.get(definition),
-                    definition,
-                    instance,
-                    flat_invocation,
-                )?;
+                validate_scalar_arguments(&state.design, name, instance, flat)?;
             }
             // Projection order is parent first. The owner supplies both the
             // forwarding registers and the controller that waits for this child.
             let (source, completions) = match owner {
-                None => (root_source, &mut root),
+                None => (root_source, &mut self.root_completion_signals),
                 Some(id) => {
                     let scope = self.scopes.get_mut(&id).ok_or_else(|| {
                         invalid_floorplan(format!(
@@ -235,7 +222,7 @@ impl DistributedControlPlan {
                 completions.push(child.signals.is_done_name());
             }
             child.owner = owner;
-            if is_scope {
+            if occurrence.flat_endpoint.is_none() {
                 self.scopes.insert(
                     id,
                     ScopeControlPlan {
@@ -247,7 +234,6 @@ impl DistributedControlPlan {
                 self.children.insert(instance.clone(), child);
             }
         }
-        self.root_completion_signals = Some(root);
         Ok(())
     }
 
@@ -366,12 +352,7 @@ impl DistributedControlPlan {
         reset_n
     }
 
-    pub(super) fn instantiate_global(
-        &self,
-        module: &mut MutableModule,
-        completion_signals: &[String],
-        rings: &[tapa_ir::Ring],
-    ) {
+    pub(super) fn instantiate_global(&self, module: &mut MutableModule, rings: &[tapa_ir::Ring]) {
         for scope in self.scopes.values() {
             self.instantiate(module, &scope.child, Reg);
             self.instantiate_controller(
@@ -381,11 +362,7 @@ impl DistributedControlPlan {
                 &[],
             );
         }
-        let root = self
-            .root_completion_signals
-            .as_deref()
-            .unwrap_or(completion_signals);
-        self.instantiate_controller(module, None, root, rings);
+        self.instantiate_controller(module, None, &self.root_completion_signals, rings);
     }
 
     /// The root and retained scopes use the same controller. Only the
@@ -673,12 +650,12 @@ fn checked_control_route<'a>(
 }
 
 fn validate_scalar_arguments(
-    child: Option<&tapa_ir::Task>,
+    graph: &tapa_ir::Design,
     child_name: &str,
     instance: &str,
     invocation: &TaskInstance,
 ) -> Result<(), CodegenError> {
-    if let Some(child) = child {
+    if let Some(child) = graph.tasks.get(child_name) {
         for port in child.ports.iter().filter(|port| port.cat.is_scalar()) {
             if invocation
                 .args
@@ -703,8 +680,7 @@ fn build_child_plan(
     source: ControlSource<'_>,
     wire_prefix: &str,
 ) -> Result<ChildControlPlan, CodegenError> {
-    let child = interfaces.state.design.tasks.get(child_name);
-    validate_scalar_arguments(child, child_name, instance, invocation)?;
+    validate_scalar_arguments(&interfaces.state.design, child_name, instance, invocation)?;
     let ports = interfaces.get(child_name);
     let signals = InstanceSignals::for_invocation(instance, invocation, wire_prefix);
     let mut next_lsb: u32 = if signals.is_autorun { 1 } else { 2 };
