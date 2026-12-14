@@ -314,7 +314,18 @@ fn validate_body_regions(
     regions: &[Slot],
     describe: impl Fn() -> String,
 ) -> Result<(), CodegenError> {
-    if let Some(&region) = regions.iter().find(|region| !path.contains(region)) {
+    // The planner lists registers in path order, including repeated
+    // slots. Saved plans require membership only, so index the whole
+    // path if the remaining registers are out of order.
+    let mut pending = regions.iter().peekable();
+    for slot in path {
+        while pending.next_if_eq(&slot).is_some() {}
+        if pending.peek().is_none() {
+            return Ok(());
+        }
+    }
+    let slots: HashSet<_> = path.iter().collect();
+    if let Some(&region) = pending.find(|region| !slots.contains(region)) {
         return Err(invalid_floorplan(format!(
             "{} Body region `{}` is not on its route",
             describe(),
