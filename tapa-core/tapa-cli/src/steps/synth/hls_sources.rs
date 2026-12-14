@@ -8,13 +8,13 @@
 //! utilization pass. The tree's ownership manifest additionally provides
 //! the complete freshness set, including mirrored headers.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 use camino::Utf8PathBuf;
-use tapa_ir::{Design, TaskLevel};
+use tapa_ir::{Design, Task, TaskLevel};
 
 use crate::error::{CliError, Result};
 
@@ -27,24 +27,20 @@ const RESERVED_PORT_NAMES: &[&str] = &[
 pub(super) const TREE_MANIFEST_NAME: &str = ".tapa-tree-manifest";
 pub(super) const TREE_MANIFEST_HEADER: &str = "tapa-tree-ownership-v1\n";
 
-/// Every task's rewritten sources, resolved absolute against the work
-/// dir's `rewritten/` tree. Built once by [`stage_hls_sources`] before
-/// any HLS job runs, so missing source or ownership metadata fails the
-/// whole step up front instead of one parallel worker deep into synthesis.
+/// The tree and dependencies validated before launching any HLS job.
+/// The task itself owns the ordered list of translation units.
 #[derive(Debug)]
 pub struct TaskSources {
-    srcs: BTreeMap<String, Vec<Utf8PathBuf>>,
+    pub(super) tree: PathBuf,
     freshness_deps: Vec<Utf8PathBuf>,
 }
 
 impl TaskSources {
-    /// All resolved HLS translation units of `task_name`, non-empty for
-    /// any task that passed staging.
-    pub fn srcs(&self, task_name: &str) -> &[Utf8PathBuf] {
-        match self.srcs.get(task_name) {
-            Some(srcs) => srcs,
-            None => &[],
-        }
+    pub fn srcs(&self, task: &Task) -> Vec<Utf8PathBuf> {
+        task.srcs
+            .iter()
+            .map(|src| crate::util::utf8(self.tree.join(src)))
+            .collect()
     }
 
     /// Read every owned file and the manifest at cache-check time. A
@@ -77,7 +73,6 @@ pub fn stage_hls_sources(work_dir: &Path, design: &Design) -> Result<TaskSources
     check_reserved_port_names(design)?;
     let tree = work_dir.join(crate::tapacc::REWRITTEN_DIR);
     let (owned, freshness_deps) = stage_freshness_deps(&tree)?;
-    let mut staged = BTreeMap::new();
     for (task_name, task) in &design.tasks {
         if task.srcs.is_empty() {
             return Err(CliError::Codegen(format!(
@@ -109,7 +104,6 @@ pub fn stage_hls_sources(work_dir: &Path, design: &Design) -> Result<TaskSources
                 )));
             }
         }
-        let mut resolved = Vec::with_capacity(task.srcs.len());
         for src in &task.srcs {
             if !is_tree_relative(src) {
                 return Err(CliError::Codegen(format!(
@@ -124,17 +118,14 @@ pub fn stage_hls_sources(work_dir: &Path, design: &Design) -> Result<TaskSources
                      to rebuild the rewritten tree",
                 )));
             }
-            let path = tree.join(src);
-            if !path.is_file() {
+            if !tree.join(src).is_file() {
                 return Err(CliError::Codegen(format!(
                     "task `{task_name}` src `{src}` does not exist under {}; \
                      re-run `tapa analyze` to rebuild the rewritten tree",
                     tree.display(),
                 )));
             }
-            resolved.push(crate::util::utf8(path));
         }
-        staged.insert(task_name.clone(), resolved);
     }
     for key in &owned {
         if !tree.join(key).is_file() {
@@ -145,7 +136,7 @@ pub fn stage_hls_sources(work_dir: &Path, design: &Design) -> Result<TaskSources
         }
     }
     Ok(TaskSources {
-        srcs: staged,
+        tree,
         freshness_deps,
     })
 }
@@ -236,7 +227,6 @@ mod tests {
     use std::fs;
 
     use tapa_ir::port::ArgCategory;
-    use tapa_ir::Task;
 
     use crate::steps::synth::fixtures;
 
@@ -281,7 +271,7 @@ mod tests {
         let d = design(&[("Add", task(&["Add.cpp"]))]);
         let sources = stage_hls_sources(dir.path(), &d).expect("stage");
         assert_eq!(
-            sources.srcs("Add"),
+            sources.srcs(&d.tasks["Add"]),
             [crate::util::utf8(
                 dir.path()
                     .join(crate::tapacc::REWRITTEN_DIR)
@@ -377,7 +367,7 @@ mod tests {
         let d = design(&[("Add", task(&["Add.cpp"]))]);
         let sources = stage_hls_sources(dir.path(), &d).expect("stage");
         assert_eq!(
-            sources.srcs("Add"),
+            sources.srcs(&d.tasks["Add"]),
             [crate::util::utf8(tree.join("Add.cpp"))]
         );
         assert_eq!(

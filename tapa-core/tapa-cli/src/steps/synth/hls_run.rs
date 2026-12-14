@@ -7,12 +7,14 @@ use std::fs;
 use std::path::Path;
 
 use tapa_ir::{ClockPeriod, Design, SynthTarget, Task};
-use tapa_xilinx::{run_hls_with_retry, HlsJob, HlsOutput, ToolRunner};
+use tapa_xilinx::{run_hls_with_retry, DeviceInfo, HlsJob, HlsOutput, ToolRunner};
 
 use crate::error::{CliError, Result};
 use crate::steps::synth::hls_sources::{optional_mtime, TaskSources};
+use crate::tapacc::cflags::{get_remote_hls_cflags, get_tapacc_cflags};
+use crate::tapacc::discover::{find_resource, Resource};
 
-use super::resolve_worker_count;
+use super::{resolve_worker_count, SynthArgs};
 
 /// Up to 3 attempts total. Vitis HLS occasionally fails with a
 /// transient `Pre-synthesis failed.` diagnostic that re-runs clean,
@@ -37,7 +39,7 @@ impl TaskHlsLayout {
 
 /// Mutually exclusive ways to obtain task RTL.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum HlsReuse {
+enum HlsReuse {
     Never,
     IfFresh,
     Required,
@@ -46,21 +48,47 @@ pub enum HlsReuse {
 
 #[derive(Debug, Clone)]
 pub struct HlsRunOptions {
-    pub part_num: String,
-    pub clock_period: ClockPeriod,
-    pub other_configs: String,
-    /// Shared cflags tail (vendor/tapa includes + target defines,
-    /// closing with `-I<tapa-extra-runtime-include>`). Per-task user
-    /// and manifest flags are prepended by [`task_cflags`].
-    pub cflags: Vec<String>,
-    pub reuse: HlsReuse,
-    /// Number of HLS runs executed in parallel. `None` or 1 → serial.
-    pub jobs: Option<u32>,
-    /// When `--keep-hls-work-dir` is set,
-    /// `run_hls` stages under `<work_dir>/hls/<task>/project` (kept
-    /// on disk) instead of a tempdir so the Vitis project + logs
-    /// survive after a failure.
-    pub keep_work_dir: bool,
+    pub(super) part_num: String,
+    clock_period: ClockPeriod,
+    other_configs: String,
+    cflags: Vec<String>,
+    reuse: HlsReuse,
+    jobs: Option<u32>,
+    keep_work_dir: bool,
+}
+
+impl HlsRunOptions {
+    pub(super) fn new(args: &SynthArgs, device: DeviceInfo, remote: bool) -> Self {
+        // Remote tools supply their own vendor headers via settings64.sh.
+        let mut cflags = if remote {
+            get_remote_hls_cflags()
+        } else {
+            get_tapacc_cflags()
+        };
+        cflags.push("-DTAPA_TARGET_DEVICE_".to_string());
+        cflags.push("-DTAPA_TARGET_XILINX_HLS_".to_string());
+        // Vitis HLS requires -I for gflags. Keep this last (see task_cflags).
+        if let Ok(path) = find_resource(Resource::TapaExtraRuntimeInclude) {
+            cflags.push(format!("-I{}", path.display()));
+        }
+        Self {
+            part_num: device.part_num,
+            clock_period: device.clock_period,
+            other_configs: args.other_hls_configs.clone(),
+            cflags,
+            reuse: if args.hls_fixtures {
+                HlsReuse::Fixtures
+            } else if args.require_hls_cache {
+                HlsReuse::Required
+            } else if args.skip_hls_based_on_mtime {
+                HlsReuse::IfFresh
+            } else {
+                HlsReuse::Never
+            },
+            jobs: args.jobs,
+            keep_work_dir: args.keep_hls_work_dir,
+        }
+    }
 }
 
 /// Run HLS for every task that targets HLS — **all** tasks
@@ -82,16 +110,12 @@ pub fn run_hls_for_tasks(
         }
         let layout = TaskHlsLayout::new(work_dir, task_name);
 
-        // Non-empty for every task: `stage_hls_sources` rejects empty
-        // manifests before any job is planned.
-        let srcs = sources.srcs(task_name);
-
         let job = HlsJob::builder()
             .task_name(task_name.clone())
-            .srcs(srcs.to_vec())
+            .srcs(sources.srcs(task))
             .cflags(task_cflags(
                 &design.cflags,
-                &work_dir.join(crate::tapacc::REWRITTEN_DIR),
+                &sources.tree,
                 task,
                 &options.cflags,
             ))

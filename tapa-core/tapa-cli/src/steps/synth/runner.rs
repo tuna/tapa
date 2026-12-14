@@ -3,8 +3,7 @@
 //! The AIE-only branch returns after its graph build and optional report
 //! refresh. Otherwise this threads device resolution → state persistence →
 //! manifest staging → HLS runs → RTL codegen → final state persistence. Also
-//! owns the unsupported-flag gating and the HLS cflag construction; the
-//! recursive Verilog-file walker feeding codegen lives in `hls_run`.
+//! owns target and flag validation. Job planning lives in `hls_run`.
 
 use tapa_ir::{ClockPeriod, Graph, Task, WorkState};
 use tapa_xilinx::{CsynthReport, DeviceInfo, ToolRunner};
@@ -12,11 +11,9 @@ use tapa_xilinx::{CsynthReport, DeviceInfo, ToolRunner};
 use crate::context::CliContext;
 use crate::error::{CliError, Result};
 use crate::state::work as work_io;
-use crate::tapacc::cflags::{get_remote_hls_cflags, get_tapacc_cflags};
-use crate::tapacc::discover::{find_resource, Resource};
 
 use super::device_resolve::resolve_device_info;
-use super::hls_run::{run_hls_for_tasks, HlsReuse, HlsRunOptions};
+use super::hls_run::{run_hls_for_tasks, HlsRunOptions};
 use super::hls_sources::stage_hls_sources;
 use super::post_synth_util::emit_post_synth_util;
 use super::report::{build_aie_section, write_top_report, AieSection};
@@ -171,23 +168,7 @@ fn build_pl(
 ) -> Result<Graph> {
     let sources = stage_hls_sources(&ctx.work_dir, &pl_graph)?;
 
-    let opts = HlsRunOptions {
-        part_num: device.part_num,
-        clock_period: device.clock_period,
-        other_configs: args.other_hls_configs.clone(),
-        cflags: build_hls_cflags(ctx.remote_config.is_some()),
-        reuse: if args.hls_fixtures {
-            HlsReuse::Fixtures
-        } else if args.require_hls_cache {
-            HlsReuse::Required
-        } else if args.skip_hls_based_on_mtime {
-            HlsReuse::IfFresh
-        } else {
-            HlsReuse::Never
-        },
-        jobs: args.jobs,
-        keep_work_dir: args.keep_hls_work_dir,
-    };
+    let opts = HlsRunOptions::new(args, device, ctx.remote_config.is_some());
     let hls_results = run_hls_for_tasks(runner, &ctx.work_dir, &pl_graph, &sources, &opts)?;
 
     let mut hdl_inputs: TaskHdlInputs = TaskHdlInputs::new();
@@ -306,44 +287,6 @@ fn apply_hls_metrics(task_name: &str, task: &mut Task, report: &CsynthReport) ->
     // synthesis or derived recursively from `self_area`.
     task.total_area = None;
     Ok(())
-}
-
-/// Build the shared HLS cflags TAIL: vendor/tapa include resolution
-/// (`get_tapacc_cflags()`, so `-isystem <tapa-lib>` etc. are forwarded
-/// into HLS) followed by the `-DTAPA_TARGET_*` defines and a
-/// `-I <tapa-extra-runtime-include>` entry when the resource can be
-/// resolved ("WORKAROUND: Vitis HLS requires -I or gflags cannot be
-/// found..." branch).
-///
-/// The user's graph cflags and the per-task manifest flags are
-/// prepended by [`task_cflags`](super::hls_run) — which also means the
-/// `-I <tapa-extra-runtime-include>` workaround flag must stay the
-/// LAST element this returns: Vitis 2025.2's unified (vitis-run) flow
-/// glues any `-cflags` token ending in the exact string `include` to
-/// the token after it (clang `-include <file>` argument-merging
-/// semantics), destroying both. The directory name ends in `include`
-/// by construction, so nothing load-bearing may follow it.
-fn build_hls_cflags(remote: bool) -> Vec<String> {
-    let mut flags: Vec<String> = Vec::new();
-    // Remote HLS substitutes `get_tapacc_cflags()` (local
-    // vendor/stdlib paths) with `get_remote_hls_cflags()` when
-    // `~/.taparc` is active — the
-    // remote host ships its own vendor headers via `settings64.sh`,
-    // and a host-specific macOS `__assert_rtn` remap is added so
-    // macOS → Linux remote synth does not mis-expand assert() into
-    // `__assert_rtn(func,file,line,expr)`.
-    if remote {
-        flags.extend(get_remote_hls_cflags());
-    } else {
-        flags.extend(get_tapacc_cflags());
-    }
-    flags.push("-DTAPA_TARGET_DEVICE_".to_string());
-    flags.push("-DTAPA_TARGET_XILINX_HLS_".to_string());
-    // Vitis HLS requires `-I` (not `-isystem`) to locate gflags during build.
-    if let Ok(p) = find_resource(Resource::TapaExtraRuntimeInclude) {
-        flags.push(format!("-I{}", p.display()));
-    }
-    flags
 }
 
 #[cfg(test)]
