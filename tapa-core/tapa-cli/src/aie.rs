@@ -18,6 +18,9 @@ use tapa_xilinx::tools::aie::{AieCompileJob, AieDevice};
 use crate::error::{CliError, Result};
 use crate::tapacc::discover::{find_resource, Resource};
 
+/// Only a marked AI Engine simulation directory may be rebuilt in place.
+pub const BUILD_MARKER: &str = ".tapa-aie-sim-build";
+
 /// How a PL-less top's frames reach the host on `platform` (see
 /// [`TopFrames`]): through rings where only TAPA's PL controller drives the
 /// graph, else by GMIO.
@@ -136,6 +139,34 @@ fn indexed_ports(ports: &[tapa_ir::Port]) -> Result<Vec<(u32, &tapa_ir::Port)>> 
     Ok(args)
 }
 
+fn write_graph_files(
+    dir: &Utf8Path,
+    files: BTreeMap<String, String>,
+    simulator: bool,
+) -> Result<()> {
+    if dir.exists() {
+        fs::remove_dir_all(dir)?;
+    }
+    // Any failed source write already leaves a partial simulator package.
+    // Mark it first so the next build can replace it.
+    if simulator {
+        fs::create_dir_all(dir)?;
+        fs::File::create_new(dir.join(BUILD_MARKER)).inspect_err(|_| {
+            // Avoid stranding an empty, unmarked directory.
+            let _ = fs::remove_dir(dir);
+        })?;
+    }
+    for (name, text) in files {
+        let path = dir.join(name);
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        fs::write(path, text)?;
+    }
+    fs::create_dir_all(dir.join("data"))?;
+    Ok(())
+}
+
 /// Render the graph with the same settings the compiler will use and
 /// populate its include paths and definitions. Return the parameter
 /// bindings for a simulator entry point.
@@ -147,7 +178,6 @@ pub fn prepare(
     job: &mut AieCompileJob,
     sim: Option<SimMain>,
 ) -> Result<Vec<ScalarArg>> {
-    let dir = &job.graph_dir;
     let tree = crate::util::utf8(work_dir.join(crate::tapacc::REWRITTEN_DIR));
     let options = GraphOptions {
         sources: kernel_sources(&tree, graph, partition)?,
@@ -161,17 +191,7 @@ pub fn prepare(
         sim,
     };
     let sources = render_graph(partition, &options)?;
-    if dir.exists() {
-        fs::remove_dir_all(dir)?;
-    }
-    for (name, text) in sources.files {
-        let path = dir.join(name);
-        if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent)?;
-        }
-        fs::write(path, text)?;
-    }
-    fs::create_dir_all(dir.join("data"))?;
+    write_graph_files(&job.graph_dir, sources.files, options.sim.is_some())?;
 
     // Kernels compile the rewritten tree with the AI Engine target of
     // `tapa.h`; the user's include paths and definitions carry over.
@@ -383,6 +403,21 @@ pub fn arguments_json(graph: &Graph, partition: &AiePartition) -> Result<String>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn partial_graph_writes_mark_only_simulator_builds() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = crate::util::utf8(root.path().join("graph"));
+        for simulator in [true, false] {
+            let files = BTreeMap::from([
+                ("graph.cpp".into(), String::new()),
+                ("graph.cpp/conflict".into(), String::new()),
+            ]);
+            write_graph_files(&dir, files, simulator).expect_err("file blocks directory");
+            assert!(dir.join("graph.cpp").is_file());
+            assert_eq!(dir.join(BUILD_MARKER).is_file(), simulator);
+        }
+    }
 
     #[test]
     fn channel_counts_reach_the_last_index_without_expanding_names_or_wrapping() {

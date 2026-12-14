@@ -15,7 +15,7 @@ use tapa_ir::{AiePartition, ClockPeriod, Graph};
 use tapa_xilinx::tools::aie::graph::SimMain;
 use tapa_xilinx::tools::aie::{AieCompileJob, AieDevice, AieTarget};
 
-use crate::aie::{device, host_streams, kernel_args, prepare};
+use crate::aie::{device, host_streams, kernel_args, prepare, BUILD_MARKER};
 use crate::context::CliContext;
 use crate::error::{CliError, Result};
 use crate::steps::synth::platform_info;
@@ -28,10 +28,6 @@ pub enum AieSim {
     /// The cycle-approximate `aiesimulator`, which needs the AIE licence.
     Aiesim,
 }
-
-/// Written as a build starts, so that a build that failed partway, which has
-/// already replaced whatever was there, can be rerun into the same path.
-const BUILD_MARKER: &str = ".tapa-aie-sim-build";
 
 /// Cycles a graph that never returns runs before the host ends it.
 const RUN_FOREVER_CYCLES: u64 = 100_000;
@@ -80,7 +76,6 @@ pub fn package(
             cycles: RUN_FOREVER_CYCLES,
         }),
     )?;
-    std::fs::write(output.join(BUILD_MARKER), b"")?;
     ctx.with_tool_runner(|runner| -> Result<()> {
         Ok(tapa_xilinx::tools::aie::compile(runner, &job)?)
     })?;
