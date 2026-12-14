@@ -388,6 +388,22 @@ struct Arguments<'a> {
     outputs: Vec<StreamArg<'a>>,
 }
 
+impl Arguments<'_> {
+    /// Enable global and kernel-done interrupts, program every argument,
+    /// then assert `ap_start`. AXI-Lite takes one little-endian word at a time.
+    fn control_words(&self) -> impl Iterator<Item = (u32, u32)> + '_ {
+        let addresses = self.mmaps.iter().flat_map(|arg| {
+            let words = [arg.base_addr as u32, (arg.base_addr >> 32) as u32];
+            arg.registers.clone().step_by(4).zip(words)
+        });
+        [(4, 1), (8, 1)]
+            .into_iter()
+            .chain(addresses)
+            .chain(self.scalars.iter().flat_map(ScalarArg::words))
+            .chain([(0, 1)])
+    }
+}
+
 fn classify_args<'a>(
     spec: &'a KernelSpec,
     scalar_values: &HashMap<u32, Vec<u8>>,

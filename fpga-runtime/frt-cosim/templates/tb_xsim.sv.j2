@@ -208,18 +208,9 @@ initial begin
   ap_start = 1'b0;
 {% else %}
   repeat (10) @(posedge ap_clk);
-  ctrl_write({{ control_addr_width }}'h04, 32'h0000_0001);
-  ctrl_write({{ control_addr_width }}'h08, 32'h0000_0001);
-{% for arg in args.mmaps %}
-  ctrl_write({{ control_addr_width }}'h{{ "{:02x}"|format(arg.registers.start()) }}, 32'h{{ "{:08x}"|format(arg.base_addr bitand 0xffffffff) }});
-  ctrl_write({{ control_addr_width }}'h{{ "{:02x}"|format(arg.registers.end()) }}, 32'h{{ "{:08x}"|format((arg.base_addr >> 32) bitand 0xffffffff) }});
-{% endfor %}
-{% for arg in args.scalars %}
-{% for (offset, value) in arg.words() %}
+{% for (offset, value) in args.control_words() %}
   ctrl_write({{ control_addr_width }}'h{{ "{:02x}"|format(offset) }}, 32'h{{ "{:08x}"|format(value) }});
 {% endfor %}
-{% endfor %}
-  ctrl_write({{ control_addr_width }}'h00, 32'h0000_0001);
 {% if control %}
   begin : control
     byte unsigned request[12];

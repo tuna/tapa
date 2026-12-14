@@ -261,11 +261,7 @@ mod tests {
         assert_eq!(dut.control_width, Some(6));
     }
 
-    /// The testbench programs a 64-bit mmap base address as two 32-bit
-    /// control writes, so the template has to split it with a mask and a
-    /// shift. Askama spells bitwise AND `bitand`; getting that expression
-    /// wrong still renders, and the damage only shows up as a DUT reading
-    /// the wrong address under xsim.
+    /// A 64-bit mmap address occupies two consecutive AXI-Lite words.
     #[test]
     fn splits_mmap_base_address_into_low_and_high_words() {
         let spec = KernelSpec {
@@ -300,11 +296,11 @@ mod tests {
         .expect("render testbench");
 
         assert!(
-            tb.contains("32'h12345678"),
+            tb.contains("ctrl_write(8'h10, 32'h12345678)"),
             "low word of the base address missing: {tb}"
         );
         assert!(
-            tb.contains("32'hdeadbeef"),
+            tb.contains("ctrl_write(8'h14, 32'hdeadbeef)"),
             "high word of the base address missing: {tb}"
         );
     }

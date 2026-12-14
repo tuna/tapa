@@ -461,18 +461,9 @@ int main(int argc, char** argv) {
   dut->ap_start = 1;
   service_streams();
 {% else %}
-  ctrl_write(0x04, 1);
-  ctrl_write(0x08, 1);
-{% for arg in args.mmaps %}
-  ctrl_write(0x{{ "{:02x}"|format(arg.registers.start()) }}, (uint32_t)(0x{{ "{:016x}"|format(arg.base_addr) }}ULL));
-  ctrl_write(0x{{ "{:02x}"|format(arg.registers.end()) }}, (uint32_t)(0x{{ "{:016x}"|format(arg.base_addr) }}ULL >> 32));
-{% endfor %}
-{% for arg in args.scalars %}
-{% for (offset, value) in arg.words() %}
+{% for (offset, value) in args.control_words() %}
   ctrl_write(0x{{ "{:02x}"|format(offset) }}, 0x{{ "{:08x}"|format(value) }});
 {% endfor %}
-{% endfor %}
-  ctrl_write(0x00, 1);
   running = true;
 {% endif %}
   std::fprintf(stderr, "Kernel started, running simulation...\n");
