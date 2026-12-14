@@ -132,24 +132,41 @@ impl Step {
         })
     }
 
-    /// Dispatch a single step's side-effecting body. Called only
-    /// after the whole chain has been parsed and validated.
+    /// Dispatch a single step after argument validation.
     pub fn run(self, ctx: &mut CliContext) -> Result<()> {
-        match self {
-            Self::Link(step) => link::run(&step.args, ctx),
-            Self::Analyze(step) => analyze::run(&step.args, ctx).map(drop),
-            Self::Synth(step) => synth::run(&step.args, ctx, work::load(&ctx.work_dir)?).map(drop),
-            Self::Floorplan(step) => floorplan::run(&step.args, ctx),
-            Self::Pack(step) => pack::run(&step.args, ctx),
-            Self::Compile(step) => meta::run_compile_composite(&step.args, ctx),
-            Self::Gpp(args) => gcc::run(&args, ctx),
-            Self::Version(step) => version::run(&step.args, ctx),
-            Self::Update(step) => update::run_update(&step.args, ctx),
-            Self::UpdateCheck(_) => {
-                update::run_update_check();
-                Ok(())
+        Self::run_chain([self], ctx)
+    }
+
+    /// Hand the just-published snapshot to the next compiler step. Taking
+    /// it on every iteration prevents reuse across unrelated commands.
+    pub fn run_chain(steps: impl IntoIterator<Item = Self>, ctx: &CliContext) -> Result<()> {
+        let mut published = None;
+        for step in steps {
+            let previous = published
+                .take()
+                .filter(|_| matches!(step, Self::Synth(_) | Self::Floorplan(_) | Self::Pack(_)));
+            match step {
+                Self::Link(step) => link::run(&step.args, ctx)?,
+                Self::Analyze(step) => published = Some(analyze::run(&step.args, ctx)?),
+                Self::Synth(step) => {
+                    let state = work::resume(&ctx.work_dir, previous)?;
+                    published = Some(synth::run(&step.args, ctx, state)?);
+                }
+                Self::Floorplan(step) => {
+                    published = Some(floorplan::run_from(&step.args, ctx, previous)?);
+                }
+                Self::Pack(step) => {
+                    let state = work::resume(&ctx.work_dir, previous)?;
+                    pack::package(&step.args, ctx, state)?;
+                }
+                Self::Compile(step) => meta::run_compile_composite(&step.args, ctx)?,
+                Self::Gpp(args) => gcc::run(&args, ctx)?,
+                Self::Version(step) => version::run(&step.args, ctx)?,
+                Self::Update(step) => update::run_update(&step.args, ctx)?,
+                Self::UpdateCheck(_) => update::run_update_check(),
             }
         }
+        Ok(())
     }
 }
 

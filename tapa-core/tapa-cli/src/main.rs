@@ -68,9 +68,7 @@ fn run() -> Result<(), CliError> {
         ctx.remote_config = bootstrap_remote(&cli.globals)?;
     }
 
-    for step in steps {
-        step.run(&mut ctx)?;
-    }
+    Step::run_chain(steps, &ctx)?;
 
     // Cached, non-blocking release check: prints last, never fails.
     if !is_update_flow {

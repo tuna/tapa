@@ -349,11 +349,19 @@ fn plan_implementation_candidates(
         .collect())
 }
 
+pub fn run(args: &FloorplanArgs, ctx: &CliContext) -> Result<()> {
+    run_from(args, ctx, None).map(drop)
+}
+
 #[allow(
     clippy::too_many_lines,
     reason = "the floorplan step keeps planning, optional DSE, and publication in one transaction"
 )]
-pub fn run(args: &FloorplanArgs, ctx: &CliContext) -> Result<()> {
+pub(crate) fn run_from(
+    args: &FloorplanArgs,
+    ctx: &CliContext,
+    previous: Option<WorkState>,
+) -> Result<WorkState> {
     let options = PlanOptions {
         usage_limit: args.usage_limit,
         max_seconds: args.max_seconds,
@@ -375,7 +383,7 @@ pub fn run(args: &FloorplanArgs, ctx: &CliContext) -> Result<()> {
             .map_err(|error| CliError::InvalidArg(error.to_string()))?;
     }
 
-    let mut state = work_io::load(&ctx.work_dir)?;
+    let mut state = work_io::resume(&ctx.work_dir, previous)?;
     if !state.flow.synthed {
         return Err(CliError::Floorplan(
             "run `synth` before `floorplan`: the placement needs per-task areas".into(),
@@ -495,7 +503,7 @@ pub fn run(args: &FloorplanArgs, ctx: &CliContext) -> Result<()> {
     if let Some((winner, _)) = implemented {
         winner.log_selection(&ctx.work_dir);
     }
-    Ok(())
+    Ok(state)
 }
 
 #[cfg(test)]

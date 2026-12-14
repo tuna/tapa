@@ -19,6 +19,10 @@ tapa --work-dir work.out \
   pack -o vadd.xo
 ```
 
+Each of `analyze`, `synth` and `floorplan` saves its state in `tapa.json`.
+An immediately following `synth`, `floorplan` or `pack` uses that same
+snapshot in memory. A separate invocation reads it from the work directory.
+
 TAPA parses the whole chain before it creates the work directory or loads
 remote settings. For example, ending the chain above with `pack --help`
 prints the packaging options and exits before analysis starts.

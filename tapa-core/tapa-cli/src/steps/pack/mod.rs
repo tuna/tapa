@@ -77,7 +77,7 @@ pub fn run(args: &PackArgs, ctx: &CliContext) -> Result<()> {
 }
 
 /// Check and package the same synthesis snapshot for every target.
-pub(super) fn package(args: &PackArgs, ctx: &CliContext, state: WorkState) -> Result<()> {
+pub(crate) fn package(args: &PackArgs, ctx: &CliContext, state: WorkState) -> Result<()> {
     if !state.flow.synthed {
         return Err(CliError::MissingState {
             name: "completed synthesis (run `tapa synth` first)".into(),

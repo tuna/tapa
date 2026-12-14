@@ -30,6 +30,11 @@ pub fn path_in(work_dir: &Path) -> PathBuf {
     work_dir.join(FILE_NAME)
 }
 
+/// A standalone step reads the same checkpoint its predecessor returned.
+pub(crate) fn resume(work_dir: &Path, published: Option<WorkState>) -> Result<WorkState> {
+    published.map_or_else(|| load(work_dir), |state| Ok(state.into_checkpoint()))
+}
+
 /// Load `<work_dir>/tapa.json`.
 ///
 /// A missing file surfaces as [`CliError::MissingState`] and a foreign schema
@@ -138,10 +143,13 @@ mod tests {
     }
 
     #[test]
-    fn to_bytes_matches_the_stored_state() {
+    fn published_bytes_and_chained_state_match_the_disk_checkpoint() {
         // Store and pack share this serialization of the state schema.
         let dir = tempfile::tempdir().expect("tempdir");
-        let state = sample_state();
+        let mut state = sample_state();
+        let top = state.graph.tasks.get_mut("Top").unwrap();
+        top.self_area = Some(tapa_ir::Area::default());
+        top.total_area = Some(tapa_ir::Area::from_amounts(|_| 1));
         store(dir.path(), &state).expect("store");
         let on_disk = fs_err::read(path_in(dir.path())).expect("read");
         assert_eq!(
@@ -149,6 +157,12 @@ mod tests {
             to_bytes(&state).expect("to_bytes"),
             "serialization must match the stored bytes",
         );
+
+        let loaded = load(dir.path()).expect("reload");
+        assert_eq!(loaded.graph.tasks["Top"].self_area, None);
+        assert_eq!(loaded.graph.tasks["Top"].total_area.unwrap().lut, 1);
+        fs_err::remove_file(path_in(dir.path())).unwrap();
+        assert_eq!(resume(dir.path(), Some(state)).unwrap(), loaded);
     }
 
     #[test]

@@ -3659,6 +3659,7 @@ pub tapa_ir::work_state::WorkState::host_tasks: alloc::vec::Vec<tapa_ir::aie::Ho
 pub tapa_ir::work_state::WorkState::version: u32
 impl tapa_ir::work_state::WorkState
 pub fn tapa_ir::work_state::WorkState::from_json(&str) -> core::result::Result<Self, tapa_ir::ParseError>
+pub fn tapa_ir::work_state::WorkState::into_checkpoint(self) -> Self
 pub fn tapa_ir::work_state::WorkState::new(tapa_ir::graph::TaskGraph) -> Self
 impl core::clone::Clone for tapa_ir::work_state::WorkState
 pub fn tapa_ir::work_state::WorkState::clone(&self) -> tapa_ir::work_state::WorkState
@@ -6840,6 +6841,7 @@ pub tapa_ir::WorkState::host_tasks: alloc::vec::Vec<tapa_ir::aie::HostTask>
 pub tapa_ir::WorkState::version: u32
 impl tapa_ir::work_state::WorkState
 pub fn tapa_ir::work_state::WorkState::from_json(&str) -> core::result::Result<Self, tapa_ir::ParseError>
+pub fn tapa_ir::work_state::WorkState::into_checkpoint(self) -> Self
 pub fn tapa_ir::work_state::WorkState::new(tapa_ir::graph::TaskGraph) -> Self
 impl core::clone::Clone for tapa_ir::work_state::WorkState
 pub fn tapa_ir::work_state::WorkState::clone(&self) -> tapa_ir::work_state::WorkState

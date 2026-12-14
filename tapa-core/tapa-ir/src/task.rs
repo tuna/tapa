@@ -262,13 +262,15 @@ fn resolve_binding<'g>(
     })
 }
 
-/// An all-default `Area` (`"self_area": {}`) is how older fixtures spelled
-/// "no data"; read it as `None` so consumers do not mistake it for a
-/// measured all-zero area (which would skip child derivation and report a
-/// zero total as post-synthesis truth).
+/// All-zero area is the persisted placeholder for missing data. Treating
+/// it as a measurement would suppress derivation from child tasks.
+pub(crate) fn measured_area(area: Option<Area>) -> Option<Area> {
+    area.filter(|area| *area != Area::default())
+}
+
 fn deserialize_zero_area_as_none<'de, D>(deserializer: D) -> Result<Option<Area>, D::Error>
 where
     D: serde::Deserializer<'de>,
 {
-    Ok(Option::<Area>::deserialize(deserializer)?.filter(|area| *area != Area::default()))
+    Ok(measured_area(Option::deserialize(deserializer)?))
 }

@@ -106,6 +106,17 @@ impl WorkState {
         }
     }
 
+    /// Pass an already validated state to the next step with the same
+    /// area annotations it would get by reading the published checkpoint.
+    #[must_use]
+    pub fn into_checkpoint(mut self) -> Self {
+        for task in self.graph.tasks.values_mut() {
+            task.self_area = crate::task::measured_area(task.self_area);
+            task.total_area = crate::task::measured_area(task.total_area);
+        }
+        self
+    }
+
     /// Parse one JSON state document with field-path error diagnostics.
     ///
     /// Strict: [`deny_unknown_fields`](WorkState) applies all the way down,
