@@ -17,7 +17,7 @@ use super::hls_run::{run_hls_for_tasks, HlsRunOptions};
 use super::hls_sources::stage_hls_sources;
 use super::post_synth_util::emit_post_synth_util;
 use super::report::{build_aie_section, write_top_report, AieSection};
-use super::rtl_codegen::{generate_rtl_tree, write_templates_info, TaskHdlInputs};
+use super::rtl_codegen::{generate_rtl_tree, write_templates_info};
 use super::SynthArgs;
 
 /// Validate the flag surface, resolve the device, persist settings,
@@ -162,22 +162,15 @@ fn build_pl(
     args: &SynthArgs,
     ctx: &CliContext,
     runner: &dyn ToolRunner,
-    mut pl_graph: Graph,
+    pl_graph: Graph,
     device: DeviceInfo,
     flatten_hierarchy: bool,
 ) -> Result<Graph> {
     let sources = stage_hls_sources(&ctx.work_dir, &pl_graph)?;
 
     let opts = HlsRunOptions::new(args, device, ctx.remote_config.is_some());
-    let hls_results = run_hls_for_tasks(runner, &ctx.work_dir, &pl_graph, &sources, &opts)?;
-
-    let mut hdl_inputs: TaskHdlInputs = TaskHdlInputs::new();
-    for (task_name, metrics, files) in hls_results {
-        if let Some(task) = pl_graph.tasks.get_mut(&task_name) {
-            metrics.apply(task);
-        }
-        hdl_inputs.insert(task_name, files);
-    }
+    let (pl_graph, hdl_inputs) =
+        run_hls_for_tasks(runner, &ctx.work_dir, pl_graph, &sources, &opts)?;
     let projection = flatten_hierarchy
         .then(|| tapa_ir::transforms::flatten_with_origins(&pl_graph))
         .transpose()
@@ -291,7 +284,7 @@ mod tests {
     use tapa_xilinx::tools::aie::report::{AieKernelReport, AieReport, AieTile};
     use tapa_xilinx::{CsynthReport, MockToolRunner, ToolInvocation, ToolOutput};
 
-    use crate::steps::synth::{fixtures, hls_run::HlsMetrics};
+    use crate::steps::synth::{fixtures, hls_run::apply_hls_report};
     use crate::testutil::ctx_at;
 
     fn synthesize(
@@ -780,9 +773,7 @@ mod tests {
             },
         };
 
-        HlsMetrics::read("Add", &report)
-            .expect("read metrics")
-            .apply(&mut task);
+        apply_hls_report(&mut task, "Add", &report).expect("read metrics");
 
         assert_eq!(task.clock_period, Some(ClockPeriod::from_picoseconds(1250)));
         let area = task.self_area.expect("self area");
