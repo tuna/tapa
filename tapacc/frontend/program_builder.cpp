@@ -16,7 +16,6 @@
 #include "codegen/conventions.h"
 #include "codegen/edit_sink.h"
 #include "codegen/rewrite.h"
-#include "codegen/schema_fields.h"
 #include "codegen/tree_writer.h"
 #include "diag.h"
 #include "discover.h"
@@ -1079,46 +1078,52 @@ std::optional<std::string> ProgramBuilder::Emit() {
 
 using nlohmann::json;
 
+// The producer of tapa-ir's TaskGraph. The conformance test parses
+// this exact output with the Rust schema and checks its version.
+static constexpr int kSchemaVersion = 4;
+
 // Let the serializer handle nested maps and arrays, including empty
 // groups. Only the element types know the task graph's wire fields.
 static json PortJson(const Port& port, const std::string& name) {
-  json j = {{kFieldCat, TapaKindCat(port.kind)},
-            {kFieldName, name},
-            {kFieldType, port.ctype},
-            {kFieldWidth, port.width}};
+  json j = {{"cat", TapaKindCat(port.kind)},
+            {"name", name},
+            {"type", port.ctype},
+            {"width", port.width}};
   if (IsStreamArrayPort(port.kind) || port.kind == TapaKind::kHmap)
-    j[kFieldChanCount] = port.channels;
-  if (port.chan_size) j[kFieldChanSize] = *port.chan_size;
-  if (port.frame) j[kFieldFrame] = *port.frame;
-  if (port.ring) j[kFieldRing] = *port.ring;
-  if (port.aie_reads) j[kFieldAieMovers][kFieldReads] = port.aie_reads->name;
-  if (port.aie_writes) j[kFieldAieMovers][kFieldWrites] = port.aie_writes->name;
+    j["chan_count"] = port.channels;
+  if (port.chan_size) j["chan_size"] = *port.chan_size;
+  if (port.frame) j["frame"] = *port.frame;
+  if (port.ring) j["ring"] = *port.ring;
+  if (port.aie_reads) j["aie_movers"]["reads"] = port.aie_reads->name;
+  if (port.aie_writes) j["aie_movers"]["writes"] = port.aie_writes->name;
   return j;
 }
 
 static void to_json(json& j, const Arg& arg) {
-  j[kFieldCat] = TapaKindCat(arg.cat);
+  j["cat"] = TapaKindCat(arg.cat);
   // The RTL backend chooses the Verilog spelling of a constant.
   if (arg.value)
-    j[kFieldArg] = {{kFieldWidth, arg.width}, {kFieldValue, *arg.value}};
+    j["arg"] = {{"width", arg.width}, {"value", *arg.value}};
   else
-    j[kFieldArg] = arg.arg;
+    j["arg"] = arg.arg;
 }
 
 static void to_json(json& j, const Instance& inst) {
-  j[kFieldStep] = inst.step;
-  j[kFieldPosition] = inst.position;
-  if (inst.name) j[kFieldName] = *inst.name;
-  j[kFieldArgs] = inst.args;
+  j["step"] = inst.step;
+  j["position"] = inst.position;
+  if (inst.name) j["name"] = *inst.name;
+  j["args"] = inst.args;
+}
+
+static void to_json(json& j, const Endpoint& endpoint) {
+  j = {endpoint.task, endpoint.index};
 }
 
 static void to_json(json& j, const StreamDecl& stream) {
   // An absent depth identifies an external FIFO on the kernel boundary.
-  if (stream.depth) j[kFieldDepth] = *stream.depth;
-  if (stream.produced_by)
-    j[kFieldProducedBy] = {stream.produced_by->task, stream.produced_by->index};
-  if (stream.consumed_by)
-    j[kFieldConsumedBy] = {stream.consumed_by->task, stream.consumed_by->index};
+  if (stream.depth) j["depth"] = *stream.depth;
+  if (stream.produced_by) j["produced_by"] = *stream.produced_by;
+  if (stream.consumed_by) j["consumed_by"] = *stream.consumed_by;
 }
 
 std::string ProgramBuilder::EmitJson() const {
@@ -1130,11 +1135,10 @@ std::string ProgramBuilder::EmitJson() const {
   dirs.insert(dirs.begin(), "");
   const json tree_include_dirs = dirs;
 
-  json out;
-  out[kFieldSchemaVersion] = kSchemaVersion;
-  out[kFieldTop] = top_;
-  out[kFieldTarget] = FlowStr(flow_);
-  auto& tasks = out[kFieldTasks] = json::object();
+  json out = {{"schema_version", kSchemaVersion},
+              {"top", top_},
+              {"target", FlowStr(flow_)}};
+  auto& tasks = out["tasks"] = json::object();
   for (const auto& [name, task] : by_name_) {
     const TaskModel& model = task->model;
     auto& t = tasks[name];
@@ -1143,22 +1147,20 @@ std::string ProgramBuilder::EmitJson() const {
     // invoker's template wrapper. An explicit specialization owns its body.
     if (model.IsAieKernel()) {
       const auto& file = task->EntryOwner()->tu->file;
-      t[kFieldSrcs] =
-          json::array({tree_writer_->MainFileKey(CanonicalPath(file))});
+      t["srcs"] = json::array({tree_writer_->MainFileKey(CanonicalPath(file))});
     } else {
-      t[kFieldSrcs] = tree_srcs;
+      t["srcs"] = tree_srcs;
     }
-    t[kFieldIncludeDirs] = tree_include_dirs;
-    t[kFieldDefines] = json::array({TaskGuardDefine(model.name)});
+    t["include_dirs"] = tree_include_dirs;
+    t["defines"] = json::array({TaskGuardDefine(model.name)});
     if (model.HasPlKernelVariant()) {
-      t[kFieldPlKernelDefines] = json::array({PlKernelGuardDefine(model.name)});
+      t["pl_kernel_defines"] = json::array({PlKernelGuardDefine(model.name)});
     }
-    t[kFieldLevel] = LevelStr(model.level);
-    t[kFieldSynth] =
-        clang::TapaTargetAttr::ConvertTargetTypeToStr(model.target);
-    t[kFieldReadableName] = model.readable_name;
-    if (!model.aie_entry.empty()) t[kFieldAieEntry] = model.aie_entry;
-    auto& ports = t[kFieldPorts] = json::array();
+    t["level"] = LevelStr(model.level);
+    t["synth"] = clang::TapaTargetAttr::ConvertTargetTypeToStr(model.target);
+    t["readable_name"] = model.readable_name;
+    if (!model.aie_entry.empty()) t["aie_entry"] = model.aie_entry;
+    auto& ports = t["ports"] = json::array();
     for (const auto& port : model.ports) {
       if (port.kind == TapaKind::kMmaps) {
         for (uint32_t i = 0; i < port.channels; ++i)
@@ -1168,11 +1170,11 @@ std::string ProgramBuilder::EmitJson() const {
       }
     }
     if (model.aie_stack_bytes > 0) {
-      t[kFieldAieStackBytes] = model.aie_stack_bytes;
+      t["aie_stack_bytes"] = model.aie_stack_bytes;
     }
     if (model.level == TaskLevel::kUpper) {
-      t[kFieldTasks] = model.instances;
-      t[kFieldFifos] = model.streams;
+      t["tasks"] = model.instances;
+      t["fifos"] = model.streams;
     }
   }
   return out.dump();
