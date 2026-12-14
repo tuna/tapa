@@ -51,10 +51,32 @@ impl HlsJob {
     pub fn cache_key(&self) -> Result<String> {
         Ok(format!(
             "tapa-hls-cache-v1\n{}\n{:?}\n{:?}\n",
-            build_hls_tcl(self)?,
+            self.tcl()?,
             self.srcs,
             self.cflags,
         ))
+    }
+
+    /// The cache and the tool use the same validated script. The top
+    /// names both the project solution and its synthesis output directory.
+    fn tcl(&self) -> Result<String> {
+        #[derive(askama::Template)]
+        #[template(path = "run_hls.tcl.j2", escape = "none")]
+        struct Script<'a> {
+            job: &'a HlsJob,
+        }
+
+        if self.srcs.is_empty() {
+            return Err(XilinxError::HlsReportParse(format!(
+                "HLS job for task `{}` lists no source files",
+                self.task_name
+            )));
+        }
+        self.clock_period
+            .require_target()
+            .map_err(|e| XilinxError::InvalidFrequency(e.to_string()))?;
+        askama::Template::render(&Script { job: self })
+            .map_err(|e| XilinxError::Template(e.to_string()))
     }
 
     /// Pass files and flags through the Tcl environment so a remote
@@ -128,46 +150,6 @@ fn kernel_flags(cflags: &[String]) -> ToolValue {
     ToolValue::join(flags, " ")
 }
 
-/// Build the Vitis HLS TCL script for the given job.
-///
-/// The command sequence: `open_project` → `set_top` → `add_files`
-/// (one per `TAPA_KERNEL_*` env entry) → `open_solution` → `set_part`
-/// → `create_clock` → `config_compile` → `config_interface` →
-/// `{other_configs}` → `config_rtl` → `csynth_design` → `exit`.
-pub(crate) fn build_hls_tcl(job: &HlsJob) -> Result<String> {
-    #[derive(askama::Template)]
-    #[template(path = "run_hls.tcl.j2", escape = "none")]
-    struct Template<'a> {
-        top: &'a str,
-        solution: &'a str,
-        part: &'a str,
-        clock: ClockPeriod,
-        other: &'a str,
-    }
-    if job.srcs.is_empty() {
-        return Err(XilinxError::HlsReportParse(format!(
-            "HLS job for task `{}` lists no source files",
-            job.task_name
-        )));
-    }
-    let other = if job.other_configs.is_empty() {
-        String::new()
-    } else {
-        format!("{}\n", job.other_configs)
-    };
-    askama::Template::render(&Template {
-        top: &job.top_name,
-        solution: &job.top_name,
-        part: &job.target_part,
-        clock: job
-            .clock_period
-            .require_target()
-            .map_err(|e| XilinxError::InvalidFrequency(e.to_string()))?,
-        other: &other,
-    })
-    .map_err(|e| XilinxError::Template(e.to_string()))
-}
-
 /// Run a single Vitis HLS invocation inside `stage_dir`. The runner
 /// executes with cwd set to `stage_dir`; after the tool exits, the
 /// `project/<solution>/syn/` subtree lives at
@@ -179,7 +161,7 @@ fn run_hls_attempt(
     job: &HlsJob,
     stage_dir: &camino::Utf8Path,
 ) -> Result<ToolOutput> {
-    let tcl = build_hls_tcl(job)?;
+    let tcl = job.tcl()?;
     let tcl_path = stage_dir.join("run_hls.tcl");
     fs_err::write(&tcl_path, tcl.as_bytes())?;
     let mut inv = ToolInvocation::new("vitis_hls")
@@ -347,7 +329,7 @@ mod tests {
     #[test]
     fn tcl_contains_required_steps() {
         let job = fixture_job(camino::Utf8Path::new("/tmp"));
-        let tcl = build_hls_tcl(&job).unwrap();
+        let tcl = job.tcl().unwrap();
         for step in [
             "open_project \"project\"",
             "set_top k",
@@ -371,7 +353,7 @@ mod tests {
         let mut job = fixture_job(camino::Utf8Path::new("/tmp"));
         job.srcs = vec![Utf8PathBuf::from("/abs/local/kernel/k.cpp")];
         job.cflags = vec!["-I/abs/local/kernel/include".into(), "-DSOMETHING=1".into()];
-        let tcl = build_hls_tcl(&job).unwrap();
+        let tcl = job.tcl().unwrap();
         assert!(
             !tcl.contains("/abs/local/kernel/k.cpp"),
             "TCL must not bake in the local kernel path: {tcl}"
@@ -421,7 +403,7 @@ mod tests {
     fn empty_srcs_job_is_rejected_up_front() {
         let mut job = fixture_job(camino::Utf8Path::new("/tmp"));
         job.srcs = Vec::new();
-        let err = build_hls_tcl(&job).unwrap_err();
+        let err = job.tcl().unwrap_err();
         assert!(
             err.to_string().contains("lists no source files"),
             "got: {err}"
