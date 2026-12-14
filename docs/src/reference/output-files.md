@@ -143,6 +143,11 @@ When an input occupies a generated configuration or timing path,
 `tapa link` stages those files separately. It keeps the timing hook,
 kernel clock and timing report together under `link/artifacts/`.
 
+[SLASH links](../howto/v80.md#the-flow) stage the IP, metadata and hooks
+in a private subdirectory under `link/` if their usual paths would overwrite
+an input or the requested output. The hook reports follow the hooks.
+`link-metrics.json` moves only when an input occupies its own path.
+
 ### Files to use during development
 
 | Path | What you use it for |

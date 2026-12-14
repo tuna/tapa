@@ -77,7 +77,7 @@ pub(super) fn extract_package(
     if let Some(parent) = hls_data_path.parent() {
         fs_err::create_dir_all(parent)?;
     }
-    fs_err::write(hls_data_path, hls_data)?;
+    super::stage_file(hls_data_path.to_owned(), hls_data.as_slice())?;
 
     parse_kernel_xml(
         std::str::from_utf8(&kernel_xml)

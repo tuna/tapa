@@ -7,7 +7,7 @@ mod vbin;
 use camino::{Utf8Path, Utf8PathBuf};
 use serde::Serialize;
 
-use super::{validate_input, LinkOutput, RoutedTiming};
+use super::{stage_file, validate_input, LinkFiles, LinkOutput, RoutedTiming};
 use crate::error::{Result, XilinxError};
 use crate::runtime::process::{ToolInvocation, ToolOutput, ToolRunner};
 use crate::tools::vitis::timing::{KernelTiming, TimingSummary};
@@ -15,6 +15,8 @@ use crate::ToolValue;
 
 const KERNEL_CLOCK: &str = "user_clk";
 const FIXED_CLOCK: &str = "clk_wizard_0_clk_out1_1";
+const HLS_DATA_NAME: &str = "hls_data.json";
+const CONFIG_NAME: &str = "config.cfg";
 const METRICS_NAME: &str = "link-metrics.json";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -77,6 +79,40 @@ fn resolve_tool_host_program(runner: &dyn ToolRunner, program: &str) -> Result<S
     Ok(resolved.to_string())
 }
 
+/// Slashkit looks up hls_data.json two levels above ip/component.xml.
+/// Keep that relationship and the hook paths intact when relocating a job.
+fn staging_paths(
+    work: &Utf8Path,
+    files: &LinkFiles,
+    relocate_metrics: bool,
+) -> Result<(Utf8PathBuf, Utf8PathBuf)> {
+    let solution = work
+        .parent()
+        .ok_or_else(|| slash_error(format!("SLASH link work directory `{work}` has no parent")))?;
+    if relocate_metrics
+        || files.occupied(solution, &[HLS_DATA_NAME])?
+        || files.occupied(
+            work,
+            &[
+                "ip",
+                CONFIG_NAME,
+                hooks::HOOK_NAME,
+                hooks::PLACE_HOOK_NAME,
+                hooks::FLOORPLAN_XDC_NAME,
+                hooks::HBM_SLICES,
+                hooks::CONTROL_COVERAGE,
+            ],
+        )?
+    {
+        let solution = crate::util::utf8(tempfile::tempdir_in(work)?.keep());
+        let work = solution.join("link");
+        fs_err::create_dir_all(&work)?;
+        log::info!("SLASH link files in {work} to preserve existing inputs");
+        return Ok((work, solution.join(HLS_DATA_NAME)));
+    }
+    Ok((work.to_owned(), solution.join(HLS_DATA_NAME)))
+}
+
 /// Link a K5 ZIP without Python, base-address relocation, or finalization.
 /// Producing a vbin is success; a missed kernel period is recorded with a
 /// warning, and fixed-shell timing never fails the link. A simulation link
@@ -84,44 +120,30 @@ fn resolve_tool_host_program(runner: &dyn ToolRunner, program: &str) -> Result<S
 /// report in `sim` mode, so there is nothing to parse or derate from.
 pub fn link(runner: &dyn ToolRunner, job: &SlashLinkJob) -> Result<LinkOutput> {
     validate_job(job)?;
-    let package = crate::util::absolutize(&job.package);
-    let input_config = crate::util::absolutize(&job.config);
+    let mut files = LinkFiles::new(XilinxError::SlashLink);
+    let package = files.input(&job.package, "K5 package")?;
+    let input_config = files.input(&job.config, "SLASH connectivity config")?;
+    let floorplan_xdc = job
+        .floorplan_xdc
+        .as_deref()
+        .map(|path| files.input(path, "floorplan XDC"))
+        .transpose()?;
     let output = crate::util::absolutize(&job.output);
-    let work = crate::util::absolutize(&job.work_dir);
-    let floorplan_xdc = job.floorplan_xdc.as_deref().map(crate::util::absolutize);
-    validate_input(&package, "K5 package", XilinxError::SlashLink)?;
-    validate_input(
-        &input_config,
-        "SLASH connectivity config",
-        XilinxError::SlashLink,
-    )?;
-    if let Some(xdc) = &floorplan_xdc {
-        validate_input(xdc, "floorplan XDC", XilinxError::SlashLink)?;
-    }
     if output.exists() {
         return Err(slash_error(format!(
             "SLASH output `{output}` already exists; use a fresh output path"
         )));
     }
 
-    fs_err::create_dir_all(&work)?;
+    let root = crate::util::absolutize(&job.work_dir);
+    fs_err::create_dir_all(&root)?;
     if let Some(parent) = output.parent() {
         fs_err::create_dir_all(parent)?;
     }
-    // A caller can reuse the staged XDC. Capture it before refreshing
-    // the work tree, and never open the source itself for truncation.
-    let staged_xdc = if let Some(source) = floorplan_xdc {
-        let staged = tempfile::NamedTempFile::new_in(&work)?;
-        fs_err::copy(source, staged.path())?;
-        Some(staged)
-    } else {
-        None
-    };
+    files.output(&output)?;
+    let relocate_metrics = files.occupied(&root, &[METRICS_NAME])?;
+    let (work, hls_data) = staging_paths(&root, &files, relocate_metrics)?;
     let ip = work.join("ip");
-    let solution = work
-        .parent()
-        .ok_or_else(|| slash_error(format!("SLASH link work directory `{work}` has no parent")))?;
-    let hls_data = solution.join("hls_data.json");
     let metadata = package::extract_package(&package, &ip, &hls_data)?;
 
     let input_config_text = fs_err::read_to_string(&input_config)?;
@@ -141,15 +163,16 @@ pub fn link(runner: &dyn ToolRunner, job: &SlashLinkJob) -> Result<LinkOutput> {
         config_text.push_str(&region);
     }
 
-    let config = super::stage_config(&work, &input_config, "config.cfg", &config_text)?;
-    let [hook, place_hook] = hooks::stage(&work, &bindings, staged_xdc.is_some())?;
-    let floorplan_xdc = if let Some(staged) = staged_xdc {
-        let destination = work.join(hooks::FLOORPLAN_XDC_NAME);
-        staged.persist(&destination).map_err(|error| error.error)?;
-        Some(destination)
-    } else {
-        None
-    };
+    let config = stage_file(work.join(CONFIG_NAME), config_text.as_bytes())?;
+    let [hook, place_hook] = hooks::stage(&work, &bindings, floorplan_xdc.is_some(), job.mode)?;
+    let floorplan_xdc = floorplan_xdc
+        .map(|path| {
+            stage_file(
+                work.join(hooks::FLOORPLAN_XDC_NAME),
+                fs_err::File::open(path)?,
+            )
+        })
+        .transpose()?;
     let timing_report = match job.mode {
         SlashLinkMode::Hardware => Some(routed_timing_report(&output)?),
         SlashLinkMode::Simulation => None,
@@ -182,7 +205,8 @@ pub fn link(runner: &dyn ToolRunner, job: &SlashLinkJob) -> Result<LinkOutput> {
     invocation.uploads.extend(floorplan_xdc);
     invocation.downloads.extend(timing_report.clone());
     let tool_output = super::run_checked(runner, &invocation)?;
-    finish_link(job, output, &work, timing_report, tool_output)
+    let metrics_dir = if relocate_metrics { &work } else { &root };
+    finish_link(job, output, metrics_dir, timing_report, tool_output)
 }
 
 fn validate_vbin(job: &SlashLinkJob, output: &Utf8Path) -> Result<u64> {
@@ -275,7 +299,7 @@ fn finish_link(
     };
     let mut bytes = serde_json::to_vec_pretty(&metrics)?;
     bytes.push(b'\n');
-    fs_err::write(work.join(METRICS_NAME), bytes)?;
+    stage_file(work.join(METRICS_NAME), bytes.as_slice())?;
 
     Ok(LinkOutput {
         bitstream: output,
@@ -483,15 +507,43 @@ mod tests {
     }
 
     #[test]
+    fn extraction_and_generated_hooks_preserve_existing_inputs() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut job = job(&crate::util::utf8(temp.path()), SlashLinkMode::Hardware);
+        job.vivado = "vivado".into();
+        let work = &job.work_dir;
+        let source = work.join("ip/user.cfg");
+        fs_err::create_dir_all(work.join("ip")).unwrap();
+        let config = fs_err::read(&job.config).unwrap();
+        fs_err::write(&source, &config).unwrap();
+        job.config = source;
+        let xdc = work.join(hooks::HOOK_NAME);
+        fs_err::write(&xdc, "# constraints").unwrap();
+        job.floorplan_xdc = Some(xdc.clone());
+
+        let staged = invocation(&job).cwd.unwrap();
+        assert_eq!(fs_err::read(job.config).unwrap(), config);
+        assert_eq!(fs_err::read_to_string(xdc).unwrap(), "# constraints");
+        assert_eq!(
+            fs_err::read_to_string(staged.join("floorplan.xdc")).unwrap(),
+            "# constraints"
+        );
+        assert!(staged.join("ip/component.xml").is_file());
+        assert!(staged.with_file_name("hls_data.json").is_file());
+        assert_registered_placement_hooks(&staged);
+    }
+
+    #[test]
     fn hardware_invocation_transfers_only_required_files() {
         let temp = tempfile::tempdir().expect("tempdir");
         let root = crate::util::utf8(temp.path());
         let floorplan = root.join("floorplan-input.xdc");
         fs_err::write(&floorplan, "# floorplan\n").expect("write floorplan");
         let config = root.join("vadd.cfg");
-        let config_text = fs_err::read_to_string(fixture("vadd-config.cfg")).expect("config");
-        fs_err::write(&config, config_text.replace("300000000", "400000000"))
-            .expect("400 MHz config");
+        let config_text = fs_err::read_to_string(fixture("vadd-config.cfg"))
+            .expect("config")
+            .replace("300000000", "400000000");
+        fs_err::write(&config, &config_text).expect("400 MHz config");
         let mut job = SlashLinkJob {
             config,
             vivado: "vivado-on-tool-host".into(),
@@ -502,7 +554,14 @@ mod tests {
         };
         let work = &job.work_dir;
         let report_path = routed_timing_report(&job.output).expect("report path");
+        fs_err::create_dir_all(work).unwrap();
+        for name in [hooks::HOOK_NAME, hooks::HBM_SLICES, hooks::CONTROL_COVERAGE] {
+            fs_err::hard_link(&job.config, work.join(name)).unwrap();
+        }
         let call = invocation(&job);
+        assert_eq!(fs_err::read_to_string(&job.config).unwrap(), config_text);
+        assert!(!work.join(hooks::HBM_SLICES).exists());
+        assert!(!work.join(hooks::CONTROL_COVERAGE).exists());
         assert_eq!(call.program, "/tool-host/bin/slashkit");
         let args = call.local_args();
         assert!(args.windows(2).any(|pair| pair == ["-p", "hw"]));

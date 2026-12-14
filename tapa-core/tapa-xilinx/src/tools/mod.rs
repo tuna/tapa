@@ -5,6 +5,9 @@ pub mod slash;
 pub mod vitis;
 pub mod vivado;
 
+use std::collections::BTreeSet;
+use std::path::{Path, PathBuf};
+
 use crate::error::{Result, XilinxError};
 use crate::runtime::process::{ToolInvocation, ToolOutput, ToolRunner};
 use camino::{Utf8Path, Utf8PathBuf};
@@ -106,25 +109,94 @@ fn merged_failure_output(stdout: String, stderr: String) -> String {
     }
 }
 
-/// Keep the user's input intact even if it points at the staged file.
-/// Rename a sibling into place so hard links never share a write.
-fn stage_config(
-    work: &Utf8Path,
-    source: &Utf8Path,
-    name: &str,
-    contents: &str,
-) -> Result<Utf8PathBuf> {
-    use std::io::Write as _;
+/// Preserve both the input path and the file it denotes. Cleanup operates
+/// on directory entries, so only parent symlinks participate in their keys.
+struct LinkFiles {
+    paths: BTreeSet<PathBuf>,
+    error: fn(String) -> XilinxError,
+}
 
-    let source = fs_err::canonicalize(source)?;
-    let mut name = name.to_owned();
-    while work.join(&name).canonicalize().is_ok_and(|p| p == source) {
-        name.insert_str(0, "tapa_");
+fn entry(path: &Path) -> std::io::Result<PathBuf> {
+    Ok(fs_err::canonicalize(path.parent().unwrap_or(path))?
+        .join(path.file_name().unwrap_or_default()))
+}
+
+impl LinkFiles {
+    fn new(error: fn(String) -> XilinxError) -> Self {
+        Self {
+            paths: BTreeSet::new(),
+            error,
+        }
     }
-    let path = work.join(name);
-    let mut staged = tempfile::NamedTempFile::new_in(work)?;
-    staged.write_all(contents.as_bytes())?;
-    staged.persist(&path).map_err(|e| e.error)?;
+
+    fn input(&mut self, path: &Utf8Path, label: &str) -> Result<Utf8PathBuf> {
+        let resolved = crate::util::absolutize(path);
+        validate_input(&resolved, label, self.error)?;
+        self.protect(path.as_std_path())?;
+        Ok(resolved)
+    }
+
+    fn protect(&mut self, path: &Path) -> Result<()> {
+        self.paths.insert(fs_err::canonicalize(path)?);
+        // Unlinking any symlink along the way breaks the user's input.
+        // Its target can itself traverse other directory or file symlinks.
+        let mut pending = vec![std::path::absolute(path)?];
+        while let Some(path) = pending.pop() {
+            for link in path.ancestors().filter(|p| p.is_symlink()) {
+                if self.paths.insert(entry(link)?) {
+                    let parent = link.parent().expect("a symlink has a parent");
+                    pending.push(parent.join(fs_err::read_link(link)?));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn output(&mut self, path: &Utf8Path) -> Result<()> {
+        if !self.paths.insert(entry(path.as_std_path())?) {
+            return Err((self.error)(format!(
+                "link output `{path}` overlaps another input or output"
+            )));
+        }
+        Ok(())
+    }
+
+    /// Replacing an extracted IP directory also removes its descendants.
+    fn occupied(&self, dir: &Utf8Path, names: &[&str]) -> Result<bool> {
+        let root = fs_err::canonicalize(dir)?;
+        Ok(names.iter().any(|name| {
+            let path = root.join(name);
+            self.paths.iter().any(|input| input.starts_with(&path))
+        }))
+    }
+
+    fn scratch(
+        &self,
+        dir: &Utf8Path,
+        names: &[&str],
+    ) -> Result<(Utf8PathBuf, Option<tempfile::TempDir>)> {
+        if self.occupied(dir, names)? {
+            let staging = tempfile::tempdir_in(dir)?;
+            return Ok((crate::util::utf8(staging.path()), Some(staging)));
+        }
+        Ok((dir.to_owned(), None))
+    }
+}
+
+fn remove_stale_output(path: impl AsRef<Path>) -> std::io::Result<()> {
+    match fs_err::remove_file(path) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error),
+    }
+}
+
+/// Rename a sibling into place so hard links never share a write.
+fn stage_file(path: Utf8PathBuf, mut source: impl std::io::Read) -> std::io::Result<Utf8PathBuf> {
+    let mut temp =
+        tempfile::NamedTempFile::new_in(path.parent().expect("staged file has a parent"))?;
+    std::io::copy(&mut source, &mut temp)?;
+    temp.persist(&path).map_err(|e| e.error)?;
     Ok(path)
 }
 

@@ -1,7 +1,7 @@
 //! Direct `v++ --link` orchestration and implementation timing extraction.
 
 use crate::ToolValue;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use camino::{Utf8Path, Utf8PathBuf};
@@ -14,7 +14,10 @@ use crate::runtime::process::{ToolInvocation, ToolOutput, ToolRunner};
 pub mod timing;
 
 use self::timing::{parse_kernel_timing_summary, TimingSummary};
-use super::{aie::link as aie_link, validate_input, LinkOutput, RoutedTiming};
+use super::{
+    aie::link as aie_link, remove_stale_output, stage_file, validate_input, LinkFiles, LinkOutput,
+    RoutedTiming,
+};
 
 const TIMING_REPORT_NAME: &str = "timing_summary.rpt";
 const KERNEL_CLOCK_NAME: &str = "kernel_clock.txt";
@@ -431,9 +434,10 @@ fn run_link(
     }
     inv.uploads.push(job.xo.clone());
     if !emulation {
-        let hook = timing_dir.join(FINAL_TIMING_HOOK_NAME);
-        remove_stale_output(&hook)?;
-        fs_err::write(&hook, final_timing_tcl(&job.kernel_name))?;
+        let hook = stage_file(
+            timing_dir.join(FINAL_TIMING_HOOK_NAME),
+            final_timing_tcl(&job.kernel_name).as_bytes(),
+        )?;
         inv = inv.input_arg(ToolValue::prefixed_path(
             "--vivado.prop=run.impl_1.STEPS.POST_ROUTE_PHYS_OPT_DESIGN.TCL.POST=",
             hook,
@@ -543,7 +547,7 @@ fn memory_aliases(job: &VitisLinkJob) -> Result<BTreeMap<String, String>> {
 /// Run one link and return the routed kernel timing if implemented.
 pub fn run_vitis_link(runner: &dyn ToolRunner, source: &VitisLinkJob) -> Result<LinkOutput> {
     let mut job = prepare_job(source)?;
-    let mut files = LinkFiles::default();
+    let mut files = LinkFiles::new(XilinxError::VitisLink);
     let xsa = xsa_link(&job, &mut files)?;
     files.input(&source.xo, "XO")?;
     if let Some(xdc) = &source.floorplan_xdc {
@@ -578,11 +582,9 @@ pub fn run_vitis_link(runner: &dyn ToolRunner, source: &VitisLinkJob) -> Result<
         });
         if linked != text {
             config_stage = files.scratch(&job.work_dir, &[LINK_CONFIG_NAME])?;
-            job.connectivity_config = Some(super::stage_config(
-                &config_stage.0,
-                config,
-                LINK_CONFIG_NAME,
-                &linked,
+            job.connectivity_config = Some(stage_file(
+                config_stage.0.join(LINK_CONFIG_NAME),
+                linked.as_bytes(),
             )?);
         }
     }
@@ -657,73 +659,6 @@ fn append_tool_text(first: &mut String, second: &str) {
         first.push('\n');
     }
     first.push_str(second);
-}
-
-/// Preserve both the input path and the file it denotes. Cleanup operates
-/// on directory entries, so only parent symlinks participate in their keys.
-#[derive(Default)]
-pub(super) struct LinkFiles(BTreeSet<PathBuf>);
-
-fn entry(path: &Path) -> std::io::Result<PathBuf> {
-    Ok(fs_err::canonicalize(path.parent().unwrap_or(path))?
-        .join(path.file_name().unwrap_or_default()))
-}
-
-impl LinkFiles {
-    pub fn input(&mut self, path: &Utf8Path, label: &str) -> Result<()> {
-        validate_input(
-            &crate::util::absolutize(path),
-            label,
-            XilinxError::VitisLink,
-        )?;
-        self.protect(path.as_std_path())
-    }
-
-    pub fn protect(&mut self, path: &Path) -> Result<()> {
-        self.0.insert(fs_err::canonicalize(path)?);
-        // Unlinking any symlink along the way breaks the user's input.
-        // Its target can itself traverse other directory or file symlinks.
-        let mut pending = vec![std::path::absolute(path)?];
-        while let Some(path) = pending.pop() {
-            for link in path.ancestors().filter(|p| p.is_symlink()) {
-                if self.0.insert(entry(link)?) {
-                    let parent = link.parent().expect("a symlink has a parent");
-                    pending.push(parent.join(fs_err::read_link(link)?));
-                }
-            }
-        }
-        Ok(())
-    }
-
-    pub fn output(&mut self, path: &Utf8Path) -> Result<()> {
-        if !self.0.insert(entry(path.as_std_path())?) {
-            return link_error(format!(
-                "link output `{path}` overlaps another input or output"
-            ));
-        }
-        Ok(())
-    }
-
-    pub fn scratch(
-        &self,
-        dir: &Utf8Path,
-        names: &[&str],
-    ) -> Result<(Utf8PathBuf, Option<tempfile::TempDir>)> {
-        let root = fs_err::canonicalize(dir)?;
-        if names.iter().any(|name| self.0.contains(&root.join(name))) {
-            let staging = tempfile::tempdir_in(dir)?;
-            return Ok((crate::util::utf8(staging.path()), Some(staging)));
-        }
-        Ok((dir.to_owned(), None))
-    }
-}
-
-pub(super) fn remove_stale_output(path: impl AsRef<Path>) -> std::io::Result<()> {
-    match fs_err::remove_file(path) {
-        Ok(()) => Ok(()),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(error) => Err(error),
-    }
 }
 
 #[cfg(test)]

@@ -1,15 +1,20 @@
 //! Generated SLASH pre-synthesis and placement hooks.
 
+use super::SlashLinkMode;
+use crate::tools::{remove_stale_output, stage_file};
 use camino::{Utf8Path, Utf8PathBuf};
 
+pub(super) const HBM_SLICES: &str = "hbm-slices.tsv";
+pub(super) const CONTROL_COVERAGE: &str = "control-coverage.tsv";
 pub(super) const HOOK_NAME: &str = "tapa_pre_synth.tcl";
-const PLACE_HOOK_NAME: &str = "tapa_pre_place.tcl";
+pub(super) const PLACE_HOOK_NAME: &str = "tapa_pre_place.tcl";
 pub(super) const FLOORPLAN_XDC_NAME: &str = "floorplan.xdc";
 
 pub(super) fn stage(
     work: &Utf8Path,
     bindings: &tapa_ir::MemoryBindings,
     has_floorplan: bool,
+    mode: SlashLinkMode,
 ) -> std::io::Result<[Utf8PathBuf; 2]> {
     let mut hbm_indices = bindings
         .iter()
@@ -20,14 +25,19 @@ pub(super) fn stage(
         .collect::<Vec<_>>();
     hbm_indices.sort_unstable();
     hbm_indices.dedup();
-    let hook = work.join(HOOK_NAME);
-    let place_hook = work.join(PLACE_HOOK_NAME);
-    fs_err::write(&hook, pre_synth_hook(&hbm_indices))?;
-    fs_err::write(
-        &place_hook,
-        pre_place_hook(has_floorplan, !hbm_indices.is_empty()),
-    )?;
-    Ok([hook, place_hook])
+    // Vivado opens these files for writing. Detach stale links first.
+    if mode == SlashLinkMode::Hardware {
+        remove_stale_output(work.join(CONTROL_COVERAGE))?;
+        if !hbm_indices.is_empty() {
+            remove_stale_output(work.join(HBM_SLICES))?;
+        }
+    }
+    let hook = pre_synth_hook(&hbm_indices);
+    let placement = pre_place_hook(has_floorplan, !hbm_indices.is_empty());
+    Ok([
+        stage_file(work.join(HOOK_NAME), hook.as_bytes())?,
+        stage_file(work.join(PLACE_HOOK_NAME), placement.as_bytes())?,
+    ])
 }
 
 fn pre_place_hook(has_floorplan: bool, has_hbm: bool) -> String {
@@ -85,6 +95,7 @@ mod tests {
         assert!(!hook.contains("020200010000"));
 
         assert!(hook.contains("set selected [list 0 1 2]"));
+        assert!(hook.contains(HBM_SLICES));
         assert!(hook.contains("axi_register_slice:2.1"));
         assert!(!pre_synth_hook(&[]).contains("set selected [list"));
         assert!(!pre_synth_hook(&[]).contains("tapa_hbm_slice"));
@@ -96,7 +107,7 @@ mod tests {
         assert!(placement.contains(
             "filter [get_nets -quiet -hierarchical -top_net_of_hierarchical_group] {TYPE == SIGNAL && FLAT_PIN_COUNT > 128}"
         ));
-        assert!(placement.contains("control-coverage.tsv"));
+        assert!(placement.contains(CONTROL_COVERAGE));
         assert!(placement.contains("FORCE_MAX_FANOUT 64"));
         assert!(placement.ends_with(include_str!("control_replication.tcl")));
         assert!(!pre_place_hook(false, false).contains("floorplan.xdc"));

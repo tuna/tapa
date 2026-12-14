@@ -9,7 +9,9 @@ use typed_builder::TypedBuilder;
 
 use crate::error::{Result, XilinxError};
 use crate::runtime::process::{ToolInvocation, ToolRunner};
-use crate::tools::{run_checked, validate_input, vitis, LinkOutput};
+use crate::tools::{
+    remove_stale_output, run_checked, validate_input, vitis, LinkFiles, LinkOutput,
+};
 use crate::ToolValue;
 
 #[derive(Debug, Clone, TypedBuilder)]
@@ -38,7 +40,7 @@ pub fn xsa(xclbin: &Utf8Path) -> Utf8PathBuf {
 
 const PACKAGED_XCLBIN: &str = "packaged.xclbin";
 
-fn products(files: &mut vitis::LinkFiles, output: &Utf8Path) -> Result<Utf8PathBuf> {
+fn products(files: &mut LinkFiles, output: &Utf8Path) -> Result<Utf8PathBuf> {
     if let Some(parent) = output.parent() {
         fs_err::create_dir_all(parent)?;
     }
@@ -56,7 +58,7 @@ pub fn archive_work_dir(
     output: &Utf8Path,
     [graph, arguments]: [&str; 2],
 ) -> Result<Utf8PathBuf> {
-    let mut files = vitis::LinkFiles::default();
+    let mut files = LinkFiles::new(XilinxError::VitisLink);
     files.protect(archive)?;
     fs_err::create_dir_all(work)?;
     let (dir, staging) = files.scratch(work, &[graph, arguments, PACKAGED_XCLBIN])?;
@@ -79,19 +81,17 @@ pub(in crate::tools) fn sd_package(inv: ToolInvocation, work: &Utf8Path) -> Tool
 pub fn link(runner: &dyn ToolRunner, job: &AieLinkJob) -> Result<LinkOutput> {
     vitis::validate_vpp(&job.vpp, job.vivado_threads)?;
     // The tools run in the work directory, where a relative path would land.
-    let libadf = crate::util::absolutize(&job.libadf);
-    let arguments = crate::util::absolutize(&job.arguments);
     let work = crate::util::absolutize(&job.work_dir);
     let output = crate::util::absolutize(&job.output_xclbin);
-    let mut files = vitis::LinkFiles::default();
-    files.input(&job.libadf, "AI Engine graph")?;
-    files.input(&job.arguments, "argument list")?;
+    let mut files = LinkFiles::new(XilinxError::VitisLink);
+    let libadf = files.input(&job.libadf, "AI Engine graph")?;
+    let arguments = files.input(&job.arguments, "argument list")?;
     fs_err::create_dir_all(&work)?;
     let xsa = products(&mut files, &output)?;
     let (package_dir, _staging) = files.scratch(&work, &[PACKAGED_XCLBIN])?;
     let packaged = package_dir.join(PACKAGED_XCLBIN);
     for stale in [&output, &xsa, &packaged] {
-        vitis::remove_stale_output(stale)?;
+        remove_stale_output(stale)?;
     }
     let vpp = |step| {
         vitis::vpp(&job.vpp, step, job.emulation)
