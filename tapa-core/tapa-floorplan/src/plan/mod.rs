@@ -180,7 +180,11 @@ impl PreparedPlan {
         .and_then(|assignment| {
             // A relaxed placement can absorb pipeline resources up to the
             // retry ceiling, including when its first cap was feasible.
-            self.finish(&routing, assignment, ExactDseResourceCaps::uniform(ceiling))
+            self.finish(
+                &routing,
+                &assignment,
+                ExactDseResourceCaps::uniform(ceiling),
+            )
         });
         log::info!(
             "floorplan issued {} placement and {} routing solves, each capped at {}s",
@@ -210,13 +214,13 @@ impl PreparedPlan {
             solver,
             &self.solve_opts,
         )?;
-        self.finish(solver, assignment, caps)
+        self.finish(solver, &assignment, caps)
     }
 
     fn finish(
         &self,
         solver: &dyn Solver,
-        assignment: crate::partition::Assignment,
+        assignment: &crate::partition::Assignment,
         realized_caps: ExactDseResourceCaps,
     ) -> Result<FloorplanResult, PlanError> {
         let graph = &self.graph;
@@ -240,14 +244,7 @@ impl PreparedPlan {
             realized_caps.logic_utilization_cap,
             realized_caps.effective_block_utilization_cap,
         )?;
-        let mut regions = graph
-            .vertices()
-            .iter()
-            .zip(assignment.regions)
-            .map(|(vertex, (x, y))| (vertex.name.clone(), tapa_ir::Coor::slot(x, y)))
-            .collect();
-        graph.materialize_co_locations(&mut regions)?;
-        graph.remove_transient_regions(&mut regions);
+        let regions = graph.materialize_regions(&assignment.regions)?;
 
         Ok(FloorplanResult {
             device: device.key.clone(),
@@ -678,10 +675,10 @@ mod tests {
         assert!(graph.control_nets().is_empty(), "there are no leaf routes");
         let global = tapa_ir::global_controller_instance_name();
         let region = tapa_ir::Coor::slot(0, 0);
-        let mut regions = std::collections::BTreeMap::from([(global.into(), region)]);
-        graph
-            .materialize_co_locations(&mut regions)
+        let regions = graph
+            .materialize_regions(&[(0, 0)])
             .expect("scope placements");
+        assert_eq!(regions[global], region);
         for index in 0..2 {
             let scope = format!("Empty_{index}_Top");
             assert_eq!(

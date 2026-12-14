@@ -598,12 +598,8 @@ mod tests {
 
         // A half exists only where its channel is split: `q` stays in one
         // slot, `r` crosses.
-        let mut regions = BTreeMap::from(
-            [("A_0", 0), ("B_0", 0), ("C_0", 0), ("D_0", 1)]
-                .map(|(vertex, x)| (vertex.to_owned(), tapa_ir::Coor::slot(x, 0))),
-        );
-        graph
-            .materialize_co_locations(&mut regions)
+        let regions = graph
+            .materialize_regions(&[(0, 0), (0, 0), (0, 0), (1, 0)])
             .expect("aliases");
         assert_eq!(regions["q_Top"], tapa_ir::Coor::slot(0, 0));
         assert!(!regions.contains_key("q_Top_send"));

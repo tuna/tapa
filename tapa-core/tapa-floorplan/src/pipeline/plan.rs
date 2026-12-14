@@ -571,14 +571,8 @@ mod tests {
                 ("Consumer_0".to_string(), (1, 0)),
             ]),
         );
-        let mut published = graph
-            .vertices()
-            .iter()
-            .zip(&regions)
-            .map(|(vertex, &(x, y))| (vertex.name.clone(), Coor::slot(x, y)))
-            .collect();
-        graph
-            .materialize_co_locations(&mut published)
+        let published = graph
+            .materialize_regions(&regions)
             .expect("FIFO aliases destination");
 
         assert_eq!(published["q32_Top"], published["Consumer_0"]);
