@@ -13,7 +13,7 @@ use crate::error::{CliError, Result};
 use crate::state::work as work_io;
 
 use super::device_resolve::resolve_device_info;
-use super::hls_run::{run_hls_for_tasks, HlsRunOptions};
+use super::hls_run::{hls_cflags, run_hls_for_tasks};
 use super::hls_sources::stage_hls_sources;
 use super::post_synth_util::emit_post_synth_util;
 use super::report::{build_aie_section, write_top_report, AieSection};
@@ -97,7 +97,7 @@ pub(super) fn run_native(
     let has_pl = partition.is_none() || projected.is_some();
     if has_pl {
         let flatten = state.flow.flatten_hierarchy;
-        let build = |kernel| build_pl(args, ctx, runner, kernel, device, flatten);
+        let build = |kernel| build_pl(args, ctx, runner, kernel, &device, flatten);
         if let Some(kernel) = projected {
             projected = Some(build(kernel)?);
         } else {
@@ -163,14 +163,20 @@ fn build_pl(
     ctx: &CliContext,
     runner: &dyn ToolRunner,
     pl_graph: Graph,
-    device: DeviceInfo,
+    device: &DeviceInfo,
     flatten_hierarchy: bool,
 ) -> Result<Graph> {
     let sources = stage_hls_sources(&ctx.work_dir, &pl_graph)?;
 
-    let opts = HlsRunOptions::new(args, device, ctx.remote_config.is_some());
-    let (pl_graph, hdl_inputs) =
-        run_hls_for_tasks(runner, &ctx.work_dir, pl_graph, &sources, &opts)?;
+    let (pl_graph, hdl_inputs) = run_hls_for_tasks(
+        runner,
+        &ctx.work_dir,
+        pl_graph,
+        &sources,
+        args,
+        device,
+        &hls_cflags(ctx.remote_config.is_some()),
+    )?;
     let projection = flatten_hierarchy
         .then(|| tapa_ir::transforms::flatten_with_origins(&pl_graph))
         .transpose()
@@ -185,7 +191,7 @@ fn build_pl(
         emit_post_synth_util(
             &ctx.work_dir,
             &mut design,
-            &opts.part_num,
+            &device.part_num,
             args.jobs,
             runner,
             &sources,
@@ -284,7 +290,10 @@ mod tests {
     use tapa_xilinx::tools::aie::report::{AieKernelReport, AieReport, AieTile};
     use tapa_xilinx::{CsynthReport, MockToolRunner, ToolInvocation, ToolOutput};
 
-    use crate::steps::synth::{fixtures, hls_run::apply_hls_report};
+    use crate::steps::synth::{
+        fixtures::{self, parse_synth},
+        hls_run::apply_hls_report,
+    };
     use crate::testutil::ctx_at;
 
     fn synthesize(
@@ -293,12 +302,6 @@ mod tests {
         runner: &dyn ToolRunner,
     ) -> Result<WorkState> {
         run_native(args, ctx, runner, work_io::load(&ctx.work_dir)?)
-    }
-
-    fn parse_synth(extra: &[&str]) -> SynthArgs {
-        let mut argv = vec!["synth"];
-        argv.extend_from_slice(extra);
-        SynthArgs::try_parse_from(argv).expect("parse synth args")
     }
 
     const AIE_PART: &str = "xcvc1902-vsva2197-2MP-e-S";

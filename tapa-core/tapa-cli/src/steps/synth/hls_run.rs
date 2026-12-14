@@ -38,58 +38,21 @@ impl TaskHlsLayout {
     }
 }
 
-/// Mutually exclusive ways to obtain task RTL.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum HlsReuse {
-    Never,
-    IfFresh,
-    Required,
-    Fixtures,
-}
-
-#[derive(Debug, Clone)]
-pub struct HlsRunOptions {
-    pub(super) part_num: String,
-    clock_period: ClockPeriod,
-    other_configs: String,
-    cflags: Vec<String>,
-    reuse: HlsReuse,
-    jobs: Option<u32>,
-    keep_work_dir: bool,
-}
-
-impl HlsRunOptions {
-    pub(super) fn new(args: &SynthArgs, device: DeviceInfo, remote: bool) -> Self {
-        // Remote tools supply their own vendor headers via settings64.sh.
-        let mut cflags = if remote {
-            get_remote_hls_cflags()
-        } else {
-            get_tapacc_cflags()
-        };
-        cflags.push("-DTAPA_TARGET_DEVICE_".to_string());
-        cflags.push("-DTAPA_TARGET_XILINX_HLS_".to_string());
-        // Vitis HLS requires -I for gflags. Keep this last (see task_cflags).
-        if let Ok(path) = find_resource(Resource::TapaExtraRuntimeInclude) {
-            cflags.push(format!("-I{}", path.display()));
-        }
-        Self {
-            part_num: device.part_num,
-            clock_period: device.clock_period,
-            other_configs: args.other_hls_configs.clone(),
-            cflags,
-            reuse: if args.hls_fixtures {
-                HlsReuse::Fixtures
-            } else if args.require_hls_cache {
-                HlsReuse::Required
-            } else if args.skip_hls_based_on_mtime {
-                HlsReuse::IfFresh
-            } else {
-                HlsReuse::Never
-            },
-            jobs: args.jobs,
-            keep_work_dir: args.keep_hls_work_dir,
-        }
+/// The common tail shared by all HLS jobs in this build.
+pub(super) fn hls_cflags(remote: bool) -> Vec<String> {
+    // Remote tools supply their own vendor headers via settings64.sh.
+    let mut cflags = if remote {
+        get_remote_hls_cflags()
+    } else {
+        get_tapacc_cflags()
+    };
+    cflags.push("-DTAPA_TARGET_DEVICE_".to_string());
+    cflags.push("-DTAPA_TARGET_XILINX_HLS_".to_string());
+    // Vitis HLS requires -I for gflags. Keep this last (see task_cflags).
+    if let Ok(path) = find_resource(Resource::TapaExtraRuntimeInclude) {
+        cflags.push(format!("-I{}", path.display()));
     }
+    cflags
 }
 
 /// Record a usable estimate before certifying or reusing HLS output.
@@ -120,12 +83,17 @@ pub fn run_hls_for_tasks(
     work_dir: &Path,
     mut design: Design,
     sources: &TaskSources,
-    options: &HlsRunOptions,
+    args: &SynthArgs,
+    device: &DeviceInfo,
+    cflags: &[String],
 ) -> Result<(Design, TaskHdlInputs)> {
+    // Strict builds cannot fall back to HLS. Fixtures supply HDL and
+    // reports directly, without a compiler-generated settings file.
+    let strict = args.require_hls_cache || args.hls_fixtures;
+    let check_settings = args.skip_hls_based_on_mtime || args.require_hls_cache;
+
     // Resolve all cache and preflight checks before launching any workers.
-    // Each worker owns one task's update. Only a complete batch returns
-    // the measured design for code generation and persistence.
-    let strict = matches!(options.reuse, HlsReuse::Required | HlsReuse::Fixtures);
+    // Only a complete batch returns the measured design for code generation.
     let mut inputs = TaskHdlInputs::new();
     let mut pending = Vec::new();
     for (task_name, task) in &mut design.tasks {
@@ -137,29 +105,20 @@ pub fn run_hls_for_tasks(
         let job = HlsJob::builder()
             .task_name(task_name.clone())
             .srcs(sources.srcs(task))
-            .cflags(task_cflags(
-                &design.cflags,
-                &sources.tree,
-                task,
-                &options.cflags,
-            ))
-            .target_part(options.part_num.clone())
+            .cflags(task_cflags(&design.cflags, &sources.tree, task, cflags))
+            .target_part(device.part_num.clone())
             .top_name(task_name.clone())
-            .clock_period(options.clock_period)
+            .clock_period(device.clock_period)
             .reports_out_dir(layout.reports_dir)
             .hdl_out_dir(layout.hdl_dir)
-            .other_configs(options.other_configs.clone())
+            .other_configs(args.other_hls_configs.clone())
             .build();
         let cache_key = job.cache_key()?;
-        let reuse = match options.reuse {
-            HlsReuse::Never => false,
-            HlsReuse::Fixtures => true,
-            HlsReuse::IfFresh | HlsReuse::Required => {
-                fs::read(job.hdl_out_dir.with_file_name("settings"))
-                    .is_ok_and(|saved| saved == cache_key.as_bytes())
-            }
-        };
-        if reuse {
+        let settings = job.hdl_out_dir.with_file_name("settings");
+        if args.hls_fixtures
+            || (check_settings
+                && fs::read(&settings).is_ok_and(|saved| saved == cache_key.as_bytes()))
+        {
             let hdl_files = list_hdl_files(&job.hdl_out_dir)?;
             if hdl_files.iter().any(|path| path.extension() == Some("v"))
                 && hdl_files_are_newer_than(&hdl_files, sources)
@@ -187,8 +146,8 @@ pub fn run_hls_for_tasks(
         fs::create_dir_all(&job.hdl_out_dir)?;
 
         // Keep a diagnostic project across retries only when requested.
-        let stage = options
-            .keep_work_dir
+        let stage = args
+            .keep_hls_work_dir
             .then(|| job.hdl_out_dir.with_file_name("project"));
         if let Some(path) = &stage {
             if path.exists() {
@@ -197,7 +156,6 @@ pub fn run_hls_for_tasks(
             fs::create_dir_all(path)?;
         }
         pending.push(move || {
-            let settings = job.hdl_out_dir.with_file_name("settings");
             super::refresh_cache(settings.as_std_path(), || {
                 let output = run_hls_with_retry(runner, &job, HLS_MAX_ATTEMPTS, stage.as_deref())?;
                 apply_hls_report(task, &job.task_name, &output.csynth)?;
@@ -206,7 +164,7 @@ pub fn run_hls_for_tasks(
         });
     }
 
-    let workers = resolve_worker_count(options.jobs, pending.len());
+    let workers = resolve_worker_count(args.jobs, pending.len());
     let finished = run_ordered(pending, workers, "HLS worker", CliError::Codegen, |run| {
         run()
     })?;
@@ -253,7 +211,7 @@ fn prune_inactive_hls_outputs(work_dir: &Path, design: &Design) -> Result<()> {
 /// roots (the tree root, then one `-I` per include dir; the empty
 /// entry is the tree root itself, already covered), then the user's
 /// graph cflags, one `-D` per guard define, and the shared vendor
-/// tail (`HlsRunOptions::cflags`). The rewritten roots must precede
+/// tail ([`hls_cflags`]). The rewritten roots must precede
 /// user include paths so quoted and unchanged angle includes resolve
 /// to mirrored headers instead of same-named originals. Staging has
 /// already asserted the include dirs and defines are Tcl-safe.
@@ -365,23 +323,38 @@ mod tests {
 
     use tapa_xilinx::{MockToolRunner, ToolOutput};
 
-    use crate::steps::synth::fixtures::{self, set_mtime};
+    use crate::steps::synth::device_resolve::resolve_device_info;
+    use crate::steps::synth::fixtures::{self, parse_synth, set_mtime};
 
-    fn seed_rewritten(work: &Path) {
+    const SKIP: &str = "--skip-hls-based-on-mtime";
+    const REQUIRE: &str = "--require-hls-cache";
+
+    fn rewritten_leaf() -> tempfile::TempDir {
+        let dir = tempfile::tempdir().unwrap();
+        let work = dir.path();
         let tree = work.join(crate::tapacc::REWRITTEN_DIR);
         fs::create_dir_all(&tree).unwrap();
         fs::write(tree.join("Add.cpp"), b"int main(){}\n").unwrap();
         fixtures::write_manifest(work, &["Add.cpp"]);
+        dir
     }
 
-    fn run_leaf(
-        work: &Path,
-        runner: &MockToolRunner,
-        options: &HlsRunOptions,
-    ) -> Result<TaskHdlInputs> {
+    fn leaf_options(flags: &[&str]) -> (SynthArgs, DeviceInfo) {
+        let mut args = parse_synth(flags);
+        args.jobs = Some(1);
+        args.part_num.get_or_insert_with(|| "xcvu37p".into());
+        args.clock_period
+            .get_or_insert(ClockPeriod::from_picoseconds(3330));
+        let device = resolve_device_info(&args, tapa_ir::Target::XilinxHls).unwrap();
+        (args, device)
+    }
+
+    fn run_leaf(work: &Path, runner: &MockToolRunner, flags: &[&str]) -> Result<TaskHdlInputs> {
+        let (args, device) = leaf_options(flags);
         let design = leaf_design();
         let sources = fixtures::staged(work, &design);
-        run_hls_for_tasks(runner, work, design, &sources, options).map(|(_, inputs)| inputs)
+        run_hls_for_tasks(runner, work, design, &sources, &args, &device, &[])
+            .map(|(_, inputs)| inputs)
     }
 
     fn queue_hls(work: &Path, runner: &MockToolRunner, report: String) {
@@ -395,29 +368,16 @@ mod tests {
     }
 
     /// Seed a real cache entry through the same HLS harvest as a fresh run.
-    fn seed_cache(work: &Path, clock_period: ClockPeriod) {
+    fn seed_cache(work: &Path, clock: &str) {
         let runner = MockToolRunner::new();
         queue_hls(work, &runner, csynth_xml("Add", 1, 0));
-        let options = HlsRunOptions {
-            keep_work_dir: true,
-            clock_period,
-            reuse: HlsReuse::Never,
-            ..skip_hls_options()
-        };
-        run_leaf(work, &runner, &options).unwrap();
+        run_leaf(
+            work,
+            &runner,
+            &["--keep-hls-work-dir", "--clock-period", clock],
+        )
+        .unwrap();
         fixtures::age_cache(work, work.join("hls/Add/verilog/Add.v"));
-    }
-
-    fn skip_hls_options() -> HlsRunOptions {
-        HlsRunOptions {
-            part_num: "xcvu37p".to_string(),
-            clock_period: ClockPeriod::from_picoseconds(3330),
-            other_configs: String::new(),
-            cflags: Vec::new(),
-            reuse: HlsReuse::IfFresh,
-            jobs: Some(1),
-            keep_work_dir: false,
-        }
     }
 
     fn leaf_design() -> Design {
@@ -535,15 +495,13 @@ mod tests {
     /// least one Verilog file.
     #[test]
     fn fresh_hdl_dir_does_not_falsely_look_cached() {
-        let tmp = tempfile::tempdir().expect("tempdir");
-        let work = tmp.path();
-
         // Seed only the rewritten source; no `hls/Add/verilog/` at all.
-        seed_rewritten(work);
+        let tmp = rewritten_leaf();
+        let work = tmp.path();
 
         let runner = MockToolRunner::new();
         runner.push_ok("vitis_hls", ToolOutput::default());
-        run_leaf(work, &runner, &skip_hls_options()).expect_err("no mock report");
+        run_leaf(work, &runner, &[SKIP]).expect_err("no mock report");
         let calls = runner.calls();
         assert_eq!(
             calls.len(),
@@ -559,15 +517,11 @@ mod tests {
 
     #[test]
     fn required_cache_miss_does_not_run_hls() {
-        let tmp = tempfile::tempdir().expect("tempdir");
+        let tmp = rewritten_leaf();
         let work = tmp.path();
-        seed_rewritten(work);
         let runner = MockToolRunner::new();
-        let opts = HlsRunOptions {
-            reuse: HlsReuse::Required,
-            ..skip_hls_options()
-        };
-        let error = run_leaf(work, &runner, &opts).expect_err("a required cache miss must fail");
+        let error =
+            run_leaf(work, &runner, &[SKIP, REQUIRE]).expect_err("a required cache miss must fail");
         assert!(error.to_string().contains("missing or stale"), "{error}");
         assert!(runner.calls().is_empty(), "a strict miss must not run HLS");
     }
@@ -577,25 +531,14 @@ mod tests {
     /// very request must still hit, and a report a whole digit off must not.
     #[test]
     fn cache_hit_accepts_the_report_rounding_of_the_requested_clock() {
-        let tmp = tempfile::tempdir().expect("tempdir");
+        let tmp = rewritten_leaf();
         let work = tmp.path();
-        seed_rewritten(work);
-        seed_cache(work, ClockPeriod::from_picoseconds(3333));
+        seed_cache(work, "3.333");
         let runner = MockToolRunner::new();
-        let required = HlsRunOptions {
-            clock_period: ClockPeriod::from_picoseconds(3333),
-            reuse: HlsReuse::Required,
-            ..skip_hls_options()
-        };
-        run_leaf(work, &runner, &required)
+        run_leaf(work, &runner, &[SKIP, REQUIRE, "--clock-period", "3.333"])
             .expect("the report's `3.33` records the 3.333 ns request");
 
-        let fixtures = HlsRunOptions {
-            clock_period: ClockPeriod::from_picoseconds(3340),
-            reuse: HlsReuse::Fixtures,
-            ..skip_hls_options()
-        };
-        let error = run_leaf(work, &runner, &fixtures)
+        let error = run_leaf(work, &runner, &["--hls-fixtures", "--clock-period", "3.34"])
             .expect_err("a `3.33` report does not record a 3.34 ns request");
         assert!(error.to_string().contains("does not match"), "{error}");
         assert!(runner.calls().is_empty(), "neither path may run HLS");
@@ -603,17 +546,13 @@ mod tests {
 
     #[test]
     fn required_cache_rejects_a_missing_csynth_report() {
-        let tmp = tempfile::tempdir().expect("tempdir");
+        let tmp = rewritten_leaf();
         let work = tmp.path();
-        seed_rewritten(work);
-        seed_cache(work, skip_hls_options().clock_period);
+        seed_cache(work, "3.33");
         fs::remove_file(work.join("hls/Add/report/Add_csynth.xml")).unwrap();
         let runner = MockToolRunner::new();
-        let opts = HlsRunOptions {
-            reuse: HlsReuse::Required,
-            ..skip_hls_options()
-        };
-        let error = run_leaf(work, &runner, &opts).expect_err("a required report must be present");
+        let error = run_leaf(work, &runner, &[SKIP, REQUIRE])
+            .expect_err("a required report must be present");
         assert!(
             error.to_string().contains("cached csynth report"),
             "{error}"
@@ -626,88 +565,74 @@ mod tests {
 
     #[test]
     fn cache_records_successful_settings_and_rejects_configuration_changes() {
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = rewritten_leaf();
         let work = tmp.path();
-        seed_rewritten(work);
         let design = leaf_design();
         let sources = fixtures::staged(work, &design);
         let runner = MockToolRunner::new();
         let report = |estimate: &str| csynth_xml("Add", 1, 0).replace("2.431", estimate);
         let queue = |estimate| queue_hls(work, &runner, report(estimate));
-        let run = |options: &HlsRunOptions| {
-            run_hls_for_tasks(&runner, work, design.clone(), &sources, options)
+        let options = |flags: &[&str]| {
+            let (mut args, device) = leaf_options(flags);
+            args.keep_hls_work_dir = true;
+            (args, device)
         };
-        let original = HlsRunOptions {
-            keep_work_dir: true,
-            ..skip_hls_options()
+        let run = |flags: &[&str]| {
+            let (args, device) = options(flags);
+            run_hls_for_tasks(&runner, work, design.clone(), &sources, &args, &device, &[])
         };
         fixtures::backdate_inputs(work);
         queue("?");
-        let error = run(&original).expect_err("an unusable estimate cannot certify fresh HDL");
+        let error = run(&[SKIP]).expect_err("an unusable estimate cannot certify fresh HDL");
         assert!(error.to_string().contains("unusable clock period"));
         assert!(!work.join("hls/Add/settings").exists());
 
         queue("2.431");
-        run(&original).unwrap();
-        let required = HlsRunOptions {
-            reuse: HlsReuse::Required,
-            ..original.clone()
-        };
-        run(&required).expect("unchanged cache");
+        run(&[SKIP]).unwrap();
+        run(&[SKIP, REQUIRE]).expect("unchanged cache");
 
         for change in 0..5 {
-            let mut changed = required.clone();
+            let (mut args, mut device) = options(&[SKIP, REQUIRE]);
             let mut graph = design.clone();
+            let mut cflags = Vec::new();
             match change {
-                0 => changed.part_num = "xcu250".into(),
-                1 => changed.clock_period = ClockPeriod::from_picoseconds(2000),
-                2 => changed.other_configs = "config_compile -pipeline_loops 0".into(),
-                3 => changed.cflags.push("-DNEW_FLAG".into()),
+                0 => device.part_num = "xcu250".into(),
+                1 => device.clock_period = ClockPeriod::from_picoseconds(2000),
+                2 => args.other_hls_configs = "config_compile -pipeline_loops 0".into(),
+                3 => cflags.push("-DNEW_FLAG".into()),
                 _ => graph.cflags.push("-DUSER_FLAG".into()),
             }
-            run_hls_for_tasks(&runner, work, graph, &sources, &changed)
+            run_hls_for_tasks(&runner, work, graph, &sources, &args, &device, &cflags)
                 .expect_err("changed synthesis settings must invalidate the cache");
         }
         fs::write(work.join("hls/Add/report/Add_csynth.xml"), report("?")).unwrap();
-        run(&required).expect_err("an unusable cached estimate must fail in strict mode");
+        run(&[SKIP, REQUIRE]).expect_err("an unusable cached estimate must fail in strict mode");
         assert_eq!(runner.calls().len(), 2, "strict misses must never run HLS");
         queue("2.431");
-        run(&original).expect("ordinary reuse regenerates the unusable report");
+        run(&[SKIP]).expect("ordinary reuse regenerates the unusable report");
         assert_eq!(runner.calls().len(), 3);
 
         // A failed regeneration cannot certify the old or partial outputs.
         runner.push_failure("vitis_hls", 1, "ERROR: synthesis failed");
-        let rerun = HlsRunOptions {
-            reuse: HlsReuse::Never,
-            ..original
-        };
-        run(&rerun).expect_err("must reject incompatible output");
+        run(&[]).expect_err("must reject incompatible output");
         assert!(!work.join("hls/Add/settings").exists());
-        run(&required).expect_err("must reject incompatible output");
+        run(&[SKIP, REQUIRE]).expect_err("must reject incompatible output");
 
         // Explicit fixtures do not silently become a certified cache entry.
-        let fixtures = HlsRunOptions {
-            reuse: HlsReuse::Fixtures,
-            ..required
-        };
-        run(&fixtures).unwrap();
+        run(&["--hls-fixtures"]).unwrap();
         assert!(!work.join("hls/Add/settings").exists());
-        let wrong_part = HlsRunOptions {
-            part_num: "xcu250".into(),
-            ..fixtures
-        };
-        run(&wrong_part).expect_err("must reject incompatible output");
+        run(&["--hls-fixtures", "--part-num", "xcu250"])
+            .expect_err("must reject incompatible output");
     }
 
     /// Cache path still works: when `hdl_dir` already contains a `.v`
     /// file that is newer than the `.cpp`, the runner must skip HLS.
     #[test]
     fn populated_hdl_dir_honors_skip_based_on_mtime() {
-        let tmp = tempfile::tempdir().expect("tempdir");
+        let tmp = rewritten_leaf();
         let work = tmp.path();
-        seed_rewritten(work);
 
-        seed_cache(work, skip_hls_options().clock_period);
+        seed_cache(work, "3.33");
 
         let removed = work.join("hls/Removed");
         for directory in ["report", "verilog", "project"] {
@@ -718,8 +643,7 @@ mod tests {
         // Runner with no queued responses: any call fails loudly.
         let runner = MockToolRunner::new();
 
-        let opts = skip_hls_options();
-        let out = run_leaf(work, &runner, &opts).expect("cache hit path must succeed");
+        let out = run_leaf(work, &runner, &[SKIP]).expect("cache hit path must succeed");
         assert_eq!(out.len(), 1);
         let hdl_files = &out["Add"];
         assert!(
@@ -735,19 +659,18 @@ mod tests {
 
     #[test]
     fn newer_mirrored_header_defeats_mtime_cache() {
-        let tmp = tempfile::tempdir().expect("tempdir");
+        let tmp = rewritten_leaf();
         let work = tmp.path();
-        seed_rewritten(work);
         let tree = work.join(crate::tapacc::REWRITTEN_DIR);
         fs::write(tree.join("Add.h"), "#define VALUE 1\n").unwrap();
         fixtures::write_manifest(work, &["Add.cpp", "Add.h"]);
 
-        seed_cache(work, skip_hls_options().clock_period);
+        seed_cache(work, "3.33");
         fs::write(tree.join("Add.h"), "#define VALUE 2\n").unwrap();
 
         let runner = MockToolRunner::new();
         runner.push_ok("vitis_hls", ToolOutput::default());
-        run_leaf(work, &runner, &skip_hls_options()).expect_err("no mock report");
+        run_leaf(work, &runner, &[SKIP]).expect_err("no mock report");
         assert_eq!(
             runner.calls().len(),
             1,
@@ -757,10 +680,9 @@ mod tests {
 
     #[test]
     fn unrelated_newer_file_does_not_defeat_mtime_cache() {
-        let tmp = tempfile::tempdir().expect("tempdir");
+        let tmp = rewritten_leaf();
         let work = tmp.path();
-        seed_rewritten(work);
-        seed_cache(work, skip_hls_options().clock_period);
+        seed_cache(work, "3.33");
         fs::write(
             work.join(crate::tapacc::REWRITTEN_DIR).join("notes.txt"),
             "not TAPA-owned\n",
@@ -768,27 +690,25 @@ mod tests {
         .unwrap();
 
         let runner = MockToolRunner::new();
-        run_leaf(work, &runner, &skip_hls_options())
-            .expect("unowned files must not affect freshness");
+        run_leaf(work, &runner, &[SKIP]).expect("unowned files must not affect freshness");
         assert!(runner.calls().is_empty(), "cache hit must not call Vitis");
     }
 
     #[test]
     fn manifest_rewrite_after_file_removal_defeats_mtime_cache() {
-        let tmp = tempfile::tempdir().expect("tempdir");
+        let tmp = rewritten_leaf();
         let work = tmp.path();
-        seed_rewritten(work);
         let tree = work.join(crate::tapacc::REWRITTEN_DIR);
         fs::write(tree.join("removed.h"), "#define OLD 1\n").unwrap();
         fixtures::write_manifest(work, &["Add.cpp", "removed.h"]);
 
-        seed_cache(work, skip_hls_options().clock_period);
+        seed_cache(work, "3.33");
         fs::remove_file(tree.join("removed.h")).unwrap();
         fixtures::write_manifest(work, &["Add.cpp"]);
 
         let runner = MockToolRunner::new();
         runner.push_ok("vitis_hls", ToolOutput::default());
-        run_leaf(work, &runner, &skip_hls_options()).expect_err("no mock report");
+        run_leaf(work, &runner, &[SKIP]).expect_err("no mock report");
         assert_eq!(
             runner.calls().len(),
             1,
@@ -798,10 +718,9 @@ mod tests {
 
     #[test]
     fn overwritten_hdl_file_refreshes_cache_without_touching_parent_dir() {
-        let tmp = tempfile::tempdir().expect("tempdir");
+        let tmp = rewritten_leaf();
         let work = tmp.path();
-        seed_rewritten(work);
-        seed_cache(work, skip_hls_options().clock_period);
+        seed_cache(work, "3.33");
         let hdl = work.join("hls/Add/verilog");
         let dir_mtime_before = fs::metadata(&hdl).unwrap().modified().unwrap();
         let source_time = dir_mtime_before + Duration::from_secs(60);
@@ -815,10 +734,9 @@ mod tests {
             "overwriting an existing HDL file should leave the directory mtime unchanged"
         );
 
-        let opts = skip_hls_options();
         let runner = MockToolRunner::new();
         let out =
-            run_leaf(work, &runner, &opts).expect("fresh emitted file must produce a cache hit");
+            run_leaf(work, &runner, &[SKIP]).expect("fresh emitted file must produce a cache hit");
         assert_eq!(out.len(), 1);
         assert!(
             runner.calls().is_empty(),
@@ -876,7 +794,7 @@ mod tests {
 
     #[test]
     fn every_emitted_hdl_file_must_be_newer_than_cpp() {
-        let tmp = tempfile::tempdir().expect("tempdir");
+        let tmp = rewritten_leaf();
         let work = tmp.path();
         let hdl = work.join("hls").join("Add").join("verilog");
         fs::create_dir_all(&hdl).unwrap();
@@ -886,7 +804,6 @@ mod tests {
             b"module stale_helper(); endmodule\n",
         )
         .unwrap();
-        seed_rewritten(work);
         let now = SystemTime::now();
         set_mtime(hdl.join("stale_helper.v"), now - Duration::from_secs(60));
         fs::write(hdl.join("Add.v"), b"module Add(); wire fresh; endmodule\n").unwrap();

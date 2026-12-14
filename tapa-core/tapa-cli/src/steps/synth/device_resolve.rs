@@ -131,13 +131,9 @@ mod tests {
 
     use clap::Parser;
 
-    const V80_PART: &str = "xcv80-lsva4737-2MHP-e-S";
+    use crate::steps::synth::fixtures::parse_synth;
 
-    fn parse_synth(extra: &[&str]) -> SynthArgs {
-        let mut argv = vec!["synth"];
-        argv.extend_from_slice(extra);
-        SynthArgs::try_parse_from(argv).expect("parse synth args")
-    }
+    const V80_PART: &str = "xcv80-lsva4737-2MHP-e-S";
 
     #[test]
     fn part_num_without_clock_errors() {

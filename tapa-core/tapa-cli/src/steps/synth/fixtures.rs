@@ -16,6 +16,12 @@ use super::hls_sources::{
     stage_hls_sources, TaskSources, TREE_MANIFEST_HEADER, TREE_MANIFEST_NAME,
 };
 
+pub fn parse_synth(flags: &[&str]) -> super::SynthArgs {
+    use clap::Parser;
+    super::SynthArgs::try_parse_from(std::iter::once("synth").chain(flags.iter().copied()))
+        .expect("parse synth args")
+}
+
 /// `count` child instances with empty args and step 0.
 pub fn instances(count: usize) -> Vec<TaskInstance> {
     vec![
