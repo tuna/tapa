@@ -296,6 +296,18 @@ TEST(FixedTest, MixesWithPlainNumbers) {
   EXPECT_TRUE(a > 4);
   EXPECT_TRUE(a == 5.0);
   EXPECT_FALSE(a < 5);
+
+#ifdef __SIZEOF_INT128__
+  // Preserve both ends of a native integer even in strict C++ mode.
+  const unsigned __int128 wide = (static_cast<unsigned __int128>(1) << 127) + 7;
+  fixed<160, 144> exact = wide;
+  EXPECT_EQ(exact.V, (i<160>(1) << 143) + (7 << 16));
+  const __int128 negative = -(static_cast<__int128>(1) << 100) - 7;
+  exact = negative;
+  EXPECT_EQ(exact.V, -(i<160>(1) << 116) - (7 << 16));
+  EXPECT_TRUE(exact == negative);
+  EXPECT_EQ((negative / exact).to_int(), 1);
+#endif
 }
 
 // `++` and `--` add and subtract 1 through the type's own modes.

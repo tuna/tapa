@@ -557,7 +557,9 @@ class ufixed;  // unsigned
 | `sat_sym` | `AP_SAT_SYM` | clamp to a range symmetric about zero |
 
 `+`, `-` and `*` widen to keep the result exact. The result uses the
-default quantization and overflow modes.
+default quantization and overflow modes. In software simulation a builtin
+integer operand contributes its full width and signedness, including
+`__int128` and `unsigned __int128` when the compiler supports them.
 
 For division, HLS widens the raw dividend by the number of fractional
 bits in the divisor (at least zero) and shifts it left by that amount.

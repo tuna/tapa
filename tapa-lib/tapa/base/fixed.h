@@ -197,7 +197,7 @@ class fixed_base {
   fixed_base(internal::raw_tag, const raw_type& raw) : V(raw) {}
 
   template <typename T,
-            typename std::enable_if<std::is_integral<T>::value, int>::type = 0>
+            std::enable_if_t<internal::is_builtin_int<T>::value, int> = 0>
   fixed_base(T x) {  // NOLINT(google-explicit-constructor)
     assign_raw(internal::integer_operand<T>(x));
   }
@@ -234,8 +234,9 @@ class fixed_base {
   // Without this, `x = 0` is ambiguous: converting the literal for the
   // template above and converting it for the implicit copy assignment are
   // both one user conversion. An exact match on the literal settles it.
-  template <typename T, typename std::enable_if<std::is_arithmetic<T>::value,
-                                                int>::type = 0>
+  template <typename T, std::enable_if_t<internal::is_builtin_int<T>::value ||
+                                             std::is_floating_point<T>::value,
+                                         int> = 0>
   fixed_base& operator=(T x) {
     *this = fixed_base(x);
     return *this;
@@ -451,7 +452,7 @@ inline fixed_base<W, W, S, q_mode::trn, o_mode::wrap, 0> as_fixed(
   return {raw_tag{}, value};
 }
 
-template <typename T, typename = std::enable_if_t<std::is_integral<T>::value>>
+template <typename T, typename = enable_if_integral<T>>
 inline auto as_fixed(T value) {
   return as_fixed(integer_operand<T>(value));
 }
@@ -478,7 +479,7 @@ inline auto as_fixed(T value) {
 TAPA_FIXED_MIXED_OP(+, true)
 TAPA_FIXED_MIXED_OP(-, true)
 TAPA_FIXED_MIXED_OP(*, true)
-TAPA_FIXED_MIXED_OP(/, !std::is_integral<T>::value)
+TAPA_FIXED_MIXED_OP(/, !internal::is_builtin_int<T>::value)
 TAPA_FIXED_MIXED_OP(==, true)
 TAPA_FIXED_MIXED_OP(!=, true)
 TAPA_FIXED_MIXED_OP(<, true)
@@ -491,7 +492,7 @@ TAPA_FIXED_MIXED_OP(>=, true)
 // were the divisor. The raw quotient converts to that type, so
 // `1 / fixed<12, 6>(0.25)` is a `fixed<13, 7>`, holding 4.
 template <int W, int I, bool S, q_mode Q, o_mode O, int N, typename T,
-          std::enable_if_t<std::is_integral<T>::value, int> = 0>
+          std::enable_if_t<internal::is_builtin_int<T>::value, int> = 0>
 inline auto operator/(T lhs, const fixed_base<W, I, S, Q, O, N>& rhs) {
   const auto dividend = internal::as_fixed(lhs);
   return decltype(rhs / dividend)(dividend / rhs);
