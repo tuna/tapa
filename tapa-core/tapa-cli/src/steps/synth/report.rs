@@ -50,8 +50,8 @@ use crate::steps::version::VERSION as TAPA_VERSION;
 struct Report<'a> {
     schema: &'a str,
     name: &'a str,
-    performance: Performance<'a>,
-    area: AreaSection<'a>,
+    performance: &'a Performance<'a>,
+    area: &'a AreaSection<'a>,
     #[serde(skip_serializing_if = "Option::is_none")]
     aie: Option<&'a AieSection>,
 }
@@ -91,7 +91,7 @@ struct Performance<'a> {
     #[serde(serialize_with = "serialize_nanoseconds", rename = "clock_period")]
     clock: ClockPeriod,
     #[serde(skip_serializing_if = "Option::is_none")]
-    critical_path: Option<BTreeMap<&'a str, Self>>,
+    critical_path: Option<BTreeMap<&'a str, &'a Self>>,
 }
 
 fn serialize_nanoseconds<S: serde::Serializer>(
@@ -116,7 +116,7 @@ struct AreaSection<'a> {
 #[derive(Debug, Clone, Serialize)]
 struct BreakdownEntry<'a> {
     count: usize,
-    area: AreaSection<'a>,
+    area: &'a AreaSection<'a>,
 }
 
 /// Write `<work_dir>/report.{json,yaml}` for the design's top task.
@@ -133,10 +133,21 @@ pub(super) fn write_top_report(
     } else {
         override_schema
     };
-    let top = design.tasks.get(&design.top).ok_or_else(|| {
-        CliError::Report(format!("task `{}` not found in the design", design.top))
-    })?;
-    let (performance, area) = build_task_report(design, &design.top, top)?;
+    // Child-first order lets every parent borrow completed summaries.
+    // Fixed slots keep each definition at one address. Serialization still
+    // visits every path, and dropping the slots never descends the graph.
+    let mut storage = vec![None; design.tasks.len()];
+    let mut slots = storage.iter_mut();
+    let reports =
+        design.try_summarize_hierarchy([design.top.as_str()], |name, task, children| {
+            let slot = slots.next().expect("at most one summary per definition");
+            Ok::<&TaskReport<'_>, CliError>(slot.insert(task_report(name, task, children)))
+        })?;
+    let (performance, area) = reports
+        .get(design.top.as_str())
+        .ok_or_else(|| CliError::Report(format!("task `{}` not found in the design", design.top)))?
+        .as_ref()
+        .map_err(|message| CliError::Report(message.clone()))?;
     let report = Report {
         schema,
         name: &design.top,
@@ -157,18 +168,16 @@ pub(super) fn write_top_report(
     Ok(())
 }
 
-/// Recursively build a task report.
-///
-/// `Task::clock_period` and `total_area` contain the task-local HLS
-/// estimate and an optional post-synthesis override, respectively. The
-/// effective values are derived here: an upper task's clock is the maximum
-/// of its own estimate and all descendants, while an empty `total_area` is
-/// computed as `self_area` plus every child instance's effective total.
-fn build_task_report<'a>(
-    design: &'a Design,
+/// An upper task reports the slowest clock in its subtree and counts each
+/// child's effective area once per call. Keep errors with their definition
+/// so only active upper-task calls propagate them, in report order.
+type TaskReport<'a> = std::result::Result<(Performance<'a>, AreaSection<'a>), String>;
+
+fn task_report<'a>(
     task_name: &str,
     task: &'a tapa_ir::Task,
-) -> Result<(Performance<'a>, AreaSection<'a>)> {
+    children: &BTreeMap<&'a str, &'a TaskReport<'a>>,
+) -> TaskReport<'a> {
     let upper = task.level == TaskLevel::Upper;
     let mut clock = task.clock_period.unwrap_or(ClockPeriod::ZERO);
     let mut critical_path = BTreeMap::new();
@@ -176,10 +185,10 @@ fn build_task_report<'a>(
     if upper {
         for (name, calls) in &task.tasks {
             // Empty groups and externally provided children contribute no report.
-            let Some(child) = design.tasks.get(name).filter(|_| !calls.is_empty()) else {
+            let Some(child) = children.get(name.as_str()).filter(|_| !calls.is_empty()) else {
                 continue;
             };
-            let (performance, area) = build_task_report(design, name, child)?;
+            let (performance, area) = child.as_ref().map_err(Clone::clone)?;
             if performance.clock > clock {
                 critical_path.clear();
                 clock = performance.clock;
@@ -203,14 +212,10 @@ fn build_task_report<'a>(
                     continue;
                 };
                 let count = u64::try_from(entry.count).map_err(|error| {
-                    CliError::Report(format!(
-                        "task `{task_name}` has too many child instances: {error}"
-                    ))
+                    format!("task `{task_name}` has too many child instances: {error}")
                 })?;
                 total = total.checked_add_scaled(child, count).ok_or_else(|| {
-                    CliError::Report(format!(
-                        "area overflows while aggregating task `{task_name}`"
-                    ))
+                    format!("area overflows while aggregating task `{task_name}`")
                 })?;
             }
             (MetricSource::Hls, Some(total))
@@ -674,6 +679,29 @@ mod tests {
             parsed["area"]["breakdown"]["Custom"]["area"]["total"]["LUT"], 7,
             "an unsynthesized task still reports its area"
         );
+    }
+
+    #[test]
+    fn deep_hierarchy_reports_area_overflow_at_the_outermost_task() {
+        const DEPTH: u64 = 4096;
+        let mut design = fixtures::vadd_design();
+        let area = |lut| Area {
+            lut,
+            ..Area::default()
+        };
+        design.tasks.get_mut(&design.top).unwrap().total_area = Some(area(u64::MAX - DEPTH + 1));
+        for i in 1..=DEPTH {
+            let child = std::mem::replace(&mut design.top, format!("Level{i}"));
+            let calls = BTreeMap::from([(child, fixtures::instances(1))]);
+            let task = derived_task(&design.top, None, area(1), calls);
+            design.tasks.insert(design.top.clone(), task);
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let error = write_top_report(dir.path(), &design, "", None).expect_err("area overflow");
+        assert!(matches!(error, CliError::Report(message)
+            if message == format!("area overflows while aggregating task `{}`", design.top)));
+        assert!(!dir.path().join("report.json").exists());
     }
 
     #[test]
