@@ -33,9 +33,7 @@ class Stream {
     path_ = path_buf.data();
   }
 
-  ~Stream() {
-    if (handle_ != nullptr) frt_shmq_destroy(handle_);
-  }
+  ~Stream() { frt_shmq_destroy(handle_); }
 
   Stream(const Stream&) = delete;
   Stream& operator=(const Stream&) = delete;
@@ -55,14 +53,8 @@ class Stream {
     return ret != 0;
   }
 
-  void push(const T& val) { push_bytes(StreamCodec<T>::Encode(val)); }
-  T pop() { return StreamCodec<T>::Decode(pop_bytes()); }
-  T front() const { return StreamCodec<T>::Decode(front_bytes()); }
-
- private:
-  using Bytes = std::array<char, StreamCodec<T>::kBytes>;
-
-  void push_bytes(const Bytes& bytes) {
+  void push(const T& val) {
+    const auto bytes = StreamCodec<T>::Encode(val);
     CHECK_EQ(
         frt_shmq_push(handle_, reinterpret_cast<const uint8_t*>(bytes.data()),
                       bytes.size()),
@@ -70,22 +62,21 @@ class Stream {
         << "frt_shmq_push failed";
   }
 
-  Bytes front_bytes() const {
-    Bytes bytes;
-    CHECK_EQ(frt_shmq_front(handle_, reinterpret_cast<uint8_t*>(bytes.data()),
-                            bytes.size()),
-             0)
-        << "frt_shmq_front failed";
-    return bytes;
-  }
+  T pop() { return read(/*consume=*/true); }
+  T front() const { return read(/*consume=*/false); }
 
-  Bytes pop_bytes() {
-    Bytes bytes;
-    CHECK_EQ(frt_shmq_pop(handle_, reinterpret_cast<uint8_t*>(bytes.data()),
-                          bytes.size()),
-             0)
-        << "frt_shmq_pop failed";
-    return bytes;
+ private:
+  T read(bool consume) const {
+    std::array<char, StreamCodec<T>::kBytes> bytes;
+    auto* data = reinterpret_cast<uint8_t*>(bytes.data());
+    if (consume) {
+      CHECK_EQ(frt_shmq_pop(handle_, data, bytes.size()), 0)
+          << "frt_shmq_pop failed";
+    } else {
+      CHECK_EQ(frt_shmq_front(handle_, data, bytes.size()), 0)
+          << "frt_shmq_front failed";
+    }
+    return StreamCodec<T>::Decode(bytes);
   }
 
   std::string path_;

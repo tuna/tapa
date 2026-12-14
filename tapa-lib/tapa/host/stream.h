@@ -206,7 +206,7 @@ class base_queue : public type_erased_queue,
 
 template <typename T>
 class locked_queue : public base_queue<T> {
-  size_t depth;
+  const size_t depth;
   mutable std::mutex mtx;
   std::deque<elem_t<T>> buffer;
 
@@ -216,28 +216,29 @@ class locked_queue : public base_queue<T> {
       : base_queue<T>(name, log_name), depth(depth) {}
 
   bool empty() const override {
-    std::unique_lock<std::mutex> lock(this->mtx);
-    return this->buffer.empty();
+    std::lock_guard lock(mtx);
+    return buffer.empty();
   }
   bool full() const override {
-    std::unique_lock<std::mutex> lock(this->mtx);
-    return this->buffer.size() >= this->depth;
+    if (depth == kStreamInfiniteDepth) return false;
+    std::lock_guard lock(mtx);
+    return buffer.size() >= depth;
   }
   elem_t<T> front() const override {
-    std::unique_lock<std::mutex> lock(this->mtx);
-    return this->buffer.front();
+    std::lock_guard lock(mtx);
+    return buffer.front();
   }
   elem_t<T> pop() override {
-    std::unique_lock<std::mutex> lock(this->mtx);
-    auto val = this->buffer.front();
-    this->buffer.pop_front();
+    std::lock_guard lock(mtx);
+    auto val = buffer.front();
+    buffer.pop_front();
     this->observe_pop(val);
     return val;
   }
   void push(const elem_t<T>& val) override {
-    std::unique_lock<std::mutex> lock(this->mtx);
+    std::lock_guard lock(mtx);
     this->observe(val);
-    this->buffer.push_back(val);
+    buffer.push_back(val);
   }
 
   const std::string& frt_path() const override {
