@@ -1,6 +1,5 @@
+use std::cell::RefCell;
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::Mutex;
 
 use super::*;
 use crate::device::model::{test_grid, DeviceAnchor, DEFAULT_USAGE_LIMIT};
@@ -47,213 +46,84 @@ fn assert_row<'a>(
     );
 }
 
-/// A deterministic test solver that selects a requested region suffix for
-/// each x row (or the first candidate), then materializes the *consistent*
-/// y assignment and true objective so its incumbent passes full model
-/// validation — an inconsistent mock can no longer mask model bugs.
-struct ChooseSolver {
-    preferred: Mutex<Vec<String>>,
+/// Record each placement model and choose a status from its index and rows.
+/// Optimal answers must still satisfy every constraint and the objective.
+struct PlacementSolver<F> {
+    status: F,
+    preferred: Vec<String>,
+    models: RefCell<Vec<LpModel>>,
 }
 
-impl ChooseSolver {
-    fn first() -> Self {
-        Self {
-            preferred: Mutex::new(Vec::new()),
-        }
-    }
-
-    fn with_preferences(preferred: Vec<String>) -> Self {
-        Self {
-            preferred: Mutex::new(preferred),
-        }
-    }
-
-    /// The chosen candidate per vertex: the first whose label ends with a
-    /// preferred suffix, else the first candidate.
-    fn selections(model: &LpModel, preferred: &[String]) -> HashMap<String, usize> {
-        let mut rows: BTreeMap<String, Vec<&str>> = BTreeMap::new();
-        for var in &model.vars {
-            let Some(rest) = var.label.strip_prefix("x_") else {
-                continue;
-            };
-            let Some(marker) = rest.find("_SLOT_X") else {
-                continue;
-            };
-            let vertex = rest[..marker].to_string();
-            rows.entry(vertex).or_default().push(var.label.as_str());
-        }
-        rows.into_iter()
-            .map(|(vertex, row)| {
-                let chosen = row
-                    .iter()
-                    .position(|label| preferred.iter().any(|suffix| label.ends_with(suffix)))
-                    .unwrap_or(0);
-                (vertex, chosen)
-            })
-            .collect()
+fn respond<F: Fn(usize, &LpModel) -> LpStatus>(status: F) -> PlacementSolver<F> {
+    PlacementSolver {
+        status,
+        preferred: Vec::new(),
+        models: RefCell::default(),
     }
 }
 
-impl Solver for ChooseSolver {
-    fn solve(&self, model: &LpModel, _opts: &SolveOpts) -> Result<LpSolution, SolverError> {
-        let preferred = self.preferred.lock().expect("lock");
-        let chosen = Self::selections(model, &preferred);
+fn first() -> PlacementSolver<impl Fn(usize, &LpModel) -> LpStatus> {
+    respond(|_, _| LpStatus::Optimal)
+}
 
-        // Chosen x handles and candidate indices per vertex.
-        let mut values: HashMap<LpVar, f64> = (0..model.num_vars())
-            .map(|index| (LpVar(u32::try_from(index).expect("index")), 0.0))
-            .collect();
-        let mut vertex_of_x: HashMap<LpVar, String> = HashMap::new();
-        let mut x_rows: HashMap<String, Vec<LpVar>> = HashMap::new();
-        let mut y_vars: Vec<(usize, usize, usize, LpVar)> = Vec::new();
-        for (index, var) in model.vars.iter().enumerate() {
-            let handle = LpVar(u32::try_from(index).expect("index"));
-            if let Some(rest) = var.label.strip_prefix("x_") {
-                if let Some(marker) = rest.find("_SLOT_X") {
-                    let vertex = rest[..marker].to_string();
-                    vertex_of_x.insert(handle, vertex.clone());
-                    x_rows.entry(vertex).or_default().push(handle);
-                }
-            } else if let Some(rest) = var.label.strip_prefix("y_") {
-                let mut indices = rest.split('_').map(str::parse::<usize>);
-                let (Some(Ok(ei)), Some(Ok(src)), Some(Ok(dst))) =
-                    (indices.next(), indices.next(), indices.next())
-                else {
-                    panic!("unexpected y label `{}`", var.label);
-                };
-                y_vars.push((ei, src, dst, handle));
-            }
-        }
-        for (vertex, row) in &x_rows {
-            values.insert(row[chosen[vertex]], 1.0);
-        }
-
-        // Edge endpoints come from the model's own coupling rows:
-        // `edge_{ei}_{side}_{ci}` ties the y plane to one x variable.
-        let mut endpoints: HashMap<usize, [Option<String>; 2]> = HashMap::new();
-        for constraint in &model.constraints {
-            let Some(rest) = constraint.name.strip_prefix("edge_") else {
-                continue;
-            };
-            let mut parts = rest.split('_');
-            let ei: usize = parts.next().expect("edge index").parse().expect("index");
-            let side = parts.next().expect("src or dst");
-            let x_var = constraint
-                .expr
-                .terms
-                .iter()
-                .find(|(coefficient, _)| *coefficient < 0.0)
-                .map(|(_, var)| *var)
-                .expect("a coupling row must reference its x variable");
-            // One row per candidate, all naming the same endpoint vertex.
-            let slot = &mut endpoints.entry(ei).or_insert([None, None])[usize::from(side == "dst")];
-            let vertex = vertex_of_x[&x_var].clone();
-            if let Some(existing) = slot {
-                debug_assert_eq!(existing, &vertex, "coupling rows name one endpoint");
-            } else {
-                *slot = Some(vertex);
-            }
-        }
-
-        // Set the one y per edge consistent with the chosen x pair.
-        for (ei, src, dst, handle) in y_vars {
-            let [src_vertex, dst_vertex] =
-                endpoints.get(&ei).expect("every y edge has coupling rows");
-            let consistent = src == chosen[src_vertex.as_ref().expect("src endpoint")]
-                && dst == chosen[dst_vertex.as_ref().expect("dst endpoint")];
-            if consistent {
-                values.insert(handle, 1.0);
-            }
-        }
-
+impl<F: Fn(usize, &LpModel) -> LpStatus> Solver for PlacementSolver<F> {
+    fn solve(&self, model: &LpModel, _: &SolveOpts) -> Result<LpSolution, SolverError> {
+        let mut models = self.models.borrow_mut();
+        let status = (self.status)(models.len(), model);
+        models.push(model.clone());
         let mut solution = LpSolution {
-            status: LpStatus::Optimal,
-            objective: 0.0,
-            values,
-        };
-        solution.objective = solution.checked_objective(model).unwrap_or_else(|error| {
-            panic!("ChooseSolver produced an incumbent that violates its model: {error}; give the test feasible preferences")
-        });
-        Ok(solution)
-    }
-}
-
-struct RecordingSolver {
-    inner: ChooseSolver,
-    models: Mutex<Vec<LpModel>>,
-}
-
-impl RecordingSolver {
-    fn first() -> Self {
-        Self {
-            inner: ChooseSolver::first(),
-            models: Mutex::new(Vec::new()),
-        }
-    }
-}
-
-struct RejectFirstRefinementSolver {
-    calls: AtomicUsize,
-    inner: ChooseSolver,
-    models: Mutex<Vec<LpModel>>,
-}
-
-impl RejectFirstRefinementSolver {
-    fn new() -> Self {
-        Self {
-            calls: AtomicUsize::new(0),
-            inner: ChooseSolver::first(),
-            models: Mutex::new(Vec::new()),
-        }
-    }
-}
-
-impl Solver for RejectFirstRefinementSolver {
-    fn solve(&self, model: &LpModel, opts: &SolveOpts) -> Result<LpSolution, SolverError> {
-        let call = self.calls.fetch_add(1, Ordering::Relaxed);
-        self.models.lock().expect("lock").push(model.clone());
-        // Calls: row primary, row refinement, parent-atomic primary —
-        // reject only the last to force the global atomic retry.
-        if call == 2 {
-            return Ok(LpSolution {
-                status: LpStatus::Infeasible,
-                objective: 0.0,
-                values: HashMap::new(),
-            });
-        }
-        self.inner.solve(model, opts)
-    }
-}
-
-impl Solver for RecordingSolver {
-    fn solve(&self, model: &LpModel, opts: &SolveOpts) -> Result<LpSolution, SolverError> {
-        self.models.lock().expect("lock").push(model.clone());
-        self.inner.solve(model, opts)
-    }
-}
-
-struct StatusSolver {
-    status: LpStatus,
-    calls: AtomicUsize,
-}
-
-impl StatusSolver {
-    fn new(status: LpStatus) -> Self {
-        Self {
             status,
-            calls: AtomicUsize::new(0),
-        }
-    }
-}
-
-impl Solver for StatusSolver {
-    fn solve(&self, _model: &LpModel, _opts: &SolveOpts) -> Result<LpSolution, SolverError> {
-        self.calls.fetch_add(1, Ordering::Relaxed);
-        Ok(LpSolution {
-            status: self.status,
             objective: 0.0,
             values: HashMap::new(),
-        })
+        };
+        if status != LpStatus::Optimal {
+            return Ok(solution);
+        }
+        let values = &mut solution.values;
+        for index in 0..u32::try_from(model.num_vars()).expect("small test model") {
+            values.insert(LpVar(index), 0.0);
+        }
+
+        let rows = |prefix: &'static str| {
+            model
+                .constraints
+                .iter()
+                .filter(move |row| row.name.starts_with(prefix))
+        };
+        // Choose one candidate per vertex directly from its one-hot row.
+        for row in rows("vertex_") {
+            let candidates = &row.expr.terms;
+            let &(_, chosen) = candidates
+                .iter()
+                .find(|(_, x)| {
+                    let name = &model.vars[x.0 as usize].label;
+                    self.preferred.iter().any(|suffix| name.ends_with(suffix))
+                })
+                .unwrap_or(&candidates[0]);
+            values.insert(chosen, 1.0);
+        }
+
+        // An edge variable belongs to one source row and one destination
+        // row. Their intersection selects the only consistent y variable.
+        let mut endpoints = HashMap::<LpVar, u8>::new();
+        for row in rows("edge_") {
+            let (&(coefficient, x), plane) = row.expr.terms.split_last().expect("coupling row");
+            assert!(coefficient < 0.0);
+            if values[&x] > 0.0 {
+                for &(_, y) in plane {
+                    *endpoints.entry(y).or_default() += 1;
+                }
+            }
+        }
+        for (y, selected) in endpoints {
+            if selected == 2 {
+                values.insert(y, 1.0);
+            }
+        }
+        solution.objective = solution
+            .checked_objective(model)
+            .expect("feasible test incumbent");
+        Ok(solution)
     }
 }
 
@@ -699,10 +569,11 @@ fn sparse_domains_encode_exact_terminals() {
 fn multilevel_refinement_preserves_the_selected_parent_row() {
     let graph = vadd_floor_graph();
     let device = select_device("u280").expect("u280");
-    let solver = ChooseSolver::with_preferences(vec![
+    let mut solver = first();
+    solver.preferred = vec![
         Coor::span(0, 2, 1, 2).region_name(),
         Coor::slot(1, 2).region_name(),
-    ]);
+    ];
     let result = floorplan_with_strategy(
         &graph,
         &device,
@@ -730,7 +601,7 @@ fn multilevel_recovers_when_an_aggregate_parent_has_no_feasible_child() {
         slot.area.bram_18k = bram;
         slot.centroid_y = i64::from(slot.y) * 100;
     }
-    let solver = RecordingSolver::first();
+    let solver = first();
 
     let result = floorplan_with_strategy(
         &graph,
@@ -745,7 +616,7 @@ fn multilevel_recovers_when_an_aggregate_parent_has_no_feasible_child() {
 
     assert_eq!(result.regions.first(), Some(&(0, 1)));
     assert_eq!(
-        solver.models.lock().expect("lock").len(),
+        solver.models.borrow().len(),
         4,
         "the parent-filtered refinement has no domain; the row pass and the atomic fallback each take a primary solve and its refinement"
     );
@@ -757,7 +628,14 @@ fn multilevel_infeasible_refinement_reuses_the_flat_atomic_formulation() {
     let device = select_device("u280").expect("u280");
     let logic_limit = 0.7;
     let block_limit = 0.8;
-    let solver = RejectFirstRefinementSolver::new();
+    // Reject the parent-filtered atomic primary after the two row solves.
+    let solver = respond(|call, _| {
+        if call == 2 {
+            LpStatus::Infeasible
+        } else {
+            LpStatus::Optimal
+        }
+    });
 
     floorplan_with_exact_resource_caps(
         &graph,
@@ -770,7 +648,7 @@ fn multilevel_infeasible_refinement_reuses_the_flat_atomic_formulation() {
     )
     .expect("a proven parent-refinement failure must retry atomic placement globally");
 
-    let models = solver.models.lock().expect("lock");
+    let models = solver.models.borrow();
     assert_eq!(
         models.len(),
         5,
@@ -870,7 +748,7 @@ fn resource_overrides_use_total_region_capacity() {
 fn exact_multilevel_caps_apply_to_row_and_atomic_resource_rows() {
     let graph = vadd_floor_graph();
     let device = select_device("u280").expect("u280");
-    let solver = RecordingSolver::first();
+    let solver = first();
     let logic_limit = 0.7;
     let block_limit = 0.8;
 
@@ -885,7 +763,7 @@ fn exact_multilevel_caps_apply_to_row_and_atomic_resource_rows() {
     )
     .expect("exact multilevel floorplan");
 
-    let baseline_solver = RecordingSolver::first();
+    let baseline_solver = first();
     floorplan_with_strategy(
         &graph,
         &device,
@@ -897,8 +775,8 @@ fn exact_multilevel_caps_apply_to_row_and_atomic_resource_rows() {
     )
     .expect("single-cap multilevel floorplan");
 
-    let models = solver.models.lock().expect("lock");
-    let baseline_models = baseline_solver.models.lock().expect("lock");
+    let models = solver.models.borrow();
+    let baseline_models = baseline_solver.models.borrow();
     assert_eq!(
         models.len(),
         4,
@@ -971,7 +849,7 @@ fn exact_multilevel_caps_apply_to_row_and_atomic_resource_rows() {
 fn exact_flat_candidates_keep_one_resource_cap() {
     let graph = vadd_floor_graph();
     let device = select_device("u280").expect("u280");
-    let solver = RecordingSolver::first();
+    let solver = first();
     let logic_limit = 0.7;
 
     floorplan_with_exact_resource_caps(
@@ -985,7 +863,7 @@ fn exact_flat_candidates_keep_one_resource_cap() {
     )
     .expect("exact flat floorplan");
 
-    let models = solver.models.lock().expect("lock");
+    let models = solver.models.borrow();
     assert_eq!(
         models.len(),
         2,
@@ -1026,7 +904,7 @@ fn exact_multilevel_candidate_filter_honors_block_overrides() {
         0.7,
         0.8,
         PartitionStrategy::MultiLevel,
-        &ChooseSolver::first(),
+        &first(),
         &SolveOpts::default(),
     )
     .expect("the block margin must keep the task in the candidate domain");
@@ -1038,7 +916,7 @@ fn exact_multilevel_candidate_filter_honors_block_overrides() {
             0.7,
             0.8,
             PartitionStrategy::Flat,
-            &ChooseSolver::first(),
+            &first(),
             &SolveOpts::default(),
         ),
         Err(IlpError::NoCandidates { .. })
@@ -1109,70 +987,42 @@ fn flat_floorplan_assigns_every_vertex_without_cbc() {
         DEFAULT_USAGE_LIMIT,
         (DEFAULT_USAGE_LIMIT).max(MAX_USAGE_LIMIT),
         PartitionStrategy::Flat,
-        &ChooseSolver::first(),
+        &first(),
         &SolveOpts::default(),
     )
     .expect("placement");
     assert_eq!(result.regions.len(), graph.vertices().len());
 }
 
-/// A solver that places only once the model's own derating reaches
-/// `required_limit`, standing in for a design that fits exactly at one rung.
-///
-/// Each model is built at a single utilization limit, so the first LUT row's
-/// budget and its region's capacity recover which rung is being probed.
-struct RungGateSolver {
-    device: Device,
-    required_limit: f64,
-    inner: ChooseSolver,
-    calls: AtomicUsize,
-    probed: Mutex<Vec<(Coor, f64)>>,
+/// The first LUT row reveals which utilization limit is being tried.
+fn lut_budget(model: &LpModel) -> (Coor, f64) {
+    let row = model
+        .constraints
+        .iter()
+        .find(|row| row.name.ends_with("_LUT_usage"))
+        .expect("placement LUT capacity");
+    let region = row
+        .name
+        .strip_prefix("node_")
+        .and_then(|name| name.strip_suffix("_LUT_usage"))
+        .and_then(Coor::from_region_name)
+        .expect("resource rows name their region");
+    (region, row.rhs)
 }
 
-impl RungGateSolver {
-    fn new(device: &Device, required_limit: f64) -> Self {
-        Self {
-            device: device.clone(),
-            required_limit,
-            inner: ChooseSolver::first(),
-            calls: AtomicUsize::new(0),
-            probed: Mutex::new(Vec::new()),
+fn require_usage(
+    device: &Device,
+    limit: f64,
+) -> PlacementSolver<impl Fn(usize, &LpModel) -> LpStatus + '_> {
+    respond(move |_, model| {
+        let (region, budget) = lut_budget(model);
+        let capacity = device.island_area(&region).expect("region area").lut;
+        if budget < scaled_amount(capacity, limit).as_f64() {
+            LpStatus::Infeasible
+        } else {
+            LpStatus::Optimal
         }
-    }
-
-    /// The `(region, LUT budget)` of the first resource row of every model
-    /// this solver was handed, in solve order.
-    fn probed(&self) -> Vec<(Coor, f64)> {
-        self.probed.lock().expect("lock").clone()
-    }
-}
-
-impl Solver for RungGateSolver {
-    fn solve(&self, model: &LpModel, opts: &SolveOpts) -> Result<LpSolution, SolverError> {
-        self.calls.fetch_add(1, Ordering::Relaxed);
-        let row = model
-            .constraints
-            .iter()
-            .find(|row| row.name.ends_with("_LUT_usage"))
-            .expect("every placement model carries LUT capacity rows");
-        let region = row
-            .name
-            .strip_prefix("node_")
-            .and_then(|name| name.strip_suffix("_LUT_usage"))
-            .and_then(Coor::from_region_name)
-            .expect("resource rows name their region");
-        self.probed.lock().expect("lock").push((region, row.rhs));
-
-        let capacity = self.device.island_area(&region).expect("region area").lut;
-        if row.rhs < scaled_amount(capacity, self.required_limit).as_f64() {
-            return Ok(LpSolution {
-                status: LpStatus::Infeasible,
-                objective: 0.0,
-                values: HashMap::new(),
-            });
-        }
-        self.inner.solve(model, opts)
-    }
+    })
 }
 
 /// The ladder search must land on the same rung a linear walk would — the
@@ -1187,7 +1037,7 @@ fn the_usage_ladder_finds_its_lowest_feasible_rung_without_walking() {
     assert_eq!(ladder[13].to_bits(), MAX_USAGE_LIMIT.to_bits());
 
     for rung in [0, 1, 10, 13] {
-        let solver = RungGateSolver::new(&device, ladder[rung]);
+        let solver = require_usage(&device, ladder[rung]);
         let result = floorplan_with_strategy(
             &single_task_floor_graph(1),
             &device,
@@ -1203,14 +1053,14 @@ fn the_usage_ladder_finds_its_lowest_feasible_rung_without_walking() {
         // A linear walk proves every lower rung infeasible, then solves and
         // refines the one that places.
         let walked = rung + 2;
-        let calls = solver.calls.load(Ordering::Relaxed);
+        let calls = solver.models.borrow().len();
         assert!(
             calls <= walked,
             "rung {rung} took {calls} solves; a linear walk takes {walked}",
         );
         // The refinement is the last solve, and it runs on the rung the search
         // settled on — which must be the lowest one that places.
-        let settled = solver.probed().last().expect("at least one probe").1;
+        let settled = lut_budget(solver.models.borrow().last().expect("at least one probe")).1;
         assert_eq!(
             settled.to_bits(),
             scaled_amount(1000, ladder[rung]).as_f64().to_bits(),
@@ -1227,7 +1077,7 @@ fn multilevel_atomic_placement_starts_where_the_row_pass_landed() {
     let graph = vadd_floor_graph();
     let device = select_device("u280").expect("u280");
     let required_limit = 0.9;
-    let solver = RungGateSolver::new(&device, required_limit);
+    let solver = require_usage(&device, required_limit);
 
     floorplan_with_strategy(
         &graph,
@@ -1241,8 +1091,10 @@ fn multilevel_atomic_placement_starts_where_the_row_pass_landed() {
     .expect("multilevel placement");
 
     let atomic: Vec<f64> = solver
-        .probed()
-        .into_iter()
+        .models
+        .borrow()
+        .iter()
+        .map(lut_budget)
         .filter(|(region, _)| region.width() == 1 && region.height() == 1)
         .map(|(region, budget)| {
             budget
@@ -1272,7 +1124,7 @@ fn invalid_usage_limit_is_rejected_before_model_building() {
             0.0,
             0.0_f64.max(MAX_USAGE_LIMIT),
             PartitionStrategy::Flat,
-            &ChooseSolver::first(),
+            &first(),
             &SolveOpts::default()
         ),
         Err(IlpError::InvalidLimit { .. })
@@ -1295,7 +1147,7 @@ fn area_limited_empty_domain_retries_through_the_usage_ceiling() {
             DEFAULT_USAGE_LIMIT,
             (DEFAULT_USAGE_LIMIT).max(MAX_USAGE_LIMIT),
             PartitionStrategy::Flat,
-            &ChooseSolver::first(),
+            &first(),
             &SolveOpts::default(),
         )
         .expect("area-only domain failure should retry");
@@ -1308,17 +1160,17 @@ fn exact_usage_limit_disables_infeasibility_retries() {
     let graph = vadd_floor_graph();
     let device = select_device("u280").expect("u280");
 
-    let ordinary_solver = StatusSolver::new(LpStatus::Infeasible);
+    let ordinary_solver = respond(|_, _| LpStatus::Infeasible);
     assert!(matches!(
         floorplan_with_strategy(&graph, &device, DEFAULT_USAGE_LIMIT, (DEFAULT_USAGE_LIMIT).max(MAX_USAGE_LIMIT), PartitionStrategy::Flat, &ordinary_solver, &SolveOpts::default()),
         Err(IlpError::Infeasible { limit, .. }) if limit == MAX_USAGE_LIMIT
     ));
     assert!(
-        ordinary_solver.calls.load(Ordering::Relaxed) > 1,
+        ordinary_solver.models.borrow().len() > 1,
         "ordinary floorplanning must retain utilization retries",
     );
 
-    let exact_solver = StatusSolver::new(LpStatus::Infeasible);
+    let exact_solver = respond(|_, _| LpStatus::Infeasible);
     assert!(matches!(
         floorplan_with_strategy(
             &graph,
@@ -1332,7 +1184,7 @@ fn exact_usage_limit_disables_infeasibility_retries() {
         Err(IlpError::Infeasible { limit, .. }) if limit == DEFAULT_USAGE_LIMIT
     ));
     assert_eq!(
-        exact_solver.calls.load(Ordering::Relaxed),
+        exact_solver.models.borrow().len(),
         1,
         "an exact DSE candidate must perform only its requested solve",
     );
@@ -1358,7 +1210,7 @@ fn infeasible_placement_names_the_oversubscribed_resource() {
         DEFAULT_USAGE_LIMIT,
         MAX_USAGE_LIMIT,
         PartitionStrategy::Flat,
-        &StatusSolver::new(LpStatus::Infeasible),
+        &respond(|_, _| LpStatus::Infeasible),
         &SolveOpts::default(),
     )
     .expect_err("216 LUT cannot fit 190");
@@ -1386,7 +1238,7 @@ fn infeasible_placement_without_an_oversubscribed_resource_says_so() {
         DEFAULT_USAGE_LIMIT,
         MAX_USAGE_LIMIT,
         PartitionStrategy::Flat,
-        &StatusSolver::new(LpStatus::Infeasible),
+        &respond(|_, _| LpStatus::Infeasible),
         &SolveOpts::default(),
     )
     .expect_err("the solver reports infeasible regardless");
@@ -1411,7 +1263,7 @@ fn zero_area_vertex_fits_a_zero_derated_slot() {
         1e-12,
         1e-12,
         PartitionStrategy::Flat,
-        &ChooseSolver::first(),
+        &first(),
         &SolveOpts::default(),
     )
     .expect("the fitting check alone decides a zero-area vertex");
@@ -1434,7 +1286,7 @@ fn zero_area_vertex_never_lands_in_a_slot_without_fabric() {
             DEFAULT_USAGE_LIMIT,
             MAX_USAGE_LIMIT,
             strategy,
-            &ChooseSolver::first(),
+            &first(),
             &SolveOpts::default(),
         )
         .expect("the weightless task places");
@@ -1446,7 +1298,7 @@ fn zero_area_vertex_never_lands_in_a_slot_without_fabric() {
 fn refinement_solve_pins_the_primary_objective_and_ranks_candidates() {
     let graph = single_task_floor_graph(1);
     let device = one_slot_device(1000);
-    let solver = RecordingSolver::first();
+    let solver = first();
     floorplan_with_strategy(
         &graph,
         &device,
@@ -1458,7 +1310,7 @@ fn refinement_solve_pins_the_primary_objective_and_ranks_candidates() {
     )
     .expect("floorplan");
 
-    let models = solver.models.lock().expect("lock");
+    let models = solver.models.borrow();
     assert_eq!(
         models.len(),
         2,
@@ -1490,7 +1342,7 @@ fn refinement_solve_pins_the_primary_objective_and_ranks_candidates() {
 fn permanent_anchor_conflict_does_not_retry_or_solve() {
     let graph = mmap_floor_graph();
     let device = one_slot_device(1000);
-    let solver = StatusSolver::new(LpStatus::Infeasible);
+    let solver = respond(|_, _| LpStatus::Infeasible);
 
     assert!(matches!(
         floorplan_with_strategy(
@@ -1505,7 +1357,7 @@ fn permanent_anchor_conflict_does_not_retry_or_solve() {
         Err(IlpError::AnchorUnplaceable(_))
     ));
     assert_eq!(
-        solver.calls.load(Ordering::Relaxed),
+        solver.models.borrow().len(),
         0,
         "a utilization increase cannot repair an anchor the device cannot hold"
     );
@@ -1515,7 +1367,7 @@ fn permanent_anchor_conflict_does_not_retry_or_solve() {
 fn unsolved_status_is_not_disguised_as_a_utilization_retry() {
     let graph = vadd_floor_graph();
     let device = select_device("u280").expect("u280");
-    let solver = StatusSolver::new(LpStatus::NotSolved);
+    let solver = respond(|_, _| LpStatus::NotSolved);
     assert!(matches!(
         floorplan_with_strategy(
             &graph,
@@ -1529,7 +1381,7 @@ fn unsolved_status_is_not_disguised_as_a_utilization_retry() {
         Err(IlpError::NoIncumbent(LpStatus::NotSolved))
     ));
     assert_eq!(
-        solver.calls.load(Ordering::Relaxed),
+        solver.models.borrow().len(),
         1,
         "only proven infeasibility may trigger a higher-utilization solve"
     );
