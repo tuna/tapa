@@ -382,6 +382,8 @@ TEST(InvokeParser, ConstantTakesTheLanguageConversionToThePort) {
     void Flag(bool value) {}
     void Wide(long long value) {}
     void UnsignedWide(unsigned long long value) {}
+    void Half(_Float16 value) {}
+    void BFloat(__bf16 value) {}
     void Float(float value) {}
     void Double(double value) {}
     constexpr unsigned kHigh = 0xffffffffU;
@@ -394,6 +396,8 @@ TEST(InvokeParser, ConstantTakesTheLanguageConversionToThePort) {
           .invoke(Flag, 2)
           .invoke(Wide, -1)
           .invoke(UnsignedWide, 0xffffffffffffffffULL)
+          .invoke(Half, -1)
+          .invoke<0, 2>(BFloat, tapa::seq{})
           .invoke(Float, 16777217)
           .invoke(Float, -1)
           .invoke(Double, -1)
@@ -419,9 +423,12 @@ TEST(InvokeParser, ConstantTakesTheLanguageConversionToThePort) {
   // The upper half of an unsigned 64-bit port must survive extraction too.
   EXPECT_EQ(value_of("UnsignedWide"),
             std::optional<uint64_t>(0xffffffffffffffffULL));
+  // Both 16-bit formats convert numerically, including replica indices.
+  EXPECT_EQ(value_of("Half"), 0xbc00u);
+  EXPECT_EQ(value_of("BFloat", 1), 0x3f80u);
   // Float rounds 2^24 + 1 to 2^24 rather than keeping the integer's bits.
   EXPECT_EQ(value_of("Float"), std::optional<uint64_t>(0x4b800000));
-  // Signed negative sources must stay negative in either floating format.
+  // Signed negative sources must stay negative in each floating format.
   EXPECT_EQ(value_of("Float", 1), std::optional<uint64_t>(0xbf800000));
   EXPECT_EQ(value_of("Double"), std::optional<uint64_t>(0xbff0000000000000ULL));
   // The unsigned source's high bit must stay positive, unlike a signed -1.

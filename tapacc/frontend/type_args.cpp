@@ -157,8 +157,7 @@ bool ScalarType::CanForwardFrom(clang::QualType source) const {
 
 uint64_t ScalarType::Convert(const llvm::APSInt& value) const {
   if (type_->isBooleanType()) return !value.isZero();
-  if (type_->isSpecificBuiltinType(clang::BuiltinType::Float) ||
-      type_->isSpecificBuiltinType(clang::BuiltinType::Double)) {
+  if (type_->isRealFloatingType()) {
     llvm::APFloat converted(ctx_.getFloatTypeSemantics(type_));
     converted.convertFromAPInt(value, value.isSigned(),
                                llvm::APFloat::rmNearestTiesToEven);
