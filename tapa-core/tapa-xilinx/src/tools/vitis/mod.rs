@@ -676,6 +676,10 @@ impl LinkFiles {
             label,
             XilinxError::VitisLink,
         )?;
+        self.protect(path.as_std_path())
+    }
+
+    pub fn protect(&mut self, path: &Path) -> Result<()> {
         self.0.insert(fs_err::canonicalize(path)?);
         // Unlinking any symlink along the way breaks the user's input.
         // Its target can itself traverse other directory or file symlinks.

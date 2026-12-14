@@ -36,6 +36,34 @@ pub fn xsa(xclbin: &Utf8Path) -> Utf8PathBuf {
     xclbin.with_extension("xsa")
 }
 
+const PACKAGED_XCLBIN: &str = "packaged.xclbin";
+
+fn products(files: &mut vitis::LinkFiles, output: &Utf8Path) -> Result<Utf8PathBuf> {
+    if let Some(parent) = output.parent() {
+        fs_err::create_dir_all(parent)?;
+    }
+    let xsa = xsa(output);
+    files.output(output)?;
+    files.output(&xsa)?;
+    Ok(xsa)
+}
+
+/// Choose a work directory before extracting a graph and argument list.
+/// Neither extraction nor the subsequent link may replace the source ZIP.
+pub fn archive_work_dir(
+    archive: &std::path::Path,
+    work: &Utf8Path,
+    output: &Utf8Path,
+    [graph, arguments]: [&str; 2],
+) -> Result<Utf8PathBuf> {
+    let mut files = vitis::LinkFiles::default();
+    files.protect(archive)?;
+    fs_err::create_dir_all(work)?;
+    let (dir, staging) = files.scratch(work, &[graph, arguments, PACKAGED_XCLBIN])?;
+    products(&mut files, &crate::util::absolutize(output))?;
+    Ok(staging.map_or(dir, |stage| crate::util::utf8(stage.keep())))
+}
+
 /// The embedded host starts the graph after writing its runtime parameters.
 /// The caller can package a boot image later with the matching XSA and host.
 pub(in crate::tools) fn sd_package(inv: ToolInvocation, work: &Utf8Path) -> ToolInvocation {
@@ -59,14 +87,9 @@ pub fn link(runner: &dyn ToolRunner, job: &AieLinkJob) -> Result<LinkOutput> {
     files.input(&job.libadf, "AI Engine graph")?;
     files.input(&job.arguments, "argument list")?;
     fs_err::create_dir_all(&work)?;
-    if let Some(parent) = output.parent() {
-        fs_err::create_dir_all(parent)?;
-    }
-    let xsa = xsa(&output);
-    files.output(&output)?;
-    files.output(&xsa)?;
-    let (package_dir, _staging) = files.scratch(&work, &["packaged.xclbin"])?;
-    let packaged = package_dir.join("packaged.xclbin");
+    let xsa = products(&mut files, &output)?;
+    let (package_dir, _staging) = files.scratch(&work, &[PACKAGED_XCLBIN])?;
+    let packaged = package_dir.join(PACKAGED_XCLBIN);
     for stale in [&output, &xsa, &packaged] {
         vitis::remove_stale_output(stale)?;
     }

@@ -173,7 +173,7 @@ fn plan_link(args: &LinkArgs, work_dir: &Path, state: &WorkState) -> Result<Link
     match state.graph.target {
         Target::XilinxVitis => {
             if args.package.extension().is_some_and(|ext| ext == "zip") {
-                return plan_aie_link(args, crate::util::utf8(work), state);
+                return plan_aie_link(args, &crate::util::utf8(work), state);
             }
             if args.sim && crate::aie::partition(state)?.is_none() {
                 return Err(CliError::InvalidArg(
@@ -337,11 +337,7 @@ fn vitis_platform(state: &WorkState) -> Result<String> {
 }
 
 /// The link of a top on the AI Engine, whose package is a `.zip`.
-fn plan_aie_link(
-    args: &LinkArgs,
-    work: camino::Utf8PathBuf,
-    state: &WorkState,
-) -> Result<LinkPlan> {
+fn plan_aie_link(args: &LinkArgs, work: &camino::Utf8Path, state: &WorkState) -> Result<LinkPlan> {
     if !crate::aie::partition(state)?
         .as_ref()
         .is_some_and(tapa_ir::AiePartition::graph_only)
@@ -353,6 +349,14 @@ fn plan_aie_link(
     }
     require_extension(&args.output, "xclbin", "Vitis link output")?;
     let platform = vitis_platform(state)?;
+    let vpp = args.programs.vitis()?;
+    let output = crate::util::utf8(&args.output);
+    let work = tapa_xilinx::tools::aie::link::archive_work_dir(
+        &args.package,
+        work,
+        &output,
+        [crate::aie::PACKAGE_LIBADF, crate::aie::PACKAGE_ARGUMENTS],
+    )?;
     Ok(LinkPlan::Aie(
         AieLinkJob::builder()
             .platform(platform)
@@ -361,8 +365,8 @@ fn plan_aie_link(
             .libadf(work.join(crate::aie::PACKAGE_LIBADF))
             .arguments(work.join(crate::aie::PACKAGE_ARGUMENTS))
             .work_dir(work)
-            .output_xclbin(crate::util::utf8(&args.output))
-            .vpp(args.programs.vitis()?.into())
+            .output_xclbin(output)
+            .vpp(vpp.into())
             .build(),
     ))
 }
@@ -421,7 +425,6 @@ fn read_package_plan(args: &LinkArgs, work_dir: &Path) -> Result<LinkPlan> {
     let state = WorkState::from_json(&std::io::read_to_string(entry)?)?;
     let plan = plan_link(args, work_dir, &state)?;
     if let LinkPlan::Aie(job) = &plan {
-        fs_err::create_dir_all(&job.work_dir)?;
         let mut staged = Vec::new();
         for (name, path) in [
             (crate::aie::PACKAGE_LIBADF, &job.libadf),
@@ -667,6 +670,44 @@ mod tests {
         let error = plan_link(&parsed, Path::new("/work"), &state(Target::XilinxVitis))
             .expect_err("a PL top packs an .xo");
         assert!(error.to_string().contains("link its `.xo`"), "{error}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn graph_only_link_protects_the_zip_behind_a_package_symlink() {
+        let top = aie_top_state();
+        let graph = (crate::aie::PACKAGE_LIBADF, b"graph".as_slice());
+        let arguments = (crate::aie::PACKAGE_ARGUMENTS, b"[]".as_slice());
+        for file in [
+            "Top.xclbin",
+            "Top.xsa",
+            "link/libadf.a",
+            "link/arguments.json",
+            "link/packaged.xclbin",
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let mut parsed = args("Top.zip", "Top.xclbin");
+            parsed.package = dir.path().join("Top.zip");
+            parsed.output = dir.path().join("Top.xclbin");
+            let source = dir.path().join(file);
+            fs_err::create_dir_all(source.parent().unwrap()).unwrap();
+            write_package(&source, &top, &[graph, arguments]);
+            std::os::unix::fs::symlink(file, &parsed.package).unwrap();
+            let before = fs_err::read(&parsed.package).unwrap();
+            let plan = read_package_plan(&parsed, dir.path());
+            if file.starts_with("link/") {
+                let LinkPlan::Aie(job) = plan.expect("relocate the intermediate files") else {
+                    panic!("expected an AI Engine link");
+                };
+                assert_ne!(job.work_dir.as_std_path(), dir.path().join("link"));
+                assert_eq!(fs_err::read(job.libadf).unwrap(), graph.1);
+                assert_eq!(fs_err::read(job.arguments).unwrap(), arguments.1);
+            } else {
+                let error = plan.expect_err("the final output would destroy the ZIP");
+                assert!(error.to_string().contains(file), "{error}");
+            }
+            assert_eq!(fs_err::read(parsed.package).unwrap(), before);
+        }
     }
 
     /// The result line carries the clock the bitstream records, the request,
