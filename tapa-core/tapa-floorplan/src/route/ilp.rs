@@ -11,7 +11,8 @@
 //! objective. A lexicographic second solve then pins the achieved objective
 //! and minimizes the sum of candidate-path indices to break ties.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
+use std::rc::Rc;
 
 use crate::device::model::Device;
 use crate::route::paths::{enumerate_paths, Cell};
@@ -89,38 +90,24 @@ fn validate_path(
     path: &[Cell],
     device: &Device,
 ) -> Result<(), RouteError> {
+    let invalid = |reason| Err(RouteError::InvalidPath { net_index, reason });
     if path.first().copied() != Some(net.src) {
-        return Err(RouteError::InvalidPath {
-            net_index,
-            reason: format!("path must start at {:?}", net.src),
-        });
+        return invalid(format!("path must start at {:?}", net.src));
     }
     if path.last().copied() != Some(net.dst) {
-        return Err(RouteError::InvalidPath {
-            net_index,
-            reason: format!("path must end at {:?}", net.dst),
-        });
+        return invalid(format!("path must end at {:?}", net.dst));
     }
     if let Some(&cell) = path.iter().find(|&&(x, y)| device.slot(x, y).is_none()) {
-        return Err(RouteError::InvalidPath {
-            net_index,
-            reason: format!("slot {cell:?} is outside the device"),
-        });
+        return invalid(format!("slot {cell:?} is outside the device"));
     }
     if path.iter().copied().collect::<BTreeSet<_>>().len() != path.len() {
-        return Err(RouteError::InvalidPath {
-            net_index,
-            reason: "path revisits a slot".to_string(),
-        });
+        return invalid("path revisits a slot".to_string());
     }
     if let Some([from, to]) = path
         .windows(2)
         .find(|hop| hop[0].0.abs_diff(hop[1].0) + hop[0].1.abs_diff(hop[1].1) != 1)
     {
-        return Err(RouteError::InvalidPath {
-            net_index,
-            reason: format!("non-adjacent hop {from:?} -> {to:?}"),
-        });
+        return invalid(format!("non-adjacent hop {from:?} -> {to:?}"));
     }
     Ok(())
 }
@@ -165,23 +152,9 @@ struct Candidate {
 /// depth-first enumeration is the expensive part; the same pair always yields
 /// the same paths.
 struct Candidates {
-    /// One path set per distinct endpoint pair, in first-use order.
-    sets: Vec<Vec<Candidate>>,
+    /// Nets with the same endpoints share the same immutable path list.
+    paths: Vec<Rc<[Candidate]>>,
     limits: Vec<(Limit, u64)>,
-    /// Which set each net uses, in net input order.
-    of_net: Vec<usize>,
-}
-
-impl Candidates {
-    /// The candidate paths of one net.
-    fn paths(&self, net_index: usize) -> &[Candidate] {
-        &self.sets[self.of_net[net_index]]
-    }
-
-    /// Every net's candidate paths, in net input order.
-    fn iter(&self) -> impl Iterator<Item = &[Candidate]> {
-        self.of_net.iter().map(|&set| self.sets[set].as_slice())
-    }
 }
 
 /// Build the generated candidates in net input order.
@@ -204,17 +177,17 @@ fn candidates_for(
             limits.push((Limit::Wires(index, b.a, b.b), capacity));
         }
     }
-    let mut sets = Vec::new();
-    let mut of_pair = std::collections::BTreeMap::<(Cell, Cell), usize>::new();
-    let mut of_net = Vec::with_capacity(nets.len());
+    let mut by_pair = BTreeMap::new();
+    let mut paths = Vec::with_capacity(nets.len());
 
     for (net_index, net) in nets.iter().enumerate() {
-        if let Some(&set) = of_pair.get(&(net.src, net.dst)) {
-            of_net.push(set);
+        let pair = (net.src, net.dst);
+        if let Some(set) = by_pair.get(&pair) {
+            paths.push(Rc::clone(set));
             continue;
         }
-        let paths = enumerate_paths(net.src, net.dst, device.cols, device.rows, MAX_DETOUR);
-        if paths.is_empty() {
+        let routes = enumerate_paths(net.src, net.dst, device.cols, device.rows, MAX_DETOUR);
+        if routes.is_empty() {
             return Err(RouteError::Infeasible(format!(
                 "net {net_index} has no path from {:?} to {:?} within {MAX_DETOUR} extra hops",
                 net.src, net.dst,
@@ -223,8 +196,8 @@ fn candidates_for(
         // Every invariant `validate_path` checks — endpoints, in-grid, simple,
         // adjacent — depends only on the pair and the device, so validating the
         // first net that uses a set covers every later net that shares it.
-        let mut set = Vec::with_capacity(paths.len());
-        for cells in paths {
+        let mut set = Vec::with_capacity(routes.len());
+        for cells in routes {
             validate_path(net_index, net, &cells, device)?;
             let bodies = budget.map_or_else(Vec::new, |b| (b.bodies)(&cells));
             let loads = limits
@@ -241,15 +214,11 @@ fn candidates_for(
                 .collect();
             set.push(Candidate { cells, loads });
         }
-        sets.push(set);
-        of_pair.insert((net.src, net.dst), sets.len() - 1);
-        of_net.push(sets.len() - 1);
+        let set = Rc::from(set);
+        paths.push(Rc::clone(&set));
+        by_pair.insert(pair, set);
     }
-    Ok(Candidates {
-        sets,
-        limits,
-        of_net,
-    })
+    Ok(Candidates { paths, limits })
 }
 
 /// What each slot can still spend on the Body registers a route leaves there.
@@ -263,7 +232,7 @@ pub struct RegisterBudget<'a> {
     /// Supplied by the caller, which owns the pipeline scheme.
     pub bodies: &'a dyn Fn(&[Cell]) -> Vec<Cell>,
     /// Flip-flops each slot may spend on those registers.
-    pub available: std::collections::BTreeMap<Cell, u64>,
+    pub available: BTreeMap<Cell, u64>,
 }
 
 /// Keep the exact model row order: available registers by slot, then
@@ -277,7 +246,7 @@ fn add_capacity_rows(
 ) {
     for (row, &(limit, capacity)) in candidates.limits.iter().enumerate() {
         let mut terms = LinExpr::new();
-        for ((net, paths), choices) in nets.iter().zip(candidates.iter()).zip(vars) {
+        for ((net, paths), choices) in nets.iter().zip(candidates.paths.iter()).zip(vars) {
             for (path, &var) in paths.iter().zip(choices) {
                 let units = path.loads[row];
                 if units > 0 && net.width > 0 {
@@ -317,7 +286,7 @@ fn add_symmetry_rows(lp: &mut LpModel, nets: &[RouteNet], path_vars: &[Vec<LpVar
         }
     };
 
-    let mut previous = std::collections::BTreeMap::<(Cell, Cell, u32), usize>::new();
+    let mut previous = BTreeMap::<(Cell, Cell, u32), usize>::new();
     for (net_index, net) in nets.iter().enumerate() {
         let Some(earlier) = previous.insert((net.src, net.dst, net.width), net_index) else {
             continue;
@@ -343,7 +312,7 @@ fn selected_routes(
     solution: &crate::solver::LpSolution,
 ) -> Result<Vec<Vec<Cell>>, RouteError> {
     let mut routes = Vec::with_capacity(path_vars.len());
-    for (net_index, (paths, vars)) in candidates.iter().zip(path_vars).enumerate() {
+    for (net_index, (paths, vars)) in candidates.paths.iter().zip(path_vars).enumerate() {
         let path_index = read_one_of_k(solution, vars).map_err(|error| match error {
             OneOfKError::MissingVariable { position } => RouteError::InvalidSolution(format!(
                 "solver omitted path variable for net {net_index}, candidate {position}"
@@ -362,7 +331,9 @@ fn selected_routes(
         })?;
         routes.push(&paths[path_index]);
     }
-    if let Some((limit, demand, capacity)) = overloads(nets, &routes, candidates).next() {
+    if let Some((limit, demand, capacity)) =
+        overloads(nets, routes.iter().copied(), candidates).next()
+    {
         let what = match limit {
             Limit::Registers(cell) => format!("slot {cell:?} holds {demand} pipeline registers"),
             Limit::Wires(_, a, b) => format!("boundary {a:?}->{b:?} carries {demand} wires"),
@@ -378,7 +349,7 @@ fn selected_routes(
 /// recount on shortest paths to explain an infeasible solve.
 fn overloads<'a>(
     nets: &'a [RouteNet],
-    routes: &'a [&Candidate],
+    routes: impl Iterator<Item = &'a Candidate> + Clone + 'a,
     candidates: &'a Candidates,
 ) -> impl Iterator<Item = (Limit, u128, u128)> + 'a {
     candidates
@@ -388,7 +359,7 @@ fn overloads<'a>(
         .filter_map(move |(row, &(limit, cap))| {
             let demand = nets
                 .iter()
-                .zip(routes)
+                .zip(routes.clone())
                 .map(|(net, path)| u128::from(path.loads[row]) * u128::from(net.width))
                 .sum::<u128>();
             (demand > u128::from(cap)).then_some((limit, demand, u128::from(cap)))
@@ -396,11 +367,11 @@ fn overloads<'a>(
 }
 
 fn describe_congestion(nets: &[RouteNet], candidates: &Candidates) -> String {
-    let shortest: Vec<_> = candidates.iter().map(|paths| &paths[0]).collect();
+    let shortest = candidates.paths.iter().map(|paths| &paths[0]);
     // Path zero is a shortest path. A single bottleneck on these paths
     // explains the pressure without claiming it persists on all detours.
     // Prefer an overloaded wire boundary to register pressure.
-    let worst = overloads(nets, &shortest, candidates).max_by_key(|(limit, demand, capacity)| {
+    let worst = overloads(nets, shortest, candidates).max_by_key(|(limit, demand, capacity)| {
         (
             matches!(limit, Limit::Wires(..)),
             demand - capacity,
@@ -428,7 +399,7 @@ fn describe_congestion(nets: &[RouteNet], candidates: &Candidates) -> String {
 /// bounded boundary and to pin an unconstrained primary solve.
 fn hop_objective(candidates: &Candidates, path_vars: &[Vec<LpVar>]) -> LinExpr {
     let mut terms = LinExpr::new();
-    for (paths, vars) in candidates.iter().zip(path_vars) {
+    for (paths, vars) in candidates.paths.iter().zip(path_vars) {
         for (path, &var) in paths.iter().zip(vars) {
             let hops =
                 u32::try_from(path.cells.len().saturating_sub(1)).expect("hop count fits u32");
@@ -465,11 +436,11 @@ pub fn route_nets(
 
     // One binary per candidate path; exactly one per net.
     let mut path_vars: Vec<Vec<LpVar>> = Vec::with_capacity(nets.len());
-    for net_index in 0..nets.len() {
+    for (net_index, paths) in candidates.paths.iter().enumerate() {
         path_vars.push(add_one_of_k_row(
             &mut lp,
             &format!("net_{net_index}"),
-            candidates.paths(net_index).len(),
+            paths.len(),
             |path_index| format!("p_{net_index}_{path_index}"),
         ));
     }
@@ -736,7 +707,7 @@ mod tests {
         // at its source exceed the 15 flip-flops left after placement.
         let budget = RegisterBudget {
             bodies: &|path| vec![path[0], path[0]],
-            available: std::collections::BTreeMap::from([((0, 0), 15)]),
+            available: BTreeMap::from([((0, 0), 15)]),
         };
         let err = route_nets(
             &[across(8)],
@@ -868,13 +839,10 @@ mod tests {
         ];
         let candidates = candidates_for(&nets, &device, None).expect("candidates");
 
-        assert_eq!(
-            candidates.sets.len(),
-            2,
-            "the two forward nets share a set; the reverse net is its own pair",
-        );
-        assert_eq!(candidates.of_net, [0, 0, 1]);
-        assert_eq!(candidates.paths(0), candidates.paths(1));
+        let paths = &candidates.paths;
+        assert_eq!(paths.len(), 3);
+        assert!(Rc::ptr_eq(&paths[0], &paths[1]));
+        assert!(!Rc::ptr_eq(&paths[0], &paths[2]));
     }
 
     #[test]
@@ -939,8 +907,7 @@ mod tests {
             .iter()
             .enumerate()
             .map(|(net_index, route)| {
-                candidates
-                    .paths(net_index)
+                candidates.paths[net_index]
                     .iter()
                     .position(|path| &path.cells == route)
                     .expect("a routed path is one of the net's candidates")
