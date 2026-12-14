@@ -396,10 +396,11 @@ mod tests {
     use super::*;
 
     use std::collections::BTreeMap;
+    use std::time::{Duration, SystemTime};
 
     use tapa_xilinx::{MockToolRunner, ToolOutput};
 
-    use crate::steps::synth::fixtures;
+    use crate::steps::synth::fixtures::{self, set_mtime};
 
     fn seed_rewritten(work: &Path) {
         let tree = work.join(crate::tapacc::REWRITTEN_DIR);
@@ -408,35 +409,43 @@ mod tests {
         fixtures::write_manifest(work, &["Add.cpp"]);
     }
 
-    fn seed_cached_settings(work: &Path) {
-        seed_cached_settings_at(work, ClockPeriod::from_picoseconds(3330));
+    fn run_leaf(
+        work: &Path,
+        runner: &MockToolRunner,
+        options: &HlsRunOptions,
+    ) -> Result<Vec<TaskSynthesis>> {
+        let design = leaf_design();
+        run_hls_for_tasks(
+            runner,
+            work,
+            &design,
+            &fixtures::staged(work, &design),
+            options,
+        )
     }
 
-    /// Seed the settings a successful HLS run at `clock` records, beside a
-    /// report that carries the clock as Vitis HLS 2025.2 writes it: `3.33`.
-    fn seed_cached_settings_at(work: &Path, clock: ClockPeriod) {
-        let layout = TaskHlsLayout::new(work, "Add");
-        let job = HlsJob::builder()
-            .task_name("Add".into())
-            .top_name("Add".into())
-            .srcs(vec![crate::util::utf8(work.join("rewritten/Add.cpp"))])
-            .cflags(vec![format!("-I{}", work.join("rewritten").display())])
-            .target_part("xcvu37p".into())
-            .clock_period(clock)
-            .reports_out_dir(layout.reports_dir.clone())
-            .hdl_out_dir(layout.hdl_dir.clone())
-            .build();
-        fs::write(
-            layout.hdl_dir.with_file_name("settings"),
-            job.cache_key().unwrap(),
-        )
-        .unwrap();
-        fs::create_dir_all(&layout.reports_dir).unwrap();
-        fs::write(
-            layout.reports_dir.join("Add_csynth.xml"),
-            csynth_xml("Add", 1, 0),
-        )
-        .unwrap();
+    fn queue_hls(work: &Path, runner: &MockToolRunner, report: String) {
+        runner.push_ok("vitis_hls", ToolOutput::default());
+        let syn = crate::util::utf8(work.join("hls/Add/project/project/Add/syn"));
+        runner.attach_download(
+            syn.join("verilog/Add.v"),
+            b"module Add(); endmodule".to_vec(),
+        );
+        runner.attach_download(syn.join("report/Add_csynth.xml"), report.into_bytes());
+    }
+
+    /// Seed a real cache entry through the same HLS harvest as a fresh run.
+    fn seed_cache(work: &Path, clock_period: ClockPeriod) {
+        let runner = MockToolRunner::new();
+        queue_hls(work, &runner, csynth_xml("Add", 1, 0));
+        let options = HlsRunOptions {
+            keep_work_dir: true,
+            clock_period,
+            reuse: HlsReuse::Never,
+            ..skip_hls_options()
+        };
+        run_leaf(work, &runner, &options).unwrap();
+        fixtures::age_cache(work, work.join("hls/Add/verilog/Add.v"));
     }
 
     fn skip_hls_options() -> HlsRunOptions {
@@ -452,13 +461,11 @@ mod tests {
     }
 
     fn leaf_design() -> Design {
-        let mut tasks = BTreeMap::new();
-        tasks.insert("Add".to_string(), crate::testutil::task("Add"));
         Design {
             schema_version: tapa_ir::graph::SCHEMA_VERSION,
             top: "Add".to_string(),
             target: tapa_ir::Target::XilinxHls,
-            tasks,
+            tasks: BTreeMap::from([("Add".into(), crate::testutil::task("Add"))]),
             cflags: Vec::new(),
         }
     }
@@ -574,24 +581,9 @@ mod tests {
         // Seed only the rewritten source; no `hls/Add/verilog/` at all.
         seed_rewritten(work);
 
-        let design = leaf_design();
-        // Mock runner that records a call → proves the skip branch was
-        // NOT taken (otherwise Vitis HLS never runs).
         let runner = MockToolRunner::new();
         runner.push_ok("vitis_hls", ToolOutput::default());
-
-        let opts = skip_hls_options();
-
-        // Ignore the run result (no csynth.xml staged, so harvest
-        // fails) — what we care about is that the runner was called
-        // at all, which proves the stale-skip bug is gone.
-        let _ = run_hls_for_tasks(
-            &runner,
-            work,
-            &design,
-            &fixtures::staged(work, &design),
-            &opts,
-        );
+        run_leaf(work, &runner, &skip_hls_options()).expect_err("no mock report");
         let calls = runner.calls();
         assert_eq!(
             calls.len(),
@@ -610,20 +602,12 @@ mod tests {
         let tmp = tempfile::tempdir().expect("tempdir");
         let work = tmp.path();
         seed_rewritten(work);
-        let design = leaf_design();
         let runner = MockToolRunner::new();
         let opts = HlsRunOptions {
             reuse: HlsReuse::Required,
             ..skip_hls_options()
         };
-        let error = run_hls_for_tasks(
-            &runner,
-            work,
-            &design,
-            &fixtures::staged(work, &design),
-            &opts,
-        )
-        .expect_err("a required cache miss must fail");
+        let error = run_leaf(work, &runner, &opts).expect_err("a required cache miss must fail");
         assert!(error.to_string().contains("missing or stale"), "{error}");
         assert!(runner.calls().is_empty(), "a strict miss must not run HLS");
     }
@@ -636,20 +620,14 @@ mod tests {
         let tmp = tempfile::tempdir().expect("tempdir");
         let work = tmp.path();
         seed_rewritten(work);
-        let hdl = work.join("hls").join("Add").join("verilog");
-        fs::create_dir_all(&hdl).unwrap();
-        seed_cached_settings_at(work, ClockPeriod::from_picoseconds(3333));
-        std::thread::sleep(std::time::Duration::from_millis(10));
-        fs::write(hdl.join("Add.v"), b"module Add(); endmodule\n").unwrap();
-        let design = leaf_design();
+        seed_cache(work, ClockPeriod::from_picoseconds(3333));
         let runner = MockToolRunner::new();
         let required = HlsRunOptions {
             clock_period: ClockPeriod::from_picoseconds(3333),
             reuse: HlsReuse::Required,
             ..skip_hls_options()
         };
-        let sources = fixtures::staged(work, &design);
-        run_hls_for_tasks(&runner, work, &design, &sources, &required)
+        run_leaf(work, &runner, &required)
             .expect("the report's `3.33` records the 3.333 ns request");
 
         let fixtures = HlsRunOptions {
@@ -657,7 +635,7 @@ mod tests {
             reuse: HlsReuse::Fixtures,
             ..skip_hls_options()
         };
-        let error = run_hls_for_tasks(&runner, work, &design, &sources, &fixtures)
+        let error = run_leaf(work, &runner, &fixtures)
             .expect_err("a `3.33` report does not record a 3.34 ns request");
         assert!(error.to_string().contains("does not match"), "{error}");
         assert!(runner.calls().is_empty(), "neither path may run HLS");
@@ -668,31 +646,14 @@ mod tests {
         let tmp = tempfile::tempdir().expect("tempdir");
         let work = tmp.path();
         seed_rewritten(work);
-        let hdl = work.join("hls").join("Add").join("verilog");
-        fs::create_dir_all(&hdl).unwrap();
-        seed_cached_settings(work);
-        std::thread::sleep(std::time::Duration::from_millis(10));
-        fs::write(
-            hdl.join("Add.v"),
-            b"module Add(); endmodule
-",
-        )
-        .unwrap();
+        seed_cache(work, skip_hls_options().clock_period);
         fs::remove_file(work.join("hls/Add/report/Add_csynth.xml")).unwrap();
-        let design = leaf_design();
         let runner = MockToolRunner::new();
         let opts = HlsRunOptions {
             reuse: HlsReuse::Required,
             ..skip_hls_options()
         };
-        let error = run_hls_for_tasks(
-            &runner,
-            work,
-            &design,
-            &fixtures::staged(work, &design),
-            &opts,
-        )
-        .expect_err("a required report must be present");
+        let error = run_leaf(work, &runner, &opts).expect_err("a required report must be present");
         assert!(
             error.to_string().contains("cached csynth report"),
             "{error}"
@@ -712,23 +673,12 @@ mod tests {
         let sources = fixtures::staged(work, &design);
         let runner = MockToolRunner::new();
         let report = |estimate: &str| csynth_xml("Add", 1, 0).replace("2.431", estimate);
-        let queue = |estimate: &str| {
-            runner.push_ok("vitis_hls", ToolOutput::default());
-            let syn = crate::util::utf8(work.join("hls/Add/project/project/Add/syn"));
-            runner.attach_download(
-                syn.join("verilog/Add.v"),
-                b"module Add(); endmodule".to_vec(),
-            );
-            runner.attach_download(
-                syn.join("report/Add_csynth.xml"),
-                report(estimate).into_bytes(),
-            );
-        };
+        let queue = |estimate| queue_hls(work, &runner, report(estimate));
         let original = HlsRunOptions {
             keep_work_dir: true,
             ..skip_hls_options()
         };
-        std::thread::sleep(std::time::Duration::from_millis(10));
+        fixtures::backdate_inputs(work);
         queue("?");
         let error = run_hls_for_tasks(&runner, work, &design, &sources, &original)
             .expect_err("an unusable estimate cannot certify fresh HDL");
@@ -800,13 +750,7 @@ mod tests {
         let work = tmp.path();
         seed_rewritten(work);
 
-        // Pre-populate the HDL dir with a `.v` file; ensure its mtime
-        // is strictly newer than the source.
-        let hdl = work.join("hls").join("Add").join("verilog");
-        fs::create_dir_all(&hdl).unwrap();
-        seed_cached_settings(work);
-        std::thread::sleep(std::time::Duration::from_millis(10));
-        fs::write(hdl.join("Add.v"), b"module Add(); endmodule\n").unwrap();
+        seed_cache(work, skip_hls_options().clock_period);
 
         let removed = work.join("hls/Removed");
         for directory in ["report", "verilog", "project"] {
@@ -814,19 +758,11 @@ mod tests {
             fs::write(removed.join(directory).join("old.txt"), "old output").unwrap();
         }
         fs::write(removed.join("settings"), "old settings").unwrap();
-        let design = leaf_design();
         // Runner with no queued responses: any call fails loudly.
         let runner = MockToolRunner::new();
 
         let opts = skip_hls_options();
-        let out = run_hls_for_tasks(
-            &runner,
-            work,
-            &design,
-            &fixtures::staged(work, &design),
-            &opts,
-        )
-        .expect("cache hit path must succeed");
+        let out = run_leaf(work, &runner, &opts).expect("cache hit path must succeed");
         assert_eq!(out.len(), 1);
         let (_, _, hdl_files) = &out[0];
         assert!(
@@ -849,24 +785,12 @@ mod tests {
         fs::write(tree.join("Add.h"), "#define VALUE 1\n").unwrap();
         fixtures::write_manifest(work, &["Add.cpp", "Add.h"]);
 
-        let hdl = work.join("hls").join("Add").join("verilog");
-        fs::create_dir_all(&hdl).unwrap();
-        seed_cached_settings(work);
-        std::thread::sleep(std::time::Duration::from_millis(10));
-        fs::write(hdl.join("Add.v"), b"module Add(); endmodule\n").unwrap();
-        std::thread::sleep(std::time::Duration::from_millis(10));
+        seed_cache(work, skip_hls_options().clock_period);
         fs::write(tree.join("Add.h"), "#define VALUE 2\n").unwrap();
 
-        let design = leaf_design();
         let runner = MockToolRunner::new();
         runner.push_ok("vitis_hls", ToolOutput::default());
-        let _ = run_hls_for_tasks(
-            &runner,
-            work,
-            &design,
-            &fixtures::staged(work, &design),
-            &skip_hls_options(),
-        );
+        run_leaf(work, &runner, &skip_hls_options()).expect_err("no mock report");
         assert_eq!(
             runner.calls().len(),
             1,
@@ -879,28 +803,16 @@ mod tests {
         let tmp = tempfile::tempdir().expect("tempdir");
         let work = tmp.path();
         seed_rewritten(work);
-        let hdl = work.join("hls").join("Add").join("verilog");
-        fs::create_dir_all(&hdl).unwrap();
-        seed_cached_settings(work);
-        std::thread::sleep(std::time::Duration::from_millis(10));
-        fs::write(hdl.join("Add.v"), b"module Add(); endmodule\n").unwrap();
-        std::thread::sleep(std::time::Duration::from_millis(10));
+        seed_cache(work, skip_hls_options().clock_period);
         fs::write(
             work.join(crate::tapacc::REWRITTEN_DIR).join("notes.txt"),
             "not TAPA-owned\n",
         )
         .unwrap();
 
-        let design = leaf_design();
         let runner = MockToolRunner::new();
-        run_hls_for_tasks(
-            &runner,
-            work,
-            &design,
-            &fixtures::staged(work, &design),
-            &skip_hls_options(),
-        )
-        .expect("unowned files must not affect freshness");
+        run_leaf(work, &runner, &skip_hls_options())
+            .expect("unowned files must not affect freshness");
         assert!(runner.calls().is_empty(), "cache hit must not call Vitis");
     }
 
@@ -913,25 +825,13 @@ mod tests {
         fs::write(tree.join("removed.h"), "#define OLD 1\n").unwrap();
         fixtures::write_manifest(work, &["Add.cpp", "removed.h"]);
 
-        let hdl = work.join("hls").join("Add").join("verilog");
-        fs::create_dir_all(&hdl).unwrap();
-        seed_cached_settings(work);
-        std::thread::sleep(std::time::Duration::from_millis(10));
-        fs::write(hdl.join("Add.v"), b"module Add(); endmodule\n").unwrap();
-        std::thread::sleep(std::time::Duration::from_millis(10));
+        seed_cache(work, skip_hls_options().clock_period);
         fs::remove_file(tree.join("removed.h")).unwrap();
         fixtures::write_manifest(work, &["Add.cpp"]);
 
-        let design = leaf_design();
         let runner = MockToolRunner::new();
         runner.push_ok("vitis_hls", ToolOutput::default());
-        let _ = run_hls_for_tasks(
-            &runner,
-            work,
-            &design,
-            &fixtures::staged(work, &design),
-            &skip_hls_options(),
-        );
+        run_leaf(work, &runner, &skip_hls_options()).expect_err("no mock report");
         assert_eq!(
             runner.calls().len(),
             1,
@@ -943,16 +843,14 @@ mod tests {
     fn overwritten_hdl_file_refreshes_cache_without_touching_parent_dir() {
         let tmp = tempfile::tempdir().expect("tempdir");
         let work = tmp.path();
-        let hdl = work.join("hls").join("Add").join("verilog");
-        fs::create_dir_all(&hdl).unwrap();
-        seed_cached_settings(work);
-        fs::write(hdl.join("Add.v"), b"module Add(); endmodule\n").unwrap();
-        let dir_mtime_before = fs::metadata(&hdl).unwrap().modified().unwrap();
-
-        std::thread::sleep(std::time::Duration::from_millis(10));
         seed_rewritten(work);
-        std::thread::sleep(std::time::Duration::from_millis(10));
+        seed_cache(work, skip_hls_options().clock_period);
+        let hdl = work.join("hls/Add/verilog");
+        let dir_mtime_before = fs::metadata(&hdl).unwrap().modified().unwrap();
+        let source_time = dir_mtime_before + Duration::from_secs(60);
+        set_mtime(work.join("rewritten/Add.cpp"), source_time);
         fs::write(hdl.join("Add.v"), b"module Add(); wire fresh; endmodule\n").unwrap();
+        set_mtime(hdl.join("Add.v"), source_time + Duration::from_secs(60));
 
         let dir_mtime_after = fs::metadata(&hdl).unwrap().modified().unwrap();
         assert_eq!(
@@ -962,15 +860,8 @@ mod tests {
 
         let opts = skip_hls_options();
         let runner = MockToolRunner::new();
-        let design = leaf_design();
-        let out = run_hls_for_tasks(
-            &runner,
-            work,
-            &design,
-            &fixtures::staged(work, &design),
-            &opts,
-        )
-        .expect("fresh emitted file must produce a cache hit");
+        let out =
+            run_leaf(work, &runner, &opts).expect("fresh emitted file must produce a cache hit");
         assert_eq!(out.len(), 1);
         assert!(
             runner.calls().is_empty(),
@@ -1038,10 +929,11 @@ mod tests {
             b"module stale_helper(); endmodule\n",
         )
         .unwrap();
-        std::thread::sleep(std::time::Duration::from_millis(10));
         seed_rewritten(work);
-        std::thread::sleep(std::time::Duration::from_millis(10));
+        let now = SystemTime::now();
+        set_mtime(hdl.join("stale_helper.v"), now - Duration::from_secs(60));
         fs::write(hdl.join("Add.v"), b"module Add(); wire fresh; endmodule\n").unwrap();
+        set_mtime(hdl.join("Add.v"), now + Duration::from_secs(60));
 
         let files = list_hdl_files(&crate::util::utf8(hdl)).unwrap();
         let sources = fixtures::staged(work, &leaf_design());

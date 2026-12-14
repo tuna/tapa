@@ -6,6 +6,7 @@
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
+use std::time::{Duration, SystemTime};
 
 use tapa_ir::{ClockPeriod, Design, Task, TaskInstance, TaskLevel};
 
@@ -38,6 +39,29 @@ pub fn write_manifest(work: &Path, entries: &[&str]) {
         contents.push('\n');
     }
     fs::write(tree.join(TREE_MANIFEST_NAME), contents).expect("write tree manifest");
+}
+
+/// Set the relative order of source, output and subsequent edits without
+/// waiting for the filesystem clock to tick.
+pub fn set_mtime(path: impl AsRef<Path>, time: SystemTime) {
+    fs::File::options()
+        .write(true)
+        .open(path)
+        .unwrap()
+        .set_modified(time)
+        .unwrap();
+}
+
+pub fn backdate_inputs(work: &Path) {
+    let older = SystemTime::now() - Duration::from_secs(120);
+    for entry in fs::read_dir(work.join(crate::tapacc::REWRITTEN_DIR)).unwrap() {
+        set_mtime(entry.unwrap().path(), older);
+    }
+}
+
+pub fn age_cache(work: &Path, output: impl AsRef<Path>) {
+    backdate_inputs(work);
+    set_mtime(output, SystemTime::now() - Duration::from_secs(60));
 }
 
 /// Stage `design`'s manifest against `work`, mirroring what

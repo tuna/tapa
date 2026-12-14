@@ -355,12 +355,8 @@ mod tests {
     fn post_synth_util_reruns_a_report_for_another_part_or_rtl() {
         let tmp = tempfile::tempdir().expect("tempdir");
         let work = tmp.path();
-        setup_work_dir(
-            work,
-            &[("Add", "void Add() {}\n"), ("VecAdd", "void VecAdd() {}\n")],
-        );
+        setup_work_dir(work, &["Add", "VecAdd"]);
         fs::write(work.join("rtl/Add.v"), "module Add(); endmodule\n").expect("rtl");
-        std::thread::sleep(Duration::from_millis(10));
         seed_report(work, "Add", "xcu55c-fsvh2892-2L-e");
         let rpt_path = crate::util::utf8(post_syn_rpt_path(work, "Add"));
         let design = fixtures::vadd_design();
@@ -369,7 +365,7 @@ mod tests {
             let runner = MockToolRunner::new();
             runner.push_ok("vivado", ToolOutput::default());
             runner.attach_download(rpt_path.clone(), sample_rpt("Add").into_bytes());
-            std::thread::sleep(Duration::from_millis(10));
+            fixtures::age_cache(work, &rpt_path);
             emit_post_synth_util(
                 work,
                 &mut design.clone(),
@@ -389,12 +385,13 @@ mod tests {
         assert_eq!(run("xcvu9p-flgb2104-2-i"), 1, "changed RTL must rerun");
     }
 
-    fn setup_work_dir(dir: &Path, tasks: &[(&str, &str)]) {
+    fn setup_work_dir(dir: &Path, tasks: &[&str]) {
         fs::create_dir_all(dir.join(crate::tapacc::REWRITTEN_DIR)).expect("mkdir rewritten");
         fs::create_dir_all(dir.join("rtl")).expect("mkdir rtl");
         let mut owned = Vec::new();
-        for (name, body) in tasks {
+        for name in tasks {
             let src = format!("{name}.cpp");
+            let body = format!("void {name}() {{}}\n");
             fs::write(dir.join(crate::tapacc::REWRITTEN_DIR).join(&src), body).expect("write src");
             owned.push(src);
         }
@@ -408,10 +405,7 @@ mod tests {
     fn post_synth_util_updates_total_area_after_a_malformed_report() {
         let tmp = tempfile::tempdir().expect("tempdir");
         let work = tmp.path();
-        setup_work_dir(
-            work,
-            &[("Add", "void Add() {}\n"), ("VecAdd", "void VecAdd() {}\n")],
-        );
+        setup_work_dir(work, &["Add", "VecAdd"]);
         let mut design = fixtures::vadd_design();
         let sources = fixtures::staged(work, &design);
         let path = crate::util::utf8(post_syn_rpt_path(work, "Add"));
@@ -434,7 +428,7 @@ mod tests {
         run().expect_err("no utilization rows");
         assert!(path.is_file() && !settings.exists());
 
-        std::thread::sleep(Duration::from_millis(10));
+        fixtures::age_cache(work, &path);
         runner.push_ok("vivado", ToolOutput::default());
         runner.attach_download(path.clone(), sample_rpt("Add").into_bytes());
         run().expect("retry with a complete report");
@@ -464,21 +458,13 @@ mod tests {
     fn post_synth_util_skips_stale_report() {
         let tmp = tempfile::tempdir().expect("tempdir");
         let work = tmp.path();
-        setup_work_dir(
-            work,
-            &[("Add", "void Add() {}\n"), ("VecAdd", "void VecAdd() {}\n")],
-        );
+        setup_work_dir(work, &["Add", "VecAdd"]);
         let mut design = fixtures::vadd_design();
 
-        // Seed the rpt after the source and ownership manifest so it is
-        // strictly newer. On systems where touch granularity is coarse,
-        // we also sleep a tick.
-        fs::create_dir_all(work.join("report")).expect("mkdir report");
-        let rpt_path = work.join("report").join("Add.hier.util.rpt");
+        let rpt_path = post_syn_rpt_path(work, "Add");
         let src_path = work.join(crate::tapacc::REWRITTEN_DIR).join("Add.cpp");
-        // Touch the report after the staged inputs.
-        std::thread::sleep(Duration::from_millis(10));
         seed_report(work, "Add", "xcu250-figd2104-2L-e");
+        fixtures::age_cache(work, &rpt_path);
         // Verify ordering: rpt must be strictly newer than the source.
         let src_mtime = fs::metadata(&src_path).and_then(|m| m.modified()).unwrap();
         let rpt_mtime = fs::metadata(&rpt_path).and_then(|m| m.modified()).unwrap();
@@ -512,10 +498,7 @@ mod tests {
     fn post_synth_util_uses_mirrored_headers_for_freshness() {
         let tmp = tempfile::tempdir().expect("tempdir");
         let work = tmp.path();
-        setup_work_dir(
-            work,
-            &[("Add", "void Add() {}\n"), ("VecAdd", "void VecAdd() {}\n")],
-        );
+        setup_work_dir(work, &["Add", "VecAdd"]);
         let tree = work.join(crate::tapacc::REWRITTEN_DIR);
         fs::write(tree.join("Add.h"), "#define VALUE 1\n").expect("write header");
         fixtures::write_manifest(work, &["Add.cpp", "Add.h", "VecAdd.cpp"]);
@@ -523,14 +506,13 @@ mod tests {
         let part = "xcu250-figd2104-2L-e";
         let mut design = fixtures::vadd_design();
         let sources = fixtures::staged(work, &design);
-        std::thread::sleep(Duration::from_millis(10));
         seed_report(work, "Add", part);
         let rpt_path = crate::util::utf8(post_syn_rpt_path(work, "Add"));
 
         // The settings and complete RTL tree still match. An edit or a
         // deletion after staging must independently invalidate the report.
         for update in [Some("#define VALUE 2\n"), None] {
-            std::thread::sleep(Duration::from_millis(10));
+            fixtures::age_cache(work, &rpt_path);
             if let Some(text) = update {
                 fs::write(tree.join("Add.h"), text).expect("update header");
             } else {
@@ -549,14 +531,7 @@ mod tests {
     fn post_synth_util_honors_parallel_jobs() {
         let tmp = tempfile::tempdir().expect("tempdir");
         let work = tmp.path();
-        setup_work_dir(
-            work,
-            &[
-                ("Add", "void Add() {}\n"),
-                ("Mul", "void Mul() {}\n"),
-                ("VecAdd", "void VecAdd() {}\n"),
-            ],
-        );
+        setup_work_dir(work, &["Add", "Mul", "VecAdd"]);
         let mut design = two_child_design();
         let runner = ConcurrentVivadoRunner::new(2);
         let sources = fixtures::staged(work, &design);
