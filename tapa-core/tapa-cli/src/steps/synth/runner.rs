@@ -5,8 +5,8 @@
 //! manifest staging → HLS runs → RTL codegen → final state persistence. Also
 //! owns target and flag validation. Job planning lives in `hls_run`.
 
-use tapa_ir::{ClockPeriod, Graph, Task, WorkState};
-use tapa_xilinx::{CsynthReport, DeviceInfo, ToolRunner};
+use tapa_ir::{ClockPeriod, Graph, WorkState};
+use tapa_xilinx::{DeviceInfo, ToolRunner};
 
 use crate::context::CliContext;
 use crate::error::{CliError, Result};
@@ -172,9 +172,9 @@ fn build_pl(
     let hls_results = run_hls_for_tasks(runner, &ctx.work_dir, &pl_graph, &sources, &opts)?;
 
     let mut hdl_inputs: TaskHdlInputs = TaskHdlInputs::new();
-    for (task_name, report, files) in hls_results {
+    for (task_name, metrics, files) in hls_results {
         if let Some(task) = pl_graph.tasks.get_mut(&task_name) {
-            apply_hls_metrics(&task_name, task, &report)?;
+            metrics.apply(task);
         }
         hdl_inputs.insert(task_name, files);
     }
@@ -268,27 +268,6 @@ fn report_timing_summary(target: ClockPeriod, graph: &tapa_ir::TaskGraph) {
     }
 }
 
-/// Apply the raw metrics reported by HLS to a task.
-///
-/// `clock_period` stores the achieved estimate, not the requested target.
-/// `total_area` is cleared because it is either re-populated by optional
-/// out-of-context synthesis or derived recursively from `self_area` by the
-/// report emitter.
-fn apply_hls_metrics(task_name: &str, task: &mut Task, report: &CsynthReport) -> Result<()> {
-    task.clock_period = Some(
-        ClockPeriod::from_nanoseconds_str(&report.estimated_clock_period_ns).map_err(|error| {
-            CliError::Report(format!(
-                "HLS reported an unusable clock period for `{task_name}`: {error}"
-            ))
-        })?,
-    );
-    task.self_area = Some(report.area);
-    // Cleared because it is either re-populated by optional out-of-context
-    // synthesis or derived recursively from `self_area`.
-    task.total_area = None;
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
     #![allow(
@@ -306,11 +285,13 @@ mod tests {
 
     use std::collections::BTreeMap;
 
-    use tapa_ir::{Area, ArgCategory, FloorplanResult, SynthTarget, Target, TaskGraph, TaskLevel};
+    use tapa_ir::{
+        Area, ArgCategory, FloorplanResult, SynthTarget, Target, Task, TaskGraph, TaskLevel,
+    };
     use tapa_xilinx::tools::aie::report::{AieKernelReport, AieReport, AieTile};
-    use tapa_xilinx::{MockToolRunner, ToolInvocation, ToolOutput};
+    use tapa_xilinx::{CsynthReport, MockToolRunner, ToolInvocation, ToolOutput};
 
-    use crate::steps::synth::fixtures;
+    use crate::steps::synth::{fixtures, hls_run::HlsMetrics};
     use crate::testutil::ctx_at;
 
     fn synthesize(
@@ -799,7 +780,9 @@ mod tests {
             },
         };
 
-        apply_hls_metrics("Add", &mut task, &report).expect("apply metrics");
+        HlsMetrics::read("Add", &report)
+            .expect("read metrics")
+            .apply(&mut task);
 
         assert_eq!(task.clock_period, Some(ClockPeriod::from_picoseconds(1250)));
         let area = task.self_area.expect("self area");

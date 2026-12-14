@@ -5,7 +5,7 @@ use camino::Utf8PathBuf;
 use std::fs;
 use std::path::Path;
 
-use tapa_ir::{ClockPeriod, Design, SynthTarget, Task};
+use tapa_ir::{Area, ClockPeriod, Design, SynthTarget, Task};
 use tapa_xilinx::{run_hls_with_retry, CsynthReport, DeviceInfo, HlsJob, ToolRunner};
 
 use crate::error::{CliError, Result};
@@ -92,7 +92,37 @@ impl HlsRunOptions {
 
 /// Task name, measurements and RTL inputs. Successful tool logs and the
 /// report-directory listing need not outlive an individual worker.
-type TaskSynthesis = (String, CsynthReport, Vec<Utf8PathBuf>);
+type TaskSynthesis = (String, HlsMetrics, Vec<Utf8PathBuf>);
+
+/// A usable estimate is required before certifying or reusing HLS output.
+#[derive(Debug)]
+pub struct HlsMetrics {
+    clock: ClockPeriod,
+    area: Area,
+}
+
+impl HlsMetrics {
+    pub fn read(task_name: &str, report: &CsynthReport) -> Result<Self> {
+        let clock = ClockPeriod::from_nanoseconds_str(&report.estimated_clock_period_ns).map_err(
+            |error| {
+                CliError::Report(format!(
+                    "HLS reported an unusable clock period for `{task_name}`: {error}"
+                ))
+            },
+        )?;
+        Ok(Self {
+            clock,
+            area: report.area,
+        })
+    }
+
+    pub fn apply(self, task: &mut Task) {
+        task.clock_period = Some(self.clock);
+        task.self_area = Some(self.area);
+        // A previous post-synthesis measurement predates this HLS run.
+        task.total_area = None;
+    }
+}
 
 /// Run HLS for every task that targets HLS — **all** tasks
 /// (not just leaves) — the upper-task shell is needed by codegen so
@@ -144,10 +174,10 @@ pub fn run_hls_for_tasks(
             if hdl_files.iter().any(|path| path.extension() == Some("v"))
                 && hdl_files_are_newer_than(&hdl_files, sources)
             {
-                match cached_hls_report(&job) {
-                    Ok(report) => {
+                match cached_hls_metrics(&job) {
+                    Ok(metrics) => {
                         log::info!("reusing HLS output for `{task_name}`");
-                        plan.push(Work::Cached((job.task_name, report, hdl_files)));
+                        plan.push(Work::Cached((job.task_name, metrics, hdl_files)));
                         continue;
                     }
                     Err(error) if strict => return Err(error),
@@ -246,7 +276,8 @@ impl Work {
                 super::refresh_cache(settings.as_std_path(), &cache_key, || {
                     let output =
                         run_hls_with_retry(runner, &job, HLS_MAX_ATTEMPTS, stage.as_deref())?;
-                    Ok((job.task_name, output.csynth, output.verilog_files))
+                    let metrics = HlsMetrics::read(&job.task_name, &output.csynth)?;
+                    Ok((job.task_name, metrics, output.verilog_files))
                 })
             }
         }
@@ -305,7 +336,7 @@ pub fn list_hdl_files(dir: &camino::Utf8Path) -> Result<Vec<Utf8PathBuf>> {
     Ok(out)
 }
 
-fn cached_hls_report(job: &HlsJob) -> Result<CsynthReport> {
+fn cached_hls_metrics(job: &HlsJob) -> Result<HlsMetrics> {
     let csynth = find_and_parse_csynth(&job.reports_out_dir, &job.top_name)?;
     if csynth.part != job.target_part
         || !report_clock_matches(&csynth.target_clock_period_ns, job.clock_period)
@@ -317,7 +348,7 @@ fn cached_hls_report(job: &HlsJob) -> Result<CsynthReport> {
     }
     // As for live results, reject an unreadable report tree.
     list_hdl_files(&job.reports_out_dir)?;
-    Ok(csynth)
+    HlsMetrics::read(&job.task_name, &csynth)
 }
 
 /// Whether a csynth report's `TargetClockPeriod` records the requested
@@ -680,21 +711,31 @@ mod tests {
         let design = leaf_design();
         let sources = fixtures::staged(work, &design);
         let runner = MockToolRunner::new();
-        runner.push_ok("vitis_hls", ToolOutput::default());
-        let syn = crate::util::utf8(work.join("hls/Add/project/project/Add/syn"));
-        runner.attach_download(
-            syn.join("verilog/Add.v"),
-            b"module Add(); endmodule".to_vec(),
-        );
-        runner.attach_download(
-            syn.join("report/Add_csynth.xml"),
-            csynth_xml("Add", 1, 0).into_bytes(),
-        );
+        let report = |estimate: &str| csynth_xml("Add", 1, 0).replace("2.431", estimate);
+        let queue = |estimate: &str| {
+            runner.push_ok("vitis_hls", ToolOutput::default());
+            let syn = crate::util::utf8(work.join("hls/Add/project/project/Add/syn"));
+            runner.attach_download(
+                syn.join("verilog/Add.v"),
+                b"module Add(); endmodule".to_vec(),
+            );
+            runner.attach_download(
+                syn.join("report/Add_csynth.xml"),
+                report(estimate).into_bytes(),
+            );
+        };
         let original = HlsRunOptions {
             keep_work_dir: true,
             ..skip_hls_options()
         };
         std::thread::sleep(std::time::Duration::from_millis(10));
+        queue("?");
+        let error = run_hls_for_tasks(&runner, work, &design, &sources, &original)
+            .expect_err("an unusable estimate cannot certify fresh HDL");
+        assert!(error.to_string().contains("unusable clock period"));
+        assert!(!work.join("hls/Add/settings").exists());
+
+        queue("2.431");
         run_hls_for_tasks(&runner, work, &design, &sources, &original).unwrap();
         let required = HlsRunOptions {
             reuse: HlsReuse::Required,
@@ -715,7 +756,14 @@ mod tests {
             run_hls_for_tasks(&runner, work, &graph, &sources, &changed)
                 .expect_err("changed synthesis settings must invalidate the cache");
         }
-        assert_eq!(runner.calls().len(), 1, "strict misses must never run HLS");
+        fs::write(work.join("hls/Add/report/Add_csynth.xml"), report("?")).unwrap();
+        run_hls_for_tasks(&runner, work, &design, &sources, &required)
+            .expect_err("an unusable cached estimate must fail in strict mode");
+        assert_eq!(runner.calls().len(), 2, "strict misses must never run HLS");
+        queue("2.431");
+        run_hls_for_tasks(&runner, work, &design, &sources, &original)
+            .expect("ordinary reuse regenerates the unusable report");
+        assert_eq!(runner.calls().len(), 3);
 
         // A failed regeneration cannot certify the old or partial outputs.
         runner.push_failure("vitis_hls", 1, "ERROR: synthesis failed");

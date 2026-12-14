@@ -164,7 +164,7 @@ This stage can run on a remote host via `--remote-host`.
 | `-j N` / `--jobs N` | Number of parallel HLS and post-synthesis jobs (default: the host's available parallelism). |
 | `--enable-synth-util` | Run out-of-context Vivado synthesis once per task to measure area. TAPA reuses a task's report under `report/` while the part, generated RTL and sources are unchanged. If the report cannot be parsed, synthesis fails and the next run rebuilds that report. |
 | `--keep-hls-work-dir` | Keep each task's Vitis HLS project under `hls/<task>/project` instead of discarding it. Useful for post-mortem debugging of an HLS failure. |
-| `--skip-hls-based-on-mtime` | Reuse existing Verilog when sources and headers are older than the output and the recorded HLS script, source list, and compiler flags match. Output from versions without recorded settings must be regenerated. |
+| `--skip-hls-based-on-mtime` | Reuse existing Verilog when sources and headers are older than the output and the recorded HLS script, source list, and compiler flags match. A cached report with an invalid achieved clock period triggers a new HLS run. Output from versions without recorded settings must be regenerated. |
 | `--require-hls-cache` | With `--skip-hls-based-on-mtime`, fail on a cache miss or an unusable or incompatible cached csynth report instead of running HLS. |
 | `--hls-fixtures` | Use hand-authored test fixtures already staged under `hls/<task>/{report,verilog}`. Requires fresh output and reports matching the requested part and clock; fails rather than running HLS. Does not certify fixtures for normal cache reuse. Conflicts with `--skip-hls-based-on-mtime`. |
 | `--other-hls-configs TCL` | Extra Tcl appended verbatim to every generated HLS script. |
