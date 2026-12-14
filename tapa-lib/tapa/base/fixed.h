@@ -357,15 +357,23 @@ inline auto with_fraction(const Raw& bits) {
   return result(raw_tag{}, bits);
 }
 
-// Align only the coarser operand, preserving its sign and integer width.
-template <int F, int W, int I, bool S, q_mode Q, o_mode O, int N>
+enum class alignment { arithmetic, compare_left, compare_right };
+
+// Widen only the operand with fewer fractional bits. Arithmetic aligns raw
+// bits. HLS comparisons keep the operand's modes (including symmetric
+// saturation) and give the left operand an extra integer bit if widened.
+template <int F, alignment Mode = alignment::arithmetic, int W, int I, bool S,
+          q_mode Q, o_mode O, int N>
 inline decltype(auto) aligned(const fixed_base<W, I, S, Q, O, N>& x) {
   constexpr int shift = F - (W - I);
   if constexpr (shift == 0) {
     return (x.V);
-  } else {
+  } else if constexpr (Mode == alignment::arithmetic) {
     using raw = std::conditional_t<S, i<W + shift>, u<W + shift>>;
     return raw(x.V) << shift;
+  } else {
+    constexpr int guard = Mode == alignment::compare_left;
+    return fixed_base<W + shift + guard, I + guard, S, Q, O, N>(x).V;
   }
 }
 
@@ -407,29 +415,15 @@ inline auto operator/(const fixed_base<W1, I1, S1, Q1, O1, N1>& lhs,
       internal::aligned<f1 + internal::imax(f2, 0)>(lhs) / rhs.V);
 }
 
-// The vendor compares by widening whichever operand has the coarser
-// fractional width and then comparing the RAW integers. Transcribed rather
-// than reasoned about: comparing the exact values instead would be more
-// sensible and would not be what a design synthesizes to.
-#define TAPA_FIXED_COMPARE(op)                                                 \
-  template <int W1, int I1, bool S1, q_mode Q1, o_mode O1, int N1, int W2,     \
-            int I2, bool S2, q_mode Q2, o_mode O2, int N2>                     \
-  inline bool operator op(const fixed_base<W1, I1, S1, Q1, O1, N1>& lhs,       \
-                          const fixed_base<W2, I2, S2, Q2, O2, N2>& rhs) {     \
-    constexpr int kF1 = W1 - I1;                                               \
-    constexpr int kF2 = W2 - I2;                                               \
-    if constexpr (kF1 == kF2) {                                                \
-      return lhs.V op rhs.V;                                                   \
-    } else if constexpr (kF1 > kF2) {                                          \
-      return lhs                                                               \
-          .V op fixed_base<internal::imax(W2 + kF1 - kF2, 1), I2, S2, Q2, O2,  \
-                           N2>(rhs)                                            \
-          .V;                                                                  \
-    } else {                                                                   \
-      return fixed_base<internal::imax(W1 + kF2 - kF1 + 1, 1), I1 + 1, S1, Q1, \
-                        O1, N1>(lhs)                                           \
-          .V op rhs.V;                                                         \
-    }                                                                          \
+#define TAPA_FIXED_COMPARE(op)                                             \
+  template <int W1, int I1, bool S1, q_mode Q1, o_mode O1, int N1, int W2, \
+            int I2, bool S2, q_mode Q2, o_mode O2, int N2>                 \
+  inline bool operator op(const fixed_base<W1, I1, S1, Q1, O1, N1>& lhs,   \
+                          const fixed_base<W2, I2, S2, Q2, O2, N2>& rhs) { \
+    constexpr int f = internal::imax(W1 - I1, W2 - I2);                    \
+    using internal::alignment;                                             \
+    return internal::aligned<f, alignment::compare_left>(lhs)              \
+        op internal::aligned<f, alignment::compare_right>(rhs);            \
   }
 
 TAPA_FIXED_COMPARE(==)

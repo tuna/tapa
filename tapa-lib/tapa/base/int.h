@@ -394,8 +394,8 @@ class int_base {
 
   // ── Comparisons ─────────────────────────────────────────────────────
   //
-  // Equality and ordering use the same promoted bit patterns. Only
-  // signed ordering needs a separate check for opposite signs.
+  // Equality and ordering use the same promoted bit patterns. Opposite
+  // signs decide the result immediately when the common type is signed.
   template <int W2, bool S2>
   static constexpr bool compare_is_signed() {
     return rtype<W, S, W2, S2>::kCommonSigned;
@@ -416,30 +416,18 @@ class int_base {
     return C(*this).compare_bits(C(x));
   }
 
-  template <int W2, bool S2>
-  bool operator==(const int_base<W2, S2>& x) const {
-    return compare_values(x) == 0;
+#define TAPA_INT_COMPARE(op)                          \
+  template <int W2, bool S2>                          \
+  bool operator op(const int_base<W2, S2>& x) const { \
+    return compare(x) op 0;                           \
   }
-  template <int W2, bool S2>
-  bool operator!=(const int_base<W2, S2>& x) const {
-    return compare_values(x) != 0;
-  }
-  template <int W2, bool S2>
-  bool operator<(const int_base<W2, S2>& x) const {
-    return compare(x) < 0;
-  }
-  template <int W2, bool S2>
-  bool operator<=(const int_base<W2, S2>& x) const {
-    return compare(x) <= 0;
-  }
-  template <int W2, bool S2>
-  bool operator>(const int_base<W2, S2>& x) const {
-    return compare(x) > 0;
-  }
-  template <int W2, bool S2>
-  bool operator>=(const int_base<W2, S2>& x) const {
-    return compare(x) >= 0;
-  }
+  TAPA_INT_COMPARE(==)
+  TAPA_INT_COMPARE(!=)
+  TAPA_INT_COMPARE(<)
+  TAPA_INT_COMPARE(<=)
+  TAPA_INT_COMPARE(>)
+  TAPA_INT_COMPARE(>=)
+#undef TAPA_INT_COMPARE
 
   // ── Unary ───────────────────────────────────────────────────────────
   int_base operator+() const { return *this; }
@@ -470,39 +458,22 @@ class int_base {
   int_base& operator&=(int_base x) { return *this = *this & x; }
   int_base& operator|=(int_base x) { return *this = *this | x; }
   int_base& operator^=(int_base x) { return *this = *this ^ x; }
-  template <int W2, bool S2>
-  int_base& operator/=(const int_base<W2, S2>& x) {
-    return *this = *this / x;
-  }
-  template <int W2, bool S2>
-  int_base& operator%=(const int_base<W2, S2>& x) {
-    return *this = *this % x;
-  }
-  template <int W2, bool S2>
-  int_base& operator<<=(const int_base<W2, S2>& x) {
-    return shift(x, /*left=*/true);
-  }
-  template <int W2, bool S2>
-  int_base& operator>>=(const int_base<W2, S2>& x) {
-    return shift(x, /*left=*/false);
-  }
+
   // Keep the width and sign of a builtin or a selected bit range.
-  template <typename T, typename V = internal::integer_operand<T>>
-  int_base& operator<<=(const T& x) {
-    return *this <<= V(x);
+#define TAPA_INT_RHS_ASSIGN(op, result)                            \
+  template <int W2, bool S2>                                       \
+  int_base& operator op(const int_base<W2, S2>& x) {               \
+    return result;                                                 \
+  }                                                                \
+  template <typename T, typename V = internal::integer_operand<T>> \
+  int_base& operator op(const T& x) {                              \
+    return *this op V(x);                                          \
   }
-  template <typename T, typename V = internal::integer_operand<T>>
-  int_base& operator>>=(const T& x) {
-    return *this >>= V(x);
-  }
-  template <typename T, typename V = internal::integer_operand<T>>
-  int_base& operator/=(const T& x) {
-    return *this /= V(x);
-  }
-  template <typename T, typename V = internal::integer_operand<T>>
-  int_base& operator%=(const T& x) {
-    return *this %= V(x);
-  }
+  TAPA_INT_RHS_ASSIGN(/=, *this = *this / x)
+  TAPA_INT_RHS_ASSIGN(%=, *this = *this % x)
+  TAPA_INT_RHS_ASSIGN(<<=, shift(x, /*left=*/true))
+  TAPA_INT_RHS_ASSIGN(>>=, shift(x, /*left=*/false))
+#undef TAPA_INT_RHS_ASSIGN
 
   int_base& operator++() { return *this += int_base(1); }
   int_base operator++(int) {
