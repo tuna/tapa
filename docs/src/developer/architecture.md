@@ -247,7 +247,9 @@ asserted for AXIS. A held write keeps its place until the handshake.
 
 For each AXI-Lite control write, both testbenches hold the address, data
 and response channels until their individual rising-edge handshakes.
-The simulation timeout also covers a stalled control transaction.
+A frame ring can also issue a read during the run. The drivers sample
+address acceptance after stream signals settle and capture data on the
+response edge. The simulation timeout covers stalled control transfers.
 
 When memory arguments share a physical M-AXI interface, the simulators
 use one set of AXI handshakes and route each beat by address. Each

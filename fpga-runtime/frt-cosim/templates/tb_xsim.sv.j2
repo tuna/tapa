@@ -59,14 +59,17 @@ endtask
 
 task automatic ctrl_read(input [{{ control_addr_width - 1 }}:0] addr, output [31:0] data);
 begin
-  s_axi_control_ARVALID <= 1'b1;
-  s_axi_control_ARADDR <= addr;
-  do @(posedge ap_clk); while (!s_axi_control_ARREADY);
-  s_axi_control_ARVALID <= 1'b0;
-  s_axi_control_RREADY <= 1'b1;
-  do @(posedge ap_clk); while (!s_axi_control_RVALID);
+  @(negedge ap_clk);
+  s_axi_control_ARADDR = addr;
+{% for (drive, accept) in CONTROL_READ %}
+  s_axi_control_{{ drive }} = 1'b1;
+  do @(posedge ap_clk); while (s_axi_control_{{ accept }} !== 1'b1);
+{% if loop.last %}
   data = s_axi_control_RDATA;
-  s_axi_control_RREADY <= 1'b0;
+{% endif %}
+  @(negedge ap_clk);
+  s_axi_control_{{ drive }} = 1'b0;
+{% endfor %}
   @(posedge ap_clk);
 end
 endtask

@@ -13,13 +13,14 @@ use tapa_protocol::{HlsPins, PortDir};
 use crate::error::{CosimError, Result};
 use crate::metadata::{memory_groups, normalized_scalar_bytes, ArgKind, ArgSpec, KernelSpec, Mode};
 
-/// AXI-Lite write channels as (testbench output, DUT acceptance).
+/// AXI-Lite channels as (testbench output, DUT acceptance).
 /// Each offered transfer is held independently until its own rising edge.
 const CONTROL_WRITE: [(&str, &str); 3] = [
     ("AWVALID", "AWREADY"),
     ("WVALID", "WREADY"),
     ("BREADY", "BVALID"),
 ];
+const CONTROL_READ: [(&str, &str); 2] = [("ARVALID", "ARREADY"), ("RREADY", "RVALID")];
 
 /// Vitis programs scalars and addresses through `s_axi_control`. A missing
 /// offset would overwrite control registers. Direct HLS pins need no map.
@@ -510,6 +511,13 @@ struct Testbench<'a> {
     backend: Backend<'a>,
     args: &'a Arguments<'a>,
     buses: Vec<MmapBus<'a>>,
+}
+
+impl Testbench<'_> {
+    fn control_channels(&self) -> impl Iterator<Item = (&'static str, &'static str)> {
+        let reads = if self.control { &CONTROL_READ[..] } else { &[] };
+        CONTROL_WRITE.into_iter().chain(reads.iter().copied())
+    }
 }
 
 #[derive(Clone, Copy)]

@@ -77,7 +77,8 @@ module manual_vitis_top (
   reg [31:0] write_data;
   assign s_axi_control_AWREADY = !data_first || have_data;
   assign s_axi_control_WREADY = (data_first || have_addr) && write_delay == 0;
-  assign s_axi_control_ARREADY = 1'b1;
+  // A register read can start as soon as the stream input is drained.
+  assign s_axi_control_ARREADY = !s_TVALID && !s_axi_control_RVALID;
 
   localparam ST_IDLE = 3'd0;
   localparam ST_AR = 3'd1;
@@ -182,9 +183,9 @@ module manual_vitis_top (
         s_axi_control_BRESP <= 2'b00;
       end
 
-      if (s_axi_control_ARVALID) begin
+      if (s_axi_control_ARVALID && s_axi_control_ARREADY) begin
         s_axi_control_RVALID <= 1'b1;
-        s_axi_control_RDATA <= 32'd0;
+        s_axi_control_RDATA <= s_axi_control_ARADDR == 8'h1c ? scalar_n : 32'd0;
         s_axi_control_RRESP <= 2'b00;
       end
       if (s_axi_control_RVALID && s_axi_control_RREADY) begin

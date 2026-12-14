@@ -112,6 +112,9 @@ static std::array<uint8_t, {{ arg.width_bytes + 1 }}> stream_in_data_{{ arg.iden
 {% endfor %}
 
 static bool kernel_done = false;
+{% if control %}
+static uint32_t control_data = 0;
+{% endif %}
 
 static void tick() {
   // Settle every driven input before sampling the edge handshakes.
@@ -121,9 +124,12 @@ static void tick() {
   const bool ready = dut->ap_ready;
   kernel_done = dut->ap_done;
 {% else %}
-{% for (drive, accept) in CONTROL_WRITE %}
+{% for (drive, accept) in control_channels() %}
   const bool accepted_{{ drive }} = dut->s_axi_control_{{ drive }} && dut->s_axi_control_{{ accept }};
 {% endfor %}
+{% if control %}
+  if (accepted_RREADY) control_data = dut->s_axi_control_RDATA;
+{% endif %}
 {% endif %}
   if (dut->ap_rst_n) {
 {% if mode == "hls" %}
@@ -204,7 +210,7 @@ static void tick() {
   if (ready || kernel_done) dut->ap_start = 0;
 {% else %}
   kernel_done = dut->__SYM__interrupt;
-{% for (drive, _) in CONTROL_WRITE %}
+{% for (drive, _) in control_channels() %}
   if (accepted_{{ drive }}) dut->s_axi_control_{{ drive }} = 0;
 {% endfor %}
 {% endif %}
@@ -275,22 +281,13 @@ static void ctrl_write(uint32_t addr, uint32_t data) {
 }
 {% if control %}
 
-// The model shows the state after each edge, so each handshake signal is
-// read before the edge that takes it.
 static uint32_t ctrl_read(uint32_t addr) {
-  dut->s_axi_control_ARVALID = 1;
   dut->s_axi_control_ARADDR = addr;
-  dut->eval();
-  while (!dut->s_axi_control_ARREADY) step();
-  step();
-  dut->s_axi_control_ARVALID = 0;
-  dut->s_axi_control_RREADY = 1;
-  dut->eval();
-  while (!dut->s_axi_control_RVALID) step();
-  const uint32_t data = dut->s_axi_control_RDATA;
-  step();
-  dut->s_axi_control_RREADY = 0;
-  return data;
+{% for (drive, _) in CONTROL_READ %}
+  dut->s_axi_control_{{ drive }} = 1;
+  while (dut->s_axi_control_{{ drive }}) step();
+{% endfor %}
+  return control_data;
 }
 
 // The host reads and writes registers while the kernel runs (its rings) and

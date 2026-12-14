@@ -325,11 +325,15 @@ fn run_xsim_testbench(
     .render_tb()
     .expect("render Xsim testbench");
     let end = tb.rfind("endmodule").expect("testbench module end");
-    tb.insert_str(
-        end,
-        "initial begin repeat (200) @(posedge ap_clk); \
-        $fatal(1, \"cosimulation did not complete\"); end\n",
-    );
+    // Ring simulations wait for the host to signal shutdown. Bound those
+    // in wall time so host scheduling cannot exhaust a cycle limit.
+    if ctx.control.is_none() {
+        tb.insert_str(
+            end,
+            "initial begin repeat (200) @(posedge ap_clk); \
+            $fatal(1, \"cosimulation did not complete\"); end\n",
+        );
+    }
     tb.insert_str(end, monitor);
     let tmp = tempfile::tempdir().expect("testbench directory");
     let tb_path = tmp.path().join("tb.sv");
@@ -404,11 +408,14 @@ fn run_xsim_testbench(
         String::from_utf8_lossy(&build.stdout),
         String::from_utf8_lossy(&build.stderr)
     );
-    let run = Command::new(tmp.path().join(format!("obj_dir/Vtb_{}", spec.top_name)))
+    let child = Command::new(tmp.path().join(format!("obj_dir/Vtb_{}", spec.top_name)))
         .env(frt_shm::env::TAPA_DPI_CONFIG, ctx.dpi_config_json())
         .current_dir(tmp.path())
-        .output()
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
         .expect("run Xsim testbench");
+    let run = finish_testbench(child, ctx);
     if run.status.success() {
         return Ok(());
     }
@@ -478,22 +485,84 @@ end
     );
 }
 
+#[cfg(target_os = "linux")]
+fn finish_testbench(
+    mut child: std::process::Child,
+    ctx: &frt_cosim::context::CosimContext,
+) -> std::process::Output {
+    if let Some(control) = &ctx.control {
+        // Wait for the queued read and kernel completion, in either order.
+        let replies = SharedMemoryQueue::open(&control.entry().replies).expect("replies");
+        let start = std::time::Instant::now();
+        let mut finished = false;
+        while child.try_wait().expect("poll simulator").is_none() {
+            if !finished && replies.head_tail().1 >= 2 {
+                finished = control.try_finish();
+            }
+            if start.elapsed().as_secs() >= 5 {
+                child.kill().expect("stop stalled simulator");
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+    }
+    child.wait_with_output().expect("testbench output")
+}
+
 #[test]
 #[cfg(target_os = "linux")]
-fn xsim_control_writes_accept_address_and_data_independently() {
+fn control_handshakes_accept_independent_writes_and_concurrent_reads() {
+    use frt_cosim::runner::{verilator::VerilatorRunner, SimRunner};
+    use frt_shm::control::{Reply, Request, REPLY_BYTES};
     if !ensure_verilator() {
         eprintln!("skipping: verilator not found in PATH");
         return;
     }
-    let (spec, _dir) = frt_cosim::metadata::load_spec(&make_manual_xo()).expect("load manual XO");
-    let mut ctx = frt_cosim::context::CosimContext::new(&spec).expect("create cosim context");
-    ctx.resize_buffer("a", 4).expect("resize mmap");
-    ctx.streams["s"]
-        .try_push(&pack_stream_elem_u32(7, false))
-        .expect("push input");
-    ctx.scalars.insert(2, 2u32.to_le_bytes().to_vec());
-    run_xsim_testbench(&spec, &ctx, "").expect("AXI-Lite write handshakes");
-    assert_eq!(ctx.buffers["a"].as_slice(), &9u32.to_le_bytes());
+    let (mut spec, _dir) =
+        frt_cosim::metadata::load_spec(&make_manual_xo()).expect("load manual XO");
+    // Enable the same live register access a frame ring uses.
+    spec.rings.push((
+        0,
+        tapa_ir::Ring {
+            port: "a".into(),
+            input: true,
+            frame: 1,
+            slots: 2,
+        },
+    ));
+    for xsim in [true, false] {
+        let mut ctx = frt_cosim::context::CosimContext::new(&spec).expect("create cosim context");
+        ctx.resize_buffer("a", 4).expect("resize mmap");
+        ctx.streams["s"]
+            .try_push(&pack_stream_elem_u32(7, false))
+            .expect("push input");
+        ctx.scalars.insert(2, 2u32.to_le_bytes().to_vec());
+        let queues = ctx.control.as_ref().expect("control").entry();
+        SharedMemoryQueue::open(&queues.requests)
+            .expect("requests")
+            .try_push(&Request::Read { offset: 0x1c }.encode())
+            .expect("queue read");
+        if xsim {
+            run_xsim_testbench(&spec, &ctx, "").expect("Xsim control transfers");
+        } else {
+            let runner = VerilatorRunner {
+                dpi_lib: ensure_dpi_lib_built("frt-dpi-verilator"),
+            };
+            let dir = tempfile::tempdir().expect("testbench directory");
+            runner.prepare(&spec, &ctx, dir.path()).expect("prepare");
+            let child = runner.spawn(&spec, &ctx, dir.path()).expect("spawn");
+            assert!(finish_testbench(child, &ctx).status.success());
+        }
+        let replies = SharedMemoryQueue::open(&queues.replies).expect("replies");
+        let mut reply = [0; REPLY_BYTES];
+        let values = [(); 2].map(|()| {
+            assert!(replies.pop_into(&mut reply));
+            Reply::decode(&reply).expect("valid reply")
+        });
+        assert!(values.contains(&Reply::Value(2)) && values.contains(&Reply::Done));
+        assert!(replies.is_empty());
+        assert_eq!(ctx.buffers["a"].as_slice(), &9u32.to_le_bytes());
+    }
 }
 
 #[test]
