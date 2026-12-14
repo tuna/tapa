@@ -231,21 +231,30 @@ fn prepare_package_inputs(
     Ok((inputs, staged))
 }
 
-// Vivado folds the case of physical master names during IP inference.
-// Give each distinct memory its own master in the packaging copy only.
-// Kernel argument names, IDs, register addresses and source RTL stay put.
-fn stage_master_aliases(
+/// Resolve the packaged spelling of each direct SLASH memory without
+/// losing the logical (possibly indexed) name used by the planner.
+pub fn project_master_aliases(
     rtl_dir: &Path,
-    top: &str,
-    mut module: VerilogModule,
-    ports: &mut [KernelXmlPort],
-) -> Result<Option<tempfile::TempDir>> {
-    use tapa_rtl::{
-        builder::Expr,
-        mutation::MutableModule,
-        port::Direction,
-        signal::{Signal, SignalKind},
-    };
+    design: &Design,
+    direct: &mut [KernelXmlPort],
+) -> Result<()> {
+    let top = resolve_top_task(design)?;
+    let (module, bases) = top_rtl_m_axi_bases(rtl_dir, &design.top)?;
+    let mut ports = build_kernel_xml_ports(&top.ports, &bases);
+    let aliases = assign_master_aliases(&module, &mut ports);
+    for port in direct {
+        let name = tapa_ir::port::sanitize_array_name(&port.name);
+        if let Some(alias) = aliases.get(name.as_str()) {
+            port.port.clone_from(alias);
+        }
+    }
+    Ok(())
+}
+
+fn assign_master_aliases<'a>(
+    module: &VerilogModule,
+    ports: &'a mut [KernelXmlPort],
+) -> BTreeMap<&'a str, String> {
     let mut first = BTreeMap::new();
     let mut taken = None;
     let mut aliases = BTreeMap::new();
@@ -277,6 +286,25 @@ fn stage_master_aliases(
         });
         port.port.clone_from(alias);
     }
+    aliases
+}
+
+// Vivado folds the case of physical master names during IP inference.
+// Give each distinct memory its own master in the packaging copy only.
+// Kernel argument names, IDs, register addresses and source RTL stay put.
+fn stage_master_aliases(
+    rtl_dir: &Path,
+    top: &str,
+    mut module: VerilogModule,
+    ports: &mut [KernelXmlPort],
+) -> Result<Option<tempfile::TempDir>> {
+    use tapa_rtl::{
+        builder::Expr,
+        mutation::MutableModule,
+        port::Direction,
+        signal::{Signal, SignalKind},
+    };
+    let aliases = assign_master_aliases(&module, ports);
     if aliases.is_empty() {
         return Ok(None);
     }

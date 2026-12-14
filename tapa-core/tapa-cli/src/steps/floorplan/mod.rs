@@ -38,7 +38,7 @@ fn read_connectivity(
     path: Option<&Path>,
     top: &str,
     interfaces: &[DirectMmapInterface],
-    platform: Option<&str>,
+    slash: Option<(&tapa_xilinx::SlashPlatform, &Path, &tapa_ir::Design)>,
 ) -> Result<(Vec<MemoryInterface>, Option<Vec<u8>>)> {
     let Some(path) = path else {
         if interfaces.is_empty() {
@@ -61,8 +61,8 @@ fn read_connectivity(
     let text = std::str::from_utf8(&bytes).map_err(|error| {
         CliError::InvalidArg(format!("connectivity file `{file}` is not UTF-8: {error}"))
     })?;
-    let bindings = if let Some(platform) = platform.and_then(tapa_xilinx::find_slash_platform) {
-        let ports = interfaces
+    let bindings = if let Some((platform, work, design)) = slash {
+        let mut ports = interfaces
             .iter()
             .map(|interface| tapa_xilinx::KernelXmlPort {
                 name: interface.endpoint.top_port.clone(),
@@ -72,7 +72,19 @@ fn read_connectivity(
                 ctype: String::new(),
             })
             .collect::<Vec<_>>();
-        tapa_xilinx::connectivity::parse_slash_config(text, top, &ports, platform)
+        let parse =
+            |ports: &[_]| tapa_xilinx::connectivity::parse_slash_config(text, top, ports, platform);
+        // Preserve direct names, including jobs without a published RTL tree.
+        // Vivado aliases come from the actual top declarations, never a suffix guess.
+        parse(&ports).or_else(|original| {
+            crate::steps::pack::vitis_packaging::project_master_aliases(
+                &work.join("rtl"),
+                design,
+                &mut ports,
+            )
+            .map_err(|_| original)?;
+            parse(&ports)
+        })
     } else {
         parse_vitis_config(text).map_err(|error| error.to_string())
     }
@@ -434,7 +446,12 @@ pub(crate) fn run_from(
         &rtl_state
             .direct_mmap_interfaces(top)
             .map_err(|error| CliError::Floorplan(error.to_string()))?,
-        state.flow.platform.as_deref(),
+        state
+            .flow
+            .platform
+            .as_deref()
+            .and_then(tapa_xilinx::find_slash_platform)
+            .map(|platform| (platform, ctx.work_dir.as_path(), &rtl_state.design)),
     )?;
     let inputs = PlanInputs {
         memory,
@@ -610,6 +627,50 @@ mod tests {
                 bridge_instance: None,
             }]
         );
+    }
+
+    #[test]
+    fn slash_floorplans_use_packaged_names_in_declaration_order() {
+        let dir = tempfile::tempdir().unwrap();
+        let rtl = dir.path().join("rtl");
+        fs_err::create_dir(&rtl).unwrap();
+        fs_err::write(
+            rtl.join("Top.v"),
+            "module Top(input [31:0] m_axi_mem_RDATA, m_axi_MEM_RDATA, m_axi_MEM_tapa_RDATA);
+             wire m_axi_MEM_tapa_tapa_ARVALID; endmodule",
+        )
+        .unwrap();
+        let mut design = synthed_direct_mmap_state().graph;
+        let ports = &mut design.tasks.get_mut("Top").unwrap().ports;
+        for name in ["MEM", "MEM_tapa"] {
+            ports.push(crate::testutil::port(
+                name,
+                tapa_ir::ArgCategory::Mmap,
+                "int*",
+                32,
+            ));
+        }
+        let platform = tapa_xilinx::find_slash_platform("slash_v80_service").unwrap();
+        let interfaces =
+            ["MEM_tapa", "MEM", "mem"].map(|name| direct_mmap_interface("Reader_0", name, name));
+        let cfg = dir.path().join("top.cfg");
+        // The real MEM_tapa and an internal wire reserve the two shorter aliases.
+        for name in ["MEM_tapa_tapa_tapa", "MEM"] {
+            let text = format!("[connectivity]\nnk=Top:1:k\nsp=k.m_axi_mem:HBM0\nsp=k.m_axi_{name}:HBM1\nsp=k.m_axi_MEM_tapa:HBM2\n");
+            fs_err::write(&cfg, &text).unwrap();
+            let (memory, staged) = read_connectivity(
+                Some(&cfg),
+                "Top",
+                &interfaces,
+                Some((platform, dir.path(), &design)),
+            )
+            .unwrap();
+            assert_eq!(staged.unwrap(), text.as_bytes());
+            assert!(memory
+                .iter()
+                .map(|port| port.bank)
+                .eq([2, 1, 0].map(|index| MemoryBank::Hbm { index })));
+        }
     }
 
     #[test]
