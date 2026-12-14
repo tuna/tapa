@@ -445,22 +445,32 @@ fn one_shared_axi_bus_routes_distinct_buffers_without_reordering_registers() {
     let cpp = VerilatorTbGenerator::new(&spec, &bases, &values)
         .render_tb()
         .unwrap();
-    let sv = XsimTbGenerator::new(
-        &spec,
-        std::path::Path::new("dpi"),
-        &bases,
-        &values,
-        "part",
-        XsimOptions::default(),
-    )
-    .render_tb()
-    .unwrap();
+    let render_sv = |spec: &KernelSpec| {
+        XsimTbGenerator::new(
+            spec,
+            std::path::Path::new("dpi"),
+            &bases,
+            &values,
+            "part",
+            XsimOptions::default(),
+        )
+        .render_tb()
+        .unwrap()
+    };
+    let sv = render_sv(&spec);
     assert_eq!(sv.matches(".m_axi_gmem_ARADDR(").count(), 1);
     assert_eq!(cpp.matches("dut->m_axi_gmem_ARADDR").count(), 1);
     assert!(cpp.contains("addr >= 0x0000000000002000ULL ? mem_a : mem_result"));
     assert!(sv.contains(r#"addr >= 64'h0000000000002000 ? string'("a") : string'("result")"#));
     assert!(sv.contains("ctrl_write(8'h10, 32'h00002000)"));
     assert!(sv.contains("ctrl_write(8'h1c, 32'h00001000)"));
+
+    // Direct addresses also belong to the arguments, even on one bus.
+    spec.mode = Mode::Hls;
+    let sv = render_sv(&spec);
+    assert_eq!(sv.matches(".m_axi_gmem_ARADDR(").count(), 1);
+    assert!(sv.contains(".a_offset(64'h0000000000002000)"));
+    assert!(sv.contains(".result_offset(64'h0000000000001000)"));
 }
 
 #[test]

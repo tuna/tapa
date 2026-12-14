@@ -318,7 +318,9 @@ share one host binding, so the reader rejects the package. Fast cosimulation
 uses the XML port to bind M-AXI and AXIS signals and keeps the argument name
 for the host buffer or queue. It prefers the exact port name and accepts
 a case-insensitive match only when unique. If neither name exists, it
-checks the conventional pins derived from the argument name.
+checks the conventional pins derived from the argument name. Arguments
+on one M-AXI bus share its handshake and retain distinct base addresses,
+whether programmed through control registers or wired to direct HLS pins.
 
 The DUT port scanner and Verilator's combinational assignment pass share
 Verilog token boundaries. `state$end` is one identifier. Escaped names

@@ -146,12 +146,12 @@ wire stream_out_tlast_{{ arg.ident }};
 
 {{ top_name }} dut (
 {% for bus in buses %}{% let arg = bus.port %}
-{% if mode == "hls" %}
-  .{{ arg.offset_port }}(64'h{{ "{:016x}"|format(arg.base_addr) }}),
-{% endif %}
 {% for port in tapa_protocol::m_axi_ports() %}  .{{ backend.signal(arg.axi, port.suffix) }}(m_axi_{{ arg.ident }}{{ port.suffix }}),
 {% endfor %}{% endfor %}
 {% if mode == "hls" %}
+{% for arg in args.mmaps %}
+  .{{ arg.offset_port }}(64'h{{ "{:016x}"|format(arg.base_addr) }}),
+{% endfor %}
 {% for arg in args.inputs %}
   .{{ arg.data }}({stream_in_eos_{{ arg.ident }}, stream_in_data_{{ arg.ident }}[{{ arg.payload_width_bits - 1 }}:0]}),
   .{{ arg.valid }}(stream_in_have_{{ arg.ident }}),
