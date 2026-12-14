@@ -2859,21 +2859,32 @@ endmodule"
 
 #[test]
 fn test_generate_rtl_top_instantiates_control_s_axi() {
+    // Vitis folds names for register constants. With n and n_r taken,
+    // N becomes N_r_r_r, numbered to make room for the later N_r_r_r.
+    let scalar =
+        |name| serde_json::json!({"cat": "scalar", "name": name, "type": "uint64_t", "width": 64});
+    let arg = |name| serde_json::json!({"arg": name, "cat": "scalar"});
     let top = task("top", "upper", |t| {
         t["ports"] = serde_json::json!([
             mmap_port("mem"),
-            {"cat": "scalar", "name": "n", "type": "uint64_t", "width": 64}
+            scalar("n"),
+            scalar("n_r"),
+            scalar("N"),
+            scalar("N_r_r")
         ]);
         t["tasks"] = serde_json::json!({
             "worker": [{
-                "args": {"data": mmap_arg("mem"), "n": {"arg": "n", "cat": "scalar"}}
+                "args": {"data": mmap_arg("mem"), "n": arg("n"), "n_r": arg("n_r"), "N": arg("N"), "N_r_r": arg("N_r_r")}
             }]
         });
     });
     let worker = task("worker", "lower", |t| {
         t["ports"] = serde_json::json!([
             mmap_port("data"),
-            {"cat": "scalar", "name": "n", "type": "uint64_t", "width": 64}
+            scalar("n"),
+            scalar("n_r"),
+            scalar("N"),
+            scalar("N_r_r")
         ]);
     });
     let prog = design("top", "xilinx-hls", [top, worker]);
@@ -2886,7 +2897,7 @@ fn test_generate_rtl_top_instantiates_control_s_axi() {
                 "top",
                 &s_axi_top(
                     "wire [63:0] mem_offset;
-                     wire [63:0] n;
+                     wire [63:0] n, n_r, N_r_r1, N_r_r_r;
                      reg [1:0] ap_CS_fsm;
                      always @(posedge ap_clk) begin
                         if (ap_CS_fsm == 2'd0) begin
@@ -2905,7 +2916,7 @@ fn test_generate_rtl_top_instantiates_control_s_axi() {
                     &[
                         HANDSHAKE,
                         "input wire [63:0] data_offset",
-                        "input wire [63:0] n",
+                        "input wire [63:0] n, n_r, N_r_r71, N_r_r_r",
                     ],
                 ),
             ),
@@ -2920,6 +2931,12 @@ fn test_generate_rtl_top_instantiates_control_s_axi() {
             "control_s_axi_U",
             ".mem_offset(mem_offset)",
             ".n(n)",
+            ".N_r_r1(N_r_r1)",
+            ".N_r_r_r(N_r_r_r)",
+            ".worker_0__N_in(N_r_r1)",
+            ".worker_0__N_r_r_in(N_r_r_r)",
+            ".N_r_r71(worker_0__N)",
+            ".N_r_r_r(worker_0__N_r_r)",
         ],
         &[
             "assign ap_done = ap_start",

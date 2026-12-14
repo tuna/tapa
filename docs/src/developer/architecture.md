@@ -109,7 +109,11 @@ view. Editing a local copy of each upper task keeps wiring
 independent of emission order and repeated generation. Both HLS cosimulation
 testbenches use the same pin resolver. A scalar keeps its declared pin
 when its name merely resembles a memory offset or FIFO signal. HLS may
-disambiguate a memory offset with `_r` and a numeric suffix. When a pin
+disambiguate a memory offset with `_r` and a numeric suffix. HLS also
+distinguishes scalar names that differ only in case by appending `_r`,
+repeating or numbering the suffix as needed. The top's AXI-Lite slave
+and each child can assign different aliases to the same argument. Resolve
+each against its own RTL declarations before connecting the task. When a pin
 belongs to a complete declared FIFO, HLS can append `_r` to the scalar name,
 repeating it for reserved spellings. A collision with the FIFO base can
 number the entire interface. Only a unique group with the expected data and

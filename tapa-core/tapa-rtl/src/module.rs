@@ -101,22 +101,27 @@ impl VerilogModule {
             .flat_map(|task| &task.ports)
             .filter(|port| port.cat.is_scalar())
             .map(|port| port.name.as_str());
-        tapa_protocol::HlsPins::new(
-            scalars,
-            self.ports.iter().map(|pin| {
-                let dir = match pin.direction {
-                    Direction::Input => Some(PortDir::Input),
-                    Direction::Output => Some(PortDir::Output),
-                    Direction::Inout => None,
-                };
-                (pin.name.as_str(), dir)
-            }),
-            |name, index, writes| {
-                let task = task?;
-                let owner = stream_declaration(task, name, index, writes)?;
-                task.ports.iter().position(|port| std::ptr::eq(port, owner))
-            },
-        )
+        let ports = self.ports.iter().map(|pin| {
+            let dir = match pin.direction {
+                Direction::Input => Some(PortDir::Input),
+                Direction::Output => Some(PortDir::Output),
+                Direction::Inout => None,
+            };
+            (pin.name.as_str(), dir)
+        });
+        // Vitis moves the top's scalar inputs behind its AXI-Lite slave.
+        // The shell retains those exact names as internal wires.
+        let wires = self
+            .find_port("s_axi_control_AWVALID")
+            .into_iter()
+            .flat_map(|_| &self.signals)
+            .filter(|signal| signal.kind == crate::signal::SignalKind::Wire)
+            .map(|signal| (signal.name.as_str(), Some(PortDir::Input)));
+        tapa_protocol::HlsPins::new(scalars, ports.chain(wires), |name, index, writes| {
+            let task = task?;
+            let owner = stream_declaration(task, name, index, writes)?;
+            task.ports.iter().position(|port| std::ptr::eq(port, owner))
+        })
     }
 
     /// Find a port by exact name.

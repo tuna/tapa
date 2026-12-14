@@ -13,6 +13,7 @@ use crate::instance_signals::HANDSHAKE;
 pub fn instantiate_top_control_s_axi(
     task_name: &str,
     task: &tapa_ir::Task,
+    pins: &tapa_protocol::HlsPins<'_>,
     mm: &mut tapa_rtl::mutation::MutableModule,
 ) -> Result<(), tapa_rtl::BuilderError> {
     let mut ports = vec![
@@ -35,10 +36,8 @@ pub fn instantiate_top_control_s_axi(
             Ok(())
         };
         if port.cat.is_scalar() {
-            connect(
-                tapa_rtl::module::sanitize_array_name(&port.name),
-                port.width,
-            )?;
+            let name = tapa_rtl::module::sanitize_array_name(&port.name);
+            connect(pins.scalar(&name).map_or(name, str::to_owned), port.width)?;
         } else if port.cat.is_mmap_like() {
             for name in port.kernel_arg_names(tapa_ir::Target::XilinxHls) {
                 connect(format!("{name}_offset"), tapa_protocol::AXI_ADDR_WIDTH)?;

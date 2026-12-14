@@ -193,7 +193,8 @@ pub fn instrument_task(
     } else {
         (None, Vec::new())
     };
-    let mut parent = if let Some(source) = interfaces.get(name) {
+    let source = interfaces.get(name);
+    let mut parent = if let Some(source) = source {
         let mut module = MutableModule::from_interface(source.module.clone());
         let reset_n = distributed
             .as_ref()
@@ -251,8 +252,8 @@ pub fn instrument_task(
         artifacts.add_rtl(&fsm.inner.name, fsm.emit()?)?;
     }
     if let Some(mut module) = parent {
-        if top && state.top_instantiates_control_s_axi() {
-            s_axi::instantiate_top_control_s_axi(name, task, &mut module)?;
+        if let Some(source) = source.filter(|_| top && state.top_instantiates_control_s_axi()) {
+            s_axi::instantiate_top_control_s_axi(name, task, &source.pins, &mut module)?;
         }
         artifacts.add_rtl(name, module.emit()?)?;
     }
