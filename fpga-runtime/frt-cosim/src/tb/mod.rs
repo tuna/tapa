@@ -459,8 +459,8 @@ fn classify_args<'a>(
                 let writes = *dir == StreamDir::Out;
                 let axis = *protocol == StreamProtocol::Axis;
                 let [data, valid, ready] = stream_signals(&spec.mode, writes);
-                let alias = |peek| {
-                    let mut matches = names::fifo_names(&arg.name, peek)
+                let alias = |name: &str, peek| {
+                    let mut matches = names::fifo_names(name, peek)
                         .filter_map(|stem| dut.fifo_alias(&stem, writes, peek, &pins))
                         .filter(|&base| !primaries.contains(&(base, writes)));
                     let first = matches.next()?;
@@ -471,10 +471,19 @@ fn classify_args<'a>(
                     && !axis
                     && !dut.ports.contains_key(&format!("{base}{data}"))
                 {
-                    base = alias(false).unwrap_or(base);
+                    base = alias(&arg.name, false).unwrap_or(base);
                 }
                 let peek = if spec.mode == Mode::Hls && !writes {
-                    alias(true).map(|base| (format!("{base}{data}"), format!("{base}{valid}")))
+                    // For a collapsed q[0], q_0_peek may belong to q_0.
+                    // Try the physical q_s group's own peek first.
+                    let collapsed = arg.name.strip_suffix("_0")
+                        == Some(base.strip_suffix("_s").unwrap_or(base));
+                    collapsed
+                        .then_some(base)
+                        .into_iter()
+                        .chain([arg.name.as_str()])
+                        .find_map(|name| alias(name, true))
+                        .map(|base| (format!("{base}{data}"), format!("{base}{valid}")))
                 } else {
                     None
                 };

@@ -40,10 +40,7 @@ impl Backend<'_> {
 pub(super) fn fifo_names(name: &str, peek: bool) -> impl Iterator<Item = String> + '_ {
     let stem = name.strip_suffix("_s").unwrap_or(name);
     let array = tapa_protocol::split_fifo_index(name).map(|(base, index)| (base, index, ""));
-    (peek && array.is_none())
-        .then(|| tapa_protocol::stream_peek_port_name(stem, ""))
-        .into_iter()
-        .chain(tapa_protocol::fifo_names(stem, array, peek))
+    tapa_protocol::fifo_names(stem, array, peek)
 }
 
 fn is_bare_verilog_identifier(name: &str) -> bool {

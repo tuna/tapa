@@ -15,6 +15,7 @@ use super::fsm::{
 use super::instance::{child_mmaps, ChildInstance, StreamSource};
 use crate::error::CodegenError;
 use crate::instance_signals::{task_handshake, InstanceSignals};
+use crate::passes::fifos::fifo_base;
 use crate::passes::{add_wire, passthrough, ControlSource, DirectAxiPipelinePlan, TaskControl};
 use crate::program;
 use crate::rtl_state::MMapConnection;
@@ -69,8 +70,8 @@ pub fn connect(
         if let Some((parent, ports)) = wiring.parent.as_deref_mut().zip(ports) {
             let memory = bindings.remove(name.as_ref()).unwrap_or_default();
             let source = |name: &str| {
-                if task.fifos.contains_key(name) {
-                    StreamSource::Fifo
+                if let Some(fifo) = task.fifos.get(name) {
+                    StreamSource::Fifo(fifo_base(ports, name, fifo))
                 } else if task_name == graph.top {
                     StreamSource::Kernel(ports)
                 } else {

@@ -359,6 +359,30 @@ pub(super) fn stream_wires<'a>(
         .map(move |pin| (format!("{name}{}", pin.suffix), pin.width(width)))
 }
 
+/// A depthless FIFO normally joins its HLS pins through local wires.
+/// Use the physical group for a collapsed singleton or an occupied
+/// stem. Otherwise `q[0]` and `q_0` can both end up on the `q_0` wires.
+pub(super) fn fifo_base(
+    source: &ModulePorts<'_>,
+    name: &str,
+    fifo: &tapa_ir::InterconnectDefinition,
+) -> String {
+    let base = sanitize_array_name(name);
+    let pins = stream_ports(fifo.consumed_by.is_none());
+    let occupied = || {
+        pins.iter()
+            .any(|pin| source.pin(&format!("{base}{}", pin.suffix)).is_some())
+    };
+    if fifo.depth.is_some() || (source.singleton(name).is_none() && !occupied()) {
+        return base;
+    }
+    let data = pins[0].suffix;
+    source
+        .stream(name, data, false)
+        .and_then(|pin| pin.name.strip_suffix(data))
+        .map_or(base, str::to_owned)
+}
+
 /// Bind the element side of an external stream to its HLS spelling and,
 /// for a Vitis or SLASH top, to its AXIS adapter.
 fn connect_external(
@@ -375,7 +399,7 @@ fn connect_external(
     let Some((mm, source)) = module else {
         return Ok(None);
     };
-    let base = sanitize_array_name(name);
+    let base = fifo_base(source, name, fifo.definition);
     let width = crate::stream_wire_width(name, port.width)?;
     let input = fifo.consumer.is_some();
     let pins = stream_ports(!input);
@@ -404,7 +428,12 @@ fn connect_external(
         .then(|| axis_adapter(mm, &base, port.width, input, port.plio_axis_width()))
         .transpose()?;
     if fifo.frame.is_some() {
-        join_streams(mm, &base, &base);
+        let frame = sanitize_array_name(name);
+        if input {
+            join_streams(mm, &base, &frame);
+        } else {
+            join_streams(mm, &frame, &base);
+        }
     }
     Ok(adapter)
 }

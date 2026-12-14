@@ -37,10 +37,11 @@ fn build_child_instance_test(
             VerilogModule::parse("module parent(); endmodule").unwrap(),
         ),
         &mmaps,
-        |_| {
-            parent
-                .as_ref()
-                .map_or(StreamSource::Fifo, StreamSource::Forwarded)
+        |name| {
+            parent.as_ref().map_or_else(
+                || StreamSource::Fifo(sanitize_array_name(name)),
+                StreamSource::Forwarded,
+            )
         },
         |_| false,
         (

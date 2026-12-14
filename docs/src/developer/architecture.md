@@ -117,7 +117,14 @@ handshake directions can replace the original FIFO. Host queues retain
 their logical argument names. For a custom RTL top, cosimulation uses the
 same pin names as the generated template. For example, a two-channel array
 binds `q_0` to `q_0_s_dout`, while a one-channel array binds it to `q_s_dout`.
-In native HLS, `q[0]`'s peek and `q_peek[0]`'s primary can both request
+In native HLS, the primary for `q[0]` prefers the bare indexed stem `q_0`.
+A separate stream named `q_0` uses `q_0_s`, in either declaration order.
+A one-channel array uses the unindexed group when present. External
+streams use their physical group directly for these collapsed arrays
+or when a header pin occupies a local wire name. Peek lookup prefers
+the stream's own name before aliases such as `q_s_peek`, which can
+belong to a stream named `q_s`.
+The peek for `q[0]` and the primary for `q_peek[0]` can both request
 `q_peek_0`. When the RTL supplies both complete groups, the first declaration
 owns `q_peek_0` and the second owns `q_peek_0_r`. A lone primary cannot also
 serve as another stream's peek.

@@ -2540,6 +2540,62 @@ fn direct_copy_module_src(offset: &str) -> String {
         .replace("data_offset", offset)
 }
 
+/// HLS collapses one-element arrays. All three streams still own
+/// distinct data, handshake and peek groups at both levels.
+#[test]
+fn indexed_and_single_streams_with_the_same_stem_bind_separately() {
+    use serde_json::json;
+    for (count, array, peek, single) in
+        [(1, "q_s", "q_peek", "q_0"), (2, "q_0", "q_peek_0", "q_0_s")]
+    {
+        let ports = json!([
+            {"cat":"istream","name":"q_0","type":"int","width":32},
+            {"cat":"istreams","name":"q","type":"int","width":32,"chan_count":count},
+            {"cat":"istream","name":"q_0_s","type":"int","width":32}
+        ]);
+        let top = task("top", "upper", |t| {
+            t["ports"] = ports.clone();
+            t["tasks"] = json!({"reader":[{"args":{}}]});
+            t["fifos"] = json!({});
+            for name in ["q[0]", "q_0", "q_0_s"] {
+                t["tasks"]["reader"][0]["args"][name] = json!({"arg":name,"cat":"istream"});
+                t["fifos"][name] = json!({"consumed_by":["reader",0]});
+            }
+        });
+        let reader = task("reader", "lower", |t| t["ports"] = ports);
+        let graph = design("top", "xilinx-hls", &[("top", top), ("reader", reader)]);
+        let groups = [
+            (array, peek, array),
+            ("q_0_s", "q_0_peek", single),
+            ("q_0_s_s", "q_0_s_peek", "q_0_s_s"),
+        ];
+        let pins = groups
+            .into_iter()
+            .flat_map(|(p, q, _)| [p, q])
+            .map(|pin| format!("input [32:0] {pin}_dout, input {pin}_empty_n, output {pin}_read"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let src = |name: &str| format!("module {name}({pins}); endmodule");
+        let files = run_manifest(
+            graph,
+            &[],
+            &[("top", &src("top")), ("reader", &src("reader"))],
+        );
+        let rtl = rtl_file(&files, "top.v");
+        for (primary, peek, wire) in groups {
+            check(
+                rtl,
+                &[
+                    &format!(".{primary}_read({wire}_read)"),
+                    &format!(".{primary}_empty_n({wire}_empty_n)"),
+                    &format!(".{peek}_dout({wire}_dout)"),
+                ],
+                &[],
+            );
+        }
+    }
+}
+
 /// Vitis HLS 2025.2 gives the second owner of `q_peek_0` the `_r` suffix.
 /// The top keeps the primary group and feeds the child's peek from q[0].
 #[test]

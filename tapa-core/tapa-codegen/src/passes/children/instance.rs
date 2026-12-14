@@ -111,9 +111,8 @@ pub(super) struct ChildInstance<'a> {
 
 /// Only a stream forwarded through an upper task can expose separate
 /// peek ports. A FIFO and a kernel input present one front element.
-#[derive(Clone, Copy)]
 pub(super) enum StreamSource<'a> {
-    Fifo,
+    Fifo(String),
     Kernel(&'a ModulePorts<'a>),
     Forwarded(&'a ModulePorts<'a>),
 }
@@ -148,7 +147,7 @@ impl ChildInstance<'_> {
                         port,
                         wire,
                         arg.cat,
-                        source(wire),
+                        &source(wire),
                         self.ports,
                         arg.cat.is_frames() || view_frame(port),
                     );
@@ -164,18 +163,18 @@ fn add_stream_portargs(
     child: &str,
     parent: &str,
     cat: ArgCategory,
-    source: StreamSource<'_>,
+    source: &StreamSource<'_>,
     child_rtl: Option<&ModulePorts<'_>>,
     frames: bool,
 ) {
-    let base = sanitize_array_name(parent);
     let output = cat.is_output_stream();
     if frames {
         // A local frame view binds to a channel of banks. A passthrough
         // forwards the view's wires from a channel higher up the graph.
         let child = sanitize_array_name(child);
+        let base = sanitize_array_name(parent);
         for &(suffix, _, _) in frame_signals(output) {
-            let signal = if matches!(source, StreamSource::Fifo) {
+            let signal = if matches!(source, StreamSource::Fifo(_)) {
                 frame_wire(parent, cat, suffix)
             } else {
                 format!("{base}{suffix}")
@@ -193,7 +192,7 @@ fn add_stream_portargs(
     for pin in stream_ports(output) {
         let suffix = pin.suffix;
         let signal = match source {
-            StreamSource::Fifo => format!("{base}{suffix}"),
+            StreamSource::Fifo(base) => format!("{base}{suffix}"),
             StreamSource::Kernel(module) | StreamSource::Forwarded(module) => {
                 stream_signal(Some(module), parent, suffix)
             }
@@ -208,7 +207,7 @@ fn add_stream_portargs(
                     StreamSource::Forwarded(module) => {
                         module.stream(parent, suffix, true).map(|p| p.name.clone())
                     }
-                    StreamSource::Fifo | StreamSource::Kernel(_) => None,
+                    StreamSource::Fifo(_) | StreamSource::Kernel(_) => None,
                 }
                 .unwrap_or(signal);
                 port_args.push(PortArg::signal(port, peek));

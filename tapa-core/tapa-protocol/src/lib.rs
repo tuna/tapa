@@ -126,7 +126,7 @@ pub fn template_stream_names(base: &str, count: usize, index: usize) -> (String,
 }
 
 /// HLS infix order for a logical FIFO stem.
-const FIFO_INFIXES: &[&str] = &["_V", "_r", "_s", ""];
+const FIFO_INFIXES: [&str; 4] = ["_V", "_r", "_s", ""];
 
 /// Candidate primary or peek FIFO names, in the order used by HLS.
 ///
@@ -152,8 +152,15 @@ pub fn fifo_names<'a>(
     let marker = if peek { "_peek" } else { "" };
     let stems = std::iter::once(stem).chain(singleton);
     indexed.into_iter().chain(stems.flat_map(move |base| {
-        FIFO_INFIXES
-            .iter()
+        let mut infixes = FIFO_INFIXES;
+        // HLS uses q_0 for q[0], q_0_s for a separate stream q_0
+        // and q_0_peek for its peek. A decoration on a peek can
+        // belong to a different stream like q_0_s.
+        if peek || (array.is_some() && base == stem) {
+            infixes.rotate_right(1);
+        }
+        infixes
+            .into_iter()
             .map(move |infix| format!("{base}{infix}{marker}"))
     }))
 }

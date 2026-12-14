@@ -440,6 +440,8 @@ fn stream_arrays_keep_queue_names_and_bind_distinct_peek_groups() {
         let mut graph = task_graph(vec![
             port(order[0], ArgCategory::Istreams, 32, Some(2)),
             port(order[1], ArgCategory::Istreams, 32, Some(2)),
+            port("row", ArgCategory::Istreams, 32, Some(1)),
+            port("row_0", ArgCategory::Istream, 32, None),
             port("tail", ArgCategory::Ostreams, 32, Some(1)),
         ]);
         graph.tasks.get_mut("vadd").unwrap().synth = target;
@@ -452,14 +454,16 @@ fn stream_arrays_keep_queue_names_and_bind_distinct_peek_groups() {
         let mut src = String::from(
             "module vadd(); output [32:0] tail_s_din; output tail_s_write; input tail_s_full_n;\n",
         );
-        for base in [first, second, peek] {
-            for pin in [base.to_owned(), base.replace("_0", "_1")] {
-                writeln!(
-                    src,
-                    "input [32:0] {pin}_dout; input {pin}_empty_n; output {pin}_read;"
-                )
-                .unwrap();
-            }
+        let channels = [first, second, peek]
+            .into_iter()
+            .flat_map(|base| [base.to_owned(), base.replace("_0", "_1")]);
+        for pin in channels.chain(["row_s", "row_peek", "row_0_s", "row_0_peek"].map(str::to_owned))
+        {
+            writeln!(
+                src,
+                "input [32:0] {pin}_dout; input {pin}_empty_n; output {pin}_read;"
+            )
+            .unwrap();
         }
         src.push_str("endmodule");
         std::fs::write(rtl.path(), src).unwrap();
@@ -478,6 +482,8 @@ fn stream_arrays_keep_queue_names_and_bind_distinct_peek_groups() {
         assert!(tb.contains(&format!(".{peek}_empty_n(stream_in_have_q_0)")));
         assert!(tb.contains(&format!(".{second}_empty_n(stream_in_have_q_peek_0)")));
         assert_eq!(tb.matches(".q_peek_0_dout(").count(), 1);
+        assert!(tb.contains(".row_peek_empty_n(stream_in_have_row_0)"));
+        assert!(tb.contains(".row_0_peek_empty_n(stream_in_have_row_0_s)"));
         assert!(tb.contains(".tail_s_write(stream_out_write_tail_0)"));
     }
 }

@@ -91,15 +91,28 @@ impl<'a> ModulePorts<'a> {
         self.pin(name).filter(|_| !self.pins.is_scalar(name))
     }
 
+    /// Native HLS and custom shells both collapse a one-channel array.
+    /// A separate `q_0` can own the indexed spelling of `q[0]`.
+    pub fn singleton(&self, name: &str) -> Option<&'a str> {
+        let base = name.strip_suffix("[0]")?;
+        let port = self.task?.port(name)?;
+        (port.name == base && port.kernel_arg_count(tapa_ir::Target::XilinxHls) == 1)
+            .then_some(port.name.as_str())
+    }
+
     pub fn stream(&self, name: &str, suffix: &str, peek: bool) -> Option<&'a Port> {
-        tapa_rtl::module::resolve_stream_port(name, peek, |base| {
+        let find = |base: &str| {
             let base = if peek {
                 self.pins.peek(base)?
             } else {
                 self.pins.fifo(base)
             };
             self.bus_pin(&format!("{base}{suffix}"))
-        })
+        };
+        self.singleton(name)
+            .into_iter()
+            .chain([name])
+            .find_map(|name| tapa_rtl::module::resolve_stream_port(name, peek, find))
     }
 
     /// A prefix alone cannot distinguish an async mmap member from an
