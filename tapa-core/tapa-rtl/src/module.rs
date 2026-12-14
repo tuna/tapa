@@ -104,6 +104,15 @@ impl VerilogModule {
                 let memory = leaf && port.cat == tapa_ir::ArgCategory::Mmap;
                 (memory || port.cat.is_scalar()).then_some((port.name.as_str(), memory))
             });
+        self.hls_pins_for(task, parameters)
+    }
+
+    /// Bind a projected HLS signature to the declared physical pins.
+    pub fn hls_pins_for<'a>(
+        &'a self,
+        task: Option<&'a tapa_ir::Task>,
+        parameters: impl Iterator<Item = (&'a str, bool)> + Clone,
+    ) -> tapa_protocol::HlsPins<'a> {
         let ports = self.ports.iter().map(|pin| {
             let dir = match pin.direction {
                 Direction::Input => Some(PortDir::Input),

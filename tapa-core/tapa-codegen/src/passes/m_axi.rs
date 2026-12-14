@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 use std::fmt::{self, Write as _};
 
-use tapa_ir::port::ControlNames;
+use super::ModulePorts;
 use tapa_ir::AxiChannel;
 use tapa_protocol::{
     m_axi_channel, m_axi_compact_ports, m_axi_compact_suffixes, m_axi_ports, AxiChannelInfo,
@@ -183,7 +183,7 @@ fn master_signal(
     name: &str,
     port: &AxiPort,
     region_width: Option<u32>,
-    controls: &ControlNames<'_>,
+    controls: Option<&ModulePorts<'_>>,
 ) -> Result<String, BuilderError> {
     let signal = format!("{M_AXI_PREFIX}{name}{}", port.suffix);
     let (AxiWidth::Address, Some(width)) = (port.width_rule(), region_width) else {
@@ -199,7 +199,7 @@ fn master_signal(
     };
     module.drive(
         signal,
-        Expr::plus(Expr::ident(controls.offset(name)), local),
+        Expr::plus(Expr::ident(ModulePorts::offset(controls, name)), local),
     );
     Ok(raw)
 }
@@ -209,7 +209,7 @@ fn add_crossbar(
     module: &mut Declarations<'_>,
     conn: &MMapConnection,
     params: Vec<ParamArg>,
-    controls: &ControlNames<'_>,
+    controls: Option<&ModulePorts<'_>>,
 ) -> Result<(), BuilderError> {
     let mut ports = vec![
         PortArg::signal("clk", HANDSHAKE_CLK),
@@ -441,7 +441,7 @@ pub(crate) fn add_m_axi_and_crossbars(
     module: Option<&mut MutableModule>,
     artifacts: &mut crate::ArtifactManifest,
     mmap_conns: &BTreeMap<String, MMapConnection>,
-    controls: &ControlNames<'_>,
+    controls: Option<&ModulePorts<'_>>,
 ) -> Result<(), CodegenError> {
     if mmap_conns.is_empty() {
         return Ok(());
@@ -500,13 +500,7 @@ mod tests {
     fn crossbar_text(conn: &MMapConnection) -> String {
         let mut module = empty_module();
         let (_, params) = generate_crossbar_rtl(conn);
-        add_crossbar(
-            &mut module.declarations(),
-            conn,
-            params,
-            &ControlNames::default(),
-        )
-        .unwrap();
+        add_crossbar(&mut module.declarations(), conn, params, None).unwrap();
         module.emit().unwrap()
     }
 

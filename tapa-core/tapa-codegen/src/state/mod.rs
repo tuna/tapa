@@ -13,6 +13,28 @@ pub mod rtl_state;
 /// needs an editable copy.
 pub type ModuleTable = BTreeMap<String, std::sync::Arc<VerilogModule>>;
 
+/// Scalar and address inputs of an upper task in C++ signature order.
+/// The AXI-Lite slave has the same inputs followed by ring counters.
+pub fn control_inputs(
+    task: &tapa_ir::Task,
+    controls: &tapa_ir::port::ControlNames<'_>,
+) -> Vec<(String, u32)> {
+    let mut inputs = Vec::new();
+    for port in &task.ports {
+        if port.cat.is_scalar() {
+            inputs.push((tapa_ir::port::sanitize_array_name(&port.name), port.width));
+        } else if port.cat.is_mmap_like() {
+            for lane in port.kernel_arg_names(tapa_ir::Target::XilinxHls) {
+                inputs.push((controls.offset(&lane), tapa_protocol::AXI_ADDR_WIDTH));
+            }
+        } else if port.ring.is_some() {
+            let lane = tapa_ir::port::sanitize_array_name(&port.name);
+            inputs.push((controls.offset(&lane), tapa_protocol::AXI_ADDR_WIDTH));
+        }
+    }
+    inputs
+}
+
 /// Borrow each task's original interface once for a generation or a
 /// floorplan query. Retained scopes still have their source definitions.
 pub struct Interfaces<'a> {
@@ -23,22 +45,35 @@ pub struct Interfaces<'a> {
 
 impl rtl_state::TopologyWithRtl {
     pub(crate) fn interfaces(&self) -> Interfaces<'_> {
+        self.with_inputs(|_| None)
+    }
+
+    pub(crate) fn with_inputs<'a>(
+        &'a self,
+        inputs: impl Fn(&str) -> Option<&'a [(String, u32)]>,
+    ) -> Interfaces<'a> {
         let mut interfaces = Interfaces {
             state: self,
             declarations: PortDeclarations::of_tasks(&self.design.tasks),
             modules: BTreeMap::new(),
         };
         for (name, rtl) in &self.module_map {
-            interfaces.insert(name, rtl);
+            interfaces.insert(name, rtl, inputs(name));
         }
         interfaces
     }
 }
 
 impl<'a> Interfaces<'a> {
-    pub(super) fn insert(&mut self, name: &'a str, rtl: &'a VerilogModule) {
+    pub(super) fn insert(
+        &mut self,
+        name: &'a str,
+        rtl: &'a VerilogModule,
+        inputs: Option<&'a [(String, u32)]>,
+    ) {
         let task = self.state.design.tasks.get(name);
-        self.modules.insert(name, ModulePorts::new(rtl, task));
+        self.modules
+            .insert(name, ModulePorts::new(rtl, task, inputs));
     }
 
     pub fn get(&self, name: &str) -> Option<&ModulePorts<'a>> {
@@ -58,7 +93,11 @@ pub struct ModulePorts<'a> {
 }
 
 impl<'a> ModulePorts<'a> {
-    pub fn new(module: &'a VerilogModule, task: Option<&'a tapa_ir::Task>) -> Self {
+    pub fn new(
+        module: &'a VerilogModule,
+        task: Option<&'a tapa_ir::Task>,
+        controls: Option<&'a [(String, u32)]>,
+    ) -> Self {
         // The first declaration wins, as in VerilogModule::find_port.
         let by_name = module
             .ports
@@ -68,7 +107,13 @@ impl<'a> ModulePorts<'a> {
             .collect();
         Self {
             module,
-            pins: module.hls_pins(task),
+            pins: match controls {
+                Some(signature) => module.hls_pins_for(
+                    task,
+                    signature.iter().map(|(name, _)| (name.as_str(), false)),
+                ),
+                None => module.hls_pins(task),
+            },
             controls: task
                 .filter(|task| task.level == tapa_ir::TaskLevel::Upper)
                 .map(|task| tapa_ir::port::ControlNames::of_ports(&task.ports))
@@ -82,6 +127,23 @@ impl<'a> ModulePorts<'a> {
             task,
             by_name,
         }
+    }
+
+    /// Upper HLS modules expose the projected address as an input.
+    /// In a Vitis top its control slave drives a logical wire instead.
+    pub fn offset(module: Option<&Self>, base: &str) -> String {
+        let Some(module) = module else {
+            return format!("{base}_offset");
+        };
+        let name = module.controls.offset(base);
+        module.pins.scalar(&name).map_or(name, str::to_owned)
+    }
+
+    pub fn address_pin(&self, base: &str) -> Option<&'a Port> {
+        if self.task?.level != tapa_ir::TaskLevel::Upper {
+            return None;
+        }
+        self.scalar(&self.controls.offset(base))
     }
 
     pub fn pin(&self, name: &str) -> Option<&'a Port> {

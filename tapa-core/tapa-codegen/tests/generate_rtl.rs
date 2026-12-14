@@ -2056,6 +2056,61 @@ fn test_generate_rtl_two_ports_of_one_task_share_a_memory() {
     }
 }
 
+/// The address participates in the same case-insensitive namespace as
+/// surrounding scalars, both at the top and in an upper child.
+#[test]
+fn upper_memory_inputs_follow_the_projected_hls_signature() {
+    use serde_json::json;
+    let scalar = |name| json!({"cat":"scalar","name":name,"type":"int","width":32});
+    let shell = |name, child: &str| {
+        task(name, "upper", |t| {
+            t["ports"] = json!([scalar("MEM_OFFSET"), mmap_port("mem"), scalar("Mem_Offset")]);
+            t["tasks"] = json!({(child):[{"args":{
+                "mem":mmap_arg("mem"), "MEM_OFFSET":{"cat":"scalar","arg":"MEM_OFFSET"},
+                "Mem_Offset":{"cat":"scalar","arg":"Mem_Offset"}
+            }}]});
+        })
+    };
+    let leaf = task("leaf", "lower", |t| {
+        t["ports"] = json!([scalar("MEM_OFFSET"), mmap_port("mem"), scalar("Mem_Offset")]);
+    });
+    let prog = design(
+        "top",
+        "xilinx-hls",
+        [shell("top", "mid"), shell("mid", "leaf"), leaf],
+    );
+    let rtl = |name| {
+        module_src(
+            name,
+            &[
+                HANDSHAKE,
+                "input wire [31:0] MEM_OFFSET, Mem_Offset_r_r",
+                "input wire [63:0] mem_offset_r",
+            ],
+        )
+    };
+    let manifest = run_manifest(
+        prog,
+        &["leaf"],
+        &[("top", &rtl("top")), ("mid", &rtl("mid"))],
+    );
+    check(
+        rtl_file(&manifest, "top.v"),
+        &[
+            ".mem_offset_r(mid_0__mem_offset)",
+            ".mid_0__mem_offset_in(mem_offset_r)",
+            ".Mem_Offset_r_r(mid_0__Mem_Offset)",
+            ".mid_0__Mem_Offset_in(Mem_Offset_r_r)",
+        ],
+        &[],
+    );
+    check(
+        rtl_file(&manifest, "mid.v"),
+        &[".leaf_0__mem_offset_in(mem_offset_r)"],
+        &[],
+    );
+}
+
 #[test]
 fn test_generate_rtl_single_child_mmap_preserves_child_id_width() {
     let mid = task("mid", "upper", |t| {

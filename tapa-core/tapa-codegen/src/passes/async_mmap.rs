@@ -115,11 +115,8 @@ impl MmapPins {
             Err([fallback, _]) => fallback,
         };
         // An upper PL shell may have escaped an address owned by a scalar.
-        if let Some(child) = child {
-            let offset = child.controls.offset(port);
-            if offset != fallback && child.bus_pin(&offset).is_some() {
-                return Self::Direct(offset);
-            }
+        if let Some(pin) = child.and_then(|child| child.address_pin(port)) {
+            return Self::Direct(pin.name.clone());
         }
         let alias = || {
             child.and_then(|child| {
@@ -426,7 +423,7 @@ mod tests {
     use tapa_rtl::VerilogModule;
 
     fn bridge(module: &VerilogModule) -> Option<Bridge> {
-        Bridge::from_fifo(&ModulePorts::new(module, None), "mem", 512)
+        Bridge::from_fifo(&ModulePorts::new(module, None, None), "mem", 512)
     }
 
     #[test]
@@ -573,7 +570,7 @@ mod tests {
         .unwrap();
         for _ in 0..2 {
             let mut ports = Vec::new();
-            let pins = ModulePorts::new(&module, None);
+            let pins = ModulePorts::new(&module, None, None);
             let bridge =
                 connect_child(&pins, "mem", "chan", "chan_offset", 512, &mut ports).unwrap();
             assert_eq!(
@@ -606,7 +603,7 @@ mod tests {
         )
         .unwrap();
         let mut ports = Vec::new();
-        let pins = ModulePorts::new(&module, None);
+        let pins = ModulePorts::new(&module, None, None);
         connect_child(&pins, "mem", "chan", "chan_offset", 512, &mut ports).unwrap();
         let peek = ports
             .iter()

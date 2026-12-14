@@ -31,26 +31,13 @@ pub fn instantiate_top_control_s_axi(
     }
     ports.extend(HANDSHAKE.into_iter().chain(["interrupt"]).map(passthrough));
 
-    // The slave allocates aliases in C++ signature order. Ring counters
-    // follow all user parameters, including the base of every ring.
-    let mut inputs = Vec::new();
-    let mut counters = Vec::new();
-    for port in &task.ports {
-        if port.cat.is_scalar() {
-            inputs.push((
-                tapa_rtl::module::sanitize_array_name(&port.name),
-                port.width,
-            ));
-        } else if port.cat.is_mmap_like() {
-            for lane in port.kernel_arg_names(tapa_ir::Target::XilinxHls) {
-                inputs.push((source.controls.offset(&lane), tapa_protocol::AXI_ADDR_WIDTH));
-            }
-        } else if port.ring.is_some() {
-            let base = tapa_rtl::module::sanitize_array_name(&port.name);
-            inputs.push((source.controls.offset(&base), tapa_protocol::AXI_ADDR_WIDTH));
-            counters.extend(source.controls.ring_registers(&port.name));
-        }
-    }
+    let inputs = crate::state::control_inputs(task, &source.controls);
+    let counters: Vec<_> = task
+        .ports
+        .iter()
+        .filter(|p| p.ring.is_some())
+        .flat_map(|p| source.controls.ring_registers(&p.name))
+        .collect();
     // HLS ties the shell's kernel-written counters to constants. Their
     // valid signals still carry the exact spelling of each data pin.
     let signals = source.module.signals.iter().filter_map(|s| {

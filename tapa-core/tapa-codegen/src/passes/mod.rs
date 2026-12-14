@@ -234,7 +234,7 @@ pub fn instrument_task(
     let empty = ControlNames::default();
     let controls = source.map_or(&empty, |s| &s.controls);
     rings::instantiate_rings(task, &rings, controls, parent.as_mut(), &ring_channels)?;
-    m_axi::add_m_axi_and_crossbars(parent.as_mut(), artifacts, connections, controls)?;
+    m_axi::add_m_axi_and_crossbars(parent.as_mut(), artifacts, connections, source)?;
     if let Some(module) = &mut parent {
         if let Some(plan) = pipelines {
             plan.instantiate(module)?;
@@ -452,9 +452,10 @@ impl ControlSource<'_> {
                 if let Some(width) = geometry.and_then(MemoryGeometry::channel_addr_width) {
                     return Ok(m_axi::channel_base(channel.unwrap_or(0), width));
                 }
-                let empty = ControlNames::default();
-                let controls = ports.map_or(&empty, |p| &p.controls);
-                Ok(Expr::ident(controls.offset(&sanitize_array_name(parent))))
+                Ok(Expr::ident(ModulePorts::offset(
+                    ports,
+                    &sanitize_array_name(parent),
+                )))
             }
         }
     }

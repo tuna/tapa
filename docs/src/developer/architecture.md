@@ -116,17 +116,18 @@ for its AXI master and one for its address. Both can collide with
 scalars or other memories. An upper HLS task fixes the bus name and
 passes its address to HLS as a scalar. Floorplanning, wiring and
 cosimulation use the declared master. The graph and host buffer keep
-the logical port name. The top's AXI-Lite slave
-and each child can assign different aliases to the same argument. Resolve
-each against its own RTL declarations before connecting the task. The
-slave allocates names across scalars, addresses and ring counters in
-signature order. A kernel-written counter tied to a constant in the HLS
-shell retains its physical name on the corresponding `_ap_vld` signal.
+the logical port name. Upper task ports and the top's AXI-Lite slave
+share the same ordered scalar and address inputs. The slave adds ring
+counters at the end. Each module can assign different aliases to those
+inputs. Resolve each against its own declarations before wiring the task.
+The slave drives internal address wires with their logical names.
+A kernel-written counter tied to a constant in the HLS shell retains its
+physical name on the corresponding `_ap_vld` signal.
 When a pin belongs to a complete declared FIFO, HLS can append `_r` to
 the scalar name, repeating it for reserved spellings. A collision with
 the FIFO base can number the entire interface. Only a unique group
-with the expected data and handshake directions can replace the original FIFO. Host queues retain
-their logical argument names. For a custom RTL top, cosimulation uses the
+with the expected data and handshake directions can replace the original
+FIFO. Host queues retain their logical argument names. For a custom RTL top, cosimulation uses the
 same pin names as the generated template. For example, a two-channel array
 binds `q_0` to `q_0_s_dout`, while a one-channel array binds it to `q_s_dout`.
 In native HLS, the primary for `q[0]` prefers the bare indexed stem `q_0`.

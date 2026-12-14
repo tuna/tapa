@@ -24,8 +24,8 @@ fn build_child_instance_test(
             }],
         );
     }
-    let parent = parent_rtl.map(|module| ModulePorts::new(module, None));
-    let ports = child_rtl.map(|module| ModulePorts::new(module, None));
+    let parent = parent_rtl.map(|module| ModulePorts::new(module, None, None));
+    let ports = child_rtl.map(|module| ModulePorts::new(module, None, None));
     ChildInstance {
         child_name,
         ports: ports.as_ref(),
@@ -518,7 +518,7 @@ fn build_child_instance_uses_vitis_2025_offset_spelling_when_present() {
 #[test]
 fn direct_mmap_offset_port_follows_naming_fixture() {
     let direct_mmap_offset_port = |module: Option<&VerilogModule>, base: &str| {
-        let ports = module.map(|module| ModulePorts::new(module, None));
+        let ports = module.map(|module| ModulePorts::new(module, None, None));
         let MmapPins::Direct(pin) = MmapPins::resolve(ports.as_ref(), base, ArgCategory::Mmap)
         else {
             panic!("plain mmap must use a direct offset");

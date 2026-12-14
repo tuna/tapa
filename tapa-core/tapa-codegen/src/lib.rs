@@ -46,6 +46,7 @@ pub fn generate_rtl(state: &mut TopologyWithRtl) -> Result<ArtifactManifest, Cod
     let mut artifacts = ArtifactManifest::new();
     let graph = state.data_design();
     let mut shells = Vec::new();
+    let mut signatures = std::collections::BTreeMap::new();
     for (name, task) in &graph.tasks {
         // Check wire shapes before building custom RTL shells.
         for port in &task.ports {
@@ -69,13 +70,30 @@ pub fn generate_rtl(state: &mut TopologyWithRtl) -> Result<ArtifactManifest, Cod
             let shell = template::task_shell(name, task)?;
             artifacts.add_template(name, shell.emit()?)?;
             shells.push((name.clone(), std::sync::Arc::new(shell.inner)));
+        } else if task.level == TaskLevel::Upper
+            && !(name == &graph.top && state.top_instantiates_control_s_axi())
+        {
+            let Some(module) = state.module_map.get(name) else {
+                continue;
+            };
+            // Partial headers need not enumerate every channel of a sparse hmap.
+            let addresses: u64 = task
+                .ports
+                .iter()
+                .filter(|p| p.cat.is_mmap_like())
+                .map(|p| u64::from(p.kernel_arg_count(Target::XilinxHls)))
+                .sum();
+            if addresses > 0 && addresses <= module.ports.len() as u64 {
+                let controls = tapa_ir::port::ControlNames::of_ports(&task.ports);
+                signatures.insert(name.as_str(), state::control_inputs(task, &controls));
+            }
         }
     }
     // Use the authoritative shell headers for planning, but publish them
     // only once every task has generated successfully.
-    let mut interfaces = state.interfaces();
+    let mut interfaces = state.with_inputs(|name| signatures.get(name).map(Vec::as_slice));
     for (name, rtl) in &shells {
-        interfaces.insert(name, rtl);
+        interfaces.insert(name, rtl, None);
     }
     for (name, connections) in interfaces.plan_mmaps(graph.tasks.keys().map(String::as_str))? {
         let task = &graph.tasks[name];
