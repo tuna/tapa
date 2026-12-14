@@ -131,12 +131,20 @@ ProgramBuilder::~ProgramBuilder() = default;
 ProgramBuilder::ProgramBuilder(ProgramBuilder&&) noexcept = default;
 ProgramBuilder& ProgramBuilder::operator=(ProgramBuilder&&) noexcept = default;
 
+ProgramBuilder::Function::Function(const FunctionName& id)
+    : key(id.key), plain_name(id.plain), fqn(id.fqn), internal(id.internal) {}
+
+ProgramBuilder::Function& ProgramBuilder::BindFunction(
+    const FunctionName& name) {
+  return functions_.try_emplace(name.key, name).first->second;
+}
+
 ProgramBuilder::Sighting& ProgramBuilder::IndexDefinition(
     FunctionNames& names, const SourceFunction& source,
     const FunctionName& name, TranslationUnit& tu, ReturnCache& returns) {
   const auto* def = source.decl;
-  auto [it, first] = defs_.try_emplace(name.key);
-  auto& owner = it->second;
+  auto& owner = BindFunction(name);
+  const bool first = !owner.tu;
   Sighting& seen = first ? owner : owner.others.emplace_back();
   seen.tu = &tu;
   seen.loc = PresumedLocString(names.ctx, def->getLocation());
@@ -155,10 +163,6 @@ ProgramBuilder::Sighting& ProgramBuilder::IndexDefinition(
     owner.branch = PresumedLocString(names.ctx, source.branch);
   if (!first) return seen;
 
-  owner.key = name.key;
-  owner.fqn = name.fqn;
-  owner.plain_name = name.plain;
-  owner.internal = name.internal;
   owner.ports = IndexPorts(def);
   owner.pattern = def->isDependentContext();
   owner.is_spec = specialization;
@@ -245,9 +249,8 @@ ProgramBuilder::VisibleFunctions ProgramBuilder::ScanFunctions(
           callee->isFunctionTemplateSpecialization())
         funcs.push_back(callee);
       if (!caller) continue;
-      const auto& child = names.Get(callee);
       caller->invokes.push_back(
-          {child.key, child.fqn, child.plain,
+          {BindFunction(names.Get(callee)),
            PresumedLocString(names.ctx, invoke->getArg(0)->getBeginLoc()),
            InvokeArguments(invoke, func, callee)});
     }
@@ -299,8 +302,8 @@ bool ProgramBuilder::ApplyTaskAnnotations() {
   // before any merge rule reads a task's level or target.
   for (const auto& [name, target] : task_targets_) {
     bool matched = false;
-    for (auto& [key, def] : defs_) {
-      if (def.internal || !def.Matches(name)) continue;
+    for (auto& [key, def] : functions_) {
+      if (!def.tu || def.internal || !def.Matches(name)) continue;
       matched = true;
       def.target = target;
     }
@@ -312,7 +315,7 @@ bool ProgramBuilder::ApplyTaskAnnotations() {
       return false;
     }
   }
-  for (auto& [key, spec] : defs_) {
+  for (auto& [key, spec] : functions_) {
     // A specialization may inherit attributes from just one redeclaration.
     // Bind the primary's merged annotations, including in a different TU.
     for (unsigned i = 0; i < spec.primary_params.size(); ++i) {
@@ -345,7 +348,8 @@ bool ProgramBuilder::PropagateAie(MergedTask& top) {
   while (!work.empty()) {
     const auto& parent = *work.front();
     work.pop();
-    for (const auto& [edge, child] : parent.calls) {
+    for (const auto* edge : parent.calls) {
+      auto& child = edge->Child();
       if (child.source->target || child.model.target == SynthTarget::Aie)
         continue;
       child.model.target = SynthTarget::Aie;
@@ -357,7 +361,8 @@ bool ProgramBuilder::PropagateAie(MergedTask& top) {
   // other caller in stable declaration order.
   bool pl_below = false;
   for (const auto& [key, task] : tasks_) {
-    for (const auto& [edge, child] : task.calls) {
+    for (const auto* edge : task.calls) {
+      const auto& child = edge->Child();
       if (child.model.target != SynthTarget::Aie) pl_below = true;
       if (child.model.IsAieKernel() && !stream_closes_)
         stream_closes_ = std::make_unique<StreamCloses>();
@@ -367,7 +372,7 @@ bool ProgramBuilder::PropagateAie(MergedTask& top) {
       Fail("task '" + child.model.name + "' inherits the AI Engine from '" +
            parent->second->model.name +
            "' but is also invoked by the PL task '" + task.source->plain_name +
-           "' at " + edge.loc + "; give it a target with [[tapa::target]] " +
+           "' at " + edge->loc + "; give it a target with [[tapa::target]] " +
            "or --target so it runs on one fabric");
       return false;
     }
@@ -384,7 +389,7 @@ bool ProgramBuilder::PropagateAie(MergedTask& top) {
   return true;
 }
 
-bool ProgramBuilder::ResolveHierarchy(const std::string& top_key) {
+bool ProgramBuilder::ResolveHierarchy(const Function& top_source) {
   for (const auto& [id, frame] : frame_sizes_) {
     const auto it = tasks_.find(id.first);
     if (it == tasks_.end()) continue;
@@ -419,13 +424,13 @@ bool ProgramBuilder::ResolveHierarchy(const std::string& top_key) {
       if (next < edges.size()) {
         const auto& edge = edges[next++];
         if (!InvokeCount(edge.args.repeat)) continue;
-        auto& child = tasks_.at(edge.callee_key);
-        if (active) task.calls.push_back({edge, child});
+        auto& child = edge.Child();
+        if (active) task.calls.push_back(&edge);
         const auto it = frames.find(&child);
         if (it == frames.end()) {
           stack.push_back({child});
         } else if (!it->second) {
-          Fail("task invocation cycle reaches '" + edge.callee_key + "'");
+          Fail("task invocation cycle reaches '" + edge.callee.key + "'");
           return false;
         }
         continue;
@@ -438,12 +443,12 @@ bool ProgramBuilder::ResolveHierarchy(const std::string& top_key) {
         if (IsFramesPort(parameters[i].kind) || parameters[i].frame)
           ports.insert(i);
       }
-      for (const auto& [edge, child] : task.calls) {
-        for (unsigned i : *frames.at(&child)) {
+      for (const auto* edge : task.calls) {
+        for (unsigned i : *frames.at(edge->callee.task)) {
           // The invoke parser diagnoses missing arguments.
-          if (i >= edge.args.ports.size()) continue;
+          if (i >= edge->args.ports.size()) continue;
           if (const auto* source = std::get_if<InvokeArguments::Named>(
-                  &edge.args.ports[i].binding)) {
+                  &edge->args.ports[i].binding)) {
             if (const auto* parent = source->parameter()) ports.insert(*parent);
           }
         }
@@ -453,7 +458,7 @@ bool ProgramBuilder::ResolveHierarchy(const std::string& top_key) {
     }
     return true;
   };
-  auto& root = tasks_.at(top_key);
+  auto& root = *top_source.task;
   if (!visit(root, true)) return false;
   // Unissued definitions stay in the graph. Their own child lists must
   // be acyclic too, without imposing a fabric or frame on live calls.
@@ -478,7 +483,7 @@ bool ProgramBuilder::ResolveHierarchy(const std::string& top_key) {
     if (it == tasks_.end()) continue;
     auto& model = it->second.model;
     auto& param = model.ports.at(id.second);
-    if (id.first != top_key || model.level != TaskLevel::kUpper ||
+    if (id.first != top_source.key || model.level != TaskLevel::kUpper ||
         !ring_port(param.kind) || !top_frames.count(id.second)) {
       Fail("[[tapa::ring]] at " + ring.loc + " is on '" + param.name +
            "' of '" + model.name +
@@ -530,14 +535,14 @@ bool ProgramBuilder::MergeAndDiscover() {
   // Generated wrappers and movers share the source functions' namespace.
   // Reserve their guards in canonical order, before choosing any TU owner.
   std::set<std::string> guards;
-  for (const auto& [key, def] : defs_)
-    guards.insert(TaskGuardDefine(def.plain_name));
+  for (const auto& [key, def] : functions_)
+    if (def.tu) guards.insert(TaskGuardDefine(def.plain_name));
   const auto generated = [&](std::string name) {
     while (!guards.insert(TaskGuardDefine(name)).second)
       name.insert(0, "tapa_");
     return name;
   };
-  for (auto& [key, def] : defs_)
+  for (auto& [key, def] : functions_)
     if (def.is_spec && !def.internal) def.name = generated(def.name);
   if (!ApplyTaskAnnotations()) return false;
 
@@ -548,11 +553,11 @@ bool ProgramBuilder::MergeAndDiscover() {
     std::string list;
     for (const auto& invoke : invokes) {
       if (!list.empty()) list += ", ";
-      list += "'" + invoke.callee_name + "'";
+      list += "'" + invoke.callee.plain_name + "'";
     }
     return list;
   };
-  for (const auto& [key, first] : defs_) {
+  for (const auto& [key, first] : functions_) {
     const bool ignored = first.target == SynthTarget::Ignore;
     for (const auto& other : first.others) {
       if ((!ignored && first.task_shaped != other.task_shaped) ||
@@ -582,9 +587,10 @@ bool ProgramBuilder::MergeAndDiscover() {
 
   // Rules 4 and 5. Internal definitions cannot be tasks. The top must
   // resolve to one external function, and ordinary tasks need unique names.
-  const Definition* template_top = nullptr;
-  std::map<std::string, std::vector<Definition*>> by_plain_name;
-  for (auto& [key, def] : defs_) {
+  const Function* template_top = nullptr;
+  std::map<std::string, std::vector<Function*>> by_plain_name;
+  for (auto& [key, def] : functions_) {
+    if (!def.tu) continue;
     if (def.internal) {
       if (!def.task_shaped) continue;
       Fail("'" + def.fqn + "' at " + def.loc +
@@ -618,7 +624,6 @@ bool ProgramBuilder::MergeAndDiscover() {
     return false;
   }
   auto& top = *top_candidates[0];
-  const auto& top_key = top.key;
   if (top.target == SynthTarget::Ignore) {
     Fail("tapa top-level task function cannot be ignored (defined at " +
          top.loc + ")");
@@ -636,11 +641,11 @@ bool ProgramBuilder::MergeAndDiscover() {
   }
 
   // Discovery: breadth-first over the merged invoke edges.
-  std::queue<const Definition*> work;
-  auto discover = [&](Definition& sighting, const Definition* invoker) {
-    auto [it, inserted] = tasks_.try_emplace(sighting.key);
-    if (!inserted) return;
-    MergedTask& task = it->second;
+  std::queue<const Function*> work;
+  auto discover = [&](Function& sighting, const Function* invoker) {
+    if (sighting.task) return;
+    auto& task = tasks_[sighting.key];
+    sighting.task = &task;
     task.source = &sighting;
     if (sighting.is_spec) task.invoker = invoker;
     task.model.ports = std::move(sighting.ports);
@@ -666,16 +671,16 @@ bool ProgramBuilder::MergeAndDiscover() {
     }
     uint64_t positions = 0;
     for (const auto& edge : caller.invokes) {
-      auto found = defs_.find(edge.callee_key);
+      auto& callee = edge.callee;
       // Rule 1: every invoke must resolve to a definition somewhere.
-      if (found == defs_.end()) {
+      if (!callee.tu) {
         std::string message =
-            "task '" + edge.callee_name + "' is invoked by '" +
+            "task '" + callee.plain_name + "' is invoked by '" +
             caller.plain_name + "' at " + edge.loc +
             " but has no definition in any scanned translation unit (" +
             ScannedTus() + ")";
-        for (const auto& [key2, def] : defs_) {
-          if (def.fqn == edge.callee_fqn) {
+        for (const auto& [key2, def] : functions_) {
+          if (def.tu && def.fqn == callee.fqn) {
             message +=
                 "; a function with the same name but a different "
                 "signature is defined at " +
@@ -687,7 +692,6 @@ bool ProgramBuilder::MergeAndDiscover() {
         return false;
       }
       // Rule 4 (invoked half).
-      auto& callee = found->second;
       if (callee.internal) {
         Fail("task '" + callee.name + "' invoked by '" + caller.plain_name +
              "' at " + edge.loc +
@@ -723,7 +727,7 @@ bool ProgramBuilder::MergeAndDiscover() {
       return false;
     }
   }
-  if (!ResolveHierarchy(top_key)) return false;
+  if (!ResolveHierarchy(top)) return false;
 
   // Vitis HLS renames a top function whose name begins with '_' (`_Fill`
   // becomes module `p_Fill`), so the task's RTL and reports never appear
@@ -856,19 +860,19 @@ void ProgramBuilder::BindTasks(Program& view, FunctionNames& names,
         }
       }
     }
-    const auto it = tasks_.find(key);
-    if (it == tasks_.end()) {
-      const auto found = defs_.find(key);
-      if (pattern == templates_.end() && found != defs_.end() &&
-          found->second.task_shaped) {
+    const auto found = functions_.find(key);
+    if (found == functions_.end()) continue;
+    const auto& function = found->second;
+    if (!function.task) {
+      if (pattern == templates_.end() && function.task_shaped) {
         auto& signature = view.definitions[canonical].signature;
         signature.def = def;
         signature.level = TaskLevel::kUpper;
-        signature.ports = found->second.ports;
+        signature.ports = function.ports;
       }
       continue;
     }
-    const auto& task = it->second;
+    const auto& task = *function.task;
     const auto& graph = task.model;
     if (def->isThisDeclarationADefinition() &&
         graph.target != SynthTarget::Ignore)
@@ -943,10 +947,10 @@ bool ProgramBuilder::FillOwnedTasks(const TranslationUnit& tu, Program& view,
               const InvokeArguments& args) -> std::optional<InvokeTarget> {
         if (next == edges.size()) return std::nullopt;
         const auto& edge = edges[next++];
-        if (edge.callee_key != names.Get(callee).key ||
+        if (edge.callee.key != names.Get(callee).key ||
             edge.args.arity != args.arity || !(edge.args == args))
           return std::nullopt;
-        const auto& child = tasks_.at(edge.callee_key);
+        const auto& child = edge.Child();
         const auto& def = child.model;
         return InvokeTarget{def, active && child.source->returns &&
                                      def.level == TaskLevel::kLower &&

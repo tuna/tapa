@@ -131,21 +131,23 @@ class ProgramBuilder {
   const std::vector<std::string>& errors() const { return errors_; }
 
  private:
+  struct Function;
+  struct MergedTask;
   // A call in an upper definition, in invoke order. The callee may be
   // defined in another translation unit.
   struct InvokeEdge {
-    std::string callee_key;
-    std::string callee_fqn;
-    std::string callee_name;
+    Function& callee;
     std::string loc;
     InvokeArguments args;
 
+    // Discovery resolves every edge from a selected definition.
+    MergedTask& Child() const { return *callee.task; }
+
     bool operator==(const InvokeEdge& other) const {
-      return callee_key == other.callee_key && args == other.args;
+      return &callee == &other.callee && args == other.args;
     }
   };
 
-  struct MergedTask;
   struct TranslationUnit {
     std::string file;
     std::vector<MergedTask*> owned;
@@ -168,12 +170,14 @@ class ProgramBuilder {
 
   // The first sighting owns the ports and body analysis. A shared
   // definition has one task name, target and template binding.
-  struct Definition : Sighting {
+  struct Function : Sighting {
+    explicit Function(const FunctionName& id);
+    MergedTask* task = nullptr;
     std::vector<Sighting> others;
-    std::string key;
-    std::string name;        // graph key: plain name, mangled for specs
-    std::string plain_name;  // unqualified name
-    std::string fqn;
+    const std::string key;
+    std::string name;              // graph key: plain name, mangled for specs
+    const std::string plain_name;  // unqualified name
+    const std::string fqn;
     std::string branch;       // first conditional invoke in any TU
     std::string entry_scope;  // namespace of wrapper or concrete body
     std::vector<Port> ports;
@@ -183,7 +187,7 @@ class ProgramBuilder {
     bool is_spec = false;
     bool pattern = false;
     bool returns = false;
-    bool internal = false;
+    const bool internal;
     // Only a written target or a command-line mapping blocks inheritance.
     std::optional<SynthTarget> target;
 
@@ -209,18 +213,14 @@ class ProgramBuilder {
     // The index is complete before discovery, so its declarations stay
     // stable. Generated movers have no source declaration. A template
     // wrapper belongs to the declaration containing the selected invoke.
-    const Definition* source = nullptr;
-    const Definition* invoker = nullptr;
-    const Definition* EntryOwner() const {
+    const Function* source = nullptr;
+    const Function* invoker = nullptr;
+    const Function* EntryOwner() const {
       return source->primary_key.empty() ? source : invoker;
     }
     // Only calls that issue instances from the top belong to the physical
     // hierarchy. The sightings still record every source invocation.
-    struct Call {
-      const InvokeEdge& edge;
-      MergedTask& child;
-    };
-    std::vector<Call> calls;
+    std::vector<const InvokeEdge*> calls;
     // Names reserved in parameter order, keyed by (position, writes).
     std::map<std::pair<unsigned, bool>, std::string> mover_names;
     TaskModel model;
@@ -229,6 +229,7 @@ class ProgramBuilder {
   void IndexAnnotations(const std::string& key,
                         const clang::FunctionDecl* func);
 
+  Function& BindFunction(const FunctionName& name);
   Sighting& IndexDefinition(FunctionNames& names, const SourceFunction& source,
                             const FunctionName& name, TranslationUnit& tu,
                             ReturnCache& returns);
@@ -252,7 +253,7 @@ class ProgramBuilder {
   void Fail(std::string message);
   bool ApplyTaskAnnotations();
   bool PropagateAie(MergedTask& top);
-  bool ResolveHierarchy(const std::string& top_key);
+  bool ResolveHierarchy(const Function& top_source);
   std::string ScannedTus() const;
 
   std::string top_;
@@ -270,7 +271,9 @@ class ProgramBuilder {
   std::map<std::string, Annotation<SynthTarget>> targets_;
   using ParameterKey = std::pair<std::string, unsigned>;
   std::map<ParameterKey, Annotation<int>> frame_sizes_, ring_slots_;
-  std::map<std::string, Definition> defs_;
+  // Resolve forward calls in place. An invoked function with no definition
+  // keeps a null TU until discovery diagnoses it on a reachable path.
+  std::map<std::string, Function> functions_;
   // merged task key -> the task (discovered only).
   std::map<std::string, MergedTask> tasks_;
   // Stable nodes in tasks_, indexed by the name used in hardware.
