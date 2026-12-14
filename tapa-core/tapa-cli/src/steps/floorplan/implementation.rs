@@ -1,5 +1,6 @@
 //! Isolated implementation and frequency selection for floorplan candidates.
 
+use std::borrow::Cow;
 use std::path::{Path, PathBuf};
 
 use serde::Serialize;
@@ -15,6 +16,7 @@ use tapa_xilinx::{
 use crate::error::{CliError, Result};
 use crate::state::json;
 use crate::steps::link::{run_plan, LinkPlan, PlBackend, PlTarget};
+use crate::steps::pack::stamp_cosim_port_metadata;
 use crate::steps::pack::vitis_packaging::{package_prepared_slash_zip, VitisPackage};
 use crate::steps::synth::rtl_codegen::{stage_rtl_tree, TaskHdlInputs};
 
@@ -160,6 +162,15 @@ fn candidate_worker_count(requested_jobs: usize, candidate_count: usize) -> usiz
     requested_jobs.min(candidate_count)
 }
 
+/// SLASH embeds a cosim checkpoint in every ZIP. Stamp one copy per
+/// sweep without changing the state published after selection.
+pub(super) fn package_state(state: &WorkState) -> Cow<'_, WorkState> {
+    match state.graph.target {
+        Target::XilinxSlash => Cow::Owned(stamp_cosim_port_metadata(state.clone())),
+        Target::XilinxVitis | Target::XilinxHls => Cow::Borrowed(state),
+    }
+}
+
 /// Each worker borrows the same design and parsed modules. Only the
 /// candidate's placement and generated files differ within a sweep.
 pub(super) struct Implementation<'a> {
@@ -287,15 +298,13 @@ impl Implementation<'_> {
             }
             PlBackend::Slash { .. } => {
                 log::info!("floorplan candidate [2/3]: packaging SLASH ZIP with Vivado");
-                // Only the ZIP embeds the candidate's work state.
-                let mut packaged = self.state.clone();
-                packaged.floorplan = Some(floorplan.clone());
                 let zip = package_prepared_slash_zip(
                     self.runner,
-                    packaged,
+                    self.state,
                     &paths.rtl,
                     &paths.package.join(format!("{top}.zip")),
                     self.work_dir,
+                    Some((&self.rtl.design, floorplan)),
                 )?;
                 (zip, "vbin")
             }
@@ -530,9 +539,7 @@ fn all_failed_error(diagnostics: &[CandidateDiagnostic]) -> CliError {
 }
 
 fn write_json(root: &Path, name: &str, value: &impl Serialize) -> Result<()> {
-    let mut bytes = serde_json::to_vec_pretty(value)?;
-    bytes.push(b'\n');
-    json::write_bytes_atomic(root, name, &bytes)
+    json::write_bytes_atomic(root, name, &json::pretty_bytes(value)?)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -962,7 +969,7 @@ ap_clk              0.400        0.000
         Implementation {
             runner,
             work_dir,
-            state,
+            state: &package_state(state),
             partition: partition.as_ref(),
             rtl: &TopologyWithRtl::new(projected.unwrap_or_else(|| state.graph.clone())),
             hdl_inputs: &TaskHdlInputs::new(),
@@ -1015,6 +1022,13 @@ ap_clk              0.400        0.000
         let paths = CandidatePaths::new(dir.path(), 0);
         fs_err::write(dir.path().join("report.yaml"), "candidate: report\n").expect("write report");
         let mut state = single_kernel(Target::XilinxSlash, "xcv80-lsva4737-2MHP-e-S");
+        let top = state.graph.tasks.get_mut("Top").unwrap();
+        top.ports.push(crate::testutil::port(
+            "gmem",
+            tapa_ir::ArgCategory::Mmap,
+            "int*",
+            32,
+        ));
         let target = PlTarget {
             backend: PlBackend::Slash {
                 platform: tapa_xilinx::find_slash_platform("slash_v80_service").expect("SLASH"),
@@ -1049,6 +1063,9 @@ ap_clk              0.400        0.000
         )
         .expect("read state");
         assert!(state.floorplan.is_none());
+        let width = &mut state.graph.tasks.get_mut("Top").unwrap().ports[1].mmap_addr_width;
+        assert_eq!(*width, None);
+        *width = Some(tapa_protocol::AXI_ADDR_WIDTH);
         state.floorplan = Some(floorplan());
         assert_eq!(packed, crate::state::work::to_bytes(&state).unwrap());
     }

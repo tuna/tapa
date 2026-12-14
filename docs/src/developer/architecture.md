@@ -103,7 +103,10 @@ DDR and LPDDR without an index.
 Code generation and placement each build one `PortDeclarations` index for
 FIFO, memory and control bindings. Exact declarations take precedence over
 indexed stream channels. Floorplan candidates share the original graph, flat
-projection and parsed HLS modules. Each call to `tapa_codegen::render_rtl`
+projection and parsed HLS modules. A SLASH sweep stamps the cosimulation
+ports once. Each candidate borrows this checkpoint and its own placement
+to write the ZIP's `tapa.json` with the same serializer as the work directory.
+Each call to `tapa_codegen::render_rtl`
 resolves physical pins once per original module. All passes borrow the same
 placement and pin assignments. Editing a local copy of each upper task keeps
 wiring independent of emission order and repeated generation. Both HLS cosimulation

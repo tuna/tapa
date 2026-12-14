@@ -66,12 +66,9 @@ pub fn load(work_dir: &Path) -> Result<WorkState> {
 
 /// Serialize `state` to the exact bytes [`store`] writes.
 ///
-/// Packaging uses this one serializer for both unchanged state snapshots and
-/// snapshots annotated with cosim port metadata.
+/// Package snapshots use the same serializer and pretty JSON format.
 pub fn to_bytes(state: &WorkState) -> Result<Vec<u8>> {
-    let mut bytes = serde_json::to_vec_pretty(state)?;
-    bytes.push(b'\n');
-    Ok(bytes)
+    super::json::pretty_bytes(state)
 }
 
 /// Persist `state` to `<work_dir>/tapa.json`.

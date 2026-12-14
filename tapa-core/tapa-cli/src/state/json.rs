@@ -6,6 +6,13 @@ use std::path::Path;
 
 use crate::error::Result;
 
+/// Checkpoints and floorplan diagnostics share one pretty JSON format.
+pub fn pretty_bytes(value: &impl serde::Serialize) -> Result<Vec<u8>> {
+    let mut bytes = serde_json::to_vec_pretty(value)?;
+    bytes.push(b'\n');
+    Ok(bytes)
+}
+
 /// Atomically write raw `bytes` to `<work_dir>/<file_name>`.
 ///
 /// Writes into a temporary file created in `work_dir`, then renames it into

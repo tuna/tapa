@@ -390,6 +390,9 @@ pub(crate) fn run_from(
             "run `synth` before `floorplan`: the placement needs per-task areas".into(),
         ));
     }
+    // Planning produces a replacement. Release any old placement before
+    // preparing shared package inputs, keeping the checkpoint intact on disk.
+    state.floorplan = None;
     // Reject program flags for the other backend even without implementation.
     let implementation_target = if args.run_impl || args.dse {
         Some(implementation::validate_target(&state, args)?)
@@ -451,7 +454,7 @@ pub(crate) fn run_from(
             implementation::Implementation {
                 runner,
                 work_dir: &ctx.work_dir,
-                state: &state,
+                state: &implementation::package_state(&state),
                 partition: partition.as_ref(),
                 rtl: &rtl_state,
                 hdl_inputs: &hdl_inputs,

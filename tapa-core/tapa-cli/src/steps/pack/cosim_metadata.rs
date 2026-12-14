@@ -6,7 +6,7 @@ use tapa_protocol::{AXI_ADDR_WIDTH, COSIM_STREAM_DEPTH};
 /// Fill only missing metadata on the archive's top ports. Consuming the
 /// package state keeps the work directory and other candidates untouched.
 #[must_use]
-pub(super) fn stamp_cosim_port_metadata(mut state: WorkState) -> WorkState {
+pub fn stamp_cosim_port_metadata(mut state: WorkState) -> WorkState {
     if let Some(top_task) = state.graph.tasks.get_mut(&state.graph.top) {
         for port in &mut top_task.ports {
             if port.cat.is_stream() {

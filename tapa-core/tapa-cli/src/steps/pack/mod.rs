@@ -21,6 +21,7 @@ use tapa_ir::Target;
 
 use crate::context::CliContext;
 use crate::error::{CliError, Result};
+use crate::state::json::pretty_bytes;
 use crate::state::work::{self as work_io, WorkState};
 
 mod cosim_metadata;
@@ -28,7 +29,7 @@ mod custom_rtl;
 mod kernel_xml_ports;
 pub(crate) mod vitis_packaging;
 
-use cosim_metadata::stamp_cosim_port_metadata;
+pub(crate) use cosim_metadata::stamp_cosim_port_metadata;
 use custom_rtl::{apply_custom_rtl, load_templates_info, warn_unimplemented_templates};
 use vitis_packaging::{pack_slash, pack_vitis};
 
@@ -170,17 +171,13 @@ fn add_zip_entry(z: &mut PackageZip, name: &str, bytes: &[u8]) -> Result<()> {
     Ok(())
 }
 
-fn add_state_entry(z: &mut PackageZip, state: &WorkState) -> Result<()> {
-    add_zip_entry(z, work_io::FILE_NAME, &work_io::to_bytes(state)?)
+fn add_state_entry(z: &mut PackageZip, state: &impl serde::Serialize) -> Result<()> {
+    add_zip_entry(z, work_io::FILE_NAME, &pretty_bytes(state)?)
 }
 
 /// SLASH requires the synthesis report. HLS includes it when available.
-fn add_cosim_entries(z: &mut PackageZip, work_dir: &Path, state: WorkState) -> Result<()> {
-    let report = work_dir.join("report.yaml");
-    if state.graph.target == Target::XilinxSlash || report.is_file() {
-        add_zip_entry(z, "report.yaml", &fs_err::read(report)?)?;
-    }
-    add_state_entry(z, &stamp_cosim_port_metadata(state))
+fn add_synthesis_report(z: &mut PackageZip, report: &Path) -> Result<()> {
+    add_zip_entry(z, "report.yaml", &fs_err::read(report)?)
 }
 
 type PackageZip = zip::ZipWriter<std::io::BufWriter<fs_err::File>>;
@@ -237,7 +234,11 @@ fn pack_hls_zip(args: &PackArgs, ctx: &CliContext, state: WorkState) -> Result<(
     let rtl_dir = fs_err::canonicalize(rtl_dir)?;
     write_zip(&output_path, |z, destination| {
         add_dir_to_zip(z, &rtl_dir, "rtl", destination)?;
-        add_cosim_entries(z, work_dir, state)?;
+        let report = work_dir.join("report.yaml");
+        if report.is_file() {
+            add_synthesis_report(z, &report)?;
+        }
+        add_state_entry(z, &stamp_cosim_port_metadata(state))?;
 
         let rpt_files = collect_hls_reports(work_dir, |path| {
             path.file_name()

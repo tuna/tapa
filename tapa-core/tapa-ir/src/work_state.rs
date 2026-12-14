@@ -7,8 +7,8 @@
 //!
 //! * `tapa-cli` writes `<work_dir>/tapa.json` (`analyze`), annotates it in
 //!   place (`synth`), and reads it back (`pack`); and
-//! * `frt-cosim` reads the `tapa.json` entry `tapa pack` copies verbatim into
-//!   the `.zip` archive, to recover the kernel's argument list.
+//! * `frt-cosim` reads the `tapa.json` entry in a packaged `.zip` to recover
+//!   the kernel's argument list, including cosimulation port metadata.
 //!
 //! Both parse *these* types, so a field rename is a compile error on both
 //! sides of the workspace boundary rather than a runtime surprise in cosim.
@@ -35,7 +35,7 @@ pub const FILE_NAME: &str = "tapa.json";
 pub const VERSION: u32 = 5;
 
 /// Everything the pipeline persists between steps.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct WorkState {
     /// Schema version; always [`VERSION`] for state this tapa writes.
@@ -48,13 +48,19 @@ pub struct WorkState {
     pub flow: FlowSettings,
     /// Execution ownership for hybrid cosimulation, compiled from the
     /// original hierarchy before projecting either fabric.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(default)]
     pub host_tasks: Vec<crate::HostTask>,
     /// The floorplan the `floorplan` step computed, when it has run. Its
     /// presence switches codegen and pack into the floorplanned path; absent,
     /// the flow is byte-for-byte as before.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default)]
     pub floorplan: Option<FloorplanResult>,
+}
+
+impl Serialize for WorkState {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        self.snapshot(self.floorplan.as_ref()).serialize(serializer)
+    }
 }
 
 /// An incompatible payload may fail typed decoding before its version is
@@ -93,6 +99,37 @@ fn recover_version(json: &str) -> serde_json::Result<Option<u32>> {
 }
 
 impl WorkState {
+    /// Borrow this checkpoint with a chosen placement for serialization.
+    /// The supplied plan replaces any saved one. Pass `None` to omit it.
+    #[must_use]
+    pub fn snapshot<'a>(&'a self, floorplan: Option<&'a FloorplanResult>) -> impl Serialize + 'a {
+        #[derive(Serialize)]
+        #[serde(rename = "WorkState")]
+        struct Snapshot<'a> {
+            version: u32,
+            graph: &'a TaskGraph,
+            flow: &'a FlowSettings,
+            #[serde(skip_serializing_if = "<[crate::HostTask]>::is_empty")]
+            host_tasks: &'a [crate::HostTask],
+            #[serde(skip_serializing_if = "Option::is_none")]
+            floorplan: Option<&'a FloorplanResult>,
+        }
+        let Self {
+            version,
+            graph,
+            flow,
+            host_tasks,
+            floorplan: _,
+        } = self;
+        Snapshot {
+            version: *version,
+            graph,
+            flow,
+            host_tasks,
+            floorplan,
+        }
+    }
+
     /// Wrap `graph` with the current [`VERSION`] and pre-synth (default)
     /// flow settings.
     #[must_use]
@@ -267,6 +304,17 @@ mod tests {
         assert_eq!(
             back, state,
             "a floorplanned state must survive a round trip"
+        );
+        let mut other = sample_state();
+        assert_eq!(
+            serde_json::to_string(&state.snapshot(None)).unwrap(),
+            serde_json::to_string(&other).unwrap()
+        );
+        other.floorplan = state.floorplan.clone();
+        other.floorplan.as_mut().unwrap().grid = (4, 3);
+        assert_eq!(
+            serde_json::to_string(&other.snapshot(state.floorplan.as_ref())).unwrap(),
+            json
         );
     }
 

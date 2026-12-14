@@ -3697,6 +3697,7 @@ impl tapa_ir::work_state::WorkState
 pub fn tapa_ir::work_state::WorkState::from_json(&str) -> core::result::Result<Self, tapa_ir::ParseError>
 pub fn tapa_ir::work_state::WorkState::into_checkpoint(self) -> Self
 pub fn tapa_ir::work_state::WorkState::new(tapa_ir::graph::TaskGraph) -> Self
+pub fn tapa_ir::work_state::WorkState::snapshot<'a>(&'a self, core::option::Option<&'a tapa_ir::floorplan::FloorplanResult>) -> impl serde_core::ser::Serialize + 'a
 impl core::clone::Clone for tapa_ir::work_state::WorkState
 pub fn tapa_ir::work_state::WorkState::clone(&self) -> tapa_ir::work_state::WorkState
 impl core::cmp::Eq for tapa_ir::work_state::WorkState
@@ -3706,7 +3707,7 @@ impl core::fmt::Debug for tapa_ir::work_state::WorkState
 pub fn tapa_ir::work_state::WorkState::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 impl core::marker::StructuralPartialEq for tapa_ir::work_state::WorkState
 impl serde_core::ser::Serialize for tapa_ir::work_state::WorkState
-pub fn tapa_ir::work_state::WorkState::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
+pub fn tapa_ir::work_state::WorkState::serialize<S: serde_core::ser::Serializer>(&self, S) -> core::result::Result<<S as serde_core::ser::Serializer>::Ok, <S as serde_core::ser::Serializer>::Error>
 impl<'de> serde_core::de::Deserialize<'de> for tapa_ir::work_state::WorkState
 pub fn tapa_ir::work_state::WorkState::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
 impl core::marker::Freeze for tapa_ir::work_state::WorkState
@@ -6883,6 +6884,7 @@ impl tapa_ir::work_state::WorkState
 pub fn tapa_ir::work_state::WorkState::from_json(&str) -> core::result::Result<Self, tapa_ir::ParseError>
 pub fn tapa_ir::work_state::WorkState::into_checkpoint(self) -> Self
 pub fn tapa_ir::work_state::WorkState::new(tapa_ir::graph::TaskGraph) -> Self
+pub fn tapa_ir::work_state::WorkState::snapshot<'a>(&'a self, core::option::Option<&'a tapa_ir::floorplan::FloorplanResult>) -> impl serde_core::ser::Serialize + 'a
 impl core::clone::Clone for tapa_ir::work_state::WorkState
 pub fn tapa_ir::work_state::WorkState::clone(&self) -> tapa_ir::work_state::WorkState
 impl core::cmp::Eq for tapa_ir::work_state::WorkState
@@ -6892,7 +6894,7 @@ impl core::fmt::Debug for tapa_ir::work_state::WorkState
 pub fn tapa_ir::work_state::WorkState::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 impl core::marker::StructuralPartialEq for tapa_ir::work_state::WorkState
 impl serde_core::ser::Serialize for tapa_ir::work_state::WorkState
-pub fn tapa_ir::work_state::WorkState::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
+pub fn tapa_ir::work_state::WorkState::serialize<S: serde_core::ser::Serializer>(&self, S) -> core::result::Result<<S as serde_core::ser::Serializer>::Ok, <S as serde_core::ser::Serializer>::Error>
 impl<'de> serde_core::de::Deserialize<'de> for tapa_ir::work_state::WorkState
 pub fn tapa_ir::work_state::WorkState::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
 impl core::marker::Freeze for tapa_ir::work_state::WorkState

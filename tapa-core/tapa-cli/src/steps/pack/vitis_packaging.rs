@@ -13,7 +13,7 @@
 use camino::Utf8PathBuf;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
-use tapa_ir::{AiePartition, ClockPeriod, Design, Graph, WorkState};
+use tapa_ir::{AiePartition, ClockPeriod, Design, FloorplanResult, Graph, WorkState};
 use tapa_rtl::VerilogModule;
 // Share the M-AXI suffix vocabulary with the other protocol readers.
 use tapa_protocol::{axi_subport_from_suffix, m_axi_suffixes, M_AXI_PREFIX};
@@ -98,25 +98,27 @@ pub(super) fn pack_slash(args: &PackArgs, ctx: &CliContext, state: WorkState) ->
     let hdl_dir = ctx.work_dir.join("rtl");
     super::apply_pack_overlays(args, ctx, &hdl_dir)?;
     let output_path = args.output_path("zip");
+    let state = super::stamp_cosim_port_metadata(state);
     ctx.with_tool_runner(|runner| {
-        package_prepared_slash_zip(runner, state, &hdl_dir, &output_path, &ctx.work_dir)
+        package_prepared_slash_zip(runner, &state, &hdl_dir, &output_path, &ctx.work_dir, None)
     })?;
     Ok(())
 }
 
 /// Package an already prepared RTL tree with the K5 SLASH ZIP layout.
 ///
-/// `report_work_dir` is read-only and supplies the synthesis report. This is
-/// also the floorplan-candidate entry point: candidates must never fall back
-/// to an XO merely because both flows share the IP-XACT Vivado helper.
+/// The caller supplies the cosim-stamped state. A candidate also borrows
+/// the PL graph and placement it rendered. The synthesis report comes from
+/// the original, read-only `report_work_dir`.
 pub fn package_prepared_slash_zip(
     runner: &dyn ToolRunner,
-    state: WorkState,
+    state: &WorkState,
     rtl_dir: &Path,
     zip_path: &Path,
     report_work_dir: &Path,
+    candidate: Option<(&Design, &FloorplanResult)>,
 ) -> Result<Utf8PathBuf> {
-    validate_slash_top(&state)?;
+    validate_slash_top(state)?;
     if !rtl_dir.is_dir() {
         return Err(CliError::MissingState {
             name: "RTL directory (run `tapa synth` first)".into(),
@@ -134,12 +136,21 @@ pub fn package_prepared_slash_zip(
 
     let staging = tempfile::tempdir()?;
     let ip_dir = staging.path().join("impl/ip");
-    let (_, projected) = crate::aie::split(&state)?;
-    let design = projected.as_ref().unwrap_or(&state.graph);
+    // A candidate already rendered this exact PL projection.
+    let projected;
+    let (design, plan) = if let Some((design, plan)) = candidate {
+        (design, Some(plan))
+    } else {
+        projected = crate::aie::split(state)?.1;
+        (
+            projected.as_ref().unwrap_or(&state.graph),
+            state.floorplan.as_ref(),
+        )
+    };
     let (inputs, _staged_rtl) =
         prepare_package_inputs(&state.flow, design, rtl_dir, &ip_dir, None)?;
     let packaged = pack_ip(runner, &inputs)?;
-    write_slash_zip(zip_path, &packaged, report_work_dir, state)?;
+    write_slash_zip(zip_path, &packaged, &report_yaml, &state.snapshot(plan))?;
     Ok(crate::util::utf8(zip_path))
 }
 
@@ -318,14 +329,15 @@ fn stage_master_aliases(
 fn write_slash_zip(
     output_path: &Path,
     packaged: &PackagedIp,
-    work_dir: &Path,
-    state: WorkState,
+    report: &Path,
+    state: &impl serde::Serialize,
 ) -> Result<()> {
     super::write_zip(output_path, |zip, destination| {
         super::add_dir_to_zip(zip, packaged.path.as_std_path(), "impl/ip", destination)?;
         super::add_zip_entry(zip, "hls_data.json", packaged.hls_data.as_bytes())?;
         super::add_zip_entry(zip, "kernel.xml", packaged.kernel_xml.as_bytes())?;
-        super::add_cosim_entries(zip, work_dir, state)
+        super::add_synthesis_report(zip, report)?;
+        super::add_state_entry(zip, state)
     })
 }
 
@@ -1050,7 +1062,8 @@ SOURCE=\"/home/tapa/execroot/_main/bazel-out/bin/tests/apps/vadd/vadd-xo[0].tapa
         fs_err::write(ip_dir.join("component.xml"), "<component/>").expect("component");
         fs_err::write(ip_dir.join("hdl/Top.v"), "module Top; endmodule").expect("RTL");
         fs_err::write(ip_dir.join("xgui/Top.tcl"), "# xgui").expect("xgui");
-        fs_err::write(dir.path().join("report.yaml"), "clock: 3.33\n").expect("report");
+        let report = dir.path().join("report.yaml");
+        fs_err::write(&report, "clock: 3.33\n").expect("report");
         let mut state = packaging_state();
         state.graph.target = tapa_ir::Target::XilinxSlash;
         let top = state.graph.tasks.get_mut("Top").expect("top");
@@ -1063,14 +1076,14 @@ SOURCE=\"/home/tapa/execroot/_main/bazel-out/bin/tests/apps/vadd/vadd-xo[0].tapa
             hls_data: "{\"Args\":{}}\n".into(),
             kernel_xml: "<root/>\n".into(),
         };
-        let pack = || write_slash_zip(&output, &package, dir.path(), state.clone());
+        let stamped = super::super::stamp_cosim_port_metadata(state);
+        let pack = || write_slash_zip(&output, &package, &report, &stamped);
         pack().expect("write SLASH zip");
         let previous = fs_err::read(&output).unwrap();
-        let report = dir.path().join("report.yaml");
         fs_err::remove_file(&report).unwrap();
         pack().expect_err("the required synthesis report is missing");
         assert_eq!(fs_err::read(&output).unwrap(), previous);
-        fs_err::write(report, "clock: 4.0\n").unwrap();
+        fs_err::write(&report, "clock: 4.0\n").unwrap();
         pack().expect("retry after repairing the report");
         assert_ne!(fs_err::read(&output).unwrap(), previous);
 
