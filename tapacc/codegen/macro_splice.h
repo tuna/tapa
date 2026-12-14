@@ -38,26 +38,28 @@ struct ExpansionPragma {
   std::optional<std::string> text;
 };
 
-// Records one TU's expanded token stream during a normal parse. Install in
-// BeginSourceFileAction (before preprocessing starts) and Consume() exactly
-// once at the top of HandleTranslationUnit: ParseAST finishes the whole
-// top-level loop -- hence the eof token consume() requires -- before handing
-// control to the consumer, so the stream is complete by then. Only the
-// rewrite pass records; the index pass never edits.
+// One completed parse. Source edits and scratch variants borrow this
+// recording while the TU and its source manager are alive. A multimap
+// retains the encounter order within each outermost invocation.
+struct TokenRecording {
+  clang::syntax::TokenBuffer tokens;
+  std::vector<clang::SourceRange> skipped;
+  std::multimap<clang::SourceLocation, ExpansionPragma> pragmas;
+};
+
+struct RecordedDirectives;
+
+// Install before preprocessing. The expanded tokens are complete only
+// once ParseAST calls HandleTranslationUnit.
 class TokenRecorder {
  public:
   explicit TokenRecorder(clang::Preprocessor& pp);
-
-  const clang::syntax::TokenBuffer& Consume();
-  // The `_Pragma` operators in macro expansions, in preprocessing order.
-  const std::vector<ExpansionPragma>& pragmas() const { return *pragmas_; }
+  const TokenRecording& Consume();
 
  private:
   std::unique_ptr<clang::syntax::TokenCollector> collector_;
-  std::unique_ptr<clang::syntax::TokenBuffer> buffer_;
-  // Shared with the preprocessor hooks filling it, which the preprocessor
-  // owns and may outlive this recorder.
-  std::shared_ptr<std::vector<ExpansionPragma>> pragmas_;
+  std::shared_ptr<RecordedDirectives> directives_;
+  std::optional<TokenRecording> recording_;
 };
 
 // The outermost spelled invocation owning `loc` (a macro location): each
@@ -117,16 +119,14 @@ class ExpansionSplice {
 // holds no mapping of is the residual impossible case and fails.
 class MacroSplices {
  public:
-  MacroSplices(const clang::syntax::TokenBuffer& tokens,
-               const clang::SourceManager& sm,
-               std::vector<ExpansionPragma> pragmas = {});
+  explicit MacroSplices(const TokenRecording& input) : input_(input) {}
 
   // The splice owning `loc` (a macro location), creating it on first sight.
   // Nullptr and a precise `why` when the invocation has no recorded
   // expansion.
   ExpansionSplice* SpliceFor(clang::SourceLocation loc, std::string* why);
 
-  const clang::syntax::TokenBuffer& tokens() const { return input_->tokens; }
+  const TokenRecording& recording() const { return input_; }
 
   // Scratch rewrites share the same recording, never each other's edits.
   MacroSplices Scratch() const { return MacroSplices(input_); }
@@ -137,7 +137,8 @@ class MacroSplices {
   auto Edited(clang::SourceRange range = {}) const {
     auto first = splices_.begin(), last = splices_.end();
     const auto begin = range.getBegin(), end = range.getEnd();
-    if (range.isValid() && input_->sm.isWrittenInSameFile(begin, end) &&
+    if (range.isValid() &&
+        input_.tokens.sourceManager().isWrittenInSameFile(begin, end) &&
         begin <= end) {
       first = splices_.lower_bound(begin);
       last = splices_.upper_bound(end);
@@ -148,15 +149,7 @@ class MacroSplices {
   }
 
  private:
-  struct Input {
-    const clang::syntax::TokenBuffer& tokens;
-    const clang::SourceManager& sm;
-    // Preserve encounter order among pragmas of one outermost invocation.
-    std::multimap<clang::SourceLocation, ExpansionPragma> pragmas;
-  };
-  explicit MacroSplices(std::shared_ptr<const Input> input)
-      : input_(std::move(input)) {}
-  std::shared_ptr<const Input> input_;
+  const TokenRecording& input_;
   std::map<clang::SourceLocation, ExpansionSplice> splices_;
 };
 

@@ -26,7 +26,6 @@
 #include "clang/Basic/SourceLocation.h"
 #include "clang/Frontend/CompilerInstance.h"
 #include "clang/Lex/Lexer.h"
-#include "clang/Tooling/Syntax/Tokens.h"
 #include "clang/Tooling/Tooling.h"
 #include "llvm/ADT/STLFunctionalExtras.h"
 #include "llvm/ADT/StringRef.h"
@@ -43,8 +42,8 @@ namespace {
 using clang::CharSourceRange;
 using clang::SourceLocation;
 
-using RecordedBody = llvm::function_ref<bool(
-    clang::ASTContext&, const clang::syntax::TokenBuffer&)>;
+using RecordedBody =
+    llvm::function_ref<bool(clang::ASTContext&, const TokenRecording&)>;
 
 // Runs one parse with token recording (exactly how the rewrite pass
 // installs the collector) and hands the AST plus the recorded stream to
@@ -106,13 +105,12 @@ constexpr char kForEachExpansion[] =
     "if ( valid_fifo )";
 
 // The splice of the outermost invocation owning a macro-owned statement.
-ExpansionSplice SpliceOf(clang::ASTContext& ctx,
-                         const clang::syntax::TokenBuffer& tokens,
+ExpansionSplice SpliceOf(const TokenRecording& recording,
                          clang::SourceLocation loc) {
-  const clang::SourceManager& sm = ctx.getSourceManager();
+  const auto& sm = recording.tokens.sourceManager();
   const CharSourceRange invocation = OutermostInvocation(sm, loc);
   std::string why;
-  MacroSplices splices(tokens, sm);
+  MacroSplices splices(recording);
   ExpansionSplice* splice = splices.SpliceFor(loc, &why);
   return splice == nullptr ? ExpansionSplice(sm, invocation, {})
                            : std::move(*splice);
@@ -129,7 +127,7 @@ void Task(Fifo& fifo) {
 )tapa";
   const bool ok = RunRecorded(
       code, {"-std=c++17"},
-      [](clang::ASTContext& ctx, const clang::syntax::TokenBuffer& tokens) {
+      [](clang::ASTContext& ctx, const TokenRecording& recording) {
         const auto* loop = MacroStatements(ctx).loop;
         if (loop == nullptr) return false;
         const clang::SourceManager& sm = ctx.getSourceManager();
@@ -142,7 +140,7 @@ void Task(Fifo& fifo) {
             clang::Lexer::getSourceText(invocation, sm, ctx.getLangOpts())
                 .str();
         if (spelled != "FOR_EACH(fifo)") return false;
-        return SpliceOf(ctx, tokens, loop->getBeginLoc()).Render() ==
+        return SpliceOf(recording, loop->getBeginLoc()).Render() ==
                kForEachExpansion;
       });
   EXPECT_TRUE(ok);
@@ -159,11 +157,11 @@ void Task(Fifo& fifo) {
 )tapa";
   const bool ok = RunRecorded(
       code, {"-std=c++17"},
-      [](clang::ASTContext& ctx, const clang::syntax::TokenBuffer& tokens) {
+      [](clang::ASTContext& ctx, const TokenRecording& recording) {
         const auto* loop = MacroStatements(ctx).loop;
         const clang::Stmt* body = loop == nullptr ? nullptr : loop->getBody();
         if (body == nullptr) return false;
-        ExpansionSplice splice = SpliceOf(ctx, tokens, body->getBeginLoc());
+        ExpansionSplice splice = SpliceOf(recording, body->getBeginLoc());
         std::string why;
         if (!splice.Apply(SpliceEdit::kBefore, body->getBeginLoc(),
                           "_Pragma(\"one\")", &why) ||
@@ -195,25 +193,25 @@ void Task(Fifo& fifo) {
 }
 )tapa";
   CollectingDiagConsumer diags;
-  RunRecorded(
-      code, {"-std=c++17"},
-      [&](clang::ASTContext& ctx, const clang::syntax::TokenBuffer& tokens) {
-        const auto* loop = MacroStatements(ctx).loop;
-        if (loop == nullptr) return false;
-        ctx.getDiagnostics().setClient(&diags, /*ShouldOwnClient=*/false);
-        EditSink edits(ctx, MirrorFiles(ctx, {}, {}), &tokens);
-        edits.Describe("loop condition");
-        const clang::Expr* cond = loop->getCond();
-        EXPECT_FALSE(edits.ReplaceText(cond->getSourceRange(), "a"));
-        EXPECT_TRUE(edits.ReplaceText(cond->getSourceRange(), "b"));
-        // A narrower replacement inside already-dropped tokens is the same
-        // conflict.
-        const clang::Stmt* call = *cond->child_begin();
-        EXPECT_TRUE(edits.ReplaceText(call->getSourceRange(), "c"));
-        EXPECT_FALSE(edits.InsertTextBefore(loop->getBody()->getBeginLoc(),
-                                            "_Pragma(\"x\")"));
-        return true;
-      });
+  RunRecorded(code, {"-std=c++17"},
+              [&](clang::ASTContext& ctx, const TokenRecording& recording) {
+                const auto* loop = MacroStatements(ctx).loop;
+                if (loop == nullptr) return false;
+                ctx.getDiagnostics().setClient(&diags,
+                                               /*ShouldOwnClient=*/false);
+                EditSink edits(ctx, MirrorFiles(ctx, {}, {}), &recording);
+                edits.Describe("loop condition");
+                const clang::Expr* cond = loop->getCond();
+                EXPECT_FALSE(edits.ReplaceText(cond->getSourceRange(), "a"));
+                EXPECT_TRUE(edits.ReplaceText(cond->getSourceRange(), "b"));
+                // A narrower replacement inside already-dropped tokens is the
+                // same conflict.
+                const clang::Stmt* call = *cond->child_begin();
+                EXPECT_TRUE(edits.ReplaceText(call->getSourceRange(), "c"));
+                EXPECT_FALSE(edits.InsertTextBefore(
+                    loop->getBody()->getBeginLoc(), "_Pragma(\"x\")"));
+                return true;
+              });
   ASSERT_EQ(diags.errors.size(), 2u);
   for (const auto& error : diags.errors) {
     EXPECT_EQ(error,
@@ -234,7 +232,7 @@ void Task(Fifo& fifo) {
 )tapa";
   const bool ok = RunRecorded(
       code, {"-std=c++17"},
-      [](clang::ASTContext& ctx, const clang::syntax::TokenBuffer& tokens) {
+      [](clang::ASTContext& ctx, const TokenRecording& recording) {
         // A file location before and one after the invocation: the
         // enclosing function's own begin and end.
         const auto* task = ctx.getTranslationUnitDecl()
@@ -245,7 +243,7 @@ void Task(Fifo& fifo) {
         const clang::SourceLocation after = task->getEndLoc();
         const auto* loop = MacroStatements(ctx).loop;
         if (loop == nullptr) return false;
-        ExpansionSplice splice = SpliceOf(ctx, tokens, loop->getBeginLoc());
+        ExpansionSplice splice = SpliceOf(recording, loop->getBeginLoc());
         std::string why;
         if (splice.Apply(SpliceEdit::kBefore, before, "x", &why)) return false;
         if (splice.Apply(SpliceEdit::kAfter, after, "x", &why)) return false;
@@ -276,7 +274,7 @@ void Top(tapa::mmap<const float> a, tapa::mmap<float> c,
 )tapa";
   const bool ok = RunRecorded(
       code, {"-std=c++17"},
-      [](clang::ASTContext& ctx, const clang::syntax::TokenBuffer& tokens) {
+      [](clang::ASTContext& ctx, const TokenRecording& recording) {
         const auto* invoke = MacroStatements(ctx).member;
         if (invoke == nullptr) return false;
         const clang::SourceManager& sm = ctx.getSourceManager();
@@ -286,7 +284,7 @@ void Top(tapa::mmap<const float> a, tapa::mmap<float> c,
                 ctx.getLangOpts())
                 .str();
         if (spelled != "INVOKE_CONSUME(q, c, n)") return false;
-        ExpansionSplice splice = SpliceOf(ctx, tokens, invoke->getExprLoc());
+        ExpansionSplice splice = SpliceOf(recording, invoke->getExprLoc());
         std::string why;
         if (!splice.Apply(SpliceEdit::kBefore, invoke->getExprLoc(),
                           "/*rewritten*/", &why))
@@ -305,20 +303,19 @@ void Top(tapa::mmap<const float> a, tapa::mmap<float> c,
 TEST(ExpansionSplice, RenderIsIdenticalAcrossParsesOfOneHeader) {
   const auto render = [](const std::vector<std::string>& args) {
     std::string rendered;
-    RunRecorded(
-        std::string(kLoopMacros) + kFifoDecls +
-            R"tapa(
+    RunRecorded(std::string(kLoopMacros) + kFifoDecls +
+                    R"tapa(
 void Task(Fifo& fifo) {
   FOR_EACH(fifo) { fifo.read(); }
 }
 )tapa",
-        args,
-        [&](clang::ASTContext& ctx, const clang::syntax::TokenBuffer& tokens) {
-          const auto* loop = MacroStatements(ctx).loop;
-          if (loop == nullptr) return false;
-          rendered = SpliceOf(ctx, tokens, loop->getBeginLoc()).Render();
-          return true;
-        });
+                args,
+                [&](clang::ASTContext& ctx, const TokenRecording& recording) {
+                  const auto* loop = MacroStatements(ctx).loop;
+                  if (loop == nullptr) return false;
+                  rendered = SpliceOf(recording, loop->getBeginLoc()).Render();
+                  return true;
+                });
     return rendered;
   };
   EXPECT_EQ(render({"-std=c++17"}), kForEachExpansion);

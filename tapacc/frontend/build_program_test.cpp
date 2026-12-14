@@ -82,7 +82,7 @@ TEST(BuildProgram, RewriteRequiresTheIndexedDefinitionAndCalls) {
     CollectingDiagConsumer diags;
     const auto second = ParseProbe(after);
     second.ast->getDiagnostics().setClient(&diags, /*ShouldOwn=*/false);
-    builder.RewriteTreeTu(second.ast->getASTContext(), {}, nullptr, {}, {});
+    builder.RewriteTreeTu(second.ast->getASTContext(), {});
     ASSERT_EQ(diags.errors.size(), 1u) << before << after;
     EXPECT_NE(diags.errors.front().find(error), std::string::npos)
         << diags.errors.front();

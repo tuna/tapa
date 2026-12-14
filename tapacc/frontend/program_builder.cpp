@@ -977,19 +977,17 @@ void ProgramBuilder::FillAieTask(MergedTask& task,
   }
 }
 
-void ProgramBuilder::RewriteTreeTu(
-    clang::ASTContext& ctx, const std::vector<IncludeDirective>& log,
-    const clang::syntax::TokenBuffer* tokens,
-    const std::vector<clang::SourceRange>& skipped,
-    const std::vector<ExpansionPragma>& pragmas) {
+void ProgramBuilder::RewriteTreeTu(clang::ASTContext& ctx,
+                                   const std::vector<IncludeDirective>& log,
+                                   const TokenRecording* recording) {
   auto files = MirrorFiles(ctx, tree_writer_->main_files(), log);
   Program view(top_, helper_guards_);
   view.file_funcs = CollectSourceFunctions(
       ctx, FileIds(files), stream_closes_ ? &view.instantiated : nullptr);
   if (!BindTasks(view, ctx)) return;
 
-  EditSink edits(ctx, std::move(files), tokens, pragmas);
-  RewriteTreeFiles(view, flow_, edits, skipped);
+  EditSink edits(ctx, std::move(files), recording);
+  RewriteTreeFiles(view, flow_, edits);
 
   std::string error;
   if (!tree_writer_->AddTu(edits, log, &error)) {

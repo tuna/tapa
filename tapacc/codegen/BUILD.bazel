@@ -179,7 +179,6 @@ cc_library(
         "//tapacc/frontend:program_builder",
         "//tapacc/frontend:vendor_scan",
         CLANG_TOOLING,
-        "@tapa-llvm-project//clang:tooling_syntax",
     ],
 )
 
@@ -246,7 +245,6 @@ cc_test(
         "@googletest//:gtest",
         "@googletest//:gtest_main",
         CLANG_TOOLING,
-        "@tapa-llvm-project//clang:tooling_syntax",
     ],
 )
 

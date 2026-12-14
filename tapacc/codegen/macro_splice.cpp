@@ -13,30 +13,41 @@ namespace tapa::cc {
 
 // ── Recording ─────────────────────────────────────────────────────────────
 
+// Clang owns both hooks and may keep them beyond the recording.
+struct RecordedDirectives {
+  std::vector<clang::SourceRange> skipped;
+  std::vector<ExpansionPragma> pragmas;
+};
+
 namespace {
 
-// Notes every `_Pragma` a macro expansion carries, before any handler runs.
-class PragmaSites : public clang::PPCallbacks {
+class DirectiveRecorder : public clang::PPCallbacks {
  public:
-  explicit PragmaSites(std::shared_ptr<std::vector<ExpansionPragma>> out)
+  explicit DirectiveRecorder(std::shared_ptr<RecordedDirectives> out)
       : out_(std::move(out)) {}
 
+  void SourceRangeSkipped(clang::SourceRange range,
+                          clang::SourceLocation) override {
+    out_->skipped.push_back(range);
+  }
+
+  // A handler that claims a pragma leaves no tokens for a splice.
   void PragmaDirective(clang::SourceLocation loc,
                        clang::PragmaIntroducerKind kind) override {
     if (kind == clang::PIK__Pragma && loc.isMacroID()) {
-      out_->push_back(ExpansionPragma{loc, std::nullopt});
+      out_->pragmas.push_back({loc, std::nullopt});
     }
   }
 
  private:
-  std::shared_ptr<std::vector<ExpansionPragma>> out_;
+  std::shared_ptr<RecordedDirectives> out_;
 };
 
 // The handler of every pragma no other handler claims, the vendor's
-// (`HLS ...`) among them: reads its text for the site PragmaSites noted.
+// (`HLS ...`) among them: reads its text for the site DirectiveRecorder noted.
 class PragmaTexts : public clang::PragmaHandler {
  public:
-  explicit PragmaTexts(std::shared_ptr<std::vector<ExpansionPragma>> out)
+  explicit PragmaTexts(std::shared_ptr<RecordedDirectives> out)
       : PragmaHandler(""), out_(std::move(out)) {}
 
   void HandlePragma(clang::Preprocessor& pp, clang::PragmaIntroducer introducer,
@@ -48,31 +59,37 @@ class PragmaTexts : public clang::PragmaHandler {
       if (!text.empty() && token.hasLeadingSpace()) text += ' ';
       text += pp.getSpelling(token);
     }
-    if (!out_->empty() && out_->back().loc == introducer.Loc) {
-      out_->back().text = std::move(text);
-    }
+    auto& pragmas = out_->pragmas;
+    if (!pragmas.empty() && pragmas.back().loc == introducer.Loc)
+      pragmas.back().text = std::move(text);
   }
 
  private:
-  std::shared_ptr<std::vector<ExpansionPragma>> out_;
+  std::shared_ptr<RecordedDirectives> out_;
 };
 
 }  // namespace
 
 TokenRecorder::TokenRecorder(clang::Preprocessor& pp)
     : collector_(std::make_unique<clang::syntax::TokenCollector>(pp)),
-      pragmas_(std::make_shared<std::vector<ExpansionPragma>>()) {
-  pp.addPPCallbacks(std::make_unique<PragmaSites>(pragmas_));
-  pp.AddPragmaHandler(new PragmaTexts(pragmas_));
+      directives_(std::make_shared<RecordedDirectives>()) {
+  pp.addPPCallbacks(std::make_unique<DirectiveRecorder>(directives_));
+  pp.AddPragmaHandler(new PragmaTexts(directives_));
 }
 
-const clang::syntax::TokenBuffer& TokenRecorder::Consume() {
-  if (buffer_ == nullptr) {
-    buffer_ = std::make_unique<clang::syntax::TokenBuffer>(
-        std::move(*collector_).consume());
+const TokenRecording& TokenRecorder::Consume() {
+  if (!recording_) {
+    auto& input = recording_.emplace(TokenRecording{
+        std::move(*collector_).consume(), std::move(directives_->skipped), {}});
     collector_.reset();
+    const auto& sm = input.tokens.sourceManager();
+    for (auto& pragma : directives_->pragmas) {
+      const auto key = OutermostInvocation(sm, pragma.loc).getBegin();
+      input.pragmas.emplace(key, std::move(pragma));
+    }
+    directives_->pragmas.clear();
   }
-  return *buffer_;
+  return *recording_;
 }
 
 // ── The owning invocation ─────────────────────────────────────────────────
@@ -188,20 +205,10 @@ std::string ExpansionSplice::Render() const {
 
 // ── The TU's splices ──────────────────────────────────────────────────────
 
-MacroSplices::MacroSplices(const clang::syntax::TokenBuffer& tokens,
-                           const clang::SourceManager& sm,
-                           std::vector<ExpansionPragma> pragmas) {
-  Input input{tokens, sm, {}};
-  for (auto& pragma : pragmas) {
-    const auto key = OutermostInvocation(sm, pragma.loc).getBegin();
-    input.pragmas.emplace(key, std::move(pragma));
-  }
-  input_ = std::make_shared<const Input>(std::move(input));
-}
-
 ExpansionSplice* MacroSplices::SpliceFor(clang::SourceLocation loc,
                                          std::string* why) {
-  const auto& [tokens, sm, pragmas] = *input_;
+  const auto& tokens = input_.tokens;
+  const auto& sm = tokens.sourceManager();
   const auto invocation = OutermostInvocation(sm, loc);
   const clang::SourceLocation key = invocation.getBegin();
   const auto it = splices_.find(key);
@@ -212,7 +219,7 @@ ExpansionSplice* MacroSplices::SpliceFor(clang::SourceLocation loc,
     return nullptr;
   }
   for (const auto& [site, pragma] :
-       llvm::make_range(pragmas.equal_range(key))) {
+       llvm::make_range(input_.pragmas.equal_range(key))) {
     if (!pragma.text) {
       *why =
           "its expansion carries a _Pragma that a rendered expansion "

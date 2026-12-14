@@ -49,11 +49,8 @@ class BuilderAction : public clang::ASTFrontendAction {
     if (index_pass_ && vendor_scan_) AttachVendorScan(ci.getPreprocessor());
     ci.getPreprocessor().addPPCallbacks(std::make_unique<IncludeRecorder>(
         ci.getSourceManager(), &include_log_));
-    if (!index_pass_) {
+    if (!index_pass_)
       recorder_ = std::make_unique<TokenRecorder>(ci.getPreprocessor());
-      ci.getPreprocessor().addPPCallbacks(
-          std::make_unique<SkippedRangeRecorder>(&skipped_));
-    }
     return true;
   }
 
@@ -66,8 +63,7 @@ class BuilderAction : public clang::ASTFrontendAction {
         auto& builder = owner_.builder_;
         if (auto& recorder = owner_.recorder_) {
           // The complete token stream is available only after parsing.
-          builder.RewriteTreeTu(ctx, owner_.include_log_, &recorder->Consume(),
-                                owner_.skipped_, recorder->pragmas());
+          builder.RewriteTreeTu(ctx, owner_.include_log_, &recorder->Consume());
         } else {
           builder.IndexTu(ctx, owner_.include_log_,
                           owner_.vendor_scan_ ? ScanVendorCall : nullptr);
@@ -87,7 +83,6 @@ class BuilderAction : public clang::ASTFrontendAction {
   clang::DiagnosticConsumer* diags_;
   std::vector<IncludeDirective> include_log_;
   std::unique_ptr<TokenRecorder> recorder_;
-  std::vector<clang::SourceRange> skipped_;  // the rewrite pass only
 };
 
 }  // namespace tapa::cc

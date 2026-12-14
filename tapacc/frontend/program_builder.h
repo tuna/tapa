@@ -15,7 +15,6 @@
 
 #include "clang/AST/ASTContext.h"
 #include "clang/AST/Decl.h"
-#include "clang/Tooling/Syntax/Tokens.h"
 
 #include "build_program.h"
 #include "discover.h"
@@ -24,10 +23,10 @@
 
 namespace tapa::cc {
 
-struct ExpansionPragma;
 struct FunctionName;
 class FunctionNames;
 struct IncludeDirective;
+struct TokenRecording;
 class StreamCloses;
 class TreeWriter;
 
@@ -96,19 +95,11 @@ class ProgramBuilder {
   // the subtree of every AI Engine upper task on the AI Engine.
   bool MergeAndDiscover();
 
-  // Pass 2: apply one guarded rewrite across the mirror and absorb the TU
-  // while its SourceManager-bound include log is alive. `tokens` is the
-  // TU's recorded expanded-token stream (null when this run recorded none);
-  // rewrite edits anchored inside macro expansions compose into its
-  // invocation splices.
-  // `skipped` lists the ranges the preprocessor skipped in this TU, and
-  // `pragmas` the `_Pragma` operators its macro expansions carry, which a
-  // splice must keep.
+  // Pass 2. Apply one guarded rewrite while this TU's include log and
+  // optional recording of expanded tokens and directives are alive.
   void RewriteTreeTu(clang::ASTContext& ctx,
                      const std::vector<IncludeDirective>& log,
-                     const clang::syntax::TokenBuffer* tokens,
-                     const std::vector<clang::SourceRange>& skipped,
-                     const std::vector<ExpansionPragma>& pragmas);
+                     const TokenRecording* recording = nullptr);
 
   // The merged model of a task by graph name (the JSON `tasks` key), or
   // nullptr. Ports/instances/streams are filled once the owning TU has gone

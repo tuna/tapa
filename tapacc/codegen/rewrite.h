@@ -3,10 +3,8 @@
 
 #include <set>
 #include <string>
-#include <vector>
 
 #include "clang/AST/ASTContext.h"
-#include "clang/Basic/SourceLocation.h"
 #include "llvm/ADT/StringRef.h"
 
 #include "frontend/program.h"
@@ -22,8 +20,7 @@ class EditSink;
 // Strip TAPA attributes the preprocessor skips before any definition is
 // copied or replaced. Each skipped attribute takes no effect and gets a
 // remark, even when another compiler activates the branch.
-void RewriteTreeFiles(const Program& program, FlowTarget flow, EditSink& edits,
-                      const std::vector<clang::SourceRange>& skipped = {});
+void RewriteTreeFiles(const Program& program, FlowTarget flow, EditSink& edits);
 
 // Reports any lowered attribute text left in one final emitted file. The
 // same file renders in every TU that sights it, so the same leak reaches

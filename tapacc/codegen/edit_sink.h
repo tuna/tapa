@@ -85,8 +85,7 @@ using MirroredFiles = std::map<std::string, std::set<clang::FileID>>;
 class EditSink {
  public:
   EditSink(clang::ASTContext& ctx, MirroredFiles files,
-           const clang::syntax::TokenBuffer* tokens = nullptr,
-           std::vector<ExpansionPragma> pragmas = {});
+           const TokenRecording* recording = nullptr);
   // A backend variant shares the recording but has independent edits.
   // The final replacement supplies its line markers.
   EditSink(const EditSink& original, clang::FileID file);
@@ -97,6 +96,10 @@ class EditSink {
   TreeFileBuffer* BufferForLocation(clang::SourceLocation loc);
   const auto& buffers() const { return buffers_; }
   void FlushMacroSplices();
+  llvm::ArrayRef<clang::SourceRange> SkippedRanges() const {
+    if (splices_) return splices_->recording().skipped;
+    return {};
+  }
 
   void Describe(std::string construct) { construct_ = std::move(construct); }
   bool CanRewrite(clang::SourceRange range);

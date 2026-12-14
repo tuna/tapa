@@ -289,8 +289,8 @@ struct SkippedAttr {
   }
 };
 
-std::vector<SkippedAttr> StripSkippedAttrs(
-    const std::vector<clang::SourceRange>& skipped, EditSink& edits) {
+std::vector<SkippedAttr> StripSkippedAttrs(EditSink& edits) {
+  const auto skipped = edits.SkippedRanges();
   std::vector<SkippedAttr> attrs;
   auto& ctx = edits.getASTContext();
   const clang::SourceManager& sm = ctx.getSourceManager();
@@ -496,9 +496,9 @@ void RewriteHelper(const clang::FunctionDecl* func, const Backend& backend,
 
 }  // namespace
 
-void RewriteTreeFiles(const Program& program, FlowTarget flow, EditSink& edits,
-                      const std::vector<clang::SourceRange>& skipped) {
-  const auto attrs = StripSkippedAttrs(skipped, edits);
+void RewriteTreeFiles(const Program& program, FlowTarget flow,
+                      EditSink& edits) {
+  const auto attrs = StripSkippedAttrs(edits);
   auto& ctx = edits.getASTContext();
   const auto backend_for = [&](const TaskDecl& task) {
     return Backend(task, flow != FlowTarget::kXilinxHls &&

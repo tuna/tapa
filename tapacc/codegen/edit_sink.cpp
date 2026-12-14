@@ -201,10 +201,9 @@ std::optional<std::string> TreeFileBuffer::Render(std::string* error) const {
 }
 
 EditSink::EditSink(clang::ASTContext& ctx, MirroredFiles files,
-                   const clang::syntax::TokenBuffer* tokens,
-                   std::vector<ExpansionPragma> pragmas)
+                   const TokenRecording* recording)
     : ctx_(ctx), rewriter_(ctx.getSourceManager(), ctx.getLangOpts()) {
-  if (tokens) splices_.emplace(*tokens, getSourceMgr(), std::move(pragmas));
+  if (recording) splices_.emplace(*recording);
   for (auto& [path, ids] : files) {
     auto& buffer = buffers_.try_emplace(path, rewriter_, std::move(ids), path)
                        .first->second;
@@ -312,13 +311,14 @@ bool EditSink::ViaSplice(SpliceEdit edit, clang::SourceRange range,
 
 llvm::ArrayRef<clang::syntax::Token> EditSink::TokensAt(
     clang::SourceLocation loc, bool expanded) {
-  if (expanded && splices_) return splices_->tokens().expandedTokens();
+  if (expanded && splices_)
+    return splices_->recording().tokens.expandedTokens();
   if (loc.isMacroID()) {
     if (auto* splice = MacroSide(loc)) return splice->tokens();
     return {};
   }
   const auto file = getSourceMgr().getFileID(loc);
-  if (splices_) return splices_->tokens().spelledTokens(file);
+  if (splices_) return splices_->recording().tokens.spelledTokens(file);
   // A run without a preprocessor recording still edits file source.
   auto [it, inserted] = unrecorded_.try_emplace(file);
   if (inserted)
