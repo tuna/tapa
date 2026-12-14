@@ -40,6 +40,21 @@ enum class TapaKind {
   kExecutable,  // tapa::executable
 };
 
+// The five FIFOs of an async_mmap, in HLS interface order. The task
+// consumes read data and write acknowledgements and drives the other FIFOs.
+struct AsyncChannel {
+  const char* name;
+  TapaKind direction;
+  bool writes;
+};
+inline constexpr AsyncChannel kAsyncChannels[] = {
+    {"read_addr", TapaKind::kOStream, false},
+    {"read_data", TapaKind::kIStream, false},
+    {"write_addr", TapaKind::kOStream, true},
+    {"write_data", TapaKind::kOStream, true},
+    {"write_resp", TapaKind::kIStream, true},
+};
+
 // Classify a type, peeling lvalue-references and template-parameter
 // substitutions so `tapa::mmap<T>&` and a substituted `T` both reduce to the
 // underlying record.

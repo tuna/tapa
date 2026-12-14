@@ -123,7 +123,7 @@ class KernelVisitor : public CallVisitor<KernelVisitor> {
     if (!object || !method || !method->getDeclName().isIdentifier())
       return true;
     const auto kind = ClassifyTapaType(object->getType());
-    if (!IsStreamInterface(kind) && !IsStreamInstance(kind)) return true;
+    if (!IsStream(kind)) return true;
     const auto op = method->getName();
     if (const char* problem = AieStreamOpProblem(op, call->getNumArgs())) {
       ReportCustomDiag(ctx_, clang::DiagnosticsEngine::Error,
@@ -148,30 +148,26 @@ class KernelVisitor : public CallVisitor<KernelVisitor> {
     return true;
   }
 
-  bool VisitMemberExpr(clang::MemberExpr* member) {
+  // A recognized field consumes its direct reference to the port.
+  // Every other use can hand the full interface to a helper.
+  bool TraverseMemberExpr(clang::MemberExpr* member,
+                          DataRecursionQueue* queue = nullptr) {
     const auto* ref = llvm::dyn_cast<clang::DeclRefExpr>(
         member->getBase()->IgnoreParenImpCasts());
     if (auto* use = Memory(ref)) {
-      members_.insert(ref);
-      const auto name = member->getMemberDecl()->getNameAsString();
-      if (name == "read_addr" || name == "read_data") {
-        use->reads = true;
-      } else if (name == "write_addr" || name == "write_data") {
-        use->writes = true;
-      } else if (name == "write_resp") {
-        use->writes = use->responses = true;
-      } else {
-        *use = {true, true, true};
+      const auto* id = member->getMemberDecl()->getIdentifier();
+      for (const auto& [name, direction, writes] : kAsyncChannels) {
+        if (!id || id->getName() != name) continue;
+        (writes ? use->writes : use->reads) = true;
+        if (writes && IsInputStream(direction)) use->responses = true;
+        return true;
       }
     }
-    return true;
+    return CallVisitor<KernelVisitor>::TraverseMemberExpr(member, queue);
   }
 
   bool VisitDeclRefExpr(clang::DeclRefExpr* ref) {
-    // RecursiveASTVisitor visits a member before its base. Any remaining
-    // reference can hand the complete interface to another function.
-    if (auto* use = Memory(ref); use && !members_.count(ref))
-      *use = {true, true, true};
+    if (auto* use = Memory(ref)) *use = {true, true, true};
     return true;
   }
 
@@ -188,7 +184,6 @@ class KernelVisitor : public CallVisitor<KernelVisitor> {
   const TaskModel& task_;
   const clang::ASTContext& ctx_;
   std::set<const clang::Decl*> visited_;
-  std::set<const clang::DeclRefExpr*> members_;
 };
 
 }  // namespace

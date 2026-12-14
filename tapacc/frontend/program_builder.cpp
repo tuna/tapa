@@ -90,23 +90,19 @@ std::string MoverName(const std::string& task, const std::string& port,
 // Engine task's async_mmap port `memory`: a write request and its data share
 // the request channel.
 std::vector<Port> MoverPorts(const Port& memory, bool writes, bool responses) {
-  std::vector<Port> ports{
-      {"mem", TapaKind::kAsyncMmap, memory.ctype, memory.width}};
   // Both the write header and a data element occupy whole transfers.
-  const Port request{"requests", TapaKind::kIStream, "tapa::burst", 128};
-  if (writes) {
-    if (memory.width > request.width) {
-      ports.push_back(request);
-    } else {
-      ports.push_back(
-          {"requests", TapaKind::kIStream, memory.ElementType(), memory.width});
-    }
-    if (responses)
-      ports.push_back({"responses", TapaKind::kOStream, "uint32_t", 32});
-  } else {
-    ports.push_back(request);
+  constexpr uint64_t kBurstBits = 128;
+  const bool burst = !writes || memory.width > kBurstBits;
+  std::vector<Port> ports{
+      {"mem", TapaKind::kAsyncMmap, memory.ctype, memory.width},
+      {"requests", TapaKind::kIStream,
+       burst ? "tapa::burst" : memory.ElementType(),
+       burst ? kBurstBits : memory.width}};
+  if (!writes) {
     ports.push_back(
         {"data", TapaKind::kOStream, memory.ElementType(), memory.width});
+  } else if (responses) {
+    ports.push_back({"responses", TapaKind::kOStream, "uint32_t", 32});
   }
   return ports;
 }

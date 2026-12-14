@@ -180,6 +180,9 @@ only where the selected invoker is defined. The rewrite pass checks
 the selected calls in every visible definition and uses that same list
 to bind instances in the owning translation unit. The retained graph
 owns the generated AI Engine movers and holds no AST pointers.
+A shared table of the five `async_mmap` channels drives both HLS FIFO
+emission and the selection of read, write and response paths for
+AI Engine movers.
 
 Each translation unit rewrites one buffer per mirrored source path.
 Repeated inclusions can contribute disjoint edits. Overlapping edits

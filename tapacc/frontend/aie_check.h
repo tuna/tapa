@@ -12,11 +12,7 @@
 
 namespace tapa::cc {
 
-// The directions a body uses of its async_mmap parameter: reads when it
-// names `read_addr` or `read_data`, writes when it names `write_addr`,
-// `write_data` or `write_resp`, and responses when it names `write_resp`;
-// all of them when it hands the parameter on whole (to a helper, say),
-// since the members are then out of sight.
+// A reference to the whole interface may use every channel in a helper.
 struct MemoryUse {
   bool reads = false;
   bool writes = false;

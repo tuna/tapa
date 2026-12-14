@@ -43,32 +43,44 @@ void EmitControl(const std::string& name, Lvl level, CodeSink& out) {
   }
 }
 
-// HLS interface pragmas for the FIFO(s) of the stream port `name`: one, or
-// `channels` of an istreams/ostreams port.
-void EmitLowerStream(const std::string& name, TapaKind kind, uint32_t channels,
-                     CodeSink& out) {
-  out.Pragma({"HLS disaggregate variable =", name});
+void EmitFifo(const std::string& fifo, CodeSink& out,
+              const char* packing = "bit") {
+  out.Pragma({"HLS interface ap_fifo port =", fifo});
+  out.Pragma({"HLS aggregate variable =", fifo, packing});
+}
 
-  const bool is_array = IsStreamArrayPort(kind);
-  if (is_array) {
-    out.Pragma({"HLS array_partition variable =", name, "complete"});
+void TouchStream(const std::string& name, TapaKind kind, CodeSink& out) {
+  const bool input = IsInputStream(kind);
+  out.Line("void(" + FifoVar(name) + (input ? ".empty());" : ".full());"));
+  if (input) out.Line("void(" + PeekVar(name) + ".empty());");
+}
+
+// Emit all data FIFOs, then the two peek FIFOs, then the accesses that
+// keep the ports live. Preserve the generated pragma spacing.
+void EmitLowerAsyncMmap(const std::string& name, CodeSink& out) {
+  for (const auto& channel : kAsyncChannels)
+    EmitFifo(FifoVar(name + "." + channel.name), out, " bit");
+  for (const auto& channel : kAsyncChannels) {
+    if (!IsInputStream(channel.direction)) continue;
+    const auto tag = std::string(".") + channel.name;
+    out.Pragma({"HLS disaggregate variable =", name, tag});
+    EmitFifo(PeekVar(name + tag), out);
   }
+  for (const auto& channel : kAsyncChannels)
+    TouchStream(name + "." + channel.name, channel.direction, out);
+}
 
-  const bool is_input = IsInputStream(kind);
-  for (uint32_t i = 0; i < channels; ++i) {
-    const std::string n = is_array ? ArrayNameAt(name, i) : name;
-    const std::string fifo = FifoVar(n);
-    out.Pragma({"HLS interface ap_fifo port =", fifo});
-    out.Pragma({"HLS aggregate variable =", fifo, "bit"});
-    if (is_input) {
-      const std::string peek = PeekVar(n);
-      out.Pragma({"HLS interface ap_fifo port =", peek});
-      out.Pragma({"HLS aggregate variable =", peek, "bit"});
-      out.Line("void(" + n + "._.empty());");
-      out.Line("void(" + n + "._peek.empty());");
-    } else {
-      out.Line("void(" + n + "._.full());");
-    }
+void EmitStreamFifos(const Port& port, CodeSink& out) {
+  out.Pragma({"HLS disaggregate variable =", port.name});
+  if (IsAsyncMmap(port.kind)) return EmitLowerAsyncMmap(port.name, out);
+  const bool array = IsStreamArrayPort(port.kind);
+  if (array)
+    out.Pragma({"HLS array_partition variable =", port.name, "complete"});
+  for (uint32_t i = 0; i < port.channels; ++i) {
+    const auto name = array ? ArrayNameAt(port.name, i) : port.name;
+    EmitFifo(FifoVar(name), out);
+    if (IsInputStream(port.kind)) EmitFifo(PeekVar(name), out);
+    TouchStream(name, port.kind, out);
   }
 }
 
@@ -85,30 +97,6 @@ void EmitLowerFrames(const std::string& name, CodeSink& out) {
   out.Line("void(" + name + "._release.full());");
 }
 
-// The five FIFOs of the async_mmap port `name`.
-void EmitLowerAsyncMmap(const std::string& name, CodeSink& out) {
-  out.Pragma({"HLS disaggregate variable =", name});
-  for (const char* tag : {".read_addr", ".read_data", ".write_addr",
-                          ".write_data", ".write_resp"}) {
-    const std::string fifo = FifoVar(name + tag);
-    out.Pragma({"HLS interface ap_fifo port =", fifo});
-    out.Pragma({"HLS aggregate variable =", fifo, " bit"});
-  }
-  for (const char* tag : {".read_data", ".write_resp"}) {
-    out.Pragma({"HLS disaggregate variable =", name, tag});
-    const std::string peek = PeekVar(name + tag);
-    out.Pragma({"HLS interface ap_fifo port =", peek});
-    out.Pragma({"HLS aggregate variable =", peek, "bit"});
-  }
-  out.Line("void(" + name + ".read_addr._.full());");
-  out.Line("void(" + name + ".read_data._.empty());");
-  out.Line("void(" + name + ".read_data._peek.empty());");
-  out.Line("void(" + name + ".write_addr._.full());");
-  out.Line("void(" + name + ".write_data._.full());");
-  out.Line("void(" + name + ".write_resp._.empty());");
-  out.Line("void(" + name + ".write_resp._peek.empty());");
-}
-
 void EmitStreamPort(const PortContext& p, Lvl lvl, CodeSink& out) {
   const auto& port = p.formal;
   if (lvl == Lvl::kTop && port.ring) {
@@ -123,7 +111,7 @@ void EmitStreamPort(const PortContext& p, Lvl lvl, CodeSink& out) {
   } else if (IsFramesPort(port.kind)) {
     EmitLowerFrames(port.name, out);
   } else {
-    EmitLowerStream(port.name, port.kind, port.channels, out);
+    EmitStreamFifos(port, out);
     if (lvl == Lvl::kMiddle)
       EmitDummyStreamRW(p.param, port, out, /*qdma=*/false);
   }
@@ -145,7 +133,7 @@ void XilinxBackend::EmitPortPreamble(const PortContext& p,
         !IsMmapArray(port.kind) && p.param->getType().isConstQualified();
     for (const auto& name : names) EmitDummyRead(name, out, is_const);
   } else if (IsAsyncMmap(port.kind)) {
-    EmitLowerAsyncMmap(port.name, out);
+    EmitStreamFifos(port, out);
   } else if (IsMmapArray(port.kind)) {
     out.Line(std::string("#error ") + TapaTypeName(port.kind) +
              " not supported for lower level tasks");
@@ -162,11 +150,7 @@ std::string XilinxBackend::GenerateMover(const Mover& mover) const {
     params.push_back(std::string("tapa::") + TapaTypeName(port.kind) + "<" +
                      port.ElementType() + ">& " + port.name);
     args.push_back(port.name);
-    if (IsAsyncMmap(port.kind)) {
-      EmitLowerAsyncMmap(port.name, sink);
-    } else {
-      EmitLowerStream(port.name, port.kind, 1, sink);
-    }
+    EmitStreamFifos(port, sink);
   }
   return sink.Wrapper(mover.task.name, params,
                       mover.writes ? "tapa::internal::serve_writes"
