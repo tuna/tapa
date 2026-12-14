@@ -46,7 +46,7 @@ pub mod platform;
 pub mod runtime;
 pub mod tools;
 mod util;
-pub use util::{is_zip_staging_dir, open_archive, publish_zip};
+pub use util::{copy_tree, is_zip_staging_dir, open_archive, publish_zip};
 
 pub use runtime::value::ToolValue;
 

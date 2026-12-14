@@ -11,13 +11,15 @@
 //! [`super::apply_pack_overlays`], shared with the other pack flows.
 
 use camino::Utf8PathBuf;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use tapa_ir::{AiePartition, ClockPeriod, Design, Graph, WorkState};
+use tapa_rtl::VerilogModule;
 // Share the M-AXI suffix vocabulary with the other protocol readers.
 use tapa_protocol::{axi_subport_from_suffix, m_axi_suffixes, M_AXI_PREFIX};
 use tapa_xilinx::{
     normalize_hls_report_text, pack_ip, pack_xo as xilinx_pack_xo, DeviceInfo, KernelXmlArgs,
-    PackageXoInputs, PackagedIp, ToolRunner,
+    KernelXmlPort, PackageXoInputs, PackagedIp, PortCategory, ToolRunner,
 };
 
 use crate::context::CliContext;
@@ -134,7 +136,8 @@ pub fn package_prepared_slash_zip(
     let ip_dir = staging.path().join("impl/ip");
     let (_, projected) = crate::aie::split(&state)?;
     let design = projected.as_ref().unwrap_or(&state.graph);
-    let inputs = prepare_package_inputs(&state.flow, design, rtl_dir, &ip_dir, None)?;
+    let (inputs, _staged_rtl) =
+        prepare_package_inputs(&state.flow, design, rtl_dir, &ip_dir, None)?;
     let packaged = pack_ip(runner, &inputs)?;
     write_slash_zip(zip_path, &packaged, report_work_dir, state)?;
     Ok(crate::util::utf8(zip_path))
@@ -173,13 +176,13 @@ fn prepare_package_inputs(
     rtl_dir: &Path,
     output_path: &Path,
     report_work_dir: Option<&Path>,
-) -> Result<PackageXoInputs> {
+) -> Result<(PackageXoInputs, Option<tempfile::TempDir>)> {
     let top_task = resolve_top_task(design)?;
     let state_root = report_work_dir
         .or_else(|| rtl_dir.parent())
         .unwrap_or(rtl_dir);
     let device = resolve_device_settings(state_root, flow)?;
-    let top_m_axi_bases = top_rtl_m_axi_bases(rtl_dir, &design.top)?;
+    let (module, top_m_axi_bases) = top_rtl_m_axi_bases(rtl_dir, &design.top)?;
     let mut kernel_ports = build_kernel_xml_ports(&top_task.ports, &top_m_axi_bases);
     let rings = design.rings();
     if !rings.is_empty() {
@@ -201,8 +204,10 @@ fn prepare_package_inputs(
         .map(collect_hls_report_paths)
         .transpose()?
         .unwrap_or_default();
-    Ok(PackageXoInputs::builder()
-        .hdl_dir(crate::util::utf8(rtl_dir))
+    let staged = stage_master_aliases(rtl_dir, &design.top, module, &mut kernel_ports)?;
+    let hdl_dir = staged.as_ref().map_or(rtl_dir, tempfile::TempDir::path);
+    let inputs = PackageXoInputs::builder()
+        .hdl_dir(crate::util::utf8(hdl_dir))
         .device_info(device)
         .m_axi_params(m_axi_param_block(&kernel_ports))
         .kernel_xml(KernelXmlArgs {
@@ -211,7 +216,103 @@ fn prepare_package_inputs(
         })
         .kernel_out_path(crate::util::utf8(output_path))
         .report_paths(report_paths)
-        .build())
+        .build();
+    Ok((inputs, staged))
+}
+
+// Vivado folds the case of physical master names during IP inference.
+// Give each distinct memory its own master in the packaging copy only.
+// Kernel argument names, IDs, register addresses and source RTL stay put.
+fn stage_master_aliases(
+    rtl_dir: &Path,
+    top: &str,
+    mut module: VerilogModule,
+    ports: &mut [KernelXmlPort],
+) -> Result<Option<tempfile::TempDir>> {
+    use tapa_rtl::{
+        builder::Expr,
+        mutation::MutableModule,
+        port::Direction,
+        signal::{Signal, SignalKind},
+    };
+    let mut first = BTreeMap::new();
+    let mut taken = None;
+    let mut aliases = BTreeMap::new();
+    for port in ports
+        .iter_mut()
+        .filter(|p| p.category == PortCategory::MAxi)
+    {
+        let name = port.name.as_str();
+        if *first.entry(name.to_ascii_lowercase()).or_insert(name) == name {
+            continue;
+        }
+        // Reserve even later masters and any matching internal wires.
+        // Repeated references to one shared bus keep the same spelling.
+        let used: &mut BTreeSet<_> = taken.get_or_insert_with(|| {
+            module
+                .declared_names()
+                .filter_map(|s| {
+                    s.rsplit_once('_')
+                        .map(|(base, _)| base.to_ascii_lowercase())
+                })
+                .collect()
+        });
+        let alias = aliases.entry(name).or_insert_with(|| {
+            let mut alias = format!("{name}_tapa");
+            while !used.insert(format!("{M_AXI_PREFIX}{alias}").to_ascii_lowercase()) {
+                alias.push_str("_tapa");
+            }
+            alias
+        });
+        port.port.clone_from(alias);
+    }
+    if aliases.is_empty() {
+        return Ok(None);
+    }
+    let existing: BTreeSet<_> = module.signals.iter().map(|s| s.name.as_str()).collect();
+    let mut wires = Vec::new();
+    let mut drivers = Vec::new();
+    for pin in &mut module.ports {
+        let Some((base, suffix)) = pin
+            .name
+            .strip_prefix(M_AXI_PREFIX)
+            .and_then(|s| s.rsplit_once('_'))
+        else {
+            continue;
+        };
+        let Some(alias) = aliases.get(base) else {
+            continue;
+        };
+        let physical = format!("{M_AXI_PREFIX}{alias}_{suffix}");
+        let logical = std::mem::replace(&mut pin.name, physical.clone());
+        if !existing.contains(logical.as_str()) {
+            wires.push(Signal::new(&logical, SignalKind::Wire, pin.width.clone()));
+        }
+        drivers.push(match pin.direction {
+            Direction::Input => (logical, physical),
+            Direction::Output => (physical, logical),
+            Direction::Inout => {
+                return Err(CliError::Codegen(format!(
+                    "bidirectional M-AXI pin `{logical}` has no master direction"
+                )))
+            }
+        });
+    }
+    module.signals.extend(wires);
+    let mut module = MutableModule::from_parsed(module);
+    for (dst, src) in drivers {
+        module.drive(dst, Expr::ident(src));
+    }
+    let rtl = module
+        .emit()
+        .map_err(|e| CliError::Codegen(e.to_string()))?;
+    let staged = tempfile::tempdir()?;
+    tapa_xilinx::copy_tree(
+        &crate::util::utf8(rtl_dir),
+        &crate::util::utf8(staged.path()),
+    )?;
+    crate::state::json::write_bytes_atomic(staged.path(), format!("{top}.v"), rtl.as_bytes())?;
+    Ok(Some(staged))
 }
 
 fn write_slash_zip(
@@ -263,7 +364,7 @@ fn resolve_device_settings(work_dir: &Path, flow: &FlowSettings) -> Result<Devic
 fn top_rtl_m_axi_bases(
     hdl_dir: &Path,
     top_name: &str,
-) -> Result<std::collections::BTreeMap<String, Option<u32>>> {
+) -> Result<(VerilogModule, BTreeMap<String, Option<u32>>)> {
     let rtl_path = hdl_dir.join(format!("{top_name}.v"));
     let source = std::fs::read_to_string(&rtl_path).map_err(|e| {
         CliError::Codegen(format!(
@@ -271,13 +372,13 @@ fn top_rtl_m_axi_bases(
             rtl_path.display(),
         ))
     })?;
-    let module = tapa_rtl::VerilogModule::parse(&source).map_err(|e| {
+    let module = VerilogModule::parse(&source).map_err(|e| {
         CliError::Codegen(format!(
             "cannot parse top RTL `{}` for kernel.xml port projection: {e}",
             rtl_path.display(),
         ))
     })?;
-    let mut out = std::collections::BTreeMap::new();
+    let mut out = BTreeMap::new();
     for port in &module.ports {
         let Some(rest) = port.name.strip_prefix(M_AXI_PREFIX) else {
             continue;
@@ -307,7 +408,7 @@ fn top_rtl_m_axi_bases(
             ))
         })?;
     }
-    Ok(out)
+    Ok((module, out))
 }
 
 /// Collect HLS reports for the `.xo` under `report/`: the work-dir-level
@@ -431,7 +532,7 @@ impl VitisPackage<'_> {
         reports: bool,
     ) -> Result<Utf8PathBuf> {
         use tapa_xilinx::tools::aie::pl_control;
-        let inputs = prepare_package_inputs(
+        let (inputs, _staged_rtl) = prepare_package_inputs(
             &self.state.flow,
             self.design,
             rtl_dir,
@@ -692,18 +793,33 @@ mod tests {
     /// A base whose only surviving port carries the optional REGION
     /// attribute must still be recognized through the shared vocabulary.
     #[test]
-    fn m_axi_base_projection_recognizes_region_suffixes() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        fs_err::write(
-            dir.path().join("Top.v"),
-            "module Top(input [3:0] m_axi_a_ARREGION, output [3:0] m_axi_b_AWREGION); endmodule",
-        )
-        .expect("write rtl");
-        let bases = top_rtl_m_axi_bases(dir.path(), "Top").expect("project bases");
-        assert_eq!(
-            bases.into_keys().collect::<Vec<_>>(),
-            vec!["a".to_owned(), "b".to_owned()]
-        );
+    fn case_distinct_masters_keep_argument_names_and_pin_directions() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("Top.v");
+        let rtl = "module Top(input [3:0] m_axi_a_ARREGION,
+                      input [31:0] m_axi_A_RDATA, output [3:0] m_axi_A_AWREGION,
+                      output m_axi_A_tapa_ARVALID);
+                      assign m_axi_A_AWREGION = m_axi_A_RDATA[3:0]; endmodule";
+        fs_err::write(&path, rtl).unwrap();
+        let (module, bases) = top_rtl_m_axi_bases(dir.path(), "Top").unwrap();
+        let args = ["a", "A", "A_tapa"].map(|name| {
+            serde_json::from_value(serde_json::json!(
+                {"name":name,"cat":"mmap","type":"int*","width":32}
+            ))
+            .unwrap()
+        });
+        let mut ports = build_kernel_xml_ports(&args, &bases);
+        let staged = stage_master_aliases(dir.path(), "Top", module, &mut ports)
+            .unwrap()
+            .unwrap();
+        assert_eq!(bases.into_keys().collect::<Vec<_>>(), ["A", "A_tapa", "a"]);
+        assert_eq!(ports[1].name, "A");
+        assert_eq!(ports[1].port, "A_tapa_tapa");
+        assert_eq!(fs_err::read_to_string(path).unwrap(), rtl);
+        let src = fs_err::read_to_string(staged.path().join("Top.v")).unwrap();
+        assert!(src.contains("assign m_axi_A_RDATA = m_axi_A_tapa_tapa_RDATA;"));
+        assert!(src.contains("assign m_axi_A_tapa_tapa_AWREGION = m_axi_A_AWREGION;"));
+        assert!(src.contains("assign m_axi_A_AWREGION = m_axi_A_RDATA[3:0];"));
     }
 
     #[test]
@@ -715,7 +831,7 @@ mod tests {
             input [2*64-1:0] m_axi_b_RDATA, output [127:0] m_axi_b_WDATA, \
             input [2*64-1:0] m_axi_c_RDATA); endmodule";
         fs_err::write(&path, source).unwrap();
-        let bases = top_rtl_m_axi_bases(dir.path(), "Top").unwrap();
+        let (_, bases) = top_rtl_m_axi_bases(dir.path(), "Top").unwrap();
         assert_eq!(bases["a"], Some(128));
         assert_eq!(bases["b"], Some(128));
         assert_eq!(bases["c"], None);

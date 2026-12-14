@@ -282,6 +282,12 @@ backend supplies its memory transfers and register access.
 so archive schema changes are checked by Rust types across the two Cargo
 workspaces. It does not depend on compiler engines or the CLI.
 
+Vivado infers IP interfaces without regard to case. When two distinct
+M-AXI masters differ only in case, the packer gives the later one a
+`_tapa` suffix, repeating it until the name is free. Only the packaging
+copy of the top RTL and the XML port binding use the new name. Argument
+names, IDs, offsets and the synthesis tree stay unchanged.
+
 The XML reader shared by fast cosimulation and XRT orders kernel arguments
 by numeric ID. IDs may have gaps. Two arguments with the same ID would
 share one host binding, so the reader rejects the package. Fast cosimulation
