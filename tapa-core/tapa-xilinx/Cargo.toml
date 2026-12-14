@@ -6,7 +6,6 @@ edition = "2021"
 [dependencies]
 hex = { workspace = true }
 duct = { workspace = true }
-backon = { workspace = true }
 camino = { workspace = true }
 log = { workspace = true }
 directories = { workspace = true }

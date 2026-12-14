@@ -6,7 +6,6 @@
 use std::time::Duration;
 
 use crate::ToolValue;
-use backon::{BlockingRetryable, ExponentialBuilder};
 use camino::Utf8PathBuf;
 use tapa_ir::ClockPeriod;
 use typed_builder::TypedBuilder;
@@ -169,11 +168,6 @@ pub(crate) fn build_hls_tcl(job: &HlsJob) -> Result<String> {
     .map_err(|e| XilinxError::Template(e.to_string()))
 }
 
-enum RetryError {
-    Transient,
-    Fatal(XilinxError),
-}
-
 /// Run a single Vitis HLS invocation inside `stage_dir`. The runner
 /// executes with cwd set to `stage_dir`; after the tool exits, the
 /// `project/<solution>/syn/` subtree lives at
@@ -276,53 +270,37 @@ fn has_verilog(dir: &camino::Utf8Path) -> std::io::Result<bool> {
     Ok(found)
 }
 
-/// Bounded retry wrapper keyed on the production transient-failure
-/// predicate. Retries back off exponentially; `sleep` receives each backoff
-/// delay — production passes [`std::thread::sleep`], tests a recorder, so
-/// unit tests drive the budget to exhaustion without waiting out the real
-/// schedule.
+/// Retry only a transient tool exit. Runner, workspace and harvest
+/// errors are final. Drop each temporary project before backing off.
 fn run_hls_with_retry_impl(
     runner: &dyn ToolRunner,
     job: &HlsJob,
     max_attempts: u32,
     stage: Option<&camino::Utf8Path>,
-    sleep: impl Fn(Duration) + 'static,
+    mut sleep: impl FnMut(Duration),
 ) -> Result<HlsOutput> {
-    let max_attempts = max_attempts.max(1);
-    let backoff = ExponentialBuilder::default()
-        .with_min_delay(Duration::from_millis(500))
-        .with_max_delay(Duration::from_secs(30))
-        .with_max_times(max_attempts.saturating_sub(1) as usize);
-
-    let result = (|| -> std::result::Result<HlsOutput, RetryError> {
-        // Keep the temporary directory alive through both synthesis and harvest.
+    let attempts = max_attempts.max(1);
+    let mut delay = Duration::from_millis(500);
+    for retry in 0..attempts {
+        if retry != 0 {
+            sleep(delay);
+            delay = (delay * 2).min(Duration::from_secs(30));
+        }
         let (stage_path, _guard) = if let Some(path) = stage {
             (path.to_path_buf(), None)
         } else {
-            let dir = tempfile::tempdir().map_err(|e| RetryError::Fatal(XilinxError::Io(e)))?;
+            let dir = tempfile::tempdir()?;
             (crate::util::utf8(dir.path()), Some(dir))
         };
-        let out = run_hls_attempt(runner, job, &stage_path).map_err(RetryError::Fatal)?;
+        let out = run_hls_attempt(runner, job, &stage_path)?;
         if out.exit_code == 0 {
-            return harvest_and_stage(job, &stage_path, out).map_err(RetryError::Fatal);
+            return harvest_and_stage(job, &stage_path, out);
         }
         if !is_transient_hls_output(&out.stdout) {
-            return Err(RetryError::Fatal(super::tool_failure("vitis_hls", out)));
+            return Err(super::tool_failure("vitis_hls", out));
         }
-        Err(RetryError::Transient)
-    })
-    .retry(backoff)
-    .when(|err| matches!(err, RetryError::Transient))
-    .sleep(sleep)
-    .call();
-
-    match result {
-        Ok(output) => Ok(output),
-        Err(RetryError::Fatal(e)) => Err(e),
-        Err(RetryError::Transient) => Err(XilinxError::HlsRetryExhausted {
-            attempts: max_attempts,
-        }),
     }
+    Err(XilinxError::HlsRetryExhausted { attempts })
 }
 
 /// Run Vitis HLS with bounded retries. Each attempt gets a fresh temporary
@@ -752,11 +730,11 @@ mod tests {
     /// recording sleeper keeps unit tests off the real schedule while
     /// pinning the delays to the configured exponential budget.
     #[test]
-    fn retry_budget_exhausted_with_zero_delay() {
+    fn retry_delays_double_until_the_cap() {
         let tmp = tempfile::tempdir().unwrap();
         let job = fixture_job(&Utf8PathBuf::from_path_buf(tmp.path().to_path_buf()).unwrap());
         let runner = MockToolRunner::new();
-        for _ in 0..5 {
+        for _ in 0..9 {
             runner.push_ok(
                 "vitis_hls",
                 ToolOutput {
@@ -766,24 +744,16 @@ mod tests {
                 },
             );
         }
-        let sleeps = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
-        let recorded = std::rc::Rc::clone(&sleeps);
-        let err = run_hls_with_retry_impl(&runner, &job, 5, None, move |dur| {
-            recorded.borrow_mut().push(dur);
+        let mut sleeps = Vec::new();
+        let err = run_hls_with_retry_impl(&runner, &job, 9, None, |delay| {
+            sleeps.push(delay.as_millis());
         })
         .unwrap_err();
         assert!(matches!(
             err,
-            XilinxError::HlsRetryExhausted { attempts: 5 }
+            XilinxError::HlsRetryExhausted { attempts: 9 }
         ));
-        let sleeps = sleeps.borrow();
-        assert_eq!(sleeps.len(), 4, "one backoff delay per retry: {sleeps:?}");
-        assert!(
-            sleeps
-                .iter()
-                .all(|&d| (Duration::from_millis(500)..=Duration::from_secs(30)).contains(&d)),
-            "delays stay within the configured backoff budget: {sleeps:?}"
-        );
+        assert_eq!(sleeps, [500, 1000, 2000, 4000, 8000, 16000, 30000, 30000]);
     }
 
     // Vitis passes -cflags as a Tcl string, including literal quotes and spaces.

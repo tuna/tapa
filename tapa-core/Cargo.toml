@@ -90,7 +90,6 @@ unsafe_op_in_unsafe_fn = "deny"
 
 [workspace.dependencies]
 anstyle = "1"
-backon = "1"
 camino = { version = "1", features = ["serde1"] }
 clap = { version = "4", features = ["derive", "env", "wrap_help"] }
 directories = "6"
