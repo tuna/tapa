@@ -71,21 +71,28 @@ impl CosimRing {
     /// The rings of `spec`, each at its memory argument, with its registers
     /// at the offsets the control slave gives them.
     pub(super) fn of(spec: &KernelSpec) -> Result<Vec<Self>> {
+        let registers = frt_cosim::metadata::ring_args(&spec.args);
         spec.rings
             .iter()
             .map(|(id, ring)| {
                 let arg = crate::device::argument(&spec.args, *id)
                     .ok_or_else(|| missing(&ring.port, "argument"))?;
-                let [host, kernel, _shape] = tapa_ir::ring_registers(&ring.port);
+                let [host, kernel, _] = tapa_ir::ring_registers(&ring.port);
+                let (host, kernel) = registers
+                    .get(id)
+                    .map_or((&host.name, &kernel.name), |[host, kernel, _]| {
+                        (&host.name, &kernel.name)
+                    });
                 let offset = |name: &str| {
                     spec.scalar_register_map
-                        .get(&name.to_lowercase())
+                        .get(name)
+                        .or_else(|| spec.scalar_register_map.get(&name.to_lowercase()))
                         .copied()
                         .ok_or_else(|| missing(name, "control register"))
                 };
                 Ok(Self {
                     name: arg.name.clone(),
-                    layout: RingLayout::new(arg, ring, offset(&host.name)?, offset(&kernel.name)?)?,
+                    layout: RingLayout::new(arg, ring, offset(host)?, offset(kernel)?)?,
                     path: None,
                 })
             })

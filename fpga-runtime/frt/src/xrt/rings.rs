@@ -16,7 +16,7 @@
 use std::ffi::c_int;
 use std::sync::Arc;
 
-use frt_cosim::metadata::{args_by_name, ArgKind, ArgSpec};
+use frt_cosim::metadata::ArgSpec;
 
 use super::api::{
     check, Api, Handle, Owned, RUN_ABORT, RUN_COMPLETED, RUN_ERROR, RUN_NORESPONSE, RUN_SKCRASHED,
@@ -97,27 +97,6 @@ impl RingAccess for Access {
 }
 
 pub(super) type XrtRing = Ring<Access>;
-
-/// The rings among `args`: each memory argument with every register of
-/// `tapa_ir::ring_registers` beside it. Their registers are no argument
-/// the host program sets.
-pub(super) fn ring_args(args: &[ArgSpec]) -> Vec<(&ArgSpec, [&ArgSpec; 3])> {
-    let by_name = args_by_name(
-        args.iter()
-            .filter(|arg| matches!(arg.kind, ArgKind::Scalar { .. })),
-    );
-    args.iter()
-        .filter(|arg| matches!(arg.kind, ArgKind::Mmap { .. }))
-        .filter_map(|arg| {
-            let registers = tapa_ir::ring_registers(&arg.name)
-                .map(|register| by_name.get(register.name.as_str()).copied());
-            let [Some(host), Some(kernel), Some(shape)] = registers else {
-                return None;
-            };
-            Some((arg, [host, kernel, shape]))
-        })
-        .collect()
-}
 
 impl XrtRing {
     /// Opens the ring of `arg` on `kernel`: a buffer in the argument's bank,
@@ -261,6 +240,7 @@ pub(super) fn run_status(
 mod tests {
     use super::*;
     use crate::xrt::fake::{Fake, API};
+    use frt_cosim::metadata::ArgKind;
     use frt_shm::SharedMemoryQueue;
 
     #[test]

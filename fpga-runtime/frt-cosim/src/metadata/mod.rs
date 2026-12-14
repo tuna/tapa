@@ -8,6 +8,7 @@ use std::collections::HashMap;
 use std::io::Read;
 use std::ops::RangeInclusive;
 use std::path::{Path, PathBuf};
+use tapa_ir::port::ControlNames;
 use tapa_ir::work_state::{WorkState, FILE_NAME};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -157,6 +158,55 @@ pub fn args_by_name<'a>(
     by_name
 }
 
+fn control_names(args: &[ArgSpec]) -> ControlNames<'_> {
+    ControlNames::new(
+        args.iter().filter_map(|arg| {
+            (!matches!(arg.kind, ArgKind::Mmap { .. })).then_some(arg.name.as_str())
+        }),
+    )
+}
+
+/// The three control registers of each frame ring, keyed by memory argument ID.
+///
+/// TAPA appends a triple per ring after all user arguments. Verify each triple
+/// against the earlier names before accepting an escaped spelling. A user may
+/// have taken even all three natural names.
+pub fn ring_args(args: &[ArgSpec]) -> HashMap<u32, [&ArgSpec; 3]> {
+    let memories = args
+        .iter()
+        .filter(|arg| matches!(arg.kind, ArgKind::Mmap { .. }));
+    let mut owners = memories.clone().rev();
+    let mut rings = HashMap::new();
+    let mut remaining = args;
+    while let Some((prefix, registers)) = remaining.split_last_chunk::<3>() {
+        let names = control_names(prefix);
+        let Some(owner) = owners.find(|arg| {
+            let expected = names.ring_registers(&arg.name);
+            expected.iter().zip(registers).all(|(reg, actual)| {
+                actual.name == reg.name && actual.kind == ArgKind::Scalar { width: reg.bits }
+            })
+        }) else {
+            break;
+        };
+        rings.insert(owner.id, registers.each_ref());
+        remaining = prefix;
+    }
+
+    // Older or hand-written kernels can put canonical registers out of order.
+    let by_name = args_by_name(
+        args.iter()
+            .filter(|arg| matches!(arg.kind, ArgKind::Scalar { .. })),
+    );
+    for arg in memories {
+        let registers = tapa_ir::ring_registers(&arg.name)
+            .map(|register| by_name.get(register.name.as_str()).copied());
+        if let [Some(host), Some(kernel), Some(shape)] = registers {
+            rings.entry(arg.id).or_insert([host, kernel, shape]);
+        }
+    }
+    rings
+}
+
 #[derive(Debug, Clone)]
 pub struct KernelSpec {
     pub top_name: String,
@@ -193,9 +243,7 @@ impl KernelSpec {
     /// Both reserve the same scalar and stream names before generating
     /// addresses. Extra ring registers never end with an address suffix.
     pub(crate) fn control_args(&self) -> impl Iterator<Item = (&ArgSpec, Cow<'_, str>)> {
-        let names = tapa_ir::port::ControlNames::new(self.args.iter().filter_map(|arg| {
-            (!matches!(arg.kind, ArgKind::Mmap { .. })).then_some(arg.name.as_str())
-        }));
+        let names = control_names(&self.args);
         self.args.iter().map(move |arg| {
             let pin = if matches!(arg.kind, ArgKind::Mmap { .. }) {
                 Cow::Owned(names.offset(&arg.name))

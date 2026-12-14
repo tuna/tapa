@@ -301,8 +301,11 @@ the FIFO) is in memory.
 - In `kernel.xml` the argument is a memory argument (its own `m_axi` port,
   placed by connectivity like any other), followed after every argument
   of the top by three registers per ring: the host's and the kernel's frame
-  counts, and the ring's shape. The runtime owns the ring buffer and
-  rejects a host mmap binding at that argument index.
+  counts, and the ring's shape. When an argument already uses a name such
+  as `rows_host_frames`, TAPA appends `_tapa` to the generated register name
+  until it is free. XRT and cosimulation use those final registers and
+  leave the original argument visible to the host. The runtime owns the
+  ring buffer and rejects a host mmap binding at that argument index.
 - Per frame the host pays a DMA transfer and a few register accesses; a
   larger frame, or more slots, amortizes them. In hardware emulation each
   of them waits behind XRT's own polling of the running kernel, so a few

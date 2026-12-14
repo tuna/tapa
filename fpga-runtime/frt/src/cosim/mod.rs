@@ -1048,6 +1048,35 @@ mod tests {
         dev
     }
 
+    /// A complete triple of user scalars can precede the generated controls.
+    /// Only the appended controls belong to the XRT and cosim pumps.
+    #[test]
+    fn ring_controls_skip_scalar_collisions() {
+        let mut dev = device_with_output_ring();
+        let spec = &mut dev.spec;
+        let mut append = |suffix: &str| {
+            for reg in tapa_ir::ring_registers("buf0") {
+                let id = u32::try_from(spec.args.len()).unwrap();
+                let name = format!("{}{suffix}", reg.name);
+                spec.args
+                    .push(ArgSpec::new(id, name, ArgKind::Scalar { width: reg.bits }));
+            }
+        };
+        append("");
+        append("_tapa");
+        let registers = frt_cosim::metadata::ring_args(&spec.args);
+        assert_eq!(registers[&0].map(|arg| arg.id), [4, 5, 6]);
+        spec.scalar_register_map = HashMap::from([
+            ("buf0_host_frames_tapa".into(), 0x48),
+            ("buf0_kernel_frames_tapa".into(), 0x50),
+        ]);
+        CosimRing::of(spec).expect("use the generated counters");
+
+        // Without the collisions a suffixed triple cannot identify a ring.
+        spec.args.drain(1..4);
+        assert!(frt_cosim::metadata::ring_args(&spec.args).is_empty());
+    }
+
     #[test]
     fn a_frame_ring_cannot_be_replaced_with_a_host_buffer() {
         let mut word = 0;

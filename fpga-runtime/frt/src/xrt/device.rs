@@ -166,7 +166,7 @@ impl XrtDevice {
         let api = api()?;
 
         let (device, uuid) = load_xclbin(api, xclbin_path)?;
-        let ring_args = rings::ring_args(&meta.args);
+        let ring_args = frt_cosim::metadata::ring_args(&meta.args);
         let (kernel, run) =
             api.kernel_run(&device, &uuid, &meta.top_name, !ring_args.is_empty())?;
         let mut this = Self {
@@ -183,7 +183,10 @@ impl XrtDevice {
             execution_state: ExecutionState::Idle,
         };
         let mut hidden = HashSet::new();
-        for (arg, registers) in ring_args {
+        for arg in &meta.args {
+            let Some(&registers) = ring_args.get(&arg.id) else {
+                continue;
+            };
             hidden.extend(registers.map(|reg| reg.id));
             let ring = XrtRing::open(api, &this.device, &this.kernel, &this.run, arg, registers)?;
             this.rings.push(ring);
