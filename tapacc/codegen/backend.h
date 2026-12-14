@@ -1,7 +1,6 @@
 #ifndef TAPA_CODEGEN_BACKEND_H_
 #define TAPA_CODEGEN_BACKEND_H_
 
-#include <optional>
 #include <string>
 #include <vector>
 
@@ -20,15 +19,13 @@ struct PortContext {
   const clang::ParmVarDecl* param;
   const Port& formal;
 
-  // The names actually present in an upper task's interface shell.
+  // Addresses and unchanged controls stay in parameter order. Only
+  // rings add a second group of registers after the last parameter.
+  std::vector<std::string> controls;
   struct Ring {
     std::string base, host, kernel, shape;
   };
-  struct Control {
-    std::string name;
-    std::optional<Ring> ring = std::nullopt;
-  };
-  std::vector<Control> controls;
+  std::vector<Ring> rings;
 };
 
 // Only the host-facing Vitis kernel needs the top interface. In plain

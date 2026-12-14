@@ -100,51 +100,43 @@ std::vector<PortContext> ProjectPorts(const TaskDecl& task,
   const auto params = (decl ? decl : task.def)->parameters();
   std::vector<PortContext> ports;
   ports.reserve(params.size());
+  const auto name_of = [decl](const PortContext& p) {
+    return decl ? p.param->getNameAsString() : p.formal.name;
+  };
   std::set<std::string> taken;
+  const bool upper = task.signature.level == TaskLevel::kUpper;
   for (const auto* param : params) {
     const auto& formal = task.signature.Parameter(param);
-    ports.push_back({param, formal, {}});
-    if (task.signature.level == TaskLevel::kLower) continue;
-
-    auto& controls = ports.back().controls;
-    const auto name = decl ? param->getNameAsString() : formal.name;
-    if (!formal.HasBaseAddress()) {
-      taken.insert(name);
-      controls.push_back({name});
-      continue;
-    }
-    for (uint32_t i = 0; i < formal.channels; ++i) {
-      auto& control = controls.emplace_back();
-      // Preserve the arity of unnamed parameters on forward declarations.
-      if (name.empty()) {
-        if (formal.ring) control.ring.emplace();
-        continue;
-      }
-      const auto base = formal.IsArray() ? ArrayElemName(name, i) : name;
-      control.name = OffsetName(base);
-      if (formal.ring)
-        control.ring =
-            PortContext::Ring{base, RingHostFramesName(base),
-                              RingKernelFramesName(base), RingShapeName(base)};
+    ports.push_back({param, formal, {}, {}});
+    if (upper && !formal.HasBaseAddress()) {
+      auto& port = ports.back();
+      port.controls.push_back(name_of(port));
+      taken.insert(port.controls.front());
     }
   }
-
-  if (task.signature.level == TaskLevel::kLower) return ports;
+  if (!upper) return ports;
 
   // No natural control ends in _tapa, so escaping a conflict cannot
   // take the name of a later control. See tapa_ir::port::ControlNames.
-  const auto claim = [&](std::string& name) {
-    while (!name.empty() && !taken.insert(name).second) name += "_tapa";
+  const auto claim = [&](std::string name) {
+    while (!taken.insert(name).second) name += "_tapa";
+    return name;
   };
   for (auto& port : ports) {
-    if (!port.formal.HasBaseAddress()) continue;
-    for (auto& control : port.controls) {
-      claim(control.name);
-      if (auto& ring = control.ring) {
-        claim(ring->host);
-        claim(ring->kernel);
-        claim(ring->shape);
-      }
+    const auto& formal = port.formal;
+    if (!formal.HasBaseAddress()) continue;
+    port.controls.resize(formal.channels);
+    if (formal.ring) port.rings.resize(formal.channels);
+    const auto name = name_of(port);
+    // Preserve the arity of unnamed parameters on forward declarations.
+    if (name.empty()) continue;
+    for (uint32_t i = 0; i < formal.channels; ++i) {
+      const auto base = formal.IsArray() ? ArrayElemName(name, i) : name;
+      port.controls[i] = claim(OffsetName(base));
+      if (formal.ring)
+        port.rings[i] = {base, claim(RingHostFramesName(base)),
+                         claim(RingKernelFramesName(base)),
+                         claim(RingShapeName(base))};
     }
   }
   return ports;
@@ -164,9 +156,8 @@ std::string Backend::GenerateWrapper(const TaskDecl& binding) const {
     EmitPortPreamble(port, sink);
     const auto& formal = port.formal;
     if (upper && IsMmapInterface(formal.kind)) {
-      for (const auto& control : port.controls) {
-        params.push_back("uint64_t " + control.name);
-      }
+      for (const auto& name : port.controls)
+        params.push_back("uint64_t " + name);
     } else {
       const auto& name = formal.name;
       const auto frame =

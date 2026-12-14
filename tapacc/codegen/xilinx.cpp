@@ -91,8 +91,8 @@ void EmitStreamPort(const PortContext& p, InterfaceLevel level, CodeSink& out) {
   if (level == InterfaceLevel::kTop && port.ring) {
     // The ring's base address; its counters follow the last parameter.
     for (const auto& control : p.controls) {
-      EmitControl(control.name, level, out);
-      EmitDummyRead(control.name, out);
+      EmitControl(control, level, out);
+      EmitDummyRead(control, out);
     }
   } else if (level == InterfaceLevel::kTop) {
     out.Pragma({"HLS interface axis port =", port.name});
@@ -123,12 +123,11 @@ void Backend::EmitPortPreamble(const PortContext& p, CodeSink& out) const {
     EmitStreamPort(p, level_, out);
   } else if (level_ != InterfaceLevel::kLower) {
     // Scalars and memory addresses share the shell's control interface.
-    for (const auto& control : p.controls)
-      EmitControl(control.name, level_, out);
+    for (const auto& control : p.controls) EmitControl(control, level_, out);
     const bool is_const =
         !IsMmapArray(port.kind) && p.param->getType().isConstQualified();
     for (const auto& control : p.controls)
-      EmitDummyRead(control.name, out, is_const);
+      EmitDummyRead(control, out, is_const);
   } else if (IsAsyncMmap(port.kind)) {
     EmitStreamFifos(port, out);
   } else if (IsMmapArray(port.kind)) {
@@ -174,19 +173,19 @@ void RewriteDeclSignature(const TaskDecl& task, InterfaceLevel level,
       edits.ReplaceText(
           param->getTypeSourceInfo()->getTypeLoc().getSourceRange(),
           "uint64_t");
-      if (!port.controls.front().name.empty())
-        edits.ReplaceText(param->getLocation(), port.controls.front().name);
+      if (!port.controls.front().empty())
+        edits.ReplaceText(param->getLocation(), port.controls.front());
     } else if (formal.HasBaseAddress()) {
       // Keep each base address in place. All extra ring registers follow
       // the last parameter to preserve the host's argument indices.
       std::string text;
       for (const auto& control : port.controls) {
         if (!text.empty()) text += ", ";
-        text += "uint64_t" + named(control.name);
-        if (const auto& ring = control.ring) {
-          counters += ", uint32_t" + named(ring->host) + ", uint32_t&" +
-                      named(ring->kernel) + ", uint64_t&" + named(ring->shape);
-        }
+        text += "uint64_t" + named(control);
+      }
+      for (const auto& ring : port.rings) {
+        counters += ", uint32_t" + named(ring.host) + ", uint32_t&" +
+                    named(ring.kernel) + ", uint64_t&" + named(ring.shape);
       }
       // Empty expansions and their attributes share a single edit.
       if (!text.empty()) edits.ReplaceText(param->getSourceRange(), text);
@@ -243,10 +242,8 @@ void WrapExternC(const clang::FunctionDecl* decl, EditSink& edits) {
 void EmitRingControls(const std::vector<PortContext>& ports, CodeSink& sink) {
   // The generated pragmas are ordered by name, the signature by position.
   std::multimap<std::string, const PortContext::Ring*> rings;
-  for (const auto& port : ports) {
-    for (const auto& control : port.controls)
-      if (const auto& ring = control.ring) rings.emplace(ring->base, &*ring);
-  }
+  for (const auto& port : ports)
+    for (const auto& ring : port.rings) rings.emplace(ring.base, &ring);
   for (const auto& [base, ring] : rings) {
     EmitControl(ring->host, InterfaceLevel::kTop, sink);
     EmitDummyRead(ring->host, sink);
@@ -475,7 +472,7 @@ void Backend::EmitShellPragmas(const TaskDecl& task,
   for (const auto& port : ports) {
     for (const auto* attr : port.param->attrs()) {
       for (const auto& control : port.controls) {
-        const auto pragma = FormatDeclPragma(*attr, control.name);
+        const auto pragma = FormatDeclPragma(*attr, control);
         if (!pragma.empty()) out.Pragma({pragma});
       }
     }
