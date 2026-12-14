@@ -6,6 +6,7 @@
 #include <string>
 #include <utility>
 
+#include "gmock/gmock-matchers.h"
 #include "gtest/gtest.h"
 
 #include "nlohmann/json.hpp"
@@ -16,6 +17,8 @@
 
 namespace tapa::cc {
 namespace {
+
+using ::testing::HasSubstr;
 
 constexpr char kProgram[] = R"cpp(
   void Producer(tapa::ostream<float>& out) {}
@@ -164,8 +167,8 @@ TEST(InvokeParser, OnlyEmittedInstanceNamesNeedUtf8) {
   )cpp");
   EXPECT_FALSE(invalid.ok);
   ASSERT_EQ(invalid.diags.size(), 1u);
-  EXPECT_NE(invalid.diags.front().find("instance name must be valid UTF-8"),
-            std::string::npos);
+  EXPECT_THAT(invalid.diags.front(),
+              HasSubstr("instance name must be valid UTF-8"));
 
   const auto parsed = ParseCode(R"cpp(
                                   void Worker() {}
@@ -334,16 +337,14 @@ TEST(InvokeParser, DetachedLeafThatCanReturnWarns) {
   std::string warnings;
   for (const std::string& warning : run.warnings) warnings += warning + "\n";
   ASSERT_EQ(run.warnings.size(), 3u) << warnings;
-  EXPECT_NE(run.warnings[0].find("detached task 'Finite' can return: in "
-                                 "hardware it runs once per invocation of "
-                                 "'Top'"),
-            std::string::npos)
+  EXPECT_THAT(run.warnings[0],
+              HasSubstr("detached task 'Finite' can return: in "
+                        "hardware it runs once per invocation of "
+                        "'Top'"))
       << warnings;
-  EXPECT_NE(run.warnings[1].find("detached task 'Leave' can return"),
-            std::string::npos)
+  EXPECT_THAT(run.warnings[1], HasSubstr("detached task 'Leave' can return"))
       << warnings;
-  EXPECT_NE(run.warnings[2].find("detached task 'Quit' can return"),
-            std::string::npos)
+  EXPECT_THAT(run.warnings[2], HasSubstr("detached task 'Quit' can return"))
       << warnings;
 }
 
@@ -454,9 +455,8 @@ TEST(InvokeParser, ConstantWrapsToAnArbitraryPrecisionPortWidth) {
   )cpp";
   const auto run = RunTop("wrap", kCode);
   ASSERT_EQ(run.diags.size(), 1u) << run.json;
-  EXPECT_NE(run.diags.front().find("128-bit task port 'value' does not fit"),
-            std::string::npos)
-      << run.diags.front();
+  EXPECT_THAT(run.diags.front(),
+              HasSubstr("128-bit task port 'value' does not fit"));
   const TaskModel* top = run.builder.FindTask("Top");
   ASSERT_NE(top, nullptr);
   const Arg& wrapped = top->instances.at("Signed").at(0).args.at("value");
@@ -580,13 +580,10 @@ TEST(InvokeParser, RuntimeScalarBindingsRequireBitPreservingTypes) {
   EXPECT_FALSE(run.ok);
   // The local copy `runtime` is reported first: hardware would drop it.
   ASSERT_EQ(run.diags.size(), 12u);
-  EXPECT_NE(run.diags.front().find("computes outside its invokes"),
-            std::string::npos)
-      << run.diags.front();
+  EXPECT_THAT(run.diags.front(), HasSubstr("computes outside its invokes"));
   for (size_t i = 1; i < run.diags.size(); ++i) {
-    EXPECT_NE(run.diags[i].find("unsupported runtime scalar conversion"),
-              std::string::npos)
-        << run.diags[i];
+    EXPECT_THAT(run.diags[i],
+                HasSubstr("unsupported runtime scalar conversion"));
   }
 }
 
@@ -626,9 +623,7 @@ TEST(InvokeParser, ArbitraryPrecisionIntsForwardAtTheirDeclaredWidth) {
   // Only the two width changes are rejected.
   ASSERT_EQ(run.diags.size(), 2u) << run.diags.front();
   for (const auto& diag : run.diags) {
-    EXPECT_NE(diag.find("unsupported runtime scalar conversion"),
-              std::string::npos)
-        << diag;
+    EXPECT_THAT(diag, HasSubstr("unsupported runtime scalar conversion"));
   }
   const TaskModel* top = run.builder.FindTask("Top");
   ASSERT_NE(top, nullptr);
@@ -659,9 +654,7 @@ TEST(InvokeParser, FloatingConstantsCannotBecomeRuntimeBindings) {
   EXPECT_FALSE(run.ok);
   ASSERT_EQ(run.diags.size(), 3u);
   for (const auto& diag : run.diags) {
-    EXPECT_NE(diag.find("floating-point constants are unsupported"),
-              std::string::npos)
-        << diag;
+    EXPECT_THAT(diag, HasSubstr("floating-point constants are unsupported"));
   }
   // Read-only parent formals still have real RTL ports and remain forwardable.
   const TaskModel* top = run.builder.FindTask("Top");
@@ -688,13 +681,9 @@ TEST(InvokeParser, RuntimeScalarsMustReferToParentParameters) {
   EXPECT_FALSE(run.ok);
   // The local copy `runtime` is reported first: hardware would drop it.
   ASSERT_EQ(run.diags.size(), 3u);
-  EXPECT_NE(run.diags.front().find("computes outside its invokes"),
-            std::string::npos)
-      << run.diags.front();
+  EXPECT_THAT(run.diags.front(), HasSubstr("computes outside its invokes"));
   for (size_t i = 1; i < run.diags.size(); ++i) {
-    EXPECT_NE(run.diags[i].find("must name a parent task parameter"),
-              std::string::npos)
-        << run.diags[i];
+    EXPECT_THAT(run.diags[i], HasSubstr("must name a parent task parameter"));
   }
   const TaskModel* top = run.builder.FindTask("Top");
   ASSERT_NE(top, nullptr);
@@ -745,9 +734,8 @@ TEST(InvokeParser, AnUpperTaskHoldsOnlyChannelsConstantsAndInvokes) {
   const auto run = RunTop("upper_body", kCode);
   ASSERT_EQ(run.diags.size(), 3u);
   for (const std::string& diag : run.diags) {
-    EXPECT_NE(diag.find("upper task 'Top' computes outside its invokes"),
-              std::string::npos)
-        << diag;
+    EXPECT_THAT(diag,
+                HasSubstr("upper task 'Top' computes outside its invokes"));
   }
 }
 
@@ -811,9 +799,8 @@ TEST(InvokeParser, FatalErrorStopsChannelAndInstanceExpansion) {
                                     {"-std=c++17", "-ferror-limit=1"});
   ASSERT_FALSE(run.ok);
   ASSERT_EQ(run.diags.size(), 2u);
-  EXPECT_NE(run.diags.front().find("consumed more than once"),
-            std::string::npos);
-  EXPECT_NE(run.diags.back().find("too many errors"), std::string::npos);
+  EXPECT_THAT(run.diags.front(), HasSubstr("consumed more than once"));
+  EXPECT_THAT(run.diags.back(), HasSubstr("too many errors"));
   // Inspect the partial graph: suppressing diagnostics alone would leave
   // the entire invalid expansion in memory.
   const auto& rows = run.Task("Top").instances.at("Worker");
@@ -835,10 +822,8 @@ TEST(InvokeParser, AnEmptyArrayCanOnlySupplyZeroChannels) {
   )cpp";
   const auto run = RunTop("empty_arrays", kCode);
   ASSERT_EQ(run.diags.size(), 2u);
-  EXPECT_NE(run.diags[0].find("empty channel array 'q'"), std::string::npos)
-      << run.diags[0];
-  EXPECT_NE(run.diags[1].find("empty channel array 'mem'"), std::string::npos)
-      << run.diags[1];
+  EXPECT_THAT(run.diags[0], HasSubstr("empty channel array 'q'"));
+  EXPECT_THAT(run.diags[1], HasSubstr("empty channel array 'mem'"));
 }
 
 TEST(InvokeParser, AChannelArrayIndexIsAConstantInsideTheArray) {
@@ -862,9 +847,8 @@ TEST(InvokeParser, AChannelArrayIndexIsAConstantInsideTheArray) {
   const auto run = RunTop("stream_index", kCode);
   ASSERT_EQ(run.diags.size(), 2u) << run.diags.front();
   for (const std::string& diag : run.diags) {
-    EXPECT_NE(diag.find("needs an integer constant index inside the array"),
-              std::string::npos)
-        << diag;
+    EXPECT_THAT(diag,
+                HasSubstr("needs an integer constant index inside the array"));
   }
   const TaskModel* top = run.builder.FindTask("Top");
   ASSERT_NE(top, nullptr);
@@ -894,8 +878,7 @@ TEST(InvokeParser, OnlyAChannelSubscriptSelectsALane) {
   )cpp";
   const auto run = RunTop("operators", kCode);
   ASSERT_EQ(run.diags.size(), 1u);
-  EXPECT_NE(run.diags[0].find("cannot bind"), std::string::npos)
-      << run.diags[0];
+  EXPECT_THAT(run.diags[0], HasSubstr("cannot bind"));
   const auto* top = run.builder.FindTask("Top");
   ASSERT_NE(top, nullptr);
   const auto& calls = top->instances.at("Count");
@@ -916,9 +899,7 @@ TEST(InvokeParser, AnInvokeNamesItsTaskFunction) {
   const auto run = RunTop("callee", kCode);
   ASSERT_EQ(run.diags.size(), 2u) << run.diags.front();
   for (const std::string& diag : run.diags) {
-    EXPECT_NE(diag.find("must name its task function directly"),
-              std::string::npos)
-        << diag;
+    EXPECT_THAT(diag, HasSubstr("must name its task function directly"));
   }
 }
 
@@ -962,11 +943,8 @@ TEST(InvokeParser, SameSpellingDoesNotIdentifyAStream) {
   )cpp";
   const auto run = RunTop("stream_identity", kCode);
   ASSERT_EQ(run.diags.size(), 2u);
-  EXPECT_NE(run.diags[0].find("a port of the parent task"), std::string::npos)
-      << run.diags[0];
-  EXPECT_NE(run.diags[1].find("'q[0]' consumed more than once"),
-            std::string::npos)
-      << run.diags[1];
+  EXPECT_THAT(run.diags[0], HasSubstr("a port of the parent task"));
+  EXPECT_THAT(run.diags[1], HasSubstr("'q[0]' consumed more than once"));
 }
 
 TEST(InvokeParser, AStreamPortGoesToOneTask) {
@@ -988,12 +966,10 @@ TEST(InvokeParser, AStreamPortGoesToOneTask) {
   )cpp";
   const auto run = RunTop("passed_port", kCode);
   ASSERT_EQ(run.diags.size(), 2u) << run.diags.front();
-  EXPECT_NE(run.diags[0].find("stream port 'in' is passed to more than one"),
-            std::string::npos)
-      << run.diags[0];
-  EXPECT_NE(run.diags[1].find("stream port 'out' is passed to more than one"),
-            std::string::npos)
-      << run.diags[1];
+  EXPECT_THAT(run.diags[0],
+              HasSubstr("stream port 'in' is passed to more than one"));
+  EXPECT_THAT(run.diags[1],
+              HasSubstr("stream port 'out' is passed to more than one"));
 }
 
 TEST(InvokeParser, AnInvokeBindsEveryParameter) {
@@ -1013,14 +989,12 @@ TEST(InvokeParser, AnInvokeBindsEveryParameter) {
   )cpp";
   const auto run = RunTop("arity", kCode);
   ASSERT_EQ(run.diags.size(), 2u) << run.json;
-  EXPECT_NE(run.diags.front().find(
-                "invoke binds 1 port arguments to task 'Leaf', which has 2"),
-            std::string::npos)
-      << run.diags.front();
-  EXPECT_NE(run.diags.back().find(
-                "invoke binds 3 port arguments to task 'Leaf', which has 2"),
-            std::string::npos)
-      << run.diags.back();
+  EXPECT_THAT(
+      run.diags.front(),
+      HasSubstr("invoke binds 1 port arguments to task 'Leaf', which has 2"));
+  EXPECT_THAT(
+      run.diags.back(),
+      HasSubstr("invoke binds 3 port arguments to task 'Leaf', which has 2"));
 }
 
 TEST(InvokeParser, MemoryArgumentsNameParentParameters) {
@@ -1035,14 +1009,12 @@ TEST(InvokeParser, MemoryArgumentsNameParentParameters) {
   )cpp";
   const auto run = RunTop("memory_origin", kCode);
   ASSERT_EQ(run.diags.size(), 2u) << run.json;
-  EXPECT_NE(run.diags.back().find("memory argument 'q[0]' for task port 'm' "
-                                  "must name a parent task parameter"),
-            std::string::npos)
-      << run.diags.back();
-  EXPECT_NE(run.diags.front().find("memory argument 'copy' for task port 'm' "
-                                   "must name a parent task parameter"),
-            std::string::npos)
-      << run.diags.front();
+  EXPECT_THAT(run.diags.back(),
+              HasSubstr("memory argument 'q[0]' for task port 'm' "
+                        "must name a parent task parameter"));
+  EXPECT_THAT(run.diags.front(),
+              HasSubstr("memory argument 'copy' for task port 'm' "
+                        "must name a parent task parameter"));
 }
 
 TEST(InvokeParser, AStreamHoldsAtLeastOneElement) {
@@ -1067,13 +1039,9 @@ TEST(InvokeParser, AStreamHoldsAtLeastOneElement) {
   )cpp";
   const auto run = RunTop("depth", kCode);
   ASSERT_EQ(run.diags.size(), 3u) << run.json;
-  EXPECT_NE(run.diags[0].find("stream 'q' has depth 0"), std::string::npos)
-      << run.diags[0];
-  EXPECT_NE(run.diags[1].find("stream 'qs' has depth 0"), std::string::npos)
-      << run.diags[1];
-  EXPECT_NE(run.diags[2].find("stream 'invalid' has channel count -1"),
-            std::string::npos)
-      << run.diags[2];
+  EXPECT_THAT(run.diags[0], HasSubstr("stream 'q' has depth 0"));
+  EXPECT_THAT(run.diags[1], HasSubstr("stream 'qs' has depth 0"));
+  EXPECT_THAT(run.diags[2], HasSubstr("stream 'invalid' has channel count -1"));
 }
 
 TEST(InvokeParser, AnMmapsRegionIsNotBoundByIndex) {
@@ -1087,10 +1055,8 @@ TEST(InvokeParser, AnMmapsRegionIsNotBoundByIndex) {
   )cpp";
   const auto run = RunTop("mmaps_index", kCode);
   ASSERT_FALSE(run.diags.empty()) << run.json;
-  EXPECT_NE(run.diags.front().find(
-                "a region of tapa::mmaps cannot be bound by index"),
-            std::string::npos)
-      << run.diags.front();
+  EXPECT_THAT(run.diags.front(),
+              HasSubstr("a region of tapa::mmaps cannot be bound by index"));
 }
 
 TEST(InvokeParser, AnUpperTaskHandsItsMmapsAndHmapToAnother) {
@@ -1146,7 +1112,7 @@ TEST(InvokeParser, AnUpperTaskTakesAWholeMemoryOfItsOwnType) {
          "'h' for task port 'hm' must name a parent task "
          "parameter of type 'tapa::hmap<int, 2, 1024>'"},
         {run.diags[2], "'copy' for task port 'ms'"}}) {
-    EXPECT_NE(diag.find(expected), std::string::npos) << diag;
+    EXPECT_THAT(diag, HasSubstr(expected));
   }
 }
 
@@ -1166,10 +1132,8 @@ TEST(InvokeParser, AnUpperTaskIsNotInstantiatedFromATemplate) {
   )cpp";
   const auto run = RunTop("upper_template", kCode);
   ASSERT_FALSE(run.diags.empty());
-  EXPECT_NE(run.diags.front().find(
-                "upper task 'Pipe' is instantiated from a template"),
-            std::string::npos)
-      << run.diags.front();
+  EXPECT_THAT(run.diags.front(),
+              HasSubstr("upper task 'Pipe' is instantiated from a template"));
 
   // An explicit specialization spells its own body, a task like any other:
   // its invokes are its own, next to a primary template that has other
@@ -1224,8 +1188,7 @@ TEST(InvokeParser, AnAsyncMmapGoesToOnePort) {
   const auto run = RunTop("handed_on", kCode);
   ASSERT_EQ(run.diags.size(), 2u);
   for (const auto& diag : run.diags) {
-    EXPECT_NE(diag.find("'mem' is handed on more than once"), std::string::npos)
-        << diag;
+    EXPECT_THAT(diag, HasSubstr("'mem' is handed on more than once"));
   }
 }
 

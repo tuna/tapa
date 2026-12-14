@@ -254,7 +254,6 @@ cc_test(
     copts = TAPACC_COPTS,
     includes = [".."],
     deps = [
-        ":test_util",
         ":tree_pipeline",
         "@googletest//:gtest",
         "@googletest//:gtest_main",
@@ -281,7 +280,6 @@ cc_test(
     includes = [".."],
     deps = [
         ":conventions",
-        ":test_util",
         ":tree_pipeline",
         "@googletest//:gtest",
         "@googletest//:gtest_main",

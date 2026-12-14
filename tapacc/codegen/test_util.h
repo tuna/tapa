@@ -57,11 +57,6 @@ inline bool RunClang(
       std::make_shared<clang::PCHContainerOperations>(), mapped);
 }
 
-// Substring test, for EXPECT_TRUE(Contains(...)) readability.
-inline bool Contains(const std::string& haystack, const std::string& needle) {
-  return haystack.find(needle) != std::string::npos;
-}
-
 // A fresh output tree for each invocation, scoped to its test by default.
 inline std::string TempRoot(std::string root = {}) {
   if (root.empty()) {

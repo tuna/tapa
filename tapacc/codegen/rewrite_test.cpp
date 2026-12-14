@@ -11,19 +11,21 @@
 #include <string>
 #include <vector>
 
+#include "gmock/gmock-matchers.h"
 #include "gtest/gtest.h"
 
 #include "llvm/ADT/StringRef.h"
 #include "nlohmann/json.hpp"
 
 #include "conventions.h"
-#include "test_util.h"
 #include "tree_pipeline.h"
 
 namespace tapa::cc {
 namespace {
 
-using test_support::Contains;
+using ::testing::HasSubstr;
+using ::testing::Not;
+
 using test_support::TreePipelineRun;
 
 constexpr char kVadd[] = R"cpp(
@@ -83,8 +85,8 @@ TEST(Rewrite, DeepExpressionBeforePragma) {
   for (int i = 0; i < 8192; ++i) body += "+x";
   body += R"tapa(); [[tapa::partition("complete")]] int values[4]; })tapa";
   const auto code = Rewrite("deep", body, "Top");
-  EXPECT_TRUE(
-      Contains(code, "array_partition variable = values type = complete"));
+  EXPECT_THAT(code,
+              HasSubstr("array_partition variable = values type = complete"));
 }
 
 TEST(Rewrite, RepeatedHeadersCombineOnlyCompatibleEdits) {
@@ -113,13 +115,12 @@ void Top(int x) { tapa::task().invoke(First,x).invoke(Second,x); }
   const auto& header = distinct.files.at("tasks.inc");
   for (const auto* text : {"TAPA_TASK_DEF_First", "TAPA_TASK_DEF_Second",
                            "HLS pipeline II = 2", "HLS pipeline II = 3"})
-    EXPECT_TRUE(Contains(header, text)) << header;
+    EXPECT_THAT(header, HasSubstr(text));
 
   auto conflict = run("void NAME(int x) {}\n");
   ASSERT_FALSE(conflict.ok);
   ASSERT_FALSE(conflict.diags.empty());
-  EXPECT_TRUE(Contains(conflict.diags.front(), "different rewrites"))
-      << conflict.diags.front();
+  EXPECT_THAT(conflict.diags.front(), HasSubstr("different rewrites"));
 }
 
 TEST(Rewrite, ComputedIncludesUseTheSpelledSite) {
@@ -144,13 +145,12 @@ void Top(int x) {}
     if (second == "first.h") {
       ASSERT_TRUE(run.ok);
       const auto& selector = run.files.at("select.inc");
-      EXPECT_TRUE(Contains(selector, "#include \"_external/")) << selector;
-      EXPECT_TRUE(Contains(selector, "/first.h\"")) << selector;
+      EXPECT_THAT(selector, HasSubstr("#include \"_external/"));
+      EXPECT_THAT(selector, HasSubstr("/first.h\""));
     } else {
       ASSERT_FALSE(run.ok);
       ASSERT_FALSE(run.diags.empty());
-      EXPECT_TRUE(Contains(run.diags.front(), "different rewrites"))
-          << run.diags.front();
+      EXPECT_THAT(run.diags.front(), HasSubstr("different rewrites"));
     }
   }
 }
@@ -190,10 +190,11 @@ TEST(Rewrite, VitisStreamsUseByteAlignedPayloadForSignatureAndWrites) {
   const auto& code = run.files.at("stream.cpp");
   const auto& header = run.files.at("stream.h");
   // The Vitis top and its HLS child share one unguarded helper.
-  EXPECT_TRUE(Contains(header, "noinline)) static Word CopyWord")) << header;
-  EXPECT_FALSE(Contains(header, "#else")) << header;
-  EXPECT_TRUE(Contains(header, "hls::stream<qdma_axis<544, 0, 0, 0> >& in"));
-  EXPECT_TRUE(Contains(header, "hls::stream<qdma_axis<24, 0, 0, 0> >& narrow"));
+  EXPECT_THAT(header, HasSubstr("noinline)) static Word CopyWord"));
+  EXPECT_THAT(header, Not(HasSubstr("#else")));
+  EXPECT_THAT(header, HasSubstr("hls::stream<qdma_axis<544, 0, 0, 0> >& in"));
+  EXPECT_THAT(header,
+              HasSubstr("hls::stream<qdma_axis<24, 0, 0, 0> >& narrow"));
   for (const auto* file : {&code, &header}) {
     // Vendor templates must be declared before the rewritten signature and
     // outside its C linkage block, including for declarations in headers.
@@ -202,11 +203,11 @@ TEST(Rewrite, VitisStreamsUseByteAlignedPayloadForSignatureAndWrites) {
     EXPECT_LT(file->find("#include \"hls_stream.h\""),
               file->find("extern \"C\""));
   }
-  EXPECT_TRUE(Contains(code, "hls::stream<qdma_axis<544, 0, 0, 0> >& in"));
-  EXPECT_TRUE(Contains(code, "hls::stream<qdma_axis<544, 0, 0, 0> >& out"));
-  EXPECT_TRUE(Contains(code, "hls::stream<qdma_axis<24, 0, 0, 0> >& narrow"));
-  EXPECT_TRUE(Contains(code, "out.write(qdma_axis<544, 0, 0, 0>());"));
-  EXPECT_TRUE(Contains(code, "narrow.write(qdma_axis<24, 0, 0, 0>());"));
+  EXPECT_THAT(code, HasSubstr("hls::stream<qdma_axis<544, 0, 0, 0> >& in"));
+  EXPECT_THAT(code, HasSubstr("hls::stream<qdma_axis<544, 0, 0, 0> >& out"));
+  EXPECT_THAT(code, HasSubstr("hls::stream<qdma_axis<24, 0, 0, 0> >& narrow"));
+  EXPECT_THAT(code, HasSubstr("out.write(qdma_axis<544, 0, 0, 0>());"));
+  EXPECT_THAT(code, HasSubstr("narrow.write(qdma_axis<24, 0, 0, 0>());"));
 }
 
 // Included inside a namespace, the vendor headers' own `hls` namespace
@@ -229,7 +230,7 @@ TEST(Rewrite, VitisStreamHeadersGoAtFileScope) {
       "Top", {}, {"-std=c++17"}, {}, {}, FlowTarget::kXilinxVitis);
   ASSERT_TRUE(run.ok);
   const std::string& code = run.files.at("scoped.cpp");
-  EXPECT_TRUE(Contains(code, "hls::stream<qdma_axis<32, 0, 0, 0> >& in"));
+  EXPECT_THAT(code, HasSubstr("hls::stream<qdma_axis<32, 0, 0, 0> >& in"));
   EXPECT_LT(code.find("#include \"ap_axi_sdata.h\""),
             code.find("namespace outer"));
   EXPECT_LT(code.find("#include \"hls_stream.h\""),
@@ -270,28 +271,25 @@ TEST(Rewrite, TopFrameArgumentsBecomeRings) {
   EXPECT_FALSE(ports[2].contains("ring"));
   // Both TUs rewrite the renamed and unnamed parameters identically.
   const auto& header = run.files.at("ring.h");
-  EXPECT_TRUE(
-      Contains(header,
-               "void Top(uint64_t input_offset, uint64_t, int, "
-               "uint32_t input_host_frames, uint32_t& input_kernel_frames, "
-               "uint64_t& input_ring_shape, uint32_t, uint32_t&, uint64_t&);"))
-      << header;
+  EXPECT_THAT(
+      header,
+      HasSubstr(
+          "void Top(uint64_t input_offset, uint64_t, int, "
+          "uint32_t input_host_frames, uint32_t& input_kernel_frames, "
+          "uint64_t& input_ring_shape, uint32_t, uint32_t&, uint64_t&);"));
   const std::string& code = run.files.at("ring.cpp");
   // The rewrite keeps the source's line break between the parameters.
-  EXPECT_TRUE(Contains(code, "void Top(uint64_t rows_offset,\n")) << code;
-  EXPECT_TRUE(
-      Contains(code,
-               "uint64_t cols_offset, int n, "
-               "uint32_t rows_host_frames, uint32_t& rows_kernel_frames, "
-               "uint64_t& rows_ring_shape, uint32_t cols_host_frames, "
-               "uint32_t& cols_kernel_frames, uint64_t& cols_ring_shape)"))
-      << code;
-  EXPECT_TRUE(Contains(
+  EXPECT_THAT(code, HasSubstr("void Top(uint64_t rows_offset,\n"));
+  EXPECT_THAT(
       code,
-      "HLS interface s_axilite port = cols_kernel_frames bundle = control"))
-      << code;
-  EXPECT_FALSE(Contains(code, "qdma_axis")) << code;
-  EXPECT_FALSE(Contains(code, "tapa::ring")) << code;
+      HasSubstr("uint64_t cols_offset, int n, "
+                "uint32_t rows_host_frames, uint32_t& rows_kernel_frames, "
+                "uint64_t& rows_ring_shape, uint32_t cols_host_frames, "
+                "uint32_t& cols_kernel_frames, uint64_t& cols_ring_shape)"));
+  EXPECT_THAT(code, HasSubstr("HLS interface s_axilite port = "
+                              "cols_kernel_frames bundle = control"));
+  EXPECT_THAT(code, Not(HasSubstr("qdma_axis")));
+  EXPECT_THAT(code, Not(HasSubstr("tapa::ring")));
 
   // Only such an argument has a ring.
   constexpr char kStray[] = R"cpp(
@@ -307,13 +305,10 @@ TEST(Rewrite, TopFrameArgumentsBecomeRings) {
       {{"/proj/src/stray.cpp", kStray}}, "Top", {}, {"-std=c++17"}, {}, {},
       FlowTarget::kXilinxVitis);
   EXPECT_FALSE(stray.ok);
-  bool reported = false;
-  for (const std::string& error : stray.builder.errors()) {
-    reported |= Contains(error,
-                         "only a stream argument of the top task that "
-                         "reaches a frame port has a ring");
-  }
-  EXPECT_TRUE(reported);
+  EXPECT_THAT(stray.builder.errors(),
+              ::testing::Contains(
+                  HasSubstr("only a stream argument of the top task that "
+                            "reaches a frame port has a ring")));
 }
 
 // The 32-bit frame counts wrap: the host takes slot `count % S` and the
@@ -338,9 +333,8 @@ void Top([[tapa::ring(SLOTS)]] tapa::istream<float>& in,
         FlowTarget::kXilinxVitis);
     EXPECT_FALSE(run.ok) << slots;
     ASSERT_EQ(run.builder.errors().size(), 1u) << slots;
-    EXPECT_TRUE(Contains(run.builder.errors().front(),
-                         "a ring holds a power-of-two number of frames"))
-        << run.builder.errors().front();
+    EXPECT_THAT(run.builder.errors().front(),
+                HasSubstr("a ring holds a power-of-two number of frames"));
   }
 }
 
@@ -424,39 +418,39 @@ TEST(Rewrite, StmtAttrsLowerToPragmas) {
   // An `if` region takes the pragma INSIDE its braces: before the `if`
   // would hand the constraint to the enclosing region instead. The
   // pragma's synthetic lead line sits between the `{` and the pragma.
-  ASSERT_NE(code.find("if (n > 0) {"), std::string::npos);
+  ASSERT_THAT(code, HasSubstr("if (n > 0) {"));
   EXPECT_GT(code.find("#pragma HLS latency min = 1 max = 1"),
             code.find("if (n > 0) {"));
-  EXPECT_TRUE(Contains(code, "HLS pipeline off"));
+  EXPECT_THAT(code, HasSubstr("HLS pipeline off"));
   // The function-level form lowers into the body; leaving the raw
   // attribute would hand `[[tapa::pipeline]]` to the vendor compiler.
-  EXPECT_TRUE(Contains(code, "HLS pipeline style = flp II = 2"));
-  EXPECT_FALSE(Contains(code, "tapa::pipeline"));
+  EXPECT_THAT(code, HasSubstr("HLS pipeline style = flp II = 2"));
+  EXPECT_THAT(code, Not(HasSubstr("tapa::pipeline")));
   // Bare `[[tapa::pipeline]]` still means "pipeline, vendor's II", not off.
-  EXPECT_TRUE(Contains(code, "_Pragma(\"HLS pipeline\")"));
+  EXPECT_THAT(code, HasSubstr("_Pragma(\"HLS pipeline\")"));
   // Single-statement loop bodies lower to _Pragma, compound bodies to
   // #pragma (same as pipeline/unroll).
-  EXPECT_TRUE(
-      Contains(code, "_Pragma(\"HLS loop_tripcount min = 1 max = 800\")"));
-  EXPECT_TRUE(Contains(code, "_Pragma(\"HLS loop_flatten\")"));
-  EXPECT_TRUE(Contains(code, "_Pragma(\"HLS latency min = 2 max = 2\")"));
+  EXPECT_THAT(code,
+              HasSubstr("_Pragma(\"HLS loop_tripcount min = 1 max = 800\")"));
+  EXPECT_THAT(code, HasSubstr("_Pragma(\"HLS loop_flatten\")"));
+  EXPECT_THAT(code, HasSubstr("_Pragma(\"HLS latency min = 2 max = 2\")"));
   // Zero bounds are meaningful (combinational), not "absent".
-  EXPECT_TRUE(Contains(code, "_Pragma(\"HLS latency min = 0 max = 0\")"));
+  EXPECT_THAT(code, HasSubstr("_Pragma(\"HLS latency min = 0 max = 0\")"));
   // Flatten-off and the vendor dependence-true forms round-trip.
-  EXPECT_TRUE(Contains(code, "_Pragma(\"HLS loop_flatten off\")"));
-  EXPECT_TRUE(Contains(code,
-                       "_Pragma(\"HLS dependence variable = v type = inter "
-                       "direction = RAW dependent = true distance = 6\")"));
-  EXPECT_TRUE(Contains(code,
-                       "_Pragma(\"HLS dependence variable = w type = intra "
-                       "dependent = true\")"));
-  EXPECT_TRUE(Contains(code,
-                       "_Pragma(\"HLS dependence variable = local_c type = "
-                       "inter dependent = false\")"));
-  EXPECT_TRUE(Contains(code, "_Pragma(\"HLS expression_balance\")"));
+  EXPECT_THAT(code, HasSubstr("_Pragma(\"HLS loop_flatten off\")"));
+  EXPECT_THAT(code,
+              HasSubstr("_Pragma(\"HLS dependence variable = v type = inter "
+                        "direction = RAW dependent = true distance = 6\")"));
+  EXPECT_THAT(code,
+              HasSubstr("_Pragma(\"HLS dependence variable = w type = intra "
+                        "dependent = true\")"));
+  EXPECT_THAT(code,
+              HasSubstr("_Pragma(\"HLS dependence variable = local_c type = "
+                        "inter dependent = false\")"));
+  EXPECT_THAT(code, HasSubstr("_Pragma(\"HLS expression_balance\")"));
   // The attribute spellings themselves are removed from the source.
-  EXPECT_FALSE(Contains(code, "tapa::tripcount"));
-  EXPECT_FALSE(Contains(code, "tapa::dependence"));
+  EXPECT_THAT(code, Not(HasSubstr("tapa::tripcount")));
+  EXPECT_THAT(code, Not(HasSubstr("tapa::dependence")));
 }
 
 TEST(Rewrite, UsingTapaListsLowerWithTheirSharedPrefix) {
@@ -470,74 +464,77 @@ TEST(Rewrite, UsingTapaListsLowerWithTheirSharedPrefix) {
     }
   )tapa";
   const auto code = Rewrite("attribute_scope", kCode, "Top");
-  EXPECT_FALSE(Contains(code, "using")) << code;
-  EXPECT_TRUE(Contains(code, "[[maybe_unused]]"));
-  EXPECT_TRUE(Contains(code, "HLS array_partition variable = values"));
-  EXPECT_TRUE(Contains(code, "HLS bind_storage variable = values"));
-  EXPECT_TRUE(Contains(code, "HLS pipeline"));
+  EXPECT_THAT(code, Not(HasSubstr("using")));
+  EXPECT_THAT(code, HasSubstr("[[maybe_unused]]"));
+  EXPECT_THAT(code, HasSubstr("HLS array_partition variable = values"));
+  EXPECT_THAT(code, HasSubstr("HLS bind_storage variable = values"));
+  EXPECT_THAT(code, HasSubstr("HLS pipeline"));
 }
 
 TEST(Rewrite, DeclAttrsAndInlineRuleLowerToPragmas) {
   const std::string code = Rewrite("attrs", kAttrs, "Top");
-  EXPECT_TRUE(Contains(
-      code, "#pragma HLS array_partition variable = values type = complete"));
-  EXPECT_TRUE(Contains(code, "[[maybe_unused]] float a[32]")) << code;
-  EXPECT_TRUE(Contains(code,
-                       "#pragma HLS array_partition variable = a type = cyclic "
-                       "factor = 32"));
+  EXPECT_THAT(
+      code,
+      HasSubstr(
+          "#pragma HLS array_partition variable = values type = complete"));
+  EXPECT_THAT(code, HasSubstr("[[maybe_unused]] float a[32]"));
+  EXPECT_THAT(
+      code, HasSubstr("#pragma HLS array_partition variable = a type = cyclic "
+                      "factor = 32"));
   // A dim-only partition: the -1 factor sentinel is omitted from the
   // pragma, and the dim survives. Emitting `factor = ...` here instead
   // would silently partition dimension 1.
-  EXPECT_TRUE(Contains(code,
-                       "#pragma HLS array_partition variable = stencil type = "
-                       "complete dim = 0"));
-  EXPECT_TRUE(Contains(code,
-                       "#pragma HLS bind_storage variable = local_c type = "
-                       "RAM_2P impl = URAM"));
-  EXPECT_TRUE(Contains(code, "#pragma HLS aggregate variable = tmpv"));
-  EXPECT_TRUE(Contains(code,
-                       "#pragma HLS bind_op variable = acc op = add impl = "
-                       "dsp"));
-  EXPECT_TRUE(Contains(code,
-                       "#pragma HLS array_map variable = local_A_ping instance "
-                       "= local_A offset = 128 horizontal"));
+  EXPECT_THAT(code,
+              HasSubstr("#pragma HLS array_partition variable = stencil type = "
+                        "complete dim = 0"));
+  EXPECT_THAT(code,
+              HasSubstr("#pragma HLS bind_storage variable = local_c type = "
+                        "RAM_2P impl = URAM"));
+  EXPECT_THAT(code, HasSubstr("#pragma HLS aggregate variable = tmpv"));
+  EXPECT_THAT(code,
+              HasSubstr("#pragma HLS bind_op variable = acc op = add impl = "
+                        "dsp"));
+  EXPECT_THAT(
+      code, HasSubstr("#pragma HLS array_map variable = local_A_ping instance "
+                      "= local_A offset = 128 horizontal"));
   // Minimal form: only the instance name; offset/orient keywords omitted.
-  EXPECT_TRUE(Contains(code,
-                       "#pragma HLS array_map variable = local_B_pong instance "
-                       "= local_B\n"));
-  EXPECT_TRUE(Contains(code, "#pragma HLS aggregate variable = x0"));
-  EXPECT_TRUE(Contains(code, "#pragma HLS aggregate variable = x1"));
-  EXPECT_FALSE(Contains(code, "tapa::partition"));
-  EXPECT_FALSE(Contains(code, "tapa::storage"));
+  EXPECT_THAT(
+      code, HasSubstr("#pragma HLS array_map variable = local_B_pong instance "
+                      "= local_B\n"));
+  EXPECT_THAT(code, HasSubstr("#pragma HLS aggregate variable = x0"));
+  EXPECT_THAT(code, HasSubstr("#pragma HLS aggregate variable = x1"));
+  EXPECT_THAT(code, Not(HasSubstr("tapa::partition")));
+  EXPECT_THAT(code, Not(HasSubstr("tapa::storage")));
   // `inline` present -> always_inline + inline pragma.
-  EXPECT_TRUE(
-      Contains(code, "__attribute__((always_inline)) inline float Scale"));
+  EXPECT_THAT(code,
+              HasSubstr("__attribute__((always_inline)) inline float Scale"));
   // Redeclaration chains: the definition is rewritten once with the chain's
   // policy; `inline` on any declaration means inline (the keyword is added
   // to the definition for always_inline's legality).
-  EXPECT_TRUE(
-      Contains(code, " __attribute__((always_inline)) inline float DeclFirst"));
-  EXPECT_TRUE(
-      Contains(code, " __attribute__((always_inline)) inline int Second"));
-  EXPECT_TRUE(Contains(code, "#pragma HLS inline\n"));
+  EXPECT_THAT(
+      code,
+      HasSubstr(" __attribute__((always_inline)) inline float DeclFirst"));
+  EXPECT_THAT(code,
+              HasSubstr(" __attribute__((always_inline)) inline int Second"));
+  EXPECT_THAT(code, HasSubstr("#pragma HLS inline\n"));
   // No keyword -> never inline.
-  EXPECT_TRUE(Contains(code, "__attribute__((noinline)) float Mix"));
+  EXPECT_THAT(code, HasSubstr("__attribute__((noinline)) float Mix"));
   // Internal linkage is not an exemption from the inline policy: without a
   // control the vendor picks the hierarchy itself.
-  EXPECT_TRUE(
-      Contains(code, "__attribute__((noinline)) static float StaticHelper"));
-  EXPECT_TRUE(Contains(code,
-                       "__attribute__((always_inline)) static inline float "
-                       "StaticInlineHelper"));
-  EXPECT_TRUE(Contains(code, "__attribute__((noinline)) float AnonHelper"));
+  EXPECT_THAT(code,
+              HasSubstr("__attribute__((noinline)) static float StaticHelper"));
+  EXPECT_THAT(code,
+              HasSubstr("__attribute__((always_inline)) static inline float "
+                        "StaticInlineHelper"));
+  EXPECT_THAT(code, HasSubstr("__attribute__((noinline)) float AnonHelper"));
   // Sharing a name with a task is not a reason to skip a helper: tasks are
   // discovered from the global-function list, so this overload cannot be one.
-  EXPECT_TRUE(Contains(code, "__attribute__((noinline)) static float Top"));
-  EXPECT_TRUE(Contains(code, "#pragma HLS inline off\n"));
+  EXPECT_THAT(code, HasSubstr("__attribute__((noinline)) static float Top"));
+  EXPECT_THAT(code, HasSubstr("#pragma HLS inline off\n"));
   // Template helper: the attribute follows the template header (and the
   // `inline` keyword may stay on its own line).
-  EXPECT_TRUE(Contains(code, "> __attribute__((always_inline))"));
-  EXPECT_TRUE(Contains(code, "inline T Twice"));
+  EXPECT_THAT(code, HasSubstr("> __attribute__((always_inline))"));
+  EXPECT_THAT(code, HasSubstr("inline T Twice"));
 }
 
 TEST(Rewrite, WidePragmaStringsAreDiagnosed) {
@@ -551,8 +548,7 @@ TEST(Rewrite, WidePragmaStringsAreDiagnosed) {
         test_support::RunTreePipeline({{"/proj/src/wide.cpp", code}});
     EXPECT_FALSE(run.ok) << attr;
     ASSERT_FALSE(run.diags.empty()) << attr;
-    EXPECT_TRUE(Contains(run.diags.front(), "narrow string literal"))
-        << run.diags.front();
+    EXPECT_THAT(run.diags.front(), HasSubstr("narrow string literal"));
   }
 }
 
@@ -564,7 +560,7 @@ TEST(Rewrite, InvalidPartitionFactorsAreDiagnosed) {
         test_support::RunTreePipeline({{"/proj/src/partition.cpp", code}});
     EXPECT_FALSE(run.ok) << args;
     ASSERT_FALSE(run.diags.empty()) << args;
-    EXPECT_TRUE(Contains(run.diags.front(), diagnostic)) << run.diags.front();
+    EXPECT_THAT(run.diags.front(), HasSubstr(diagnostic));
   };
   constexpr char kRange[] =
       "requires integer constant between -1 and 2147483647";
@@ -586,36 +582,33 @@ TEST(Rewrite, PipelineOnDeclarationIsRejected) {
         )cpp"}});
   EXPECT_FALSE(run.ok);
   ASSERT_EQ(run.diags.size(), 1u) << run.json;
-  EXPECT_TRUE(Contains(run.diags.front(), "on a function declaration"))
-      << run.diags.front();
+  EXPECT_THAT(run.diags.front(), HasSubstr("on a function declaration"));
 }
 
 TEST(Rewrite, LowerTaskGetsFifoPragmas) {
   const std::string code = RewriteVadd();
 
   // istream ports get ap_fifo interface + peek pragmas and empty() stubs.
-  EXPECT_TRUE(Contains(code, "#pragma HLS interface ap_fifo port = a._"));
-  EXPECT_TRUE(Contains(code, "#pragma HLS interface ap_fifo port = a._peek"));
-  EXPECT_TRUE(Contains(code, "void(a._.empty());"));
+  EXPECT_THAT(code, HasSubstr("#pragma HLS interface ap_fifo port = a._"));
+  EXPECT_THAT(code, HasSubstr("#pragma HLS interface ap_fifo port = a._peek"));
+  EXPECT_THAT(code, HasSubstr("void(a._.empty());"));
   // ostream port gets a full() stub.
-  EXPECT_TRUE(Contains(code, "void(c._.full());"));
+  EXPECT_THAT(code, HasSubstr("void(c._.full());"));
   // The pipeline-free loop body stays; the task keeps its computation.
-  EXPECT_TRUE(Contains(code, "a.read()"));
+  EXPECT_THAT(code, HasSubstr("a.read()"));
 }
 
 TEST(Rewrite, EmitsGuardsAndExactRewrittenStubs) {
   const std::string code = RewriteVadd();
 
-  EXPECT_TRUE(Contains(code, "#ifdef TAPA_TASK_DEF_Add"));
-  EXPECT_TRUE(Contains(code,
-                       "#else\n"
-                       "void Add(tapa::istream<float>& a, "
-                       "tapa::istream<float>& b,"))
-      << code;
-  EXPECT_TRUE(Contains(code, "#ifdef TAPA_TASK_DEF_VecAdd"));
+  EXPECT_THAT(code, HasSubstr("#ifdef TAPA_TASK_DEF_Add"));
+  EXPECT_THAT(code, HasSubstr("#else\n"
+                              "void Add(tapa::istream<float>& a, "
+                              "tapa::istream<float>& b,"));
+  EXPECT_THAT(code, HasSubstr("#ifdef TAPA_TASK_DEF_VecAdd"));
   // The else-branch stub drops the mmap typedef spelling for the offset
   // form.
-  EXPECT_FALSE(Contains(code, "void VecAdd(tapa::mmap<const float> a"));
+  EXPECT_THAT(code, Not(HasSubstr("void VecAdd(tapa::mmap<const float> a")));
 
   // The upper task's mmap-to-offset rewrite is byte-identical in the full
   // definition and the else-branch declaration: one signature spelling,
@@ -634,23 +627,24 @@ TEST(Rewrite, UpperTaskBecomesShellWithOffsets) {
   const std::string code = RewriteVadd();
 
   // mmap parameters are lowered to uint64 offsets in the signature.
-  EXPECT_TRUE(Contains(code, "uint64_t a_offset"));
+  EXPECT_THAT(code, HasSubstr("uint64_t a_offset"));
   // The body is replaced by an interface shell (no task() / invoke left).
-  EXPECT_FALSE(Contains(code, ".invoke("));
+  EXPECT_THAT(code, Not(HasSubstr(".invoke(")));
   // Middle-level scalar/offset ports get ap_none register pragmas.
-  EXPECT_TRUE(Contains(code, "#pragma HLS interface ap_none port = a_offset"));
-  EXPECT_TRUE(Contains(code, "#pragma HLS interface ap_none port = n"));
+  EXPECT_THAT(code, HasSubstr("#pragma HLS interface ap_none port = a_offset"));
+  EXPECT_THAT(code, HasSubstr("#pragma HLS interface ap_none port = n"));
 
   const std::string forwarded = Rewrite("forward_async", R"tapa(
 void Leaf(tapa::async_mmap<int>& mem) {}
 void Forward(tapa::async_mmap<int>& addr) { tapa::task().invoke(Leaf, addr); }
 )tapa",
                                         "Forward");
-  EXPECT_TRUE(Contains(forwarded, "void Forward(uint64_t addr_offset)"));
-  EXPECT_TRUE(Contains(
-      forwarded, "#pragma HLS interface ap_none port = addr_offset register"));
-  EXPECT_TRUE(
-      Contains(forwarded, "reinterpret_cast<volatile uint8_t&>(addr_offset)"));
+  EXPECT_THAT(forwarded, HasSubstr("void Forward(uint64_t addr_offset)"));
+  EXPECT_THAT(
+      forwarded,
+      HasSubstr("#pragma HLS interface ap_none port = addr_offset register"));
+  EXPECT_THAT(forwarded,
+              HasSubstr("reinterpret_cast<volatile uint8_t&>(addr_offset)"));
 }
 
 TEST(Rewrite, GeneratedControlsPreserveExistingParameterNames) {
@@ -666,23 +660,20 @@ void Top([[tapa::aggregate]] tapa::mmap<int> mem, int mem_offset, int mem_offset
       "Top", {}, {"-std=c++17"}, {}, {}, FlowTarget::kXilinxVitis);
   ASSERT_TRUE(run.ok);
   const auto& code = run.files.at("controls.cpp");
-  EXPECT_TRUE(Contains(code,
-                       "void Top(uint64_t a_offset_tapa, int a_offset, int, "
-                       "uint64_t, int, uint32_t, uint32_t&, uint64_t&);"))
-      << code;
-  EXPECT_TRUE(Contains(code,
-                       "uint64_t mem_offset_tapa_tapa, int mem_offset, "
-                       "int mem_offset_tapa"))
-      << code;
-  EXPECT_TRUE(Contains(
+  EXPECT_THAT(code,
+              HasSubstr("void Top(uint64_t a_offset_tapa, int a_offset, int, "
+                        "uint64_t, int, uint32_t, uint32_t&, uint64_t&);"));
+  EXPECT_THAT(code, HasSubstr("uint64_t mem_offset_tapa_tapa, int mem_offset, "
+                              "int mem_offset_tapa"));
+  EXPECT_THAT(
       code,
-      "uint64_t q_offset, int q_kernel_frames, uint32_t q_host_frames, "
-      "uint32_t& q_kernel_frames_tapa, uint64_t& q_ring_shape)"))
-      << code;
-  EXPECT_TRUE(Contains(code, "aggregate variable = mem_offset_tapa_tapa"));
-  EXPECT_TRUE(Contains(code, "port = q_kernel_frames_tapa bundle = control"));
-  EXPECT_TRUE(Contains(code, "q_kernel_frames_tapa = 0;"));
-  EXPECT_TRUE(Contains(code, "uint8_t&>(mem_offset_tapa_tapa)"));
+      HasSubstr(
+          "uint64_t q_offset, int q_kernel_frames, uint32_t q_host_frames, "
+          "uint32_t& q_kernel_frames_tapa, uint64_t& q_ring_shape)"));
+  EXPECT_THAT(code, HasSubstr("aggregate variable = mem_offset_tapa_tapa"));
+  EXPECT_THAT(code, HasSubstr("port = q_kernel_frames_tapa bundle = control"));
+  EXPECT_THAT(code, HasSubstr("q_kernel_frames_tapa = 0;"));
+  EXPECT_THAT(code, HasSubstr("uint8_t&>(mem_offset_tapa_tapa)"));
   EXPECT_EQ(run.Graph()["tasks"]["Top"]["ports"][0]["name"], "mem");
 }
 
@@ -714,8 +705,8 @@ void Middle<1>([[tapa::aggregate]] Config inner) { tapa::task().invoke(Leaf, inn
     EXPECT_LT(pipeline, access) << code;
     EXPECT_NE(access, std::string::npos) << code;
   }
-  EXPECT_FALSE(Contains(code, "HLS aggregate variable = hidden")) << code;
-  EXPECT_FALSE(Contains(code, "[[tapa::")) << code;
+  EXPECT_THAT(code, Not(HasSubstr("HLS aggregate variable = hidden")));
+  EXPECT_THAT(code, Not(HasSubstr("[[tapa::")));
 }
 
 // A declaration may leave its parameters unnamed. The offset rename used
@@ -730,10 +721,9 @@ void Mid(tapa::mmap<int> m, tapa::mmaps<int, 2> ms, int n) {
 }
 )tapa",
                                    "Mid");
-  EXPECT_TRUE(Contains(code, "void Mid(uint64_t, uint64_t, uint64_t, int);"))
-      << code;
-  EXPECT_TRUE(
-      Contains(code, "void Mid(uint64_t m_offset, uint64_t ms_0_offset, "));
+  EXPECT_THAT(code, HasSubstr("void Mid(uint64_t, uint64_t, uint64_t, int);"));
+  EXPECT_THAT(code,
+              HasSubstr("void Mid(uint64_t m_offset, uint64_t ms_0_offset, "));
 }
 
 // Empty arrays pass through whole and never occupy an address slot.
@@ -752,9 +742,9 @@ void Top(Empty a, int n, Empty b, Empty c) {
 }
 )tapa",
                             "Top");
-  EXPECT_TRUE(Contains(code, "void Mid(int);")) << code;
-  EXPECT_TRUE(Contains(code, "void Mid(int n) {")) << code;
-  EXPECT_TRUE(Contains(code, "void Mid(int n) ;")) << code;
+  EXPECT_THAT(code, HasSubstr("void Mid(int);"));
+  EXPECT_THAT(code, HasSubstr("void Mid(int n) {"));
+  EXPECT_THAT(code, HasSubstr("void Mid(int n) ;"));
 }
 
 TEST(Rewrite, UnreachableTaskIsStrippedLikeOtherTasks) {
@@ -763,8 +753,8 @@ TEST(Rewrite, UnreachableTaskIsStrippedLikeOtherTasks) {
   // UnusedTask is unreachable from the top, but its body still invokes
   // sub-tasks with mmap args; it must be stripped to its rewritten
   // signature or the uint64_t sub-task signatures no longer type-check.
-  EXPECT_TRUE(Contains(code, "UnusedTask(uint64_t a_offset"));
-  EXPECT_FALSE(Contains(code, ".invoke("));
+  EXPECT_THAT(code, HasSubstr("UnusedTask(uint64_t a_offset"));
+  EXPECT_THAT(code, Not(HasSubstr(".invoke(")));
 }
 
 // A forward declaration is rewritten for itself only. A template task's
@@ -786,14 +776,12 @@ void Top(tapa::istream<int>& in, tapa::ostream<int>& out) {
 }
 )tapa",
                                    "Top");
-  EXPECT_TRUE(Contains(code,
-                       "\ntemplate <int K>\nvoid Scale(tapa::istream<int>& "
-                       "in, tapa::ostream<int>& out);\n"))
-      << code;
-  EXPECT_EQ(code.find("tapa::ostream<int>& out)\n#else"), std::string::npos)
-      << code;
-  EXPECT_TRUE(Contains(code, "void Other(uint64_t m_offset);")) << code;
-  EXPECT_FALSE(Contains(code, "m_offset_offset")) << code;
+  EXPECT_THAT(code,
+              HasSubstr("\ntemplate <int K>\nvoid Scale(tapa::istream<int>& "
+                        "in, tapa::ostream<int>& out);\n"));
+  EXPECT_THAT(code, Not(HasSubstr("tapa::ostream<int>& out)\n#else")));
+  EXPECT_THAT(code, HasSubstr("void Other(uint64_t m_offset);"));
+  EXPECT_THAT(code, Not(HasSubstr("m_offset_offset")));
 }
 
 // Clang gives every element of an expanded pack the same source name.
@@ -823,10 +811,10 @@ void Top(tapa::istream<int>& a, tapa::istream<int>& b,
   EXPECT_EQ(args.at(ports[4].name).arg, "c");
   EXPECT_EQ(args.at(ports[5].name).arg, "d");
   const auto& code = run.files.at("packs.cpp");
-  EXPECT_TRUE(Contains(code,
-                       "Leaf<int, int>(values_1, tapa_values_1, values_2, sep, "
-                       "rhs_4, rhs_5, tail);"));
-  EXPECT_TRUE(Contains(code, "ap_fifo port = tapa_values_1._"));
+  EXPECT_THAT(
+      code, HasSubstr("Leaf<int, int>(values_1, tapa_values_1, values_2, sep, "
+                      "rhs_4, rhs_5, tail);"));
+  EXPECT_THAT(code, HasSubstr("ap_fifo port = tapa_values_1._"));
 }
 
 // An explicit specialization of a leaf template task is a task body of
@@ -871,9 +859,9 @@ void Top(tapa::istream<int>& in, tapa::ostream<int>& out) {
   EXPECT_LT(guard, body) << code;
   EXPECT_LT(preamble, code.find("out.write(in.read() << 1)")) << code;
   EXPECT_LT(body, stub) << code;
-  EXPECT_FALSE(Contains(code, "noinline")) << code;
-  EXPECT_TRUE(Contains(code, "void " + readable["Scale<2>"] + "(")) << code;
-  EXPECT_TRUE(Contains(code, "  ::Scale<2>(in, out);")) << code;
+  EXPECT_THAT(code, Not(HasSubstr("noinline")));
+  EXPECT_THAT(code, HasSubstr("void " + readable["Scale<2>"] + "("));
+  EXPECT_THAT(code, HasSubstr("  ::Scale<2>(in, out);"));
 }
 
 // An explicitly specialized upper task: the specialization keeps its
@@ -902,11 +890,9 @@ void Top(tapa::mmap<int> m, tapa::ostream<int>& out) {
   }
   ASSERT_FALSE(load.empty()) << run.json;
   const std::string& code = run.files.at("explicit_upper.cpp");
-  EXPECT_TRUE(Contains(code,
-                       "template <>\nvoid Load<0>(tapa::mmap<int> m, "
-                       "tapa::ostream<int>& out) ;"))
-      << code;
-  EXPECT_FALSE(Contains(code, ".invoke(Fill")) << code;
+  EXPECT_THAT(code, HasSubstr("template <>\nvoid Load<0>(tapa::mmap<int> m, "
+                              "tapa::ostream<int>& out) ;"));
+  EXPECT_THAT(code, Not(HasSubstr(".invoke(Fill")));
   const size_t wrapper = code.find(
       "void " + load + "(uint64_t m_offset, tapa::ostream<int> & out)");
   ASSERT_NE(wrapper, std::string::npos) << code;
@@ -947,8 +933,7 @@ TEST(Rewrite, AttrThatCannotLowerIsAnError) {
         {{"/proj/src/leak.cpp", kLeakedAttr}}, "LeakTop");
     EXPECT_FALSE(run.ok) << "pass " << pass;
     ASSERT_EQ(run.diags.size(), 1u) << "pass " << pass;
-    EXPECT_TRUE(Contains(run.diags.front(), "[[tapa::partition]]"))
-        << run.diags.front();
+    EXPECT_THAT(run.diags.front(), HasSubstr("[[tapa::partition]]"));
   }
 }
 
@@ -992,7 +977,7 @@ TEST(Rewrite, AttrWhitespaceAndListsDoNotHideALeak) {
         test_support::RunTreePipeline({{"/proj/src/" + filename, code}});
     EXPECT_FALSE(run.ok) << test.name;
     ASSERT_EQ(run.diags.size(), 1u) << test.name << ": " << run.json;
-    EXPECT_TRUE(Contains(run.diags.front(), "[[tapa::partition]]"))
+    EXPECT_THAT(run.diags.front(), HasSubstr("[[tapa::partition]]"))
         << test.name << ": " << run.diags.front();
     const size_t line_begin = run.diags.front().find("(line ");
     ASSERT_NE(line_begin, std::string::npos) << test.name;
@@ -1034,8 +1019,7 @@ TEST(Rewrite, DigitSeparatorsDoNotHideALeak) {
                                       )cpp"}});
   EXPECT_FALSE(run.ok);
   ASSERT_EQ(run.diags.size(), 1u) << run.json;
-  EXPECT_TRUE(Contains(run.diags.front(), "[[tapa::partition]]"))
-      << run.diags.front();
+  EXPECT_THAT(run.diags.front(), HasSubstr("[[tapa::partition]]"));
 }
 
 // `[[tapa::target]]` takes the values `--target TASK:TARGET` does; `hls` builds
@@ -1060,10 +1044,9 @@ TEST(Rewrite, TargetTakesTheCliMappingValues) {
       {{"/proj/src/retired_target.cpp", retired}}, "CopyTop");
   EXPECT_FALSE(run.ok);
   ASSERT_FALSE(run.diags.empty());
-  EXPECT_TRUE(Contains(run.diags.front(),
-                       "unknown TAPA target 'xilinx_vitis'; use hls, aie or "
-                       "ignore"))
-      << run.diags.front();
+  EXPECT_THAT(run.diags.front(),
+              HasSubstr("unknown TAPA target 'xilinx_vitis'; use hls, aie or "
+                        "ignore"));
 }
 
 // `[[tapa::target]]` does not inherit across redeclarations, and a header
@@ -1093,8 +1076,7 @@ TEST(Rewrite, TargetOnADeclarationApplies) {
   ASSERT_TRUE(run.ok);
   const nlohmann::json graph = run.Graph();
   EXPECT_EQ(graph["tasks"]["Model"]["synth"], "ignore");
-  EXPECT_FALSE(Contains(run.files.at("decl.h"), "tapa::target"))
-      << run.files.at("decl.h");
+  EXPECT_THAT(run.files.at("decl.h"), Not(HasSubstr("tapa::target")));
 }
 
 TEST(Rewrite, ConflictingTargetsOnDeclarationsAreAnError) {
@@ -1112,9 +1094,8 @@ TEST(Rewrite, ConflictingTargetsOnDeclarationsAreAnError) {
         )cpp"}});
   EXPECT_FALSE(run.ok);
   ASSERT_FALSE(run.diags.empty());
-  EXPECT_TRUE(
-      Contains(run.diags.front(), "[[tapa::target]] of 'Model' differs"))
-      << run.diags.front();
+  EXPECT_THAT(run.diags.front(),
+              HasSubstr("[[tapa::target]] of 'Model' differs"));
 }
 
 // A misspelled or retired TAPA attribute is an error even through a macro,
@@ -1133,9 +1114,8 @@ TEST(Rewrite, UnknownTapaAttributeIsAnError) {
       {{"/proj/src/retired.cpp", kRetired}}, "CopyTop");
   EXPECT_FALSE(run.ok);
   ASSERT_FALSE(run.diags.empty());
-  EXPECT_TRUE(Contains(run.diags.front(),
-                       "unknown TAPA attribute '[[tapa::aie_frame]]'"))
-      << run.diags.front();
+  EXPECT_THAT(run.diags.front(),
+              HasSubstr("unknown TAPA attribute '[[tapa::aie_frame]]'"));
 }
 
 // A comment or string literal QUOTING an attribute spelling is not a leaked
@@ -1155,7 +1135,7 @@ TEST(Rewrite, AttrSpellingInCommentIsNotALeak) {
     }
   )cpp";
   const std::string code = Rewrite("quoted", kCommentedAttr, "QuotedTop");
-  EXPECT_TRUE(Contains(code, "[[tapa::pipeline")) << code;
+  EXPECT_THAT(code, HasSubstr("[[tapa::pipeline"));
 }
 
 // tapacc never parses a branch the preprocessor skips, so it cannot lower an
@@ -1181,13 +1161,12 @@ TEST(Rewrite, AttrInSkippedCodeIsRemoved) {
     }
   )tapa";
   const std::string code = Rewrite("guarded", kGuarded, "GuardedTop");
-  EXPECT_TRUE(Contains(code, "[[maybe_unused]] int first[4]")) << code;
-  EXPECT_TRUE(
-      Contains(code, "[ [maybe_unused, gnu::aligned(16)] ] int second[4]"))
-      << code;
-  EXPECT_TRUE(Contains(code, "HLS pipeline II = 1")) << code;
-  EXPECT_FALSE(Contains(code, "[[tapa::pipeline")) << code;
-  EXPECT_TRUE(Contains(code, "keeps [[tapa::unroll]] in a comment")) << code;
+  EXPECT_THAT(code, HasSubstr("[[maybe_unused]] int first[4]"));
+  EXPECT_THAT(code,
+              HasSubstr("[ [maybe_unused, gnu::aligned(16)] ] int second[4]"));
+  EXPECT_THAT(code, HasSubstr("HLS pipeline II = 1"));
+  EXPECT_THAT(code, Not(HasSubstr("[[tapa::pipeline")));
+  EXPECT_THAT(code, HasSubstr("keeps [[tapa::unroll]] in a comment"));
 }
 
 // A forward declaration shares the definition's body through the
@@ -1218,8 +1197,7 @@ TEST(Rewrite, ForwardDeclaredHelperGetsOneStreamPragma) {
   const std::string code = Rewrite("fwd", kFwdHelper, "FwdTop");
 
   // The depth walk must also reach declarations inside initializers.
-  EXPECT_TRUE(Contains(code, "HLS stream variable = inner._ depth = 8"))
-      << code;
+  EXPECT_THAT(code, HasSubstr("HLS stream variable = inner._ depth = 8"));
   const std::string pragma = "HLS stream variable = s";
   size_t count = 0;
   for (size_t pos = code.find(pragma); pos != std::string::npos;
@@ -1251,7 +1229,7 @@ TEST(Rewrite, VitisDeclarationOnlyTuClosesExternCAtSemicolon) {
   ASSERT_TRUE(run.ok);
   // Both TUs must emit both declarations, each once with C linkage.
   const auto& header = run.files.at("top.h");
-  EXPECT_FALSE(Contains(header, "inline")) << header;
+  EXPECT_THAT(header, Not(HasSubstr("inline")));
   const auto first = header.find("extern \"C\" {");
   ASSERT_NE(first, std::string::npos) << header;
   EXPECT_NE(header.find("extern \"C\" {", first + 1), std::string::npos)
@@ -1324,19 +1302,17 @@ constexpr char kTargetAttr[] = R"tapa(
 
 TEST(Rewrite, TargetAttrIsDroppedOnceConsumed) {
   const std::string code = Rewrite("target", kTargetAttr, "TargetTop");
-  ASSERT_NE(code.find("#ifdef TAPA_TASK_DEF_TargetTask"), std::string::npos)
-      << code;
+  ASSERT_THAT(code, HasSubstr("#ifdef TAPA_TASK_DEF_TargetTask"));
   // The ignored task keeps its mmap parameter, unlike its upper caller.
-  EXPECT_TRUE(Contains(code, "reinterpret_cast<volatile uint8_t&>(mem)"))
-      << code;
-  EXPECT_FALSE(Contains(code, "tapa::target")) << code;
-  EXPECT_FALSE(Contains(code, "[[")) << code;
+  EXPECT_THAT(code, HasSubstr("reinterpret_cast<volatile uint8_t&>(mem)"));
+  EXPECT_THAT(code, Not(HasSubstr("tapa::target")));
+  EXPECT_THAT(code, Not(HasSubstr("[[")));
   // Only the HLS helper still has its loop. Its ignored variant and
   // TargetTask both have shells, with no loop left to lower.
   const auto pipeline = code.find("HLS pipeline");
   ASSERT_NE(pipeline, std::string::npos) << code;
   EXPECT_EQ(code.find("HLS pipeline", pipeline + 1), std::string::npos) << code;
-  EXPECT_FALSE(Contains(code, "[[tapa::pipeline")) << code;
+  EXPECT_THAT(code, Not(HasSubstr("[[tapa::pipeline")));
 }
 
 }  // namespace

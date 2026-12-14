@@ -11,17 +11,19 @@
 #include <string>
 #include <vector>
 
+#include "gmock/gmock-matchers.h"
 #include "gtest/gtest.h"
 
 #include "nlohmann/json.hpp"
 
-#include "codegen/test_util.h"
 #include "codegen/tree_pipeline.h"
 
 namespace tapa::cc {
 namespace {
 
-using test_support::Contains;
+using ::testing::HasSubstr;
+using ::testing::Not;
+
 using test_support::TreePipelineRun;
 
 // A two-TU run over independent files, both indexed before the merge.
@@ -91,8 +93,8 @@ TEST(Merge, CrossTuInvokeTakesBodyFromOwningTu) {
   // guard; the invoking TU carries only the declaration.
   ASSERT_EQ(m.files.count("a.cpp"), 1u);
   ASSERT_EQ(m.files.count("b.cpp"), 1u);
-  EXPECT_TRUE(Contains(m.files.at("b.cpp"), "out.write(in.read())"));
-  EXPECT_FALSE(Contains(m.files.at("a.cpp"), "out.write(in.read())"));
+  EXPECT_THAT(m.files.at("b.cpp"), HasSubstr("out.write(in.read())"));
+  EXPECT_THAT(m.files.at("a.cpp"), Not(HasSubstr("out.write(in.read())")));
 }
 
 // The task-shaped definition is outside the selected graph. Every TU
@@ -115,11 +117,11 @@ void helper::Work(tapa::mmaps<int, 2> data) {}
       "Top", {}, {"-std=c++17"}, {{"/proj/work.h", header}});
   ASSERT_TRUE(run.ok);
   const auto& out = run.files.at("work.h");
-  EXPECT_TRUE(Contains(
-      out, "unused { void Work(uint64_t ms_0_offset, uint64_t ms_1_offset);"))
-      << out;
-  EXPECT_TRUE(Contains(out, "helper { void Work(tapa::mmaps<int, 2> ms);"))
-      << out;
+  EXPECT_THAT(
+      out,
+      HasSubstr(
+          "unused { void Work(uint64_t ms_0_offset, uint64_t ms_1_offset);"));
+  EXPECT_THAT(out, HasSubstr("helper { void Work(tapa::mmaps<int, 2> ms);"));
   EXPECT_EQ(run.builder.FindTask("Work"), nullptr);
 }
 
@@ -177,13 +179,13 @@ void Top(tapa::istream<Word>& x) { tapa::task().invoke(Leaf, x); }
   };
   const auto valid = run("");
   ASSERT_TRUE(valid.ok);
-  EXPECT_TRUE(Contains(valid.files.at("stream.h"), "qdma_axis<64, 0, 0, 0>"));
+  EXPECT_THAT(valid.files.at("stream.h"), HasSubstr("qdma_axis<64, 0, 0, 0>"));
   EXPECT_EQ(valid.Task("Top").ports.at(0).width, 64u);
 
   const auto conflict = run("struct Word { int a; };");
   ASSERT_FALSE(conflict.ok);
   ASSERT_FALSE(conflict.diags.empty());
-  EXPECT_TRUE(Contains(conflict.diags.front(), "has width 32 bits"));
+  EXPECT_THAT(conflict.diags.front(), HasSubstr("has width 32 bits"));
 }
 
 TEST(Merge, CrossTuFramesAndRingsAgreeByParameterPosition) {
@@ -205,18 +207,17 @@ TEST(Merge, CrossTuFramesAndRingsAgreeByParameterPosition) {
   const auto tasks = run.Graph().at("tasks");
   EXPECT_EQ(tasks.at("Leaf").at("ports").at(0).at("frame"), 4);
   EXPECT_EQ(tasks.at("Top").at("ports").at(0).at("ring"), 8);
-  EXPECT_TRUE(Contains(run.files.at("defs.cpp"),
-                       "tapa::aie::frame_t<tapa::istream<int>, 4>& x"));
-  EXPECT_TRUE(Contains(run.files.at("decls.cpp"), "uint64_t"));
+  EXPECT_THAT(run.files.at("defs.cpp"),
+              HasSubstr("tapa::aie::frame_t<tapa::istream<int>, 4>& x"));
+  EXPECT_THAT(run.files.at("decls.cpp"), HasSubstr("uint64_t"));
   for (const char* conflict :
        {"void Leaf([[tapa::frame(8)]] tapa::istream<int>&);",
         "void Top([[tapa::ring(4)]] tapa::istream<int>&);"}) {
     const auto bad = RunTwoTus(decls, conflict + defs);
     EXPECT_FALSE(bad.ok);
     ASSERT_FALSE(bad.diags.empty());
-    EXPECT_TRUE(
-        Contains(bad.diags.front(), "differs from the one at /proj/a.cpp"))
-        << bad.diags.front();
+    EXPECT_THAT(bad.diags.front(),
+                HasSubstr("differs from the one at /proj/a.cpp"));
   }
 }
 
@@ -231,17 +232,16 @@ TEST(Merge, UnmirroredTaskHasARewriteDiagnostic) {
       {{"/sys/leaf.h", "void Leaf(int n) {}\n"}});
   EXPECT_FALSE(m.ok);
   ASSERT_FALSE(m.diags.empty());
-  EXPECT_TRUE(Contains(m.diags.front(), "non-mirrored file '/sys/leaf.h'"))
-      << m.diags.front();
+  EXPECT_THAT(m.diags.front(), HasSubstr("non-mirrored file '/sys/leaf.h'"));
 }
 
 TEST(Merge, InvokedTaskWithoutDefinitionAnywhereIsAnError) {
   const TreePipelineRun m = RunTwoTus(kCrossCaller, "");
   EXPECT_FALSE(m.ok);
   const std::string error = OneError(m.builder);
-  EXPECT_TRUE(Contains(error, "'Worker' is invoked by 'Top'"));
-  EXPECT_TRUE(Contains(error, "/proj/a.cpp"));
-  EXPECT_TRUE(Contains(error, "/proj/b.cpp"));
+  EXPECT_THAT(error, HasSubstr("'Worker' is invoked by 'Top'"));
+  EXPECT_THAT(error, HasSubstr("/proj/a.cpp"));
+  EXPECT_THAT(error, HasSubstr("/proj/b.cpp"));
 }
 
 TEST(Merge, DeclDefSignatureMismatchNamesTheOtherDefinition) {
@@ -253,9 +253,9 @@ TEST(Merge, DeclDefSignatureMismatchNamesTheOtherDefinition) {
                 "}\n");
   EXPECT_FALSE(m.ok);
   const std::string error = OneError(m.builder);
-  EXPECT_TRUE(Contains(error, "'Worker' is invoked by 'Top'"));
-  EXPECT_TRUE(Contains(error, "different signature"));
-  EXPECT_TRUE(Contains(error, "/proj/b.cpp"));
+  EXPECT_THAT(error, HasSubstr("'Worker' is invoked by 'Top'"));
+  EXPECT_THAT(error, HasSubstr("different signature"));
+  EXPECT_THAT(error, HasSubstr("/proj/b.cpp"));
 }
 
 // ── Rule 2: one task, one definition site ──────────────────────────────
@@ -284,7 +284,7 @@ TEST(Merge, HeaderTaskSightedByBothTusMerges) {
   EXPECT_EQ(m.builder.errors().size(), 0u);
   EXPECT_EQ(m.Graph()["tasks"].size(), 2u);
   ASSERT_EQ(m.files.count("shared.h"), 1u);
-  EXPECT_TRUE(Contains(m.files.at("shared.h"), "out.write(in.read())"));
+  EXPECT_THAT(m.files.at("shared.h"), HasSubstr("out.write(in.read())"));
 }
 
 TEST(Merge, ConflictingSightingsAreAnError) {
@@ -302,9 +302,9 @@ TEST(Merge, ConflictingSightingsAreAnError) {
   const TreePipelineRun m = RunTwoTus(std::string(kHeaderH) + top, upper_h);
   EXPECT_FALSE(m.ok);
   const std::string error = OneError(m.builder);
-  EXPECT_TRUE(Contains(error, "'H' is defined differently"));
-  EXPECT_TRUE(Contains(error, "/proj/a.cpp"));
-  EXPECT_TRUE(Contains(error, "/proj/b.cpp"));
+  EXPECT_THAT(error, HasSubstr("'H' is defined differently"));
+  EXPECT_THAT(error, HasSubstr("/proj/a.cpp"));
+  EXPECT_THAT(error, HasSubstr("/proj/b.cpp"));
 }
 
 TEST(Merge, SecondDefinitionSiteIsAnError) {
@@ -322,9 +322,9 @@ TEST(Merge, SecondDefinitionSiteIsAnError) {
   const TreePipelineRun m = RunTwoTus(top_a + leaf_b, leaf_b);
   EXPECT_FALSE(m.ok);
   const std::string error = OneError(m.builder);
-  EXPECT_TRUE(Contains(error, "'LeafB' is defined at two locations"));
-  EXPECT_TRUE(Contains(error, "/proj/a.cpp"));
-  EXPECT_TRUE(Contains(error, "/proj/b.cpp"));
+  EXPECT_THAT(error, HasSubstr("'LeafB' is defined at two locations"));
+  EXPECT_THAT(error, HasSubstr("/proj/a.cpp"));
+  EXPECT_THAT(error, HasSubstr("/proj/b.cpp"));
 }
 
 // ── Rule 2, graph half: sightings must agree on the invoke structure ──
@@ -357,11 +357,11 @@ TEST(Merge, DivergentSharedUpperInvokeIsAnError) {
   const auto m = RunConsumerTus(direct, "invoke(ConsumeB, in, a)");
   EXPECT_FALSE(m.ok);
   const std::string error = OneError(m.builder);
-  EXPECT_TRUE(Contains(error, "'Shared' builds a different task graph"));
-  EXPECT_TRUE(Contains(error, "'ConsumeA'"));
-  EXPECT_TRUE(Contains(error, "'ConsumeB'"));
-  EXPECT_TRUE(Contains(error, "/proj/a.cpp"));
-  EXPECT_TRUE(Contains(error, "/proj/b.cpp"));
+  EXPECT_THAT(error, HasSubstr("'Shared' builds a different task graph"));
+  EXPECT_THAT(error, HasSubstr("'ConsumeA'"));
+  EXPECT_THAT(error, HasSubstr("'ConsumeB'"));
+  EXPECT_THAT(error, HasSubstr("/proj/a.cpp"));
+  EXPECT_THAT(error, HasSubstr("/proj/b.cpp"));
 
   const char* cases[][2] = {
       {direct, "invoke<-1>(ConsumeA, in, a)"},
@@ -377,8 +377,8 @@ TEST(Merge, DivergentSharedUpperInvokeIsAnError) {
   for (const auto& [first, second] : cases) {
     const auto mismatch = RunConsumerTus(first, second);
     EXPECT_FALSE(mismatch.ok) << second;
-    EXPECT_TRUE(Contains(OneError(mismatch.builder),
-                         "'Shared' builds a different task graph"))
+    EXPECT_THAT(OneError(mismatch.builder),
+                HasSubstr("'Shared' builds a different task graph"))
         << second;
   }
 }
@@ -395,7 +395,7 @@ TEST(Merge, SharedUpperChecksTheNonOwningBodyBeforeReplacingIt) {
     const auto run = RunConsumerTus(direct, direct + extra);
     EXPECT_FALSE(run.ok) << extra;
     ASSERT_FALSE(run.diags.empty()) << extra;
-    EXPECT_TRUE(Contains(run.diags.front(), diagnostic)) << run.diags.front();
+    EXPECT_THAT(run.diags.front(), HasSubstr(diagnostic));
   }
 }
 
@@ -423,8 +423,8 @@ TEST(Merge, SharedUpperBindingsIncludeFifoDimensions) {
         run("streams<int,1>", "streams<int,2>"),
         run("streams<int,2,2>", "streams<int,2,4>", "q[1]")}) {
     EXPECT_FALSE(mismatch.ok);
-    EXPECT_TRUE(Contains(OneError(mismatch.builder),
-                         "'Shared' builds a different task graph"));
+    EXPECT_THAT(OneError(mismatch.builder),
+                HasSubstr("'Shared' builds a different task graph"));
   }
   EXPECT_TRUE(run("stream<int>", "stream<int,1+1>").ok);
 }
@@ -479,11 +479,11 @@ TEST(Merge, SpecializationWrappersUseTheDefinitionsPortNames) {
       )cpp");
   ASSERT_TRUE(run.ok);
   const auto& upper = run.files.at("a.cpp");
-  EXPECT_TRUE(Contains(upper, "uint64_t src_0_offset, uint64_t src_1_offset"));
-  EXPECT_TRUE(Contains(upper, "ap_fifo port = dst._"));
+  EXPECT_THAT(upper, HasSubstr("uint64_t src_0_offset, uint64_t src_1_offset"));
+  EXPECT_THAT(upper, HasSubstr("ap_fifo port = dst._"));
   const auto& lower = run.files.at("b.cpp");
-  EXPECT_TRUE(Contains(lower, "Read<int>(mem, out);"));
-  EXPECT_TRUE(Contains(lower, "ap_fifo port = out._"));
+  EXPECT_THAT(lower, HasSubstr("Read<int>(mem, out);"));
+  EXPECT_THAT(lower, HasSubstr("ap_fifo port = out._"));
 }
 
 TEST(Merge, ExplicitAieSpecializationsUseTheirDefiningTranslationUnit) {
@@ -533,8 +533,8 @@ TEST(Merge, ExplicitAieSpecializationsUseTheirDefiningTranslationUnit) {
     EXPECT_EQ(task.at("srcs"), nlohmann::json::array({"b.cpp"}));
     if (task.at("readable_name") == "kernels::Read<int>") {
       EXPECT_EQ(task.at("aie_entry"), "kernels::" + name);
-      EXPECT_TRUE(Contains(run.files.at("b.cpp"), "void " + name + "("));
-      EXPECT_FALSE(Contains(run.files.at("a.cpp"), "void " + name + "("));
+      EXPECT_THAT(run.files.at("b.cpp"), HasSubstr("void " + name + "("));
+      EXPECT_THAT(run.files.at("a.cpp"), Not(HasSubstr("void " + name + "(")));
     } else {
       EXPECT_EQ(task.at("readable_name"), "kernels::Read<float>");
       EXPECT_FALSE(task.contains("aie_entry"));
@@ -613,8 +613,7 @@ TEST(Merge, TemplateSpecializationSightedInBothTusMerges) {
   EXPECT_EQ(tasks.at(spec_name)["readable_name"], "Pass<float>");
   // The wrapper for the mangled entry point sits after the invoking top,
   // inside the specialization's own guard.
-  EXPECT_TRUE(Contains(m.files.at("a.cpp"), "void " + spec_name + "("))
-      << m.files.at("a.cpp");
+  EXPECT_THAT(m.files.at("a.cpp"), HasSubstr("void " + spec_name + "("));
 }
 
 // ── Rule 4: internal-linkage tasks are a hard error ────────────────────
@@ -625,12 +624,12 @@ TEST(Merge, AStaticHelperDoesNotAliasAnExternalTask) {
   const std::string top = "void Top(int x) { tapa::task().invoke(Worker, x); }";
   const auto good = RunTwoTus(task + top, helper);
   ASSERT_TRUE(good.ok);
-  EXPECT_FALSE(Contains(good.files.at("b.cpp"), "TAPA_TASK_DEF_Worker"));
+  EXPECT_THAT(good.files.at("b.cpp"), Not(HasSubstr("TAPA_TASK_DEF_Worker")));
 
   // Moving the caller into the helper's TU invokes the static function.
   const auto bad = RunTwoTus(task, helper + top);
   EXPECT_FALSE(bad.ok);
-  EXPECT_TRUE(Contains(OneError(bad.builder), "not an externally linked"));
+  EXPECT_THAT(OneError(bad.builder), HasSubstr("not an externally linked"));
 }
 
 TEST(Merge, InternalLinkageUpperTaskIsAnError) {
@@ -647,14 +646,14 @@ TEST(Merge, InternalLinkageUpperTaskIsAnError) {
         "}\n"}});
   EXPECT_FALSE(m.ok);
   const std::string error = OneError(m.builder);
-  EXPECT_TRUE(Contains(error, "'Hidden'"));
-  EXPECT_TRUE(Contains(error, "external linkage"));
+  EXPECT_THAT(error, HasSubstr("'Hidden'"));
+  EXPECT_THAT(error, HasSubstr("external linkage"));
 
   const auto overload =
       RunTwoTus("void Top() {}",
                 "struct C { void f() {} void f() const { tapa::task(); } };");
   EXPECT_FALSE(overload.ok);
-  EXPECT_TRUE(Contains(OneError(overload.builder), "'C::f'"));
+  EXPECT_THAT(OneError(overload.builder), HasSubstr("'C::f'"));
 }
 
 TEST(Merge, InternalLinkageInvokedTaskIsAnError) {
@@ -669,8 +668,8 @@ TEST(Merge, InternalLinkageInvokedTaskIsAnError) {
         "}\n"}});
   EXPECT_FALSE(m.ok);
   const std::string error = OneError(m.builder);
-  EXPECT_TRUE(Contains(error, "'SLeaf' invoked by 'Top'"));
-  EXPECT_TRUE(Contains(error, "not an externally linked free function"));
+  EXPECT_THAT(error, HasSubstr("'SLeaf' invoked by 'Top'"));
+  EXPECT_THAT(error, HasSubstr("not an externally linked free function"));
 }
 
 TEST(Merge, StaticMemberFunctionTaskIsAnError) {
@@ -687,8 +686,8 @@ TEST(Merge, StaticMemberFunctionTaskIsAnError) {
         "}\n"}});
   EXPECT_FALSE(m.ok);
   const std::string error = OneError(m.builder);
-  EXPECT_TRUE(Contains(error, "'Leaf' invoked by 'Top'")) << error;
-  EXPECT_TRUE(Contains(error, "a member function")) << error;
+  EXPECT_THAT(error, HasSubstr("'Leaf' invoked by 'Top'"));
+  EXPECT_THAT(error, HasSubstr("a member function"));
 }
 
 // ── Rule 5: the top ────────────────────────────────────────────────────
@@ -698,9 +697,9 @@ TEST(Merge, TopNotFoundListsEveryTu) {
       RunTwoTus(kCrossCaller, kCrossCallee, "DoesNotExist");
   EXPECT_FALSE(m.ok);
   const std::string error = OneError(m.builder);
-  EXPECT_TRUE(Contains(error, "top-level task 'DoesNotExist' not found"));
-  EXPECT_TRUE(Contains(error, "/proj/a.cpp"));
-  EXPECT_TRUE(Contains(error, "/proj/b.cpp"));
+  EXPECT_THAT(error, HasSubstr("top-level task 'DoesNotExist' not found"));
+  EXPECT_THAT(error, HasSubstr("/proj/a.cpp"));
+  EXPECT_THAT(error, HasSubstr("/proj/b.cpp"));
 }
 
 TEST(Merge, HeaderTopSightedBySeveralTusIsOneDefinition) {
@@ -731,7 +730,7 @@ TEST(Merge, DistinctTopDefinitionsAreAnError) {
       "}\n");
   EXPECT_FALSE(m.ok);
   const std::string error = OneError(m.builder);
-  EXPECT_TRUE(Contains(error, "'Top' has multiple definitions"));
+  EXPECT_THAT(error, HasSubstr("'Top' has multiple definitions"));
 }
 
 TEST(Merge, TemplateTopIsAnError) {
@@ -748,11 +747,9 @@ TEST(Merge, TemplateTopIsAnError) {
                                         template void Top<float>(tapa::istream<float>& x);
                                       )cpp"}});
   EXPECT_FALSE(m.ok);
-  EXPECT_TRUE(
-      Contains(OneError(m.builder), "top-level task 'Top' (defined at "))
-      << OneError(m.builder);
-  EXPECT_TRUE(Contains(OneError(m.builder), "is a template"))
-      << OneError(m.builder);
+  EXPECT_THAT(OneError(m.builder),
+              HasSubstr("top-level task 'Top' (defined at "));
+  EXPECT_THAT(OneError(m.builder), HasSubstr("is a template"));
 
   // The kernel goes by the top's own name, which a specialization lacks.
   const TreePipelineRun spec = test_support::RunTreePipeline(
@@ -766,8 +763,7 @@ TEST(Merge, TemplateTopIsAnError) {
           }
         )cpp"}});
   EXPECT_FALSE(spec.ok);
-  EXPECT_TRUE(Contains(OneError(spec.builder), "is a template"))
-      << OneError(spec.builder);
+  EXPECT_THAT(OneError(spec.builder), HasSubstr("is a template"));
 }
 
 TEST(Merge, HlsTaskNameDoesNotBeginWithAnUnderscore) {
@@ -780,8 +776,7 @@ TEST(Merge, HlsTaskNameDoesNotBeginWithAnUnderscore) {
         "  tapa::task().invoke(_Fill, y);\n"
         "}\n"}});
   EXPECT_FALSE(m.ok);
-  EXPECT_TRUE(Contains(OneError(m.builder), "task '_Fill' (defined at "))
-      << OneError(m.builder);
+  EXPECT_THAT(OneError(m.builder), HasSubstr("task '_Fill' (defined at "));
 }
 
 // ── Single-TU discovery semantics carried over unchanged ───────────────
@@ -905,7 +900,7 @@ TEST(Merge, GeneratedTasksKeepDistinctBindingsAndGuards) {
   for (const auto& [name, task] : tasks.items()) {
     const auto guard = "TAPA_TASK_DEF_" + name;
     EXPECT_EQ(task["defines"][0], guard);
-    EXPECT_TRUE(Contains(code, "#ifdef " + guard + "\n")) << guard;
+    EXPECT_THAT(code, HasSubstr("#ifdef " + guard + "\n")) << guard;
   }
 }
 
@@ -978,9 +973,9 @@ TEST(TreeMerge, TwoTusMergeIntoOneGuardedTree) {
   // primary carries the task guard even though only TU A instantiates it,
   // and the cross-TU declarations survive untouched.
   const std::string& header = run.files.at("shared.h");
-  EXPECT_TRUE(Contains(header, "#ifdef TAPA_TASK_DEF_"));
-  EXPECT_TRUE(Contains(header, "void Top(tapa::istream<float>& in"));
-  EXPECT_TRUE(Contains(header, "float Half(float v);"));
+  EXPECT_THAT(header, HasSubstr("#ifdef TAPA_TASK_DEF_"));
+  EXPECT_THAT(header, HasSubstr("void Top(tapa::istream<float>& in"));
+  EXPECT_THAT(header, HasSubstr("float Half(float v);"));
 }
 
 TEST(TreeMerge, TaskSrcsNameEveryTuIdentically) {
@@ -994,7 +989,7 @@ TEST(TreeMerge, TaskSrcsNameEveryTuIdentically) {
     EXPECT_EQ(task["include_dirs"], nlohmann::json::array({""}))
         << "task " << name;
     const std::string define = task["defines"].at(0);
-    EXPECT_NE(define.find("TAPA_TASK_DEF_"), std::string::npos) << name;
+    EXPECT_THAT(define, HasSubstr("TAPA_TASK_DEF_")) << name;
   }
 }
 
@@ -1020,8 +1015,7 @@ TEST(TreeMerge, DivergentHeaderRewriteFailsTheRewritePass) {
       "Top", {}, {"-std=c++17", "-I/proj"}, {{"/proj/shared.h", header}});
   EXPECT_FALSE(run.ok);
   ASSERT_EQ(run.diags.size(), 1u) << "the divergence must fail the rewrite";
-  EXPECT_TRUE(Contains(run.diags.front(), "rewritten differently"))
-      << run.diags.front();
+  EXPECT_THAT(run.diags.front(), HasSubstr("rewritten differently"));
   EXPECT_TRUE(run.files.empty()) << "a failed rewrite writes no tree";
 }
 

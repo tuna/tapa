@@ -4,6 +4,7 @@
 #include <string>
 #include <vector>
 
+#include "gmock/gmock-matchers.h"
 #include "gtest/gtest.h"
 
 #include "clang/AST/ASTContext.h"
@@ -17,7 +18,7 @@
 namespace tapa::cc {
 namespace {
 
-using test_support::Contains;
+using ::testing::HasSubstr;
 
 std::vector<std::string> RunScan(
     const std::string& code,
@@ -45,8 +46,8 @@ TEST(VendorScan, KeywordPragmaNamesAreSuggested) {
     }
   )cpp");
   ASSERT_EQ(remarks.size(), 1);
-  EXPECT_TRUE(Contains(remarks[0], "'#pragma HLS inline' is vendor-specific"));
-  EXPECT_TRUE(Contains(remarks[0], "omit the C++ `inline` keyword"));
+  EXPECT_THAT(remarks[0], HasSubstr("'#pragma HLS inline' is vendor-specific"));
+  EXPECT_THAT(remarks[0], HasSubstr("omit the C++ `inline` keyword"));
 }
 
 TEST(VendorScan, VendorHeaderMatchRequiresBasename) {
@@ -68,15 +69,15 @@ TEST(VendorScan, PragmasGetSuggestions) {
     }
   )cpp");
   ASSERT_EQ(remarks.size(), 3);
-  EXPECT_TRUE(
-      Contains(remarks[0], "'#pragma HLS pipeline' is vendor-specific"));
-  EXPECT_TRUE(Contains(remarks[0], "[[tapa::pipeline(II)]]"));
-  EXPECT_TRUE(Contains(remarks[1], "'#pragma HLS array_partition'"));
-  EXPECT_TRUE(Contains(remarks[1], "[[tapa::partition(type, factor, dim)]]"));
+  EXPECT_THAT(remarks[0],
+              HasSubstr("'#pragma HLS pipeline' is vendor-specific"));
+  EXPECT_THAT(remarks[0], HasSubstr("[[tapa::pipeline(II)]]"));
+  EXPECT_THAT(remarks[1], HasSubstr("'#pragma HLS array_partition'"));
+  EXPECT_THAT(remarks[1], HasSubstr("[[tapa::partition(type, factor, dim)]]"));
   // An unmapped pragma is named with its pass-through semantics, not
   // swallowed silently by the handler's registration.
-  EXPECT_TRUE(Contains(remarks[2], "'#pragma HLS some_unmapped_pragma'"));
-  EXPECT_TRUE(Contains(remarks[2], "no portable TAPA form"));
+  EXPECT_THAT(remarks[2], HasSubstr("'#pragma HLS some_unmapped_pragma'"));
+  EXPECT_THAT(remarks[2], HasSubstr("no portable TAPA form"));
 }
 
 TEST(VendorScan, QualifiersAreSeparateFromValuesAndIdentifierSuffixes) {
@@ -93,14 +94,14 @@ TEST(VendorScan, QualifiersAreSeparateFromValuesAndIdentifierSuffixes) {
     }
   )cpp");
   ASSERT_EQ(remarks.size(), 8);
-  EXPECT_TRUE(Contains(remarks[0], "tapa::stream<T, depth>"));
-  EXPECT_TRUE(Contains(remarks[1], "tapa::stream<T, depth>"));
-  EXPECT_TRUE(Contains(remarks[2], "no TAPA equivalent"));
-  EXPECT_TRUE(Contains(remarks[3], "[[tapa::pipeline(II)]]"));
-  EXPECT_TRUE(Contains(remarks[4], "[[tapa::pipeline(II, \"flp\")]]"));
-  EXPECT_TRUE(Contains(remarks[5], "[[tapa::pipeline(false)]]"));
-  EXPECT_TRUE(Contains(remarks[6], "[[tapa::flatten(false)]]"));
-  EXPECT_TRUE(Contains(remarks[7], "on the callee"));
+  EXPECT_THAT(remarks[0], HasSubstr("tapa::stream<T, depth>"));
+  EXPECT_THAT(remarks[1], HasSubstr("tapa::stream<T, depth>"));
+  EXPECT_THAT(remarks[2], HasSubstr("no TAPA equivalent"));
+  EXPECT_THAT(remarks[3], HasSubstr("[[tapa::pipeline(II)]]"));
+  EXPECT_THAT(remarks[4], HasSubstr("[[tapa::pipeline(II, \"flp\")]]"));
+  EXPECT_THAT(remarks[5], HasSubstr("[[tapa::pipeline(false)]]"));
+  EXPECT_THAT(remarks[6], HasSubstr("[[tapa::flatten(false)]]"));
+  EXPECT_THAT(remarks[7], HasSubstr("on the callee"));
 }
 
 TEST(VendorScan, DataflowRemarkNamesTheMissingForm) {
@@ -113,7 +114,7 @@ TEST(VendorScan, DataflowRemarkNamesTheMissingForm) {
     }
   )cpp");
   ASSERT_EQ(remarks.size(), 1);
-  EXPECT_TRUE(Contains(remarks[0], "no TAPA equivalent"));
+  EXPECT_THAT(remarks[0], HasSubstr("no TAPA equivalent"));
 }
 
 TEST(VendorScan, VendorHeaderIncludeGetsSuggestion) {
@@ -122,8 +123,8 @@ TEST(VendorScan, VendorHeaderIncludeGetsSuggestion) {
       "#include <ap_int.h>\nint x;\n",
       clang::tooling::FileContentMappings{{"ap_int.h", "using V = int;\n"}});
   ASSERT_EQ(remarks.size(), 1);
-  EXPECT_TRUE(Contains(remarks[0], "'<ap_int.h>' is vendor-specific"));
-  EXPECT_TRUE(Contains(remarks[0], "tapa::u<W>/tapa::i<W>"));
+  EXPECT_THAT(remarks[0], HasSubstr("'<ap_int.h>' is vendor-specific"));
+  EXPECT_THAT(remarks[0], HasSubstr("tapa::u<W>/tapa::i<W>"));
 }
 
 TEST(VendorScan, ApWaitCallsGetSuggestion) {
@@ -149,10 +150,10 @@ TEST(VendorScan, ApWaitCallsGetSuggestion) {
   ScanVendorAsts(ast->getASTContext());
   ASSERT_TRUE(consumer.errors.empty());
   ASSERT_EQ(consumer.remarks.size(), 2);
-  EXPECT_TRUE(Contains(consumer.remarks[0], "'ap_wait' is vendor-specific"));
-  EXPECT_TRUE(Contains(consumer.remarks[0], "tapa::wait()"));
-  EXPECT_TRUE(Contains(consumer.remarks[1], "'ap_wait_n' is vendor-specific"));
-  EXPECT_TRUE(Contains(consumer.remarks[1], "tapa::wait(n)"));
+  EXPECT_THAT(consumer.remarks[0], HasSubstr("'ap_wait' is vendor-specific"));
+  EXPECT_THAT(consumer.remarks[0], HasSubstr("tapa::wait()"));
+  EXPECT_THAT(consumer.remarks[1], HasSubstr("'ap_wait_n' is vendor-specific"));
+  EXPECT_THAT(consumer.remarks[1], HasSubstr("tapa::wait(n)"));
 }
 
 }  // namespace

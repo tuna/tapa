@@ -15,17 +15,19 @@
 #include <string>
 #include <vector>
 
+#include "gmock/gmock-matchers.h"
 #include "gtest/gtest.h"
 
-#include "test_util.h"
 #include "tree_pipeline.h"
 
 namespace tapa::cc {
 namespace {
 
+using ::testing::HasSubstr;
+using ::testing::Not;
+
 // ── Test scaffolding ──────────────────────────────────────────────────────
 
-using test_support::Contains;
 using test_support::TreePipelineRun;
 
 // ── Fixtures ──────────────────────────────────────────────────────────────
@@ -91,15 +93,14 @@ void LoopTask(tapa::istream<float>& q, tapa::mmap<float> c,
   const std::string& file = run.files.at("loop.cpp");
   // The invocation is replaced by its expansion with the pragma immediately
   // before the `if` the attribute scoped to; the attribute text is gone.
-  EXPECT_TRUE(
-      Contains(file,
-               "  for ( bool valid_f ; ! f . eot ( valid_f ) || ! valid_f ; ) "
-               "_Pragma(\"HLS pipeline II = 1\") if ( valid_f )\n"
-               "#line 103 \"/proj/src/loop.cpp\"\n"
-               " { q.read(); } FLUSH(f);"))
-      << file;
+  EXPECT_THAT(
+      file,
+      HasSubstr("  for ( bool valid_f ; ! f . eot ( valid_f ) || ! valid_f ; ) "
+                "_Pragma(\"HLS pipeline II = 1\") if ( valid_f )\n"
+                "#line 103 \"/proj/src/loop.cpp\"\n"
+                " { q.read(); } FLUSH(f);"));
   // The same-line neighbor stays spelled.
-  EXPECT_FALSE(Contains(file, "f . flush ( )"));
+  EXPECT_THAT(file, Not(HasSubstr("f . flush ( )")));
 }
 
 // A task body spelled by a macro, rewriting through the
@@ -128,25 +129,21 @@ void Top(tapa::mmap<const float> a, tapa::mmap<float> c,
   // The guard opens in user source (before the signature, its own #line
   // re-snap) and closes after the splice; the stub is the file-spelled
   // signature.
-  EXPECT_TRUE(Contains(file,
-                       "#ifdef TAPA_TASK_DEF_MacroTask\n"
-                       "\n"
-                       "#line 77 \"/proj/src/body.cpp\"\n"
-                       "void MacroTask(tapa::istream<float>& q, "
-                       "tapa::mmap<float> c,\n"
-                       "               unsigned long long n) { \n"))
-      << file;
-  EXPECT_TRUE(Contains(file,
-                       "} \n"
-                       "#else\n"
-                       "void MacroTask(tapa::istream<float>& q, "
-                       "tapa::mmap<float> c,\n"
-                       "               unsigned long long n) ;\n"
-                       "#endif\n"))
-      << file;
+  EXPECT_THAT(file, HasSubstr("#ifdef TAPA_TASK_DEF_MacroTask\n"
+                              "\n"
+                              "#line 77 \"/proj/src/body.cpp\"\n"
+                              "void MacroTask(tapa::istream<float>& q, "
+                              "tapa::mmap<float> c,\n"
+                              "               unsigned long long n) { \n"));
+  EXPECT_THAT(file, HasSubstr("} \n"
+                              "#else\n"
+                              "void MacroTask(tapa::istream<float>& q, "
+                              "tapa::mmap<float> c,\n"
+                              "               unsigned long long n) ;\n"
+                              "#endif\n"));
   // The body's tokens render space-joined, preamble inside the braces.
-  EXPECT_TRUE(Contains(file, "c [ 0 ] = q . read ( ) ;"));
-  EXPECT_FALSE(Contains(file, "TAPA_TASK_BODY\n"));
+  EXPECT_THAT(file, HasSubstr("c [ 0 ] = q . read ( ) ;"));
+  EXPECT_THAT(file, Not(HasSubstr("TAPA_TASK_BODY\n")));
 }
 
 // A macro-owned attribute: the whole `[[tapa::...]]`, brackets included,
@@ -176,13 +173,10 @@ void AttrTop(tapa::mmap<const float> a, tapa::mmap<float> c,
   // compile), and the loop keeps its braces: the loop body's `{` is user
   // source, so its pragma is an ordinary file edit whose synthetic lead
   // line sits between the `{` and the pragma.
-  ASSERT_NE(file.find("for ( unsigned long long i = 0 ; i < n ; ++ i ) {"),
-            std::string::npos);
-  EXPECT_NE(file.find("#pragma HLS loop_tripcount min = 1 max = 800"),
-            std::string::npos)
-      << file;
-  EXPECT_NE(file.find("#pragma HLS pipeline II = 1"), std::string::npos)
-      << file;
+  ASSERT_THAT(file,
+              HasSubstr("for ( unsigned long long i = 0 ; i < n ; ++ i ) {"));
+  EXPECT_THAT(file, HasSubstr("#pragma HLS loop_tripcount min = 1 max = 800"));
+  EXPECT_THAT(file, HasSubstr("#pragma HLS pipeline II = 1"));
   EXPECT_GT(file.find("#pragma HLS pipeline II = 1"),
             file.find("for ( unsigned long long i = 0 ; i < n ; ++ i ) {"))
       << file;
@@ -227,9 +221,8 @@ void DefTop(tapa::mmap<const float> a, tapa::mmap<float> c,
   // not itself an error, and no tree is materialized from a failed run.
   ASSERT_EQ(run.diags.size(), 1u)
       << (run.diags.empty() ? "" : run.diags.front());
-  EXPECT_TRUE(Contains(run.diags.front(),
-                       "task 'MacroTask' is defined by a macro invocation"))
-      << run.diags.front();
+  EXPECT_THAT(run.diags.front(),
+              HasSubstr("task 'MacroTask' is defined by a macro invocation"));
   EXPECT_FALSE(run.ok);
   EXPECT_TRUE(run.files.empty());
 }
@@ -257,10 +250,8 @@ void SpecTop(tapa::mmap<float> c, unsigned long long n) {
   EXPECT_LT(out.find("#ifdef TAPA_TASK_DEF_Spec"),
             out.find("KERNEL void Spec("))
       << out;
-  EXPECT_TRUE(Contains(out,
-                       "#else\nKERNEL void Spec(tapa::istream<float>& q, "
-                       "tapa::mmap<float> c) ;\n#endif"))
-      << out;
+  EXPECT_THAT(out, HasSubstr("#else\nKERNEL void Spec(tapa::istream<float>& q, "
+                             "tapa::mmap<float> c) ;\n#endif"));
 }
 
 // A macro spelling a parameter type of an upper task: the offset rewrite
@@ -283,9 +274,9 @@ void MidTop(tapa::mmap<int> m, int n) {
       test_support::RunTreePipeline({{"/proj/src/sig.cpp", code}}, "MidTop");
   ASSERT_TRUE(run.ok);
   const std::string& out = run.files.at("sig.cpp");
-  EXPECT_TRUE(Contains(out, "void Mid(uint64_t m_offset, int n) {")) << out;
-  EXPECT_TRUE(Contains(out, "void Mid(uint64_t m_offset, int n) ;")) << out;
-  EXPECT_FALSE(Contains(out, "MMAP(int) m_offset")) << out;
+  EXPECT_THAT(out, HasSubstr("void Mid(uint64_t m_offset, int n) {"));
+  EXPECT_THAT(out, HasSubstr("void Mid(uint64_t m_offset, int n) ;"));
+  EXPECT_THAT(out, Not(HasSubstr("MMAP(int) m_offset")));
 }
 
 // A vendor `_Pragma` in a macro leaves no token in the recorded stream, so a
@@ -316,9 +307,8 @@ void PragmaTop(int n) {
   const std::string& out = run.files.at("pragma.cpp");
   // Each pragma stays where the expansion carried it: one ahead of the
   // loop, one inside its body, ahead of the statement.
-  EXPECT_TRUE(
-      Contains(out, "_Pragma(\"HLS loop_merge force\") for ( int i = 0 ;"))
-      << out;
+  EXPECT_THAT(out,
+              HasSubstr("_Pragma(\"HLS loop_merge force\") for ( int i = 0 ;"));
   const size_t dependence =
       out.find("_Pragma(\"HLS dependence variable=out inter false\")");
   ASSERT_NE(dependence, std::string::npos) << out;
@@ -343,13 +333,13 @@ void InvokeTop(tapa::mmap<const float> a, tapa::mmap<float> c,
   ASSERT_TRUE(run.diags.empty()) << run.diags.front();
   ASSERT_EQ(run.files.size(), 1u);
   // The graph carries the edge through the macro (the tapa.json payload).
-  EXPECT_TRUE(Contains(run.json, "\"Leaf\""));
+  EXPECT_THAT(run.json, HasSubstr("\"Leaf\""));
   // The top's body became the interface shell (a file-level replacement
   // covering the invocation), so no splice was needed: the invocation is
   // gone, only the inert #define keeps its spelling.
   const std::string& invoke_file = run.files.at("invoke.cpp");
-  EXPECT_FALSE(Contains(invoke_file, "INVOKE_LEAF(q, c, n);"));
-  EXPECT_TRUE(Contains(invoke_file, "#define INVOKE_LEAF"));
+  EXPECT_THAT(invoke_file, Not(HasSubstr("INVOKE_LEAF(q, c, n);")));
+  EXPECT_THAT(invoke_file, HasSubstr("#define INVOKE_LEAF"));
 }
 
 // The middle-level shell replaces the whole macro-owned body. Diagnose
@@ -374,8 +364,7 @@ void MidTop(tapa::mmap<const float> a, tapa::mmap<float> c,
       {{"/proj/src/overlap.cpp", code}}, "MidTop");
   EXPECT_FALSE(run.ok);
   ASSERT_EQ(run.diags.size(), 1u);
-  EXPECT_TRUE(Contains(run.diags[0], "computes outside its invokes"))
-      << run.diags[0];
+  EXPECT_THAT(run.diags[0], HasSubstr("computes outside its invokes"));
 }
 
 // (e) The shared-header tripwire through real splices: the same header
@@ -408,10 +397,9 @@ TEST(MacroRewrite, SharedHeaderSplicesIdenticallyAcrossTus) {
   // One header in the tree, spliced identically by both TUs: the attribute
   // is gone (brackets swallowed), the expansion baked LIMIT at its default.
   ASSERT_EQ(run.files.count("shared.h"), 1u);
-  EXPECT_TRUE(Contains(run.files.at("shared.h"),
-                       "for ( unsigned long long i = 0 ; i < 8 ; ++ i )"))
-      << run.files.at("shared.h");
-  EXPECT_FALSE(Contains(run.files.at("shared.h"), "PIPE_LOOP(i) {"));
+  EXPECT_THAT(run.files.at("shared.h"),
+              HasSubstr("for ( unsigned long long i = 0 ; i < 8 ; ++ i )"));
+  EXPECT_THAT(run.files.at("shared.h"), Not(HasSubstr("PIPE_LOOP(i) {")));
 }
 
 TEST(MacroRewrite, DivergentSharedHeaderSpliceIsAHardError) {
@@ -427,10 +415,10 @@ TEST(MacroRewrite, DivergentSharedHeaderSpliceIsAHardError) {
       "A", {}, {"-std=c++17", "-I/proj/src"}, files);
   ASSERT_FALSE(run.diags.empty());
   const std::string& error = run.diags.front();
-  EXPECT_TRUE(Contains(error, "'/proj/src/shared.h'")) << error;
-  EXPECT_TRUE(Contains(error, "'/proj/src/a.cpp'")) << error;
-  EXPECT_TRUE(Contains(error, "'/proj/src/sub/b.cpp'")) << error;
-  EXPECT_TRUE(Contains(error, "rewrite identically")) << error;
+  EXPECT_THAT(error, HasSubstr("'/proj/src/shared.h'"));
+  EXPECT_THAT(error, HasSubstr("'/proj/src/a.cpp'"));
+  EXPECT_THAT(error, HasSubstr("'/proj/src/sub/b.cpp'"));
+  EXPECT_THAT(error, HasSubstr("rewrite identically"));
 }
 
 }  // namespace

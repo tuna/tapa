@@ -8,6 +8,7 @@
 #include <string>
 #include <vector>
 
+#include "gmock/gmock-matchers.h"
 #include "gtest/gtest.h"
 
 #include "nlohmann/json.hpp"
@@ -16,6 +17,9 @@
 
 namespace tapa::cc {
 namespace {
+
+using ::testing::HasSubstr;
+using ::testing::Not;
 
 using test_support::TreePipelineRun;
 using test_support::VirtualTu;
@@ -133,16 +137,13 @@ TEST(AieTest, LeafFrameReachesTheGraphAndItsOwnVariant) {
   ASSERT_NE(guard, std::string::npos);
   const std::string full = tu.substr(guard, stub - guard);
   const std::string other = tu.substr(stub, tu.find("#endif", stub) - stub);
-  EXPECT_NE(full.find("TAPA_AIE_INLINE void Add("), std::string::npos) << full;
-  EXPECT_NE(full.find("tapa::aie::frame_t<tapa::istream<float>, 64>& a"),
-            std::string::npos)
-      << full;
-  EXPECT_NE(full.find("chess_prepare_for_pipelining c.write"),
-            std::string::npos)
-      << full;
-  EXPECT_NE(other.find("tapa::istream<float>& a"), std::string::npos) << other;
-  EXPECT_EQ(tu.find("[[tapa::frame"), std::string::npos) << "attribute lowered";
-  EXPECT_EQ(full.find("#pragma HLS"), std::string::npos)
+  EXPECT_THAT(full, HasSubstr("TAPA_AIE_INLINE void Add("));
+  EXPECT_THAT(full,
+              HasSubstr("tapa::aie::frame_t<tapa::istream<float>, 64>& a"));
+  EXPECT_THAT(full, HasSubstr("chess_prepare_for_pipelining c.write"));
+  EXPECT_THAT(other, HasSubstr("tapa::istream<float>& a"));
+  EXPECT_THAT(tu, Not(HasSubstr("[[tapa::frame"))) << "attribute lowered";
+  EXPECT_THAT(full, Not(HasSubstr("#pragma HLS")))
       << "no HLS interface pragmas in the AI Engine variant: " << full;
 }
 
@@ -184,18 +185,14 @@ TEST(AieTest, FramedTemplateAndWrapperShareTheStreamType) {
   });
   ASSERT_NE(task, tasks.end());
   EXPECT_EQ(task->at("aie_entry"), "design::" + task.key());
-  EXPECT_NE(code.find("TAPA_AIE_INLINE void " + task.key()), std::string::npos);
-  EXPECT_NE(code.find("::Read<int>(in);"), std::string::npos);
+  EXPECT_THAT(code, HasSubstr("TAPA_AIE_INLINE void " + task.key()));
+  EXPECT_THAT(code, HasSubstr("::Read<int>(in);"));
   EXPECT_EQ(CountOccurrences(code, "tapa::aie::frame_t<tapa::istream<T>, 8>&"),
             2u)
       << code;
-  EXPECT_NE(code.find("tapa::aie::frame_t<tapa::istream<T>, 8>& in"),
-            std::string::npos)
-      << code;
-  EXPECT_NE(code.find("tapa::aie::frame_t<tapa::istream<int>, 8>& in"),
-            std::string::npos)
-      << code;
-  EXPECT_NE(code.find("In<T> in) ;"), std::string::npos) << code;
+  EXPECT_THAT(code, HasSubstr("tapa::aie::frame_t<tapa::istream<T>, 8>& in"));
+  EXPECT_THAT(code, HasSubstr("tapa::aie::frame_t<tapa::istream<int>, 8>& in"));
+  EXPECT_THAT(code, HasSubstr("In<T> in) ;"));
 }
 
 TEST(AieTest, AnAsyncMmapGetsAMoverPerDirectionItsBodyUses) {
@@ -239,12 +236,10 @@ TEST(AieTest, AnAsyncMmapGetsAMoverPerDirectionItsBodyUses) {
       tu.find("#ifdef TAPA_TASK_DEF_tapa_mover_Scale_src_reads");
   ASSERT_NE(guard, std::string::npos) << tu;
   const std::string mover = tu.substr(guard, tu.find("#endif", guard) - guard);
-  EXPECT_NE(mover.find("tapa::internal::serve_reads(mem, requests, data);"),
-            std::string::npos)
-      << mover;
-  EXPECT_NE(mover.find("#pragma HLS interface ap_fifo port = requests._"),
-            std::string::npos)
-      << mover;
+  EXPECT_THAT(mover,
+              HasSubstr("tapa::internal::serve_reads(mem, requests, data);"));
+  EXPECT_THAT(mover,
+              HasSubstr("#pragma HLS interface ap_fifo port = requests._"));
 }
 
 // An AI Engine top keeps its graph's definition, and also gets the HLS stub
@@ -284,25 +279,20 @@ TEST(AieTest, AnAieTopAlsoGetsItsPlKernelStub) {
   const std::string aie = tu.substr(graph, kernel - graph);
   const std::string pl = tu.substr(kernel, stub - kernel);
   const std::string other = tu.substr(stub, tu.find("#endif", stub) - stub);
-  EXPECT_NE(aie.find("TAPA_AIE_INLINE void Top("), std::string::npos) << aie;
-  EXPECT_NE(aie.find(".invoke<0, 2>(Turn"), std::string::npos) << aie;
-  EXPECT_NE(pl.find("extern \"C\""), std::string::npos) << pl;
-  EXPECT_NE(pl.find("Top(uint64_t rows_0_offset, uint64_t rows_1_offset"),
-            std::string::npos)
-      << pl;
-  EXPECT_NE(
-      pl.find("uint32_t rows_1_host_frames, uint32_t& rows_1_kernel_frames, "
-              "uint64_t& rows_1_ring_shape, uint32_t cols_0_host_frames"),
-      std::string::npos)
-      << pl;
-  EXPECT_NE(pl.find("HLS interface s_axilite port = cols_1_kernel_frames"),
-            std::string::npos)
-      << pl;
-  EXPECT_EQ(pl.find(".invoke"), std::string::npos) << pl;
-  EXPECT_NE(other.find("void Top(tapa::istreams<float, 2>& rows"),
-            std::string::npos)
-      << other;
-  EXPECT_EQ(tu.find("[[tapa::"), std::string::npos) << tu;
+  EXPECT_THAT(aie, HasSubstr("TAPA_AIE_INLINE void Top("));
+  EXPECT_THAT(aie, HasSubstr(".invoke<0, 2>(Turn"));
+  EXPECT_THAT(pl, HasSubstr("extern \"C\""));
+  EXPECT_THAT(pl,
+              HasSubstr("Top(uint64_t rows_0_offset, uint64_t rows_1_offset"));
+  EXPECT_THAT(
+      pl,
+      HasSubstr("uint32_t rows_1_host_frames, uint32_t& rows_1_kernel_frames, "
+                "uint64_t& rows_1_ring_shape, uint32_t cols_0_host_frames"));
+  EXPECT_THAT(pl,
+              HasSubstr("HLS interface s_axilite port = cols_1_kernel_frames"));
+  EXPECT_THAT(pl, Not(HasSubstr(".invoke")));
+  EXPECT_THAT(other, HasSubstr("void Top(tapa::istreams<float, 2>& rows"));
+  EXPECT_THAT(tu, Not(HasSubstr("[[tapa::")));
 }
 
 TEST(AieTest, PipelineUnrollsNestedLoops) {
@@ -317,8 +307,7 @@ TEST(AieTest, PipelineUnrollsNestedLoops) {
       )cpp"));
   ASSERT_TRUE(automatic.ok);
   const std::string& automatic_tu = automatic.files.at("nested_pipeline.cpp");
-  EXPECT_NE(automatic_tu.find("chess_prepare_for_pipelining"),
-            std::string::npos);
+  EXPECT_THAT(automatic_tu, HasSubstr("chess_prepare_for_pipelining"));
   EXPECT_EQ(CountOccurrences(automatic_tu, "chess_flatten_loop"), 1);
 
   const TreePipelineRun explicit_unroll = Analyze(
@@ -355,8 +344,7 @@ TEST(AieTest, PipelineUnrollsNestedLoops) {
       )cpp"));
   ASSERT_TRUE(nested.ok);
   const auto& loops = nested.files.at("nested_pipelines.cpp");
-  EXPECT_NE(loops.find("++j) chess_flatten_loop {"), std::string::npos)
-      << loops;
+  EXPECT_THAT(loops, HasSubstr("++j) chess_flatten_loop {"));
   EXPECT_EQ(CountOccurrences(loops, "chess_prepare_for_pipelining"), 2);
   EXPECT_EQ(CountOccurrences(loops, "chess_unroll_loop(2)"), 1);
   EXPECT_EQ(CountOccurrences(loops, "chess_flatten_loop"), 3) << loops;
@@ -371,9 +359,8 @@ TEST(AieTest, PipelineUnrollsNestedLoops) {
         }
       )cpp"));
   ASSERT_TRUE(function_level.ok);
-  EXPECT_EQ(function_level.files.at("function_pipeline.cpp")
-                .find("chess_prepare_for_pipelining"),
-            std::string::npos);
+  EXPECT_THAT(function_level.files.at("function_pipeline.cpp"),
+              Not(HasSubstr("chess_prepare_for_pipelining")));
 }
 
 TEST(AieTest, PlOnlyAttrsAreIgnoredWithoutChangingThePlVariant) {
@@ -400,10 +387,10 @@ TEST(AieTest, PlOnlyAttrsAreIgnoredWithoutChangingThePlVariant) {
       {{"Add", SynthTarget::HLS}});
   ASSERT_TRUE(pl.ok);
   const std::string& tu = pl.files.at("pl_only_attrs_hls.cpp");
-  EXPECT_NE(tu.find("HLS array_partition"), std::string::npos) << tu;
-  EXPECT_NE(tu.find("HLS dependence"), std::string::npos) << tu;
-  EXPECT_EQ(tu.find("[[tapa::partition"), std::string::npos);
-  EXPECT_EQ(tu.find("[[tapa::dependence"), std::string::npos);
+  EXPECT_THAT(tu, HasSubstr("HLS array_partition"));
+  EXPECT_THAT(tu, HasSubstr("HLS dependence"));
+  EXPECT_THAT(tu, Not(HasSubstr("[[tapa::partition")));
+  EXPECT_THAT(tu, Not(HasSubstr("[[tapa::dependence")));
 }
 
 TEST(AieTest, TripcountBoundsTheLoopItIsWrittenOn) {
@@ -419,12 +406,11 @@ TEST(AieTest, TripcountBoundsTheLoopItIsWrittenOn) {
       )cpp"));
   ASSERT_TRUE(run.ok);
   const std::string& tu = run.files.at("tripcount.cpp");
-  EXPECT_NE(tu.find("chess_loop_range(1, 4) chess_prepare_for_pipelining"),
-            std::string::npos)
-      << tu;
+  EXPECT_THAT(tu,
+              HasSubstr("chess_loop_range(1, 4) chess_prepare_for_pipelining"));
   EXPECT_EQ(CountOccurrences(tu, "chess_loop_range"), 1)
       << "a region is not a loop: " << tu;
-  EXPECT_EQ(tu.find("[[tapa::tripcount"), std::string::npos) << tu;
+  EXPECT_THAT(tu, Not(HasSubstr("[[tapa::tripcount")));
 }
 
 TEST(AieTest, MappingWinsOverTheAttributeAndNamesARealTask) {
@@ -477,10 +463,9 @@ TEST(AieTest, MappingWinsOverTheAttributeAndNamesARealTask) {
         Analyze("map_unreached", Design(extra), {{name, SynthTarget::Aie}});
     EXPECT_FALSE(unreached.ok) << name;
     ASSERT_EQ(unreached.builder.errors().size(), 1u) << name;
-    EXPECT_NE(unreached.builder.errors().front().find(
-                  "but no task of that name runs under the top-level task"),
-              std::string::npos)
-        << unreached.builder.errors().front();
+    EXPECT_THAT(
+        unreached.builder.errors().front(),
+        HasSubstr("but no task of that name runs under the top-level task"));
   }
 }
 
@@ -575,8 +560,7 @@ TEST(AieTest, AnUpperTaskTargetIsItsSubtreesDefault) {
   )cpp");
   ASSERT_TRUE(aie_only.ok);
   EXPECT_EQ(aie_only.Graph()["tasks"]["Top"]["synth"], "aie");
-  EXPECT_EQ(aie_only.files.at("aie_only.cpp").find("qdma_axis"),
-            std::string::npos);
+  EXPECT_THAT(aie_only.files.at("aie_only.cpp"), Not(HasSubstr("qdma_axis")));
 
   // PL movers serve memory, so a top taking any stays the PL kernel.
   const TreePipelineRun memory = Analyze("aie_top_memory", R"cpp(
@@ -711,11 +695,11 @@ TEST(AieTest, MixedTemplateTargetsGetIndependentBackends) {
   )cpp");
   ASSERT_TRUE(run.ok);
   const std::string& tu = run.files.at("mixed_template.cpp");
-  EXPECT_NE(tu.find("#elif "), std::string::npos) << tu;
-  EXPECT_EQ(tu.find("[[tapa::pipeline"), std::string::npos) << tu;
-  EXPECT_NE(tu.find("TAPA_AIE_INLINE void Pass"), std::string::npos) << tu;
-  EXPECT_NE(tu.find("chess_prepare_for_pipelining"), std::string::npos) << tu;
-  EXPECT_NE(tu.find("_Pragma(\"HLS pipeline\")"), std::string::npos) << tu;
+  EXPECT_THAT(tu, HasSubstr("#elif "));
+  EXPECT_THAT(tu, Not(HasSubstr("[[tapa::pipeline")));
+  EXPECT_THAT(tu, HasSubstr("TAPA_AIE_INLINE void Pass"));
+  EXPECT_THAT(tu, HasSubstr("chess_prepare_for_pipelining"));
+  EXPECT_THAT(tu, HasSubstr("_Pragma(\"HLS pipeline\")"));
 }
 
 TEST(AieTest, HelpersGetTargetVariants) {
@@ -779,8 +763,7 @@ TEST(AieTest, SharedHelpersUseWholeProgramTargets) {
         {{"Top", target}});
     ASSERT_TRUE(run.ok);
     const auto& header = run.files.at("copy.h");
-    EXPECT_NE(header.find("chess_prepare_for_pipelining"), std::string::npos)
-        << header;
+    EXPECT_THAT(header, HasSubstr("chess_prepare_for_pipelining"));
     EXPECT_EQ(header.find("HLS pipeline") != std::string::npos,
               target == SynthTarget::HLS)
         << header;
@@ -835,10 +818,10 @@ TEST(AieTest, HelperVariantsRewriteThroughMacros) {
   ASSERT_NE(macros, std::string::npos) << tu;
   EXPECT_EQ(CountOccurrences(tu.substr(macros), "#ifdef TAPA_TARGET_AIE_"), 4u)
       << tu;
-  EXPECT_NE(tu.find("chess_prepare_for_pipelining"), std::string::npos) << tu;
-  EXPECT_NE(tu.find("_Pragma(\"HLS pipeline\")"), std::string::npos) << tu;
-  EXPECT_EQ(tu.find("PIPE for"), std::string::npos) << tu;
-  EXPECT_EQ(tu.find("[[tapa::pipeline(2)]]"), std::string::npos) << tu;
+  EXPECT_THAT(tu, HasSubstr("chess_prepare_for_pipelining"));
+  EXPECT_THAT(tu, HasSubstr("_Pragma(\"HLS pipeline\")"));
+  EXPECT_THAT(tu, Not(HasSubstr("PIPE for")));
+  EXPECT_THAT(tu, Not(HasSubstr("[[tapa::pipeline(2)]]")));
   EXPECT_EQ(CountOccurrences(tu, "out.write(in.read() + 1)"), 2u) << tu;
   EXPECT_EQ(CountOccurrences(tu, "int First ( ) {"), 1u) << tu;
   EXPECT_EQ(CountOccurrences(tu, "int Second ( ) {"), 1u) << tu;
@@ -1053,18 +1036,15 @@ TEST(AieTest, ForwardDeclarationsCarryFramesWithoutLeaking) {
   EXPECT_EQ(add["ports"][0]["frame"], 64);
   EXPECT_FALSE(add["ports"][1].contains("frame"));
   const std::string& tu = aie.files.at("decl_aie.cpp");
-  EXPECT_NE(tu.find("tapa::aie::frame_t<tapa::istream<float>, 64>& a"),
-            std::string::npos)
-      << tu;
-  EXPECT_EQ(tu.find("[[tapa::frame"), std::string::npos) << tu;
+  EXPECT_THAT(tu, HasSubstr("tapa::aie::frame_t<tapa::istream<float>, 64>& a"));
+  EXPECT_THAT(tu, Not(HasSubstr("[[tapa::frame")));
 
   const TreePipelineRun pl =
       Analyze("decl_hls", code, {{"Add", SynthTarget::HLS}});
   ASSERT_TRUE(pl.ok);
   const nlohmann::json pl_add = pl.Graph()["tasks"]["Add"];
   EXPECT_EQ(pl_add["ports"][0]["frame"], 64);
-  EXPECT_EQ(pl.files.at("decl_hls.cpp").find("[[tapa::frame"),
-            std::string::npos);
+  EXPECT_THAT(pl.files.at("decl_hls.cpp"), Not(HasSubstr("[[tapa::frame")));
 }
 
 TEST(AieTest, APlTaskMustNotCloseAStreamIntoTheAiEngine) {
