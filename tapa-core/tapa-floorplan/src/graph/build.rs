@@ -349,7 +349,7 @@ impl FloorGraphBuilder<'_> {
             // inventing numbers. The gap is deliberate and small — a handshake
             // FSM per controller against ~200k LUTs per slot — and bounded:
             // the routed control-pipeline registers, the dominant added logic,
-            // ARE accounted in realize_slot_usage, and the usage-limit envelope
+            // ARE accounted in route_assignment, and the usage-limit envelope
             // absorbs the rest. Same trade-off as async-mmap bridges.
             area: Area::default(),
             required_tag: global_anchor.map(ToString::to_string),

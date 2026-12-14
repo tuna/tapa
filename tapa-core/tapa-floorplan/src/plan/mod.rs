@@ -22,7 +22,7 @@ use crate::partition::ilp::{
     floorplan_with_exact_resource_caps, floorplan_with_strategy, resolve_strategy, MAX_USAGE_LIMIT,
 };
 use crate::partition::PartitionStrategy;
-use crate::pipeline::plan::{plan_routes, realize_slot_usage};
+use crate::pipeline::plan::route_assignment;
 use crate::solver::{CbcSolver, SolveOpts, Solver};
 use crate::xdc;
 
@@ -180,11 +180,7 @@ impl PreparedPlan {
         .and_then(|assignment| {
             // A relaxed placement can absorb pipeline resources up to the
             // retry ceiling, including when its first cap was feasible.
-            self.finish(
-                &routing,
-                &assignment,
-                ExactDseResourceCaps::uniform(ceiling),
-            )
+            self.finish(&routing, assignment, ExactDseResourceCaps::uniform(ceiling))
         });
         log::info!(
             "floorplan issued {} placement and {} routing solves, each capped at {}s",
@@ -214,35 +210,25 @@ impl PreparedPlan {
             solver,
             &self.solve_opts,
         )?;
-        self.finish(solver, &assignment, caps)
+        self.finish(solver, assignment, caps)
     }
 
     fn finish(
         &self,
         solver: &dyn Solver,
-        assignment: &crate::partition::Assignment,
+        mut assignment: crate::partition::Assignment,
         realized_caps: ExactDseResourceCaps,
     ) -> Result<FloorplanResult, PlanError> {
         let graph = &self.graph;
         let device = &self.device;
-        let routes = plan_routes(
+        let routes = route_assignment(
             graph,
-            &assignment.regions,
-            &assignment.slot_usage,
+            &mut assignment,
             device,
             self.options.scheme,
-            realized_caps.logic_utilization_cap,
+            realized_caps,
             solver,
             &self.solve_opts,
-        )?;
-        let slot_usage = realize_slot_usage(
-            graph,
-            &assignment.regions,
-            &assignment.slot_usage,
-            &routes,
-            device,
-            realized_caps.logic_utilization_cap,
-            realized_caps.effective_block_utilization_cap,
         )?;
         let regions = graph.materialize_regions(&assignment.regions)?;
 
@@ -251,7 +237,7 @@ impl PreparedPlan {
             grid: (device.cols, device.rows),
             regions,
             routes,
-            slot_usage,
+            slot_usage: assignment.slot_usage,
         })
     }
 }
