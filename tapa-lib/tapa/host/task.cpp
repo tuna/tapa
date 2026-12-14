@@ -316,22 +316,23 @@ void cross_memories(recorded_invoke& invoke,
         [done] { done->store(true, std::memory_order_release); });
   }
   for (const auto& port : ports) {
-    auto use = std::find_if(
-        invoke.memories.begin(), invoke.memories.end(),
-        [&](const memory_use& use) { return use.param == port.param; });
-    LOG_IF(FATAL, use == invoke.memories.end() || !use->cross || !use->serve)
-        << "the compiler expects AI Engine async_mmap parameter " << port.param
-        << " here; rebuild the kernel from this source";
-    use->cross(port, mode != frt::AieSimulation::kNone, returned, added);
-    use->serve = nullptr;
+    const memory_crossing crossing{port, mode != frt::AieSimulation::kNone,
+                                   returned, added};
+    auto binding = port.param < invoke.memories.size()
+                       ? std::exchange(invoke.memories[port.param], nullptr)
+                       : nullptr;
+    if (!binding || !binding(&crossing)) {
+      LOG(FATAL) << "the compiler expects AI Engine async_mmap parameter "
+                 << port.param << " here; rebuild the kernel from this source";
+    }
   }
 }
 
 // In every mode, host memory servers run in the scheduler of the call
 // they serve. Only the call owns the actions to run when it returns.
 void schedule_invoke(recorded_invoke& invoke) {
-  for (const auto& memory : invoke.memories) {
-    if (memory.serve) memory.serve();
+  for (const auto& serve : invoke.memories) {
+    if (serve) serve(/*crossing=*/nullptr);
   }
   if (invoke.on_return.empty()) {
     schedule(invoke.detach, invoke.functor);

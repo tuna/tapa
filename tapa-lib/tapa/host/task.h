@@ -127,40 +127,37 @@ void schedule_frt_instance(InstancePtr instance) {
   });
 }
 
-struct memory_use;
+struct memory_crossing;
 
 // One invoke of a hybrid run's top body, recorded instead of run.
 struct recorded_invoke {
   bool detach;
   std::function<void()> functor;
   std::vector<stream_use> uses;
-  std::vector<memory_use> memories;
+  // Indexed by parameter if the call takes async memory. A crossing takes
+  // its binding, leaving the other servers to start with the task.
+  std::vector<std::function<bool(const memory_crossing*)>> memories;
   std::vector<std::function<void()>> on_return = {};
 };
 
-// One async_mmap argument of a recorded invoke.
-struct memory_use {
-  size_t param;
-  std::function<void()> serve;  // serve from host memory without a crossing
-  // At a crossing, run the task's bridge if "returned" is supplied and
-  // the memory mover if "mover" is set. Replay connects the two directly.
-  std::function<void(const frt::MemoryCrossing&, bool mover,
-                     const std::function<bool()>& returned,
-                     std::vector<recorded_invoke>&)>
-      cross;
+// A compiler-selected memory port. A bridge watches its task return, a
+// mover serves its requests, and replay connects the two directly.
+struct memory_crossing {
+  const frt::MemoryCrossing& port;
+  bool mover;
+  const std::function<bool()>& returned;
+  std::vector<recorded_invoke>& out;
 
   template <typename T>
-  memory_use(size_t param, async_mmap<T> mem)
-      : param(param), serve([mem]() mutable { mem.serve(); }) {
+  bool bind(const async_mmap<T>& mem) const {
     // Only whole AI Engine words that fit one AXI beat cross to the array.
     if constexpr (sizeof(T) >= 4 && sizeof(T) <= 128 &&
                   (sizeof(T) & (sizeof(T) - 1)) == 0) {
-      cross = [mem](const auto& port, bool mover, const auto& returned,
-                    auto& out) {
-        connect</*Write=*/false>(mem, port, mover, returned, out);
-        connect</*Write=*/true>(mem, port, mover, returned, out);
-      };
+      connect</*Write=*/false>(mem);
+      connect</*Write=*/true>(mem);
+      return true;
     }
+    return false;
   }
 
  private:
@@ -174,9 +171,7 @@ struct memory_use {
   // Each direction sends requests to its mover. Read data or optional
   // write acknowledgements travel back over a second channel.
   template <bool Write, typename T>
-  static void connect(const async_mmap<T>& mem, const frt::MemoryCrossing& port,
-                      bool mover, const std::function<bool()>& returned,
-                      std::vector<recorded_invoke>& out) {
+  void connect(const async_mmap<T>& mem) const {
     const auto& name = Write ? port.write_requests : port.read_requests;
     if (name.empty()) return;
     using Request = std::conditional_t<Write, write_beat<T>, burst>;
@@ -197,13 +192,14 @@ struct memory_use {
       }
     };
     if (returned) {
-      add(false, [task = mem, requests, replies, returned]() mutable {
-        if constexpr (Write) {
-          task.bridge_writes(*requests, replies.get(), returned);
-        } else {
-          task.bridge_reads(*requests, *replies, returned);
-        }
-      });
+      add(false,
+          [task = mem, requests, replies, returned = returned]() mutable {
+            if constexpr (Write) {
+              task.bridge_writes(*requests, replies.get(), returned);
+            } else {
+              task.bridge_reads(*requests, *replies, returned);
+            }
+          });
     }
     if (mover) {
       add(true, [buffer = mmap<T>(mem), requests, replies] {
@@ -223,11 +219,20 @@ struct memory_use {
 };
 
 template <typename T>
-void record_argument(recorded_invoke& invoke, size_t param, const T& value) {
+void record_argument(recorded_invoke& invoke, size_t param_count, size_t param,
+                     const T& value) {
   if constexpr (is_async_mmap<T>) {
-    invoke.memories.emplace_back(param, value);
-  } else {
-    record_streams(value, invoke.uses);
+    if (invoke.memories.empty()) invoke.memories.resize(param_count);
+    invoke.memories[param] =
+        [mem = value](const memory_crossing* crossing) mutable {
+          if (crossing) return crossing->bind(mem);
+          mem.serve();
+          return true;
+        };
+  } else if constexpr (stream_port<T>::value) {
+    visit_streams(value, [&](const auto& lane) {
+      invoke.uses.push_back(stream_port<T>::use(lane));
+    });
   }
 }
 
@@ -311,18 +316,15 @@ struct invoker {
            accessor<std::tuple_element_t<Is, Params>, Args>::access(
                std::forward<Args>(args)))...};
     }();
-    auto capture = [&] {
-      return
-          [func = FuncType(f), values]() mutable { std::apply(func, values); };
+    auto run = [func = FuncType(f), values]() mutable {
+      std::apply(func, values);
     };
     if (!recording) {
-      schedule(detach, capture(), &slot);
+      schedule(detach, std::move(run), &slot);
       return;
     }
-    recorded_invoke invoke;
-    invoke.detach = detach;
-    (record_argument(invoke, Is, std::get<Is>(values)), ...);
-    invoke.functor = capture();
+    recorded_invoke invoke{detach, std::move(run), {}, {}};
+    (record_argument(invoke, sizeof...(Is), Is, std::get<Is>(values)), ...);
     recording->push_back(std::move(invoke));
   }
 

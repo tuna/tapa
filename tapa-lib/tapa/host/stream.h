@@ -1039,15 +1039,6 @@ void visit_streams(const View& view, Fn visit) {
   }
 }
 
-template <typename V>
-void record_streams(const V& value, std::vector<stream_use>& out) {
-  using Port = stream_port<V>;
-  if constexpr (Port::value) {
-    visit_streams(value,
-                  [&](const auto& lane) { out.push_back(Port::use(lane)); });
-  }
-}
-
 // Select the formal port exactly once. The device and simulator both
 // consume that selection in declaration order, including an array slice.
 template <typename View, typename Arg>

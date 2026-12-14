@@ -305,7 +305,9 @@ local instance name and its direct call count. Only diagnostics reconstruct
 the full source path from these names. Each PL or AI Engine call lists
 stream arguments in declaration order, expanding each bundle in ascending
 channel order. A slot holds the PLIO name for a crossing and `null` for
-a private stream. AI Engine calls also carry their own memory channels.
+a private stream. Each recorded `async_mmap` has one binding at its
+parameter index. An AI Engine memory crossing takes that binding once.
+The remaining bindings start host memory servers with their tasks.
 The host checks call and stream counts before scheduling. Stream labels
 remain available for logging.
 
