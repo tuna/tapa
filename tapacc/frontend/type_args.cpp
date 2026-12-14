@@ -143,7 +143,7 @@ ScalarType::ScalarType(const clang::ASTContext& ctx, clang::QualType type)
 
 uint64_t ScalarType::Width() const {
   // The declaration can expose W before the layout is instantiated.
-  return kind_ == Kind::kObject ? BitWidth(ctx_, type_) : width_;
+  return HasDeclaredWidth() ? width_ : BitWidth(ctx_, type_);
 }
 
 bool ScalarType::CanForwardFrom(clang::QualType source) const {
@@ -188,7 +188,26 @@ uint64_t StreamElementWidth(const clang::ParmVarDecl* param) {
   if (arg == nullptr || arg->getKind() != clang::TemplateArgument::Type) {
     return 0;
   }
-  return ScalarType(param->getASTContext(), arg->getAsType()).Width();
+  // HLS bit-packs the lanes of a vector, including nested vectors, before
+  // adding the stream's EoT bit. Object layout still governs other records.
+  const auto& ctx = param->getASTContext();
+  const auto element = arg->getAsType();
+  auto lane = element;
+  uint64_t lanes = 1;
+  while (const auto* record = lane->getAsRecordDecl()) {
+    if (record->getQualifiedNameAsString() != "tapa::vec_t") break;
+    const auto* inner = CanonicalArg(lane, 0);
+    const auto count = IntTemplateArg(lane, 1);
+    if (!inner || inner->getKind() != clang::TemplateArgument::Type || !count ||
+        *count <= 0)
+      return BitWidth(ctx, element);
+    if (static_cast<uint64_t>(*count) > UINT32_MAX / lanes) return 0;
+    lanes *= *count;
+    lane = inner->getAsType();
+  }
+  const ScalarType scalar(ctx, lane);
+  return scalar.HasDeclaredWidth() ? lanes * scalar.Width()
+                                   : BitWidth(ctx, element);
 }
 
 }  // namespace tapa::cc

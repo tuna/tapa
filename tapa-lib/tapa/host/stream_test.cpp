@@ -259,6 +259,24 @@ TEST(StringifyTest, StreamFramesKeepPayloadAndEotSeparate) {
 #endif
 }
 
+TEST(StringifyTest, VectorLanesArePackedAcrossInnerVectorBoundaries) {
+  using Vector = vec_t<vec_t<i<5>, 3>, 2>;
+  internal::elem_t<Vector> token{};
+  const int values[] = {-1, 1, -16, 3, 10, -7};
+  for (int n = 0; n < 6; ++n) token.val[n / 3][n % 3] = values[n];
+  token.eot = true;
+  EXPECT_EQ(internal::frt::ToBinaryString(token), "\x3f\xc0\xa1\x32\x01"sv);
+  EXPECT_EQ(internal::frt::ToBinaryString(token.val).size(), sizeof(Vector));
+
+  // The final two padding bits have no effect on the last lane or EoT.
+  const auto decoded = internal::frt::FromBinaryString<decltype(token)>(
+      "\x3f\xc0\xa1\xf2\x01"sv);
+  for (int n = 0; n < 6; ++n) {
+    EXPECT_EQ(static_cast<int>(decoded.val[n / 3][n % 3]), values[n]);
+  }
+  EXPECT_TRUE(decoded.eot);
+}
+
 TEST(StreamNameTest, StreamsHaveIndexedNames) {
   tapa::streams<int, 3> data_q("data");
 

@@ -184,6 +184,10 @@ TEST(Ports, ArbitraryPrecisionScalarsCarryTheirDeclaredWidth) {
     struct i {
       unsigned long long v[(W + 63) / 64 * 2];
     };
+    template <class T, int N>
+    struct vec_t {
+      T lanes[N];
+    };
     }  // namespace tapa
     template <int W>
     struct ap_uint {
@@ -198,15 +202,20 @@ TEST(Ports, ArbitraryPrecisionScalarsCarryTheirDeclaredWidth) {
       unsigned short v;
     };
     using Fraction = ap_ufixed<13, 5>;
+    using Vector = tapa::vec_t<Fraction, 3>;
+    using Nested = tapa::vec_t<tapa::vec_t<unsigned _BitInt(7), 3>, 2>;
     void probe(tapa::u<80> a, int b, ap_uint<12> c, long long d, tapa::i<12> e,
                ap_int<80> f, bool g, Fraction h, tapa::istream<Fraction>& in,
                tapa::mmap<Fraction> mem, _BitInt(17) x,
                tapa::istream<unsigned _BitInt(17)>& y,
-               tapa::mmap<_BitInt(17)> z) {}
+               tapa::mmap<_BitInt(17)> z, tapa::istream<Vector>& packed,
+               tapa::ostreams<Nested, 2>& nested, tapa::mmap<Vector> memory,
+               Vector scalar) {}
   )cpp");
   const std::vector<Port> ports = ProbePorts(b);
-  ASSERT_EQ(ports.size(), 13u);
-  const uint32_t widths[] = {80, 32, 12, 64, 12, 80, 8, 13, 13, 16, 17, 17, 32};
+  ASSERT_EQ(ports.size(), 17u);
+  const uint32_t widths[] = {80, 32, 12, 64, 12, 80, 8,  13, 13,
+                             16, 17, 17, 32, 39, 42, 48, 48};
   for (size_t index = 0; index < ports.size(); ++index) {
     EXPECT_EQ(ports[index].width, widths[index]) << ports[index].name;
   }

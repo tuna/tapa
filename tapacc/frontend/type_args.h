@@ -55,6 +55,7 @@ class ScalarType {
  public:
   ScalarType(const clang::ASTContext& ctx, clang::QualType type);
 
+  bool HasDeclaredWidth() const { return kind_ != Kind::kObject; }
   uint64_t Width() const;
   bool CanForwardFrom(clang::QualType source) const;
 
@@ -70,6 +71,7 @@ class ScalarType {
   uint32_t width_ = 0;
 };
 
+// A vector of bit-precise lanes is packed only on a stream interface.
 uint64_t StreamElementWidth(const clang::ParmVarDecl* param);
 
 // A dimension in the task graph's unsigned 32-bit range. Its owner names

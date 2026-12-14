@@ -133,6 +133,12 @@ padding above the payload and EoT on TLAST. The unsigned QDMA envelope
 preserves the raw bit pattern, including the sign and any fractional bits.
 All TKEEP bytes are valid.
 
+A `tapa::vec_t` stream with these integer or fixed-point lanes places
+lane 0 at bit 0 and each subsequent lane immediately above it. Nested
+vectors use the same order without padding between vectors. For example,
+`vec_t<i<17>, 3>` has 51 payload bits. Its host queue slot holds seven
+payload bytes followed by the EoT byte. Its FIFO wire is 52 bits wide.
+
 Host queues keep values aligned for their C++ type. The stream transport
 writes the payload and the EoT byte consecutively, without any trailing
 padding from the host token.
@@ -411,7 +417,11 @@ void Reader(tapa::async_mmap<float>& mem, tapa::ostream<float>& out, int n) {
 
 ### `tapa::vec_t<T, N>`
 
-An N-element SIMD vector of type `T`. Stores elements as a packed bit array, which maps directly to wide AXI ports. Supports element access via `operator[]`, arithmetic operators element-wise, and common reductions (`sum`, `product`).
+An N-element SIMD vector of type `T`. Supports element access via
+`operator[]`, element-wise arithmetic, and reductions (`sum`, `product`).
+[Streams](#streams) pack integer and fixed-point lanes at their declared
+widths. In host memory and `mmap` buffers each lane retains its C++ object
+layout, including any padding.
 
 ```cpp
 template <typename T, int N>

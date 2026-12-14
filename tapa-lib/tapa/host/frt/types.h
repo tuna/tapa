@@ -1,5 +1,6 @@
 #pragma once
 
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstring>
@@ -20,6 +21,10 @@ template <int W>
 struct ap_int;
 
 namespace tapa {
+
+template <typename T, int N>
+struct vec_t;
+
 namespace internal {
 namespace frt {
 
@@ -81,14 +86,34 @@ struct StreamCodec {
   }
 };
 
+// A vector stream packs consecutive lanes from bit zero, including across
+// nested vector boundaries. Scalar registers and mmap objects keep their
+// own layouts. A raw record remains opaque even if it has a width member.
+template <typename T>
+struct StreamLanes {
+  using Lane = T;
+  static constexpr size_t count = 1;
+};
+template <typename T, int N>
+struct StreamLanes<vec_t<T, N>> : StreamLanes<T> {
+  static constexpr size_t count = N * StreamLanes<T>::count;
+};
+
 template <typename T>
 struct StreamCodec<elem_t<T>> {
   using Payload = StreamCodec<T>;
-  static constexpr size_t kBytes = Payload::kBytes + 1;
+  using Lane = typename StreamLanes<T>::Lane;
+  static constexpr size_t kCount = StreamLanes<T>::count;
+  static constexpr size_t kBits = StreamWidth<Lane>::value;
+  static constexpr size_t kStride = sizeof(Lane) * 8;
+  static constexpr bool kPacked =
+      !std::is_same_v<T, Lane> && kCount && kBits && kBits < kStride;
+  static constexpr size_t kBytes =
+      (kPacked ? (kBits * kCount + 7) / 8 : Payload::kBytes) + 1;
 
   static std::array<char, kBytes> Encode(const elem_t<T>& val) {
     std::array<char, kBytes> bytes;
-    Payload::Copy(bytes.data(), &val.val);
+    Copy<true>(bytes.data(), &val.val);
     bytes.back() = val.eot;
     return bytes;
   }
@@ -97,9 +122,36 @@ struct StreamCodec<elem_t<T>> {
   static elem_t<T> Decode(const Bytes& bytes) {
     CHECK_EQ(bytes.size(), kBytes);
     elem_t<T> val{};
-    Payload::Copy(&val.val, bytes.data());
-    val.eot = bytes[Payload::kBytes] != 0;
+    Copy<false>(&val.val, bytes.data());
+    val.eot = bytes[kBytes - 1] != 0;
     return val;
+  }
+
+ private:
+  template <bool Pack>
+  static void Copy(void* dst, const void* src) {
+    if constexpr (!kPacked) {
+      Payload::Copy(dst, src);
+    } else {
+      static_assert(sizeof(T) == kCount * sizeof(Lane));
+      auto* out = static_cast<unsigned char*>(dst);
+      const auto* in = static_cast<const unsigned char*>(src);
+      for (size_t i = 0; i < kCount; ++i) {
+        size_t from = i * (Pack ? kStride : kBits);
+        size_t to = i * (Pack ? kBits : kStride);
+        // Stop at either byte boundary. Each new byte starts with zero
+        // padding, even when a lane occupies less than one byte.
+        for (size_t left = kBits; left;) {
+          const size_t n = std::min(left, 8 - std::max(from % 8, to % 8));
+          const unsigned bits = (in[from / 8] >> (from % 8)) & ((1u << n) - 1);
+          if (to % 8 == 0) out[to / 8] = 0;
+          out[to / 8] |= bits << (to % 8);
+          from += n;
+          to += n;
+          left -= n;
+        }
+      }
+    }
   }
 };
 

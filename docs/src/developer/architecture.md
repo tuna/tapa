@@ -241,6 +241,11 @@ inserted lines with a `tapa:` prefix.
 
 In the graph, `mmaps<T, N>` expands into `N` individually named memory
 ports. Stream arrays and `hmap` each keep one port with a channel count.
+A stream carrying `vec_t<T, N>` packs integer and fixed-point lanes at
+their declared precision, recursively for nested vectors. The FIFO adds
+one EoT bit to the whole payload. Scalar vector parameters and memory
+elements retain the C++ object layout.
+
 Port names must be unique within a task because each invocation binds
 its arguments by port name. `tapa-ir` uses strict deserialization,
 including unknown-field rejection and full-document validation.
