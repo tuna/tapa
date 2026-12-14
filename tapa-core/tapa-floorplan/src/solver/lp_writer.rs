@@ -32,119 +32,91 @@ pub enum LpWriteError {
 /// crossing edges: `0 <= capacity`) are dropped, since CBC aborts on them;
 /// unsatisfiable ones are a hard error rather than a silent model change.
 pub fn write_cplex_lp(model: &LpModel) -> Result<String, LpWriteError> {
-    let mut lines: Vec<String> = Vec::new();
-
-    // Variable labels as comments, for debuggable LP files.
+    let mut out = String::new();
     for (index, var) in model.vars.iter().enumerate() {
         if !var.label.is_empty() {
-            lines.push(format!("\\ x{index}: {}", var.label));
+            let _ = writeln!(out, "\\ x{index}: {}", var.label);
         }
     }
 
-    lines.push("Minimize".to_string());
-    lines.push(format!(" obj: {}", write_objective(&model.objective)));
-
-    lines.push("Subject To".to_string());
-    for constraint in &model.constraints {
-        // Move the expression's constant to the right-hand side.
-        let rhs = constraint.rhs - constraint.expr.constant;
-        // A constraint with no variable terms is constant-only. CBC aborts on
-        // such a line, and in this planner they are always vacuously true
-        // (e.g. a cut with no crossing edges: `0 <= capacity`), so drop them.
-        if constraint.expr.terms.iter().all(|(coef, _)| is_zero(*coef)) {
-            if !empty_constraint_is_vacuous(constraint.op, rhs) {
-                return Err(LpWriteError::UnsatisfiableConstant {
-                    name: constraint.name.clone(),
-                    op: constraint.op,
-                    rhs,
-                });
-            }
-            continue;
-        }
-        lines.push(format!(
-            " {}: {} {} {}",
-            sanitize_name(&constraint.name),
-            write_terms(&constraint.expr.terms),
-            constraint.op.as_str(),
-            format_num(rhs),
-        ));
+    out.push_str("Minimize\n obj: ");
+    let constant = model.objective.constant;
+    if !write_terms(&mut out, &model.objective) {
+        // CBC interprets '0 + 1' as an extra variable. A constant objective
+        // must stand alone.
+        let _ = write!(out, "{constant}");
+    } else if constant > 0.0 {
+        let _ = write!(out, " + {constant}");
+    } else if constant < 0.0 {
+        let _ = write!(out, " - {}", -constant);
     }
 
-    let bounds = bound_lines(model);
-    if !bounds.is_empty() {
-        lines.push("Bounds".to_string());
-        lines.extend(bounds);
-    }
-
-    let binaries = section_vars(model, VarKind::Binary);
-    if !binaries.is_empty() {
-        lines.push("Binaries".to_string());
-        lines.extend(binaries);
-    }
-
-    lines.push("End".to_string());
-    let mut text = lines.join("\n");
-    text.push('\n');
-    Ok(text)
-}
-
-/// The objective's terms plus its constant offset.
-///
-/// With no variable terms the constant stands alone: CBC reads `0 + 1` as
-/// a term on a column of its own invention, then reports one more value
-/// than the model has.
-fn write_objective(objective: &LinExpr) -> String {
-    if objective.terms.iter().all(|(coef, _)| is_zero(*coef)) {
-        return format_num(objective.constant);
-    }
-    let mut out = write_terms(&objective.terms);
-    if objective.constant > 0.0 {
-        write!(out, " + {}", format_num(objective.constant)).expect("String write is infallible");
-    } else if objective.constant < 0.0 {
-        write!(out, " - {}", format_num(-objective.constant)).expect("String write is infallible");
-    }
-    out
-}
-
-/// Render a linear combination `Σ coef·x{i}` with explicit `+`/`-` joining.
-/// Zero-coefficient terms are dropped; an all-zero list renders as `0`.
-fn write_terms(terms: &[(f64, crate::solver::model::LpVar)]) -> String {
-    let mut out = String::new();
-    let mut first = true;
-    for (coef, var) in terms {
-        if is_zero(*coef) {
-            continue;
-        }
-        let negative = *coef < 0.0;
-        let magnitude = if negative { -coef } else { *coef };
-        if first {
-            if negative {
-                out.push_str("- ");
-            }
-            first = false;
+    out.push_str("\nSubject To\n");
+    for row in &model.constraints {
+        let rhs = row.rhs - row.expr.constant;
+        let start = out.len();
+        write_label(&mut out, &row.name);
+        if write_terms(&mut out, &row.expr) {
+            let _ = writeln!(out, " {} {rhs}", row.op.as_str());
+        } else if empty_constraint_is_vacuous(row.op, rhs) {
+            out.truncate(start);
         } else {
-            out.push_str(if negative { " - " } else { " + " });
+            return Err(LpWriteError::UnsatisfiableConstant {
+                name: row.name.clone(),
+                op: row.op,
+                rhs,
+            });
         }
-        write!(out, "{} x{}", format_num(magnitude), var.0).expect("String write is infallible");
     }
-    if out.is_empty() {
-        "0".to_string()
-    } else {
-        out
+
+    // Omit empty sections and the implicit [0, +∞) continuous domain.
+    for (kind, mut heading) in [
+        (VarKind::Continuous, "Bounds\n"),
+        (VarKind::Binary, "Binaries\n"),
+    ] {
+        for (index, var) in model
+            .vars
+            .iter()
+            .enumerate()
+            .filter(|(_, v)| v.kind == kind)
+        {
+            let (lower, upper) = (var.lower, var.upper);
+            if kind == VarKind::Continuous && !(upper.is_finite() || lower.abs() > 0.0) {
+                continue;
+            }
+            out.push_str(std::mem::take(&mut heading));
+            let _ = match kind {
+                VarKind::Binary => writeln!(out, " x{index}"),
+                VarKind::Continuous if upper.is_finite() => {
+                    writeln!(out, " {lower} <= x{index} <= {upper}")
+                }
+                VarKind::Continuous => writeln!(out, " x{index} >= {lower}"),
+            };
+        }
     }
+    out.push_str("End\n");
+    Ok(out)
 }
 
-/// An exactly-zero coefficient (terms are built from exact integer values).
-#[allow(
-    clippy::float_cmp,
-    reason = "coefficients are exact; zero terms are dropped"
-)]
-fn is_zero(coef: f64) -> bool {
-    coef == 0.0
+/// Append nonzero terms in model order. Both objectives and constraints
+/// need to know whether the expression was constant.
+fn write_terms(out: &mut String, expr: &LinExpr) -> bool {
+    let start = out.len();
+    for &(coef, var) in &expr.terms {
+        if coef == 0.0 {
+            continue;
+        }
+        if out.len() != start {
+            out.push_str(if coef < 0.0 { " - " } else { " + " });
+        } else if coef < 0.0 {
+            out.push_str("- ");
+        }
+        let _ = write!(out, "{} x{}", coef.abs(), var.0);
+    }
+    out.len() != start
 }
 
-/// Whether a constant-only constraint `0 op rhs` holds — used to assert that
-/// dropping such a constraint is safe.
+/// Whether a constant-only constraint '0 op rhs' holds.
 fn empty_constraint_is_vacuous(op: Comparison, rhs: f64) -> bool {
     match op {
         Comparison::Le => rhs >= 0.0,
@@ -152,69 +124,21 @@ fn empty_constraint_is_vacuous(op: Comparison, rhs: f64) -> bool {
     }
 }
 
-/// The bounds lines for variables whose domain is not the LP default
-/// `[0, +∞)`. Binary variables carry their bounds implicitly.
-fn bound_lines(model: &LpModel) -> Vec<String> {
-    let mut lines = Vec::new();
-    for (index, var) in model.vars.iter().enumerate() {
-        if var.kind == VarKind::Binary {
-            continue;
-        }
-        let needs = var.upper.is_finite() || var.lower.abs() > 0.0;
-        if !needs {
-            continue;
-        }
-        if var.upper.is_finite() {
-            lines.push(format!(
-                " {} <= x{index} <= {}",
-                format_num(var.lower),
-                format_num(var.upper),
-            ));
-        } else {
-            lines.push(format!(" x{index} >= {}", format_num(var.lower)));
-        }
+/// Keep row labels LP-safe and out of the solution parser's x[0-9]+ namespace.
+fn write_label(out: &mut String, name: &str) {
+    out.push(' ');
+    if name.chars().next().is_none_or(|c| c.is_ascii_digit())
+        || (name.starts_with('x')
+            && name.len() > 1
+            && name[1..].bytes().all(|c| c.is_ascii_digit()))
+    {
+        out.push('c');
     }
-    lines
-}
-
-/// The indented `x{index}` names of every variable of `kind`.
-fn section_vars(model: &LpModel, kind: VarKind) -> Vec<String> {
-    model
-        .vars
-        .iter()
-        .enumerate()
-        .filter(|(_, var)| var.kind == kind)
-        .map(|(index, _)| format!(" x{index}"))
-        .collect()
-}
-
-/// Format a number for the LP body: whole values print without a trailing
-/// `.0` (f64 `Display` already does this), keeping the text terse.
-fn format_num(value: f64) -> String {
-    format!("{value}")
-}
-
-/// Make an identifier LP-safe: only `[A-Za-z0-9_]`, never leading with a
-/// digit, and never of the form `x[0-9]+` — that namespace belongs to the
-/// emitted variable names, and the solution parser would read such a row
-/// name back as a variable.
-fn sanitize_name(name: &str) -> String {
-    let mut out: String = name
-        .chars()
-        .map(|c| {
-            if c.is_ascii_alphanumeric() || c == '_' {
-                c
-            } else {
-                '_'
-            }
-        })
-        .collect();
-    let is_variable_namespace =
-        out.len() > 1 && out.starts_with('x') && out[1..].chars().all(|c| c.is_ascii_digit());
-    if is_variable_namespace || out.chars().next().is_none_or(|c| c.is_ascii_digit()) {
-        out.insert(0, 'c');
-    }
-    out
+    out.extend(
+        name.chars()
+            .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' }),
+    );
+    out.push_str(": ");
 }
 
 #[cfg(test)]
