@@ -176,9 +176,11 @@ declaration can rename or omit a parameter without changing its binding.
 The first translation unit that defines a task supplies its port names
 and owns its body analysis. Other translation units report the facts
 needed to check that they agree on the definition and the tasks it
-invokes. Each call names one shared function record, even when its
-definition appears in a later file. Discovery resolves that function
-to a task once for hierarchy analysis and instance binding.
+invokes. Calls and annotations refer to the same function record, even
+when the definition appears in a later file. An implicit specialization
+links to its primary template and records which parameter each expanded
+port came from. Discovery resolves each function to a task once for
+hierarchy analysis and instance binding.
 
 The merged graph selects the backend guards for helpers and shared
 template bodies once. Each translation unit binds the visible

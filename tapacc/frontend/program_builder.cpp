@@ -175,7 +175,7 @@ ProgramBuilder::Sighting& ProgramBuilder::IndexDefinition(
   if (owner.is_spec) {
     if (const clang::FunctionDecl* pattern =
             def->getTemplateInstantiationPattern()) {
-      owner.primary_key = names.Get(pattern).key;
+      owner.primary = &BindFunction(names.Get(pattern));
       // Substitution retains the source location of each parameter, even
       // when the selected declaration renames it or expands a pack.
       std::map<clang::SourceLocation, unsigned> positions;
@@ -190,14 +190,14 @@ ProgramBuilder::Sighting& ProgramBuilder::IndexDefinition(
   return seen;
 }
 
-void ProgramBuilder::IndexAnnotations(const std::string& key,
+void ProgramBuilder::IndexAnnotations(const FunctionName& id,
                                       const clang::FunctionDecl* func) {
   const auto& ctx = func->getASTContext();
-  const auto record = [&](auto& table, const auto& id, const auto* attr,
+  const auto record = [&](auto& table, const auto& key, const auto* attr,
                           auto value, const char* name) {
     const auto [it, inserted] = table.try_emplace(
-        id, Annotation<decltype(value)>{
-                value, PresumedLocString(ctx, attr->getLocation())});
+        key, Annotation<decltype(value)>{
+                 value, PresumedLocString(ctx, attr->getLocation())});
     if (!inserted && it->second.value != value) {
       ReportCustomDiag(ctx, clang::DiagnosticsEngine::Error,
                        attr->getLocation(),
@@ -208,14 +208,14 @@ void ProgramBuilder::IndexAnnotations(const std::string& key,
   };
   for (const auto* decl : func->redecls()) {
     for (const auto* attr : decl->specific_attrs<clang::TapaTargetAttr>())
-      record(targets_, key, attr, attr->getTarget(), "target");
+      record(targets_, &BindFunction(id), attr, attr->getTarget(), "target");
     for (const auto* param : decl->parameters()) {
       if (!param->hasAttrs()) continue;
-      const ParameterKey id{key, param->getFunctionScopeIndex()};
+      const ParameterKey port{BindFunction(id), param->getFunctionScopeIndex()};
       for (const auto* attr : param->specific_attrs<clang::TapaFrameAttr>())
-        record(frame_sizes_, id, attr, attr->getSize(), "frame");
+        record(frame_sizes_, port, attr, attr->getSize(), "frame");
       for (const auto* attr : param->specific_attrs<clang::TapaRingAttr>())
-        record(ring_slots_, id, attr, attr->getSlots(), "ring");
+        record(ring_slots_, port, attr, attr->getSlots(), "ring");
     }
   }
 }
@@ -232,7 +232,7 @@ ProgramBuilder::VisibleFunctions ProgramBuilder::ScanFunctions(
     const auto* func = funcs[i];
     const auto& name = names.Get(func);
     auto [it, inserted] = visible.try_emplace(name.key);
-    if (index_tu && inserted) IndexAnnotations(it->first, func);
+    if (index_tu && inserted) IndexAnnotations(name, func);
     auto& source = it->second;
     if (!source.Bind(func)) continue;
     auto* caller =
@@ -317,14 +317,12 @@ bool ProgramBuilder::ApplyTaskAnnotations() {
     // Bind the primary's merged annotations, including in a different TU.
     for (unsigned i = 0; i < spec.primary_params.size(); ++i) {
       for (auto* attrs : {&frame_sizes_, &ring_slots_}) {
-        const auto attr =
-            attrs->find({spec.primary_key, spec.primary_params[i]});
+        const auto attr = attrs->find({*spec.primary, spec.primary_params[i]});
         if (attr != attrs->end())
-          attrs->try_emplace(ParameterKey{key, i}, attr->second);
+          attrs->try_emplace(ParameterKey{spec, i}, attr->second);
       }
     }
-    const auto target =
-        targets_.find(spec.primary_key.empty() ? key : spec.primary_key);
+    const auto target = targets_.find(spec.Written());
     if (!spec.target && target != targets_.end())
       spec.target = target->second.value;
     // An ignored task's body serves only as its software model.
@@ -388,10 +386,10 @@ bool ProgramBuilder::PropagateAie(MergedTask& top) {
 
 bool ProgramBuilder::ResolveHierarchy(const Function& top_source) {
   for (const auto& [id, frame] : frame_sizes_) {
-    const auto it = tasks_.find(id.first);
-    if (it == tasks_.end()) continue;
-    auto& model = it->second.model;
-    auto& param = model.ports.at(id.second);
+    const auto& [owner, index] = id;
+    if (!owner.task) continue;
+    auto& model = owner.task->model;
+    auto& param = model.ports.at(index);
     if (model.level != TaskLevel::kLower || !IsSingleStreamPort(param.kind) ||
         frame.value <= 0) {
       Fail(frame.loc +
@@ -476,12 +474,12 @@ bool ProgramBuilder::ResolveHierarchy(const Function& top_source) {
            (target == SynthTarget::Aie && IsStreamArrayPort(kind));
   };
   for (const auto& [id, ring] : ring_slots_) {
-    const auto it = tasks_.find(id.first);
-    if (it == tasks_.end()) continue;
-    auto& model = it->second.model;
-    auto& param = model.ports.at(id.second);
-    if (id.first != top_source.key || model.level != TaskLevel::kUpper ||
-        !ring_port(param.kind) || !top_frames.count(id.second)) {
+    const auto& [owner, index] = id;
+    if (!owner.task) continue;
+    auto& model = owner.task->model;
+    auto& param = model.ports.at(index);
+    if (&owner != &top_source || model.level != TaskLevel::kUpper ||
+        !ring_port(param.kind) || !top_frames.count(index)) {
       Fail("[[tapa::ring]] at " + ring.loc + " is on '" + param.name +
            "' of '" + model.name +
            "': only a stream argument of the top task that reaches a frame "
@@ -817,18 +815,11 @@ void ProgramBuilder::BindGuards(const MergedTask& task) {
   if (!model.is_template_spec) return;
   // Implicit specializations share their primary's body even in files
   // that never instantiate it. An explicit specialization owns its body.
-  const auto& primary = task.source->primary_key;
-  auto& [signature, guards] =
-      templates_[primary.empty() ? task.source->key : primary];
-  if (guards.empty()) {
-    signature = model;
-  } else if (std::tie(model.target, model.name) <
-             std::tie(signature.target, signature.name)) {
-    // Diagnostics use the first backend's first task.
-    signature.target = model.target;
-    signature.name = model.name;
-    signature.readable_name = model.readable_name;
-  }
+  auto& [signature, guards] = templates_[task.source->Written()];
+  // Diagnostics use the first backend's first task.
+  if (!signature || std::tie(model.target, model.name) <
+                        std::tie(signature->target, signature->name))
+    signature = &model;
   // A collision can give a specialization a name unlike its key.
   auto& group = guards[model.target];
   const auto guard = TaskGuardDefine(model.name);
@@ -841,25 +832,25 @@ void ProgramBuilder::BindTasks(Program& view, FunctionNames& names,
   for (const auto& [key, source] : visible) {
     const auto* def = source.decl;
     const auto* canonical = def->getCanonicalDecl();
-    const auto pattern = templates_.find(key);
+    const auto found = functions_.find(key);
+    if (found == functions_.end()) continue;
+    const auto& function = found->second;
+    const auto pattern = templates_.find(&function);
     if (pattern != templates_.end()) {
       auto& [signature, guards] = view.definitions[canonical];
-      signature = {pattern->second.signature, def};
+      signature = {*pattern->second.signature, def};
       guards = pattern->second.guards;
       // Bind the pattern once to the names and unexpanded packs in
       // this TU. Only its wrapper uses the concrete parameter list.
       if (def->getDescribedFunctionTemplate()) {
         signature.ports = IndexPorts(def);
         for (unsigned i = 0; i < signature.ports.size(); ++i) {
-          const auto frame = frame_sizes_.find({key, i});
+          const auto frame = frame_sizes_.find({function, i});
           if (frame != frame_sizes_.end())
             signature.ports[i].frame = frame->second.value;
         }
       }
     }
-    const auto found = functions_.find(key);
-    if (found == functions_.end()) continue;
-    const auto& function = found->second;
     if (!function.task) {
       if (pattern == templates_.end() && function.task_shaped) {
         auto& signature = view.definitions[canonical].signature;

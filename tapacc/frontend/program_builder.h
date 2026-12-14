@@ -171,7 +171,7 @@ class ProgramBuilder {
     std::string entry_scope;  // namespace of wrapper or concrete body
     std::vector<Port> ports;
     // A concrete parameter expands one parameter of the primary template.
-    std::string primary_key;
+    const Function* primary = nullptr;
     std::vector<unsigned> primary_params;
     bool is_spec = false;
     bool pattern = false;
@@ -179,6 +179,12 @@ class ProgramBuilder {
     const bool internal;
     // Only a written target or a command-line mapping blocks inheritance.
     std::optional<SynthTarget> target;
+
+    // Implicit specializations share the primary's annotations and body.
+    const Function* Written() const { return primary ? primary : this; }
+
+    // Order annotation diagnostics by declaration key.
+    bool operator<(const Function& other) const { return key < other.key; }
 
     TaskLevel Level() const {
       return task_shaped && target != SynthTarget::Ignore ? TaskLevel::kUpper
@@ -205,7 +211,7 @@ class ProgramBuilder {
     const Function* source = nullptr;
     const Function* invoker = nullptr;
     const Function* EntryOwner() const {
-      return source->primary_key.empty() ? source : invoker;
+      return source->primary ? invoker : source;
     }
     // Only calls that issue instances from the top belong to the physical
     // hierarchy. The sightings still record every source invocation.
@@ -215,7 +221,7 @@ class ProgramBuilder {
     TaskModel model;
   };
 
-  void IndexAnnotations(const std::string& key,
+  void IndexAnnotations(const FunctionName& id,
                         const clang::FunctionDecl* func);
 
   Function& BindFunction(const FunctionName& name);
@@ -259,8 +265,8 @@ class ProgramBuilder {
     T value;
     std::string loc;
   };
-  std::map<std::string, Annotation<SynthTarget>> targets_;
-  using ParameterKey = std::pair<std::string, unsigned>;
+  std::map<const Function*, Annotation<SynthTarget>> targets_;
+  using ParameterKey = std::pair<const Function&, unsigned>;
   std::map<ParameterKey, Annotation<int>> frame_sizes_, ring_slots_;
   // Resolve forward calls in place. An invoked function with no definition
   // keeps a null TU until discovery diagnoses it on a reachable path.
@@ -273,10 +279,10 @@ class ProgramBuilder {
   // fallback backend, including movers and a top's PL variant.
   TargetGuards helper_guards_;
   struct Template {
-    TaskSignature signature;
+    const TaskSignature* signature = nullptr;
     TargetGuards guards;
   };
-  std::map<std::string, Template> templates_;
+  std::map<const Function*, Template> templates_;
   // Children before parents for frame and end-marker routing.
   std::vector<const TaskModel*> uppers_;
   std::unique_ptr<StreamCloses> stream_closes_;
