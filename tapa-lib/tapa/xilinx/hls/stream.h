@@ -40,51 +40,24 @@ class tapa_stream {
 
   bool try_eot(bool& is_eot) const {
 #pragma HLS inline
-    if (!empty()) {
-      internal::elem_t<T> elem;
-      _peek.read_nb(elem);
-      is_eot = elem.eot;
-      return true;
-    }
-    return false;
-  }
-
-  bool eot(bool& is_success) const {
-#pragma HLS inline
-    bool eot = false;
-    is_success = try_eot(eot);
-    return eot;
+    internal::elem_t<T> elem;
+    if (!peek_token(elem)) return false;
+    is_eot = elem.eot;
+    return true;
   }
 
   bool try_peek(T& value) const {
 #pragma HLS inline
-    if (!empty()) {
-      internal::elem_t<T> elem;
-      _peek.read_nb(elem);
-      value = elem.val;
-      return true;
-    }
-    return false;
-  }
-
-  T peek(bool& is_success) const {
-#pragma HLS inline
-    T val{};
-    is_success = try_peek(val);
-    return val;
-  }
-
-  T peek(std::nullptr_t) const {
-#pragma HLS inline
-    T val{};
-    try_peek(val);
-    return val;
+    internal::elem_t<T> elem;
+    if (!peek_token(elem)) return false;
+    value = elem.val;
+    return true;
   }
 
   T peek(bool& is_success, bool& is_eot) const {
 #pragma HLS inline
     internal::elem_t<T> peek_val;
-    is_success = !empty() && _peek.read_nb(peek_val);
+    is_success = peek_token(peek_val);
     if (is_success) {
       is_eot = peek_val.eot;
       return peek_val.val;
@@ -108,25 +81,7 @@ class tapa_stream {
     return _.read().val;
   }
 
-  tapa_stream& operator>>(T& value) {
-#pragma HLS inline
-    value = read();
-    return *this;
-  }
-
-  T read(bool& is_success) {
-#pragma HLS inline
-    T val{};
-    is_success = try_read(val);
-    return val;
-  }
-
-  T read(std::nullptr_t) {
-#pragma HLS inline
-    internal::elem_t<T> elem{};
-    _.read_nb(elem);
-    return elem.val;
-  }
+#include "tapa/base/istream.inc"
 
   template <typename U>
   void read(U* dst, int n) {
@@ -193,6 +148,12 @@ class tapa_stream {
   // The vendor's empty() is non-const even though it observes the queue.
   mutable hls::stream<internal::elem_t<T>> _;
   mutable hls::stream<internal::elem_t<T>> _peek;
+
+ private:
+  bool peek_token(internal::elem_t<T>& elem) const {
+#pragma HLS inline
+    return !empty() && _peek.read_nb(elem);
+  }
 };
 
 namespace internal {

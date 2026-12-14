@@ -2,6 +2,8 @@
 
 #include <gtest/gtest.h>
 
+#include "tapa/base/mmap.h"
+
 namespace tapa {
 namespace {
 
@@ -36,6 +38,28 @@ TEST(VendorStreamTest, EmptyReadsReturnDefaultAfterDrainingATransaction) {
   EXPECT_TRUE(observer.empty());
   EXPECT_EQ(data_q.read(nullptr), 0);
   EXPECT_EQ(observer.peek(nullptr), 0);
+}
+
+// In the vendor simulator the primary and mirror FIFOs are distinct.
+TEST(VendorStreamTest, PeeksNeedAMirrorTokenAndPreserveThePrimary) {
+  tapa_stream<burst> q;
+  q.write({23, 5});
+  burst value{9, 4};
+  bool eot = true;
+  EXPECT_FALSE(q.try_eot(eot));
+  EXPECT_TRUE(eot);
+  EXPECT_FALSE(q.try_peek(value));
+  EXPECT_EQ(value.offset, 9);
+  EXPECT_EQ(value.n, 4);
+
+  q._peek.write({{23, 5}, false});
+  ASSERT_TRUE(q.try_peek(value));
+  EXPECT_EQ(value.offset, 23);
+  EXPECT_EQ(value.n, 5);
+  const auto read = q.read(nullptr);
+  EXPECT_EQ(read.offset, value.offset);
+  EXPECT_EQ(read.n, value.n);
+  EXPECT_TRUE(q.empty());
 }
 
 // Vendor integers are not trivially copyable, and a bulk transfer still moves

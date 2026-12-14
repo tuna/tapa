@@ -172,13 +172,15 @@ Read-only view of a stream. Always passed by reference in task signatures: `tapa
 | `open()` | yes | yes | Blocks until a token is available, then consumes it. The token must be EoT; call after draining the transaction's data tokens. |
 | `try_open()` | no | yes | Non-blocking variant of `open()`; consumes an available EoT token and returns true. |
 
+A failed `try_read`, `try_peek` or `try_eot` leaves its output unchanged.
+The non-blocking overloads of `read` and `peek` return `T()` on failure.
+
 ```admonish warning
-`read()`, `read(bool&)`, `try_read()`, `try_peek()`, `peek(bool&)`, and
-`peek(nullptr)` are data-element operations: do not call them on an EoT
-marker. Software simulation treats that misuse as fatal, but other targets may
-not diagnose it. Check `try_eot()` first or use a `TAPA_WHILE_*_EOT` macro.
-Use `peek(bool&, bool&)` when you need to inspect both the value and the EoT
-flag.
+Use `read()`, `read(bool&)`, `read(nullptr)`, `try_read()`, `try_peek()`,
+`peek(bool&)` and `peek(nullptr)` only on data elements. Calling one on an
+EoT marker is fatal in software simulation. Other targets may miss that
+misuse. Check `try_eot()` first or use a `TAPA_WHILE_*_EOT` macro. Use
+`peek(bool&, bool&)` to inspect both the value and the EoT flag.
 ```
 
 ### `tapa::ostream<T>`

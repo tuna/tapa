@@ -474,32 +474,12 @@ class istream : virtual public internal::basic_stream<T> {
     return true;
   }
 
-  /// Returns true if next token is EoT; sets @p is_success to availability.
-  bool eot(bool& is_success) const {
-    bool eot = false;
-    is_success = try_eot(eot);
-    return eot;
-  }
-
   /// Sets @p value to the next non-EoT token and returns true if available
   /// (non-blocking).
   bool try_peek(T& value) const {
     if (empty()) return false;
     assign_data(value, this->get_queue().front(), "peeked");
     return true;
-  }
-
-  /// Returns next token value and sets @p is_success (non-blocking, non-EoT).
-  T peek(bool& is_success) const {
-    T val{};
-    is_success = try_peek(val);
-    return val;
-  }
-
-  /// Returns next token value or @c T() if empty (non-blocking, non-EoT).
-  T peek(std::nullptr_t) const {
-    bool ignored;
-    return peek(ignored);
   }
 
   /// Returns next token and sets @p is_success and @p is_eot (non-blocking).
@@ -529,24 +509,7 @@ class istream : virtual public internal::basic_stream<T> {
     return val;
   }
 
-  /// Blocking read into @p value; returns @c *this.
-  istream& operator>>(T& value) {
-    value = read();
-    return *this;
-  }
-
-  /// Non-blocking read; returns value and sets @p is_success.
-  T read(bool& is_success) {
-    T val{};
-    is_success = try_read(val);
-    return val;
-  }
-
-  /// Non-blocking read; returns value or @c T() if empty.
-  T read(std::nullptr_t) {
-    bool ignored;
-    return read(ignored);
-  }
+#include "tapa/base/istream.inc"
 
   /// Blocking read of @p n values of @c U into @p dst, lined up with the
   /// elements byte for byte (see `internal::bulk_layout`).
