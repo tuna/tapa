@@ -60,15 +60,11 @@ fn resolve_worker_count(jobs: Option<u32>, work_count: usize) -> usize {
 
 /// A failed run may leave partial outputs. Clear their old settings
 /// before starting, then publish new settings only after validation.
-fn refresh_cache<T>(
-    path: &Path,
-    settings: &str,
-    generate: impl FnOnce() -> Result<T>,
-) -> Result<T> {
+fn refresh_cache<T>(path: &Path, generate: impl FnOnce() -> Result<(String, T)>) -> Result<T> {
     if path.exists() {
         std::fs::remove_file(path)?;
     }
-    let result = generate()?;
+    let (settings, result) = generate()?;
     crate::state::json::write_bytes_atomic(
         path.parent().expect("settings directory"),
         path.file_name().expect("settings filename"),

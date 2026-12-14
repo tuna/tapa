@@ -198,10 +198,10 @@ pub fn run_hls_for_tasks(
         }
         pending.push(move || {
             let settings = job.hdl_out_dir.with_file_name("settings");
-            super::refresh_cache(settings.as_std_path(), &cache_key, || {
+            super::refresh_cache(settings.as_std_path(), || {
                 let output = run_hls_with_retry(runner, &job, HLS_MAX_ATTEMPTS, stage.as_deref())?;
                 apply_hls_report(task, &job.task_name, &output.csynth)?;
-                Ok((job.task_name, output.verilog_files))
+                Ok((cache_key, (job.task_name, output.verilog_files)))
             })
         });
     }

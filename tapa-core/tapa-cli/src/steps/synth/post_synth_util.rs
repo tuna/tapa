@@ -10,8 +10,7 @@
 //!      at least as new as every one of the rewritten tree's freshness
 //!      dependencies and the `.settings` recorded beside it still match:
 //!      the Vivado script (part and top module) and a digest of the RTL
-//!      tree it reads. Re-synthesizing for another part or clock changes
-//!      both without touching a source.
+//!      tree it reads, plus the digest of the report Vivado wrote.
 //!   2. Otherwise builds an out-of-context `synth_design` TCL, drives
 //!      it through [`run_vivado`], requires that the `.rpt` now exists
 //!      and is strictly newer than it was before.
@@ -27,6 +26,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use sha2::{Digest, Sha256};
 use tapa_ir::{Area, Design};
 use tapa_xilinx::{parse_utilization_rpt, run_vivado, ToolRunner, UtilizationReport, VivadoJob};
 
@@ -83,15 +83,18 @@ pub(super) fn emit_post_synth_util(
                 work_dir,
                 &rtl_dir,
                 &rtl_digest,
-                name,
+                &name,
                 part_num,
                 sources,
             )
+            .map(|area| (name, area))
         },
     )?;
+    // The requested top owns the measurement. Vivado may print the RTL
+    // declaration's spelling instead, e.g. an escaped identifier or alias.
     for result in results {
-        let (instance, area) = result?;
-        if let Some(task) = design.tasks.get_mut(&instance) {
+        let (name, area) = result?;
+        if let Some(task) = design.tasks.get_mut(&name) {
             task.total_area = Some(area);
         }
     }
@@ -106,28 +109,37 @@ fn measure_module(
     module_name: &str,
     part_num: &str,
     sources: &TaskSources,
-) -> Result<(String, Area)> {
+) -> Result<Area> {
     let rpt_path = post_syn_rpt_path(work_dir, module_name);
     let settings_path = rpt_path.with_extension("settings");
     let prev_mtime = optional_mtime(&rpt_path);
     let tcl = build_report_util_tcl(module_name, part_num);
     let settings = report_settings(rtl_digest, &tcl);
-    let reusable = fs::read(&settings_path).is_ok_and(|saved| saved == settings.as_bytes())
-        && prev_mtime.is_some_and(|report| sources.dependencies_match(|dep| dep <= report));
+    let reusable = fs::read_to_string(&settings_path).ok().filter(|saved| {
+        saved.starts_with(&settings)
+            && prev_mtime.is_some_and(|report| sources.dependencies_match(|dep| dep <= report))
+    });
 
-    // Validate the entire report and release the hierarchy in the worker.
-    let read = || {
-        let mut report = parse_utilization_rpt(&fs::read_to_string(&rpt_path)?)?;
-        Ok((std::mem::take(&mut report.instance), total_area(&report)))
+    // Parse and fingerprint the same bytes. A different valid report is a
+    // cache miss even if its timestamp and displayed top both look right.
+    let read = || -> Result<_> {
+        let text = fs::read_to_string(&rpt_path)?;
+        let report = parse_utilization_rpt(&text)?;
+        let stamp = format!("{settings}{}\n", hex(&Sha256::digest(text)));
+        Ok((stamp, report))
     };
-    if reusable {
+    if let Some(saved) = reusable {
         let result = read();
         if result.is_err() {
             fs::remove_file(&settings_path)?;
         }
-        return result;
+        let (stamp, report) = result?;
+        // Before report digests, only the literal top identified the task.
+        if saved == stamp || (saved == settings && report.instance == module_name) {
+            return Ok(total_area(&report));
+        }
     }
-    super::refresh_cache(&settings_path, &settings, || {
+    super::refresh_cache(&settings_path, || {
         run_one(runner, rtl_dir, &rpt_path, tcl)?;
         // A missing report sorts before any timestamp, including on a first run.
         if optional_mtime(&rpt_path) <= prev_mtime {
@@ -138,7 +150,8 @@ fn measure_module(
                 rpt_path.display(),
             )));
         }
-        read()
+        let (stamp, report) = read()?;
+        Ok((stamp, total_area(&report)))
     })
 }
 
@@ -146,11 +159,11 @@ fn measure_module(
 /// instantiated task names directly under `design.top`.
 ///
 /// Uses `BTreeMap` (alphabetical) order so iteration is deterministic.
-fn top_task_child_names(design: &Design) -> Vec<&str> {
+fn top_task_child_names(design: &Design) -> Vec<String> {
     design
         .tasks
         .get(&design.top)
-        .map(|t| t.tasks.keys().map(String::as_str).collect())
+        .map(|t| t.tasks.keys().cloned().collect())
         .unwrap_or_default()
 }
 
@@ -170,8 +183,6 @@ fn report_settings(rtl_digest: &str, tcl: &str) -> String {
 /// A digest of every file under the RTL tree the utilization script reads
 /// (`*.v`, `*.tcl`, and IP `*.xci`), by relative path and content.
 fn rtl_tree_digest(rtl_dir: &Path) -> Result<String> {
-    use sha2::{Digest, Sha256};
-    use std::fmt::Write as _;
     let mut files =
         crate::util::regular_files(rtl_dir, |_| true).collect::<std::io::Result<Vec<_>>>()?;
     files.sort();
@@ -184,12 +195,16 @@ fn rtl_tree_digest(rtl_dir: &Path) -> Result<String> {
         hasher.update((bytes.len() as u64).to_le_bytes());
         hasher.update(&bytes);
     }
-    let digest = hasher.finalize();
+    Ok(hex(&hasher.finalize()))
+}
+
+fn hex(digest: &[u8]) -> String {
+    use std::fmt::Write as _;
     let mut hex = String::with_capacity(2 * digest.len());
     for byte in digest {
         write!(hex, "{byte:02x}").expect("write String");
     }
-    Ok(hex)
+    hex
 }
 
 fn run_one(runner: &dyn ToolRunner, rtl_dir: &Path, rpt_path: &Path, tcl: String) -> Result<()> {
@@ -364,18 +379,14 @@ mod tests {
         let run = |part: &str| {
             let runner = MockToolRunner::new();
             runner.push_ok("vivado", ToolOutput::default());
-            runner.attach_download(rpt_path.clone(), sample_rpt("Add").into_bytes());
+            // Vivado can spell the top like its RTL declaration, even when
+            // the selected top is a case alias. The Add job owns its report.
+            runner.attach_download(rpt_path.clone(), sample_rpt("ADD").into_bytes());
             fixtures::age_cache(work, &rpt_path);
-            emit_post_synth_util(
-                work,
-                &mut design.clone(),
-                part,
-                None,
-                &runner,
-                &sources,
-                None,
-            )
-            .expect("post-synth utilization");
+            let mut measured = design.clone();
+            emit_post_synth_util(work, &mut measured, part, None, &runner, &sources, None)
+                .expect("post-synth utilization");
+            assert_eq!(measured.tasks["Add"].total_area.unwrap().lut, 100);
             runner.calls().len()
         };
 
@@ -383,6 +394,17 @@ mod tests {
         assert_eq!(run("xcvu9p-flgb2104-2-i"), 0, "the same part and RTL reuse");
         fs::write(work.join("rtl/Add.v"), "module Add(); wire w; endmodule\n").expect("rtl");
         assert_eq!(run("xcvu9p-flgb2104-2-i"), 1, "changed RTL must rerun");
+
+        let part = "xcvu9p-flgb2104-2-i";
+        fs::write(&rpt_path, sample_rpt("ADD").replace("100", "900")).unwrap();
+        assert_eq!(
+            run(part),
+            1,
+            "a different report for the same top must rerun"
+        );
+        seed_report(work, "Add", part);
+        fs::write(&rpt_path, sample_rpt("Mul")).unwrap();
+        assert_eq!(run(part), 1, "a legacy report from another task must rerun");
     }
 
     fn setup_work_dir(dir: &Path, tasks: &[&str]) {
