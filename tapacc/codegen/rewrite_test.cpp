@@ -469,6 +469,24 @@ TEST(Rewrite, StmtAttrsLowerToPragmas) {
   EXPECT_FALSE(Contains(code, "tapa::dependence"));
 }
 
+TEST(Rewrite, UsingTapaListsLowerWithTheirSharedPrefix) {
+  constexpr char kCode[] = R"tapa(
+    #define SCOPE(word) word
+    [[using tapa: pipeline, target("hls")]]
+    void Top(int n) {
+      [[maybe_unused]] [[SCOPE(using) tapa: partition("complete"), storage("RAM")]]
+      int values[4];
+      [[using tapa: pipeline]] for (int i = 0; i < 4; ++i) { values[i] = n; }
+    }
+  )tapa";
+  const auto code = Rewrite("attribute_scope", kCode, "Top");
+  EXPECT_FALSE(Contains(code, "using")) << code;
+  EXPECT_TRUE(Contains(code, "[[maybe_unused]]"));
+  EXPECT_TRUE(Contains(code, "HLS array_partition variable = values"));
+  EXPECT_TRUE(Contains(code, "HLS bind_storage variable = values"));
+  EXPECT_TRUE(Contains(code, "HLS pipeline"));
+}
+
 TEST(Rewrite, DeclAttrsAndInlineRuleLowerToPragmas) {
   const std::string code = Rewrite("attrs", kAttrs, "Top");
   EXPECT_TRUE(Contains(

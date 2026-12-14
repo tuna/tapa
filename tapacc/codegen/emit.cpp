@@ -146,6 +146,20 @@ size_t TokenIndex(const clang::SourceManager& sm,
                                                      : tokens.size();
 }
 
+// In [[using tapa: ...]] Clang can anchor an attribute at the namespace
+// or the name. Find the expanded keyword even when a macro spells it.
+clang::SourceLocation AttributePrefix(clang::SourceLocation loc,
+                                      EditSink& edits) {
+  const auto& sm = edits.getSourceMgr();
+  const auto tokens = edits.TokensAt(loc, /*expanded=*/true);
+  auto index = TokenIndex(sm, tokens, loc);
+  if (index == tokens.size()) return loc;
+  if (index >= 3 && tokens[index - 1].kind() == clang::tok::colon) index -= 2;
+  if (!index || tokens[index - 1].kind() != clang::tok::kw_using) return loc;
+  const auto prefix = tokens[index - 1].location();
+  return loc.isFileID() ? sm.getExpansionLoc(prefix) : prefix;
+}
+
 }  // namespace
 
 clang::SourceLocation AttributeListBegin(const clang::Attr& attr,
@@ -246,19 +260,29 @@ void RemoveLoweredAttrs(EditSink& edits,
       edits.RemoveText(range);  // report a range crossing an expansion boundary
       continue;
     }
-    // A run is one entry for delimiter selection. Never claim an unrelated
-    // attribute, or step out of the file or invocation owning the tokens.
-    while (i + 1 < ranges.size() && last + 2 < tokens.size() &&
-           tokens[last + 1].kind() == tok::comma &&
-           tokens[last + 2].location() == ranges[i + 1].getBegin()) {
+    // Adjacent attributes share delimiters. In a C++17 using-list
+    // several AST ranges can also start at the same namespace token.
+    // Consume their union once, within this file or macro invocation.
+    while (i + 1 < ranges.size()) {
+      const auto next = index(ranges[i + 1].getBegin());
+      if (next == tokens.size() ||
+          (next > last &&
+           (next != last + 2 || tokens[last + 1].kind() != tok::comma)))
+        break;
       const auto end = index(ranges[i + 1].getEnd());
       if (end == tokens.size()) break;
       ++i;
-      last = end;
+      last = std::max(last, end);
     }
-    if (last + 2 < tokens.size() && tokens[last + 1].kind() == tok::comma &&
-        tokens[last + 2].kind() == tok::r_square) {
-      ++last;
+    const bool comma =
+        last + 2 < tokens.size() && tokens[last + 1].kind() == tok::comma;
+    if (comma && tokens[last + 2].kind() != tok::r_square) {
+      // The next entry still needs the shared namespace.
+      if (tokens[first + 1].kind() == tok::colon) first += 2;
+    } else {
+      // Own the prefix only within the current file or expansion.
+      first = std::min(first, index(AttributePrefix(range.getBegin(), edits)));
+      if (comma) ++last;
     }
     if (first > 0 && tokens[first - 1].kind() == tok::comma) {
       --first;

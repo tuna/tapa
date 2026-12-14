@@ -61,7 +61,7 @@ void RemoveEmptyParameter(const clang::FunctionDecl* decl, unsigned index,
 void RemoveInline(const clang::FunctionDecl* func, EditSink& edits);
 
 // The opening brackets of a standard attribute written in a file.
-// The parser records the attribute name as its first token.
+// Clang can anchor an attribute at its name or its namespace.
 clang::SourceLocation AttributeListBegin(const clang::Attr& attr,
                                          EditSink& edits);
 
