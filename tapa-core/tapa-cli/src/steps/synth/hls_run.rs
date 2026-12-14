@@ -6,7 +6,7 @@ use std::fs;
 use std::path::Path;
 
 use tapa_ir::{ClockPeriod, Design, SynthTarget, Task};
-use tapa_xilinx::{run_hls_with_retry, DeviceInfo, HlsJob, HlsOutput, ToolRunner};
+use tapa_xilinx::{run_hls_with_retry, CsynthReport, DeviceInfo, HlsJob, ToolRunner};
 
 use crate::error::{CliError, Result};
 use crate::steps::synth::hls_sources::{optional_mtime, TaskSources};
@@ -90,6 +90,10 @@ impl HlsRunOptions {
     }
 }
 
+/// Task name, measurements and RTL inputs. Successful tool logs and the
+/// report-directory listing need not outlive an individual worker.
+type TaskSynthesis = (String, CsynthReport, Vec<Utf8PathBuf>);
+
 /// Run HLS for every task that targets HLS — **all** tasks
 /// (not just leaves) — the upper-task shell is needed by codegen so
 /// the parent module's port surface is parseable. Tasks whose
@@ -100,8 +104,9 @@ pub fn run_hls_for_tasks(
     design: &Design,
     sources: &TaskSources,
     options: &HlsRunOptions,
-) -> Result<Vec<(String, HlsOutput)>> {
+) -> Result<Vec<TaskSynthesis>> {
     // Resolve all cache and preflight checks before launching any workers.
+    let strict = matches!(options.reuse, HlsReuse::Required | HlsReuse::Fixtures);
     let mut plan = Vec::new();
     for (task_name, task) in &design.tasks {
         if task.synth == SynthTarget::Ignore {
@@ -125,36 +130,33 @@ pub fn run_hls_for_tasks(
             .hdl_out_dir(layout.hdl_dir)
             .other_configs(options.other_configs.clone())
             .build();
-        let settings_path = job.hdl_out_dir.with_file_name("settings");
         let cache_key = job.cache_key()?;
-        let settings_match =
-            fs::read(&settings_path).is_ok_and(|saved| saved == cache_key.as_bytes());
-        // Fixtures are explicitly supplied test inputs. Real cache entries
-        // require the settings recorded after a successful synthesis run.
-        if (options.reuse != HlsReuse::Never && settings_match)
-            || options.reuse == HlsReuse::Fixtures
-        {
+        let reuse = match options.reuse {
+            HlsReuse::Never => false,
+            HlsReuse::Fixtures => true,
+            HlsReuse::IfFresh | HlsReuse::Required => {
+                fs::read(job.hdl_out_dir.with_file_name("settings"))
+                    .is_ok_and(|saved| saved == cache_key.as_bytes())
+            }
+        };
+        if reuse {
             let hdl_files = list_hdl_files(&job.hdl_out_dir)?;
-            if hdl_files.iter().any(|path| is_verilog(path))
+            if hdl_files.iter().any(|path| path.extension() == Some("v"))
                 && hdl_files_are_newer_than(&hdl_files, sources)
             {
-                match cached_hls_output(&job, hdl_files) {
-                    Ok(output) => {
+                match cached_hls_report(&job) {
+                    Ok(report) => {
                         log::info!("reusing HLS output for `{task_name}`");
-                        plan.push(Work::Cached(job.task_name, output));
+                        plan.push(Work::Cached((job.task_name, report, hdl_files)));
                         continue;
                     }
-                    Err(error)
-                        if matches!(options.reuse, HlsReuse::Required | HlsReuse::Fixtures) =>
-                    {
-                        return Err(error);
-                    }
+                    Err(error) if strict => return Err(error),
                     Err(error) => log::info!("regenerating HLS for `{task_name}`: {error}"),
                 }
             }
         }
 
-        if matches!(options.reuse, HlsReuse::Required | HlsReuse::Fixtures) {
+        if strict {
             return Err(CliError::Codegen(format!(
                 "cached HLS output for `{task_name}` is missing or stale (including settings changes); \
                  rerun without `--require-hls-cache` or `--hls-fixtures` to regenerate it"
@@ -223,7 +225,7 @@ fn prune_inactive_hls_outputs(work_dir: &Path, design: &Design) -> Result<()> {
 }
 
 enum Work {
-    Cached(String, HlsOutput),
+    Cached(TaskSynthesis),
     Run {
         job: HlsJob,
         cache_key: String,
@@ -232,9 +234,9 @@ enum Work {
 }
 
 impl Work {
-    fn execute(self, runner: &dyn ToolRunner) -> Result<(String, HlsOutput)> {
+    fn execute(self, runner: &dyn ToolRunner) -> Result<TaskSynthesis> {
         match self {
-            Self::Cached(name, output) => Ok((name, output)),
+            Self::Cached(result) => Ok(result),
             Self::Run {
                 job,
                 cache_key,
@@ -252,7 +254,7 @@ impl Work {
                     "settings",
                     cache_key.as_bytes(),
                 )?;
-                Ok((job.task_name, output))
+                Ok((job.task_name, output.csynth, output.verilog_files))
             }
         }
     }
@@ -310,11 +312,7 @@ pub fn list_hdl_files(dir: &camino::Utf8Path) -> Result<Vec<Utf8PathBuf>> {
     Ok(out)
 }
 
-fn is_verilog(path: &camino::Utf8Path) -> bool {
-    path.extension() == Some("v")
-}
-
-fn cached_hls_output(job: &HlsJob, hdl_files: Vec<Utf8PathBuf>) -> Result<HlsOutput> {
+fn cached_hls_report(job: &HlsJob) -> Result<CsynthReport> {
     let csynth = find_and_parse_csynth(&job.reports_out_dir, &job.top_name)?;
     if csynth.part != job.target_part
         || !report_clock_matches(&csynth.target_clock_period_ns, job.clock_period)
@@ -324,14 +322,9 @@ fn cached_hls_output(job: &HlsJob, hdl_files: Vec<Utf8PathBuf>) -> Result<HlsOut
             job.task_name, job.target_part, job.clock_period,
         )));
     }
-    let report_paths = list_hdl_files(&job.reports_out_dir)?;
-    Ok(HlsOutput {
-        csynth,
-        verilog_files: hdl_files,
-        report_paths,
-        stdout: String::new(),
-        stderr: String::new(),
-    })
+    // As for live results, reject an unreadable report tree.
+    list_hdl_files(&job.reports_out_dir)?;
+    Ok(csynth)
 }
 
 /// Whether a csynth report's `TargetClockPeriod` records the requested
@@ -358,10 +351,7 @@ fn report_clock_matches(reported: &str, requested: ClockPeriod) -> bool {
 /// Reload and parse the task's top-level csynth report on an mtime-skip
 /// cache hit — the exact file the live HLS harvest parses, resolved by
 /// [`tapa_xilinx::csynth_report_path`].
-fn find_and_parse_csynth(
-    reports_dir: &camino::Utf8Path,
-    task_name: &str,
-) -> Result<tapa_xilinx::CsynthReport> {
+fn find_and_parse_csynth(reports_dir: &camino::Utf8Path, task_name: &str) -> Result<CsynthReport> {
     let report_xml = tapa_xilinx::csynth_report_path(reports_dir, task_name);
     let bytes = fs::read(&report_xml).map_err(|e| {
         CliError::Codegen(format!(
@@ -797,9 +787,9 @@ mod tests {
         )
         .expect("cache hit path must succeed");
         assert_eq!(out.len(), 1);
-        let (_, hls_out) = &out[0];
+        let (_, _, hdl_files) = &out[0];
         assert!(
-            !hls_out.verilog_files.is_empty(),
+            !hdl_files.is_empty(),
             "cache hit must carry the existing HDL files forward",
         );
         assert!(runner.calls().is_empty(), "cache hit must not call Vitis");
