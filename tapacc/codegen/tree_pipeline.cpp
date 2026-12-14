@@ -19,6 +19,12 @@ const TaskModel& TreePipelineRun::Task(const std::string& name) const {
   return *task;
 }
 
+const TaskBody& TreePipelineRun::Upper(const std::string& name) const {
+  const auto& body = Task(name).body;
+  if (!body) throw std::out_of_range("task '" + name + "' is a leaf");
+  return *body;
+}
+
 nlohmann::json TreePipelineRun::Graph() const {
   return nlohmann::json::parse(json);
 }

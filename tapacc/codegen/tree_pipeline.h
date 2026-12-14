@@ -46,6 +46,7 @@ struct TreePipelineRun {
 
   explicit TreePipelineRun(ProgramBuilder built) : builder(std::move(built)) {}
   const TaskModel& Task(const std::string& name) const;
+  const TaskBody& Upper(const std::string& name) const;
   nlohmann::json Graph() const;
 };
 

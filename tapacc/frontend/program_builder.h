@@ -1,10 +1,10 @@
 #ifndef TAPA_FRONTEND_PROGRAM_BUILDER_H_
 #define TAPA_FRONTEND_PROGRAM_BUILDER_H_
 
+#include <array>
 #include <cstdint>
 #include <deque>
 #include <functional>
-#include <list>
 #include <map>
 #include <memory>
 #include <optional>
@@ -115,16 +115,12 @@ class ProgramBuilder {
 
  private:
   struct Function;
-  struct MergedTask;
   // A call in an upper definition, in invoke order. The callee may be
   // defined in another translation unit.
   struct InvokeEdge {
     Function& callee;
     std::string loc;
     InvokeArguments args;
-
-    // Discovery resolves every edge from a selected definition.
-    MergedTask& Child() const { return *callee.task; }
 
     bool operator==(const InvokeEdge& other) const {
       return &callee == &other.callee && args == other.args;
@@ -133,23 +129,21 @@ class ProgramBuilder {
 
   struct TranslationUnit {
     std::string file;
-    std::vector<MergedTask*> owned;
+    std::vector<Function*> owned;
   };
 
   // These are the facts that must agree across translation units.
   // Keep locations rendered and leave every AST behind at the end of IndexTu.
-  struct Sighting {
+  struct Sighting : TaskModel {
     TranslationUnit* tu = nullptr;
-    std::string loc;   // presumed file:line:col
-    std::string site;  // canonical file and offset in the mirror
-    std::string readable_name;
+    std::string loc;        // presumed file:line:col
+    std::string site;       // canonical file and offset in the mirror
     std::string signature;  // specialization only, otherwise in key
     std::vector<InvokeEdge> invokes;
-    bool task_shaped = false;
     bool implicit_spec = false;
 
     bool SameDefinition(const Sighting& other, bool ignored = false) const {
-      return (ignored || task_shaped == other.task_shaped) &&
+      return (ignored || level == other.level) &&
              readable_name == other.readable_name &&
              signature == other.signature;
     }
@@ -163,36 +157,31 @@ class ProgramBuilder {
   // definition has one task name, target and template binding.
   struct Function : Sighting {
     explicit Function(const FunctionName& id);
-    MergedTask* task = nullptr;
     std::vector<Sighting> others;
-    const std::string key;
-    std::string name;              // graph key: plain name, mangled for specs
+    std::string_view key;          // Owned by functions_.
     const std::string plain_name;  // unqualified name
     const std::string fqn;
     std::string invalid_chain;  // first offending call context in any TU
     bool hidden = false;
     std::string entry_scope;  // namespace of wrapper or concrete body
-    std::vector<Port> ports;
     // A concrete parameter expands one parameter of the primary template.
-    const Function* primary = nullptr;
+    Function* primary = nullptr;
     std::vector<unsigned> primary_params;
-    bool is_spec = false;
     bool pattern = false;
     bool returns = false;
     const bool internal;
     // Only a written target or a command-line mapping blocks inheritance.
-    std::optional<SynthTarget> target;
+    bool explicit_target = false;
+    void SetTarget(SynthTarget requested) {
+      target = requested;
+      explicit_target = true;
+    }
 
     // Implicit specializations share the primary's annotations and body.
     const Function* Written() const { return primary ? primary : this; }
 
     // Order annotation diagnostics by declaration key.
     bool operator<(const Function& other) const { return key < other.key; }
-
-    TaskLevel Level() const {
-      return task_shaped && target != SynthTarget::Ignore ? TaskLevel::kUpper
-                                                          : TaskLevel::kLower;
-    }
 
     bool Matches(const std::string& task) const {
       if (plain_name == task || name == task || readable_name == task)
@@ -203,24 +192,15 @@ class ProgramBuilder {
         if (other.readable_name == task) return true;
       return false;
     }
-  };
 
-  // One merged task: the sightings agreed on one definition (the first, in
-  // TU order, owns the model), plus the graph data pass 2 computes there.
-  struct MergedTask : TaskModel {
-    // The index is complete before discovery, so its declarations stay
-    // stable. Generated movers have no source declaration. A template
-    // wrapper belongs to the declaration containing the selected invoke.
-    const Function* source = nullptr;
+    // Discovery selects the declaration itself. A template wrapper
+    // belongs to the declaration containing the first selected invoke.
+    bool selected = false;
     const Function* invoker = nullptr;
-    const Function* EntryOwner() const {
-      return source->primary ? invoker : source;
-    }
+    const Function* EntryOwner() const { return primary ? invoker : this; }
     // Only calls that issue instances from the top belong to the physical
     // hierarchy. The sightings still record every source invocation.
     std::vector<const InvokeEdge*> calls;
-    // Names reserved in parameter order, keyed by (position, writes).
-    std::map<std::pair<unsigned, bool>, std::string> mover_names;
   };
 
   void IndexAnnotations(const FunctionName& id,
@@ -238,24 +218,24 @@ class ProgramBuilder {
   VisibleFunctions ScanFunctions(FunctionNames& names,
                                  std::vector<const clang::FunctionDecl*> funcs,
                                  TranslationUnit* index_tu = nullptr);
-  void BindGuards(const MergedTask& task);
+  void BindGuards(const Function& task);
   // Bind signatures only to declarations visible in this translation unit.
   bool BindTasks(Program& view, clang::ASTContext& ctx);
   bool FillOwnedTasks(const TranslationUnit& tu, Program& view,
                       FunctionNames& names, const VisibleFunctions& visible);
   // Replay the owner's calls against the merged edges before binding lanes.
-  bool ParseTaskBody(const SourceFunction& source, MergedTask& task,
+  bool ParseTaskBody(const SourceFunction& source, Function& task,
                      FunctionNames& names);
   // Check the task and add one PL mover per memory direction in use.
-  void FillAieTask(MergedTask& task, const clang::FunctionDecl* def,
+  void FillAieTask(Function& task, const clang::FunctionDecl* def,
                    Program& view);
   TranslationUnit& UnitFor(const std::string& file, bool index);
   void Fail(std::string message);
   bool ApplyTaskAnnotations();
   bool CheckAieEot();
   std::string EmitJson() const;
-  bool PropagateAie(MergedTask& top);
-  bool ResolveHierarchy(const Function& top_source);
+  bool PropagateAie(Function& top);
+  bool ResolveHierarchy(Function& top);
   std::string ScannedTus() const;
 
   std::string top_;
@@ -271,15 +251,19 @@ class ProgramBuilder {
     std::string loc;
   };
   std::map<const Function*, Annotation<SynthTarget>> targets_;
-  using ParameterKey = std::pair<const Function&, unsigned>;
+  using ParameterKey = std::pair<Function&, unsigned>;
   std::map<ParameterKey, Annotation<int>> frame_sizes_, ring_slots_;
   // Resolve forward calls in place. An invoked function with no definition
   // keeps a null TU until discovery diagnoses it on a reachable path.
   std::map<std::string, Function, std::less<>> functions_;
-  // Source tasks retain stable addresses through declaration ordering and
-  // the addition of movers. Index their names only after validation.
-  std::list<MergedTask> tasks_;
-  std::map<std::string_view, MergedTask*> by_name_;
+  // Discovery and declaration order are views of the same stable nodes.
+  // Only generated movers have no declaration.
+  std::vector<std::reference_wrapper<Function>> tasks_;
+  // Reserve both directions of each AI Engine memory until the owner
+  // determines which movers its kernel needs.
+  std::map<ParameterKey, std::array<std::string, 2>> mover_names_;
+  std::deque<TaskModel> movers_;
+  std::map<std::string_view, TaskModel*> by_name_;
   // One selection for all shared headers. An empty define list is the
   // fallback backend, including movers and a top's PL variant.
   TargetGuards helper_guards_;
@@ -289,7 +273,7 @@ class ProgramBuilder {
   };
   std::map<const Function*, Template> templates_;
   // Children before parents for frame and end-marker routing.
-  std::vector<TaskModel*> uppers_;
+  std::vector<TaskBody*> uppers_;
   std::unique_ptr<StreamCloses> stream_closes_;
   std::vector<std::string> errors_;
   std::map<std::string, SynthTarget> task_targets_;

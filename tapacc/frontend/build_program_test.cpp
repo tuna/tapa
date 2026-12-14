@@ -174,8 +174,8 @@ TEST(BuildProgram, OnlyExecutedInvokesBuildHardware) {
                "({ [&]{ t.invoke(A); }; })(), t.invoke(B));}"}},
       "probe");
   ASSERT_TRUE(run.ok);
-  EXPECT_EQ(run.Task("probe").instances.at("A").size(), 5u);
-  EXPECT_EQ(run.Task("probe").instances.at("B").size(), 1u);
+  EXPECT_EQ(run.Upper("probe").instances.at("A").size(), 5u);
+  EXPECT_EQ(run.Upper("probe").instances.at("B").size(), 1u);
 }
 
 TEST(BuildProgram, KernelArgumentIdsFitBeforeArrayExpansion) {
@@ -275,7 +275,7 @@ TEST(BuildProgram, TopPorts) {
 
 TEST(BuildProgram, UpperStreamsAndInstances) {
   const TreePipelineRun b = Build();
-  const TaskModel& top = b.Task("VecAdd");
+  const auto& top = b.Upper("VecAdd");
 
   ASSERT_EQ(top.streams.size(), 3u);
   EXPECT_EQ(top.streams.at("a_q").depth, 8u);

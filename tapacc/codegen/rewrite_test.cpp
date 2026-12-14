@@ -798,7 +798,7 @@ void Top(tapa::istream<int>& a, tapa::istream<int>& b,
 }
 )tapa"}});
   ASSERT_TRUE(run.ok);
-  const auto& children = run.Task("Top").instances;
+  const auto& children = run.Upper("Top").instances;
   ASSERT_EQ(children.size(), 1u);
   const auto& [leaf, calls] = *children.begin();
   ASSERT_EQ(calls.size(), 1u);

@@ -130,11 +130,13 @@ ProgramBuilder::ProgramBuilder(ProgramBuilder&&) noexcept = default;
 ProgramBuilder& ProgramBuilder::operator=(ProgramBuilder&&) noexcept = default;
 
 ProgramBuilder::Function::Function(const FunctionName& id)
-    : key(id.key), plain_name(id.plain), fqn(id.fqn), internal(id.internal) {}
+    : plain_name(id.plain), fqn(id.fqn), internal(id.internal) {}
 
 ProgramBuilder::Function& ProgramBuilder::BindFunction(
     const FunctionName& name) {
-  return functions_.try_emplace(name.key, name).first->second;
+  auto [it, fresh] = functions_.try_emplace(name.key, name);
+  if (fresh) it->second.key = it->first;
+  return it->second;
 }
 
 void ProgramBuilder::IndexDefinition(FunctionNames& names,
@@ -151,7 +153,7 @@ void ProgramBuilder::IndexDefinition(FunctionNames& names,
   seen.invokes = std::move(invokes);
   seen.loc = PresumedLocString(names.ctx, def->getLocation());
   seen.site = DefinitionSite(def);
-  seen.task_shaped = source.chain != nullptr;
+  if (source.chain) seen.level = TaskLevel::kUpper;
   llvm::raw_string_ostream readable(seen.readable_name);
   def->getNameForDiagnostic(readable, names.ctx.getPrintingPolicy(),
                             /*Qualified=*/true);
@@ -175,22 +177,22 @@ void ProgramBuilder::IndexDefinition(FunctionNames& names,
   }
 
   owner.pattern = def->isDependentContext();
-  owner.is_spec = specialization;
-  owner.name = owner.is_spec ? name.mangled : name.plain;
+  owner.is_template_spec = specialization;
+  owner.name = owner.is_template_spec ? name.mangled : name.plain;
   // Methods and internal helpers cannot become tasks. A leaf's return
   // analysis still follows any helper it calls, through the same cache.
   if (!owner.internal) {
     owner.ports = IndexPorts(def);
     owner.returns = !source.chain && !owner.pattern && CanReturn(def, returns);
   }
-  if (source.chain || owner.is_spec) {
+  if (source.chain || owner.is_template_spec) {
     const auto* scope =
         source.chain ? def->getLexicalDeclContext() : def->getDeclContext();
     if (const auto* ns =
             llvm::dyn_cast<clang::NamespaceDecl>(scope->getRedeclContext()))
       owner.entry_scope = ns->getQualifiedNameAsString() + "::";
   }
-  if (owner.is_spec) {
+  if (owner.is_template_spec) {
     if (const clang::FunctionDecl* pattern =
             def->getTemplateInstantiationPattern()) {
       owner.primary = &BindFunction(names.Get(pattern));
@@ -320,7 +322,7 @@ bool ProgramBuilder::ApplyTaskAnnotations() {
     for (auto& [key, def] : functions_) {
       if (!def.tu || def.internal || !def.Matches(name)) continue;
       matched = true;
-      def.target = target;
+      def.SetTarget(target);
     }
     if (!matched) {
       Fail("--target maps '" + name +
@@ -341,29 +343,29 @@ bool ProgramBuilder::ApplyTaskAnnotations() {
       }
     }
     const auto target = targets_.find(spec.Written());
-    if (!spec.target && target != targets_.end())
-      spec.target = target->second.value;
+    if (!spec.explicit_target && target != targets_.end())
+      spec.SetTarget(target->second.value);
     // An ignored task's body serves only as its software model.
     if (spec.target == SynthTarget::Ignore) spec.invokes.clear();
   }
   return true;
 }
 
-bool ProgramBuilder::PropagateAie(MergedTask& top) {
+bool ProgramBuilder::PropagateAie(Function& top) {
   // A task with an explicit target keeps it and passes it down. The top
   // can set a default even if it needs the PL control interface itself.
   // Visit the nearest explicit defaults first for a stable conflict site.
-  std::queue<const MergedTask*> work;
-  for (const auto& task : tasks_)
+  std::queue<const Function*> work;
+  for (const Function& task : tasks_)
     if (!task.calls.empty() && task.target == SynthTarget::Aie)
       work.push(&task);
-  std::map<const MergedTask*, const MergedTask*> inherited_from;
+  std::map<const Function*, const Function*> inherited_from;
   while (!work.empty()) {
     const auto& parent = *work.front();
     work.pop();
     for (const auto* edge : parent.calls) {
-      auto& child = edge->Child();
-      if (child.source->target || child.target == SynthTarget::Aie) continue;
+      auto& child = edge->callee;
+      if (child.explicit_target || child.target == SynthTarget::Aie) continue;
       child.target = SynthTarget::Aie;
       inherited_from.emplace(&child, &parent);
       if (!child.calls.empty()) work.push(&child);
@@ -372,9 +374,9 @@ bool ProgramBuilder::PropagateAie(MergedTask& top) {
   // One task runs on one fabric. Check inherited defaults against every
   // other caller in stable declaration order.
   bool pl_below = false;
-  for (const auto& task : tasks_) {
+  for (const Function& task : tasks_) {
     for (const auto* edge : task.calls) {
-      const auto& child = edge->Child();
+      const auto& child = edge->callee;
       if (child.target != SynthTarget::Aie) pl_below = true;
       if (child.IsAieKernel() && !stream_closes_)
         stream_closes_ = std::make_unique<StreamCloses>();
@@ -383,7 +385,7 @@ bool ProgramBuilder::PropagateAie(MergedTask& top) {
       if (parent == inherited_from.end()) continue;
       Fail("task '" + child.name + "' inherits the AI Engine from '" +
            parent->second->name + "' but is also invoked by the PL task '" +
-           task.source->plain_name + "' at " + edge->loc +
+           task.plain_name + "' at " + edge->loc +
            "; give it a target with [[tapa::target]] " +
            "or --target so it runs on one fabric");
       return false;
@@ -401,11 +403,10 @@ bool ProgramBuilder::PropagateAie(MergedTask& top) {
   return true;
 }
 
-bool ProgramBuilder::ResolveHierarchy(const Function& top_source) {
+bool ProgramBuilder::ResolveHierarchy(Function& top) {
   for (const auto& [id, frame] : frame_sizes_) {
-    const auto& [owner, index] = id;
-    if (!owner.task) continue;
-    auto& model = *owner.task;
+    const auto& [model, index] = id;
+    if (!model.selected) continue;
     auto& param = model.ports.at(index);
     if (model.level != TaskLevel::kLower || !IsSingleStreamPort(param.kind) ||
         frame.value <= 0) {
@@ -421,28 +422,29 @@ bool ProgramBuilder::ResolveHierarchy(const Function& top_source) {
   // A task's frame ports are known once all children have been visited.
   // Use an explicit stack so task depth is independent of the C++ stack.
   struct Cursor {
-    MergedTask& task;
+    Function& task;
     size_t next = 0;
   };
   using FramePorts = std::set<unsigned>;
-  std::map<const MergedTask*, std::optional<FramePorts>> frames;
-  const auto visit = [&](MergedTask& start, bool active) {
+  std::map<const Function*, std::optional<FramePorts>> frames;
+  const auto visit = [&](Function& start, bool active) {
     if (frames.count(&start)) return true;
     std::vector<Cursor> stack{{start}};
     while (!stack.empty()) {
       auto& [task, next] = stack.back();
       auto& result = frames[&task];
-      const auto& edges = task.source->invokes;
+      const auto& edges = task.invokes;
       if (next < edges.size()) {
         const auto& edge = edges[next++];
         if (!InvokeCount(edge.args.repeat)) continue;
-        auto& child = edge.Child();
+        auto& child = edge.callee;
         if (active) task.calls.push_back(&edge);
         const auto it = frames.find(&child);
         if (it == frames.end()) {
           stack.push_back({child});
         } else if (!it->second) {
-          Fail("task invocation cycle reaches '" + edge.callee.key + "'");
+          Fail("task invocation cycle reaches '" + std::string(child.key) +
+               "'");
           return false;
         }
         continue;
@@ -455,7 +457,7 @@ bool ProgramBuilder::ResolveHierarchy(const Function& top_source) {
           ports.insert(i);
       }
       for (const auto* edge : task.calls) {
-        for (unsigned i : *frames.at(edge->callee.task)) {
+        for (unsigned i : *frames.at(&edge->callee)) {
           // The invoke parser diagnoses missing arguments.
           if (i >= edge->args.ports.size()) continue;
           if (const auto* source = std::get_if<InvokeArguments::Named>(
@@ -464,16 +466,18 @@ bool ProgramBuilder::ResolveHierarchy(const Function& top_source) {
           }
         }
       }
-      if (active && task.level == TaskLevel::kUpper) uppers_.push_back(&task);
+      if (task.level == TaskLevel::kUpper) {
+        task.body = std::make_unique<TaskBody>();
+        if (active) uppers_.push_back(task.body.get());
+      }
       stack.pop_back();
     }
     return true;
   };
-  auto& top = *top_source.task;
   if (!visit(top, true)) return false;
   // Unissued definitions stay in the graph. Their own child lists must
   // be acyclic too, without imposing a fabric or frame on live calls.
-  for (auto& task : tasks_)
+  for (Function& task : tasks_)
     if (!visit(task, false)) return false;
   if (!PropagateAie(top)) return false;
   const auto& top_frames = *frames.at(&top);
@@ -489,11 +493,10 @@ bool ProgramBuilder::ResolveHierarchy(const Function& top_source) {
            (target == SynthTarget::Aie && IsStreamArrayPort(kind));
   };
   for (const auto& [id, ring] : ring_slots_) {
-    const auto& [owner, index] = id;
-    if (!owner.task) continue;
-    auto& model = *owner.task;
+    const auto& [model, index] = id;
+    if (!model.selected) continue;
     auto& param = model.ports.at(index);
-    if (&owner != &top_source || model.level != TaskLevel::kUpper ||
+    if (&model != &top || model.level != TaskLevel::kUpper ||
         !ring_port(param.kind) || !top_frames.count(index)) {
       Fail("[[tapa::ring]] at " + ring.loc + " is on '" + param.name +
            "' of '" + model.name +
@@ -553,7 +556,7 @@ bool ProgramBuilder::MergeAndDiscover() {
     return name;
   };
   for (auto& [key, def] : functions_)
-    if (def.is_spec && !def.internal) def.name = generated(def.name);
+    if (def.is_template_spec && !def.internal) def.name = generated(def.name);
   if (!ApplyTaskAnnotations()) return false;
 
   // An upper body becomes a shell in the mirror. Compare each TU's
@@ -600,14 +603,14 @@ bool ProgramBuilder::MergeAndDiscover() {
   for (auto& [key, def] : functions_) {
     if (!def.tu) continue;
     if (def.internal) {
-      if (!def.task_shaped) continue;
+      if (def.level == TaskLevel::kLower) continue;
       Fail("'" + def.fqn + "' at " + def.loc +
            " builds a tapa::task() but is not an externally linked global "
            "function (static, anonymous namespace, or a member function), "
            "so it can never be a task; give it external linkage");
       return false;
     }
-    if (def.is_spec || def.pattern) {
+    if (def.is_template_spec || def.pattern) {
       if (def.plain_name == top_ && !template_top) template_top = &def;
     } else {
       by_plain_name[def.plain_name].push_back(&def);
@@ -641,36 +644,21 @@ bool ProgramBuilder::MergeAndDiscover() {
   // itself is the PL kernel unless it needs none (see PropagateAie). A leaf
   // top has nothing to hand the default to, and the PL kernel owns the
   // control interface.
-  if (top.target == SynthTarget::Aie && top.Level() != TaskLevel::kUpper) {
+  if (top.target == SynthTarget::Aie && top.level != TaskLevel::kUpper) {
     Fail("top-level task '" + top_ + "' (defined at " + top.loc +
          ") is a leaf and cannot run on the AI Engine: the PL kernel owns the "
          "control interface, so invoke the AI Engine work from an upper top");
     return false;
   }
 
-  // Discovery: breadth-first over the merged invoke edges.
-  std::queue<const Function*> work;
-  auto discover = [&](Function& sighting, const Function* invoker) {
-    if (sighting.task) return;
-    auto& task = tasks_.emplace_back();
-    sighting.task = &task;
-    task.source = &sighting;
-    if (sighting.is_spec) task.invoker = invoker;
-    task.ports = std::move(sighting.ports);
-    task.is_template_spec = sighting.is_spec;
-    task.name = sighting.name;
-    task.readable_name = sighting.readable_name;
-    task.level = sighting.Level();
-    task.target = sighting.target.value_or(SynthTarget::HLS);
-    work.push(&sighting);
-  };
-  discover(top, nullptr);
-  while (!work.empty()) {
-    const auto& caller = *work.front();
-    work.pop();
+  // Appending a new task schedules its calls in breadth-first order.
+  top.selected = true;
+  tasks_.push_back(top);
+  for (size_t i = 0; i < tasks_.size(); ++i) {
+    const Function& caller = tasks_[i];
     // Check every TU even when the calls match. Ignored software models
     // can choose their calls freely.
-    if (caller.Level() == TaskLevel::kUpper && !caller.invalid_chain.empty()) {
+    if (caller.level == TaskLevel::kUpper && !caller.invalid_chain.empty()) {
       Fail(
           caller.invalid_chain + ": upper task '" + caller.name +
           (caller.hidden
@@ -721,16 +709,21 @@ bool ProgramBuilder::MergeAndDiscover() {
              "; zero-based invocation positions must fit in 32 bits");
         return false;
       }
-      discover(callee, &caller);
+      if (callee.selected) continue;
+      callee.selected = true;
+      if (callee.target == SynthTarget::Ignore)
+        callee.level = TaskLevel::kLower;
+      if (callee.is_template_spec) callee.invoker = &caller;
+      tasks_.push_back(callee);
     }
   }
   // A mapping must name a task of this graph: one naming a helper or a
   // task the top never reaches would otherwise be ignored, typo or not.
   for (const auto& mapping : task_targets_) {
     const std::string& name = mapping.first;
-    const bool reached = std::any_of(
-        tasks_.begin(), tasks_.end(),
-        [&](const auto& task) { return task.source->Matches(name); });
+    const bool reached =
+        std::any_of(tasks_.begin(), tasks_.end(),
+                    [&](const Function& task) { return task.Matches(name); });
     if (!reached) {
       Fail("--target maps '" + name +
            "', but no task of that name runs "
@@ -741,19 +734,18 @@ bool ProgramBuilder::MergeAndDiscover() {
   }
   // Traversal and diagnostics use declaration order, independent of
   // discovery order and the hardware names assigned to specializations.
-  tasks_.sort(
-      [](const auto& a, const auto& b) { return *a.source < *b.source; });
+  std::sort(tasks_.begin(), tasks_.end(), std::less<Function>());
   if (!ResolveHierarchy(top)) return false;
 
   // Vitis HLS renames a top function whose name begins with '_' (`_Fill`
   // becomes module `p_Fill`), so the task's RTL and reports never appear
   // under its name; mangled task names carry a prefix for the same reason.
-  for (const auto& task : tasks_) {
+  for (const Function& task : tasks_) {
     if (task.name.empty() || task.name.front() != '_' ||
         task.target != SynthTarget::HLS) {
       continue;
     }
-    Fail("task '" + task.name + "' (defined at " + task.source->loc +
+    Fail("task '" + task.name + "' (defined at " + task.loc +
          ") begins with '_': Vitis HLS renames such a module (to 'p_...'), so "
          "its RTL would never appear under the task's name; rename the task");
     return false;
@@ -765,8 +757,7 @@ bool ProgramBuilder::MergeAndDiscover() {
   // and dedupes; an implicit specialization is sighted at its point of
   // instantiation, which is per-TU by construction and carries no second
   // definition.
-  for (const auto& task : tasks_) {
-    const auto& first = *task.source;
+  for (const Function& first : tasks_) {
     for (const auto& other : first.others) {
       if (first.SameSite(other)) continue;
       Fail("task '" + first.name + "' is defined at two locations: " +
@@ -781,8 +772,8 @@ bool ProgramBuilder::MergeAndDiscover() {
   // A specialization goes by its mangled name. A plain task and a
   // specialization may therefore share a name, but never a guard.
   std::optional<std::string> collision;
-  for (auto& task : tasks_) {
-    const auto& name = task.source->plain_name;
+  for (Function& task : tasks_) {
+    const auto& name = task.plain_name;
     const auto it = by_plain_name.find(name);
     if (it != by_plain_name.end() && it->second.size() > 1) {
       const auto& defs = it->second;
@@ -790,7 +781,7 @@ bool ProgramBuilder::MergeAndDiscover() {
            defs[0]->Where() + "; task names must be unique across the program");
       return false;
     }
-    task.source->tu->owned.push_back(&task);
+    task.tu->owned.push_back(&task);
     if (!collision) collision = TaskGuardCollision(guards, task.name);
     by_name_.emplace(task.name, &task);
     if (task.IsAieKernel() && task.is_template_spec && task.HasFrame())
@@ -802,9 +793,9 @@ bool ProgramBuilder::MergeAndDiscover() {
     for (unsigned i = 0; i < task.ports.size(); ++i) {
       const auto& param = task.ports[i];
       if (!IsAsyncMmap(param.kind)) continue;
+      auto& movers = mover_names_[{task, i}];
       for (bool writes : {false, true})
-        task.mover_names[{i, writes}] =
-            generated(MoverName(task.name, param.name, writes));
+        movers[writes] = generated(MoverName(task.name, param.name, writes));
     }
   }
   // A duplicate source name takes precedence over a sanitized-key collision.
@@ -815,7 +806,7 @@ bool ProgramBuilder::MergeAndDiscover() {
   return true;
 }
 
-void ProgramBuilder::BindGuards(const MergedTask& task) {
+void ProgramBuilder::BindGuards(const Function& task) {
   // The AI Engine compiler sets this target macro for every kernel.
   // All Xilinx flows share one PL helper policy and therefore one
   // unconditional fallback, including generated movers and ring kernels.
@@ -831,7 +822,7 @@ void ProgramBuilder::BindGuards(const MergedTask& task) {
   if (!task.is_template_spec) return;
   // Implicit specializations share their primary's body even in files
   // that never instantiate it. An explicit specialization owns its body.
-  auto& [signature, guards] = templates_[task.source->Written()];
+  auto& [signature, guards] = templates_[task.Written()];
   // Diagnostics use the first backend's first task.
   if (!signature || std::tie(task.target, task.name) <
                         std::tie(signature->target, signature->name))
@@ -851,8 +842,8 @@ bool ProgramBuilder::BindTasks(Program& view, clang::ASTContext& ctx) {
     const auto* canonical = def->getCanonicalDecl();
     const auto found = functions_.find(key);
     if (found == functions_.end()) continue;
-    const auto& function = found->second;
-    const auto pattern = templates_.find(&function);
+    auto& task = found->second;
+    const auto pattern = templates_.find(&task);
     if (pattern != templates_.end()) {
       auto& binding = view.definitions[canonical];
       binding = {*pattern->second.signature, def, &pattern->second.guards};
@@ -862,22 +853,21 @@ bool ProgramBuilder::BindTasks(Program& view, clang::ASTContext& ctx) {
       if (def->getDescribedFunctionTemplate()) {
         signature.ports = IndexPorts(def);
         for (unsigned i = 0; i < signature.ports.size(); ++i) {
-          const auto frame = frame_sizes_.find({function, i});
+          const auto frame = frame_sizes_.find({task, i});
           if (frame != frame_sizes_.end())
             signature.ports[i].frame = frame->second.value;
         }
       }
     }
-    if (!function.task) {
-      if (pattern == templates_.end() && function.task_shaped) {
+    if (!task.selected) {
+      if (pattern == templates_.end() && task.level == TaskLevel::kUpper) {
         auto& binding = view.definitions[canonical];
         binding.def = def;
         binding.signature.level = TaskLevel::kUpper;
-        binding.signature.ports = function.ports;
+        binding.signature.ports = task.ports;
       }
       continue;
     }
-    const auto& task = *function.task;
     if (def->isThisDeclarationADefinition() &&
         task.target != SynthTarget::Ignore)
       DiagnoseTaskBody(source);
@@ -887,14 +877,14 @@ bool ProgramBuilder::BindTasks(Program& view, clang::ASTContext& ctx) {
       const auto& formal = task.Parameter(param);
       if (!IsStreamInterface(formal.kind) || !formal.width) continue;
       const auto bits = StreamElementWidth(param);
-      if (!bits && names.main_file != task.source->tu->file) continue;
+      if (!bits && names.main_file != task.tu->file) continue;
       if (bits != formal.width)
         ReportCustomDiag(ctx, clang::DiagnosticsEngine::Error,
                          param->getLocation(),
                          "stream parameter '%0' of task '%1' has width %2 "
                          "bits, but its definition at %3 has width %4 bits")
-            << formal.name << task.name << std::to_string(bits)
-            << task.source->loc << std::to_string(formal.width);
+            << formal.name << task.name << std::to_string(bits) << task.loc
+            << std::to_string(formal.width);
     }
     if (!task.is_template_spec) {
       view.ordinary.insert({task, def});
@@ -920,7 +910,7 @@ bool ProgramBuilder::FillOwnedTasks(const TranslationUnit& tu, Program& view,
   std::map<const clang::FunctionDecl*, TaskModel*> leaves;
   for (auto* owner : tu.owned) {
     auto& task = *owner;
-    const auto it = visible.find(task.source->key);
+    const auto it = visible.find(task.key);
     const auto* local = it == visible.end() ? nullptr : it->second.decl;
     // A declaration or a template pattern suffices to guard a shared
     // header. The owner needs the concrete definition it indexed.
@@ -929,7 +919,7 @@ bool ProgramBuilder::FillOwnedTasks(const TranslationUnit& tu, Program& view,
       ReportCustomDiag(
           ctx, clang::DiagnosticsEngine::Error, {},
           "task '%0' lost its definition at %1 between compiler passes")
-          << task.name << task.source->loc;
+          << task.name << task.loc;
       return false;
     }
     CompletePorts(local, task);
@@ -956,8 +946,7 @@ bool ProgramBuilder::FillOwnedTasks(const TranslationUnit& tu, Program& view,
   return true;
 }
 
-void ProgramBuilder::FillAieTask(MergedTask& task,
-                                 const clang::FunctionDecl* def,
+void ProgramBuilder::FillAieTask(Function& task, const clang::FunctionDecl* def,
                                  Program& view) {
   for (const auto& [i, use] : AnalyzeAieTask(def, task)) {
     auto& port = task.ports.at(i);
@@ -966,9 +955,9 @@ void ProgramBuilder::FillAieTask(MergedTask& task,
       if (!(writes ? use.writes : use.reads)) continue;
       // The graph owns the generated task. The kernel port and the
       // rewriter both refer to that stable node.
-      const auto& name = task.mover_names.at({i, writes});
+      const auto& name = mover_names_.at({task, i})[writes];
       auto& mover = by_name_[name];
-      if (!mover) mover = &tasks_.emplace_back();
+      if (!mover) mover = &movers_.emplace_back();
       mover->name = mover->readable_name = name;
       mover->ports = MoverPorts(port, writes, use.responses);
       (writes ? port.aie_writes : port.aie_reads) = mover;
@@ -1012,7 +1001,8 @@ bool ProgramBuilder::CheckAieEot() {
   // Each middle port has one child endpoint. Follow it once in
   // children-first order, preserving the immediate endpoints of FIFOs.
   const auto follow = [](const Endpoint& end) -> const Endpoint& {
-    const auto& ports = end.task->forwarded;
+    if (!end.task->body) return end;
+    const auto& ports = end.task->body->forwarded;
     const auto child = ports.find(end.port);
     if (child == ports.end()) return end;
     const auto& next = child->second;
@@ -1023,9 +1013,9 @@ bool ProgramBuilder::CheckAieEot() {
   for (auto* upper : uppers_)
     for (auto& [port, endpoint] : upper->forwarded) endpoint = follow(endpoint);
 
-  for (const auto& task : tasks_) {
+  for (const Function& task : tasks_) {
     if (task.calls.empty()) continue;
-    for (const auto& [fifo, stream] : task.streams) {
+    for (const auto& [fifo, stream] : task.body->streams) {
       if (!stream.produced_by || !stream.consumed_by) continue;
       const auto& producer = *stream.produced_by;
       const auto* reader = follow(*stream.consumed_by).task;
@@ -1131,14 +1121,14 @@ std::string ProgramBuilder::EmitJson() const {
               {"top", top_},
               {"target", FlowStr(flow_)}};
   auto& tasks = out["tasks"] = json::object();
-  for (const auto& [name, task] : by_name_) {
-    const TaskModel& model = *task;
+  const auto encode = [&](const TaskModel& model,
+                          const TranslationUnit* entry) {
     auto& t = tasks[model.name];
     // HLS builds the whole tree. An AI Engine kernel includes just the TU
     // that provides its entry point. An implicit instantiation uses its
     // invoker's template wrapper. An explicit specialization owns its body.
-    if (model.IsAieKernel()) {
-      const auto& file = task->EntryOwner()->tu->file;
+    if (entry) {
+      const auto& file = entry->file;
       t["srcs"] = json::array({tree_writer_->MainFileKey(CanonicalPath(file))});
     } else {
       t["srcs"] = tree_srcs;
@@ -1164,11 +1154,14 @@ std::string ProgramBuilder::EmitJson() const {
     if (model.aie_stack_bytes > 0) {
       t["aie_stack_bytes"] = model.aie_stack_bytes;
     }
-    if (model.level == TaskLevel::kUpper) {
-      t["tasks"] = model.instances;
-      t["fifos"] = model.streams;
+    if (model.body) {
+      t["tasks"] = model.body->instances;
+      t["fifos"] = model.body->streams;
     }
-  }
+  };
+  for (const Function& task : tasks_)
+    encode(task, task.IsAieKernel() ? task.EntryOwner()->tu : nullptr);
+  for (const auto& mover : movers_) encode(mover, nullptr);
   return out.dump();
 }
 

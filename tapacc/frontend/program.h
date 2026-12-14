@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <cstdint>
 #include <map>
+#include <memory>
 #include <optional>
 #include <set>
 #include <string>
@@ -162,19 +163,22 @@ struct TaskDecl {
   }
 };
 
+// Only an upper task has a graph of child instances and FIFOs.
+struct TaskBody {
+  // A middle task hands each stream port on to a single child.
+  std::map<StreamPort, Endpoint> forwarded;
+
+  // Hardware names determine serialization order.
+  std::map<std::string, std::vector<Instance>> instances;
+  std::map<std::string, StreamDecl> streams;
+};
+
 // The graph survives the Clang actions that contributed its definitions.
 struct TaskModel : TaskSignature {
   // AI Engine leaf tasks only: the bytes of the body's local variables,
   // which the kernel keeps on its stack.
   uint32_t aie_stack_bytes = 0;
-  // A middle task hands each stream port on to a single child.
-  std::map<StreamPort, Endpoint> forwarded;
-
-  // Upper tasks only: child instantiations keyed by child task name, and FIFOs
-  // keyed by variable name. Ordered maps -> deterministic output (§8.5), never
-  // pointer-keyed.
-  std::map<std::string, std::vector<Instance>> instances;
-  std::map<std::string, StreamDecl> streams;
+  std::unique_ptr<TaskBody> body;
 };
 
 // The base name behind a possibly array-subscripted spelling ("q[2]" -> "q");

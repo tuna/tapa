@@ -69,7 +69,7 @@ TEST(Merge, CrossTuInvokeTakesBodyFromOwningTu) {
 
   // The invoking TU still parses the instances: Worker runs twice, wired
   // through the local FIFO.
-  const TaskModel& top = m.Task("Top");
+  const auto& top = m.Upper("Top");
   const auto& workers = top.instances.at("Worker");
   ASSERT_EQ(workers.size(), 2u);
   ASSERT_EQ(top.streams.count("q"), 1u);
@@ -438,7 +438,7 @@ TEST(Merge, IdenticalSharedUpperInvokesMerge) {
     ASSERT_TRUE(m.ok);
     EXPECT_TRUE(m.builder.errors().empty());
     EXPECT_EQ(m.Graph()["tasks"].size(), 3u) << "Top, Shared, ConsumeA";
-    const auto& uses = m.Task("Shared").instances.at("ConsumeA");
+    const auto& uses = m.Upper("Shared").instances.at("ConsumeA");
     EXPECT_EQ(uses.at(0).args.at("n").arg, "a");
   }
   const auto converted = RunConsumerTus("invoke(ConsumeA, in, -1)",

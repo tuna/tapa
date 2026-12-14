@@ -208,7 +208,8 @@ namespace {
 struct UpperTaskContext {
   const clang::FunctionDecl* func;
   clang::ASTContext& ctx;
-  TaskModel& task;
+  const std::vector<Port>& parameters;
+  TaskBody& body;
   // One diagnostic location per declaration, shared by all its lanes.
   std::map<std::string, clang::SourceLocation> stream_locs;
   const bool is_top;
@@ -219,7 +220,11 @@ struct UpperTaskContext {
 
   UpperTaskContext(const clang::FunctionDecl* func, TaskModel& task,
                    bool is_top)
-      : func(func), ctx(func->getASTContext()), task(task), is_top(is_top) {}
+      : func(func),
+        ctx(func->getASTContext()),
+        parameters(task.ports),
+        body(*task.body),
+        is_top(is_top) {}
 
   bool HasFatalError() const {
     return ctx.getDiagnostics().hasFatalErrorOccurred();
@@ -231,7 +236,7 @@ struct UpperTaskContext {
     // A middle task hands a parameter to exactly one child. Only the top
     // represents it as a depth-less external FIFO.
     if (port && !is_top) {
-      if (!task.forwarded.emplace(StreamPort{*port, lane}, endpoint).second) {
+      if (!body.forwarded.emplace(StreamPort{*port, lane}, endpoint).second) {
         ReportCustomDiag(ctx, clang::DiagnosticsEngine::Error, loc,
                          "stream port '%0' is passed to more than one task; a "
                          "stream has exactly one reader and one writer")
@@ -240,8 +245,8 @@ struct UpperTaskContext {
       return;
     }
     const auto it =
-        port ? task.streams.try_emplace(name).first : task.streams.find(name);
-    if (it == task.streams.end()) {
+        port ? body.streams.try_emplace(name).first : body.streams.find(name);
+    if (it == body.streams.end()) {
       ReportCustomDiag(ctx, clang::DiagnosticsEngine::Error, loc,
                        "stream '%0' has no channel in the parent task")
           << name;
@@ -343,7 +348,7 @@ void CollectStreamDecls(UpperTaskContext& uc, const clang::DeclStmt* decls,
         array ? GraphSizeArg(var, 1, "channel count").value_or(0) : 1;
     if (uc.HasFatalError()) return;
     for (uint32_t i = 0; i < n; ++i) {
-      uc.task.streams[array ? ArrayNameAt(name, i) : name] =
+      uc.body.streams[array ? ArrayNameAt(name, i) : name] =
           StreamDecl{static_cast<uint64_t>(depth)};
     }
   }
@@ -458,7 +463,7 @@ void BindPort(UpperTaskContext& uc, Instance& instance, Endpoint endpoint,
   const auto* parent = named ? named->parameter() : nullptr;
   std::string name;
   if (named) {
-    name = parent ? uc.task.ports.at(*parent).name
+    name = parent ? uc.parameters.at(*parent).name
                   : std::get<std::string>(named->declaration);
     if (named->channels == 0u && param.channels != 0) {
       ReportCustomDiag(
@@ -567,7 +572,7 @@ void BindInvocation(UpperTaskContext& uc, const SourceFunction::Call& call,
   // A fatal diagnostic stops emission. Continuing to materialize the
   // remaining lanes could still allocate billions of invalid instances.
   if (uc.HasFatalError()) return;
-  auto& instances = uc.task.instances[child.name];
+  auto& instances = uc.body.instances[child.name];
   for (int64_t lane = 0; lane < count; ++lane) {
     const auto index = static_cast<uint32_t>(instances.size());
     Instance& instance = instances.emplace_back(
@@ -586,7 +591,7 @@ void BindInvocation(UpperTaskContext& uc, const SourceFunction::Call& call,
 
 // Prune unused FIFOs and report unbalanced producer/consumer pairs.
 void ValidateStreams(UpperTaskContext& uc) {
-  for (auto it = uc.task.streams.begin(); it != uc.task.streams.end();) {
+  for (auto it = uc.body.streams.begin(); it != uc.body.streams.end();) {
     const auto& [name, stream] = *it;
     if (!stream.depth) {
       ++it;  // The kernel boundary provides the other endpoint.
@@ -597,7 +602,7 @@ void ValidateStreams(UpperTaskContext& uc) {
       ReportCustomDiag(uc.ctx, clang::DiagnosticsEngine::Warning, loc,
                        "stream '%0' is declared but never used")
           << name;
-      it = uc.task.streams.erase(it);
+      it = uc.body.streams.erase(it);
       continue;
     }
     if (!stream.produced_by || !stream.consumed_by) {
@@ -663,11 +668,11 @@ void DiagnoseTaskBody(const SourceFunction& function) {
   }
 }
 
-bool ProgramBuilder::ParseTaskBody(const SourceFunction& source,
-                                   MergedTask& task, FunctionNames& names) {
-  const auto& edges = task.source->invokes;
-  if (!source.chain) return task.level == TaskLevel::kLower && edges.empty();
-  if (task.level != TaskLevel::kUpper) return false;
+bool ProgramBuilder::ParseTaskBody(const SourceFunction& source, Function& task,
+                                   FunctionNames& names) {
+  const auto& edges = task.invokes;
+  if (!source.chain) return !task.body && edges.empty();
+  if (!task.body) return false;
   const auto* body = source.decl->getBody();
   UpperTaskContext uc(source.decl, task, task.name == top_);
   VisitStatements(
@@ -695,14 +700,14 @@ bool ProgramBuilder::ParseTaskBody(const SourceFunction& source,
       complete = false;
       break;
     }
-    const auto& child = (next++)->Child();
+    const auto& child = (next++)->callee;
     BindInvocation(uc, call, args, child,
-                   !task.calls.empty() && child.source->returns &&
+                   !task.calls.empty() && child.returns &&
                        child.level == TaskLevel::kLower &&
                        child.target == SynthTarget::HLS);
   }
   // Only live AI Engine routes need the bindings after the one-use check.
-  if (!stream_closes_ || task.calls.empty()) task.forwarded.clear();
+  if (!stream_closes_ || task.calls.empty()) uc.body.forwarded.clear();
   if (!uc.HasFatalError()) ValidateStreams(uc);
   return complete && next == edges.end();
 }

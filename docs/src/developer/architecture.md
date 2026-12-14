@@ -206,9 +206,12 @@ retained copy. Differences stay in input order until task targets
 determine which checks apply. Calls and annotations refer to the same
 function record, even when the definition appears in a later file.
 An implicit specialization links to its primary template and records
-which parameter each expanded port came from. Discovery creates one
-stable task per reachable definition. Hierarchy checks use canonical
-declaration order and keep overloads distinct until name validation.
+which parameter each expanded port came from. Discovery selects reachable
+functions in place. Each owns its graph signature and resolved target.
+Only upper tasks have a graph of instances, streams and forwarded ports.
+Generated movers have no source declaration.
+Hierarchy checks use canonical declaration order and keep overloads
+distinct until name validation.
 The guard table reserves source names when choosing generated names.
 Only discovered tasks can conflict over the same guard.
 
