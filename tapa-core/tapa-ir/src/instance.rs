@@ -4,6 +4,7 @@ use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::fmt;
 
+use serde::de::{self, value};
 use serde::{Deserialize, Serialize};
 
 use crate::port::ArgCategory;
@@ -40,13 +41,51 @@ impl fmt::Display for WireValue {
 }
 
 /// What a child port is bound to in the parent's scope.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 #[serde(untagged)]
 pub enum ArgSource {
     /// A parent-scope port or FIFO, by name.
     Name(String),
     /// A constant passed by value at the invoke site.
     Literal(WireValue),
+}
+
+// A name and a literal have disjoint wire shapes. Dispatch before reading
+// the object so serde can report errors at the offending width or value.
+impl<'de> Deserialize<'de> for ArgSource {
+    fn deserialize<D: de::Deserializer<'de>>(de: D) -> Result<Self, D::Error> {
+        struct Source;
+        impl<'de> de::Visitor<'de> for Source {
+            type Value = ArgSource;
+
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("a parent name or a literal with width and value")
+            }
+
+            fn visit_str<E>(self, name: &str) -> Result<Self::Value, E> {
+                Ok(ArgSource::Name(name.to_owned()))
+            }
+
+            fn visit_string<E>(self, name: String) -> Result<Self::Value, E> {
+                Ok(ArgSource::Name(name))
+            }
+
+            fn visit_bytes<E: de::Error>(self, bytes: &[u8]) -> Result<Self::Value, E> {
+                String::deserialize(value::BytesDeserializer::new(bytes)).map(ArgSource::Name)
+            }
+
+            fn visit_map<M: de::MapAccess<'de>>(self, map: M) -> Result<Self::Value, M::Error> {
+                WireValue::deserialize(value::MapAccessDeserializer::new(map))
+                    .map(ArgSource::Literal)
+            }
+
+            fn visit_seq<S: de::SeqAccess<'de>>(self, seq: S) -> Result<Self::Value, S::Error> {
+                WireValue::deserialize(value::SeqAccessDeserializer::new(seq))
+                    .map(ArgSource::Literal)
+            }
+        }
+        de.deserialize_any(Source)
+    }
 }
 
 impl ArgSource {

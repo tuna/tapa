@@ -961,11 +961,10 @@ mod tests {
 
     #[test]
     fn invalid_invoke_constant_is_rejected_at_the_boundary() {
-        reject(
-            &constant_graph("uint8_t", 8, 300),
-            "tasks.T.tasks.A.args.n",
-            "invalid constant",
-        );
+        let mut graph = constant_graph("uint8_t", 8, 300);
+        reject(&graph, "tasks.T.tasks.A.args.n", "invalid constant");
+        graph["tasks"]["T"]["tasks"]["A"][0]["args"]["n"]["arg"]["width"] = json!(-1);
+        reject(&graph, "tasks.T.tasks.A[0].args.n.arg.width", "u32");
     }
 
     #[test]

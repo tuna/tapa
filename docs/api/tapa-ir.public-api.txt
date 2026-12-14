@@ -2458,7 +2458,7 @@ impl core::marker::StructuralPartialEq for tapa_ir::instance::ArgSource
 impl serde_core::ser::Serialize for tapa_ir::instance::ArgSource
 pub fn tapa_ir::instance::ArgSource::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
 impl<'de> serde_core::de::Deserialize<'de> for tapa_ir::instance::ArgSource
-pub fn tapa_ir::instance::ArgSource::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
+pub fn tapa_ir::instance::ArgSource::deserialize<D: serde_core::de::Deserializer<'de>>(D) -> core::result::Result<Self, <D as serde_core::de::Deserializer>::Error>
 impl core::marker::Freeze for tapa_ir::instance::ArgSource
 impl core::marker::Send for tapa_ir::instance::ArgSource
 impl core::marker::Sync for tapa_ir::instance::ArgSource
@@ -3944,7 +3944,7 @@ impl core::marker::StructuralPartialEq for tapa_ir::instance::ArgSource
 impl serde_core::ser::Serialize for tapa_ir::instance::ArgSource
 pub fn tapa_ir::instance::ArgSource::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
 impl<'de> serde_core::de::Deserialize<'de> for tapa_ir::instance::ArgSource
-pub fn tapa_ir::instance::ArgSource::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
+pub fn tapa_ir::instance::ArgSource::deserialize<D: serde_core::de::Deserializer<'de>>(D) -> core::result::Result<Self, <D as serde_core::de::Deserializer>::Error>
 impl core::marker::Freeze for tapa_ir::instance::ArgSource
 impl core::marker::Send for tapa_ir::instance::ArgSource
 impl core::marker::Sync for tapa_ir::instance::ArgSource
