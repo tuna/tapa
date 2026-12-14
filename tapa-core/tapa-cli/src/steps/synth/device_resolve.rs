@@ -5,8 +5,7 @@
 //! `--platform` / `--part-num` / `--clock-period` precedence rules out
 //! of `mod.rs` so the dispatcher stays focused on flow.
 
-use camino::Utf8PathBuf;
-use std::path::Path;
+use camino::{Utf8Path, Utf8PathBuf};
 
 use tapa_ir::Target;
 use tapa_xilinx::{
@@ -31,50 +30,47 @@ pub(in crate::steps) fn platform_info(dir: &Utf8PathBuf, args: &SynthArgs) -> Re
     Ok(info)
 }
 
-/// Resolve the device from the `--platform` / `--part-num` /
-/// `--clock-period` flags, cross-checked against the work directory's
-/// flow `target`.
-///
-/// A built-in SLASH shell (typed table in `tapa-xilinx::platform`) is
-/// consulted before any directory search; it and the `xilinx-slash`
-/// target require each other, and a `--part-num` given alongside it must
-/// equal the table's part. Every other combination resolves exactly as
-/// before the SLASH target existed.
+/// Check built-in SLASH shells first. Each requires the SLASH target and
+/// a matching part. Other targets use the installed platform or explicit
+/// part and clock.
 pub(super) fn resolve_device_info(args: &SynthArgs, target: Target) -> Result<DeviceInfo> {
-    let part_override = args.part_num.as_deref();
-
-    if let Some(platform) = args.platform.as_deref() {
-        // The SLASH shells have no `.xpfm` on disk, so the typed table
-        // answers for them before the directory search runs.
-        if let Some(shell) = find_slash_platform(platform) {
-            if target != Target::XilinxSlash {
-                return Err(CliError::InvalidArg(format!(
-                    "`--platform {platform}` is a SLASH shell, but this work directory \
-                     targets `{}`; analyze with `--target xilinx-slash`",
-                    target.as_str(),
-                )));
-            }
-            if let Some(part) = part_override {
-                if part != shell.part_num {
-                    return Err(CliError::InvalidArg(format!(
-                        "`--part-num {part}` does not match `--platform {platform}`, \
-                         which builds part `{}`",
-                        shell.part_num,
-                    )));
-                }
-            }
-            return Ok(DeviceInfo {
-                part_num: shell.part_num.to_string(),
-                clock_period: args.clock_period.unwrap_or(shell.default_clock_period),
-            });
-        }
-        if target == Target::XilinxSlash {
+    let part = args.part_num.as_deref();
+    let platform = args.platform.as_deref();
+    if let Some(shell) = platform.and_then(find_slash_platform) {
+        let platform = shell.name;
+        if target != Target::XilinxSlash {
             return Err(CliError::InvalidArg(format!(
-                "`--platform {platform}` is not a SLASH shell; the `xilinx-slash` target \
-                 requires {}",
-                required_slash_platforms(),
+                "`--platform {platform}` is a SLASH shell, but this work directory \
+                 targets `{}`; analyze with `--target xilinx-slash`",
+                target.as_str(),
             )));
         }
+        if let Some(part) = part.filter(|&part| part != shell.part_num) {
+            return Err(CliError::InvalidArg(format!(
+                "`--part-num {part}` does not match `--platform {platform}`, \
+                 which builds part `{}`",
+                shell.part_num,
+            )));
+        }
+        return Ok(DeviceInfo {
+            part_num: shell.part_num.to_string(),
+            clock_period: args.clock_period.unwrap_or(shell.default_clock_period),
+        });
+    }
+    if target == Target::XilinxSlash {
+        let prefix = platform.map_or_else(String::new, |name| {
+            format!("`--platform {name}` is not a SLASH shell; ")
+        });
+        let shells = SLASH_PLATFORMS
+            .iter()
+            .map(|shell| format!("`--platform {}`", shell.name))
+            .collect::<Vec<_>>()
+            .join(" or ");
+        return Err(CliError::InvalidArg(format!(
+            "{prefix}the `xilinx-slash` target requires {shells}"
+        )));
+    }
+    if let Some(platform) = platform {
         let resolved = resolve_platform_dir(platform).ok_or_else(|| {
             CliError::InvalidArg(format!(
                 "cannot find the specified platform `{platform}`; are you sure it has \
@@ -84,82 +80,49 @@ pub(super) fn resolve_device_info(args: &SynthArgs, target: Target) -> Result<De
         return platform_info(&resolved, args);
     }
 
-    if target == Target::XilinxSlash {
-        return Err(CliError::InvalidArg(format!(
-            "the `xilinx-slash` target requires {}",
-            required_slash_platforms(),
-        )));
-    }
-    let Some(part_num) = part_override else {
-        return Err(CliError::InvalidArg(
-            "cannot determine the target part number; please either specify \
-             `--platform` so the target part number can be extracted from it, or \
-             specify `--part-num` directly."
-                .to_string(),
-        ));
-    };
-    let Some(clock_period) = args.clock_period else {
-        return Err(CliError::InvalidArg(
-            "cannot determine the target clock period; please either specify \
-             `--platform` so the target clock period can be extracted from it, or \
-             specify `--clock-period` directly."
-                .to_string(),
-        ));
+    let missing = |field: &str, flag: &str| {
+        CliError::InvalidArg(format!(
+            "cannot determine the target {field}; please either specify \
+             `--platform` so the target {field} can be extracted from it, or \
+             specify `{flag}` directly."
+        ))
     };
     Ok(DeviceInfo {
-        part_num: part_num.to_string(),
-        clock_period,
+        part_num: part
+            .ok_or_else(|| missing("part number", "--part-num"))?
+            .to_owned(),
+        clock_period: args
+            .clock_period
+            .ok_or_else(|| missing("clock period", "--clock-period"))?,
     })
 }
 
-/// The `--platform` spellings the `xilinx-slash` target accepts, quoted
-/// for an error message.
-fn required_slash_platforms() -> String {
-    SLASH_PLATFORMS
-        .iter()
-        .map(|shell| format!("`--platform {}`", shell.name))
-        .collect::<Vec<_>>()
-        .join(" or ")
-}
-
 pub fn resolve_platform_dir(platform: &str) -> Option<Utf8PathBuf> {
-    let raw = Path::new(platform);
-    let parent = raw.parent().map(Path::to_path_buf).unwrap_or_default();
-    let basename = raw.file_name().map_or_else(
-        || platform.to_string(),
-        |s| s.to_string_lossy().into_owned(),
-    );
-    let normalized = basename.replace([':', '.'], "_");
-    let direct = if parent.as_os_str().is_empty() {
-        Utf8PathBuf::from(&normalized)
-    } else {
-        crate::util::utf8(parent.join(&normalized))
-    };
+    let raw = Utf8Path::new(platform);
+    let normalized = raw.file_name().unwrap_or(platform).replace([':', '.'], "_");
+    let direct = raw
+        .parent()
+        .unwrap_or_else(|| Utf8Path::new(""))
+        .join(&normalized);
     if direct.is_dir() {
         return Some(direct);
     }
-    // Alveo shells install under `platforms/`; Vitis ships its own base
+    // Alveo shells install under `platforms/`. Vitis ships its own base
     // platforms (VCK190, VEK280, ...) under `base_platforms/`.
-    for root in platform_roots() {
+    let roots = [
+        Some("/opt/xilinx".to_owned()),
+        std::env::var("XILINX_VITIS").ok(),
+        std::env::var("XILINX_SDX").ok(),
+    ];
+    for root in roots.into_iter().flatten() {
         for dir in ["platforms", "base_platforms"] {
-            let candidate = root.join(dir).join(&normalized);
+            let candidate = Utf8Path::new(&root).join(dir).join(&normalized);
             if candidate.is_dir() {
                 return Some(candidate);
             }
         }
     }
     None
-}
-
-fn platform_roots() -> Vec<Utf8PathBuf> {
-    let mut out = vec![Utf8PathBuf::from("/opt/xilinx")];
-    if let Ok(p) = std::env::var("XILINX_VITIS") {
-        out.push(Utf8PathBuf::from(p));
-    }
-    if let Ok(p) = std::env::var("XILINX_SDX") {
-        out.push(Utf8PathBuf::from(p));
-    }
-    out
 }
 
 #[cfg(test)]
