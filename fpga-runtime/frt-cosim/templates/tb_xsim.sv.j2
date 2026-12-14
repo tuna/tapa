@@ -86,28 +86,24 @@ bit control_finished = 1'b0;
 {% endfor -%}
 byte unsigned axi_{{ arg.ident }}_bytes[0:{{ arg.data_width_bytes() - 1 }}];
 
-// Multi-outstanding read support: AR requests are queued so the DUT can
-// pipeline multiple burst reads (required by AXI crossbar designs).
+// One queued request per accepted address. The head points to the
+// current beat. RLAST follows the remaining length, WLAST comes from the DUT.
 typedef struct {
   logic [63:0] addr;
   logic [7:0]  len;
-  logic [{{ id_width - 1 }}:0]  id;
-  logic [2:0] size;
-} axi_{{ arg.ident }}_rd_req_t;
-axi_{{ arg.ident }}_rd_req_t axi_{{ arg.ident }}_rd_q[$];
-reg [7:0] axi_{{ arg.ident }}_rd_beat = 0;
-bit axi_{{ arg.ident }}_rd_active = 0;
-
-// Multi-outstanding write support: AW requests are queued; W data is matched
-// with the head entry.  Completed writes are queued for B responses.
-typedef struct {
-  logic [63:0] addr;
-  logic [{{ id_width - 1 }}:0]  id;
-  logic [2:0] size;
-} axi_{{ arg.ident }}_wr_req_t;
-axi_{{ arg.ident }}_wr_req_t axi_{{ arg.ident }}_wr_q[$];
+  logic [{{ id_width - 1 }}:0] id;
+  int unsigned bytes;
+} axi_{{ arg.ident }}_req_t;
+axi_{{ arg.ident }}_req_t axi_{{ arg.ident }}_rd_q[$], axi_{{ arg.ident }}_wr_q[$];
 logic [{{ id_width - 1 }}:0] axi_{{ arg.ident }}_b_q[$];
-reg [7:0] axi_{{ arg.ident }}_wr_beat = 0;
+
+function automatic int unsigned axi_{{ arg.ident }}_lane(input axi_{{ arg.ident }}_req_t req);
+  int unsigned lane;
+  lane = int'(req.addr % {{ arg.data_width_bytes() }});
+  if (req.bytes > {{ arg.data_width_bytes() }} - lane)
+    $fatal(1, "Unsupported AXI transfer on {{ arg.name }}: %0d bytes at address %0d exceeds the {{ arg.data_width_bytes() }}-byte data bus", req.bytes, req.addr);
+  return lane;
+endfunction
 {% endfor %}
 
 {% for arg in args.inputs %}
@@ -262,79 +258,47 @@ end
 
 always @(posedge ap_clk) begin
 {% for bus in buses %}{% let arg = bus.port %}{% let memory = bus.sv_memory() %}
-  // ---- AR channel: accept into queue (up to 16 outstanding) ----
-  m_axi_{{ arg.ident }}_ARREADY <= (axi_{{ arg.ident }}_rd_q.size() < 16) && !(m_axi_{{ arg.ident }}_ARVALID && m_axi_{{ arg.ident }}_ARREADY);
-  if (m_axi_{{ arg.ident }}_ARVALID && m_axi_{{ arg.ident }}_ARREADY) begin : ar_{{ arg.ident }}_blk
-    automatic axi_{{ arg.ident }}_rd_req_t req;
-    req.addr = m_axi_{{ arg.ident }}_ARADDR;
-    req.len = m_axi_{{ arg.ident }}_ARLEN;
-    req.id = m_axi_{{ arg.ident }}_ARID;
-    req.size = m_axi_{{ arg.ident }}_ARSIZE;
-    axi_{{ arg.ident }}_rd_q.push_back(req);
+{% for (channel, queue) in [("AR", "rd"), ("AW", "wr")] %}
+{% let pin %}m_axi_{{ arg.ident }}_{{ channel }}{% endlet %}
+{% let pending %}axi_{{ arg.ident }}_{{ queue }}_q{% endlet %}
+  {{ pin }}READY <= ({{ pending }}.size() < {{ tapa_protocol::M_AXI_MAX_OUTSTANDING }}) && !({{ pin }}VALID && {{ pin }}READY);
+  if ({{ pin }}VALID && {{ pin }}READY) begin : {{ queue }}_addr_{{ arg.ident }}
+    automatic axi_{{ arg.ident }}_req_t req;
+    req.addr = {{ pin }}ADDR;
+    req.len = {{ pin }}LEN;
+    req.id = {{ pin }}ID;
+    req.bytes = 1 << {{ pin }}SIZE;
+    {{ pending }}.push_back(req);
   end
+{% endfor %}
 
-  // ---- R channel: serve data from queue head ----
-  // Retain the offered beat while stalled, including across concurrent writes.
-  if ((axi_{{ arg.ident }}_rd_q.size() > 0 || axi_{{ arg.ident }}_rd_active) &&
-      (!m_axi_{{ arg.ident }}_RVALID || m_axi_{{ arg.ident }}_RREADY)) begin : rd_{{ arg.ident }}_blk
-    automatic axi_{{ arg.ident }}_rd_req_t req;
-    automatic bit rd_done = 1'b0;
-    automatic longint unsigned addr;
-    automatic int unsigned lane;
-    automatic int unsigned transfer_bytes;
-    // Activate the head request if not already serving one.
-    if (!axi_{{ arg.ident }}_rd_active && axi_{{ arg.ident }}_rd_q.size() > 0) begin
-      axi_{{ arg.ident }}_rd_active = 1'b1;
-      axi_{{ arg.ident }}_rd_beat = 0;
-    end
-    req = axi_{{ arg.ident }}_rd_q[0];
-    // On R-channel handshake, advance beat (blocking) so the DPI read below
-    // immediately fetches the next beat's data.
-    if (m_axi_{{ arg.ident }}_RVALID && m_axi_{{ arg.ident }}_RREADY) begin
-      if (axi_{{ arg.ident }}_rd_beat >= req.len) begin
-        void'(axi_{{ arg.ident }}_rd_q.pop_front());
-        axi_{{ arg.ident }}_rd_active = 1'b0;
-        axi_{{ arg.ident }}_rd_beat = 0;
-        rd_done = 1'b1;
-        // Immediately start the next queued burst if available.
-        if (axi_{{ arg.ident }}_rd_q.size() > 0) begin
-          axi_{{ arg.ident }}_rd_active = 1'b1;
-          req = axi_{{ arg.ident }}_rd_q[0];
-        end
-      end else begin
-        axi_{{ arg.ident }}_rd_beat = axi_{{ arg.ident }}_rd_beat + 1'b1;
+  // Hold an offered beat through stalls. Keep one idle cycle between bursts.
+  if (m_axi_{{ arg.ident }}_RVALID && m_axi_{{ arg.ident }}_RREADY && m_axi_{{ arg.ident }}_RLAST) begin
+    void'(axi_{{ arg.ident }}_rd_q.pop_front());
+    m_axi_{{ arg.ident }}_RVALID <= 1'b0;
+  end else if (!m_axi_{{ arg.ident }}_RVALID || m_axi_{{ arg.ident }}_RREADY) begin
+    m_axi_{{ arg.ident }}_RVALID <= axi_{{ arg.ident }}_rd_q.size() > 0;
+    if (axi_{{ arg.ident }}_rd_q.size() > 0) begin : rd_{{ arg.ident }}_blk
+      automatic axi_{{ arg.ident }}_req_t req;
+      automatic longint unsigned addr;
+      automatic int unsigned lane;
+      req = axi_{{ arg.ident }}_rd_q[0];
+      if (m_axi_{{ arg.ident }}_RVALID) begin
+        req.addr = req.addr + 64'(req.bytes);
+        req.len = req.len - 1'b1;
+        axi_{{ arg.ident }}_rd_q[0] = req;
       end
-    end
-    if (axi_{{ arg.ident }}_rd_active && !rd_done) begin
-      addr = req.addr + axi_{{ arg.ident }}_rd_beat * (64'd1 << req.size);
-      lane = int'(addr % {{ arg.data_width_bytes() }});
-      transfer_bytes = 1 << req.size;
-      if (transfer_bytes > {{ arg.data_width_bytes() }} - lane)
-        $fatal(1, "Unsupported AXI transfer on {{ arg.name }}: %0d bytes at address %0d exceeds the {{ arg.data_width_bytes() }}-byte data bus", transfer_bytes, addr);
-      tapa_axi_read({{ memory }}, addr, transfer_bytes, axi_{{ arg.ident }}_bytes);
+      addr = req.addr;
+      lane = axi_{{ arg.ident }}_lane(req);
+      tapa_axi_read({{ memory }}, addr, req.bytes, axi_{{ arg.ident }}_bytes);
       m_axi_{{ arg.ident }}_RDATA <= '0;
-      for (i = 0; i < transfer_bytes; i = i + 1) begin
+      for (i = 0; i < req.bytes; i = i + 1) begin
         m_axi_{{ arg.ident }}_RDATA[(lane+i)*8 +: 8] <= axi_{{ arg.ident }}_bytes[i];
       end
-      m_axi_{{ arg.ident }}_RVALID <= 1'b1;
-      m_axi_{{ arg.ident }}_RLAST <= (axi_{{ arg.ident }}_rd_beat == req.len);
+      m_axi_{{ arg.ident }}_RLAST <= (req.len == 0);
       m_axi_{{ arg.ident }}_RID <= req.id;
       m_axi_{{ arg.ident }}_RRESP <= 2'b00;
-    end else begin
-      m_axi_{{ arg.ident }}_RVALID <= 1'b0;
     end
-  end else if (!m_axi_{{ arg.ident }}_RVALID || m_axi_{{ arg.ident }}_RREADY) begin
-    m_axi_{{ arg.ident }}_RVALID <= 1'b0;
-  end
-
-  // ---- AW channel: accept into queue (up to 16 outstanding) ----
-  m_axi_{{ arg.ident }}_AWREADY <= (axi_{{ arg.ident }}_wr_q.size() < 16) && !(m_axi_{{ arg.ident }}_AWVALID && m_axi_{{ arg.ident }}_AWREADY);
-  if (m_axi_{{ arg.ident }}_AWVALID && m_axi_{{ arg.ident }}_AWREADY) begin : aw_{{ arg.ident }}_blk
-    automatic axi_{{ arg.ident }}_wr_req_t req;
-    req.addr = m_axi_{{ arg.ident }}_AWADDR;
-    req.id = m_axi_{{ arg.ident }}_AWID;
-    req.size = m_axi_{{ arg.ident }}_AWSIZE;
-    axi_{{ arg.ident }}_wr_q.push_back(req);
   end
 
   // ---- W channel: match data with head AW entry ----
@@ -342,24 +306,23 @@ always @(posedge ap_clk) begin
   if (m_axi_{{ arg.ident }}_WVALID && m_axi_{{ arg.ident }}_WREADY && axi_{{ arg.ident }}_wr_q.size() > 0) begin : wr_{{ arg.ident }}_blk
     automatic longint unsigned addr;
     automatic int unsigned lane;
-    automatic int unsigned transfer_bytes;
-    addr = axi_{{ arg.ident }}_wr_q[0].addr + axi_{{ arg.ident }}_wr_beat * (64'd1 << axi_{{ arg.ident }}_wr_q[0].size);
-    lane = int'(addr % {{ arg.data_width_bytes() }});
-    transfer_bytes = 1 << axi_{{ arg.ident }}_wr_q[0].size;
-    if (transfer_bytes > {{ arg.data_width_bytes() }} - lane)
-      $fatal(1, "Unsupported AXI transfer on {{ arg.name }}: %0d bytes at address %0d exceeds the {{ arg.data_width_bytes() }}-byte data bus", transfer_bytes, addr);
+    automatic axi_{{ arg.ident }}_req_t req;
+    req = axi_{{ arg.ident }}_wr_q[0];
+    addr = req.addr;
+    lane = axi_{{ arg.ident }}_lane(req);
     // Read-modify-write only the requested bytes, preserving inactive strobes.
-    tapa_axi_read({{ memory }}, addr, transfer_bytes, axi_{{ arg.ident }}_bytes);
-    for (i = 0; i < transfer_bytes; i = i + 1) begin
+    tapa_axi_read({{ memory }}, addr, req.bytes, axi_{{ arg.ident }}_bytes);
+    for (i = 0; i < req.bytes; i = i + 1) begin
       if (m_axi_{{ arg.ident }}_WSTRB[lane+i])
         axi_{{ arg.ident }}_bytes[i] = m_axi_{{ arg.ident }}_WDATA[(lane+i)*8 +: 8];
     end
-    tapa_axi_write({{ memory }}, addr, transfer_bytes, axi_{{ arg.ident }}_bytes);
-    axi_{{ arg.ident }}_wr_beat <= axi_{{ arg.ident }}_wr_beat + 1'b1;
+    tapa_axi_write({{ memory }}, addr, req.bytes, axi_{{ arg.ident }}_bytes);
     if (m_axi_{{ arg.ident }}_WLAST) begin
-      axi_{{ arg.ident }}_b_q.push_back(axi_{{ arg.ident }}_wr_q[0].id);
+      axi_{{ arg.ident }}_b_q.push_back(req.id);
       void'(axi_{{ arg.ident }}_wr_q.pop_front());
-      axi_{{ arg.ident }}_wr_beat <= 0;
+    end else begin
+      req.addr = req.addr + 64'(req.bytes);
+      axi_{{ arg.ident }}_wr_q[0] = req;
     end
   end
 
@@ -368,12 +331,10 @@ always @(posedge ap_clk) begin
   if (m_axi_{{ arg.ident }}_BVALID && m_axi_{{ arg.ident }}_BREADY) begin
     void'(axi_{{ arg.ident }}_b_q.pop_front());
   end
+  m_axi_{{ arg.ident }}_BVALID <= axi_{{ arg.ident }}_b_q.size() > 0;
   if (axi_{{ arg.ident }}_b_q.size() > 0) begin
-    m_axi_{{ arg.ident }}_BVALID <= 1'b1;
     m_axi_{{ arg.ident }}_BID <= axi_{{ arg.ident }}_b_q[0];
     m_axi_{{ arg.ident }}_BRESP <= 2'b00;
-  end else begin
-    m_axi_{{ arg.ident }}_BVALID <= 1'b0;
   end
 {% endfor %}
 

@@ -72,7 +72,7 @@ class MemRegion {
 
 static V{{ top_name }}* dut;
 
-static constexpr int kMaxOutstanding = 16;
+static constexpr size_t kMaxOutstanding = {{ tapa_protocol::M_AXI_MAX_OUTSTANDING }};
 
 static size_t axi_lane(const char* port, uint64_t addr, size_t beat_bytes,
                        size_t bus_bytes) {
@@ -87,27 +87,18 @@ static size_t axi_lane(const char* port, uint64_t addr, size_t beat_bytes,
 }
 
 template <typename Id>
-struct AxiReadReq {
-  uint64_t addr;
-  uint8_t len;
-  Id id;
-  uint8_t beat;
-  uint8_t size;
-};
-
-template <typename Id>
-struct AxiWriteReq {
+struct AxiRequest {
   uint64_t addr;
   Id id;
-  uint8_t beat;
-  uint8_t size;
+  uint32_t bytes;
+  uint8_t len = 0;  // Remaining read beats minus one. Writes follow WLAST.
 };
 
 {% for bus in buses %}{% let arg = bus.port %}
 {% for region in bus.regions %}static MemRegion mem_{{ region.ident }}(0x{{ "{:016x}"|format(region.base_addr) }}ULL);
-{% endfor %}static std::deque<AxiReadReq<std::remove_reference_t<decltype(dut->{{ backend.signal(arg.axi, "_ARID") }})>>> rd_q_{{ arg.ident }};
+{% endfor %}static std::deque<AxiRequest<std::remove_reference_t<decltype(dut->{{ backend.signal(arg.axi, "_ARID") }})>>> rd_q_{{ arg.ident }};
 static bool rd_have_data_{{ arg.ident }} = false;
-static std::deque<AxiWriteReq<std::remove_reference_t<decltype(dut->{{ backend.signal(arg.axi, "_AWID") }})>>> wr_q_{{ arg.ident }};
+static std::deque<AxiRequest<std::remove_reference_t<decltype(dut->{{ backend.signal(arg.axi, "_AWID") }})>>> wr_q_{{ arg.ident }};
 static std::deque<std::remove_reference_t<decltype(dut->{{ backend.signal(arg.axi, "_AWID") }})>> b_q_{{ arg.ident }};
 {% endfor %}
 
@@ -133,28 +124,32 @@ static void tick() {
 {% endif %}
 {% for bus in buses %}{% let arg = bus.port %}
     if (dut->{{ backend.signal(arg.axi, "_ARVALID") }} && dut->{{ backend.signal(arg.axi, "_ARREADY") }}) {
-      rd_q_{{ arg.ident }}.push_back({dut->{{ backend.signal(arg.axi, "_ARADDR") }}, (uint8_t)dut->{{ backend.signal(arg.axi, "_ARLEN") }},
-                                      dut->{{ backend.signal(arg.axi, "_ARID") }}, 0, (uint8_t)dut->{{ backend.signal(arg.axi, "_ARSIZE") }}});
+      rd_q_{{ arg.ident }}.push_back({dut->{{ backend.signal(arg.axi, "_ARADDR") }}, dut->{{ backend.signal(arg.axi, "_ARID") }},
+                                      1u << dut->{{ backend.signal(arg.axi, "_ARSIZE") }},
+                                      (uint8_t)dut->{{ backend.signal(arg.axi, "_ARLEN") }}});
     }
     if (dut->{{ backend.signal(arg.axi, "_RVALID") }} && dut->{{ backend.signal(arg.axi, "_RREADY") }}) {
       auto& r = rd_q_{{ arg.ident }}.front();
-      if (r.beat >= r.len) rd_q_{{ arg.ident }}.pop_front();
-      else r.beat++;
+      if (r.len == 0) {
+        rd_q_{{ arg.ident }}.pop_front();
+      } else {
+        r.addr += r.bytes;
+        --r.len;
+      }
       rd_have_data_{{ arg.ident }} = false;
     }
     if (dut->{{ backend.signal(arg.axi, "_AWVALID") }} && dut->{{ backend.signal(arg.axi, "_AWREADY") }}) {
-      wr_q_{{ arg.ident }}.push_back({dut->{{ backend.signal(arg.axi, "_AWADDR") }}, dut->{{ backend.signal(arg.axi, "_AWID") }}, 0,
-                                      (uint8_t)dut->{{ backend.signal(arg.axi, "_AWSIZE") }}});
+      wr_q_{{ arg.ident }}.push_back({dut->{{ backend.signal(arg.axi, "_AWADDR") }}, dut->{{ backend.signal(arg.axi, "_AWID") }},
+                                      1u << dut->{{ backend.signal(arg.axi, "_AWSIZE") }}});
     }
     if (dut->{{ backend.signal(arg.axi, "_WVALID") }} && dut->{{ backend.signal(arg.axi, "_WREADY") }} && !wr_q_{{ arg.ident }}.empty()) {
       auto& w = wr_q_{{ arg.ident }}.front();
-      const size_t beat_bytes = size_t{1} << w.size;
-      const uint64_t addr = w.addr + (uint64_t)w.beat * beat_bytes;
-      const size_t lane = axi_lane("{{ arg.name }}", addr, beat_bytes,
+      const uint64_t addr = w.addr;
+      const size_t lane = axi_lane("{{ arg.name }}", addr, w.bytes,
                                    {{ arg.data_width_bytes() }});
       {{ bus.cpp_memory() }}.write(addr, &dut->{{ backend.signal(arg.axi, "_WDATA") }},
-                                &dut->{{ backend.signal(arg.axi, "_WSTRB") }}, beat_bytes, lane);
-      w.beat++;
+                                &dut->{{ backend.signal(arg.axi, "_WSTRB") }}, w.bytes, lane);
+      w.addr += w.bytes;
       if (dut->{{ backend.signal(arg.axi, "_WLAST") }}) {
         b_q_{{ arg.ident }}.push_back(w.id);
         wr_q_{{ arg.ident }}.pop_front();
@@ -191,40 +186,33 @@ static void tick() {
 static void service_all_axi() {
 {% for bus in buses %}{% let arg = bus.port %}
   // ---- AR channel: advertise available queue capacity ----
-  dut->{{ backend.signal(arg.axi, "_ARREADY") }} = (int(rd_q_{{ arg.ident }}.size()) < kMaxOutstanding) ? 1 : 0;
+  dut->{{ backend.signal(arg.axi, "_ARREADY") }} = rd_q_{{ arg.ident }}.size() < kMaxOutstanding;
   // ---- R channel: serve head of read queue ----
-  if (!rd_q_{{ arg.ident }}.empty()) {
-    auto& r = rd_q_{{ arg.ident }}.front();
-    dut->{{ backend.signal(arg.axi, "_RVALID") }} = 1;
-    // Capture each beat once so a concurrent write cannot change stalled data.
-    if (!rd_have_data_{{ arg.ident }}) {
-      const size_t beat_bytes = size_t{1} << r.size;
-      const uint64_t addr = r.addr + (uint64_t)r.beat * beat_bytes;
-      const size_t lane = axi_lane("{{ arg.name }}", addr, beat_bytes,
-                                   {{ arg.data_width_bytes() }});
-      std::memset(&dut->{{ backend.signal(arg.axi, "_RDATA") }}, 0, sizeof(dut->{{ backend.signal(arg.axi, "_RDATA") }}));
-      {{ bus.cpp_memory() }}.read(addr,
-                               reinterpret_cast<uint8_t*>(&dut->{{ backend.signal(arg.axi, "_RDATA") }}) + lane,
-                               beat_bytes);
-      dut->{{ backend.signal(arg.axi, "_RLAST") }} = (r.beat == r.len) ? 1 : 0;
-      dut->{{ backend.signal(arg.axi, "_RID") }} = r.id;
-      dut->{{ backend.signal(arg.axi, "_RRESP") }} = 0;
-      rd_have_data_{{ arg.ident }} = true;
-    }
-  } else {
-    dut->{{ backend.signal(arg.axi, "_RVALID") }} = 0;
+  dut->{{ backend.signal(arg.axi, "_RVALID") }} = !rd_q_{{ arg.ident }}.empty();
+  // Capture each beat once so a concurrent write cannot change stalled data.
+  if (!rd_q_{{ arg.ident }}.empty() && !rd_have_data_{{ arg.ident }}) {
+    const auto& r = rd_q_{{ arg.ident }}.front();
+    const uint64_t addr = r.addr;
+    const size_t lane = axi_lane("{{ arg.name }}", addr, r.bytes,
+                                 {{ arg.data_width_bytes() }});
+    std::memset(&dut->{{ backend.signal(arg.axi, "_RDATA") }}, 0, sizeof(dut->{{ backend.signal(arg.axi, "_RDATA") }}));
+    {{ bus.cpp_memory() }}.read(addr,
+                             reinterpret_cast<uint8_t*>(&dut->{{ backend.signal(arg.axi, "_RDATA") }}) + lane,
+                             r.bytes);
+    dut->{{ backend.signal(arg.axi, "_RLAST") }} = r.len == 0;
+    dut->{{ backend.signal(arg.axi, "_RID") }} = r.id;
+    dut->{{ backend.signal(arg.axi, "_RRESP") }} = 0;
+    rd_have_data_{{ arg.ident }} = true;
   }
   // ---- AW channel: advertise available queue capacity ----
-  dut->{{ backend.signal(arg.axi, "_AWREADY") }} = (int(wr_q_{{ arg.ident }}.size()) < kMaxOutstanding) ? 1 : 0;
+  dut->{{ backend.signal(arg.axi, "_AWREADY") }} = wr_q_{{ arg.ident }}.size() < kMaxOutstanding;
   // ---- W channel: accept data only after an address is queued ----
-  dut->{{ backend.signal(arg.axi, "_WREADY") }} = !wr_q_{{ arg.ident }}.empty() ? 1 : 0;
+  dut->{{ backend.signal(arg.axi, "_WREADY") }} = !wr_q_{{ arg.ident }}.empty();
   // ---- B channel: respond from completed-write queue ----
+  dut->{{ backend.signal(arg.axi, "_BVALID") }} = !b_q_{{ arg.ident }}.empty();
   if (!b_q_{{ arg.ident }}.empty()) {
-    dut->{{ backend.signal(arg.axi, "_BVALID") }} = 1;
     dut->{{ backend.signal(arg.axi, "_BID") }} = b_q_{{ arg.ident }}.front();
     dut->{{ backend.signal(arg.axi, "_BRESP") }} = 0;
-  } else {
-    dut->{{ backend.signal(arg.axi, "_BVALID") }} = 0;
   }
 {% endfor %}
 }

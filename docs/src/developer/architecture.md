@@ -236,6 +236,9 @@ use one set of AXI handshakes and route each beat by address. Each
 argument keeps its control register and bounded host segment. The host
 assigns disjoint ranges after binding the segments.
 A resumed configuration must already have disjoint ranges on each bus.
+Each read or write address queue uses the crossbar limit from
+`tapa-protocol`. A request advances its beat address on a data handshake.
+A stalled read holds its offered data even across concurrent writes.
 
 Both runtimes check scalar and memory bindings against the argument kind
 before changing device state. When opening an XO, fast cosimulation
