@@ -525,13 +525,36 @@ TEST(StreamCompletionTest, LastBeatPublishedAtCompletionIsForwarded) {
   EXPECT_FALSE(elem.eot);
 }
 
+TEST(StreamCompletionTest, HybridOutputCountsAndPadsTheLastFrame) {
+  struct Word {
+    uint32_t bits = 42;
+  };
+  auto src = std::make_shared<internal::frt_queue<Word>>(5, "producer");
+  auto counts = std::make_shared<internal::frt_queue<uint32_t>>(1, "frames");
+  for (uint32_t i = 1; i <= 5; ++i) src->push({{i}, false});
+  src->mark_peer_done();
+  std::function<void()> forward;
+  auto data = std::static_pointer_cast<internal::base_queue<Word>>(
+      src->forward(forward, {4, counts}));
+  forward();
+  ASSERT_FALSE(counts->empty());
+  EXPECT_EQ(counts->pop().val, 2);
+  for (uint32_t i = 1; i <= 8; ++i) {
+    ASSERT_FALSE(data->empty());
+    const auto elem = data->pop();
+    EXPECT_EQ(elem.val.bits, i <= 5 ? i : 0);
+    EXPECT_FALSE(elem.eot);
+  }
+  EXPECT_TRUE(data->empty());
+}
+
 TEST(StreamCompletionDeathTest, HybridForwarderMarksDestinationDone) {
   EXPECT_DEATH(
       {
         tapa::stream<int> stream("hybrid_done");
         auto use = internal::stream_access::use(stream, /*task_reads=*/true);
         std::function<void()> forward;
-        use.queue->forward(use.task_reads, forward, {})->mark_peer_done();
+        use.queue->forward(forward)->mark_peer_done();
         forward();
         (void)stream.read();
       },

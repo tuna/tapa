@@ -500,40 +500,29 @@ bool hybrid_run(frt::Instance& instance, int bound_args,
     CHECK_NE(bound->task_reads, port.kernel_reads)
         << "software and kernel disagree on the direction of stream '" << name
         << "'; rebuild the kernel from this source";
-    if (port.kernel_reads && port.ring) {
-      // The frames software releases on an AI Engine top's output ring,
-      // counted, then their count once the writer returns, which the AI
-      // Engine kernel sends on its own (see `HostStream::ring`).
-      const auto ring = port.ring->arg;
-      const auto count = count_ports.find(ring);
-      CHECK(count != count_ports.end()) << "the ring of the kernel's argument "
-                                        << ring << " has no frame-count stream";
-      auto counts = std::make_shared<frt_queue<uint32_t>>(
-          2, count->second->name + ".count");
-      instance.SetStreamArg(count->second->index, counts);
-      invokes[producer].on_return.push_back(
-          [queue = bound->queue] { queue->mark_peer_done(); });
-      forwards.emplace_back();
-      instance.SetStreamArg(
-          port.index,
-          bound->queue->forward(
-              bound->task_reads, forwards.back(),
-              [counts, frame = port.ring->frame](uint64_t moved) {
-                counts->push({static_cast<uint32_t>(moved / frame), false});
-              }));
-      continue;
-    }
-    if (port.kernel_reads) {
+    if (port.kernel_reads && !port.ring) {
       instance.SetStreamArg(port.index, bound->queue);
       if (aie_device)
         invokes[producer].on_return.push_back(
             [queue = bound->queue] { queue->close(); });
-    } else {
-      forwards.emplace_back();
-      instance.SetStreamArg(
-          port.index,
-          bound->queue->forward(bound->task_reads, forwards.back(), {}));
+      continue;
     }
+    output_ring ring{};
+    if (port.kernel_reads) {
+      const auto arg = port.ring->arg;
+      const auto count = count_ports.find(arg);
+      CHECK(count != count_ports.end()) << "the ring of the kernel's argument "
+                                        << arg << " has no frame-count stream";
+      ring.frame = port.ring->frame;
+      ring.counts = std::make_shared<frt_queue<uint32_t>>(
+          2, count->second->name + ".count");
+      instance.SetStreamArg(count->second->index, ring.counts);
+      invokes[producer].on_return.push_back(
+          [queue = bound->queue] { queue->mark_peer_done(); });
+    }
+    instance.SetStreamArg(
+        port.index,
+        bound->queue->forward(forwards.emplace_back(), std::move(ring)));
   }
 
   CHECK(bindings.empty()) << "missing kernel stream '"

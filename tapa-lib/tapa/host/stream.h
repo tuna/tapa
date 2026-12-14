@@ -58,6 +58,16 @@ struct accessor;
 
 struct stream_access;
 
+template <typename T>
+class frt_queue;
+
+// The PL kernel of an AI Engine top needs both a whole number of frames
+// on the data PLIO and that number on the count PLIO.
+struct output_ring {
+  uint32_t frame;
+  std::shared_ptr<frt_queue<uint32_t>> counts;
+};
+
 class type_erased_queue {
  public:
   virtual ~type_erased_queue() = default;
@@ -89,8 +99,7 @@ class type_erased_queue {
 
   // Only the compiler's chosen crossings need a bridge or a replay copy.
   using Queue = std::shared_ptr<type_erased_queue>;
-  virtual Queue forward(bool reads, std::function<void()>& run,
-                        std::function<void(uint64_t)> moved) = 0;
+  virtual Queue forward(std::function<void()>& run, output_ring ring = {}) = 0;
   virtual void close() = 0;
   virtual Queue copy(bool reads) = 0;
 
@@ -150,8 +159,7 @@ class base_queue : public type_erased_queue,
   virtual elem_t<T> pop() = 0;
   virtual elem_t<T> front() const = 0;
 
-  Queue forward(bool reads, std::function<void()>& run,
-                std::function<void(uint64_t)> moved) final;
+  Queue forward(std::function<void()>& run, output_ring ring = {}) final;
   void close() override {
     this->wait_for_space();
     push({{}, true});
@@ -958,21 +966,27 @@ struct stream_access {
   }
 };
 
-// The kernel marks every output beat with TLAST, which software strips.
-// In the other direction a ring needs the final data element count.
 template <typename T>
-type_erased_queue::Queue base_queue<T>::forward(
-    bool reads, std::function<void()>& run,
-    std::function<void(uint64_t)> moved) {
+type_erased_queue::Queue base_queue<T>::forward(std::function<void()>& run,
+                                                output_ring ring) {
   auto beats = std::make_shared<frt_queue<T>>(64, this->get_name() + ".beats");
-  run = [queue = this->shared_from_this(), reads, beats,
-         moved = std::move(moved)] {
-    if (reads) {
+  run = [queue = this->shared_from_this(), beats, ring = std::move(ring)] {
+    if (!ring.counts) {
+      // The kernel marks every output beat with TLAST.
       stream_access::drain(*beats, *queue, /*strip_eot=*/true);
       queue->mark_peer_done();
-    } else {
-      moved(stream_access::drain(*queue, *beats, /*strip_eot=*/false));
+      return;
     }
+    // Match the AI Engine output port's final release. Zero the wire bits
+    // even when the element's default constructor supplies a nonzero value.
+    CHECK_NE(ring.frame, 0);
+    auto moved = stream_access::drain(*queue, *beats, /*strip_eot=*/false);
+    for (; moved % ring.frame != 0; ++moved) {
+      beats->wait_for_space();
+      using Codec = frt::StreamCodec<elem_t<T>>;
+      beats->push(Codec::Decode(std::array<char, Codec::kBytes>{}));
+    }
+    ring.counts->push({static_cast<uint32_t>(moved / ring.frame), false});
   };
   return beats;
 }

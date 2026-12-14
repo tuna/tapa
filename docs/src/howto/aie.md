@@ -527,8 +527,9 @@ the host binds directly needs no plan.
 The PL kernel of a top with no PL task on a VCK5000 ([On a
 VCK5000](#on-a-vck5000)) runs the same way: the host's streams feed its
 rings, and the top's tasks run in software on streams of their own, bound
-to the kernel's PLIOs; each output's frame count goes to the kernel when
-the task writing it returns. Elsewhere such a top has no PL half, and
+to the kernel's PLIOs. When an output task returns, the host zero-pads
+any final partial frame and sends the resulting frame count to the kernel.
+Elsewhere such a top has no PL half, and
 `tapa synth` rejects `--skip-aie` for it.
 
 ## Building and linking
