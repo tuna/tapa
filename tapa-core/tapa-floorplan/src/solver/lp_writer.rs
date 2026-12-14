@@ -8,6 +8,14 @@
 use std::fmt::Write as _;
 
 use crate::solver::model::{Comparison, LinExpr, LpModel, VarKind};
+use crate::solver::SolverError;
+
+impl LpModel {
+    /// CBC and model recording must report the same rendering errors.
+    pub(super) fn solver_input(&self) -> Result<String, SolverError> {
+        write_cplex_lp(self).map_err(|error| SolverError::InvalidModel(error.to_string()))
+    }
+}
 
 /// Why a model could not be rendered as CPLEX-LP text.
 #[derive(Debug, thiserror::Error)]
@@ -253,6 +261,14 @@ End
             matches!(err, LpWriteError::UnsatisfiableConstant { .. }),
             "got {err}"
         );
+
+        let recorder =
+            crate::solver::fingerprint::RecordingSolver::new(crate::solver::CbcSolver::new());
+        assert!(matches!(
+            crate::solver::Solver::solve(&recorder, &model, &crate::solver::SolveOpts::default()),
+            Err(SolverError::InvalidModel(_))
+        ));
+        assert!(recorder.into_records().is_empty());
 
         let mut model = LpModel::new();
         model.add_constraint("bad_eq", LinExpr::default(), Comparison::Eq, 0.5);

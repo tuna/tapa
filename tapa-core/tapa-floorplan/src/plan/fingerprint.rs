@@ -35,8 +35,8 @@ pub fn fingerprint_plan_models_json(
     PreparedPlan::new(state, *options, inputs)?.solve(&placement, &finish)?;
     let mut models = Vec::new();
     for (phase, records) in [
-        ("partition", placement.records()),
-        ("routing", finish.records()),
+        ("partition", placement.into_records()),
+        ("routing", finish.into_records()),
     ] {
         models.extend(records.iter().map(|record| record_json(phase, record)));
     }

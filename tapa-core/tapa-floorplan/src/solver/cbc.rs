@@ -10,7 +10,6 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::process::Command;
 
-use crate::solver::lp_writer::write_cplex_lp;
 use crate::solver::model::{LpModel, LpVar};
 use crate::solver::solve::{
     scaled_tolerance, LpSolution, LpStatus, SolveOpts, Solver, SolverError,
@@ -55,9 +54,7 @@ impl Solver for CbcSolver {
         let dir = tempfile::tempdir().map_err(|source| self.spawn_err(source))?;
         let lp_path = dir.path().join("model.lp");
         let sol_path = dir.path().join("model.sol");
-        let lp_text =
-            write_cplex_lp(model).map_err(|error| SolverError::InvalidModel(error.to_string()))?;
-        std::fs::write(&lp_path, lp_text).map_err(|source| self.spawn_err(source))?;
+        std::fs::write(&lp_path, model.solver_input()?).map_err(|source| self.spawn_err(source))?;
 
         let output = self
             .command(&lp_path, &sol_path, opts)
