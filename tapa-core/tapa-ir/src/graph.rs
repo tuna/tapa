@@ -267,23 +267,23 @@ impl TaskGraph {
                 supported: SCHEMA_VERSION,
             });
         }
-        if !self.tasks.contains_key(&self.top) {
+        let Some(top) = self.tasks.get(&self.top) else {
             return Err(ParseError::Schema {
                 path: "top".to_string(),
                 message: format!("top task `{}` is not declared in `tasks`", self.top),
             });
-        }
+        };
         let ports = self.validate_declarations()?;
         self.try_summarize_hierarchy(
             self.tasks.keys().map(String::as_str),
             |name, task, frames| task.validate_bindings(name, &ports, frames),
         )?;
-        crate::port::checked_kernel_arg_count(&self.tasks[&self.top].ports, self.target).map_err(
-            |message| ParseError::Schema {
+        crate::port::checked_kernel_arg_count(&top.ports, self.target).map_err(|message| {
+            ParseError::Schema {
                 path: format!("tasks.{}.ports", self.top),
                 message,
-            },
-        )?;
+            }
+        })?;
         Ok(())
     }
 
@@ -538,6 +538,8 @@ impl TaskGraph {
         mut summarize: impl FnMut(&'g str, &'g Task, &BTreeMap<&'g str, T>) -> Result<T, E>,
     ) -> Result<BTreeMap<&'g str, T>, E> {
         let mut complete = BTreeMap::new();
+        let mut path = Vec::new();
+        let mut active = BTreeMap::new();
         for root in roots {
             if complete.contains_key(root) {
                 continue;
@@ -545,27 +547,26 @@ impl TaskGraph {
             let Some(task) = self.tasks.get(root) else {
                 continue;
             };
-            let mut path = vec![(root, edges(task))];
-            let mut active = BTreeMap::from([(root, 0)]);
-            while let Some((parent, children)) = path.last_mut() {
+            path.push((root, task, edges(task)));
+            active.insert(root, 0);
+            while let Some((parent, task, children)) = path.last_mut() {
                 let parent = *parent;
                 let Some(child) = children.next().map(String::as_str) else {
-                    let task = &self.tasks[parent];
                     complete.insert(parent, summarize(parent, task, &complete)?);
                     active.remove(parent);
                     path.pop();
                     continue;
                 };
+                if complete.contains_key(child) {
+                    continue;
+                }
                 // Invocation validation diagnoses missing definitions. The AI
                 // Engine projection can also query a graph before validation.
                 let Some(task) = self.tasks.get(child) else {
                     continue;
                 };
-                if complete.contains_key(child) {
-                    continue;
-                }
                 if let Some(start) = active.insert(child, path.len()) {
-                    let mut cycle: Vec<_> = path[start..].iter().map(|(name, _)| *name).collect();
+                    let mut cycle: Vec<_> = path[start..].iter().map(|(name, ..)| *name).collect();
                     cycle.push(child);
                     return Err(ParseError::Schema {
                         path: format!("tasks.{parent}.tasks.{child}"),
@@ -573,7 +574,7 @@ impl TaskGraph {
                     }
                     .into());
                 }
-                path.push((child, edges(task)));
+                path.push((child, task, edges(task)));
             }
         }
         Ok(complete)
