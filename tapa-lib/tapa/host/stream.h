@@ -81,6 +81,18 @@ class type_erased_queue {
 
   virtual const std::string& frt_path() const = 0;
 
+  // A nonblocking stream operation yields on a miss but returns the
+  // readiness sampled before yielding, even if the peer ran meanwhile.
+  bool poll_blocked(bool reads) const {
+    const bool blocked = reads ? empty() : full();
+    if (blocked) {
+      yield(get_name(), reads ? "empty" : "full");
+    } else {
+      note_poll_progress();
+    }
+    return blocked;
+  }
+
   // A blocked poll may have yielded during the peer's final transfer.
   // Recheck readiness after acquiring its completion.
   void check_read_wait() const {
@@ -452,15 +464,7 @@ template <typename T>
 class istream : virtual public internal::basic_stream<T> {
  public:
   /// Returns true if the stream is empty (non-blocking, non-destructive).
-  bool empty() const {
-    bool is_empty = this->get_queue().empty();
-    if (is_empty) {
-      internal::yield(this->get_name(), "empty");
-    } else {
-      internal::note_poll_progress();
-    }
-    return is_empty;
-  }
+  bool empty() const { return this->get_queue().poll_blocked(/*reads=*/true); }
 
   /// Sets @p is_eot and returns true if next token is available (non-blocking,
   /// non-destructive).
@@ -598,23 +602,13 @@ template <typename T>
 class ostream : virtual public internal::basic_stream<T> {
  public:
   /// Returns true if the stream is full (non-blocking, non-destructive).
-  bool full() const {
-    bool is_full = this->get_queue().full();
-    if (is_full) {
-      internal::yield(this->get_name(), "full");
-    } else {
-      internal::note_poll_progress();
-    }
-    return is_full;
-  }
+  bool full() const { return this->get_queue().poll_blocked(/*reads=*/false); }
 
   /// Non-blocking write; returns true on success.
   bool try_write(const T& value) {
-    if (!full()) {
-      this->get_queue().push({value, false});
-      return true;
-    }
-    return false;
+    if (full()) return false;
+    this->get_queue().push({value, false});
+    return true;
   }
 
   /// Blocking write of @p value.
@@ -640,11 +634,9 @@ class ostream : virtual public internal::basic_stream<T> {
 
   /// Non-blocking write of an EoT token; returns true on success.
   bool try_close() {
-    if (!full()) {
-      this->get_queue().push({{}, true});
-      return true;
-    }
-    return false;
+    if (full()) return false;
+    this->get_queue().push({{}, true});
+    return true;
   }
 
   /// Blocking write of an EoT token.
