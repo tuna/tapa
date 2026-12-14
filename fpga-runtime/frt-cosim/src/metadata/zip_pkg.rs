@@ -2,7 +2,7 @@ use super::{ArgKind, ArgSpec, KernelSpec, Mode, StreamDir, StreamProtocol};
 
 use crate::error::{CosimError, Result};
 use tapa_ir::port::{sanitize_array_name, ArgCategory, Port};
-use tapa_ir::{Target, TaskGraph};
+use tapa_ir::{Target, TaskGraph, TaskLevel};
 
 /// Project the packed task graph into the flat kernel argument list.
 ///
@@ -65,9 +65,16 @@ pub fn spec_from_task_graph(graph: &TaskGraph) -> Result<KernelSpec> {
         for (index, name) in names.enumerate() {
             let id = u32::try_from(args.len()).expect("checked argument span");
             let mut arg = ArgSpec::new(id, name, kind.clone());
-            arg.port = template
-                .as_deref()
-                .map(|base| tapa_protocol::template_stream_names(base, count, index).0);
+            // TAPA fixes an upper task's bus name and presents its address
+            // to HLS as a scalar. A leaf gives HLS the pointer itself.
+            arg.port = if top_task.level == TaskLevel::Upper && matches!(kind, ArgKind::Mmap { .. })
+            {
+                Some(arg.memory_port(&arg.name).into_owned())
+            } else {
+                template
+                    .as_deref()
+                    .map(|base| tapa_protocol::template_stream_names(base, count, index).0)
+            };
             args.push(arg);
         }
     }

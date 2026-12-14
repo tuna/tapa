@@ -61,7 +61,7 @@ pub struct ArgSpec {
     pub name: String,
     pub id: u32,
     pub kind: ArgKind,
-    /// Physical interface from kernel.xml or a custom RTL template.
+    /// Physical interface fixed by kernel.xml, an upper task or custom RTL.
     /// The logical name still identifies the host buffer or stream queue.
     pub port: Option<String>,
     /// C type from kernel.xml, used by XRT to pass a scalar by value.
@@ -83,9 +83,9 @@ impl ArgSpec {
         }
     }
 
-    pub(crate) fn memory_port(&self) -> Cow<'_, str> {
+    pub(crate) fn memory_port(&self, base: &str) -> Cow<'_, str> {
         self.port.as_deref().map_or_else(
-            || format!("{}{}", tapa_protocol::M_AXI_PREFIX, self.name).into(),
+            || format!("{}{}", tapa_protocol::M_AXI_PREFIX, base).into(),
             Into::into,
         )
     }

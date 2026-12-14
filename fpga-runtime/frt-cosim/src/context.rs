@@ -119,7 +119,7 @@ impl CosimContext {
             let base = self.base_addresses.get(&arg.name).copied();
             let segment = self.buffers.get(&arg.name);
             Some((
-                arg.memory_port(),
+                arg.memory_port(&arg.name),
                 (base, arg.name.as_str(), addr_width, segment),
             ))
         }));

@@ -113,8 +113,10 @@ disambiguate a memory offset with `_r` and a numeric suffix. HLS allocates
 names case-insensitively in signature order, repeating or numbering
 `_r` as needed. A leaf's direct memory claims two names in turn, one
 for its AXI master and one for its address. Both can collide with
-scalars or other memories. Floorplanning and wiring use the declared
-master while the graph keeps the logical port. The top's AXI-Lite slave
+scalars or other memories. An upper HLS task fixes the bus name and
+passes its address to HLS as a scalar. Floorplanning, wiring and
+cosimulation use the declared master. The graph and host buffer keep
+the logical port name. The top's AXI-Lite slave
 and each child can assign different aliases to the same argument. Resolve
 each against its own RTL declarations before connecting the task. The
 slave allocates names across scalars, addresses and ring counters in

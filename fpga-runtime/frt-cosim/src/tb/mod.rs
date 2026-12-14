@@ -224,16 +224,19 @@ impl Dut {
         Ok(bits)
     }
 
-    fn pins<'a>(&'a self, spec: &'a KernelSpec) -> (HlsPins<'a>, HashSet<(&'a str, bool)>) {
+    fn pins<'a>(
+        &'a self,
+        mode: &Mode,
+        controls: &'a [(&ArgSpec, Cow<'_, str>)],
+    ) -> (HlsPins<'a>, HashSet<(&'a str, bool)>) {
         use crate::metadata::{StreamDir, StreamProtocol};
-        if spec.mode == Mode::Vitis {
+        if *mode == Mode::Vitis {
             return Default::default();
         }
-        let streams: HashMap<_, _> = spec
-            .args
+        let streams: HashMap<_, _> = controls
             .iter()
             .enumerate()
-            .filter_map(|(order, arg)| {
+            .filter_map(|(order, (arg, _))| {
                 let ArgKind::Stream {
                     dir,
                     protocol: StreamProtocol::ApFifo,
@@ -246,11 +249,12 @@ impl Dut {
                 Some(((name, *dir == StreamDir::Out), order))
             })
             .collect();
-        let pins = HlsPins::new(
-            spec.args
-                .iter()
-                .filter(|arg| matches!(arg.kind, ArgKind::Scalar { .. }))
-                .map(|arg| arg.name.as_str()),
+        let pins = HlsPins::with_memories(
+            controls.iter().filter_map(|(arg, control)| match arg.kind {
+                ArgKind::Stream { .. } => None,
+                ArgKind::Mmap { .. } if arg.port.is_none() => Some((arg.name.as_str(), true)),
+                ArgKind::Mmap { .. } | ArgKind::Scalar { .. } => Some((control.as_ref(), false)),
+            }),
             self.ports
                 .iter()
                 .map(|(name, &(_, dir))| (name.as_str(), dir)),
@@ -272,6 +276,10 @@ impl Dut {
     }
 
     fn direct_offset(&self, name: &str, pins: &HlsPins<'_>) -> Result<String> {
+        if let Some(address) = pins.memory_offset(name) {
+            return Ok(address.to_owned());
+        }
+        let name = pins.memory(name);
         let [conventional, renamed] = match tapa_protocol::direct_offset_port(name, |pin| {
             !pins.is_scalar(pin) && self.ports.contains_key(pin)
         }) {
@@ -426,31 +434,40 @@ fn classify_args<'a>(
 ) -> Result<Arguments<'a>> {
     use crate::metadata::{StreamDir, StreamProtocol};
 
-    let (pins, primaries) = dut.pins(spec);
+    let controls: Vec<_> = spec.control_args().collect();
+    let (pins, primaries) = dut.pins(&spec.mode, &controls);
     let mut args = Arguments::default();
 
-    for (arg, control) in spec.control_args() {
+    for (arg, control) in &controls {
         match &arg.kind {
             ArgKind::Mmap {
                 data_width,
                 addr_width,
             } => {
-                let registers = required_registers(spec, arg, &control)?;
+                let registers = required_registers(spec, arg, control)?;
+                let memory = pins.memory(&arg.name);
                 let pin = match spec.mode {
+                    Mode::Vitis => String::new(),
+                    Mode::Hls if arg.port.is_some() => pins
+                        .scalar(control)
+                        .filter(|pin| dut.ports.contains_key(*pin))
+                        .or_else(|| pins.renamed_input(memory))
+                        .unwrap_or(control)
+                        .to_owned(),
                     Mode::Hls
-                        if !pins.is_scalar(&control)
+                        if memory == arg.name
+                            && !pins.is_scalar(control)
                             && dut.ports.contains_key(control.as_ref()) =>
                     {
-                        control.into_owned()
+                        control.to_string()
                     }
                     Mode::Hls => dut.direct_offset(&arg.name, &pins)?,
-                    Mode::Vitis => String::new(),
                 };
                 args.mmaps.push(MmapArg {
                     name: &arg.name,
                     ident: backend.ident(&arg.name),
                     offset_port: backend.port(&pin),
-                    axi: arg.memory_port(),
+                    axi: arg.memory_port(memory),
                     data_width: *data_width,
                     addr_width: *addr_width,
                     base_addr: base_addresses.get(&arg.name).copied().unwrap_or(0),
@@ -458,7 +475,7 @@ fn classify_args<'a>(
                 });
             }
             ArgKind::Scalar { width } => {
-                let registers = required_registers(spec, arg, &control)?;
+                let registers = required_registers(spec, arg, control)?;
                 args.scalars.push(ScalarArg {
                     port: backend.port(pins.scalar(&arg.name).unwrap_or(&arg.name)),
                     registers,
