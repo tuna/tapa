@@ -10,7 +10,6 @@
 
 #include "clang/AST/ASTContext.h"
 #include "clang/AST/ExprCXX.h"
-#include "llvm/ADT/STLFunctionalExtras.h"
 
 #include "program.h"
 
@@ -89,24 +88,10 @@ struct InvokeArguments {
   }
 };
 
-// Borrow the definition's facts for the duration of an invoke. Its
-// declaration in the caller can rename or omit every parameter name.
-struct InvokeTarget {
-  const TaskModel& task;
-  bool returning_pl_leaf;
-};
-using ResolveInvoke = llvm::function_ref<std::optional<InvokeTarget>(
-    const clang::FunctionDecl*, const InvokeArguments&)>;
-
 struct SourceFunction;
 // Only the first direct tapa::task statement describes hardware. Check
 // every definition, including those whose bodies become identical shells.
 void DiagnoseTaskBody(const SourceFunction& function);
-
-// Bind the owner's instances and check FIFO endpoints and detached calls.
-// Return false when replay disagrees with the indexed call structure.
-bool ParseTaskBody(const SourceFunction& function, TaskModel& task, bool is_top,
-                   ResolveInvoke resolve);
 
 }  // namespace tapa::cc
 

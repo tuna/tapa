@@ -241,6 +241,9 @@ class ProgramBuilder {
                  const VisibleFunctions& visible);
   bool FillOwnedTasks(const TranslationUnit& tu, Program& view,
                       FunctionNames& names, const VisibleFunctions& visible);
+  // Replay the owner's calls against the merged edges before binding lanes.
+  bool ParseTaskBody(const SourceFunction& source, MergedTask& task,
+                     FunctionNames& names);
   // Check the task and add one PL mover per memory direction in use.
   void FillAieTask(MergedTask& task, const clang::FunctionDecl* def,
                    Program& view);

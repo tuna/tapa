@@ -154,21 +154,11 @@ cc_library(
     ],
 )
 
-cc_library(
+# The invoke parser replays ProgramBuilder's private edges. Keep the
+# existing label for consumers of the argument types.
+alias(
     name = "invoke_parser",
-    srcs = ["invoke_parser.cpp"],
-    hdrs = ["invoke_parser.h"],
-    copts = TAPACC_COPTS,
-    includes = [".."],
-    deps = [
-        ":classify",
-        ":diag",
-        ":discover",
-        ":program",
-        ":type_args",
-        "//tapacc/codegen:conventions",
-        CLANG_TOOLING,
-    ],
+    actual = ":program_builder",
 )
 
 cc_test(
@@ -178,7 +168,6 @@ cc_test(
     includes = [".."],
     deps = [
         ":classify",
-        ":invoke_parser",
         ":program",
         ":program_builder",
         "//tapacc/codegen:tree_pipeline",
@@ -201,11 +190,15 @@ cc_library(
 cc_library(
     name = "program_builder",
     srcs = [
+        "invoke_parser.cpp",
         "names.cpp",
         "names.h",
         "program_builder.cpp",
     ],
-    hdrs = ["program_builder.h"],
+    hdrs = [
+        "invoke_parser.h",
+        "program_builder.h",
+    ],
     copts = TAPACC_COPTS,
     includes = [".."],
     deps = [
@@ -214,7 +207,6 @@ cc_library(
         ":classify",
         ":diag",
         ":discover",
-        ":invoke_parser",
         ":ports",
         ":program",
         ":type_args",

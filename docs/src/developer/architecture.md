@@ -186,8 +186,9 @@ The merged graph selects the backend guards for helpers and shared
 template bodies once. Each translation unit binds the visible
 signatures to its own Clang declarations and emits a template wrapper
 only where the selected invoker is defined. The rewrite pass checks
-the selected calls in every visible definition and uses that same list
-to bind instances in the owning translation unit. The retained graph
+the selected calls in every visible definition. The owner pairs each
+direct call with its indexed edge and verifies the callee, argument
+count and bindings before expanding the replicas. The retained graph
 owns the generated AI Engine movers and holds no AST pointers.
 A shared table of the five `async_mmap` channels drives both HLS FIFO
 emission and the selection of read, write and response paths for

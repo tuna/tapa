@@ -18,6 +18,8 @@
 #include "codegen/conventions.h"
 #include "diag.h"
 #include "discover.h"
+#include "names.h"
+#include "program_builder.h"
 #include "type_args.h"
 
 namespace tapa::cc {
@@ -202,6 +204,7 @@ struct UpperTaskContext {
   // One diagnostic location per declaration, shared by all its lanes.
   std::map<std::string, clang::SourceLocation> stream_locs;
   const bool is_top;
+  uint32_t position = 0;
   std::map<std::string, int64_t> istreams_pos;
   std::map<std::string, int64_t> ostreams_pos;
   std::map<std::string, int64_t> mmaps_pos;
@@ -520,64 +523,54 @@ void BindPort(UpperTaskContext& uc, Instance& instance,
   }
 }
 
-// Resolve each invoke once, then bind its ports in source order for each lane.
-bool ParseInvocations(UpperTaskContext& uc, const SourceFunction& function,
-                      ResolveInvoke resolve) {
-  uint32_t position = 0;
-  if (function.branch.isValid()) return false;
-  for (const auto& [invoke, task_fn] : function.calls) {
-    if (!task_fn) continue;  // Diagnosed in every TU before replay.
-    // `invoke` forwards its arguments to the task through a function
-    // reference, which applies no default argument: one per parameter.
-    const InvokeArguments args(invoke, uc.func, task_fn);
-    const auto target = resolve(task_fn, args);
-    if (!target) return false;
-    const auto& child = target->task;
-    if (args.ports.size() != task_fn->getNumParams()) {
-      ReportCustomDiag(uc.ctx, clang::DiagnosticsEngine::Error,
-                       invoke->getArg(0)->getBeginLoc(),
-                       "invoke binds %0 port arguments to task '%1', which "
-                       "has %2 parameters; bind every parameter once")
-          << std::to_string(args.ports.size()) << task_fn->getNameAsString()
-          << std::to_string(task_fn->getNumParams());
-      continue;
-    }
-    const int64_t count = InvokeCount(args.repeat);
-    if (!count) continue;
-    // Hardware starts a detached task once per invocation of its parent, so
-    // one that returns does not keep running.
-    if (args.step < 0 && target->returning_pl_leaf) {
-      ReportCustomDiag(uc.ctx, clang::DiagnosticsEngine::Warning,
-                       invoke->getArg(0)->getBeginLoc(),
-                       "detached task '%0' can return: in hardware it runs "
-                       "once per invocation of '%1', which does not wait for "
-                       "it to finish; a task meant to run continuously must "
-                       "never return")
-          << task_fn->getNameAsString() << uc.func->getNameAsString();
-    }
-    if (args.name_error)
-      DiagnoseBinding(uc.ctx, invoke->getArg(1), *args.name_error);
-    // A fatal diagnostic stops emission. Continuing to materialize the
-    // remaining lanes could still allocate billions of invalid instances.
-    if (uc.HasFatalError()) return false;
-    auto& instances = uc.task.instances[child.name];
-    for (int64_t lane = 0; lane < count; ++lane) {
-      const Endpoint endpoint{child.name,
-                              static_cast<uint32_t>(instances.size())};
-      Instance& instance = instances.emplace_back(
-          Instance{args.step, args.name, {}, position++});
-      if (instance.name && args.repeat)
-        *instance.name += "_" + std::to_string(lane);
-      for (unsigned i = 0; i < args.ports.size(); ++i) {
-        const auto& source = args.ports[i];
-        BindPort(uc, instance, endpoint, child.ports.at(i),
-                 task_fn->getParamDecl(i)->getType(), source,
-                 invoke->getArg(source.index), lane);
-        if (uc.HasFatalError()) return false;
-      }
+// The owner has already checked the call against its indexed edge.
+void BindInvocation(UpperTaskContext& uc, const SourceFunction::Call& call,
+                    const InvokeArguments& args, const TaskModel& child,
+                    bool returning_pl_leaf) {
+  const auto& [invoke, task_fn] = call;
+  if (args.ports.size() != task_fn->getNumParams()) {
+    ReportCustomDiag(uc.ctx, clang::DiagnosticsEngine::Error,
+                     invoke->getArg(0)->getBeginLoc(),
+                     "invoke binds %0 port arguments to task '%1', which "
+                     "has %2 parameters; bind every parameter once")
+        << std::to_string(args.ports.size()) << task_fn->getNameAsString()
+        << std::to_string(task_fn->getNumParams());
+    return;
+  }
+  const int64_t count = InvokeCount(args.repeat);
+  if (!count) return;
+  // Hardware starts a detached task once per invocation of its parent, so
+  // one that returns does not keep running.
+  if (args.step < 0 && returning_pl_leaf) {
+    ReportCustomDiag(uc.ctx, clang::DiagnosticsEngine::Warning,
+                     invoke->getArg(0)->getBeginLoc(),
+                     "detached task '%0' can return: in hardware it runs "
+                     "once per invocation of '%1', which does not wait for "
+                     "it to finish; a task meant to run continuously must "
+                     "never return")
+        << task_fn->getNameAsString() << uc.func->getNameAsString();
+  }
+  if (args.name_error)
+    DiagnoseBinding(uc.ctx, invoke->getArg(1), *args.name_error);
+  // A fatal diagnostic stops emission. Continuing to materialize the
+  // remaining lanes could still allocate billions of invalid instances.
+  if (uc.HasFatalError()) return;
+  auto& instances = uc.task.instances[child.name];
+  for (int64_t lane = 0; lane < count; ++lane) {
+    const Endpoint endpoint{child.name,
+                            static_cast<uint32_t>(instances.size())};
+    Instance& instance = instances.emplace_back(
+        Instance{args.step, args.name, {}, uc.position++});
+    if (instance.name && args.repeat)
+      *instance.name += "_" + std::to_string(lane);
+    for (unsigned i = 0; i < args.ports.size(); ++i) {
+      const auto& source = args.ports[i];
+      BindPort(uc, instance, endpoint, child.ports.at(i),
+               task_fn->getParamDecl(i)->getType(), source,
+               invoke->getArg(source.index), lane);
+      if (uc.HasFatalError()) return;
     }
   }
-  return true;
 }
 
 // Prune unused FIFOs and report unbalanced producer/consumer pairs.
@@ -659,14 +652,14 @@ void DiagnoseTaskBody(const SourceFunction& function) {
   }
 }
 
-bool ParseTaskBody(const SourceFunction& function, TaskModel& task, bool is_top,
-                   ResolveInvoke resolve) {
-  const auto* func = function.decl;
-  const auto* body = func->getBody();
-  const auto* first = function.chain;
-  if ((first != nullptr) != (task.level == TaskLevel::kUpper)) return false;
-  if (!first) return true;
-  UpperTaskContext uc(func, task, is_top);
+bool ProgramBuilder::ParseTaskBody(const SourceFunction& source,
+                                   MergedTask& task, FunctionNames& names) {
+  const auto& edges = task.source->invokes;
+  auto& model = task.model;
+  if (!source.chain) return model.level == TaskLevel::kLower && edges.empty();
+  if (model.level != TaskLevel::kUpper) return false;
+  const auto* body = source.decl->getBody();
+  UpperTaskContext uc(source.decl, model, model.name == top_);
   VisitStatements(
       body,
       [&](const auto* stmt, const auto* parent) {
@@ -678,10 +671,29 @@ bool ParseTaskBody(const SourceFunction& function, TaskModel& task, bool is_top,
       [](const auto* stmt, const auto*) {
         return llvm::isa<clang::DeclStmt>(stmt);
       });
-  if (uc.HasFatalError()) return false;
-  const bool complete = ParseInvocations(uc, function, resolve);
+
+  // Ignore indirect calls here, diagnosed in every TU before replay.
+  // Arguments may shift across TUs, but the owner's own arity must agree.
+  bool complete = source.branch.isInvalid();
+  auto next = edges.begin();
+  for (const auto& call : source.calls) {
+    if (!complete || uc.HasFatalError()) break;
+    if (!call.callee) continue;
+    const InvokeArguments args(call.invoke, source.decl, call.callee);
+    if (next == edges.end() || next->callee.key != names.Get(call.callee).key ||
+        next->args.arity != args.arity || !(next->args == args)) {
+      complete = false;
+      break;
+    }
+    const auto& child = (next++)->Child();
+    const auto& def = child.model;
+    BindInvocation(uc, call, args, def,
+                   !task.calls.empty() && child.source->returns &&
+                       def.level == TaskLevel::kLower &&
+                       def.target == SynthTarget::HLS);
+  }
   if (!uc.HasFatalError()) ValidateStreams(uc);
-  return complete;
+  return complete && next == edges.end();
 }
 
 }  // namespace tapa::cc

@@ -926,34 +926,14 @@ bool ProgramBuilder::FillOwnedTasks(const TranslationUnit& tu, Program& view,
       leaves.emplace(local, &model);
     }
     // An ignored task's body is only its software model, free to invoke.
-    if (model.target != SynthTarget::Ignore) {
-      const auto& edges = task.source->invokes;
-      size_t next = 0;
-      const auto resolve =
-          [&, active = !task.calls.empty()](
-              const clang::FunctionDecl* callee,
-              const InvokeArguments& args) -> std::optional<InvokeTarget> {
-        if (next == edges.size()) return std::nullopt;
-        const auto& edge = edges[next++];
-        if (edge.callee.key != names.Get(callee).key ||
-            edge.args.arity != args.arity || !(edge.args == args))
-          return std::nullopt;
-        const auto& child = edge.Child();
-        const auto& def = child.model;
-        return InvokeTarget{def, active && child.source->returns &&
-                                     def.level == TaskLevel::kLower &&
-                                     def.target == SynthTarget::HLS};
-      };
-      const bool complete =
-          ParseTaskBody(it->second, model, model.name == top_, resolve);
-      if ((!complete || next != edges.size()) &&
-          !ctx.getDiagnostics().hasFatalErrorOccurred()) {
-        ReportCustomDiag(
-            ctx, clang::DiagnosticsEngine::Error, local->getLocation(),
-            "task '%0' changed its invokes between compiler passes")
-            << model.name;
-        return false;
-      }
+    if (model.target != SynthTarget::Ignore &&
+        !ParseTaskBody(it->second, task, names) &&
+        !ctx.getDiagnostics().hasFatalErrorOccurred()) {
+      ReportCustomDiag(ctx, clang::DiagnosticsEngine::Error,
+                       local->getLocation(),
+                       "task '%0' changed its invokes between compiler passes")
+          << model.name;
+      return false;
     }
     if (ctx.getDiagnostics().hasFatalErrorOccurred()) return false;
   }
