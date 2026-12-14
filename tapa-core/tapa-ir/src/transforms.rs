@@ -103,7 +103,7 @@ pub enum TransformError {
     #[error("offset {offset} from stream binding `{binding}` exceeds a 32-bit channel index")]
     ArrayOffset { binding: String, offset: u32 },
 
-    /// The hierarchy has a cycle or its flat instance indices cannot be represented.
+    /// The hierarchy has a cycle, a leaf invokes a child, or flat indices overflow.
     #[error("{0}")]
     Hierarchy(String),
 
@@ -198,8 +198,9 @@ pub fn flatten(graph: &TaskGraph) -> Result<TaskGraph, TransformError> {
 /// the same traversal that assigns their flat indices and global names.
 ///
 /// # Errors
-/// Reject missing definitions, a leaf top, a cyclic hierarchy, unrepresentable
-/// occurrence or channel indices, and distinct FIFOs with the same flat name.
+/// Reject missing definitions, a leaf top, a leaf invoking children, a cyclic
+/// hierarchy, unrepresentable occurrence or channel indices, and distinct
+/// FIFOs with the same flat name.
 pub fn flatten_with_origins(graph: &TaskGraph) -> Result<FlatProjection, TransformError> {
     let top_name = &graph.top;
     let top_def = graph

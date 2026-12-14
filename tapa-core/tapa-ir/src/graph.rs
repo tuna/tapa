@@ -242,9 +242,9 @@ impl TaskGraph {
     ///
     /// A schema version other than [`SCHEMA_VERSION`], a missing top task, a
     /// task named after a [support module](SUPPORT_MODULES), duplicate port
-    /// names within a task, an invocation of an undeclared task, a cycle in
-    /// the task hierarchy, an invalid invoke-site constant, an argument bound
-    /// to a port its child lacks or to an incompatible parent-scope port/FIFO,
+    /// names within a task, a leaf invoking a child, an undeclared child,
+    /// a cycle in the task hierarchy, an invalid invoke-site constant, an
+    /// argument bound to a port its child lacks or to an incompatible parent port/FIFO,
     /// a stream with duplicate readers or writers, contradictory endpoint
     /// references or mismatched element widths, a runtime scalar forwarded
     /// at a different width, an AI Engine stream that does not carry whole
@@ -544,7 +544,8 @@ impl TaskGraph {
     /// validation. An explicit stack keeps deep hierarchies off the call stack.
     ///
     /// # Errors
-    /// Returns the callback's first error or a hierarchy cycle diagnostic.
+    /// Returns the callback's first error or reports a hierarchy cycle or
+    /// a leaf task that invokes a child.
     pub fn try_summarize_hierarchy<'g, T, E: From<ParseError>>(
         &'g self,
         roots: impl IntoIterator<Item = &'g str>,
@@ -561,6 +562,19 @@ impl TaskGraph {
         edges: impl Fn(&'g Task) -> I,
         mut summarize: impl FnMut(&'g str, &'g Task, &BTreeMap<&'g str, T>) -> Result<T, E>,
     ) -> Result<BTreeMap<&'g str, T>, E> {
+        // Flattening and AI Engine expansion stop at leaves. Check this
+        // even when a transform receives a graph built directly in memory.
+        let enter = |name: &'g str, task: &'g Task| {
+            if task.level == TaskLevel::Lower {
+                if let Some(child) = task.children().next() {
+                    return Err(ParseError::Schema {
+                        path: format!("tasks.{name}.tasks.{child}[0]"),
+                        message: format!("leaf task `{name}` cannot invoke task `{child}`"),
+                    });
+                }
+            }
+            Ok((name, task, edges(task)))
+        };
         let mut complete = BTreeMap::new();
         let mut path = Vec::new();
         let mut active = BTreeMap::new();
@@ -571,7 +585,7 @@ impl TaskGraph {
             let Some(task) = self.tasks.get(root) else {
                 continue;
             };
-            path.push((root, task, edges(task)));
+            path.push(enter(root, task)?);
             active.insert(root, 0);
             while let Some((parent, task, children)) = path.last_mut() {
                 let parent = *parent;
@@ -598,7 +612,7 @@ impl TaskGraph {
                     }
                     .into());
                 }
-                path.push((child, task, edges(task)));
+                path.push(enter(child, task)?);
             }
         }
         Ok(complete)
@@ -1075,6 +1089,26 @@ mod tests {
             "tasks.Top.tasks.Missing",
             "task `Top` invokes undeclared task `Missing`",
         );
+    }
+
+    #[test]
+    fn a_leaf_cannot_hide_an_invocation_from_flattening() {
+        let mut graph = hls(
+            "Top",
+            json!({
+                "Top": {"level": "upper", "tasks": {"Leaf": [{"args": {}}]}},
+                "Leaf": {"level": "lower", "tasks": {"Child": []}},
+                "Child": {"level": "lower"}
+            }),
+        );
+        parse(&graph).expect("an empty group invokes no task");
+        graph["tasks"]["Leaf"]["tasks"]["Child"] = json!([{"args": {}}]);
+        let detail = "leaf task `Leaf` cannot invoke task `Child`";
+        reject(&graph, "tasks.Leaf.tasks.Child[0]", detail);
+
+        let raw = serde_json::from_value(graph).expect("structurally valid graph");
+        let error = crate::transforms::flatten(&raw).expect_err("would drop Child");
+        assert!(error.to_string().contains(detail), "{error}");
     }
 
     #[test]

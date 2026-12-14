@@ -252,6 +252,10 @@ elements retain the C++ object layout.
 Port names must be unique within a task because each invocation binds
 its arguments by port name. `tapa-ir` uses strict deserialization,
 including unknown-field rejection and full-document validation.
+Only `upper` tasks can invoke children. The hierarchy walk rejects any
+invocation under a `lower` task, even a call with no arguments, so that
+flattening cannot silently discard work. An empty list of instances
+invokes no task.
 
 An upper PL task keeps the names of scalar and non-ring stream
 parameters. Each memory or ring lane contributes a `<base>_offset`
