@@ -483,7 +483,7 @@ impl AiePartition {
         partition.check_top_frames(&graph.top)?;
         partition.mark_cycles(&projected, top);
         let pl = (project_pl && !partition.graph_only())
-            .then(|| partition.project(projected.into_owned()))
+            .then(|| partition.project(projected))
             .transpose()?;
         // A zero-repeat invoke retains a definition, but instantiates no
         // kernel. Still validate explicit pin requests and project the PL.
@@ -621,23 +621,62 @@ impl AiePartition {
     /// carry the `s_axi_control` interface, and a stream-only top packages
     /// as `ap_ctrl_none`, which XRT can neither start nor wait on.
     pub fn pl_projection(&self, graph: &TaskGraph) -> Result<TaskGraph, AieError> {
-        self.project(by_fabric(graph, &expansion(graph)?)?.into_owned())
+        self.project(by_fabric(graph, &expansion(graph)?)?)
     }
 
-    fn project(&self, mut pl: TaskGraph) -> Result<TaskGraph, AieError> {
+    fn project(&self, mut pl: Cow<'_, TaskGraph>) -> Result<TaskGraph, AieError> {
         // A PL-less top with rings is itself the PL kernel: its HLS stub, a
         // shell around the rings (see `TopFrames::Rings`).
         let rings = self.has_rings();
-        let mut top = pl
-            .tasks
-            .remove(&pl.top)
-            .filter(|task| rings || task.synth != SynthTarget::Aie)
-            .ok_or_else(|| AieError(format!("the task graph has no task `{}`", pl.top)))?;
-        top.tasks.retain(|child, _| {
-            pl.tasks
-                .get(child)
-                .is_some_and(|task| task.synth != SynthTarget::Aie)
-        });
+        let on_pl = |task: &Task| task.synth != SynthTarget::Aie;
+        // Reuse an inlined graph. Otherwise copy only surviving PL calls and
+        // nets. Both fabrics stay visible until all crossings are resolved.
+        let mut top = match &mut pl {
+            Cow::Owned(graph) => graph.tasks.remove(&graph.top).map(|mut top| {
+                top.tasks
+                    .retain(|child, _| graph.tasks.get(child).is_some_and(on_pl));
+                top.fifos.retain(|_, fifo| pl_end(graph, fifo).is_some());
+                top
+            }),
+            Cow::Borrowed(graph) => graph.tasks.get(&graph.top).map(|source| {
+                let mut top = source.clone_interface();
+                for (child, calls) in &source.tasks {
+                    if graph.tasks.get(child).is_some_and(on_pl) {
+                        top.tasks.insert(child.clone(), calls.clone());
+                    }
+                }
+                for (name, fifo) in &source.fifos {
+                    if pl_end(graph, fifo).is_some() {
+                        top.fifos.insert(name.clone(), fifo.clone());
+                    }
+                }
+                top
+            }),
+        }
+        .filter(|top| rings || on_pl(top))
+        .ok_or_else(|| AieError(format!("the task graph has no task `{}`", pl.top)))?;
+        self.project_top(&pl, &mut top, rings)?;
+        let mut pl = match pl {
+            Cow::Owned(mut graph) => {
+                graph.tasks.retain(|_, task| on_pl(task));
+                graph
+            }
+            Cow::Borrowed(graph) => {
+                let tasks = graph
+                    .tasks
+                    .iter()
+                    .filter(|(name, task)| **name != graph.top && on_pl(task))
+                    .map(|(name, task)| (name.clone(), task.clone()))
+                    .collect();
+                crate::transforms::with_tasks(graph, tasks)
+            }
+        };
+        pl.tasks.insert(pl.top.clone(), top);
+        Ok(pl)
+    }
+
+    /// Rewrite the retained PL top into the kernel used at the array boundary.
+    fn project_top(&self, pl: &TaskGraph, top: &mut Task, rings: bool) -> Result<(), AieError> {
         if rings {
             top.synth = SynthTarget::Hls;
             top.defines = std::mem::take(&mut top.pl_kernel_defines);
@@ -681,10 +720,7 @@ impl AiePartition {
                 }
             }
         }
-        // Only the top's own nets disappear here. A nested net may
-        // have the same local name as a PL FIFO in the top.
-        top.fifos.retain(|_, fifo| pl_end(&pl, fifo).is_some());
-        self.project_plios(&pl, &mut top)?;
+        self.project_plios(pl, top)?;
         // Record only original PL owners, before movers join the top.
         let mut owners = BTreeMap::new();
         for ((child, ..), _, arg) in top.arguments() {
@@ -703,7 +739,7 @@ impl AiePartition {
                     memory.memory
                 )));
             }
-            self.add_movers(&pl, &mut top, kernel, port, memory)?;
+            self.add_movers(pl, top, kernel, port, memory)?;
         }
         // The same rule `kernel.xml` applies: `has_s_axi_control` exists only
         // beside a scalar or memory argument (a ring is one), never a stream.
@@ -721,7 +757,7 @@ impl AiePartition {
                 pl.top
             )));
         }
-        if let Some((_, port)) = PortDeclarations::default().add(&pl.top, &top) {
+        if let Some((_, port)) = PortDeclarations::default().add(&pl.top, top) {
             return Err(AieError(format!(
                 "the PL projection of `{}` declares port `{}` twice",
                 pl.top, port.name
@@ -729,9 +765,7 @@ impl AiePartition {
         }
         // PLIOs and generated movers add ports beyond the source signature.
         crate::port::checked_kernel_arg_count(&top.ports, pl.target).map_err(AieError)?;
-        pl.tasks.retain(|_, task| task.synth != SynthTarget::Aie);
-        pl.tasks.insert(pl.top.clone(), top);
-        Ok(pl)
+        Ok(())
     }
 
     /// Resolve each PLIO while both sides of every FIFO are still visible.

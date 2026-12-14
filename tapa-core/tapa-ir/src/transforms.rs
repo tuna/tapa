@@ -212,9 +212,7 @@ pub fn flatten_with_origins(graph: &TaskGraph) -> Result<FlatProjection, Transfo
     }
 
     let mut new_tasks = flat_definitions(graph)?;
-    let mut top = top_def.clone();
-    top.tasks.clear();
-    top.fifos.clear();
+    let mut top = top_def.clone_interface();
     let mut occurrences = vec![TaskOccurrence {
         parent: None,
         source: None,
@@ -281,7 +279,7 @@ pub fn flatten_with_origins(graph: &TaskGraph) -> Result<FlatProjection, Transfo
     })
 }
 
-fn with_tasks(graph: &TaskGraph, tasks: BTreeMap<String, Task>) -> TaskGraph {
+pub(crate) fn with_tasks(graph: &TaskGraph, tasks: BTreeMap<String, Task>) -> TaskGraph {
     TaskGraph {
         schema_version: graph.schema_version,
         top: graph.top.clone(),

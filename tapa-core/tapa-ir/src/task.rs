@@ -117,6 +117,29 @@ pub struct Task {
 pub type Invocation<'g> = (&'g str, usize, &'g TaskInstance);
 
 impl Task {
+    /// Copy a task whose implementation will be rebuilt. Instantiations and
+    /// FIFOs can dwarf the interface and both depend on the new hierarchy.
+    pub(crate) fn clone_interface(&self) -> Self {
+        Self {
+            level: self.level,
+            srcs: self.srcs.clone(),
+            include_dirs: self.include_dirs.clone(),
+            defines: self.defines.clone(),
+            pl_kernel_defines: self.pl_kernel_defines.clone(),
+            readable_name: self.readable_name.clone(),
+            aie_entry: self.aie_entry.clone(),
+            synth: self.synth,
+            aie_location: self.aie_location.clone(),
+            aie_stack_bytes: self.aie_stack_bytes,
+            ports: self.ports.clone(),
+            tasks: BTreeMap::new(),
+            fifos: BTreeMap::new(),
+            clock_period: self.clock_period,
+            self_area: self.self_area,
+            total_area: self.total_area,
+        }
+    }
+
     /// Definitions invoked at least once by this task.
     pub(crate) fn children(&self) -> impl Iterator<Item = &String> {
         self.tasks
