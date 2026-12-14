@@ -3,6 +3,7 @@
 //! Single source of truth for handshake, stream, FIFO, and M-AXI naming
 //! conventions shared across the TAPA toolchain.
 
+use std::cell::LazyCell;
 use std::collections::BTreeMap;
 
 // ── Handshake port names ────────────────────────────────────────────
@@ -363,6 +364,13 @@ pub fn control_register_offsets(verilog: &str) -> BTreeMap<String, u32> {
 
 pub const M_AXI_PREFIX: &str = "m_axi_";
 
+/// Pins with the same prefix form one contiguous run in name order.
+fn prefixed<'a, T>(pins: &'a [T], prefix: &str, name: impl Fn(&T) -> &str) -> &'a [T] {
+    let start = pins.partition_point(|pin| name(pin) < prefix);
+    let tail = &pins[start..];
+    &tail[..tail.partition_point(|pin| name(pin).starts_with(prefix))]
+}
+
 /// Resolve scalar and FIFO aliases together, borrowing only the claimed pins.
 #[derive(Default)]
 pub struct HlsPins<'a> {
@@ -385,13 +393,19 @@ impl<'a> HlsPins<'a> {
             scalars: names.clone().map(|name| (name, None)).collect(),
             ..Self::default()
         };
+        // Most headers have no collisions. Only index the full header
+        // when one arises. Stable ties preserve the first pin's direction.
         let all = ports.clone();
+        let sorted = LazyCell::new(|| {
+            let mut pins = all.collect::<Vec<_>>();
+            pins.sort_by_key(|&(name, _)| name);
+            pins
+        });
+        let matching = |prefix: &str| prefixed(&sorted, prefix, |pin| pin.0).iter().copied();
         let complete = |base: &str, group: &[StreamPort; 3]| {
             group.iter().all(|pin| {
                 let key = format!("{base}{}", pin.suffix);
-                all.clone()
-                    .find(|&(name, _)| name == key)
-                    .is_some_and(|(_, dir)| dir == Some(pin.direction))
+                matching(&key).next() == Some((key.as_str(), Some(pin.direction)))
             })
         };
         // For each physical x_peek_0, a complete sibling can disambiguate
@@ -406,8 +420,7 @@ impl<'a> HlsPins<'a> {
             if primary == peek || !complete(stem, ISTREAM_PORTS) {
                 return None;
             }
-            let siblings = all
-                .clone()
+            let siblings = matching(stem)
                 .filter_map(|(pin, _)| pin.strip_suffix(ISTREAM_PORTS[0].suffix))
                 .filter(|name| {
                     name.strip_prefix(stem)
@@ -421,11 +434,8 @@ impl<'a> HlsPins<'a> {
             })
         };
         for (name, dir) in ports {
-            if dir == Some(PortDir::Input)
-                && name
-                    .trim_end_matches(|c: char| c.is_ascii_digit())
-                    .ends_with("_r")
-            {
+            let stem = name.trim_end_matches(|c: char| c.is_ascii_digit());
+            if dir == Some(PortDir::Input) && stem.ends_with("_r") {
                 pins.renamed.push(name);
             }
             if let Some(pair) = collision(name) {
@@ -438,6 +448,7 @@ impl<'a> HlsPins<'a> {
                 slot.get_or_insert(name);
             }
         }
+        pins.renamed.sort_unstable();
         let is_fifo = |base: &str, writes| {
             fifo_is_peek(base, writes, |name, index| {
                 fifo_order(name, index, writes).is_some()
@@ -455,11 +466,7 @@ impl<'a> HlsPins<'a> {
                 }) {
                     continue;
                 }
-                let mut key = format!("{name}_r");
-                while pins.scalars.contains_key(key.as_str()) {
-                    key.push_str("_r");
-                }
-                pins.renamed.iter().copied().find(|&pin| pin == key)
+                pins.renamed_scalar(name)
             } else {
                 pins.renamed_input(name)
             };
@@ -471,8 +478,7 @@ impl<'a> HlsPins<'a> {
                 if !is_fifo(name, writes) || complete(name, group) {
                     continue;
                 }
-                let candidates = all
-                    .clone()
+                let candidates = matching(name)
                     .filter_map(|(pin, _)| pin.strip_suffix(group[0].suffix))
                     .filter(|base| {
                         numbered(base, name) && !is_fifo(base, writes) && complete(base, group)
@@ -485,14 +491,30 @@ impl<'a> HlsPins<'a> {
         pins
     }
 
+    /// A scalar shadowing a FIFO pin skips each declared scalar spelling.
+    fn renamed_scalar(&self, name: &str) -> Option<&'a str> {
+        let mut key = format!("{name}_r");
+        while self.scalars.contains_key(key.as_str()) {
+            key.push_str("_r");
+        }
+        self.renamed_pin(&key)
+    }
+
+    fn renamed_pin(&self, name: &str) -> Option<&'a str> {
+        self.renamed
+            .binary_search(&name)
+            .ok()
+            .map(|i| self.renamed[i])
+    }
+
     /// HLS uses `_r` for an input, or a unique numbered `_r` alias
     /// when a scalar reserves that name.
     pub fn renamed_input(&self, name: &str) -> Option<&'a str> {
-        let mut inputs = self.renamed.iter().copied();
         let alias = format!("{name}_r");
         if !self.scalars.contains_key(alias.as_str()) {
-            return inputs.find(|&pin| pin == alias);
+            return self.renamed_pin(&alias);
         }
+        let inputs = prefixed(&self.renamed, &alias, |name| name).iter().copied();
         unique(inputs.filter(|pin| !self.scalars.contains_key(pin) && numbered(pin, &alias)))
     }
 
