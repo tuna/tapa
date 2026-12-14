@@ -314,6 +314,10 @@ for the host buffer or queue. It prefers the exact port name and accepts
 a case-insensitive match only when unique. If neither name exists, it
 checks the conventional pins derived from the argument name.
 
+The DUT port scanner and Verilator's combinational assignment pass share
+Verilog token boundaries. `state$end` is one identifier. Escaped names
+extend to the next whitespace, even across `//` or `/*`.
+
 Verilator setup writes the testbench with conventional C++ identifiers.
 When `verilator --cc` renames DUT ports, the runner binds them to the
 members declared by its generated header before compiling the testbench.

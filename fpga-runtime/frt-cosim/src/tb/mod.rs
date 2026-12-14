@@ -52,32 +52,60 @@ struct Dut {
 /// Hide comments and string literals while keeping byte offsets and line breaks
 /// aligned with the source for edits to the staged Verilog.
 pub(crate) fn rtl_code(src: &str) -> Cow<'_, str> {
-    static MASK: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new(r#"(?s)^(?:"(?:\\.|[^"\\])*"|//[^\r\n]*|/\*.*?\*/)"#).unwrap());
-    let mut code = Cow::Borrowed(src);
-    let mut end = 0;
-    for (start, _) in src.match_indices(['/', '"']) {
-        if start < end {
-            continue;
-        }
-        if let Some(hidden) = MASK.find(&src[start..]) {
-            end = start + hidden.end();
-            let blank = hidden
-                .as_str()
-                .bytes()
-                .map(|byte| match byte {
-                    b'\r' | b'\n' => char::from(byte),
-                    _ => ' ',
-                })
-                .collect::<String>();
-            code.to_mut().replace_range(start..end, &blank);
+    let mut masked = None;
+    for (word, tail) in rtl_tokens(src) {
+        if word.len() > 1 && word.starts_with(['/', '"']) {
+            let end = src.len() - tail.len();
+            let bytes = masked.get_or_insert_with(|| src.as_bytes().to_vec());
+            for byte in &mut bytes[end - word.len()..end] {
+                if !matches!(*byte, b'\r' | b'\n') {
+                    *byte = b' ';
+                }
+            }
         }
     }
-    code
+    masked.map_or(Cow::Borrowed(src), |bytes| {
+        Cow::Owned(String::from_utf8(bytes).expect("masked complete UTF-8 tokens"))
+    })
 }
 
-static MODULE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"\bmodule\s+(\\\S+|[^\s(#;]+)").unwrap());
+// Return Verilog words and delimiters with the tail after each one. Escaped
+// identifiers run to whitespace, even across a literal // or double quote.
+pub(crate) fn rtl_tokens(mut code: &str) -> impl Iterator<Item = (&str, &str)> {
+    static STRING: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r#"(?s)^"(?:\\.|[^"\\])*""#).unwrap());
+    std::iter::from_fn(move || {
+        code = code.trim_start_matches(|c: char| {
+            !c.is_ascii_alphabetic() && !r#"_$\/"[](),;="#.contains(c)
+        });
+        let n = match code.as_bytes() {
+            [] => return None,
+            [b'\\', ..] => code.find(char::is_whitespace).unwrap_or(code.len()),
+            [b'/', b'/', ..] => code.find(['\r', '\n']).unwrap_or(code.len()),
+            [b'/', b'*', ..] => code[2..].find("*/").map_or(1, |end| end + 4),
+            [b'"', ..] => STRING.find(code).map_or(1, |m| m.end()),
+            _ => code
+                .bytes()
+                .take_while(|&b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'$'))
+                .count()
+                .max(1),
+        };
+        let word = &code[..n];
+        code = &code[n..];
+        Some((word, code))
+    })
+}
+
+fn modules(code: &str) -> impl Iterator<Item = (&str, &str)> {
+    static NAME: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^\s+(\\\S+|[^\s(#;]+)").unwrap());
+    rtl_tokens(code).filter_map(|(word, rest)| {
+        if word != "module" {
+            return None;
+        }
+        let name = NAME.captures(rest)?.get(1)?;
+        Some((name.as_str().trim_start_matches('\\'), &rest[name.end()..]))
+    })
+}
 
 impl Dut {
     fn read<T>(spec: &KernelSpec, inspect: impl FnOnce(&str) -> T) -> T {
@@ -95,38 +123,41 @@ impl Dut {
         top: &str,
         inspect: impl FnOnce(&str) -> T,
     ) -> T {
-        static END: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\bendmodule\b").unwrap());
         for file in files {
             if !file.contains(top) {
                 continue;
             }
             let code = rtl_code(&file);
-            for decl in MODULE.captures_iter(&code) {
-                if decl[1].trim_start_matches('\\') == top {
-                    let body = &code[decl.get(0).unwrap().end()..];
-                    return inspect(END.find(body).map_or(body, |end| &body[..end.start()]));
-                }
-            }
+            if let Some((_, body)) = modules(&code).find(|(name, _)| *name == top) {
+                let end = rtl_tokens(body)
+                    .find(|(word, _)| *word == "endmodule")
+                    .map_or(body.len(), |(word, tail)| {
+                        body.len() - word.len() - tail.len()
+                    });
+                return inspect(&body[..end]);
+            };
         }
         inspect("")
     }
 
     fn parse(code: &str) -> Self {
         static CONTROL: LazyLock<Regex> =
-            LazyLock::new(|| Regex::new(r"\bC_S_AXI_CONTROL_ADDR_WIDTH\s*=\s*([0-9]+)").unwrap());
-        // Restrict direction keywords to the module interface. Ignore function
-        // and task signatures, and tokenize escaped pin names as one unit.
-        static TOKEN: LazyLock<Regex> = LazyLock::new(|| {
-            Regex::new(r"(?s)\b(?:function|task)\b.*?\bend(?:function|task)\b|\\\S+|\[[^\]]*\]|[A-Za-z_$][A-Za-z0-9_$]*|[,;)=]").unwrap()
-        });
+            LazyLock::new(|| Regex::new(r"^\s*=\s*([0-9]+)").unwrap());
         static RANGE: LazyLock<Regex> =
-            LazyLock::new(|| Regex::new(r"^\[\s*(\d+)\s*:\s*0\s*\]$").unwrap());
+            LazyLock::new(|| Regex::new(r"^\s*(\d+)\s*:\s*0\s*\]").unwrap());
 
-        let control_width = CONTROL.captures(code).and_then(|c| c[1].parse().ok());
+        let mut control_width = None;
         let mut ports = HashMap::new();
         let (mut direction, mut width, mut name) = (None, 1, "");
-        for token in TOKEN.find_iter(code).map(|m| m.as_str()) {
+        let mut tokens = rtl_tokens(code);
+        while let Some((token, rest)) = tokens.next() {
+            if token == "C_S_AXI_CONTROL_ADDR_WIDTH" && control_width.is_none() {
+                control_width = CONTROL.captures(rest).and_then(|c| c[1].parse().ok());
+            }
             match token {
+                "function" | "task" => {
+                    tokens.find(|(word, _)| matches!(*word, "endfunction" | "endtask"));
+                }
                 "input" | "output" | "inout" => {
                     direction = Some(token);
                     width = 1;
@@ -148,12 +179,14 @@ impl Dut {
                     }
                 }
                 _ if direction.is_none() => {}
-                _ if token.starts_with('[') => {
+                "[" => {
+                    tokens.find(|(word, _)| *word == "]");
                     width = RANGE
-                        .captures(token)
+                        .captures(rest)
                         .and_then(|c| c[1].parse::<usize>().ok()?.checked_add(1))
                         .unwrap_or(1);
                 }
+                "(" | "/" => {}
                 _ => name = token.trim_start_matches('\\'),
             }
         }
@@ -334,9 +367,7 @@ fn control_registers(spec: &KernelSpec, top: &str) -> Result<HashMap<String, u32
     for &(path, file) in &candidates {
         let text = std::fs::read_to_string(path)?;
         let claimed = candidates.len() > 1
-            && MODULE
-                .captures_iter(&rtl_code(&text))
-                .any(|decl| instances.contains(decl[1].trim_start_matches('\\')));
+            && modules(&rtl_code(&text)).any(|(name, _)| instances.contains(name));
         let rank = (claimed, !claimed && file == expected);
         maps.push((
             rank,
@@ -985,8 +1016,9 @@ mod tests {
         let verilog = vec![concat!(
             "// output [7:0] m_axi_mem_ARID;\n",
             "/* input [15:0] comment_only; */\n",
-            "(* note=\"input [20:0] s_axis_a_TDATA; http://x/*y*/\" *) module Top (\n",
-            "    output [2:0] m_axi_mem_ARID,\n",
+            "(* note=\"input [20:0] s_axis_a_TDATA; http://x/*y*/\" *) module \\Top (\n",
+            "    input [6:0] \\a//b , output [5:0] \\x/*y*/ ,\n",
+            "    input [4:0] \\endmodule , \\a\"b\" , output [2:0] m_axi_mem_ARID,\n",
             "    /* output [4:0] m_axi_mem_ARLOCK; */\n",
             "    output m_axi_mem_ARLOCK,\n",
             "    input [7:0] s_axis_a_TDATA, s_axis_a_TVALID\n",
@@ -994,6 +1026,10 @@ mod tests {
         )
         .to_owned()];
         let dut = Dut::find(verilog, "Top", Dut::parse);
+        assert_eq!(dut.width("a//b"), Some(7));
+        assert_eq!(dut.width("x/*y*/"), Some(6));
+        assert_eq!(dut.width("endmodule"), Some(5));
+        assert_eq!(dut.width("a\"b\""), Some(5));
         assert_eq!(dut.width("m_axi_mem_ARID"), Some(3));
         // The scalar declarator must not inherit the sibling's [2:0].
         assert_eq!(dut.width("m_axi_mem_ARLOCK"), Some(1));

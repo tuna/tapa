@@ -2,8 +2,8 @@ use super::{configure_sim_command, environ::xilinx_environ, SimRunner};
 use crate::context::CosimContext;
 use crate::error::{CosimError, Result};
 use crate::metadata::KernelSpec;
-use crate::tb::rtl_code;
 use crate::tb::verilator::VerilatorTbGenerator;
+use crate::tb::{rtl_code, rtl_tokens};
 use askama::Template;
 use regex_lite::Regex;
 use std::collections::{BTreeSet, HashMap};
@@ -297,9 +297,6 @@ fn prepare_rtl(rtl_dir: &Path) -> Result<()> {
 fn rewrite_combinational_nba(content: &str, code: &str) -> String {
     // Match plain assignments immediately after a statement boundary. A line
     // break alone can also occur inside a comparison or a larger expression.
-    static BOUNDARY: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r"\\\S+|\balways\s*@\(\*\)|\b(?:always|begin|end|endcase|else)\b|[();]").unwrap()
-    });
     static NBA: LazyLock<Regex> =
         LazyLock::new(|| Regex::new(r"^\s*\w+[ \t]*(<=)[^\n;]*;").unwrap());
 
@@ -308,42 +305,40 @@ fn rewrite_combinational_nba(content: &str, code: &str) -> String {
     // Depth zero means a single statement or a 'begin' still to come.
     let mut depth = None;
     let mut parentheses = 0usize;
-    let mut offset = 0;
-    for line in code.split_inclusive('\n') {
-        let start = offset;
-        offset += line.len();
-        if depth.is_none() && !line.contains("always") {
-            continue;
-        }
-        for marker in BOUNDARY.find_iter(line) {
-            let token = marker.as_str();
-            let inline = token.starts_with("always") && token != "always";
-            if inline {
+    let mut tokens = rtl_tokens(code);
+    while let Some((word, mut tail)) = tokens.next() {
+        match (word, depth) {
+            ("always", _) => {
+                depth = None;
+                let Some(body) = tail
+                    .trim_start_matches(|c: char| c != '\n' && c.is_whitespace())
+                    .strip_prefix("@(*)")
+                else {
+                    continue;
+                };
+                tail = body;
+                tokens = rtl_tokens(body);
                 depth = Some(0);
                 parentheses = 0;
-            } else if let Some(level) = depth {
-                match token {
-                    "(" => parentheses += 1,
-                    ")" => parentheses = parentheses.saturating_sub(1),
-                    "begin" => depth = Some(level + 1),
-                    "end" if level > 1 => depth = Some(level - 1),
-                    "always" | "end" => depth = None,
-                    ";" if level == 0 && parentheses == 0 => depth = None,
-                    _ if token.starts_with('\\') => continue,
-                    _ => {}
-                }
-            } else {
-                continue;
             }
-            if depth.is_none() || parentheses != 0 {
-                continue;
-            }
-            if let Some(caps) = NBA.captures(&code[start + marker.end()..]) {
-                if inline || caps[0].contains('\n') {
-                    let operator = start + marker.end() + caps.get(1).unwrap().start();
-                    result.push_str(&content[copied..operator]);
-                    copied = operator + 1;
-                }
+            (_, None) => continue,
+            ("(", _) => parentheses += 1,
+            (")", _) => parentheses = parentheses.saturating_sub(1),
+            ("begin", Some(level)) => depth = Some(level + 1),
+            ("end", Some(level)) if level > 1 => depth = Some(level - 1),
+            ("end", _) => depth = None,
+            (";", Some(0)) if parentheses == 0 => depth = None,
+            (";" | "endcase" | "else", _) => {}
+            _ => continue,
+        }
+        if depth.is_none() || parentheses != 0 {
+            continue;
+        }
+        if let Some(caps) = NBA.captures(tail) {
+            if word == "always" || caps[0].contains('\n') {
+                let operator = code.len() - tail.len() + caps.get(1).unwrap().start();
+                result.push_str(&content[copied..operator]);
+                copied = operator + 1;
             }
         }
     }
@@ -506,15 +501,15 @@ endmodule
         assert!(out.contains("    q <= d;"), "sequential NBA kept:\n{out}");
     }
 
-    /// `begin` inside an identifier must not open a level: the depth
-    /// never returning to zero leaks the rewrite into every sequential
-    /// block below — silent RTL corruption.
+    /// A keyword within a pin name must not open or close a block. Both
+    /// underscores and dollar signs are ordinary identifier characters.
     #[test]
     fn nba_rewrite_ignores_begin_inside_identifiers() {
         let src = "\
 module m;
 always @(*) begin
-    state_begin <= next;
+    state_begin <= state$end;
+    done <= next;
 end
 always @(posedge clk) begin
     q <= d;
@@ -522,8 +517,9 @@ end
 endmodule
 ";
         let out = rewrite_combinational_nba(src, &rtl_code(src));
+        assert!(out.contains("    done = next;"));
         assert!(
-            out.contains("    state_begin = next;"),
+            out.contains("    state_begin = state$end;"),
             "comb NBA rewritten:\n{out}"
         );
         assert!(out.contains("    q <= d;"), "sequential NBA kept:\n{out}");
