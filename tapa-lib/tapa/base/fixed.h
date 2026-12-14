@@ -529,11 +529,8 @@ TAPA_FIXED_FLOAT_COMPARE(>=)
 template <int W, int I, bool S, q_mode Q, o_mode O, int N>
 inline std::string fixed_base<W, I, S, Q, O, N>::to_string(int radix,
                                                            bool sign) const {
-  const int step = internal::bits_per_digit(radix);
-  if (!step && radix != 10) {
-    assert(false && "to_string radix must be 2, 8, 10, or 16");
-    radix = 10;
-  }
+  const auto format = internal::text_radix(radix);
+  assert(format.base() == radix && "to_string radix must be 2, 8, 10, or 16");
   const bool minus = sign && S && V.get_bit(W - 1);
   i<W + 1> value(V);
   if (minus) value = i<W + 1>(-value);
@@ -543,13 +540,13 @@ inline std::string fixed_base<W, I, S, Q, O, N>::to_string(int radix,
   // any overflow at that width before the whole part widens.
   u<internal::imax(I, 0) + 1> whole;
   if constexpr (I > 0) whole = pattern >> (W - I);
-  text += internal::vendor_text(whole, radix, false);
+  text += internal::vendor_text(whole, format, false);
   constexpr int F = internal::imax(W - I, 1);
   // Sign-extended: an unsigned fraction of a negative value wraps.
   const u<F> fraction = W - I > 0 ? u<F>(value) : u<F>(0);
   if (fraction.is_zero()) return text;
   text += '.';
-  if (radix == 10) {
+  if (!format.bits) {
     // Every binary fraction has a finite decimal expansion.
     u<F + 4> rest(fraction);
     while (!rest.is_zero()) {
@@ -559,7 +556,8 @@ inline std::string fixed_base<W, I, S, Q, O, N>::to_string(int radix,
     }
     return text;
   }
-  internal::append_digits(text, fraction, F - 1, step, /*uppercase=*/false);
+  internal::append_digits(text, fraction, F - 1, format.bits,
+                          /*uppercase=*/false);
   if (radix == 16) text += "p0";
   return text;
 }

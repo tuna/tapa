@@ -9,6 +9,7 @@
 // On Xilinx HLS targets tapa/xilinx/hls/int.h supplies the vendor aliases.
 #if !defined(TAPA_TARGET_XILINX_HLS_)
 
+#include <algorithm>
 #include <cassert>
 #include <climits>
 #include <cmath>
@@ -675,8 +676,20 @@ inline bool bit_at(const int_base<W, S>& x, int k) {
   return k >= 0 && ((x.extended_limb(k / 64) >> (k % 64)) & 1);
 }
 
-constexpr int bits_per_digit(int radix) {
-  return radix == 16 ? 4 : radix == 8 ? 3 : radix == 2 ? 1 : 0;
+// Nondecimal text groups bits at the binary point. Its prefix also
+// overrides a stream's basefield on input.
+struct radix {
+  int bits;
+  const char* prefix;
+  constexpr int base() const { return bits ? 1 << bits : 10; }
+};
+inline constexpr radix kBitGroups[] = {{1, "0b"}, {3, "0o"}, {4, "0x"}};
+inline constexpr char kDigits[] = "0123456789abcdef";
+
+constexpr radix text_radix(int base) {
+  for (auto group : kBitGroups)
+    if (group.base() == base) return group;
+  return {0, ""};
 }
 
 // Group the bits from the top digit down. Integers can need zero padding
@@ -684,12 +697,12 @@ constexpr int bits_per_digit(int radix) {
 template <int W>
 inline void append_digits(std::string& text, const u<W>& bits, int top,
                           int step, bool uppercase) {
-  const char* digits = uppercase ? "0123456789ABCDEF" : "0123456789abcdef";
+  const auto alphabet = uppercase ? "0123456789ABCDEF" : kDigits;
   for (; top >= 0; top -= step) {
     unsigned digit = 0;
     for (int offset = 0; offset < step; ++offset)
       digit = 2 * digit + bit_at(bits, top - offset);
-    text += digits[digit];
+    text += alphabet[digit];
   }
 }
 
@@ -703,20 +716,16 @@ inline void append_digits(std::string& text, const u<W>& bits, int top,
 // are uppercase, and zero is "0" with no prefix; up to 64 bits it is
 // "0x0", "0o0" or "0b0". Decimal zero is "0".
 template <int W, bool S>
-inline std::string vendor_text(const int_base<W, S>& x, int radix,
+inline std::string vendor_text(const int_base<W, S>& x, radix format,
                                bool want_signed) {
   constexpr bool kWide = W > 64;
-  const int step = bits_per_digit(radix);
-  if (!step && radix != 10) {
-    assert(false && "to_string base must be 2, 8, 10, or 16");
-    radix = 10;
-  }
+  const auto step = format.bits;
   const bool minus = want_signed && S && x.negative();
   // The magnitude's bit pattern must print unsigned, or RetType re-sign-
   // extends its top bit.
   u<W> rest(minus ? x.magnitude() : x);
   const std::string sign = minus ? "-" : "";
-  if (radix == 10) {
+  if (!step) {
     if constexpr (!kWide) return sign + std::to_string(rest.to_uint64());
     const u<W> chunk(10000000000000000000ULL);  // 10^19 fits one limb.
     std::string parts;
@@ -732,12 +741,11 @@ inline std::string vendor_text(const int_base<W, S>& x, int radix,
     return sign + std::to_string(rest.to_uint64()) +
            std::string(parts.rbegin(), parts.rend());
   }
-  const char* prefix = radix == 16 ? "0x" : radix == 8 ? "0o" : "0b";
-  if (x.is_zero()) return kWide ? "0" : std::string(prefix) + "0";
+  if (x.is_zero()) return kWide ? "0" : std::string(format.prefix) + "0";
   int top = W - 1;
   while (!rest.get_bit(top)) --top;
   const int width = (top / step + 1) * step;
-  std::string text = sign + prefix;
+  std::string text = sign + format.prefix;
   if (!minus && width < W && (kWide || top == width - 1)) text += '0';
   append_digits(text, rest, width - 1, step, kWide);
   return text;
@@ -769,7 +777,9 @@ inline std::ostream& operator<<(std::ostream& os, const int_base<W, S>& x) {
 template <int W, bool S>
 inline std::string int_base<W, S>::to_string(int base, bool sign) const {
   if (base == 2) sign = false;
-  return internal::vendor_text(*this, base, base == 10 ? S : sign);
+  const auto format = internal::text_radix(base);
+  assert(format.base() == base && "to_string base must be 2, 8, 10, or 16");
+  return internal::vendor_text(*this, format, base == 10 ? S : sign);
 }
 
 /// Reads one token into @p x: the stream's basefield selects the radix,
@@ -779,51 +789,32 @@ template <int W, bool S>
 inline std::istream& operator>>(std::istream& in, int_base<W, S>& x) {
   std::string str;
   in >> str;
-  const std::ios_base::fmtflags basefield =
-      in.flags() & std::ios_base::basefield;
+  const auto basefield = in.flags() & std::ios_base::basefield;
   int base = basefield == std::ios_base::oct   ? 8
              : basefield == std::ios_base::hex ? 16
                                                : 10;
-  size_t pos = 0;
-  bool neg = false;
-  if (pos < str.size() && (str[pos] == '-' || str[pos] == '+')) {
-    neg = str[pos] == '-';
-    ++pos;
-  }
-  if (pos + 1 < str.size() && str[pos] == '0') {
-    const char c = str[pos + 1];
-    if (c == 'x' || c == 'X') {
-      base = 16;
+  for (char& c : str)
+    if (c >= 'A' && c <= 'Z') c += 'a' - 'A';
+  const char sign = str.empty() ? 0 : str.front();
+  size_t pos = sign == '-' || sign == '+';
+  for (auto group : internal::kBitGroups) {
+    if (str.compare(pos, 2, group.prefix) == 0) {
+      base = group.base();
       pos += 2;
-    } else if (c == 'b' || c == 'B') {
-      base = 2;
-      pos += 2;
-    } else if (c == 'o' || c == 'O') {
-      base = 8;
-      pos += 2;
-    }
-  }
-  u<W> v(0);
-  bool any = false;
-  for (; pos < str.size(); ++pos) {
-    const char c = str[pos];
-    int digit;
-    if (c >= '0' && c <= '9') {
-      digit = c - '0';
-    } else if (c >= 'a' && c <= 'f') {
-      digit = c - 'a' + 10;
-    } else if (c >= 'A' && c <= 'F') {
-      digit = c - 'A' + 10;
-    } else {
       break;
     }
-    if (digit >= base) break;
-    v = v * u<W>(base) + u<W>(digit);
-    any = true;
   }
-  if (!any) in.setstate(std::ios_base::failbit);
+  const auto first = pos;
+  const auto* digits = internal::kDigits;
+  u<W> v(0);
+  for (; pos < str.size(); ++pos) {
+    const auto digit = std::find(digits, digits + base, str[pos]) - digits;
+    if (digit == base) break;
+    v = v * u<W>(base) + u<W>(digit);
+  }
+  if (pos == first) in.setstate(std::ios_base::failbit);
   x = int_base<W, S>(v);
-  if (neg) x = -x;  // widened by one bit, then truncated back to W
+  if (sign == '-') x = -x;  // widened by one bit, then truncated back to W
   return in;
 }
 
