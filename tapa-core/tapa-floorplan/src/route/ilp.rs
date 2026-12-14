@@ -507,70 +507,50 @@ pub fn route_nets(
 
 #[cfg(test)]
 mod tests {
-    use std::collections::HashMap;
-
     use super::*;
     use crate::device::model::{test_grid, DirCaps};
     use crate::device::select::select_device;
     use crate::solver::{CbcSolver, LpSolution, LpStatus};
 
-    #[derive(Debug)]
-    struct FixedSolver {
-        status: LpStatus,
-        objective: f64,
-        values: Vec<(LpVar, f64)>,
+    /// Model the answers the router must distinguish, including an
+    /// optimal status with missing variables and an explicit all-zero row.
+    enum Answer {
+        Never,
+        Empty(LpStatus),
+        Uniform(f64),
+        Select(LpVar, f64),
     }
 
-    impl Solver for FixedSolver {
-        fn solve(&self, _model: &LpModel, _opts: &SolveOpts) -> Result<LpSolution, SolverError> {
-            Ok(LpSolution {
-                status: self.status,
-                objective: self.objective,
-                values: self.values.iter().copied().collect::<HashMap<_, _>>(),
-            })
-        }
-    }
-
-    #[derive(Debug)]
-    struct PanicSolver;
-
-    impl Solver for PanicSolver {
-        fn solve(&self, _model: &LpModel, _opts: &SolveOpts) -> Result<LpSolution, SolverError> {
-            panic!("invalid routing input must be rejected before solving")
-        }
-    }
-
-    /// A solver answering `value` for every model variable, with `selected`
-    /// forced to 1: enough to steer selection readback deterministically.
-    #[derive(Debug)]
-    struct DictatedSolver {
-        objective: f64,
-        value: f64,
-        selected: Option<LpVar>,
-    }
-
-    impl Solver for DictatedSolver {
-        fn solve(&self, model: &LpModel, _opts: &SolveOpts) -> Result<LpSolution, SolverError> {
-            let mut values = model
-                .vars
-                .iter()
-                .enumerate()
-                .map(|(index, _)| {
-                    (
-                        LpVar(u32::try_from(index).expect("variable count fits u32")),
-                        self.value,
-                    )
-                })
-                .collect::<HashMap<_, _>>();
-            if let Some(selected) = self.selected {
-                values.insert(selected, 1.0);
-            }
-            Ok(LpSolution {
+    impl Solver for Answer {
+        fn solve(&self, model: &LpModel, _: &SolveOpts) -> Result<LpSolution, SolverError> {
+            let mut solution = LpSolution {
                 status: LpStatus::Optimal,
-                objective: self.objective,
-                values,
-            })
+                objective: 0.0,
+                values: std::collections::HashMap::new(),
+            };
+            let value = match *self {
+                Self::Never => panic!("invalid routing input must be rejected before solving"),
+                Self::Empty(status) => return Ok(LpSolution { status, ..solution }),
+                Self::Uniform(value) => value,
+                Self::Select(var, objective) => {
+                    solution.objective = objective;
+                    solution.values.insert(var, 1.0);
+                    0.0
+                }
+            };
+            for index in 0..u32::try_from(model.num_vars()).expect("small test model") {
+                solution.values.entry(LpVar(index)).or_insert(value);
+            }
+            Ok(solution)
         }
+    }
+
+    fn net(src: Cell, dst: Cell, width: u32) -> RouteNet {
+        RouteNet { src, dst, width }
+    }
+
+    fn across(width: u32) -> RouteNet {
+        net((0, 0), (1, 0), width)
     }
 
     fn toy_device(direct_capacity: u64) -> Device {
@@ -611,11 +591,7 @@ mod tests {
     #[test]
     fn single_path_net_routes_straight() {
         let device = select_device("u280").expect("u280");
-        let nets = [RouteNet {
-            src: (0, 0),
-            dst: (0, 2),
-            width: 33,
-        }];
+        let nets = [net((0, 0), (0, 2), 33)];
         let routes = route_with_cbc(&nets, &device);
         assert_eq!(
             routes[0],
@@ -627,11 +603,7 @@ mod tests {
     #[test]
     fn minimax_router_uses_a_detour_around_a_narrow_boundary() {
         let device = toy_device(5);
-        let nets = [RouteNet {
-            src: (0, 0),
-            dst: (1, 0),
-            width: 10,
-        }];
+        let nets = [across(10)];
         let routes = route_with_cbc(&nets, &device);
         assert_eq!(
             routes[0],
@@ -643,11 +615,7 @@ mod tests {
     #[test]
     fn unconstrained_routing_prefers_the_shortest_path() {
         let device = toy_unbounded_device();
-        let nets = [RouteNet {
-            src: (0, 0),
-            dst: (1, 1),
-            width: 1,
-        }];
+        let nets = [net((0, 0), (1, 1), 1)];
         let routes = route_with_cbc(&nets, &device);
         assert_eq!(
             routes[0].len(),
@@ -684,11 +652,7 @@ mod tests {
     #[test]
     fn staircase_route_is_found_when_shaped_paths_are_blocked() {
         let device = staircase_only_device();
-        let nets = [RouteNet {
-            src: (0, 0),
-            dst: (2, 2),
-            width: 1,
-        }];
+        let nets = [net((0, 0), (2, 2), 1)];
         let routes = route_with_cbc(&nets, &device);
         assert_eq!(
             routes[0],
@@ -703,11 +667,7 @@ mod tests {
         // the primary objective ties; the refinement must pick the first
         // (direct) candidate deterministically.
         let device = toy_device(100);
-        let nets = [RouteNet {
-            src: (0, 0),
-            dst: (1, 0),
-            width: 10,
-        }];
+        let nets = [across(10)];
         let routes = route_with_cbc(&nets, &device);
         assert_eq!(
             routes[0],
@@ -721,11 +681,7 @@ mod tests {
         // Width 10 against a derated capacity of 7 on the only direct hop;
         // the two-hop detour crosses capacity-70 boundaries instead.
         let device = toy_device(10);
-        let nets = [RouteNet {
-            src: (0, 0),
-            dst: (1, 0),
-            width: 10,
-        }];
+        let nets = [across(10)];
         let routes = route_with_cbc(&nets, &device);
         assert_eq!(
             routes[0],
@@ -734,105 +690,43 @@ mod tests {
         );
     }
 
-    #[test]
-    fn missing_path_selection_is_not_defaulted_to_path_zero() {
-        let device = toy_device(100);
-        let nets = [RouteNet {
-            src: (0, 0),
-            dst: (1, 0),
-            width: 1,
-        }];
+    fn invalid_solution(capacity: u64, width: u32, answer: &Answer, expected: &str) {
         let err = route_nets(
-            &nets,
-            &device,
+            &[across(width)],
+            &toy_device(capacity),
             None,
-            &DictatedSolver {
-                objective: 0.0,
-                value: 0.0,
-                selected: None,
-            },
+            answer,
             &SolveOpts::default(),
         )
-        .expect_err("no path selected");
+        .expect_err(expected);
         assert!(matches!(err, RouteError::InvalidSolution(_)), "got {err}");
-        assert!(err.to_string().contains("no path selected"), "got {err}");
+        assert!(err.to_string().contains(expected), "got {err}");
+    }
+
+    #[test]
+    fn missing_path_selection_is_not_defaulted_to_path_zero() {
+        invalid_solution(100, 1, &Answer::Uniform(0.0), "no path selected");
     }
 
     #[test]
     fn omitted_path_variable_is_rejected() {
-        let device = toy_device(100);
-        let nets = [RouteNet {
-            src: (0, 0),
-            dst: (1, 0),
-            width: 1,
-        }];
-        let err = route_nets(
-            &nets,
-            &device,
-            None,
-            &FixedSolver {
-                status: LpStatus::Optimal,
-                objective: 0.0,
-                values: Vec::new(),
-            },
-            &SolveOpts::default(),
-        )
-        .expect_err("omitted path variable");
-        assert!(matches!(err, RouteError::InvalidSolution(_)), "got {err}");
-        assert!(err.to_string().contains("omitted"), "got {err}");
+        invalid_solution(100, 1, &Answer::Empty(LpStatus::Optimal), "omitted");
     }
 
     #[test]
     fn fractional_path_selection_is_rejected() {
-        let device = toy_device(100);
-        let nets = [RouteNet {
-            src: (0, 0),
-            dst: (1, 0),
-            width: 1,
-        }];
-        let err = route_nets(
-            &nets,
-            &device,
-            None,
-            &DictatedSolver {
-                objective: 0.0,
-                value: 0.5,
-                selected: None,
-            },
-            &SolveOpts::default(),
-        )
-        .expect_err("fractional path variable");
-        assert!(matches!(err, RouteError::InvalidSolution(_)), "got {err}");
-        assert!(err.to_string().contains("not binary"), "got {err}");
+        invalid_solution(100, 1, &Answer::Uniform(0.5), "not binary");
     }
 
     #[test]
     fn over_capacity_solution_is_rejected() {
-        // x0 is max_crossings; per-candidate path variables follow with the
-        // direct path first (shortest-first enumeration). Its derated
-        // capacity is round(10 * 0.7) = 7.
-        let device = toy_device(10);
-        let nets = [RouteNet {
-            src: (0, 0),
-            dst: (1, 0),
-            width: 11,
-        }];
-        let err = route_nets(
-            &nets,
-            &device,
-            None,
-            &DictatedSolver {
-                objective: 1.1,
-                value: 0.0,
-                selected: Some(LpVar(1)),
-            },
-            &SolveOpts::default(),
-        )
-        .expect_err("11 wires over a capacity-7 boundary is illegal");
-        assert!(matches!(err, RouteError::InvalidSolution(_)), "got {err}");
-        assert!(
-            err.to_string().contains("exceeding its capacity 7"),
-            "got {err}"
+        // x0 is utilization and x1 the shortest path. The direct
+        // boundary's derated capacity is round(10 * 0.7) = 7.
+        invalid_solution(
+            10,
+            11,
+            &Answer::Select(LpVar(1), 1.1),
+            "exceeding its capacity 7",
         );
     }
 
@@ -845,18 +739,10 @@ mod tests {
             available: std::collections::BTreeMap::from([((0, 0), 15)]),
         };
         let err = route_nets(
-            &[RouteNet {
-                src: (0, 0),
-                dst: (1, 0),
-                width: 8,
-            }],
+            &[across(8)],
             &toy_device(100),
             Some(&budget),
-            &DictatedSolver {
-                objective: 0.0,
-                value: 0.0,
-                selected: Some(LpVar(1)),
-            },
+            &Answer::Select(LpVar(1), 0.0),
             &SolveOpts::default(),
         )
         .expect_err("solver must not overcommit a slot");
@@ -867,31 +753,19 @@ mod tests {
     fn zero_capacity_forbids_any_crossing() {
         let device = toy_device(0);
         // x0 is max_crossings; x1 is the direct path's variable.
-        let solver = || DictatedSolver {
-            objective: 0.0,
-            value: 0.0,
-            selected: Some(LpVar(1)),
-        };
+        let solver = Answer::Select(LpVar(1), 0.0);
 
         // A positive-width net may not cross: a zero-capacity boundary carries
         // no wires, derated or not.
-        let nets = [RouteNet {
-            src: (0, 0),
-            dst: (1, 0),
-            width: 1,
-        }];
-        let err = route_nets(&nets, &device, None, &solver(), &SolveOpts::default())
+        let nets = [across(1)];
+        let err = route_nets(&nets, &device, None, &solver, &SolveOpts::default())
             .expect_err("wire over a zero-capacity boundary");
         assert!(matches!(err, RouteError::InvalidSolution(_)), "got {err}");
 
         // A zero-width net crosses nothing and is legal.
-        let nets = [RouteNet {
-            src: (0, 0),
-            dst: (1, 0),
-            width: 0,
-        }];
+        let nets = [across(0)];
         assert_eq!(
-            route_nets(&nets, &device, None, &solver(), &SolveOpts::default())
+            route_nets(&nets, &device, None, &solver, &SolveOpts::default())
                 .expect("zero-width net crosses nothing"),
             vec![vec![(0, 0), (1, 0)]],
         );
@@ -902,16 +776,8 @@ mod tests {
         // Every boundary defaults to the unconstrained sentinel, so no
         // max_crossings variable exists: x0 is the direct path's variable.
         let device = toy_unbounded_device();
-        let nets = [RouteNet {
-            src: (0, 0),
-            dst: (1, 0),
-            width: 1_000_000,
-        }];
-        let solver = DictatedSolver {
-            objective: 1.0,
-            value: 0.0,
-            selected: Some(LpVar(0)),
-        };
+        let nets = [across(1_000_000)];
+        let solver = Answer::Select(LpVar(0), 1.0);
         assert_eq!(
             route_nets(&nets, &device, None, &solver, &SolveOpts::default())
                 .expect("an unconstrained device imposes no wire budget"),
@@ -925,18 +791,7 @@ mod tests {
     #[test]
     fn infeasible_routing_names_the_congested_boundary() {
         let device = toy_device(0);
-        let nets = [
-            RouteNet {
-                src: (0, 0),
-                dst: (1, 0),
-                width: 40,
-            },
-            RouteNet {
-                src: (0, 1),
-                dst: (1, 1),
-                width: 40,
-            },
-        ];
+        let nets = [across(40), net((0, 1), (1, 1), 40)];
         let opts = SolveOpts {
             threads: Some(1),
             ..SolveOpts::default()
@@ -958,20 +813,12 @@ mod tests {
     #[test]
     fn infeasible_routing_status_is_propagated() {
         let device = toy_device(100);
-        let nets = [RouteNet {
-            src: (0, 0),
-            dst: (1, 0),
-            width: 1,
-        }];
+        let nets = [across(1)];
         let err = route_nets(
             &nets,
             &device,
             None,
-            &FixedSolver {
-                status: LpStatus::Infeasible,
-                objective: 0.0,
-                values: Vec::new(),
-            },
+            &Answer::Empty(LpStatus::Infeasible),
             &SolveOpts::default(),
         )
         .expect_err("an over-congested design proves infeasible");
@@ -981,12 +828,8 @@ mod tests {
     #[test]
     fn invalid_endpoint_is_rejected_before_solving() {
         let device = toy_device(100);
-        let nets = [RouteNet {
-            src: (0, 0),
-            dst: (2, 0),
-            width: 1,
-        }];
-        let err = route_nets(&nets, &device, None, &PanicSolver, &SolveOpts::default())
+        let nets = [net((0, 0), (2, 0), 1)];
+        let err = route_nets(&nets, &device, None, &Answer::Never, &SolveOpts::default())
             .expect_err("outside endpoint");
         assert!(
             matches!(err, RouteError::InvalidEndpoint { .. }),
@@ -997,22 +840,14 @@ mod tests {
     #[test]
     fn routing_preserves_non_infeasible_solver_statuses() {
         let device = toy_device(100);
-        let nets = [RouteNet {
-            src: (0, 0),
-            dst: (1, 0),
-            width: 1,
-        }];
+        let nets = [across(1)];
 
         for status in [LpStatus::NotSolved, LpStatus::Unbounded] {
             let err = route_nets(
                 &nets,
                 &device,
                 None,
-                &FixedSolver {
-                    status,
-                    objective: 0.0,
-                    values: Vec::new(),
-                },
+                &Answer::Empty(status),
                 &SolveOpts::default(),
             )
             .expect_err("non-incumbent status");
@@ -1026,7 +861,6 @@ mod tests {
     #[test]
     fn nets_between_the_same_slots_share_one_enumeration() {
         let device = toy_device(100);
-        let net = |src, dst, width| RouteNet { src, dst, width };
         let nets = [
             net((0, 0), (1, 1), 8),
             net((0, 0), (1, 1), 9),
@@ -1045,12 +879,7 @@ mod tests {
 
     #[test]
     fn identical_nets_are_ordered_to_break_their_permutation_symmetry() {
-        let net = |width| RouteNet {
-            src: (0, 0),
-            dst: (1, 0),
-            width,
-        };
-        let nets = [net(8), net(8), net(9), net(8)];
+        let nets = [across(8), across(8), across(9), across(8)];
         let mut lp = LpModel::new();
         let path_vars: Vec<Vec<LpVar>> = (0..nets.len())
             .map(|net_index| {
@@ -1100,11 +929,7 @@ mod tests {
     #[test]
     fn symmetry_ordering_canonicalizes_identical_nets_without_losing_answers() {
         let device = toy_device(100);
-        let net = RouteNet {
-            src: (0, 0),
-            dst: (1, 0),
-            width: 10,
-        };
+        let net = across(10);
         let nets = [net, net, net];
         let routes = route_with_cbc(&nets, &device);
         assert_eq!(routes.len(), 3);
