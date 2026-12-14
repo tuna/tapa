@@ -16,6 +16,7 @@ use std::fmt;
 use serde::{Deserialize, Serialize};
 
 use crate::connectivity::MemoryBank;
+use crate::error::WireText;
 
 /// Physical storage depth used for a shallow FIFO while floorplanning.
 ///
@@ -184,8 +185,9 @@ impl fmt::Display for Coor {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
             f,
-            "SLOT_X{}Y{}_TO_SLOT_X{}Y{}",
-            self.dl_x, self.dl_y, self.ur_x, self.ur_y
+            "{}_TO_{}",
+            SlotTag((self.dl_x, self.dl_y)),
+            SlotTag((self.ur_x, self.ur_y))
         )
     }
 }
@@ -198,7 +200,7 @@ impl Serialize for Coor {
 
 impl<'de> Deserialize<'de> for Coor {
     fn deserialize<D: serde::Deserializer<'de>>(de: D) -> Result<Self, D::Error> {
-        let name = String::deserialize(de)?;
+        let WireText(name) = WireText::deserialize(de)?;
         Self::from_region_or_slot_name(&name)
             .ok_or_else(|| serde::de::Error::custom(format!("invalid region `{name}`")))
     }
@@ -561,8 +563,23 @@ pub type Slot = (u32, u32);
 
 /// The short tag carried by a route step in the work state.
 #[must_use]
-pub fn slot_tag((x, y): Slot) -> String {
-    format!("SLOT_X{x}Y{y}")
+pub fn slot_tag(slot: Slot) -> String {
+    SlotTag(slot).to_string()
+}
+
+struct SlotTag(Slot);
+
+impl fmt::Display for SlotTag {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let (x, y) = self.0;
+        write!(f, "SLOT_X{x}Y{y}")
+    }
+}
+
+impl Serialize for SlotTag {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_str(self)
+    }
 }
 
 /// Only the JSON boundary handles route tags. The planner, RTL, and XDC
@@ -570,16 +587,16 @@ pub fn slot_tag((x, y): Slot) -> String {
 mod slot_path {
     use serde::{Deserialize, Deserializer, Serializer};
 
-    use super::{slot_tag, Coor, Slot};
+    use super::{Coor, Slot, SlotTag, WireText};
 
     pub fn serialize<S: Serializer>(path: &[Slot], serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.collect_seq(path.iter().copied().map(slot_tag))
+        serializer.collect_seq(path.iter().copied().map(SlotTag))
     }
 
     pub fn deserialize<'de, D: Deserializer<'de>>(de: D) -> Result<Vec<Slot>, D::Error> {
-        Vec::<String>::deserialize(de)?
+        Vec::<WireText>::deserialize(de)?
             .into_iter()
-            .map(|name| {
+            .map(|WireText(name)| {
                 Coor::from_atomic_region_name(&name)
                     .map(|c| (c.dl_x, c.dl_y))
                     .ok_or_else(|| serde::de::Error::custom(format!("invalid slot `{name}`")))

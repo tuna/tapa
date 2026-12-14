@@ -67,6 +67,12 @@ pub fn parse_json<T: DeserializeOwned>(json: &str) -> Result<T, ParseError> {
     Ok(value)
 }
 
+/// Borrow short wire labels from the input. Readers and escaped strings
+/// can supply owned text instead.
+#[derive(Deserialize)]
+#[serde(transparent)]
+pub struct WireText<'a>(#[serde(borrow)] pub std::borrow::Cow<'a, str>);
+
 /// Detect duplicate keys while reading the original object. Both a JSON
 /// value and serde's default map would have kept only the last occurrence.
 pub struct UniqueMap<W, K, V> {

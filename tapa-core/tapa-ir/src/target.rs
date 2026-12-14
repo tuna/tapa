@@ -5,6 +5,8 @@ use std::str::FromStr;
 use serde::{Deserialize, Serialize};
 use strum::EnumString;
 
+use crate::error::WireText;
+
 /// Compilation flow target — the flows the pipeline can drive.
 ///
 /// Serializes to the exact wire strings `"xilinx-vitis"` / `"xilinx-slash"` /
@@ -39,7 +41,7 @@ impl Serialize for Target {
 
 impl<'de> Deserialize<'de> for Target {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let s = String::deserialize(deserializer)?;
+        let WireText(s) = WireText::deserialize(deserializer)?;
         Self::from_str(&s).map_err(|_| {
             // The flow target has exactly one home (`TaskGraph::target`), so
             // this parse is the only place an unsupported flow can be caught

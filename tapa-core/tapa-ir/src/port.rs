@@ -4,6 +4,8 @@ use serde::{Deserialize, Serialize};
 use std::str::FromStr;
 use strum::{EnumString, IntoStaticStr};
 
+use crate::error::WireText;
+
 /// Split a binding at its first bracketed index into base, index and tail.
 /// This preserves the spelling of all three pieces, even for expressions
 /// that are not identifiers.
@@ -114,7 +116,7 @@ impl Serialize for ArgCategory {
 
 impl<'de> Deserialize<'de> for ArgCategory {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let s = String::deserialize(deserializer)?;
+        let WireText(s) = WireText::deserialize(deserializer)?;
         Self::from_str(&s)
             .map_err(|_| serde::de::Error::custom(format!("unknown port category `{s}`")))
     }
