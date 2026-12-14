@@ -37,7 +37,11 @@ inline constexpr int kWords = (::tapa::widthof<T>() + 31) / 32;
 // faster and do not grow program memory through forced unrolling. Bit casts
 // preserve the element's object representation without type-punning pointers.
 template <typename T>
-struct word_io {
+struct elem_io {
+  static_assert(sizeof(T) % sizeof(int32) == 0 &&
+                    std::is_trivially_copyable<T>::value,
+                "an AI Engine stream element must be trivially copyable and "
+                "a whole number of 32-bit words");
   using words_t = std::array<int32, kWords<T>>;
 
   static TAPA_AIE_INLINE T read(input_stream<int32>* s) {
@@ -64,46 +68,24 @@ struct word_io {
   }
 };
 
-template <typename T>
-struct elem_io : word_io<T> {
-  static_assert(sizeof(T) % sizeof(int32) == 0 &&
-                    std::is_trivially_copyable<T>::value,
-                "an AI Engine stream element must be trivially copyable and "
-                "a whole number of 32-bit words");
-};
-
+// The vector representation already selects native shapes. Use its lane
+// type for the ADF port so unsigned vectors retain their bit pattern.
 template <typename E, int N>
-struct elem_io<vec_t<E, N>> {
-  using lane_type = native_lane_t<E>;
-  static TAPA_AIE_INLINE vec_t<E, N> read(input_stream<int32>* s) {
-    if constexpr (is_native_vector<E, N>::value) {
-      return readincr_v<N>(reinterpret_cast<input_stream<lane_type>*>(s));
-    } else {
-      return word_io<vec_t<E, N>>::read(s);
-    }
+struct elem_io<vec_t<E, N, true>> {
+  using vector_type = vec_t<E, N, true>;
+  using lane_type = typename vector_type::lane_type;
+  static TAPA_AIE_INLINE vector_type read(input_stream<int32>* s) {
+    return readincr_v<N>(reinterpret_cast<input_stream<lane_type>*>(s));
   }
   static TAPA_AIE_INLINE void write(output_stream<int32>* s,
-                                    const vec_t<E, N>& value) {
-    if constexpr (is_native_vector<E, N>::value) {
-      // TLAST on the last word, as `word_io::write` explains.
-      writeincr(reinterpret_cast<output_stream<lane_type>*>(s), value.v, true);
-    } else {
-      word_io<vec_t<E, N>>::write(s, value);
-    }
+                                    const vector_type& value) {
+    writeincr(reinterpret_cast<output_stream<lane_type>*>(s), value.v, true);
   }
-  static TAPA_AIE_INLINE vec_t<E, N> load(const int32* p) {
-    if constexpr (is_native_vector<E, N>::value) {
-      return ::aie::load_v<N>(reinterpret_cast<const lane_type*>(p));
-    } else {
-      return word_io<vec_t<E, N>>::load(p);
-    }
+  static TAPA_AIE_INLINE vector_type load(const int32* p) {
+    return ::aie::load_v<N>(reinterpret_cast<const lane_type*>(p));
   }
-  static TAPA_AIE_INLINE void store(int32* p, const vec_t<E, N>& value) {
-    if constexpr (is_native_vector<E, N>::value) {
-      ::aie::store_v(reinterpret_cast<lane_type*>(p), value.v);
-    } else {
-      word_io<vec_t<E, N>>::store(p, value);
-    }
+  static TAPA_AIE_INLINE void store(int32* p, const vector_type& value) {
+    ::aie::store_v(reinterpret_cast<lane_type*>(p), value.v);
   }
 };
 

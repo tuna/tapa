@@ -37,7 +37,7 @@ using native_lane_t = std::conditional_t<
     std::conditional_t<std::is_same_v<T, uint32_t>, int32_t, T>>;
 
 // Vitis 2022.2 cannot mangle a `requires` expression in a default
-// template argument. Use a trait to share the test with the stream ports.
+// template argument. Select the vector representation with a trait.
 template <typename T, int N, typename = void>
 struct is_native_vector : std::false_type {};
 template <typename T, int N>
@@ -125,6 +125,15 @@ struct vec_product {
 template <typename T, int N,
           bool Native = internal::is_native_vector<T, N>::value>
 struct vec_t;
+
+// Keep scalar and vector updates distinct from the fused product overloads.
+#define TAPA_AIE_COMPOUND(op)                                 \
+  TAPA_AIE_INLINE vec_t& operator op## = (const vec_t& rhs) { \
+    return *this = *this op rhs;                              \
+  }                                                           \
+  TAPA_AIE_INLINE vec_t& operator op## = (T rhs) {            \
+    return *this = *this op rhs;                              \
+  }
 
 template <typename T, int N>
 struct vec_t<T, N, true> {
@@ -216,18 +225,9 @@ struct vec_t<T, N, true> {
   }
   TAPA_AIE_INLINE vec_t operator-() const { return ::aie::neg(v); }
 
-  TAPA_AIE_INLINE vec_t& operator+=(const vec_t& o) {
-    return *this = *this + o;
-  }
-  TAPA_AIE_INLINE vec_t& operator-=(const vec_t& o) {
-    return *this = *this - o;
-  }
-  TAPA_AIE_INLINE vec_t& operator*=(const vec_t& o) {
-    return *this = *this * o;
-  }
-  TAPA_AIE_INLINE vec_t& operator+=(T o) { return *this = *this + o; }
-  TAPA_AIE_INLINE vec_t& operator-=(T o) { return *this = *this - o; }
-  TAPA_AIE_INLINE vec_t& operator*=(T o) { return *this = *this * o; }
+  TAPA_AIE_COMPOUND(+)
+  TAPA_AIE_COMPOUND(-)
+  TAPA_AIE_COMPOUND(*)
   template <typename Left>
   TAPA_AIE_INLINE vec_t& operator+=(const product<Left>& p) {
     v = p.mac(v, /*sub=*/false);
@@ -317,18 +317,9 @@ struct vec_t<T, N, false> {
     return out;
   }
 
-  TAPA_AIE_INLINE vec_t& operator+=(const vec_t& o) {
-    return *this = *this + o;
-  }
-  TAPA_AIE_INLINE vec_t& operator-=(const vec_t& o) {
-    return *this = *this - o;
-  }
-  TAPA_AIE_INLINE vec_t& operator*=(const vec_t& o) {
-    return *this = *this * o;
-  }
-  TAPA_AIE_INLINE vec_t& operator+=(T o) { return *this = *this + o; }
-  TAPA_AIE_INLINE vec_t& operator-=(T o) { return *this = *this - o; }
-  TAPA_AIE_INLINE vec_t& operator*=(T o) { return *this = *this * o; }
+  TAPA_AIE_COMPOUND(+)
+  TAPA_AIE_COMPOUND(-)
+  TAPA_AIE_COMPOUND(*)
   TAPA_AIE_INLINE vec_t& operator+=(const internal::vec_product<T, N>& p) {
     v = p.mac(v, /*sub=*/false);
     return *this;
@@ -338,6 +329,8 @@ struct vec_t<T, N, false> {
     return *this;
   }
 };
+
+#undef TAPA_AIE_COMPOUND
 
 template <typename To, typename From>
 TAPA_AIE_INLINE
