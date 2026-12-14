@@ -22,16 +22,13 @@ namespace tapa::cc {
 namespace {
 
 using test_support::Contains;
-using test_support::TempRoot;
 using test_support::TreePipelineRun;
-using test_support::VirtualTu;
 
 // A two-TU run over independent files, both indexed before the merge.
-TreePipelineRun RunTwoTus(const std::string& name, const std::string& code_a,
-                          const std::string& code_b, const std::string& top) {
+TreePipelineRun RunTwoTus(const std::string& code_a, const std::string& code_b,
+                          const std::string& top = "Top") {
   return test_support::RunTreePipeline(
-      {VirtualTu{"/proj/a.cpp", code_a}, VirtualTu{"/proj/b.cpp", code_b}}, top,
-      TempRoot("merge", name), {"-std=c++17"});
+      {{"/proj/a.cpp", code_a}, {"/proj/b.cpp", code_b}}, top);
 }
 
 std::string OneError(const ProgramBuilder& builder) {
@@ -60,18 +57,17 @@ constexpr char kCrossCallee[] = R"cpp(
 )cpp";
 
 TEST(Merge, CrossTuInvokeTakesBodyFromOwningTu) {
-  const TreePipelineRun m =
-      RunTwoTus("cross", kCrossCaller, kCrossCallee, "Top");
-  ASSERT_TRUE(m.ok) << (m.diags.empty() ? "" : m.diags.front());
+  const TreePipelineRun m = RunTwoTus(kCrossCaller, kCrossCallee);
+  ASSERT_TRUE(m.ok);
 
   ASSERT_NE(m.builder.FindTask("Top"), nullptr);
   ASSERT_NE(m.builder.FindTask("Worker"), nullptr);
-  EXPECT_EQ(m.builder.FindTask("Top")->level, TaskLevel::kUpper);
-  EXPECT_EQ(m.builder.FindTask("Worker")->level, TaskLevel::kLower);
+  EXPECT_EQ(m.Task("Top").level, TaskLevel::kUpper);
+  EXPECT_EQ(m.Task("Worker").level, TaskLevel::kLower);
 
   // The invoking TU still parses the instances: Worker runs twice, wired
   // through the local FIFO.
-  const TaskModel& top = *m.builder.FindTask("Top");
+  const TaskModel& top = m.Task("Top");
   const auto& workers = top.instances.at("Worker");
   ASSERT_EQ(workers.size(), 2u);
   ASSERT_EQ(top.streams.count("q"), 1u);
@@ -116,9 +112,8 @@ void unused::Work(tapa::mmaps<int, 2> data) {
 }
 void helper::Work(tapa::mmaps<int, 2> data) {}
 )tapa"}},
-      "Top", TempRoot("merge", "other_upper"), {"-std=c++17"},
-      {{"/proj/work.h", header}});
-  ASSERT_TRUE(run.ok) << (run.diags.empty() ? run.json : run.diags.front());
+      "Top", {}, {"-std=c++17"}, {{"/proj/work.h", header}});
+  ASSERT_TRUE(run.ok);
   const auto& out = run.files.at("work.h");
   EXPECT_TRUE(Contains(
       out, "unused { void Work(uint64_t ms_0_offset, uint64_t ms_1_offset);"))
@@ -131,13 +126,12 @@ void helper::Work(tapa::mmaps<int, 2> data) {}
 TEST(Merge, AieKernelIncludesTheTuThatSeesItsDefinition) {
   // The first source mentions the guard but never includes the header.
   const TreePipelineRun m = test_support::RunTreePipeline(
-      {VirtualTu{"/proj/a.cpp",
-                 std::string("// TAPA_TASK_DEF_Worker\n") + kCrossCaller},
-       VirtualTu{"/proj/sub/b.cpp", "#include \"worker.h\"\n"}},
-      "Top", TempRoot("merge", "aie_owner"), {"-std=c++17"},
-      {{"/proj/sub/worker.h", kCrossCallee}}, {{"Worker", SynthTarget::Aie}});
-  ASSERT_TRUE(m.ok) << (m.diags.empty() ? "" : m.diags.front());
-  const auto tasks = nlohmann::json::parse(m.json).at("tasks");
+      {{"/proj/a.cpp", std::string("// TAPA_TASK_DEF_Worker\n") + kCrossCaller},
+       {"/proj/sub/b.cpp", "#include \"worker.h\"\n"}},
+      "Top", {}, {"-std=c++17"}, {{"/proj/sub/worker.h", kCrossCallee}},
+      {{"Worker", SynthTarget::Aie}});
+  ASSERT_TRUE(m.ok);
+  const auto tasks = m.Graph().at("tasks");
   EXPECT_EQ(tasks.at("Top").at("srcs"),
             nlohmann::json::array({"a.cpp", "sub/b.cpp"}));
   EXPECT_EQ(tasks.at("Worker").at("srcs"),
@@ -156,11 +150,11 @@ TEST(Merge, TargetFromAnotherTranslationUnit) {
   const std::string callee =
       "void Leaf(tapa::istream<int>& x, unsigned int count) {}";
   for (bool reverse : {false, true}) {
-    const auto run = RunTwoTus("target_decl", reverse ? callee : caller,
-                               reverse ? caller : callee, "Top");
-    ASSERT_TRUE(run.ok) << (run.diags.empty() ? "" : run.diags.front());
+    const auto run =
+        RunTwoTus(reverse ? callee : caller, reverse ? caller : callee);
+    ASSERT_TRUE(run.ok);
     ASSERT_NE(run.builder.FindTask("Leaf"), nullptr);
-    EXPECT_EQ(run.builder.FindTask("Leaf")->target, SynthTarget::Ignore);
+    EXPECT_EQ(run.Task("Leaf").target, SynthTarget::Ignore);
   }
 }
 
@@ -176,16 +170,15 @@ struct Word { int a, b; };
 void Leaf(tapa::istream<Word>& x) {}
 void Top(tapa::istream<Word>& x) { tapa::task().invoke(Leaf, x); }
 )tapa"}},
-        "Top", TempRoot("merge", "stream_width"), {"-std=c++17"},
+        "Top", {}, {"-std=c++17"},
         {{"/proj/stream.h",
           "struct Word; using In = tapa::istream<Word>&; void Top(In);"}},
         {}, FlowTarget::kXilinxVitis);
   };
   const auto valid = run("");
-  ASSERT_TRUE(valid.ok) << (valid.diags.empty() ? valid.json
-                                                : valid.diags.front());
+  ASSERT_TRUE(valid.ok);
   EXPECT_TRUE(Contains(valid.files.at("stream.h"), "qdma_axis<64, 0, 0, 0>"));
-  EXPECT_EQ(valid.builder.FindTask("Top")->ports.at(0).width, 64u);
+  EXPECT_EQ(valid.Task("Top").ports.at(0).width, 64u);
 
   const auto conflict = run("struct Word { int a; };");
   ASSERT_FALSE(conflict.ok);
@@ -206,11 +199,10 @@ TEST(Merge, CrossTuFramesAndRingsAgreeByParameterPosition) {
     void Top(tapa::istream<int>& input) { tapa::task().invoke(Leaf, input); }
   )cpp";
   const auto run = test_support::RunTreePipeline(
-      {VirtualTu{"/proj/defs.cpp", defs}, VirtualTu{"/proj/decls.cpp", decls}},
-      "Top", TempRoot("merge", "frame_decl"), {"-std=c++17"}, {}, {},
-      FlowTarget::kXilinxVitis);
-  ASSERT_TRUE(run.ok) << (run.diags.empty() ? "" : run.diags.front());
-  const auto tasks = nlohmann::json::parse(run.json).at("tasks");
+      {{"/proj/defs.cpp", defs}, {"/proj/decls.cpp", decls}}, "Top", {},
+      {"-std=c++17"}, {}, {}, FlowTarget::kXilinxVitis);
+  ASSERT_TRUE(run.ok);
+  const auto tasks = run.Graph().at("tasks");
   EXPECT_EQ(tasks.at("Leaf").at("ports").at(0).at("frame"), 4);
   EXPECT_EQ(tasks.at("Top").at("ports").at(0).at("ring"), 8);
   EXPECT_TRUE(Contains(run.files.at("defs.cpp"),
@@ -219,7 +211,7 @@ TEST(Merge, CrossTuFramesAndRingsAgreeByParameterPosition) {
   for (const char* conflict :
        {"void Leaf([[tapa::frame(8)]] tapa::istream<int>&);",
         "void Top([[tapa::ring(4)]] tapa::istream<int>&);"}) {
-    const auto bad = RunTwoTus("port_conflict", decls, conflict + defs, "Top");
+    const auto bad = RunTwoTus(decls, conflict + defs);
     EXPECT_FALSE(bad.ok);
     ASSERT_FALSE(bad.diags.empty());
     EXPECT_TRUE(
@@ -232,10 +224,10 @@ TEST(Merge, UnmirroredTaskHasARewriteDiagnostic) {
   // Both passes must follow this invoke. The declaration collector skips
   // system headers, but a task defined there still needs a guard.
   const auto m = test_support::RunTreePipeline(
-      {VirtualTu{"/proj/top.cpp",
-                 "#include <leaf.h>\n"
-                 "void Top(int n) { tapa::task().invoke(Leaf, n); }\n"}},
-      "Top", TempRoot("merge", "system_task"), {"-std=c++17", "-isystem/sys"},
+      {{"/proj/top.cpp",
+        "#include <leaf.h>\n"
+        "void Top(int n) { tapa::task().invoke(Leaf, n); }\n"}},
+      "Top", {}, {"-std=c++17", "-isystem/sys"},
       {{"/sys/leaf.h", "void Leaf(int n) {}\n"}});
   EXPECT_FALSE(m.ok);
   ASSERT_FALSE(m.diags.empty());
@@ -244,7 +236,7 @@ TEST(Merge, UnmirroredTaskHasARewriteDiagnostic) {
 }
 
 TEST(Merge, InvokedTaskWithoutDefinitionAnywhereIsAnError) {
-  const TreePipelineRun m = RunTwoTus("nodef", kCrossCaller, "", "Top");
+  const TreePipelineRun m = RunTwoTus(kCrossCaller, "");
   EXPECT_FALSE(m.ok);
   const std::string error = OneError(m.builder);
   EXPECT_TRUE(Contains(error, "'Worker' is invoked by 'Top'"));
@@ -255,11 +247,10 @@ TEST(Merge, InvokedTaskWithoutDefinitionAnywhereIsAnError) {
 TEST(Merge, DeclDefSignatureMismatchNamesTheOtherDefinition) {
   // Same FQN, different parameter signature: the decl/def mismatch case.
   const TreePipelineRun m =
-      RunTwoTus("mismatch", kCrossCaller,
+      RunTwoTus(kCrossCaller,
                 "void Worker(tapa::ostream<float>& out) {\n"
                 "  out.write(1.f);\n"
-                "}\n",
-                "Top");
+                "}\n");
   EXPECT_FALSE(m.ok);
   const std::string error = OneError(m.builder);
   EXPECT_TRUE(Contains(error, "'Worker' is invoked by 'Top'"));
@@ -287,13 +278,11 @@ TEST(Merge, HeaderTaskSightedByBothTusMerges) {
   // without defining anything of its own): one merged task, and the header
   // mirrors once with its body intact under H's guard.
   const TreePipelineRun m = test_support::RunTreePipeline(
-      {VirtualTu{"/proj/a.cpp", kHeaderTop},
-       VirtualTu{"/proj/b.cpp", "#include \"shared.h\"\n"}},
-      "Top", TempRoot("merge", "header"), {"-std=c++17", "-I/proj"},
-      {{"/proj/shared.h", kHeaderH}});
-  EXPECT_TRUE(m.ok) << (m.diags.empty() ? "" : m.diags.front());
+      {{"/proj/a.cpp", kHeaderTop}, {"/proj/b.cpp", "#include \"shared.h\"\n"}},
+      "Top", {}, {"-std=c++17", "-I/proj"}, {{"/proj/shared.h", kHeaderH}});
+  EXPECT_TRUE(m.ok);
   EXPECT_EQ(m.builder.errors().size(), 0u);
-  EXPECT_EQ(nlohmann::json::parse(m.json)["tasks"].size(), 2u);
+  EXPECT_EQ(m.Graph()["tasks"].size(), 2u);
   ASSERT_EQ(m.files.count("shared.h"), 1u);
   EXPECT_TRUE(Contains(m.files.at("shared.h"), "out.write(in.read())"));
 }
@@ -310,8 +299,7 @@ TEST(Merge, ConflictingSightingsAreAnError) {
       "void H(tapa::istream<float>& in, tapa::ostream<float>& out) {\n"
       "  tapa::task().invoke(Leaf, out);\n"
       "}\n";
-  const TreePipelineRun m =
-      RunTwoTus("conflict", std::string(kHeaderH) + top, upper_h, "Top");
+  const TreePipelineRun m = RunTwoTus(std::string(kHeaderH) + top, upper_h);
   EXPECT_FALSE(m.ok);
   const std::string error = OneError(m.builder);
   EXPECT_TRUE(Contains(error, "'H' is defined differently"));
@@ -331,8 +319,7 @@ TEST(Merge, SecondDefinitionSiteIsAnError) {
       "void Top(tapa::istream<float>& x, tapa::ostream<float>& y) {\n"
       "  tapa::task().invoke(LeafB, x, y);\n"
       "}\n";
-  const TreePipelineRun m =
-      RunTwoTus("twosites", top_a + leaf_b, leaf_b, "Top");
+  const TreePipelineRun m = RunTwoTus(top_a + leaf_b, leaf_b);
   EXPECT_FALSE(m.ok);
   const std::string error = OneError(m.builder);
   EXPECT_TRUE(Contains(error, "'LeafB' is defined at two locations"));
@@ -344,8 +331,7 @@ TEST(Merge, SecondDefinitionSiteIsAnError) {
 
 // Each TU selects a call in the same shared upper definition. Its
 // rewritten shell is identical even when the selected hardware differs.
-TreePipelineRun RunConsumerTus(const std::string& name,
-                               const std::string& first,
+TreePipelineRun RunConsumerTus(const std::string& first,
                                const std::string& second) {
   constexpr char kHeader[] = R"cpp(
     void ConsumeA(tapa::istream<float>& in, int n);
@@ -356,21 +342,19 @@ TreePipelineRun RunConsumerTus(const std::string& name,
     return "#define CALL " + invoke + "\n#include \"shared.h\"\n";
   };
   return test_support::RunTreePipeline(
-      {VirtualTu{"/proj/a.cpp", include(first) + R"cpp(
-                   void ConsumeA(tapa::istream<float>& in, int n) {}
-                   void Top(tapa::istream<float>& x) { tapa::task().invoke(Shared, x, 1, 2); }
-                 )cpp"},
-       VirtualTu{"/proj/b.cpp",
-                 include(second) +
-                     "void ConsumeB(tapa::istream<float>& in, int n) {}\n"}},
-      "Top", TempRoot("merge", name), {"-std=c++17", "-I/proj"},
-      {{"/proj/shared.h", kHeader}});
+      {{"/proj/a.cpp", include(first) + R"cpp(
+          void ConsumeA(tapa::istream<float>& in, int n) {}
+          void Top(tapa::istream<float>& x) { tapa::task().invoke(Shared, x, 1, 2); }
+        )cpp"},
+       {"/proj/b.cpp",
+        include(second) +
+            "void ConsumeB(tapa::istream<float>& in, int n) {}\n"}},
+      "Top", {}, {"-std=c++17", "-I/proj"}, {{"/proj/shared.h", kHeader}});
 }
 
 TEST(Merge, DivergentSharedUpperInvokeIsAnError) {
   constexpr auto direct = "invoke(ConsumeA, in, a)";
-  const auto m =
-      RunConsumerTus("divergent_graph", direct, "invoke(ConsumeB, in, a)");
+  const auto m = RunConsumerTus(direct, "invoke(ConsumeB, in, a)");
   EXPECT_FALSE(m.ok);
   const std::string error = OneError(m.builder);
   EXPECT_TRUE(Contains(error, "'Shared' builds a different task graph"));
@@ -391,7 +375,7 @@ TEST(Merge, DivergentSharedUpperInvokeIsAnError) {
       {"invoke(ConsumeA, in, 1)", "invoke(ConsumeA, in, tapa::seq{})"},
   };
   for (const auto& [first, second] : cases) {
-    const auto mismatch = RunConsumerTus("divergent_bindings", first, second);
+    const auto mismatch = RunConsumerTus(first, second);
     EXPECT_FALSE(mismatch.ok) << second;
     EXPECT_TRUE(Contains(OneError(mismatch.builder),
                          "'Shared' builds a different task graph"))
@@ -408,7 +392,7 @@ TEST(Merge, SharedUpperChecksTheNonOwningBodyBeforeReplacingIt) {
        "outside the first tapa::task()"},
   };
   for (const auto& [extra, diagnostic] : cases) {
-    const auto run = RunConsumerTus("shared_body", direct, direct + extra);
+    const auto run = RunConsumerTus(direct, direct + extra);
     EXPECT_FALSE(run.ok) << extra;
     ASSERT_FALSE(run.diags.empty()) << extra;
     EXPECT_TRUE(Contains(run.diags.front(), diagnostic)) << run.diags.front();
@@ -431,10 +415,8 @@ TEST(Merge, SharedUpperBindingsIncludeFifoDimensions) {
              "\n#include \"shared.h\"\n";
     };
     return test_support::RunTreePipeline(
-        {VirtualTu{"/proj/a.cpp", include(lhs)},
-         VirtualTu{"/proj/b.cpp", include(rhs)}},
-        "Shared", TempRoot("merge", "fifo"), {"-std=c++17", "-I/proj"},
-        {{"/proj/shared.h", kHeader}});
+        {{"/proj/a.cpp", include(lhs)}, {"/proj/b.cpp", include(rhs)}},
+        "Shared", {}, {"-std=c++17", "-I/proj"}, {{"/proj/shared.h", kHeader}});
   };
   for (const auto& mismatch :
        {run("stream<int,2>", "stream<int,4>"),
@@ -452,18 +434,16 @@ TEST(Merge, IdenticalSharedUpperInvokesMerge) {
   // An empty name changes the C++ argument positions in the owning TU
   // while keeping exactly the same hardware bindings.
   for (const auto* first : {call, R"(invoke(ConsumeA, "", in, a))"}) {
-    const auto m = RunConsumerTus("identical_graph", first, call);
-    ASSERT_TRUE(m.ok) << (m.diags.empty() ? "" : m.diags.front());
+    const auto m = RunConsumerTus(first, call);
+    ASSERT_TRUE(m.ok);
     EXPECT_TRUE(m.builder.errors().empty());
-    EXPECT_EQ(nlohmann::json::parse(m.json)["tasks"].size(), 3u)
-        << "Top, Shared, ConsumeA";
-    const auto& uses = m.builder.FindTask("Shared")->instances.at("ConsumeA");
+    EXPECT_EQ(m.Graph()["tasks"].size(), 3u) << "Top, Shared, ConsumeA";
+    const auto& uses = m.Task("Shared").instances.at("ConsumeA");
     EXPECT_EQ(uses.at(0).args.at("n").arg, "a");
   }
-  const auto converted = RunConsumerTus("same_bits", "invoke(ConsumeA, in, -1)",
+  const auto converted = RunConsumerTus("invoke(ConsumeA, in, -1)",
                                         "invoke(ConsumeA, in, 0xffffffffu)");
-  EXPECT_TRUE(converted.ok)
-      << (converted.diags.empty() ? "" : converted.diags.front());
+  EXPECT_TRUE(converted.ok);
 }
 
 // ── Rule 3: template specializations merge by mangled key ──────────────
@@ -477,28 +457,27 @@ TEST(Merge, SpecializationWrappersUseTheDefinitionsPortNames) {
     template <typename T>
     void Read(tapa::mmap<T>, tapa::ostream<T>&);
   )cpp";
-  const auto run = RunTwoTus(
-      "wrapper_ports", declarations + R"cpp(
-        template <>
-        void Route<int>(tapa::mmaps<int, 2>, tapa::ostream<int>& dec);
-        template <>
-        void Read<int>(tapa::mmap<int> mem, tapa::ostream<int>& out) {
-          out.write(mem[0]);
-        }
-        void Top(tapa::mmaps<int, 2> input, tapa::ostream<int>& output) {
-          tapa::task().invoke(Route<int>, input, output);
-        }
-      )cpp",
-      declarations + R"cpp(
+  const auto run =
+      RunTwoTus(declarations + R"cpp(
+                  template <>
+                  void Route<int>(tapa::mmaps<int, 2>, tapa::ostream<int>& dec);
+                  template <>
+                  void Read<int>(tapa::mmap<int> mem, tapa::ostream<int>& out) {
+                    out.write(mem[0]);
+                  }
+                  void Top(tapa::mmaps<int, 2> input, tapa::ostream<int>& output) {
+                    tapa::task().invoke(Route<int>, input, output);
+                  }
+                )cpp",
+                declarations + R"cpp(
         template <>
         void Read<int>(tapa::mmap<int>, tapa::ostream<int>& dec);
         template <>
         void Route<int>(tapa::mmaps<int, 2> src, tapa::ostream<int>& dst) {
           tapa::task().invoke(Read<int>, src, dst);
         }
-      )cpp",
-      "Top");
-  ASSERT_TRUE(run.ok) << (run.diags.empty() ? run.json : run.diags.front());
+      )cpp");
+  ASSERT_TRUE(run.ok);
   const auto& upper = run.files.at("a.cpp");
   EXPECT_TRUE(Contains(upper, "uint64_t src_0_offset, uint64_t src_1_offset"));
   EXPECT_TRUE(Contains(upper, "ap_fifo port = dst._"));
@@ -518,36 +497,35 @@ TEST(Merge, ExplicitAieSpecializationsUseTheirDefiningTranslationUnit) {
     void Read<float>(tapa::istream<float>&);
     }  // namespace kernels
   )cpp";
-  const auto run = RunTwoTus(
-      "aie_explicit", decls + R"cpp(
-        void Feed(int n, tapa::ostream<int>& a, tapa::ostream<float>& b) {
-          for (int i = 0; i < 8; ++i) a.write(n);
-          b.write(n);
-        }
-        void Top(int n) {
-          tapa::stream<int, 8> a;
-          tapa::stream<float> b;
-          tapa::task()
-              .invoke(Feed, n, a, b)
-              .invoke(kernels::Read<int>, a)
-              .invoke(kernels::Read<float>, b);
-        }
-      )cpp",
-      decls + R"cpp(
-        template <>
-        [[tapa::target("aie")]]
-        void kernels::Read<int>([[tapa::frame(8)]] tapa::istream<int>& in) {
-          for (int i = 0; i < 8; ++i) in.read();
-        }
-        template <>
-        [[tapa::target("aie")]]
-        void kernels::Read<float>(tapa::istream<float>& in) {
-          in.read();
-        }
-      )cpp",
-      "Top");
-  ASSERT_TRUE(run.ok) << (run.diags.empty() ? run.json : run.diags.front());
-  const auto tasks = nlohmann::json::parse(run.json).at("tasks");
+  const auto run = RunTwoTus(decls + R"cpp(
+                               void Feed(int n, tapa::ostream<int>& a,
+                                         tapa::ostream<float>& b) {
+                                 for (int i = 0; i < 8; ++i) a.write(n);
+                                 b.write(n);
+                               }
+                               void Top(int n) {
+                                 tapa::stream<int, 8> a;
+                                 tapa::stream<float> b;
+                                 tapa::task()
+                                     .invoke(Feed, n, a, b)
+                                     .invoke(kernels::Read<int>, a)
+                                     .invoke(kernels::Read<float>, b);
+                               }
+                             )cpp",
+                             decls + R"cpp(
+    template <>
+    [[tapa::target("aie")]]
+    void kernels::Read<int>([[tapa::frame(8)]] tapa::istream<int>& in) {
+      for (int i = 0; i < 8; ++i) in.read();
+    }
+    template <>
+    [[tapa::target("aie")]]
+    void kernels::Read<float>(tapa::istream<float>& in) {
+      in.read();
+    }
+  )cpp");
+  ASSERT_TRUE(run.ok);
+  const auto tasks = run.Graph().at("tasks");
   ASSERT_EQ(tasks.size(), 4u);
   for (const auto& [name, task] : tasks.items()) {
     if (name == "Top" || name == "Feed") continue;
@@ -573,7 +551,7 @@ constexpr char kTemplate[] = R"cpp(
 
 TEST(Merge, PrimaryAnnotationsFollowEachExpandedParameter) {
   const auto run =
-      RunTwoTus("primary_annotations", R"cpp(
+      RunTwoTus(R"cpp(
                   void Feed(int n, tapa::ostream<int>& out) {
                     for (int i = 0; i < 8; ++i) out.write(n);
                   }
@@ -593,10 +571,9 @@ TEST(Merge, PrimaryAnnotationsFollowEachExpandedParameter) {
                   template <class... U>
                   [[tapa::target("aie")]]
                   void Read([[tapa::frame(8)]] tapa::istream<U>&..., int);
-                )cpp",
-                "Top");
-  ASSERT_TRUE(run.ok) << (run.diags.empty() ? run.json : run.diags.front());
-  const auto tasks = nlohmann::json::parse(run.json).at("tasks");
+                )cpp");
+  ASSERT_TRUE(run.ok);
+  const auto tasks = run.Graph().at("tasks");
   ASSERT_EQ(tasks.size(), 3u);
   for (const auto& [name, task] : tasks.items()) {
     if (name == "Top" || name == "Feed") continue;
@@ -623,10 +600,10 @@ TEST(Merge, TemplateSpecializationSightedInBothTusMerges) {
                            "tapa::ostream<float>& y) {\n"
                            "  tapa::task().invoke(Pass<float>, x, y);\n"
                            "}\n";
-  const TreePipelineRun m = RunTwoTus("template", tu_a, tu_b, "Top");
-  ASSERT_TRUE(m.ok) << (m.diags.empty() ? "" : m.diags.front());
+  const TreePipelineRun m = RunTwoTus(tu_a, tu_b);
+  ASSERT_TRUE(m.ok);
 
-  const nlohmann::json tasks = nlohmann::json::parse(m.json)["tasks"];
+  const nlohmann::json tasks = m.Graph()["tasks"];
   ASSERT_EQ(tasks.size(), 2u);
   std::string spec_name;
   for (const auto& [name, task] : tasks.items()) {
@@ -646,54 +623,50 @@ TEST(Merge, AStaticHelperDoesNotAliasAnExternalTask) {
   const std::string task = "void Worker(int x) {}\n";
   const std::string helper = "static " + task;
   const std::string top = "void Top(int x) { tapa::task().invoke(Worker, x); }";
-  const auto good = RunTwoTus("local_helper", task + top, helper, "Top");
+  const auto good = RunTwoTus(task + top, helper);
   ASSERT_TRUE(good.ok);
   EXPECT_FALSE(Contains(good.files.at("b.cpp"), "TAPA_TASK_DEF_Worker"));
 
   // Moving the caller into the helper's TU invokes the static function.
-  const auto bad = RunTwoTus("local_task", task, helper + top, "Top");
+  const auto bad = RunTwoTus(task, helper + top);
   EXPECT_FALSE(bad.ok);
   EXPECT_TRUE(Contains(OneError(bad.builder), "not an externally linked"));
 }
 
 TEST(Merge, InternalLinkageUpperTaskIsAnError) {
   const TreePipelineRun m = test_support::RunTreePipeline(
-      {VirtualTu{
-          "/proj/a.cpp",
-          "template <typename T>\n"
-          "void Pass(tapa::istream<T>& in, tapa::ostream<T>& out) {}\n"
-          "static void Hidden(tapa::istream<float>& in) {\n"
-          "  tapa::ostream<float> out;\n"
-          "  tapa::task().invoke(Pass<float>, in, out);\n"
-          "}\n"
-          "void Top(tapa::istream<float>& x, tapa::ostream<float>& y) {\n"
-          "  tapa::task().invoke(Pass<float>, x, y);\n"
-          "}\n"}},
-      "Top", TempRoot("merge", "internal_upper"), {"-std=c++17"});
+      {{"/proj/a.cpp",
+        "template <typename T>\n"
+        "void Pass(tapa::istream<T>& in, tapa::ostream<T>& out) {}\n"
+        "static void Hidden(tapa::istream<float>& in) {\n"
+        "  tapa::ostream<float> out;\n"
+        "  tapa::task().invoke(Pass<float>, in, out);\n"
+        "}\n"
+        "void Top(tapa::istream<float>& x, tapa::ostream<float>& y) {\n"
+        "  tapa::task().invoke(Pass<float>, x, y);\n"
+        "}\n"}});
   EXPECT_FALSE(m.ok);
   const std::string error = OneError(m.builder);
   EXPECT_TRUE(Contains(error, "'Hidden'"));
   EXPECT_TRUE(Contains(error, "external linkage"));
 
-  const auto overload = RunTwoTus(
-      "member_overload", "void Top() {}",
-      "struct C { void f() {} void f() const { tapa::task(); } };", "Top");
+  const auto overload =
+      RunTwoTus("void Top() {}",
+                "struct C { void f() {} void f() const { tapa::task(); } };");
   EXPECT_FALSE(overload.ok);
   EXPECT_TRUE(Contains(OneError(overload.builder), "'C::f'"));
 }
 
 TEST(Merge, InternalLinkageInvokedTaskIsAnError) {
   const TreePipelineRun m = test_support::RunTreePipeline(
-      {VirtualTu{
-          "/proj/a.cpp",
-          "namespace {\n"
-          "void SLeaf(tapa::istream<float>& in, "
-          "tapa::ostream<float>& out) {}\n"
-          "}\n"
-          "void Top(tapa::istream<float>& x, tapa::ostream<float>& y) {\n"
-          "  tapa::task().invoke(SLeaf, x, y);\n"
-          "}\n"}},
-      "Top", TempRoot("merge", "internal_invoked"), {"-std=c++17"});
+      {{"/proj/a.cpp",
+        "namespace {\n"
+        "void SLeaf(tapa::istream<float>& in, "
+        "tapa::ostream<float>& out) {}\n"
+        "}\n"
+        "void Top(tapa::istream<float>& x, tapa::ostream<float>& y) {\n"
+        "  tapa::task().invoke(SLeaf, x, y);\n"
+        "}\n"}});
   EXPECT_FALSE(m.ok);
   const std::string error = OneError(m.builder);
   EXPECT_TRUE(Contains(error, "'SLeaf' invoked by 'Top'"));
@@ -704,16 +677,14 @@ TEST(Merge, StaticMemberFunctionTaskIsAnError) {
   // isGlobal() holds for a static member function, which used to pass as a
   // task although tasks must be free functions.
   const TreePipelineRun m = test_support::RunTreePipeline(
-      {VirtualTu{
-          "/proj/a.cpp",
-          "struct Kernels {\n"
-          "  static void Leaf(tapa::istream<float>& in,\n"
-          "                   tapa::ostream<float>& out) {}\n"
-          "};\n"
-          "void Top(tapa::istream<float>& x, tapa::ostream<float>& y) {\n"
-          "  tapa::task().invoke(Kernels::Leaf, x, y);\n"
-          "}\n"}},
-      "Top", TempRoot("merge", "static_member"), {"-std=c++17"});
+      {{"/proj/a.cpp",
+        "struct Kernels {\n"
+        "  static void Leaf(tapa::istream<float>& in,\n"
+        "                   tapa::ostream<float>& out) {}\n"
+        "};\n"
+        "void Top(tapa::istream<float>& x, tapa::ostream<float>& y) {\n"
+        "  tapa::task().invoke(Kernels::Leaf, x, y);\n"
+        "}\n"}});
   EXPECT_FALSE(m.ok);
   const std::string error = OneError(m.builder);
   EXPECT_TRUE(Contains(error, "'Leaf' invoked by 'Top'")) << error;
@@ -724,7 +695,7 @@ TEST(Merge, StaticMemberFunctionTaskIsAnError) {
 
 TEST(Merge, TopNotFoundListsEveryTu) {
   const TreePipelineRun m =
-      RunTwoTus("notop", kCrossCaller, kCrossCallee, "DoesNotExist");
+      RunTwoTus(kCrossCaller, kCrossCallee, "DoesNotExist");
   EXPECT_FALSE(m.ok);
   const std::string error = OneError(m.builder);
   EXPECT_TRUE(Contains(error, "top-level task 'DoesNotExist' not found"));
@@ -742,25 +713,22 @@ TEST(Merge, HeaderTopSightedBySeveralTusIsOneDefinition) {
       "}\n";
   const std::string tu = "#include \"shared.h\"\n";
   const TreePipelineRun m = test_support::RunTreePipeline(
-      {VirtualTu{"/proj/a.cpp", tu}, VirtualTu{"/proj/b.cpp", tu}}, "Top",
-      TempRoot("merge", "headertop"), {"-std=c++17", "-I/proj"},
-      {{"/proj/shared.h", header}});
-  EXPECT_TRUE(m.ok) << (m.diags.empty() ? "" : m.diags.front());
+      {{"/proj/a.cpp", tu}, {"/proj/b.cpp", tu}}, "Top", {},
+      {"-std=c++17", "-I/proj"}, {{"/proj/shared.h", header}});
+  EXPECT_TRUE(m.ok);
   EXPECT_TRUE(m.builder.errors().empty());
-  EXPECT_EQ(nlohmann::json::parse(m.json)["tasks"].size(), 2u);
+  EXPECT_EQ(m.Graph()["tasks"].size(), 2u);
 }
 
 TEST(Merge, DistinctTopDefinitionsAreAnError) {
   // Same plain name, different signatures: two definitions of the top.
-  const TreePipelineRun m =
-      RunTwoTus("twotops",
-                "void Top(tapa::istream<float>& x, tapa::ostream<float>& y) {\n"
-                "  tapa::task();\n"
-                "}\n",
-                "void Top(tapa::istream<float>& x) {\n"
-                "  tapa::task();\n"
-                "}\n",
-                "Top");
+  const TreePipelineRun m = RunTwoTus(
+      "void Top(tapa::istream<float>& x, tapa::ostream<float>& y) {\n"
+      "  tapa::task();\n"
+      "}\n",
+      "void Top(tapa::istream<float>& x) {\n"
+      "  tapa::task();\n"
+      "}\n");
   EXPECT_FALSE(m.ok);
   const std::string error = OneError(m.builder);
   EXPECT_TRUE(Contains(error, "'Top' has multiple definitions"));
@@ -769,17 +737,16 @@ TEST(Merge, DistinctTopDefinitionsAreAnError) {
 TEST(Merge, TemplateTopIsAnError) {
   // A top found by its plain name is the template pattern, whose ports
   // have dependent types: building them aborted on a Clang assertion.
-  const TreePipelineRun m = test_support::RunTreePipeline(
-      {VirtualTu{"/proj/template_top.cpp", R"cpp(
-                   template <typename T>
-                   void Leaf(tapa::istream<T>& in) {}
-                   template <typename T>
-                   void Top(tapa::istream<T>& x) {
-                     tapa::task().invoke(Leaf<T>, x);
-                   }
-                   template void Top<float>(tapa::istream<float>& x);
-                 )cpp"}},
-      "Top", TempRoot("merge", "template_top"), {"-std=c++17"});
+  const TreePipelineRun m =
+      test_support::RunTreePipeline({{"/proj/template_top.cpp", R"cpp(
+                                        template <typename T>
+                                        void Leaf(tapa::istream<T>& in) {}
+                                        template <typename T>
+                                        void Top(tapa::istream<T>& x) {
+                                          tapa::task().invoke(Leaf<T>, x);
+                                        }
+                                        template void Top<float>(tapa::istream<float>& x);
+                                      )cpp"}});
   EXPECT_FALSE(m.ok);
   EXPECT_TRUE(
       Contains(OneError(m.builder), "top-level task 'Top' (defined at "))
@@ -789,16 +756,15 @@ TEST(Merge, TemplateTopIsAnError) {
 
   // The kernel goes by the top's own name, which a specialization lacks.
   const TreePipelineRun spec = test_support::RunTreePipeline(
-      {VirtualTu{"/proj/spec_top.cpp", R"cpp(
-                   void Leaf(tapa::istream<float>& in) {}
-                   template <typename T>
-                   void Top(tapa::istream<T>& x);
-                   template <>
-                   void Top<float>(tapa::istream<float>& x) {
-                     tapa::task().invoke(Leaf, x);
-                   }
-                 )cpp"}},
-      "Top", TempRoot("merge", "spec_top"), {"-std=c++17"});
+      {{"/proj/spec_top.cpp", R"cpp(
+          void Leaf(tapa::istream<float>& in) {}
+          template <typename T>
+          void Top(tapa::istream<T>& x);
+          template <>
+          void Top<float>(tapa::istream<float>& x) {
+            tapa::task().invoke(Leaf, x);
+          }
+        )cpp"}});
   EXPECT_FALSE(spec.ok);
   EXPECT_TRUE(Contains(OneError(spec.builder), "is a template"))
       << OneError(spec.builder);
@@ -808,12 +774,11 @@ TEST(Merge, HlsTaskNameDoesNotBeginWithAnUnderscore) {
   // Vitis HLS names the module of `_Fill` `p_Fill`, so synthesis used to
   // fail looking for `_Fill.csynth.xml`.
   const TreePipelineRun m = test_support::RunTreePipeline(
-      {VirtualTu{"/proj/underscore.cpp",
-                 "void _Fill(tapa::ostream<float>& out) {}\n"
-                 "void Top(tapa::ostream<float>& y) {\n"
-                 "  tapa::task().invoke(_Fill, y);\n"
-                 "}\n"}},
-      "Top", TempRoot("merge", "underscore"), {"-std=c++17"});
+      {{"/proj/underscore.cpp",
+        "void _Fill(tapa::ostream<float>& out) {}\n"
+        "void Top(tapa::ostream<float>& y) {\n"
+        "  tapa::task().invoke(_Fill, y);\n"
+        "}\n"}});
   EXPECT_FALSE(m.ok);
   EXPECT_TRUE(Contains(OneError(m.builder), "task '_Fill' (defined at "))
       << OneError(m.builder);
@@ -842,10 +807,8 @@ constexpr char kProgram[] = R"cpp(
 )cpp";
 
 TreePipelineRun BuildSingle() {
-  auto run = test_support::RunTreePipeline(
-      {VirtualTu{"/proj/single.cpp", kProgram}}, "Top",
-      TempRoot("merge", "single"), {"-std=c++17"});
-  EXPECT_TRUE(run.ok) << (run.diags.empty() ? run.json : run.diags.front());
+  auto run = test_support::RunTreePipeline({{"/proj/single.cpp", kProgram}});
+  EXPECT_TRUE(run.ok);
   return run;
 }
 
@@ -854,26 +817,26 @@ TEST(Merge, SingleTuReachableSetAndLevels) {
 
   // Top, Mid, Leaf, LeafIgn, TLeaf<float> — Unreached stays out and the
   // ignored upper's children stay out with it.
-  EXPECT_EQ(nlohmann::json::parse(b.json)["tasks"].size(), 5u);
+  EXPECT_EQ(b.Graph()["tasks"].size(), 5u);
   EXPECT_NE(b.builder.FindTask("Top"), nullptr);
   EXPECT_NE(b.builder.FindTask("Mid"), nullptr);
   EXPECT_NE(b.builder.FindTask("Leaf"), nullptr);
   EXPECT_NE(b.builder.FindTask("LeafIgn"), nullptr);
   EXPECT_EQ(b.builder.FindTask("Unreached"), nullptr);
-  EXPECT_EQ(b.builder.FindTask("Top")->level, TaskLevel::kUpper);
-  EXPECT_EQ(b.builder.FindTask("Mid")->level, TaskLevel::kUpper);
-  EXPECT_EQ(b.builder.FindTask("Leaf")->level, TaskLevel::kLower);
+  EXPECT_EQ(b.Task("Top").level, TaskLevel::kUpper);
+  EXPECT_EQ(b.Task("Mid").level, TaskLevel::kUpper);
+  EXPECT_EQ(b.Task("Leaf").level, TaskLevel::kLower);
   // Ignored tasks are lower-level (their children are user-supplied RTL).
-  EXPECT_EQ(b.builder.FindTask("LeafIgn")->level, TaskLevel::kLower);
-  EXPECT_EQ(b.builder.FindTask("LeafIgn")->target, SynthTarget::Ignore);
-  EXPECT_EQ(b.builder.FindTask("Leaf")->target, SynthTarget::HLS);
+  EXPECT_EQ(b.Task("LeafIgn").level, TaskLevel::kLower);
+  EXPECT_EQ(b.Task("LeafIgn").target, SynthTarget::Ignore);
+  EXPECT_EQ(b.Task("Leaf").target, SynthTarget::HLS);
 }
 
 TEST(Merge, SingleTuSrcsNameTheTuUnderOneIncludeRoot) {
   // Every task compiles the same mirrored TU; one define selects its
   // definition.
   const TreePipelineRun b = BuildSingle();
-  const nlohmann::json tasks = nlohmann::json::parse(b.json)["tasks"];
+  const nlohmann::json tasks = b.Graph()["tasks"];
   ASSERT_FALSE(tasks.empty());
   for (const auto& [name, task] : tasks.items()) {
     EXPECT_EQ(task["srcs"], nlohmann::json::array({"single.cpp"})) << name;
@@ -883,7 +846,7 @@ TEST(Merge, SingleTuSrcsNameTheTuUnderOneIncludeRoot) {
 
 TEST(Merge, SingleTuTemplateSpecialization) {
   const TreePipelineRun b = BuildSingle();
-  const nlohmann::json tasks = nlohmann::json::parse(b.json)["tasks"];
+  const nlohmann::json tasks = b.Graph()["tasks"];
   for (const auto& [name, task] : tasks.items()) {
     if (name.rfind("tapa_mangled", 0) == 0) {
       EXPECT_EQ(task["readable_name"], "TLeaf<float>");
@@ -898,7 +861,7 @@ TEST(Merge, SingleTuTemplateSpecialization) {
 // spelling and Foo<int>'s ordinary wrapper name are also user task names.
 TEST(Merge, GeneratedTasksKeepDistinctBindingsAndGuards) {
   const auto run = RunTwoTus(
-      "generated_names", R"cpp(
+      R"cpp(
         [[tapa::target("aie")]] void X(tapa::async_mmap<int>& Y_src) {
           int data[4];
           Y_src.read_addr.write({0, 4});
@@ -924,10 +887,9 @@ TEST(Merge, GeneratedTasksKeepDistinctBindingsAndGuards) {
           src.read_addr.write({0, 4});
           src.read_data.read(data, 4);
         }
-      )cpp",
-      "Top");
-  ASSERT_TRUE(run.ok) << (run.diags.empty() ? "" : run.diags.front());
-  const auto tasks = nlohmann::json::parse(run.json).at("tasks");
+      )cpp");
+  ASSERT_TRUE(run.ok);
+  const auto tasks = run.Graph().at("tasks");
   const auto& calls = tasks.at("Top").at("tasks");
   EXPECT_EQ(calls.size(), 5u);
   EXPECT_TRUE(calls.at("tapa_mangled_Z3FooIiEvT_")[0]["args"].contains("y"));
@@ -985,20 +947,19 @@ constexpr char kTuB[] = R"cpp(
   }
 )cpp";
 
-TreePipelineRun RunComposition(const std::string& name) {
+TreePipelineRun RunComposition() {
   return test_support::RunTreePipeline(
-      {VirtualTu{"/proj/a.cpp", kTuA}, VirtualTu{"/proj/b.cpp", kTuB}}, "Top",
-      TempRoot("merge", name), {"-std=c++17", "-I/proj"},
-      {{"/proj/shared.h", kSharedHeader}});
+      {{"/proj/a.cpp", kTuA}, {"/proj/b.cpp", kTuB}}, "Top", {},
+      {"-std=c++17", "-I/proj"}, {{"/proj/shared.h", kSharedHeader}});
 }
 
 TEST(TreeMerge, TwoTusMergeIntoOneGuardedTree) {
-  const TreePipelineRun run = RunComposition("twotu");
-  ASSERT_TRUE(run.ok) << (run.diags.empty() ? "" : run.diags.front());
+  const TreePipelineRun run = RunComposition();
+  ASSERT_TRUE(run.ok);
 
   // The merge itself: one task per definition, no diagnostics.
   ASSERT_TRUE(run.builder.errors().empty());
-  const nlohmann::json tasks = nlohmann::json::parse(run.json)["tasks"];
+  const nlohmann::json tasks = run.Graph()["tasks"];
   ASSERT_EQ(tasks.size(), 4u) << "Top, LeafA, LeafB and the Pass<float> spec";
   std::size_t specs = 0;
   for (const auto& [name, task] : tasks.items()) {
@@ -1023,9 +984,9 @@ TEST(TreeMerge, TwoTusMergeIntoOneGuardedTree) {
 }
 
 TEST(TreeMerge, TaskSrcsNameEveryTuIdentically) {
-  const TreePipelineRun run = RunComposition("srcs");
-  ASSERT_TRUE(run.ok) << (run.diags.empty() ? "" : run.diags.front());
-  const nlohmann::json tasks = nlohmann::json::parse(run.json)["tasks"];
+  const TreePipelineRun run = RunComposition();
+  ASSERT_TRUE(run.ok);
+  const nlohmann::json tasks = run.Graph()["tasks"];
   ASSERT_FALSE(tasks.empty());
   for (const auto& [name, task] : tasks.items()) {
     EXPECT_EQ(task["srcs"], nlohmann::json::array({"a.cpp", "b.cpp"}))
@@ -1054,10 +1015,9 @@ TEST(TreeMerge, DivergentHeaderRewriteFailsTheRewritePass) {
       "  tapa::task().invoke(Fill, out);\n"
       "}\n";
   const TreePipelineRun run = test_support::RunTreePipeline(
-      {VirtualTu{"/proj/a.cpp", "#define DEPTH 2\n" + top},
-       VirtualTu{"/proj/b.cpp", "#define DEPTH 3\n#include \"shared.h\"\n"}},
-      "Top", TempRoot("merge", "diverge"), {"-std=c++17", "-I/proj"},
-      {{"/proj/shared.h", header}});
+      {{"/proj/a.cpp", "#define DEPTH 2\n" + top},
+       {"/proj/b.cpp", "#define DEPTH 3\n#include \"shared.h\"\n"}},
+      "Top", {}, {"-std=c++17", "-I/proj"}, {{"/proj/shared.h", header}});
   EXPECT_FALSE(run.ok);
   ASSERT_EQ(run.diags.size(), 1u) << "the divergence must fail the rewrite";
   EXPECT_TRUE(Contains(run.diags.front(), "rewritten differently"))

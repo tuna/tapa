@@ -21,7 +21,6 @@ namespace tapa::cc {
 namespace {
 
 using test_support::TreePipelineRun;
-using test_support::VirtualTu;
 
 constexpr char kVadd[] = R"cpp(
   void Mmap2Stream(tapa::mmap<const float> mem, unsigned long long n,
@@ -44,18 +43,16 @@ constexpr char kVadd[] = R"cpp(
 )cpp";
 
 TreePipelineRun Build() {
-  auto run = test_support::RunTreePipeline(
-      {VirtualTu{"/proj/vadd.cpp", kVadd}}, "VecAdd",
-      testing::TempDir() + "/build_program_vadd", {"-std=c++17"});
-  EXPECT_TRUE(run.ok) << (run.diags.empty() ? run.json : run.diags.front());
+  auto run =
+      test_support::RunTreePipeline({{"/proj/vadd.cpp", kVadd}}, "VecAdd");
+  EXPECT_TRUE(run.ok);
   return run;
 }
 
 TEST(BuildProgram, InvalidGraphPathFailsBeforeWritingFiles) {
   const auto root = testing::TempDir() + "/build_program_path";
   const auto run = test_support::RunTreePipeline(
-      {VirtualTu{"/proj/invalid-\xff.cpp", "void Top() {}"}}, "Top", root,
-      {"-std=c++17"});
+      {{"/proj/invalid-\xff.cpp", "void Top() {}"}}, "Top", root);
   EXPECT_FALSE(run.ok);
   EXPECT_TRUE(run.json.empty());
   ASSERT_EQ(run.builder.errors().size(), 1u);
@@ -66,11 +63,11 @@ TEST(BuildProgram, InvalidGraphPathFailsBeforeWritingFiles) {
 
 TEST(BuildProgram, TopAndTaskSet) {
   const TreePipelineRun b = Build();
-  EXPECT_EQ(nlohmann::json::parse(b.json)["tasks"].size(), 4u);
+  EXPECT_EQ(b.Graph()["tasks"].size(), 4u);
   EXPECT_NE(b.builder.FindTask("VecAdd"), nullptr);
-  EXPECT_EQ(b.builder.FindTask("VecAdd")->level, TaskLevel::kUpper);
-  EXPECT_EQ(b.builder.FindTask("Add")->level, TaskLevel::kLower);
-  EXPECT_EQ(b.builder.FindTask("Mmap2Stream")->level, TaskLevel::kLower);
+  EXPECT_EQ(b.Task("VecAdd").level, TaskLevel::kUpper);
+  EXPECT_EQ(b.Task("Add").level, TaskLevel::kLower);
+  EXPECT_EQ(b.Task("Mmap2Stream").level, TaskLevel::kLower);
   EXPECT_EQ(b.builder.FindTask("Nope"), nullptr);
 }
 
@@ -203,12 +200,11 @@ TEST(BuildProgram, OnlyIssuedCallsPropagateTaskRequirements) {
   constexpr auto aie = SynthTarget::Aie;
   for (bool on_aie : {false, true}) {
     const auto run = test_support::RunTreePipeline(
-        {{"/proj/issued.cpp", kCode}}, "Top", testing::TempDir() + "/issued",
-        {"-std=c++17"}, {},
+        {{"/proj/issued.cpp", kCode}}, "Top", {}, {"-std=c++17"}, {},
         {{"Top", on_aie ? aie : pl}, {"Dormant", on_aie ? pl : aie}},
         FlowTarget::kXilinxVitis);
-    ASSERT_TRUE(run.ok) << (run.diags.empty() ? run.json : run.diags.front());
-    const auto tasks = nlohmann::json::parse(run.json).at("tasks");
+    ASSERT_TRUE(run.ok);
+    const auto tasks = run.Graph().at("tasks");
     const auto& top = tasks.at("Top");
     EXPECT_EQ(top.at("synth"), on_aie ? "aie" : "hls");
     EXPECT_EQ(tasks.at("Read").at("synth"), top.at("synth"));
@@ -228,7 +224,7 @@ TEST(BuildProgram, OnlyIssuedCallsPropagateTaskRequirements) {
 
 TEST(BuildProgram, TopPorts) {
   const TreePipelineRun b = Build();
-  const std::vector<Port>& ports = b.builder.FindTask("VecAdd")->ports;
+  const std::vector<Port>& ports = b.Task("VecAdd").ports;
   ASSERT_EQ(ports.size(), 4u);
   EXPECT_EQ(ports[0].name, "a");
   EXPECT_STREQ(TapaKindCat(ports[0].kind), "mmap");
@@ -241,7 +237,7 @@ TEST(BuildProgram, TopPorts) {
 
 TEST(BuildProgram, UpperStreamsAndInstances) {
   const TreePipelineRun b = Build();
-  const TaskModel& top = *b.builder.FindTask("VecAdd");
+  const TaskModel& top = b.Task("VecAdd");
 
   ASSERT_EQ(top.streams.size(), 3u);
   EXPECT_EQ(top.streams.at("a_q").depth, 8u);
@@ -266,7 +262,7 @@ TEST(BuildProgram, UpperStreamsAndInstances) {
 
 TEST(BuildProgram, LeafPortsPopulated) {
   const TreePipelineRun b = Build();
-  const std::vector<Port>& add_ports = b.builder.FindTask("Add")->ports;
+  const std::vector<Port>& add_ports = b.Task("Add").ports;
   ASSERT_EQ(add_ports.size(), 4u);
   EXPECT_STREQ(TapaKindCat(add_ports[0].kind), "istream");
   EXPECT_STREQ(TapaKindCat(add_ports[2].kind), "ostream");

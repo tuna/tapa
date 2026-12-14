@@ -34,34 +34,22 @@ constexpr char kProgram[] = R"cpp(
   }
 )cpp";
 
-struct Parsed {
-  test_support::TreePipelineRun run;
-
-  const TaskModel& Task(llvm::StringRef name) const {
-    const TaskModel* model = run.builder.FindTask(name.str());
-    EXPECT_NE(model, nullptr);
-    return *model;
-  }
-};
+using test_support::TreePipelineRun;
 
 // Full pipeline over one TU: index, merge, rewrite (which fills ports,
 // instances, and streams, with is_top true exactly for the requested top).
-Parsed ParseCode(llvm::StringRef code, llvm::StringRef top) {
-  auto run = test_support::RunTreePipeline(
-      {test_support::VirtualTu{"/proj/invoke.cpp", code.str()}}, top.str(),
-      testing::TempDir() + "/invoke_parser", {"-std=c++17"});
-  EXPECT_TRUE(run.ok) << (run.diags.empty() ? run.json : run.diags.front());
-  return Parsed{std::move(run)};
+TreePipelineRun ParseCode(llvm::StringRef code, llvm::StringRef top) {
+  auto run = test_support::RunTreePipeline({{"/proj/invoke.cpp", code.str()}},
+                                           top.str());
+  EXPECT_TRUE(run.ok);
+  return run;
 }
 
-test_support::TreePipelineRun RunTop(const std::string& name,
-                                     const std::string& code) {
-  return test_support::RunTreePipeline({{"/proj/" + name + ".cpp", code}},
-                                       "Top", testing::TempDir() + "/" + name,
-                                       {"-std=c++17"});
+TreePipelineRun RunTop(const std::string& name, const std::string& code) {
+  return test_support::RunTreePipeline({{"/proj/" + name + ".cpp", code}});
 }
 
-Parsed ParseTop() { return ParseCode(kProgram, "Top"); }
+TreePipelineRun ParseTop() { return ParseCode(kProgram, "Top"); }
 
 TEST(InvokeParser, StreamsWithDepth) {
   auto p = ParseTop();
@@ -203,8 +191,8 @@ TEST(InvokeParser, NonpositiveReplicationCountCreatesNoInstances) {
   )cpp";
   auto p = ParseCode(kCode, "Top");
   EXPECT_TRUE(p.Task("Top").instances.empty());
-  EXPECT_NE(p.run.builder.FindTask("Worker"), nullptr);
-  EXPECT_TRUE(p.run.warnings.empty());
+  EXPECT_NE(p.builder.FindTask("Worker"), nullptr);
+  EXPECT_TRUE(p.warnings.empty());
 }
 
 // A host program running an upper task's body finds each invoke by where
@@ -341,10 +329,8 @@ TEST(InvokeParser, DetachedLeafThatCanReturnWarns) {
     }
   )cpp";
   const test_support::TreePipelineRun run = test_support::RunTreePipeline(
-      {test_support::VirtualTu{"/proj/top.cpp", kTop},
-       test_support::VirtualTu{"/proj/finite.cpp", kFinite}},
-      "Top", testing::TempDir() + "/detach", {"-std=c++17"});
-  ASSERT_TRUE(run.ok) << (run.diags.empty() ? run.json : run.diags.front());
+      {{"/proj/top.cpp", kTop}, {"/proj/finite.cpp", kFinite}});
+  ASSERT_TRUE(run.ok);
   std::string warnings;
   for (const std::string& warning : run.warnings) warnings += warning + "\n";
   ASSERT_EQ(run.warnings.size(), 3u) << warnings;
@@ -542,8 +528,7 @@ TEST(InvokeParser, InstancesAndArgs) {
 // so the count is what distinguishes rejected from accepted).
 unsigned CountUpperTaskErrors(llvm::StringRef code, llvm::StringRef top) {
   const test_support::TreePipelineRun run = test_support::RunTreePipeline(
-      {test_support::VirtualTu{"/proj/invoke_err.cpp", code.str()}}, top.str(),
-      testing::TempDir() + "/invoke_parser_err", {"-std=c++17"});
+      {{"/proj/invoke_err.cpp", code.str()}}, top.str());
   return static_cast<unsigned>(run.diags.size());
 }
 
@@ -821,9 +806,9 @@ TEST(InvokeParser, FatalErrorStopsChannelAndInstanceExpansion) {
       tapa::task().invoke<0, 8>(Worker, input);
     }
   )cpp";
-  const auto run = test_support::RunTreePipeline(
-      {{"/proj/limit.cpp", kCode}}, "Top", testing::TempDir() + "/limit",
-      {"-std=c++17", "-ferror-limit=1"});
+  const auto run =
+      test_support::RunTreePipeline({{"/proj/limit.cpp", kCode}}, "Top", {},
+                                    {"-std=c++17", "-ferror-limit=1"});
   ASSERT_FALSE(run.ok);
   ASSERT_EQ(run.diags.size(), 2u);
   EXPECT_NE(run.diags.front().find("consumed more than once"),
@@ -831,7 +816,7 @@ TEST(InvokeParser, FatalErrorStopsChannelAndInstanceExpansion) {
   EXPECT_NE(run.diags.back().find("too many errors"), std::string::npos);
   // Inspect the partial graph: suppressing diagnostics alone would leave
   // the entire invalid expansion in memory.
-  const auto& rows = run.builder.FindTask("Top")->instances.at("Worker");
+  const auto& rows = run.Task("Top").instances.at("Worker");
   ASSERT_EQ(rows.size(), 1u);
   EXPECT_LT(rows.front().args.size(), 8u);
 }
@@ -1124,7 +1109,7 @@ TEST(InvokeParser, AnUpperTaskHandsItsMmapsAndHmapToAnother) {
   auto p = ParseCode(kCode, "Top");
   const Instance& mid = p.Task("Top").instances.at("Mid").at(0);
   ASSERT_EQ(mid.args.size(), 3u);
-  const auto ports = nlohmann::json::parse(p.run.json)["tasks"]["Mid"]["ports"];
+  const auto ports = p.Graph()["tasks"]["Mid"]["ports"];
   ASSERT_EQ(ports.size(), 3u);
   EXPECT_EQ(ports[0]["name"], "ms[0]");
   EXPECT_EQ(ports[1]["name"], "ms[1]");
@@ -1205,11 +1190,10 @@ TEST(InvokeParser, AnUpperTaskIsNotInstantiatedFromATemplate) {
       tapa::task().invoke(Pipe<4>, q).invoke(Drain, q);
     }
   )cpp";
-  const test_support::TreePipelineRun spec = test_support::RunTreePipeline(
-      {test_support::VirtualTu{"/proj/upper_spec.cpp", kExplicit}}, "Top",
-      testing::TempDir() + "/upper_spec", {"-std=c++17"});
-  ASSERT_TRUE(spec.ok) << (spec.diags.empty() ? spec.json : spec.diags.front());
-  const nlohmann::json graph = nlohmann::json::parse(spec.json);
+  const test_support::TreePipelineRun spec =
+      test_support::RunTreePipeline({{"/proj/upper_spec.cpp", kExplicit}});
+  ASSERT_TRUE(spec.ok);
+  const nlohmann::json graph = spec.Graph();
   std::string pipe;
   for (const auto& [name, task] : graph["tasks"].items()) {
     if (task["readable_name"] == "Pipe<4>") pipe = name;

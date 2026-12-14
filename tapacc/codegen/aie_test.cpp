@@ -22,10 +22,9 @@ using test_support::VirtualTu;
 
 TreePipelineRun Analyze(const std::string& name, const std::string& code,
                         std::map<std::string, SynthTarget> task_targets = {}) {
-  return test_support::RunTreePipeline(
-      {VirtualTu{"/proj/src/" + name + ".cpp", code}}, "Top",
-      testing::TempDir() + "/aie_" + name, {"-std=c++17"}, {},
-      std::move(task_targets));
+  return test_support::RunTreePipeline({{"/proj/src/" + name + ".cpp", code}},
+                                       "Top", {}, {"-std=c++17"}, {},
+                                       std::move(task_targets));
 }
 
 size_t CountOccurrences(const std::string& text, const std::string& needle) {
@@ -95,11 +94,11 @@ TEST(AieTest, StackCountsConstructorAndLambdaLocalsOnce) {
           }
         }
       )cpp"));
-  ASSERT_TRUE(run.ok) << (run.diags.empty() ? "" : run.diags.front());
+  ASSERT_TRUE(run.ok);
   // Counting either lambda through its call operator and again through
   // its enclosing body would overstate the stack. Counting both twice
   // would exceed the tile's 32 KiB of data memory.
-  EXPECT_EQ(nlohmann::json::parse(run.json)["tasks"]["Add"]["aie_stack_bytes"],
+  EXPECT_EQ(run.Graph()["tasks"]["Add"]["aie_stack_bytes"],
             4 + 4 + (64 + 2048 + 2048) * 4);
 }
 
@@ -118,8 +117,8 @@ TEST(AieTest, LeafFrameReachesTheGraphAndItsOwnVariant) {
                     c.write(Scale(Scale(a.read())) + bias[i % 8]);
                 }
               )cpp"));
-  ASSERT_TRUE(run.ok) << (run.diags.empty() ? "" : run.diags.front());
-  const nlohmann::json add = nlohmann::json::parse(run.json)["tasks"]["Add"];
+  ASSERT_TRUE(run.ok);
+  const nlohmann::json add = run.Graph()["tasks"]["Add"];
   EXPECT_EQ(add["synth"], "aie");
   EXPECT_EQ(add["ports"][0]["frame"], 64);
   // The kernel's stack holds `bias`, the loop counter, and `k` of the
@@ -172,14 +171,14 @@ TEST(AieTest, FramedTemplateAndWrapperShareTheStreamType) {
     }
     }  // namespace design
   )cpp");
-  ASSERT_TRUE(run.ok) << (run.diags.empty() ? run.json : run.diags.front());
+  ASSERT_TRUE(run.ok);
   const auto& code = run.files.at("frame_alias.cpp");
   // The sibling needs the original primary. The kernel calls the concrete
   // wrapper in its invoker's namespace to select the framed overload.
   const auto sibling = code.find("void Read<float>");
   ASSERT_NE(sibling, std::string::npos);
   EXPECT_LT(code.find("void Read(In<T>);"), sibling);
-  const auto tasks = nlohmann::json::parse(run.json).at("tasks");
+  const auto tasks = run.Graph().at("tasks");
   const auto task = std::find_if(tasks.begin(), tasks.end(), [](const auto& t) {
     return t.at("readable_name") == "Read<int>";
   });
@@ -214,8 +213,8 @@ TEST(AieTest, AnAsyncMmapGetsAMoverPerDirectionItsBodyUses) {
       tapa::task().invoke(Scale, a, c, n);
     }
   )cpp");
-  ASSERT_TRUE(run.ok) << (run.diags.empty() ? "" : run.diags.front());
-  const nlohmann::json tasks = nlohmann::json::parse(run.json)["tasks"];
+  ASSERT_TRUE(run.ok);
+  const nlohmann::json tasks = run.Graph()["tasks"];
   EXPECT_EQ(tasks["Scale"]["ports"][0]["aie_movers"],
             nlohmann::json({{"reads", "tapa_mover_Scale_src_reads"}}));
   EXPECT_EQ(tasks["Scale"]["ports"][1]["aie_movers"],
@@ -253,23 +252,20 @@ TEST(AieTest, AnAsyncMmapGetsAMoverPerDirectionItsBodyUses) {
 // only PL drives the graph (a VCK5000); synth picks one per platform.
 TEST(AieTest, AnAieTopAlsoGetsItsPlKernelStub) {
   const TreePipelineRun run = test_support::RunTreePipeline(
-      {VirtualTu{"/proj/src/pl_kernel.cpp", R"cpp(
-                   void Turn([[tapa::frame(64)]] tapa::istream<float>& in,
-                             [[tapa::frame(64)]] tapa::ostream<float>& out,
-                             int n) {
-                     for (int i = 0; i < n * 64; ++i) out.write(in.read());
-                   }
-                   [[tapa::target("aie")]]
-                   void Top(tapa::istreams<float, 2>& rows,
-                            [[tapa::ring(8)]] tapa::ostreams<float, 2>& cols,
-                            int n) {
-                     tapa::task().invoke<0, 2>(Turn, rows, cols, n);
-                   }
-                 )cpp"}},
-      "Top", testing::TempDir() + "/aie_pl_kernel", {"-std=c++17"}, {}, {},
-      FlowTarget::kXilinxVitis);
-  ASSERT_TRUE(run.ok) << (run.diags.empty() ? run.json : run.diags.front());
-  const nlohmann::json top = nlohmann::json::parse(run.json)["tasks"]["Top"];
+      {{"/proj/src/pl_kernel.cpp", R"cpp(
+          void Turn([[tapa::frame(64)]] tapa::istream<float>& in,
+                    [[tapa::frame(64)]] tapa::ostream<float>& out, int n) {
+            for (int i = 0; i < n * 64; ++i) out.write(in.read());
+          }
+          [[tapa::target("aie")]]
+          void Top(tapa::istreams<float, 2>& rows,
+                   [[tapa::ring(8)]] tapa::ostreams<float, 2>& cols, int n) {
+            tapa::task().invoke<0, 2>(Turn, rows, cols, n);
+          }
+        )cpp"}},
+      "Top", {}, {"-std=c++17"}, {}, {}, FlowTarget::kXilinxVitis);
+  ASSERT_TRUE(run.ok);
+  const nlohmann::json top = run.Graph()["tasks"]["Top"];
   EXPECT_EQ(top["synth"], "aie");
   EXPECT_EQ(top["ports"][0]["ring"], 4);
   EXPECT_EQ(top["ports"][1]["ring"], 8);
@@ -319,8 +315,7 @@ TEST(AieTest, PipelineUnrollsNestedLoops) {
           }
         }
       )cpp"));
-  ASSERT_TRUE(automatic.ok)
-      << (automatic.diags.empty() ? "" : automatic.diags.front());
+  ASSERT_TRUE(automatic.ok);
   const std::string& automatic_tu = automatic.files.at("nested_pipeline.cpp");
   EXPECT_NE(automatic_tu.find("chess_prepare_for_pipelining"),
             std::string::npos);
@@ -336,8 +331,7 @@ TEST(AieTest, PipelineUnrollsNestedLoops) {
           }
         }
       )cpp"));
-  ASSERT_TRUE(explicit_unroll.ok)
-      << (explicit_unroll.diags.empty() ? "" : explicit_unroll.diags.front());
+  ASSERT_TRUE(explicit_unroll.ok);
   EXPECT_EQ(
       CountOccurrences(explicit_unroll.files.at("nested_explicit_unroll.cpp"),
                        "chess_flatten_loop"),
@@ -359,7 +353,7 @@ TEST(AieTest, PipelineUnrollsNestedLoops) {
             }
         }
       )cpp"));
-  ASSERT_TRUE(nested.ok) << (nested.diags.empty() ? "" : nested.diags.front());
+  ASSERT_TRUE(nested.ok);
   const auto& loops = nested.files.at("nested_pipelines.cpp");
   EXPECT_NE(loops.find("++j) chess_flatten_loop {"), std::string::npos)
       << loops;
@@ -376,8 +370,7 @@ TEST(AieTest, PipelineUnrollsNestedLoops) {
           for (int i = 0; i < n; ++i) c.write(a.read());
         }
       )cpp"));
-  ASSERT_TRUE(function_level.ok)
-      << (function_level.diags.empty() ? "" : function_level.diags.front());
+  ASSERT_TRUE(function_level.ok);
   EXPECT_EQ(function_level.files.at("function_pipeline.cpp")
                 .find("chess_prepare_for_pipelining"),
             std::string::npos);
@@ -394,7 +387,7 @@ TEST(AieTest, PlOnlyAttrsAreIgnoredWithoutChangingThePlVariant) {
             c.write(a.read() + bias[i % 4]);
         }
       )cpp"));
-  ASSERT_TRUE(run.ok) << (run.diags.empty() ? "" : run.diags.front());
+  ASSERT_TRUE(run.ok);
   const TreePipelineRun pl = Analyze(
       "pl_only_attrs_hls", Design(R"cpp(
         void Add(tapa::istream<float>& a, tapa::ostream<float>& c, int n) {
@@ -405,7 +398,7 @@ TEST(AieTest, PlOnlyAttrsAreIgnoredWithoutChangingThePlVariant) {
         }
       )cpp"),
       {{"Add", SynthTarget::HLS}});
-  ASSERT_TRUE(pl.ok) << (pl.diags.empty() ? "" : pl.diags.front());
+  ASSERT_TRUE(pl.ok);
   const std::string& tu = pl.files.at("pl_only_attrs_hls.cpp");
   EXPECT_NE(tu.find("HLS array_partition"), std::string::npos) << tu;
   EXPECT_NE(tu.find("HLS dependence"), std::string::npos) << tu;
@@ -424,7 +417,7 @@ TEST(AieTest, TripcountBoundsTheLoopItIsWrittenOn) {
           [[tapa::tripcount(2, 8)]] { c.write(a.read()); }
         }
       )cpp"));
-  ASSERT_TRUE(run.ok) << (run.diags.empty() ? "" : run.diags.front());
+  ASSERT_TRUE(run.ok);
   const std::string& tu = run.files.at("tripcount.cpp");
   EXPECT_NE(tu.find("chess_loop_range(1, 4) chess_prepare_for_pipelining"),
             std::string::npos)
@@ -446,8 +439,8 @@ TEST(AieTest, MappingWinsOverTheAttributeAndNamesARealTask) {
   // as the channel contract every target checks.
   const TreePipelineRun pl =
       Analyze("map_hls", Design(add), {{"Add", SynthTarget::HLS}});
-  ASSERT_TRUE(pl.ok) << (pl.diags.empty() ? "" : pl.diags.front());
-  const nlohmann::json pl_add = nlohmann::json::parse(pl.json)["tasks"]["Add"];
+  ASSERT_TRUE(pl.ok);
+  const nlohmann::json pl_add = pl.Graph()["tasks"]["Add"];
   EXPECT_EQ(pl_add["synth"], "hls");
   EXPECT_EQ(pl_add["ports"][0]["frame"], 64);
 
@@ -459,7 +452,7 @@ TEST(AieTest, MappingWinsOverTheAttributeAndNamesARealTask) {
       )cpp"),
       {{"Add", SynthTarget::Aie}});
   ASSERT_TRUE(aie.ok);
-  EXPECT_EQ(nlohmann::json::parse(aie.json)["tasks"]["Add"]["synth"], "aie");
+  EXPECT_EQ(aie.Graph()["tasks"]["Add"]["synth"], "aie");
   // With no attribute before `void`, the guard and the inline marker share
   // an offset; the marker must stay inside the guard, or every PL task's
   // HLS compile of this file meets an undefined `TAPA_AIE_INLINE`.
@@ -505,8 +498,8 @@ TEST(AieTest, AnUpperTaskTargetIsItsSubtreesDefault) {
     }
   )cpp";
   const TreePipelineRun run = Analyze("upper", Design(leaves + upper));
-  ASSERT_TRUE(run.ok) << (run.diags.empty() ? "" : run.diags.front());
-  const nlohmann::json tasks = nlohmann::json::parse(run.json)["tasks"];
+  ASSERT_TRUE(run.ok);
+  const nlohmann::json tasks = run.Graph()["tasks"];
   EXPECT_EQ(tasks["Add"]["synth"], "aie");
   EXPECT_EQ(tasks["Inc"]["synth"], "aie");
   EXPECT_EQ(tasks["Load"]["synth"], "hls");
@@ -514,10 +507,8 @@ TEST(AieTest, AnUpperTaskTargetIsItsSubtreesDefault) {
   // An explicit target wins over the inherited one.
   const TreePipelineRun pl_leaf = Analyze(
       "upper_pl_leaf", Design("[[tapa::target(\"hls\")]]" + leaves + upper));
-  ASSERT_TRUE(pl_leaf.ok) << (pl_leaf.diags.empty() ? ""
-                                                    : pl_leaf.diags.front());
-  EXPECT_EQ(nlohmann::json::parse(pl_leaf.json)["tasks"]["Inc"]["synth"],
-            "hls");
+  ASSERT_TRUE(pl_leaf.ok);
+  EXPECT_EQ(pl_leaf.Graph()["tasks"]["Inc"]["synth"], "hls");
 
   // Inheriting the AI Engine through one invoker and the PL through
   // another leaves no single fabric to run on.
@@ -545,8 +536,7 @@ TEST(AieTest, AnUpperTaskTargetIsItsSubtreesDefault) {
       )cpp",
       {{"Add", SynthTarget::Ignore}, {"Model", SynthTarget::Aie}});
   ASSERT_TRUE(swapped.ok) << swapped.json;
-  EXPECT_EQ(nlohmann::json::parse(swapped.json)["tasks"]["Inc"]["synth"],
-            "aie");
+  EXPECT_EQ(swapped.Graph()["tasks"]["Inc"]["synth"], "aie");
 
   // An AI Engine top sets the default and stays the PL kernel itself.
   const TreePipelineRun aie_top = Analyze("aie_top", leaves + R"cpp(
@@ -568,9 +558,8 @@ TEST(AieTest, AnUpperTaskTargetIsItsSubtreesDefault) {
           .invoke(Store, c_q, c, n);
     }
   )cpp");
-  ASSERT_TRUE(aie_top.ok) << (aie_top.diags.empty() ? ""
-                                                    : aie_top.diags.front());
-  const nlohmann::json top_tasks = nlohmann::json::parse(aie_top.json)["tasks"];
+  ASSERT_TRUE(aie_top.ok);
+  const nlohmann::json top_tasks = aie_top.Graph()["tasks"];
   EXPECT_EQ(top_tasks["Top"]["synth"], "hls");
   EXPECT_EQ(top_tasks["Inc"]["synth"], "aie");
   EXPECT_EQ(top_tasks["Load"]["synth"], "hls");
@@ -584,10 +573,8 @@ TEST(AieTest, AnUpperTaskTargetIsItsSubtreesDefault) {
       tapa::task().invoke(Inc, a, mid, n).invoke(Inc, mid, c, n);
     }
   )cpp");
-  ASSERT_TRUE(aie_only.ok) << (aie_only.diags.empty() ? ""
-                                                      : aie_only.diags.front());
-  EXPECT_EQ(nlohmann::json::parse(aie_only.json)["tasks"]["Top"]["synth"],
-            "aie");
+  ASSERT_TRUE(aie_only.ok);
+  EXPECT_EQ(aie_only.Graph()["tasks"]["Top"]["synth"], "aie");
   EXPECT_EQ(aie_only.files.at("aie_only.cpp").find("qdma_axis"),
             std::string::npos);
 
@@ -603,9 +590,8 @@ TEST(AieTest, AnUpperTaskTargetIsItsSubtreesDefault) {
       tapa::task().invoke(Fetch, a, n);
     }
   )cpp");
-  ASSERT_TRUE(memory.ok) << (memory.diags.empty() ? "" : memory.diags.front());
-  const nlohmann::json memory_tasks =
-      nlohmann::json::parse(memory.json)["tasks"];
+  ASSERT_TRUE(memory.ok);
+  const nlohmann::json memory_tasks = memory.Graph()["tasks"];
   EXPECT_EQ(memory_tasks["Top"]["synth"], "hls");
   EXPECT_EQ(memory_tasks["Fetch"]["synth"], "aie");
 }
@@ -682,7 +668,7 @@ TEST(AieTest, BulkReadsBlockWhereNonBlockingReadsAreRejected) {
                   c.write(block, 64);
                 }
               )cpp"));
-  EXPECT_TRUE(bulk.ok) << (bulk.diags.empty() ? "" : bulk.diags.front());
+  EXPECT_TRUE(bulk.ok);
 
   const TreePipelineRun nonblocking = Analyze(
       "nonblocking", Design(R"cpp(
@@ -723,7 +709,7 @@ TEST(AieTest, MixedTemplateTargetsGetIndependentBackends) {
           .invoke(SinkI, bi);
     }
   )cpp");
-  ASSERT_TRUE(run.ok) << (run.diags.empty() ? "" : run.diags.front());
+  ASSERT_TRUE(run.ok);
   const std::string& tu = run.files.at("mixed_template.cpp");
   EXPECT_NE(tu.find("#elif "), std::string::npos) << tu;
   EXPECT_EQ(tu.find("[[tapa::pipeline"), std::string::npos) << tu;
@@ -744,7 +730,7 @@ TEST(AieTest, HelpersGetTargetVariants) {
           Copy(in, out, n);
         }
       )cpp"));
-  ASSERT_TRUE(run.ok) << (run.diags.empty() ? "" : run.diags.front());
+  ASSERT_TRUE(run.ok);
   const std::string& tu = run.files.at("helper_pipeline.cpp");
   const auto first = tu.find("void Copy(");
   const auto second = tu.rfind("void Copy(");
@@ -768,30 +754,30 @@ TEST(AieTest, HelpersGetTargetVariants) {
 TEST(AieTest, SharedHelpersUseWholeProgramTargets) {
   for (const auto target : {SynthTarget::HLS, SynthTarget::Aie}) {
     const auto run = test_support::RunTreePipeline(
-        {VirtualTu{"/proj/src/top.cpp", R"tapa(
+        {{"/proj/src/top.cpp", R"tapa(
           #include "copy.h"
           void Leaf(tapa::istream<int>&, tapa::ostream<int>&, int);
           void Top(tapa::istream<int>& in, tapa::ostream<int>& out, int n) {
             tapa::task().invoke(Leaf, in, out, n);
           }
         )tapa"},
-         VirtualTu{"/proj/src/leaf.cpp", R"tapa(
+         {"/proj/src/leaf.cpp", R"tapa(
           #include "copy.h"
           [[tapa::target("aie")]]
           void Leaf(tapa::istream<int>& in, tapa::ostream<int>& out, int n) {
             Copy(in, out, n);
           }
         )tapa"}},
-        "Top", testing::TempDir() + "/aie_shared_helper", {"-std=c++17"},
-        {{"/proj/src/copy.h", R"cpp(
-            inline void Copy(tapa::istream<int>& in, tapa::ostream<int>& out,
-                             int n) {
-              [[tapa::pipeline]] for (int i = 0; i < n; ++i)
-                out.write(in.read());
-            }
-          )cpp"}},
+        "Top", {}, {"-std=c++17"}, {{"/proj/src/copy.h", R"cpp(
+                                       inline void Copy(tapa::istream<int>& in,
+                                                        tapa::ostream<int>& out,
+                                                        int n) {
+                                         [[tapa::pipeline]] for (int i = 0; i < n; ++i)
+                                           out.write(in.read());
+                                       }
+                                     )cpp"}},
         {{"Top", target}});
-    ASSERT_TRUE(run.ok) << (run.diags.empty() ? run.json : run.diags.front());
+    ASSERT_TRUE(run.ok);
     const auto& header = run.files.at("copy.h");
     EXPECT_NE(header.find("chess_prepare_for_pipelining"), std::string::npos)
         << header;
@@ -841,7 +827,7 @@ TEST(AieTest, HelperVariantsRewriteThroughMacros) {
           Copy(a, c, n);
         }
       )tapa"));
-  ASSERT_TRUE(run.ok) << (run.diags.empty() ? "" : run.diags.front());
+  ASSERT_TRUE(run.ok);
   const std::string& tu = run.files.at("helper_macro.cpp");
   // First and Second come from one invocation and share one guard.
   // A constructor initializer list needs a body in every branch.
@@ -984,8 +970,7 @@ TEST(AieTest, AStreamCloseFollowsTheLinkedHelperSpecialization) {
     for (const auto& order :
          {std::vector{top, helper}, std::vector{helper, top}}) {
       const auto run = test_support::RunTreePipeline(
-          order, "Top", testing::TempDir() + "/aie_linked_close_" + selected,
-          {"-std=c++17", "-DSELECTED=" + selected});
+          order, "Top", {}, {"-std=c++17", "-DSELECTED=" + selected});
       EXPECT_EQ(run.ok, selected == "0") << selected;
       EXPECT_EQ(AnyDiagContains(run, "closes its stream 'out'"),
                 selected == "1")
@@ -1063,8 +1048,8 @@ TEST(AieTest, ForwardDeclarationsCarryFramesWithoutLeaking) {
     }
   )cpp");
   const TreePipelineRun aie = Analyze("decl_aie", code);
-  ASSERT_TRUE(aie.ok) << (aie.diags.empty() ? "" : aie.diags.front());
-  const nlohmann::json add = nlohmann::json::parse(aie.json)["tasks"]["Add"];
+  ASSERT_TRUE(aie.ok);
+  const nlohmann::json add = aie.Graph()["tasks"]["Add"];
   EXPECT_EQ(add["ports"][0]["frame"], 64);
   EXPECT_FALSE(add["ports"][1].contains("frame"));
   const std::string& tu = aie.files.at("decl_aie.cpp");
@@ -1075,8 +1060,8 @@ TEST(AieTest, ForwardDeclarationsCarryFramesWithoutLeaking) {
 
   const TreePipelineRun pl =
       Analyze("decl_hls", code, {{"Add", SynthTarget::HLS}});
-  ASSERT_TRUE(pl.ok) << (pl.diags.empty() ? "" : pl.diags.front());
-  const nlohmann::json pl_add = nlohmann::json::parse(pl.json)["tasks"]["Add"];
+  ASSERT_TRUE(pl.ok);
+  const nlohmann::json pl_add = pl.Graph()["tasks"]["Add"];
   EXPECT_EQ(pl_add["ports"][0]["frame"], 64);
   EXPECT_EQ(pl.files.at("decl_hls.cpp").find("[[tapa::frame"),
             std::string::npos);

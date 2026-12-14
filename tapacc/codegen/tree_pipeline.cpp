@@ -2,9 +2,10 @@
 
 #include <memory>
 #include <optional>
+#include <stdexcept>
 
 #include "clang/Tooling/Tooling.h"
-#include "llvm/Support/FileSystem.h"
+#include "nlohmann/json.hpp"
 
 #include "builder_action.h"
 #include "diag_capture.h"
@@ -13,6 +14,16 @@
 #include "tree_writer.h"
 
 namespace tapa::cc::test_support {
+
+const TaskModel& TreePipelineRun::Task(const std::string& name) const {
+  const auto* task = builder.FindTask(name);
+  if (!task) throw std::out_of_range("missing task '" + name + "'");
+  return *task;
+}
+
+nlohmann::json TreePipelineRun::Graph() const {
+  return nlohmann::json::parse(json);
+}
 
 TreePipelineRun RunTreePipeline(
     const std::vector<VirtualTu>& tus, const std::string& top,
@@ -23,8 +34,8 @@ TreePipelineRun RunTreePipeline(
   main_files.reserve(tus.size());
   for (const VirtualTu& tu : tus) main_files.push_back(CanonicalPath(tu.path));
   CollectingDiagConsumer diags;
-  ProgramBuilder builder(top, flow,
-                         TreeConfig{out_root, std::move(main_files)});
+  const auto root = TempRoot(out_root);
+  ProgramBuilder builder(top, flow, TreeConfig{root, std::move(main_files)});
   builder.SetTaskTargets(std::move(task_targets));
 
   // The stub declarations ride in front of each TU's own text; virtual
@@ -39,8 +50,6 @@ TreePipelineRun RunTreePipeline(
           std::make_shared<clang::PCHContainerOperations>(), virtual_files);
     }
   };
-  llvm::sys::fs::remove_directories(out_root);
-  llvm::sys::fs::create_directories(out_root);
   // tapacc aborts at the first failed stage: an error diagnostic fails the
   // pass it was emitted in, a failed merge skips the rewrite entirely.
   run_pass(/*index_pass=*/true);
@@ -51,12 +60,15 @@ TreePipelineRun RunTreePipeline(
   }
 
   TreePipelineRun run{std::move(builder)};
-  run.diags = diags.errors;
-  run.warnings = diags.warnings;
-  run.ok = graph.has_value();
+  run.diags = std::move(diags.errors);
+  run.warnings = std::move(diags.warnings);
   if (graph) {
+    run.ok = testing::AssertionSuccess();
     run.json = std::move(*graph);
-    run.files = ReadTree(out_root);
+    run.files = ReadTree(root);
+  } else {
+    for (const auto& diag : run.diags) run.ok << "\n" << diag;
+    for (const auto& error : run.builder.errors()) run.ok << "\n" << error;
   }
   return run;
 }

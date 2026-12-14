@@ -26,9 +26,7 @@ namespace {
 // ── Test scaffolding ──────────────────────────────────────────────────────
 
 using test_support::Contains;
-using test_support::TempRoot;
 using test_support::TreePipelineRun;
-using test_support::VirtualTu;
 
 // ── Fixtures ──────────────────────────────────────────────────────────────
 
@@ -86,9 +84,8 @@ void LoopTask(tapa::istream<float>& q, tapa::mmap<float> c,
       f) { q.read(); } FLUSH(f);
 }
 )tapa";
-  const TreePipelineRun run = test_support::RunTreePipeline(
-      {VirtualTu{"/proj/src/loop.cpp", code}}, "LoopTop",
-      TempRoot("macro_rewrite", "loop"), {"-std=c++17"});
+  const TreePipelineRun run =
+      test_support::RunTreePipeline({{"/proj/src/loop.cpp", code}}, "LoopTop");
   ASSERT_TRUE(run.diags.empty()) << run.diags.front();
   ASSERT_EQ(run.files.size(), 1u) << "one TU, no includes";
   const std::string& file = run.files.at("loop.cpp");
@@ -124,9 +121,8 @@ void Top(tapa::mmap<const float> a, tapa::mmap<float> c,
   tapa::task().invoke(Prod, q, n).invoke(MacroTask, q, c, n);
 }
 )tapa";
-  const TreePipelineRun run = test_support::RunTreePipeline(
-      {VirtualTu{"/proj/src/body.cpp", code}}, "Top",
-      TempRoot("macro_rewrite", "body"), {"-std=c++17"});
+  const TreePipelineRun run =
+      test_support::RunTreePipeline({{"/proj/src/body.cpp", code}});
   ASSERT_TRUE(run.diags.empty()) << run.diags.front();
   const std::string& file = run.files.at("body.cpp");
   // The guard opens in user source (before the signature, its own #line
@@ -172,9 +168,8 @@ void AttrTop(tapa::mmap<const float> a, tapa::mmap<float> c,
   tapa::task().invoke(Prod, q, n).invoke(AttrTask, q, c, n);
 }
 )tapa";
-  const TreePipelineRun run = test_support::RunTreePipeline(
-      {VirtualTu{"/proj/src/attr.cpp", code}}, "AttrTop",
-      TempRoot("macro_rewrite", "attr"), {"-std=c++17"});
+  const TreePipelineRun run =
+      test_support::RunTreePipeline({{"/proj/src/attr.cpp", code}}, "AttrTop");
   ASSERT_TRUE(run.diags.empty()) << run.diags.front();
   const std::string& file = run.files.at("attr.cpp");
   // The brackets went with the attribute (an empty `[[]]` would not
@@ -226,9 +221,8 @@ void DefTop(tapa::mmap<const float> a, tapa::mmap<float> c,
   tapa::task().invoke(Prod, q, n).invoke(MacroTask, q, c);
 }
 )tapa";
-  const TreePipelineRun run = test_support::RunTreePipeline(
-      {VirtualTu{"/proj/src/def.cpp", code}}, "DefTop",
-      TempRoot("macro_rewrite", "def"), {"-std=c++17"});
+  const TreePipelineRun run =
+      test_support::RunTreePipeline({{"/proj/src/def.cpp", code}}, "DefTop");
   // One diagnostic: the macro-defined task. The helper referencing it is
   // not itself an error, and no tree is materialized from a failed run.
   ASSERT_EQ(run.diags.size(), 1u)
@@ -256,10 +250,9 @@ void SpecTop(tapa::mmap<float> c, unsigned long long n) {
   tapa::task().invoke(Prod, q, n).invoke(Spec, q, c);
 }
 )tapa";
-  const TreePipelineRun run = test_support::RunTreePipeline(
-      {VirtualTu{"/proj/src/spec.cpp", code}}, "SpecTop",
-      TempRoot("macro_rewrite", "spec"), {"-std=c++17"});
-  ASSERT_TRUE(run.ok) << (run.diags.empty() ? run.json : run.diags.front());
+  const TreePipelineRun run =
+      test_support::RunTreePipeline({{"/proj/src/spec.cpp", code}}, "SpecTop");
+  ASSERT_TRUE(run.ok);
   const std::string& out = run.files.at("spec.cpp");
   EXPECT_LT(out.find("#ifdef TAPA_TASK_DEF_Spec"),
             out.find("KERNEL void Spec("))
@@ -286,10 +279,9 @@ void MidTop(tapa::mmap<int> m, int n) {
   tapa::task().invoke(Mid, m, n);
 }
 )tapa");
-  const TreePipelineRun run = test_support::RunTreePipeline(
-      {VirtualTu{"/proj/src/sig.cpp", code}}, "MidTop",
-      TempRoot("macro_rewrite", "sig"), {"-std=c++17"});
-  ASSERT_TRUE(run.ok) << (run.diags.empty() ? run.json : run.diags.front());
+  const TreePipelineRun run =
+      test_support::RunTreePipeline({{"/proj/src/sig.cpp", code}}, "MidTop");
+  ASSERT_TRUE(run.ok);
   const std::string& out = run.files.at("sig.cpp");
   EXPECT_TRUE(Contains(out, "void Mid(uint64_t m_offset, int n) {")) << out;
   EXPECT_TRUE(Contains(out, "void Mid(uint64_t m_offset, int n) ;")) << out;
@@ -319,9 +311,8 @@ void PragmaTop(int n) {
 }
 )tapa");
   const TreePipelineRun run = test_support::RunTreePipeline(
-      {VirtualTu{"/proj/src/pragma.cpp", code}}, "PragmaTop",
-      TempRoot("macro_rewrite", "pragma"), {"-std=c++17"});
-  ASSERT_TRUE(run.ok) << (run.diags.empty() ? run.json : run.diags.front());
+      {{"/proj/src/pragma.cpp", code}}, "PragmaTop");
+  ASSERT_TRUE(run.ok);
   const std::string& out = run.files.at("pragma.cpp");
   // Each pragma stays where the expansion carried it: one ahead of the
   // loop, one inside its body, ahead of the statement.
@@ -348,8 +339,7 @@ void InvokeTop(tapa::mmap<const float> a, tapa::mmap<float> c,
 }
 )tapa";
   const TreePipelineRun run = test_support::RunTreePipeline(
-      {VirtualTu{"/proj/src/invoke.cpp", code}}, "InvokeTop",
-      TempRoot("macro_rewrite", "invoke"), {"-std=c++17"});
+      {{"/proj/src/invoke.cpp", code}}, "InvokeTop");
   ASSERT_TRUE(run.diags.empty()) << run.diags.front();
   ASSERT_EQ(run.files.size(), 1u);
   // The graph carries the edge through the macro (the tapa.json payload).
@@ -381,8 +371,7 @@ void MidTop(tapa::mmap<const float> a, tapa::mmap<float> c,
 }
 )tapa";
   const TreePipelineRun run = test_support::RunTreePipeline(
-      {VirtualTu{"/proj/src/overlap.cpp", code}}, "MidTop",
-      TempRoot("macro_rewrite", "overlap"), {"-std=c++17"});
+      {{"/proj/src/overlap.cpp", code}}, "MidTop");
   EXPECT_FALSE(run.ok);
   ASSERT_EQ(run.diags.size(), 1u);
   EXPECT_TRUE(Contains(run.diags[0], "computes outside its invokes"))
@@ -412,10 +401,9 @@ TEST(MacroRewrite, SharedHeaderSplicesIdenticallyAcrossTus) {
   const clang::tooling::FileContentMappings files = {
       {"/proj/src/shared.h", kSharedHeader}};
   const TreePipelineRun run = test_support::RunTreePipeline(
-      {VirtualTu{"/proj/src/a.cpp", SharedHeaderTu("A")},
-       VirtualTu{"/proj/src/sub/b.cpp", SharedHeaderTu("B")}},
-      "A", TempRoot("macro_rewrite", "shared_ok"),
-      {"-std=c++17", "-I/proj/src"}, files);
+      {{"/proj/src/a.cpp", SharedHeaderTu("A")},
+       {"/proj/src/sub/b.cpp", SharedHeaderTu("B")}},
+      "A", {}, {"-std=c++17", "-I/proj/src"}, files);
   ASSERT_TRUE(run.diags.empty()) << run.diags.front();
   // One header in the tree, spliced identically by both TUs: the attribute
   // is gone (brackets swallowed), the expansion baked LIMIT at its default.
@@ -432,12 +420,11 @@ TEST(MacroRewrite, DivergentSharedHeaderSpliceIsAHardError) {
   // TU B redefines LIMIT, so the same header's expansion -- and with it the
   // rewritten bytes -- differs between the TUs.
   const TreePipelineRun run = test_support::RunTreePipeline(
-      {VirtualTu{"/proj/src/a.cpp", SharedHeaderTu("A")},
-       VirtualTu{"/proj/src/sub/b.cpp",
-                 SharedHeaderTu("B"),
-                 {"-std=c++17", "-I/proj/src", "-DLIMIT=16"}}},
-      "A", TempRoot("macro_rewrite", "shared_diverge"),
-      {"-std=c++17", "-I/proj/src"}, files);
+      {{"/proj/src/a.cpp", SharedHeaderTu("A")},
+       {"/proj/src/sub/b.cpp",
+        SharedHeaderTu("B"),
+        {"-std=c++17", "-I/proj/src", "-DLIMIT=16"}}},
+      "A", {}, {"-std=c++17", "-I/proj/src"}, files);
   ASSERT_FALSE(run.diags.empty());
   const std::string& error = run.diags.front();
   EXPECT_TRUE(Contains(error, "'/proj/src/shared.h'")) << error;

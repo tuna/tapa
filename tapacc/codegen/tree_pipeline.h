@@ -6,7 +6,10 @@
 #include <utility>
 #include <vector>
 
+#include "gtest/gtest.h"
+
 #include "clang/Tooling/Tooling.h"
+#include "nlohmann/json_fwd.hpp"
 
 #include "frontend/program_builder.h"
 
@@ -20,9 +23,7 @@ struct VirtualTu {
   std::string code;
   // TU-local compile flags (a TU-local define is how a shared header's
   // macro can expand differently per TU); empty rides the shared `args`.
-  std::vector<std::string> own_args;
-  VirtualTu(std::string p, std::string c, std::vector<std::string> a = {})
-      : path(std::move(p)), code(std::move(c)), own_args(std::move(a)) {}
+  std::vector<std::string> own_args = {};
 };
 
 // The outcome of one pipeline run.
@@ -41,21 +42,24 @@ struct TreePipelineRun {
   ProgramBuilder builder;
   // True when the merge, every rewrite pass, and the tree materialization
   // all ran clean.
-  bool ok = false;
+  testing::AssertionResult ok = testing::AssertionFailure();
 
   explicit TreePipelineRun(ProgramBuilder built) : builder(std::move(built)) {}
+  const TaskModel& Task(const std::string& name) const;
+  nlohmann::json Graph() const;
 };
 
 // Runs exactly what `tapacc` runs over the virtual TUs: an index action per
 // TU (include log recorded, no tokens), the merge, then a rewrite action per
 // TU with the token stream recorded, the AI Engine end-of-transmission
-// check, then the tree materialization under `out_root` (wiped and
-// created). `task_targets` are the `--task-target` mappings. `virtual_files`
+// check, then materialization under a fresh test root or `out_root`.
+// `task_targets` are the `--task-target` mappings. `virtual_files`
 // maps extra virtual paths (shared headers) to content, taken verbatim with no
 // stubs.
 TreePipelineRun RunTreePipeline(
-    const std::vector<VirtualTu>& tus, const std::string& top,
-    const std::string& out_root, const std::vector<std::string>& args,
+    const std::vector<VirtualTu>& tus, const std::string& top = "Top",
+    const std::string& out_root = {},
+    const std::vector<std::string>& args = {"-std=c++17"},
     const clang::tooling::FileContentMappings& virtual_files = {},
     std::map<std::string, SynthTarget> task_targets = {},
     FlowTarget flow = FlowTarget::kXilinxHls);
