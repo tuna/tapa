@@ -148,6 +148,13 @@ Host queues keep values aligned for their C++ type. The stream transport
 writes the payload and the EoT byte consecutively, without any trailing
 padding from the host token.
 
+For a user-defined record, check the field positions as well as the
+payload width. For example, a `uint8_t` followed by a `uint32_t` can
+occupy 64 bits on the host, with the second field at bit 32. Vitis HLS
+can pack the same fields into 40 FIFO bits with the second at bit 8.
+TAPA does not translate these layouts. To specify a portable wire format,
+pack the two values into a `tapa::u<40>` explicitly at both ends.
+
 ### `tapa::stream<T, Depth>`
 
 Owner type for a point-to-point FIFO. Declare inter-task channels inside an
