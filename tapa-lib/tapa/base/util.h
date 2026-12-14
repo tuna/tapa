@@ -19,15 +19,29 @@ namespace tapa {
 
 namespace internal {
 
+// A scalar's arithmetic type and the value to broadcast during an in-place
+// update. A bit or range proxy needs the selected value before any write.
+template <typename T>
+struct lane_value {
+  using type = T;
+  struct snapshot {
+    std::decay_t<const T> value;
+  };
+};
+template <typename T>
+using lane_value_t = typename lane_value<std::remove_cv_t<T>>::type;
+
 // Integral lane sums, differences and products keep the low bits. Convert
 // one operand to the unsigned counterpart of the promoted arithmetic type,
 // including for two uint16_t samples whose product can overflow int. Leave
 // floating-point and overloaded operations to their original operands.
 template <typename L, typename R>
 inline constexpr decltype(auto) lane_bits(const L& x, const R&) {
-  constexpr bool integral = native_integer<std::remove_cv_t<L>>::value &&
-                            native_integer<std::remove_cv_t<R>>::value;
-  using Promoted = std::conditional_t<integral, std::common_type<L, R, int>,
+  using A = lane_value_t<L>;
+  using B = lane_value_t<R>;
+  constexpr bool integral =
+      native_integer<A>::value && native_integer<B>::value;
+  using Promoted = std::conditional_t<integral, std::common_type<A, B, int>,
                                       std::common_type<int>>;
   using U =
       typename native_integer<typename Promoted::type>::make_unsigned::type;

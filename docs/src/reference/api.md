@@ -469,10 +469,11 @@ of `{a, b}` alternately to `.first` and `.second`. `step` divides `N`. On a
 native AI Engine shape each is one `aie::interleave_zip` /
 `aie::interleave_unzip` shuffle; in HLS it is wiring.
 
-Scalar compound assignments evaluate the scalar once before updating any
-element, including when the scalar refers to the same vector. `shift(val)`
-discards the first element and appends the value of `val` captured before the
-shift.
+Scalar compound assignments capture the scalar once before updating any lane.
+This includes bits and ranges of the same vector's integer or fixed-point
+lanes. For example, `v += v[0][0]` adds the original low bit of the first
+lane to every lane. `shift(val)` discards the first element and appends the
+value of `val` captured before the shift.
 
 ### `tapa::u<W>` / `tapa::i<W>`
 

@@ -351,6 +351,9 @@ TEST(VecTest, SignedArithmeticKeepsTheLowLaneBits) {
   volatile int low = INT_MIN;
   const Vec4 v = MakeVec4(high, low, 0, 1);
   EXPECT_FALSE((v + 1)[0] > v[0]);
+  u<8> bits = 1;
+  EXPECT_FALSE((v + bits[0])[0] > v[0]);
+  EXPECT_FALSE((bits[0] + v)[0] > v[0]);
   EXPECT_FALSE((v - 1)[1] < v[1]);
   EXPECT_TRUE((-v)[1] == v[1]);
   EXPECT_EQ((v * v)[0], 1);

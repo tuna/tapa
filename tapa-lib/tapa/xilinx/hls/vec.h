@@ -15,14 +15,32 @@ namespace tapa {
 namespace internal {
 
 template <int W, bool S>
-inline ap_int_base<W, false> materialize(const ap_range_ref<W, S>& proxy) {
-  return static_cast<ap_int_base<W, false>>(proxy);
-}
-
+struct lane_value<ap_range_ref<W, S>> : lane_value<ap_int_base<W, false>> {};
 template <int W, bool S>
-inline bool materialize(const ap_bit_ref<W, S>& proxy) {
-  return static_cast<bool>(proxy);
-}
+struct lane_value<ap_bit_ref<W, S>> : lane_value<bool> {};
+
+// Keep fixed-point overload resolution intact by taking the same bit or
+// slice of a private copy. A copied Vitis proxy still aliases its parent.
+template <int W, int I, bool S, ap_q_mode Q, ap_o_mode O, int N>
+struct lane_value<af_bit_ref<W, I, S, Q, O, N>> : lane_value<bool> {
+  using ref = af_bit_ref<W, I, S, Q, O, N>;
+  struct snapshot {
+    typename ref::ref_type parent;
+    ref value;
+    explicit snapshot(const ref& r)
+        : parent(r.d_bv), value(parent[r.d_index]) {}
+  };
+};
+template <int W, int I, bool S, ap_q_mode Q, ap_o_mode O, int N>
+struct lane_value<af_range_ref<W, I, S, Q, O, N>> {
+  using type = af_range_ref<W, I, S, Q, O, N>;
+  struct snapshot {
+    typename type::ref_type parent;
+    type value;
+    explicit snapshot(const type& r)
+        : parent(r.d_bv), value(parent(r.h_index, r.l_index)) {}
+  };
+};
 
 }  // namespace internal
 }  // namespace tapa

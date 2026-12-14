@@ -1,5 +1,6 @@
 #include "tapa/xilinx/hls/vec.h"
 
+#include <ap_fixed.h>
 #include <gtest/gtest.h>
 
 namespace tapa {
@@ -27,6 +28,16 @@ TEST(VendorVecTest, ScalarCompoundAssignmentCapturesAnAliasedBitProxy) {
 
   EXPECT_EQ(v[0].to_int(), 0b10000);
   for (int i = 1; i < 4; ++i) EXPECT_EQ(v[i].to_int(), 2);
+}
+
+TEST(VendorVecTest, ScalarCompoundAssignmentCapturesFixedPointSelections) {
+  vec_t<ap_fixed<8, 8>, 2> v;
+  v.set(0, 1);
+  v.set(1, 2);
+  v += v[0][0];
+  EXPECT_EQ(v[1].to_int(), 3);
+  v += v[0](3, 0);
+  EXPECT_EQ(v[1].to_int(), 5);
 }
 
 TEST(VendorVecTest, ScalarCompoundAssignmentKeepsTheScalarsOwnWidth) {

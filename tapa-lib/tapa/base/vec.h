@@ -38,31 +38,17 @@ struct vec_t;
 
 namespace internal {
 
-// Capture a scalar before a compound assignment writes any lane. Copying a
-// bit or slice proxy would keep reading a lane we may have already changed.
-template <typename T>
-inline const T& materialize(const T& value) {
-  return value;
-}
 template <int W, bool S>
-inline auto materialize(const range_ref<W, S>& proxy)
-    -> decltype(proxy.value()) {
-  return proxy.value();
-}
+struct lane_value<range_ref<W, S>>
+    : lane_value<decltype(std::declval<const range_ref<W, S>&>().value())> {};
 template <int W, bool S>
-inline bool materialize(const bit_ref<W, S>& proxy) {
-  return static_cast<bool>(proxy);
-}
+struct lane_value<bit_ref<W, S>> : lane_value<bool> {};
 
 // A vector of the same length supplies lanes. Everything else broadcasts,
 // including an entire inner vector whose length differs from the outer one.
 template <typename T, int N>
-struct vec_operand {
+struct vec_operand : lane_value<T> {
   static constexpr bool scalar = !std::is_base_of<std::ios_base, T>::value;
-  static auto capture(const T& value) {
-    TAPA_VEC_INLINE;
-    return internal::materialize(value);
-  }
   template <typename U>
   static const U& lane(const U& value, int) {
     TAPA_VEC_INLINE;
@@ -72,10 +58,9 @@ struct vec_operand {
 template <typename T, int N>
 struct vec_operand<vec_t<T, N>, N> {
   static constexpr bool scalar = false;
-  static const vec_t<T, N>& capture(const vec_t<T, N>& v) {
-    TAPA_VEC_INLINE;
-    return v;
-  }
+  struct snapshot {
+    const vec_t<T, N>& value;
+  };
   static const T& lane(const vec_t<T, N>& v, int i) {
     TAPA_VEC_INLINE;
     return v[i];
@@ -201,11 +186,11 @@ struct vec_t : protected std::array<T, N> {
   vec_t& operator op## = (const U& rhs) {                        \
     TAPA_VEC_INLINE;                                             \
     using Operand = internal::vec_operand<U, N>;                 \
-    const auto& value = Operand::capture(rhs);                   \
+    const typename Operand::snapshot copy{rhs};                  \
     for (size_type i = 0; i < N; ++i) {                          \
       TAPA_VEC_UNROLL;                                           \
       const auto& x = get(i);                                    \
-      const auto& y = Operand::lane(value, i);                   \
+      const auto& y = Operand::lane(copy.value, i);              \
       set(i, expr);                                              \
     }                                                            \
     return *this;                                                \
