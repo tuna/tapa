@@ -24,6 +24,13 @@
 
 namespace tapa::cc {
 
+const Port& Endpoint::Formal() const { return task->ports.at(port.first); }
+
+std::string Endpoint::PortName() const {
+  const auto& name = Formal().name;
+  return port.second ? ArrayNameAt(name, *port.second) : name;
+}
+
 namespace {
 
 // Read the declared FIFO depth both when comparing bindings and when
@@ -217,12 +224,13 @@ struct UpperTaskContext {
     return ctx.getDiagnostics().hasFatalErrorOccurred();
   }
 
-  void MarkEndpoint(const std::string& name, bool input, bool port,
-                    const Endpoint& endpoint, clang::SourceLocation loc) {
+  void MarkEndpoint(const std::string& name, bool input, const unsigned* port,
+                    std::optional<uint32_t> lane, const Endpoint& endpoint,
+                    clang::SourceLocation loc) {
     // A middle task hands a parameter to exactly one child. Only the top
     // represents it as a depth-less external FIFO.
     if (port && !is_top) {
-      if (!passed_ports.insert(name).second) {
+      if (!task.forwarded.emplace(StreamPort{*port, lane}, endpoint).second) {
         ReportCustomDiag(ctx, clang::DiagnosticsEngine::Error, loc,
                          "stream port '%0' is passed to more than one task; a "
                          "stream has exactly one reader and one writer")
@@ -260,7 +268,6 @@ struct UpperTaskContext {
 
  private:
   std::set<std::string> handed_on;
-  std::set<std::string> passed_ports;
 };
 
 // Hardware keeps only an upper task's channel declarations and invokes, so a
@@ -433,10 +440,10 @@ void BindScalar(const clang::ASTContext& ctx, Instance& instance,
   }
 }
 
-void BindPort(UpperTaskContext& uc, Instance& instance,
-              const Endpoint& endpoint, const Port& param, clang::QualType type,
-              const InvokeArguments::PortArg& source, const clang::Expr* arg,
-              int64_t lane) {
+void BindPort(UpperTaskContext& uc, Instance& instance, Endpoint endpoint,
+              clang::QualType type, const InvokeArguments::PortArg& source,
+              const clang::Expr* arg, int64_t lane) {
+  const auto& param = endpoint.Formal();
   const auto& port = param.name;
   using Error = InvokeArguments::Error;
   const auto loc = arg->getBeginLoc();
@@ -461,10 +468,13 @@ void BindPort(UpperTaskContext& uc, Instance& instance,
     }
     if (named->lane) name = ArrayNameAt(name, *named->lane);
   }
-  const auto next = [&](auto& positions) {
-    if (!named || !named->channels || named->lane) return name;
+  const auto next =
+      [&](auto& positions) -> std::pair<std::string, std::optional<uint32_t>> {
+    if (!named || !named->channels || named->lane)
+      return {name, named ? named->lane : std::nullopt};
     auto& pos = positions[named->cursor.empty() ? name : named->cursor];
-    return ArrayNameAt(name, pos++ % *named->channels);
+    const uint32_t i = pos++ % *named->channels;
+    return {ArrayNameAt(name, i), i};
   };
   const TapaKind kind = param.kind;
   if (IsStreamInterface(kind)) {
@@ -474,11 +484,12 @@ void BindPort(UpperTaskContext& uc, Instance& instance,
         array ? (input ? TapaKind::kIStream : TapaKind::kOStream) : kind;
     auto& positions = input ? uc.istreams_pos : uc.ostreams_pos;
     for (uint32_t i = 0; i < param.channels; ++i) {
-      const std::string element = next(positions);
-      uc.MarkEndpoint(element, input, parent != nullptr, endpoint, loc);
+      auto [element, source_lane] = next(positions);
+      if (array) endpoint.port.second = i;
+      uc.MarkEndpoint(element, input, parent, source_lane, endpoint, loc);
       if (uc.HasFatalError()) return;
-      instance.args[array ? ArrayNameAt(port, i) : port] =
-          Arg::Named(element, channel);
+      instance.args[endpoint.PortName()] =
+          Arg::Named(std::move(element), channel);
     }
     return;
   }
@@ -517,7 +528,7 @@ void BindPort(UpperTaskContext& uc, Instance& instance,
     if (IsAsyncMmap(source.kind)) {
       uc.MarkHandedOn(name, loc);
     }
-    instance.args[port] = Arg::Named(next(uc.mmaps_pos), kind);
+    instance.args[port] = Arg::Named(next(uc.mmaps_pos).first, kind);
   } else {
     BindScalar(uc.ctx, instance, port, type, arg, binding, name, direct, lane);
   }
@@ -557,15 +568,14 @@ void BindInvocation(UpperTaskContext& uc, const SourceFunction::Call& call,
   if (uc.HasFatalError()) return;
   auto& instances = uc.task.instances[child.name];
   for (int64_t lane = 0; lane < count; ++lane) {
-    const Endpoint endpoint{child.name,
-                            static_cast<uint32_t>(instances.size())};
+    const auto index = static_cast<uint32_t>(instances.size());
     Instance& instance = instances.emplace_back(
         Instance{args.step, args.name, {}, uc.position++});
     if (instance.name && args.repeat)
       *instance.name += "_" + std::to_string(lane);
     for (unsigned i = 0; i < args.ports.size(); ++i) {
       const auto& source = args.ports[i];
-      BindPort(uc, instance, endpoint, child.ports.at(i),
+      BindPort(uc, instance, {&child, index, {i, std::nullopt}},
                task_fn->getParamDecl(i)->getType(), source,
                invoke->getArg(source.index), lane);
       if (uc.HasFatalError()) return;
@@ -692,6 +702,8 @@ bool ProgramBuilder::ParseTaskBody(const SourceFunction& source,
                        def.level == TaskLevel::kLower &&
                        def.target == SynthTarget::HLS);
   }
+  // Only live AI Engine routes need the bindings after the one-use check.
+  if (!stream_closes_ || task.calls.empty()) model.forwarded.clear();
   if (!uc.HasFatalError()) ValidateStreams(uc);
   return complete && next == edges.end();
 }

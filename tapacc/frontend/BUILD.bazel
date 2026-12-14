@@ -90,7 +90,6 @@ cc_library(
         ":classify",
         ":diag",
         ":program",
-        "//tapacc/codegen:conventions",
         CLANG_TOOLING,
     ],
 )

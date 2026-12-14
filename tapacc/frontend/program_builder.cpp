@@ -435,7 +435,7 @@ bool ProgramBuilder::ResolveHierarchy(const Function& top_source) {
       }
 
       auto& ports = result.emplace();
-      const auto& model = task.model;
+      auto& model = task.model;
       const auto& parameters = model.ports;
       for (unsigned i = 0; i < parameters.size(); ++i) {
         if (IsFramesPort(parameters[i].kind) || parameters[i].frame)
@@ -1005,46 +1005,32 @@ bool ProgramBuilder::CheckAieEot() {
   // end-of-transmission token on it; the AI Engine reads that as data.
   if (!stream_closes_) return true;
   stream_closes_->Resolve();
-  // The invoke bindings already select an exact instance and array lane
-  // for each end. Propagate reads and closes over those bindings once.
-  struct PortUse {
-    const std::string* closed = nullptr;
-    const TaskModel* reader = nullptr;
+  // Each middle port has one child endpoint. Follow it once in
+  // children-first order, preserving the immediate endpoints of FIFOs.
+  const auto follow = [](const Endpoint& end) -> const Endpoint& {
+    const auto& ports = end.task->forwarded;
+    const auto child = ports.find(end.port);
+    if (child == ports.end()) return end;
+    const auto& next = child->second;
+    return IsInputStream(next.Formal().kind) == IsInputStream(end.Formal().kind)
+               ? next
+               : end;
   };
-  using Uses = std::map<std::string, PortUse>;
-  std::map<const TaskModel*, Uses> uses;
-  for (const auto* upper : uppers_) {
-    auto& ports = uses[upper];
-    for (const auto& [name, instances] : upper->instances) {
-      const auto* child = FindTask(name);
-      if (!child) continue;
-      auto& inner = uses[child];
-      for (const auto& instance : instances) {
-        for (const auto& [formal, arg] : instance.args) {
-          if (!IsStreamInterface(arg.cat)) continue;
-          auto& outer = ports[arg.arg];
-          if (IsInputStream(arg.cat)) {
-            // An upper target is only a default. Follow the actual reader.
-            outer.reader = child->IsAieKernel() ? child : inner[formal].reader;
-          } else if (inner[formal].closed ||
-                     child->closed_ports.count(formal) ||
-                     child->closed_ports.count(ArrayBaseName(formal))) {
-            outer.closed = &formal;
-          }
-        }
-      }
-    }
-  }
+  for (auto* upper : uppers_)
+    for (auto& [port, endpoint] : upper->forwarded) endpoint = follow(endpoint);
+
   for (const auto& [key, task] : tasks_) {
+    if (task.calls.empty()) continue;
     const TaskModel& upper = task.model;
-    auto& ports = uses[&upper];
     for (const auto& [fifo, stream] : upper.streams) {
       if (!stream.produced_by || !stream.consumed_by) continue;
-      const auto [closed, reader] = ports[fifo];
-      if (!closed || !reader) continue;
-      Fail("task '" + stream.produced_by->task + "' closes its stream '" +
-           *closed + "', which feeds the AI Engine task '" + reader->name +
-           "' through '" + fifo + "' in '" + upper.name +
+      const auto& producer = *stream.produced_by;
+      const auto* reader = follow(*stream.consumed_by).task;
+      if (!reader->IsAieKernel() || !stream_closes_->Closed(follow(producer)))
+        continue;
+      Fail("task '" + producer.task->name + "' closes its stream '" +
+           producer.PortName() + "', which feeds the AI Engine task '" +
+           reader->name + "' through '" + fifo + "' in '" + upper.name +
            "'; AI Engine streams carry no end-of-transmission token, so "
            "send an element count instead of closing the stream");
       return false;
@@ -1116,7 +1102,7 @@ static void to_json(json& j, const Instance& inst) {
 }
 
 static void to_json(json& j, const Endpoint& endpoint) {
-  j = {endpoint.task, endpoint.index};
+  j = {endpoint.task->name, endpoint.index};
 }
 
 static void to_json(json& j, const StreamDecl& stream) {

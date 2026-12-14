@@ -18,7 +18,6 @@
 #include "llvm/ADT/ArrayRef.h"
 
 #include "classify.h"
-#include "codegen/conventions.h"
 #include "diag.h"
 
 namespace tapa::cc {
@@ -353,14 +352,16 @@ void StreamCloses::Resolve() {
     for (const auto& caller : param->callers)
       pending_.push_back({caller.param, lane ? lane : caller.lane});
   }
-  for (const auto& [task, parameters] : leaves_) {
-    for (const auto& [i, param] : *parameters) {
-      if (param.closed.empty()) continue;
-      const auto& name = task->ports.at(i).name;
-      for (const auto& lane : param.closed)
-        task->closed_ports.insert(lane ? ArrayNameAt(name, *lane) : name);
-    }
-  }
+}
+
+bool StreamCloses::Closed(const Endpoint& producer) const {
+  const auto leaf = leaves_.find(producer.task);
+  if (leaf == leaves_.end()) return false;
+  const auto [position, lane] = producer.port;
+  const auto param = leaf->second->find(position);
+  if (param == leaf->second->end()) return false;
+  const auto& closed = param->second.closed;
+  return closed.count(std::nullopt) || closed.count(lane);
 }
 
 }  // namespace tapa::cc

@@ -5,9 +5,9 @@
 #include <cstdint>
 #include <map>
 #include <optional>
-#include <set>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include "clang/AST/Attr.h"
@@ -92,12 +92,16 @@ struct Instance {
   uint32_t position = 0;
 };
 
-// A producer/consumer reference: the child instance that drives or drains a
-// FIFO, identified by task name and its index within that task's instance list
-// (serialized as the `[task, index]` endpoint pair).
+// Formal parameter position and lane (absent on a single stream).
+using StreamPort = std::pair<unsigned, std::optional<uint32_t>>;
+
+// Only the child task's name and its instance index travel on the wire.
 struct Endpoint {
-  std::string task;
-  uint32_t index = 0;
+  const TaskModel* task;
+  uint32_t index;
+  StreamPort port;
+  const Port& Formal() const;
+  std::string PortName() const;
 };
 
 // A FIFO inside an upper task: either a declared `tapa::stream`/`tapa::streams`
@@ -156,9 +160,8 @@ struct TaskModel : TaskSignature {
   // AI Engine leaf tasks only: the bytes of the body's local variables,
   // which the kernel keeps on its stack.
   uint32_t aie_stack_bytes = 0;
-  // Stream ports the body closes (`close()`/`try_close()`): an end-of-
-  // transmission token must never cross into an AI Engine task.
-  std::set<std::string> closed_ports;
+  // A middle task hands each stream port on to a single child.
+  std::map<StreamPort, Endpoint> forwarded;
 
   // Upper tasks only: child instantiations keyed by child task name, and FIFOs
   // keyed by variable name. Ordered maps -> deterministic output (§8.5), never

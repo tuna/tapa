@@ -260,8 +260,8 @@ TEST(BuildProgram, UpperStreamsAndInstances) {
   const StreamDecl& a_q = top.streams.at("a_q");
   ASSERT_TRUE(a_q.produced_by.has_value());
   ASSERT_TRUE(a_q.consumed_by.has_value());
-  EXPECT_EQ(a_q.produced_by->task, "Mmap2Stream");
-  EXPECT_EQ(a_q.consumed_by->task, "Add");
+  EXPECT_EQ(a_q.produced_by->task->name, "Mmap2Stream");
+  EXPECT_EQ(a_q.consumed_by->task->name, "Add");
 }
 
 TEST(BuildProgram, LeafPortsPopulated) {

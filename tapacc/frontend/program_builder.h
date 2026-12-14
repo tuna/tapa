@@ -287,7 +287,7 @@ class ProgramBuilder {
   };
   std::map<const Function*, Template> templates_;
   // Children before parents for frame and end-marker routing.
-  std::vector<const TaskModel*> uppers_;
+  std::vector<TaskModel*> uppers_;
   std::unique_ptr<StreamCloses> stream_closes_;
   std::vector<std::string> errors_;
   std::map<std::string, SynthTarget> task_targets_;

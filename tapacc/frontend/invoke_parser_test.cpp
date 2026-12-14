@@ -90,18 +90,18 @@ TEST(InvokeParser, TopLevelStreamPortsBecomeExternalFifos) {
   EXPECT_FALSE(a.depth.has_value());  // external FIFO: no depth
   EXPECT_FALSE(a.produced_by.has_value());
   ASSERT_TRUE(a.consumed_by.has_value());
-  EXPECT_EQ(a.consumed_by->task, "Adder");
+  EXPECT_EQ(a.consumed_by->task->name, "Adder");
   EXPECT_EQ(a.consumed_by->index, 0u);
 
   const StreamDecl& b = top.streams.at("b");
   ASSERT_TRUE(b.consumed_by.has_value());
-  EXPECT_EQ(b.consumed_by->task, "Adder");
+  EXPECT_EQ(b.consumed_by->task->name, "Adder");
 
   const StreamDecl& c = top.streams.at("c");
   EXPECT_FALSE(c.depth.has_value());
   EXPECT_FALSE(c.consumed_by.has_value());
   ASSERT_TRUE(c.produced_by.has_value());
-  EXPECT_EQ(c.produced_by->task, "Adder");
+  EXPECT_EQ(c.produced_by->task->name, "Adder");
   EXPECT_EQ(c.produced_by->index, 0u);
 }
 
@@ -125,18 +125,18 @@ TEST(InvokeParser, ProducerConsumerEndpoints) {
   const StreamDecl& q1 = top.streams.at("q1");
   ASSERT_TRUE(q1.produced_by.has_value());
   ASSERT_TRUE(q1.consumed_by.has_value());
-  EXPECT_EQ(q1.produced_by->task, "Producer");
+  EXPECT_EQ(q1.produced_by->task->name, "Producer");
   EXPECT_EQ(q1.produced_by->index, 0u);
-  EXPECT_EQ(q1.consumed_by->task, "Adder");
+  EXPECT_EQ(q1.consumed_by->task->name, "Adder");
   EXPECT_EQ(q1.consumed_by->index, 0u);
 
   const StreamDecl& q2 = top.streams.at("q2");
-  EXPECT_EQ(q2.produced_by->task, "Producer");
+  EXPECT_EQ(q2.produced_by->task->name, "Producer");
   EXPECT_EQ(q2.produced_by->index, 1u);  // second Producer instance
 
   const StreamDecl& qc = top.streams.at("qc");
-  EXPECT_EQ(qc.produced_by->task, "Adder");
-  EXPECT_EQ(qc.consumed_by->task, "Consumer");
+  EXPECT_EQ(qc.produced_by->task->name, "Adder");
+  EXPECT_EQ(qc.consumed_by->task->name, "Consumer");
 }
 
 TEST(InvokeParser, ReplicatedExplicitNameIsUniquePerLane) {

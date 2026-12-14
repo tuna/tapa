@@ -32,6 +32,7 @@ class StreamCloses {
   void Collect(clang::ASTContext& ctx, const Program& view,
                const std::map<const clang::FunctionDecl*, TaskModel*>& leaves);
   void Resolve();
+  bool Closed(const Endpoint& producer) const;
 
  private:
   struct Parameter;
@@ -47,7 +48,7 @@ class StreamCloses {
   using Parameters = std::map<unsigned, Parameter>;
   std::map<std::string, Parameters> symbols_;
   std::deque<Parameters> locals_;
-  std::map<TaskModel*, Parameters*> leaves_;
+  std::map<const TaskModel*, Parameters*> leaves_;
   std::vector<Selection> pending_;
 };
 
