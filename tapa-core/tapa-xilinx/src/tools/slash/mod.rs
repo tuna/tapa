@@ -233,18 +233,10 @@ fn build_invocation(job: &SlashLinkJob, prepared: &PreparedLink, vivado: &str) -
     invocation
 }
 
-fn finish_link(
-    job: &SlashLinkJob,
-    prepared: PreparedLink,
-    tool_output: ToolOutput,
-) -> Result<LinkOutput> {
-    validate_input(
-        &prepared.output,
-        "SLASH vbin output",
-        XilinxError::SlashLink,
-    )?;
+fn validate_vbin(job: &SlashLinkJob, output: &Utf8Path) -> Result<u64> {
+    validate_input(output, "SLASH vbin output", XilinxError::SlashLink)?;
 
-    let system_map = vbin::read_system_map(&prepared.output)?;
+    let system_map = vbin::read_system_map(output)?;
     if system_map.platform != job.mode.system_map_platform() {
         return Err(slash_error(format!(
             "SLASH {} vbin has Platform `{}`, expected `{}`",
@@ -253,16 +245,24 @@ fn finish_link(
             job.mode.system_map_platform(),
         )));
     }
-    if system_map.shell_type() != job.platform.shell {
+    let shell = system_map.shell_type();
+    if shell != job.platform.shell {
         return Err(slash_error(format!(
             "SLASH vbin has ShellType `{}`, expected `{}` for `{}`",
-            system_map.shell_type(),
-            job.platform.shell,
-            job.platform.name,
+            shell, job.platform.shell, job.platform.name,
         )));
     }
+    Ok(system_map.clock_hz)
+}
+
+fn finish_link(
+    job: &SlashLinkJob,
+    prepared: PreparedLink,
+    tool_output: ToolOutput,
+) -> Result<LinkOutput> {
+    let vbin_hz = validate_vbin(job, &prepared.output)?;
     let requested_hz = requested_hz(job.target_mhz);
-    let (timing, fixed_wns_ns, recorded_mhz) = if let Some(timing_report) = prepared.timing_report {
+    let (timing, recorded_hz) = if let Some(timing_report) = prepared.timing_report {
         validate_input(
             &timing_report,
             "SLASH routed timing report",
@@ -274,7 +274,7 @@ fn finish_link(
         let fixed_wns_ns = summary.wns(FIXED_CLOCK)?;
         let kernel_whs_ns = summary.whs(KERNEL_CLOCK)?;
         let clock_hz = recorded_clock_hz(requested_hz, &timing)?;
-        if system_map.clock_hz != clock_hz {
+        if vbin_hz != clock_hz {
             vbin::rewrite_clock(&prepared.output, clock_hz)?;
         }
         if clock_hz < requested_hz {
@@ -297,33 +297,40 @@ fn finish_link(
                      leaving shell timing unchanged",
             );
         }
-        (
-            Some(RoutedTiming {
-                kernel: timing,
-                report: timing_report,
-            }),
-            Some(fixed_wns_ns),
-            hz_to_mhz(clock_hz),
-        )
+        let routed = RoutedTiming {
+            kernel: timing,
+            report: timing_report,
+        };
+        (Some((routed, fixed_wns_ns)), clock_hz)
     } else {
-        (None, None, hz_to_mhz(requested_hz))
+        (None, requested_hz)
     };
 
-    let output = LinkOutput {
-        bitstream: prepared.output,
+    let metrics = LinkMetrics {
+        platform: job.platform.name,
+        shell_type: job.platform.shell,
         requested_mhz: job.target_mhz,
-        recorded_mhz,
-        timing,
+        recorded_mhz: hz_to_mhz(recorded_hz),
+        routed: timing.as_ref().map(|(routed, fixed)| RoutedMetrics {
+            kernel_wns_ns: routed.kernel.wns_ns,
+            kernel_fmax_mhz: routed.kernel.fmax_mhz,
+            timing_closed: routed.kernel.wns_ns >= 0.0,
+            fixed_domain_wns_ns: *fixed,
+            timing_report: &routed.report,
+        }),
+    };
+    let mut bytes = serde_json::to_vec_pretty(&metrics)?;
+    bytes.push(b'\n');
+    fs_err::write(prepared.work.join(METRICS_NAME), bytes)?;
+
+    Ok(LinkOutput {
+        bitstream: prepared.output,
+        requested_mhz: metrics.requested_mhz,
+        recorded_mhz: metrics.recorded_mhz,
+        timing: timing.map(|(routed, _)| routed),
         stdout: tool_output.stdout,
         stderr: tool_output.stderr,
-    };
-    write_metrics(
-        &prepared.work.join(METRICS_NAME),
-        job.platform,
-        &output,
-        fixed_wns_ns,
-    )?;
-    Ok(output)
+    })
 }
 
 fn requested_hz(target_mhz: u32) -> u64 {
@@ -406,49 +413,25 @@ fn hz_to_mhz(hz: u64) -> f64 {
     (hz as f64 / 1_000_000.0)
 }
 
-/// Link record shared by both modes: platform identity and the clock request
-/// versus recording are always written; the routed-timing fields exist only
-/// for hardware links, which are the only links with a routed timing report.
+/// Both modes record the requested and actual clocks. Only hardware
+/// provides the routed kernel and fixed domain measurements.
 #[derive(Debug, Serialize)]
 struct LinkMetrics<'a> {
     platform: &'static str,
     shell_type: &'static str,
     requested_mhz: u32,
     recorded_mhz: f64,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    kernel_wns_ns: Option<f64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    kernel_fmax_mhz: Option<f64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    timing_closed: Option<bool>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    fixed_domain_wns_ns: Option<f64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    timing_report: Option<&'a Utf8Path>,
+    #[serde(flatten)]
+    routed: Option<RoutedMetrics<'a>>,
 }
 
-fn write_metrics(
-    path: &Utf8Path,
-    platform: &crate::SlashPlatform,
-    output: &LinkOutput,
-    fixed_domain_wns_ns: Option<f64>,
-) -> Result<()> {
-    let timing = output.timing.as_ref();
-    let metrics = LinkMetrics {
-        platform: platform.name,
-        shell_type: platform.shell,
-        requested_mhz: output.requested_mhz,
-        recorded_mhz: output.recorded_mhz,
-        kernel_wns_ns: timing.map(|routed| routed.kernel.wns_ns),
-        kernel_fmax_mhz: timing.map(|routed| routed.kernel.fmax_mhz),
-        timing_closed: timing.map(|routed| routed.kernel.wns_ns >= 0.0),
-        fixed_domain_wns_ns,
-        timing_report: timing.map(|routed| routed.report.as_path()),
-    };
-    let mut bytes = serde_json::to_vec_pretty(&metrics)?;
-    bytes.push(b'\n');
-    fs_err::write(path, bytes)?;
-    Ok(())
+#[derive(Debug, Serialize)]
+struct RoutedMetrics<'a> {
+    kernel_wns_ns: f64,
+    kernel_fmax_mhz: f64,
+    timing_closed: bool,
+    fixed_domain_wns_ns: f64,
+    timing_report: &'a Utf8Path,
 }
 
 fn slash_error(detail: impl Into<String>) -> XilinxError {
