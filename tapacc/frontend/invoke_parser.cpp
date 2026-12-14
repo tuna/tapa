@@ -186,6 +186,7 @@ InvokeArguments::InvokeArguments(const clang::CXXMemberCallExpr* invoke,
     if (name && name->empty() && (!repeat || array->getSize().isOne()))
       name.reset();
   }
+  ports.reserve(callee->getNumParams());
   for (unsigned i = first; i < arity; ++i) {
     const auto* arg = invoke->getArg(i);
     const auto kind = ClassifyTapaType(arg->getType());

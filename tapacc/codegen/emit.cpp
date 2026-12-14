@@ -97,9 +97,11 @@ void EmitDummyStreamRW(const clang::ParmVarDecl* param, const Port& formal,
 
 std::vector<PortContext> ProjectPorts(const TaskDecl& task,
                                       const clang::FunctionDecl* decl) {
+  const auto params = (decl ? decl : task.def)->parameters();
   std::vector<PortContext> ports;
+  ports.reserve(params.size());
   std::set<std::string> taken;
-  for (const auto* param : (decl ? decl : task.def)->parameters()) {
+  for (const auto* param : params) {
     const auto& formal = task.signature.Parameter(param);
     ports.push_back({param, formal, {}});
     if (task.signature.level == TaskLevel::kLower) continue;

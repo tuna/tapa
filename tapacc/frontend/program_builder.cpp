@@ -1075,11 +1075,12 @@ static constexpr int kSchemaVersion = 4;
 
 // Let the serializer handle nested maps and arrays, including empty
 // groups. Only the element types know the task graph's wire fields.
-static json PortJson(const Port& port, const std::string& name) {
-  json j = {{"cat", TapaKindCat(port.kind)},
-            {"name", name},
-            {"type", port.ctype},
-            {"width", port.width}};
+static void AppendPort(json& ports, const Port& port, const std::string& name) {
+  auto& j = ports.emplace_back();
+  j["cat"] = TapaKindCat(port.kind);
+  j["name"] = name;
+  j["type"] = port.ctype;
+  j["width"] = port.width;
   if (IsStreamArrayPort(port.kind) || port.kind == TapaKind::kHmap)
     j["chan_count"] = port.channels;
   if (port.chan_size) j["chan_size"] = *port.chan_size;
@@ -1087,16 +1088,18 @@ static json PortJson(const Port& port, const std::string& name) {
   if (port.ring) j["ring"] = *port.ring;
   if (port.aie_reads) j["aie_movers"]["reads"] = port.aie_reads->name;
   if (port.aie_writes) j["aie_movers"]["writes"] = port.aie_writes->name;
-  return j;
 }
 
 static void to_json(json& j, const Arg& arg) {
   j["cat"] = TapaKindCat(arg.cat);
   // The RTL backend chooses the Verilog spelling of a constant.
-  if (arg.value)
-    j["arg"] = {{"width", arg.width}, {"value", *arg.value}};
-  else
-    j["arg"] = arg.arg;
+  auto& value = j["arg"];
+  if (arg.value) {
+    value["width"] = arg.width;
+    value["value"] = *arg.value;
+  } else {
+    value = arg.arg;
+  }
 }
 
 static void to_json(json& j, const Instance& inst) {
@@ -1155,9 +1158,9 @@ std::string ProgramBuilder::EmitJson() const {
     for (const auto& port : model.ports) {
       if (port.kind == TapaKind::kMmaps) {
         for (uint32_t i = 0; i < port.channels; ++i)
-          ports.push_back(PortJson(port, ArrayNameAt(port.name, i)));
+          AppendPort(ports, port, ArrayNameAt(port.name, i));
       } else {
-        ports.push_back(PortJson(port, port.name));
+        AppendPort(ports, port, port.name);
       }
     }
     if (model.aie_stack_bytes > 0) {
