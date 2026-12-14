@@ -9,7 +9,7 @@ use tapa_protocol::{
     stream_port_name, stream_ports, task_handshake, template_stream_names, AXI_ADDR_WIDTH,
     AXI_ID_WIDTH, HANDSHAKE_CLK, HANDSHAKE_RST_N, HANDSHAKE_START,
 };
-use tapa_rtl::module::sanitize_array_name;
+use tapa_rtl::module::{identifier, sanitize_array_name};
 use tapa_rtl::mutation::MutableModule;
 use tapa_rtl::port::{Direction, Port, Width};
 use tapa_rtl::VerilogModule;
@@ -155,7 +155,7 @@ fn shell(name: &str, ports: &[Port]) -> Result<MutableModule, CodegenError> {
     };
     let mut seen = BTreeSet::new();
     for pin in ports {
-        if !seen.insert(&pin.name) {
+        if !seen.insert(identifier(&pin.name)) {
             return Err(invalid(format!("duplicate generated port `{}`", pin.name)).into());
         }
     }

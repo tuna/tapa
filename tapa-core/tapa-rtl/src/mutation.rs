@@ -54,7 +54,8 @@ pub struct Declarations<'a> {
 impl Declarations<'_> {
     /// Require a compatible port in the current interface.
     pub fn require_port(&mut self, port: Port) -> Result<(), BuilderError> {
-        let position = self.names.entry(port.name.clone()).or_default();
+        let key = identifier(&port.name).to_owned();
+        let position = self.names.entry(key).or_default();
         let index = self.module.inner.ports.len();
         self.module.port_at(port, *position)?;
         position.port.get_or_insert(index);
@@ -64,7 +65,7 @@ impl Declarations<'_> {
     /// Require a compatible wire in the current interface.
     pub fn require_wire(&mut self, name: impl Into<String>, bits: u32) -> Result<(), BuilderError> {
         let name = name.into();
-        let position = self.names.entry(name.clone()).or_default();
+        let position = self.names.entry(identifier(&name).to_owned()).or_default();
         let index = self.module.inner.signals.len();
         self.module.wire_at(name, bits, *position)?;
         position.signal.get_or_insert(index);
@@ -107,9 +108,11 @@ impl MutableModule {
     }
 
     fn positions(&self, name: &str) -> Positions {
+        let name = identifier(name);
+        let VerilogModule { ports, signals, .. } = &self.inner;
         Positions {
-            port: self.inner.ports.iter().position(|p| p.name == name),
-            signal: self.inner.signals.iter().position(|s| s.name == name),
+            port: ports.iter().position(|p| identifier(&p.name) == name),
+            signal: signals.iter().position(|s| identifier(&s.name) == name),
         }
     }
 
@@ -120,10 +123,12 @@ impl MutableModule {
         );
         // Reverse insertion retains the first declaration in each namespace.
         for (i, port) in self.inner.ports.iter().enumerate().rev() {
-            names.entry(port.name.clone()).or_default().port = Some(i);
+            let key = identifier(&port.name).to_owned();
+            names.entry(key).or_default().port = Some(i);
         }
         for (i, signal) in self.inner.signals.iter().enumerate().rev() {
-            names.entry(signal.name.clone()).or_default().signal = Some(i);
+            let key = identifier(&signal.name).to_owned();
+            names.entry(key).or_default().signal = Some(i);
         }
         Declarations {
             module: self,
@@ -136,7 +141,7 @@ impl MutableModule {
         if port.name.is_empty() {
             return Err(BuilderError::EmptyName);
         }
-        if self.inner.find_port(&port.name).is_some() {
+        if self.positions(&port.name).port.is_some() {
             return Err(BuilderError::DuplicatePort(port.name));
         }
         self.inner.ports.push(port);
@@ -181,7 +186,7 @@ impl MutableModule {
         if signal.name.is_empty() {
             return Err(BuilderError::EmptyName);
         }
-        if self.inner.signals.iter().any(|s| s.name == signal.name) {
+        if self.positions(&signal.name).signal.is_some() {
             return Err(BuilderError::DuplicateSignal(signal.name));
         }
         self.inner.signals.push(signal);
@@ -278,7 +283,8 @@ impl MutableModule {
 
     /// Mark a port for removal by name.
     pub fn remove_port(&mut self, name: &str) {
-        self.inner.ports.retain(|p| p.name != name);
+        let name = identifier(name);
+        self.inner.ports.retain(|p| identifier(&p.name) != name);
     }
 
     /// Drop stale port-named reg declarations for output ports.
@@ -447,7 +453,7 @@ mod tests {
 
     #[test]
     fn generated_wiring_preserves_compatible_hls_ranges_and_rejects_truncation() {
-        let source = "module Top #(parameter W=32)(input [0:0] flag, output [W-1:0] data);
+        let source = r"module Top #(parameter W=32)(input [0:0] \flag , output [W-1:0] data);
                       wire [W-1:0] addr; wire [2*W-1:0] opaque; reg busy; endmodule";
         let mut mm = MutableModule::from_parsed(VerilogModule::parse(source).unwrap());
         let before = mm.emit().unwrap();
@@ -457,10 +463,14 @@ mod tests {
             .unwrap();
         mm.require_wire("addr", 32).unwrap();
         mm.require_wire("opaque", 64).unwrap();
+        mm.require_port(Port::new(r"\data ", Direction::Output, Width::bits(32)))
+            .unwrap();
+        mm.require_wire(r"\addr", 32).unwrap();
         for conflict in [
             mm.require_wire("addr", 64).unwrap_err(),
             mm.require_wire("busy", 1).unwrap_err(),
             mm.require_wire("data", 1).unwrap_err(),
+            mm.require_wire(r"\data", 1).unwrap_err(),
             mm.require_port(Port::new("addr", Direction::Input, None))
                 .unwrap_err(),
         ] {
@@ -492,11 +502,15 @@ mod tests {
         let mut batch = mm.declarations();
         let port = |width| Port::new("fifo", Direction::Output, Width::bits(width));
         batch.require_port(port(8)).unwrap_err();
+        batch.require_wire(r"\fifo", 8).unwrap_err();
         batch
             .require_port(Port::new("next", Direction::Input, None))
             .unwrap();
         batch.require_port(port(16)).unwrap();
-        batch.require_wire("next", 16).unwrap_err();
+        batch
+            .require_port(Port::new(r"\fifo", Direction::Output, Width::bits(16)))
+            .unwrap();
+        batch.require_wire(r"\next", 16).unwrap_err();
         batch.require_wire("other", 32).unwrap();
         batch.require_wire("next", 1).unwrap();
         assert_eq!(mm.inner.ports.last(), Some(&port(16)));

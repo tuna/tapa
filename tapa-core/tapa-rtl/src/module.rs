@@ -43,9 +43,11 @@ pub(crate) struct OriginalSource {
 /// because RTL identifiers are where it gets applied.
 pub use tapa_ir::port::{sanitize_array_name, sanitize_identifier_name};
 
-/// An escaped identifier begins after its leading backslash.
-pub(crate) fn identifier(name: &str) -> &str {
-    name.strip_prefix('\\').unwrap_or(name)
+/// Declaration identity of one Verilog identifier. Escaping adds a leading
+/// backslash and terminating whitespace, neither of which belongs to the name.
+#[must_use]
+pub fn identifier(name: &str) -> &str {
+    name.strip_prefix('\\').map_or(name, str::trim_ascii_end)
 }
 
 impl VerilogModule {

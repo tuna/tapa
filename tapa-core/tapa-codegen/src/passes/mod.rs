@@ -20,7 +20,7 @@ use tapa_ir::floorplan::Slot;
 use tapa_ir::port::ControlNames;
 use tapa_ir::{Arg, ArgSource, MemoryGeometry, Task};
 use tapa_rtl::builder::{Expr, PortArg};
-use tapa_rtl::module::{sanitize_array_name, sanitize_identifier_name};
+use tapa_rtl::module::{identifier, sanitize_array_name, sanitize_identifier_name};
 use tapa_rtl::mutation::MutableModule;
 use tapa_rtl::port::Width;
 use tapa_rtl::signal::{Signal, SignalKind::Wire};
@@ -281,12 +281,12 @@ fn check_names<T>(
 ) -> Result<(), BuilderError> {
     let mut seen = HashSet::with_capacity(entries.len());
     let (original, added) = entries.split_at(retained);
-    seen.extend(original.iter().map(&name));
+    seen.extend(original.iter().map(&name).map(identifier));
     for name in added.iter().map(name) {
         if name.is_empty() {
             return Err(BuilderError::EmptyName);
         }
-        if !seen.insert(name) {
+        if !seen.insert(identifier(name)) {
             return Err(duplicate(name.to_owned()));
         }
     }
