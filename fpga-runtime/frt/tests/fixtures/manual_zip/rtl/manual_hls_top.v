@@ -89,6 +89,7 @@ module manual_hls_top (
   reg w_sent;
   reg read_pending;
   reg stalled_response;
+  reg [3:0] blocked;
 
   // Response IDs select destinations with different readiness, as in the AXI crossbar.
   assign m_axi_a_RREADY = ap_rst_n && (!m_axi_a_RID[64] || state == ST_R_ACCEPT);
@@ -96,6 +97,7 @@ module manual_hls_top (
   always @(posedge ap_clk) begin
     if (!ap_rst_n) begin
       state <= ST_IDLE;
+      blocked <= 0;
       ap_done <= 1'b0;
       ap_ready <= 1'b0;
       ap_idle <= 1'b1;
@@ -151,6 +153,10 @@ module manual_hls_top (
            m_axi_a_RID != READ_ID || !m_axi_a_RLAST || m_axi_a_RRESP != 0)) begin
         $fatal(1, "AXI read response changed while stalled: expected %0d, got %0d",
                read_word, m_axi_a_RDATA);
+      end
+      if (result_s_write && !result_s_full_n) begin
+        if (&blocked) $fatal(1, "an unaccepted write filled the loopback queue");
+        blocked <= blocked + 1'b1;
       end
       case (state)
         ST_IDLE: begin
@@ -260,6 +266,13 @@ module manual_hls_top (
           end
         end
         ST_OUT_EOT: begin
+          // The previous write filled the queue. Hold the next write
+          // across the edge that consumes the second input token.
+          if (!result_s_write) begin
+            if (result_s_full_n || !s_s_empty_n || s_s_dout != 33'd8)
+              $fatal(1, "unexpected loopback queue contents");
+            s_s_read <= 1'b1;
+          end
           result_s_din <= 18'h20000;
           result_s_write <= 1'b1;
           if (result_s_write && result_s_full_n) begin

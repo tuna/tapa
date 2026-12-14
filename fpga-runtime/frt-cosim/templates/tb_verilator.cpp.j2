@@ -1,6 +1,7 @@
 #include "V{{ top_name }}.h"
 #include "verilated.h"
 #include <algorithm>
+#include <array>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -165,17 +166,25 @@ static void tick() {
       stream_in_have_{{ arg.ident }} = false;
     }
 {% endfor %}
+{% endif %}
 {% for arg in args.outputs %}
     if (dut->{{ arg.valid }} && dut->{{ arg.ready }}) {
       std::array<uint8_t, {{ arg.width_bytes + 1 }}> stream_out_bytes_{{ arg.ident }}{};
-      std::memcpy(stream_out_bytes_{{ arg.ident }}.data(), &dut->{{ arg.data }}, {{ arg.width_bytes }});
-{% if arg.axis %}
+      std::memcpy(stream_out_bytes_{{ arg.ident }}.data(), &dut->{{ arg.data }}, {{ arg.payload_width_bits.div_ceil(8) }});
+{% if mode == "hls" %}
+{% if arg.payload_width_bits % 8 != 0 %}
+      stream_out_bytes_{{ arg.ident }}[{{ arg.payload_width_bits / 8 }}] &= (1u << {{ arg.payload_width_bits % 8 }}) - 1;
+{% endif %}
+      stream_out_bytes_{{ arg.ident }}[{{ arg.width_bytes }}] = (reinterpret_cast<const uint8_t*>(&dut->{{ arg.data }})[{{ arg.payload_width_bits / 8 }}] >> {{ arg.payload_width_bits % 8 }}) & 1u;
+{% else if arg.axis %}
       stream_out_bytes_{{ arg.ident }}[{{ arg.width_bytes }}] = dut->{{ arg.last }};
 {% endif %}
-      (void)tapa_stream_try_write("{{ arg.name }}", stream_out_bytes_{{ arg.ident }}.data());
+      if (!tapa_stream_try_write("{{ arg.name }}", stream_out_bytes_{{ arg.ident }}.data())) {
+        std::fprintf(stderr, "stream '{{ arg.name }}': dropped an accepted beat\n");
+        std::exit(EXIT_FAILURE);
+      }
     }
 {% endfor %}
-{% endif %}
   }
   dut->ap_clk = 1;
   dut->eval();
@@ -320,15 +329,6 @@ static void service_streams() {
 {% endif %}
   }
 {% endfor %}
-{% for arg in args.outputs %}
-  std::array<uint8_t, {{ arg.width_bytes + 1 }}> stream_out_bytes_{{ arg.ident }}{};
-  std::memcpy(stream_out_bytes_{{ arg.ident }}.data(), &dut->{{ arg.data }}, {{ arg.payload_width_bits.div_ceil(8) }});
-{% if arg.payload_width_bits % 8 != 0 %}
-  stream_out_bytes_{{ arg.ident }}[{{ arg.payload_width_bits / 8 }}] &= (1u << {{ arg.payload_width_bits % 8 }}) - 1;
-{% endif %}
-  stream_out_bytes_{{ arg.ident }}[{{ arg.width_bytes }}] = (reinterpret_cast<const uint8_t*>(&dut->{{ arg.data }})[{{ arg.payload_width_bits / 8 }}] >> {{ arg.payload_width_bits % 8 }}) & 1u;
-  dut->{{ arg.ready }} = tapa_hls_stream_ostream_step("{{ arg.name }}", dut->{{ arg.valid }}, stream_out_bytes_{{ arg.ident }}.data()) ? 1 : 0;
-{% endfor %}
 {% else %}
 {% for arg in args.inputs %}
   if (!stream_in_have_{{ arg.ident }}) {
@@ -344,11 +344,13 @@ static void service_streams() {
     std::memcpy(&dut->{{ arg.data }}, stream_in_data_{{ arg.ident }}.data(), {{ arg.width_bytes }});
   }
 {% endfor %}
+{% endif %}
+  // Offer capacity before settling the DUT. Only tick() commits writes
+  // accepted with that same full_n or TREADY at the rising edge.
 {% for arg in args.outputs %}
   bool can_write_{{ arg.ident }} = tapa_stream_can_write("{{ arg.name }}");
   dut->{{ arg.ready }} = can_write_{{ arg.ident }} ? 1 : 0;
 {% endfor %}
-{% endif %}
 }
 
 {% if !args.outputs.is_empty() %}
@@ -403,6 +405,9 @@ int main(int argc, char** argv) {
 
   dut->ap_clk = 0;
   dut->ap_rst_n = 0;
+{% for arg in args.outputs %}
+  dut->{{ arg.ready }} = 0;
+{% endfor %}
 {% if mode == "hls" %}
   dut->ap_start = 0;
 {% endif %}

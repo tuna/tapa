@@ -349,7 +349,7 @@ fn xsim_hls_stream_output_is_serviced_on_posedge() {
     let tb = generator.render_tb().expect("render tb");
     assert!(tb.contains("always @(posedge ap_clk) begin"));
     assert!(tb.contains("stream_out_full_n_s_out <= tapa_hls_stream_ostream_step("));
-    assert!(tb.contains("stream_out_write_s_out,"));
+    assert!(tb.contains("stream_out_full_n_s_out && stream_out_write_s_out,"));
 }
 
 #[test]
@@ -610,7 +610,7 @@ fn verilator_vitis_tb_uses_direct_axis_write_handshake() {
         "{tb}"
     );
     assert!(
-        tb.contains("(void)tapa_stream_try_write(\"s_out\", stream_out_bytes_s_out.data());"),
+        tb.contains("if (!tapa_stream_try_write(\"s_out\", stream_out_bytes_s_out.data()))"),
         "{tb}"
     );
     let settle = tb.find("dut->eval();").expect("settle driven inputs");
@@ -627,7 +627,7 @@ fn verilator_vitis_tb_uses_direct_axis_write_handshake() {
     );
 }
 
-/// Every per-argument local in `service_streams` must carry the argument's
+/// Every per-argument local in `tick` must carry the argument's
 /// identifier: a shared name compiles for one output stream but is a
 /// redefinition for two.
 #[test]

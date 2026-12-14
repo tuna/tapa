@@ -366,7 +366,7 @@ always @(posedge ap_clk) begin
   stream_out_bytes_{{ arg.ident }}[{{ arg.width_bytes }}] = {7'd0, stream_out_eos_{{ arg.ident }}};
   stream_out_full_n_{{ arg.ident }} <= tapa_hls_stream_ostream_step(
       "{{ arg.name }}",
-      stream_out_write_{{ arg.ident }},
+      stream_out_full_n_{{ arg.ident }} && stream_out_write_{{ arg.ident }},
       stream_out_bytes_{{ arg.ident }});
 {% endfor %}
 end

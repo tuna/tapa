@@ -235,8 +235,8 @@ pub fn stream_hls_ostream_step_impl(
         return false;
     };
 
-    // HLS ap_fifo/full_n uses the queue state visible in the current cycle,
-    // unlike AXIS tready which is sampled from the prior cycle in the Vitis path.
+    // The testbench reports a write accepted on this edge. The queue
+    // state after that write determines full_n for the next edge.
     let mut known_full = false;
     if write {
         if let Ok(full_after) = s.push_from_dpi(data, stream.dpi_width_bytes) {

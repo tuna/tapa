@@ -234,6 +234,10 @@ When `verilator --cc` renames DUT ports, the runner binds them to the
 members declared by its generated header before compiling the testbench.
 Escaped pin spellings never rename the host buffer or stream.
 
+Both testbenches commit a stream output only on a rising edge with
+`write` and `full_n` asserted for an HLS FIFO, or `TVALID` and `TREADY`
+asserted for AXIS. A held write keeps its place until the handshake.
+
 For each AXI-Lite control write, both testbenches hold the address, data
 and response channels until their individual rising-edge handshakes.
 The simulation timeout also covers a stalled control transaction.

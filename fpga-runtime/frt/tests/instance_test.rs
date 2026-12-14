@@ -156,6 +156,16 @@ fn pack_stream_elem_u32(value: u32, eot: bool) -> [u8; 5] {
     bytes
 }
 
+// The DUT reads 7, fills the free slot with its result, then reads 8
+// to release the slot needed by its pending EoT. No host timing involved.
+fn manual_loopback() -> SharedMemoryQueue {
+    let queue = SharedMemoryQueue::create("manual_result", 2, 8).expect("loopback queue");
+    for word in [7, 8] {
+        queue.try_push(&[word, 0, 0, 0, 0, 0, 0, 0]).expect("input");
+    }
+    queue
+}
+
 fn check_manual_stream_output(queue: &SharedMemoryQueue) {
     // u<17> occupies four host bytes, then EOS and three bytes of object padding.
     let mut token = [0xff; 8];
@@ -197,25 +207,18 @@ fn open_cosim_verilator_zip_mmap_stream_roundtrip() {
     .expect("mmap word");
     instance.set_buffer_arg(0, buffer).expect("set mmap arg");
 
-    let stream_name = format!("manual_stream_{}_{}", std::process::id(), mmap_word[0]);
-    let stream_q = SharedMemoryQueue::create(&stream_name, 16, 5).expect("create stream shm queue");
-    stream_q
-        .try_push(&pack_stream_elem_u32(7, false))
-        .expect("push stream word");
-    let stream_path = stream_q.path().to_string_lossy().to_string();
-    instance
-        .set_stream_arg(1, &stream_path)
-        .expect("set stream shm path");
+    let loopback = manual_loopback();
+    for index in [1, 3] {
+        instance
+            .set_stream_arg(index, &loopback.path().to_string_lossy())
+            .expect("bind loopback");
+    }
 
     let end_queue = SharedMemoryQueue::create("manual_end", 2, 2).expect("end queue");
     end_queue.try_push(&[0, 1]).expect("push 7-bit EoT");
     instance
         .set_stream_arg(2, &end_queue.path().to_string_lossy())
         .expect("bind 7-bit input");
-    let output_queue = SharedMemoryQueue::create("manual_result", 4, 8).expect("output queue");
-    instance
-        .set_stream_arg(3, &output_queue.path().to_string_lossy())
-        .expect("bind padded 17-bit output");
 
     instance.write_to_device().expect("write_to_device");
     instance.exec().expect("exec");
@@ -224,7 +227,7 @@ fn open_cosim_verilator_zip_mmap_stream_roundtrip() {
 
     assert_eq!(mmap_word[0], 17);
     assert!(end_queue.is_empty(), "7-bit EoT was not consumed");
-    check_manual_stream_output(&output_queue);
+    check_manual_stream_output(&loopback);
 }
 
 #[cfg(target_os = "linux")]
@@ -244,19 +247,16 @@ fn run_xsim_manual_roundtrip(monitor: &str) {
         .expect("mmap")
         .as_mut_slice()
         .copy_from_slice(&10u32.to_le_bytes());
-    ctx.streams
-        .get_mut(&spec.args[1].name)
-        .expect("stream")
-        .try_push(&pack_stream_elem_u32(7, false))
-        .expect("push stream word");
+    let loopback = manual_loopback();
+    for index in [1, 3] {
+        ctx.bind_stream_path(&spec.args[index].name, &loopback.path().to_string_lossy())
+            .expect("bind loopback");
+    }
     ctx.streams
         .get_mut(&spec.args[2].name)
         .expect("7-bit stream")
         .try_push(&[0, 1])
         .expect("push 7-bit EoT");
-    let output_queue = SharedMemoryQueue::create("manual_result", 4, 8).expect("output queue");
-    ctx.bind_stream_path(&spec.args[3].name, &output_queue.path().to_string_lossy())
-        .expect("bind padded 17-bit output");
 
     run_xsim_testbench(&spec, &ctx, monitor).expect("Xsim mmap/stream roundtrip");
     assert_eq!(
@@ -268,7 +268,7 @@ fn run_xsim_manual_roundtrip(monitor: &str) {
         ctx.streams[&spec.args[2].name].is_empty(),
         "7-bit EoT was not consumed"
     );
-    check_manual_stream_output(&output_queue);
+    check_manual_stream_output(&loopback);
 }
 
 // Bundled libc++ header directories of a staged LLVM toolchain: the
