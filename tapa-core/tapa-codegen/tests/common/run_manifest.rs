@@ -14,20 +14,21 @@ use tapa_ir::Design;
 
 use super::{attach_basic_modules, parse_module};
 
-/// Run the full generation path for a fixture design and return its
-/// [`ArtifactManifest`]: build the topology, attach `basic_modules` (the
-/// standard `ap_clk`/`ap_rst_n`-only module) and `custom_modules`
-/// (`(task name, module source)` pairs, parsed like HLS output), then run
-/// `generate_rtl`.
-///
-/// Panics when fixture parsing, attachment, or generation fails — every
-/// caller is a success-path behavior test; error-path tests drive
-/// `generate_rtl` themselves.
+/// Generate a fixture directly, or use [`prepare`] to adjust it first.
 pub fn run_manifest(
     design: Design,
     basic_modules: &[&str],
     custom_modules: &[(&str, &str)],
 ) -> ArtifactManifest {
+    generate_manifest(&mut prepare(design, basic_modules, custom_modules))
+}
+
+/// Stage clock/reset-only interfaces and explicit HLS sources together.
+pub fn prepare(
+    design: Design,
+    basic_modules: &[&str],
+    custom_modules: &[(&str, &str)],
+) -> TopologyWithRtl {
     let mut state = TopologyWithRtl::new(design);
     attach_basic_modules(&mut state, basic_modules);
     for (task_name, source) in custom_modules {
@@ -35,7 +36,7 @@ pub fn run_manifest(
             .attach_module(task_name, parse_module(source))
             .unwrap();
     }
-    generate_manifest(&mut state)
+    state
 }
 
 /// Run `generate_rtl` on a pre-configured state (floorplan attached,

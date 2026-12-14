@@ -131,42 +131,32 @@ pub fn control_floorplan(
 
 // ── Shared module-source fixtures ───────────────────────────────────
 //
-// Module sources shared by two or more tests, parameterized only by the
-// module name. Single-use sources stay inline at their test.
+/// The four control ports used by an `ap_ctrl_hs` task.
+pub const HANDSHAKE: &str =
+    "input wire ap_start, output wire ap_done, output wire ap_idle, output wire ap_ready";
 
-/// The standard minimal module source (`ap_clk` + `ap_rst_n` only).
-fn basic_module_src(name: &str) -> String {
-    format!("module {name}(\n  input wire ap_clk,\n  input wire ap_rst_n\n);\nendmodule")
-}
-
-/// The full `ap_ctrl` handshake shell (`ap_clk`, `ap_rst_n`, `ap_start`,
-/// `ap_done`, `ap_idle`, `ap_ready`) with no user ports.
-pub fn handshake_module_src(name: &str) -> String {
-    format!(
-        "module {name}(\n\
-         input wire ap_clk,\n\
-         input wire ap_rst_n,\n\
-         input wire ap_start,\n\
-         output wire ap_done,\n\
-         output wire ap_idle,\n\
-         output wire ap_ready\n\
-         );\nendmodule"
-    )
+/// An HLS interface with the common clock and reset, plus the listed ports.
+pub fn module_src(name: &str, ports: &[&str]) -> String {
+    let declarations = ["input wire ap_clk", "input wire ap_rst_n"]
+        .into_iter()
+        .chain(ports.iter().copied())
+        .collect::<Vec<_>>()
+        .join(",\n");
+    format!("module {name}(\n{declarations}\n);\nendmodule")
 }
 
 /// A child with 1-bit AXI IDs on its `mmap` port
 /// (`m_axi_mmap_{AR,AW,B,R}ID`): the narrow side of a parent-crossbar ID
 /// width test.
 pub fn narrow_axi_id_module_src(name: &str) -> String {
-    format!(
-        "module {name}(\n\
-         input wire ap_clk,\n\
-         input wire ap_rst_n,\n\
-         output wire m_axi_mmap_ARID,\n\
-         output wire m_axi_mmap_AWID,\n\
-         input wire m_axi_mmap_BID,\n\
-         input wire m_axi_mmap_RID\n\
-         ); endmodule"
+    module_src(
+        name,
+        &[
+            "output wire m_axi_mmap_ARID",
+            "output wire m_axi_mmap_AWID",
+            "input wire m_axi_mmap_BID",
+            "input wire m_axi_mmap_RID",
+        ],
     )
 }
 
@@ -174,50 +164,47 @@ pub fn narrow_axi_id_module_src(name: &str) -> String {
 /// (`m_axi_data_{AR,AW,B,R}ID`): the wide side of a parent-crossbar ID
 /// width test.
 pub fn wide_axi_id_module_src(name: &str) -> String {
-    format!(
-        "module {name}(\n\
-         input wire ap_clk,\n\
-         input wire ap_rst_n,\n\
-         output wire [1:0] m_axi_data_ARID,\n\
-         output wire [1:0] m_axi_data_AWID,\n\
-         input wire [1:0] m_axi_data_BID,\n\
-         input wire [1:0] m_axi_data_RID\n\
-         ); endmodule"
+    module_src(
+        name,
+        &[
+            "output wire [1:0] m_axi_data_ARID",
+            "output wire [1:0] m_axi_data_AWID",
+            "input wire [1:0] m_axi_data_BID",
+            "input wire [1:0] m_axi_data_RID",
+        ],
     )
 }
 
 /// A 32-bit streaming producer child (`out_data`), bound to `fifo_0`'s
 /// producing side in the shared producer/consumer fixtures.
 pub fn stream_producer_module_src(name: &str) -> String {
-    format!(
-        "module {name}(\n\
-         input wire ap_clk,\n\
-         input wire ap_rst_n,\n\
-         output wire [31:0] out_data_din,\n\
-         output wire out_data_write,\n\
-         input wire out_data_full_n\n\
-         );\nendmodule"
+    module_src(
+        name,
+        &[
+            "output wire [31:0] out_data_din",
+            "output wire out_data_write",
+            "input wire out_data_full_n",
+        ],
     )
 }
 
 /// The matching 32-bit streaming consumer child (`in_data`).
 pub fn stream_consumer_module_src(name: &str) -> String {
-    format!(
-        "module {name}(\n\
-         input wire ap_clk,\n\
-         input wire ap_rst_n,\n\
-         input wire [31:0] in_data_dout,\n\
-         input wire in_data_empty_n,\n\
-         output wire in_data_read\n\
-         );\nendmodule"
+    module_src(
+        name,
+        &[
+            "input wire [31:0] in_data_dout",
+            "input wire in_data_empty_n",
+            "output wire in_data_read",
+        ],
     )
 }
 
-/// Attach `basic_module_src` to each task in `names`.
+/// Attach just the clock and reset to each task in `names`.
 pub fn attach_basic_modules(state: &mut TopologyWithRtl, names: &[&str]) {
     for name in names {
         state
-            .attach_module(name, parse_module(&basic_module_src(name)))
+            .attach_module(name, parse_module(&module_src(name, &[])))
             .unwrap();
     }
 }
