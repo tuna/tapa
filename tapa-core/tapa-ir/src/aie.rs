@@ -733,7 +733,12 @@ impl AiePartition {
     /// Resolve each PLIO while both sides of every FIFO are still visible.
     /// The PL kernel exposes one AXIS port per crossing.
     fn project_plios(&self, pl: &TaskGraph, top: &mut Task) -> Result<(), AieError> {
-        let mut ports = PortDeclarations::of_tasks(&pl.tasks);
+        // Only the retained PL calls can supply endpoints. The top itself
+        // may now declare individual ring lanes.
+        let mut ports = PortDeclarations::default();
+        for child in top.children() {
+            ports.add(child, &pl.tasks[child]);
+        }
         ports.add(&pl.top, top);
         let fifos = ports.logical_fifos(pl, &pl.top, top);
         let mut plios = Vec::new();
