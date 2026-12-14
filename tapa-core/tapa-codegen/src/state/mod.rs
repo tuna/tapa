@@ -90,8 +90,8 @@ pub struct ModulePorts<'a> {
     pub module: &'a VerilogModule,
     pub pins: tapa_protocol::HlsPins<'a>,
     pub controls: tapa_ir::port::ControlNames<'a>,
-    pub async_mmaps: Vec<String>,
-    task: Option<&'a tapa_ir::Task>,
+    pub async_fifos: crate::passes::async_mmap::FifoMembers<'a>,
+    pub task: Option<&'a tapa_ir::Task>,
     by_name: HashMap<&'a str, &'a Port>,
 }
 
@@ -108,7 +108,7 @@ impl<'a> ModulePorts<'a> {
             .rev()
             .map(|p| (p.name.as_str(), p))
             .collect();
-        Self {
+        let mut header = Self {
             module,
             pins: match controls {
                 Some(signature) => module.hls_pins_for(
@@ -121,15 +121,12 @@ impl<'a> ModulePorts<'a> {
                 .filter(|task| task.level == tapa_ir::TaskLevel::Upper)
                 .map(|task| tapa_ir::port::ControlNames::of_ports(&task.ports))
                 .unwrap_or_default(),
-            async_mmaps: task
-                .into_iter()
-                .flat_map(|t| &t.ports)
-                .filter(|p| p.cat == tapa_ir::ArgCategory::AsyncMmap)
-                .map(|p| tapa_ir::port::sanitize_array_name(&p.name))
-                .collect(),
+            async_fifos: HashMap::new(),
             task,
             by_name,
-        }
+        };
+        header.async_fifos = crate::passes::async_mmap::fifo_members(&header);
+        header
     }
 
     /// Upper HLS modules expose the projected address as an input.

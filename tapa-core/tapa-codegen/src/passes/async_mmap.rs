@@ -4,7 +4,7 @@
 //! (`mem_read_addr_s_din`, `mem_read_data_s_dout`, etc.).  Parent tasks
 //! connect those channels to the shared AXI fabric through `async_mmap`.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use tapa_ir::ArgCategory;
 use tapa_ir::AxiChannel::{self, ReadAddress, ReadData, WriteAddress, WriteData, WriteResponse};
@@ -36,15 +36,42 @@ pub fn fifo_tag(channel: AxiChannel) -> &'static str {
     }
 }
 
-/// Split a physical pin at the memory name and FIFO tag. The remaining
-/// spelling (infix, peek marker and suffix) depends on the HLS version.
-fn fifo_member<'a>(pin: &'a str, port: &str) -> Option<(AxiChannel, &'a str)> {
-    let member = pin.strip_prefix(port)?.strip_prefix('_')?;
-    fifo_channels().find_map(|channel| {
-        member
-            .strip_prefix(fifo_tag(channel))
-            .map(|tail| (channel, tail))
-    })
+pub type FifoMembers<'a> = HashMap<&'a str, Vec<(AxiChannel, &'a str, &'a tapa_rtl::port::Port)>>;
+
+/// Group FIFO pins in declaration order once per module. The longest
+/// declared memory prefix wins. Keep matching undeclared prefixes for
+/// custom modules without a complete task signature.
+pub fn fifo_members<'a>(child: &ModulePorts<'a>) -> FifoMembers<'a> {
+    let ports = child.task.into_iter().flat_map(|task| &task.ports);
+    let streams = ports.clone().any(|p| p.cat.is_stream());
+    let declared: HashSet<_> = ports
+        .filter(|p| p.cat == ArgCategory::AsyncMmap)
+        .map(|p| sanitize_array_name(&p.name))
+        .collect();
+    let mut members = FifoMembers::new();
+    for pin in child.bus_ports() {
+        for (i, _) in pin.name.rmatch_indices('_') {
+            let base = &pin.name[..i];
+            let member = &pin.name[i + 1..];
+            let Some((channel, tail)) =
+                fifo_channels().find_map(|c| member.strip_prefix(fifo_tag(c)).map(|t| (c, t)))
+            else {
+                continue;
+            };
+            let writes = channel.flows_to_memory();
+            if !streams
+                || !stream_ports(writes).iter().any(|p| {
+                    tail.ends_with(p.suffix) && child.is_stream_pin(&pin.name, p.suffix, writes)
+                })
+            {
+                members.entry(base).or_default().push((channel, tail, pin));
+            }
+            if declared.contains(base) {
+                break;
+            }
+        }
+    }
+    members
 }
 
 /// AXI directions that survive synthesis in one FIFO-style async mmap leaf.
@@ -212,21 +239,7 @@ impl Bridge {
             write: false,
         };
         let mut request_width = None;
-        // A pin such as mem_write_data_aux_read_addr_s_din belongs to
-        // the longest declared memory prefix followed by a FIFO tag.
-        let members: Vec<_> = child
-            .bus_ports()
-            .filter_map(|pin| {
-                let (channel, tail) = fifo_member(&pin.name, port)?;
-                let writes = channel.flows_to_memory();
-                let claimed = child.async_mmaps.iter().any(|other| {
-                    other.len() > port.len() && fifo_member(&pin.name, other).is_some()
-                }) || stream_ports(writes).iter().any(|p| {
-                    tail.ends_with(p.suffix) && child.is_stream_pin(&pin.name, p.suffix, writes)
-                });
-                (!claimed).then_some((channel, tail, pin))
-            })
-            .collect();
+        let members = child.async_fifos.get(port)?;
         for channel in fifo_channels() {
             let writes = channel.flows_to_memory();
             let pins = members
