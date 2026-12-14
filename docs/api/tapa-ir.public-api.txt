@@ -700,6 +700,8 @@ pub struct tapa_ir::aie::AieMemoryPort
 pub tapa_ir::aie::AieMemoryPort::memory: alloc::string::String
 pub tapa_ir::aie::AieMemoryPort::reads: core::option::Option<tapa_ir::aie::AieMemoryReads>
 pub tapa_ir::aie::AieMemoryPort::writes: core::option::Option<tapa_ir::aie::AieMemoryWrites>
+impl tapa_ir::aie::AieMemoryPort
+pub fn tapa_ir::aie::AieMemoryPort::channels(&self) -> [core::option::Option<(usize, bool)>; 4]
 impl core::clone::Clone for tapa_ir::aie::AieMemoryPort
 pub fn tapa_ir::aie::AieMemoryPort::clone(&self) -> tapa_ir::aie::AieMemoryPort
 impl core::cmp::Eq for tapa_ir::aie::AieMemoryPort
@@ -4943,6 +4945,8 @@ pub struct tapa_ir::AieMemoryPort
 pub tapa_ir::AieMemoryPort::memory: alloc::string::String
 pub tapa_ir::AieMemoryPort::reads: core::option::Option<tapa_ir::aie::AieMemoryReads>
 pub tapa_ir::AieMemoryPort::writes: core::option::Option<tapa_ir::aie::AieMemoryWrites>
+impl tapa_ir::aie::AieMemoryPort
+pub fn tapa_ir::aie::AieMemoryPort::channels(&self) -> [core::option::Option<(usize, bool)>; 4]
 impl core::clone::Clone for tapa_ir::aie::AieMemoryPort
 pub fn tapa_ir::aie::AieMemoryPort::clone(&self) -> tapa_ir::aie::AieMemoryPort
 impl core::cmp::Eq for tapa_ir::aie::AieMemoryPort

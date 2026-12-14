@@ -128,10 +128,7 @@ impl AiePortKind {
             Self::Scalar { .. } => (&[][..], None),
             Self::Memory(memory) => (&[][..], Some(memory)),
         };
-        let pins = memory
-            .into_iter()
-            .flat_map(AieMemoryPort::channels)
-            .flatten();
+        let pins = memory.into_iter().flat_map(AieMemoryPort::pins).flatten();
         channels.iter().copied().chain(pins.map(|(_, i)| i))
     }
 }
@@ -185,8 +182,15 @@ const DATA: MoverPort = MoverPort::new("data", ArgCategory::Ostream);
 const RESPONSES: MoverPort = MoverPort::new("responses", ArgCategory::Ostream);
 
 impl AieMemoryPort {
-    /// Mover pins in kernel argument order, including optional write replies.
-    fn channels(&self) -> [Option<(MoverPort, usize)>; 4] {
+    /// The stream index and whether it feeds the kernel, in argument order:
+    /// read requests, read data, writes and write replies.
+    #[must_use]
+    pub fn channels(&self) -> [Option<(usize, bool)>; 4] {
+        self.pins()
+            .map(|pin| pin.map(|(pin, i)| (i, pin.cat.is_output_stream())))
+    }
+
+    fn pins(&self) -> [Option<(MoverPort, usize)>; 4] {
         let reads = self.reads.as_ref();
         let writes = self.writes.as_ref();
         [
@@ -578,7 +582,7 @@ impl AiePartition {
         let mut memories = BTreeMap::<_, Vec<_>>::new();
         for (kernel, param, _, memory) in self.memories() {
             let [read_requests, read_data, write_requests, write_responses] =
-                memory.channels().map(|channel| {
+                memory.pins().map(|channel| {
                     channel
                         .map(|(pin, i)| self.memory_plio(pin, i).map(|(s, _)| s.name.clone()))
                         .transpose()
@@ -798,16 +802,13 @@ impl AiePartition {
     /// Memory ports in kernel and parameter order, shared by PL and host lowering.
     fn memories(&self) -> impl Iterator<Item = (&str, usize, &str, &AieMemoryPort)> {
         self.kernels.iter().flat_map(|kernel| {
-            kernel
-                .ports
-                .iter()
-                .enumerate()
-                .filter_map(move |(i, port)| {
-                    let AiePortKind::Memory(memory) = &port.kind else {
-                        return None;
-                    };
-                    Some((kernel.name.as_str(), i, port.name.as_str(), memory))
-                })
+            let ports = kernel.ports.iter().enumerate();
+            ports.filter_map(move |(i, port)| {
+                let AiePortKind::Memory(memory) = &port.kind else {
+                    return None;
+                };
+                Some((kernel.name.as_str(), i, port.name.as_str(), memory))
+            })
         })
     }
 
@@ -848,7 +849,7 @@ impl AiePartition {
         port: &str,
         memory: &AieMemoryPort,
     ) -> Result<(), AieError> {
-        let [read, data, write, responses] = memory.channels();
+        let [read, data, write, responses] = memory.pins();
         let reads = memory
             .reads
             .as_ref()

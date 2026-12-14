@@ -338,21 +338,18 @@ impl KernelParams<'_> {
         name: &str,
         memory: &AieMemoryPort,
     ) -> Result<String> {
-        let mut channel = |suffix: &str, stream: Option<usize>, input| {
-            stream.map_or_else(
-                || Ok("nullptr".to_owned()),
-                |i| {
-                    self.stream(graph, &format!("{name}.{suffix}"), i, input, None)
-                        .map(|(param, _)| param)
-                },
-            )
+        let mut channel = |suffix: &str, pin: Option<(usize, bool)>| {
+            let Some((i, input)) = pin else {
+                return Ok("nullptr".to_owned());
+            };
+            self.stream(graph, &format!("{name}.{suffix}"), i, input, None)
+                .map(|(param, _)| param)
         };
-        let reads = memory.reads.as_ref();
-        let writes = memory.writes.as_ref();
-        let address = channel("read_addr", reads.map(|r| r.requests), false)?;
-        let data = channel("read_data", reads.map(|r| r.data), true)?;
-        let write = channel("write", writes.map(|w| w.requests), false)?;
-        let response = channel("write_resp", writes.and_then(|w| w.responses), true)?;
+        let [address, data, write, response] = memory.channels();
+        let address = channel("read_addr", address)?;
+        let data = channel("read_data", data)?;
+        let write = channel("write", write)?;
+        let response = channel("write_resp", response)?;
         Ok(format!(
             "tapa::aie::memory{{{address}, {data}, {write}, {write}, {response}}}"
         ))
