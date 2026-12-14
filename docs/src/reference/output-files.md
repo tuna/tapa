@@ -137,7 +137,7 @@ work.out/
 | Path | What you use it for |
 |---|---|
 | `hls/TASK/report/` | HLS scheduling, initiation interval, latency, and estimated area for one task. |
-| `hls/TASK/project/` | Full Vitis HLS project retained by `--keep-hls-work-dir` for debugging an HLS failure. |
+| `hls/TASK/project/` | Full Vitis HLS project retained by `--keep-hls-work-dir` for debugging. Retries share it. The next fresh run with this flag clears it before invoking HLS. |
 | `report.json` / `report.yaml` | Timing and resource summaries after a successful `tapa synth`. These contain the same data in JSON and YAML formats. |
 | `report/` | Detailed per-task utilization reports produced by `--enable-synth-util`. |
 | `template/` and `templates_info.json` | Port shells and interface information for a task marked `[[tapa::target("ignore")]]`; used with `--custom-rtl`. `templates_info.json` is always written, as `{}` when no task is ignored. |

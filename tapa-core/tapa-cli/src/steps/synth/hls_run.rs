@@ -145,15 +145,16 @@ pub fn run_hls_for_tasks(
         fs::create_dir_all(&job.reports_out_dir)?;
         fs::create_dir_all(&job.hdl_out_dir)?;
 
-        // Keep a diagnostic project across retries only when requested.
+        // Retries share one diagnostic project. Never let a previous run's
+        // report or RTL stand in for output the fresh run did not produce.
         let stage = args
             .keep_hls_work_dir
             .then(|| job.hdl_out_dir.with_file_name("project"));
         if let Some(path) = &stage {
             if path.exists() {
-                let _ = fs::remove_dir_all(path);
+                fs_err::remove_dir_all(path)?;
             }
-            fs::create_dir_all(path)?;
+            fs_err::create_dir(path)?;
         }
         pending.push(move || {
             super::refresh_cache(settings.as_std_path(), || {
@@ -550,6 +551,51 @@ mod tests {
             runner.calls().is_empty(),
             "a strict report miss must not run HLS"
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn retained_project_must_be_cleared_before_refresh() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let tmp = rewritten_leaf();
+        let work = tmp.path();
+        seed_cache(work, "3.33");
+        let task = work.join("hls/Add");
+        let settings = fs::read(task.join("settings")).unwrap();
+        let published = fs::read(task.join("verilog/Add.v")).unwrap();
+        let project = task.join("project");
+        let syn = project.join("project/Add/syn");
+        fs::write(syn.join("verilog/Add.v"), "module Stale(); endmodule").unwrap();
+        let set_mode = |mode| {
+            for dir in ["report", "verilog"] {
+                fs::set_permissions(syn.join(dir), fs::Permissions::from_mode(mode)).unwrap();
+            }
+        };
+        set_mode(0o555);
+        // Privileged users can bypass the directory write restriction.
+        if fs::write(syn.join("verilog/probe"), "").is_ok() {
+            set_mode(0o755);
+            return;
+        }
+
+        let runner = MockToolRunner::new();
+        runner.push_ok("vitis_hls", ToolOutput::default());
+        let result = run_leaf(
+            work,
+            &runner,
+            &["--keep-hls-work-dir", "--clock-period", "2.70"],
+        );
+        set_mode(0o755);
+        let error = result.expect_err("stale outputs cannot certify new settings");
+        assert!(matches!(error, CliError::Io(_)));
+        assert!(
+            error.to_string().contains(project.to_str().unwrap()),
+            "{error}"
+        );
+        assert!(runner.calls().is_empty());
+        assert_eq!(fs::read(task.join("settings")).unwrap(), settings);
+        assert_eq!(fs::read(task.join("verilog/Add.v")).unwrap(), published);
     }
 
     #[test]
