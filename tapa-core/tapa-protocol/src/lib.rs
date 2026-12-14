@@ -452,6 +452,7 @@ fn prefixed<'a, T>(pins: &'a [T], prefix: &str, name: impl Fn(&T) -> &str) -> &'
 pub struct HlsPins<'a> {
     scalars: BTreeMap<&'a str, Option<&'a str>>,
     fifos: BTreeMap<&'a str, (&'a str, Option<&'a str>)>,
+    logical_fifos: BTreeMap<&'a str, &'a str>,
     renamed: Vec<&'a str>,
     memories: BTreeMap<&'a str, (&'a str, Option<&'a str>)>,
 }
@@ -575,6 +576,13 @@ impl<'a> HlsPins<'a> {
                 if let Some(base) = unique(candidates) {
                     pins.fifos.insert(name, (base, Some(base)));
                 }
+            }
+        }
+        // A numbered group renames both interfaces. Keep the first
+        // logical name in map order if a header has competing aliases.
+        for (&logical, &(physical, peek)) in &pins.fifos {
+            if peek == Some(physical) {
+                pins.logical_fifos.entry(physical).or_insert(logical);
             }
         }
         pins
@@ -727,10 +735,7 @@ impl<'a> HlsPins<'a> {
 
     /// Recover the declared group when classifying a physical pin.
     pub fn logical_fifo<'b>(&'b self, base: &'b str) -> &'b str {
-        self.fifos
-            .iter()
-            .find_map(|(&name, &pair)| (pair == (base, Some(base))).then_some(name))
-            .unwrap_or(base)
+        self.logical_fifos.get(base).copied().unwrap_or(base)
     }
 }
 
