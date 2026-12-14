@@ -666,11 +666,10 @@ void DiagnoseTaskBody(const SourceFunction& function) {
 bool ProgramBuilder::ParseTaskBody(const SourceFunction& source,
                                    MergedTask& task, FunctionNames& names) {
   const auto& edges = task.source->invokes;
-  auto& model = task.model;
-  if (!source.chain) return model.level == TaskLevel::kLower && edges.empty();
-  if (model.level != TaskLevel::kUpper) return false;
+  if (!source.chain) return task.level == TaskLevel::kLower && edges.empty();
+  if (task.level != TaskLevel::kUpper) return false;
   const auto* body = source.decl->getBody();
-  UpperTaskContext uc(source.decl, model, model.name == top_);
+  UpperTaskContext uc(source.decl, task, task.name == top_);
   VisitStatements(
       body,
       [&](const auto* stmt, const auto* parent) {
@@ -697,14 +696,13 @@ bool ProgramBuilder::ParseTaskBody(const SourceFunction& source,
       break;
     }
     const auto& child = (next++)->Child();
-    const auto& def = child.model;
-    BindInvocation(uc, call, args, def,
+    BindInvocation(uc, call, args, child,
                    !task.calls.empty() && child.source->returns &&
-                       def.level == TaskLevel::kLower &&
-                       def.target == SynthTarget::HLS);
+                       child.level == TaskLevel::kLower &&
+                       child.target == SynthTarget::HLS);
   }
   // Only live AI Engine routes need the bindings after the one-use check.
-  if (!stream_closes_ || task.calls.empty()) model.forwarded.clear();
+  if (!stream_closes_ || task.calls.empty()) task.forwarded.clear();
   if (!uc.HasFatalError()) ValidateStreams(uc);
   return complete && next == edges.end();
 }

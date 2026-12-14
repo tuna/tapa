@@ -77,9 +77,12 @@ TEST(Conventions, MatchesCrossLanguageFixture) {
 
 TEST(Conventions, TaskGuardCollisionIsHardAndDeterministic) {
   EXPECT_EQ(TaskGuardDefine("plain-task.v1"), "TAPA_TASK_DEF_plain_task_v1");
-  EXPECT_FALSE(TaskGuardCollision({"same", "same"}));
+  TaskGuards guards;
+  guards.try_emplace(TaskGuardDefine("task-a"));
+  EXPECT_FALSE(TaskGuardCollision(guards, "task-a"));
+  EXPECT_FALSE(TaskGuardCollision(guards, "task-a"));
 
-  const auto collision = TaskGuardCollision({"task-a", "task.a"});
+  const auto collision = TaskGuardCollision(guards, "task.a");
   ASSERT_TRUE(collision);
   EXPECT_NE(collision->find("task-a"), std::string::npos);
   EXPECT_NE(collision->find("task.a"), std::string::npos);

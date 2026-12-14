@@ -6,7 +6,6 @@
 #include <optional>
 #include <string>
 #include <string_view>
-#include <vector>
 
 namespace tapa::cc {
 
@@ -76,19 +75,18 @@ inline std::string PlKernelGuardDefine(std::string_view task_key) {
   return GuardDefine("TAPA_PL_KERNEL_", task_key);
 }
 
-// The hard diagnostic for two distinct graph keys selecting one guard after
-// sanitization; duplicate sightings of the same key are one fact.
-inline std::optional<std::string> TaskGuardCollision(
-    const std::vector<std::string>& task_keys) {
-  std::map<std::string, std::string> owners;
-  for (const std::string& key : task_keys) {
-    const std::string guard = TaskGuardDefine(key);
-    const auto [owner, inserted] = owners.emplace(guard, key);
-    if (!inserted && owner->second != key) {
-      return "task keys '" + owner->second + "' and '" + key +
-             "' both sanitize to rewritten-tree guard '" + guard + "'";
-    }
-  }
+// Reservations keep generated names distinct. Only discovered tasks
+// claim a guard. Their names stay stable throughout the merge.
+using TaskGuards = std::map<std::string, std::optional<std::string_view>>;
+
+inline std::optional<std::string> TaskGuardCollision(TaskGuards& guards,
+                                                     std::string_view key) {
+  const std::string guard = TaskGuardDefine(key);
+  auto& owner = guards[guard];
+  if (owner && *owner != key)
+    return "task keys '" + std::string(*owner) + "' and '" + std::string(key) +
+           "' both sanitize to rewritten-tree guard '" + guard + "'";
+  owner = key;
   return std::nullopt;
 }
 

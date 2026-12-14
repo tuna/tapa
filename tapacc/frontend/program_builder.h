@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <deque>
 #include <functional>
+#include <list>
 #include <map>
 #include <memory>
 #include <optional>
@@ -205,7 +206,7 @@ class ProgramBuilder {
 
   // One merged task: the sightings agreed on one definition (the first, in
   // TU order, owns the model), plus the graph data pass 2 computes there.
-  struct MergedTask {
+  struct MergedTask : TaskModel {
     // The index is complete before discovery, so its declarations stay
     // stable. Generated movers have no source declaration. A template
     // wrapper belongs to the declaration containing the selected invoke.
@@ -219,7 +220,6 @@ class ProgramBuilder {
     std::vector<const InvokeEdge*> calls;
     // Names reserved in parameter order, keyed by (position, writes).
     std::map<std::pair<unsigned, bool>, std::string> mover_names;
-    TaskModel model;
   };
 
   void IndexAnnotations(const FunctionName& id,
@@ -275,10 +275,10 @@ class ProgramBuilder {
   // Resolve forward calls in place. An invoked function with no definition
   // keeps a null TU until discovery diagnoses it on a reachable path.
   std::map<std::string, Function, std::less<>> functions_;
-  // merged task key -> the task (discovered only).
-  std::map<std::string, MergedTask> tasks_;
-  // Stable nodes in tasks_, indexed by the name used in hardware.
-  std::map<std::string, const MergedTask*> by_name_;
+  // Source tasks retain stable addresses through declaration ordering and
+  // the addition of movers. Index their names only after validation.
+  std::list<MergedTask> tasks_;
+  std::map<std::string_view, MergedTask*> by_name_;
   // One selection for all shared headers. An empty define list is the
   // fallback backend, including movers and a top's PL variant.
   TargetGuards helper_guards_;
