@@ -276,21 +276,6 @@ TAPA_VEC_DEFINE_FUNC(log1p)
 TAPA_VEC_DEFINE_FUNC(log2)
 #undef TAPA_VEC_DEFINE_FUNC
 
-#define TAPA_VEC_DEFINE_FUNC(func)                                   \
-  template <typename T, int N>                                       \
-  vec_t<T, N> func(const vec_t<T, N>& lhs, const vec_t<T, N>& rhs) { \
-    TAPA_VEC_INLINE;                                                 \
-    vec_t<T, N> result;                                              \
-    for (int i = 0; i < N; ++i) {                                    \
-      TAPA_VEC_UNROLL;                                               \
-      result.set(i, std::func(lhs[i], rhs[i]));                      \
-    }                                                                \
-    return result;                                                   \
-  }
-TAPA_VEC_DEFINE_FUNC(max)
-TAPA_VEC_DEFINE_FUNC(min)
-#undef TAPA_VEC_DEFINE_FUNC
-
 template <typename T, int N>
 inline std::ostream& operator<<(std::ostream& os, const vec_t<T, N>& obj) {
   os << "{";

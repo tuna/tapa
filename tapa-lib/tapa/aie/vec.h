@@ -350,30 +350,6 @@ TAPA_AIE_INLINE T sum(const vec_t<T, N>& vec) {
   }
 }
 
-template <typename T, int N>
-TAPA_AIE_INLINE vec_t<T, N> max(const vec_t<T, N>& a, const vec_t<T, N>& b) {
-  if constexpr (internal::is_native_vector<T, N>::value) {
-    using internal::ordered;
-    return ordered<T>(::aie::max(ordered<T>(a.v), ordered<T>(b.v)));
-  } else {
-    vec_t<T, N> out;
-    for (int i = 0; i < N; ++i) out.v[i] = std::max(a.v[i], b.v[i]);
-    return out;
-  }
-}
-
-template <typename T, int N>
-TAPA_AIE_INLINE vec_t<T, N> min(const vec_t<T, N>& a, const vec_t<T, N>& b) {
-  if constexpr (internal::is_native_vector<T, N>::value) {
-    using internal::ordered;
-    return ordered<T>(::aie::min(ordered<T>(a.v), ordered<T>(b.v)));
-  } else {
-    vec_t<T, N> out;
-    for (int i = 0; i < N; ++i) out.v[i] = std::min(a.v[i], b.v[i]);
-    return out;
-  }
-}
-
 }  // namespace tapa
 
 #include "tapa/base/vec_lanes.h"

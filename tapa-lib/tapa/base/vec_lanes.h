@@ -6,8 +6,24 @@
 #define TAPA_VEC_FUNC TAPA_AIE_INLINE
 #define TAPA_VEC_INLINE
 #define TAPA_VEC_UNROLL
+#define TAPA_VEC_MINMAX(func)                                                \
+  if constexpr (internal::is_native_vector<T, N>::value) {                   \
+    using internal::ordered;                                                 \
+    return ordered<T>(::aie::func(ordered<T>(lhs.v), ordered<T>(rhs.v)));    \
+  } else {                                                                   \
+    vec_t<T, N> result;                                                      \
+    for (int i = 0; i < N; ++i) result.v[i] = std::func(lhs.v[i], rhs.v[i]); \
+    return result;                                                           \
+  }
 #else
 #define TAPA_VEC_FUNC inline
+#define TAPA_VEC_MINMAX(func)                 \
+  vec_t<T, N> result;                         \
+  for (int i = 0; i < N; ++i) {               \
+    TAPA_VEC_UNROLL;                          \
+    result.set(i, std::func(lhs[i], rhs[i])); \
+  }                                           \
+  return result;
 #endif
 
 namespace tapa {
@@ -23,6 +39,12 @@ TAPA_VEC_FUNC vec_t<T, N> make_vec(T val) {
 
 #define TAPA_VEC_DEFINE_FUNC(func)                                       \
   template <typename T, int N>                                           \
+  TAPA_VEC_FUNC vec_t<T, N> func(const vec_t<T, N>& lhs,                 \
+                                 const vec_t<T, N>& rhs) {               \
+    TAPA_VEC_INLINE;                                                     \
+    TAPA_VEC_MINMAX(func)                                                \
+  }                                                                      \
+  template <typename T, int N>                                           \
   TAPA_VEC_FUNC vec_t<T, N> func(const T& lhs, const vec_t<T, N>& rhs) { \
     TAPA_VEC_INLINE;                                                     \
     return func(make_vec<N>(lhs), rhs);                                  \
@@ -35,6 +57,7 @@ TAPA_VEC_FUNC vec_t<T, N> make_vec(T val) {
 TAPA_VEC_DEFINE_FUNC(max)
 TAPA_VEC_DEFINE_FUNC(min)
 #undef TAPA_VEC_DEFINE_FUNC
+#undef TAPA_VEC_MINMAX
 
 /// Returns vec[begin:begin+length].
 template <int length, typename T, int N>
