@@ -60,8 +60,10 @@ cosim checks those offsets against the control slave
 (`<top>_control_s_axi.v`). It follows the signal names HLS generated to
 distinguish arguments such as `a` and `A`. When the slave omits the
 signal names from its comments, fast cosim can recover their case from
-a complete register map in argument order. A mismatched offset would
-cause the kernel to read the wrong register on hardware.
+a complete register map in argument order. If a scalar or stream already
+uses `mem_offset`, TAPA appends `_tapa` until the address signal is free.
+The host and `kernel.xml` still name the memory `mem`. A mismatched
+offset would cause the kernel to read the wrong register on hardware.
 
 An older TAPA can produce this mismatch for an arbitrary-precision scalar
 wider than 64 bits (`tapa::u<80>`, `ap_uint<80>`). It can also happen when

@@ -609,7 +609,8 @@ fn control_registers_follow_the_simulated_module() {
 }
 
 /// HLS emits distinct registers even when folding case would bind two
-/// scalars to one address. A stream consumes no control register.
+/// scalars to one address. A stream reserves its name without occupying
+/// a register, so the memory address must also skip its spelling.
 #[test]
 fn renamed_control_registers_bind_before_checking_xml_offsets() {
     use frt_cosim::tb::verilator::VerilatorTbGenerator;
@@ -620,16 +621,20 @@ fn renamed_control_registers_bind_before_checking_xml_offsets() {
         let xml = format!(
             r#"<root><kernel name="Top"><args>
   <arg name="a" addressQualifier="0" id="0" width="32"/>
-  <arg name="s" addressQualifier="4" id="1" port="s_axis_s" dataWidth="32" depth="16"/>
+  <arg name="mem_offset_tapa" addressQualifier="4" id="1" port="s_axis_s" dataWidth="32" depth="16"/>
   <arg name="A" addressQualifier="0" id="2" width="32" {offset}/>
   <arg name="A_r" addressQualifier="0" id="3" width="32"/>
+  <arg name="mem" addressQualifier="1" id="4" port="m_axi_mem" dataWidth="32" offset="0x28"/>
+  <arg name="mem_offset" addressQualifier="0" id="5" width="32" offset="0x34"/>
 </args></kernel></root>"#
         );
         let slave = format!(
             "localparam
             ADDR_A_DATA_0     = 6'h10,
             ADDR_A_R1_DATA_0  = 6'h18,
-            ADDR_A_R_R_DATA_0 = 6'h20;
+            ADDR_A_R_R_DATA_0 = 6'h20,
+            ADDR_MEM_OFFSET_TAPA_TAPA_DATA_0 = 6'h28,
+            ADDR_MEM_OFFSET_DATA_0 = 6'h34;
             {extra}"
         );
         write_archive(
@@ -639,17 +644,20 @@ fn renamed_control_registers_bind_before_checking_xml_offsets() {
         metadata::load_spec(&path)
     };
     let (spec, _files) = load("", "").unwrap();
-    let values = HashMap::from([(0, vec![1]), (2, vec![2]), (3, vec![3])]);
-    let tb = VerilatorTbGenerator::new(&spec, &HashMap::new(), &values)
+    let values = HashMap::from([(0, vec![1]), (2, vec![2]), (3, vec![3]), (5, vec![5])]);
+    let addresses = HashMap::from([("mem".into(), 0x1234)]);
+    let tb = VerilatorTbGenerator::new(&spec, &addresses, &values)
         .render_tb()
         .unwrap();
     assert!(tb.contains("ctrl_write(0x10, 0x00000001);"));
     assert!(tb.contains("ctrl_write(0x18, 0x00000002);"));
     assert!(tb.contains("ctrl_write(0x20, 0x00000003);"));
+    assert!(tb.contains("ctrl_write(0x28, 0x00001234);"));
+    assert!(tb.contains("ctrl_write(0x34, 0x00000005);"));
 
     // An extra register precludes inferring names in order. The stale
     // first comment must not override the decoded low-word address.
-    let extra = "localparam ADDR_AUX_DATA_0 = 6'h28;
+    let extra = "localparam ADDR_AUX_DATA_0 = 6'h3c;
         // 0x20 : Data signal of a_r1
         // 0x18 : Data signal of A_r1
         // 0x20 : Data signal of A_r_r";

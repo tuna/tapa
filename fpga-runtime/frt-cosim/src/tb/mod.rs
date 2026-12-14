@@ -24,8 +24,12 @@ const CONTROL_READ: [(&str, &str); 2] = [("ARVALID", "ARREADY"), ("RREADY", "RVA
 
 /// Vitis programs scalars and addresses through `s_axi_control`. A missing
 /// offset would overwrite control registers. Direct HLS pins need no map.
-fn required_registers(spec: &KernelSpec, arg: &ArgSpec) -> Result<RangeInclusive<u32>> {
-    match arg.register_offset(&spec.scalar_register_map) {
+fn required_registers(
+    spec: &KernelSpec,
+    arg: &ArgSpec,
+    control: &str,
+) -> Result<RangeInclusive<u32>> {
+    match arg.register_offset(&spec.scalar_register_map, control) {
         Some(offset) => arg.register_span(offset),
         None if spec.mode == Mode::Hls => arg.register_span(0),
         None => Err(CosimError::Metadata(format!(
@@ -314,13 +318,9 @@ fn control_registers(spec: &KernelSpec, top: &str) -> Result<HashMap<String, u32
     });
     let expected = format!("{}_control_s_axi.v", spec.top_name);
     let logical: Vec<_> = spec
-        .args
-        .iter()
-        .filter_map(|arg| match arg.kind {
-            ArgKind::Scalar { .. } => Some(arg.name.clone()),
-            ArgKind::Mmap { .. } => Some(format!("{}_offset", arg.name)),
-            ArgKind::Stream { .. } => None,
-        })
+        .control_args()
+        .filter(|(arg, _)| !matches!(arg.kind, ArgKind::Stream { .. }))
+        .map(|(_, pin)| pin.into_owned())
         .collect();
     let mut maps = Vec::new();
     for &(path, file) in &candidates {
@@ -429,14 +429,20 @@ fn classify_args<'a>(
     let (pins, primaries) = dut.pins(spec);
     let mut args = Arguments::default();
 
-    for arg in &spec.args {
+    for (arg, control) in spec.control_args() {
         match &arg.kind {
             ArgKind::Mmap {
                 data_width,
                 addr_width,
             } => {
-                let registers = required_registers(spec, arg)?;
+                let registers = required_registers(spec, arg, &control)?;
                 let pin = match spec.mode {
+                    Mode::Hls
+                        if !pins.is_scalar(&control)
+                            && dut.ports.contains_key(control.as_ref()) =>
+                    {
+                        control.into_owned()
+                    }
                     Mode::Hls => dut.direct_offset(&arg.name, &pins)?,
                     Mode::Vitis => String::new(),
                 };
@@ -452,7 +458,7 @@ fn classify_args<'a>(
                 });
             }
             ArgKind::Scalar { width } => {
-                let registers = required_registers(spec, arg)?;
+                let registers = required_registers(spec, arg, &control)?;
                 args.scalars.push(ScalarArg {
                     port: backend.port(pins.scalar(&arg.name).unwrap_or(&arg.name)),
                     registers,
@@ -909,6 +915,17 @@ mod tests {
             };
             assert!(err.to_string().contains("belongs to a scalar"), "{err}");
         }
+        spec.args.push(ArgSpec::new(
+            5,
+            "data_offset_tapa".into(),
+            ArgKind::Scalar { width: 32 },
+        ));
+        let dut = Dut::parse(&format!(
+            "{ports} input [31:0] data_offset_tapa; input [63:0] data_offset_tapa_tapa;"
+        ));
+        let args = classify(&spec, &dut).unwrap();
+        assert_eq!(args.mmaps[0].offset_port, "data_offset_tapa_tapa");
+        assert_eq!(args.scalars[4].port, "data_offset_tapa");
     }
 
     fn unclaimed_offset(rtl: Vec<String>, name: &str) -> String {

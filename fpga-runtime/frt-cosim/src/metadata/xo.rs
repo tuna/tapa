@@ -17,10 +17,11 @@ pub fn parse_kernel_xml(xml: &str) -> Result<KernelSpec> {
 /// `kernel.xml` may give no offsets, and a hand-written slave may not name
 /// every argument.
 pub(super) fn check_register_offsets(spec: &KernelSpec) -> Result<()> {
-    for arg in &spec.args {
-        let (Some(declared), Some(decoded)) =
-            (arg.offset, arg.register_offset(&spec.scalar_register_map))
-        else {
+    for (arg, control) in spec.control_args() {
+        let (Some(declared), Some(decoded)) = (
+            arg.offset,
+            arg.register_offset(&spec.scalar_register_map, &control),
+        ) else {
             continue;
         };
         if declared != decoded {

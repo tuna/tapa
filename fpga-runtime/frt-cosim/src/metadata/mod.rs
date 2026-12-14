@@ -106,9 +106,9 @@ impl ArgSpec {
         Ok(offset..=last)
     }
 
-    /// An mmap binds the address pin `<name>_offset`. A scalar can have
-    /// the same base name as an array lane and binds `<name>` itself.
-    pub(crate) fn register_offset(&self, map: &HashMap<String, u32>) -> Option<u32> {
+    /// Prefer the generated control signal. Handwritten slaves sometimes
+    /// name an address directly or append `_offset` to a scalar instead.
+    pub(crate) fn register_offset(&self, map: &HashMap<String, u32>, control: &str) -> Option<u32> {
         let lookup = |key: &str| {
             map.get(key).copied().or_else(|| {
                 let mut matches = map.iter().filter_map(|(candidate, &offset)| {
@@ -118,11 +118,11 @@ impl ArgSpec {
                 matches.all(|offset| offset == first).then_some(first)
             })
         };
-        let direct = || lookup(&self.name);
-        let address = || lookup(&format!("{}_offset", self.name));
         match self.kind {
-            ArgKind::Mmap { .. } => address().or_else(direct),
-            ArgKind::Scalar { .. } => direct().or_else(address),
+            ArgKind::Mmap { .. } => lookup(control).or_else(|| lookup(&self.name)),
+            ArgKind::Scalar { .. } => {
+                lookup(control).or_else(|| lookup(&format!("{}_offset", self.name)))
+            }
             ArgKind::Stream { .. } => None,
         }
     }
@@ -187,6 +187,23 @@ impl KernelSpec {
             host_tasks: Vec::new(),
             rings: Vec::new(),
         }
+    }
+
+    /// HLS exposes memory controls as direct pins, Vitis as registers.
+    /// Both reserve the same scalar and stream names before generating
+    /// addresses. Extra ring registers never end with an address suffix.
+    pub(crate) fn control_args(&self) -> impl Iterator<Item = (&ArgSpec, Cow<'_, str>)> {
+        let names = tapa_ir::port::ControlNames::new(self.args.iter().filter_map(|arg| {
+            (!matches!(arg.kind, ArgKind::Mmap { .. })).then_some(arg.name.as_str())
+        }));
+        self.args.iter().map(move |arg| {
+            let pin = if matches!(arg.kind, ArgKind::Mmap { .. }) {
+                Cow::Owned(names.offset(&arg.name))
+            } else {
+                Cow::Borrowed(arg.name.as_str())
+            };
+            (arg, pin)
+        })
     }
 
     fn apply_state(&mut self, state: WorkState) -> Result<()> {
