@@ -10,28 +10,26 @@ impl DpiStreamInner {
         self.queue.peek_into(&mut self.bytes)
     }
 
-    fn copy_to_dpi(&self, buf: &mut [u8]) {
-        let n = buf.len().min(self.bytes.len());
-        buf[..n].copy_from_slice(&self.bytes[..n]);
-        // Queues without an explicit EOS/TLAST byte keep that DPI byte zero.
-        buf[n..].fill(0);
+    /// Visit one PLIO beat, least significant first. Neither the queue's
+    /// `EoT` byte nor the DPI TLAST byte belongs to the payload.
+    fn plio_beat(&mut self, width: usize) -> Option<(&mut [u8], bool)> {
+        let offset = self.plio_offset.as_mut()?;
+        let end = *offset + (width - 1);
+        let last = end == self.bytes.len() - 1;
+        let beat = &mut self.bytes[*offset..end];
+        *offset = if last { 0 } else { end };
+        Some((beat, last))
     }
 
-    /// A PLIO sends the least significant word first, with TLAST on
-    /// the last word of each element. Hold the token across DPI calls.
     fn read_axis(&mut self, buf: &mut [u8]) -> bool {
         if self.plio_offset.unwrap_or(0) == 0 && !self.pop() {
             return false;
         }
-        if let Some(offset) = &mut self.plio_offset {
-            let size = buf.len() - 1;
-            let end = *offset + size;
-            let last = end == self.bytes.len() - 1;
-            buf[..size].copy_from_slice(&self.bytes[*offset..end]);
-            buf[size] = u8::from(last);
-            *offset = if last { 0 } else { end };
+        if let Some((beat, last)) = self.plio_beat(buf.len()) {
+            buf[..beat.len()].copy_from_slice(beat);
+            buf[beat.len()] = u8::from(last);
         } else {
-            self.copy_to_dpi(buf);
+            copy_padded(buf, &self.bytes);
         }
         true
     }
@@ -44,29 +42,29 @@ impl DpiStreamInner {
         let n = self.bytes.len().min(dpi_width_bytes);
         // SAFETY: only the DPI prefix that fits the host token is read.
         let src = unsafe { std::slice::from_raw_parts(data, n) };
-        if let Some(offset) = &mut self.plio_offset {
-            // A single producer owns the queue slot from the first beat
-            // through the last. No partial element is visible to the host.
-            if *offset == 0 && self.queue.is_full() {
-                return Err("the queue is full");
-            }
-            let size = dpi_width_bytes - 1;
-            let end = *offset + size;
-            self.bytes[*offset..end].copy_from_slice(&src[..size]);
-            if end < self.bytes.len() - 1 {
-                *offset = end;
+        // The sole producer owns the slot from the first beat through
+        // the last. No partial element is visible to the host.
+        if self.plio_offset == Some(0) && self.queue.is_full() {
+            return Err("the queue is full");
+        }
+        if let Some((beat, last)) = self.plio_beat(dpi_width_bytes) {
+            beat.copy_from_slice(&src[..beat.len()]);
+            if !last {
                 return Ok(false);
             }
-            self.bytes[end] = 0; // PLIO TLAST is never stream EoT.
-            let full = self.queue.try_push_check_full(&self.bytes)?;
-            *offset = 0;
-            return Ok(full);
+            self.bytes[self.queue.width() - 1] = 0; // PLIO TLAST is never EoT.
+        } else {
+            copy_padded(&mut self.bytes, src);
         }
-        self.bytes[..n].copy_from_slice(src);
-        // Clear any extra bytes in a wider host queue.
-        self.bytes[n..].fill(0);
         self.queue.try_push_check_full(&self.bytes)
     }
+}
+
+// Ordinary queues may omit the EoT byte or have trailing padding.
+fn copy_padded(dst: &mut [u8], src: &[u8]) {
+    let n = dst.len().min(src.len());
+    dst[..n].copy_from_slice(&src[..n]);
+    dst[n..].fill(0);
 }
 
 pub(crate) fn stream_debug_enabled() -> bool {
@@ -205,7 +203,7 @@ pub fn stream_istream_step_impl(ctx: &DpiContext, port: &str, consume: bool, out
         maybe_yield();
         return false;
     }
-    s.copy_to_dpi(buf);
+    copy_padded(buf, &s.bytes);
     s.last_istream_valid = true;
     true
 }
@@ -274,108 +272,103 @@ pub fn stream_can_write_impl(ctx: &DpiContext, port: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use frt_shm::config::{DpiConfig, StreamEntry};
     use frt_shm::SharedMemoryQueue;
-    use std::collections::HashMap;
-    use std::sync::Mutex;
+    use std::collections::BTreeMap;
 
     fn make_ctx_with_stream(
         name: &str,
         depth: u32,
         width: u32,
         dpi_width_bytes: usize,
-    ) -> DpiContext {
+        plio: bool,
+    ) -> (DpiContext, SharedMemoryQueue) {
         let q = SharedMemoryQueue::create(name, depth, width).expect("create stream queue");
-        DpiContext {
-            buffers: HashMap::new(),
+        let entry = StreamEntry {
+            path: q.path().display().to_string(),
+            dpi_width_bytes,
+            plio,
+        };
+        let ctx = DpiContext::from_config(DpiConfig {
+            buffers: BTreeMap::new(),
             control: None,
-            streams: HashMap::from([(
-                name.to_owned(),
-                DpiStream {
-                    inner: Mutex::new(DpiStreamInner {
-                        bytes: vec![0; q.width()],
-                        plio_offset: None,
-                        queue: q,
-                        last_istream_valid: false,
-                    }),
-                    dpi_width_bytes,
-                },
-            )]),
-        }
+            streams: [(name.to_owned(), entry)].into(),
+        })
+        .expect("open stream");
+        (ctx, q)
     }
 
     #[test]
     fn can_write_false_when_full() {
-        let ctx = make_ctx_with_stream("stream_can_write_full", 2, 4, 4);
-        assert!(stream_can_write_impl(&ctx, "stream_can_write_full"));
+        let port = "stream_can_write_full";
+        let (ctx, _) = make_ctx_with_stream(port, 2, 4, 4, false);
+        assert!(stream_can_write_impl(&ctx, port));
         assert!(stream_try_write_impl(
             &ctx,
-            "stream_can_write_full",
+            port,
             1u32.to_le_bytes().as_ptr()
         ));
         assert!(stream_try_write_impl(
             &ctx,
-            "stream_can_write_full",
+            port,
             2u32.to_le_bytes().as_ptr()
         ));
-        assert!(!stream_can_write_impl(&ctx, "stream_can_write_full"));
+        assert!(!stream_can_write_impl(&ctx, port));
     }
 
     #[test]
     fn can_write_true_after_pop() {
-        let ctx = make_ctx_with_stream("stream_can_write_pop", 1, 4, 4);
+        let port = "stream_can_write_pop";
+        let (ctx, _) = make_ctx_with_stream(port, 1, 4, 4, false);
         assert!(stream_try_write_impl(
             &ctx,
-            "stream_can_write_pop",
+            port,
             7u32.to_le_bytes().as_ptr()
         ));
-        assert!(!stream_can_write_impl(&ctx, "stream_can_write_pop"));
+        assert!(!stream_can_write_impl(&ctx, port));
         let mut out = [0u8; 4];
-        assert!(stream_try_read_impl(
-            &ctx,
-            "stream_can_write_pop",
-            out.as_mut_ptr()
-        ));
+        assert!(stream_try_read_impl(&ctx, port, out.as_mut_ptr()));
         assert_eq!(u32::from_le_bytes(out), 7);
-        assert!(stream_can_write_impl(&ctx, "stream_can_write_pop"));
+        assert!(stream_can_write_impl(&ctx, port));
     }
 
     #[test]
     fn plio_publishes_only_whole_elements_under_backpressure() {
-        let port = "multibeat";
-        let ctx = make_ctx_with_stream(port, 1, 13, 5);
-        let stream = &ctx.streams[port].inner;
-        stream.lock().expect("stream lock").plio_offset = Some(0);
-        let beats = [[1, 2, 3, 4, 1], [5, 6, 7, 8, 1], [9, 10, 11, 12, 1]];
-        for beat in &beats {
-            assert!(stream.lock().expect("stream lock").queue.is_empty());
-            assert!(stream_try_write_impl(&ctx, port, beat.as_ptr()));
+        let port = "plio";
+        for (width, count) in [(4, 1), (4, 3), (8, 1), (8, 2), (16, 1), (16, 4)] {
+            let payload = width * count;
+            let (ctx, queue) = make_ctx_with_stream(port, 1, (payload + 1) as u32, width + 1, true);
+            let mut beat: Vec<u8> = (0..=width as u8).collect();
+            beat[width] = 1;
+            for i in 0..count {
+                assert!(queue.is_empty());
+                beat[0] = i as u8;
+                assert!(stream_try_write_impl(&ctx, port, beat.as_ptr()));
+            }
+            assert!(!stream_try_write_impl(&ctx, port, beat.as_ptr()));
+            let mut host = vec![0xff; payload + 1];
+            assert!(queue.peek_into(&mut host));
+            assert_eq!(host[payload], 0, "incoming TLAST is never EoT");
+            let mut out = vec![0; width + 1];
+            for i in 0..count {
+                assert!(stream_try_read_impl(&ctx, port, out.as_mut_ptr()));
+                beat[0] = i as u8;
+                beat[width] = u8::from(i == count - 1);
+                assert_eq!(out, beat);
+            }
+            assert!(!stream_try_read_impl(&ctx, port, out.as_mut_ptr()));
         }
-        assert!(!stream_try_write_impl(&ctx, port, beats[0].as_ptr()));
-        for (i, mut expected) in beats.into_iter().enumerate() {
-            let mut out = [0; 5];
-            assert!(stream_try_read_impl(&ctx, port, out.as_mut_ptr()));
-            expected[4] = u8::from(i == 2);
-            assert_eq!(out, expected);
-        }
-        assert!(!stream_try_read_impl(&ctx, port, [0; 5].as_mut_ptr()));
     }
 
     #[test]
     fn read_zero_fills_missing_eos_or_tlast_byte() {
-        let ctx = make_ctx_with_stream("stream_try_read_zero_fills_tail", 1, 4, 5);
+        let port = "stream_try_read_zero_fills_tail";
+        let (ctx, _) = make_ctx_with_stream(port, 1, 4, 5, false);
         let in_bytes = [1u8, 2, 3, 4];
-        assert!(stream_try_write_impl(
-            &ctx,
-            "stream_try_read_zero_fills_tail",
-            in_bytes.as_ptr()
-        ));
+        assert!(stream_try_write_impl(&ctx, port, in_bytes.as_ptr()));
 
         let mut out = [0xffu8; 5];
-        assert!(stream_try_read_impl(
-            &ctx,
-            "stream_try_read_zero_fills_tail",
-            out.as_mut_ptr()
-        ));
+        assert!(stream_try_read_impl(&ctx, port, out.as_mut_ptr()));
         assert_eq!(&out[..4], &in_bytes);
         assert_eq!(out[4], 0);
     }
@@ -384,17 +377,11 @@ mod tests {
     fn read_preserves_explicit_eos_or_tlast_byte() {
         let port = "stream_try_read_preserves_tail";
         for width in [5, 8] {
-            let ctx = make_ctx_with_stream(port, 1, width, 5);
+            let (ctx, queue) = make_ctx_with_stream(port, 1, width, 5, false);
             let in_bytes = [1u8, 2, 3, 4, 1];
             let mut host_bytes = vec![0xee; width as usize];
             host_bytes[..5].copy_from_slice(&in_bytes);
-            ctx.streams[port]
-                .inner
-                .lock()
-                .expect("stream lock")
-                .queue
-                .try_push(&host_bytes)
-                .expect("host push");
+            queue.try_push(&host_bytes).expect("host push");
 
             let mut out = [0xffu8; 7];
             assert!(stream_try_read_impl(&ctx, port, out[1..6].as_mut_ptr()));
@@ -403,12 +390,7 @@ mod tests {
             assert_eq!(out[6], 0xff);
 
             assert!(stream_try_write_impl(&ctx, port, in_bytes.as_ptr()));
-            assert!(ctx.streams[port]
-                .inner
-                .lock()
-                .expect("stream lock")
-                .queue
-                .pop_into(&mut host_bytes));
+            assert!(queue.pop_into(&mut host_bytes));
             assert_eq!(&host_bytes[..5], &in_bytes);
             assert!(host_bytes[5..].iter().all(|&byte| byte == 0));
         }
@@ -418,7 +400,7 @@ mod tests {
     fn istream_step_holds_front_until_consumed_and_refills_same_cycle() {
         let port = "stream_istream_step_holds_front";
         for width in [5, 8] {
-            let ctx = make_ctx_with_stream(port, 4, width, 5);
+            let (ctx, _) = make_ctx_with_stream(port, 4, width, 5, false);
             let first = [1, 0, 0, 0, 0];
             let second = [2, 0, 0, 0, 1];
             assert!(stream_try_write_impl(&ctx, port, first.as_ptr()));
@@ -460,7 +442,7 @@ mod tests {
     fn hls_ostream_step_commits_immediately_when_queue_is_ready() {
         let port = "stream_hls_ostream_step_immediate";
         for width in [5, 8] {
-            let ctx = make_ctx_with_stream(port, 1, width, 5);
+            let (ctx, _) = make_ctx_with_stream(port, 1, width, 5, false);
             let first = [11, 0, 0, 0, 1];
             let mut out = [0u8; 5];
             assert!(!stream_try_read_impl(&ctx, port, out.as_mut_ptr()));
@@ -481,7 +463,7 @@ mod tests {
     fn hls_ostream_step_does_not_drop_first_write_after_queue_recovers() {
         let port = "stream_hls_ostream_step_recovery";
         for width in [5, 8] {
-            let ctx = make_ctx_with_stream(port, 1, width, 5);
+            let (ctx, _) = make_ctx_with_stream(port, 1, width, 5, false);
             let first = [21, 0, 0, 0, 0];
             let second = [22, 0, 0, 0, 1];
 

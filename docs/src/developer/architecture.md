@@ -274,9 +274,10 @@ remain available for logging.
 
 For hybrid cosimulation, the AI Engine stream slots identify the PLIOs
 in the DPI configuration. A shared queue holds whole C++ elements while
-the kernel XML gives the AXIS beat width. On a multibeat PLIO, `frt-dpi`
-splits or assembles one element at a time, least significant beat first.
-PLIO TLAST does not terminate the TAPA stream.
+the kernel XML gives the AXIS beat width. `frt-dpi` splits or assembles
+one element at a time, least significant beat first. Even on a one-beat
+PLIO, it sets outgoing TLAST on the last beat of each element and ignores
+incoming TLAST. PLIO TLAST does not terminate the TAPA stream.
 
 When tapa-lib opens a device, `frt_instance_bindings` visits the streams and
 plan once. The C++ instance copies the length-delimited names, optional
