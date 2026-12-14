@@ -123,26 +123,31 @@ fn rewrite_system_map(xml: &[u8], recorded_hz: u64) -> Result<Vec<u8>> {
         .map_err(|error| slash_error(format!("cannot parse vbin system_map.xml: {error}")))?;
 
     let mut reader = quick_xml::Reader::from_str(text);
-    reader.config_mut().trim_text(false);
     let mut writer = quick_xml::Writer::new(Vec::new());
+    let mut depth = 0_usize;
     let mut in_clock = false;
     loop {
         let event = reader.read_event()?;
-        match event {
+        match &event {
             Event::Eof => break,
-            Event::Start(ref start) if start.name().as_ref() == "ClockFrequency" => {
-                in_clock = true;
-                writer.write_event(event)?;
+            Event::Start(start) => {
+                depth += 1;
+                if depth == 2 {
+                    in_clock = start.local_name().as_ref() == "ClockFrequency";
+                }
             }
-            Event::Text(_) if in_clock => {
-                writer.write_event(Event::Text(BytesText::new(&recorded_hz.to_string())))?;
+            Event::End(_) => {
+                if depth == 2 && in_clock {
+                    writer.write_event(Event::Text(BytesText::new(&recorded_hz.to_string())))?;
+                    in_clock = false;
+                }
+                depth -= 1;
             }
-            Event::End(ref end) if end.name().as_ref() == "ClockFrequency" => {
-                in_clock = false;
-                writer.write_event(event)?;
-            }
-            _ => writer.write_event(event)?,
+            // Serde reads all character data in this field as one number.
+            Event::Text(_) | Event::CData(_) | Event::GeneralRef(_) if in_clock => continue,
+            _ => {}
         }
+        writer.write_event(event)?;
     }
     Ok(writer.into_inner())
 }
@@ -195,6 +200,19 @@ mod tests {
             }));
             assert!(names.contains(&PathBuf::from("report_utilization_vadd_hw.xml")));
         }
+    }
+
+    #[test]
+    fn rewrites_only_the_system_clock_as_one_value() {
+        let xml = br#"<SystemMap xmlns:s="urn:s"><Platform>Hardware</Platform>
+            <s:ClockFrequency>3<!--clock--><![CDATA[0]]>&#48;000000</s:ClockFrequency>
+            <Kernel><ClockFrequency>123</ClockFrequency></Kernel></SystemMap>"#;
+        let rewritten = rewrite_system_map(xml, 210_526_315).expect("rewrite XML");
+        let map: SystemMap = quick_xml::de::from_reader(rewritten.as_slice()).expect("read map");
+        assert_eq!(map.clock_hz, 210_526_315);
+        let text = String::from_utf8(rewritten).expect("UTF-8");
+        assert!(text.contains("<!--clock-->"));
+        assert!(text.contains("<Kernel><ClockFrequency>123</ClockFrequency></Kernel>"));
     }
 
     #[test]
