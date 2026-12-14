@@ -55,13 +55,13 @@ impl Width {
             return Some(1);
         };
         let endpoint = |expr: &Expression| {
-            if let Some(value) = expression_as_u32(expr) {
-                return Some(value);
-            }
             let (name, offset) = match expr.as_slice() {
-                [name] => (name, 0),
+                [name] => match name.parse() {
+                    Ok(value) => return Some(value),
+                    Err(_) => (name, 0),
+                },
                 [name, op, one] if op == "-" && one == "1" => (name, 1),
-                _ => return None,
+                _ => return expression_as_u32(expr),
             };
             let parameter = parameters.iter().find(|p| p.name == *name)?;
             expression_as_u32(&parameter.default)?.checked_sub(offset)

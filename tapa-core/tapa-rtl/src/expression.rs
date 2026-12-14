@@ -14,7 +14,10 @@ pub fn expression_source(expr: &Expression) -> String {
 /// Returns `None` for anything symbolic (`WIDTH-1`, parameters, ...).
 #[must_use]
 pub fn expression_as_u32(expr: &Expression) -> Option<u32> {
-    expression_source(expr).parse().ok()
+    match expr.as_slice() {
+        [word] => word.parse().ok(),
+        _ => expression_source(expr).parse().ok(),
+    }
 }
 
 /// Parse a width expression string like `"31:0"` or `"WIDTH-1:0"` into tokens.
@@ -30,32 +33,29 @@ pub fn tokenize_expression(input: &str) -> Expression {
             )
     };
     let mut tokens = Vec::new();
-    let mut chars = input.trim().chars().peekable();
-    while let Some(ch) = chars.next() {
-        if ch.is_ascii_whitespace() {
-            continue;
-        }
-        let mut token = String::from(ch);
-        match ch {
-            '\\' => token.extend(chars.by_ref().take_while(|c| !c.is_ascii_whitespace())),
+    let mut text = input.trim();
+    while let Some(first) = text.chars().next() {
+        let end = match first {
+            '\\' => text.find(|ch: char| ch.is_ascii_whitespace()),
             '"' => {
-                while let Some(next) = chars.next() {
-                    token.push(next);
-                    match next {
-                        '\\' => token.extend(chars.next()),
+                let mut chars = text[1..].chars();
+                while let Some(ch) = chars.next() {
+                    match ch {
+                        '\\' => {
+                            chars.next();
+                        }
                         '"' => break,
                         _ => {}
                     }
                 }
+                Some(text.len() - chars.as_str().len())
             }
-            _ if !separator(ch) => {
-                while let Some(next) = chars.next_if(|&c| !separator(c)) {
-                    token.push(next);
-                }
-            }
-            _ => {}
-        }
-        tokens.push(token);
+            ch if separator(ch) => Some(1),
+            _ => text.find(separator),
+        };
+        let (word, rest) = text.split_at(end.unwrap_or(text.len()));
+        tokens.push(word.to_owned());
+        text = rest.trim_ascii_start();
     }
     tokens
 }
