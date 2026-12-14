@@ -197,7 +197,7 @@ diff --git a/clang/lib/Sema/SemaDeclAttr.cpp b/clang/lib/Sema/SemaDeclAttr.cpp
 index 1b272b541..3a0899f9e 100644
 --- a/clang/lib/Sema/SemaDeclAttr.cpp
 +++ b/clang/lib/Sema/SemaDeclAttr.cpp
-@@ -165,6 +165,213 @@ bool Sema::checkStringLiteralArgumentAttr(const ParsedAttr &AL, unsigned ArgNum,
+@@ -165,6 +165,214 @@ bool Sema::checkStringLiteralArgumentAttr(const ParsedAttr &AL, unsigned ArgNum,
    return checkStringLiteralArgumentAttr(AL, ArgExpr, Str, ArgLocation);
  }
  
@@ -272,13 +272,13 @@ index 1b272b541..3a0899f9e 100644
 +        << AL << AANT_ArgumentIntegerConstant;
 +    return false;
 +  }
-+  const int64_t value = result.Val.getInt().getSExtValue();
-+  if (value < -1 || value > 0x7fffffff) {
++  const llvm::APInt &value = result.Val.getInt();
++  if (value.slt(-1) || value.sgt(0x7fffffff)) {
 +    S.Diag(AL.getLoc(), diag::err_attribute_argument_out_of_range)
 +        << AL << -1 << 0x7fffffff;
 +    return false;
 +  }
-+  out = static_cast<uint32_t>(value);
++  out = static_cast<uint32_t>(value.getSExtValue());
 +  return true;
 +}
 +
@@ -301,8 +301,9 @@ index 1b272b541..3a0899f9e 100644
 +  // accepts the result silently — a factor/dim slip only ever surfaces as a
 +  // wrong-pragma audit. Reject it at parse time.
 +  if (type == TapaPartitionAttr::Complete && factor != 0xFFFFFFFF) {
-+    S.Diag(type_loc, diag::err_attribute_argument_type)
-+        << AL << "complete partitioning takes no factor";
++    S.Diag(type_loc,
++           S.getDiagnostics().getCustomDiagID(
++               DiagnosticsEngine::Error, "complete partitioning takes no factor"));
 +    return;
 +  }
 +  D->addAttr(::new (S.Context) TapaPartitionAttr(S.Context, AL, type, factor, dim));
@@ -411,7 +412,7 @@ index 1b272b541..3a0899f9e 100644
  /// Check if the passed-in expression is of type int or bool.
  static bool isIntOrBool(Expr *Exp) {
    QualType QT = Exp->getType();
-@@ -8502,6 +8709,47 @@ ProcessDeclAttribute(Sema &S, Scope *scope, Decl *D, const ParsedAttr &AL,
+@@ -8502,6 +8710,47 @@ ProcessDeclAttribute(Sema &S, Scope *scope, Decl *D, const ParsedAttr &AL,
            << AL << AL.isRegularKeywordAttribute() << D->getLocation();
      handleSimpleAttribute<PointerFieldProtectionAttr>(S, D, AL);
      break;
@@ -459,7 +460,7 @@ index 1b272b541..3a0899f9e 100644
    }
  }
  
-@@ -8712,6 +8960,15 @@ void Sema::checkUnusedDeclAttributes(Declarator &D) {
+@@ -8712,6 +8961,15 @@ void Sema::checkUnusedDeclAttributes(Declarator &D) {
  }
  
  void Sema::DiagnoseUnknownAttribute(const ParsedAttr &AL) {

@@ -696,7 +696,7 @@ These C++ attributes are recognised by TAPA and lowered to vendor pragmas during
 
 | Attribute | Lowers to | Description |
 |-----------|-----------|-------------|
-| `[[tapa::partition(type, factor, dim)]]` | `array_partition` | Partition an array: `type` is `"cyclic"`, `"block"` or `"complete"`. `factor` and `dim` are positional and optional — pass `-1` to omit one you are skipping, e.g. `[[tapa::partition("complete", -1, 2)]]` partitions dimension 2 with no factor. A factor with `"complete"` is rejected at parse time: it is meaningless, and the vendor would silently partition the wrong dimension. |
+| `[[tapa::partition(type, factor, dim)]]` | `array_partition` | Partition an array using `"cyclic"`, `"block"` or `"complete"`. The optional `factor` and `dim` arguments are positional. With `"complete"`, tapacc rejects any explicit factor, including zero. To specify just the dimension, skip the factor with `-1`, as in `[[tapa::partition("complete", -1, 2)]]`. |
 | `[[tapa::storage(type, impl, latency)]]` | `bind_storage` | Choose the memory the array binds to, e.g. `[[tapa::storage("RAM_2P", "URAM")]]`. |
 | `[[tapa::aggregate]]` | `aggregate` | Pack a struct into a single wide word. |
 | `[[tapa::bind_op(op, impl, latency)]]` | `bind_op` | Bind an operation to a specific implementation, e.g. `("mul", "dsp")`. |

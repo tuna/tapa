@@ -532,21 +532,23 @@ TEST(Rewrite, DeclAttrsAndInlineRuleLowerToPragmas) {
   EXPECT_TRUE(Contains(code, "inline T Twice"));
 }
 
-TEST(Rewrite, OutOfRangePositionalIntIsRejected) {
-  // -1 is the "omitted" sentinel for the positional factor/dim pair; any
-  // other negative must be rejected, not zero-extended into the uint32 and
-  // emitted verbatim (`factor = -7`).
-  const TreePipelineRun run = test_support::RunTreePipeline(
-      {VirtualTu{"/proj/src/oor.cpp", R"cpp(
-                   void Task(tapa::ostream<float>& out) {
-                     [[tapa::partition("cyclic", -7)]] float a[32];
-                     out.write(a[0]);
-                   }
-                   void Top(tapa::ostream<float>& out) { tapa::task().invoke(Task, out); }
-                 )cpp"}},
-      "Top", TempRoot("rewrite", "oor"), {"-std=c++17"});
-  EXPECT_FALSE(run.ok);
-  EXPECT_FALSE(run.diags.empty()) << "a factor below -1 must be diagnosed";
+TEST(Rewrite, InvalidPartitionFactorsAreDiagnosed) {
+  const auto reject = [](const std::string& args, const char* diagnostic) {
+    const std::string code =
+        "void Top() { [[tapa::partition(" + args + ")]] int values[16]; }";
+    const auto run = test_support::RunTreePipeline(
+        {VirtualTu{"/proj/src/partition.cpp", code}}, "Top",
+        TempRoot("rewrite", "partition"), {"-std=c++17"});
+    EXPECT_FALSE(run.ok) << args;
+    ASSERT_FALSE(run.diags.empty()) << args;
+    EXPECT_TRUE(Contains(run.diags.front(), diagnostic)) << run.diags.front();
+  };
+  constexpr char kRange[] =
+      "requires integer constant between -1 and 2147483647";
+  reject(R"("cyclic", -7)", kRange);
+  reject(R"("cyclic", static_cast<__int128>(1) << 100)", kRange);
+  // Only -1 skips the factor. Zero selects all dimensions in the next slot.
+  reject(R"("complete", 0, 0)", "complete partitioning takes no factor");
 }
 
 // A declaration has no body to lower a function-level pipeline into;
