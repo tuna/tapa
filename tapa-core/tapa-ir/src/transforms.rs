@@ -310,35 +310,37 @@ pub(crate) fn append_scope(path: &mut String, local: &str) {
     path.push_str(local);
 }
 
-/// Replace every instance of each upper task in `inline` with that task's
-/// children, invoked by the instance's parent under the instance's
-/// bindings, until no task in the set is invoked. A FIFO the inlined
+/// Expand each live upper task selected by `inline`, invoking its children
+/// under the parent's bindings until no selected task remains. A FIFO the inlined
 /// instance declares becomes `<instance>_<fifo>` in the parent, and an
 /// inlined child is named `<instance>_<child instance>` ([`scoped_name`]).
 /// A detached instance's children are detached; a sequential invoke on
 /// either level is an error. Tasks no longer reachable are dropped. The top
 /// and any PL movers its AI Engine kernels require stay.
-pub(crate) fn inline_uppers(
+pub(crate) fn inline_uppers<T>(
     graph: &TaskGraph,
-    live: &BTreeMap<&str, &Task>,
-    inline: &BTreeSet<&str>,
+    live: &BTreeMap<&str, T>,
+    inline: impl Fn(&T) -> bool,
 ) -> Result<TaskGraph, TransformError> {
     // An earlier caller inlines the original definition. A later
     // caller sees its already expanded children. Preserve that ordering
     // without expanding owners only ever used in their original form.
-    let selected = |name: &String| inline.get(name.as_str()).copied();
+    let selected = |name: &String| {
+        let (&key, value) = live.get_key_value(name.as_str())?;
+        inline(value).then_some(key)
+    };
     let mut last_caller = BTreeMap::new();
-    for (&parent, task) in live {
-        for child in task.children().filter_map(selected) {
+    for &parent in live.keys() {
+        for child in graph.tasks[parent].children().filter_map(selected) {
             last_caller.insert(child, parent);
         }
     }
     let mut tasks = BTreeMap::new();
-    for (&name, &definition) in live {
+    for &name in live.keys() {
         if last_caller.get(name).is_some_and(|&last| last < name) {
             continue;
         }
-        let mut owner = definition.clone();
+        let mut owner = graph.tasks[name].clone();
         owner.tasks.retain(|_, calls| !calls.is_empty());
         // Always expand the first eligible child, including newly lifted
         // children, without rescanning retained siblings.
@@ -357,7 +359,7 @@ pub(crate) fn inline_uppers(
         }
         tasks.insert(name.to_owned(), owner);
     }
-    tasks.retain(|name, _| !inline.contains(name.as_str()));
+    tasks.retain(|name, _| selected(name).is_none());
     Ok(with_tasks(graph, tasks))
 }
 

@@ -106,7 +106,7 @@ fn empty_upper_bodies_do_not_expand_into_billions_of_calls() {
     // H0's invoke<tapa::join, 0> creates no instances. Other still runs.
     let mut g = doubled_hierarchy("aie", &json!({"level": "upper", "synth": "aie"}));
     g.validate().unwrap();
-    assert!(expansion(&g).unwrap().empty.contains("H32"));
+    assert!(expansion(&g).unwrap().live["H32"].kind == ScopeKind::Empty);
     let mut derive = |step| {
         let calls = &mut g.tasks.get_mut("H32").unwrap().tasks;
         calls.get_mut("H31").unwrap()[0].step = step;
@@ -914,8 +914,11 @@ fn retained_aie_scopes_bound_kernel_and_host_vectors_separately() {
         g.tasks.insert(name, upper);
     }
     g.validate().expect("valid repeated calls");
-    let plan = expansion(&g).expect("no endpoint overflows");
-    assert_eq!((plan.kernels, plan.host_entries), (usize::MAX, usize::MAX));
+    let plan = &expansion(&g).expect("no endpoint overflows").live["Top"];
+    assert_eq!(
+        (plan.kernels.0, plan.host_entries.0),
+        (usize::MAX, usize::MAX)
+    );
     let err = AiePartition::derive(&g, TopFrames::Gmio).expect_err("kernel vector");
     assert!(err.0.contains("too many AI Engine kernels"), "{err}");
     let err = partition.host_tasks(&g).expect_err("host vector");
