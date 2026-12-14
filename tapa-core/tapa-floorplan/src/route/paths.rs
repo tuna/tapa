@@ -12,11 +12,6 @@ use std::collections::BTreeSet;
 
 pub use tapa_ir::floorplan::Slot as Cell;
 
-/// Manhattan distance in hops between two cells.
-fn manhattan(a: Cell, b: Cell) -> usize {
-    usize::try_from(a.0.abs_diff(b.0) + a.1.abs_diff(b.1)).expect("distance fits usize")
-}
-
 /// Enumerate every simple grid path from `src` to `dst`.
 ///
 /// `grid_cols` and `grid_rows` are the grid dimensions, and `max_detour` is
@@ -38,60 +33,43 @@ pub fn enumerate_paths(
         return Vec::new();
     }
 
-    let hop_budget = manhattan(src, dst) + max_detour;
+    // A step away from the destination adds exactly two hops: that step
+    // and one to undo it. Count these steps directly so even an unlimited
+    // detour allowance cannot overflow when added to the shortest path.
+    let mut pending = vec![(src, 0, max_detour / 2)];
     let mut paths = Vec::new();
-    let mut visited = BTreeSet::from([src]);
-    let mut path = vec![src];
-    visit(
-        dst,
-        hop_budget,
-        &in_bounds,
-        &mut path,
-        &mut visited,
-        &mut paths,
-    );
-    // Shortest first; the lexicographic cell order breaks length ties, so the
-    // candidate index the routing refinement minimizes is fully stable.
-    paths.sort_by(|a, b| a.len().cmp(&b.len()).then_with(|| a.cmp(b)));
-    paths
-}
-
-/// Depth-first enumeration of simple paths to `dst` within `hop_budget` hops.
-fn visit(
-    dst: Cell,
-    hop_budget: usize,
-    in_bounds: &impl Fn(&Cell) -> bool,
-    path: &mut Vec<Cell>,
-    visited: &mut BTreeSet<Cell>,
-    paths: &mut Vec<Vec<Cell>>,
-) {
-    let current = *path.last().expect("a path always has a head");
-    if current == dst {
-        paths.push(path.clone());
-        return;
-    }
-    // Prune: the remaining hops cannot reach the destination in budget even
-    // on a Manhattan-optimal continuation.
-    let hops_used = path.len() - 1;
-    if hops_used + manhattan(current, dst) > hop_budget {
-        return;
-    }
-    let (x, y) = current;
-    for next in [
-        (x + 1, y),
-        (x, y + 1),
-        (x.wrapping_sub(1), y),
-        (x, y.wrapping_sub(1)),
-    ] {
-        if !in_bounds(&next) || visited.contains(&next) {
+    let mut path = Vec::new();
+    let mut visited = BTreeSet::new();
+    while let Some((cell, depth, detours)) = pending.pop() {
+        // Depth-first order keeps the pending cell's ancestors on the path.
+        for old in path.drain(depth..) {
+            visited.remove(&old);
+        }
+        path.push(cell);
+        visited.insert(cell);
+        if cell == dst {
+            paths.push(path.clone());
             continue;
         }
-        path.push(next);
-        visited.insert(next);
-        visit(dst, hop_budget, in_bounds, path, visited, paths);
-        visited.remove(&next);
-        path.pop();
+        let (x, y) = cell;
+        for (next, away) in [
+            ((x + 1, y), x >= dst.0),
+            ((x, y + 1), y >= dst.1),
+            ((x.wrapping_sub(1), y), x <= dst.0),
+            ((x, y.wrapping_sub(1)), y <= dst.1),
+        ] {
+            let Some(left) = detours.checked_sub(usize::from(away)) else {
+                continue;
+            };
+            if in_bounds(&next) && !visited.contains(&next) {
+                pending.push((next, path.len(), left));
+            }
+        }
     }
+    // Shortest first; the lexicographic cell order breaks length ties, so the
+    // candidate index the routing refinement minimizes is fully stable.
+    paths.sort_unstable_by(|a, b| a.len().cmp(&b.len()).then_with(|| a.cmp(b)));
+    paths
 }
 
 #[cfg(test)]
@@ -160,11 +138,15 @@ mod tests {
         assert_eq!(enumerate_paths((1, 1), (3, 3), 4, 4, 2).len(), 20);
         assert_eq!(enumerate_paths((1, 1), (3, 3), 4, 5, 2).len(), 25);
         assert_eq!(enumerate_paths((1, 1), (3, 3), 5, 5, 2).len(), 30);
+        // A simple path on nine cells can use at most eight hops.
+        let all = enumerate_paths((0, 0), (2, 2), 3, 3, usize::MAX);
+        assert_eq!(all.len(), 12);
+        assert_eq!(all, enumerate_paths((0, 0), (2, 2), 3, 3, 4));
     }
 
     #[test]
     fn all_candidates_are_simple_adjacent_paths_within_budget() {
-        let budget = manhattan((1, 3), (3, 0)) + 2 + 1; // hops + detour -> cells
+        let budget = 5 + 2 + 1; // Manhattan hops + detour + starting cell
         for path in enumerate_paths((1, 3), (3, 0), 5, 5, 2) {
             assert_eq!(path.first(), Some(&(1, 3)), "source is preserved");
             assert_eq!(path.last(), Some(&(3, 0)), "destination is preserved");
