@@ -106,6 +106,8 @@ impl MmapPins {
         port: &str,
         category: ArgCategory,
     ) -> Self {
+        let logical = port;
+        let port = child.map_or(port, |child| child.pins.memory(port));
         let fallback = match tapa_protocol::direct_offset_port(port, |pin| {
             child.is_some_and(|child| child.bus_pin(pin).is_some())
         }) {
@@ -119,7 +121,14 @@ impl MmapPins {
                 return Self::Direct(offset);
             }
         }
-        let alias = || child.and_then(|child| child.pins.renamed_input(port));
+        let alias = || {
+            child.and_then(|child| {
+                child
+                    .pins
+                    .memory_offset(logical)
+                    .or_else(|| child.pins.renamed_input(port))
+            })
+        };
         if category == ArgCategory::Mmap {
             return Self::Direct(alias().map_or(fallback, str::to_owned));
         }

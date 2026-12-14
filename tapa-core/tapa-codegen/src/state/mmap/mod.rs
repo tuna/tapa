@@ -354,7 +354,7 @@ impl crate::state::Interfaces<'_> {
         let Some(pins) = self.get(child_task_name) else {
             return Ok((nested_id_width, threads, bus_width));
         };
-        let prefix = crate::m_axi::wire_prefix(child_port_name);
+        let prefix = crate::m_axi::wire_prefix(pins.pins.memory(child_port_name));
         let module = pins.module;
         // Routing uses the widest declared or aggregated ID. The direct
         // floorplan catalog additionally requires agreement.

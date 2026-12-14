@@ -2631,6 +2631,53 @@ fn scalar_pins_cannot_select_or_drive_a_memory_interface() {
     }
 }
 
+/// In Vitis HLS 2025.2 each memory claims a master and then an address.
+/// The last scalar's simple _r alias belongs to that address.
+#[test]
+fn direct_memory_and_scalar_aliases_follow_signature_order() {
+    use serde_json::json;
+    let scalar = |name| json!({"cat":"scalar", "name":name, "type":"int", "width":32});
+    let child = task("reader", "lower", |t| {
+        t["ports"] = json!([
+            scalar("mem"),
+            scalar("mem_r"),
+            mmap_port("MEM"),
+            scalar("MEM_r_r")
+        ]);
+    });
+    let top = task("top", "upper", |t| {
+        let n = json!({"cat":"scalar", "arg":{"width":32,"value":7}});
+        t["ports"] = json!([mmap_port("data")]);
+        t["tasks"] = json!({"reader":[{"args":{
+            "mem":n, "mem_r":n, "MEM":mmap_arg("data"), "MEM_r_r":n
+        }}]});
+    });
+    let rtl = compact_m_axi_child_module_src(32)
+        .replace("m_axi_data", "m_axi_MEM_r_r")
+        .replace(
+            "data_offset",
+            "MEM_r_r_r, input wire [31:0] mem, mem_r, MEM_r_r_r_r",
+        );
+    let mut state = prepare(
+        design("top", "xilinx-hls", [top, child]),
+        &["top"],
+        &[("reader", &rtl)],
+    );
+    let bus = state.direct_mmap_interfaces("top").unwrap();
+    assert_eq!(bus[0].id_width, 3);
+    let manifest = generate_manifest(&mut state);
+    let top = rtl_file(&manifest, "top.v");
+    check(
+        top,
+        &[
+            ".m_axi_MEM_r_r_ARID(m_axi_data_ARID)",
+            ".MEM_r_r_r(reader_0__MEM_offset)",
+            ".MEM_r_r_r_r(reader_0__MEM_r_r)",
+        ],
+        &[],
+    );
+}
+
 #[test]
 fn direct_async_mmap_has_one_bus_driver_even_with_a_residual_fifo_pin() {
     let mut state = async_mmap_state(false, "mem");

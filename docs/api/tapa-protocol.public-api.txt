@@ -200,10 +200,13 @@ impl<'a> tapa_protocol::HlsPins<'a>
 pub fn tapa_protocol::HlsPins<'a>::fifo<'b>(&self, &'b str) -> &'b str where 'a: 'b
 pub fn tapa_protocol::HlsPins<'a>::is_scalar(&self, &str) -> bool
 pub fn tapa_protocol::HlsPins<'a>::logical_fifo<'b>(&'b self, &'b str) -> &'b str
+pub fn tapa_protocol::HlsPins<'a>::memory<'b>(&self, &'b str) -> &'b str where 'a: 'b
+pub fn tapa_protocol::HlsPins<'a>::memory_offset(&self, &str) -> core::option::Option<&'a str>
 pub fn tapa_protocol::HlsPins<'a>::new(impl core::iter::traits::iterator::Iterator<Item = &'a str> + core::clone::Clone, impl core::iter::traits::iterator::Iterator<Item = (&'a str, core::option::Option<tapa_protocol::PortDir>)> + core::clone::Clone, impl core::ops::function::Fn(&str, core::option::Option<&str>, bool) -> core::option::Option<usize>) -> Self
 pub fn tapa_protocol::HlsPins<'a>::peek<'b>(&'b self, &'b str) -> core::option::Option<&'b str>
 pub fn tapa_protocol::HlsPins<'a>::renamed_input(&self, &str) -> core::option::Option<&'a str>
 pub fn tapa_protocol::HlsPins<'a>::scalar(&self, &str) -> core::option::Option<&'a str>
+pub fn tapa_protocol::HlsPins<'a>::with_memories(impl core::iter::traits::iterator::Iterator<Item = (&'a str, bool)> + core::clone::Clone, impl core::iter::traits::iterator::Iterator<Item = (&'a str, core::option::Option<tapa_protocol::PortDir>)> + core::clone::Clone, impl core::ops::function::Fn(&str, core::option::Option<&str>, bool) -> core::option::Option<usize>) -> Self
 impl<'a> core::default::Default for tapa_protocol::HlsPins<'a>
 pub fn tapa_protocol::HlsPins<'a>::default() -> tapa_protocol::HlsPins<'a>
 impl<'a> core::marker::Freeze for tapa_protocol::HlsPins<'a>

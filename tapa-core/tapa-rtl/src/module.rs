@@ -96,11 +96,14 @@ impl VerilogModule {
 
     /// Claim scalar and FIFO aliases in source declaration order.
     pub fn hls_pins<'a>(&'a self, task: Option<&'a tapa_ir::Task>) -> tapa_protocol::HlsPins<'a> {
-        let scalars = task
+        let leaf = task.is_some_and(|t| t.level == tapa_ir::TaskLevel::Lower);
+        let parameters = task
             .into_iter()
             .flat_map(|task| &task.ports)
-            .filter(|port| port.cat.is_scalar())
-            .map(|port| port.name.as_str());
+            .filter_map(|port| {
+                let memory = leaf && port.cat == tapa_ir::ArgCategory::Mmap;
+                (memory || port.cat.is_scalar()).then_some((port.name.as_str(), memory))
+            });
         let ports = self.ports.iter().map(|pin| {
             let dir = match pin.direction {
                 Direction::Input => Some(PortDir::Input),
@@ -117,11 +120,15 @@ impl VerilogModule {
             .flat_map(|_| &self.signals)
             .filter(|signal| signal.kind == crate::signal::SignalKind::Wire)
             .map(|signal| (signal.name.as_str(), Some(PortDir::Input)));
-        tapa_protocol::HlsPins::new(scalars, ports.chain(wires), |name, index, writes| {
-            let task = task?;
-            let owner = stream_declaration(task, name, index, writes)?;
-            task.ports.iter().position(|port| std::ptr::eq(port, owner))
-        })
+        tapa_protocol::HlsPins::with_memories(
+            parameters,
+            ports.chain(wires),
+            |name, index, writes| {
+                let task = task?;
+                let owner = stream_declaration(task, name, index, writes)?;
+                task.ports.iter().position(|port| std::ptr::eq(port, owner))
+            },
+        )
     }
 
     /// Find a port by exact name.

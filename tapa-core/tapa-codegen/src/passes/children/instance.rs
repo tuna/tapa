@@ -243,15 +243,17 @@ impl ChildMmap<'_> {
         category: ArgCategory,
         reset: &Expr,
     ) -> Result<(), tapa_rtl::BuilderError> {
-        let child_port = &self.interface;
-        let offset_sig = child.sig.offset(child_port);
+        let offset_sig = child.sig.offset(&self.interface);
+        let child_port = child
+            .ports
+            .map_or(self.interface.as_str(), |p| p.pins.memory(&self.interface));
         let signal = |port: &AxiPort| {
             PortArg::new(
                 format!("m_axi_{child_port}{}", port.suffix),
                 m_axi::slave_signal(&self.prefix, port, self.shared_ids),
             )
         };
-        match MmapPins::resolve(child.ports, child_port, category) {
+        match MmapPins::resolve(child.ports, &self.interface, category) {
             MmapPins::Direct(offset) => {
                 port_args.push(PortArg::signal(offset, offset_sig));
                 port_args.extend(m_axi_compact_ports().map(signal));

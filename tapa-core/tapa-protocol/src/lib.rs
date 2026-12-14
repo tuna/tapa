@@ -447,32 +447,13 @@ fn prefixed<'a, T>(pins: &'a [T], prefix: &str, name: impl Fn(&T) -> &str) -> &'
     &tail[..tail.partition_point(|pin| name(pin).starts_with(prefix))]
 }
 
-// HLS allocates case-insensitive names in source order before numbering
-// aliases that collide with later declarations. Only a missing input
-// without a simple _r alias needs this reconstruction.
-fn case_aliases<'a>(names: impl Iterator<Item = &'a str>) -> BTreeMap<&'a str, String> {
-    let mut taken = BTreeSet::new();
-    let mut aliases = BTreeMap::new();
-    for name in names {
-        let mut key = name.to_ascii_lowercase();
-        while taken.contains(&key) {
-            key.push_str("_r");
-        }
-        let suffix = &key[name.len()..];
-        if suffix.len() > "_r".len() {
-            aliases.insert(name, format!("{name}{suffix}"));
-        }
-        taken.insert(key);
-    }
-    aliases
-}
-
-/// Resolve scalar and FIFO aliases together, borrowing only the claimed pins.
+/// Resolve HLS parameter aliases together, borrowing the declared pins.
 #[derive(Default)]
 pub struct HlsPins<'a> {
     scalars: BTreeMap<&'a str, Option<&'a str>>,
     fifos: BTreeMap<&'a str, (&'a str, Option<&'a str>)>,
     renamed: Vec<&'a str>,
+    memories: BTreeMap<&'a str, (&'a str, Option<&'a str>)>,
 }
 
 impl<'a> HlsPins<'a> {
@@ -485,10 +466,26 @@ impl<'a> HlsPins<'a> {
         ports: impl Iterator<Item = (&'a str, Option<PortDir>)> + Clone,
         fifo_order: impl Fn(&str, Option<&str>, bool) -> Option<usize>,
     ) -> Self {
-        let mut pins = Self {
-            scalars: names.clone().map(|name| (name, None)).collect(),
-            ..Self::default()
-        };
+        Self::with_memories(names.map(|name| (name, false)), ports, fifo_order)
+    }
+
+    /// Resolve scalars and direct memory buses in declaration order.
+    ///
+    /// Each parameter is `(name, is_memory)`. Preserve exact bus spellings
+    /// and use an alias only if the RTL declares the corresponding master.
+    pub fn with_memories(
+        parameters: impl Iterator<Item = (&'a str, bool)> + Clone,
+        ports: impl Iterator<Item = (&'a str, Option<PortDir>)> + Clone,
+        fifo_order: impl Fn(&str, Option<&str>, bool) -> Option<usize>,
+    ) -> Self {
+        let mut pins = Self::default();
+        for (name, memory) in parameters.clone() {
+            if memory {
+                pins.memories.insert(name, (name, None));
+            } else {
+                pins.scalars.insert(name, None);
+            }
+        }
         // Most headers have no collisions. Only index the full header
         // when one arises. Stable ties preserve the first pin's direction.
         let all = ports.clone();
@@ -529,8 +526,9 @@ impl<'a> HlsPins<'a> {
                 None => (stem, None),
             })
         };
+        let mut buses = BTreeSet::new();
         for (name, dir) in ports {
-            pins.record(name, dir, collision(name));
+            pins.record(name, dir, collision(name), &mut buses);
         }
         pins.renamed.sort_unstable();
         let is_fifo = |base: &str, writes| {
@@ -539,9 +537,11 @@ impl<'a> HlsPins<'a> {
             })
             .is_some()
         };
-        let declarations = names.clone();
-        let repeated = LazyCell::new(|| case_aliases(names));
-        for name in declarations {
+        let repeated = pins.bind_buses(parameters.clone(), &buses);
+        for (name, memory) in parameters {
+            if memory {
+                continue;
+            }
             let alias = if pins.scalars[name].is_some() {
                 if ![false, true].into_iter().any(|writes| {
                     let group = stream_ports(writes);
@@ -554,11 +554,10 @@ impl<'a> HlsPins<'a> {
                 }
                 pins.renamed_scalar(name)
             } else {
-                pins.renamed_input(name).or_else(|| {
-                    repeated
-                        .get(name)
-                        .and_then(|alias| pins.unclaimed_alias(alias))
-                })
+                repeated
+                    .get(name)
+                    .and_then(|alias| pins.unclaimed_alias(alias))
+                    .or_else(|| pins.renamed_input(name))
             };
             let Some(alias) = alias else { continue };
             pins.scalars.insert(name, Some(alias));
@@ -581,12 +580,68 @@ impl<'a> HlsPins<'a> {
         pins
     }
 
+    // HLS claims names case-insensitively in source order. Direct
+    // memories claim a bus followed by an address, each of which can
+    // collide with an earlier declaration independently.
+    fn bind_buses(
+        &mut self,
+        parameters: impl Iterator<Item = (&'a str, bool)>,
+        buses: &BTreeSet<&'a str>,
+    ) -> BTreeMap<&'a str, String> {
+        let mut repeated = BTreeMap::new();
+        if self.memories.is_empty() && self.scalars.values().all(Option::is_some) {
+            return repeated;
+        }
+        let mut taken = BTreeSet::new();
+        let mut claim = |name: &str| {
+            let mut key = name.to_ascii_lowercase();
+            while taken.contains(&key) {
+                key.push_str("_r");
+            }
+            let alias = format!("{name}{}", &key[name.len()..]);
+            taken.insert(key);
+            alias
+        };
+        for (name, memory) in parameters {
+            let alias = claim(name);
+            if !memory {
+                if alias.len() > name.len() + "_r".len() {
+                    repeated.insert(name, alias);
+                }
+                continue;
+            }
+            let mut address = claim(name);
+            let bus = buses
+                .get(alias.as_str())
+                .or_else(|| buses.get(name))
+                .copied();
+            let bus = bus.or_else(|| {
+                // A reserved HDL identifier shifts the entire pair.
+                let bus = *buses.get(address.as_str())?;
+                address = claim(name);
+                Some(bus)
+            });
+            if let Some(bus) = bus {
+                let offset = self.unclaimed_alias(&address);
+                self.memories.insert(name, (bus, offset));
+            }
+        }
+        repeated
+    }
+
     fn record(
         &mut self,
         name: &'a str,
         dir: Option<PortDir>,
         fifo: Option<(&'a str, Option<&'a str>)>,
+        buses: &mut BTreeSet<&'a str>,
     ) {
+        if !self.memories.is_empty() && !self.scalars.contains_key(name) {
+            buses.extend(
+                name.strip_prefix(M_AXI_PREFIX)
+                    .and_then(|s| s.strip_suffix("_ARADDR")),
+            );
+        }
         let stem = name.trim_end_matches(|c: char| c.is_ascii_digit());
         if dir == Some(PortDir::Input) && stem.ends_with("_r") {
             self.renamed.push(name);
@@ -625,7 +680,7 @@ impl<'a> HlsPins<'a> {
     }
 
     fn unclaimed_alias(&self, alias: &str) -> Option<&'a str> {
-        if !self.scalars.contains_key(alias) {
+        if !self.scalars.contains_key(alias) && !self.memories.contains_key(alias) {
             return self.renamed_pin(alias);
         }
         let inputs = prefixed(&self.renamed, alias, |name| name).iter().copied();
@@ -641,6 +696,20 @@ impl<'a> HlsPins<'a> {
 
     pub fn is_scalar(&self, pin: &str) -> bool {
         self.scalar(pin) == Some(pin)
+    }
+
+    /// Physical AXI master corresponding to a logical direct memory.
+    #[must_use]
+    pub fn memory<'b>(&self, name: &'b str) -> &'b str
+    where
+        'a: 'b,
+    {
+        self.memories.get(name).map_or(name, |&(bus, _)| bus)
+    }
+
+    /// Declared direct address associated with the logical memory.
+    pub fn memory_offset(&self, name: &str) -> Option<&'a str> {
+        self.memories.get(name)?.1
     }
 
     /// All data and handshake pins of a FIFO share its selected name.

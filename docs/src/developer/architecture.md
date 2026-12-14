@@ -109,19 +109,21 @@ view. Editing a local copy of each upper task keeps wiring
 independent of emission order and repeated generation. Both HLS cosimulation
 testbenches use the same pin resolver. A scalar keeps its declared pin
 when its name merely resembles a memory offset or FIFO signal. HLS may
-disambiguate a memory offset with `_r` and a numeric suffix. HLS also
-distinguishes scalar names that differ only in case by appending `_r`,
-repeating or numbering the suffix as needed. The top's AXI-Lite slave
+disambiguate a memory offset with `_r` and a numeric suffix. HLS allocates
+names case-insensitively in signature order, repeating or numbering
+`_r` as needed. A leaf's direct memory claims two names in turn, one
+for its AXI master and one for its address. Both can collide with
+scalars or other memories. Floorplanning and wiring use the declared
+master while the graph keeps the logical port. The top's AXI-Lite slave
 and each child can assign different aliases to the same argument. Resolve
 each against its own RTL declarations before connecting the task. The
 slave allocates names across scalars, addresses and ring counters in
 signature order. A kernel-written counter tied to a constant in the HLS
 shell retains its physical name on the corresponding `_ap_vld` signal.
-When a pin
-belongs to a complete declared FIFO, HLS can append `_r` to the scalar name,
-repeating it for reserved spellings. A collision with the FIFO base can
-number the entire interface. Only a unique group with the expected data and
-handshake directions can replace the original FIFO. Host queues retain
+When a pin belongs to a complete declared FIFO, HLS can append `_r` to
+the scalar name, repeating it for reserved spellings. A collision with
+the FIFO base can number the entire interface. Only a unique group
+with the expected data and handshake directions can replace the original FIFO. Host queues retain
 their logical argument names. For a custom RTL top, cosimulation uses the
 same pin names as the generated template. For example, a two-channel array
 binds `q_0` to `q_0_s_dout`, while a one-channel array binds it to `q_s_dout`.

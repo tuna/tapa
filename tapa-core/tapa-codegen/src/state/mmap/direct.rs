@@ -86,9 +86,10 @@ impl crate::state::Interfaces<'_> {
         let data_width = connection.bus_width;
         let child_port = tapa_ir::port::sanitize_array_name(&slave.port);
         let pins = MmapPins::resolve(Some(ports), &child_port, slave.category);
+        let child_port = ports.pins.memory(&child_port);
         let (id_width, enabled, bridge_instance) = match pins {
             MmapPins::Direct(_) | MmapPins::Partial(_) => (
-                validate_compact_m_axi_ports(ports, interface, &slave.port, data_width)?,
+                validate_compact_m_axi_ports(ports, interface, child_port, data_width)?,
                 EnabledAxiDirections {
                     read: true,
                     write: true,
@@ -96,7 +97,7 @@ impl crate::state::Interfaces<'_> {
                 None,
             ),
             MmapPins::Fifo => {
-                let bridge = Bridge::from_fifo(ports, &child_port, data_width)
+                let bridge = Bridge::from_fifo(ports, child_port, data_width)
                     .ok_or_else(|| invalid(&format!(
                         "has async mmap child `{}.{}` with neither FIFO-style async ports nor a compact M-AXI interface",
                         slave.task, slave.port
