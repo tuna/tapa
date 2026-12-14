@@ -62,11 +62,32 @@ pub fn link(runner: &dyn ToolRunner, job: &AieLinkJob) -> Result<LinkOutput> {
         fs_err::create_dir_all(parent)?;
     }
     let xsa = xsa(&output);
-    let packaged = work.join("packaged.xclbin");
-    for stale in [&output, &xsa, &packaged] {
-        if stale.exists() {
-            fs_err::remove_file(stale)?;
+    // Cleanup removes a directory entry, including a dangling symlink.
+    // Resolve its parent so symlinked directories and `..` compare equally.
+    let entry = |path: &Utf8Path| -> std::io::Result<_> {
+        Ok(fs_err::canonicalize(path.parent().unwrap_or(path))?
+            .join(path.file_name().unwrap_or_default()))
+    };
+    let mut occupied = std::collections::BTreeSet::new();
+    for input in [&libadf, &arguments] {
+        occupied.insert(entry(input)?);
+        occupied.insert(fs_err::canonicalize(input)?);
+    }
+    for artifact in [&output, &xsa] {
+        if !occupied.insert(entry(artifact)?) {
+            return Err(XilinxError::VitisLink(format!(
+                "AI Engine link output `{artifact}` overlaps another input or output"
+            )));
         }
+    }
+    let mut packaged = work.join("packaged.xclbin");
+    let staging;
+    if occupied.contains(&entry(&packaged)?) {
+        staging = tempfile::tempdir_in(&work)?;
+        packaged = crate::util::utf8(staging.path().join("packaged.xclbin"));
+    }
+    for stale in [&output, &xsa, &packaged] {
+        vitis::remove_stale_output(stale)?;
     }
     let vpp = |step| {
         vitis::vpp(&job.vpp, step, job.emulation)
@@ -85,23 +106,27 @@ pub fn link(runner: &dyn ToolRunner, job: &AieLinkJob) -> Result<LinkOutput> {
         .arg(ToolValue::path(work.join("package.tmp")))
         .arg("--output")
         .output_arg(ToolValue::path(&packaged))
-        .input_arg(ToolValue::path(xsa))
+        .input_arg(ToolValue::path(&xsa))
         .input_arg(ToolValue::path(libadf));
     let annotate = ToolInvocation::new("xclbinutil")
         .arg("--input")
-        .input_arg(ToolValue::path(packaged))
+        .input_arg(ToolValue::path(&packaged))
         .arg("--add-section")
         .input_arg(ToolValue::prefixed_path("USER_METADATA:RAW:", arguments))
         .arg("--output")
         .output_arg(ToolValue::path(&output))
         .arg("--force");
     let (mut stdout, mut stderr) = (String::new(), String::new());
-    for inv in [link, package, annotate] {
+    for (inv, product, label) in [
+        (link, &xsa, "linked XSA"),
+        (package, &packaged, "packaged xclbin"),
+        (annotate, &output, "xclbin"),
+    ] {
         let out = run_checked(runner, &inv.with_cwd_and_home(&work))?;
+        validate_input(product, label, XilinxError::VitisLink)?;
         stdout.push_str(&out.stdout);
         stderr.push_str(&out.stderr);
     }
-    validate_input(&output, "xclbin", XilinxError::VitisLink)?;
     Ok(LinkOutput {
         bitstream: output,
         requested_mhz: 0,
@@ -115,23 +140,28 @@ pub fn link(runner: &dyn ToolRunner, job: &AieLinkJob) -> Result<LinkOutput> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::MockToolRunner;
+    use crate::{MockToolRunner, ToolOutput};
 
-    #[test]
-    fn link_uses_absolute_paths_and_selects_vivado_options_by_target() {
-        let dir = tempfile::tempdir().expect("tempdir");
+    fn job(dir: &tempfile::TempDir) -> AieLinkJob {
         let root = crate::util::utf8(dir.path());
         fs_err::write(root.join("libadf.a"), "graph").expect("graph");
         fs_err::write(root.join("arguments.json"), "[]").expect("arguments");
-        let mut job = AieLinkJob::builder()
+        AieLinkJob::builder()
             .platform("xilinx_vck190_base_202520_1".into())
             .emulation(false)
             .vivado_threads(1)
             .libadf(root.join("libadf.a"))
             .arguments(root.join("arguments.json"))
             .work_dir(root.join("work"))
-            .output_xclbin("aie-link-test.xclbin".into())
-            .build();
+            .output_xclbin(root.join("kernel.xclbin"))
+            .build()
+    }
+
+    #[test]
+    fn link_uses_absolute_paths_and_selects_vivado_options_by_target() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut job = job(&dir);
+        job.output_xclbin = "aie-link-test.xclbin".into();
         for emulation in [false, true] {
             job.emulation = emulation;
             let runner = MockToolRunner::new();
@@ -152,5 +182,61 @@ mod tests {
                 emulation
             );
         }
+    }
+
+    fn tools(missing: Option<usize>) -> MockToolRunner {
+        let runner = MockToolRunner::new();
+        for (step, tool) in ["v++", "v++", "xclbinutil"].into_iter().enumerate() {
+            runner.push_ok(tool, ToolOutput::default());
+            if missing != Some(step) {
+                runner.attach_output(tool.as_bytes());
+            }
+        }
+        runner
+    }
+
+    #[test]
+    fn missing_products_stop_the_link_even_on_retries() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut job = job(&dir);
+        job.output_xclbin = job.work_dir.join("sub/../packaged.xclbin");
+        for missing in 0..3 {
+            link(&tools(None), &job).expect("the final path may use the scratch name");
+            let runner = tools(Some(missing));
+            link(&runner, &job).expect_err("every stage must produce its output");
+            assert_eq!(runner.calls().len(), missing + 1);
+            assert!(!job.output_xclbin.exists());
+        }
+    }
+
+    #[test]
+    fn scratch_names_and_conflicting_outputs_preserve_inputs() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut job = job(&dir);
+        job.work_dir = crate::util::utf8(dir.path());
+        job.arguments = job.work_dir.join("packaged.xclbin");
+        fs_err::write(&job.arguments, "metadata").unwrap();
+        link(&tools(None), &job).unwrap();
+        assert_eq!(fs_err::read_to_string(&job.arguments).unwrap(), "metadata");
+        job.output_xclbin = job.libadf.clone();
+        let runner = tools(None);
+        link(&runner, &job).expect_err("the output would remove the graph");
+        assert!(runner.calls().is_empty());
+        assert_eq!(fs_err::read_to_string(&job.libadf).unwrap(), "graph");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn stale_dangling_outputs_are_unlinked_before_the_tools_run() {
+        let dir = tempfile::tempdir().unwrap();
+        let job = job(&dir);
+        let unrelated = dir.path().join("unrelated");
+        std::os::unix::fs::symlink(&unrelated, &job.output_xclbin).unwrap();
+        link(&tools(None), &job).unwrap();
+        assert!(!unrelated.exists());
+        assert_eq!(
+            fs_err::read_to_string(job.output_xclbin).unwrap(),
+            "xclbinutil"
+        );
     }
 }

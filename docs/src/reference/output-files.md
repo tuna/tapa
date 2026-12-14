@@ -28,6 +28,9 @@ A design whose top runs on the AI Engine has no PL kernel, so `tapa pack`
 writes a `.zip` instead: `tapa.json`, the graph as `libadf.a`, and
 `arguments.json`, the top's stream arguments, which `tapa link` records in
 the xclbin for the runtime. Link writes `<name>.xsa` beside the `.xclbin`.
+It checks that each stage produced its file before running the next one.
+The intermediate `<work-dir>/link/packaged.xclbin` moves to a temporary
+directory when its name would overlap an input or the requested output.
 On a VCK5000 such a top gets a PL kernel TAPA builds for its rings, so pack
 writes an `.xo` and its sidecars as above.
 

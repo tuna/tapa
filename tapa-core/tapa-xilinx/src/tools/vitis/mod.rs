@@ -646,7 +646,7 @@ fn append_tool_text(first: &mut String, second: &str) {
     first.push_str(second);
 }
 
-fn remove_stale_output(path: impl AsRef<Path>) -> std::io::Result<()> {
+pub(super) fn remove_stale_output(path: impl AsRef<Path>) -> std::io::Result<()> {
     match fs_err::remove_file(path) {
         Ok(()) => Ok(()),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
