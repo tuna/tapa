@@ -262,8 +262,10 @@ TAPA_VEC_DEFINE_FUNC(log1p)
 TAPA_VEC_DEFINE_FUNC(log2)
 #undef TAPA_VEC_DEFINE_FUNC
 
+// Stream logs fall back to object bytes when a lane cannot be printed.
 template <typename T, int N>
-inline std::ostream& operator<<(std::ostream& os, const vec_t<T, N>& obj) {
+inline auto operator<<(std::ostream& os, const vec_t<T, N>& obj)
+    -> decltype(void(os << obj[0]), os) {
   os << "{";
   for (int i = 0; i < N; ++i) {
     if (i > 0) os << ", ";

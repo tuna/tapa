@@ -97,6 +97,21 @@ TEST_F(StreamLogTest, LoggingCustomTypeInHexFormatSucceeds) {
   EXPECT_EQ(GetLogContent(data_q.get_name()), "0x33230000\n");  // Little-endian
 }
 
+TEST_F(StreamLogTest, VectorLoggingDependsOnLaneInsertion) {
+  enum class Flag : bool { kOff, kOn };
+  tapa::stream<vec_t<Flag, 3>> flags("flags");
+  vec_t<Flag, 3> value{};
+  value[0] = value[2] = Flag::kOn;
+  flags.write(value);
+  EXPECT_EQ(flags.read()[1], Flag::kOff);
+  EXPECT_EQ(GetLogContent(flags.get_name()), "0x010001\n");
+
+  tapa::stream<vec_t<vec_t<int, 2>, 1>> numbers("numbers");
+  numbers.write(make_vec<1>(make_vec<2>(17)));
+  numbers.read();
+  EXPECT_EQ(GetLogContent(numbers.get_name()), "{[0]: {[0]: 17, [1]: 17}}\n");
+}
+
 // If the value type overloads `operator<<`, values are logged in text format.
 struct Bar {
   int bar;
