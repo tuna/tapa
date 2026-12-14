@@ -214,9 +214,9 @@ TAPA_VEC_FUNC std::pair<vec_t<T, N>, vec_t<T, N>> interleave_unzip(
     return expr;                                 \
   }
 #if !defined(TAPA_TARGET_AIE_)
-TAPA_VEC_DEFINE_FUNC(sum, x + y)
+TAPA_VEC_DEFINE_FUNC(sum, internal::lane_bits(x, y) + y)
 #endif
-TAPA_VEC_DEFINE_FUNC(product, internal::lane_product(x, y))
+TAPA_VEC_DEFINE_FUNC(product, internal::lane_bits(x, y) * y)
 #undef TAPA_VEC_DEFINE_FUNC
 
 }  // namespace tapa

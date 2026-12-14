@@ -2,6 +2,7 @@
 
 #include "tapa/base/int.h"
 
+#include <climits>
 #include <cmath>
 
 #include <sstream>
@@ -341,6 +342,20 @@ TEST(VecTest, CatIsVariadic) {
   // The recursion folds from the right (`cat(a, cat(b, rest))`), so only the
   // trailing argument may be a vector.
   EXPECT_TRUE(Equals(cat(1, 2, pair), 1, 2, 3, 4));
+}
+
+TEST(VecTest, SignedArithmeticKeepsTheLowLaneBits) {
+  // A constant-folded example can wrap even when the compiler assumes
+  // overflow is impossible for runtime inputs and folds these branches.
+  volatile int high = INT_MAX;
+  volatile int low = INT_MIN;
+  const Vec4 v = MakeVec4(high, low, 0, 1);
+  EXPECT_FALSE((v + 1)[0] > v[0]);
+  EXPECT_FALSE((v - 1)[1] < v[1]);
+  EXPECT_TRUE((-v)[1] == v[1]);
+  EXPECT_EQ((v * v)[0], 1);
+  EXPECT_EQ(sum(MakeVec4(high, 1, 0, 0)), INT_MIN);
+  EXPECT_EQ(product(MakeVec4(low, -1, 1, 1)), INT_MIN);
 }
 
 TEST(VecTest, SumAndProductReduceTheWholeVector) {

@@ -428,8 +428,10 @@ On the [AI Engine](../howto/aie.md#vector-lanes), a native vector's
 mutable subscript returns a lane proxy. Assign to it directly or use
 `get(i)` to capture a scalar before changing the vector. Unsigned lanes
 keep their unsigned values for scalar access and for `tapa::min` and
-`tapa::max`. When two `uint16_t` lanes multiply, the result keeps the low
-16 bits of the unsigned product on every target, including in `product(v)`.
+`tapa::max`. For signed and unsigned integer lanes, addition, subtraction,
+negation and multiplication wrap to the lane width on every target. The
+same rule applies to `sum(v)` and `product(v)`. For example, two
+`uint16_t` samples multiply to the low 16 bits of their unsigned product.
 
 When you save a product with `const auto p = x[k] * y;`, it captures
 both operands. You can change `x` or `y` before `acc += p;` and still

@@ -17,18 +17,18 @@ namespace tapa {
 
 namespace internal {
 
-// Two uint16_t samples promote to signed int before multiplication, which
-// cannot hold 65535 * 65535. Use unsigned arithmetic for that product, even
-// when one sample is a scalar. Preserve wider and user-defined operands.
+// Integral lane sums, differences and products keep the low bits. Convert
+// one operand to the unsigned counterpart of the promoted arithmetic type,
+// including for two uint16_t samples whose product can overflow int. Leave
+// floating-point and overloaded operations to their original operands.
 template <typename L, typename R>
-inline constexpr auto lane_product(const L& x, const R& y) {
-  constexpr bool widen =
-      std::is_integral<L>::value && std::is_integral<R>::value &&
-      (std::is_same<L, uint16_t>::value || std::is_same<R, uint16_t>::value) &&
-      std::is_same<decltype(x * y), int>::value;
-  using X = std::conditional_t<widen, uint32_t, const L&>;
-  using Y = std::conditional_t<widen, uint32_t, const R&>;
-  return static_cast<X>(x) * static_cast<Y>(y);
+inline constexpr decltype(auto) lane_bits(const L& x, const R&) {
+  constexpr bool integral =
+      std::is_integral<L>::value && std::is_integral<R>::value;
+  using Promoted = std::conditional_t<integral, std::common_type<L, R, int>,
+                                      std::common_type<int>>;
+  using U = std::make_unsigned_t<typename Promoted::type>;
+  return static_cast<std::conditional_t<integral, U, const L&>>(x);
 }
 
 // Native bit-precise integers have a padded object layout, just like

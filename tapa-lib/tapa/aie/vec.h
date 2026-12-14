@@ -106,14 +106,14 @@ struct vec_product {
 
   TAPA_AIE_INLINE std::array<T, N> eval() const {
     std::array<T, N> out;
-    for (int i = 0; i < N; ++i) out[i] = lane_product(lhs[i], rhs[i]);
+    for (int i = 0; i < N; ++i) out[i] = lane_bits(lhs[i], rhs[i]) * rhs[i];
     return out;
   }
   TAPA_AIE_INLINE std::array<T, N> mac(const std::array<T, N>& acc,
                                        bool sub) const {
     std::array<T, N> out;
     for (int i = 0; i < N; ++i) {
-      const auto p = lane_product(lhs[i], rhs[i]);
+      const auto p = lane_bits(lhs[i], rhs[i]) * rhs[i];
       out[i] = sub ? acc[i] - p : acc[i] + p;
     }
     return out;
@@ -277,22 +277,24 @@ struct vec_t<T, N, false> {
 
   friend TAPA_AIE_INLINE vec_t operator+(const vec_t& a, const vec_t& b) {
     vec_t out;
-    for (int i = 0; i < N; ++i) out.v[i] = a.v[i] + b.v[i];
+    for (int i = 0; i < N; ++i)
+      out.v[i] = internal::lane_bits(a.v[i], b.v[i]) + b.v[i];
     return out;
   }
   friend TAPA_AIE_INLINE vec_t operator-(const vec_t& a, const vec_t& b) {
     vec_t out;
-    for (int i = 0; i < N; ++i) out.v[i] = a.v[i] - b.v[i];
+    for (int i = 0; i < N; ++i)
+      out.v[i] = internal::lane_bits(a.v[i], b.v[i]) - b.v[i];
     return out;
   }
   friend TAPA_AIE_INLINE vec_t operator+(const vec_t& a, T b) {
     vec_t out;
-    for (int i = 0; i < N; ++i) out.v[i] = a.v[i] + b;
+    for (int i = 0; i < N; ++i) out.v[i] = internal::lane_bits(a.v[i], b) + b;
     return out;
   }
   friend TAPA_AIE_INLINE vec_t operator-(const vec_t& a, T b) {
     vec_t out;
-    for (int i = 0; i < N; ++i) out.v[i] = a.v[i] - b;
+    for (int i = 0; i < N; ++i) out.v[i] = internal::lane_bits(a.v[i], b) - b;
     return out;
   }
   friend TAPA_AIE_INLINE internal::vec_product<T, N> operator*(const vec_t& a,
@@ -313,7 +315,7 @@ struct vec_t<T, N, false> {
   }
   TAPA_AIE_INLINE vec_t operator-() const {
     vec_t out;
-    for (int i = 0; i < N; ++i) out.v[i] = -v[i];
+    for (int i = 0; i < N; ++i) out.v[i] = -internal::lane_bits(v[i], v[i]);
     return out;
   }
 
@@ -345,7 +347,7 @@ TAPA_AIE_INLINE T sum(const vec_t<T, N>& vec) {
     return static_cast<T>(::aie::reduce_add(vec.v));
   } else {
     T out{};
-    for (int i = 0; i < N; ++i) out += vec.v[i];
+    for (int i = 0; i < N; ++i) out += internal::lane_bits(vec.v[i], out);
     return out;
   }
 }

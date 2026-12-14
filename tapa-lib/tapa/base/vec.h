@@ -156,31 +156,32 @@ struct vec_t : protected std::array<T, N> {
   }
 
 // Unary operators build a new vector: `-v` must not negate `v` in place.
-#define TAPA_VEC_DEFINE_OP(op)          \
-  vec_t<T, N> operator op() const {     \
-    TAPA_VEC_INLINE;                    \
-    vec_t<T, N> result;                 \
-    for (size_type i = 0; i < N; ++i) { \
-      TAPA_VEC_UNROLL;                  \
-      result.set(i, op get(i));         \
-    }                                   \
-    return result;                      \
+#define TAPA_VEC_DEFINE_OP(op)                     \
+  vec_t<T, N> operator op() const {                \
+    TAPA_VEC_INLINE;                               \
+    vec_t<T, N> result;                            \
+    for (size_type i = 0; i < N; ++i) {            \
+      TAPA_VEC_UNROLL;                             \
+      const auto& x = get(i);                      \
+      result.set(i, op internal::lane_bits(x, x)); \
+    }                                              \
+    return result;                                 \
   }
   TAPA_VEC_DEFINE_OP(+)
   TAPA_VEC_DEFINE_OP(-)
   TAPA_VEC_DEFINE_OP(~)
 #undef TAPA_VEC_DEFINE_OP
 
-#define TAPA_VEC_BINARY_OPS(M)       \
-  M(+, x + y)                        \
-  M(-, x - y)                        \
-  M(*, internal::lane_product(x, y)) \
-  M(/, x / y)                        \
-  M(%, x % y)                        \
-  M(&, (x & y))                      \
-  M(|, x | y)                        \
-  M(^, x ^ y)                        \
-  M(<<, x << y)                      \
+#define TAPA_VEC_BINARY_OPS(M)        \
+  M(+, internal::lane_bits(x, y) + y) \
+  M(-, internal::lane_bits(x, y) - y) \
+  M(*, internal::lane_bits(x, y) * y) \
+  M(/, x / y)                         \
+  M(%, x % y)                         \
+  M(&, (x & y))                       \
+  M(|, x | y)                         \
+  M(^, x ^ y)                         \
+  M(<<, x << y)                       \
   M(>>, x >> y)
 
 #define TAPA_VEC_DEFINE_OP(op, expr)                             \
