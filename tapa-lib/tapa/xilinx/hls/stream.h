@@ -28,6 +28,19 @@ inline void fence() {
 
 template <typename T>
 class tapa_stream {
+  // HLS packs bool fields into single bits. Keep one byte per Boolean
+  // lane and the usual one-bit EoT marker on the internal FIFO.
+  using Lanes = internal::StreamLanes<T>;
+  struct [[gnu::packed]] BooleanBytes {
+    std::array<uint8_t, Lanes::count> bytes;
+    BooleanBytes() = default;
+    BooleanBytes(const T& value)
+        : bytes(::tapa::bit_cast<decltype(bytes)>(value)) {}
+    operator T() const { return ::tapa::bit_cast<T>(bytes); }
+  };
+  using Token = internal::elem_t<std::conditional_t<
+      std::is_same<typename Lanes::Lane, bool>::value, BooleanBytes, T>>;
+
  public:
   tapa_stream() = default;
   tapa_stream(const char* name) {}
@@ -40,7 +53,7 @@ class tapa_stream {
 
   bool try_eot(bool& is_eot) const {
 #pragma HLS inline
-    internal::elem_t<T> elem;
+    Token elem;
     if (!peek_token(elem)) return false;
     is_eot = elem.eot;
     return true;
@@ -48,7 +61,7 @@ class tapa_stream {
 
   bool try_peek(T& value) const {
 #pragma HLS inline
-    internal::elem_t<T> elem;
+    Token elem;
     if (!peek_token(elem)) return false;
     value = elem.val;
     return true;
@@ -56,7 +69,7 @@ class tapa_stream {
 
   T peek(bool& is_success, bool& is_eot) const {
 #pragma HLS inline
-    internal::elem_t<T> peek_val;
+    Token peek_val;
     is_success = peek_token(peek_val);
     if (is_success) {
       is_eot = peek_val.eot;
@@ -70,7 +83,7 @@ class tapa_stream {
 #pragma HLS inline
     // read_nb supplies the whole token on success. Zero-initializing the
     // packed temporary makes Vitis HLS 2025.2 reject a burst's first field.
-    internal::elem_t<T> elem;
+    Token elem;
     const bool is_success = _.read_nb(elem);
     if (is_success) value = elem.val;
     return is_success;
@@ -91,7 +104,7 @@ class tapa_stream {
 
   bool try_open() {
 #pragma HLS inline
-    internal::elem_t<T> elem;
+    Token elem;
     const bool succeeded = _.read_nb(elem);
     assert(!succeeded || elem.eot);
     return succeeded;
@@ -132,7 +145,7 @@ class tapa_stream {
 
   bool try_close() {
 #pragma HLS inline
-    internal::elem_t<T> elem;
+    Token elem;
     elem.val = {};
     elem.eot = true;
     return _.write_nb(elem);
@@ -140,17 +153,17 @@ class tapa_stream {
 
   void close() {
 #pragma HLS inline
-    internal::elem_t<T> elem{};
+    Token elem{};
     elem.eot = true;
     _.write(elem);
   }
 
   // The vendor's empty() is non-const even though it observes the queue.
-  mutable hls::stream<internal::elem_t<T>> _;
-  mutable hls::stream<internal::elem_t<T>> _peek;
+  mutable hls::stream<Token> _;
+  mutable hls::stream<Token> _peek;
 
  private:
-  bool peek_token(internal::elem_t<T>& elem) const {
+  bool peek_token(Token& elem) const {
 #pragma HLS inline
     return !empty() && _peek.read_nb(elem);
   }

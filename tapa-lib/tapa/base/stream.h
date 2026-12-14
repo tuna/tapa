@@ -31,6 +31,25 @@ inline constexpr uint64_t kStreamDefaultDepth = 2;
 inline constexpr uint64_t kStreamInfiniteDepth =
     std::numeric_limits<uint64_t>::max();
 
+#if !defined(TAPA_TARGET_AIE_)
+template <typename T, int N>
+struct vec_t;
+
+namespace internal {
+
+template <typename T>
+struct StreamLanes {
+  using Lane = T;
+  static constexpr size_t count = 1;
+};
+template <typename T, int N>
+struct StreamLanes<vec_t<T, N>> : StreamLanes<T> {
+  static constexpr size_t count = N * StreamLanes<T>::count;
+};
+
+}  // namespace internal
+#endif
+
 namespace internal {
 
 // The device consumes a packed FIFO word. Host queues keep T aligned

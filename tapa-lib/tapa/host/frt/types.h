@@ -22,9 +22,6 @@ struct ap_int;
 
 namespace tapa {
 
-template <typename T, int N>
-struct vec_t;
-
 namespace internal {
 namespace frt {
 
@@ -89,16 +86,6 @@ struct StreamCodec {
 // A vector stream packs consecutive lanes from bit zero, including across
 // nested vector boundaries. Scalar registers and mmap objects keep their
 // own layouts. A raw record remains opaque even if it has a width member.
-template <typename T>
-struct StreamLanes {
-  using Lane = T;
-  static constexpr size_t count = 1;
-};
-template <typename T, int N>
-struct StreamLanes<vec_t<T, N>> : StreamLanes<T> {
-  static constexpr size_t count = N * StreamLanes<T>::count;
-};
-
 template <typename T>
 struct StreamCodec<elem_t<T>> {
   using Payload = StreamCodec<T>;

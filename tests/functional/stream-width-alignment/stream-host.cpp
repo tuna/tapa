@@ -28,17 +28,27 @@ Packed PackedValue(int transaction, int i) {
   return value;
 }
 
+Flags FlagValues(int i) {
+  Flags flags;
+  for (int lane = 0; lane < Flags::length; ++lane) {
+    flags[lane] = (i >> lane) & 1;
+  }
+  return flags;
+}
+
 int main(int argc, char** argv) {
   gflags::ParseCommandLineFlags(&argc, &argv, true);
   tapa::stream<Wide> wide_in("wide_in"), wide_out("wide_out");
   tapa::stream<Signed> signed_in("signed_in"), signed_out("signed_out");
   tapa::stream<Small> small_in("small_in"), small_out("small_out");
   tapa::stream<Packed> packed_in("packed_in"), packed_out("packed_out");
+  tapa::stream<Flags> flags_in("flags_in"), flags_out("flags_out");
   bool failed = false;
   tapa::task()
       .invoke(
           [](tapa::ostream<Wide>& wide, tapa::ostream<Signed>& signed_values,
-             tapa::ostream<Small>& small, tapa::ostream<Packed>& packed) {
+             tapa::ostream<Small>& small, tapa::ostream<Packed>& packed,
+             tapa::ostream<Flags>& flags) {
             for (int transaction = 0; transaction < kTransactions;
                  ++transaction) {
               for (int i = 0; i < TransactionSize(transaction); ++i) {
@@ -46,20 +56,23 @@ int main(int argc, char** argv) {
                 signed_values.write(SignedValue(transaction, i));
                 small.write(SmallValue(transaction, i));
                 packed.write(PackedValue(transaction, i));
+                flags.write(FlagValues(i));
               }
               wide.close();
               signed_values.close();
               small.close();
               packed.close();
+              flags.close();
             }
           },
-          wide_in, signed_in, small_in, packed_in)
+          wide_in, signed_in, small_in, packed_in, flags_in)
       .invoke(StreamWidthAlignment, tapa::executable(FLAGS_bitstream), wide_in,
-              signed_in, small_in, packed_in, wide_out, signed_out, small_out,
-              packed_out)
+              signed_in, small_in, packed_in, flags_in, wide_out, signed_out,
+              small_out, packed_out, flags_out)
       .invoke(
           [&](tapa::istream<Wide>& wide, tapa::istream<Signed>& signed_values,
-              tapa::istream<Small>& small, tapa::istream<Packed>& packed) {
+              tapa::istream<Small>& small, tapa::istream<Packed>& packed,
+              tapa::istream<Flags>& flags) {
             for (int transaction = 0; transaction < kTransactions;
                  ++transaction) {
               for (int i = 0; i < TransactionSize(transaction); ++i) {
@@ -70,17 +83,21 @@ int main(int argc, char** argv) {
                 auto expected = PackedValue(transaction, i);
                 expected[0] += 2;
                 const auto actual = packed.read();
+                const auto actual_flags = flags.read();
+                const auto expected_flags = FlagValues(i);
                 for (int lane = 0; lane < Packed::length; ++lane) {
                   failed |= actual[lane] != expected[lane];
+                  failed |= actual_flags[lane] != expected_flags[lane];
                 }
               }
               wide.open();
               signed_values.open();
               small.open();
               packed.open();
+              flags.open();
             }
           },
-          wide_out, signed_out, small_out, packed_out);
+          wide_out, signed_out, small_out, packed_out, flags_out);
   std::cout << (failed ? "FAIL\n" : "PASS\n");
   return failed;
 }
