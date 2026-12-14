@@ -22,6 +22,8 @@
 #include <type_traits>
 #include <utility>
 
+#include "tapa/base/integer_traits.h"
+
 namespace tapa {
 
 template <int W, bool S>
@@ -134,16 +136,6 @@ struct has_vendor_bits<T, void_t<decltype(std::declval<const T&>().test(0)),
 // __int128 is an extension type: is_integral is false for it, yet it must
 // mix like any builtin integer (native arithmetic would silently lose the
 // high limbs).
-template <typename T>
-struct is_builtin_int
-    : std::integral_constant<bool, std::is_integral<T>::value
-#ifdef __SIZEOF_INT128__
-                                       || std::is_same<T, __int128>::value ||
-                                       std::is_same<T, unsigned __int128>::value
-#endif
-                             > {
-};
-
 template <typename T>
 using enable_if_integral = std::enable_if_t<is_builtin_int<T>::value>;
 template <typename T>

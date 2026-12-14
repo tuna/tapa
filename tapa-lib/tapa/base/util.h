@@ -8,6 +8,8 @@
 #include <cstdint>
 #include <type_traits>
 
+#include "tapa/base/integer_traits.h"
+
 // The AI Engine's C++ library has no iostreams.
 #if !defined(TAPA_TARGET_AIE_)
 #include <ostream>
@@ -23,24 +25,14 @@ namespace internal {
 // floating-point and overloaded operations to their original operands.
 template <typename L, typename R>
 inline constexpr decltype(auto) lane_bits(const L& x, const R&) {
-  constexpr bool integral =
-      std::is_integral<L>::value && std::is_integral<R>::value;
+  constexpr bool integral = native_integer<std::remove_cv_t<L>>::value &&
+                            native_integer<std::remove_cv_t<R>>::value;
   using Promoted = std::conditional_t<integral, std::common_type<L, R, int>,
                                       std::common_type<int>>;
-  using U = std::make_unsigned_t<typename Promoted::type>;
+  using U =
+      typename native_integer<typename Promoted::type>::make_unsigned::type;
   return static_cast<std::conditional_t<integral, U, const L&>>(x);
 }
-
-// Native bit-precise integers have a padded object layout, just like
-// arbitrary-precision classes, but no static width member.
-template <typename T>
-struct bitint_width : std::integral_constant<int, 0> {};
-#ifdef __BITINT_MAXWIDTH__
-template <int W>
-struct bitint_width<_BitInt(W)> : std::integral_constant<int, W> {};
-template <int W>
-struct bitint_width<unsigned _BitInt(W)> : std::integral_constant<int, W> {};
-#endif
 
 template <typename T, int width = T::width>
 inline constexpr int widthof(int) {

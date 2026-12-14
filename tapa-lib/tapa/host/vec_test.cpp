@@ -356,6 +356,16 @@ TEST(VecTest, SignedArithmeticKeepsTheLowLaneBits) {
   EXPECT_EQ((v * v)[0], 1);
   EXPECT_EQ(sum(MakeVec4(high, 1, 0, 0)), INT_MIN);
   EXPECT_EQ(product(MakeVec4(low, -1, 1, 1)), INT_MIN);
+
+  // Strict C++ libraries may omit compiler extensions from is_integral.
+#ifdef __SIZEOF_INT128__
+  volatile __int128 wide = (~static_cast<unsigned __int128>(0)) >> 1;
+  EXPECT_TRUE((make_vec<2>(wide) + 1)[0] < 0);
+#endif
+#if defined(__BITINT_MAXWIDTH__) && __BITINT_MAXWIDTH__ >= 65
+  volatile _BitInt(65) odd = static_cast<unsigned _BitInt(65)>(-1) >> 1;
+  EXPECT_TRUE((make_vec<2>(odd) + 1)[0] < 0);
+#endif
 }
 
 TEST(VecTest, SumAndProductReduceTheWholeVector) {
