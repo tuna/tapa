@@ -32,54 +32,21 @@ pub(crate) const FLOORPLAN_XDC: &str = "floorplan.xdc";
 /// Name of the exact Vitis connectivity input staged with a floorplan.
 pub(crate) const FLOORPLAN_CONNECTIVITY: &str = "floorplan-connectivity.ini";
 
-/// A connectivity input read once, syntax-checked, and retained verbatim for
-/// both planning and the later link step.
-#[derive(Debug)]
-struct ConnectivityInput {
-    pub bytes: Vec<u8>,
-    pub bindings: MemoryBindings,
-}
-
-fn read_connectivity<E: std::fmt::Display>(
+/// The planner and every implementation use the same connectivity snapshot.
+/// Release the parsed assignments once the direct interfaces have banks.
+fn read_connectivity(
     path: Option<&Path>,
-    parse: impl FnOnce(&str) -> std::result::Result<MemoryBindings, E>,
-) -> Result<Option<ConnectivityInput>> {
-    let Some(path) = path else {
-        return Ok(None);
-    };
-    let bytes = fs_err::read(path).map_err(|error| {
-        CliError::InvalidArg(format!(
-            "cannot read connectivity file `{}`: {error}",
-            path.display(),
-        ))
-    })?;
-    let text = std::str::from_utf8(&bytes).map_err(|error| {
-        CliError::InvalidArg(format!(
-            "connectivity file `{}` is not UTF-8: {error}",
-            path.display(),
-        ))
-    })?;
-    let bindings = parse(text).map_err(|error| {
-        CliError::InvalidArg(format!(
-            "invalid connectivity file `{}`: {error}",
-            path.display(),
-        ))
-    })?;
-    Ok(Some(ConnectivityInput { bytes, bindings }))
-}
-
-fn memory_plan_inputs(
     top: &str,
     interfaces: &[DirectMmapInterface],
-    connectivity: Option<&ConnectivityInput>,
-) -> Result<Vec<MemoryInterface>> {
-    let ports = || interfaces.iter().map(|i| i.endpoint.top_port.as_str());
-    let Some(input) = connectivity else {
+    platform: Option<&str>,
+) -> Result<(Vec<MemoryInterface>, Option<Vec<u8>>)> {
+    let Some(path) = path else {
         if interfaces.is_empty() {
-            return Ok(Vec::new());
+            return Ok((Vec::new(), None));
         }
-        let entries = ports()
-            .map(|port| format!("sp={top}.{port}:<bank>"))
+        let entries = interfaces
+            .iter()
+            .map(|i| format!("sp={top}.{}:<bank>", i.endpoint.top_port))
             .collect::<Vec<_>>()
             .join(", ");
         return Err(CliError::InvalidArg(format!(
@@ -87,10 +54,44 @@ fn memory_plan_inputs(
         )));
     };
 
+    let file = path.display();
+    let bytes = fs_err::read(path).map_err(|error| {
+        CliError::InvalidArg(format!("cannot read connectivity file `{file}`: {error}"))
+    })?;
+    let text = std::str::from_utf8(&bytes).map_err(|error| {
+        CliError::InvalidArg(format!("connectivity file `{file}` is not UTF-8: {error}"))
+    })?;
+    let bindings = if let Some(platform) = platform.and_then(tapa_xilinx::find_slash_platform) {
+        let ports = interfaces
+            .iter()
+            .map(|interface| tapa_xilinx::KernelXmlPort {
+                name: interface.endpoint.top_port.clone(),
+                category: tapa_xilinx::PortCategory::MAxi,
+                width: interface.data_width,
+                port: String::new(),
+                ctype: String::new(),
+            })
+            .collect::<Vec<_>>();
+        tapa_xilinx::connectivity::parse_slash_config(text, top, &ports, platform)
+    } else {
+        parse_vitis_config(text).map_err(|error| error.to_string())
+    }
+    .map_err(|error| {
+        CliError::InvalidArg(format!("invalid connectivity file `{file}`: {error}"))
+    })?;
+    Ok((memory_plan_inputs(top, interfaces, &bindings)?, Some(bytes)))
+}
+
+fn memory_plan_inputs(
+    top: &str,
+    interfaces: &[DirectMmapInterface],
+    bindings: &MemoryBindings,
+) -> Result<Vec<MemoryInterface>> {
+    let ports = || interfaces.iter().map(|i| i.endpoint.top_port.as_str());
     // Match exact logical names in source order, then build the plan in
     // interface order. Both determine which error is reported first.
     let mut banks = ports().map(|port| (port, None)).collect::<BTreeMap<_, _>>();
-    for binding in input.bindings.iter() {
+    for binding in bindings.iter() {
         let endpoint = &binding.endpoint;
         let Some(bank) = banks
             .get_mut(endpoint.port.as_str())
@@ -424,33 +425,16 @@ pub(crate) fn run_from(
     let mut rtl_state = prepare_rtl_state(design, &hdl_inputs, Some(projection))?;
     let top = &rtl_state.data_design().top;
 
-    let interfaces = rtl_state
-        .direct_mmap_interfaces(top)
-        .map_err(|error| CliError::Floorplan(error.to_string()))?;
-    let connectivity = if let Some(platform) = state
-        .flow
-        .platform
-        .as_deref()
-        .and_then(tapa_xilinx::find_slash_platform)
-    {
-        read_connectivity(args.connectivity.as_deref(), |text| {
-            let ports = interfaces
-                .iter()
-                .map(|interface| tapa_xilinx::KernelXmlPort {
-                    name: interface.endpoint.top_port.clone(),
-                    category: tapa_xilinx::PortCategory::MAxi,
-                    width: interface.data_width,
-                    port: String::new(),
-                    ctype: String::new(),
-                })
-                .collect::<Vec<_>>();
-            tapa_xilinx::connectivity::parse_slash_config(text, top, &ports, platform)
-        })?
-    } else {
-        read_connectivity(args.connectivity.as_deref(), parse_vitis_config)?
-    };
+    let (memory, connectivity) = read_connectivity(
+        args.connectivity.as_deref(),
+        top,
+        &rtl_state
+            .direct_mmap_interfaces(top)
+            .map_err(|error| CliError::Floorplan(error.to_string()))?,
+        state.flow.platform.as_deref(),
+    )?;
     let inputs = PlanInputs {
-        memory: memory_plan_inputs(top, &interfaces, connectivity.as_ref())?,
+        memory,
         projection: rtl_state.flat_projection.as_ref(),
         control: rtl_state
             .supports_distributed_control()
@@ -459,7 +443,7 @@ pub(crate) fn run_from(
             }),
     };
 
-    let connectivity = connectivity.as_ref().map(|input| input.bytes.as_slice());
+    let connectivity = connectivity.as_deref();
     let (result, implemented) = if let Some(target) = implementation_target.as_ref() {
         let candidates =
             plan_implementation_candidates(args, &state, &options, &inputs, &dse_options)?;
@@ -622,11 +606,8 @@ mod tests {
         }
     }
 
-    fn connectivity_input(text: &str) -> ConnectivityInput {
-        ConnectivityInput {
-            bytes: text.as_bytes().to_vec(),
-            bindings: parse_vitis_config(text).expect("parse connectivity"),
-        }
+    fn connectivity_input(text: &str) -> MemoryBindings {
+        parse_vitis_config(text).expect("parse connectivity")
     }
 
     #[test]
@@ -634,7 +615,7 @@ mod tests {
         let interfaces = [direct_mmap_interface("Reader_0", "data", "input")];
         let connectivity = connectivity_input("[connectivity]\nsp=Top.input:HBM[7]\n");
 
-        let inputs = memory_plan_inputs("Top", &interfaces, Some(&connectivity)).expect("inputs");
+        let inputs = memory_plan_inputs("Top", &interfaces, &connectivity).expect("inputs");
 
         assert_eq!(
             inputs,
@@ -651,7 +632,7 @@ mod tests {
     fn direct_mmap_requires_connectivity() {
         let interfaces = [direct_mmap_interface("Reader_0", "data", "input")];
 
-        let error = memory_plan_inputs("Top", &interfaces, None).expect_err("missing input");
+        let error = read_connectivity(None, "Top", &interfaces, None).expect_err("missing input");
 
         assert!(matches!(error, CliError::InvalidArg(ref message)
             if message.contains("--connectivity") && message.contains("sp=Top.input:<bank>")));
@@ -665,7 +646,7 @@ mod tests {
         ];
         let connectivity = connectivity_input("[connectivity]\nsp=Top.input:HBM[0]\n");
 
-        let error = memory_plan_inputs("Top", &interfaces, Some(&connectivity))
+        let error = memory_plan_inputs("Top", &interfaces, &connectivity)
             .expect_err("missing output binding");
 
         assert!(matches!(error, CliError::InvalidArg(ref message)
@@ -679,8 +660,8 @@ mod tests {
             let connectivity =
                 connectivity_input(&format!("[connectivity]\nsp={endpoint}:HBM[0]\n"));
 
-            let error = memory_plan_inputs("Top", &interfaces, Some(&connectivity))
-                .expect_err("unknown binding");
+            let error =
+                memory_plan_inputs("Top", &interfaces, &connectivity).expect_err("unknown binding");
 
             assert!(matches!(error, CliError::InvalidArg(ref message)
                 if message.contains(endpoint) && message.contains("kernel `Top`")));
@@ -691,7 +672,7 @@ mod tests {
     fn no_memory_design_rejects_stray_sp_binding() {
         let connectivity = connectivity_input("[connectivity]\nsp=Top.input:HBM[0]\n");
 
-        let error = memory_plan_inputs("Top", &[], Some(&connectivity)).expect_err("stray binding");
+        let error = memory_plan_inputs("Top", &[], &connectivity).expect_err("stray binding");
 
         assert!(matches!(error, CliError::InvalidArg(ref message)
             if message.contains("Top.input") && message.contains("direct M-AXI")));
@@ -816,12 +797,15 @@ mod tests {
         let bytes = b"[connectivity]\r\n# keep this spelling\r\nsp=Top.mem:HBM[3]\r\n";
         fs_err::write(&source_path, bytes).expect("write connectivity");
 
-        let input = read_connectivity(Some(&source_path), parse_vitis_config)
-            .expect("read connectivity")
-            .expect("present");
-        assert_eq!(input.bindings.len(), 1);
-        publish_floorplan_after_update(dir.path(), "constraints", Some(&input.bytes), || Ok(()))
-            .expect("publish");
+        let interfaces = [direct_mmap_interface("Reader_0", "data", "mem")];
+        let (memory, connectivity) =
+            read_connectivity(Some(&source_path), "Top", &interfaces, None)
+                .expect("read connectivity");
+        assert_eq!(memory.len(), 1);
+        publish_floorplan_after_update(dir.path(), "constraints", connectivity.as_deref(), || {
+            Ok(())
+        })
+        .expect("publish");
 
         assert_eq!(
             fs_err::read(dir.path().join(FLOORPLAN_CONNECTIVITY)).expect("read staged"),
@@ -838,9 +822,11 @@ mod tests {
         fs_err::write(&source_path, "[connectivity]\nsp=Top.mem:HBM[x]\n")
             .expect("write connectivity");
 
-        let error = read_connectivity(Some(&source_path), parse_vitis_config)
+        let interfaces = [direct_mmap_interface("Reader_0", "data", "mem")];
+        let error = read_connectivity(Some(&source_path), "Top", &interfaces, None)
             .expect_err("syntax must fail");
-        assert!(matches!(error, CliError::InvalidArg(_)));
+        assert!(matches!(error, CliError::InvalidArg(ref message)
+            if message.contains("invalid connectivity file") && message.contains("HBM[x]")));
         assert!(!dir.path().join(FLOORPLAN_CONNECTIVITY).exists());
         assert!(!dir.path().join(FLOORPLAN_XDC).exists());
     }
