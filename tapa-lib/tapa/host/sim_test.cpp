@@ -143,6 +143,14 @@ TEST(TapaSimDeathTest, InvokeRestoresTheProgramsInterruptHandler) {
 
 void AddAt(int idx, tapa::mmap<int> mem) { mem[idx] += 1; }
 
+TEST(TapaSimDeathTest, EmptyMmapsCanOnlySupplyZeroReplicas) {
+  std::array<std::vector<int>, 0> buffers;
+  tapa::mmaps<int, 0> empty(buffers);
+  tapa::task().invoke<tapa::join, 0>(AddAt, 0, empty);
+  EXPECT_DEATH(tapa::task().invoke(AddAt, 0, empty),
+               "cannot select a region from empty mmaps");
+}
+
 void MmapsUpper(tapa::mmaps<int, 2> mems) {
   tapa::task().invoke(AddAt, 1, mems);
 }

@@ -404,10 +404,13 @@ class mmaps {
   uint64_t access_pos_ = 0;
 
   mmap<T> access() {
-    LOG_IF(WARNING, access_pos_ >= S)
-        << "invocation #" << access_pos_ << " accesses mmaps["
-        << access_pos_ % S << "]";
-    return mmaps_[access_pos_++ % S];
+    const auto index = access_pos_++;
+    if (index < mmaps_.size()) return mmaps_[index];
+    CHECK(!mmaps_.empty()) << "cannot select a region from empty mmaps";
+    const auto wrapped = index % mmaps_.size();
+    LOG(WARNING) << "invocation #" << index << " accesses mmaps[" << wrapped
+                 << "]";
+    return mmaps_[wrapped];
   }
 };
 
