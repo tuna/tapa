@@ -3,6 +3,7 @@
 use tapa_protocol::PortDir;
 
 use crate::expression::{expression_as_u32, tokenize_expression, Expression};
+use crate::module::identifier;
 use crate::param::Parameter;
 
 /// Direction of a port.
@@ -63,7 +64,8 @@ impl Width {
                 [name, op, one] if op == "-" && one == "1" => (name, 1),
                 _ => return expression_as_u32(expr),
             };
-            let parameter = parameters.iter().find(|p| p.name == *name)?;
+            let name = identifier(name);
+            let parameter = parameters.iter().find(|p| identifier(&p.name) == name)?;
             expression_as_u32(&parameter.default)?.checked_sub(offset)
         };
         let msb = endpoint(&width.msb)?;

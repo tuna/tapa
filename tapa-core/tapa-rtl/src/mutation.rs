@@ -10,6 +10,7 @@ use std::fmt::Write as _;
 
 use crate::builder::{AlwaysBlock, ContinuousAssign, Expr, ModuleInstance};
 use crate::error::BuilderError;
+use crate::module::identifier;
 use crate::port::{Direction, Port, Width};
 use crate::signal::{Signal, SignalKind};
 use crate::VerilogModule;
@@ -292,11 +293,11 @@ impl MutableModule {
             .ports
             .iter()
             .filter(|p| p.direction == Direction::Output)
-            .map(|p| p.name.as_str())
+            .map(|p| identifier(&p.name))
             .collect();
         self.inner
             .signals
-            .retain(|s| !(s.kind == SignalKind::Reg && output_ports.contains(s.name.as_str())));
+            .retain(|s| !(s.kind == SignalKind::Reg && output_ports.contains(identifier(&s.name))));
     }
 
     /// Remove HLS FSM, blocking, clock-enable and inverted-reset signals,
@@ -361,7 +362,7 @@ impl MutableModule {
         }
         let mut instances = BTreeSet::new();
         for instance in &self.added_instances {
-            let name = crate::module::identifier(&instance.instance_name);
+            let name = identifier(&instance.instance_name);
             if !instances.insert(name) {
                 return Some(name);
             }
@@ -558,7 +559,7 @@ module HlsStyle (
 );
 output ap_done;
 output ap_ready;
-reg ap_done;
+reg \\ap_done ;
 wire ap_ready;
 
 always @(*) begin
@@ -576,7 +577,7 @@ endmodule
             "procedurally assigned output reg should be folded into the ANSI port:\n{emitted}"
         );
         assert!(
-            !emitted.contains("\nreg ap_done;"),
+            !emitted.contains("\nreg "),
             "duplicate port-name reg declaration should be skipped:\n{emitted}"
         );
         assert!(
@@ -945,7 +946,7 @@ initial begin_call(); // ap_rst_n_inv"
     #[test]
     fn escaped_identifiers_survive_emit_then_reparse() {
         let source = "\
-module \\Escaped[0] #(parameter \\W = 4, parameter \\W-1 = 8) (
+module \\Escaped[0] #(parameter W = 4, parameter \\W-1 = 8) (
   \\range ,
   \\in[0] ,
   \\out.q ,

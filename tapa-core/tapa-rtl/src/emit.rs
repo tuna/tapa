@@ -7,6 +7,7 @@ use crate::builder::{
     AlwaysBlock, ContinuousAssign, Expr, ModuleInstance, ParamArg, PortArg, Statement,
 };
 use crate::expression::Expression;
+use crate::module::identifier;
 use crate::param::Parameter;
 use crate::port::{Direction, Port, Width};
 use crate::signal::{Signal, SignalKind};
@@ -236,16 +237,16 @@ pub fn declarations(module: &VerilogModule) -> impl fmt::Display + '_ {
         let mut kinds: BTreeMap<_, _> = module
             .ports
             .iter()
-            .map(|p| (p.name.as_str(), SignalKind::Wire))
+            .map(|p| (identifier(&p.name), SignalKind::Wire))
             .collect();
         for signal in &module.signals {
-            if let Some(kind) = kinds.get_mut(signal.name.as_str()) {
+            if let Some(kind) = kinds.get_mut(identifier(&signal.name)) {
                 *kind = signal.kind;
             }
         }
         let ports = module.ports.iter().map(|port| {
             let kind = if port.direction == Direction::Output {
-                kinds[port.name.as_str()]
+                kinds[identifier(&port.name)]
             } else {
                 SignalKind::Wire
             };
@@ -255,7 +256,7 @@ pub fn declarations(module: &VerilogModule) -> impl fmt::Display + '_ {
         write_signature(f, module.parameters.iter().map(parameter), None, ports)?;
         writeln!(f)?;
         for signal in &module.signals {
-            if !kinds.contains_key(signal.name.as_str()) {
+            if !kinds.contains_key(identifier(&signal.name)) {
                 writeln!(f, "{signal}")?;
             }
         }
