@@ -151,43 +151,39 @@ class ProgramBuilder {
     std::vector<MergedTask*> owned;
   };
 
-  // One function definition sighted in one TU, as pure data: AST pointers
-  // are dropped at the end of IndexTu, so the merge never touches dead state.
-  struct DefSighting {
-    // The canonical function identity from FunctionNames. Only external
-    // free functions can be tasks and share a key across TUs.
-    std::string key;
-    // The definition's canonical path + file offset, the site identity: one
-    // key sighted at two distinct sites is one function defined twice,
-    // which a single mirrored tree cannot honor.
-    std::string site;
+  // These are the facts that must agree across translation units.
+  // Keep locations rendered and leave every AST behind at the end of IndexTu.
+  struct Sighting {
+    TranslationUnit* tu = nullptr;
+    std::string loc;   // presumed file:line:col
+    std::string site;  // canonical file and offset in the mirror
+    std::string readable_name;
+    std::string signature;  // specialization only, otherwise in key
     std::vector<InvokeEdge> invokes;
-    std::string branch;  // Location of a conditional invoke, if any.
-    // For a template specialization: the identity key of its primary
-    // template pattern, so a TU that never instantiates the task can still
-    // find (and identically guard) the shared header that defines the
-    // pattern.
-    std::string primary_key;
-    // The parameter in the primary that each concrete parameter expands.
-    std::vector<unsigned> primary_params;
+    bool task_shaped = false;
+    bool implicit_spec = false;
+
+    std::string Where() const { return loc + " (" + tu->file + ")"; }
+  };
+
+  // The first sighting owns the ports and body analysis. A shared
+  // definition has one task name, target and template binding.
+  struct Definition : Sighting {
+    std::vector<Sighting> others;
+    std::string key;
     std::string name;        // graph key: plain name, mangled for specs
     std::string plain_name;  // unqualified name
-    std::string readable_name;
     std::string fqn;
-    // Scope of a wrapper after this upper, or of a concrete leaf body.
-    std::string entry_scope;
-    std::string signature;  // specialization only, otherwise in key
+    std::string branch;       // first conditional invoke in any TU
+    std::string entry_scope;  // namespace of wrapper or concrete body
     std::vector<Port> ports;
-    std::string loc;  // rendered file:line:col of the definition
-    TranslationUnit* tu = nullptr;
+    // A concrete parameter expands one parameter of the primary template.
+    std::string primary_key;
+    std::vector<unsigned> primary_params;
     bool is_spec = false;
-    bool implicit_spec = false;  // an implicit instantiation, only sighted
-                                 // through the invoke that triggered it
-    bool pattern = false;        // a template pattern, typed by its
-                                 // parameters rather than concrete types
-    bool task_shaped = false;    // the body builds a tapa::task
-    bool returns = false;        // not task-shaped, and CanReturn
-    bool internal = false;       // static / anonymous namespace / a method
+    bool pattern = false;
+    bool returns = false;
+    bool internal = false;
     // Only a written target or a command-line mapping blocks inheritance.
     std::optional<SynthTarget> target;
 
@@ -197,7 +193,13 @@ class ProgramBuilder {
     }
 
     bool Matches(const std::string& task) const {
-      return plain_name == task || name == task || readable_name == task;
+      if (plain_name == task || name == task || readable_name == task)
+        return true;
+      // A spelling disagreement gets the merge diagnostic, even when
+      // --task-target names the later spelling.
+      for (const auto& other : others)
+        if (other.readable_name == task) return true;
+      return false;
     }
   };
 
@@ -207,9 +209,9 @@ class ProgramBuilder {
     // The index is complete before discovery, so its declarations stay
     // stable. Generated movers have no source declaration. A template
     // wrapper belongs to the declaration containing the selected invoke.
-    const DefSighting* source = nullptr;
-    const DefSighting* invoker = nullptr;
-    const DefSighting* EntryOwner() const {
+    const Definition* source = nullptr;
+    const Definition* invoker = nullptr;
+    const Definition* EntryOwner() const {
       return source->primary_key.empty() ? source : invoker;
     }
     // Only calls that issue instances from the top belong to the physical
@@ -227,9 +229,9 @@ class ProgramBuilder {
   void IndexAnnotations(const std::string& key,
                         const clang::FunctionDecl* func);
 
-  // The facts of one definition, pure data with locations pre-rendered.
-  DefSighting MakeFacts(FunctionNames& names, const clang::FunctionDecl* def,
-                        const FunctionName& name, TranslationUnit& tu) const;
+  Sighting& IndexDefinition(FunctionNames& names, const SourceFunction& source,
+                            const FunctionName& name, TranslationUnit& tu,
+                            ReturnCache& returns);
 
   // Both passes must see the same definition closure. Only the index
   // pass keeps facts after the AST has been released.
@@ -268,8 +270,7 @@ class ProgramBuilder {
   std::map<std::string, Annotation<SynthTarget>> targets_;
   using ParameterKey = std::pair<std::string, unsigned>;
   std::map<ParameterKey, Annotation<int>> frame_sizes_, ring_slots_;
-  // key -> sightings, in TU order.
-  std::map<std::string, std::vector<DefSighting>> defs_;
+  std::map<std::string, Definition> defs_;
   // merged task key -> the task (discovered only).
   std::map<std::string, MergedTask> tasks_;
   // Stable nodes in tasks_, indexed by the name used in hardware.
