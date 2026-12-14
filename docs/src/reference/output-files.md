@@ -135,6 +135,11 @@ work.out/
 └── dse/                       # with --run-impl or --dse
 ```
 
+Vitis links reject an xclbin or XSA destination that would remove an input.
+When an input occupies a generated configuration or timing path,
+`tapa link` stages those files separately. It keeps the timing hook,
+kernel clock and timing report together under `link/artifacts/`.
+
 ### Files to use during development
 
 | Path | What you use it for |

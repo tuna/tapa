@@ -1,7 +1,7 @@
 //! Direct `v++ --link` orchestration and implementation timing extraction.
 
 use crate::ToolValue;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use camino::{Utf8Path, Utf8PathBuf};
@@ -204,8 +204,8 @@ struct XsaLink {
     aie: Option<AieInputs>,
 }
 
-fn xsa_link(job: &VitisLinkJob) -> Result<Option<XsaLink>> {
-    let aie = discover_aie_inputs(&job.xo, &job.platform)?;
+fn xsa_link(job: &VitisLinkJob, files: &mut LinkFiles) -> Result<Option<XsaLink>> {
+    let aie = discover_aie_inputs(&job.xo, &job.platform, files)?;
     let output = &job.output_xclbin;
     if aie.is_some() && job.mode == VitisLinkMode::PostRouteTiming {
         return link_error("AI Engine sidecars require a full Vitis link");
@@ -279,31 +279,23 @@ pub fn reset_aie_sidecars(xo: &Path) -> std::io::Result<[PathBuf; 3]> {
     Ok([graph, config, controller])
 }
 
-fn discover_aie_inputs(xo: &Utf8Path, platform: &str) -> Result<Option<AieInputs>> {
+fn discover_aie_inputs(
+    xo: &Utf8Path,
+    platform: &str,
+    files: &mut LinkFiles,
+) -> Result<Option<AieInputs>> {
     let [libadf, config, pl_control, _] = aie_sidecars(xo.as_std_path())
         .map_err(|message| XilinxError::VitisLink(message.into()))?
         .map(crate::util::utf8);
     if !libadf.exists() && !config.exists() && !pl_control.exists() {
         return Ok(None);
     }
-    validate_input(
-        &libadf,
-        "AI Engine graph (`<name>.libadf.a`)",
-        XilinxError::VitisLink,
-    )?;
-    validate_input(
-        &config,
-        "AI Engine connectivity (`<name>.aie.cfg`)",
-        XilinxError::VitisLink,
-    )?;
+    files.input(&libadf, "AI Engine graph (`<name>.libadf.a`)")?;
+    files.input(&config, "AI Engine connectivity (`<name>.aie.cfg`)")?;
     let pl_control =
         (super::aie::pl_control::required(platform) || pl_control.exists()).then_some(pl_control);
     if let Some(path) = &pl_control {
-        validate_input(
-            path,
-            "AI Engine PL control (`<name>.aie_control.xo`)",
-            XilinxError::VitisLink,
-        )?;
+        files.input(path, "AI Engine PL control (`<name>.aie_control.xo`)")?;
     }
     Ok(Some(AieInputs {
         libadf,
@@ -379,6 +371,7 @@ fn run_link(
     runner: &dyn ToolRunner,
     job: &VitisLinkJob,
     xsa: Option<&XsaLink>,
+    timing_dir: &Utf8Path,
 ) -> Result<ToolOutput> {
     let emulation = job.mode == VitisLinkMode::HardwareEmulation;
     let output = xsa.map_or(&job.output_xclbin, |target| &target.path);
@@ -438,7 +431,8 @@ fn run_link(
     }
     inv.uploads.push(job.xo.clone());
     if !emulation {
-        let hook = job.artifacts_dir.join(FINAL_TIMING_HOOK_NAME);
+        let hook = timing_dir.join(FINAL_TIMING_HOOK_NAME);
+        remove_stale_output(&hook)?;
         fs_err::write(&hook, final_timing_tcl(&job.kernel_name))?;
         inv = inv.input_arg(ToolValue::prefixed_path(
             "--vivado.prop=run.impl_1.STEPS.POST_ROUTE_PHYS_OPT_DESIGN.TCL.POST=",
@@ -547,18 +541,32 @@ fn memory_aliases(job: &VitisLinkJob) -> Result<BTreeMap<String, String>> {
 }
 
 /// Run one link and return the routed kernel timing if implemented.
-pub fn run_vitis_link(runner: &dyn ToolRunner, job: &VitisLinkJob) -> Result<LinkOutput> {
-    let mut job = prepare_job(job)?;
-    let xsa = xsa_link(&job)?;
-    validate_input(&job.xo, "XO", XilinxError::VitisLink)?;
-    if let Some(xdc) = &job.floorplan_xdc {
-        validate_input(xdc, "floorplan XDC", XilinxError::VitisLink)?;
+pub fn run_vitis_link(runner: &dyn ToolRunner, source: &VitisLinkJob) -> Result<LinkOutput> {
+    let mut job = prepare_job(source)?;
+    let mut files = LinkFiles::default();
+    let xsa = xsa_link(&job, &mut files)?;
+    files.input(&source.xo, "XO")?;
+    if let Some(xdc) = &source.floorplan_xdc {
+        files.input(xdc, "floorplan XDC")?;
     }
-    if let Some(config) = &job.connectivity_config {
-        validate_input(config, "connectivity config", XilinxError::VitisLink)?;
+    if let Some(config) = &source.connectivity_config {
+        files.input(config, "connectivity config")?;
     }
 
-    fs_err::create_dir_all(&job.work_dir)?;
+    let output_parent = job
+        .output_xclbin
+        .parent()
+        .ok_or_else(|| XilinxError::VitisLink("xclbin path has no parent directory".into()))?;
+    fs_err::create_dir_all(output_parent)?;
+    fs_err::create_dir_all(&job.report_dir)?;
+    fs_err::create_dir_all(&job.log_dir)?;
+    let products =
+        std::iter::once(&job.output_xclbin).chain(xsa.as_ref().map(|target| &target.path));
+    for path in products.clone() {
+        files.output(path)?;
+    }
+
+    let config_stage;
     if let Some(config) = &job.connectivity_config {
         let text = fs_err::read_to_string(config)?;
         let aliases = memory_aliases(&job)?;
@@ -569,34 +577,39 @@ pub fn run_vitis_link(runner: &dyn ToolRunner, job: &VitisLinkJob) -> Result<Lin
                 .map(String::as_str)
         });
         if linked != text {
+            config_stage = files.scratch(&job.work_dir, &[LINK_CONFIG_NAME])?;
             job.connectivity_config = Some(super::stage_config(
-                &job.work_dir,
+                &config_stage.0,
                 config,
                 LINK_CONFIG_NAME,
                 &linked,
             )?);
         }
     }
-    let output_parent = job
-        .output_xclbin
-        .parent()
-        .ok_or_else(|| XilinxError::VitisLink("xclbin path has no parent directory".into()))?;
-    fs_err::create_dir_all(output_parent)?;
-    fs_err::create_dir_all(&job.report_dir)?;
-    fs_err::create_dir_all(&job.log_dir)?;
-    remove_stale_output(&job.output_xclbin)?;
-    if let Some(target) = &xsa {
-        remove_stale_output(&target.path)?;
+    // The hook writes its two products relative to its own location.
+    let (timing_dir, staging) = files.scratch(
+        &job.artifacts_dir,
+        &[
+            FINAL_TIMING_HOOK_NAME,
+            TIMING_REPORT_NAME,
+            KERNEL_CLOCK_NAME,
+        ],
+    )?;
+    let timing_report = timing_dir.join(TIMING_REPORT_NAME);
+    let kernel_clock = timing_dir.join(KERNEL_CLOCK_NAME);
+    for path in products.chain([&timing_report, &kernel_clock]) {
+        remove_stale_output(path)?;
     }
-    let timing_report = job.artifacts_dir.join(TIMING_REPORT_NAME);
-    let kernel_clock = job.artifacts_dir.join(KERNEL_CLOCK_NAME);
-    remove_stale_output(&timing_report)?;
-    remove_stale_output(&kernel_clock)?;
-    let link = run_link(runner, &job, xsa.as_ref())?;
+    let link = run_link(runner, &job, xsa.as_ref(), &timing_dir)?;
     let (recorded_mhz, timing) = if job.mode == VitisLinkMode::HardwareEmulation {
         (f64::from(job.target_mhz), None)
     } else {
         let (mhz, timing) = routed_timing(job.target_mhz, timing_report, &kernel_clock)?;
+        // The caller may publish the report after the link returns.
+        if let Some(dir) = staging {
+            let location = dir.keep();
+            log::debug!("Vitis timing artifacts in {}", location.display());
+        }
         (mhz, Some(timing))
     };
     Ok(LinkOutput {
@@ -644,6 +657,56 @@ fn append_tool_text(first: &mut String, second: &str) {
         first.push('\n');
     }
     first.push_str(second);
+}
+
+/// Preserve both the input path and the file it denotes. Cleanup operates
+/// on directory entries, so only parent symlinks participate in their keys.
+#[derive(Default)]
+pub(super) struct LinkFiles(BTreeSet<PathBuf>);
+
+fn entry(path: &Path) -> std::io::Result<PathBuf> {
+    Ok(fs_err::canonicalize(path.parent().unwrap_or(path))?
+        .join(path.file_name().unwrap_or_default()))
+}
+
+impl LinkFiles {
+    pub fn input(&mut self, path: &Utf8Path, label: &str) -> Result<()> {
+        validate_input(
+            &crate::util::absolutize(path),
+            label,
+            XilinxError::VitisLink,
+        )?;
+        // Removing even an intermediate link changes the user's input.
+        let mut file = std::path::absolute(path)?;
+        while self.0.insert(entry(&file)?) && file.is_symlink() {
+            let target = fs_err::read_link(&file)?;
+            file.pop();
+            file.push(target);
+        }
+        Ok(())
+    }
+
+    pub fn output(&mut self, path: &Utf8Path) -> Result<()> {
+        if !self.0.insert(entry(path.as_std_path())?) {
+            return link_error(format!(
+                "link output `{path}` overlaps another input or output"
+            ));
+        }
+        Ok(())
+    }
+
+    pub fn scratch(
+        &self,
+        dir: &Utf8Path,
+        names: &[&str],
+    ) -> Result<(Utf8PathBuf, Option<tempfile::TempDir>)> {
+        let root = fs_err::canonicalize(dir)?;
+        if names.iter().any(|name| self.0.contains(&root.join(name))) {
+            let staging = tempfile::tempdir_in(dir)?;
+            return Ok((crate::util::utf8(staging.path()), Some(staging)));
+        }
+        Ok((dir.to_owned(), None))
+    }
 }
 
 pub(super) fn remove_stale_output(path: impl AsRef<Path>) -> std::io::Result<()> {
@@ -1072,6 +1135,67 @@ ap_clk             -0.100       -1.000
         assert_eq!(call.uploads.len(), 2);
     }
 
+    #[test]
+    fn generated_config_and_timing_files_preserve_inputs_at_their_usual_paths() {
+        struct Timing;
+        impl ToolRunner for Timing {
+            fn run(&self, inv: &ToolInvocation) -> Result<ToolOutput> {
+                let hook = inv
+                    .uploads
+                    .iter()
+                    .find(|p| p.ends_with(FINAL_TIMING_HOOK_NAME))
+                    .unwrap();
+                fs_err::write(hook.with_file_name(TIMING_REPORT_NAME), timing_report())?;
+                Ok(ToolOutput::default())
+            }
+        }
+
+        let mut fixture = Fixture::new();
+        let config = fixture.timing_report();
+        let xdc = fixture.job.work_dir.join(LINK_CONFIG_NAME);
+        fs_err::create_dir_all(&fixture.job.artifacts_dir).unwrap();
+        #[cfg(unix)]
+        let config = {
+            // The timing report name is an intermediate link in the caller's path.
+            let alias = fixture.job.work_dir.join("user.ini");
+            std::os::unix::fs::symlink("../../connectivity.ini", &config).unwrap();
+            std::os::unix::fs::symlink("artifacts/timing_summary.rpt", &alias).unwrap();
+            alias
+        };
+        let original = "[connectivity]\nsp=Top.chan[0]:DDR\n";
+        fs_err::write(&config, original).unwrap();
+        fs_err::write(&xdc, "constraints").unwrap();
+        fixture.job.connectivity_config = Some(config.clone());
+        fixture.job.floorplan_xdc = Some(xdc.clone());
+
+        let output = run_vitis_link(&Timing, &fixture.job).unwrap();
+        assert_eq!(
+            fs_err::read(output.timing.unwrap().report).unwrap(),
+            timing_report()
+        );
+        assert_eq!(fs_err::read_to_string(&config).unwrap(), original);
+        assert_eq!(fs_err::read_to_string(&xdc).unwrap(), "constraints");
+    }
+
+    #[test]
+    fn conflicting_final_products_are_rejected_before_cleanup() {
+        let mut fixture = Fixture::new();
+        fixture.job.mode = VitisLinkMode::Full;
+        fixture.job.versal = true;
+        let output = fixture.job.output_xclbin.clone();
+        let xsa = output.with_extension("xsa");
+        fs_err::create_dir_all(&fixture.job.artifacts_dir).unwrap();
+        fs_err::write(&output, "bitstream").unwrap();
+        fs_err::write(&xsa, "archive").unwrap();
+        for input in [&output, &xsa] {
+            fixture.job.floorplan_xdc = Some(input.clone());
+            let error = fixture.rejected("a final artifact would remove the XDC");
+            assert!(error.to_string().contains(input.as_str()), "{error}");
+            assert_eq!(fs_err::read_to_string(&output).unwrap(), "bitstream");
+            assert_eq!(fs_err::read_to_string(&xsa).unwrap(), "archive");
+        }
+    }
+
     /// The floorplanner matches a `tapa::mmaps` channel as `chan[0]`, and the
     /// same file feeds the link, but v++ rejects that endpoint ("invalid port
     /// or argument name: chan[0]") and knows the kernel argument `chan_0`.
@@ -1094,8 +1218,13 @@ ap_clk             -0.100       -1.000
         .expect("write config");
         let original = fs_err::read(&config).unwrap();
         let linked = fixture.job.work_dir.join(LINK_CONFIG_NAME);
-        fs_err::create_dir_all(&fixture.job.work_dir).unwrap();
+        fs_err::create_dir_all(&fixture.job.artifacts_dir).unwrap();
         fs_err::hard_link(&config, &linked).unwrap();
+        fs_err::hard_link(
+            &config,
+            fixture.job.artifacts_dir.join(FINAL_TIMING_HOOK_NAME),
+        )
+        .unwrap();
         let (_, calls) = fixture.run_post_route();
 
         assert_eq!(fs_err::read(&config).unwrap(), original);

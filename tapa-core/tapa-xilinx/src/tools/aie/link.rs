@@ -55,37 +55,18 @@ pub fn link(runner: &dyn ToolRunner, job: &AieLinkJob) -> Result<LinkOutput> {
     let arguments = crate::util::absolutize(&job.arguments);
     let work = crate::util::absolutize(&job.work_dir);
     let output = crate::util::absolutize(&job.output_xclbin);
-    validate_input(&libadf, "AI Engine graph", XilinxError::VitisLink)?;
-    validate_input(&arguments, "argument list", XilinxError::VitisLink)?;
+    let mut files = vitis::LinkFiles::default();
+    files.input(&job.libadf, "AI Engine graph")?;
+    files.input(&job.arguments, "argument list")?;
     fs_err::create_dir_all(&work)?;
     if let Some(parent) = output.parent() {
         fs_err::create_dir_all(parent)?;
     }
     let xsa = xsa(&output);
-    // Cleanup removes a directory entry, including a dangling symlink.
-    // Resolve its parent so symlinked directories and `..` compare equally.
-    let entry = |path: &Utf8Path| -> std::io::Result<_> {
-        Ok(fs_err::canonicalize(path.parent().unwrap_or(path))?
-            .join(path.file_name().unwrap_or_default()))
-    };
-    let mut occupied = std::collections::BTreeSet::new();
-    for input in [&libadf, &arguments] {
-        occupied.insert(entry(input)?);
-        occupied.insert(fs_err::canonicalize(input)?);
-    }
-    for artifact in [&output, &xsa] {
-        if !occupied.insert(entry(artifact)?) {
-            return Err(XilinxError::VitisLink(format!(
-                "AI Engine link output `{artifact}` overlaps another input or output"
-            )));
-        }
-    }
-    let mut packaged = work.join("packaged.xclbin");
-    let staging;
-    if occupied.contains(&entry(&packaged)?) {
-        staging = tempfile::tempdir_in(&work)?;
-        packaged = crate::util::utf8(staging.path().join("packaged.xclbin"));
-    }
+    files.output(&output)?;
+    files.output(&xsa)?;
+    let (package_dir, _staging) = files.scratch(&work, &["packaged.xclbin"])?;
+    let packaged = package_dir.join("packaged.xclbin");
     for stale in [&output, &xsa, &packaged] {
         vitis::remove_stale_output(stale)?;
     }
