@@ -5,6 +5,8 @@
 //! a device is a new `*.json` plus one [`TABLES`] entry; the V80 file is the
 //! exception, holding one table per SLASH shell.
 
+use std::sync::OnceLock;
+
 use crate::device::model::{Device, DeviceValidationError};
 
 /// Every embedded device table, as `(key, json)`.
@@ -65,9 +67,12 @@ pub enum SelectError {
     },
 }
 
-/// Parse every table — the V80 file holds one device per shell — surfacing a
-/// malformed one as an error.
-fn all_devices() -> Result<Vec<Device>, SelectError> {
+/// Publish the embedded catalog only after every table passes validation.
+fn all_devices() -> Result<&'static [Device], SelectError> {
+    static DEVICES: OnceLock<Vec<Device>> = OnceLock::new();
+    if let Some(devices) = DEVICES.get() {
+        return Ok(devices);
+    }
     let mut devices = Vec::new();
     for (key, json) in TABLES {
         let parsed = if *key == "v80" {
@@ -90,12 +95,12 @@ fn all_devices() -> Result<Vec<Device>, SelectError> {
             devices.push(device);
         }
     }
-    Ok(devices)
+    Ok(DEVICES.get_or_init(|| devices))
 }
 
 fn matches_part(device: &Device, query: &str) -> bool {
-    query == device.key.to_ascii_lowercase()
-        || part_family(query) == part_family(&device.part_num.to_ascii_lowercase())
+    query.eq_ignore_ascii_case(&device.key)
+        || part_family(query).eq_ignore_ascii_case(part_family(&device.part_num))
 }
 
 /// The leading token of a part string, e.g. `xcu280` from
@@ -111,25 +116,7 @@ fn part_family(part: &str) -> &str {
 /// part number (`xcu280-fsvh2892-2L-e`), or any part string in the same family
 /// (`xcu280-…`). `v80` selects the default `v80_service` shell.
 pub fn select_device(part_num: &str) -> Result<Device, SelectError> {
-    let query = part_num.trim().to_ascii_lowercase();
-    let query = if query == "v80" {
-        "v80_service"
-    } else {
-        &query
-    };
-
-    let mut known = Vec::new();
-    for device in all_devices()? {
-        if matches_part(&device, query) {
-            return Ok(device);
-        }
-        known.push(device.key);
-    }
-
-    Err(SelectError::UnknownPart {
-        query: part_num.to_string(),
-        known: known.join(", "),
-    })
+    select_device_with_shell(part_num, None)
 }
 
 /// Select a device by part, optionally choosing the V80 service or compute shell.
@@ -138,24 +125,35 @@ pub fn select_device_with_shell(
     part_num: &str,
     shell: Option<&str>,
 ) -> Result<Device, SelectError> {
-    let device = select_device(part_num)?;
-    let Some(shell) = shell else {
-        return Ok(device);
-    };
-    let key = match (device.key.as_str(), shell) {
-        ("v80_service" | "v80_compute", "service") => "v80_service",
-        ("v80_service" | "v80_compute", "compute") => "v80_compute",
-        _ => {
-            return Err(SelectError::ShellMismatch {
-                shell: shell.to_owned(),
-                part_num: part_num.to_owned(),
+    let devices = all_devices()?;
+    let find = |name: &str| {
+        let query = name.trim();
+        let query = if query.eq_ignore_ascii_case("v80") {
+            "v80_service"
+        } else {
+            query
+        };
+        devices
+            .iter()
+            .find(|d| matches_part(d, query))
+            .ok_or_else(|| SelectError::UnknownPart {
+                query: name.to_owned(),
+                known: devices
+                    .iter()
+                    .map(|d| d.key.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", "),
             })
-        }
     };
-    if device.key == key {
-        Ok(device)
-    } else {
-        select_device(key)
+    let device = find(part_num)?;
+    match (device.key.as_str(), shell) {
+        (_, None) => Ok(device.clone()),
+        ("v80_service" | "v80_compute", Some("service")) => find("v80_service").cloned(),
+        ("v80_service" | "v80_compute", Some("compute")) => find("v80_compute").cloned(),
+        (_, Some(shell)) => Err(SelectError::ShellMismatch {
+            shell: shell.to_owned(),
+            part_num: part_num.to_owned(),
+        }),
     }
 }
 
