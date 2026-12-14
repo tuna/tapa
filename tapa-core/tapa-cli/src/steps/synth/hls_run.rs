@@ -318,7 +318,6 @@ fn find_and_parse_csynth(reports_dir: &camino::Utf8Path, task_name: &str) -> Res
 mod tests {
     use super::*;
 
-    use std::collections::BTreeMap;
     use std::time::{Duration, SystemTime};
 
     use tapa_xilinx::{MockToolRunner, ToolOutput};
@@ -331,11 +330,7 @@ mod tests {
 
     fn rewritten_leaf() -> tempfile::TempDir {
         let dir = tempfile::tempdir().unwrap();
-        let work = dir.path();
-        let tree = work.join(crate::tapacc::REWRITTEN_DIR);
-        fs::create_dir_all(&tree).unwrap();
-        fs::write(tree.join("Add.cpp"), b"int main(){}\n").unwrap();
-        fixtures::write_manifest(work, &["Add.cpp"]);
+        fixtures::write_sources(dir.path(), &["Add"]);
         dir
     }
 
@@ -381,13 +376,7 @@ mod tests {
     }
 
     fn leaf_design() -> Design {
-        Design {
-            schema_version: tapa_ir::graph::SCHEMA_VERSION,
-            top: "Add".to_string(),
-            target: tapa_ir::Target::XilinxHls,
-            tasks: BTreeMap::from([("Add".into(), crate::testutil::task("Add"))]),
-            cflags: Vec::new(),
-        }
+        fixtures::design([("Add", crate::testutil::task("Add"))])
     }
 
     /// The manifest→cflags contract: tree root and one `-I` per

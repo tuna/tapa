@@ -373,39 +373,19 @@ fn serialize_area<'a, S: serde::Serializer>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::Value;
     use std::collections::BTreeMap;
 
-    use tapa_ir::{AieStream, SynthTarget, Task, TaskInstance, TaskLevel};
+    use tapa_ir::{AieStream, SynthTarget, Task, TaskLevel};
     use tapa_xilinx::tools::aie::report::{AieKernelReport, AiePlioReport, AieTile};
 
-    use crate::steps::synth::fixtures;
+    use crate::steps::synth::fixtures::{self, design, timed_task};
     use crate::testutil::task;
 
-    fn leaf(name: &str, clock: Option<ClockPeriod>, area: Option<tapa_ir::Area>) -> Task {
-        Task {
-            total_area: area,
-            clock_period: clock,
-            ..task(name)
-        }
-    }
-
-    fn derived_task(
-        name: &str,
-        clock: Option<ClockPeriod>,
-        self_area: tapa_ir::Area,
-        tasks: BTreeMap<String, Vec<TaskInstance>>,
-    ) -> Task {
-        Task {
-            level: if tasks.is_empty() {
-                TaskLevel::Lower
-            } else {
-                TaskLevel::Upper
-            },
-            tasks,
-            self_area: Some(self_area),
-            clock_period: clock,
-            ..task(name)
+    fn area(lut: u64, ff: u64) -> Area {
+        Area {
+            lut,
+            ff,
+            ..Area::default()
         }
     }
 
@@ -472,35 +452,15 @@ mod tests {
     #[test]
     fn aie_json_has_widths_and_channels_only_at_root() {
         let dir = tempfile::tempdir().expect("tempdir");
-        let design = Design {
-            schema_version: tapa_ir::graph::SCHEMA_VERSION,
-            top: "Top".to_string(),
-            target: tapa_ir::Target::XilinxVitis,
-            tasks: BTreeMap::from([
-                (
-                    "Top".to_string(),
-                    derived_task(
-                        "Top",
-                        Some(ClockPeriod::from_picoseconds(2000)),
-                        tapa_ir::Area::default(),
-                        BTreeMap::from([("Add".to_string(), fixtures::instances(1))]),
-                    ),
-                ),
-                (
-                    "Add".to_string(),
-                    leaf("Add", Some(ClockPeriod::from_picoseconds(2000)), None),
-                ),
-            ]),
-            cflags: Vec::new(),
-        };
+        let mut top = timed_task("Top", 2000, &[("Add", 1)]);
+        top.self_area = Some(Area::default());
+        let mut design = design([("Top", top), ("Add", timed_task("Add", 2000, &[]))]);
+        design.target = tapa_ir::Target::XilinxVitis;
         let (aie_report, partition) = aie_fixture();
 
         let section = build_aie_section(aie_report, &partition, false).expect("check mapping");
         write_top_report(dir.path(), &design, "", Some(&section)).expect("write AIE report");
-        let parsed: Value = serde_json::from_str(
-            &fs::read_to_string(dir.path().join("report.json")).expect("read report"),
-        )
-        .expect("valid report JSON");
+        let parsed = fixtures::read_report(dir.path());
         assert_eq!(
             parsed["aie"],
             serde_json::json!({
@@ -637,41 +597,18 @@ mod tests {
     #[test]
     fn unsynthesized_task_clock_period_reads_as_zero() {
         let dir = tempfile::tempdir().expect("tempdir");
-        let mut custom_rtl = leaf(
-            "Custom",
-            None,
-            Some(tapa_ir::Area {
-                lut: 7,
-                ..tapa_ir::Area::default()
-            }),
-        );
-        custom_rtl.synth = SynthTarget::Ignore;
-        let tasks = BTreeMap::from([
-            ("Custom".to_string(), custom_rtl),
-            (
-                "Top".to_string(),
-                Task {
-                    level: TaskLevel::Upper,
-                    tasks: BTreeMap::from([("Custom".to_string(), fixtures::instances(1))]),
-                    clock_period: Some(ClockPeriod::from_picoseconds(2500)),
-                    ..task("Top")
-                },
-            ),
-        ]);
-        let design = Design {
-            schema_version: tapa_ir::graph::SCHEMA_VERSION,
-            top: "Top".to_string(),
-            target: tapa_ir::Target::XilinxHls,
-            tasks,
-            cflags: Vec::new(),
+        let custom_rtl = Task {
+            synth: SynthTarget::Ignore,
+            total_area: Some(area(7, 0)),
+            ..task("Custom")
         };
-
+        let design = design([
+            ("Top", timed_task("Top", 2500, &[("Custom", 1)])),
+            ("Custom", custom_rtl),
+        ]);
         write_top_report(dir.path(), &design, "", None)
             .expect("report must not fail on empty clock");
-        let parsed: Value = serde_json::from_str(
-            &fs::read_to_string(dir.path().join("report.json")).expect("read report"),
-        )
-        .expect("valid report json");
+        let parsed = fixtures::read_report(dir.path());
 
         // The ignored child contributes 0, so the top's own 2.5 wins.
         assert_eq!(parsed["performance"]["clock_period"], "2.5");
@@ -685,18 +622,17 @@ mod tests {
     fn deep_hierarchy_reports_area_overflow_at_the_outermost_task() {
         const DEPTH: u64 = 4096;
         let mut design = fixtures::vadd_design();
-        let area = |lut| Area {
-            lut,
-            ..Area::default()
-        };
-        design.tasks.get_mut(&design.top).unwrap().total_area = Some(area(u64::MAX - DEPTH + 1));
+        design.tasks.get_mut(&design.top).unwrap().total_area = Some(area(u64::MAX - DEPTH + 1, 0));
         for i in 1..=DEPTH {
             let child = std::mem::replace(&mut design.top, format!("Level{i}"));
-            let calls = BTreeMap::from([(child, fixtures::instances(1))]);
-            let task = derived_task(&design.top, None, area(1), calls);
-            design.tasks.insert(design.top.clone(), task);
+            let parent = Task {
+                level: TaskLevel::Upper,
+                tasks: BTreeMap::from([(child, fixtures::instances(1))]),
+                self_area: Some(area(1, 0)),
+                ..task(&design.top)
+            };
+            design.tasks.insert(design.top.clone(), parent);
         }
-
         let dir = tempfile::tempdir().unwrap();
         let error = write_top_report(dir.path(), &design, "", None).expect_err("area overflow");
         assert!(matches!(error, CliError::Report(message)
@@ -707,59 +643,20 @@ mod tests {
     #[test]
     fn derives_recursive_metrics_when_total_area_is_empty() {
         let dir = tempfile::tempdir().expect("tempdir");
-        let mut tasks = BTreeMap::new();
-        tasks.insert(
-            "Leaf".to_string(),
-            derived_task(
-                "Leaf",
-                Some(ClockPeriod::from_picoseconds(4000)),
-                tapa_ir::Area {
-                    lut: 11,
-                    ff: 1,
-                    ..tapa_ir::Area::default()
-                },
-                BTreeMap::new(),
-            ),
-        );
-        tasks.insert(
-            "Middle".to_string(),
-            derived_task(
-                "Middle",
-                Some(ClockPeriod::from_picoseconds(2500)),
-                tapa_ir::Area {
-                    lut: 7,
-                    ff: 2,
-                    ..tapa_ir::Area::default()
-                },
-                BTreeMap::from([("Leaf".to_string(), fixtures::instances(3))]),
-            ),
-        );
-        tasks.insert(
-            "Top".to_string(),
-            derived_task(
-                "Top",
-                Some(ClockPeriod::from_picoseconds(2000)),
-                tapa_ir::Area {
-                    lut: 5,
-                    ff: 3,
-                    ..tapa_ir::Area::default()
-                },
-                BTreeMap::from([("Middle".to_string(), fixtures::instances(2))]),
-            ),
-        );
-        let design = Design {
-            schema_version: tapa_ir::graph::SCHEMA_VERSION,
-            top: "Top".to_string(),
-            target: tapa_ir::Target::XilinxHls,
-            tasks,
-            cflags: Vec::new(),
+        let measured = |name, clock, own_area, calls| Task {
+            self_area: Some(own_area),
+            ..timed_task(name, clock, calls)
         };
-
+        let design = design([
+            ("Top", measured("Top", 2000, area(5, 3), &[("Middle", 2)])),
+            (
+                "Middle",
+                measured("Middle", 2500, area(7, 2), &[("Leaf", 3)]),
+            ),
+            ("Leaf", measured("Leaf", 4000, area(11, 1), &[])),
+        ]);
         write_top_report(dir.path(), &design, "", None).expect("write report");
-        let parsed: Value = serde_json::from_str(
-            &fs::read_to_string(dir.path().join("report.json")).expect("read report"),
-        )
-        .expect("valid report json");
+        let parsed = fixtures::read_report(dir.path());
 
         // Published in canonical nanoseconds: `4`, not the `4.0` a
         // tool happened to print.
@@ -795,38 +692,12 @@ mod tests {
     #[test]
     fn writes_report_for_upper_top_with_breakdown() {
         let dir = tempfile::tempdir().expect("tempdir");
-        let mut tasks = BTreeMap::new();
-        tasks.insert(
-            "VecAdd".to_string(),
-            Task {
-                level: TaskLevel::Upper,
-                tasks: BTreeMap::from([("Add".to_string(), fixtures::instances(2))]),
-                total_area: Some(tapa_ir::Area {
-                    lut: 100,
-                    ..tapa_ir::Area::default()
-                }),
-                clock_period: Some(ClockPeriod::from_picoseconds(3330)),
-                ..task("VecAdd")
-            },
-        );
-        tasks.insert(
-            "Add".to_string(),
-            leaf(
-                "Add",
-                Some(ClockPeriod::from_picoseconds(3330)),
-                Some(tapa_ir::Area {
-                    lut: 50,
-                    ..tapa_ir::Area::default()
-                }),
-            ),
-        );
-        let design = Design {
-            schema_version: tapa_ir::graph::SCHEMA_VERSION,
-            top: "VecAdd".to_string(),
-            target: tapa_ir::Target::XilinxVitis,
-            tasks,
-            cflags: Vec::new(),
-        };
+        let mut top = timed_task("VecAdd", 3330, &[("Add", 2)]);
+        top.total_area = Some(area(100, 0));
+        let mut add = timed_task("Add", 3330, &[]);
+        add.total_area = Some(area(50, 0));
+        let mut design = design([("VecAdd", top), ("Add", add)]);
+        design.target = tapa_ir::Target::XilinxVitis;
         write_top_report(dir.path(), &design, "", None).expect("write report");
         let yaml = fs::read_to_string(dir.path().join("report.yaml")).expect("read yaml");
         assert!(yaml.contains("name: VecAdd"));
@@ -836,8 +707,7 @@ mod tests {
             yaml.contains("count: 2"),
             "report missing breakdown count: {yaml}"
         );
-        let json_str = fs::read_to_string(dir.path().join("report.json")).expect("read json");
-        let parsed: Value = serde_json::from_str(&json_str).expect("valid json");
+        let parsed = fixtures::read_report(dir.path());
         assert_eq!(parsed["name"], "VecAdd");
         assert_eq!(parsed["area"]["source"], "synth"); // total_area populated
         assert_eq!(parsed["performance"]["clock_period"], "3.33");
@@ -852,23 +722,9 @@ mod tests {
     #[test]
     fn override_schema_wins() {
         let dir = tempfile::tempdir().expect("tempdir");
-        let mut tasks = BTreeMap::new();
-        tasks.insert(
-            "T".to_string(),
-            leaf("T", Some(ClockPeriod::from_picoseconds(3330)), None),
-        );
-        let design = Design {
-            schema_version: tapa_ir::graph::SCHEMA_VERSION,
-            top: "T".to_string(),
-            target: tapa_ir::Target::XilinxHls,
-            tasks,
-            cflags: Vec::new(),
-        };
+        let design = design([("T", timed_task("T", 3330, &[]))]);
         write_top_report(dir.path(), &design, "9.9.9-override", None).expect("write");
-        let parsed: Value = serde_json::from_str(
-            &fs::read_to_string(dir.path().join("report.json")).expect("read"),
-        )
-        .expect("json");
+        let parsed = fixtures::read_report(dir.path());
         assert_eq!(parsed["schema"], "9.9.9-override");
         assert_eq!(parsed["area"]["source"], "hls"); // empty total_area
     }

@@ -228,7 +228,7 @@ mod tests {
 
     use tapa_ir::port::ArgCategory;
 
-    use crate::steps::synth::fixtures;
+    use crate::steps::synth::fixtures::{self, design, write_sources};
 
     fn task(srcs: &[&str]) -> Task {
         task_with(srcs, &[], &[])
@@ -243,32 +243,11 @@ mod tests {
         }
     }
 
-    fn design(tasks: &[(&str, Task)]) -> Design {
-        Design {
-            schema_version: tapa_ir::graph::SCHEMA_VERSION,
-            top: tasks[0].0.to_string(),
-            target: tapa_ir::Target::XilinxHls,
-            cflags: Vec::new(),
-            tasks: tasks
-                .iter()
-                .map(|(name, t)| ((*name).to_string(), t.clone()))
-                .collect(),
-        }
-    }
-
-    fn write_src(dir: &Path, name: &str) {
-        let tree = dir.join(crate::tapacc::REWRITTEN_DIR);
-        fs::create_dir_all(&tree).expect("mkdir rewritten");
-        let src = format!("{name}.cpp");
-        fs::write(tree.join(&src), "int main(){}\n").expect("write src");
-        fixtures::write_manifest(dir, &[&src]);
-    }
-
     #[test]
     fn resolves_tree_relative_paths() {
         let dir = tempfile::tempdir().expect("tempdir");
-        write_src(dir.path(), "Add");
-        let d = design(&[("Add", task(&["Add.cpp"]))]);
+        write_sources(dir.path(), &["Add"]);
+        let d = design([("Add", task(&["Add.cpp"]))]);
         let sources = stage_hls_sources(dir.path(), &d).expect("stage");
         assert_eq!(
             sources.srcs(&d.tasks["Add"]),
@@ -284,7 +263,7 @@ mod tests {
     fn missing_src_names_the_task_and_tree() {
         let dir = tempfile::tempdir().expect("tempdir");
         fixtures::write_manifest(dir.path(), &["Add.cpp"]);
-        let d = design(&[("Add", task(&["Add.cpp"]))]);
+        let d = design([("Add", task(&["Add.cpp"]))]);
         let err = stage_hls_sources(dir.path(), &d).expect_err("missing src must fail");
         let msg = err.to_string();
         assert!(
@@ -296,10 +275,10 @@ mod tests {
     #[test]
     fn escaping_src_is_rejected() {
         let dir = tempfile::tempdir().expect("tempdir");
-        write_src(dir.path(), "Add");
+        write_sources(dir.path(), &["Add"]);
         fs::write(dir.path().join("evil.cpp"), "x").expect("write decoy");
         for bad in ["../evil.cpp", "/etc/passwd"] {
-            let d = design(&[("Add", task(&[bad]))]);
+            let d = design([("Add", task(&[bad]))]);
             let err = stage_hls_sources(dir.path(), &d).expect_err("escaping src must fail");
             assert!(
                 err.to_string().contains("inside the rewritten tree"),
@@ -311,8 +290,8 @@ mod tests {
     #[test]
     fn empty_srcs_manifest_is_rejected() {
         let dir = tempfile::tempdir().expect("tempdir");
-        write_src(dir.path(), "Add");
-        let d = design(&[("Add", task(&[]))]);
+        write_sources(dir.path(), &["Add"]);
+        let d = design([("Add", task(&[]))]);
         let err = stage_hls_sources(dir.path(), &d).expect_err("empty must fail");
         assert!(err.to_string().contains("empty `srcs` manifest"), "{err}");
     }
@@ -323,7 +302,7 @@ mod tests {
     #[test]
     fn tcl_unsafe_manifest_entries_are_rejected() {
         let dir = tempfile::tempdir().expect("tempdir");
-        write_src(dir.path(), "Add");
+        write_sources(dir.path(), &["Add"]);
         for (include_dirs, defines, culprit) in [
             (&["../escape"][..], &[][..], "../escape"),
             (&["/abs"][..], &[][..], "/abs"),
@@ -335,7 +314,7 @@ mod tests {
             ),
             (&[""][..], &[""][..], "must be an identifier"),
         ] {
-            let d = design(&[("Add", task_with(&["Add.cpp"], include_dirs, defines))]);
+            let d = design([("Add", task_with(&["Add.cpp"], include_dirs, defines))]);
             let err = stage_hls_sources(dir.path(), &d).expect_err(&format!(
                 "include={include_dirs:?} defines={defines:?} must be rejected"
             ));
@@ -345,7 +324,7 @@ mod tests {
             );
         }
         // The empty include dir (tree root) and well-formed entries pass.
-        let d = design(&[(
+        let d = design([(
             "Add",
             task_with(
                 &["Add.cpp"],
@@ -359,12 +338,12 @@ mod tests {
     #[test]
     fn freshness_deps_cover_owned_headers_and_manifest_but_srcs_stay_tus() {
         let dir = tempfile::tempdir().expect("tempdir");
-        write_src(dir.path(), "Add");
+        write_sources(dir.path(), &["Add"]);
         let tree = dir.path().join(crate::tapacc::REWRITTEN_DIR);
         fs::write(tree.join("Add.h"), "#define VALUE 1\n").expect("write header");
         fixtures::write_manifest(dir.path(), &["Add.cpp", "Add.h"]);
 
-        let d = design(&[("Add", task(&["Add.cpp"]))]);
+        let d = design([("Add", task(&["Add.cpp"]))]);
         let sources = stage_hls_sources(dir.path(), &d).expect("stage");
         assert_eq!(
             sources.srcs(&d.tasks["Add"]),
@@ -383,8 +362,8 @@ mod tests {
     #[test]
     fn missing_or_malformed_ownership_manifest_is_rejected() {
         let dir = tempfile::tempdir().expect("tempdir");
-        write_src(dir.path(), "Add");
-        let d = design(&[("Add", task(&["Add.cpp"]))]);
+        write_sources(dir.path(), &["Add"]);
+        let d = design([("Add", task(&["Add.cpp"]))]);
         let manifest = dir
             .path()
             .join(crate::tapacc::REWRITTEN_DIR)
@@ -413,8 +392,8 @@ mod tests {
     #[test]
     fn ownership_manifest_paths_and_src_membership_are_validated() {
         let dir = tempfile::tempdir().expect("tempdir");
-        write_src(dir.path(), "Add");
-        let d = design(&[("Add", task(&["Add.cpp"]))]);
+        write_sources(dir.path(), &["Add"]);
+        let d = design([("Add", task(&["Add.cpp"]))]);
         for bad in ["../outside.h", "/outside.h", ""] {
             fixtures::write_manifest(dir.path(), &[bad]);
             let err = stage_hls_sources(dir.path(), &d).expect_err("bad path must fail");
@@ -429,11 +408,11 @@ mod tests {
     #[test]
     fn rejects_reserved_upper_port_name() {
         let dir = tempfile::tempdir().expect("tempdir");
-        write_src(dir.path(), "Top");
+        write_sources(dir.path(), &["Top"]);
         let mut top = task(&["Top.cpp"]);
         top.level = TaskLevel::Upper;
         top.ports = vec![crate::testutil::port("in", ArgCategory::Mmap, "int*", 32)];
-        let d = design(&[("Top", top)]);
+        let d = design([("Top", top)]);
         let err = stage_hls_sources(dir.path(), &d).expect_err("must reject reserved name");
         assert!(
             matches!(err, crate::error::CliError::InvalidArg(ref m)

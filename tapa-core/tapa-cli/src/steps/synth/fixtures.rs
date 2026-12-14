@@ -1,7 +1,4 @@
-//! Test fixtures shared by the synth step's test modules: the
-//! rewritten-tree ownership manifest writer, the source-staging
-//! shortcut, and the two-task `VecAdd` design. The typed task/port
-//! builders live in [`crate::testutil`].
+//! Shared synthesis fixtures. Keep task declarations in [`crate::testutil`].
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -76,25 +73,64 @@ pub fn staged(work: &Path, design: &Design) -> TaskSources {
     stage_hls_sources(work, design).expect("stage sources")
 }
 
-/// The two-task `VecAdd` design: lower `Add` instantiated once by upper
-/// top `VecAdd`, both HLS-targeted.
-pub fn vadd_design() -> Design {
-    let mut tasks = BTreeMap::new();
-    tasks.insert("Add".to_string(), task("Add"));
-    tasks.insert(
-        "VecAdd".to_string(),
-        Task {
-            level: TaskLevel::Upper,
-            tasks: BTreeMap::from([("Add".to_string(), instances(1))]),
-            clock_period: Some(ClockPeriod::from_picoseconds(3330)),
-            ..task("VecAdd")
-        },
-    );
+/// The first task is the top, independent of alphabetical order.
+pub fn design<const N: usize>(tasks: [(&str, Task); N]) -> Design {
     Design {
         schema_version: tapa_ir::graph::SCHEMA_VERSION,
-        top: "VecAdd".to_string(),
+        top: tasks[0].0.into(),
         target: tapa_ir::Target::XilinxHls,
-        tasks,
+        tasks: tasks
+            .into_iter()
+            .map(|(name, task)| (name.into(), task))
+            .collect(),
         cflags: Vec::new(),
     }
+}
+
+pub fn timed_task(name: &str, period_ps: u64, calls: &[(&str, usize)]) -> Task {
+    Task {
+        level: if calls.is_empty() {
+            TaskLevel::Lower
+        } else {
+            TaskLevel::Upper
+        },
+        tasks: calls
+            .iter()
+            .map(|&(name, count)| (name.into(), instances(count)))
+            .collect(),
+        clock_period: Some(ClockPeriod::from_picoseconds(period_ps)),
+        ..task(name)
+    }
+}
+
+pub fn vadd_design() -> Design {
+    design([
+        ("VecAdd", timed_task("VecAdd", 3330, &[("Add", 1)])),
+        ("Add", task("Add")),
+    ])
+}
+
+pub fn write_sources(work: &Path, names: &[&str]) {
+    let tree = work.join(crate::tapacc::REWRITTEN_DIR);
+    fs::create_dir_all(&tree).unwrap();
+    let mut files = Vec::new();
+    for name in names {
+        let src = format!("{name}.cpp");
+        fs::write(tree.join(&src), format!("void {name}() {{}}\n")).unwrap();
+        files.push(src);
+    }
+    write_manifest(work, &files.iter().map(String::as_str).collect::<Vec<_>>());
+}
+
+pub fn read_report(work: &Path) -> serde_json::Value {
+    let text = fs::read_to_string(work.join("report.json")).expect("read report");
+    serde_json::from_str(&text).expect("valid report JSON")
+}
+
+pub fn stub_module(name: &str) -> String {
+    format!(
+        "module {name}(\n  input wire ap_clk,\n  input wire ap_rst_n,\n  \
+         input wire ap_start,\n  output wire ap_done,\n  output wire ap_idle,\n  \
+         output wire ap_ready\n);\nendmodule\n"
+    )
 }

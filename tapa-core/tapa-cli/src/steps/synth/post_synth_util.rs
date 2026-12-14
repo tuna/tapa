@@ -408,17 +408,8 @@ mod tests {
     }
 
     fn setup_work_dir(dir: &Path, tasks: &[&str]) {
-        fs::create_dir_all(dir.join(crate::tapacc::REWRITTEN_DIR)).expect("mkdir rewritten");
+        fixtures::write_sources(dir, tasks);
         fs::create_dir_all(dir.join("rtl")).expect("mkdir rtl");
-        let mut owned = Vec::new();
-        for name in tasks {
-            let src = format!("{name}.cpp");
-            let body = format!("void {name}() {{}}\n");
-            fs::write(dir.join(crate::tapacc::REWRITTEN_DIR).join(&src), body).expect("write src");
-            owned.push(src);
-        }
-        let owned = owned.iter().map(String::as_str).collect::<Vec<_>>();
-        fixtures::write_manifest(dir, &owned);
     }
 
     /// A fresh malformed report must not keep the next run from

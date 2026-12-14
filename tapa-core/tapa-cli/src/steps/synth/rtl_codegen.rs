@@ -221,22 +221,14 @@ mod tests {
     use super::*;
     use std::collections::BTreeMap;
 
-    use tapa_ir::{SynthTarget, Task, TaskInstance};
+    use tapa_ir::{ArgCategory, SynthTarget, Task};
 
     use crate::steps::synth::fixtures;
     use crate::testutil::{port, task};
 
     fn write_stub_module(dir: &Path, task_name: &str) -> Utf8PathBuf {
         let path = dir.join(format!("{task_name}.v"));
-        fs::write(
-            &path,
-            format!(
-                "module {task_name}(\n  input wire ap_clk,\n  input wire ap_rst_n,\n  \
-                 input wire ap_start,\n  output wire ap_done,\n  output wire ap_idle,\n  \
-                 output wire ap_ready\n);\nendmodule\n"
-            ),
-        )
-        .expect("write HLS module");
+        fs::write(&path, fixtures::stub_module(task_name)).expect("write HLS module");
         Utf8PathBuf::from_path_buf(path).expect("UTF-8 path")
     }
 
@@ -341,52 +333,29 @@ mod tests {
         assert!(candidate_dir.join("rtl/Add.v").is_file());
     }
 
+    fn ignored_task(name: &str) -> Task {
+        Task {
+            srcs: Vec::new(),
+            ports: vec![port("n", ArgCategory::Scalar, "uint64_t", 64)],
+            synth: SynthTarget::Ignore,
+            ..task(name)
+        }
+    }
+
     #[test]
     fn generate_rtl_tree_writes_ignored_task_template_and_placeholder() {
-        use tapa_ir::ArgCategory;
-
         let mut design = fixtures::vadd_design();
-        design.tasks.insert(
-            "Add_Upper".to_string(),
-            Task {
-                srcs: Vec::new(),
-                ports: vec![port("n", ArgCategory::Scalar, "uint64_t", 64)],
-                synth: SynthTarget::Ignore,
-                ..task("Add_Upper")
-            },
-        );
+        design
+            .tasks
+            .insert("Add_Upper".into(), ignored_task("Add_Upper"));
         let top = design.tasks.get_mut("VecAdd").expect("top task");
-        top.tasks = BTreeMap::from_iter([(
-            "Add_Upper".to_string(),
-            vec![TaskInstance {
-                name: None,
-                args: BTreeMap::from([(
-                    "n".to_string(),
-                    tapa_ir::Arg::named("1".to_string(), ArgCategory::Scalar),
-                )]),
-                step: 0,
-                position: 0,
-            }],
-        )]);
-
+        let mut calls = fixtures::instances(1);
+        calls[0]
+            .args
+            .insert("n".into(), tapa_ir::Arg::named("1", ArgCategory::Scalar));
+        top.tasks = BTreeMap::from([("Add_Upper".into(), calls)]);
         let dir = tempfile::tempdir().expect("tempdir");
-        let top_rtl = dir.path().join("VecAdd.v");
-        fs::write(
-            &top_rtl,
-            "module VecAdd(\n\
-             input wire ap_clk, input wire ap_rst_n, input wire ap_start,\n\
-             output wire ap_done, output wire ap_idle, output wire ap_ready\n\
-             ); endmodule\n",
-        )
-        .expect("write top RTL");
-        let top_rtl = Utf8PathBuf::from_path_buf(top_rtl).expect("UTF-8 path");
-        let hdl_inputs = TaskHdlInputs::from_iter([
-            (
-                "Add".to_string(),
-                vec![write_stub_module(dir.path(), "Add")],
-            ),
-            ("VecAdd".to_string(), vec![top_rtl]),
-        ]);
+        let hdl_inputs = write_stub_inputs(dir.path(), &["Add", "VecAdd"]);
 
         generate_rtl_tree(dir.path(), design, &hdl_inputs, None).expect("generate");
         let template_path = dir.path().join("template/Add_Upper.v");
@@ -408,25 +377,24 @@ mod tests {
         );
     }
 
+    fn invalid_input(file: &str, module: &str) -> CliError {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join(file);
+        fs::write(&path, format!("module {module}; endmodule\n")).unwrap();
+        let mut inputs = write_stub_inputs(dir.path(), &["VecAdd"]);
+        inputs.insert(
+            "Add".into(),
+            vec![Utf8PathBuf::from_path_buf(path).unwrap()],
+        );
+        let Err(error) = prepare_rtl_state(fixtures::vadd_design(), &inputs, None) else {
+            panic!("{file} declaring {module} cannot stand in for the Add task");
+        };
+        error
+    }
+
     #[test]
     fn prepare_requires_each_hls_tasks_exact_top_module() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let auxiliary = dir.path().join("Add.sv");
-        fs::write(&auxiliary, "module Add; endmodule\n").expect("write wrong extension");
-        let inputs = TaskHdlInputs::from_iter([
-            (
-                "Add".to_string(),
-                vec![Utf8PathBuf::from_path_buf(auxiliary).expect("UTF-8 path")],
-            ),
-            (
-                "VecAdd".to_string(),
-                vec![write_stub_module(dir.path(), "VecAdd")],
-            ),
-        ]);
-
-        let Err(error) = prepare_rtl_state(fixtures::vadd_design(), &inputs, None) else {
-            panic!("a different extension cannot stand in for the exact task top file");
-        };
+        let error = invalid_input("Add.sv", "Add");
         assert!(
             error.to_string().contains("Add.v"),
             "the diagnostic must name the expected top module: {error}",
@@ -435,23 +403,7 @@ mod tests {
 
     #[test]
     fn prepare_rejects_wrong_module_name_in_exact_top_file() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let add_path = dir.path().join("Add.v");
-        fs::write(&add_path, "module Add_helper; endmodule\n").expect("write wrong module");
-        let inputs = TaskHdlInputs::from_iter([
-            (
-                "Add".to_string(),
-                vec![Utf8PathBuf::from_path_buf(add_path).expect("UTF-8 path")],
-            ),
-            (
-                "VecAdd".to_string(),
-                vec![write_stub_module(dir.path(), "VecAdd")],
-            ),
-        ]);
-
-        let Err(error) = prepare_rtl_state(fixtures::vadd_design(), &inputs, None) else {
-            panic!("the top file must declare the task's exact module name");
-        };
+        let error = invalid_input("Add.v", "Add_helper");
         assert!(
             error.to_string().contains("Add_helper")
                 && error.to_string().contains("expected `Add`"),
@@ -476,19 +428,8 @@ mod tests {
 
     #[test]
     fn templates_info_emits_typed_ports_for_ignore_tasks() {
-        use tapa_ir::ArgCategory;
         let mut design = fixtures::vadd_design();
-        // Drop a `target(\"ignore\")` task that carries a port so the
-        // writer folds it into the emitted schema.
-        design.tasks.insert(
-            "Stub".to_string(),
-            Task {
-                srcs: Vec::new(),
-                ports: vec![port("n", ArgCategory::Scalar, "uint64_t", 64)],
-                synth: SynthTarget::Ignore,
-                ..task("Stub")
-            },
-        );
+        design.tasks.insert("Stub".into(), ignored_task("Stub"));
         let dir = tempfile::tempdir().expect("tempdir");
         write_templates_info(dir.path(), &design).expect("write");
         let raw = fs::read_to_string(dir.path().join("templates_info.json")).expect("read");

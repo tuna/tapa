@@ -284,9 +284,7 @@ mod tests {
 
     use std::collections::BTreeMap;
 
-    use tapa_ir::{
-        Area, ArgCategory, FloorplanResult, SynthTarget, Target, Task, TaskGraph, TaskLevel,
-    };
+    use tapa_ir::{Area, ArgCategory, FloorplanResult, SynthTarget, Target, Task, TaskLevel};
     use tapa_xilinx::tools::aie::report::{AieKernelReport, AieReport, AieTile};
     use tapa_xilinx::{CsynthReport, MockToolRunner, ToolInvocation, ToolOutput};
 
@@ -322,19 +320,10 @@ mod tests {
         top.ports
             .push(crate::testutil::port("n", ArgCategory::Scalar, "int", 32));
         top.tasks.insert("Add".to_string(), fixtures::instances(1));
-        WorkState::new(TaskGraph {
-            schema_version: tapa_ir::graph::SCHEMA_VERSION,
-            top: "Top".to_string(),
-            target: Target::XilinxVitis,
-            tasks: BTreeMap::from([
-                (
-                    "Add".to_string(),
-                    task("Add", TaskLevel::Lower, SynthTarget::Aie),
-                ),
-                ("Top".to_string(), top),
-            ]),
-            cflags: Vec::new(),
-        })
+        let add = task("Add", TaskLevel::Lower, SynthTarget::Aie);
+        let mut graph = fixtures::design([("Top", top), ("Add", add)]);
+        graph.target = Target::XilinxVitis;
+        WorkState::new(graph)
     }
 
     fn prepare_aie_work(work: &Path, state: &WorkState) {
@@ -505,10 +494,7 @@ mod tests {
             persisted.graph, state.graph,
             "typed PL metrics are preserved"
         );
-        let report: serde_json::Value = serde_json::from_str(
-            &fs_err::read_to_string(work.join("report.json")).expect("read report"),
-        )
-        .expect("parse report");
+        let report = fixtures::read_report(work);
         assert_eq!(
             report["aie"]["per_kernel"]["tapa_aie_Add_0"]["program_bytes"],
             4096
@@ -563,10 +549,7 @@ mod tests {
                 persisted.graph, state.graph,
                 "PL metrics remain typed state"
             );
-            let report: serde_json::Value = serde_json::from_str(
-                &fs_err::read_to_string(work.join("report.json")).expect("read stale report"),
-            )
-            .expect("parse stale report");
+            let report = fixtures::read_report(work);
             assert_eq!(
                 report["aie"]["per_kernel"]["tapa_aie_Add_0"]["program_bytes"], 1,
                 "invalidated reports are not refreshed as current"
@@ -660,48 +643,28 @@ mod tests {
     /// `ToolRunner` stub that pre-stages a well-formed
     /// `project/<top>/syn/{report,verilog}` tree under `cwd` so
     /// `tapa_xilinx::run_hls`'s harvester succeeds.
-    struct StubHls {
-        responses: Mutex<Vec<(String, String)>>,
-    }
-
-    impl StubHls {
-        fn new(responses: Vec<(String, String)>) -> Self {
-            Self {
-                responses: Mutex::new(responses),
-            }
-        }
-    }
+    struct StubHls(Mutex<Vec<&'static str>>);
 
     impl ToolRunner for StubHls {
         fn run(&self, inv: &ToolInvocation) -> tapa_xilinx::Result<ToolOutput> {
-            let cwd = inv.cwd.clone().expect("HLS sets cwd");
-            // Route by TAPA_KERNEL_PATH_0's cpp basename so parallel
-            // HLS dispatch (new default) stages each task under the
-            // correct `project/<task>/syn/` tree. Queue is still
-            // consulted for the verilog body content, keyed on top.
-            let inferred_top = inv.env.get("TAPA_KERNEL_PATH_0").and_then(|p| {
-                std::path::Path::new(&p.to_string())
-                    .file_stem()
-                    .and_then(|s| s.to_str())
-                    .map(str::to_string)
-            });
-            let mut q = self.responses.lock().expect("poisoned");
-            let (top, body) = if let Some(name) = inferred_top {
-                let idx = q.iter().position(|(t, _)| t == &name).unwrap_or_else(|| {
-                    let queued_tops = q.iter().map(|(top, _)| top.as_str()).collect::<Vec<_>>();
-                    panic!(
-                        "StubHls: no response queued for inferred top `{name}`; queued \
-                         tops: {queued_tops:?}"
-                    );
+            let cwd = inv.cwd.as_ref().expect("HLS sets cwd");
+            // Jobs can arrive in either order. Match each source basename
+            // to a queued top, falling back to queue order without a source.
+            let top = {
+                let mut queued = self.0.lock().expect("poisoned");
+                let source = inv.env.get("TAPA_KERNEL_PATH_0").map(ToString::to_string);
+                let name = source
+                    .as_deref()
+                    .and_then(|path| camino::Utf8Path::new(path).file_stem());
+                let index = name.map_or(0, |name| {
+                    queued.iter().position(|&top| top == name).unwrap_or_else(|| {
+                        panic!("StubHls: no response queued for inferred top `{name}`; queued tops: {queued:?}")
+                    })
                 });
-                let (_, body) = q.remove(idx);
-                (name, body)
-            } else {
-                let (top, body) = q.first().cloned().expect("StubHls: no response queued");
-                q.remove(0);
-                (top, body)
+                assert!(!queued.is_empty(), "StubHls: no response queued");
+                queued.remove(index)
             };
-            let syn = cwd.join("project").join(&top).join("syn");
+            let syn = cwd.join("project").join(top).join("syn");
             fs_err::create_dir_all(syn.join("report")).expect("mkdir report");
             fs_err::create_dir_all(syn.join("verilog")).expect("mkdir verilog");
             fs_err::write(
@@ -721,12 +684,12 @@ mod tests {
 </profile>"#,
             )
             .expect("csynth.xml");
-            fs_err::write(syn.join("verilog").join(format!("{top}.v")), body).expect("write v");
-            Ok(ToolOutput {
-                exit_code: 0,
-                stdout: String::new(),
-                stderr: String::new(),
-            })
+            fs_err::write(
+                syn.join("verilog").join(format!("{top}.v")),
+                fixtures::stub_module(top),
+            )
+            .expect("write v");
+            Ok(ToolOutput::default())
         }
     }
 
@@ -740,7 +703,7 @@ mod tests {
     )]
     fn stub_hls_panics_when_inferred_top_has_no_queued_response() {
         let dir = tempfile::tempdir().expect("tempdir");
-        let runner = StubHls::new(vec![("Add".into(), "module Add(); endmodule\n".into())]);
+        let runner = StubHls(Mutex::new(vec!["Add"]));
         let mut inv = ToolInvocation::new("vitis_hls");
         inv.cwd = Some(
             camino::Utf8PathBuf::from_path_buf(dir.path().to_path_buf()).expect("utf-8 work dir"),
@@ -789,10 +752,6 @@ mod tests {
     }
 
     #[test]
-    #[allow(
-        clippy::too_many_lines,
-        reason = "integration test with many assertions"
-    )]
     fn synth_writes_full_pipeline_artifacts() {
         let dir = tempfile::tempdir().expect("tempdir");
         let work = dir.path();
@@ -807,29 +766,9 @@ mod tests {
         });
         work_io::store(work, &state).expect("store state");
 
-        // The rewritten sources `tapa analyze` would have written; the
-        // manifest in the stored state points at them.
-        let rewritten = work.join(crate::tapacc::REWRITTEN_DIR);
-        fs_err::create_dir_all(&rewritten).expect("mkdir rewritten");
-        fs_err::write(rewritten.join("Add.cpp"), "void Add() {}\n").expect("write Add.cpp");
-        fs_err::write(rewritten.join("VecAdd.cpp"), "void VecAdd() {}\n")
-            .expect("write VecAdd.cpp");
-        fixtures::write_manifest(work, &["Add.cpp", "VecAdd.cpp"]);
-
-        // Two HLS invocations: the leaf `Add` and the upper-task shell
-        // `VecAdd`. Iteration order is `BTreeMap` alphabetical order,
-        // which matches the sorted order `tapa analyze` writes.
-        let stub_module = |name: &str| -> String {
-            format!(
-                "module {name}(\n  input wire ap_clk,\n  input wire ap_rst_n,\n  \
-                 input wire ap_start,\n  output wire ap_done,\n  output wire ap_idle,\n  \
-                 output wire ap_ready\n);\nendmodule\n"
-            )
-        };
-        let runner = StubHls::new(vec![
-            ("Add".into(), stub_module("Add")),
-            ("VecAdd".into(), stub_module("VecAdd")),
-        ]);
+        let names = vec!["Add", "VecAdd"];
+        fixtures::write_sources(work, &names);
+        let runner = StubHls(Mutex::new(names));
         let ctx = ctx_at(work);
         let args = parse_synth(&[
             "--part-num",
@@ -839,24 +778,17 @@ mod tests {
         ]);
         synthesize(&args, &ctx, &runner).expect("native synth must succeed end-to-end");
 
-        assert!(work.join("tapa.json").is_file(), "tapa.json must persist");
-        assert!(
-            work.join("templates_info.json").is_file(),
-            "templates_info.json must persist"
-        );
-        assert!(
-            work.join("hls/Add/verilog").is_dir(),
-            "hls/Add/verilog must exist"
-        );
-        assert!(work.join("rtl").is_dir(), "rtl directory must exist");
-        assert!(
-            work.join("rtl/VecAdd.v").is_file(),
-            "rtl/VecAdd.v must be emitted"
-        );
-        assert!(
-            work.join("rtl/VecAdd_fsm.v").is_file(),
-            "rtl/VecAdd_fsm.v must be emitted (upper task FSM)",
-        );
+        for path in [
+            "tapa.json",
+            "templates_info.json",
+            "rtl/VecAdd.v",
+            "rtl/VecAdd_fsm.v",
+        ] {
+            assert!(work.join(path).is_file(), "missing file {path}");
+        }
+        for path in ["hls/Add/verilog", "rtl"] {
+            assert!(work.join(path).is_dir(), "missing directory {path}");
+        }
 
         let templates = std::fs::read_to_string(work.join("templates_info.json")).expect("read");
         assert_eq!(templates, "{}");
@@ -889,10 +821,7 @@ mod tests {
         let one_ns = Some(ClockPeriod::from_picoseconds(1000));
         assert_eq!(persisted.graph.tasks["Add"].clock_period, one_ns);
         assert_eq!(persisted.graph.tasks["VecAdd"].clock_period, one_ns);
-        let report: serde_json::Value = serde_json::from_str(
-            &std::fs::read_to_string(work.join("report.json")).expect("read report"),
-        )
-        .expect("parse report");
+        let report = fixtures::read_report(work);
         assert_eq!(report["performance"]["clock_period"], "1");
     }
 }
