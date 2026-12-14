@@ -17,6 +17,7 @@
 #include "conventions.h"
 #include "emit.h"
 #include "frontend/classify.h"
+#include "frontend/diag.h"
 #include "frontend/type_args.h"
 
 namespace tapa::cc {
@@ -395,6 +396,14 @@ std::string FormatDependence(const clang::TapaDependenceAttr& attr,
   if (const auto* expr = attr.getDistance()) {
     const auto* literal =
         llvm::dyn_cast<clang::StringLiteral>(expr->IgnoreImpCasts());
+    if (literal && !literal->isUnevaluated() &&
+        literal->getCharByteWidth() != 1) {
+      ReportCustomDiag(edits.getASTContext(), clang::DiagnosticsEngine::Error,
+                       literal->getBeginLoc(),
+                       "dependence distance requires a narrow string literal "
+                       "or an integer constant");
+      return {};
+    }
     const auto distance =
         literal
             ? literal->getString()

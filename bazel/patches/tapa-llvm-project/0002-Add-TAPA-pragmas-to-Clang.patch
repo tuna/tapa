@@ -425,10 +425,10 @@ index 3e9dc9c5e..5d35f6926 100644
                              ParsedAttrInfo::NotHandled) {
 diff --git a/clang/lib/Sema/TapaAttrs.h b/clang/lib/Sema/TapaAttrs.h
 new file mode 100644
-index 000000000..ca95d9056
+index 000000000..6653df282
 --- /dev/null
 +++ b/clang/lib/Sema/TapaAttrs.h
-@@ -0,0 +1,106 @@
+@@ -0,0 +1,114 @@
 +// Shared argument parsing for the TAPA attribute handlers, used from both
 +// SemaDeclAttr.cpp and SemaStmtAttr.cpp.
 +
@@ -492,10 +492,18 @@ index 000000000..ca95d9056
 +    StringRef Style;
 +    if (A.getNumArgs()) {
 +      Expr *First = A.getArgAsExpr(0);
-+      if (const auto *Text = dyn_cast<StringLiteral>(First->IgnoreImpCasts()))
++      if (const auto *Text = dyn_cast<StringLiteral>(First->IgnoreImpCasts())) {
++        if (!Text->isUnevaluated() && Text->getCharByteWidth() != 1) {
++          S.Diag(Text->getBeginLoc(),
++                 S.getDiagnostics().getCustomDiagID(
++                     DiagnosticsEngine::Error,
++                     "pipeline style requires a narrow string literal"));
++          return nullptr;
++        }
 +        Style = Text->getString();
-+      else if (!S.checkUInt32Argument(A, First, II))
++      } else if (!S.checkUInt32Argument(A, First, II)) {
 +        return nullptr;
++      }
 +    }
 +    if (A.getNumArgs() > 1 && !S.checkStringLiteralArgumentAttr(A, 1, Style))
 +      return nullptr;

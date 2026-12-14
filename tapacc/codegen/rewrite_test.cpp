@@ -550,6 +550,23 @@ TEST(Rewrite, DeclAttrsAndInlineRuleLowerToPragmas) {
   EXPECT_TRUE(Contains(code, "inline T Twice"));
 }
 
+TEST(Rewrite, WidePragmaStringsAreDiagnosed) {
+  for (const std::string attr : {
+           R"(pipeline(L"flp"))",
+           R"(dependence("v", "", "inter", "RAW", 1, u"DISTANCE"))",
+       }) {
+    const std::string code = "void Top() { int v[4]; [[tapa::" + attr +
+                             "]] for (int i=0; i<4; ++i) v[i] = i; }";
+    const auto run = test_support::RunTreePipeline(
+        {VirtualTu{"/proj/src/wide.cpp", code}}, "Top",
+        TempRoot("rewrite", "wide"), {"-std=c++17"});
+    EXPECT_FALSE(run.ok) << attr;
+    ASSERT_FALSE(run.diags.empty()) << attr;
+    EXPECT_TRUE(Contains(run.diags.front(), "narrow string literal"))
+        << run.diags.front();
+  }
+}
+
 TEST(Rewrite, InvalidPartitionFactorsAreDiagnosed) {
   const auto reject = [](const std::string& args, const char* diagnostic) {
     const std::string code =

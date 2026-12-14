@@ -131,6 +131,7 @@ cc_library(
         ":edit_sink",
         ":emit",
         "//tapacc/frontend:classify",
+        "//tapacc/frontend:diag",
         "//tapacc/frontend:type_args",
         CLANG_TOOLING,
     ],
