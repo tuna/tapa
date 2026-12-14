@@ -13,7 +13,11 @@ use crate::error::Result;
 ///
 /// Writes into a temporary file created in `work_dir`, then renames it into
 /// place so readers never observe a partially written file.
-pub fn write_bytes_atomic(work_dir: &Path, file_name: &str, bytes: &[u8]) -> Result<()> {
+pub fn write_bytes_atomic(
+    work_dir: &Path,
+    file_name: impl AsRef<Path>,
+    bytes: &[u8],
+) -> Result<()> {
     fs_err::create_dir_all(work_dir)?;
     let path = work_dir.join(file_name);
     let mut temp = staging_file_in(work_dir)?;

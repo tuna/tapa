@@ -242,19 +242,12 @@ impl Work {
                 cache_key,
                 stage,
             } => {
-                // A failed attempt may have partially replaced output. Invalidate
-                // earlier settings before the run and certify only successful output.
                 let settings = job.hdl_out_dir.with_file_name("settings");
-                if settings.exists() {
-                    fs::remove_file(&settings)?;
-                }
-                let output = run_hls_with_retry(runner, &job, HLS_MAX_ATTEMPTS, stage.as_deref())?;
-                crate::state::json::write_bytes_atomic(
-                    settings.parent().expect("task directory").as_std_path(),
-                    "settings",
-                    cache_key.as_bytes(),
-                )?;
-                Ok((job.task_name, output.csynth, output.verilog_files))
+                super::refresh_cache(settings.as_std_path(), &cache_key, || {
+                    let output =
+                        run_hls_with_retry(runner, &job, HLS_MAX_ATTEMPTS, stage.as_deref())?;
+                    Ok((job.task_name, output.csynth, output.verilog_files))
+                })
             }
         }
     }

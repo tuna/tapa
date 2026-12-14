@@ -21,6 +21,8 @@
 //! out-of-context synthesis pass through
 //! `post_synth_util::emit_post_synth_util`.
 
+use std::path::Path;
+
 use clap::Parser;
 use tapa_ir::WorkState;
 
@@ -54,6 +56,25 @@ fn resolve_worker_count(jobs: Option<u32>, work_count: usize) -> usize {
         Some(jobs) => jobs as usize,
     };
     desired.min(work_count.max(1))
+}
+
+/// A failed run may leave partial outputs. Clear their old settings
+/// before starting, then publish new settings only after validation.
+fn refresh_cache<T>(
+    path: &Path,
+    settings: &str,
+    generate: impl FnOnce() -> Result<T>,
+) -> Result<T> {
+    if path.exists() {
+        std::fs::remove_file(path)?;
+    }
+    let result = generate()?;
+    crate::state::json::write_bytes_atomic(
+        path.parent().expect("settings directory"),
+        path.file_name().expect("settings filename"),
+        settings.as_bytes(),
+    )?;
+    Ok(result)
 }
 
 #[derive(Debug, Parser)]

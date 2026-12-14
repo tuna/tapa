@@ -14,11 +14,10 @@
 //!      both without touching a source.
 //!   2. Otherwise builds an out-of-context `synth_design` TCL, drives
 //!      it through [`run_vivado`], requires that the `.rpt` now exists
-//!      and is strictly newer than it was before, and records its
-//!      settings.
+//!      and is strictly newer than it was before.
 //!   3. Parses the hierarchical utilization `.rpt` via
-//!      [`parse_utilization_rpt`] and updates the task's typed
-//!      `total_area` (`Option<tapa_ir::Area>`) with the formula:
+//!      [`parse_utilization_rpt`]. A successful parse certifies the cache
+//!      and supplies the task's `total_area` (`Option<tapa_ir::Area>`):
 //!      `BRAM_18K = RAMB36*2 + RAMB18`, `DSP = "DSP Blocks"`,
 //!      `FF = FFs`, `LUT = "Total LUTs"`, `URAM = URAM`.
 //!
@@ -116,11 +115,19 @@ fn measure_module(
     let reusable = fs::read(&settings_path).is_ok_and(|saved| saved == settings.as_bytes())
         && prev_mtime.is_some_and(|report| sources.dependencies_match(|dep| dep <= report));
 
-    if !reusable {
-        // A failed run must not leave the old settings certifying the report.
-        if settings_path.exists() {
+    // Validate the entire report and release the hierarchy in the worker.
+    let read = || {
+        let mut report = parse_utilization_rpt(&fs::read_to_string(&rpt_path)?)?;
+        Ok((std::mem::take(&mut report.instance), total_area(&report)))
+    };
+    if reusable {
+        let result = read();
+        if result.is_err() {
             fs::remove_file(&settings_path)?;
         }
+        return result;
+    }
+    super::refresh_cache(&settings_path, &settings, || {
         run_one(runner, rtl_dir, &rpt_path, tcl)?;
         // A missing report sorts before any timestamp, including on a first run.
         if optional_mtime(&rpt_path) <= prev_mtime {
@@ -131,13 +138,8 @@ fn measure_module(
                 rpt_path.display(),
             )));
         }
-        fs::write(&settings_path, settings)?;
-    }
-
-    // Validate the entire report, then release the hierarchy in the worker.
-    // Only Vivado's top row contributes to the module's measured area.
-    let mut report = parse_utilization_rpt(&fs::read_to_string(&rpt_path)?)?;
-    Ok((std::mem::take(&mut report.instance), total_area(&report)))
+        read()
+    })
 }
 
 /// Child-task names of the top task — the unique set of
@@ -400,10 +402,10 @@ mod tests {
         fixtures::write_manifest(dir, &owned);
     }
 
-    /// Canned Vivado run: writes `sample_rpt(instance)` to the
-    /// expected download path so the post-run freshness check passes.
+    /// A fresh malformed report must not keep the next run from
+    /// re-synthesizing the module, even with unchanged inputs.
     #[test]
-    fn post_synth_util_updates_total_area() {
+    fn post_synth_util_updates_total_area_after_a_malformed_report() {
         let tmp = tempfile::tempdir().expect("tempdir");
         let work = tmp.path();
         setup_work_dir(
@@ -411,26 +413,40 @@ mod tests {
             &[("Add", "void Add() {}\n"), ("VecAdd", "void VecAdd() {}\n")],
         );
         let mut design = fixtures::vadd_design();
-
-        let runner = MockToolRunner::new();
-        runner.push_ok("vivado", ToolOutput::default());
         let sources = fixtures::staged(work, &design);
-        let rpt_path = work.join("report").join("Add.hier.util.rpt");
-        runner.attach_download(
-            crate::util::utf8(rpt_path.clone()),
-            sample_rpt("Add").into_bytes(),
-        );
+        let path = crate::util::utf8(post_syn_rpt_path(work, "Add"));
+        let settings = path.with_extension("settings");
+        let runner = MockToolRunner::new();
+        let mut run = || {
+            emit_post_synth_util(
+                work,
+                &mut design,
+                "xcu250-figd2104-2L-e",
+                None,
+                &runner,
+                &sources,
+                None,
+            )
+        };
 
-        emit_post_synth_util(
-            work,
-            &mut design,
-            "xcu250-figd2104-2L-e",
-            None,
-            &runner,
-            &sources,
-            None,
-        )
-        .expect("emit_post_synth_util");
+        runner.push_ok("vivado", ToolOutput::default());
+        runner.attach_download(path.clone(), b"truncated".to_vec());
+        run().expect_err("no utilization rows");
+        assert!(path.is_file() && !settings.exists());
+
+        std::thread::sleep(Duration::from_millis(10));
+        runner.push_ok("vivado", ToolOutput::default());
+        runner.attach_download(path.clone(), sample_rpt("Add").into_bytes());
+        run().expect("retry with a complete report");
+        assert!(settings.is_file());
+        assert_eq!(runner.calls().len(), 2);
+
+        fs::write(&path, "corrupted after publication").unwrap();
+        run().expect_err("unreadable cached report");
+        assert!(!settings.exists());
+        let calls = runner.calls();
+        assert_eq!(calls.len(), 2, "cached report was checked");
+        assert!(calls.iter().all(|call| call.program == "vivado"));
 
         let add = design.tasks.get("Add").expect("Add task present");
         assert_eq!(add.total_area.expect("total area").lut, 100);
@@ -439,14 +455,6 @@ mod tests {
         assert_eq!(add.total_area.expect("total area").uram, 1);
         // BRAM_18K = RAMB36*2 + RAMB18 = 4*2 + 5 = 13
         assert_eq!(add.total_area.expect("total area").bram_18k, 13);
-
-        let calls = runner.calls();
-        assert_eq!(calls.len(), 1, "exactly one Vivado run expected");
-        assert_eq!(calls[0].program, "vivado");
-        assert!(
-            rpt_path.is_file(),
-            "mock download should have staged the rpt on disk",
-        );
     }
 
     /// When the report mtime is newer than all staged dependencies, the
