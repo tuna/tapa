@@ -2,7 +2,7 @@
 
 use std::collections::BTreeSet;
 use std::ops::Range;
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
 
 use tapa_protocol::PortDir;
 
@@ -28,21 +28,14 @@ pub struct VerilogModule {
     pub(crate) original: Arc<OriginalSource>,
 }
 
-/// The boundaries and the optional driver analysis belong to the immutable
-/// text, so every clone of a module can share them across interface edits.
-#[derive(Debug, Eq)]
+/// Source boundaries and driver proofs come from the original syntax tree
+/// and stay shared across clones and interface edits.
+#[derive(Debug, PartialEq, Eq)]
 pub(crate) struct OriginalSource {
     pub(crate) text: Box<str>,
     pub(crate) body: Range<usize>,
     pub(crate) tail_start: usize,
-    pub(crate) zero_driven: OnceLock<BTreeSet<String>>,
-}
-
-impl PartialEq for OriginalSource {
-    fn eq(&self, other: &Self) -> bool {
-        // Inspecting drivers must not change module equality.
-        self.text == other.text
-    }
+    pub(crate) zero_driven: BTreeSet<String>,
 }
 
 /// The port-name convention belongs to the schema, so that `tapa-codegen`,
@@ -75,12 +68,9 @@ impl VerilogModule {
 
     /// Names driven by plain module-scope zero assignments in the original
     /// source. Conditional, procedural, delayed, or ambiguous drivers and
-    /// malformed bodies are not proof. Parse these drivers on demand,
-    /// once per source regardless of the number of ports or cloned modules.
+    /// malformed bodies are not proof.
     pub fn unconditionally_zero_driven_names(&self) -> &BTreeSet<String> {
-        self.original
-            .zero_driven
-            .get_or_init(|| parser::unconditionally_zero_driven_names(self.source()))
+        &self.original.zero_driven
     }
 
     /// Names occupied by ports, parameters and signals, without Verilog

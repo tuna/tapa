@@ -157,19 +157,17 @@ fn driver_use(node: Node) -> bool {
 
 /// Collect names with only plain module-scope zero assignments. Other lvalues,
 /// initializers, instance connections and subroutine arguments stay ambiguous.
-pub fn unconditionally_zero_driven_names(source: &str) -> BTreeSet<String> {
-    let src = source.as_bytes();
-    let Some(tree) = sv_parser().parse(src, None) else {
+pub(super) fn zero_driven(module: Node, src: &[u8]) -> BTreeSet<String> {
+    if module.has_error() {
         return BTreeSet::new();
-    };
-    let Some(module) = find_first_module(tree.root_node()).filter(|n| !n.has_error()) else {
-        return BTreeSet::new();
-    };
+    }
 
     // Every identifier under an ambiguous use is ambiguous, so process
     // only the outermost such uses and visit their contents just once.
     let mut names = BTreeMap::new();
-    let uses = walk(module, |parent, _| !driver_use(parent));
+    let uses = walk(module, |parent, child| {
+        child.child_count() > 0 && !driver_use(parent)
+    });
     for driver in uses.filter(|node| driver_use(*node)) {
         let zero = zero_driver(driver, module, src);
         for node in walk(driver, |_, _| true) {

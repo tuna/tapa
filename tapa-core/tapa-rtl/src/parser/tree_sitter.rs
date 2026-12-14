@@ -404,7 +404,7 @@ pub fn parse_module(source: &str) -> Result<VerilogModule, ParseError> {
             text: source.into(),
             body,
             tail_start,
-            zero_driven: std::sync::OnceLock::new(),
+            zero_driven: super::inspection::zero_driven(module, src),
         }
         .into(),
     };
