@@ -295,9 +295,9 @@ void EditSink::ReportSpliceReject(clang::SourceLocation loc,
 
 // Routes one macro-owned edit through its splice; a splice that cannot
 // compose it is the residual case and reports precisely here.
-template <typename F>
-bool EditSink::ViaSplice(clang::SourceLocation begin, clang::SourceLocation end,
-                         F&& apply) {
+bool EditSink::ViaSplice(SpliceEdit edit, clang::SourceRange range,
+                         llvm::StringRef text) {
+  const auto begin = range.getBegin(), end = range.getEnd();
   if (begin.isMacroID() != end.isMacroID()) {
     ReportCustomDiag(ctx_, clang::DiagnosticsEngine::Error,
                      begin.isMacroID() ? begin : end,
@@ -309,7 +309,7 @@ bool EditSink::ViaSplice(clang::SourceLocation begin, clang::SourceLocation end,
   ExpansionSplice* splice = MacroSide(begin);
   if (splice == nullptr) return true;
   std::string why;
-  if (apply(splice, &why)) return false;
+  if (splice->Apply(edit, range, text, &why)) return false;
   ReportSpliceReject(begin, why);
   return true;
 }
@@ -346,12 +346,8 @@ bool EditSink::Replace(clang::CharSourceRange range, llvm::StringRef text) {
   auto end = range.getEnd();
   // The splice takes inclusive token anchors.
   if (range.isCharRange() && begin != end) end = end.getLocWithOffset(-1);
-  if (begin.isMacroID() || end.isMacroID()) {
-    return ViaSplice(begin, end,
-                     [&](ExpansionSplice* splice, std::string* why) {
-                       return splice->Replace(begin, end, text, why);
-                     });
-  }
+  if (begin.isMacroID() || end.isMacroID())
+    return ViaSplice(SpliceEdit::kReplace, {begin, end}, text);
   if (!CanRewrite({begin, end})) return true;
   const auto length = ReplaceFileRange(rewriter_, range, text);
   if (!length) {
@@ -368,9 +364,7 @@ bool EditSink::Insert(clang::SourceLocation loc, llvm::StringRef text,
   if (loc.isMacroID()) {
     // Both insertion orders anchor before the token. Only the file
     // rewriter distinguishes their ordering at the same offset.
-    return ViaSplice(loc, loc, [&](ExpansionSplice* splice, std::string* why) {
-      return splice->InsertBefore(loc, text, why);
-    });
+    return ViaSplice(SpliceEdit::kBefore, loc, text);
   }
   if (!Mirrored(loc)) return true;
   const auto* buffer = BufferForLocation(loc);
@@ -380,11 +374,7 @@ bool EditSink::Insert(clang::SourceLocation loc, llvm::StringRef text,
 
 bool EditSink::InsertTextAfterToken(clang::SourceLocation loc,
                                     llvm::StringRef text) {
-  if (loc.isMacroID()) {
-    return ViaSplice(loc, loc, [&](ExpansionSplice* splice, std::string* why) {
-      return splice->InsertAfter(loc, text, why);
-    });
-  }
+  if (loc.isMacroID()) return ViaSplice(SpliceEdit::kAfter, loc, text);
   return InsertTextAfter(
       clang::Lexer::getLocForEndOfToken(loc, 0, getSourceMgr(), getLangOpts()),
       text);

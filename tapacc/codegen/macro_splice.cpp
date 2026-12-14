@@ -110,101 +110,53 @@ ExpansionSplice::ExpansionSplice(const clang::SourceManager& sm,
     : sm_(sm),
       invocation_(invocation),
       tokens_(tokens),
-      kept_(tokens.size() + 1),
       slots_(tokens.size() + 1) {}
 
-// First expanded token at or after `loc`, in translation-unit order. An
-// anchor before the first token or past the last one is outside the
-// invocation: there is no honest slot for it.
-std::optional<size_t> ExpansionSplice::IndexAtOrAfter(
-    clang::SourceLocation loc) const {
-  if (tokens_.empty() ||
-      sm_.isBeforeInTranslationUnit(loc, tokens_.front().location())) {
-    return std::nullopt;
-  }
-  // The tokens are in translation-unit order with distinct locations, so
-  // the lower bound is also the exact match when one exists.
+// The gap before the first token at or after loc, or the trailing gap.
+size_t ExpansionSplice::SlotAt(clang::SourceLocation loc) const {
+  if (tokens_.empty()) return 0;
   const auto* it = std::lower_bound(
-      tokens_.begin(), tokens_.end(), loc,
-      [&](const clang::syntax::Token& t, clang::SourceLocation l) {
-        return sm_.isBeforeInTranslationUnit(t.location(), l);
+      tokens_.begin(), tokens_.end(), loc, [&](const auto& token, auto anchor) {
+        return sm_.isBeforeInTranslationUnit(token.location(), anchor);
       });
-  if (it == tokens_.end()) return std::nullopt;
-  return static_cast<size_t>(it - tokens_.begin());
+  return it - tokens_.begin();
 }
 
-// Last expanded token at or before `loc`. Anchors past the last token's
-// start are outside the invocation: no edit lands after the expansion's
-// last token by mapping alone (an InsertAfter the invocation's end is a
-// file-level edit at the spelled range, not a splice edit).
-std::optional<size_t> ExpansionSplice::IndexAtOrBefore(
-    clang::SourceLocation loc) const {
-  const std::optional<size_t> after = IndexAtOrAfter(loc);
-  if (!after) return std::nullopt;
-  if (tokens_[*after].location() == loc) return *after;
-  if (*after == 0) return std::nullopt;
-  return *after - 1;
-}
-
-bool ExpansionSplice::InsertBefore(clang::SourceLocation loc,
-                                   llvm::StringRef text, std::string* why) {
-  const std::optional<size_t> at = IndexAtOrAfter(loc);
-  if (!at) {
+bool ExpansionSplice::Apply(SpliceEdit edit, clang::SourceRange range,
+                            llvm::StringRef text, std::string* why) {
+  // Each edit covers a half-open interval of tokens. At an exact anchor,
+  // "after" advances one slot. Between tokens both anchors name the same
+  // gap. Reject edits outside the expansion instead of clamping them.
+  const auto boundary = [&](clang::SourceLocation loc,
+                            bool after) -> std::optional<size_t> {
+    const size_t at = SlotAt(loc);
+    if (at == tokens_.size() ||
+        sm_.isBeforeInTranslationUnit(loc, tokens_.front().location()))
+      return std::nullopt;
+    if (after && tokens_[at].location() == loc) return at + 1;
+    if (after && at == 0) return std::nullopt;
+    return at;
+  };
+  const auto first = boundary(range.getBegin(), edit == SpliceEdit::kAfter);
+  const auto end =
+      edit == SpliceEdit::kReplace ? boundary(range.getEnd(), true) : first;
+  if (!first || !end || (edit == SpliceEdit::kReplace && *first >= *end)) {
     *why = "the edit anchors outside the invocation's recorded tokens";
     return false;
   }
-  Append(*at, text);
-  return true;
-}
-
-bool ExpansionSplice::InsertAfter(clang::SourceLocation loc,
-                                  llvm::StringRef text, std::string* why) {
-  const std::optional<size_t> at = IndexAtOrBefore(loc);
-  if (!at) {
-    *why = "the edit anchors outside the invocation's recorded tokens";
-    return false;
-  }
-  Append(*at + 1, text);
-  return true;
-}
-
-bool ExpansionSplice::Replace(clang::SourceLocation begin,
-                              clang::SourceLocation end, llvm::StringRef text,
-                              std::string* why) {
-  const std::optional<size_t> first = IndexAtOrAfter(begin);
-  const std::optional<size_t> last = IndexAtOrBefore(end);
-  if (!first || !last || *first > *last) {
-    *why = "the edit anchors outside the invocation's recorded tokens";
-    return false;
-  }
-  return DropTokens(*first, *last, text, why);
-}
-
-bool ExpansionSplice::DropTokens(size_t first, size_t last,
-                                 llvm::StringRef text, std::string* why) {
-  if (first > last || last >= tokens_.size()) {
-    *why = "the edit anchors outside the invocation's recorded tokens";
-    return false;
-  }
-  // Two replacements claiming one token have no single honest rendering:
-  // compose-order would silently decide which text survives.
-  for (size_t i = first; i <= last; ++i) {
-    if (dropped_.count(i) != 0) {
+  // A failed replacement must leave every previously free slot intact.
+  for (size_t i = *first; i < *end; ++i) {
+    if (slots_[i].replaced) {
       *why = "it overlaps another replacement of the same invocation";
       return false;
     }
   }
-  for (size_t i = first; i <= last; ++i) dropped_.insert(i);
-  Append(first, text);
+  for (size_t i = *first; i < *end; ++i) slots_[i].replaced = true;
+  auto& piece = slots_[*first].text;
+  if (!piece.empty() && piece.back() != '\n') piece += ' ';
+  piece += text;
   edited_ = true;
   return true;
-}
-
-void ExpansionSplice::Append(size_t slot, llvm::StringRef text) {
-  std::string& piece = slots_[slot];
-  if (!piece.empty() && piece.back() != '\n') piece += ' ';
-  piece += text.str();
-  edited_ = true;
 }
 
 void ExpansionSplice::KeepPragma(clang::SourceLocation loc,
@@ -214,30 +166,22 @@ void ExpansionSplice::KeepPragma(clang::SourceLocation loc,
     if (c == '"' || c == '\\') literal += '\\';
     literal += c;
   }
-  // A pragma ahead of every recorded token belongs before the first.
-  const size_t slot = tokens_.empty() || sm_.isBeforeInTranslationUnit(
-                                             loc, tokens_.front().location())
-                          ? 0
-                          : IndexAtOrAfter(loc).value_or(tokens_.size());
-  kept_[slot] += "_Pragma(\"" + literal + "\") ";
+  slots_[SlotAt(loc)].pragmas += "_Pragma(\"" + literal + "\") ";
 }
 
 std::string ExpansionSplice::Render() const {
   std::string out;
-  const auto append_piece = [&out](const std::string& piece) {
-    if (piece.empty()) return;
-    out += piece;
-    if (piece.back() != ' ' && piece.back() != '\n') out += ' ';
-  };
-  for (size_t i = 0; i < tokens_.size(); ++i) {
-    append_piece(kept_[i]);
-    append_piece(slots_[i]);
-    if (dropped_.count(i) != 0) continue;
-    out += tokens_[i].text(sm_).str();
+  for (size_t i = 0; i < slots_.size(); ++i) {
+    const auto& slot = slots_[i];
+    out += slot.pragmas;
+    out += slot.text;
+    if (!slot.text.empty() && slot.text.back() != ' ' &&
+        slot.text.back() != '\n')
+      out += ' ';
+    if (i == tokens_.size() || slot.replaced) continue;
+    out += tokens_[i].text(sm_);
     out += ' ';
   }
-  append_piece(kept_[tokens_.size()]);
-  append_piece(slots_[tokens_.size()]);
   while (!out.empty() && out.back() == ' ') out.pop_back();
   return out;
 }

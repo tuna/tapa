@@ -143,9 +143,8 @@ class EditSink {
   void ReportSpliceReject(clang::SourceLocation loc, llvm::StringRef why);
   bool Replace(clang::CharSourceRange range, llvm::StringRef text);
   bool Insert(clang::SourceLocation loc, llvm::StringRef text, bool after);
-  template <typename F>
-  bool ViaSplice(clang::SourceLocation begin, clang::SourceLocation end,
-                 F&& apply);
+  bool ViaSplice(SpliceEdit edit, clang::SourceRange range,
+                 llvm::StringRef text);
   bool Finish(clang::SourceLocation begin, unsigned length,
               llvm::StringRef text, bool rejected);
 

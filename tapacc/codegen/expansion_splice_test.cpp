@@ -192,15 +192,17 @@ void Task(Fifo& fifo) {
         if (body == nullptr) return false;
         ExpansionSplice splice = SpliceOf(ctx, tokens, body->getBeginLoc());
         std::string why;
-        if (!splice.InsertBefore(body->getBeginLoc(), "_Pragma(\"one\")",
-                                 &why) ||
-            !splice.InsertAfter(body->getBeginLoc(), "/*after*/", &why)) {
+        if (!splice.Apply(SpliceEdit::kBefore, body->getBeginLoc(),
+                          "_Pragma(\"one\")", &why) ||
+            !splice.Apply(SpliceEdit::kAfter, body->getBeginLoc(), "/*after*/",
+                          &why)) {
           return false;
         }
         // Replace the `for (...)` condition: drop the tokens of the
         // condition expression (eot call through the || operand).
         const clang::Expr* cond = loop->getCond();
-        if (!splice.Replace(cond->getBeginLoc(), cond->getEndLoc(), "c", &why))
+        if (!splice.Apply(SpliceEdit::kReplace, cond->getSourceRange(), "c",
+                          &why))
           return false;
         return splice.Render() ==
                "for ( bool valid_fifo ; c ; ) "
@@ -272,8 +274,8 @@ void Task(Fifo& fifo) {
         if (loop == nullptr) return false;
         ExpansionSplice splice = SpliceOf(ctx, tokens, loop->getBeginLoc());
         std::string why;
-        if (splice.InsertBefore(before, "x", &why)) return false;
-        if (splice.InsertAfter(after, "x", &why)) return false;
+        if (splice.Apply(SpliceEdit::kBefore, before, "x", &why)) return false;
+        if (splice.Apply(SpliceEdit::kAfter, after, "x", &why)) return false;
         if (why.find("outside") == std::string::npos) return false;
         return true;
       });
@@ -313,7 +315,8 @@ void Top(tapa::mmap<const float> a, tapa::mmap<float> c,
         if (spelled != "INVOKE_CONSUME(q, c, n)") return false;
         ExpansionSplice splice = SpliceOf(ctx, tokens, invoke->getExprLoc());
         std::string why;
-        if (!splice.InsertBefore(invoke->getExprLoc(), "/*rewritten*/", &why))
+        if (!splice.Apply(SpliceEdit::kBefore, invoke->getExprLoc(),
+                          "/*rewritten*/", &why))
           return false;
         return splice.Render().find(
                    "/*rewritten*/ invoke ( Consume , q , "

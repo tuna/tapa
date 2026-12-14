@@ -4,7 +4,6 @@
 #include <map>
 #include <memory>
 #include <optional>
-#include <set>
 #include <string>
 #include <utility>
 #include <vector>
@@ -67,6 +66,8 @@ class TokenRecorder {
 clang::CharSourceRange OutermostInvocation(const clang::SourceManager& sm,
                                            clang::SourceLocation loc);
 
+enum class SpliceEdit { kBefore, kAfter, kReplace };
+
 // One invocation under splice: the recorded expanded tokens with an edit
 // slot before each one (and after the last). Edits compose deterministically
 // in arrival order; token ranges replaced or removed by one edit may not
@@ -82,18 +83,10 @@ class ExpansionSplice {
   const clang::CharSourceRange& invocation() const { return invocation_; }
   bool has_edits() const { return edited_; }
 
-  // InsertTextBefore: text immediately before the first token at or after
-  // `loc`.
-  bool InsertBefore(clang::SourceLocation loc, llvm::StringRef text,
-                    std::string* why);
-  // InsertTextAfter/InsertTextAfterToken: text immediately after the last
-  // token at or before `loc`.
-  bool InsertAfter(clang::SourceLocation loc, llvm::StringRef text,
-                   std::string* why);
-  // ReplaceText: the tokens covering [begin, end] are dropped and `text`
-  // takes their place. RemoveText is ReplaceText with empty text.
-  bool Replace(clang::SourceLocation begin, clang::SourceLocation end,
-               llvm::StringRef text, std::string* why);
+  // An insertion names one token anchor, a replacement an inclusive
+  // token range. Both place text at the resulting slot.
+  bool Apply(SpliceEdit edit, clang::SourceRange range, llvm::StringRef text,
+             std::string* why);
 
   llvm::ArrayRef<clang::syntax::Token> tokens() const { return tokens_; }
 
@@ -105,18 +98,16 @@ class ExpansionSplice {
   void KeepPragma(clang::SourceLocation loc, llvm::StringRef text);
 
  private:
-  bool DropTokens(size_t first, size_t last, llvm::StringRef text,
-                  std::string* why);
-  std::optional<size_t> IndexAtOrAfter(clang::SourceLocation loc) const;
-  std::optional<size_t> IndexAtOrBefore(clang::SourceLocation loc) const;
-  void Append(size_t slot, llvm::StringRef text);
-
+  size_t SlotAt(clang::SourceLocation loc) const;
+  struct Slot {
+    std::string pragmas;
+    std::string text;
+    bool replaced = false;
+  };
   const clang::SourceManager& sm_;
   clang::CharSourceRange invocation_;
   llvm::ArrayRef<clang::syntax::Token> tokens_;
-  std::vector<std::string> kept_;
-  std::vector<std::string> slots_;
-  std::set<size_t> dropped_;
+  std::vector<Slot> slots_;
   bool edited_ = false;
 };
 
