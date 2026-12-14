@@ -50,8 +50,8 @@ pub unsafe fn c_port_str<'a>(port: *const std::ffi::c_char) -> &'a str {
 /// - `flag` / `ret` — the wire type carrying booleans in and out (`bool`
 ///   for Verilator, `u8` for xsim) and the lossless conversions.
 ///
-/// Adding a DPI function means adding one body below; both backends then
-/// export it.
+/// Both backends use the same port signatures and handlers. Each argument
+/// can specify its wire conversion, and each boolean result uses `ret`.
 #[macro_export]
 macro_rules! dpi_export {
     (
@@ -60,88 +60,22 @@ macro_rules! dpi_export {
         flag: $flag:ty as $flag_of:expr;
         ret: $ret:ty as $ret_of:expr;
     ) => {
-        #[no_mangle]
-        pub unsafe extern "C" fn tapa_axi_read(
-            port: *const ::libc::c_char,
-            addr: u64,
-            width: u32,
-            out: $mut_arr,
-        ) {
-            // SAFETY: `port` is a C string provided by the DPI caller; it
-            // remains valid for the duration of this call.
-            let port = unsafe { $crate::c_port_str(port) };
-            $crate::axi::axi_read_impl($crate::get_or_init(), port, addr, width, $mut_ptr(out));
-        }
-
-        #[no_mangle]
-        pub unsafe extern "C" fn tapa_axi_write(
-            port: *const ::libc::c_char,
-            addr: u64,
-            width: u32,
-            data: $const_arr,
-        ) {
-            // SAFETY: `port` is a C string provided by the DPI caller; it
-            // remains valid for the duration of this call.
-            let port = unsafe { $crate::c_port_str(port) };
-            $crate::axi::axi_write_impl($crate::get_or_init(), port, addr, width, $const_ptr(data));
-        }
-
-        #[no_mangle]
-        pub unsafe extern "C" fn tapa_stream_try_read(
-            port: *const ::libc::c_char,
-            out: $mut_arr,
-        ) -> $ret {
-            // SAFETY: `port` is a C string provided by the DPI caller; it
-            // remains valid for the duration of this call.
-            let port = unsafe { $crate::c_port_str(port) };
-            $ret_of($crate::stream::stream_try_read_impl(
-                $crate::get_or_init(),
-                port,
-                $mut_ptr(out),
-            ))
-        }
-
-        #[no_mangle]
-        pub unsafe extern "C" fn tapa_stream_try_write(
-            port: *const ::libc::c_char,
-            data: $const_arr,
-        ) -> $ret {
-            // SAFETY: `port` is a C string provided by the DPI caller; it
-            // remains valid for the duration of this call.
-            let port = unsafe { $crate::c_port_str(port) };
-            $ret_of($crate::stream::stream_try_write_impl(
-                $crate::get_or_init(),
-                port,
-                $const_ptr(data),
-            ))
-        }
-
-        #[no_mangle]
-        pub unsafe extern "C" fn tapa_stream_can_write(port: *const ::libc::c_char) -> $ret {
-            // SAFETY: `port` is a C string provided by the DPI caller; it
-            // remains valid for the duration of this call.
-            let port = unsafe { $crate::c_port_str(port) };
-            $ret_of($crate::stream::stream_can_write_impl(
-                $crate::get_or_init(),
-                port,
-            ))
-        }
-
-        #[no_mangle]
-        pub unsafe extern "C" fn tapa_stream_istream_step(
-            port: *const ::libc::c_char,
-            consume: $flag,
-            out: $mut_arr,
-        ) -> $ret {
-            // SAFETY: `port` is a C string provided by the DPI caller; it
-            // remains valid for the duration of this call.
-            let port = unsafe { $crate::c_port_str(port) };
-            $ret_of($crate::stream::stream_istream_step_impl(
-                $crate::get_or_init(),
-                port,
-                $flag_of(consume),
-                $mut_ptr(out),
-            ))
+        $crate::dpi_export! {
+            @ports
+            tapa_axi_read(addr: u64, width: u32, out: $mut_arr as $mut_ptr)
+                => $crate::axi::axi_read_impl;
+            tapa_axi_write(addr: u64, width: u32, data: $const_arr as $const_ptr)
+                => $crate::axi::axi_write_impl;
+            tapa_stream_try_read(out: $mut_arr as $mut_ptr)
+                -> $ret as $ret_of => $crate::stream::stream_try_read_impl;
+            tapa_stream_try_write(data: $const_arr as $const_ptr)
+                -> $ret as $ret_of => $crate::stream::stream_try_write_impl;
+            tapa_stream_can_write()
+                -> $ret as $ret_of => $crate::stream::stream_can_write_impl;
+            tapa_stream_istream_step(consume: $flag as $flag_of, out: $mut_arr as $mut_ptr)
+                -> $ret as $ret_of => $crate::stream::stream_istream_step_impl;
+            tapa_hls_stream_ostream_step(write: $flag as $flag_of, data: $const_arr as $const_ptr)
+                -> $ret as $ret_of => $crate::stream::stream_hls_ostream_step_impl;
         }
 
         #[no_mangle]
@@ -156,22 +90,21 @@ macro_rules! dpi_export {
         pub unsafe extern "C" fn tapa_ctrl_reply(data: $const_arr) {
             $crate::ctrl::ctrl_reply_impl($crate::get_or_init(), $const_ptr(data));
         }
-
-        #[no_mangle]
-        pub unsafe extern "C" fn tapa_hls_stream_ostream_step(
-            port: *const ::libc::c_char,
-            write: $flag,
-            data: $const_arr,
-        ) -> $ret {
-            // SAFETY: `port` is a C string provided by the DPI caller; it
-            // remains valid for the duration of this call.
-            let port = unsafe { $crate::c_port_str(port) };
-            $ret_of($crate::stream::stream_hls_ostream_step_impl(
-                $crate::get_or_init(),
-                port,
-                $flag_of(write),
-                $const_ptr(data),
-            ))
-        }
     };
+    (@ports $(
+        $name:ident($($arg:ident: $ty:ty $(as $decode:expr)?),*)
+            $(-> $ret:ty as $encode:expr)? => $handler:path;
+    )+) => {$(
+        #[no_mangle]
+        pub unsafe extern "C" fn $name(
+            port: *const ::libc::c_char,
+            $($arg: $ty),*
+        ) $(-> $ret)? {
+            // SAFETY: the DPI caller provides a C string valid for the call.
+            let port = unsafe { $crate::c_port_str(port) };
+            let ctx = $crate::get_or_init();
+            $($(let $arg = $decode($arg);)?)*
+            $($encode)?($handler(ctx, port, $($arg),*))
+        }
+    )+};
 }

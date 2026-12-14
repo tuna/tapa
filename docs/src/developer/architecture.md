@@ -265,8 +265,9 @@ and mmap interfaces for software simulation.
   exchanged with simulator processes.
 - `frt-cosim` reads the packed `WorkState`, derives kernel argument and stream
   metadata, generates testbenches, and launches xsim or Verilator.
-- `frt-dpi`, `frt-dpi-xsim`, and `frt-dpi-verilator` marshal AXI and stream
-  transfers between simulator signal layouts and host tokens.
+- `frt-dpi` lists AXI and stream port signatures with their transfer handlers
+  in `dpi_export!`. The `frt-dpi-xsim` and `frt-dpi-verilator` adapters supply
+  their array and boolean conversions for those signatures.
 - `frt` selects fast cosim (`.xo`/`.zip`), XRT (`.xclbin`), VRT (`.vbin`),
   or AI Engine simulation (a `tapa compile --aie-sim` package) from the
   artifact path and tracks buffer transfer, execution, completion, and
