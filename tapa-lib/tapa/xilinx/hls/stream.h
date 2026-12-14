@@ -145,17 +145,12 @@ class tapa_stream {
 
   bool try_close() {
 #pragma HLS inline
-    Token elem;
-    elem.val = {};
-    elem.eot = true;
-    return _.write_nb(elem);
+    return _.write_nb({{}, true});
   }
 
   void close() {
 #pragma HLS inline
-    Token elem{};
-    elem.eot = true;
-    _.write(elem);
+    _.write({{}, true});
   }
 
   // The vendor's empty() is non-const even though it observes the queue.

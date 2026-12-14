@@ -28,7 +28,8 @@ void Forward(tapa::istream<Wide>& wide_in, tapa::istream<Signed>& signed_in,
     wide_out.close();
     signed_out.close();
     small_out.close();
-    packed_out.close();
+    while (!packed_out.try_close()) {
+    }
     flags_out.close();
   }
 }
