@@ -25,7 +25,6 @@
 //! Independent Vivado runs honor the requested `jobs` limit; parsed
 //! results are folded into the design in task order.
 
-use rayon::prelude::*;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
@@ -69,37 +68,29 @@ pub(super) fn emit_post_synth_util(
     let report_dir = work_dir.join("report");
     fs::create_dir_all(&report_dir)?;
 
-    let module_names: Vec<String> = top_task_child_names(emission.unwrap_or(design));
-    if module_names.is_empty() {
+    let modules = top_task_child_names(emission.unwrap_or(design));
+    if modules.is_empty() {
         return Ok(());
     }
     let rtl_digest = rtl_tree_digest(&rtl_dir)?;
-    let worker_count = resolve_worker_count(jobs, module_names.len());
-    let results: Vec<Result<UtilizationReport>> = crate::util::run_in_pool(
-        worker_count,
+    let workers = resolve_worker_count(jobs, modules.len());
+    let results = crate::util::run_ordered(
+        modules,
+        workers,
         "post-synth utilization",
         CliError::Codegen,
-        || {
-            module_names
-                .par_iter()
-                .map(|module_name| {
-                    run_and_parse_one(
-                        runner,
-                        work_dir,
-                        &rtl_dir,
-                        &rtl_digest,
-                        module_name,
-                        part_num,
-                        sources,
-                    )
-                })
-                .collect()
+        |name| {
+            run_and_parse_one(
+                runner,
+                work_dir,
+                &rtl_dir,
+                &rtl_digest,
+                name,
+                part_num,
+                sources,
+            )
         },
     )?;
-
-    // Indexed parallel iteration preserves `module_names` order.
-    // Fold only after all workers finish so design mutation and error
-    // selection remain deterministic regardless of completion order.
     for result in results {
         apply_total_area(design, &result?);
     }
@@ -147,11 +138,11 @@ fn run_and_parse_one(
 /// instantiated task names directly under `design.top`.
 ///
 /// Uses `BTreeMap` (alphabetical) order so iteration is deterministic.
-fn top_task_child_names(design: &Design) -> Vec<String> {
+fn top_task_child_names(design: &Design) -> Vec<&str> {
     design
         .tasks
         .get(&design.top)
-        .map(|t| t.tasks.keys().cloned().collect())
+        .map(|t| t.tasks.keys().map(String::as_str).collect())
         .unwrap_or_default()
 }
 
@@ -628,6 +619,6 @@ mod tests {
     fn top_task_child_names_covers_direct_children() {
         let design = fixtures::vadd_design();
         let names = top_task_child_names(&design);
-        assert_eq!(names, vec!["Add".to_string()]);
+        assert_eq!(names, ["Add"]);
     }
 }

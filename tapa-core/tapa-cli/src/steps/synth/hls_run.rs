@@ -2,7 +2,6 @@
 //! settings- and mtime-based skipping.
 
 use camino::Utf8PathBuf;
-use rayon::prelude::*;
 use std::fs;
 use std::path::Path;
 
@@ -182,14 +181,11 @@ pub fn run_hls_for_tasks(
         });
     }
 
-    // Collect every indexed result before selecting the first error in task
-    // order. Parallel Result collection would short-circuit in completion order.
     let workers = resolve_worker_count(options.jobs, plan.len());
-    let results = crate::util::run_in_pool(workers, "HLS worker", CliError::Codegen, || {
-        plan.into_par_iter()
-            .map(|work| work.execute(runner))
-            .collect()
-    })?;
+    let results =
+        crate::util::run_ordered(plan, workers, "HLS worker", CliError::Codegen, |work| {
+            work.execute(runner)
+        })?;
     let out = results.into_iter().collect::<Result<_>>()?;
     prune_inactive_hls_outputs(work_dir, design)?;
     Ok(out)

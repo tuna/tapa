@@ -2,7 +2,6 @@
 
 use std::path::{Path, PathBuf};
 
-use rayon::prelude::*;
 use serde::Serialize;
 use tapa_codegen::rtl_state::TopologyWithRtl;
 use tapa_floorplan::device::select::select_device;
@@ -192,17 +191,13 @@ impl Implementation<'_> {
             candidates.len() - feasible,
             worker_count,
         );
-        let run = |plan: Attempt<PlannedCandidate>| plan.and_then(|c| self.implement_one(c));
-        let outcomes = match worker_count {
-            0 | 1 => candidates.into_iter().map(run).collect(),
-            _ => crate::util::run_in_pool(
-                worker_count,
-                "DSE implementation",
-                CliError::Floorplan,
-                || candidates.into_par_iter().map(run).collect::<Vec<_>>(),
-            )?,
-        };
-
+        let outcomes = crate::util::run_ordered(
+            candidates,
+            worker_count,
+            "DSE implementation",
+            CliError::Floorplan,
+            |plan| plan.and_then(|candidate| self.implement_one(candidate)),
+        )?;
         finish_with_winner(self.work_dir, outcomes, self.runner)
     }
 
@@ -457,7 +452,6 @@ impl ImplementationWinner {
 }
 
 /// Persist exploration measurements before the final full Vitis link.
-/// Both Vec iterators (sequential and Rayon) preserve the original order.
 fn finish_with_winner(
     work_dir: &Path,
     outcomes: Vec<Attempt<ImplementationWinner>>,

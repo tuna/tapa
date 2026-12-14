@@ -49,29 +49,25 @@ pub fn regular_files(
         })
 }
 
-/// Build a dedicated rayon pool of `workers` threads, run `f` inside
-/// it, and return the `Vec` `f` collects. Callers collect with
-/// indexed `par_iter().map().collect()`, so entry order is stable
-/// regardless of completion order. Pool-construction failure becomes
-/// a caller-shaped [`CliError`] (`label` names the workload in the
-/// message, `make_err` picks the step's error variant) instead of a
-/// panic — a failed pool is a user-visible resource problem, not a
-/// programming bug.
-pub fn run_in_pool<T, F>(
+/// Finish every job and collect in submission order. Callers choose the
+/// first error or rank candidates only after the entire batch has run.
+pub fn run_ordered<T: Send, U: Send>(
+    items: Vec<T>,
     workers: usize,
     label: &str,
     make_err: impl FnOnce(String) -> CliError,
-    f: F,
-) -> crate::error::Result<Vec<T>>
-where
-    F: FnOnce() -> Vec<T> + Send,
-    T: Send,
-{
+    run: impl Fn(T) -> U + Send + Sync,
+) -> crate::error::Result<Vec<U>> {
+    use rayon::prelude::*;
+
+    if workers <= 1 {
+        return Ok(items.into_iter().map(run).collect());
+    }
     let pool = rayon::ThreadPoolBuilder::new()
         .num_threads(workers)
         .build()
         .map_err(|error| make_err(format!("cannot create {label} pool: {error}")))?;
-    Ok(pool.install(f))
+    Ok(pool.install(|| items.into_par_iter().map(run).collect()))
 }
 
 /// Resolve the first Xilinx HLS/Vitis installation root (preferring
@@ -95,21 +91,20 @@ mod tests {
     use super::*;
 
     #[test]
-    fn run_in_pool_collects_each_item_in_stable_order() {
-        use rayon::prelude::*;
-
-        let out = run_in_pool(4, "test workload", CliError::Codegen, || {
-            (0..64usize)
-                .into_par_iter()
-                .map(|i| i * 2)
-                .collect::<Vec<_>>()
-        })
-        .expect("pool must build and run");
-        assert_eq!(
-            out,
-            (0..64usize).map(|i| i * 2).collect::<Vec<_>>(),
-            "indexed collect must preserve submission order",
-        );
+    fn batches_return_every_result_in_submission_order_even_after_errors() {
+        let run = |i: usize| {
+            if i.is_multiple_of(5) {
+                Err(i)
+            } else {
+                Ok(i * 2)
+            }
+        };
+        let expected = (0..64).map(run).collect::<Vec<_>>();
+        for workers in [0, 1, 4] {
+            let out = run_ordered((0..64).collect(), workers, "test", CliError::Codegen, run)
+                .expect("batch must run");
+            assert_eq!(out, expected);
+        }
     }
 
     #[test]
