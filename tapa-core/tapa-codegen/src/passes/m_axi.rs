@@ -3,6 +3,7 @@
 use std::collections::BTreeMap;
 use std::fmt::{self, Write as _};
 
+use tapa_ir::port::ControlNames;
 use tapa_ir::AxiChannel;
 use tapa_protocol::{
     m_axi_channel, m_axi_compact_ports, m_axi_compact_suffixes, m_axi_ports, AxiChannelInfo,
@@ -182,6 +183,7 @@ fn master_signal(
     name: &str,
     port: &AxiPort,
     region_width: Option<u32>,
+    controls: &ControlNames<'_>,
 ) -> Result<String, BuilderError> {
     let signal = format!("{M_AXI_PREFIX}{name}{}", port.suffix);
     let (AxiWidth::Address, Some(width)) = (port.width_rule(), region_width) else {
@@ -197,7 +199,7 @@ fn master_signal(
     };
     module.drive(
         signal,
-        Expr::plus(Expr::ident(format!("{name}_offset")), local),
+        Expr::plus(Expr::ident(controls.offset(name)), local),
     );
     Ok(raw)
 }
@@ -207,6 +209,7 @@ fn add_crossbar(
     module: &mut Declarations<'_>,
     conn: &MMapConnection,
     params: Vec<ParamArg>,
+    controls: &ControlNames<'_>,
 ) -> Result<(), BuilderError> {
     let mut ports = vec![
         PortArg::signal("clk", HANDSHAKE_CLK),
@@ -215,7 +218,7 @@ fn add_crossbar(
     let region_width = conn.geometry.channel_addr_width();
     for (idx, name) in master_ports(conn) {
         for port in m_axi_compact_ports() {
-            let signal = master_signal(module, &name, port, region_width)?;
+            let signal = master_signal(module, &name, port, region_width, controls)?;
             ports.push(PortArg::signal(format!("m{idx:02}{}", port.suffix), signal));
         }
     }
@@ -438,6 +441,7 @@ pub(crate) fn add_m_axi_and_crossbars(
     module: Option<&mut MutableModule>,
     artifacts: &mut crate::ArtifactManifest,
     mmap_conns: &BTreeMap<String, MMapConnection>,
+    controls: &ControlNames<'_>,
 ) -> Result<(), CodegenError> {
     if mmap_conns.is_empty() {
         return Ok(());
@@ -456,7 +460,7 @@ pub(crate) fn add_m_axi_and_crossbars(
         if conn.needs_crossbar() {
             let (rtl, params) = generate_crossbar_rtl(conn);
             if let Some(mm) = module.as_mut() {
-                add_crossbar(mm, conn, params)?;
+                add_crossbar(mm, conn, params, controls)?;
             }
             artifacts.add_rtl(&crossbar_module_name(conn), rtl)?;
         }
@@ -496,7 +500,13 @@ mod tests {
     fn crossbar_text(conn: &MMapConnection) -> String {
         let mut module = empty_module();
         let (_, params) = generate_crossbar_rtl(conn);
-        add_crossbar(&mut module.declarations(), conn, params).unwrap();
+        add_crossbar(
+            &mut module.declarations(),
+            conn,
+            params,
+            &ControlNames::default(),
+        )
+        .unwrap();
         module.emit().unwrap()
     }
 

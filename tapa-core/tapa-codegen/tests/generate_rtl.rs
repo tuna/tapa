@@ -2948,15 +2948,20 @@ fn test_generate_rtl_top_instantiates_control_s_axi() {
 
 #[test]
 fn test_generate_rtl_top_control_unrolls_hmap_offsets() {
-    let prog = hmap_workers(2, 1);
+    let mut prog = hmap_workers(2, 1);
+    // A user scalar owns the first channel's natural address name.
+    let scalar =
+        serde_json::json!({"cat": "scalar", "name": "mem_0_offset", "type": "int", "width": 32});
+    let top = prog.tasks.get_mut("top").unwrap();
+    top.ports.push(serde_json::from_value(scalar).unwrap());
     let manifest = run_manifest(
         prog,
         &["worker"],
         &[(
             "top",
             &s_axi_top(
-                "wire [63:0] mem_0_offset;
-                 wire [63:0] mem_1_offset;",
+                "wire [31:0] mem_0_offset;
+                 wire [63:0] mem_0_offset_tapa, mem_1_offset;",
             ),
         )],
     );
@@ -2964,7 +2969,13 @@ fn test_generate_rtl_top_control_unrolls_hmap_offsets() {
     let top_v = rtl_file(&manifest, "top.v");
     check(
         top_v,
-        &[".mem_0_offset(mem_0_offset)", ".mem_1_offset(mem_1_offset)"],
+        &[
+            ".mem_0_offset(mem_0_offset)",
+            ".mem_0_offset_tapa(mem_0_offset_tapa)",
+            ".mem_1_offset(mem_1_offset)",
+            "assign m_axi_mem_0_ARADDR = (mem_0_offset_tapa + ",
+            "assign m_axi_mem_1_AWADDR = (mem_1_offset + ",
+        ],
         &[".mem_offset(mem_offset)"],
     );
 }

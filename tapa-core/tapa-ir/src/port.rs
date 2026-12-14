@@ -317,6 +317,52 @@ impl Port {
     }
 }
 
+/// Unchanged parameters that can collide with an upper PL task's
+/// generated control names. Mirrors `tapacc`'s `ProjectPorts`.
+#[derive(Default)]
+pub struct ControlNames<'a>(std::collections::BTreeSet<&'a str>);
+
+impl<'a> ControlNames<'a> {
+    /// Names of scalar and stream parameters left in the shell.
+    pub fn new(names: impl IntoIterator<Item = &'a str>) -> Self {
+        Self(names.into_iter().collect())
+    }
+
+    /// Memory and ring declarations are replaced by their controls.
+    #[must_use]
+    pub fn of_ports(ports: &'a [Port]) -> Self {
+        Self::new(
+            ports.iter().filter_map(|p| {
+                (!p.cat.is_mmap_like() && p.ring.is_none()).then_some(p.name.as_str())
+            }),
+        )
+    }
+
+    // No natural control name ends in _tapa. A lookup never needs to
+    // enumerate unrelated memory channels, even for a sparse hmap.
+    fn resolve(&self, mut name: String) -> String {
+        while self.0.contains(name.as_str()) {
+            name.push_str("_tapa");
+        }
+        name
+    }
+
+    /// Address of one memory or ring lane, given its RTL base name.
+    #[must_use]
+    pub fn offset(&self, base: &str) -> String {
+        self.resolve(format!("{base}_offset"))
+    }
+
+    /// Extra registers of an expanded ring lane, in host ABI order.
+    #[must_use]
+    pub fn ring_registers(&self, port: &str) -> [crate::RingRegister; 3] {
+        crate::ring_registers(port).map(|mut register| {
+            register.name = self.resolve(register.name);
+            register
+        })
+    }
+}
+
 /// Number of kernel arguments before any synthesized RTL overrides.
 /// Check the whole span of every port before expanding a single channel.
 /// A Vitis ring's registers follow all user arguments.

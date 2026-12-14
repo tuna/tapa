@@ -18,7 +18,7 @@
 
 use std::collections::BTreeMap;
 
-use tapa_ir::port::ArgCategory;
+use tapa_ir::port::{ArgCategory, ControlNames};
 use tapa_ir::{Ring, RingRegister};
 use tapa_protocol::{
     stream_ports, PortDir, AXI_ADDR_WIDTH, AXI_ID_WIDTH, HANDSHAKE_CLK, HANDSHAKE_IDLE,
@@ -41,13 +41,13 @@ pub(super) const RING_FIFO_DEPTH: u32 = 2;
 /// The control registers of the ring of the top's port `ring`: its base
 /// address, then [`tapa_ir::ring_registers`].
 #[must_use]
-pub(super) fn ring_registers(ring: &str) -> Vec<RingRegister> {
+pub(super) fn ring_registers(controls: &ControlNames<'_>, ring: &str) -> Vec<RingRegister> {
     let mut registers = vec![RingRegister {
-        name: format!("{}_offset", sanitize_array_name(ring)),
+        name: controls.offset(&sanitize_array_name(ring)),
         bits: AXI_ADDR_WIDTH,
         host_writes: true,
     }];
-    registers.extend(tapa_ir::ring_registers(ring));
+    registers.extend(controls.ring_registers(ring));
     registers
 }
 
@@ -75,6 +75,7 @@ pub(super) enum RingChannel {
 pub(super) fn instantiate_rings(
     task: &tapa_ir::Task,
     rings: &[Ring],
+    controls: &ControlNames<'_>,
     mut module: Option<&mut tapa_rtl::mutation::MutableModule>,
     channels: &BTreeMap<&str, RingChannel>,
 ) -> Result<(), CodegenError> {
@@ -119,7 +120,7 @@ pub(super) fn instantiate_rings(
             PortArg::signal("clk", HANDSHAKE_CLK),
             PortArg::signal("rst", HANDSHAKE_RST),
         ];
-        for (register, port) in ring_registers(&ring.port).into_iter().zip([
+        for (register, port) in ring_registers(controls, &ring.port).into_iter().zip([
             "base",
             "host_frames",
             "kernel_frames",
@@ -156,7 +157,7 @@ pub(super) fn instantiate_rings(
                 .with_ports(ports),
         );
         if plio.is_some() && !ring.input {
-            add_ring_count(mm, task, ring, &drained)?;
+            add_ring_count(mm, task, ring, controls, &drained)?;
         }
     }
     Ok(())
@@ -185,11 +186,12 @@ fn add_ring_count(
     mm: &mut tapa_rtl::mutation::MutableModule,
     task: &tapa_ir::Task,
     ring: &Ring,
+    controls: &ControlNames<'_>,
     drained: &str,
 ) -> Result<(), CodegenError> {
     let count = tapa_ir::ring_count_plio(&ring.port);
     super::fifos::add_plio_adapter(mm, task, &count)?;
-    let [_, kernel_frames, _] = tapa_ir::ring_registers(&ring.port);
+    let [_, kernel_frames, _] = controls.ring_registers(&ring.port);
     let name = sanitize_array_name(&ring.port);
     let mut ports = vec![
         PortArg::signal("clk", HANDSHAKE_CLK),

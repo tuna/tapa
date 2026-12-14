@@ -112,6 +112,13 @@ impl MmapPins {
             Ok(pin) => return Self::Direct(pin),
             Err([fallback, _]) => fallback,
         };
+        // An upper PL shell may have escaped an address owned by a scalar.
+        if let Some(child) = child {
+            let offset = child.controls.offset(port);
+            if offset != fallback && child.bus_pin(&offset).is_some() {
+                return Self::Direct(offset);
+            }
+        }
         let alias = || child.and_then(|child| child.pins.renamed_input(port));
         if category == ArgCategory::Mmap {
             return Self::Direct(alias().map_or(fallback, str::to_owned));

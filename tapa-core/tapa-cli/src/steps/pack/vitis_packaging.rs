@@ -187,7 +187,7 @@ fn prepare_package_inputs(
         let control_s_axi = std::fs::read_to_string(&path)
             .map_err(|e| CliError::Codegen(format!("cannot read `{}`: {e}", path.display())))?;
         kernel_ports.extend(
-            ring_register_ports(&rings, &control_s_axi)
+            ring_register_ports(&rings, &top_task.ports, &control_s_axi)
                 .map_err(|e| CliError::Codegen(format!("`{}`: {e}", path.display())))?,
         );
     }

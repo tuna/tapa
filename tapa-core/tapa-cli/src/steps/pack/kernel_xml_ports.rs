@@ -135,12 +135,14 @@ pub(super) fn m_axi_param_block(ports: &[KernelXmlPort]) -> Vec<(String, Vec<(St
 /// HLS gave them in the control slave `control_s_axi` (its Verilog).
 pub(super) fn ring_register_ports(
     rings: &[tapa_ir::Ring],
+    ports: &[Port],
     control_s_axi: &str,
 ) -> Result<Vec<KernelXmlPort>, String> {
+    let controls = tapa_ir::port::ControlNames::of_ports(ports);
     let offsets = tapa_protocol::control_register_offsets(control_s_axi);
     let mut out = Vec::new();
     for ring in rings {
-        for register in tapa_ir::ring_registers(&ring.port) {
+        for register in controls.ring_registers(&ring.port) {
             let offset = offsets
                 .get(&register.name.to_lowercase())
                 .ok_or_else(|| format!("the control slave has no register `{}`", register.name))?;

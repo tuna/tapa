@@ -13,7 +13,7 @@ use crate::instance_signals::HANDSHAKE;
 pub fn instantiate_top_control_s_axi(
     task_name: &str,
     task: &tapa_ir::Task,
-    pins: &tapa_protocol::HlsPins<'_>,
+    source: &super::ModulePorts<'_>,
     mm: &mut tapa_rtl::mutation::MutableModule,
 ) -> Result<(), tapa_rtl::BuilderError> {
     let mut ports = vec![
@@ -37,15 +37,18 @@ pub fn instantiate_top_control_s_axi(
         };
         if port.cat.is_scalar() {
             let name = tapa_rtl::module::sanitize_array_name(&port.name);
-            connect(pins.scalar(&name).map_or(name, str::to_owned), port.width)?;
+            connect(
+                source.pins.scalar(&name).map_or(name, str::to_owned),
+                port.width,
+            )?;
         } else if port.cat.is_mmap_like() {
             for name in port.kernel_arg_names(tapa_ir::Target::XilinxHls) {
-                connect(format!("{name}_offset"), tapa_protocol::AXI_ADDR_WIDTH)?;
+                connect(source.controls.offset(&name), tapa_protocol::AXI_ADDR_WIDTH)?;
             }
         } else if port.ring.is_some() {
             // Ring register wires are declared by the ring pass. The kernel
             // drives its valid pins high before connecting the data pins.
-            let registers = super::rings::ring_registers(&port.name);
+            let registers = super::rings::ring_registers(&source.controls, &port.name);
             for register in registers.iter().filter(|r| !r.host_writes) {
                 ports.push(PortArg::new(
                     format!("{}_ap_vld", register.name),

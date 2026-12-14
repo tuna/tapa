@@ -17,6 +17,7 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::ops::Bound::{Included, Unbounded};
 
 use tapa_ir::floorplan::Slot;
+use tapa_ir::port::ControlNames;
 use tapa_ir::{Arg, ArgSource, MemoryGeometry, Task};
 use tapa_rtl::builder::{Expr, PortArg};
 use tapa_rtl::module::{sanitize_array_name, sanitize_identifier_name};
@@ -230,8 +231,10 @@ pub fn instrument_task(
         &rings,
     )?;
     let ring_channels = fifos::instantiate_fifos(interfaces, parent.as_mut(), name)?;
-    rings::instantiate_rings(task, &rings, parent.as_mut(), &ring_channels)?;
-    m_axi::add_m_axi_and_crossbars(parent.as_mut(), artifacts, connections)?;
+    let empty = ControlNames::default();
+    let controls = source.map_or(&empty, |s| &s.controls);
+    rings::instantiate_rings(task, &rings, controls, parent.as_mut(), &ring_channels)?;
+    m_axi::add_m_axi_and_crossbars(parent.as_mut(), artifacts, connections, controls)?;
     if let Some(module) = &mut parent {
         if let Some(plan) = pipelines {
             plan.instantiate(module)?;
@@ -253,7 +256,7 @@ pub fn instrument_task(
     }
     if let Some(mut module) = parent {
         if let Some(source) = source.filter(|_| top && state.top_instantiates_control_s_axi()) {
-            s_axi::instantiate_top_control_s_axi(name, task, &source.pins, &mut module)?;
+            s_axi::instantiate_top_control_s_axi(name, task, source, &mut module)?;
         }
         artifacts.add_rtl(name, module.emit()?)?;
     }
@@ -431,7 +434,7 @@ impl ControlSource<'_> {
                     instance.offset(&child_memory_interface(parent, channel)),
                 ))
             }
-            Self::Parent(connections, _) => {
+            Self::Parent(connections, ports) => {
                 let geometry = match (connections.get(parent), port) {
                     (Some(connection), _) => Some(connection.geometry),
                     // An unused upper hmap has no physical connection after
@@ -446,13 +449,12 @@ impl ControlSource<'_> {
                     }
                     _ => None,
                 };
-                match geometry.and_then(MemoryGeometry::channel_addr_width) {
-                    Some(width) => Ok(m_axi::channel_base(channel.unwrap_or(0), width)),
-                    None => Ok(Expr::ident(format!(
-                        "{}_offset",
-                        sanitize_array_name(parent)
-                    ))),
+                if let Some(width) = geometry.and_then(MemoryGeometry::channel_addr_width) {
+                    return Ok(m_axi::channel_base(channel.unwrap_or(0), width));
                 }
+                let empty = ControlNames::default();
+                let controls = ports.map_or(&empty, |p| &p.controls);
+                Ok(Expr::ident(controls.offset(&sanitize_array_name(parent))))
             }
         }
     }
