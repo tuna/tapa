@@ -129,13 +129,14 @@ impl VerilogModule {
             .flat_map(|_| &self.signals)
             .filter(|signal| signal.kind == crate::signal::SignalKind::Wire)
             .map(|signal| (signal.name.as_str(), Some(PortDir::Input)));
+        let declarations = std::cell::LazyCell::new(|| task.map(tapa_ir::Task::ordered_ports));
         tapa_protocol::HlsPins::with_memories(
             parameters,
             ports.chain(wires),
             |name, index, writes| {
-                let task = task?;
-                let owner = stream_declaration(task, name, index, writes)?;
-                task.ports.iter().position(|port| std::ptr::eq(port, owner))
+                let find = declarations.as_ref()?;
+                let (order, port) = stream_declaration(find, name, index)?;
+                (port.cat.is_stream() && port.cat.is_output_stream() == writes).then_some(order)
             },
         )
     }
@@ -180,22 +181,25 @@ pub fn resolve_stream_port<'a>(
 /// A primary declaration wins over an apparent peek alias.
 #[must_use]
 pub fn stream_is_peek(task: &tapa_ir::Task, stem: &str, writes: bool) -> Option<bool> {
+    classify_stream(&|name| task.port(name), stem, writes)
+}
+
+fn classify_stream<'a>(
+    find: &impl Fn(&str) -> Option<&'a tapa_ir::Port>,
+    stem: &str,
+    writes: bool,
+) -> Option<bool> {
     tapa_protocol::fifo_is_peek(stem, writes, |name, index| {
-        stream_declaration(task, name, index, writes).is_some()
+        stream_declaration(find, name, index)
+            .is_some_and(|port| port.cat.is_stream() && port.cat.is_output_stream() == writes)
     })
 }
 
-fn stream_declaration<'a>(
-    task: &'a tapa_ir::Task,
-    name: &str,
-    index: Option<&str>,
-    writes: bool,
-) -> Option<&'a tapa_ir::Port> {
-    let port = match index {
-        Some(index) => task.port(&format!("{name}[{index}]")),
-        None => task.port(name),
-    }?;
-    (port.cat.is_stream() && port.cat.is_output_stream() == writes).then_some(port)
+fn stream_declaration<T>(find: impl Fn(&str) -> T, name: &str, index: Option<&str>) -> T {
+    match index {
+        Some(index) => find(&format!("{name}[{index}]")),
+        None => find(name),
+    }
 }
 
 /// Match a top input's peek pins in either HLS index order.
@@ -205,16 +209,25 @@ pub fn is_input_peek_port(
     pin: &str,
     pins: &tapa_protocol::HlsPins<'_>,
 ) -> bool {
+    is_input_peek_port_with(|name| task.port(name), pin, pins)
+}
+
+/// Match a top input's peek pins using a shared port lookup.
+pub fn is_input_peek_port_with<'a>(
+    find: impl Fn(&str) -> Option<&'a tapa_ir::Port>,
+    pin: &str,
+    pins: &tapa_protocol::HlsPins<'_>,
+) -> bool {
     tapa_protocol::ISTREAM_PORTS
         .iter()
         .find_map(|port| pin.strip_suffix(port.suffix))
         .is_some_and(|stem| {
             !pins.is_scalar(pin)
-                && task.port(pin).is_none_or(|port| port.cat.is_scalar())
+                && find(pin).is_none_or(|port| port.cat.is_scalar())
                 && match pins.peek(stem) {
                     None => false,
                     Some(peek) if peek != pins.fifo(stem) => peek == stem,
-                    Some(_) => stream_is_peek(task, pins.logical_fifo(stem), false) == Some(true),
+                    Some(_) => classify_stream(&find, pins.logical_fifo(stem), false) == Some(true),
                 }
         })
 }

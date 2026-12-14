@@ -202,10 +202,10 @@ pub fn instrument_task(
             .map(DistributedControlPlan::fabric_reset_n);
         cleanup::cleanup_hls_artifacts(&mut module, reset_n)?;
         if top {
-            module
-                .inner
-                .ports
-                .retain(|pin| !tapa_rtl::module::is_input_peek_port(task, &pin.name, &source.pins));
+            let find = |key: &str| interfaces.declarations.port(name, key);
+            module.inner.ports.retain(|pin| {
+                !tapa_rtl::module::is_input_peek_port_with(find, &pin.name, &source.pins)
+            });
         } else {
             frames::thread_views(interfaces, &mut module, name, source)?;
         }

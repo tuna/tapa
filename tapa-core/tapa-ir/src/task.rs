@@ -179,14 +179,18 @@ impl Task {
     /// win over indexed stream channels, including an expanded memory port
     /// whose name already has an index.
     pub fn indexed_ports<'a>(&'a self) -> impl Fn(&str) -> Option<&'a Port> {
-        // As for the linear lookup, the first declaration wins.
-        let ports: BTreeMap<_, _> = self
-            .ports
-            .iter()
-            .rev()
-            .map(|port| (port.name.as_str(), port))
-            .collect();
-        move |name| resolve_port(name, |key| ports.get(key).copied())
+        let find = self.ordered_ports();
+        move |name| find(name).map(|(_, port)| port)
+    }
+
+    /// As for [`Self::indexed_ports`], also return the declaration's
+    /// position. Every channel of an array has the same position.
+    pub fn ordered_ports<'a>(&'a self) -> impl Fn(&str) -> Option<(usize, &'a Port)> {
+        let ports = port_map(self.ports.iter().enumerate());
+        move |name| {
+            let (index, port, _) = resolve_binding(name, |key| ports.get(key).copied())?;
+            Some((index, port))
+        }
     }
 
     /// Resolve an instance's port name to its declaration. Exact declarations
@@ -241,33 +245,40 @@ impl<'g> PortDeclarations<'g> {
 /// first number of each declaration. Storage is per port, even for a
 /// sparse selection from a large stream array.
 pub fn kernel_arg_index<'p>(args: &[(u32, &'p Port)]) -> impl Fn(&str) -> Option<u32> + 'p {
-    let ports: BTreeMap<_, _> = args
-        .iter()
+    let ports = port_map(args.iter().copied());
+    move |name| {
+        let (start, _, channel) = resolve_binding(name, |key| ports.get(key).copied())?;
+        start.checked_add(channel)
+    }
+}
+
+// As for the linear lookup, the first declaration wins.
+fn port_map<'g, T>(
+    ports: impl DoubleEndedIterator<Item = (T, &'g Port)>,
+) -> BTreeMap<&'g str, (T, &'g Port)> {
+    ports
         .rev()
-        .map(|&(start, port)| (port.name.as_str(), (start, port)))
-        .collect();
-    move |name| resolve_binding(name, |key| ports.get(key).copied()).map(|(index, _)| index)
+        .map(|entry| (entry.1.name.as_str(), entry))
+        .collect()
 }
 
 fn resolve_port<'g>(name: &str, find: impl Fn(&str) -> Option<&'g Port>) -> Option<&'g Port> {
-    resolve_binding(name, |key| find(key).map(|port| (0, port))).map(|(_, port)| port)
+    resolve_binding(name, |key| find(key).map(|port| ((), port))).map(|((), port, _)| port)
 }
 
-fn resolve_binding<'g>(
+fn resolve_binding<'g, T>(
     name: &str,
-    find: impl Fn(&str) -> Option<(u32, &'g Port)>,
-) -> Option<(u32, &'g Port)> {
-    find(name).or_else(|| {
-        let (base, index, "") = array_channel(name)? else {
-            return None;
-        };
-        let index = channel_index(index)?;
-        let (start, port) = find(base)?;
-        if index >= port.stream_channels()? {
-            return None;
-        }
-        Some((start.checked_add(index)?, port))
-    })
+    find: impl Fn(&str) -> Option<(T, &'g Port)>,
+) -> Option<(T, &'g Port, u32)> {
+    if let Some((key, port)) = find(name) {
+        return Some((key, port, 0));
+    }
+    let (base, index, "") = array_channel(name)? else {
+        return None;
+    };
+    let index = channel_index(index)?;
+    let (key, port) = find(base)?;
+    (index < port.stream_channels()?).then_some((key, port, index))
 }
 
 /// All-zero area is the persisted placeholder for missing data. Treating
