@@ -253,10 +253,12 @@ fn finish_link(
             job.mode.system_map_platform(),
         )));
     }
-    if system_map.shell_type != job.platform.shell {
+    if system_map.shell_type() != job.platform.shell {
         return Err(slash_error(format!(
             "SLASH vbin has ShellType `{}`, expected `{}` for `{}`",
-            system_map.shell_type, job.platform.shell, job.platform.name,
+            system_map.shell_type(),
+            job.platform.shell,
+            job.platform.name,
         )));
     }
     let requested_hz = requested_hz(job.target_mhz);

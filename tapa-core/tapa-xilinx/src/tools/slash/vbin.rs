@@ -1,6 +1,6 @@
 //! Plain/gzip vbin metadata reading and in-place clock derating in Rust.
 
-use std::io::{Read, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::path::Path;
 
 use camino::Utf8Path;
@@ -12,23 +12,36 @@ use crate::error::Result;
 
 use super::slash_error;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "PascalCase")]
 pub(super) struct SystemMap {
+    shell_type: Option<String>,
     pub platform: String,
-    pub shell_type: String,
+    #[serde(rename = "ClockFrequency")]
     pub clock_hz: u64,
 }
 
-pub(super) fn read_system_map(path: &Utf8Path) -> Result<SystemMap> {
-    if is_gzip(path)? {
-        system_map_from_tar(flate2::read::GzDecoder::new(fs_err::File::open(path)?))
-    } else {
-        system_map_from_tar(fs_err::File::open(path)?)
+impl SystemMap {
+    pub fn shell_type(&self) -> &str {
+        self.shell_type.as_deref().unwrap_or("service")
     }
 }
 
-fn system_map_from_tar(reader: impl Read) -> Result<SystemMap> {
-    let mut archive = tar::Archive::new(reader);
+type Vbin = tar::Archive<Box<dyn Read>>;
+
+fn open_vbin(path: &Utf8Path) -> Result<(Vbin, bool)> {
+    let mut file = BufReader::new(fs_err::File::open(path)?);
+    let gzip = file.fill_buf()?.starts_with(&[0x1f, 0x8b]);
+    let reader: Box<dyn Read> = if gzip {
+        Box::new(flate2::bufread::GzDecoder::new(file))
+    } else {
+        Box::new(file)
+    };
+    Ok((tar::Archive::new(reader), gzip))
+}
+
+pub(super) fn read_system_map(path: &Utf8Path) -> Result<SystemMap> {
+    let (mut archive, _) = open_vbin(path)?;
     let mut xml = None;
     for entry in archive.entries()? {
         let mut entry = entry?;
@@ -44,26 +57,12 @@ fn system_map_from_tar(reader: impl Read) -> Result<SystemMap> {
         }
     }
     let xml = xml.ok_or_else(|| slash_error("vbin has no system_map.xml member"))?;
-    let parsed: SystemMapXml = quick_xml::de::from_reader(xml.as_slice())
+    let parsed: SystemMap = quick_xml::de::from_reader(xml.as_slice())
         .map_err(|error| slash_error(format!("cannot parse vbin system_map.xml: {error}")))?;
-    if parsed.clock_frequency == 0 {
+    if parsed.clock_hz == 0 {
         return Err(slash_error("vbin ClockFrequency must be positive"));
     }
-    Ok(SystemMap {
-        platform: parsed.platform,
-        shell_type: parsed.shell_type.unwrap_or_else(|| "service".to_owned()),
-        clock_hz: parsed.clock_frequency,
-    })
-}
-
-#[derive(Debug, Deserialize)]
-struct SystemMapXml {
-    #[serde(rename = "ShellType")]
-    shell_type: Option<String>,
-    #[serde(rename = "Platform")]
-    platform: String,
-    #[serde(rename = "ClockFrequency")]
-    clock_frequency: u64,
+    Ok(parsed)
 }
 
 /// Rewrite only ClockFrequency, preserving every other archive member and
@@ -76,24 +75,20 @@ pub(super) fn rewrite_clock(path: &Utf8Path, recorded_hz: u64) -> Result<()> {
     let temporary = tempfile::NamedTempFile::new_in(parent)?;
     temporary.as_file().set_permissions(permissions)?;
 
-    if is_gzip(path)? {
-        let reader = flate2::read::GzDecoder::new(fs_err::File::open(path)?);
-        let writer = flate2::write::GzEncoder::new(temporary.reopen()?, Compression::default());
-        let encoder = rewrite_archive(reader, writer, recorded_hz)?;
-        let output = encoder.finish()?;
-        output.sync_all()?;
+    let (archive, gzip) = open_vbin(path)?;
+    let file = temporary.reopen()?;
+    if gzip {
+        let encoder = flate2::write::GzEncoder::new(file, Compression::default());
+        rewrite_archive(archive, encoder, recorded_hz)?.finish()?
     } else {
-        let reader = fs_err::File::open(path)?;
-        let writer = temporary.reopen()?;
-        let output = rewrite_archive(reader, writer, recorded_hz)?;
-        output.sync_all()?;
+        rewrite_archive(archive, file, recorded_hz)?
     }
+    .sync_all()?;
     temporary.persist(path).map_err(|error| error.error)?;
     Ok(())
 }
 
-fn rewrite_archive<R: Read, W: Write>(reader: R, writer: W, recorded_hz: u64) -> Result<W> {
-    let mut archive = tar::Archive::new(reader);
+fn rewrite_archive<W: Write>(mut archive: Vbin, writer: W, recorded_hz: u64) -> Result<W> {
     let mut builder = tar::Builder::new(writer);
     let mut maps = 0_u32;
     for entry in archive.entries()? {
@@ -124,7 +119,7 @@ fn rewrite_system_map(xml: &[u8], recorded_hz: u64) -> Result<Vec<u8>> {
         .map_err(|error| slash_error(format!("vbin system_map.xml is not UTF-8: {error}")))?;
     // Validate before changing the archive so malformed metadata cannot be
     // hidden by the event-level rewrite below.
-    let _: SystemMapXml = quick_xml::de::from_str(text)
+    let _: SystemMap = quick_xml::de::from_str(text)
         .map_err(|error| slash_error(format!("cannot parse vbin system_map.xml: {error}")))?;
 
     let mut reader = quick_xml::Reader::from_str(text);
@@ -150,13 +145,6 @@ fn rewrite_system_map(xml: &[u8], recorded_hz: u64) -> Result<Vec<u8>> {
         }
     }
     Ok(writer.into_inner())
-}
-
-fn is_gzip(path: &Utf8Path) -> Result<bool> {
-    let mut file = fs_err::File::open(path)?;
-    let mut magic = [0_u8; 2];
-    let count = file.read(&mut magic)?;
-    Ok(count == magic.len() && magic == [0x1f, 0x8b])
 }
 
 #[cfg(test)]
@@ -187,24 +175,14 @@ mod tests {
             let temp = tempfile::tempdir().expect("tempdir");
             let path = crate::util::utf8(temp.path().join(name));
             fs_err::copy(fixture(name), &path).expect("copy vbin fixture");
-            let compressed = is_gzip(&path).expect("detect input compression");
+            let compressed = name == "vadd-gzip.vbin";
             rewrite_clock(&path, 210_526_315).expect("rewrite clock");
-            assert_eq!(
-                is_gzip(&path).expect("detect output compression"),
-                compressed
-            );
+            let (mut archive, gzip) = open_vbin(&path).expect("open rewritten archive");
+            assert_eq!(gzip, compressed);
             assert_eq!(
                 read_system_map(&path).expect("read rewritten map").clock_hz,
                 210_526_315,
             );
-            let reader: Box<dyn Read> = if compressed {
-                Box::new(flate2::read::GzDecoder::new(
-                    fs_err::File::open(&path).expect("open gzip"),
-                ))
-            } else {
-                Box::new(fs_err::File::open(&path).expect("open tar"))
-            };
-            let mut archive = tar::Archive::new(reader);
             let names = archive
                 .entries()
                 .expect("entries")
