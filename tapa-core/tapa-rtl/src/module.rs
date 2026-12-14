@@ -245,29 +245,13 @@ pub fn is_input_peek_port_with<'a>(
 mod tests {
     use super::*;
 
-    fn port(name: &str, dir: &str) -> Port {
-        use crate::port::Direction;
-        Port {
-            name: name.to_owned(),
-            direction: match dir {
-                "output" => Direction::Output,
-                "inout" => Direction::Inout,
-                _ => Direction::Input,
-            },
-            width: None,
-        }
-    }
-
-    fn module(ports: Vec<Port>) -> VerilogModule {
-        VerilogModule {
-            ports,
-            ..VerilogModule::parse("module m(); endmodule").unwrap()
-        }
+    fn module(ports: &str) -> VerilogModule {
+        VerilogModule::parse(&format!("module m({ports}); endmodule")).unwrap()
     }
 
     #[test]
     fn only_singleton_arrays_can_omit_the_index_from_peek() {
-        let m = module(vec![port("foo_peek_dout", "input")]);
+        let m = module("input foo_peek_dout");
         let peek =
             |name| resolve_stream_port(name, true, |base| m.find_port(&format!("{base}_dout")));
         assert!(peek("foo[0]").is_some());
@@ -291,80 +275,36 @@ mod tests {
     }
 
     #[test]
-    fn get_port_of_suffixed_array_name() {
-        let m = module(vec![port("qs_24_Network_s_dout", "output")]);
-        assert_eq!(
-            m.get_port_of("qs[24]_Network", "_dout")
-                .map(|p| p.name.as_str()),
-            Some("qs_24_Network_s_dout"),
-        );
+    fn get_port_of_resolves_hls_infixes_and_array_channels() {
+        let pins=module("output qs_24_Network_s_dout, a_q_VecAdd_s_dout, a_q_VecAdd_s_din, x_s_dout, input other");
+        for (name, suffix, expected) in [
+            ("qs[24]_Network", "_dout", "qs_24_Network_s_dout"),
+            ("a_q_VecAdd", "_dout", "a_q_VecAdd_s_dout"),
+            ("a_q_VecAdd", "_din", "a_q_VecAdd_s_din"),
+            ("x[0]", "_dout", "x_s_dout"),
+        ] {
+            assert_eq!(
+                pins.get_port_of(name, suffix).unwrap().name,
+                expected,
+                "{name}{suffix}"
+            );
+        }
+        for name in ["x[1]", "missing"] {
+            assert_eq!(pins.get_port_of(name, "_dout"), None, "{name}");
+        }
     }
 
     #[test]
-    fn get_port_of_s_infix_istream() {
-        let m = module(vec![port("a_q_VecAdd_s_dout", "output")]);
-        assert_eq!(
-            m.get_port_of("a_q_VecAdd", "_dout")
-                .map(|p| p.name.as_str()),
-            Some("a_q_VecAdd_s_dout"),
-        );
-    }
-
-    #[test]
-    fn get_port_of_s_infix_ostream() {
-        let m = module(vec![port("a_q_VecAdd_s_din", "output")]);
-        assert_eq!(
-            m.get_port_of("a_q_VecAdd", "_din").map(|p| p.name.as_str()),
-            Some("a_q_VecAdd_s_din"),
-        );
-    }
-
-    #[test]
-    fn get_port_of_v_infix_preferred() {
-        // All infixes present → `_V` wins (it's first in FIFO_INFIXES).
-        let m = module(vec![
-            port("x_V_dout", "input"),
-            port("x_r_dout", "input"),
-            port("x_s_dout", "input"),
-            port("x_dout", "input"),
-        ]);
-        assert_eq!(
-            m.get_port_of("x", "_dout").map(|p| p.name.as_str()),
-            Some("x_V_dout"),
-        );
-    }
-
-    #[test]
-    fn get_port_of_empty_infix_fallback() {
-        let m = module(vec![port("x_dout", "input")]);
-        assert_eq!(
-            m.get_port_of("x", "_dout").map(|p| p.name.as_str()),
-            Some("x_dout"),
-        );
-    }
-
-    #[test]
-    fn get_port_of_singleton_array_fallback() {
-        let m = module(vec![port("x_s_dout", "output")]);
-        // `x[0]` sanitized → `x_0`; direct lookup fails, singleton
-        // fallback `{base}{infix}{suffix}` = `x_s_dout` succeeds.
-        assert_eq!(
-            m.get_port_of("x[0]", "_dout").map(|p| p.name.as_str()),
-            Some("x_s_dout"),
-        );
-    }
-
-    #[test]
-    fn get_port_of_singleton_array_nonzero_idx_rejected() {
-        let m = module(vec![port("x_s_dout", "output")]);
-        // Non-zero index has no singleton fallback.
-        assert_eq!(m.get_port_of("x[1]", "_dout"), None);
-    }
-
-    #[test]
-    fn get_port_of_no_match() {
-        let m = module(vec![port("other", "input")]);
-        assert_eq!(m.get_port_of("missing", "_dout"), None);
+    fn get_port_of_prefers_v_infix_and_accepts_plain_fallback() {
+        for (ports, expected) in [
+            ("input x_dout, x_s_dout, x_r_dout, x_V_dout", "x_V_dout"),
+            ("input x_dout", "x_dout"),
+        ] {
+            assert_eq!(
+                module(ports).get_port_of("x", "_dout").unwrap().name,
+                expected
+            );
+        }
     }
 
     #[test]
