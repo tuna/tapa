@@ -15,6 +15,7 @@
 #include <cstdint>
 #include <functional>
 #include <istream>
+#include <limits>
 #include <ostream>
 #include <string>
 #include <type_traits>
@@ -64,6 +65,14 @@ struct rtype {
 };
 
 namespace internal {
+
+// A finite double is exactly a signed integer times a power of two.
+inline std::pair<int64_t, int> binary_parts(double x) {
+  constexpr int digits = std::numeric_limits<double>::digits;
+  int exp;
+  const double mantissa = std::frexp(x, &exp);
+  return {static_cast<int64_t>(std::ldexp(mantissa, digits)), exp - digits};
+}
 
 // The vendor rounds both size and alignment up to a power of two bytes.
 // Both matter for struct offsets and mmap strides.
@@ -251,8 +260,15 @@ class int_base {
   int_base(T x) {
     set_int(x);
   }
-  int_base(float x) { set_flt(x); }
-  int_base(double x) { set_flt(x); }
+  int_base(float x) : int_base(static_cast<double>(x)) {}
+  int_base(double x) {
+    if (!std::isfinite(x)) return;
+    const auto [bits, shift] = internal::binary_parts(x);
+    // Fractional values fit in int64_t. Truncate them toward zero before
+    // narrowing. Integral left shifts commute with truncation to W bits.
+    set_int(shift < 0 ? static_cast<int64_t>(x) : bits);
+    if (shift > 0) shift_storage(shift, /*left=*/true);
+  }
   // Duck-typed bridge from vendor arbitrary-precision types and their slice
   // references (anything exposing to_uint64() and not already a tapa or
   // builtin type), so programs mixing kept vendor types (e.g. AXIS packet
@@ -332,11 +348,7 @@ class int_base {
   // RetType), so overload resolution never sees two competing conversions.
   using RetType = typename std::conditional<S, int64_t, uint64_t>::type;
   operator RetType() const {  // NOLINT(google-explicit-constructor)
-    if constexpr (S && W < 64) {
-      return static_cast<int64_t>(v_[0] << (64 - W)) >> (64 - W);
-    } else {
-      return static_cast<RetType>(v_[0]);
-    }
+    return static_cast<RetType>(extended_limb(0));
   }
   int64_t to_int64() const { return static_cast<int64_t>(operator RetType()); }
   // Sign-extends for signed types, like the vendor's (ap_ulong)(V) on a
@@ -541,26 +553,6 @@ class int_base {
       for (int li = 1 + wide; li < storage::count; ++li) v_[li] = fill;
     }
     v_.trim();
-  }
-
-  template <typename T>
-  void set_flt(T x) {  // truncation toward zero, at any width
-    const bool neg = std::isfinite(x) && x < 0;
-    long double m =
-        neg ? -static_cast<long double>(x) : static_cast<long double>(x);
-    if (!std::isfinite(x)) m = 0;
-    // Decompose the magnitude limb by limb; fmod is exact, so the pattern
-    // below 2^(64*count) lands exactly and the final mask truncates the
-    // rest, matching the vendor's modulo-W construction.
-    for (int li = 0; li < storage::count; ++li) {
-      v_[li] = static_cast<uint64_t>(std::fmod(m, 18446744073709551616.0L));
-      m = std::floor(m / 18446744073709551616.0L);
-    }
-    if (neg) {
-      negate();
-    } else {
-      v_.trim();
-    }
   }
 
   template <int W2, bool S2>

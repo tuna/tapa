@@ -202,16 +202,13 @@ class fixed_base {
     assign_raw(internal::integer_operand<T>(x));
   }
   fixed_base(double x) {  // NOLINT(google-explicit-constructor)
-    // A finite double is an exact 53-bit integer times a power of two.
     // Non-finite values overflow in the direction of their sign bit.
     if (!std::isfinite(x)) {
       assign_raw(i<64>(std::signbit(x) ? -1 : 1), int64_t{W} + 1);
       return;
     }
-    int exp = 0;
-    const double mant = std::frexp(x, &exp);
-    const int64_t bits = static_cast<int64_t>(std::ldexp(mant, 53));
-    assign_raw(i<64>(bits), kScale + exp - 53);
+    const auto [bits, shift] = internal::binary_parts(x);
+    assign_raw(i<64>(bits), kScale + shift);
   }
   fixed_base(float x) : fixed_base(static_cast<double>(x)) {}  // NOLINT
 

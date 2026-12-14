@@ -345,6 +345,8 @@ TEST(IntTest, WideArithmeticBeyond64) {
   tapa::u<100> a = 1;
   a <<= 99;
   EXPECT_DOUBLE_EQ(a.to_double(), 6.3382530011411470e29);
+  // The 2^104 term wraps away. The 2^96 term survives above the low limb.
+  EXPECT_EQ(tapa::i<100>(-0x1.01p104), tapa::i<100>(-1) << 96);
   tapa::u<100> b = a - 1;  // 99 ones
   EXPECT_FALSE(b.and_reduce());
   EXPECT_TRUE(tapa::u<100>(~tapa::u<100>(0)).and_reduce());
