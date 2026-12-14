@@ -3013,6 +3013,7 @@ impl<'a> tapa_ir::port::ControlNames<'a>
 pub fn tapa_ir::port::ControlNames<'a>::new(impl core::iter::traits::collect::IntoIterator<Item = &'a str>) -> Self
 pub fn tapa_ir::port::ControlNames<'a>::of_ports(&'a [tapa_ir::port::Port]) -> Self
 pub fn tapa_ir::port::ControlNames<'a>::offset(&self, &str) -> alloc::string::String
+pub fn tapa_ir::port::ControlNames<'a>::remove(&mut self, &str)
 pub fn tapa_ir::port::ControlNames<'a>::ring_registers(&self, &str) -> [tapa_ir::graph::RingRegister; 3]
 impl<'a> core::default::Default for tapa_ir::port::ControlNames<'a>
 pub fn tapa_ir::port::ControlNames<'a>::default() -> tapa_ir::port::ControlNames<'a>

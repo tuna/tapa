@@ -158,12 +158,9 @@ pub fn args_by_name<'a>(
     by_name
 }
 
-fn control_names(args: &[ArgSpec]) -> ControlNames<'_> {
-    ControlNames::new(
-        args.iter().filter_map(|arg| {
-            (!matches!(arg.kind, ArgKind::Mmap { .. })).then_some(arg.name.as_str())
-        }),
-    )
+fn unchanged_args(args: &[ArgSpec]) -> impl Iterator<Item = &ArgSpec> {
+    args.iter()
+        .filter(|arg| !matches!(arg.kind, ArgKind::Mmap { .. }))
 }
 
 /// The three control registers of each frame ring, keyed by memory argument ID.
@@ -177,9 +174,15 @@ pub fn ring_args(args: &[ArgSpec]) -> HashMap<u32, [&ArgSpec; 3]> {
         .filter(|arg| matches!(arg.kind, ArgKind::Mmap { .. }));
     let mut owners = memories.clone().rev();
     let mut rings = HashMap::new();
-    let mut remaining = args;
-    while let Some((prefix, registers)) = remaining.split_last_chunk::<3>() {
-        let names = control_names(prefix);
+    let first = args_by_name(unchanged_args(args));
+    let mut names = ControlNames::new(first.keys().copied());
+    for registers in args.as_rchunks::<3>().1.iter().rev() {
+        // Keep an earlier claimant in a foreign XML file with repeated names.
+        for reg in registers {
+            if first.get(reg.name.as_str()) == Some(&reg) {
+                names.remove(&reg.name);
+            }
+        }
         let Some(owner) = owners.find(|arg| {
             let expected = names.ring_registers(&arg.name);
             expected.iter().zip(registers).all(|(reg, actual)| {
@@ -189,7 +192,6 @@ pub fn ring_args(args: &[ArgSpec]) -> HashMap<u32, [&ArgSpec; 3]> {
             break;
         };
         rings.insert(owner.id, registers.each_ref());
-        remaining = prefix;
     }
 
     // Older or hand-written kernels can put canonical registers out of order.
@@ -243,7 +245,7 @@ impl KernelSpec {
     /// Both reserve the same scalar and stream names before generating
     /// addresses. Extra ring registers never end with an address suffix.
     pub(crate) fn control_args(&self) -> impl Iterator<Item = (&ArgSpec, Cow<'_, str>)> {
-        let names = control_names(&self.args);
+        let names = ControlNames::new(unchanged_args(&self.args).map(|arg| arg.name.as_str()));
         self.args.iter().map(move |arg| {
             let pin = if matches!(arg.kind, ArgKind::Mmap { .. }) {
                 Cow::Owned(names.offset(&arg.name))
