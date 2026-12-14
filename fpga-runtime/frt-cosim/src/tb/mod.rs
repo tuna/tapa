@@ -313,6 +313,15 @@ fn control_registers(spec: &KernelSpec, top: &str) -> Result<HashMap<String, u32
             .collect::<HashSet<_>>()
     });
     let expected = format!("{}_control_s_axi.v", spec.top_name);
+    let logical: Vec<_> = spec
+        .args
+        .iter()
+        .filter_map(|arg| match arg.kind {
+            ArgKind::Scalar { .. } => Some(arg.name.clone()),
+            ArgKind::Mmap { .. } => Some(format!("{}_offset", arg.name)),
+            ArgKind::Stream { .. } => None,
+        })
+        .collect();
     let mut maps = Vec::new();
     for &(path, file) in &candidates {
         let text = std::fs::read_to_string(path)?;
@@ -321,7 +330,11 @@ fn control_registers(spec: &KernelSpec, top: &str) -> Result<HashMap<String, u32
                 .captures_iter(&rtl_code(&text))
                 .any(|decl| instances.contains(decl[1].trim_start_matches('\\')));
         let rank = (claimed, !claimed && file == expected);
-        maps.push((rank, file, tapa_protocol::control_register_offsets(&text)));
+        maps.push((
+            rank,
+            file,
+            tapa_protocol::control_register_bindings(&text, &logical),
+        ));
     }
     maps.sort_unstable_by_key(|&(rank, file, _)| (rank, file));
     let Some((rank, file, registers)) = maps.pop() else {

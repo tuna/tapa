@@ -111,9 +111,11 @@ impl ArgSpec {
     pub(crate) fn register_offset(&self, map: &HashMap<String, u32>) -> Option<u32> {
         let lookup = |key: &str| {
             map.get(key).copied().or_else(|| {
-                map.iter().find_map(|(candidate, offset)| {
-                    candidate.eq_ignore_ascii_case(key).then_some(*offset)
-                })
+                let mut matches = map.iter().filter_map(|(candidate, &offset)| {
+                    candidate.eq_ignore_ascii_case(key).then_some(offset)
+                });
+                let first = matches.next()?;
+                matches.all(|offset| offset == first).then_some(first)
             })
         };
         let direct = || lookup(&self.name);

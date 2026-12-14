@@ -608,6 +608,56 @@ fn control_registers_follow_the_simulated_module() {
         .contains("ambiguous control register maps"));
 }
 
+/// HLS emits distinct registers even when folding case would bind two
+/// scalars to one address. A stream consumes no control register.
+#[test]
+fn renamed_control_registers_bind_before_checking_xml_offsets() {
+    use frt_cosim::tb::verilator::VerilatorTbGenerator;
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("Top.xo");
+    let load = |offset: &str, extra: &str| {
+        let xml = format!(
+            r#"<root><kernel name="Top"><args>
+  <arg name="a" addressQualifier="0" id="0" width="32"/>
+  <arg name="s" addressQualifier="4" id="1" port="s_axis_s" dataWidth="32" depth="16"/>
+  <arg name="A" addressQualifier="0" id="2" width="32" {offset}/>
+  <arg name="A_r" addressQualifier="0" id="3" width="32"/>
+</args></kernel></root>"#
+        );
+        let slave = format!(
+            "localparam
+            ADDR_A_DATA_0     = 6'h10,
+            ADDR_A_R1_DATA_0  = 6'h18,
+            ADDR_A_R_R_DATA_0 = 6'h20;
+            {extra}"
+        );
+        write_archive(
+            &path,
+            &[("kernel.xml", &xml), ("Top_control_s_axi.v", &slave)],
+        );
+        metadata::load_spec(&path)
+    };
+    let (spec, _files) = load("", "").unwrap();
+    let values = HashMap::from([(0, vec![1]), (2, vec![2]), (3, vec![3])]);
+    let tb = VerilatorTbGenerator::new(&spec, &HashMap::new(), &values)
+        .render_tb()
+        .unwrap();
+    assert!(tb.contains("ctrl_write(0x10, 0x00000001);"));
+    assert!(tb.contains("ctrl_write(0x18, 0x00000002);"));
+    assert!(tb.contains("ctrl_write(0x20, 0x00000003);"));
+
+    // An extra register precludes inferring names in order. The stale
+    // first comment must not override the decoded low-word address.
+    let extra = "localparam ADDR_AUX_DATA_0 = 6'h28;
+        // 0x20 : Data signal of a_r1
+        // 0x18 : Data signal of A_r1
+        // 0x20 : Data signal of A_r_r";
+    load(r#"offset="0x18""#, extra).unwrap();
+    let err = load(r#"offset="0x10""#, extra).unwrap_err();
+    assert!(err.to_string().contains("slave decodes it at 0x18"));
+}
+
 /// XRT writes an argument at its `kernel.xml` offset and the testbench where
 /// the control slave decodes it, so a package whose two disagree must not
 /// pass cosimulation. The slave is HLS's for an mmap, a `tapa::u<80>` (three

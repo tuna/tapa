@@ -346,26 +346,95 @@ pub fn control_register_offsets(verilog: &str) -> BTreeMap<String, u32> {
         }
     }
     if map.is_empty() {
-        for line in verilog.lines() {
-            let Some((offset, rest)) = line
-                .split_once("0x")
-                .map(|(_, rest)| rest)
-                .and_then(|rest| rest.split_once(':'))
-            else {
-                continue;
-            };
-            let Some(name) = rest.trim().strip_prefix("Data signal of") else {
-                continue;
-            };
-            if let (Ok(offset), Some(name)) = (
-                u32::from_str_radix(offset.trim(), 16),
-                name.split_whitespace().next(),
-            ) {
-                // The first is the low word of a 64-bit argument.
-                map.entry(name.to_lowercase()).or_insert(offset);
-            }
+        for (name, offset) in register_comments(verilog) {
+            // The first comment describes the low word of a wide argument.
+            map.entry(name.to_lowercase()).or_insert(offset);
         }
     }
+    map
+}
+
+fn register_comments(verilog: &str) -> impl Iterator<Item = (&str, u32)> {
+    verilog.lines().filter_map(|line| {
+        let (_, line) = line.split_once("0x")?;
+        let (offset, label) = line.split_once(':')?;
+        let name = label
+            .trim()
+            .strip_prefix("Data signal of")?
+            .split_whitespace()
+            .next()?;
+        Some((name, u32::from_str_radix(offset.trim(), 16).ok()?))
+    })
+}
+
+/// HLS keeps the source spelling or appends one or more `_r` suffixes,
+/// optionally numbering the last one. Register constants fold case.
+fn hls_alias(expected: &str, physical: &str) -> bool {
+    let Some((stem, tail)) = physical.split_at_checked(expected.len()) else {
+        return false;
+    };
+    stem.eq_ignore_ascii_case(expected)
+        && (tail.is_empty()
+            || (tail.starts_with("_r")
+                && tail
+                    .trim_start_matches("_r")
+                    .bytes()
+                    .all(|b| b.is_ascii_digit())))
+}
+
+/// Resolve control signals by their physical HLS names.
+///
+/// Pass scalar names and memory address pins in declaration order. The
+/// result retains lowercase register names for handwritten slaves and
+/// includes the exact logical names for HLS-renamed arguments.
+pub fn control_register_bindings(verilog: &str, names: &[String]) -> BTreeMap<String, u32> {
+    let mut map = control_register_offsets(verilog);
+    if names.is_empty() || map.is_empty() {
+        return map;
+    }
+    let mut spellings = BTreeMap::new();
+    for (pin, offset) in register_comments(verilog) {
+        let key = pin.to_lowercase();
+        if map.get(&key) == Some(&offset) {
+            spellings.entry(key).or_insert(pin);
+        }
+    }
+
+    // An HLS localparam folds case. Recover just the declared prefix
+    // when all offsets line up, respecting every verified spelling.
+    let mut physical: Vec<_> = map
+        .iter()
+        .map(|(name, &offset)| (offset, name.clone()))
+        .collect();
+    physical.sort_unstable();
+    let infer = physical.len() == names.len()
+        && physical
+            .iter()
+            .zip(names)
+            .all(|((_, pin), name)| hls_alias(name, pin));
+    for (i, (_, pin)) in physical.iter_mut().enumerate() {
+        if let Some(&spelling) = spellings.get(pin) {
+            spelling.clone_into(pin);
+        } else if infer {
+            let name = &names[i];
+            pin.replace_range(..name.len(), name);
+        }
+    }
+    let pins = HlsPins::new(
+        names.iter().map(String::as_str),
+        physical
+            .iter()
+            .map(|(_, pin)| (pin.as_str(), Some(PortDir::Input))),
+        |_, _, _| None,
+    );
+    let bindings: Vec<_> = names
+        .iter()
+        .filter_map(|name| {
+            let pin = pins.scalar(name)?;
+            Some((name.to_owned(), *map.get(&pin.to_ascii_lowercase())?))
+        })
+        .collect();
+    map.extend(bindings);
     map
 }
 
