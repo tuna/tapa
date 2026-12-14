@@ -11,7 +11,7 @@ use tapa_protocol::{
 };
 use tapa_rtl::builder::{ContinuousAssign, Expr, ModuleInstance, ParamArg, PortArg};
 use tapa_rtl::module::sanitize_array_name;
-use tapa_rtl::mutation::MutableModule;
+use tapa_rtl::mutation::{Declarations, MutableModule};
 use tapa_rtl::port::{Direction, Port, Width};
 use tapa_rtl::{BuilderError, VerilogModule};
 
@@ -178,7 +178,7 @@ fn compact_widths(data_width: u32, id_width: u32) -> impl Iterator<Item = (&'sta
 /// An hmap decodes zero-based addresses. Offset each address within
 /// its region before driving the external port.
 fn master_signal(
-    module: &mut MutableModule,
+    module: &mut Declarations<'_>,
     name: &str,
     port: &AxiPort,
     region_width: Option<u32>,
@@ -204,7 +204,7 @@ fn master_signal(
 
 /// Declare each wire as it is connected to the crossbar instance.
 fn add_crossbar(
-    module: &mut MutableModule,
+    module: &mut Declarations<'_>,
     conn: &MMapConnection,
     params: Vec<ParamArg>,
 ) -> Result<(), BuilderError> {
@@ -421,7 +421,7 @@ pub(super) fn pad_slave_ids(
 /// with the values a Vitis HLS `m_axi` adapter drives on a channel it uses.
 /// The compact interface a task's children connect leaves them out, so this
 /// is the one place every path to memory gets them.
-fn tie_optional_address_ports(module: &mut MutableModule, name: &str) {
+fn tie_optional_address_ports(module: &mut Declarations<'_>, name: &str) {
     let prefix = wire_prefix(name);
     for (stem, value) in OPTIONAL_AXI_ADDRESS_PORTS {
         module.drive(
@@ -435,21 +435,27 @@ fn tie_optional_address_ports(module: &mut MutableModule, name: &str) {
 ///
 /// The caller has checked each connection's geometry.
 pub(crate) fn add_m_axi_and_crossbars(
-    mut module: Option<&mut MutableModule>,
+    module: Option<&mut MutableModule>,
     artifacts: &mut crate::ArtifactManifest,
     mmap_conns: &BTreeMap<String, MMapConnection>,
 ) -> Result<(), CodegenError> {
+    if mmap_conns.is_empty() {
+        return Ok(());
+    }
+    let mut module = module.map(MutableModule::declarations);
     for conn in mmap_conns.values() {
-        if let Some(mm) = module.as_deref_mut() {
+        if let Some(mm) = module.as_mut() {
             let id_width = conn.id_width();
             for (_, port) in master_ports(conn) {
-                add_m_axi_ports_with_id_width(mm, &port, conn.bus_width, AXI_ADDR_WIDTH, id_width)?;
+                for pin in build_m_axi_ports(&port, conn.bus_width, AXI_ADDR_WIDTH, id_width) {
+                    mm.require_port(pin)?;
+                }
                 tie_optional_address_ports(mm, &port);
             }
         }
         if conn.needs_crossbar() {
             let (rtl, params) = generate_crossbar_rtl(conn);
-            if let Some(mm) = module.as_deref_mut() {
+            if let Some(mm) = module.as_mut() {
                 add_crossbar(mm, conn, params)?;
             }
             artifacts.add_rtl(&crossbar_module_name(conn), rtl)?;
@@ -490,7 +496,7 @@ mod tests {
     fn crossbar_text(conn: &MMapConnection) -> String {
         let mut module = empty_module();
         let (_, params) = generate_crossbar_rtl(conn);
-        add_crossbar(&mut module, conn, params).unwrap();
+        add_crossbar(&mut module.declarations(), conn, params).unwrap();
         module.emit().unwrap()
     }
 

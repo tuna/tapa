@@ -546,6 +546,35 @@ pub fn tapa_rtl::module::is_input_peek_port(&tapa_ir::task::Task, &str, &tapa_pr
 pub fn tapa_rtl::module::resolve_stream_port<'a>(&str, bool, impl core::ops::function::Fn(&str) -> core::option::Option<&'a tapa_rtl::port::Port>) -> core::option::Option<&'a tapa_rtl::port::Port>
 pub fn tapa_rtl::module::stream_is_peek(&tapa_ir::task::Task, &str, bool) -> core::option::Option<bool>
 pub mod tapa_rtl::mutation
+pub struct tapa_rtl::mutation::Declarations<'a>
+impl tapa_rtl::mutation::Declarations<'_>
+pub fn tapa_rtl::mutation::Declarations<'_>::add_instance(&mut self, tapa_rtl::builder::ModuleInstance)
+pub fn tapa_rtl::mutation::Declarations<'_>::drive(&mut self, impl core::convert::Into<alloc::string::String>, tapa_rtl::builder::Expr)
+pub fn tapa_rtl::mutation::Declarations<'_>::require_port(&mut self, tapa_rtl::port::Port) -> core::result::Result<(), tapa_rtl::BuilderError>
+pub fn tapa_rtl::mutation::Declarations<'_>::require_wire(&mut self, impl core::convert::Into<alloc::string::String>, u32) -> core::result::Result<(), tapa_rtl::BuilderError>
+impl<'a> core::marker::Freeze for tapa_rtl::mutation::Declarations<'a>
+impl<'a> core::marker::Send for tapa_rtl::mutation::Declarations<'a>
+impl<'a> core::marker::Sync for tapa_rtl::mutation::Declarations<'a>
+impl<'a> core::marker::Unpin for tapa_rtl::mutation::Declarations<'a>
+impl<'a> core::marker::UnsafeUnpin for tapa_rtl::mutation::Declarations<'a>
+impl<'a> core::panic::unwind_safe::RefUnwindSafe for tapa_rtl::mutation::Declarations<'a>
+impl<'a> !core::panic::unwind_safe::UnwindSafe for tapa_rtl::mutation::Declarations<'a>
+impl<T, U> core::convert::Into<U> for tapa_rtl::mutation::Declarations<'a> where U: core::convert::From<T>
+pub fn tapa_rtl::mutation::Declarations<'a>::into(self) -> U
+impl<T, U> core::convert::TryFrom<U> for tapa_rtl::mutation::Declarations<'a> where U: core::convert::Into<T>
+pub type tapa_rtl::mutation::Declarations<'a>::Error = core::convert::Infallible
+pub fn tapa_rtl::mutation::Declarations<'a>::try_from(U) -> core::result::Result<T, <T as core::convert::TryFrom<U>>::Error>
+impl<T, U> core::convert::TryInto<U> for tapa_rtl::mutation::Declarations<'a> where U: core::convert::TryFrom<T>
+pub type tapa_rtl::mutation::Declarations<'a>::Error = <U as core::convert::TryFrom<T>>::Error
+pub fn tapa_rtl::mutation::Declarations<'a>::try_into(self) -> core::result::Result<U, <U as core::convert::TryFrom<T>>::Error>
+impl<T> core::any::Any for tapa_rtl::mutation::Declarations<'a> where T: 'static + ?core::marker::Sized
+pub fn tapa_rtl::mutation::Declarations<'a>::type_id(&self) -> core::any::TypeId
+impl<T> core::borrow::Borrow<T> for tapa_rtl::mutation::Declarations<'a> where T: ?core::marker::Sized
+pub fn tapa_rtl::mutation::Declarations<'a>::borrow(&self) -> &T
+impl<T> core::borrow::BorrowMut<T> for tapa_rtl::mutation::Declarations<'a> where T: ?core::marker::Sized
+pub fn tapa_rtl::mutation::Declarations<'a>::borrow_mut(&mut self) -> &mut T
+impl<T> core::convert::From<T> for tapa_rtl::mutation::Declarations<'a>
+pub fn tapa_rtl::mutation::Declarations<'a>::from(T) -> T
 pub struct tapa_rtl::mutation::MutableModule
 pub tapa_rtl::mutation::MutableModule::body_text: alloc::string::String
 pub tapa_rtl::mutation::MutableModule::inner: tapa_rtl::module::VerilogModule
@@ -556,6 +585,7 @@ pub fn tapa_rtl::mutation::MutableModule::add_instance(&mut self, tapa_rtl::buil
 pub fn tapa_rtl::mutation::MutableModule::add_port(&mut self, tapa_rtl::port::Port) -> core::result::Result<(), tapa_rtl::BuilderError>
 pub fn tapa_rtl::mutation::MutableModule::add_signal(&mut self, tapa_rtl::signal::Signal) -> core::result::Result<(), tapa_rtl::BuilderError>
 pub fn tapa_rtl::mutation::MutableModule::cleanup_hls_artifacts(&mut self)
+pub fn tapa_rtl::mutation::MutableModule::declarations(&mut self) -> tapa_rtl::mutation::Declarations<'_>
 pub fn tapa_rtl::mutation::MutableModule::demote_output_port_regs_to_wires(&mut self)
 pub fn tapa_rtl::mutation::MutableModule::drive(&mut self, impl core::convert::Into<alloc::string::String>, tapa_rtl::builder::Expr)
 pub fn tapa_rtl::mutation::MutableModule::emit(&self) -> core::result::Result<alloc::string::String, tapa_rtl::BuilderError>
