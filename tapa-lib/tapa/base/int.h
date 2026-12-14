@@ -15,7 +15,6 @@
 #include <cstdint>
 #include <functional>
 #include <istream>
-#include <limits>
 #include <ostream>
 #include <string>
 #include <type_traits>
@@ -141,11 +140,12 @@ template <typename T, typename = void>
 struct to_base {};
 template <typename T>
 struct to_base<T, enable_if_integral<T>> {
-  // numeric_limits counts the value bits of bool and of __int128, even
-  // where the standard type traits exclude the latter.
-  using limits = std::numeric_limits<T>;
-  using type = std::conditional_t<limits::is_signed, i<limits::digits + 1>,
-                                  u<limits::digits>>;
+  // In strict C++ mode some standard libraries omit both numeric_limits
+  // and the signedness traits for __int128. Use the compiler's own values.
+  static constexpr int width =
+      std::is_same<T, bool>::value ? 1 : sizeof(T) * CHAR_BIT;
+  using type =
+      std::conditional_t<(static_cast<T>(-1) < T{}), i<width>, u<width>>;
   using declared = type;
 };
 template <int W, bool S>

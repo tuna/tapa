@@ -599,6 +599,7 @@ TEST(IntTest, Int128Interop) {
   x <<= 99;
   unsigned __int128 one = 1;
   auto y = x + one;  // must not fall back to native __int128 arithmetic
+  static_assert(!decltype(y)::sign_flag && decltype(y)::width == 129);
   EXPECT_EQ(tapa::u<64>(y(99, 64)), 0x800000000ULL);
   EXPECT_EQ(tapa::u<64>(y(63, 0)), 1);
   tapa::u<128> z(one);
@@ -607,9 +608,11 @@ TEST(IntTest, Int128Interop) {
   tapa::u<128> from_native(wide_native);
   EXPECT_EQ(tapa::u<64>(from_native(127, 64)), 1ULL << 36);  // bit 100
 
+  EXPECT_EQ(tapa::i<256>(0) + (one << 127), tapa::i<256>(1) << 127);
   const __int128 negative = -2;
   auto signed_sum = tapa::u<8>(8) + negative;
-  EXPECT_TRUE(decltype(signed_sum)::sign_flag);
+  static_assert(decltype(signed_sum)::sign_flag &&
+                decltype(signed_sum)::width == 129);
   EXPECT_EQ(signed_sum, 6);
   EXPECT_EQ(tapa::i<256>(8) / negative, -4);
   EXPECT_TRUE(negative < tapa::i<256>(0));
