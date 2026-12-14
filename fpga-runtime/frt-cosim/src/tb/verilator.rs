@@ -35,16 +35,15 @@ impl<'a> VerilatorTbGenerator<'a> {
     }
 
     pub fn render_tb(&self) -> Result<String> {
-        self.render(&HashMap::new())
+        self.render(&HashMap::new(), None)
     }
 
-    fn render(&self, pins: &HashMap<String, &str>) -> Result<String> {
-        Backend::Verilator(pins).render(self.spec, self.base_addresses, self.scalar_values)
+    fn render(&self, pins: &HashMap<String, &str>, width: Option<u32>) -> Result<String> {
+        Backend::Verilator(pins, width).render(self.spec, self.base_addresses, self.scalar_values)
     }
 
-    /// `--cc` also emits the top's C++ header. Keep the initial testbench
-    /// when Verilator left every port name unchanged. Otherwise use the
-    /// actual member spelling for each renamed DUT pin.
+    /// `--cc` emits the top's C++ header. Use the elaborated control
+    /// address width and actual member spelling for each renamed pin.
     pub(crate) fn bind_header(&self, header: &str) -> Result<Option<String>> {
         static PORT: LazyLock<Regex> = LazyLock::new(|| {
             Regex::new(r"(?m)^\s*VL_(?:IN|OUT|INOUT)(?:[0-9]+|W)?\(\s*&?(\w+)\s*,").unwrap()
@@ -52,8 +51,17 @@ impl<'a> VerilatorTbGenerator<'a> {
         static ESCAPE: LazyLock<Regex> =
             LazyLock::new(|| Regex::new("__0([[:xdigit:]]{2})").unwrap());
         let mut pins = HashMap::new();
+        let mut width = None;
         for decl in PORT.captures_iter(header) {
             let member = decl.get(1).unwrap().as_str();
+            if member == "s_axi_control_AWADDR" {
+                // The first two numbers after the member are its packed bounds.
+                let mut bounds = header[decl.get(0).unwrap().end()..].split([',', ')']);
+                let mut index = || bounds.next()?.trim().parse::<i32>().ok();
+                width = index()
+                    .zip(index())
+                    .and_then(|(a, b)| a.abs_diff(b).checked_add(1));
+            }
             if !member.contains("__") {
                 continue;
             }
@@ -67,7 +75,9 @@ impl<'a> VerilatorTbGenerator<'a> {
                 pins.insert(raw.into_owned(), member);
             }
         }
-        (!pins.is_empty()).then(|| self.render(&pins)).transpose()
+        (!pins.is_empty() || width.is_some())
+            .then(|| self.render(&pins, width))
+            .transpose()
     }
 }
 
@@ -119,11 +129,15 @@ mod tests {
         spec.scalar_register_map.insert("value".into(), 0x100);
         let base_addresses = HashMap::new();
         let scalar_values = HashMap::from([(0, vec![0; 4])]);
-        let tb = VerilatorTbGenerator::new(&spec, &base_addresses, &scalar_values)
-            .render_tb()
-            .expect("render testbench");
+        let generator = VerilatorTbGenerator::new(&spec, &base_addresses, &scalar_values);
+        let tb = generator.render_tb().expect("render testbench");
 
         assert!(tb.contains("static void ctrl_write(uint32_t addr"));
         assert!(tb.contains("ctrl_write(0x100"));
+        let pin =
+            |bounds| generator.bind_header(&format!("VL_IN16(&s_axi_control_AWADDR,{bounds});"));
+        pin("8,0").unwrap();
+        pin("0,8").unwrap();
+        assert_eq!(pin("7,0").unwrap().as_deref(), Some(tb.as_str()));
     }
 }

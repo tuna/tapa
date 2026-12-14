@@ -141,8 +141,10 @@ impl Dut {
     }
 
     fn parse(code: &str) -> Self {
+        // Only a complete decimal default gives the width. For expressions
+        // like 8 + 1, size the testbench from its register addresses.
         static CONTROL: LazyLock<Regex> =
-            LazyLock::new(|| Regex::new(r"^\s*=\s*([0-9]+)").unwrap());
+            LazyLock::new(|| Regex::new(r"^\s*=\s*([0-9]+)\s*[,;)]").unwrap());
         static RANGE: LazyLock<Regex> =
             LazyLock::new(|| Regex::new(r"^\s*(\d+)\s*:\s*0\s*\]").unwrap());
 
@@ -598,6 +600,7 @@ struct Testbench<'a> {
     mode: &'a str,
     /// The host reads and writes registers during the run (rings).
     control: bool,
+    required_control_width: u32,
     /// `XSim` declares the control and memory wires with the DUT widths.
     xsim: Option<(&'a Dut, u32)>,
     backend: Backend<'a>,
@@ -615,7 +618,7 @@ impl Testbench<'_> {
 #[derive(Clone, Copy)]
 enum Backend<'a> {
     Xsim,
-    Verilator(&'a HashMap<String, &'a str>),
+    Verilator(&'a HashMap<String, &'a str>, Option<u32>),
 }
 
 impl Backend<'_> {
@@ -625,21 +628,43 @@ impl Backend<'_> {
         base_addresses: &HashMap<String, u64>,
         scalar_values: &HashMap<u32, Vec<u8>>,
     ) -> Result<String> {
-        let dut = if matches!(self, Self::Verilator(_)) && spec.mode == Mode::Vitis {
-            Dut::default()
-        } else {
-            Dut::read(spec, Dut::parse)
+        let dut = match self {
+            Self::Verilator(_, control_width) if spec.mode == Mode::Vitis => Dut {
+                control_width,
+                ..Dut::default()
+            },
+            Self::Xsim | Self::Verilator(..) => Dut::read(spec, Dut::parse),
         };
         let args = classify_args(spec, scalar_values, &dut, base_addresses, self)?;
-        let xsim = match self {
-            Self::Xsim => Some((&dut, dut.control_width(&args)?)),
-            Self::Verilator(_) => None,
-        };
+        let required_control_width = args
+            .mmaps
+            .iter()
+            .map(|a| a.registers.end())
+            .chain(args.scalars.iter().map(|a| a.registers.end()))
+            .copied()
+            .fold(0x0c, u32::max)
+            .bit_width();
+        let width = dut
+            .control_width
+            .unwrap_or_else(|| required_control_width.max(8));
+        if width < required_control_width {
+            let message = format!(
+                "packaged control address port is {width} bits, but register offsets require {required_control_width} bits"
+            );
+            match self {
+                Self::Xsim => return Err(CosimError::Metadata(message)),
+                Self::Verilator(..) if spec.mode == Mode::Vitis => {
+                    eprintln!("frt-cosim: warning: {message}. Control writes will truncate.");
+                }
+                Self::Verilator(..) => {}
+            }
+        }
         Testbench {
             top_name: &spec.top_name,
             mode: spec.mode.as_str(),
             control: !spec.rings.is_empty(),
-            xsim,
+            xsim: matches!(self, Self::Xsim).then_some((&dut, width)),
+            required_control_width,
             backend: self,
             args: &args,
             buses: mmap_buses(&args.mmaps)?,

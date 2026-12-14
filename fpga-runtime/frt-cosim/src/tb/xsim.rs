@@ -5,30 +5,9 @@ use tapa_protocol::{AxiPort, AxiWidth, PortDir, AXI_ADDR_WIDTH, S_AXI_NAME};
 
 use crate::error::{CosimError, Result};
 use crate::metadata::KernelSpec;
-use crate::tb::{Arguments, Backend, Dut, MmapArg, MmapBus};
+use crate::tb::{Backend, Dut, MmapArg, MmapBus};
 
 impl Dut {
-    pub(super) fn control_width(&self, args: &Arguments) -> Result<u32> {
-        // Include the fixed control and interrupt registers through 0x0c.
-        let required_control_width = args
-            .mmaps
-            .iter()
-            .map(|a| a.registers.end())
-            .chain(args.scalars.iter().map(|a| a.registers.end()))
-            .copied()
-            .fold(0x0c, u32::max)
-            .bit_width();
-        match self.control_width {
-            Some(declared) if declared < required_control_width => {
-                Err(CosimError::Metadata(format!(
-                    "packaged control address port is {declared} bits, but register offsets require {required_control_width} bits"
-                )))
-            }
-            Some(declared) => Ok(declared),
-            None => Ok(required_control_width.max(8)),
-        }
-    }
-
     pub(super) fn axi_width(&self, arg: &MmapArg, suffix: &str) -> usize {
         self.width(&format!("{}{suffix}", arg.axi)).unwrap_or(1)
     }
@@ -307,22 +286,19 @@ mod tests {
 
     #[test]
     fn widens_control_address_bus_for_large_register_map() {
-        let spec = KernelSpec {
-            top_name: "Top".to_owned(),
-            mode: Mode::Vitis,
-            args: vec![ArgSpec::new(
-                0,
-                "value".to_owned(),
-                ArgKind::Scalar { width: 64 },
-            )],
-            part_num: None,
-            verilog_files: vec![],
-            tcl_files: vec![],
-            xci_files: vec![],
-            scalar_register_map: HashMap::from([("value".to_owned(), 0x100)]),
-            host_tasks: Vec::new(),
-            rings: Vec::new(),
-        };
+        let rtl = tempfile::NamedTempFile::new().unwrap();
+        std::fs::write(
+            rtl.path(),
+            concat!(
+                "module Top #(parameter C_S_AXI_CONTROL_ADDR_WIDTH = 8 + 1) ",
+                "(input [C_S_AXI_CONTROL_ADDR_WIDTH-1:0] s_axi_control_AWADDR); endmodule"
+            ),
+        )
+        .unwrap();
+        let scalar = ArgSpec::new(0, "value".into(), ArgKind::Scalar { width: 64 });
+        let mut spec = KernelSpec::new("Top".into(), Mode::Vitis, vec![scalar]);
+        spec.verilog_files.push(rtl.path().to_owned());
+        spec.scalar_register_map.insert("value".into(), 0x100);
         let base_addresses = HashMap::new();
         let scalar_values = HashMap::from([(0, vec![0; 8])]);
         let tb = XsimTbGenerator::new(
@@ -337,6 +313,7 @@ mod tests {
         .expect("render testbench");
 
         assert!(tb.contains("reg [8:0] s_axi_control_AWADDR"));
+        assert!(tb.contains("$bits(dut.s_axi_control_AWADDR) < 9"));
         assert!(tb.contains("ctrl_write(9'h100"));
         assert!(tb.contains("ctrl_write(9'h104"));
     }

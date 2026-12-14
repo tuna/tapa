@@ -22,7 +22,7 @@ impl Backend<'_> {
 
     pub(super) fn port(self, name: &str) -> String {
         match self {
-            Self::Verilator(pins) => pins
+            Self::Verilator(pins, _) => pins
                 .get(name)
                 .map_or_else(|| self.ident(name), |pin| (*pin).to_owned()),
             Self::Xsim if is_bare_verilog_identifier(name) => name.to_owned(),
@@ -75,7 +75,7 @@ mod tests {
     #[test]
     fn conventional_cpp_spelling_without_a_verilated_header() {
         let members = std::collections::HashMap::new();
-        let backend = Backend::Verilator(&members);
+        let backend = Backend::Verilator(&members, None);
         assert_eq!(backend.ident("plain_name"), "plain_name");
         assert_eq!(backend.ident("chan[0]"), "chan_0");
         assert_eq!(backend.ident("a.b"), "a_b");

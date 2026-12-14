@@ -324,7 +324,13 @@ whether programmed through control registers or wired to direct HLS pins.
 
 The DUT port scanner and Verilator's combinational assignment pass share
 Verilog token boundaries. `state$end` is one identifier. Escaped names
-extend to the next whitespace, even across `//` or `/*`.
+extend to the next whitespace, even across `//` or `/*`. XSim uses a
+literal decimal control address width when available. For an expression
+such as `8 + 1`, it sizes the testbench from the register offsets.
+XSim rejects a literal width too small to address the highest register.
+Both backends warn about writes that would truncate on the elaborated
+AXI-Lite port. XSim checks the port in SystemVerilog and Verilator
+supplies the bounds in its generated header.
 
 Verilator setup writes the testbench with conventional C++ identifiers.
 When `verilator --cc` renames DUT ports, the runner binds them to the

@@ -198,6 +198,10 @@ wire stream_out_tlast_{{ arg.ident }};
 
 integer i;
 initial begin
+{% if mode == "vitis" %}
+  if ($bits(dut.s_axi_control_AWADDR) < {{ required_control_width }})
+    $warning("register offsets require {{ required_control_width }} bits on s_axi_control_AWADDR. Control writes will truncate.");
+{% endif %}
   repeat (10) @(posedge ap_clk);
   ap_rst_n = 1'b1;
 {% if mode == "hls" %}
