@@ -57,18 +57,6 @@ pub struct SlashLinkJob {
     pub mode: SlashLinkMode,
 }
 
-/// Link a K5 ZIP without Python, base-address relocation, or finalization.
-/// Producing a vbin is success; a missed kernel period is recorded with a
-/// warning, and fixed-shell timing never fails the link. A simulation link
-/// records the requested clock unchanged: slashkit emits no routed timing
-/// report in `sim` mode, so there is nothing to parse or derate from.
-pub fn link(runner: &dyn ToolRunner, job: &SlashLinkJob) -> Result<LinkOutput> {
-    let prepared = prepare_link(job)?;
-    let vivado = resolve_tool_host_program(runner, &job.vivado)?;
-    let tool_output = super::run_checked(runner, &build_invocation(job, &prepared, &vivado))?;
-    finish_link(job, prepared, tool_output)
-}
-
 fn resolve_tool_host_program(runner: &dyn ToolRunner, program: &str) -> Result<String> {
     if Utf8Path::new(program).is_absolute() {
         return Ok(program.to_string());
@@ -89,22 +77,12 @@ fn resolve_tool_host_program(runner: &dyn ToolRunner, program: &str) -> Result<S
     Ok(resolved.to_string())
 }
 
-#[derive(Debug)]
-struct PreparedLink {
-    output: Utf8PathBuf,
-    work: Utf8PathBuf,
-    ip: Utf8PathBuf,
-    hls_data: Utf8PathBuf,
-    config: Utf8PathBuf,
-    hook: Utf8PathBuf,
-    place_hook: Utf8PathBuf,
-    floorplan_xdc: Option<Utf8PathBuf>,
-    /// Routed timing report to download; `None` in simulation mode, where
-    /// slashkit produces no routed timing report.
-    timing_report: Option<Utf8PathBuf>,
-}
-
-fn prepare_link(job: &SlashLinkJob) -> Result<PreparedLink> {
+/// Link a K5 ZIP without Python, base-address relocation, or finalization.
+/// Producing a vbin is success; a missed kernel period is recorded with a
+/// warning, and fixed-shell timing never fails the link. A simulation link
+/// records the requested clock unchanged: slashkit emits no routed timing
+/// report in `sim` mode, so there is nothing to parse or derate from.
+pub fn link(runner: &dyn ToolRunner, job: &SlashLinkJob) -> Result<LinkOutput> {
     validate_job(job)?;
     let package = crate::util::absolutize(&job.package);
     let input_config = crate::util::absolutize(&job.config);
@@ -155,15 +133,6 @@ fn prepare_link(job: &SlashLinkJob) -> Result<PreparedLink> {
         job.platform,
     )
     .map_err(XilinxError::SlashLink)?;
-    let mut hbm_indices = bindings
-        .iter()
-        .filter_map(|binding| match binding.bank {
-            tapa_ir::MemoryBank::Hbm { index } => Some(index),
-            _ => None,
-        })
-        .collect::<Vec<_>>();
-    hbm_indices.sort_unstable();
-    hbm_indices.dedup();
     if !config_text.ends_with('\n') {
         config_text.push('\n');
     }
@@ -173,13 +142,7 @@ fn prepare_link(job: &SlashLinkJob) -> Result<PreparedLink> {
     }
 
     let config = super::stage_config(&work, &input_config, "config.cfg", &config_text)?;
-    let hook = work.join(hooks::HOOK_NAME);
-    let place_hook = work.join(hooks::PLACE_HOOK_NAME);
-    fs_err::write(&hook, hooks::pre_synth_hook(&hbm_indices))?;
-    fs_err::write(
-        &place_hook,
-        hooks::pre_place_hook(staged_xdc.is_some(), !hbm_indices.is_empty()),
-    )?;
+    let [hook, place_hook] = hooks::stage(&work, &bindings, staged_xdc.is_some())?;
     let floorplan_xdc = if let Some(staged) = staged_xdc {
         let destination = work.join(hooks::FLOORPLAN_XDC_NAME);
         staged.persist(&destination).map_err(|error| error.error)?;
@@ -191,46 +154,35 @@ fn prepare_link(job: &SlashLinkJob) -> Result<PreparedLink> {
         SlashLinkMode::Hardware => Some(routed_timing_report(&output)?),
         SlashLinkMode::Simulation => None,
     };
-    Ok(PreparedLink {
-        output,
-        work,
-        ip,
-        hls_data,
-        config,
-        hook,
-        place_hook,
-        floorplan_xdc,
-        timing_report,
-    })
-}
-
-fn build_invocation(job: &SlashLinkJob, prepared: &PreparedLink, vivado: &str) -> ToolInvocation {
+    // Resolve Vivado on the tool host only after all local staging succeeds.
+    let component = ip.join("component.xml");
     let mut invocation = ToolInvocation {
-        cwd: Some(prepared.work.clone()),
-        uploads: vec![prepared.ip.clone(), prepared.hls_data.clone()],
+        cwd: Some(work.clone()),
+        uploads: vec![ip, hls_data],
         ..ToolInvocation::new(job.slashkit.clone())
     }
     .arg("link")
     .arg("-p")
     .arg(job.mode.slashkit_name())
     .arg("--vivado")
-    .arg(vivado)
+    .arg(resolve_tool_host_program(runner, &job.vivado)?)
     .arg("--jobs")
     .arg(job.jobs.to_string())
     .arg("-c")
-    .input_arg(ToolValue::path(&prepared.config))
+    .input_arg(ToolValue::path(config))
     .arg("-k")
-    .arg(ToolValue::path(prepared.ip.join("component.xml")))
+    .arg(ToolValue::path(component))
     .arg("-o")
-    .output_arg(ToolValue::path(&prepared.output))
+    .output_arg(ToolValue::path(&output))
     .arg("--clock-hz")
     .arg(requested_hz(job.target_mhz).to_string())
     .arg("--pre-synth-tcls")
-    .input_arg(ToolValue::path(&prepared.hook));
-    invocation.uploads.push(prepared.place_hook.clone());
-    invocation.uploads.extend(prepared.floorplan_xdc.clone());
-    invocation.downloads.extend(prepared.timing_report.clone());
-    invocation
+    .input_arg(ToolValue::path(hook));
+    invocation.uploads.push(place_hook);
+    invocation.uploads.extend(floorplan_xdc);
+    invocation.downloads.extend(timing_report.clone());
+    let tool_output = super::run_checked(runner, &invocation)?;
+    finish_link(job, output, &work, timing_report, tool_output)
 }
 
 fn validate_vbin(job: &SlashLinkJob, output: &Utf8Path) -> Result<u64> {
@@ -257,12 +209,14 @@ fn validate_vbin(job: &SlashLinkJob, output: &Utf8Path) -> Result<u64> {
 
 fn finish_link(
     job: &SlashLinkJob,
-    prepared: PreparedLink,
+    output: Utf8PathBuf,
+    work: &Utf8Path,
+    timing_report: Option<Utf8PathBuf>,
     tool_output: ToolOutput,
 ) -> Result<LinkOutput> {
-    let vbin_hz = validate_vbin(job, &prepared.output)?;
+    let vbin_hz = validate_vbin(job, &output)?;
     let requested_hz = requested_hz(job.target_mhz);
-    let (timing, recorded_hz) = if let Some(timing_report) = prepared.timing_report {
+    let (timing, recorded_hz) = if let Some(timing_report) = timing_report {
         validate_input(
             &timing_report,
             "SLASH routed timing report",
@@ -275,14 +229,14 @@ fn finish_link(
         let kernel_whs_ns = summary.whs(KERNEL_CLOCK)?;
         let clock_hz = recorded_clock_hz(requested_hz, &timing)?;
         if vbin_hz != clock_hz {
-            vbin::rewrite_clock(&prepared.output, clock_hz)?;
+            vbin::rewrite_clock(&output, clock_hz)?;
         }
         if clock_hz < requested_hz {
             log::warn!(
                 "SLASH routed kernel timing did not meet {} MHz; recording {:.6} MHz in `{}`",
                 job.target_mhz,
                 hz_to_mhz(clock_hz),
-                prepared.output,
+                output,
             );
         }
         if kernel_whs_ns < 0.0 {
@@ -321,10 +275,10 @@ fn finish_link(
     };
     let mut bytes = serde_json::to_vec_pretty(&metrics)?;
     bytes.push(b'\n');
-    fs_err::write(prepared.work.join(METRICS_NAME), bytes)?;
+    fs_err::write(work.join(METRICS_NAME), bytes)?;
 
     Ok(LinkOutput {
-        bitstream: prepared.output,
+        bitstream: output,
         requested_mhz: metrics.requested_mhz,
         recorded_mhz: metrics.recorded_mhz,
         timing: timing.map(|(routed, _)| routed),
@@ -441,7 +395,7 @@ fn slash_error(detail: impl Into<String>) -> XilinxError {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::runtime::process::ToolOutput;
+    use crate::MockToolRunner;
 
     fn fixture(name: &str) -> Utf8PathBuf {
         Utf8PathBuf::from(format!(
@@ -463,6 +417,39 @@ mod tests {
 
     fn service() -> &'static crate::SlashPlatform {
         crate::find_slash_platform("slash_v80_service").expect("service")
+    }
+
+    fn job(root: &Utf8Path, mode: SlashLinkMode) -> SlashLinkJob {
+        SlashLinkJob {
+            platform: service(),
+            package: fixture("vadd-package.zip"),
+            config: fixture("vadd-config.cfg"),
+            output: root.join(format!("vadd.{}.vbin", mode.slashkit_name())),
+            work_dir: root.join("work").join("link"),
+            slashkit: "/tool-host/bin/slashkit".into(),
+            vivado: "/tool-host/bin/vivado".into(),
+            jobs: 1,
+            target_mhz: 300,
+            floorplan_xdc: None,
+            mode,
+        }
+    }
+
+    fn invocation(job: &SlashLinkJob) -> ToolInvocation {
+        let runner = MockToolRunner::new();
+        runner.push_ok(
+            "which",
+            ToolOutput {
+                stdout: "/tool-host/bin/vivado".into(),
+                ..ToolOutput::default()
+            },
+        );
+        runner.push_failure(&job.slashkit, 1, "stop after invocation");
+        link(&runner, job).unwrap_err();
+        let [which, call] = runner.calls().try_into().expect("which then slashkit");
+        assert_eq!(which.program, "which");
+        assert_eq!(which.local_args(), [job.vivado.as_str()]);
+        call
     }
 
     fn read_metrics(work: &Utf8Path) -> serde_json::Value {
@@ -499,9 +486,6 @@ mod tests {
     fn hardware_invocation_transfers_only_required_files() {
         let temp = tempfile::tempdir().expect("tempdir");
         let root = crate::util::utf8(temp.path());
-        let work = root.join("work").join("link");
-        let output_path = root.join("vadd.hw.vbin");
-        let report_path = routed_timing_report(&output_path).expect("report path");
         let floorplan = root.join("floorplan-input.xdc");
         fs_err::write(&floorplan, "# floorplan\n").expect("write floorplan");
         let config = root.join("vadd.cfg");
@@ -509,20 +493,16 @@ mod tests {
         fs_err::write(&config, config_text.replace("300000000", "400000000"))
             .expect("400 MHz config");
         let mut job = SlashLinkJob {
-            platform: service(),
-            package: fixture("vadd-package.zip"),
             config,
-            output: output_path.clone(),
-            work_dir: work.clone(),
-            slashkit: "/tool-host/bin/slashkit".into(),
             vivado: "vivado-on-tool-host".into(),
             jobs: 3,
             target_mhz: 400,
             floorplan_xdc: Some(floorplan),
-            mode: SlashLinkMode::Hardware,
+            ..job(&root, SlashLinkMode::Hardware)
         };
-        let prepared = prepare_link(&job).expect("prepare hardware link");
-        let call = build_invocation(&job, &prepared, "/tool-host/bin/vivado");
+        let work = &job.work_dir;
+        let report_path = routed_timing_report(&job.output).expect("report path");
+        let call = invocation(&job);
         assert_eq!(call.program, "/tool-host/bin/slashkit");
         let args = call.local_args();
         assert!(args.windows(2).any(|pair| pair == ["-p", "hw"]));
@@ -532,7 +512,7 @@ mod tests {
         assert!(args
             .windows(2)
             .any(|pair| pair == ["--vivado", "/tool-host/bin/vivado"]));
-        assert_eq!(call.downloads, vec![output_path, report_path]);
+        assert_eq!(call.downloads, vec![job.output.clone(), report_path]);
         assert_eq!(call.uploads.len(), 6);
         assert!(args
             .windows(2)
@@ -549,14 +529,19 @@ mod tests {
         assert!(config.contains("[user_region]\npre_synth=tapa_pre_synth.tcl"));
         assert!(config.contains("freqhz=400000000"));
         assert!(work.join("ip").join("component.xml").is_file());
-        assert_registered_placement_hooks(&work);
+        assert_registered_placement_hooks(work);
 
-        job.floorplan_xdc = prepared.floorplan_xdc;
-        job.config = prepared.config;
-        let rerun = prepare_link(&job).expect("reuse staged floorplan and config");
-        assert_ne!(rerun.config, job.config);
+        job.floorplan_xdc = Some(work.join("floorplan.xdc"));
+        job.config = work.join("config.cfg");
+        let rerun = invocation(&job);
+        let args = rerun.local_args();
+        let staged = &args
+            .windows(2)
+            .find(|pair| pair[0] == "-c")
+            .expect("staged config")[1];
+        assert_ne!(staged, job.config.as_str());
         assert_eq!(fs_err::read_to_string(&job.config).unwrap(), config);
-        assert_eq!(fs_err::read_to_string(&rerun.config).unwrap(), config);
+        assert_eq!(fs_err::read_to_string(staged).unwrap(), config);
         assert_eq!(
             fs_err::read(work.join("floorplan.xdc")).expect("staged floorplan"),
             b"# floorplan\n"
@@ -567,58 +552,37 @@ mod tests {
     fn hardware_finish_link_derates_the_recorded_clock_and_rewrites_the_vbin() {
         let temp = tempfile::tempdir().expect("tempdir");
         let root = crate::util::utf8(temp.path());
-        let work = root.join("work").join("link");
-        fs_err::create_dir_all(&work).expect("link work directory");
-        let output = root.join("callipepla.hw.vbin");
-        fs_err::copy(fixture("vadd-gzip.vbin"), &output).expect("stage vbin");
-        let report_path = root.join("callipepla-routed-timing.rpt");
+        let job = SlashLinkJob {
+            output: root.join("callipepla.hw.vbin"),
+            ..job(&root, SlashLinkMode::Hardware)
+        };
+        let report_path = routed_timing_report(&job.output).expect("report path");
         // The historical fixture predates SLASH's `user_clk` rename.
         let report = fs_err::read_to_string(fixture("callipepla-routed-timing.rpt"))
             .expect("timing fixture")
             .replace("tapa_user_clk", KERNEL_CLOCK);
-        fs_err::write(&report_path, report).expect("stage timing report");
-        let job = SlashLinkJob {
-            platform: service(),
-            package: root.join("callipepla-package.zip"),
-            config: root.join("callipepla.cfg"),
-            output: output.clone(),
-            work_dir: work.clone(),
-            slashkit: "/tool-host/bin/slashkit".into(),
-            vivado: "vivado".into(),
-            jobs: 1,
-            target_mhz: 300,
-            floorplan_xdc: None,
-            mode: SlashLinkMode::Hardware,
-        };
-        let prepared = PreparedLink {
-            output: output.clone(),
-            work: work.clone(),
-            ip: work.join("ip"),
-            hls_data: root.join("work").join("hls_data.json"),
-            config: work.join("config.cfg"),
-            hook: work.join(hooks::HOOK_NAME),
-            place_hook: work.join(hooks::PLACE_HOOK_NAME),
-            floorplan_xdc: None,
-            timing_report: Some(report_path.clone()),
-        };
-
-        let result = finish_link(
-            &job,
-            prepared,
+        let runner = MockToolRunner::new();
+        runner.push_ok(
+            &job.slashkit,
             ToolOutput {
                 exit_code: 0,
                 stdout: "linked".into(),
                 stderr: "warning".into(),
             },
-        )
-        .expect("negative kernel/fixed slack still links");
+        );
+        runner.attach_download(
+            &job.output,
+            fs_err::read(fixture("vadd-gzip.vbin")).unwrap(),
+        );
+        runner.attach_download(&report_path, report);
+        let result = link(&runner, &job).expect("negative kernel/fixed slack still links");
 
         let timing = result.timing.expect("hardware timing");
         let expected_recorded =
             recorded_clock_hz(300_000_000, &timing.kernel).expect("recorded clock");
         assert!(expected_recorded < 300_000_000);
         assert_eq!(result.recorded_mhz, hz_to_mhz(expected_recorded));
-        assert_eq!(result.bitstream, output);
+        assert_eq!(result.bitstream, job.output);
         assert_eq!(timing.report, report_path);
         assert_eq!(result.stdout, "linked");
         assert_eq!(result.stderr, "warning");
@@ -629,7 +593,7 @@ mod tests {
             expected_recorded,
         );
 
-        let metrics = read_metrics(&work);
+        let metrics = read_metrics(&job.work_dir);
         assert_eq!(metrics["platform"], "slash_v80_service");
         assert_eq!(metrics["shell_type"], "service");
         assert_eq!(metrics["requested_mhz"], 300);
@@ -644,22 +608,12 @@ mod tests {
     fn simulation_mode_is_forwarded_to_the_tool_host() {
         let temp = tempfile::tempdir().expect("tempdir");
         let root = crate::util::utf8(temp.path());
-        let output = root.join("vadd.sim.vbin");
         let job = SlashLinkJob {
-            platform: service(),
-            package: fixture("vadd-package.zip"),
-            config: fixture("vadd-config.cfg"),
-            output: output.clone(),
-            work_dir: root.join("work").join("link"),
             slashkit: "slashkit-not-on-local-path".into(),
             vivado: "vivado-not-on-local-path".into(),
-            jobs: 1,
-            target_mhz: 300,
-            floorplan_xdc: None,
-            mode: SlashLinkMode::Simulation,
+            ..job(&root, SlashLinkMode::Simulation)
         };
-        let prepared = prepare_link(&job).expect("prepare simulation link");
-        let invocation = build_invocation(&job, &prepared, &job.vivado);
+        let invocation = invocation(&job);
         assert_eq!(invocation.program, "slashkit-not-on-local-path");
         assert!(invocation
             .local_args()
@@ -668,55 +622,27 @@ mod tests {
         assert!(invocation
             .local_args()
             .windows(2)
-            .any(|pair| pair == ["--vivado", "vivado-not-on-local-path"]));
-        assert_eq!(invocation.downloads, vec![output]);
+            .any(|pair| pair == ["--vivado", "/tool-host/bin/vivado"]));
+        assert_eq!(invocation.downloads, vec![job.output]);
     }
 
     #[test]
     fn simulation_finish_link_needs_no_timing_report() {
         let temp = tempfile::tempdir().expect("tempdir");
         let root = crate::util::utf8(temp.path());
-        let work = root.join("work").join("link");
-        fs_err::create_dir_all(&work).expect("link work directory");
-        let output = root.join("vadd.sim.vbin");
-        fs_err::copy(fixture("vadd-sim.vbin"), &output).expect("stage simulation vbin");
-        let job = SlashLinkJob {
-            platform: service(),
-            package: root.join("vadd-package.zip"),
-            config: root.join("vadd-config.cfg"),
-            output: output.clone(),
-            work_dir: work.clone(),
-            slashkit: "/tool-host/bin/slashkit".into(),
-            vivado: "vivado".into(),
-            jobs: 1,
-            target_mhz: 300,
-            floorplan_xdc: None,
-            mode: SlashLinkMode::Simulation,
-        };
-        let prepared = PreparedLink {
-            output: output.clone(),
-            work: work.clone(),
-            ip: work.join("ip"),
-            hls_data: root.join("work").join("hls_data.json"),
-            config: work.join("config.cfg"),
-            hook: work.join(hooks::HOOK_NAME),
-            place_hook: work.join(hooks::PLACE_HOOK_NAME),
-            floorplan_xdc: None,
-            timing_report: None,
-        };
-
-        let result = finish_link(
-            &job,
-            prepared,
+        let job = job(&root, SlashLinkMode::Simulation);
+        let runner = MockToolRunner::new();
+        runner.push_ok(
+            &job.slashkit,
             ToolOutput {
-                exit_code: 0,
                 stdout: "simulated".into(),
-                stderr: String::new(),
+                ..ToolOutput::default()
             },
-        )
-        .expect("simulation link needs no routed timing report");
+        );
+        runner.attach_output(fs_err::read(fixture("vadd-sim.vbin")).unwrap());
+        let result = link(&runner, &job).expect("simulation link needs no routed timing report");
 
-        assert_eq!(result.bitstream, output);
+        assert_eq!(result.bitstream, job.output);
         assert_eq!(result.requested_mhz, 300);
         assert_eq!(result.recorded_mhz, 300.0);
         assert_eq!(result.timing, None);
@@ -729,7 +655,7 @@ mod tests {
             "the simulation vbin is recorded at the requested clock, not derated",
         );
 
-        let metrics = read_metrics(&work);
+        let metrics = read_metrics(&job.work_dir);
         assert_eq!(metrics["platform"], "slash_v80_service");
         assert_eq!(metrics["requested_mhz"], 300);
         assert_eq!(metrics["recorded_mhz"], 300.0);

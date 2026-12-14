@@ -1,10 +1,36 @@
 //! Generated SLASH pre-synthesis and placement hooks.
 
+use camino::{Utf8Path, Utf8PathBuf};
+
 pub(super) const HOOK_NAME: &str = "tapa_pre_synth.tcl";
-pub(super) const PLACE_HOOK_NAME: &str = "tapa_pre_place.tcl";
+const PLACE_HOOK_NAME: &str = "tapa_pre_place.tcl";
 pub(super) const FLOORPLAN_XDC_NAME: &str = "floorplan.xdc";
 
-pub(super) fn pre_place_hook(has_floorplan: bool, has_hbm: bool) -> String {
+pub(super) fn stage(
+    work: &Utf8Path,
+    bindings: &tapa_ir::MemoryBindings,
+    has_floorplan: bool,
+) -> std::io::Result<[Utf8PathBuf; 2]> {
+    let mut hbm_indices = bindings
+        .iter()
+        .filter_map(|binding| match binding.bank {
+            tapa_ir::MemoryBank::Hbm { index } => Some(index),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    hbm_indices.sort_unstable();
+    hbm_indices.dedup();
+    let hook = work.join(HOOK_NAME);
+    let place_hook = work.join(PLACE_HOOK_NAME);
+    fs_err::write(&hook, pre_synth_hook(&hbm_indices))?;
+    fs_err::write(
+        &place_hook,
+        pre_place_hook(has_floorplan, !hbm_indices.is_empty()),
+    )?;
+    Ok([hook, place_hook])
+}
+
+fn pre_place_hook(has_floorplan: bool, has_hbm: bool) -> String {
     let mut hook =
         include_str!("pre_place.tcl").replace("@TAPA_HAS_HBM@", if has_hbm { "1" } else { "0" });
     if has_floorplan {
@@ -14,7 +40,7 @@ pub(super) fn pre_place_hook(has_floorplan: bool, has_hbm: bool) -> String {
     hook
 }
 
-pub(super) fn pre_synth_hook(hbm_indices: &[u32]) -> String {
+fn pre_synth_hook(hbm_indices: &[u32]) -> String {
     let hbm_slices = (!hbm_indices.is_empty()).then(|| {
         include_str!("hbm_slices.tcl").replace(
             "@TAPA_HBM_INDICES@",
