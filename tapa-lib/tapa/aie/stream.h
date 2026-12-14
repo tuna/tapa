@@ -317,15 +317,15 @@ class frame_port {
    public:
     class slot {
      public:
-      TAPA_AIE_INLINE slot& operator=(const T& value) {
+      TAPA_AIE_INLINE const T& operator=(const T& value) {
         elem_io<T>::store(data_, value);
-        return *this;
+        return value;
       }
 
      private:
       friend class oview;
       TAPA_AIE_INLINE explicit slot(int32* data) : data_(data) {}
-      int32* data_;
+      int32* const data_;
     };
 
     TAPA_AIE_INLINE slot operator[](int i) { return slot(this->element(i)); }

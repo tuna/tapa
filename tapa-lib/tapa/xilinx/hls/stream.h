@@ -258,10 +258,10 @@ class tapa_frames {
     // Element `i` of the frame; it can only be assigned.
     class slot {
      public:
-      slot& operator=(const T& value) {
+      const T& operator=(const T& value) {
 #pragma HLS inline
         buf_[at_] = value;
-        return *this;
+        return value;
       }
 
      private:

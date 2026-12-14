@@ -15,6 +15,7 @@
 #include <ostream>
 #include <string>
 #include <string_view>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -345,6 +346,20 @@ void ReverseFrame(tapa::iframes<T, 2>& in, tapa::oframes<T, 2>& out) {
   auto dst = out.acquire();
   dst[0] = src[1];
   dst[1] = src[0];
+}
+
+TEST(StreamAccessorTest, OutputSlotsChainWritesWithoutReading) {
+  tapa::stream<int, 2> data;
+  using Access = internal::accessor<oframes<int, 2>&, decltype(data)&>;
+  auto out = Access::access(data);
+  auto view = out.acquire();
+  using Slot = decltype(view[0]);
+  static_assert(!std::is_assignable_v<Slot, Slot>);
+  view[0] = 11;
+  view[0] = view[1] = 22;
+  view.release();
+  EXPECT_EQ(data.read(), 22);
+  EXPECT_EQ(data.read(), 22);
 }
 
 TEST(StreamAccessorTest, BooleanFrameElementsStayAddressable) {

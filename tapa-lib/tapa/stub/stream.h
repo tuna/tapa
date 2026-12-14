@@ -77,7 +77,10 @@ class oframes {
     view(view&&) noexcept;
     class slot {
      public:
-      slot& operator=(const T& value);
+      slot() = default;
+      slot(const slot&) = default;
+      slot& operator=(const slot&) = delete;
+      const T& operator=(const T& value);
     };
     slot operator[](int i);
     void release();

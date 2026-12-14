@@ -231,6 +231,9 @@ takes (an upper task, or the top's own stream argument). See
 | `view[i]` | Element `i`, `0 <= i < N`: a value of an `iframes` view; assignable only, `view[i] = x`, on an `oframes` view. A slot of an output frame the task does not write holds an unspecified value. |
 | `view.release()` | Hands the frame on: the input frame is freed, the output frame enters the stream. The end of the view's scope releases it too. |
 
+A chained write such as `view[0] = view[1] = x` assigns `x` to both slots.
+Output slots are write-only, so `view[0] = view[1]` is a compile error.
+
 ```admonish note
 All stream types (`istream`, `ostream`, `istreams`, `ostreams`, `iframes`, `oframes`) must be passed **by reference** in task signatures. Passing by value is a compile error.
 ```

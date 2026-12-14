@@ -681,15 +681,15 @@ class frame_port : virtual public basic_stream<T> {
    public:
     class slot {
      public:
-      slot& operator=(const T& value) {
+      const T& operator=(const T& value) {
         *value_ = value;
-        return *this;
+        return value;
       }
 
      private:
       friend class oview;
       explicit slot(T& value) : value_(std::addressof(value)) {}
-      T* value_;
+      T* const value_;
     };
 
     slot operator[](int i) { return slot(this->element(i)); }
