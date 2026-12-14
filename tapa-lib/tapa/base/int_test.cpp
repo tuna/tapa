@@ -653,6 +653,10 @@ TEST(IntTest, OstreamAndToString) {
   tapa::u<100> wide = 1;
   wide <<= 99;
   EXPECT_EQ(tapa::to_string(wide), "633825300114114700748351602688");
+  // A zero group between significant decimal digits keeps its full width.
+  const tapa::u<64> power = 10000000000000000000ULL;
+  EXPECT_EQ(tapa::to_string(power * power + 7u),
+            "1" + std::string(37, '0') + "7");
   EXPECT_EQ(tapa::to_string(wide, 16), "0x8" + std::string(24, '0'));
   EXPECT_EQ(tapa::to_string(wide, 2), "0b1" + std::string(99, '0'));
   EXPECT_EQ(tapa::to_string(tapa::u<8>(0), 16), "0x0");

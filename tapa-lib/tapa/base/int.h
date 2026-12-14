@@ -90,6 +90,13 @@ struct limbs {
   static constexpr uint64_t top_mask =
       W % 64 ? (uint64_t(1) << (W % 64)) - 1 : ~uint64_t(0);
 
+  int compare(const limbs& b, int n = count) const {
+    for (int li = n - 1; li >= 0; --li) {
+      if (v[li] != b.v[li]) return v[li] < b.v[li] ? -1 : 1;
+    }
+    return 0;
+  }
+
   void trim() { v[count - 1] &= top_mask; }
   native& operator[](int i) { return v[i]; }
   uint64_t operator[](int i) const { return v[i]; }
@@ -171,11 +178,12 @@ struct slice_value : u<W> {
 // Read extended input limbs on demand. Each result is computed modulo
 // its width, so the caller only needs to trim the last limb once.
 template <bool Subtract, int W, typename A, typename B>
-inline void sum_limbs(const A& a, const B& b, limbs<W>& out) {
+inline void sum_limbs(const A& a, const B& b, limbs<W>& out,
+                      int count = limbs<W>::count) {
   // Subtraction adds ~b with a carry-in of one. Read both inputs before
   // writing as negation and division reuse one of their operands.
   uint64_t carry = Subtract;
-  for (int li = 0; li < limbs<W>::count; ++li) {
+  for (int li = 0; li < count; ++li) {
     const uint64_t x = a.extended_limb(li);
     const uint64_t y = b.extended_limb(li);
     const uint64_t t = x + (Subtract ? ~y : y);
@@ -234,14 +242,6 @@ class int_base {
   static constexpr int width = W;
   static constexpr bool sign_flag = S;
   using storage = internal::limbs<W>;
-
-  // The free division/remainder operators call the private divide() helper.
-  template <int W1, bool S1, int W2, bool S2>
-  friend inline typename rtype<W1, S1, W2, S2>::div operator/(
-      const int_base<W1, S1>& a, const int_base<W2, S2>& b);
-  template <int W1, bool S1, int W2, bool S2>
-  friend inline typename rtype<W1, S1, W2, S2>::mod operator%(
-      const int_base<W1, S1>& a, const int_base<W2, S2>& b);
 
   int_base() = default;
   int_base(const int_base&) = default;
@@ -413,7 +413,7 @@ class int_base {
   template <int W2, bool S2>
   int compare_values(const int_base<W2, S2>& x) const {
     using C = typename rtype<W, S, W2, S2>::common;
-    return C(*this).compare_bits(C(x));
+    return C(*this).raw().compare(C(x).raw());
   }
 
 #define TAPA_INT_COMPARE(op)                          \
@@ -527,9 +527,6 @@ class int_base {
   }
 
  private:
-  template <int, bool>
-  friend class int_base;
-
   // The ABI alignment belongs to the integer. Scratch limbs can use
   // native alignment even for a very wide product.
   alignas(storage::bytes) storage v_;
@@ -618,42 +615,6 @@ class int_base {
     v_ = out;
     return *this;
   }
-
-  // Inputs already have the promoted type. Divide unsigned magnitudes
-  // so even the most negative input divided by -1 wraps without C++ UB.
-  int_base divide(const int_base& d, int_base* rem_out) const {
-    int_base q;
-    int_base r;
-    if (!d.is_zero()) {
-      const int_base a = magnitude();
-      const int_base b = d.magnitude();
-      if constexpr (storage::count == 1) {
-        q.v_[0] = a.v_[0] / b.v_[0];
-        r.v_[0] = a.v_[0] % b.v_[0];
-      } else {
-        for (int bit = W - 1; bit >= 0; --bit) {
-          r.shift_storage(1, /*left=*/true);
-          if (a.get_bit(bit)) r.set_bit(0, true);
-          if (r.compare_bits(b) >= 0) {
-            internal::sum_limbs</*Subtract=*/true>(r, b, r.v_);
-            r.v_.trim();
-            q.set_bit(bit, true);
-          }
-        }
-      }
-      if (S && (negative() != d.negative())) q.negate();
-      if (S && negative()) r.negate();
-    }
-    if (rem_out != nullptr) *rem_out = r;
-    return q;
-  }
-
-  int compare_bits(const int_base& b) const {
-    for (int li = storage::count - 1; li >= 0; --li) {
-      if (v_[li] != b.v_[li]) return v_[li] < b.v_[li] ? -1 : 1;
-    }
-    return 0;
-  }
 };
 
 /// Unsigned arbitrary-width integer: tapa::u<32> is a 32-bit unsigned value.
@@ -680,6 +641,41 @@ class i : public int_base<W, true> {
 };
 
 namespace internal {
+
+// Divide magnitudes in the promoted width. Restore signs at that width
+// so even the most negative input divided by -1 wraps without C++ UB.
+template <int W, bool S>
+inline std::pair<int_base<W, S>, int_base<W, S>> divmod(
+    const int_base<W, S>& x, const int_base<W, S>& y) {
+  if (y.is_zero()) return {};
+  const u<W> a(x.magnitude()), b(y.magnitude());
+  u<W> q, r;
+  if constexpr (W <= 64) {
+    q.raw()[0] = a.raw()[0] / b.raw()[0];
+    r.raw()[0] = a.raw()[0] % b.raw()[0];
+  } else {
+    int count = u<W>::storage::count;
+    while (!b.raw()[count - 1]) --count;
+    // Only W - floor(log2(b)) quotient bits can be nonzero.
+    int bits = W - 64 * (count - 1);
+    for (auto high = b.raw()[count - 1]; high > 1; high >>= 1) --bits;
+    r = a >> bits;
+    for (int bit = bits - 1; bit >= 0; --bit) {
+      // A remainder needs only the divisor's limbs and one carry bit.
+      const bool carry = r.raw()[count - 1] >> 63;
+      for (int i = count - 1; i > 0; --i)
+        r.raw()[i] = r.raw()[i] << 1 | r.raw()[i - 1] >> 63;
+      r.raw()[0] = r.raw()[0] << 1 | a.get_bit(bit);
+      if (carry || r.raw().compare(b.raw(), count) >= 0) {
+        sum_limbs<true>(r, b, r.raw(), count);
+        q.set_bit(bit, true);
+      }
+    }
+  }
+  if (S && x.negative() != y.negative()) q = -q;
+  if (S && x.negative()) r = -r;
+  return {q, r};
+}
 
 // Read a sign-extended bit, returning zero below bit zero.
 template <int W, bool S>
@@ -729,20 +725,20 @@ inline std::string vendor_text(const int_base<W, S>& x, int radix,
   u<W> rest(minus ? x.magnitude() : x);
   const std::string sign = minus ? "-" : "";
   if (radix == 10) {
-    if (rest.is_zero()) return "0";
-    if (W <= 64) return sign + std::to_string(static_cast<uint64_t>(rest));
-    const uint64_t chunk = 1000000000000000000ULL;
+    if constexpr (!kWide) return sign + std::to_string(rest.to_uint64());
+    const u<W> chunk(10000000000000000000ULL);  // 10^19 fits one limb.
     std::string parts;
-    while (!rest.is_zero()) {
-      uint64_t rem = rest % chunk;
-      rest /= chunk;
-      for (int i = 0; i < 18; ++i) {
+    while (rest >= chunk) {
+      const auto qr = divmod(rest, chunk);
+      uint64_t rem = qr.second.to_uint64();
+      rest = qr.first;
+      for (int i = 0; i < 19; ++i) {
         parts += char('0' + rem % 10);
         rem /= 10;
       }
     }
-    while (parts.size() > 1 && parts.back() == '0') parts.pop_back();
-    return sign + std::string(parts.rbegin(), parts.rend());
+    return sign + std::to_string(rest.to_uint64()) +
+           std::string(parts.rbegin(), parts.rend());
   }
   const char* prefix = radix == 16 ? "0x" : radix == 8 ? "0o" : "0b";
   if (x.is_zero()) return kWide ? "0" : std::string(prefix) + "0";
@@ -1041,16 +1037,14 @@ template <int W1, bool S1, int W2, bool S2>
 inline typename rtype<W1, S1, W2, S2>::div operator/(
     const int_base<W1, S1>& a, const int_base<W2, S2>& b) {
   using C = typename rtype<W1, S1, W2, S2>::common;
-  return C(a).divide(C(b), nullptr);
+  return internal::divmod(C(a), C(b)).first;
 }
 
 template <int W1, bool S1, int W2, bool S2>
 inline typename rtype<W1, S1, W2, S2>::mod operator%(
     const int_base<W1, S1>& a, const int_base<W2, S2>& b) {
   using C = typename rtype<W1, S1, W2, S2>::common;
-  C rem;
-  C(a).divide(C(b), &rem);
-  return rem;
+  return internal::divmod(C(a), C(b)).second;
 }
 
 // Shifts keep the left operand's width; a negative count shifts the other way.
