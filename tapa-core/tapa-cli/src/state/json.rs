@@ -1,8 +1,5 @@
-//! Shared atomic write plumbing for work-directory files.
-//!
-//! Used by the state file ([`super::work`]) and by the steps that emit their
-//! own JSON side artifacts (`templates_info.json`). Each caller owns its
-//! exact bytes and borrows only the tempfile -> rename dance from here.
+//! Atomic publication for work-directory files, including the state
+//! checkpoint, reports and implementation artifacts.
 
 use std::io::Write;
 use std::path::Path;
@@ -18,12 +15,22 @@ pub fn write_bytes_atomic(
     file_name: impl AsRef<Path>,
     bytes: &[u8],
 ) -> Result<()> {
+    write_atomic(work_dir, file_name, |file| {
+        file.write_all(bytes)?;
+        file.flush()
+    })
+}
+
+/// Publish only after the writer has finished, including any required sync.
+pub fn write_atomic(
+    work_dir: &Path,
+    file_name: impl AsRef<Path>,
+    write: impl FnOnce(&mut std::fs::File) -> std::io::Result<()>,
+) -> Result<()> {
     fs_err::create_dir_all(work_dir)?;
-    let path = work_dir.join(file_name);
     let mut temp = staging_file_in(work_dir)?;
-    temp.write_all(bytes)?;
-    temp.flush()?;
-    fs_err::rename(temp.path(), &path)?;
+    write(temp.as_file_mut())?;
+    fs_err::rename(temp.path(), work_dir.join(file_name))?;
     Ok(())
 }
 

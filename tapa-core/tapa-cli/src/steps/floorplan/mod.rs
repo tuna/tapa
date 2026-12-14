@@ -447,7 +447,7 @@ pub(crate) fn run_from(
     let (result, implemented) = if let Some(target) = implementation_target.as_ref() {
         let candidates =
             plan_implementation_candidates(args, &state, &options, &inputs, &dse_options)?;
-        let winner = ctx.with_tool_runner(|runner| {
+        let (plan, winner) = ctx.with_tool_runner(|runner| {
             implementation::Implementation {
                 runner,
                 work_dir: &ctx.work_dir,
@@ -460,10 +460,7 @@ pub(crate) fn run_from(
             }
             .run(candidates, args.dse_jobs)
         })?;
-        (
-            winner.floorplan().clone(),
-            Some((winner, target.target_mhz)),
-        )
+        (plan, Some(winner))
     } else {
         let plan = plan_with_inputs(&state, &options, &inputs)
             .map_err(|e| CliError::Floorplan(e.to_string()))?;
@@ -478,12 +475,12 @@ pub(crate) fn run_from(
         // replace RTL. A failed directory swap must leave pack disabled.
         work_io::store(&ctx.work_dir, &state)?;
         rtl.publish()?;
-        if let Some((winner, target_mhz)) = &implemented {
-            winner.publish_artifacts(&ctx.work_dir, *target_mhz)?;
+        if let Some(winner) = &implemented {
+            winner.publish_artifacts(&ctx.work_dir)?;
         }
         Ok(())
     })?;
-    if let Some((winner, _)) = implemented {
+    if let Some(winner) = implemented {
         winner.log_selection(&ctx.work_dir);
     }
     Ok(state)
@@ -499,24 +496,9 @@ mod tests {
 
     /// The default flag surface every `run` test starts from.
     pub(super) fn test_args() -> FloorplanArgs {
-        FloorplanArgs {
-            usage_limit: 0.7,
-            partition_strategy: PartitionMode::Auto,
-            pp_scheme: PpScheme::Double,
-            max_seconds: 60,
-            connectivity: None,
-            run_impl: false,
-            dse: false,
-            dse_min: 0.55,
-            dse_max: 0.90,
-            dse_step: 0.03,
-            dse_jobs: 1,
-            vivado_threads: 2,
-            programs: crate::steps::link::ToolPrograms::default(),
-        }
+        FloorplanArgs::try_parse_from(["floorplan", "--max-seconds", "60"]).unwrap()
     }
 
-    /// A minimal synthesized vadd state: top `VecAdd` with A -> fifo -> B.
     pub fn synthed_vadd_state() -> WorkState {
         let mut state = state_from_json(
             r#"{

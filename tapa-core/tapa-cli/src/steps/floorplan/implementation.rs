@@ -82,8 +82,8 @@ impl CandidateCaps {
     }
 }
 
-/// One exact plan ready for isolated RTL generation and implementation.
-#[derive(Debug, Clone)]
+/// One plan ready for isolated RTL generation and implementation.
+#[derive(Debug)]
 pub(super) struct PlannedCandidate {
     pub index: usize,
     pub caps: CandidateCaps,
@@ -178,7 +178,7 @@ impl Implementation<'_> {
         &self,
         candidates: Vec<Attempt<PlannedCandidate>>,
         jobs: usize,
-    ) -> Result<ImplementationWinner> {
+    ) -> Result<(FloorplanResult, WinnerMetrics)> {
         let feasible = candidates.iter().filter(|c| c.is_ok()).count();
         let worker_count = candidate_worker_count(jobs, feasible);
         recreate_candidate_root(self.work_dir)?;
@@ -196,13 +196,13 @@ impl Implementation<'_> {
             CliError::Floorplan,
             |plan| plan.and_then(|candidate| self.implement_one(candidate)),
         )?;
-        finish_with_winner(self.work_dir, outcomes, self.runner)
+        finish_with_winner(self.work_dir, outcomes, self.runner, self.target.target_mhz)
     }
 
-    fn implement_one(&self, candidate: PlannedCandidate) -> Attempt<ImplementationWinner> {
+    fn implement_one(&self, candidate: PlannedCandidate) -> Attempt<ImplementedCandidate> {
         let outcome = match self.try_implement_one(&candidate) {
             Ok((output, vitis_job)) => {
-                ImplementationWinner::from_link(candidate, output, vitis_job)
+                ImplementedCandidate::from_link(candidate, output, vitis_job)
             }
             Err(error) => Err(CandidateDiagnostic::planned(
                 &candidate,
@@ -321,22 +321,21 @@ impl Implementation<'_> {
     }
 }
 
-/// Winning plan and its implementation artifacts.
+/// A completed candidate with timing that qualifies for ranking.
 #[derive(Debug)]
-pub(super) struct ImplementationWinner {
+struct ImplementedCandidate {
     candidate: PlannedCandidate,
     bitstream: camino::Utf8PathBuf,
     stdout: String,
     stderr: String,
-    /// All Vitis candidates must meet setup timing. Only a post-route
-    /// exploration still needs a full link after selection.
-    vitis_job: Option<Box<VitisLinkJob>>,
+    /// Only a post-route exploration still needs a full link after selection.
+    pending_link: Option<Box<VitisLinkJob>>,
     /// Exploration timing drives ranking; the final Vitis link replaces it
     /// before artifact and metrics publication.
     timing: RoutedTiming,
 }
 
-impl ImplementationWinner {
+impl ImplementedCandidate {
     /// Accept one completed implementation into DSE, or explain why it cannot
     /// rank: concrete hardware timing with finite Fmax is required, and setup
     /// timing must be met except for SLASH, which ranks by Fmax alone.
@@ -362,7 +361,7 @@ impl ImplementationWinner {
                 bitstream: output.bitstream,
                 stdout: output.stdout,
                 stderr: output.stderr,
-                vitis_job,
+                pending_link: vitis_job.filter(|job| job.mode == VitisLinkMode::PostRouteTiming),
                 timing,
             });
         }
@@ -381,45 +380,24 @@ impl ImplementationWinner {
             .is_gt()
     }
 
-    pub(super) fn floorplan(&self) -> &FloorplanResult {
-        &self.candidate.floorplan
-    }
-
-    /// Complete only the selected Vitis candidate, reusing its prepared XO,
-    /// constraints, connectivity, and tool paths. Candidate selection and its
-    /// persisted diagnostics deliberately remain based on exploration timing.
-    fn run_final_vitis_link(mut self, runner: &dyn ToolRunner) -> Result<Self> {
-        let Some(job) = self
-            .vitis_job
-            .as_mut()
-            .filter(|job| job.mode == VitisLinkMode::PostRouteTiming)
-        else {
-            return Ok(self);
-        };
-        job.mode = VitisLinkMode::Full;
-        log::info!(
-            "floorplan candidate_{:03}: running final full Vitis link",
-            self.candidate.index,
-        );
-        let output = run_vitis_link(runner, job)?;
-        self.timing = output.timing.ok_or(XilinxError::MissingHardwareTiming)?;
-        self.bitstream = output.bitstream;
-        self.stdout = output.stdout;
-        self.stderr = output.stderr;
-        Ok(self)
-    }
-
-    pub(super) fn publish_artifacts(&self, work_dir: &Path, target_mhz: u32) -> Result<()> {
-        atomic_copy(
-            &self.timing.report,
-            &work_dir.join(IMPLEMENTATION_TIMING_REPORT),
-        )?;
-        let bitstream_name = if self.bitstream.extension() == Some("xclbin") {
-            "floorplan.xclbin"
-        } else {
-            IMPLEMENTATION_BITSTREAM
-        };
-        atomic_copy(&self.bitstream, &work_dir.join(bitstream_name))?;
+    /// Only the winning PL-only Vitis candidate needs a full link. Its final
+    /// timing feeds the published metrics, while diagnostics retain exploration
+    /// timing. Release the logs and job before regenerating the winner's RTL.
+    fn finish(
+        mut self,
+        runner: &dyn ToolRunner,
+        target_mhz: u32,
+    ) -> Result<(FloorplanResult, WinnerMetrics)> {
+        if let Some(mut job) = self.pending_link {
+            job.mode = VitisLinkMode::Full;
+            log::info!(
+                "floorplan candidate_{:03}: running final full Vitis link",
+                self.candidate.index,
+            );
+            let output = run_vitis_link(runner, &job)?;
+            self.timing = output.timing.ok_or(XilinxError::MissingHardwareTiming)?;
+            self.bitstream = output.bitstream;
+        }
         let metrics = WinnerMetrics {
             candidate_index: self.candidate.index,
             caps: self.candidate.caps,
@@ -428,17 +406,58 @@ impl ImplementationWinner {
             timing: self.timing.kernel,
             timing_closed: self.timing.kernel.wns_ns >= 0.0,
             timing_report: IMPLEMENTATION_TIMING_REPORT,
+            source_report: self.timing.report,
+            source_bitstream: self.bitstream,
         };
-        write_json(work_dir, IMPLEMENTATION_METRICS, &metrics)
+        Ok((self.candidate.floorplan, metrics))
+    }
+}
+
+/// Published metrics and the two artifacts to copy into the work directory.
+#[derive(Debug, Serialize)]
+pub(super) struct WinnerMetrics {
+    candidate_index: usize,
+    #[serde(flatten)]
+    caps: CandidateCaps,
+    realized_max_utilization: f64,
+    target_mhz: u32,
+    #[serde(flatten)]
+    timing: KernelTiming,
+    timing_closed: bool,
+    timing_report: &'static str,
+    #[serde(skip)]
+    source_report: camino::Utf8PathBuf,
+    #[serde(skip)]
+    source_bitstream: camino::Utf8PathBuf,
+}
+
+impl WinnerMetrics {
+    pub(super) fn publish_artifacts(&self, work_dir: &Path) -> Result<()> {
+        let bitstream_name = if self.source_bitstream.extension() == Some("xclbin") {
+            "floorplan.xclbin"
+        } else {
+            IMPLEMENTATION_BITSTREAM
+        };
+        for (source, name) in [
+            (&self.source_report, self.timing_report),
+            (&self.source_bitstream, bitstream_name),
+        ] {
+            json::write_atomic(work_dir, name, |file| {
+                let mut input = fs_err::File::open(source.as_std_path())?;
+                std::io::copy(&mut input, file)?;
+                file.sync_all()
+            })?;
+        }
+        write_json(work_dir, IMPLEMENTATION_METRICS, self)
     }
 
     pub(super) fn log_selection(&self, work_dir: &Path) {
         log::info!(
             "selected floorplan candidate_{:03}: {}, realized max utilization {:.3}, achieved Fmax {:.3} MHz; metrics at {}",
-            self.candidate.index,
-            self.candidate.caps.summary(3),
-            self.candidate.realized_max_utilization,
-            self.timing.kernel.fmax_mhz,
+            self.candidate_index,
+            self.caps.summary(3),
+            self.realized_max_utilization,
+            self.timing.fmax_mhz,
             work_dir.join(IMPLEMENTATION_METRICS).display(),
         );
     }
@@ -447,13 +466,14 @@ impl ImplementationWinner {
 /// Persist exploration measurements before the final full Vitis link.
 fn finish_with_winner(
     work_dir: &Path,
-    outcomes: Vec<Attempt<ImplementationWinner>>,
+    outcomes: Vec<Attempt<ImplementedCandidate>>,
     runner: &dyn ToolRunner,
-) -> Result<ImplementationWinner> {
+    target_mhz: u32,
+) -> Result<(FloorplanResult, WinnerMetrics)> {
     let dse_root = work_dir.join(CANDIDATE_ROOT);
     fs_err::create_dir_all(&dse_root)?;
     let mut diagnostics = Vec::with_capacity(outcomes.len());
-    let mut winner: Option<ImplementationWinner> = None;
+    let mut winner: Option<ImplementedCandidate> = None;
     for outcome in outcomes {
         let (diagnostic, success) = match outcome {
             Ok(success) => (
@@ -486,7 +506,7 @@ fn finish_with_winner(
     write_json(&dse_root, CANDIDATE_DIAGNOSTICS, &diagnostics)?;
     winner
         .ok_or_else(|| all_failed_error(&diagnostics))?
-        .run_final_vitis_link(runner)
+        .finish(runner, target_mhz)
 }
 
 fn all_failed_error(diagnostics: &[CandidateDiagnostic]) -> CliError {
@@ -571,19 +591,6 @@ impl CandidateDiagnostic {
     }
 }
 
-#[derive(Debug, Serialize)]
-struct WinnerMetrics<'a> {
-    candidate_index: usize,
-    #[serde(flatten)]
-    caps: CandidateCaps,
-    realized_max_utilization: f64,
-    target_mhz: u32,
-    #[serde(flatten)]
-    timing: KernelTiming,
-    timing_closed: bool,
-    timing_report: &'a str,
-}
-
 struct CandidatePaths {
     root: PathBuf,
     rtl: PathBuf,
@@ -638,22 +645,6 @@ fn recreate_dir(dir: &Path) -> Result<()> {
 
 fn recreate_candidate_root(work_dir: &Path) -> Result<()> {
     recreate_dir(&work_dir.join(CANDIDATE_ROOT))
-}
-
-fn atomic_copy(source: impl AsRef<Path>, destination: &Path) -> Result<()> {
-    let parent = destination.parent().ok_or_else(|| {
-        CliError::Floorplan(format!(
-            "implementation artifact `{}` has no parent directory",
-            destination.display()
-        ))
-    })?;
-    fs_err::create_dir_all(parent)?;
-    let mut temporary = json::staging_file_in(parent)?;
-    let mut input = fs_err::File::open(source.as_ref())?;
-    std::io::copy(&mut input, temporary.as_file_mut())?;
-    temporary.as_file_mut().sync_all()?;
-    fs_err::rename(temporary.path(), destination)?;
-    Ok(())
 }
 
 #[cfg(test)]
@@ -741,9 +732,9 @@ ap_clk              0.400        0.000
         )
     }
 
-    fn success(index: usize, fmax_mhz: f64) -> ImplementationWinner {
+    fn success(index: usize, fmax_mhz: f64) -> ImplementedCandidate {
         let (candidate, output) = completed_link(index, fmax_mhz);
-        ImplementationWinner::from_link(candidate, output, None).expect("successful link")
+        ImplementedCandidate::from_link(candidate, output, None).expect("successful link")
     }
 
     fn vitis_target(versal: bool) -> PlTarget {
@@ -824,7 +815,7 @@ ap_clk              0.400        0.000
     fn vitis_winner_runs_one_full_link_and_publishes_its_output() {
         let dir = tempfile::tempdir().expect("tempdir");
         let mut loser = success(0, 350.0);
-        loser.vitis_job = Some(Box::new(vitis_job(dir.path(), 0)));
+        loser.pending_link = Some(Box::new(vitis_job(dir.path(), 0)));
         let mut winner = success(1, 360.0);
         let job = vitis_job(dir.path(), 1);
         let final_xclbin = job.output_xclbin.clone();
@@ -836,14 +827,13 @@ ap_clk              0.400        0.000
             job.artifacts_dir.join("timing_summary.rpt"),
             TIMING_REPORT.to_vec(),
         );
-        winner.vitis_job = Some(Box::new(job));
+        winner.pending_link = Some(Box::new(job));
         let outcomes = vec![Ok(loser), Ok(winner)];
-        let winner = finish_with_winner(dir.path(), outcomes, &runner).expect("winner final link");
-        assert_eq!(winner.candidate.index, 1);
-        assert!((winner.timing.kernel.fmax_mhz - final_fmax).abs() < f64::EPSILON);
-        winner
-            .publish_artifacts(dir.path(), 300)
-            .expect("publication");
+        let (_, winner) =
+            finish_with_winner(dir.path(), outcomes, &runner, 300).expect("winner final link");
+        assert_eq!(winner.candidate_index, 1);
+        assert!((winner.timing.fmax_mhz - final_fmax).abs() < f64::EPSILON);
+        winner.publish_artifacts(dir.path()).expect("publication");
         let calls = runner.calls();
         assert_eq!(calls.len(), 1, "only the winner gets a final link");
         let args = calls[0].local_args();
@@ -874,8 +864,9 @@ ap_clk              0.400        0.000
             Ok(success(1, 350.0)),
             Ok(success(0, 349.0)),
         ];
-        let winner = finish_with_winner(dir.path(), outcomes, &SlashZipPackRunner).expect("winner");
-        assert_eq!(winner.candidate.index, 1);
+        let (_, winner) =
+            finish_with_winner(dir.path(), outcomes, &SlashZipPackRunner, 300).expect("winner");
+        assert_eq!(winner.candidate_index, 1);
     }
 
     #[test]
@@ -890,14 +881,14 @@ ap_clk              0.400        0.000
         fs_err::write(&rtl_path, "previous RTL").expect("write RTL");
         let (candidate, mut output) = completed_link(0, 320.0);
         output.timing.as_mut().expect("timing").kernel.wns_ns = -0.125;
-        let outcomes = vec![ImplementationWinner::from_link(
+        let outcomes = vec![ImplementedCandidate::from_link(
             candidate,
             output,
             Some(Box::new(vitis_job(dir.path(), 0))),
         )];
         let published = std::cell::Cell::new(false);
 
-        let error = finish_with_winner(dir.path(), outcomes, &SlashZipPackRunner)
+        let error = finish_with_winner(dir.path(), outcomes, &SlashZipPackRunner, 300)
             .and_then(|_| {
                 published.set(true);
                 fs_err::write(&active, "new floorplan")?;
@@ -1008,9 +999,9 @@ ap_clk              0.400        0.000
         runner.attach_download(&job.output_xclbin, b"mixed".to_vec());
         let output = run_vitis_link(&runner, &job).unwrap();
         let (candidate, _) = completed_link(0, 300.0);
-        let outcome = ImplementationWinner::from_link(candidate, output, Some(Box::new(job)));
-        let winner = finish_with_winner(work, vec![outcome], &runner).unwrap();
-        assert_eq!(fs_err::read(winner.bitstream).unwrap(), b"mixed");
+        let outcome = ImplementedCandidate::from_link(candidate, output, Some(Box::new(job)));
+        let (_, winner) = finish_with_winner(work, vec![outcome], &runner, 300).unwrap();
+        assert_eq!(fs_err::read(winner.source_bitstream).unwrap(), b"mixed");
         let calls = runner.calls();
         assert_eq!(calls.len(), 3, "one pack, one full link and one package");
         assert!(calls[1].uploads.contains(&libadf));
@@ -1098,8 +1089,9 @@ ap_clk              0.400        0.000
             Err(infeasible),
             Ok(success(2, 360.0)),
         ];
-        let winner = finish_with_winner(dir.path(), outcomes, &SlashZipPackRunner).expect("winner");
-        assert_eq!(winner.candidate.index, 2);
+        let (_, winner) =
+            finish_with_winner(dir.path(), outcomes, &SlashZipPackRunner, 300).expect("winner");
+        assert_eq!(winner.candidate_index, 2);
         assert!(!candidate_root(dir.path(), 1).exists());
         let diagnostics = read_diagnostics(dir.path());
         assert_eq!(diagnostics[2]["index"], 2);
@@ -1129,9 +1121,10 @@ ap_clk              0.400        0.000
         winner.candidate.realized_max_utilization = 0.82;
         winner.timing.report = crate::util::utf8(source_timing);
         winner.bitstream = crate::util::utf8(source_bitstream);
+        let (_, winner) = winner.finish(&SlashZipPackRunner, 300).expect("winner");
 
         winner
-            .publish_artifacts(dir.path(), 300)
+            .publish_artifacts(dir.path())
             .expect("publish metrics");
         let metrics: serde_json::Value = serde_json::from_slice(
             &fs_err::read(dir.path().join(IMPLEMENTATION_METRICS)).expect("read metrics"),
