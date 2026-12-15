@@ -220,7 +220,10 @@ functions in place. Each owns its graph signature and resolved target.
 Only upper tasks have a graph of instances, streams and forwarded ports.
 Generated movers have no source declaration.
 Hierarchy checks use canonical declaration order and keep overloads
-distinct until name validation.
+distinct until name validation. The same invocation list supplies both
+the selected definitions and the calls that issue hardware instances.
+Only positive-count calls reachable from the top propagate synthesis
+targets and frame routes. Cycle checks also cover dormant definitions.
 The guard table reserves source names when choosing generated names.
 Only discovered tasks can conflict over the same guard.
 

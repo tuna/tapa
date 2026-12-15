@@ -16,6 +16,7 @@
 
 #include "clang/AST/ASTContext.h"
 #include "clang/AST/Decl.h"
+#include "llvm/ADT/STLExtras.h"
 
 #include "build_program.h"
 #include "discover.h"
@@ -198,9 +199,14 @@ class ProgramBuilder {
     // A wrapper follows the declaration containing the first selected invoke.
     const Function* invoker = nullptr;
     const Function* EntryOwner() const { return primary ? invoker : this; }
-    // Only calls that issue instances from the top belong to the physical
-    // hierarchy. The sightings still record every source invocation.
-    std::vector<const InvokeEdge*> calls;
+    // The physical hierarchy uses only calls issued from the top.
+    // The same source edges also retain zero-count and dormant invokes.
+    bool issues_calls = false;
+    auto Calls() const {
+      return llvm::make_filter_range(invokes, [this](const InvokeEdge& edge) {
+        return issues_calls && edge.args.Count();
+      });
+    }
   };
 
   void IndexAnnotations(const FunctionName& id,

@@ -542,7 +542,7 @@ void BindInvocation(UpperTaskContext& uc, const SourceFunction::Call& call,
         << std::to_string(task_fn->getNumParams());
     return;
   }
-  const int64_t count = InvokeCount(args.repeat);
+  const int64_t count = args.Count();
   if (!count) return;
   // Hardware starts a detached task once per invocation of its parent, so
   // one that returns does not keep running.
@@ -691,12 +691,12 @@ bool ProgramBuilder::ParseTaskBody(const SourceFunction& source, Function& task,
     }
     const auto& child = (next++)->callee;
     BindInvocation(uc, call, args, child,
-                   !task.calls.empty() && child.returns &&
+                   task.issues_calls && child.returns &&
                        child.level == TaskLevel::kLower &&
                        child.target == SynthTarget::HLS);
   }
   // Only live AI Engine routes need the bindings after the one-use check.
-  if (!stream_closes_ || task.calls.empty()) uc.body.forwarded.clear();
+  if (!stream_closes_ || !task.issues_calls) uc.body.forwarded.clear();
   if (!uc.HasFatalError()) ValidateStreams(uc);
   return complete && next == edges.end();
 }

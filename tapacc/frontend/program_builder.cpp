@@ -359,25 +359,24 @@ bool ProgramBuilder::PropagateAie(Function& top) {
   // Visit the nearest explicit defaults first for a stable conflict site.
   std::queue<const Function*> work;
   for (const Function& task : tasks_)
-    if (!task.calls.empty() && task.target == SynthTarget::Aie)
-      work.push(&task);
+    if (task.issues_calls && task.target == SynthTarget::Aie) work.push(&task);
   while (!work.empty()) {
     const auto& parent = *work.front();
     work.pop();
-    for (const auto* edge : parent.calls) {
-      auto& child = edge->callee;
+    for (const auto& edge : parent.Calls()) {
+      auto& child = edge.callee;
       if (child.target_owner) continue;
       child.target = parent.target;
       child.target_owner = &parent;
-      if (!child.calls.empty()) work.push(&child);
+      if (child.issues_calls) work.push(&child);
     }
   }
   // One task runs on one fabric. Check inherited defaults against every
   // other caller in stable declaration order.
   bool pl_below = false;
   for (const Function& task : tasks_) {
-    for (const auto* edge : task.calls) {
-      const auto& child = edge->callee;
+    for (const auto& edge : task.Calls()) {
+      const auto& child = edge.callee;
       if (child.target != SynthTarget::Aie) pl_below = true;
       if (child.IsAieKernel() && !stream_closes_)
         stream_closes_ = std::make_unique<StreamCloses>();
@@ -387,7 +386,7 @@ bool ProgramBuilder::PropagateAie(Function& top) {
       return Fail("task '" + child.name + "' inherits the AI Engine from '" +
                   child.target_owner->name +
                   "' but is also invoked by the PL task '" + task.plain_name +
-                  "' at " + edge->loc +
+                  "' at " + edge.loc +
                   "; give it a target with [[tapa::target]] " +
                   "or --target so it runs on one fabric");
     }
@@ -444,15 +443,15 @@ bool ProgramBuilder::ResolveHierarchy(Function& top) {
       auto& [task, next] = stack.back();
       if (next < task.invokes.size()) {
         const auto& edge = task.invokes[next++];
-        if (!InvokeCount(edge.args.repeat)) continue;
-        if (active) task.calls.push_back(&edge);
+        if (!edge.args.Count()) continue;
+        task.issues_calls = active;
         if (!enter(edge.callee)) return false;
         continue;
       }
-      for (const auto* edge : task.calls) {
+      for (const auto& edge : task.Calls()) {
         // The invoke parser diagnoses missing arguments.
         for (const auto& [port, arg] :
-             llvm::zip(edge->callee.ports, edge->args.ports)) {
+             llvm::zip(edge.callee.ports, edge.args.ports)) {
           if (!framed(port)) continue;
           if (const auto* source =
                   std::get_if<InvokeArguments::Named>(&arg.binding)) {
@@ -670,7 +669,7 @@ bool ProgramBuilder::MergeAndDiscover() {
             "anonymous namespace, or a member function); tasks must be");
       // The chain shares one position space across callees. Check it
       // before expanding any replicas into instances in the second pass.
-      positions += InvokeCount(edge.args.repeat);
+      positions += edge.args.Count();
       if (positions > (uint64_t{1} << 32)) {
         return Fail(
             "task '" + caller.name + "' needs " + std::to_string(positions) +
@@ -977,7 +976,7 @@ bool ProgramBuilder::CheckAieEot() {
     for (auto& [port, endpoint] : upper->forwarded) endpoint = follow(endpoint);
 
   for (const Function& task : tasks_) {
-    if (task.calls.empty()) continue;
+    if (!task.issues_calls) continue;
     for (const auto& [fifo, stream] : task.body->streams) {
       if (!stream.produced_by || !stream.consumed_by) continue;
       const auto& producer = *stream.produced_by;

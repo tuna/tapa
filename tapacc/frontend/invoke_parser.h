@@ -15,11 +15,6 @@
 
 namespace tapa::cc {
 
-// The host loops over [0, n) for both named and unnamed replicas.
-inline int64_t InvokeCount(std::optional<int64_t> repeat) {
-  return std::max<int64_t>(0, repeat.value_or(1));
-}
-
 // Store call semantics without AST pointers. The owner's fresh parse
 // must agree before its argument positions can feed the graph.
 struct InvokeArguments {
@@ -81,6 +76,8 @@ struct InvokeArguments {
   // Empty and omitted names agree. An unsupported expression is distinct.
   std::optional<Error> name_error;
   std::vector<PortArg> ports;
+  // The host loops over [0, n) for both named and unnamed replicas.
+  int64_t Count() const { return std::max<int64_t>(0, repeat.value_or(1)); }
   bool operator==(const InvokeArguments& other) const {
     return step == other.step && repeat == other.repeat && name == other.name &&
            name_error == other.name_error && ports == other.ports;
