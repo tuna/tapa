@@ -18,9 +18,7 @@ use crate::device::model::Device;
 use crate::device::select::select_device;
 use crate::error::{PlanError, RenderXdcError};
 use crate::graph::{ControlInterface, FloorGraph, MemoryInterface};
-use crate::partition::ilp::{
-    floorplan_with_exact_resource_caps, floorplan_with_strategy, resolve_strategy, MAX_USAGE_LIMIT,
-};
+use crate::partition::ilp::{floorplan, resolve_strategy, Utilization, MAX_USAGE_LIMIT};
 use crate::partition::PartitionStrategy;
 use crate::pipeline::plan::route_assignment;
 use crate::solver::{CbcSolver, SolveOpts, Solver};
@@ -38,7 +36,7 @@ pub struct ExactDseResourceCaps {
 }
 
 impl ExactDseResourceCaps {
-    fn uniform(cap: f64) -> Self {
+    pub(crate) fn uniform(cap: f64) -> Self {
         Self {
             logic_utilization_cap: cap,
             effective_block_utilization_cap: cap,
@@ -167,21 +165,8 @@ impl PreparedPlan {
         // The time limit applies to each invocation, including retries.
         let placement = CountingSolver::new(placement);
         let routing = CountingSolver::new(routing);
-        let result = floorplan_with_strategy(
-            &self.graph,
-            &self.device,
-            base,
-            ceiling,
-            self.strategy(),
-            &placement,
-            &self.solve_opts,
-        )
-        .map_err(PlanError::from)
-        .and_then(|assignment| {
-            // A relaxed placement can absorb pipeline resources up to the
-            // retry ceiling, including when its first cap was feasible.
-            self.finish(&routing, assignment, ExactDseResourceCaps::uniform(ceiling))
-        });
+        let result =
+            self.place_and_route(Utilization::Retry { base, ceiling }, &placement, &routing);
         log::info!(
             "floorplan issued {} placement and {} routing solves, each capped at {}s",
             placement.count(),
@@ -201,33 +186,32 @@ impl PreparedPlan {
             self.graph.vertices().len(), self.device.key, caps.logic_utilization_cap,
             caps.effective_block_utilization_cap, self.strategy(),
         );
-        let assignment = floorplan_with_exact_resource_caps(
-            &self.graph,
-            &self.device,
-            caps.logic_utilization_cap,
-            caps.effective_block_utilization_cap,
-            self.strategy(),
-            solver,
-            &self.solve_opts,
-        )?;
-        self.finish(solver, assignment, caps)
+        self.place_and_route(Utilization::Exact(caps), solver, solver)
     }
 
-    fn finish(
+    fn place_and_route(
         &self,
-        solver: &dyn Solver,
-        mut assignment: crate::partition::Assignment,
-        realized_caps: ExactDseResourceCaps,
+        usage: Utilization,
+        placement: &dyn Solver,
+        routing: &dyn Solver,
     ) -> Result<FloorplanResult, PlanError> {
         let graph = &self.graph;
         let device = &self.device;
+        let (mut assignment, caps) = floorplan(
+            graph,
+            device,
+            self.strategy(),
+            usage,
+            placement,
+            &self.solve_opts,
+        )?;
         let routes = route_assignment(
             graph,
             &mut assignment,
             device,
             self.options.scheme,
-            realized_caps,
-            solver,
+            caps,
+            routing,
             &self.solve_opts,
         )?;
         let regions = graph.materialize_regions(&assignment.regions)?;

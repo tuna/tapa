@@ -30,7 +30,7 @@ use crate::solver::assign::{add_one_of_k_row, read_one_of_k, OneOfKError};
 use crate::solver::{
     Comparison, LinExpr, LpModel, LpSolution, LpStatus, LpVar, SolveOpts, Solver, SolverError,
 };
-use crate::ExactInt;
+use crate::{ExactDseResourceCaps, ExactInt};
 
 /// The retry envelope for partitioning.
 const USAGE_LIMIT_STEP: f64 = 0.02;
@@ -153,48 +153,46 @@ pub enum IlpError {
     InvalidSolution(String),
 }
 
-/// Plan with an explicit schedule and utilization retry ceiling.
-pub(crate) fn floorplan_with_strategy(
-    graph: &FloorGraph,
-    device: &Device,
-    base_usage_limit: f64,
-    retry_ceiling: f64,
-    strategy: PartitionStrategy,
-    solver: &dyn Solver,
-    opts: &SolveOpts,
-) -> Result<Assignment, IlpError> {
-    Placer {
-        graph,
-        device,
-        retry_ceiling,
-        block_limit: None,
-        solver,
-        opts,
-    }
-    .solve(base_usage_limit, resolve_strategy(graph, device, strategy))
+/// Ordinary placement can raise a uniform limit. An exact DSE candidate
+/// has one logic limit and, on a multilevel solve, a separate block limit.
+#[derive(Clone, Copy)]
+pub(crate) enum Utilization {
+    Retry { base: f64, ceiling: f64 },
+    Exact(ExactDseResourceCaps),
 }
 
-/// Exact candidates have no retry ladder. Only a multilevel solve has a
-/// separate block cap, including when its refinement falls back to a flat LP.
-pub(crate) fn floorplan_with_exact_resource_caps(
+/// The final pipeline may use the full retry ceiling even if placement
+/// succeeded earlier. An exact candidate retains its requested caps.
+pub(crate) fn floorplan(
     graph: &FloorGraph,
     device: &Device,
-    logic_limit: f64,
-    block_limit: f64,
     strategy: PartitionStrategy,
+    usage: Utilization,
     solver: &dyn Solver,
     opts: &SolveOpts,
-) -> Result<Assignment, IlpError> {
+) -> Result<(Assignment, ExactDseResourceCaps), IlpError> {
     let strategy = resolve_strategy(graph, device, strategy);
-    Placer {
+    let (base, caps, block_limit) = match usage {
+        Utilization::Retry { base, ceiling } => {
+            (base, ExactDseResourceCaps::uniform(ceiling), None)
+        }
+        Utilization::Exact(caps) => {
+            // A multilevel solve retains its margin on a flat fallback.
+            let block = (strategy == PartitionStrategy::MultiLevel)
+                .then_some(caps.effective_block_utilization_cap);
+            (caps.logic_utilization_cap, caps, block)
+        }
+    };
+    let assignment = Placer {
         graph,
         device,
-        retry_ceiling: logic_limit,
-        block_limit: (strategy == PartitionStrategy::MultiLevel).then_some(block_limit),
+        retry_ceiling: caps.logic_utilization_cap,
+        block_limit,
         solver,
         opts,
     }
-    .solve(logic_limit, strategy)
+    .solve(base, strategy)?;
+    Ok((assignment, caps))
 }
 
 struct Placer<'a> {

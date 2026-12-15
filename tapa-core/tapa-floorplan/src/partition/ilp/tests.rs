@@ -7,6 +7,44 @@ use crate::device::select::select_device;
 use crate::graph::fixtures::{design, stream_graph, vadd_graph};
 use crate::solver::{LpSolution, VarKind};
 use crate::ExactInt;
+use PartitionStrategy::{Auto, Flat, MultiLevel};
+use Utilization::{Exact, Retry};
+
+const ORDINARY: Utilization = Retry {
+    base: DEFAULT_USAGE_LIMIT,
+    ceiling: MAX_USAGE_LIMIT,
+};
+const WITH_MARGIN: Utilization = Exact(ExactDseResourceCaps {
+    logic_utilization_cap: 0.7,
+    effective_block_utilization_cap: 0.8,
+    multilevel_block_margin_applied: true,
+});
+
+// A uniform cap is the one-rung case of the ordinary retry policy.
+fn fixed(limit: f64) -> Utilization {
+    Retry {
+        base: limit,
+        ceiling: limit,
+    }
+}
+
+fn place(
+    graph: &FloorGraph,
+    device: &Device,
+    strategy: PartitionStrategy,
+    usage: Utilization,
+    solver: &dyn Solver,
+) -> Result<Assignment, IlpError> {
+    floorplan(
+        graph,
+        device,
+        strategy,
+        usage,
+        solver,
+        &SolveOpts::default(),
+    )
+    .map(|(assignment, _)| assignment)
+}
 
 fn named_terms(model: &LpModel, expr: &LinExpr) -> BTreeMap<String, f64> {
     let mut terms = BTreeMap::new();
@@ -574,16 +612,8 @@ fn multilevel_refinement_preserves_the_selected_parent_row() {
         Coor::span(0, 2, 1, 2).region_name(),
         Coor::slot(1, 2).region_name(),
     ];
-    let result = floorplan_with_strategy(
-        &graph,
-        &device,
-        DEFAULT_USAGE_LIMIT,
-        (DEFAULT_USAGE_LIMIT).max(MAX_USAGE_LIMIT),
-        PartitionStrategy::MultiLevel,
-        &solver,
-        &SolveOpts::default(),
-    )
-    .expect("multilevel floorplan");
+    let result =
+        place(&graph, &device, MultiLevel, ORDINARY, &solver).expect("multilevel floorplan");
     assert!(
         result.regions.iter().all(|region| region == &(1, 2)),
         "second-pass candidates must remain within the first-pass row"
@@ -603,16 +633,8 @@ fn multilevel_recovers_when_an_aggregate_parent_has_no_feasible_child() {
     }
     let solver = first();
 
-    let result = floorplan_with_strategy(
-        &graph,
-        &device,
-        1.0,
-        1.0_f64.max(MAX_USAGE_LIMIT),
-        PartitionStrategy::MultiLevel,
-        &solver,
-        &SolveOpts::default(),
-    )
-    .expect("the globally feasible atomic placement must survive a bad provisional row");
+    let result = place(&graph, &device, MultiLevel, fixed(1.0), &solver)
+        .expect("the globally feasible atomic placement must survive a bad provisional row");
 
     assert_eq!(result.regions.first(), Some(&(0, 1)));
     assert_eq!(
@@ -637,16 +659,8 @@ fn multilevel_infeasible_refinement_reuses_the_flat_atomic_formulation() {
         }
     });
 
-    floorplan_with_exact_resource_caps(
-        &graph,
-        &device,
-        logic_limit,
-        block_limit,
-        PartitionStrategy::MultiLevel,
-        &solver,
-        &SolveOpts::default(),
-    )
-    .expect("a proven parent-refinement failure must retry atomic placement globally");
+    place(&graph, &device, MultiLevel, WITH_MARGIN, &solver)
+        .expect("a proven parent-refinement failure must retry atomic placement globally");
 
     let models = solver.models.borrow();
     assert_eq!(
@@ -752,26 +766,15 @@ fn exact_multilevel_caps_apply_to_row_and_atomic_resource_rows() {
     let logic_limit = 0.7;
     let block_limit = 0.8;
 
-    floorplan_with_exact_resource_caps(
-        &graph,
-        &device,
-        logic_limit,
-        block_limit,
-        PartitionStrategy::MultiLevel,
-        &solver,
-        &SolveOpts::default(),
-    )
-    .expect("exact multilevel floorplan");
+    place(&graph, &device, MultiLevel, WITH_MARGIN, &solver).expect("exact multilevel floorplan");
 
     let baseline_solver = first();
-    floorplan_with_strategy(
+    place(
         &graph,
         &device,
-        logic_limit,
-        logic_limit,
-        PartitionStrategy::MultiLevel,
+        MultiLevel,
+        fixed(logic_limit),
         &baseline_solver,
-        &SolveOpts::default(),
     )
     .expect("single-cap multilevel floorplan");
 
@@ -852,16 +855,7 @@ fn exact_flat_candidates_keep_one_resource_cap() {
     let solver = first();
     let logic_limit = 0.7;
 
-    floorplan_with_exact_resource_caps(
-        &graph,
-        &device,
-        logic_limit,
-        0.8,
-        PartitionStrategy::Flat,
-        &solver,
-        &SolveOpts::default(),
-    )
-    .expect("exact flat floorplan");
+    place(&graph, &device, Flat, WITH_MARGIN, &solver).expect("exact flat floorplan");
 
     let models = solver.models.borrow();
     assert_eq!(
@@ -898,27 +892,11 @@ fn exact_multilevel_candidate_filter_honors_block_overrides() {
     let mut device = one_slot_device(1_000);
     device.slots[0].area.bram_18k = 100;
 
-    floorplan_with_exact_resource_caps(
-        &graph,
-        &device,
-        0.7,
-        0.8,
-        PartitionStrategy::MultiLevel,
-        &first(),
-        &SolveOpts::default(),
-    )
-    .expect("the block margin must keep the task in the candidate domain");
+    place(&graph, &device, MultiLevel, WITH_MARGIN, &first())
+        .expect("the block margin must keep the task in the candidate domain");
 
     assert!(matches!(
-        floorplan_with_exact_resource_caps(
-            &graph,
-            &device,
-            0.7,
-            0.8,
-            PartitionStrategy::Flat,
-            &first(),
-            &SolveOpts::default(),
-        ),
+        place(&graph, &device, Flat, WITH_MARGIN, &first()),
         Err(IlpError::NoCandidates { .. })
     ));
 }
@@ -955,12 +933,12 @@ fn rectangular_centroid_coefficients_preserve_half_units() {
 #[test]
 fn strategy_matches_expected_thresholds() {
     let u280 = select_device("u280").expect("u280");
-    assert_eq!(select_strategy(&u280, 299), PartitionStrategy::Flat);
-    assert_eq!(select_strategy(&u280, 300), PartitionStrategy::MultiLevel);
-    assert_eq!(select_strategy(&u280, 801), PartitionStrategy::MultiLevel);
+    assert_eq!(select_strategy(&u280, 299), Flat);
+    assert_eq!(select_strategy(&u280, 300), MultiLevel);
+    assert_eq!(select_strategy(&u280, 801), MultiLevel);
 
     let vck = select_device("vck190").expect("vck190");
-    assert_eq!(select_strategy(&vck, 300), PartitionStrategy::Flat);
+    assert_eq!(select_strategy(&vck, 300), Flat);
 }
 
 #[test]
@@ -971,8 +949,8 @@ fn auto_strategy_counts_unique_endpoint_pairs() {
     assert_eq!(graph.streams().len(), 300);
     assert_eq!(graph.placement_edges().len(), 1);
     assert_eq!(
-        resolve_strategy(&graph, &device, PartitionStrategy::Auto),
-        PartitionStrategy::Flat,
+        resolve_strategy(&graph, &device, Auto),
+        Flat,
         "parallel FIFOs form one placement edge for schedule selection"
     );
 }
@@ -981,16 +959,7 @@ fn auto_strategy_counts_unique_endpoint_pairs() {
 fn flat_floorplan_assigns_every_vertex_without_cbc() {
     let graph = vadd_floor_graph();
     let device = select_device("u280").expect("u280");
-    let result = floorplan_with_strategy(
-        &graph,
-        &device,
-        DEFAULT_USAGE_LIMIT,
-        (DEFAULT_USAGE_LIMIT).max(MAX_USAGE_LIMIT),
-        PartitionStrategy::Flat,
-        &first(),
-        &SolveOpts::default(),
-    )
-    .expect("placement");
+    let result = place(&graph, &device, Flat, ORDINARY, &first()).expect("placement");
     assert_eq!(result.regions.len(), graph.vertices().len());
 }
 
@@ -1038,14 +1007,12 @@ fn the_usage_ladder_finds_its_lowest_feasible_rung_without_walking() {
 
     for rung in [0, 1, 10, 13] {
         let solver = require_usage(&device, ladder[rung]);
-        let result = floorplan_with_strategy(
+        let result = place(
             &single_task_floor_graph(1),
             &device,
-            DEFAULT_USAGE_LIMIT,
-            MAX_USAGE_LIMIT,
-            PartitionStrategy::Flat,
+            Flat,
+            ORDINARY,
             &solver,
-            &SolveOpts::default(),
         )
         .expect("some rung of the ladder places");
         assert_eq!(result.regions.first(), Some(&(0, 0)),);
@@ -1079,16 +1046,7 @@ fn multilevel_atomic_placement_starts_where_the_row_pass_landed() {
     let required_limit = 0.9;
     let solver = require_usage(&device, required_limit);
 
-    floorplan_with_strategy(
-        &graph,
-        &device,
-        DEFAULT_USAGE_LIMIT,
-        MAX_USAGE_LIMIT,
-        PartitionStrategy::MultiLevel,
-        &solver,
-        &SolveOpts::default(),
-    )
-    .expect("multilevel placement");
+    place(&graph, &device, MultiLevel, ORDINARY, &solver).expect("multilevel placement");
 
     let atomic: Vec<f64> = solver
         .models
@@ -1118,14 +1076,15 @@ fn invalid_usage_limit_is_rejected_before_model_building() {
     let graph = vadd_floor_graph();
     let device = select_device("u280").expect("u280");
     assert!(matches!(
-        floorplan_with_strategy(
+        place(
             &graph,
             &device,
-            0.0,
-            0.0_f64.max(MAX_USAGE_LIMIT),
-            PartitionStrategy::Flat,
-            &first(),
-            &SolveOpts::default()
+            Flat,
+            Retry {
+                base: 0.0,
+                ceiling: MAX_USAGE_LIMIT
+            },
+            &first()
         ),
         Err(IlpError::InvalidLimit { .. })
     ));
@@ -1141,16 +1100,8 @@ fn area_limited_empty_domain_retries_through_the_usage_ceiling() {
     // attempted instead of being skipped by a 0.02 increment.
     for lut in [719, 949] {
         let graph = single_task_floor_graph(lut);
-        let result = floorplan_with_strategy(
-            &graph,
-            &one_slot_device(1000),
-            DEFAULT_USAGE_LIMIT,
-            (DEFAULT_USAGE_LIMIT).max(MAX_USAGE_LIMIT),
-            PartitionStrategy::Flat,
-            &first(),
-            &SolveOpts::default(),
-        )
-        .expect("area-only domain failure should retry");
+        let result = place(&graph, &one_slot_device(1000), Flat, ORDINARY, &first())
+            .expect("area-only domain failure should retry");
         assert_eq!(result.regions.first(), Some(&(0, 0)));
     }
 }
@@ -1162,7 +1113,7 @@ fn exact_usage_limit_disables_infeasibility_retries() {
 
     let ordinary_solver = respond(|_, _| LpStatus::Infeasible);
     assert!(matches!(
-        floorplan_with_strategy(&graph, &device, DEFAULT_USAGE_LIMIT, (DEFAULT_USAGE_LIMIT).max(MAX_USAGE_LIMIT), PartitionStrategy::Flat, &ordinary_solver, &SolveOpts::default()),
+        place(&graph, &device, Flat, ORDINARY, &ordinary_solver),
         Err(IlpError::Infeasible { limit, .. }) if limit == MAX_USAGE_LIMIT
     ));
     assert!(
@@ -1170,24 +1121,21 @@ fn exact_usage_limit_disables_infeasibility_retries() {
         "ordinary floorplanning must retain utilization retries",
     );
 
-    let exact_solver = respond(|_, _| LpStatus::Infeasible);
-    assert!(matches!(
-        floorplan_with_strategy(
-            &graph,
-            &device,
-            DEFAULT_USAGE_LIMIT,
-            DEFAULT_USAGE_LIMIT,
-            PartitionStrategy::Flat,
-            &exact_solver,
-            &SolveOpts::default(),
-        ),
-        Err(IlpError::Infeasible { limit, .. }) if limit == DEFAULT_USAGE_LIMIT
-    ));
-    assert_eq!(
-        exact_solver.models.borrow().len(),
-        1,
-        "an exact DSE candidate must perform only its requested solve",
-    );
+    for (usage, expected) in [
+        (fixed(DEFAULT_USAGE_LIMIT), DEFAULT_USAGE_LIMIT),
+        (WITH_MARGIN, 0.7),
+    ] {
+        let exact_solver = respond(|_, _| LpStatus::Infeasible);
+        assert!(matches!(
+            place(&graph, &device, Flat, usage, &exact_solver),
+            Err(IlpError::Infeasible { limit, .. }) if limit.to_bits() == expected.to_bits()
+        ));
+        assert_eq!(
+            exact_solver.models.borrow().len(),
+            1,
+            "a single cap must perform only its requested solve",
+        );
+    }
 }
 
 /// An infeasible placement has to say which wall it hit. A design whose
@@ -1204,14 +1152,12 @@ fn infeasible_placement_names_the_oversubscribed_resource() {
         ff: 100_000,
         ..Area::default()
     });
-    let error = floorplan_with_strategy(
+    let error = place(
         &graph,
         &device,
-        DEFAULT_USAGE_LIMIT,
-        MAX_USAGE_LIMIT,
-        PartitionStrategy::Flat,
+        Flat,
+        ORDINARY,
         &respond(|_, _| LpStatus::Infeasible),
-        &SolveOpts::default(),
     )
     .expect_err("216 LUT cannot fit 190");
 
@@ -1228,18 +1174,16 @@ fn infeasible_placement_names_the_oversubscribed_resource() {
 /// message must point at wires and packing rather than invent a resource.
 #[test]
 fn infeasible_placement_without_an_oversubscribed_resource_says_so() {
-    let error = floorplan_with_strategy(
+    let error = place(
         &vadd_floor_graph(),
         &one_slot_device_with_area(Area {
             lut: 100_000,
             ff: 100_000,
             ..Area::default()
         }),
-        DEFAULT_USAGE_LIMIT,
-        MAX_USAGE_LIMIT,
-        PartitionStrategy::Flat,
+        Flat,
+        ORDINARY,
         &respond(|_, _| LpStatus::Infeasible),
-        &SolveOpts::default(),
     )
     .expect_err("the solver reports infeasible regardless");
     assert!(
@@ -1257,16 +1201,8 @@ fn zero_area_vertex_fits_a_zero_derated_slot() {
     // rejected as candidate-less.
     let graph = single_task_floor_graph(0);
     let device = one_slot_device(1000);
-    let assignment = floorplan_with_strategy(
-        &graph,
-        &device,
-        1e-12,
-        1e-12,
-        PartitionStrategy::Flat,
-        &first(),
-        &SolveOpts::default(),
-    )
-    .expect("the fitting check alone decides a zero-area vertex");
+    let assignment = place(&graph, &device, Flat, fixed(1e-12), &first())
+        .expect("the fitting check alone decides a zero-area vertex");
     assert_eq!(assignment.regions.len(), 1);
 }
 
@@ -1279,17 +1215,9 @@ fn zero_area_vertex_never_lands_in_a_slot_without_fabric() {
     let graph = single_task_floor_graph(0);
     let device = select_device("v80").expect("v80 service");
     assert_eq!(device.slot(0, 0).expect("SLR0").area, Area::default());
-    for strategy in [PartitionStrategy::Flat, PartitionStrategy::MultiLevel] {
-        let assignment = floorplan_with_strategy(
-            &graph,
-            &device,
-            DEFAULT_USAGE_LIMIT,
-            MAX_USAGE_LIMIT,
-            strategy,
-            &first(),
-            &SolveOpts::default(),
-        )
-        .expect("the weightless task places");
+    for strategy in [Flat, MultiLevel] {
+        let assignment = place(&graph, &device, strategy, ORDINARY, &first())
+            .expect("the weightless task places");
         assert_eq!(assignment.regions, [(0, 1)], "{strategy:?}");
     }
 }
@@ -1299,16 +1227,7 @@ fn refinement_solve_pins_the_primary_objective_and_ranks_candidates() {
     let graph = single_task_floor_graph(1);
     let device = one_slot_device(1000);
     let solver = first();
-    floorplan_with_strategy(
-        &graph,
-        &device,
-        1.0,
-        1.0,
-        PartitionStrategy::Flat,
-        &solver,
-        &SolveOpts::default(),
-    )
-    .expect("floorplan");
+    place(&graph, &device, Flat, fixed(1.0), &solver).expect("floorplan");
 
     let models = solver.models.borrow();
     assert_eq!(
@@ -1345,15 +1264,7 @@ fn permanent_anchor_conflict_does_not_retry_or_solve() {
     let solver = respond(|_, _| LpStatus::Infeasible);
 
     assert!(matches!(
-        floorplan_with_strategy(
-            &graph,
-            &device,
-            DEFAULT_USAGE_LIMIT,
-            (DEFAULT_USAGE_LIMIT).max(MAX_USAGE_LIMIT),
-            PartitionStrategy::Flat,
-            &solver,
-            &SolveOpts::default(),
-        ),
+        place(&graph, &device, Flat, ORDINARY, &solver),
         Err(IlpError::AnchorUnplaceable(_))
     ));
     assert_eq!(
@@ -1369,15 +1280,7 @@ fn unsolved_status_is_not_disguised_as_a_utilization_retry() {
     let device = select_device("u280").expect("u280");
     let solver = respond(|_, _| LpStatus::NotSolved);
     assert!(matches!(
-        floorplan_with_strategy(
-            &graph,
-            &device,
-            DEFAULT_USAGE_LIMIT,
-            (DEFAULT_USAGE_LIMIT).max(MAX_USAGE_LIMIT),
-            PartitionStrategy::Flat,
-            &solver,
-            &SolveOpts::default()
-        ),
+        place(&graph, &device, Flat, ORDINARY, &solver),
         Err(IlpError::NoIncumbent(LpStatus::NotSolved))
     ));
     assert_eq!(
