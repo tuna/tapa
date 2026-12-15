@@ -18,6 +18,8 @@ namespace internal {
 // address}`, which the bridge expands into one element address per cycle.
 template <typename addr_t, typename T>
 class addr_ostream {
+  using index_arg = const addr_t&;
+
  public:
   using req_t = ap_uint<96>;
 
@@ -26,19 +28,9 @@ class addr_ostream {
     return _.full();
   }
 
-  bool try_write(const addr_t& value) {
-#pragma HLS inline
-    return _.write_nb(request(value, 1));
-  }
-
   bool try_write(const burst& value) {
 #pragma HLS inline
     return _.write_nb(request(value.offset, value.n));
-  }
-
-  void write(const addr_t& value) {
-#pragma HLS inline
-    _.write(request(value, 1));
   }
 
   void write(const burst& value) {
@@ -46,17 +38,7 @@ class addr_ostream {
     _.write(request(value.offset, value.n));
   }
 
-  addr_ostream& operator<<(const addr_t& value) {
-#pragma HLS inline
-    write(value);
-    return *this;
-  }
-
-  addr_ostream& operator<<(const burst& value) {
-#pragma HLS inline
-    write(value);
-    return *this;
-  }
+#include "tapa/base/request.inc"
 
   bool try_close() { return true; }
 

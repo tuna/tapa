@@ -41,14 +41,14 @@ namespace internal {
 
 // An address channel of an async_mmap: an element index or a burst.
 class request_ostream {
+  using index_arg = int64_t;
+
  public:
   bool full() const;
-  bool try_write(int64_t index);
   bool try_write(const burst& value);
-  void write(int64_t index);
   void write(const burst& value);
-  request_ostream& operator<<(int64_t index);
-  request_ostream& operator<<(const burst& value);
+
+#include "tapa/base/request.inc"
 };
 
 }  // namespace internal

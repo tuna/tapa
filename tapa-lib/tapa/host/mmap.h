@@ -128,6 +128,8 @@ namespace internal {
 // An address channel of an async_mmap. It queues bursts; an element index
 // is a burst of one.
 class request_ostream : public ostream<burst> {
+  using index_arg = int64_t;
+
  public:
   explicit request_ostream(const ostream<burst>& channel)
       : basic_stream<burst>(channel), ostream<burst>(channel) {}
@@ -136,16 +138,8 @@ class request_ostream : public ostream<burst> {
     return ostream<burst>::try_write(checked(value));
   }
   void write(const burst& value) { ostream<burst>::write(checked(value)); }
-  bool try_write(int64_t index) { return try_write(burst{index, 1}); }
-  void write(int64_t index) { write(burst{index, 1}); }
-  request_ostream& operator<<(const burst& value) {
-    write(value);
-    return *this;
-  }
-  request_ostream& operator<<(int64_t index) {
-    write(index);
-    return *this;
-  }
+
+#include "tapa/base/request.inc"
 
  private:
   // The hardware request carries a 32-bit count.

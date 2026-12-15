@@ -22,31 +22,20 @@ namespace aie {
 
 // A request channel; its port is null when the body never names it.
 class request_ostream {
+  using index_arg = int64_t;
+
  public:
   explicit request_ostream(output_stream<int32>* port) : port_(port) {}
 
   bool full() const { return false; }
   TAPA_AIE_INLINE void write(const burst& value) {
-    elem_io<burst>::write(port_, value);
-    after_write();
+    tapa::ostream<burst>{port_}.write(value);
   }
-  TAPA_AIE_INLINE void write(int64_t index) { write(burst(index, 1)); }
   TAPA_AIE_INLINE bool try_write(const burst& value) {
-    write(value);
-    return true;
+    return tapa::ostream<burst>{port_}.try_write(value);
   }
-  TAPA_AIE_INLINE bool try_write(int64_t index) {
-    write(index);
-    return true;
-  }
-  TAPA_AIE_INLINE request_ostream& operator<<(const burst& value) {
-    write(value);
-    return *this;
-  }
-  TAPA_AIE_INLINE request_ostream& operator<<(int64_t index) {
-    write(index);
-    return *this;
-  }
+
+#include "tapa/base/request.inc"
 
   // Tells the mover the body has returned.
   void end() {
