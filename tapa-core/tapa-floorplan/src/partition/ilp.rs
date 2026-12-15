@@ -18,7 +18,7 @@
 //! aggregate row assignment cannot be decomposed, the atomic iteration is
 //! retried without the provisional parent restriction.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 use tapa_ir::Area;
 
@@ -953,13 +953,11 @@ fn add_resource_constraints(
 /// Per-cut wire constraint over only the sparse route variables that exist.
 fn add_cut_constraints(lp: &mut LpModel, cuts: &[Cut], y: &[EdgePlane<'_>]) {
     for cut in cuts {
-        let lhs: BTreeSet<Coor> = cut.lhs.iter().copied().collect();
-        let rhs: BTreeSet<Coor> = cut.rhs.iter().copied().collect();
+        // Cuts partition the same regions that supplied both endpoint
+        // domains. Crossing means exactly one end lies on the left.
         let mut terms = LinExpr::new();
         for (edge, src, dst, var) in y.iter().flat_map(EdgePlane::terms) {
-            let crosses = (lhs.contains(src) && rhs.contains(dst))
-                || (rhs.contains(src) && lhs.contains(dst));
-            if crosses {
+            if cut.lhs.contains(src) != cut.lhs.contains(dst) {
                 terms.push(f64::from(edge.width), var);
             }
         }
