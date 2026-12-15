@@ -86,7 +86,11 @@ struct elem_io {
   // holds a lone 32-bit word until a second one arrives otherwise. AI Engine
   // streams carry no end-of-transmission token, so every reader ignores it.
   static TAPA_AIE_INLINE void write(output_stream<int32>* s, const T& value) {
-    auto words = convert<words_t>(value);
+    words_t words;
+    if constexpr (Words == kStorageWords<T> && element_layout<T>::kLanePadding)
+      words = element_layout<T>::template storage<words_t>(value);
+    else
+      words = convert<words_t>(value);
     for (int i = 0; i + 1 < Words; ++i) writeincr(s, words[i]);
     writeincr(s, words[Words - 1], true);
   }

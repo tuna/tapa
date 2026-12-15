@@ -71,8 +71,8 @@ struct StreamLayout {
   static constexpr size_t kCount = StreamLanes<T>::count;
   static constexpr size_t kBits = StreamWidth<std::remove_cv_t<Lane>>::value;
   static constexpr size_t kStride = sizeof(Lane) * 8;
-  static constexpr bool kPacked =
-      !std::is_same_v<T, Lane> && kCount && kBits && kBits < kStride;
+  static constexpr bool kLanePadding = kCount && kBits && kBits < kStride;
+  static constexpr bool kPacked = !std::is_same_v<T, Lane> && kLanePadding;
   static constexpr size_t kPayload =
       kBits && kCount ? kBits * kCount : sizeof(T) * 8;
 
@@ -95,6 +95,29 @@ struct StreamLayout {
         to += n;
         left -= n;
       }
+    }
+  }
+
+  // Replay compares whole memory beats. Numeric padding may contain sign
+  // extension on the host and scratch data on the AI Engine. Write only
+  // the declared bits at the original offsets. Records stay opaque.
+  template <typename To>
+  static TAPA_FUNC To storage(const T& value) {
+    static_assert(sizeof(To) == sizeof(T));
+    if constexpr (kLanePadding) {
+      To result{};
+      auto* out = reinterpret_cast<unsigned char*>(&result);
+      const auto* in = reinterpret_cast<const unsigned char*>(&value);
+      for (size_t i = 0; i < kCount; ++i) {
+        const auto offset = i * sizeof(Lane);
+        for (size_t j = 0; j < kBits / 8; ++j) out[offset + j] = in[offset + j];
+        if constexpr (kBits % 8)
+          out[offset + kBits / 8] =
+              in[offset + kBits / 8] & ((1u << (kBits % 8)) - 1);
+      }
+      return result;
+    } else {
+      return ::tapa::bit_cast<To>(value);
     }
   }
 };
