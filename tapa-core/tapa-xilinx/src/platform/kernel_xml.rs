@@ -119,7 +119,7 @@ fn xml_escape(s: &str) -> String {
 #[template(path = "kernel.xml.j2", escape = "none")]
 pub(crate) struct KernelAbi<'a> {
     name: &'a str,
-    control: Option<&'static str>,
+    control_range: Option<u128>,
     args: Vec<XmlArg<'a>>,
     interfaces: Vec<usize>,
 }
@@ -158,11 +158,12 @@ pub(crate) fn project_kernel_xml(kernel: &KernelXmlArgs) -> Result<KernelAbi<'_>
 
     let mut args = Vec::with_capacity(kernel.ports.len());
     // HLS starts after four control registers. Each host argument takes
-    // its data words followed by one control word.
+    // its data words followed by one reserved word, including the last.
+    let register_span = |size: u64| size + 4;
     let mut next = 0x10;
     let mut allocate = |size: u64| {
         let offset = next;
-        next += size + 4;
+        next += register_span(size);
         offset
     };
     for (id, source) in kernel.ports.iter().enumerate() {
@@ -214,10 +215,14 @@ pub(crate) fn project_kernel_xml(kernel: &KernelXmlArgs) -> Result<KernelAbi<'_>
             host_size_bytes,
         });
     }
-    let control = args
+    // An explicit register can end at u64::MAX. Its byte count and
+    // reserved word still have to fit in the XML range.
+    let control_range = args
         .iter()
-        .any(|arg| arg.axis.is_none())
-        .then_some(S_AXI_NAME);
+        .filter(|arg| arg.axis.is_none())
+        .map(|arg| u128::from(arg.offset_bytes) + u128::from(register_span(arg.size_bytes)))
+        .max()
+        .map(|bytes| bytes.max(0x1000));
     // XML and Vivado declare each physical bus at its first argument.
     // Shared masters have separate address registers, but two streams
     // cannot share a single ready/valid handshake.
@@ -227,7 +232,7 @@ pub(crate) fn project_kernel_xml(kernel: &KernelXmlArgs) -> Result<KernelAbi<'_>
         .iter()
         .filter(|arg| arg.axis.is_some() || arg.is_mmap())
     {
-        if control == Some(arg.port.as_ref()) {
+        if control_range.is_some() && arg.port == S_AXI_NAME {
             return Err(XilinxError::KernelXml(format!(
                 "stream argument {} `{}` shadows control port `{S_AXI_NAME}`",
                 arg.id, arg.source.name
@@ -250,7 +255,7 @@ pub(crate) fn project_kernel_xml(kernel: &KernelXmlArgs) -> Result<KernelAbi<'_>
     }
     Ok(KernelAbi {
         name: &kernel.top_name,
-        control,
+        control_range,
         args,
         interfaces,
     })
@@ -584,6 +589,25 @@ mod tests {
         }
         let host_sizes: Vec<u64> = xml_args.iter().map(|arg| arg.host_size_bytes).collect();
         assert_eq!(host_sizes, [8, 16, 4, 2, 8, 2, 16]);
+
+        // Vitis HLS 2025.2 places the final pointer at 0xff4 and 0x1090,
+        // respectively, with one reserved word after its two data words.
+        for (tail, range) in [(&[832][..], "0x1000"), (&[1024, 1024], "0x109c")] {
+            let mut kernel = KernelXmlArgs {
+                top_name: "Registers".into(),
+                ports: Vec::new(),
+            };
+            for (i, &bits) in [1024; 30].iter().chain(tail).enumerate() {
+                let ty = format!("ap_uint<{bits}>");
+                let scalar = port(&format!("x{i}"), PortCategory::Scalar, bits, &ty);
+                kernel.ports.push(scalar);
+            }
+            kernel
+                .ports
+                .push(port("out", PortCategory::MAxi, 32, "int*"));
+            let xml = emit_kernel_xml(&kernel).unwrap();
+            assert!(xml.contains(&format!("mode=\"slave\" range=\"{range}\"")));
+        }
     }
 
     #[test]
@@ -677,9 +701,15 @@ mod tests {
     #[test]
     fn control_registers_must_fit_at_their_explicit_offset() {
         let mut args = slash_test_args();
+        args.ports[1].category = PortCategory::Register { offset: 0xff8 };
+        let xml = emit_kernel_xml(&args).unwrap();
+        assert!(xml.contains("mode=\"slave\" range=\"0x1004\""));
+
         args.ports[1].category = PortCategory::Register {
             offset: u64::MAX - 7,
         };
+        let xml = emit_kernel_xml(&args).unwrap();
+        assert!(xml.contains("mode=\"slave\" range=\"0x10000000000000004\""));
         let registers = render_slash_registers(&args).unwrap();
         assert!(registers.contains(&format!("{{n_1 {}}}", u64::MAX - 3)));
 

@@ -422,6 +422,11 @@ M-AXI masters differ only in case, the packer gives the later one a
 copy of the top RTL and the XML port binding use the new name. Argument
 names, IDs, offsets and the synthesis tree stay unchanged.
 
+In `kernel.xml`, the AXI-Lite control port spans at least 4 KiB. Larger
+register maps extend through the word HLS reserves after the final
+argument, including any ring counters at explicit offsets. AXI stream
+arguments take no space in this map.
+
 The XML reader shared by fast cosimulation and XRT orders kernel arguments
 by numeric ID. IDs may have gaps. Two arguments with the same ID would
 share one host binding, so the reader rejects the package. Fast cosimulation

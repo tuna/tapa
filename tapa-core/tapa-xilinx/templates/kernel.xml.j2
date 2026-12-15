@@ -1,10 +1,10 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <root versionMajor="1" versionMinor="6">
-  <kernel name="{{ name }}" language="ip_c" vlnv="tapa:xrtl:{{ name }}:1.0" attributes="" preferredWorkGroupSizeMultiple="0" workGroupSize="1" interrupt="true" hwControlProtocol="{% if control.is_some() %}ap_ctrl_hs{% else %}ap_ctrl_none{% endif %}">
+  <kernel name="{{ name }}" language="ip_c" vlnv="tapa:xrtl:{{ name }}:1.0" attributes="" preferredWorkGroupSizeMultiple="0" workGroupSize="1" interrupt="true" hwControlProtocol="{% if control_range.is_some() %}ap_ctrl_hs{% else %}ap_ctrl_none{% endif %}">
     <ports>{% for arg in self.interfaces() %}{% if let Some((mode, width)) = arg.axis %}
       <port name="{{ arg.port }}" mode="{{ mode }}" dataWidth="{{ width }}" portType="stream"/>{% else %}
-      <port name="{{ arg.port }}" mode="master" range="0xFFFFFFFFFFFFFFFF" dataWidth="{{ arg.source.width }}" portType="addressable" base="0x0"/>{% endif %}{% endfor %}{% if let Some(name) = control %}
-      <port name="{{ name }}" mode="slave" range="0x1000" dataWidth="32" portType="addressable" base="0x0"/>{% endif %}
+      <port name="{{ arg.port }}" mode="master" range="0xFFFFFFFFFFFFFFFF" dataWidth="{{ arg.source.width }}" portType="addressable" base="0x0"/>{% endif %}{% endfor %}{% if let Some(range) = control_range %}
+      <port name="{{ self::S_AXI_NAME }}" mode="slave" range="{{ "{:#x}"|format(range) }}" dataWidth="32" portType="addressable" base="0x0"/>{% endif %}
     </ports>
     <args>{% for arg in args %}
       <arg name="{{ arg.source.name }}" addressQualifier="{{ arg.addr_qualifier() }}" id="{{ arg.id }}" port="{{ arg.port }}" size="{{ "{:#x}"|format(arg.size_bytes) }}" offset="{{ "{:#x}"|format(arg.offset_bytes) }}" hostOffset="0x0" hostSize="{{ "{:#x}"|format(arg.host_size_bytes) }}" type="{{ self::xml_escape(arg.source.ctype.as_str()) }}"/>{% endfor %}

@@ -1,4 +1,4 @@
-{% if let Some(iface) = abi.control %}ipx::associate_bus_interfaces -busif {{ iface }} -clock ap_clk [ipx::current_core]
+{% if abi.control_range.is_some() %}ipx::associate_bus_interfaces -busif {{ self::S_AXI_NAME }} -clock ap_clk [ipx::current_core]
 {% endif %}
 {% for arg in abi.interfaces() %}{% if arg.axis.is_some() %}ipx::associate_bus_interfaces -busif {{ arg.port }} -clock ap_clk [ipx::current_core]
 {% endif %}{% endfor %}
