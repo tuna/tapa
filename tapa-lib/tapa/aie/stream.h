@@ -44,13 +44,13 @@ inline constexpr int kWords = [] {
 // Chess lowers std::memcpy to a byte-wise libc call; plain word loops are
 // faster and do not grow program memory through forced unrolling. Bit casts
 // preserve the element's object representation without type-punning pointers.
-template <typename T>
+template <typename T, int Words = kWords<T>>
 struct elem_io {
   static_assert(sizeof(T) % sizeof(int32) == 0 &&
                     std::is_trivially_copyable<T>::value,
                 "an AI Engine stream element must be trivially copyable and "
                 "a whole number of 32-bit words");
-  using words_t = std::array<int32, kWords<T>>;
+  using words_t = std::array<int32, Words>;
 
   static TAPA_AIE_INLINE T read(input_stream<int32>* s) {
     words_t words;
@@ -62,8 +62,8 @@ struct elem_io {
   // streams carry no end-of-transmission token, so every reader ignores it.
   static TAPA_AIE_INLINE void write(output_stream<int32>* s, const T& value) {
     auto words = __builtin_bit_cast(words_t, value);
-    for (int i = 0; i + 1 < kWords<T>; ++i) writeincr(s, words[i]);
-    writeincr(s, words[kWords<T> - 1], true);
+    for (int i = 0; i + 1 < Words; ++i) writeincr(s, words[i]);
+    writeincr(s, words[Words - 1], true);
   }
   static TAPA_AIE_INLINE T load(const int32* p) {
     words_t words;
@@ -78,8 +78,8 @@ struct elem_io {
 
 // The vector representation already selects native shapes. Use its lane
 // type for the ADF port so unsigned vectors retain their bit pattern.
-template <typename E, int N>
-struct elem_io<vec_t<E, N, true>> {
+template <typename E, int N, int Words>
+struct elem_io<vec_t<E, N, true>, Words> {
   using vector_type = vec_t<E, N, true>;
   using lane_type = typename vector_type::lane_type;
   static TAPA_AIE_INLINE vector_type read(input_stream<int32>* s) {
@@ -149,11 +149,13 @@ struct frame_cursor {
     using value_type = std::remove_all_extents_t<U>;
     using E = std::remove_const_t<value_type>;
     constexpr int kFrameWords = N * kWords<T>;
-    constexpr int kValueWords = kWords<E>;
+    // Bulk values occupy their full storage even when the same type
+    // would carry fewer bits as a stream element.
     if constexpr (sizeof(E) % sizeof(int32) != 0 ||
-                  kFrameWords % kValueWords != 0) {
+                  kFrameWords * sizeof(int32) % sizeof(E) != 0) {
       return false;
     } else {
+      constexpr int kValueWords = sizeof(E) / sizeof(int32);
       if (kWords<T> % kValueWords != 0 && pos_ % kValueWords != 0) return false;
       // Rows of an array are contiguous. A const pointer supplies the
       // values to write, a mutable one receives the values read.
@@ -165,9 +167,9 @@ struct frame_cursor {
         const int m = n < room ? n : room;
         for (int i = 0; i < m; ++i) chess_prepare_for_pipelining {
             if constexpr (std::is_const_v<value_type>) {
-              elem_io<E>::store(ptr_, data[i]);
+              elem_io<E, kValueWords>::store(ptr_, data[i]);
             } else {
-              data[i] = elem_io<E>::load(ptr_);
+              data[i] = elem_io<E, kValueWords>::load(ptr_);
             }
             ptr_ += kValueWords;
           }

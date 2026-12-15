@@ -15,11 +15,22 @@ void AddOne(tapa::iframes<int, kFrame>& in, tapa::oframes<int, kFrame>& out,
 
 void Scale([[tapa::frame(kFrame)]] tapa::istream<int>& in,
            [[tapa::frame(kFrame)]] tapa::ostream<int>& out, int factor, int n) {
-  // Start one element into the frame so vectors span buffer releases.
   const int count = n * kFrame;
   if (count == 0) return;
-  out.write(in.read() * factor);
-  int i = 1;
+  // Ten 12-bit lanes hold 120 bits but occupy five words in memory.
+  // Each test input fits in one lane, leaving its other half-word zero.
+#ifdef __BITINT_MAXWIDTH__
+  using Half = unsigned _BitInt(12);
+#else
+  using Half = uint16_t;
+#endif
+  tapa::vec_t<Half, 10> head;
+  in.read(&head, 1);
+  for (int i = 0; i < 5; ++i)
+    out.write((head[2 * i] + head[2 * i + 1]) * factor);
+
+  // Start one element off alignment so vectors span buffer releases.
+  int i = 5;
   for (; i + 4 <= count; i += 4) {
     tapa::vec_t<int, 4> values;
     in.read(&values, 1);

@@ -93,6 +93,8 @@ it just cannot be run through XRT.)
 An AI Engine stream or frame transfers a trivially copyable record as
 whole 32-bit words of its C++ layout. A static `width` member affects
 `tapa::widthof` but leaves the record's transfer size unchanged.
+In a bulk `read(dst, n)` or `write(src, n)`, each buffer value of type
+`U` occupies `sizeof(U)` bytes, including padding between numeric lanes.
 
 A PL task must not `close()` a stream that feeds an AI Engine task.
 The AI Engine would read the end-of-transmission token as data.
