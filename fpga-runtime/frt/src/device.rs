@@ -1,6 +1,5 @@
 use crate::error::{FrtError, Result};
 use frt_cosim::metadata::{ArgKind, ArgSpec};
-use std::collections::HashMap;
 use std::mem::MaybeUninit;
 use std::ptr::NonNull;
 
@@ -134,19 +133,13 @@ pub fn argument(args: &[ArgSpec], index: u32) -> Option<&ArgSpec> {
     args.get(pos)
 }
 
-pub fn bind_scalar(
-    args: &[ArgSpec],
-    values: &mut HashMap<u32, Vec<u8>>,
-    index: u32,
-    value: &[u8],
-) -> Result<()> {
-    if !argument(args, index).is_some_and(|arg| matches!(arg.kind, ArgKind::Scalar { .. })) {
+pub fn scalar_width(args: &[ArgSpec], index: u32) -> Result<u32> {
+    let Some(ArgKind::Scalar { width }) = argument(args, index).map(|arg| &arg.kind) else {
         return Err(FrtError::MetadataParse(format!(
             "the kernel metadata declares no scalar argument at index {index}"
         )));
-    }
-    values.insert(index, value.to_vec());
-    Ok(())
+    };
+    Ok(*width)
 }
 
 /// A frame ring is physically an mmap, but the host binds a stream.

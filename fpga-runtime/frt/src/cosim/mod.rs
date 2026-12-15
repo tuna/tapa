@@ -1,4 +1,4 @@
-use crate::device::{argument, bind_scalar, mmap_name, Device, HostBuffer, HostRing, HostStream};
+use crate::device::{argument, mmap_name, scalar_width, Device, HostBuffer, HostRing, HostStream};
 use crate::error::{FrtError, Result};
 use crate::instance::Simulator;
 use frt_cosim::context::CosimContext;
@@ -511,7 +511,9 @@ fn dpi_library_name(variant: &str) -> String {
 
 impl Device for CosimDevice {
     fn set_scalar_arg(&mut self, index: u32, value: &[u8]) -> Result<()> {
-        bind_scalar(&self.spec.args, &mut self.ctx.scalars, index, value)
+        scalar_width(&self.spec.args, index)?;
+        self.ctx.scalars.insert(index, value.to_vec());
+        Ok(())
     }
 
     fn set_buffer_arg(&mut self, index: u32, host: HostBuffer) -> Result<()> {

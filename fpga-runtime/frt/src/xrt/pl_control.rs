@@ -1,11 +1,11 @@
-use std::collections::{BTreeSet, HashMap};
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use frt_cosim::metadata::scalar_words;
 use tapa_ir::aie::package::{tile_key, MAX_CONTROL_ADDRESS};
 
 use super::api::{check, Api, Owned, RUN_COMPLETED, SYNC_TO_DEVICE};
-use super::metadata::{AieGraph, AieTile};
+use super::metadata::{AieGraph, AieTile, Scalars};
 use crate::error::{FrtError, Result};
 
 const KERNEL_NAME: &str = "tapa_aie_pl_control:{controller_1}";
@@ -148,12 +148,12 @@ fn core_control(graph: &AieGraph, value: u32) -> impl Iterator<Item = Write> + '
 /// this process or another one on the same loaded xclbin) left it stopped
 /// mid-run: its tasks restart from their entry, as in software simulation.
 /// A terminating graph's cores halted at their end and restart on enable.
-pub(super) fn start(graph: &AieGraph, values: &HashMap<u32, Vec<u8>>) -> Result<Vec<u8>> {
+pub(super) fn start(graph: &AieGraph, values: &Scalars) -> Result<Vec<u8>> {
     validate(graph)?;
     let mut writes = Vec::new();
     for rtp in &graph.rtps {
         let value = rtp.scalar_value(values)?;
-        for (offset, word) in (0..).step_by(4).zip(scalar_words(&value)) {
+        for (offset, word) in (0..).step_by(4).zip(scalar_words(value)) {
             let address = rtp.ping_address.checked_add(offset).ok_or_else(|| {
                 FrtError::Xrt(format!("RTP address overflows for `{}`", rtp.alias))
             })?;
@@ -202,6 +202,10 @@ mod tests {
         }
     }
 
+    fn bindings(raw: &[u8]) -> Scalars {
+        Scalars::from([(3, frt_cosim::metadata::scalar_word(raw))])
+    }
+
     fn words(program: &[u8]) -> Vec<u32> {
         program
             .as_chunks::<4>()
@@ -213,8 +217,7 @@ mod tests {
 
     #[test]
     fn forever_start_encodes_rtp_endless_iterations_and_core_enable() {
-        let program =
-            start(&graph(true), &HashMap::from([(3, vec![64, 0, 0, 0])])).expect("encode start");
+        let program = start(&graph(true), &bindings(&[64, 0, 0, 0])).expect("encode start");
         assert_eq!(
             words(&program),
             [
@@ -237,7 +240,7 @@ mod tests {
 
     #[test]
     fn bounded_start_and_stop_have_exact_programs() {
-        let program = start(&graph(false), &HashMap::from([(3, vec![7])])).expect("encode start");
+        let program = start(&graph(false), &bindings(&[7])).expect("encode start");
         assert_eq!(
             words(&program),
             [
@@ -274,7 +277,7 @@ mod tests {
         let mut graph = graph(false);
         graph.rtps[0].bytes = 8;
         graph.cores.pop();
-        let program = start(&graph, &HashMap::from([(3, vec![1, 2])])).expect("encode wide RTP");
+        let program = start(&graph, &bindings(&[1, 2])).expect("encode wide RTP");
         assert_eq!(
             words(&program),
             [
@@ -299,8 +302,7 @@ mod tests {
     fn each_iteration_count_goes_to_its_own_tile() {
         let mut graph = graph(false);
         graph.iterations.push((T1, 0x2004));
-        let program =
-            start(&graph, &HashMap::from([(3, vec![64])])).expect("encode multi-kernel start");
+        let program = start(&graph, &bindings(&[64])).expect("encode multi-kernel start");
         assert_eq!(
             &words(&program)[4..10],
             [K0, 0x2004, 1, K1, 0x2004, 1],
@@ -317,7 +319,7 @@ mod tests {
         command(0, 0x1_0000, 0).expect_err("row overlaps column");
 
         let mut graph = graph(false);
-        let values = HashMap::from([(3, vec![7])]);
+        let values = bindings(&[7]);
         graph.rtps[0].ping_address = 0x3_fffc;
         graph.rtps[0].pong_address = 0x3_fffc;
         start(&graph, &values).expect("last aligned word");
@@ -328,7 +330,7 @@ mod tests {
 
     #[test]
     fn parameters_outside_the_kernels_tiles_or_double_buffered_are_rejected() {
-        let error = |graph: &AieGraph| start(graph, &HashMap::new()).unwrap_err().to_string();
+        let error = |graph: &AieGraph| start(graph, &Scalars::new()).unwrap_err().to_string();
         let mut double = graph(false);
         double.rtps[0].pong_address = 0x2000;
         assert!(error(&double).contains("single-buffered"));
@@ -346,7 +348,7 @@ mod tests {
 
     #[test]
     fn missing_scalars_are_errors() {
-        let error = start(&graph(false), &HashMap::new()).unwrap_err();
+        let error = start(&graph(false), &Scalars::new()).unwrap_err();
         assert!(error.to_string().contains("not a scalar"), "{error}");
     }
 }

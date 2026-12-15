@@ -14,7 +14,6 @@
 //! so no transfer outlives the invoke, or the process. An input frame no run
 //! consumed carries to the next run, as on a stream.
 
-use std::collections::HashMap;
 use std::ffi::{c_char, CString};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -27,10 +26,11 @@ use super::api::{
     SYNC_GMIO_TO_AIE, SYNC_TO_DEVICE,
 };
 use super::device::{bootstrap_emulation_env_once, load_xclbin, update_rtps};
-use super::metadata::{extract_platform_vbnv, parse_aie_graph, xclbin_target, AieGraph};
+use super::metadata::{extract_platform_vbnv, parse_aie_graph, xclbin_target, AieGraph, Scalars};
 use crate::device::{Device, ExecutionState, HostBuffer};
 use crate::error::{FrtError, Result};
 use crate::host_frames::{FrameQueue, POLL};
+use frt_cosim::metadata::scalar_word;
 use tapa_ir::aie::package::{HostStream, TopArguments};
 
 /// The run thread owns the graph until its final XRT call. A GMIO
@@ -58,7 +58,7 @@ pub struct XrtAieTopDevice {
     gmio: &'static GmioApi,
     graph: Arc<Graph>,
     meta: AieGraph,
-    scalars: HashMap<u32, Vec<u8>>,
+    scalars: Scalars,
     pumps: Vec<Arc<Pump>>,
     threads: Vec<JoinHandle<Result<()>>>,
     state: ExecutionState<JoinHandle<Result<u64>>>,
@@ -117,7 +117,7 @@ impl XrtAieTopDevice {
             gmio,
             graph: Arc::new(graph),
             meta,
-            scalars: HashMap::new(),
+            scalars: Scalars::new(),
             pumps,
             threads: Vec::new(),
             state: ExecutionState::Idle,
@@ -178,7 +178,7 @@ impl XrtAieTopDevice {
 
 impl Device for XrtAieTopDevice {
     fn set_scalar_arg(&mut self, index: u32, value: &[u8]) -> Result<()> {
-        self.scalars.insert(index, value.to_vec());
+        self.scalars.insert(index, scalar_word(value));
         Ok(())
     }
 

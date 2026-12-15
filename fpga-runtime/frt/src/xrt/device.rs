@@ -1,10 +1,10 @@
 use super::api::{api, check, Api, Handle, Owned, RUN_COMPLETED, SYNC_FROM_DEVICE, SYNC_TO_DEVICE};
 use super::metadata::{
-    extract_embedded_xml, extract_platform_vbnv, parse_aie_graph, AieGraph, AieRtp,
+    extract_embedded_xml, extract_platform_vbnv, parse_aie_graph, AieGraph, AieRtp, Scalars,
 };
 use super::pl_control::{self, PlControl};
 use super::rings::{self, XrtRing};
-use crate::device::{bind_scalar, mmap_name, Device, ExecutionState, HostBuffer};
+use crate::device::{mmap_name, scalar_width, Device, ExecutionState, HostBuffer};
 use crate::error::{FrtError, Result};
 use frt_cosim::metadata::kernel_xml::{self, XclbinTarget};
 use frt_cosim::metadata::{normalized_scalar_bytes, scalar_word, ArgKind, ArgSpec};
@@ -54,7 +54,7 @@ pub struct XrtDevice {
     // then join the ring pumps before closing the kernel and device.
     graph: Option<Graph>,
     run: Owned,
-    scalars: HashMap<u32, Vec<u8>>,
+    scalars: Scalars,
     buffers: HashMap<u32, BufferBinding>,
     /// The top's frame arguments in device memory (see `rings`).
     rings: Vec<XrtRing>,
@@ -71,7 +71,7 @@ pub(super) fn update_rtps(
     api: &Api,
     graph: Handle,
     rtps: &[AieRtp],
-    values: &HashMap<u32, Vec<u8>>,
+    values: &Scalars,
 ) -> Result<()> {
     for rtp in rtps {
         let value = rtp.scalar_value(values)?;
@@ -176,7 +176,7 @@ impl XrtDevice {
             kernel: Arc::new(kernel),
             run,
             graph: None,
-            scalars: HashMap::new(),
+            scalars: Scalars::new(),
             buffers: HashMap::new(),
             rings: Vec::with_capacity(ring_args.len()),
             readback_scheduled: false,
@@ -322,16 +322,16 @@ enum VaScalar {
     Double(f64),
 }
 
-fn va_scalar(id: u32, host_type: &str, bytes: &[u8]) -> Result<VaScalar> {
-    let low32 = || u32::from_le_bytes(scalar_word(bytes));
-    let low64 = || u64::from_le_bytes(scalar_word(bytes));
+fn va_scalar(id: u32, host_type: &str, width: u32, bytes: [u8; 8]) -> Result<VaScalar> {
+    let word = u64::from_le_bytes(bytes);
+    let low = word as u32;
     Ok(match host_type {
-        "int" | "uint" => VaScalar::U32(low32()),
-        "float" => VaScalar::Double(f64::from(f32::from_bits(low32()))),
-        "double" => VaScalar::Double(f64::from_bits(low64())),
-        _ => match bytes.len() {
-            4 => VaScalar::U32(low32()),
-            n if n <= 8 => VaScalar::U64(low64()),
+        "int" | "uint" => VaScalar::U32(low),
+        "float" => VaScalar::Double(f64::from(f32::from_bits(low))),
+        "double" => VaScalar::Double(f64::from_bits(word)),
+        _ => match width.div_ceil(8) {
+            4 => VaScalar::U32(low),
+            n if n <= 8 => VaScalar::U64(word),
             n => {
                 return Err(FrtError::Xrt(format!(
                     "scalar argument {id} is {n} bytes wide; XRT passes scalars of at \
@@ -479,7 +479,12 @@ fn emconfig_ready(dir: &Path, platform: &str) -> bool {
 
 impl Device for XrtDevice {
     fn set_scalar_arg(&mut self, index: u32, value: &[u8]) -> Result<()> {
-        bind_scalar(&self.args, &mut self.scalars, index, value)
+        let width = scalar_width(&self.args, index)?;
+        // Keep only the low word. va_scalar still checks the full declared
+        // size at launch, in argument order.
+        let bytes = normalized_scalar_bytes(width.min(u64::BITS), Some(value));
+        self.scalars.insert(index, scalar_word(&bytes));
+        Ok(())
     }
 
     fn set_buffer_arg(&mut self, index: u32, host: HostBuffer) -> Result<()> {
@@ -582,13 +587,12 @@ impl Device for XrtDevice {
             match arg.kind {
                 ArgKind::Scalar { width } => {
                     // Missing scalars default to zero, including on the graph.
-                    let raw = self.scalars.entry(arg.id).or_default();
-                    *raw = normalized_scalar_bytes(width, Some(raw));
+                    let bytes = *self.scalars.entry(arg.id).or_default();
                     let index = c_int::try_from(arg.id)
                         .map_err(|e| FrtError::Xrt(format!("argument index {}: {e}", arg.id)))?;
                     // Each value has the type XRT reads for this argument
                     // (see `va_scalar`).
-                    let rc = match va_scalar(arg.id, &arg.host_type, raw)? {
+                    let rc = match va_scalar(arg.id, &arg.host_type, width, bytes)? {
                         // SAFETY: live run handle; XRT reads a 32-bit word.
                         VaScalar::U32(v) => unsafe {
                             (self.api.run_set_arg)(self.run.raw(), index, v)
@@ -738,7 +742,7 @@ mod tests {
             kernel: std::sync::Arc::new(kernel),
             run,
             graph: None,
-            scalars: std::collections::HashMap::new(),
+            scalars: super::Scalars::new(),
             buffers: std::collections::HashMap::new(),
             rings: Vec::new(),
             readback_scheduled: false,
@@ -799,32 +803,22 @@ mod tests {
     /// xclbin gives it; a value passed as anything else is garbage.
     #[test]
     fn scalars_take_the_variadic_type_xrt_reads() {
-        let float = 1.5f32.to_le_bytes();
+        let convert = |ty: &str, bytes: &[u8]| {
+            va_scalar(0, ty, bytes.len() as u32 * 8, super::scalar_word(bytes)).unwrap()
+        };
         assert_eq!(
-            va_scalar(0, "float", &float).unwrap(),
+            convert("float", &1.5f32.to_le_bytes()),
             VaScalar::Double(1.5)
         );
         assert_eq!(
-            va_scalar(0, "int", &(-3i32).to_le_bytes()).unwrap(),
+            convert("int", &(-3i32).to_le_bytes()),
             VaScalar::U32((-3i32).cast_unsigned())
         );
-        assert_eq!(
-            va_scalar(0, "uint", &[7, 0, 0, 0]).unwrap(),
-            VaScalar::U32(7)
-        );
-        assert_eq!(
-            va_scalar(0, "uint64_t", &5u64.to_le_bytes()).unwrap(),
-            VaScalar::U64(5)
-        );
-        assert_eq!(
-            va_scalar(0, "unsigned int", &[9, 0, 0, 0]).unwrap(),
-            VaScalar::U32(9)
-        );
-        assert_eq!(
-            va_scalar(0, "uint16_t", &[1, 2]).unwrap(),
-            VaScalar::U64(0x201)
-        );
-        assert!(va_scalar(4, "ap_uint<128>", &[0; 16])
+        assert_eq!(convert("uint", &[7, 0, 0, 0]), VaScalar::U32(7));
+        assert_eq!(convert("uint64_t", &5u64.to_le_bytes()), VaScalar::U64(5));
+        assert_eq!(convert("unsigned int", &[9, 0, 0, 0]), VaScalar::U32(9));
+        assert_eq!(convert("uint16_t", &[1, 2]), VaScalar::U64(0x201));
+        assert!(va_scalar(4, "ap_uint<128>", 128, [0; 8])
             .unwrap_err()
             .to_string()
             .contains("argument 4 is 16 bytes"));

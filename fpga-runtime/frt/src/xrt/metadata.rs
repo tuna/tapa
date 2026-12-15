@@ -129,13 +129,16 @@ pub struct AieRtp {
     pub pong_address: u32,
 }
 
+/// XRT scalar arguments and graph parameters use at most one little-endian
+/// word per argument ID. Each parameter borrows its own low bytes.
+pub(super) type Scalars = HashMap<u32, [u8; 8]>;
+
 impl AieRtp {
     /// The bytes this parameter programs: the scalar bound to its kernel
     /// argument, zero-padded to `bytes`. A missing binding means the
     /// parameter names an argument that is not a scalar.
-    pub fn scalar_value(&self, values: &HashMap<u32, Vec<u8>>) -> Result<Vec<u8>> {
+    pub fn scalar_value<'a>(&self, values: &'a Scalars) -> Result<&'a [u8]> {
         // TAPA's ADF runtime parameters carry one scalar (see rtp_type).
-        // Bound the size from xclbin metadata before allocating it.
         if !matches!(self.bytes, 1 | 2 | 4 | 8) {
             return Err(FrtError::Xrt(format!(
                 "runtime parameter `{}` has an unsupported scalar size of {} bytes",
@@ -148,7 +151,7 @@ impl AieRtp {
                 self.alias, self.arg
             ))
         })?;
-        Ok(frt_cosim::metadata::scalar_word::<8>(scalar)[..self.bytes].to_vec())
+        Ok(&scalar[..self.bytes])
     }
 }
 
@@ -342,7 +345,7 @@ mod tests {
             }
         );
         let mut rtp = graph.rtps[0].clone();
-        let values = HashMap::from([(rtp.arg, vec![7, 8, 9])]);
+        let values = Scalars::from([(rtp.arg, frt_cosim::metadata::scalar_word(&[7, 8, 9]))]);
         for bytes in [0, 3, usize::MAX] {
             rtp.bytes = bytes;
             rtp.scalar_value(&values).expect_err("invalid scalar size");
