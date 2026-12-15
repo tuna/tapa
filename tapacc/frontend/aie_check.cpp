@@ -269,7 +269,7 @@ void ProgramBuilder::FillAieTask(Function& task,
       if (!port.UsedMover(writes)) continue;
       auto& mover = port.aie_memory->movers[writes];
       mover.readable_name = mover.name;
-      mover.ports = port.MoverPorts(writes, port.element);
+      mover.ports = port.MoverPorts(writes);
       // A mover is self-contained. If the header defines it in multiple
       // TUs, HLS must compile just one copy of the generated top function.
       const auto& owner = task.MoverOwner();

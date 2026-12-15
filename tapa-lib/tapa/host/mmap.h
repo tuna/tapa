@@ -32,6 +32,7 @@ namespace internal {
 
 template <typename Param, typename Arg>
 struct accessor;
+struct memory_crossing;
 
 // A wrapped byte count would describe a different allocation to the device.
 template <typename T>
@@ -225,6 +226,24 @@ class async_mmap : public mmap<T> {
   // when the data of every request is in.
   void bridge_reads(ostream<burst>& requests, istream<T>& data,
                     const std::function<bool()>& returned) {
+    relay_reads(requests, data, returned);
+  }
+
+  // Each write request shares a channel with its data. Drain acknowledgements
+  // when the body reads them (responses is null otherwise). Return once the
+  // end request is out.
+  void bridge_writes(ostream<internal::write_beat<T>>& requests,
+                     istream<uint32_t>* responses,
+                     const std::function<bool()>& returned) {
+    relay_writes(requests, responses, returned);
+  }
+
+ private:
+  friend struct internal::memory_crossing;
+
+  template <typename Beat>
+  void relay_reads(ostream<burst>& requests, istream<Beat>& data,
+                   const std::function<bool()>& returned) {
     istream<burst> addresses(read_addr);
     ostream<T> results(read_data);
     int64_t requested = 0;
@@ -240,20 +259,20 @@ class async_mmap : public mmap<T> {
         ended = true;
       }
       if (!data.empty() && !results.full()) {
-        results.write(data.read());
+        if constexpr (std::is_same_v<T, Beat>) {
+          results.write(data.read());
+        } else {
+          results.write(::tapa::bit_cast<T>(data.read()));
+        }
         ++delivered;
       }
       if (ended && delivered == requested) return;
     }
   }
 
-  // The same for writes: each request goes out on `requests` in whole beats,
-  // its data behind it, and acknowledgements come back on
-  // `responses` when the body reads them (null otherwise). Returns once the
-  // end request is out.
-  void bridge_writes(ostream<internal::write_beat<T>>& requests,
-                     istream<uint32_t>* responses,
-                     const std::function<bool()>& returned) {
+  template <typename Beat>
+  void relay_writes(ostream<Beat>& requests, istream<uint32_t>* responses,
+                    const std::function<bool()>& returned) {
     istream<burst> addresses(write_addr);
     istream<T> data(write_data);
     ostream<resp_t> acks(write_resp);
@@ -263,9 +282,8 @@ class async_mmap : public mmap<T> {
       }
     };
     const auto send = [&](const auto& value) {
-      using beat = internal::write_beat<T>;
       using item = std::remove_reference_t<decltype(value)>;
-      using parts = typename internal::bulk_layout<beat, item>::elements;
+      using parts = typename internal::bulk_layout<Beat, item>::elements;
       for (const auto& part : ::tapa::bit_cast<parts>(value)) {
         while (!requests.try_write(part)) drain();
       }

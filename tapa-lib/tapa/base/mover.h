@@ -18,9 +18,9 @@ namespace internal {
 // Forwards each read request to `mem` and its data back, in request order,
 // until the end request, then returns once the data already requested has
 // gone out.
-template <typename T>
+template <typename T, typename Beat = T>
 void serve_reads(tapa::async_mmap<T>& mem, tapa::istream<burst>& requests,
-                 tapa::ostream<T>& data) {
+                 tapa::ostream<Beat>& data) {
   // Two counters, not one difference, so neither update waits on the other.
   int64_t requested = 0;  // elements requested
   int64_t sent = 0;       // elements sent back
@@ -40,7 +40,7 @@ void serve_reads(tapa::async_mmap<T>& mem, tapa::istream<burst>& requests,
     }
     T value;
     if (!data.full() && mem.read_data.try_read(value)) {
-      data.write(value);
+      data.write(::tapa::bit_cast<Beat>(value));
       ++sent;
     }
   }
@@ -58,13 +58,11 @@ struct no_responses {
 // written is acknowledged. The narrower of a header and an element takes a
 // single beat. Assemble the wider one across iterations to keep draining
 // responses even when the request stream stalls in the middle of a value.
-template <typename T, typename Responses>
-void forward_writes(tapa::async_mmap<T>& mem,
-                    tapa::istream<write_beat<T>>& requests,
+template <typename T, typename Responses, typename Beat = write_beat<T>>
+void forward_writes(tapa::async_mmap<T>& mem, tapa::istream<Beat>& requests,
                     Responses& responses) {
-  using beat = write_beat<T>;
-  typename bulk_layout<beat, burst>::elements header;
-  typename bulk_layout<beat, T>::elements data;
+  typename bulk_layout<Beat, burst>::elements header;
+  typename bulk_layout<Beat, T>::elements data;
   unsigned part = 0;      // beats of the current header or element
   int64_t left = 0;       // elements of data still to come for it
   int64_t requested = 0;  // elements requested
@@ -75,7 +73,7 @@ void forward_writes(tapa::async_mmap<T>& mem,
     TAPA_PRAGMA(HLS pipeline II = 1)
     // Keep the 64-bit comparison off the FIFO enables.
     done = ending && acked == requested;
-    beat value;
+    Beat value;
     if (!ending && !mem.write_addr.full() && !mem.write_data.full() &&
         requests.try_read(value)) {
       if (left > 0) {
@@ -114,16 +112,14 @@ void forward_writes(tapa::async_mmap<T>& mem,
   }
 }
 
-template <typename T>
-void serve_writes(tapa::async_mmap<T>& mem,
-                  tapa::istream<write_beat<T>>& requests,
+template <typename T, typename Beat = write_beat<T>>
+void serve_writes(tapa::async_mmap<T>& mem, tapa::istream<Beat>& requests,
                   tapa::ostream<uint32_t>& responses) {
   forward_writes(mem, requests, responses);
 }
 
-template <typename T>
-void serve_writes(tapa::async_mmap<T>& mem,
-                  tapa::istream<write_beat<T>>& requests) {
+template <typename T, typename Beat = write_beat<T>>
+void serve_writes(tapa::async_mmap<T>& mem, tapa::istream<Beat>& requests) {
   no_responses responses;
   forward_writes(mem, requests, responses);
 }

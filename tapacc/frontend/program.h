@@ -52,7 +52,7 @@ struct Port {
   const Prototype* prototype = nullptr;
   AieMemory* aie_memory = nullptr;
   const TaskModel* UsedMover(bool writes) const;
-  std::vector<Port> MoverPorts(bool writes, const std::string& payload) const;
+  std::vector<Port> MoverPorts(bool writes) const;
 
   bool IsArray() const { return IsMmapArray(kind) || IsStreamArrayPort(kind); }
   bool HasBaseAddress() const { return ring || IsMmapInterface(kind); }
@@ -204,20 +204,17 @@ inline const TaskModel* Port::UsedMover(bool writes) const {
   return &aie_memory->movers[writes];
 }
 
-// The graph and generated C++ share the same channels. Only the spelling
-// of the payload can change when a mover leaves its kernel's namespace.
-inline std::vector<Port> Port::MoverPorts(bool writes,
-                                          const std::string& payload) const {
+inline std::vector<Port> Port::MoverPorts(bool writes) const {
   // A write request shares a channel with its data. Each header and
   // each element occupies a whole number of transfers.
   constexpr uint64_t kBurstBits = 128;
   const bool burst = !writes || width > kBurstBits;
   std::vector<Port> ports{
-      {"mem", TapaKind::kAsyncMmap, payload, width},
-      {"requests", TapaKind::kIStream, burst ? "tapa::burst" : payload,
+      {"mem", TapaKind::kAsyncMmap, element, width},
+      {"requests", TapaKind::kIStream, burst ? "tapa::burst" : element,
        burst ? kBurstBits : width}};
   if (!writes) {
-    ports.push_back({"data", TapaKind::kOStream, payload, width});
+    ports.push_back({"data", TapaKind::kOStream, element, width});
   } else if (aie_memory->channels.responses) {
     ports.push_back({"responses", TapaKind::kOStream, "uint32_t", 32});
   }

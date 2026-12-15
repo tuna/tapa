@@ -1,5 +1,6 @@
 #pragma once
 
+#include <array>
 #include <cstdint>
 #include <type_traits>
 
@@ -21,6 +22,11 @@ struct burst {
 };
 
 namespace internal {
+
+// A mover carries memory in whole words. Payload lanes keep their
+// storage stride, and a write header may use every bit of a beat.
+template <typename T>
+using memory_beat = std::array<uint32_t, sizeof(T) / sizeof(uint32_t)>;
 
 // The PL write mover receives a burst header and its data over one FIFO.
 // Use the smaller of the two widths so neither needs padding.

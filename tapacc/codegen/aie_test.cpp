@@ -315,8 +315,12 @@ TEST(AieTest, SharedTemplateAndMoversKeepTheirPayloadAcrossNamespaces) {
   const auto& code = run.files.at("top.cpp");
   // One memory on the wrapper, plus a memory and a payload on each mover.
   EXPECT_EQ(CountOccurrences(code, "::device::Word>"), 5u);
-  EXPECT_THAT(code, HasSubstr("ostream<::device::Word>& data"));
-  EXPECT_THAT(code, HasSubstr("istream<::device::Word>& requests"));
+  EXPECT_THAT(
+      code,
+      HasSubstr("ostream<tapa::internal::memory_beat<::device::Word>>& data"));
+  EXPECT_THAT(code,
+              HasSubstr("istream<tapa::internal::write_beat<tapa::internal::"
+                        "memory_beat<::device::Word>>>& requests"));
 }
 
 // An AI Engine top keeps its graph's definition, and also gets the HLS stub

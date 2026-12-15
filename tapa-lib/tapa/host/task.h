@@ -133,8 +133,6 @@ void schedule_frt_instance(InstancePtr instance) {
   });
 }
 
-struct memory_crossing;
-
 // One invoke of a hybrid run's top body, recorded instead of run.
 struct recorded_invoke {
   bool detach;
@@ -180,8 +178,9 @@ struct memory_crossing {
   void connect(const async_mmap<T>& mem) const {
     const auto& name = Write ? port.write_requests : port.read_requests;
     if (name.empty()) return;
-    using Request = std::conditional_t<Write, write_beat<T>, burst>;
-    using Reply = std::conditional_t<Write, uint32_t, T>;
+    using Request =
+        std::conditional_t<Write, write_beat<memory_beat<T>>, burst>;
+    using Reply = std::conditional_t<Write, uint32_t, memory_beat<T>>;
     auto requests = channel<Request>(name);
     auto replies =
         Write && port.write_responses.empty()
@@ -201,9 +200,9 @@ struct memory_crossing {
       add(false,
           [task = mem, requests, replies, returned = returned]() mutable {
             if constexpr (Write) {
-              task.bridge_writes(*requests, replies.get(), returned);
+              task.relay_writes(*requests, replies.get(), returned);
             } else {
-              task.bridge_reads(*requests, *replies, returned);
+              task.relay_reads(*requests, *replies, returned);
             }
           });
     }

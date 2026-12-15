@@ -186,14 +186,20 @@ std::string Backend::GenerateWrapper(const TaskDecl& binding) const {
 std::string GenerateMover(const TaskModel& mover, bool writes,
                           const PortDecl& site) {
   const auto payload = ElementTypeAtSite(site);
-  std::vector<Port> projected;
-  if (payload != site.formal.element)
-    projected = site.formal.MoverPorts(writes, payload);
   CodeSink sink(/*indent=*/true);
   std::vector<std::string> params;
-  for (const auto& port : projected.empty() ? mover.ports : projected) {
+  for (const auto& port : mover.ports) {
+    auto type = port.element;
+    if (IsAsyncMmap(port.kind)) {
+      type = payload;
+    } else if (IsInputStream(port.kind) == writes) {
+      // The data-carrying stream transports whole memory words. A short
+      // write beat must even preserve header bits in the payload's padding.
+      type = "tapa::internal::memory_beat<" + payload + ">";
+      if (writes) type = "tapa::internal::write_beat<" + type + ">";
+    }
     params.push_back(std::string("tapa::") + TapaTypeName(port.kind) + "<" +
-                     port.element + ">& " + port.name);
+                     type + ">& " + port.name);
     EmitStreamFifos(port, sink);
   }
   return Wrapper(
