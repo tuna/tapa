@@ -1,6 +1,7 @@
 //! Enriched topology, attached RTL and memory connection plans.
 
 use std::collections::{BTreeMap, HashMap};
+use std::sync::Arc;
 
 use tapa_ir::task::PortDeclarations;
 use tapa_rtl::port::Port;
@@ -11,7 +12,7 @@ pub mod rtl_state;
 
 /// Candidate floorplans share source headers. Only the active parent
 /// needs an editable copy.
-pub type ModuleTable = BTreeMap<String, std::sync::Arc<VerilogModule>>;
+pub type ModuleTable = BTreeMap<String, Arc<VerilogModule>>;
 
 /// Scalar and address inputs of an upper task in C++ signature order.
 /// The AXI-Lite slave has the same inputs followed by ring counters.
@@ -40,7 +41,7 @@ pub fn control_inputs(
 pub struct Interfaces<'a> {
     pub state: &'a rtl_state::TopologyWithRtl,
     pub floorplan: Option<&'a tapa_ir::FloorplanResult>,
-    pub declarations: PortDeclarations<'a>,
+    pub declarations: Arc<PortDeclarations<'a>>,
     modules: BTreeMap<&'a str, ModulePorts<'a>>,
 }
 
@@ -57,7 +58,7 @@ impl rtl_state::TopologyWithRtl {
         let mut interfaces = Interfaces {
             state: self,
             floorplan: candidate.or(self.floorplan.as_ref()),
-            declarations: PortDeclarations::of_tasks(&self.design.tasks),
+            declarations: Arc::new(PortDeclarations::of_tasks(&self.design.tasks)),
             modules: BTreeMap::new(),
         };
         for (name, rtl) in &self.module_map {
@@ -74,9 +75,8 @@ impl<'a> Interfaces<'a> {
         rtl: &'a VerilogModule,
         inputs: Option<&'a [(String, u32)]>,
     ) {
-        let task = self.state.design.tasks.get(name);
-        self.modules
-            .insert(name, ModulePorts::new(rtl, task, inputs));
+        let header = ModulePorts::new(rtl, Some((name, self)), inputs);
+        self.modules.insert(name, header);
     }
 
     pub fn get(&self, name: &str) -> Option<&ModulePorts<'a>> {
@@ -92,15 +92,17 @@ pub struct ModulePorts<'a> {
     pub controls: tapa_ir::port::ControlNames<'a>,
     pub async_fifos: crate::passes::async_mmap::FifoMembers<'a>,
     pub task: Option<&'a tapa_ir::Task>,
+    declarations: Option<(&'a str, Arc<PortDeclarations<'a>>)>,
     by_name: HashMap<&'a str, &'a Port>,
 }
 
 impl<'a> ModulePorts<'a> {
     pub fn new(
         module: &'a VerilogModule,
-        task: Option<&'a tapa_ir::Task>,
+        source: Option<(&'a str, &Interfaces<'a>)>,
         controls: Option<&'a [(String, u32)]>,
     ) -> Self {
+        let task = source.and_then(|(name, interfaces)| interfaces.state.design.tasks.get(name));
         // The first declaration wins, as in VerilogModule::find_port.
         let by_name = module
             .ports
@@ -123,6 +125,7 @@ impl<'a> ModulePorts<'a> {
                 .unwrap_or_default(),
             async_fifos: HashMap::new(),
             task,
+            declarations: source.map(|(name, interfaces)| (name, interfaces.declarations.clone())),
             by_name,
         };
         header.async_fifos = crate::passes::async_mmap::fifo_members(&header);
@@ -158,11 +161,16 @@ impl<'a> ModulePorts<'a> {
         self.pin(name).filter(|_| !self.pins.is_scalar(name))
     }
 
+    fn declaration(&self, port: &str) -> Option<&'a tapa_ir::Port> {
+        let (task, declarations) = self.declarations.as_ref()?;
+        declarations.port(task, port)
+    }
+
     /// Native HLS and custom shells both collapse a one-channel array.
     /// A separate `q_0` can own the indexed spelling of `q[0]`.
     pub fn singleton(&self, name: &str) -> Option<&'a str> {
         let base = name.strip_suffix("[0]")?;
-        let port = self.task?.port(name)?;
+        let port = self.declaration(name)?;
         (port.name == base && port.kernel_arg_count(tapa_ir::Target::XilinxHls) == 1)
             .then_some(port.name.as_str())
     }
@@ -186,13 +194,13 @@ impl<'a> ModulePorts<'a> {
     /// ordinary stream such as `mem_write_data_aux`. Only reserve the pin
     /// selected for the declared stream, even if its name ends in `_s`.
     pub fn is_stream_pin(&self, pin: &str, suffix: &str, writes: bool) -> bool {
-        let Some((task, stem)) = self.task.zip(pin.strip_suffix(suffix)) else {
+        let Some(stem) = pin.strip_suffix(suffix) else {
             return false;
         };
         tapa_protocol::fifo_is_peek(self.pins.logical_fifo(stem), writes, |base, index| {
             let indexed = index.map(|i| format!("{base}[{i}]"));
             let name = indexed.as_deref().unwrap_or(base);
-            task.port(name)
+            self.declaration(name)
                 .is_some_and(|p| p.cat.is_stream() && p.cat.is_output_stream() == writes)
                 && [false, true].into_iter().any(|peek| {
                     self.stream(name, suffix, peek)
