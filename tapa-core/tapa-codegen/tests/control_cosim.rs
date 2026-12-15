@@ -445,7 +445,12 @@ fn distributed_control_survives_reset_and_consecutive_launches() {
     run_cosim(
         "control_harness",
         &[],
-        &["relay_station.v", "tapa_hs_pipeline.v", "tapa_control.v"],
+        &[
+            "relay_station.v",
+            "fifo_bram.v",
+            "tapa_hs_pipeline.v",
+            "tapa_control.v",
+        ],
         &[("harness.v", HARNESS)],
         TESTBENCH,
     );

@@ -221,6 +221,10 @@ route stages are individual `Slot` coordinates. The state file encodes them
 as tags. An instance placed at `SLOT_X1Y0` shares a region with one placed at
 `SLOT_X1Y0_TO_SLOT_X1Y0`. Both serialize as the full rectangle.
 
+Ordinary FIFOs and pipeline tails share `fifo_bram` for block RAM and
+UltraRAM. A tail lowers ready early to cover the return path. It still
+stores writes already in flight until the RAM reaches physical capacity.
+
 The CLI writes the state file and its small JSON side artifacts atomically
 through `tapa-core/tapa-cli/src/state/json.rs`. Vendor tools still write their
 own reports and projects directly.

@@ -6,7 +6,9 @@ module fifo_bram #(
   parameter MEM_STYLE  = "auto",
   parameter DATA_WIDTH = 32,
   parameter ADDR_WIDTH = 5,
-  parameter DEPTH      = 32
+  parameter DEPTH      = 32,
+  parameter EARLY_BACKPRESSURE = 0,
+  parameter GRACE_PERIOD = 0
 ) (
   input wire clk,
   input wire reset,
@@ -43,7 +45,9 @@ reg                   dout_valid;
 
 localparam DepthM1 = DEPTH[ADDR_WIDTH-1:0] - 1'd1;
 
-assign if_full_n  = full_n;
+// A relay must still accept the writes already in flight when it reports
+// almost full. Only the upstream ready signal uses the earlier threshold.
+assign if_full_n  = EARLY_BACKPRESSURE ? ~(used >= DEPTH - 1 - GRACE_PERIOD) : full_n;
 assign if_empty_n = dout_valid;
 assign if_dout    = dout_buf;
 assign push       = full_n & if_write_ce & if_write;
@@ -53,50 +57,31 @@ assign wnext      = !push              ? waddr              :
 assign rnext      = !pop               ? raddr              :
                     (raddr == DepthM1) ? {ADDR_WIDTH{1'b0}} : raddr + 1'd1;
 
-// waddr
 always @(posedge clk) begin
-  if (reset)
+  if (reset) begin
     waddr <= {ADDR_WIDTH{1'b0}};
-  else
-    waddr <= wnext;
-end
-
-// raddr
-always @(posedge clk) begin
-  if (reset)
     raddr <= {ADDR_WIDTH{1'b0}};
-  else
+  end else begin
+    waddr <= wnext;
     raddr <= rnext;
+  end
 end
 
-// used
+// Simultaneous push and pop leave the RAM occupancy unchanged.
 always @(posedge clk) begin
-  if (reset)
+  if (reset) begin
     used <= {ADDR_WIDTH{1'b0}};
-  else if (push && !pop)
-    used <= used + 1'b1;
-  else if (!push && pop)
-    used <= used - 1'b1;
-end
-
-// full_n
-always @(posedge clk) begin
-  if (reset)
     full_n <= 1'b1;
-  else if (push && !pop)
-    full_n <= (used != DepthM1);
-  else if (!push && pop)
-    full_n <= 1'b1;
-end
-
-// empty_n
-always @(posedge clk) begin
-  if (reset)
     empty_n <= 1'b0;
-  else if (push && !pop)
+  end else if (push && !pop) begin
+    used <= used + 1'b1;
+    full_n <= (used != DepthM1);
     empty_n <= 1'b1;
-  else if (!push && pop)
+  end else if (!push && pop) begin
+    used <= used - 1'b1;
+    full_n <= 1'b1;
     empty_n <= (used != {{(ADDR_WIDTH-1){1'b0}},1'b1});
+  end
 end
 
 // mem
@@ -128,22 +113,17 @@ always @(posedge clk) begin
     show_ahead <= 1'b0;
 end
 
-// dout_buf
+// The output register can be refilled on the edge that consumes it.
 always @(posedge clk) begin
-  if (reset)
+  if (reset) begin
     dout_buf <= {DATA_WIDTH{1'b0}};
-  else if (pop)
-    dout_buf <= show_ahead? q_tmp : q_buf;
-end
-
-// dout_valid
-always @(posedge clk) begin
-  if (reset)
     dout_valid <= 1'b0;
-  else if (pop)
+  end else if (pop) begin
+    dout_buf <= show_ahead ? q_tmp : q_buf;
     dout_valid <= 1'b1;
-  else if (if_read_ce & if_read)
+  end else if (if_read_ce & if_read) begin
     dout_valid <= 1'b0;
+  end
 end
 
 endmodule  // fifo_bram

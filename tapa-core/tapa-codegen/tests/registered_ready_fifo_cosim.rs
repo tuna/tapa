@@ -131,7 +131,7 @@ fn registered_ready_fifo_is_lossless_under_backpressure() {
             ("DEPTH", 13),
             ("GRACE_PERIOD", 1),
         ],
-        &["relay_station.v"],
+        &["relay_station.v", "fifo_bram.v"],
         SCENARIO,
     );
 }

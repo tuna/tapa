@@ -18,8 +18,8 @@ const SCENARIO: &str = r#"
     dut.eval();
 
     // Fill without reads until registered backpressure reaches the producer,
-    // hold that full state, then drain. This directly exercises the Tail's
-    // retimed SRL address across both pointer directions.
+    // hold that full state, then drain. The Tail must accept in-flight
+    // writes after it lowers ready, for both SRL and RAM storage.
     const int FILL_LIMIT = 512;
     int filled = 0;
     while (filled < FILL_LIMIT && dut.if_full_n) {
@@ -113,13 +113,13 @@ fn srl_tail_address_is_retimed_and_fanout_limited() {
 
 #[test]
 fn relay_station_is_functionally_a_fifo() {
-    // A shallow and a deep pipeline: the grace-depth math scales with
-    // LEVEL, so both must relay the stream losslessly under backpressure.
-    for level in [2u32, 8u32] {
+    // The last case crosses the block RAM threshold with a non-power-of-two
+    // depth. Its physical capacity exceeds the advertised ready threshold.
+    for (level, depth) in [(2, 2), (8, 2), (8, 111)] {
         run_fifo_cosim(
             "relay_station",
-            &[("LEVEL", level)],
-            &["relay_station.v"],
+            &[("LEVEL", level), ("DEPTH", depth)],
+            &["relay_station.v", "fifo_bram.v"],
             SCENARIO,
         );
     }

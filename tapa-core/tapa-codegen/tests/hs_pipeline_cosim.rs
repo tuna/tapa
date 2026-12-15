@@ -127,7 +127,7 @@ fn head_body_tail_pipeline_is_lossless_with_and_without_body_cells() {
         run_fifo_cosim(
             "tapa_hs_pipeline",
             &[("BODY_LEVEL", body_level)],
-            &["relay_station.v", "tapa_hs_pipeline.v"],
+            &["relay_station.v", "fifo_bram.v", "tapa_hs_pipeline.v"],
             SCENARIO,
         );
     }
