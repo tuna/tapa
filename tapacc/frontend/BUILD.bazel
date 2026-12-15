@@ -80,18 +80,9 @@ cc_library(
     ],
 )
 
-cc_library(
+alias(
     name = "aie_check",
-    srcs = ["aie_check.cpp"],
-    hdrs = ["aie_check.h"],
-    copts = TAPACC_COPTS,
-    includes = [".."],
-    deps = [
-        ":classify",
-        ":diag",
-        ":program",
-        CLANG_TOOLING,
-    ],
+    actual = ":program_builder",
 )
 
 # Shared TAPA stand-in declarations and probe-snippet parsing for frontend
@@ -189,19 +180,20 @@ cc_library(
 cc_library(
     name = "program_builder",
     srcs = [
+        "aie_check.cpp",
         "invoke_parser.cpp",
         "names.cpp",
         "names.h",
         "program_builder.cpp",
     ],
     hdrs = [
+        "aie_check.h",
         "invoke_parser.h",
         "program_builder.h",
     ],
     copts = TAPACC_COPTS,
     includes = [".."],
     deps = [
-        ":aie_check",
         ":build_program",
         ":classify",
         ":diag",

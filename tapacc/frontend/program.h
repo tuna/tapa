@@ -2,6 +2,7 @@
 #define TAPA_FRONTEND_PROGRAM_H_
 
 #include <algorithm>
+#include <array>
 #include <cstdint>
 #include <map>
 #include <memory>
@@ -29,6 +30,7 @@ enum class FlowTarget { kXilinxHls, kXilinxVitis, kXilinxSlash };
 using SynthTarget = clang::TapaTargetAttr::TargetType;
 
 struct TaskModel;
+struct AieMemory;
 
 // One port per C++ parameter, indexed by position even across declarations
 // with different names. Preserve each mmaps as a unit until emitting its
@@ -43,9 +45,8 @@ struct Port {
   std::optional<uint32_t> frame = std::nullopt;      // Attribute or frame port.
   std::optional<uint32_t> ring =
       std::nullopt;  // Vitis top, including defaults.
-  // PL tasks serving the directions used by an AI Engine async_mmap.
-  const TaskModel* aie_reads = nullptr;
-  const TaskModel* aie_writes = nullptr;
+  AieMemory* aie_memory = nullptr;
+  const TaskModel* UsedMover(bool writes) const;
 
   bool IsArray() const { return IsMmapArray(kind) || IsStreamArrayPort(kind); }
   bool HasBaseAddress() const { return ring || IsMmapInterface(kind); }
@@ -172,6 +173,19 @@ struct TaskModel : TaskSignature {
   uint32_t aie_stack_bytes = 0;
   std::unique_ptr<TaskBody> body;
 };
+
+// Reserve read and write names together. An AI Engine kernel's body
+// determines which PL tasks and response ports enter the graph.
+struct AieMemory {
+  std::array<TaskModel, 2> movers;
+  std::array<bool, 2> used{};
+  bool responses = false;
+};
+
+inline const TaskModel* Port::UsedMover(bool writes) const {
+  if (!aie_memory || !width || !aie_memory->used[writes]) return nullptr;
+  return &aie_memory->movers[writes];
+}
 
 // A PL task tapacc adds to serve one direction of an AI Engine task's
 // async_mmap port: a variant calling `tapa::internal::serve_reads` or

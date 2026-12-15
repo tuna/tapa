@@ -19,6 +19,7 @@
 
 #include "classify.h"
 #include "diag.h"
+#include "program_builder.h"
 
 namespace tapa::cc {
 
@@ -109,7 +110,6 @@ class KernelVisitor : public CallVisitor<KernelVisitor> {
       : def_(def), task_(task), ctx_(def->getASTContext()) {}
 
   uint64_t bytes = 0;
-  std::map<unsigned, MemoryUse> memories;
 
   void Follow(const clang::FunctionDecl* callee, Args = {}) {
     if (callee && visited_.insert(callee->getCanonicalDecl()).second)
@@ -157,7 +157,7 @@ class KernelVisitor : public CallVisitor<KernelVisitor> {
       const auto* id = member->getMemberDecl()->getIdentifier();
       for (const auto& [name, direction, writes] : kAsyncChannels) {
         if (!id || id->getName() != name) continue;
-        (writes ? use->writes : use->reads) = true;
+        use->used[writes] = true;
         if (writes && IsInputStream(direction)) use->responses = true;
         return true;
       }
@@ -166,17 +166,20 @@ class KernelVisitor : public CallVisitor<KernelVisitor> {
   }
 
   bool VisitDeclRefExpr(clang::DeclRefExpr* ref) {
-    if (auto* use = Memory(ref)) *use = {true, true, true};
+    if (auto* use = Memory(ref)) {
+      // A reference to the whole interface may use every channel in a helper.
+      use->used = {true, true};
+      use->responses = true;
+    }
     return true;
   }
 
  private:
-  MemoryUse* Memory(const clang::DeclRefExpr* ref) {
+  AieMemory* Memory(const clang::DeclRefExpr* ref) const {
     if (!ref) return nullptr;
     const auto* param = llvm::dyn_cast<clang::ParmVarDecl>(ref->getDecl());
     if (!param || param->getDeclContext() != def_) return nullptr;
-    const auto i = param->getFunctionScopeIndex();
-    return IsAsyncMmap(task_.ports.at(i).kind) ? &memories[i] : nullptr;
+    return task_.Parameter(param).aie_memory;
   }
 
   const clang::FunctionDecl* def_;
@@ -185,10 +188,26 @@ class KernelVisitor : public CallVisitor<KernelVisitor> {
   std::set<const clang::Decl*> visited_;
 };
 
-}  // namespace
+// The ports of a mover (tapa/base/mover.h) serving one direction of the AI
+// Engine task's async_mmap port `memory`: a write request and its data share
+// the request channel.
+std::vector<Port> MoverPorts(const Port& memory, bool writes, bool responses) {
+  // Both the write header and a data element occupy whole transfers.
+  constexpr uint64_t kBurstBits = 128;
+  const bool burst = !writes || memory.width > kBurstBits;
+  std::vector<Port> ports{
+      {"mem", TapaKind::kAsyncMmap, memory.element, memory.width},
+      {"requests", TapaKind::kIStream, burst ? "tapa::burst" : memory.element,
+       burst ? kBurstBits : memory.width}};
+  if (!writes) {
+    ports.push_back({"data", TapaKind::kOStream, memory.element, memory.width});
+  } else if (responses) {
+    ports.push_back({"responses", TapaKind::kOStream, "uint32_t", 32});
+  }
+  return ports;
+}
 
-std::map<unsigned, MemoryUse> AnalyzeAieTask(const clang::FunctionDecl* def,
-                                             TaskModel& task) {
+void CheckAiePorts(const clang::FunctionDecl* def, const TaskModel& task) {
   const auto& ctx = def->getASTContext();
   for (const clang::ParmVarDecl* param : def->parameters()) {
     const auto& port = task.Parameter(param);
@@ -234,13 +253,29 @@ std::map<unsigned, MemoryUse> AnalyzeAieTask(const clang::FunctionDecl* def,
           << param->getNameAsString() << task.name << port.width;
     }
   }
-  if (task.level != TaskLevel::kLower) return {};
+}
+
+}  // namespace
+
+void ProgramBuilder::FillAieTask(Function& task, const clang::FunctionDecl* def,
+                                 Program& view) {
+  CheckAiePorts(def, task);
+  if (!task.IsAieKernel()) return;
   KernelVisitor kernel(def, task);
   kernel.Follow(def);
   kernel.TraverseBodies();
   task.aie_stack_bytes =
       static_cast<uint32_t>(std::min<uint64_t>(kernel.bytes, UINT32_MAX));
-  return std::move(kernel.memories);
+  for (const auto& port : task.ports) {
+    for (const bool writes : {false, true}) {
+      if (!port.UsedMover(writes)) continue;
+      auto& mover = port.aie_memory->movers[writes];
+      mover.readable_name = mover.name;
+      mover.ports = MoverPorts(port, writes, port.aie_memory->responses);
+      by_name_.emplace(mover.name, Entry{mover});
+      view.movers.push_back({mover, writes, def});
+    }
+  }
 }
 
 void StreamCloses::Collect(

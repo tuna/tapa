@@ -1,7 +1,6 @@
 #ifndef TAPA_FRONTEND_PROGRAM_BUILDER_H_
 #define TAPA_FRONTEND_PROGRAM_BUILDER_H_
 
-#include <array>
 #include <cstdint>
 #include <deque>
 #include <functional>
@@ -265,9 +264,8 @@ class ProgramBuilder {
   // Discovery and declaration order are views of the same stable nodes.
   // Only generated movers have no declaration.
   std::vector<std::reference_wrapper<Function>> tasks_;
-  // Reserve both directions on each memory port. Only directions used by
-  // the owner join the graph. A null entry TU builds the whole tree.
-  std::map<const Port*, std::array<TaskModel, 2>> movers_;
+  std::deque<AieMemory> memories_;
+  // A null entry TU builds the whole tree.
   struct Entry {
     const TaskModel& model;
     const TranslationUnit* tu = nullptr;

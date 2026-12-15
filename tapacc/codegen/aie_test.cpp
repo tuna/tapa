@@ -220,9 +220,9 @@ TEST(AieTest, AnAsyncMmapGetsAMoverPerDirectionItsBodyUses) {
   // translation unit and its temporary rewriter view have gone away.
   const auto* scale = run.builder.FindTask("Scale");
   ASSERT_NE(scale, nullptr);
-  EXPECT_EQ(scale->ports.at(0).aie_reads,
+  EXPECT_EQ(scale->ports.at(0).UsedMover(/*writes=*/false),
             run.builder.FindTask("tapa_mover_Scale_src_reads"));
-  EXPECT_EQ(scale->ports.at(1).aie_writes,
+  EXPECT_EQ(scale->ports.at(1).UsedMover(/*writes=*/true),
             run.builder.FindTask("tapa_mover_Scale_dst_writes"));
   const nlohmann::json& writes = tasks["tapa_mover_Scale_dst_writes"];
   EXPECT_EQ(writes["synth"], tasks["Top"]["synth"]);

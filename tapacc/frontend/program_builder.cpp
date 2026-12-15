@@ -90,25 +90,6 @@ std::string MoverName(const std::string& task, const std::string& port,
   return name;
 }
 
-// The ports of a mover (tapa/base/mover.h) serving one direction of the AI
-// Engine task's async_mmap port `memory`: a write request and its data share
-// the request channel.
-std::vector<Port> MoverPorts(const Port& memory, bool writes, bool responses) {
-  // Both the write header and a data element occupy whole transfers.
-  constexpr uint64_t kBurstBits = 128;
-  const bool burst = !writes || memory.width > kBurstBits;
-  std::vector<Port> ports{
-      {"mem", TapaKind::kAsyncMmap, memory.element, memory.width},
-      {"requests", TapaKind::kIStream, burst ? "tapa::burst" : memory.element,
-       burst ? kBurstBits : memory.width}};
-  if (!writes) {
-    ports.push_back({"data", TapaKind::kOStream, memory.element, memory.width});
-  } else if (responses) {
-    ports.push_back({"responses", TapaKind::kOStream, "uint32_t", 32});
-  }
-  return ports;
-}
-
 std::set<clang::FileID> FileIds(const MirroredFiles& files) {
   std::set<clang::FileID> ids;
   for (const auto& entry : files)
@@ -754,11 +735,11 @@ bool ProgramBuilder::MergeAndDiscover() {
     // Which directions the body actually uses is known in pass 2. Reserve
     // both now so that the input file order cannot decide a collision.
     if (!task.IsAieKernel()) continue;
-    for (const auto& param : task.ports) {
+    for (auto& param : task.ports) {
       if (!IsAsyncMmap(param.kind)) continue;
-      auto& movers = movers_[&param];
+      param.aie_memory = &memories_.emplace_back();
       for (bool writes : {false, true})
-        movers[writes].name =
+        param.aie_memory->movers[writes].name =
             generated(MoverName(task.name, param.name, writes));
     }
   }
@@ -907,23 +888,6 @@ bool ProgramBuilder::FillOwnedTasks(const TranslationUnit& tu, Program& view,
   return true;
 }
 
-void ProgramBuilder::FillAieTask(Function& task, const clang::FunctionDecl* def,
-                                 Program& view) {
-  for (const auto& [i, use] : AnalyzeAieTask(def, task)) {
-    auto& port = task.ports.at(i);
-    if (!port.width) continue;
-    for (const bool writes : {false, true}) {
-      if (!(writes ? use.writes : use.reads)) continue;
-      auto& mover = movers_.at(&port)[writes];
-      mover.readable_name = mover.name;
-      mover.ports = MoverPorts(port, writes, use.responses);
-      by_name_.emplace(mover.name, Entry{mover});
-      (writes ? port.aie_writes : port.aie_reads) = &mover;
-      view.movers.push_back({mover, writes, def});
-    }
-  }
-}
-
 void ProgramBuilder::RewriteTreeTu(clang::ASTContext& ctx,
                                    const std::vector<IncludeDirective>& log,
                                    const TokenRecording* recording) {
@@ -1031,8 +995,9 @@ static void AppendPort(json& ports, const Port& port, const std::string& name) {
   if (port.chan_size) j["chan_size"] = *port.chan_size;
   if (port.frame) j["frame"] = *port.frame;
   if (port.ring) j["ring"] = *port.ring;
-  if (port.aie_reads) j["aie_movers"]["reads"] = port.aie_reads->name;
-  if (port.aie_writes) j["aie_movers"]["writes"] = port.aie_writes->name;
+  for (bool writes : {false, true})
+    if (auto* mover = port.UsedMover(writes))
+      j["aie_movers"][writes ? "writes" : "reads"] = mover->name;
 }
 
 static void to_json(json& j, const ConstantArg& arg) {
