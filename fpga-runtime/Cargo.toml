@@ -139,6 +139,7 @@ askama = { version = "0.16", features = ["serde_json"] }
 frt-cosim = { path = "frt-cosim" }
 frt-dpi = { path = "frt-dpi" }
 frt-shm = { path = "frt-shm" }
+indexmap = "2"
 libc = "0.2"
 memmap2 = "0.9"
 quick-xml = { version = "0.42", features = ["serialize"] }

@@ -2369,6 +2369,12 @@ fn stream_and_scalar_aliases_bind_once_to_their_own_pins() {
         "ap_start",
         "ap_start_",
         "ap_start_r",
+        "ap_done",
+        "AP_DONE",
+        "AP_DONE_r",
+        "ap_done_r",
+        "logic",
+        "LOGIC",
         "s_axi_control_AWVALID",
         "items_V_dout",
         "items_s_empty_n",
@@ -2378,9 +2384,11 @@ fn stream_and_scalar_aliases_bind_once_to_their_own_pins() {
         ports.push(int_scalar(name));
         args[name] = json!({"cat":"scalar","arg":name});
     }
-    // Escaped declarations still own the plain HLS scalar and peek names.
+    // Vitis HLS 2025.2 reserves logic first, then gives ap_done the pin
+    // vacated by ap_done_r. Escaped scalar and peek names still bind.
     let pins = r"
-        input ap_start,
+        input ap_start, output ap_done,
+        input [31:0] ap_done_r, AP_DONE_r31, AP_DONE_r_r, ap_done_r_r_r, logic_r, LOGIC_r_r,
         input [31:0] \ap_start_r_r , ap_start_, ap_start_r, s_axi_control_AWVALID,
         input [32:0] items_s_dout, \items_peek7_dout ,
         input items_s_empty_n, items_peek7_empty_n,
@@ -2396,6 +2404,12 @@ fn stream_and_scalar_aliases_bind_once_to_their_own_pins() {
             r".\ap_start_r_r (reader_0__ap_start)",
             ".ap_start_r(reader_0__ap_start_r)",
             ".ap_start_(reader_0__ap_start_)",
+            ".ap_done_r(reader_0__ap_done)",
+            ".AP_DONE_r31(reader_0__AP_DONE)",
+            ".AP_DONE_r_r(reader_0__AP_DONE_r)",
+            ".ap_done_r_r_r(reader_0__ap_done_r)",
+            ".logic_r(reader_0__logic)",
+            ".LOGIC_r_r(reader_0__LOGIC)",
             r".reader_0__ap_start_in(\ap_start_r_r )",
             ".s_axi_control_AWVALID(reader_0__s_axi_control_AWVALID)",
             ".items_s_dout(items_s_dout)",

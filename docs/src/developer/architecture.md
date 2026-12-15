@@ -166,8 +166,15 @@ A kernel-written counter tied to a constant in the HLS shell retains its
 physical name on the corresponding `_ap_vld` signal.
 Handshake pins and AXI-Lite pins keep their protocol names. HLS can
 append `_r` to a scalar that collides with one of these pins or with a
-complete declared FIFO, repeating it for reserved spellings. If a scalar
-itself is named `s_axi_control_AWVALID`, the matching `AWREADY` output
+complete declared FIFO, repeating it for reserved spellings. An HDL keyword
+can shift every name in a group. For example, `logic` and `LOGIC` can become
+`logic_r` and `LOGIC_r_r`. A pin can also be the source name of a different
+argument. An earlier argument can claim `ap_done_r` for `ap_done`, moving
+the argument `ap_done_r` to `ap_done_r_r_r`. Preserve exact declarations
+that have no case collision. Match the remaining arguments with the same
+stem in declaration order only when the counts and all spellings agree.
+Every suffix must account for earlier uses of the same case-folded name.
+If a scalar itself is named `s_axi_control_AWVALID`, the matching `AWREADY` output
 distinguishes a control slave from a direct HLS input. A collision with
 the FIFO base can number the entire interface. Only a unique group
 with the expected data and handshake directions can replace the original

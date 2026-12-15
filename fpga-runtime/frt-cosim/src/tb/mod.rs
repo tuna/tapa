@@ -3,6 +3,7 @@ pub mod verilator;
 pub mod xsim;
 
 use askama::Template;
+use indexmap::IndexMap;
 use regex_lite::Regex;
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
@@ -47,7 +48,7 @@ fn required_registers(
 /// both ANSI headers and old-style direction declarations after the header.
 #[derive(Default)]
 struct Dut {
-    ports: HashMap<String, (usize, Option<PortDir>)>,
+    ports: IndexMap<String, (usize, Option<PortDir>)>,
     control_width: Option<u32>,
 }
 
@@ -217,7 +218,7 @@ impl Dut {
             };
             bound(1)?.abs_diff(bound(3)?).checked_add(1)
         };
-        let mut ports = HashMap::with_capacity(declarations.len());
+        let mut ports = IndexMap::with_capacity(declarations.len());
         for (name, range, dir) in declarations {
             ports
                 .entry(name.to_owned())
@@ -1030,6 +1031,26 @@ mod tests {
             ));
             let args = classify(&spec, &dut).unwrap();
             assert_eq!(args.mmaps[0].data_width_bytes(), bytes);
+        }
+    }
+
+    /// Either order is legal for overlapping aliases. An unused `Q_r`
+    /// must not displace the exact `Q` pin of a handwritten module.
+    #[test]
+    fn hls_control_aliases_follow_physical_declaration_order() {
+        let args = (0..)
+            .zip(["ap_done", "AP_DONE", "ap_done_r", "q", "Q"])
+            .map(|(id, name)| ArgSpec::new(id, name.into(), ArgKind::Scalar { width: 32 }))
+            .collect();
+        let spec = KernelSpec::new("Top".into(), Mode::Hls, args);
+        for (first, last) in [("ap_done_r", "ap_done_r_r"), ("ap_done_r_r", "ap_done_r")] {
+            let dut = Dut::parse(&format!(
+                "output ap_done; input [31:0] {first}, AP_DONE_r1, {last}, q, Q, Q_r;"
+            ));
+            let args = classify(&spec, &dut).unwrap();
+            assert_eq!(args.scalars[0].port, first);
+            assert_eq!(args.scalars[2].port, last);
+            assert_eq!(args.scalars[4].port, "Q");
         }
     }
 
