@@ -58,6 +58,10 @@ std::string binding_log_prefix();
 void yield(const char* reason);
 void yield(const std::string& channel_name, const char* state);
 
+// The scheduler is unwinding detached work. Destructors must not block
+// on another stream while unwinding from a yield.
+extern thread_local bool task_cancelled;
+
 // How many times in a row this thread has found itself unable to proceed.
 //
 // A thread that cannot make progress backs off progressively, from handing

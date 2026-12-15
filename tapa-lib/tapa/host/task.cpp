@@ -40,6 +40,7 @@ namespace internal {
 
 thread_local int blocked_poll_streak = 0;
 thread_local uint64_t blocked_poll_count = 0;
+thread_local bool task_cancelled = false;
 
 namespace {
 
@@ -765,6 +766,7 @@ void end_if_invoke_ended() {
   if (thread_invoke != 0 &&
       thread_invoke <= invokes_ended.load(std::memory_order_acquire) &&
       std::uncaught_exceptions() == 0) {
+    task_cancelled = true;
     throw invoke_ended{};
   }
 }

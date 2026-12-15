@@ -633,15 +633,18 @@ class frame_port : virtual public basic_stream<T> {
     frame(frame&& other) noexcept
         : port_(std::exchange(other.port_, nullptr)),
           data_(std::move(other.data_)) {}
-    ~frame() { release(); }
+    // A blocked output release can itself be the cancellation point.
+    ~frame() noexcept(!Writes) { release(); }
 
     const T& operator[](int i) const { return locate(i); }
 
     void release() {
       if (auto* port = std::exchange(port_, nullptr)) {
         if constexpr (Writes) {
-          ostream<T> out(*port);
-          for (uint64_t i = 0; i < N; ++i) out.write(data_[i]);
+          if (!task_cancelled) {
+            ostream<T> out(*port);
+            for (uint64_t i = 0; i < N; ++i) out.write(data_[i]);
+          }
         }
         port->live_ = false;
       }

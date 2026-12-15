@@ -23,7 +23,10 @@ class worker {
         task_cv.wait(lock, [&] {
           return done || !coroutines.empty() || !tasks.empty();
         });
-        if (done && tasks.empty()) return;
+        if (done && tasks.empty()) {
+          task_cancelled = true;  // Destroying the list unwinds each coroutine.
+          return;
+        }
 
         while (!tasks.empty()) {
           // Allow large local arrays on a task's stack.

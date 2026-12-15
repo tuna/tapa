@@ -94,7 +94,8 @@ TEST(TapaSimTest, DetachedUpperTaskDoesNotHoldUpCompletion) {
 
 std::atomic<bool> idle_task_ended{false};
 
-void Idle(tapa::istream<int>& in, tapa::ostream<int>& ready) {
+void Idle(tapa::istream<int>& in, tapa::ostream<int>& ready,
+          tapa::oframes<int, 3>& out, bool block_on_read) {
   struct OnEnd {
     ~OnEnd() { idle_task_ended = true; }
   } on_end;
@@ -102,25 +103,40 @@ void Idle(tapa::istream<int>& in, tapa::ostream<int>& ready) {
   // not count as joined work or the invoke can never end.
   tapa::task nested;
   nested.invoke(Nop);
-  ready.write(1);
-  in.read();
+  auto frame = out.acquire();
+  frame[0] = frame[1] = frame[2] = 42;
+  if (block_on_read) {
+    ready.write(1);
+    in.read();
+  }
+  // Otherwise the implicit release blocks on the last element at latest.
 }
 
-void IdleTop() {
-  tapa::stream<int> q("idle"), ready("ready");
-  tapa::task parent;
-  parent.invoke<tapa::detach>(Idle, q, ready);
-  ready.read();
-}
-
-// A detached task ends with its invoke, at the stream operation it waits
-// on, rather than outliving it on a thread of its own.
-TEST(TapaSimTest, DetachedTasksEndWithTheirInvoke) {
-  tapa::invoke(IdleTop, /*bitstream=*/"");
+void IdleTop(bool block_on_read) {
+  idle_task_ended = false;
+  tapa::stream<int, 1> q("idle"), ready("ready"), out("out");
+  {
+    tapa::task parent;
+    parent.invoke<tapa::detach>(Idle, q, ready, out, block_on_read);
+    if (block_on_read) {
+      ready.read();
+    } else {
+      EXPECT_EQ(out.read(), 42);
+    }
+  }
   for (int i = 0; i < 1000 && !idle_task_ended; ++i) {
     std::this_thread::sleep_for(std::chrono::milliseconds(1));
   }
-  EXPECT_TRUE(idle_task_ended);
+  ASSERT_TRUE(idle_task_ended);
+  if (block_on_read) EXPECT_TRUE(out.empty());
+  if (!out.empty()) out.read();
+}
+
+// A detached task unwinds at its blocked operation, even when holding a
+// frame or already releasing it. No destructor can wait for another read.
+TEST(TapaSimTest, DetachedTasksEndWithTheirInvoke) {
+  tapa::invoke(IdleTop, /*bitstream=*/"", true);
+  tapa::invoke(IdleTop, /*bitstream=*/"", false);
 }
 
 volatile std::sig_atomic_t interrupted = 0;
