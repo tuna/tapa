@@ -290,49 +290,30 @@ class frame_port {
       }
     }
 
+    TAPA_AIE_INLINE T operator[](int i) const {
+      return elem_io<T>::load(locate(i));
+    }
+
    protected:
     friend class frame_port;
     TAPA_AIE_INLINE explicit frame(frame_port& port)
         : buf_(&port.buf_), data_(buf_->data()), released_(port.released_) {}
-    TAPA_AIE_INLINE auto element(int i) const { return data_ + i * kWords<T>; }
+    using address = decltype(std::declval<buffer&>().data());
+    TAPA_AIE_INLINE address locate(int i) const {
+      return data_ + i * kWords<T>;
+    }
+    static TAPA_AIE_INLINE void store(address at, const T& value) {
+      elem_io<T>::store(at, value);
+    }
 
    private:
     buffer* buf_;
-    decltype(std::declval<buffer&>().data()) data_;
+    address data_;
     int32* released_;
   };
 
-  class iview : public frame {
-    using frame::frame;
-
-   public:
-    TAPA_AIE_INLINE T operator[](int i) const {
-      return elem_io<T>::load(this->element(i));
-    }
-  };
-
-  class oview : public frame {
-    using frame::frame;
-
-   public:
-    class slot {
-     public:
-      TAPA_AIE_INLINE const T& operator=(const T& value) {
-        elem_io<T>::store(data_, value);
-        return value;
-      }
-
-     private:
-      friend class oview;
-      TAPA_AIE_INLINE explicit slot(int32* data) : data_(data) {}
-      int32* const data_;
-    };
-
-    TAPA_AIE_INLINE slot operator[](int i) { return slot(this->element(i)); }
-  };
-
  public:
-  using view = std::conditional_t<Writes, oview, iview>;
+  using view = std::conditional_t<Writes, frame_output<T, frame>, frame>;
 
   TAPA_AIE_INLINE explicit frame_port(buffer& buf, int32* released = nullptr)
       : buf_(buf), released_(released) {}

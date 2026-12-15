@@ -638,6 +638,8 @@ class frame_port : virtual public basic_stream<T> {
           data_(std::move(other.data_)) {}
     ~frame() { release(); }
 
+    const T& operator[](int i) const { return locate(i); }
+
     void release() {
       if (auto* port = std::exchange(port_, nullptr)) {
         if constexpr (Writes) {
@@ -653,7 +655,8 @@ class frame_port : virtual public basic_stream<T> {
     explicit frame(frame_port& port)
         : port_(&port), data_(std::make_unique<T[]>(N)) {}
 
-    T& element(int i) const {
+    using address = T&;
+    address locate(int i) const {
       constexpr const char* op = Writes ? "written" : "read";
       CHECK(port_ != nullptr) << "a released frame of a frame port was " << op;
       CHECK(i >= 0 && static_cast<uint64_t>(i) < N)
@@ -662,41 +665,16 @@ class frame_port : virtual public basic_stream<T> {
       return data_[i];
     }
 
+    static void store(address at, const T& value) { at = value; }
+
    private:
     frame_port* port_;
     // Views need addressable elements even for bool.
     std::unique_ptr<T[]> data_;
   };
 
-  class iview : public frame {
-    using frame::frame;
-
-   public:
-    const T& operator[](int i) const { return this->element(i); }
-  };
-
-  class oview : public frame {
-    using frame::frame;
-
-   public:
-    class slot {
-     public:
-      const T& operator=(const T& value) {
-        *value_ = value;
-        return value;
-      }
-
-     private:
-      friend class oview;
-      explicit slot(T& value) : value_(std::addressof(value)) {}
-      T* const value_;
-    };
-
-    slot operator[](int i) { return slot(this->element(i)); }
-  };
-
  public:
-  using view = std::conditional_t<Writes, oview, iview>;
+  using view = std::conditional_t<Writes, frame_output<T, frame>, frame>;
 
   view acquire() {
     CHECK(!live_) << "frame port '" << this->get_name()

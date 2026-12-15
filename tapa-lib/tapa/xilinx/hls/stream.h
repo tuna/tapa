@@ -231,9 +231,24 @@ class tapa_frames {
       release();
     }
 
+    T operator[](int i) const {
+#pragma HLS inline
+      return locate(i);
+    }
+
    protected:
+    friend class tapa_frames;
     frame(buf_t& buf, release_t& release, uint64_t base)
         : buf_(buf), release_(release), base_(base) {}
+    using address = internal::StreamPayload<T>&;
+    address locate(int i) const {
+#pragma HLS inline
+      return buf_[base_ + i];
+    }
+    static void store(address at, const T& value) {
+#pragma HLS inline
+      at = value;
+    }
     buf_t& buf_;
     release_t& release_;
     uint64_t base_;
@@ -241,46 +256,8 @@ class tapa_frames {
   };
 
  public:
-  class iview : public frame {
-   public:
-    T operator[](int i) const {
-#pragma HLS inline
-      return this->buf_[this->base_ + i];
-    }
-
-   private:
-    friend class tapa_frames;
-    using frame::frame;
-  };
-
-  class oview : public frame {
-   public:
-    // Element `i` of the frame; it can only be assigned.
-    class slot {
-     public:
-      const T& operator=(const T& value) {
-#pragma HLS inline
-        buf_[at_] = value;
-        return value;
-      }
-
-     private:
-      friend class oview;
-      slot(buf_t& buf, uint64_t at) : buf_(buf), at_(at) {}
-      buf_t& buf_;
-      uint64_t at_;
-    };
-
-    slot operator[](int i) {
-#pragma HLS inline
-      return slot(this->buf_, this->base_ + i);
-    }
-
-   private:
-    friend class tapa_frames;
-    using frame::frame;
-  };
-
+  using iview = frame;
+  using oview = internal::frame_output<T, frame>;
   using view = std::conditional_t<kWrites, oview, iview>;
 
   // The acquire polls, which keeps HLS from flattening or pipelining the

@@ -64,6 +64,44 @@ struct elem_t {
   bool eot;
 };
 
+// An output view shares the target's frame lifetime but exposes only
+// writes. Save the address immediately so a slot survives moving its view.
+#if defined(TAPA_TARGET_AIE_)
+#define TAPA_FRAME_FUNC inline __attribute__((always_inline))
+#else
+#define TAPA_FRAME_FUNC inline
+#endif
+
+template <typename T, typename Frame>
+class frame_output : private Frame {
+  using Frame::Frame;
+
+ public:
+  using Frame::release;
+
+  class slot {
+   public:
+    // Pass the assigned value through a chain without reading the slot.
+    TAPA_FRAME_FUNC const T& operator=(const T& value) {
+      TAPA_STREAM_INLINE
+      Frame::store(at_, value);
+      return value;
+    }
+
+   private:
+    friend class frame_output;
+    TAPA_FRAME_FUNC explicit slot(typename Frame::address at) : at_(at) {}
+    const typename Frame::address at_;
+  };
+
+  TAPA_FRAME_FUNC slot operator[](int i) {
+    TAPA_STREAM_INLINE
+    return slot(this->locate(i));
+  }
+};
+
+#undef TAPA_FRAME_FUNC
+
 // One iteration moves the smallest group of whole stream elements (T)
 // and whole buffer values (U) covering the same bytes.
 template <typename T, typename U>
