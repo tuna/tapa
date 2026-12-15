@@ -415,8 +415,9 @@ generate
         assign s_cpl_id = reply[ReplyWidth-1 -: S_ID_WIDTH];
         wire [M_COUNT_P1-1:0] b_routed_valid;
         assign b_routed_valid[M_COUNT] = error_valid;
-        for (n = 0; n < M_COUNT; n = n + 1)
+        for (n = 0; n < M_COUNT; n = n + 1) begin
             assign b_routed_valid[n] = b_valid[n*S_COUNT+m];
+        end
         wire [M_COUNT_P1-1:0] returning = {error_valid, response_valids};
         wire reply_valid = b_grant_valid && returning[b_grant_encoded];
         wire reply_ready;

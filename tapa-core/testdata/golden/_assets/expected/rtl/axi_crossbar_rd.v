@@ -351,8 +351,9 @@ generate
 
         wire [M_COUNT_P1-1:0] r_routed_valid;
         assign r_routed_valid[M_COUNT] = error_valid;
-        for (n = 0; n < M_COUNT; n = n + 1)
+        for (n = 0; n < M_COUNT; n = n + 1) begin
             assign r_routed_valid[n] = r_valid[n*S_COUNT+m];
+        end
 
         // The last choice supplies the local decode error.
         wire [M_COUNT_P1*ReplyWidth-1:0] choices = {
