@@ -9,6 +9,7 @@
 #include <cstdint>
 #include <cstdlib>
 #include <thread>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -103,37 +104,47 @@ void Idle(tapa::istream<int>& in, tapa::ostream<int>& ready,
   // not count as joined work or the invoke can never end.
   tapa::task nested;
   nested.invoke(Nop);
-  auto frame = out.acquire();
-  frame[0] = frame[1] = frame[2] = 42;
-  if (block_on_read) {
-    ready.write(1);
-    in.read();
+  // Leave room for just the first element of the next frame.
+  {
+    auto first = out.acquire();
+    first[0] = first[1] = first[2] = 7;
   }
-  // Otherwise the implicit release blocks on the last element at latest.
+  auto frame = out.acquire();
+  static_assert(std::is_nothrow_destructible_v<decltype(frame)>);
+  static_assert(std::is_nothrow_move_constructible_v<decltype(frame)>);
+  frame[0] = frame[1] = frame[2] = 42;
+  ready.write(1);
+  if (block_on_read) {
+    in.read();
+  } else {
+    frame.release();
+  }
+  ADD_FAILURE() << "detached task resumed after cancellation";
 }
 
 void IdleTop(bool block_on_read) {
   idle_task_ended = false;
-  tapa::stream<int, 1> q("idle"), ready("ready"), out("out");
+  tapa::stream<int, 1> q("idle"), ready("ready");
+  tapa::stream<int, 4> out("out");
   {
     tapa::task parent;
     parent.invoke<tapa::detach>(Idle, q, ready, out, block_on_read);
-    if (block_on_read) {
-      ready.read();
-    } else {
-      EXPECT_EQ(out.read(), 42);
-    }
+    ready.read();
   }
   for (int i = 0; i < 1000 && !idle_task_ended; ++i) {
     std::this_thread::sleep_for(std::chrono::milliseconds(1));
   }
   ASSERT_TRUE(idle_task_ended);
-  if (block_on_read) EXPECT_TRUE(out.empty());
-  if (!out.empty()) out.read();
+  for (int i = 0; i < (block_on_read ? 3 : 4); ++i) {
+    int value;
+    ASSERT_TRUE(out.try_read(value));
+    EXPECT_EQ(value, i < 3 ? 7 : 42);
+  }
+  EXPECT_TRUE(out.empty());
 }
 
 // A detached task unwinds at its blocked operation, even when holding a
-// frame or already releasing it. No destructor can wait for another read.
+// frame or explicitly releasing it. A held frame must not block cleanup.
 TEST(TapaSimTest, DetachedTasksEndWithTheirInvoke) {
   tapa::invoke(IdleTop, /*bitstream=*/"", true);
   tapa::invoke(IdleTop, /*bitstream=*/"", false);

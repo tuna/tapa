@@ -623,8 +623,7 @@ class frame_port : virtual public basic_stream<T> {
     frame(frame&& other) noexcept
         : port_(std::exchange(other.port_, nullptr)),
           data_(std::move(other.data_)) {}
-    // A blocked output release can itself be the cancellation point.
-    ~frame() noexcept(!Writes) { release(); }
+    ~frame() { release(); }
 
     const T& operator[](int i) const { return locate(i); }
 

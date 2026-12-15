@@ -123,8 +123,14 @@ An invocation waits for all joined tasks, including descendants scheduled by
 upper tasks on other workers. Detached tasks do not hold up completion, nor do
 the tasks a detached upper task invokes, as in hardware. They end with the
 invocation. Each unwinds at the next stream operation that finds its stream
-empty or full, even during the implicit release of an output frame. A task
-unwinding at shutdown leaves any unwritten frame elements unsent.
+empty or full. If the task still holds an output frame, unwinding leaves
+any unwritten elements unsent.
+
+If a detached producer can block while publishing an output frame, call
+`view.release()` explicitly before the view goes out of scope. This works
+on every target and lets the simulator unwind a blocked release. Implicit
+release runs in a non-throwing destructor. If shutdown interrupts a write
+blocked inside that destructor, the process terminates.
 
 This helps expose missing handshakes, element-count mismatches, and ordering
 assumptions before synthesis. It is not cycle-accurate: it does not model HLS
