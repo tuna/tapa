@@ -260,6 +260,11 @@ inline `output reg` storage when the module is emitted. Separate storage
 declarations take precedence. Replacing the upper-task body demotes both
 forms of registered output to nets for child and controller wiring.
 
+Scalar ranges that refer to a child's parameters or constant functions
+cannot be copied into the parent or its FSM. Both use the resolved pin
+width, falling back to the scalar width in the graph when the expression
+cannot be evaluated. Self-contained ranges keep their original spelling.
+
 Local and floorplanned control use the same two modules from
 `tapa_control.v`. Compile each generated `<task>_fsm.v` with the support
 file from the **same build**. TAPA packages include both files. A

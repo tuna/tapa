@@ -276,7 +276,7 @@ fn pe_design(arg: &Value) -> tapa_ir::Design {
 
 #[test]
 fn test_generate_rtl_child_scalar_pipeline_preserves_width() {
-    for msb in ["31", "PE_ID_WIDTH - 1"] {
+    for msb in ["31", "PE_ID_WIDTH - 1", "(PE_ID_WIDTH / 8) * 8 - 1"] {
         let prog = pe_design(&json!("1"));
         let rtl = format!(
             "module child #(parameter PE_ID_WIDTH = 32) (\n\

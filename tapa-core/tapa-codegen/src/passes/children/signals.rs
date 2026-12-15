@@ -160,7 +160,7 @@ impl LocalControl<'_> {
         Ok(())
     }
 
-    /// All four declarations use the same range, including symbolic HLS widths.
+    /// The parent and all three FSM declarations use the same range.
     fn add_pipeline_stage(
         &mut self,
         signals: &InstanceSignals,
@@ -186,16 +186,32 @@ impl LocalControl<'_> {
         port_name: &str,
         declaration: Option<&tapa_ir::Port>,
     ) -> Option<Width> {
-        match ports.and_then(|p| p.scalar(port_name)) {
-            // A child's parameters are out of scope in the parent and FSM.
-            // Preserve literal ranges and opaque HLS expressions verbatim.
-            Some((pin, Some(bits))) if pin.bit_width().is_none() => Width::bits(bits),
-            Some((pin, _)) => pin.width.clone(),
-            None => declaration
-                .filter(|port| port.cat.is_scalar())
-                .and_then(|port| Width::bits(port.width)),
+        let declared = declaration
+            .filter(|p| p.cat.is_scalar() && p.width > 0)
+            .map(|p| p.width);
+        let Some((pin, actual)) = ports.and_then(|p| p.scalar(port_name)) else {
+            return declared.and_then(Width::bits);
+        };
+        // A named constant or function belongs to the child. Use the
+        // graph's scalar width if the pin's expression is opaque.
+        match actual.or(declared) {
+            Some(bits) if pin.width.as_ref().is_some_and(references_name) => Width::bits(bits),
+            _ => pin.width.clone(),
         }
     }
+}
+
+// Keep independent expressions such as 8*4-1 intact. Escaped names
+// can look like numbers, and quoted literals can contain letters.
+fn references_name(width: &Width) -> bool {
+    width
+        .msb
+        .iter()
+        .chain(&width.lsb)
+        .flat_map(|token| tapa_protocol::verilog::words(token))
+        .any(|(word, _)| {
+            word.starts_with(|c: char| c.is_ascii_alphabetic() || matches!(c, '_' | '\\'))
+        })
 }
 
 /// A floorplanned async bridge shares its child's routed reset.

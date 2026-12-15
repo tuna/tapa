@@ -9,6 +9,7 @@ use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::ops::RangeInclusive;
 use std::sync::LazyLock;
+pub(crate) use tapa_protocol::verilog::words as rtl_tokens;
 use tapa_protocol::{HlsPins, PortDir};
 
 use crate::error::{CosimError, Result};
@@ -69,12 +70,6 @@ pub(crate) fn rtl_code(src: &str) -> Cow<'_, str> {
     }
     masked.map_or(Cow::Borrowed(src), |bytes| {
         Cow::Owned(String::from_utf8(bytes).expect("masked complete UTF-8 tokens"))
-    })
-}
-
-pub(crate) fn rtl_tokens(code: &str) -> impl Iterator<Item = (&str, &str)> {
-    tapa_protocol::verilog::tokens(code, |ch| {
-        !ch.is_ascii_alphanumeric() && !matches!(ch, '_' | '$')
     })
 }
 

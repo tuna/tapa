@@ -38,6 +38,14 @@ pub fn tokens(
     })
 }
 
+/// Separate identifiers from punctuation. Keep a base and its digits
+/// together in numeric literals, and keep the prefix on compiler directives.
+pub fn words(text: &str) -> impl Iterator<Item = (&str, &str)> {
+    tokens(text, |c| {
+        !c.is_ascii_alphanumeric() && !matches!(c, '_' | '$' | '\'' | '`')
+    })
+}
+
 /// Read one packed range endpoint. HLS uses a decimal literal or a
 /// parameter, optionally minus one. Leave the delimiter for the caller
 /// to check so a prefix of an opaque expression cannot supply a width.
