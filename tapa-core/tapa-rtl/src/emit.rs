@@ -300,6 +300,17 @@ mod tests {
     }
 
     #[test]
+    fn a_wide_join_keeps_every_completion_in_order() {
+        let names = (0..4097).map(|i| format!("done_{i}"));
+        let join = Expr::all(names.clone().map(Expr::ident));
+        let rtl = join.to_string();
+        assert!(rtl
+            .split(" && ")
+            .map(|s| s.trim_matches(['(', ')']))
+            .eq(names));
+    }
+
+    #[test]
     fn expr_concat() {
         let e = Expr::concat(vec![Expr::ident("a"), Expr::ident("b")]);
         assert_eq!(e.to_string(), "{a, b}");

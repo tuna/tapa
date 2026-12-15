@@ -95,10 +95,17 @@ impl Expr {
 
     /// The logical AND of `terms`; no terms yield the AND identity `1'b1`.
     pub fn all(terms: impl IntoIterator<Item = Self>) -> Self {
-        terms
-            .into_iter()
-            .reduce(Self::logical_and)
-            .unwrap_or_else(|| Self::lit("1'b1"))
+        // Reduce a LUT's worth of inputs at a time. Keep the tree shallow
+        // for formatting, cloning and dropping controllers with many children.
+        let mut terms = terms.into_iter().fuse();
+        let mut groups = std::iter::from_fn(|| terms.by_ref().take(6).reduce(Self::logical_and));
+        let first = groups.next().unwrap_or_else(|| Self::lit("1'b1"));
+        let Some(second) = groups.next() else {
+            return first;
+        };
+        let mut level = vec![first, second];
+        level.extend(groups);
+        Self::all(level)
     }
 
     pub fn logical_not(inner: Self) -> Self {
