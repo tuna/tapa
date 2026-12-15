@@ -890,6 +890,28 @@ initial begin_call(); // ap_rst_n_inv"
         );
     }
 
+    #[test]
+    fn parameter_and_range_operators_survive_comments_and_compaction() {
+        let source = r#"module Expr #(
+  parameter A = 4 | |1,
+  parameter B = 11 + // keep the addend
+                2,
+  parameter C = 12 / /* " */ 2,
+  parameter D = 1 < +2
+) (input [3 - -2:0] x);
+endmodule"#;
+        let emitted = mutable(source).emit().unwrap();
+        for expected in [
+            "A = 4| |1",
+            "B = 11+// keep the addend\n2",
+            r#"C = 12/ /* " */2"#,
+            "D = 1< +2",
+            "[3- -2:0]",
+        ] {
+            assert!(emitted.contains(expected), "missing {expected}\n{emitted}");
+        }
+    }
+
     /// An escaped identifier ends at whitespace, so emission must keep a
     /// space between it and the punctuation that follows.
     #[test]

@@ -1,6 +1,6 @@
 //! Token-level expression types for Verilog parameter/range expressions.
 
-/// An expression is a sequence of tokens.
+/// An expression is a sequence of tokens, including required separators.
 pub type Expression = Vec<String>;
 
 /// Concatenate an expression's token representations back into source
@@ -22,8 +22,8 @@ pub fn expression_as_u32(expr: &Expression) -> Option<u32> {
 
 /// Parse a width expression string like `"31:0"` or `"WIDTH-1:0"` into tokens.
 ///
-/// Split on operators and whitespace outside a quoted string or escaped
-/// identifier. Punctuation in either belongs to the token itself.
+/// Keep quoted strings, escaped identifiers and comments intact. Drop
+/// whitespace only where joining the tokens preserves their meaning.
 pub fn tokenize_expression(input: &str) -> Expression {
     let separator = |ch: char| {
         ch.is_ascii_whitespace()
@@ -37,6 +37,8 @@ pub fn tokenize_expression(input: &str) -> Expression {
     while let Some(first) = text.chars().next() {
         let end = match first {
             '\\' => text.find(|ch: char| ch.is_ascii_whitespace()),
+            '/' if text.starts_with("//") => text.find(['\r', '\n']),
+            '/' if text.starts_with("/*") => text[2..].find("*/").map(|i| i + 4),
             '"' => {
                 let mut chars = text[1..].chars();
                 while let Some(ch) = chars.next() {
@@ -56,8 +58,33 @@ pub fn tokenize_expression(input: &str) -> Expression {
         let (word, rest) = text.split_at(end.unwrap_or(text.len()));
         tokens.push(word.to_owned());
         text = rest.trim_ascii_start();
+        if word.starts_with("//") {
+            // Even a final comment must end before the enclosing delimiter.
+            tokens.push("\n".into());
+        } else if text.len() != rest.len() && needs_space(word, text) {
+            tokens.push(" ".into());
+        }
     }
     tokens
+}
+
+// The emitter terminates escaped identifiers. Elsewhere avoid fusing
+// words or symbols, e.g. OR followed by reduction OR becoming logical OR.
+fn needs_space(word: &str, rest: &str) -> bool {
+    if word.starts_with('\\') || word.starts_with("/*") || rest.is_empty() {
+        return false;
+    }
+    let a = word.as_bytes()[word.len() - 1];
+    let b = rest.as_bytes()[0];
+    let ident = |c: u8| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'$');
+    if ident(a) {
+        return ident(b);
+    }
+    // Comment openers and the <+ operator recognized by Icarus are
+    // absent from the grammar's literal tokens.
+    let pair = [a, b];
+    matches!(&pair, b"//" | b"/*" | b"<+")
+        || std::str::from_utf8(&pair).is_ok_and(crate::parser::is_literal_token)
 }
 
 #[cfg(test)]

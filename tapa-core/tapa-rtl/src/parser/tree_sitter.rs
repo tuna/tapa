@@ -28,6 +28,10 @@ pub(super) fn sv_parser() -> Parser {
 /// Escape literal tokens, including contextual keywords, in instance
 /// position. A leading dollar would denote a system task or function.
 pub fn requires_instance_escape(name: &str) -> bool {
+    name.starts_with('$') || is_literal_token(name)
+}
+
+pub fn is_literal_token(name: &str) -> bool {
     static TOKENS: LazyLock<BTreeSet<&str>> = LazyLock::new(|| {
         let count = u16::try_from(LANGUAGE.node_kind_count()).expect("tree-sitter symbol count");
         (0..count)
@@ -35,7 +39,7 @@ pub fn requires_instance_escape(name: &str) -> bool {
             .filter_map(|id| LANGUAGE.node_kind_for_id(id))
             .collect()
     });
-    name.starts_with('$') || TOKENS.contains(name)
+    TOKENS.contains(name)
 }
 
 // ── Text helpers ────────────────────────────────────────────────────
