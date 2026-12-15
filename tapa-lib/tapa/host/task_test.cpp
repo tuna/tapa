@@ -64,6 +64,8 @@ TEST(HybridBindings, InlinedBodiesResumeAtTheOriginalInvokePosition) {
   const std::function<void()> body = [&] {
     auto& calls = *internal::current_recording();
     calls.resize(2);
+    // Detach one subtree. Its joined leaves inherit detach, siblings do not.
+    calls[0].detach = level == kDepth / 2;
     if (level < kDepth)
       calls[0].functor = body;
     else
@@ -74,8 +76,10 @@ TEST(HybridBindings, InlinedBodiesResumeAtTheOriginalInvokePosition) {
        {AieSimulation::kReplay, AieSimulation::kLive, AieSimulation::kNone}) {
     level = 0;
     order.clear();
-    for (const auto& call : internal::record_invokes(body, tasks, mode))
+    for (const auto& call : internal::record_invokes(body, tasks, mode)) {
       call.functor();
+      EXPECT_EQ(call.detach, order.back() > kDepth / 2);
+    }
     const size_t first = mode == AieSimulation::kLive ? kDepth : kDepth + 1;
     ASSERT_EQ(order.size(), mode == AieSimulation::kNone ? 1 : first + 1);
     for (size_t i = 0; i < order.size(); ++i) EXPECT_EQ(order[i], first - i);

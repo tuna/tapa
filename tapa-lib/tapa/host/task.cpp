@@ -288,15 +288,13 @@ namespace {
 
 thread_local std::vector<recorded_invoke>* recording = nullptr;
 
-std::vector<recorded_invoke> record_body(const std::function<void()>& body) {
-  std::vector<recorded_invoke> invokes;
+void record_body(const std::function<void()>& body,
+                 std::vector<recorded_invoke>& children) {
   struct restore {
     std::vector<recorded_invoke>* outer;
     ~restore() { recording = outer; }
-  } const guard{recording};
-  recording = &invokes;
+  } const guard{std::exchange(recording, &children)};
   body();
-  return invokes;
 }
 
 // An AI Engine call owns its memory crossings. Live simulation runs
@@ -405,7 +403,7 @@ std::vector<recorded_invoke> record_invokes(
          "with TAPA";
   const bool replaying = aie == frt::AieSimulation::kReplay;
   const bool live = aie == frt::AieSimulation::kLive;
-  std::vector<recorded_invoke> pending, software, added;
+  std::vector<recorded_invoke> pending, software, added, children;
   pending.push_back({false, body, {}, {}});
   for (const auto& task : tasks) {
     CHECK(!pending.empty())
@@ -425,12 +423,18 @@ std::vector<recorded_invoke> record_invokes(
       continue;
     }
 
-    auto children = record_body(invoke.functor);
+    record_body(invoke.functor, children);
     CHECK_EQ(children.size(), task.invokes)
         << "wrong call count in " << scope_name(tasks.data(), &task)
         << "; rebuild the kernel from this source";
-    // Visit the first call next, leaving its siblings on the stack.
-    std::move(children.rbegin(), children.rend(), std::back_inserter(pending));
+    // Inlining bypasses schedule(), so propagate detach here as well.
+    // Push in reverse to visit the first call next.
+    while (!children.empty()) {
+      auto& child = children.back();
+      child.detach |= invoke.detach;
+      pending.push_back(std::move(child));
+      children.pop_back();
+    }
   }
   CHECK(pending.empty()) << "incomplete compiler host plan; rebuild the kernel";
   std::move(added.begin(), added.end(), std::back_inserter(software));
