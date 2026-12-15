@@ -16,7 +16,7 @@ use std::rc::Rc;
 
 use crate::device::model::Device;
 use crate::route::paths::{enumerate_paths, Cell};
-use crate::solver::assign::{add_one_of_k_row, rank_terms, read_one_of_k, OneOfKError};
+use crate::solver::assign::{ChoiceRow, OneOfKError};
 use crate::solver::{
     Comparison, LinExpr, LpModel, LpStatus, LpVar, SolveOpts, Solver, SolverError,
 };
@@ -241,13 +241,13 @@ fn add_capacity_rows(
     lp: &mut LpModel,
     nets: &[RouteNet],
     candidates: &Candidates,
-    vars: &[Vec<LpVar>],
+    vars: &[ChoiceRow],
     balance: Option<LpVar>,
 ) {
     for (row, &(limit, capacity)) in candidates.limits.iter().enumerate() {
         let mut terms = LinExpr::new();
         for ((net, paths), choices) in nets.iter().zip(candidates.paths.iter()).zip(vars) {
-            for (path, &var) in paths.iter().zip(choices) {
+            for (path, var) in paths.iter().zip(choices.vars()) {
                 let units = path.loads[row];
                 if units > 0 && net.width > 0 {
                     terms.push(units.as_f64() * f64::from(net.width), var);
@@ -270,9 +270,9 @@ fn add_capacity_rows(
     }
 }
 
-fn add_path_row(lp: &mut LpModel, net: usize, count: usize) -> Vec<LpVar> {
+fn add_path_row(lp: &mut LpModel, net: usize, count: usize) -> ChoiceRow {
     let labels = (0..count).map(|path| format!("p_{net}_{path}"));
-    add_one_of_k_row(lp, format!("net_{net}"), labels)
+    ChoiceRow::add(lp, format!("net_{net}"), labels)
 }
 
 /// Order the path choices of nets that share endpoints and width.
@@ -281,14 +281,16 @@ fn add_path_row(lp: &mut LpModel, net: usize, count: usize) -> Vec<LpVar> {
 /// and every boundary load untouched, because the model sees only endpoints and
 /// width. Without this the search explores the same routing once per
 /// permutation — factorially many for a wide bundle between two slots.
-fn add_symmetry_rows(lp: &mut LpModel, nets: &[RouteNet], path_vars: &[Vec<LpVar>]) {
+fn add_symmetry_rows(lp: &mut LpModel, nets: &[RouteNet], path_vars: &[ChoiceRow]) {
     let mut previous = BTreeMap::<(Cell, Cell, u32), usize>::new();
     for (net_index, net) in nets.iter().enumerate() {
         let Some(earlier) = previous.insert((net.src, net.dst, net.width), net_index) else {
             continue;
         };
-        let first = rank_terms(&path_vars[earlier]);
-        let second = rank_terms(&path_vars[net_index]).map(|(rank, var)| (-rank, var));
+        let first = path_vars[earlier].rank_terms();
+        let second = path_vars[net_index]
+            .rank_terms()
+            .map(|(rank, var)| (-rank, var));
         lp.add_constraint(
             format!("symmetry_{earlier}_{net_index}"),
             LinExpr::sum(first.chain(second)),
@@ -303,21 +305,19 @@ fn add_symmetry_rows(lp: &mut LpModel, nets: &[RouteNet], path_vars: &[Vec<LpVar
 fn selected_routes(
     nets: &[RouteNet],
     candidates: &Candidates,
-    path_vars: &[Vec<LpVar>],
+    path_vars: &[ChoiceRow],
     solution: &crate::solver::LpSolution,
 ) -> Result<Vec<Vec<Cell>>, RouteError> {
     let mut routes = Vec::with_capacity(path_vars.len());
-    for (net_index, (paths, vars)) in candidates.paths.iter().zip(path_vars).enumerate() {
-        let path_index = read_one_of_k(solution, vars).map_err(|error| match error {
+    for (net_index, (paths, row)) in candidates.paths.iter().zip(path_vars).enumerate() {
+        let path_index = row.read(solution).map_err(|error| match error {
             OneOfKError::MissingVariable { position } => RouteError::InvalidSolution(format!(
                 "solver omitted path variable for net {net_index}, candidate {position}"
             )),
-            OneOfKError::NonBinary {
-                position, value, ..
-            } => RouteError::InvalidSolution(format!(
+            OneOfKError::NonBinary { position, value } => RouteError::InvalidSolution(format!(
                 "path variable for net {net_index}, candidate {position} is not binary: {value}"
             )),
-            OneOfKError::SelectionCount { selected: 0, .. } => {
+            OneOfKError::SelectionCount { selected: 0 } => {
                 RouteError::InvalidSolution(format!("no path selected for net {net_index}"))
             }
             OneOfKError::SelectionCount { .. } => RouteError::InvalidSolution(format!(
@@ -392,10 +392,10 @@ fn describe_congestion(nets: &[RouteNet], candidates: &Candidates) -> String {
 
 /// The total-hop objective over the path variables, used on devices with no
 /// bounded boundary and to pin an unconstrained primary solve.
-fn hop_objective(candidates: &Candidates, path_vars: &[Vec<LpVar>]) -> LinExpr {
+fn hop_objective(candidates: &Candidates, path_vars: &[ChoiceRow]) -> LinExpr {
     let mut terms = LinExpr::new();
-    for (paths, vars) in candidates.paths.iter().zip(path_vars) {
-        for (path, &var) in paths.iter().zip(vars) {
+    for (paths, row) in candidates.paths.iter().zip(path_vars) {
+        for (path, var) in paths.iter().zip(row.vars()) {
             let hops =
                 u32::try_from(path.cells.len().saturating_sub(1)).expect("hop count fits u32");
             if hops > 0 {
@@ -841,7 +841,7 @@ mod tests {
     fn identical_nets_are_ordered_to_break_their_permutation_symmetry() {
         let nets = [across(8), across(8), across(9), across(8)];
         let mut lp = LpModel::new();
-        let path_vars: Vec<Vec<LpVar>> = (0..nets.len())
+        let path_vars: Vec<_> = (0..nets.len())
             .map(|net| add_path_row(&mut lp, net, 3))
             .collect();
 
@@ -870,10 +870,10 @@ mod tests {
         assert_eq!(
             row.expr.terms,
             vec![
-                (1.0, path_vars[0][1]),
-                (2.0, path_vars[0][2]),
-                (-1.0, path_vars[1][1]),
-                (-2.0, path_vars[1][2]),
+                (1.0, path_vars[0].var(1)),
+                (2.0, path_vars[0].var(2)),
+                (-1.0, path_vars[1].var(1)),
+                (-2.0, path_vars[1].var(2)),
             ],
             "rank zero is free on both sides, so the row orders the choices",
         );

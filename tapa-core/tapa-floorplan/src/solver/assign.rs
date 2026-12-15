@@ -3,113 +3,77 @@
 //!
 //! Each vertex chooses one region, each edge one pair of endpoints and
 //! each net one path. All three use a binary variable per candidate.
-//! [`add_one_of_k_row`] builds that shape in one place and
-//! [`read_one_of_k`] validates the solved selection; the callers keep their
-//! own variable labels and row names.
+//! [`ChoiceRow`] identifies the contiguous variables for one decision.
 
 use crate::solver::solve::binary;
 use crate::solver::{Comparison, LinExpr, LpModel, LpSolution, LpVar};
 
-/// Allocate one binary variable per candidate label in order, then
-/// constrain the row to select exactly one of them.
-pub fn add_one_of_k_row(
-    lp: &mut LpModel,
-    row_name: impl Into<String>,
-    labels: impl IntoIterator<Item = impl Into<String>>,
-) -> Vec<LpVar> {
-    let vars: Vec<_> = labels
-        .into_iter()
-        .map(|label| lp.add_binary(label))
-        .collect();
-    lp.add_constraint(
-        row_name,
-        LinExpr::sum(vars.iter().map(|&var| (1.0, var))),
-        Comparison::Eq,
-        1.0,
-    );
-    vars
-}
+/// The model keeps the terms. Retain only the range of variable indices.
+#[derive(Clone, Copy)]
+pub struct ChoiceRow(std::range::Range<usize>);
 
-/// Candidate rank is its index in the choice row. Both tie-breaking and
-/// symmetry constraints omit the zero coefficient of the first choice.
-pub fn rank_terms(vars: &[LpVar]) -> impl Iterator<Item = (f64, LpVar)> + '_ {
-    vars.iter().enumerate().skip(1).map(|(index, &var)| {
-        let rank = u32::try_from(index).expect("candidate index fits u32");
-        (f64::from(rank), var)
-    })
-}
-
-/// Why a solved one-of-k selection failed readback validation. Callers map
-/// these into their formulation-specific error types and wording.
-#[derive(Debug, Clone, PartialEq, thiserror::Error)]
-pub enum OneOfKError {
-    /// The solution omitted the choice variable at `position`; a malformed
-    /// solver result, never an implicit zero.
-    #[error("solver result omitted the one-of-k variable at position {position}")]
-    MissingVariable {
-        /// Position within the choice row.
-        position: usize,
-    },
-    /// The choice variable at `position` was not finite and binary within
-    /// the solver's solution tolerance.
-    #[error("one-of-k variable at position {position} is not binary: {value}")]
-    NonBinary {
-        /// Position within the choice row.
-        position: usize,
-        /// The offending value.
-        value: f64,
-        /// Row values validated so far, including the offending one.
-        values: Vec<f64>,
-    },
-    /// The row selected zero or several choices instead of exactly one.
-    #[error("one-of-k row selected {selected} choices instead of exactly one")]
-    SelectionCount {
-        /// Number of choices within tolerance of 1.
-        selected: usize,
-        /// All row values.
-        values: Vec<f64>,
-    },
-}
-
-/// Read back which choice of a one-of-k row (built by [`add_one_of_k_row`])
-/// a solution selected.
-///
-/// Every variable must be present, finite, and binary within the solver's
-/// solution tolerance, and exactly one may be selected. The checks run
-/// in per-variable order.
-pub fn read_one_of_k(solution: &LpSolution, vars: &[LpVar]) -> Result<usize, OneOfKError> {
-    let values = |count| {
-        vars[..count]
-            .iter()
-            .map(|&var| solution.value(var))
-            .collect()
-    };
-    let mut selected = 0;
-    let mut chosen = 0;
-    for (position, &var) in vars.iter().enumerate() {
-        let Some(value) = solution.values.get(&var).copied() else {
-            return Err(OneOfKError::MissingVariable { position });
-        };
-        let Some(picked) = binary(value) else {
-            return Err(OneOfKError::NonBinary {
-                position,
-                value,
-                values: values(position + 1),
-            });
-        };
-        if picked {
-            selected += 1;
-            chosen = position;
-        }
+impl ChoiceRow {
+    /// Add one binary variable per candidate in order and require one selection.
+    pub fn add(
+        lp: &mut LpModel,
+        name: impl Into<String>,
+        labels: impl IntoIterator<Item = impl Into<String>>,
+    ) -> Self {
+        let start = lp.num_vars();
+        let row = LinExpr::sum(labels.into_iter().map(|label| (1.0, lp.add_binary(label))));
+        lp.add_constraint(name, row, Comparison::Eq, 1.0);
+        Self((start..lp.num_vars()).into())
     }
-    if selected == 1 {
-        Ok(chosen)
-    } else {
-        Err(OneOfKError::SelectionCount {
-            selected,
-            values: values(vars.len()),
+
+    pub fn vars(self) -> impl ExactSizeIterator<Item = LpVar> {
+        self.0.into_iter().map(LpVar::at)
+    }
+
+    pub fn var(self, position: usize) -> LpVar {
+        self.vars()
+            .nth(position)
+            .expect("candidate in this choice row")
+    }
+
+    /// Rank zero contributes no term to either symmetry or tie-breaking.
+    pub fn rank_terms(self) -> impl Iterator<Item = (f64, LpVar)> {
+        self.vars().enumerate().skip(1).map(|(index, var)| {
+            let rank = u32::try_from(index).expect("candidate index fits u32");
+            (f64::from(rank), var)
         })
     }
+
+    /// Validate the binary variables in order, requiring exactly one selection.
+    pub fn read(self, solution: &LpSolution) -> Result<usize, OneOfKError> {
+        let mut selected = 0;
+        let mut chosen = 0;
+        for (position, var) in self.vars().enumerate() {
+            let &value = solution
+                .values
+                .get(&var)
+                .ok_or(OneOfKError::MissingVariable { position })?;
+            if binary(value).ok_or(OneOfKError::NonBinary { position, value })? {
+                chosen = position;
+                selected += 1;
+            }
+        }
+        if selected == 1 {
+            Ok(chosen)
+        } else {
+            Err(OneOfKError::SelectionCount { selected })
+        }
+    }
+}
+
+/// The formulations give selection errors their own context and wording.
+#[derive(Debug, Clone, Copy, PartialEq, thiserror::Error)]
+pub enum OneOfKError {
+    #[error("solver result omitted the one-of-k variable at position {position}")]
+    MissingVariable { position: usize },
+    #[error("one-of-k variable at position {position} is not binary: {value}")]
+    NonBinary { position: usize, value: f64 },
+    #[error("one-of-k row selected {selected} choices instead of exactly one")]
+    SelectionCount { selected: usize },
 }
 
 #[cfg(test)]
@@ -120,8 +84,8 @@ mod tests {
     #[test]
     fn one_of_k_row_shape() {
         let mut model = LpModel::new();
-        let vars = add_one_of_k_row(&mut model, "chooser", ["c_0", "c_1", "c_2"]);
-        assert_eq!(vars.len(), 3);
+        let row = ChoiceRow::add(&mut model, "chooser", ["c_0", "c_1", "c_2"]);
+        assert_eq!(row.vars().len(), 3);
         assert_eq!(model.num_vars(), 3);
         assert_eq!(model.num_constraints(), 1);
 
@@ -132,21 +96,21 @@ mod tests {
         }
     }
 
-    fn solution(vars: &[LpVar], values: &[f64]) -> LpSolution {
+    fn solution(row: ChoiceRow, values: &[f64]) -> LpSolution {
         LpSolution {
             status: LpStatus::Optimal,
             objective: 0.0,
-            values: vars.iter().copied().zip(values.iter().copied()).collect(),
+            values: row.vars().zip(values.iter().copied()).collect(),
         }
     }
 
     #[test]
     fn read_one_of_k_accepts_a_tolerant_single_selection() {
         let mut model = LpModel::new();
-        let vars = add_one_of_k_row(&mut model, "chooser", ["c_0", "c_1", "c_2"]);
-        let solution = solution(&vars, &[1e-9, 1.0 - 1e-9, 0.0]);
+        let row = ChoiceRow::add(&mut model, "chooser", ["c_0", "c_1", "c_2"]);
+        let solution = solution(row, &[1e-9, 1.0 - 1e-9, 0.0]);
         assert_eq!(
-            read_one_of_k(&solution, &vars),
+            row.read(&solution),
             Ok(1),
             "solver-rounded binary values read back as the single selected choice"
         );
@@ -155,30 +119,31 @@ mod tests {
     #[test]
     fn read_one_of_k_rejects_malformed_selections() {
         let mut model = LpModel::new();
-        let vars = add_one_of_k_row(&mut model, "chooser", ["c_0", "c_1", "c_2"]);
+        let row = ChoiceRow::add(&mut model, "chooser", ["c_0", "c_1", "c_2"]);
 
-        let missing = solution(&vars[1..], &[1.0, 0.0]);
+        let mut missing = solution(row, &[0.0, 1.0, 0.0]);
+        missing.values.remove(&row.var(0));
         assert!(matches!(
-            read_one_of_k(&missing, &vars),
+            row.read(&missing),
             Err(OneOfKError::MissingVariable { position: 0 })
         ));
 
-        let fractional = solution(&vars, &[0.5, 1.0, 0.0]);
+        let fractional = solution(row, &[0.5, 1.0, 0.0]);
         assert!(matches!(
-            read_one_of_k(&fractional, &vars),
+            row.read(&fractional),
             Err(OneOfKError::NonBinary { position: 0, .. })
         ));
 
-        let none = solution(&vars, &[0.0, 0.0, 0.0]);
+        let none = solution(row, &[0.0, 0.0, 0.0]);
         assert!(matches!(
-            read_one_of_k(&none, &vars),
-            Err(OneOfKError::SelectionCount { selected: 0, .. })
+            row.read(&none),
+            Err(OneOfKError::SelectionCount { selected: 0 })
         ));
 
-        let two = solution(&vars, &[1.0, 1.0, 0.0]);
+        let two = solution(row, &[1.0, 1.0, 0.0]);
         assert!(matches!(
-            read_one_of_k(&two, &vars),
-            Err(OneOfKError::SelectionCount { selected: 2, .. })
+            row.read(&two),
+            Err(OneOfKError::SelectionCount { selected: 2 })
         ));
     }
 }

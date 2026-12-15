@@ -7,6 +7,12 @@
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct LpVar(pub u32);
 
+impl LpVar {
+    pub(super) fn at(index: usize) -> Self {
+        Self(u32::try_from(index).expect("variable count fits u32"))
+    }
+}
+
 /// The domain of a variable.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum VarKind {
@@ -129,14 +135,14 @@ impl LpModel {
         lower: f64,
         upper: f64,
     ) -> LpVar {
-        let index = u32::try_from(self.vars.len()).expect("variable count fits u32");
+        let var = LpVar::at(self.vars.len());
         self.vars.push(VarDef {
             label: label.into(),
             kind,
             lower,
             upper,
         });
-        LpVar(index)
+        var
     }
 
     /// Add a `{0, 1}` variable.

@@ -1,11 +1,9 @@
 //! Break ties in placement and routing by minimizing the sum of candidate
 //! indices at the achieved primary cost. Coupled choices can still tie.
 
-use crate::solver::assign::rank_terms;
+use crate::solver::assign::ChoiceRow;
 use crate::solver::solve::SOLUTION_TOLERANCE;
-use crate::solver::{
-    Comparison, LinExpr, LpModel, LpSolution, LpVar, SolveOpts, Solver, SolverError,
-};
+use crate::solver::{Comparison, LinExpr, LpModel, LpSolution, SolveOpts, Solver, SolverError};
 
 /// Row name pinning the achieved primary objective.
 const PIN_ROW: &str = "lexicographic_pin";
@@ -29,7 +27,7 @@ pub fn refine(
     solver: &dyn Solver,
     opts: &SolveOpts,
     primary: LpSolution,
-    rank_rows: &[Vec<LpVar>],
+    rank_rows: &[ChoiceRow],
 ) -> Result<LpSolution, SolverError> {
     let bound = pin_bound(lp, primary.objective);
     let pinned = std::mem::replace(&mut lp.objective, rank_objective(rank_rows));
@@ -45,15 +43,14 @@ pub fn refine(
 
 /// The stable candidate ranking `Σ candidate_index·var` over the one-of-k
 /// rows; the zero-ranked candidate of every row is free.
-fn rank_objective(rank_rows: &[Vec<LpVar>]) -> LinExpr {
-    LinExpr::sum(rank_rows.iter().flat_map(|row| rank_terms(row)))
+fn rank_objective(rank_rows: &[ChoiceRow]) -> LinExpr {
+    LinExpr::sum(rank_rows.iter().flat_map(|row| row.rank_terms()))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::solver::assign::add_one_of_k_row;
-    use crate::solver::LpStatus;
+    use crate::solver::{LpStatus, LpVar};
 
     /// Return a scripted result without invoking an external solver.
     struct ScriptedSolver {
@@ -68,7 +65,7 @@ mod tests {
                     .vars
                     .iter()
                     .enumerate()
-                    .map(|(index, _)| (LpVar(u32::try_from(index).expect("index fits u32")), 0.0))
+                    .map(|(index, _)| (LpVar::at(index), 0.0))
                     .collect();
                 solution.objective = 0.0;
             }
@@ -76,12 +73,12 @@ mod tests {
         }
     }
 
-    fn tiny_model() -> (LpModel, Vec<Vec<LpVar>>) {
+    fn tiny_model() -> (LpModel, [ChoiceRow; 2]) {
         let mut model = LpModel::new();
-        let first = add_one_of_k_row(&mut model, "first", ["a_0", "a_1"]);
-        let second = add_one_of_k_row(&mut model, "second", ["b_0", "b_1", "b_2"]);
-        model.set_objective(LinExpr::sum([(1.0, first[0])]));
-        (model, vec![first, second])
+        let first = ChoiceRow::add(&mut model, "first", ["a_0", "a_1"]);
+        let second = ChoiceRow::add(&mut model, "second", ["b_0", "b_1", "b_2"]);
+        model.set_objective(LinExpr::sum([(1.0, first.var(0))]));
+        (model, [first, second])
     }
 
     #[test]
@@ -90,7 +87,11 @@ mod tests {
         let objective = rank_objective(&rows);
         assert_eq!(
             objective.terms,
-            vec![(1.0, rows[0][1]), (1.0, rows[1][1]), (2.0, rows[1][2]),],
+            vec![
+                (1.0, rows[0].var(1)),
+                (1.0, rows[1].var(1)),
+                (2.0, rows[1].var(2)),
+            ],
             "candidate 0 of each row is free, later candidates pay their index",
         );
     }
@@ -100,7 +101,7 @@ mod tests {
         let (mut model, rows) = tiny_model();
         // Relative tolerance at a million would make the preferred, more
         // expensive candidate feasible for the rank solve.
-        let cost = LinExpr::sum([(1_000_001.0, rows[0][0]), (1_000_000.0, rows[0][1])]);
+        let cost = LinExpr::sum([(1_000_001.0, rows[0].var(0)), (1_000_000.0, rows[0].var(1))]);
         model.set_objective(cost.clone());
         let rows_before = model.num_constraints();
         let solver = ScriptedSolver {
@@ -165,11 +166,11 @@ mod tests {
         let primary = LpSolution {
             status: LpStatus::Feasible,
             objective: 1.0,
-            values: [(rows[0][0], 1.0)].into(),
+            values: [(rows[0].var(0), 1.0)].into(),
         };
         let refined = refine(&mut model, &solver, &SolveOpts::default(), primary, &rows)
             .expect("scripted solve succeeds");
         assert_eq!(refined.status, LpStatus::Feasible);
-        assert_eq!(refined.value(rows[0][0]).to_bits(), 1.0_f64.to_bits());
+        assert_eq!(refined.value(rows[0].var(0)).to_bits(), 1.0_f64.to_bits());
     }
 }

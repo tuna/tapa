@@ -106,7 +106,7 @@ impl LpSolution {
 
         let mut values = Vec::with_capacity(model.vars.len());
         for (index, definition) in model.vars.iter().enumerate() {
-            let var = LpVar(u32::try_from(index).expect("variable count fits u32"));
+            let var = LpVar::at(index);
             let value = self.values.get_mut(&var).ok_or_else(|| {
                 SolverError::InvalidSolution(format!("the incumbent omitted variable x{index}"))
             })?;

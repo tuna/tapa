@@ -716,8 +716,8 @@ fn readback_rejects_missing_and_fractional_assignments() {
 
     let mut values = HashMap::new();
     for row in &model.x {
-        values.insert(row[0], 0.5);
-        values.insert(row[1], 0.5);
+        values.insert(row.var(0), 0.5);
+        values.insert(row.var(1), 0.5);
     }
     let fractional = LpSolution {
         status: LpStatus::Optimal,

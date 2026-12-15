@@ -26,7 +26,7 @@ use crate::device::model::{Coor, Device, Resource, Slot, VERTICAL_DIST_PENALTY};
 use crate::graph::{FloorGraph, PlacementEdge, Vertex};
 use crate::partition::cut::{find_cuts_for_regions, Cut};
 use crate::route::paths::Cell;
-use crate::solver::assign::{add_one_of_k_row, read_one_of_k, OneOfKError};
+use crate::solver::assign::{ChoiceRow, OneOfKError};
 use crate::solver::{
     Comparison, LinExpr, LpModel, LpSolution, LpStatus, LpVar, SolveOpts, Solver, SolverError,
 };
@@ -620,8 +620,8 @@ fn complete_assignment(graph: &FloorGraph, placements: &[Coor]) -> Result<Assign
 /// A built iteration's LP plus sparse assignment-variable handles.
 struct FloorplanModel {
     lp: LpModel,
-    /// Each variable `x[v][i]` selects `domains[v][i]` at this utilization.
-    x: Vec<Vec<LpVar>>,
+    /// Variable `i` of `x[v]` selects `domains[v][i]` at this utilization.
+    x: Vec<ChoiceRow>,
     domains: Vec<Vec<Coor>>,
 }
 
@@ -650,13 +650,13 @@ impl FloorplanModel {
             cuts: cuts.iter().map(|cut| (cut, LinExpr::new())).collect(),
         };
 
-        // Each x[v][i] selects one of the legal regions for vertex v.
+        // Each vertex chooses one region from its domain.
         for (vertex, regions) in graph.vertices().iter().zip(&domains) {
             let labels = regions
                 .iter()
                 .map(|region| format!("x_{}_{region}", vertex.name));
-            let choices = add_one_of_k_row(&mut lp, format!("vertex_{}", vertex.name), labels);
-            for (&region, &var) in regions.iter().zip(&choices) {
+            let choices = ChoiceRow::add(&mut lp, format!("vertex_{}", vertex.name), labels);
+            for (&region, var) in regions.iter().zip(choices.vars()) {
                 loads.place(vertex, region, var);
             }
             x.push(choices);
@@ -685,11 +685,11 @@ impl FloorplanModel {
             let dst = &domains[edge.dst];
             let labels = (0..src.len() * dst.len())
                 .map(|k| format!("y_{ei}_{}_{}", k / dst.len(), k % dst.len()));
-            let choices = add_one_of_k_row(&mut lp, format!("route_{ei}"), labels);
-            let mut vars = choices.iter();
+            let choices = ChoiceRow::add(&mut lp, format!("route_{ei}"), labels);
+            let mut vars = choices.vars();
             for a in src {
                 let from = location(edge.src, a);
-                for (b, &var) in dst.iter().zip(&mut vars) {
+                for (b, var) in dst.iter().zip(&mut vars) {
                     if a != b {
                         loads.crossing(edge, a, b, var);
                     }
@@ -706,7 +706,7 @@ impl FloorplanModel {
         lp.set_objective(objective);
         // All route choices precede the endpoint coupling and capacity rows.
         for (ei, (edge, choices)) in edges.iter().zip(y).enumerate() {
-            couple(&mut lp, ei, &choices, &x[edge.src], &x[edge.dst]);
+            couple(&mut lp, ei, choices, x[edge.src], x[edge.dst]);
         }
         loads.emit(&mut lp, budgets);
         Ok(Self { lp, x, domains })
@@ -716,19 +716,30 @@ impl FloorplanModel {
         let mut assignments = Vec::with_capacity(graph.vertices().len());
 
         for (vi, vertex) in graph.vertices().iter().enumerate() {
-            let selected = read_one_of_k(solution, &self.x[vi]).map_err(|error| match error {
-                OneOfKError::MissingVariable { position } => IlpError::InvalidSolution(format!(
-                    "solver result omitted assignment variable x{} for vertex `{}`",
-                    self.x[vi][position].0, vertex.name
-                )),
-                OneOfKError::NonBinary { values, .. } => IlpError::InvalidSolution(format!(
-                    "vertex `{}` has non-binary values {values:?}",
-                    vertex.name
-                )),
-                OneOfKError::SelectionCount { values, .. } => IlpError::InvalidSolution(format!(
-                    "vertex `{}` must select exactly one candidate, got {values:?}",
-                    vertex.name
-                )),
+            let row = self.x[vi];
+            let selected = row.read(solution).map_err(|error| {
+                // Print only the prefix checked before the failure.
+                let values = |count| {
+                    row.vars()
+                        .take(count)
+                        .map(|v| solution.value(v))
+                        .collect::<Vec<_>>()
+                };
+                let name = &vertex.name;
+                IlpError::InvalidSolution(match error {
+                    OneOfKError::MissingVariable { position } => format!(
+                        "solver result omitted assignment variable x{} for vertex `{name}`",
+                        row.var(position).0
+                    ),
+                    OneOfKError::NonBinary { position, .. } => format!(
+                        "vertex `{name}` has non-binary values {:?}",
+                        values(position + 1)
+                    ),
+                    OneOfKError::SelectionCount { .. } => format!(
+                        "vertex `{name}` must select exactly one candidate, got {:?}",
+                        values(row.vars().len())
+                    ),
+                })
             })?;
             assignments.push(self.domains[vi][selected]);
         }
@@ -738,18 +749,19 @@ impl FloorplanModel {
 }
 
 /// Row and column sums must match the endpoint assignments.
-fn couple(lp: &mut LpModel, ei: usize, choices: &[LpVar], src: &[LpVar], dst: &[LpVar]) {
-    fn coupled<'a>(choices: impl Iterator<Item = &'a LpVar>, assignment: LpVar) -> LinExpr {
-        LinExpr::sum(choices.map(|&var| (1.0, var)).chain([(-1.0, assignment)]))
+fn couple(lp: &mut LpModel, ei: usize, choices: ChoiceRow, src: ChoiceRow, dst: ChoiceRow) {
+    fn coupled(choices: impl Iterator<Item = LpVar>, assignment: LpVar) -> LinExpr {
+        LinExpr::sum(choices.map(|var| (1.0, var)).chain([(-1.0, assignment)]))
     }
     let mut bind = |name: String, terms| lp.add_constraint(name, terms, Comparison::Eq, 0.0);
-    let mut rows = choices.iter();
-    for (i, &assignment) in src.iter().enumerate() {
-        let row = rows.by_ref().take(dst.len());
+    let columns = dst.vars().len();
+    let mut rows = choices.vars();
+    for (i, assignment) in src.vars().enumerate() {
+        let row = rows.by_ref().take(columns);
         bind(format!("edge_{ei}_src_{i}"), coupled(row, assignment));
     }
-    for (j, &assignment) in dst.iter().enumerate() {
-        let column = choices.iter().skip(j).step_by(dst.len());
+    for (j, assignment) in dst.vars().enumerate() {
+        let column = choices.vars().skip(j).step_by(columns);
         bind(format!("edge_{ei}_dst_{j}"), coupled(column, assignment));
     }
 }
