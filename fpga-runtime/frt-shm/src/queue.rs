@@ -1,4 +1,5 @@
 use crate::MmapSegment;
+use std::mem::MaybeUninit;
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, PoisonError};
@@ -172,22 +173,35 @@ impl SharedMemoryQueue {
     }
 
     fn read_front(&self, buf: &mut [u8], consume: bool) -> bool {
+        // SAFETY: MaybeUninit<u8> has the same layout as u8. The transfer
+        // only writes initialized bytes, so the whole slice stays initialized.
+        let dst = unsafe { std::slice::from_raw_parts_mut(buf.as_mut_ptr().cast(), buf.len()) };
+        self.read_into_uninit(dst, consume).is_some()
+    }
+
+    /// Copy the front slot into `buf` and return the initialized prefix.
+    /// Advance the head only on a successful read with `consume` set.
+    /// An empty queue or a short buffer leaves the output untouched.
+    pub fn read_into_uninit<'a>(
+        &self,
+        buf: &'a mut [MaybeUninit<u8>],
+        consume: bool,
+    ) -> Option<&'a mut [u8]> {
         let _reader = self.reader.lock().unwrap_or_else(PoisonError::into_inner);
         let h = self.hdr();
         let head = h.head.load(Ordering::Relaxed);
         if h.tail.load(Ordering::Acquire) == head {
-            return false;
+            return None;
         }
-        let Some(dst) = buf.get_mut(..self.layout.width) else {
-            return false;
-        };
+        let dst = buf.get_mut(..self.layout.width)?;
         // SAFETY: The acquired tail publishes this complete slot to the
         // sole reader. It cannot be reused until head advances.
-        unsafe { std::ptr::copy_nonoverlapping(self.slot(head), dst.as_mut_ptr(), dst.len()) };
+        let src = unsafe { std::slice::from_raw_parts(self.slot(head), dst.len()) };
+        let initialized = dst.write_copy_of_slice(src);
         if consume {
             h.head.store(head + 1, Ordering::Release);
         }
-        true
+        Some(initialized)
     }
 
     pub fn path(&self) -> &Path {
@@ -309,6 +323,10 @@ mod tests {
         assert!(!q.pop_into(&mut short));
         assert_eq!(short, [0xee; 3]);
         assert!(!q.is_empty());
+
+        let mut uninit = [MaybeUninit::uninit(); 6];
+        let front = q.read_into_uninit(&mut uninit, false).expect("peek");
+        assert_eq!(front, b"abcd");
 
         let mut long = [0xee; 6];
         assert!(q.peek_into(&mut long));

@@ -1,6 +1,7 @@
-use crate::ffi::{clear_last_error, set_last_error, write_c_string};
+use crate::ffi::{clear_last_error, set_last_error};
 use frt_shm::SharedMemoryQueue;
 use std::ffi::{c_char, c_int, c_void};
+use std::mem::MaybeUninit;
 
 fn with_queue(handle: *const c_void, f: impl FnOnce(&SharedMemoryQueue) -> c_int) -> c_int {
     clear_last_error();
@@ -42,15 +43,19 @@ pub extern "C" fn frt_shmq_create(
         }
     };
     let path = queue.path().to_string_lossy();
-    if out_path.is_null() || out_path_len <= path.len() {
+    let required = path.len() + 1;
+    if out_path.is_null() || out_path_len < required {
         set_last_error(format!(
-            "out_path buffer is null or too small: {} bytes required, \
-             {out_path_len} provided",
-            path.len() + 1
+            "out_path buffer is null or too small: {required} bytes required, \
+             {out_path_len} provided"
         ));
         return std::ptr::null_mut();
     }
-    write_c_string(out_path, out_path_len, &path);
+    // SAFETY: The caller's writable buffer holds the whole path and its NUL.
+    let dst =
+        unsafe { std::slice::from_raw_parts_mut(out_path.cast::<MaybeUninit<u8>>(), required) };
+    dst[..path.len()].write_copy_of_slice(path.as_bytes());
+    dst[path.len()].write(0);
     Box::into_raw(Box::new(queue)).cast()
 }
 
@@ -95,13 +100,7 @@ pub extern "C" fn frt_shmq_push(handle: *mut c_void, data: *const u8, len: usize
     })
 }
 
-fn read(
-    handle: *const c_void,
-    out: *mut u8,
-    len: usize,
-    operation: &str,
-    transfer: fn(&SharedMemoryQueue, &mut [u8]) -> bool,
-) -> c_int {
+fn read(handle: *const c_void, out: *mut u8, len: usize, consume: bool) -> c_int {
     with_queue(handle, |queue| {
         if out.is_null() {
             set_last_error("out is null");
@@ -110,11 +109,13 @@ fn read(
         if !check_width(queue, len, "output") {
             return -1;
         }
-        // SAFETY: The caller supplies one writable element of the checked width.
-        let buf = unsafe { std::slice::from_raw_parts_mut(out, len) };
-        if transfer(queue, buf) {
+        // SAFETY: The caller supplies one writable element of the checked
+        // width. The C++ stream passes uninitialized storage.
+        let buf = unsafe { std::slice::from_raw_parts_mut(out.cast::<MaybeUninit<u8>>(), len) };
+        if queue.read_into_uninit(buf, consume).is_some() {
             0
         } else {
+            let operation = if consume { "pop" } else { "front" };
             set_last_error(format!("{operation} failed: queue is empty"));
             -1
         }
@@ -123,10 +124,10 @@ fn read(
 
 #[no_mangle]
 pub extern "C" fn frt_shmq_front(handle: *const c_void, out: *mut u8, len: usize) -> c_int {
-    read(handle, out, len, "front", SharedMemoryQueue::peek_into)
+    read(handle, out, len, false)
 }
 
 #[no_mangle]
 pub extern "C" fn frt_shmq_pop(handle: *mut c_void, out: *mut u8, len: usize) -> c_int {
-    read(handle, out, len, "pop", SharedMemoryQueue::pop_into)
+    read(handle, out, len, true)
 }

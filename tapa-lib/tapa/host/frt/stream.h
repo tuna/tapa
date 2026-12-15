@@ -25,10 +25,10 @@ class Stream {
     CHECK_LE(depth, std::numeric_limits<uint32_t>::max())
         << "a stream of depth " << depth
         << " is deeper than a shared-memory queue holds";
-    std::array<char, 4096> path_buf{};
-    handle_ = frt_shmq_create(static_cast<uint32_t>(depth == 0 ? 1 : depth),
-                              StreamCodec<T>::kBytes, path_buf.data(),
-                              path_buf.size());
+    std::array<char, 4096> path_buf;
+    handle_ =
+        frt_shmq_create(static_cast<uint32_t>(depth), StreamCodec<T>::kBytes,
+                        path_buf.data(), path_buf.size());
     CHECK(handle_ != nullptr) << "failed to create shared-memory stream";
     path_ = path_buf.data();
   }
