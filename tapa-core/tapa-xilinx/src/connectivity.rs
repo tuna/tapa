@@ -127,7 +127,7 @@ impl<'a> ParsedBindings<'a> {
                 endpoint: format!("{kernel}.{port}").trim().into(),
             });
         }
-        let endpoint = MemoryEndpoint {
+        let endpoint = || MemoryEndpoint {
             kernel: key.0.into(),
             port: key.1.into(),
         };
@@ -138,21 +138,24 @@ impl<'a> ParsedBindings<'a> {
                 line,
                 target: target.into(),
             })?;
-        if let Some(&(first_line, first_bank)) = self.sources.get(&key) {
-            if first_bank != bank {
-                return Err(ConnectivityParseError::ConflictingBinding {
-                    line,
-                    endpoint,
-                    first_line,
-                    first_bank,
-                    second_bank: bank,
-                });
-            }
+        let (first_line, first_bank) = *self.sources.entry(key).or_insert_with(|| {
+            self.bindings.push(MemoryBinding {
+                endpoint: endpoint(),
+                bank,
+            });
+            (line, bank)
+        });
+        if bank == first_bank {
+            Ok(())
         } else {
-            self.sources.insert(key, (line, bank));
-            self.bindings.push(MemoryBinding { endpoint, bank });
+            Err(ConnectivityParseError::ConflictingBinding {
+                line,
+                endpoint: endpoint(),
+                first_line,
+                first_bank,
+                second_bank: bank,
+            })
         }
-        Ok(())
     }
 
     fn finish(self) -> MemoryBindings {
