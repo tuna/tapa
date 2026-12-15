@@ -54,6 +54,23 @@ struct StreamWidth<
         F<W, I, Q, O, N>::qmode == Q && F<W, I, Q, O, N>::omode == O>>
     : std::integral_constant<int, W> {};
 
+// The wire omits padding. Some ap_int operations, including division,
+// widen the underlying word directly. Reassign the sign bit through the
+// vendor API so it restores the word's sign extension on every lane.
+template <typename T>
+void RestoreSign(T& value) {
+  using Lane = typename StreamLanes<T>::Lane;
+  constexpr int width = IntegerWidth<Lane>::value;
+  if constexpr (std::is_same_v<Lane, ap_int<width>> &&
+                width < sizeof(Lane) * 8) {
+    if constexpr (std::is_same_v<T, Lane>) {
+      value[width - 1] = static_cast<bool>(value[width - 1]);
+    } else {
+      for (int i = 0; i < T::length; ++i) frt::RestoreSign(value[i]);
+    }
+  }
+}
+
 // Scalar registers and stream payloads use the declared bits. Objects in
 // memory, including mmap elements, retain their full C++ layout.
 template <typename T>
@@ -79,6 +96,7 @@ struct StreamCodec {
     CHECK_EQ(bytes.size(), kBytes);
     T val{};
     Copy(&val, bytes.data());
+    if constexpr (kBits) frt::RestoreSign(val);
     return val;
   }
 };
@@ -110,6 +128,7 @@ struct StreamCodec<elem_t<T>> {
     CHECK_EQ(bytes.size(), kBytes);
     elem_t<T> val{};
     Copy<false>(&val.val, bytes.data());
+    frt::RestoreSign(val.val);
     val.eot = bytes[kBytes - 1] != 0;
     return val;
   }

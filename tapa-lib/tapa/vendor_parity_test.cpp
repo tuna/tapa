@@ -185,6 +185,28 @@ TEST(VendorParity, StreamFrames) {
   CheckStreamFrame<ufixed<80, 32>, ap_ufixed<80, 32> >();
 }
 
+// A vendor integer can compare equal and print correctly while dividing
+// as a positive word. Peek returns the decoded value without assigning it
+// to another integer first, which would repair the sign extension.
+TEST(VendorParity, SignedDivisionAfterTaskAndStreamBinding) {
+  using Word = ap_int<24>;
+  using Lanes = vec_t<vec_t<ap_int<17>, 2>, 2>;
+  stream<Word> words;
+  stream<Lanes> vectors;
+  words.write(-5);
+  vectors.write(make_vec<2>(make_vec<2>(ap_int<17>(-5))));
+  task().invoke(
+      [](Word scalar, istream<Word>& in, istream<Lanes>& packed) {
+        bool ok, eot;
+        EXPECT_EQ((scalar / 2).to_int(), -2);
+        EXPECT_EQ((in.peek(ok, eot) / 2).to_int(), -2);
+        EXPECT_EQ((packed.peek(ok, eot)[1][1] / 2).to_int(), -2);
+        in.read();
+        packed.read();
+      },
+      i<24>(-5), words, vectors);
+}
+
 // A struct is where a wrong alignment shows up: the size alone can agree
 // while every member after the value sits somewhere else.
 template <int W>

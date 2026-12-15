@@ -139,6 +139,10 @@ vectors use the same order without padding between vectors. For example,
 `vec_t<i<17>, 3>` has 51 payload bits. Its host queue slot holds seven
 payload bytes followed by the EoT byte. Its FIFO wire is 52 bits wide.
 
+For `ap_int<W>`, the host restores the sign extension used by vendor
+arithmetic when unpacking stream elements and vector lanes or forwarding
+equal-width integer arguments between tasks.
+
 A `bool` or an enum with underlying type `bool` occupies a byte in a
 stream or frame, including each lane of a nested `tapa::vec_t`. For
 example, `vec_t<bool, 3>` has a 24-bit payload on a frame bank and

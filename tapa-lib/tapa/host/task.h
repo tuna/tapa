@@ -74,10 +74,8 @@ decltype(auto) forward_scalar(Arg&& arg) {
   constexpr int width = frt::IntegerWidth<To>::value;
   if constexpr (width && width == frt::IntegerWidth<From>::value &&
                 !std::is_same_v<From, To>) {
-    To result{};
     const From source(arg);
-    frt::StreamCodec<From>::Copy(&result, &source);
-    return result;
+    return frt::StreamCodec<To>::Decode(frt::StreamCodec<From>::Encode(source));
   } else {
     return std::forward<Arg>(arg);
   }
