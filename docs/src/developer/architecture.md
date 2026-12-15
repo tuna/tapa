@@ -390,6 +390,13 @@ suffix. For example, a memory `mem` alongside a scalar `mem_offset`
 gets the control `mem_offset_tapa`. Graph names and host
 argument positions stay unchanged.
 
+Only Vitis XOs need to distinguish a user memory lane from a ring in the
+absence of the task graph. If the signature occupies all three natural
+register names for an ordinary lane, `kernel.xml` retains its logical
+`tapa::mmap<T>` type. The address qualifier, bus and offsets are unchanged.
+Rings keep pointer types. XRT excludes explicitly typed user memories
+when resolving both appended and legacy register triples.
+
 `//tapa-core:tapacc_conformance_test` runs the real frontend on reference
 kernels and parses its output with the production Rust types. This catches
 schema drift that hand-written fixtures cannot detect.

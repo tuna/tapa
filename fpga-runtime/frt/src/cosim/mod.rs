@@ -1070,6 +1070,10 @@ mod tests {
         ]);
         CosimRing::of(spec).expect("use the generated counters");
 
+        // An ordinary mmap can be followed by precisely these scalars.
+        spec.args[0].host_type = "tapa::mmap<unsigned>".into();
+        assert!(frt_cosim::metadata::ring_args(&spec.args).is_empty());
+        spec.args[0].host_type = "unsigned*".into();
         // Without the collisions a suffixed triple cannot identify a ring.
         spec.args.drain(1..4);
         assert!(frt_cosim::metadata::ring_args(&spec.args).is_empty());

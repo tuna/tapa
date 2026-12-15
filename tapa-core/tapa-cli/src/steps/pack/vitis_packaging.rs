@@ -194,7 +194,7 @@ fn prepare_package_inputs(
         .unwrap_or(rtl_dir);
     let device = resolve_device_settings(state_root, flow)?;
     let (module, top_m_axi_bases) = top_rtl_m_axi_bases(rtl_dir, &design.top)?;
-    let mut kernel_ports = build_kernel_xml_ports(&top_task.ports, &top_m_axi_bases);
+    let mut kernel_ports = build_kernel_xml_ports(design.target, &top_task.ports, &top_m_axi_bases);
     let rings = design.rings();
     if !rings.is_empty() {
         let path = rtl_dir.join(format!("{}_control_s_axi.v", design.top));
@@ -240,7 +240,7 @@ pub fn project_master_aliases(
 ) -> Result<()> {
     let top = resolve_top_task(design)?;
     let (module, bases) = top_rtl_m_axi_bases(rtl_dir, &design.top)?;
-    let mut ports = build_kernel_xml_ports(&top.ports, &bases);
+    let mut ports = build_kernel_xml_ports(design.target, &top.ports, &bases);
     let aliases = assign_master_aliases(&module, &mut ports);
     for port in direct {
         let name = tapa_ir::port::sanitize_array_name(&port.name);
@@ -848,7 +848,7 @@ mod tests {
             ))
             .unwrap()
         });
-        let mut ports = build_kernel_xml_ports(&args, &bases);
+        let mut ports = build_kernel_xml_ports(tapa_ir::Target::XilinxVitis, &args, &bases);
         let staged = stage_master_aliases(dir.path(), "Top", module, &mut ports)
             .unwrap()
             .unwrap();

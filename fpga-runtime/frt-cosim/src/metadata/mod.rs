@@ -169,9 +169,12 @@ fn unchanged_args(args: &[ArgSpec]) -> impl Iterator<Item = &ArgSpec> {
 /// against the earlier names before accepting an escaped spelling. A user may
 /// have taken even all three natural names.
 pub fn ring_args(args: &[ArgSpec]) -> HashMap<u32, [&ArgSpec; 3]> {
-    let memories = args
-        .iter()
-        .filter(|arg| matches!(arg.kind, ArgKind::Mmap { .. }));
+    // A typed user mmap keeps its arguments even when they have the
+    // names and widths of ring controls. Older kernels use pointer types.
+    let memories = args.iter().filter(|arg| {
+        matches!(arg.kind, ArgKind::Mmap { .. })
+            && !(arg.host_type.starts_with("tapa::mmap<") && arg.host_type.ends_with('>'))
+    });
     let mut owners = memories.clone().rev();
     let mut rings = HashMap::new();
     let first = args_by_name(unchanged_args(args));

@@ -17,9 +17,21 @@ use tapa_xilinx::{KernelXmlPort, PortCategory};
 /// each with its data width, which an M-AXI port states over the element's;
 /// an empty map means "take the ports at their declared fan-out".
 pub(super) fn build_kernel_xml_ports(
+    target: Target,
     ports: &[Port],
     m_axi_bases: &BTreeMap<String, Option<u32>>,
 ) -> Vec<KernelXmlPort> {
+    // XRT sees the linked XML without the source graph. All three names
+    // of a ring can be ordinary arguments, even in the expected order.
+    let users = (target == Target::XilinxVitis
+        && ports.iter().any(|p| p.name.ends_with("_ring_shape")))
+    .then(|| {
+        ports
+            .iter()
+            .filter(|p| !p.cat.is_mmap_like() && p.ring.is_none())
+            .flat_map(|p| p.kernel_arg_names(target))
+            .collect::<BTreeSet<_>>()
+    });
     let mut overrides = hmap_buses(ports, m_axi_bases);
     let mut out = Vec::<KernelXmlPort>::new();
     for (index, port) in ports.iter().enumerate() {
@@ -36,30 +48,40 @@ pub(super) fn build_kernel_xml_ports(
                 PortCategory::OStream
             }
         };
-        // A ring's argument is the address of its elements.
-        let ctype = if port.ring.is_some() {
-            format!("{}*", port.ctype)
-        } else {
-            port.ctype.clone()
-        };
-        let emit = |name| {
+        let emit = |name: String| {
             let width = if category == PortCategory::MAxi {
                 m_axi_bases.get(&name).copied().flatten()
             } else {
                 port.plio_axis_width()
+            };
+            // Keep the source mmap type on an ambiguous user lane. A ring
+            // always uses the address of its elements, even on a collision.
+            let ctype = if port.ring.is_some() {
+                format!("{}*", port.ctype)
+            } else if port.cat.is_mmap_like()
+                && users.as_ref().is_some_and(|args| {
+                    tapa_ir::ring_registers(&name)
+                        .iter()
+                        .all(|r| args.contains(&r.name))
+                })
+            {
+                let element = port.ctype.strip_suffix('*').unwrap_or(&port.ctype);
+                format!("tapa::mmap<{element}>")
+            } else {
+                port.ctype.clone()
             };
             out.push(KernelXmlPort {
                 name,
                 category,
                 width: width.unwrap_or(port.width),
                 port: String::new(),
-                ctype: ctype.clone(),
+                ctype,
             });
         };
         if let Some(buses) = overrides.remove(&index) {
             buses.into_iter().cloned().for_each(emit);
         } else {
-            port.kernel_arg_names(Target::XilinxVitis).for_each(emit);
+            port.kernel_arg_names(target).for_each(emit);
         }
     }
     out
@@ -196,7 +218,7 @@ mod tests {
             frame: 8,
             slots: 4,
         };
-        let args = build_kernel_xml_ports(&ports, &BTreeMap::new());
+        let args = build_kernel_xml_ports(Target::XilinxVitis, &ports, &BTreeMap::new());
         let slave = "localparam
             ADDR_Q_HOST_FRAMES_DATA_0   = 6'h10,
             ADDR_Q_OFFSET_DATA_0        = 6'h18,
@@ -212,13 +234,27 @@ mod tests {
     }
 
     #[test]
+    fn matching_scalar_names_do_not_turn_a_memory_lane_into_a_ring() {
+        let ports = [
+            port("q[0]", ArgCategory::Mmap, "int*", 32),
+            port("q_0_host_frames", ArgCategory::Istream, "int", 32),
+            port("q_0_host_frames_tapa", ArgCategory::Scalar, "int", 32),
+            port("q_0_kernel_frames", ArgCategory::Scalar, "int", 32),
+            port("q_0_ring_shape", ArgCategory::Scalar, "uint64_t", 64),
+        ];
+        let project = |target| build_kernel_xml_ports(target, &ports, &BTreeMap::new());
+        assert_eq!(project(Target::XilinxVitis)[0].ctype, "tapa::mmap<int>");
+        assert_eq!(project(Target::XilinxSlash)[0].ctype, "int*");
+    }
+
+    #[test]
     fn build_kernel_xml_ports_translates_categories() {
         let ports = vec![
             port("n", ArgCategory::Scalar, "int", 32),
             port("gmem", ArgCategory::Mmap, "int*", 512),
             port("i0", ArgCategory::Istream, "tapa::istream<int>", 32),
         ];
-        let out = build_kernel_xml_ports(&ports, &BTreeMap::new());
+        let out = build_kernel_xml_ports(Target::XilinxVitis, &ports, &BTreeMap::new());
         assert_eq!(out.len(), 3);
         assert!(matches!(out[0].category, PortCategory::Scalar));
         assert!(matches!(out[1].category, PortCategory::MAxi));
@@ -231,7 +267,7 @@ mod tests {
             chan_count: Some(3),
             ..port("gmem", ArgCategory::Mmap, "int*", 64)
         }];
-        let out = build_kernel_xml_ports(&ports, &BTreeMap::new());
+        let out = build_kernel_xml_ports(Target::XilinxVitis, &ports, &BTreeMap::new());
         assert_eq!(out.len(), 3);
         assert_eq!(out[0].name, "gmem_0");
         assert_eq!(out[1].name, "gmem_1");
@@ -241,7 +277,7 @@ mod tests {
     #[test]
     fn build_kernel_xml_ports_sanitizes_indexed_names() {
         let ports = vec![port("chan[0]", ArgCategory::Mmap, "int*", 64)];
-        let out = build_kernel_xml_ports(&ports, &BTreeMap::new());
+        let out = build_kernel_xml_ports(Target::XilinxVitis, &ports, &BTreeMap::new());
         assert_eq!(out[0].name, "chan_0");
         let block = m_axi_param_block(&out);
         assert_eq!(block[0].0, "chan_0");
@@ -269,7 +305,7 @@ mod tests {
             .map(|name| (name, None))
             .collect();
         for _ in 0..2 {
-            let xml = build_kernel_xml_ports(&ports, &buses);
+            let xml = build_kernel_xml_ports(Target::XilinxVitis, &ports, &buses);
             assert_eq!(
                 xml.into_iter().map(|p| p.name).collect::<Vec<_>>(),
                 ports.iter().flat_map(names).collect::<Vec<_>>()
@@ -288,7 +324,7 @@ mod tests {
             .map(|name| (name.to_owned(), None))
             .into();
 
-        let xml_ports = build_kernel_xml_ports(&ports, &m_axi_bases);
+        let xml_ports = build_kernel_xml_ports(Target::XilinxVitis, &ports, &m_axi_bases);
         assert_eq!(xml_ports.len(), 1);
         assert_eq!(xml_ports[0].name, "mat_a");
 
@@ -298,7 +334,7 @@ mod tests {
 
         // Without a collapsed bus, keep live channels in argument order.
         m_axi_bases.remove("mat_a");
-        let sparse = build_kernel_xml_ports(&ports, &m_axi_bases);
+        let sparse = build_kernel_xml_ports(Target::XilinxVitis, &ports, &m_axi_bases);
         assert_eq!(sparse.len(), 2);
         assert_eq!(sparse[0].name, "mat_a_2");
         assert_eq!(sparse[1].name, "mat_a_11");
@@ -316,7 +352,7 @@ mod tests {
             port("y[0]", ArgCategory::Mmap, "Vec3*", 96),
         ];
         let buses = ["x_0", "y_0"].map(|name| (name.to_owned(), Some(128)));
-        let xml = build_kernel_xml_ports(&ports, &buses.into());
+        let xml = build_kernel_xml_ports(Target::XilinxVitis, &ports, &buses.into());
         assert_eq!(
             xml.iter().map(|p| p.width).collect::<Vec<_>>(),
             [128, 16, 32, 128]
@@ -329,7 +365,11 @@ mod tests {
             port("n", ArgCategory::Scalar, "int", 32),
             port("gmem", ArgCategory::Mmap, "int*", 512),
         ];
-        let block = m_axi_param_block(&build_kernel_xml_ports(&ports, &BTreeMap::new()));
+        let block = m_axi_param_block(&build_kernel_xml_ports(
+            Target::XilinxVitis,
+            &ports,
+            &BTreeMap::new(),
+        ));
         assert_eq!(block.len(), 1);
         assert_eq!(block[0].0, "gmem");
         assert!(block[0].1.iter().any(|(k, v)| k == "HAS_BURST" && v == "0"));
