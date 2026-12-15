@@ -25,6 +25,9 @@ struct invoke_slot {
 // Runs `f` as a task, the instance of `slot` if not null.
 void schedule(bool detach, const std::function<void()>&,
               const invoke_slot* slot = nullptr);
+// Hand an already bound invocation to the worker without copying its ports.
+void submit(bool detach, std::function<void()> body,
+            const invoke_slot* slot = nullptr);
 void schedule_cleanup(const std::function<void()>&);
 
 // The path of the running task instance, whose body is the function

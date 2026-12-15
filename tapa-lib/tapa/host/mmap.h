@@ -206,14 +206,14 @@ class async_mmap : public mmap<T> {
   static async_mmap unscheduled(super mem) { return async_mmap(mem); }
 
   // Serves the channels from host memory.
-  void serve() { internal::schedule(/*detach=*/true, *this); }
+  void serve() { internal::submit(/*detach=*/true, *this); }
 
   // Serves `use(*this)` from host memory, for as long as it runs; whatever
   // it requested is complete when it returns.
   template <typename Use>
   void serve_while(Use&& use) {
     auto stop = std::make_shared<std::atomic<bool>>(false);
-    internal::schedule(/*detach=*/true, [server = *this, stop]() mutable {
+    internal::submit(/*detach=*/true, [server = *this, stop]() mutable {
       server.run(stop.get());
     });
     use(*this);

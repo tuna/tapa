@@ -81,6 +81,10 @@ thread_local int binding_param = 0;
 
 void schedule(bool detach, const std::function<void()>& f,
               const invoke_slot* slot) {
+  submit(detach, f, slot);
+}
+
+void submit(bool detach, std::function<void()> body, const invoke_slot* slot) {
   const auto& parent = *current_instance;
   instance self;
   self.detached = detach || parent.detached;
@@ -89,7 +93,7 @@ void schedule(bool detach, const std::function<void()>& f,
   } else if (const auto* path = std::get_if<std::string>(&parent.location)) {
     self.location = *path;
   }
-  self.body = f;
+  self.body = std::move(body);
   enqueue(std::move(self));
 }
 
@@ -321,11 +325,11 @@ void schedule_invoke(recorded_invoke& invoke) {
     if (serve) serve(/*crossing=*/nullptr);
   }
   if (invoke.on_return.empty()) {
-    schedule(invoke.detach, invoke.functor);
+    submit(invoke.detach, std::move(invoke.functor));
     return;
   }
-  schedule(invoke.detach, [run = std::move(invoke.functor),
-                           actions = std::move(invoke.on_return)] {
+  submit(invoke.detach, [run = std::move(invoke.functor),
+                         actions = std::move(invoke.on_return)] {
     run();
     for (const auto& action : actions) action();
   });
@@ -419,7 +423,7 @@ std::vector<recorded_invoke> record_invokes(
     CHECK_EQ(children.size(), task.invokes)
         << "wrong call count in " << scope_name(tasks.data(), &task)
         << "; rebuild the kernel from this source";
-    // Inlining bypasses schedule(), so propagate detach here as well.
+    // Inlining bypasses submit(), so propagate detach here as well.
     // Push in reverse to visit the first call next.
     while (!children.empty()) {
       auto& child = children.back();
@@ -533,10 +537,10 @@ bool hybrid_run(frt::Instance& instance, int bound_args,
               << " AI Engine stream(s)";
   }
   task scope;
-  for (const auto& forward : forwards) schedule(/*detach=*/false, forward);
+  for (auto& forward : forwards) submit(/*detach=*/false, std::move(forward));
   for (auto& invoke : invokes) schedule_invoke(invoke);
   if (replaying) {
-    schedule(/*detach=*/false, [&instance] {
+    submit(/*detach=*/false, [&instance] {
       while (!instance.IsFinished())
         yield("the AI Engine simulator is running");
       instance.ReadFromDevice();

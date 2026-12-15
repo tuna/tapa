@@ -122,7 +122,7 @@ void schedule_frt_instance(InstancePtr instance) {
     device_wait(const device_wait&) : device_wait() {}
     ~device_wait() { note_frt_instance_finished(); }
   };
-  schedule(/*detach=*/false, [instance, wait = device_wait{}]() {
+  submit(/*detach=*/false, [instance, wait = device_wait{}]() {
     instance->WriteToDevice();
     instance->Exec();
     instance->ReadFromDevice();
@@ -309,7 +309,7 @@ struct invoker {
     const bool detach = mode == InvokeMode::kDetach;
     using Values =
         std::tuple<std::decay_t<std::tuple_element_t<Is, Params>>...>;
-    auto values = [&] {
+    auto bind = [&] {
       // Only accessors run in the binding scope (see binding_log_prefix).
       struct binding {
         ~binding() { set_binding(nullptr, 0); }
@@ -319,16 +319,17 @@ struct invoker {
           (set_binding(recording ? nullptr : &slot, static_cast<int>(Is)),
            accessor<std::tuple_element_t<Is, Params>, Args>::access(
                std::forward<Args>(args)))...};
-    }();
-    auto run = [func = FuncType(f), values]() mutable {
-      std::apply(func, values);
     };
-    if (!recording) {
-      schedule(detach, std::move(run), &slot);
-      return;
-    }
-    recorded_invoke invoke{detach, std::move(run), {}, {}};
-    (record_argument(invoke, sizeof...(Is), Is, std::get<Is>(values)), ...);
+    struct call {
+      Values values;
+      FuncType func;
+      void operator()() { std::apply(func, values); }
+    };
+    call run{bind(), FuncType(f)};
+    if (!recording) return submit(detach, std::move(run), &slot);
+    recorded_invoke invoke{detach, {}, {}, {}};
+    (record_argument(invoke, sizeof...(Is), Is, std::get<Is>(run.values)), ...);
+    invoke.functor = std::move(run);
     recording->push_back(std::move(invoke));
   }
 
