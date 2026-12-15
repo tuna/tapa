@@ -681,7 +681,7 @@ fn a_pl_leaf_in_an_aie_upper_task_runs_on_the_pl() {
 
 #[test]
 fn the_pl_projection_turns_plios_into_top_axis_ports() {
-    let g = vadd_graph(32);
+    let mut g = vadd_graph(32);
     let partition = partition_of(&g);
     let pl = partition.pl_projection(&g).expect("project");
     assert!(!pl.tasks.contains_key("Add"), "the AI Engine task is gone");
@@ -708,6 +708,14 @@ fn the_pl_projection_turns_plios_into_top_axis_ports() {
         ],
         "the top writes what the AI Engine reads, and reads what it writes"
     );
+    pl.validate().expect("external PLIO");
+
+    // Projection removes the AI Engine consumer. The original internal
+    // FIFO still needs that reference before the split.
+    let top = g.tasks.get_mut("Top").unwrap();
+    top.fifos.get_mut("a_q").unwrap().consumed_by = None;
+    let err = AiePartition::split(&g, TopFrames::Gmio).expect_err("missing AI Engine end");
+    assert!(err.0.contains("tasks.Top.fifos.a_q.consumed_by"), "{err}");
 }
 
 /// A hybrid top left with only stream ports packages as `ap_ctrl_none`, a

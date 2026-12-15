@@ -282,6 +282,13 @@ between compiler steps. `WorkState` has a version stamp, and the nested
 `TaskGraph` has its own frontend schema version. Readers reject unsupported
 versions instead of attempting to interpret stale data.
 
+For a FIFO with a depth, each child writer must have a matching
+`produced_by` reference and each child reader a matching `consumed_by`
+reference. The hierarchy walk checks for missing references when reading
+the graph, before flattening or AI Engine partitioning, and on the physical
+graph used for RTL generation. An unbound direction or a depthless external
+port such as a projected PLIO needs no such reference.
+
 An AI Engine kernel includes the translation unit that defines its entry
 point. For an explicit specialization this is the definition's own file.
 When a frame changes a template task's signature, `tapacc` records the

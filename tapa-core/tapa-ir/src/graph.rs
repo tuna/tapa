@@ -246,9 +246,10 @@ impl TaskGraph {
     /// names within a task, a leaf invoking a child, an undeclared child,
     /// a cycle in the task hierarchy, an invalid invoke-site constant, an
     /// argument bound to a port its child lacks or to an incompatible parent port/FIFO,
-    /// a stream with duplicate readers or writers, contradictory endpoint
-    /// references or mismatched element widths, a runtime scalar forwarded
-    /// at a different width, an AI Engine stream or asynchronous memory port
+    /// a missing internal endpoint reference, a stream with duplicate
+    /// readers or writers, contradictory endpoint references or mismatched
+    /// element widths, a runtime scalar forwarded at a different width,
+    /// an AI Engine stream or asynchronous memory port
     /// that cannot carry whole 32-bit words, an invalid PLIO setting, a kernel
     /// argument ID that exceeds 32 bits, a zero-width port, a stream of depth 0,
     /// a misplaced ring or one whose slot count is not a nonzero power of two,
@@ -548,8 +549,8 @@ impl TaskGraph {
     /// validation. An explicit stack keeps deep hierarchies off the call stack.
     ///
     /// # Errors
-    /// Returns the callback's first error or reports a hierarchy cycle or
-    /// a leaf task that invokes a child.
+    /// Returns the callback's first error or reports a hierarchy cycle, a leaf
+    /// invoking a child or a binding without its internal FIFO reference.
     pub fn try_summarize_hierarchy<'g, T, E: From<ParseError>>(
         &'g self,
         roots: impl IntoIterator<Item = &'g str>,
@@ -573,7 +574,11 @@ impl TaskGraph {
         loop {
             let name = if let Some((parent, task, children)) = path.last_mut() {
                 let Some(child) = children.next() else {
-                    complete.insert(*parent, summarize(parent, task, &complete)?);
+                    // Check before a projection can hide a bound endpoint, but
+                    // let the callback diagnose incompatible bindings first.
+                    let result = summarize(parent, task, &complete)?;
+                    task.validate_internal_endpoints(parent)?;
+                    complete.insert(*parent, result);
                     active.remove(*parent);
                     path.pop();
                     continue;
@@ -761,6 +766,37 @@ impl Task {
         links
     }
 
+    /// Check that each child binding to an internal FIFO has a reference.
+    /// Depthless ports and unbound directions need none.
+    fn validate_internal_endpoints(&self, owner: &str) -> Result<(), ParseError> {
+        // Complete graphs need no second traversal of the arguments.
+        if self.fifos.values().all(|fifo| {
+            fifo.depth.is_none() || (fifo.produced_by.is_some() && fifo.consumed_by.is_some())
+        }) {
+            return Ok(());
+        }
+        for ((child, index, _), port, arg) in self.arguments() {
+            let Some((stream, role)) = arg.stream_endpoint() else {
+                continue;
+            };
+            if self
+                .fifos
+                .get(stream)
+                .is_some_and(|fifo| fifo.depth.is_some() && fifo.endpoint(role).is_none())
+            {
+                let field = role.select("produced_by", "consumed_by");
+                return Err(ParseError::Schema {
+                    path: format!("tasks.{owner}.fifos.{stream}.{field}"),
+                    message: format!(
+                        "internal stream `{stream}` is bound to `{child}[{index}].{port}` \
+                         but lacks `{field}`"
+                    ),
+                });
+            }
+        }
+        Ok(())
+    }
+
     /// Validate every argument once, after its child's frame sizes are
     /// known. Forward the largest frame through each port and check both
     /// ends of each local stream against the actual invocation bindings.
@@ -837,7 +873,7 @@ impl Task {
                     ),
                 });
             }
-            // Endpoint metadata may be incomplete, but cannot override a binding.
+            // Compare actual bindings even when an endpoint is missing.
             if let Some(end) = fifo.and_then(|f| f.endpoint(role)) {
                 if end.0 != child || end.1 as usize != index {
                     let field = role.select("produced_by", "consumed_by");
@@ -1273,6 +1309,17 @@ mod tests {
         };
         parse(&graph()).expect("matching stream widths");
 
+        let mut sparse = graph();
+        sparse["tasks"]["Top"]["fifos"]["arrays[0]"] = json!({});
+        sparse["tasks"]["Top"]["fifos"]["q"]["produced_by"] = Value::Null;
+        reject(
+            &sparse,
+            "tasks.Top.fifos.q.produced_by",
+            "bound to `Producer[0].out` but lacks `produced_by`",
+        );
+        sparse["tasks"]["Top"]["tasks"]["Producer"] = json!([]);
+        parse(&sparse).expect("an external port and an unbound direction need no reference");
+
         // A second invoke cannot reuse the same channel, including a
         // stream-array element already bound to a frame view.
         for (task, port, cat, stream, action) in [
@@ -1665,7 +1712,11 @@ mod tests {
         // explicit endpoint must identify the instance that binds it.
         let mut partial = stream_pair(&writer, &reader, "hls");
         partial["T"]["fifos"]["q"]["consumed_by"] = Value::Null;
-        check(partial.clone()).expect("matching frames with partial metadata");
+        reject(
+            &hls("T", partial.clone()),
+            "tasks.T.fifos.q.consumed_by",
+            "bound to `Dst[0].in` but lacks `consumed_by`",
+        );
         partial["Dst"]["ports"][0]["frame"] = json!(4);
         rejects(partial, "consumer frames of 4");
         let mut stale = stream_pair(&writer, &reader, "hls");

@@ -198,8 +198,9 @@ pub fn flatten(graph: &TaskGraph) -> Result<TaskGraph, TransformError> {
 ///
 /// # Errors
 /// Reject missing definitions, a leaf top, a leaf invoking children, a cyclic
-/// hierarchy, unrepresentable occurrence or channel indices, allocation
-/// failure for the instance lists, and distinct FIFOs with the same flat name.
+/// hierarchy, a missing reference for a bound internal FIFO end, unrepresentable
+/// occurrence or channel indices, allocation failure for the instance lists, and
+/// distinct FIFOs with the same flat name.
 pub fn flatten_with_origins(graph: &TaskGraph) -> Result<FlatProjection, TransformError> {
     let top_name = &graph.top;
     let top_def = graph

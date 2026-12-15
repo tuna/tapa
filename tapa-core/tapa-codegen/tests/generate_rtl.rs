@@ -879,6 +879,16 @@ fn test_generate_rtl_with_fifo() {
         top_v.contains("fifo_0_dout") || top_v.contains("fifo_0_din"),
         "parent should contain FIFO wire declarations, got:\n{top_v}"
     );
+
+    // Direct callers can bypass JSON validation. Omitting the consumer
+    // used to leave undeclared, implicitly one-bit wires in the parent.
+    let mut missing = stream_state(16);
+    let top = missing.design.tasks.get_mut("top").unwrap();
+    top.fifos.get_mut("fifo_0").unwrap().consumed_by = None;
+    reject_preserving_modules(
+        missing,
+        &["tasks.top.fifos.fifo_0.consumed_by", "consumer[0].in_data"],
+    );
 }
 
 #[test]

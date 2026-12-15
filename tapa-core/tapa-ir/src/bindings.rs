@@ -36,8 +36,8 @@ pub struct FifoEndpoint<'a> {
 
 /// One stream's declaration, resolved ends, and physical channel shape.
 ///
-/// Endpoint metadata may be absent even when a child binds a port. Keep
-/// the first known width per direction independently of that metadata.
+/// Depthless ports and unchecked graphs may lack endpoint metadata even
+/// when a child binds a port. Keep the first known width per direction.
 #[derive(Debug, Clone, Copy)]
 pub struct FifoBindings<'a> {
     pub definition: &'a InterconnectDefinition,
@@ -85,7 +85,7 @@ impl<'g> PortDeclarations<'g> {
     /// To inspect a single stream, look it up by name in this map. Its
     /// `producer`, `consumer` and `frame` fields describe both ends and any
     /// frame channel, including views that pass through an upper task.
-    /// A missing endpoint is external. A declared endpoint stays present
+    /// External ends need no reference. A declared endpoint stays present
     /// even if its task, instance or argument cannot be resolved.
     #[must_use]
     pub fn fifo_bindings(
