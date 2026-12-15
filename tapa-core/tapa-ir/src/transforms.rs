@@ -317,12 +317,13 @@ pub(crate) fn append_scope(path: &mut String, local: &str) {
 /// instance declares becomes `<instance>_<fifo>` in the parent, and an
 /// inlined child is named `<instance>_<child instance>` ([`scoped_name`]).
 /// A detached instance's children are detached; a sequential invoke on
-/// either level is an error. Tasks no longer reachable are dropped. The top
+/// either level is an error, even on calls to an empty body. The top
 /// and any PL movers its AI Engine kernels require stay.
 pub(crate) fn inline_uppers<T>(
     graph: &TaskGraph,
     live: &BTreeMap<&str, T>,
     inline: impl Fn(&T) -> bool,
+    empty: impl Fn(&T) -> bool,
 ) -> Result<TaskGraph, TransformError> {
     // An earlier caller inlines the original definition. A later
     // caller sees its already expanded children. Preserve that ordering
@@ -349,8 +350,11 @@ pub(crate) fn inline_uppers<T>(
         let mut pending = BTreeSet::from_iter(owner.children().filter_map(selected));
         if !pending.is_empty() {
             while let Some(child) = pending.pop_first() {
-                let def = tasks.get(child).unwrap_or_else(|| &graph.tasks[child]);
-                pending.extend(def.children().filter_map(selected));
+                let def = (!empty(&live[child]))
+                    .then(|| tasks.get(child).unwrap_or_else(|| &graph.tasks[child]));
+                if let Some(def) = def {
+                    pending.extend(def.children().filter_map(selected));
+                }
                 expand(name, &mut owner, child, def)?;
                 // Indirect references were lifted before the last direct caller.
                 if last_caller.get(child) == Some(&name) {
@@ -366,7 +370,12 @@ pub(crate) fn inline_uppers<T>(
 }
 
 /// Inlines every instance of `child` that `parent` invokes.
-fn expand(parent: &str, owner: &mut Task, child: &str, def: &Task) -> Result<(), TransformError> {
+fn expand(
+    parent: &str,
+    owner: &mut Task,
+    child: &str,
+    def: Option<&Task>,
+) -> Result<(), TransformError> {
     let refuse = |reason: String| TransformError::Inline {
         parent: parent.to_string(),
         task: child.to_string(),
@@ -380,6 +389,7 @@ fn expand(parent: &str, owner: &mut Task, child: &str, def: &Task) -> Result<(),
                 instance.step
             )));
         }
+        let Some(def) = def else { continue };
         let scope = instance.canonical_name(child, index);
         let fifos = lift_fifos(def, &mut owner.fifos, false, |name| {
             scoped_name(&scope, name)

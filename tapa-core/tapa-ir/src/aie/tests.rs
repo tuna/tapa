@@ -155,10 +155,7 @@ fn empty_upper_bodies_do_not_expand_into_billions_of_calls() {
         calls.get_mut("H0").unwrap()[0].step = step;
         // A detached call at the bottom must not force 2^32 visits.
         if step <= 0 {
-            assert!(matches!(
-                expansion(&g).unwrap().live["H32"].kind,
-                ScopeKind::Empty(_)
-            ));
+            assert!(expansion(&g).unwrap().live["H32"].empty_inputs.is_some());
         }
         AiePartition::derive(&g, TopFrames::Gmio).map(Option::unwrap)
     };
@@ -167,13 +164,33 @@ fn empty_upper_bodies_do_not_expand_into_billions_of_calls() {
     assert!(!joined.run_forever);
     // A step on a call still applies even if the callee has no work.
     assert!(derive(1).unwrap_err().0.contains("sequentially"));
-    assert!(derive(-1).unwrap().run_forever);
-    // A missing forwarding argument must still be diagnosed inside H1.
+    let detached = derive(-1).unwrap();
+    assert!(detached.run_forever);
+
+    // Check the projected calls on a short mixed stretch so a regression
+    // fails before the full hierarchy is visited.
+    let mut mixed = g.clone();
+    for name in ["H2", "H3"] {
+        mixed.tasks.get_mut(name).unwrap().synth = SynthTarget::Hls;
+    }
+    mixed.validate().unwrap();
+    let projected = by_fabric(&mixed, &expansion(&mixed).unwrap()).unwrap();
+    assert!(projected.tasks["H4"].tasks.is_empty());
+    assert_eq!(partition_of(&mixed), detached);
+    let owner = mixed.tasks.get_mut("H4").unwrap();
+    owner.tasks.get_mut("H3").unwrap()[0].step = 1;
+    let error = AiePartition::derive(&mixed, TopFrames::Gmio).unwrap_err();
+    assert!(error.0.contains("invoked sequentially (step 1)"));
+
+    // Named arguments still need resolution whether H1 is retained or lifted.
     g.tasks.get_mut("H2").unwrap().tasks.get_mut("H1").unwrap()[1]
         .args
         .clear();
-    let error = AiePartition::derive(&g, TopFrames::Gmio).unwrap_err();
-    assert!(error.0.contains("`n` bound to `H0.n`"));
+    for synth in [SynthTarget::Aie, SynthTarget::Hls] {
+        g.tasks.get_mut("H1").unwrap().synth = synth;
+        let error = AiePartition::derive(&g, TopFrames::Gmio).unwrap_err();
+        assert!(error.0.contains("`n` bound to `H0.n`"));
+    }
 }
 
 #[test]

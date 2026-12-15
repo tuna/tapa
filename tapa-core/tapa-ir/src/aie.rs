@@ -1278,23 +1278,13 @@ pub struct MemoryCrossing {
 }
 
 /// Mixed scopes expand on both sides. The host also expands the top and
-/// pure AI Engine scopes with memory users. An empty body needs no
-/// traversal once its invocation policy and bindings are known.
+/// pure AI Engine scopes with memory users.
 #[derive(Default, PartialEq, Eq)]
-enum ScopeKind<'g> {
+enum ScopeKind {
     #[default]
     Retain,
     Mixed,
     HostOnly,
-    Empty(BTreeSet<&'g str>),
-}
-
-impl ScopeKind<'_> {
-    /// An empty body has no local FIFOs. Every name it passes on must
-    /// come from this call. Otherwise visit it to report the bad binding.
-    fn skips_body(&self, call: &TaskInstance) -> bool {
-        matches!(self, Self::Empty(inputs) if inputs.iter().all(|&p| call.args.contains_key(p)))
-    }
 }
 
 #[derive(Default)]
@@ -1302,12 +1292,24 @@ struct Leaves<'g> {
     pl: bool,
     aie: bool,
     memory: bool,
-    kind: ScopeKind<'g>,
+    kind: ScopeKind,
+    // A body with no work or local FIFOs may still forward these names.
+    // This is independent of whether the host inlines its calls.
+    empty_inputs: Option<BTreeSet<&'g str>>,
     // Independent counts per invocation. One retained host call can
     // represent many kernels. Saturation exceeds any allocatable vector.
     slots: Saturating<u64>,
     kernels: Saturating<usize>,
     host_entries: Saturating<usize>,
+}
+
+impl Leaves<'_> {
+    /// Unresolved names need a visit to diagnose the bad binding.
+    fn skips_body(&self, call: &TaskInstance) -> bool {
+        self.empty_inputs
+            .as_ref()
+            .is_some_and(|inputs| inputs.iter().all(|&p| call.args.contains_key(p)))
+    }
 }
 
 #[derive(Default)]
@@ -1336,7 +1338,7 @@ fn expansion(graph: &TaskGraph) -> Result<Expansion<'_>, AieError> {
                     memory: !upper && task.ports.iter().any(|p| p.cat == ArgCategory::AsyncMmap),
                     ..Leaves::default()
                 };
-                let mut empty = upper && aie && task.fifos.is_empty();
+                let mut empty = upper && task.fifos.is_empty();
                 if upper {
                     for (child, calls) in &task.tasks {
                         if calls.is_empty() {
@@ -1350,10 +1352,7 @@ fn expansion(graph: &TaskGraph) -> Result<Expansion<'_>, AieError> {
                         // Inlining propagates detach to every lifted child.
                         // Only a call reaching the array affects its lifetime.
                         expanded.run_forever |= child.aie && calls.iter().any(|c| c.step < 0);
-                        empty = empty
-                            && calls
-                                .iter()
-                                .all(|c| c.step <= 0 && child.kind.skips_body(c));
+                        empty = empty && calls.iter().all(|c| c.step <= 0 && child.skips_body(c));
                         below.pl |= child.pl;
                         below.aie |= child.aie;
                         below.memory |= child.memory;
@@ -1373,6 +1372,13 @@ fn expansion(graph: &TaskGraph) -> Result<Expansion<'_>, AieError> {
                     below.aie = aie;
                     below.pl = !aie;
                 }
+                if empty && !below.pl {
+                    below.empty_inputs = Some(
+                        task.arguments()
+                            .filter_map(|(_, _, arg)| arg.name())
+                            .collect(),
+                    );
+                }
                 let mixed = (aie && below.pl) || (!aie && below.aie);
                 if name != graph.top && mixed {
                     below.kind = ScopeKind::Mixed;
@@ -1383,13 +1389,6 @@ fn expansion(graph: &TaskGraph) -> Result<Expansion<'_>, AieError> {
                         below.kind = ScopeKind::HostOnly;
                     } else {
                         below.host_entries = Saturating(1);
-                        if empty {
-                            below.kind = ScopeKind::Empty(
-                                task.arguments()
-                                    .filter_map(|(_, _, arg)| arg.name())
-                                    .collect(),
-                            );
-                        }
                     }
                 }
                 Ok::<_, crate::ParseError>(below)
@@ -1420,14 +1419,21 @@ fn by_fabric<'g>(
     if !expanded.rewrite && expanded.live.len() == graph.tasks.len() {
         return Ok(Cow::Borrowed(graph));
     }
-    inline_uppers(graph, &expanded.live, |s| s.kind == ScopeKind::Mixed)
-        .map(Cow::Owned)
-        .map_err(|error| {
-            AieError(format!(
-                "{error}; an upper task whose subtree mixes PL and AI Engine tasks is inlined \
-                 into its parent, so it and its children must be invoked joined or detached"
-            ))
-        })
+    inline_uppers(
+        graph,
+        &expanded.live,
+        |s| s.kind == ScopeKind::Mixed,
+        // Before substitution only literal arguments are independent of
+        // the enclosing scope. A name might still create a crossing.
+        |s| s.empty_inputs.as_ref().is_some_and(BTreeSet::is_empty),
+    )
+    .map(Cow::Owned)
+    .map_err(|error| {
+        AieError(format!(
+            "{error}; an upper task whose subtree mixes PL and AI Engine tasks is inlined \
+             into its parent, so it and its children must be invoked joined or detached"
+        ))
+    })
 }
 
 /// Gabow's walk finds strongly connected components using only outgoing
@@ -1781,7 +1787,7 @@ impl<'g> Builder<'g> {
             bindings.insert(port.as_str(), self.binding(parent, child, port, arg)?);
         }
         let def = task(self.graph, child)?;
-        if self.expanded[child].kind.skips_body(instance) {
+        if self.expanded[child].skips_body(instance) {
             return Ok(None);
         }
         let name = instance.canonical_name(child, index);
