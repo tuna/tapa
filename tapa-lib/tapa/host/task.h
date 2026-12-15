@@ -335,6 +335,20 @@ struct invoker {
       is_stream_array<std::decay_t<std::tuple_element_t<I, Params>>>,
       std::decay_t<Arg>, Arg&&>;
 
+  template <typename Param, bool Device = false, typename Arg>
+  static decltype(auto) top_value(Arg&& arg) {
+    using View = std::decay_t<Param>;
+    if constexpr (is_stream_array<View>) {
+      return accessor<Param, Arg>::from_start(std::forward<Arg>(arg));
+    } else if constexpr (Device) {
+      return std::forward<Arg>(arg);  // retain buffer access tags
+    } else if constexpr (is_memory_handle<View>) {
+      return accessor<Param, Arg&>::access(arg);
+    } else {
+      return forward_scalar<Param>(std::forward<Arg>(arg));
+    }
+  }
+
   template <typename... Args, size_t... Is>
   static int64_t invoke_top(F&& f, const std::string& bitstream,
                             std::index_sequence<Is...> indices,
@@ -344,8 +358,7 @@ struct invoker {
     }
     LOG(INFO) << "running software simulation with TAPA library";
     const auto tic = std::chrono::steady_clock::now();
-    f(forward_scalar<std::tuple_element_t<Is, Params>>(
-        std::forward<Args>(args))...);
+    f(top_value<std::tuple_element_t<Is, Params>>(std::forward<Args>(args))...);
     const auto toc = std::chrono::steady_clock::now();
     return std::chrono::duration_cast<std::chrono::nanoseconds>(toc - tic)
         .count();
@@ -386,8 +399,10 @@ struct invoker {
 
     std::map<int, stream_use> streams;
     const bool replay = instance.SimulatesAie() == frt::AieSimulation::kReplay;
-    const auto offsets = set_fpga_args(instance, replay ? &streams : nullptr,
-                                       indices, top_arg<Is, Args>(args)...);
+    const auto offsets =
+        set_fpga_args(instance, replay ? &streams : nullptr, indices,
+                      top_value<std::tuple_element_t<Is, Params>, true>(
+                          std::forward<Args>(args))...);
     // The PL kernel TAPA builds for an AI Engine top carries the top's
     // stream arguments through rings to PLIOs: the top's tasks, which run in
     // software, take streams named after the PLIOs in place of the host's,
@@ -431,7 +446,7 @@ struct invoker {
         return *substitute;
       }
     }
-    return forward_scalar<Param>(arg);
+    return top_value<Param>(arg);
   }
 
   // Which task an invoke makes, to number the parent's invokes of it.

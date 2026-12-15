@@ -4,6 +4,7 @@
 
 #include "tapa/host/task.h"
 
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <cstdio>
@@ -196,6 +197,30 @@ TEST(TaskTest, YieldingWithoutCoroutineWorks) {
   std::thread t2(DataSink, std::ref(data_out_q_in), kN);
   t1.join();
   t2.join();
+}
+
+void StoreLane(istream<int>& in, mmap<int> out) { out[0] = in.read(); }
+
+void StoreFirst(istreams<int, 2>& in, mmaps<int, 2> out) {
+  task().invoke(StoreLane, in, out);
+}
+
+TEST(TaskTest, TopStartsArraysAtZeroAndPreservesTheCallersPositions) {
+  streams<int, 2> channels;
+  channels[0].write(3);
+  channels[0].write(5);
+  channels[1].write(8);
+  istreams<int, 2>& in = channels;
+  std::array<std::array<int, 1>, 2> data{};
+  mmaps<int, 2> out(data);
+
+  task().invoke(StoreLane, in, out);
+  EXPECT_EQ(data[0][0], 3);
+  tapa::invoke(StoreFirst, "", in, out);
+  ASSERT_EQ(data[0][0], 5);
+  ASSERT_EQ(data[1][0], 0);
+  task().invoke(StoreLane, in, out);
+  EXPECT_EQ(data[1][0], 8);
 }
 
 template <typename T>

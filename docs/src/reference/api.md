@@ -313,7 +313,15 @@ See [async_mmap channels](#async_mmap-channels) below for channel details.
 
 ### `tapa::mmaps<T, N>`
 
-Array of `N` `tapa::mmap<T>` regions. Passed by value as a single argument and unpacked by the framework one region per child invocation. Only an upper task takes one: `tapa synth` rejects a leaf task's `mmaps` parameter. An upper task may hand its whole array to another upper task's `mmaps<T, N>` parameter of the same type, which hands its regions out afresh from the first; `tapa analyze` rejects any other array.
+Array of `N` `tapa::mmap<T>` regions. Passed by value as a single argument
+and unpacked by the framework one region per child invocation. Only an upper
+task takes one. `tapa synth` rejects a leaf task's `mmaps` parameter.
+
+An upper task may hand its whole array to another upper task's
+`mmaps<T, N>` parameter of the same type, which hands its regions out
+afresh from the first. `tapa analyze` rejects any other array. A top-level
+`tapa::invoke` also starts at the first region, leaving the caller's position
+unchanged.
 
 ```cpp
 template <typename T, uint64_t N>

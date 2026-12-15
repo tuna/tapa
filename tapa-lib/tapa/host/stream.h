@@ -989,6 +989,11 @@ struct stream_accessor {
   using Port = stream_port<View>;
   using T = typename Port::element_type;
 
+  static View& from_start(View& view) {
+    view.next_ = 0;
+    return view;
+  }
+
   static View access(Arg&& arg) {
     using A = std::decay_t<Arg>;
     if constexpr (std::is_base_of_v<basic_streams<T>, A>) {
