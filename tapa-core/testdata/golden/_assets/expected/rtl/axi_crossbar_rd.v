@@ -282,50 +282,26 @@ generate
         assign int_axi_arvalid[m*M_COUNT +: M_COUNT] = m_axi_avalid << a_select;
         assign m_axi_aready = int_axi_arready[a_select*S_COUNT+m];
 
-        // decode error handling
-        reg [S_ID_WIDTH-1:0]  decerr_m_axi_rid_reg = {S_ID_WIDTH{1'b0}}, decerr_m_axi_rid_next;
-        reg                   decerr_m_axi_rlast_reg = 1'b0, decerr_m_axi_rlast_next;
-        reg                   decerr_m_axi_rvalid_reg = 1'b0, decerr_m_axi_rvalid_next;
-        wire                  decerr_m_axi_rready;
+        // A failed read still returns ARLEN+1 beats with the original ID.
+        reg [S_ID_WIDTH-1:0] error_id = 0;
+        reg [7:0] error_len = 1;  // RLAST starts low
+        wire error_last = error_len == 0;
+        reg error_valid = 1'b0;
+        wire error_ready;
 
-        reg [7:0] decerr_len_reg = 8'd0, decerr_len_next;
-
-        assign m_rc_ready = !decerr_m_axi_rvalid_reg;
-
-        always @* begin
-            decerr_len_next = decerr_len_reg;
-            decerr_m_axi_rid_next = decerr_m_axi_rid_reg;
-            decerr_m_axi_rlast_next = decerr_m_axi_rlast_reg;
-            decerr_m_axi_rvalid_next = decerr_m_axi_rvalid_reg;
-
-            if (decerr_m_axi_rvalid_reg) begin
-                if (decerr_m_axi_rready) begin
-                    if (decerr_len_reg > 0) begin
-                        decerr_len_next = decerr_len_reg-1;
-                        decerr_m_axi_rlast_next = (decerr_len_next == 0);
-                        decerr_m_axi_rvalid_next = 1'b1;
-                    end else begin
-                        decerr_m_axi_rvalid_next = 1'b0;
-                    end
-                end
-            end else if (m_rc_valid && m_rc_ready) begin
-                decerr_len_next = int_s_axi_arlen[m*8 +: 8];
-                decerr_m_axi_rid_next = int_s_axi_arid[m*S_ID_WIDTH +: S_ID_WIDTH];
-                decerr_m_axi_rlast_next = (decerr_len_next == 0);
-                decerr_m_axi_rvalid_next = 1'b1;
-            end
-        end
-
+        assign m_rc_ready = !error_valid;
         always @(posedge clk) begin
-            if (rst) begin
-                decerr_m_axi_rvalid_reg <= 1'b0;
-            end else begin
-                decerr_m_axi_rvalid_reg <= decerr_m_axi_rvalid_next;
+            if (m_rc_valid && m_rc_ready) begin
+                error_id <= int_s_axi_arid[m*S_ID_WIDTH +: S_ID_WIDTH];
+                error_len <= int_s_axi_arlen[m*8 +: 8];
+                error_valid <= 1'b1;
+            end else if (error_valid && error_ready) begin
+                if (error_len > 0)
+                    error_len <= error_len - 1'b1;
+                else
+                    error_valid <= 1'b0;
             end
-
-            decerr_m_axi_rid_reg <= decerr_m_axi_rid_next;
-            decerr_m_axi_rlast_reg <= decerr_m_axi_rlast_next;
-            decerr_len_reg <= decerr_len_next;
+            if (rst) error_valid <= 1'b0;
         end
 
         // read response arbitration
@@ -354,19 +330,19 @@ generate
 
         // read response mux
         wire [M_COUNT_P1-1:0] r_routed_valid;
-        assign r_routed_valid[M_COUNT] = decerr_m_axi_rvalid_reg;
+        assign r_routed_valid[M_COUNT] = error_valid;
         for (n = 0; n < M_COUNT; n = n + 1)
             assign r_routed_valid[n] = int_axi_rvalid[n*S_COUNT+m];
-        wire [S_ID_WIDTH-1:0]  m_axi_rid_mux    = {decerr_m_axi_rid_reg, int_m_axi_rid} >> r_grant_encoded*M_ID_WIDTH;
+        wire [S_ID_WIDTH-1:0]  m_axi_rid_mux    = {error_id, int_m_axi_rid} >> r_grant_encoded*M_ID_WIDTH;
         wire [DATA_WIDTH-1:0]  m_axi_rdata_mux  = {{DATA_WIDTH{1'b0}}, int_m_axi_rdata} >> r_grant_encoded*DATA_WIDTH;
         wire [1:0]             m_axi_rresp_mux  = {2'b11, int_m_axi_rresp} >> r_grant_encoded*2;
-        wire                   m_axi_rlast_mux  = {decerr_m_axi_rlast_reg, int_m_axi_rlast} >> r_grant_encoded;
+        wire                   m_axi_rlast_mux  = {error_last, int_m_axi_rlast} >> r_grant_encoded;
         wire [RUSER_WIDTH-1:0] m_axi_ruser_mux  = {{RUSER_WIDTH{1'b0}}, int_m_axi_ruser} >> r_grant_encoded*RUSER_WIDTH;
         wire                   m_axi_rvalid_mux = r_grant_valid && r_routed_valid[r_grant_encoded];
         wire                   m_axi_rready_mux;
 
         assign int_axi_rready[m*M_COUNT +: M_COUNT] = (r_grant_valid && m_axi_rready_mux) << r_grant_encoded;
-        assign decerr_m_axi_rready = (r_grant_valid && m_axi_rready_mux) && (r_grant_encoded == M_COUNT_P1-1);
+        assign error_ready = (r_grant_valid && m_axi_rready_mux) && (r_grant_encoded == M_COUNT_P1-1);
 
         assign s_cpl_id = m_axi_rid_mux;
         assign s_cpl_valid = m_axi_rvalid_mux && m_axi_rready_mux && m_axi_rlast_mux;
