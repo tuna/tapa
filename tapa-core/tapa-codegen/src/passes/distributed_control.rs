@@ -1,6 +1,7 @@
 //! Validation and RTL wiring for floorplanned distributed control.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::borrow::Cow;
+use std::collections::{BTreeMap, BTreeSet};
 
 use tapa_ir::floorplan::FloorplanResult;
 use tapa_ir::transforms::{FlatProjection, OccurrenceId};
@@ -38,14 +39,15 @@ struct PayloadField {
 
 #[derive(Debug)]
 struct ChildControlPlan<'a> {
-    owner: Option<OccurrenceId>,
+    owner: OccurrenceId,
     signals: InstanceSignals<'a>,
     launch_width: u32,
     payload: Vec<PayloadField>,
-    // Launch and Reset must follow the same route. Some(0) still has
-    // Head and Tail stages, whereas None is a direct connection.
-    launch_reset_body_level: Option<u32>,
-    completion_body_level: Option<u32>,
+    // A routed channel has a Head and Tail even with no Body cells.
+    // Absence means a direct connection.
+    launch: Option<&'a PipelineRoute>,
+    reset: Option<&'a PipelineRoute>,
+    completion: Option<&'a PipelineRoute>,
 }
 
 #[derive(Debug)]
@@ -62,7 +64,7 @@ struct ScopeControlPlan<'a> {
 #[derive(Debug)]
 pub struct DistributedControlPlan<'a> {
     prefix: String,
-    children: BTreeMap<String, ChildControlPlan<'a>>,
+    children: BTreeMap<Cow<'a, str>, ChildControlPlan<'a>>,
     scopes: BTreeMap<OccurrenceId, ScopeControlPlan<'a>>,
     root_completion_signals: Vec<String>,
     flush_cycles: u32,
@@ -151,7 +153,7 @@ impl<'a> DistributedControlPlan<'a> {
                     plan.root_completion_signals
                         .push(child.signals.is_done_name());
                 }
-                plan.children.insert(instance.into_owned(), child);
+                plan.children.insert(instance, child);
             }
         }
         Ok(plan)
@@ -182,8 +184,7 @@ impl<'a> DistributedControlPlan<'a> {
                 .ok_or_else(|| {
                     invalid_floorplan("flat projection has an unresolved original invocation")
                 })?;
-            let parent = occurrence.parent.expect("non-root occurrence has an owner");
-            let owner = (parent != OccurrenceId(0)).then_some(parent);
+            let owner = occurrence.parent.expect("non-root occurrence has an owner");
             let instance = &occurrence.global_name;
             if let Some(endpoint) = &occurrence.flat_endpoint {
                 let (name, _, flat) = top
@@ -199,8 +200,8 @@ impl<'a> DistributedControlPlan<'a> {
             // Projection order is parent first. The owner supplies both the
             // forwarding registers and the controller that waits for this child.
             let (source, completions) = match owner {
-                None => (root_source, &mut self.root_completion_signals),
-                Some(id) => {
+                OccurrenceId(0) => (root_source, &mut self.root_completion_signals),
+                id => {
                     let scope = self.scopes.get_mut(&id).ok_or_else(|| {
                         invalid_floorplan(format!(
                             "generated child `{instance}` has no control owner"
@@ -237,7 +238,7 @@ impl<'a> DistributedControlPlan<'a> {
                     },
                 );
             } else {
-                self.children.insert(instance.clone(), child);
+                self.children.insert(Cow::Borrowed(instance), child);
             }
         }
         Ok(())
@@ -277,9 +278,10 @@ impl<'a> DistributedControlPlan<'a> {
     ) -> Result<String, CodegenError> {
         use ControlChannel::{Completion, Launch, Reset};
 
-        let owner = child
-            .owner
-            .map(|id| self.scopes[&id].child.signals.instance_name());
+        let owner = match child.owner {
+            OccurrenceId(0) => None,
+            id => Some(self.scopes[&id].child.signals.instance_name()),
+        };
         let signals = &child.signals;
         let instance = signals.instance_name();
         // A scope exposes its full controller handshake even when detached.
@@ -472,46 +474,41 @@ fn validate_control_axi_placement(
 
 /// A direct connection takes no cycles. A routed connection adds a Head
 /// and Tail even if it crosses no intermediate Body cells.
-fn pipeline_timing(route: Option<&PipelineRoute>) -> Result<(Option<u32>, u32), CodegenError> {
+fn pipeline_latency(route: Option<&PipelineRoute>) -> Result<u32, CodegenError> {
     let Some(route) = route else {
-        return Ok((None, 0));
+        return Ok(0);
     };
-    let level = route
+    route
         .body_level()
-        .ok_or_else(|| invalid_floorplan("pipeline Body level exceeds u32"))?;
-    let latency = level
+        .ok_or_else(|| invalid_floorplan("pipeline Body level exceeds u32"))?
         .checked_add(2)
-        .ok_or_else(|| invalid_floorplan("pipeline latency exceeds u32"))?;
-    Ok((Some(level), latency))
+        .ok_or_else(|| invalid_floorplan("pipeline latency exceeds u32"))
 }
 
 /// Bind the physical leaf routes and return the longest reset + completion
 /// or reset + data path needed to flush the fabric.
 fn route_children<'a>(
-    children: &mut BTreeMap<String, ChildControlPlan>,
+    children: &mut BTreeMap<Cow<'a, str>, ChildControlPlan<'a>>,
     floorplan: &'a FloorplanResult,
     global_slot: Slot,
 ) -> Result<u32, CodegenError> {
     use ControlChannel::{Completion, Launch, Reset};
 
-    let mut routes = HashMap::new();
     let mut max_data_latency = 0;
     for route in &floorplan.routes {
         let RoutedChannel::Control { instance, channel } = &route.channel else {
-            let (_, latency) = pipeline_timing(Some(route))?;
-            max_data_latency = max_data_latency.max(latency);
+            max_data_latency = max_data_latency.max(pipeline_latency(Some(route))?);
             continue;
         };
-        if !children.contains_key(instance) {
-            return Err(invalid_floorplan(format!(
+        let child = children.get_mut(instance.as_str()).ok_or_else(|| {
+            invalid_floorplan(format!(
                 "control route names unknown child instance `{instance}`",
-            )));
-        }
-        let (launch, reset, completion) = routes.entry(instance).or_insert((None, None, None));
+            ))
+        })?;
         let slot = match channel {
-            Launch => launch,
-            Reset => reset,
-            Completion => completion,
+            Launch => &mut child.launch,
+            Reset => &mut child.reset,
+            Completion => &mut child.completion,
         };
         if slot.replace(route).is_some() {
             return Err(invalid_floorplan(format!(
@@ -525,7 +522,7 @@ fn route_children<'a>(
     let mut max_reset_latency = 0;
     for (instance, child) in children {
         let child_slot = child_placement_slot(floorplan, instance)?;
-        let (launch, reset, completion) = routes.get(instance).copied().unwrap_or_default();
+        let (launch, reset, completion) = (child.launch, child.reset, child.completion);
         let outward = (global_slot, child_slot);
         validate_control_route(instance, Launch, launch, outward)?;
         validate_control_route(instance, Reset, reset, outward)?;
@@ -542,8 +539,8 @@ fn route_children<'a>(
             )));
         }
 
-        let (launch_reset_level, reset_latency) = pipeline_timing(reset)?;
-        let (completion_level, completion_latency) = pipeline_timing(completion)?;
+        let reset_latency = pipeline_latency(reset)?;
+        let completion_latency = pipeline_latency(completion)?;
         max_reset_latency = max_reset_latency.max(reset_latency);
         flush_cycles = flush_cycles.max(reset_latency.checked_add(completion_latency).ok_or_else(
             || {
@@ -552,8 +549,6 @@ fn route_children<'a>(
                 ))
             },
         )?);
-        child.launch_reset_body_level = launch_reset_level;
-        child.completion_body_level = completion_level;
     }
     Ok(flush_cycles.max(
         max_reset_latency
@@ -591,6 +586,7 @@ fn validate_scope_inventory(
     floorplan: Option<&FloorplanResult>,
     projection: &FlatProjection,
 ) -> Result<(), CodegenError> {
+    let global = floorplan.and_then(|plan| plan.regions.get(global_controller_instance_name()));
     let mut names = BTreeSet::from([global_controller_instance_name().to_owned()]);
     for occurrence in projection.occurrences.iter().skip(1) {
         let scope = occurrence.flat_endpoint.is_none();
@@ -601,16 +597,12 @@ fn validate_scope_inventory(
             sanitize_identifier_name(&occurrence.global_name)
         };
         for name in [controller, instance] {
-            if let Some(floorplan) = floorplan.filter(|_| scope) {
-                if floorplan.regions.get(&name)
-                    != floorplan.regions.get(global_controller_instance_name())
-                {
-                    return Err(invalid_floorplan(format!(
-                        "upper scope controller `{name}` must be placed with the global controller"
-                    )));
-                }
+            if scope && floorplan.is_some_and(|plan| plan.regions.get(&name) != global) {
+                return Err(invalid_floorplan(format!(
+                    "upper scope controller `{name}` must be placed with the global controller"
+                )));
             }
-            if !names.insert(name.clone()) {
+            if let Some(name) = names.replace(name) {
                 return Err(invalid_floorplan(format!(
                     "generated control instance `{name}` is not unique"
                 )));
@@ -707,12 +699,13 @@ fn build_child_plan<'a>(
         })?;
     }
     Ok(ChildControlPlan {
-        owner: None,
+        owner: OccurrenceId(0),
         signals,
         launch_width: next_lsb,
         payload: fields,
-        launch_reset_body_level: None,
-        completion_body_level: None,
+        launch: None,
+        reset: None,
+        completion: None,
     })
 }
 
@@ -784,15 +777,16 @@ impl ChildControlPlan<'_> {
         input: &str,
         output: &str,
     ) {
-        let (level, width) = match channel {
-            ControlChannel::Launch => (self.launch_reset_body_level, self.launch_width),
-            ControlChannel::Reset => (self.launch_reset_body_level, 1),
-            ControlChannel::Completion => (self.completion_body_level, 1),
+        let (route, width) = match channel {
+            ControlChannel::Launch => (self.launch, self.launch_width),
+            ControlChannel::Reset => (self.reset, 1),
+            ControlChannel::Completion => (self.completion, 1),
         };
-        let Some(level) = level else {
+        let Some(route) = route else {
             module.drive(output, Expr::ident(input));
             return;
         };
+        let level = route.body_level().expect("validated pipeline latency");
         let name = control_pipeline_instance_name(self.signals.instance_name(), channel);
         module.add_instance(
             ModuleInstance::new("tapa_control_pipeline", name)
