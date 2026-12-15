@@ -307,9 +307,18 @@ fn word_count(what: &str, name: &str, elements: u32, words: u32) -> Result<u32, 
 }
 
 impl Port {
-    /// An AI Engine stream transfers whole words, with no implicit padding.
-    pub(crate) fn aie_stream_words(&self, task: &str) -> Result<u32, AieError> {
-        if self.width == 0 || !self.width.is_multiple_of(u32::BITS) {
+    /// Streams and asynchronous memory transfer whole AI Engine words.
+    /// Each memory element must also fit one AXI beat.
+    pub(crate) fn aie_transfer_words(&self, task: &str) -> Result<u32, AieError> {
+        if self.cat == ArgCategory::AsyncMmap {
+            if !valid_memory_width(self.width) {
+                return Err(AieError(format!(
+                    "the async_mmap port `{}` of the AI Engine task `{task}` has {}-bit \
+                     elements. Use a power-of-two width from 32 to {MAX_AXI_BEAT_BITS} bits",
+                    self.name, self.width
+                )));
+            }
+        } else if self.width == 0 || !self.width.is_multiple_of(u32::BITS) {
             return Err(AieError(format!(
                 "stream `{}` of AI Engine task `{task}` carries {}-bit elements. \
                  An AI Engine stream element must be a multiple of 32 bits",
@@ -1618,7 +1627,7 @@ impl<'g> Builder<'g> {
             .declarations
             .port(child, port)
             .ok_or_else(|| AieError(format!("the task `{child}` has no port `{port}`")))?;
-        let words = aie_port.aie_stream_words(child)?;
+        let words = aie_port.aie_transfer_words(child)?;
         let frame = aie_port.frame;
         let kind = if let Some(fifo) = fifo {
             match pl_end(graph, fifo) {
@@ -1651,13 +1660,7 @@ impl<'g> Builder<'g> {
                 port.name
             ))
         })?;
-        if !valid_memory_width(port.width) {
-            return Err(AieError(format!(
-                "the async_mmap port `{}` of the AI Engine task `{task_name}` has {}-bit \
-                 elements. Use a power-of-two width from 32 to {MAX_AXI_BEAT_BITS} bits",
-                port.name, port.width
-            )));
-        }
+        port.aie_transfer_words(task_name)?;
         let graph = self.graph;
         let mut channel = |mover: &str, pin: MoverPort, channel: &str, bits| {
             let pl = pin.resolve(graph, mover, bits)?;
@@ -1826,7 +1829,7 @@ impl<'g> Builder<'g> {
                 continue;
             };
             let aie_port = end.stream_port(fifo_name)?;
-            let words = aie_port.aie_stream_words(&end.reference.0)?;
+            let words = aie_port.aie_transfer_words(&end.reference.0)?;
             let frame = aie_port.frame;
             let stream = self.push_stream(
                 sanitize_identifier_name(&scoped_name(&self.path, fifo_name)),
@@ -1871,7 +1874,7 @@ impl<'g> Builder<'g> {
                     input: port.cat.is_input_stream(),
                     plural: channels.is_some(),
                     streams,
-                    words: port.aie_stream_words(task_name)?,
+                    words: port.aie_transfer_words(task_name)?,
                     frame: port.frame,
                 }
             } else if port.cat.is_scalar() {

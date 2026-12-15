@@ -133,6 +133,9 @@ emission order and repeated generation.
 The `async_mmap` bridge transfers one element per AXI beat. The three-bit
 `ARSIZE` and `AWSIZE` fields encode the base-two logarithm of the byte
 count, so graph validation caps an element at 128 bytes (1024 bits).
+The minimum is one byte on PL and one 32-bit word on the AI Engine.
+Loading a saved graph checks these limits even for definitions with
+no live calls.
 The bridge instantiates the same address pipeline independently for reads
 and writes. Each side splits requests at 4 KB boundaries and
 merges adjacent pieces subject to its burst limit. Each write burst sends

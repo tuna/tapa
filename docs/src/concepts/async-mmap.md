@@ -151,10 +151,11 @@ acknowledged elements, not responses.
 - Each element of `async_mmap<T>` fills one AXI memory beat. The width
   of `T` must be a power of two from 8 to 1024 bits on the PL, or from
   32 to 1024 bits on the [AI Engine](../howto/aie.md#memory).
-  `tapa analyze` rejects other widths. Pad a 96-bit struct to 128 bits
-  with `alignas(16)`, for example. Split a 2048-bit value into two
-  1024-bit elements and count both in the request. A request counts
-  elements even when each takes several transfers across the PLIO.
+  `tapa analyze` and the saved graph loader reject other widths.
+  For example, use `alignas(16)` to pad a 96-bit struct to 128 bits.
+  Split a 2048-bit value into two 1024-bit elements and count both in
+  the request. A request counts elements even when each takes several
+  transfers across the PLIO.
 - `read_data` and `write_data` preserve the C++ byte offsets
   of record fields and vector lanes. A beat occupies `sizeof(T)` bytes.
   For example, `tapa::vec_t<tapa::i<17>, 4>` uses a 128-bit beat with

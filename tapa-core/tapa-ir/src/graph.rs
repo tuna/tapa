@@ -248,11 +248,11 @@ impl TaskGraph {
     /// argument bound to a port its child lacks or to an incompatible parent port/FIFO,
     /// a stream with duplicate readers or writers, contradictory endpoint
     /// references or mismatched element widths, a runtime scalar forwarded
-    /// at a different width, an AI Engine stream that does not carry whole
-    /// 32-bit words, an invalid PLIO setting, a kernel argument ID that exceeds
-    /// 32 bits, a zero-width port, a stream of depth 0, a misplaced ring or one whose
-    /// slot count is not a nonzero power of two, an `async_mmap`
-    /// element that cannot fit exactly one AXI beat, a frame
+    /// at a different width, an AI Engine stream or asynchronous memory port
+    /// that cannot carry whole 32-bit words, an invalid PLIO setting, a kernel
+    /// argument ID that exceeds 32 bits, a zero-width port, a stream of depth 0,
+    /// a misplaced ring or one whose slot count is not a nonzero power of two,
+    /// an `async_mmap` element that cannot fit exactly one AXI beat, a frame
     /// size missing from a view or specified on an incompatible port,
     /// or a stream shallower than a frame it carries.
     pub fn validate(&self) -> Result<(), ParseError> {
@@ -629,8 +629,10 @@ impl Port {
                 self.name
             ));
         }
-        if task.synth == crate::SynthTarget::Aie && self.cat.is_stream() {
-            return self.aie_stream_words(name).err().map(|error| error.0);
+        if task.synth == crate::SynthTarget::Aie
+            && (self.cat.is_stream() || self.cat == ArgCategory::AsyncMmap)
+        {
+            return self.aie_transfer_words(name).err().map(|error| error.0);
         }
         self.cat
             .check_async_mmap_width(name, &self.name, width)
@@ -1544,10 +1546,13 @@ mod tests {
 
     #[test]
     fn an_async_mmap_element_fills_one_axi_beat() {
+        // A zero-count invoke leaves the child definition in the graph,
+        // even when the partition will never build its movers.
         let graph = |width: u32| {
             hls(
-                "L",
+                "Top",
                 json!({
+                    "Top": {"level": "upper"},
                     "L": {"level": "lower", "ports": [
                         {"cat": "async_mmap", "name": "mem", "type": "Elem", "width": width}]}
                 }),
@@ -1564,8 +1569,15 @@ mod tests {
         for width in [1025, 2048, u32::MAX] {
             reject(&graph(width), path, "split the element into smaller values");
         }
-        for width in [8, 128, 512, 1024] {
-            parse(&graph(width)).expect("one AXI beat");
+        for width in [8, 16, 32, 64, 128, 256, 512, 1024] {
+            let mut doc = graph(width);
+            parse(&doc).expect("one AXI beat");
+            doc["tasks"]["L"]["synth"] = json!("aie");
+            if width < 32 {
+                reject(&doc, path, "power-of-two width from 32 to 1024 bits");
+            } else {
+                parse(&doc).expect("one AXI beat of whole AI Engine words");
+            }
         }
     }
 
