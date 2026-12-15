@@ -172,10 +172,6 @@ pub(super) fn stop(graph: &AieGraph) -> Result<Vec<u8>> {
     encode(&core_control(graph, CORE_DISABLE).collect::<Vec<_>>())
 }
 
-pub(super) fn abort(graph: &AieGraph) -> Result<Vec<u8>> {
-    stop(graph)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -270,7 +266,7 @@ mod tests {
             CORE_DISABLE,
         ];
         assert_eq!(words(&stop(&graph(false)).expect("stop")), stopped);
-        assert_eq!(words(&abort(&graph(false)).expect("abort")), stopped);
+        assert_eq!(words(&stop(&graph(true)).expect("stop forever")), stopped);
     }
 
     #[test]

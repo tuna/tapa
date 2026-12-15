@@ -246,39 +246,28 @@ impl XrtDevice {
         Ok(())
     }
 
-    /// Once the PL kernel is done: waits for a terminating graph to finish,
-    /// or stops a run-forever one. The latter has run for more than one
-    /// cycle, so waiting one cycle stops it at once.
-    fn stop_graph(&self) -> Result<()> {
+    /// A failed or cancelled PL run may leave a native graph blocked on
+    /// input. Reset immediately in that case. Otherwise wait for completion
+    /// (one cycle stops a run-forever graph). PL control always disables
+    /// the cores and handles any reset on the next launch.
+    fn stop_graph(&self, completed: bool) -> Result<()> {
         let Some(graph) = &self.graph else {
             return Ok(());
         };
-        let handle = match &graph.control {
-            Control::Pl(control) => return control.execute(&pl_control::stop(&graph.meta)?, false),
-            Control::Native { handle, .. } => handle.raw(),
-        };
-        let cycles = u64::from(graph.meta.run_forever);
-        // SAFETY: live graph handle.
-        let rc = unsafe { (self.api.graph_wait)(handle, cycles) };
-        check(rc, "wait for the AI Engine graph")
-    }
-
-    /// Stops and resets a graph after a PL failure. A bounded wait is not
-    /// appropriate here: the graph may be blocked on PL input that will never
-    /// arrive, and a retry needs its kernels reset in either case.
-    fn abort_graph(&self) -> Result<()> {
-        let Some(graph) = &self.graph else {
-            return Ok(());
-        };
-        let handle = match &graph.control {
-            Control::Pl(control) => {
-                return control.execute(&pl_control::abort(&graph.meta)?, false)
+        match &graph.control {
+            Control::Pl(control) => control.execute(&pl_control::stop(&graph.meta)?, false),
+            Control::Native { handle, .. } if completed => {
+                let cycles = u64::from(graph.meta.run_forever);
+                // SAFETY: live graph handle.
+                let rc = unsafe { (self.api.graph_wait)(handle.raw(), cycles) };
+                check(rc, "wait for the AI Engine graph")
             }
-            Control::Native { handle, .. } => handle.raw(),
-        };
-        // SAFETY: live graph handle.
-        let rc = unsafe { (self.api.graph_reset)(handle) };
-        check(rc, "reset the AI Engine graph after a kernel failure")
+            Control::Native { handle, .. } => {
+                // SAFETY: live graph handle.
+                let rc = unsafe { (self.api.graph_reset)(handle.raw()) };
+                check(rc, "reset the AI Engine graph after a kernel failure")
+            }
+        }
     }
 
     /// Observe the PL and host transfers together. Retire the graph and
@@ -292,13 +281,13 @@ impl XrtDevice {
             return Ok(false);
         };
         self.execution_state = ExecutionState::Finished(elapsed_ns(start));
-        if state != RUN_COMPLETED {
-            self.abort_graph()?;
+        let completed = state == RUN_COMPLETED;
+        self.stop_graph(completed)?;
+        if !completed {
             return Err(FrtError::Xrt(format!(
                 "the kernel run failed in state {state}"
             )));
         }
-        self.stop_graph()?;
         Ok(true)
     }
 
@@ -632,12 +621,11 @@ impl Device for XrtDevice {
             }
         }
         // The graph runs first: it consumes the PL kernel's streams.
-        if let Err(error) = self.start_graph() {
-            self.abort_graph()?;
-            return Err(error);
-        }
-        if let Err(error) = rings::start_run(self.api, self.run.raw(), &self.rings) {
-            self.abort_graph()?;
+        let started = self
+            .start_graph()
+            .and_then(|()| rings::start_run(self.api, self.run.raw(), &self.rings));
+        if let Err(error) = started {
+            self.stop_graph(false)?;
             return Err(error);
         }
         self.execution_state = ExecutionState::Running(Instant::now());
@@ -657,7 +645,7 @@ impl Device for XrtDevice {
 
     fn kill(&mut self) -> Result<()> {
         self.execution_state = ExecutionState::Finished(self.compute_ns());
-        self.abort_graph()
+        self.stop_graph(false)
     }
 
     fn is_finished(&mut self) -> Result<bool> {
