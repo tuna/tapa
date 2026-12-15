@@ -197,11 +197,12 @@ fn prepare_package_inputs(
     let (module, mut kernel_ports) = project_rtl_ports(rtl_dir, design, &top_task.ports)?;
     let rings = design.rings();
     if !rings.is_empty() {
-        let path = rtl_dir.join(format!("{}_control_s_axi.v", design.top));
-        let control_s_axi = std::fs::read_to_string(&path)
+        let slave = format!("{}_control_s_axi", design.top);
+        let path = rtl_dir.join(format!("{slave}.v"));
+        let source = std::fs::read_to_string(&path)
             .map_err(|e| CliError::Codegen(format!("cannot read `{}`: {e}", path.display())))?;
         kernel_ports.extend(
-            ring_register_ports(&rings, &top_task.ports, &kernel_ports, &control_s_axi)
+            ring_register_ports(&rings, &top_task.ports, &kernel_ports, &slave, &source)
                 .map_err(|e| CliError::Codegen(format!("`{}`: {e}", path.display())))?,
         );
     }

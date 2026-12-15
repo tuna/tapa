@@ -159,6 +159,7 @@ pub(super) fn ring_register_ports(
     rings: &[tapa_ir::Ring],
     ports: &[Port],
     args: &[KernelXmlPort],
+    slave: &str,
     control_s_axi: &str,
 ) -> Result<Vec<KernelXmlPort>, String> {
     let controls = tapa_ir::port::ControlNames::of_ports(ports);
@@ -177,7 +178,12 @@ pub(super) fn ring_register_ports(
         })
         .chain(registers.iter().map(|r| r.name.clone()))
         .collect::<Vec<_>>();
-    let offsets = tapa_protocol::control_register_bindings(control_s_axi, &names);
+    let declared: Vec<_> = tapa_protocol::verilog::modules(control_s_axi).collect();
+    let body = declared
+        .iter()
+        .find(|(name, _)| declared.len() > 1 && *name == slave)
+        .map_or(control_s_axi, |(_, body)| *body);
+    let offsets = tapa_protocol::control_register_bindings(body, &names);
     let mut out = Vec::new();
     for register in registers {
         let offset = offsets
@@ -219,13 +225,19 @@ mod tests {
             slots: 4,
         };
         let args = build_kernel_xml_ports(Target::XilinxVitis, &ports, &BTreeMap::new());
-        let slave = "localparam
+        let slave = "module Child;
+            localparam ADDR_Q_HOST_FRAMES_R_DATA_0 = 6'h30;
+            endmodule
+            module Top_control_s_axi;
+            localparam
             ADDR_Q_HOST_FRAMES_DATA_0   = 6'h10,
             ADDR_Q_OFFSET_DATA_0        = 6'h18,
             ADDR_Q_HOST_FRAMES_R_DATA_0 = 6'h24,
             ADDR_Q_KERNEL_FRAMES_DATA_0 = 6'h2c,
-            ADDR_Q_RING_SHAPE_DATA_0    = 6'h34;";
-        let registers = ring_register_ports(&[ring], &ports, &args, slave).unwrap();
+            ADDR_Q_RING_SHAPE_DATA_0    = 6'h34;
+            endmodule";
+        let registers =
+            ring_register_ports(&[ring], &ports, &args, "Top_control_s_axi", slave).unwrap();
         assert_eq!(registers[0].name, "q_host_frames");
         assert_eq!(
             registers[0].category,

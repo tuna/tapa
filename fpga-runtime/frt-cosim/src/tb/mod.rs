@@ -4,13 +4,12 @@ pub mod xsim;
 
 use askama::Template;
 use indexmap::IndexMap;
-use regex_lite::Regex;
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::ops::RangeInclusive;
 use std::sync::LazyLock;
 pub(crate) use tapa_protocol::verilog::words as rtl_tokens;
-use tapa_protocol::{HlsPins, PortDir};
+use tapa_protocol::{verilog::modules, HlsPins, PortDir};
 
 use crate::error::{CosimError, Result};
 use crate::metadata::{
@@ -73,17 +72,6 @@ pub(crate) fn rtl_code(src: &str) -> Cow<'_, str> {
     })
 }
 
-fn modules(code: &str) -> impl Iterator<Item = (&str, &str)> {
-    static NAME: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^\s+(\\\S+|[^\s(#;]+)").unwrap());
-    rtl_tokens(code).filter_map(|(word, rest)| {
-        if word != "module" {
-            return None;
-        }
-        let name = NAME.captures(rest)?.get(1)?;
-        Some((name.as_str().trim_start_matches('\\'), &rest[name.end()..]))
-    })
-}
-
 impl Dut {
     fn read<T>(spec: &KernelSpec, inspect: impl FnOnce(&str) -> T) -> T {
         Self::find(
@@ -104,14 +92,8 @@ impl Dut {
             if !file.contains(top) {
                 continue;
             }
-            let code = rtl_code(&file);
-            if let Some((_, body)) = modules(&code).find(|(name, _)| *name == top) {
-                let end = rtl_tokens(body)
-                    .find(|(word, _)| *word == "endmodule")
-                    .map_or(body.len(), |(word, tail)| {
-                        body.len() - word.len() - tail.len()
-                    });
-                return inspect(&body[..end]);
+            if let Some((_, body)) = modules(&file).find(|(name, _)| *name == top) {
+                return inspect(&rtl_code(body));
             };
         }
         inspect("")
@@ -354,9 +336,6 @@ impl Dut {
 /// instantiated in the top, then its conventional filename. Archive order
 /// cannot determine which of two conflicting register maps is authoritative.
 fn control_registers(spec: &KernelSpec, top: &str) -> Result<HashMap<String, u32>> {
-    static INSTANCE: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r"(?:^|[;\s])(\\\S+|[\w$]+)\s*(?:#\s*\(|\s+(?:\\\S+|[\w$]+)\s*\()").unwrap()
-    });
     let candidates: Vec<_> = spec
         .verilog_files
         .iter()
@@ -367,10 +346,20 @@ fn control_registers(spec: &KernelSpec, top: &str) -> Result<HashMap<String, u32
         })
         .collect();
     let instances = LazyLock::new(|| {
-        INSTANCE
-            .captures_iter(top)
-            .map(|cap| cap.get(1).unwrap().as_str().trim_start_matches('\\'))
-            .collect::<HashSet<_>>()
+        // Both Type inst (...) and Type #(...) inst (...) identify Type.
+        let mut names = HashSet::new();
+        let mut pair = ["", ""];
+        for (word, _) in rtl_tokens(top) {
+            let [module, instance] = pair;
+            if word == "("
+                && instance
+                    .starts_with(|c: char| c.is_ascii_alphabetic() || matches!(c, '#' | '_' | '\\'))
+            {
+                names.insert(module.strip_prefix('\\').unwrap_or(module));
+            }
+            pair = [instance, word];
+        }
+        names
     });
     let expected = format!("{}_control_s_axi.v", spec.top_name);
     let logical: Vec<_> = spec
@@ -381,13 +370,22 @@ fn control_registers(spec: &KernelSpec, top: &str) -> Result<HashMap<String, u32
     let mut maps = Vec::new();
     for &(path, file) in &candidates {
         let text = std::fs::read_to_string(path)?;
-        let claimed = candidates.len() > 1
-            && modules(&rtl_code(&text)).any(|(name, _)| instances.contains(name));
-        let rank = (claimed, !claimed && file == expected);
+        // One file with one module needs no instance index. Retain its
+        // preamble because HLS can describe registers in comments.
+        let declared: Vec<_> = modules(&text).collect();
+        let shared = declared.len() > 1;
+        let mut matched = declared
+            .iter()
+            .filter(|(name, _)| (shared || candidates.len() > 1) && instances.contains(name));
+        let first = matched.next();
+        let scope = first
+            .filter(|_| shared && matched.next().is_none())
+            .map_or(text.as_str(), |(_, body)| *body);
+        let rank = (first.is_some(), first.is_none() && file == expected);
         maps.push((
             rank,
             file,
-            tapa_protocol::control_register_bindings(&text, &logical),
+            tapa_protocol::control_register_bindings(scope, &logical),
         ));
     }
     maps.sort_unstable_by_key(|&(rank, file, _)| (rank, file));

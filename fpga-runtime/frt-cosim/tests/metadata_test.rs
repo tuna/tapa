@@ -592,7 +592,12 @@ fn control_registers_follow_the_simulated_module() {
                 ("top.v", top),
                 (
                     "s_axi_control.v",
-                    "module Actual;\nlocalparam ADDR_N_0 = 8'h10;\nendmodule",
+                    r"module Unused;
+                        localparam ADDR_N_0 = 8'h24;
+                      endmodule
+                      module /* endmodule */ \Actual ;
+                        localparam ADDR_N_0 = 8'h10;
+                      endmodule",
                 ),
                 (
                     other,

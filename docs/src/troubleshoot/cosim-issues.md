@@ -74,11 +74,12 @@ someone edits `kernel.xml` by hand. Rebuild the `.xo` with the current
 
 ## `ambiguous control register maps for kernel ...`
 
-A package can include control slaves for helper modules. Fast cosim uses
-the slave instantiated by the top kernel, then looks for
-`<top>_control_s_axi.v` if the instantiation cannot be identified. If
-equally plausible files disagree on register offsets, check that the
-archive contains the top module and its matching control slave.
+A package can include control slaves for helper modules. Fast cosim
+prefers the slave instantiated by the top kernel. In a file with several
+modules and one direct instance in the top, only that module supplies
+register offsets. If the instantiation cannot be identified, fast cosim
+looks for `<top>_control_s_axi.v`. If equally plausible files disagree on
+offsets, check that the archive contains the top and its matching slave.
 
 ---
 

@@ -46,6 +46,24 @@ pub fn words(text: &str) -> impl Iterator<Item = (&str, &str)> {
     })
 }
 
+/// Each module name and the source between that name and `endmodule`.
+/// Keep comments in the body for HLS register descriptions, but never
+/// interpret a keyword inside a comment, string or escaped identifier.
+pub fn modules(text: &str) -> impl Iterator<Item = (&str, &str)> {
+    let mut tokens = words(text);
+    std::iter::from_fn(move || {
+        tokens.find(|(word, _)| *word == "module")?;
+        let (name, body) = tokens
+            .find(|(word, _)| !word.starts_with('/') && !matches!(*word, "automatic" | "static"))?;
+        let end = tokens
+            .find(|(word, _)| *word == "endmodule")
+            .map_or(body.len(), |(word, tail)| {
+                body.len() - word.len() - tail.len()
+            });
+        Some((name.strip_prefix('\\').unwrap_or(name), &body[..end]))
+    })
+}
+
 /// Digit separators do not affect the value of an unsigned literal.
 pub(crate) fn digits(word: &str) -> std::borrow::Cow<'_, str> {
     if word.contains('_') {

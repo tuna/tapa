@@ -1,5 +1,6 @@
 pub mod tapa_protocol
 pub mod tapa_protocol::verilog
+pub fn tapa_protocol::verilog::modules(&str) -> impl core::iter::traits::iterator::Iterator<Item = (&str, &str)>
 pub fn tapa_protocol::verilog::port_bound<'a>(&mut core::iter::adapters::peekable::Peekable<impl core::iter::traits::iterator::Iterator<Item = &'a str>>, impl core::ops::function::FnOnce(&str) -> core::option::Option<u32>) -> core::option::Option<u64>
 pub fn tapa_protocol::verilog::tokens(&str, impl core::ops::function::Fn(char) -> bool) -> impl core::iter::traits::iterator::Iterator<Item = (&str, &str)>
 pub fn tapa_protocol::verilog::words(&str) -> impl core::iter::traits::iterator::Iterator<Item = (&str, &str)>
