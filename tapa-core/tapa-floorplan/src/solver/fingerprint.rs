@@ -79,18 +79,10 @@ impl SolveFingerprint {
         let mut append_terms = |text: &mut String, expr: &LinExpr| {
             terms.clear();
             terms.extend(expr.nonzero_terms());
-            // A stable sort preserves addition order within each variable.
-            terms.sort_by_key(|&(_, var)| var);
-            for group in terms.chunk_by(|a, b| a.1 == b.1) {
-                let mut coefficient: f64 = 0.0;
-                for &(value, _) in group {
-                    coefficient += value;
-                }
-                if coefficient != 0.0 {
-                    nonzeros += 1;
-                    let var = group[0].1 .0;
-                    let _ = write!(text, "{:016x}@x{var};", coefficient.to_bits());
-                }
+            terms.sort_unstable_by_key(|&(_, var)| var);
+            nonzeros += terms.len();
+            for &(coefficient, var) in &terms {
+                let _ = write!(text, "{:016x}@x{};", coefficient.to_bits(), var.0);
             }
         };
         let mut text = String::new();
@@ -244,27 +236,24 @@ mod tests {
     }
 
     #[test]
-    fn duplicate_terms_combine_before_hashing() {
-        let mut combined = LpModel::new();
-        let x = combined.add_binary("x");
-        combined.set_objective(LinExpr::new());
-        combined.add_constraint("row", LinExpr::sum([(5.0, x)]), Comparison::Le, 1.0);
-
-        let mut split = LpModel::new();
-        let y = split.add_binary("x");
-        split.set_objective(LinExpr::new());
-        split.add_constraint(
-            "row",
-            LinExpr::sum([(2.0, y), (3.0, y)]),
-            Comparison::Le,
-            1.0,
+    fn duplicate_terms_combine_before_solving_and_hashing() {
+        let mut base = LpModel::new();
+        let x = base.add_binary("x");
+        let y = base.add_binary("y");
+        let render = |objective, row| {
+            let mut model = base.clone();
+            model.set_objective(objective);
+            model.add_constraint("row", row, Comparison::Le, 1.0);
+            fingerprint(&model)
+        };
+        let combined = render(LinExpr::sum([(2.0, y)]), LinExpr::sum([(5.0, y), (1.0, x)]));
+        let split = render(
+            LinExpr::sum([(1.0, x), (2.0, y), (-1.0, x)]),
+            LinExpr::sum([(2.0, y), (1.0, x), (3.0, y)]),
         );
-
-        assert_eq!(
-            fingerprint(&combined).rows,
-            fingerprint(&split).rows,
-            "aggregating duplicate terms is CBC-equivalent",
-        );
+        assert_eq!(combined.rows, split.rows);
+        assert_eq!(combined.objective, split.objective);
+        assert_eq!(combined.exact_lp_text, split.exact_lp_text);
     }
 
     #[test]
@@ -280,7 +269,9 @@ mod tests {
         );
 
         let mut changed = two_row_model();
-        changed.objective.terms.push((3.0, LpVar(0)));
+        let mut objective = changed.objective.clone();
+        objective.push(3.0, LpVar(0));
+        changed.set_objective(objective);
         let drifted = fingerprint(&changed);
         assert_ne!(baseline.objective, drifted.objective, "objective terms");
         assert_eq!(

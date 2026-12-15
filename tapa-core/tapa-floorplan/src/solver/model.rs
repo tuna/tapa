@@ -2,6 +2,8 @@
 //! and linear constraints. Portable across ILP tools — [`crate::solver`]
 //! writes it to CPLEX-LP text and a backend solves it.
 
+use std::collections::HashMap;
+
 /// A handle to a variable in an [`LpModel`]; its `u32` is the variable's
 /// index, which is also its LP name `x{index}`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -66,6 +68,31 @@ impl LinExpr {
         }
     }
 
+    /// CBC accepts each variable once per row. Sum in insertion order,
+    /// keeping the first position. Strictly increasing IDs relative to
+    /// the first need no index, even when a coupling row ends with the
+    /// earlier assignment variable.
+    fn combined(mut self) -> Self {
+        let start = self.terms.first().map_or(0, |(_, var)| var.0);
+        let offsets = self.terms.iter().map(|(_, var)| var.0.wrapping_sub(start));
+        if offsets.is_sorted_by(|a, b| a < b) {
+            return self;
+        }
+        let mut positions = HashMap::with_capacity(self.terms.len());
+        for i in 0..self.terms.len() {
+            let (coefficient, var) = self.terms[i];
+            let next = positions.len();
+            let slot = *positions.entry(var).or_insert(next);
+            if slot == next {
+                self.terms[next] = (coefficient, var);
+            } else {
+                self.terms[slot].0 += coefficient;
+            }
+        }
+        self.terms.truncate(positions.len());
+        self
+    }
+
     /// The terms CBC sees. A zero coefficient, including negative zero,
     /// contributes neither to the row nor to its rounding tolerance.
     pub(super) fn nonzero_terms(&self) -> impl Iterator<Item = (f64, LpVar)> + '_ {
@@ -121,11 +148,7 @@ impl LpModel {
     /// A fresh minimization model with an empty objective.
     #[must_use]
     pub fn new() -> Self {
-        Self {
-            objective: LinExpr::new(),
-            vars: Vec::new(),
-            constraints: Vec::new(),
-        }
+        Self::default()
     }
 
     fn add_var(
@@ -165,7 +188,7 @@ impl LpModel {
 
     /// Replace the objective expression.
     pub fn set_objective(&mut self, objective: LinExpr) {
-        self.objective = objective;
+        self.objective = objective.combined();
     }
 
     /// Add a named constraint `expr op rhs`.
@@ -178,7 +201,7 @@ impl LpModel {
     ) {
         self.constraints.push(ConstraintDef {
             name: name.into(),
-            expr,
+            expr: expr.combined(),
             op,
             rhs,
         });
