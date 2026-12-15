@@ -120,30 +120,20 @@ module async_mmap #(
   localparam MaxRequestBurstLen =
       (PageBeats < (1 << BurstLenWidth) ? PageBeats : (1 << BurstLenWidth)) - 1;
 
-  wire  [BurstLenWidth-1:0] burst_write_len_din;
-  wire                      burst_write_len_full_n;
-  wire                      burst_write_len_write;
-  wire  [BurstLenWidth-1:0] burst_write_len_dout;
-  wire                      burst_write_len_empty_n;
-  wire                      burst_write_len_read;
-
-  wire [BurstLenWidth-1:0] write_req_din;
-  wire                     write_req_write;
-  wire                     write_req_full_n;
-  wire [BurstLenWidth-1:0] write_req_dout;
-  wire                     write_req_read;
-  wire                     write_req_empty_n;
+  // A write length is consumed twice, independently by W and B.
+  localparam ForData = 0, ForResponse = 1;
+  wire [BurstLenWidth-1:0] length [1:0];
+  wire [1:0] length_empty_n, length_read;
 
   wire burst_write_last_din;
   wire burst_write_last_full_n;
   wire burst_write_last_write;
-  wire burst_write_last_dout;
   wire burst_write_last_empty_n;
 
   // Read and write addresses pass through identical request, split,
   // merge and AXI queues. Only writes also need the length for WLAST
   // and for counting completed beats on the response channel.
-  genvar side;
+  genvar side, consumer;
   generate
     for (side = 0; side < 2; side = side + 1) begin : address
       localparam IsWrite = side == 1;
@@ -198,8 +188,8 @@ module async_mmap #(
 
       wire [BurstLenWidth+AddrWidth-1:0] merged;
       wire merged_full_n, merged_write;
-      wire [BurstLenWidth-1:0] data_len, response_len;
-      wire data_len_write, response_len_write;
+      wire [BurstLenWidth-1:0] length_in [1:0];
+      wire [1:0] length_full_n, length_write;
 
       detect_burst #(
         .AddrWidth        (AddrWidth),
@@ -219,12 +209,12 @@ module async_mmap #(
         .addr_din    (merged),
         .addr_full_n (merged_full_n),
         .addr_write  (merged_write),
-        .burst_len_0_din   (data_len),
-        .burst_len_0_full_n(IsWrite ? burst_write_len_full_n : 1'b1),
-        .burst_len_0_write (data_len_write),
-        .burst_len_1_din   (response_len),
-        .burst_len_1_full_n(IsWrite ? write_req_full_n : 1'b1),
-        .burst_len_1_write (response_len_write)
+        .burst_len_0_din   (length_in[ForData]),
+        .burst_len_0_full_n(length_full_n[ForData]),
+        .burst_len_0_write (length_write[ForData]),
+        .burst_len_1_din   (length_in[ForResponse]),
+        .burst_len_1_full_n(length_full_n[ForResponse]),
+        .burst_len_1_write (length_write[ForResponse])
       );
 
       wire [AddrWidth-1:0] addr;
@@ -256,11 +246,29 @@ module async_mmap #(
         assign m_axi_AWVALID = valid;
         assign m_axi_AWADDR = extended;
         assign m_axi_AWLEN = len;
-        assign burst_write_len_din = data_len;
-        assign burst_write_len_write = data_len_write;
-        assign write_req_din = response_len;
-        assign write_req_write = response_len_write;
+
+        for (consumer = 0; consumer < 2; consumer = consumer + 1) begin : lengths
+          relay_station #(
+            .DATA_WIDTH(BurstLenWidth),
+            .ADDR_WIDTH(BufferSizeLog),
+            .DEPTH     (BufferSize),
+            .LEVEL     (1),
+            .CONNECT   (Enabled)
+          ) queue (
+            .clk(clk),
+            .reset(rst),
+            .if_full_n  (length_full_n[consumer]),
+            .if_write_ce(1'b1),
+            .if_write   (length_write[consumer]),
+            .if_din     (length_in[consumer]),
+            .if_empty_n (length_empty_n[consumer]),
+            .if_read_ce (1'b1),
+            .if_read    (length_read[consumer]),
+            .if_dout    (length[consumer])
+          );
+        end
       end else begin : read
+        assign length_full_n = 2'b11;
         assign read_addr_full_n = request_full_n;
         assign m_axi_ARVALID = valid;
         assign m_axi_ARADDR = extended;
@@ -269,29 +277,6 @@ module async_mmap #(
     end
   endgenerate
 
-  relay_station #(
-    .DATA_WIDTH(BurstLenWidth),
-    .ADDR_WIDTH(BufferSizeLog),
-    .DEPTH     (BufferSize),
-    .LEVEL     (1),
-    .CONNECT   (EnableWriteChannel)
-  ) burst_write_len (
-    .clk  (clk),
-    .reset(rst),
-
-    // from burst detector
-    .if_full_n  (burst_write_len_full_n),
-    .if_write_ce(1'b1),
-    .if_write   (burst_write_len_write),
-    .if_din     (burst_write_len_din),
-
-    // to last generator
-    .if_empty_n(burst_write_len_empty_n),
-    .if_read_ce(1'b1),
-    .if_read   (burst_write_len_read),
-    .if_dout   (burst_write_len_dout)
-  );
-
   // generate last signal for W channel
   generate_last #(
     .BurstLenWidth(BurstLenWidth)
@@ -299,42 +284,18 @@ module async_mmap #(
     .clk(clk),
     .rst(rst),
 
-    .burst_len_dout   (burst_write_len_dout),
-    .burst_len_empty_n(burst_write_len_empty_n),
-    .burst_len_read   (burst_write_len_read),
+    .burst_len_dout   (length[ForData]),
+    .burst_len_empty_n(length_empty_n[ForData]),
+    .burst_len_read   (length_read[ForData]),
 
     .last_din   (burst_write_last_din),
     .last_full_n(burst_write_last_full_n),
     .last_write (burst_write_last_write)
   );
 
-  // write req buffer that remembers the burst length of each write transaction
-  relay_station #(
-    .DATA_WIDTH(BurstLenWidth),
-    .ADDR_WIDTH(BufferSizeLog),
-    .DEPTH     (BufferSize),
-    .LEVEL     (1),
-    .CONNECT   (EnableWriteChannel)
-  ) write_req (
-    .clk  (clk),
-    .reset(rst),
-
-    // from burst detector
-    .if_full_n  (write_req_full_n),
-    .if_write_ce(1'b1),
-    .if_write   (write_req_write),
-    .if_din     (write_req_din),
-
-    // to write resp buffer
-    .if_empty_n(write_req_empty_n),
-    .if_read_ce(1'b1),
-    .if_read   (write_req_read),
-    .if_dout   (write_req_dout)
-  );
-
-  // write data buffer
-  wire [DataWidth-1:0] write_data_dout;
-  wire                 write_data_empty_n;
+  // Consume data and WLAST together, even when the queues fill at
+  // different rates.
+  wire write_data_empty_n;
   relay_station #(
     .DATA_WIDTH(DataWidth),
     .ADDR_WIDTH($clog2(WriteDataDepth)),
@@ -354,12 +315,10 @@ module async_mmap #(
     // to axi
     .if_empty_n(write_data_empty_n),
     .if_read_ce(1'b1),
-    // deal with when data-relay_station is non empty but last-relay_station is empty
     .if_read   (m_axi_WREADY && burst_write_last_empty_n),
-    .if_dout   (write_data_dout)
+    .if_dout   (m_axi_WDATA)
   );
 
-  // this relay_station should be synchronized with the wr_data relay_station
   relay_station #(
     .DATA_WIDTH(1),
     .ADDR_WIDTH(BufferSizeLog),
@@ -370,7 +329,7 @@ module async_mmap #(
     .clk  (clk),
     .reset(rst),
 
-    // from burst detector
+    // from the last generator
     .if_full_n  (burst_write_last_full_n),
     .if_write_ce(1'b1),
     .if_write   (burst_write_last_write),
@@ -379,15 +338,12 @@ module async_mmap #(
     // to axi
     .if_empty_n(burst_write_last_empty_n),
     .if_read_ce(1'b1),
-    // deal with when last-relay_station is non-empty while data-relay_station is empty
     .if_read   (m_axi_WREADY && write_data_empty_n),
-    .if_dout   (burst_write_last_dout)
+    .if_dout   (m_axi_WLAST)
   );
 
-  // write resp buffer
-  wire [BurstLenWidth-1:0] write_resp_din   = write_req_dout;
-  wire                     write_resp_write = m_axi_BVALID && write_req_empty_n;
-  wire                     write_resp_full_n;
+  // Return the completed burst length on each B handshake.
+  wire write_resp_full_n;
   relay_station #(
     .DATA_WIDTH(BurstLenWidth),
     .ADDR_WIDTH(BufferSizeLog),
@@ -401,8 +357,8 @@ module async_mmap #(
     // from write req buffer and axi
     .if_full_n  (write_resp_full_n),
     .if_write_ce(1'b1),
-    .if_write   (write_resp_write),
-    .if_din     (write_resp_din),
+    .if_write   (m_axi_BVALID && length_empty_n[ForResponse]),
+    .if_din     (length[ForResponse]),
 
     // to user
     .if_empty_n(write_resp_empty_n),
@@ -411,29 +367,23 @@ module async_mmap #(
     .if_dout   (write_resp_dout)
   );
 
-  // AW channel
-  assign m_axi_AWID     = 0;
-  assign m_axi_AWSIZE   = DataWidthBytesLog;
-  assign m_axi_AWBURST  = 1;        // INCR mode
-  assign m_axi_AWLOCK   = 0;        // Xilinx only supports 0
-  assign m_axi_AWCACHE  = 4'b0011;  // Xilinx only supports 4'b0011
-  assign m_axi_AWPROT   = 0;
-  assign m_axi_AWQOS    = 0;
+  // Both address channels issue incrementing, full-width transfers.
+  localparam integer BeatSize = DataWidthBytesLog;
+  assign {m_axi_AWID,    m_axi_ARID}    = 0;
+  assign {m_axi_AWSIZE,  m_axi_ARSIZE}  = {2{BeatSize[2:0]}};
+  assign {m_axi_AWBURST, m_axi_ARBURST} = {2{2'b01}};
+  assign {m_axi_AWLOCK,  m_axi_ARLOCK}  = 0;
+  assign {m_axi_AWCACHE, m_axi_ARCACHE} = {2{4'b0011}};
+  assign {m_axi_AWPROT,  m_axi_ARPROT}  = 0;
+  assign {m_axi_AWQOS,   m_axi_ARQOS}   = 0;
 
-  // W channel
   assign m_axi_WVALID = write_data_empty_n && burst_write_last_empty_n;
-  assign m_axi_WDATA  = write_data_dout;
-  assign m_axi_WSTRB  = {(DataWidth/8){1'b1}};  // assume every bit is valid
-  assign m_axi_WLAST  = burst_write_last_dout;
+  assign m_axi_WSTRB  = {(DataWidth/8){1'b1}};
 
-  // B channel
-  assign m_axi_BREADY   = write_resp_full_n && write_req_empty_n;
-  assign write_req_read = write_resp_full_n && m_axi_BVALID;
+  assign m_axi_BREADY = write_resp_full_n && length_empty_n[ForResponse];
+  assign length_read[ForResponse] = write_resp_full_n && m_axi_BVALID;
 
-  // read resp buffer
-  wire [DataWidth-1:0] read_data_din;
-  wire                 read_data_write;
-  wire                 read_data_full_n;
+  // read response buffer
   relay_station #(
     .DATA_WIDTH(DataWidth),
     .ADDR_WIDTH(BufferSizeLog),
@@ -445,10 +395,10 @@ module async_mmap #(
     .reset(rst),
 
     // from axi
-    .if_full_n  (read_data_full_n),
+    .if_full_n  (m_axi_RREADY),
     .if_write_ce(1'b1),
-    .if_write   (read_data_write),
-    .if_din     (read_data_din),
+    .if_write   (m_axi_RVALID),
+    .if_din     (m_axi_RDATA),
 
     // to user
     .if_empty_n(read_data_empty_n),
@@ -456,20 +406,6 @@ module async_mmap #(
     .if_read   (read_data_read),
     .if_dout   (read_data_dout)
   );
-
-  // AR channel
-  assign m_axi_ARID           = 0;
-  assign m_axi_ARSIZE         = DataWidthBytesLog;
-  assign m_axi_ARBURST        = 1;        // INCR mode
-  assign m_axi_ARLOCK         = 0;        // Xilinx only supports 0
-  assign m_axi_ARCACHE        = 4'b0011;  // Xilinx only supports 4'b0011
-  assign m_axi_ARPROT         = 0;
-  assign m_axi_ARQOS          = 0;
-
-  // R channel
-  assign m_axi_RREADY    = read_data_full_n;
-  assign read_data_write = m_axi_RVALID;
-  assign read_data_din   = m_axi_RDATA;
 
   // unused input signals
   wire _unused = &{1'b0,

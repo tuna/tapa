@@ -120,8 +120,9 @@ independent of emission order and repeated generation.
 
 The `async_mmap` bridge instantiates the same address pipeline independently
 for reads and writes. Each side splits requests at 4 KB boundaries and
-merges adjacent pieces subject to its burst limit. Only the write side
-also queues lengths for `WLAST` and write responses.
+merges adjacent pieces subject to its burst limit. Each write burst sends
+the same length to two independent queues. One drives `WLAST` and the other
+returns the completed length when the write response arrives.
 
 Both HLS cosimulation testbenches use the same pin resolver. A scalar
 keeps its declared pin when its name merely resembles a memory offset or
