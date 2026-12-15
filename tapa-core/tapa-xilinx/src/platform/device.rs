@@ -1,12 +1,9 @@
 //! `.xpfm` / `.hpfm` device config parsing.
 //!
-//! Implements: the `.xpfm`
-//! directory contains a ZIP (`.xsa`/`.dsa`) holding a `<name>.hpfm` XML
-//! document; we extract `part_num` and `clock_period` from the
-//! `xd:platformInfo` node, following the `xd:` namespace used by the
-//! Xilinx tooling.
+//! An installed platform's `.xpfm` names a hardware archive (`.xsa`/`.dsa`).
+//! Its `.hpfm` XML document supplies the part number and default clock.
 
-use camino::Utf8PathBuf;
+use camino::{Utf8Path, Utf8PathBuf};
 use quick_xml::events::{BytesStart, Event};
 use quick_xml::Reader;
 use std::io::{Cursor, Read, Seek};
@@ -70,9 +67,9 @@ pub fn parse_hpfm_xml(xml: &[u8]) -> Result<DeviceInfo> {
 
 fn read_device(xml: &[u8], clock_override: Option<ClockPeriod>) -> Result<DeviceInfo> {
     let mut reader = Reader::from_reader(xml);
-    let mut part_num: Option<String> = None;
-    let mut default_clock: Option<String> = None;
-    let mut periods: std::collections::BTreeMap<String, String> = std::collections::BTreeMap::new();
+    let mut part_num = None;
+    let mut default_clock = None;
+    let mut periods = std::collections::BTreeMap::new();
     let mut in_platform_info = false;
 
     loop {
@@ -81,29 +78,20 @@ fn read_device(xml: &[u8], clock_override: Option<ClockPeriod>) -> Result<Device
             .map_err(|e| invalid(format!("cannot parse the .hpfm platform XML: {e}")))?
         {
             Event::Eof => break,
-            Event::Start(ref e) | Event::Empty(ref e) => {
-                let name = e.local_name().into_inner();
-                if name == "platformInfo" {
-                    in_platform_info = true;
-                } else if in_platform_info {
-                    match name {
-                        "deviceInfo" => {
-                            part_num = attr_value(e, "name")?;
-                        }
-                        "systemClocks" => {
-                            default_clock = attr_value(e, "defaultClock")?;
-                        }
-                        "clock" => {
-                            if let (Some(id), Some(period)) =
-                                (attr_value(e, "id")?, attr_value(e, "period")?)
-                            {
-                                periods.entry(id).or_insert(period);
-                            }
-                        }
-                        _ => {}
+            Event::Start(ref e) | Event::Empty(ref e) => match e.local_name().as_ref() {
+                "platformInfo" => in_platform_info = true,
+                _ if !in_platform_info => {}
+                "deviceInfo" => part_num = attr_value(e, "name")?,
+                "systemClocks" => default_clock = attr_value(e, "defaultClock")?,
+                "clock" => {
+                    if let (Some(id), Some(period)) =
+                        (attr_value(e, "id")?, attr_value(e, "period")?)
+                    {
+                        periods.entry(id).or_insert(period);
                     }
                 }
-            }
+                _ => {}
+            },
             Event::End(e) if e.local_name().as_ref() == "platformInfo" => in_platform_info = false,
             _ => {}
         }
@@ -165,6 +153,17 @@ fn read_platform<T>(platform: &Utf8PathBuf, parse: impl FnOnce(&[u8]) -> Result<
         })
 }
 
+fn platform_entries(dir: &Utf8Path) -> std::io::Result<impl Iterator<Item = Utf8PathBuf>> {
+    Ok(std::fs::read_dir(dir)?
+        .filter_map(std::result::Result::ok)
+        .map(|entry| crate::util::utf8(entry.path())))
+}
+
+/// Select the same platform description for the PL and AI Engine tools.
+pub fn platform_xpfm(dir: &Utf8Path) -> std::io::Result<Option<Utf8PathBuf>> {
+    Ok(platform_entries(dir)?.find(|path| path.extension() == Some("xpfm")))
+}
+
 /// The hardware archive (`.xsa`/`.dsa`) of the platform at `platform_path`:
 /// the one its `.xpfm` names as `hardwarePlatform`, which is what `v++`
 /// links against. A `hw/` directory may hold several (an extensible
@@ -174,11 +173,7 @@ fn platform_archive(platform_path: &Utf8PathBuf) -> Result<Utf8PathBuf> {
     if !platform_path.is_dir() {
         return Err(XilinxError::PlatformNotFound(platform_path.clone()));
     }
-    let xpfm = std::fs::read_dir(platform_path)?
-        .filter_map(std::result::Result::ok)
-        .map(|entry| crate::util::utf8(entry.path()))
-        .find(|path| path.extension() == Some("xpfm"));
-    if let Some(xpfm) = xpfm {
+    if let Some(xpfm) = platform_xpfm(platform_path)? {
         let named = xpfm_hardware_platform(&std::fs::read(&xpfm)?).map_err(|detail| {
             XilinxError::DeviceConfig {
                 path: xpfm.clone(),
@@ -193,15 +188,12 @@ fn platform_archive(platform_path: &Utf8PathBuf) -> Result<Utf8PathBuf> {
         };
     }
     let hw = platform_path.join("hw");
-    let entries = std::fs::read_dir(&hw).map_err(|_| XilinxError::PlatformNotFound(hw.clone()))?;
-    let archives: Vec<Utf8PathBuf> = entries
-        .filter_map(|e| e.ok())
-        .map(|e| crate::util::utf8(e.path()))
-        .filter(|p| p.extension().is_some_and(|x| x == "xsa" || x == "dsa"))
-        .collect();
-    match archives.as_slice() {
-        [archive] => Ok(archive.clone()),
-        [] => Err(XilinxError::PlatformNotFound(hw)),
+    let mut archives = platform_entries(&hw)
+        .map_err(|_| XilinxError::PlatformNotFound(hw.clone()))?
+        .filter(|path| matches!(path.extension(), Some("xsa" | "dsa")));
+    match (archives.next(), archives.next()) {
+        (Some(archive), None) => Ok(archive),
+        (None, _) => Err(XilinxError::PlatformNotFound(hw)),
         _ => Err(XilinxError::DeviceConfig {
             path: hw,
             detail: "the platform has several hardware archives and no `.xpfm` naming one".into(),

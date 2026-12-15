@@ -48,25 +48,16 @@ pub fn partition(state: &tapa_ir::WorkState) -> Result<Option<AiePartition>> {
 /// platform that is not installed here, compiles with `--part`.
 pub fn device(platform: Option<&str>, part: Option<&str>) -> Result<AieDevice> {
     if let Some(platform) = platform {
-        match crate::steps::synth::resolve_platform_dir(platform) {
-            Some(dir) => {
-                let xpfm = fs::read_dir(&dir)?
-                    .filter_map(std::result::Result::ok)
-                    .map(|entry| crate::util::utf8(entry.path()))
-                    .find(|path| path.extension() == Some("xpfm"))
-                    .ok_or_else(|| {
-                        CliError::InvalidArg(format!(
-                            "platform `{platform}` has no `.xpfm` in {dir}"
-                        ))
-                    })?;
-                return Ok(AieDevice::Platform(xpfm));
-            }
-            None if part.is_none() => {
-                return Err(CliError::InvalidArg(format!(
-                    "cannot find the platform `{platform}`"
-                )));
-            }
-            None => {}
+        if let Some(dir) = crate::steps::synth::resolve_platform_dir(platform) {
+            let xpfm = tapa_xilinx::platform::device::platform_xpfm(&dir)?.ok_or_else(|| {
+                CliError::InvalidArg(format!("platform `{platform}` has no `.xpfm` in {dir}"))
+            })?;
+            return Ok(AieDevice::Platform(xpfm));
+        }
+        if part.is_none() {
+            return Err(CliError::InvalidArg(format!(
+                "cannot find the platform `{platform}`"
+            )));
         }
     }
     if let Some(part) = part {
