@@ -409,6 +409,9 @@ std::vector<recorded_invoke> record_invokes(
   const bool live = aie == frt::AieSimulation::kLive;
   std::vector<recorded_invoke> pending, software, added, children;
   pending.push_back({false, body, {}, {}});
+  // Inlined bodies construct their own task scopes. Keep one enclosing
+  // scope so they share a scheduler throughout this recording.
+  task scope;
   for (const auto& task : tasks) {
     CHECK(!pending.empty())
         << "extra call in the compiler host plan; rebuild the kernel";
