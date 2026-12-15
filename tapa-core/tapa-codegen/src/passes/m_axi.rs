@@ -304,21 +304,6 @@ fn generate_crossbar_rtl(conn: &MMapConnection) -> (String, Vec<ParamArg>) {
     core.ports.extend(["clk", "rst"].map(super::passthrough));
     core.ports.extend(slave);
     core.ports.extend(master);
-    let tie = |pin, width| PortArg::new(pin, Expr::lit(format!("{width}'b0")));
-    let open = |pin| PortArg::new(pin, Expr::lit(""));
-    core.ports.extend([
-        tie("s_axi_awuser", slaves),
-        tie("s_axi_wuser", slaves),
-        tie("s_axi_aruser", slaves),
-        open("m_axi_awregion"),
-        open("m_axi_awuser"),
-        open("m_axi_arregion"),
-        open("m_axi_aruser"),
-        open("s_axi_buser"),
-        open("s_axi_ruser"),
-        tie("m_axi_buser", channels),
-        tie("m_axi_ruser", channels),
-    ]);
     let _ = write!(rtl, "\n);\n\n{core}\nendmodule //{name}");
     (rtl, params)
 }
@@ -371,6 +356,19 @@ fn crossbar_side(rtl: &mut String, count: u32, master: bool) -> Vec<PortArg> {
             format!("{side}_axi{}", suffix.to_ascii_lowercase()),
             signal,
         ));
+    }
+    // USER follows the payload. Tie inputs low and leave outputs open.
+    for channel in super::async_mmap::fifo_channels() {
+        let pin = |suffix| format!("{side}_axi_{}{suffix}", channel.rtl_name());
+        let value = if channel.flows_to_memory() == master {
+            Expr::lit("")
+        } else {
+            Expr::lit(format!("{count}'b0"))
+        };
+        args.push(PortArg::new(pin("user"), value));
+        if master && matches!(channel, AxiChannel::WriteAddress | AxiChannel::ReadAddress) {
+            args.push(PortArg::new(pin("region"), Expr::lit("")));
+        }
     }
     args
 }
@@ -690,6 +688,12 @@ mod tests {
             "got:\n{rtl}"
         );
         assert!(rtl.contains(".m_axi_araddr(m00_ARADDR)"), "got:\n{rtl}");
+        let asset = crate::support_assets::VerilogAssets::get("axi_crossbar.v").unwrap();
+        let core = VerilogModule::parse(std::str::from_utf8(&asset.data).unwrap()).unwrap();
+        for pin in core.ports {
+            let name = pin.name;
+            assert_eq!(rtl.matches(&format!(".{name}(")).count(), 1, "{name}");
+        }
         assert!(rtl.contains("endmodule"), "got:\n{rtl}");
     }
 
