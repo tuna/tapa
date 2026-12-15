@@ -20,7 +20,8 @@ namespace frt {
 template <typename T>
 class Stream {
  public:
-  explicit Stream(uint64_t depth) {
+  // Delegate so ~Stream releases the queue if copying its path throws.
+  explicit Stream(uint64_t depth) : Stream() {
     // The queue's depth is 32 bits; a deeper one must not silently wrap.
     CHECK_LE(depth, std::numeric_limits<uint32_t>::max())
         << "a stream of depth " << depth
@@ -66,6 +67,8 @@ class Stream {
   T front() const { return read(/*consume=*/false); }
 
  private:
+  Stream() = default;
+
   T read(bool consume) const {
     std::array<char, StreamCodec<T>::kBytes> bytes;
     auto* data = reinterpret_cast<uint8_t*>(bytes.data());

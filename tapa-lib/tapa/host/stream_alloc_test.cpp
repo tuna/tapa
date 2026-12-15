@@ -29,8 +29,10 @@
 #include <array>
 #include <atomic>
 #include <chrono>
+#include <filesystem>
 #include <iostream>
 #include <new>
+#include <string>
 #include <utility>
 
 #include <gtest/gtest.h>
@@ -41,6 +43,7 @@ namespace {
 
 std::atomic<std::size_t> g_alloc_count{0};
 std::atomic<bool> g_counting{false};
+thread_local bool g_fail_next_allocation = false;
 
 void CountAllocation() {
   if (g_counting.load(std::memory_order_relaxed)) {
@@ -153,6 +156,33 @@ TEST(StreamAllocTest, WideTransfersDoNotAllocatePerElement) {
   CheckWideStreamAllocations(value);
 }
 
+TEST(StreamAllocTest, PathAllocationFailureReleasesTheQueue) {
+  using Queue = tapa::internal::frt::Stream<int>;
+  const Queue sample(1);
+  const auto& path = sample.path();
+  if (path.size() <= std::string().capacity()) GTEST_SKIP() << "inline path";
+
+  // Queues from this process share a prefix up to the final nonce.
+  const auto prefix = path.substr(0, path.rfind('_') + 1);
+  ASSERT_FALSE(prefix.empty());
+  auto live = [&] {
+    std::size_t count = 0;
+    const auto dir = std::filesystem::path(path).parent_path();
+    for (const auto& entry : std::filesystem::directory_iterator(dir)) {
+      count += entry.path().string().compare(0, prefix.size(), prefix) == 0;
+    }
+    return count;
+  };
+  const auto before = live();
+  auto create = [] {
+    g_fail_next_allocation = true;
+    Queue queue(1);
+    g_fail_next_allocation = false;
+  };
+  EXPECT_THROW(create(), std::bad_alloc);
+  EXPECT_EQ(live(), before);
+}
+
 }  // namespace
 
 // Replacing the global allocation functions has to be done as a consistent
@@ -160,6 +190,7 @@ TEST(StreamAllocTest, WideTransfersDoNotAllocatePerElement) {
 // (`align_val_t`) forms are deliberately left to the default implementations:
 // they pair only with each other, so not replacing them keeps them consistent.
 void* operator new(std::size_t size) {
+  if (std::exchange(g_fail_next_allocation, false)) throw std::bad_alloc();
   CountAllocation();
   void* p = std::malloc(size == 0 ? 1 : size);
   if (p == nullptr) throw std::bad_alloc();
