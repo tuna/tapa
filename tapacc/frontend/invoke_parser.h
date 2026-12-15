@@ -27,7 +27,8 @@ struct InvokeArguments {
   // Only a whole array handed out in order needs a cursor. References share
   // the original cursor, while a copied handle advances independently.
   struct Named {
-    std::variant<unsigned, std::string> declaration;
+    using Declaration = std::variant<unsigned, std::string>;
+    Declaration declaration;
     std::optional<uint32_t> lane;
     std::string cursor;
     std::optional<uint32_t>

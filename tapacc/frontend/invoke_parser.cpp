@@ -5,6 +5,7 @@
 #include <optional>
 #include <set>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "clang/AST/DeclTemplate.h"
@@ -12,6 +13,7 @@
 #include "clang/AST/ExprCXX.h"
 #include "clang/Lex/Lexer.h"
 #include "llvm/ADT/APSInt.h"
+#include "llvm/ADT/DenseMap.h"
 #include "llvm/Support/JSON.h"
 
 #include "classify.h"
@@ -213,13 +215,15 @@ struct UpperTaskContext {
   clang::ASTContext& ctx;
   const std::vector<Port>& parameters;
   TaskBody& body;
-  // One diagnostic location per declaration, shared by all its lanes.
-  std::map<std::string, clang::SourceLocation> stream_locs;
+  // Stream nodes stay put until validation. Locations never leave this TU.
+  llvm::DenseMap<const StreamDecl*, clang::SourceLocation> stream_locs;
   const bool is_top;
   uint32_t position = 0;
-  std::map<std::string, int64_t> istreams_pos;
-  std::map<std::string, int64_t> ostreams_pos;
-  std::map<std::string, int64_t> mmaps_pos;
+  struct Access {
+    uint64_t input = 0, output = 0, memory = 0;
+    bool handed_on = false;
+  };
+  std::map<InvokeArguments::Named::Declaration, Access> accesses;
 
   UpperTaskContext(const clang::FunctionDecl* func, TaskModel& task,
                    bool is_top)
@@ -269,16 +273,15 @@ struct UpperTaskContext {
   // simulation. In hardware each port gets its own channels.
   void MarkHandedOn(unsigned index, clang::SourceLocation loc) {
     const auto& port = parameters.at(index);
-    if (!IsAsyncMmap(port.kind) || handed_on.insert(index).second) return;
+    if (!IsAsyncMmap(port.kind) ||
+        !std::exchange(accesses[index].handed_on, true))
+      return;
     ReportCustomDiag(ctx, clang::DiagnosticsEngine::Error, loc,
                      "tapa::async_mmap '%0' is handed on more than once; "
                      "take a tapa::mmap<T> instead, which each port takes "
                      "as its own async_mmap")
         << port.name;
   }
-
- private:
-  std::set<unsigned> handed_on;
 };
 
 // Hardware keeps only an upper task's channel declarations and invokes, so a
@@ -338,7 +341,6 @@ void CollectStreamDecls(UpperTaskContext& uc, const clang::DeclStmt* decls,
       continue;
     }
     if (StreamAlias(var)) continue;
-    uc.stream_locs.emplace(name, var->getBeginLoc());
     const bool array = kind == TapaKind::kStreams;
     const int64_t depth = StreamDepth(var, kind);
     // A zero-depth FIFO would block its writer forever.
@@ -353,8 +355,9 @@ void CollectStreamDecls(UpperTaskContext& uc, const clang::DeclStmt* decls,
         array ? GraphSizeArg(var, 1, "channel count").value_or(0) : 1;
     if (uc.HasFatalError()) return;
     for (uint32_t i = 0; i < n; ++i) {
-      uc.body.streams[array ? ArrayNameAt(name, i) : name] =
-          StreamDecl{static_cast<uint64_t>(depth)};
+      auto& stream = uc.body.streams[array ? ArrayNameAt(name, i) : name];
+      stream = StreamDecl{static_cast<uint64_t>(depth)};
+      uc.stream_locs.try_emplace(&stream, var->getBeginLoc());
     }
   }
 }
@@ -513,10 +516,11 @@ void BindPort(UpperTaskContext& uc, Instance& instance, Endpoint endpoint,
     if (whole) {
       source_lane = endpoint.port.second;
     } else if (named && named->channels && !source_lane) {
-      auto& positions = !stream               ? uc.mmaps_pos
-                        : IsInputStream(kind) ? uc.istreams_pos
-                                              : uc.ostreams_pos;
-      auto& pos = positions[named->cursor.empty() ? name : named->cursor];
+      auto& access = named->cursor.empty() ? uc.accesses[named->declaration]
+                                           : uc.accesses[named->cursor];
+      auto& pos = !stream               ? access.memory
+                  : IsInputStream(kind) ? access.input
+                                        : access.output;
       source_lane = pos++ % *named->channels;
     }
     auto element = source_lane ? ArrayNameAt(name, *source_lane) : name;
@@ -582,11 +586,11 @@ void BindInvocation(UpperTaskContext& uc, const SourceFunction::Call& call,
 void ValidateStreams(UpperTaskContext& uc) {
   for (auto it = uc.body.streams.begin(); it != uc.body.streams.end();) {
     const auto& [name, stream] = *it;
-    if (!stream.depth) {
-      ++it;  // The kernel boundary provides the other endpoint.
+    if (!stream.depth || (stream.produced_by && stream.consumed_by)) {
+      ++it;
       continue;
     }
-    const auto loc = uc.stream_locs.at(ArrayBaseName(name));
+    const auto loc = uc.stream_locs.lookup(&stream);
     if (!stream.produced_by && !stream.consumed_by) {
       ReportCustomDiag(uc.ctx, clang::DiagnosticsEngine::Warning, loc,
                        "stream '%0' is declared but never used")
@@ -594,12 +598,10 @@ void ValidateStreams(UpperTaskContext& uc) {
       it = uc.body.streams.erase(it);
       continue;
     }
-    if (!stream.produced_by || !stream.consumed_by) {
-      ReportCustomDiag(uc.ctx, clang::DiagnosticsEngine::Error, loc,
-                       "stream '%0' is %1 but never %2")
-          << name << (stream.consumed_by ? "consumed" : "produced")
-          << (stream.consumed_by ? "produced" : "consumed");
-    }
+    ReportCustomDiag(uc.ctx, clang::DiagnosticsEngine::Error, loc,
+                     "stream '%0' is %1 but never %2")
+        << name << (stream.consumed_by ? "consumed" : "produced")
+        << (stream.consumed_by ? "produced" : "consumed");
     ++it;
   }
 }

@@ -8,7 +8,6 @@
 #include <optional>
 #include <set>
 #include <string>
-#include <string_view>
 #include <utility>
 #include <variant>
 #include <vector>
@@ -173,12 +172,6 @@ struct TaskModel : TaskSignature {
   uint32_t aie_stack_bytes = 0;
   std::unique_ptr<TaskBody> body;
 };
-
-// The base name behind a possibly array-subscripted spelling ("q[2]" -> "q");
-// the name itself when it carries no subscript.
-inline std::string ArrayBaseName(std::string_view name) {
-  return std::string(name.substr(0, name.find('[')));
-}
 
 // A PL task tapacc adds to serve one direction of an AI Engine task's
 // async_mmap port: a variant calling `tapa::internal::serve_reads` or
