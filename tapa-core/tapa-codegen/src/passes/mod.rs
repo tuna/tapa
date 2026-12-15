@@ -17,7 +17,6 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::ops::Bound::{Included, Unbounded};
 
 use tapa_ir::floorplan::Slot;
-use tapa_ir::port::ControlNames;
 use tapa_ir::task::PortDeclarations;
 use tapa_ir::{Arg, ArgSource, Task};
 use tapa_rtl::builder::{AlwaysBlock, Expr, ModuleInstance, PortArg, Statement};
@@ -245,9 +244,12 @@ pub fn instrument_task(
         views,
     )?;
     let ring_channels = fifos::instantiate_fifos(interfaces, pins.as_mut(), name)?;
-    let empty = ControlNames::default();
-    let controls = source.map_or(&empty, |s| &s.controls);
-    rings::instantiate_rings(task, &rings, controls, pins.as_mut(), &ring_channels)?;
+    rings::instantiate_rings(
+        interfaces,
+        &rings,
+        pins.as_mut().zip(source),
+        &ring_channels,
+    )?;
     m_axi::add_m_axi_and_crossbars(pins.as_mut(), artifacts, connections, source)?;
     if let Some(mut pins) = pins {
         for pipeline in pipelines {

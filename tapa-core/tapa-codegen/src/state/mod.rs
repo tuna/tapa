@@ -161,7 +161,7 @@ impl<'a> ModulePorts<'a> {
         self.pin(name).filter(|_| !self.pins.is_scalar(name))
     }
 
-    fn declaration(&self, port: &str) -> Option<&'a tapa_ir::Port> {
+    pub(crate) fn declaration(&self, port: &str) -> Option<&'a tapa_ir::Port> {
         let (task, declarations) = self.declarations.as_ref()?;
         declarations.port(task, port)
     }

@@ -18,8 +18,7 @@
 
 use std::collections::BTreeMap;
 
-use tapa_ir::port::{ArgCategory, ControlNames};
-use tapa_ir::Ring;
+use tapa_ir::{ArgCategory, Ring};
 use tapa_protocol::{
     stream_ports, PortDir, AXI_ADDR_WIDTH, AXI_ID_WIDTH, HANDSHAKE_CLK, HANDSHAKE_IDLE,
     HANDSHAKE_RST, HANDSHAKE_START, M_AXI_PREFIX,
@@ -31,6 +30,7 @@ use tapa_rtl::mutation::Declarations;
 use super::async_mmap::Bridge;
 use super::frames::frame_wire;
 use crate::error::CodegenError;
+use crate::state::{Interfaces, ModulePorts};
 
 /// Bits of a ring request's element count (`frame_ring`'s `LEN_WIDTH`).
 const LEN_WIDTH: u32 = 32;
@@ -61,21 +61,36 @@ pub(super) enum RingChannel {
 
 /// Instantiate the ring movers in the top's argument order.
 pub(super) fn instantiate_rings(
-    task: &tapa_ir::Task,
+    interfaces: &Interfaces<'_>,
     rings: &[Ring],
-    controls: &ControlNames<'_>,
-    mut module: Option<&mut Declarations<'_>>,
+    mut module: Option<(&mut Declarations<'_>, &ModulePorts<'_>)>,
     channels: &BTreeMap<&str, RingChannel>,
 ) -> Result<(), CodegenError> {
+    let graph = interfaces.state.data_design();
     for ring in rings {
         // The argument's frame channel, or for an AI Engine top's PL kernel
         // the argument's PLIO.
         let channel = channels.get(ring.port.as_str());
-        let plio = channel.is_none().then(|| tapa_ir::ring_plio(&ring.port));
-        let width = ring_width(task, ring, channel)?;
-        let Some(mm) = module.as_deref_mut() else {
+        let width = match channel {
+            Some(RingChannel::Frame(width) | RingChannel::Stream(width)) => *width,
+            None if graph.tasks[&graph.top].fifos.contains_key(&ring.port) => {
+                return Err(CodegenError::FifoWidthUnresolved(ring.port.clone()));
+            }
+            None => interfaces
+                .declarations
+                .port(&graph.top, &ring.port)
+                .map_or(0, |p| p.width),
+        };
+        ring.byte_len(width)
+            .map_err(|problem| CodegenError::FrameChannel {
+                fifo: ring.port.clone(),
+                problem,
+            })?;
+        let Some((mm, source)) = module.as_mut() else {
             continue;
         };
+        let controls = &source.controls;
+        let plio = channel.is_none().then(|| tapa_ir::ring_plio(&ring.port));
         let name = sanitize_array_name(&ring.port);
         for pin in super::m_axi::build_m_axi_ports(&ring.port, width, AXI_ADDR_WIDTH, AXI_ID_WIDTH)
         {
@@ -101,7 +116,7 @@ pub(super) fn instantiate_rings(
         }
         let plain = matches!(channel, Some(RingChannel::Stream(_)));
         if let Some(plio) = &plio {
-            super::fifos::add_plio_adapter(mm, task, plio)?;
+            super::fifos::add_plio_adapter(mm, source, plio)?;
         }
         let mut ports = vec![
             PortArg::signal("clk", HANDSHAKE_CLK),
@@ -146,7 +161,7 @@ pub(super) fn instantiate_rings(
                 .with_ports(ports),
         );
         if plio.is_some() && !ring.input {
-            add_ring_count(mm, task, ring, &registers[1].name, &drained)?;
+            add_ring_count(mm, source, ring, &registers[1].name, &drained)?;
         }
     }
     Ok(())
@@ -173,13 +188,13 @@ fn ring_params(ring: &Ring, width: u32, plain: bool) -> Vec<ParamArg> {
 /// driving the ring's `drained` net from it.
 fn add_ring_count(
     mm: &mut Declarations<'_>,
-    task: &tapa_ir::Task,
+    source: &ModulePorts<'_>,
     ring: &Ring,
     kernel_frames: &str,
     drained: &str,
 ) -> Result<(), CodegenError> {
     let count = tapa_ir::ring_count_plio(&ring.port);
-    super::fifos::add_plio_adapter(mm, task, &count)?;
+    super::fifos::add_plio_adapter(mm, source, &count)?;
     let name = sanitize_array_name(&ring.port);
     let mut ports = vec![
         PortArg::signal("clk", HANDSHAKE_CLK),
@@ -196,28 +211,6 @@ fn add_ring_count(
         ModuleInstance::new("ring_count", format!("{name}_ring_count")).with_ports(ports),
     );
     Ok(())
-}
-
-/// The bits of an element of `ring`: its channel's, or for an AI Engine
-/// top's PL kernel its argument's.
-fn ring_width(
-    task: &tapa_ir::Task,
-    ring: &Ring,
-    channel: Option<&RingChannel>,
-) -> Result<u32, CodegenError> {
-    let width = match channel {
-        Some(RingChannel::Frame(width) | RingChannel::Stream(width)) => *width,
-        None if task.fifos.contains_key(&ring.port) => {
-            return Err(CodegenError::FifoWidthUnresolved(ring.port.clone()));
-        }
-        None => task.port(&ring.port).map_or(0, |port| port.width),
-    };
-    ring.byte_len(width)
-        .map_err(|problem| CodegenError::FrameChannel {
-            fifo: ring.port.clone(),
-            problem,
-        })?;
-    Ok(width)
 }
 
 /// A mover writes the input ring's stream or reads the output ring's.

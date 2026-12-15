@@ -101,8 +101,9 @@ is required for HBM and for DDR banks on Alveo. The VCK190 platform uses
 DDR and LPDDR without an index.
 
 Code generation and placement each build one `PortDeclarations` index for
-FIFO, memory and control bindings. Exact declarations take precedence over
-indexed stream channels. Floorplan candidates share the original graph, flat
+FIFO, memory and control bindings. Ring movers and their data and count
+PLIOs use that same index. Exact declarations take precedence over indexed
+stream channels. Floorplan candidates share the original graph, flat
 projection and parsed HLS modules. A SLASH sweep stamps the cosimulation
 ports once. Each candidate borrows this checkpoint and its own placement
 to write the ZIP's `tapa.json` with the same serializer as the work directory.

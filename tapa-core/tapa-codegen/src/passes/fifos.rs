@@ -119,11 +119,11 @@ fn build_fifo_instance(
 /// A ring PLIO has no HLS declarations. Supply both sides of its adapter.
 pub(super) fn add_plio_adapter(
     mm: &mut Declarations<'_>,
-    task: &tapa_ir::Task,
+    source: &ModulePorts<'_>,
     name: &str,
 ) -> Result<(), CodegenError> {
-    let port = task
-        .port(name)
+    let port = source
+        .declaration(name)
         .ok_or_else(|| CodegenError::FifoWidthUnresolved(name.to_owned()))?;
     let from_aie = port.cat.is_input_stream();
     let name = sanitize_array_name(name);
