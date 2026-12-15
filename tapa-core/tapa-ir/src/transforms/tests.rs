@@ -3,7 +3,7 @@
 use serde_json::{json, Value};
 
 use super::{flatten, flatten_with_origins, OccurrenceId};
-use crate::fixtures::{arg, hls};
+use crate::fixtures::{arg, hls, stream};
 use crate::graph::TaskGraph;
 use crate::interconnect::EndpointRef;
 use crate::synth_target::SynthTarget;
@@ -17,7 +17,7 @@ fn scalar(name: &str) -> Value {
     json!({"cat": "scalar", "name": name, "type": "uint64_t", "width": 64})
 }
 
-fn vadd_two_level_graph() -> TaskGraph {
+fn vadd_two_level_graph() -> Value {
     let mut graph = hls(
         "VecAdd",
         json!({
@@ -27,20 +27,17 @@ fn vadd_two_level_graph() -> TaskGraph {
                     "B": [{"args": {"n": arg("n", "scalar"), "in": arg("fifo", "istream")}}]
                 },
                 "fifos": {"fifo": {"depth": 2, "consumed_by": ["B", 0], "produced_by": ["A", 0]}}},
-            "A": {"level": "lower", "ports": [
-                scalar("n"), {"cat": "ostream", "name": "out", "type": "float", "width": 32}]},
-            "B": {"level": "lower", "ports": [
-                scalar("n"), {"cat": "istream", "name": "in", "type": "float", "width": 32}]}
+            "A": {"level": "lower", "ports": [scalar("n"), stream("ostream", "out", 32)]},
+            "B": {"level": "lower", "ports": [scalar("n"), stream("istream", "in", 32)]}
         }),
     );
     graph["cflags"] = json!(["-std=c++14"]);
-    parse(&graph)
+    graph
 }
 
 #[test]
 fn flatten_collapses_two_level_hierarchy() {
-    let g = vadd_two_level_graph();
-    let out = flatten(&g).expect("flatten ok");
+    let out = flatten(&parse(&vadd_two_level_graph())).expect("flatten ok");
     assert_eq!(out.top, "VecAdd");
     let new_top = out.tasks.get("VecAdd").expect("top survives");
     let a_inst = &new_top.tasks["A"][0];
@@ -92,65 +89,35 @@ fn flat_endpoint_indices_include_the_entire_u32_range() {
 /// promotes their child bindings; only internal FIFOs need a scope suffix.
 #[test]
 fn flatten_preserves_external_stream_boundary_names() {
-    for is_array in [false, true] {
+    for (input, output, read, write) in [
+        ("input", "output", "istream", "ostream"),
+        ("input[0]", "output[0]", "istreams", "ostreams"),
+    ] {
         let mut graph = vadd_two_level_graph();
-        let input_name = if is_array { "input[0]" } else { "input" };
-        let output_name = if is_array { "output[0]" } else { "output" };
-        let top = graph.tasks.get_mut("VecAdd").expect("top task");
-        top.fifos.clear();
-        for (name, consumed_by, produced_by) in [
-            (input_name, Some(EndpointRef("B".into(), 0)), None),
-            (output_name, None, Some(EndpointRef("A".into(), 0))),
-        ] {
-            top.fifos.insert(
-                name.into(),
-                crate::InterconnectDefinition {
-                    depth: None,
-                    consumed_by,
-                    produced_by,
-                },
-            );
-        }
-        top.tasks.get_mut("A").expect("producer")[0]
-            .args
-            .get_mut("out")
-            .expect("output binding")
-            .arg = crate::ArgSource::Name(output_name.into());
-        top.tasks.get_mut("B").expect("consumer")[0]
-            .args
-            .get_mut("in")
-            .expect("input binding")
-            .arg = crate::ArgSource::Name(input_name.into());
-        for (name, category) in [
-            ("input", if is_array { "istreams" } else { "istream" }),
-            ("output", if is_array { "ostreams" } else { "ostream" }),
-        ] {
-            top.ports.push(
-                serde_json::from_str(&format!(
-                    r#"{{"name":"{name}","cat":"{category}","type":"float","width":32}}"#
-                ))
-                .expect("stream port"),
-            );
-        }
+        let top = &mut graph["tasks"]["VecAdd"];
+        top["ports"]
+            .as_array_mut()
+            .expect("ports")
+            .extend([stream(read, "input", 32), stream(write, "output", 32)]);
+        top["tasks"]["A"][0]["args"]["out"] = arg(output, "ostream");
+        top["tasks"]["B"][0]["args"]["in"] = arg(input, "istream");
+        top["fifos"] = json!({
+            (input): {"consumed_by": ["B", 0]},
+            (output): {"produced_by": ["A", 0]}
+        });
 
-        let out = flatten(&graph).expect("flatten");
+        let out = flatten(&parse(&graph)).expect("flatten");
         let top = &out.tasks["VecAdd"];
-        assert!(
-            top.fifos.contains_key(input_name),
-            "external input {input_name}"
-        );
-        assert!(
-            top.fifos.contains_key(output_name),
-            "external output {output_name}"
-        );
-        assert_eq!(top.tasks["B"][0].args["in"].name(), Some(input_name));
-        assert_eq!(top.tasks["A"][0].args["out"].name(), Some(output_name));
+        assert!(top.fifos.contains_key(input), "external input {input}");
+        assert!(top.fifos.contains_key(output), "external output {output}");
+        assert_eq!(top.tasks["B"][0].args["in"].name(), Some(input));
+        assert_eq!(top.tasks["A"][0].args["out"].name(), Some(output));
         assert_eq!(
-            top.fifos[input_name].consumed_by,
+            top.fifos[input].consumed_by,
             Some(EndpointRef("B".into(), 0))
         );
         assert_eq!(
-            top.fifos[output_name].produced_by,
+            top.fifos[output].produced_by,
             Some(EndpointRef("A".into(), 0))
         );
     }
@@ -162,35 +129,24 @@ fn flatten_preserves_external_stream_boundary_names() {
 fn flatten_rejects_external_internal_fifo_name_collision() {
     let mut graph = vadd_two_level_graph();
     let boundary_name = "fifo_VecAdd";
-    let mut external_port = graph.tasks["B"].port("in").expect("consumer port").clone();
-    external_port.name = boundary_name.into();
-    let top = graph.tasks.get_mut("VecAdd").expect("top task");
-    top.ports.push(external_port);
-    let consumers = top.tasks.get_mut("B").expect("consumer task");
-    let mut external_consumer = consumers[0].clone();
-    external_consumer
-        .args
-        .get_mut("in")
-        .expect("input binding")
-        .arg = crate::ArgSource::Name(boundary_name.into());
-    consumers.push(external_consumer);
-    top.fifos.insert(
-        boundary_name.into(),
-        crate::InterconnectDefinition {
-            depth: None,
-            consumed_by: Some(EndpointRef("B".into(), 1)),
-            produced_by: None,
-        },
-    );
+    let top = &mut graph["tasks"]["VecAdd"];
+    top["ports"]
+        .as_array_mut()
+        .expect("ports")
+        .push(stream("istream", boundary_name, 32));
+    let consumers = top["tasks"]["B"].as_array_mut().expect("consumer task");
+    let mut external = consumers[0].clone();
+    external["args"]["in"] = arg(boundary_name, "istream");
+    consumers.push(external);
+    top["fifos"][boundary_name] = json!({"consumed_by": ["B", 1]});
 
-    let error = flatten(&graph).expect_err("distinct FIFOs must not merge");
+    let error = flatten(&parse(&graph)).expect_err("distinct FIFOs must not merge");
     assert!(error.to_string().contains(boundary_name), "{error}");
 }
 
 #[test]
 fn flatten_preserves_top_metadata() {
-    let g = vadd_two_level_graph();
-    let out = flatten(&g).expect("flatten ok");
+    let out = flatten(&parse(&vadd_two_level_graph())).expect("flatten ok");
     let top = out.tasks.get("VecAdd").expect("top survives");
     assert_eq!(top.ports.len(), 1);
     assert_eq!(top.ports[0].name, "n");
@@ -297,8 +253,12 @@ fn flatten_hoists_leaf_under_nested_upper() {
     assert_eq!(projection.occurrences[2].parent, Some(OccurrenceId(1)));
 }
 
-fn nested_clusters() -> TaskGraph {
-    parse(&hls(
+fn worker(output: &str) -> Value {
+    json!({"name": "worker", "args": {"out": arg(output, "ostream")}})
+}
+
+fn nested_clusters() -> Value {
+    hls(
         "Outer",
         json!({
             "Outer": {"level": "upper", "tasks": {"Cluster": [
@@ -310,7 +270,7 @@ fn nested_clusters() -> TaskGraph {
             }},
             "compute_stage_west_cluster_Outer": {"level": "upper", "srcs": ["Stage.cpp"],
                 "tasks": {
-                    "Source": [{"name": "worker", "args": {"out": arg("q", "ostream")}}],
+                    "Source": [worker("q")],
                     "Sink": [{"args": {"in": arg("q", "istream")}}]
                 },
                 "fifos": {"q": {"depth": 4, "consumed_by": ["Sink", 0], "produced_by": ["Source", 0]}}},
@@ -319,7 +279,7 @@ fn nested_clusters() -> TaskGraph {
             "Sink": {"level": "lower", "ports": [
                 {"cat": "istream", "name": "in", "type": "int", "width": 32}]}
         }),
-    ))
+    )
 }
 
 /// Reused upper definitions have separate original owners even though their
@@ -328,14 +288,8 @@ fn nested_clusters() -> TaskGraph {
 #[test]
 fn flat_projection_preserves_repeated_upper_control_ownership() {
     let mut graph = nested_clusters();
-    graph
-        .tasks
-        .get_mut("Outer")
-        .expect("top")
-        .tasks
-        .get_mut("Cluster")
-        .expect("clusters")[0]
-        .step = -1;
+    graph["tasks"]["Outer"]["tasks"]["Cluster"][0]["step"] = json!(-1);
+    let graph = parse(&graph);
     let projection = flatten_with_origins(&graph).expect("projection");
     assert_eq!(projection.occurrences[0].parent, None);
     assert_eq!(projection.occurrences[0].source, None);
@@ -433,36 +387,32 @@ fn flatten_uses_instance_paths_for_nested_fifos_and_named_leaves() {
     // The nested definition equals its west instance's full scope path;
     // only graph.top identifies the root scope.
     let mut graph = nested_clusters();
-    let mut direct = graph.tasks["compute_stage_west_cluster_Outer"].tasks["Source"][0].clone();
-    direct.args.get_mut("out").expect("output binding").arg =
-        crate::ArgSource::Name("direct_out".into());
-    let mut direct_port = graph.tasks["Source"]
-        .port("out")
-        .expect("output port")
-        .clone();
-    direct_port.name = "direct_out".into();
-    let top = graph.tasks.get_mut("Outer").expect("top task");
-    top.tasks.insert("Source".into(), vec![direct]);
-    top.ports.push(direct_port);
-    top.fifos.insert(
-        "direct_out".into(),
-        crate::InterconnectDefinition {
-            depth: None,
-            consumed_by: None,
-            produced_by: Some(EndpointRef("Source".into(), 0)),
-        },
-    );
+    let mut port = graph["tasks"]["Source"]["ports"][0].clone();
+    port["name"] = json!("direct_out");
+    let top = &mut graph["tasks"]["Outer"];
+    top["tasks"]["Source"] = json!([worker("direct_out")]);
+    top["ports"] = json!([port]);
+    top["fifos"] = json!({"direct_out": {"produced_by": ["Source", 0]}});
 
-    let flattened = flatten(&graph).expect("flatten");
+    let flattened = flatten(&parse(&graph)).expect("flatten");
     let top = &flattened.tasks["Outer"];
-    assert_eq!(
-        top.tasks["Source"][0].name.as_deref(),
-        Some("worker_compute_stage_west_cluster_Outer")
-    );
-    assert_eq!(
-        top.tasks["Source"][1].name.as_deref(),
-        Some("worker_compute_stage_east_cluster_Outer")
-    );
+    for (index, cluster) in [(0, "west_cluster"), (1, "east_cluster")] {
+        let scope = format!("compute_stage_{cluster}_Outer");
+        let fifo = format!("q_{scope}");
+        let source = &top.tasks["Source"][index as usize];
+        let sink = &top.tasks["Sink"][index as usize];
+        assert_eq!(source.name, Some(format!("worker_{scope}")));
+        assert_eq!(source.args["out"].name(), Some(fifo.as_str()));
+        assert_eq!(sink.args["in"].name(), Some(fifo.as_str()));
+        assert_eq!(
+            top.fifos[&fifo].produced_by,
+            Some(EndpointRef("Source".into(), index))
+        );
+        assert_eq!(
+            top.fifos[&fifo].consumed_by,
+            Some(EndpointRef("Sink".into(), index))
+        );
+    }
     assert_eq!(top.tasks["Source"][2].name.as_deref(), Some("worker"));
     for instance in &top.tasks["Sink"] {
         assert_eq!(instance.name, None);
@@ -470,30 +420,6 @@ fn flatten_uses_instance_paths_for_nested_fifos_and_named_leaves() {
     assert_eq!(
         top.fifos["direct_out"].produced_by,
         Some(EndpointRef("Source".to_owned(), 2))
-    );
-
-    let west_fifo = "q_compute_stage_west_cluster_Outer";
-    let east_fifo = "q_compute_stage_east_cluster_Outer";
-    assert_eq!(top.tasks["Source"][0].args["out"].name(), Some(west_fifo));
-    assert_eq!(top.tasks["Sink"][0].args["in"].name(), Some(west_fifo));
-    assert_eq!(top.tasks["Source"][1].args["out"].name(), Some(east_fifo));
-    assert_eq!(top.tasks["Sink"][1].args["in"].name(), Some(east_fifo));
-
-    assert_eq!(
-        top.fifos[west_fifo].produced_by,
-        Some(EndpointRef("Source".to_owned(), 0))
-    );
-    assert_eq!(
-        top.fifos[west_fifo].consumed_by,
-        Some(EndpointRef("Sink".to_owned(), 0))
-    );
-    assert_eq!(
-        top.fifos[east_fifo].produced_by,
-        Some(EndpointRef("Source".to_owned(), 1))
-    );
-    assert_eq!(
-        top.fifos[east_fifo].consumed_by,
-        Some(EndpointRef("Sink".to_owned(), 1))
     );
 }
 

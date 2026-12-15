@@ -28,6 +28,10 @@ pub fn arg(name: &str, cat: &str) -> Value {
     json!({"arg": name, "cat": cat})
 }
 
+pub fn stream(cat: &str, name: &str, width: u32) -> Value {
+    json!({"cat": cat, "name": name, "type": "float", "width": width})
+}
+
 /// Each wire label has the same spelling in JSON and in plain text.
 pub fn check_label<T>(wire: &str, value: &T)
 where

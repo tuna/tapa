@@ -1,5 +1,5 @@
 use super::*;
-use crate::fixtures::{self, arg};
+use crate::fixtures::{self, arg, stream};
 
 use serde_json::{json, Value};
 
@@ -41,10 +41,6 @@ fn inline(name: &str, invokes: u32) -> HostTask {
 
 fn leaf(ports: &Value, synth: &str) -> Value {
     json!({"level": "lower", "synth": synth, "ports": ports})
-}
-
-fn stream(cat: &str, name: &str, width: u32) -> Value {
-    json!({"cat": cat, "name": name, "type": "float", "width": width})
 }
 
 fn scalar(name: &str) -> Value {
