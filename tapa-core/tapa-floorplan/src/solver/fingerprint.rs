@@ -78,7 +78,7 @@ impl SolveFingerprint {
         let mut terms = Vec::new();
         let mut append_terms = |text: &mut String, expr: &LinExpr| {
             terms.clear();
-            terms.extend(expr.terms.iter().copied().filter(|(coef, _)| *coef != 0.0));
+            terms.extend(expr.nonzero_terms());
             // A stable sort preserves addition order within each variable.
             terms.sort_by_key(|&(_, var)| var);
             for group in terms.chunk_by(|a, b| a.1 == b.1) {

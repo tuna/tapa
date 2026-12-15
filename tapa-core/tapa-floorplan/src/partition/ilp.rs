@@ -762,14 +762,9 @@ fn add_edge_vars<'a>(
     planes
 }
 
-/// Incidence in LP insertion order. Vertices contribute to every planned
-/// resource, and crossing Heads additionally contribute to the FF row.
-#[derive(Default)]
-struct RegionTerms<'a> {
-    vertices: Vec<(&'a Vertex, LpVar)>,
-    heads: Vec<(f64, LpVar)>,
-}
-
+/// Append resource terms in model order, tasks before crossing Heads.
+/// Every candidate region has one row per planned fabric resource even
+/// when no vertex there consumes it.
 fn add_resource_constraints(
     device: &Device,
     lp: &mut LpModel,
@@ -779,79 +774,68 @@ fn add_resource_constraints(
     x: &[Vec<LpVar>],
     y: &[EdgePlane<'_>],
 ) -> Result<(), IlpError> {
-    let mut active = BTreeMap::<Coor, RegionTerms>::new();
+    let mut active = BTreeMap::new();
+    let mut nmus = BTreeMap::<_, LinExpr>::new();
+    let resources: Vec<_> = device.placement_resources().collect();
     for ((vertex, candidates), variables) in graph.vertices().iter().zip(domains).zip(x) {
         for (&region, &var) in candidates.iter().zip(variables) {
-            active
+            let rows = active
                 .entry(region)
-                .or_default()
-                .vertices
-                .push((vertex, var));
+                .or_insert_with(|| vec![LinExpr::new(); resources.len()]);
+            for (resource, row) in resources.iter().zip(rows) {
+                let amount = resource.amount(&vertex.area);
+                if amount != 0 {
+                    row.push(amount.as_f64(), var);
+                }
+            }
+            if vertex.nmus != 0 {
+                nmus.entry(region)
+                    .or_default()
+                    .push(f64::from(vertex.nmus), var);
+            }
         }
     }
 
-    // Every crossing needs one Head flip-flop per physical wire at its
-    // source. The reverse wires originate at the destination. Body sites
-    // depend on routing and cannot be charged yet. Aggregated channel widths
-    // exclude the individual gates' LUTs.
-    if device.plans_resource(Resource::Ff) {
+    // Each crossing Head needs one FF per physical wire at its source.
+    // Reverse wires start at the destination. Body sites depend on routing.
+    // Aggregated channel widths exclude individual gates' LUTs.
+    if let Some(ff) = resources.iter().position(|r| *r == Resource::Ff) {
         for (edge, src, dst, var) in y.iter().flat_map(EdgePlane::terms) {
             if src == dst {
                 continue;
             }
             for (region, width) in [(src, edge.forward_width), (dst, edge.reverse_width)] {
-                if width > 0 {
-                    active
+                if width != 0 {
+                    let rows = active
                         .get_mut(region)
-                        .expect("edge endpoint is a candidate")
-                        .heads
-                        .push((f64::from(width), var));
+                        .expect("edge endpoint is a candidate");
+                    rows[ff].push(f64::from(width), var);
                 }
             }
         }
     }
 
-    for (region, usage) in &mut active {
+    for (region, rows) in active {
         let budget = budgets
-            .get(region)
+            .get(&region)
             .ok_or_else(|| IlpError::InvalidRegion(region.region_name()))?;
-        for resource in device.placement_resources() {
-            let mut expr = LinExpr::sum(
-                usage
-                    .vertices
-                    .iter()
-                    .map(|&(vertex, var)| (resource.amount(&vertex.area).as_f64(), var)),
-            );
-            if resource == Resource::Ff {
-                expr.terms.append(&mut usage.heads);
-            }
+        for (resource, expr) in resources.iter().zip(rows) {
             lp.add_constraint(
-                format!("node_{}_{}_usage", region.region_name(), resource.name()),
+                format!("node_{region}_{}_usage", resource.name()),
                 expr,
                 Comparison::Le,
                 resource.amount(&budget.area).as_f64(),
             );
         }
     }
-
-    // Keep NoC site rows after the fabric rows, omitting regions that
-    // cannot host an NMU-taking task.
-    for (region, usage) in active {
-        let expr = LinExpr::sum(
-            usage
-                .vertices
-                .into_iter()
-                .filter(|(vertex, _)| vertex.nmus != 0)
-                .map(|(vertex, var)| (f64::from(vertex.nmus), var)),
+    // NoC site rows follow all fabric rows.
+    for (region, expr) in nmus {
+        lp.add_constraint(
+            format!("node_{region}_nmu_usage"),
+            expr,
+            Comparison::Le,
+            budgets[&region].nmus.as_f64(),
         );
-        if !expr.terms.is_empty() {
-            lp.add_constraint(
-                format!("node_{}_nmu_usage", region.region_name()),
-                expr,
-                Comparison::Le,
-                budgets[&region].nmus.as_f64(),
-            );
-        }
     }
     Ok(())
 }
