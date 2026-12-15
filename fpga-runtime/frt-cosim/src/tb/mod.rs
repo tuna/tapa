@@ -143,20 +143,25 @@ impl Dut {
     }
 
     fn parse(code: &str) -> Self {
-        // Only a complete decimal default gives the width. For expressions
-        // like 8 + 1, size the testbench from its register addresses.
-        static CONTROL: LazyLock<Regex> =
+        // HLS leaf ports use [C_M_AXI_<bus>_DATA_WIDTH - 1:0]. Only a
+        // complete decimal default gives the width, never a prefix of
+        // an expression such as 8 + 1.
+        static DEFAULT: LazyLock<Regex> =
             LazyLock::new(|| Regex::new(r"^\s*=\s*([0-9]+)\s*[,;)]").unwrap());
         static RANGE: LazyLock<Regex> =
             LazyLock::new(|| Regex::new(r"^\s*(\d+)\s*:\s*(\d+)\s*\]").unwrap());
+        static PARAM_RANGE: LazyLock<Regex> =
+            LazyLock::new(|| Regex::new(r"^\s*([\w$]+)\s*-\s*1\s*:\s*0\s*\]").unwrap());
 
-        let mut control_width = None;
+        let mut widths = HashMap::new();
         let mut ports = HashMap::new();
         let (mut direction, mut width, mut name) = (None, 1, "");
         let mut tokens = rtl_tokens(code);
         while let Some((token, rest)) = tokens.next() {
-            if token == "C_S_AXI_CONTROL_ADDR_WIDTH" && control_width.is_none() {
-                control_width = CONTROL.captures(rest).and_then(|c| c[1].parse().ok());
+            if token.ends_with("_WIDTH") {
+                if let Some(bits) = DEFAULT.captures(rest).and_then(|c| c[1].parse().ok()) {
+                    widths.entry(token).or_insert(bits);
+                }
             }
             match token {
                 "function" | "task" => {
@@ -191,6 +196,11 @@ impl Dut {
                             let left = c[1].parse::<usize>().ok()?;
                             left.abs_diff(c[2].parse().ok()?).checked_add(1)
                         })
+                        .or_else(|| {
+                            let range = PARAM_RANGE.captures(rest)?;
+                            widths.get(&range[1]).map(|&bits| bits as usize)
+                        })
+                        .filter(|&width| width != 0)
                         .unwrap_or(1);
                 }
                 "(" | "/" => {}
@@ -199,7 +209,7 @@ impl Dut {
         }
         Self {
             ports,
-            control_width,
+            control_width: widths.get("C_S_AXI_CONTROL_ADDR_WIDTH").copied(),
         }
     }
 
@@ -207,6 +217,17 @@ impl Dut {
         self.ports
             .get(name.trim_start_matches('\\').trim_end())
             .map(|&(width, _)| width)
+    }
+
+    /// A ZIP records the element width. HLS may put a 96-bit element
+    /// on a 128-bit master. Trust only unambiguous whole-byte pins.
+    fn axi_data_width(&self, bus: &str) -> Option<u32> {
+        let mut widths = ["_RDATA", "_WDATA"].into_iter().filter_map(|suffix| {
+            let bits = u32::try_from(self.width(&format!("{bus}{suffix}"))?).ok()?;
+            bits.is_multiple_of(8).then_some(bits)
+        });
+        let width = widths.next()?;
+        widths.all(|other| other == width).then_some(width)
     }
 
     /// An alternate primary requires all three pins. Peeks only sample data
@@ -501,12 +522,17 @@ fn classify_args<'a>(
                     }
                     Mode::Hls => dut.direct_offset(&arg.name, &pins)?,
                 };
+                let axi = arg.memory_port(memory);
+                let data_width = match spec.mode {
+                    Mode::Hls => dut.axi_data_width(&axi).unwrap_or(*data_width),
+                    Mode::Vitis => *data_width,
+                };
                 args.mmaps.push(MmapArg {
                     name: &arg.name,
                     ident: backend.ident(&arg.name),
                     offset_port: backend.port(&pin),
-                    axi: arg.memory_port(memory),
-                    data_width: *data_width,
+                    axi,
+                    data_width,
                     addr_width: *addr_width,
                     base_addr: base_addresses.get(&arg.name).copied().unwrap_or(0),
                     registers,
@@ -948,6 +974,40 @@ mod tests {
             panic!("two complete FIFO aliases cannot select a unique stream");
         };
         assert!(error.to_string().contains("din_s_dout"), "{error}");
+    }
+
+    /// HLS 2025.2 transfers a three-word record on a four-word bus.
+    /// Generated upper tasks declare the width directly and leaves use
+    /// an HLS parameter. A nonliteral default gives no usable width.
+    #[test]
+    fn hls_mmap_lanes_follow_the_master_width() {
+        let memory = ArgKind::Mmap {
+            data_width: 96,
+            addr_width: 64,
+        };
+        let mut spec = KernelSpec::new(
+            "Top".into(),
+            Mode::Hls,
+            vec![ArgSpec::new(0, "src".into(), memory)],
+        );
+        spec.scalar_register_map.insert("src".into(), 0x10);
+        for (mode, high, bytes) in [
+            (Mode::Hls, "127", 16),
+            (Mode::Hls, "C_M_AXI_SRC_DATA_WIDTH - 1", 16),
+            (Mode::Hls, "CUSTOM_WIDTH - 1", 12),
+            (Mode::Vitis, "127", 12),
+        ] {
+            spec.mode = mode;
+            let dut = Dut::parse(&format!(
+                "parameter C_M_AXI_SRC_DATA_WIDTH = 128;
+                 parameter CUSTOM_WIDTH = 64 + 64;
+                 input [63:0] src_r;
+                 input [{high}:0] m_axi_src_RDATA;
+                 output [{high}:0] m_axi_src_WDATA;"
+            ));
+            let args = classify(&spec, &dut).unwrap();
+            assert_eq!(args.mmaps[0].data_width_bytes(), bytes);
+        }
     }
 
     /// HLS 2025.2 numbers the pointer after the reserved scalar spellings.

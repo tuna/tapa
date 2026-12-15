@@ -451,6 +451,15 @@ A frame ring can also issue a read during the run. The drivers sample
 address acceptance after stream signals settle and capture data on the
 response edge. The simulation timeout covers stalled control transfers.
 
+An HLS ZIP stores each mmap element's width in the graph. Both simulators
+size the byte lanes from the master's data pins when the RTL declares
+a numeric range or a simple HLS width parameter. For example, HLS can
+transfer a 96-bit record on a 128-bit bus. When the RTL leaves the width
+unresolved, the simulators use the graph width. Packages with `kernel.xml`
+use the bus width in that file. For nonempty host mmaps, `frt` rounds
+simulated storage up to 4 KiB pages to accommodate the last beat.
+Upload and readback copy only the bytes in the host buffer.
+
 When memory arguments share a physical M-AXI interface, the simulators
 use one set of AXI handshakes and route each beat by address. Each
 argument keeps its control register and bounded host segment. The host
