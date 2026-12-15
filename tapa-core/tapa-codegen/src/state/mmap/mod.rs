@@ -239,6 +239,8 @@ impl MMapConnection {
 }
 
 type MmapPlans<'g> = BTreeMap<&'g str, BTreeMap<String, MMapConnection>>;
+/// Parent-facing ID width, outstanding threads and physical data width.
+type MmapSummary = (u32, u32, Option<u32>);
 
 impl TopologyWithRtl {
     /// Aggregate M-AXI `MMapConnection` data from topology instances.
@@ -269,20 +271,24 @@ impl crate::state::Interfaces<'_> {
         &'g self,
         roots: impl IntoIterator<Item = &'g str>,
     ) -> Result<MmapPlans<'g>, CodegenError> {
+        // A child's physical port and nested fanout are the same for
+        // every instance, even when several different parents invoke it.
+        let mut summaries = BTreeMap::new();
         self.state
             .data_design()
-            .try_summarize_hierarchy(roots, |name, task, done| self.task_mmaps(name, task, done))
+            .try_summarize_hierarchy(roots, |name, task, done| {
+                self.task_mmaps(name, task, done, &mut summaries)
+            })
     }
 
-    fn task_mmaps(
-        &self,
+    fn task_mmaps<'g>(
+        &'g self,
         task_name: &str,
-        task: &tapa_ir::Task,
+        task: &'g tapa_ir::Task,
         done: &MmapPlans<'_>,
+        summaries: &mut BTreeMap<(&'g str, &'g str), MmapSummary>,
     ) -> Result<BTreeMap<String, MMapConnection>, CodegenError> {
         let mut groups = BTreeMap::new();
-        // All invocations of one child port share its RTL and nested fanout.
-        let mut summaries = BTreeMap::new();
 
         for binding in self.declarations.bindings(task_name, task) {
             let arg = binding.argument;
@@ -291,15 +297,11 @@ impl crate::state::Interfaces<'_> {
             };
             let (child_task_name, index, instance) = binding.invocation;
             let child_port_name = binding.port_name;
-            let (child_id_width, child_threads, child_bus_width) =
-                match summaries.entry((child_task_name, child_port_name)) {
-                    Entry::Occupied(entry) => *entry.get(),
-                    Entry::Vacant(entry) => *entry.insert(self.child_mmap_summary(
-                        child_task_name,
-                        child_port_name,
-                        done,
-                    )?),
-                };
+            let key = (child_task_name, child_port_name);
+            let (child_id_width, child_threads, child_bus_width) = match summaries.entry(key) {
+                Entry::Occupied(entry) => *entry.get(),
+                Entry::Vacant(entry) => *entry.insert(self.child_mmap_summary(key, done)?),
+            };
 
             let geometry = merge_mmap_port_metadata(task_name, parent_arg_name, &binding)?;
             let bus_width = child_bus_width.unwrap_or_else(|| geometry.data_width());
@@ -333,21 +335,14 @@ impl crate::state::Interfaces<'_> {
             .collect()
     }
 
-    /// The `(id_width, threads, bus_width)` a child port presents to its
-    /// parent: the RTL module's AXI ID port width combined with the child's
-    /// own nested aggregation (an upper child sharing the mmap internally
-    /// presents its aggregated totals; a leaf presents 1 thread). The bus
-    /// width is the data width of a leaf's own M-AXI port as its RTL
-    /// declares it, which HLS rounds up to a power of two bytes, as AXI
-    /// requires (a 96-bit element gets a 128-bit bus), or an upper child's
-    /// aggregated one; `None` for a leaf without M-AXI ports, an
-    /// `async_mmap` whose bridge moves whole elements.
+    /// An upper child presents its nested aggregate. A leaf presents one
+    /// thread and the bus width HLS chose (e.g. 128 bits for a 96-bit
+    /// record). Without an M-AXI pin, an async bridge uses whole elements.
     fn child_mmap_summary(
         &self,
-        child_task_name: &str,
-        child_port_name: &str,
+        (child_task_name, child_port_name): (&str, &str),
         done: &MmapPlans<'_>,
-    ) -> Result<(u32, u32, Option<u32>), CodegenError> {
+    ) -> Result<MmapSummary, CodegenError> {
         let upper = self
             .state
             .data_design()
