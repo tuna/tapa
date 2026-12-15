@@ -8,13 +8,10 @@ load("//bazel:test_rules.bzl", "tapa_functional_test")
 
 tapa_functional_test(
     name = "singleton",
-    # NOTE: keep the local vadd-host.cpp copy. The file is byte-identical
-    # to invoke-streams', but `#include "vadd.h"` must resolve against the
-    # local header (M = 1, the singleton array under test) -- cross-package
-    # quote includes do not resolve in the sandbox.
+    # The local host includes this package's vadd.h to test M = 1.
     host_srcs = glob([
         "*.cpp",
         "*.h",
-    ]),
+    ]) + ["//tests/functional/eot:vadd-host.h"],
     kernel_hdrs = glob(["*.h"]),
 )

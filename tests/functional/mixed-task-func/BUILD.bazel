@@ -10,6 +10,6 @@ tapa_functional_test(
     name = "mixed-task-func",
     host_srcs = glob([
         "*.cpp",
-    ]),
+    ]) + ["//tests/functional/eot:vadd-host.h"],
     top_name = "VecAddMixed",
 )

@@ -27,6 +27,12 @@ tests — `async-mmap` (`async_mmap` request/response channels), `custom-rtl`
 `shared-mmap`, `detached`, `eot`, `peek`, `multi-file`, `parallel-emulation`,
 and others. They are the shortest working reference for one specific
 feature.
+
+If you copy `async-mmap`, `invoke-streams`, `mixed-task-func`, `mmaps-streams`,
+`nested` or `singleton` out of the repository, also copy
+`tests/functional/eot/vadd-host.h` to `../eot/vadd-host.h` relative to the
+copied directory. From that directory, build with
+`tapa g++ -- vadd.cpp vadd-host.cpp -o vadd`.
 ```
 
 ---

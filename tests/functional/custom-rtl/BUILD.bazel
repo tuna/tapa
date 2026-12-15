@@ -41,7 +41,7 @@ cc_binary(
     name = "custom-rtl-target-host",
     srcs = [
         "vadd.cpp",
-        "//tests/functional/eot:vadd-host.cpp",
+        "//tests/functional/eot:vadd-host",
     ],
     deps = [
         "//tapa-lib:tapa-host",

@@ -9,13 +9,24 @@ load("//bazel:test_rules.bzl", "tapa_functional_test")
 exports_files(
     [
         "vadd-host.cpp",
+        "vadd-host.h",
+    ],
+    visibility = ["//tests/functional:__subpackages__"],
+)
+
+filegroup(
+    name = "vadd-host",
+    srcs = [
+        "vadd-host.cpp",
+        "vadd-host.h",
     ],
     visibility = ["//tests/functional:__subpackages__"],
 )
 
 tapa_functional_test(
     name = "eot",
-    host_srcs = glob([
-        "*.cpp",
-    ]),
+    host_srcs = [
+        "vadd.cpp",
+        ":vadd-host",
+    ],
 )

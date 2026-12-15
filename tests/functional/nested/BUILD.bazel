@@ -10,6 +10,6 @@ tapa_functional_test(
     name = "nested",
     host_srcs = glob([
         "*.cpp",
-    ]),
+    ]) + ["//tests/functional/eot:vadd-host.h"],
     top_name = "VecAddNested",
 )

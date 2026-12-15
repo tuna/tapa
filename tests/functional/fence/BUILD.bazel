@@ -6,6 +6,6 @@ tapa_functional_test(
     name = "fence",
     host_srcs = [
         "vadd.cpp",
-        "//tests/functional/eot:vadd-host.cpp",
+        "//tests/functional/eot:vadd-host",
     ],
 )

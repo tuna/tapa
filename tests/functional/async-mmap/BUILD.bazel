@@ -16,5 +16,5 @@ tapa_functional_test(
     name = "async-mmap",
     host_srcs = glob([
         "*.cpp",
-    ]),
+    ]) + ["//tests/functional/eot:vadd-host.h"],
 )
