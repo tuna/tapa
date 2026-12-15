@@ -418,31 +418,20 @@ mod tests {
         }
     }
 
+    fn report_with_resources(resources: &str) -> Result<CsynthReport> {
+        let xml = CSYNTH.replace(
+            "</profile>",
+            &format!("<AreaEstimates><Resources>{resources}</Resources></AreaEstimates></profile>"),
+        );
+        parse_csynth_xml(xml.as_bytes())
+    }
+
     #[test]
     fn parses_csynth_area_fields() {
-        let xml = "<?xml version=\"1.0\"?>\
-<profile>\
-  <UserAssignments>\
-    <TopModelName>vadd</TopModelName>\
-    <Part>xcu250-figd2104-2L-e</Part>\
-    <TargetClockPeriod>3.333</TargetClockPeriod>\
-  </UserAssignments>\
-  <PerformanceEstimates>\
-    <SummaryOfTimingAnalysis>\
-      <EstimatedClockPeriod>2.871</EstimatedClockPeriod>\
-    </SummaryOfTimingAnalysis>\
-  </PerformanceEstimates>\
-  <AreaEstimates>\
-    <Resources>\
-      <BRAM_18K>1</BRAM_18K>\
-      <DSP>2</DSP>\
-      <FF>3</FF>\
-      <LUT>4</LUT>\
-      <URAM>5</URAM>\
-    </Resources>\
-  </AreaEstimates>\
-</profile>";
-        let r = parse_csynth_xml(xml.as_bytes()).unwrap();
+        let r = report_with_resources(
+            "<BRAM_18K>1</BRAM_18K><DSP>2</DSP><FF>3</FF><LUT>4</LUT><URAM>5</URAM>",
+        )
+        .unwrap();
         assert_eq!(
             r.area,
             Area {
@@ -457,12 +446,7 @@ mod tests {
 
     #[test]
     fn csynth_area_that_is_not_a_count_is_an_error() {
-        let xml = CSYNTH.replace(
-            "</PerformanceEstimates>",
-            "</PerformanceEstimates>\
-             <AreaEstimates><Resources><LUT>lots</LUT></Resources></AreaEstimates>",
-        );
-        let err = parse_csynth_xml(xml.as_bytes()).unwrap_err();
+        let err = report_with_resources("<LUT>lots</LUT>").unwrap_err();
         assert!(
             err.to_string().contains("`LUT` area `lots`"),
             "unexpected error: {err}"

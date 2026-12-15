@@ -300,8 +300,8 @@ pub fn run_hls_with_retry(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::runtime::process::{MockToolRunner, ToolOutput};
-    use std::time::Duration;
+    use crate::runtime::process::MockToolRunner;
+    use crate::util::utf8;
 
     fn fixture_job(tmp: &camino::Utf8Path) -> HlsJob {
         HlsJob::builder()
@@ -321,10 +321,6 @@ mod tests {
         job.add_inputs(&mut inv);
         inv
     }
-
-    /// Injected sleeper for retry tests: exercises the backoff schedule
-    /// without waiting it out.
-    fn no_sleep(_: Duration) {}
 
     #[test]
     fn tcl_contains_required_steps() {
@@ -346,34 +342,22 @@ mod tests {
 
     #[test]
     fn tcl_body_does_not_bake_absolute_kernel_paths() {
-        // The TCL template must iterate the
-        // `TAPA_KERNEL_*` env entries instead of splicing absolute
-        // `cpp_source` / cflags into the body. Baking absolute paths
-        // makes the TCL non-portable to a remote rootfs.
+        // Absolute local paths cannot be used in a remote rootfs.
         let mut job = fixture_job(camino::Utf8Path::new("/tmp"));
         job.srcs = vec![Utf8PathBuf::from("/abs/local/kernel/k.cpp")];
         job.cflags = vec!["-I/abs/local/kernel/include".into(), "-DSOMETHING=1".into()];
         let tcl = job.tcl().unwrap();
         assert!(
-            !tcl.contains("/abs/local/kernel/k.cpp"),
-            "TCL must not bake in the local kernel path: {tcl}"
+            !tcl.contains("/abs/local/kernel"),
+            "local path in Tcl: {tcl}"
         );
-        assert!(
-            !tcl.contains("-I/abs/local/kernel/include"),
-            "TCL must not bake in the local include dir: {tcl}"
-        );
-        assert!(
-            tcl.contains("TAPA_KERNEL_COUNT"),
-            "TCL must iterate TAPA_KERNEL_* env entries: {tcl}"
-        );
-        assert!(
-            tcl.contains("TAPA_KERNEL_PATH_"),
-            "TCL must read per-index kernel path env: {tcl}"
-        );
-        assert!(
-            tcl.contains("TAPA_KERNEL_CFLAGS_"),
-            "TCL must read per-index cflags env: {tcl}"
-        );
+        for name in [
+            "TAPA_KERNEL_COUNT",
+            "TAPA_KERNEL_PATH_",
+            "TAPA_KERNEL_CFLAGS_",
+        ] {
+            assert!(tcl.contains(name), "missing {name} in Tcl: {tcl}");
+        }
     }
 
     #[test]
@@ -413,7 +397,7 @@ mod tests {
     #[test]
     fn kernel_include_dirs_absolutizes_relative_dirs() {
         let td = tempfile::tempdir().unwrap();
-        let root = crate::util::utf8(td.path());
+        let root = utf8(td.path());
         let existing = root.join("inc");
         fs_err::create_dir_all(&existing).unwrap();
         let mut job = fixture_job(&root);
@@ -436,26 +420,34 @@ mod tests {
         assert_eq!(uploads[5], crate::util::absolutize("."));
     }
 
-    #[test]
-    fn harvested_reports_normalize_run_varying_metadata() {
-        let tmp = tempfile::tempdir().unwrap();
-        let work = Utf8PathBuf::from_path_buf(tmp.path().to_path_buf()).unwrap();
-        let job = fixture_job(&work);
-        let stage = work.join("stage");
+    fn write_synthesis(stage: &camino::Utf8Path, metadata: &str) -> Utf8PathBuf {
         let syn = stage.join("project/k/syn");
         fs_err::create_dir_all(syn.join("report")).unwrap();
         fs_err::create_dir_all(syn.join("verilog")).unwrap();
-        fs_err::write(
-            syn.join("verilog/k.v"),
-            "module k; endmodule
-",
-        )
-        .unwrap();
-        fs_err::write(
-            syn.join("report/k_csynth.xml"),
-            r#"<profile><UserAssignments><TopModelName>k</TopModelName><Part>xcu250</Part><TargetClockPeriod>3.33</TargetClockPeriod></UserAssignments><PerformanceEstimates><SummaryOfTimingAnalysis><EstimatedClockPeriod>2.0</EstimatedClockPeriod></SummaryOfTimingAnalysis><SourceLocation>/src/k.cpp:7</SourceLocation><row id="17" col0="read"/><ToolHeader>/tmp/sandbox/abc/tapa.runfiles/_main/tapa-lib/tapa/xilinx/hls/stream.h:99</ToolHeader></PerformanceEstimates></profile>"#,
-        )
-        .unwrap();
+        fs_err::write(syn.join("verilog/k.v"), "module k; endmodule\n").unwrap();
+        let xml = format!(
+            "<profile><UserAssignments><TopModelName>k</TopModelName><Part>xcu250</Part>\
+             <TargetClockPeriod>3.33</TargetClockPeriod></UserAssignments>\
+             <PerformanceEstimates><SummaryOfTimingAnalysis>\
+             <EstimatedClockPeriod>2.0</EstimatedClockPeriod></SummaryOfTimingAnalysis>\
+             {metadata}</PerformanceEstimates></profile>"
+        );
+        fs_err::write(syn.join("report/k_csynth.xml"), xml).unwrap();
+        syn
+    }
+
+    #[test]
+    fn harvested_reports_normalize_run_varying_metadata() {
+        let tmp = tempfile::tempdir().unwrap();
+        let work = utf8(tmp.path());
+        let job = fixture_job(&work);
+        let stage = work.join("stage");
+        let syn = write_synthesis(
+            &stage,
+            "<SourceLocation>/src/k.cpp:7</SourceLocation><row id=\"17\" col0=\"read\"/>\
+             <ToolHeader>/tmp/sandbox/abc/tapa.runfiles/_main/\
+             tapa-lib/tapa/xilinx/hls/stream.h:99</ToolHeader>",
+        );
         fs_err::write(
             syn.join("report/k_csynth.rpt"),
             "== Header\nDate:           Mon Jan 02 03:04:05 2024\n== End\n",
@@ -478,19 +470,11 @@ mod tests {
     #[test]
     fn harvest_replaces_old_outputs_and_rejects_incomplete_projects() {
         let tmp = tempfile::tempdir().unwrap();
-        let work = Utf8PathBuf::from_path_buf(tmp.path().to_path_buf()).unwrap();
+        let work = utf8(tmp.path());
         let job = fixture_job(&work);
         let stage = work.join("stage");
-        let syn = stage.join("project/k/syn");
-        fs_err::create_dir_all(syn.join("report")).unwrap();
-        fs_err::create_dir_all(syn.join("verilog")).unwrap();
+        let syn = write_synthesis(&stage, "");
         let report = syn.join("report/k_csynth.xml");
-        fs_err::write(
-            &report,
-            "<profile><UserAssignments><TopModelName>k</TopModelName><Part>xcu250</Part><TargetClockPeriod>3.33</TargetClockPeriod></UserAssignments><PerformanceEstimates><SummaryOfTimingAnalysis><EstimatedClockPeriod>2.0</EstimatedClockPeriod></SummaryOfTimingAnalysis></PerformanceEstimates></profile>",
-        )
-        .unwrap();
-        fs_err::write(syn.join("verilog/k.v"), "module k; endmodule").unwrap();
         fs_err::write(syn.join("verilog/obsolete.v"), "module obsolete; endmodule").unwrap();
         fs_err::write(syn.join("report/obsolete.rpt"), "old report").unwrap();
         harvest_and_stage(&job, &stage, ToolOutput::default()).unwrap();
@@ -527,68 +511,38 @@ mod tests {
 
     #[test]
     fn run_hls_attempt_env_and_uploads_wire_kernel_metadata() {
-        // Drive a MockToolRunner that records the ToolInvocation so
-        // we can assert the upload list includes the source directory
-        // and every include dir referenced by `-I/-isystem`, and that
-        // the env carries the TAPA_KERNEL_* entries.
         let td = tempfile::tempdir().unwrap();
-        let src_dir = Utf8PathBuf::from_path_buf(td.path().join("src")).unwrap();
-        let inc_dir = Utf8PathBuf::from_path_buf(td.path().join("inc")).unwrap();
-        std::fs::create_dir_all(&src_dir).unwrap();
-        std::fs::create_dir_all(&inc_dir).unwrap();
-        // Two sources sharing one parent dir: both must be announced
-        // via `TAPA_KERNEL_PATH_*`, and the shared parent must land in
-        // the upload batch exactly once-worth (the remote runner
-        // dedupes, but the dir must at least be present).
+        let root = utf8(td.path());
+        let src_dir = root.join("src");
+        let inc_dir = root.join("inc");
+        fs_err::create_dir_all(&src_dir).unwrap();
+        fs_err::create_dir_all(&inc_dir).unwrap();
         fs_err::write(src_dir.join("k1.cpp"), b"void k1(){}").unwrap();
         fs_err::write(src_dir.join("k2.cpp"), b"void k2(){}").unwrap();
 
-        let mut job = fixture_job(&Utf8PathBuf::from_path_buf(td.path().to_path_buf()).unwrap());
+        let mut job = fixture_job(&root);
         job.srcs = vec![src_dir.join("k1.cpp"), src_dir.join("k2.cpp")];
-        job.cflags = vec![format!("-I{}", inc_dir.as_str())];
+        job.cflags = vec![format!("-I{inc_dir}")];
 
         let runner = MockToolRunner::new();
-        runner.push_ok(
-            "vitis_hls",
-            ToolOutput {
-                exit_code: 0,
-                stdout: String::new(),
-                stderr: String::new(),
-            },
-        );
+        runner.push_ok("vitis_hls", ToolOutput::default());
         let stage = tempfile::tempdir().unwrap();
-        let stage_path = Utf8PathBuf::from_path_buf(stage.path().to_path_buf()).unwrap();
-        let _ = run_hls_attempt(&runner, &job, &stage_path);
+        let stage_path = utf8(stage.path());
+        run_hls_attempt(&runner, &job, &stage_path).unwrap();
         let calls = runner.calls();
         assert_eq!(calls.len(), 1);
         let inv = &calls[0];
         assert_eq!(inv.program, "vitis_hls");
         assert_eq!(inv.cwd.as_deref(), Some(stage_path.as_path()));
-        assert_eq!(
-            inv.env
-                .get("TAPA_KERNEL_COUNT")
-                .map(ToString::to_string)
-                .as_deref(),
-            Some("2")
-        );
-        assert_eq!(
-            inv.env
-                .get("TAPA_KERNEL_PATH_0")
-                .map(|value| Utf8PathBuf::from(value.to_string())),
-            Some(src_dir.join("k1.cpp"))
-        );
-        assert_eq!(
-            inv.env
-                .get("TAPA_KERNEL_PATH_1")
-                .map(|value| Utf8PathBuf::from(value.to_string())),
-            Some(src_dir.join("k2.cpp"))
-        );
-        assert!(
-            inv.env
-                .get("TAPA_KERNEL_CFLAGS_1")
-                .is_some_and(|c| c.to_string().contains(&format!("-I{}", inc_dir.as_str()))),
-            "TAPA_KERNEL_CFLAGS_1 must carry the `-I<inc>` flag"
-        );
+        assert_eq!(inv.env["TAPA_KERNEL_COUNT"].to_string(), "2");
+        for (i, src) in job.srcs.iter().enumerate() {
+            assert_eq!(
+                inv.env[&format!("TAPA_KERNEL_PATH_{i}")].to_string(),
+                src.as_str()
+            );
+            let flags = inv.env[&format!("TAPA_KERNEL_CFLAGS_{i}")].to_string();
+            assert!(flags.contains(&job.cflags[0]), "missing include in {flags}");
+        }
         assert!(inv.uploads.contains(&src_dir), "src dir not uploaded");
         assert!(inv.uploads.contains(&inc_dir), "include dir not uploaded");
         assert!(
@@ -597,28 +551,41 @@ mod tests {
         );
     }
 
-    #[test]
-    fn stderr_only_error_still_retries_when_stdout_transient() {
-        // Stderr-only "\nERROR:" does not cancel the retry when
-        // stdout contains `Pre-synthesis failed.`.
+    // Run a full retry budget and record the requested delays without sleeping.
+    fn exhaust_retries(attempts: u32, stage: Option<&camino::Utf8Path>, stderr: &str) -> Vec<u128> {
         let tmp = tempfile::tempdir().unwrap();
-        let job = fixture_job(&Utf8PathBuf::from_path_buf(tmp.path().to_path_buf()).unwrap());
+        let job = fixture_job(&utf8(tmp.path()));
         let runner = MockToolRunner::new();
-        for _ in 0..3 {
+        for _ in 0..attempts {
             runner.push_ok(
                 "vitis_hls",
                 ToolOutput {
                     exit_code: 1,
                     stdout: "Pre-synthesis failed.".into(),
-                    stderr: "\nERROR: spurious stderr line".into(),
+                    stderr: stderr.into(),
                 },
             );
         }
-        let err = run_hls_with_retry_impl(&runner, &job, 3, None, no_sleep).unwrap_err();
+        let mut delays = Vec::new();
+        let err = run_hls_with_retry_impl(&runner, &job, attempts, stage, |delay| {
+            delays.push(delay.as_millis());
+        })
+        .unwrap_err();
         assert!(
-            matches!(err, XilinxError::HlsRetryExhausted { attempts: 3 }),
-            "expected retry budget to be exhausted, got {err:?}"
+            matches!(err, XilinxError::HlsRetryExhausted { attempts: n } if n == attempts),
+            "expected {attempts} attempts, got {err:?}"
         );
+        let calls = runner.calls();
+        assert_eq!(calls.len(), attempts as usize);
+        if let Some(dir) = stage {
+            assert!(calls.iter().all(|call| call.cwd.as_deref() == Some(dir)));
+        }
+        delays
+    }
+
+    #[test]
+    fn stderr_only_error_still_retries_when_stdout_transient() {
+        exhaust_retries(3, None, "\nERROR: spurious stderr line");
     }
 
     #[test]
@@ -633,30 +600,13 @@ mod tests {
 
     #[test]
     fn retry_exhaustion_yields_typed_error() {
-        let tmp = tempfile::tempdir().unwrap();
-        let job = fixture_job(&Utf8PathBuf::from_path_buf(tmp.path().to_path_buf()).unwrap());
-        let runner = MockToolRunner::new();
-        for _ in 0..3 {
-            runner.push_ok(
-                "vitis_hls",
-                ToolOutput {
-                    exit_code: 1,
-                    stdout: "Pre-synthesis failed.".into(),
-                    stderr: String::new(),
-                },
-            );
-        }
-        let err = run_hls_with_retry_impl(&runner, &job, 3, None, no_sleep).unwrap_err();
-        assert!(matches!(
-            err,
-            XilinxError::HlsRetryExhausted { attempts: 3 }
-        ));
+        exhaust_retries(3, None, "");
     }
 
     #[test]
     fn non_transient_failure_short_circuits() {
         let tmp = tempfile::tempdir().unwrap();
-        let job = fixture_job(&Utf8PathBuf::from_path_buf(tmp.path().to_path_buf()).unwrap());
+        let job = fixture_job(&utf8(tmp.path()));
         let runner = MockToolRunner::new();
         runner.push_ok(
             "vitis_hls",
@@ -676,66 +626,21 @@ mod tests {
     #[test]
     fn in_stage_retry_reuses_caller_dir() {
         let tmp = tempfile::tempdir().unwrap();
-        let persistent = Utf8PathBuf::from_path_buf(tmp.path().join("persistent-stage")).unwrap();
+        let persistent = utf8(tmp.path()).join("persistent-stage");
         fs_err::create_dir_all(&persistent).unwrap();
-        // Put a marker file in the stage dir. After the retry loop
-        // exhausts, the dir (and the marker) must still be present —
-        // the `--keep-hls-work-dir` contract.
         let marker = persistent.join("MARKER");
         fs_err::write(&marker, b"before").unwrap();
 
-        let job = fixture_job(&Utf8PathBuf::from_path_buf(tmp.path().to_path_buf()).unwrap());
-        let runner = MockToolRunner::new();
-        for _ in 0..2 {
-            runner.push_ok(
-                "vitis_hls",
-                ToolOutput {
-                    exit_code: 1,
-                    stdout: "Pre-synthesis failed.".into(),
-                    stderr: String::new(),
-                },
-            );
-        }
-        let err =
-            run_hls_with_retry_impl(&runner, &job, 2, Some(&persistent), no_sleep).unwrap_err();
-        assert!(matches!(
-            err,
-            XilinxError::HlsRetryExhausted { attempts: 2 }
-        ));
-        assert!(
-            marker.is_file(),
-            "in-stage retry must leave the caller-provided dir intact",
-        );
+        exhaust_retries(2, Some(&persistent), "");
+        assert_eq!(fs_err::read(&marker).unwrap(), b"before");
     }
 
-    /// The retry loop hands each backoff delay to the injected sleeper; a
-    /// recording sleeper keeps unit tests off the real schedule while
-    /// pinning the delays to the configured exponential budget.
     #[test]
     fn retry_delays_double_until_the_cap() {
-        let tmp = tempfile::tempdir().unwrap();
-        let job = fixture_job(&Utf8PathBuf::from_path_buf(tmp.path().to_path_buf()).unwrap());
-        let runner = MockToolRunner::new();
-        for _ in 0..9 {
-            runner.push_ok(
-                "vitis_hls",
-                ToolOutput {
-                    exit_code: 1,
-                    stdout: "Pre-synthesis failed.".into(),
-                    stderr: String::new(),
-                },
-            );
-        }
-        let mut sleeps = Vec::new();
-        let err = run_hls_with_retry_impl(&runner, &job, 9, None, |delay| {
-            sleeps.push(delay.as_millis());
-        })
-        .unwrap_err();
-        assert!(matches!(
-            err,
-            XilinxError::HlsRetryExhausted { attempts: 9 }
-        ));
-        assert_eq!(sleeps, [500, 1000, 2000, 4000, 8000, 16000, 30000, 30000]);
+        assert_eq!(
+            exhaust_retries(9, None, ""),
+            [500, 1000, 2000, 4000, 8000, 16000, 30000, 30000]
+        );
     }
 
     // Vitis passes -cflags as a Tcl string, including literal quotes and spaces.
