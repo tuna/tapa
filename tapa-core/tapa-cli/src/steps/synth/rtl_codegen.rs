@@ -149,20 +149,16 @@ pub fn stage_rtl_tree<'a>(
     Ok(StagedRtl { work_dir, staged })
 }
 
-/// Pass both graphs through code generation by ownership. Utilization
-/// needs the emitted hierarchy, but the parsed modules can be released.
+/// Return the same topology used to emit the published RTL.
 pub(super) fn generate_rtl_tree(
     work_dir: &Path,
     design: Design,
     hdl_inputs: &TaskHdlInputs,
     projection: Option<FlatProjection>,
-) -> Result<(Design, Option<Design>)> {
+) -> Result<TopologyWithRtl> {
     let state = prepare_rtl_state(design, hdl_inputs, projection)?;
     stage_rtl_tree(work_dir, &state, hdl_inputs, None)?.publish()?;
-    Ok((
-        state.design,
-        state.flat_projection.map(|projection| projection.flat),
-    ))
+    Ok(state)
 }
 
 /// Reconstruct [`TaskHdlInputs`] from the on-disk HLS output, for a re-run of
@@ -271,8 +267,10 @@ mod tests {
             .get_mut("Add")
             .unwrap()
             .push(write_stub_module(dir.path(), "fifo"));
-        let err =
-            generate_rtl_tree(dir.path(), fixtures::vadd_design(), &hdl_inputs, None).unwrap_err();
+        let Err(err) = generate_rtl_tree(dir.path(), fixtures::vadd_design(), &hdl_inputs, None)
+        else {
+            panic!("conflicting HDL files must fail generation");
+        };
         assert!(err.to_string().contains("rtl/fifo.v"), "{err}");
         assert_eq!(fs::read_to_string(rtl_dir.join("fifo.v")).unwrap(), fifo);
     }
@@ -314,8 +312,10 @@ mod tests {
         );
         // A helper with a shared basename must agree across HLS runs.
         fs::write(&shared, "create_ip -module_name Other\n").unwrap();
-        let err =
-            generate_rtl_tree(&candidate_dir, fixtures::vadd_design(), &inputs, None).unwrap_err();
+        let Err(err) = generate_rtl_tree(&candidate_dir, fixtures::vadd_design(), &inputs, None)
+        else {
+            panic!("conflicting HDL files must fail generation");
+        };
         assert!(err.to_string().contains("rtl/Add_sort_ip.tcl"), "{err}");
 
         // Rerunning after HLS drops an IP must also drop its packaged sidecar.

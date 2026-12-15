@@ -1,32 +1,21 @@
-//! Per-task out-of-context Vivado synth and hierarchical utilization
-//! parsing.
+//! Out-of-context Vivado synthesis for each distinct direct child of the
+//! emitted top. Workers honor `--jobs` and return measurements in task order.
 //!
-//! Given the work directory layout produced by `generate_rtl_tree`
-//! (`<work_dir>/rtl/*.v`) and the per-task sources staged by
-//! `stage_hls_sources` (the rewritten tree's ownership manifest), for
-//! each unique child task of the top task this module:
+//! Reuse a parsed `report/<task>.hier.util.rpt` only while it is at least as
+//! new as every owned source and the manifest. Its settings must match the
+//! generated RTL digest and Vivado script, including the requested part and
+//! module. Check the report digest too, or the exact module name for legacy
+//! entries without that digest.
 //!
-//!   1. Reuses `<work_dir>/report/<task>.hier.util.rpt` only when it is
-//!      at least as new as every one of the rewritten tree's freshness
-//!      dependencies and the `.settings` recorded beside it still match:
-//!      the Vivado script (part and top module) and a digest of the RTL
-//!      tree it reads, plus the digest of the report Vivado wrote.
-//!   2. Otherwise builds an out-of-context `synth_design` TCL, drives
-//!      it through [`run_vivado`], requires that the `.rpt` now exists
-//!      and is strictly newer than it was before.
-//!   3. Parses the hierarchical utilization `.rpt` via
-//!      [`parse_utilization_rpt`]. A successful parse certifies the cache
-//!      and supplies the task's `total_area` (`Option<tapa_ir::Area>`):
-//!      `BRAM_18K = RAMB36*2 + RAMB18`, `DSP = "DSP Blocks"`,
-//!      `FF = FFs`, `LUT = "Total LUTs"`, `URAM = URAM`.
-//!
-//! Independent Vivado runs honor the requested `jobs` limit; parsed
-//! results are folded into the design in task order.
+//! A fresh [`run_vivado`] call must advance the report timestamp. A successful
+//! [`parse_utilization_rpt`] supplies the task's `total_area` and certifies the
+//! cache. [`total_area`] counts a RAMB36 as two 18K blocks.
 
 use std::fs;
 use std::path::{Path, PathBuf};
 
 use sha2::{Digest, Sha256};
+use tapa_codegen::rtl_state::TopologyWithRtl;
 use tapa_ir::{Area, Design};
 use tapa_xilinx::{parse_utilization_rpt, run_vivado, ToolRunner, UtilizationReport, VivadoJob};
 
@@ -55,20 +44,19 @@ fn build_report_util_tcl(module_name: &str, part_num: &str) -> String {
 /// the corresponding task's `total_area`.
 pub(super) fn emit_post_synth_util(
     work_dir: &Path,
-    design: &mut Design,
+    rtl: TopologyWithRtl,
     part_num: &str,
     jobs: Option<u32>,
     runner: &dyn ToolRunner,
     sources: &TaskSources,
-    emission: Option<&Design>,
-) -> Result<()> {
+) -> Result<Design> {
     let rtl_dir = work_dir.join("rtl");
     let report_dir = work_dir.join("report");
     fs::create_dir_all(&report_dir)?;
 
-    let modules = top_task_child_names(emission.unwrap_or(design));
+    let (mut design, modules) = utilization_targets(rtl);
     if modules.is_empty() {
-        return Ok(());
+        return Ok(design);
     }
     let rtl_digest = rtl_tree_digest(&rtl_dir)?;
     let workers = resolve_worker_count(jobs, modules.len());
@@ -98,7 +86,7 @@ pub(super) fn emit_post_synth_util(
             task.total_area = Some(area);
         }
     }
-    Ok(())
+    Ok(design)
 }
 
 fn measure_module(
@@ -155,16 +143,16 @@ fn measure_module(
     })
 }
 
-/// Child-task names of the top task — the unique set of
-/// instantiated task names directly under `design.top`.
-///
-/// Uses `BTreeMap` (alphabetical) order so iteration is deterministic.
-fn top_task_child_names(design: &Design) -> Vec<String> {
-    design
+/// Measure only the emitted top's direct children. Release the parsed
+/// Verilog and flat projection before launching any Vivado workers.
+fn utilization_targets(rtl: TopologyWithRtl) -> (Design, Vec<String>) {
+    let emitted = rtl.data_design();
+    let modules = emitted
         .tasks
-        .get(&design.top)
-        .map(|t| t.tasks.keys().cloned().collect())
-        .unwrap_or_default()
+        .get(&emitted.top)
+        .map(|task| task.tasks.keys().cloned().collect())
+        .unwrap_or_default();
+    (rtl.design, modules)
 }
 
 /// Return `<work_dir>/report/<module>.hier.util.rpt`.
@@ -246,7 +234,8 @@ mod tests {
 
     use tapa_xilinx::{MockToolRunner, ToolInvocation, ToolOutput, XilinxError};
 
-    use crate::steps::synth::fixtures;
+    use crate::steps::synth::fixtures::{self, design, timed_task};
+    use crate::testutil::task;
 
     fn sample_rpt(instance: &str) -> String {
         format!(
@@ -258,20 +247,6 @@ mod tests {
              | {instance} | 100 | 200 | 3 | 1 | 4 | 5 |\n\
              +------+-------+-------+-------------+-----+------+------+\n"
         )
-    }
-
-    fn two_child_design() -> Design {
-        let mut design = fixtures::vadd_design();
-        let mut mul = design.tasks["Add"].clone();
-        mul.srcs = vec!["Mul.cpp".to_string()];
-        design.tasks.insert("Mul".to_string(), mul);
-        design
-            .tasks
-            .get_mut("VecAdd")
-            .expect("VecAdd present")
-            .tasks
-            .insert("Mul".to_string(), fixtures::instances(1));
-        design
     }
 
     struct ConcurrentVivadoRunner {
@@ -359,8 +334,8 @@ mod tests {
         fs::write(work.join("rtl/Add.v"), "module Add(); endmodule\n").expect("rtl");
         seed_report(work, "Add", "xcu55c-fsvh2892-2L-e");
         let rpt_path = crate::util::utf8(post_syn_rpt_path(work, "Add"));
-        let design = fixtures::vadd_design();
-        let sources = fixtures::staged(work, &design);
+        let rtl = TopologyWithRtl::new(fixtures::vadd_design());
+        let sources = fixtures::staged(work, &rtl.design);
         let run = |part: &str| {
             let runner = MockToolRunner::new();
             runner.push_ok("vivado", ToolOutput::default());
@@ -368,8 +343,7 @@ mod tests {
             // the selected top is a case alias. The Add job owns its report.
             runner.attach_download(rpt_path.clone(), sample_rpt("ADD").into_bytes());
             fixtures::age_cache(work, &rpt_path);
-            let mut measured = design.clone();
-            emit_post_synth_util(work, &mut measured, part, None, &runner, &sources, None)
+            let measured = emit_post_synth_util(work, rtl.clone(), part, None, &runner, &sources)
                 .expect("post-synth utilization");
             assert_eq!(measured.tasks["Add"].total_area.unwrap().lut, 100);
             runner.calls().len()
@@ -404,22 +378,13 @@ mod tests {
         let tmp = tempfile::tempdir().expect("tempdir");
         let work = tmp.path();
         setup_work_dir(work, &["Add", "VecAdd"]);
-        let mut design = fixtures::vadd_design();
-        let sources = fixtures::staged(work, &design);
+        let rtl = TopologyWithRtl::new(fixtures::vadd_design());
+        let sources = fixtures::staged(work, &rtl.design);
         let path = crate::util::utf8(post_syn_rpt_path(work, "Add"));
         let settings = path.with_extension("settings");
         let runner = MockToolRunner::new();
-        let mut run = || {
-            emit_post_synth_util(
-                work,
-                &mut design,
-                "xcu250-figd2104-2L-e",
-                None,
-                &runner,
-                &sources,
-                None,
-            )
-        };
+        let part = "xcu250-figd2104-2L-e";
+        let run = || emit_post_synth_util(work, rtl.clone(), part, None, &runner, &sources);
 
         runner.push_ok("vivado", ToolOutput::default());
         runner.attach_download(path.clone(), b"truncated".to_vec());
@@ -429,7 +394,7 @@ mod tests {
         fixtures::age_cache(work, &path);
         runner.push_ok("vivado", ToolOutput::default());
         runner.attach_download(path.clone(), sample_rpt("Add").into_bytes());
-        run().expect("retry with a complete report");
+        let design = run().expect("retry with a complete report");
         assert!(settings.is_file());
         assert_eq!(runner.calls().len(), 2);
 
@@ -457,11 +422,12 @@ mod tests {
         let tmp = tempfile::tempdir().expect("tempdir");
         let work = tmp.path();
         setup_work_dir(work, &["Add", "VecAdd"]);
-        let mut design = fixtures::vadd_design();
+        let rtl = TopologyWithRtl::new(fixtures::vadd_design());
 
         let rpt_path = post_syn_rpt_path(work, "Add");
         let src_path = work.join(crate::tapacc::REWRITTEN_DIR).join("Add.cpp");
-        seed_report(work, "Add", "xcu250-figd2104-2L-e");
+        let part = "xcu250-figd2104-2L-e";
+        seed_report(work, "Add", part);
         fixtures::age_cache(work, &rpt_path);
         // Verify ordering: rpt must be strictly newer than the source.
         let src_mtime = fs::metadata(&src_path).and_then(|m| m.modified()).unwrap();
@@ -474,17 +440,9 @@ mod tests {
         // MockToolRunner with no queued responses: any `.run(...)` call
         // surfaces a `ToolFailure`, so a pass here proves the skip.
         let runner = MockToolRunner::new();
-        let sources = fixtures::staged(work, &design);
-        emit_post_synth_util(
-            work,
-            &mut design,
-            "xcu250-figd2104-2L-e",
-            None,
-            &runner,
-            &sources,
-            None,
-        )
-        .expect("stale-report skip path must succeed");
+        let sources = fixtures::staged(work, &rtl.design);
+        let design = emit_post_synth_util(work, rtl, part, None, &runner, &sources)
+            .expect("stale-report skip path must succeed");
 
         assert!(runner.calls().is_empty(), "Vivado must not be invoked");
         // But the rpt is still parsed and applied.
@@ -502,8 +460,8 @@ mod tests {
         fixtures::write_manifest(work, &["Add.cpp", "Add.h", "VecAdd.cpp"]);
 
         let part = "xcu250-figd2104-2L-e";
-        let mut design = fixtures::vadd_design();
-        let sources = fixtures::staged(work, &design);
+        let rtl = TopologyWithRtl::new(fixtures::vadd_design());
+        let sources = fixtures::staged(work, &rtl.design);
         seed_report(work, "Add", part);
         let rpt_path = crate::util::utf8(post_syn_rpt_path(work, "Add"));
 
@@ -519,7 +477,7 @@ mod tests {
             let runner = MockToolRunner::new();
             runner.push_ok("vivado", ToolOutput::default());
             runner.attach_download(rpt_path.clone(), sample_rpt("Add").into_bytes());
-            emit_post_synth_util(work, &mut design, part, None, &runner, &sources, None)
+            emit_post_synth_util(work, rtl.clone(), part, None, &runner, &sources)
                 .expect("changed header must rerun post-synth utilization");
             assert_eq!(runner.calls().len(), 1, "header change: {update:?}");
         }
@@ -530,20 +488,20 @@ mod tests {
         let tmp = tempfile::tempdir().expect("tempdir");
         let work = tmp.path();
         setup_work_dir(work, &["Add", "Mul", "VecAdd"]);
-        let mut design = two_child_design();
+        let rtl = TopologyWithRtl::new(design([
+            (
+                "VecAdd",
+                timed_task("VecAdd", 3330, &[("Add", 1), ("Mul", 1)]),
+            ),
+            ("Add", task("Add")),
+            ("Mul", task("Mul")),
+        ]));
         let runner = ConcurrentVivadoRunner::new(2);
-        let sources = fixtures::staged(work, &design);
+        let sources = fixtures::staged(work, &rtl.design);
 
-        emit_post_synth_util(
-            work,
-            &mut design,
-            "xcu250-figd2104-2L-e",
-            Some(2),
-            &runner,
-            &sources,
-            None,
-        )
-        .expect("parallel post-synth utilization");
+        let part = "xcu250-figd2104-2L-e";
+        let design = emit_post_synth_util(work, rtl, part, Some(2), &runner, &sources)
+            .expect("parallel post-synth utilization");
 
         assert_eq!(
             runner.max_active.load(Ordering::SeqCst),
@@ -568,9 +526,17 @@ mod tests {
     }
 
     #[test]
-    fn top_task_child_names_covers_direct_children() {
-        let design = fixtures::vadd_design();
-        let names = top_task_child_names(&design);
+    fn utilization_measures_direct_children_of_the_emitted_top() {
+        let mut rtl = TopologyWithRtl::new(design([
+            ("Top", timed_task("Top", 3330, &[("VecAdd", 1)])),
+            ("VecAdd", timed_task("VecAdd", 3330, &[("Add", 2)])),
+            ("Add", task("Add")),
+        ]));
+        assert_eq!(utilization_targets(rtl.clone()).1, ["VecAdd"]);
+
+        rtl.flat_projection = Some(tapa_ir::transforms::flatten_with_origins(&rtl.design).unwrap());
+        let (source, names) = utilization_targets(rtl);
         assert_eq!(names, ["Add"]);
+        assert!(source.tasks["Top"].tasks.contains_key("VecAdd"));
     }
 }

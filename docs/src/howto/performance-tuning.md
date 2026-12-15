@@ -57,8 +57,10 @@ tapa --work-dir work.out synth \
   --clock-period 3.33
 ```
 
-TAPA runs an additional out-of-context Vivado synthesis pass per task on the
-generated RTL and writes per-task LUT, FF, BRAM, URAM, and DSP counts to:
+TAPA measures each distinct direct child of the emitted top once with
+out-of-context Vivado synthesis. With `--flatten-hierarchy`, it selects the
+children of the flattened top. Both reports show per-task LUT, FF, BRAM,
+URAM, and DSP counts in the PL hierarchy before flattening.
 
 - `work.out/report.json` — machine-readable JSON
 - `work.out/report.yaml` — human-readable YAML
@@ -74,8 +76,7 @@ the Vitis HLS synthesis reports, and **HLS estimates are coarse and
 frequently inaccurate** — they tend to undercount control and interconnect
 logic. The post-RTL-synthesis numbers are materially more accurate, so
 prefer them whenever the estimates matter — before floorplanning a tight
-design or when interpreting the utilization report — at the cost of one
-extra Vivado synth per task.
+design or when interpreting the utilization report.
 
 ## Improving Fmax with `tapa floorplan`
 

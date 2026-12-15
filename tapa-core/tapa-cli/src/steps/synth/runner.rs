@@ -181,24 +181,19 @@ fn build_pl(
         .then(|| tapa_ir::transforms::flatten_with_origins(&pl_graph))
         .transpose()
         .map_err(|error| CliError::Codegen(format!("cannot flatten the task graph: {error}")))?;
-    let (mut design, emission) =
-        generate_rtl_tree(&ctx.work_dir, pl_graph, &hdl_inputs, projection)?;
-
-    // Per-task OOC Vivado synth → hierarchical utilization → `total_area`.
-    // When disabled (the default), the report derives effective totals
-    // recursively from the HLS-populated `self_area` maps.
-    if args.enable_synth_util {
-        emit_post_synth_util(
-            &ctx.work_dir,
-            &mut design,
-            &device.part_num,
-            args.jobs,
-            runner,
-            &sources,
-            emission.as_ref(),
-        )?;
+    let rtl = generate_rtl_tree(&ctx.work_dir, pl_graph, &hdl_inputs, projection)?;
+    if !args.enable_synth_util {
+        return Ok(rtl.design);
     }
-    Ok(design)
+    drop(hdl_inputs);
+    emit_post_synth_util(
+        &ctx.work_dir,
+        rtl,
+        &device.part_num,
+        args.jobs,
+        runner,
+        &sources,
+    )
 }
 
 /// Compile the AI Engine partition for hardware into
