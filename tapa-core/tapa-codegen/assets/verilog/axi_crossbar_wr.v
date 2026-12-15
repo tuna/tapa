@@ -460,10 +460,8 @@ generate
         always @(posedge clk) begin
             if (rst)
                 outstanding <= 0;
-            else if (trans_start && !trans_complete)
-                outstanding <= outstanding + 1'b1;
-            else if (!trans_start && trans_complete)
-                outstanding <= outstanding - 1'b1;
+            else if (trans_start != trans_complete)
+                outstanding <= outstanding + {{(Width-1){trans_complete}}, 1'b1};
         end
 
         // address arbitration

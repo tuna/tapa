@@ -227,10 +227,9 @@ function [CountWidth-1:0] outstanding(
 );
     begin
         outstanding = count;
-        if (start && !complete)
-            outstanding = count + 1'b1;
-        else if (!start && complete)
-            outstanding = count - 1'b1;
+        // An unmatched start adds one, an unmatched completion adds all ones.
+        if (start != complete)
+            outstanding = count + {{(CountWidth-1){complete}}, 1'b1};
     end
 endfunction
 
