@@ -761,11 +761,11 @@ mod tests {
         }
     }
 
-    fn make_test_device(sleep_seconds: f32) -> CosimDevice {
-        let spec = KernelSpec {
+    fn kernel(args: Vec<ArgSpec>) -> KernelSpec {
+        KernelSpec {
             top_name: "top".to_owned(),
             mode: Mode::Hls,
-            args: vec![],
+            args,
             part_num: None,
             verilog_files: vec![],
             tcl_files: vec![],
@@ -773,11 +773,14 @@ mod tests {
             scalar_register_map: HashMap::new(),
             host_tasks: Vec::new(),
             rings: Vec::new(),
-        };
-        let ctx = CosimContext::new(&spec).expect("create cosim context");
+        }
+    }
+
+    fn device(spec: KernelSpec, sleep_seconds: f32) -> CosimDevice {
         CosimDevice {
+            ctx: CosimContext::new(&spec).expect("create cosim context"),
+            rings: CosimRing::of(&spec).expect("ring"),
             spec,
-            ctx,
             runner: Box::new(SleepRunner { sleep_seconds }),
             tb_dir: TbDir::Temp(tempfile::tempdir().expect("create temp dir")),
             extract_dir: tempfile::tempdir().expect("create extract dir"),
@@ -787,8 +790,24 @@ mod tests {
             pending_buffers: HashMap::new(),
             simulation_state: SimulationState::Idle,
             readback_scheduled: false,
-            rings: Vec::new(),
         }
+    }
+
+    fn make_test_device(sleep_seconds: f32) -> CosimDevice {
+        device(kernel(vec![]), sleep_seconds)
+    }
+
+    fn fifo(id: u32, name: &str, depth: u32, dir: StreamDir) -> ArgSpec {
+        ArgSpec::new(
+            id,
+            name.into(),
+            ArgKind::Stream {
+                width: 32,
+                depth,
+                dir,
+                protocol: StreamProtocol::ApFifo,
+            },
+        )
     }
 
     unsafe fn word_buffer(word: *mut u32) -> HostBuffer {
@@ -799,17 +818,28 @@ mod tests {
         .expect("host word")
     }
 
-    fn make_test_device_with_mmap(resume_from_post_sim: bool) -> CosimDevice {
-        let mut dev = make_test_device(0.01);
-        dev.spec.args = vec![ArgSpec::new(
+    fn buf0() -> ArgSpec {
+        ArgSpec::new(
             0,
             "buf0".to_owned(),
             ArgKind::Mmap {
                 data_width: 32,
                 addr_width: 64,
             },
-        )];
-        dev.ctx = CosimContext::new(&dev.spec).expect("create cosim context");
+        )
+    }
+
+    fn write_buf0(dev: &mut CosimDevice, value: u32) {
+        dev.ctx
+            .buffers
+            .get_mut("buf0")
+            .expect("mmap buffer")
+            .as_mut_slice()[..4]
+            .copy_from_slice(&value.to_le_bytes());
+    }
+
+    fn make_test_device_with_mmap(resume_from_post_sim: bool) -> CosimDevice {
+        let mut dev = device(kernel(vec![buf0()]), 0.01);
         dev.resume_from_post_sim = resume_from_post_sim;
         dev
     }
@@ -936,28 +966,7 @@ mod tests {
     #[test]
     fn kill_removes_the_runs_files_but_keeps_its_buffers_readable() {
         let mut host_word = 10u32;
-        let mut dev = make_test_device(5.0);
-        dev.spec.args = vec![
-            ArgSpec::new(
-                0,
-                "buf0".to_owned(),
-                ArgKind::Mmap {
-                    data_width: 32,
-                    addr_width: 64,
-                },
-            ),
-            ArgSpec::new(
-                1,
-                "s".to_owned(),
-                ArgKind::Stream {
-                    width: 32,
-                    depth: 2,
-                    dir: StreamDir::In,
-                    protocol: StreamProtocol::ApFifo,
-                },
-            ),
-        ];
-        dev.ctx = CosimContext::new(&dev.spec).expect("create cosim context");
+        let mut dev = device(kernel(vec![buf0(), fifo(1, "s", 2, StreamDir::In)]), 5.0);
         // SAFETY: the word outlives the device and is idle during transfers.
         let buffer = unsafe { word_buffer(&raw mut host_word) };
         dev.set_buffer_arg(0, buffer).expect("set buffer");
@@ -974,12 +983,7 @@ mod tests {
         for file in &files {
             assert!(!file.exists(), "{} outlived the kill", file.display());
         }
-        dev.ctx
-            .buffers
-            .get_mut("buf0")
-            .expect("mmap buffer")
-            .as_mut_slice()[..4]
-            .copy_from_slice(&42u32.to_le_bytes());
+        write_buf0(&mut dev, 42);
         dev.read_from_device().expect("read back");
         assert_eq!(host_word, 42);
     }
@@ -1022,9 +1026,9 @@ mod tests {
         assert!(dev.is_finished().expect("idle finish should mark finished"));
     }
 
-    fn device_with_output_ring() -> CosimDevice {
-        let mut dev = make_test_device_with_mmap(false);
-        dev.spec.rings.push((
+    fn device_with_output_ring(sleep_seconds: f32) -> CosimDevice {
+        let mut spec = kernel(vec![buf0()]);
+        spec.rings.push((
             0,
             tapa_ir::Ring {
                 port: "buf0".into(),
@@ -1037,20 +1041,17 @@ mod tests {
             .into_iter()
             .zip([16, 20, 24])
         {
-            dev.spec
-                .scalar_register_map
+            spec.scalar_register_map
                 .insert(reg.name.to_lowercase(), offset);
         }
-        dev.ctx = CosimContext::new(&dev.spec).expect("ring context");
-        dev.rings = CosimRing::of(&dev.spec).expect("ring");
-        dev
+        device(spec, sleep_seconds)
     }
 
     /// A complete triple of user scalars can precede the generated controls.
     /// Only the appended controls belong to the XRT and cosim pumps.
     #[test]
     fn ring_controls_skip_scalar_collisions() {
-        let mut dev = device_with_output_ring();
+        let mut dev = device_with_output_ring(0.01);
         let spec = &mut dev.spec;
         let mut append = |suffix: &str| {
             for reg in tapa_ir::ring_registers("buf0") {
@@ -1082,7 +1083,7 @@ mod tests {
     #[test]
     fn a_frame_ring_cannot_be_replaced_with_a_host_buffer() {
         let mut word = 0;
-        let mut dev = device_with_output_ring();
+        let mut dev = device_with_output_ring(0.01);
         // SAFETY: the word outlives the device and is idle during transfers.
         let buffer = unsafe { word_buffer(&raw mut word) };
         dev.set_buffer_arg(0, buffer)
@@ -1094,10 +1095,7 @@ mod tests {
     fn a_stalled_register_reply_after_done_cannot_block_host_polling() {
         use frt_shm::SharedMemoryQueue;
 
-        let mut dev = device_with_output_ring();
-        dev.runner = Box::new(SleepRunner {
-            sleep_seconds: 30.0,
-        });
+        let mut dev = device_with_output_ring(30.0);
         let control = dev.ctx.control.clone().expect("control");
         let entry = control.entry();
         let requests = SharedMemoryQueue::open(&entry.requests).expect("requests");
@@ -1136,12 +1134,7 @@ mod tests {
         // SAFETY: the word outlives the device and is idle during transfers.
         let buffer = unsafe { word_buffer(&raw mut host_word) };
         dev.set_buffer_arg(0, buffer).expect("set buffer");
-        dev.ctx
-            .buffers
-            .get_mut("buf0")
-            .expect("mmap buffer")
-            .as_mut_slice()[..4]
-            .copy_from_slice(&42u32.to_le_bytes());
+        write_buf0(&mut dev, 42);
         dev.exec().expect("resume-from-post-sim exec");
         assert_eq!(dev.compute_ns(), 0);
         dev.read_from_device().expect("schedule readback");
@@ -1163,12 +1156,7 @@ mod tests {
         // SAFETY: the word outlives the device and is idle during transfers.
         let buffer = unsafe { word_buffer(&raw mut host_word) };
         dev.set_buffer_arg(0, buffer).expect("set buffer");
-        dev.ctx
-            .buffers
-            .get_mut("buf0")
-            .expect("mmap buffer")
-            .as_mut_slice()[..4]
-            .copy_from_slice(&42u32.to_le_bytes());
+        write_buf0(&mut dev, 42);
         dev.write_to_device().expect("upload");
         dev.exec().expect("resume-from-post-sim exec");
         dev.read_from_device().expect("schedule readback");
@@ -1183,12 +1171,7 @@ mod tests {
         // SAFETY: the word outlives the device and is idle during transfers.
         let buffer = unsafe { word_buffer(&raw mut host_word) };
         dev.set_buffer_arg(0, buffer).expect("set buffer");
-        dev.ctx
-            .buffers
-            .get_mut("buf0")
-            .expect("mmap buffer")
-            .as_mut_slice()[..4]
-            .copy_from_slice(&42u32.to_le_bytes());
+        write_buf0(&mut dev, 42);
         dev.read_from_device().expect("schedule readback");
         assert_eq!(host_word, 42);
         dev.finish().expect("finish idle readback");
@@ -1318,33 +1301,13 @@ mod tests {
     }
 
     fn make_resume_stream_test_device() -> CosimDevice {
+        // Like CosimContext::open_from_config, leave the queues unallocated.
         let mut dev = make_test_device(0.01);
         dev.spec.args = vec![
-            ArgSpec::new(
-                1,
-                "s_in".to_owned(),
-                ArgKind::Stream {
-                    width: 32,
-                    depth: 16,
-                    dir: StreamDir::In,
-                    protocol: StreamProtocol::ApFifo,
-                },
-            ),
-            ArgSpec::new(
-                2,
-                "s_out".to_owned(),
-                ArgKind::Stream {
-                    width: 32,
-                    depth: 16,
-                    dir: StreamDir::Out,
-                    protocol: StreamProtocol::ApFifo,
-                },
-            ),
+            fifo(1, "s_in", 16, StreamDir::In),
+            fifo(2, "s_out", 16, StreamDir::Out),
             ArgSpec::new(7, "n".into(), ArgKind::Scalar { width: 32 }),
         ];
-        // `CosimContext::open_from_config` builds no streams in resume mode;
-        // mirror that without allocating real shm queues.
-        dev.ctx = CosimContext::default();
         dev.resume_from_post_sim = true;
         dev
     }
@@ -1422,18 +1385,7 @@ mod tests {
     fn non_resume_set_stream_arg_binds_shm_path_override() {
         // Queue names live in system-wide shm; keep them process-unique.
         let stream_name = format!("frt_resume_strict_{}_s", std::process::id());
-        let mut dev = make_test_device(0.01);
-        dev.spec.args = vec![ArgSpec::new(
-            1,
-            stream_name.clone(),
-            ArgKind::Stream {
-                width: 32,
-                depth: 16,
-                dir: StreamDir::In,
-                protocol: StreamProtocol::ApFifo,
-            },
-        )];
-        dev.ctx = CosimContext::new(&dev.spec).expect("create cosim context");
+        let mut dev = device(kernel(vec![fifo(1, &stream_name, 16, StreamDir::In)]), 0.01);
 
         dev.set_stream_arg(1, "/dev/shm/host_s")
             .expect("declared stream binds outside resume mode");
