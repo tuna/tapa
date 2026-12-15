@@ -326,6 +326,28 @@ mod tests {
     }
 
     #[test]
+    fn supply_and_weak_drivers_do_not_disable_neighboring_zero_proofs() {
+        for header in [
+            r"(output supply1 a, \b , output tri1 pulled, output plain);",
+            r"(a,b,pulled,plain); output supply1 a, \b ; output tri1 pulled; output plain;",
+            r"(a,b,pulled,plain); output a,b,plain; supply1 a, \b ; output tri1 pulled;",
+        ] {
+            let source = format!(
+                "module M{header}
+                 assign a = 0, b = 0, plain = 0;
+                 assign (weak0, weak1) pulled = 0;
+                 endmodule"
+            );
+            let module = VerilogModule::parse(&source).unwrap();
+            assert_eq!(
+                module.unconditionally_zero_driven_names(),
+                &BTreeSet::from(["plain".to_owned()]),
+                "{source}"
+            );
+        }
+    }
+
+    #[test]
     fn nested_expressions_fit_a_small_stack() {
         let zero = format!("{}1'b0{}", "(".repeat(256), ")".repeat(256));
         let source = format!(

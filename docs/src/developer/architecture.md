@@ -114,10 +114,11 @@ adding any frame ports. This lets a frame signal reuse the name of
 another obsolete FIFO pin regardless of argument order.
 Both bridge wiring and floorplanning use the same index of
 `async_mmap` FIFO pins by memory and AXI channel. Only unconditional constant
-zeros on every activity output prove a channel idle. An assignment guarded
-by a Verilog preprocessor conditional cannot establish a tie-off. Missing
-activity pins keep the channel live. Editing a local copy of each upper task
-keeps wiring independent of emission order and repeated generation.
+zeros on every activity output prove a channel idle. A preprocessor guard,
+an explicit drive strength or a `supply1` net prevents a zero assignment
+from proving a tie-off. Missing activity pins keep the channel live.
+Editing a local copy of each upper task keeps wiring independent of
+emission order and repeated generation.
 
 The `async_mmap` bridge instantiates the same address pipeline independently
 for reads and writes. Each side splits requests at 4 KB boundaries and

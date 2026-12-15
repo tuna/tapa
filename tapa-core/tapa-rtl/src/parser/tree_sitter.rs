@@ -4,6 +4,7 @@
 //! and parameter declarations.
 
 use std::collections::{BTreeSet, HashSet};
+use std::sync::Arc;
 
 use tree_sitter::{Node, Parser};
 
@@ -74,6 +75,15 @@ fn identifiers<'a>(node: Node<'a>, src: &'a [u8]) -> impl Iterator<Item = &'a st
         .map(move |child| text_of(child, src))
 }
 
+/// A supply-strength one overrides even a plain zero assignment. Refine
+/// the proof while the parser still owns the source and its net types.
+fn supply_high(module: &mut VerilogModule, name: &str) {
+    Arc::get_mut(&mut module.original)
+        .expect("unshared during parsing")
+        .zero_driven
+        .remove(identifier(name));
+}
+
 /// Both port syntaxes carry a direction and type across comma-separated
 /// names. Stop at each type or identifier so references in dimensions and
 /// initializers cannot introduce ports.
@@ -96,7 +106,7 @@ fn extract_ports(node: Node, src: &[u8], module: &mut VerilogModule) {
     });
     let mut direction = Direction::Input;
     let mut width = None;
-    let mut reg = false;
+    let mut storage = "";
     for field in fields {
         match field.kind() {
             "input" | "output" | "inout" | "port_direction" => {
@@ -106,19 +116,25 @@ fn extract_ports(node: Node, src: &[u8], module: &mut VerilogModule) {
                     _ => Direction::Input,
                 };
                 width = None;
-                reg = false;
+                storage = "";
             }
             "net_port_type" | "variable_port_type" | "data_type_or_implicit" => {
                 width = extract_width(field, src);
-                reg = field.kind() == "variable_port_type"
-                    && first_node(field, "data_type").and_then(signal_kind_of)
-                        == Some(SignalKind::Reg);
+                storage = match field.kind() {
+                    "net_port_type" => first_token(field),
+                    "variable_port_type" => first_node(field, "data_type").map_or("", first_token),
+                    _ => "",
+                };
             }
             "port_identifier" | "simple_identifier" | "escaped_identifier" => {
                 let name = text_of(field, src);
                 module.ports.push(Port::new(name, direction, width.clone()));
-                if reg && direction == Direction::Output {
-                    module.port_regs.insert(identifier(name).to_owned());
+                match storage {
+                    "reg" if direction == Direction::Output => {
+                        module.port_regs.insert(identifier(name).to_owned());
+                    }
+                    "supply1" => supply_high(module, name),
+                    _ => {}
                 }
             }
             _ => {}
@@ -172,11 +188,15 @@ fn interface_issue(node: Node, src: &[u8]) -> Option<&'static str> {
 
 /// Only a leading keyword declares storage. A user type can start with
 /// the same letters or contain a member with its own storage type.
-pub(super) fn signal_kind_of(mut node: Node) -> Option<SignalKind> {
+fn first_token(mut node: Node<'_>) -> &str {
     while let Some(first) = node.child(0) {
         node = first;
     }
-    match node.kind() {
+    node.kind()
+}
+
+pub(super) fn signal_kind_of(node: Node) -> Option<SignalKind> {
+    match first_token(node) {
         "wire" => Some(SignalKind::Wire),
         "reg" => Some(SignalKind::Reg),
         _ => None,
@@ -195,12 +215,6 @@ fn malformed_signal(module: &str, node: Node, src: &[u8]) -> ParseError {
 /// Extract signals from a wire/reg declaration, rejecting malformed
 /// declarations.
 fn extract_signals(node: Node, src: &[u8], module: &mut VerilogModule) -> Result<(), ParseError> {
-    let Some(kind) = signal_kind_of(node) else {
-        return Ok(());
-    };
-    if node.has_error() {
-        return Err(malformed_signal(&module.name, node, src));
-    }
     let list_kind = if node.kind() == "net_declaration" {
         "list_of_net_decl_assignments"
     } else {
@@ -217,7 +231,15 @@ fn extract_signals(node: Node, src: &[u8], module: &mut VerilogModule) -> Result
         })
         .filter_map(|assignment| identifiers(assignment, src).next())
         .peekable();
-    if names.peek().is_none() {
+    let Some(kind) = signal_kind_of(node) else {
+        if first_token(node) == "supply1" {
+            for name in names {
+                supply_high(module, name);
+            }
+        }
+        return Ok(());
+    };
+    if node.has_error() || names.peek().is_none() {
         return Err(malformed_signal(&module.name, node, src));
     }
     let width = extract_width(node, src);
