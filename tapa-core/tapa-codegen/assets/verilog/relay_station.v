@@ -24,94 +24,59 @@ module relay_station #(
   output wire [DATA_WIDTH-1:0] if_dout
 );
 
-  wire                  full_n  [LEVEL:0];
-  wire                  empty_n [LEVEL:0];
-  wire [DATA_WIDTH-1:0] data    [LEVEL:0];
-
-  // both full_n and write are registered, thus one level of relay_station cause
-  // two additional latency for the almost full fifo
+  // Reserve room for the writes in flight while backpressure travels
+  // upstream and the last accepted elements travel downstream.
   localparam GRACE_PERIOD = LEVEL * 2;
   localparam REAL_DEPTH = GRACE_PERIOD + DEPTH + 4;
   localparam REAL_ADDR_WIDTH = $clog2(REAL_DEPTH);
 
   genvar i;
   generate
-  if (CONNECT > 0) begin
-    if (LEVEL > 0) begin
+    if (CONNECT > 0) begin
+      if (LEVEL > 0) begin
+        localparam LAST = LEVEL - 1;
+        wire                  ready [LAST:0];
+        wire                  valid [LAST:0];
+        wire [DATA_WIDTH-1:0] data  [LAST:0];
 
-      for (i = 0; i < LEVEL; i = i + 1) begin : inst
-        if (i < LEVEL - 1) begin
-          fifo_reg #(
-            .DATA_WIDTH(DATA_WIDTH)
-          ) unit (
-            .clk(clk),
-            .reset(reset),
+        assign if_full_n = ready[0];
+        assign valid[0] = if_write & ready[0];
+        assign data[0] = if_din;
 
-            // connect to fifo[i+1]
-            .if_empty_n(empty_n[i+1]),
-            .if_read_ce(if_read_ce),
-            .if_read   (full_n[i+1]),
-            .if_dout   (data[i+1]),
-
-            // connect to fifo[i-1]
-            .if_full_n  (full_n[i]),
-            .if_write_ce(if_write_ce),
-            .if_write   (empty_n[i]),
-            .if_din     (data[i])
-          );
-
-        end else begin
-          (* keep = "true" *) fifo_almost_full #(
-            .DATA_WIDTH(DATA_WIDTH),
-            .ADDR_WIDTH(REAL_ADDR_WIDTH),
-            .DEPTH(REAL_DEPTH),
-            .GRACE_PERIOD(GRACE_PERIOD)
-          ) unit (
-            .clk(clk),
-            .reset(reset),
-
-            // connect to fifo[i+1]
-            .if_empty_n(empty_n[i+1]),
-            .if_read_ce(if_read_ce),
-            .if_read   (full_n[i+1]),
-            .if_dout   (data[i+1]),
-
-            // connect to fifo[i-1]
-            .if_full_n  (full_n[i]),
-            .if_write_ce(if_write_ce),
-            .if_write   (empty_n[i]),
-            .if_din     (data[i])
+        // Only the tail samples the clock enables. Each intermediate
+        // stage registers data and valid forward and ready backward.
+        for (i = 0; i < LAST; i = i + 1) begin : inst
+          fifo_reg #(.DATA_WIDTH(DATA_WIDTH)) unit (
+            .clk(clk), .reset(reset),
+            .if_full_n(ready[i]), .if_write_ce(if_write_ce),
+            .if_write(valid[i]), .if_din(data[i]),
+            .if_empty_n(valid[i+1]), .if_read_ce(if_read_ce),
+            .if_read(ready[i+1]), .if_dout(data[i+1])
           );
         end
+
+        (* keep = "true" *) fifo_almost_full #(
+          .DATA_WIDTH(DATA_WIDTH),
+          .ADDR_WIDTH(REAL_ADDR_WIDTH),
+          .DEPTH(REAL_DEPTH),
+          .GRACE_PERIOD(GRACE_PERIOD)
+        ) tail (
+          .clk(clk), .reset(reset),
+          .if_full_n(ready[LAST]), .if_write_ce(if_write_ce),
+          .if_write(valid[LAST]), .if_din(data[LAST]),
+          .if_empty_n(if_empty_n), .if_read_ce(if_read_ce),
+          .if_read(if_read), .if_dout(if_dout)
+        );
+      end else begin
+        assign if_full_n = if_read;
+        assign if_empty_n = if_write;
+        assign if_dout = if_din;
       end
-
-      // write
-      assign if_full_n  = full_n[0];  // output
-      assign empty_n[0] = if_write & full_n[0];   // input
-      assign data[0]    = if_din;     // input
-
-      // read
-      assign if_empty_n    = empty_n[LEVEL];  // output
-      assign full_n[LEVEL] = if_read;         // input
-      assign if_dout       = data[LEVEL];     // output
-
+    end else begin
+      assign if_full_n = 1'b0;
+      assign if_empty_n = 1'b0;
+      // Leave if_dout undriven so a disconnected channel can be pruned.
     end
-
-    // LEVEL == 0
-    else begin
-      assign if_full_n  = if_read;  // output
-      assign if_empty_n    = if_write;  // output
-      assign if_dout       = if_din;     // output
-    end
-  end
-
-  // disconnect the relay station
-  else begin
-    assign if_full_n  = 0;  // output
-    assign if_empty_n = 0;  // output
-    // leave the dout port dangling to facilitate pruning
-    // assign if_dout    = 0;     // output
-  end
   endgenerate
 
 endmodule   // relay_station
