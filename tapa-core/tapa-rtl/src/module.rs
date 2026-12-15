@@ -55,6 +55,14 @@ pub fn identifier(name: &str) -> &str {
     name.strip_prefix('\\').map_or(name, str::trim_ascii_end)
 }
 
+/// The HLS outputs driven by the replacement task controller.
+#[must_use]
+pub fn is_handshake_output(name: &str) -> bool {
+    use tapa_protocol::{HANDSHAKE, HANDSHAKE_START};
+    let name = identifier(name);
+    name != HANDSHAKE_START && HANDSHAKE.contains(&name)
+}
+
 impl VerilogModule {
     /// Parse a Verilog module from source text, extracting ports,
     /// parameters, and body signal declarations.

@@ -337,10 +337,12 @@ fn test_generate_rtl_upper_output_regs_become_nets() {
         json!({}),
     );
     let prog = design("top", "xilinx-hls", tasks);
+    let top = module_src("top", &[&stream_output("out_q", 31, WritePin::Reg)])
+        .replace("endmodule", r"reg \ap_idle ; endmodule");
     let manifest = run_manifest(
         prog,
         &[
-            &module_src("top", &[&stream_output("out_q", 31, WritePin::Reg)]),
+            &top,
             &module_src("child", &[&stream_output("out_q", 31, WritePin::Wire)]),
         ],
     );
@@ -348,7 +350,7 @@ fn test_generate_rtl_upper_output_regs_become_nets() {
     let top_v = rtl_file(&manifest, "top.v");
     check(
         top_v,
-        &["output wire out_q_write"],
+        &["output wire out_q_write", r"wire \ap_idle ;"],
         &["output reg out_q_write"],
     );
 }

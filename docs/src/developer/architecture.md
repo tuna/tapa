@@ -261,6 +261,9 @@ batches are visible immediately. Both ANSI and body declarations retain
 inline `output reg` storage when the module is emitted. Separate storage
 declarations take precedence. Replacing the upper-task body demotes both
 forms of registered output to nets for child and controller wiring.
+HLS cleanup recognizes escaped and ordinary spellings of the same signal.
+It clears old assignments to `ap_done`, `ap_idle` and `ap_ready` so the
+task controller can drive those nets.
 
 Scalar ranges that refer to a child's parameters or constant functions
 cannot be copied into the parent or its FSM. Both use the resolved pin

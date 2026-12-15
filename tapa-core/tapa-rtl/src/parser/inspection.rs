@@ -8,10 +8,11 @@ use tree_sitter::Node;
 use super::tree_sitter::{
     children_of, find_first_module, signal_kind_of, sv_parser, text_of, walk,
 };
-use crate::module::identifier;
+use crate::module::{identifier, is_handshake_output};
 
 pub fn is_hls_signal(name: &str) -> bool {
     use tapa_protocol::{HLS_CE_REG, HLS_FSM_CS, HLS_FSM_NS, HLS_RST_INV};
+    let name = identifier(name);
     matches!(name, HLS_CE_REG | HLS_RST_INV)
         || [HLS_FSM_CS, HLS_FSM_NS, "ap_ST_fsm"].iter().any(|prefix| {
             name.strip_prefix(prefix)
@@ -24,7 +25,6 @@ pub fn is_hls_signal(name: &str) -> bool {
 }
 
 fn hls_artifact(node: Node, src: &[u8]) -> bool {
-    use tapa_protocol::{HANDSHAKE_DONE, HANDSHAKE_IDLE, HANDSHAKE_READY};
     walk(node, |parent, child| match parent.kind() {
         "attribute_instance"
         | "generate_region"
@@ -36,13 +36,11 @@ fn hls_artifact(node: Node, src: &[u8]) -> bool {
     .any(|node| {
         let first = || node.named_child(0).map_or("", |n| text_of(n, src));
         match node.kind() {
-            "simple_identifier" => is_hls_signal(text_of(node, src)),
+            "simple_identifier" | "escaped_identifier" => is_hls_signal(text_of(node, src)),
             "initial_construct" => {
                 first().split([':', ' ', '\n', '\r', '\t']).next() == Some("begin")
             }
-            "net_assignment" => {
-                matches!(first(), HANDSHAKE_DONE | HANDSHAKE_IDLE | HANDSHAKE_READY)
-            }
+            "net_assignment" => is_handshake_output(first()),
             "module_instantiation" | "interface_instantiation" | "name_of_instance" => {
                 first().ends_with("_regslice_both")
             }

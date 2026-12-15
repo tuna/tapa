@@ -343,7 +343,7 @@ impl MutableModule {
             .retain(|s| !crate::parser::is_hls_signal(&s.name));
         self.inner
             .parameters
-            .retain(|p| !p.name.starts_with("ap_ST_fsm_"));
+            .retain(|p| !identifier(&p.name).starts_with("ap_ST_fsm_"));
         if let Some(cleaned) = crate::parser::clean_hls_body(&self.body_text) {
             self.body_text = cleaned;
         }
@@ -860,7 +860,9 @@ endmodule
 
     #[test]
     fn cleanup_respects_module_items_and_independent_assignments() {
-        let source = r#"module DUT(output ap_idle, output data, output ready);
+        let source = r#"module DUT(output ap_idle, output ap_done, output data, output ready);
+parameter \ap_ST_fsm_state1 = 1'b0;
+wire \ap_rst_n_inv ;
 wire data_blk_count, ap_CS_fsmuser, gmem_blk_n_AR, ap_CS_fsm_pp0_stage0;
 initial begin
     if (1) begin $display("end"); end
@@ -868,12 +870,14 @@ end
 hls_regslice_both instance_name (
     .clk(1'b0)
 );
-assign ap_idle = 1, data = data_blk_count; assign ready = ap_CS_fsmuser;
+assign \ap_rst_n_inv = 1;
+assign ap_idle = 1, data = data_blk_count, \ap_done = 0; assign ready = ap_CS_fsmuser;
 user u(.ap_rst_n_inv(data));
 initial begin_call(); // ap_rst_n_inv
 endmodule"#;
         let mut mm = mutable(source);
         mm.cleanup_hls_artifacts();
+        assert!(mm.inner.parameters.is_empty());
         assert_eq!(
             mm.inner
                 .signals

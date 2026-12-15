@@ -1,9 +1,8 @@
 //! HLS-artifact cleanup: the first mutation stage each upper task runs.
 
-use tapa_protocol::{
-    HANDSHAKE_DONE, HANDSHAKE_IDLE, HANDSHAKE_READY, HANDSHAKE_RST, HANDSHAKE_RST_N,
-};
+use tapa_protocol::{HANDSHAKE_RST, HANDSHAKE_RST_N};
 use tapa_rtl::builder::Expr;
+use tapa_rtl::module::is_handshake_output;
 use tapa_rtl::signal::SignalKind;
 
 /// Normalize the upper task's retained declarations, handshake and reset.
@@ -14,12 +13,7 @@ pub(super) fn cleanup_hls_artifacts(
     mm.cleanup_hls_artifacts();
     mm.demote_output_port_regs_to_wires();
     for signal in &mut mm.inner.signals {
-        if signal.kind == SignalKind::Reg
-            && matches!(
-                signal.name.as_str(),
-                HANDSHAKE_DONE | HANDSHAKE_IDLE | HANDSHAKE_READY
-            )
-        {
+        if is_handshake_output(&signal.name) {
             signal.kind = SignalKind::Wire;
         }
     }
