@@ -145,6 +145,14 @@ void Instance::SetStreamArg(int index,
   bound = std::move(queue);
 }
 
+std::shared_ptr<type_erased_queue> Instance::StreamArg(
+    const HostStream& port) const {
+  const auto it = impl_->queues.find(port.index);
+  CHECK(it != impl_->queues.end()) << "no host stream for argument "
+                                   << port.index << " ('" << port.name << "')";
+  return it->second;
+}
+
 void Instance::WriteToDevice() {
   CheckFfi(frt_instance_write_to_device(impl_->handle), "write_to_device");
 }

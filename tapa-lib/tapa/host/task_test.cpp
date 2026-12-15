@@ -124,7 +124,7 @@ TEST(HybridBindings, IndependentFabricsRunWithoutBoundaryStreams) {
       mem.read_addr.write(0);
       ran += mem.read_data.read();
     };
-    ASSERT_TRUE(internal::hybrid_run(instance, 0, {}, [&] {
+    ASSERT_TRUE(internal::hybrid_run(instance, 0, [&] {
       task().invoke([&] { ++ran; }).invoke(pl, memory);
     }));
     EXPECT_EQ(ran.load(), mode == "aiesim" ? 3 : 2);

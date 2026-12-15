@@ -69,6 +69,8 @@ class Instance {
                     BufferAccess access);
   // Keep the bound queue alive and publish completion to its host peer.
   void SetStreamArg(int index, std::shared_ptr<type_erased_queue> queue);
+  // The queue bound to a top argument before replay substitutes a copy.
+  std::shared_ptr<type_erased_queue> StreamArg(const HostStream& port) const;
   // The stream arguments the host binds, in argument order; none on
   // hardware.
   const std::vector<HostStream>& HostStreams() const;

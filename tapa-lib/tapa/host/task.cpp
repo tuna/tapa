@@ -24,7 +24,6 @@
 #include <string>
 #include <string_view>
 #include <thread>
-#include <tuple>
 #include <unordered_map>
 #include <utility>
 
@@ -445,7 +444,6 @@ std::vector<recorded_invoke> record_invokes(
 }
 
 bool hybrid_run(frt::Instance& instance, int bound_args,
-                const std::map<int, stream_use>& top_streams,
                 const std::function<void()>& top_body) {
   const auto& ports = instance.HostStreams();
   const auto aie = instance.SimulatesAie();
@@ -467,52 +465,53 @@ bool hybrid_run(frt::Instance& instance, int bound_args,
   }
   auto invokes = record_invokes(top_body, tasks, aie);
   // Both ends run during replay. Copy each crossing at its writer.
-  std::unordered_map<std::string_view, std::pair<size_t, const stream_use*>>
-      bindings;
-  for (size_t i = 0; i < invokes.size(); ++i) {
-    for (const auto& use : invokes[i].uses) {
+  struct binding {
+    recorded_invoke& owner;
+    const stream_use& use;
+  };
+  std::unordered_map<std::string_view, binding> bindings;
+  for (auto& invoke : invokes) {
+    for (const auto& use : invoke.uses) {
       if (use.name().empty() || (replaying && use.task_reads)) continue;
-      CHECK(bindings.emplace(use.name(), std::make_pair(i, &use)).second)
+      CHECK(bindings.emplace(use.name(), binding{invoke, use}).second)
           << "multiple software bindings for kernel stream '" << use.name()
           << "'";
     }
   }
   std::vector<std::function<void()>> forwards;
-  std::vector<type_erased_queue::Queue> copies;
+  std::vector<type_erased_queue::Queue> copies, originals;
+  auto record = [&](const frt::HostStream& port,
+                    const type_erased_queue::Queue& queue, bool reads) {
+    copies.push_back(queue->copy(reads));
+    instance.SetStreamArg(port.index, copies.back());
+  };
   for (const auto& port : ports) {
     if (port.ring && port.ring->count) continue;
-    const auto& name = port.name;
-    const bool top = port.index < bound_args;
-    if (top && !replaying) continue;
-    const stream_use* bound;
-    size_t producer = 0;
-    if (top) {
-      const auto it = top_streams.find(port.index);
-      CHECK(it != top_streams.end()) << "no host stream for argument "
-                                     << port.index << " ('" << name << "')";
-      bound = &it->second;
-    } else {
-      const auto it = bindings.find(name);
-      CHECK(it != bindings.end())
-          << "no software binding for kernel stream '" << name
-          << "'; rebuild the kernel from this source";
-      std::tie(producer, bound) = it->second;
-      bindings.erase(it);
-    }
-    if (replaying) {
-      // A top input may hold more than the design takes from the host.
-      copies.push_back(bound->queue->copy(/*reads=*/top && port.kernel_reads));
-      instance.SetStreamArg(port.index, copies.back());
+    if (port.index < bound_args) {
+      if (replaying) {
+        // Keep the original alive while replay binds its copy. A top
+        // input may hold more than the design takes from the host.
+        originals.push_back(instance.StreamArg(port));
+        record(port, originals.back(), port.kernel_reads);
+      }
       continue;
     }
-    CHECK_NE(bound->task_reads, port.kernel_reads)
+    const auto& name = port.name;
+    const auto entry = bindings.extract(name);
+    CHECK(entry) << "no software binding for kernel stream '" << name
+                 << "'; rebuild the kernel from this source";
+    const auto& [owner, use] = entry.mapped();
+    const auto& queue = use.queue;
+    if (replaying) {
+      record(port, queue, /*reads=*/false);
+      continue;
+    }
+    CHECK_NE(use.task_reads, port.kernel_reads)
         << "software and kernel disagree on the direction of stream '" << name
         << "'; rebuild the kernel from this source";
     if (port.kernel_reads && !port.ring) {
-      instance.SetStreamArg(port.index, bound->queue);
-      if (aie_device)
-        invokes[producer].on_return.push_back(
-            [queue = bound->queue] { queue->close(); });
+      instance.SetStreamArg(port.index, queue);
+      if (aie_device) owner.on_return.push_back([queue] { queue->close(); });
       continue;
     }
     output_ring ring{};
@@ -525,12 +524,10 @@ bool hybrid_run(frt::Instance& instance, int bound_args,
       ring.counts = std::make_shared<frt_queue<uint32_t>>(
           2, count->second->name + ".count");
       instance.SetStreamArg(count->second->index, ring.counts);
-      invokes[producer].on_return.push_back(
-          [queue = bound->queue] { queue->mark_peer_done(); });
+      owner.on_return.push_back([queue] { queue->mark_peer_done(); });
     }
     instance.SetStreamArg(
-        port.index,
-        bound->queue->forward(forwards.emplace_back(), std::move(ring)));
+        port.index, queue->forward(forwards.emplace_back(), std::move(ring)));
   }
 
   CHECK(bindings.empty()) << "missing kernel stream '"

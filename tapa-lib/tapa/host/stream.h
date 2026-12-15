@@ -12,7 +12,6 @@
 #include <fstream>
 #include <functional>
 #include <iomanip>
-#include <map>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -342,8 +341,6 @@ class basic_stream {
 
  private:
   friend struct internal::stream_access;
-  template <typename View, typename Arg>
-  friend struct stream_accessor;
 
   std::shared_ptr<base_queue<T>> queue;
 };
@@ -951,8 +948,15 @@ template <typename T, bool Reads>
 struct stream_direction : std::true_type {
   using element_type = T;
   static constexpr bool reads = Reads;
-  static stream_use use(const basic_stream<T>& stream) {
-    return stream_access::use(stream, Reads);
+
+  template <typename View, typename Fn>
+  static void visit(const View& view, Fn fn) {
+    if constexpr (is_stream_array<View>) {
+      for (uint64_t i = 0; i < View::length; ++i)
+        fn(stream_access::use<T>(view[i], Reads));
+    } else {
+      fn(stream_access::use<T>(view, Reads));
+    }
   }
 };
 
@@ -964,15 +968,6 @@ template <typename T, uint64_t N, bool Writes>
 struct stream_port<frame_port<T, N, Writes>> : stream_direction<T, !Writes> {};
 template <typename T, uint64_t S, bool Reads>
 struct stream_port<stream_array<T, S, Reads>> : stream_direction<T, Reads> {};
-
-template <typename View, typename Fn>
-void visit_streams(const View& view, Fn visit) {
-  if constexpr (is_stream_array<View>) {
-    for (uint64_t i = 0; i < View::length; ++i) visit(view[i]);
-  } else {
-    visit(view);
-  }
-}
 
 // Select the formal port exactly once. The device and simulator both
 // consume that selection in declaration order, including an array slice.
@@ -1005,13 +1000,10 @@ struct stream_accessor {
 
   // Any simulation depth: HLS streams reach frt_path, which rejects them.
   template <typename Instance>
-  static void access(Instance& instance, int& idx, Arg&& arg,
-                     std::map<int, stream_use>* streams = nullptr) {
-    visit_streams(access(std::forward<Arg>(arg)),
-                  [&](const basic_stream<T>& lane) {
-                    if (streams) streams->emplace(idx, Port::use(lane));
-                    instance.SetStreamArg(idx++, lane.queue);
-                  });
+  static void access(Instance& instance, int& idx, Arg&& arg) {
+    Port::visit(access(std::forward<Arg>(arg)), [&](stream_use use) {
+      instance.SetStreamArg(idx++, std::move(use.queue));
+    });
   }
 };
 

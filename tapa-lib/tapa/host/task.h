@@ -87,6 +87,9 @@ template <typename Param, typename Arg>
 struct accessor {
   static Param access(Arg&& arg) { return forward_scalar<Param>(arg); }
   static void access(frt::Instance& instance, int& idx, Arg&& arg) {
+    static_assert(!stream_port<std::decay_t<Param>>::value,
+                  "a kernel's stream parameter must be a non-const port "
+                  "reference");
     static_assert(!is_memory_handle<std::decay_t<Param>> &&
                       !is_async_mmap<std::decay_t<Param>>,
                   "a kernel's memory parameter takes a tapa::read_only_mmap, "
@@ -230,9 +233,8 @@ void record_argument(recorded_invoke& invoke, size_t param_count, size_t param,
           return true;
         };
   } else if constexpr (stream_port<T>::value) {
-    visit_streams(value, [&](const auto& lane) {
-      invoke.uses.push_back(stream_port<T>::use(lane));
-    });
+    stream_port<T>::visit(
+        value, [&](stream_use use) { invoke.uses.push_back(std::move(use)); });
   }
 }
 
@@ -249,7 +251,6 @@ std::vector<recorded_invoke> record_invokes(
 // simulator its own streams (GMIOs), bound by argument index. Returns
 // false when the kernel needs no software calls or stream replay.
 bool hybrid_run(frt::Instance& instance, int bound_args,
-                const std::map<int, stream_use>& top_streams,
                 const std::function<void()>& top_body);
 
 // Check the formal type once, independently of the actual argument,
@@ -368,27 +369,16 @@ struct invoker {
   // index and the total at the end. A stream array consumes one per lane.
   template <size_t... Is, typename... CapturedArgs>
   static std::array<int, sizeof...(Is) + 1> set_fpga_args(
-      frt::Instance& instance, std::map<int, stream_use>* streams,
-      std::index_sequence<Is...>, CapturedArgs&&... args) {
+      frt::Instance& instance, std::index_sequence<Is...>,
+      CapturedArgs&&... args) {
     int idx = 0;
     return {0,
-            set_fpga_arg<std::tuple_element_t<Is, Params>>(
-                instance, idx, streams, std::forward<CapturedArgs>(args))...};
+            (accessor<std::tuple_element_t<Is, Params>, CapturedArgs>::access(
+                 instance, idx, std::forward<CapturedArgs>(args)),
+             idx)...};
   }
 
  private:
-  template <typename Param, typename Arg>
-  static int set_fpga_arg(frt::Instance& instance, int& idx,
-                          std::map<int, stream_use>* streams, Arg&& arg) {
-    using Access = accessor<Param, Arg>;
-    if constexpr (stream_port<std::decay_t<Param>>::value) {
-      Access::access(instance, idx, std::forward<Arg>(arg), streams);
-    } else {
-      Access::access(instance, idx, std::forward<Arg>(arg));
-    }
-    return idx;
-  }
-
   template <size_t... Is, typename... Args>
   static int64_t invoke_frt(F&& f, const std::string& bitstream,
                             std::index_sequence<Is...> indices,
@@ -397,10 +387,8 @@ struct invoker {
 
     scoped_frt_sigint_handler sigint_handler(instance);
 
-    std::map<int, stream_use> streams;
-    const bool replay = instance.SimulatesAie() == frt::AieSimulation::kReplay;
     const auto offsets =
-        set_fpga_args(instance, replay ? &streams : nullptr, indices,
+        set_fpga_args(instance, indices,
                       top_value<std::tuple_element_t<Is, Params>, true>(
                           std::forward<Args>(args))...);
     // The PL kernel TAPA builds for an AI Engine top carries the top's
@@ -414,7 +402,7 @@ struct invoker {
       }
     }
     std::vector<std::shared_ptr<void>> substitutes;
-    if (!hybrid_run(instance, offsets.back(), streams, [&] {
+    if (!hybrid_run(instance, offsets.back(), [&] {
           f(on_plio<std::tuple_element_t<Is, Params>>(offsets[Is], plios,
                                                       substitutes, args)...);
         })) {
@@ -496,7 +484,7 @@ struct task {
     }
 
     auto instance = std::make_shared<internal::frt::Instance>(exe.path_);
-    internal::invoker<Func>::set_fpga_args(*instance, /*streams=*/nullptr,
+    internal::invoker<Func>::set_fpga_args(*instance,
                                            std::index_sequence_for<Args...>{},
                                            std::forward<Args>(args)...);
     internal::schedule_frt_instance(std::move(instance));
