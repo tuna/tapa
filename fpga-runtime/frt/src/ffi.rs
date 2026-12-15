@@ -1,13 +1,16 @@
 use crate::device::{range_fits, BufferAccess, Device, HostBuffer, HostRing};
 use crate::env_bool;
-use crate::instance::{open, ExecutionMode, Simulator};
+use crate::instance::{ExecutionMode, Simulator};
 use std::cell::RefCell;
 use std::ffi::{c_void, CStr, CString};
 use std::os::raw::{c_char, c_int};
 use std::path::Path;
 
-struct FrtInstanceHandle {
-    device: Box<dyn Device>,
+// The C handle is a thin pointer to the owning trait object pointer.
+type FrtInstanceHandle = Box<dyn Device>;
+
+fn into_handle(device: FrtInstanceHandle) -> *mut c_void {
+    Box::into_raw(Box::new(device)).cast()
 }
 
 // A device borrow may last only for the enclosing FRT call. Keep that
@@ -18,7 +21,7 @@ fn query<T>(handle: *const c_void, read: impl FnOnce(&dyn Device) -> T) -> Optio
     // and allows shared access throughout this call.
     let handle = unsafe { handle.cast::<FrtInstanceHandle>().as_ref() };
     let handle = report(handle.ok_or("handle is null"))?;
-    Some(read(&*handle.device))
+    Some(read(handle.as_ref()))
 }
 
 fn update<T>(
@@ -30,7 +33,7 @@ fn update<T>(
     // and allows exclusive access throughout this call.
     let handle = unsafe { handle.cast::<FrtInstanceHandle>().as_mut() };
     let handle = report(handle.ok_or("handle is null"))?;
-    report(method(&mut *handle.device))
+    report(method(handle.as_mut()))
 }
 
 fn report<T>(result: Result<T, impl std::fmt::Display>) -> Option<T> {
@@ -74,16 +77,20 @@ pub fn clear_last_error() {
     LAST_ERROR.with(|cell| *cell.borrow_mut() = None);
 }
 
-fn read_string(ptr: *const c_char, field: &str) -> Result<Option<String>, String> {
+// Only the backend needs to copy a string it retains beyond this call.
+fn with_string<T>(
+    ptr: *const c_char,
+    field: &str,
+    use_string: impl FnOnce(Option<&str>) -> Option<T>,
+) -> Option<T> {
     if ptr.is_null() {
-        return Ok(None);
+        return use_string(None);
     }
     // SAFETY: ptr is non-null (checked above) and the caller guarantees it
-    // points to a valid NUL-terminated C string.
-    let c = unsafe { CStr::from_ptr(ptr) };
-    c.to_str()
-        .map(|value| Some(value.to_owned()))
-        .map_err(|e| format!("invalid UTF-8 in {field}: {e}"))
+    // points to a valid NUL-terminated C string throughout this call.
+    let text = unsafe { CStr::from_ptr(ptr) }.to_str();
+    let text = report(text.map_err(|e| format!("invalid UTF-8 in {field}: {e}")))?;
+    use_string(Some(text))
 }
 
 fn parse_simulator(sim: Option<&str>) -> Result<Simulator, String> {
@@ -97,20 +104,6 @@ fn parse_simulator(sim: Option<&str>) -> Result<Simulator, String> {
             "unknown simulator `{other}`; expected `xsim` or `verilator`"
         )),
     }
-}
-
-fn open_instance(path: &str, sim: Option<&str>) -> Result<Box<dyn Device>, String> {
-    let path = Path::new(path);
-    // Hardware ignores the simulator name, so only a cosim package may
-    // reject an unknown one; a stray -cosim_simulator flag must not break
-    // a bitstream run.
-    let simulator = match ExecutionMode::of(path).map_err(|e| e.to_string())? {
-        ExecutionMode::Hardware | ExecutionMode::Vrt | ExecutionMode::AieSim => {
-            Simulator::Xsim { legacy: false }
-        }
-        ExecutionMode::Cosim => parse_simulator(sim)?,
-    };
-    open(path, &simulator).map_err(|e| e.to_string())
 }
 
 /// Return the error message recorded by the most recent failed `frt_*`
@@ -132,16 +125,20 @@ pub extern "C" fn frt_last_error_message() -> *const c_char {
 #[no_mangle]
 pub extern "C" fn frt_instance_open(path: *const c_char, simulator: *const c_char) -> *mut c_void {
     clear_last_error();
-    let open = || {
-        let path = read_string(path, "path")?.ok_or("path is null")?;
-        let sim = read_string(simulator, "simulator")?;
-        open_instance(&path, sim.as_deref())
-    };
-    let Some(device) = report(open()) else {
-        return std::ptr::null_mut();
-    };
-    let handle = FrtInstanceHandle { device };
-    Box::into_raw(Box::new(handle)).cast::<c_void>()
+    with_string(path, "path", |path| {
+        let path = Path::new(report(path.ok_or("path is null"))?);
+        with_string(simulator, "simulator", |sim| {
+            let mode = report(ExecutionMode::of(path))?;
+            // Only cosim interprets the simulator flag.
+            let simulator = if mode == ExecutionMode::Cosim {
+                report(parse_simulator(sim))?
+            } else {
+                Simulator::Xsim { legacy: false }
+            };
+            report(mode.open(path, &simulator))
+        })
+    })
+    .map_or(std::ptr::null_mut(), into_handle)
 }
 
 #[no_mangle]
@@ -153,9 +150,9 @@ pub extern "C" fn frt_instance_close(handle: *mut c_void) {
     // SAFETY: handle was created by frt_instance_open via Box::into_raw, and
     // this is the only place that reclaims ownership.  After this call the
     // handle must not be used again.
-    let mut h = unsafe { Box::from_raw(handle.cast::<FrtInstanceHandle>()) };
-    if !matches!(h.device.is_finished(), Ok(true)) {
-        let _ = h.device.kill();
+    let mut device = unsafe { Box::from_raw(handle.cast::<FrtInstanceHandle>()) };
+    if !matches!(device.is_finished(), Ok(true)) {
+        let _ = device.kill();
     }
 }
 
@@ -215,12 +212,12 @@ pub extern "C" fn frt_instance_set_stream_arg(
     index: u32,
     shm_path: *const c_char,
 ) -> c_int {
-    let Some(path) = report(read_string(shm_path, "shm_path")) else {
-        return -1;
-    };
-    instance_method_call(handle, |device| {
-        device.set_stream_arg(index, path.as_deref().unwrap_or_default())
+    with_string(shm_path, "shm_path", |path| {
+        update(handle, |device| {
+            device.set_stream_arg(index, path.unwrap_or_default())
+        })
     })
+    .map_or(-1, |()| 0)
 }
 
 /// A UTF-8 name borrowed for the duration of one binding callback.
@@ -457,10 +454,7 @@ mod tests {
 
     #[test]
     fn impossible_host_ranges_never_reach_the_device() {
-        let handle = Box::into_raw(Box::new(FrtInstanceHandle {
-            device: Box::new(ComputeDevice),
-        }))
-        .cast::<c_void>();
+        let handle = into_handle(Box::new(ComputeDevice));
         for (ptr, bytes) in [
             (std::ptr::null(), 1),
             (std::ptr::from_ref(&0_u8), usize::MAX),
@@ -500,10 +494,7 @@ mod tests {
         frt_instance_close(std::ptr::null_mut());
         assert!(frt_last_error_message().is_null());
 
-        let handle = Box::into_raw(Box::new(FrtInstanceHandle {
-            device: Box::new(ComputeDevice),
-        }))
-        .cast::<c_void>();
+        let handle = into_handle(Box::new(ComputeDevice));
         set_last_error("stale");
         assert_eq!(frt_instance_compute_ns(handle), 17);
         assert!(frt_last_error_message().is_null());

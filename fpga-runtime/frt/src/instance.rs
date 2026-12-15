@@ -38,18 +38,22 @@ impl ExecutionMode {
             }),
         }
     }
+
+    pub fn open(self, path: &Path, sim: &Simulator) -> Result<Box<dyn Device>> {
+        match self {
+            Self::Vrt => crate::vrt::open(path),
+            Self::Hardware => crate::xrt::open(path),
+            Self::Cosim => Ok(Box::new(CosimDevice::open(path, sim)?)),
+            Self::AieSim => Ok(Box::new(AieSimDevice::open(path)?)),
+        }
+    }
 }
 
 /// Open `path`, letting its kind decide the backend. `sim` is consulted
 /// only for a cosim package; hardware ignores it.
 pub fn open(path: impl AsRef<Path>, sim: &Simulator) -> Result<Box<dyn Device>> {
     let path = path.as_ref();
-    match ExecutionMode::of(path)? {
-        ExecutionMode::Vrt => crate::vrt::open(path),
-        ExecutionMode::Hardware => crate::xrt::open(path),
-        ExecutionMode::Cosim => Ok(Box::new(CosimDevice::open(path, sim)?)),
-        ExecutionMode::AieSim => Ok(Box::new(AieSimDevice::open(path)?)),
-    }
+    ExecutionMode::of(path)?.open(path, sim)
 }
 
 #[cfg(test)]
