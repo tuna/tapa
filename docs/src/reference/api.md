@@ -538,6 +538,11 @@ different results for mixed signed and unsigned operands.
 - In software simulation, `lrotate(n)` and `rrotate(n)` rotate the `W` bits
   modulo `W`. A negative count reverses direction. Use counts in
   `[0, W)` for the vendor types.
+- Use `x(hi, lo)` or `x.range(hi, lo)` for a slice in both software
+  simulation and HLS. To read exactly `Hi - Lo + 1` bits as an unsigned
+  value, write `tapa::u<Hi - Lo + 1>(x(Hi, Lo))`. Software simulation and
+  `tapa analyze` also accept `x.range<Hi, Lo>()`. Vitis HLS 2025.2 lacks
+  that member template.
 - With a TAPA integer, a selected bit acts as `tapa::u<1>`. A slice
   reference supplies unsigned bits at the parent width. For arithmetic
   with a TAPA integer, the parent's signedness determines the result type
@@ -566,7 +571,12 @@ both inputs come from narrower signed values. For example, when both
 their declared bits. In this case `(a - b) < 0` gives the intended ordering
 in both models because the subtraction produces a signed 33-bit result.
 
-The full surface covers construction from builtins/floats, arithmetic and bitwise operators with builtin mixing, slicing (`x(hi, lo)`, `x.range<Hi, Lo>()`), bit select (`x[i]`, `x.set_bit(i, v)`), concatenation (`tapa::concat(a, b)` and the `(a, b)` form), reductions (`and_reduce`, `or_reduce`, `xor_reduce`, and their complements), conversions (`to_int64`, `to_uint64`, `to_double`, implicit `RetType`), and `reverse()`.
+Both types support construction from builtin integers and floating-point
+values, arithmetic and bitwise operations with builtins, bit selection
+(`x[i]`, `x.set_bit(i, v)`), concatenation (`tapa::concat(a, b)` and
+`(a, b)`), reductions (`and_reduce`, `or_reduce`, `xor_reduce` and their
+complements), conversions (`to_int64`, `to_uint64`, `to_double`, implicit
+`RetType`) and `reverse()`.
 
 ### `tapa::fixed<W, I, Q, O, N>` / `tapa::ufixed<W, I, Q, O, N>`
 
