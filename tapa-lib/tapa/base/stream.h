@@ -8,6 +8,7 @@
 #include <cstddef>
 #include <cstdint>
 
+#include <algorithm>
 #include <limits>
 #include <type_traits>
 
@@ -61,6 +62,42 @@ struct StreamWidth<
         F<W, I, Q, O, N>::width == W && F<W, I, Q, O, N>::iwidth == I &&
         F<W, I, Q, O, N>::qmode == Q && F<W, I, Q, O, N>::omode == O>>
     : std::integral_constant<int, W> {};
+
+// Numeric streams omit the padding of each lane. An ordinary record
+// transfers its full object representation, even if it declares a width.
+template <typename T>
+struct StreamLayout {
+  using Lane = typename StreamLanes<T>::Lane;
+  static constexpr size_t kCount = StreamLanes<T>::count;
+  static constexpr size_t kBits = StreamWidth<std::remove_cv_t<Lane>>::value;
+  static constexpr size_t kStride = sizeof(Lane) * 8;
+  static constexpr bool kPacked =
+      !std::is_same_v<T, Lane> && kCount && kBits && kBits < kStride;
+  static constexpr size_t kPayload =
+      kBits && kCount ? kBits * kCount : sizeof(T) * 8;
+
+  template <bool Pack>
+  static TAPA_FUNC void transfer(void* dst, const void* src) {
+    static_assert(sizeof(T) == kCount * sizeof(Lane));
+    auto* out = static_cast<unsigned char*>(dst);
+    const auto* in = static_cast<const unsigned char*>(src);
+    for (size_t i = 0; i < kCount; ++i) {
+      size_t from = i * (Pack ? kStride : kBits);
+      size_t to = i * (Pack ? kBits : kStride);
+      // Stop at either byte boundary. Each new byte starts with zero
+      // padding, even when a lane occupies less than one byte.
+      for (size_t left = kBits; left;) {
+        const size_t n = std::min(left, 8 - std::max(from % 8, to % 8));
+        const unsigned bits = (in[from / 8] >> (from % 8)) & ((1u << n) - 1);
+        if (to % 8 == 0) out[to / 8] = 0;
+        out[to / 8] |= bits << (to % 8);
+        from += n;
+        to += n;
+        left -= n;
+      }
+    }
+  }
+};
 #endif
 
 // The device consumes a packed FIFO word. Host queues keep T aligned

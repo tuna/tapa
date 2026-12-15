@@ -1,6 +1,5 @@
 #pragma once
 
-#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstring>
@@ -89,16 +88,11 @@ struct StreamCodec {
 // nested vector boundaries. Scalar registers and mmap objects keep their
 // own layouts. A raw record remains opaque even if it has a width member.
 template <typename T>
-struct StreamCodec<elem_t<T>> {
+struct StreamCodec<elem_t<T>> : StreamLayout<T> {
   using Payload = StreamCodec<T>;
-  using Lane = typename StreamLanes<T>::Lane;
-  static constexpr size_t kCount = StreamLanes<T>::count;
-  static constexpr size_t kBits = StreamWidth<Lane>::value;
-  static constexpr size_t kStride = sizeof(Lane) * 8;
-  static constexpr bool kPacked =
-      !std::is_same_v<T, Lane> && kCount && kBits && kBits < kStride;
+  using Layout = StreamLayout<T>;
   static constexpr size_t kBytes =
-      (kPacked ? (kBits * kCount + 7) / 8 : Payload::kBytes) + 1;
+      (Layout::kPacked ? (Layout::kPayload + 7) / 8 : Payload::kBytes) + 1;
 
   static std::array<char, kBytes> Encode(const elem_t<T>& val) {
     std::array<char, kBytes> bytes;
@@ -120,27 +114,10 @@ struct StreamCodec<elem_t<T>> {
  private:
   template <bool Pack>
   static void Copy(void* dst, const void* src) {
-    if constexpr (!kPacked) {
+    if constexpr (!Layout::kPacked) {
       Payload::Copy(dst, src);
     } else {
-      static_assert(sizeof(T) == kCount * sizeof(Lane));
-      auto* out = static_cast<unsigned char*>(dst);
-      const auto* in = static_cast<const unsigned char*>(src);
-      for (size_t i = 0; i < kCount; ++i) {
-        size_t from = i * (Pack ? kStride : kBits);
-        size_t to = i * (Pack ? kBits : kStride);
-        // Stop at either byte boundary. Each new byte starts with zero
-        // padding, even when a lane occupies less than one byte.
-        for (size_t left = kBits; left;) {
-          const size_t n = std::min(left, 8 - std::max(from % 8, to % 8));
-          const unsigned bits = (in[from / 8] >> (from % 8)) & ((1u << n) - 1);
-          if (to % 8 == 0) out[to / 8] = 0;
-          out[to / 8] |= bits << (to % 8);
-          from += n;
-          to += n;
-          left -= n;
-        }
-      }
+      Layout::template transfer<Pack>(dst, src);
     }
   }
 };

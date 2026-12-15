@@ -15,8 +15,8 @@
 #include "tapa/base/stream.h"
 
 // TAPA stream ports on the AI Engine. Every ADF port TAPA generates carries
-// 32-bit words (`input_stream<int32>`); an element is read and written as its
-// own type through a pointer cast, the way aie_api's helpers do internally.
+// 32-bit words. Ordinary streams and frames pack numeric lanes. Memory data
+// channels transfer complete elements at their C++ storage stride.
 // Only the blocking operations exist: AI Engine streams have no EoT and no
 // visible occupancy, so `close`, `eot`, `peek`, `try_peek`, `empty` and
 // `full` fail to compile here (tapacc rejects them first, with a portable
@@ -27,17 +27,29 @@ namespace tapa {
 namespace internal {
 namespace aie {
 
-// Match the graph and host codec. Only numeric lanes have a declared
-// width. A record's width member can describe unrelated metadata.
 template <typename T>
-inline constexpr int kWords = [] {
-  using Lanes = StreamLanes<std::remove_cv_t<T>>;
-  using Lane = std::remove_cv_t<typename Lanes::Lane>;
-  constexpr auto width = StreamWidth<Lane>::value;
-  constexpr auto bits =
-      width && Lanes::count ? width * Lanes::count : sizeof(T) * 8;
-  return (bits + 31) / 32;
+using element_layout = StreamLayout<std::remove_cv_t<T>>;
+
+template <typename T>
+inline constexpr int kWords = (element_layout<T>::kPayload + 31) / 32;
+
+template <typename T>
+inline constexpr int kStorageWords = sizeof(T) / sizeof(int32);
+
+// An async_mmap exposes the same stream references as an ordinary port,
+// including through helpers and copies. Only a type with two wire sizes
+// needs to remember which one this handle carries. A record need not be
+// complete until a transfer.
+template <typename T>
+inline constexpr bool kDistinctLayouts = [] {
+  if constexpr (element_layout<T>::kBits != 0)
+    return kWords<T> != kStorageWords<T>;
+  return false;
 }();
+
+template <typename T>
+using memory_layout =
+    std::conditional_t<kDistinctLayouts<T>, bool, std::false_type>;
 
 // Word-wise fallback for any trivially copyable whole-word element. Native
 // vector specializations below retain their single-instruction fast path.
@@ -52,29 +64,45 @@ struct elem_io {
                 "a whole number of 32-bit words");
   using words_t = std::array<int32, Words>;
 
+  template <typename To, typename From>
+  static TAPA_AIE_INLINE To convert(const From& source) {
+    if constexpr (sizeof(To) == sizeof(From)) {
+      return __builtin_bit_cast(To, source);
+    } else {
+      // Build the representation separately, including for const lanes.
+      std::array<int32, sizeof(To) / sizeof(int32)> result{};
+      element_layout<T>::template transfer<std::is_same_v<To, words_t>>(
+          result.data(), &source);
+      return __builtin_bit_cast(To, result);
+    }
+  }
+
   static TAPA_AIE_INLINE T read(input_stream<int32>* s) {
     words_t words;
     for (auto& word : words) word = readincr(s);
-    return __builtin_bit_cast(T, words);
+    return convert<T>(words);
   }
   // An element's last word carries TLAST: the AI Engine interface to the PL
   // holds a lone 32-bit word until a second one arrives otherwise. AI Engine
   // streams carry no end-of-transmission token, so every reader ignores it.
   static TAPA_AIE_INLINE void write(output_stream<int32>* s, const T& value) {
-    auto words = __builtin_bit_cast(words_t, value);
+    auto words = convert<words_t>(value);
     for (int i = 0; i + 1 < Words; ++i) writeincr(s, words[i]);
     writeincr(s, words[Words - 1], true);
   }
   static TAPA_AIE_INLINE T load(const int32* p) {
     words_t words;
     for (auto& word : words) word = *p++;
-    return __builtin_bit_cast(T, words);
+    return convert<T>(words);
   }
   static TAPA_AIE_INLINE void store(int32* p, const T& value) {
-    auto words = __builtin_bit_cast(words_t, value);
+    auto words = convert<words_t>(value);
     for (const auto word : words) *p++ = word;
   }
 };
+
+template <typename T>
+using memory_io = elem_io<T, kStorageWords<T>>;
 
 // The vector representation already selects native shapes. Use its lane
 // type for the ADF port so unsigned vectors retain their bit pattern.
@@ -149,9 +177,9 @@ struct frame_cursor {
     using value_type = std::remove_all_extents_t<U>;
     using E = std::remove_const_t<value_type>;
     constexpr int kFrameWords = N * kWords<T>;
-    // Bulk values occupy their full storage even when the same type
-    // would carry fewer bits as a stream element.
-    if constexpr (sizeof(E) % sizeof(int32) != 0 ||
+    // Bulk values occupy their full storage. Unpack compressed elements
+    // through the ordinary cursor before grouping them into values.
+    if constexpr (kDistinctLayouts<T> || sizeof(E) % sizeof(int32) != 0 ||
                   kFrameWords * sizeof(int32) % sizeof(E) != 0) {
       return false;
     } else {
@@ -214,7 +242,10 @@ template <typename T>
 class istream {
  public:
   TAPA_AIE_INLINE explicit istream(input_stream<int32>* port) : port_(port) {}
-  TAPA_AIE_INLINE T read() { return internal::aie::elem_io<T>::read(port_); }
+  TAPA_AIE_INLINE T read() {
+    if (memory_) return internal::aie::memory_io<T>::read(port_);
+    return internal::aie::elem_io<T>::read(port_);
+  }
   TAPA_AIE_INLINE bool try_read(T& value) {
     value = read();
     return true;
@@ -229,7 +260,10 @@ class istream {
   }
 
  private:
+  template <typename U>
+  friend struct async_mmap;
   input_stream<int32>* port_;
+  [[no_unique_address]] internal::aie::memory_layout<T> memory_{};
 };
 
 template <typename T>
@@ -237,7 +271,10 @@ class ostream {
  public:
   TAPA_AIE_INLINE explicit ostream(output_stream<int32>* port) : port_(port) {}
   TAPA_AIE_INLINE void write(const T& value) {
-    internal::aie::elem_io<T>::write(port_, value);
+    if (memory_)
+      internal::aie::memory_io<T>::write(port_, value);
+    else
+      internal::aie::elem_io<T>::write(port_, value);
     internal::aie::after_write();
   }
   TAPA_AIE_INLINE bool try_write(const T& value) {
@@ -254,7 +291,10 @@ class ostream {
   }
 
  private:
+  template <typename U>
+  friend struct async_mmap;
   output_stream<int32>* port_;
+  [[no_unique_address]] internal::aie::memory_layout<T> memory_{};
 };
 
 namespace internal::aie {

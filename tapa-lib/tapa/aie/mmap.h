@@ -92,7 +92,10 @@ struct async_mmap {
         read_data(ports.read_data),
         write_addr(ports.write_addr),
         write_data(ports.write_data),
-        write_resp(ports.write_resp) {}
+        write_resp(ports.write_resp) {
+    if constexpr (internal::aie::kDistinctLayouts<T>)
+      read_data.memory_ = write_data.memory_ = true;
+  }
 
   internal::aie::request_ostream read_addr;
   istream<T> read_data;
