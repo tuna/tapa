@@ -417,20 +417,18 @@ generate
         // in-flight transaction count
         wire trans_start;
         wire trans_complete;
-        reg [$clog2(M_ISSUE[n*32 +: 32]+1)-1:0] trans_count_reg = 0;
-
-        wire trans_limit = trans_count_reg >= M_ISSUE[n*32 +: 32] && !trans_complete;
+        localparam Limit = M_ISSUE[n*32 +: 32];
+        localparam Width = Limit > 0 ? $clog2({1'b0, Limit} + 1'b1) : 1;
+        reg [Width-1:0] outstanding = 0;
+        wire trans_limit = outstanding >= Limit[Width-1:0] && !trans_complete;
 
         always @(posedge clk) begin
-            if (rst) begin
-                trans_count_reg <= 0;
-            end else begin
-                if (trans_start && !trans_complete) begin
-                    trans_count_reg <= trans_count_reg + 1;
-                end else if (!trans_start && trans_complete) begin
-                    trans_count_reg <= trans_count_reg - 1;
-                end
-            end
+            if (rst)
+                outstanding <= 0;
+            else if (trans_start && !trans_complete)
+                outstanding <= outstanding + 1'b1;
+            else if (!trans_start && trans_complete)
+                outstanding <= outstanding - 1'b1;
         end
 
         // address arbitration

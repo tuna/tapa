@@ -421,6 +421,52 @@ fn tasks_sharing_a_memory_through_the_crossbar_read_what_they_wrote() {
 }
 
 #[test]
+fn maximum_limits_keep_same_id_reads_in_order() {
+    run_cosim(
+        "axi_crossbar",
+        &[
+            ("S_COUNT", 1),
+            ("M_COUNT", 1),
+            ("S_ACCEPT", u32::MAX),
+            ("M_ISSUE", u32::MAX),
+        ],
+        &[],
+        r#"
+#include "Vaxi_crossbar.h"
+#include <cstdio>
+int main() {
+  Vaxi_crossbar d;
+  auto tick = [&] { d.clk = 1; d.eval(); d.clk = 0; d.eval(); };
+  d.clk = 0; d.rst = 1; d.eval(); tick(); tick(); d.rst = 0;
+  d.m_axi_arready = d.m_axi_rlast = d.s_axi_rready = 1;
+  d.s_axi_arlen = d.s_axi_arid = d.m_axi_rid = d.m_axi_rresp = 0;
+  d.s_axi_arburst = 1; d.s_axi_arsize = 2;
+  // Four reads on one ID, then a decode error on the same ID.
+  // A wrapped count either stalls the fourth or lets the error skip ahead.
+  int sent = 0, issued = 0, replied = 0, received = 0;
+  for (int i = 0; i < 80; ++i) {
+    d.s_axi_arvalid = sent < 5;
+    d.s_axi_araddr = sent < 4 ? 0 : 1 << 24;
+    d.m_axi_rvalid = i >= 32 && replied < issued;
+    d.eval();
+    sent += d.s_axi_arvalid && d.s_axi_arready;
+    issued += d.m_axi_arvalid;
+    replied += d.m_axi_rvalid && d.m_axi_rready;
+    if (d.s_axi_rvalid) {
+      if (d.s_axi_rresp != (received < 4 ? 0 : 3)) return 1;
+      ++received;
+    }
+    tick();
+    if (i == 31 && issued != 4) return 2;
+  }
+  if (issued != 4 || received != 5) return 3;
+  std::puts("PASS");
+}
+"#,
+    );
+}
+
+#[test]
 fn unmapped_bursts_consume_their_data_and_release_their_id() {
     run_cosim(
         "axi_crossbar",

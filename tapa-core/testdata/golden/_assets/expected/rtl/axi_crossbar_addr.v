@@ -219,7 +219,8 @@ initial begin
     end
 end
 
-localparam CountWidth = S_ACCEPT > 1 ? $clog2(S_ACCEPT+1) : 1;
+// Count through the limit. The extra bit holds 2^32 at maximum capacity.
+localparam CountWidth = S_ACCEPT > 1 ? $clog2({1'b0, S_ACCEPT} + 1'b1) : 1;
 
 function [CountWidth-1:0] outstanding(
     input [CountWidth-1:0] count, input start, input complete
