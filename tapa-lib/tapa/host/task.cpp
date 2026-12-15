@@ -70,23 +70,7 @@ instance& running_instance() {
   return current_instance != nullptr ? *current_instance : root_instance;
 }
 
-// `f` as `schedule` runs it, as the instance of `slot`, or as part of the
-// running instance without one; detached if `detach`.
-std::function<void()> scoped(bool detach, const std::function<void()>& f,
-                             const invoke_slot* slot) {
-  auto self = std::make_shared<instance>();
-  self->detached = detach;
-  if (slot != nullptr) {
-    self->slot = *slot;
-  } else {
-    self->path = running_instance().path;
-    self->resolved = true;
-  }
-  return [self, f] {
-    current_instance = self.get();
-    f();
-  };
-}
+void enqueue(bool detach, std::function<void()> run);
 
 // The invoke and parameter binding their arguments now (see
 // `binding_log_prefix`).
@@ -94,6 +78,25 @@ thread_local const invoke_slot* binding_slot = nullptr;
 thread_local int binding_param = 0;
 
 }  // namespace
+
+void schedule(bool detach, const std::function<void()>& f,
+              const invoke_slot* slot) {
+  detach = detach || running_instance().detached;
+  instance self;
+  self.detached = detach;
+  if (slot) {
+    self.slot = *slot;
+  } else {
+    self.path = running_instance().path;
+    self.resolved = true;
+  }
+  // The scheduler moves each invocation to one worker. Its instance
+  // lives with the callable, including while a coroutine is suspended.
+  enqueue(detach, [self = std::move(self), run = f]() mutable {
+    current_instance = &self;
+    run();
+  });
+}
 
 std::string join_path(const std::string& parent, const std::string& child) {
   return parent.empty() ? child : parent + "." + child;
@@ -619,10 +622,6 @@ thread_local pull_type* current_handle = nullptr;
 thread_local bool debug = false;
 mutex debug_mtx;  // Serialize debug logging across threads.
 
-}  // namespace
-
-namespace {
-
 void yield_to_scheduler() {
   if (current_handle == nullptr) {
     reschedule_this_thread();
@@ -695,12 +694,11 @@ void signal_handler(int signal) {
   pool->send(signal);
 }
 
-}  // namespace
-
-void schedule(bool detach, const function<void()>& f, const invoke_slot* slot) {
-  detach = detach || running_instance().detached;
-  pool->add_task(detach, scoped(detach, f, slot));
+void enqueue(bool detach, function<void()> run) {
+  pool->add_task(detach, std::move(run));
 }
+
+}  // namespace
 
 void schedule_cleanup(const function<void()>& f) { pool->add_cleanup_task(f); }
 
@@ -771,25 +769,10 @@ void end_if_invoke_ended() {
   }
 }
 
-}  // namespace
-
-void yield(const char*) {
-  end_if_invoke_ended();
-  reschedule_this_thread();
-}
-
-void yield(const std::string& channel_name, const char* state) {
-  end_if_invoke_ended();
-  note_blocked_poll(channel_name, state);
-  reschedule_this_thread();
-}
-
-void schedule(bool detach, const std::function<void()>& f,
-              const invoke_slot* slot) {
-  detach = detach || running_instance().detached;
+void enqueue(bool detach, std::function<void()> f) {
   std::unique_lock<std::mutex> lock(internal::mtx);
   const uint64_t invoke = thread_invoke != 0 ? thread_invoke : invokes_begun;
-  auto run = [invoke, f = scoped(detach, f, slot)] {
+  auto run = [invoke, f = std::move(f)] {
     thread_invoke = invoke;
     try {
       f();
@@ -801,6 +784,19 @@ void schedule(bool detach, const std::function<void()>& f,
   } else {
     joined->emplace_back(std::move(run));
   }
+}
+
+}  // namespace
+
+void yield(const char*) {
+  end_if_invoke_ended();
+  reschedule_this_thread();
+}
+
+void yield(const std::string& channel_name, const char* state) {
+  end_if_invoke_ended();
+  note_blocked_poll(channel_name, state);
+  reschedule_this_thread();
 }
 
 // Only the coroutine scheduler has a SIGINT cleanup flow.

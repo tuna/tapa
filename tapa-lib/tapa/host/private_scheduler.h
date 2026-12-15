@@ -57,10 +57,10 @@ class worker {
  public:
   worker() : thread([this] { run(); }) {}
 
-  void add_task(const function<void()>& f) {
+  void add_task(function<void()> f) {
     {
       unique_lock lock(this->mtx);
-      this->tasks.emplace(f);
+      this->tasks.push(std::move(f));
     }
     this->task_cv.notify_one();
   }
@@ -117,12 +117,12 @@ class thread_pool {
     it = workers.begin();
   }
 
-  void add_task(bool detach, const function<void()>& f) {
+  void add_task(bool detach, function<void()> f) {
     unique_lock lock(this->worker_mtx);
     if (detach) {
-      it->add_task(f);
+      it->add_task(std::move(f));
     } else {
-      it->add_task([this, f] {
+      it->add_task([this, f = std::move(f)] {
         f();
         unique_lock lock(this->worker_mtx);
         if (--this->joined_tasks == 0) this->wait_cv.notify_all();
