@@ -802,6 +802,10 @@ struct StreamArg<'a> {
 }
 
 #[cfg(test)]
+#[path = "../../../../tapa-core/tapa-ir/tests/common/direct_offsets.rs"]
+mod direct_offsets;
+
+#[cfg(test)]
 mod tests {
     use super::{classify_args, Dut, KernelSpec, Mode};
     use crate::metadata::{ArgKind, ArgSpec};
@@ -1001,41 +1005,6 @@ mod tests {
         assert_eq!(args.scalars[4].port, "data_offset_tapa");
     }
 
-    fn unclaimed_offset(rtl: Vec<String>, name: &str) -> String {
-        Dut::find(rtl, "m", Dut::parse)
-            .direct_offset(name, &tapa_protocol::HlsPins::default())
-            .unwrap()
-    }
-
-    #[test]
-    fn direct_offset_prefers_conventional_spelling() {
-        let rtl = vec!["module m(mmap_offset);\ninput [63:0] mmap_offset;\nendmodule".to_owned()];
-        assert_eq!(unclaimed_offset(rtl, "mmap"), "mmap_offset");
-    }
-
-    #[test]
-    fn direct_offset_falls_back_to_vitis_2025_spelling() {
-        let rtl = vec!["module m(mmap_r);\ninput [63:0] mmap_r;\nendmodule".to_owned()];
-        assert_eq!(unclaimed_offset(rtl, "mmap"), "mmap_r");
-    }
-
-    #[test]
-    fn direct_offset_defaults_to_conventional_when_neither_declared() {
-        let rtl = vec!["module m(ap_clk);\ninput ap_clk;\nendmodule".to_owned()];
-        assert_eq!(unclaimed_offset(rtl, "mmap"), "mmap_offset");
-    }
-
-    #[test]
-    fn direct_offset_ignores_non_declaration_mentions() {
-        // `mmap_offset` appearing only in a comment must not mask the
-        // actually-declared 2025-style port.
-        let rtl = vec![
-            "// carries mmap_offset semantics\nmodule m(mmap_r);\ninput [63:0] mmap_r;\nendmodule"
-                .to_owned(),
-        ];
-        assert_eq!(unclaimed_offset(rtl, "mmap"), "mmap_r");
-    }
-
     #[test]
     fn port_declaration_scopes_widths_to_the_declarator() {
         let verilog = vec![concat!(
@@ -1071,44 +1040,12 @@ mod tests {
         assert_eq!(dut.width("m_axi_mem_ARI"), None);
     }
 
-    /// Exercise the shared offset policy through the packaged RTL scanner.
     #[test]
     fn direct_offset_probe_order_follows_naming_fixture() {
-        let fixture = include_str!("../../../../tapa-core/tapa-ir/testdata/naming_conventions.tsv");
-        let mut checked = 0;
-        for line in fixture
-            .lines()
-            .filter(|line| line.starts_with("direct_offset_port\t"))
-        {
-            let fields: Vec<&str> = line.split('\t').collect();
-            let (base, candidates) = (fields[1], &fields[2..]);
-            assert!(candidates.len() >= 2, "probe list needs candidates: {line}");
-            // RTL declaring exactly one candidate binds that port.
-            for expected in candidates {
-                let rtl = vec![format!(
-                    "module m({expected});\ninput [63:0] {expected};\nendmodule"
-                )];
-                assert_eq!(unclaimed_offset(rtl, base), *expected, "line: {line}");
-            }
-            // All candidates declared resolves in fixture probe order;
-            // none declared falls back to the first spelling.
-            let declarations = candidates
-                .iter()
-                .map(|candidate| format!("input [63:0] {candidate};"))
-                .collect::<Vec<_>>()
-                .join("\n");
-            let rtl = vec![format!("module m();\n{declarations}\nendmodule")];
-            assert_eq!(unclaimed_offset(rtl, base), candidates[0], "line: {line}");
-            assert_eq!(
-                unclaimed_offset(Vec::new(), base),
-                candidates[0],
-                "line: {line}"
-            );
-            checked += 1;
-        }
-        assert!(
-            checked >= 1,
-            "fixture lost its direct_offset_port production"
-        );
+        super::direct_offsets::check(|base, rtl| {
+            Dut::find(rtl.map(str::to_owned), "m", Dut::parse)
+                .direct_offset(base, &tapa_protocol::HlsPins::default())
+                .unwrap()
+        });
     }
 }

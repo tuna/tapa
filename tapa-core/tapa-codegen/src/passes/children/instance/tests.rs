@@ -394,61 +394,21 @@ fn build_child_instance_uses_vitis_2025_offset_spelling_when_present() {
     );
 }
 
-/// Exercise the shared offset policy through the parsed child RTL.
+#[path = "../../../../../tapa-ir/tests/common/direct_offsets.rs"]
+mod direct_offsets;
+
 #[test]
 fn direct_mmap_offset_port_follows_naming_fixture() {
-    let direct_mmap_offset_port = |module: Option<&VerilogModule>, base: &str| {
-        let ports = module.map(|module| ModulePorts::new(module, None, None));
+    direct_offsets::check(|base, rtl| {
+        let module = rtl.map(|s| VerilogModule::parse(s).unwrap());
+        let ports = module
+            .as_ref()
+            .map(|module| ModulePorts::new(module, None, None));
         let MmapPins::Direct(pin) = MmapPins::resolve(ports.as_ref(), base, Mmap) else {
             panic!("plain mmap must use a direct offset");
         };
         pin
-    };
-    let fixture = include_str!("../../../../../tapa-ir/testdata/naming_conventions.tsv");
-    let mut checked = 0;
-    for line in fixture
-        .lines()
-        .filter(|line| line.starts_with("direct_offset_port\t"))
-    {
-        let fields: Vec<&str> = line.split('\t').collect();
-        let (base, candidates) = (fields[1], &fields[2..]);
-        assert!(candidates.len() >= 2, "probe list needs candidates: {line}");
-        // A child that declares exactly one candidate gets that pin.
-        for expected in candidates {
-            let rtl = VerilogModule::parse(&format!(
-                "module Child(input wire [63:0] {expected}); endmodule"
-            ))
-            .unwrap();
-            assert_eq!(
-                direct_mmap_offset_port(Some(&rtl), base),
-                *expected,
-                "line: {line}"
-            );
-        }
-        // Several candidates resolve in fixture probe order; a child
-        // without any keeps the first (conventional) spelling.
-        let all = candidates
-            .iter()
-            .map(|candidate| format!("input wire [63:0] {candidate}"))
-            .collect::<Vec<_>>()
-            .join(", ");
-        let rtl = VerilogModule::parse(&format!("module Child({all}); endmodule")).unwrap();
-        assert_eq!(
-            direct_mmap_offset_port(Some(&rtl), base),
-            candidates[0],
-            "line: {line}"
-        );
-        assert_eq!(
-            direct_mmap_offset_port(None, base),
-            candidates[0],
-            "line: {line}"
-        );
-        checked += 1;
-    }
-    assert!(
-        checked >= 1,
-        "fixture lost its direct_offset_port production"
-    );
+    });
 }
 
 #[test]
