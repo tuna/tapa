@@ -100,9 +100,9 @@ The element type determines the log format.
 
 - **Primitive types** (`int`, `float`, …) are logged as human-readable text, one value per line. For example, writing `42` to a `tapa::stream<int>` produces `42\n`.
 - **Non-primitive types without `operator<<`** are logged as raw object bytes
-  in host byte order (little-endian on supported hosts). For example, writing
-  `Foo{0x4222}` to a `tapa::stream<Foo>` produces `0x22420000\n` on a
-  little-endian host.
+  in host byte order, including any padding. Padding bytes can vary.
+  For example, writing `Foo{0x4222}` to a `tapa::stream<Foo>` produces
+  `0x22420000\n` on the supported little-endian hosts.
 - **Non-primitive types with `operator<<` defined** are logged using that operator, producing human-readable text.
 
 TAPA logs a value through a const reference. The built-in formatters for

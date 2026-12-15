@@ -93,6 +93,12 @@ struct Foo {
     static int other;
     return &other;
   }
+  // As with std::bit_cast on C++20 array payloads, argument-dependent
+  // lookup can find a different function during hexadecimal logging.
+  template <typename To>
+  friend To bit_cast(const Foo&) {
+    return {};
+  }
 };
 TEST_F(StreamLogTest, LoggingCustomTypeInHexFormatSucceeds) {
   tapa::stream<Foo> data_q("data");

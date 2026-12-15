@@ -443,12 +443,16 @@ std::ostream& operator<<(std::ostream& os, const elem_t<T>& elem) {
   if constexpr (has_ostream_overload<T>) {
     os << elem.val;
   } else {
-    auto bytes =
-        bit_cast<std::array<unsigned char, sizeof(elem.val)>>(elem.val);
+    // A by-value copy can change the record or lose its padding.
+    using Byte =
+        std::conditional_t<std::is_volatile_v<std::remove_reference_t<T>>,
+                           volatile unsigned char, unsigned char>;
+    const auto* bytes = reinterpret_cast<const Byte*>(std::addressof(elem.val));
     auto flags = os.flags();
     os << "0x" << std::hex;
-    for (unsigned char b : bytes) {
-      os << std::setfill('0') << std::setw(2) << static_cast<unsigned>(b);
+    for (size_t i = 0; i < sizeof(T); ++i) {
+      os << std::setfill('0') << std::setw(2)
+         << static_cast<unsigned>(bytes[i]);
     }
     os.flags(flags);
   }
