@@ -16,7 +16,8 @@ use std::collections::{btree_map::Entry, BTreeMap, BTreeSet};
 use crate::graph::TaskGraph;
 use crate::instance::{Arg, ArgSource, TaskInstance};
 use crate::interconnect::{EndpointRef, InterconnectDefinition};
-use crate::task::{Task, TaskLevel};
+use crate::task::{PortDeclarations, Task, TaskLevel};
+use crate::{ArgCategory, ParseError};
 
 /// Index of one original task occurrence in [`FlatProjection::occurrences`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -211,6 +212,11 @@ pub fn flatten_with_origins(graph: &TaskGraph) -> Result<FlatProjection, Transfo
         return Err(TransformError::TopIsLeaf(top_name.clone()));
     }
 
+    // Resolve explicit overrides before composing slices across scopes.
+    let wiring = graph
+        .project_stream_bindings([top_name.as_str()], BindingPhase::Flatten)
+        .map_err(|error| TransformError::Hierarchy(error.to_string()))?;
+    let graph = wiring.as_ref();
     // The same counts that check endpoint indices size the output lists.
     // Movers need definitions here, but PL projection supplies their calls.
     let (total, counts) = flat_definitions(graph)?;
@@ -238,6 +244,7 @@ pub fn flatten_with_origins(graph: &TaskGraph) -> Result<FlatProjection, Transfo
         global_name: top_name.clone(),
         flat_endpoint: None,
     });
+    let top_def = &graph.tasks[top_name];
     let names = lift_fifos(top_def, &mut top.fifos, true, |name| {
         format!("{name}_{top_name}")
     })?;
@@ -538,6 +545,162 @@ fn scoped_args<'g, K: Ord + From<&'g str>>(
         args.insert(port.as_str().into(), Arg { arg, ..*binding });
     }
     Ok(args)
+}
+
+// Validation reports malformed source declarations in task order. Flattening
+// has a distinct error for a lifted index that exceeds the channel range.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum BindingPhase {
+    Inspect,
+    Flatten,
+    Wire,
+}
+
+impl TaskGraph {
+    pub(crate) fn has_bundle_call(&self, parent: &Task) -> bool {
+        parent.tasks.iter().any(|(child, calls)| {
+            self.tasks.get(child).is_some_and(|def| {
+                def.level == TaskLevel::Upper
+                    && def.ports.iter().any(|port| {
+                        port.stream_channels().is_some()
+                            && calls.iter().any(|call| call.args.contains_key(&port.name))
+                    })
+            })
+        })
+    }
+
+    pub(crate) fn project_stream_bindings<'g>(
+        &'g self,
+        roots: impl IntoIterator<Item = &'g str>,
+        phase: BindingPhase,
+    ) -> Result<Cow<'g, Self>, ParseError> {
+        let mut graph = Cow::Borrowed(self);
+        // Avoid even a declaration index for tapacc's expanded arguments.
+        let arrays = self.tasks.values().any(|task| {
+            task.level == TaskLevel::Upper
+                && task.ports.iter().any(|p| p.stream_channels().is_some())
+        });
+        if !arrays || !self.tasks.values().any(|task| self.has_bundle_call(task)) {
+            return Ok(graph);
+        }
+        let mut ports = PortDeclarations::default();
+        // Process calls child-first so a slice through several scopes composes.
+        let inspect = phase == BindingPhase::Inspect;
+        self.walk_hierarchy(roots, Task::children, inspect, |owner, task, scopes| {
+            // Direct RTL callers can provide headers without graph declarations.
+            // In that case keep the original bindings.
+            if task.ports.is_empty() && task.fifos.is_empty() {
+                return Ok(BundleUses::new());
+            }
+            ports.add(owner, task);
+            'binding: for binding in ports.bindings(owner, task) {
+                let (child, index, call) = binding.invocation;
+                let port = binding.port_name;
+                let Some(uses) = scopes
+                    .get(child)
+                    .and_then(|scope: &BundleUses| scope.get(port))
+                else {
+                    continue;
+                };
+                let source = binding
+                    .argument
+                    .name()
+                    .and_then(|name| task.fifos.get(name));
+                if let Err(error) = binding.validate(owner, source) {
+                    if inspect {
+                        continue;
+                    }
+                    return Err(error);
+                }
+                let (bound, role) = binding
+                    .argument
+                    .stream_endpoint()
+                    .expect("validated stream");
+                let channel = role.select(ArgCategory::Ostream, ArgCategory::Istream);
+                let array = binding
+                    .parent_port
+                    .is_some_and(|p| p.stream_channels().is_some());
+                let direct = uses.contains_key(port);
+                let mut lanes = Vec::new();
+                for (lane, &offset) in uses {
+                    if call.args.contains_key(lane) {
+                        continue;
+                    }
+                    // Lane zero of a single stream or FIFO is the named wire.
+                    // Only a bare array declaration needs an added subscript.
+                    let target = if offset == 0 && !array {
+                        Ok(bound.to_owned())
+                    } else {
+                        offset_array_binding(bound, offset)
+                    };
+                    let name = match target {
+                        Ok(name) => name,
+                        // Preserve the transform-time diagnostic for offset overflow.
+                        Err(_) if phase != BindingPhase::Wire => continue 'binding,
+                        Err(error) => {
+                            return Err(ParseError::Schema {
+                                path: format!("tasks.{owner}.tasks.{child}[{index}].args.{port}"),
+                                message: error.to_string(),
+                            })
+                        }
+                    };
+                    let fifo = task.fifos.get(&name);
+                    let arg = Arg::named(name, channel);
+                    if !inspect {
+                        // Direct lowering may start with an unchecked graph.
+                        ports
+                            .binding(owner, (binding.invocation, lane, &arg))
+                            .validate(owner, fifo)?;
+                    }
+                    lanes.push((lane.clone(), arg));
+                }
+                if direct && lanes.is_empty() {
+                    continue;
+                }
+                let parent = graph.to_mut().tasks.get_mut(owner).expect("calling task");
+                let args = &mut parent.tasks.get_mut(child).expect("bound child")[index].args;
+                if !direct {
+                    args.remove(port);
+                }
+                args.extend(lanes);
+            }
+            Ok::<_, ParseError>(bundle_uses(owner, &graph.tasks[owner], &ports))
+        })?;
+        Ok(graph)
+    }
+}
+
+type BundleUses<'g> = BTreeMap<&'g str, BTreeMap<String, u32>>;
+
+// Record only forwarded names. An exact binding overrides the slice at
+// the call site. A bare use keeps the original argument alongside its lanes.
+fn bundle_uses<'g>(owner: &str, task: &Task, ports: &PortDeclarations<'g>) -> BundleUses<'g> {
+    let mut used = BundleUses::new();
+    for lane in task
+        .arguments()
+        .filter_map(|(_, _, arg)| arg.stream_endpoint().map(|(name, _)| name))
+    {
+        if task
+            .fifos
+            .get(lane)
+            .is_some_and(|fifo| fifo.depth.is_some())
+        {
+            continue;
+        }
+        let (base, index) = match split_array_index(lane) {
+            Some((base, offset, "")) => (base, offset),
+            _ => (lane, 0),
+        };
+        if let Some(port) = ports
+            .exact(owner, base)
+            .filter(|p| p.stream_channels().is_some())
+        {
+            used.entry(&port.name)
+                .or_default()
+                .insert(lane.to_owned(), index);
+        }
+    }
+    used
 }
 
 fn split_array_index(name: &str) -> Option<(&str, u32, &str)> {

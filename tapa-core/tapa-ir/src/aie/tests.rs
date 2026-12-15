@@ -1285,6 +1285,38 @@ fn rings_keep_lane_order_and_individual_frames_when_the_leaves_are_reversed() {
         assert_eq!(width(&format!("dst_{i}_count")), Some(32));
     }
 
+    // Reverse the input lanes a second time, overriding only the end
+    // of a slice that would otherwise run past the array.
+    let mut compact = g.clone();
+    wrap_top(
+        &mut compact,
+        "Stage",
+        SynthTarget::Aie,
+        json!({
+            "Stage": [{"args": {
+                "src": arg("src[1]", "istreams"), "src[1]": arg("src[0]", "istream"),
+                "dst": arg("dst[0]", "ostreams"), "n": arg("n", "scalar")
+            }}]
+        }),
+    );
+    for port in &mut compact.tasks.get_mut("Stage").unwrap().ports {
+        port.ring = None;
+    }
+    compact.validate().expect("override before offset");
+    let (partition, pl) = AiePartition::split(&compact, TopFrames::Rings).unwrap();
+    let rings = compact.rings();
+    assert_eq!(rings[0].frame, 8);
+    assert_eq!(rings[1].frame, 16);
+    assert_eq!(rings, pl.unwrap().rings());
+    let host = partition.unwrap().host_tasks(&compact).unwrap();
+    let [_, HostTask::Aie { streams, .. }] = host.as_slice() else {
+        panic!("unexpected plan: {host:?}");
+    };
+    assert_eq!(
+        streams,
+        &["src_1_plio", "src_0_plio", "dst_0_plio", "dst_1_plio"].map(|name| Some(name.to_owned()))
+    );
+
     // Direct projection can receive an unchecked graph. Stop at the first
     // missing lane, even when the declared channel count is much larger.
     g.tasks.get_mut("Top").expect("top").ports[0].chan_count = Some(3);

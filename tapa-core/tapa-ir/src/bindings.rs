@@ -64,23 +64,32 @@ impl FifoBindings<'_> {
 impl<'g> PortDeclarations<'g> {
     /// Child bindings in definition, instance, and argument order.
     /// The owner supplies the shared declarations even in a flattened graph.
+    /// Pass the parent from [`TaskGraph::explicit_stream_bindings`] to visit
+    /// individual lanes in a whole-array binding.
     pub fn bindings<'a>(
         &'a self,
         owner: &'a str,
         parent: &'g Task,
     ) -> impl Iterator<Item = PortBinding<'g>> + 'a {
-        parent
-            .arguments()
-            .map(move |(invocation, port_name, argument)| PortBinding {
-                invocation,
-                port_name,
-                argument,
-                port: self.port(invocation.0, port_name),
-                parent_port: argument.name().and_then(|name| self.port(owner, name)),
-            })
+        parent.arguments().map(move |arg| self.binding(owner, arg))
     }
 
-    /// Resolve all FIFOs in declaration order.
+    pub(crate) fn binding(
+        &self,
+        owner: &str,
+        (invocation, port_name, argument): (Invocation<'g>, &'g str, &'g Arg),
+    ) -> PortBinding<'g> {
+        PortBinding {
+            invocation,
+            port_name,
+            argument,
+            port: self.port(invocation.0, port_name),
+            parent_port: argument.name().and_then(|name| self.port(owner, name)),
+        }
+    }
+
+    /// Resolve all FIFOs in declaration order. To borrow individual lanes
+    /// of a compact array, use [`TaskGraph::explicit_stream_bindings`] first.
     ///
     /// To inspect a single stream, look it up by name in this map. Its
     /// `producer`, `consumer` and `frame` fields describe both ends and any

@@ -423,9 +423,8 @@ fn flatten_uses_instance_paths_for_nested_fifos_and_named_leaves() {
     );
 }
 
-#[test]
-fn flatten_resolves_indexed_stream_bundle_args_through_parent_binding() {
-    let mut graph = hls(
+fn stream_bundle() -> Value {
+    hls(
         "Outer",
         json!({
             "Outer": {"level": "upper",
@@ -454,7 +453,12 @@ fn flatten_resolves_indexed_stream_bundle_args_through_parent_binding() {
             "Leaf": {"level": "lower", "ports": [
                 {"cat": "istream", "name": "pkt_in", "type": "uint64_t", "width": 64}]}
         }),
-    );
+    )
+}
+
+#[test]
+fn flatten_resolves_indexed_stream_bundle_args_through_parent_binding() {
+    let mut graph = stream_bundle();
     let out = flatten(&parse(&graph)).expect("flatten");
     let top = out.tasks.get("Outer").expect("top survives");
     let leaf = &top.tasks["Leaf"][0];
@@ -482,4 +486,71 @@ fn flatten_resolves_indexed_stream_bundle_args_through_parent_binding() {
         err,
         super::TransformError::ArrayOffset { offset: 3, .. }
     ));
+    parse(&graph)
+        .explicit_stream_bindings()
+        .expect_err("wiring must not wrap either");
+}
+
+#[test]
+fn compact_streams_check_forwarded_frames_and_respect_explicit_lanes() {
+    let mut graph = stream_bundle();
+    let tasks = &mut graph["tasks"];
+    tasks["Stage"]["ports"][0]["chan_count"] = json!(u32::MAX);
+    tasks["Stage"]["fifos"] = json!({});
+    tasks["Stage"]["tasks"]["Leaf"] = json!([
+        {"args": {"pkt_in": arg("in_q[3]", "iframes")}},
+        {"args": {"pkt_in": arg("in_q[0]", "iframes")}}
+    ]);
+    // One more compact slice must not erase overrides in the outer call.
+    tasks["Relay"] = tasks["Stage"].clone();
+    tasks["Stage"]["tasks"] = json!({"Relay": [{"args": {
+        "in_q": arg("in_q[0]", "istreams")
+    }}]});
+    tasks["Leaf"]["ports"][0]["cat"] = json!("iframes");
+    tasks["Leaf"]["ports"][0]["frame"] = json!(4);
+    let outer = &mut tasks["Outer"];
+    outer["fifos"]["qs[4]"]["depth"] = json!(4);
+    outer["fifos"]["qs[5]"]["depth"] = json!(4);
+    outer["tasks"]["Stage"][0]["args"] = json!({"in_q": arg("qs[4]", "istreams")});
+    assert!(matches!(
+        TaskGraph::from_json(&graph.to_string()),
+        Err(crate::ParseError::FrameDepth { stream, frame: 4, depth: 2, .. }) if stream == "qs[7]"
+    ));
+
+    graph["tasks"]["Outer"]["fifos"]["qs[7]"] = json!({"depth": 4});
+    assert!(matches!(
+        TaskGraph::from_json(&graph.to_string()),
+        Err(crate::ParseError::Schema { path, .. }) if path.ends_with("qs[7].consumed_by")
+    ));
+    // The explicit lane bypasses the unbound FIFO. Lane zero still uses the base.
+    graph["tasks"]["Outer"]["tasks"]["Stage"][0]["args"]["in_q[3]"] = arg("qs[5]", "istream");
+    let raw = parse(&graph);
+    let wired = raw.explicit_stream_bindings().unwrap();
+    let args = &wired.tasks["Outer"].tasks["Stage"][0].args;
+    assert_eq!(args.len(), 2);
+    assert_eq!(args["in_q[0]"].name(), Some("qs[4]"));
+    assert_eq!(args["in_q[3]"].name(), Some("qs[5]"));
+    assert_eq!(raw.view_frame("Stage", "in_q[3]"), Some(4));
+    let flat = flatten(&raw).unwrap();
+    assert_eq!(
+        flat.tasks["Outer"].tasks["Leaf"][0].args["pkt_in"].name(),
+        Some("qs[5]_Outer")
+    );
+    assert!(matches!(
+        wired.explicit_stream_bindings().unwrap(),
+        std::borrow::Cow::Borrowed(_)
+    ));
+    assert!(raw.tasks["Outer"].tasks["Stage"][0]
+        .args
+        .contains_key("in_q"));
+
+    // A single FIFO can supply lane zero while an override supplies lane three.
+    let outer = &mut graph["tasks"]["Outer"];
+    outer["fifos"]["first"] = json!({"depth": 4, "consumed_by": ["Stage", 0]});
+    outer["tasks"]["Stage"][0]["args"]["in_q"] = arg("first", "istreams");
+    let flat = flatten(&parse(&graph)).unwrap();
+    assert_eq!(
+        flat.tasks["Outer"].tasks["Leaf"][1].args["pkt_in"].name(),
+        Some("first_Outer")
+    );
 }

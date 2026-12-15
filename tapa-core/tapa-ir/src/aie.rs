@@ -28,7 +28,8 @@ use crate::port::{
 use crate::synth_target::SynthTarget;
 use crate::task::{Invocation, PortDeclarations, Task, TaskLevel};
 use crate::transforms::{
-    append_scope, expansion_counts, inline_uppers, instance_list, scoped_name, LiftedPath,
+    append_scope, expansion_counts, inline_uppers, instance_list, scoped_name, BindingPhase,
+    LiftedPath,
 };
 use crate::{ring_count_plio, ring_plio, FifoEndpoint, TaskGraph};
 
@@ -36,6 +37,12 @@ use crate::{ring_count_plio, ring_plio, FifoEndpoint, TaskGraph};
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[error("{0}")]
 pub struct AieError(pub String);
+
+fn stream_bindings(graph: &TaskGraph) -> Result<Cow<'_, TaskGraph>, AieError> {
+    graph
+        .project_stream_bindings([graph.top.as_str()], BindingPhase::Wire)
+        .map_err(|e| AieError(e.to_string()))
+}
 
 /// The AI Engine half of a design.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -464,6 +471,7 @@ impl AiePartition {
         {
             return Ok((None, None));
         }
+        let graph = &*stream_bindings(graph)?;
         let expanded = expansion(graph)?;
         let kernels = instance_list(expanded.live[graph.top.as_str()].kernels.0)
             .map_err(|_| AieError("too many AI Engine kernels in the task hierarchy".into()))?;
@@ -505,6 +513,7 @@ impl AiePartition {
     /// AI Engine simulators. The first entry describes the top body.
     pub fn host_tasks(&self, graph: &TaskGraph) -> Result<Vec<HostTask>, AieError> {
         let mut memories = self.host_memories()?;
+        let graph = &*stream_bindings(graph)?;
         let expanded = expansion(graph)?;
         let mut tasks = instance_list(expanded.live[graph.top.as_str()].host_entries.0)
             .map_err(|_| AieError("too many calls in the AI Engine host plan".into()))?;
@@ -633,6 +642,7 @@ impl AiePartition {
     /// carry the `s_axi_control` interface, and a stream-only top packages
     /// as `ap_ctrl_none`, which XRT can neither start nor wait on.
     pub fn pl_projection(&self, graph: &TaskGraph) -> Result<TaskGraph, AieError> {
+        let graph = &*stream_bindings(graph)?;
         self.project(by_fabric(graph, &expansion(graph)?)?)
     }
 

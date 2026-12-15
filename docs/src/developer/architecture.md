@@ -315,6 +315,18 @@ Kernels without an `aie_entry` call `readable_name` directly.
 
 The original task hierarchy remains authoritative. `flow.flatten_hierarchy`
 selects physical RTL lowering without replacing that semantic graph.
+An upper task can receive a whole stream array or a slice starting at
+a named channel. A specific lane binding overrides the slice at each
+invocation, before composing offsets through nested tasks. Lane zero keeps
+the name of a single parent stream or FIFO. A parent array starts at its
+indexed channel zero unless the binding specifies another offset. For
+parents with port or FIFO declarations, each inferred channel must name
+a declared stream.
+`TaskGraph::explicit_stream_bindings` resolves just the lanes the children
+use. Validation, frame and ring inference, flattening, AI Engine partitioning
+and host scheduling share this interpretation. The checkpoint retains its
+original bindings. Graphs emitted by `tapacc` already name each lane, so the
+compiler borrows them directly.
 Flattening counts task occurrences before visiting individual calls.
 These counts check the endpoint indices and size each leaf's call list.
 An invocation is identified by its child definition and its index within
