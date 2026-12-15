@@ -187,6 +187,10 @@ The address decoder holds each command valid until its own handshake.
 It acknowledges the input once all commands for that address have left.
 An active ID stays on one destination until its outstanding count reaches
 zero. A new ID takes the first free slot.
+An unmapped address selects the local decode-error responder. It consumes
+the same transaction capacity as a memory access. A failed read returns
+the requested number of beats. A failed write drains through the last
+data beat before offering its response.
 
 Child controllers, memory bridges, FIFOs, rings and AXI wiring share one
 declaration index per parent. A separate index covers the local FSM.

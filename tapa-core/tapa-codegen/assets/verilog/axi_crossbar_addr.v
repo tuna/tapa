@@ -239,7 +239,13 @@ wire busy = m_axi_avalid || m_wc_valid || m_rc_valid;
 wire request = !busy && !s_axi_aready && s_axi_avalid;
 reg [CL_M_COUNT-1:0] select_reg = 0, target;
 reg [3:0] region;
-reg match;
+// Decode errors complete through the same response path as memory
+// transactions. Reserve one destination for them to keep each ID ordered.
+localparam [31:0] NumRegions = M_COUNT*M_REGIONS;
+localparam DestWidth = $clog2(NumRegions+1);
+localparam [DestWidth-1:0] DecodeError = NumRegions[DestWidth-1:0];
+reg [DestWidth-1:0] destination;
+wire match = destination != DecodeError;
 reg decerr = 0;
 
 assign m_select = select_reg;
@@ -253,7 +259,7 @@ integer port, bank, slot;
 always @* begin
     target = select_reg;
     region = m_axi_aregion;
-    match = 1'b0;
+    destination = DecodeError;
     for (port = 0; port < M_COUNT; port = port+1) begin
         for (bank = 0; bank < M_REGIONS; bank = bank+1) begin
             slot = port*M_REGIONS+bank;
@@ -263,7 +269,7 @@ always @* begin
                     && (s_axi_aaddr & ~region_mask(slot)) == region_base(slot)) begin
                 target = port[PortWidth-1:0];
                 region = bank[3:0];
-                match = 1'b1;
+                destination = slot[DestWidth-1:0];
             end
         end
     end
@@ -280,24 +286,21 @@ wire available = |same_dest || (!(|same_id) && !(&active));
 reg issue;
 always @* begin
     issue = 1'b0;
-    if (request && (!match || (!trans_limit && available)))
+    if (request && !trans_limit && available)
         issue = 1'b1;
 end
-wire start = issue && match;
 
 genvar n;
 generate
     for (n = 0; n < S_INT_THREADS; n = n+1) begin : threads
         reg [ID_WIDTH-1:0] id;
-        reg [CL_M_COUNT-1:0] master;
-        reg [3:0] saved_region;
+        reg [DestWidth-1:0] dest;
         reg [CountWidth-1:0] count = 0;
 
         assign active[n] = count != 0;
         assign same_id[n] = active[n] && id == s_axi_aid;
-        assign same_dest[n] = same_id[n] && master == target
-            && (M_REGIONS < 2 || saved_region == region);
-        wire allocate = selected[n] && start;
+        assign same_dest[n] = same_id[n] && dest == destination;
+        wire allocate = selected[n] && issue;
         wire complete = active[n] && id == s_cpl_id && s_cpl_valid;
 
         always @(posedge clk) begin
@@ -308,8 +311,7 @@ generate
 
             if (allocate) begin
                 id <= s_axi_aid;
-                master <= target;
-                saved_region <= region;
+                dest <= destination;
             end
         end
     end
@@ -332,9 +334,9 @@ always @(posedge clk) begin
         m_rc_valid <= 1'b0;
         trans_count_reg <= 0;
     end else begin
-        trans_count_reg <= outstanding(trans_count_reg, start, s_cpl_valid);
+        trans_count_reg <= outstanding(trans_count_reg, issue, s_cpl_valid);
         if (!busy) begin
-            m_axi_avalid <= start;
+            m_axi_avalid <= issue && match;
             m_wc_valid <= issue && WC_OUTPUT[0];
             m_rc_valid <= issue && !match;
         end else begin

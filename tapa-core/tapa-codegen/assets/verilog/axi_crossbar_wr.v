@@ -306,69 +306,44 @@ generate
         assign int_axi_awvalid[m*M_COUNT +: M_COUNT] = m_axi_avalid << a_select;
         assign m_axi_aready = int_axi_awready[a_select*S_COUNT+m];
 
-        // write command handling
-        reg [CL_M_COUNT-1:0] w_select_reg = 0, w_select_next;
-        reg w_drop_reg = 1'b0, w_drop_next;
-        reg w_select_valid_reg = 1'b0, w_select_valid_next;
+        // Pair each write command with its data through WLAST. A decode
+        // error also reserves the local B slot until the response leaves.
+        reg [CL_M_COUNT-1:0] w_select_reg = 0;
+        reg w_active = 1'b0;
+        reg w_drop = 1'b0;
+        reg [S_ID_WIDTH-1:0] decerr_m_axi_bid_reg = 0;
+        reg decerr_m_axi_bvalid_reg = 1'b0;
+        wire decerr_m_axi_bready;
 
-        assign m_wc_ready = !w_select_valid_reg;
-
-        always @* begin
-            w_select_next = w_select_reg;
-            w_drop_next = w_drop_reg && !(int_s_axi_wvalid[m] && int_s_axi_wready[m] && int_s_axi_wlast[m]);
-            w_select_valid_next = w_select_valid_reg && !(int_s_axi_wvalid[m] && int_s_axi_wready[m] && int_s_axi_wlast[m]);
-
-            if (m_wc_valid && !w_select_valid_reg) begin
-                w_select_next = m_wc_select;
-                w_drop_next = m_wc_decerr;
-                w_select_valid_next = m_wc_valid;
-            end
-        end
+        assign m_wc_ready = !w_active && (!m_wc_decerr || !decerr_m_axi_bvalid_reg);
+        assign m_rc_ready = m_wc_ready;
+        assign int_axi_wvalid[m*M_COUNT +: M_COUNT] =
+            (w_active && !w_drop && int_s_axi_wvalid[m]) << w_select_reg;
+        assign int_s_axi_wready[m] =
+            w_active && (w_drop || int_axi_wready[w_select_reg*S_COUNT+m]);
+        wire last = int_s_axi_wvalid[m] && int_s_axi_wready[m] && int_s_axi_wlast[m];
 
         always @(posedge clk) begin
             if (rst) begin
-                w_select_valid_reg <= 1'b0;
-            end else begin
-                w_select_valid_reg <= w_select_valid_next;
-            end
-
-            w_select_reg <= w_select_next;
-            w_drop_reg <= w_drop_next;
-        end
-
-        // write data forwarding
-        assign int_axi_wvalid[m*M_COUNT +: M_COUNT] = (int_s_axi_wvalid[m] && w_select_valid_reg && !w_drop_reg) << w_select_reg;
-        assign int_s_axi_wready[m] = int_axi_wready[w_select_reg*S_COUNT+m] || w_drop_reg;
-
-        // decode error handling
-        reg [S_ID_WIDTH-1:0]  decerr_m_axi_bid_reg = {S_ID_WIDTH{1'b0}}, decerr_m_axi_bid_next;
-        reg                   decerr_m_axi_bvalid_reg = 1'b0, decerr_m_axi_bvalid_next;
-        wire                  decerr_m_axi_bready;
-
-        assign m_rc_ready = !decerr_m_axi_bvalid_reg;
-
-        always @* begin
-            decerr_m_axi_bid_next = decerr_m_axi_bid_reg;
-            decerr_m_axi_bvalid_next = decerr_m_axi_bvalid_reg;
-
-            if (decerr_m_axi_bvalid_reg) begin
-                if (decerr_m_axi_bready) begin
-                    decerr_m_axi_bvalid_next = 1'b0;
-                end
-            end else if (m_rc_valid && m_rc_ready) begin
-                decerr_m_axi_bid_next = int_s_axi_awid[m*S_ID_WIDTH +: S_ID_WIDTH];
-                decerr_m_axi_bvalid_next = 1'b1;
-            end
-        end
-
-        always @(posedge clk) begin
-            if (rst) begin
+                w_active <= 1'b0;
                 decerr_m_axi_bvalid_reg <= 1'b0;
             end else begin
-                decerr_m_axi_bvalid_reg <= decerr_m_axi_bvalid_next;
-            end
+                if (m_wc_valid && m_wc_ready) begin
+                    w_select_reg <= m_wc_select;
+                    w_drop <= m_wc_decerr;
+                    w_active <= 1'b1;
+                end else if (last) begin
+                    w_active <= 1'b0;
+                end
 
-            decerr_m_axi_bid_reg <= decerr_m_axi_bid_next;
+                if (m_rc_valid && m_rc_ready)
+                    decerr_m_axi_bid_reg <= int_s_axi_awid[m*S_ID_WIDTH +: S_ID_WIDTH];
+
+                if (last && w_drop)
+                    decerr_m_axi_bvalid_reg <= 1'b1;
+                else if (decerr_m_axi_bready)
+                    decerr_m_axi_bvalid_reg <= 1'b0;
+            end
         end
 
         // write response arbitration

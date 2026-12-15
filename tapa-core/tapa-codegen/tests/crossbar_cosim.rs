@@ -419,3 +419,70 @@ fn tasks_sharing_a_memory_through_the_crossbar_read_what_they_wrote() {
         run_cosim("top", &[], &extra, &testbench);
     }
 }
+
+#[test]
+fn unmapped_bursts_consume_their_data_and_release_their_id() {
+    run_cosim(
+        "axi_crossbar",
+        &[
+            ("S_COUNT", 2),
+            ("M_COUNT", 1),
+            ("S_ID_WIDTH", 2),
+            ("M_ADDR_WIDTH", 12),
+        ],
+        &[],
+        r#"
+#include "Vaxi_crossbar.h"
+#include <cstdio>
+int main() {
+  Vaxi_crossbar d;
+  auto tick = [&] { d.clk = 1; d.eval(); d.clk = 0; d.eval(); };
+  auto advance = [&] {
+    const bool aw = d.s_axi_awready & 1, ar = d.s_axi_arready & 1;
+    tick();
+    if (aw) d.s_axi_awvalid = 0;
+    if (ar) d.s_axi_arvalid = 0;
+  };
+  d.m_axi_awready = d.m_axi_arready = d.m_axi_wready = 0;
+  d.m_axi_rvalid = d.m_axi_bvalid = 0;
+  d.clk = 0; d.rst = 1; d.eval(); tick(); tick();
+  d.rst = 0;
+  // Only the first 4 KiB are mapped. Lane zero uses ID 1 on both channels.
+  d.s_axi_awid = d.s_axi_arid = 1;
+  d.s_axi_awaddr = d.s_axi_araddr = 0x1000;
+  d.s_axi_awlen = d.s_axi_arlen = 1;
+  d.s_axi_awsize = d.s_axi_arsize = 2;
+  d.s_axi_awburst = d.s_axi_arburst = 1;
+  d.s_axi_awvalid = d.s_axi_arvalid = d.s_axi_bready = d.s_axi_rready = 1;
+  d.s_axi_wstrb = 15;
+  int reads = 0, writes = 0, replies = 0;
+  for (int i = 0; i < 48; ++i) {
+    d.s_axi_wvalid = i >= 12 && writes < 2;
+    d.s_axi_wlast = writes == 1;
+    d.eval();
+    if (d.m_axi_awvalid || d.m_axi_arvalid || d.m_axi_wvalid) return 1;
+    if (d.s_axi_bvalid & 1) {
+      if (writes != 2 || (d.s_axi_bresp & 3) != 3 || (d.s_axi_bid & 3) != 1) return 2;
+      ++replies;
+    }
+    if (d.s_axi_rvalid & 1) {
+      if ((d.s_axi_rresp & 3) != 3 || (d.s_axi_rid & 3) != 1 ||
+          (d.s_axi_rlast & 1) != (reads == 1)) return 3;
+      ++reads;
+    }
+    if (d.s_axi_wvalid & d.s_axi_wready) ++writes;
+    advance();
+  }
+  if (reads != 2 || replies != 1 || d.s_axi_awvalid || d.s_axi_arvalid) return 4;
+
+  // Keep both mapped addresses stalled at memory so we can observe them.
+  d.s_axi_awaddr = d.s_axi_araddr = 0x20;
+  d.s_axi_awvalid = d.s_axi_arvalid = 1;
+  for (int i = 0; i < 32; ++i) { d.eval(); advance(); }
+  if (!d.m_axi_awvalid || !d.m_axi_arvalid ||
+      d.m_axi_awaddr != 0x20 || d.m_axi_araddr != 0x20) return 5;
+  std::puts("PASS");
+}
+"#,
+    );
+}
