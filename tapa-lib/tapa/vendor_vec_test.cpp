@@ -1,14 +1,30 @@
 #include "tapa/xilinx/hls/vec.h"
 
+#include <type_traits>
+
 #include <ap_fixed.h>
 #include <gtest/gtest.h>
+
+#include "tapa/xilinx/hls/int.h"
 
 namespace tapa {
 namespace {
 
 // The Xilinx target needs its own translation unit, like
 // vendor_stream_test.cpp, because vendor_parity_test.cpp includes the host
-// vec_t definition first.
+// vec_t and u/i definitions first.
+
+TEST(VendorIntTest, ConcatWritesLvaluesAndCopiesTemporaryOperands) {
+  i<5> hi;
+  u<67> lo;
+  concat(hi, lo) = (u<72>(31) << 67) | 5;
+  auto full = concat(i<5>(hi), lo);
+  static_assert(std::is_same<decltype(full), u<72>>::value);
+  lo = 0;
+  EXPECT_EQ((full >> 67).to_uint(), 31);
+  EXPECT_EQ(full.to_uint(), 5);
+}
+
 TEST(VendorVecTest, ScalarCompoundAssignmentCapturesAnAliasedRangeProxy) {
   vec_t<ap_uint<8>, 4> v;
   for (int i = 0; i < 4; ++i) v.set(i, ap_uint<8>(i + 1));

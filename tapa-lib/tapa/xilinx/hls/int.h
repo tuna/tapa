@@ -13,4 +13,7 @@ using u = ap_uint<W>;
 template <int W>
 using i = ap_int<W>;
 
+#define TAPA_INT_BASE ap_int_base
+#include "tapa/base/concat.inc"
+
 }  // namespace tapa

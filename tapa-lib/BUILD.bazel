@@ -21,6 +21,7 @@ config_setting(
 )
 
 _NUMERIC_HEADERS = [
+    "tapa/base/concat.inc",
     "tapa/base/fixed.h",
     "tapa/base/int.h",
     "tapa/base/integer_traits.h",

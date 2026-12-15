@@ -548,6 +548,9 @@ different results for mixed signed and unsigned operands.
   comparison, HLS converts the slice to an unsigned 64-bit word. For
   `tapa::u<8> x = 3`, `-19 < x(7, 0)` is false and `x(7, 0) > -19` is
   true. Compare two explicitly typed TAPA integers to avoid this asymmetry.
+- `tapa::concat(hi, lo)` is writable when both arguments are mutable lvalues.
+  If either argument is const or temporary, it returns an unsigned value
+  whose width is the sum of the operand widths.
 - Slice and concatenation assignments read the entire source before writing.
   If a `tapa::u<8>` named `x` holds 5, then `x(7, 1) = x` leaves it holding 11.
   With two 80-bit destinations, `(hi, lo) = wide(159, 0)` copies all 160 bits

@@ -945,19 +945,6 @@ class concat_ref {
 
 #undef TAPA_INT_PROXY_ASSIGN
 
-/// Concatenation, hi bits from @p hi and lo bits from @p lo: a writable
-/// proxy for lvalues, a value for const or temporary operands.
-template <int W1, bool S1, int W2, bool S2>
-inline concat_ref<W1, S1, W2, S2> concat(int_base<W1, S1>& hi,
-                                         int_base<W2, S2>& lo) {
-  return concat_ref<W1, S1, W2, S2>(hi, lo);
-}
-template <int W1, bool S1, int W2, bool S2>
-inline u<W1 + W2> concat(const int_base<W1, S1>& hi,
-                         const int_base<W2, S2>& lo) {
-  return concat_value(hi, lo);
-}
-
 /// The vendor concatenation spelling: `(a, b)`. Concatenating slice
 /// proxies has no static width and is unsupported (the built-in comma
 /// would silently discard the left operand).
@@ -979,6 +966,9 @@ template <int W1, bool S1, int W2, bool S2, typename T>
 inline void operator,(const concat_ref<W1, S1, W2, S2>&, const T&) = delete;
 template <int W1, bool S1, int W2, bool S2, typename T>
 inline void operator,(const T&, const concat_ref<W1, S1, W2, S2>&) = delete;
+
+#define TAPA_INT_BASE int_base
+#include "tapa/base/concat.inc"
 
 // ── Arithmetic between tapa types ────────────────────────────────────────
 
