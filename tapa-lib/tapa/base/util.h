@@ -12,8 +12,11 @@
 
 // The AI Engine's C++ library has no iostreams.
 #if !defined(TAPA_TARGET_AIE_)
+#include <cstring>
 #include <ostream>
 #endif
+
+#include "tapa/base/directives.inc"
 
 namespace tapa {
 
@@ -89,9 +92,28 @@ void wait() noexcept;
 /// in software simulation, like the nullary form.
 void wait(int n) noexcept;
 
+// The analyzer needs only the equal-size constraint. Host and HLS also
+// accept vendor types that do not satisfy the builtin's trivial-copy check.
+#if defined(TAPA_TARGET_STUB_)
 template <typename To, typename From>
-inline typename std::enable_if<sizeof(To) == sizeof(From), To>::type  //
-bit_cast(From from) noexcept;
+std::enable_if_t<sizeof(To) == sizeof(From), To> bit_cast(From from) noexcept;
+#else
+template <typename To, typename From>
+TAPA_FUNC std::enable_if_t<sizeof(To) == sizeof(From), To> bit_cast(
+    From from) noexcept {
+#if defined(TAPA_TARGET_AIE_)
+  return __builtin_bit_cast(To, from);
+#else
+  TAPA_PRAGMA(HLS inline)
+  To to;
+  std::memcpy(&to, &from, sizeof(To));
+  return to;
+#endif
+}
+#endif
+
+#undef TAPA_FUNC
+#undef TAPA_PRAGMA
 
 template <typename Addr, typename Payload>
 struct packet {

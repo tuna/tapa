@@ -14,22 +14,10 @@
 
 #include "ap_int.h"
 
-#include <cstring>
-#include <type_traits>
-
 namespace tapa {
 
 inline void wait() noexcept { ap_wait(); }
 inline void wait(int n) noexcept { ap_wait_n(n); }
-
-template <typename To, typename From>
-inline typename std::enable_if<sizeof(To) == sizeof(From), To>::type  //
-bit_cast(From from) noexcept {
-#pragma HLS inline
-  To to;
-  std::memcpy(&to, &from, sizeof(To));
-  return to;
-}
 
 template <size_t Depth>
 struct DepthTag {};

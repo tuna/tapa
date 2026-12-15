@@ -257,13 +257,6 @@ struct vec_t<T, N, false> {
   }
 };
 
-template <typename To, typename From>
-TAPA_AIE_INLINE
-    typename std::enable_if<sizeof(To) == sizeof(From), To>::type  //
-    bit_cast(From from) noexcept {
-  return __builtin_bit_cast(To, from);
-}
-
 template <typename T, int N>
 TAPA_AIE_INLINE T sum(const vec_t<T, N>& vec) {
   if constexpr (internal::is_native_vector<T, N>::value) {
