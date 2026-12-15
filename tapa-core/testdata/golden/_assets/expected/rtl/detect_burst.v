@@ -40,6 +40,9 @@ module detect_burst #(
   output wire                     burst_len_1_write
 );
   localparam NextAddrWidth = AddrWidth - DataWidthBytesLog;
+  localparam StepWidth = NextAddrWidth < BurstLenWidth
+                             ? NextAddrWidth : BurstLenWidth;
+  localparam PageWidth = AddrWidth < 12 ? AddrWidth : 12;
 
   // All three outputs advance together. Backpressure also freezes the
   // registered input and the timeout of the open burst.
@@ -57,14 +60,18 @@ module detect_burst #(
   reg                     eager;  // includes a multi-beat piece
   reg [WaitTimeWidth-1:0] wait_time;
 
-  // The extra bit detects length overflow. Even adjacent pieces must
-  // start separate AXI bursts at a 4 KB boundary.
+  // Only the next beat index wraps to the address width. Keep the
+  // full length plus a carry bit when checking the burst limits.
   wire [NextAddrWidth-1:0] beat = piece_addr[AddrWidth-1:DataWidthBytesLog];
+  wire [NextAddrWidth-1:0] step =
+      {{(NextAddrWidth-StepWidth){1'b0}}, piece_len[StepWidth-1:0]};
   wire [BurstLenWidth:0] merged_len = burst_len + piece_len + 1'b1;
   wire merged_eager = eager || piece_len != 0;
   wire fits = merged_eager ? merged_len <= {1'b0, max_request_burst_len}
                            : burst_len < max_burst_len;
-  wire merge = base_valid && beat == next_addr && piece_addr[11:0] != 0 && fits;
+  // Start a new burst at every 4 KB boundary, including address wrap.
+  wire page_start = piece_addr[PageWidth-1:0] == 0;
+  wire merge = base_valid && beat == next_addr && !page_start && fits;
   wire expire = eager || (!hold && wait_time >= max_wait_time);
 
   assign addr_write = ready && base_valid && (piece_valid ? !merge : expire);
@@ -92,8 +99,7 @@ module detect_burst #(
         // A new burst may start on the edge that emits the previous one.
         // Either way, the next address follows this piece.
         base_valid <= 1'b1;
-        next_addr <= beat +
-                     {{(NextAddrWidth-BurstLenWidth){1'b0}}, piece_len} + 1'b1;
+        next_addr <= beat + step + 1'b1;
         wait_time <= 0;
         if (merge) begin
           burst_len <= merged_len[BurstLenWidth-1:0];

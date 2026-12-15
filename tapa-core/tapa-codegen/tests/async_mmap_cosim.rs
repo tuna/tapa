@@ -372,6 +372,56 @@ int main() {
     );
 }
 
+#[test]
+fn beat_index_can_be_narrower_than_the_axi_burst_length() {
+    run_cosim(
+        "async_mmap",
+        &[
+            ("AddrWidth", 12),
+            ("DataWidth", 512),
+            ("DataWidthBytesLog", 6),
+            ("ReqLenWidth", 32),
+        ],
+        &[],
+        r#"
+#include "Vasync_mmap.h"
+#include <cstdio>
+
+int main() {
+  Vasync_mmap dut;
+  auto tick = [&] {
+    dut.clk = 1; dut.eval();
+    dut.clk = 0; dut.eval();
+  };
+  dut.rst = 1;
+  tick();
+  dut.rst = 0;
+  dut.m_axi_ARREADY = 1;
+  // The last eight 64-byte beats of the page, then the whole page.
+  // Merge each pair, but never merge across the six-bit index wrap.
+  unsigned requests[] = {(5 << 12) | 0xe00, (3 << 12) | 0xf40,
+                         (4 << 12), (60 << 12) | 0x100};
+  unsigned issued = 0;
+  for (unsigned i = 0; i < 20; ++i) {
+    dut.read_addr_write = i < 4;
+    if (i < 4) {
+      if (!dut.read_addr_full_n) return 1;
+      dut.read_addr_din = requests[i];
+    }
+    if (dut.m_axi_ARVALID) {
+      if (issued >= 2 || dut.m_axi_ARADDR != (issued ? 0 : 0xe00) ||
+          dut.m_axi_ARLEN != (issued ? 63 : 7)) return 2;
+      ++issued;
+    }
+    tick();
+  }
+  if (issued != 2) return 3;
+  std::puts("PASS");
+}
+"#,
+    );
+}
+
 /// Every request and stall pattern an AXI slave and a user may present: an
 /// in-order memory model takes and returns beats with random stalls on all
 /// five AXI channels (W beats ahead of their AW or not), the user pushes
