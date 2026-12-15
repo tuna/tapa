@@ -820,8 +820,9 @@ The `-1` sentinel in `partition` and `array_map` exists because the arguments ar
 
 ```admonish note
 `tapa::reg<T>(x)` returns `x` through a pipeline register, and
-`tapa::reg<T, Depth>(x)` through `Depth` of them; software simulation and the
-AI Engine return `x` unchanged. It replaces the hand-rolled
+`tapa::reg<T, Depth>(x)` through `Depth` of them. The register forwards
+the value itself even for a record that overloads unary `&`. Software
+simulation and the AI Engine return `x` unchanged. It replaces the hand-rolled
 `HLS_REG` helper that vendor designs carry (a no-inline function with
 `pipeline` and `interface ... register` pragmas). Note it is a real
 register: a design whose `HLS_REG` registered only the return *interface*

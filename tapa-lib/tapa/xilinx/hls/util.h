@@ -30,7 +30,7 @@ T __attribute__((noinline)) reg_impl(T x, DepthTag<Depth>) {
   {
 #pragma HLS protocol float
     ap_wait();
-    return *((T*)&data);
+    return const_cast<T&>(data);
   }
 }
 

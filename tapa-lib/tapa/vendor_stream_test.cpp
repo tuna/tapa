@@ -62,6 +62,19 @@ TEST(VendorStreamTest, PeeksNeedAMirrorTokenAndPreserveThePrimary) {
   EXPECT_TRUE(q.empty());
 }
 
+TEST(VendorStreamTest, RegistersForwardTheRecordEvenWithOverloadedAddress) {
+  struct Word {
+    int value;
+    Word* operator&() volatile {
+      static Word decoy[1]{};
+      return decoy;
+    }
+  };
+  tapa_stream<Word> stream;
+  stream.write(tapa::reg<Word, 2>({42}));
+  EXPECT_EQ(stream.read().value, 42);
+}
+
 // Vendor integers are not trivially copyable, and a bulk transfer still moves
 // them, two to an element here.
 TEST(VendorStreamTest, BulkTransfersMoveVendorIntegers) {
