@@ -385,6 +385,8 @@ fn id_width_for_slaves(child_id_width: u32, n: u32) -> Option<u32> {
 
 #[cfg(test)]
 mod tests {
+    use crate::fixture::{design, task};
+    use serde_json::{json, Value};
     use tapa_ir::Design;
     use tapa_rtl::VerilogModule;
 
@@ -393,55 +395,26 @@ mod tests {
     /// The shared mmap fixture port: `float*`/32-bit with no channel
     /// geometry. Tests override the 1-2 fields that make a parent-child
     /// connection invalid.
-    fn mmap_port(name: &str) -> serde_json::Value {
-        serde_json::json!({"cat": "mmap", "name": name, "type": "float*", "width": 32})
+    fn mmap_port(name: &str) -> Value {
+        json!({"cat": "mmap", "name": name, "type": "float*", "width": 32})
     }
 
     /// The shared reject-fixture design: `top` owns `parent_ports` and
     /// forwards its `elems` mmap argument to one leaf child per
     /// `(name, port)` entry, each bound under its own port name.
-    fn mmap_design(
-        parent_ports: &[serde_json::Value],
-        children: &[(&str, serde_json::Value)],
-    ) -> Design {
-        let bindings: serde_json::Map<String, serde_json::Value> = children
-            .iter()
-            .map(|(name, port)| {
-                (
-                    (*name).to_string(),
-                    serde_json::json!([{
-                        "args": {port["name"].as_str().unwrap(): {"arg": "elems", "cat": "mmap"}}
-                    }]),
-                )
-            })
-            .collect();
-        let mut tasks = serde_json::json!({
-            "top": {
-                "readable_name": "top",
-                "level": "upper",
-                "srcs": ["top.cpp"], "include_dirs": [], "defines": [],
-                "synth": "hls",
-                "ports": parent_ports,
-                "tasks": bindings,
-                "fifos": {}
+    fn mmap_design(parent_ports: &[Value], children: &[(&str, Value)]) -> Design {
+        let top = task("top", "upper", |t| {
+            t["ports"] = json!(parent_ports);
+            for (name, port) in children {
+                t["tasks"][*name] = json!([{
+                    "args": {port["name"].as_str().unwrap(): {"arg": "elems", "cat": "mmap"}}
+                }]);
             }
         });
-        for (name, port) in children {
-            tasks[*name] = serde_json::json!({
-                "readable_name": name,
-                "level": "lower",
-                "srcs": [format!("{name}.cpp")], "include_dirs": [], "defines": [],
-                "synth": "hls",
-                "ports": [port],
-                "tasks": {},
-                "fifos": {}
-            });
-        }
-        crate::design_from_fixture_json(serde_json::json!({
-            "top": "top",
-            "target": "xilinx-hls",
-            "tasks": tasks,
-        }))
+        let leaves = children
+            .iter()
+            .map(|(name, port)| task(name, "lower", |t| t["ports"] = json!([port])));
+        design("top", "xilinx-hls", std::iter::once(top).chain(leaves))
     }
 
     #[test]
@@ -456,7 +429,7 @@ mod tests {
         let mut port = mmap_port("elems");
         port["chan_count"] = u32::MAX.into();
         port["chan_size"] = 1024.into();
-        let plan = |children: &[(&str, serde_json::Value)]| {
+        let plan = |children: &[(&str, Value)]| {
             TopologyWithRtl::new(mmap_design(std::slice::from_ref(&port), children))
                 .aggregate_mmap_connections("top")
         };
@@ -568,7 +541,7 @@ mod tests {
 
     /// Top binds the same mmap to a leaf and an upper child. The upper
     /// child forwards its data port to two instances of that leaf.
-    fn shared_child_design(parent_port: serde_json::Value, leaf_port: &str) -> Design {
+    fn shared_child_design(parent_port: Value, leaf_port: &str) -> Design {
         let mut program = mmap_design(
             &[parent_port],
             &[("leaf", mmap_port(leaf_port)), ("mid", mmap_port("data"))],
@@ -624,8 +597,8 @@ mod tests {
         // One consumer declares channel geometry on its `d` port while
         // the other is plain: the shapes must agree across consumers.
         let mut chan_port = mmap_port("d");
-        chan_port["chan_count"] = serde_json::json!(2);
-        chan_port["chan_size"] = serde_json::json!(1024);
+        chan_port["chan_count"] = json!(2);
+        chan_port["chan_size"] = json!(1024);
         let state = TopologyWithRtl::new(mmap_design(
             &[],
             &[("chan_leaf", chan_port), ("plain_leaf", mmap_port("d"))],
@@ -640,10 +613,10 @@ mod tests {
     #[test]
     fn aggregate_rejects_parent_child_data_width_mismatch() {
         let mut parent = mmap_port("elems");
-        parent["type"] = serde_json::json!("long*");
-        parent["width"] = serde_json::json!(64);
+        parent["type"] = json!("long*");
+        parent["width"] = json!(64);
         let mut child = mmap_port("data");
-        child["type"] = serde_json::json!("int*");
+        child["type"] = json!("int*");
         let state = TopologyWithRtl::new(mmap_design(&[parent], &[("leaf", child)]));
 
         let err = state
@@ -656,11 +629,11 @@ mod tests {
     #[test]
     fn aggregate_rejects_parent_child_channel_count_mismatch() {
         let mut parent = mmap_port("elems");
-        parent["chan_count"] = serde_json::json!(2);
-        parent["chan_size"] = serde_json::json!(1024);
+        parent["chan_count"] = json!(2);
+        parent["chan_size"] = json!(1024);
         let mut child = mmap_port("data");
-        child["chan_count"] = serde_json::json!(4);
-        child["chan_size"] = serde_json::json!(1024);
+        child["chan_count"] = json!(4);
+        child["chan_size"] = json!(1024);
         let state = TopologyWithRtl::new(mmap_design(&[parent], &[("leaf", child)]));
 
         let err = state
@@ -674,11 +647,11 @@ mod tests {
     #[test]
     fn aggregate_rejects_parent_child_channel_size_mismatch() {
         let mut parent = mmap_port("elems");
-        parent["chan_count"] = serde_json::json!(2);
-        parent["chan_size"] = serde_json::json!(1024);
+        parent["chan_count"] = json!(2);
+        parent["chan_size"] = json!(1024);
         let mut child = mmap_port("data");
-        child["chan_count"] = serde_json::json!(2);
-        child["chan_size"] = serde_json::json!(2048);
+        child["chan_count"] = json!(2);
+        child["chan_size"] = json!(2048);
         let state = TopologyWithRtl::new(mmap_design(&[parent], &[("leaf", child)]));
 
         let err = state

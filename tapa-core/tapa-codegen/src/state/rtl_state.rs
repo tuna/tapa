@@ -109,35 +109,17 @@ pub(crate) fn routing_id_bits(n: u32) -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::fixture::{design, task};
+    use serde_json::json;
 
     fn sample_program() -> Design {
-        let json = r#"{
-            "top": "top_task",
-            "target": "xilinx-hls",
-            "tasks": {
-                "top_task": {
-                    "readable_name": "top_task",
-                    "level": "upper",
-                    "srcs": ["top_task.cpp"], "include_dirs": [], "defines": [],
-                    "synth": "hls",
-                    "ports": [],
-                    "tasks": {
-                        "child_a": [{"args": {"data": {"arg": "data", "cat": "istream"}}}]
-                    },
-                    "fifos": {}
-                },
-                "child_a": {
-                    "readable_name": "child_a",
-                    "level": "lower",
-                    "srcs": ["child_a.cpp"], "include_dirs": [], "defines": [],
-                    "synth": "hls",
-                    "ports": [{"cat": "istream", "name": "data", "type": "float", "width": 32}],
-                    "tasks": {},
-                    "fifos": {}
-                }
-            }
-        }"#;
-        crate::design_from_fixture_json(serde_json::from_str(json).unwrap())
+        let top = task("top_task", "upper", |t| {
+            t["tasks"]["child_a"] = json!([{"args": {"data": {"arg": "data", "cat": "istream"}}}]);
+        });
+        let child = task("child_a", "lower", |t| {
+            t["ports"] = json!([{"cat": "istream", "name": "data", "type": "float", "width": 32}]);
+        });
+        design("top_task", "xilinx-hls", [top, child])
     }
 
     #[test]

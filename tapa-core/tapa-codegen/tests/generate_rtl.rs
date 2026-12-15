@@ -2,10 +2,11 @@
 
 mod common;
 
+use common::graph::{design, plain, task};
 use common::run_manifest::{generate_manifest, prepare, rtl_file, run_manifest};
 use common::{
-    design, module_src, narrow_axi_id_module_src, parse_module, plain, stream_consumer_module_src,
-    stream_producer_module_src, stub, task, wide_axi_id_module_src, HANDSHAKE,
+    module_src, narrow_axi_id_module_src, parse_module, stream_consumer_module_src,
+    stream_producer_module_src, stub, wide_axi_id_module_src, HANDSHAKE,
 };
 use serde_json::{json, Value};
 use tapa_codegen::rtl_state::TopologyWithRtl;

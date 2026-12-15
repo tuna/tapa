@@ -15,45 +15,15 @@
               dead code in that target"
 )]
 
+pub mod graph;
 pub mod run_manifest;
 pub mod verilator;
 
-use serde_json::{json, Value};
-use tapa_ir::Design;
 use tapa_rtl::VerilogModule;
 
 /// Helper: parse a minimal Verilog module source.
 pub fn parse_module(src: &str) -> VerilogModule {
     VerilogModule::parse(src).expect("valid Verilog")
-}
-
-/// A fixture carries its graph key with its definition. Move both into
-/// the wire schema together, as the frontend would.
-pub fn design(top: &str, target: &str, tasks: impl IntoIterator<Item = (String, Value)>) -> Design {
-    let mut graph = json!({"top": top, "target": target});
-    graph["tasks"] = tasks.into_iter().collect();
-    serde_json::from_value(graph).expect("valid design fixture JSON")
-}
-
-pub fn plain(name: &str, level: &str) -> (String, Value) {
-    task(name, level, |_| {})
-}
-
-/// Set only the fields that differ from an HLS task with no ports or children.
-pub fn task(name: &str, level: &str, f: impl FnOnce(&mut Value)) -> (String, Value) {
-    let mut t = json!({
-        "readable_name": name,
-        "level": level,
-        "srcs": [format!("{name}.cpp")],
-        "include_dirs": [],
-        "defines": [],
-        "synth": "hls",
-        "ports": [],
-        "tasks": {},
-        "fifos": {},
-    });
-    f(&mut t);
-    (name.into(), t)
 }
 
 /// Global controller in the first slot, leaves and their controllers in

@@ -280,6 +280,8 @@ fn validate_compact_m_axi_ports(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::fixture::{design, task};
+    use serde_json::json;
     use tapa_protocol::{m_axi_compact_ports, PortDir};
     use tapa_rtl::VerilogModule;
 
@@ -289,61 +291,31 @@ mod tests {
         binding_category: &str,
         channelized: bool,
     ) -> tapa_ir::Design {
-        let mut parent_port = serde_json::json!({
-            "cat": "mmap",
-            "name": "elems",
-            "type": "int*",
-            "width": 32
-        });
-        let mut child_port = serde_json::json!({
-            "cat": binding_category,
-            "name": "data",
-            "type": "int*",
-            "width": 32
-        });
-        if channelized {
-            for port in [&mut parent_port, &mut child_port] {
-                port["chan_count"] = serde_json::json!(2);
-                port["chan_size"] = serde_json::json!(1024);
+        let port = |name: &str, cat: &str| {
+            let mut port = json!({"cat": cat, "name": name, "type": "int*", "width": 32});
+            if channelized {
+                port["chan_count"] = json!(2);
+                port["chan_size"] = json!(1024);
             }
-        }
-        let instances: Vec<_> = (0..instance_count)
-            .map(|index| {
-                let mut instance = serde_json::json!({
-                    "args": {
-                        "data": {"arg": "elems", "cat": binding_category}
+            port
+        };
+        let top = task("top", "upper", |t| {
+            t["ports"] = json!([port("elems", "mmap")]);
+            t["tasks"]["leaf"] = (0..instance_count)
+                .map(|index| {
+                    let mut instance =
+                        json!({"args": {"data": {"arg": "elems", "cat": binding_category}}});
+                    if let Some(name) = instance_name {
+                        instance["name"] = json!(format!("{name}_{index}"));
                     }
-                });
-                if let Some(name) = instance_name {
-                    instance["name"] = serde_json::json!(format!("{name}_{index}"));
-                }
-                instance
-            })
-            .collect();
-        crate::design_from_fixture_json(serde_json::json!({
-            "top": "top",
-            "target": "xilinx-hls",
-            "tasks": {
-                "top": {
-                    "readable_name": "top",
-                    "level": "upper",
-                    "srcs": ["top.cpp"], "include_dirs": [], "defines": [],
-                    "synth": "hls",
-                    "ports": [parent_port],
-                    "tasks": {"leaf": instances},
-                    "fifos": {}
-                },
-                "leaf": {
-                    "readable_name": "leaf",
-                    "level": "lower",
-                    "srcs": ["leaf.cpp"], "include_dirs": [], "defines": [],
-                    "synth": "hls",
-                    "ports": [child_port],
-                    "tasks": {},
-                    "fifos": {}
-                }
-            }
-        }))
+                    instance
+                })
+                .collect();
+        });
+        let leaf = task("leaf", "lower", |t| {
+            t["ports"] = json!([port("data", binding_category)]);
+        });
+        design("top", "xilinx-hls", [top, leaf])
     }
 
     fn compact_m_axi_module(data_width: u32, id_width: u32) -> VerilogModule {

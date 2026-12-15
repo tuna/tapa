@@ -441,6 +441,8 @@ fn connect_external(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::fixture::{design, task};
+    use serde_json::json;
     use tapa_rtl::mutation::MutableModule;
     use tapa_rtl::BuilderError;
 
@@ -576,66 +578,37 @@ mod tests {
 
     #[test]
     fn fifo_width_topology_fallback_uses_bound_wire_width() {
-        let program = crate::design_from_fixture_json(serde_json::json!({
-            "top": "top",
-            "target": "xilinx-hls",
-            "tasks": {
-                "top": {
-                    "readable_name": "top",
-                    "level": "upper",
-                    "srcs": ["top.cpp"], "include_dirs": [], "defines": [],
-                    "synth": "hls",
-                    "ports": [],
-                    "tasks": {
-                        "consumer": [{"args": {
-                            "narrow_in": {"arg": "narrow_fifo", "cat": "istream"},
-                            "wide_in[0]": {"arg": "wide_fifo", "cat": "istream"}
-                        }}],
-                        "producer": [{"args": {
-                            "narrow": {"arg": "narrow_fifo", "cat": "ostream"},
-                            "wide[0]": {"arg": "wide_fifo", "cat": "ostream"}
-                        }}]
-                    },
-                    "fifos": {
-                        "narrow_fifo": {
-                            "depth": 2,
-                            "produced_by": ["producer", 0],
-                            "consumed_by": ["consumer", 0]
-                        },
-                        "wide_fifo": {
-                            "depth": 2,
-                            "produced_by": ["producer", 0],
-                            "consumed_by": ["consumer", 0]
-                        }
-                    }
-                },
-                "consumer": {
-                    "readable_name": "consumer",
-                    "level": "lower",
-                    "srcs": ["consumer.cpp"], "include_dirs": [], "defines": [],
-                    "synth": "hls",
-                    "ports": [
-                        {"cat": "istream", "name": "narrow_in", "type": "uint8_t", "width": 8},
-                        {"cat": "istreams", "name": "wide_in", "type": "uint32_t", "width": 32}
-                    ],
-                    "tasks": {},
-                    "fifos": {}
-                },
-                "producer": {
-                    "readable_name": "producer",
-                    "level": "lower",
-                    "srcs": ["producer.cpp"], "include_dirs": [], "defines": [],
-                    "synth": "hls",
-                    "ports": [
-                        {"cat": "ostream", "name": "narrow", "type": "uint8_t", "width": 8},
-                        {"cat": "ostreams", "name": "wide", "type": "uint64_t", "width": 64},
-                        {"cat": "ostream", "name": "wide[0]", "type": "uint32_t", "width": 32}
-                    ],
-                    "tasks": {},
-                    "fifos": {}
-                }
+        let top = task("top", "upper", |t| {
+            t["tasks"] = json!({
+                "consumer": [{"args": {
+                    "narrow_in": {"arg": "narrow_fifo", "cat": "istream"},
+                    "wide_in[0]": {"arg": "wide_fifo", "cat": "istream"}
+                }}],
+                "producer": [{"args": {
+                    "narrow": {"arg": "narrow_fifo", "cat": "ostream"},
+                    "wide[0]": {"arg": "wide_fifo", "cat": "ostream"}
+                }}]
+            });
+            for name in ["narrow_fifo", "wide_fifo"] {
+                t["fifos"][name] = json!({
+                    "depth": 2, "produced_by": ["producer", 0], "consumed_by": ["consumer", 0]
+                });
             }
-        }));
+        });
+        let consumer = task("consumer", "lower", |t| {
+            t["ports"] = json!([
+                {"cat": "istream", "name": "narrow_in", "type": "uint8_t", "width": 8},
+                {"cat": "istreams", "name": "wide_in", "type": "uint32_t", "width": 32}
+            ]);
+        });
+        let producer = task("producer", "lower", |t| {
+            t["ports"] = json!([
+                {"cat": "ostream", "name": "narrow", "type": "uint8_t", "width": 8},
+                {"cat": "ostreams", "name": "wide", "type": "uint64_t", "width": 64},
+                {"cat": "ostream", "name": "wide[0]", "type": "uint32_t", "width": 32}
+            ]);
+        });
+        let program = design("top", "xilinx-hls", [top, consumer, producer]);
         let mut state = TopologyWithRtl::new(program);
 
         let design = &state.design;
@@ -693,33 +666,17 @@ mod tests {
         // The producer task exposes no stream port and has no attached RTL, so
         // neither resolution path yields a width. This must fail rather than
         // silently default to 32.
-        let program = crate::design_from_fixture_json(serde_json::json!({
-            "top": "top",
-            "target": "xilinx-hls",
-            "tasks": {
-                "top": {
-                    "readable_name": "top",
-                    "level": "upper", "srcs": ["top.cpp"], "include_dirs": [], "defines": [], "synth": "hls",
-                    "ports": [],
-                    "tasks": {
-                        "producer": [{"args": {"mem": {"arg": "orphan_fifo", "cat": "mmap"}}}]
-                    },
-                    "fifos": {
-                        "orphan_fifo": {
-                            "depth": 2,
-                            "produced_by": ["producer", 0],
-                            "consumed_by": ["consumer", 0]
-                        }
-                    }
-                },
-                "producer": {
-                    "readable_name": "producer",
-                    "level": "lower", "srcs": ["producer.cpp"], "include_dirs": [], "defines": [], "synth": "hls",
-                    "ports": [{"cat": "mmap", "name": "mem", "type": "float*", "width": 32}],
-                    "tasks": {}, "fifos": {}
-                }
-            }
-        }));
+        let top = task("top", "upper", |t| {
+            t["tasks"]["producer"] =
+                json!([{"args": {"mem": {"arg": "orphan_fifo", "cat": "mmap"}}}]);
+            t["fifos"]["orphan_fifo"] = json!({
+                "depth": 2, "produced_by": ["producer", 0], "consumed_by": ["consumer", 0]
+            });
+        });
+        let producer = task("producer", "lower", |t| {
+            t["ports"] = json!([{"cat": "mmap", "name": "mem", "type": "float*", "width": 32}]);
+        });
+        let program = design("top", "xilinx-hls", [top, producer]);
         let state = TopologyWithRtl::new(program);
         let top = &state.design.tasks["top"];
         let producer = state

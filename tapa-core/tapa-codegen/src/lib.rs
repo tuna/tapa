@@ -128,8 +128,6 @@ fn build_rtl(
     Ok((artifacts, shells))
 }
 
-/// Test-only: parse a [`tapa_ir::Design`] from fixture JSON.
 #[cfg(test)]
-pub(crate) fn design_from_fixture_json(value: serde_json::Value) -> tapa_ir::Design {
-    serde_json::from_value(value).expect("valid design fixture JSON")
-}
+#[path = "../tests/common/graph.rs"]
+mod fixture;

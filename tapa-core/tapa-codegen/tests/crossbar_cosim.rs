@@ -12,9 +12,10 @@
 
 mod common;
 
+use common::graph::{design, task};
+use common::parse_module;
 use common::run_manifest::{generate_manifest, rtl_file};
 use common::verilator::run_cosim;
-use common::{design, parse_module, task};
 
 /// A task that writes 60 bursts of 1 to 16 words into its region (`REGION`
 /// bytes from `BASE` in each of `CHANS` channels `CHAN_BYTES` apart), and

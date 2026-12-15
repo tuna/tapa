@@ -2,6 +2,7 @@
 
 mod common;
 
+use common::graph::{design, plain, task};
 use common::verilator::run_cosim;
 use common::{control_floorplan, parse_module};
 use tapa_codegen::rtl_state::TopologyWithRtl;
@@ -551,7 +552,6 @@ fn scope_state(graph: tapa_ir::Design, sibling: &str, floorplanned: bool) -> Top
 }
 
 fn scope_design() -> tapa_ir::Design {
-    use common::{design, task};
     use serde_json::json;
     design(
         "Top",
@@ -577,8 +577,8 @@ fn scope_design() -> tapa_ir::Design {
                 t["ports"] =
                     json!([{"cat":"scalar", "name":"value_offset", "type":"uint32_t", "width":32}]);
             }),
-            task("Never", "lower", |_| {}),
-            task("Finish", "lower", |_| {}),
+            plain("Never", "lower"),
+            plain("Finish", "lower"),
         ],
     )
 }
@@ -776,7 +776,6 @@ fn a_finite_detached_task_runs_once_per_parent_invocation() {
 }
 
 fn detached_design() -> tapa_ir::Design {
-    use common::{design, task};
     use serde_json::json;
     let value = |arg: &str| json!({"cat": "scalar", "arg": arg});
     design(
@@ -803,7 +802,7 @@ fn detached_design() -> tapa_ir::Design {
                 t["ports"] =
                     json!([{"cat":"scalar", "name":"value", "type":"uint32_t", "width":32}]);
             }),
-            task("Finish", "lower", |_| {}),
+            plain("Finish", "lower"),
         ],
     )
 }
@@ -981,7 +980,6 @@ fn worker_floorplan() -> tapa_ir::FloorplanResult {
 /// A top whose task writes `n` elements, a frame of 4, to the top's output
 /// ring `out`.
 fn ring_state(floorplanned: bool, flattened: bool) -> TopologyWithRtl {
-    use common::{design, task};
     use serde_json::json;
 
     let top = task("top", "upper", |t| {
@@ -1125,7 +1123,6 @@ fn every_control_delivers_scalars_at_the_ports_width() {
 }
 
 fn scalar_state(floorplanned: bool, flattened: bool) -> TopologyWithRtl {
-    use common::{design, task};
     use serde_json::json;
 
     let top = task("top", "upper", |t| {
