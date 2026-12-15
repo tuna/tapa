@@ -10,6 +10,10 @@ use std::fmt::Write as _;
 use crate::solver::model::{Comparison, LinExpr, LpModel, VarKind};
 use crate::solver::SolverError;
 
+// CoinLpIO limits ordinary row names to 100 characters. Keep comment
+// fragments within the same bound so long paths never form one token.
+const LABEL_LIMIT: usize = 100;
+
 impl LpModel {
     /// CBC and model recording must report the same rendering errors.
     pub(super) fn solver_input(&self) -> Result<String, SolverError> {
@@ -42,9 +46,7 @@ pub enum LpWriteError {
 pub fn write_cplex_lp(model: &LpModel) -> Result<String, LpWriteError> {
     let mut out = String::new();
     for (index, var) in model.vars.iter().enumerate() {
-        if !var.label.is_empty() {
-            let _ = writeln!(out, "\\ x{index}: {}", var.label);
-        }
+        write_comment(&mut out, format_args!("x{index}"), &var.label);
     }
 
     out.push_str("Minimize\n obj: ");
@@ -60,10 +62,10 @@ pub fn write_cplex_lp(model: &LpModel) -> Result<String, LpWriteError> {
     }
 
     out.push_str("\nSubject To\n");
-    for row in &model.constraints {
+    for (index, row) in model.constraints.iter().enumerate() {
         let rhs = row.rhs - row.expr.constant;
         let start = out.len();
-        write_label(&mut out, &row.name);
+        write_label(&mut out, index, &row.name);
         if write_terms(&mut out, &row.expr) {
             let _ = writeln!(out, " {} {rhs}", row.op.as_str());
         } else if empty_constraint_is_vacuous(row.op, rhs) {
@@ -129,14 +131,30 @@ fn empty_constraint_is_vacuous(op: Comparison, rhs: f64) -> bool {
     }
 }
 
+fn write_comment(out: &mut String, id: std::fmt::Arguments<'_>, label: &str) {
+    for mut text in label.split(['\r', '\n', '\0']) {
+        while !text.is_empty() {
+            let (part, rest) = text.split_at(text.floor_char_boundary(LABEL_LIMIT));
+            let _ = writeln!(out, "\\ {id}: {part}");
+            text = rest;
+        }
+    }
+}
+
 /// Keep row labels LP-safe and out of the solution parser's x[0-9]+ namespace.
-fn write_label(out: &mut String, name: &str) {
-    out.push(' ');
-    if name.chars().next().is_none_or(|c| c.is_ascii_digit())
+fn write_label(out: &mut String, index: usize, name: &str) {
+    let prefix = name.chars().next().is_none_or(|c| c.is_ascii_digit())
         || (name.starts_with('x')
             && name.len() > 1
-            && name[1..].bytes().all(|c| c.is_ascii_digit()))
-    {
+            && name[1..].bytes().all(|c| c.is_ascii_digit()));
+    if name.chars().count() + usize::from(prefix) > LABEL_LIMIT {
+        // The dot distinguishes these rows from every sanitized name.
+        write_comment(out, format_args!("r.{index}"), name);
+        let _ = write!(out, " r.{index}: ");
+        return;
+    }
+    out.push(' ');
+    if prefix {
         out.push('c');
     }
     out.extend(

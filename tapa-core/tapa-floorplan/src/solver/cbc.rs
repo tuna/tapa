@@ -460,15 +460,17 @@ Optimal - objective value 12.00000000
     }
 
     #[test]
-    fn cbc_solves_a_known_milp() {
+    fn cbc_solves_a_known_milp_with_long_hierarchy_names() {
         // minimize -(3 x0 + 2 x1)  s.t.  x0 + x1 <= 4,  x0 + 3 x1 <= 6
         // binary optimum: x0 = x1 = 1, objective -5.
         let mut model = LpModel::new();
-        let x0 = model.add_binary("x0");
+        // The same flattened path labels a column comment and a row.
+        let path = "stage_0_".repeat(256);
+        let x0 = model.add_binary(format!("x_{path}worker"));
         let x1 = model.add_binary("x1");
         model.set_objective(LinExpr::sum([(-3.0, x0), (-2.0, x1)]));
         model.add_constraint(
-            "c0",
+            format!("vertex_{path}worker"),
             LinExpr::sum([(1.0, x0), (1.0, x1)]),
             Comparison::Le,
             4.0,
