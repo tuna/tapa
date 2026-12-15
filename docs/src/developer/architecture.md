@@ -310,9 +310,8 @@ determine which checks apply. Each pass maps canonical Clang declarations
 to one local entry per function identity. Calls and annotations link to
 the same merged function, even if a later file supplies the definition.
 The second pass checks those links before expanding invocation lanes.
-The rewriter uses this same index to distinguish tasks from same-name
-helpers and to bind a single local signature to a template's declarations.
-The stream-close check uses the index to locate each PL leaf definition.
+The rewriter uses this index to distinguish tasks from same-name
+helpers. The stream-close check uses it to locate each PL leaf definition.
 An implicit specialization links to its primary template and records
 which parameter each expanded port came from. Discovery selects reachable
 functions in place. Each owns its graph signature and resolved target.
@@ -326,13 +325,14 @@ targets and frame routes. Cycle checks also cover dormant definitions.
 The guard table reserves source names when choosing generated names.
 Only discovered tasks can conflict over the same guard.
 
-The merged graph selects the backend guards for helpers and shared
-template bodies once. Each variant uses the task's synthesis target
-and the enclosing flow to select its signature, interface shell and
-pragma rules. Ordinary functions and concrete wrappers bind the graph
-signature to local Clang declarations. A primary template keeps its
-unexpanded parameters. Only the translation unit defining the selected
-invoker emits the wrapper. The rewrite pass checks the selected calls
+The merged graph selects helper guards once. Each template's guards
+belong to the function that spells its body. Each variant uses the
+task's synthesis target and the enclosing flow to select its signature,
+interface shell and pragma rules. The rewriter binds the indexed
+signature to local Clang declarations. Only a primary template needs
+a local signature to keep its unexpanded parameters. Unselected upper
+tasks keep their middle HLS interface. Only the translation unit defining
+the selected invoker emits the wrapper. The rewriter checks selected calls
 in every visible definition. The owner pairs each direct call with
 its indexed edge and verifies the callee, argument count and bindings
 before expanding the replicas. A whole `mmaps` preserves its region

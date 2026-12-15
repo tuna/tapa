@@ -766,7 +766,7 @@ bool ProgramBuilder::MergeAndDiscover() {
   return true;
 }
 
-void ProgramBuilder::BindGuards(const Function& task) {
+void ProgramBuilder::BindGuards(Function& task) {
   // The AI Engine compiler sets this target macro for every kernel.
   // All Xilinx flows share one PL helper policy and therefore one
   // unconditional fallback, including generated movers and ring kernels.
@@ -782,7 +782,9 @@ void ProgramBuilder::BindGuards(const Function& task) {
   if (!task.is_template_spec) return;
   // Implicit specializations share their primary's body even in files
   // that never instantiate it. An explicit specialization owns its body.
-  auto& [signature, guards] = templates_[task.Written()];
+  auto& variants = task.Written()->variants;
+  if (!variants) variants = std::make_unique<Template>();
+  auto& [signature, guards] = *variants;
   // Diagnostics use the first backend's first task.
   if (!signature || std::tie(task.target, task.name) <
                         std::tie(signature->target, signature->name))
@@ -798,26 +800,15 @@ void ProgramBuilder::BindTasks(TuIndex& tu) {
     if (!source.decl || !source.task) continue;
     auto& task = *source.task;
     const auto* def = source.decl;
-    const auto pattern = templates_.find(&task);
-    if (pattern != templates_.end()) {
-      source.local = std::make_unique<TuIndex::LocalSignature>();
-      auto& [signature, guards] = *source.local;
-      signature = *pattern->second.signature;
-      guards = &pattern->second.guards;
-      // Bind the pattern once to the names and unexpanded packs in
-      // this TU. Only its wrapper uses the concrete parameter list.
-      if (def->getDescribedFunctionTemplate()) {
-        signature.ports = IndexPorts(def);
-        for (unsigned i = 0; i < signature.ports.size(); ++i) {
-          const auto frame = frame_sizes_.find({task, i});
-          if (frame != frame_sizes_.end())
-            signature.ports[i].frame = frame->second.value;
-        }
+    if (task.variants && def->getDescribedFunctionTemplate()) {
+      source.primary =
+          std::make_unique<TaskSignature>(*task.variants->signature);
+      auto& ports = source.primary->ports;
+      ports = IndexPorts(def);
+      for (unsigned i = 0; i < ports.size(); ++i) {
+        const auto frame = frame_sizes_.find({task, i});
+        if (frame != frame_sizes_.end()) ports[i].frame = frame->second.value;
       }
-    } else if (!task.selected && task.level == TaskLevel::kUpper) {
-      source.local = std::make_unique<TuIndex::LocalSignature>();
-      source.local->signature.level = TaskLevel::kUpper;
-      source.local->signature.ports = task.ports;
     }
     if (!task.selected) continue;
     if (def->isThisDeclarationADefinition() &&

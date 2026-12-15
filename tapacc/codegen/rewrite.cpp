@@ -572,10 +572,15 @@ void ProgramBuilder::RewriteTreeFiles(const TuIndex& tu,
   for (const auto* func : tu.file_funcs) {
     const auto* source = tu.Source(func);
     if (source && source->IsOrdinaryTask()) continue;
-    if (source && source->local) {
-      const auto& [signature, variants] = *source->local;
+    auto* task = source ? source->task : nullptr;
+    const auto* variants =
+        task && task->variants ? &task->variants->guards : nullptr;
+    if (variants ||
+        (task && !task->selected && task->level == TaskLevel::kUpper)) {
+      const auto& signature = source->primary ? *source->primary : *task;
       const auto* def = source->decl;
-      const TaskDecl model{signature, def};
+      const TaskDecl model{signature, def, nullptr,
+                           variants ? signature.target : SynthTarget::HLS};
       const bool defined = func->isThisDeclarationADefinition();
       if (variants && defined && signature.level == TaskLevel::kLower) {
         guard_task(model, *variants);
@@ -585,7 +590,7 @@ void ProgramBuilder::RewriteTreeFiles(const TuIndex& tu,
       // wrapper is the entire shell.
       if (!variants && func == def) {
         edits.Describe("unreachable task '" + func->getNameAsString() + "'");
-        backend_for(model).RewriteSignature(model, edits);
+        Backend(model, /*vitis_kernel=*/false).RewriteSignature(model, edits);
       } else if (variants && defined) {
         edits.Describe("upper task '" + signature.name + "'");
       }

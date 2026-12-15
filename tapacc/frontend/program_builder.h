@@ -152,6 +152,11 @@ class ProgramBuilder {
     std::string Where() const { return loc + " (" + tu->file + ")"; }
   };
 
+  struct Template {
+    const TaskSignature* signature = nullptr;
+    TargetGuards guards;
+  };
+
   // The first sighting owns the ports and body analysis. A shared
   // definition has one task name, target and template binding.
   struct Function : Sighting {
@@ -165,11 +170,14 @@ class ProgramBuilder {
     // A concrete parameter expands one parameter of the primary template.
     Function* primary = nullptr;
     std::vector<unsigned> primary_params;
+    // Only the declaration spelling a selected template body owns guards.
+    std::unique_ptr<Template> variants;
     bool shared = false;
     bool hidden = false;
     bool pattern = false;
     bool selected = false;
     bool returns = false;
+    bool issues_calls = false;
     const bool internal;
     // A target is either the flow default, explicitly selected here, or
     // inherited from the nearest AI Engine parent.
@@ -180,7 +188,7 @@ class ProgramBuilder {
     }
 
     // Implicit specializations share the primary's annotations and body.
-    const Function* Written() const { return primary ? primary : this; }
+    Function* Written() { return primary ? primary : this; }
 
     // Order annotation diagnostics by declaration key.
     bool operator<(const Function& other) const { return key < other.key; }
@@ -205,7 +213,6 @@ class ProgramBuilder {
     }
     // The physical hierarchy uses only calls issued from the top.
     // The same source edges also retain zero-count and dormant invokes.
-    bool issues_calls = false;
     auto Calls() const {
       return llvm::make_filter_range(invokes, [this](const InvokeEdge& edge) {
         return issues_calls && edge.args.Count();
@@ -222,14 +229,9 @@ class ProgramBuilder {
             const std::set<clang::FileID>& files, bool index,
             CallCheck check = nullptr);
 
-    struct LocalSignature {
-      TaskSignature signature;
-      const TargetGuards* guards = nullptr;
-    };
     struct Binding : SourceFunction {
-      // A single local signature serves the whole redeclaration chain
-      // of a template body or an unselected upper task.
-      std::unique_ptr<LocalSignature> local;
+      // Only a primary template needs an unexpanded local parameter list.
+      std::unique_ptr<TaskSignature> primary;
       Function* task = nullptr;
       size_t name_length = 0;  // Before the internal linkage suffix.
       bool IsOrdinaryTask() const {
@@ -279,7 +281,7 @@ class ProgramBuilder {
   void IndexAnnotations(TuIndex& tu, const clang::FunctionDecl* func);
   void IndexDefinition(TuIndex& tu, const TuIndex::Binding& source,
                        std::vector<InvokeEdge> invokes);
-  void BindGuards(const Function& task);
+  void BindGuards(Function& task);
   // Bind signatures only to declarations visible in this translation unit.
   void BindTasks(TuIndex& tu);
   bool FillOwnedTasks(TuIndex& tu);
@@ -331,11 +333,6 @@ class ProgramBuilder {
   // One selection for all shared headers. An empty define list is the
   // fallback backend, including movers and a top's PL variant.
   TargetGuards helper_guards_;
-  struct Template {
-    const TaskSignature* signature = nullptr;
-    TargetGuards guards;
-  };
-  std::map<const Function*, Template> templates_;
   // Children before parents for frame and end-marker routing.
   std::vector<TaskBody*> uppers_;
   class StreamCloses;
