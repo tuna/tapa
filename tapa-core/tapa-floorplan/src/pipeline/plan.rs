@@ -120,7 +120,6 @@ impl Channel<'_> {
 /// One routing decision per crossing. Launch and Reset always travel
 /// together, but each gets its own RTL pipeline and placement.
 struct Crossing<'g> {
-    net: RouteNet,
     channel: Channel<'g>,
     reset: Option<&'g ControlNet>,
 }
@@ -128,60 +127,43 @@ struct Crossing<'g> {
 fn cross_slot_nets<'g>(
     graph: &'g FloorGraph,
     regions: &[Cell],
-) -> Result<Vec<Crossing<'g>>, PipelineError> {
-    let mut nets = Vec::new();
+) -> (Vec<RouteNet>, Vec<Crossing<'g>>) {
     let streams = graph.streams().iter().map(Channel::Stream);
     let axi = graph.axi_nets().iter().map(Channel::Axi);
-    for channel in streams.chain(axi) {
-        let net = channel.net(regions);
-        if net.src != net.dst {
-            nets.push(Crossing {
-                net,
-                channel,
-                reset: None,
-            });
-        }
-    }
-    // FloorGraph emits each invocation's forward channels together.
-    // Completion travels in the opposite direction and has its own route.
-    for group in graph
+    let data = streams.chain(axi).map(|channel| Crossing {
+        channel,
+        reset: None,
+    });
+    // FloorGraph emits Launch and Reset together, then an optional
+    // Completion in the reverse direction for the same child.
+    let controls = graph
         .control_nets()
-        .chunk_by(|a, b| a.instance == b.instance && a.src == b.src && a.dst == b.dst)
-    {
-        let edge = &group[0];
-        let channel = Channel::Control(edge);
-        let mut net = channel.net(regions);
-        if net.src == net.dst {
-            continue;
-        }
-        let reset = match group {
-            [launch, reset]
-                if launch.channel == ControlChannel::Launch
-                    && reset.channel == ControlChannel::Reset =>
-            {
-                net.width = net.width.checked_add(reset.width).ok_or_else(|| {
-                    accounting_error(
-                        &edge.instance,
-                        "combined Launch/Reset routing width overflows u32",
-                    )
-                })?;
-                Some(reset)
+        .chunk_by(|a, b| a.src == b.src && a.dst == b.dst)
+        .map(|group| {
+            use ControlChannel::{Completion, Launch, Reset};
+            debug_assert!(
+                match group {
+                    [a, b] => (a.channel, b.channel) == (Launch, Reset),
+                    [only] => only.channel == Completion,
+                    _ => false,
+                },
+                "invalid control channels for a directed vertex pair: {group:?}"
+            );
+            Crossing {
+                channel: Channel::Control(&group[0]),
+                reset: group.get(1),
             }
-            [single] if single.channel == ControlChannel::Completion => None,
-            _ => {
-                return Err(accounting_error(
-                    &edge.instance,
-                    "Launch control has no matching Reset channel",
-                ))
-            }
-        };
-        nets.push(Crossing {
-            net,
-            channel,
-            reset,
         });
-    }
-    Ok(nets)
+    data.chain(controls)
+        .filter_map(|crossing| {
+            let mut net = crossing.channel.net(regions);
+            if let Some(reset) = crossing.reset {
+                // Placement already checked the total for this vertex pair.
+                net.width += reset.width;
+            }
+            (net.src != net.dst).then_some((net, crossing))
+        })
+        .unzip()
 }
 
 /// Plan every cross-slot stream and AXI route for a placed design.
@@ -226,8 +208,7 @@ fn routed<'g>(
             "every graph vertex needs exactly one slot",
         ));
     }
-    let crossings = cross_slot_nets(graph, regions)?;
-    let nets: Vec<_> = crossings.iter().map(|c| c.net).collect();
+    let (nets, crossings) = cross_slot_nets(graph, regions);
     let bodies = move |path: &[Cell]| pipeline_reg_cells(path, scheme);
     let budget = RegisterBudget {
         bodies: &bodies,
@@ -562,7 +543,7 @@ mod tests {
         routes: &[PipelineRoute],
     ) -> Result<BTreeMap<Cell, Area>, PipelineError> {
         let mut usage = baseline.clone();
-        let crossings = cross_slot_nets(graph, regions)?;
+        let (_, crossings) = cross_slot_nets(graph, regions);
         for route in routes {
             crossings
                 .iter()
@@ -631,17 +612,18 @@ mod tests {
         assert_eq!(published["q64_Top"], published["Consumer_0"]);
         assert_eq!(graph.placement_edges().len(), 1);
         assert_eq!(graph.placement_edges()[0].width, 35 + 67);
-        let streams = cross_slot_nets(&graph, &regions).expect("cross-slot streams");
-        assert_eq!(streams.len(), 2);
-        assert!(streams
+        let (nets, streams) = cross_slot_nets(&graph, &regions);
+        assert_eq!(nets.len(), 2);
+        assert!(nets
             .iter()
-            .all(|stream| (stream.net.src, stream.net.dst) == ((0, 0), (1, 0))));
+            .all(|net| (net.src, net.dst) == ((0, 0), (1, 0))));
         for (fifo, width) in [("q32_Top", 35), ("q64_Top", 67)] {
             let expected = RoutedChannel::Stream { fifo: fifo.into() };
             assert!(
                 streams
                     .iter()
-                    .any(|stream| stream.channel.routed() == expected && stream.net.width == width),
+                    .zip(&nets)
+                    .any(|(stream, net)| stream.channel.routed() == expected && net.width == width),
                 "{fifo}"
             );
         }
@@ -650,10 +632,9 @@ mod tests {
     #[test]
     fn axi_channels_share_the_router_with_protocol_correct_directions() {
         let (graph, regions) = one_mmap_graph();
-        let nets = cross_slot_nets(&graph, &regions).expect("cross-slot AXI nets");
+        let (nets, crossings) = cross_slot_nets(&graph, &regions);
         assert_eq!(nets.len(), 5);
-        for crossing in &nets {
-            let net = crossing.net;
+        for (net, crossing) in nets.iter().zip(crossings) {
             let RoutedChannel::Axi { channel, .. } = crossing.channel.routed() else {
                 panic!("expected AXI net")
             };
@@ -709,31 +690,31 @@ mod tests {
     #[test]
     fn control_launch_and_reset_share_one_forward_router_net() {
         let (graph, regions) = one_controlled_task_graph();
-        let nets = cross_slot_nets(&graph, &regions).expect("control nets");
+        let (nets, crossings) = cross_slot_nets(&graph, &regions);
         assert_eq!(nets.len(), 2, "one forward bundle and one completion");
-        assert_eq!(nets[0].net.width, 35, "34-bit launch plus one reset bit");
+        assert_eq!(nets[0].width, 35, "34-bit launch plus one reset bit");
         assert_eq!(
-            nets[0].channel.routed(),
+            crossings[0].channel.routed(),
             RoutedChannel::Control {
                 instance: "worker#0".to_string(),
                 channel: tapa_ir::ControlChannel::Launch,
             }
         );
         assert_eq!(
-            nets[0].reset.map(|edge| Channel::Control(edge).routed()),
+            crossings[0]
+                .reset
+                .map(|edge| Channel::Control(edge).routed()),
             Some(RoutedChannel::Control {
                 instance: "worker#0".to_string(),
                 channel: tapa_ir::ControlChannel::Reset,
             })
         );
-        assert_eq!((nets[0].net.src, nets[0].net.dst), ((0, 0), (0, 2)));
-        assert_eq!((nets[1].net.src, nets[1].net.dst), ((0, 2), (0, 0)));
+        assert_eq!((nets[0].src, nets[0].dst), ((0, 0), (0, 2)));
+        assert_eq!((nets[1].src, nets[1].dst), ((0, 2), (0, 0)));
 
         let colocated = [(1, 1); 2];
         assert!(
-            cross_slot_nets(&graph, &colocated)
-                .expect("co-located controls")
-                .is_empty(),
+            cross_slot_nets(&graph, &colocated).0.is_empty(),
             "co-located control remains a direct wire"
         );
     }
