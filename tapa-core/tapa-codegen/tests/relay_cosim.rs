@@ -119,7 +119,6 @@ fn relay_station_is_functionally_a_fifo() {
         run_fifo_cosim(
             "relay_station",
             &[("LEVEL", level), ("DEPTH", depth)],
-            &["relay_station.v", "fifo_bram.v"],
             SCENARIO,
         );
     }

@@ -21,13 +21,7 @@ fn control_state(graph: tapa_ir::Design, flattened: bool, modules: &[&str]) -> T
 
 /// Use the generated task hierarchy for this layout, including each FSM
 /// that survives flattening or distributed control.
-fn run_control(
-    mut state: TopologyWithRtl,
-    harness: &str,
-    assets: &[&str],
-    extra: &[(&str, &str)],
-    testbench: &str,
-) {
+fn run_control(mut state: TopologyWithRtl, harness: &str, extra: &[(&str, &str)], testbench: &str) {
     let manifest = generate_manifest(&mut state);
     // Also check the top when Verilator is unavailable.
     rtl_file(&manifest, &format!("{}.v", state.design.top));
@@ -36,7 +30,7 @@ fn run_control(
         .map(|(path, rtl)| (path.trim_start_matches("rtl/"), rtl.as_str()))
         .collect();
     sources.extend_from_slice(extra);
-    run_cosim(harness, &[], assets, &sources, testbench);
+    run_cosim(harness, &[], &sources, testbench);
 }
 
 const HARNESS: &str = "
@@ -442,18 +436,7 @@ int main(int argc, char** argv) {
 
 #[test]
 fn distributed_control_survives_reset_and_consecutive_launches() {
-    run_cosim(
-        "control_harness",
-        &[],
-        &[
-            "relay_station.v",
-            "fifo_bram.v",
-            "tapa_hs_pipeline.v",
-            "tapa_control.v",
-        ],
-        &[("harness.v", HARNESS)],
-        TESTBENCH,
-    );
+    run_cosim("control_harness", &[], &[("harness.v", HARNESS)], TESTBENCH);
 }
 
 /// The physical leaf graph must retain the invocation barriers of the
@@ -470,7 +453,6 @@ fn flattened_detached_scope_preserves_its_joined_children() {
             run_control(
                 scope_state(graph.clone(), sibling, floorplanned),
                 "scope_harness",
-                &["tapa_control.v"],
                 &[
                     ("Once.v", SCOPE_ONCE),
                     ("Never.v", sibling),
@@ -715,7 +697,6 @@ fn a_finite_detached_task_runs_once_per_parent_invocation() {
         run_control(
             state,
             "detached_harness",
-            &["tapa_control.v"],
             &[
                 ("Worker.v", DETACHED_WORKER),
                 ("Finish.v", SCOPE_FINISH),
@@ -881,20 +862,6 @@ fn an_output_ring_holds_done_until_its_frames_are_in_memory() {
         run_control(
             ring_state(floorplanned, flattened),
             "top",
-            &[
-                "frame_ring.v",
-                "async_mmap.v",
-                "detect_burst.v",
-                "generate_last.v",
-                "burst_split.v",
-                "relay_station.v",
-                "fifo.v",
-                "fifo_fwd.v",
-                "fifo_srl.v",
-                "fifo_bram.v",
-                "tapa_control.v",
-                "tapa_hs_pipeline.v",
-            ],
             &[("worker.v", RING_WORKER)],
             RING_TESTBENCH,
         );
@@ -1033,7 +1000,6 @@ fn every_control_delivers_scalars_at_the_ports_width() {
         run_control(
             scalar_state(floorplanned, flattened),
             "scalar_harness",
-            &["tapa_control.v"],
             &[("worker.v", SCALAR_WORKER), ("harness.v", SCALAR_HARNESS)],
             SCALAR_TESTBENCH,
         );

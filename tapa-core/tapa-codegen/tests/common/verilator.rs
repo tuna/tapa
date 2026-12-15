@@ -7,6 +7,7 @@
 
 use std::ffi::OsString;
 use std::process::Command;
+use tapa_codegen::support_assets::VerilogAssets;
 
 /// Verilator executable: `VERILATOR_BIN` when set (the Bazel-managed
 /// hermetic binary staged in runfiles), else `verilator` from `PATH`.
@@ -64,24 +65,18 @@ pub fn available() -> bool {
 
 /// Embedded Verilog asset source by file name.
 pub fn asset_source(name: &str) -> Vec<u8> {
-    tapa_codegen::support_assets::VerilogAssets::get(name)
+    VerilogAssets::get(name)
         .unwrap_or_else(|| panic!("{name} is an embedded asset"))
         .data
         .into_owned()
 }
 
-/// Build the `top` module from the embedded RTL `assets` (written under
-/// their asset names), the `extra` inline `(file, contents)` sources,
+/// Build the `top` module against the same support library shipped with
+/// every design, the `extra` inline `(file, contents)` sources,
 /// and the C++ `testbench`, with `-Gname=value` generic overrides from
 /// `gparams`; then run the simulator and assert it exits zero after
 /// printing PASS. Skips with a note when `verilator` is not installed.
-pub fn run_cosim(
-    top: &str,
-    gparams: &[(&str, u32)],
-    assets: &[&str],
-    extra: &[(&str, &str)],
-    testbench: &str,
-) {
+pub fn run_cosim(top: &str, gparams: &[(&str, u32)], extra: &[(&str, &str)], testbench: &str) {
     if !available() {
         eprintln!("skipping {top} cosim: verilator not found via VERILATOR_BIN or PATH");
         return;
@@ -90,9 +85,9 @@ pub fn run_cosim(
     let dir = tempfile::tempdir().expect("tempdir");
     let root = dir.path();
     let mut sources: Vec<String> = Vec::new();
-    for name in assets {
-        std::fs::write(root.join(name), asset_source(name)).expect("write embedded RTL");
-        sources.push((*name).to_string());
+    for name in VerilogAssets::iter() {
+        std::fs::write(root.join(name.as_ref()), asset_source(&name)).expect("write embedded RTL");
+        sources.push(name.into_owned());
     }
     for (name, contents) in extra {
         std::fs::write(root.join(name), contents).expect("write inline source");
@@ -153,7 +148,7 @@ pub fn run_cosim(
 
 /// Drive all FIFO-compatible primitives from the same reset state. Each
 /// scenario chooses the reset duration and the sequence of transfers.
-pub fn run_fifo_cosim(top: &str, gparams: &[(&str, u32)], assets: &[&str], scenario: &str) {
+pub fn run_fifo_cosim(top: &str, gparams: &[(&str, u32)], scenario: &str) {
     const DRIVER: &str = r#"
 #include <cstdint>
 #include <cstdio>
@@ -214,5 +209,5 @@ using Dut = V{top};
 }}
 "#
     );
-    run_cosim(top, gparams, assets, &[], &testbench);
+    run_cosim(top, gparams, &[], &testbench);
 }

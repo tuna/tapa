@@ -131,7 +131,6 @@ fn registered_ready_fifo_is_lossless_under_backpressure() {
             ("DEPTH", 13),
             ("GRACE_PERIOD", 1),
         ],
-        &["relay_station.v", "fifo_bram.v"],
         SCENARIO,
     );
 }
@@ -174,7 +173,6 @@ fn shallow_fifo_backpressure_honors_requested_depth() {
         run_fifo_cosim(
             "fifo",
             &[("DATA_WIDTH", 33), ("ADDR_WIDTH", 2), ("DEPTH", depth)],
-            &["fifo.v", "fifo_fwd.v", "fifo_srl.v", "fifo_bram.v"],
             &scenario.replace("REQUESTED_DEPTH", &depth.to_string()),
         );
     }
@@ -185,7 +183,6 @@ fn depth_one_fifo_preserves_a_buffered_token_until_read() {
     run_fifo_cosim(
         "fifo",
         &[("DATA_WIDTH", 33), ("ADDR_WIDTH", 1), ("DEPTH", 1)],
-        &["fifo.v", "fifo_fwd.v", "fifo_srl.v", "fifo_bram.v"],
         r#"
     dut.eval();
     posedge();

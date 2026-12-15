@@ -17,19 +17,6 @@ mod common;
 
 use common::verilator::run_cosim;
 
-/// RTL assets of an `async_mmap`.
-const ASSETS: &[&str] = &[
-    "async_mmap.v",
-    "detect_burst.v",
-    "generate_last.v",
-    "burst_split.v",
-    "relay_station.v",
-    "fifo.v",
-    "fifo_fwd.v",
-    "fifo_srl.v",
-    "fifo_bram.v",
-];
-
 const TESTBENCH: &str = r#"
 #include <verilated.h>
 #include "Vasync_mmap.h"
@@ -137,7 +124,6 @@ fn element_writes_pushed_with_their_data_make_whole_bursts() {
             ("MaxBurstLen", 255),
             ("EnableReadChannel", 0),
         ],
-        ASSETS,
         &[],
         TESTBENCH,
     );
@@ -338,7 +324,6 @@ fn burst_requests_go_out_at_once_and_merge_back_to_back() {
             ("MaxBurstLen", 63),
             ("ReqLenWidth", 32),
         ],
-        ASSETS,
         &[],
         BURST_TESTBENCH,
     );
@@ -353,7 +338,6 @@ fn burst_count_can_be_wider_than_the_byte_address() {
             ("LenWidth", 32),
             ("DataWidthBytesLog", 2),
         ],
-        &["burst_split.v"],
         &[],
         r#"
 #include "Vburst_split.h"
@@ -668,7 +652,6 @@ fn random_requests_and_stalls_keep_axi_rules_and_data() {
                 ("MaxBurstLen", max_burst_len),
                 ("ReqLenWidth", req_len_width),
             ],
-            ASSETS,
             &[],
             &testbench,
         );

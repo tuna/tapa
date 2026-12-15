@@ -397,22 +397,6 @@ fn tasks_sharing_a_memory_through_the_crossbar_read_what_they_wrote() {
         } else {
             TESTBENCH.to_owned()
         };
-        run_cosim(
-            "top",
-            &[],
-            &[
-                "axi_crossbar.v",
-                "axi_crossbar_addr.v",
-                "axi_crossbar_rd.v",
-                "axi_crossbar_wr.v",
-                "axi_register_rd.v",
-                "axi_register_wr.v",
-                "tapa_axi_register_channel.v",
-                "arbiter.v",
-                "priority_encoder.v",
-            ],
-            &extra,
-            &testbench,
-        );
+        run_cosim("top", &[], &extra, &testbench);
     }
 }

@@ -124,11 +124,6 @@ const SCENARIO: &str = r#"
 #[test]
 fn head_body_tail_pipeline_is_lossless_with_and_without_body_cells() {
     for body_level in [0u32, 2u32, 8u32] {
-        run_fifo_cosim(
-            "tapa_hs_pipeline",
-            &[("BODY_LEVEL", body_level)],
-            &["relay_station.v", "fifo_bram.v", "tapa_hs_pipeline.v"],
-            SCENARIO,
-        );
+        run_fifo_cosim("tapa_hs_pipeline", &[("BODY_LEVEL", body_level)], SCENARIO);
     }
 }
