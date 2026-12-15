@@ -287,169 +287,73 @@ fn display_endpoint(endpoint: &AxiEndpoint) -> impl fmt::Display + '_ {
 mod tests {
     use super::*;
 
-    const CHILD: (u32, u32) = (1, 0);
-    const BANK_SIDE: (u32, u32) = (0, 0);
+    use AxiChannel::{ReadAddress, ReadData, WriteAddress, WriteData, WriteResponse};
 
-    fn endpoint() -> AxiEndpoint {
-        AxiEndpoint {
+    const CHILD: Slot = (1, 0);
+    const BANK_SIDE: Slot = (0, 0);
+    const BANK: MemoryBank = MemoryBank::Hbm { index: 0 };
+
+    fn check(
+        channel: AxiChannel,
+        bank: MemoryBank,
+        path: &[Slot],
+        common: &mut Option<(MemoryBank, Slot)>,
+    ) -> Result<(), CodegenError> {
+        let endpoint = AxiEndpoint {
             instance: "worker_0".to_owned(),
             port: "mem".to_owned(),
             top_port: "m_axi_mem".to_owned(),
-        }
-    }
-
-    fn bank(index: u32) -> MemoryBank {
-        MemoryBank::Hbm { index }
-    }
-
-    fn check(channel: AxiChannel, path: &[Slot]) -> Result<(), CodegenError> {
-        validate_channel_route(&endpoint(), channel, bank(0), path, CHILD, &mut None)
-    }
-
-    fn message(error: &CodegenError) -> String {
-        error.to_string()
+        };
+        validate_channel_route(&endpoint, channel, bank, path, CHILD, common)
     }
 
     #[test]
-    fn forward_channels_start_at_the_child_and_end_at_the_bank() {
-        // AR/AW/W carry a request outward, so the child is the source.
-        for channel in [
-            AxiChannel::ReadAddress,
-            AxiChannel::WriteAddress,
-            AxiChannel::WriteData,
+    fn channels_reach_one_bank_in_their_protocol_direction() {
+        // Keep the expected directions independent of flows_to_memory().
+        let mut common = None;
+        for (channel, from, to, position) in [
+            (ReadAddress, CHILD, BANK_SIDE, "must start at child slot"),
+            (WriteAddress, CHILD, BANK_SIDE, "must start at child slot"),
+            (WriteData, CHILD, BANK_SIDE, "must start at child slot"),
+            (ReadData, BANK_SIDE, CHILD, "must end at child slot"),
+            (WriteResponse, BANK_SIDE, CHILD, "must end at child slot"),
         ] {
-            check(channel, &[CHILD, BANK_SIDE])
-                .unwrap_or_else(|e| panic!("{channel:?} should validate: {e}"));
+            check(channel, BANK, &[from, to], &mut None).unwrap();
+            check(channel, BANK, &[from, to], &mut common).unwrap();
+            let error = check(channel, BANK, &[to, from], &mut None).expect_err("mirrored route");
+            assert!(error.to_string().contains(position), "{channel:?}: {error}");
         }
+        assert_eq!(common, Some((BANK, BANK_SIDE)));
     }
 
     #[test]
-    fn return_channels_start_at_the_bank_and_end_at_the_child() {
-        // R/B carry a response back, so the child is the destination.
-        for channel in [AxiChannel::ReadData, AxiChannel::WriteResponse] {
-            check(channel, &[BANK_SIDE, CHILD])
-                .unwrap_or_else(|e| panic!("{channel:?} should validate: {e}"));
-        }
-    }
-
-    #[test]
-    fn a_forward_channel_routed_backwards_is_rejected() {
-        // The direction check is the one thing standing between a mirrored
-        // floorplan and RTL that wires a request channel the wrong way.
-        let error = check(AxiChannel::ReadAddress, &[BANK_SIDE, CHILD])
-            .expect_err("a backwards AR route must be rejected");
-        assert!(
-            message(&error).contains("must start at child slot"),
-            "{error}"
-        );
-    }
-
-    #[test]
-    fn a_return_channel_routed_backwards_is_rejected() {
-        let error = check(AxiChannel::ReadData, &[CHILD, BANK_SIDE])
-            .expect_err("a backwards R route must be rejected");
-        assert!(
-            message(&error).contains("must end at child slot"),
-            "{error}"
-        );
-    }
-
-    #[test]
-    fn a_route_must_cross_at_least_two_slots() {
-        let error = check(AxiChannel::ReadAddress, &[CHILD])
-            .expect_err("a single-slot route must be rejected");
-        assert!(
-            message(&error).contains("must cross at least two slots"),
-            "{error}"
-        );
-    }
-
-    #[test]
-    fn a_route_that_never_leaves_the_child_slot_is_rejected() {
-        // Co-located endpoints are meant to be absent from the plan
-        // entirely, so a route whose two ends agree is a contradiction.
-        let error = check(AxiChannel::ReadAddress, &[CHILD, CHILD])
-            .expect_err("a route within one slot must be rejected");
-        assert!(message(&error).contains("both endpoints are in"), "{error}");
-    }
-
-    #[test]
-    fn channels_of_one_endpoint_must_agree_on_the_bank() {
-        let mut common_bank = None;
-        validate_channel_route(
-            &endpoint(),
-            AxiChannel::ReadAddress,
-            bank(0),
-            &[CHILD, BANK_SIDE],
-            CHILD,
-            &mut common_bank,
-        )
-        .expect("first channel establishes the bank");
-
-        let error = validate_channel_route(
-            &endpoint(),
-            AxiChannel::ReadData,
-            bank(1),
-            &[BANK_SIDE, CHILD],
-            CHILD,
-            &mut common_bank,
-        )
-        .expect_err("a second bank on one endpoint must be rejected");
-        assert!(
-            message(&error).contains("routes channels to both"),
-            "{error}"
-        );
-    }
-
-    #[test]
-    fn channels_of_one_endpoint_must_agree_on_the_bank_side_slot() {
-        let mut common_bank = None;
-        validate_channel_route(
-            &endpoint(),
-            AxiChannel::ReadAddress,
-            bank(0),
-            &[CHILD, BANK_SIDE],
-            CHILD,
-            &mut common_bank,
-        )
-        .expect("first channel establishes the bank-side slot");
-
-        // Same bank, but reached from a different slot.
-        let error = validate_channel_route(
-            &endpoint(),
-            AxiChannel::ReadData,
-            bank(0),
-            &[(2, 2), CHILD],
-            CHILD,
-            &mut common_bank,
-        )
-        .expect_err("two bank-side slots on one endpoint must be rejected");
-        assert!(
-            message(&error).contains("different bank-side slots"),
-            "{error}"
-        );
-    }
-
-    #[test]
-    fn agreeing_channels_accumulate_without_error() {
-        let mut common_bank = None;
-        for (channel, slots) in [
-            (AxiChannel::ReadAddress, [CHILD, BANK_SIDE]),
-            (AxiChannel::WriteAddress, [CHILD, BANK_SIDE]),
-            (AxiChannel::WriteData, [CHILD, BANK_SIDE]),
-            (AxiChannel::ReadData, [BANK_SIDE, CHILD]),
-            (AxiChannel::WriteResponse, [BANK_SIDE, CHILD]),
+    fn co_located_endpoints_have_no_route() {
+        for (path, reason) in [
+            (&[CHILD][..], "must cross at least two slots"),
+            (&[CHILD, CHILD], "both endpoints are in"),
         ] {
-            validate_channel_route(
-                &endpoint(),
-                channel,
-                bank(0),
-                &slots,
-                CHILD,
-                &mut common_bank,
-            )
-            .unwrap_or_else(|e| panic!("{channel:?} should validate: {e}"));
+            let error = check(ReadAddress, BANK, path, &mut None).unwrap_err();
+            assert!(error.to_string().contains(reason), "{path:?}: {error}");
         }
-        assert_eq!(common_bank, Some((bank(0), BANK_SIDE)));
+    }
+
+    #[test]
+    fn channels_must_agree_on_both_bank_and_slot() {
+        for (bank, slot, reason) in [
+            (
+                MemoryBank::Hbm { index: 1 },
+                BANK_SIDE,
+                "routes channels to both",
+            ),
+            (BANK, (2, 2), "different bank-side slots"),
+        ] {
+            let mut common = None;
+            check(ReadAddress, BANK, &[CHILD, BANK_SIDE], &mut common).unwrap();
+            let error = check(ReadData, bank, &[slot, CHILD], &mut common).unwrap_err();
+            assert!(
+                error.to_string().contains(reason),
+                "{bank} {slot:?}: {error}"
+            );
+        }
     }
 }
