@@ -4,10 +4,10 @@
     <ports>{% for arg in self.interfaces() %}{% if let Some((mode, width)) = arg.axis %}
       <port name="{{ arg.port }}" mode="{{ mode }}" dataWidth="{{ width }}" portType="stream"/>{% else %}
       <port name="{{ arg.port }}" mode="master" range="0xFFFFFFFFFFFFFFFF" dataWidth="{{ arg.source.width }}" portType="addressable" base="0x0"/>{% endif %}{% endfor %}{% if let Some(range) = control_range %}
-      <port name="{{ self::S_AXI_NAME }}" mode="slave" range="{{ "{:#x}"|format(range) }}" dataWidth="32" portType="addressable" base="0x0"/>{% endif %}
+      <port name="{{ self::S_AXI_NAME }}" mode="slave" range="{{ format_args!("{:#x}", range) }}" dataWidth="32" portType="addressable" base="0x0"/>{% endif %}
     </ports>
     <args>{% for arg in args %}
-      <arg name="{{ arg.source.name }}" addressQualifier="{{ arg.addr_qualifier() }}" id="{{ arg.id }}" port="{{ arg.port }}" size="{{ "{:#x}"|format(arg.size_bytes) }}" offset="{{ "{:#x}"|format(arg.offset_bytes) }}" hostOffset="0x0" hostSize="{{ "{:#x}"|format(arg.host_size_bytes) }}" type="{{ self::xml_escape(arg.source.ctype.as_str()) }}"/>{% endfor %}
+      <arg name="{{ arg.source.name }}" addressQualifier="{{ arg.addr_qualifier() }}" id="{{ arg.id }}" port="{{ arg.port }}" size="{{ format_args!("{:#x}", arg.size_bytes) }}" offset="{{ format_args!("{:#x}", arg.offset_bytes) }}" hostOffset="0x0" hostSize="{{ format_args!("{:#x}", arg.host_size_bytes) }}" type="{{ self::xml_escape(arg.source.ctype.as_str()) }}"/>{% endfor %}
     </args>
   </kernel>
 </root>

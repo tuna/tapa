@@ -8,6 +8,7 @@ use std::borrow::Cow;
 use std::collections::HashMap;
 use std::fmt::Write as _;
 
+use quick_xml::escape::escape as xml_escape;
 use tapa_protocol::{axis_data_width, M_AXI_PREFIX, S_AXI_NAME};
 
 use crate::error::{Result, XilinxError};
@@ -109,10 +110,6 @@ pub(crate) fn memory_interfaces(
         aliases.push(port);
     }
     Ok(interfaces)
-}
-
-fn xml_escape(s: &str) -> String {
-    quick_xml::escape::escape(s).into_owned()
 }
 
 #[derive(askama::Template)]
