@@ -485,7 +485,9 @@ C ABI for artifact-specific execution while retaining the same task, stream,
 and mmap interfaces for software simulation.
 
 - `frt-shm` owns shared-memory queue geometry and the DPI configuration
-  exchanged with simulator processes.
+  exchanged with simulator processes. Only the creator unlinks a segment.
+  Ownership starts when the file is created, so a failure while sizing,
+  mapping or handing the path to C++ also releases the name.
 - `frt-cosim` reads the packed `WorkState`, derives kernel argument and stream
   metadata, generates testbenches, and launches xsim or Verilator.
 - `frt-dpi` lists AXI and stream port signatures with their transfer handlers

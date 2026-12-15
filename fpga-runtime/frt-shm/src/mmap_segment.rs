@@ -14,14 +14,17 @@ impl MmapSegment {
     }
 
     fn create_at(path: PathBuf, size_bytes: usize) -> std::io::Result<Self> {
-        let file = std::fs::OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create_new(true)
-            .open(&path)?;
-        file.set_len(size_bytes as u64)?;
+        let file = std::fs::File::create_new(&path)?;
+        // The name is ours as soon as creation succeeds, before Drop can run.
+        let mmap = file
+            .set_len(size_bytes as u64)
+            .and_then(|()| MmapRaw::map_raw(&file))
+            .inspect_err(|_| {
+                drop(file);
+                let _ = std::fs::remove_file(&path);
+            })?;
         Ok(Self {
-            mmap: MmapRaw::map_raw(&file)?,
+            mmap,
             path,
             owner: true,
         })
@@ -121,11 +124,14 @@ mod tests {
     }
 
     #[test]
-    fn test_drop_unlinks() {
-        let path = {
-            let seg = MmapSegment::create("test_drop", 16).expect("create");
-            seg.path().to_owned()
-        };
+    fn creation_failure_and_drop_release_the_name() {
+        let path = shm_path("test_drop");
+        // On 64-bit hosts this length cannot fit a signed file offset.
+        #[cfg(target_pointer_width = "64")]
+        assert!(MmapSegment::create_at(path.clone(), usize::MAX).is_err());
+        let seg = MmapSegment::create_at(path.clone(), 16).expect("name available");
+        assert_eq!(seg.path(), path);
+        drop(seg);
         assert!(!path.exists(), "shm file should be unlinked on drop");
     }
 
