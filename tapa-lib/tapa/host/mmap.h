@@ -448,14 +448,10 @@ struct accessor<async_mmap<T>&, mmap<T>&> {
   }
 };
 
-template <typename T, uint64_t S>
-struct accessor<mmap<T>, mmaps<T, S>&> {
-  static mmap<T> access(mmaps<T, S>& arg) { return arg.access(); }
-};
-
-template <typename T, uint64_t S>
-struct accessor<mmap<const T>, mmaps<T, S>&> {
-  static mmap<const T> access(mmaps<T, S>& arg) { return arg.access(); }
+// Let mmap's ordinary conversion rules add const after selecting a region.
+template <typename T, typename U, uint64_t S>
+struct accessor<mmap<T>, mmaps<U, S>&> {
+  static mmap<T> access(mmaps<U, S>& arg) { return arg.access(); }
 };
 
 template <typename T, uint64_t S>
